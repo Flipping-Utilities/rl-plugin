@@ -27,9 +27,26 @@ public class LoginPanel extends JPanel {
      * and can be stopped when the plugin shuts down.
      */
     private final Timer healthTimer = new Timer(1000, e -> checkHealth());
+    /** The osrs.cloud login, always shown above the legacy token login (both can be connected at once). */
+    private SiteLoginPanel siteLoginPanel;
+    /** Holds the legacy token login (logged out form or status), which is swapped on login/logout. */
+    private final JPanel legacyContent = new JPanel();
 
     public LoginPanel(FlippingPlugin plugin) {
+        super(new BorderLayout());
         this.plugin = plugin;
+        if (plugin.getOsrsCloud() != null) {
+            siteLoginPanel = new SiteLoginPanel(plugin.getOsrsCloud(), plugin);
+            add(siteLoginPanel, BorderLayout.NORTH);
+        }
+        JPanel legacy = new JPanel(new BorderLayout());
+        JLabel legacyTitle = new JLabel("Flopper Discord bot token (legacy)", JLabel.CENTER);
+        legacyTitle.setFont(new Font("Whitney", Font.BOLD, 12));
+        legacyTitle.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+        legacyTitle.setBorder(new EmptyBorder(8, 0, 0, 0));
+        legacy.add(legacyTitle, BorderLayout.NORTH);
+        legacy.add(legacyContent, BorderLayout.CENTER);
+        add(legacy, BorderLayout.CENTER);
         this.loggedInPanel = new LoggedInPanel(plugin, this::showLoggedOutView);
         plugin.getApiAuthHandler().subscribeToLogin(this::showLoggedInView);
         plugin.getApiAuthHandler().subscribeToError((hasError) -> {
@@ -38,7 +55,7 @@ public class LoginPanel extends JPanel {
             }
         });
 
-        add(createLoggedOutPanel());
+        legacyContent.add(createLoggedOutPanel());
         healthTimer.setInitialDelay(5000);
         healthTimer.start();
     }
@@ -48,6 +65,9 @@ public class LoginPanel extends JPanel {
      */
     public void dispose() {
         healthTimer.stop();
+        if (siteLoginPanel != null) {
+            siteLoginPanel.dispose();
+        }
     }
 
     boolean isHealthPollingActive() {
@@ -94,8 +114,8 @@ public class LoginPanel extends JPanel {
 
     public void showLoggedInView() {
         SwingUtilities.invokeLater(() -> {
-            removeAll();
-            add(loggedInPanel);
+            legacyContent.removeAll();
+            legacyContent.add(loggedInPanel);
             loggedInPanel.showApiFeaturesHealth();
             revalidate();
             repaint();
@@ -109,8 +129,8 @@ public class LoginPanel extends JPanel {
     public void showLoggedOutView() {
         SwingUtilities.invokeLater(() -> {
             showingLoggedInView = false;
-            removeAll();
-            add(createLoggedOutPanel());
+            legacyContent.removeAll();
+            legacyContent.add(createLoggedOutPanel());
             revalidate();
             repaint();
             if (this.onViewChange != null) {
