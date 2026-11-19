@@ -31,8 +31,8 @@ import static org.junit.Assert.*;
  * <li>Trades with {@code deleted}, {@code excluded} or {@code filledQty <= 0} are ignored. ACTIVE and CANCELLED trades
  * count with their filled units.</li>
  * <li>Each (accountId, itemId) is computed separately; accounts are never matched with each other.</li>
- * <li>Within a group, trades are ordered by (updatedAt, id). The time of a trade is its {@code updatedAt}
- * ({@code createdAt} is not used by any algorithm).</li>
+ * <li>Within a group, trades are ordered by (updatedAt, createdAt, id). The time of a trade is its
+ * {@code updatedAt}; {@code createdAt} only breaks ties.</li>
  * <li>Margin check: {@code state == COMPLETE && filledQty == 1 && ticksToFirstFill != null && ticksToFirstFill <= 2}.</li>
  * <li>Margin-check pairing (both algorithms; a port of legacy {@code pairMarginChecks}): walk the margin buys in order
  * against the margin sells in order. gap = sell.updatedAt - buy.updatedAt. If 0 <= gap < 60000 they pair (next buy,
@@ -45,8 +45,9 @@ import static org.junit.Assert.*;
  * increase floor(unit * 2 / 100), capped at 5,000,000 when unit >= 250,000,000.</li>
  * <li>Output: {@code buyTotal} = cost of the units, {@code sellTotal} = gross proceeds BEFORE tax, {@code tax} = tax on
  * those units, {@code profit = sellTotal - tax - buyTotal}. {@code closedAt} = the sell trade's updatedAt.
- * Result order is not significant: compare after sorting flips by (accountId, itemId, closedAt, marginCheck, qty,
- * buyTotal, sellTotal, tax, openedAt) and unmatched by (accountId, itemId, qty, revenue).</li>
+ * Flips are ordered by (closedAt, accountId, itemId, openedAt, qty, buyTotal, sellTotal).</li>
+ * <li>Unmatched (every algorithm): the sold units no buy funded, one entry per (accountId, itemId) with qty and
+ * revenue (pre-tax) summed, ordered by (accountId, itemId).</li>
  * </ul>
  *
  * <h2>legacy</h2>
@@ -58,22 +59,26 @@ import static org.junit.Assert.*;
  * a flip of the units seen is emitted and matching stops; note the legacy quirk where a buy fully consumed by a sell
  * stays at the head with 0 units. Normalization: buyTotal = round(buyPrice * qty), netSell = round(sellPrice * qty),
  * tax = sellTaxPerItem * qty where sellTaxPerItem = floor(spent/qty) - post-tax(floor(spent/qty)),
- * sellTotal = netSell + tax, profit = netSell - buyTotal, {@code openedAt = null} (legacy doesn't track it).
- * Legacy reports no unmatched sales.
+ * sellTotal = netSell + tax, profit = netSell - buyTotal. openedAt = updatedAt of the first buy (in matching
+ * order) that contributes units to the flip, the sell's own updatedAt if none does; for a margin pair the buy's.
+ * Unmatched: a sell with no buy units left is unmatched in full; when buys run out part-way the remainder of
+ * that sell and every later sell of the group are unmatched (matching stops). Legacy unmatched revenue is
+ * round(spent / filledQty * qty) (half up), like every legacy value.
  *
  * <h2>fifo_v2 (margin_then_fifo_v2)</h2>
  * After margin pairing, the pool is replayed ordered by (updatedAt, buys before sells at the same updatedAt, id).
  * Buys append a lot to a FIFO queue. A sell of Q units with total T consumes lots from the front; units [a, b) of a
  * lot with Q_b units and total T_b cost floor(T_b*b/Q_b) - floor(T_b*a/Q_b) (exact integer math, no overflow).
  * With m matched units: sellTotal = floor(T*m/Q), tax = floor(tradeTax*m/Q), one flip per sell, openedAt = the
- * earliest updatedAt of the lots it consumed. Units [m, Q) are reported as one unmatched entry with
- * revenue = T - floor(T*m/Q) (pre-tax, no tax reported). A margin pair is a flip with qty 1, buyTotal = buy spent,
+ * updatedAt of the first lot it consumed. Units [m, Q) are unmatched with revenue = T - floor(T*m/Q) (pre-tax,
+ * no tax reported). A margin pair is a flip with qty 1, buyTotal = buy spent,
  * sellTotal = sell spent, tax = tradeTax(sell), openedAt = buy updatedAt, marginCheck = true; margin trades that
  * went back to the pool produce flips with marginCheck = false.
  *
  * <h2>hybrid</h2>
- * legacy over the trades with updatedAt < hybridCutoverAt (all its flips), plus fifo_v2 over all the trades keeping
- * only flips and unmatched with closedAt >= hybridCutoverAt. Running v2 over everything is what rebuilds the v2 open
+ * legacy over the trades with updatedAt < hybridCutoverAt (all its flips and unmatched), plus fifo_v2 over all the
+ * trades keeping only flips and unmatched sells with closedAt >= hybridCutoverAt. A null cutover means everything
+ * is before it (all legacy). Running v2 over everything is what rebuilds the v2 open
  * lots at the cutover. A buy that legacy used to fund an earlier sell can still be an open v2 lot at the cutover and
  * fund a later sell (case "hybrid with a legacy look-ahead buy").
  *
@@ -83,27 +88,27 @@ import static org.junit.Assert.*;
  */
 public class FlipFixturesTest
 {
-	static final Comparator<ComputedFlip> FLIP_ORDER = Comparator
-		.comparing(ComputedFlip::getAccountId, Comparator.nullsFirst(Comparator.naturalOrder()))
-		.thenComparingInt(ComputedFlip::getItemId)
-		.thenComparingLong(ComputedFlip::getClosedAt)
-		.thenComparing(ComputedFlip::isMarginCheck)
-		.thenComparingLong(ComputedFlip::getQty)
-		.thenComparingLong(ComputedFlip::getBuyTotal)
-		.thenComparingLong(ComputedFlip::getSellTotal)
-		.thenComparingLong(ComputedFlip::getTax)
-		.thenComparing(ComputedFlip::getOpenedAt, Comparator.nullsFirst(Comparator.naturalOrder()));
+	static final Comparator<ComputedFlip> FLIP_ORDER = FlipCalculator.FLIP_ORDER;
 
 	static final Comparator<UnmatchedSale> UNMATCHED_ORDER = Comparator
-		.comparing(UnmatchedSale::getAccountId, Comparator.nullsFirst(Comparator.naturalOrder()))
-		.thenComparingInt(UnmatchedSale::getItemId)
-		.thenComparingLong(UnmatchedSale::getQty)
-		.thenComparingLong(UnmatchedSale::getRevenue);
+		.comparing((UnmatchedSale u) -> u.getAccountId() == null ? "" : u.getAccountId())
+		.thenComparingInt(UnmatchedSale::getItemId);
 
 	@Test
 	public void everyFixtureCasePasses() throws Exception
 	{
-		FlipFixtures.File file = load();
+		runAll(load());
+	}
+
+	/** The site's canonical fixtures (prices.osrs.cloud src/lib/flips/fixtures/flip-fixtures.json), copied as is. */
+	@Test
+	public void everySiteFixtureCasePasses() throws Exception
+	{
+		runAll(load("/site-flip-fixtures.json"));
+	}
+
+	private static void runAll(FlipFixtures.File file)
+	{
 		assertEquals(1, file.version);
 		assertFalse(file.cases.isEmpty());
 		for (FlipFixtures.Case c : file.cases)
@@ -122,8 +127,13 @@ public class FlipFixturesTest
 
 	static FlipFixtures.File load() throws Exception
 	{
+		return load("/flip-fixtures.json");
+	}
+
+	static FlipFixtures.File load(String resource) throws Exception
+	{
 		try (Reader reader = new InputStreamReader(
-			FlipFixturesTest.class.getResourceAsStream("/flip-fixtures.json"), StandardCharsets.UTF_8))
+			FlipFixturesTest.class.getResourceAsStream(resource), StandardCharsets.UTF_8))
 		{
 			return new Gson().fromJson(reader, FlipFixtures.File.class);
 		}

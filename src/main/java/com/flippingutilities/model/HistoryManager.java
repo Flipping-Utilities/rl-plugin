@@ -487,6 +487,29 @@ public class HistoryManager
 	 */
 	public static List<Flip> getFlips(List<OfferEvent> tradeList)
 	{
+		return getFlips(tradeList, null);
+	}
+
+	/**
+	 * Sold units the legacy matching couldn't fund with a buy. Informational: legacy doesn't count them.
+	 */
+	public static final class UnmatchedSell
+	{
+		public final OfferEvent sell;
+		public final long quantity;
+
+		UnmatchedSell(OfferEvent sell, long quantity)
+		{
+			this.sell = sell;
+			this.quantity = quantity;
+		}
+	}
+
+	/**
+	 * {@link #getFlips(List)}, also reporting the sold units no buy was matched with into unmatchedSink (if not null).
+	 */
+	public static List<Flip> getFlips(List<OfferEvent> tradeList, List<UnmatchedSell> unmatchedSink)
+	{
 		//group offers based on which account those offers belong to (this is really only relevant when getting the flips
 		//of the account wide tradelist as you don't want to match offers from diff accounts.
 
@@ -494,7 +517,7 @@ public class HistoryManager
 
 		//take each offer list and create flips out of them, then put those flips into one list.
 		List<Flip> flips = new ArrayList<>();
-		groupedOffers.values().forEach(offers -> flips.addAll(createFlips(offers)));
+		groupedOffers.values().forEach(offers -> flips.addAll(createFlips(offers, unmatchedSink)));
 
 		flips.sort(Comparator.comparing(Flip::getTime));
 
@@ -509,6 +532,11 @@ public class HistoryManager
 	 * @return flips
 	 */
 	public static List<Flip> createFlips(List<OfferEvent> offers)
+	{
+		return createFlips(offers, null);
+	}
+
+	static List<Flip> createFlips(List<OfferEvent> offers, List<UnmatchedSell> unmatchedSink)
 	{
 		List<OfferEvent>[] subLists = ListUtils.partition(
 			offers.stream().map(OfferEvent::clone).collect(Collectors.toList()),
@@ -545,7 +573,7 @@ public class HistoryManager
 		nonMarginCheckSells.sort(Comparator.comparing(OfferEvent::getTime));
 
 		flips.addAll(flipsFromMarginChecks);
-		flips.addAll(combineToFlips(nonMarginCheckBuys, nonMarginCheckSells));
+		flips.addAll(combineToFlips(nonMarginCheckBuys, nonMarginCheckSells, unmatchedSink));
 
 		return flips;
 	}
@@ -592,7 +620,8 @@ public class HistoryManager
 			if (millisBetweenBuyAndSell >= 0 && millisBetweenBuyAndSell < 60000) //60k milliseconds is a minute
 			{
 				flips.add(new Flip(buy.getExactPrice(), sell.getExactPrice(), sell.getCurrentQuantityInTrade(), sell.getTime(), sell.isMarginCheck(), false)
-					.withSellTaxPerItem(sell.getTaxPaidPerItem()));
+					.withSellTaxPerItem(sell.getTaxPaidPerItem())
+					.withOpenedAt(buy.getTime()));
 				sellIdx++;
 			}
 
@@ -628,13 +657,14 @@ public class HistoryManager
 	 * @param sells the sell offers
 	 * @return a list of Flips based on the buy and sell list.
 	 */
-	private static ArrayList<Flip> combineToFlips(List<OfferEvent> buys, List<OfferEvent> sells)
+	private static ArrayList<Flip> combineToFlips(List<OfferEvent> buys, List<OfferEvent> sells, List<UnmatchedSell> unmatchedSink)
 	{
 		ArrayList<Flip> flips = new ArrayList<>();
 
 		int buyIdx = 0;
-		for (OfferEvent sell : sells)
+		for (int sellIdx = 0; sellIdx < sells.size(); sellIdx++)
 		{
+			OfferEvent sell = sells.get(sellIdx);
 			if (sell.getCurrentQuantityInTrade() == 0) {
 				continue;
 			}
@@ -642,6 +672,8 @@ public class HistoryManager
 			//carry huge quantities, so it is accumulated as a long.
 			long numBuysSeen = 0;
 			long totalBuyCost = 0;
+			//informational: the earliest buy funding this sell
+			Instant openedAt = null;
 			while (buyIdx < buys.size())
 			{
 				OfferEvent buy = buys.get(buyIdx);
@@ -649,17 +681,24 @@ public class HistoryManager
 
 				if (numBuysSeen >= sell.getCurrentQuantityInTrade())
 				{
+					if (openedAt == null) {
+						openedAt = buy.getTime();
+					}
 					//the leftover is bounded by the current buy's quantity, so it always fits an int
 					int leftOver = (int) (numBuysSeen - sell.getCurrentQuantityInTrade());
 					int amountTaken = buy.getCurrentQuantityInTrade() - leftOver;
 					totalBuyCost += buy.getValueOf(amountTaken);
 					buy.setCurrentQuantityInTrade(leftOver);
 					flips.add(new Flip((double) totalBuyCost / sell.getCurrentQuantityInTrade(), sell.getExactPrice(), sell.getCurrentQuantityInTrade(), sell.getTime(), false, !sell.isComplete())
-						.withSellTaxPerItem(sell.getTaxPaidPerItem()));
+						.withSellTaxPerItem(sell.getTaxPaidPerItem())
+						.withOpenedAt(openedAt));
 					break;
 				}
 				else
 				{
+					if (openedAt == null && buy.getCurrentQuantityInTrade() > 0) {
+						openedAt = buy.getTime();
+					}
 					totalBuyCost += buy.getTotalValue();
 					buyIdx++;
 				}
@@ -669,8 +708,20 @@ public class HistoryManager
 			if (buyIdx == buys.size() && numBuysSeen != 0)
 			{
 				flips.add(new Flip((double) totalBuyCost / numBuysSeen, sell.getExactPrice(), numBuysSeen, sell.getTime(), false, true)
-					.withSellTaxPerItem(sell.getTaxPaidPerItem()));
+					.withSellTaxPerItem(sell.getTaxPaidPerItem())
+					.withOpenedAt(openedAt != null ? openedAt : sell.getTime()));
+				if (unmatchedSink != null) {
+					//matching stops here: the rest of this sell and every later sell are unfunded
+					unmatchedSink.add(new UnmatchedSell(sell, sell.getCurrentQuantityInTrade() - numBuysSeen));
+					sells.subList(sellIdx + 1, sells.size()).stream()
+						.filter(later -> later.getCurrentQuantityInTrade() > 0)
+						.forEach(later -> unmatchedSink.add(new UnmatchedSell(later, later.getCurrentQuantityInTrade())));
+				}
 				break;
+			}
+			if (numBuysSeen == 0 && unmatchedSink != null && buyIdx == buys.size())
+			{
+				unmatchedSink.add(new UnmatchedSell(sell, sell.getCurrentQuantityInTrade()));
 			}
 		}
 

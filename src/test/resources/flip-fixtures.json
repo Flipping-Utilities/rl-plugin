@@ -105,7 +105,7 @@
             "sellTotal": 1200,
             "tax": 20,
             "profit": 180,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225660000,
             "marginCheck": false
           }
@@ -223,12 +223,19 @@
             "sellTotal": 1000,
             "tax": 20,
             "profit": 230,
-            "openedAt": null,
+            "openedAt": 1767225601000,
             "closedAt": 1767225600000,
             "marginCheck": false
           }
         ],
-        "unmatched": []
+        "unmatched": [
+          {
+            "accountId": "A",
+            "itemId": 4151,
+            "qty": 5,
+            "revenue": 1050
+          }
+        ]
       }
     },
     {
@@ -376,7 +383,7 @@
             "sellTotal": 1700,
             "tax": 32,
             "profit": 301,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225605000,
             "marginCheck": false
           },
@@ -388,7 +395,7 @@
             "sellTotal": 900,
             "tax": 18,
             "profit": 149,
-            "openedAt": null,
+            "openedAt": 1767225601000,
             "closedAt": 1767225609000,
             "marginCheck": false
           }
@@ -532,12 +539,19 @@
             "sellTotal": 400,
             "tax": 8,
             "profit": 92,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225601000,
             "marginCheck": false
           }
         ],
-        "unmatched": []
+        "unmatched": [
+          {
+            "accountId": "A",
+            "itemId": 4151,
+            "qty": 3,
+            "revenue": 601
+          }
+        ]
       }
     },
     {
@@ -671,7 +685,7 @@
             "sellTotal": 100,
             "tax": 2,
             "profit": -7,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225630000,
             "marginCheck": true
           },
@@ -683,7 +697,7 @@
             "sellTotal": 1040,
             "tax": 20,
             "profit": 20,
-            "openedAt": null,
+            "openedAt": 1767225660000,
             "closedAt": 1767225720000,
             "marginCheck": false
           }
@@ -827,7 +841,7 @@
             "sellTotal": 100,
             "tax": 2,
             "profit": -7,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225720000,
             "marginCheck": false
           }
@@ -923,7 +937,14 @@
       ],
       "expected": {
         "flips": [],
-        "unmatched": []
+        "unmatched": [
+          {
+            "accountId": "222",
+            "itemId": 4151,
+            "qty": 5,
+            "revenue": 600
+          }
+        ]
       }
     },
     {
@@ -1044,7 +1065,7 @@
             "sellTotal": 700,
             "tax": 10,
             "profit": 90,
-            "openedAt": null,
+            "openedAt": 1767225601000,
             "closedAt": 1767225602000,
             "marginCheck": false
           }
@@ -1204,7 +1225,7 @@
             "sellTotal": 700000000,
             "tax": 5000000,
             "profit": 95000000,
-            "openedAt": null,
+            "openedAt": 1704067200000,
             "closedAt": 1704067260000,
             "marginCheck": false
           },
@@ -1216,7 +1237,7 @@
             "sellTotal": 2998,
             "tax": 28,
             "profit": 970,
-            "openedAt": null,
+            "openedAt": 1704067320000,
             "closedAt": 1704067380000,
             "marginCheck": false
           }
@@ -1360,7 +1381,7 @@
             "sellTotal": 260000000,
             "tax": 5000000,
             "profit": -45000000,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225660000,
             "marginCheck": false
           }
@@ -1464,7 +1485,7 @@
             "sellTotal": 45,
             "tax": 0,
             "profit": 15,
-            "openedAt": null,
+            "openedAt": 1577836800000,
             "closedAt": 1577836860000,
             "marginCheck": false
           }
@@ -1568,7 +1589,7 @@
             "sellTotal": 11000000,
             "tax": 0,
             "profit": 1000000,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225660000,
             "marginCheck": false
           }
@@ -1700,7 +1721,7 @@
             "sellTotal": 480,
             "tax": 8,
             "profit": 72,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225601000,
             "marginCheck": false
           },
@@ -1712,7 +1733,7 @@
             "sellTotal": 330,
             "tax": 6,
             "profit": 27,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225601000,
             "marginCheck": false
           }
@@ -1856,7 +1877,7 @@
             "sellTotal": 260,
             "tax": 4,
             "profit": 56,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225600000,
             "marginCheck": false
           }
@@ -1988,7 +2009,7 @@
             "sellTotal": 600,
             "tax": 10,
             "profit": 90,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225610000,
             "marginCheck": false
           }
@@ -2075,7 +2096,7 @@
             "sellTotal": 600,
             "tax": 10,
             "profit": 90,
-            "openedAt": null,
+            "openedAt": 1767225600000,
             "closedAt": 1767225610000,
             "marginCheck": false
           },
@@ -2087,7 +2108,7 @@
             "sellTotal": 650,
             "tax": 10,
             "profit": 90,
-            "openedAt": null,
+            "openedAt": 1767225900000,
             "closedAt": 1767225800000,
             "marginCheck": false
           }
@@ -2240,7 +2261,7 @@
             "sellTotal": 1000,
             "tax": 20,
             "profit": 230,
-            "openedAt": null,
+            "openedAt": 1767225601000,
             "closedAt": 1767225600000,
             "marginCheck": false
           },

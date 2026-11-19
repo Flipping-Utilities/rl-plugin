@@ -211,7 +211,7 @@ public class FlipFixturesGenerator
 			flip("A", WHIP, 2, 200, 260, 4, T0, T0, false));
 
 		// --- hybrid: legacy before the cutover, v2 after; v2 replays the pre-cutover trades.
-		// legacy on [b1, s1]: 500 / 600 (unit 120 -> tax 10) -> 90, no openedAt.
+		// legacy on [b1, s1]: 500 / 600 (unit 120 -> tax 10) -> 90, opened by b1.
 		// v2 replay: s1 consumed b1 before the cutover, so s2 (after it) has no lot -> unmatched 650.
 		long cutover = T0 + 100_000;
 		List<FixtureTrade> hybrid = list(
@@ -220,7 +220,7 @@ public class FlipFixturesGenerator
 			t("hy-s2", "A", WHIP, false, 5, 650, Trade.COMPLETE, T0 + 200_000, 10),
 			t("hy-b2", "A", WHIP, true, 5, 550, Trade.COMPLETE, T0 + 300_000, 10));
 		add(file, "hybrid replays v2 before the cutover", hybrid, "hybrid", cutover,
-			legacyFlip("A", WHIP, 5, 500, 600, 10, T0 + 10_000),
+			legacyFlip("A", WHIP, 5, 500, 600, 10, T0, T0 + 10_000),
 			unmatched("A", WHIP, 5, 650));
 		add(file, "hybrid replays v2 before the cutover", hybrid, "legacy", null);
 		add(file, "hybrid replays v2 before the cutover", hybrid, "fifo_v2", null,
@@ -235,7 +235,7 @@ public class FlipFixturesGenerator
 			t("ho-b1", "A", WHIP, true, 5, 750, Trade.COMPLETE, T0 + 1000, 10),
 			t("ho-s2", "A", WHIP, false, 5, 1050, Trade.COMPLETE, T0 + 200_000, 10));
 		add(file, "hybrid with a legacy look-ahead buy", hybridOverlap, "hybrid", cutover,
-			legacyFlip("A", WHIP, 5, 750, 1000, 20, T0),
+			legacyFlip("A", WHIP, 5, 750, 1000, 20, T0 + 1000, T0),
 			flip("A", WHIP, 5, 750, 1050, 20, T0 + 1000, T0 + 200_000, false));
 
 		// --- hybrid with a margin check after the cutover
@@ -330,9 +330,9 @@ public class FlipFixturesGenerator
 		return new ComputedFlip(account, item, qty, buy, sell, tax, sell - tax - buy, opened, closed, margin);
 	}
 
-	private static ComputedFlip legacyFlip(String account, int item, long qty, long buy, long sell, long tax, long closed)
+	private static ComputedFlip legacyFlip(String account, int item, long qty, long buy, long sell, long tax, long opened, long closed)
 	{
-		return new ComputedFlip(account, item, qty, buy, sell, tax, sell - tax - buy, null, closed, false);
+		return new ComputedFlip(account, item, qty, buy, sell, tax, sell - tax - buy, opened, closed, false);
 	}
 
 	private static UnmatchedSale unmatched(String account, int item, long qty, long revenue)

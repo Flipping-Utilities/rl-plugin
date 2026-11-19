@@ -44,13 +44,15 @@ public class FlipCalculatorTest
 	}
 
 	@Test
-	public void hybridWithoutCutoverIsFifoV2()
+	public void hybridWithoutCutoverIsLegacy()
 	{
-		Trade b = trade("b", true, 5, 500, 1_767_225_600_000L);
-		Trade s = trade("s", false, 5, 600, 1_767_225_660_000L);
+		//sell before buy: legacy funds it with the later buy, v2 wouldn't
+		Trade s = trade("s", false, 5, 600, 1_767_225_600_000L);
+		Trade b = trade("b", true, 5, 500, 1_767_225_660_000L);
 		FlipReport hybrid = FlipCalculator.compute(FlipAlgorithm.HYBRID, null, Arrays.asList(b, s));
-		FlipReport v2 = FlipCalculator.compute(FlipAlgorithm.FIFO_V2, null, Arrays.asList(b, s));
-		assertEquals(v2.getFlips(), hybrid.getFlips());
+		FlipReport legacy = FlipCalculator.compute(FlipAlgorithm.LEGACY, null, Arrays.asList(b, s));
+		assertEquals(1, hybrid.getFlips().size());
+		assertEquals(legacy.getFlips(), hybrid.getFlips());
 		assertTrue(hybrid.getUnmatched().isEmpty());
 	}
 

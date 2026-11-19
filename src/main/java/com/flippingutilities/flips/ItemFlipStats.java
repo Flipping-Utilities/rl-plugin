@@ -53,7 +53,8 @@ public class ItemFlipStats
 				stats.addV2(included, startOfInterval, Long.MIN_VALUE);
 				break;
 			case HYBRID:
-				long cutover = hybridCutover == null ? Long.MIN_VALUE : hybridCutover.toEpochMilli();
+				//no cutover yet: everything is legacy
+				long cutover = hybridCutover == null ? Long.MAX_VALUE : hybridCutover.toEpochMilli();
 				stats.addLegacy(inInterval.stream().filter(o -> o.getTime().toEpochMilli() < cutover).collect(Collectors.toList()));
 				stats.addV2(included, startOfInterval, cutover);
 				break;

@@ -1,0 +1,3547 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "simple flip [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 100000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 110000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 100,
+            "buyTotal": 100000,
+            "sellTotal": 110000,
+            "tax": 2200,
+            "profit": 7800,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "simple flip [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 100000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 110000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 100,
+            "buyTotal": 100000,
+            "sellTotal": 110000,
+            "tax": 2200,
+            "profit": 7800,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "simple flip [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767232800000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 100000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 110000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 100,
+            "buyTotal": 100000,
+            "sellTotal": 110000,
+            "tax": 2200,
+            "profit": 7800,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "margin check pair then regular flip [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1050,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 1,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 1000,
+          "state": "COMPLETE",
+          "createdAt": 1767225560000,
+          "updatedAt": 1767225620000,
+          "ticksToFirstFill": 2,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 50,
+          "spent": 50000,
+          "state": "COMPLETE",
+          "createdAt": 1767225840000,
+          "updatedAt": 1767225900000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 50,
+          "spent": 52000,
+          "state": "COMPLETE",
+          "createdAt": 1767227340000,
+          "updatedAt": 1767227400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1050,
+            "sellTotal": 1000,
+            "tax": 20,
+            "profit": -70,
+            "openedAt": 1767225600000,
+            "closedAt": 1767225620000,
+            "marginCheck": true
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 50,
+            "buyTotal": 50000,
+            "sellTotal": 52000,
+            "tax": 1000,
+            "profit": 1000,
+            "openedAt": 1767225900000,
+            "closedAt": 1767227400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "margin check pair then regular flip [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1050,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 1,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 1000,
+          "state": "COMPLETE",
+          "createdAt": 1767225560000,
+          "updatedAt": 1767225620000,
+          "ticksToFirstFill": 2,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 50,
+          "spent": 50000,
+          "state": "COMPLETE",
+          "createdAt": 1767225840000,
+          "updatedAt": 1767225900000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 50,
+          "spent": 52000,
+          "state": "COMPLETE",
+          "createdAt": 1767227340000,
+          "updatedAt": 1767227400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1050,
+            "sellTotal": 1000,
+            "tax": 20,
+            "profit": -70,
+            "openedAt": 1767225600000,
+            "closedAt": 1767225620000,
+            "marginCheck": true
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 50,
+            "buyTotal": 50000,
+            "sellTotal": 52000,
+            "tax": 1000,
+            "profit": 1000,
+            "openedAt": 1767225900000,
+            "closedAt": 1767227400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "margin check pair then regular flip [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767226200000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1050,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 1,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000004",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 1000,
+          "state": "COMPLETE",
+          "createdAt": 1767225560000,
+          "updatedAt": 1767225620000,
+          "ticksToFirstFill": 2,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 50,
+          "spent": 50000,
+          "state": "COMPLETE",
+          "createdAt": 1767225840000,
+          "updatedAt": 1767225900000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000006",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 50,
+          "spent": 52000,
+          "state": "COMPLETE",
+          "createdAt": 1767227340000,
+          "updatedAt": 1767227400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1050,
+            "sellTotal": 1000,
+            "tax": 20,
+            "profit": -70,
+            "openedAt": 1767225600000,
+            "closedAt": 1767225620000,
+            "marginCheck": true
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 50,
+            "buyTotal": 50000,
+            "sellTotal": 52000,
+            "tax": 1000,
+            "profit": 1000,
+            "openedAt": 1767225900000,
+            "closedAt": 1767227400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "unpaired margin checks return to the pool [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000007",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 990,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 1,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000008",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1060,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000009",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 1010,
+          "state": "COMPLETE",
+          "createdAt": 1767225720000,
+          "updatedAt": 1767225780000,
+          "ticksToFirstFill": 2,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000010",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767225780000,
+          "updatedAt": 1767225840000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000011",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 10600,
+          "state": "COMPLETE",
+          "createdAt": 1767226140000,
+          "updatedAt": 1767226200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000012",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1000,
+          "state": "CANCELLED",
+          "createdAt": 1767226200000,
+          "updatedAt": 1767226260000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1060,
+            "sellTotal": 990,
+            "tax": 19,
+            "profit": -89,
+            "openedAt": 1767225660000,
+            "closedAt": 1767225600000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1000,
+            "sellTotal": 1010,
+            "tax": 20,
+            "profit": -10,
+            "openedAt": 1767225840000,
+            "closedAt": 1767225780000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 10600,
+            "tax": 210,
+            "profit": 390,
+            "openedAt": 1767225840000,
+            "closedAt": 1767226200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "unpaired margin checks return to the pool [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000007",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 990,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 1,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000008",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1060,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000009",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 1010,
+          "state": "COMPLETE",
+          "createdAt": 1767225720000,
+          "updatedAt": 1767225780000,
+          "ticksToFirstFill": 2,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000010",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767225780000,
+          "updatedAt": 1767225840000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000011",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 10600,
+          "state": "COMPLETE",
+          "createdAt": 1767226140000,
+          "updatedAt": 1767226200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000012",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1000,
+          "state": "CANCELLED",
+          "createdAt": 1767226200000,
+          "updatedAt": 1767226260000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1060,
+            "sellTotal": 1010,
+            "tax": 20,
+            "profit": -70,
+            "openedAt": 1767225660000,
+            "closedAt": 1767225780000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 10600,
+            "tax": 210,
+            "profit": 390,
+            "openedAt": 1767225840000,
+            "closedAt": 1767226200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "revenue": 990
+          }
+        ]
+      }
+    },
+    {
+      "name": "unpaired margin checks return to the pool [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767225900000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000007",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 990,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 1,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000008",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1060,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000009",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 1010,
+          "state": "COMPLETE",
+          "createdAt": 1767225720000,
+          "updatedAt": 1767225780000,
+          "ticksToFirstFill": 2,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000010",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767225780000,
+          "updatedAt": 1767225840000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000011",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 10600,
+          "state": "COMPLETE",
+          "createdAt": 1767226140000,
+          "updatedAt": 1767226200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000012",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 1000,
+          "state": "CANCELLED",
+          "createdAt": 1767226200000,
+          "updatedAt": 1767226260000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1060,
+            "sellTotal": 990,
+            "tax": 19,
+            "profit": -89,
+            "openedAt": 1767225660000,
+            "closedAt": 1767225600000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "buyTotal": 1000,
+            "sellTotal": 1010,
+            "tax": 20,
+            "profit": -10,
+            "openedAt": 1767225840000,
+            "closedAt": 1767225780000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 10600,
+            "tax": 210,
+            "profit": 390,
+            "openedAt": 1767225840000,
+            "closedAt": 1767226200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "partial fills and fractional averages [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000013",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 3,
+          "spent": 13,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000014",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 7,
+          "spent": 30,
+          "state": "CANCELLED",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000015",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 23,
+          "state": "COMPLETE",
+          "createdAt": 1767226140000,
+          "updatedAt": 1767226200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000016",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 30,
+          "spent": 3001,
+          "state": "ACTIVE",
+          "createdAt": 1767226740000,
+          "updatedAt": 1767226800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000017",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": false,
+          "filledQty": 25,
+          "spent": 2777,
+          "state": "ACTIVE",
+          "createdAt": 1767227340000,
+          "updatedAt": 1767227400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 561,
+            "qty": 4,
+            "buyTotal": 17,
+            "sellTotal": 23,
+            "tax": 0,
+            "profit": 6,
+            "openedAt": 1767225600000,
+            "closedAt": 1767226200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 561,
+            "qty": 25,
+            "buyTotal": 1927,
+            "sellTotal": 2777,
+            "tax": 50,
+            "profit": 800,
+            "openedAt": 1767225660000,
+            "closedAt": 1767227400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "partial fills and fractional averages [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000013",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 3,
+          "spent": 13,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000014",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 7,
+          "spent": 30,
+          "state": "CANCELLED",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000015",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 23,
+          "state": "COMPLETE",
+          "createdAt": 1767226140000,
+          "updatedAt": 1767226200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000016",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 30,
+          "spent": 3001,
+          "state": "ACTIVE",
+          "createdAt": 1767226740000,
+          "updatedAt": 1767226800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000017",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": false,
+          "filledQty": 25,
+          "spent": 2777,
+          "state": "ACTIVE",
+          "createdAt": 1767227340000,
+          "updatedAt": 1767227400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 561,
+            "qty": 4,
+            "buyTotal": 17,
+            "sellTotal": 23,
+            "tax": 0,
+            "profit": 6,
+            "openedAt": 1767225600000,
+            "closedAt": 1767226200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 561,
+            "qty": 25,
+            "buyTotal": 1926,
+            "sellTotal": 2777,
+            "tax": 50,
+            "profit": 801,
+            "openedAt": 1767225660000,
+            "closedAt": 1767227400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "partial fills and fractional averages [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767227100000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000013",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 3,
+          "spent": 13,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000014",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 7,
+          "spent": 30,
+          "state": "CANCELLED",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000015",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 23,
+          "state": "COMPLETE",
+          "createdAt": 1767226140000,
+          "updatedAt": 1767226200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000016",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": true,
+          "filledQty": 30,
+          "spent": 3001,
+          "state": "ACTIVE",
+          "createdAt": 1767226740000,
+          "updatedAt": 1767226800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000017",
+          "accountId": "1000000000000000001",
+          "itemId": 561,
+          "isBuy": false,
+          "filledQty": 25,
+          "spent": 2777,
+          "state": "ACTIVE",
+          "createdAt": 1767227340000,
+          "updatedAt": 1767227400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 561,
+            "qty": 4,
+            "buyTotal": 17,
+            "sellTotal": 23,
+            "tax": 0,
+            "profit": 6,
+            "openedAt": 1767225600000,
+            "closedAt": 1767226200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 561,
+            "qty": 25,
+            "buyTotal": 1926,
+            "sellTotal": 2777,
+            "tax": 50,
+            "profit": 801,
+            "openedAt": 1767225660000,
+            "closedAt": 1767227400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "multi-account: no cross-account matching [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000018",
+          "accountId": "1000000000000000001",
+          "itemId": 11832,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 1000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000019",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 1200000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000020",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 500000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000021",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 560000,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000022",
+          "accountId": "1000000000000000001",
+          "itemId": 11834,
+          "isBuy": true,
+          "filledQty": 4,
+          "spent": 400000,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "18446744073709551615",
+            "itemId": 11832,
+            "qty": 5,
+            "buyTotal": 500000,
+            "sellTotal": 600000,
+            "tax": 12000,
+            "profit": 88000,
+            "openedAt": 1767232800000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "18446744073709551615",
+            "itemId": 11832,
+            "qty": 10,
+            "revenue": 1160000
+          }
+        ]
+      }
+    },
+    {
+      "name": "multi-account: no cross-account matching [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000018",
+          "accountId": "1000000000000000001",
+          "itemId": 11832,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 1000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000019",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 1200000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000020",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 500000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000021",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 560000,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000022",
+          "accountId": "1000000000000000001",
+          "itemId": 11834,
+          "isBuy": true,
+          "filledQty": 4,
+          "spent": 400000,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "18446744073709551615",
+            "itemId": 11832,
+            "qty": 5,
+            "buyTotal": 500000,
+            "sellTotal": 560000,
+            "tax": 11200,
+            "profit": 48800,
+            "openedAt": 1767232800000,
+            "closedAt": 1767236400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "18446744073709551615",
+            "itemId": 11832,
+            "qty": 10,
+            "revenue": 1200000
+          }
+        ]
+      }
+    },
+    {
+      "name": "multi-account: no cross-account matching [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767234600000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000018",
+          "accountId": "1000000000000000001",
+          "itemId": 11832,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 1000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000019",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 1200000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000020",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 500000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000021",
+          "accountId": "18446744073709551615",
+          "itemId": 11832,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 560000,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000022",
+          "accountId": "1000000000000000001",
+          "itemId": 11834,
+          "isBuy": true,
+          "filledQty": 4,
+          "spent": 400000,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "18446744073709551615",
+            "itemId": 11832,
+            "qty": 5,
+            "buyTotal": 500000,
+            "sellTotal": 600000,
+            "tax": 12000,
+            "profit": 88000,
+            "openedAt": 1767232800000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "18446744073709551615",
+            "itemId": 11832,
+            "qty": 5,
+            "buyTotal": 500000,
+            "sellTotal": 560000,
+            "tax": 11200,
+            "profit": 48800,
+            "openedAt": 1767232800000,
+            "closedAt": 1767236400000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "18446744073709551615",
+            "itemId": 11832,
+            "qty": 5,
+            "revenue": 600000
+          }
+        ]
+      }
+    },
+    {
+      "name": "buy after sell: legacy matches it, v2 does not [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000023",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 12000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000024",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000025",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 6500,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 12000,
+            "tax": 240,
+            "profit": 1760,
+            "openedAt": 1767229200000,
+            "closedAt": 1767225600000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 5,
+            "revenue": 6500
+          }
+        ]
+      }
+    },
+    {
+      "name": "buy after sell: legacy matches it, v2 does not [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000023",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 12000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000024",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000025",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 6500,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 5,
+            "buyTotal": 5000,
+            "sellTotal": 6500,
+            "tax": 130,
+            "profit": 1370,
+            "openedAt": 1767229200000,
+            "closedAt": 1767232800000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "revenue": 12000
+          }
+        ]
+      }
+    },
+    {
+      "name": "buy after sell: legacy matches it, v2 does not [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767231000000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000023",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 12000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000024",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000025",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 6500,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 12000,
+            "tax": 240,
+            "profit": 1760,
+            "openedAt": 1767229200000,
+            "closedAt": 1767225600000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 5,
+            "buyTotal": 5000,
+            "sellTotal": 6500,
+            "tax": 130,
+            "profit": 1370,
+            "openedAt": 1767229200000,
+            "closedAt": 1767232800000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "legacy stops matching once buys run out [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000026",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000027",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 3,
+          "spent": 3600,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000028",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 4800,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000029",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 2,
+          "spent": 2400,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000030",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 900,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 3,
+            "buyTotal": 3000,
+            "sellTotal": 3600,
+            "tax": 72,
+            "profit": 528,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 3,
+            "buyTotal": 2900,
+            "sellTotal": 3600,
+            "tax": 72,
+            "profit": 628,
+            "openedAt": 1767225600000,
+            "closedAt": 1767232800000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 3,
+            "revenue": 3600
+          }
+        ]
+      }
+    },
+    {
+      "name": "legacy stops matching once buys run out [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000026",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000027",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 3,
+          "spent": 3600,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000028",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 4800,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000029",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 2,
+          "spent": 2400,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000030",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 900,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 3,
+            "buyTotal": 3000,
+            "sellTotal": 3600,
+            "tax": 72,
+            "profit": 528,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 2,
+            "buyTotal": 2000,
+            "sellTotal": 2400,
+            "tax": 48,
+            "profit": 352,
+            "openedAt": 1767225600000,
+            "closedAt": 1767232800000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 4,
+            "revenue": 4800
+          }
+        ]
+      }
+    },
+    {
+      "name": "legacy stops matching once buys run out [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767234600000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000026",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000027",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 3,
+          "spent": 3600,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000028",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 4800,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000029",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 2,
+          "spent": 2400,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000030",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 900,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 3,
+            "buyTotal": 3000,
+            "sellTotal": 3600,
+            "tax": 72,
+            "profit": 528,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 2,
+            "buyTotal": 2000,
+            "sellTotal": 2400,
+            "tax": 48,
+            "profit": 352,
+            "openedAt": 1767225600000,
+            "closedAt": 1767232800000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 4,
+            "revenue": 4800
+          }
+        ]
+      }
+    },
+    {
+      "name": "excluded and deleted trades are ignored [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000031",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000032",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 10,
+          "excluded": true,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000033",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 13000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000034",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 99000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": true
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000035",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 500,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": true
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000036",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 700,
+          "state": "COMPLETE",
+          "createdAt": 1767236350000,
+          "updatedAt": 1767236410000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 13000,
+            "tax": 260,
+            "profit": 2740,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "revenue": 700
+          }
+        ]
+      }
+    },
+    {
+      "name": "excluded and deleted trades are ignored [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000031",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000032",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 10,
+          "excluded": true,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000033",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 13000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000034",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 99000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": true
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000035",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 500,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": true
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000036",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 700,
+          "state": "COMPLETE",
+          "createdAt": 1767236350000,
+          "updatedAt": 1767236410000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 13000,
+            "tax": 260,
+            "profit": 2740,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "revenue": 700
+          }
+        ]
+      }
+    },
+    {
+      "name": "excluded and deleted trades are ignored [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767231000000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000031",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000032",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767225660000,
+          "ticksToFirstFill": 10,
+          "excluded": true,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000033",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 13000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000034",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 10,
+          "spent": 99000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": true
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000035",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 500,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": true
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000036",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 700,
+          "state": "COMPLETE",
+          "createdAt": 1767236350000,
+          "updatedAt": 1767236410000,
+          "ticksToFirstFill": 0,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 10,
+            "buyTotal": 10000,
+            "sellTotal": 13000,
+            "tax": 260,
+            "profit": 2740,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 1,
+            "revenue": 700
+          }
+        ]
+      }
+    },
+    {
+      "name": "hybrid cutover keeps legacy numbers before it [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767236400000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000037",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 4400,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000038",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 10,
+          "spent": 10000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000039",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 4800,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000040",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 4,
+          "spent": 5200,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000041",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 2,
+          "spent": 2100,
+          "state": "COMPLETE",
+          "createdAt": 1767243540000,
+          "updatedAt": 1767243600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000042",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 3,
+          "spent": 3900,
+          "state": "COMPLETE",
+          "createdAt": 1767247140000,
+          "updatedAt": 1767247200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 4,
+            "buyTotal": 4000,
+            "sellTotal": 4400,
+            "tax": 88,
+            "profit": 312,
+            "openedAt": 1767229200000,
+            "closedAt": 1767225600000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 4,
+            "buyTotal": 4000,
+            "sellTotal": 4800,
+            "tax": 96,
+            "profit": 704,
+            "openedAt": 1767229200000,
+            "closedAt": 1767232800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 4,
+            "buyTotal": 4000,
+            "sellTotal": 5200,
+            "tax": 104,
+            "profit": 1096,
+            "openedAt": 1767229200000,
+            "closedAt": 1767240000000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 3,
+            "buyTotal": 3050,
+            "sellTotal": 3900,
+            "tax": 78,
+            "profit": 772,
+            "openedAt": 1767229200000,
+            "closedAt": 1767247200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "hybrid without a cutover is legacy [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": null,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000043",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 2,
+          "spent": 2200,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000044",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 2,
+          "spent": 2000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 2,
+            "buyTotal": 2000,
+            "sellTotal": 2200,
+            "tax": 44,
+            "profit": 156,
+            "openedAt": 1767229200000,
+            "closedAt": 1767225600000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "big numbers: totals above 2^31 and the 5m tax cap [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000045",
+          "accountId": "1000000000000000001",
+          "itemId": 20997,
+          "isBuy": true,
+          "filledQty": 2000,
+          "spent": 4000000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000046",
+          "accountId": "1000000000000000001",
+          "itemId": 20997,
+          "isBuy": false,
+          "filledQty": 2000,
+          "spent": 4400000000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000047",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": true,
+          "filledQty": 20,
+          "spent": 6000000000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000048",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": false,
+          "filledQty": 20,
+          "spent": 6400000000,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000049",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": true,
+          "filledQty": 3,
+          "spent": 7000000001,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000050",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": false,
+          "filledQty": 2,
+          "spent": 4700000001,
+          "state": "COMPLETE",
+          "createdAt": 1767243540000,
+          "updatedAt": 1767243600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 20997,
+            "qty": 2000,
+            "buyTotal": 4000000000,
+            "sellTotal": 4400000000,
+            "tax": 88000000,
+            "profit": 312000000,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 22486,
+            "qty": 20,
+            "buyTotal": 6000000000,
+            "sellTotal": 6400000000,
+            "tax": 100000000,
+            "profit": 300000000,
+            "openedAt": 1767232800000,
+            "closedAt": 1767236400000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 22486,
+            "qty": 2,
+            "buyTotal": 4666666667,
+            "sellTotal": 4700000001,
+            "tax": 10000000,
+            "profit": 23333334,
+            "openedAt": 1767240000000,
+            "closedAt": 1767243600000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "big numbers: totals above 2^31 and the 5m tax cap [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000045",
+          "accountId": "1000000000000000001",
+          "itemId": 20997,
+          "isBuy": true,
+          "filledQty": 2000,
+          "spent": 4000000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000046",
+          "accountId": "1000000000000000001",
+          "itemId": 20997,
+          "isBuy": false,
+          "filledQty": 2000,
+          "spent": 4400000000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000047",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": true,
+          "filledQty": 20,
+          "spent": 6000000000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000048",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": false,
+          "filledQty": 20,
+          "spent": 6400000000,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000049",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": true,
+          "filledQty": 3,
+          "spent": 7000000001,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000050",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": false,
+          "filledQty": 2,
+          "spent": 4700000001,
+          "state": "COMPLETE",
+          "createdAt": 1767243540000,
+          "updatedAt": 1767243600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 20997,
+            "qty": 2000,
+            "buyTotal": 4000000000,
+            "sellTotal": 4400000000,
+            "tax": 88000000,
+            "profit": 312000000,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 22486,
+            "qty": 20,
+            "buyTotal": 6000000000,
+            "sellTotal": 6400000000,
+            "tax": 100000000,
+            "profit": 300000000,
+            "openedAt": 1767232800000,
+            "closedAt": 1767236400000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 22486,
+            "qty": 2,
+            "buyTotal": 4666666667,
+            "sellTotal": 4700000001,
+            "tax": 10000000,
+            "profit": 23333334,
+            "openedAt": 1767240000000,
+            "closedAt": 1767243600000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "big numbers: totals above 2^31 and the 5m tax cap [hybrid]",
+      "algorithm": "hybrid",
+      "hybridCutoverAt": 1767234600000,
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000045",
+          "accountId": "1000000000000000001",
+          "itemId": 20997,
+          "isBuy": true,
+          "filledQty": 2000,
+          "spent": 4000000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000046",
+          "accountId": "1000000000000000001",
+          "itemId": 20997,
+          "isBuy": false,
+          "filledQty": 2000,
+          "spent": 4400000000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000047",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": true,
+          "filledQty": 20,
+          "spent": 6000000000,
+          "state": "COMPLETE",
+          "createdAt": 1767232740000,
+          "updatedAt": 1767232800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000048",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": false,
+          "filledQty": 20,
+          "spent": 6400000000,
+          "state": "COMPLETE",
+          "createdAt": 1767236340000,
+          "updatedAt": 1767236400000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000049",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": true,
+          "filledQty": 3,
+          "spent": 7000000001,
+          "state": "COMPLETE",
+          "createdAt": 1767239940000,
+          "updatedAt": 1767240000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000050",
+          "accountId": "1000000000000000001",
+          "itemId": 22486,
+          "isBuy": false,
+          "filledQty": 2,
+          "spent": 4700000001,
+          "state": "COMPLETE",
+          "createdAt": 1767243540000,
+          "updatedAt": 1767243600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 20997,
+            "qty": 2000,
+            "buyTotal": 4000000000,
+            "sellTotal": 4400000000,
+            "tax": 88000000,
+            "profit": 312000000,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 22486,
+            "qty": 20,
+            "buyTotal": 6000000000,
+            "sellTotal": 6400000000,
+            "tax": 100000000,
+            "profit": 300000000,
+            "openedAt": 1767232800000,
+            "closedAt": 1767236400000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 22486,
+            "qty": 2,
+            "buyTotal": 4666666667,
+            "sellTotal": 4700000001,
+            "tax": 10000000,
+            "profit": 23333334,
+            "openedAt": 1767240000000,
+            "closedAt": 1767243600000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "tax history and exemptions [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000051",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 100000,
+          "state": "COMPLETE",
+          "createdAt": 1609459140000,
+          "updatedAt": 1609459200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000052",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 150000,
+          "state": "COMPLETE",
+          "createdAt": 1609462740000,
+          "updatedAt": 1609462800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000053",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 100000,
+          "state": "COMPLETE",
+          "createdAt": 1704067140000,
+          "updatedAt": 1704067200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000054",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 150000,
+          "state": "COMPLETE",
+          "createdAt": 1704070740000,
+          "updatedAt": 1704070800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000055",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 20000,
+          "state": "COMPLETE",
+          "createdAt": 1704067140000,
+          "updatedAt": 1704067200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000056",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 25000,
+          "state": "COMPLETE",
+          "createdAt": 1704070740000,
+          "updatedAt": 1704070800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000057",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 20000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000058",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 25000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000059",
+          "accountId": "1000000000000000001",
+          "itemId": 13190,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 10000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000060",
+          "accountId": "1000000000000000001",
+          "itemId": 13190,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 11000000,
+          "state": "COMPLETE",
+          "createdAt": 1767311940000,
+          "updatedAt": 1767312000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000061",
+          "accountId": "1000000000000000001",
+          "itemId": 27277,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 400000000,
+          "state": "COMPLETE",
+          "createdAt": 1704067140000,
+          "updatedAt": 1704067200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000062",
+          "accountId": "1000000000000000001",
+          "itemId": 27277,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 499999999,
+          "state": "COMPLETE",
+          "createdAt": 1704070740000,
+          "updatedAt": 1704070800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 2,
+            "qty": 100,
+            "buyTotal": 100000,
+            "sellTotal": 150000,
+            "tax": 0,
+            "profit": 50000,
+            "openedAt": 1609459200000,
+            "closedAt": 1609462800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 2,
+            "qty": 100,
+            "buyTotal": 100000,
+            "sellTotal": 150000,
+            "tax": 1500,
+            "profit": 48500,
+            "openedAt": 1704067200000,
+            "closedAt": 1704070800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 379,
+            "qty": 100,
+            "buyTotal": 20000,
+            "sellTotal": 25000,
+            "tax": 200,
+            "profit": 4800,
+            "openedAt": 1704067200000,
+            "closedAt": 1704070800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 27277,
+            "qty": 1,
+            "buyTotal": 400000000,
+            "sellTotal": 499999999,
+            "tax": 4999999,
+            "profit": 95000000,
+            "openedAt": 1704067200000,
+            "closedAt": 1704070800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 379,
+            "qty": 100,
+            "buyTotal": 20000,
+            "sellTotal": 25000,
+            "tax": 0,
+            "profit": 5000,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 13190,
+            "qty": 1,
+            "buyTotal": 10000000,
+            "sellTotal": 11000000,
+            "tax": 0,
+            "profit": 1000000,
+            "openedAt": 1767225600000,
+            "closedAt": 1767312000000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "tax history and exemptions [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000051",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 100000,
+          "state": "COMPLETE",
+          "createdAt": 1609459140000,
+          "updatedAt": 1609459200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000052",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 150000,
+          "state": "COMPLETE",
+          "createdAt": 1609462740000,
+          "updatedAt": 1609462800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000053",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 100000,
+          "state": "COMPLETE",
+          "createdAt": 1704067140000,
+          "updatedAt": 1704067200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000054",
+          "accountId": "1000000000000000001",
+          "itemId": 2,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 150000,
+          "state": "COMPLETE",
+          "createdAt": 1704070740000,
+          "updatedAt": 1704070800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000055",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 20000,
+          "state": "COMPLETE",
+          "createdAt": 1704067140000,
+          "updatedAt": 1704067200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000056",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 25000,
+          "state": "COMPLETE",
+          "createdAt": 1704070740000,
+          "updatedAt": 1704070800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000057",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": true,
+          "filledQty": 100,
+          "spent": 20000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000058",
+          "accountId": "1000000000000000001",
+          "itemId": 379,
+          "isBuy": false,
+          "filledQty": 100,
+          "spent": 25000,
+          "state": "COMPLETE",
+          "createdAt": 1767229140000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000059",
+          "accountId": "1000000000000000001",
+          "itemId": 13190,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 10000000,
+          "state": "COMPLETE",
+          "createdAt": 1767225540000,
+          "updatedAt": 1767225600000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000060",
+          "accountId": "1000000000000000001",
+          "itemId": 13190,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 11000000,
+          "state": "COMPLETE",
+          "createdAt": 1767311940000,
+          "updatedAt": 1767312000000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000061",
+          "accountId": "1000000000000000001",
+          "itemId": 27277,
+          "isBuy": true,
+          "filledQty": 1,
+          "spent": 400000000,
+          "state": "COMPLETE",
+          "createdAt": 1704067140000,
+          "updatedAt": 1704067200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000062",
+          "accountId": "1000000000000000001",
+          "itemId": 27277,
+          "isBuy": false,
+          "filledQty": 1,
+          "spent": 499999999,
+          "state": "COMPLETE",
+          "createdAt": 1704070740000,
+          "updatedAt": 1704070800000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 2,
+            "qty": 100,
+            "buyTotal": 100000,
+            "sellTotal": 150000,
+            "tax": 0,
+            "profit": 50000,
+            "openedAt": 1609459200000,
+            "closedAt": 1609462800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 2,
+            "qty": 100,
+            "buyTotal": 100000,
+            "sellTotal": 150000,
+            "tax": 1500,
+            "profit": 48500,
+            "openedAt": 1704067200000,
+            "closedAt": 1704070800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 379,
+            "qty": 100,
+            "buyTotal": 20000,
+            "sellTotal": 25000,
+            "tax": 200,
+            "profit": 4800,
+            "openedAt": 1704067200000,
+            "closedAt": 1704070800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 27277,
+            "qty": 1,
+            "buyTotal": 400000000,
+            "sellTotal": 499999999,
+            "tax": 4999999,
+            "profit": 95000000,
+            "openedAt": 1704067200000,
+            "closedAt": 1704070800000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 379,
+            "qty": 100,
+            "buyTotal": 20000,
+            "sellTotal": 25000,
+            "tax": 0,
+            "profit": 5000,
+            "openedAt": 1767225600000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          },
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 13190,
+            "qty": 1,
+            "buyTotal": 10000000,
+            "sellTotal": 11000000,
+            "tax": 0,
+            "profit": 1000000,
+            "openedAt": 1767225600000,
+            "closedAt": 1767312000000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "same timestamp: v2 books the buy first [legacy]",
+      "algorithm": "legacy",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000063",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 5500,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000064",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767227400000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 5,
+            "buyTotal": 5000,
+            "sellTotal": 5500,
+            "tax": 110,
+            "profit": 390,
+            "openedAt": 1767229200000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    },
+    {
+      "name": "same timestamp: v2 books the buy first [fifo_v2]",
+      "algorithm": "fifo_v2",
+      "trades": [
+        {
+          "id": "00000000-0000-4000-8000-000000000063",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": false,
+          "filledQty": 5,
+          "spent": 5500,
+          "state": "COMPLETE",
+          "createdAt": 1767225600000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000064",
+          "accountId": "1000000000000000001",
+          "itemId": 4151,
+          "isBuy": true,
+          "filledQty": 5,
+          "spent": 5000,
+          "state": "COMPLETE",
+          "createdAt": 1767227400000,
+          "updatedAt": 1767229200000,
+          "ticksToFirstFill": 10,
+          "excluded": false,
+          "deleted": false
+        }
+      ],
+      "expected": {
+        "flips": [
+          {
+            "accountId": "1000000000000000001",
+            "itemId": 4151,
+            "qty": 5,
+            "buyTotal": 5000,
+            "sellTotal": 5500,
+            "tax": 110,
+            "profit": 390,
+            "openedAt": 1767229200000,
+            "closedAt": 1767229200000,
+            "marginCheck": false
+          }
+        ],
+        "unmatched": []
+      }
+    }
+  ]
+}

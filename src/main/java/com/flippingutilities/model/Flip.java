@@ -57,6 +57,12 @@ public class Flip
 	 */
 	@EqualsAndHashCode.Exclude
 	long sellTaxPerItem;
+	/**
+	 * Time of the earliest buy that funds this flip (the sell's time when no buy does). Informational, like
+	 * {@link #sellTaxPerItem}.
+	 */
+	@EqualsAndHashCode.Exclude
+	Instant openedAt;
 
 	public Flip(double buyPrice, double sellPrice, long quantity, Instant time, boolean marginCheck, boolean ongoing)
 	{
@@ -71,6 +77,12 @@ public class Flip
 	Flip withSellTaxPerItem(long taxPerItem)
 	{
 		this.sellTaxPerItem = taxPerItem;
+		return this;
+	}
+
+	Flip withOpenedAt(Instant openedAt)
+	{
+		this.openedAt = openedAt;
 		return this;
 	}
 }

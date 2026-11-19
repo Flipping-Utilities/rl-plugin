@@ -30,13 +30,26 @@ public final class FlipCalculator
 	/** Margin-check pairs: the sell must come within this many ms after the buy (same as legacy). */
 	static final long MARGIN_PAIR_WINDOW_MS = 60_000;
 
-	/** Chronological order: updatedAt, then id. */
-	static final Comparator<Trade> BY_TIME = Comparator.comparingLong(Trade::getUpdatedAt).thenComparing(Trade::getId);
+	/** Canonical input order: updatedAt, then createdAt, then id. */
+	static final Comparator<Trade> BY_TIME = Comparator.comparingLong(Trade::getUpdatedAt)
+		.thenComparingLong(Trade::getCreatedAt)
+		.thenComparing(Trade::getId);
 
-	/** fifo_v2 replay order: updatedAt, buys before sells at the same instant, then id. */
+	/** fifo_v2 replay order: updatedAt, buys before sells at the same instant, then the canonical order. */
 	static final Comparator<Trade> REPLAY_ORDER = Comparator.comparingLong(Trade::getUpdatedAt)
 		.thenComparing(t -> t.isBuy() ? 0 : 1)
-		.thenComparing(Trade::getId);
+		.thenComparing(BY_TIME);
+
+	/** Output order of flips: closedAt, accountId, itemId, openedAt, qty, buyTotal, sellTotal (then tax, margin). */
+	public static final Comparator<ComputedFlip> FLIP_ORDER = Comparator.comparingLong(ComputedFlip::getClosedAt)
+		.thenComparing(f -> f.getAccountId() == null ? "" : f.getAccountId())
+		.thenComparingInt(ComputedFlip::getItemId)
+		.thenComparing(ComputedFlip::getOpenedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+		.thenComparingLong(ComputedFlip::getQty)
+		.thenComparingLong(ComputedFlip::getBuyTotal)
+		.thenComparingLong(ComputedFlip::getSellTotal)
+		.thenComparingLong(ComputedFlip::getTax)
+		.thenComparing(ComputedFlip::isMarginCheck);
 
 	private FlipCalculator()
 	{
@@ -56,13 +69,42 @@ public final class FlipCalculator
 					report.addAll(fifoV2(group));
 					break;
 				case HYBRID:
-					report.addAll(hybrid(group, hybridCutoverAt == null ? Long.MIN_VALUE : hybridCutoverAt));
+					//no cutover yet: everything is still "before" it, so all legacy
+					report.addAll(hybrid(group, hybridCutoverAt == null ? Long.MAX_VALUE : hybridCutoverAt));
 					break;
 			}
 		}
-		report.getFlips().sort(Comparator.comparingLong(ComputedFlip::getClosedAt));
-		report.getUnmatched().sort(Comparator.comparingLong(UnmatchedSale::getClosedAt));
+		report.getFlips().sort(FLIP_ORDER);
+		List<UnmatchedSale> aggregated = aggregate(report.getUnmatched());
+		report.getUnmatched().clear();
+		report.getUnmatched().addAll(aggregated);
 		return report;
+	}
+
+	/**
+	 * Unmatched sells are reported as one entry per account + item (qty and revenue summed), ordered by accountId
+	 * then itemId.
+	 */
+	static List<UnmatchedSale> aggregate(List<UnmatchedSale> sells)
+	{
+		Map<String, UnmatchedSale> byKey = new TreeMap<>();
+		for (UnmatchedSale u : sells)
+		{
+			String account = u.getAccountId() == null ? "" : u.getAccountId();
+			String key = account + "\u0000" + String.format("%011d", u.getItemId());
+			UnmatchedSale entry = byKey.get(key);
+			if (entry == null)
+			{
+				byKey.put(key, new UnmatchedSale(u.getAccountId(), u.getItemId(), u.getQty(), u.getRevenue(), u.getClosedAt()));
+			}
+			else
+			{
+				entry.setQty(entry.getQty() + u.getQty());
+				entry.setRevenue(entry.getRevenue() + u.getRevenue());
+				entry.setClosedAt(Math.max(entry.getClosedAt(), u.getClosedAt()));
+			}
+		}
+		return new ArrayList<>(byKey.values());
 	}
 
 	static Map<String, List<Trade>> groupByAccountAndItem(Collection<Trade> trades)
@@ -96,9 +138,16 @@ public final class FlipCalculator
 		List<OfferEvent> offers = group.stream()
 			.map(t -> TradeMapper.toOfferEvent(t, accountKey(t)))
 			.collect(Collectors.toList());
-		for (Flip flip : HistoryManager.getFlips(offers))
+		List<HistoryManager.UnmatchedSell> unmatched = new ArrayList<>();
+		for (Flip flip : HistoryManager.getFlips(offers, unmatched))
 		{
 			report.getFlips().add(normalizeLegacy(flip, accountId, itemId));
+		}
+		for (HistoryManager.UnmatchedSell u : unmatched)
+		{
+			//legacy values units at the exact average price, rounded half up
+			report.getUnmatched().add(new UnmatchedSale(accountId, itemId, u.quantity,
+				Math.round(u.sell.getExactPreTaxPrice() * u.quantity), u.sell.getTime().toEpochMilli()));
 		}
 		return report;
 	}
@@ -113,8 +162,9 @@ public final class FlipCalculator
 		long buyTotal = Math.round(flip.getBuyPrice() * qty);
 		long netSell = Math.round(flip.getSellPrice() * qty);
 		long tax = flip.getSellTaxPerItem() * qty;
+		Long openedAt = flip.getOpenedAt() == null ? null : flip.getOpenedAt().toEpochMilli();
 		return new ComputedFlip(accountId, itemId, qty, buyTotal, netSell + tax, tax, netSell - buyTotal,
-			null, flip.getTime().toEpochMilli(), flip.isMarginCheck());
+			openedAt, flip.getTime().toEpochMilli(), flip.isMarginCheck());
 	}
 
 	// ---------------------------------------------------------------- fifo_v2
@@ -210,7 +260,7 @@ public final class FlipCalculator
 				buyTotal += share(lot.trade.getSpent(), lot.used, lot.used + take, lotQty);
 				lot.used += take;
 				matched += take;
-				if (openedAt == null || lot.trade.getUpdatedAt() < openedAt)
+				if (openedAt == null)
 				{
 					openedAt = lot.trade.getUpdatedAt();
 				}
@@ -274,7 +324,7 @@ public final class FlipCalculator
 	{
 		FlipReport report = new FlipReport();
 		List<Trade> beforeCutover = group.stream().filter(t -> t.getUpdatedAt() < cutover).collect(Collectors.toList());
-		report.getFlips().addAll(legacy(beforeCutover).getFlips());
+		report.addAll(legacy(beforeCutover));
 		FlipReport v2 = fifoV2(group);
 		v2.getFlips().stream().filter(f -> f.getClosedAt() >= cutover).forEach(report.getFlips()::add);
 		v2.getUnmatched().stream().filter(u -> u.getClosedAt() >= cutover).forEach(report.getUnmatched()::add);
