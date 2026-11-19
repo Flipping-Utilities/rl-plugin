@@ -107,7 +107,8 @@ public class OfferEvent
 	private Double exactPreTaxPrice;
 
 	/*
-	 * Fields below were added for syncing trades with osrs.cloud (see docs/site-sync.md). They are all
+	 * Fields below were added for syncing trades with osrs.cloud (prices.osrs.cloud docs/player-sync.md, the trade
+	 * record; see sync.TradeMapper). They are all
 	 * nullable so that old files load unchanged and so that offers which never had them set don't grow the
 	 * saved json (gson skips null fields).
 	 */

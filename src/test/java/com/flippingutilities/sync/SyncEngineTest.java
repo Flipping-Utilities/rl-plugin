@@ -216,6 +216,26 @@ public class SyncEngineTest
 		assertEquals(Collections.emptyList(), server.pushSizes);
 	}
 
+	@Test(timeout = 20_000)
+	public void aLargeFirstDownloadIsLinear()
+	{
+		AccountData data = account(RSN, ACCOUNT_ID);
+		data.getSync().setBackfilledFor("user-1");
+		for (int i = 0; i < 30_000; i++)
+		{
+			//out of order on purpose: the history must end up chronological
+			server.put(siteTrade("bulk-" + i, i % 2 == 0, 1, 100, T.toEpochMilli() + ((i * 7919L) % 30_000) * 1000));
+		}
+		assertTrue(engine.syncOnce().isOk());
+		List<OfferEvent> local = item(data, 4151).getHistory().getCompressedOfferEvents();
+		assertEquals(30_000, local.size());
+		for (int i = 1; i < local.size(); i++)
+		{
+			assertFalse(local.get(i).getTime().isBefore(local.get(i - 1).getTime()));
+		}
+		assertEquals(30_000, host.cursor.getCursor());
+	}
+
 	@Test
 	public void siteEditsAndDeletionsAreApplied()
 	{

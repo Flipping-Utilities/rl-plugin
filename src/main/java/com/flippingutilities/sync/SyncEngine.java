@@ -466,9 +466,28 @@ public class SyncEngine
 		return null;
 	}
 
+	/** Where a local trade lives. */
+	private static final class Located
+	{
+		FlippingItem item;
+		final OfferEvent offer;
+
+		Located(FlippingItem item, OfferEvent offer)
+		{
+			this.item = item;
+			this.offer = offer;
+		}
+	}
+
+	private enum Applied
+	{
+		NOTHING, REV_ONLY, HISTORY
+	}
+
 	/**
 	 * Data thread. Upserts pulled trades into the history: new trades become offers, existing ones are merged with
 	 * the client rules, tombstones remove the offer. Returns the account ids that have no local account.
+	 * Touched items are re-sorted and re-hydrated once at the end, so large pulls stay linear.
 	 */
 	Set<String> applyRemote(List<Trade> trades)
 	{
@@ -480,8 +499,10 @@ public class SyncEngine
 			}
 		});
 		Set<String> unknown = new HashSet<>();
-		Set<String> changed = new HashSet<>();
-		Map<String, Map<String, FlippingItem>> itemByOfferId = new HashMap<>();
+		Set<String> saved = new HashSet<>();
+		Set<String> historyChanged = new HashSet<>();
+		Map<String, Map<String, Located>> indexes = new HashMap<>();
+		Set<FlippingItem> touched = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 		for (Trade t : trades)
 		{
 			String name = nameByAccountId.get(t.getAccountId());
@@ -491,101 +512,107 @@ public class SyncEngine
 				continue;
 			}
 			AccountData account = host.accounts().get(name);
-			Map<String, FlippingItem> owners = itemByOfferId.computeIfAbsent(name, n -> itemIndex(account));
-			if (applyRemote(name, account, owners, t))
+			Map<String, Located> index = indexes.computeIfAbsent(name, n -> locate(account));
+			Applied applied = applyRemote(name, account, index, t, touched);
+			if (applied != Applied.NOTHING)
 			{
-				changed.add(name);
+				saved.add(name);
+			}
+			if (applied == Applied.HISTORY)
+			{
+				historyChanged.add(name);
 			}
 		}
-		if (!changed.isEmpty())
+		for (FlippingItem item : touched)
 		{
-			host.dataChanged(changed, true);
+			item.getHistory().getCompressedOfferEvents().sort(java.util.Comparator.comparing(OfferEvent::getTime));
+			//recomputes the latest buy/sell, names and madeBy from the history
+			item.hydrate(item.getTotalGELimit());
+		}
+		if (!saved.isEmpty())
+		{
+			host.dataChanged(saved, !historyChanged.isEmpty());
 		}
 		return unknown;
 	}
 
-	private boolean applyRemote(String name, AccountData account, Map<String, FlippingItem> owners, Trade t)
+	private Applied applyRemote(String name, AccountData account, Map<String, Located> index, Trade t, Set<FlippingItem> touched)
 	{
 		AccountSyncState sync = account.getSync();
-		FlippingItem owner = owners.get(t.getId());
-		OfferEvent local = owner == null ? null : find(owner, t.getId());
+		Located found = index.get(t.getId());
 
 		if (t.isDeleted())
 		{
 			boolean removedTombstone = sync.getTombstones().removeIf(x -> x.getUuid().equals(t.getId())
 				&& TradeMerge.modifiedAt(TradeMapper.toTrade(x, null, null)) <= TradeMerge.modifiedAt(t));
-			if (local == null)
+			if (found == null)
 			{
-				return removedTombstone;
+				return removedTombstone ? Applied.REV_ONLY : Applied.NOTHING;
 			}
-			Trade current = TradeMapper.toTrade(local, t.getAccountId(), t.getGame());
+			Trade current = TradeMapper.toTrade(found.offer, t.getAccountId(), t.getGame());
 			if (!TradeMerge.incomingUserFieldsWin(current, t) && TradeMerge.modifiedAt(current) > 0)
 			{
-				//un-deleted locally after the deletion: our newer edit is pushed next time
-				return removedTombstone;
+				//edited here after the deletion: our newer edit is pushed next time
+				return removedTombstone ? Applied.REV_ONLY : Applied.NOTHING;
 			}
-			owner.getHistory().getCompressedOfferEvents().remove(local);
-			owners.remove(t.getId());
+			found.item.getHistory().getCompressedOfferEvents().remove(found.offer);
+			index.remove(t.getId());
 			sync.getDirty().remove(t.getId());
-			rehydrate(owner);
-			return true;
+			touched.add(found.item);
+			return Applied.HISTORY;
 		}
 
-		if (local == null)
+		if (found == null)
 		{
 			if (sync.getTombstones().stream().anyMatch(x -> x.getUuid().equals(t.getId())))
 			{
-				//deleted here and not pushed yet; the tombstone wins when it is (newer modifiedAt)
-				return false;
+				//deleted here and not pushed yet; the tombstone is pushed next time
+				return Applied.NOTHING;
 			}
 			OfferEvent offer = TradeMapper.toOfferEvent(t, name);
 			FlippingItem item = itemFor(name, account, t.getItemId(), t.getUpdatedAt());
-			insertChronologically(item, offer);
-			owners.put(t.getId(), item);
-			rehydrate(item);
-			return true;
+			item.getHistory().getCompressedOfferEvents().add(offer);
+			index.put(t.getId(), new Located(item, offer));
+			touched.add(item);
+			return Applied.HISTORY;
 		}
 
+		OfferEvent local = found.offer;
 		Trade current = TradeMapper.toTrade(local, t.getAccountId(), t.getGame());
-		boolean changed = false;
+		Applied applied = Applied.NOTHING;
 		if (TradeMerge.incomingFactsWin(current, t))
 		{
 			boolean moved = t.getItemId() != local.getItemId();
-			boolean retimed = t.getUpdatedAt() != current.getUpdatedAt();
 			TradeMapper.applyFillFacts(t, local);
 			if (Trade.SOURCE_SITE.equals(t.getSource()))
 			{
 				local.setSource(Trade.SOURCE_SITE);
 			}
-			if (moved || retimed)
+			if (moved)
 			{
-				owner.getHistory().getCompressedOfferEvents().remove(local);
-				FlippingItem target = moved ? itemFor(name, account, t.getItemId(), t.getUpdatedAt()) : owner;
-				insertChronologically(target, local);
-				owners.put(t.getId(), target);
-				if (moved)
-				{
-					rehydrate(owner);
-				}
-				owner = target;
+				found.item.getHistory().getCompressedOfferEvents().remove(local);
+				touched.add(found.item);
+				found.item = itemFor(name, account, t.getItemId(), t.getUpdatedAt());
+				found.item.getHistory().getCompressedOfferEvents().add(local);
 			}
-			changed = true;
+			touched.add(found.item);
+			applied = Applied.HISTORY;
 		}
 		if (TradeMerge.incomingUserFieldsWin(current, t))
 		{
 			TradeMapper.applyUserFields(t, local);
-			changed = true;
+			touched.add(found.item);
+			applied = Applied.HISTORY;
 		}
 		if (t.getRev() != null && !t.getRev().equals(local.getRev()))
 		{
 			local.setRev(t.getRev());
-			changed = true;
+			if (applied == Applied.NOTHING)
+			{
+				applied = Applied.REV_ONLY;
+			}
 		}
-		if (changed)
-		{
-			rehydrate(owner);
-		}
-		return changed;
+		return applied;
 	}
 
 	private FlippingItem itemFor(String accountName, AccountData account, int itemId, long tradeTime)
@@ -601,35 +628,6 @@ public class SyncEngine
 		item.setValidFlippingPanelItem(clock.getAsLong() - tradeTime < RECENT_MS);
 		account.getTrades().add(0, item);
 		return item;
-	}
-
-	private static void insertChronologically(FlippingItem item, OfferEvent offer)
-	{
-		List<OfferEvent> offers = item.getHistory().getCompressedOfferEvents();
-		int i = offers.size();
-		while (i > 0 && offers.get(i - 1).getTime().isAfter(offer.getTime()))
-		{
-			i--;
-		}
-		offers.add(i, offer);
-	}
-
-	private static void rehydrate(FlippingItem item)
-	{
-		//recomputes the latest buy/sell, names and madeBy from the history
-		item.hydrate(item.getTotalGELimit());
-	}
-
-	private static OfferEvent find(FlippingItem item, String id)
-	{
-		for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
-		{
-			if (id.equals(o.getUuid()))
-			{
-				return o;
-			}
-		}
-		return null;
 	}
 
 	private static Map<String, OfferEvent> index(AccountData account)
@@ -648,20 +646,20 @@ public class SyncEngine
 		return byId;
 	}
 
-	private static Map<String, FlippingItem> itemIndex(AccountData account)
+	private static Map<String, Located> locate(AccountData account)
 	{
-		Map<String, FlippingItem> owners = new HashMap<>();
+		Map<String, Located> located = new HashMap<>();
 		for (FlippingItem item : account.getTrades())
 		{
 			for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
 			{
 				if (o.getUuid() != null)
 				{
-					owners.put(o.getUuid(), item);
+					located.put(o.getUuid(), new Located(item, o));
 				}
 			}
 		}
-		return owners;
+		return located;
 	}
 
 	/** Number of trades waiting to be pushed (approximate when a backfill is pending). Data thread. */
