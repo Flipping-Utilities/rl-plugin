@@ -220,6 +220,11 @@ public class FlippingPlugin extends Plugin {
     private ApiAuthHandler apiAuthHandler;
     @Getter
     private ApiRequestHandler apiRequestHandler;
+    @Getter
+    private OsrsCloudHandler osrsCloud;
+    /** Incremented whenever the loaded history is replaced (see switchTradeHistory); used by the osrs.cloud sync. */
+    @Getter
+    private volatile long dataGeneration;
 
     @Getter
     private WikiRequestWrapper lastWikiRequestWrapper;
@@ -266,6 +271,7 @@ public class FlippingPlugin extends Plugin {
         newOfferEventPipelineHandler = new NewOfferEventPipelineHandler(this);
         apiAuthHandler = new ApiAuthHandler(this);
         apiRequestHandler = new ApiRequestHandler(this);
+        osrsCloud = new OsrsCloudHandler(this, httpClient, gson, createRootPersister());
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         flippingPanel = new FlippingPanel(this);
@@ -320,6 +326,7 @@ public class FlippingPlugin extends Plugin {
                 autoSaveTask = startAutoSave();
             }
             Safely.run("starting jobs", this::startJobs);
+            Safely.run("starting the osrs.cloud sync", osrsCloud::start);
             Safely.run("checking the existing jwt", () ->
                 apiAuthHandler.checkExistingJwt().thenRun(() -> apiAuthHandler.checkApiSession()));
 
@@ -375,6 +382,10 @@ public class FlippingPlugin extends Plugin {
             slotStateSenderJob.stop();
             slotStateSenderJob = null;
         }
+        if (osrsCloud != null) {
+            //pushes what is left in the background; the thread is a daemon so it never holds up the client
+            osrsCloud.shutdown();
+        }
         if (generalRepeatingTasks != null) {
             generalRepeatingTasks.cancel(true);
             generalRepeatingTasks = null;
@@ -416,6 +427,10 @@ public class FlippingPlugin extends Plugin {
         }
         if (dataHandler != null) {
             dataHandler.storeData();
+        }
+        if (osrsCloud != null) {
+            //a last push of the outbox; the client waits a little for it
+            clientShutdownEvent.waitFor(osrsCloud.shutdown());
         }
         if (cacheUpdaterJob != null) cacheUpdaterJob.stop();
         if (wikiDataFetcherJob != null) wikiDataFetcherJob.stop();
@@ -492,6 +507,7 @@ public class FlippingPlugin extends Plugin {
 
         tradePersister = newPersister;
         hardcoreDataLoaded = hardcore;
+        dataGeneration++;
         dataHandler.thisClientLastStored = null;
         dataHandler.loadData();
         updateSinceLastItemAccountWideBuild = true;
@@ -612,7 +628,8 @@ public class FlippingPlugin extends Plugin {
             slotTimersTask = startSlotTimers();
         }
         apiAuthHandler.checkRsn(displayName);
-        slotStateSenderJob.justLoggedIn = true;
+        slotStateSenderJob.onAccountLogin();
+        osrsCloud.onAccountLogin();
     }
 
     /**
@@ -653,6 +670,45 @@ public class FlippingPlugin extends Plugin {
         slotTimersTask = null;
         currentlyLoggedInAccount = null;
         masterPanel.revertToSafeDisplay();
+        osrsCloud.syncSoon();
+    }
+
+    /** "osrs-hc" while the hardcore history is loaded, "osrs" otherwise. */
+    public String currentGame() {
+        return hardcoreDataLoaded ? "osrs-hc" : "osrs";
+    }
+
+    private TradePersister createRootPersister() throws IOException {
+        TradePersister persister = new TradePersister(gson, getPluginDirectory());
+        persister.setupFlippingFolder();
+        return persister;
+    }
+
+    /**
+     * Rebuilds the stats and flipping panels on the edt, after data changed in the background (osrs.cloud sync).
+     */
+    public void rebuildViewsLater() {
+        SwingUtilities.invokeLater(() -> {
+            if (statPanel == null || flippingPanel == null) {
+                return;
+            }
+            List<FlippingItem> items = viewItemsForCurrentView();
+            statPanel.rebuildItemsDisplay(items);
+            statPanel.rebuildRecipesDisplay(viewRecipeFlipGroupsForCurrentView());
+            flippingPanel.rebuild(items);
+        });
+    }
+
+    /**
+     * Adopts the flip calculation preference stored on osrs.cloud.
+     */
+    public void applyFlipPrefs(FlipAlgorithm algorithm, Long hybridCutoverAt) {
+        if (hybridCutoverAt != null && hybridCutoverAt != config.hybridCutoverAt()) {
+            configManager.setConfiguration(CONFIG_GROUP, "hybridCutoverAt", hybridCutoverAt);
+        }
+        if (algorithm != config.flipAlgorithm()) {
+            configManager.setConfiguration(CONFIG_GROUP, "flipAlgorithm", algorithm);
+        }
     }
 
     /**
@@ -1421,6 +1477,9 @@ public class FlippingPlugin extends Plugin {
         handleSlotTimersConfigChange(event);
         handleSlotBordersConfigChange(event);
         handleAutoSaveConfigChange(event);
+        if (osrsCloud != null) {
+            osrsCloud.onConfigChanged(event);
+        }
 
         statPanel.rebuildItemsDisplay(viewItemsForCurrentView());
         flippingPanel.rebuild(viewItemsForCurrentView());

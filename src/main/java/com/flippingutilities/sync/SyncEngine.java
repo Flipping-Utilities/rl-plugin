@@ -382,7 +382,8 @@ public class SyncEngine
 
 	private void pull(long generation, String game, String userId, SyncStatus.Builder result) throws Exception
 	{
-		SyncCursor cursor = host.loadCursor();
+		//the cursor lives next to the loaded history, so it is read and written on the data thread too
+		SyncCursor cursor = data(generation, host::loadCursor);
 		if (cursor == null || !userId.equals(cursor.getUserId()))
 		{
 			cursor = new SyncCursor();
@@ -425,7 +426,11 @@ public class SyncEngine
 				result.pulled(trades.size());
 			}
 			cursor.setCursor(Math.max(cursor.getCursor(), page.getCursor()));
-			host.saveCursor(cursor);
+			SyncCursor save = cursor;
+			data(generation, () -> {
+				host.saveCursor(save);
+				return null;
+			});
 			if (!page.isHasMore() || page.getCursor() <= since)
 			{
 				break;

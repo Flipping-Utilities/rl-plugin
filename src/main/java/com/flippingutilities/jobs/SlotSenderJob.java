@@ -1,6 +1,7 @@
 package com.flippingutilities.jobs;
 
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.ui.widgets.SlotActivityTimer;
 import com.flippingutilities.utilities.SlotState;
@@ -26,6 +27,14 @@ public class SlotSenderJob {
     List<Consumer<Integer>> subscribers = new ArrayList<>();
     public static int PERIOD = 10; //seconds
     public boolean justLoggedIn = false;
+    private AccountSlotsUpdate previouslySentOsrsCloudUpdate;
+    private boolean justLoggedInOsrsCloud = false;
+
+    /** Makes the next run send the slots to every destination even if they look unchanged. */
+    public void onAccountLogin() {
+        justLoggedIn = true;
+        justLoggedInOsrsCloud = true;
+    }
 
     public SlotSenderJob(FlippingPlugin plugin, OkHttpClient httpClient) {
         this.plugin = plugin;
@@ -54,12 +63,25 @@ public class SlotSenderJob {
     }
 
     private void sendSlots() {
-        if (!plugin.getApiAuthHandler().canCommunicateWithApi(plugin.getCurrentlyLoggedInAccount())) {
+        String rsn = plugin.getCurrentlyLoggedInAccount();
+        if (rsn == null) {
+            return;
+        }
+        boolean legacy = plugin.getApiAuthHandler().canCommunicateWithApi(rsn);
+        boolean osrsCloud = plugin.getOsrsCloud() != null && plugin.getOsrsCloud().isLoggedIn();
+        if (!legacy && !osrsCloud) {
             return;
         }
 
         List<SlotState> currentSlotStates = this.getCurrentSlots();
-        AccountSlotsUpdate accountSlotsUpdate = new AccountSlotsUpdate(plugin.getCurrentlyLoggedInAccount(), currentSlotStates);
+        AccountSlotsUpdate accountSlotsUpdate = new AccountSlotsUpdate(rsn, currentSlotStates);
+        //both destinations get the same 10s cadence and only receive the slots when they changed
+        if (osrsCloud) {
+            sendSlotsToOsrsCloud(accountSlotsUpdate);
+        }
+        if (!legacy) {
+            return;
+        }
         if (accountSlotsUpdate.equals(this.previouslySentSlotUpdate) && !justLoggedIn) {
             log.debug("no updates to slots since the last time I sent them, not sending any requests.");
             subscribers.forEach(subscriber -> subscriber.accept(0));
@@ -79,6 +101,25 @@ public class SlotSenderJob {
 
                     }
                 });
+    }
+
+    /**
+     * Sends the slots to osrs.cloud (Convex {@code slots:pushFromPlugin}), keyed by the account hash. Runs on this
+     * job's own thread, so the blocking call is fine here.
+     */
+    private void sendSlotsToOsrsCloud(AccountSlotsUpdate update) {
+        AccountData accountData = plugin.getDataHandler().viewAccountData(update.getRsn());
+        String accountId = accountData == null ? null : accountData.getAccountId();
+        if (accountId == null) {
+            return;
+        }
+        if (update.equals(previouslySentOsrsCloudUpdate) && !justLoggedInOsrsCloud) {
+            return;
+        }
+        if (plugin.getOsrsCloud().pushSlots(update.getRsn(), accountId, update.getSlots())) {
+            previouslySentOsrsCloudUpdate = update;
+            justLoggedInOsrsCloud = false;
+        }
     }
 
     /**

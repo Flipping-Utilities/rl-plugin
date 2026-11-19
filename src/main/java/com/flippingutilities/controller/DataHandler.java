@@ -133,6 +133,13 @@ public class DataHandler {
         return accountSpecificData.get(displayName);
     }
 
+    /**
+     * The live map of loaded accounts, for the osrs.cloud sync. Only use it on the client thread.
+     */
+    public Map<String, AccountData> accountsForSync() {
+        return accountSpecificData;
+    }
+
     public Set<String> getCurrentAccounts() {
         return accountSpecificData.keySet();
     }
