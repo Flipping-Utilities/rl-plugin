@@ -164,6 +164,9 @@ public class HistoryManager
 	//RL
 	public void deletePreviousOffersForTrade(OfferEvent newOfferEvent)
 	{
+		//the most recent snapshot this offer replaces. The new snapshot takes over its id so that a GE order keeps
+		//one id for its whole life, which is what lets it be synced (and referenced by recipe flips) across fills.
+		OfferEvent replaced = null;
 		for (int i = compressedOfferEvents.size() - 1; i > -1; i--)
 		{
 			OfferEvent aPreviousOffer = compressedOfferEvents.get(i);
@@ -172,6 +175,9 @@ public class HistoryManager
 			// cancelled offer must be deleted
 			if (newOfferEvent.isUpdateForCancelled(aPreviousOffer)) {
 				compressedOfferEvents.remove(i);
+				if (replaced == null) {
+					replaced = aPreviousOffer;
+				}
 			}
 			if (aPreviousOffer.getSlot() == newOfferEvent.getSlot() && aPreviousOffer.isBuy() == newOfferEvent.isBuy())
 			{
@@ -179,13 +185,23 @@ public class HistoryManager
 				//the most recent offer was for the same slot
 				if (aPreviousOffer.isComplete())
 				{
-					return;
+					break;
 				}
 				else
 				{
 					compressedOfferEvents.remove(i);
+					if (replaced == null) {
+						replaced = aPreviousOffer;
+					}
 				}
 			}
+		}
+
+		//the heuristic above can mistake a new order for the old one (eg an order cancelled and replaced on mobile),
+		//so the id is only kept when the snapshots are consistent with being the same order.
+		if (replaced != null && newOfferEvent.canContinueTradeOf(replaced))
+		{
+			newOfferEvent.inheritTradeIdentity(replaced);
 		}
 	}
 

@@ -558,6 +558,16 @@ public class FlippingPlugin extends Plugin {
             }
 
         log.debug("{} has just logged in!", displayName);
+        String accountId = accountIdOf(client.getAccountHash());
+        String previousName = dataHandler.findAccountNameById(accountId);
+        if (previousName != null && !previousName.equals(displayName) && !dataHandler.getCurrentAccounts().contains(displayName)) {
+            //same account (same account hash) under a new rsn: keep its history under the new name
+            dataHandler.renameAccount(previousName, displayName);
+            SwingUtilities.invokeLater(() -> {
+                masterPanel.getAccountSelector().removeItem(previousName);
+                masterPanel.getAccountSelector().addItem(displayName);
+            });
+        }
         if (!dataHandler.getCurrentAccounts().contains(displayName)) {
             log.debug("data handler does not contain data for {}", displayName);
             dataHandler.addAccount(displayName);
@@ -567,6 +577,8 @@ public class FlippingPlugin extends Plugin {
         if (client.getWorldType().contains(WorldType.MEMBERS)) {
             dataHandler.viewAccountData(displayName).fixIncorrectItemNames(itemManager);
         }
+
+        recordAccountId(displayName, accountId);
 
         loginTickCount = client.getTickCount();
         currentlyLoggedInAccount = displayName;
@@ -595,6 +607,31 @@ public class FlippingPlugin extends Plugin {
         }
         apiAuthHandler.checkRsn(displayName);
         slotStateSenderJob.justLoggedIn = true;
+    }
+
+    /**
+     * @return the unsigned decimal form of a RuneLite account hash, or null when it isn't known (-1)
+     */
+    public static String accountIdOf(long accountHash) {
+        return accountHash == -1 ? null : Long.toUnsignedString(accountHash);
+    }
+
+    private void recordAccountId(String displayName, String accountId) {
+        if (accountId == null) {
+            return;
+        }
+        AccountData accountData = dataHandler.viewAccountData(displayName);
+        if (accountData == null || accountId.equals(accountData.getAccountId())) {
+            return;
+        }
+        if (accountData.getAccountId() != null) {
+            //the rsn moved to a different account (name change/transfer). Its file is keyed by rsn, so the history is
+            //attributed to the account now using the name and uploaded again for it.
+            log.warn("{} now belongs to a different account, re-attributing its history", displayName);
+            accountData.getSync().setBackfilledFor(null);
+        }
+        accountData.setAccountId(accountId);
+        dataHandler.markDataAsHavingChanged(displayName);
     }
 
     public void handleLogout() {
@@ -997,6 +1034,7 @@ public class FlippingPlugin extends Plugin {
         if (currentlyLoggedInAccount == null) {
             return;
         }
+        dataHandler.getAccountData(currentlyLoggedInAccount).getSync().markDirty(selectedOffer.getUuid());
         Optional<FlippingItem> flippingItem = dataHandler.getAccountData(currentlyLoggedInAccount).getTrades().stream().filter(item -> item.getItemId() == selectedOffer.getItemId()).findFirst();
         if (flippingItem.isPresent()) {
             flippingItem.get().updateHistory(selectedOffer);
@@ -1078,11 +1116,34 @@ public class FlippingPlugin extends Plugin {
     }
 
     private void deleteOffers(List<OfferEvent> offers, List<RecipeFlipGroup> recipeFlipGroups, FlippingItem item) {
+        recordDeletionsForSync(offers);
         item.deleteOffers(offers);
         recipeHandler.deleteInvalidRecipeFlips(offers, recipeFlipGroups);
         markAccountTradesAsHavingChanged(accountCurrentlyViewed);
         updateSinceLastItemAccountWideBuild = true;
         updateSinceLastRecipeFlipGroupAccountWideBuild = true;
+    }
+
+    /**
+     * Offers deleted in the plugin are deleted on osrs.cloud too: a tombstone of each is queued in its account's
+     * sync outbox. Accounts that were never synced have nothing to delete remotely.
+     */
+    private void recordDeletionsForSync(List<OfferEvent> offers) {
+        long now = System.currentTimeMillis();
+        for (OfferEvent offer : offers) {
+            if (offer.getMadeBy() == null) {
+                continue;
+            }
+            AccountData accountData = dataHandler.viewAccountData(offer.getMadeBy());
+            if (accountData == null || accountData.getAccountId() == null) {
+                continue;
+            }
+            OfferEvent tombstone = offer.clone();
+            tombstone.setDeleted(true);
+            tombstone.setModifiedAt(now);
+            accountData.getSync().addTombstone(tombstone);
+            dataHandler.markDataAsHavingChanged(offer.getMadeBy());
+        }
     }
 
     /**

@@ -30,7 +30,6 @@ package com.flippingutilities.model;
 import com.flippingutilities.utilities.Constants;
 import com.flippingutilities.utilities.GeTax;
 import com.google.gson.annotations.SerializedName;
-import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -49,7 +48,6 @@ import java.util.UUID;
  * belonging to the same trade as it.
  */
 @Data
-@AllArgsConstructor
 @NoArgsConstructor
 public class OfferEvent
 {
@@ -104,6 +102,179 @@ public class OfferEvent
 	 */
 	@SerializedName("pE")
 	private Double exactPreTaxPrice;
+
+	/*
+	 * Fields below were added for syncing trades with osrs.cloud (see docs/site-sync.md). They are all
+	 * nullable so that old files load unchanged and so that offers which never had them set don't grow the
+	 * saved json (gson skips null fields).
+	 */
+
+	/**
+	 * Epoch ms of when this offer's GE order was first seen, used as the trade's createdAt when
+	 * {@link #tradeStartedAt} isn't known. Carried over from the earlier snapshots of the same order.
+	 */
+	@SerializedName("cA")
+	private Long firstSeenAt;
+	/**
+	 * Ticks between the order being placed and its first fill. Only stored when it differs from
+	 * {@link #ticksSinceFirstOffer} (i.e. when this snapshot replaced an earlier snapshot that had already filled).
+	 */
+	@SerializedName("tTFF")
+	private Integer ticksToFirstFillOverride;
+	/** User note, editable on the site. */
+	@SerializedName("n")
+	private String note;
+	/** When true, the trade is ignored by the flip algorithms. Null means false. */
+	@SerializedName("x")
+	@lombok.Getter(lombok.AccessLevel.NONE)
+	@lombok.Setter(lombok.AccessLevel.NONE)
+	private Boolean excluded;
+	/**
+	 * Tombstone flag. Deleted offers are never kept in a {@link HistoryManager}; this is only set on the copies kept
+	 * in an account's sync outbox until the deletion has been pushed. Null means false.
+	 */
+	@SerializedName("del")
+	@lombok.Getter(lombok.AccessLevel.NONE)
+	@lombok.Setter(lombok.AccessLevel.NONE)
+	private Boolean deleted;
+	/** Epoch ms (client wall clock) of the last user edit (note/excluded/deleted). Drives last-writer-wins. */
+	@SerializedName("mA")
+	private Long modifiedAt;
+	/** "site" or "import" for trades that did not come from this plugin's GE events. Null means "plugin". */
+	@SerializedName("src")
+	private String source;
+	/** Server revision of the trade the last time it was pushed or pulled. */
+	@SerializedName("r")
+	private Long rev;
+
+	/**
+	 * Kept for the many callers that predate the sync fields; the sync fields start out unset.
+	 */
+	public OfferEvent(String uuid, boolean buy, int itemId, int currentQuantityInTrade, long price, Instant time,
+					  int slot, GrandExchangeOfferState state, int tickArrivedAt, int ticksSinceFirstOffer,
+					  int totalQuantityInTrade, Instant tradeStartedAt, boolean beforeLogin, String madeBy,
+					  String itemName, long listedPrice, long spent, Double exactPreTaxPrice)
+	{
+		this.uuid = uuid;
+		this.buy = buy;
+		this.itemId = itemId;
+		this.currentQuantityInTrade = currentQuantityInTrade;
+		this.price = price;
+		this.time = time;
+		this.slot = slot;
+		this.state = state;
+		this.tickArrivedAt = tickArrivedAt;
+		this.ticksSinceFirstOffer = ticksSinceFirstOffer;
+		this.totalQuantityInTrade = totalQuantityInTrade;
+		this.tradeStartedAt = tradeStartedAt;
+		this.beforeLogin = beforeLogin;
+		this.madeBy = madeBy;
+		this.itemName = itemName;
+		this.listedPrice = listedPrice;
+		this.spent = spent;
+		this.exactPreTaxPrice = exactPreTaxPrice;
+	}
+
+	public boolean isExcluded()
+	{
+		return Boolean.TRUE.equals(excluded);
+	}
+
+	public void setExcluded(boolean excluded)
+	{
+		this.excluded = excluded ? Boolean.TRUE : null;
+	}
+
+	public boolean isDeleted()
+	{
+		return Boolean.TRUE.equals(deleted);
+	}
+
+	public void setDeleted(boolean deleted)
+	{
+		this.deleted = deleted ? Boolean.TRUE : null;
+	}
+
+	/**
+	 * @return when the GE order was placed if the plugin saw it, otherwise when it was first seen.
+	 */
+	public Instant getCreatedAt()
+	{
+		if (tradeStartedAt != null)
+		{
+			return tradeStartedAt;
+		}
+		if (firstSeenAt != null)
+		{
+			return Instant.ofEpochMilli(firstSeenAt);
+		}
+		return time;
+	}
+
+	/**
+	 * @return ticks between the order being placed and its first fill. For orders whose first fill completed them
+	 * (such as margin checks) this is the same as {@link #ticksSinceFirstOffer}.
+	 */
+	public int getTicksToFirstFill()
+	{
+		return ticksToFirstFillOverride != null ? ticksToFirstFillOverride : ticksSinceFirstOffer;
+	}
+
+	/**
+	 * @return exact total gp exchanged for the filled items before tax. {@link #price} is truncated when an
+	 * offer fills at several prices, so the exact average is used when it is known.
+	 */
+	public long getExactSpent()
+	{
+		if (exactPreTaxPrice == null)
+		{
+			return price * currentQuantityInTrade;
+		}
+		return Math.round(exactPreTaxPrice * currentQuantityInTrade);
+	}
+
+	/**
+	 * Makes this snapshot continue the trade (GE order) of an earlier snapshot it replaces: it keeps the
+	 * earlier snapshot's id, so the trade id is stable across fills, along with when the order started and the
+	 * user edits made to it.
+	 */
+	public void inheritTradeIdentity(OfferEvent predecessor)
+	{
+		uuid = predecessor.getUuid();
+		if (tradeStartedAt == null)
+		{
+			if (predecessor.getTradeStartedAt() != null)
+			{
+				tradeStartedAt = predecessor.getTradeStartedAt();
+			}
+			else
+			{
+				firstSeenAt = predecessor.getCreatedAt() == null ? null : predecessor.getCreatedAt().toEpochMilli();
+			}
+		}
+		if (predecessor.getCurrentQuantityInTrade() > 0)
+		{
+			int first = predecessor.getTicksToFirstFill();
+			ticksToFirstFillOverride = first == ticksSinceFirstOffer ? null : first;
+		}
+		note = predecessor.getNote();
+		excluded = predecessor.excluded;
+		modifiedAt = predecessor.getModifiedAt();
+		source = predecessor.getSource();
+		rev = predecessor.getRev();
+	}
+
+	/**
+	 * Whether this snapshot can be a later snapshot of the same GE order as the given earlier one: fills never
+	 * go backwards and the order's item, side and size don't change.
+	 */
+	public boolean canContinueTradeOf(OfferEvent earlier)
+	{
+		return earlier.getItemId() == itemId
+			&& earlier.isBuy() == buy
+			&& earlier.getTotalQuantityInTrade() == totalQuantityInTrade
+			&& earlier.getCurrentQuantityInTrade() <= currentQuantityInTrade;
+	}
 
 	/**
 	 * @return the exact average price per item if the average isn't a whole number of gp, otherwise null.
@@ -260,7 +431,7 @@ public class OfferEvent
 
 	public OfferEvent clone()
 	{
-		return new OfferEvent(
+		OfferEvent copy = new OfferEvent(
 				uuid,
 				buy,
 				itemId,
@@ -280,6 +451,15 @@ public class OfferEvent
 				spent,
 				exactPreTaxPrice
 		);
+		copy.firstSeenAt = firstSeenAt;
+		copy.ticksToFirstFillOverride = ticksToFirstFillOverride;
+		copy.note = note;
+		copy.excluded = excluded;
+		copy.deleted = deleted;
+		copy.modifiedAt = modifiedAt;
+		copy.source = source;
+		copy.rev = rev;
+		return copy;
 	}
 
 	public boolean equals(Object other)

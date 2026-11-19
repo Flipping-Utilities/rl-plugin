@@ -59,6 +59,21 @@ public class AccountData {
     private Instant lastStoredAt = Instant.EPOCH;
     private Instant lastModifiedAt = Instant.now();
     /**
+     * Unsigned decimal string of the RuneLite account hash ({@code client.getAccountHash()}), the stable id of
+     * the OSRS account. Files stay named after the RSN; this is null until the account logs in with a version of
+     * the plugin that records it.
+     */
+    private String accountId;
+    /** Sync outbox. Null in files written before syncing existed, see {@link #getSync()}. */
+    private AccountSyncState sync;
+
+    public AccountSyncState getSync() {
+        if (sync == null) {
+            sync = new AccountSyncState();
+        }
+        return sync;
+    }
+    /**
      * Returns true if this AccountData needs to be migrated.
      * Old files don't have a version field (null), or have an older version.
      * Only migrates if there's actual data to migrate (fails silently for empty/failed loads).

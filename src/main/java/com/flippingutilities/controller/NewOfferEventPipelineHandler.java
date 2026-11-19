@@ -1,5 +1,6 @@
 package com.flippingutilities.controller;
 
+import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.ui.widgets.SlotActivityTimer;
@@ -67,11 +68,16 @@ public class NewOfferEventPipelineHandler {
 
         OfferEvent finalizedOfferEvent = screenedOfferEvent.get();
         
-        List<FlippingItem> currentlyLoggedInAccountsTrades = plugin.getDataHandler().getAccountData(currentlyLoggedInAccount).getTrades();
+        AccountData accountData = plugin.getDataHandler().getAccountData(currentlyLoggedInAccount);
+        List<FlippingItem> currentlyLoggedInAccountsTrades = accountData.getTrades();
 
         Optional<FlippingItem> flippingItem = currentlyLoggedInAccountsTrades.stream().filter(item -> item.getItemId() == finalizedOfferEvent.getItemId()).findFirst();
 
-        updateTradesList(currentlyLoggedInAccountsTrades, flippingItem, finalizedOfferEvent.clone());
+        OfferEvent storedOffer = finalizedOfferEvent.clone();
+        updateTradesList(currentlyLoggedInAccountsTrades, flippingItem, storedOffer);
+        //the history may have given the stored offer the id of the earlier snapshots of its trade, so the id is
+        //read after the update
+        accountData.getSync().markDirty(storedOffer.getUuid());
 
         plugin.setUpdateSinceLastItemAccountWideBuild(true);
 
