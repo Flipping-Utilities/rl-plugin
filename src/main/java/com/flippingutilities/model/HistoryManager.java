@@ -591,7 +591,8 @@ public class HistoryManager
 			long millisBetweenBuyAndSell = Duration.between(buy.getTime(), sell.getTime()).toMillis();
 			if (millisBetweenBuyAndSell >= 0 && millisBetweenBuyAndSell < 60000) //60k milliseconds is a minute
 			{
-				flips.add(new Flip(buy.getExactPrice(), sell.getExactPrice(), sell.getCurrentQuantityInTrade(), sell.getTime(), sell.isMarginCheck(), false));
+				flips.add(new Flip(buy.getExactPrice(), sell.getExactPrice(), sell.getCurrentQuantityInTrade(), sell.getTime(), sell.isMarginCheck(), false)
+					.withSellTaxPerItem(sell.getTaxPaidPerItem()));
 				sellIdx++;
 			}
 
@@ -653,7 +654,8 @@ public class HistoryManager
 					int amountTaken = buy.getCurrentQuantityInTrade() - leftOver;
 					totalBuyCost += buy.getValueOf(amountTaken);
 					buy.setCurrentQuantityInTrade(leftOver);
-					flips.add(new Flip((double) totalBuyCost / sell.getCurrentQuantityInTrade(), sell.getExactPrice(), sell.getCurrentQuantityInTrade(), sell.getTime(), false, !sell.isComplete()));
+					flips.add(new Flip((double) totalBuyCost / sell.getCurrentQuantityInTrade(), sell.getExactPrice(), sell.getCurrentQuantityInTrade(), sell.getTime(), false, !sell.isComplete())
+						.withSellTaxPerItem(sell.getTaxPaidPerItem()));
 					break;
 				}
 				else
@@ -666,7 +668,8 @@ public class HistoryManager
 			//buys only partially exhausted a sell
 			if (buyIdx == buys.size() && numBuysSeen != 0)
 			{
-				flips.add(new Flip((double) totalBuyCost / numBuysSeen, sell.getExactPrice(), numBuysSeen, sell.getTime(), false, true));
+				flips.add(new Flip((double) totalBuyCost / numBuysSeen, sell.getExactPrice(), numBuysSeen, sell.getTime(), false, true)
+					.withSellTaxPerItem(sell.getTaxPaidPerItem()));
 				break;
 			}
 		}
