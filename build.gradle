@@ -59,3 +59,18 @@ tasks.register('e2eTest', Test) {
         showStandardStreams = true
     }
 }
+// Opt-in one-off export of a local data folder to contract trades. See LocalHistoryExport.
+tasks.register('exportHistory', Test) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    filter {
+        includeTestsMatching 'com.flippingutilities.sync.LocalHistoryExport'
+    }
+    outputs.upToDateWhen { false }
+    maxHeapSize = '4g'
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = true
+    }
+}
