@@ -25,7 +25,9 @@ import java.util.List;
 public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
     private static final int PRICE_RANGE_MARGIN_DIVISOR = 10;
-    private static final int MIN_PRICE_MARGIN = 5;
+    /** Minimum margin as a fraction of price (1/200 = 0.5%), so flat lines on expensive items keep readable ticks. */
+    private static final int MIN_PRICE_MARGIN_DIVISOR = 200;
+    private static final int OFFER_ARROW_SIZE = 4;
 
     private static final int LABEL_PADDING = 5;
     private static final int OFFER_LABEL_OFFSET = 3;
@@ -53,6 +55,9 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     private Timestep timestep;
     private long offerPrice;
     private long maxTimeRangeSeconds; // Custom max time range (overrides timestep default)
+
+    // When true the price axis is scaled to the price data only; an offer outside it is shown as an edge marker.
+    private boolean fitToData;
 
     // Hover state for vertical line indicator
     private TimeseriesPoint hoveredPoint;
@@ -159,31 +164,27 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             maxPrice = offerPrice;
         }
 
-        // Expand range to include offer price
-        maxPrice = Math.max(maxPrice, offerPrice);
-        minPrice = Math.min(minPrice, offerPrice);
+        // Expand range to include the offer price, unless fitting to the price data only.
+        // An offer price of 0 means no price is set yet and must not drag the axis down to 0.
+        if (!fitToData && offerPrice > 0) {
+            maxPrice = Math.max(maxPrice, offerPrice);
+            minPrice = Math.min(minPrice, offerPrice);
+        }
 
         return new PriceRange(minPrice, maxPrice);
     }
 
-    private PriceRange adjustPriceRange(PriceRange original) {
+    PriceRange adjustPriceRange(PriceRange original) {
         long range = original.getRange();
         long min = original.min;
         long max = original.max;
 
-        // For very small prices (<100), start at 0
-        // For larger prices, use a margin around the data
-        if (min < 100 && range < 100) {
-            // Small prices - start at 0
-            max = Math.max(max + 2, 5);
-            min = 0;
-        } else {
-            // Larger prices - add margin around the data range
-            long margin = Math.max(range / PRICE_RANGE_MARGIN_DIVISOR, MIN_PRICE_MARGIN);
-            // Padding is visual only; keep the viewport within the representable price range.
-            max = max > Long.MAX_VALUE - margin ? Long.MAX_VALUE : max + margin;
-            min = Math.max(0, min - margin);
-        }
+        // Pad both sides equally so the lines sit centered in the chart. The minimum margin scales with
+        // price so a narrow spread (e.g. 96-103) fills the chart instead of being squashed against a 0 axis.
+        long margin = Math.max(range / PRICE_RANGE_MARGIN_DIVISOR, Math.max(1, max / MIN_PRICE_MARGIN_DIVISOR));
+        // Padding is visual only; keep the viewport within the representable price range.
+        max = max > Long.MAX_VALUE - margin ? Long.MAX_VALUE : max + margin;
+        min = Math.max(0, min - margin);
 
         return new PriceRange(min, max);
     }
@@ -343,20 +344,51 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     }
 
     private void drawOfferLine(Graphics2D g2d, ChartBounds bounds, PriceRange priceRange) {
+        if (offerPrice <= 0) {
+            return;
+        }
+
+        g2d.setFont(config.getLabelFont());
+        g2d.setColor(config.getReferenceLineColor());
+
+        if (offerPrice > priceRange.max || offerPrice < priceRange.min) {
+            drawOffscreenOfferMarker(g2d, bounds, offerPrice > priceRange.max);
+            return;
+        }
+
         int offerY = calculateYPosition(offerPrice, bounds, priceRange);
 
         g2d.setStroke(new BasicStroke(config.getReferenceStroke(), BasicStroke.CAP_BUTT,
                 BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,
                 new float[] { OFFER_LINE_DASH_LENGTH, OFFER_LINE_DASH_LENGTH }, 0.0f));
-        g2d.setColor(config.getReferenceLineColor());
 
         int rightEdge = bounds.getRightEdge();
         g2d.drawLine(bounds.x, offerY, rightEdge, offerY);
 
-        g2d.setFont(config.getLabelFont());
-        g2d.setColor(config.getReferenceLineColor());
         g2d.drawString(OFFER_LABEL_TEXT, bounds.x + LABEL_PADDING,
                 offerY - OFFER_LABEL_OFFSET);
+    }
+
+    /**
+     * Draws an arrow and label at the top or bottom edge when the offer price is outside the visible range.
+     */
+    private void drawOffscreenOfferMarker(Graphics2D g2d, ChartBounds bounds, boolean above) {
+        FontMetrics fm = g2d.getFontMetrics();
+        int arrowX = bounds.x + LABEL_PADDING + OFFER_ARROW_SIZE;
+        int textX = arrowX + OFFER_ARROW_SIZE + LABEL_PADDING;
+        String text = OFFER_LABEL_TEXT + ": " + UIUtilities.quantityToRSDecimalStack(offerPrice, false);
+
+        if (above) {
+            int tipY = bounds.y + 1;
+            g2d.fillPolygon(new int[] { arrowX - OFFER_ARROW_SIZE, arrowX, arrowX + OFFER_ARROW_SIZE },
+                    new int[] { tipY + OFFER_ARROW_SIZE, tipY, tipY + OFFER_ARROW_SIZE }, 3);
+            g2d.drawString(text, textX, tipY + fm.getAscent());
+        } else {
+            int tipY = bounds.getBottomEdge() - 1;
+            g2d.fillPolygon(new int[] { arrowX - OFFER_ARROW_SIZE, arrowX, arrowX + OFFER_ARROW_SIZE },
+                    new int[] { tipY - OFFER_ARROW_SIZE, tipY, tipY - OFFER_ARROW_SIZE }, 3);
+            g2d.drawString(text, textX, tipY - OFFER_LABEL_OFFSET);
+        }
     }
 
     /**
@@ -506,6 +538,14 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
     public Timestep getTimestep() {
         return timestep;
+    }
+
+    public void setFitToData(boolean fitToData) {
+        this.fitToData = fitToData;
+    }
+
+    public boolean isFitToData() {
+        return fitToData;
     }
 
     public void setOfferPrice(long offerPrice) {
