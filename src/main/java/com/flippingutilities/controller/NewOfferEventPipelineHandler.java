@@ -1,5 +1,6 @@
 package com.flippingutilities.controller;
 
+import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.ui.widgets.SlotActivityTimer;
@@ -67,11 +68,9 @@ public class NewOfferEventPipelineHandler {
 
         OfferEvent finalizedOfferEvent = screenedOfferEvent.get();
         
-        List<FlippingItem> currentlyLoggedInAccountsTrades = plugin.getDataHandler().getAccountData(currentlyLoggedInAccount).getTrades();
+        AccountData accountData = plugin.getDataHandler().getAccountData(currentlyLoggedInAccount);
 
-        Optional<FlippingItem> flippingItem = currentlyLoggedInAccountsTrades.stream().filter(item -> item.getItemId() == finalizedOfferEvent.getItemId()).findFirst();
-
-        updateTradesList(currentlyLoggedInAccountsTrades, flippingItem, finalizedOfferEvent.clone());
+        updateTradesList(accountData, finalizedOfferEvent.clone());
 
         plugin.setUpdateSinceLastItemAccountWideBuild(true);
 
@@ -179,38 +178,29 @@ public class NewOfferEventPipelineHandler {
     }
 
     /**
-     * This method updates the given trade list in response to an OfferEvent
+     * Adds the offer to the account's flipping item for that item, creating the flipping item if the account doesn't
+     * have one yet.
      *
-     * @param trades       the trades list to update
-     * @param flippingItem the flipping item to be updated in the tradeslist, if it even exists
-     * @param newOffer     new offer that just came in
+     * @param accountData the account whose trades list should be updated
+     * @param newOffer    new offer that just came in
      */
-    private void updateTradesList(List<FlippingItem> trades, Optional<FlippingItem> flippingItem, OfferEvent newOffer) {
-        if (flippingItem.isPresent()) {
-            FlippingItem item = flippingItem.get();
+    private void updateTradesList(AccountData accountData, OfferEvent newOffer) {
+        FlippingItem item = accountData.findOrAddItem(newOffer.getItemId(), () -> createFlippingItem(newOffer.getItemId()));
 
-            //if a user buys/sells an item they previously deleted from the flipping panel, show the panel again.
-            if (!item.getValidFlippingPanelItem()) {
-                item.setValidFlippingPanelItem(true);
-            }
-
-            item.updateHistory(newOffer);
-            item.updateLatestProperties(newOffer);
-        } else {
-            addToTradesList(trades, newOffer);
+        //if a user buys/sells an item they previously deleted from the flipping panel, show the panel again.
+        if (!item.getValidFlippingPanelItem()) {
+            item.setValidFlippingPanelItem(true);
         }
+
+        item.updateHistory(newOffer);
+        item.updateLatestProperties(newOffer);
     }
 
     /**
-     * Constructs a FlippingItem, the data structure that represents an item the user is currently flipping, and
-     * adds it to the given trades list. This method is invoked when we receive an offer event for an item that isn't
-     * currently present in the trades list.
-     *
-     * @param tradesList the trades list to be updated
-     * @param newOffer   the offer to update the trade list with
+     * Constructs a FlippingItem, the data structure that represents an item the user is currently flipping. Used when
+     * we receive an offer event for an item that isn't currently present in the trades list.
      */
-    private void addToTradesList(List<FlippingItem> tradesList, OfferEvent newOffer) {
-        int tradeItemId = newOffer.getItemId();
+    private FlippingItem createFlippingItem(int tradeItemId) {
         String itemName = plugin.getItemManager().getItemComposition(tradeItemId).getName();
 
         ItemStats itemStats = plugin.getItemManager().getItemStats(tradeItemId);
@@ -218,9 +208,6 @@ public class NewOfferEventPipelineHandler {
 
         FlippingItem flippingItem = new FlippingItem(tradeItemId, itemName, geLimit, plugin.getCurrentlyLoggedInAccount());
         flippingItem.setValidFlippingPanelItem(true);
-        flippingItem.updateHistory(newOffer);
-        flippingItem.updateLatestProperties(newOffer);
-
-        tradesList.add(0, flippingItem);
+        return flippingItem;
     }
 }

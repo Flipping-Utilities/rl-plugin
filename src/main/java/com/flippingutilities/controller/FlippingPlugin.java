@@ -997,24 +997,18 @@ public class FlippingPlugin extends Plugin {
         if (currentlyLoggedInAccount == null) {
             return;
         }
-        Optional<FlippingItem> flippingItem = dataHandler.getAccountData(currentlyLoggedInAccount).getTrades().stream().filter(item -> item.getItemId() == selectedOffer.getItemId()).findFirst();
-        if (flippingItem.isPresent()) {
-            flippingItem.get().updateHistory(selectedOffer);
-            flippingItem.get().updateLatestProperties(selectedOffer);
-            //incase it was set to false before
-            flippingItem.get().setValidFlippingPanelItem(true);
-        } else {
-            int tradeItemId = selectedOffer.getItemId();
-            FlippingItem item = new FlippingItem(tradeItemId, "", -1, currentlyLoggedInAccount);
-            item.setValidFlippingPanelItem(true);
-            item.updateLatestProperties(selectedOffer);
-            item.updateHistory(selectedOffer);
-            dataHandler.getAccountData(currentlyLoggedInAccount).getTrades().add(0, item);
+        int tradeItemId = selectedOffer.getItemId();
+        FlippingItem newItem = new FlippingItem(tradeItemId, "", -1, currentlyLoggedInAccount);
+        FlippingItem item = dataHandler.getAccountData(currentlyLoggedInAccount).findOrAddItem(tradeItemId, () -> newItem);
+        item.updateHistory(selectedOffer);
+        item.updateLatestProperties(selectedOffer);
+        //incase it was set to false before
+        item.setValidFlippingPanelItem(true);
 
-            //itemmanager can only be used on the client thread.
-            //i can't put everything in the runnable given to the client thread cause then it executes async and if there
-            //are multiple offers for the same flipping item that doesn't yet exist in trades list, it might create multiple
-            //of them.
+        if (item == newItem) {
+            //itemmanager can only be used on the client thread, so the name and limit are filled in later. The item
+            //itself is added right away (atomically, see AccountData.findOrAddItem) so that multiple offers for the
+            //same item, or a GE event arriving on the client thread meanwhile, don't create multiple of them.
             clientThread.invokeLater(() -> {
                 String itemName = itemManager.getItemComposition(tradeItemId).getName();
                 ItemStats itemStats = itemManager.getItemStats(tradeItemId);
