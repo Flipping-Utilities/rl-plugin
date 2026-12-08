@@ -28,6 +28,7 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ClientShutdown;
+import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.input.MouseListener;
 import net.runelite.client.input.MouseManager;
 import net.runelite.client.ui.FontManager;
@@ -59,6 +60,8 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     private static final int BUTTON_WIDTH = 28;
     private static final int BUTTON_GAP = 4;
     private static final int PADDING = 5;
+    private static final int FIT_BUTTON_GAP = 10;
+    private static final String FIT_BUTTON_LABEL = "Fit";
 
     private final Client client;
     private final ClientThread clientThread;
@@ -72,6 +75,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     private Rectangle graphBounds = new Rectangle();
     private Rectangle chartBounds = new Rectangle();
     private final int[] intervalButtonStartPosition = new int[4];
+    private int fitButtonStartPosition = -1;
     private long priceToSet = -1;
     private int currentItemId = -1;
     private long currentOfferPrice = 0;
@@ -161,6 +165,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
                 .labelFont(FontManager.getRunescapeSmallFont())
                 .build();
         this.chart = new TimeSeriesChart(chartConfig);
+        this.chart.setFitToData(config.priceGraphFitToData());
     }
 
     /**
@@ -170,6 +175,10 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
      * injection time; otherwise it would keep rendering after the plugin is disabled.
      */
     public void activate() {
+        // The setting may have changed while the overlay was unregistered from the event bus.
+        if (chart != null) {
+            chart.setFitToData(config.priceGraphFitToData());
+        }
         eventBus.register(this);
         overlayManager.add(this);
         mouseManager.registerMouseListener(this);
@@ -195,6 +204,14 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         }
         if (mouseManager != null) {
             mouseManager.unregisterMouseListener(this);
+        }
+    }
+
+    @Subscribe
+    public void onConfigChanged(ConfigChanged event) {
+        if (chart != null && FlippingPlugin.CONFIG_GROUP.equals(event.getGroup())
+                && "priceGraphFitToData".equals(event.getKey())) {
+            chart.setFitToData(config.priceGraphFitToData());
         }
     }
 
@@ -548,6 +565,26 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
 
             buttonX += BUTTON_WIDTH + BUTTON_GAP;
         }
+
+        fitButtonStartPosition = buttonX - BUTTON_GAP + FIT_BUTTON_GAP;
+        drawButton(graphics, fitButtonStartPosition, graphY, FIT_BUTTON_LABEL, chart != null && chart.isFitToData());
+    }
+
+    private void drawButton(Graphics2D graphics, int buttonX, int graphY, String label, boolean selected) {
+        graphics.setColor(
+                selected ? CustomColors.CHART_BUTTON_SELECTED_BG : CustomColors.CHART_BUTTON_UNSELECTED_BG);
+        graphics.fillRect(buttonX, graphY + 2, BUTTON_WIDTH, BUTTON_ROW_HEIGHT - 4);
+
+        graphics.setColor(
+                selected ? CustomColors.CHART_BUTTON_SELECTED_BORDER : CustomColors.CHART_BUTTON_UNSELECTED_BORDER);
+        graphics.drawRect(buttonX, graphY + 2, BUTTON_WIDTH, BUTTON_ROW_HEIGHT - 4);
+
+        graphics.setColor(
+                selected ? CustomColors.CHART_BUTTON_SELECTED_TEXT : CustomColors.CHART_BUTTON_UNSELECTED_TEXT);
+        FontMetrics fm = graphics.getFontMetrics();
+        int textWidth = fm.stringWidth(label);
+        graphics.drawString(label, buttonX + (BUTTON_WIDTH - textWidth) / 2,
+                graphY + BUTTON_ROW_HEIGHT / 2 + 6);
     }
 
     /**
@@ -631,6 +668,12 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
                         e.consume();
                         return e;
                     }
+                }
+                if (chart != null && fitButtonStartPosition >= 0
+                        && p.x >= fitButtonStartPosition && p.x <= fitButtonStartPosition + BUTTON_WIDTH) {
+                    chart.setFitToData(!chart.isFitToData());
+                    e.consume();
+                    return e;
                 }
             }
             else if (graphLoadState == GraphLoadState.FAILED
