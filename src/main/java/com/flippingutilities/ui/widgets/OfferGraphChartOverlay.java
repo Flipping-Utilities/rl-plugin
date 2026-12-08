@@ -175,6 +175,10 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
      * injection time; otherwise it would keep rendering after the plugin is disabled.
      */
     public void activate() {
+        // The setting may have changed while the overlay was unregistered from the event bus.
+        if (chart != null) {
+            chart.setFitToData(config.priceGraphFitToData());
+        }
         eventBus.register(this);
         overlayManager.add(this);
         mouseManager.registerMouseListener(this);

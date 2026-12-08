@@ -144,22 +144,19 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             if (point.getAvgHighPrice() != null) {
                 long highPrice = point.getAvgHighPrice();
                 maxPrice = maxPrice == null ? highPrice : Math.max(maxPrice, highPrice);
+                minPrice = minPrice == null ? highPrice : Math.min(minPrice, highPrice);
             }
 
             if (point.getAvgLowPrice() != null) {
                 long lowPrice = point.getAvgLowPrice();
                 minPrice = minPrice == null ? lowPrice : Math.min(minPrice, lowPrice);
+                maxPrice = maxPrice == null ? lowPrice : Math.max(maxPrice, lowPrice);
             }
         }
 
-        // If we only have one type of price, use it for both min and max
-        // This handles cases where we only have instasell or only instabuy data
-        if (minPrice == null && maxPrice != null) {
-            minPrice = maxPrice;
-        } else if (maxPrice == null && minPrice != null) {
-            maxPrice = minPrice;
-        } else if (minPrice == null && maxPrice == null) {
-            // No data at all, use offer price for both
+        // Every price counts toward both extrema, so one-sided data (only instabuys or only instasells)
+        // is fully in view. With no data at all, fall back to the offer price.
+        if (minPrice == null) {
             minPrice = offerPrice;
             maxPrice = offerPrice;
         }
