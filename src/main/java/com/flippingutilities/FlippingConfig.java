@@ -27,6 +27,7 @@
 package com.flippingutilities;
 
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.flips.FlipAlgorithm;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import net.runelite.client.config.Config;
@@ -272,5 +273,35 @@ public interface FlippingConfig extends Config
 	)
 	default SortDirection defaultRecipeSortDirection() {
 		return SortDirection.ASCENDING;
+	}
+
+	@ConfigSection(
+			name = "osrs.cloud",
+			description = "Syncing your trades with osrs.cloud and how flips are calculated",
+			position = 120
+	)
+	String osrsCloudSection = "osrsCloudSection";
+
+	@ConfigItem(
+			keyName = "flipAlgorithm",
+			name = "Flip calculation",
+			description = "Keep current: the original calculation. Recalculate all history: sells are only matched with earlier buys."
+				+ " Old until now, new from now on: the original calculation for flips before you updated, the new one after."
+				+ " Synced with osrs.cloud when you are logged in",
+			section = osrsCloudSection,
+			position = 2
+	)
+	default FlipAlgorithm flipAlgorithm() {
+		return FlipAlgorithm.HYBRID;
+	}
+
+	@ConfigItem(
+			keyName = "hybridCutoverAt",
+			name = "",
+			description = "Epoch ms from which the hybrid flip calculation uses the new algorithm (set the first time this version runs)",
+			hidden = true
+	)
+	default long hybridCutoverAt() {
+		return 0;
 	}
 }

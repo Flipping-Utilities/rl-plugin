@@ -28,6 +28,8 @@ package com.flippingutilities.controller;
 
 import com.flippingutilities.FlippingConfig;
 import com.flippingutilities.db.TradePersister;
+import com.flippingutilities.flips.FlipAlgorithm;
+import com.flippingutilities.flips.ItemFlipStats;
 import com.flippingutilities.jobs.SlotSenderJob;
 import com.flippingutilities.jobs.TimeseriesFetcher;
 import com.flippingutilities.model.*;
@@ -140,6 +142,9 @@ public class FlippingPlugin extends Plugin {
 
     @Inject
     private KeyManager keyManager;
+
+    @Inject
+    private ConfigManager configManager;
     private KeyListener offerEditorKeyListener;
 
     @Inject
@@ -247,6 +252,7 @@ public class FlippingPlugin extends Plugin {
     @Override
     protected void startUp() throws IOException {
         accountCurrentlyViewed = ACCOUNT_WIDE;
+        ensureHybridCutover();
 
         hardcoreDataLoaded = false;
         currentWikiDataSource = WikiDataSource.REGULAR;
@@ -1292,6 +1298,40 @@ public class FlippingPlugin extends Plugin {
     public Map<Integer, Integer> getItemIdToMaxRecipesThatCanBeMade(Recipe recipe, Map<Integer, List<PartialOffer>> itemIdToPartialOffers, boolean useRemainingOffer) {
         return recipeHandler.getItemIdToMaxRecipesThatCanBeMade(recipe, itemIdToPartialOffers, useRemainingOffer);
     }
+    /**
+     * @return the selected flip calculation. Legacy when the config isn't available (it always is in the client).
+     */
+    public FlipAlgorithm getFlipAlgorithm() {
+        return config == null || config.flipAlgorithm() == null ? FlipAlgorithm.LEGACY : config.flipAlgorithm();
+    }
+
+    /**
+     * @return from when the hybrid calculation uses fifo_v2, or null if it hasn't been set yet
+     */
+    public Instant getHybridCutover() {
+        long at = config == null ? 0 : config.hybridCutoverAt();
+        return at <= 0 ? null : Instant.ofEpochMilli(at);
+    }
+
+    /**
+     * The hybrid cutover is the first time this version runs (unless the site already has one, see the sync engine).
+     */
+    private void ensureHybridCutover() {
+        if (config.hybridCutoverAt() <= 0) {
+            configManager.setConfiguration(CONFIG_GROUP, "hybridCutoverAt", System.currentTimeMillis());
+        }
+    }
+
+    /**
+     * Flip numbers of an item over an interval with the selected flip calculation. The calculation runs over the
+     * item's whole history (adjusted for recipe flips) as fifo_v2 needs the earlier buys.
+     */
+    public ItemFlipStats computeFlipStats(FlippingItem item, Instant startOfInterval) {
+        Map<String, PartialOffer> offerIdToPartialOffer = getOfferIdToPartialOffer(item.getItemId());
+        List<OfferEvent> history = FlippingItem.getPartialOfferAdjustedView(item.getHistory().getCompressedOfferEvents(), offerIdToPartialOffer);
+        return ItemFlipStats.compute(getFlipAlgorithm(), getHybridCutover(), history, startOfInterval);
+    }
+
     public Map<String, PartialOffer> getOfferIdToPartialOffer(int itemId) {
         return recipeHandler.getOfferIdToPartialOffer(viewRecipeFlipGroupsForCurrentView(), itemId);
     }
