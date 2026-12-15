@@ -9,30 +9,38 @@ import com.flippingutilities.ui.uiutilities.GraphStatusRenderer;
 import com.flippingutilities.ui.widgets.ChartConfig;
 import com.flippingutilities.ui.widgets.TimeSeriesChart;
 import net.runelite.client.ui.FontManager;
+import net.runelite.client.util.QuantityFormatter;
 
 import javax.swing.JComponent;
-import javax.swing.Timer;
+import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.util.function.Consumer;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 
 /**
  * Swing host for the overlay's TimeSeriesChart (a LayoutableRenderableEntity, so it renders to
- * any Graphics2D). Paints load states with the shared GraphStatusRenderer. The loading animation
- * timer only runs while LOADING and on screen.
+ * any Graphics2D), with volume bars and an in-chart hover tooltip. Load states are static
+ * (shared GraphStatusRenderer): nothing repaints while a request is pending.
  */
 public final class ItemChartComponent extends JComponent {
+    private static final Color TOOLTIP_BG = new Color(20, 20, 20, 230);
+
     private final TimeSeriesChart chart;
     private final GraphStatusRenderer status = new GraphStatusRenderer();
-    private final Timer animation;
     private GraphLoadState state = GraphLoadState.LOADING;
+    private Timestep timestep = Timestep.FIVE_MINUTES;
+    private TimeseriesPoint hovered;
+    private int hoverX;
     private Runnable onRetry = () -> { };
-    private Consumer<TimeseriesPoint> onHover = p -> { };
 
     public ItemChartComponent(int height) {
         chart = new TimeSeriesChart(ChartConfig.builder()
@@ -40,34 +48,25 @@ public final class ItemChartComponent extends JComponent {
             .rightPadding(6)
             .topPadding(8)
             .bottomPadding(18)
+            .volumeBars(true)
             .build());
         setPreferredSize(new Dimension(0, height));
         setMinimumSize(new Dimension(0, height));
-        animation = new Timer(40, e -> {
-            if (state == GraphLoadState.LOADING && isShowing()) {
-                repaint();
-            } else {
-                ((Timer) e.getSource()).stop();
-            }
-        });
         MouseAdapter mouse = new MouseAdapter() {
             @Override
             public void mouseMoved(MouseEvent e) {
                 if (state != GraphLoadState.READY) {
-                    setCursor(java.awt.Cursor.getPredefinedCursor(retryHit(e.getPoint())
-                        ? java.awt.Cursor.HAND_CURSOR : java.awt.Cursor.DEFAULT_CURSOR));
+                    setCursor(Cursor.getPredefinedCursor(retryHit(e.getPoint())
+                        ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
                     return;
                 }
-                TimeseriesPoint p = chart.getHoveredDataPoint(e.getX(), e.getY());
-                chart.setHoveredPoint(p);
-                onHover.accept(p);
-                repaint();
+                hover(e.getX(), e.getY());
             }
 
             @Override
             public void mouseExited(MouseEvent e) {
+                hovered = null;
                 chart.setHoveredPoint(null);
-                onHover.accept(null);
                 repaint();
             }
 
@@ -82,6 +81,14 @@ public final class ItemChartComponent extends JComponent {
         addMouseMotionListener(mouse);
     }
 
+    /** Hover at component coordinates; package-private for the render harness. */
+    void hover(int x, int y) {
+        hovered = chart.getHoveredDataPoint(x, y);
+        hoverX = x;
+        chart.setHoveredPoint(hovered);
+        repaint();
+    }
+
     private boolean retryHit(Point p) {
         return state == GraphLoadState.FAILED
             && GraphStatusRenderer.retryBounds(new Rectangle(0, 0, getWidth(), getHeight())).contains(p);
@@ -91,24 +98,23 @@ public final class ItemChartComponent extends JComponent {
         this.onRetry = onRetry;
     }
 
-    public void setOnHover(Consumer<TimeseriesPoint> onHover) {
-        this.onHover = onHover;
-    }
-
     public void showLoading() {
         state = GraphLoadState.LOADING;
+        hovered = null;
         chart.setHoveredPoint(null);
-        animation.start();
         repaint();
     }
 
     public void showError() {
         state = GraphLoadState.FAILED;
+        hovered = null;
         repaint();
     }
 
     public void showData(TimeseriesResponse response, Timestep timestep) {
+        this.timestep = timestep;
         chart.setDataSeries(response, timestep, 0);
+        hovered = null;
         chart.setHoveredPoint(null);
         state = chart.hasData() ? GraphLoadState.READY : GraphLoadState.EMPTY;
         repaint();
@@ -129,11 +135,55 @@ public final class ItemChartComponent extends JComponent {
                 chart.setPreferredLocation(new Point(0, 0));
                 chart.setPreferredSize(new Dimension(getWidth(), getHeight()));
                 chart.render(g2);
+                if (hovered != null) {
+                    paintTooltip(g2, hovered);
+                }
             } else {
                 status.render(g2, bounds, state, true);
             }
         } finally {
             g2.dispose();
         }
+    }
+
+    /** Time, buy, sell and volume of the hovered point, on the side away from the cursor. */
+    private void paintTooltip(Graphics2D g, TimeseriesPoint p) {
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern(
+            timestep == Timestep.FIVE_MINUTES ? "HH:mm" : "MMM d HH:mm").withZone(ZoneId.systemDefault());
+        long buyVol = p.getHighPriceVolume() == null ? 0 : p.getHighPriceVolume();
+        long sellVol = p.getLowPriceVolume() == null ? 0 : p.getLowPriceVolume();
+        String[] lines = {
+            fmt.format(Instant.ofEpochSecond(p.getTimestamp())),
+            "Buy " + price(p.getAvgHighPrice()),
+            "Sell " + price(p.getAvgLowPrice()),
+            "Vol " + QuantityFormatter.formatNumber(buyVol + sellVol)
+                + " (" + QuantityFormatter.formatNumber(buyVol) + "/" + QuantityFormatter.formatNumber(sellVol) + ")",
+        };
+        Color[] colors = {CustomColors.CHART_LABEL, CustomColors.CHART_INSTABUY_TEXT,
+            CustomColors.CHART_INSTASELL_TEXT, Color.WHITE};
+        g.setFont(FontManager.getRunescapeSmallFont());
+        FontMetrics fm = g.getFontMetrics();
+        int w = 0;
+        for (String l : lines) {
+            w = Math.max(w, fm.stringWidth(l));
+        }
+        int lineH = fm.getAscent() + 1;
+        int boxW = w + 8;
+        int boxH = lines.length * lineH + 5;
+        int x = hoverX > getWidth() / 2 ? hoverX - boxW - 6 : hoverX + 6;
+        x = Math.max(1, Math.min(x, getWidth() - boxW - 1));
+        int y = 4;
+        g.setColor(TOOLTIP_BG);
+        g.fillRoundRect(x, y, boxW, boxH, 4, 4);
+        g.setColor(CustomColors.CHART_PANEL_BORDER);
+        g.drawRoundRect(x, y, boxW, boxH, 4, 4);
+        for (int i = 0; i < lines.length; i++) {
+            g.setColor(colors[i]);
+            g.drawString(lines[i], x + 4, y + 2 + (i + 1) * lineH - 1);
+        }
+    }
+
+    private static String price(Long v) {
+        return v == null ? "-" : QuantityFormatter.formatNumber(v);
     }
 }

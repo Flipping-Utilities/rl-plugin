@@ -89,6 +89,58 @@ public class ItemPagePanelTest {
         assertEquals(2, market.quoteCalls.get());
     }
 
+    @Test
+    public void volumeBarsAreDrawnUnderThePriceLinesOnlyWhenTheSeriesHasVolume() {
+        assertTrue(volumePixels(ItemViewFakes.series("/itemview/series-5m-4151.json", now, 600, 300)) > 50);
+        // the default (no consent) wiki v2 timeseries has volumes too
+        assertTrue(volumePixels(ItemViewFakes.series("/itemview/wiki-ts-24h-4151.json", now, 300, 300)) > 50);
+        TimeseriesResponse noVolume = new TimeseriesResponse(java.util.Arrays.asList(
+            new com.flippingutilities.model.TimeseriesPoint(now - 3600, 100L, 90L),
+            new com.flippingutilities.model.TimeseriesPoint(now - 600, 110L, 95L)));
+        assertEquals(0, volumePixels(noVolume));
+    }
+
+    @Test
+    public void loadingStateIsStatic() {
+        ItemChartComponent chart = new ItemChartComponent(170);
+        chart.setSize(213, 170);
+        chart.showLoading();
+        assertTrue(paint(chart).equals(paint(chart)));
+    }
+
+    /** Volume-coloured pixels in the bottom band of the plot. */
+    private static int volumePixels(TimeseriesResponse series) {
+        ItemChartComponent chart = new ItemChartComponent(170);
+        chart.setSize(213, 170);
+        chart.showData(series, Timestep.FIVE_MINUTES);
+        java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(213, 170,
+            java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D g = img.createGraphics();
+        chart.paint(g);
+        g.dispose();
+        int count = 0;
+        for (int y = 115; y < 150; y++) {
+            for (int x = 40; x < 205; x++) {
+                java.awt.Color c = new java.awt.Color(img.getRGB(x, y));
+                boolean greenBar = c.getGreen() > 60 && c.getGreen() < 140 && c.getRed() < 40;
+                boolean redBar = c.getRed() > 60 && c.getRed() < 140 && c.getGreen() < 40;
+                if (greenBar || redBar) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static String paint(ItemChartComponent chart) {
+        java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(213, 170,
+            java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D g = img.createGraphics();
+        chart.paint(g);
+        g.dispose();
+        return java.util.Arrays.toString(img.getRGB(0, 0, 213, 170, null, 0, 213));
+    }
+
     private static List<String> texts(Container root) {
         List<String> out = new ArrayList<>();
         for (Component c : root.getComponents()) {

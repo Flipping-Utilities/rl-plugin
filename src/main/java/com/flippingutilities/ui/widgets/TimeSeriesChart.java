@@ -38,6 +38,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     private static final float HOVER_LINE_STROKE = 1.5f;
 
     private static final int DEFAULT_LEFT_PADDING = 38;
+    private static final int VOLUME_BAND_GAP = 3;
 
     private static final String OFFER_LABEL_TEXT = "Your offer";
 
@@ -114,6 +115,9 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         priceRange = adjustPriceRange(priceRange);
 
         drawGrid(g2d, bounds, priceRange);
+        if (config.isVolumeBars()) {
+            drawVolumeBars(g2d, volumeBounds(), filteredData);
+        }
         drawDataSeries(g2d, bounds, priceRange, filteredData);
         drawFillDots(g2d, bounds, priceRange, filteredData);
         drawOfferLine(g2d, bounds, priceRange);
@@ -213,13 +217,90 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         return new PriceRange(min, max);
     }
 
-    private ChartBounds calculateChartBounds() {
+    /** Whole plot area: price lines plus the volume band when enabled. */
+    private ChartBounds calculatePlotBounds() {
         int x = position.x + DEFAULT_LEFT_PADDING;
         int y = position.y + config.getTopPadding();
         int width = mutableWidth - DEFAULT_LEFT_PADDING - config.getRightPadding();
         int height = mutableHeight - config.getTopPadding() - config.getBottomPadding();
 
         return new ChartBounds(x, y, width, height);
+    }
+
+    /** Area of the price lines (the plot minus the volume band). */
+    private ChartBounds calculateChartBounds() {
+        ChartBounds plot = calculatePlotBounds();
+        if (!config.isVolumeBars()) {
+            return plot;
+        }
+        int band = volumeBandHeight(plot);
+        return new ChartBounds(plot.x, plot.y, plot.width, plot.height - band - VOLUME_BAND_GAP);
+    }
+
+    private ChartBounds volumeBounds() {
+        ChartBounds plot = calculatePlotBounds();
+        int band = volumeBandHeight(plot);
+        return new ChartBounds(plot.x, plot.getBottomEdge() - band, plot.width, band);
+    }
+
+    private int volumeBandHeight(ChartBounds plot) {
+        return Math.max(12, (int) Math.round(plot.height * config.getVolumeBandRatio()));
+    }
+
+    /**
+     * Volume bars: points are summed into buckets of about volumeBarPitch px so 288 five-minute
+     * points stay readable in a ~175 px wide sidebar plot. Each bar stacks insta-sell volume
+     * (bottom) and insta-buy volume (top), scaled linearly to the busiest bucket, whose value is
+     * the band's only axis label.
+     */
+    private void drawVolumeBars(Graphics2D g2d, ChartBounds band, List<TimeseriesPoint> data) {
+        if (data.isEmpty() || band.width <= 0) {
+            return;
+        }
+        TimeRange timeRange = calculateTimeRange(data);
+        int buckets = Math.max(1, band.width / Math.max(1, config.getVolumeBarPitch()));
+        long[] buy = new long[buckets];
+        long[] sell = new long[buckets];
+        for (TimeseriesPoint point : data) {
+            long offset = point.getTimestamp() - timeRange.start;
+            if (offset < 0 || timeRange.range <= 0) {
+                continue;
+            }
+            int i = (int) Math.min(buckets - 1, offset * buckets / timeRange.range);
+            buy[i] += point.getHighPriceVolume() == null ? 0 : point.getHighPriceVolume();
+            sell[i] += point.getLowPriceVolume() == null ? 0 : point.getLowPriceVolume();
+        }
+        long max = 0;
+        for (int i = 0; i < buckets; i++) {
+            max = Math.max(max, buy[i] + sell[i]);
+        }
+        g2d.setStroke(new BasicStroke(config.getGridStroke()));
+        g2d.setColor(config.getGridColor());
+        g2d.drawLine(band.x, band.y, band.getRightEdge(), band.y);
+        if (max == 0) {
+            return;
+        }
+        int bottom = band.getBottomEdge();
+        for (int i = 0; i < buckets; i++) {
+            long total = buy[i] + sell[i];
+            if (total == 0) {
+                continue;
+            }
+            int x = band.x + i * band.width / buckets;
+            int next = band.x + (i + 1) * band.width / buckets;
+            int w = Math.max(1, next - x - 1);
+            int h = Math.max(1, (int) Math.round((double) total * (band.height - 1) / max));
+            int hSell = (int) Math.round((double) h * sell[i] / total);
+            g2d.setColor(config.getVolumeSellColor());
+            g2d.fillRect(x, bottom - hSell, w, hSell);
+            g2d.setColor(config.getVolumeBuyColor());
+            g2d.fillRect(x, bottom - h, w, h - hSell);
+        }
+        g2d.setFont(config.getLabelFont());
+        FontMetrics fm = g2d.getFontMetrics();
+        String label = UIUtilities.quantityToRSDecimalStack(max, false);
+        g2d.setColor(config.getLabelColor());
+        g2d.drawString(label, band.x - fm.stringWidth(label) - LABEL_PADDING, band.y + fm.getAscent());
     }
 
     private TimeRange calculateTimeRange(List<TimeseriesPoint> filteredData) {
@@ -282,7 +363,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     }
 
     private void drawVerticalGridLines(Graphics2D g2d, ChartBounds bounds) {
-        int bottomEdge = bounds.getBottomEdge();
+        int bottomEdge = calculatePlotBounds().getBottomEdge();
         int divisions = timestep.getLabelCount() - 1;
 
         for (int i = 0; i <= divisions; i++) {
@@ -443,7 +524,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
         lineX = Math.max(bounds.x, Math.min(lineX, bounds.x + bounds.width));
 
-        int bottomEdge = bounds.getBottomEdge();
+        int bottomEdge = calculatePlotBounds().getBottomEdge();
 
         g2d.setStroke(new BasicStroke(HOVER_LINE_STROKE, BasicStroke.CAP_BUTT,
                 BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,

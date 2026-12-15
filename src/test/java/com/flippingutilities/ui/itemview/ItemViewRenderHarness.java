@@ -15,7 +15,6 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Graphics2D;
-import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.time.Clock;
@@ -99,6 +98,7 @@ public final class ItemViewRenderHarness {
         });
         s.put("loaded-1w", f -> {
             states().get("loaded").accept(f);
+            f.market.attribution = "prices: osrs.cloud"; // consented, logged-in user: papi
             f.timestep = Timestep.ONE_HOUR;
         });
         s.put("no-history", f -> loadedWhip(f));
@@ -108,6 +108,7 @@ public final class ItemViewRenderHarness {
             f.action = p -> p.openItem(ItemViewFakes.WHIP);
         });
         s.put("long-name", f -> {
+            f.market.attribution = "prices: osrs.cloud";
             f.market.quotes = id -> CompletableFuture.completedFuture(
                 new MarketQuote(199_995L, 33_000L, f.now - 1_169, f.now - 307_363, 12L));
             f.market.series = (id, t) -> CompletableFuture.completedFuture(
@@ -120,11 +121,12 @@ public final class ItemViewRenderHarness {
         return s;
     }
 
+    /** Default (free) path: wiki v2 timeseries fixture; the 1w state uses the papi fixture. */
     private static void loadedWhip(Fixture f) {
         f.market.quotes = id -> CompletableFuture.completedFuture(f.whipQuote());
         f.market.series = (id, t) -> CompletableFuture.completedFuture(t == Timestep.ONE_HOUR
             ? ItemViewFakes.series("/itemview/series-1h-4151.json", f.now, 3 * 3600, 3600)
-            : ItemViewFakes.series("/itemview/series-5m-4151.json", f.now, 600, 300));
+            : ItemViewFakes.series("/itemview/wiki-ts-24h-4151.json", f.now, 300, 300));
         f.action = p -> p.openItem(ItemViewFakes.WHIP);
     }
 
@@ -154,8 +156,7 @@ public final class ItemViewRenderHarness {
             panel.printAll(wg);
             wg.dispose();
             ItemChartComponent chart = page.chart();
-            int x = (int) (chart.getWidth() * 0.62);
-            chart.dispatchEvent(new MouseEvent(chart, MouseEvent.MOUSE_MOVED, 0, 0, x, chart.getHeight() / 2, 0, false));
+            chart.hover((int) (chart.getWidth() * 0.62), chart.getHeight() / 2);
         }
         int height = layoutAt(panel, width);
         BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
@@ -179,8 +180,8 @@ public final class ItemViewRenderHarness {
         Fixture f = new Fixture();
         states().get("loaded-1w").accept(f);
         BufferedImage img = new BufferedImage(225, 160, BufferedImage.TYPE_INT_ARGB);
-        ItemChartComponent chart = new ItemChartComponent(150);
-        chart.setSize(213, 150);
+        ItemChartComponent chart = new ItemChartComponent(170);
+        chart.setSize(213, 170);
         chart.showData(f.market.series(4151, Timestep.ONE_HOUR).join(), Timestep.ONE_HOUR);
         Graphics2D g = img.createGraphics();
         for (int i = 0; i < 50; i++) {

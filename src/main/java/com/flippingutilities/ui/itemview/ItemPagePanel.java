@@ -8,7 +8,6 @@ import com.flippingutilities.itemview.ItemMetrics;
 import com.flippingutilities.itemview.ItemRef;
 import com.flippingutilities.itemview.MarketDataSource;
 import com.flippingutilities.itemview.MarketQuote;
-import com.flippingutilities.model.TimeseriesPoint;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import net.runelite.client.ui.ColorScheme;
@@ -35,8 +34,6 @@ import java.awt.event.MouseEvent;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.concurrent.Executor;
@@ -65,7 +62,7 @@ public final class ItemPagePanel extends JPanel {
     private final JLabel icon = new JLabel();
     private final JTextArea name = new JTextArea();
     private final JLabel subtitle = new JLabel();
-    private final ItemChartComponent chart = new ItemChartComponent(150);
+    private final ItemChartComponent chart = new ItemChartComponent(170);
     private final JLabel chartCaption = new JLabel(" ");
     private final Map<Timestep, JLabel> timestepButtons = new EnumMap<>(Timestep.class);
 
@@ -146,7 +143,6 @@ public final class ItemPagePanel extends JPanel {
         add(section("Your history", history_, noHistory));
 
         chart.setOnRetry(this::loadChart);
-        chart.setOnHover(this::updateCaption);
     }
 
     public void setOnBack(Runnable onBack) {
@@ -221,17 +217,16 @@ public final class ItemPagePanel extends JPanel {
         long gen = ++chartGeneration;
         Timestep t = timestep;
         chart.showLoading();
-        chartCaption.setText(" ");
         market.series(item.getId(), t).whenComplete((r, e) -> edt.execute(() -> {
             if (gen != chartGeneration) {
                 return;
             }
+            chartCaption.setText(market.attribution());
             if (e != null) {
                 chart.showError();
             } else {
                 chart.showData(r, t);
             }
-            updateCaption(null);
         }));
     }
 
@@ -356,24 +351,6 @@ public final class ItemPagePanel extends JPanel {
         }
         lastTrade.setText(h.getLastTradeAt() == null ? DASH : ago(h.getLastTradeAt()));
         lastTrade.setForeground(VALUE);
-    }
-
-    private void updateCaption(TimeseriesPoint p) {
-        if (p == null) {
-            chartCaption.setForeground(LABEL);
-            chartCaption.setText(market.attribution());
-            return;
-        }
-        DateTimeFormatter fmt = DateTimeFormatter.ofPattern(
-            timestep == Timestep.FIVE_MINUTES ? "HH:mm" : "MMM d HH:mm").withZone(ZoneId.systemDefault());
-        String hi = p.getAvgHighPrice() == null ? DASH : QuantityFormatter.quantityToStackSize(p.getAvgHighPrice());
-        String lo = p.getAvgLowPrice() == null ? DASH : QuantityFormatter.quantityToStackSize(p.getAvgLowPrice());
-        long vol = (p.getHighPriceVolume() == null ? 0 : p.getHighPriceVolume())
-            + (p.getLowPriceVolume() == null ? 0 : p.getLowPriceVolume());
-        chartCaption.setForeground(VALUE);
-        chartCaption.setText(String.format("<html>%s <font color='#00dc64'>%s</font> "
-                + "<font color='#ff5050'>%s</font> vol %s</html>",
-            fmt.format(Instant.ofEpochSecond(p.getTimestamp())), hi, lo, QuantityFormatter.formatNumber(vol)));
     }
 
     private String price(Long value, Long time) {
@@ -507,6 +484,7 @@ public final class ItemPagePanel extends JPanel {
             timestepButtons.put(t, b);
             buttons.add(b);
         }
+        chartCaption.setText(market.attribution());
         chartCaption.setFont(FontManager.getRunescapeSmallFont());
         chartCaption.setForeground(LABEL);
         chartCaption.setHorizontalAlignment(JLabel.CENTER);

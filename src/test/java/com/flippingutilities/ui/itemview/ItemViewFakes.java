@@ -91,9 +91,11 @@ final class ItemViewFakes {
             return series.apply(itemId, timestep);
         }
 
+        String attribution = "prices: OSRS Wiki";
+
         @Override
         public String attribution() {
-            return "prices: osrs.cloud";
+            return attribution;
         }
     }
 
@@ -132,8 +134,11 @@ final class ItemViewFakes {
      */
     static TimeseriesResponse series(String resource, long nowEpoch, long lagSeconds, long step) {
         try (InputStream in = ItemViewFakes.class.getResourceAsStream(resource)) {
-            TimeseriesPoint[] raw = new Gson().fromJson(new InputStreamReader(in, StandardCharsets.UTF_8),
-                TimeseriesPoint[].class);
+            InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+            // papi fixtures are a bare array, wiki v2 fixtures are {"data": [...], ...}
+            TimeseriesPoint[] raw = resource.contains("wiki-")
+                ? new Gson().fromJson(reader, TimeseriesResponse.class).getData().toArray(new TimeseriesPoint[0])
+                : new Gson().fromJson(reader, TimeseriesPoint[].class);
             long newest = raw.length == 0 ? nowEpoch : raw[raw.length - 1].getTimestamp();
             long shift = (nowEpoch - lagSeconds) - newest;
             List<TimeseriesPoint> out = new ArrayList<>();

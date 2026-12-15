@@ -34,9 +34,10 @@ import java.util.function.Function;
  *   every client in the same bucket asks for the same URL (edge cache hit), and the response is
  *   kept in process until the next bucket.</li>
  *   <li>24h volume: bulk /volumes (~23 KB gzip for every item), kept 5 minutes.</li>
- *   <li>insta prices: from liveQuotes when given (the plugin's existing 60 s wiki /latest feed,
- *   zero extra requests), else bulk /prices/latest kept 30 s.</li>
+ *   <li>insta prices: bulk /prices/latest kept 30 s (liveQuotes = null, the consented default),
+ *   or from liveQuotes when given.</li>
  * </ul>
+ * Only built by MarketSourceSelector for logged-in users who consented to papi requests.
  */
 public final class PapiMarketSource implements MarketDataSource {
     public static final String USER_AGENT = "FlippingUtilities - discord.gg/flipping";
