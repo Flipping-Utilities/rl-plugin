@@ -51,6 +51,9 @@ import java.util.UUID;
 @NoArgsConstructor
 public class OfferEvent
 {
+	/** {@link #getTicksToFirstFill()} when the first fill wasn't observed live (it happened while logged out). */
+	public static final int UNKNOWN_TICKS = Integer.MAX_VALUE;
+
 	@Getter
 	private String uuid;
 	@SerializedName("b")
@@ -213,11 +216,17 @@ public class OfferEvent
 
 	/**
 	 * @return ticks between the order being placed and its first fill. For orders whose first fill completed them
-	 * (such as margin checks) this is the same as {@link #ticksSinceFirstOffer}.
+	 * (such as margin checks) this is the same as {@link #ticksSinceFirstOffer}. {@link #UNKNOWN_TICKS} when the
+	 * first fill happened while logged out.
 	 */
 	public int getTicksToFirstFill()
 	{
-		return ticksToFirstFillOverride != null ? ticksToFirstFillOverride : ticksSinceFirstOffer;
+		if (ticksToFirstFillOverride != null)
+		{
+			return ticksToFirstFillOverride;
+		}
+		//a first fill that arrived at login happened while logged out: its tick count spans two sessions
+		return beforeLogin ? UNKNOWN_TICKS : ticksSinceFirstOffer;
 	}
 
 	/**
@@ -255,7 +264,8 @@ public class OfferEvent
 		if (predecessor.getCurrentQuantityInTrade() > 0)
 		{
 			int first = predecessor.getTicksToFirstFill();
-			ticksToFirstFillOverride = first == ticksSinceFirstOffer ? null : first;
+			//only elided when this snapshot's own ticks give the same answer, which they don't when it arrived at login
+			ticksToFirstFillOverride = first == ticksSinceFirstOffer && !beforeLogin ? null : first;
 		}
 		note = predecessor.getNote();
 		excluded = predecessor.excluded;
