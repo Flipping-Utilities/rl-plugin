@@ -251,6 +251,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         long tickInterval = tickCalculator.calculate(priceRange.getRange());
         long startPrice = (priceRange.min / tickInterval) * tickInterval;
         int rightEdge = bounds.getRightEdge();
+        String previousText = null;
 
         for (long price = startPrice; price <= priceRange.max;) {
             if (price >= priceRange.min) {
@@ -259,6 +260,15 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
                 g2d.drawLine(bounds.x, lineY, rightEdge, lineY);
 
                 String priceText = UIUtilities.quantityToRSDecimalStack(price, false);
+                // Narrow ranges on big prices round to the same label ("200K" x10): draw it once.
+                if (priceText.equals(previousText)) {
+                    if (priceRange.max - price < tickInterval) {
+                        break;
+                    }
+                    price += tickInterval;
+                    continue;
+                }
+                previousText = priceText;
                 g2d.setColor(config.getLabelColor());
                 int textWidth = fm.stringWidth(priceText);
                 g2d.drawString(priceText, bounds.x - textWidth - LABEL_PADDING,
@@ -458,8 +468,18 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         long currentTimeSeconds = System.currentTimeMillis() / 1000;
         String[] timeLabels = TimeLabelGenerator.generate(timestep, currentTimeSeconds);
         int divisions = timestep.getLabelCount() - 1;
+        // In the 225 px sidebar 8 labels overlap: keep every n-th so labels never touch.
+        int widest = 0;
+        for (String label : timeLabels) {
+            widest = Math.max(widest, fm.stringWidth(label));
+        }
+        int slot = Math.max(1, bounds.width / Math.max(1, divisions));
+        int every = Math.max(1, (int) Math.ceil((widest + 6) / (double) slot));
 
         for (int i = 0; i < timeLabels.length; i++) {
+            if (i % every != 0) {
+                continue;
+            }
             int labelX = bounds.x + (i * bounds.width / divisions);
             String label = timeLabels[i];
             int labelWidth = fm.stringWidth(label);
