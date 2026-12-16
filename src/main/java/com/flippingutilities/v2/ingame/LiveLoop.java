@@ -26,7 +26,7 @@ import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
-import net.runelite.api.VarClientInt;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.api.events.VarClientIntChanged;
@@ -511,7 +511,7 @@ public class LiveLoop
 	@Subscribe
 	public void onVarClientIntChanged(VarClientIntChanged event)
 	{
-		if (event.getIndex() != VarClientInt.INPUT_TYPE)
+		if (event.getIndex() != VarClientID.MESLAYERMODE)
 		{
 			return;
 		}

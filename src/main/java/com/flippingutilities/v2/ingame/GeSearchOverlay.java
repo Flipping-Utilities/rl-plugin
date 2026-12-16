@@ -3,7 +3,7 @@ package com.flippingutilities.v2.ingame;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
-import net.runelite.api.VarClientInt;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
@@ -48,7 +48,7 @@ class GeSearchOverlay extends Overlay
 	public Dimension render(Graphics2D g)
 	{
 		if (!loop.config().geSearchLineEnabled() || client.getGameState() != GameState.LOGGED_IN
-			|| client.getVarcIntValue(VarClientInt.INPUT_TYPE) != GE_SEARCH_INPUT)
+			|| client.getVarcIntValue(VarClientID.MESLAYERMODE) != GE_SEARCH_INPUT)
 		{
 			return null;
 		}
@@ -104,13 +104,16 @@ class GeSearchOverlay extends Overlay
 			ItemStats stats = items.getItemStats(itemId);
 			List<SearchLine.Part> parts = SearchLine.parts(snap, itemId, stats == null ? 0 : stats.getGeLimit(), now);
 			Rectangle nb = name.getBounds();
-			int x = nb.x + Math.min(nb.width, nameFm.stringWidth(name.getText())) + 8;
+			// under the name when the result has room for a line, else after the name on the same line
+			int textBottom = nb.y + (nb.height + nameFm.getAscent()) / 2 + 1;
+			boolean below = cell.y + cell.height - textBottom >= fm.getAscent() + 1;
+			int x = below ? nb.x : nb.x + Math.min(nb.width, nameFm.stringWidth(name.getText())) + 8;
+			int baseline = below ? textBottom + fm.getAscent() : nb.y + (nb.height + fm.getAscent()) / 2 - 1;
 			int maxX = cell.x + cell.width - 3;
 			while (!parts.isEmpty() && x + fm.stringWidth(SearchLine.text(parts)) > maxX)
 			{
 				parts = parts.subList(0, parts.size() - 1);
 			}
-			int baseline = nb.y + (nb.height + fm.getAscent()) / 2 - 1;
 			for (int p = 0; p < parts.size(); p++)
 			{
 				if (p > 0)

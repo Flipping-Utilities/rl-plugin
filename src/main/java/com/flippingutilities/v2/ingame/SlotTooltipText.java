@@ -80,7 +80,7 @@ public final class SlotTooltipText
 				if (v.getRepricePrice() != null)
 				{
 					out.add(new Line(armed
-						? "Open this offer, Modify, then press the Undercut key: " + LiveFormat.exact(v.getRepricePrice())
+						? "Ready: Modify this offer and open the price box, " + LiveFormat.exact(v.getRepricePrice()) + " is typed in"
 						: "Re-price to " + LiveFormat.exact(v.getRepricePrice()) + ": click Re-price, then Modify offer",
 						StripRenderer.CHIP_SELECTED));
 				}

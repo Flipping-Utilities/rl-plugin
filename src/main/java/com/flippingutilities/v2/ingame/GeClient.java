@@ -14,8 +14,8 @@ import net.runelite.api.Client;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.ItemContainer;
-import net.runelite.api.VarClientInt;
-import net.runelite.api.VarClientStr;
+import net.runelite.api.gameval.VarClientID;
+
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.gameval.ItemID;
@@ -70,7 +70,7 @@ public final class GeClient
 	/** Which GE numeric prompt is open over the offer setup, if any. */
 	public static Prompt prompt(Client client)
 	{
-		int mode = client.getVarcIntValue(VarClientInt.INPUT_TYPE);
+		int mode = client.getVarcIntValue(VarClientID.MESLAYERMODE);
 		if (mode != Constants.MESLAYER_MODE_INT_INPUT && mode != Constants.MESLAYER_MODE_LONG_INPUT)
 		{
 			return Prompt.NONE;
@@ -116,7 +116,7 @@ public final class GeClient
 			return false;
 		}
 		input.setText(value + "*");
-		client.setVarcStrValue(VarClientStr.INPUT_TEXT, String.valueOf(value));
+		client.setVarcStrValue(VarClientID.MESLAYERINPUT, String.valueOf(value));
 		return true;
 	}
 

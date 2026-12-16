@@ -50,9 +50,141 @@ public class InGamePreview
 		out.add(write(setupPanel(snap, false), dir, "03-offer-panel-sell.png"));
 		out.add(write(chatboxPrompt(snap, false), dir, "04-offer-prompt-sell.png"));
 		out.add(write(chatboxPrompt(snap, true), dir, "05-offer-prompt-buy.png"));
-		out.add(write(setupPanel(snap, true), dir, "06-offer-panel-buy-repriced.png"));
+		out.add(write(setupPanel(snap, true), dir, "06-offer-panel-buy.png"));
 		out.add(write(hudAndChat(snap), dir, "07-hud-and-chat.png"));
+		out.add(write(searchResults(snap), dir, "08-ge-search-line.png"));
+		out.add(write(chartLines(snap), dir, "09-chart-lines.png"));
+		out.add(write(floatingProfit(), dir, "10-floating-profit.png"));
+		out.add(write(disabledChipReason(snap), dir, "11-chip-without-data.png"));
+		out.add(write(slots(snap, 3, true), dir, "12-reprice-armed.png"));
 		return out;
+	}
+
+	static BufferedImage searchResults(LiveSnapshot snap)
+	{
+		BufferedImage img = new BufferedImage(535, 150, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = graphics(img);
+		Rectangle chat = new Rectangle(8, 8, 519, 130);
+		g.setColor(CHAT_BG);
+		g.fillRect(chat.x, chat.y, chat.width, chat.height);
+		g.setFont(FontManager.getRunescapeBoldFont());
+		StripRenderer.shadowText(g, "What would you like to buy? arma*", chat.x + 8, chat.y + 18, Color.BLACK);
+		int[] ids = {W11Fixtures.AGS, W11Fixtures.RAPIER, W11Fixtures.WHIP, W11Fixtures.NATURE, 11804, 11806};
+		String[] names = {"Armadyl godsword", "Ghrazi rapier", "Abyssal whip", "Nature rune", "Bandos godsword", "Saradomin godsword"};
+		int[] limits = {8, 8, 70, 18000, 8, 8};
+		// stand-in result cells (3 per row, icon + name), with the line drawn as GeSearchOverlay does
+		for (int i = 0; i < ids.length; i++)
+		{
+			Rectangle cell = new Rectangle(chat.x + 8 + (i % 3) * 168, chat.y + 30 + (i / 3) * 40, 164, 36);
+			g.setColor(new Color(0xC8, 0xB8, 0x90));
+			g.fillRect(cell.x, cell.y, cell.width, cell.height);
+			g.setColor(new Color(0x80, 0x70, 0x50));
+			g.fillRect(cell.x + 2, cell.y + 2, 32, 32);
+			g.setFont(FontManager.getRunescapeFont());
+			Rectangle nb = new Rectangle(cell.x + 38, cell.y + 2, 120, 16);
+			StripRenderer.shadowText(g, names[i], nb.x, nb.y + 13, Color.BLACK);
+			g.setFont(FontManager.getRunescapeSmallFont());
+			FontMetrics fm = g.getFontMetrics();
+			List<SearchLine.Part> parts = SearchLine.parts(snap, ids[i], limits[i], W11Fixtures.NOW);
+			int x = nb.x;
+			int maxX = cell.x + cell.width - 3;
+			while (!parts.isEmpty() && x + fm.stringWidth(SearchLine.text(parts)) > maxX)
+			{
+				parts = parts.subList(0, parts.size() - 1);
+			}
+			for (int p = 0; p < parts.size(); p++)
+			{
+				if (p > 0)
+				{
+					x = StripRenderer.shadowText(g, " · ", x, cell.y + 30, StripRenderer.MUTED);
+				}
+				x = StripRenderer.shadowText(g, parts.get(p).getText(), x, cell.y + 30, parts.get(p).getColor());
+			}
+		}
+		g.dispose();
+		return img;
+	}
+
+	static BufferedImage chartLines(LiveSnapshot snap)
+	{
+		BufferedImage img = new BufferedImage(535, 220, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = graphics(img);
+		g.setColor(com.flippingutilities.ui.uiutilities.CustomColors.CHART_PANEL_BG);
+		g.fillRect(8, 8, 519, 204);
+		long realNow = System.currentTimeMillis() / 1000;
+		java.util.List<com.flippingutilities.model.TimeseriesPoint> pts = new ArrayList<>();
+		java.util.Random r = new java.util.Random(7);
+		long high = 15_150_000;
+		long low = 14_760_000;
+		for (int i = 0; i < 288; i++)
+		{
+			high += r.nextInt(30_001) - 14_700;
+			low += r.nextInt(30_001) - 14_700;
+			pts.add(new com.flippingutilities.model.TimeseriesPoint(realNow - (288 - i) * 300L, high, Math.min(low, high - 60_000)));
+		}
+		com.flippingutilities.ui.widgets.TimeSeriesChart chart = new com.flippingutilities.ui.widgets.TimeSeriesChart(
+			com.flippingutilities.ui.widgets.ChartConfig.builder().labelFont(FontManager.getRunescapeSmallFont()).build());
+		chart.setDataSeries(new com.flippingutilities.model.TimeseriesResponse(pts), com.flippingutilities.model.Timestep.FIVE_MINUTES,
+			15_200_000L);
+		ChartLines lines = ChartLines.of(snap, W11Fixtures.AGS);
+		// the fixture's fills are days old; shift them into the last 24h so they show on this 1-day chart
+		long shift = realNow - W11Fixtures.NOW / 1000 - 3600;
+		List<com.flippingutilities.ui.widgets.TimeSeriesChart.FillDot> dots = new ArrayList<>();
+		lines.getDots().forEach(d -> dots.add(new com.flippingutilities.ui.widgets.TimeSeriesChart.FillDot(
+			Math.max(d.getTimeSeconds() + shift, realNow - 80_000), d.getPrice(), d.isBuy())));
+		dots.add(new com.flippingutilities.ui.widgets.TimeSeriesChart.FillDot(realNow - 4 * 60, 15_200_000L, false));
+		chart.setReferenceLines(lines.getLines());
+		chart.setFillDots(dots);
+		chart.setPreferredLocation(new Point(14, 30));
+		chart.setPreferredSize(new java.awt.Dimension(505, 176));
+		chart.render(g);
+		g.setFont(FontManager.getRunescapeSmallFont());
+		StripRenderer.shadowText(g, "Armadyl godsword · 1 day · click a line to use its price", 16, 22, StripRenderer.MUTED);
+		g.dispose();
+		return img;
+	}
+
+	static BufferedImage floatingProfit()
+	{
+		BufferedImage img = new BufferedImage(360, 170, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = graphics(img);
+		g.setFont(FontManager.getRunescapeBoldFont());
+		long[] ages = {300, 1400, 2500};
+		for (int i = 0; i < ages.length; i++)
+		{
+			int cx = 60 + i * 120;
+			g.setColor(new Color(0x6A, 0x5A, 0x48));
+			g.fillRect(cx - 10, 110, 20, 45);
+			g.fillOval(cx - 9, 92, 18, 18);
+			float t = (float) ages[i] / FloatingProfitOverlay.DURATION_MS;
+			java.awt.Composite c = g.getComposite();
+			g.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, Math.max(0f, Math.min(1f, 1.5f - 1.5f * t))));
+			String text = "+1.01M";
+			int w = g.getFontMetrics().stringWidth(text);
+			StripRenderer.shadowText(g, text, cx - w / 2, 80 - (int) (t * FloatingProfitOverlay.RISE_PX), StripRenderer.PROFIT);
+			g.setComposite(c);
+			g.setFont(FontManager.getRunescapeSmallFont());
+			StripRenderer.shadowText(g, ages[i] + " ms", cx - 18, 166, StripRenderer.MUTED);
+			g.setFont(FontManager.getRunescapeBoldFont());
+		}
+		g.dispose();
+		return img;
+	}
+
+	static BufferedImage disabledChipReason(LiveSnapshot snap)
+	{
+		BufferedImage img = chatboxPrompt(snap, false);
+		Graphics2D g = img.createGraphics();
+		ChipResolver.ChipSet set = ChipResolver.resolve(snap, context(false), W11Fixtures.options(), ChipResolver.Settings.builder().build(), null);
+		Chip lastSell = set.getPrice().stream().filter(c -> !c.enabled()).findFirst().orElse(null);
+		if (lastSell != null)
+		{
+			List<SlotTooltipText.Line> line = new ArrayList<>();
+			line.add(new SlotTooltipText.Line(lastSell.getLabel() + ": " + lastSell.getReason(), Color.WHITE));
+			tooltip(g, line, 330, 40);
+		}
+		g.dispose();
+		return img;
 	}
 
 	static File write(BufferedImage img, File dir, String name) throws IOException
@@ -135,7 +267,7 @@ public class InGamePreview
 
 	static BufferedImage slots(LiveSnapshot snap, int hover, boolean armed)
 	{
-		BufferedImage img = new BufferedImage(hover >= 0 ? 760 : 500, 320, BufferedImage.TYPE_INT_ARGB);
+		BufferedImage img = new BufferedImage(hover >= 0 ? 820 : 500, 320, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = graphics(img);
 		Rectangle ge = geWindow(g, 8, 8, "Grand Exchange");
 		Rectangle[] rects = slotRects(ge);
