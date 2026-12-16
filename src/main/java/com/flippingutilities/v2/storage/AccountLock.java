@@ -49,13 +49,19 @@ public final class AccountLock implements AutoCloseable
 	/** The lock object of an account folder; {@link #close} once per call. */
 	public static AccountLock acquire(Filepath accountDir) throws IOException
 	{
-		String key = accountDir.toString();
+		return acquire(accountDir, FILE);
+	}
+
+	/** The lock object on {@code fileName} in a folder (the profile journal uses {@code profile.lock}). */
+	public static AccountLock acquire(Filepath accountDir, String fileName) throws IOException
+	{
+		String key = accountDir.joinSegment(fileName).toString();
 		synchronized (OPEN)
 		{
 			AccountLock lock = OPEN.get(key);
 			if (lock == null)
 			{
-				FileChannel ch = accountDir.joinSegment(FILE).openFileChannel(StandardOpenOption.CREATE,
+				FileChannel ch = accountDir.joinSegment(fileName).openFileChannel(StandardOpenOption.CREATE,
 					StandardOpenOption.READ, StandardOpenOption.WRITE);
 				lock = new AccountLock(key, ch);
 				OPEN.put(key, lock);

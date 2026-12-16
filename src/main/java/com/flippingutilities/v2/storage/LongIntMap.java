@@ -7,7 +7,7 @@ import java.util.Arrays;
  * Open-addressing map from 64-bit id hashes to ints, so conversions and seals can map ~200k trade ids to their item
  * in a few MB instead of tens.
  */
-final class LongIntMap
+public final class LongIntMap
 {
 	private static final long EMPTY = 0;
 
@@ -15,7 +15,7 @@ final class LongIntMap
 	private int[] values;
 	private int size;
 
-	LongIntMap(int expected)
+	public LongIntMap(int expected)
 	{
 		int cap = Integer.highestOneBit(Math.max(16, expected * 2) - 1) << 1;
 		keys = new long[cap];
@@ -23,7 +23,7 @@ final class LongIntMap
 	}
 
 	/** 64-bit FNV-1a of the id's UTF-8 bytes, never 0. */
-	static long hash(String id)
+	public static long hash(String id)
 	{
 		long h = 0xcbf29ce484222325L;
 		for (byte b : id.getBytes(StandardCharsets.UTF_8))
@@ -34,12 +34,12 @@ final class LongIntMap
 		return h == EMPTY ? 1 : h;
 	}
 
-	void put(String id, int value)
+	public void put(String id, int value)
 	{
 		put(hash(id), value);
 	}
 
-	void put(long key, int value)
+	public void put(long key, int value)
 	{
 		if ((size + 1) * 2 > keys.length)
 		{
@@ -59,12 +59,12 @@ final class LongIntMap
 		values[i] = value;
 	}
 
-	int get(String id, int missing)
+	public int get(String id, int missing)
 	{
 		return get(hash(id), missing);
 	}
 
-	int get(long key, int missing)
+	public int get(long key, int missing)
 	{
 		int mask = keys.length - 1;
 		int i = (int) (mix(key) & mask);
@@ -79,7 +79,7 @@ final class LongIntMap
 		return missing;
 	}
 
-	int size()
+	public int size()
 	{
 		return size;
 	}
