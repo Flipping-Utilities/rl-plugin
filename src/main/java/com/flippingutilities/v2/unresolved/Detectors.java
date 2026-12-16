@@ -270,14 +270,23 @@ public final class Detectors
 		List<String> parts = new ArrayList<>();
 		List<String> bought = new ArrayList<>();
 		boolean costKnown = true;
+		long staleSince = Long.MAX_VALUE;
+		int staleItem = 0;
 		for (Component c : t.getComponents())
 		{
 			long need = c.getQty() * batches;
 			ItemFacts in = inputs.computeIfAbsent(c.getItemId(), i -> items.load(account, i));
 			long[] b = in.bought(at - Det.RECIPE_WINDOW, at);
-			if (b[0] > 0)
+			// the engine takes the oldest free units (FIFO), which may be older than the buys we saw
+			long[] fifo = in.fifoAt(account, at, need);
+			if (fifo[0] >= need)
 			{
-				cost += b[1] / b[0] * need;
+				cost += fifo[1];
+				if (fifo[2] < at - Det.RECIPE_WINDOW && fifo[2] < staleSince)
+				{
+					staleSince = fifo[2];
+					staleItem = c.getItemId();
+				}
 			}
 			else
 			{
@@ -307,6 +316,14 @@ public final class Detectors
 		}
 		saw.append("In the 7 days before it you bought ").append(String.join(" and ", bought))
 			.append(hit.isDecant() ? ": the same potion in other doses." : ": what " + lowerFirst(recipeName) + " needs.");
+		Confidence confidence = Det.baseConfidence(det);
+		if (staleItem != 0)
+		{
+			// the guess would use old stock, not those buys: not sure enough for a bulk accept
+			confidence = Confidence.LIKELY;
+			saw.append(" But older ").append(names.apply(staleItem)).append(" (from ").append(UiFormat.duration(at - staleSince))
+				.append(" before) are still in Flip stock and would be used first; sort out what's held a long time first.");
+		}
 		Choice accept = Choice.builder().id(Det.RECIPE).label("Made from " + String.join(" + ", parts))
 			.effect(effectText(effect, null)).profitDelta(effect).account(account).records(recs)
 			.items(itemsOf(item, t)).build();
@@ -320,7 +337,7 @@ public final class Detectors
 			b.choice(costChoice(account, item, runs));
 		}
 		b.choice(leave(account, item, det));
-		return b.record(record(det, key, account, item, tradeId, null, effect, Det.baseConfidence(det), runs.get(0).sale.legacy(), at,
+		return b.record(record(det, key, account, item, tradeId, null, effect, confidence, runs.get(0).sale.legacy(), at,
 			(DecisionRecord) recs.get(0))).build();
 	}
 

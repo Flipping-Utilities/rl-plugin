@@ -235,38 +235,6 @@ public class RealDataUnresolvedTest
 			rows.stream().limit(15).forEach(r -> p("    %s", r));
 			p("    ...");
 			rows.stream().skip(Math.max(0, rows.size() - 5)).forEach(r -> p("    %s", r));
-			// the worst one in detail (aggregates and refs only)
-			Suggestion worst = null;
-			long worstDelta = Long.MAX_VALUE;
-			com.flippingutilities.v2.ledger.Preview wp = null;
-			for (Suggestion s : sure)
-			{
-				com.flippingutilities.v2.ledger.Preview pv = service.preview(s.getKey(), s.getGuessChoice(), null);
-				if (pv != null && pv.getProfitDelta() < worstDelta)
-				{
-					worstDelta = pv.getProfitDelta();
-					worst = s;
-					wp = pv;
-				}
-			}
-			if (worst != null)
-			{
-				p("worst: %s group=%s records=%s", worst.getKey(), worst.getGroup(), worst.guess().getRecords());
-				for (com.flippingutilities.v2.model.TransactionRecord t : wp.getAdded())
-				{
-					p("  + %s in=%s out=%s mk=%s cost=%s proceeds=%s profit=%s tree=%s", t.getType(), t.getInputs(), t.getOutputs(), t.getMakes(),
-						t.getCost(), t.getProceeds(), t.getProfit(), t.getTree());
-				}
-				for (com.flippingutilities.v2.model.TransactionRecord t : wp.getRemoved())
-				{
-					p("  - %s in=%s out=%s cost=%s proceeds=%s profit=%s", t.getType(), t.getInputs(), t.getOutputs(), t.getCost(), t.getProceeds(),
-						t.getProfit());
-				}
-				for (com.flippingutilities.v2.ledger.Preview.LotDelta l : wp.getLots())
-				{
-					p("  lot %s", l);
-				}
-			}
 		}
 		long t3 = System.nanoTime();
 		UnresolvedService.Applied applied = service.bulk(sure, Suggestion::getGuessChoice, "sure");

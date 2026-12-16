@@ -140,6 +140,7 @@ public final class RecipeIndex
 		Hit best = null;
 		double bestA = 0;
 		int bestN = 0;
+		boolean bestFit = false;
 		for (CatalogRecipe r : c.producersOf(itemId))
 		{
 			Qty outQ = r.outputQty(itemId);
@@ -163,13 +164,16 @@ public final class RecipeIndex
 			{
 				continue;
 			}
-			// best coverage: bought amounts closest to the amounts needed, then the most inputs
+			// a whole batch must fit in the sale: a bigger batch leaves crafted units that would pair other sales
+			boolean fit = template(r, itemId).getMakes() <= qty;
+			// then best coverage: bought amounts closest to the amounts needed, then the most inputs
 			double a = -Math.abs(Math.min(cov, 2) - 1);
-			if (best == null || a > bestA || (a == bestA && n > bestN))
+			if (best == null || fit && !bestFit || fit == bestFit && (a > bestA || (a == bestA && n > bestN)))
 			{
 				best = new Hit(r, "decant".equals(r.getFamily()), cov);
 				bestA = a;
 				bestN = n;
+				bestFit = fit;
 			}
 		}
 		return best;

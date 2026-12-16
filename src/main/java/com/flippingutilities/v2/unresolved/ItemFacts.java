@@ -333,6 +333,44 @@ final class ItemFacts
 	}
 
 	/** Transactions using units of a buy fill. */
+	/**
+	 * What the engine's FIFO would take for a recipe input at {@code t}: the oldest units of the account's buys before
+	 * {@code t} not used by a transaction closed before {@code t}. Returns {units, cost, oldest order time}.
+	 */
+	long[] fifoAt(String account, long t, long need)
+	{
+		long units = 0, cost = 0, oldest = Long.MAX_VALUE;
+		for (Fill b : buys)
+		{
+			if (units >= need || b.orderTime >= t)
+			{
+				break;
+			}
+			if (!b.account().equals(account) || b.f.getQty() <= 0)
+			{
+				continue;
+			}
+			long used = 0;
+			for (Cover c : covers.getOrDefault(b.ref(), Collections.emptyList()))
+			{
+				if (c.tx.getClosedAt() < t)
+				{
+					used += c.to - c.from;
+				}
+			}
+			long free = Math.max(0, b.f.getQty() - used);
+			if (free == 0)
+			{
+				continue;
+			}
+			long take = Math.min(free, need - units);
+			units += take;
+			cost += b.f.getSpent() * take / b.f.getQty();
+			oldest = Math.min(oldest, b.orderTime);
+		}
+		return new long[]{units, cost, oldest};
+	}
+
 	List<TransactionRecord> usersOf(String buyRef)
 	{
 		List<TransactionRecord> out = new ArrayList<>();
