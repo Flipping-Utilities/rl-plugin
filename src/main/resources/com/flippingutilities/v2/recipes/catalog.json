@@ -4,7 +4,7 @@
   "version": 3,
   "builtAt": "2026-12-16",
   "hash": "6ebf64b979726d7b",
-  "sources": ["osrs-datasets@5d971da63402", "curated.json"],
+  "sources": ["osrs-datasets/recipes.json@e67b7e884a55", "osrs-datasets/potions.json@7941f7652a74", "osrs-datasets/curated.json@30bfbc2b2425"],
   "counts": {"decant": 718, "dismantle": 34, "make": 2092, "potion": 289, "repair": 25, "rune": 1, "set": 193, "sigil": 10, "torva": 11},
   "aliases": {},
   "potions": [
