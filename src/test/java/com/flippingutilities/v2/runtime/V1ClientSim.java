@@ -103,9 +103,15 @@ final class V1ClientSim
 	final List<Order> orders = new ArrayList<>();
 	/** Offers dropped from the loaded copy by a reload before they were saved (1.x's own behaviour). */
 	int droppedByReload;
+	/** Of those, dropped by a file 2.0 wrote (a new stamp); the others by another 1.x client's save. */
+	int droppedBy2;
+	/** What the watcher did that the test traces. */
+	final List<String> events = new ArrayList<>();
 	/** Saves of a file whose loaded copy was older than the file (another client wrote it after this one loaded it). */
 	int staleSaves;
 	private final Map<String, Integer> loadedFrom = new HashMap<>();
+	/** Deterministic "random" uuids, shared by every simulated client of a test (runs replay by seed). */
+	static final java.util.concurrent.atomic.AtomicLong UUIDS = new java.util.concurrent.atomic.AtomicLong();
 
 	V1ClientSim(String name, Flavour flavour, Path root, Gson gson)
 	{
@@ -199,8 +205,17 @@ final class V1ClientSim
 	/** Places an order in a free slot, first snapshot with {@code fill} units (0..total). */
 	Order place(int itemId, boolean buy, int total, long priceEach, int fill, long now)
 	{
+		return place(itemId, buy, total, priceEach, fill, now, orders);
+	}
+
+	/**
+	 * {@code open}: every order that may still hold a slot of the account (the GE is the account's, whichever client
+	 * placed the order).
+	 */
+	Order place(int itemId, boolean buy, int total, long priceEach, int fill, long now, List<Order> open)
+	{
 		boolean[] used = new boolean[8];
-		for (Order o : orders)
+		for (Order o : open)
 		{
 			if (!o.complete && o.account.equals(loggedIn))
 			{
@@ -237,7 +252,7 @@ final class V1ClientSim
 		o.filled = Math.min(o.total, o.filled + add);
 		o.complete = close || o.filled == o.total;
 		OfferEvent e = new OfferEvent();
-		e.setUuid(UUID.randomUUID().toString());
+		e.setUuid(new UUID(0x1A00_0000_0000_0000L, UUIDS.incrementAndGet()).toString());
 		e.setBuy(o.buy);
 		e.setItemId(o.itemId);
 		e.setCurrentQuantityInTrade(o.filled);
@@ -419,13 +434,24 @@ final class V1ClientSim
 			int lost = 0;
 			for (Order o : orders)
 			{
-				if (o.account.equals(account) && o.filled > o.saved)
+				if (o.account.equals(account) && o.filled > o.saved && loaded.containsKey(account) && inLoadedCopy(o))
 				{
 					lost++;
 				}
 			}
 			droppedByReload += lost;
+			Instant had = loaded.containsKey(account) ? loaded.get(account).getLastModifiedAt() : null;
 			load(account);
+			Instant has = loaded.get(account).getLastModifiedAt();
+			if (lost > 0 && !java.util.Objects.equals(had, has))
+			{
+				droppedBy2 += lost; // the file carries a new stamp: 2.0 wrote it
+			}
+			if (lost > 0)
+			{
+				events.add(name + " reload of " + account + " dropped " + lost + (java.util.Objects.equals(had, has) ? " (1.x save)" : " (2.0 write)")
+					+ (account.equals(loggedIn) ? " while playing it" : ""));
+			}
 		}
 	}
 

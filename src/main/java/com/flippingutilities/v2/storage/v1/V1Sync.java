@@ -525,6 +525,20 @@ public final class V1Sync
 		}
 	}
 
+	/** The file as it is now counts as read (a confirmed account's broken copy that can't be imported). */
+	public void markSeen() throws IOException
+	{
+		String name = fileName();
+		Filepath file = name == null ? null : gameRoot.joinSegment(name);
+		if (file != null && file.exists())
+		{
+			JsonObject v1 = store.state().v1();
+			v1.addProperty("size", file.size());
+			v1.addProperty("mtime", file.getLastModifiedTime().toMillis());
+			store.saveState();
+		}
+	}
+
 	/** Trades wait to be written back into the file (kept by the user, or missing from an older 1.x copy). */
 	public boolean writeBackDue()
 	{
@@ -910,6 +924,8 @@ public final class V1Sync
 		Map<String, V1Offer> offers = new LinkedHashMap<>();
 		Set<String> tombstones = new HashSet<>();
 		Long[] stamp = {null};
+		// newest snapshot time in each GE slot: an order 1.x dropped from a slot a newer order took ended there
+		long[] slotNewest = new long[8];
 		try (InputStream in = file.openInputStream())
 		{
 			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, list) ->
@@ -927,6 +943,10 @@ public final class V1Sync
 					{
 						report.skip(problem);
 						continue;
+					}
+					if (o.slot >= 0 && o.slot < 8 && o.time != null)
+					{
+						slotNewest[o.slot] = Math.max(slotNewest[o.slot], o.time);
 					}
 					String fileId = V1Mapping.tradeId(o, o.itemId);
 					fileIds.add(fileId);
@@ -1001,6 +1021,7 @@ public final class V1Sync
 			JsonObject v1 = store.state().v1();
 			Set<String> pending = idSet(v1, PENDING_DELETIONS);
 			Set<String> remirror = idSet(v1, REMIRROR);
+			List<String> superseded = new ArrayList<>();
 			for (Map.Entry<String, Known> en : known.entrySet())
 			{
 				Known k = en.getValue();
@@ -1010,9 +1031,16 @@ public final class V1Sync
 					pending.remove(id); // back in the file, or already deleted: nothing to decide any more
 					continue;
 				}
+				// in the file before this save: written there by 2.0, or imported from an earlier save
+				boolean wasInFile = (mirrored != null && mirrored(mirrored, k.position)) || fromFile.contains(k.position);
 				if (tombstones.contains(id))
 				{
 					pending.add(id);
+				}
+				else if ((wasInFile || (base != null && mirrored(base, k.first))) && supersededInFile(k, slotNewest))
+				{
+					// a newer order holds its GE slot in the file: it ended (whichever copy saved this file)
+					superseded.add(id);
 				}
 				else if (base != null)
 				{
@@ -1022,7 +1050,7 @@ public final class V1Sync
 					{
 						pending.add(id);
 					}
-					else if ((mirrored != null && mirrored(mirrored, k.position)) || fromFile.contains(k.position))
+					else if (wasInFile)
 					{
 						if (remirror.add(id))
 						{
@@ -1034,6 +1062,24 @@ public final class V1Sync
 				{
 					pending.add(id);
 				}
+			}
+			if (!superseded.isEmpty())
+			{
+				// 1.x drops an open order's snapshot when a newer order takes its slot (HistoryManager
+				// .deletePreviousOffersForTrade): the order ended, its fills happened. Closed as cancelled, like the
+				// converter's stuck orders, and written back; never a deletion
+				for (TradeRecord t : latestTrades(new HashSet<>(superseded)).values())
+				{
+					JsonObject extra = t.getExtra() == null ? new JsonObject()
+						: new com.google.gson.JsonParser().parse(t.getExtra()).getAsJsonObject();
+					extra.addProperty(V1Mapping.STUCK, 1);
+					out.add(t.toBuilder().state(TradeState.CANCELLED).extra(extra.toString()).build());
+					pending.remove(t.getId());
+					remirror.add(t.getId());
+					report.stateChanges++;
+				}
+				log.info("{}: {} open orders were replaced in their GE slot by 1.x; closed as cancelled", report.file,
+					superseded.size());
 			}
 			pending.removeIf(id -> !known.containsKey(id));
 			remirror.removeAll(pending);
@@ -1116,6 +1162,17 @@ public final class V1Sync
 			}
 			out.add(b.build());
 		}
+		// what this appends came from the file: when nothing else waited to be mirrored, the cursor moves past it, so a
+		// writer that takes over before the next flush doesn't write it back (1.x would reload the file for nothing)
+		Map<YearMonth, Long> cursorBefore = linked && !out.isEmpty() ? cursor() : null;
+		Map<YearMonth, Long> endsBefore = new HashMap<>();
+		if (cursorBefore != null)
+		{
+			for (YearMonth m : store.months())
+			{
+				endsBefore.put(m, store.monthEnd(m));
+			}
+		}
 		for (int i = 0; i < out.size(); i += BATCH)
 		{
 			for (JournalEntry e : store.append(out.subList(i, Math.min(out.size(), i + BATCH))))
@@ -1124,6 +1181,23 @@ public final class V1Sync
 				{
 					fromFile.add(e.getPosition()); // already in the linked file
 				}
+			}
+		}
+		if (cursorBefore != null)
+		{
+			boolean moved = false;
+			for (YearMonth m : store.months())
+			{
+				long before = endsBefore.getOrDefault(m, 0L);
+				if (cursorBefore.getOrDefault(m, 0L) >= before && store.monthEnd(m) > before)
+				{
+					cursorBefore.put(m, store.monthEnd(m));
+					moved = true;
+				}
+			}
+			if (moved)
+			{
+				saveCursor(cursorBefore);
 			}
 		}
 		for (LedgerRecord r : out)
@@ -1161,7 +1235,8 @@ public final class V1Sync
 	/**
 	 * The Plugin Hub release gives every snapshot of an order a fresh uuid and drops the earlier one from the file, so
 	 * a growing order comes back under a new id at each save. A snapshot with an unknown id that matches an order 2.0
-	 * has open in the same slot (same item, side and size, never less filled) and that the file no longer holds
+	 * has open in the same slot (same item, side and size, never less filled, same trade start when the snapshot has
+	 * one) and that the file no longer holds
 	 * continues that order: its fills go to it, not to a new trade (counted twice otherwise), and the old id isn't a
 	 * deletion. The new id is remembered ({@link #ALIASES}) for the next saves.
 	 */
@@ -1194,8 +1269,12 @@ public final class V1Sync
 			{
 				Known k = known.get(id);
 				if (found.containsValue(id) || k.itemId != o.itemId || k.buy != o.buy || k.slot != o.slot
-					|| k.total != Math.max(o.total, o.filled) || k.filled > o.filled)
+					|| k.total != Math.max(o.total, o.filled) || k.filled > o.filled
+					|| (o.tradeStartedAt != null && k.createdAt != o.createdAt()))
 				{
+					// 1.x carries tradeStartedAt over every snapshot of an order and sets a fresh one when an order
+					// starts in an empty slot: another start is another order (placed after the open one ended
+					// elsewhere), however alike
 					continue;
 				}
 				Known b = best == null ? null : known.get(best);
@@ -1225,6 +1304,12 @@ public final class V1Sync
 			report.continued++;
 			log.info("{}: snapshot {} continues trade {} (a new id for the same order)", report.file, f.getKey(), f.getValue());
 		}
+	}
+
+	/** An open order whose GE slot holds a snapshot newer than its last update in the file (it ended there). */
+	private static boolean supersededInFile(Known k, long[] slotNewest)
+	{
+		return k.state == TradeState.ACTIVE && k.slot != null && k.slot >= 0 && k.slot < 8 && slotNewest[k.slot] > k.updatedAt;
 	}
 
 	/** Aliases of snapshots still in the file stay; the others are forgotten after {@link #ALIAS_TTL_MS}. */

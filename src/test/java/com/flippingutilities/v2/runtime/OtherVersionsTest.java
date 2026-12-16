@@ -2,6 +2,10 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.Test;
@@ -126,5 +130,128 @@ public class OtherVersionsTest extends MultiClientFixture
 		w.rt.tickNow().join();
 		assertTrue("x1 is back in the v1 file", v1Offers(root.resolve(name + ".json")).contains("x1"));
 		assertEquals(Long.valueOf(5), filled(w.rt, A).get("x1"));
+	}
+
+	/** The trade an order's first snapshot started (the id 2.0 journals it under). */
+	static TradeRecord tradeOf(Map<String, TradeRecord> trades, V1ClientSim.Order o)
+	{
+		return trades.get(o.uuids.iterator().next());
+	}
+
+	@Test
+	public void anOrderReplacedInItsSlotIsClosedNotHeld() throws Exception
+	{
+		String name = seed(33, 8, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		V1ClientSim rel = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		rel.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order a = rel.place(1333, true, 10, 9_000, 4, now.get());
+		rel.save();
+		importNow(w);
+		// the order ends where this client doesn't see it (collected on mobile); the next buy of the item in its slot
+		// makes the release drop its open snapshot from the file (HistoryManager.deletePreviousOffersForTrade)
+		a.complete = true;
+		now.addAndGet(10_000);
+		V1ClientSim.Order b = rel.place(1333, true, 5, 9_100, 5, now.get());
+		assertEquals("same slot", a.slot, b.slot);
+		rel.save();
+		importNow(w);
+
+		assertFalse("not a deletion", held(w.rt));
+		Map<String, TradeRecord> t = trades(w.rt, A);
+		assertEquals("closed as cancelled", TradeState.CANCELLED, tradeOf(t, a).getState());
+		assertFalse(tradeOf(t, a).isDeleted());
+		assertEquals("its fills stay", 4, units(filled(w.rt, A), a));
+		assertEquals(5, units(filled(w.rt, A), b));
+		assertTrue("written back", v1Offers(root.resolve(name + ".json")).contains(a.uuids.iterator().next()));
+	}
+
+	@Test
+	public void aLikeOrderStartedLaterIsAnotherTrade() throws Exception
+	{
+		String name = seed(34, 8, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		V1ClientSim rel = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		rel.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order a = rel.place(1333, true, 10, 9_000, 2, now.get());
+		rel.save();
+		importNow(w);
+		a.complete = true; // ended elsewhere, as above
+		now.addAndGet(10_000);
+		// the same item, side and size in the same slot, more filled: only its start tells it from a continuation
+		V1ClientSim.Order b = rel.place(1333, true, 10, 9_000, 7, now.get());
+		assertEquals(a.slot, b.slot);
+		rel.save();
+		importNow(w);
+
+		Map<String, Long> f = filled(w.rt, A);
+		assertEquals("the first order keeps its own units", 2, units(f, a));
+		assertEquals("the second is a trade of its own", 7, units(f, b));
+		assertEquals(1, liveTrades(trades(w.rt, A), b));
+		assertFalse(held(w.rt));
+	}
+
+	@Test
+	public void aConfirmedAccountsClassicSaveIsImportedAtOnce() throws Exception
+	{
+		String name = seed(35, 8, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		assertEquals(1, (int) w.rt.confirm(A).join());
+		V1ClientSim classic = new V1ClientSim("classic", V1ClientSim.Flavour.CLASSIC, root, GSON);
+		classic.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = classic.place(1333, false, 6, 9_000, 6, now.get());
+		classic.logout();
+		importNow(w); // the writer's 2 s check, not a login or a restart
+
+		assertEquals("2.0 shows what the Classic client recorded", 6, units(filled(w.rt, A), o));
+	}
+
+	@Test
+	public void theFileIsWrittenOnceTheTwoPointOPlayerLeaves() throws Exception
+	{
+		String name = seed(36, 8, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		Client f = client();
+		f.rt.onLogin(A, name, now.get());
+		settle();
+		now.addAndGet(10_000);
+		f.rt.observe(A, trade("y1", true, 5, 45_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		settle();
+		f.rt.onLogout(A);
+		f.rt.read(() -> null).join();
+		importNow(w); // no minute tick: a 1.x client may log the account in within seconds
+		assertTrue("in the v1 file before a 1.x client loads it", v1Offers(root.resolve(name + ".json")).contains("y1"));
+	}
+
+	@Test
+	public void aNewWriterDoesntWriteBackWhatWasImported() throws Exception
+	{
+		String name = seed(37, 8, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		Client f = client();
+		V1ClientSim rel = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		rel.login(name);
+		now.addAndGet(10_000);
+		rel.place(1333, true, 10, 9_000, 10, now.get());
+		rel.logout();
+		importNow(w);
+		Path file = root.resolve(name + ".json");
+		byte[] before = Files.readAllBytes(file);
+		close(w);
+		f.rt.syncNow().join();
+		assertTrue(f.rt.isWriter());
+		f.rt.checkV1Soon();
+		f.rt.syncNow().join();
+		f.rt.tickNow().join();
+		assertTrue("the file 1.x saved stays as it is (a write makes every 1.x client reload)",
+			Arrays.equals(before, Files.readAllBytes(file)));
 	}
 }
