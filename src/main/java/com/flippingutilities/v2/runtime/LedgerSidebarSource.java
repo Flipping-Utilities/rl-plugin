@@ -846,7 +846,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			return FirstRunState.NONE;
 		}
 		boolean whatsNew = !host.whatsNewSeen();
-		MigrationStatus s = scope.isAll() ? null : runtime().statusOf(scope.getAccountId());
+		MigrationStatus s = scope.isAll() ? null : statusFor(scope.getAccountId());
 		if (scope.isAll())
 		{
 			// the banner of "All accounts" sums the upgraded, unconfirmed accounts
@@ -880,10 +880,31 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		return new FirstRunState(whatsNew, new FirstRunState.Banner(s.getV1AllTime(), s.getV2AllTime(), s.isLarge()));
 	}
 
+	/**
+	 * The upgrade status of an account in view: by hash, else by its display name (a v1 file whose account id 2.0
+	 * couldn't read waits under its name while 1.x already knows the hash).
+	 */
+	private MigrationStatus statusFor(String accountId)
+	{
+		MigrationStatus s = runtime().statusOf(accountId);
+		if (s != null)
+		{
+			return s;
+		}
+		for (AccountRef a : host.v1Ledger().accounts())
+		{
+			if (a.getId().equals(accountId))
+			{
+				return runtime().statusOf(a.getDisplayName());
+			}
+		}
+		return null;
+	}
+
 	@Override
 	public ActionResult retry(AccountScope scope)
 	{
-		MigrationStatus s = scope.isAll() || runtimes.get() == null ? null : runtime().statusOf(scope.getAccountId());
+		MigrationStatus s = scope.isAll() || runtimes.get() == null ? null : statusFor(scope.getAccountId());
 		if (s == null || s.getState() != MigrationStatus.State.FAILED)
 		{
 			return ActionResult.failed("Nothing to retry");
