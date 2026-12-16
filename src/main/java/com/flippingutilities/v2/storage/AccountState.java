@@ -37,8 +37,13 @@ public final class AccountState
 
 	public static AccountState fresh(String accountHash, long now)
 	{
+		return fresh(accountHash, now, Schema.VERSION);
+	}
+
+	public static AccountState fresh(String accountHash, long now, int schema)
+	{
 		JsonObject o = new JsonObject();
-		o.addProperty("v", Schema.VERSION);
+		o.addProperty("v", schema);
 		o.addProperty("ac", accountHash);
 		o.addProperty("cr", now);
 		return new AccountState(o);

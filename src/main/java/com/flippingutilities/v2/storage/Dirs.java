@@ -30,6 +30,33 @@ public final class Dirs
 	{
 	}
 
+	/**
+	 * What {@code dir.walk(1)} lists (the folder itself first), read in full. On Linux the walk reads each entry's
+	 * attributes after listing it, and an entry another writer renamed meanwhile (an {@code AtomicFiles} temp file, or
+	 * a pending file a client folded) throws {@code NoSuchFileException} out of the stream: every listing of a folder
+	 * other clients write in could fail at random. Such a listing is read again; a missing folder still throws.
+	 */
+	public static Stream<Filepath> listing(Filepath dir) throws IOException
+	{
+		for (int attempt = 1; ; attempt++)
+		{
+			try (Stream<Filepath> s = dir.walk(1))
+			{
+				return s.collect(java.util.stream.Collectors.toList()).stream();
+			}
+			catch (java.io.UncheckedIOException e)
+			{
+				if (!(e.getCause() instanceof java.nio.file.NoSuchFileException) || attempt >= LISTING_ATTEMPTS)
+				{
+					throw e;
+				}
+			}
+		}
+	}
+
+	/** Each retry needs another entry to vanish in the few microseconds between listing and reading it. */
+	private static final int LISTING_ATTEMPTS = 50;
+
 	/** {@code from.moveTo(to)}, retried while the source is still there and the target isn't (a held file). */
 	public static void move(Filepath from, Filepath to, CopyOption... options) throws IOException
 	{
@@ -87,7 +114,7 @@ public final class Dirs
 			return 0;
 		}
 		java.util.List<Filepath> found = new java.util.ArrayList<>();
-		try (Stream<Filepath> files = accountsDir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(accountsDir))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())

@@ -57,6 +57,16 @@ public final class ConversionReport
 	public int deletions;
 	/** Deletions found by a re-import, held for the user's decision (never applied by the re-import itself). */
 	public int deletionsHeld;
+	/**
+	 * Trades the file lacked only because the 1.x copy that saved it was older than 2.0's last write (loaded before
+	 * it): written back at the next dual-write, never held as deletions.
+	 */
+	public int writtenBack;
+	/**
+	 * Snapshots under a new id that continue an order 2.0 already has (the Plugin Hub release gives every snapshot a
+	 * fresh uuid): their fills go to that order, not to a new trade.
+	 */
+	public int continued;
 	/** Offers dated after the conversion (a wrong PC clock): journaled as arriving at the conversion. */
 	public int futureDated;
 
@@ -95,8 +105,10 @@ public final class ConversionReport
 		{
 			o.addProperty("futureDated", futureDated);
 		}
-		if (newTrades + filledMore + userEdits + stateChanges + deletions + deletionsHeld > 0)
+		if (newTrades + filledMore + userEdits + stateChanges + deletions + deletionsHeld + writtenBack + continued > 0)
 		{
+			o.addProperty("writtenBack", writtenBack);
+			o.addProperty("continued", continued);
 			o.addProperty("newTrades", newTrades);
 			o.addProperty("filledMore", filledMore);
 			o.addProperty("userEdits", userEdits);

@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.v1;
 
+import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.google.gson.Gson;
@@ -70,7 +71,7 @@ public final class V1Files
 			}
 		}
 		List<Candidate> out = new ArrayList<>();
-		try (Stream<Filepath> files = profile.gameRoot().walk(1))
+		try (Stream<Filepath> files = Dirs.listing(profile.gameRoot()))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())

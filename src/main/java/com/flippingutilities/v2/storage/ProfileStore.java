@@ -4,7 +4,6 @@ import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.RecordFormatException;
 import com.flippingutilities.v2.model.RecordValidator;
-import com.flippingutilities.v2.model.Schema;
 import com.flippingutilities.v2.model.UnknownRecord;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -79,7 +78,7 @@ public final class ProfileStore implements AutoCloseable
 	public List<String> accounts() throws IOException
 	{
 		TreeSet<String> out = new TreeSet<>();
-		try (Stream<Filepath> files = accountsDir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(accountsDir))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())
@@ -102,7 +101,7 @@ public final class ProfileStore implements AutoCloseable
 
 	private static boolean hasJournal(Filepath dir) throws IOException
 	{
-		try (Stream<Filepath> files = dir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(dir))
 		{
 			return files.anyMatch(f -> Months.parseFileName(f.getFileName()) != null);
 		}
@@ -165,7 +164,7 @@ public final class ProfileStore implements AutoCloseable
 			}
 			if (size == 0)
 			{
-				sb.append(JournalLines.encode(HeaderRecord.builder().version(Schema.VERSION).createdAt(options.now())
+				sb.append(JournalLines.encode(HeaderRecord.builder().version(options.getSchema()).createdAt(options.now())
 					.app(options.getApp()).build(), options.now(), null)).append('\n');
 			}
 			long pos = size + sb.toString().getBytes(StandardCharsets.UTF_8).length;

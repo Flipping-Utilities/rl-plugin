@@ -107,11 +107,19 @@ abstract class MultiClientFixture
 		V1FuzzGenerator.Result r = V1FuzzGenerator.generate(seed, trades);
 		JsonObject file = new JsonParser().parse(r.json).getAsJsonObject();
 		file.addProperty("accountId", hash);
+		// every 1.x file has it (AccountData's creation time, never changed by 1.x)
+		file.addProperty("lastModifiedAt", 1_700_000_000_000L + seed);
 		Files.write(root.resolve(r.accountName + ".json"), file.toString().getBytes(StandardCharsets.UTF_8));
 		return r.accountName;
 	}
 
 	Client client()
+	{
+		return client(com.flippingutilities.v2.model.Schema.VERSION);
+	}
+
+	/** A client of a build that writes schema {@code schema} (lower: an older build, which opens newer accounts read-only). */
+	Client client(int schema)
 	{
 		Client c = new Client(clients.size());
 		V2Runtime.Host host = new V2Runtime.Host()
@@ -179,7 +187,7 @@ abstract class MultiClientFixture
 		};
 		try
 		{
-			c.rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(now::get).build());
+			c.rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(now::get).schema(schema).build());
 		}
 		catch (IOException e)
 		{

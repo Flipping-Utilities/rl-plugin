@@ -80,6 +80,7 @@ public final class V1Converter
 
 		Scan scan = new Scan();
 		String sha1;
+		Long stamp;
 		try (InputStream in = digest(file.openInputStream()))
 		{
 			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
@@ -94,6 +95,7 @@ public final class V1Converter
 			report.fileAccountId = s.accountId;
 			report.recipeFlipGroups = s.recipeFlipGroups;
 			report.encodings = s.encodings;
+			stamp = s.lastModifiedAt;
 		}
 		scan.findStuck();
 
@@ -141,6 +143,11 @@ public final class V1Converter
 			link.addProperty("sha256", sha1);
 			link.addProperty("linkedAt", now);
 			link.addProperty("syncedAt", now);
+			if (stamp != null)
+			{
+				// a 1.x copy loaded before the upgrade carries this stamp: it holds what the conversion read
+				link.addProperty(V1Sync.STAMP0, stamp);
+			}
 
 			JournalBuilder.Result res = builder.finish(state, Months.of(now).minusMonths(1));
 			report.months = res.months;

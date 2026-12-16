@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -76,6 +77,16 @@ final class AccountRuntime
 
 	/** A finished trade since the last v1 write: write it at the next tick, not in five minutes (review M9). */
 	boolean v1Due;
+	/** Tests only: recording a snapshot it accepts fails, as a write the file system refuses. */
+	static volatile java.util.function.Predicate<TradeRecord> failObserveForTest;
+
+	/** Inbox lines were journaled since the last v1 write: written as soon as the player lets the account go. */
+	boolean v1AfterPlayer;
+	/**
+	 * A newer build wrote the account (read-only here) and this client gave it back to its 1.x: noticed once, when it
+	 * opened that way or the newer client stamped it meanwhile.
+	 */
+	boolean newerHandled;
 	/** How far this client journaled the inbox (writer only; null = read inbox.ack first). */
 	Inbox.Pos inboxPos;
 	/** An inbox batch that failed with an IO error: retried, and counted once. */
@@ -137,7 +148,7 @@ final class AccountRuntime
 	 */
 	ConversionReport catchUp() throws IOException
 	{
-		if (!store.holdsLease())
+		if (!store.holdsLease() || store.isReadOnly())
 		{
 			return null;
 		}
@@ -153,7 +164,7 @@ final class AccountRuntime
 		return null;
 	}
 
-	private boolean changedSinceConfirm()
+	boolean changedSinceConfirm()
 	{
 		JsonObject s = store.state().v1();
 		Filepath f = gameRoot.joinSegment(v1.fileName());
@@ -175,9 +186,14 @@ final class AccountRuntime
 	 */
 	boolean v1Settled()
 	{
-		if (!v1.isActive() || v1.fileName() == null)
+		if (v1.fileName() == null)
 		{
 			return true;
+		}
+		if (!v1.isActive())
+		{
+			// confirmed: 2.0 no longer writes it, but a Classic or 1.x client may still save it
+			return !changedSinceConfirm();
 		}
 		JsonObject s = store.state().v1();
 		Filepath f = gameRoot.joinSegment(v1.fileName());
@@ -219,7 +235,7 @@ final class AccountRuntime
 	 */
 	boolean writeV1(long now, Runnable beforeV1Write, boolean force) throws IOException
 	{
-		if (!store.holdsLease() || !v1.isActive())
+		if (!store.holdsLease() || !v1.isActive() || store.isReadOnly())
 		{
 			return false;
 		}
@@ -229,6 +245,7 @@ final class AccountRuntime
 		}
 		lastV1Write = now;
 		v1Due = false;
+		v1AfterPlayer = false;
 		if (beforeV1Write != null)
 		{
 			beforeV1Write.run();
@@ -238,7 +255,7 @@ final class AccountRuntime
 
 	void sealDue() throws IOException
 	{
-		if (store.holdsLease())
+		if (store.holdsLease() && !store.isReadOnly())
 		{
 			store.sealDue();
 		}
@@ -289,6 +306,44 @@ final class AccountRuntime
 		{
 			this.clientId = clientId;
 			this.loginAt = loginAt;
+			adoptOwnPending();
+		}
+
+		/**
+		 * Snapshots this client left waiting the last time it played the account (it logged out or switched before the
+		 * lease was free) are still waiting: they come first. Without this, the next {@link #persistQueued} or
+		 * {@link #deleteOwnPending} of this client dropped them ({@link #foldPending} only reads other clients' files).
+		 */
+		@SuppressWarnings("deprecation")
+		private void adoptOwnPending()
+		{
+			Filepath f = store.directory().joinSegment(pendingName());
+			if (!f.exists())
+			{
+				return;
+			}
+			try
+			{
+				JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8)).getAsJsonObject();
+				for (JsonElement e : root.getAsJsonArray("snapshots"))
+				{
+					JsonObject o = e.getAsJsonObject();
+					queued.add(new Object[]{RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
+						o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString())});
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("account {}: {} is unreadable; kept aside", hash, pendingName(), e);
+				try
+				{
+					f.moveTo(store.directory().joinSegment(pendingName() + ".unreadable-" + store.options().now()));
+				}
+				catch (IOException x)
+				{
+					log.debug("couldn't set {} aside", pendingName(), x);
+				}
+			}
 		}
 
 		/**
@@ -338,19 +393,67 @@ final class AccountRuntime
 			return true;
 		}
 
-		List<LedgerRecord> observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		void observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
 		{
 			if (!leased)
 			{
 				queued.add(new Object[]{t, atMin, atMax, q});
 				persistQueued();
-				return Collections.emptyList();
+				return;
 			}
-			return observeLeased(t, atMin, atMax, q);
+			if (queued.isEmpty())
+			{
+				try
+				{
+					observeLeased(t, atMin, atMax, q);
+					return;
+				}
+				catch (IOException | RuntimeException e)
+				{
+					// not recorded: it waits (in memory and in the pending file) and is tried again, never dropped
+					queued.add(new Object[]{t, atMin, atMax, q});
+					persistQueued();
+					throw e;
+				}
+			}
+			// earlier snapshots wait after a failure: this one goes after them, in order
+			queued.add(new Object[]{t, atMin, atMax, q});
+			retryQueued();
+		}
+
+		/**
+		 * Snapshots a failed write left waiting while this client holds the lease are recorded now, in order. What fails
+		 * again keeps waiting. Ledger thread (each observe, and every fast tick).
+		 */
+		void retryQueued() throws IOException
+		{
+			if (!leased || queued.isEmpty())
+			{
+				return;
+			}
+			try
+			{
+				for (Object[] w : new ArrayList<>(queued))
+				{
+					observeLeased((TradeRecord) w[0], (Long) w[1], (Long) w[2], (Quality) w[3]);
+					queued.remove(w);
+				}
+				deleteOwnPending();
+			}
+			catch (IOException | RuntimeException e)
+			{
+				persistQueued();
+				throw e;
+			}
 		}
 
 		private List<LedgerRecord> observeLeased(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
 		{
+			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
+			if (fail != null && fail.test(t))
+			{
+				throw new IOException("injected write failure");
+			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
 			long since = offlineSince();
@@ -549,7 +652,7 @@ final class AccountRuntime
 		private void foldPending() throws IOException
 		{
 			List<Filepath> files = new ArrayList<>();
-			try (Stream<Filepath> s = store.directory().walk(1))
+			try (Stream<Filepath> s = Dirs.listing(store.directory()))
 			{
 				Iterator<Filepath> it = s.iterator();
 				while (it.hasNext())
