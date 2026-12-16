@@ -135,7 +135,7 @@ final class UnresolvedWiring
 	LedgerSource ledger(LedgerSource base)
 	{
 		this.baseLedger = base;
-		return Delegating.of(LedgerSource.class, () ->
+		return Delegates.ledger(() ->
 		{
 			Bound b = bound;
 			return b == null ? base : b.ledger;
@@ -146,7 +146,7 @@ final class UnresolvedWiring
 	SidebarActions actions(SidebarActions base)
 	{
 		this.baseActions = base;
-		return Delegating.of(SidebarActions.class, () ->
+		return Delegates.actions(() ->
 		{
 			Bound b = bound;
 			return b == null ? base : b.actions;
@@ -155,7 +155,7 @@ final class UnresolvedWiring
 
 	UnresolvedSource source()
 	{
-		return Delegating.of(UnresolvedSource.class, () ->
+		return Delegates.unresolved(() ->
 		{
 			Bound b = bound;
 			return b == null ? UnresolvedSource.NONE : b.sidebar;
