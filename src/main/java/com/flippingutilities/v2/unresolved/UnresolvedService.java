@@ -482,24 +482,37 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return s;
 		}
-		Detectors d = detectors(engine.snapshot());
-		List<Suggestion> again;
-		if (Det.STALE.equals(s.getDetector()))
+		return full(s, detectors(engine.snapshot()), null);
+	}
+
+	/**
+	 * {@link #full(Suggestion)} against one detector run. With a memo, each item is rescanned once however many of its
+	 * suggestions are asked for (a bulk answer over thousands of rows of a few items).
+	 */
+	private Suggestion full(Suggestion s, Detectors d, Map<String, Map<String, Suggestion>> memo)
+	{
+		if (s == null || s.getChoices().stream().noneMatch(Choice::isDeferred))
 		{
-			again = d.stale(lastClaims, s.getAccount(), s.getItemId());
+			return s;
 		}
-		else
+		boolean stale = Det.STALE.equals(s.getDetector());
+		String scan = (stale ? "stale|" : "item|") + s.getAccount() + "|" + s.getItemId();
+		Map<String, Suggestion> byKey = memo == null ? null : memo.get(scan);
+		if (byKey == null)
 		{
-			again = d.scanItem(s.getAccount(), s.getItemId());
-		}
-		for (Suggestion x : again)
-		{
-			if (x.getKey().equals(s.getKey()))
+			List<Suggestion> again = stale ? d.stale(lastClaims, s.getAccount(), s.getItemId())
+				: d.scanItem(s.getAccount(), s.getItemId());
+			byKey = new HashMap<>();
+			for (Suggestion x : again)
 			{
-				return x;
+				byKey.putIfAbsent(x.getKey(), x);
+			}
+			if (memo != null)
+			{
+				memo.put(scan, byKey);
 			}
 		}
-		return null;
+		return byKey.get(s.getKey());
 	}
 
 	private void phase2(Detectors d)
@@ -1805,6 +1818,8 @@ public final class UnresolvedService implements AutoCloseable
 		Map<String, Checked> basis = new HashMap<>();
 		List<Planned> planned = new ArrayList<>();
 		LedgerSnapshot now = engine.snapshot();
+		Detectors det = detectors(now);
+		Map<String, Map<String, Suggestion>> memo = new HashMap<>();
 		for (Suggestion s : sorted)
 		{
 			if (s.guess() == null)
@@ -1815,7 +1830,7 @@ public final class UnresolvedService implements AutoCloseable
 			Checked k = s.getCheckId() == null ? null : checks.get(s.getCheckId());
 			if (k != null && k.problem == null && k.previewDelta != null && k.holds(now))
 			{
-				Plan p = plan(s, s.getGuessChoice(), null, Origin.BULK, false);
+				Plan p = plan(full(s, det, memo), s.getGuessChoice(), null, Origin.BULK, false);
 				if (p.getError() != null)
 				{
 					needsLook.add(s);
@@ -1826,8 +1841,9 @@ public final class UnresolvedService implements AutoCloseable
 				planned.add(new Planned(s, p));
 				continue;
 			}
-			Check c = check(s, opt.getIds());
-			if (c.problem != null)
+			Suggestion fs = full(s, det, memo);
+			Check c = fs == null ? null : check(fs, opt.getIds());
+			if (c == null || c.problem != null)
 			{
 				needsLook.add(s);
 				continue;
@@ -2087,6 +2103,8 @@ public final class UnresolvedService implements AutoCloseable
 		Map<String, Long> leftover = new HashMap<>();
 		List<Planned> planned = new ArrayList<>();
 		List<Suggestion> needsLook = new ArrayList<>();
+		Detectors det = null;
+		Map<String, Map<String, Suggestion>> memo = new HashMap<>();
 		for (Suggestion s : sorted)
 		{
 			String choice = choiceOf.apply(s);
@@ -2094,7 +2112,11 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				continue;
 			}
-			Suggestion fs = view.get(s.getKey()) == null ? null : full(s);
+			if (det == null)
+			{
+				det = detectors(engine.snapshot());
+			}
+			Suggestion fs = view.get(s.getKey()) == null ? null : full(s, det, memo);
 			if (fs == null)
 			{
 				continue; // sorted out or changed meanwhile
