@@ -369,7 +369,7 @@ public final class MigrationWizard extends JPanel
 			}).alignLeft());
 		}
 		body.add(Ui.row(Txt.small("Carry in", Theme.ORANGE), null,
-			Txt.small(carriedItems + " items" + UiFormat.DOT + UiFormat.gp(carriedCost), Theme.TEXT), 4));
+			Txt.small(carriedItems + (carriedItems == 1 ? " item" : " items") + UiFormat.DOT + UiFormat.gp(carriedCost), Theme.TEXT), 4));
 		body.add(Ui.row(Txt.small("Rest", Theme.ORANGE), null, Txt.small("-> Review later", Theme.TEXT), 4));
 		body.add(Ui.buttons(FlatButton.primary("Apply", this::apply), FlatButton.ghost("Back", () -> go(STEP_PREVIEW))));
 	}

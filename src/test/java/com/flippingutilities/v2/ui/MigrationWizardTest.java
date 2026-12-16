@@ -118,7 +118,7 @@ public class MigrationWizardTest
 		w.open(FILE);
 		w.goTo(MigrationWizard.TEST_STEP_CARRY);
 		w.tick(11802, Pool.MERCH);
-		assertTrue(all(w.texts()).contains("1 items"));
+		assertTrue(all(w.texts()).contains("1 item" + UiFormat.DOT));
 		w.applyNow();
 		assertEquals(Collections.singleton(11802), m.appliedCarry.keySet());
 		assertEquals(1, m.appliedCarry.get(11802).qty);
