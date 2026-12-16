@@ -2,6 +2,8 @@ package com.flippingutilities.v2.unresolved;
 
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Leg;
@@ -31,6 +33,8 @@ final class ItemFacts
 {
 	final int itemId;
 	final Map<String, TradeRecord> trades = new LinkedHashMap<>();
+	/** Trades a delete/include decision overrides: trade id -> usable (the ledger honours the latest active one). */
+	private final Map<String, Boolean> tradeOverride = new HashMap<>();
 	/** Usable buy fills (trade neither deleted nor excluded), by order time. */
 	final List<Fill> buys = new ArrayList<>();
 	/** Usable sell fills, by order time. */
@@ -134,10 +138,25 @@ final class ItemFacts
 		}
 	}
 
+	/**
+	 * Whether a trade's fills count, like the ledger decides it: a "Remove the extra order" (delete) or include decision
+	 * overrides the trade's own deleted/excluded flags (review M25).
+	 */
+	boolean usable(String tradeId, TradeRecord t)
+	{
+		Boolean o = tradeOverride.get(tradeId);
+		if (o != null)
+		{
+			return o;
+		}
+		return t == null || (!t.isDeleted() && !t.isExcluded());
+	}
+
 	ItemFacts(int itemId, LedgerEngine.ItemHistory h)
 	{
 		this.itemId = itemId;
 		List<FillRecord> raw = new ArrayList<>();
+		Map<String, DecisionRecord> tradeDecisions = new LinkedHashMap<>();
 		for (StoredRecord s : h.getFacts())
 		{
 			LedgerRecord r = s.getRecord();
@@ -168,11 +187,26 @@ final class ItemFacts
 					userInflows++;
 				}
 			}
+			else if (r instanceof DecisionRecord && ((DecisionRecord) r).getTradeId() != null
+				&& (((DecisionRecord) r).getOp() == DecisionOp.DELETE_TRADE || ((DecisionRecord) r).getOp() == DecisionOp.INCLUDE_TRADE))
+			{
+				// the latest line of a decision wins; keep the decisions in the order they were last written
+				DecisionRecord d = (DecisionRecord) r;
+				tradeDecisions.remove(d.getId());
+				tradeDecisions.put(d.getId(), d);
+			}
+		}
+		for (DecisionRecord d : tradeDecisions.values())
+		{
+			if (d.isActive())
+			{
+				tradeOverride.put(d.getTradeId(), d.getOp() == DecisionOp.INCLUDE_TRADE);
+			}
 		}
 		for (FillRecord f : raw)
 		{
 			TradeRecord t = trades.get(f.getTradeId());
-			if (t != null && (t.isDeleted() || t.isExcluded()))
+			if (!usable(f.getTradeId(), t))
 			{
 				continue;
 			}

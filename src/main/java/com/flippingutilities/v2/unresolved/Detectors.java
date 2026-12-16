@@ -174,7 +174,7 @@ public final class Detectors
 		List<TradeRecord> tracked = new ArrayList<>();
 		for (TradeRecord t : f.trades.values())
 		{
-			if (!account.equals(t.getAccount()) || t.isDeleted() || t.isExcluded() || t.getFilledQty() <= 0)
+			if (!account.equals(t.getAccount()) || !f.usable(t.getId(), t) || t.getFilledQty() <= 0)
 			{
 				continue;
 			}
@@ -193,8 +193,8 @@ public final class Detectors
 		}
 		for (TradeRecord t : f.trades.values())
 		{
-			if (!account.equals(t.getAccount()) || !"import".equals(t.getSource()) || flagged.contains(t.getId()) || t.isDeleted()
-				|| t.isExcluded() || t.getFilledQty() <= 0)
+			if (!account.equals(t.getAccount()) || !"import".equals(t.getSource()) || flagged.contains(t.getId())
+				|| !f.usable(t.getId(), t) || t.getFilledQty() <= 0)
 			{
 				continue;
 			}
@@ -265,7 +265,7 @@ public final class Detectors
 			recs.add(Guesses.recipe(account, t, r.sale.ref(), r.from, r.to));
 		}
 		long batches = (qty + t.getMakes() - 1) / t.getMakes();
-		long cost = t.getOtherCost() * batches;
+		long cost = Math.multiplyExact(t.getOtherCost(), batches);
 		List<Suggestion.Claim> claims = new ArrayList<>();
 		List<String> parts = new ArrayList<>();
 		List<String> bought = new ArrayList<>();
@@ -274,14 +274,14 @@ public final class Detectors
 		int staleItem = 0;
 		for (Component c : t.getComponents())
 		{
-			long need = c.getQty() * batches;
+			long need = Math.multiplyExact(c.getQty(), batches);
 			ItemFacts in = inputs.computeIfAbsent(c.getItemId(), i -> items.load(account, i));
 			long[] b = in.bought(at - Det.RECIPE_WINDOW, at);
 			// the engine takes the oldest free units (FIFO), which may be older than the buys we saw
 			long[] fifo = in.fifoAt(account, at, need);
 			if (fifo[0] >= need)
 			{
-				cost += fifo[1];
+				cost = Math.addExact(cost, fifo[1]);
 				if (fifo[2] < at - Det.RECIPE_WINDOW && fifo[2] < staleSince)
 				{
 					staleSince = fifo[2];
@@ -296,8 +296,9 @@ public final class Detectors
 			parts.add(shortName(c.getItemId()));
 			bought.add(UiFormat.qty(b[0]) + " " + names.apply(c.getItemId()));
 		}
-		long made = batches * t.getMakes();
-		long unitCost = made == 0 ? 0 : cost * qty / made;
+		long made = Math.multiplyExact(batches, t.getMakes());
+		long unitCost = made == 0 ? 0 : java.math.BigInteger.valueOf(cost).multiply(java.math.BigInteger.valueOf(qty))
+			.divide(java.math.BigInteger.valueOf(made)).longValueExact();
 		Long newProfit = costKnown ? proceeds - tax - unitCost : null;
 		Long current = old ? currentProfit(runs) : null;
 		Long effect = newProfit == null ? null : old ? (current == null ? null : newProfit - current) : newProfit;
@@ -317,6 +318,12 @@ public final class Detectors
 		saw.append("In the 7 days before it you bought ").append(String.join(" and ", bought))
 			.append(hit.isDecant() ? ": the same potion in other doses." : ": what " + lowerFirst(recipeName) + " needs.");
 		Confidence confidence = Det.baseConfidence(det);
+		if (!costKnown && confidence == Confidence.SURE)
+		{
+			// the inputs in Flip stock don't cover the batch: the recipe's profit would be unknown (review M19)
+			confidence = Confidence.LIKELY;
+			saw.append(" But there aren't enough of them left in Flip stock to make it, so its cost isn't known.");
+		}
 		if (staleItem != 0)
 		{
 			// the guess would use old stock, not those buys: not sure enough for a bulk accept
@@ -328,7 +335,7 @@ public final class Detectors
 			.effect(effectText(effect, null)).profitDelta(effect).account(account).records(recs)
 			.items(itemsOf(item, t)).build();
 		Suggestion.SuggestionBuilder b = base(det, account, item, Collections.singletonList(tradeId), key, runs.get(0).sale.legacy(), at)
-			.qty(qty).stake(proceeds).valueNow(valueNow(item, qty))
+			.qty(qty).uncovered(old ? 0 : qty).stake(proceeds).valueNow(valueNow(item, qty))
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
 			.guessText(guess).whatWeSaw(saw.toString()).group(recipeName).guessChoice(Det.RECIPE).choice(accept)
 			.claims(claims);
@@ -892,7 +899,7 @@ public final class Detectors
 			.ruleText("Leave " + names.apply(item) + " sales like this unresolved").build();
 	}
 
-	private static String effectText(Long profit, String extra)
+	static String effectText(Long profit, String extra)
 	{
 		String p = profit == null ? null : "profit " + UiFormat.signedGp(profit);
 		if (p == null)

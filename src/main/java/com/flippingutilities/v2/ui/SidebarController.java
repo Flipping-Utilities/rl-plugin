@@ -194,17 +194,23 @@ public class SidebarController
 	{
 		worker.execute(() ->
 		{
+			ActionResult r;
 			try
 			{
 				undo.run();
+				r = ActionResult.done("Undone", null);
 			}
 			catch (RuntimeException e)
 			{
+				// never say "Undone" when it wasn't (review B6)
 				log.warn("sidebar undo failed", e);
+				String m = e.getMessage();
+				r = ActionResult.failed(m == null || m.isEmpty() ? "Couldn't undo that" : "Couldn't undo: " + m);
 			}
+			ActionResult shown = r;
 			edt.execute(() ->
 			{
-				toaster.accept(ActionResult.done("Undone", null));
+				toaster.accept(shown);
 				afterEdit.run();
 			});
 		});

@@ -98,6 +98,37 @@ public final class RecipeIndex
 		return out;
 	}
 
+	/**
+	 * Products a guess could make from {@code itemId}: outputs of the recipes using it and the other doses of its
+	 * potion. When the item's lots change, these products' guesses change too (review M20).
+	 */
+	public List<Integer> productsUsing(int itemId)
+	{
+		RecipeCatalog c = catalog.get();
+		List<Integer> out = new ArrayList<>();
+		if (c == null)
+		{
+			return out;
+		}
+		c.potionOf(itemId).ifPresent(g -> g.getDoses().forEach(d -> {
+			if (d.getId() != itemId && !out.contains(d.getId()))
+			{
+				out.add(d.getId());
+			}
+		}));
+		for (CatalogRecipe r : c.consumersOf(itemId))
+		{
+			for (RecipeComponent o : r.getOutputs())
+			{
+				if (!o.isCoins() && o.getItemId() != itemId && !out.contains(o.getItemId()))
+				{
+					out.add(o.getItemId());
+				}
+			}
+		}
+		return out;
+	}
+
 	/** The recipe that most likely made {@code qty} units of {@code itemId} sold at {@code atMs}, or null. */
 	public Hit detect(int itemId, long qty, long atMs, Bought bought)
 	{

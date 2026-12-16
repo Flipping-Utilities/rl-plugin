@@ -155,6 +155,24 @@ public final class Guesses
 		return n.toBuilder().leftover(lo).clearChildren().children(kids).build();
 	}
 
+	/** What {@link #revert} undid, back in force: decisions active again, movements back (a failed undo puts it back). */
+	public static List<LedgerRecord> restore(List<LedgerRecord> applied, long now)
+	{
+		List<LedgerRecord> out = new ArrayList<>();
+		for (LedgerRecord r : applied)
+		{
+			if (r instanceof DecisionRecord)
+			{
+				out.add(((DecisionRecord) r).toBuilder().revertedAt(null).modifiedAt(now).build());
+			}
+			else if (r instanceof MovementRecord)
+			{
+				out.add(((MovementRecord) r).toBuilder().deleted(false).modifiedAt(now).build());
+			}
+		}
+		return out;
+	}
+
 	/** The undo of what {@link #finish} wrote: decisions reverted, movements deleted. */
 	public static List<LedgerRecord> revert(List<LedgerRecord> applied, long now)
 	{

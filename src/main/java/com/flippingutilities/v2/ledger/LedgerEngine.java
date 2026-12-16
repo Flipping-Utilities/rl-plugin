@@ -273,6 +273,16 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** Saves derived state of the accounts changed since the last flush. */
+	/**
+	 * The engine components (items recalculated together, closed over the choices that tie items) of some items of an
+	 * account's cluster. Choices on items of different components never change each other's result, so each component
+	 * can be previewed and applied on its own and the results add up.
+	 */
+	public CompletableFuture<List<Set<Integer>>> components(String account, Collection<Integer> items)
+	{
+		return run(() -> components(cluster(Collections.singleton(account)), new TreeSet<>(items)));
+	}
+
 	public CompletableFuture<Void> flush()
 	{
 		return run(() -> {
