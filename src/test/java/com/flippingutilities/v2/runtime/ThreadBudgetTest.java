@@ -45,6 +45,9 @@ public class ThreadBudgetTest
 	private V2Runtime rt;
 	private final Map<String, Long> worst = new LinkedHashMap<>();
 	private final Map<String, Integer> calls = new LinkedHashMap<>();
+	/** Sidebar worker calls: not on a frame budget, held to {@link #WORKER_NS}. */
+	private final Map<String, Long> worker = new LinkedHashMap<>();
+	static final long WORKER_NS = 1_000_000_000L;
 
 	@After
 	public void tearDown()
@@ -225,6 +228,54 @@ public class ThreadBudgetTest
 		{
 			clientThreadCalls(round++);
 		}
+
+		// the sidebar worker (not a frame budget, but the Profit tab must fill in well under a second)
+		com.flippingutilities.v2.ui.model.LedgerSource none = (com.flippingutilities.v2.ui.model.LedgerSource) java.lang.reflect.Proxy
+			.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{com.flippingutilities.v2.ui.model.LedgerSource.class},
+				(p, m, a) -> m.getName().equals("accounts") ? Collections.emptyList() : m.getName().equals("sessionStartMs") ? (Object) 0L : null);
+		LedgerSidebarSource sidebar = new LedgerSidebarSource(rt, new LedgerSidebarSource.Host()
+		{
+			public com.flippingutilities.v2.ui.model.LedgerSource v1Ledger()
+			{
+				return none;
+			}
+
+			public com.flippingutilities.v2.ui.model.SidebarActions v1Actions()
+			{
+				return null;
+			}
+
+			public com.flippingutilities.v2.live.LiveSnapshot live()
+			{
+				return com.flippingutilities.v2.live.LiveSnapshot.EMPTY;
+			}
+
+			public Long hiddenBefore(String accountId)
+			{
+				return null;
+			}
+
+			public java.time.ZoneId zone()
+			{
+				return java.time.ZoneId.systemDefault();
+			}
+
+			public boolean whatsNewSeen()
+			{
+				return true;
+			}
+		}, id -> "Item " + id);
+		// the 300 rounds above queued their observes on the ledger thread; time the queries, not that queue
+		rt.read(() -> null).join();
+		for (com.flippingutilities.v2.ui.model.Period p : java.util.Arrays.asList(com.flippingutilities.v2.ui.model.Period.ALL,
+			com.flippingutilities.v2.ui.model.Period.of(com.flippingutilities.v2.ui.model.Period.Kind.THIS_YEAR),
+			com.flippingutilities.v2.ui.model.Period.of(com.flippingutilities.v2.ui.model.Period.Kind.LAST_30D),
+			com.flippingutilities.v2.ui.model.Period.of(com.flippingutilities.v2.ui.model.Period.Kind.THIS_WEEK)))
+		{
+			long w0 = System.nanoTime();
+			sidebar.profit(com.flippingutilities.v2.ui.model.AccountScope.of(HASH), p, System.currentTimeMillis());
+			worker.put("worker: profit " + p.getKind(), System.nanoTime() - w0);
+		}
 		time("client: logout", () ->
 		{
 			rt.onLogout(HASH);
@@ -240,6 +291,12 @@ public class ThreadBudgetTest
 			ok &= under;
 			report.append(String.format("  %-52s worst %7.2f ms over %,6d calls%s%n", e.getKey(), e.getValue() / 1e6,
 				calls.get(e.getKey()), under ? "" : "  <-- a frame or more"));
+		}
+		for (Map.Entry<String, Long> e : worker.entrySet())
+		{
+			boolean under = e.getValue() < WORKER_NS;
+			ok &= under;
+			report.append(String.format("  %-52s %7.2f ms (worker, under 1 s)%s%n", e.getKey(), e.getValue() / 1e6, under ? "" : "  <-- too slow"));
 		}
 		report.append(String.format("  %-52s %7.2f ms (not held to a frame)%n", "edt: first Swing layout in a cold JVM", coldNs / 1e6));
 		report.append(String.format("  %-52s %7.2f ms (not held to a frame)%n", "edt: first carry-in step in a cold JVM", coldCarryNs / 1e6));
