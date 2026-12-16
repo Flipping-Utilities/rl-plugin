@@ -196,6 +196,11 @@ public final class AccountStore implements AutoCloseable
 		{
 			monthFilesChanged();
 		}
+		if (!readOnly && state.version() < Schema.VERSION)
+		{
+			// stamp the schema before this build appends anything an older build would misread (recheck m2)
+			saveState();
+		}
 		return true;
 	}
 
@@ -343,6 +348,9 @@ public final class AccountStore implements AutoCloseable
 	{
 		requireLease();
 		state.json().add("health", health.toJson());
+		// this build writes its own schema's records into the account from now on: an older build must open it
+		// read-only rather than drop keys it doesn't know (records.md §13, review recheck m2)
+		state.json().addProperty("v", Schema.VERSION);
 		byte[] data = state.toBytes();
 		AtomicFiles.write(dir, STATE_FILE, data);
 		AtomicFiles.write(dir, STATE_BACKUP, data);

@@ -12,7 +12,12 @@ package com.flippingutilities.v2.model;
  */
 public final class Schema
 {
-	public static final int VERSION = 1;
+	/**
+	 * 2: recipe tree co-products ({@code co}, {@code w}, review M22) and explicit-lot recipe leaves (a leaf whose legs
+	 * are lots of its own item takes only its units from them). Version 1 builds drop the tree keys they don't know,
+	 * so they must open these accounts read-only (records.md §13, §20).
+	 */
+	public static final int VERSION = 2;
 
 	private Schema()
 	{

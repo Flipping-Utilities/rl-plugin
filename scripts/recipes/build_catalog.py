@@ -458,8 +458,12 @@ def build(args):
                             (f' (+{len(gone) - 20})' if len(gone) > 20 else ''))
         prev_aliases = previous.get('aliases', {})
         for old, new in prev_aliases.items():
-            if old not in aliases:
+            # an id back in the catalog resolves by itself: its alias may go (a retired id's alias never does)
+            if old not in aliases and old not in ids:
                 problems.append(f'ERROR alias {old} was dropped from curated.json (aliases are permanent)')
+    for old in aliases:
+        if old in ids:
+            problems.append(f'ERROR alias {old} names a recipe that is in the catalog: remove the alias')
 
     h = content_hash(final, potions, aliases)
     if previous and previous.get('hash') == h:
@@ -467,7 +471,7 @@ def build(args):
     else:
         version = (previous['version'] + 1) if previous else 1
         built = datetime.now(timezone.utc).strftime('%Y-%m-%d')
-    problems.extend(direction_warnings(final))
+    problems.extend(direction_warnings(final, {r['id'] for r in cur}))
     families = defaultdict(int)
     for r in final:
         families[r['family']] += 1
@@ -485,13 +489,15 @@ def build(args):
     return cat, problems
 
 
-def direction_warnings(final):
+def direction_warnings(final, curated_ids=frozenset()):
     """Upstream take-apart recipes that look reversed (review of v2.0: "Creating Arcane sigil" from the shield).
 
     A dismantle/set recipe A -> outputs is suspicious when some recipe assembles A from those outputs plus other items
     that the take-apart doesn't give back, and no other take-apart of that kind exists for the same family of items:
     the game usually doesn't allow it (an attached sigil, a used-up ornament kit). Each one must be checked by hand and
-    either kept (it is real: cleaning a poisoned weapon) or listed in curated.json "drop". Warnings only.
+    either kept (it is real: cleaning a poisoned weapon) or listed in curated.json "drop". Warnings only. Curated
+    recipes were checked by hand and are never flagged: Abbot Langley really does remove a sigil from its shield (the
+    blessed spirit shield is destroyed), so "Creating Arcane sigil" (shield -> sigil) is real although the assembly uses more.
     """
     out = []
     makers = defaultdict(list)
@@ -499,7 +505,7 @@ def direction_warnings(final):
         for o in r['out']:
             makers[o['id']].append(r)
     for r in final:
-        if r['family'] not in ('dismantle', 'set') or len(r['in']) != 1:
+        if r['family'] not in ('dismantle', 'set') or len(r['in']) != 1 or r['id'] in curated_ids:
             continue
         whole = r['in'][0]['id']
         parts = {o['id'] for o in r['out']}

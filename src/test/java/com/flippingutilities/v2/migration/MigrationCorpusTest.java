@@ -30,6 +30,19 @@ import static org.junit.Assert.assertTrue;
 public class MigrationCorpusTest
 {
 	static final long CUTOVER = 1_797_000_000_000L; // 2026-12-14
+	/**
+	 * Recalculated all-time profit and missing-buy units of each corpus account (docs/v2/recalc-gap.md): 1.x recipe
+	 * flips imported on their exact buys. Before that import Novitas recalculated to 4,078,488,945 (v1 25,542,626,410).
+	 */
+	static final Map<String, long[]> RECALC = new HashMap<>();
+
+	static
+	{
+		RECALC.put("Novitas", new long[]{29_288_833_245L, 2_625_249L});
+		RECALC.put("TakinaInoue", new long[]{1_615_119_202L, 1_064_248L});
+		RECALC.put("A big flip", new long[]{596_996_323L, 5_501_470L});
+		RECALC.put("Pak hem", new long[]{0L, 2_232_018_397L});
+	}
 
 	@Test
 	public void everyFileEveryMode() throws Exception
@@ -147,6 +160,21 @@ public class MigrationCorpusTest
 			assertEquals(name + " " + mode + ": reopen repairs", 0, again.stats.repairs);
 			again.close();
 
+			long[] pinned = RECALC.get(name);
+			if (mode == MigrationMode.RECALC && pinned != null && !name.startsWith("Fuzz"))
+			{
+				assertEquals(name + ": recalculated all time", pinned[0], v2);
+				long missing = 0;
+				for (Ledger.OpenUnits u : plain.unfunded())
+				{
+					missing += u.to - u.from;
+				}
+				System.out.printf("recalc %s: missing buys %,d units%n", name, missing);
+				if (pinned[1] >= 0)
+				{
+					assertEquals(name + ": missing-buy units", pinned[1], missing);
+				}
+			}
 			if (mode == MigrationMode.HYBRID)
 			{
 				assertEquals(name + ": hybrid all time == v1 header + carried-in sales after the cutover (none)",
@@ -165,7 +193,8 @@ public class MigrationCorpusTest
 	static String summary(MigrationBuild.Summary s)
 	{
 		return "lf=" + s.legacyFlips + "(" + s.legacyNumbersOnly + " no legs) lr=" + s.legacyRecipes + " rd=" + s.recipeDecisions
-			+ " rskip=" + s.recipeFlipsSkipped + " lp=" + s.legacyProfit + " closes=" + s.closes + " moves=" + s.moves;
+			+ " rskip=" + s.recipeFlipsSkipped + " rdrop=" + s.recipeOutputsDropped + " rfifo=" + s.recipeFifoUnits
+			+ " rcycle=" + s.recipeCycleUnits + " redir=" + s.redirectedImports + " lp=" + s.legacyProfit + " closes=" + s.closes + " moves=" + s.moves;
 	}
 
 	static byte[] sha(Path p) throws Exception

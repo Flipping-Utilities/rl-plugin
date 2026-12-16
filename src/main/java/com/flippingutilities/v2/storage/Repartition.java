@@ -118,14 +118,35 @@ public final class Repartition
 					builder.addLine(m, sortKey[0] == Long.MIN_VALUE ? Months.startMs(m) : sortKey[0], line);
 				});
 			}
-			JournalBuilder.Result built = builder.finish(state, Months.of(now).minusMonths(1), () ->
+			Filepath target = profile.accountsDir().joinSegment(accountHash);
+			Filepath aside = profile.accountsDir().joinSegment(accountHash + ".repartitioned-" + now);
+			JournalBuilder.Result built;
+			try
 			{
-				// the account folder is replaced: release its lock files first (Windows), then move it aside
-				profile.closeAccount(accountHash);
-				Filepath target = profile.accountsDir().joinSegment(accountHash);
-				Filepath aside = profile.accountsDir().joinSegment(accountHash + ".repartitioned-" + now);
-				target.moveTo(aside);
-			});
+				built = builder.finish(state, Months.of(now).minusMonths(1), () ->
+				{
+					// the account folder is replaced: release its lock files first (Windows), then move it aside
+					profile.closeAccount(accountHash);
+					Dirs.move(target, aside);
+				});
+			}
+			catch (IOException | RuntimeException e)
+			{
+				// the folder was moved aside but the new one couldn't take its place: put it back (review recheck N3);
+				// if that fails too, the next start does it (Dirs.recoverLeftovers)
+				if (!target.exists() && aside.exists())
+				{
+					try
+					{
+						Dirs.move(aside, target);
+					}
+					catch (IOException again)
+					{
+						e.addSuppressed(again);
+					}
+				}
+				throw e;
+			}
 			res.months = built.months;
 			res.sealedMonths = built.sealedMonths;
 			res.plainBytesAfter = built.plainBytes;
