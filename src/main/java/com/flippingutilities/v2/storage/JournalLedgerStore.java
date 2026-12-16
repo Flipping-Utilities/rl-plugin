@@ -187,6 +187,7 @@ public final class JournalLedgerStore implements LedgerStore
 		j.addProperty("u1", l.getTo());
 		putStr(j, "pl", l.getPool());
 		j.addProperty("av", l.getAvailableAt());
+		j.addProperty("ot", l.getOrderTime());
 		j.addProperty("q", l.getSourceQty());
 		if (l.getSourceTotal() != null)
 		{
@@ -207,6 +208,7 @@ public final class JournalLedgerStore implements LedgerStore
 			.to(j.get("u1").getAsLong())
 			.pool(str(j, "pl"))
 			.availableAt(j.get("av").getAsLong())
+			.orderTime(j.get("ot").getAsLong())
 			.sourceQty(j.get("q").getAsLong())
 			.sourceTotal(j.has("c") ? j.get("c").getAsLong() : null)
 			.tieCreatedAt(j.get("tc").getAsLong())

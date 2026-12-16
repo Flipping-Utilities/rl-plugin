@@ -1,0 +1,163 @@
+package com.flippingutilities.v2.storage;
+
+import com.flippingutilities.v2.ledger.DerivedState;
+import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.ApplyTo;
+import com.flippingutilities.v2.model.GroupRecord;
+import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.PolicyType;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+import net.runelite.client.util.Filepath;
+import org.junit.Test;
+
+import static com.flippingutilities.v2.storage.TestRecords.*;
+import static org.junit.Assert.*;
+
+/** The W2 {@code LedgerStore} contract on the journal store. */
+public class JournalLedgerStoreTest
+{
+	private final AtomicLong clock = new AtomicLong(T0);
+
+	private static DerivedState full(long position)
+	{
+		return DerivedState.builder().engineVersion(7).position(position).savedAt(T0 + 5).engineState("{\"v\":1,\"x\":[1]}")
+			.lot(DerivedState.OpenLot.builder().account(ACC).itemId(4151).ref("f:b1:0").from(2).to(9).pool("merch")
+				.availableAt(T0 + 1).orderTime(T0 + 2).sourceQty(10).sourceTotal(12345L).tieCreatedAt(T0 + 3)
+				.producer("x-9").build())
+			.lot(DerivedState.OpenLot.builder().account(ACC).itemId(2).ref("m:m1").from(0).to(1).availableAt(T0)
+				.orderTime(T0).sourceQty(1).sourceTotal(null).tieCreatedAt(0).build())
+			.total(DerivedState.MonthItemTotals.builder().month("2026-01").account(ACC).itemId(4151).kind("flip")
+				.pool("flip").count(3).qty(30).proceeds(3000).tax(60).cost(2500).profit(440).unknownCount(1)
+				.missingQty(2).missingProceeds(200).build())
+			.build();
+	}
+
+	/** Fails when W2 adds a field the store doesn't persist yet (update lots/totals JSON, then these counts). */
+	@Test
+	public void derivedStateFieldsAreAllPersisted()
+	{
+		assertEquals(fields(DerivedState.class).toString(), 6, fields(DerivedState.class).size());
+		assertEquals(fields(DerivedState.OpenLot.class).toString(), 12, fields(DerivedState.OpenLot.class).size());
+		assertEquals(fields(DerivedState.MonthItemTotals.class).toString(), 14,
+			fields(DerivedState.MonthItemTotals.class).size());
+	}
+
+	private static List<String> fields(Class<?> c)
+	{
+		List<String> out = new ArrayList<>();
+		for (Field f : c.getDeclaredFields())
+		{
+			if (!Modifier.isStatic(f.getModifiers()))
+			{
+				out.add(f.getName());
+			}
+		}
+		return out;
+	}
+
+	@Test
+	public void derivedStateRoundTripsExactlyAndIsRefusedWhenStale() throws Exception
+	{
+		Filepath root = tempRoot("jls");
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			List<StoredRecord> written = s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null,
+				trade("a", 4151, true, 1, 10, T0))));
+			long pos = written.get(0).getPosition();
+			assertEquals(Optional.empty(), s.loadDerived(ACC));
+			s.saveDerived(ACC, full(pos));
+			assertEquals(Optional.of(full(pos)), s.loadDerived(ACC));
+		}
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			assertEquals("survives a restart", full(s.loadDerived(ACC).get().getPosition()), s.loadDerived(ACC).get());
+			// lots.json and the index totals disagreeing (a crash between the two writes): refused, the engine rebuilds
+			Files.write(path(root).resolve("accounts").resolve(ACC).resolve(JournalLedgerStore.LOTS_FILE),
+				"{\"v\":1,\"engine\":7,\"pos\":1,\"at\":0,\"lots\":[]}".getBytes());
+			assertEquals(Optional.empty(), s.loadDerived(ACC));
+			Files.write(path(root).resolve("accounts").resolve(ACC).resolve(JournalLedgerStore.LOTS_FILE),
+				"{broken".getBytes());
+			assertEquals(Optional.empty(), s.loadDerived(ACC));
+			assertEquals(1, p.account(ACC).health().get(StorageHealth.Event.LOTS_UNREADABLE));
+		}
+	}
+
+	@Test
+	public void derivedStateIsOnlySavedByTheLeaseHolder() throws Exception
+	{
+		Filepath root = tempRoot("jls");
+		try (ProfileStore holder = new ProfileStore(root, options(clock));
+			ProfileStore other = new ProfileStore(root, options(clock)))
+		{
+			assertTrue(holder.account(ACC).tryAcquireLease());
+			new JournalLedgerStore(other).saveDerived(ACC, full(1));
+			assertEquals(Optional.empty(), new JournalLedgerStore(holder).loadDerived(ACC));
+		}
+	}
+
+	@Test
+	public void hotWindowHasRecentMonthsAndEveryOlderChoice() throws Exception
+	{
+		Filepath root = tempRoot("jls");
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			PolicyRecord pol = PolicyRecord.builder().id("pol-1").account(ACC).itemId(4151).type(PolicyType.MERCH_NEXT)
+				.count(5L).since(T0).applyTo(ApplyTo.FUTURE).modifiedAt(T0).build();
+			s.append(ACC, Arrays.asList(StoredRecord.of(T0, null, trade("jan", 4151, true, 1, 10, T0)),
+				StoredRecord.of(T0, new int[]{4151}, pol)));
+			long mar = T0 + 60 * DAY;
+			s.append(ACC, Collections.singletonList(StoredRecord.of(mar, null, trade("mar", 4151, true, 1, 10, mar))));
+			List<String> hot = new ArrayList<>();
+			s.loadHot(ACC, YearMonth.of(2026, 3), r -> hot.add(r.getRecord().kind() + ":" + id(r)));
+			assertEquals(Arrays.asList("pol:pol-1", "t:mar"), hot);
+			List<String> item = new ArrayList<>();
+			s.loadItem(ACC, 4151, r -> item.add(id(r)));
+			assertEquals(Arrays.asList("jan", "pol-1", "mar"), item);
+			List<String> jan = new ArrayList<>();
+			s.loadMonths(ACC, YearMonth.of(2026, 1), YearMonth.of(2026, 2), r -> jan.add(id(r)));
+			assertEquals(Arrays.asList("jan", "pol-1"), jan);
+			long[] prev = {-1};
+			s.loadAll(ACC, r ->
+			{
+				assertTrue("position order", r.getPosition() > prev[0]);
+				prev[0] = r.getPosition();
+			});
+			assertEquals(Collections.singletonList(ACC), s.accounts());
+
+			s.appendProfile(Collections.singletonList(StoredRecord.of(T0, null, GroupRecord.builder().id("g").name("G")
+				.member(ACC).modifiedAt(T0).build())));
+			List<String> groups = new ArrayList<>();
+			s.loadProfile(r -> groups.add(id(r)));
+			assertEquals(Collections.singletonList("g"), groups);
+		}
+	}
+
+	private static String id(StoredRecord r)
+	{
+		if (r.getRecord() instanceof com.flippingutilities.v2.model.TradeRecord)
+		{
+			return ((com.flippingutilities.v2.model.TradeRecord) r.getRecord()).getId();
+		}
+		if (r.getRecord() instanceof PolicyRecord)
+		{
+			return ((PolicyRecord) r.getRecord()).getId();
+		}
+		if (r.getRecord() instanceof GroupRecord)
+		{
+			return ((GroupRecord) r.getRecord()).getId();
+		}
+		return r.getRecord().kind();
+	}
+}
