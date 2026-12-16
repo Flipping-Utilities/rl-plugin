@@ -137,6 +137,7 @@ public class RealDataBulkTest
 		UnresolvedService.Applied a = click.get();
 		long applyMs = RealDataUnresolvedTest.ms(ta);
 		PeriodTotals.Row t1 = RealDataSureTest.totals(engine);
+		System.out.printf("  %s %s %s: %,d rows, check+apply %,d ms, undoing%n", label, button, group, rows, applyMs);
 		long tu = System.nanoTime();
 		pr.service.undo(a);
 		long undoMs = RealDataUnresolvedTest.ms(tu);
