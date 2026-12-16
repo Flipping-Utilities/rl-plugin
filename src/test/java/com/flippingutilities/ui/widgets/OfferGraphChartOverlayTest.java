@@ -137,7 +137,7 @@ public class OfferGraphChartOverlayTest {
             });
         EventBus eventBus = new EventBus();
         FlippingConfig config = (FlippingConfig) Proxy.newProxyInstance(FlippingConfig.class.getClassLoader(), new Class<?>[]{FlippingConfig.class},
-            (proxy, method, args) -> null);
+            (proxy, method, args) -> method.getReturnType() == boolean.class ? false : null);
         TimeseriesFetcher timeseriesFetcher = new TimeseriesFetcher(null, null);
         FlippingPlugin plugin = new FlippingPlugin();
 
@@ -158,7 +158,7 @@ public class OfferGraphChartOverlayTest {
             }
         };
         FlippingConfig config = (FlippingConfig) Proxy.newProxyInstance(FlippingConfig.class.getClassLoader(), new Class<?>[]{FlippingConfig.class},
-            (proxy, method, args) -> null);
+            (proxy, method, args) -> method.getReturnType() == boolean.class ? false : null);
         FlippingPlugin plugin = new FlippingPlugin();
         plugin.gson = new Gson();
         return new OfferGraphChartOverlay(null, clientThread, new TimeseriesFetcher(http, plugin), new EventBus(), config, plugin, null, null);

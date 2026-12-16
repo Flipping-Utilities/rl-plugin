@@ -181,6 +181,19 @@ public interface FlippingConfig extends Config
                 return Timestep.FIVE_MINUTES;
         }
 
+        @ConfigItem(
+                        keyName = "priceGraphFitToData",
+                        name = "Fit to prices",
+                        description = "Scale price graphs to the price data only, so an offer price far from the market<br>"
+                                + "doesn't flatten the lines. An offer outside the view is shown as an arrow at the edge.<br>"
+                                + "Can also be toggled with the 'Fit' button on the offer page graph.",
+                        section = chartsSection,
+                        position = 4
+        )
+        default boolean priceGraphFitToData() {
+                return false;
+        }
+
 	@ConfigSection(
 			name = "Auto-Save",
 			description = "Configure automatic saving of trade data",
