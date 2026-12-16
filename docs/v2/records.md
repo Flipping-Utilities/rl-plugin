@@ -613,3 +613,31 @@ All additive (schema version stays 1).
 - **Derived state (W1)**: `DerivedState.engineState` is an opaque JSON string owned by the engine (book watermarks,
   pending late data, merch_next progress, open shorts with their sale's facts, running trades, item ties); store it
   verbatim next to `lots.json` and `index.json`. `OpenLot.orderTime` was added (the source's order time).
+- **Storage metadata on journal lines (W1)**: keys starting with `@` belong to the store and are stripped before
+  decoding (the fixtures' `@arr` convention). `@a` = arrival (epoch ms), omitted when it equals the record's own time
+  (`t`: `u`; `f`: `a1`; `m`: `a`; `x`: `cr`, else `a`; `xv`: `a`; `d`: `ma`; `pol`: `since`; `acct`/`grp`: `mt`; `sug`:
+  `cr`; `h`: `cr`). `@i` = the line's item tags (`StoredRecord.items`), omitted when they equal the record's own item
+  (`t`, `f`, `m`, `d` with `it`, `sug`). Readers that ignore `@` keys see the record exactly as §2 encodes it. A line
+  that doesn't decode is kept verbatim (never dropped by sealing, backup or restore) and counted.
+- **Arrival months (W1)**: a line lives in the journal file of the UTC month it arrived in. Converted v1 records arrive
+  at their own time (`@a` = `u` for trades, `a1` for fills), so a converted account spreads over its real months and
+  older months load lazily like live data. Positions (`StoredRecord.position`) are `monthOrdinal << 40 | offset` in
+  the month's stream; sealing a month writes its bytes verbatim, so positions never change.
+- **Extra flags written by W1** (all in `ex`, all optional):
+  - `est: 1` on a `t` and its `f` converted from a v1 offer that filled more than one unit without the exact average
+    (`pE`, never in a released 1.x): `sp` is the floored average times the quantity, an estimate (off by at most q-1 gp).
+  - `v1stuck: 1` on a `t` the converter closed as `CANCELLED`: v1 kept it active although a later order used its slot.
+  - `v1dup: "<tradeId>"` on a `t` (and `x: true`, excluded) imported from the GE history that duplicates an order the
+    plugin had already tracked (same item, side, filled quantity and gp within 14 days, or an earlier import of the
+    same order within an hour).
+  - `unobs: 1` on a `t` closed at login because its slot showed another offer (it ended while logged out, unobserved).
+- **Fill quality on re-imports (W1)**: units 1.x recorded after the cutover (rollback) become `legacy` fills with
+  `a0` = the trade's last known update and `a1` = the v1 offer's time.
+- **Answers to §19 for W1**:
+  - `acct`: the latest record in `account.json` (`account`) and in the journal (history of names). `pol` and `d`: in
+    the journal, delivered by `loadHot` whatever their month. `grp`: `accounts/profile.jsonl` (profile journal, one
+    per game root). `sug`: engine-owned whole-file cache through `AccountStore.writeFile` (rebuildable, never synced).
+  - The coalescing buffer survives a crash in `slots.json` (rewritten atomically on every observation): on start the
+    journal's own fills (not a counter) say what is covered and the rest is journaled with its exact time range; the
+    login slot snapshot then turns units filled while logged out into an `offline` fill `[last logout, login]`.
+  - Sealing keeps every line verbatim, unknown kinds and unreadable lines included; there is no other compaction.
