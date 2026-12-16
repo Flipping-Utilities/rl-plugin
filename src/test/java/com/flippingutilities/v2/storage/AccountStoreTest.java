@@ -40,7 +40,7 @@ public class AccountStoreTest
 			assertEquals(YearMonth.of(2026, 2), all.get(9).getMonth());
 			String first = new String(Files.readAllBytes(path(s.directory()).resolve("journal-2026-01.jsonl")),
 				StandardCharsets.UTF_8).split("\n")[0];
-			assertTrue(first, first.startsWith("{\"k\":\"h\",\"v\":1"));
+			assertTrue(first, first.startsWith("{\"k\":\"h\",\"v\":" + com.flippingutilities.v2.model.Schema.VERSION));
 		}
 	}
 

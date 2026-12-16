@@ -4,54 +4,66 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.AtomicFiles;
+import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
+import com.flippingutilities.v2.storage.fills.InboxFactLog;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
+import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
- * One account's live storage while 2.0 runs it (ledger thread only): the W1 fill coalescer, the v1 dual-write, and
- * the account store writing through the engine ({@link AccountStore.Appender}), so whatever the coalescer, the v1
- * re-import or the login reconciliation journals is matched at once.
- * <p>
- * <b>Writer or follower.</b> One client per account holds its writer lease (storage.md "Several clients"). Here,
- * {@link #writer} says whether this client holds it now: it can change both ways during a session
- * ({@link #promote}, {@link #demote}). A follower observes nothing and writes nothing; the runtime then leaves the
- * v1 file with 1.x, which keeps saving this client's trades, and the writer re-imports them (review B1).
+ * One upgraded account in this client (ledger thread only). Two independent roles (docs/v2/multi-client.md):
+ * <ul>
+ * <li><b>Writer side</b>, while this client is the profile's writer ({@link V2Runtime}): the v1 dual-write and
+ * re-import ({@link V1Sync}), journaling the account's inbox, sealing. The store writes through the engine
+ * ({@link AccountStore.Appender}), so what the v1 re-import journals is matched at once.</li>
+ * <li><b>Player side</b>, while the account is logged in here ({@link Player}): the fill coalescer, recording into the
+ * account's inbox under the account's player lease, and {@code session.json} (last logout, last seen).</li>
+ * </ul>
+ * Every client's 1.x stops saving an upgraded account's v1 file ({@link #handedOver}): the writer dual-writes it.
  */
 @Slf4j
 final class AccountRuntime
 {
 	static final String SECTION = "runtime";
 	static final String LAST_LOGOUT = "lastLogoutAt";
-	/** Last minute this client saw the account logged in (a lower bound for offline fills after a hard exit). */
+	/** Last minute this account was seen logged in (a lower bound for offline fills after a hard exit). */
 	static final String LAST_SEEN = "lastSeenAt";
+	/** Player-owned state of the account (last logout, last seen), beside the writer-owned account.json. */
+	static final String SESSION_FILE = "session.json";
+	/** Snapshots a client recorded while it waited for the player lease ({@code pending-<client>.json}). */
+	static final String PENDING_PREFIX = "pending-";
 	/** Consecutive failed writes after which the account falls back to 1.x (review M5). */
 	static final int MAX_WRITE_FAILURES = 3;
 
 	final String hash;
 	final AccountStore store;
-	/** This client holds the writer lease. Ledger thread. */
-	boolean writer;
-	/** The fill coalescer (writer only; null on a follower). */
-	FillCoalescer coalescer;
+	final Inbox inbox;
 	final V1Sync v1;
 	/** Display name of the linked v1 file ({@code <rsn>.json} without the extension), or null. Ledger thread. */
 	String v1Name;
-	/** 1.x stopped saving this account's v1 file for this client ({@code Host.handOver}). */
+	/** This client's 1.x stopped saving the account's v1 file ({@code Host.handOver}). */
 	boolean handedOver;
 	/** Writes that failed in a row, the last error, and when the account fell back to 1.x because of them. */
 	int writeFailures;
@@ -59,102 +71,86 @@ final class AccountRuntime
 	long degradedAt;
 	/** Writes failed since the start of the session (self-check). */
 	long writeFailuresTotal;
+
+	// ------------------------------------------------------------------ writer side
+
 	/** A finished trade since the last v1 write: write it at the next tick, not in five minutes (review M9). */
 	boolean v1Due;
-	private final Filepath gameRoot;
+	/** How far this client journaled the inbox (writer only; null = read inbox.ack first). */
+	Inbox.Pos inboxPos;
+	/** An inbox batch that failed with an IO error: retried, and counted once. */
+	boolean inboxFailing;
 	private long lastV1Write;
+
+	// ------------------------------------------------------------------ player side
+
+	/** Non-null while the account is logged in here. */
+	Player player;
+
+	private final Filepath gameRoot;
 
 	AccountRuntime(String hash, AccountStore store, Filepath gameRoot, Gson gson) throws IOException
 	{
 		this.hash = hash;
 		this.store = store;
 		this.gameRoot = gameRoot;
-		this.writer = store.holdsLease() || store.tryAcquireLease();
-		this.coalescer = writer ? new FillCoalescer(store) : null;
-		store.setFollowing(!writer);
+		this.inbox = new Inbox(store);
 		this.v1 = new V1Sync(store, gameRoot, gson);
+		relinkName();
+	}
+
+	void relinkName()
+	{
 		String file = v1.fileName();
 		this.v1Name = file == null ? null : file.substring(0, file.length() - ".json".length());
 	}
 
-	/**
-	 * Takes the writer lease when nobody holds it any more (the other client closed, or let it go). The store reads
-	 * what the previous holder wrote; the caller then hands the v1 file over and catches up. Returns true when this
-	 * client writes the account now.
-	 */
-	boolean promote() throws IOException
+	// ================================================================== writer side
+
+	/** This client writes the profile: take the account's writer lease (re-reads what the previous writer saved). */
+	boolean takeWriterLease() throws IOException
 	{
-		if (writer)
+		boolean ok = store.holdsLease() || store.tryAcquireLease();
+		store.setFollowing(!ok);
+		inboxPos = null;
+		inboxFailing = false;
+		if (ok)
 		{
-			return true;
+			relinkName();
 		}
-		if (!store.tryAcquireLease())
-		{
-			return false;
-		}
-		writer = true;
-		store.setFollowing(false);
-		coalescer = new FillCoalescer(store);
-		String file = v1.fileName();
-		v1Name = file == null ? null : file.substring(0, file.length() - ".json".length());
-		return true;
+		return ok;
 	}
 
-	/**
-	 * Lets the lease go (another client wants the account, or writes keep failing): buffered fills and the v1 file
-	 * are written if possible, then this client follows. The caller gives the v1 file back to 1.x.
-	 */
-	void demote(long now, Runnable beforeV1Write)
+	/** This client stops writing the profile. */
+	void dropWriterLease()
 	{
-		if (!writer)
-		{
-			return;
-		}
-		try
-		{
-			logout(now, beforeV1Write);
-		}
-		catch (IOException | RuntimeException e)
-		{
-			log.warn("account {}: couldn't save everything before letting it go; 1.x keeps its copy", hash, e);
-		}
 		detach();
-		coalescer = null;
-		writer = false;
 		store.setFollowing(true);
 		store.releaseLease();
+		inboxPos = null;
 	}
 
 	/**
-	 * Start of a session: 1.x changes to the v1 file first (a rollback or the classic sidebar; also after
-	 * confirmation, when the file moved since 2.0 stopped writing it), then the fills buffered before a crash.
-	 * Runs before the engine writes through this store, so the engine's open replays what this journals.
+	 * Start of writing (start, or this client became the writer): 1.x changes to the v1 file first (another client in
+	 * Classic mode, an older plugin, or a rollback; also after confirmation, when the file moved since 2.0 stopped
+	 * writing it). Runs before the engine writes through this store, so the engine's open replays what this journals.
 	 */
 	ConversionReport catchUp() throws IOException
 	{
-		if (!writer)
+		if (!store.holdsLease())
 		{
 			return null;
 		}
-		ConversionReport r = null;
-		try
+		if (v1.isActive())
 		{
-			if (v1.isActive())
-			{
-				r = v1.checkForExternalChanges();
-			}
-			else if (v1.fileName() != null && changedSinceConfirm())
-			{
-				log.info("{} changed after the upgrade was confirmed (1.x ran on it): importing what is new", v1.fileName());
-				r = v1.importNow();
-			}
+			return v1.checkForExternalChanges();
 		}
-		finally
+		if (v1.fileName() != null && changedSinceConfirm())
 		{
-			// buffered fills are recovered even when the v1 file can't be read
-			coalescer.recover();
+			log.info("{} changed after the upgrade was confirmed (1.x ran on it): importing what is new", v1.fileName());
+			return v1.importNow();
 		}
-		return r;
+		return null;
 	}
 
 	private boolean changedSinceConfirm()
@@ -172,13 +168,33 @@ final class AccountRuntime
 		}
 	}
 
+	/**
+	 * The v1 file is as the writer last wrote or imported it: nothing 1.x saved waits for a re-import. A player waits
+	 * for this before recording (an account just upgraded while this client's 1.x still had unsaved offers of it), so
+	 * the same offers can't reach the journal twice, once from the v1 file and once from the coalescer.
+	 */
+	boolean v1Settled()
+	{
+		if (!v1.isActive() || v1.fileName() == null)
+		{
+			return true;
+		}
+		JsonObject s = store.state().v1();
+		Filepath f = gameRoot.joinSegment(v1.fileName());
+		try
+		{
+			return s == null || !s.has("size") || !s.has("mtime") || !f.exists()
+				|| (f.size() == s.get("size").getAsLong() && f.getLastModifiedTime().toMillis() == s.get("mtime").getAsLong());
+		}
+		catch (IOException e)
+		{
+			return true;
+		}
+	}
+
 	/** From now on facts written to the store go through the engine (matched as they arrive). */
 	void attach(LedgerEngine engine)
 	{
-		if (!writer)
-		{
-			return;
-		}
 		store.setAppender(records ->
 		{
 			List<StoredRecord> lines = engine.append(hash, records).join();
@@ -197,136 +213,13 @@ final class AccountRuntime
 		store.setAppender(null);
 	}
 
-	List<LedgerRecord> observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
-	{
-		if (!writer)
-		{
-			return Collections.emptyList();
-		}
-		List<LedgerRecord> out = coalescer.observe(continued(t), atMin, atMax, q);
-		if (t.getState() != TradeState.ACTIVE)
-		{
-			v1Due = true;
-		}
-		return out;
-	}
-
-	/**
-	 * 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded history holds that
-	 * snapshot. After a restart it may not (the v1 file isn't written once confirmed, and only every few minutes
-	 * before), and a new id for an order already open here would count its fills twice. A snapshot with an unknown id
-	 * that matches the order active in its slot (same item, side and size, never less filled) continues that order.
-	 */
-	TradeRecord continued(TradeRecord t)
-	{
-		if (t.getSlot() == null)
-		{
-			return t;
-		}
-		TradeRecord match = null;
-		for (TradeRecord a : coalescer.activeTrades())
-		{
-			if (a == null)
-			{
-				continue;
-			}
-			if (a.getId().equals(t.getId()) || a.getId().startsWith(t.getId() + FillCoalescer.ALIAS_SEPARATOR))
-			{
-				return t; // known id (or a new order minted from it): the coalescer decides
-			}
-			if (a.getState() == TradeState.ACTIVE && !a.isDeleted()
-				&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
-				&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent())
-			{
-				match = a;
-			}
-		}
-		if (match == null)
-		{
-			return t;
-		}
-		log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
-		return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
-	}
-
-	List<LedgerRecord> reconcileLogin(List<SlotSnapshot> slots, long loginAt) throws IOException
-	{
-		if (!writer)
-		{
-			return Collections.emptyList();
-		}
-		long since = offlineSince();
-		return coalescer.reconcileLogin(slots, since > 0 ? since : loginAt, loginAt);
-	}
-
-	long lastLogoutAt()
-	{
-		JsonObject s = store.state().section(SECTION);
-		return s.has(LAST_LOGOUT) ? s.get(LAST_LOGOUT).getAsLong() : 0;
-	}
-
-	/**
-	 * Since when fills seen at login happened while nobody watched: the last logout, or the last minute this client
-	 * saw the account logged in when it exited without one (closed with the X, crash). 0 = unknown.
-	 */
-	long offlineSince()
-	{
-		JsonObject s = store.state().section(SECTION);
-		long seen = s.has(LAST_SEEN) ? s.get(LAST_SEEN).getAsLong() : 0;
-		return Math.max(lastLogoutAt(), seen);
-	}
-
-	/** Minute tick while logged in: remembers that the account was watched until now (account.json, writer only). */
-	void heartbeat(long now) throws IOException
-	{
-		if (!writer)
-		{
-			return;
-		}
-		store.state().section(SECTION).addProperty(LAST_SEEN, now);
-		store.saveState();
-	}
-
-	/** Logout or shutdown: every buffered fill, then the v1 file. */
-	void logout(long now, Runnable beforeV1Write) throws IOException
-	{
-		if (!writer)
-		{
-			return;
-		}
-		IOException fills = null;
-		try
-		{
-			coalescer.flushAll();
-		}
-		catch (IOException e)
-		{
-			fills = e; // the v1 file is still written below (it carries what the journal has)
-		}
-		store.state().section(SECTION).addProperty(LAST_LOGOUT, now);
-		store.saveState();
-		writeV1(now, beforeV1Write, true);
-		if (fills != null)
-		{
-			throw fills;
-		}
-	}
-
-	void flushDue(long now) throws IOException
-	{
-		if (writer)
-		{
-			coalescer.flushDue(now);
-		}
-	}
-
 	/**
 	 * Dual-write (debounced like 1.x saves: every {@link V2Runtime#V1_WRITE_MS}; at the next tick after a trade
-	 * finished; forced at logout and shutdown).
+	 * finished; forced at logout and shutdown). Writer only.
 	 */
 	boolean writeV1(long now, Runnable beforeV1Write, boolean force) throws IOException
 	{
-		if (!writer || !v1.isActive())
+		if (!store.holdsLease() || !v1.isActive())
 		{
 			return false;
 		}
@@ -345,7 +238,7 @@ final class AccountRuntime
 
 	void sealDue() throws IOException
 	{
-		if (writer)
+		if (store.holdsLease())
 		{
 			store.sealDue();
 		}
@@ -373,12 +266,402 @@ final class AccountRuntime
 		return writeFailures >= MAX_WRITE_FAILURES;
 	}
 
+	// ================================================================== player side
+
+	/**
+	 * The account logged in here. Recording needs the account's player lease: another client may still hold it for a
+	 * moment (it logged out of the account and is saving, or is closing). Until then snapshots wait, in memory and in
+	 * {@code pending-<client>.json} (so a crash or an exit meanwhile loses nothing: the next player folds them in).
+	 */
+	final class Player
+	{
+		final String clientId;
+		final long loginAt;
+		boolean leased;
+		FillCoalescer coalescer;
+		/** Observations waiting for the lease: {TradeRecord, atMin, atMax, Quality}. */
+		final List<Object[]> queued = new ArrayList<>();
+		/** Login slots waiting for the lease, and when they were read. */
+		List<SlotSnapshot> loginSlots;
+		long loginSlotsAt;
+
+		Player(String clientId, long loginAt)
+		{
+			this.clientId = clientId;
+			this.loginAt = loginAt;
+		}
+
+		/**
+		 * Takes the player lease if it is free (and the v1 file is settled): recovers buffered fills of the previous
+		 * player (slots.json), folds snapshots other clients left waiting, then what waited here. True when recording.
+		 */
+		boolean tryLease(Runnable afterAppend) throws IOException
+		{
+			if (leased)
+			{
+				return true;
+			}
+			if (!v1Settled() && (!store.refreshState() || !v1Settled()))
+			{
+				return false; // the writer hasn't imported what 1.x saved yet
+			}
+			if (!store.tryAcquirePlayer())
+			{
+				return false;
+			}
+			leased = true;
+			inbox.forgetWriteSegment();
+			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend));
+			try
+			{
+				coalescer.recover();
+				foldPending();
+				for (Object[] q : new ArrayList<>(queued))
+				{
+					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
+					queued.remove(q);
+				}
+				deleteOwnPending();
+				if (loginSlots != null)
+				{
+					List<SlotSnapshot> s = loginSlots;
+					loginSlots = null;
+					reconcile(s, loginSlotsAt);
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				// what didn't make it stays in memory (and in the pending file) for the next try
+				persistQueued();
+				throw e;
+			}
+			return true;
+		}
+
+		List<LedgerRecord> observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		{
+			if (!leased)
+			{
+				queued.add(new Object[]{t, atMin, atMax, q});
+				persistQueued();
+				return Collections.emptyList();
+			}
+			return observeLeased(t, atMin, atMax, q);
+		}
+
+		private List<LedgerRecord> observeLeased(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		{
+			// an offer that moved while logged out (first event at login) filled at some point since the account was
+			// last watched (the last logout, or the last heartbeat after a hard exit)
+			long since = offlineSince();
+			long from = q == Quality.OFFLINE && atMin <= 0 ? (since > 0 ? since : atMax) : atMin;
+			return coalescer.observe(continued(t), from, atMax, q);
+		}
+
+		void loginSlots(List<SlotSnapshot> slots, long loginAt) throws IOException
+		{
+			if (!leased)
+			{
+				loginSlots = slots;
+				loginSlotsAt = loginAt;
+				return;
+			}
+			reconcile(slots, loginAt);
+		}
+
+		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
+		{
+			boolean allEmpty = slots.stream().allMatch(s -> s.getItemId() == 0);
+			if (allEmpty && !coalescer.activeTrades().isEmpty())
+			{
+				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the
+				// active trades open (the next offer event or login settles them)
+				log.info("GE slots look empty at login with {} active trades; not closing them", coalescer.activeTrades().size());
+				return;
+			}
+			long since = offlineSince();
+			coalescer.reconcileLogin(slots, since > 0 ? since : loginAt, loginAt);
+		}
+
+		/**
+		 * 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded history holds that
+		 * snapshot. After a restart it may not (the v1 file isn't written once confirmed, and only every few minutes
+		 * before), and a new id for an order already open here would count its fills twice. A snapshot with an unknown
+		 * id that matches the order active in its slot (same item, side and size, never less filled) continues that
+		 * order.
+		 */
+		TradeRecord continued(TradeRecord t)
+		{
+			if (t.getSlot() == null)
+			{
+				return t;
+			}
+			TradeRecord match = null;
+			for (TradeRecord a : coalescer.activeTrades())
+			{
+				if (a == null)
+				{
+					continue;
+				}
+				if (a.getId().equals(t.getId()) || a.getId().startsWith(t.getId() + FillCoalescer.ALIAS_SEPARATOR))
+				{
+					return t; // known id (or a new order minted from it): the coalescer decides
+				}
+				if (a.getState() == TradeState.ACTIVE && !a.isDeleted()
+					&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
+					&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent())
+				{
+					match = a;
+				}
+			}
+			if (match == null)
+			{
+				return t;
+			}
+			log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
+			return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
+		}
+
+		void flushDue(long now) throws IOException
+		{
+			if (leased)
+			{
+				coalescer.flushDue(now);
+			}
+		}
+
+		/** Minute tick while logged in: remembers that the account was watched until now. */
+		void heartbeat(long now) throws IOException
+		{
+			if (leased)
+			{
+				writeSession(LAST_SEEN, now, false);
+			}
+		}
+
+		/**
+		 * Logout, switch or shutdown: every buffered fill goes to the inbox, the logout time is saved, and the lease
+		 * goes (the next client playing the account takes it). Snapshots that never got the lease stay in the pending
+		 * file for the next player.
+		 */
+		void stop(long now) throws IOException
+		{
+			if (!leased)
+			{
+				persistQueued();
+				return;
+			}
+			IOException failed = null;
+			try
+			{
+				coalescer.flushAll();
+			}
+			catch (IOException e)
+			{
+				// slots.json keeps what didn't reach the inbox: the next player recovers it
+				failed = e;
+			}
+			try
+			{
+				writeSession(LAST_LOGOUT, now, true);
+			}
+			catch (IOException e)
+			{
+				if (failed == null)
+				{
+					failed = e;
+				}
+			}
+			store.releasePlayer();
+			leased = false;
+			if (failed != null)
+			{
+				throw failed;
+			}
+		}
+
+		/** Process exit: like {@link #stop}, logged instead of thrown. */
+		void close(long now)
+		{
+			try
+			{
+				stop(now);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("account {}: couldn't save everything at exit; slots.json keeps it for the next session", hash, e);
+			}
+			store.releasePlayer();
+			leased = false;
+		}
+
+		// ------------------------------------------------------------------ pending snapshots
+
+		private String pendingName()
+		{
+			return PENDING_PREFIX + clientId + ".json";
+		}
+
+		private void persistQueued()
+		{
+			try
+			{
+				if (queued.isEmpty())
+				{
+					deleteOwnPending();
+					return;
+				}
+				JsonArray arr = new JsonArray();
+				for (Object[] q : queued)
+				{
+					JsonObject o = new JsonObject();
+					o.add("t", RecordCodec.toJson((TradeRecord) q[0]));
+					o.addProperty("a0", (Long) q[1]);
+					o.addProperty("a1", (Long) q[2]);
+					o.addProperty("q", ((Quality) q[3]).wire());
+					arr.add(o);
+				}
+				JsonObject root = new JsonObject();
+				root.addProperty("v", 1);
+				root.add("snapshots", arr);
+				AtomicFiles.write(store.directory(), pendingName(), root.toString().getBytes(StandardCharsets.UTF_8), false);
+			}
+			catch (IOException e)
+			{
+				log.warn("account {}: couldn't save the snapshots waiting for the player lease", hash, e);
+			}
+		}
+
+		private void deleteOwnPending()
+		{
+			try
+			{
+				store.directory().joinSegment(pendingName()).deleteIfExists();
+			}
+			catch (IOException e)
+			{
+				log.debug("couldn't remove {}", pendingName(), e);
+			}
+		}
+
+		/** Snapshots other clients left waiting (they exited or crashed before getting the lease), oldest file first. */
+		@SuppressWarnings("deprecation")
+		private void foldPending() throws IOException
+		{
+			List<Filepath> files = new ArrayList<>();
+			try (Stream<Filepath> s = store.directory().walk(1))
+			{
+				Iterator<Filepath> it = s.iterator();
+				while (it.hasNext())
+				{
+					Filepath f = it.next();
+					String n = f.getFileName();
+					if (n.startsWith(PENDING_PREFIX) && n.endsWith(".json") && !n.equals(pendingName()))
+					{
+						files.add(f);
+					}
+				}
+			}
+			files.sort((x, y) ->
+			{
+				try
+				{
+					return Long.compare(x.getLastModifiedTime().toMillis(), y.getLastModifiedTime().toMillis());
+				}
+				catch (IOException e)
+				{
+					return 0;
+				}
+			});
+			for (Filepath f : files)
+			{
+				try
+				{
+					JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8))
+						.getAsJsonObject();
+					for (JsonElement e : root.getAsJsonArray("snapshots"))
+					{
+						JsonObject o = e.getAsJsonObject();
+						observeLeased((TradeRecord) RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
+							o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString()));
+					}
+					log.info("account {}: recorded the snapshots {} left waiting", hash, f.getFileName());
+				}
+				catch (RuntimeException e)
+				{
+					log.warn("account {}: {} is unreadable; kept aside", hash, f.getFileName(), e);
+					f.moveTo(store.directory().joinSegment(f.getFileName() + ".unreadable-" + store.options().now()));
+					continue;
+				}
+				f.deleteIfExists();
+			}
+		}
+	}
+
+	/** Starts playing here (login). Any client. */
+	Player play(String clientId, long loginAt)
+	{
+		if (player == null)
+		{
+			player = new Player(clientId, loginAt);
+		}
+		return player;
+	}
+
+	// ------------------------------------------------------------------ session.json (player-owned)
+
+	@SuppressWarnings("deprecation")
+	private JsonObject session()
+	{
+		try
+		{
+			byte[] data = store.readFile(SESSION_FILE);
+			if (data != null)
+			{
+				return new JsonParser().parse(new String(data, StandardCharsets.UTF_8)).getAsJsonObject();
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("session.json of {} unreadable", hash, e);
+		}
+		return new JsonObject();
+	}
+
+	private void writeSession(String key, long value, boolean durable) throws IOException
+	{
+		JsonObject s = session();
+		s.addProperty(key, value);
+		store.writePlayerFile(SESSION_FILE, s.toString().getBytes(StandardCharsets.UTF_8), durable);
+	}
+
+	private long sessionValue(String key)
+	{
+		JsonObject s = session();
+		long v = s.has(key) ? s.get(key).getAsLong() : 0;
+		// before session.json existed, the account state carried it
+		JsonObject old = store.state().section(SECTION);
+		return Math.max(v, old.has(key) ? old.get(key).getAsLong() : 0);
+	}
+
+	long lastLogoutAt()
+	{
+		return sessionValue(LAST_LOGOUT);
+	}
+
+	/**
+	 * Since when fills seen at login happened while nobody watched: the last logout, or the last minute the account
+	 * was seen logged in when its client exited without one (closed with the X, crash). 0 = unknown.
+	 */
+	long offlineSince()
+	{
+		return Math.max(lastLogoutAt(), sessionValue(LAST_SEEN));
+	}
+
 	void close()
 	{
 		detach();
-		if (writer)
-		{
-			store.releaseLease();
-		}
+		store.releaseLease();
+		store.releasePlayer();
 	}
 }

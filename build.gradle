@@ -146,3 +146,34 @@ tasks.register('renderUnresolved', JavaExec) {
 tasks.named('test') {
 	systemProperty 'flipping.v2.checkSnapshots', 'true'
 }
+// Release step, never part of a normal build (the Plugin Hub builds offline): replaces the compiled-in recipe catalog,
+// the first-run/offline fallback, with the one published in Flipping-Utilities/osrs-datasets. Commit the result.
+//   ./gradlew refreshRecipeCatalog [-PcatalogRef=<branch, tag or commit>]   (default: master)
+tasks.register('refreshRecipeCatalog') {
+	description = 'Downloads the published recipe catalog from osrs-datasets into src/main/resources'
+	group = 'release'
+	outputs.upToDateWhen { false }
+	doLast {
+		def ref = (project.findProperty('catalogRef') ?: 'master').toString()
+		def url = "https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/${ref}/catalog.json"
+		def target = file('src/main/resources/com/flippingutilities/v2/recipes/catalog.json')
+		def conn = new URL(url).openConnection()
+		conn.setRequestProperty('User-Agent', 'FlippingUtilities - discord.gg/flipping')
+		conn.connectTimeout = 15000
+		conn.readTimeout = 30000
+		def bytes = conn.inputStream.withCloseable { it.readAllBytes() }
+		def remote = new groovy.json.JsonSlurper().parse(bytes)
+		def local = new groovy.json.JsonSlurper().parse(target)
+		if (remote.format != 1 || remote.game != 'osrs' || !(remote.recipes instanceof List) || remote.recipes.isEmpty()) {
+			throw new GradleException("${url} is not an osrs recipe catalog (format ${remote.format}, game ${remote.game})")
+		}
+		if ((remote.version as int) < (local.version as int)) {
+			throw new GradleException("${url} is v${remote.version}, older than the compiled-in v${local.version}")
+		}
+		def tmp = new File(target.path + '.tmp')
+		tmp.bytes = bytes
+		java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+		logger.lifecycle("recipe catalog: v${local.version} (${local.hash}) -> v${remote.version} (${remote.hash}), " +
+			"${remote.recipes.size()} recipes, from ${url}")
+	}
+}

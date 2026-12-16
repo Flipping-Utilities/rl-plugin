@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.recipes;
 
-import com.flippingutilities.v2.privacy.OsrsCloudAccess;
 import com.google.gson.Gson;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
@@ -27,11 +26,10 @@ import java.util.function.LongSupplier;
  * Holds the recipe catalog in use.
  *
  * <ul>
- * <li>Default: the compiled-in catalog (resource {@value #RESOURCE}), for everyone. Nothing is downloaded.</li>
- * <li>When {@link OsrsCloudAccess} allows it (logged in to osrs.cloud, or "Allow osrs.cloud requests without login"
- * on), a newer catalog is downloaded from {@value #DEFAULT_URL} at most every {@link #REFRESH_INTERVAL_MS} ms, with
- * an ETag check, and cached on disk ({@value #CACHE_FILE}, {@value #META_FILE}). The cached copy is only used while
- * access is allowed.</li>
+ * <li>Start: the compiled-in catalog (resource {@value #RESOURCE}), or the cached download when it is newer.</li>
+ * <li>A newer catalog is downloaded from {@value #DEFAULT_URL} (the public Flipping-Utilities/osrs-datasets repository
+ * on GitHub, no account or consent involved) at most every {@link #REFRESH_INTERVAL_MS} ms, with an ETag check, and
+ * cached on disk ({@value #CACHE_FILE}, {@value #META_FILE}).</li>
  * <li>A remote or cached catalog is used only when it parses, validates, has a supported format and a version at least
  * the compiled-in one; any error keeps the current catalog.</li>
  * </ul>
@@ -40,7 +38,9 @@ import java.util.function.LongSupplier;
 @Slf4j
 public class RecipeCatalogService
 {
-	public static final String DEFAULT_URL = "https://assets.osrs.cloud/recipes/catalog.json";
+	public static final String DEFAULT_URL = "https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/catalog.json";
+	/** The plugin's User-Agent for third-party data requests (same as the wiki and papi requests). */
+	static final String USER_AGENT = "FlippingUtilities - discord.gg/flipping";
 	public static final String RESOURCE = "/com/flippingutilities/v2/recipes/catalog.json";
 	public static final String CACHE_FILE = "recipe-catalog.special.json";
 	public static final String META_FILE = "recipe-catalog.meta.special.json";
@@ -51,7 +51,6 @@ public class RecipeCatalogService
 	private final Gson gson;
 	private final OkHttpClient http;
 	private final Filepath dir;
-	private final OsrsCloudAccess access;
 	private final LongSupplier clock;
 	private final String url;
 	private final RecipeCatalog bundled;
@@ -60,12 +59,11 @@ public class RecipeCatalogService
 	private volatile long lastAttemptAt;
 	private volatile boolean inFlight;
 
-	public RecipeCatalogService(Gson gson, OkHttpClient http, Filepath dir, OsrsCloudAccess access, LongSupplier clock, String url)
+	public RecipeCatalogService(Gson gson, OkHttpClient http, Filepath dir, LongSupplier clock, String url)
 	{
 		this.gson = gson;
 		this.http = http;
 		this.dir = dir;
-		this.access = access;
 		this.clock = clock;
 		this.url = url;
 		this.bundled = loadBundled(gson);
@@ -104,21 +102,9 @@ public class RecipeCatalogService
 		listeners.add(listener);
 	}
 
-	/**
-	 * Re-evaluates the source after a login/logout or a privacy setting change: switches to the cached remote copy when
-	 * allowed (no request), back to the compiled-in catalog when not.
-	 */
-	public void onAccessChanged()
+	/** Switches to the cached download when it is newer than the compiled-in catalog (no request). */
+	public void useCached()
 	{
-		if (!access.isAllowed())
-		{
-			if (current != bundled)
-			{
-				log.debug("recipe catalog: back to the compiled-in catalog ({})", access.reason());
-				swap(bundled);
-			}
-			return;
-		}
 		if (current != bundled)
 		{
 			return; // already on a downloaded catalog
@@ -131,16 +117,12 @@ public class RecipeCatalogService
 	}
 
 	/**
-	 * Downloads a newer catalog when allowed and due (or {@code force}). Completes with true when the catalog in use
-	 * changed. Never completes exceptionally.
+	 * Uses the cached download, then downloads a newer catalog when due (or {@code force}). Completes with true when
+	 * the catalog in use changed. Never completes exceptionally.
 	 */
 	public CompletableFuture<Boolean> refresh(boolean force)
 	{
-		onAccessChanged();
-		if (!access.isAllowed())
-		{
-			return CompletableFuture.completedFuture(false);
-		}
+		useCached();
 		long now = clock.getAsLong();
 		if (inFlight || (!force && now - lastAttemptAt < REFRESH_INTERVAL_MS))
 		{
@@ -155,8 +137,13 @@ public class RecipeCatalogService
 		inFlight = true;
 		lastAttemptAt = now;
 		CompletableFuture<Boolean> result = new CompletableFuture<>();
-		Request.Builder req = new Request.Builder().url(url).header("Accept", "application/json");
-		boolean haveCache = meta != null && meta.etag != null && dir.joinSegment(CACHE_FILE).exists();
+		// OkHttp asks for gzip on its own: GitHub then answers with a weak ETag, which it honours in If-None-Match as long as
+		// the request asks for gzip again (it always does)
+		Request.Builder req = new Request.Builder().url(url).header("Accept", "application/json")
+			.header("User-Agent", USER_AGENT);
+		// a cache older than the compiled-in catalog (plugin update) is useless: download in full
+		boolean haveCache = meta != null && meta.etag != null && meta.version >= bundled.getVersion()
+			&& dir.joinSegment(CACHE_FILE).exists();
 		if (haveCache)
 		{
 			req.header("If-None-Match", meta.etag);
@@ -237,10 +224,6 @@ public class RecipeCatalogService
 		}
 		writeCache(json);
 		writeMeta(new Meta(res.header("ETag"), remote.getVersion(), now));
-		if (!access.isAllowed())
-		{
-			return false; // the user logged out or turned the setting off while downloading
-		}
 		return swap(remote);
 	}
 

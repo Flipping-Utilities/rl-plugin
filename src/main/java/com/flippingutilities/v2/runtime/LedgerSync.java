@@ -80,7 +80,7 @@ public final class LedgerSync implements SyncLedger
 			for (String hash : runtime.upgradedAccounts())
 			{
 				AccountRuntime a = runtime.accountRuntime(hash);
-				if (a == null || !a.writer || o.size() >= max)
+				if (a == null || !a.store.holdsLease() || o.size() >= max)
 				{
 					continue;
 				}
@@ -152,7 +152,7 @@ public final class LedgerSync implements SyncLedger
 			for (Map.Entry<String, Long> e : newest.entrySet())
 			{
 				AccountRuntime a = runtime.accountRuntime(e.getKey());
-				if (a == null || !a.writer)
+				if (a == null || !a.store.holdsLease())
 				{
 					continue;
 				}
@@ -177,7 +177,7 @@ public final class LedgerSync implements SyncLedger
 			for (String hash : runtime.upgradedAccounts())
 			{
 				AccountRuntime a = runtime.accountRuntime(hash);
-				if (a != null && a.writer)
+				if (a != null && a.store.holdsLease())
 				{
 					a.store.state().section(SECTION).addProperty(PUSHED_POS, 0L);
 					a.store.saveState();
@@ -207,7 +207,7 @@ public final class LedgerSync implements SyncLedger
 			List<StoredRecord> fresh = runtime.read(() ->
 			{
 				AccountRuntime a = runtime.accountRuntime(account);
-				if (a == null || !a.writer)
+				if (a == null || !a.store.holdsLease())
 				{
 					return null;
 				}

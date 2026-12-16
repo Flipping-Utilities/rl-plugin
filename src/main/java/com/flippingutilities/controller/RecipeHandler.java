@@ -33,7 +33,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.gameval.ItemID;
 
 /**
- * Recipes for the recipe flip screens: the v2 recipe catalog (compiled-in, or a newer one from assets.osrs.cloud, see
+ * Recipes for the recipe flip screens: the v2 recipe catalog (compiled-in, or a newer one from GitHub, see
  * {@link com.flippingutilities.v2.recipes.RecipeCatalogService}) plus the user's custom recipes, all exposed as v1
  * {@link Recipe} views (integer quantities) whose {@link Recipe#getSource()} is the v2 recipe.
  */

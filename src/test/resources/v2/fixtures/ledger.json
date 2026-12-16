@@ -1,6 +1,6 @@
 {
 	"format": "flipping-utilities/ledger-fixtures",
-	"schema": 1,
+	"schema": 2,
 	"taxVersion": 1,
 	"description": "Ledger cases beyond fifo_v2 (M1). Hand-designed; amounts follow docs/v2/records.md. Input lines are in arrival order; '@arr' is the arrival time when it differs from the record's own time.",
 	"cases": [

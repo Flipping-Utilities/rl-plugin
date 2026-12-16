@@ -378,6 +378,38 @@ public final class V1Sync
 		return new ArrayList<>(idSet(store.state().v1(), PENDING_DELETIONS));
 	}
 
+	/** The held trades as last journaled (for the review list), by id. */
+	public Map<String, TradeRecord> pendingDeletionTrades() throws IOException
+	{
+		Set<String> ids = idSet(store.state().v1(), PENDING_DELETIONS);
+		return ids.isEmpty() ? new LinkedHashMap<>() : latestTrades(ids);
+	}
+
+	/**
+	 * The user decided trade by trade: those in {@code delete} are deleted in the journal too, the others are kept and
+	 * written back into the v1 file. Returns {deleted, kept}.
+	 */
+	public int[] resolvePendingDeletions(Set<String> delete) throws IOException
+	{
+		JsonObject v1 = store.state().v1();
+		Set<String> ids = idSet(v1, PENDING_DELETIONS);
+		Set<String> del = new java.util.HashSet<>(ids);
+		del.retainAll(delete);
+		Set<String> keep = new java.util.HashSet<>(ids);
+		keep.removeAll(del);
+		int deleted = del.isEmpty() ? 0 : deletePending(v1, del);
+		if (!keep.isEmpty())
+		{
+			Set<String> remirror = idSet(v1, REMIRROR);
+			remirror.addAll(keep);
+			putIdSet(v1, REMIRROR, remirror);
+		}
+		v1.remove(PENDING_DELETIONS);
+		store.saveState();
+		log.info("{}: of the trades 1.x removed, {} deleted in 2.0 too, {} kept (written back)", fileName(), deleted, keep.size());
+		return new int[]{deleted, keep.size()};
+	}
+
 	/** The user confirmed: the held trades are deleted in the journal too. Returns how many were deleted. */
 	public int applyPendingDeletions() throws IOException
 	{
@@ -387,6 +419,15 @@ public final class V1Sync
 		{
 			return 0;
 		}
+		int n = deletePending(v1, ids);
+		v1.remove(PENDING_DELETIONS);
+		store.saveState();
+		log.info("{}: {} trades removed by 1.x are now deleted in 2.0 too", fileName(), n);
+		return n;
+	}
+
+	private int deletePending(JsonObject v1, Set<String> ids) throws IOException
+	{
 		long now = store.options().now();
 		List<LedgerRecord> out = new ArrayList<>();
 		for (TradeRecord t : latestTrades(ids).values())
@@ -403,9 +444,6 @@ public final class V1Sync
 				fromFile.add(e.getPosition()); // the file already lacks them: not written back
 			}
 		}
-		v1.remove(PENDING_DELETIONS);
-		store.saveState();
-		log.info("{}: {} trades removed by 1.x are now deleted in 2.0 too", fileName(), out.size());
 		return out.size();
 	}
 

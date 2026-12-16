@@ -28,6 +28,18 @@ public interface MigrationSource
 		return ActionResult.failed("Nothing to decide");
 	}
 
+	/** The held deletions of an account, trade by trade, for the review list (review m3); null when none. */
+	default DeletionReview reviewDeletions(String accountId)
+	{
+		return null;
+	}
+
+	/** The user's choice from the review list: {@code delete} goes, every other held trade is kept. */
+	default ActionResult resolveDeletions(String accountId, java.util.Set<String> delete)
+	{
+		return ActionResult.failed("Nothing to decide");
+	}
+
 	MigrationSource NONE = new MigrationSource()
 	{
 		@Override

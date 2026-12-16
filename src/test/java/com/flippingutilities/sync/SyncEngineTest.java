@@ -217,25 +217,40 @@ public class SyncEngineTest
 	}
 
 	/**
-	 * Review M12: 1.x's copy of an account 2.0 writes is never saved, so pulled trades for it would be lost while the
-	 * cursor moved past them. The pull stops before them; once the file is 1.x's again they arrive.
+	 * Review M12 and m4: 1.x's copy of an account 2.0 writes is never saved, so its pulled trades are held back (pulled
+	 * again once the file is 1.x's again) while every other account's trades keep coming.
 	 */
 	@Test
-	public void pullsWaitWhile2WritesTheAccount()
+	public void pullsHoldBackOnlyTheAccounts2Writes()
 	{
 		AccountData data = account(RSN, ACCOUNT_ID);
 		data.getSync().setBackfilledFor("user-1");
+		AccountData other = account("Alt", "42");
+		other.getSync().setBackfilledFor("user-1");
 		server.put(siteTrade("site-1", true, 5, 500, T.toEpochMilli()));
+		Trade alt = siteTrade("alt-1", true, 2, 200, T.toEpochMilli() + 1000);
+		alt.setAccountId("42");
+		server.put(alt);
 		host.ownedBy2.add(RSN);
 
 		assertTrue(engine.syncOnce().isOk());
 		assertEquals("nothing applied to a copy nobody saves", 0, offers(data).size());
-		long cursor = host.cursor == null ? 0 : host.cursor.getCursor();
-		assertEquals("the cursor didn't move past the trade", 0, cursor);
+		assertEquals("the other account's trades still arrive", 1, offers(other).size());
+		assertTrue("the cursor moved on", host.cursor.getCursor() > 0);
+		assertEquals(Collections.singleton(ACCOUNT_ID), host.cursor.getHeldFrom().keySet());
+
+		Trade alt2 = siteTrade("alt-2", false, 2, 300, T.toEpochMilli() + 2000);
+		alt2.setAccountId("42");
+		server.put(alt2);
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals("pulls aren't stalled behind the held account", 2, offers(other).size());
+		assertEquals(0, offers(data).size());
 
 		host.ownedBy2.clear();
 		assertTrue(engine.syncOnce().isOk());
-		assertEquals(1, offers(data).size());
+		assertEquals("pulled again once 1.x has the file back", 1, offers(data).size());
+		assertEquals(2, offers(other).size());
+		assertTrue(host.cursor.getHeldFrom().isEmpty());
 	}
 
 	@Test(timeout = 20_000)

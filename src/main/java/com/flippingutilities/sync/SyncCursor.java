@@ -14,4 +14,9 @@ public class SyncCursor
 	private String userId;
 	/** Last pulled rev. */
 	private long cursor;
+	/**
+	 * Accounts whose pulled trades were held back because 2.0 writes their file (account id → the rev to pull from
+	 * again once 1.x has the file back). Other accounts' trades keep coming (review m4).
+	 */
+	private java.util.Map<String, Long> heldFrom;
 }

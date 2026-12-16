@@ -957,6 +957,53 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			: "Kept " + n + " trade" + (n == 1 ? "" : "s") + "; they go back into the 1.x file", null);
 	}
 
+	@Override
+	public com.flippingutilities.v2.ui.model.DeletionReview reviewDeletions(String accountId)
+	{
+		if (runtimes.get() == null || accountId == null)
+		{
+			return null;
+		}
+		V2Runtime.PendingDeletions p = runtime().pendingDeletions(accountId).join();
+		if (p.getTrades().isEmpty())
+		{
+			return null;
+		}
+		List<com.flippingutilities.v2.ui.model.DeletionReview.Row> rows = new ArrayList<>();
+		for (com.flippingutilities.v2.model.TradeRecord t : p.getTrades())
+		{
+			rows.add(new com.flippingutilities.v2.ui.model.DeletionReview.Row(t.getId(), name(t.getItemId()), t.isBuy(),
+				t.getFilledQty(), t.getSpent(), t.getUpdatedAt(),
+				p.getUses().getOrDefault(t.getId(), java.util.Collections.emptyList())));
+		}
+		String name = accountId;
+		for (V2Runtime.Notice n : runtime().notices())
+		{
+			if (accountId.equals(n.getAccountHash()) && n.getDisplayName() != null)
+			{
+				name = n.getDisplayName();
+			}
+		}
+		return new com.flippingutilities.v2.ui.model.DeletionReview(accountId, name, rows, p.getProfit());
+	}
+
+	@Override
+	public ActionResult resolveDeletions(String accountId, Set<String> delete)
+	{
+		if (runtimes.get() == null || accountId == null)
+		{
+			return ActionResult.failed("Nothing to decide");
+		}
+		int[] n = runtime().resolvePendingDeletions(accountId, delete).join();
+		if (n[0] + n[1] == 0)
+		{
+			return ActionResult.failed("Nothing to decide");
+		}
+		String del = n[0] == 0 ? "" : "Deleted " + n[0] + " trade" + (n[0] == 1 ? "" : "s") + " (a backup was saved first)";
+		String kept = n[1] == 0 ? "" : (n[0] == 0 ? "Kept " : "; kept ") + n[1] + "; they go back into the 1.x file";
+		return ActionResult.done(del + kept, null);
+	}
+
 	private FirstRunState firstRunNoNotices(AccountScope scope)
 	{
 		boolean whatsNew = !host.whatsNewSeen();

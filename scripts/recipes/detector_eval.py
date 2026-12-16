@@ -15,6 +15,7 @@ Two measurements:
 
 Needs the analysis loaders (load.py, engine.py) and the user files, which stay outside the repo (never commit them):
   python -I scripts/recipes/detector_eval.py --analysis ../scratch/v2-poc/analysis [--out report.md]
+      [--upstream path/to/osrs-datasets]   (1.x recipes.json; default: ../osrs-datasets next to this repo)
 """
 import argparse
 import bisect
@@ -28,7 +29,8 @@ from fractions import Fraction
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 CATALOG = os.path.join(ROOT, 'src', 'main', 'resources', 'com', 'flippingutilities', 'v2', 'recipes', 'catalog.json')
-UPSTREAM = os.path.join(HERE, 'sources', 'osrs-datasets')
+# 1.x recipes: recipes.json of a Flipping-Utilities/osrs-datasets checkout (--upstream)
+UPSTREAM = os.path.normpath(os.path.join(ROOT, '..', 'osrs-datasets'))
 DAY = 86400
 COINS = 995
 ELEMENTAL = {554, 555, 556, 557}
@@ -103,7 +105,9 @@ def main():
     ap.add_argument('--out', help='write a markdown report here')
     ap.add_argument('--samples', action='store_true', help='list sampled sales (local use only: they are real trades)')
     ap.add_argument('--diff', action='store_true', help='print labeled sales the two catalogs judge differently')
+    ap.add_argument('--upstream', default=UPSTREAM, help='osrs-datasets checkout, for the 1.x recipes.json')
     args = ap.parse_args()
+    globals()['UPSTREAM'] = os.path.abspath(args.upstream)
     sys.path.insert(0, os.path.abspath(args.analysis))
     from load import load_all, load_mapping, gp  # noqa
     from engine import by_item, causal_fifo  # noqa

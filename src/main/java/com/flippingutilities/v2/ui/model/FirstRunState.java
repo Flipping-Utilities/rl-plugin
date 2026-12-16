@@ -50,7 +50,7 @@ public class FirstRunState
 			OTHER_CLIENT,
 			/** Saving failed: kept in memory and retried ({@code count} failures in a row; 1.x saves it after a few). */
 			SAVE_FAILING,
-			/** {@code count} trades were removed from the 1.x file outside 2.0: "Delete them too" / "Keep them". */
+			/** {@code count} trades were removed from the 1.x file outside 2.0: "Keep them", or "Review..." trade by trade. */
 			DELETIONS_PENDING
 		}
 

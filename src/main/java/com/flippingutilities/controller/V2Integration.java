@@ -462,6 +462,18 @@ final class V2Integration
 		}
 
 		@Override
+		public void pauseOffers()
+		{
+			pause();
+		}
+
+		@Override
+		public void resumeOffers()
+		{
+			plugin.getClientThread().invokeLater(V2Integration.this::resume);
+		}
+
+		@Override
 		public void v1Fields(String displayName, AccountData target)
 		{
 			AccountData live = plugin.getDataHandler().viewAccountData(displayName);

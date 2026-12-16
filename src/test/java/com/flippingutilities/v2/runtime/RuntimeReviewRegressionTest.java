@@ -30,7 +30,7 @@ public class RuntimeReviewRegressionTest extends RuntimeFixture
 {
 	static long filled(V2Runtime r, String hash, String id)
 	{
-		return TwoClientsTest.filled(r, hash, id);
+		return MultiClientFixture.filled(r, hash).getOrDefault(id, 0L);
 	}
 
 	void upgraded(String hash) throws Exception
