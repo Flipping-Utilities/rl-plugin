@@ -1,3 +1,5 @@
 # Shell scripts must keep LF endings so git-bash and CI runners execute them
 # correctly regardless of the contributor's core.autocrlf setting.
 *.sh text eol=lf
+scripts/recipes/** text eol=lf
+src/main/resources/com/flippingutilities/v2/recipes/catalog.json text eol=lf
