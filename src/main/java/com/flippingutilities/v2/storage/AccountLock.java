@@ -154,6 +154,32 @@ public final class AccountLock implements AutoCloseable
 		}
 	}
 
+	/**
+	 * True when nobody holds the player lease (no client records the account): probed by taking and releasing it at
+	 * once. A client trying to take it at that very moment fails once and retries at its next tick.
+	 */
+	public synchronized boolean playerFree()
+	{
+		if (player != null)
+		{
+			return false;
+		}
+		try
+		{
+			FileLock l = channel.tryLock(PLAYER_BYTE, 1, false);
+			if (l == null)
+			{
+				return false;
+			}
+			l.release();
+			return true;
+		}
+		catch (OverlappingFileLockException | IOException e)
+		{
+			return false;
+		}
+	}
+
 	public synchronized boolean holdsPlayer(Object owner)
 	{
 		return player != null && playerOwner == owner;

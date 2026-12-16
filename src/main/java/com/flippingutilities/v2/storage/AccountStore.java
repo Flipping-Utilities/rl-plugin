@@ -301,6 +301,12 @@ public final class AccountStore implements AutoCloseable
 		return lock.holdsPlayer(this);
 	}
 
+	/** True when no client holds this account's player lease (nobody records it in 2.0 right now). */
+	public boolean playerFree()
+	{
+		return lock.playerFree();
+	}
+
 	public void releasePlayer()
 	{
 		lock.releasePlayer(this);

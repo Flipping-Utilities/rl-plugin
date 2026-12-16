@@ -76,6 +76,8 @@ final class AccountRuntime
 
 	/** A finished trade since the last v1 write: write it at the next tick, not in five minutes (review M9). */
 	boolean v1Due;
+	/** Inbox lines were journaled since the last v1 write: written as soon as the player lets the account go. */
+	boolean v1AfterPlayer;
 	/** How far this client journaled the inbox (writer only; null = read inbox.ack first). */
 	Inbox.Pos inboxPos;
 	/** An inbox batch that failed with an IO error: retried, and counted once. */
@@ -153,7 +155,7 @@ final class AccountRuntime
 		return null;
 	}
 
-	private boolean changedSinceConfirm()
+	boolean changedSinceConfirm()
 	{
 		JsonObject s = store.state().v1();
 		Filepath f = gameRoot.joinSegment(v1.fileName());
@@ -175,9 +177,14 @@ final class AccountRuntime
 	 */
 	boolean v1Settled()
 	{
-		if (!v1.isActive() || v1.fileName() == null)
+		if (v1.fileName() == null)
 		{
 			return true;
+		}
+		if (!v1.isActive())
+		{
+			// confirmed: 2.0 no longer writes it, but a Classic or 1.x client may still save it
+			return !changedSinceConfirm();
 		}
 		JsonObject s = store.state().v1();
 		Filepath f = gameRoot.joinSegment(v1.fileName());
@@ -229,6 +236,7 @@ final class AccountRuntime
 		}
 		lastV1Write = now;
 		v1Due = false;
+		v1AfterPlayer = false;
 		if (beforeV1Write != null)
 		{
 			beforeV1Write.run();

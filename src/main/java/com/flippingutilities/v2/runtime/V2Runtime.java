@@ -585,13 +585,22 @@ public final class V2Runtime implements AutoCloseable
 			lastV1Check = wall;
 			for (AccountRuntime a : new ArrayList<>(accounts.values()))
 			{
-				if (a.v1.isActive() && a.store.holdsLease() && !a.v1Settled())
+				if (!a.store.holdsLease() || a.store.isReadOnly())
 				{
+					continue;
+				}
+				if (!a.v1Settled())
+				{
+					// a confirmed account too: 2.0 doesn't write its file any more, but a Classic or 1.x client may
 					try
 					{
-						a.v1.checkForExternalChanges();
-						// trades an older 1.x copy lacked go back into the file at the next tick
-						a.v1Due |= a.v1.writeBackDue();
+						a.catchUp();
+						if (a.v1.isActive() && a.v1.writeBackDue())
+						{
+							// trades an older 1.x copy lacked go back now, while the 1.x client that saved it reloads
+							// anyway (later, it may have recorded more it hasn't saved: a reload would drop that)
+							writeV1Now(a);
+						}
 						notice(a);
 						bumpSeq(); // a player waiting for the import sees it now
 					}
@@ -599,7 +608,26 @@ public final class V2Runtime implements AutoCloseable
 					{
 						log.warn("account {}: couldn't import 1.x changes ({})", a.hash, a.v1.fileName(), e);
 						host.metrics().invariant(M_CATCH_UP, false);
+						if (!a.v1.isActive())
+						{
+							// a confirmed account's file is only a copy: a broken one mustn't keep its player waiting
+							try
+							{
+								a.v1.markSeen();
+							}
+							catch (IOException | RuntimeException x)
+							{
+								log.debug("couldn't note {} as seen", a.v1.fileName(), x);
+							}
+						}
 					}
+				}
+				if (a.v1AfterPlayer && a.v1.isActive() && a.store.playerFree())
+				{
+					// the account's 2.0 player logged out or closed: its trades reach the v1 file now, before a Classic
+					// or 1.x client can log the account in (a write while it plays would make it reload and drop what
+					// it hasn't saved yet)
+					writeV1Now(a);
 				}
 			}
 		}
@@ -607,6 +635,25 @@ public final class V2Runtime implements AutoCloseable
 		{
 			lastClientsScan = wall;
 			scanClientLogins();
+		}
+	}
+
+	/** The v1 dual-write of one account now (writer, ledger thread). */
+	private void writeV1Now(AccountRuntime a)
+	{
+		a.v1AfterPlayer = false;
+		try
+		{
+			long t0 = System.nanoTime();
+			if (a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true))
+			{
+				host.metrics().timing(SelfCheckMetrics.V1_SAVE, (System.nanoTime() - t0) / 1_000_000);
+			}
+			notice(a);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			writeFailed(a, "v1 file", e, false);
 		}
 	}
 
@@ -745,6 +792,7 @@ public final class V2Runtime implements AutoCloseable
 				a.v1Due = true;
 			}
 		}
+		a.v1AfterPlayer = true;
 	}
 
 	/** Bumps {@link #JOURNAL_SEQ} so followers read the journals now (best effort: they also read every 10 s). */
