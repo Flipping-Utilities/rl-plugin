@@ -330,6 +330,7 @@ public final class RecordValidator
 		node(root, x.getInputs().size(), new ArrayList<>(), usedLegs, leftovers, nodes, p);
 		check(p, nodes[0] <= RecipeNode.MAX_NODES, "recipe tree has more than " + RecipeNode.MAX_NODES + " nodes");
 		check(p, usedLegs.size() == x.getInputs().size(), "every input leg belongs to exactly one tree node");
+		check(p, sumOtherCost(root) == x.getOtherCost(), "otherCost must be the sum of the tree nodes' otherCost");
 		long keptProduct = 0;
 		for (Leg l : x.getMakes())
 		{
@@ -381,6 +382,16 @@ public final class RecordValidator
 			node(c, inputCount, ancestors, usedLegs, leftovers, nodes, p);
 		}
 		ancestors.remove(ancestors.size() - 1);
+	}
+
+	private static long sumOtherCost(RecipeNode n)
+	{
+		long sum = n.getOtherCost();
+		for (RecipeNode c : n.getChildren())
+		{
+			sum = Math.addExact(sum, sumOtherCost(c));
+		}
+		return sum;
 	}
 
 	private static void leftoverQty(RecipeNode n, Map<String, Long> makeQty, List<String> p)
