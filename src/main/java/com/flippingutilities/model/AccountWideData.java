@@ -61,6 +61,13 @@ public class AccountWideData {
             didChangeData = true;
             setDefaultFlippingItemPanelSections();
         }
+
+        //1.x margin-check sections are gone in 2.0; saved layouts carrying them drop them on load
+        for (Section section : sections) {
+            if (section.dropRetiredLabels()) {
+                didChangeData = true;
+            }
+        }
         return didChangeData;
     }
 
@@ -73,11 +80,8 @@ public class AccountWideData {
         importantSection.showLabel(Section.WIKI_SELL_PRICE, true);
         importantSection.showLabel(Section.LAST_BUY_PRICE, true);
         importantSection.showLabel(Section.LAST_SELL_PRICE, true);
-        importantSection.showLabel(Section.LAST_INSTA_SELL_PRICE, true);
-        importantSection.showLabel(Section.LAST_INSTA_BUY_PRICE, true);
 
         otherSection.showLabel(Section.WIKI_PROFIT_EACH, true);
-        otherSection.showLabel(Section.MARGIN_CHECK_PROFIT_EACH, true);
         otherSection.showLabel(Section.POTENTIAL_PROFIT, true);
         otherSection.showLabel(Section.REMAINING_GE_LIMIT, true);
         otherSection.showLabel(Section.ROI, true);
