@@ -1,0 +1,437 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.db.TradePersister;
+import com.flippingutilities.model.AccountData;
+import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.OfferEvent;
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Stream;
+import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.client.util.Filepath;
+
+/**
+ * A RuneLite client without 2.0 on the same profile, as far as its files go (docs/v2/multi-client.md, "Other plugin
+ * versions"). It does what 1.x's {@code DataHandler} and {@code FlippingPlugin} do with the v1 files:
+ * <ul>
+ * <li>every account file is loaded at start;</li>
+ * <li>offers go into the loaded copy of the account logged in here, which is marked changed; so is an account the
+ * sidebar shows ({@code getItemsForCurrentView} calls {@code getAccountData});</li>
+ * <li>changed accounts are saved at logout, by the periodic save and at exit, whole, from the loaded copy;</li>
+ * <li>the directory watcher reloads a file another client wrote, replacing the loaded copy (what wasn't saved yet is
+ * dropped), except the first event after this client's own last save ({@code thisClientLastStored}), which also
+ * swallows another client's write landing before that event.</li>
+ * </ul>
+ * Two flavours:
+ * <ul>
+ * <li>{@link Flavour#RELEASED}: the Plugin Hub release (source {@code 7cf3c31}). Every GE snapshot gets a fresh random
+ * uuid and replaces the earlier incomplete snapshot of its slot ({@code HistoryManager.deletePreviousOffersForTrade}
+ * there), and a save drops the fields that release doesn't know (account id, sync outbox, the 2.0-era offer fields).</li>
+ * <li>{@link Flavour#CLASSIC}: a 2.0 build with the Classic sidebar switch on: the 1.x code of this tree, which keeps an
+ * order's id across its snapshots ({@code HistoryManager.updateHistory}) and every field.</li>
+ * </ul>
+ */
+final class V1ClientSim
+{
+	enum Flavour
+	{
+		RELEASED, CLASSIC
+	}
+
+	/** Offer fields the release doesn't know (OfferEvent's 2.0-era SerializedNames). */
+	static final List<String> RELEASED_UNKNOWN_OFFER_FIELDS = Arrays.asList("pE", "cA", "tTFF", "n", "x", "del", "mA", "src", "r");
+	/** Account fields the release doesn't know. */
+	static final List<String> RELEASED_UNKNOWN_ACCOUNT_FIELDS = Arrays.asList("accountId", "sync");
+
+	/** One GE order placed in this client. */
+	static final class Order
+	{
+		final String account;
+		final int slot;
+		final int itemId;
+		final boolean buy;
+		final int total;
+		final long priceEach;
+		final Instant started;
+		int filled;
+		boolean complete;
+		/** Every uuid its snapshots had (one for CLASSIC, one per snapshot for RELEASED). */
+		final Set<String> uuids = new LinkedHashSet<>();
+		/** Filled units of the last snapshot that reached the file (what 2.0 can know of). */
+		int saved;
+
+		Order(String account, int slot, int itemId, boolean buy, int total, long priceEach, Instant started)
+		{
+			this.account = account;
+			this.slot = slot;
+			this.itemId = itemId;
+			this.buy = buy;
+			this.total = total;
+			this.priceEach = priceEach;
+			this.started = started;
+		}
+	}
+
+	final String name;
+	final Flavour flavour;
+	final Path root;
+	final Gson gson;
+	private final TradePersister persister;
+	final Map<String, AccountData> loaded = new HashMap<>();
+	final Set<String> unsaved = new LinkedHashSet<>();
+	/** Content of each file as last seen by the watcher (a hash). */
+	private final Map<String, Integer> seen = new HashMap<>();
+	String lastStored;
+	String loggedIn;
+	final List<Order> orders = new ArrayList<>();
+	/** Offers dropped from the loaded copy by a reload before they were saved (1.x's own behaviour). */
+	int droppedByReload;
+	/** Saves of a file whose loaded copy was older than the file (another client wrote it after this one loaded it). */
+	int staleSaves;
+	private final Map<String, Integer> loadedFrom = new HashMap<>();
+
+	V1ClientSim(String name, Flavour flavour, Path root, Gson gson)
+	{
+		this.name = name;
+		this.flavour = flavour;
+		this.root = root;
+		this.gson = gson;
+		this.persister = new TradePersister(gson, Filepath.Unchecked.getRooted(root));
+		for (String f : accountFiles())
+		{
+			load(f);
+		}
+	}
+
+	@Override
+	public String toString()
+	{
+		return name + " (" + flavour + ")";
+	}
+
+	private List<String> accountFiles()
+	{
+		List<String> out = new ArrayList<>();
+		try (Stream<Path> s = Files.list(root))
+		{
+			s.forEach(p ->
+			{
+				String n = p.getFileName().toString();
+				if (Files.isRegularFile(p) && n.endsWith(".json") && !n.equals("accountwide.json")
+					&& !n.endsWith(".backup.json") && !n.endsWith(".special.json"))
+				{
+					out.add(n.substring(0, n.length() - ".json".length()));
+				}
+			});
+		}
+		catch (IOException e)
+		{
+			throw new RuntimeException(e);
+		}
+		out.sort(String::compareTo);
+		return out;
+	}
+
+	private int contentHash(String account)
+	{
+		try
+		{
+			Path p = root.resolve(account + ".json");
+			return Files.exists(p) ? Arrays.hashCode(Files.readAllBytes(p)) : 0;
+		}
+		catch (IOException e)
+		{
+			return -1;
+		}
+	}
+
+	private void load(String account)
+	{
+		int h = contentHash(account);
+		AccountData d = persister.loadAccount(account);
+		loaded.put(account, d == null ? new AccountData() : d);
+		seen.put(account, h);
+		loadedFrom.put(account, h);
+	}
+
+	// ------------------------------------------------------------------ what the player does
+
+	void login(String account)
+	{
+		if (loggedIn != null)
+		{
+			logout();
+		}
+		loggedIn = account;
+		if (!loaded.containsKey(account))
+		{
+			load(account);
+		}
+		unsaved.add(account); // session time is updated every second
+	}
+
+	/** The sidebar shows another account: 1.x marks it changed and saves its loaded copy later. */
+	void view(String account)
+	{
+		if (loaded.containsKey(account))
+		{
+			unsaved.add(account);
+		}
+	}
+
+	/** Places an order in a free slot, first snapshot with {@code fill} units (0..total). */
+	Order place(int itemId, boolean buy, int total, long priceEach, int fill, long now)
+	{
+		boolean[] used = new boolean[8];
+		for (Order o : orders)
+		{
+			if (!o.complete && o.account.equals(loggedIn))
+			{
+				used[o.slot] = true;
+			}
+		}
+		int slot = 0;
+		while (slot < 8 && used[slot])
+		{
+			slot++;
+		}
+		if (slot == 8)
+		{
+			return null;
+		}
+		Order o = new Order(loggedIn, slot, itemId, buy, total, priceEach, Instant.ofEpochMilli(now));
+		orders.add(o);
+		snapshot(o, fill, now);
+		return o;
+	}
+
+	/** The next snapshot of an order: {@code add} more units; complete once full (or when {@code close}). */
+	void snapshot(Order o, int add, long now)
+	{
+		snapshot(o, add, false, now);
+	}
+
+	void snapshot(Order o, int add, boolean close, long now)
+	{
+		if (o.complete || !o.account.equals(loggedIn))
+		{
+			throw new IllegalStateException("order not open here");
+		}
+		o.filled = Math.min(o.total, o.filled + add);
+		o.complete = close || o.filled == o.total;
+		OfferEvent e = new OfferEvent();
+		e.setUuid(UUID.randomUUID().toString());
+		e.setBuy(o.buy);
+		e.setItemId(o.itemId);
+		e.setCurrentQuantityInTrade(o.filled);
+		e.setTotalQuantityInTrade(o.total);
+		e.setPrice(o.priceEach);
+		e.setSpent(o.priceEach * o.filled);
+		e.setTime(Instant.ofEpochMilli(now));
+		e.setSlot(o.slot);
+		e.setTradeStartedAt(o.started);
+		e.setTickArrivedAt(1);
+		e.setMadeBy(loggedIn);
+		e.setState(o.complete
+			? (o.filled == o.total ? (o.buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD)
+			: (o.buy ? GrandExchangeOfferState.CANCELLED_BUY : GrandExchangeOfferState.CANCELLED_SELL))
+			: (o.buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING));
+		AccountData d = loaded.get(loggedIn);
+		FlippingItem item = d.findOrAddItem(o.itemId, () ->
+		{
+			FlippingItem f = new FlippingItem(o.itemId, "item " + o.itemId, 100, loggedIn);
+			f.setValidFlippingPanelItem(true);
+			return f;
+		});
+		if (flavour == Flavour.CLASSIC)
+		{
+			// this tree's 1.x: the snapshot inherits the id of the one it replaces
+			item.getHistory().updateHistory(e);
+		}
+		else
+		{
+			// the release: the earlier incomplete snapshots of the slot go, the new one keeps its fresh uuid
+			List<OfferEvent> h = item.getHistory().getCompressedOfferEvents();
+			for (int i = h.size() - 1; i >= 0; i--)
+			{
+				OfferEvent prev = h.get(i);
+				if (prev.getSlot() == e.getSlot() && prev.isBuy() == e.isBuy())
+				{
+					if (prev.isComplete())
+					{
+						break;
+					}
+					h.remove(i);
+				}
+			}
+			h.add(e);
+		}
+		o.uuids.add(e.getUuid());
+		d.getLastOffers().put(o.slot, e);
+		unsaved.add(loggedIn);
+	}
+
+	void logout()
+	{
+		if (loggedIn == null)
+		{
+			return;
+		}
+		save();
+		loggedIn = null;
+	}
+
+	// ------------------------------------------------------------------ files
+
+	/** {@code DataHandler.storeData}: every account marked changed, from its loaded copy. */
+	void save()
+	{
+		for (String account : new ArrayList<>(unsaved))
+		{
+			unsaved.remove(account);
+			AccountData d = loaded.get(account);
+			if (d == null)
+			{
+				continue;
+			}
+			if (contentHash(account) != loadedFrom.getOrDefault(account, 0))
+			{
+				staleSaves++;
+			}
+			lastStored = account;
+			d.setLastStoredAt(Instant.now());
+			try
+			{
+				if (flavour == Flavour.CLASSIC)
+				{
+					persister.writeToFile(account, d);
+				}
+				else
+				{
+					writeAsReleased(account, d);
+				}
+			}
+			catch (IOException e)
+			{
+				throw new RuntimeException(e);
+			}
+			loadedFrom.put(account, contentHash(account));
+			for (Order o : orders)
+			{
+				if (o.account.equals(account) && inLoadedCopy(o))
+				{
+					o.saved = o.filled;
+				}
+			}
+		}
+	}
+
+	private boolean inLoadedCopy(Order o)
+	{
+		AccountData d = loaded.get(o.account);
+		for (FlippingItem i : d.getTrades())
+		{
+			for (OfferEvent e : i.getHistory().getCompressedOfferEvents())
+			{
+				if (o.uuids.contains(e.getUuid()) && e.getCurrentQuantityInTrade() == o.filled)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** What the release's Gson writes: the fields it doesn't know are gone. */
+	@SuppressWarnings("deprecation")
+	private void writeAsReleased(String account, AccountData d) throws IOException
+	{
+		JsonObject o = new JsonParser().parse(gson.toJson(d)).getAsJsonObject();
+		RELEASED_UNKNOWN_ACCOUNT_FIELDS.forEach(o::remove);
+		if (o.has("trades"))
+		{
+			for (JsonElement item : o.getAsJsonArray("trades"))
+			{
+				JsonObject h = item.getAsJsonObject().getAsJsonObject("h");
+				if (h != null && h.has("sO"))
+				{
+					stripOffers(h.getAsJsonArray("sO"));
+				}
+			}
+		}
+		if (o.has("lastOffers"))
+		{
+			for (Map.Entry<String, JsonElement> e : o.getAsJsonObject("lastOffers").entrySet())
+			{
+				RELEASED_UNKNOWN_OFFER_FIELDS.forEach(e.getValue().getAsJsonObject()::remove);
+			}
+		}
+		Path tmp = root.resolve(account + ".json.tmp");
+		Files.write(tmp, o.toString().getBytes(StandardCharsets.UTF_8));
+		Files.move(tmp, root.resolve(account + ".json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+	}
+
+	private static void stripOffers(JsonArray offers)
+	{
+		for (JsonElement e : offers)
+		{
+			RELEASED_UNKNOWN_OFFER_FIELDS.forEach(e.getAsJsonObject()::remove);
+		}
+	}
+
+	/**
+	 * The directory watcher: a file whose content moved since this client last saw it is reloaded, replacing the
+	 * loaded copy, unless it's the first event after this client's own last save.
+	 */
+	void watch()
+	{
+		for (String account : accountFiles())
+		{
+			int h = contentHash(account);
+			Integer before = seen.get(account);
+			if (before != null && before == h)
+			{
+				continue;
+			}
+			if (account.equals(lastStored))
+			{
+				lastStored = null;
+				seen.put(account, h);
+				continue;
+			}
+			int lost = 0;
+			for (Order o : orders)
+			{
+				if (o.account.equals(account) && o.filled > o.saved)
+				{
+					lost++;
+				}
+			}
+			droppedByReload += lost;
+			load(account);
+		}
+	}
+
+	/** Exit: {@code onClientShutdown} saves what changed. */
+	void close()
+	{
+		save();
+	}
+}

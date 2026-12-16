@@ -107,6 +107,8 @@ abstract class MultiClientFixture
 		V1FuzzGenerator.Result r = V1FuzzGenerator.generate(seed, trades);
 		JsonObject file = new JsonParser().parse(r.json).getAsJsonObject();
 		file.addProperty("accountId", hash);
+		// every 1.x file has it (AccountData's creation time, never changed by 1.x)
+		file.addProperty("lastModifiedAt", 1_700_000_000_000L + seed);
 		Files.write(root.resolve(r.accountName + ".json"), file.toString().getBytes(StandardCharsets.UTF_8));
 		return r.accountName;
 	}

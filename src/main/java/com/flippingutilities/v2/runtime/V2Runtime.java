@@ -590,6 +590,8 @@ public final class V2Runtime implements AutoCloseable
 					try
 					{
 						a.v1.checkForExternalChanges();
+						// trades an older 1.x copy lacked go back into the file at the next tick
+						a.v1Due |= a.v1.writeBackDue();
 						notice(a);
 						bumpSeq(); // a player waiting for the import sees it now
 					}
@@ -2022,7 +2024,24 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		engine.submit(() ->
+		tickWork();
+	}
+
+	/** One minute tick now (tests call it instead of waiting for the timer). */
+	CompletableFuture<Void> tickNow()
+	{
+		return tickWork();
+	}
+
+	/** The next fast tick checks the v1 files at once instead of within 2 s (tests). */
+	void checkV1Soon()
+	{
+		lastV1Check = 0;
+	}
+
+	private CompletableFuture<Void> tickWork()
+	{
+		return engine.submit(() ->
 		{
 			long now = options.now();
 			String hash = loggedIn;
