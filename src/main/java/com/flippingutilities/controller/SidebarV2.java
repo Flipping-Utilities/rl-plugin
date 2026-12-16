@@ -53,6 +53,8 @@ final class SidebarV2
 	private final ExecutorService worker;
 	private final SidebarPanel panel;
 	private final SidebarViewState state;
+	/** W4 over the running ledger (suggestions, resolve actions, the [Flip] chat hint). */
+	private final UnresolvedWiring unresolved;
 	private JDialog loginModal;
 	private JDialog dataModal;
 	private DataScreen dataScreen;
@@ -92,17 +94,34 @@ final class SidebarV2
 			base -> new PapiMarketSource(plugin.getHttpClient(), plugin.gson, base, Clock.systemUTC(), liveQuotes));
 
 		LedgerSidebarSource ledger = new LedgerSidebarSource(this::runtime, new LedgerHost(v1), this::itemName);
+		unresolved = new UnresolvedWiring(UnresolvedWiring.Deps.of(plugin, configManager), this::itemName, id ->
+		{
+			for (com.flippingutilities.v2.ui.model.AccountRef a : v1.accounts())
+			{
+				if (a.getId().equals(id))
+				{
+					return a.getDisplayName();
+				}
+			}
+			return id;
+		}, ledger::sessionStartMs, s -> s.isAll() ? null : state.getHiddenBefore().get(s.getAccountId()));
 		SidebarSources sources = SidebarSources.builder()
-			.live(v1).ledger(ledger).actions(ledger).migration(ledger)
+			.live(v1).ledger(unresolved.ledger(ledger)).actions(unresolved.actions(ledger)).migration(ledger)
+			.unresolved(unresolved.source())
 			.catalog(new RuneLiteItemCatalog(plugin.getItemManager()))
 			.market(market)
 			.icons(ItemIcons.of(plugin.getItemManager()))
 			.version(() ->
 			{
 				V2Runtime r = runtime();
-				return v1.version() * 31 + (r == null ? 0 : r.version());
+				return (v1.version() * 31 + (r == null ? 0 : r.version())) * 31 + unresolved.version();
 			})
 			.build();
+		plugin.v2().addListener(unresolved::runtimeChanged);
+		if (plugin.getRecipeCatalogService() != null)
+		{
+			plugin.getRecipeCatalogService().addListener(c -> unresolved.recipesChanged());
+		}
 		SidebarController ctl = new SidebarController(sources, state, this::save, worker, SwingUtilities::invokeLater);
 		panel = new SidebarPanel(ctl, new Host(loginPanel));
 	}
