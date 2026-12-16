@@ -31,6 +31,7 @@ import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.flips.FlipAlgorithm;
 import com.flippingutilities.flips.ItemFlipStats;
 import com.flippingutilities.jobs.SlotSenderJob;
+import com.flippingutilities.v2.ingame.LiveLoop;
 import com.flippingutilities.jobs.TimeseriesFetcher;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.MasterPanel;
@@ -147,7 +148,10 @@ public class FlippingPlugin extends Plugin {
 
     @Inject
     private ConfigManager configManager;
-    private KeyListener offerEditorKeyListener;
+    /** 2.0 in-game surfaces (offer strip, hotkeys, slot status, HUD, chat lines), fed by the live snapshot. */
+    @Inject
+    @Getter
+    private LiveLoop liveLoop;
 
     @Inject
     @Getter
@@ -211,8 +215,6 @@ public class FlippingPlugin extends Plugin {
 
     @Getter
     private int loginTickCount;
-
-    private OptionHandler optionHandler;
 
     @Getter
     private DataHandler dataHandler;
@@ -278,7 +280,6 @@ public class FlippingPlugin extends Plugin {
         recipeCatalogService.addListener(recipeHandler::setCatalog);
         flippingItemHandler = new FlippingItemHandler(this);
 
-        optionHandler = new OptionHandler(this);
         dataHandler = new DataHandler(this);
         gameUiChangesHandler = new GameUiChangesHandler(this, eventBus);
         newOfferEventPipelineHandler = new NewOfferEventPipelineHandler(this);
@@ -289,6 +290,7 @@ public class FlippingPlugin extends Plugin {
         osrsCloud.addStatusListener(() -> recipeCatalogService.refresh(false));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
+        slotStateDrawer.setLiveStates(liveLoop::slotState);
         flippingPanel = new FlippingPanel(this);
         statPanel = new StatsPanel(this);
         geHistoryTabPanel = new GeHistoryTabPanel(this);
@@ -305,12 +307,11 @@ public class FlippingPlugin extends Plugin {
                 .build();
 
         clientToolbar.addNavigation(navButton);
-        offerEditorKeyListener = offerEditorKeyListener();
-        keyManager.registerKeyListener(offerEditorKeyListener);
         //the chart overlay is a singleton, so it is registered here (and unregistered in
         //shutDown) instead of registering itself on injection; otherwise it would keep
         //rendering after the plugin is disabled
         offerGraphChartOverlay.activate();
+        liveLoop.start(new LiveLoopHost(this));
         clientThread.invokeLater(() ->
         {
             switch (client.getGameState()) {
@@ -334,6 +335,7 @@ public class FlippingPlugin extends Plugin {
             //each step is guarded so a failure doesn't drop the invokeLater task, which would leave
             //the account selector empty (an empty selector crashes every paint of the panel)
             Safely.run("loading data on startup", dataHandler::loadData);
+            Safely.run("feeding the live loop", liveLoop::reloadAll);
             Safely.run("setting up the account selector dropdown", () ->
                 masterPanel.setupAccSelectorDropdown(dataHandler.getCurrentAccounts()));
             generalRepeatingTasks = setupRepeatingTasks(1000);
@@ -361,11 +363,7 @@ public class FlippingPlugin extends Plugin {
     protected void shutDown() {
         log.debug("shutdown running!");
         offerGraphChartOverlay.deactivate();
-
-        if (offerEditorKeyListener != null) {
-            keyManager.unregisterKeyListener(offerEditorKeyListener);
-            offerEditorKeyListener = null;
-        }
+        liveLoop.stop();
 
         if (gameUiChangesHandler != null) {
             gameUiChangesHandler.shutdown();
@@ -646,6 +644,7 @@ public class FlippingPlugin extends Plugin {
         apiAuthHandler.checkRsn(displayName);
         slotStateSenderJob.onAccountLogin();
         osrsCloud.onAccountLogin();
+        liveLoop.onLogin();
     }
 
     /**
@@ -686,6 +685,7 @@ public class FlippingPlugin extends Plugin {
         slotTimersTask = null;
         currentlyLoggedInAccount = null;
         masterPanel.revertToSafeDisplay();
+        liveLoop.onLogout();
         osrsCloud.syncSoon();
     }
 
@@ -704,6 +704,11 @@ public class FlippingPlugin extends Plugin {
      * Rebuilds the stats and flipping panels on the edt, after data changed in the background (osrs.cloud sync).
      */
     public void rebuildViewsLater() {
+        clientThread.invokeLater(() -> {
+            if (liveLoop != null) {
+                liveLoop.reloadAll();
+            }
+        });
         SwingUtilities.invokeLater(() -> {
             if (statPanel == null || flippingPanel == null) {
                 return;
@@ -863,6 +868,7 @@ public class FlippingPlugin extends Plugin {
         flippingPanel.onWikiRequest(wikiRequestWrapper, timeOfRequestCompletion);
         slotStateDrawer.onWikiRequest(wikiRequestWrapper.getWikiRequest());
         slotsPanel.onWikiRequest(wikiRequestWrapper.getWikiRequest());
+        liveLoop.onWikiLatest(wikiRequestWrapper.getWikiRequest().getData());
     }
 
     /**
@@ -897,6 +903,7 @@ public class FlippingPlugin extends Plugin {
             clientThread.invokeLater(() -> {
                 log.debug("second has passed, updating cache for {}", displayNameOfChangedAcc);
                 Safely.run("loading data for " + displayNameOfChangedAcc, () -> dataHandler.loadAccountData(displayNameOfChangedAcc));
+                Safely.run("feeding the live loop", liveLoop::reloadAll);
                 if (!masterPanel.getViewSelectorItems().contains(displayNameOfChangedAcc)) {
                     masterPanel.getAccountSelector().addItem(displayNameOfChangedAcc);
                 }
@@ -1284,7 +1291,12 @@ public class FlippingPlugin extends Plugin {
     }
 
     public long calculateOptionValue(Option option) throws InvalidOptionException {
-        return optionHandler.calculateOptionValue(option, gameUiChangesHandler.highlightedItem, gameUiChangesHandler.highlightedItemId);
+        return liveLoop.optionValue(option);
+    }
+
+    /** The item highlighted in the sidebar (from the GE), or -1. */
+    public int highlightedItemId() {
+        return gameUiChangesHandler == null ? -1 : gameUiChangesHandler.highlightedItemId;
     }
 
     public void markAccountTradesAsHavingChanged(String displayName) {
@@ -1293,50 +1305,6 @@ public class FlippingPlugin extends Plugin {
 
     public Set<String> getCurrentDisplayNames() {
         return dataHandler.getCurrentAccounts();
-    }
-
-    private KeyListener offerEditorKeyListener() {
-        return new KeyListener() {
-            @Override
-            public void keyTyped(KeyEvent e) {
-
-            }
-
-            @Override
-            public void keyPressed(KeyEvent e) {
-                if (gameUiChangesHandler.quantityOrPriceChatboxOpen && gameUiChangesHandler.highlightedItem.isPresent()) {
-                    com.flippingutilities.v2.ingame.Hotkey keyPressed = com.flippingutilities.v2.ingame.Hotkey.of(e);
-                    if (keyPressed == null) {
-                        return;
-                    }
-                    if (flippingPanel.getOfferEditorContainerPanel() == null) {
-                        return;
-                    }
-                    boolean currentlyViewingQuantityEditor = flippingPanel.getOfferEditorContainerPanel().currentlyViewingQuantityEditor();
-
-                    Optional<Option> optionExercised = dataHandler.viewAccountWideData().getOptions().stream().filter(option -> option.isQuantityOption() == currentlyViewingQuantityEditor && keyPressed.equals(option.hotkey())).findFirst();
-
-                    optionExercised.ifPresent(option -> clientThread.invoke(() -> {
-                        try {
-                            long optionValue = calculateOptionValue(option);
-                            client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(optionValue + "*");
-                            client.setVarcStrValue(VarClientStr.INPUT_TEXT, String.valueOf(optionValue));
-                            flippingPanel.getOfferEditorContainerPanel().highlightPressedOption(option);
-                            e.consume();
-                        } catch (InvalidOptionException ex) {
-                            //ignore
-                        } catch (Exception ex) {
-                            log.warn("exception during key press for offer editor", ex);
-                        }
-                    }));
-                }
-            }
-
-            @Override
-            public void keyReleased(KeyEvent e) {
-
-            }
-        };
     }
 
     public void deleteAccount(String displayName) {
@@ -1530,6 +1498,7 @@ public class FlippingPlugin extends Plugin {
         if (OsrsCloudAccess.CONFIG_KEY.equals(event.getKey()) && recipeCatalogService != null) {
             recipeCatalogService.refresh(false);
         }
+        liveLoop.onConfigChanged();
 
         statPanel.rebuildItemsDisplay(viewItemsForCurrentView());
         flippingPanel.rebuild(viewItemsForCurrentView());

@@ -145,7 +145,7 @@ public class InGamePreview
 			SlotView v = snap.slot(i);
 			SlotView.State st = v.state(now, IDLE);
 			gameSlot(g, rects[i], v, st == SlotView.State.EMPTY ? null : st);
-			SlotRenderer.draw(g, rects[i], v, now, IDLE, true, armed && i == hover, false);
+			SlotRenderer.draw(g, rects[i], v, now, IDLE, true, true, armed && i == hover, false);
 		}
 		if (hover >= 0)
 		{

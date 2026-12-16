@@ -68,11 +68,12 @@ public final class SlotRenderer
 
 	/**
 	 * @param showFooter draw the footer (profit if filled + time since last fill)
+	 * @param showReprice draw the Re-price tag on outbid slots (inside the footer)
 	 * @param armed      the slot's Re-price was clicked and waits for Modify offer
 	 * @param hoverReprice the mouse is over the Re-price tag
 	 */
 	public static void draw(Graphics2D g, Rectangle slot, SlotView view, long nowMs, long idleMs, boolean showFooter,
-							boolean armed, boolean hoverReprice)
+							boolean showReprice, boolean armed, boolean hoverReprice)
 	{
 		SlotView.State state = view.state(nowMs, idleMs);
 		if (state == SlotView.State.EMPTY)
@@ -121,7 +122,7 @@ public final class SlotRenderer
 		}
 		StripRenderer.shadowText(g, left, slot.x + 6, baseline, leftColor);
 
-		Rectangle tag = repriceBounds(slot, view, nowMs, idleMs);
+		Rectangle tag = showReprice ? repriceBounds(slot, view, nowMs, idleMs) : null;
 		if (tag != null)
 		{
 			g.setColor(armed ? StripRenderer.CHIP_SELECTED : hoverReprice ? StripRenderer.CHIP_BG_HOVER : StripRenderer.CHIP_BG);
