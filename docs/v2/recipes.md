@@ -89,8 +89,11 @@ The legs stay the source of truth for amounts; `rid` + `cv` only say which recip
 - `version` is an integer bumped by the builder whenever the content `hash` changes. The plugin never replaces its
   compiled-in catalog with a lower version.
 - `potions` lists dose groups (decanting, dose-aware detection).
-- `RecipeCatalog.parse` validates everything (format, game, version, per-recipe problems, duplicate ids) and fails the
-  whole file on any error.
+- `RecipeCatalog.parse` checks the format, game and version (a mismatch fails the file), then each entry on its own
+  (review M23): per-recipe problems, duplicate ids, and bounds (quantities ≤ 1M units / 10B coins, denominators ≤ 10,000,
+  a whole batch ≤ 1M units of any input, ≤ 32 components a side, item ids < 2^20). A bad recipe or potion group (doses
+  1..16, at least two, no item or dose twice, no item in two groups) is dropped and listed in `getProblems()`; the rest
+  stays usable. A file with no valid recipe fails. A downloaded catalog never replaces one with a higher version.
 
 ## 4. Builder
 

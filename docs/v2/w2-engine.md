@@ -38,6 +38,23 @@ made by W2 are in its §20). Equivalence with fifo_v2 is in [w2-equivalence.md](
 - **Hybrid freeze** (`HybridFreezeTest`): legacy results stay as journaled, units they don't use carry into live matching, a rematch never touches them, numbers-only results count in reports, and moving the cutover recalculates.
 - **`checkInvariants()`** runs after every line in the fixtures and after every step in the decision and hybrid tests.
 
+### Correctness rules (v2.0 review, `EngineReviewRegressionTest`)
+
+- **Choices are atomic.** A choice that is refused, or a wide (account-wide) command that fails on one component, journals
+  nothing: the choice lines are journaled last, and a failure rolls the touched items back by rebuild (B3, M17).
+- **A recipe is strict only at its own line.** A recipe decision the books can't fund is refused when it is applied, and
+  again when its own journal line is replayed. In any later recalculation (late data took its inputs) it degrades: the
+  unfunded part becomes a missing buy and the recipe's profit is never silently dropped.
+- **Sub-ranges of a tree scale** (M15): a recipe node that uses part of a batch scales its children and co-products.
+- **Each transaction keeps its own item** after a reopen (M16), so multi-item transactions report per item.
+- **The late-data watermark (`Book.consumedTo`) is never lowered**, so a rebuild can't re-open consumed units.
+- **Rematch is reversible** (M18): what a rematch dropped is remembered (`droppedBy`) and its undo restores it exactly.
+- **Frozen v1 results survive rebuilds** (L1): a component rebuild claims the inputs of frozen legacy results before the
+  arrival-order replay (`claimLegacy`), so creating an account group no longer voids them, and repair never voids one.
+  Legacy results pulled from another device are applied and journaled (L2).
+- **`components(account, items)`** returns the engine components (union-find over FIFO and choice ties) used by the
+  Unresolved batch checks.
+
 ## Memory and latency (CI: `MemoryBudgetTest`)
 
 Synthetic account with the rank curve of the largest real file: 2,069 items, 179,393 orders, top item 6,363 orders, median item 4, spread over 3 years. It is journaled through the engine with a reopen every month, on a disk store (79 MB journal), so the heap holds only what the engine keeps.
