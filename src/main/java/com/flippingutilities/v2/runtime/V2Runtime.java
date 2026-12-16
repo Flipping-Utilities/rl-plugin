@@ -1064,6 +1064,7 @@ public final class V2Runtime implements AutoCloseable
 			store.loadProfile(groups::add);
 			engine.followProfile(groups).join();
 		}
+		Map<String, List<com.flippingutilities.v2.ledger.StoredRecord>> round = new LinkedHashMap<>();
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
 			try
@@ -1083,13 +1084,18 @@ public final class V2Runtime implements AutoCloseable
 						stored.add(new com.flippingutilities.v2.ledger.StoredRecord(e.getPosition(), e.getArrivedAt(),
 							e.getItems(), e.getRecord()));
 					}
-					engine.follow(a.hash, stored).join();
+					round.put(a.hash, stored);
 				}
 			}
 			catch (IOException | RuntimeException e)
 			{
 				log.warn("couldn't follow account {}; retried", a.hash, e);
 			}
+		}
+		if (!round.isEmpty())
+		{
+			// one engine call: a void and its transaction may be in two accounts' lines
+			engine.followAll(round).join();
 		}
 	}
 
