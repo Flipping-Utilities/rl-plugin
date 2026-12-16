@@ -44,7 +44,10 @@ new files. Folder names containing `.` are never accounts.
   `lots.json` and `slots.json` are rebuilt from the journal.
 - **Several clients**: one writer lease per account (the client that loads it first), but any client can append (the
   guard serializes appends and seals across processes). Followers call `poll()` and get other clients' lines once each,
-  even when a seal races them (following is by stream offset).
+  even when a seal races them (following is by stream offset). Taking a lease re-reads `account.json`/`index.json` when
+  another client wrote them meanwhile. A store marked `setFollowing(true)` never takes the lease quietly (the engine's
+  derived-state save), so a client that let an account go doesn't take it straight back. How the runtime uses this:
+  w3-migration.md, "Several clients".
 - **Corruption is counted** (`StorageHealth`): malformed lines, unknown kinds, invalid records, torn tails, damaged
   gzip, rebuilt indexes, unreadable state/lots, stale temps, newer schema, unreadable v1 files, recovered fills, failed
   seal checks. Line events count once per line per session; totals persist in `account.json` (`health`).
@@ -62,7 +65,8 @@ new files. Folder names containing `.` are never accounts.
 | `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
 | `V1Sync(store, gameRoot, gson)` | `flush()` (re-import 1.x changes, then dual-write 2.0's), `checkForExternalChanges()`, `importNow()`, `importOnce(file)`, `confirm()` |
 | `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` |
-| `BackupService` | `backup(profile, accounts, out)`, `restore(profile, source, only)` |
+| `BackupService` | `backup(profile, accounts, out)`, `inspect(source)` (the whole stream checked, nothing changed: restore preview), `restore(profile, source, only)` |
+| `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, last 5 per account and reason): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `list`, `open` (gzip or plain) |
 | `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |
 | `StoreOptions` | clock, app version, fsync (on), seal grace (1 day), validate on read |
 
@@ -77,14 +81,21 @@ from other processes. Calls do their IO inline.
   every plugin version read (missing fields, legacy ids). `account.json` records the migration report and the v1 link
   (name, size, mtime, SHA-256, mirror position).
 - **Dual-write** (`V1Sync.flush`, call it off the client thread after changes, debounced like 1.x saves): trades
-  journaled after the mirror point are written into `<rsn>.json` through 1.x's own `TradePersister` (same format and
+  journaled past the mirror cursor are written into `<rsn>.json` through 1.x's own `TradePersister` (same format and
   cost as a 1.x save: ~2 s for the largest corpus file). Nothing new → no write, the file stays byte-identical. The file
   is never written after an incomplete read, and never recreated once the user deleted it. `confirm()` ends it.
 - **Re-import**: when the v1 file's size/mtime (then SHA-256) moved, 1.x ran on it. Its new orders, extra fills
   (`legacy`, estimated when no exact average), closes, notes and exclusions are journaled; fields an older 1.x doesn't
-  know are never cleared by their absence; trades deleted in 2.0 stay deleted; trades missing from the file are deleted
-  only if 2.0 had mirrored them, and more than max(10, 5%) at once are held (reported in `migration.lastReimport`).
-  What came from the file isn't written back to it. Round trip 2.0 → 1.x → 2.0 is tested to lose nothing.
+  know are never cleared by their absence; trades deleted in 2.0 stay deleted. **A re-import never deletes**: trades
+  missing from the file (that 2.0 had mirrored, or tombstoned) are kept in `v1.pendingDeletions` until the user picks
+  "Delete them too" (`applyPendingDeletions`, a backup first) or "Keep them" (`keepPendingDeletions`: written back at
+  the next flush). An empty, older or replaced file therefore costs nothing. What came from the file isn't written
+  back to it. Round trip 2.0 → 1.x → 2.0 is tested to lose nothing (`V1SyncTest`, `V1RoundTripRegressionTest`).
+- **Mirror cursor** (`v1.mirrored`): one stream offset per journal month, because positions are month-major, not in
+  arrival order (a line appended to an older month, or one future-dated v1 offer, slipped past a single position).
+  The conversion caps arrivals at the conversion time (`ConversionReport.futureDated`); older states with only
+  `mirroredPos` are read as before, and one in a future month re-mirrors every month from the upgrade on.
+  `isCurrent()`: the file exists, every month is mirrored to its end, nothing waits (Redo setup requires it).
 - **Unclaimed files** (`V1Files`): a v1 file linked to no account is matched by its `accountId`, else by name. Attach
   converts it when the account has no journal; otherwise imports it (never deleting); while the account still
   dual-writes another file, the attached one is imported once and left unlinked.
@@ -96,7 +107,8 @@ from other processes. Calls do their IO inline.
   the record's own item is used (`t`, `f`, `m`, `d` with `it`, `sug`). `saveDerived` is skipped when another client
   holds the lease. New `DerivedState` fields need a line in `JournalLedgerStore` (a test fails until then).
 - W3: call `FillCoalescer.recover()` then `reconcileLogin(...)` at login, `observe(...)` on every offer event,
-  `flushDue(now)` from a timer, `flushAll()` on logout/shutdown; `V1Files.unclaimedFor` at login to offer an attach;
+  `flushDue(now)` from a timer, `flushAll()` on logout/shutdown (a failed trade stays buffered and is re-read from
+  the journal before its retry, so a write that landed but threw never reuses a fill seq); `V1Files.unclaimedFor` at login to offer an attach;
   `V1Sync.flush()` after journal changes until `confirm()`; `sealDue()` once a day from the lease holder.
 - W7: sync payloads are records without `@` keys (`RecordCodec`); remote lines go through `append` like local ones.
 
