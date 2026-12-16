@@ -266,6 +266,8 @@ public final class JournalBuilder implements AutoCloseable
 			state.v1().addProperty("mirroredPos", res.endPosition);
 			state.v1().remove("mirrored"); // V1Sync rebuilds its per-month cursor from this point
 		}
+		// every file of the folder is written with this schema (records.md §13): an older build then opens it read-only
+		state.json().addProperty("v", Schema.VERSION);
 		byte[] st = state.toBytes();
 		AtomicFiles.write(staging, AccountStore.STATE_FILE, st);
 		AtomicFiles.write(staging, AccountStore.STATE_BACKUP, st);
@@ -297,9 +299,10 @@ public final class JournalBuilder implements AutoCloseable
 			}
 			// only state/lock files of a fresh store: keep them aside rather than deleting
 			Filepath aside = accountsDir.joinSegment(accountHash + ".replaced-" + options.now());
-			AtomicFiles.moveDirectory(target, aside);
+			Dirs.move(target, aside);
 		}
-		AtomicFiles.moveDirectory(staging, target, StandardCopyOption.ATOMIC_MOVE);
+		// retried: on Windows a file of the fresh folder held open for a moment (antivirus) refuses the rename
+		Dirs.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
 	}
 
 	/** Lines that didn't decode while indexing (always 0 for the converter). */

@@ -69,11 +69,16 @@ public class V2RuntimeTest extends RuntimeFixture
 	public void largeGapGetsTheWizardAndStaysOnV1UntilApply() throws Exception
 	{
 		seed("TakinaInoue");
+		// Takina alone recalculates within 0.4% of 1.x (docs/v2/recalc-gap.md): a sale 1.x pairs with a later, cheaper
+		// buy makes the gap large (2.0 has no buy for it)
+		addV1Offer(root.resolve("TakinaInoue.json"), "gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
+		addV1Offer(root.resolve("TakinaInoue.json"), "gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
 		byte[] before = sha(root.resolve("TakinaInoue.json"));
 		start();
 		MigrationStatus s = await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.WIZARD);
 		assertNotNull(s.getPreview());
-		assertEquals(1_621_772_465L, s.getPreview().getV1AllTime());
+		long v1 = s.getPreview().getV1AllTime();
+		assertTrue("1.x counts the early sale: " + v1, v1 > 1_621_772_465L);
 		assertTrue("gap over 10%: recalculate recommended", s.getPreview().recommendRecalc());
 		assertEquals(4, s.getPreview().getPeriods().size());
 		assertFalse("nothing journaled before Apply", rt.upgraded(null));
@@ -88,9 +93,24 @@ public class V2RuntimeTest extends RuntimeFixture
 		rt.onLogin("987654321", "TakinaInoue", now);
 		s = await("TakinaInoue.json", MigrationStatus::isUpgraded);
 		assertEquals(MigrationMode.HYBRID, s.getMode());
-		assertEquals("hybrid keeps v1's number", 1_621_772_465L, s.getV2AllTime());
+		assertEquals("hybrid keeps v1's number", v1, s.getV2AllTime());
 		assertFalse(s.isAuto());
 		assertTrue(MessageDigest.isEqual(before, sha(root.resolve("TakinaInoue.json"))));
+	}
+
+	/** A large account whose recalculation stays within 10% of 1.x upgrades silently, like a small one. */
+	@Test
+	public void largeAccountWithASmallGapRecalculatesSilently() throws Exception
+	{
+		seed("TakinaInoue");
+		start();
+		await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.WAITING);
+		rt.onLogin("987654321", "TakinaInoue", now);
+		MigrationStatus s = await("TakinaInoue.json", MigrationStatus::isUpgraded);
+		assertEquals(MigrationMode.RECALC, s.getMode());
+		assertTrue(s.isLarge());
+		assertTrue(s.isAuto());
+		assertEquals(1_615_119_202L, s.getV2AllTime());
 	}
 
 	@Test

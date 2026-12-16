@@ -355,7 +355,7 @@ public final class BackupService
 					Filepath dir = profile.accountsDir().joinSegment(hash);
 					if (aside[0] != null && !dir.exists())
 					{
-						com.flippingutilities.v2.storage.AtomicFiles.moveDirectory(profile.accountsDir().joinSegment(aside[0]), dir);
+						com.flippingutilities.v2.storage.Dirs.move(profile.accountsDir().joinSegment(aside[0]), dir);
 					}
 					throw e;
 				}
@@ -414,7 +414,7 @@ public final class BackupService
 		}
 		profile.closeAccount(hash);
 		String name = hash + ".before-restore-" + profile.options().now();
-		com.flippingutilities.v2.storage.AtomicFiles.moveDirectory(dir, profile.accountsDir().joinSegment(name));
+		com.flippingutilities.v2.storage.Dirs.move(dir, profile.accountsDir().joinSegment(name));
 		return name;
 	}
 

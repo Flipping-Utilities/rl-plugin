@@ -111,8 +111,8 @@ with the transactions they count in, to delete trade by trade (review m3).
 **Redo setup and Restore (folder operations, reviews N1 and N2).** The writer writes `folder-op` and bumps the seq.
 Every other client closes that account at its next tick: the player flushes into the inbox, and new GE offers are
 paused in the plugin (`Host.pauseOffers`). After 1.5 s the writer journals the inbox once more, writes the v1 file
-(Redo then checks that the file holds every trade), and moves the folder (`AtomicFiles.moveDirectory` retries for
-3 s, because Windows refuses to rename a folder with an open file). The account is dropped only after the move
+(Redo then checks that the file holds every trade), and moves the folder (`Dirs.move` retries for
+2 s, because Windows refuses to rename a folder with an open file). The account is dropped only after the move
 succeeded. If the move fails, the writer reopens the account as it was. If even that fails, the v1 file goes back to
 1.x, which reloads it. No account is ever left recorded by neither. When the marker goes, the other clients reopen
 the account and let the paused offers through (Restore). If the folder is gone (Redo), each client's 1.x reloads the
@@ -168,8 +168,9 @@ second client in the same JVM is refused a lock exactly like a second process.
 
 ## Limits
 
-- Upgrades and the setup window run in the writer only. Other clients show a file waiting for its upgrade as 1.x
-  until the writer upgraded it, then follow it. A writer busy upgrading refuses to let go until it's done. Backups,
+- Upgrades, the setup window and the recovery of what an interrupted upgrade or folder swap left (`Dirs`,
+  `Migrator.unfinished`) run in the writer only. Other clients show a file waiting for its upgrade as 1.x, and skip
+  an account folder still being upgraded, until the writer is done; then they follow it. A writer busy upgrading refuses to let go until it's done. Backups,
   Restore, Redo, confirmations and held deletions move the writer role to the client where they're made first.
 - A choice in a follower waits for the hand-off (usually 0.5 to 2 s; it fails after 10 s).
 - A trade made in a follower shows in its own sidebar after about a second (journaled by the writer, then followed).

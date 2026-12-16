@@ -312,8 +312,23 @@ public final class V2Runtime implements AutoCloseable
 			engine.setReadOnly(!primary);
 			log.info(primary ? "2.0 writes this profile's history from this client"
 				: "another RuneLite client writes this profile's history; following it");
+			if (primary)
+			{
+				// an interrupted folder swap is put back first (recheck N3); only the writer may: in another client it
+				// could be the writer's own swap in progress
+				com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
+			}
 			for (String hash : profile.accounts())
 			{
+				if (Migrator.unfinished(profile, hash))
+				{
+					if (primary)
+					{
+						setAsideUnfinished(hash);
+					}
+					// another client is upgrading it: followed once that's done
+					continue; // its v1 file is upgraded again (scanFiles)
+				}
 				AccountRuntime a;
 				try
 				{
@@ -398,6 +413,19 @@ public final class V2Runtime implements AutoCloseable
 		catch (IllegalStateException | SecurityException e)
 		{
 			log.debug("no exit hook for 2.0", e);
+		}
+	}
+
+	/** What a failed upgrade left in the account's folder is never adopted (recheck N3). Writer only. */
+	private void setAsideUnfinished(String hash)
+	{
+		try
+		{
+			Migrator.setAside(profile, hash, "failed");
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: an unfinished upgrade's journal stays (another client may be upgrading it)", hash, e);
 		}
 	}
 
@@ -767,8 +795,21 @@ public final class V2Runtime implements AutoCloseable
 		// the client that started a folder operation doesn't write any more: it finished or died
 		deleteFolderOp(false);
 		endSuspensions(profile.accounts());
+		// what a writer that crashed mid-swap or mid-upgrade left (recheck N3)
+		com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
 		for (String hash : profile.accounts())
 		{
+			if (Migrator.unfinished(profile, hash))
+			{
+				AccountRuntime open = accounts.remove(hash);
+				if (open != null)
+				{
+					open.close();
+					profile.closeAccount(hash);
+				}
+				setAsideUnfinished(hash);
+				continue;
+			}
 			if (!accounts.containsKey(hash))
 			{
 				try
@@ -1129,7 +1170,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : onDisk)
 		{
-			if (!accounts.containsKey(hash))
+			if (!accounts.containsKey(hash) && !Migrator.unfinished(profile, hash))
 			{
 				openFollowed(hash);
 			}
@@ -2656,6 +2697,7 @@ public final class V2Runtime implements AutoCloseable
 				host.metrics().timing(SelfCheckMetrics.LEDGER_REPLAY, (System.nanoTime() - t0) / 1_000_000);
 				long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 				a.store.state().section("migration").addProperty(Migrator.V2_ALL_TIME, v2);
+				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
 				a.store.saveState();
 				a.handedOver = true; // handed over above, before the conversion
@@ -2883,7 +2925,7 @@ public final class V2Runtime implements AutoCloseable
 					}
 					a.close();
 					profile.closeAccount(hash);
-					AtomicFiles.moveDirectory(dir, aside);
+					com.flippingutilities.v2.storage.Dirs.move(dir, aside);
 				});
 			}
 			catch (IOException | RuntimeException e)

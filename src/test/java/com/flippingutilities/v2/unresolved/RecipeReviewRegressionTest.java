@@ -178,16 +178,28 @@ public class RecipeReviewRegressionTest
 		return RuneLiteAPI.GSON.fromJson(recipe, CatalogRecipe.class).problems();
 	}
 
-	/** The bundled catalog no longer has the reversed "Creating Arcane sigil" (Arcane spirit shield -> sigil). */
+	/**
+	 * "Creating Arcane sigil" is real: Abbot Langley takes a sigil off its spirit shield (the blessed spirit shield is
+	 * destroyed). The bundled catalog has it in that direction (shield in, sigil out) for all three sigil shields, and
+	 * never the other way round (a sigil doesn't give a shield).
+	 */
 	@Test
-	public void noArcaneSigilFromTheShield()
+	public void sigilsComeOffTheirShields()
 	{
 		RecipeCatalog c = UnresolvedKit.CATALOG;
-		assertFalse(c.resolve("r:12825>12827").isPresent());
-		for (CatalogRecipe r : c.producersOf(12827))
+		int[][] pairs = {{12825, 12827}, {12817, 12819}, {12821, 12823}};
+		for (int[] p : pairs)
 		{
-			assertFalse(r.getId(), r.isInput(12825));
+			CatalogRecipe r = c.resolve("r:" + p[0] + ">" + p[1]).orElseThrow(AssertionError::new);
+			assertEquals("dismantle", r.getFamily());
+			assertTrue(r.getId(), r.isInput(p[0]));
+			assertFalse(r.getId(), r.isInput(p[1]));
+			assertEquals(1, r.getInputs().size());
+			assertEquals(1, r.getOutputs().size());
+			assertEquals(p[1], r.getOutputs().get(0).getItemId());
 		}
+		assertEquals("Creating Arcane sigil", c.resolve("r:12825>12827").get().getName());
+		assertFalse(c.getAliases().containsKey("r:12825>12827"));
 		assertTrue(c.getProblems().isEmpty());
 	}
 }

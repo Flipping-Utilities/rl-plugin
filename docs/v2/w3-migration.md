@@ -160,6 +160,8 @@ the checkout, which is the case in CI.
 | check | test | result |
 |---|---|---|
 | Corpus: 4 real files × recalc / hybrid / fresh. Invariants: a plain ledger replaying the whole journal, a rebuild from the journal alone gives the engine's numbers, nothing invalid, v1 file byte-identical with the same mtime, hybrid keeps v1's all-time exactly | `MigrationCorpusTest.everyFileEveryMode` | pass |
+| Recalculated totals and missing buys pinned per corpus account (Novitas 29,288,833,245, Takina 1,615,119,202, A big flip 596,996,323, Pak hem 0); each 1.x recipe flip imported on its exact buys | `MigrationCorpusTest` (`RECALC`), `RecipeImportTest`, `ExplicitLotsTest` | pass |
+| A failed post-conversion repartition keeps the converted journal; Retry and the next start set an unfinished upgrade aside; leftover `.repartitioned-`/`.building-` folders recovered (review recheck N3) | `UpgradeRecoveryTest`, `RepartitionRecoveryTest`, `UnfinishedUpgradeRuntimeTest` | pass |
 | Fuzz: 24 generated 1.x files (duplicates, partial offers, cancels, recipe flips, stale data) × 3 modes, same invariants | `MigrationCorpusTest.fuzzFilesEveryMode` | pass |
 | 1.x baseline = the released Stats header (Novitas 25,542,626,410; TakinaInoue 1,621,772,465; A big flip 594,710,597; Pak hem 0) | `V1BaselineCorpusTest` | pass |
 | Small account: no wizard, then What's new, then the banner | `V2RuntimeTest.smallAccountUpgradesWithoutTheWizard`, client | pass |
@@ -171,7 +173,7 @@ the checkout, which is the case in CI.
 | Restart: an open order under a new id isn't counted twice | `anOpenOrderSeenUnderANewIdAfterARestartIsNotCountedTwice` | pass |
 | Unresolved: an upgrade puts its backlog in "Older than 2.0" (Pak hem: inbox 0, older 8); no suggestions or chat hint once 2.0 stops | `UnresolvedWiringTest` | pass |
 | Memory: Novitas under `-Xmx384m`, retained after open | `MigrationMemoryTest` | 29.4 MB recalc, 15.6 MB hybrid |
-| Memory, whole path (upgrade, login, W4 first pass, sidebar), Novitas under `-Xmx384m` | `IntegratedMemoryTest` | 48.2 MB recalc (ceiling 55), 25.8 MB hybrid (budget 30) |
+| Memory, whole path (upgrade, login, W4 first pass, sidebar), Novitas under `-Xmx384m` | `IntegratedMemoryTest` | 49.7 MB recalc (ceiling 55), 27.1 MB hybrid (budget 30; 30.2 MB once under a parallel full suite) |
 | Threads: Novitas from start through wizard, Apply, conversion, login and 300 observe rounds | `ThreadBudgetTest` | see below |
 
 `ThreadBudgetTest`, Novitas hybrid, measured with no client running:
@@ -271,7 +273,12 @@ Each change is minimal and has a test:
 - **Apply keeps the dual-write on** until "Looks right". Should an untouched hybrid confirm itself after N days?
 - **Hybrid cutover** is the upgrade time (`acct.fz`). Recipe decisions the engine refuses are counted (`skippedChoices`) but not
   shown.
-- **Novitas recalc gap:** recalc gives 4.18B all time against v1's 25.5B, mostly 793 items with sales but no buy (the three Torva pieces go from +7.3B to −22.6B). The window recommends keep past.
+- **Novitas recalc gap** (resolved, [recalc-gap.md](recalc-gap.md)): recalc gave 4.08B all time against v1's 25.5B
+  because 1.x recipe flips were imported as decisions whose ingredients came from the oldest FIFO lots (the recipe part
+  went from v1's +5.01B to −20.17B). Each flip is now imported on the buys v1 recorded: recalc gives 29.29B (recipes
+  +5.00B, flips +24.29B). What is left is the rule difference between 1.x and 2.0 on plain flips (causal FIFO, sales
+  without a buy left out), +3.75B on Novitas, which still opens the setup window (gap over 10%). TakinaInoue is now
+  within 0.4% and upgrades silently.
 - **"All accounts"** mixes upgraded accounts with 1.x ones. Unresolved counts only cover upgraded accounts.
 
 **Edge cases not covered yet:**

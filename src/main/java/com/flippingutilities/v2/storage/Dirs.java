@@ -1,0 +1,172 @@
+package com.flippingutilities.v2.storage;
+
+import java.io.IOException;
+import java.nio.file.CopyOption;
+import java.util.Iterator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.client.util.Filepath;
+
+/**
+ * Folder moves of whole accounts (conversion swap-in, the post-conversion {@link Repartition}) and the recovery of
+ * what an interrupted one leaves in {@code accounts/} (review recheck N3).
+ * <p>
+ * On Windows a folder can't be renamed while any process holds a file in it open: an antivirus scanning the files
+ * just written is enough. Those holds are short, so a move is retried for {@link #retryMs} before it fails.
+ */
+@Slf4j
+public final class Dirs
+{
+	/** How long a refused folder move is retried (tests shorten it). */
+	static volatile long retryMs = 2000;
+	/** Tests only: a move to a folder it accepts is refused, the way a held file refuses it on Windows. */
+	static volatile java.util.function.BiPredicate<Filepath, Filepath> refuse;
+	private static final long STEP_MS = 100;
+	private static final Pattern LEFTOVER = Pattern.compile("([A-Za-z0-9_-]{1,64})\\.(repartitioned|building)-(\\d+)");
+
+	private Dirs()
+	{
+	}
+
+	/** {@code from.moveTo(to)}, retried while the source is still there and the target isn't (a held file). */
+	public static void move(Filepath from, Filepath to, CopyOption... options) throws IOException
+	{
+		long deadline = System.currentTimeMillis() + retryMs;
+		while (true)
+		{
+			try
+			{
+				java.util.function.BiPredicate<Filepath, Filepath> r = refuse;
+				if (r != null && r.test(from, to))
+				{
+					throw new java.nio.file.AccessDeniedException(from.toString(), to.toString(), "refused by test");
+				}
+				from.moveTo(to, options);
+				return;
+			}
+			catch (IOException e)
+			{
+				if (System.currentTimeMillis() >= deadline || !from.exists() || to.exists())
+				{
+					throw e;
+				}
+				log.debug("move {} -> {} refused ({}), retrying", from, to, e.toString());
+				try
+				{
+					Thread.sleep(STEP_MS);
+				}
+				catch (InterruptedException ie)
+				{
+					Thread.currentThread().interrupt();
+					throw e;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Puts back or removes what an interrupted folder swap left in {@code accounts/}:
+	 * <ul>
+	 *   <li>{@code <hash>.repartitioned-<t>}: the account folder before its transactions were filed by month. When the
+	 *   account folder is missing (the swap stopped between its two renames) it is the account: moved back. Otherwise
+	 *   the swap finished and only its deletion failed: removed.</li>
+	 *   <li>{@code <hash>.building-<t>}: an unfinished build, removed when no client is building that account.</li>
+	 * </ul>
+	 * Each entry is handled on its own; a failure is logged and the entry left for the next start.
+	 *
+	 * @param only one account hash, or null for every account
+	 * @return entries handled
+	 */
+	public static int recoverLeftovers(Filepath accountsDir, String only)
+	{
+		int handled = 0;
+		if (!accountsDir.exists())
+		{
+			return 0;
+		}
+		java.util.List<Filepath> found = new java.util.ArrayList<>();
+		try (Stream<Filepath> files = accountsDir.walk(1))
+		{
+			Iterator<Filepath> it = files.iterator();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				if (!f.equals(accountsDir) && f.isDirectory() && LEFTOVER.matcher(f.getFileName()).matches())
+				{
+					found.add(f);
+				}
+			}
+		}
+		catch (IOException e)
+		{
+			log.warn("couldn't list {} for leftovers", accountsDir, e);
+			return 0;
+		}
+		found.sort(null);
+		for (Filepath f : found)
+		{
+			Matcher m = LEFTOVER.matcher(f.getFileName());
+			if (!m.matches() || (only != null && !only.equals(m.group(1))))
+			{
+				continue;
+			}
+			String hash = m.group(1);
+			try
+			{
+				if ("repartitioned".equals(m.group(2)))
+				{
+					Filepath account = accountsDir.joinSegment(hash);
+					if (!account.exists())
+					{
+						move(f, account);
+						log.info("account {}: put back the folder an interrupted repartition left aside ({})", hash, f.getFileName());
+					}
+					else
+					{
+						f.deleteRecursively();
+						log.info("account {}: removed {} (left by a finished repartition)", hash, f.getFileName());
+					}
+					handled++;
+				}
+				else if (removeUnfinishedBuild(accountsDir, hash, f))
+				{
+					handled++;
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("couldn't recover {}; it stays for the next start", f, e);
+			}
+		}
+		return handled;
+	}
+
+	private static boolean removeUnfinishedBuild(Filepath accountsDir, String hash, Filepath staging) throws IOException
+	{
+		AccountLock lock = AccountLock.acquire(accountsDir, hash + ".build.lock");
+		Object owner = new Object();
+		try
+		{
+			if (!lock.tryLease(owner))
+			{
+				return false; // a client is building this account right now
+			}
+			try
+			{
+				staging.deleteRecursively();
+				log.info("account {}: removed the unfinished build {}", hash, staging.getFileName());
+				return true;
+			}
+			finally
+			{
+				lock.releaseLease(owner);
+			}
+		}
+		finally
+		{
+			lock.close();
+		}
+	}
+}

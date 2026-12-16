@@ -1,11 +1,7 @@
 {
   "_doc": "Owner-curated recipes, merged over osrs-datasets by build_catalog.py. A curated recipe replaces every upstream recipe with the same id (same input and output item sets). Quantities may be integers, decimals or \"a/b\" strings. Item names are only documentation; the builder checks them against a wiki mapping when --mapping is given.",
-  "drop": [
-    {"id": "r:12825>12827", "why": "Reversed upstream recipe: an Arcane spirit shield can't be taken apart, its sigil is attached for good (osrs-datasets lists Creating Arcane sigil from the shield; no other spirit shield has it). It sent sure guesses through the bulk path (v2.0 review)."}
-  ],
-  "aliases": {
-    "r:12825>12827": null
-  },
+  "drop": [],
+  "aliases": {},
   "recipes": [
     {
       "family": "torva",
@@ -153,6 +149,27 @@
       "in": [{"id": 12829, "q": 1, "name": "Spirit shield"}, {"id": 12833, "q": 1, "name": "Holy elixir"}, {"id": 12823, "q": 1, "name": "Spectral sigil"}],
       "out": [{"id": 12821, "q": 1, "name": "Spectral spirit shield"}],
       "note": "Chain: spirit shield + holy elixir -> blessed spirit shield, + sigil"
+    },
+    {
+      "family": "dismantle",
+      "name": "Creating Arcane sigil",
+      "in": [{"id": 12825, "q": 1, "name": "Arcane spirit shield"}],
+      "out": [{"id": 12827, "q": 1, "name": "Arcane sigil"}],
+      "note": "Abbot Langley takes the sigil off; the blessed spirit shield is destroyed (usually done to fortify Elidinis' ward)"
+    },
+    {
+      "family": "dismantle",
+      "name": "Creating Elysian sigil",
+      "in": [{"id": 12817, "q": 1, "name": "Elysian spirit shield"}],
+      "out": [{"id": 12819, "q": 1, "name": "Elysian sigil"}],
+      "note": "Abbot Langley takes the sigil off; the blessed spirit shield is destroyed"
+    },
+    {
+      "family": "dismantle",
+      "name": "Creating Spectral sigil",
+      "in": [{"id": 12821, "q": 1, "name": "Spectral spirit shield"}],
+      "out": [{"id": 12823, "q": 1, "name": "Spectral sigil"}],
+      "note": "Abbot Langley takes the sigil off; the blessed spirit shield is destroyed"
     },
     {
       "family": "rune",

@@ -6,7 +6,10 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerStore;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.GroupRecord;
+import com.flippingutilities.v2.storage.AccountLock;
+import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.Repartition;
 import com.flippingutilities.v2.storage.ProfileStore;
@@ -44,6 +47,11 @@ public final class Migrator
 	public static final String BUILD = "build";
 	public static final String OLDER = "olderThan2";
 	public static final String AUTO = "auto";
+	/**
+	 * Set by {@link #migrate} on the converted account and removed by the runtime once the engine took the account in:
+	 * an account folder still carrying it is what a failed upgrade left (review recheck N3), never an upgraded account.
+	 */
+	public static final String PENDING = "pending";
 
 	public static final class Outcome
 	{
@@ -124,9 +132,43 @@ public final class Migrator
 			baseline = baseline(profile, v1File, gson);
 		}
 		V1Baseline.Result b = baseline.getResult();
+		// what an earlier attempt left behind: an interrupted folder swap, or the journal of an upgrade that failed
+		// after its conversion (Retry must work: review recheck N3)
+		Dirs.recoverLeftovers(profile.accountsDir(), hash);
+		if (unfinished(profile, hash))
+		{
+			setAside(profile, hash, "failed");
+		}
 		MigrationBuild build = new MigrationBuild(mode, b, cutover, carryIn);
 		build.setProgress(progress);
 		ConversionReport report = V1Converter.convert(profile, v1File, hash, displayName, game, build);
+		try
+		{
+			return finish(profile, v1File, hash, mode, cutover, baseline, auto, byMonth, build, report, started);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			// the converted journal is swapped in, but the upgrade didn't finish: never leave it for the next start
+			try
+			{
+				if (profile.accountsDir().joinSegment(hash).exists())
+				{
+					setAside(profile, hash, "failed");
+				}
+			}
+			catch (IOException again)
+			{
+				e.addSuppressed(again); // still marked pending: the next start or Retry sets it aside
+			}
+			throw e;
+		}
+	}
+
+	private static Outcome finish(ProfileStore profile, String v1File, String hash, MigrationMode mode, long cutover,
+		Baseline baseline, boolean auto, boolean byMonth, MigrationBuild build, ConversionReport report, long started)
+		throws IOException
+	{
+		V1Baseline.Result b = baseline.getResult();
 		AccountStore store = profile.account(hash);
 		if (!report.sha256.equals(baseline.getSha()))
 		{
@@ -146,6 +188,7 @@ public final class Migrator
 		m.addProperty(V1_ALL_TIME, b.getAllTime());
 		m.addProperty(ORDERS, b.getOrders());
 		m.addProperty(AUTO, auto);
+		m.addProperty(PENDING, true);
 		MigrationBuild.Summary s = build.summary();
 		JsonObject bj = new JsonObject();
 		bj.addProperty("legacyFlips", s.legacyFlips);
@@ -154,6 +197,9 @@ public final class Migrator
 		bj.addProperty("legacyProfit", s.legacyProfit);
 		bj.addProperty("recipeDecisions", s.recipeDecisions);
 		bj.addProperty("recipeFlipsSkipped", s.recipeFlipsSkipped);
+		bj.addProperty("recipeOutputsDropped", s.recipeOutputsDropped);
+		bj.addProperty("recipeFifoUnits", s.recipeFifoUnits);
+		bj.addProperty("recipeCycleUnits", s.recipeCycleUnits);
 		bj.addProperty("closes", s.closes);
 		bj.addProperty("moves", s.moves);
 		bj.addProperty("invalid", s.invalid);
@@ -216,13 +262,97 @@ public final class Migrator
 			engine.close();
 		}
 		long derived = System.currentTimeMillis() - t0;
-		Repartition.Result r = Repartition.run(profile, hash);
+		Repartition.Result r = null;
+		try
+		{
+			r = Repartition.run(profile, hash);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			// best effort (review recheck N3): the journal as converted is complete and valid, only slower to read (the
+			// past stays in the upgrade month); Repartition put the folder back, or the next start does
+			log.warn("account {}: couldn't file its transactions under their months; the journal stays as converted", hash, e);
+			Dirs.recoverLeftovers(profile.accountsDir(), hash);
+		}
 		AccountStore store = profile.account(hash);
-		if (!store.tryAcquireLease())
+		if (!store.holdsLease() && !store.tryAcquireLease())
 		{
 			throw new IOException("another client took account " + hash + " during its upgrade");
 		}
-		log.info("account {}: first derivation in {} ms, then {}", hash, derived, r);
+		log.info("account {}: first derivation in {} ms, then {}", hash, derived, r == null ? "kept as converted" : r);
+	}
+
+	/** True when {@code accounts/<hash>} is what an upgrade that didn't finish left ({@link #PENDING}). */
+	public static boolean unfinished(ProfileStore profile, String hash)
+	{
+		Filepath f = profile.accountsDir().joinSegment(hash).joinSegment(AccountStore.STATE_FILE);
+		if (!f.exists())
+		{
+			return false;
+		}
+		try (java.io.InputStream in = f.openInputStream())
+		{
+			java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+			byte[] buf = new byte[8192];
+			for (int n; (n = in.read(buf)) > 0; )
+			{
+				bytes.write(buf, 0, n);
+			}
+			JsonObject m = AccountState.parse(bytes.toByteArray()).section("migration");
+			return m.has(PENDING) && m.get(PENDING).getAsBoolean();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return false; // unreadable: not ours to judge (the store's own recovery handles it)
+		}
+	}
+
+	/**
+	 * Moves an unfinished upgrade's account folder to {@code <hash>.<why>-<time>} (kept, never deleted: the v1 file
+	 * stays the source and is upgraded again). Refused while another client holds the account.
+	 */
+	public static void setAside(ProfileStore profile, String hash, String why) throws IOException
+	{
+		profile.closeAccount(hash);
+		Filepath dir = profile.accountsDir().joinSegment(hash);
+		// a client converting or repartitioning this account holds its build lock (and lets go of the lease while it
+		// swaps folders): held through the move, outside the folder
+		AccountLock build = AccountLock.acquire(profile.accountsDir(), hash + ".build.lock");
+		Object owner = new Object();
+		try
+		{
+			if (!build.tryLease(owner))
+			{
+				throw new IOException("another client is upgrading account " + hash);
+			}
+			try
+			{
+				AccountLock lock = AccountLock.acquire(dir);
+				try
+				{
+					if (!lock.tryLease(owner))
+					{
+						throw new IOException("another client holds account " + hash);
+					}
+					lock.releaseLease(owner);
+				}
+				finally
+				{
+					lock.close(); // before the move: an open file in the folder refuses it on Windows
+				}
+				Filepath aside = profile.accountsDir().joinSegment(hash + "." + why + "-" + profile.options().now());
+				Dirs.move(dir, aside);
+				log.warn("account {}: the journal of an upgrade that didn't finish was moved to {}", hash, aside.getFileName());
+			}
+			finally
+			{
+				build.releaseLease(owner);
+			}
+		}
+		finally
+		{
+			build.close();
+		}
 	}
 
 	/** A journal store showing one account only (the throwaway engine of {@link #fileByMonth} writes nowhere else). */
