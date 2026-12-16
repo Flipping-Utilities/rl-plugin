@@ -128,6 +128,25 @@ public final class LedgerEngine implements AutoCloseable
 	private volatile LedgerSnapshot snapshot = LedgerSnapshot.EMPTY;
 	public final Stats stats = new Stats();
 
+	/**
+	 * Read-only: another RuneLite client writes this profile's journals (docs/v2/multi-client.md). The engine then
+	 * journals nothing and saves no derived state: it follows the writer's lines ({@link #follow}) and derives what it
+	 * shows from them. Commands that journal ask the {@link WriteGate} first, which may make this client the writer.
+	 */
+	private volatile boolean readOnly;
+	private volatile WriteGate gate;
+	/** Recalculations that found a divergence while read-only (lines the writer hasn't journaled yet, or a crash). */
+	private long readOnlyDivergences;
+
+	/**
+	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
+	 * write (after {@link #setReadOnly}{@code (false)}), or throws why it can't.
+	 */
+	public interface WriteGate
+	{
+		void acquire() throws IOException;
+	}
+
 	// ------------------------------------------------------------------ ledger-thread state
 
 	private Ledger hot;
@@ -179,6 +198,80 @@ public final class LedgerEngine implements AutoCloseable
 		return snapshot;
 	}
 
+	/** See {@link #readOnly}. Ledger thread, or before the engine opens. */
+	public void setReadOnly(boolean readOnly)
+	{
+		this.readOnly = readOnly;
+	}
+
+	public boolean isReadOnly()
+	{
+		return readOnly;
+	}
+
+	public void setWriteGate(WriteGate gate)
+	{
+		this.gate = gate;
+	}
+
+	/** Recalculations that found stored transactions to repair while read-only (status, tests). */
+	public long readOnlyDivergences()
+	{
+		return readOnlyDivergences;
+	}
+
+	/**
+	 * Lines another client journaled in an account (read by {@code AccountStore.poll}), applied without journaling
+	 * anything: choices and trades are restored, transactions taken as stored, and the books of the items they concern
+	 * recalculated from the journal (the open path's refresh, so the result equals a fresh open). An account this
+	 * engine doesn't know yet (just upgraded by the writer) is read whole.
+	 */
+	public CompletableFuture<LedgerSnapshot> follow(String account, List<StoredRecord> lines)
+	{
+		return run(() -> {
+			doFollow(account, lines);
+			return publish();
+		});
+	}
+
+	/** Group records another client journaled in the profile journal (see {@link #follow}). */
+	public CompletableFuture<LedgerSnapshot> followProfile(List<StoredRecord> lines)
+	{
+		return run(() -> {
+			Set<String> affected = new LinkedHashSet<>();
+			for (StoredRecord s : lines)
+			{
+				if (s.getRecord() instanceof GroupRecord)
+				{
+					GroupRecord g = (GroupRecord) s.getRecord();
+					affected.addAll(g.getMembers());
+					affected.addAll(cluster(g.getMembers()));
+					hot.restoreChoice(g);
+					affected.addAll(cluster(affected));
+				}
+			}
+			affected.retainAll(accounts);
+			if (!affected.isEmpty())
+			{
+				rebuildCluster(affected);
+			}
+			return publish();
+		});
+	}
+
+	/**
+	 * Journals facts that were recorded elsewhere with their own arrival times (an account's inbox: the player client
+	 * recorded them, this client writes the journal), in order, and applies them like {@link #append}.
+	 */
+	public CompletableFuture<List<StoredRecord>> appendAt(String account, List<? extends LedgerRecord> records,
+		List<Long> arrivals)
+	{
+		return run(() -> {
+			ensureWritable();
+			return doAppend(account, records, arrivals, null);
+		});
+	}
+
 	public void addListener(Consumer<LedgerSnapshot> l)
 	{
 		listeners.add(l);
@@ -205,7 +298,10 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	public CompletableFuture<List<StoredRecord>> append(String account, List<? extends LedgerRecord> records)
 	{
-		return run(() -> doAppend(account, records, null, null));
+		return run(() -> {
+			ensureWritable();
+			return doAppend(account, records, null, null);
+		});
 	}
 
 	/**
@@ -215,6 +311,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<List<StoredRecord>> appendRemote(String account, List<StoredRecord> lines)
 	{
 		return run(() -> {
+			ensureWritable();
 			Map<String, String> remote = new HashMap<>();
 			List<LedgerRecord> recs = new ArrayList<>();
 			List<Long> arrivals = new ArrayList<>();
@@ -244,6 +341,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<Preview> apply(String account, LedgerRecord choice, int... items)
 	{
 		return run(() -> {
+			ensureWritable();
 			Preview p = doCommand(account, choice, now(), true, items, null);
 			publish();
 			return p;
@@ -266,6 +364,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<Preview> applyAll(String account, List<? extends LedgerRecord> choices, int... items)
 	{
 		return run(() -> {
+			ensureWritable();
 			Preview p = doBatch(account, choices, now(), true, items);
 			publish();
 			return p;
@@ -397,6 +496,15 @@ public final class LedgerEngine implements AutoCloseable
 		}
 	}
 
+	/** Test hook for a killed process: the ledger thread stops now, nothing is saved. */
+	public void abandonForTest()
+	{
+		if (thread != null)
+		{
+			thread.shutdownNow();
+		}
+	}
+
 	/**
 	 * Runs any work on the ledger thread (the single writer of the profile's journals, records.md §15): W3 runs its
 	 * storage calls (fill coalescing, v1 dual-write, migration) here. Engine commands called from inside run inline.
@@ -437,6 +545,24 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		return Collections.unmodifiableList(out);
+	}
+
+	/** Before a command that journals: a read-only engine asks the gate (which may make this client the writer). */
+	private void ensureWritable() throws IOException
+	{
+		if (!readOnly)
+		{
+			return;
+		}
+		WriteGate g = gate;
+		if (g != null)
+		{
+			g.acquire();
+		}
+		if (readOnly)
+		{
+			throw new IllegalStateException("another RuneLite client writes this profile's history; try again in a moment");
+		}
 	}
 
 	private <T> CompletableFuture<T> run(Callable<T> c)
@@ -620,6 +746,12 @@ public final class LedgerEngine implements AutoCloseable
 
 	private void doFlush() throws IOException
 	{
+		if (readOnly)
+		{
+			// the writer client saves derived state; this one rebuilds its view from the journal on open
+			dirty.clear();
+			return;
+		}
 		for (String a : new ArrayList<>(dirty))
 		{
 			String scope = hot.scopeFor(a);
@@ -644,6 +776,79 @@ public final class LedgerEngine implements AutoCloseable
 				.engineState(EngineStateCodec.encode(hot, keys, a, ties)).build();
 			store.saveDerived(a, d);
 			dirty.remove(a);
+		}
+	}
+
+	private void doFollow(String a, List<StoredRecord> lines) throws IOException
+	{
+		if (!accounts.contains(a))
+		{
+			// an account the writer just created (an upgrade): read it whole
+			accounts.add(a);
+			rebuildCluster(cluster(Collections.singleton(a)));
+			return;
+		}
+		Set<Integer> tail = new TreeSet<>();
+		boolean wide = false;
+		long maxPos = lastPosition.getOrDefault(a, 0L);
+		Set<Long> held = null;
+		for (StoredRecord s : lines)
+		{
+			LedgerRecord r = s.getRecord();
+			if (r instanceof HeaderRecord || r instanceof UnknownRecord)
+			{
+				continue;
+			}
+			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+			{
+				if (held == null)
+				{
+					held = new HashSet<>();
+					for (Held h : choices)
+					{
+						if (h.account.equals(a))
+						{
+							held.add(h.line.getPosition());
+						}
+					}
+				}
+				// a group change followed first may have rebuilt the account from disk, this line included
+				if (held.add(s.getPosition()))
+				{
+					choices.add(new Held(a, s));
+				}
+				hot.restoreChoice(r);
+				// account records (freeze cutover) and choices on no item concern the whole account
+				wide |= r instanceof AccountRecord || s.getItems().length == 0;
+			}
+			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+			{
+				hot.restoreChoice(r);
+			}
+			noteTie(r, s.getItems());
+			noteJournaled(r, s.getItems());
+			for (int i : s.getItems())
+			{
+				tail.add(i);
+			}
+			maxPos = Math.max(maxPos, s.getPosition());
+		}
+		lastPosition.put(a, maxPos);
+		Set<String> accts = cluster(Collections.singleton(a));
+		if (wide)
+		{
+			rebuildCluster(accts);
+			return;
+		}
+		if (tail.isEmpty())
+		{
+			return;
+		}
+		for (Set<Integer> comp : components(accts, tail))
+		{
+			Comp c = buildComponent(accts, comp);
+			repair(c);
+			reseed(c);
 		}
 	}
 
@@ -1000,6 +1205,10 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			return lines;
 		}
+		if (readOnly)
+		{
+			throw new IllegalStateException("read-only: another RuneLite client writes this profile's history");
+		}
 		List<StoredRecord> done = store.append(account, lines);
 		for (StoredRecord s : done)
 		{
@@ -1218,6 +1427,14 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty())
 		{
+			return;
+		}
+		if (readOnly)
+		{
+			// the writer journals the repair (or already did, in lines not followed yet): this view shows the derivation
+			readOnlyDivergences++;
+			log.debug("read-only: {} stored transactions not derived, {} missing, items {}", c.rec.orphanIds.size(),
+				c.rec.missing.size(), c.items);
 			return;
 		}
 		stats.repairs += c.rec.orphanIds.size() + c.rec.missing.size();
