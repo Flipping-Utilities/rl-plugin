@@ -26,149 +26,22 @@
 
 package com.flippingutilities.ui.widgets;
 
-import com.flippingutilities.ui.uiutilities.Icons;
 import com.flippingutilities.utilities.Constants;
-import net.runelite.api.Client;
-import net.runelite.api.FontID;
-import net.runelite.api.VarClientStr;
-import net.runelite.api.gameval.InterfaceID;
-import net.runelite.api.gameval.VarClientID;
-import net.runelite.api.widgets.JavaScriptCallback;
-import net.runelite.api.widgets.Widget;
-import net.runelite.api.widgets.WidgetPositionMode;
-import net.runelite.api.widgets.WidgetSizeMode;
-import net.runelite.api.widgets.WidgetTextAlignment;
-import net.runelite.api.widgets.WidgetType;
 
-import javax.swing.JOptionPane;
-import javax.swing.SwingUtilities;
-
-public class OfferEditor {
-    private final Client client;
-    private Widget bottomText;
-    private Widget nonWikiText;
-    private Widget wikiText;
+/**
+ * What is left of the 1.x chatbox offer editor. Its red "set to your insta buy/sell" lines came from margin checks,
+ * which 2.0 removes; the price/quantity chips of {@code com.flippingutilities.v2.ingame.OfferSetupStripOverlay}
+ * replace them, and {@code GeClient.setPromptValue} is now the single place that types into the GE prompt.
+ * <p>
+ * Automation boundary (unchanged from 1.x, now documented): the plugin only ever sets the text of a GE prompt the
+ * user opened, in response to the user's own key press or click on one of its widgets. It never presses Enter,
+ * clicks, opens menus or submits offers.
+ */
+public final class OfferEditor {
+    private OfferEditor() {
+    }
 
     public static boolean isNumericInputMode(int inputMode) {
         return inputMode == Constants.MESLAYER_MODE_INT_INPUT || inputMode == Constants.MESLAYER_MODE_LONG_INPUT;
     }
-
-    public OfferEditor(Widget parent, Client client) {
-        this.client = client;
-
-        if (parent == null) {
-            return;
-        }
-
-        bottomText = parent.createChild(-1, WidgetType.TEXT);
-        nonWikiText = parent.createChild(-1, WidgetType.TEXT);
-        wikiText = parent.createChild(-1, WidgetType.TEXT);
-
-        prepareTextWidget(nonWikiText, WidgetTextAlignment.LEFT, WidgetPositionMode.ABSOLUTE_TOP, 5, 10);
-        prepareTextWidget(wikiText, WidgetTextAlignment.LEFT, WidgetPositionMode.ABSOLUTE_TOP, 20, 10);
-        prepareTextWidget(bottomText, WidgetTextAlignment.CENTER, WidgetPositionMode.ABSOLUTE_BOTTOM, 5, 0);
-    }
-
-
-    private void prepareTextWidget(Widget widget, int xAlignment, int yMode, int yOffset, int xOffset) {
-        widget.setTextColor(0x800000);
-        widget.setFontId(FontID.VERDANA_11_BOLD);
-        widget.setYPositionMode(yMode);
-        widget.setOriginalX(xOffset);
-        widget.setOriginalY(yOffset);
-        widget.setOriginalHeight(20);
-        widget.setXTextAlignment(xAlignment);
-        widget.setWidthMode(WidgetSizeMode.MINUS);
-        widget.setHasListener(true);
-        widget.setOnMouseRepeatListener((JavaScriptCallback) ev -> widget.setTextColor(0xFFFFFF));
-        widget.setOnMouseLeaveListener((JavaScriptCallback) ev -> widget.setTextColor(0x800000));
-        widget.revalidate();
-    }
-
-    public void showQuantityWidgets(int quantity) {
-        bottomText.setText("OR click this to use the price editor hotkeys for more flexibility!");
-        bottomText.setAction(1, "pic");
-        bottomText.setOnOpListener((JavaScriptCallback) ev -> {
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(null, Icons.QUANTITY_EDITOR_PIC);
-            });
-        });
-
-        nonWikiText.setText("set to remaining GE limit: " + quantity);
-        nonWikiText.setAction(1, "Set quantity");
-        nonWikiText.setOnOpListener((JavaScriptCallback) ev ->
-        {
-            client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(quantity + "*");
-            client.setVarcStrValue(VarClientStr.INPUT_TEXT, String.valueOf(quantity));
-        });
-    }
-
-    public void showInstaSellPrices(long instaSellPrice, long wikiInstaSellPrice) {
-        bottomText.setText("OR click this to use the price editor hotkeys for more flexibility!");
-        bottomText.setAction(1, "pic");
-        bottomText.setOnOpListener((JavaScriptCallback) ev -> {
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(null, Icons.PRICE_EDITOR_PIC);
-            });
-        });
-
-        if (instaSellPrice != 0) {
-            nonWikiText.setText("set to your insta sell: " + String.format("%,d", instaSellPrice) + " gp");
-            nonWikiText.setAction(0, "Set price");
-            nonWikiText.setOnOpListener((JavaScriptCallback) ev ->
-            {
-                client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(instaSellPrice + "*");
-                client.setVarcStrValue(VarClientID.MESLAYERINPUT, String.valueOf(instaSellPrice));
-            });
-        } else {
-            nonWikiText.setText("no sell tracked");
-        }
-
-        if (wikiInstaSellPrice != 0) {
-            wikiText.setText("set to wiki insta sell: " + String.format("%,d", wikiInstaSellPrice) + " gp");
-            wikiText.setAction(1, "Set wiki price");
-            wikiText.setOnOpListener((JavaScriptCallback) ev ->
-            {
-                client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(wikiInstaSellPrice + "*");
-                client.setVarcStrValue(VarClientID.MESLAYERINPUT, String.valueOf(wikiInstaSellPrice));
-            });
-        } else {
-            wikiText.setText("No wiki data");
-        }
-    }
-
-    public void showInstaBuyPrices(long instaBuyPrice, long wikiInstaBuyPrice) {
-        bottomText.setText("OR click this to use the price editor hotkeys for more flexibility!");
-        bottomText.setAction(1, "pic");
-        bottomText.setOnOpListener((JavaScriptCallback) ev -> {
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(null, Icons.PRICE_EDITOR_PIC);
-            });
-        });
-
-        if (instaBuyPrice != 0) {
-            nonWikiText.setText("set to your insta buy: " + String.format("%,d", instaBuyPrice) + " gp");
-            nonWikiText.setAction(0, "Set price");
-            nonWikiText.setOnOpListener((JavaScriptCallback) ev ->
-            {
-                client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(instaBuyPrice + "*");
-                client.setVarcStrValue(VarClientStr.INPUT_TEXT, String.valueOf(instaBuyPrice));
-            });
-        } else {
-            nonWikiText.setText("no buy tracked");
-        }
-
-        if (wikiInstaBuyPrice != 0) {
-            wikiText.setText("set to wiki insta buy: " + String.format("%,d", wikiInstaBuyPrice) + " gp");
-            wikiText.setAction(1, "Set wiki price");
-            wikiText.setOnOpListener((JavaScriptCallback) ev ->
-            {
-                client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(wikiInstaBuyPrice + "*");
-                client.setVarcStrValue(VarClientStr.INPUT_TEXT, String.valueOf(wikiInstaBuyPrice));
-            });
-        } else {
-            wikiText.setText("No wiki data");
-        }
-    }
-
 }
