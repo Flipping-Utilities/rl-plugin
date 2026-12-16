@@ -3,7 +3,7 @@ name: Build and Plugin Hub checks
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, v2/main]
   workflow_dispatch:
 
 permissions:
