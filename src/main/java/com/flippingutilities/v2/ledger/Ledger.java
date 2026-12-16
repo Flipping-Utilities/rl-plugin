@@ -1,0 +1,3193 @@
+package com.flippingutilities.v2.ledger;
+
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.ApplyTo;
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.GroupRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.MovementKind;
+import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.PolicyType;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.ProducedMode;
+import com.flippingutilities.v2.model.RecipeNode;
+import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.Rule;
+import com.flippingutilities.v2.model.Shares;
+import com.flippingutilities.v2.model.SuggestionRecord;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.TxState;
+import com.flippingutilities.v2.model.VoidRecord;
+import com.flippingutilities.v2.model.WriteoffMode;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * The v2 matching core (docs/v2/records.md): facts and choices in, locked transactions out.
+ *
+ * <p>Not thread-safe: owned by the ledger thread ({@link LedgerEngine}). One instance holds the books it was given;
+ * the engine gives it either everything (rebuild, tests) or the hot state plus hydrated books.</p>
+ *
+ * <p>How it matches:</p>
+ * <ul>
+ *   <li><b>In order</b> (the common case): a fact later than every outflow already matched in its book is processed
+ *   at the frontier: an inflow becomes a lot (or is used up by a consumed rule, or closes open shorts), an outflow is
+ *   matched by causal FIFO over its sell pools.</li>
+ *   <li><b>Recalculation</b> ({@link #rematch}): every non-legacy transaction of the affected books from an order key
+ *   on is released, lots are restored to their state at that key, decisions' explicit units are <b>reserved</b> first
+ *   and the events are replayed in time order (reservations → causal FIFO). The result is diffed against what was
+ *   active: identical transactions keep their id (nothing journaled), the rest is voided / written. Decisions,
+ *   reverts, policies, rules and late data within the auto window all go through this one path, so undo restores
+ *   exactly and a rematch equals the time-ordered replay.</li>
+ *   <li><b>Late data beyond the window</b>: known pairings stay; a late inflow funds missing buys after it and a
+ *   rematch suggestion is raised.</li>
+ * </ul>
+ */
+public final class Ledger
+{
+	public static final long DAY_MS = 86_400_000L;
+	public static final String PV_FIFO = "fifo@1";
+	public static final String PV_SHORT = "short@1";
+
+	// ------------------------------------------------------------------ settings
+
+	private final long autoRematchWindowMs;
+	private final IdSource ids;
+	private final PriceSource prices;
+
+	// ------------------------------------------------------------------ state
+
+	private final Map<String, TradeRecord> trades = new HashMap<>();
+	private final Map<String, Src> srcs = new HashMap<>();
+	private final Map<String, Book> books = new HashMap<>();
+	/** Active transactions by id. */
+	private final Map<String, Tx> active = new LinkedHashMap<>();
+	private final Map<String, AccountRecord> accounts = new LinkedHashMap<>();
+	private final Map<String, GroupRecord> groups = new LinkedHashMap<>();
+	private final Map<String, String> scopeOfAccount = new HashMap<>();
+	/** Non-deleted policies, oldest write first. */
+	private final LinkedHashMap<String, PolicyRecord> policies = new LinkedHashMap<>();
+	/** Latest version of every decision, in first-seen (journal) order. */
+	private final LinkedHashMap<String, DecisionRecord> decisions = new LinkedHashMap<>();
+	private final Map<String, Integer> decisionOrder = new HashMap<>();
+	/** Unpinned decisions dropped by a later rematch. */
+	private final Set<String> dropped = new HashSet<>();
+	/** Units consumed under each merch_next policy (from active transactions with pv policy:id). */
+	private final Map<String, Long> merchProgress = new HashMap<>();
+	/** Movements the engine wrote (craft lots, transfer legs), by id, as last journaled. */
+	private final Map<String, MovementRecord> engineMovements = new HashMap<>();
+	/** Movement ids of facts already seen (an upsert of the same id edits). */
+	private final Map<String, MovementRecord> movements = new HashMap<>();
+
+	// ------------------------------------------------------------------ per command
+
+	private long now;
+	private final List<Tx> cmdCreated = new ArrayList<>();
+	private final List<Tx> cmdDeactivated = new ArrayList<>();
+	private String cmdWhy = "rematch";
+	private String cmdBy;
+	/** Craft lots created during a replay with an available time before the events already processed. */
+	private final List<Src> lateLots = new ArrayList<>();
+	/** Decision reservations in force during a replay: decision id → reserved segments. */
+	private final Map<String, List<Seg>> reservations = new HashMap<>();
+	private boolean replaying;
+
+	public final Stats stats = new Stats();
+
+	public static final class Stats
+	{
+		public long facts;
+		public long fastPath;
+		public long lateAuto;
+		public long lateLocked;
+		public long rematches;
+		public long replayedEvents;
+		public long gapFills;
+	}
+
+	public Ledger()
+	{
+		this(DAY_MS, IdSource.random(), PriceSource.NONE);
+	}
+
+	public Ledger(long autoRematchWindowMs, IdSource ids, PriceSource prices)
+	{
+		this.autoRematchWindowMs = autoRematchWindowMs;
+		this.ids = ids;
+		this.prices = prices;
+	}
+
+	// ================================================================== commands
+
+	/**
+	 * Applies one journal line (a fact or a choice) that arrived at {@code arrivedAt}. Returns the records the engine
+	 * derived (voids, engine movements, transactions), to be journaled right after the line. Transactions/voids in the
+	 * input are ignored (they are this engine's own output). Throws {@link LedgerException} for a decision that cannot
+	 * apply; then nothing changed.
+	 *
+	 * @param journalAccount the account whose journal the line belongs to (fills in a missing {@code ac})
+	 */
+	public List<LedgerRecord> apply(String journalAccount, LedgerRecord r, long arrivedAt)
+	{
+		now = arrivedAt;
+		cmdCreated.clear();
+		cmdDeactivated.clear();
+		cmdWhy = "rematch";
+		cmdBy = null;
+		if (r instanceof FillRecord)
+		{
+			onFill(withAccount((FillRecord) r, journalAccount), arrivedAt);
+		}
+		else if (r instanceof TradeRecord)
+		{
+			onTrade(withAccount((TradeRecord) r, journalAccount));
+		}
+		else if (r instanceof MovementRecord)
+		{
+			onMovement(withAccount((MovementRecord) r, journalAccount), arrivedAt);
+		}
+		else if (r instanceof DecisionRecord)
+		{
+			onDecision(withAccount((DecisionRecord) r, journalAccount));
+		}
+		else if (r instanceof PolicyRecord)
+		{
+			onPolicy(withAccount((PolicyRecord) r, journalAccount));
+		}
+		else if (r instanceof AccountRecord)
+		{
+			accounts.put(((AccountRecord) r).getId(), (AccountRecord) r);
+			regroup();
+		}
+		else if (r instanceof GroupRecord)
+		{
+			GroupRecord g = (GroupRecord) r;
+			if (g.isDeleted())
+			{
+				groups.remove(g.getId());
+			}
+			else
+			{
+				groups.put(g.getId(), g);
+			}
+			regroup();
+		}
+		return commit();
+	}
+
+	private static FillRecord withAccount(FillRecord f, String acct)
+	{
+		return f.getAccount() != null || acct == null ? f : f.toBuilder().account(acct).build();
+	}
+
+	private static TradeRecord withAccount(TradeRecord t, String acct)
+	{
+		return t.getAccount() != null || acct == null ? t : t.toBuilder().account(acct).build();
+	}
+
+	private static MovementRecord withAccount(MovementRecord m, String acct)
+	{
+		return m.getAccount() != null || acct == null ? m : m.toBuilder().account(acct).build();
+	}
+
+	private static DecisionRecord withAccount(DecisionRecord d, String acct)
+	{
+		// a rule without an account applies to every account: keep it null
+		return d.getAccount() != null || acct == null || d.getType() == DecisionType.RULE ? d : d.toBuilder().account(acct).build();
+	}
+
+	private static PolicyRecord withAccount(PolicyRecord p, String acct)
+	{
+		return p.getAccount() != null || acct == null ? p : p.toBuilder().account(acct).build();
+	}
+
+	// ------------------------------------------------------------------ facts
+
+	private void onTrade(TradeRecord t)
+	{
+		TradeRecord old = trades.put(t.getId(), t);
+		if (old == null)
+		{
+			// usually the trade line comes first; if its fills came first, apply its flags now
+			List<Src> fills = fillsOf(t.getId());
+			if (!fills.isEmpty() && (fills.get(0).usable != tradeUsable(t.getId()) || t.getPool() != null))
+			{
+				retradeAndRematch(t.getId(), "delete", null);
+			}
+			return;
+		}
+		boolean usableBefore = !old.isExcluded() && !old.isDeleted();
+		boolean usableNow = !t.isExcluded() && !t.isDeleted();
+		if (usableBefore != usableNow || old.getPool() != t.getPool())
+		{
+			retradeAndRematch(t.getId(), "delete", null);
+		}
+	}
+
+	private void retradeAndRematch(String tradeId, String why, String by)
+	{
+		List<Src> fills = fillsOf(tradeId);
+		if (fills.isEmpty())
+		{
+			return;
+		}
+		OKey from = null;
+		Set<Book> bs = new LinkedHashSet<>();
+		for (Src s : fills)
+		{
+			from = from == null ? s.key : OKey.min(from, s.key);
+			bs.add(s.book);
+		}
+		cmdWhy = why;
+		cmdBy = by;
+		for (Src s : fills)
+		{
+			s.usable = tradeUsable(tradeId);
+		}
+		rematch(bs, from);
+	}
+
+	private List<Src> fillsOf(String tradeId)
+	{
+		List<Src> out = new ArrayList<>();
+		for (int seq = 0; ; seq++)
+		{
+			Src s = srcs.get(Refs.fill(tradeId, seq));
+			if (s == null)
+			{
+				// seqs are dense in practice; tolerate one gap
+				if (srcs.get(Refs.fill(tradeId, seq + 1)) == null)
+				{
+					break;
+				}
+				continue;
+			}
+			out.add(s);
+		}
+		return out;
+	}
+
+	private boolean tradeUsable(String tradeId)
+	{
+		TradeRecord t = trades.get(tradeId);
+		boolean usable = t == null || (!t.isExcluded() && !t.isDeleted());
+		DecisionRecord last = null;
+		for (DecisionRecord d : decisions.values())
+		{
+			if (d.isActive() && !dropped.contains(d.getId()) && tradeId.equals(d.getTradeId())
+				&& (d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE))
+			{
+				last = d;
+			}
+		}
+		if (last != null)
+		{
+			usable = last.getOp() == DecisionOp.INCLUDE_TRADE;
+		}
+		return usable;
+	}
+
+	private void onFill(FillRecord f, long arrivedAt)
+	{
+		String ref = f.ref();
+		if (srcs.containsKey(ref))
+		{
+			return; // immutable: a duplicate line changes nothing
+		}
+		stats.facts++;
+		TradeRecord t = trades.get(f.getTradeId());
+		long created = t != null ? t.getCreatedAt() : f.getAtMin();
+		boolean inflow = f.isBuy();
+		OKey key = new OKey(f.orderTime(), inflow ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
+		Src s = new Src(ref, f.getTradeId(), true, f.getAccount(), f.getItemId(), inflow, f.getQty(), f.getSpent(),
+			f.tax(), key, f.getAtMax(), arrivedAt, f.getQuality(), null, null);
+		s.usable = tradeUsable(f.getTradeId());
+		addFact(s);
+	}
+
+	private void onMovement(MovementRecord m, long arrivedAt)
+	{
+		if (m.getOrigin() == Origin.ENGINE)
+		{
+			return; // derived: the engine re-creates it from its producer
+		}
+		MovementRecord old = movements.get(m.getId());
+		if (old != null && RecordCodec.encode(old).equals(RecordCodec.encode(m)))
+		{
+			return;
+		}
+		movements.put(m.getId(), m);
+		if (old != null)
+		{
+			// an edit or delete: replace the source and recalculate from the earlier of both times
+			Src prev = srcs.get(m.ref());
+			Set<Book> bs = new LinkedHashSet<>();
+			OKey from = OKey.MIN;
+			if (prev != null)
+			{
+				bs.add(prev.book);
+				from = prev.key;
+				prev.usable = false;
+				removeSrc(prev);
+			}
+			Src next = m.isDeleted() ? null : movementSrc(m, arrivedAt);
+			if (next != null)
+			{
+				registerSrc(next);
+				bs.add(next.book);
+				from = prev == null ? next.key : OKey.min(from, next.key);
+			}
+			cmdWhy = "delete";
+			if (!bs.isEmpty())
+			{
+				rematch(bs, from);
+			}
+			return;
+		}
+		if (m.isDeleted())
+		{
+			return;
+		}
+		stats.facts++;
+		addFact(movementSrc(m, arrivedAt));
+	}
+
+	private Src movementSrc(MovementRecord m, long arrivedAt)
+	{
+		boolean inflow = m.isInflow();
+		OKey key = new OKey(m.getAt(), inflow ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
+		return new Src(m.ref(), m.getId(), false, m.getAccount(), m.getItemId(), inflow, Math.abs(m.getQty()),
+			m.getValue(), 0, key, m.getAt(), arrivedAt, null, m.getType(), m);
+	}
+
+	/** A new fact: in order → frontier processing; late → auto-recalculate within the window, else lock + suggest. */
+	private void addFact(Src s)
+	{
+		registerSrc(s);
+		if (!s.usable)
+		{
+			return;
+		}
+		Book b = s.book;
+		if (s.key.compareTo(b.lastOutflow) > 0)
+		{
+			stats.fastPath++;
+			process(s);
+			return;
+		}
+		long lateness = s.arrivedAt - s.lateTime;
+		if (lateness <= autoRematchWindowMs)
+		{
+			stats.lateAuto++;
+			cmdWhy = "late";
+			rematch(Collections.singleton(b), s.key);
+			return;
+		}
+		stats.lateLocked++;
+		b.lateFrom = b.lateFrom == null ? s.key : OKey.min(b.lateFrom, s.key);
+		b.lateAnchors.add(s.id);
+		if (s.inflow)
+		{
+			onInflow(s);
+			fillGaps(b, s.key);
+		}
+		else
+		{
+			onOutflow(s);
+		}
+	}
+
+	private void process(Src s)
+	{
+		if (s.inflow)
+		{
+			onInflow(s);
+		}
+		else
+		{
+			onOutflow(s);
+			if (s.key.compareTo(s.book.lastOutflow) > 0)
+			{
+				s.book.lastOutflow = s.key;
+			}
+		}
+	}
+
+	private void registerSrc(Src s)
+	{
+		srcs.put(s.ref, s);
+		Book b = book(scopeOf(s.account), s.item);
+		s.book = b;
+		b.srcs.add(s);
+		if (s.inflow)
+		{
+			s.basePool = resolvePool(s);
+		}
+		Seg seg = new Seg(s, 0, s.qty, s.inflow ? s.basePool : null, s.orderTime);
+		s.segs.add(seg);
+		index(seg);
+	}
+
+	private void removeSrc(Src s)
+	{
+		for (Seg g : s.segs)
+		{
+			unindex(g);
+		}
+		srcs.remove(s.ref);
+		s.book.srcs.remove(s);
+	}
+
+	private Book book(String scope, int item)
+	{
+		return books.computeIfAbsent(Book.key(scope, item), k -> new Book(scope, item));
+	}
+
+	private String scopeOf(String account)
+	{
+		String s = scopeOfAccount.get(account);
+		return s != null ? s : account;
+	}
+
+	private String groupOfScope(String scope)
+	{
+		return scope != null && scope.startsWith("g:") ? scope.substring(2) : null;
+	}
+
+	// ------------------------------------------------------------------ lot index
+
+	private void index(Seg g)
+	{
+		if (!g.indexed && g.free() && g.src.inflow && g.src.usable && g.pool != null && srcs.get(g.src.ref) == g.src)
+		{
+			g.src.book.open.get(g.pool).add(g);
+			g.indexed = true;
+		}
+	}
+
+	private void unindex(Seg g)
+	{
+		if (g.indexed)
+		{
+			g.src.book.open.get(g.pool).remove(g);
+			g.indexed = false;
+		}
+	}
+
+	/**
+	 * Cuts [a, b) out of a source, keeping the index consistent. The segments inside are returned unindexed: the
+	 * caller changes them and must {@link #index} any it leaves free.
+	 */
+	private List<Seg> cut(Src s, long a, long b)
+	{
+		for (Seg g : s.segs)
+		{
+			if (g.to > a && g.from < b)
+			{
+				unindex(g);
+			}
+		}
+		List<Seg> inside = s.cut(a, b);
+		for (Seg g : s.segs)
+		{
+			if (!g.indexed && !containsSame(inside, g))
+			{
+				index(g);
+			}
+		}
+		return inside;
+	}
+
+	private static boolean containsSame(List<Seg> l, Seg g)
+	{
+		for (Seg x : l)
+		{
+			if (x == g)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void merge(Src s)
+	{
+		List<Seg> segs = s.segs;
+		for (int i = segs.size() - 1; i > 0; i--)
+		{
+			Seg a = segs.get(i - 1);
+			Seg b = segs.get(i);
+			if (a.to == b.from && a.sameState(b))
+			{
+				unindex(a);
+				unindex(b);
+				a.to = b.to;
+				segs.remove(i);
+				index(a);
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ events
+
+	private void onInflow(Src s)
+	{
+		if (s.fill)
+		{
+			String consumedBy = consumedBy(s);
+			if (consumedBy != null)
+			{
+				List<Tx.L> legs = new ArrayList<>();
+				for (Seg g : freeSegs(s))
+				{
+					legs.add(new Tx.L(s, g.from, g.to));
+				}
+				if (!legs.isEmpty())
+				{
+					Tx t = newTx(TxKind.WRITEOFF, s.account, s.book, s.key);
+					t.in.addAll(legs);
+					t.writeoffMode = WriteoffMode.LOSS;
+					t.reason = "consumed";
+					t.provenance = consumedBy;
+					t.pool = s.basePool;
+					t.closedAt = s.orderTime;
+					finish(t);
+				}
+				return;
+			}
+			closeShorts(s);
+		}
+	}
+
+	private List<Seg> freeSegs(Src s)
+	{
+		List<Seg> out = new ArrayList<>();
+		for (Seg g : s.segs)
+		{
+			if (g.free())
+			{
+				out.add(g);
+			}
+		}
+		return out;
+	}
+
+	/** The next buy closes open shorts (awaiting re-buy) of its book, oldest first. */
+	private void closeShorts(Src buy)
+	{
+		Book b = buy.book;
+		List<Tx> shorts = null;
+		for (Tx t : b.txs)
+		{
+			if (t.isOpen() && t.eventKey.compareTo(buy.key) < 0 && t.out.get(0).src.book == b)
+			{
+				if (shorts == null)
+				{
+					shorts = new ArrayList<>();
+				}
+				shorts.add(t);
+			}
+		}
+		if (shorts == null)
+		{
+			return;
+		}
+		shorts.sort(Comparator.comparing((Tx t) -> t.eventKey));
+		for (Tx open : shorts)
+		{
+			List<Seg> free = freeSegs(buy);
+			if (free.isEmpty())
+			{
+				return;
+			}
+			long need = open.outQty();
+			List<Tx.L> legs = new ArrayList<>();
+			Pool pool = free.get(0).pool;
+			long got = 0;
+			for (Seg g : free)
+			{
+				if (got == need || g.pool != pool)
+				{
+					break;
+				}
+				long take = Math.min(need - got, g.qty());
+				legs.add(new Tx.L(buy, g.from, g.from + take));
+				got += take;
+			}
+			Tx.L sale = open.out.get(0);
+			String decision = open.shortOf;
+			String pv = open.provenance;
+			deactivate(open);
+			Tx closed = newTx(TxKind.REVERSE, sale.src.account, b, buy.key);
+			closed.in.addAll(legs);
+			closed.out.add(new Tx.L(sale.src, sale.from, sale.from + got));
+			closed.pool = pool;
+			closed.provenance = PV_SHORT;
+			closed.shortOf = decision;
+			closed.openedAt = sale.src.orderTime;
+			closed.closedAt = buy.orderTime;
+			finish(closed);
+			if (got < need)
+			{
+				awaiting(sale.src, sale.from + got, sale.to, decision, pv);
+			}
+		}
+	}
+
+	private Tx awaiting(Src sale, long from, long to, String decision, String pv)
+	{
+		Tx t = newTx(TxKind.REVERSE, sale.account, sale.book, sale.key);
+		t.state = TxState.AWAITING_REBUY;
+		t.method = Method.USER;
+		t.out.add(new Tx.L(sale, from, to));
+		t.provenance = pv;
+		t.shortOf = decision;
+		t.openedAt = sale.orderTime;
+		t.closedAt = sale.orderTime;
+		finish(t);
+		return t;
+	}
+
+	private void onOutflow(Src s)
+	{
+		// ranges not yet covered, split by the decisions that target them (latest decision per unit wins)
+		for (long[] r : uncoveredRanges(s))
+		{
+			long a = r[0];
+			while (a < r[1])
+			{
+				DecisionRecord d = decisionAt(s, a);
+				long b = r[1];
+				// extend while the same decision (or none) applies
+				long e = a + 1;
+				while (e < b && decisionAt(s, e) == d)
+				{
+					e = nextBoundary(s, e, b);
+				}
+				b = Math.min(b, e);
+				if (d == null)
+				{
+					regular(s, a, b, Method.V2, null);
+				}
+				else
+				{
+					applyOutflowDecision(d, s, a, b);
+				}
+				a = b;
+			}
+		}
+	}
+
+	private List<long[]> uncoveredRanges(Src s)
+	{
+		List<long[]> out = new ArrayList<>();
+		for (Seg g : s.segs)
+		{
+			if (g.owner == null)
+			{
+				if (!out.isEmpty() && out.get(out.size() - 1)[1] == g.from)
+				{
+					out.get(out.size() - 1)[1] = g.to;
+				}
+				else
+				{
+					out.add(new long[]{g.from, g.to});
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Next unit after {@code u} where the set of decisions targeting the source may change. */
+	private long nextBoundary(Src s, long u, long limit)
+	{
+		long next = limit;
+		for (DecisionRecord d : targeting(s.ref))
+		{
+			if (d.getFrom() > u && d.getFrom() < next)
+			{
+				next = d.getFrom();
+			}
+			if (d.getTo() > u && d.getTo() < next)
+			{
+				next = d.getTo();
+			}
+		}
+		return next;
+	}
+
+	private DecisionRecord decisionAt(Src s, long unit)
+	{
+		DecisionRecord best = null;
+		for (DecisionRecord d : targeting(s.ref))
+		{
+			if (unit >= d.getFrom() && unit < d.getTo() && isOutflowOp(d.getOp()))
+			{
+				best = d; // targeting() is in journal order: the latest wins
+			}
+		}
+		return best;
+	}
+
+	private static boolean isOutflowOp(DecisionOp op)
+	{
+		return op == DecisionOp.SWAP_REVERSE || op == DecisionOp.SWAP_REGULAR || op == DecisionOp.RECIPE
+			|| op == DecisionOp.PRODUCED;
+	}
+
+	private Map<String, List<DecisionRecord>> byTarget;
+
+	private List<DecisionRecord> targeting(String ref)
+	{
+		if (byTarget == null)
+		{
+			byTarget = new HashMap<>();
+			for (DecisionRecord d : decisions.values())
+			{
+				if (effective(d) && d.getRef() != null && d.getFrom() != null && d.getTo() != null)
+				{
+					byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()).add(d);
+				}
+			}
+		}
+		List<DecisionRecord> l = byTarget.get(ref);
+		return l == null ? Collections.emptyList() : l;
+	}
+
+	private boolean effective(DecisionRecord d)
+	{
+		return d.isActive() && !dropped.contains(d.getId());
+	}
+
+	private void decisionsChanged()
+	{
+		byTarget = null;
+	}
+
+	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */
+	private void regular(Src s, long a, long b, Method method, String decisionPv)
+	{
+		long u = a;
+		TxKind kind = outflowKind(s);
+		{
+			PolicyRecord next = s.fill ? merchNext(s) : null;
+			if (next != null)
+			{
+				long left = next.getCount() - merchProgress.getOrDefault(next.getId(), 0L);
+				if (left > 0)
+				{
+					long took = take(s, u, Math.min(b, u + left), Pool.MERCH, kind, method,
+						decisionPv != null ? decisionPv : "policy:" + next.getId());
+					u += took;
+				}
+			}
+			for (Pool p : sellPools(s))
+			{
+				if (u >= b)
+				{
+					break;
+				}
+				u += take(s, u, b, p, kind, method, decisionPv != null ? decisionPv : PV_FIFO);
+			}
+		}
+		if (u < b && s.fill)
+		{
+			Object[] produced = producedBy(s);
+			if (produced != null)
+			{
+				produced(s, u, b, (ProducedMode) produced[0], null, Method.V2, (String) produced[1]);
+			}
+		}
+	}
+
+	/** Takes up to b - a units by causal FIFO from one pool; writes one transaction; returns the units funded. */
+	private long take(Src s, long a, long b, Pool pool, TxKind kind, Method method, String pv)
+	{
+		List<Tx.L> legs = fifo(s.book, pool, b - a, s.key, null);
+		long got = 0;
+		for (Tx.L l : legs)
+		{
+			got += l.qty();
+		}
+		if (got == 0)
+		{
+			return 0;
+		}
+		Tx t = newTx(kind, s.account, s.book, s.key);
+		t.in.addAll(legs);
+		t.out.add(new Tx.L(s, a, a + got));
+		t.pool = pool;
+		t.method = method;
+		t.provenance = pv;
+		t.closedAt = s.orderTime;
+		if (kind == TxKind.WRITEOFF)
+		{
+			t.writeoffMode = WriteoffMode.LOSS;
+			t.reason = s.movementKind == MovementKind.DROP ? "dropped" : s.movementKind == MovementKind.GIFT ? "gift" : "consumed";
+		}
+		finish(t);
+		return got;
+	}
+
+	/**
+	 * Collects up to {@code need} free units of a pool available before {@code at}, earliest first. The returned legs
+	 * are not owned yet: {@link #finish} assigns them.
+	 */
+	private List<Tx.L> fifo(Book b, Pool pool, long need, OKey at, Set<Seg> skip)
+	{
+		List<Tx.L> legs = new ArrayList<>(1);
+		if (need <= 0)
+		{
+			return legs;
+		}
+		long got = 0;
+		for (Seg g : b.open.get(pool))
+		{
+			if (got >= need)
+			{
+				break;
+			}
+			if (!g.availableFor(at))
+			{
+				break;
+			}
+			if (!g.free())
+			{
+				continue;
+			}
+			long take = Math.min(need - got, g.qty());
+			legs.add(new Tx.L(g.src, g.from, g.from + take));
+			got += take;
+		}
+		return legs;
+	}
+
+	private TxKind outflowKind(Src s)
+	{
+		if (s.fill)
+		{
+			return TxKind.FLIP;
+		}
+		switch (s.movementKind)
+		{
+			case ALCH:
+				return TxKind.ALCH;
+			case PLAYER_TRADE:
+				return TxKind.TRADE;
+			case TRANSFER:
+				return TxKind.TRANSFER;
+			case CONSUMED:
+			case DROP:
+			case GIFT:
+				return TxKind.WRITEOFF;
+			default:
+				return TxKind.FLIP;
+		}
+	}
+
+	private void produced(Src s, long a, long b, ProducedMode mode, Long uv, Method method, String pv)
+	{
+		Tx t = newTx(TxKind.PRODUCED, s.account, s.book, s.key);
+		t.out.add(new Tx.L(s, a, b));
+		t.producedMode = mode;
+		t.method = method;
+		t.provenance = pv;
+		t.closedAt = s.orderTime;
+		if (mode == ProducedMode.MARKET)
+		{
+			t.unitValue = uv != null ? uv : prices.unitValue(s.item, s.orderTime);
+		}
+		finish(t);
+	}
+
+	// ------------------------------------------------------------------ outflow decisions
+
+	private void applyOutflowDecision(DecisionRecord d, Src s, long a, long b)
+	{
+		String pv = "decision:" + d.getId();
+		switch (d.getOp())
+		{
+			case SWAP_REGULAR:
+				regular(s, a, b, Method.USER, pv);
+				break;
+			case PRODUCED:
+				produced(s, a, b, d.getProducedMode() == null ? ProducedMode.NONE : d.getProducedMode(), d.getUnitValue(),
+					Method.USER, pv);
+				break;
+			case SWAP_REVERSE:
+				swapReverse(d, s, a, b);
+				break;
+			case RECIPE:
+				recipe(d, s, a, b);
+				break;
+			default:
+				regular(s, a, b, Method.V2, null);
+		}
+	}
+
+	private void swapReverse(DecisionRecord d, Src sale, long a, long b)
+	{
+		String pv = "decision:" + d.getId();
+		// the buy a regular flip would have used is displaced to Kept (decision 6)
+		long need = b - a;
+		for (Pool p : sellPools(sale))
+		{
+			if (need <= 0)
+			{
+				break;
+			}
+			for (Tx.L l : fifo(sale.book, p, need, sale.key, null))
+			{
+				for (Seg g : cut(l.src, l.from, l.to))
+				{
+					unindex(g);
+					g.pool = Pool.PERSONAL;
+					index(g);
+				}
+				merge(l.src);
+				sale.book.poolEvents.add(new Book.PoolEvent(sale.key, l.src, l.from, l.to, Pool.PERSONAL, null, d.getId()));
+				need -= l.qty();
+			}
+		}
+		// the re-buys reserved for this decision fund the reverse flip; the rest waits for a re-buy
+		List<Tx.L> legs = takeReserved(d.getId(), b - a);
+		long got = 0;
+		long rebuyAt = Long.MIN_VALUE;
+		Pool pool = null;
+		for (Tx.L l : legs)
+		{
+			got += l.qty();
+			rebuyAt = Math.max(rebuyAt, l.src.orderTime);
+			pool = pool == null ? segPool(l) : pool;
+		}
+		if (got > 0)
+		{
+			Tx t = newTx(TxKind.REVERSE, sale.account, sale.book, sale.key);
+			t.in.addAll(legs);
+			t.out.add(new Tx.L(sale, a, a + got));
+			t.method = Method.USER;
+			t.provenance = pv;
+			t.pool = pool;
+			t.openedAt = sale.orderTime;
+			t.closedAt = rebuyAt;
+			finish(t);
+		}
+		if (a + got < b)
+		{
+			awaiting(sale, a + got, b, d.getId(), pv);
+		}
+	}
+
+	private Pool segPool(Tx.L l)
+	{
+		for (Seg g : l.src.segs)
+		{
+			if (g.from <= l.from && g.to > l.from)
+			{
+				return g.pool;
+			}
+		}
+		return Pool.FLIP;
+	}
+
+	/** Takes up to {@code n} units reserved by a decision, in reservation order. Unreserves them (owned by finish). */
+	private List<Tx.L> takeReserved(String decisionId, long n)
+	{
+		List<Tx.L> legs = new ArrayList<>();
+		List<Seg> res = reservations.get(decisionId);
+		if (res == null)
+		{
+			return legs;
+		}
+		long got = 0;
+		for (Seg g : res)
+		{
+			if (got >= n)
+			{
+				break;
+			}
+			if (g.owner != null || !decisionId.equals(g.reservedBy))
+			{
+				continue;
+			}
+			long take = Math.min(n - got, g.qty());
+			legs.add(new Tx.L(g.src, g.from, g.from + take));
+			got += take;
+		}
+		for (Tx.L l : legs)
+		{
+			for (Seg g : l.src.cut(l.from, l.to))
+			{
+				g.reservedBy = null;
+			}
+		}
+		return legs;
+	}
+
+	// ------------------------------------------------------------------ recipes
+
+	private final class RecipeBuild
+	{
+		final DecisionRecord d;
+		final Src sale;
+		final List<Tx.L> legs = new ArrayList<>();
+		/** Tree with node leg indices pointing into {@link #legs}. */
+		RecipeNode tree;
+		boolean unknown;
+		long otherCost;
+		long retained;
+		final List<Src> crafts = new ArrayList<>();
+		final List<Tx.L> makes = new ArrayList<>();
+		/** Reserved legs per decision ref index. */
+		final Map<Integer, List<Tx.L>> refLegs = new HashMap<>();
+
+		RecipeBuild(DecisionRecord d, Src sale)
+		{
+			this.d = d;
+			this.sale = sale;
+		}
+	}
+
+	private void recipe(DecisionRecord d, Src sale, long a, long b)
+	{
+		RecipeBuild rb = new RecipeBuild(d, sale);
+		// explicit lots: every unit reserved for the decision, by ref
+		List<Seg> res = reservations.getOrDefault(d.getId(), Collections.emptyList());
+		for (int i = 0; i < d.getRefs().size(); i++)
+		{
+			String ref = d.getRefs().get(i);
+			List<Tx.L> legs = new ArrayList<>();
+			for (Seg g : res)
+			{
+				if (g.src.ref.equals(ref) && g.owner == null && d.getId().equals(g.reservedBy))
+				{
+					legs.add(new Tx.L(g.src, g.from, g.to));
+				}
+			}
+			for (Tx.L l : legs)
+			{
+				for (Seg g : l.src.cut(l.from, l.to))
+				{
+					g.reservedBy = null;
+				}
+			}
+			rb.refLegs.put(i, legs);
+		}
+		long[] used = new long[1];
+		RecipeNode root = d.getTree().toBuilder().qty(b - a).build();
+		NodeCost rc = node(rb, root, used);
+		rb.tree = rc.node;
+		Long cost = null;
+		boolean known = !rb.unknown;
+		long c = 0;
+		for (Tx.L l : rb.legs)
+		{
+			Long v = l.src.value(l.from, l.to);
+			if (v == null)
+			{
+				known = false;
+			}
+			else
+			{
+				c = Math.addExact(c, v);
+			}
+		}
+		if (known)
+		{
+			cost = c;
+		}
+		Tx t = newTx(TxKind.RECIPE, sale.account, sale.book, sale.key);
+		t.in.addAll(rb.legs);
+		t.out.add(new Tx.L(sale, a, b));
+		t.mk.addAll(rb.makes);
+		t.method = Method.USER;
+		t.provenance = "decision:" + d.getId();
+		t.tree = rb.tree;
+		t.otherCost = rb.otherCost;
+		t.retained = known ? rb.retained : 0;
+		long last = sale.orderTime;
+		for (Tx.L l : rb.legs)
+		{
+			last = Math.max(last, l.src.orderTime);
+		}
+		t.closedAt = last;
+		t.costOverride = cost;
+		t.costOverrideSet = true;
+		t.produces.addAll(rb.crafts);
+		finish(t);
+		for (Src craft : rb.crafts)
+		{
+			craft.producer = t;
+			registerCraft(craft);
+		}
+	}
+
+	private static final class NodeCost
+	{
+		RecipeNode node;
+		Long batch;
+		long inputsAt = Long.MIN_VALUE;
+	}
+
+	private NodeCost node(RecipeBuild rb, RecipeNode n, long[] unused)
+	{
+		NodeCost nc = new NodeCost();
+		RecipeNode.RecipeNodeBuilder out = n.toBuilder().clearLegs().clearChildren();
+		Long batch = n.getOtherCost();
+		rb.otherCost += n.getOtherCost();
+		if (n.getLegs().isEmpty() && n.getChildren().isEmpty() && n.getOtherCost() == 0)
+		{
+			// FIFO node: q units of its own item, causal to the sale
+			Book b = book(rb.sale.book.scope, n.getItemId());
+			OKey at = rb.sale.key;
+			List<Tx.L> legs = fifo(b, Pool.FLIP, n.getQty(), at, null);
+			long got = 0;
+			for (Tx.L l : legs)
+			{
+				got += l.qty();
+				out.leg(rb.legs.size());
+				rb.legs.add(l);
+				// own them now so a sibling FIFO node of the same item takes the next units
+				for (Seg g : cut(l.src, l.from, l.to))
+				{
+					g.reservedBy = "recipe:" + rb.d.getId();
+				}
+			}
+			for (Tx.L l : legs)
+			{
+				for (Seg g : l.src.cut(l.from, l.to))
+				{
+					g.reservedBy = null;
+				}
+			}
+			if (got < n.getQty())
+			{
+				rb.unknown = true;
+			}
+			batch = sumValues(legs, batch);
+			for (Tx.L l : legs)
+			{
+				nc.inputsAt = Math.max(nc.inputsAt, l.src.orderTime);
+			}
+			nc.node = out.build();
+			nc.batch = got < n.getQty() ? null : batch;
+			return nc;
+		}
+		for (int i : n.getLegs())
+		{
+			for (Tx.L l : rb.refLegs.getOrDefault(i, Collections.emptyList()))
+			{
+				out.leg(rb.legs.size());
+				rb.legs.add(l);
+				batch = sumValues(Collections.singletonList(l), batch);
+				nc.inputsAt = Math.max(nc.inputsAt, l.src.orderTime);
+			}
+			if (rb.refLegs.getOrDefault(i, Collections.emptyList()).isEmpty())
+			{
+				rb.unknown = true;
+				batch = null;
+			}
+		}
+		for (RecipeNode child : n.getChildren())
+		{
+			NodeCost cc = node(rb, child, unused);
+			out.child(cc.node);
+			nc.inputsAt = Math.max(nc.inputsAt, cc.inputsAt);
+			if (cc.batch == null || batch == null)
+			{
+				batch = null;
+			}
+			else
+			{
+				batch = Math.addExact(batch, Shares.share(cc.batch, 0, child.getQty(), child.batch()));
+			}
+			long rest = child.batch() - child.getQty();
+			if (rest > 0 && child.getLeftover() != null)
+			{
+				Long leftoverCost = cc.batch == null ? null : cc.batch - Shares.share(cc.batch, 0, child.getQty(), child.batch());
+				String id = Refs.id(child.getLeftover());
+				MovementRecord m = MovementRecord.builder().id(id).account(rb.sale.account).itemId(child.getItemId())
+					.qty(rest).value(leftoverCost).type(MovementKind.CRAFT).at(cc.inputsAt == Long.MIN_VALUE ? rb.sale.orderTime : cc.inputsAt)
+					.origin(Origin.ENGINE).build();
+				Src craft = movementSrc(m, now);
+				rb.crafts.add(craft);
+				rb.makes.add(new Tx.L(craft, 0, rest));
+				if (leftoverCost != null)
+				{
+					rb.retained += leftoverCost;
+				}
+			}
+		}
+		nc.node = out.build();
+		nc.batch = batch;
+		return nc;
+	}
+
+	private static Long sumValues(List<Tx.L> legs, Long base)
+	{
+		if (base == null)
+		{
+			return null;
+		}
+		long sum = base;
+		for (Tx.L l : legs)
+		{
+			Long v = l.src.value(l.from, l.to);
+			if (v == null)
+			{
+				return null;
+			}
+			sum = Math.addExact(sum, v);
+		}
+		return sum;
+	}
+
+	private void registerCraft(Src craft)
+	{
+		srcs.put(craft.ref, craft);
+		Book b = book(scopeOf(craft.account), craft.item);
+		craft.book = b;
+		b.srcs.add(craft);
+		craft.basePool = resolvePool(craft);
+		Seg seg = new Seg(craft, 0, craft.qty, craft.inflow ? craft.basePool : null, craft.orderTime);
+		craft.segs.add(seg);
+		index(seg);
+		if (craft.inflow)
+		{
+			lateLots.add(craft);
+		}
+	}
+
+	// ------------------------------------------------------------------ decision events (at the decision time)
+
+	private OKey decisionKey(DecisionRecord d)
+	{
+		return new OKey(d.getMadeAt(), OKey.DECISION, d.getMadeAt(), d.getId(), 0);
+	}
+
+	private static boolean isEventOp(DecisionOp op)
+	{
+		return op == DecisionOp.WRITEOFF || op == DecisionOp.TRANSFER || op == DecisionOp.MOVE;
+	}
+
+	private void onDecisionEvent(DecisionRecord d)
+	{
+		Src s = srcs.get(d.getRef());
+		if (s == null || !s.usable)
+		{
+			return;
+		}
+		String pv = "decision:" + d.getId();
+		OKey at = decisionKey(d);
+		switch (d.getOp())
+		{
+			case MOVE:
+			{
+				for (Seg g : cut(s, d.getFrom(), d.getTo()))
+				{
+					if (g.free())
+					{
+						unindex(g);
+						g.pool = d.getPool();
+						g.avail = d.getMadeAt();
+						index(g);
+						s.book.poolEvents.add(new Book.PoolEvent(at, s, g.from, g.to, d.getPool(), d.getMadeAt(), d.getId()));
+					}
+				}
+				merge(s);
+				break;
+			}
+			case WRITEOFF:
+			{
+				List<Tx.L> legs = takeReserved(d.getId(), Long.MAX_VALUE);
+				if (legs.isEmpty())
+				{
+					return;
+				}
+				Tx t = newTx(TxKind.WRITEOFF, s.account, s.book, at);
+				t.in.addAll(legs);
+				t.method = Method.USER;
+				t.provenance = pv;
+				t.writeoffMode = d.getWriteoffMode();
+				t.reason = d.getReason();
+				t.otherCost = d.getOtherCost() == null ? 0 : d.getOtherCost();
+				t.pool = segPool(legs.get(0));
+				t.closedAt = d.getMadeAt();
+				finish(t);
+				break;
+			}
+			case TRANSFER:
+			{
+				List<Tx.L> legs = takeReserved(d.getId(), Long.MAX_VALUE);
+				if (legs.isEmpty())
+				{
+					return;
+				}
+				long q = 0;
+				Long cost = 0L;
+				for (Tx.L l : legs)
+				{
+					q += l.qty();
+					Long v = l.src.value(l.from, l.to);
+					cost = cost == null || v == null ? null : cost + v;
+				}
+				MovementRecord outM = MovementRecord.builder().id(d.getId() + ".out").account(s.account).itemId(s.item)
+					.qty(-q).value(cost).type(MovementKind.TRANSFER).at(d.getMadeAt()).origin(Origin.ENGINE).build();
+				MovementRecord inM = MovementRecord.builder().id(d.getId() + ".in").account(d.getToAccount()).itemId(s.item)
+					.qty(q).value(cost).type(MovementKind.TRANSFER).at(d.getMadeAt()).origin(Origin.ENGINE).build();
+				Src outS = movementSrc(outM, now);
+				Src inS = movementSrc(inM, now);
+				Tx t = newTx(TxKind.TRANSFER, s.account, s.book, at);
+				t.in.addAll(legs);
+				t.method = Method.USER;
+				t.provenance = pv;
+				t.pool = segPool(legs.get(0));
+				t.closedAt = d.getMadeAt();
+				t.produces.add(outS);
+				t.produces.add(inS);
+				outS.producer = t;
+				inS.producer = t;
+				registerCraft(outS);
+				registerCraft(inS);
+				lateLots.remove(inS); // available from the transfer on: later events see it in order
+				t.out.add(new Tx.L(outS, 0, q));
+				finish(t);
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	// ------------------------------------------------------------------ late lots: fund missing buys after them
+
+	private void fillGaps(Book b, OKey from)
+	{
+		for (Src s : new ArrayList<>(b.srcs.tailSet(probe(from), true)))
+		{
+			if (s.inflow || !s.usable || s.engineMade())
+			{
+				continue;
+			}
+			for (long[] r : uncoveredRanges(s))
+			{
+				long u = r[0];
+				TxKind kind = outflowKind(s);
+				for (Pool p : sellPools(s))
+				{
+					if (u >= r[1])
+					{
+						break;
+					}
+					long got = take(s, u, r[1], p, kind, Method.V2, PV_FIFO);
+					if (got > 0)
+					{
+						stats.gapFills++;
+					}
+					u += got;
+				}
+			}
+		}
+	}
+
+	private static Src probe(OKey k)
+	{
+		return new Src("", "", false, null, 0, true, 0, 0L, 0, k, 0, 0, null, null, null);
+	}
+
+	// ------------------------------------------------------------------ transactions
+
+	private Tx newTx(TxKind kind, String account, Book book, OKey eventKey)
+	{
+		Tx t = new Tx();
+		t.kind = kind;
+		t.account = account;
+		t.group = groupOfScope(book.scope);
+		t.eventKey = eventKey;
+		return t;
+	}
+
+	/** Computes totals and activates the transaction (owns its units). */
+	private void finish(Tx t)
+	{
+		Long cost = 0L;
+		for (Tx.L l : t.in)
+		{
+			Long v = l.src.value(l.from, l.to);
+			cost = cost == null || v == null ? null : Math.addExact(cost, v);
+		}
+		if (t.costOverrideSet)
+		{
+			cost = t.costOverride;
+		}
+		Long proceeds = 0L;
+		long tax = 0;
+		for (Tx.L l : t.out)
+		{
+			Long v = l.src.value(l.from, l.to);
+			proceeds = proceeds == null || v == null ? null : Math.addExact(proceeds, v);
+			tax += l.src.taxShare(l.from, l.to);
+		}
+		Long opened = null;
+		for (Tx.L l : t.in)
+		{
+			opened = opened == null ? l.src.orderTime : Math.min(opened, l.src.orderTime);
+		}
+		if (t.openedAt == null)
+		{
+			t.openedAt = opened;
+		}
+		t.tax = tax;
+		switch (t.kind)
+		{
+			case WRITEOFF:
+				t.cost = cost;
+				t.proceeds = 0L;
+				t.tax = 0;
+				t.profit = t.writeoffMode == WriteoffMode.CLOSE ? Long.valueOf(0) : cost == null ? null : -(cost + t.otherCost);
+				break;
+			case TRANSFER:
+				t.cost = cost;
+				t.proceeds = cost;
+				t.tax = 0;
+				t.profit = cost == null ? null : 0L;
+				break;
+			case PRODUCED:
+				t.proceeds = proceeds;
+				if (proceeds == null)
+				{
+					t.cost = null;
+				}
+				else if (t.producedMode == ProducedMode.NONE)
+				{
+					t.cost = proceeds - tax;
+				}
+				else if (t.producedMode == ProducedMode.ZERO)
+				{
+					t.cost = 0L;
+				}
+				else
+				{
+					t.cost = t.unitValue == null ? null : Math.multiplyExact(t.unitValue, t.outQty());
+				}
+				t.profit = t.cost == null || proceeds == null ? null : proceeds - tax - t.cost;
+				break;
+			case REVERSE:
+				t.proceeds = proceeds;
+				if (t.isOpen())
+				{
+					t.cost = null;
+					t.profit = null;
+				}
+				else
+				{
+					t.cost = cost;
+					t.profit = cost == null || proceeds == null ? null : proceeds - tax - cost;
+				}
+				break;
+			default:
+				t.cost = cost;
+				t.proceeds = proceeds;
+				t.profit = cost == null || proceeds == null ? null : proceeds - tax - cost - t.otherCost + t.retained;
+		}
+		activate(t);
+		cmdCreated.add(t);
+	}
+
+	private void activate(Tx t)
+	{
+		t.active = true;
+		for (Tx.L l : t.in)
+		{
+			for (Seg g : cut(l.src, l.from, l.to))
+			{
+				unindex(g);
+				g.owner = t;
+				g.reservedBy = null;
+			}
+			l.src.book.txs.add(t);
+		}
+		for (Tx.L l : t.out)
+		{
+			for (Seg g : cut(l.src, l.from, l.to))
+			{
+				g.owner = t;
+			}
+			l.src.book.txs.add(t);
+		}
+		if (t.id != null)
+		{
+			active.put(t.id, t);
+		}
+		countPolicy(t, +1);
+	}
+
+	private void countPolicy(Tx t, int sign)
+	{
+		if (t.provenance != null && t.provenance.startsWith("policy:") && t.pool == Pool.MERCH)
+		{
+			merchProgress.merge(t.provenance.substring(7), sign * t.inQty(), Long::sum);
+		}
+	}
+
+	/** Releases a transaction's units (inputs back to lots in the pool they were taken from) and its crafted sources. */
+	private void deactivate(Tx t)
+	{
+		if (!t.active)
+		{
+			return;
+		}
+		t.active = false;
+		countPolicy(t, -1);
+		if (t.id != null)
+		{
+			active.remove(t.id);
+			cmdDeactivated.add(t);
+		}
+		for (Tx.L l : t.in)
+		{
+			for (Seg g : l.src.cut(l.from, l.to))
+			{
+				if (g.owner == t)
+				{
+					g.owner = null;
+					index(g);
+				}
+			}
+			merge(l.src);
+			l.src.book.txs.remove(t);
+		}
+		for (Tx.L l : t.out)
+		{
+			for (Seg g : l.src.cut(l.from, l.to))
+			{
+				if (g.owner == t)
+				{
+					g.owner = null;
+				}
+			}
+			merge(l.src);
+			l.src.book.txs.remove(t);
+		}
+		for (Src p : t.produces)
+		{
+			if (srcs.get(p.ref) == p)
+			{
+				removeSrc(p);
+			}
+		}
+	}
+
+	// ================================================================== recalculation
+
+	/**
+	 * Recalculates the books from an order key on (time-ordered replay with reservations), then journals only the
+	 * difference. The books touched by released transactions are pulled in, and the start moves back until every
+	 * released transaction is re-made by the replay.
+	 */
+	void rematch(Collection<Book> seed, OKey from)
+	{
+		stats.rematches++;
+		Set<Book> bs = new LinkedHashSet<>(seed);
+		OKey t0 = from;
+		Map<String, List<Seg>> candidates = reservationCandidates();
+		Set<Tx> touched;
+		while (true)
+		{
+			touched = new LinkedHashSet<>();
+			for (Book b : bs)
+			{
+				for (Tx t : b.txs)
+				{
+					if (!t.isLegacy() && isTouched(t, t0))
+					{
+						touched.add(t);
+					}
+				}
+			}
+			// decisions replayed from t0 need their reserved units back
+			for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
+			{
+				DecisionRecord d = decisions.get(e.getKey());
+				if (!replayedFrom(d, t0, bs))
+				{
+					continue;
+				}
+				for (Seg g : e.getValue())
+				{
+					for (Seg cur : g.src.segs)
+					{
+						if (cur.owner != null && cur.to > g.from && cur.from < g.to && !cur.owner.isLegacy())
+						{
+							touched.add(cur.owner);
+						}
+					}
+				}
+			}
+			// cascade: consumers of crafted lots whose producer is released
+			boolean grew = true;
+			while (grew)
+			{
+				grew = false;
+				for (Tx t : new ArrayList<>(touched))
+				{
+					for (Src p : t.produces)
+					{
+						for (Seg g : p.segs)
+						{
+							if (g.owner != null && g.owner != t && !g.owner.isLegacy() && touched.add(g.owner))
+							{
+								grew = true;
+							}
+						}
+					}
+				}
+			}
+			boolean changed = false;
+			for (Tx t : touched)
+			{
+				if (t.eventKey.compareTo(t0) < 0)
+				{
+					t0 = t.eventKey;
+					changed = true;
+				}
+				for (Tx.L l : legs(t))
+				{
+					if (bs.add(l.src.book))
+					{
+						changed = true;
+					}
+				}
+			}
+			for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
+			{
+				DecisionRecord d = decisions.get(e.getKey());
+				if (replayedFrom(d, t0, bs))
+				{
+					for (Book b : decisionBooks(d))
+					{
+						if (bs.add(b))
+						{
+							changed = true;
+						}
+					}
+				}
+			}
+			if (!changed)
+			{
+				break;
+			}
+		}
+		final OKey start = t0;
+		for (Tx t : touched)
+		{
+			release(t, start);
+		}
+		rebuildLots(bs, start);
+		reserve(candidates, bs, start);
+		replay(bs, start);
+		clearReservations();
+		for (Book b : bs)
+		{
+			recomputeLastOutflow(b);
+			if (b.lateFrom != null && b.lateFrom.compareTo(start) >= 0)
+			{
+				b.lateFrom = null;
+				b.lateAnchors.clear();
+			}
+		}
+	}
+
+	private static List<Tx.L> legs(Tx t)
+	{
+		List<Tx.L> all = new ArrayList<>(t.in.size() + t.out.size() + t.mk.size());
+		all.addAll(t.in);
+		all.addAll(t.out);
+		all.addAll(t.mk);
+		return all;
+	}
+
+	private static boolean isTouched(Tx t, OKey from)
+	{
+		if (t.eventKey.compareTo(from) >= 0)
+		{
+			return true;
+		}
+		for (Tx.L l : t.in)
+		{
+			if (l.src.key.compareTo(from) >= 0)
+			{
+				return true;
+			}
+		}
+		for (Tx.L l : t.out)
+		{
+			if (l.src.key.compareTo(from) >= 0)
+			{
+				return true;
+			}
+		}
+		for (Tx.L l : t.mk)
+		{
+			if (l.src.key.compareTo(from) >= 0)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Whether a decision's effect is re-made by a replay of {@code bs} from {@code from}. */
+	private boolean replayedFrom(DecisionRecord d, OKey from, Set<Book> bs)
+	{
+		if (d == null || !effective(d))
+		{
+			return false;
+		}
+		Src s = srcs.get(d.getRef());
+		if (s == null || !bs.contains(s.book))
+		{
+			return false;
+		}
+		OKey at = isEventOp(d.getOp()) ? decisionKey(d) : s.key;
+		return at.compareTo(from) >= 0;
+	}
+
+	private List<Book> decisionBooks(DecisionRecord d)
+	{
+		List<Book> out = new ArrayList<>();
+		Src s = d.getRef() == null ? null : srcs.get(d.getRef());
+		if (s != null)
+		{
+			out.add(s.book);
+			if (d.getOp() == DecisionOp.TRANSFER && d.getToAccount() != null)
+			{
+				out.add(book(scopeOf(d.getToAccount()), s.item));
+			}
+			if (d.getOp() == DecisionOp.RECIPE && d.getTree() != null)
+			{
+				collectItems(d.getTree(), out, s.book.scope);
+			}
+		}
+		for (String r : d.getRefs())
+		{
+			Src x = srcs.get(r);
+			if (x != null)
+			{
+				out.add(x.book);
+			}
+		}
+		return out;
+	}
+
+	private void collectItems(RecipeNode n, List<Book> out, String scope)
+	{
+		out.add(book(scope, n.getItemId()));
+		for (RecipeNode c : n.getChildren())
+		{
+			collectItems(c, out, scope);
+		}
+	}
+
+	private void release(Tx t, OKey start)
+	{
+		if (!t.active)
+		{
+			return;
+		}
+		Tx.L sale = PV_SHORT.equals(t.provenance) && !t.out.isEmpty() ? t.out.get(0) : null;
+		String shortOf = t.shortOf;
+		String pv = t.provenance;
+		deactivate(t);
+		if (sale != null && sale.src.key.compareTo(start) < 0 && srcs.get(sale.src.ref) == sale.src)
+		{
+			// the closure of an older short is undone: the short is open again until the replay closes it
+			DecisionRecord d = shortOf == null ? null : decisions.get(shortOf);
+			awaiting(sale.src, sale.from, sale.to, shortOf, d == null ? pv : "decision:" + shortOf);
+		}
+	}
+
+	/** Restores free units' pools to their state at {@code start}: base pool, then pool events before it. */
+	private void rebuildLots(Set<Book> bs, OKey start)
+	{
+		for (Book b : bs)
+		{
+			b.poolEvents.removeIf(e -> e.at.compareTo(start) >= 0);
+			Map<Src, List<Book.PoolEvent>> bySrc = new IdentityHashMap<>();
+			for (Book.PoolEvent e : b.poolEvents)
+			{
+				bySrc.computeIfAbsent(e.src, k -> new ArrayList<>()).add(e);
+			}
+			for (Src s : b.srcs)
+			{
+				if (!s.inflow)
+				{
+					continue;
+				}
+				s.basePool = resolvePool(s);
+				List<Book.PoolEvent> events = bySrc.getOrDefault(s, Collections.emptyList());
+				List<Seg> rebuilt = new ArrayList<>();
+				for (Seg g : s.segs)
+				{
+					unindex(g);
+					if (g.owner != null)
+					{
+						rebuilt.add(g);
+						continue;
+					}
+					// attribute runs over [g.from, g.to)
+					List<Seg> runs = new ArrayList<>();
+					runs.add(new Seg(s, g.from, g.to, s.basePool, s.orderTime));
+					for (Book.PoolEvent e : events)
+					{
+						List<Seg> next = new ArrayList<>();
+						for (Seg r : runs)
+						{
+							if (e.to <= r.from || e.from >= r.to)
+							{
+								next.add(r);
+								continue;
+							}
+							if (r.from < e.from)
+							{
+								next.add(new Seg(s, r.from, e.from, r.pool, r.avail));
+							}
+							long lo = Math.max(r.from, e.from);
+							long hi = Math.min(r.to, e.to);
+							next.add(new Seg(s, lo, hi, e.pool, e.avail != null ? e.avail : r.avail));
+							if (r.to > e.to)
+							{
+								next.add(new Seg(s, e.to, r.to, r.pool, r.avail));
+							}
+						}
+						runs = next;
+					}
+					rebuilt.addAll(runs);
+				}
+				s.segs.clear();
+				s.segs.addAll(rebuilt);
+				for (Seg g : s.segs)
+				{
+					index(g);
+				}
+				merge(s);
+			}
+			for (Src s : b.srcs)
+			{
+				if (!s.inflow)
+				{
+					merge(s);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Units each effective decision reserves (in journal order, so an earlier decision wins a shared re-buy): the
+	 * lowest units of its refs not used by a legacy transaction and not reserved by an earlier decision; write-off /
+	 * transfer reserve their exact target units.
+	 */
+	private Map<String, List<Seg>> reservationCandidates()
+	{
+		Map<String, List<Seg>> out = new LinkedHashMap<>();
+		Map<Src, List<long[]>> taken = new IdentityHashMap<>();
+		for (DecisionRecord d : decisions.values())
+		{
+			if (!effective(d))
+			{
+				continue;
+			}
+			List<Seg> res = new ArrayList<>();
+			switch (d.getOp())
+			{
+				case WRITEOFF:
+				case TRANSFER:
+				{
+					Src s = srcs.get(d.getRef());
+					if (s != null)
+					{
+						res.add(new Seg(s, d.getFrom(), d.getTo(), null, 0));
+						taken.computeIfAbsent(s, k -> new ArrayList<>()).add(new long[]{d.getFrom(), d.getTo()});
+					}
+					break;
+				}
+				case SWAP_REVERSE:
+				case RECIPE:
+				{
+					Src target = srcs.get(d.getRef());
+					if (target == null || d.getRefs().isEmpty())
+					{
+						break;
+					}
+					long need = d.getOp() == DecisionOp.SWAP_REVERSE ? effectiveUnits(d, target) : Long.MAX_VALUE;
+					for (String r : d.getRefs())
+					{
+						Src s = srcs.get(r);
+						if (s == null || !s.inflow || need <= 0)
+						{
+							continue;
+						}
+						List<long[]> busy = new ArrayList<>(taken.getOrDefault(s, Collections.emptyList()));
+						for (Seg g : s.segs)
+						{
+							if (g.owner != null && g.owner.isLegacy())
+							{
+								busy.add(new long[]{g.from, g.to});
+							}
+						}
+						for (long[] free : complement(busy, s.qty))
+						{
+							if (need <= 0)
+							{
+								break;
+							}
+							long take = Math.min(need, free[1] - free[0]);
+							res.add(new Seg(s, free[0], free[0] + take, null, 0));
+							taken.computeIfAbsent(s, k -> new ArrayList<>()).add(new long[]{free[0], free[0] + take});
+							if (need != Long.MAX_VALUE)
+							{
+								need -= take;
+							}
+						}
+					}
+					break;
+				}
+				default:
+					break;
+			}
+			if (!res.isEmpty())
+			{
+				out.put(d.getId(), res);
+			}
+		}
+		return out;
+	}
+
+	private long effectiveUnits(DecisionRecord d, Src target)
+	{
+		long n = 0;
+		for (long u = d.getFrom(); u < d.getTo(); u++)
+		{
+			if (decisionAt(target, u) == d)
+			{
+				n++;
+			}
+			if (n > 1_000_000)
+			{
+				return d.getTo() - d.getFrom();
+			}
+		}
+		return n;
+	}
+
+	private static List<long[]> complement(List<long[]> busy, long q)
+	{
+		busy.sort(Comparator.comparingLong(x -> x[0]));
+		List<long[]> out = new ArrayList<>();
+		long u = 0;
+		for (long[] b : busy)
+		{
+			if (b[0] > u)
+			{
+				out.add(new long[]{u, b[0]});
+			}
+			u = Math.max(u, b[1]);
+		}
+		if (u < q)
+		{
+			out.add(new long[]{u, q});
+		}
+		return out;
+	}
+
+	private void reserve(Map<String, List<Seg>> candidates, Set<Book> bs, OKey start)
+	{
+		reservations.clear();
+		for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
+		{
+			DecisionRecord d = decisions.get(e.getKey());
+			if (!replayedFrom(d, start, bs))
+			{
+				continue;
+			}
+			List<Seg> held = new ArrayList<>();
+			for (Seg c : e.getValue())
+			{
+				if (srcs.get(c.src.ref) != c.src)
+				{
+					continue;
+				}
+				for (Seg g : cut(c.src, c.from, c.to))
+				{
+					if (g.owner == null && g.reservedBy == null)
+					{
+						unindex(g);
+						g.reservedBy = d.getId();
+						held.add(g);
+					}
+				}
+			}
+			reservations.put(d.getId(), held);
+		}
+	}
+
+	private void clearReservations()
+	{
+		for (List<Seg> l : reservations.values())
+		{
+			for (Seg g : l)
+			{
+				if (g.reservedBy != null && g.owner == null)
+				{
+					g.reservedBy = null;
+					index(g);
+				}
+				else
+				{
+					g.reservedBy = null;
+				}
+			}
+		}
+		reservations.clear();
+	}
+
+	private void replay(Set<Book> bs, OKey start)
+	{
+		replaying = true;
+		lateLots.clear();
+		List<Object> events = new ArrayList<>();
+		Map<Object, OKey> keys = new IdentityHashMap<>();
+		for (Book b : bs)
+		{
+			for (Src s : b.srcs.tailSet(probe(start), true))
+			{
+				if (s.usable && !s.engineMade())
+				{
+					events.add(s);
+					keys.put(s, s.key);
+				}
+			}
+		}
+		for (DecisionRecord d : decisions.values())
+		{
+			if (effective(d) && isEventOp(d.getOp()))
+			{
+				Src s = srcs.get(d.getRef());
+				OKey k = decisionKey(d);
+				if (s != null && bs.contains(s.book) && k.compareTo(start) >= 0)
+				{
+					events.add(d);
+					keys.put(d, k);
+				}
+			}
+		}
+		events.sort(Comparator.comparing(keys::get));
+		for (Object e : events)
+		{
+			stats.replayedEvents++;
+			if (e instanceof Src)
+			{
+				Src s = (Src) e;
+				if (s.inflow)
+				{
+					onInflow(s);
+				}
+				else
+				{
+					onOutflow(s);
+				}
+			}
+			else
+			{
+				onDecisionEvent((DecisionRecord) e);
+			}
+		}
+		for (int i = 0; i < lateLots.size(); i++)
+		{
+			Src lot = lateLots.get(i);
+			if (srcs.get(lot.ref) == lot)
+			{
+				fillGaps(lot.book, lot.key);
+			}
+		}
+		lateLots.clear();
+		replaying = false;
+	}
+
+	private void recomputeLastOutflow(Book b)
+	{
+		OKey last = b.floor;
+		for (Iterator<Src> it = b.srcs.descendingIterator(); it.hasNext(); )
+		{
+			Src s = it.next();
+			if (!s.inflow && s.usable && !s.engineMade())
+			{
+				last = OKey.max(last, s.key);
+				break;
+			}
+		}
+		b.lastOutflow = last;
+	}
+
+	// ------------------------------------------------------------------ regroup
+
+	private void regroup()
+	{
+		Map<String, String> next = new HashMap<>();
+		for (GroupRecord g : groups.values())
+		{
+			for (String m : g.getMembers())
+			{
+				next.putIfAbsent(m, "g:" + g.getId());
+			}
+		}
+		Set<String> changedAccounts = new HashSet<>();
+		Set<String> all = new HashSet<>(next.keySet());
+		all.addAll(scopeOfAccount.keySet());
+		for (String a : all)
+		{
+			if (!Objects.equals(next.get(a), scopeOfAccount.get(a)))
+			{
+				changedAccounts.add(a);
+			}
+		}
+		if (changedAccounts.isEmpty())
+		{
+			return;
+		}
+		// membership applies to the whole history: release everything of the old books, re-key, replay from the start
+		Set<Book> old = new LinkedHashSet<>();
+		for (Src s : srcs.values())
+		{
+			if (changedAccounts.contains(s.account))
+			{
+				old.add(s.book);
+			}
+		}
+		for (Book b : old)
+		{
+			for (Tx t : new ArrayList<>(b.txs))
+			{
+				if (!t.isLegacy())
+				{
+					deactivate(t);
+				}
+			}
+		}
+		scopeOfAccount.clear();
+		scopeOfAccount.putAll(next);
+		Set<Book> bs = new LinkedHashSet<>(old);
+		for (Src s : new ArrayList<>(srcs.values()))
+		{
+			if (!changedAccounts.contains(s.account) || s.engineMade())
+			{
+				continue;
+			}
+			Book nb = book(scopeOf(s.account), s.item);
+			if (nb != s.book)
+			{
+				for (Seg g : s.segs)
+				{
+					unindex(g);
+				}
+				s.book.srcs.remove(s);
+				s.book = nb;
+				nb.srcs.add(s);
+				for (Seg g : s.segs)
+				{
+					index(g);
+				}
+			}
+			bs.add(nb);
+		}
+		for (Book b : bs)
+		{
+			b.poolEvents.clear();
+			b.lastOutflow = OKey.MIN;
+		}
+		cmdWhy = "rematch";
+		rebuildLots(bs, OKey.MIN);
+		reserve(reservationCandidates(), bs, OKey.MIN);
+		replay(bs, OKey.MIN);
+		clearReservations();
+		for (Book b : bs)
+		{
+			recomputeLastOutflow(b);
+		}
+	}
+
+	// ------------------------------------------------------------------ choices
+
+	private void onPolicy(PolicyRecord p)
+	{
+		PolicyRecord old = policies.remove(p.getId());
+		if (!p.isDeleted())
+		{
+			policies.put(p.getId(), p);
+		}
+		cmdWhy = "decision";
+		cmdBy = p.getId();
+		OKey from = OKey.MIN;
+		boolean past = p.getApplyTo() == ApplyTo.FUTURE_AND_PAST || (old != null && old.getApplyTo() == ApplyTo.FUTURE_AND_PAST);
+		if (!past)
+		{
+			long sn = p.getSince();
+			if (old != null)
+			{
+				sn = Math.min(sn, old.getSince());
+			}
+			from = timeKey(sn);
+		}
+		Set<Book> bs = booksFor(p.getAccount(), p.getItemId() == null ? null : Collections.singletonList(p.getItemId()));
+		if (old != null && old.getItemId() != null && !Objects.equals(old.getItemId(), p.getItemId()))
+		{
+			bs.addAll(booksFor(old.getAccount(), Collections.singletonList(old.getItemId())));
+		}
+		if (!bs.isEmpty())
+		{
+			rematch(bs, from);
+		}
+	}
+
+	private static OKey timeKey(long t)
+	{
+		return new OKey(t, OKey.INFLOW, Long.MIN_VALUE, "", 0);
+	}
+
+	/** Books of an account (null = every account) and items (null = every item). */
+	private Set<Book> booksFor(String account, List<Integer> items)
+	{
+		Set<Book> out = new LinkedHashSet<>();
+		String scope = account == null ? null : scopeOf(account);
+		for (Book b : books.values())
+		{
+			if ((scope == null || b.scope.equals(scope)) && (items == null || items.isEmpty() || items.contains(b.item)))
+			{
+				out.add(b);
+			}
+		}
+		return out;
+	}
+
+	private void onDecision(DecisionRecord d)
+	{
+		DecisionRecord prev = decisions.get(d.getId());
+		if (prev != null && RecordCodec.encode(prev).equals(RecordCodec.encode(d)))
+		{
+			return;
+		}
+		if (d.getType() == DecisionType.DISMISS || d.getOp() == DecisionOp.NONE)
+		{
+			store(d);
+			return;
+		}
+		boolean revert = prev != null && prev.isActive() && !d.isActive();
+		if (d.isActive() && !revert)
+		{
+			validate(d);
+		}
+		cmdWhy = revert ? "revert" : d.getOp() == DecisionOp.REMATCH ? "rematch" : "decision";
+		cmdBy = d.getId();
+		Set<Book> bs = new LinkedHashSet<>();
+		OKey[] from = {null};
+		if (prev != null && effective(prev))
+		{
+			scope(prev, bs, from);
+		}
+		store(d);
+		if (d.getOp() == DecisionOp.REMATCH && d.isActive())
+		{
+			// unpinned decisions in its scope are dropped and their suggestions re-evaluated
+			List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
+			for (DecisionRecord x : decisions.values())
+			{
+				if (x != d && !x.isPinned() && x.isActive() && x.getRef() != null && x.getOp() != DecisionOp.REMATCH)
+				{
+					Src s = srcs.get(x.getRef());
+					if (s != null && (d.getAccount() == null || s.book.scope.equals(scopeOf(d.getAccount())))
+						&& (items == null || items.contains(s.item)) && (d.getSince() == null || s.orderTime >= d.getSince()))
+					{
+						dropped.add(x.getId());
+					}
+				}
+			}
+			decisionsChanged();
+		}
+		if (d.isActive() || revert)
+		{
+			scope(d, bs, from);
+		}
+		if (d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE)
+		{
+			for (Src s : fillsOf(d.getTradeId()))
+			{
+				s.usable = tradeUsable(d.getTradeId());
+			}
+		}
+		if (!bs.isEmpty() && from[0] != null)
+		{
+			rematch(bs, from[0]);
+		}
+	}
+
+	private void store(DecisionRecord d)
+	{
+		decisionOrder.putIfAbsent(d.getId(), decisionOrder.size());
+		decisions.put(d.getId(), d);
+		decisionsChanged();
+	}
+
+	/** The books a decision touches and the order key its effect starts at. */
+	private void scope(DecisionRecord d, Set<Book> bs, OKey[] from)
+	{
+		switch (d.getOp())
+		{
+			case REMATCH:
+			{
+				List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
+				bs.addAll(booksFor(d.getAccount(), items));
+				lower(from, d.getSince() == null ? OKey.MIN : timeKey(d.getSince()));
+				return;
+			}
+			case POLICY:
+			{
+				Rule r = d.getRule();
+				List<Integer> items = r == null || r.getWhen() == null ? null : r.getWhen().getItems();
+				bs.addAll(booksFor(d.getAccount(), items));
+				boolean past = d.getApplyTo() == ApplyTo.FUTURE_AND_PAST;
+				lower(from, past ? OKey.MIN : timeKey(d.getSince() != null ? d.getSince() : d.getMadeAt()));
+				return;
+			}
+			case POOL_TRADE:
+			case DELETE_TRADE:
+			case INCLUDE_TRADE:
+			{
+				for (Src s : fillsOf(d.getTradeId()))
+				{
+					bs.add(s.book);
+					lower(from, s.key);
+				}
+				return;
+			}
+			default:
+				break;
+		}
+		Src s = d.getRef() == null ? null : srcs.get(d.getRef());
+		if (s == null)
+		{
+			return;
+		}
+		bs.addAll(decisionBooks(d));
+		lower(from, isEventOp(d.getOp()) ? decisionKey(d) : s.key);
+		if (!isEventOp(d.getOp()))
+		{
+			for (String r : d.getRefs())
+			{
+				Src x = srcs.get(r);
+				if (x != null)
+				{
+					lower(from, x.key);
+				}
+			}
+		}
+	}
+
+	private static void lower(OKey[] from, OKey k)
+	{
+		from[0] = from[0] == null ? k : OKey.min(from[0], k);
+	}
+
+	/** A decision must apply cleanly before it is journaled (docs/v2/records.md §10.1). */
+	private void validate(DecisionRecord d)
+	{
+		DecisionOp op = d.getOp();
+		if (op == DecisionOp.REMATCH || op == DecisionOp.POLICY)
+		{
+			return;
+		}
+		if (op == DecisionOp.POOL_TRADE || op == DecisionOp.DELETE_TRADE || op == DecisionOp.INCLUDE_TRADE)
+		{
+			if (!trades.containsKey(d.getTradeId()) && fillsOf(d.getTradeId()).isEmpty())
+			{
+				throw new LedgerException("unknown trade " + d.getTradeId());
+			}
+			return;
+		}
+		Src s = srcs.get(d.getRef());
+		if (s == null)
+		{
+			throw new LedgerException("unknown source " + d.getRef());
+		}
+		if (d.getFrom() < 0 || d.getTo() > s.qty || d.getFrom() >= d.getTo())
+		{
+			throw new LedgerException("units [" + d.getFrom() + "," + d.getTo() + ") out of range for " + d.getRef());
+		}
+		if (!s.usable)
+		{
+			throw new LedgerException(d.getRef() + " belongs to an excluded or deleted trade");
+		}
+		switch (op)
+		{
+			case MOVE:
+			case WRITEOFF:
+			case TRANSFER:
+				if (!s.inflow)
+				{
+					throw new LedgerException(op.wire() + " needs inflow units: " + d.getRef());
+				}
+				for (Seg g : s.segs)
+				{
+					if (g.to > d.getFrom() && g.from < d.getTo() && !g.free())
+					{
+						throw new LedgerException("units of " + d.getRef() + " are not open");
+					}
+				}
+				if (op == DecisionOp.TRANSFER && (d.getToAccount() == null || d.getToAccount().equals(s.account)))
+				{
+					throw new LedgerException("transfer needs another account");
+				}
+				break;
+			case SWAP_REVERSE:
+			case SWAP_REGULAR:
+			case RECIPE:
+			case PRODUCED:
+				if (s.inflow)
+				{
+					throw new LedgerException(op.wire() + " needs outflow units: " + d.getRef());
+				}
+				for (String r : d.getRefs())
+				{
+					Src x = srcs.get(r);
+					if (x == null || !x.inflow || !x.usable)
+					{
+						throw new LedgerException("ref " + r + " is not a usable inflow");
+					}
+					if (op == DecisionOp.SWAP_REVERSE && x.key.compareTo(s.key) <= 0)
+					{
+						throw new LedgerException("a re-buy must come after the sale: " + r);
+					}
+				}
+				if (op == DecisionOp.SWAP_REVERSE && !d.isCascade() && !d.getRefs().isEmpty())
+				{
+					long free = 0;
+					for (String r : d.getRefs())
+					{
+						for (Seg g : srcs.get(r).segs)
+						{
+							if (g.owner == null || coversTarget(g.owner, d))
+							{
+								free += g.qty();
+							}
+						}
+					}
+					if (free < d.getTo() - d.getFrom())
+					{
+						throw new LedgerException("the re-buys are already used by other sales (needs cascade)");
+					}
+				}
+				break;
+			default:
+				break;
+		}
+	}
+
+	private static boolean coversTarget(Tx t, DecisionRecord d)
+	{
+		for (Tx.L l : t.out)
+		{
+			if (l.src.ref.equals(d.getRef()) && l.from < d.getTo() && l.to > d.getFrom())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ------------------------------------------------------------------ pools and policies
+
+	private Pool resolvePool(Src s)
+	{
+		if (s.fill)
+		{
+			Pool tag = null;
+			TradeRecord t = trades.get(s.id);
+			if (t != null && t.getPool() != null)
+			{
+				tag = t.getPool();
+			}
+			for (DecisionRecord d : decisions.values())
+			{
+				if (effective(d) && d.getOp() == DecisionOp.POOL_TRADE && s.id.equals(d.getTradeId()) && d.getPool() != null)
+				{
+					tag = d.getPool();
+				}
+			}
+			if (tag != null)
+			{
+				return tag;
+			}
+		}
+		else if (s.movement != null && s.movement.getPool() != null)
+		{
+			return s.movement.getPool();
+		}
+		DecisionRecord rule = rule(s, PolicyType.POOL);
+		if (rule != null && rule.getRule().getPool() != null)
+		{
+			return rule.getRule().getPool();
+		}
+		PolicyRecord p = policy(s, PolicyType.POOL);
+		return p != null && p.getPool() != null ? p.getPool() : Pool.FLIP;
+	}
+
+	private List<Pool> sellPools(Src s)
+	{
+		DecisionRecord rule = rule(s, PolicyType.SELL);
+		if (rule != null && !rule.getRule().getPools().isEmpty())
+		{
+			return rule.getRule().getPools();
+		}
+		if (s.movement != null && s.movement.getPool() != null)
+		{
+			return Collections.singletonList(s.movement.getPool());
+		}
+		PolicyRecord p = policy(s, PolicyType.SELL);
+		return p != null && !p.getPools().isEmpty() ? p.getPools() : Collections.singletonList(Pool.FLIP);
+	}
+
+	private PolicyRecord merchNext(Src s)
+	{
+		PolicyRecord best = null;
+		for (PolicyRecord p : policies.values())
+		{
+			if (p.getType() == PolicyType.MERCH_NEXT && p.getItemId() != null && p.getItemId() == s.item
+				&& accountMatches(p.getAccount(), s.account) && s.orderTime >= p.getSince() && p.getCount() != null)
+			{
+				best = p;
+			}
+		}
+		return best;
+	}
+
+	private String consumedBy(Src s)
+	{
+		DecisionRecord rule = rule(s, PolicyType.CONSUMED);
+		if (rule != null)
+		{
+			return "decision:" + rule.getId();
+		}
+		PolicyRecord p = policy(s, PolicyType.CONSUMED);
+		return p == null ? null : "policy:" + p.getId();
+	}
+
+	/** [mode, provenance] when a produced policy or rule covers the sale, else null. */
+	private Object[] producedBy(Src s)
+	{
+		DecisionRecord rule = rule(s, PolicyType.PRODUCED);
+		if (rule != null)
+		{
+			ProducedMode m = rule.getRule().getProducedMode();
+			return new Object[]{m == null ? ProducedMode.NONE : m, "decision:" + rule.getId()};
+		}
+		PolicyRecord p = policy(s, PolicyType.PRODUCED);
+		if (p == null)
+		{
+			return null;
+		}
+		return new Object[]{p.getProducedMode() == null ? ProducedMode.NONE : p.getProducedMode(), "policy:" + p.getId()};
+	}
+
+	/** Item policy beats account policy; the last written wins among equals. */
+	private PolicyRecord policy(Src s, PolicyType type)
+	{
+		PolicyRecord item = null;
+		PolicyRecord acct = null;
+		for (PolicyRecord p : policies.values())
+		{
+			if (p.getType() != type || !accountMatches(p.getAccount(), s.account))
+			{
+				continue;
+			}
+			if (p.getApplyTo() != ApplyTo.FUTURE_AND_PAST && s.orderTime < p.getSince())
+			{
+				continue;
+			}
+			if (p.getItemId() == null)
+			{
+				acct = p;
+			}
+			else if (p.getItemId() == s.item)
+			{
+				item = p;
+			}
+		}
+		return item != null ? item : acct;
+	}
+
+	private static boolean accountMatches(String policyAccount, String account)
+	{
+		return policyAccount == null || policyAccount.equals(account);
+	}
+
+	/** Newest matching standing rule with the given policy template. */
+	private DecisionRecord rule(Src s, PolicyType type)
+	{
+		DecisionRecord best = null;
+		for (DecisionRecord d : decisions.values())
+		{
+			if (!effective(d) || d.getType() != DecisionType.RULE || d.getRule() == null || d.getRule().isDismiss()
+				|| d.getRule().getPolicy() != type)
+			{
+				continue;
+			}
+			if (!accountMatches(d.getAccount(), s.account))
+			{
+				continue;
+			}
+			long since = d.getSince() != null ? d.getSince() : d.getMadeAt();
+			if (d.getApplyTo() != ApplyTo.FUTURE_AND_PAST && s.orderTime < since)
+			{
+				continue;
+			}
+			Rule.Predicate w = d.getRule().getWhen();
+			if (w != null)
+			{
+				if (!w.getItems().isEmpty() && !w.getItems().contains(s.item))
+				{
+					continue;
+				}
+				if (w.getBuy() != null && w.getBuy() != s.inflow)
+				{
+					continue;
+				}
+				if (w.getMinQty() != null && s.qty < w.getMinQty())
+				{
+					continue;
+				}
+				if (w.getMinGp() != null && (s.total == null || s.total < w.getMinGp()))
+				{
+					continue;
+				}
+				if (!w.getAccounts().isEmpty() && !w.getAccounts().contains(s.account))
+				{
+					continue;
+				}
+			}
+			best = d;
+		}
+		return best;
+	}
+
+	// ================================================================== commit
+
+	/**
+	 * Turns this command's changes into journal records: a transaction released and re-made identically keeps its id
+	 * and writes nothing; the rest are voids and new transactions. Engine movements are written when they change.
+	 */
+	private List<LedgerRecord> commit()
+	{
+		List<LedgerRecord> out = new ArrayList<>();
+		Map<String, List<Tx>> removedBySig = new HashMap<>();
+		List<Tx> removed = new ArrayList<>();
+		for (Tx t : cmdDeactivated)
+		{
+			if (t.id != null && !t.active)
+			{
+				removed.add(t);
+				removedBySig.computeIfAbsent(signature(t), k -> new ArrayList<>()).add(t);
+			}
+		}
+		List<Tx> added = new ArrayList<>();
+		for (Tx t : cmdCreated)
+		{
+			if (t.active && t.id == null)
+			{
+				added.add(t);
+			}
+		}
+		Set<Tx> kept = Collections.newSetFromMap(new IdentityHashMap<>());
+		List<Tx> fresh = new ArrayList<>();
+		for (Tx t : added)
+		{
+			List<Tx> same = removedBySig.get(signature(t));
+			if (same != null && !same.isEmpty())
+			{
+				Tx old = same.remove(0);
+				kept.add(old);
+				t.id = old.id;
+				t.createdAt = old.createdAt;
+				t.provenance = old.provenance;
+				t.note = old.note;
+				t.supersedes = old.supersedes;
+				t.extra = old.extra;
+			}
+			else
+			{
+				t.id = ids.next();
+				t.createdAt = now;
+				fresh.add(t);
+			}
+			active.put(t.id, t);
+		}
+		for (Tx t : removed)
+		{
+			if (!kept.contains(t))
+			{
+				out.add(VoidRecord.builder().transactionId(t.id).at(now).reason(cmdWhy).by(cmdBy).build());
+			}
+		}
+		for (Tx t : fresh)
+		{
+			for (Tx r : removed)
+			{
+				if (!kept.contains(r) && sharesOutput(r, t))
+				{
+					t.supersedes = r.id;
+					break;
+				}
+			}
+		}
+		// engine movements: write new / changed, tombstone retracted
+		Map<String, MovementRecord> nowEngine = new HashMap<>();
+		for (Tx t : added)
+		{
+			for (Src p : t.produces)
+			{
+				nowEngine.put(p.id, p.movement);
+			}
+		}
+		Set<String> retracted = new TreeSet<>();
+		for (Tx t : removed)
+		{
+			if (!kept.contains(t))
+			{
+				for (Src p : t.produces)
+				{
+					if (!nowEngine.containsKey(p.id) && srcs.get(p.ref) == null)
+					{
+						retracted.add(p.id);
+					}
+				}
+			}
+		}
+		for (String id : retracted)
+		{
+			MovementRecord last = engineMovements.remove(id);
+			if (last != null)
+			{
+				out.add(last.toBuilder().deleted(true).modifiedAt(now).build());
+			}
+		}
+		for (Map.Entry<String, MovementRecord> e : nowEngine.entrySet())
+		{
+			MovementRecord last = engineMovements.get(e.getKey());
+			if (last == null || !RecordCodec.encode(last).equals(RecordCodec.encode(e.getValue())))
+			{
+				engineMovements.put(e.getKey(), e.getValue());
+				out.add(e.getValue());
+			}
+		}
+		for (Tx t : fresh)
+		{
+			out.add(t.toRecord());
+		}
+		cmdCreated.clear();
+		cmdDeactivated.clear();
+		return out;
+	}
+
+	private static boolean sharesOutput(Tx a, Tx b)
+	{
+		for (Tx.L x : a.out)
+		{
+			for (Tx.L y : b.out)
+			{
+				if (x.src == y.src && x.from < y.to && y.from < x.to)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Content of a transaction without identity/bookkeeping fields: equal signature = the same locked result. */
+	private static String signature(Tx t)
+	{
+		TransactionRecord r = t.toRecord().toBuilder().id("x").createdAt(null).supersedes(null).provenance(null)
+			.note(null).extra(null).build();
+		return RecordCodec.encode(r);
+	}
+
+	// ================================================================== queries
+
+	/** Active transactions as records, in no particular order. */
+	public List<TransactionRecord> transactions()
+	{
+		List<TransactionRecord> out = new ArrayList<>(active.size());
+		for (Tx t : active.values())
+		{
+			out.add(t.toRecord());
+		}
+		return out;
+	}
+
+	public int transactionCount()
+	{
+		return active.size();
+	}
+
+	/** Σ known profit of the active transactions. */
+	public long profit()
+	{
+		long sum = 0;
+		for (Tx t : active.values())
+		{
+			if (t.profit != null)
+			{
+				sum += t.profit;
+			}
+		}
+		return sum;
+	}
+
+	/** Open units (holdings): one entry per run of the same source and pool. */
+	public List<OpenUnits> openLots()
+	{
+		List<OpenUnits> out = new ArrayList<>();
+		for (Src s : srcs.values())
+		{
+			if (!s.inflow || !s.usable)
+			{
+				continue;
+			}
+			OpenUnits cur = null;
+			for (Seg g : s.segs)
+			{
+				if (g.owner != null)
+				{
+					cur = null;
+					continue;
+				}
+				if (cur != null && cur.to == g.from && cur.pool == g.pool)
+				{
+					cur = cur.extend(g.to);
+					out.set(out.size() - 1, cur);
+				}
+				else
+				{
+					cur = new OpenUnits(s.ref, s.account, s.item, g.from, g.to, g.pool, g.avail, s.orderTime, s.qty, s.total);
+					out.add(cur);
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Missing buys: outflow units no active transaction covers. */
+	public List<OpenUnits> unfunded()
+	{
+		List<OpenUnits> out = new ArrayList<>();
+		for (Src s : srcs.values())
+		{
+			if (s.inflow || !s.usable || s.engineMade())
+			{
+				continue;
+			}
+			for (long[] r : uncoveredRanges(s))
+			{
+				out.add(new OpenUnits(s.ref, s.account, s.item, r[0], r[1], null, s.orderTime, s.orderTime, s.qty, s.total));
+			}
+		}
+		return out;
+	}
+
+	/** Engine-made movements currently in force (craft lots, transfer legs). */
+	public List<MovementRecord> engineMovements()
+	{
+		List<MovementRecord> out = new ArrayList<>();
+		for (Src s : srcs.values())
+		{
+			if (s.engineMade() && s.producer.active)
+			{
+				out.add(s.movement);
+			}
+		}
+		return out;
+	}
+
+	/** Rematch suggestions for late data beyond the auto window (docs/v2/records.md §7). */
+	public List<SuggestionRecord> suggestions()
+	{
+		List<SuggestionRecord> out = new ArrayList<>();
+		for (Book b : books.values())
+		{
+			if (b.lateFrom == null || b.lateAnchors.isEmpty())
+			{
+				continue;
+			}
+			String acct = groupOfScope(b.scope) == null ? b.scope : null;
+			List<String> anchors = new ArrayList<>(b.lateAnchors);
+			DecisionRecord guess = DecisionRecord.builder().type(DecisionType.ANSWER).op(DecisionOp.REMATCH)
+				.account(acct).itemId(b.item).since(b.lateFrom.time).pinned(true)
+				.key(SuggestionRecord.key("rematch", b.item, anchors)).build();
+			out.add(SuggestionRecord.builder().key(SuggestionRecord.key("rematch", b.item, anchors)).detector("rematch")
+				.itemId(b.item).account(acct).anchors(anchors).confidence(com.flippingutilities.v2.model.Confidence.SURE)
+				.origin(Origin.LIVE).createdAt(now).guess(guess).build());
+		}
+		return out;
+	}
+
+	/** One run of open (or missing) units of a source. */
+	public static final class OpenUnits
+	{
+		public final String ref;
+		public final String account;
+		public final int itemId;
+		public final long from;
+		public final long to;
+		public final Pool pool;
+		public final long availableAt;
+		public final long orderTime;
+		final long sourceQty;
+		final Long sourceTotal;
+
+		OpenUnits(String ref, String account, int itemId, long from, long to, Pool pool, long availableAt, long orderTime,
+			long sourceQty, Long sourceTotal)
+		{
+			this.ref = ref;
+			this.account = account;
+			this.itemId = itemId;
+			this.from = from;
+			this.to = to;
+			this.pool = pool;
+			this.availableAt = availableAt;
+			this.orderTime = orderTime;
+			this.sourceQty = sourceQty;
+			this.sourceTotal = sourceTotal;
+		}
+
+		OpenUnits extend(long to)
+		{
+			return new OpenUnits(ref, account, itemId, from, to, pool, availableAt, orderTime, sourceQty, sourceTotal);
+		}
+
+		public long qty()
+		{
+			return to - from;
+		}
+
+		/** Cost (lots) or proceeds before tax (missing buys) of these units; null when unknown. */
+		public Long value()
+		{
+			return sourceTotal == null ? null : Shares.share(sourceTotal, from, to, sourceQty);
+		}
+
+		@Override
+		public String toString()
+		{
+			return ref + "[" + from + "," + to + ")" + (pool == null ? "" : " " + pool.wire());
+		}
+	}
+
+	// ================================================================== invariants
+
+	/**
+	 * Cross-record checks (docs/v2/records.md §14): units of every source tiled exactly; every active transaction owns
+	 * exactly its legs; totals equal the legs' shares; single-record validity; causality of v2 flips; the lot index
+	 * matches the free units. Returns the problems (empty = ok).
+	 */
+	public List<String> checkInvariants()
+	{
+		List<String> p = new ArrayList<>();
+		Map<Tx, Long> owned = new IdentityHashMap<>();
+		for (Src s : srcs.values())
+		{
+			long u = 0;
+			for (Seg g : s.segs)
+			{
+				if (g.from != u || g.to <= g.from)
+				{
+					p.add(s.ref + ": segments don't tile at " + u + " (" + s.segs + ")");
+					break;
+				}
+				u = g.to;
+				if (g.owner != null)
+				{
+					if (!g.owner.active)
+					{
+						p.add(s.ref + ": units owned by void transaction " + g.owner.id);
+					}
+					owned.merge(g.owner, g.qty(), Long::sum);
+				}
+				if (g.reservedBy != null)
+				{
+					p.add(s.ref + ": reservation left after a command");
+				}
+				boolean shouldIndex = g.free() && s.inflow && s.usable && g.pool != null;
+				if (shouldIndex != g.indexed || (g.indexed && !s.book.open.get(g.pool).contains(g)))
+				{
+					p.add(s.ref + ": lot index out of sync at " + g);
+				}
+			}
+			if (u != s.qty)
+			{
+				p.add(s.ref + ": segments cover " + u + " of " + s.qty);
+			}
+			if (!s.usable)
+			{
+				for (Seg g : s.segs)
+				{
+					if (g.owner != null && !g.owner.isLegacy())
+					{
+						p.add(s.ref + ": unusable source used by " + g.owner.id);
+					}
+				}
+			}
+		}
+		for (Book b : books.values())
+		{
+			for (Map.Entry<Pool, TreeSet<Seg>> e : b.open.entrySet())
+			{
+				for (Seg g : e.getValue())
+				{
+					if (!g.indexed || g.pool != e.getKey() || !g.free() || srcs.get(g.src.ref) != g.src)
+					{
+						p.add(b + ": stale lot index entry " + g);
+					}
+				}
+			}
+		}
+		for (Tx t : active.values())
+		{
+			long legsQty = t.inQty() + t.outQty();
+			if (!Objects.equals(owned.get(t), legsQty == 0 ? null : legsQty))
+			{
+				p.add(t.id + ": owns " + owned.get(t) + " units, legs say " + legsQty);
+			}
+			TransactionRecord r = t.toRecord();
+			List<String> single = com.flippingutilities.v2.model.RecordValidator.problems(r);
+			if (!single.isEmpty())
+			{
+				p.add(t.id + ": " + single + " " + RecordCodec.encode(r));
+			}
+			long tax = 0;
+			Long proceeds = 0L;
+			for (Tx.L l : t.out)
+			{
+				tax += l.src.taxShare(l.from, l.to);
+				Long v = l.src.value(l.from, l.to);
+				proceeds = proceeds == null || v == null ? null : proceeds + v;
+			}
+			if (t.kind != TxKind.WRITEOFF && t.kind != TxKind.TRANSFER && tax != t.tax)
+			{
+				p.add(t.id + ": tax " + t.tax + " != legs " + tax);
+			}
+			if (t.kind != TxKind.WRITEOFF && t.kind != TxKind.TRANSFER && !Objects.equals(proceeds, t.proceeds))
+			{
+				p.add(t.id + ": proceeds " + t.proceeds + " != legs " + proceeds);
+			}
+			if (t.method == Method.V2 && (t.kind == TxKind.FLIP || t.kind == TxKind.RECIPE))
+			{
+				for (Tx.L o : t.out)
+				{
+					for (Tx.L i : t.in)
+					{
+						if (i.src.orderTime > o.src.orderTime)
+						{
+							p.add(t.id + ": input " + i.src.ref + " after output " + o.src.ref);
+						}
+					}
+				}
+			}
+			if (t.kind == TxKind.REVERSE && !t.isOpen() && t.method == Method.V2)
+			{
+				for (Tx.L i : t.in)
+				{
+					if (i.src.key.compareTo(t.out.get(0).src.key) <= 0)
+					{
+						p.add(t.id + ": reverse re-buy before the sale");
+					}
+				}
+			}
+			for (Tx.L l : legs(t))
+			{
+				if (srcs.get(l.src.ref) != l.src)
+				{
+					p.add(t.id + ": leg on a missing source " + l.src.ref);
+				}
+			}
+		}
+		return p;
+	}
+
+	// ================================================================== accessors for the engine
+
+	Map<String, Book> books()
+	{
+		return books;
+	}
+
+	Src source(String ref)
+	{
+		return srcs.get(ref);
+	}
+
+	Collection<Src> sources()
+	{
+		return srcs.values();
+	}
+
+	Tx activeTx(String id)
+	{
+		return active.get(id);
+	}
+
+	Collection<Tx> activeTxs()
+	{
+		return active.values();
+	}
+
+	Collection<DecisionRecord> decisions()
+	{
+		return decisions.values();
+	}
+
+	Collection<PolicyRecord> policies()
+	{
+		return policies.values();
+	}
+
+	String scopeFor(String account)
+	{
+		return scopeOf(account);
+	}
+
+	static List<String> listOf(String... s)
+	{
+		return Arrays.asList(s);
+	}
+}
