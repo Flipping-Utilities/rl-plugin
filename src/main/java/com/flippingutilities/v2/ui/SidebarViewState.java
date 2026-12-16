@@ -46,6 +46,9 @@ public class SidebarViewState
 
 	private String whatsNewSeen;
 
+	/** "Hide history before…" per account id (epoch ms): a view filter, nothing is deleted. */
+	private java.util.Map<String, Long> hiddenBefore = new java.util.HashMap<>();
+
 	public Period period()
 	{
 		Period.Kind kind = parse(Period.Kind.class, period, Period.Kind.THIS_WEEK);
@@ -126,6 +129,10 @@ public class SidebarViewState
 			if (s.starred == null)
 			{
 				s.starred = new LinkedHashSet<>();
+			}
+			if (s.hiddenBefore == null)
+			{
+				s.hiddenBefore = new java.util.HashMap<>();
 			}
 			if (!TAB_PROFIT.equals(s.tab))
 			{
