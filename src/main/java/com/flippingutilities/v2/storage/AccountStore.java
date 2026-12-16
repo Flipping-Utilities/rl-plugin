@@ -1,0 +1,1666 @@
+package com.flippingutilities.v2.storage;
+
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.HeaderRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.RecordFormatException;
+import com.flippingutilities.v2.model.RecordValidator;
+import com.flippingutilities.v2.model.Schema;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.UnknownRecord;
+import com.flippingutilities.v2.model.VoidRecord;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Stream;
+import java.util.zip.CRC32;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.ZipException;
+import lombok.Value;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.client.util.Filepath;
+
+/**
+ * The journal store of one account: {@code accounts/<accountHash>/} under a game root (docs/v2/storage.md).
+ *
+ * <pre>
+ * account.json          small state (tmp + fsync + atomic replace, .bak copy)
+ * account.lock          writer lease + append/seal guard ({@link AccountLock})
+ * journal-YYYY-MM.jsonl         arrival months still open: append-only, one record per line, header first
+ * journal-YYYY-MM.jsonl.gz      sealed months: the same bytes, block-gzip ({@link BlockGzip}), never appended to
+ * index.json            per sealed month: block table, per-item and choice line offsets, totals ({@link MonthIndex})
+ * lots.json, slots.json…        whole files written by their owners through {@link #writeFile}
+ * </pre>
+ *
+ * Rules (from the PoC's crash and concurrency tests):
+ * <ul>
+ * <li>One append batch = one {@code write()} of whole lines on an APPEND channel, under the guard held exclusive,
+ * so every batch gets an exact position. A torn last line (crash mid-write) is saved aside and cut first, so it can
+ * never swallow a new record.</li>
+ * <li>Whole files only via tmp + fsync + atomic replace; leftover {@code *.tmp} files are removed on open.</li>
+ * <li>Sealing keeps every byte (positions stay valid) and holds the guard exclusive, so no append is ever lost to it.
+ * Only the lease holder seals and writes derived files.</li>
+ * <li>Loading never fails as a whole: bad lines are skipped and counted, and kept verbatim.</li>
+ * </ul>
+ * {@link #append} and the reads are safe from any thread and from several processes; the ledger thread is
+ * nevertheless the single intended caller (records.md §15).
+ */
+@Slf4j
+public final class AccountStore implements AutoCloseable
+{
+	public static final String STATE_FILE = "account.json";
+	public static final String STATE_BACKUP = "account.json.bak";
+	public static final String INDEX_FILE = "index.json";
+	public static final String TORN_SUFFIX = ".torn-";
+
+	private final Filepath dir;
+	private final String accountHash;
+	private final StoreOptions options;
+	private final AccountLock lock;
+	private final StorageHealth health = new StorageHealth();
+	private final ItemResolver resolver = new ItemResolver(4096);
+	private final Set<String> countedLines = new HashSet<>();
+	private final Map<YearMonth, MonthIndex> sealedIndex = new TreeMap<>();
+	/** Per month, the stream offset up to which lines were delivered (stable across seals, unlike file offsets). */
+	private final Map<YearMonth, Long> tailPos = new HashMap<>();
+	private final Set<Long> ownPositions = new HashSet<>();
+	private JsonObject indexExtra = new JsonObject();
+	private AccountState state;
+	private volatile boolean readOnly;
+	private volatile boolean tailing;
+	/** {@link #dropUnreplacedSeals} changed the in-memory index; the lease holder saves it. */
+	private boolean unsavedIndexFix;
+
+	private AccountStore(Filepath dir, String accountHash, StoreOptions options) throws IOException
+	{
+		this.dir = dir;
+		this.accountHash = accountHash;
+		this.options = options;
+		dir.createDirectories();
+		this.lock = AccountLock.acquire(dir);
+		try
+		{
+			loadState();
+			loadIndex();
+		}
+		catch (RuntimeException e)
+		{
+			lock.close();
+			throw e;
+		}
+	}
+
+	/**
+	 * Opens (creating if needed) the store of an account. Opening takes no lease: call {@link #tryAcquireLease} on the
+	 * client where the account is logged in.
+	 *
+	 * @param accountsDir the {@code accounts} folder of a game root
+	 */
+	public static AccountStore open(Filepath accountsDir, String accountHash, StoreOptions options) throws IOException
+	{
+		if (!accountHash.matches("[A-Za-z0-9_.-]{1,64}"))
+		{
+			throw new IllegalArgumentException("bad account id " + accountHash);
+		}
+		return new AccountStore(accountsDir.joinSegment(accountHash), accountHash, options);
+	}
+
+	public String accountHash()
+	{
+		return accountHash;
+	}
+
+	public Filepath directory()
+	{
+		return dir;
+	}
+
+	public StorageHealth health()
+	{
+		return health;
+	}
+
+	public ItemResolver resolver()
+	{
+		return resolver;
+	}
+
+	public StoreOptions options()
+	{
+		return options;
+	}
+
+	/** True when a file of this account was written by a newer schema: nothing may be written (records.md §13). */
+	public boolean isReadOnly()
+	{
+		return readOnly;
+	}
+
+	public AccountState state()
+	{
+		return state;
+	}
+
+	// ------------------------------------------------------------------ lease
+
+	/**
+	 * Takes the writer lease if nobody holds it, then does the holder's housekeeping: removes stale temp files,
+	 * finishes an interrupted seal, repairs torn tails and checks the index against the sealed files.
+	 *
+	 * @return true if this store holds the lease
+	 */
+	public boolean tryAcquireLease() throws IOException
+	{
+		if (lock.holdsLease(this))
+		{
+			return true;
+		}
+		if (!lock.tryLease(this))
+		{
+			return false;
+		}
+		housekeeping();
+		return true;
+	}
+
+	public boolean holdsLease()
+	{
+		return lock.holdsLease(this);
+	}
+
+	public void releaseLease()
+	{
+		lock.releaseLease(this);
+	}
+
+	private void requireLease()
+	{
+		if (!lock.holdsLease(this))
+		{
+			throw new IllegalStateException("the writer lease of account " + accountHash + " isn't held");
+		}
+		requireWritable();
+	}
+
+	private void requireWritable()
+	{
+		if (readOnly)
+		{
+			throw new IllegalStateException("account " + accountHash + " was written by a newer version");
+		}
+	}
+
+	// ------------------------------------------------------------------ state
+
+	private void loadState()
+	{
+		state = null;
+		Filepath f = dir.joinSegment(STATE_FILE);
+		if (!f.exists() && !dir.joinSegment(STATE_BACKUP).exists())
+		{
+			state = AccountState.fresh(accountHash, options.now());
+			return;
+		}
+		for (String name : new String[]{STATE_FILE, STATE_BACKUP})
+		{
+			Filepath p = dir.joinSegment(name);
+			if (!p.exists())
+			{
+				continue;
+			}
+			try
+			{
+				state = AccountState.parse(AtomicFiles.read(p));
+				if (name.equals(STATE_BACKUP))
+				{
+					health.count(StorageHealth.Event.STATE_UNREADABLE);
+				}
+				break;
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("couldn't read {} of account {}", name, accountHash, e);
+				keepUnreadable(p);
+			}
+		}
+		if (state == null)
+		{
+			health.count(StorageHealth.Event.STATE_UNREADABLE);
+			state = AccountState.fresh(accountHash, options.now());
+		}
+		if (!Schema.canWrite(state.version()))
+		{
+			markNewer();
+		}
+		health.merge(state.json().has("health") && state.json().get("health").isJsonObject()
+			? state.json().getAsJsonObject("health") : null);
+	}
+
+	/** Writes {@code account.json} (lease holder only). Also persists the cumulative health counters. */
+	public void saveState() throws IOException
+	{
+		requireLease();
+		state.json().add("health", health.toJson());
+		byte[] data = state.toBytes();
+		AtomicFiles.write(dir, STATE_FILE, data);
+		AtomicFiles.write(dir, STATE_BACKUP, data);
+	}
+
+	/**
+	 * Copies an unreadable state file aside before anything can overwrite it ({@code <name>.unreadable-<crc>}: one copy
+	 * per distinct content, however often the store is opened).
+	 */
+	private void keepUnreadable(Filepath p)
+	{
+		try
+		{
+			byte[] data = AtomicFiles.read(p);
+			CRC32 c = new CRC32();
+			c.update(data);
+			Filepath copy = dir.joinSegment(p.getFileName() + ".unreadable-" + Long.toHexString(c.getValue()));
+			if (!copy.exists())
+			{
+				AtomicFiles.write(dir, copy.getFileName(), data);
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("couldn't keep a copy of unreadable {} of account {}", p.getFileName(), accountHash, e);
+		}
+	}
+
+	private void markNewer()
+	{
+		if (!readOnly)
+		{
+			readOnly = true;
+			health.count(StorageHealth.Event.NEWER_SCHEMA);
+		}
+	}
+
+	// ------------------------------------------------------------------ index
+
+	@SuppressWarnings("deprecation")
+	private void loadIndex()
+	{
+		sealedIndex.clear();
+		indexExtra = new JsonObject();
+		Filepath f = dir.joinSegment(INDEX_FILE);
+		if (!f.exists())
+		{
+			return;
+		}
+		try
+		{
+			JsonObject o = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8))
+				.getAsJsonObject();
+			if (o.has("v") && !Schema.canWrite(o.get("v").getAsInt()))
+			{
+				markNewer();
+				return;
+			}
+			for (Map.Entry<String, JsonElement> e : o.getAsJsonObject("months").entrySet())
+			{
+				YearMonth m = YearMonth.parse(e.getKey());
+				sealedIndex.put(m, MonthIndex.fromJson(m, e.getValue().getAsJsonObject()));
+			}
+			for (Map.Entry<String, JsonElement> e : o.entrySet())
+			{
+				if (!e.getKey().equals("v") && !e.getKey().equals("ac") && !e.getKey().equals("months"))
+				{
+					indexExtra.add(e.getKey(), e.getValue());
+				}
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("index.json of account {} is unreadable, it will be rebuilt", accountHash, e);
+			sealedIndex.clear();
+			indexExtra = new JsonObject();
+			health.count(StorageHealth.Event.INDEX_REBUILT);
+		}
+		dropUnreplacedSeals();
+	}
+
+	/**
+	 * A seal that crashed after saving its index but before replacing the sealed file leaves an entry describing a file
+	 * that isn't there: every reader replaces it in memory with what is really on disk (the lease holder saves the fix),
+	 * so the plain lines it would have merged stay visible.
+	 */
+	private void dropUnreplacedSeals()
+	{
+		for (MonthIndex idx : new ArrayList<>(sealedIndex.values()))
+		{
+			if (idx.mergedPlainBytes < 0)
+			{
+				continue;
+			}
+			YearMonth m = idx.month();
+			Filepath sealed = dir.joinSegment(Months.sealedName(m));
+			if (sealed.exists() && crcOfGzip(sealed) == idx.crc)
+			{
+				continue; // replaced: only the plain prefix is left to cut (mergedPrefix skips it meanwhile)
+			}
+			try
+			{
+				if (sealed.exists())
+				{
+					sealedIndex.put(m, rebuildSealedIndex(m, sealed));
+				}
+				else
+				{
+					sealedIndex.remove(m);
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("couldn't re-index month {} of account {}", m, accountHash, e);
+				sealedIndex.remove(m);
+			}
+			unsavedIndexFix = true;
+			health.count(StorageHealth.Event.INDEX_REBUILT);
+		}
+	}
+
+	private void saveIndex() throws IOException
+	{
+		JsonObject o = new JsonObject();
+		o.addProperty("v", Schema.VERSION);
+		o.addProperty("ac", accountHash);
+		JsonObject months = new JsonObject();
+		for (MonthIndex m : sealedIndex.values())
+		{
+			months.add(m.month().toString(), m.toJson());
+		}
+		o.add("months", months);
+		for (Map.Entry<String, JsonElement> e : indexExtra.entrySet())
+		{
+			o.add(e.getKey(), e.getValue());
+		}
+		AtomicFiles.writeString(dir, INDEX_FILE, o.toString());
+	}
+
+	/**
+	 * Other sections of index.json (the engine's per-month totals: "totals"), kept and written back with the storage
+	 * part. Lease holder only; {@link #saveIndexExtra} persists.
+	 */
+	public JsonObject indexExtra()
+	{
+		return indexExtra;
+	}
+
+	public void saveIndexExtra() throws IOException
+	{
+		requireLease();
+		saveIndex();
+	}
+
+	/** The persisted index of a sealed month (null for unsealed months). */
+	public MonthIndex sealedIndex(YearMonth m)
+	{
+		return sealedIndex.get(m);
+	}
+
+	/** The index of any month: persisted for sealed months without late lines, else built by a scan. */
+	public MonthIndex indexOf(YearMonth m) throws IOException
+	{
+		MonthIndex sealed = sealedIndex.get(m);
+		if (sealed != null && !dir.joinSegment(Months.plainName(m)).exists())
+		{
+			return sealed;
+		}
+		MonthIndex idx = new MonthIndex(m);
+		scanMonth(m, e -> idx.add(e.getItems(), e.offset(), e.getRecord()));
+		return idx;
+	}
+
+	// ------------------------------------------------------------------ listing
+
+	/** Every month with a journal file, ascending. */
+	public List<YearMonth> months() throws IOException
+	{
+		TreeSet<YearMonth> set = new TreeSet<>();
+		try (Stream<Filepath> files = dir.walk(1))
+		{
+			Iterator<Filepath> it = files.iterator();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				YearMonth m = Months.parseFileName(f.getFileName());
+				if (m != null && f.isFile())
+				{
+					set.add(m);
+				}
+			}
+		}
+		return new ArrayList<>(set);
+	}
+
+	public boolean isSealed(YearMonth m)
+	{
+		return dir.joinSegment(Months.sealedName(m)).exists();
+	}
+
+	public boolean hasJournal() throws IOException
+	{
+		return !months().isEmpty();
+	}
+
+	// ------------------------------------------------------------------ append
+
+	/** A record to append with its arrival time and items (null items = derive from the record). */
+	@Value
+	public static class Append
+	{
+		LedgerRecord record;
+		long arrivedAt;
+		int[] items;
+	}
+
+	/** Appends records arriving now (items derived from the records). */
+	public List<JournalEntry> append(List<? extends LedgerRecord> records) throws IOException
+	{
+		long now = options.now();
+		List<Append> batch = new ArrayList<>(records.size());
+		for (LedgerRecord r : records)
+		{
+			batch.add(new Append(r, now, null));
+		}
+		return appendBatch(batch);
+	}
+
+	/**
+	 * Appends one batch to the journal of the arrival month of its first record, as one write (arrival order).
+	 * Every record must pass single-record validation; a failing record rejects the whole batch before anything is
+	 * written. Returns the entries with their positions.
+	 */
+	public List<JournalEntry> appendBatch(List<Append> batch) throws IOException
+	{
+		if (batch.isEmpty())
+		{
+			return new ArrayList<>();
+		}
+		requireWritable();
+		List<String> lines = new ArrayList<>(batch.size());
+		for (Append a : batch)
+		{
+			LedgerRecord r = a.getRecord();
+			if (!(r instanceof UnknownRecord))
+			{
+				List<String> problems = RecordValidator.problems(r);
+				if (!problems.isEmpty())
+				{
+					throw new IllegalArgumentException("invalid " + r.kind() + " record: " + problems);
+				}
+			}
+			String line = JournalLines.encode(r, a.getArrivedAt(), a.getItems());
+			if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0)
+			{
+				throw new IllegalArgumentException("a record line can't contain a newline");
+			}
+			lines.add(line);
+		}
+		YearMonth month = Months.of(batch.get(0).getArrivedAt());
+		long[] offsets = appendLines(month, lines);
+		List<JournalEntry> out = new ArrayList<>(batch.size());
+		for (int i = 0; i < batch.size(); i++)
+		{
+			Append a = batch.get(i);
+			int[] items = a.getItems() != null ? JournalLines.sorted(a.getItems())
+				: fallbackItems(a.getRecord(), JournalLines.derivedItems(a.getRecord()));
+			out.add(new JournalEntry(month, JournalLines.position(month, offsets[i]), a.getArrivedAt(), items,
+				a.getRecord(), false));
+		}
+		return out;
+	}
+
+	/**
+	 * Appends whole lines to a month's plain journal under the exclusive guard. Returns each line's offset in the
+	 * month's stream (sealed bytes first).
+	 */
+	long[] appendLines(YearMonth month, List<String> lines) throws IOException
+	{
+		Filepath f = dir.joinSegment(Months.plainName(month));
+		long[] offsets = new long[lines.size()];
+		try (AccountLock.Held ignored = lock.exclusive())
+		{
+			long size = f.exists() ? f.size() : 0;
+			if (size > 0 && lastByte(f, size) != '\n')
+			{
+				repairTail(f);
+				size = f.size();
+			}
+			StringBuilder sb = new StringBuilder(lines.size() * 200);
+			if (size == 0)
+			{
+				sb.append(JournalLines.encode(header(month), options.now(), null)).append('\n');
+			}
+			long base = streamBase(month, f);
+			long pos = size + sb.toString().getBytes(StandardCharsets.UTF_8).length;
+			for (int i = 0; i < lines.size(); i++)
+			{
+				offsets[i] = base + pos;
+				String l = lines.get(i);
+				sb.append(l).append('\n');
+				pos += l.getBytes(StandardCharsets.UTF_8).length + 1;
+			}
+			byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
+			try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+				StandardOpenOption.APPEND))
+			{
+				AtomicFiles.writeFully(ch, ByteBuffer.wrap(data));
+				if (options.isFsync())
+				{
+					ch.force(false);
+				}
+			}
+			if (tailing)
+			{
+				synchronized (ownPositions)
+				{
+					if (ownPositions.size() > 100_000)
+					{
+						// nobody polls: forget them (a later poll may hand our own lines back; they are idempotent)
+						ownPositions.clear();
+					}
+					for (long o : offsets)
+					{
+						ownPositions.add(JournalLines.position(month, o));
+					}
+				}
+			}
+		}
+		return offsets;
+	}
+
+	private HeaderRecord header(YearMonth month)
+	{
+		return HeaderRecord.builder().version(Schema.VERSION).account(accountHash).month(month.toString())
+			.createdAt(options.now()).app(options.getApp()).build();
+	}
+
+	private static int lastByte(Filepath f, long size) throws IOException
+	{
+		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
+		{
+			ByteBuffer b = ByteBuffer.allocate(1);
+			if (ch.read(b, size - 1) != 1)
+			{
+				return -1;
+			}
+			return b.get(0);
+		}
+	}
+
+	/**
+	 * Offset in the month's stream of the plain file's byte 0: the sealed file's uncompressed size minus the plain
+	 * bytes already merged into it (an interrupted seal), or 0 when the month isn't sealed.
+	 */
+	private long streamBase(YearMonth m, Filepath plain) throws IOException
+	{
+		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		if (!sealed.exists())
+		{
+			return 0;
+		}
+		MonthIndex idx = sealedIndex.get(m);
+		if (idx == null)
+		{
+			// sealed file without an index entry (index.json lost): index it in memory now
+			idx = rebuildSealedIndex(m, sealed);
+			sealedIndex.put(m, idx);
+		}
+		return idx.bytes - mergedPrefix(m, plain);
+	}
+
+	// ------------------------------------------------------------------ reading
+
+	/** Receives the decoded entries of a read. */
+	public interface Sink
+	{
+		void accept(JournalEntry entry) throws IOException;
+	}
+
+	/** Receives every raw line of a read with its entry (null for lines that don't decode), headers included. */
+	public interface RawSink
+	{
+		void accept(JournalEntry entry, String line) throws IOException;
+	}
+
+	/** Reads one month in journal order: the sealed bytes, then the plain lines appended after sealing. */
+	public void scanMonth(YearMonth m, Sink sink) throws IOException
+	{
+		scanMonthRaw(m, (e, line) ->
+		{
+			if (e != null && !(e.getRecord() instanceof HeaderRecord))
+			{
+				sink.accept(e);
+			}
+		});
+	}
+
+	public void scanMonthRaw(YearMonth m, RawSink sink) throws IOException
+	{
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			scanMonthUnlocked(m, sink);
+		}
+	}
+
+	/** True when an index entry describes this sealed file (block table usable). */
+	private static boolean describes(MonthIndex idx, Filepath sealed) throws IOException
+	{
+		return idx != null && idx.blocks != null && !idx.blocks.isEmpty() && idx.mergedPlainBytes < 0
+			&& sealed.getFileName().equals(idx.file) && idx.gzBytes == sealed.size();
+	}
+
+	/** @return stream offset just past the month's last whole line */
+	private long scanMonthUnlocked(YearMonth m, RawSink sink) throws IOException
+	{
+		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		long sealedBytes = 0;
+		MonthIndex sidx = sealedIndex.get(m);
+		if (sealed.exists() && describes(sidx, sealed))
+		{
+			String name = sealed.getFileName();
+			BlockGzip.forEachBlock(sealed, sidx.blocks, (uStart, data) ->
+			{
+				if (data == null)
+				{
+					countOnce(StorageHealth.Event.GZIP_DAMAGED, name, uStart);
+					return;
+				}
+				LineScanner.scan(new ByteArrayInputStream(data), uStart, (off, len, text) ->
+					deliver(m, name, off, true, text, sink));
+			});
+			sealedBytes = sidx.bytes;
+		}
+		else if (sealed.exists())
+		{
+			String name = sealed.getFileName();
+			long[] end = {0};
+			try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
+			{
+				LineScanner.scan(in, 0, (off, len, text) ->
+				{
+					end[0] = off + len;
+					deliver(m, name, off, true, text, sink);
+				});
+			}
+			catch (EOFException | ZipException e)
+			{
+				countOnce(StorageHealth.Event.GZIP_DAMAGED, name, -1);
+				log.warn("sealed month {} of account {} is damaged; read what precedes the damage", m, accountHash, e);
+			}
+			sealedBytes = end[0];
+		}
+		Filepath plain = dir.joinSegment(Months.plainName(m));
+		if (!plain.exists())
+		{
+			return sealedBytes;
+		}
+		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
+		long base = sealedBytes - skip;
+		String name = plain.getFileName();
+		long[] end = {skip};
+		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+		{
+			ch.position(skip);
+			LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
+			{
+				end[0] = off + len;
+				deliver(m, name, base + off, false, text, sink);
+			});
+		}
+		return base + end[0];
+	}
+
+	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, RawSink sink)
+		throws IOException
+	{
+		JournalEntry e = decode(m, file, off, sealed, text);
+		if (e != null && e.getRecord() instanceof HeaderRecord && !Schema.canWrite(
+			((HeaderRecord) e.getRecord()).getVersion()))
+		{
+			markNewer();
+		}
+		sink.accept(e, text);
+	}
+
+	/** Decodes and validates a line; counts and returns null when it's malformed or invalid. */
+	JournalEntry decode(YearMonth m, String file, long off, boolean sealed, String text)
+	{
+		JournalLines.Decoded d;
+		try
+		{
+			d = JournalLines.decode(text, Months.startMs(m));
+		}
+		catch (RecordFormatException | IllegalArgumentException e)
+		{
+			countOnce(StorageHealth.Event.MALFORMED_LINE, file, off);
+			return null;
+		}
+		LedgerRecord r = d.record;
+		if (r instanceof UnknownRecord)
+		{
+			countOnce(StorageHealth.Event.UNKNOWN_KIND, file, off);
+		}
+		else if (options.isValidateOnRead() && !(r instanceof HeaderRecord) && !RecordValidator.isValid(r))
+		{
+			countOnce(StorageHealth.Event.INVALID_RECORD, file, off);
+			return null;
+		}
+		int[] items = fallbackItems(r, d.items);
+		return new JournalEntry(m, JournalLines.position(m, off), d.arrivedAt, items, r, sealed);
+	}
+
+	/** Lines written without {@code @i} whose record names no item: best effort through the resolver. */
+	private int[] fallbackItems(LedgerRecord r, int[] items)
+	{
+		int resolved = resolver.resolve(r);
+		if (items.length == 0 && resolved != ItemResolver.UNKNOWN
+			&& (r instanceof TransactionRecord || r instanceof VoidRecord || r instanceof DecisionRecord))
+		{
+			return new int[]{resolved};
+		}
+		return items;
+	}
+
+	private void countOnce(StorageHealth.Event e, String file, long off)
+	{
+		synchronized (countedLines)
+		{
+			if (countedLines.add(e.name() + ':' + file + ':' + off))
+			{
+				health.count(e);
+			}
+		}
+	}
+
+	/** Every valid entry of a month, in journal order. Starts tailing the month's plain file after it. */
+	public List<JournalEntry> loadMonth(YearMonth m) throws IOException
+	{
+		List<JournalEntry> out = new ArrayList<>();
+		loadMonthInto(m, out::add);
+		return out;
+	}
+
+	private void loadMonthInto(YearMonth m, Sink sink) throws IOException
+	{
+		long end;
+		List<JournalEntry> buffer = new ArrayList<>();
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			end = scanMonthUnlocked(m, (e, line) ->
+			{
+				if (e != null && !(e.getRecord() instanceof HeaderRecord))
+				{
+					buffer.add(e);
+				}
+			});
+		}
+		tailPos.put(m, end);
+		for (JournalEntry e : buffer)
+		{
+			sink.accept(e);
+		}
+	}
+
+	/**
+	 * The hot window: every entry of the arrival months {@code >= fromMonth}, plus every {@code acct}/{@code pol}/
+	 * {@code d} entry of older months (from the index for sealed months), in position order. Starts tailing.
+	 */
+	public void loadHot(YearMonth fromMonth, Sink sink) throws IOException
+	{
+		tailing = true;
+		for (YearMonth m : months())
+		{
+			if (!m.isBefore(fromMonth))
+			{
+				loadMonthInto(m, sink);
+				continue;
+			}
+			MonthIndex idx = sealedIndex.get(m);
+			if (idx != null && isSealed(m))
+			{
+				readSealedOffsets(m, idx, idx.choiceOffsets(), e -> true, sink);
+				scanPlainPart(m, e -> isChoice(e.getRecord()), sink);
+			}
+			else
+			{
+				scanMonth(m, e ->
+				{
+					if (isChoice(e.getRecord()))
+					{
+						sink.accept(e);
+					}
+				});
+			}
+		}
+	}
+
+	/** Loads the last {@code n} arrival months (n = 2: current + previous) and starts tailing them. */
+	public List<JournalEntry> loadRecent(int n) throws IOException
+	{
+		tailing = true;
+		YearMonth first = Months.of(options.now()).minusMonths(n - 1);
+		List<JournalEntry> out = new ArrayList<>();
+		for (YearMonth m : months())
+		{
+			if (!m.isBefore(first))
+			{
+				loadMonthInto(m, out::add);
+			}
+		}
+		return out;
+	}
+
+	static boolean isChoice(LedgerRecord r)
+	{
+		return r instanceof AccountRecord || r instanceof PolicyRecord || r instanceof DecisionRecord;
+	}
+
+	/**
+	 * Every entry concerning one item, oldest month first: sealed months through index offsets (only the gzip
+	 * blocks holding them are decompressed), other months by a scan.
+	 */
+	public void loadItem(int itemId, Sink sink) throws IOException
+	{
+		for (YearMonth m : months())
+		{
+			MonthIndex idx = sealedIndex.get(m);
+			if (idx != null && isSealed(m))
+			{
+				MonthIndex.ItemEntry ie = idx.item(itemId);
+				if (ie != null)
+				{
+					readSealedOffsets(m, idx, ie.offsets(), e -> contains(e.getItems(), itemId), sink);
+				}
+				scanPlainPart(m, e -> contains(e.getItems(), itemId), sink);
+			}
+			else
+			{
+				scanMonth(m, e ->
+				{
+					if (contains(e.getItems(), itemId))
+					{
+						sink.accept(e);
+					}
+				});
+			}
+		}
+	}
+
+	public List<JournalEntry> itemHistory(int itemId) throws IOException
+	{
+		List<JournalEntry> out = new ArrayList<>();
+		loadItem(itemId, out::add);
+		return out;
+	}
+
+	/** Every entry of the arrival months {@code [from, to]}, in order. */
+	public void loadMonths(YearMonth from, YearMonth to, Sink sink) throws IOException
+	{
+		for (YearMonth m : months())
+		{
+			if (!m.isBefore(from) && !m.isAfter(to))
+			{
+				scanMonth(m, sink);
+			}
+		}
+	}
+
+	/** The whole journal, in order. */
+	public void loadAll(Sink sink) throws IOException
+	{
+		for (YearMonth m : months())
+		{
+			scanMonth(m, sink);
+		}
+	}
+
+	private interface Filter
+	{
+		boolean test(JournalEntry e);
+	}
+
+	private void readSealedOffsets(YearMonth m, MonthIndex idx, long[] offsets, Filter filter, Sink sink)
+		throws IOException
+	{
+		if (offsets.length == 0)
+		{
+			return;
+		}
+		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		List<String> lines;
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			lines = BlockGzip.readLinesAt(sealed, idx.blocks, offsets);
+		}
+		for (int i = 0; i < lines.size(); i++)
+		{
+			if (lines.get(i) == null)
+			{
+				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), offsets[i]);
+				continue;
+			}
+			JournalEntry e = decode(m, sealed.getFileName(), offsets[i], true, lines.get(i));
+			if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
+			{
+				sink.accept(e);
+			}
+		}
+	}
+
+	/** Plain lines of a sealed month (appended after sealing). */
+	private void scanPlainPart(YearMonth m, Filter filter, Sink sink) throws IOException
+	{
+		Filepath plain = dir.joinSegment(Months.plainName(m));
+		if (!plain.exists())
+		{
+			return;
+		}
+		List<JournalEntry> buffer = new ArrayList<>();
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			long skip = mergedPrefix(m, plain);
+			long base = streamBase(m, plain);
+			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+			{
+				ch.position(skip);
+				LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
+				{
+					JournalEntry e = decode(m, plain.getFileName(), base + off, false, text);
+					if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
+					{
+						buffer.add(e);
+					}
+				});
+			}
+		}
+		for (JournalEntry e : buffer)
+		{
+			sink.accept(e);
+		}
+	}
+
+	static boolean contains(int[] items, int itemId)
+	{
+		for (int i : items)
+		{
+			if (i == itemId)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ------------------------------------------------------------------ follower
+
+	/**
+	 * Returns entries appended by other clients (or other stores of this JVM) since the last call, from every plain
+	 * journal. Starts where {@link #loadHot}/{@link #loadRecent}/{@link #loadMonth} stopped reading, or at the current
+	 * end of files nothing was read from; a month file created later is read from its start. Lines this store
+	 * appended itself are skipped. Following is by stream offset, which a seal doesn't change: a month sealed (and
+	 * its plain journal re-created) meanwhile still yields each line once, at its final position. Entries are
+	 * idempotent anyway (identity rules of records.md §2).
+	 */
+	public List<JournalEntry> poll() throws IOException
+	{
+		List<JournalEntry> out = new ArrayList<>();
+		boolean first = !tailing;
+		tailing = true;
+		for (YearMonth m : months())
+		{
+			Filepath plain = dir.joinSegment(Months.plainName(m));
+			String name = plain.getFileName();
+			Long tp = tailPos.get(m);
+			List<JournalEntry> buffer = new ArrayList<>();
+			long end;
+			try (AccountLock.Held ignored = lock.shared())
+			{
+				long base = plain.exists() ? streamBase(m, plain) : -1;
+				if (tp == null && first)
+				{
+					// the first poll only marks where following starts
+					tailPos.put(m, plain.exists() ? base + wholeLinesSize(plain) : scanMonthUnlocked(m, (e, l) ->
+					{
+					}));
+					continue;
+				}
+				long from = tp == null ? 0 : tp;
+				if (plain.exists() && from >= base)
+				{
+					// the usual case: new bytes at the end of the plain journal
+					long fileStart = from - base;
+					try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+					{
+						if (ch.size() <= fileStart)
+						{
+							continue;
+						}
+						long[] e = {from};
+						ch.position(fileStart);
+						LineScanner.scan(Channels.newInputStream(ch), fileStart, (off, len, text) ->
+						{
+							e[0] = base + off + len;
+							follow(m, name, base + off, false, text, buffer);
+						});
+						end = e[0];
+					}
+				}
+				else
+				{
+					// sealed since the last poll: the lines past `from` now start in the sealed file
+					long fromPos = JournalLines.position(m, from);
+					end = scanMonthUnlocked(m, (e, text) ->
+					{
+						if (e != null && e.getPosition() >= fromPos && !(e.getRecord() instanceof HeaderRecord)
+							&& !isOwn(e.getPosition()))
+						{
+							buffer.add(e);
+						}
+					});
+					end = Math.max(end, from);
+				}
+			}
+			tailPos.put(m, end);
+			out.addAll(buffer);
+		}
+		return out;
+	}
+
+	private void follow(YearMonth m, String file, long offset, boolean sealed, String text, List<JournalEntry> buffer)
+	{
+		if (isOwn(JournalLines.position(m, offset)))
+		{
+			return;
+		}
+		JournalEntry e = decode(m, file, offset, sealed, text);
+		if (e != null && !(e.getRecord() instanceof HeaderRecord))
+		{
+			buffer.add(e);
+		}
+	}
+
+	/** True (once) for a line this instance appended itself. */
+	private boolean isOwn(long position)
+	{
+		synchronized (ownPositions)
+		{
+			return ownPositions.remove(position);
+		}
+	}
+
+	/** Size of a plain journal up to its last newline. */
+	private static long wholeLinesSize(Filepath plain) throws IOException
+	{
+		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+		{
+			return ch.size() - trailingFragment(ch, ch.size());
+		}
+	}
+
+	/** Bytes after the last newline. */
+	private static long trailingFragment(FileChannel ch, long size) throws IOException
+	{
+		long pos = size;
+		ByteBuffer b = ByteBuffer.allocate(4096);
+		while (pos > 0)
+		{
+			int n = (int) Math.min(4096, pos);
+			b.clear().limit(n);
+			ch.read(b, pos - n);
+			for (int i = n - 1; i >= 0; i--)
+			{
+				if (b.get(i) == '\n')
+				{
+					return size - (pos - n + i + 1);
+				}
+			}
+			pos -= n;
+		}
+		return size;
+	}
+
+	// ------------------------------------------------------------------ housekeeping
+
+	private void housekeeping() throws IOException
+	{
+		if (readOnly)
+		{
+			return;
+		}
+		try (AccountLock.Held ignored = lock.exclusive())
+		{
+			removeStaleTemps();
+			finishInterruptedSeals();
+			for (YearMonth m : months())
+			{
+				Filepath plain = dir.joinSegment(Months.plainName(m));
+				if (plain.exists())
+				{
+					repairTail(plain);
+				}
+			}
+			checkIndex();
+		}
+	}
+
+	private void removeStaleTemps() throws IOException
+	{
+		List<Filepath> stale = new ArrayList<>();
+		try (Stream<Filepath> files = dir.walk(1))
+		{
+			files.filter(f -> f.getFileName().endsWith(AtomicFiles.TMP_SUFFIX) && f.isFile()).forEach(stale::add);
+		}
+		for (Filepath f : stale)
+		{
+			f.deleteIfExists();
+			health.count(StorageHealth.Event.STALE_TMP_REMOVED);
+		}
+	}
+
+	/**
+	 * Cuts a last line without a newline (a crash mid-write), saving the cut bytes to
+	 * {@code <file>.torn-<epochMs>} first, so nothing is destroyed. The guard must be held exclusive (then no append
+	 * is in flight, so a fragment can only be a crash remnant).
+	 */
+	private void repairTail(Filepath plain) throws IOException
+	{
+		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ, StandardOpenOption.WRITE))
+		{
+			long size = ch.size();
+			long frag = trailingFragment(ch, size);
+			if (frag == 0 || size == 0)
+			{
+				return;
+			}
+			ByteBuffer b = ByteBuffer.allocate((int) Math.min(frag, 16 << 20));
+			ch.read(b, size - frag);
+			String tornName = plain.getFileName() + TORN_SUFFIX + options.now();
+			AtomicFiles.write(dir, tornName, java.util.Arrays.copyOf(b.array(), b.position()));
+			ch.truncate(size - frag);
+			ch.force(true);
+			health.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
+			log.warn("journal {} of account {} had a torn last line ({} bytes, saved to {})", plain.getFileName(),
+				accountHash, frag, tornName);
+		}
+	}
+
+	/** Rebuilds index entries of sealed months whose file doesn't match the index (lease holder). */
+	private void checkIndex() throws IOException
+	{
+		boolean changed = false;
+		for (YearMonth m : months())
+		{
+			Filepath sealed = dir.joinSegment(Months.sealedName(m));
+			if (!sealed.exists())
+			{
+				if (sealedIndex.remove(m) != null)
+				{
+					changed = true;
+				}
+				continue;
+			}
+			MonthIndex idx = sealedIndex.get(m);
+			if (idx == null || idx.gzBytes != sealed.size() || !sealed.getFileName().equals(idx.file))
+			{
+				sealedIndex.put(m, rebuildSealedIndex(m, sealed));
+				health.count(StorageHealth.Event.INDEX_REBUILT);
+				changed = true;
+			}
+		}
+		if (changed)
+		{
+			saveIndex();
+		}
+	}
+
+	/**
+	 * Indexes an existing sealed file. Without its block table the whole file is one block (random access then
+	 * decompresses the whole month: GZIPInputStream reads concatenated members in one go).
+	 */
+	private MonthIndex rebuildSealedIndex(YearMonth m, Filepath sealed) throws IOException
+	{
+		MonthIndex idx = new MonthIndex(m);
+		idx.file = sealed.getFileName();
+		idx.gzBytes = sealed.size();
+		CRC32 crc = new CRC32();
+		long[] stats = new long[2];
+		try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
+		{
+			LineScanner.scan(in, 0, (off, len, text) ->
+			{
+				stats[0]++;
+				stats[1] = off + len;
+				JournalEntry e = decode(m, idx.file, off, true, text);
+				idx.add(e == null ? new int[0] : e.getItems(), off, e == null ? null : e.getRecord());
+			});
+		}
+		catch (EOFException | ZipException e)
+		{
+			countOnce(StorageHealth.Event.GZIP_DAMAGED, idx.file, -1);
+		}
+		idx.lines = stats[0];
+		idx.bytes = stats[1];
+		idx.crc = crcOfGzip(sealed);
+		idx.blocks = new ArrayList<>();
+		idx.blocks.add(new long[]{0, 0});
+		return idx;
+	}
+
+	// ------------------------------------------------------------------ sealing
+
+	/**
+	 * Seals every month that ended more than the grace period ago and still has a plain journal (lease holder).
+	 *
+	 * @return the months sealed
+	 */
+	public List<YearMonth> sealDue() throws IOException
+	{
+		requireLease();
+		List<YearMonth> done = new ArrayList<>();
+		long now = options.now();
+		for (YearMonth m : months())
+		{
+			if (Months.endMs(m) + options.getSealGraceMs() > now)
+			{
+				continue;
+			}
+			if (dir.joinSegment(Months.plainName(m)).exists() && seal(m))
+			{
+				done.add(m);
+			}
+		}
+		return done;
+	}
+
+	/**
+	 * Moves a month's plain journal into its sealed file (lease holder). The month's stream (old sealed bytes, then the
+	 * plain bytes) is written verbatim as block-gzip, so positions and unknown or damaged lines are all kept.
+	 * Crash-safe at every step:
+	 * <ol>
+	 * <li>cut a torn tail (saved aside), read the old sealed bytes and the plain bytes;</li>
+	 * <li>write {@code .gz.tmp}, fsync, read it back and compare the CRC of the whole stream;</li>
+	 * <li>write index.json with the new CRC, the replaced file's CRC and the size + CRC of the plain bytes merged;</li>
+	 * <li>replace the sealed file, delete the plain journal, clear the merge marker.</li>
+	 * </ol>
+	 * {@link #finishInterruptedSeals} completes or rolls back a seal cut short between 3 and 4. The guard is held
+	 * exclusive throughout, so no append can land in between.
+	 *
+	 * @return false if the read-back check failed (nothing changed)
+	 */
+	public boolean seal(YearMonth m) throws IOException
+	{
+		requireLease();
+		try (AccountLock.Held ignored = lock.exclusive())
+		{
+			return sealLocked(m);
+		}
+	}
+
+	/** Test hook, called between the steps of a seal (a test throws from it to simulate a crash there). */
+	static volatile java.util.function.Consumer<String> sealStepHook;
+
+	private static void sealStep(String step)
+	{
+		java.util.function.Consumer<String> h = sealStepHook;
+		if (h != null)
+		{
+			h.accept(step);
+		}
+	}
+
+	private boolean sealLocked(YearMonth m) throws IOException
+	{
+		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		Filepath plain = dir.joinSegment(Months.plainName(m));
+		if (!plain.exists())
+		{
+			return false;
+		}
+		repairTail(plain);
+		byte[] oldBytes = new byte[0];
+		long oldCrc = -1;
+		if (sealed.exists())
+		{
+			ByteArrayOutputStream old = new ByteArrayOutputStream();
+			boolean[] damaged = {false};
+			MonthIndex prev = sealedIndex.get(m);
+			if (describes(prev, sealed))
+			{
+				// block by block: a damaged block costs its own lines only
+				BlockGzip.forEachBlock(sealed, prev.blocks, (uStart, data) ->
+				{
+					if (data == null)
+					{
+						damaged[0] = true;
+					}
+					else
+					{
+						old.write(data, 0, data.length);
+					}
+				});
+			}
+			else
+			{
+				try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
+				{
+					AtomicFiles.copy(in, old);
+				}
+				catch (EOFException | ZipException e)
+				{
+					damaged[0] = true;
+				}
+			}
+			if (damaged[0])
+			{
+				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), -1);
+				sealed.copyTo(dir.joinSegment(sealed.getFileName() + ".damaged-" + options.now()));
+			}
+			oldBytes = old.toByteArray();
+			// a damaged member may end mid-line: keep whole lines only (the damaged copy keeps the rest)
+			int cut = oldBytes.length;
+			while (cut > 0 && oldBytes[cut - 1] != '\n')
+			{
+				cut--;
+			}
+			if (cut != oldBytes.length)
+			{
+				oldBytes = java.util.Arrays.copyOf(oldBytes, cut);
+			}
+			CRC32 c = new CRC32();
+			c.update(oldBytes);
+			oldCrc = c.getValue();
+		}
+		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
+		byte[] plainBytes = AtomicFiles.read(plain);
+		CRC32 pc = new CRC32();
+		pc.update(plainBytes);
+
+		Filepath tmp = dir.joinSegment(sealed.getFileName() + AtomicFiles.TMP_SUFFIX);
+		BlockGzip.Writer w;
+		try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+			StandardOpenOption.TRUNCATE_EXISTING))
+		{
+			w = new BlockGzip.Writer(Channels.newOutputStream(ch));
+			if (oldBytes.length > 0)
+			{
+				w.raw(oldBytes, 0, oldBytes.length);
+			}
+			if (plainBytes.length > skip)
+			{
+				w.raw(plainBytes, (int) skip, plainBytes.length - (int) skip);
+			}
+			w.finish();
+			ch.force(true);
+		}
+		// read back the whole stream
+		CRC32 rc = new CRC32();
+		long[] back = {0};
+		try (InputStream in = new GZIPInputStream(tmp.openInputStream(), 1 << 16))
+		{
+			byte[] buf = new byte[1 << 16];
+			int n;
+			while ((n = in.read(buf)) > 0)
+			{
+				rc.update(buf, 0, n);
+				back[0] += n;
+			}
+		}
+		catch (IOException e)
+		{
+			back[0] = -1;
+		}
+		if (back[0] != w.uncompressedBytes() || rc.getValue() != w.crc())
+		{
+			health.count(StorageHealth.Event.SEAL_VERIFY_FAILED);
+			tmp.deleteIfExists();
+			log.warn("sealing {} of account {} failed its read-back check; the journal is kept", m, accountHash);
+			return false;
+		}
+		sealStep("verified");
+		MonthIndex idx = new MonthIndex(m);
+		byte[] stream = concat(oldBytes, plainBytes, (int) skip);
+		String name = sealed.getFileName();
+		LineScanner.scan(new ByteArrayInputStream(stream), 0, (off, len, text) ->
+		{
+			JournalEntry e = decode(m, name, off, true, text);
+			idx.add(e == null ? new int[0] : e.getItems(), off, e == null ? null : e.getRecord());
+		});
+		idx.file = name;
+		idx.lines = w.lines();
+		idx.bytes = w.uncompressedBytes();
+		idx.gzBytes = w.compressedBytes();
+		idx.crc = w.crc();
+		idx.blocks = new ArrayList<>(w.blocks());
+		idx.previousCrc = oldCrc;
+		idx.mergedPlainBytes = plainBytes.length;
+		idx.mergedPlainCrc = pc.getValue();
+		sealedIndex.put(m, idx);
+		saveIndex();
+		sealStep("indexed");
+		AtomicFiles.replace(tmp, sealed);
+		sealStep("replaced");
+		plain.delete();
+		sealStep("deleted");
+		idx.mergedPlainBytes = -1;
+		idx.previousCrc = -1;
+		saveIndex();
+		String through = state.sealedThrough();
+		if (through == null || YearMonth.parse(through).isBefore(m))
+		{
+			state.setSealedThrough(m.toString());
+			saveState();
+		}
+		return true;
+	}
+
+	private static byte[] concat(byte[] a, byte[] b, int bFrom)
+	{
+		byte[] r = new byte[a.length + b.length - bFrom];
+		System.arraycopy(a, 0, r, 0, a.length);
+		System.arraycopy(b, bFrom, r, a.length, b.length - bFrom);
+		return r;
+	}
+
+	/**
+	 * Completes seals interrupted between writing the index and deleting the plain journal (exclusive guard held).
+	 */
+	private void finishInterruptedSeals() throws IOException
+	{
+		boolean changed = unsavedIndexFix;
+		unsavedIndexFix = false;
+		for (MonthIndex idx : new ArrayList<>(sealedIndex.values()))
+		{
+			if (idx.mergedPlainBytes < 0)
+			{
+				continue;
+			}
+			YearMonth m = idx.month();
+			Filepath sealed = dir.joinSegment(Months.sealedName(m));
+			Filepath plain = dir.joinSegment(Months.plainName(m));
+			long gzCrc = sealed.exists() ? crcOfGzip(sealed) : -1;
+			if (gzCrc == idx.crc)
+			{
+				// the new sealed file is in place: drop the merged prefix of the plain journal
+				if (plain.exists() && prefixMatches(plain, idx.mergedPlainBytes, idx.mergedPlainCrc))
+				{
+					cutPrefix(plain, idx.mergedPlainBytes);
+				}
+				idx.mergedPlainBytes = -1;
+				idx.previousCrc = -1;
+			}
+			else
+			{
+				// the replace didn't happen: index what is really there; the plain journal is sealed again later
+				if (sealed.exists())
+				{
+					sealedIndex.put(m, rebuildSealedIndex(m, sealed));
+				}
+				else
+				{
+					sealedIndex.remove(m);
+				}
+				health.count(StorageHealth.Event.INDEX_REBUILT);
+			}
+			changed = true;
+		}
+		if (changed)
+		{
+			saveIndex();
+		}
+	}
+
+	/** Bytes at the start of a plain journal already merged into its sealed file (a seal cut short). */
+	private long mergedPrefix(YearMonth m, Filepath plain) throws IOException
+	{
+		MonthIndex idx = sealedIndex.get(m);
+		if (idx == null || idx.mergedPlainBytes < 0)
+		{
+			return 0;
+		}
+		return prefixMatches(plain, idx.mergedPlainBytes, idx.mergedPlainCrc) ? idx.mergedPlainBytes : 0;
+	}
+
+	private static boolean prefixMatches(Filepath f, long bytes, long crc) throws IOException
+	{
+		if (f.size() < bytes)
+		{
+			return false;
+		}
+		CRC32 c = new CRC32();
+		try (InputStream in = f.openInputStream())
+		{
+			byte[] buf = new byte[1 << 16];
+			long left = bytes;
+			while (left > 0)
+			{
+				int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+				if (n < 0)
+				{
+					return false;
+				}
+				c.update(buf, 0, n);
+				left -= n;
+			}
+		}
+		return c.getValue() == crc;
+	}
+
+	private void cutPrefix(Filepath plain, long bytes) throws IOException
+	{
+		long size = plain.size();
+		if (size == bytes)
+		{
+			plain.delete();
+			return;
+		}
+		byte[] all = AtomicFiles.read(plain);
+		AtomicFiles.write(dir, plain.getFileName(), java.util.Arrays.copyOfRange(all, (int) bytes, all.length));
+	}
+
+	private static long crcOfGzip(Filepath f)
+	{
+		CRC32 c = new CRC32();
+		try (InputStream in = new GZIPInputStream(f.openInputStream(), 1 << 16))
+		{
+			byte[] buf = new byte[1 << 16];
+			int n;
+			while ((n = in.read(buf)) > 0)
+			{
+				c.update(buf, 0, n);
+			}
+			return c.getValue();
+		}
+		catch (IOException e)
+		{
+			return -2;
+		}
+	}
+
+	// ------------------------------------------------------------------ whole files
+
+	/** Writes a whole file of this account (lease holder): lots.json, slots.json, suggestions.json… */
+	public void writeFile(String name, byte[] data) throws IOException
+	{
+		requireLease();
+		if (Months.parseFileName(name) != null || name.equals(STATE_FILE) || name.equals(STATE_BACKUP)
+			|| name.equals(INDEX_FILE) || name.equals(AccountLock.FILE))
+		{
+			throw new IllegalArgumentException(name + " is managed by the store");
+		}
+		AtomicFiles.write(dir, name, data);
+	}
+
+	/** Reads a whole file of this account, or null when it doesn't exist. */
+	public byte[] readFile(String name) throws IOException
+	{
+		Filepath f = dir.joinSegment(name);
+		return f.exists() ? AtomicFiles.read(f) : null;
+	}
+
+	/** Bytes on disk of every file in the account folder. */
+	public long bytesOnDisk() throws IOException
+	{
+		long total = 0;
+		try (Stream<Filepath> files = dir.walk(1))
+		{
+			Iterator<Filepath> it = files.iterator();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				if (f.isFile())
+				{
+					total += f.size();
+				}
+			}
+		}
+		return total;
+	}
+
+	/** Re-reads account.json and index.json (after a bulk writer replaced files under the lease). */
+	void reload()
+	{
+		loadState();
+		loadIndex();
+		tailPos.clear();
+	}
+
+	@Override
+	public void close()
+	{
+		lock.releaseLease(this);
+		lock.close();
+	}
+
+	@Override
+	public String toString()
+	{
+		return "AccountStore[" + accountHash + "]";
+	}
+}

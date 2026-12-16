@@ -1,0 +1,299 @@
+package com.flippingutilities.v2.storage;
+
+import com.flippingutilities.v2.ledger.DerivedState;
+import com.flippingutilities.v2.ledger.LedgerStore;
+import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * W2's {@link LedgerStore} on the journal store. Positions are {@link JournalEntry#getPosition()} (month ordinal and
+ * byte offset), so they are stable across restarts and sealing.
+ *
+ * <p>Derived state: open lots and the engine state go to {@code lots.json}; the per-month totals to the
+ * {@code totals} section of {@code index.json}. Both carry the state's position; if they disagree (a crash between
+ * the two writes) or don't parse, {@link #loadDerived} returns empty and the engine rebuilds. Saving needs the
+ * account's writer lease (the client where the account is logged in); without it the save is skipped.</p>
+ */
+@Slf4j
+public final class JournalLedgerStore implements LedgerStore
+{
+	public static final String LOTS_FILE = "lots.json";
+	private static final String TOTALS = "totals";
+
+	private final ProfileStore profile;
+
+	public JournalLedgerStore(ProfileStore profile)
+	{
+		this.profile = profile;
+	}
+
+	public ProfileStore profile()
+	{
+		return profile;
+	}
+
+	@Override
+	public List<String> accounts() throws IOException
+	{
+		return profile.accounts();
+	}
+
+	@Override
+	public List<StoredRecord> append(String account, List<StoredRecord> batch) throws IOException
+	{
+		List<AccountStore.Append> appends = new ArrayList<>(batch.size());
+		for (StoredRecord r : batch)
+		{
+			appends.add(new AccountStore.Append(r.getRecord(), r.getArrivedAt(), r.getItems()));
+		}
+		List<JournalEntry> written = profile.account(account).appendBatch(appends);
+		List<StoredRecord> out = new ArrayList<>(written.size());
+		for (int i = 0; i < written.size(); i++)
+		{
+			out.add(batch.get(i).withPosition(written.get(i).getPosition()));
+		}
+		return out;
+	}
+
+	@Override
+	public void loadHot(String account, YearMonth fromMonth, RecordSink sink) throws IOException
+	{
+		profile.account(account).loadHot(fromMonth, e -> sink.accept(toStored(e)));
+	}
+
+	@Override
+	public void loadItem(String account, int itemId, RecordSink sink) throws IOException
+	{
+		profile.account(account).loadItem(itemId, e -> sink.accept(toStored(e)));
+	}
+
+	@Override
+	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
+	{
+		profile.account(account).loadMonths(from, to, e -> sink.accept(toStored(e)));
+	}
+
+	@Override
+	public void loadAll(String account, RecordSink sink) throws IOException
+	{
+		profile.account(account).loadAll(e -> sink.accept(toStored(e)));
+	}
+
+	static StoredRecord toStored(JournalEntry e)
+	{
+		return new StoredRecord(e.getPosition(), e.getArrivedAt(), e.getItems(), e.getRecord());
+	}
+
+	// ------------------------------------------------------------------ derived state
+
+	@Override
+	@SuppressWarnings("deprecation")
+	public Optional<DerivedState> loadDerived(String account) throws IOException
+	{
+		AccountStore store = profile.account(account);
+		byte[] lots = store.readFile(LOTS_FILE);
+		if (lots == null)
+		{
+			return Optional.empty();
+		}
+		try
+		{
+			JsonObject o = new JsonParser().parse(new String(lots, StandardCharsets.UTF_8)).getAsJsonObject();
+			JsonObject totals = store.indexExtra().has(TOTALS) ? store.indexExtra().getAsJsonObject(TOTALS) : null;
+			long position = o.get("pos").getAsLong();
+			if (totals == null || totals.get("pos").getAsLong() != position)
+			{
+				return Optional.empty();
+			}
+			DerivedState.DerivedStateBuilder b = DerivedState.builder()
+				.engineVersion(o.get("engine").getAsInt())
+				.position(position)
+				.savedAt(o.get("at").getAsLong())
+				.engineState(o.has("state") && !o.get("state").isJsonNull() ? o.get("state").getAsString() : null);
+			for (JsonElement e : o.getAsJsonArray("lots"))
+			{
+				b.lot(lotFromJson(e.getAsJsonObject()));
+			}
+			for (JsonElement e : totals.getAsJsonArray("rows"))
+			{
+				b.total(totalsFromJson(e.getAsJsonObject()));
+			}
+			return Optional.of(b.build());
+		}
+		catch (RuntimeException e)
+		{
+			store.health().count(StorageHealth.Event.LOTS_UNREADABLE);
+			log.warn("derived state of account {} is unreadable; the engine rebuilds it", account, e);
+			return Optional.empty();
+		}
+	}
+
+	@Override
+	public void saveDerived(String account, DerivedState state) throws IOException
+	{
+		AccountStore store = profile.account(account);
+		if (!store.holdsLease() && !store.tryAcquireLease())
+		{
+			log.debug("not saving derived state of {}: another client holds its lease", account);
+			return;
+		}
+		JsonObject o = new JsonObject();
+		o.addProperty("v", 1);
+		o.addProperty("engine", state.getEngineVersion());
+		o.addProperty("pos", state.getPosition());
+		o.addProperty("at", state.getSavedAt());
+		if (state.getEngineState() != null)
+		{
+			o.addProperty("state", state.getEngineState());
+		}
+		JsonArray lots = new JsonArray();
+		for (DerivedState.OpenLot l : state.getLots())
+		{
+			lots.add(lotToJson(l));
+		}
+		o.add("lots", lots);
+		store.writeFile(LOTS_FILE, o.toString().getBytes(StandardCharsets.UTF_8));
+
+		JsonObject totals = new JsonObject();
+		totals.addProperty("pos", state.getPosition());
+		JsonArray rows = new JsonArray();
+		for (DerivedState.MonthItemTotals t : state.getIndex())
+		{
+			rows.add(totalsToJson(t));
+		}
+		totals.add("rows", rows);
+		store.indexExtra().add(TOTALS, totals);
+		store.saveIndexExtra();
+	}
+
+	private static JsonObject lotToJson(DerivedState.OpenLot l)
+	{
+		JsonObject j = new JsonObject();
+		putStr(j, "ac", l.getAccount());
+		j.addProperty("it", l.getItemId());
+		j.addProperty("r", l.getRef());
+		j.addProperty("u0", l.getFrom());
+		j.addProperty("u1", l.getTo());
+		putStr(j, "pl", l.getPool());
+		j.addProperty("av", l.getAvailableAt());
+		j.addProperty("ot", l.getOrderTime());
+		j.addProperty("q", l.getSourceQty());
+		if (l.getSourceTotal() != null)
+		{
+			j.addProperty("c", l.getSourceTotal());
+		}
+		j.addProperty("tc", l.getTieCreatedAt());
+		putStr(j, "pr", l.getProducer());
+		return j;
+	}
+
+	private static DerivedState.OpenLot lotFromJson(JsonObject j)
+	{
+		return DerivedState.OpenLot.builder()
+			.account(str(j, "ac"))
+			.itemId(j.get("it").getAsInt())
+			.ref(j.get("r").getAsString())
+			.from(j.get("u0").getAsLong())
+			.to(j.get("u1").getAsLong())
+			.pool(str(j, "pl"))
+			.availableAt(j.get("av").getAsLong())
+			.orderTime(j.get("ot").getAsLong())
+			.sourceQty(j.get("q").getAsLong())
+			.sourceTotal(j.has("c") ? j.get("c").getAsLong() : null)
+			.tieCreatedAt(j.get("tc").getAsLong())
+			.producer(str(j, "pr"))
+			.build();
+	}
+
+	private static JsonObject totalsToJson(DerivedState.MonthItemTotals t)
+	{
+		JsonObject j = new JsonObject();
+		j.addProperty("mo", t.getMonth());
+		putStr(j, "ac", t.getAccount());
+		j.addProperty("it", t.getItemId());
+		putStr(j, "ty", t.getKind());
+		putStr(j, "pl", t.getPool());
+		j.addProperty("n", t.getCount());
+		j.addProperty("q", t.getQty());
+		j.addProperty("pr", t.getProceeds());
+		j.addProperty("tx", t.getTax());
+		j.addProperty("c", t.getCost());
+		j.addProperty("pf", t.getProfit());
+		j.addProperty("un", t.getUnknownCount());
+		j.addProperty("mq", t.getMissingQty());
+		j.addProperty("mp", t.getMissingProceeds());
+		return j;
+	}
+
+	private static DerivedState.MonthItemTotals totalsFromJson(JsonObject j)
+	{
+		return DerivedState.MonthItemTotals.builder()
+			.month(j.get("mo").getAsString())
+			.account(str(j, "ac"))
+			.itemId(j.get("it").getAsInt())
+			.kind(str(j, "ty"))
+			.pool(str(j, "pl"))
+			.count(j.get("n").getAsInt())
+			.qty(j.get("q").getAsLong())
+			.proceeds(j.get("pr").getAsLong())
+			.tax(j.get("tx").getAsLong())
+			.cost(j.get("c").getAsLong())
+			.profit(j.get("pf").getAsLong())
+			.unknownCount(j.get("un").getAsInt())
+			.missingQty(j.get("mq").getAsLong())
+			.missingProceeds(j.get("mp").getAsLong())
+			.build();
+	}
+
+	private static void putStr(JsonObject j, String k, String v)
+	{
+		if (v != null)
+		{
+			j.addProperty(k, v);
+		}
+	}
+
+	private static String str(JsonObject j, String k)
+	{
+		return j.has(k) && !j.get(k).isJsonNull() ? j.get(k).getAsString() : null;
+	}
+
+	// ------------------------------------------------------------------ profile
+
+	@Override
+	public List<StoredRecord> appendProfile(List<StoredRecord> batch) throws IOException
+	{
+		List<LedgerRecord> records = new ArrayList<>(batch.size());
+		long[] arrivals = new long[batch.size()];
+		for (int i = 0; i < batch.size(); i++)
+		{
+			records.add(batch.get(i).getRecord());
+			arrivals[i] = batch.get(i).getArrivedAt();
+		}
+		long[] positions = profile.appendProfile(records, arrivals);
+		List<StoredRecord> out = new ArrayList<>(batch.size());
+		for (int i = 0; i < batch.size(); i++)
+		{
+			out.add(batch.get(i).withPosition(positions[i]));
+		}
+		return out;
+	}
+
+	@Override
+	public void loadProfile(RecordSink sink) throws IOException
+	{
+		profile.loadProfile((position, arrivedAt, record) ->
+			sink.accept(new StoredRecord(position, arrivedAt, new int[0], record)));
+	}
+}

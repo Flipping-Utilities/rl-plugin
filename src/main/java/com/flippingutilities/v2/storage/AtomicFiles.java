@@ -1,0 +1,126 @@
+package com.flippingutilities.v2.storage;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import net.runelite.client.util.Filepath;
+
+/**
+ * Whole-file writes: a temporary file in the same directory, fsync, then an atomic replace. A crash leaves either
+ * the old file or the new one, plus at worst a {@code *.tmp} file that {@link AccountStore} removes on open.
+ */
+public final class AtomicFiles
+{
+	public static final String TMP_SUFFIX = ".tmp";
+
+	private AtomicFiles()
+	{
+	}
+
+	public static void write(Filepath dir, String name, byte[] data) throws IOException
+	{
+		Filepath target = dir.joinSegment(name);
+		Filepath tmp = dir.joinSegment(name + TMP_SUFFIX);
+		try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+			StandardOpenOption.TRUNCATE_EXISTING))
+		{
+			writeFully(ch, ByteBuffer.wrap(data));
+			ch.force(true);
+		}
+		catch (IOException e)
+		{
+			tmp.deleteIfExists();
+			throw e;
+		}
+		replace(tmp, target);
+	}
+
+	public static void writeString(Filepath dir, String name, String text) throws IOException
+	{
+		write(dir, name, text.getBytes(StandardCharsets.UTF_8));
+	}
+
+	public static void replace(Filepath tmp, Filepath target) throws IOException
+	{
+		IOException last = null;
+		// Windows refuses a replace while another process has the target open without delete sharing; retry briefly
+		for (int attempt = 0; attempt < 20; attempt++)
+		{
+			try
+			{
+				try
+				{
+					tmp.moveTo(target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+				}
+				catch (AtomicMoveNotSupportedException e)
+				{
+					tmp.moveTo(target, StandardCopyOption.REPLACE_EXISTING);
+				}
+				return;
+			}
+			catch (IOException e)
+			{
+				last = e;
+				sleepQuietly(25);
+			}
+		}
+		tmp.deleteIfExists();
+		throw last;
+	}
+
+	public static byte[] read(Filepath file) throws IOException
+	{
+		try (InputStream in = file.openInputStream())
+		{
+			return readAll(in);
+		}
+	}
+
+	public static byte[] readAll(InputStream in) throws IOException
+	{
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+		byte[] buf = new byte[1 << 16];
+		int n;
+		while ((n = in.read(buf)) > 0)
+		{
+			out.write(buf, 0, n);
+		}
+		return out.toByteArray();
+	}
+
+	public static void copy(InputStream in, OutputStream out) throws IOException
+	{
+		byte[] buf = new byte[1 << 16];
+		int n;
+		while ((n = in.read(buf)) > 0)
+		{
+			out.write(buf, 0, n);
+		}
+	}
+
+	static void writeFully(FileChannel ch, ByteBuffer buf) throws IOException
+	{
+		while (buf.hasRemaining())
+		{
+			ch.write(buf);
+		}
+	}
+
+	static void sleepQuietly(long ms)
+	{
+		try
+		{
+			Thread.sleep(ms);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+		}
+	}
+}
