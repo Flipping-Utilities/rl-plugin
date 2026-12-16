@@ -50,6 +50,11 @@ public class Suggestion
 	 * checked lazily, see {@link UnresolvedService#requestChecks}). Its confidence stays likely until the check says sure.
 	 */
 	boolean unchecked;
+	/**
+	 * Id of the engine check this guess carries (key, estimate and unpaired units: a sale can get two suggestions under
+	 * one key), set when the view is published; null for guesses that aren't engine-checked.
+	 */
+	String checkId;
 	/** Lot units a guess would consume, so later detectors don't flag them: "account|item" -> units. */
 	@Builder.Default
 	List<Claim> claims = Collections.emptyList();

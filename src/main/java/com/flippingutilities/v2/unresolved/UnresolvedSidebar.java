@@ -120,9 +120,11 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				notCounted += Math.abs(s.getStake());
 			}
 		}
-		Set<String> sure = new java.util.TreeSet<>();
+		// the button shows what the click writes: the batch check's numbers, once it is done (review m1)
 		List<Suggestion> sureGuesses = service.sure(scope, true);
-		for (Suggestion s : sureGuesses)
+		UnresolvedService.SureBatch batch = service.sureBatch(sureGuesses);
+		Set<String> sure = new java.util.TreeSet<>();
+		for (Suggestion s : batch == null ? Collections.<Suggestion>emptyList() : batch.getAccepted())
 		{
 			sure.add(Det.DECANT.equals(s.getDetector()) ? "decants" : "recipes");
 		}
@@ -134,7 +136,10 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			.olderCount(service.suggestions(scope, false).size())
 			.resolvedThisMonth(service.resolvedThisMonth(scope).size())
 			.sureWhat(sure.isEmpty() ? null : String.join(" and ", sure))
-			.sureGuesses(sureGuesses.size())
+			.sureGuesses(batch == null ? 0 : batch.getAccepted().size())
+			.sureProfit(batch == null || batch.getAccepted().isEmpty() ? null : batch.getProfitDelta())
+			.sureNeedsLook(batch == null ? 0 : batch.getNeedsLook().size())
+			.sureChecking(batch == null ? sureGuesses.size() : 0)
 			.scanning(!service.view().isComplete())
 			.bulkProgress(bp == null ? null : progress(bp))
 			.build();
@@ -438,8 +443,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		long cost = 0;
 		Long worth = null;
 		int sure = 0;
-		long guessDelta = 0, sureDelta = 0;
-		int guesses = 0, sureCount = 0;
+		long guessDelta = 0;
+		int guesses = 0;
 		int checking = 0;
 		Map<String, Integer> common = new LinkedHashMap<>();
 		Map<String, Long> deltas = new HashMap<>();
@@ -465,11 +470,6 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				guesses++;
 				guessDelta += g.getProfitDelta() == null ? 0 : g.getProfitDelta();
 			}
-			if (g != null && Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE)
-			{
-				sureCount++;
-				sureDelta += g.getProfitDelta() == null ? 0 : g.getProfitDelta();
-			}
 			for (Choice c : s.getChoices())
 			{
 				if (c.getInput() == Choice.Input.NONE)
@@ -484,15 +484,30 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 		}
 		List<OlderGroup.Answer> answers = new ArrayList<>();
-		if (sureCount > 0)
+		List<Suggestion> sureList = sureOf(list);
+		if (!sureList.isEmpty())
 		{
-			// each sure guess's effect is an engine preview; the bulk is checked as a batch again before it is applied
-			answers.add(new OlderGroup.Answer(SURE, "Use each sure guess (" + sureCount + " of " + list.size() + ")",
-				"profit " + UiFormat.signedGp(sureDelta) + (checking == 0 ? "" : UiFormat.DOT + UiFormat.exact(checking) + " more being checked")));
+			// the label is the batch check's result (what the click writes); it runs once every guess has its own check
+			UnresolvedService.SureBatch b = checking == 0 ? service.sureBatch(sureList) : null;
+			if (b == null)
+			{
+				checking += sureList.size();
+				sure -= sureList.size();
+			}
+			else
+			{
+				sure -= sureList.size() - b.getAccepted().size();
+				if (!b.getAccepted().isEmpty())
+				{
+					answers.add(new OlderGroup.Answer(SURE, "Use each sure guess (" + b.getAccepted().size() + " of " + list.size() + ")",
+						"profit " + UiFormat.signedGp(b.getProfitDelta()) + (b.getNeedsLook().isEmpty() ? ""
+							: UiFormat.DOT + UiFormat.exact(b.getNeedsLook().size()) + " left to answer one by one")));
+				}
+			}
 		}
-		if (guesses > sureCount)
+		if (guesses > 0)
 		{
-			// the other guesses' effects are the detectors' estimates (review M21)
+			// the other guesses' effects are the detectors' estimates; the click checks them as a batch (review M21, N5)
 			answers.add(new OlderGroup.Answer(GUESS, guesses == list.size() ? "Use each guess" : "Use each guess (" + guesses + " of "
 				+ list.size() + ")", "est. profit " + UiFormat.signedGp(guessDelta)));
 		}
@@ -516,16 +531,27 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	static final String SURE = "sure";
 
 	/**
-	 * Guesses "Use each guess" applies: everything but recipe and decant guesses the engine check didn't confirm (they
-	 * use old stock or change other sales: answer them one by one) and broken-record deletions (review M21, M25).
+	 * Guesses "Use each guess" applies: everything but recipe and decant guesses and broken-record deletions (review M21,
+	 * M25, N5). Recipe and decant guesses go through "Use each sure guess" only, with its stricter batch check; the
+	 * unconfirmed ones use old stock or change other sales, so they are answered one by one.
 	 */
 	static boolean bulkGuess(Suggestion s)
 	{
-		if (Det.BROKEN.equals(s.getDetector()))
+		return !Det.BROKEN.equals(s.getDetector()) && !Det.bulkSure(s.getDetector());
+	}
+
+	/** The sure recipe and decant guesses of a backlog group ("Use each sure guess"). */
+	static List<Suggestion> sureOf(List<Suggestion> list)
+	{
+		List<Suggestion> out = new ArrayList<>();
+		for (Suggestion s : list)
 		{
-			return false;
+			if (s.guess() != null && Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE)
+			{
+				out.add(s);
+			}
 		}
-		return !Det.bulkSure(s.getDetector()) || s.getConfidence() == Confidence.SURE;
+		return out;
 	}
 
 	static String bulkLabel(UnresolvedKind kind, String choiceId)
@@ -847,7 +873,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 			try
 			{
-				UnresolvedService.SureBatch b = service.checkSure(sure);
+				// the batch the button showed, when it still holds; checked now otherwise (the ledger changed since)
+				UnresolvedService.SureBatch shown = service.sureBatch(sure);
+				UnresolvedService.SureBatch b = shown != null ? shown : service.checkSure(sure);
 				int n = b.getAccepted().size();
 				String look = b.getNeedsLook().isEmpty() ? "" : UiFormat.DOT + UiFormat.exact(b.getNeedsLook().size())
 					+ (b.getNeedsLook().size() == 1 ? " needs" : " need") + " a look";
@@ -887,8 +915,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 			if (SURE.equals(answerId))
 			{
-				return acceptSure(group.stream().filter(s -> s.guess() != null && Det.bulkSure(s.getDetector())
-					&& s.getConfidence() == Confidence.SURE).collect(java.util.stream.Collectors.toList()));
+				return acceptSure(sureOf(group));
 			}
 			Function<Suggestion, String> pick = GUESS.equals(answerId) ? s -> bulkGuess(s) ? s.getGuessChoice() : null
 				: s -> s.choice(answerId) == null ? null : answerId;
@@ -917,7 +944,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				UnresolvedService.Applied a = service.bulk(targets, pick, message);
 				String of = a.getSuggestions() == a.getAsked() ? "" : " (" + UiFormat.exact(a.getSuggestions()) + " of "
 					+ UiFormat.exact(a.getAsked()) + ")";
-				return done(a, message + of, "");
+				String look = a.getNeedsLook() == 0 ? "" : UiFormat.DOT + UiFormat.exact(a.getNeedsLook()) + " left to answer one by one (they"
+					+ " would change other sales or add an unknown cost)";
+				return done(a, message + of, look);
 			}
 			catch (UnresolvedService.AnswerException e)
 			{

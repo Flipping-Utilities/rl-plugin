@@ -146,11 +146,16 @@ public class UnresolvedScreen extends Screen
 				return Boolean.TRUE;
 			}, b -> { });
 		}
-		status.setVisible(s.isScanning() || s.getBulkProgress() != null);
-		status.rich(s.getBulkProgress() != null ? s.getBulkProgress() : s.isScanning() ? "Still checking your history; more may show up." : "");
+		String state = s.getBulkProgress() != null ? s.getBulkProgress() : s.isScanning() ? "Still checking your history; more may show up."
+			: s.getSureChecking() > 0 ? "Checking " + s.getSureChecking() + " sure " + (s.getSureChecking() == 1 ? "guess" : "guesses")
+			+ " together before they can be accepted in one go." : null;
+		status.setVisible(state != null);
+		status.rich(state == null ? "" : state);
 		long sure = s.sureCount();
 		acceptSure.setVisible(sure > 0 && ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE));
 		acceptSure.setText("Accept " + sure + " sure " + (sure == 1 ? "guess" : "guesses") + (s.getSureWhat() == null ? "" : " (" + s.getSureWhat() + ")"));
+		acceptSure.setToolTipText(s.getSureNeedsLook() == 0 ? null : s.getSureNeedsLook() + " other sure " + (s.getSureNeedsLook() == 1 ? "guess changes" : "guesses change")
+			+ " what another one does: answer " + (s.getSureNeedsLook() == 1 ? "it" : "them") + " one by one");
 		caughtUp.setVisible(clear);
 		java.util.Set<String> inbox = inbox(s.getRows());
 		int smaller = 0;

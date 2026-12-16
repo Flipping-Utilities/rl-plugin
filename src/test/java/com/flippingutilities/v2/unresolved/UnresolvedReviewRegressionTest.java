@@ -265,13 +265,97 @@ public class UnresolvedReviewRegressionTest
 		k.scan();
 		List<Suggestion> both = new ArrayList<>(k.service.sure(AccountScope.ALL, true));
 		assertEquals(2, both.size());
-		// applied as a plain bulk (no batch check): the sword's recipe can't be funded once the dagger's is in
+		// a plain bulk is checked too (N5): the sword's recipe can't be funded once the dagger's is in, so it is left out
 		UnresolvedService.Applied a = k.service.bulk(both, Suggestion::getGuessChoice, "bulk");
 		assertEquals(2, a.getAsked());
 		assertEquals(1, a.getSuggestions());
-		assertEquals(1, a.getFailed());
+		assertEquals(1, a.getNeedsLook());
+		assertEquals(0, a.getFailed());
 		assertNull("the dagger's row is gone", k.service.view().get("recipe:1211:" + dagger));
 		assertNotNull("the sword's row stays", k.service.view().get("recipe:1287:" + sword));
+	}
+
+	// ------------------------------------------------------------------ re-review N5, m1
+
+	/** Bar bought, dagger and sword sold (both made from that one bar); {@code legacy}: all before 2.0. */
+	private static UnresolvedKit sharedBar(boolean legacy)
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		k.trade(A, 2361, true, 1, 2_000L, T, legacy);
+		k.trade(A, 1211, false, 1, 3_000L, T + 5 * H, legacy);
+		k.trade(A, 1287, false, 1, 4_000L, T + 6 * H, legacy);
+		return k;
+	}
+
+	/**
+	 * N5: every bulk is check-then-apply. A plain bulk of answers that change each other writes only what its check kept:
+	 * profit moves by exactly the previewed amount, no sale loses its buy, no unknown profit appears, and undo is exact.
+	 */
+	@Test
+	public void bulkWritesExactlyWhatItsCheckPreviewed()
+	{
+		UnresolvedKit k = sharedBar(false);
+		k.scan();
+		List<Suggestion> both = new ArrayList<>(k.service.sure(AccountScope.ALL, true));
+		assertEquals(2, both.size());
+		String before = state(k);
+		PeriodTotals.Row t0 = totals(k);
+		UnresolvedService.Applied a = k.service.bulk(both, Suggestion::getGuessChoice, "bulk");
+		PeriodTotals.Row t1 = totals(k);
+		assertEquals(1, a.getSuggestions());
+		assertEquals("written = previewed", a.getPreviewed(), a.getProfitDelta());
+		assertEquals("the ledger moved by the preview", a.getPreviewed(), t1.getProfit() - t0.getProfit());
+		assertTrue("no new missing buy", t1.getMissingQty() < t0.getMissingQty());
+		assertTrue("no new unknown profit", t1.getUnknownCount() <= t0.getUnknownCount());
+		k.service.undo(a);
+		assertEquals(before, state(k));
+	}
+
+	/**
+	 * N5: "Use each guess" of a backlog group never applies recipe or decant guesses: they go through "Use each sure
+	 * guess", whose label is the batch check (1 of 2 here) and whose click writes exactly that.
+	 */
+	@Test
+	public void useEachGuessLeavesRecipesToTheCheckedButton()
+	{
+		UnresolvedKit k = sharedBar(true);
+		k.clock.set(T + 2 * D);
+		k.scan();
+		UnresolvedSidebar s = new UnresolvedSidebar(k.service, k.engine, UnresolvedSidebar.Options.builder()
+			.zone(java.time.ZoneOffset.UTC).clock(k.clock::get).build());
+		com.flippingutilities.v2.ui.model.OlderGroup g = s.older(AccountScope.ALL).getGroups().stream()
+			.filter(x -> x.getKind() == com.flippingutilities.v2.ui.model.UnresolvedKind.MADE_FROM_PARTS).findFirst().orElse(null);
+		assertNotNull(g);
+		assertTrue(g.getAnswers().stream().noneMatch(x -> x.getId().equals(UnresolvedSidebar.GUESS)));
+		com.flippingutilities.v2.ui.model.OlderGroup.Answer sure = g.getAnswers().stream()
+			.filter(x -> x.getId().equals(UnresolvedSidebar.SURE)).findFirst().orElse(null);
+		assertNotNull(g.getAnswers().toString(), sure);
+		assertTrue(sure.getLabel(), sure.getLabel().contains("(1 of 2)"));
+		assertEquals("the group's sure count is what the click writes", 1, g.getSure());
+		PeriodTotals.Row t0 = totals(k);
+		com.flippingutilities.v2.ui.model.ActionResult r = s.actions(null).answerOlder(AccountScope.ALL, g.getKey(), UnresolvedSidebar.SURE);
+		assertTrue(r.getMessage(), r.isOk());
+		long moved = totals(k).getProfit() - t0.getProfit();
+		assertTrue(sure.getEffect() + " vs " + moved, sure.getEffect().contains(com.flippingutilities.v2.ui.UiFormat.signedGp(moved)));
+	}
+
+	/** m1: "Accept N sure guesses" shows the batch check's count and profit, never the count of sure rows. */
+	@Test
+	public void sureButtonShowsTheBatchCheck()
+	{
+		UnresolvedKit k = sharedBar(false);
+		k.scan();
+		assertEquals("each row alone is sure", 2, k.service.sure(AccountScope.ALL, true).size());
+		UnresolvedSidebar s = new UnresolvedSidebar(k.service, k.engine, UnresolvedSidebar.Options.builder()
+			.zone(java.time.ZoneOffset.UTC).clock(k.clock::get).build());
+		com.flippingutilities.v2.ui.model.UnresolvedSnapshot u = s.unresolved(AccountScope.ALL);
+		assertEquals(1, u.sureCount());
+		assertEquals(1, u.getSureNeedsLook());
+		assertEquals(0, u.getSureChecking());
+		PeriodTotals.Row t0 = totals(k);
+		com.flippingutilities.v2.ui.model.ActionResult r = s.actions(null).acceptAllSure(AccountScope.ALL);
+		assertTrue(r.getMessage(), r.isOk());
+		assertEquals("the button's profit is what was written", (long) u.getSureProfit(), totals(k).getProfit() - t0.getProfit());
 	}
 
 	@Test
@@ -282,6 +366,9 @@ public class UnresolvedReviewRegressionTest
 				.itemId(1).confidence(Confidence.LIKELY).build())
 			.guessChoice(Det.RECIPE).choice(Choice.builder().id(Det.RECIPE).label("x").build()).build();
 		assertFalse(UnresolvedSidebar.bulkGuess(likelyRecipe));
+		// N5: sure ones too (they have their own checked button)
+		Suggestion sureRecipe = likelyRecipe.toBuilder().record(likelyRecipe.getRecord().toBuilder().confidence(Confidence.SURE).build()).build();
+		assertFalse(UnresolvedSidebar.bulkGuess(sureRecipe));
 		Suggestion kept = likelyRecipe.toBuilder().record(likelyRecipe.getRecord().toBuilder().detector(Det.MISSING_BUY).build()).build();
 		assertTrue(UnresolvedSidebar.bulkGuess(kept));
 		Suggestion broken = likelyRecipe.toBuilder().record(likelyRecipe.getRecord().toBuilder().detector(Det.BROKEN).build()).build();
