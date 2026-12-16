@@ -111,6 +111,18 @@ public final class V1Baseline
 		List<RecipeSlice> recipes;
 		/** Recipe-consumed units per offer uuid (they come first in the offer, by convention). */
 		Map<String, Long> consumed;
+		/** Per item, the bought units the header never paired with a sale ("items v1 thinks you never sold"). */
+		Map<Integer, List<Part>> unsold;
+
+		public long unsoldQty(int itemId)
+		{
+			long q = 0;
+			for (Part p : unsold.getOrDefault(itemId, Collections.emptyList()))
+			{
+				q += p.to - p.from;
+			}
+			return q;
+		}
 	}
 
 	private V1Baseline()
@@ -161,6 +173,7 @@ public final class V1Baseline
 		int orders = 0;
 		Map<Integer, Long> byItem = new LinkedHashMap<>();
 		List<Slice> slices = new ArrayList<>();
+		Map<Integer, List<Part>> unsold = new LinkedHashMap<>();
 		for (FlippingItem item : data.getTrades())
 		{
 			List<OfferEvent> history = item.getHistory().getCompressedOfferEvents();
@@ -178,7 +191,7 @@ public final class V1Baseline
 			{
 				continue;
 			}
-			long profit = walk(item.getItemId(), offers, partials, slices, consumed);
+			long profit = walk(item.getItemId(), offers, partials, slices, consumed, unsold);
 			items += profit;
 			byItem.merge(item.getItemId(), profit, Long::sum);
 		}
@@ -193,12 +206,46 @@ public final class V1Baseline
 				recipes.add(s);
 			}
 		}
-		return new Result(items + recipe, items, recipe, orders, byItem, slices, recipes, consumed);
+		return new Result(items + recipe, items, recipe, orders, byItem, slices, recipes, consumed, unsold);
+	}
+
+	/** What the header showed for a "-Nd" interval: offers and recipe flips after {@code fromMs} only. */
+	public static long periodTotal(AccountData data, long fromMs)
+	{
+		List<RecipeFlipGroup> groups = data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+		long total = 0;
+		for (FlippingItem item : data.getTrades())
+		{
+			List<OfferEvent> offers = new ArrayList<>();
+			for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
+			{
+				if (o.getTime() != null && o.getTime().toEpochMilli() > fromMs)
+				{
+					offers.add(o);
+				}
+			}
+			if (!offers.isEmpty())
+			{
+				total += walk(item.getItemId(), offers, partials(groups, item.getItemId()), new ArrayList<>(), new HashMap<>(),
+					new HashMap<>());
+			}
+		}
+		for (RecipeFlipGroup g : groups)
+		{
+			for (RecipeFlip f : g.getRecipeFlips())
+			{
+				if (f.getTimeOfCreation() != null && f.getTimeOfCreation().toEpochMilli() > fromMs)
+				{
+					total += f.getProfit();
+				}
+			}
+		}
+		return total;
 	}
 
 	/** The header's per-item number, recording the slices; partial offers reduce an offer's units (first units). */
 	private static long walk(int itemId, List<OfferEvent> offers, Map<String, PartialOffer> partials, List<Slice> slices,
-		Map<String, Long> consumed)
+		Map<String, Long> consumed, Map<Integer, List<Part>> unsold)
 	{
 		List<Part> buys = new ArrayList<>();
 		List<Part> sells = new ArrayList<>();
@@ -267,6 +314,23 @@ public final class V1Baseline
 				need -= t;
 			}
 			slices.add(new Slice(itemId, new Part(s.uuid, s.from, s.from + take, s.unitPrice, s.preTaxPrice, s.time), used));
+		}
+		// what is left of the buys after the first n units
+		long skip = n;
+		for (Part b : buys)
+		{
+			long q = b.to - b.from;
+			if (q <= 0)
+			{
+				continue;
+			}
+			long s = Math.min(q, skip);
+			skip -= s;
+			if (s < q)
+			{
+				unsold.computeIfAbsent(itemId, k -> new ArrayList<>())
+					.add(new Part(b.uuid, b.from + s, b.to, b.unitPrice, b.preTaxPrice, b.time));
+			}
 		}
 		return sellValue - buyValue;
 	}

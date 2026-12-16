@@ -1,0 +1,144 @@
+package com.flippingutilities.v2.migration;
+
+import com.flippingutilities.v2.ledger.IdSource;
+import com.flippingutilities.v2.ledger.Ledger;
+import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.ledger.PriceSource;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.JournalLedgerStore;
+import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.StoreOptions;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.runelite.http.api.RuneLiteAPI;
+import org.junit.Test;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Definition of done, corpus part: every real file converts in every mode with the invariants passing (a plain
+ * ledger replaying the whole journal, and a rebuild from the journal alone giving the engine's numbers) and the v1
+ * file byte-identical. Hybrid keeps v1's all-time number exactly. Skipped without the corpus.
+ */
+public class MigrationCorpusTest
+{
+	static final long CUTOVER = 1_797_000_000_000L; // 2026-12-14
+
+	@Test
+	public void everyFileEveryMode() throws Exception
+	{
+		MigrationCorpus.assumePresent();
+		String only = System.getProperty("w3.only", System.getenv("W3_ONLY"));
+		List<String> names = new java.util.ArrayList<>(MigrationCorpus.ACCOUNTS);
+		Collections.reverse(names); // small files first, Novitas last
+		for (String name : names)
+		{
+			if (only != null && !only.equals(name))
+			{
+				continue;
+			}
+			for (MigrationMode mode : MigrationMode.values())
+			{
+				run(name, mode);
+			}
+		}
+	}
+
+	static Map<String, Long> run(String name, MigrationMode mode) throws Exception
+	{
+		Path root = MigrationCorpus.rootWith(name);
+		Path v1 = root.resolve(name + ".json");
+		byte[] before = sha(v1);
+		long mtime = Files.getLastModifiedTime(v1).toMillis();
+		String hash = Long.toUnsignedString(name.hashCode() * 1_000_003L + 77);
+		Map<String, Long> out = new HashMap<>();
+		try (ProfileStore profile = new ProfileStore(MigrationCorpus.fp(root), StoreOptions.defaults()))
+		{
+			Migrator.Baseline base = Migrator.baseline(profile, name + ".json", RuneLiteAPI.GSON);
+			V1Baseline.Result b = base.getResult();
+			Map<Integer, MigrationBuild.CarryIn> carry = new HashMap<>();
+			if (mode != MigrationMode.RECALC)
+			{
+				// tick the first unsold item, the way a user would carry in one holding
+				b.getUnsold().keySet().stream().findFirst()
+					.ifPresent(it -> carry.put(it, new MigrationBuild.CarryIn(b.unsoldQty(it), Pool.MERCH)));
+			}
+			Migrator.Outcome o = Migrator.migrate(profile, name + ".json", hash, name, "osrs", mode, carry, CUTOVER,
+				RuneLiteAPI.GSON, base, false);
+			assertEquals(name + " " + mode + ": nothing invalid", 0, o.build.invalid);
+
+			long t0 = System.currentTimeMillis();
+			JournalLedgerStore store = new JournalLedgerStore(profile);
+			LedgerEngine engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).build());
+			engine.open().join();
+			long openMs = System.currentTimeMillis() - t0;
+			long skipped = engine.stats.skippedChoices;
+			long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
+			engine.close();
+
+			// a plain ledger replaying the whole journal in arrival order: invariants and the same profit
+			Ledger plain = new Ledger(Ledger.DAY_MS, IdSource.random(), PriceSource.NONE);
+			AccountStore acct = profile.account(hash);
+			long[] lines = {0};
+			long[] refused = {0};
+			acct.loadAll(e ->
+			{
+				LedgerRecord r = e.getRecord();
+				if (!(r instanceof com.flippingutilities.v2.model.TransactionRecord
+					&& ((com.flippingutilities.v2.model.TransactionRecord) r).getMethod() != com.flippingutilities.v2.model.Method.LEGACY)
+					&& !(r instanceof com.flippingutilities.v2.model.VoidRecord))
+				{
+					try
+					{
+						plain.apply(hash, r, e.getArrivedAt());
+					}
+					catch (com.flippingutilities.v2.ledger.LedgerException ex)
+					{
+						refused[0]++; // the engine skips the same choices (stats.skippedChoices)
+					}
+				}
+				lines[0]++;
+			});
+			List<String> problems = plain.checkInvariants();
+			assertTrue(name + " " + mode + " invariants: " + problems, problems.isEmpty());
+			assertEquals(name + " " + mode + ": engine == one plain ledger", plain.profit(), v2);
+
+			// rebuild from the journal alone: no repairs
+			LedgerEngine again = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).build());
+			again.open().join();
+			assertEquals(name + " " + mode + ": reopen repairs", 0, again.stats.repairs);
+			again.close();
+
+			if (mode == MigrationMode.HYBRID)
+			{
+				assertEquals(name + ": hybrid all time == v1 header + carried-in sales after the cutover (none)",
+					b.getAllTime(), v2);
+			}
+			System.out.printf("migrate %-12s %-11s v1 %,18d  v2 %,18d  build %s  convert+build %,d ms, engine open %,d ms,"
+					+ " %,d journal lines, refused choices %d (engine %d)%n", name, mode.wire(), b.getAllTime(), v2, summary(o.build), o.millis, openMs, lines[0], refused[0], skipped);
+			out.put("v1", b.getAllTime());
+			out.put("v2", v2);
+		}
+		assertTrue(name + " " + mode + ": v1 file byte-identical", MessageDigest.isEqual(before, sha(v1)));
+		assertEquals(name + " " + mode + ": v1 mtime unchanged", mtime, Files.getLastModifiedTime(v1).toMillis());
+		return out;
+	}
+
+	static String summary(MigrationBuild.Summary s)
+	{
+		return "lf=" + s.legacyFlips + "(" + s.legacyNumbersOnly + " no legs) lr=" + s.legacyRecipes + " rd=" + s.recipeDecisions
+			+ " rskip=" + s.recipeFlipsSkipped + " lp=" + s.legacyProfit + " closes=" + s.closes + " moves=" + s.moves;
+	}
+
+	static byte[] sha(Path p) throws Exception
+	{
+		return MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p));
+	}
+}
