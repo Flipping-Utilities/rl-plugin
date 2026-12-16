@@ -89,6 +89,8 @@ public final class AccountStore implements AutoCloseable
 	private AccountState state;
 	private volatile boolean readOnly;
 	private volatile boolean tailing;
+	/** {@link #dropUnreplacedSeals} changed the in-memory index; the lease holder saves it. */
+	private boolean unsavedIndexFix;
 
 	private AccountStore(Filepath dir, String accountHash, StoreOptions options) throws IOException
 	{
@@ -239,6 +241,7 @@ public final class AccountStore implements AutoCloseable
 			catch (IOException | RuntimeException e)
 			{
 				log.warn("couldn't read {} of account {}", name, accountHash, e);
+				keepUnreadable(p);
 			}
 		}
 		if (state == null)
@@ -262,6 +265,29 @@ public final class AccountStore implements AutoCloseable
 		byte[] data = state.toBytes();
 		AtomicFiles.write(dir, STATE_FILE, data);
 		AtomicFiles.write(dir, STATE_BACKUP, data);
+	}
+
+	/**
+	 * Copies an unreadable state file aside before anything can overwrite it ({@code <name>.unreadable-<crc>}: one copy
+	 * per distinct content, however often the store is opened).
+	 */
+	private void keepUnreadable(Filepath p)
+	{
+		try
+		{
+			byte[] data = AtomicFiles.read(p);
+			CRC32 c = new CRC32();
+			c.update(data);
+			Filepath copy = dir.joinSegment(p.getFileName() + ".unreadable-" + Long.toHexString(c.getValue()));
+			if (!copy.exists())
+			{
+				AtomicFiles.write(dir, copy.getFileName(), data);
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("couldn't keep a copy of unreadable {} of account {}", p.getFileName(), accountHash, e);
+		}
 	}
 
 	private void markNewer()
@@ -312,6 +338,47 @@ public final class AccountStore implements AutoCloseable
 			log.warn("index.json of account {} is unreadable, it will be rebuilt", accountHash, e);
 			sealedIndex.clear();
 			indexExtra = new JsonObject();
+			health.count(StorageHealth.Event.INDEX_REBUILT);
+		}
+		dropUnreplacedSeals();
+	}
+
+	/**
+	 * A seal that crashed after saving its index but before replacing the sealed file leaves an entry describing a file
+	 * that isn't there: every reader replaces it in memory with what is really on disk (the lease holder saves the fix),
+	 * so the plain lines it would have merged stay visible.
+	 */
+	private void dropUnreplacedSeals()
+	{
+		for (MonthIndex idx : new ArrayList<>(sealedIndex.values()))
+		{
+			if (idx.mergedPlainBytes < 0)
+			{
+				continue;
+			}
+			YearMonth m = idx.month();
+			Filepath sealed = dir.joinSegment(Months.sealedName(m));
+			if (sealed.exists() && crcOfGzip(sealed) == idx.crc)
+			{
+				continue; // replaced: only the plain prefix is left to cut (mergedPrefix skips it meanwhile)
+			}
+			try
+			{
+				if (sealed.exists())
+				{
+					sealedIndex.put(m, rebuildSealedIndex(m, sealed));
+				}
+				else
+				{
+					sealedIndex.remove(m);
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("couldn't re-index month {} of account {}", m, accountHash, e);
+				sealedIndex.remove(m);
+			}
+			unsavedIndexFix = true;
 			health.count(StorageHealth.Event.INDEX_REBUILT);
 		}
 	}
@@ -601,12 +668,35 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
+	/** True when an index entry describes this sealed file (block table usable). */
+	private static boolean describes(MonthIndex idx, Filepath sealed) throws IOException
+	{
+		return idx != null && idx.blocks != null && !idx.blocks.isEmpty() && idx.mergedPlainBytes < 0
+			&& sealed.getFileName().equals(idx.file) && idx.gzBytes == sealed.size();
+	}
+
 	/** @return end offset of the plain file's whole lines, or -1 when the month has no plain file */
 	private long scanMonthUnlocked(YearMonth m, RawSink sink) throws IOException
 	{
 		Filepath sealed = dir.joinSegment(Months.sealedName(m));
 		long sealedBytes = 0;
-		if (sealed.exists())
+		MonthIndex sidx = sealedIndex.get(m);
+		if (sealed.exists() && describes(sidx, sealed))
+		{
+			String name = sealed.getFileName();
+			BlockGzip.forEachBlock(sealed, sidx.blocks, (uStart, data) ->
+			{
+				if (data == null)
+				{
+					countOnce(StorageHealth.Event.GZIP_DAMAGED, name, uStart);
+					return;
+				}
+				LineScanner.scan(new ByteArrayInputStream(data), uStart, (off, len, text) ->
+					deliver(m, name, off, true, text, sink));
+			});
+			sealedBytes = sidx.bytes;
+		}
+		else if (sealed.exists())
 		{
 			String name = sealed.getFileName();
 			long[] end = {0};
@@ -623,8 +713,7 @@ public final class AccountStore implements AutoCloseable
 				countOnce(StorageHealth.Event.GZIP_DAMAGED, name, -1);
 				log.warn("sealed month {} of account {} is damaged; read what precedes the damage", m, accountHash, e);
 			}
-			MonthIndex idx = sealedIndex.get(m);
-			sealedBytes = idx != null ? idx.bytes : end[0];
+			sealedBytes = end[0];
 		}
 		Filepath plain = dir.joinSegment(Months.plainName(m));
 		if (!plain.exists())
@@ -875,6 +964,11 @@ public final class AccountStore implements AutoCloseable
 		}
 		for (int i = 0; i < lines.size(); i++)
 		{
+			if (lines.get(i) == null)
+			{
+				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), offsets[i]);
+				continue;
+			}
 			JournalEntry e = decode(m, sealed.getFileName(), offsets[i], true, lines.get(i));
 			if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
 			{
@@ -1203,6 +1297,18 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
+	/** Test hook, called between the steps of a seal (a test throws from it to simulate a crash there). */
+	static volatile java.util.function.Consumer<String> sealStepHook;
+
+	private static void sealStep(String step)
+	{
+		java.util.function.Consumer<String> h = sealStepHook;
+		if (h != null)
+		{
+			h.accept(step);
+		}
+	}
+
 	private boolean sealLocked(YearMonth m) throws IOException
 	{
 		Filepath sealed = dir.joinSegment(Months.sealedName(m));
@@ -1217,11 +1323,35 @@ public final class AccountStore implements AutoCloseable
 		if (sealed.exists())
 		{
 			ByteArrayOutputStream old = new ByteArrayOutputStream();
-			try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
+			boolean[] damaged = {false};
+			MonthIndex prev = sealedIndex.get(m);
+			if (describes(prev, sealed))
 			{
-				AtomicFiles.copy(in, old);
+				// block by block: a damaged block costs its own lines only
+				BlockGzip.forEachBlock(sealed, prev.blocks, (uStart, data) ->
+				{
+					if (data == null)
+					{
+						damaged[0] = true;
+					}
+					else
+					{
+						old.write(data, 0, data.length);
+					}
+				});
 			}
-			catch (EOFException | ZipException e)
+			else
+			{
+				try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
+				{
+					AtomicFiles.copy(in, old);
+				}
+				catch (EOFException | ZipException e)
+				{
+					damaged[0] = true;
+				}
+			}
+			if (damaged[0])
 			{
 				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), -1);
 				sealed.copyTo(dir.joinSegment(sealed.getFileName() + ".damaged-" + options.now()));
@@ -1287,6 +1417,7 @@ public final class AccountStore implements AutoCloseable
 			log.warn("sealing {} of account {} failed its read-back check; the journal is kept", m, accountHash);
 			return false;
 		}
+		sealStep("verified");
 		MonthIndex idx = new MonthIndex(m);
 		byte[] stream = concat(oldBytes, plainBytes, (int) skip);
 		String name = sealed.getFileName();
@@ -1306,8 +1437,11 @@ public final class AccountStore implements AutoCloseable
 		idx.mergedPlainCrc = pc.getValue();
 		sealedIndex.put(m, idx);
 		saveIndex();
+		sealStep("indexed");
 		AtomicFiles.replace(tmp, sealed);
+		sealStep("replaced");
 		plain.delete();
+		sealStep("deleted");
 		idx.mergedPlainBytes = -1;
 		idx.previousCrc = -1;
 		saveIndex();
@@ -1333,7 +1467,8 @@ public final class AccountStore implements AutoCloseable
 	 */
 	private void finishInterruptedSeals() throws IOException
 	{
-		boolean changed = false;
+		boolean changed = unsavedIndexFix;
+		unsavedIndexFix = false;
 		for (MonthIndex idx : new ArrayList<>(sealedIndex.values()))
 		{
 			if (idx.mergedPlainBytes < 0)

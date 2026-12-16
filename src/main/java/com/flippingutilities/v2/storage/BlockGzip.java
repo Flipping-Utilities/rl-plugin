@@ -145,11 +145,8 @@ public final class BlockGzip
 	}
 
 	/**
-	 * Reads the lines starting at the given uncompressed offsets, decompressing only the blocks that hold them.
-	 *
-	 * @param blocks the file's block table, ascending
-	 * @param offsets uncompressed line offsets, ascending
-	 * @return the lines, in the order of {@code offsets} (without newlines)
+	 * Reads the lines starting at the given uncompressed offsets (ascending), decompressing only their blocks. A line in
+	 * a block that doesn't decompress or check (damaged) comes back as null.
 	 */
 	public static List<String> readLinesAt(Filepath file, List<long[]> blocks, long[] offsets) throws IOException
 	{
@@ -165,7 +162,6 @@ public final class BlockGzip
 		}
 		try (FileChannel ch = file.openFileChannel(StandardOpenOption.READ))
 		{
-			long size = ch.size();
 			int loadedBlock = -1;
 			byte[] data = null;
 			for (long off : offsets)
@@ -173,41 +169,89 @@ public final class BlockGzip
 				Long key = byStart.floorKey(off);
 				if (key == null)
 				{
-					throw new IOException("offset " + off + " before the first block");
+					result.add(null);
+					continue;
 				}
 				int bi = byStart.get(key);
 				if (bi != loadedBlock)
 				{
-					long c0 = blocks.get(bi)[1];
-					long c1 = bi + 1 < blocks.size() ? blocks.get(bi + 1)[1] : size;
-					ByteBuffer buf = ByteBuffer.allocate((int) (c1 - c0));
-					while (buf.hasRemaining())
-					{
-						if (ch.read(buf, c0 + buf.position()) < 0)
-						{
-							throw new IOException("sealed month shorter than its block table");
-						}
-					}
-					try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(buf.array())))
-					{
-						data = AtomicFiles.readAll(in);
-					}
+					data = readBlock(ch, blocks, bi);
 					loadedBlock = bi;
 				}
 				int start = (int) (off - key);
 				int end = start;
-				while (end < data.length && data[end] != '\n')
+				while (data != null && end < data.length && data[end] != '\n')
 				{
 					end++;
 				}
-				if (start >= data.length || end >= data.length)
+				if (data == null || start >= data.length || end >= data.length || (start > 0 && data[start - 1] != '\n'))
 				{
-					throw new IOException("offset " + off + " isn't a line start in its block");
+					result.add(null);
+					continue;
 				}
 				int textEnd = end > start && data[end - 1] == '\r' ? end - 1 : end;
 				result.add(new String(data, start, textEnd - start, StandardCharsets.UTF_8));
 			}
 		}
 		return result;
+	}
+
+	/** Receives each block's uncompressed bytes, or null for a damaged block. */
+	public interface BlockVisitor
+	{
+		void block(long uncompressedStart, byte[] data) throws IOException;
+	}
+
+	/** Every block in order, each decompressed on its own: a damaged block doesn't hide the ones after it. */
+	public static void forEachBlock(Filepath file, List<long[]> blocks, BlockVisitor visitor) throws IOException
+	{
+		try (FileChannel ch = file.openFileChannel(StandardOpenOption.READ))
+		{
+			for (int bi = 0; bi < blocks.size(); bi++)
+			{
+				visitor.block(blocks.get(bi)[0], readBlock(ch, blocks, bi));
+			}
+		}
+	}
+
+	/**
+	 * One block's bytes, or null when it doesn't decompress, fails its CRC, has the wrong length or doesn't end with a
+	 * newline (blocks are cut at line ends).
+	 */
+	private static byte[] readBlock(FileChannel ch, List<long[]> blocks, int bi) throws IOException
+	{
+		long size = ch.size();
+		long c0 = blocks.get(bi)[1];
+		long c1 = bi + 1 < blocks.size() ? blocks.get(bi + 1)[1] : size;
+		if (c0 < 0 || c1 > size || c1 <= c0 || c1 - c0 > Integer.MAX_VALUE)
+		{
+			return null;
+		}
+		ByteBuffer buf = ByteBuffer.allocate((int) (c1 - c0));
+		while (buf.hasRemaining())
+		{
+			if (ch.read(buf, c0 + buf.position()) < 0)
+			{
+				return null;
+			}
+		}
+		byte[] data;
+		try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(buf.array())))
+		{
+			data = AtomicFiles.readAll(in);
+		}
+		catch (IOException e)
+		{
+			return null;
+		}
+		if (bi + 1 < blocks.size() && data.length != blocks.get(bi + 1)[0] - blocks.get(bi)[0])
+		{
+			return null;
+		}
+		if (data.length > 0 && data[data.length - 1] != '\n')
+		{
+			return null;
+		}
+		return data;
 	}
 }
