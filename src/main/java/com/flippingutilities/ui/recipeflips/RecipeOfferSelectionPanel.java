@@ -1,6 +1,7 @@
 package com.flippingutilities.ui.recipeflips;
 
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.controller.RecipeHandler;
 import com.flippingutilities.model.RecipeFlip;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
@@ -416,10 +417,20 @@ public class RecipeOfferSelectionPanel extends JPanel {
 
         Map<Integer, Integer> idToTargetValues = plugin.getTargetValuesForMaxRecipeCount(recipe, idToPartialOffersSelected, false);
 
-        AtomicBoolean allMatchTargetValues = new AtomicBoolean(true);
+        Map<Integer, Long> consumed = new HashMap<>();
+        selectedOffers.forEach((itemId, partialOfferMap) ->
+            consumed.put(itemId, partialOfferMap.values().stream().mapToLong(o -> o.amountConsumed).sum()));
+        // exact multiples for fixed recipes, within rounding for fractional ones (#78), any ratio for flexible ones
+        // (#61); by-products may be left out (#70)
+        Boolean v2Fits = RecipeHandler.amountsFitRecipe(recipe, consumed);
+        boolean fits = v2Fits != null ? v2Fits : selectedOffers.keySet().stream().allMatch(itemId -> {
+            int target = idToTargetValues.get(itemId);
+            return itemId == ItemID.COINS || (consumed.get(itemId) == target && target != 0);
+        });
+
         selectedOffers.forEach((itemId, partialOfferMap) -> {
             RecipeItemHeaderPanel itemHeaderPanel = idToHeader.get(itemId);
-            int amountConsumed = partialOfferMap.values().stream().mapToInt(o -> o.amountConsumed).sum();
+            long amountConsumed = consumed.get(itemId);
             int targetConsumedAmount = idToTargetValues.get(itemId);
 
             itemHeaderPanel.setTargetValueDisplay(targetConsumedAmount);
@@ -427,15 +438,14 @@ public class RecipeOfferSelectionPanel extends JPanel {
                 itemHeaderPanel.setConsumedAmountDisplay(targetConsumedAmount);
             }
 
-            if ((amountConsumed == targetConsumedAmount && targetConsumedAmount != 0) || itemId == ItemID.COINS) {
+            if (fits || (amountConsumed == targetConsumedAmount && targetConsumedAmount != 0) || itemId == ItemID.COINS) {
                 itemHeaderPanel.setConsumedAmountDisplayColor(ColorScheme.GRAND_EXCHANGE_PRICE);
             } else {
-                allMatchTargetValues.set(false);
                 itemHeaderPanel.setConsumedAmountDisplayColor(CustomColors.CHEESE);
             }
         });
 
-        if (allMatchTargetValues.get()) {
+        if (fits) {
             finishButton.setEnabled(true);
             finishButton.setForeground(Color.GREEN);
             long profit = calculateProfit() - ((Number) coinOffset.getValue()).longValue();
@@ -581,7 +591,10 @@ public class RecipeOfferSelectionPanel extends JPanel {
             collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
         Map<Integer, Integer> idToTargetValues = plugin.getTargetValuesForMaxRecipeCount(recipe, idToPartialOffersSelected, false);
         if (idToTargetValues.containsKey(ItemID.COINS)) {
-            return idToTargetValues.get(ItemID.COINS);
+            // coins made by the recipe (alching, #80) are proceeds, not a cost
+            boolean coinsAreOutput = !recipe.isInput(ItemID.COINS);
+            long coins = idToTargetValues.get(ItemID.COINS);
+            return coinsAreOutput ? -coins : coins;
         }
         return 0;
     }

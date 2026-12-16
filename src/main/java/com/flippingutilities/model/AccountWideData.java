@@ -1,6 +1,7 @@
 package com.flippingutilities.model;
 
 import com.flippingutilities.utilities.Recipe;
+import com.flippingutilities.v2.recipes.CatalogRecipe;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 
@@ -12,7 +13,10 @@ import java.util.List;
 public class AccountWideData {
     List<Option> options = new ArrayList<>();
     List<Section> sections = new ArrayList<>();
+    /** v1 custom recipes: since 2.0 a mirror of {@link #customRecipes} (whole numbers) kept for 1.x installs. */
     List<Recipe> localRecipes = new ArrayList<>();
+    /** Custom recipes in the v2 model (fractions, coins out, by-products, flexible), the source of truth since 2.0. */
+    List<CatalogRecipe> customRecipes = new ArrayList<>();
     boolean shouldMakeNewAdditions = true;
     boolean enhancedSlots = true;
     String jwt;

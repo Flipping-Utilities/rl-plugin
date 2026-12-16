@@ -68,12 +68,14 @@ public class RecipeFlip {
             .sum();
     }
 
+    /** Bought inputs plus coins paid; a negative {@link #coinCost} is coins the recipe made (alching, #80). */
     public long getExpense() {
-        return getIngredientsValue(true) + coinCost;
+        return getIngredientsValue(true) + Math.max(0, coinCost);
     }
 
+    /** Sold outputs plus coins the recipe made. */
     public long getRevenue() {
-        return getIngredientsValue(false);
+        return getIngredientsValue(false) + Math.max(0, -coinCost);
     }
 
     public long getTaxPaid() {

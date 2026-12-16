@@ -74,6 +74,8 @@ import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Filepath;
+import com.flippingutilities.v2.privacy.OsrsCloudAccess;
+import com.flippingutilities.v2.recipes.RecipeCatalogService;
 import net.runelite.client.game.ItemStats;
 import okhttp3.*;
 
@@ -248,6 +250,12 @@ public class FlippingPlugin extends Plugin {
     private volatile WikiDataSource currentWikiDataSource = WikiDataSource.REGULAR;
     @Getter
     private RecipeHandler recipeHandler;
+    /** The recipe catalog in use: compiled-in, or a newer one from assets.osrs.cloud when osrs.cloud access is allowed. */
+    @Getter
+    private RecipeCatalogService recipeCatalogService;
+    /** The gate for optional osrs.cloud requests (logged in, or allowed without login in Privacy &amp; sync). */
+    @Getter
+    private OsrsCloudAccess osrsCloudAccess;
     private FlippingItemHandler flippingItemHandler;
     @Getter
     private SlotStateDrawer slotStateDrawer;
@@ -262,7 +270,12 @@ public class FlippingPlugin extends Plugin {
         hardcoreDataLoaded = false;
         currentWikiDataSource = WikiDataSource.REGULAR;
         tradePersister = createTradePersister(false);
-        recipeHandler = new RecipeHandler(gson, httpClient, null);
+        osrsCloudAccess = new OsrsCloudAccess(() -> osrsCloud != null && osrsCloud.isLoggedIn(),
+            () -> config.allowOsrsCloudWithoutLogin());
+        recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(), osrsCloudAccess,
+            System::currentTimeMillis, RecipeCatalogService.DEFAULT_URL);
+        recipeHandler = new RecipeHandler(recipeCatalogService.current());
+        recipeCatalogService.addListener(recipeHandler::setCatalog);
         flippingItemHandler = new FlippingItemHandler(this);
 
         optionHandler = new OptionHandler(this);
@@ -272,6 +285,8 @@ public class FlippingPlugin extends Plugin {
         apiAuthHandler = new ApiAuthHandler(this);
         apiRequestHandler = new ApiRequestHandler(this);
         osrsCloud = new OsrsCloudHandler(this, httpClient, gson, createRootPersister());
+        //logging in or out of osrs.cloud changes whether the remote recipe catalog may be used (throttled, see the service)
+        osrsCloud.addStatusListener(() -> recipeCatalogService.refresh(false));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         flippingPanel = new FlippingPanel(this);
@@ -327,6 +342,7 @@ public class FlippingPlugin extends Plugin {
             }
             Safely.run("starting jobs", this::startJobs);
             Safely.run("starting the osrs.cloud sync", osrsCloud::start);
+            Safely.run("checking for recipe catalog updates", () -> recipeCatalogService.refresh(false));
             Safely.run("checking the existing jwt", () ->
                 apiAuthHandler.checkExistingJwt().thenRun(() -> apiAuthHandler.checkApiSession()));
 
@@ -1507,6 +1523,9 @@ public class FlippingPlugin extends Plugin {
         handleAutoSaveConfigChange(event);
         if (osrsCloud != null) {
             osrsCloud.onConfigChanged(event);
+        }
+        if (OsrsCloudAccess.CONFIG_KEY.equals(event.getKey()) && recipeCatalogService != null) {
+            recipeCatalogService.refresh(false);
         }
 
         statPanel.rebuildItemsDisplay(viewItemsForCurrentView());

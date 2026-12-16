@@ -1,76 +1,76 @@
 package com.flippingutilities.controller;
 
-import java.io.IOException;
-import java.lang.reflect.Type;
 import java.time.Instant;
 import java.util.AbstractMap;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
-import org.apache.commons.lang3.exception.ExceptionUtils;
-
 import com.flippingutilities.model.AccountData;
+import com.flippingutilities.model.AccountWideData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.model.RecipeFlip;
 import com.flippingutilities.model.RecipeFlipGroup;
-import com.flippingutilities.utilities.MathUtils;
-import com.flippingutilities.utilities.PotionDose;
-import com.flippingutilities.utilities.PotionGroup;
 import com.flippingutilities.utilities.Recipe;
 import com.flippingutilities.utilities.RecipeItem;
 import com.flippingutilities.utilities.SORT;
 import com.flippingutilities.utilities.TimeRange;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
+import com.flippingutilities.v2.recipes.CatalogRecipe;
+import com.flippingutilities.v2.recipes.RecipeCatalog;
+import com.flippingutilities.v2.recipes.RecipeConsumption;
+import com.flippingutilities.v2.recipes.V1Recipes;
 
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.gameval.ItemID;
 
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-
 /**
- * This class is responsible for loading all the recipes and providing an api
- * for other components to get info on recipes.
+ * Recipes for the recipe flip screens: the v2 recipe catalog (compiled-in, or a newer one from assets.osrs.cloud, see
+ * {@link com.flippingutilities.v2.recipes.RecipeCatalogService}) plus the user's custom recipes, all exposed as v1
+ * {@link Recipe} views (integer quantities) whose {@link Recipe#getSource()} is the v2 recipe.
  */
 @Slf4j
 public class RecipeHandler {
 
-    private Gson gson;
-    private Optional<Map<Integer, List<Recipe>>> idToRecipes;
-    private final Optional<Map<Integer, PotionGroup>> idToPotionGroup;
-    private OkHttpClient httpClient;
-    private List<Recipe> localRecipes;
-    private Optional<List<Recipe>> apiRecipes;
+    private volatile RecipeCatalog catalog;
+    /** v1 views of the catalog recipes, decants first. */
+    private volatile List<Recipe> catalogRecipes = new ArrayList<>();
+    /** The user's custom recipes (v2), the source of truth for {@link #getLocalRecipes()}. */
+    private List<CatalogRecipe> customRecipes = new ArrayList<>();
+    private List<Recipe> localRecipes = new ArrayList<>();
+    private volatile Map<Integer, List<Recipe>> idToRecipes = new HashMap<>();
+    private volatile Map<String, Recipe> keyToRecipe = new HashMap<>();
 
-    public RecipeHandler(Gson gson, OkHttpClient httpClient, List<Recipe> localRecipes) {
-        this.gson = gson;
-        this.httpClient = httpClient;
-        this.localRecipes = localRecipes != null ? localRecipes : new ArrayList<>();
-        this.apiRecipes = loadRecipes();
-        this.idToRecipes = getItemIdToRecipes(apiRecipes);
-        this.idToPotionGroup = getItemIdToPotionGroup(loadPotionGroups());
+    public RecipeHandler(RecipeCatalog catalog) {
+        setCatalog(catalog);
+    }
 
-        if (idToRecipes.isPresent()) {
-            log.debug("Successfully loaded recipes");
+    /** Swaps the catalog (a newer remote one, or back to the compiled-in one). */
+    public synchronized void setCatalog(RecipeCatalog catalog) {
+        this.catalog = catalog;
+        List<Recipe> views = new ArrayList<>();
+        for (CatalogRecipe r : catalog.getRecipes()) {
+            Recipe v = V1Recipes.toV1(r);
+            if (v != null) {
+                views.add(v);
+            }
         }
+        // decants were listed before the other recipes in 1.x
+        views.sort(Comparator.comparing((Recipe r) -> !"decant".equals(r.getSource().getFamily())));
+        this.catalogRecipes = views;
+        refreshRecipeMappings();
+    }
+
+    public RecipeCatalog getCatalog() {
+        return catalog;
     }
 
     public Optional<RecipeFlipGroup> findRecipeFlipGroup(List<RecipeFlipGroup> recipeFlipGroups, Recipe recipe) {
@@ -126,20 +126,6 @@ public class RecipeHandler {
         return mergedRecipeFlipGroups;
     }
 
-    private boolean isInRegularRecipe(int itemId) {
-        if (idToRecipes.isPresent()) {
-            return idToRecipes.get().containsKey(itemId);
-        }
-        return false;
-    }
-
-    private boolean isInDecantRecipe(int itemId) {
-        if (idToPotionGroup.isPresent()) {
-            return idToPotionGroup.get().containsKey(itemId);
-        }
-        return false;
-    }
-
     /**
      * @return The items in the recipe
      */
@@ -162,144 +148,53 @@ public class RecipeHandler {
         return itemIdToItems;
     }
 
+    /**
+     * Gets the applicable recipes given an item id and whether you are buying/selling the item.
+     * For example, if you are buying a guthan warspear, the applicable recipe is the one where the
+     * warspear in the inputs and the guthan set is in the outputs. However, if you were selling the
+     * warspear, the applicable recipe would be the one where the guthan set was in the inputs and the
+     * warspear was in the outputs. Decants come first, then catalog recipes, then custom recipes.
+     */
     public List<Recipe> getApplicableRecipes(int itemId, boolean isBuy) {
-        List<Recipe> applicableRecipes = new ArrayList<>();
-        applicableRecipes.addAll(getApplicableDecantRecipes(itemId, isBuy));
-        applicableRecipes.addAll(getApplicableRegularRecipes(itemId, isBuy));
-        return applicableRecipes;
-    }
-
-    /**
-     * Gets the applicable recipe given an item id and whether you are
-     * buying/selling the item.
-     * For example, if you are buying a guthan warspear, the applicable recipe is
-     * the one where the
-     * warspear in the inputs and the guthan set is in the outputs. However, if you
-     * were selling the
-     * warspear, the applicable recipe would be the one where the guthan set was in
-     * the inputs and the warspear
-     * was in the outputs.
-     */
-    private List<Recipe> getApplicableRegularRecipes(int itemId, boolean isBuy) {
-        if (!isInRegularRecipe(itemId)) {
-            return new ArrayList<>();
-        }
-        List<Recipe> applicableRegularRecipes = new ArrayList<>();
-        List<Recipe> recipesWithTheItem = idToRecipes.get().get(itemId);
-        for (Recipe recipe : recipesWithTheItem) {
+        List<Recipe> applicable = new ArrayList<>();
+        for (Recipe recipe : idToRecipes.getOrDefault(itemId, Collections.emptyList())) {
             boolean isItemInInputs = recipe.isInput(itemId);
-            if (isBuy && isItemInInputs) {
-                applicableRegularRecipes.add(recipe);
-            }
-            if (!isBuy && !isItemInInputs) {
-                applicableRegularRecipes.add(recipe);
+            if (isBuy == isItemInInputs) {
+                applicable.add(recipe);
             }
         }
-        return applicableRegularRecipes;
-    }
-
-    private List<Recipe> getApplicableDecantRecipes(int itemId, boolean isBuy) {
-        if (!isInDecantRecipe(itemId)) {
-            return new ArrayList<>();
-        }
-
-        List<Recipe> applicableDecantRecipes = new ArrayList<>();
-
-        PotionGroup potionGroup = idToPotionGroup.get().get(itemId);
-
-        PotionDose sourceDose = potionGroup.getDoses().stream().filter(d -> d.getId() == itemId).findAny().get();
-        List<PotionDose> otherDoses = potionGroup.getDoses().stream().filter(d -> d.getId() != itemId)
-                .collect(Collectors.toList());
-        for (PotionDose otherDose : otherDoses) {
-            PotionDose inputDose = isBuy ? sourceDose : otherDose;
-            PotionDose outputDose = isBuy ? otherDose : sourceDose;
-            long lcm = MathUtils.lcm(sourceDose.getDose(), otherDose.getDose());
-            RecipeItem inputDoseRecipeItem = new RecipeItem(inputDose.getId(), (int) (lcm / inputDose.getDose()));
-            RecipeItem outputDoseRecipeItem = new RecipeItem(outputDose.getId(), (int) (lcm / outputDose.getDose()));
-            String recipeName = String.format("Decanting %s (%d)->(%d)", potionGroup.getName(), inputDose.getDose(),
-                    outputDose.getDose());
-            Recipe recipe = new Recipe(
-                    new ArrayList<>(Arrays.asList(inputDoseRecipeItem)),
-                    new ArrayList<>(Arrays.asList(outputDoseRecipeItem)),
-                    recipeName);
-            applicableDecantRecipes.add(recipe);
-        }
-
-        return applicableDecantRecipes;
+        return applicable;
     }
 
     /**
-     * Gets a mapping of item id to the recipes it is in.
-     * removed early exit to allow custom recipes to work even when api recipes fail to load.
-     * if we returned empty immediately when api recipes are missing, local recipes would never be added to the map.
+     * Whether the amounts picked for each item fit the recipe: exact multiples for fixed recipes (the 1.x rule),
+     * within rounding for fractional ones (#78), any positive amounts for flexible ones (#61); by-product outputs
+     * may be 0. Null when the recipe can't be judged in the v2 model.
      */
-    private Optional<Map<Integer, List<Recipe>>> getItemIdToRecipes(Optional<List<Recipe>> optionalRecipes) {
-        Map<Integer, List<Recipe>> idToRecipes = new HashMap<>();
-
-        if (optionalRecipes.isPresent()) {
-            List<Recipe> recipes = optionalRecipes.get();
-            stripElementalRunesFromRecipes(recipes);
-            deduplicateRecipes(recipes);
-            addRecipesToMap(recipes, idToRecipes);
-        }
-
-        stripElementalRunesFromRecipes(localRecipes);
-        addRecipesToMap(localRecipes, idToRecipes);
-
-        return idToRecipes.isEmpty() ? Optional.empty() : Optional.of(idToRecipes);
-    }
-
-    private void addRecipesToMap(List<Recipe> recipes, Map<Integer, List<Recipe>> idToRecipes) {
-        recipes.forEach(r -> {
-            r.getIds().forEach(id -> {
-                if (idToRecipes.containsKey(id)) {
-                    idToRecipes.get(id).add(r);
-                } else {
-                    idToRecipes.put(id, new ArrayList<>(Arrays.asList(r)));
-                }
-            });
-        });
-    }
-
-    /**
-     * Elemental runes need to be stripped bc people don't buy elemental runes for
-     * recipes, they just use
-     * staffs
-     */
-    private void stripElementalRunesFromRecipes(List<Recipe> recipes) {
-        //water, earth, fire, air
-        Set<Integer> elementalRunes = new HashSet<>(Arrays.asList(ItemID.WATERRUNE, ItemID.EARTHRUNE, ItemID.FIRERUNE,
-            ItemID.AIRRUNE));
-
-        for (Recipe recipe : recipes) {
-            List<RecipeItem> inputs = recipe.getInputs();
-            recipe.setInputs(
-                    inputs
-                            .stream()
-                            .filter(input -> !elementalRunes.contains(input.getId()))
-                            .collect(Collectors.toList()));
-
-        }
-    }
-
-    /**
-     * Removes duplicate recipes to prevent conflicts in recipe selection.
-     * Two recipes are considered duplicates if they have the same inputs and outputs.
-     */
-    private void deduplicateRecipes(List<Recipe> recipes) {
-        Map<String, Recipe> uniqueRecipes = new HashMap<>();
-        Iterator<Recipe> iterator = recipes.iterator();
-        
-        while (iterator.hasNext()) {
-            Recipe recipe = iterator.next();
-            String key = createRecipeKey(recipe);
-            
-            if (uniqueRecipes.containsKey(key)) {
-                iterator.remove(); // Remove duplicate
-            } else {
-                uniqueRecipes.put(key, recipe); // Keep first occurrence
+    public static Boolean amountsFitRecipe(Recipe recipe, Map<Integer, Long> consumed) {
+        CatalogRecipe source = recipe.getSource();
+        if (source == null) {
+            source = V1Recipes.fromV1(recipe);
+            if (source == null) {
+                return null; // not a valid v2 recipe (a synthetic or broken v1 one): the caller keeps the 1.x rule
             }
         }
+        return RecipeConsumption.fits(source, consumed);
+    }
+
+    private synchronized void refreshRecipeMappings() {
+        Map<Integer, List<Recipe>> byItem = new HashMap<>();
+        Map<String, Recipe> byKey = new HashMap<>();
+        List<Recipe> all = new ArrayList<>(catalogRecipes);
+        all.addAll(localRecipes);
+        for (Recipe r : all) {
+            byKey.putIfAbsent(createRecipeKey(r), r);
+            for (Integer id : r.getIds()) {
+                byItem.computeIfAbsent(id, k -> new ArrayList<>()).add(r);
+            }
+        }
+        this.idToRecipes = byItem;
+        this.keyToRecipe = byKey;
     }
 
     /**
@@ -307,49 +202,29 @@ public class RecipeHandler {
      * Used for identifying duplicate recipes and for recipe references in RecipeFlipGroup.
      */
     public static String createRecipeKey(Recipe recipe) {
-        String inputsKey = recipe.getInputs().stream()
-            .sorted((a, b) -> {
-                int idCompare = Integer.compare(a.getId(), b.getId());
-                return idCompare != 0 ? idCompare : Integer.compare(a.getQuantity(), b.getQuantity());
-            })
-            .map(item -> item.getId() + ":" + item.getQuantity())
-            .collect(Collectors.joining(","));
-            
-        String outputsKey = recipe.getOutputs().stream()
-            .sorted((a, b) -> {
-                int idCompare = Integer.compare(a.getId(), b.getId());
-                return idCompare != 0 ? idCompare : Integer.compare(a.getQuantity(), b.getQuantity());
-            })
-            .map(item -> item.getId() + ":" + item.getQuantity())
-            .collect(Collectors.joining(","));
-            
-        return inputsKey + "|" + outputsKey;
+        return V1Recipes.key(recipe);
     }
-    
+
     /**
-     * Finds a recipe by its key. Looks in both API recipes and local recipes.
+     * Finds a recipe by its v1 key: a catalog or custom recipe with that key, else (when the catalog fixed the recipe
+     * since, e.g. thread per item, #35) a recipe with exactly the old quantities but the fixed recipe's name and rules,
+     * so old recipe flips keep their counts.
      */
     public Optional<Recipe> findRecipeByKey(String key) {
-        if (idToRecipes.isPresent()) {
-            for (List<Recipe> recipes : idToRecipes.get().values()) {
-                for (Recipe recipe : recipes) {
-                    if (createRecipeKey(recipe).equals(key)) {
-                        return Optional.of(recipe);
-                    }
-                }
-            }
+        Recipe r = keyToRecipe.get(key);
+        if (r != null) {
+            return Optional.of(r);
         }
-        // Also check local recipes
-        if (localRecipes != null) {
-            for (Recipe recipe : localRecipes) {
-                if (createRecipeKey(recipe).equals(key)) {
-                    return Optional.of(recipe);
-                }
+        Optional<CatalogRecipe> fixed = catalog.byLegacyKey(key);
+        if (fixed.isPresent()) {
+            Recipe old = createRecipeFromKey(key);
+            if (old != null) {
+                return Optional.of(new Recipe(old.getInputs(), old.getOutputs(), fixed.get().getName(), fixed.get()));
             }
         }
         return Optional.empty();
     }
-    
+
     /**
      * Creates a synthetic Recipe from a recipeKey when the original recipe is not found.
      * RecipeKey format: "inputId:qty,inputId:qty|outputId:qty,outputId:qty"
@@ -358,33 +233,33 @@ public class RecipeHandler {
         if (recipeKey == null || recipeKey.isEmpty()) {
             return null;
         }
-        
+
         try {
             String[] parts = recipeKey.split("\\|");
             if (parts.length != 2) {
                 return null;
             }
-            
+
             List<RecipeItem> inputs = parseRecipeItems(parts[0]);
             List<RecipeItem> outputs = parseRecipeItems(parts[1]);
-            
+
             if (inputs.isEmpty() && outputs.isEmpty()) {
                 return null;
             }
-            
+
             return new Recipe(inputs, outputs, "Custom Recipe");
         } catch (Exception e) {
             log.warn("Failed to create recipe from key: {}", recipeKey, e);
             return null;
         }
     }
-    
+
     private static List<RecipeItem> parseRecipeItems(String itemsStr) {
         List<RecipeItem> items = new ArrayList<>();
         if (itemsStr.isEmpty()) {
             return items;
         }
-        
+
         for (String itemStr : itemsStr.split(",")) {
             String[] idQty = itemStr.split(":");
             if (idQty.length == 2) {
@@ -394,24 +269,6 @@ public class RecipeHandler {
             }
         }
         return items;
-    }
-
-    private Optional<Map<Integer, PotionGroup>> getItemIdToPotionGroup(
-            Optional<List<PotionGroup>> optionalPotionGroups) {
-        if (!optionalPotionGroups.isPresent()) {
-            return Optional.empty();
-        }
-
-        Map<Integer, PotionGroup> idToPotionGroup = new HashMap<>();
-        List<PotionGroup> potionGroups = optionalPotionGroups.get();
-        potionGroups.forEach(potionGroup -> {
-            potionGroup.getIds().forEach(id -> {
-                idToPotionGroup.put(id, potionGroup);
-            });
-        });
-
-        return Optional.of(idToPotionGroup);
-
     }
 
     /**
@@ -456,20 +313,63 @@ public class RecipeHandler {
             Map<Integer, List<PartialOffer>> itemIdToPartialOffers,
             boolean useRemainingOffer) {
         Map<Integer, Integer> itemIdToQuantity = recipe.getItemIdToQuantity();
+        CatalogRecipe source = recipe.getSource();
+        if (source != null && source.isFlexible()) {
+            return flexibleTargets(recipe, source, itemIdToPartialOffers, useRemainingOffer);
+        }
         Map<Integer, Integer> itemIdToMaxRecipesThatCanBeMade = getItemIdToMaxRecipesThatCanBeMade(recipe,
                 itemIdToPartialOffers, useRemainingOffer);
         int lowestRecipeCountThatCanBeMade = itemIdToMaxRecipesThatCanBeMade.values().stream()
-                .min(Comparator.comparingInt(i -> i)).get();
+                .min(Comparator.comparingInt(i -> i)).orElse(0);
         // if there are items with such few buys/sells that a recipe can't be made,
         // avoid returning target values of 0
         // as we still want to make it clear what the min amount needed for at least one
         // recipe creation is
-        if (lowestRecipeCountThatCanBeMade == 0) {
+        if (lowestRecipeCountThatCanBeMade == 0 || lowestRecipeCountThatCanBeMade == Integer.MAX_VALUE) {
             return itemIdToQuantity;
         }
-        return itemIdToQuantity.entrySet().stream()
-                .map(e -> new AbstractMap.SimpleEntry<>(e.getKey(), e.getValue() * lowestRecipeCountThatCanBeMade))
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        Map<Integer, Integer> targets = new HashMap<>();
+        for (Map.Entry<Integer, Integer> e : itemIdToQuantity.entrySet()) {
+            if (isByproduct(source, e.getKey()) && itemIdToPartialOffers.containsKey(e.getKey())) {
+                // a by-product takes whatever was sold of it
+                targets.put(e.getKey(), (int) Math.min(Integer.MAX_VALUE, total(itemIdToPartialOffers.get(e.getKey()), useRemainingOffer)));
+            } else {
+                targets.put(e.getKey(), (int) Math.min(Integer.MAX_VALUE, (long) e.getValue() * lowestRecipeCountThatCanBeMade));
+            }
+        }
+        return targets;
+    }
+
+    /** Flexible recipes (#61) take every selected unit; coins follow the number of batches made. */
+    private Map<Integer, Integer> flexibleTargets(Recipe recipe, CatalogRecipe source,
+            Map<Integer, List<PartialOffer>> itemIdToPartialOffers, boolean useRemainingOffer) {
+        Map<Integer, Long> amounts = new HashMap<>();
+        Map<Integer, Integer> targets = new HashMap<>();
+        for (Map.Entry<Integer, Integer> e : recipe.getItemIdToQuantity().entrySet()) {
+            if (e.getKey() == ItemID.COINS) {
+                continue;
+            }
+            List<PartialOffer> offers = itemIdToPartialOffers.get(e.getKey());
+            long total = offers == null ? 0 : total(offers, useRemainingOffer);
+            amounts.put(e.getKey(), total);
+            targets.put(e.getKey(), (int) Math.min(Integer.MAX_VALUE, total > 0 ? total : e.getValue()));
+        }
+        if (recipe.getItemIdToQuantity().containsKey(ItemID.COINS)) {
+            long coins = Math.abs(RecipeConsumption.netCoins(source, amounts));
+            targets.put(ItemID.COINS, (int) Math.min(Integer.MAX_VALUE, coins));
+        }
+        return targets;
+    }
+
+    private static long total(List<PartialOffer> offers, boolean useRemainingOffer) {
+        return offers.stream().mapToLong(
+                po -> useRemainingOffer ? po.getOffer().getCurrentQuantityInTrade() - po.amountConsumed
+                        : po.amountConsumed)
+                .sum();
+    }
+
+    private static boolean isByproduct(CatalogRecipe source, int itemId) {
+        return source != null && source.getOutputs().stream().anyMatch(c -> c.getItemId() == itemId && c.isByproduct());
     }
 
     /**
@@ -482,19 +382,21 @@ public class RecipeHandler {
             Map<Integer, List<PartialOffer>> itemIdToPartialOffers,
             boolean useRemainingOffer) {
         Map<Integer, Integer> itemIdToQuantity = recipe.getItemIdToQuantity();
+        CatalogRecipe source = recipe.getSource();
+        boolean flexible = source != null && source.isFlexible();
         return itemIdToPartialOffers.entrySet().stream().map(e -> {
             int itemId = e.getKey();
-            //make sure that coins is never a limiting factor in how many recipes can be made, as it is automatically
-            //accounted for
-            if (itemId == ItemID.COINS) {
+            //make sure that coins and by-products are never a limiting factor in how many recipes can be made: coins
+            //are automatically accounted for, by-products may be missing
+            if (itemId == ItemID.COINS || isByproduct(source, itemId)) {
                 return new AbstractMap.SimpleEntry<>(itemId, Integer.MAX_VALUE);
             }
-            long totalQuantity = e.getValue().stream().mapToLong(
-                    po -> useRemainingOffer ? po.getOffer().getCurrentQuantityInTrade() - po.amountConsumed
-                            : po.amountConsumed)
-                    .sum();
+            long totalQuantity = total(e.getValue(), useRemainingOffer);
+            if (flexible) {
+                return new AbstractMap.SimpleEntry<>(itemId, totalQuantity > 0 ? Integer.MAX_VALUE : 0);
+            }
             long quantityNeededForRecipe = itemIdToQuantity.get(itemId);
-            int maxRecipesThatCanBeMade = (int) (totalQuantity / quantityNeededForRecipe);
+            int maxRecipesThatCanBeMade = (int) Math.min(Integer.MAX_VALUE, totalQuantity / quantityNeededForRecipe);
             return new AbstractMap.SimpleEntry<>(itemId, maxRecipesThatCanBeMade);
         }).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
@@ -593,96 +495,78 @@ public class RecipeHandler {
                 .forEach(rfg -> rfg.deleteFlipsWithDeletedOffers(offers, range));
     }
 
-    private Optional<List<PotionGroup>> loadPotionGroups() {
-        return makeRequestAsync(
-                "https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/potions.json",
-                new TypeToken<List<PotionGroup>>() {
-                }).join();
-    }
-
-    private Optional<List<Recipe>> loadRecipes() {
-        return makeRequestAsync(
-                "https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/recipes.json",
-                new TypeToken<List<Recipe>>() {
-                }).join();
-    }
-
-    private <T> CompletableFuture<Optional<T>> makeRequestAsync(String url, TypeToken<T> typeToken) {
-        CompletableFuture<Optional<T>> future = new CompletableFuture<>();
-        Request request = new Request.Builder()
-                .url(url)
-                .build();
-
-        httpClient.newCall(request).enqueue(new Callback() {
-            @Override
-            public void onFailure(Call call, IOException e) {
-                log.warn("IOException when trying to fetch recipes: {}", ExceptionUtils.getStackTrace(e));
-                future.complete(Optional.empty());
-            }
-
-            @Override
-            public void onResponse(Call call, Response response) {
-                try (Response res = response) {
-                    if (!res.isSuccessful()) {
-                        log.error("Recipe fetch returned unsuccessful response: " + res);
-                        future.complete(Optional.empty());
-                        return;
-                    }
-                    if (res.body() == null) {
-                        log.error("Recipe response body was null: " + res);
-                        future.complete(Optional.empty());
-                        return;
-                    }
-                    Type type = typeToken.getType();
-                    T result = gson.fromJson(res.body().string(), type);
-                    future.complete(Optional.of(result));
-                } catch (Exception e) {
-                    log.warn("Exception when processing recipe response: {}", ExceptionUtils.getStackTrace(e));
-                    future.complete(Optional.empty());
-                }
-            }
-        });
-
-        return future;
-    }
-
-    public void addLocalRecipe(Recipe recipe) {
-        if (recipe == null || recipe.getName() == null || recipe.getName().isEmpty()) {
-            return;
+    /**
+     * Loads the custom recipes from the account-wide data: the v2 list, plus v1 recipes not in it (all of them on the
+     * first 2.0 run, or recipes a 1.x install added since). Writes the result back (v2 list + v1 mirror).
+     *
+     * @return true when the account-wide data changed and should be saved
+     */
+    public boolean loadCustomRecipes(AccountWideData data) {
+        List<CatalogRecipe> before = data.getCustomRecipes() == null ? new ArrayList<>() : data.getCustomRecipes();
+        List<CatalogRecipe> merged = V1Recipes.migrate(data.getLocalRecipes(), before);
+        setCustomRecipes(merged);
+        boolean changed = !merged.equals(before);
+        if (changed) {
+            log.info("migrated {} custom recipes to the v2 recipe model", merged.size() - before.size());
+            storeCustomRecipes(data);
         }
-        localRecipes.add(recipe);
+        return changed;
+    }
+
+    /** Writes the custom recipes (v2) and their v1 mirror, so a 1.x install still sees them. */
+    public synchronized void storeCustomRecipes(AccountWideData data) {
+        data.setCustomRecipes(new ArrayList<>(customRecipes));
+        data.setLocalRecipes(V1Recipes.v1Mirror(customRecipes));
+    }
+
+    public synchronized List<CatalogRecipe> getCustomRecipes() {
+        return new ArrayList<>(customRecipes);
+    }
+
+    public synchronized void setCustomRecipes(List<CatalogRecipe> recipes) {
+        this.customRecipes = recipes != null ? new ArrayList<>(recipes) : new ArrayList<>();
+        List<Recipe> views = new ArrayList<>();
+        for (CatalogRecipe r : customRecipes) {
+            Recipe v = V1Recipes.toV1(r);
+            if (v != null) {
+                views.add(v);
+            }
+        }
+        this.localRecipes = views;
         refreshRecipeMappings();
     }
 
-    public boolean removeLocalRecipe(Recipe recipe) {
-        boolean removed = localRecipes.remove(recipe);
+    /** Adds a custom recipe, or replaces the one with the same id (an edit keeps the id). */
+    public synchronized void addCustomRecipe(CatalogRecipe recipe) {
+        if (recipe == null || !recipe.problems().isEmpty()) {
+            return;
+        }
+        List<CatalogRecipe> l = new ArrayList<>(customRecipes);
+        int at = -1;
+        for (int i = 0; i < l.size(); i++) {
+            if (l.get(i).getId().equals(recipe.getId())) {
+                at = i;
+            }
+        }
+        if (at >= 0) {
+            l.set(at, recipe);
+        } else {
+            l.add(recipe);
+        }
+        setCustomRecipes(l);
+    }
+
+    public synchronized boolean removeCustomRecipe(String id) {
+        List<CatalogRecipe> l = new ArrayList<>(customRecipes);
+        boolean removed = l.removeIf(r -> r.getId().equals(id));
         if (removed) {
-            refreshRecipeMappings();
+            setCustomRecipes(l);
         }
         return removed;
     }
 
-    public void updateLocalRecipe(Recipe oldRecipe, Recipe newRecipe) {
-        int index = localRecipes.indexOf(oldRecipe);
-        if (index == -1) {
-            return;
-        }
-        localRecipes.set(index, newRecipe);
-        refreshRecipeMappings();
-    }
-
-    public List<Recipe> getLocalRecipes() {
+    /** v1 views of the custom recipes (each with its v2 {@link Recipe#getSource()}). */
+    public synchronized List<Recipe> getLocalRecipes() {
         return new ArrayList<>(localRecipes);
-    }
-
-    public void setLocalRecipes(List<Recipe> localRecipes) {
-        this.localRecipes = localRecipes != null ? localRecipes : new ArrayList<>();
-        refreshRecipeMappings();
-    }
-
-    private void refreshRecipeMappings() {
-        this.idToRecipes = getItemIdToRecipes(apiRecipes);
-        log.info("Refreshed recipe mappings. Total items with recipes: {}", idToRecipes.isPresent() ? idToRecipes.get().size() : 0);
-        log.info("Local recipes count: {}", localRecipes.size());
     }
 }
