@@ -30,9 +30,13 @@ public class UnresolvedSnapshot
 	/** A background bulk answer in progress ("Sorting out 1,204 recipes: 40%"), or null. */
 	String bulkProgress;
 
+	/** Guesses "Accept N sure guesses" would apply (engine-checked recipes and decants); -1: count the sure rows. */
+	@Builder.Default
+	long sureGuesses = -1;
+
 	public long sureCount()
 	{
-		return rows.stream().filter(r -> r.getConfidence() == Confidence.SURE).count();
+		return sureGuesses >= 0 ? sureGuesses : rows.stream().filter(r -> r.getConfidence() == Confidence.SURE).count();
 	}
 
 	public boolean allCaughtUp()

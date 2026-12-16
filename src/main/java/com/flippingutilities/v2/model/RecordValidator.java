@@ -379,12 +379,39 @@ public final class RecordValidator
 			check(p, Refs.isMovement(n.getLeftover()), "leftover must be a craft movement ref");
 			leftovers.add(n.getLeftover());
 		}
+		coProducts(n, leftovers, p);
 		ancestors.add(n.getItemId());
 		for (RecipeNode c : n.getChildren())
 		{
 			node(c, inputCount, ancestors, usedLegs, leftovers, nodes, p);
 		}
 		ancestors.remove(ancestors.size() - 1);
+	}
+
+	/** Co-products of a node (review M22): other items, positive amounts, bounded weights, one craft lot each. */
+	private static void coProducts(RecipeNode n, Set<String> lots, List<String> p)
+	{
+		if (n.getCoProducts().isEmpty())
+		{
+			check(p, n.getWeight() == 0, "weight is only for nodes with co-products");
+			return;
+		}
+		check(p, n.getCoProducts().size() <= RecipeNode.MAX_CO_PRODUCTS, "more than " + RecipeNode.MAX_CO_PRODUCTS + " co-products");
+		check(p, n.getWeight() >= 0 && n.getWeight() <= RecipeNode.MAX_WEIGHT, "node weight out of range");
+		long w = Math.max(0, Math.min(n.getWeight(), RecipeNode.MAX_WEIGHT));
+		for (RecipeNode.CoProduct c : n.getCoProducts())
+		{
+			check(p, c.getQty() > 0, "co-product qty must be > 0");
+			check(p, c.getItemId() != n.getItemId(), "a co-product is another item than its node's");
+			check(p, c.getWeight() >= 0 && c.getWeight() <= RecipeNode.MAX_WEIGHT, "co-product weight out of range");
+			check(p, c.getLot() != null && Refs.isMovement(c.getLot()), "co-product lot must be a craft movement ref");
+			if (c.getLot() != null)
+			{
+				check(p, lots.add(c.getLot()), "craft lot " + c.getLot() + " used twice");
+			}
+			w += Math.max(0, Math.min(c.getWeight(), RecipeNode.MAX_WEIGHT));
+		}
+		check(p, w > 0, "co-products need a weight");
 	}
 
 	private static long sumOtherCost(RecipeNode n)
@@ -411,6 +438,10 @@ public final class RecordValidator
 		else
 		{
 			check(p, n.getLeftover() == null, "node without extra units has no leftover");
+		}
+		for (RecipeNode.CoProduct c : n.getCoProducts())
+		{
+			check(p, makeQty.getOrDefault(c.getLot(), 0L) == c.getQty(), "co-product lot " + c.getLot() + " must hold " + c.getQty() + " units");
 		}
 		for (RecipeNode c : n.getChildren())
 		{

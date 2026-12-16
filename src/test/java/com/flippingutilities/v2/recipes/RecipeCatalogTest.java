@@ -74,11 +74,21 @@ public class RecipeCatalogTest
 		rejects("{\"format\":1,\"game\":\"rs3\",\"version\":1,\"recipes\":[" + recipe + "]}");
 		rejects("{\"format\":1,\"game\":\"osrs\",\"version\":0,\"recipes\":[" + recipe + "]}");
 		rejects("{\"format\":1,\"game\":\"osrs\",\"version\":1,\"recipes\":[]}");
-		rejects("{\"format\":1,\"game\":\"osrs\",\"version\":1,\"recipes\":[" + recipe + "," + recipe + "]}");
 		rejects("{\"format\":1,\"game\":\"osrs\",\"version\":1,\"recipes\":[" + recipe.replace("\"q\":1}]}", "\"q\":0}]}") + "]}");
 		rejects("{\"format\":1,\"game\":\"osrs\",\"version\":1,\"recipes\":[" + recipe.replace("{\"id\":2", "{\"id\":1") + "]}");
 		rejects("{\"format\":1,\"game\":\"osrs\",\"version\":1,\"recipes\":[" + recipe.replace("\"q\":1}]}", "\"q\":\"x\"}]}") + "]}");
 		rejects("<html>Cloudflare</html>");
+		// a duplicate is dropped on its own, the rest stays usable (review M23)
+		try
+		{
+			RecipeCatalog c = RecipeCatalog.parse(GSON, "{\"format\":1,\"game\":\"osrs\",\"version\":1,\"recipes\":[" + recipe + "," + recipe + "]}");
+			assertEquals(1, c.size());
+			assertEquals(1, c.getProblems().size());
+		}
+		catch (RecipeCatalog.CatalogException e)
+		{
+			fail(e.getMessage());
+		}
 		rejects("");
 	}
 

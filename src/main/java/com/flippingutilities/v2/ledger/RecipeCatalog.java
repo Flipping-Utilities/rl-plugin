@@ -33,6 +33,36 @@ public interface RecipeCatalog
 		long makes;
 		List<Component> components;
 		long otherCost;
+		/** Other items one batch makes (a set's other pieces), each with its weight in the batch cost (review M22). */
+		List<CoProduct> coProducts;
+		/** Weight of the {@code makes} product units in the batch cost (used only with co-products). */
+		long weight;
+
+		public Template(String id, int productItemId, long makes, List<Component> components, long otherCost)
+		{
+			this(id, productItemId, makes, components, otherCost, java.util.Collections.emptyList(), 0);
+		}
+
+		public Template(String id, int productItemId, long makes, List<Component> components, long otherCost,
+			List<CoProduct> coProducts, long weight)
+		{
+			this.id = id;
+			this.productItemId = productItemId;
+			this.makes = makes;
+			this.components = components;
+			this.otherCost = otherCost;
+			this.coProducts = coProducts;
+			this.weight = weight;
+		}
+	}
+
+	@Value
+	class CoProduct
+	{
+		int itemId;
+		/** Units per batch. */
+		long qty;
+		long weight;
 	}
 
 	@Value
@@ -51,26 +81,37 @@ public interface RecipeCatalog
 	{
 		long units = to - from;
 		long batches = (units + t.getMakes() - 1) / t.getMakes();
-		long made = batches * t.getMakes();
+		long made = Math.multiplyExact(batches, t.getMakes());
 		RecipeNode.RecipeNodeBuilder root = RecipeNode.builder().itemId(t.getProductItemId()).qty(units);
-		if (made != units || t.getOtherCost() != 0)
+		if (made != units || t.getOtherCost() != 0 || !t.getCoProducts().isEmpty())
 		{
-			// the product is a batch of its own: its components are children, the extra units a leftover lot
-			RecipeNode.RecipeNodeBuilder batch = RecipeNode.builder().itemId(t.getProductItemId()).qty(units).produced(made)
-				.otherCost(batches * t.getOtherCost());
+			// the product is a batch of its own: its components are children, the extra units a leftover lot, the other
+			// items it makes craft lots of their own items (review M22)
+			RecipeNode.RecipeNodeBuilder batch = RecipeNode.builder().itemId(t.getProductItemId()).qty(units)
+				.produced(made).otherCost(Math.multiplyExact(batches, t.getOtherCost()));
 			if (made != units)
 			{
 				batch.leftover("m:" + id + ".lo");
 			}
+			if (!t.getCoProducts().isEmpty())
+			{
+				batch.weight(t.getWeight());
+				int i = 0;
+				for (CoProduct co : t.getCoProducts())
+				{
+					batch.coProduct(new RecipeNode.CoProduct(co.getItemId(), Math.multiplyExact(co.getQty(), batches),
+						"m:" + id + ".co" + i++, co.getWeight()));
+				}
+			}
 			for (Component c : t.getComponents())
 			{
-				batch.child(RecipeNode.builder().itemId(c.getItemId()).qty(c.getQty() * batches).build());
+				batch.child(RecipeNode.builder().itemId(c.getItemId()).qty(Math.multiplyExact(c.getQty(), batches)).build());
 			}
 			return base(id, account, saleRef, from, to, madeAt).tree(batch.build()).build();
 		}
 		for (Component c : t.getComponents())
 		{
-			root.child(RecipeNode.builder().itemId(c.getItemId()).qty(c.getQty() * batches).build());
+			root.child(RecipeNode.builder().itemId(c.getItemId()).qty(Math.multiplyExact(c.getQty(), batches)).build());
 		}
 		return base(id, account, saleRef, from, to, madeAt).tree(root.build()).build();
 	}

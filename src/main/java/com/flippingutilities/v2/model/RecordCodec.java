@@ -417,6 +417,21 @@ public final class RecordCodec
 			o.o.add("c", a);
 		}
 		o.str("lo", n.getLeftover());
+		o.nz("w", n.getWeight());
+		if (!n.getCoProducts().isEmpty())
+		{
+			JsonArray a = new JsonArray();
+			for (RecipeNode.CoProduct c : n.getCoProducts())
+			{
+				Out co = new Out(null);
+				co.num("it", c.getItemId());
+				co.num("q", c.getQty());
+				co.str("lo", c.getLot());
+				co.nz("w", c.getWeight());
+				a.add(co.o);
+			}
+			o.o.add("co", a);
+		}
 		return o.o;
 	}
 
@@ -431,7 +446,21 @@ public final class RecordCodec
 			.qty(in.reqLong("q"))
 			.produced(in.lngOr("mk", 0))
 			.otherCost(in.lngOr("oc", 0))
-			.leftover(in.str("lo"));
+			.leftover(in.str("lo"))
+			.weight(in.lngOr("w", 0));
+		JsonElement co = in.raw("co");
+		if (co != null)
+		{
+			if (co.getAsJsonArray().size() > RecipeNode.MAX_CO_PRODUCTS)
+			{
+				throw new RecordFormatException("more than " + RecipeNode.MAX_CO_PRODUCTS + " co-products");
+			}
+			for (JsonElement e : co.getAsJsonArray())
+			{
+				In c = new In(e.getAsJsonObject());
+				b.coProduct(new RecipeNode.CoProduct(c.reqInt("it"), c.reqLong("q"), c.str("lo"), c.lngOr("w", 0)));
+			}
+		}
 		JsonElement legs = in.raw("in");
 		if (legs != null)
 		{

@@ -467,6 +467,7 @@ def build(args):
     else:
         version = (previous['version'] + 1) if previous else 1
         built = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    problems.extend(direction_warnings(final))
     families = defaultdict(int)
     for r in final:
         families[r['family']] += 1
@@ -482,6 +483,35 @@ def build(args):
     cat['potions'] = potions
     cat['recipes'] = final
     return cat, problems
+
+
+def direction_warnings(final):
+    """Upstream take-apart recipes that look reversed (review of v2.0: "Creating Arcane sigil" from the shield).
+
+    A dismantle/set recipe A -> outputs is suspicious when some recipe assembles A from those outputs plus other items
+    that the take-apart doesn't give back, and no other take-apart of that kind exists for the same family of items:
+    the game usually doesn't allow it (an attached sigil, a used-up ornament kit). Each one must be checked by hand and
+    either kept (it is real: cleaning a poisoned weapon) or listed in curated.json "drop". Warnings only.
+    """
+    out = []
+    makers = defaultdict(list)
+    for r in final:
+        for o in r['out']:
+            makers[o['id']].append(r)
+    for r in final:
+        if r['family'] not in ('dismantle', 'set') or len(r['in']) != 1:
+            continue
+        whole = r['in'][0]['id']
+        parts = {o['id'] for o in r['out']}
+        for m in makers[whole]:
+            if m is r or m['family'] in ('dismantle', 'set', 'decant'):
+                continue
+            used = {c['id'] for c in m['in'] if c['id'] != COINS}
+            if parts < used:
+                out.append(f'REVIEW {r["id"]} ({r["name"]}) gives back only {sorted(parts)} of what {m["id"]} uses '
+                           f'{sorted(used)}: real, or a reversed upstream recipe?')
+                break
+    return out
 
 
 def read_source_rev():

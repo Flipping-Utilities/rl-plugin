@@ -22,6 +22,9 @@ public class RecipeNode
 {
 	public static final int MAX_DEPTH = 16;
 	public static final int MAX_NODES = 500;
+	public static final int MAX_CO_PRODUCTS = 32;
+	/** Largest weight of a node or co-product (weights add up without overflow). */
+	public static final long MAX_WEIGHT = 1_000_000_000_000_000L;
 
 	int itemId;
 	/** Units the parent uses (root: units of the product the recipe outputs). */
@@ -36,6 +39,28 @@ public class RecipeNode
 	List<RecipeNode> children;
 	/** Ref of the craft movement holding the leftover units (produced - qty), null when none. */
 	String leftover;
+	/**
+	 * Other items one batch makes (a set broken into its pieces, a dismantle's other parts): each is a craft lot of its
+	 * own item (review M22). The batch cost is split by weight between this node's own units ({@link #weight}) and
+	 * these; this node's share then goes to its {@code qty} and leftover as usual.
+	 */
+	@Singular("coProduct")
+	List<CoProduct> coProducts;
+	/** Weight of this node's own units in the batch cost against its co-products (used only with co-products). */
+	long weight;
+
+	/** Another item a batch makes, kept as a craft lot of its own item. */
+	@Value
+	public static class CoProduct
+	{
+		int itemId;
+		/** Units the batch makes. */
+		long qty;
+		/** Ref of the craft movement holding them (listed in the transaction's {@code mk}). */
+		String lot;
+		/** Weight in the batch cost. */
+		long weight;
+	}
 
 	/** Units the batch makes. */
 	public long batch()

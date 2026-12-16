@@ -223,10 +223,17 @@ public class RecipeCatalogService
 			log.warn("ignoring the downloaded recipe catalog: {}", e.getMessage());
 			return false;
 		}
-		if (remote.getVersion() < bundled.getVersion())
+		if (remote.getVersion() < bundled.getVersion() || remote.getVersion() < current.getVersion())
 		{
-			log.debug("ignoring downloaded recipe catalog v{}: older than the compiled-in v{}", remote.getVersion(), bundled.getVersion());
+			// never go back to an older catalog (review M23): only the bundled one or newer, and never below what's in use
+			log.debug("ignoring downloaded recipe catalog v{}: older than v{} in use (compiled-in v{})", remote.getVersion(),
+				current.getVersion(), bundled.getVersion());
 			return false;
+		}
+		if (!remote.getProblems().isEmpty())
+		{
+			log.warn("downloaded recipe catalog v{}: {} invalid entries dropped, first: {}", remote.getVersion(),
+				remote.getProblems().size(), remote.getProblems().get(0));
 		}
 		writeCache(json);
 		writeMeta(new Meta(res.header("ETag"), remote.getVersion(), now));
@@ -239,7 +246,8 @@ public class RecipeCatalogService
 
 	private boolean isNewer(RecipeCatalog c)
 	{
-		return c.getVersion() >= bundled.getVersion() && (c.getVersion() != current.getVersion() || !java.util.Objects.equals(c.getHash(), current.getHash()));
+		return c.getVersion() >= bundled.getVersion() && c.getVersion() >= current.getVersion()
+			&& (c.getVersion() != current.getVersion() || !java.util.Objects.equals(c.getHash(), current.getHash()));
 	}
 
 	private synchronized boolean swap(RecipeCatalog c)

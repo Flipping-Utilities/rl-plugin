@@ -23,6 +23,8 @@ public class Suggestion
 	String itemName;
 	/** Units the suggestion is about (sold units with a missing buy, held units...). */
 	long qty;
+	/** Units of {@link #qty} with no buy at all before an answer (a missing buy); 0 when the sale is paired already. */
+	long uncovered;
 	/** When the anchor happened (the sale, or the oldest held buy): ages and "new" use it. */
 	long atMs;
 	/** gp at stake: the sale value not counted in profit, or the cost of the held units. */

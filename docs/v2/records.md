@@ -244,6 +244,13 @@ One `recipe` transaction holds a whole tree (owner add-on, from `poc/v2-ledger`)
   many units. Craft lots are available from the latest order time of their node's inputs.
 - In a `recipe` **decision**, node `in` indices point into the decision's `refs` (explicit lots); a node with neither
   legs nor children takes FIFO lots of its item, causal to the sale.
+- **Co-products** (review M22): a batch that also makes other items (a set broken into its pieces, a dismantle's parts)
+  lists them in `co: [{"it": 4720, "q": 1, "lo": "m:d-r.co0", "w": 1200000}]`, and the node carries its own weight `w`.
+  The batch cost is split by weight: the node keeps `share(batch, 0, w, W)` (`W` = `w` + Σ co `w`), each co-product
+  takes the next share as a craft lot `lo` of its own item (listed in `mk` with `q` units, counted in `rt`), so a later
+  sale of another piece is paid by that lot instead of another set. Validator: `w` only with co-products, at most 32,
+  `q` > 0, an item other than the node's, weights 0..1e15 with a positive total, each `lo` unique and made by the
+  transaction with exactly `q` units.
 - Expand/collapse = a new recipe decision on the same sale: it replaces the previous recipe (void + new), voiding
   whatever consumed its leftovers.
 

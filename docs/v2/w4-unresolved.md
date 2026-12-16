@@ -44,7 +44,12 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    least 0.5, closest to 1, ties go to more inputs; a recipe whose integer batch fits in the sale wins first). Guess: a
    `recipe` decision from the catalog template: sure, or likely when the engine's FIFO would use stock older than the
    7-day window (see below).
-   Multi-output recipes split the input cost equally, and coins are `otherCost`.
+   A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
+   §6.3), splitting the batch cost by value (or by units without prices); coins are `otherCost`.
+   **Sure is engine-checked** (review B5): after the scan, every sure recipe/decant guess is previewed through the
+   engine. It stays sure only if the preview matches the estimate (±3%, at least 1,000 gp), pays the sale it was made
+   for, creates no missing buy and no unknown profit; otherwise it drops to likely with the reason in "what we saw". A
+   guess whose batch also pays other sales without a buy (a set's other pieces) is judged by the preview, not the estimate.
 3. **cross-account** (`OTHER_ACCOUNT`): the selling account has no buy, but another account has free units bought in the 14
    days before, covering at least half the sale. Guess: a `transfer` from that account, backdated to the sale (likely). The
    selling account claims the profit.
@@ -85,9 +90,16 @@ Every suggestion has:
 | From another account… | transfers from the named account (by name) |
 | Leave unresolved | `DISMISS/NONE` with the key |
 | Always do this… | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
-| Accept N sure guesses / Older bulk | unpinned, origin `BULK`, grouped into engine batches of connected items (≤ 64 per batch; a failing batch falls back to one by one) |
+| Accept N sure guesses / Older bulk | unpinned, origin `BULK`, grouped by engine component (`LedgerEngine.components`: items tied by FIFO or choices) |
 
-Undo reverts the decisions (`revertedAt`) and deletes the movements (`del`). One undo covers a whole bulk answer. "Resolved
+Accepting sure guesses is two steps (`checkSure`, then `acceptSure`): each engine component's guesses are previewed
+together; a guess that changes another's effect (two products drawing on the same inputs) is dropped to "need a look"
+greedily, so what is written moves profit by exactly the previewed amount. Bulk answers apply one component per engine
+command; a component that fails is reported, never half-written, and the result counts what was actually written.
+
+Undo reverts the decisions (`revertedAt`) and deletes the movements (`del`). One undo covers a whole bulk answer and is
+atomic: if a write fails part way, what was undone is put back (`Guesses.restore`) and the toast says so. After a bulk
+answer or an undo the affected items are scanned again. "Resolved
 this month" lists answers by key from `LedgerSnapshot.answers` and can undo each one.
 
 Dismissals, "leave unresolved" markers and dismiss rules are filtered out of the view from the snapshot, so they persist
@@ -146,7 +158,9 @@ LEDGER_DATA_DIR=…/scratch/v2-poc/data LEDGER_CACHE_DIR=…/scratch/v2-poc/anal
 |---|---|
 | Full pass, all 4 accounts | **16.2 s** for 3,015 account+items (4,018 item loads, 14.8 s of it loading); suggestions retained ~50 MB |
 | Incremental pass after one day of the largest account (50 lines) | **0.9–1.7 s** |
-| Accept the sure guesses of the largest account's inbox (5) | 0.7 s, profit +181M (the one-by-one previews sum to +175M); undo 0.7 s |
+| Engine check of sure guesses (review B5, `RealDataSureTest`) | largest account: 553 checked (300 stay sure), full pass 16 s → 54 s; others 3.2 s, 0.2 s, 15 ms |
+| Accept the sure guesses, largest account's inbox (11) | batch check 18.5 s: 2 accepted, 9 need a look; written +26.5M = preview; rebuild 0 repairs; undo exact |
+| "Use each sure guess" over each backlog | largest: 121 of 279, +6.02M = preview, 8,316 fewer missing units, apply 57 s, undo 69 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
 
 Loading dominates. On the plugin's real store the loads are memory-mapped segment reads. The pass runs once per start,
 off the ledger thread at min priority. After that, only changed items are rescanned.

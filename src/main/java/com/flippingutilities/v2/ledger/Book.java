@@ -25,6 +25,12 @@ final class Book
 	final List<PoolEvent> poolEvents = new ArrayList<>();
 	/** Highest order key of an outflow matched so far (late-data detection). */
 	OKey lastOutflow = OKey.MIN;
+	/**
+	 * Highest order key of a sale whose recipe took (or tried to take) this book's units by FIFO: recipe ingredient use
+	 * is an outflow of the ingredient's book, so a late fact before it must recalculate (review B3). Never lowered
+	 * (conservative: at worst an in-order fact takes the recalculation path).
+	 */
+	OKey consumedTo = OKey.MIN;
 	/** Lower bound for {@link #lastOutflow} from outflows not loaded (derived state of a stub book). */
 	OKey floor = OKey.MIN;
 	/** Late facts beyond the auto window, not yet recalculated: earliest key and their anchors (trade/movement ids). */

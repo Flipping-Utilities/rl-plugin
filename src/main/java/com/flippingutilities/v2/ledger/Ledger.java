@@ -95,10 +95,20 @@ public final class Ledger
 	/** Latest version of every decision, in first-seen (journal) order. */
 	private final LinkedHashMap<String, DecisionRecord> decisions = new LinkedHashMap<>();
 	private final Map<String, Integer> decisionOrder = new HashMap<>();
-	/** Unpinned decisions dropped by a later rematch. */
+	/**
+	 * Unpinned decisions dropped by a later rematch, per rematch decision: undoing the rematch brings them back
+	 * (review M18). {@link #dropped} is their union.
+	 */
+	private final Map<String, Set<String>> droppedBy = new HashMap<>();
 	private final Set<String> dropped = new HashSet<>();
 	/** Units consumed under each merch_next policy (from active transactions with pv policy:id). */
 	private final Map<String, Long> merchProgress = new HashMap<>();
+	/**
+	 * Inflow units of legacy results the replay has not reached yet, by source ref ({@code {legacy id, from, to}}): a
+	 * component replay claims them up front so no v2 match takes units v1 already used, whatever the arrival order of
+	 * the accounts of a group (review L1).
+	 */
+	private final Map<String, List<Object[]>> legacyClaims = new HashMap<>();
 	/** Movements the engine wrote (craft lots, transfer legs), by id, as last journaled. */
 	private final Map<String, MovementRecord> engineMovements = new HashMap<>();
 	/** Movement ids of facts already seen (an upsert of the same id edits). */
@@ -116,6 +126,12 @@ public final class Ledger
 	/** Decision reservations in force during a replay: decision id → reserved segments. */
 	private final Map<String, List<Seg>> reservations = new HashMap<>();
 	private boolean replaying;
+	/**
+	 * The recipe decision being applied by the current line, or null. A recipe that none of its ingredients can fund is
+	 * refused only then (decision-time validation, also when a journal replays the line, like any refused line); in any
+	 * later recalculation it degrades: its sale is a missing buy again (review B3).
+	 */
+	private String strictRecipe;
 
 	public final Stats stats = new Stats();
 
@@ -128,6 +144,7 @@ public final class Ledger
 		public long rematches;
 		public long replayedEvents;
 		public long gapFills;
+		public long restoreDivergences;
 	}
 
 	public Ledger()
@@ -161,6 +178,24 @@ public final class Ledger
 		cmdBy = null;
 		lastNewOutflows.clear();
 		lastLegacy.clear();
+		try
+		{
+			dispatch(journalAccount, r, arrivedAt);
+		}
+		catch (LedgerException e)
+		{
+			if (!cmdCreated.isEmpty() || !cmdDeactivated.isEmpty())
+			{
+				// never let a caller skip a refused line and go on with a half-applied ledger (review P2)
+				throw new IllegalStateException("ledger left half-applied by a refused line: " + e.getMessage(), e);
+			}
+			throw e;
+		}
+		return commit();
+	}
+
+	private void dispatch(String journalAccount, LedgerRecord r, long arrivedAt)
+	{
 		if (r instanceof FillRecord)
 		{
 			onFill(withAccount((FillRecord) r, journalAccount), arrivedAt);
@@ -204,7 +239,6 @@ public final class Ledger
 			}
 			regroup();
 		}
-		return commit();
 	}
 
 	private static TransactionRecord withAccount(TransactionRecord x, String acct)
@@ -469,6 +503,87 @@ public final class Ledger
 		Seg seg = new Seg(s, 0, s.qty, s.inflow ? s.basePool : null, s.orderTime);
 		s.segs.add(seg);
 		index(seg);
+		applyClaims(s);
+	}
+
+	/**
+	 * Claims, up front, the units the given legacy results use (engine component replays: their lines may come after
+	 * another account's sale in arrival order). The claim ends when the result is applied.
+	 */
+	void claimLegacy(Collection<TransactionRecord> legacy)
+	{
+		for (TransactionRecord x : legacy)
+		{
+			for (com.flippingutilities.v2.model.Leg leg : x.getInputs())
+			{
+				legacyClaims.computeIfAbsent(leg.getRef(), k -> new ArrayList<>())
+					.add(new Object[]{x.getId(), leg.getFrom(), leg.getTo()});
+				Src s = srcs.get(leg.getRef());
+				if (s != null)
+				{
+					applyClaims(s);
+				}
+			}
+		}
+	}
+
+	/** Drops claims of legacy results never applied (their units are free again). */
+	void releaseClaims()
+	{
+		List<String> refs = new ArrayList<>(legacyClaims.keySet());
+		legacyClaims.clear();
+		for (String ref : refs)
+		{
+			Src s = srcs.get(ref);
+			if (s == null)
+			{
+				continue;
+			}
+			for (Seg g : s.segs)
+			{
+				if (g.owner == null && g.reservedBy != null && g.reservedBy.startsWith(CLAIM))
+				{
+					g.reservedBy = null;
+					index(g);
+				}
+			}
+			merge(s);
+		}
+	}
+
+	private static final String CLAIM = "legacy:";
+
+	private void applyClaims(Src s)
+	{
+		List<Object[]> claims = s.inflow ? legacyClaims.get(s.ref) : null;
+		if (claims == null)
+		{
+			return;
+		}
+		for (Object[] c : claims)
+		{
+			if (active.containsKey((String) c[0]))
+			{
+				continue;
+			}
+			long from = Math.max(0, (Long) c[1]);
+			long to = Math.min(s.qty, (Long) c[2]);
+			if (from >= to)
+			{
+				continue;
+			}
+			for (Seg g : cut(s, from, to))
+			{
+				if (g.owner == null)
+				{
+					g.reservedBy = CLAIM + c[0];
+				}
+				else
+				{
+					index(g);
+				}
+			}
+		}
 	}
 
 	private void removeSrc(Src s)
@@ -1117,12 +1232,36 @@ public final class Ledger
 			rb.refLegs.put(i, legs);
 		}
 		long[] used = new long[1];
-		RecipeNode root = d.getTree().toBuilder().qty(b - a).build();
+		RecipeNode tree = d.getTree();
+		if (a != d.getFrom() || b != d.getTo())
+		{
+			// a later decision covers part of the sale: the recipe makes only [a, b), so every quantity of the tree is
+			// its conserving share of that range (review M15)
+			tree = scaleTree(tree, a - d.getFrom(), b - d.getFrom(), d.getTo() - d.getFrom());
+		}
+		RecipeNode root = tree.toBuilder().qty(b - a).build();
 		NodeCost rc = node(rb, root, used);
 		if (rc.node == null || rb.legs.isEmpty())
 		{
-			// nothing to make it from (no ingredient bought before the sale): refused, never a record without inputs
-			throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
+			// nothing to make it from (no ingredient lot before the sale): never a record without inputs
+			for (List<Tx.L> legs : rb.refLegs.values())
+			{
+				for (Tx.L l : legs)
+				{
+					for (Seg g : l.src.cut(l.from, l.to))
+					{
+						index(g);
+					}
+				}
+			}
+			if (d.getId().equals(strictRecipe))
+			{
+				// the decision being made now: refused (decision-time validation)
+				throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
+			}
+			// a recipe that can no longer be funded (its ingredients went to an earlier sale meanwhile): degraded, the
+			// units stay a missing buy (Unresolved) and the decision applies again once a lot is there (review B3)
+			return;
 		}
 		rb.tree = rc.node;
 		long rootRest = root.batch() - root.getQty();
@@ -1186,6 +1325,52 @@ public final class Ledger
 		}
 	}
 
+	/**
+	 * The part of a recipe tree for units {@code [a, b)} of the {@code q} units it was made for: quantities, batches and
+	 * other costs are conserving shares (the parts of a split add up to the whole). Leftover craft lots of a part that
+	 * doesn't start at unit 0 get their own ref (two parts never share a lot). Nodes scaled to nothing are left out.
+	 */
+	static RecipeNode scaleTree(RecipeNode n, long a, long b, long q)
+	{
+		RecipeNode.RecipeNodeBuilder x = n.toBuilder().clearChildren();
+		long qty = Shares.share(n.getQty(), a, b, q);
+		long produced = n.getProduced() > 0 ? Shares.share(n.getProduced(), a, b, q) : 0;
+		x.qty(qty).produced(produced > qty ? produced : 0).otherCost(Shares.share(n.getOtherCost(), a, b, q));
+		if (n.getLeftover() != null && a > 0)
+		{
+			x.leftover(n.getLeftover() + ".u" + a);
+		}
+		x.clearCoProducts();
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			long cq = Shares.share(co.getQty(), a, b, q);
+			if (cq > 0)
+			{
+				x.coProduct(new RecipeNode.CoProduct(co.getItemId(), cq, a > 0 ? co.getLot() + ".u" + a : co.getLot(), co.getWeight()));
+			}
+		}
+		if (x.build().getCoProducts().isEmpty())
+		{
+			x.weight(0);
+		}
+		for (RecipeNode c : n.getChildren())
+		{
+			RecipeNode sc = scaleTree(c, a, b, q);
+			if (sc.getQty() > 0)
+			{
+				x.child(sc);
+			}
+		}
+		RecipeNode out = x.build();
+		boolean wasFifo = n.getLegs().isEmpty() && n.getChildren().isEmpty() && n.getOtherCost() == 0;
+		if (!wasFifo && out.getLegs().isEmpty() && out.getChildren().isEmpty() && out.getOtherCost() == 0)
+		{
+			// everything below it scaled to nothing: never turn an intermediate into a FIFO node of its own item
+			return out.toBuilder().qty(0).build();
+		}
+		return out;
+	}
+
 	private static final class NodeCost
 	{
 		RecipeNode node;
@@ -1204,6 +1389,9 @@ public final class Ledger
 			// FIFO node: q units of its own item, causal to the sale
 			Book b = book(rb.sale.book.scope, n.getItemId());
 			OKey at = rb.sale.key;
+			// the recipe uses the ingredient at the sale: a late ingredient fact before it must recalculate (review B3)
+			b.consumedTo = OKey.max(b.consumedTo, at);
+			b.lastOutflow = OKey.max(b.lastOutflow, at);
 			List<Tx.L> legs = fifo(b, Pool.FLIP, n.getQty(), at, null);
 			long got = 0;
 			for (Tx.L l : legs)
@@ -1286,9 +1474,46 @@ public final class Ledger
 				}
 			}
 		}
+		batch = coProducts(rb, n, batch, nc.inputsAt);
 		nc.node = out.build();
 		nc.batch = batch;
 		return nc;
+	}
+
+	/**
+	 * The other items a node's batch made (review M22): each becomes a craft lot of its own item at its weight's share of
+	 * the batch cost (null when the cost is unknown); returns what is left for the node's own units.
+	 */
+	private Long coProducts(RecipeBuild rb, RecipeNode n, Long batch, long inputsAt)
+	{
+		if (n.getCoProducts().isEmpty())
+		{
+			return batch;
+		}
+		long total = n.getWeight();
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			total += co.getWeight();
+		}
+		long w = n.getWeight();
+		long coCost = 0;
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			Long v = batch == null || total <= 0 ? null : Shares.share(batch, w, w + co.getWeight(), total);
+			w += co.getWeight();
+			MovementRecord m = MovementRecord.builder().id(Refs.id(co.getLot())).account(rb.sale.account).itemId(co.getItemId())
+				.qty(co.getQty()).value(v).type(MovementKind.CRAFT).at(inputsAt == Long.MIN_VALUE ? rb.sale.orderTime : inputsAt)
+				.origin(Origin.ENGINE).build();
+			Src craft = movementSrc(m, now);
+			rb.crafts.add(craft);
+			rb.makes.add(new Tx.L(craft, 0, co.getQty()));
+			if (v != null)
+			{
+				rb.retained += v;
+				coCost += v;
+			}
+		}
+		return batch == null ? null : batch - coCost;
 	}
 
 	private static Long sumValues(List<Tx.L> legs, Long base)
@@ -1858,6 +2083,10 @@ public final class Ledger
 	private void collectItems(RecipeNode n, List<Book> out, String scope)
 	{
 		out.add(book(scope, n.getItemId()));
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			out.add(book(scope, co.getItemId()));
+		}
 		for (RecipeNode c : n.getChildren())
 		{
 			collectItems(c, out, scope);
@@ -1946,6 +2175,7 @@ public final class Ledger
 					index(g);
 				}
 				merge(s);
+				applyClaims(s);
 			}
 			for (Src s : b.srcs)
 			{
@@ -2191,7 +2421,7 @@ public final class Ledger
 
 	private void recomputeLastOutflow(Book b)
 	{
-		OKey last = b.floor;
+		OKey last = OKey.max(b.floor, b.consumedTo);
 		for (Iterator<Src> it = b.srcs.descendingIterator(); it.hasNext(); )
 		{
 			Src s = it.next();
@@ -2374,6 +2604,7 @@ public final class Ledger
 		{
 			// unpinned decisions in its scope are dropped and their suggestions re-evaluated
 			List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
+			Set<String> mine = new HashSet<>();
 			for (DecisionRecord x : decisions.values())
 			{
 				if (x != d && !x.isPinned() && x.isActive() && x.getRef() != null && x.getOp() != DecisionOp.REMATCH)
@@ -2382,11 +2613,17 @@ public final class Ledger
 					if (s != null && (d.getAccount() == null || s.book.scope.equals(scopeOf(d.getAccount())))
 						&& (items == null || items.contains(s.item)) && (d.getSince() == null || s.orderTime >= d.getSince()))
 					{
-						dropped.add(x.getId());
+						mine.add(x.getId());
 					}
 				}
 			}
-			decisionsChanged();
+			droppedBy.put(d.getId(), mine);
+			recomputeDropped();
+		}
+		else if (d.getOp() == DecisionOp.REMATCH && droppedBy.remove(d.getId()) != null)
+		{
+			// the rematch is undone: what it dropped applies again
+			recomputeDropped();
 		}
 		if (d.isActive() || revert)
 		{
@@ -2401,8 +2638,61 @@ public final class Ledger
 		}
 		if (!bs.isEmpty() && from[0] != null)
 		{
-			rematch(bs, from[0]);
+			strictRecipe = d.isActive() && !revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
+			try
+			{
+				rematch(bs, from[0]);
+			}
+			catch (LedgerException e)
+			{
+				strictRecipe = null;
+				restore(prev, d, bs, from[0]);
+				throw e;
+			}
+			finally
+			{
+				strictRecipe = null;
+			}
 		}
+	}
+
+	/**
+	 * Undoes a decision refused in the middle of its recalculation: the previous version comes back and the same
+	 * books are recalculated again, so "refused, then nothing changed" holds (review B3). Released transactions
+	 * re-made identically keep their ids.
+	 */
+	private void restore(DecisionRecord prev, DecisionRecord d, Set<Book> bs, OKey from)
+	{
+		clearReservations();
+		replaying = false;
+		lateLots.clear();
+		if (prev == null)
+		{
+			decisions.remove(d.getId());
+		}
+		else
+		{
+			decisions.put(d.getId(), prev);
+		}
+		decisionsChanged();
+		rematch(bs, from);
+		List<LedgerRecord> diverged = commit();
+		if (!diverged.isEmpty())
+		{
+			// the books were not a time-ordered replay before (stub or late-locked data): what the restore re-derived
+			// is kept, the caller's journal doesn't list it
+			stats.restoreDivergences += diverged.size();
+		}
+	}
+
+	private void recomputeDropped()
+	{
+		dropped.clear();
+		for (Set<String> ids : droppedBy.values())
+		{
+			dropped.addAll(ids);
+		}
+		decisionsChanged();
 	}
 
 	private void store(DecisionRecord d)
@@ -3111,7 +3401,7 @@ public final class Ledger
 					}
 					owned.merge(g.owner, g.qty(), Long::sum);
 				}
-				if (g.reservedBy != null)
+				if (g.reservedBy != null && !(g.owner == null && g.reservedBy.startsWith(CLAIM)))
 				{
 					p.add(s.ref + ": reservation left after a command");
 				}
@@ -3312,6 +3602,12 @@ public final class Ledger
 						throw new LedgerException("legacy transaction " + x.getId() + " uses units of " + s.ref
 							+ " already matched by " + g.owner.id);
 					}
+					if (g.reservedBy != null && !g.reservedBy.equals(CLAIM + x.getId()) && g.to > leg.getFrom()
+						&& g.from < leg.getTo())
+					{
+						throw new LedgerException("legacy transaction " + x.getId() + " uses units of " + s.ref
+							+ " reserved by " + g.reservedBy);
+					}
 				}
 				(side == 0 ? in : out).add(new Tx.L(s, leg.getFrom(), leg.getTo()));
 			}
@@ -3349,6 +3645,7 @@ public final class Ledger
 			{
 				unindex(g);
 				g.owner = t;
+				g.reservedBy = null;
 			}
 			l.src.book.txs.add(t);
 		}

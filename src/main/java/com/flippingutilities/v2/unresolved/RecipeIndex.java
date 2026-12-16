@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.unresolved;
 
+import com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct;
 import com.flippingutilities.v2.ledger.RecipeCatalog.Component;
 import com.flippingutilities.v2.ledger.RecipeCatalog.Template;
 import com.flippingutilities.v2.recipes.CatalogRecipe;
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import lombok.Value;
 
@@ -92,6 +94,37 @@ public final class RecipeIndex
 				if (!in.isCoins() && !out.contains(in.getItemId()))
 				{
 					out.add(in.getItemId());
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Products a guess could make from {@code itemId}: outputs of the recipes using it and the other doses of its
+	 * potion. When the item's lots change, these products' guesses change too (review M20).
+	 */
+	public List<Integer> productsUsing(int itemId)
+	{
+		RecipeCatalog c = catalog.get();
+		List<Integer> out = new ArrayList<>();
+		if (c == null)
+		{
+			return out;
+		}
+		c.potionOf(itemId).ifPresent(g -> g.getDoses().forEach(d -> {
+			if (d.getId() != itemId && !out.contains(d.getId()))
+			{
+				out.add(d.getId());
+			}
+		}));
+		for (CatalogRecipe r : c.consumersOf(itemId))
+		{
+			for (RecipeComponent o : r.getOutputs())
+			{
+				if (!o.isCoins() && o.getItemId() != itemId && !out.contains(o.getItemId()))
+				{
+					out.add(o.getItemId());
 				}
 			}
 		}
@@ -230,25 +263,36 @@ public final class RecipeIndex
 		return fallback;
 	}
 
+	/** {@link #template(CatalogRecipe, int, IntFunction)} splitting a multi-output batch's cost equally per unit. */
+	public static Template template(CatalogRecipe r, int product)
+	{
+		return template(r, product, null);
+	}
+
 	/**
 	 * One whole-unit batch of {@code r} for the engine's recipe decision (records.md §6.3): fractional amounts scaled to
 	 * the smallest whole batch, coins in/out as other cost, by-products left out. When the recipe makes several main
-	 * outputs, each unit of {@code product} carries an equal share of the inputs (a set break: a third of the set per
-	 * piece).
+	 * outputs (a set broken into its pieces, a dismantle's parts), the batch makes {@code product} and the other main
+	 * outputs as co-products: craft lots of their own items, so a later sale of another piece is paid by its lot instead
+	 * of another set (review M22). The batch cost is split by value ({@code unitValue}, when every output has one) or
+	 * equally per unit.
 	 */
-	public static Template template(CatalogRecipe r, int product)
+	public static Template template(CatalogRecipe r, int product, IntFunction<Long> unitValue)
 	{
 		long mult = r.integerMultiplier();
-		int mains = 0;
+		long makes = r.outputQty(product).times(mult).floor();
+		List<long[]> cos = new ArrayList<>();
 		for (RecipeComponent o : r.getOutputs())
 		{
-			if (!o.isByproduct() && !o.isCoins())
+			if (!o.isByproduct() && !o.isCoins() && o.getItemId() != product)
 			{
-				mains++;
+				long q = o.getQty().times(mult).floor();
+				if (q > 0)
+				{
+					cos.add(new long[]{o.getItemId(), q});
+				}
 			}
 		}
-		mains = Math.max(1, mains);
-		long makes = r.outputQty(product).times(mult).floor() * mains;
 		List<Component> comps = new ArrayList<>();
 		for (RecipeComponent in : r.getInputs())
 		{
@@ -268,6 +312,10 @@ public final class RecipeIndex
 		{
 			g = gcd(g, c.getQty());
 		}
+		for (long[] co : cos)
+		{
+			g = gcd(g, co[1]);
+		}
 		g = gcd(g, Math.abs(other));
 		if (g > 1)
 		{
@@ -279,8 +327,40 @@ public final class RecipeIndex
 			comps = red;
 			makes /= g;
 			other /= g;
+			for (long[] co : cos)
+			{
+				co[1] /= g;
+			}
 		}
-		return new Template(r.getId(), product, Math.max(1, makes), Collections.unmodifiableList(comps), other);
+		makes = Math.max(1, makes);
+		if (cos.isEmpty())
+		{
+			return new Template(r.getId(), product, makes, Collections.unmodifiableList(comps), other);
+		}
+		// weights: value of each output when all are known, else units
+		boolean byValue = unitValue != null && unitValue.apply(product) != null;
+		for (long[] co : cos)
+		{
+			byValue &= unitValue != null && unitValue.apply((int) co[0]) != null;
+		}
+		long weight = byValue ? Math.multiplyExact(makes, Math.max(1, unitValue.apply(product))) : makes;
+		long[] ws = new long[cos.size()];
+		long max = weight;
+		for (int i = 0; i < ws.length; i++)
+		{
+			ws[i] = byValue ? Math.multiplyExact(cos.get(i)[1], Math.max(1, unitValue.apply((int) cos.get(i)[0]))) : cos.get(i)[1];
+			max = Math.max(max, ws[i]);
+		}
+		// keep weights within the record's bounds (only their ratio matters)
+		long div = max / com.flippingutilities.v2.model.RecipeNode.MAX_WEIGHT + 1;
+		weight = Math.max(1, weight / div);
+		List<CoProduct> out = new ArrayList<>();
+		for (int i = 0; i < ws.length; i++)
+		{
+			out.add(new CoProduct((int) cos.get(i)[0], cos.get(i)[1], Math.max(1, ws[i] / div)));
+		}
+		return new Template(r.getId(), product, makes, Collections.unmodifiableList(comps), other, Collections.unmodifiableList(out),
+			weight);
 	}
 
 	private static long gcd(long a, long b)

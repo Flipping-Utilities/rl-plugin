@@ -18,6 +18,8 @@ import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.Rule;
 import com.flippingutilities.v2.model.SuggestionRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxState;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import java.time.Instant;
@@ -130,7 +132,26 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		List<Batch> batches;
 		long profitDelta;
+		/** Suggestions answered (their records were written). */
 		int suggestions;
+		/** Suggestions the answer was asked for (bulk: some may be skipped or fail). */
+		int asked;
+		/** Suggestions whose answer the ledger refused. */
+		int failed;
+
+		public Applied(List<Batch> batches, long profitDelta, int suggestions)
+		{
+			this(batches, profitDelta, suggestions, suggestions, 0);
+		}
+
+		public Applied(List<Batch> batches, long profitDelta, int suggestions, int asked, int failed)
+		{
+			this.batches = batches;
+			this.profitDelta = profitDelta;
+			this.suggestions = suggestions;
+			this.asked = asked;
+			this.failed = failed;
+		}
 
 		@Value
 		public static class Batch
@@ -174,6 +195,10 @@ public final class UnresolvedService implements AutoCloseable
 	private final Map<String, Long> legacyUntil = new ConcurrentHashMap<>();
 	private Map<String, Long> signatures = new HashMap<>();
 	private boolean fullDone;
+	/** Items a detector failed on (skipped), since start. */
+	volatile long scanErrors;
+	/** Sure guesses the engine check kept, and demoted to likely, since start. */
+	volatile long verifiedSure, demotedSure;
 	private long fullMs;
 	private int fullItems;
 	/** Measurements: detector -> total ms, and loads. */
@@ -270,7 +295,7 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			for (int item : e.getValue())
 			{
-				phase1.put(e.getKey() + "|" + item, slim(d.scanItem(e.getKey(), item)));
+				phase1.put(e.getKey() + "|" + item, slim(scan(d, e.getKey(), item)));
 				n++;
 			}
 		}
@@ -329,6 +354,15 @@ public final class UnresolvedService implements AutoCloseable
 			}
 		}
 		signatures = now;
+		// a product's guesses read its inputs' lots: rescan the products of every changed input too (review M20)
+		RecipeIndex recipes = opt.getRecipes();
+		if (recipes != null)
+		{
+			for (int item : new ArrayList<>(dirtyItems))
+			{
+				dirtyItems.addAll(recipes.productsUsing(item));
+			}
+		}
 		if (dirtyItems.isEmpty())
 		{
 			publish(snap); // answers or rules may have changed
@@ -344,7 +378,7 @@ public final class UnresolvedService implements AutoCloseable
 				String k = e.getKey() + "|" + item;
 				if (e.getValue().contains(item))
 				{
-					phase1.put(k, slim(d.scanItem(e.getKey(), item)));
+					phase1.put(k, slim(scan(d, e.getKey(), item)));
 				}
 				else
 				{
@@ -434,7 +468,16 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		List<Suggestion.Claim> claims = Collections.unmodifiableList(claims());
 		lastClaims = claims;
-		phase2 = slim(d.stale(claims));
+		try
+		{
+			phase2 = slim(d.stale(claims));
+		}
+		catch (RuntimeException e)
+		{
+			scanErrors++;
+			log.warn("unresolved: the long-held pass failed; skipped", e);
+			phase2 = Collections.emptyList();
+		}
 	}
 
 	/** What phase 1's suggestions claim (units the stale detector leaves to them). */
@@ -449,6 +492,201 @@ public final class UnresolvedService implements AutoCloseable
 			}
 		}
 		return claims;
+	}
+
+	/**
+	 * One item's suggestions, with the sure guesses checked by the engine ({@link #verify}). A detector that fails on an
+	 * item (a bad catalog recipe, an overflow) skips that item only, never the whole pass (review M23).
+	 */
+	private List<Suggestion> scan(Detectors d, String account, int item)
+	{
+		try
+		{
+			return verify(d.scanItem(account, item));
+		}
+		catch (RuntimeException e)
+		{
+			scanErrors++;
+			log.warn("unresolved: scanning item {} failed; skipped", item, e);
+			return Collections.emptyList();
+		}
+	}
+
+	// ================================================================== engine-checked sure guesses
+
+	/** How far an engine preview may be from the detector's estimate for the guess to stay sure: 3%, at least 1,000 gp. */
+	static long tolerance(long estimate)
+	{
+		return Math.max(Math.abs(estimate / 100 * 3), 1_000L);
+	}
+
+	/**
+	 * "Sure" means checked by the engine (review B5). Each recipe or decant guess a detector rates sure is previewed on a
+	 * copy of the ledger. It stays sure only when the preview matches the estimate, pairs every unit of the sale that had
+	 * no buy, and leaves no new missing buy and no transaction with an unknown profit; otherwise it becomes likely and
+	 * says why. Either way the guess shows the preview's profit change, not the estimate.
+	 */
+	List<Suggestion> verify(List<Suggestion> found)
+	{
+		List<Suggestion> out = null;
+		for (int i = 0; i < found.size(); i++)
+		{
+			Suggestion s = found.get(i);
+			boolean sure = s.getConfidence() == Confidence.SURE && Det.bulkSure(s.getDetector());
+			boolean broken = Det.BROKEN.equals(s.getDetector());
+			if (s.guess() == null || !sure && !broken)
+			{
+				continue;
+			}
+			if (out == null)
+			{
+				out = new ArrayList<>(found);
+			}
+			out.set(i, sure ? verified(s) : removal(s));
+		}
+		return out == null ? found : out;
+	}
+
+	/** Ids for records that are only previewed (never applied), so previews don't use up the real id source. */
+	private static Supplier<String> previewIds(String key)
+	{
+		int[] n = {0};
+		return () -> "check:" + key + ":" + n[0]++;
+	}
+
+	private Suggestion verified(Suggestion s)
+	{
+		Choice g = s.guess();
+		Check c = check(s, previewIds(s.getKey()));
+		Choice ng = c.preview == null ? g : g.toBuilder().profitDelta(c.preview.getProfitDelta())
+			.effect(Detectors.effectText(c.preview.getProfitDelta(), null)).build();
+		List<Choice> choices = new ArrayList<>(s.getChoices());
+		choices.set(choices.indexOf(g), ng);
+		Suggestion.SuggestionBuilder b = s.toBuilder().clearChoices().choices(choices);
+		if (c.problem == null)
+		{
+			verifiedSure++;
+			return b.build();
+		}
+		demotedSure++;
+		return b.record(s.getRecord().toBuilder().confidence(Confidence.LIKELY).build())
+			.whatWeSaw(s.getWhatWeSaw() + " Not sure: " + c.problem + ".").build();
+	}
+
+	/**
+	 * "Remove the extra order", previewed (review M25): the row shows the real profit change, and when the order was used
+	 * by a sale (removing it leaves that sale without a buy) it isn't a likely double count any more.
+	 */
+	private Suggestion removal(Suggestion s)
+	{
+		Choice g = s.guess();
+		Plan p = plan(s, g.getId(), null, Origin.BULK, false, previewIds(s.getKey()));
+		if (p.getError() != null)
+		{
+			return s;
+		}
+		Preview pv;
+		try
+		{
+			pv = engine.previewAll(p.getAccount(), p.getRecords(), p.getItems()).join();
+		}
+		catch (CompletionException | IllegalStateException e)
+		{
+			return s;
+		}
+		String extra = "counted once instead of twice";
+		Choice ng = g.toBuilder().profitDelta(pv.getProfitDelta()).effect(Detectors.effectText(pv.getProfitDelta(), extra)).build();
+		List<Choice> choices = new ArrayList<>(s.getChoices());
+		choices.set(choices.indexOf(g), ng);
+		Suggestion.SuggestionBuilder b = s.toBuilder().clearChoices().choices(choices);
+		if (pv.getUnresolvedQtyDelta() > 0)
+		{
+			b.record(s.getRecord().toBuilder().confidence(Confidence.MAYBE).build())
+				.whatWeSaw(s.getWhatWeSaw() + " But a sale used this order: removing it leaves "
+					+ UiFormat.qty(pv.getUnresolvedQtyDelta()) + " sold without a buy, so it may be a real second order.");
+		}
+		return b.build();
+	}
+
+	/** An engine preview of one guess and what is wrong with it for a sure answer (null: nothing). */
+	private static final class Check
+	{
+		final Plan plan;
+		final Preview preview;
+		final String problem;
+
+		Check(Plan plan, Preview preview, String problem)
+		{
+			this.plan = plan;
+			this.preview = preview;
+			this.problem = problem;
+		}
+	}
+
+	private Check check(Suggestion s, Supplier<String> ids)
+	{
+		Plan p = plan(s, s.getGuessChoice(), null, Origin.BULK, false, ids);
+		if (p.getError() != null)
+		{
+			return new Check(p, null, p.getError().toLowerCase(Locale.ROOT));
+		}
+		Preview pv;
+		try
+		{
+			pv = engine.previewAll(p.getAccount(), p.getRecords(), p.getItems()).join();
+		}
+		catch (CompletionException | IllegalStateException e)
+		{
+			return new Check(p, null, "the ledger can't apply it as it is");
+		}
+		return new Check(p, pv, problem(s.getUncovered(), s.guess().getProfitDelta(), pv));
+	}
+
+	/**
+	 * What keeps a previewed guess from being sure, in words, or null. {@code uncovered}: units of the sale with no buy,
+	 * which the answer must pair (the unpaired units must drop by at least that many).
+	 */
+	static String problem(long uncovered, Long estimate, Preview pv)
+	{
+		if (unknownProfit(pv.getAdded()) > unknownProfit(pv.getRemoved()))
+		{
+			return "part of it would have an unknown cost";
+		}
+		if (pv.getUnresolvedQtyDelta() > -uncovered)
+		{
+			return uncovered > 0 && pv.getUnresolvedQtyDelta() >= 0 ? "it would leave another sale without a buy"
+				: "it would take units another sale used, leaving that sale without a buy";
+		}
+		if (estimate == null)
+		{
+			return "we can't tell what its inputs cost";
+		}
+		if (pv.getUnresolvedQtyDelta() < -uncovered)
+		{
+			// it also pays other sales that had no buy (a set's other pieces, a leftover batch): the estimate covers this
+			// sale only, the preview (exact, no new missing buy, no unknown profit) is the effect
+			return null;
+		}
+		if (Math.abs(pv.getProfitDelta() - estimate) > tolerance(estimate))
+		{
+			return "the ledger says " + UiFormat.signedGp(pv.getProfitDelta()) + ", not the " + UiFormat.signedGp(estimate)
+				+ " we estimated";
+		}
+		return null;
+	}
+
+	/** Recognized transactions whose profit isn't known (an open reverse flip isn't one). */
+	static int unknownProfit(List<TransactionRecord> txs)
+	{
+		int n = 0;
+		for (TransactionRecord x : txs)
+		{
+			if (x.getProfit() == null && x.getState() != TxState.AWAITING_REBUY)
+			{
+				n++;
+			}
+		}
+		return n;
 	}
 
 	private Detectors detectors(LedgerSnapshot snap)
@@ -699,9 +937,20 @@ public final class UnresolvedService implements AutoCloseable
 		return plan(s, choiceId, input, origin, pinned);
 	}
 
-	/** {@link #plan(String, String, String, Origin, boolean)} of a suggestion with its records ({@link #full}). */
+	/** {@link #plan(String, String, String, Origin, boolean)} of a suggestion (in the view or not). */
 	private Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned)
 	{
+		return plan(s, choiceId, input, origin, pinned, opt.getIds());
+	}
+
+	/** A plan needs the records of the choice: a slimmed backlog suggestion is found again first ({@link #full}). */
+	private Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned, Supplier<String> ids)
+	{
+		s = full(s);
+		if (s == null)
+		{
+			return new Plan(null, null, null, "This changed. Look at it again", null);
+		}
 		String key = s.getKey();
 		Choice c = s.choice(choiceId);
 		if (c == null)
@@ -744,7 +993,7 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return new Plan(null, null, null, "Nothing to apply", c);
 		}
-		return new Plan(account, Guesses.finish(templates, key, opt.getIds(), now, origin, pinned), c.getItems(), null, c);
+		return new Plan(account, Guesses.finish(templates, key, ids, now, origin, pinned), c.getItems(), null, c);
 	}
 
 	private Plan fromAccount(Suggestion s, String input)
@@ -892,19 +1141,118 @@ public final class UnresolvedService implements AutoCloseable
 		}
 	}
 
-	/** Undoes an answer: its decisions are reverted, its movements deleted (one engine batch per account). */
+	/**
+	 * Undoes an answer: its decisions are reverted, its movements deleted (one engine batch per batch of the answer, last
+	 * first). All or nothing (review B6): when a batch can't be reverted, the batches already reverted are put back, so
+	 * the answer stays exactly as it was, and an {@link AnswerException} says so.
+	 */
 	public void undo(Applied a)
 	{
 		long now = opt.getClock().getAsLong();
 		List<Applied.Batch> bs = new ArrayList<>(a.getBatches());
 		Collections.reverse(bs);
-		for (Applied.Batch b : bs)
+		List<Applied.Batch> reverted = new ArrayList<>();
+		try
 		{
-			engine.applyAll(b.getAccount(), Guesses.revert(b.getRecords(), now), b.getItems() == null ? new int[0] : b.getItems()).join();
+			for (Applied.Batch b : bs)
+			{
+				engine.applyAll(b.getAccount(), Guesses.revert(b.getRecords(), now), items(b.getItems())).join();
+				reverted.add(b);
+			}
+		}
+		catch (RuntimeException e)
+		{
+			String cause = message(e);
+			log.warn("undo failed after {} of {} batches; putting them back", reverted.size(), bs.size(), e);
+			Collections.reverse(reverted);
+			int lost = 0;
+			for (Applied.Batch b : reverted)
+			{
+				try
+				{
+					engine.applyAll(b.getAccount(), Guesses.restore(b.getRecords(), opt.getClock().getAsLong()), items(b.getItems())).join();
+				}
+				catch (RuntimeException e2)
+				{
+					lost++;
+					log.warn("putting back an undone batch failed", e2);
+				}
+			}
+			throw new AnswerException(lost == 0 ? "Couldn't undo (" + cause + "). Nothing was changed"
+				: "Couldn't undo all of it (" + cause + "): " + lost + " of " + bs.size() + " parts stay undone");
+		}
+		finally
+		{
+			rescanAfter(a.getBatches());
 		}
 	}
 
-	/** The sure guesses ("Accept N sure guesses"): detectors with >= 90% precision only, live or pre-2.0. */
+	private static int[] items(int[] items)
+	{
+		return items == null ? new int[0] : items;
+	}
+
+	private static String message(Throwable e)
+	{
+		Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+		return c.getMessage() == null ? c.getClass().getSimpleName() : c.getMessage();
+	}
+
+	/** Rescans the items an answer touched (another pass may otherwise keep showing what it saw before). */
+	private void rescanAfter(List<Applied.Batch> batches)
+	{
+		Set<Integer> its = new TreeSet<>();
+		for (Applied.Batch b : batches)
+		{
+			for (int i : items(b.getItems()))
+			{
+				its.add(i);
+			}
+		}
+		if (!its.isEmpty())
+		{
+			submit(() -> rescanItems(its));
+		}
+	}
+
+	/** Rescans some items (and the products made from them) on every account, then the long-held pass. */
+	private void rescanItems(Set<Integer> its)
+	{
+		if (!fullDone)
+		{
+			return;
+		}
+		LedgerSnapshot snap = engine.snapshot();
+		Set<Integer> dirty = new TreeSet<>(its);
+		if (opt.getRecipes() != null)
+		{
+			for (int i : its)
+			{
+				dirty.addAll(opt.getRecipes().productsUsing(i));
+			}
+		}
+		Detectors d = detectors(snap);
+		for (Map.Entry<String, Set<Integer>> e : allItems(snap).entrySet())
+		{
+			for (int item : dirty)
+			{
+				String k = e.getKey() + "|" + item;
+				if (e.getValue().contains(item))
+				{
+					phase1.put(k, scan(d, e.getKey(), item));
+				}
+				else
+				{
+					phase1.remove(k);
+				}
+			}
+		}
+		phase2(d);
+		collect(d);
+		publish(snap);
+	}
+
+	/** The sure guesses ("Accept N sure guesses"): engine-checked recipe and decant guesses only, live or pre-2.0. */
 	public List<Suggestion> sure(AccountScope scope, boolean live)
 	{
 		List<Suggestion> out = new ArrayList<>();
@@ -918,19 +1266,184 @@ public final class UnresolvedService implements AutoCloseable
 		return out;
 	}
 
+	/** One suggestion's planned answer in a bulk. */
+	private static final class Planned
+	{
+		final Suggestion s;
+		final Plan plan;
+
+		Planned(Suggestion s, Plan plan)
+		{
+			this.s = s;
+			this.plan = plan;
+		}
+	}
+
+	/** A bulk of sure guesses checked as a batch by the engine, before anything is applied ({@link #checkSure}). */
+	public static final class SureBatch
+	{
+		/** Guesses that will be applied, in groups that never change each other's result. */
+		final List<List<Planned>> groups;
+		@Getter
+		final List<Suggestion> accepted;
+		/** Guesses left for a one-by-one answer: they change each other's result, or failed the check. */
+		@Getter
+		final List<Suggestion> needsLook;
+		/** Exact profit change of applying {@link #accepted} (the engine previews of its groups). */
+		@Getter
+		final long profitDelta;
+
+		SureBatch(List<List<Planned>> groups, List<Suggestion> needsLook, long profitDelta)
+		{
+			this.groups = groups;
+			List<Suggestion> acc = new ArrayList<>();
+			groups.forEach(g -> g.forEach(p -> acc.add(p.s)));
+			this.accepted = Collections.unmodifiableList(acc);
+			this.needsLook = Collections.unmodifiableList(needsLook);
+			this.profitDelta = profitDelta;
+		}
+	}
+
+	/** Groups larger than this aren't checked guess by guess when they interact: they are left for a look instead. */
+	static final int MAX_GREEDY = 128;
+
 	/**
-	 * Applies the same choice to many suggestions (sure guesses, or a backlog group's bulk answer) as one undoable unit:
-	 * unpinned bulk decisions (records.md §10.1), grouped into engine batches of items that belong together. Sales
-	 * already covered by a leftover of an earlier recipe batch in the same run are skipped.
+	 * Checks a bulk of sure guesses as a batch (review B5). Guesses are grouped by engine component (items that are
+	 * recalculated together), so groups never change each other's result. Each group is previewed as a whole: when its
+	 * effect is the sum of its guesses' own effects (and it leaves no new missing buy or unknown profit) it is kept as
+	 * is; otherwise its guesses are added one at a time in sale order and a guess whose effect changes once the earlier
+	 * ones are in is left for a look. Guesses that don't pass the one-guess check either are left for a look too.
+	 */
+	public SureBatch checkSure(List<Suggestion> targets)
+	{
+		List<Suggestion> sorted = new ArrayList<>(targets);
+		sorted.sort(Comparator.comparingLong(Suggestion::getAtMs).thenComparing(Suggestion::getKey));
+		List<Suggestion> needsLook = new ArrayList<>();
+		Map<String, Check> alone = new HashMap<>();
+		List<Planned> planned = new ArrayList<>();
+		for (Suggestion s : sorted)
+		{
+			if (s.guess() == null)
+			{
+				needsLook.add(s);
+				continue;
+			}
+			Check c = check(s, opt.getIds());
+			if (c.problem != null)
+			{
+				needsLook.add(s);
+				continue;
+			}
+			alone.put(s.getKey(), c);
+			planned.add(new Planned(s, c.plan));
+		}
+		List<List<Planned>> groups = new ArrayList<>();
+		long total = 0;
+		for (List<Planned> g : groups(planned))
+		{
+			Preview all = previewGroup(g);
+			if (all != null && adds(g, all, alone))
+			{
+				groups.add(g);
+				total += all.getProfitDelta();
+				continue;
+			}
+			if (g.size() > MAX_GREEDY)
+			{
+				g.forEach(p -> needsLook.add(p.s));
+				continue;
+			}
+			// guess by guess: keep the ones whose effect doesn't depend on the guesses kept before them
+			List<Planned> kept = new ArrayList<>();
+			long profit = 0, unresolved = 0;
+			int unknown = 0;
+			for (Planned p : g)
+			{
+				List<Planned> with = new ArrayList<>(kept);
+				with.add(p);
+				Preview pv = previewGroup(with);
+				Preview own = alone.get(p.s.getKey()).preview;
+				if (pv != null && pv.getProfitDelta() - profit == own.getProfitDelta()
+					&& pv.getUnresolvedQtyDelta() - unresolved == own.getUnresolvedQtyDelta()
+					&& unknownProfit(pv.getAdded()) - unknownProfit(pv.getRemoved()) <= unknown)
+				{
+					kept.add(p);
+					profit = pv.getProfitDelta();
+					unresolved = pv.getUnresolvedQtyDelta();
+					unknown = unknownProfit(pv.getAdded()) - unknownProfit(pv.getRemoved());
+				}
+				else
+				{
+					needsLook.add(p.s);
+				}
+			}
+			if (!kept.isEmpty())
+			{
+				groups.add(kept);
+				total += profit;
+			}
+		}
+		return new SureBatch(groups, needsLook, total);
+	}
+
+	/** True when a group's preview is the sum of its guesses' own previews, with no new unknown profit. */
+	private static boolean adds(List<Planned> g, Preview all, Map<String, Check> alone)
+	{
+		long profit = 0, unresolved = 0;
+		for (Planned p : g)
+		{
+			Preview own = alone.get(p.s.getKey()).preview;
+			profit += own.getProfitDelta();
+			unresolved += own.getUnresolvedQtyDelta();
+		}
+		return all.getProfitDelta() == profit && all.getUnresolvedQtyDelta() == unresolved
+			&& unknownProfit(all.getAdded()) <= unknownProfit(all.getRemoved());
+	}
+
+	private Preview previewGroup(List<Planned> g)
+	{
+		List<LedgerRecord> recs = new ArrayList<>();
+		Set<Integer> its = new TreeSet<>();
+		for (Planned p : g)
+		{
+			recs.addAll(p.plan.getRecords());
+			for (int i : items(p.plan.getItems()))
+			{
+				its.add(i);
+			}
+		}
+		try
+		{
+			return engine.previewAll(g.get(0).plan.getAccount(), recs, its.stream().mapToInt(Integer::intValue).toArray()).join();
+		}
+		catch (CompletionException | IllegalStateException e)
+		{
+			return null;
+		}
+	}
+
+	/**
+	 * Applies a checked batch ({@link #checkSure}): group by group, each exactly what was previewed (unless the ledger
+	 * changed in between: a live trade). One undoable unit; guesses whose group fails stay in the view.
+	 */
+	public Applied acceptSure(SureBatch b, String label)
+	{
+		return applyGroups(b.groups, b.accepted.size() + b.needsLook.size(), label);
+	}
+
+	/**
+	 * Applies the same choice to many suggestions (a backlog group's bulk answer) as one undoable unit: unpinned bulk
+	 * decisions (records.md §10.1), one engine batch per engine component. Sales already covered by a leftover of an
+	 * earlier recipe batch in the same run are skipped (the leftover pays them). A group that fails is applied guess by
+	 * guess; only the answers that were written leave the view (review M26).
 	 */
 	public Applied bulk(List<Suggestion> targets, Function<Suggestion, String> choiceOf, String label)
 	{
 		List<Suggestion> sorted = new ArrayList<>(targets);
 		sorted.sort(Comparator.comparingLong(Suggestion::getAtMs).thenComparing(Suggestion::getKey));
 		Map<String, Long> leftover = new HashMap<>();
-		// group plans by account and connected items
-		Map<String, List<Plan>> byAccount = new LinkedHashMap<>();
-		int count = 0;
+		List<Planned> planned = new ArrayList<>();
+		int asked = 0;
 		for (Suggestion s : sorted)
 		{
 			String choice = choiceOf.apply(s);
@@ -938,6 +1451,7 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				continue;
 			}
+			asked++;
 			Suggestion fs = full(s);
 			if (fs == null)
 			{
@@ -964,55 +1478,67 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				continue;
 			}
-			byAccount.computeIfAbsent(p.getAccount(), k -> new ArrayList<>()).add(p);
-			count++;
+			planned.add(new Planned(s, p));
 		}
-		List<Applied.Batch> batches = new ArrayList<>();
-		long delta = 0;
-		int done = 0;
-		for (Map.Entry<String, List<Plan>> e : byAccount.entrySet())
-		{
-			for (List<Plan> group : connected(e.getValue()))
-			{
-				List<LedgerRecord> recs = new ArrayList<>();
-				Set<Integer> items = new TreeSet<>();
-				for (Plan p : group)
-				{
-					recs.addAll(p.getRecords());
-					for (int i : p.getItems())
-					{
-						items.add(i);
-					}
-				}
-				try
-				{
-					delta += apply(e.getKey(), recs, items.stream().mapToInt(Integer::intValue).toArray(), batches);
-				}
-				catch (AnswerException ex)
-				{
-					// one bad group must not lose the others: apply its plans one by one, skipping failures
-					for (Plan p : group)
-					{
-						try
-						{
-							delta += apply(e.getKey(), p.getRecords(), p.getItems(), batches);
-						}
-						catch (AnswerException ignored)
-						{
-							log.debug("bulk answer skipped: {}", ignored.getMessage());
-						}
-					}
-				}
-				done += group.size();
-				bulkProgress = new BulkProgress(label, done, count);
-			}
-		}
-		bulkProgress = null;
-		hide(sorted.stream().map(Suggestion::getKey).collect(java.util.stream.Collectors.toSet()));
-		return new Applied(batches, delta, count);
+		return applyGroups(groups(planned), asked, label);
 	}
 
-	/** Runs {@link #bulk} in the background when it is large; the callback gets the result. */
+	private Applied applyGroups(List<List<Planned>> groups, int asked, String label)
+	{
+		int count = 0;
+		for (List<Planned> g : groups)
+		{
+			count += g.size();
+		}
+		List<Applied.Batch> batches = new ArrayList<>();
+		Set<String> written = new HashSet<>();
+		long delta = 0;
+		int done = 0, failed = 0;
+		for (List<Planned> group : groups)
+		{
+			String account = group.get(0).plan.getAccount();
+			List<LedgerRecord> recs = new ArrayList<>();
+			Set<Integer> its = new TreeSet<>();
+			for (Planned p : group)
+			{
+				recs.addAll(p.plan.getRecords());
+				for (int i : items(p.plan.getItems()))
+				{
+					its.add(i);
+				}
+			}
+			try
+			{
+				delta += apply(account, recs, its.stream().mapToInt(Integer::intValue).toArray(), batches);
+				group.forEach(p -> written.add(p.s.getKey()));
+			}
+			catch (AnswerException ex)
+			{
+				// one bad answer must not lose the others: apply the group's answers one by one, skipping failures
+				for (Planned p : group)
+				{
+					try
+					{
+						delta += apply(account, p.plan.getRecords(), p.plan.getItems(), batches);
+						written.add(p.s.getKey());
+					}
+					catch (AnswerException e)
+					{
+						failed++;
+						log.debug("bulk answer skipped: {}", e.getMessage());
+					}
+				}
+			}
+			done += group.size();
+			bulkProgress = new BulkProgress(label, done, count);
+		}
+		bulkProgress = null;
+		hide(written);
+		rescanAfter(batches);
+		return new Applied(batches, delta, written.size(), asked, failed);
+	}
+
+	/** Runs {@link #bulk} in the background when it is large; the callback gets the result (with its undo). */
 	public void bulkAsync(List<Suggestion> targets, Function<Suggestion, String> choiceOf, String label,
 		java.util.function.Consumer<Applied> done)
 	{
@@ -1035,39 +1561,66 @@ public final class UnresolvedService implements AutoCloseable
 		});
 	}
 
-	/** Plans whose items overlap end up in one group (one component recalculation); max ~64 plans per group. */
-	private static List<List<Plan>> connected(List<Plan> plans)
+	/**
+	 * Planned answers grouped per account and engine component: plans whose items are recalculated together (or that
+	 * share an item) end up in one group, one engine batch. Groups never change each other's result, so their previews
+	 * add up and each group's apply is exactly its preview. Not split further: every batch of a component rebuilds the
+	 * whole component anyway.
+	 */
+	private List<List<Planned>> groups(List<Planned> plans)
 	{
-		int n = plans.size();
-		int[] parent = new int[n];
-		for (int i = 0; i < n; i++)
+		Map<String, List<Planned>> byAccount = new LinkedHashMap<>();
+		for (Planned p : plans)
 		{
-			parent[i] = i;
+			byAccount.computeIfAbsent(p.plan.getAccount(), k -> new ArrayList<>()).add(p);
 		}
-		Map<Integer, Integer> owner = new HashMap<>();
-		for (int i = 0; i < n; i++)
+		List<List<Planned>> out = new ArrayList<>();
+		for (Map.Entry<String, List<Planned>> e : byAccount.entrySet())
 		{
-			for (int item : plans.get(i).getItems())
+			List<Planned> ps = e.getValue();
+			Set<Integer> its = new TreeSet<>();
+			for (Planned p : ps)
 			{
-				Integer o = owner.putIfAbsent(item, i);
-				if (o != null)
+				for (int i : items(p.plan.getItems()))
 				{
-					parent[find(parent, i)] = find(parent, o);
+					its.add(i);
 				}
 			}
-		}
-		Map<Integer, List<Plan>> groups = new LinkedHashMap<>();
-		for (int i = 0; i < n; i++)
-		{
-			groups.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(plans.get(i));
-		}
-		List<List<Plan>> out = new ArrayList<>();
-		for (List<Plan> g : groups.values())
-		{
-			for (int i = 0; i < g.size(); i += 64)
+			Map<Integer, Integer> compOf = new HashMap<>();
+			List<Set<Integer>> comps = its.isEmpty() ? Collections.emptyList() : engine.components(e.getKey(), its).join();
+			for (int c = 0; c < comps.size(); c++)
 			{
-				out.add(g.subList(i, Math.min(g.size(), i + 64)));
+				for (int i : comps.get(c))
+				{
+					compOf.put(i, c);
+				}
 			}
+			int n = ps.size();
+			int[] parent = new int[n];
+			for (int i = 0; i < n; i++)
+			{
+				parent[i] = i;
+			}
+			Map<Integer, Integer> owner = new HashMap<>();
+			for (int i = 0; i < n; i++)
+			{
+				for (int item : items(ps.get(i).plan.getItems()))
+				{
+					// an item outside every component (unknown to the ledger) groups by itself
+					int key = compOf.containsKey(item) ? compOf.get(item) : -1 - item;
+					Integer o = owner.putIfAbsent(key, i);
+					if (o != null)
+					{
+						parent[find(parent, i)] = find(parent, o);
+					}
+				}
+			}
+			Map<Integer, List<Planned>> groups = new LinkedHashMap<>();
+			for (int i = 0; i < n; i++)
+			{
+				groups.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(ps.get(i));
+			}
+			out.addAll(groups.values());
 		}
 		return out;
 	}
