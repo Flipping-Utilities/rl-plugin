@@ -39,7 +39,7 @@ public final class OpenLotReplay
 		public final long remainingQty;
 		public final long remainingCost;
 
-		Lot(String tradeId, long openedAt, long qty, long remainingQty, long remainingCost)
+		public Lot(String tradeId, long openedAt, long qty, long remainingQty, long remainingCost)
 		{
 			this.tradeId = tradeId;
 			this.openedAt = openedAt;
