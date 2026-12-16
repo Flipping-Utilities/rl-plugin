@@ -26,7 +26,7 @@
 
 package com.flippingutilities.model;
 
-import lombok.AllArgsConstructor;
+import lombok.EqualsAndHashCode;
 import lombok.Data;
 
 import java.time.Instant;
@@ -35,7 +35,6 @@ import java.time.Instant;
  * This class represents a flip to be made in the history panel.
  */
 @Data
-@AllArgsConstructor
 public class Flip
 {
 	/**
@@ -43,9 +42,47 @@ public class Flip
 	 * different prices, and truncating that average misstates the profit of cheap items.
 	 */
 	double buyPrice;
-	long sellPrice;
+	/**
+	 * Average post-tax price received per item, kept exact for the same reason.
+	 */
+	double sellPrice;
 	long quantity;
 	Instant time;
 	boolean marginCheck;
 	boolean ongoing;
+	/**
+	 * GE tax paid per item by the sell offer of this flip. Informational only (it isn't used by the legacy
+	 * calculation, whose sellPrice is already post-tax); it lets the legacy flips be expressed as pre-tax totals plus
+	 * tax, see {@link com.flippingutilities.flips.FlipCalculator}.
+	 */
+	@EqualsAndHashCode.Exclude
+	long sellTaxPerItem;
+	/**
+	 * Time of the earliest buy that funds this flip (the sell's time when no buy does). Informational, like
+	 * {@link #sellTaxPerItem}.
+	 */
+	@EqualsAndHashCode.Exclude
+	Instant openedAt;
+
+	public Flip(double buyPrice, double sellPrice, long quantity, Instant time, boolean marginCheck, boolean ongoing)
+	{
+		this.buyPrice = buyPrice;
+		this.sellPrice = sellPrice;
+		this.quantity = quantity;
+		this.time = time;
+		this.marginCheck = marginCheck;
+		this.ongoing = ongoing;
+	}
+
+	Flip withSellTaxPerItem(long taxPerItem)
+	{
+		this.sellTaxPerItem = taxPerItem;
+		return this;
+	}
+
+	Flip withOpenedAt(Instant openedAt)
+	{
+		this.openedAt = openedAt;
+		return this;
+	}
 }

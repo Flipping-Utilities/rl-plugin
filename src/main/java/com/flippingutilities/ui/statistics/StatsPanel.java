@@ -26,6 +26,7 @@
 
 package com.flippingutilities.ui.statistics;
 
+import com.flippingutilities.flips.ItemFlipStats;
 import com.flippingutilities.controller.FlippingPlugin;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.statistics.items.FlippingItemPanel;
@@ -461,9 +462,10 @@ public class StatsPanel extends JPanel
 			List<OfferEvent> adjustedOffers = FlippingItem.getPartialOfferAdjustedView(intervalHistory, offerIdToPartialOffer);
 
 			taxPaid += adjustedOffers.stream().mapToLong(OfferEvent::getTaxPaid).sum();
-			totalProfit += FlippingItem.getProfit(adjustedOffers);
-			totalExpenses += FlippingItem.getValueOfMatchedOffers(adjustedOffers, true);
-			totalFlips += FlippingItem.getFlips(adjustedOffers).size();
+			ItemFlipStats flipStats = plugin.computeFlipStats(item, interval);
+			totalProfit += flipStats.getProfit();
+			totalExpenses += flipStats.getExpense();
+			totalFlips += flipStats.getFlips().size();
 		}
 
 		for (RecipeFlipGroup recipeFlipGroup : recipeFlipGroups) {

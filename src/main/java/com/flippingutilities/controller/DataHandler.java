@@ -74,6 +74,42 @@ public class DataHandler {
         plugin.tradePersister.deleteFile(displayName + ".json");
     }
 
+    /**
+     * @return the display name of the loaded account with the given account id, if any
+     */
+    public String findAccountNameById(String accountId) {
+        if (accountId == null) {
+            return null;
+        }
+        for (Map.Entry<String, AccountData> entry : accountSpecificData.entrySet()) {
+            if (accountId.equals(entry.getValue().getAccountId())) {
+                return entry.getKey();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Moves an account's data to a new display name, used when an account changed its RSN. The data is stored
+     * under the new name before the old file is deleted, so a failure can't lose it.
+     */
+    public void renameAccount(String oldName, String newName) {
+        AccountData data = accountSpecificData.get(oldName);
+        if (data == null || accountSpecificData.containsKey(newName)) {
+            return;
+        }
+        log.info("account {} was renamed to {}, moving its data", oldName, newName);
+        data.getTrades().forEach(item -> {
+            item.setFlippedBy(newName);
+            item.getHistory().setOfferMadeBy(newName);
+        });
+        accountSpecificData.remove(oldName);
+        accountSpecificData.put(newName, data);
+        accountsWithUnsavedChanges.remove(oldName);
+        storeAccountData(newName);
+        plugin.tradePersister.deleteFile(oldName + ".json");
+    }
+
     public Collection<AccountData> getAllAccountData() {
         accountsWithUnsavedChanges.addAll(accountSpecificData.keySet());
         return accountSpecificData.values();
@@ -95,6 +131,13 @@ public class DataHandler {
     //is called if account data just needs to be viewed, not updated
     public AccountData viewAccountData(String displayName) {
         return accountSpecificData.get(displayName);
+    }
+
+    /**
+     * The live map of loaded accounts, for the osrs.cloud sync. Only use it on the client thread.
+     */
+    public Map<String, AccountData> accountsForSync() {
+        return accountSpecificData;
     }
 
     public Set<String> getCurrentAccounts() {

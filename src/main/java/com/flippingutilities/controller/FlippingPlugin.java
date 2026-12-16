@@ -28,6 +28,8 @@ package com.flippingutilities.controller;
 
 import com.flippingutilities.FlippingConfig;
 import com.flippingutilities.db.TradePersister;
+import com.flippingutilities.flips.FlipAlgorithm;
+import com.flippingutilities.flips.ItemFlipStats;
 import com.flippingutilities.jobs.SlotSenderJob;
 import com.flippingutilities.jobs.TimeseriesFetcher;
 import com.flippingutilities.model.*;
@@ -140,6 +142,9 @@ public class FlippingPlugin extends Plugin {
 
     @Inject
     private KeyManager keyManager;
+
+    @Inject
+    private ConfigManager configManager;
     private KeyListener offerEditorKeyListener;
 
     @Inject
@@ -215,6 +220,11 @@ public class FlippingPlugin extends Plugin {
     private ApiAuthHandler apiAuthHandler;
     @Getter
     private ApiRequestHandler apiRequestHandler;
+    @Getter
+    private OsrsCloudHandler osrsCloud;
+    /** Incremented whenever the loaded history is replaced (see switchTradeHistory); used by the osrs.cloud sync. */
+    @Getter
+    private volatile long dataGeneration;
 
     @Getter
     private WikiRequestWrapper lastWikiRequestWrapper;
@@ -247,6 +257,7 @@ public class FlippingPlugin extends Plugin {
     @Override
     protected void startUp() throws IOException {
         accountCurrentlyViewed = ACCOUNT_WIDE;
+        ensureHybridCutover();
 
         hardcoreDataLoaded = false;
         currentWikiDataSource = WikiDataSource.REGULAR;
@@ -260,6 +271,7 @@ public class FlippingPlugin extends Plugin {
         newOfferEventPipelineHandler = new NewOfferEventPipelineHandler(this);
         apiAuthHandler = new ApiAuthHandler(this);
         apiRequestHandler = new ApiRequestHandler(this);
+        osrsCloud = new OsrsCloudHandler(this, httpClient, gson, createRootPersister());
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         flippingPanel = new FlippingPanel(this);
@@ -314,6 +326,7 @@ public class FlippingPlugin extends Plugin {
                 autoSaveTask = startAutoSave();
             }
             Safely.run("starting jobs", this::startJobs);
+            Safely.run("starting the osrs.cloud sync", osrsCloud::start);
             Safely.run("checking the existing jwt", () ->
                 apiAuthHandler.checkExistingJwt().thenRun(() -> apiAuthHandler.checkApiSession()));
 
@@ -369,6 +382,10 @@ public class FlippingPlugin extends Plugin {
             slotStateSenderJob.stop();
             slotStateSenderJob = null;
         }
+        if (osrsCloud != null) {
+            //pushes what is left in the background; the thread is a daemon so it never holds up the client
+            osrsCloud.shutdown();
+        }
         if (generalRepeatingTasks != null) {
             generalRepeatingTasks.cancel(true);
             generalRepeatingTasks = null;
@@ -410,6 +427,10 @@ public class FlippingPlugin extends Plugin {
         }
         if (dataHandler != null) {
             dataHandler.storeData();
+        }
+        if (osrsCloud != null) {
+            //a last push of the outbox; the client waits a little for it
+            clientShutdownEvent.waitFor(osrsCloud.shutdown());
         }
         if (cacheUpdaterJob != null) cacheUpdaterJob.stop();
         if (wikiDataFetcherJob != null) wikiDataFetcherJob.stop();
@@ -486,6 +507,7 @@ public class FlippingPlugin extends Plugin {
 
         tradePersister = newPersister;
         hardcoreDataLoaded = hardcore;
+        dataGeneration++;
         dataHandler.thisClientLastStored = null;
         dataHandler.loadData();
         updateSinceLastItemAccountWideBuild = true;
@@ -558,6 +580,16 @@ public class FlippingPlugin extends Plugin {
             }
 
         log.debug("{} has just logged in!", displayName);
+        String accountId = accountIdOf(client.getAccountHash());
+        String previousName = dataHandler.findAccountNameById(accountId);
+        if (previousName != null && !previousName.equals(displayName) && !dataHandler.getCurrentAccounts().contains(displayName)) {
+            //same account (same account hash) under a new rsn: keep its history under the new name
+            dataHandler.renameAccount(previousName, displayName);
+            SwingUtilities.invokeLater(() -> {
+                masterPanel.getAccountSelector().removeItem(previousName);
+                masterPanel.getAccountSelector().addItem(displayName);
+            });
+        }
         if (!dataHandler.getCurrentAccounts().contains(displayName)) {
             log.debug("data handler does not contain data for {}", displayName);
             dataHandler.addAccount(displayName);
@@ -567,6 +599,8 @@ public class FlippingPlugin extends Plugin {
         if (client.getWorldType().contains(WorldType.MEMBERS)) {
             dataHandler.viewAccountData(displayName).fixIncorrectItemNames(itemManager);
         }
+
+        recordAccountId(displayName, accountId);
 
         loginTickCount = client.getTickCount();
         currentlyLoggedInAccount = displayName;
@@ -594,7 +628,33 @@ public class FlippingPlugin extends Plugin {
             slotTimersTask = startSlotTimers();
         }
         apiAuthHandler.checkRsn(displayName);
-        slotStateSenderJob.justLoggedIn = true;
+        slotStateSenderJob.onAccountLogin();
+        osrsCloud.onAccountLogin();
+    }
+
+    /**
+     * @return the unsigned decimal form of a RuneLite account hash, or null when it isn't known (-1)
+     */
+    public static String accountIdOf(long accountHash) {
+        return accountHash == -1 ? null : Long.toUnsignedString(accountHash);
+    }
+
+    private void recordAccountId(String displayName, String accountId) {
+        if (accountId == null) {
+            return;
+        }
+        AccountData accountData = dataHandler.viewAccountData(displayName);
+        if (accountData == null || accountId.equals(accountData.getAccountId())) {
+            return;
+        }
+        if (accountData.getAccountId() != null) {
+            //the rsn moved to a different account (name change/transfer). Its file is keyed by rsn, so the history is
+            //attributed to the account now using the name and uploaded again for it.
+            log.warn("{} now belongs to a different account, re-attributing its history", displayName);
+            accountData.getSync().setBackfilledFor(null);
+        }
+        accountData.setAccountId(accountId);
+        dataHandler.markDataAsHavingChanged(displayName);
     }
 
     public void handleLogout() {
@@ -610,6 +670,45 @@ public class FlippingPlugin extends Plugin {
         slotTimersTask = null;
         currentlyLoggedInAccount = null;
         masterPanel.revertToSafeDisplay();
+        osrsCloud.syncSoon();
+    }
+
+    /** "osrs-hc" while the hardcore history is loaded, "osrs" otherwise. */
+    public String currentGame() {
+        return hardcoreDataLoaded ? "osrs-hc" : "osrs";
+    }
+
+    private TradePersister createRootPersister() throws IOException {
+        TradePersister persister = new TradePersister(gson, getPluginDirectory());
+        persister.setupFlippingFolder();
+        return persister;
+    }
+
+    /**
+     * Rebuilds the stats and flipping panels on the edt, after data changed in the background (osrs.cloud sync).
+     */
+    public void rebuildViewsLater() {
+        SwingUtilities.invokeLater(() -> {
+            if (statPanel == null || flippingPanel == null) {
+                return;
+            }
+            List<FlippingItem> items = viewItemsForCurrentView();
+            statPanel.rebuildItemsDisplay(items);
+            statPanel.rebuildRecipesDisplay(viewRecipeFlipGroupsForCurrentView());
+            flippingPanel.rebuild(items);
+        });
+    }
+
+    /**
+     * Adopts the flip calculation preference stored on osrs.cloud.
+     */
+    public void applyFlipPrefs(FlipAlgorithm algorithm, Long hybridCutoverAt) {
+        if (hybridCutoverAt != null && hybridCutoverAt != config.hybridCutoverAt()) {
+            configManager.setConfiguration(CONFIG_GROUP, "hybridCutoverAt", hybridCutoverAt);
+        }
+        if (algorithm != config.flipAlgorithm()) {
+            configManager.setConfiguration(CONFIG_GROUP, "flipAlgorithm", algorithm);
+        }
     }
 
     /**
@@ -1007,6 +1106,7 @@ public class FlippingPlugin extends Plugin {
         if (currentlyLoggedInAccount == null) {
             return;
         }
+        dataHandler.getAccountData(currentlyLoggedInAccount).getSync().markDirty(selectedOffer.getUuid());
         int tradeItemId = selectedOffer.getItemId();
         FlippingItem newItem = new FlippingItem(tradeItemId, "", -1, currentlyLoggedInAccount);
         FlippingItem item = dataHandler.getAccountData(currentlyLoggedInAccount).findOrAddItem(tradeItemId, () -> newItem);
@@ -1098,11 +1198,34 @@ public class FlippingPlugin extends Plugin {
 
     private void deleteOffers(List<OfferEvent> offers, List<RecipeFlipGroup> recipeFlipGroups, FlippingItem item,
                               TimeRange range) {
+        recordDeletionsForSync(offers);
         item.deleteOffers(offers);
         recipeHandler.deleteInvalidRecipeFlips(offers, recipeFlipGroups, range);
         markAccountTradesAsHavingChanged(accountCurrentlyViewed);
         updateSinceLastItemAccountWideBuild = true;
         updateSinceLastRecipeFlipGroupAccountWideBuild = true;
+    }
+
+    /**
+     * Offers deleted in the plugin are deleted on osrs.cloud too: a tombstone of each is queued in its account's
+     * sync outbox. Accounts that were never synced have nothing to delete remotely.
+     */
+    private void recordDeletionsForSync(List<OfferEvent> offers) {
+        long now = System.currentTimeMillis();
+        for (OfferEvent offer : offers) {
+            if (offer.getMadeBy() == null) {
+                continue;
+            }
+            AccountData accountData = dataHandler.viewAccountData(offer.getMadeBy());
+            if (accountData == null || accountData.getAccountId() == null) {
+                continue;
+            }
+            OfferEvent tombstone = offer.clone();
+            tombstone.setDeleted(true);
+            tombstone.setModifiedAt(now);
+            accountData.getSync().addTombstone(tombstone);
+            dataHandler.markDataAsHavingChanged(offer.getMadeBy());
+        }
     }
 
     /**
@@ -1255,6 +1378,44 @@ public class FlippingPlugin extends Plugin {
     public Map<Integer, Integer> getItemIdToMaxRecipesThatCanBeMade(Recipe recipe, Map<Integer, List<PartialOffer>> itemIdToPartialOffers, boolean useRemainingOffer) {
         return recipeHandler.getItemIdToMaxRecipesThatCanBeMade(recipe, itemIdToPartialOffers, useRemainingOffer);
     }
+    /**
+     * @return the selected flip calculation. Legacy when the config isn't available (it always is in the client).
+     */
+    public FlipAlgorithm getFlipAlgorithm() {
+        return config == null || config.flipAlgorithm() == null ? FlipAlgorithm.LEGACY : config.flipAlgorithm();
+    }
+
+    /**
+     * @return from when the hybrid calculation uses fifo_v2, or null if it hasn't been set yet
+     */
+    public Instant getHybridCutover() {
+        long at = config == null ? 0 : config.hybridCutoverAt();
+        return at <= 0 ? null : Instant.ofEpochMilli(at);
+    }
+
+    /**
+     * The hybrid cutover is the first time this version runs (unless the site already has one, see the sync engine).
+     */
+    private void ensureHybridCutover() {
+        if (config.hybridCutoverAt() <= 0) {
+            configManager.setConfiguration(CONFIG_GROUP, "hybridCutoverAt", System.currentTimeMillis());
+        }
+    }
+
+    /**
+     * Flip numbers of an item over an interval with the selected flip calculation. The calculation runs over the
+     * item's whole history (adjusted for recipe flips) as fifo_v2 needs the earlier buys.
+     */
+    public ItemFlipStats computeFlipStats(FlippingItem item, Instant startOfInterval) {
+        return computeFlipStats(item, TimeRange.from(startOfInterval));
+    }
+
+    public ItemFlipStats computeFlipStats(FlippingItem item, TimeRange range) {
+        Map<String, PartialOffer> offerIdToPartialOffer = getOfferIdToPartialOffer(item.getItemId());
+        List<OfferEvent> history = FlippingItem.getPartialOfferAdjustedView(item.getHistory().getCompressedOfferEvents(), offerIdToPartialOffer);
+        return ItemFlipStats.compute(getFlipAlgorithm(), getHybridCutover(), history, range);
+    }
+
     public Map<String, PartialOffer> getOfferIdToPartialOffer(int itemId) {
         return recipeHandler.getOfferIdToPartialOffer(viewRecipeFlipGroupsForCurrentView(), itemId);
     }
@@ -1344,6 +1505,9 @@ public class FlippingPlugin extends Plugin {
         handleSlotTimersConfigChange(event);
         handleSlotBordersConfigChange(event);
         handleAutoSaveConfigChange(event);
+        if (osrsCloud != null) {
+            osrsCloud.onConfigChanged(event);
+        }
 
         statPanel.rebuildItemsDisplay(viewItemsForCurrentView());
         flippingPanel.rebuild(viewItemsForCurrentView());

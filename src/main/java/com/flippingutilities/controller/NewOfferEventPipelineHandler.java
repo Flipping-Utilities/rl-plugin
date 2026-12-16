@@ -69,8 +69,11 @@ public class NewOfferEventPipelineHandler {
         OfferEvent finalizedOfferEvent = screenedOfferEvent.get();
         
         AccountData accountData = plugin.getDataHandler().getAccountData(currentlyLoggedInAccount);
-
-        updateTradesList(accountData, finalizedOfferEvent.clone());
+        OfferEvent storedOffer = finalizedOfferEvent.clone();
+        updateTradesList(accountData, storedOffer);
+        //the history may have given the stored offer the id of the earlier snapshots of its trade, so the id is
+        //read after the update
+        accountData.getSync().markDirty(storedOffer.getUuid());
 
         plugin.setUpdateSinceLastItemAccountWideBuild(true);
 

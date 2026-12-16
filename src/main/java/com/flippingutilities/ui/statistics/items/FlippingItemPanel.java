@@ -26,6 +26,7 @@
 
 package com.flippingutilities.ui.statistics.items;
 
+import com.flippingutilities.flips.ItemFlipStats;
 import com.flippingutilities.controller.FlippingPlugin;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.statistics.StatsPanel;
@@ -103,7 +104,8 @@ public class FlippingItemPanel extends JPanel
 		List<OfferEvent> offers = item.getIntervalHistory(statsPanel.getInterval());
 		Map<String, PartialOffer> offerIdToPartialOffer = plugin.getOfferIdToPartialOffer(item.getItemId());
 		List<OfferEvent> adjustedOffers = FlippingItem.getPartialOfferAdjustedView(offers, offerIdToPartialOffer);
-		List<Flip> flips = FlippingItem.getFlips(adjustedOffers);
+		ItemFlipStats flipStats = plugin.computeFlipStats(item, statsPanel.getInterval());
+		List<Flip> flips = flipStats.getFlips();
 
 		this.flipPaginator = createPaginator(() -> buildAllFlipsPanel(flips));
 		this.offerPaginator = createPaginator(() -> buildAllOffersPanels(offers));
@@ -126,7 +128,7 @@ public class FlippingItemPanel extends JPanel
 		JPanel subInfoAndHistoryContainer = createSubInfoAndHistoryContainer(subInfoPanel, tradeHistoryPanel);
         JPanel titlePanel = createTitlePanel(createIconPanel(plugin.getItemManager()), createNameAndProfitPanel(), createCollapseIcon(), subInfoAndHistoryContainer);
 
-        updateLabels(offers, adjustedOffers);
+        updateLabels(offers, flipStats);
 
         add(titlePanel, BorderLayout.NORTH);
         add(subInfoAndHistoryContainer, BorderLayout.CENTER);
@@ -448,7 +450,7 @@ public class FlippingItemPanel extends JPanel
 		return collapseIconLabel;
 	}
 
-	public void updateLabels(List<OfferEvent> offers, List<OfferEvent> adjustedOffers)
+	public void updateLabels(List<OfferEvent> offers, ItemFlipStats flipStats)
 	{
         quantityFlipped.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
         avgBuyPriceValLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
@@ -470,9 +472,9 @@ public class FlippingItemPanel extends JPanel
 			}
 		}
 
-		long itemCountFlipped = FlippingItem.countFlipQuantity(adjustedOffers);
-		long revenueFromFlippedItems = FlippingItem.getValueOfMatchedOffers(adjustedOffers, false);
-		long expenseFromFlippedItems = FlippingItem.getValueOfMatchedOffers(adjustedOffers, true);
+		long itemCountFlipped = flipStats.getQuantity();
+		long revenueFromFlippedItems = flipStats.getRevenue();
+		long expenseFromFlippedItems = flipStats.getExpense();
 		long totalRevenue = FlippingItem.getTotalRevenueOrExpense(offers, false);
 		long totalExpense = FlippingItem.getTotalRevenueOrExpense(offers, true);
 		long profit = revenueFromFlippedItems - expenseFromFlippedItems;

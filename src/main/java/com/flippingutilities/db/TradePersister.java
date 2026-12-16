@@ -211,6 +211,28 @@ public class TradePersister
 		}
 	}
 
+	/**
+	 * Reads a small json file of this directory (such as the osrs.cloud session or sync cursor).
+	 *
+	 * @param name file name without ".json"
+	 * @return the parsed value, or null if the file doesn't exist or can't be read
+	 */
+	public <T> T readSpecial(String name, Class<T> type) {
+		try {
+			Filepath file = directory.joinSegment(name + ".json");
+			if (!file.exists()) {
+				return null;
+			}
+			try (BufferedReader reader = file.openBufferedReader()) {
+				return gson.fromJson(reader, type);
+			}
+		}
+		catch (Exception e) {
+			log.warn("couldn't read {}", name, e);
+			return null;
+		}
+	}
+
 	public BackupCheckpoints fetchBackupCheckpoints() {
 		try {
 			log.debug("Fetching backup checkpoints");

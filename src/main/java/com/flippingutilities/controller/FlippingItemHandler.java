@@ -1,5 +1,8 @@
 package com.flippingutilities.controller;
 
+import com.flippingutilities.flips.ItemFlipStats;
+import java.util.IdentityHashMap;
+import java.util.function.Function;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
@@ -32,57 +35,39 @@ public class FlippingItemHandler {
             return result;
         }
 
+        //each item's flip stats are computed once per sort rather than once per comparison
+        Map<FlippingItem, ItemFlipStats> statsCache = new IdentityHashMap<>();
+        Function<FlippingItem, ItemFlipStats> stats = item -> statsCache.computeIfAbsent(item, i -> plugin.computeFlipStats(i, range));
+
         switch (selectedSort) {
             case TIME:
                 result.sort(Comparator.comparing(item -> latestActivityInRange(item, range)));
                 break;
 
             case TOTAL_PROFIT:
-                result.sort(Comparator.comparing(item -> {
-                    Map<String, PartialOffer> offerIdToPartialOffer = plugin.getOfferIdToPartialOffer(item.getItemId());
-                    ArrayList<OfferEvent> intervalHistory = item.getIntervalHistory(range);
-                    List<OfferEvent> adjustedOffers = FlippingItem.getPartialOfferAdjustedView(intervalHistory, offerIdToPartialOffer);
-                    return FlippingItem.getProfit(adjustedOffers);
-                }));
+                result.sort(Comparator.comparing(item -> stats.apply(item).getProfit()));
                 break;
 
             case PROFIT_EACH:
                 result.sort(Comparator.comparing(item -> {
-                    Map<String, PartialOffer> offerIdToPartialOffer = plugin.getOfferIdToPartialOffer(item.getItemId());
-                    ArrayList<OfferEvent> intervalHistory = item.getIntervalHistory(range);
-                    List<OfferEvent> adjustedOffers = FlippingItem.getPartialOfferAdjustedView(intervalHistory, offerIdToPartialOffer);
-                    long quantity = FlippingItem.countFlipQuantity(adjustedOffers);
-                    if (quantity == 0) {
+                    ItemFlipStats itemStats = stats.apply(item);
+                    if (itemStats.getQuantity() == 0) {
                         return -Double.MAX_VALUE;
                     }
-
-                    long profit = FlippingItem.getProfit(adjustedOffers);
-                    return (double) profit / quantity;
+                    return (double) itemStats.getProfit() / itemStats.getQuantity();
                 }));
                 break;
             case ROI:
                 result.sort(Comparator.comparing(item -> {
-                    Map<String, PartialOffer> offerIdToPartialOffer = plugin.getOfferIdToPartialOffer(item.getItemId());
-                    List<OfferEvent> intervalHistory = item.getIntervalHistory(range);
-                    List<OfferEvent> adjustedOffers = FlippingItem.getPartialOfferAdjustedView(intervalHistory, offerIdToPartialOffer);
-
-                    long profit = FlippingItem.getProfit(adjustedOffers);
-                    long expense = FlippingItem.getValueOfMatchedOffers(adjustedOffers, true);
-                    if (expense == 0) {
+                    ItemFlipStats itemStats = stats.apply(item);
+                    if (itemStats.getExpense() == 0) {
                         return Float.MIN_VALUE;
                     }
-
-                    return (float) profit / expense * 100;
+                    return (float) itemStats.getProfit() / itemStats.getExpense() * 100;
                 }));
                 break;
             case FLIP_COUNT:
-                result.sort(Comparator.comparing(
-                    item -> {
-                        Map<String, PartialOffer> offerIdToPartialOffer = plugin.getOfferIdToPartialOffer(item.getItemId());
-                        List<OfferEvent> intervalHistory = item.getIntervalHistory(range);
-                        List<OfferEvent> adjustedOffers = FlippingItem.getPartialOfferAdjustedView(intervalHistory, offerIdToPartialOffer);
-                        return FlippingItem.countFlipQuantity(adjustedOffers);
-                    }));
+                result.sort(Comparator.comparing(item -> stats.apply(item).getQuantity()));
                 break;
         }
         Collections.reverse(result);
