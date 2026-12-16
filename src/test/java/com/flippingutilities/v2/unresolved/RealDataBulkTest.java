@@ -34,7 +34,8 @@ import static org.junit.Assert.assertTrue;
  * Opt-in:
  * <pre>LEDGER_DATA_DIR=../../../scratch/v2-poc/data LEDGER_CACHE_DIR=../../../scratch/v2-poc/analysis/cache \
  *   LEDGER_OUT=build/w4-bulk.txt ./gradlew unresolvedData --tests '*RealDataBulk*'</pre>
- * Prints aggregates only (no player names, no per-trade rows). {@code LEDGER_FILES=1} limits it to the largest files.
+ * Prints aggregates only (no player names, no per-trade rows). {@code LEDGER_FILES=1} limits it to the largest files,
+ * {@code LEDGER_SKIP=1} skips the largest ones.
  */
 public class RealDataBulkTest
 {
@@ -56,10 +57,11 @@ public class RealDataBulkTest
 		PriceSource ps = RealDataSureTest.prices();
 		List<AccountData> files = RealDataSureTest.filesLargestFirst(dir);
 		int max = System.getenv("LEDGER_FILES") == null ? files.size() : Integer.parseInt(System.getenv("LEDGER_FILES"));
+		int skip = System.getenv("LEDGER_SKIP") == null ? 0 : Integer.parseInt(System.getenv("LEDGER_SKIP"));
 		p("# Every bulk button on the real files (one profile per file, largest first)");
 		p("| file | button | group | rows | asked | written | left for a look | refused | preview | ledger moved | missing units | unknown | check+apply | undo exact |");
 		p("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");
-		for (int i = 0; i < Math.min(max, files.size()); i++)
+		for (int i = skip; i < Math.min(max, files.size()); i++)
 		{
 			String acct = String.valueOf(1000000000000000001L + i);
 			try (RealDataSureTest.Profile pr = new RealDataSureTest.Profile(acct, files.get(i), ps))
