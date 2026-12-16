@@ -1,0 +1,495 @@
+package com.flippingutilities.v2.ui;
+
+import com.flippingutilities.v2.migration.MigrationBuild;
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationPreview;
+import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.ui.components.ChipBar;
+import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.RadioCard;
+import com.flippingutilities.v2.ui.components.SectionHeader;
+import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.Stack;
+import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.components.Txt;
+import com.flippingutilities.v2.ui.components.Ui;
+import com.flippingutilities.v2.ui.components.WrapText;
+import java.awt.BorderLayout;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.IntFunction;
+import javax.swing.JCheckBox;
+import javax.swing.JComponent;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.Timer;
+
+/**
+ * The upgrade window (mockup 05): every v1 file's state, and for a large history the three steps (choose, preview,
+ * carry-in), then progress, done and "Couldn't finish". Stats stay on 1.x until Apply; nothing is ticked by default
+ * in the carry-in; the recalculation is recommended when the v1/v2 gap is large.
+ * <p>
+ * Runs on the EDT; the model only returns published state and queues work (never blocks).
+ */
+public final class MigrationWizard extends JPanel
+{
+	/** What the window reads and does (the runtime). */
+	public interface Model
+	{
+		/** Upgrade state per v1 file (a copy). */
+		Map<String, MigrationStatus> statuses();
+
+		void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn);
+
+		void retry(String file);
+
+		long version();
+	}
+
+	private static final int STEP_CHOOSE = 1;
+	private static final int STEP_PREVIEW = 2;
+	private static final int STEP_CARRY = 3;
+
+	private final Model model;
+	private final IntFunction<String> names;
+	private final Stack body = new Stack(6, Theme.BG);
+	private final Timer poll;
+	private long seen = -1;
+	private String file;
+	private int step = STEP_CHOOSE;
+	private MigrationMode mode;
+	private final Map<Integer, Pool> ticked = new LinkedHashMap<>();
+
+	public MigrationWizard(Model model, IntFunction<String> names)
+	{
+		super(new BorderLayout());
+		this.model = model;
+		this.names = names;
+		setBackground(Theme.BG);
+		body.border(javax.swing.BorderFactory.createEmptyBorder(8, 8, 8, 8));
+		JScrollPane scroll = Ui.scroll(body);
+		add(scroll, BorderLayout.CENTER);
+		poll = new Timer(500, e -> refresh(false));
+	}
+
+	@Override
+	public void addNotify()
+	{
+		super.addNotify();
+		poll.start();
+		refresh(true);
+	}
+
+	@Override
+	public void removeNotify()
+	{
+		poll.stop();
+		super.removeNotify();
+	}
+
+	/** Opens on a file (the account in view), or the first that needs the user. */
+	public void open(String preferredFile)
+	{
+		file = preferredFile;
+		step = STEP_CHOOSE;
+		mode = null;
+		ticked.clear();
+		refresh(true);
+	}
+
+	public void refresh(boolean force)
+	{
+		long v = model.version();
+		if (!force && v == seen)
+		{
+			return;
+		}
+		seen = v;
+		Map<String, MigrationStatus> all = model.statuses();
+		if (file == null || !all.containsKey(file))
+		{
+			file = all.values().stream().filter(s -> s.getState() == MigrationStatus.State.WIZARD).map(MigrationStatus::getV1File)
+				.findFirst().orElse(all.isEmpty() ? null : all.keySet().iterator().next());
+		}
+		body.removeAll();
+		MigrationStatus s = file == null ? null : all.get(file);
+		if (s == null)
+		{
+			body.add(WrapText.small("No 1.x history to upgrade.", Theme.MUTED));
+		}
+		else if (s.getState() == MigrationStatus.State.WIZARD)
+		{
+			wizard(s);
+		}
+		else
+		{
+			state(s);
+		}
+		if (all.size() > 1)
+		{
+			body.add(Ui.spacer(6));
+			body.add(new SectionHeader("Accounts"));
+			for (MigrationStatus o : all.values())
+			{
+				FlatButton b = FlatButton.link(label(o), () -> open(o.getV1File())).alignLeft();
+				body.add(b);
+			}
+		}
+		body.revalidate();
+		body.repaint();
+	}
+
+	static String label(MigrationStatus s)
+	{
+		String name = s.getDisplayName() == null ? s.getV1File() : s.getDisplayName();
+		switch (s.getState())
+		{
+			case QUEUED:
+				return name + UiFormat.DOT + "waiting its turn";
+			case WAITING:
+				return name + UiFormat.DOT + "upgrades at its next login";
+			case RUNNING:
+				return name + UiFormat.DOT + "building…";
+			case WIZARD:
+				return name + UiFormat.DOT + "set up needed";
+			case MIGRATED:
+				return name + UiFormat.DOT + "ready";
+			case CONFIRMED:
+				return name + UiFormat.DOT + "ready, confirmed";
+			case FAILED:
+			default:
+				return name + UiFormat.DOT + "couldn't finish";
+		}
+	}
+
+	// ------------------------------------------------------------------ states (mockup 05-D)
+
+	private void state(MigrationStatus s)
+	{
+		String name = s.getDisplayName();
+		switch (s.getState())
+		{
+			case QUEUED:
+			case RUNNING:
+			{
+				Stack card = Ui.card(Theme.CARD, Theme.RULE, 6, 6);
+				card.add(new Txt(Theme.bold(), Theme.TEXT).text("Building ledger…"));
+				card.add(new ProgressLine(s.getProgress() < 0 ? -1 : s.getProgress()));
+				String counts = s.getTotal() > 0 ? UiFormat.qty(s.getDone()) + " of " + UiFormat.qty(s.getTotal()) + " offers"
+					: (s.getState() == MigrationStatus.State.QUEUED ? "Waiting for the other accounts" : "Reading your 1.x file");
+				card.add(WrapText.small(counts, Theme.LIGHT));
+				card.add(WrapText.small("You can keep flipping. New offers are added when it's done.", Theme.MUTED));
+				body.add(card);
+				break;
+			}
+			case WAITING:
+			{
+				Stack card = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 6, 6);
+				card.add(new Txt(Theme.bold(), Theme.TEXT).text(name));
+				card.add(WrapText.small("Its 1.x file doesn't say which account it belongs to. The ledger is built the next time "
+					+ name + " logs in" + (s.getMode() != null ? " (" + s.getMode().label() + ")" : "") + ". Until then its stats stay on 1.x.", Theme.LIGHT));
+				body.add(card);
+				break;
+			}
+			case MIGRATED:
+			case CONFIRMED:
+			{
+				Stack card = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 6, 6);
+				card.add(new Txt(Theme.bold(), Theme.GREEN).text("Ledger ready"));
+				String how = s.getMode() == MigrationMode.HYBRID
+					? "Past results are kept as 1.x showed them; new rules apply from then on."
+					: s.getMode() == MigrationMode.FRESH ? "Started fresh: your 1.x history stays readable as an archive."
+					: "All history recalculated with the new rules.";
+				card.add(WrapText.small(how, Theme.LIGHT));
+				body.add(card);
+				Stack total = new Stack(2, Theme.BG);
+				total.add(new Txt(Theme.regular(), Theme.ORANGE).text("Total profit").align(javax.swing.SwingConstants.CENTER));
+				total.add(new Txt(Theme.bold(), Theme.profit(s.getV2AllTime())).text(UiFormat.gp(s.getV2AllTime()) + " gp")
+					.align(javax.swing.SwingConstants.CENTER));
+				total.add(Txt.small(UiFormat.gp(s.getV1AllTime()) + " in 1.x", Theme.MUTED).align(javax.swing.SwingConstants.CENTER));
+				body.add(total);
+				body.add(WrapText.small(s.getState() == MigrationStatus.State.CONFIRMED
+					? "Your 1.x file is no longer written. Settings › Data can keep it updated again before going back to 1.x."
+					: "Until you confirm (\"Looks right\" in the sidebar), your 1.x file keeps being updated, so going back to 1.x loses nothing.",
+					Theme.MUTED));
+				break;
+			}
+			case FAILED:
+			default:
+			{
+				Stack card = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 6, 6);
+				card.add(new Txt(Theme.bold(), Theme.YELLOW).text("Couldn't finish"));
+				card.add(WrapText.small("Your stats stay on v1 and nothing is lost.", Theme.TEXT));
+				if (s.getError() != null)
+				{
+					card.add(WrapText.small(s.getError(), Theme.MUTED));
+				}
+				card.add(Ui.buttons(FlatButton.link("Retry", () -> model.retry(s.getV1File())),
+					FlatButton.link("Copy details", () -> Toolkit.getDefaultToolkit().getSystemClipboard()
+						.setContents(new StringSelection(s.getDetails() == null ? String.valueOf(s.getError()) : s.getDetails()), null))));
+				body.add(card);
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ wizard (mockup 05-A/B/C)
+
+	private void wizard(MigrationStatus s)
+	{
+		MigrationPreview p = s.getPreview();
+		if (mode == null)
+		{
+			mode = p.recommendRecalc() ? MigrationMode.RECALC : MigrationMode.HYBRID;
+		}
+		boolean carry = mode != MigrationMode.RECALC && !p.getUnsold().isEmpty();
+		int steps = carry ? 3 : 2;
+		if (step == STEP_CHOOSE)
+		{
+			body.add(header("Set up ledger" + UiFormat.DOT + "1 of " + steps));
+			body.add(WrapText.small(s.getDisplayName() + ": " + UiFormat.qty(p.getOrders()) + " orders. Stats below are still v1.", Theme.LIGHT));
+			body.add(choice(MigrationMode.HYBRID, "Keep past, new from now",
+				"Profit before today stays exactly as v1 shows it (marked \"v1\"). New rules from today on.", !p.recommendRecalc()));
+			body.add(choice(MigrationMode.RECALC, "Recalculate everything",
+				"Re-match all history with the new rules. Old totals will change; you'll see by how much.", p.recommendRecalc()));
+			body.add(choice(MigrationMode.FRESH, "Start fresh",
+				"Empty ledger from today. You pick which items you still own. History stays viewable as an archive.", false));
+			Stack note = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
+			note.add(WrapText.small("Your v1 file is never changed by this. You can redo this choice later (Settings › Data).", Theme.TEXT));
+			body.add(note);
+			body.add(Ui.buttons(FlatButton.primary("Preview", () -> go(STEP_PREVIEW)), FlatButton.ghost("Later", () ->
+			{
+				java.awt.Window w = javax.swing.SwingUtilities.getWindowAncestor(this);
+				if (w != null)
+				{
+					w.setVisible(false);
+				}
+			})));
+			return;
+		}
+		if (step == STEP_PREVIEW)
+		{
+			body.add(header("Preview" + UiFormat.DOT + "2 of " + steps));
+			body.add(previewTable(p));
+			if (p.getMissingBuyQty() > 0)
+			{
+				Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
+				c.add(Ui.row(Txt.small("Sales without a buy", Theme.ORANGE), null,
+					Txt.small(UiFormat.qty(p.getMissingBuyItems()) + " items", Theme.RED), 4));
+				c.add(WrapText.small("v1 counted these at 0 cost or skipped them; now they're kept apart from profit until you "
+					+ "tell us what they cost.", Theme.MUTED));
+				body.add(c);
+			}
+			if (!p.getBiggest().isEmpty())
+			{
+				body.add(new SectionHeader("Biggest changes"));
+				for (MigrationPreview.ItemChange c : p.getBiggest())
+				{
+					Txt t = Txt.small("", Theme.TEXT);
+					t.segs(Seg.of(name(c.getItemId()) + "  ", Theme.TEXT), Seg.struck(UiFormat.gp(c.getV1()), Theme.RED),
+						Seg.of(" " + UiFormat.gp(c.getV2()), Theme.profit(c.getV2())));
+					body.add(t);
+				}
+				if (p.getMoreItems() > 0)
+				{
+					body.add(Txt.small(UiFormat.qty(p.getMoreItems()) + " more items change", Theme.MUTED));
+				}
+			}
+			body.add(WrapText.small(mode == MigrationMode.RECALC ? "You chose: recalculate everything (the \"new\" column)."
+				: mode == MigrationMode.HYBRID ? "You chose: keep past. All time stays at the v1 number; the new column is for comparison."
+				: "You chose: start fresh. Profit starts at 0 today.", Theme.LIGHT));
+			body.add(Ui.buttons(carry ? FlatButton.primary("Next", () -> go(STEP_CARRY)) : FlatButton.primary("Apply", this::apply),
+				FlatButton.ghost("Back", () -> go(STEP_CHOOSE))));
+			return;
+		}
+		body.add(header("Still own?" + UiFormat.DOT + "3 of 3"));
+		body.add(WrapText.small("Items v1 thinks you never sold. Tick what you still have; it becomes your starting stock. "
+			+ "The rest goes to Review later (Unresolved › Older than 2.0).", Theme.MUTED));
+		long carriedCost = 0;
+		int carriedItems = 0;
+		for (MigrationPreview.Unsold u : p.getUnsold())
+		{
+			boolean on = ticked.containsKey(u.getItemId());
+			if (on)
+			{
+				carriedCost += u.getCost();
+				carriedItems++;
+			}
+			JCheckBox box = new JCheckBox();
+			box.setOpaque(false);
+			box.setSelected(on);
+			box.addActionListener(e ->
+			{
+				if (box.isSelected())
+				{
+					ticked.put(u.getItemId(), Pool.FLIP);
+				}
+				else
+				{
+					ticked.remove(u.getItemId());
+				}
+				refresh(true);
+			});
+			Stack text = new Stack(0, Theme.CARD);
+			text.add(Txt.regular(name(u.getItemId()), Theme.TEXT));
+			text.add(Txt.small(UiFormat.qty(u.getQty()) + UiFormat.DOT + UiFormat.gp(u.getCost()) + UiFormat.DOT
+				+ UiFormat.approxDuration(System.currentTimeMillis() - u.getNewestAt()), Theme.MUTED));
+			JPanel row = Ui.row(box, text, null, 4);
+			row.setBackground(Theme.CARD);
+			row.setOpaque(true);
+			body.add(row);
+			if (on)
+			{
+				ChipBar<Pool> pools = new ChipBar<Pool>().add(Pool.FLIP, "Flip").add(Pool.MERCH, "Merch").add(Pool.PERSONAL, "Personal");
+				pools.setSelected(ticked.get(u.getItemId()));
+				pools.onSelect(v -> ticked.put(u.getItemId(), v));
+				body.add(Ui.row(Txt.small("to", Theme.MUTED), pools, null, 4));
+			}
+		}
+		body.add(Ui.row(Txt.small("Carry in", Theme.ORANGE), null,
+			Txt.small(carriedItems + " items" + UiFormat.DOT + UiFormat.gp(carriedCost), Theme.TEXT), 4));
+		body.add(Ui.row(Txt.small("Rest", Theme.ORANGE), null, Txt.small("-> Review later", Theme.TEXT), 4));
+		body.add(Ui.buttons(FlatButton.primary("Apply", this::apply), FlatButton.ghost("Back", () -> go(STEP_PREVIEW))));
+	}
+
+	private JComponent header(String title)
+	{
+		return new SectionHeader(title);
+	}
+
+	private JComponent choice(MigrationMode m, String title, String text, boolean recommended)
+	{
+		Stack c = new Stack(1, Theme.CARD);
+		c.add(new Txt(Theme.regular(), Theme.TEXT).text(title));
+		c.add(WrapText.small((recommended ? "Recommended. " : "") + text, Theme.MUTED));
+		RadioCard card = new RadioCard(c, () -> mode == m, () ->
+		{
+			mode = m;
+			refresh(true);
+		});
+		card.setBackground(Theme.CARD);
+		return card;
+	}
+
+	private JComponent previewTable(MigrationPreview p)
+	{
+		Stack t = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
+		t.add(Ui.row(Txt.small("", Theme.MUTED), Txt.small("v1", Theme.MUTED).right(), Txt.small("new", Theme.MUTED).reserve("-999.9M"), 6));
+		for (MigrationPreview.Row r : p.getPeriods())
+		{
+			boolean count = "Flips".equals(r.getLabel());
+			String v1 = count ? UiFormat.qty(r.getV1()) : UiFormat.gp(r.getV1());
+			String v2 = count ? UiFormat.qty(r.getV2()) : UiFormat.gp(r.getV2());
+			t.add(Ui.row(Txt.small(r.getLabel(), Theme.ORANGE), Txt.small(v1, Theme.TEXT).right(),
+				Txt.small(v2, count ? Theme.TEXT : Theme.profit(r.getV2())).reserve("-999.9M"), 6));
+		}
+		return t;
+	}
+
+	private String name(int itemId)
+	{
+		String n = names.apply(itemId);
+		return n == null ? "Item " + itemId : n;
+	}
+
+	private void go(int s)
+	{
+		step = s;
+		refresh(true);
+	}
+
+	private void apply()
+	{
+		Map<Integer, MigrationBuild.CarryIn> carry = new HashMap<>();
+		MigrationStatus s = model.statuses().get(file);
+		if (s == null || s.getPreview() == null)
+		{
+			return;
+		}
+		if (mode != MigrationMode.RECALC)
+		{
+			for (MigrationPreview.Unsold u : s.getPreview().getUnsold())
+			{
+				Pool pool = ticked.get(u.getItemId());
+				if (pool != null)
+				{
+					carry.put(u.getItemId(), new MigrationBuild.CarryIn(u.getQty(), pool));
+				}
+			}
+		}
+		model.apply(file, mode, carry);
+		step = STEP_CHOOSE;
+		ticked.clear();
+		refresh(true);
+	}
+
+	/** Thin progress bar; a negative fraction shows a moving segment (no estimate yet). */
+	private static final class ProgressLine extends JComponent
+	{
+		private final double fraction;
+
+		ProgressLine(double fraction)
+		{
+			this.fraction = fraction;
+			setPreferredSize(new java.awt.Dimension(100, 4));
+		}
+
+		@Override
+		protected void paintComponent(java.awt.Graphics g)
+		{
+			g.setColor(Theme.RULE);
+			g.fillRect(0, 0, getWidth(), getHeight());
+			g.setColor(Theme.ORANGE);
+			if (fraction < 0)
+			{
+				int w = getWidth() / 4;
+				int x = (int) ((System.currentTimeMillis() / 8) % (getWidth() + w)) - w;
+				g.fillRect(x, 0, w, getHeight());
+			}
+			else
+			{
+				g.fillRect(0, 0, (int) (getWidth() * Math.min(1, fraction)), getHeight());
+			}
+		}
+	}
+
+	/** For tests: the visible text, top to bottom. */
+	List<String> texts()
+	{
+		List<String> out = new ArrayList<>();
+		collect(body, out);
+		return out;
+	}
+
+	private static void collect(java.awt.Container c, List<String> out)
+	{
+		for (java.awt.Component k : c.getComponents())
+		{
+			if (!k.isVisible())
+			{
+				continue;
+			}
+			if (k instanceof Txt)
+			{
+				out.add(((Txt) k).plainText());
+			}
+			else if (k instanceof WrapText)
+			{
+				out.add(((WrapText) k).plainText());
+			}
+			else if (k instanceof FlatButton)
+			{
+				out.add("[" + ((FlatButton) k).getText() + "]");
+			}
+			if (k instanceof java.awt.Container)
+			{
+				collect((java.awt.Container) k, out);
+			}
+		}
+	}
+}

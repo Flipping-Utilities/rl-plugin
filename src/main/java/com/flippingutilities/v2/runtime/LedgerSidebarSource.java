@@ -845,11 +845,30 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			}
 			return new FirstRunState(whatsNew, anyUnconfirmed ? new FirstRunState.Banner(v1, v2, large) : null);
 		}
+		if (s != null && (s.getState() == MigrationStatus.State.WIZARD || s.getState() == MigrationStatus.State.FAILED))
+		{
+			boolean failed = s.getState() == MigrationStatus.State.FAILED;
+			int orders = s.getPreview() == null ? 0 : s.getPreview().getOrders();
+			return new FirstRunState(false, null, new FirstRunState.Setup(s.getDisplayName(), orders, 0, failed, s.getError(),
+				s.getDetails()));
+		}
 		if (s == null || s.getState() != MigrationStatus.State.MIGRATED)
 		{
 			return new FirstRunState(whatsNew && s != null && s.isUpgraded(), null);
 		}
 		return new FirstRunState(whatsNew, new FirstRunState.Banner(s.getV1AllTime(), s.getV2AllTime(), s.isLarge()));
+	}
+
+	@Override
+	public ActionResult retry(AccountScope scope)
+	{
+		MigrationStatus s = scope.isAll() ? null : runtime.statusOf(scope.getAccountId());
+		if (s == null || s.getState() != MigrationStatus.State.FAILED)
+		{
+			return ActionResult.failed("Nothing to retry");
+		}
+		runtime.retry(s.getV1File());
+		return ActionResult.done("Building the ledger again", null);
 	}
 
 	@Override

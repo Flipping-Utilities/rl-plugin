@@ -879,17 +879,29 @@ public final class V2Runtime implements AutoCloseable
 		return Collections.unmodifiableMap(new LinkedHashMap<>(statuses));
 	}
 
-	/** The status of an account's upgrade, by hash (null when unknown). */
-	public MigrationStatus statusOf(String hash)
+	/**
+	 * The status of an account's upgrade, by hash, or by display name for a file that never recorded its account
+	 * (the 1.x adapter keys those accounts by name); null when unknown.
+	 */
+	public MigrationStatus statusOf(String id)
 	{
+		if (id == null)
+		{
+			return null;
+		}
+		MigrationStatus byName = null;
 		for (MigrationStatus s : statuses.values())
 		{
-			if (hash != null && hash.equals(s.getAccountHash()))
+			if (id.equals(s.getAccountHash()))
 			{
 				return s;
 			}
+			if (s.getAccountHash() == null && id.equalsIgnoreCase(s.getDisplayName()))
+			{
+				byName = s;
+			}
 		}
-		return null;
+		return byName;
 	}
 
 	/** True when the account's stats come from the ledger (upgraded). */

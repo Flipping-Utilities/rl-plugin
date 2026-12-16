@@ -27,6 +27,12 @@ final class FirstRunCards
 
 	final Stack whatsNew = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 6, 6);
 	final Stack banner = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
+	/** Mockup 05-A: a large history waits for its setup (stats stay on 1.x); or 05-D's "Couldn't finish". */
+	final Stack setup = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
+	private final Txt setupTitle = new Txt(Theme.bold(), Theme.YELLOW);
+	private final WrapText setupText = WrapText.small("", Theme.TEXT);
+	private final JPanelHolder setupButtons = new JPanelHolder();
+	private FirstRunState.Setup currentSetup;
 	final WrapText bannerNote = WrapText.small("Until you confirm, your old file keeps being updated, so going back to 1.x loses nothing.", Theme.DIM);
 	private final Txt delta = Txt.small("", Theme.TEXT);
 	private final WrapText why = WrapText.small("Each sale's profit is fixed when it happens, using the buys before it. "
@@ -74,6 +80,10 @@ final class FirstRunCards
 		banner.add(Ui.buttons(
 			FlatButton.primary("Looks right", () -> ctl.act(() -> ctl.sources().getMigration().confirm(ctl.scope()))),
 			FlatButton.ghost("Review…", this::review)));
+		setup.add(setupTitle);
+		setup.add(setupText);
+		setup.add(setupButtons.panel);
+		setup.setVisible(false);
 		whatsNew.setVisible(false);
 		banner.setVisible(false);
 		bannerNote.setVisible(false);
@@ -85,6 +95,34 @@ final class FirstRunCards
 	{
 		boolean showNew = s.isShowWhatsNew() && !SidebarViewState.WHATS_NEW_VERSION.equals(ctl.state().getWhatsNewSeen());
 		whatsNew.setVisible(showNew);
+		currentSetup = s.getSetup();
+		setup.setVisible(currentSetup != null);
+		if (currentSetup != null)
+		{
+			FirstRunState.Setup x = currentSetup;
+			setupButtons.panel.removeAll();
+			if (x.isFailed())
+			{
+				setupTitle.text("Couldn't finish", Theme.YELLOW);
+				setupText.rich("Your stats stay on v1 and nothing is lost.");
+				setupButtons.panel.add(FlatButton.link("Retry", () -> ctl.act(() -> ctl.sources().getMigration().retry(ctl.scope()))));
+				setupButtons.panel.add(FlatButton.link("Copy details", () -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
+					.setContents(new java.awt.datatransfer.StringSelection(x.getDetails() == null ? String.valueOf(x.getError()) : x.getDetails()), null)));
+			}
+			else
+			{
+				setupTitle.text("New ledger ready", Theme.YELLOW);
+				setupText.rich(x.getDisplayName() + ": " + UiFormat.qty(x.getOrders()) + " offers"
+					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ". Stats below are still v1.");
+				setupButtons.panel.add(FlatButton.link("Set up", nav::openMigration));
+				setupButtons.panel.add(FlatButton.link("Later", () ->
+				{
+					setup.setVisible(false);
+					setup.getParent().revalidate();
+				}));
+			}
+			setupButtons.panel.revalidate();
+		}
 		current = s.getBanner();
 		banner.setVisible(current != null);
 		bannerNote.setVisible(current != null);
@@ -92,6 +130,17 @@ final class FirstRunCards
 		{
 			delta.segs(Seg.of("All time: ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV1AllTime()), Theme.DIM),
 				Seg.of(" -> ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV2AllTime()), Theme.profit(current.getV2AllTime())));
+		}
+	}
+
+	/** Left-aligned row of link buttons that can be refilled. */
+	private static final class JPanelHolder
+	{
+		final javax.swing.JPanel panel = new javax.swing.JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+
+		JPanelHolder()
+		{
+			panel.setOpaque(false);
 		}
 	}
 
@@ -107,7 +156,7 @@ final class FirstRunCards
 	{
 		if (current != null && current.isLarge())
 		{
-			nav.say("The full review opens in the migration window");
+			nav.openMigration();
 			return;
 		}
 		ctl.state().period(Period.ALL);
