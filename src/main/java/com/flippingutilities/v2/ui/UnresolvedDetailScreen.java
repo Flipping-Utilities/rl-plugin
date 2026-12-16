@@ -14,6 +14,8 @@ import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.util.ArrayList;
 import java.util.List;
+import com.flippingutilities.v2.ui.model.RuleSummary;
+import javax.swing.JCheckBox;
 import javax.swing.JLabel;
 import javax.swing.JTextField;
 import javax.swing.border.EmptyBorder;
@@ -35,6 +37,11 @@ public class UnresolvedDetailScreen extends Screen
 	private final Stack previewLines = new Stack(1);
 	private final FlatButton apply = FlatButton.primary("Apply", this::apply);
 	private final WrapText gone = WrapText.small("Already sorted out.", Theme.DIM);
+	private final FlatButton always = FlatButton.normal("Always do this…", this::toggleRule);
+	private final Stack ruleBox = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
+	private final WrapText ruleText = WrapText.small("", Theme.TEXT);
+	private final JCheckBox alsoPast = new JCheckBox();
+	private RuleSummary rule;
 	private String key;
 	private UnresolvedDetail detail;
 	private UnresolvedChoice selected;
@@ -60,8 +67,15 @@ public class UnresolvedDetailScreen extends Screen
 		preview.add(previewLines);
 		body.add(preview);
 		body.add(apply);
-		body.add(Ui.buttons(FlatButton.normal("Skip", this::skip), FlatButton.normal("Always do this…", () -> applyChoice(true))));
-		body.add(WrapText.small("\"Always do this\" also answers future sales like this one. Every answer can be undone.", Theme.DIM));
+		body.add(Ui.buttons(FlatButton.normal("Skip", this::skip), always));
+		ruleBox.add(ruleText);
+		alsoPast.setOpaque(false);
+		alsoPast.setFont(Theme.small());
+		alsoPast.setForeground(Theme.LIGHT);
+		ruleBox.add(alsoPast);
+		ruleBox.add(FlatButton.primary("Apply and always do this", () -> applyChoice(true)));
+		body.add(ruleBox);
+		body.add(WrapText.small("\"Always do this\" also answers future sales like this one; earlier ones only if you tick them. Every answer can be undone.", Theme.DIM));
 		body.add(gone);
 		gone.setVisible(false);
 	}
@@ -105,6 +119,7 @@ public class UnresolvedDetailScreen extends Screen
 			return;
 		}
 		input.setVisible(false);
+		ruleBox.setVisible(false);
 		header.setTitle(d.getRow().getKind().label);
 		header.setRight(d.getIndex() + " of " + d.getTotal());
 		if (ctl.sources().getIcons() != null)
@@ -136,6 +151,9 @@ public class UnresolvedDetailScreen extends Screen
 			c.repaint();
 		}
 		input.setVisible(selected != null && selected.isNeedsInput());
+		ruleBox.setVisible(false);
+		always.setVisible(false);
+		rule = null;
 		apply.setText(selected == null ? "Apply" : "Apply" + UiFormat.DOT + shortLabel(selected));
 		if (selected == null)
 		{
@@ -146,7 +164,41 @@ public class UnresolvedDetailScreen extends Screen
 		long now = ctl.sources().now();
 		ctl.load("unresolvedPreview", () -> ctl.sources().getUnresolved().preview(ctl.scope(), k, choice, ctl.state().period(), now),
 			p -> HoldingsScreen.showPreview(previewLines, p));
+		ctl.load("unresolvedRule", () -> ctl.sources().getUnresolved().rule(ctl.scope(), k, choice), this::bindRule);
 		body.revalidate();
+	}
+
+	private void bindRule(RuleSummary r)
+	{
+		rule = r;
+		always.setVisible(r != null);
+		if (r == null)
+		{
+			ruleBox.setVisible(false);
+			return;
+		}
+		String past = r.getPastMatches() == 0 ? "No earlier sales match."
+			: r.isDismiss() ? r.getPastMatches() + " other open " + (r.getPastMatches() == 1 ? "sale matches" : "sales match") + "."
+			: r.getPastMatches() + " earlier " + (r.getPastMatches() == 1 ? "sale matches" : "sales match")
+			+ (r.getPastProfitDelta() == 0 ? "." : " (profit " + UiFormat.signedGp(r.getPastProfitDelta()) + " if changed).");
+		ruleText.rich(r.getText() + ". " + past);
+		alsoPast.setText(r.isDismiss() ? "Also hide the other open ones" : "Also change the earlier ones");
+		alsoPast.setSelected(false);
+		alsoPast.setVisible(r.getPastMatches() > 0);
+		body.revalidate();
+	}
+
+	private void toggleRule()
+	{
+		ruleBox.setVisible(!ruleBox.isVisible() && rule != null);
+		body.revalidate();
+		body.repaint();
+	}
+
+	/** Render/test hook: "Always do this…" clicked. */
+	void openRule()
+	{
+		toggleRule();
 	}
 
 	static String shortLabel(UnresolvedChoice c)
@@ -180,7 +232,8 @@ public class UnresolvedDetailScreen extends Screen
 		String k = key;
 		String choice = selected.getId();
 		String value = selected.isNeedsInput() ? input.getText().trim() : null;
-		ctl.act(() -> ctl.sources().getActions().applyChoice(ctl.scope(), k, choice, value, always));
+		boolean past = always && alsoPast.isVisible() && alsoPast.isSelected();
+		ctl.act(() -> ctl.sources().getActions().applyChoice(ctl.scope(), k, choice, value, always, past));
 		nav.back();
 	}
 

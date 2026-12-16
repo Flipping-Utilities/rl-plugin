@@ -170,6 +170,8 @@ public class LiveLoop
 
 	// shared with the AWT thread (mouse/keys): written on the client thread
 	private volatile OfferContext context;
+	/** W4: the Unresolved guess for a sale with a missing buy, added to its [Flip] line. */
+	private volatile MissingBuyHint missingBuyHint = MissingBuyHint.NONE;
 	private volatile GeClient.Prompt prompt = GeClient.Prompt.NONE;
 	private volatile Pending pendingPrice;
 	private volatile Pending pendingQuantity;
@@ -819,6 +821,24 @@ public class LiveLoop
 
 	// ------------------------------------------------------------------ completion feedback (adapter thread)
 
+	/** W4 hook: adds the Unresolved guess to [Flip] lines of sales with a missing buy. */
+	public void setMissingBuyHint(MissingBuyHint hint)
+	{
+		this.missingBuyHint = hint == null ? MissingBuyHint.NONE : hint;
+	}
+
+	private String safeHint(SaleResult sale)
+	{
+		try
+		{
+			return missingBuyHint.hint(sale);
+		}
+		catch (RuntimeException e)
+		{
+			return null;
+		}
+	}
+
 	private final class Feedback implements LiveSnapshotProvider.Listener
 	{
 		@Override
@@ -830,7 +850,8 @@ public class LiveLoop
 				String name = p == null ? String.valueOf(sale.getItemId()) : p.getItemName();
 				if (config.chatFlipLines())
 				{
-					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit()));
+					String hint = sale.getUnmatchedQty() > 0 ? safeHint(sale) : null;
+					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint));
 				}
 				FloatingProfitOverlay f = floatingOverlay;
 				if (config.floatingProfitEnabled() && f != null && sale.getMatchedQty() > 0)

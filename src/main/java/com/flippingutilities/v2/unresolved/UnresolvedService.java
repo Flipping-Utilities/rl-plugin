@@ -462,6 +462,24 @@ public final class UnresolvedService implements AutoCloseable
 		}
 	}
 
+	/** Drops answered suggestions from the view right away (the next pass confirms it from the ledger). */
+	private synchronized void hide(java.util.Collection<String> keys)
+	{
+		View v = view;
+		List<Suggestion> open = new ArrayList<>();
+		Map<String, Suggestion> byKey = new LinkedHashMap<>();
+		for (Suggestion s : v.getSuggestions())
+		{
+			if (!keys.contains(s.getKey()))
+			{
+				open.add(s);
+				byKey.put(s.getKey(), s);
+			}
+		}
+		view = new View(v.getGeneration() + 1, Collections.unmodifiableList(open), Collections.unmodifiableMap(byKey), v.isComplete(),
+			v.getLastFullPassMs(), v.getLastFullPassItems());
+	}
+
 	private Suggestion rematch(SuggestionRecord r)
 	{
 		String name = opt.getItemNames().apply(r.getItemId());
@@ -753,6 +771,7 @@ public final class UnresolvedService implements AutoCloseable
 				alsoPast ? ApplyTo.FUTURE_AND_PAST : ApplyTo.FUTURE, now)), key, opt.getIds(), now, Origin.USER, true);
 			delta += apply(s.getAccount(), rule, p.getChoice().getItems(), batches);
 		}
+		hide(Collections.singleton(key));
 		return new Applied(batches, delta, 1);
 	}
 
@@ -893,6 +912,7 @@ public final class UnresolvedService implements AutoCloseable
 			}
 		}
 		bulkProgress = null;
+		hide(sorted.stream().map(Suggestion::getKey).collect(java.util.stream.Collectors.toSet()));
 		return new Applied(batches, delta, count);
 	}
 

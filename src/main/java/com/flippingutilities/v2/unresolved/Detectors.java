@@ -797,7 +797,7 @@ public final class Detectors
 		return base(Det.STALE, account, item, Collections.singletonList(anchor), key, legacy, oldest)
 			.qty(qty).stake(cost).valueNow(value)
 			.saleLine(UiFormat.qty(qty) + " held" + UiFormat.DOT + "cost " + UiFormat.gp(cost) + UiFormat.DOT + held)
-			.guessText(big ? "move to Investments" : "move to {Kept}").guessResult(big ? "Investments" : "Kept")
+			.guessText(big ? "move to Investments" : "move to {Kept}")
 			.whatWeSaw(UiFormat.qty(qty) + " " + name + " have been in Flip stock for " + held + " (cost " + UiFormat.gp(cost)
 				+ (value == null ? "" : ", worth " + UiFormat.gp(value) + " now") + "). "
 				+ (big ? "That's a lot to hold for a flip: maybe an investment." : "Maybe you use it, or it's gone."))
@@ -913,10 +913,12 @@ public final class Detectors
 	private String shortName(int item)
 	{
 		String n = names.apply(item);
-		int paren = n.indexOf(" (");
-		String s = paren > 0 ? n.substring(0, paren) : n;
-		String[] words = s.split(" ");
-		return words.length > 2 ? words[words.length - 1].toLowerCase(Locale.ROOT) : s;
+		if (n.indexOf(" (") > 0)
+		{
+			return n; // "Torva platebody (damaged)": the variant matters
+		}
+		String[] words = n.split(" ");
+		return words.length > 2 ? words[words.length - 1].toLowerCase(Locale.ROOT) : n;
 	}
 
 	private static String lowerFirst(String s)
