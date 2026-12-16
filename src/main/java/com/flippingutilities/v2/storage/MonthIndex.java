@@ -1,5 +1,8 @@
 package com.flippingutilities.v2.storage;
 
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -98,7 +101,9 @@ public final class MonthIndex
 
 	private final YearMonth month;
 	private final Map<Integer, ItemEntry> items = new TreeMap<>();
-	/** Sealed file facts; null for unsealed months. */
+	/** Offsets of choice lines (acct, pol, d): every replay needs them, whatever their month. */
+	private final ItemEntry choices = new ItemEntry();
+	/** Sealed file facts; null for unsealed months. {@code bytes} = uncompressed length (positions of late plain lines start there). */
 	public String file;
 	public long lines;
 	public long bytes;
@@ -121,8 +126,27 @@ public final class MonthIndex
 		return month;
 	}
 
-	/** Adds a line (record may be null for lines that don't decode: they're indexed under item 0). */
-	public void add(int item, long offset, LedgerRecord r)
+	/**
+	 * Adds a line under each of its items (no items = account-wide, kept under item 0). {@code r} is null for lines
+	 * that don't decode.
+	 */
+	public void add(int[] lineItems, long offset, LedgerRecord r)
+	{
+		if (lineItems.length == 0)
+		{
+			add(0, offset, r);
+		}
+		for (int item : lineItems)
+		{
+			add(item, offset, r);
+		}
+		if (r instanceof AccountRecord || r instanceof PolicyRecord || r instanceof DecisionRecord)
+		{
+			choices.add(offset);
+		}
+	}
+
+	private void add(int item, long offset, LedgerRecord r)
 	{
 		ItemEntry e = items.computeIfAbsent(item, k -> new ItemEntry());
 		e.add(offset);
@@ -130,6 +154,12 @@ public final class MonthIndex
 		{
 			e.count(r);
 		}
+	}
+
+	/** Offsets of the month's acct / pol / d lines. */
+	public long[] choiceOffsets()
+	{
+		return choices.offsets();
 	}
 
 	public ItemEntry item(int itemId)
@@ -168,19 +198,13 @@ public final class MonthIndex
 			bl.add(p);
 		}
 		o.add("blocks", bl);
+		o.add("choices", deltas(choices));
 		JsonObject it = new JsonObject();
 		for (Map.Entry<Integer, ItemEntry> e : items.entrySet())
 		{
 			ItemEntry v = e.getValue();
 			JsonObject j = new JsonObject();
-			JsonArray offs = new JsonArray();
-			long prev = 0;
-			for (int i = 0; i < v.count; i++)
-			{
-				offs.add(v.offsets[i] - prev);
-				prev = v.offsets[i];
-			}
-			j.add("o", offs);
+			j.add("o", deltas(v));
 			putNonZero(j, "bq", v.buyQty);
 			putNonZero(j, "bs", v.buySpent);
 			putNonZero(j, "sq", v.sellQty);
@@ -214,6 +238,15 @@ public final class MonthIndex
 			JsonArray p = b.getAsJsonArray();
 			m.blocks.add(new long[]{p.get(0).getAsLong(), p.get(1).getAsLong()});
 		}
+		if (o.has("choices"))
+		{
+			long prev = 0;
+			for (JsonElement d : o.getAsJsonArray("choices"))
+			{
+				prev += d.getAsLong();
+				m.choices.add(prev);
+			}
+		}
 		for (Map.Entry<String, JsonElement> e : o.getAsJsonObject("items").entrySet())
 		{
 			JsonObject j = e.getValue().getAsJsonObject();
@@ -235,6 +268,18 @@ public final class MonthIndex
 			m.items.put(Integer.parseInt(e.getKey()), v);
 		}
 		return m;
+	}
+
+	private static JsonArray deltas(ItemEntry v)
+	{
+		JsonArray offs = new JsonArray();
+		long prev = 0;
+		for (int i = 0; i < v.count; i++)
+		{
+			offs.add(v.offsets[i] - prev);
+			prev = v.offsets[i];
+		}
+		return offs;
 	}
 
 	private static void putNonZero(JsonObject j, String k, long v)

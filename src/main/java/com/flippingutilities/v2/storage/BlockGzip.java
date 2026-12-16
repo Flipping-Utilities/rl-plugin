@@ -80,6 +80,36 @@ public final class BlockGzip
 			block.reset();
 		}
 
+		/**
+		 * Writes whole lines verbatim (every byte, including empty lines), cutting blocks at newlines. The range must
+		 * end with a newline.
+		 */
+		public void raw(byte[] data, int off, int len) throws IOException
+		{
+			int end = off + len;
+			int lineStart = off;
+			for (int i = off; i < end; i++)
+			{
+				if (data[i] != '\n')
+				{
+					continue;
+				}
+				int n = i + 1 - lineStart;
+				if (block.size() > 0 && block.size() + n > BLOCK_SIZE)
+				{
+					flushBlock();
+				}
+				block.write(data, lineStart, n);
+				crc.update(data, lineStart, n);
+				lines++;
+				lineStart = i + 1;
+			}
+			if (lineStart != end)
+			{
+				throw new IOException("raw data must end with a newline");
+			}
+		}
+
 		/** Flushes the last block. Doesn't close the stream. */
 		public void finish() throws IOException
 		{

@@ -1,21 +1,24 @@
 package com.flippingutilities.v2.storage;
 
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
-import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.RecordFormatException;
 import com.flippingutilities.v2.model.RecordValidator;
 import com.flippingutilities.v2.model.Schema;
-import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
+import com.flippingutilities.v2.model.VoidRecord;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
@@ -35,6 +38,7 @@ import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipException;
+import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
@@ -44,23 +48,24 @@ import net.runelite.client.util.Filepath;
  * <pre>
  * account.json          small state (tmp + fsync + atomic replace, .bak copy)
  * account.lock          writer lease + append/seal guard ({@link AccountLock})
- * journal-YYYY-MM.jsonl         current and recent months: append-only, one record per line, header first
- * journal-YYYY-MM.jsonl.gz      sealed months: compacted, block-gzip ({@link BlockGzip}), never appended to
- * index.json            per sealed month: block table, per-item line offsets and totals ({@link MonthIndex})
- * lots.json             open lots checkpoint ({@link LotsFile})
- * slots.json            fills observed but not journaled yet ({@code fills.PendingFills})
+ * journal-YYYY-MM.jsonl         arrival months still open: append-only, one record per line, header first
+ * journal-YYYY-MM.jsonl.gz      sealed months: the same bytes, block-gzip ({@link BlockGzip}), never appended to
+ * index.json            per sealed month: block table, per-item and choice line offsets, totals ({@link MonthIndex})
+ * lots.json, slots.json…        whole files written by their owners through {@link #writeFile}
  * </pre>
  *
  * Rules (from the PoC's crash and concurrency tests):
  * <ul>
- * <li>One append batch = one {@code write()} of whole lines on an APPEND channel, under the shared guard. A journal
- * whose last byte isn't a newline gets one first, so a torn tail can never swallow a new record.</li>
+ * <li>One append batch = one {@code write()} of whole lines on an APPEND channel, under the guard held exclusive,
+ * so every batch gets an exact position. A torn last line (crash mid-write) is saved aside and cut first, so it can
+ * never swallow a new record.</li>
  * <li>Whole files only via tmp + fsync + atomic replace; leftover {@code *.tmp} files are removed on open.</li>
- * <li>Only the lease holder seals, compacts, repairs tails and writes the derived files; sealing holds the guard
- * exclusive, so no append can be lost to a compaction.</li>
- * <li>Loading never fails as a whole: bad lines are skipped and counted, and kept verbatim by compaction.</li>
+ * <li>Sealing keeps every byte (positions stay valid) and holds the guard exclusive, so no append is ever lost to it.
+ * Only the lease holder seals and writes derived files.</li>
+ * <li>Loading never fails as a whole: bad lines are skipped and counted, and kept verbatim.</li>
  * </ul>
- * Not thread-safe by itself except for {@link #append}: the ledger thread is the single caller (records.md §15).
+ * {@link #append} and the reads are safe from any thread and from several processes; the ledger thread is
+ * nevertheless the single intended caller (records.md §15).
  */
 @Slf4j
 public final class AccountStore implements AutoCloseable
@@ -79,11 +84,11 @@ public final class AccountStore implements AutoCloseable
 	private final Set<String> countedLines = new HashSet<>();
 	private final Map<YearMonth, MonthIndex> sealedIndex = new TreeMap<>();
 	private final Map<String, Long> tailOffsets = new HashMap<>();
-	private final Map<String, Integer> ownLines = new HashMap<>();
+	private final Set<Long> ownPositions = new HashSet<>();
+	private JsonObject indexExtra = new JsonObject();
 	private AccountState state;
-	private boolean readOnly;
-	private boolean tailing;
-	private final Object appendMonitor = new Object();
+	private volatile boolean readOnly;
+	private volatile boolean tailing;
 
 	private AccountStore(Filepath dir, String accountHash, StoreOptions options) throws IOException
 	{
@@ -97,7 +102,7 @@ public final class AccountStore implements AutoCloseable
 			loadState();
 			loadIndex();
 		}
-		catch (IOException | RuntimeException e)
+		catch (RuntimeException e)
 		{
 			lock.close();
 			throw e;
@@ -112,7 +117,7 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public static AccountStore open(Filepath accountsDir, String accountHash, StoreOptions options) throws IOException
 	{
-		if (!accountHash.matches("[0-9]{1,20}") && !accountHash.matches("[A-Za-z0-9_.-]{1,64}"))
+		if (!accountHash.matches("[A-Za-z0-9_.-]{1,64}"))
 		{
 			throw new IllegalArgumentException("bad account id " + accountHash);
 		}
@@ -206,8 +211,9 @@ public final class AccountStore implements AutoCloseable
 
 	// ------------------------------------------------------------------ state
 
-	private void loadState() throws IOException
+	private void loadState()
 	{
+		state = null;
 		Filepath f = dir.joinSegment(STATE_FILE);
 		if (!f.exists() && !dir.joinSegment(STATE_BACKUP).exists())
 		{
@@ -230,7 +236,7 @@ public final class AccountStore implements AutoCloseable
 				}
 				break;
 			}
-			catch (RuntimeException e)
+			catch (IOException | RuntimeException e)
 			{
 				log.warn("couldn't read {} of account {}", name, accountHash, e);
 			}
@@ -272,6 +278,8 @@ public final class AccountStore implements AutoCloseable
 	@SuppressWarnings("deprecation")
 	private void loadIndex()
 	{
+		sealedIndex.clear();
+		indexExtra = new JsonObject();
 		Filepath f = dir.joinSegment(INDEX_FILE);
 		if (!f.exists())
 		{
@@ -291,11 +299,19 @@ public final class AccountStore implements AutoCloseable
 				YearMonth m = YearMonth.parse(e.getKey());
 				sealedIndex.put(m, MonthIndex.fromJson(m, e.getValue().getAsJsonObject()));
 			}
+			for (Map.Entry<String, JsonElement> e : o.entrySet())
+			{
+				if (!e.getKey().equals("v") && !e.getKey().equals("ac") && !e.getKey().equals("months"))
+				{
+					indexExtra.add(e.getKey(), e.getValue());
+				}
+			}
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("index.json of account {} is unreadable, it will be rebuilt", accountHash, e);
 			sealedIndex.clear();
+			indexExtra = new JsonObject();
 			health.count(StorageHealth.Event.INDEX_REBUILT);
 		}
 	}
@@ -311,7 +327,26 @@ public final class AccountStore implements AutoCloseable
 			months.add(m.month().toString(), m.toJson());
 		}
 		o.add("months", months);
+		for (Map.Entry<String, JsonElement> e : indexExtra.entrySet())
+		{
+			o.add(e.getKey(), e.getValue());
+		}
 		AtomicFiles.writeString(dir, INDEX_FILE, o.toString());
+	}
+
+	/**
+	 * Other sections of index.json (the engine's per-month totals: "totals"), kept and written back with the storage
+	 * part. Lease holder only; {@link #saveIndexExtra} persists.
+	 */
+	public JsonObject indexExtra()
+	{
+		return indexExtra;
+	}
+
+	public void saveIndexExtra() throws IOException
+	{
+		requireLease();
+		saveIndex();
 	}
 
 	/** The persisted index of a sealed month (null for unsealed months). */
@@ -320,10 +355,7 @@ public final class AccountStore implements AutoCloseable
 		return sealedIndex.get(m);
 	}
 
-	/**
-	 * The index of any month: the persisted one for sealed months (plus any late plain lines), a fresh scan for
-	 * unsealed months.
-	 */
+	/** The index of any month: persisted for sealed months without late lines, else built by a scan. */
 	public MonthIndex indexOf(YearMonth m) throws IOException
 	{
 		MonthIndex sealed = sealedIndex.get(m);
@@ -332,8 +364,7 @@ public final class AccountStore implements AutoCloseable
 			return sealed;
 		}
 		MonthIndex idx = new MonthIndex(m);
-		scanMonth(m, (sr, line) -> idx.add(sr == null ? ItemResolver.UNKNOWN : resolver.resolve(sr.getRecord()),
-			sr == null ? -1 : sr.getOffset(), sr == null ? null : sr.getRecord()));
+		scanMonth(m, e -> idx.add(e.getItems(), e.offset(), e.getRecord()));
 		return idx;
 	}
 
@@ -364,24 +395,50 @@ public final class AccountStore implements AutoCloseable
 		return dir.joinSegment(Months.sealedName(m)).exists();
 	}
 
+	public boolean hasJournal() throws IOException
+	{
+		return !months().isEmpty();
+	}
+
 	// ------------------------------------------------------------------ append
 
-	/**
-	 * Appends records to the current month's journal in one write (records.md: arrival order). Every record must
-	 * pass single-record validation; a failing record rejects the whole batch before anything is written.
-	 * Safe to call from any thread and from several processes at once.
-	 */
-	public void append(List<? extends LedgerRecord> records) throws IOException
+	/** A record to append with its arrival time and items (null items = derive from the record). */
+	@Value
+	public static class Append
 	{
-		if (records.isEmpty())
-		{
-			return;
-		}
-		requireWritable();
-		StringBuilder sb = new StringBuilder(records.size() * 200);
-		List<String> lines = new ArrayList<>(records.size());
+		LedgerRecord record;
+		long arrivedAt;
+		int[] items;
+	}
+
+	/** Appends records arriving now (items derived from the records). */
+	public List<JournalEntry> append(List<? extends LedgerRecord> records) throws IOException
+	{
+		long now = options.now();
+		List<Append> batch = new ArrayList<>(records.size());
 		for (LedgerRecord r : records)
 		{
+			batch.add(new Append(r, now, null));
+		}
+		return appendBatch(batch);
+	}
+
+	/**
+	 * Appends one batch to the journal of the arrival month of its first record, as one write (arrival order).
+	 * Every record must pass single-record validation; a failing record rejects the whole batch before anything is
+	 * written. Returns the entries with their positions.
+	 */
+	public List<JournalEntry> appendBatch(List<Append> batch) throws IOException
+	{
+		if (batch.isEmpty())
+		{
+			return new ArrayList<>();
+		}
+		requireWritable();
+		List<String> lines = new ArrayList<>(batch.size());
+		for (Append a : batch)
+		{
+			LedgerRecord r = a.getRecord();
 			if (!(r instanceof UnknownRecord))
 			{
 				List<String> problems = RecordValidator.problems(r);
@@ -390,64 +447,84 @@ public final class AccountStore implements AutoCloseable
 					throw new IllegalArgumentException("invalid " + r.kind() + " record: " + problems);
 				}
 			}
-			String line = RecordCodec.encode(r);
+			String line = JournalLines.encode(r, a.getArrivedAt(), a.getItems());
 			if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0)
 			{
 				throw new IllegalArgumentException("a record line can't contain a newline");
 			}
 			lines.add(line);
-			sb.append(line).append('\n');
 		}
-		appendRaw(Months.of(options.now()), sb.toString(), lines);
-		for (LedgerRecord r : records)
+		YearMonth month = Months.of(batch.get(0).getArrivedAt());
+		long[] offsets = appendLines(month, lines);
+		List<JournalEntry> out = new ArrayList<>(batch.size());
+		for (int i = 0; i < batch.size(); i++)
 		{
-			resolver.resolve(r);
+			Append a = batch.get(i);
+			int[] items = a.getItems() != null ? JournalLines.sorted(a.getItems())
+				: fallbackItems(a.getRecord(), JournalLines.derivedItems(a.getRecord()));
+			out.add(new JournalEntry(month, JournalLines.position(month, offsets[i]), a.getArrivedAt(), items,
+				a.getRecord(), false));
 		}
+		return out;
 	}
 
-	/** Appends pre-encoded lines verbatim (restore, re-import). The month is chosen by the caller. */
-	void appendRaw(YearMonth month, String batch, List<String> lines) throws IOException
+	/**
+	 * Appends whole lines to a month's plain journal under the exclusive guard. Returns each line's offset in the
+	 * month's stream (sealed bytes first).
+	 */
+	long[] appendLines(YearMonth month, List<String> lines) throws IOException
 	{
 		Filepath f = dir.joinSegment(Months.plainName(month));
-		synchronized (appendMonitor)
+		long[] offsets = new long[lines.size()];
+		try (AccountLock.Held ignored = lock.exclusive())
 		{
-			try (AccountLock.Held ignored = lock.shared())
+			long size = f.exists() ? f.size() : 0;
+			if (size > 0 && lastByte(f, size) != '\n')
 			{
-				long size = f.exists() ? f.size() : 0;
-				String prefix = "";
-				if (size == 0)
+				repairTail(f);
+				size = f.size();
+			}
+			StringBuilder sb = new StringBuilder(lines.size() * 200);
+			if (size == 0)
+			{
+				sb.append(JournalLines.encode(header(month), options.now(), null)).append('\n');
+			}
+			long base = streamBase(month, f);
+			long pos = size + sb.toString().getBytes(StandardCharsets.UTF_8).length;
+			for (int i = 0; i < lines.size(); i++)
+			{
+				offsets[i] = base + pos;
+				String l = lines.get(i);
+				sb.append(l).append('\n');
+				pos += l.getBytes(StandardCharsets.UTF_8).length + 1;
+			}
+			byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
+			try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+				StandardOpenOption.APPEND))
+			{
+				AtomicFiles.writeFully(ch, ByteBuffer.wrap(data));
+				if (options.isFsync())
 				{
-					prefix = RecordCodec.encode(header(month)) + "\n";
+					ch.force(false);
 				}
-				else if (lastByte(f, size) != '\n')
+			}
+			if (tailing)
+			{
+				synchronized (ownPositions)
 				{
-					// a torn tail (crash mid-write) or garbage: never glue a record onto it
-					prefix = "\n";
-				}
-				byte[] data = (prefix + batch).getBytes(StandardCharsets.UTF_8);
-				try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-					StandardOpenOption.APPEND))
-				{
-					AtomicFiles.writeFully(ch, ByteBuffer.wrap(data));
-					if (options.isFsync())
+					if (ownPositions.size() > 100_000)
 					{
-						ch.force(false);
+						// nobody polls: forget them (a later poll may hand our own lines back; they are idempotent)
+						ownPositions.clear();
+					}
+					for (long o : offsets)
+					{
+						ownPositions.add(JournalLines.position(month, o));
 					}
 				}
 			}
-			if (tailing && lines != null)
-			{
-				if (ownLines.size() > 100_000)
-				{
-					// nobody polls: forget them (a later poll may hand our own lines back; they are idempotent)
-					ownLines.clear();
-				}
-				for (String l : lines)
-				{
-					ownLines.merge(l, 1, Integer::sum);
-				}
-			}
 		}
+		return offsets;
 	}
 
 	private HeaderRecord header(YearMonth month)
@@ -469,107 +546,156 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
-	// ------------------------------------------------------------------ reading
-
-	/** Receives decoded records; {@code record} is null for lines that don't decode (counted). */
-	public interface Visitor
-	{
-		void visit(StoredRecord record, String line) throws IOException;
-	}
-
 	/**
-	 * Reads one month in journal order: the sealed file, then any plain lines appended after sealing. Bad lines
-	 * are counted and passed with a null record; headers are checked and not passed.
+	 * Offset in the month's stream of the plain file's byte 0: the sealed file's uncompressed size minus the plain
+	 * bytes already merged into it (an interrupted seal), or 0 when the month isn't sealed.
 	 */
-	public void scanMonth(YearMonth m, Visitor visitor) throws IOException
-	{
-		try (AccountLock.Held ignored = lock.shared())
-		{
-			scanMonthUnlocked(m, visitor, false);
-		}
-	}
-
-	/** Like {@link #scanMonth}, but passes every raw line (including headers) with its decoded record or null. */
-	public void scanMonthRaw(YearMonth m, Visitor visitor) throws IOException
-	{
-		try (AccountLock.Held ignored = lock.shared())
-		{
-			scanMonthUnlocked(m, visitor, true);
-		}
-	}
-
-	private void scanMonthUnlocked(YearMonth m, Visitor visitor, boolean raw) throws IOException
+	private long streamBase(YearMonth m, Filepath plain) throws IOException
 	{
 		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		if (!sealed.exists())
+		{
+			return 0;
+		}
+		MonthIndex idx = sealedIndex.get(m);
+		if (idx == null)
+		{
+			// sealed file without an index entry (index.json lost): index it in memory now
+			idx = rebuildSealedIndex(m, sealed);
+			sealedIndex.put(m, idx);
+		}
+		return idx.bytes - mergedPrefix(m, plain);
+	}
+
+	// ------------------------------------------------------------------ reading
+
+	/** Receives the decoded entries of a read. */
+	public interface Sink
+	{
+		void accept(JournalEntry entry) throws IOException;
+	}
+
+	/** Receives every raw line of a read with its entry (null for lines that don't decode), headers included. */
+	public interface RawSink
+	{
+		void accept(JournalEntry entry, String line) throws IOException;
+	}
+
+	/** Reads one month in journal order: the sealed bytes, then the plain lines appended after sealing. */
+	public void scanMonth(YearMonth m, Sink sink) throws IOException
+	{
+		scanMonthRaw(m, (e, line) ->
+		{
+			if (e != null && !(e.getRecord() instanceof HeaderRecord))
+			{
+				sink.accept(e);
+			}
+		});
+	}
+
+	public void scanMonthRaw(YearMonth m, RawSink sink) throws IOException
+	{
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			scanMonthUnlocked(m, sink);
+		}
+	}
+
+	/** @return end offset of the plain file's whole lines, or -1 when the month has no plain file */
+	private long scanMonthUnlocked(YearMonth m, RawSink sink) throws IOException
+	{
+		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		long sealedBytes = 0;
 		if (sealed.exists())
 		{
 			String name = sealed.getFileName();
+			long[] end = {0};
 			try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
 			{
-				LineScanner.scan(in, 0, (off, len, text) -> deliver(m, name, off, true, text, visitor, raw));
+				LineScanner.scan(in, 0, (off, len, text) ->
+				{
+					end[0] = off + len;
+					deliver(m, name, off, true, text, sink);
+				});
 			}
 			catch (EOFException | ZipException e)
 			{
 				countOnce(StorageHealth.Event.GZIP_DAMAGED, name, -1);
 				log.warn("sealed month {} of account {} is damaged; read what precedes the damage", m, accountHash, e);
 			}
+			MonthIndex idx = sealedIndex.get(m);
+			sealedBytes = idx != null ? idx.bytes : end[0];
 		}
 		Filepath plain = dir.joinSegment(Months.plainName(m));
-		if (plain.exists())
+		if (!plain.exists())
 		{
-			long skip = mergedPrefix(m, plain);
-			String name = plain.getFileName();
-			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-			{
-				ch.position(skip);
-				LineScanner.scan(Channels.newInputStream(ch), skip,
-					(off, len, text) -> deliver(m, name, off, false, text, visitor, raw));
-			}
+			return -1;
 		}
+		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
+		long base = sealedBytes - skip;
+		String name = plain.getFileName();
+		long[] end = {skip};
+		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+		{
+			ch.position(skip);
+			LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
+			{
+				end[0] = off + len;
+				deliver(m, name, base + off, false, text, sink);
+			});
+		}
+		return end[0];
 	}
 
-	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, Visitor visitor,
-		boolean raw) throws IOException
+	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, RawSink sink)
+		throws IOException
 	{
-		LedgerRecord r = decode(file, off, text);
-		if (r instanceof HeaderRecord)
+		JournalEntry e = decode(m, file, off, sealed, text);
+		if (e != null && e.getRecord() instanceof HeaderRecord && !Schema.canWrite(
+			((HeaderRecord) e.getRecord()).getVersion()))
 		{
-			if (!Schema.canWrite(((HeaderRecord) r).getVersion()))
-			{
-				markNewer();
-			}
-			if (!raw)
-			{
-				return;
-			}
+			markNewer();
 		}
-		visitor.visit(r == null ? null : new StoredRecord(m, off, sealed, r), text);
+		sink.accept(e, text);
 	}
 
 	/** Decodes and validates a line; counts and returns null when it's malformed or invalid. */
-	LedgerRecord decode(String file, long off, String text)
+	JournalEntry decode(YearMonth m, String file, long off, boolean sealed, String text)
 	{
-		LedgerRecord r;
+		JournalLines.Decoded d;
 		try
 		{
-			r = RecordCodec.decode(text);
+			d = JournalLines.decode(text, Months.startMs(m));
 		}
 		catch (RecordFormatException | IllegalArgumentException e)
 		{
 			countOnce(StorageHealth.Event.MALFORMED_LINE, file, off);
 			return null;
 		}
+		LedgerRecord r = d.record;
 		if (r instanceof UnknownRecord)
 		{
 			countOnce(StorageHealth.Event.UNKNOWN_KIND, file, off);
-			return r;
 		}
-		if (options.isValidateOnRead() && !(r instanceof HeaderRecord) && !RecordValidator.isValid(r))
+		else if (options.isValidateOnRead() && !(r instanceof HeaderRecord) && !RecordValidator.isValid(r))
 		{
 			countOnce(StorageHealth.Event.INVALID_RECORD, file, off);
 			return null;
 		}
-		return r;
+		int[] items = fallbackItems(r, d.items);
+		return new JournalEntry(m, JournalLines.position(m, off), d.arrivedAt, items, r, sealed);
+	}
+
+	/** Lines written without {@code @i} whose record names no item: best effort through the resolver. */
+	private int[] fallbackItems(LedgerRecord r, int[] items)
+	{
+		int resolved = resolver.resolve(r);
+		if (items.length == 0 && resolved != ItemResolver.UNKNOWN
+			&& (r instanceof TransactionRecord || r instanceof VoidRecord || r instanceof DecisionRecord))
+		{
+			return new int[]{resolved};
+		}
+		return items;
 	}
 
 	private void countOnce(StorageHealth.Event e, String file, long off)
@@ -583,69 +709,299 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
-	/**
-	 * Loads the last {@code n} months that have journals (the hot window is 2: current + previous), in journal
-	 * order. Starts tailing those files from where the read stopped.
-	 */
-	public List<StoredRecord> loadRecent(int n) throws IOException
+	/** Every valid entry of a month, in journal order. Starts tailing the month's plain file after it. */
+	public List<JournalEntry> loadMonth(YearMonth m) throws IOException
 	{
-		tailing = true;
-		List<YearMonth> all = months();
-		YearMonth current = Months.of(options.now());
-		YearMonth first = current.minusMonths(n - 1);
-		List<StoredRecord> out = new ArrayList<>();
-		for (YearMonth m : all)
-		{
-			if (m.isBefore(first))
-			{
-				continue;
-			}
-			loadMonthInto(m, out);
-		}
+		List<JournalEntry> out = new ArrayList<>();
+		loadMonthInto(m, out::add);
 		return out;
 	}
 
-	/** All valid records of a month, in journal order. */
-	public List<StoredRecord> loadMonth(YearMonth m) throws IOException
-	{
-		List<StoredRecord> out = new ArrayList<>();
-		loadMonthInto(m, out);
-		return out;
-	}
-
-	private void loadMonthInto(YearMonth m, List<StoredRecord> out) throws IOException
+	private void loadMonthInto(YearMonth m, Sink sink) throws IOException
 	{
 		Filepath plain = dir.joinSegment(Months.plainName(m));
-		long[] end = {-1};
+		long end;
+		List<JournalEntry> buffer = new ArrayList<>();
 		try (AccountLock.Held ignored = lock.shared())
 		{
-			scanMonthUnlocked(m, (sr, line) ->
+			end = scanMonthUnlocked(m, (e, line) ->
 			{
-				if (sr != null)
+				if (e != null && !(e.getRecord() instanceof HeaderRecord))
 				{
-					resolver.resolve(sr.getRecord());
-					out.add(sr);
+					buffer.add(e);
 				}
-			}, false);
-			if (plain.exists())
-			{
-				end[0] = plainEndOfLines(plain);
-			}
+			});
 		}
-		if (end[0] >= 0)
+		if (end >= 0)
 		{
-			tailOffsets.put(plain.getFileName(), end[0]);
+			tailOffsets.put(plain.getFileName(), end);
+		}
+		for (JournalEntry e : buffer)
+		{
+			sink.accept(e);
 		}
 	}
 
-	/** Offset just after the last newline of a plain journal. */
-	private static long plainEndOfLines(Filepath plain) throws IOException
+	/**
+	 * The hot window: every entry of the arrival months {@code >= fromMonth}, plus every {@code acct}/{@code pol}/
+	 * {@code d} entry of older months (from the index for sealed months), in position order. Starts tailing.
+	 */
+	public void loadHot(YearMonth fromMonth, Sink sink) throws IOException
 	{
-		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+		tailing = true;
+		for (YearMonth m : months())
 		{
-			long size = ch.size();
-			return size - trailingFragment(ch, size);
+			if (!m.isBefore(fromMonth))
+			{
+				loadMonthInto(m, sink);
+				continue;
+			}
+			MonthIndex idx = sealedIndex.get(m);
+			if (idx != null && isSealed(m))
+			{
+				readSealedOffsets(m, idx, idx.choiceOffsets(), e -> true, sink);
+				scanPlainPart(m, e -> isChoice(e.getRecord()), sink);
+			}
+			else
+			{
+				scanMonth(m, e ->
+				{
+					if (isChoice(e.getRecord()))
+					{
+						sink.accept(e);
+					}
+				});
+			}
 		}
+	}
+
+	/** Loads the last {@code n} arrival months (n = 2: current + previous) and starts tailing them. */
+	public List<JournalEntry> loadRecent(int n) throws IOException
+	{
+		tailing = true;
+		YearMonth first = Months.of(options.now()).minusMonths(n - 1);
+		List<JournalEntry> out = new ArrayList<>();
+		for (YearMonth m : months())
+		{
+			if (!m.isBefore(first))
+			{
+				loadMonthInto(m, out::add);
+			}
+		}
+		return out;
+	}
+
+	static boolean isChoice(LedgerRecord r)
+	{
+		return r instanceof AccountRecord || r instanceof PolicyRecord || r instanceof DecisionRecord;
+	}
+
+	/**
+	 * Every entry concerning one item, oldest month first: sealed months through index offsets (only the gzip
+	 * blocks holding them are decompressed), other months by a scan.
+	 */
+	public void loadItem(int itemId, Sink sink) throws IOException
+	{
+		for (YearMonth m : months())
+		{
+			MonthIndex idx = sealedIndex.get(m);
+			if (idx != null && isSealed(m))
+			{
+				MonthIndex.ItemEntry ie = idx.item(itemId);
+				if (ie != null)
+				{
+					readSealedOffsets(m, idx, ie.offsets(), e -> contains(e.getItems(), itemId), sink);
+				}
+				scanPlainPart(m, e -> contains(e.getItems(), itemId), sink);
+			}
+			else
+			{
+				scanMonth(m, e ->
+				{
+					if (contains(e.getItems(), itemId))
+					{
+						sink.accept(e);
+					}
+				});
+			}
+		}
+	}
+
+	public List<JournalEntry> itemHistory(int itemId) throws IOException
+	{
+		List<JournalEntry> out = new ArrayList<>();
+		loadItem(itemId, out::add);
+		return out;
+	}
+
+	/** Every entry of the arrival months {@code [from, to]}, in order. */
+	public void loadMonths(YearMonth from, YearMonth to, Sink sink) throws IOException
+	{
+		for (YearMonth m : months())
+		{
+			if (!m.isBefore(from) && !m.isAfter(to))
+			{
+				scanMonth(m, sink);
+			}
+		}
+	}
+
+	/** The whole journal, in order. */
+	public void loadAll(Sink sink) throws IOException
+	{
+		for (YearMonth m : months())
+		{
+			scanMonth(m, sink);
+		}
+	}
+
+	private interface Filter
+	{
+		boolean test(JournalEntry e);
+	}
+
+	private void readSealedOffsets(YearMonth m, MonthIndex idx, long[] offsets, Filter filter, Sink sink)
+		throws IOException
+	{
+		if (offsets.length == 0)
+		{
+			return;
+		}
+		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		List<String> lines;
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			lines = BlockGzip.readLinesAt(sealed, idx.blocks, offsets);
+		}
+		for (int i = 0; i < lines.size(); i++)
+		{
+			JournalEntry e = decode(m, sealed.getFileName(), offsets[i], true, lines.get(i));
+			if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
+			{
+				sink.accept(e);
+			}
+		}
+	}
+
+	/** Plain lines of a sealed month (appended after sealing). */
+	private void scanPlainPart(YearMonth m, Filter filter, Sink sink) throws IOException
+	{
+		Filepath plain = dir.joinSegment(Months.plainName(m));
+		if (!plain.exists())
+		{
+			return;
+		}
+		List<JournalEntry> buffer = new ArrayList<>();
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			long skip = mergedPrefix(m, plain);
+			long base = streamBase(m, plain);
+			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+			{
+				ch.position(skip);
+				LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
+				{
+					JournalEntry e = decode(m, plain.getFileName(), base + off, false, text);
+					if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
+					{
+						buffer.add(e);
+					}
+				});
+			}
+		}
+		for (JournalEntry e : buffer)
+		{
+			sink.accept(e);
+		}
+	}
+
+	static boolean contains(int[] items, int itemId)
+	{
+		for (int i : items)
+		{
+			if (i == itemId)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ------------------------------------------------------------------ follower
+
+	/**
+	 * Returns entries appended by other clients (or other stores of this JVM) since the last call, from every plain
+	 * journal. Starts where {@link #loadHot}/{@link #loadRecent}/{@link #loadMonth} stopped reading, or at the current
+	 * end of files nothing was read from; a month file created later is read from its start. Lines this store
+	 * appended itself are skipped. If a month was sealed meanwhile, its whole content is returned again: apply
+	 * entries idempotently (identity rules of records.md §2, or skip positions already seen).
+	 */
+	public List<JournalEntry> poll() throws IOException
+	{
+		List<JournalEntry> out = new ArrayList<>();
+		boolean first = !tailing;
+		tailing = true;
+		for (YearMonth m : months())
+		{
+			Filepath plain = dir.joinSegment(Months.plainName(m));
+			String name = plain.getFileName();
+			if (!plain.exists())
+			{
+				if (tailOffsets.remove(name) != null)
+				{
+					// sealed meanwhile: hand the whole month over again
+					loadMonthInto(m, out::add);
+					tailOffsets.remove(name);
+				}
+				continue;
+			}
+			Long from = tailOffsets.get(name);
+			if (from == null)
+			{
+				if (first)
+				{
+					try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+					{
+						tailOffsets.put(name, ch.size() - trailingFragment(ch, ch.size()));
+					}
+					continue;
+				}
+				from = 0L;
+			}
+			long start = from;
+			long[] end = {start};
+			List<JournalEntry> buffer = new ArrayList<>();
+			try (AccountLock.Held ignored = lock.shared();
+				FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+			{
+				if (ch.size() <= start)
+				{
+					continue;
+				}
+				long base = streamBase(m, plain);
+				ch.position(start);
+				LineScanner.scan(Channels.newInputStream(ch), start, (off, len, text) ->
+				{
+					end[0] = off + len;
+					long position = JournalLines.position(m, base + off);
+					synchronized (ownPositions)
+					{
+						if (ownPositions.remove(position))
+						{
+							return;
+						}
+					}
+					JournalEntry e = decode(m, name, base + off, false, text);
+					if (e != null && !(e.getRecord() instanceof HeaderRecord))
+					{
+						buffer.add(e);
+					}
+				});
+			}
+			tailOffsets.put(name, end[0]);
+			out.addAll(buffer);
+		}
+		return out;
 	}
 
 	/** Bytes after the last newline. */
@@ -668,186 +1024,6 @@ public final class AccountStore implements AutoCloseable
 			pos -= n;
 		}
 		return size;
-	}
-
-	/**
-	 * Every line of one item, oldest month first: sealed months through index offsets (only the gzip blocks holding
-	 * them are decompressed), other months by a scan. Lines whose item couldn't be determined (item 0, see
-	 * {@link ItemResolver}) are included too; filter by identity.
-	 */
-	public List<StoredRecord> itemHistory(int itemId) throws IOException
-	{
-		List<StoredRecord> out = new ArrayList<>();
-		for (YearMonth m : months())
-		{
-			MonthIndex idx = sealedIndex.get(m);
-			Filepath sealed = dir.joinSegment(Months.sealedName(m));
-			if (idx != null && sealed.exists())
-			{
-				long[] offsets = mergeOffsets(idx.item(itemId), itemId == ItemResolver.UNKNOWN ? null
-					: idx.item(ItemResolver.UNKNOWN));
-				if (offsets.length > 0)
-				{
-					List<String> lines;
-					try (AccountLock.Held ignored = lock.shared())
-					{
-						lines = BlockGzip.readLinesAt(sealed, idx.blocks, offsets);
-					}
-					for (int i = 0; i < lines.size(); i++)
-					{
-						LedgerRecord r = decode(sealed.getFileName(), offsets[i], lines.get(i));
-						if (r != null && !(r instanceof HeaderRecord))
-						{
-							resolver.resolve(r);
-							out.add(new StoredRecord(m, offsets[i], true, r));
-						}
-					}
-				}
-				Filepath plain = dir.joinSegment(Months.plainName(m));
-				if (plain.exists())
-				{
-					scanPlainForItem(m, plain, itemId, out);
-				}
-			}
-			else
-			{
-				scanMonth(m, (sr, line) ->
-				{
-					if (sr != null)
-					{
-						int item = resolver.resolve(sr.getRecord());
-						if (item == itemId || item == ItemResolver.UNKNOWN)
-						{
-							out.add(sr);
-						}
-					}
-				});
-			}
-		}
-		return out;
-	}
-
-	private void scanPlainForItem(YearMonth m, Filepath plain, int itemId, List<StoredRecord> out) throws IOException
-	{
-		long skip = mergedPrefix(m, plain);
-		try (AccountLock.Held ignored = lock.shared();
-			FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-		{
-			ch.position(skip);
-			LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
-			{
-				LedgerRecord r = decode(plain.getFileName(), off, text);
-				if (r != null && !(r instanceof HeaderRecord))
-				{
-					int item = resolver.resolve(r);
-					if (item == itemId || item == ItemResolver.UNKNOWN)
-					{
-						out.add(new StoredRecord(m, off, false, r));
-					}
-				}
-			});
-		}
-	}
-
-	private static long[] mergeOffsets(MonthIndex.ItemEntry a, MonthIndex.ItemEntry b)
-	{
-		long[] x = a == null ? new long[0] : a.offsets();
-		long[] y = b == null ? new long[0] : b.offsets();
-		long[] r = new long[x.length + y.length];
-		int i = 0, j = 0, k = 0;
-		while (i < x.length || j < y.length)
-		{
-			if (j >= y.length || (i < x.length && x[i] <= y[j]))
-			{
-				r[k++] = x[i++];
-			}
-			else
-			{
-				r[k++] = y[j++];
-			}
-		}
-		return r;
-	}
-
-	// ------------------------------------------------------------------ follower
-
-	/**
-	 * Returns records appended by other clients (or other stores of this JVM) since the last call, from every plain
-	 * journal. The first call starts at the end of what {@link #loadRecent}/{@link #loadMonth} read, or at the
-	 * current end of files nothing was read from. Lines this store appended itself are skipped. If a month was
-	 * sealed meanwhile, its whole content is returned again: consumers must apply records idempotently (identity
-	 * rules of records.md §2).
-	 */
-	public List<StoredRecord> poll() throws IOException
-	{
-		List<StoredRecord> out = new ArrayList<>();
-		boolean first = tailOffsets.isEmpty() && !tailing;
-		tailing = true;
-		Set<String> seen = new HashSet<>();
-		for (YearMonth m : months())
-		{
-			Filepath plain = dir.joinSegment(Months.plainName(m));
-			String name = plain.getFileName();
-			if (!plain.exists())
-			{
-				if (tailOffsets.remove(name) != null)
-				{
-					// sealed meanwhile: hand the whole month over again
-					loadMonthInto(m, out);
-					tailOffsets.remove(name);
-				}
-				continue;
-			}
-			seen.add(name);
-			Long from = tailOffsets.get(name);
-			if (from == null)
-			{
-				if (first)
-				{
-					tailOffsets.put(name, plainEndOfLines(plain));
-					continue;
-				}
-				from = 0L;
-			}
-			long start = from;
-			long[] end = {start};
-			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-			{
-				if (ch.size() <= start)
-				{
-					continue;
-				}
-				ch.position(start);
-				LineScanner.scan(Channels.newInputStream(ch), start, (off, len, text) ->
-				{
-					end[0] = off + len;
-					synchronized (appendMonitor)
-					{
-						Integer own = ownLines.get(text);
-						if (own != null)
-						{
-							if (own == 1)
-							{
-								ownLines.remove(text);
-							}
-							else
-							{
-								ownLines.put(text, own - 1);
-							}
-							return;
-						}
-					}
-					LedgerRecord r = decode(name, off, text);
-					if (r != null && !(r instanceof HeaderRecord))
-					{
-						resolver.resolve(r);
-						out.add(new StoredRecord(m, off, false, r));
-					}
-				});
-			}
-			tailOffsets.put(name, end[0]);
-		}
-		return out;
 	}
 
 	// ------------------------------------------------------------------ housekeeping
@@ -890,7 +1066,8 @@ public final class AccountStore implements AutoCloseable
 
 	/**
 	 * Cuts a last line without a newline (a crash mid-write), saving the cut bytes to
-	 * {@code <file>.torn-<epochMs>} first, so nothing is destroyed. Exclusive guard must be held.
+	 * {@code <file>.torn-<epochMs>} first, so nothing is destroyed. The guard must be held exclusive (then no append
+	 * is in flight, so a fragment can only be a crash remnant).
 	 */
 	private void repairTail(Filepath plain) throws IOException
 	{
@@ -944,8 +1121,8 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * Indexes an existing sealed file. Without its block table, the whole file becomes one block (random access
-	 * then decompresses the whole month; the next compaction restores small blocks).
+	 * Indexes an existing sealed file. Without its block table the whole file is one block (random access then
+	 * decompresses the whole month: GZIPInputStream reads concatenated members in one go).
 	 */
 	private MonthIndex rebuildSealedIndex(YearMonth m, Filepath sealed) throws IOException
 	{
@@ -958,12 +1135,10 @@ public final class AccountStore implements AutoCloseable
 		{
 			LineScanner.scan(in, 0, (off, len, text) ->
 			{
-				byte[] b = (text + "\n").getBytes(StandardCharsets.UTF_8);
-				crc.update(b);
 				stats[0]++;
 				stats[1] = off + len;
-				LedgerRecord r = decode(idx.file, off, text);
-				idx.add(r == null ? ItemResolver.UNKNOWN : resolver.resolve(r), off, r);
+				JournalEntry e = decode(m, idx.file, off, true, text);
+				idx.add(e == null ? new int[0] : e.getItems(), off, e == null ? null : e.getRecord());
 			});
 		}
 		catch (EOFException | ZipException e)
@@ -972,17 +1147,10 @@ public final class AccountStore implements AutoCloseable
 		}
 		idx.lines = stats[0];
 		idx.bytes = stats[1];
-		idx.crc = crc.getValue();
-		idx.blocks = singleMemberBlocks(sealed);
+		idx.crc = crcOfGzip(sealed);
+		idx.blocks = new ArrayList<>();
+		idx.blocks.add(new long[]{0, 0});
 		return idx;
-	}
-
-	/** Block table of a gzip file, found by scanning for member headers that decode. */
-	private static List<long[]> singleMemberBlocks(Filepath sealed)
-	{
-		List<long[]> blocks = new ArrayList<>();
-		blocks.add(new long[]{0, 0});
-		return blocks;
 	}
 
 	// ------------------------------------------------------------------ sealing
@@ -1003,29 +1171,25 @@ public final class AccountStore implements AutoCloseable
 			{
 				continue;
 			}
-			if (dir.joinSegment(Months.plainName(m)).exists())
+			if (dir.joinSegment(Months.plainName(m)).exists() && seal(m))
 			{
-				if (seal(m))
-				{
-					done.add(m);
-				}
+				done.add(m);
 			}
 		}
 		return done;
 	}
 
 	/**
-	 * Compacts a month (its sealed file plus plain lines) into a new block-gzip sealed file (lease holder).
+	 * Moves a month's plain journal into its sealed file (lease holder). The month's stream (old sealed bytes, then the
+	 * plain bytes) is written verbatim as block-gzip, so positions and unknown or damaged lines are all kept.
 	 * Crash-safe at every step:
 	 * <ol>
-	 * <li>read the old sealed file and the plain journal (a torn tail is saved aside);</li>
-	 * <li>compact (drops only exact duplicate lines and trade versions superseded with the same user fields;
-	 * unknown and malformed lines are kept verbatim);</li>
-	 * <li>write {@code .gz.tmp}, fsync, read it back and compare line count and CRC;</li>
+	 * <li>cut a torn tail (saved aside), read the old sealed bytes and the plain bytes;</li>
+	 * <li>write {@code .gz.tmp}, fsync, read it back and compare the CRC of the whole stream;</li>
 	 * <li>write index.json with the new CRC, the replaced file's CRC and the size + CRC of the plain bytes merged;</li>
 	 * <li>replace the sealed file, delete the plain journal, clear the merge marker.</li>
 	 * </ol>
-	 * {@link #finishInterruptedSeals} completes or rolls back a seal cut short between 4 and 5. The guard is held
+	 * {@link #finishInterruptedSeals} completes or rolls back a seal cut short between 3 and 4. The guard is held
 	 * exclusive throughout, so no append can land in between.
 	 *
 	 * @return false if the read-back check failed (nothing changed)
@@ -1043,117 +1207,107 @@ public final class AccountStore implements AutoCloseable
 	{
 		Filepath sealed = dir.joinSegment(Months.sealedName(m));
 		Filepath plain = dir.joinSegment(Months.plainName(m));
-		List<String> lines = new ArrayList<>();
-		MonthIndex old = sealedIndex.get(m);
+		if (!plain.exists())
+		{
+			return false;
+		}
+		repairTail(plain);
+		byte[] oldBytes = new byte[0];
 		long oldCrc = -1;
 		if (sealed.exists())
 		{
-			CRC32 c = new CRC32();
+			ByteArrayOutputStream old = new ByteArrayOutputStream();
 			try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
 			{
-				LineScanner.scan(in, 0, (off, len, text) ->
-				{
-					lines.add(text);
-					c.update((text + "\n").getBytes(StandardCharsets.UTF_8));
-				});
+				AtomicFiles.copy(in, old);
 			}
 			catch (EOFException | ZipException e)
 			{
 				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), -1);
-				// keep the damaged file aside; the new file holds everything that could be read
 				sealed.copyTo(dir.joinSegment(sealed.getFileName() + ".damaged-" + options.now()));
 			}
+			oldBytes = old.toByteArray();
+			// a damaged member may end mid-line: keep whole lines only (the damaged copy keeps the rest)
+			int cut = oldBytes.length;
+			while (cut > 0 && oldBytes[cut - 1] != '\n')
+			{
+				cut--;
+			}
+			if (cut != oldBytes.length)
+			{
+				oldBytes = java.util.Arrays.copyOf(oldBytes, cut);
+			}
+			CRC32 c = new CRC32();
+			c.update(oldBytes);
 			oldCrc = c.getValue();
 		}
-		long mergedBytes = 0;
-		long mergedCrc = 0;
-		if (plain.exists())
-		{
-			repairTail(plain);
-			long skip = old != null ? mergedPrefix(m, plain) : 0;
-			byte[] data;
-			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-			{
-				ByteBuffer b = ByteBuffer.allocate((int) ch.size());
-				while (b.hasRemaining() && ch.read(b) >= 0)
-				{
-				}
-				data = b.array();
-			}
-			mergedBytes = data.length;
-			CRC32 c = new CRC32();
-			c.update(data);
-			mergedCrc = c.getValue();
-			LineScanner.scan(new java.io.ByteArrayInputStream(data, (int) skip, data.length - (int) skip), skip,
-				(off, len, text) -> lines.add(text));
-		}
-		List<String> kept = compact(lines);
+		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
+		byte[] plainBytes = AtomicFiles.read(plain);
+		CRC32 pc = new CRC32();
+		pc.update(plainBytes);
 
 		Filepath tmp = dir.joinSegment(sealed.getFileName() + AtomicFiles.TMP_SUFFIX);
-		MonthIndex idx = new MonthIndex(m);
 		BlockGzip.Writer w;
 		try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
 			StandardOpenOption.TRUNCATE_EXISTING))
 		{
-			OutputStream os = Channels.newOutputStream(ch);
-			w = new BlockGzip.Writer(os);
-			boolean headerSeen = false;
-			for (String line : kept)
+			w = new BlockGzip.Writer(Channels.newOutputStream(ch));
+			if (oldBytes.length > 0)
 			{
-				LedgerRecord r = decode(sealed.getFileName() + "(sealing)", -1, line);
-				if (r instanceof HeaderRecord)
-				{
-					if (headerSeen)
-					{
-						continue;
-					}
-					headerSeen = true;
-				}
-				long off = w.line(line);
-				idx.add(r == null || r instanceof HeaderRecord ? ItemResolver.UNKNOWN : resolver.resolve(r), off,
-					r instanceof HeaderRecord ? null : r);
+				w.raw(oldBytes, 0, oldBytes.length);
+			}
+			if (plainBytes.length > skip)
+			{
+				w.raw(plainBytes, (int) skip, plainBytes.length - (int) skip);
 			}
 			w.finish();
 			ch.force(true);
 		}
-		// read back
-		long[] check = {0};
+		// read back the whole stream
 		CRC32 rc = new CRC32();
+		long[] back = {0};
 		try (InputStream in = new GZIPInputStream(tmp.openInputStream(), 1 << 16))
 		{
-			LineScanner.scan(in, 0, (off, len, text) ->
+			byte[] buf = new byte[1 << 16];
+			int n;
+			while ((n = in.read(buf)) > 0)
 			{
-				check[0]++;
-				rc.update((text + "\n").getBytes(StandardCharsets.UTF_8));
-			});
+				rc.update(buf, 0, n);
+				back[0] += n;
+			}
 		}
 		catch (IOException e)
 		{
-			check[0] = -1;
+			back[0] = -1;
 		}
-		if (check[0] != w.lines() || rc.getValue() != w.crc())
+		if (back[0] != w.uncompressedBytes() || rc.getValue() != w.crc())
 		{
 			health.count(StorageHealth.Event.SEAL_VERIFY_FAILED);
 			tmp.deleteIfExists();
 			log.warn("sealing {} of account {} failed its read-back check; the journal is kept", m, accountHash);
 			return false;
 		}
-		idx.file = sealed.getFileName();
+		MonthIndex idx = new MonthIndex(m);
+		byte[] stream = concat(oldBytes, plainBytes, (int) skip);
+		String name = sealed.getFileName();
+		LineScanner.scan(new ByteArrayInputStream(stream), 0, (off, len, text) ->
+		{
+			JournalEntry e = decode(m, name, off, true, text);
+			idx.add(e == null ? new int[0] : e.getItems(), off, e == null ? null : e.getRecord());
+		});
+		idx.file = name;
 		idx.lines = w.lines();
 		idx.bytes = w.uncompressedBytes();
 		idx.gzBytes = w.compressedBytes();
 		idx.crc = w.crc();
 		idx.blocks = new ArrayList<>(w.blocks());
 		idx.previousCrc = oldCrc;
-		idx.mergedPlainBytes = plain.exists() ? mergedBytes : -1;
-		idx.mergedPlainCrc = mergedCrc;
+		idx.mergedPlainBytes = plainBytes.length;
+		idx.mergedPlainCrc = pc.getValue();
 		sealedIndex.put(m, idx);
 		saveIndex();
 		AtomicFiles.replace(tmp, sealed);
-		if (plain.exists())
-		{
-			plain.delete();
-		}
+		plain.delete();
 		idx.mergedPlainBytes = -1;
 		idx.previousCrc = -1;
 		saveIndex();
@@ -1164,6 +1318,14 @@ public final class AccountStore implements AutoCloseable
 			saveState();
 		}
 		return true;
+	}
+
+	private static byte[] concat(byte[] a, byte[] b, int bFrom)
+	{
+		byte[] r = new byte[a.length + b.length - bFrom];
+		System.arraycopy(a, 0, r, 0, a.length);
+		System.arraycopy(b, bFrom, r, a.length, b.length - bFrom);
+		return r;
 	}
 
 	/**
@@ -1257,22 +1419,8 @@ public final class AccountStore implements AutoCloseable
 			plain.delete();
 			return;
 		}
-		ByteArrayOutputStream rest = new ByteArrayOutputStream((int) (size - bytes));
-		try (InputStream in = plain.openInputStream())
-		{
-			long skipped = 0;
-			while (skipped < bytes)
-			{
-				long s = in.skip(bytes - skipped);
-				if (s <= 0)
-				{
-					throw new IOException("couldn't skip the merged prefix");
-				}
-				skipped += s;
-			}
-			AtomicFiles.copy(in, rest);
-		}
-		AtomicFiles.write(dir, plain.getFileName(), rest.toByteArray());
+		byte[] all = AtomicFiles.read(plain);
+		AtomicFiles.write(dir, plain.getFileName(), java.util.Arrays.copyOfRange(all, (int) bytes, all.length));
 	}
 
 	private static long crcOfGzip(Filepath f)
@@ -1280,7 +1428,12 @@ public final class AccountStore implements AutoCloseable
 		CRC32 c = new CRC32();
 		try (InputStream in = new GZIPInputStream(f.openInputStream(), 1 << 16))
 		{
-			LineScanner.scan(in, 0, (off, len, text) -> c.update((text + "\n").getBytes(StandardCharsets.UTF_8)));
+			byte[] buf = new byte[1 << 16];
+			int n;
+			while ((n = in.read(buf)) > 0)
+			{
+				c.update(buf, 0, n);
+			}
 			return c.getValue();
 		}
 		catch (IOException e)
@@ -1289,75 +1442,14 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
-	/**
-	 * Compaction of one month's lines. Keeps everything except exact duplicate lines and trade versions followed,
-	 * later in the same month, by a version of the same trade with the same user fields (note, excluded, deleted,
-	 * pool, source, unknown keys): those differ only in fill progress, which the fill records carry. Lines that
-	 * don't decode, unknown kinds and every other kind are kept verbatim and in order.
-	 */
-	static List<String> compact(List<String> lines)
-	{
-		boolean[] drop = new boolean[lines.size()];
-		Set<String> seenText = new HashSet<>();
-		for (int i = 0; i < lines.size(); i++)
-		{
-			if (!seenText.add(lines.get(i)))
-			{
-				drop[i] = true;
-			}
-		}
-		Map<String, String> laterSignature = new HashMap<>();
-		for (int i = lines.size() - 1; i >= 0; i--)
-		{
-			if (drop[i] || !lines.get(i).startsWith("{\"k\":\"t\""))
-			{
-				continue;
-			}
-			LedgerRecord r;
-			try
-			{
-				r = RecordCodec.decode(lines.get(i));
-			}
-			catch (RuntimeException e)
-			{
-				continue;
-			}
-			if (!(r instanceof TradeRecord))
-			{
-				continue;
-			}
-			TradeRecord t = (TradeRecord) r;
-			String sig = t.getNote() + '|' + t.isExcluded() + '|' + t.isDeleted() + '|' + t.getPool() + '|'
-				+ t.getSource() + '|' + t.getExtra() + '|' + t.getAccount();
-			String later = laterSignature.get(t.getId());
-			if (later != null && later.equals(sig))
-			{
-				drop[i] = true;
-			}
-			else
-			{
-				laterSignature.put(t.getId(), sig);
-			}
-		}
-		List<String> out = new ArrayList<>(lines.size());
-		for (int i = 0; i < lines.size(); i++)
-		{
-			if (!drop[i])
-			{
-				out.add(lines.get(i));
-			}
-		}
-		return out;
-	}
+	// ------------------------------------------------------------------ whole files
 
-	// ------------------------------------------------------------------ derived files
-
-	/** Writes a derived/whole file of this account (lease holder): lots.json, slots.json, suggestions… */
+	/** Writes a whole file of this account (lease holder): lots.json, slots.json, suggestions.json… */
 	public void writeFile(String name, byte[] data) throws IOException
 	{
 		requireLease();
-		if (Months.parseFileName(name) != null || name.equals(STATE_FILE) || name.equals(INDEX_FILE)
-			|| name.equals(AccountLock.FILE))
+		if (Months.parseFileName(name) != null || name.equals(STATE_FILE) || name.equals(STATE_BACKUP)
+			|| name.equals(INDEX_FILE) || name.equals(AccountLock.FILE))
 		{
 			throw new IllegalArgumentException(name + " is managed by the store");
 		}
@@ -1371,7 +1463,7 @@ public final class AccountStore implements AutoCloseable
 		return f.exists() ? AtomicFiles.read(f) : null;
 	}
 
-	/** Bytes on disk of the journals and index (for the self-check and the timings). */
+	/** Bytes on disk of every file in the account folder. */
 	public long bytesOnDisk() throws IOException
 	{
 		long total = 0;
@@ -1390,19 +1482,12 @@ public final class AccountStore implements AutoCloseable
 		return total;
 	}
 
-	/** Package-private hook for bulk writers (converter, restore): adopt a freshly written index entry. */
-	void putSealedIndex(MonthIndex idx) throws IOException
+	/** Re-reads account.json and index.json (after a bulk writer replaced files under the lease). */
+	void reload()
 	{
-		sealedIndex.put(idx.month(), idx);
-		saveIndex();
-	}
-
-	void reloadAfterBulkWrite() throws IOException
-	{
-		state = null;
-		sealedIndex.clear();
 		loadState();
 		loadIndex();
+		tailOffsets.clear();
 	}
 
 	@Override
@@ -1417,5 +1502,4 @@ public final class AccountStore implements AutoCloseable
 	{
 		return "AccountStore[" + accountHash + "]";
 	}
-
 }

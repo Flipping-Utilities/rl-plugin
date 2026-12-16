@@ -34,7 +34,7 @@ public class AccountStoreTest
 			s.append(flipOf("a", 4151, T0));
 			clock.addAndGet(40 * DAY);
 			s.append(flipOf("b", 561, clock.get()));
-			List<StoredRecord> all = s.loadRecent(2);
+			List<JournalEntry> all = s.loadRecent(2);
 			assertEquals(10, all.size());
 			assertEquals(YearMonth.of(2026, 1), all.get(0).getMonth());
 			assertEquals(YearMonth.of(2026, 2), all.get(9).getMonth());
@@ -88,7 +88,7 @@ public class AccountStoreTest
 			assertEquals(40, idx.item(100).transactions);
 			assertEquals(4000, idx.item(100).profit);
 
-			List<StoredRecord> h = s.itemHistory(100);
+			List<JournalEntry> h = s.itemHistory(100);
 			// 40 flips of item 100: 2 trades + 2 fills + 1 transaction each
 			assertEquals(200, h.size());
 			assertTrue(h.stream().allMatch(r -> itemOf(r.getRecord()) == 100));
@@ -136,7 +136,8 @@ public class AccountStoreTest
 		{
 			s.append(flipOf("b", 4151, T0 + 5000));
 			assertEquals(10, s.loadMonth(YearMonth.of(2026, 1)).size());
-			assertEquals(1, s.health().get(StorageHealth.Event.MALFORMED_LINE));
+			assertEquals("the append cut the fragment (saved aside)", 1, s.health().get(StorageHealth.Event.TORN_TAIL_REPAIRED));
+			assertEquals(0, s.health().get(StorageHealth.Event.MALFORMED_LINE));
 		}
 		Files.write(journal, "{\"k\":\"t\",\"i\":\"half2".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
 		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
@@ -165,9 +166,10 @@ public class AccountStoreTest
 			s.sealDue();
 			List<String> raw = new ArrayList<>();
 			s.scanMonthRaw(YearMonth.of(2026, 1), (r, line) -> raw.add(line));
+			assertEquals("every line is kept", 13, raw.size());
 			assertTrue(raw.contains("{\"k\":\"zz\",\"future\":1}"));
 			assertTrue(raw.contains("not json at all"));
-			List<StoredRecord> recs = s.loadMonth(YearMonth.of(2026, 1));
+			List<JournalEntry> recs = s.loadMonth(YearMonth.of(2026, 1));
 			assertEquals(11, recs.size());
 			assertEquals(1, recs.stream().filter(r -> r.getRecord() instanceof UnknownRecord).count());
 		}
@@ -188,7 +190,7 @@ public class AccountStoreTest
 			assertTrue(b.poll().isEmpty());
 			a.append(flipOf("b", 4151, T0 + 1000));
 			b.append(flipOf("c", 4151, T0 + 2000));
-			List<StoredRecord> got = b.poll();
+			List<JournalEntry> got = b.poll();
 			assertEquals("b sees the records of a, not its own", 5, got.size());
 			assertEquals(15, a.loadRecent(2).size());
 			assertEquals(0, a.poll().size());
@@ -198,16 +200,5 @@ public class AccountStoreTest
 			a.append(flipOf("d", 4151, clock.get()));
 			assertEquals("a new month file is followed from its start", 5, b.poll().size());
 		}
-	}
-
-	@Test
-	public void supersededTradeVersionsAreCompactedButUserEditsStay()
-	{
-		String v1 = "{\"k\":\"t\",\"i\":\"a\",\"it\":1,\"b\":true,\"q\":5,\"f\":1,\"sp\":1,\"st\":\"ACTIVE\",\"c\":1,\"u\":1}";
-		String v2 = "{\"k\":\"t\",\"i\":\"a\",\"it\":1,\"b\":true,\"q\":5,\"f\":2,\"sp\":2,\"st\":\"ACTIVE\",\"c\":1,\"u\":2}";
-		String note = "{\"k\":\"t\",\"i\":\"a\",\"it\":1,\"b\":true,\"q\":5,\"f\":2,\"sp\":2,\"st\":\"ACTIVE\",\"c\":1,\"u\":2,\"n\":\"x\"}";
-		String v3 = "{\"k\":\"t\",\"i\":\"a\",\"it\":1,\"b\":true,\"q\":5,\"f\":5,\"sp\":5,\"st\":\"COMPLETE\",\"c\":1,\"u\":3,\"n\":\"x\"}";
-		List<String> out = AccountStore.compact(Arrays.asList(v1, v2, v2, note, v3, "garbage", "garbage"));
-		assertEquals(Arrays.asList(v2, v3, "garbage"), out);
 	}
 }
