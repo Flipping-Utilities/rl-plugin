@@ -95,7 +95,7 @@ public class RealDataEquivalenceTest
 		}
 	}
 
-	private void account(String acc, List<Trade> trades)
+	private void account(String acc, List<Trade> trades) throws Exception
 	{
 		p("%n=== %s: %d orders ===", acc, trades.size());
 		FlipReport noMargin = EquivalenceKit.fifoNoMargin(trades);
@@ -164,8 +164,120 @@ public class RealDataEquivalenceTest
 		Ledger auto = EquivalenceKit.feed(new Ledger(Ledger.DAY_MS, IdSource.random(), PriceSource.NONE), arrival);
 		p("late 1%% up to 6 h, 24 h window: %d auto recalculations, %d ms total, equal: %s", auto.stats.lateAuto, ms(t2),
 			want.equals(EquivalenceKit.report(auto)));
+		auto = null;
+		engineOnDisk(acc, trades, lines, l);
 		assertEquals(acc, want, got);
 		assertEquals(acc, "[]", inv.toString());
+	}
+
+	/**
+	 * The real account through the engine facade on a disk store (journaled day by day, reopening every month): the
+	 * journal must equal the one-ledger result; then login memory, a preview on the largest item and a full rebuild.
+	 */
+	private void engineOnDisk(String acc, List<Trade> trades, List<EquivalenceKit.Line> lines, Ledger want) throws Exception
+	{
+		java.nio.file.Path dir = Files.createTempDirectory("ledger-real");
+		try
+		{
+			FileTestStore store = new FileTestStore(dir);
+			java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(lines.isEmpty() ? 0 : lines.get(0).arrivedAt);
+			IdSource ids = IdSource.random();
+			LedgerEngine.Options opt = LedgerEngine.Options.builder().inline(true).clock(clock::get).ids(ids).build();
+			LedgerEngine e = new LedgerEngine(store, opt);
+			e.open().join();
+			long t0 = System.nanoTime();
+			List<com.flippingutilities.v2.model.LedgerRecord> day = new ArrayList<>();
+			long dayEnd = Long.MIN_VALUE;
+			int month = Integer.MIN_VALUE;
+			for (EquivalenceKit.Line x : lines)
+			{
+				if (x.arrivedAt >= dayEnd)
+				{
+					if (!day.isEmpty())
+					{
+						e.append("acc", day).join();
+						day.clear();
+					}
+					dayEnd = java.time.Instant.ofEpochMilli(x.arrivedAt).atOffset(java.time.ZoneOffset.UTC).toLocalDate().plusDays(1)
+						.atStartOfDay().toInstant(java.time.ZoneOffset.UTC).toEpochMilli();
+					int m = IndexMath.epochMonth(x.arrivedAt);
+					if (m != month)
+					{
+						e.flush().join();
+						clock.set(x.arrivedAt);
+						e = new LedgerEngine(store, opt);
+						e.open().join();
+						month = m;
+					}
+					clock.set(dayEnd - 1);
+				}
+				day.add(x.record);
+			}
+			e.append("acc", day).join();
+			e.flush().join();
+			long writeMs = ms(t0);
+			boolean equal = EngineKit.signatures(want.transactions()).equals(EngineKit.signatures(EngineKit.journaled(store).values()));
+			p("engine on disk: journaled day by day with a reopen every month in %,d ms (%,d MB journal); journal == one ledger: %s",
+				writeMs, store.journalBytes("acc") / (1024 * 1024), equal);
+			assertEquals(acc + " engine journal", EngineKit.signatures(want.transactions()),
+				EngineKit.signatures(EngineKit.journaled(store).values()));
+			long now = clock.get() + Ledger.DAY_MS;
+			e = null;
+			FileTestStore reopened = new FileTestStore(dir);
+			long before = MemoryBudgetTest.usedHeap();
+			LedgerEngine login = new LedgerEngine(reopened, LedgerEngine.Options.builder().inline(true).clock(() -> now).ids(ids).build());
+			long t1 = System.nanoTime();
+			login.open().join();
+			long loginMs = ms(t1);
+			long after = MemoryBudgetTest.usedHeap();
+			p("engine login: %,d ms, retained %.1f MB (%,d open lots, %,d hot-window transactions)", loginMs, (after - before) / 1e6,
+				login.hotLedger().openLots().size(), login.snapshot().getRecent().size());
+			// the largest item and its first buy
+			Map<Integer, Integer> count = new TreeMap<>();
+			for (Trade t : trades)
+			{
+				count.merge(t.getItemId(), 1, Integer::sum);
+			}
+			int top = count.entrySet().stream().max(Map.Entry.comparingByValue()).get().getKey();
+			String firstBuy = lines.stream().map(x -> x.record).filter(r -> r instanceof com.flippingutilities.v2.model.TradeRecord)
+				.map(r -> (com.flippingutilities.v2.model.TradeRecord) r).filter(t -> t.getItemId() == top && t.isBuy())
+				.findFirst().map(com.flippingutilities.v2.model.TradeRecord::getId).orElse(null);
+			if (firstBuy == null)
+			{
+				p("preview: skipped (the largest item has no buy)");
+				return;
+			}
+			DecisionRecord d = DecisionRecord.builder().id("del-first").type(com.flippingutilities.v2.model.DecisionType.EDIT)
+				.op(com.flippingutilities.v2.model.DecisionOp.DELETE_TRADE).account("acc").tradeId(firstBuy).madeAt(now)
+				.origin(Origin.USER).build();
+			List<Long> times = new ArrayList<>();
+			Preview pv = null;
+			for (int i = 0; i < 7; i++)
+			{
+				pv = login.preview("acc", d, top).join();
+				times.add(pv.totalMicros());
+			}
+			times.sort(null);
+			p("preview on the largest item (%,d orders, %,d journal lines): median %.1f ms (load %.1f, replay %.1f, apply+diff %.1f); "
+					+ "%d transactions changed", count.get(top), reopened.itemLines("acc", top), times.get(3) / 1000.0,
+				pv.getLoadMicros() / 1000.0, pv.getReplayMicros() / 1000.0, pv.getApplyMicros() / 1000.0,
+				pv.getAdded().size() + pv.getRemoved().size());
+			login = null;
+			long t2 = System.nanoTime();
+			LedgerEngine rebuilt = new LedgerEngine(EngineKit.withoutDerived(reopened),
+				LedgerEngine.Options.builder().inline(true).clock(() -> now).ids(ids).build());
+			rebuilt.open().join();
+			p("engine full rebuild from disk: %,d ms, %,d components, %d repairs", ms(t2), rebuilt.stats.componentBuilds,
+				rebuilt.stats.repairs);
+			assertEquals(0, rebuilt.stats.repairs);
+		}
+		finally
+		{
+			try (java.util.stream.Stream<java.nio.file.Path> w = Files.walk(dir))
+			{
+				w.sorted(java.util.Comparator.reverseOrder()).map(java.nio.file.Path::toFile).forEach(java.io.File::delete);
+			}
+		}
 	}
 
 	static long usedHeap()

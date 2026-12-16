@@ -1118,6 +1118,22 @@ public final class Ledger
 		RecipeNode root = d.getTree().toBuilder().qty(b - a).build();
 		NodeCost rc = node(rb, root, used);
 		rb.tree = rc.node;
+		long rootRest = root.batch() - root.getQty();
+		if (rootRest > 0 && root.getLeftover() != null)
+		{
+			// the root batch made more than was sold: the extra product units are a craft lot (same rule as any node)
+			Long leftoverCost = rc.batch == null ? null : rc.batch - Shares.share(rc.batch, 0, root.getQty(), root.batch());
+			MovementRecord m = MovementRecord.builder().id(Refs.id(root.getLeftover())).account(sale.account)
+				.itemId(root.getItemId()).qty(rootRest).value(leftoverCost).type(MovementKind.CRAFT)
+				.at(rc.inputsAt == Long.MIN_VALUE ? sale.orderTime : rc.inputsAt).origin(Origin.ENGINE).build();
+			Src craft = movementSrc(m, now);
+			rb.crafts.add(craft);
+			rb.makes.add(new Tx.L(craft, 0, rootRest));
+			if (leftoverCost != null)
+			{
+				rb.retained += leftoverCost;
+			}
+		}
 		Long cost = null;
 		boolean known = !rb.unknown;
 		long c = 0;

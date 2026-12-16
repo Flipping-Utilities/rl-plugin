@@ -607,6 +607,9 @@ All additive (schema version stays 1).
     covered units plus a new `awaiting_rebuy` for the rest.
   - `index.json` rows come from stored totals only (`DerivedState.MonthItemTotals`, month = UTC month of `a`, recipes
     under their root item, missing buys on rows with `kind = null` in the sale's month).
+- **Recipe root leftovers**: the §6.3 node rule applies to the root too: a root whose batch makes more units (`mk`) than
+  the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the batch's remaining cost. Built by
+  `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches.
 - **Item tags (`StoredRecord.items`, W1)**: facts: their item; `x`: items of all legs (and tree); `xv`: its
   transaction's items; `d`: target, refs, trade, tree and rule items (plus the items the UI passes); `pol`: its item;
   account-wide choices: none. The engine relies on `loadItem` returning every line tagged with the item.
