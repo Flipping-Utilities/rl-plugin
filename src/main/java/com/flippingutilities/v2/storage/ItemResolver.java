@@ -116,12 +116,6 @@ public final class ItemResolver
 		return UNKNOWN;
 	}
 
-	/** Teaches a trade's item without a record (for example from lots.json). */
-	public void learnTrade(String tradeId, int itemId)
-	{
-		trades.put(tradeId, itemId);
-	}
-
 	public int itemOfRef(String ref)
 	{
 		if (ref == null)
@@ -144,10 +138,5 @@ public final class ItemResolver
 			return UNKNOWN;
 		}
 		return UNKNOWN;
-	}
-
-	public int itemOfTrade(String tradeId)
-	{
-		return trades.get(tradeId, UNKNOWN);
 	}
 }
