@@ -1,8 +1,10 @@
 {
   "_doc": "Owner-curated recipes, merged over osrs-datasets by build_catalog.py. A curated recipe replaces every upstream recipe with the same id (same input and output item sets). Quantities may be integers, decimals or \"a/b\" strings. Item names are only documentation; the builder checks them against a wiki mapping when --mapping is given.",
   "drop": [
+    {"id": "r:12825>12827", "why": "Reversed upstream recipe: an Arcane spirit shield can't be taken apart, its sigil is attached for good (osrs-datasets lists Creating Arcane sigil from the shield; no other spirit shield has it). It sent sure guesses through the bulk path (v2.0 review)."}
   ],
   "aliases": {
+    "r:12825>12827": null
   },
   "recipes": [
     {
