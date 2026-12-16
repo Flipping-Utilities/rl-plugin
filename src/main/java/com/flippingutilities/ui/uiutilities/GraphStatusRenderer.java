@@ -8,20 +8,21 @@ import java.awt.Rectangle;
 
 /** Shared status presentation for the offer overlay and quick-look tooltip. */
 public final class GraphStatusRenderer {
-    private final ChartLoadingAnimation loading = new ChartLoadingAnimation();
-
     public void render(Graphics2D original, Rectangle bounds, GraphLoadState state, boolean retryButton) {
         Graphics2D graphics = (Graphics2D) original.create();
         try {
             graphics.clip(bounds);
-            if (state == GraphLoadState.LOADING) {
-                loading.render(graphics, bounds, System.currentTimeMillis());
-                return;
-            }
             if (state == GraphLoadState.READY) {
                 return;
             }
             int centerY = bounds.y + bounds.height / 2;
+            if (state == GraphLoadState.LOADING) {
+                // Static on purpose: no animation, so no repaint loop while a request is pending.
+                graphics.setFont(FontManager.getRunescapeSmallFont());
+                graphics.setColor(CustomColors.CHART_LABEL);
+                centered(graphics, bounds, "Loading...", centerY + 4);
+                return;
+            }
             graphics.setFont(FontManager.getRunescapeBoldFont());
             graphics.setColor(CustomColors.OFF_WHITE);
             centered(graphics, bounds, state == GraphLoadState.EMPTY

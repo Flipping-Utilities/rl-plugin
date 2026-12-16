@@ -1,0 +1,214 @@
+package com.flippingutilities.v2.ui.components;
+
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.model.DayBar;
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.time.LocalDate;
+import java.time.format.TextStyle;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import javax.swing.JComponent;
+import javax.swing.SwingConstants;
+
+/**
+ * Realized profit per day (or week), stacked flips / recipes / investments, losses below the zero line in red.
+ * The latest bar is outlined (today). Hovering a bar shows its day and parts in the tooltip. A legend sits under the
+ * x labels; colour is backed by the legend text and the tooltip.
+ */
+public class StackedBars extends JComponent
+{
+	private static final int CHART_H = 70;
+	private static final int LABEL_H = 14;
+	private static final int LEGEND_H = 14;
+
+	private List<DayBar> bars = Collections.emptyList();
+	private int hover = -1;
+
+	public StackedBars()
+	{
+		setFont(Theme.small());
+		MouseAdapter mouse = new MouseAdapter()
+		{
+			@Override
+			public void mouseMoved(MouseEvent e)
+			{
+				int i = barAt(e.getX());
+				if (i != hover)
+				{
+					hover = i;
+					setToolTipText(i < 0 ? null : tooltip(bars.get(i)));
+					repaint();
+				}
+			}
+
+			@Override
+			public void mouseExited(MouseEvent e)
+			{
+				hover = -1;
+				repaint();
+			}
+		};
+		addMouseListener(mouse);
+		addMouseMotionListener(mouse);
+	}
+
+	public void setBars(List<DayBar> bars)
+	{
+		if (!bars.equals(this.bars))
+		{
+			this.bars = bars;
+			repaint();
+		}
+	}
+
+	public List<DayBar> getBars()
+	{
+		return bars;
+	}
+
+	@Override
+	public Dimension getPreferredSize()
+	{
+		return new Dimension(0, CHART_H + LABEL_H + LEGEND_H);
+	}
+
+	private int barAt(int x)
+	{
+		if (bars.isEmpty())
+		{
+			return -1;
+		}
+		double slot = (getWidth() - 8) / (double) bars.size();
+		int i = (int) ((x - 4) / slot);
+		return i >= 0 && i < bars.size() ? i : -1;
+	}
+
+	static String tooltip(DayBar b)
+	{
+		String when = b.getDays() == 1 ? UiFormat.day(b.getDay()) : "Week of " + UiFormat.day(b.getDay());
+		return when + ": " + UiFormat.signedGp(b.total()) + " (flips " + UiFormat.signedGp(b.getFlips())
+			+ ", recipes " + UiFormat.signedGp(b.getRecipes()) + ", investments " + UiFormat.signedGp(b.getInvestments()) + ")";
+	}
+
+	@Override
+	protected void paintComponent(Graphics g0)
+	{
+		Graphics2D g = (Graphics2D) g0.create();
+		try
+		{
+			Theme.hints(g);
+			int w = getWidth();
+			g.setColor(Theme.CHART_BG);
+			g.fillRect(0, 0, w, CHART_H);
+			g.setColor(Theme.CHART_EDGE);
+			g.drawRect(0, 0, w - 1, CHART_H - 1);
+			if (bars.isEmpty())
+			{
+				Txt.paintSegs(g, Collections.singletonList(Seg.of("No sales in this period", Theme.DIM)), getFont(),
+					SwingConstants.CENTER, 0, 0, w, CHART_H);
+				paintLegend(g, w);
+				return;
+			}
+			long max = 1;
+			long min = 0;
+			for (DayBar b : bars)
+			{
+				long pos = Math.max(0, b.getFlips()) + Math.max(0, b.getRecipes()) + Math.max(0, b.getInvestments());
+				long neg = Math.min(0, b.getFlips()) + Math.min(0, b.getRecipes()) + Math.min(0, b.getInvestments());
+				max = Math.max(max, pos);
+				min = Math.min(min, neg);
+			}
+			int top = 5;
+			int bottom = CHART_H - 3;
+			double span = (double) (max - min);
+			int zero = top + (int) Math.round((bottom - top) * (max / span));
+			double slot = (w - 8) / (double) bars.size();
+			int barW = Math.max(2, (int) Math.floor(slot) - (bars.size() > 20 ? 1 : 3));
+			for (int i = 0; i < bars.size(); i++)
+			{
+				DayBar b = bars.get(i);
+				int x = 4 + (int) Math.round(i * slot) + (int) ((slot - barW) / 2);
+				int up = zero;
+				int down = zero;
+				long[] parts = {b.getFlips(), b.getRecipes(), b.getInvestments()};
+				Color[] colors = {Theme.GREEN, Theme.ORANGE, Theme.MERCH};
+				for (int p = 0; p < 3; p++)
+				{
+					int ph = (int) Math.round((bottom - top) * (Math.abs(parts[p]) / span));
+					if (parts[p] > 0)
+					{
+						g.setColor(colors[p]);
+						g.fillRect(x, up - ph, barW, ph);
+						up -= ph;
+					}
+					else if (parts[p] < 0)
+					{
+						g.setColor(Theme.RED);
+						g.fillRect(x, down, barW, Math.max(1, ph));
+						down += Math.max(1, ph);
+					}
+				}
+				if (i == bars.size() - 1 || i == hover)
+				{
+					g.setColor(i == hover ? Color.WHITE : Theme.GOLD);
+					g.drawRect(x - 1, Math.min(up, zero) - 1, barW + 1, Math.max(down, zero) - Math.min(up, zero) + 1);
+				}
+			}
+			if (min < 0)
+			{
+				g.setColor(Theme.MID);
+				g.drawLine(2, zero, w - 3, zero);
+			}
+			paintLabels(g, slot);
+			paintLegend(g, w);
+		}
+		finally
+		{
+			g.dispose();
+		}
+	}
+
+	private void paintLabels(Graphics2D g, double slot)
+	{
+		FontMetrics fm = g.getFontMetrics(getFont());
+		int every = Math.max(1, (int) Math.ceil(fm.stringWidth("Wed") * 1.4 / slot));
+		for (int i = 0; i < bars.size(); i++)
+		{
+			if ((bars.size() - 1 - i) % every != 0)
+			{
+				continue;
+			}
+			LocalDate d = bars.get(i).getDay();
+			String label = bars.size() <= 8 && bars.get(i).getDays() == 1
+				? d.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
+				: String.valueOf(d.getDayOfMonth());
+			int x = 4 + (int) Math.round(i * slot);
+			Txt.paintSegs(g, Collections.singletonList(Seg.of(label, new Color(0x66, 0x66, 0x66))), getFont(),
+				SwingConstants.CENTER, x - 6, CHART_H, (int) slot + 12, LABEL_H);
+		}
+	}
+
+	private void paintLegend(Graphics2D g, int w)
+	{
+		int y = CHART_H + LABEL_H;
+		int x = 2;
+		String[] names = {"flips", "recipes", "investments"};
+		Color[] colors = {Theme.GREEN, Theme.ORANGE, Theme.MERCH};
+		FontMetrics fm = g.getFontMetrics(getFont());
+		for (int i = 0; i < 3; i++)
+		{
+			g.setColor(colors[i]);
+			g.fillRect(x, y + 4, 7, 7);
+			x += 10;
+			Txt.paintSegs(g, Collections.singletonList(Seg.of(names[i], Theme.DIM)), getFont(), SwingConstants.LEFT, x, y, 80, LEGEND_H);
+			x += fm.stringWidth(names[i]) + 9;
+		}
+	}
+}

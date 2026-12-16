@@ -1,0 +1,30 @@
+package com.flippingutilities.v2.ui.model;
+
+/**
+ * First 2.0 launch: the What's new card and the one-line migration banner. Seam for W3 (migration state per account,
+ * the v1 header number vs the recalculated one, confirm ends dual-write).
+ * <p>
+ * Threading: called on the sidebar worker thread.
+ */
+public interface MigrationSource
+{
+	FirstRunState firstRun(AccountScope scope);
+
+	/** "Looks right": confirms the migration of the scoped account(s); 2.0 stops writing the v1 file. */
+	ActionResult confirm(AccountScope scope);
+
+	MigrationSource NONE = new MigrationSource()
+	{
+		@Override
+		public FirstRunState firstRun(AccountScope scope)
+		{
+			return FirstRunState.NONE;
+		}
+
+		@Override
+		public ActionResult confirm(AccountScope scope)
+		{
+			return ActionResult.failed("Nothing to confirm");
+		}
+	};
+}

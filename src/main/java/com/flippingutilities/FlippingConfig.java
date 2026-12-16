@@ -133,6 +133,29 @@ public interface FlippingConfig extends Config
 	String tradeTabSection = "tradeTabSection";
 
 	@ConfigItem(
+		keyName = "classicSidebar",
+		name = "Classic sidebar",
+		description = "Show the 1.x sidebar instead of the 2.0 one (Trade and Profit tabs)",
+		section = tradeTabSection,
+		position = 0
+	)
+	default boolean classicSidebar()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sidebarState",
+		name = "",
+		description = "2.0 sidebar view state: tab, period, expanded rows, hidden history",
+		hidden = true
+	)
+	default String sidebarState()
+	{
+		return "";
+	}
+
+	@ConfigItem(
 		keyName = "verboseView",
 		name = "Detailed item rows",
 		description = "Show items with all their tracked info: buy/sell price, ROI, potential profit...",

@@ -177,6 +177,8 @@ public class FlippingPlugin extends Plugin {
     private SlotsPanel slotsPanel;
     @Getter
     private MasterPanel masterPanel;
+    /** The 2.0 sidebar (W5); the nav button shows it unless "Classic sidebar" is on. */
+    private SidebarV2 sidebarV2;
     @Getter
     private GeHistoryTabPanel geHistoryTabPanel;
     private LoginPanel loginPanel;
@@ -328,13 +330,8 @@ public class FlippingPlugin extends Plugin {
 
         masterPanel = new MasterPanel(this, flippingPanel, statPanel, slotsPanel, loginPanel);
         masterPanel.addView(geHistoryTabPanel, "ge history");
-        navButton = NavigationButton.builder()
-                .tooltip("Flipping Utilities")
-                .icon(ImageUtil.loadImageResource(getClass(), "/graph_icon_green.png"))
-                .priority(3)
-                .panel(masterPanel)
-                .build();
-
+        sidebarV2 = new SidebarV2(this, configManager, loginPanel);
+        navButton = buildNavButton();
         clientToolbar.addNavigation(navButton);
         //the chart overlay is a singleton, so it is registered here (and unregistered in
         //shutDown) instead of registering itself on injection; otherwise it would keep
@@ -458,6 +455,22 @@ public class FlippingPlugin extends Plugin {
         if (navButton != null) {
             clientToolbar.removeNavigation(navButton);
         }
+        if (sidebarV2 != null) {
+            sidebarV2.shutDown();
+        }
+    }
+
+    private NavigationButton buildNavButton() {
+        return NavigationButton.builder()
+                .tooltip("Flipping Utilities")
+                .icon(ImageUtil.loadImageResource(getClass(), "/graph_icon_green.png"))
+                .priority(3)
+                .panel(config.classicSidebar() ? masterPanel : sidebarV2.panel())
+                .build();
+    }
+
+    SidebarV2 sidebarV2() {
+        return sidebarV2;
     }
 
     //called when the X button on the client is pressed
@@ -1566,6 +1579,13 @@ public class FlippingPlugin extends Plugin {
             recipeCatalogService.refresh(false);
         }
         liveLoop.onConfigChanged();
+        if ("classicSidebar".equals(event.getKey()) && navButton != null) {
+            SwingUtilities.invokeLater(() -> {
+                clientToolbar.removeNavigation(navButton);
+                navButton = buildNavButton();
+                clientToolbar.addNavigation(navButton);
+            });
+        }
 
         statPanel.rebuildItemsDisplay(viewItemsForCurrentView());
         flippingPanel.rebuild(viewItemsForCurrentView());
