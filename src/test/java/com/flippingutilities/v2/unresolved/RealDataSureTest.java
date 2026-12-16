@@ -42,7 +42,8 @@ import static org.junit.Assert.assertTrue;
 /**
  * Review B5/B6 on the real v1 files (read-only, never committed), each file as its own profile: "Accept N sure guesses"
  * (live) and "Use each sure guess" over the whole backlog move profit by exactly the batch preview, pair at least the
- * sales they answer, add no missing buy and no unknown profit, and undo restores every position, lot and total.
+ * sales they answer, add no missing buy and no unknown profit, journal exactly what a rebuild derives, and undo restores
+ * every position, lot and total.
  * Opt-in:
  * <pre>LEDGER_DATA_DIR=../../../scratch/v2-poc/data LEDGER_CACHE_DIR=../../../scratch/v2-poc/analysis/cache \
  *   LEDGER_OUT=build/w4-sure.txt ./gradlew unresolvedData --tests '*RealDataSure*'</pre>
@@ -184,6 +185,13 @@ public class RealDataSureTest
 				assertEquals(label + ": the toast's profit is the ledger's", b.getProfitDelta(), a.getProfitDelta());
 				assertTrue(label + ": no new missing buy", t2.getMissingQty() <= t1.getMissingQty() - uncovered);
 				assertTrue(label + ": no new unknown profit", t2.getUnknownCount() <= t1.getUnknownCount());
+				// what was journaled is what a replay derives: a rebuild repairs nothing
+				long repairs = engine.stats.repairs;
+				long tr = System.nanoTime();
+				engine.rebuild(acct).join();
+				p("%s %s: rebuild %,d ms, %,d repairs", label, live ? "inbox" : "backlog", RealDataUnresolvedTest.ms(tr),
+					engine.stats.repairs - repairs);
+				assertEquals(label + ": the journal is what a rebuild derives", repairs, engine.stats.repairs);
 				long tu = System.nanoTime();
 				service.undo(a);
 				p("%s %s: undo %,d ms, exact: %s", label, live ? "inbox" : "backlog", RealDataUnresolvedTest.ms(tu),
