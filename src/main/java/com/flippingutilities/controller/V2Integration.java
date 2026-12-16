@@ -3,6 +3,7 @@ package com.flippingutilities.controller;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.utilities.Safely;
+import com.flippingutilities.v2.runtime.CatalogRecipes;
 import com.flippingutilities.v2.runtime.LedgerLiveOverlay;
 import com.flippingutilities.v2.runtime.LiveTrades;
 import com.flippingutilities.v2.runtime.V2Runtime;
@@ -57,6 +58,13 @@ final class V2Integration
 	V2Runtime runtime()
 	{
 		return runtime;
+	}
+
+	/** Recipes for the engine (catalog in use + the user's own), decisions tagged with recipe id and catalog version. */
+	CatalogRecipes recipes()
+	{
+		return new CatalogRecipes(() -> plugin.getRecipeHandler().getCatalog(), id ->
+			plugin.getRecipeHandler().getCustomRecipes().stream().filter(r -> id.equals(r.getId())).findFirst());
 	}
 
 	/** Called with the new runtime (or null) whenever it starts or stops. */
