@@ -213,8 +213,22 @@ public final class V2Runtime implements AutoCloseable
 		engine.submit(() ->
 		{
 			long t0 = System.nanoTime();
+			// an interrupted folder swap is put back first; a failed upgrade's journal is never adopted (recheck N3)
+			com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
 			for (String hash : profile.accounts())
 			{
+				if (Migrator.unfinished(profile, hash))
+				{
+					try
+					{
+						Migrator.setAside(profile, hash, "failed");
+					}
+					catch (IOException | RuntimeException e)
+					{
+						log.warn("account {}: an unfinished upgrade's journal stays (another client may be upgrading it)", hash, e);
+					}
+					continue; // its v1 file is upgraded again (scanFiles)
+				}
 				AccountRuntime a;
 				try
 				{
@@ -1262,6 +1276,7 @@ public final class V2Runtime implements AutoCloseable
 				host.metrics().timing(SelfCheckMetrics.LEDGER_REPLAY, (System.nanoTime() - t0) / 1_000_000);
 				long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 				a.store.state().section("migration").addProperty(Migrator.V2_ALL_TIME, v2);
+				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
 				a.store.saveState();
 				a.handedOver = true; // handed over above, before the conversion
