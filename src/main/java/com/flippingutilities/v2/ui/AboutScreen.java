@@ -48,8 +48,8 @@ public class AboutScreen extends Screen
 		body.add(link("prices.osrs.cloud: prices and charts", WEBSITE));
 
 		body.add(new SectionHeader("Settings"));
-		body.add(Ui.buttons(FlatButton.normal("Plugin settings…", host::openPluginSettings),
-			FlatButton.normal("Account…", host::openProfile)));
+		body.add(WrapText.small("All options: RuneLite settings (wrench) -> Flipping Utilities.", Theme.LIGHT));
+		body.add(FlatButton.normal("osrs.cloud account…", host::openProfile));
 		body.add(FlatButton.ghost("Use the classic sidebar", host::useClassicSidebar));
 		body.add(WrapText.small("The classic sidebar shows the same data the 1.x way. You can come back from its settings.", Theme.DIM));
 

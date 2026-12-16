@@ -1,7 +1,7 @@
 package com.flippingutilities.v2.ui;
 
 /**
- * What the sidebar needs from the plugin around it: the profile/login button, plugin settings and the switch back to
+ * What the sidebar needs from the plugin around it: the profile/login button and the switch back to
  * the classic (1.x) sidebar. Keeps {@code FlippingPlugin} wiring to one small adapter.
  */
 public interface SidebarHost
@@ -14,9 +14,6 @@ public interface SidebarHost
 
 	/** Opens the login / profile dialog. */
 	void openProfile();
-
-	/** Opens RuneLite's configuration panel on this plugin. */
-	void openPluginSettings();
 
 	/** Switches the side panel back to the classic sidebar (a config toggle). */
 	void useClassicSidebar();
@@ -37,11 +34,6 @@ public interface SidebarHost
 
 		@Override
 		public void openProfile()
-		{
-		}
-
-		@Override
-		public void openPluginSettings()
 		{
 		}
 

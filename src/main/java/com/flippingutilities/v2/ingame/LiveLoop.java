@@ -598,7 +598,7 @@ public class LiveLoop
 		return chipSettings;
 	}
 
-	long idleMs()
+	public long idleMs()
 	{
 		return Math.max(1, config.tradeStagnationTime()) * 60_000L;
 	}
