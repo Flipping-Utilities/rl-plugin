@@ -99,10 +99,11 @@ public final class FillCoalescer
 			if (snapshot.getFilledQty() > 0)
 			{
 				// first seen already filled (placed before this session): never count journaled fills twice
-				long[] covered = journaled(snapshot.getId(), snapshot.getItemId());
-				p.journaledQty = covered[0];
-				p.journaledSpent = covered[1];
-				p.nextSeq = (int) covered[2];
+				Journaled covered = journaled(snapshot.getId(), snapshot.getItemId());
+				p.journaledQty = covered.qty;
+				p.journaledSpent = covered.spent;
+				p.nextSeq = covered.nextSeq;
+				p.journaledLine = covered.tradeLine;
 			}
 			pending.put(snapshot.getId(), p);
 		}
@@ -317,11 +318,12 @@ public final class FillCoalescer
 		List<LedgerRecord> out = new ArrayList<>();
 		for (Pending p : new ArrayList<>(pending.values()))
 		{
-			long[] covered = journaled(p.trade.getId(), p.trade.getItemId());
-			p.journaledQty = covered[0];
-			p.journaledSpent = covered[1];
-			p.nextSeq = (int) covered[2];
-			p.journaledLine = null;
+			Journaled covered = journaled(p.trade.getId(), p.trade.getItemId());
+			p.journaledQty = covered.qty;
+			p.journaledSpent = covered.spent;
+			p.nextSeq = covered.nextSeq;
+			// an unchanged trade isn't journaled again
+			p.journaledLine = covered.tradeLine;
 			if (p.hasBufferedFill())
 			{
 				store.health().count(StorageHealth.Event.FILLS_RECOVERED);
@@ -336,13 +338,26 @@ public final class FillCoalescer
 		return out;
 	}
 
-	/** Σq, Σsp and next seq of a trade's journaled fills. */
-	private long[] journaled(String tradeId, int itemId) throws IOException
+	/** What the journal holds of one trade: its fills' Σq, Σsp and next seq, and its last trade line. */
+	private static final class Journaled
 	{
+		long qty;
+		long spent;
+		int nextSeq;
+		String tradeLine;
+	}
+
+	private Journaled journaled(String tradeId, int itemId) throws IOException
+	{
+		Journaled j = new Journaled();
 		long[] r = new long[3];
 		store.loadItem(itemId, e ->
 		{
-			if (e.getRecord() instanceof FillRecord)
+			if (e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).getId().equals(tradeId))
+			{
+				j.tradeLine = RecordCodec.encode(e.getRecord());
+			}
+			else if (e.getRecord() instanceof FillRecord)
 			{
 				FillRecord f = (FillRecord) e.getRecord();
 				if (f.getTradeId().equals(tradeId))
@@ -353,7 +368,10 @@ public final class FillCoalescer
 				}
 			}
 		});
-		return r;
+		j.qty = r[0];
+		j.spent = r[1];
+		j.nextSeq = (int) r[2];
+		return j;
 	}
 
 	/** Active trades (last trade line per id still ACTIVE, not deleted) from the whole journal. */

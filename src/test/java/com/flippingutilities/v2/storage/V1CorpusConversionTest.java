@@ -163,18 +163,13 @@ public class V1CorpusConversionTest
 			report.uncompressedBytes / 1e6, report.millis, fullLoadMs, timings);
 	}
 
-	/** Fresh store: last 3 data months, and the full history of the most traded item. */
+	/** Fresh store: the most traded item's whole history through the index equals the index's line count. */
 	static String timings(Filepath root, String hash, StoreOptions opts) throws Exception
 	{
 		try (ProfileStore profile = new ProfileStore(root, opts))
 		{
 			AccountStore s = profile.account(hash);
 			List<YearMonth> months = s.months();
-			YearMonth last = months.get(months.size() - 1);
-			long t0 = System.nanoTime();
-			int[] n = {0};
-			s.loadMonths(last.minusMonths(2), last, e -> n[0]++);
-			long recentMs = (System.nanoTime() - t0) / 1_000_000;
 			// most traded item from the index (no journal read)
 			Map<Integer, Integer> lines = new HashMap<>();
 			for (YearMonth m : months)
@@ -189,8 +184,8 @@ public class V1CorpusConversionTest
 			s.loadItem(top, e -> k[0]++);
 			long itemMs = (System.nanoTime() - t1) / 1_000_000;
 			assertEquals((int) lines.get(top), k[0]);
-			return String.format("last3months=%d lines in %dms; item %d history=%d lines in %dms", n[0], recentMs, top,
-				k[0], itemMs);
+			return String.format("item %d history=%d lines in %dms (warm; cold numbers: StorageTimingsTest)", top, k[0],
+				itemMs);
 		}
 	}
 }

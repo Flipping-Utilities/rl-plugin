@@ -327,6 +327,29 @@ public class FillCoalescerTest
 	}
 
 	@Test
+	public void recoveringUnchangedActiveTradesJournalsNothing() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		try (AccountStore s = open(root))
+		{
+			// active trades already in the journal (a converted account), no slots.json
+			s.append(Arrays.asList(snap("a", 1, 2, 200, TradeState.ACTIVE, T0),
+				com.flippingutilities.v2.model.FillRecord.builder().tradeId("a").seq(0).itemId(500).buy(true).qty(2)
+					.spent(200).atMin(T0).atMax(T0).quality(Quality.LEGACY).build(),
+				snap("b", 2, 0, 0, TradeState.ACTIVE, T0)));
+		}
+		try (AccountStore s = open(root))
+		{
+			int before = journal(s).size();
+			FillCoalescer c = new FillCoalescer(s);
+			assertTrue(c.recover().isEmpty());
+			assertEquals(2, c.activeTrades().size());
+			assertTrue(c.flushAll().isEmpty());
+			assertEquals(before, journal(s).size());
+		}
+	}
+
+	@Test
 	public void fillsNeverGoBackwards() throws Exception
 	{
 		try (AccountStore s = open(tempRoot("fc")))
