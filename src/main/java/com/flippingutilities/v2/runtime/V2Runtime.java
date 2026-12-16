@@ -143,6 +143,15 @@ public final class V2Runtime implements AutoCloseable
 	static final String CLIENTS_DIR = ".clients";
 	/** A player waiting this long for the account's player lease shows a notice. */
 	static final long PLAYER_WAIT_NOTICE_MS = 10_000;
+	/**
+	 * The writer is about to move an account's folder (Redo setup, Restore): {@code <hash> <client id> <time>}. The
+	 * other clients close that account at their next tick, so Windows lets the folder move (review N1, N2).
+	 */
+	static final String FOLDER_OP = "folder-op";
+	/** A folder operation older than this is a leftover (its writer crashed). */
+	static final long FOLDER_OP_TTL_MS = 60_000;
+	/** How long the writer gives the other clients to close the account before it moves the folder. */
+	static final long FOLDER_OP_WAIT_MS = 1_500;
 	public static final long V1_WRITE_MS = 5 * 60_000;
 	public static final long SEAL_MS = 24 * 3600_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
@@ -200,6 +209,8 @@ public final class V2Runtime implements AutoCloseable
 	/** Times this client became the writer / let it go (status, tests). */
 	private final AtomicLong promotions = new AtomicLong();
 	private final AtomicLong demotions = new AtomicLong();
+	/** Accounts closed here while the writer moves their folder (value: logged in here then). Ledger thread. */
+	private final Map<String, Boolean> suspended = new HashMap<>();
 	/** What the user should know about each account's storage (ledger thread writes, any thread reads). */
 	private final Map<String, Notice> notices = new ConcurrentHashMap<>();
 
@@ -479,6 +490,7 @@ public final class V2Runtime implements AutoCloseable
 			return;
 		}
 		long wall = System.currentTimeMillis();
+		checkFolderOp(wall);
 		if (primary)
 		{
 			if (primaryRequestedByOther(wall) && demote("another RuneLite client asks to write"))
@@ -724,6 +736,9 @@ public final class V2Runtime implements AutoCloseable
 		{
 			primary = true;
 		}
+		// the client that started a folder operation doesn't write any more: it finished or died
+		deleteFolderOp(false);
+		suspended.clear();
 		for (String hash : profile.accounts())
 		{
 			if (!accounts.containsKey(hash))
@@ -779,6 +794,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		clearOwnPrimaryRequest();
 		promotions.incrementAndGet();
+		replayHeld();
 		log.info("this client writes the profile's history now ({} ms)", (System.nanoTime() - t0) / 1_000_000);
 		consumeInboxes();
 		scanFiles();
@@ -1115,6 +1131,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				startPlaying(a, options.now());
 			}
+			replayHeld();
 			notice(a);
 			log.info("account {} was upgraded by another RuneLite client; following it", hash);
 		}
@@ -1135,6 +1152,263 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException e)
 		{
 			return -1;
+		}
+	}
+
+	// ------------------------------------------------------------------ folder operations (Redo setup, Restore)
+
+	private String[] readFolderOp()
+	{
+		try
+		{
+			Filepath f = profile.accountsDir().joinSegment(FOLDER_OP);
+			if (!f.exists())
+			{
+				return null;
+			}
+			String[] p = new String(AtomicFiles.read(f), StandardCharsets.UTF_8).trim().split(" ");
+			return p.length == 3 ? p : null;
+		}
+		catch (IOException e)
+		{
+			return null;
+		}
+	}
+
+	private void deleteFolderOp(boolean own)
+	{
+		String[] op = readFolderOp();
+		if (op != null && (!own || op[1].equals(clientId)))
+		{
+			try
+			{
+				profile.accountsDir().joinSegment(FOLDER_OP).deleteIfExists();
+			}
+			catch (IOException e)
+			{
+				log.debug("couldn't remove {}", FOLDER_OP, e);
+			}
+		}
+	}
+
+	/**
+	 * Every client, every tick: while another client moves an account's folder, that account is closed here (its
+	 * buffered fills go to its inbox first, offers seen meanwhile wait in memory); once the folder is back (or gone),
+	 * it is opened again and the engine reads the profile afresh.
+	 */
+	private void checkFolderOp(long wall)
+	{
+		String[] op = readFolderOp();
+		boolean active = false;
+		if (op != null && !op[1].equals(clientId))
+		{
+			try
+			{
+				active = Math.abs(wall - Long.parseLong(op[2])) < FOLDER_OP_TTL_MS;
+			}
+			catch (NumberFormatException e)
+			{
+				active = false;
+			}
+		}
+		if (active)
+		{
+			AccountRuntime a = accounts.get(op[0]);
+			if (a != null)
+			{
+				suspend(a);
+			}
+		}
+		else if (!suspended.isEmpty())
+		{
+			resume();
+		}
+	}
+
+	private void suspend(AccountRuntime a)
+	{
+		boolean playing = a.player != null;
+		stopPlaying(a, options.now()); // into the inbox, journaled by the writer before it moves the folder
+		accounts.remove(a.hash);
+		a.close();
+		profile.closeAccount(a.hash);
+		suspended.put(a.hash, playing);
+		log.info("account {}: another RuneLite client moves its folder; closed here meanwhile", a.hash);
+		changed();
+	}
+
+	private void resume()
+	{
+		List<String> onDisk;
+		try
+		{
+			onDisk = profile.accounts();
+		}
+		catch (IOException e)
+		{
+			log.debug("couldn't list the accounts; retried", e);
+			return;
+		}
+		for (String hash : suspended.keySet())
+		{
+			if (!onDisk.contains(hash) || accounts.containsKey(hash))
+			{
+				continue; // gone for good (Redo setup: upgraded again later, then followed as a new account)
+			}
+			try
+			{
+				AccountRuntime a = open(hash);
+				accounts.put(hash, a);
+				handOver(a);
+				if (primary)
+				{
+					a.takeWriterLease();
+				}
+				else
+				{
+					a.store.setFollowing(true);
+				}
+				a.store.poll();
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("couldn't open account {} again; retried", hash, e);
+				return;
+			}
+		}
+		suspended.clear();
+		engine.open().join();
+		for (AccountRuntime a : accounts.values())
+		{
+			if (primary)
+			{
+				a.attach(engine);
+			}
+			publishUpgraded(a);
+			notice(a);
+		}
+		seenSeq = null;
+		lastProfileSize = profileJournalSize();
+		AccountRuntime played = loggedIn == null ? null : accounts.get(loggedIn);
+		if (played != null && played.player == null)
+		{
+			startPlaying(played, options.now());
+		}
+		replayHeld();
+		changed();
+	}
+
+	/** Offers seen while their account was closed here (a folder operation, an upgrade elsewhere) are recorded now. */
+	private void replayHeld()
+	{
+		for (String hash : new ArrayList<>(held.keySet()))
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null || converting.contains(hash))
+			{
+				continue;
+			}
+			if (a.player == null)
+			{
+				startPlaying(a, options.now());
+			}
+			if (a.player == null)
+			{
+				continue;
+			}
+			for (Object[] h : held.remove(hash))
+			{
+				try
+				{
+					a.player.observe((TradeRecord) h[0], (Long) h[1], (Long) h[2], (Quality) h[3]);
+				}
+				catch (IOException | RuntimeException e)
+				{
+					writeFailed(a, "offer " + ((TradeRecord) h[0]).getId(), e, true);
+				}
+				if (a.player == null)
+				{
+					break; // back with 1.x
+				}
+			}
+		}
+	}
+
+	interface FolderMove
+	{
+		void run() throws IOException;
+	}
+
+	/**
+	 * Writer, ledger thread: moves an account's folder with every other client's hands off it. Tells them
+	 * ({@link #FOLDER_OP}), journals what their players flush meanwhile, then runs {@code move} (which closes this
+	 * client's own handles and renames, with retries). The account isn't dropped here: the caller reopens it when
+	 * {@code move} fails ({@link #reopenWriter}).
+	 */
+	private void folderOperation(AccountRuntime a, FolderMove move) throws IOException
+	{
+		try
+		{
+			AtomicFiles.write(profile.accountsDir(), FOLDER_OP, (a.hash + " " + clientId + " " + System.currentTimeMillis())
+				.getBytes(StandardCharsets.UTF_8), false);
+			bumpSeq();
+			long until = System.nanoTime() + FOLDER_OP_WAIT_MS * 1_000_000;
+			while (System.nanoTime() < until)
+			{
+				consumeInbox(a);
+				try
+				{
+					Thread.sleep(100);
+				}
+				catch (InterruptedException e)
+				{
+					Thread.currentThread().interrupt();
+					throw new java.io.InterruptedIOException("interrupted while moving an account folder");
+				}
+			}
+			consumeInbox(a);
+			move.run();
+		}
+		finally
+		{
+			deleteFolderOp(true);
+			bumpSeq();
+		}
+	}
+
+	/**
+	 * After a folder operation (done or failed): the account is opened again as written here. If even that fails, its
+	 * v1 file goes back to 1.x, which saves it (never an account neither records: review N1).
+	 */
+	private AccountRuntime reopenWriter(AccountRuntime old, boolean wasPlaying)
+	{
+		String hash = old.hash;
+		try
+		{
+			profile.closeAccount(hash);
+			AccountRuntime b = open(hash);
+			b.handedOver = old.handedOver;
+			accounts.put(hash, b);
+			b.takeWriterLease();
+			b.store.poll();
+			catchUpLogged(b);
+			engine.rebuild(hash).join();
+			b.attach(engine);
+			publishUpgraded(b);
+			if (wasPlaying && hash.equals(loggedIn))
+			{
+				startPlaying(b, options.now());
+			}
+			notice(b);
+			return b;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {} couldn't be opened again; 1.x saves it for the rest of the session", hash, e);
+			accounts.remove(hash);
+			giveBack(old, false);
+			changed();
+			return null;
 		}
 	}
 
@@ -1374,34 +1648,22 @@ public final class V2Runtime implements AutoCloseable
 			a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
 			backup(a, "before-restore");
 			engine.flush().join();
-			boolean handedOver = a.handedOver;
-			accounts.remove(hash);
-			a.close();
-			com.flippingutilities.v2.storage.export.BackupService.Summary s;
+			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
 			try
 			{
-				s = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
+				folderOperation(a, () ->
+				{
+					a.close();
+					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
+				});
 			}
 			finally
 			{
-				// restored or not (a failed restore puts the old folder back), the account is opened again
-				profile.closeAccount(hash);
-				AccountRuntime b = open(hash);
-				b.handedOver = handedOver;
-				accounts.put(hash, b);
-				b.takeWriterLease();
-				b.store.poll();
-				catchUpLogged(b);
-				engine.rebuild(hash).join();
-				b.attach(engine);
-				publishUpgraded(b);
-				if (wasPlaying && hash.equals(loggedIn))
-				{
-					startPlaying(b, options.now());
-				}
-				notice(b);
+				// restored or not (a failed restore puts the old folder back), the account is opened again, still
+				// written here (review N2: no other client can take it meanwhile, only the writer holds account leases)
+				reopenWriter(a, wasPlaying);
 			}
-			return s;
+			return s[0];
 		});
 	}
 
@@ -1870,7 +2132,7 @@ public final class V2Runtime implements AutoCloseable
 			AccountRuntime a = accounts.get(hash);
 			if (a == null)
 			{
-				if (converting.contains(hash))
+				if (converting.contains(hash) || suspended.containsKey(hash))
 				{
 					held.computeIfAbsent(hash, k -> new ArrayList<>()).add(new Object[]{t, atMin, atMax, quality});
 				}
@@ -2136,6 +2398,12 @@ public final class V2Runtime implements AutoCloseable
 			}
 			Migrator.Baseline b = base;
 			long cutover = options.now();
+			// nothing of this client may hold a file in the account's folder when the conversion swaps it in
+			onLedger(() ->
+			{
+				profile.closeAccount(hash);
+				return null;
+			});
 			Migrator.Outcome o = Migrator.migrate(profile, file, hash, name, host.game(), mode, carry, cutover,
 				host.gson(), b, auto, n -> publish(file, statuses.get(file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)),
 					n, orders)));
@@ -2362,13 +2630,34 @@ public final class V2Runtime implements AutoCloseable
 				}
 			});
 			String file = a.v1.fileName();
-			a.close();
-			accounts.remove(hash);
 			engine.flush().join();
-			profile.closeAccount(hash);
 			Filepath dir = profile.accountsDir().joinSegment(hash);
-			dir.moveTo(profile.accountsDir().joinSegment(hash + ".redo-" + options.now()));
-			engine.rebuild(hash).join();
+			Filepath aside = profile.accountsDir().joinSegment(hash + ".redo-" + options.now());
+			try
+			{
+				// the account is dropped only once its folder moved (review N1)
+				folderOperation(a, () ->
+				{
+					a.close();
+					profile.closeAccount(hash);
+					AtomicFiles.moveDirectory(dir, aside);
+				});
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("redo of {}: its folder couldn't be moved aside; nothing changed", hash, e);
+				AccountRuntime b = reopenWriter(a, false);
+				if (b != null && wasConfirmed)
+				{
+					b.v1.confirm();
+				}
+				throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
+					+ "Try again in a moment.", e);
+			}
+			accounts.remove(hash);
+			// the engine forgets the account (a rebuild would create an empty folder and keep it open, in the way of
+			// the next setup's swap)
+			engine.open().join();
 			carried.put(hash, choices);
 			giveBack(a, true);
 			baselines.remove(file);

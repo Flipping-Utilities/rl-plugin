@@ -297,9 +297,9 @@ public final class JournalBuilder implements AutoCloseable
 			}
 			// only state/lock files of a fresh store: keep them aside rather than deleting
 			Filepath aside = accountsDir.joinSegment(accountHash + ".replaced-" + options.now());
-			target.moveTo(aside);
+			AtomicFiles.moveDirectory(target, aside);
 		}
-		staging.moveTo(target, StandardCopyOption.ATOMIC_MOVE);
+		AtomicFiles.moveDirectory(staging, target, StandardCopyOption.ATOMIC_MOVE);
 	}
 
 	/** Lines that didn't decode while indexing (always 0 for the converter). */
