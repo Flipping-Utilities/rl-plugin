@@ -32,6 +32,9 @@ Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
   Answers go through `engine.previewAll/applyAll`, and the item is dropped from the view right away (the next pass confirms it).
 - Bulk answers over 200 suggestions run on `flipping-unresolved-bulk` and report progress (`BulkProgress`), which the list
   and the Older screen show.
+- Engine checks of pre-2.0 backlog guesses run lazily (see "Lazy checks of backlog guesses"): in chunks of 8 on
+  `flipping-unresolved`, queued behind the passes, while the Older screen is showing. Batch checks for the "Accept N sure
+  guesses" and "Use each sure guess" labels run on `flipping-unresolved-check` (min priority).
 
 ### Detectors, in order
 
@@ -46,10 +49,11 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    7-day window (see below).
    A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
    §6.3), splitting the batch cost by value (or by units without prices); coins are `otherCost`.
-   **Sure is engine-checked** (review B5): after the scan, every sure recipe/decant guess is previewed through the
-   engine. It stays sure only if the preview matches the estimate (±3%, at least 1,000 gp), pays the sale it was made
-   for, creates no missing buy and no unknown profit; otherwise it drops to likely with the reason in "what we saw". A
-   guess whose batch also pays other sales without a buy (a set's other pieces) is judged by the preview, not the estimate.
+   **Sure is engine-checked** (review B5): every sure recipe/decant guess is previewed through the engine. It stays
+   sure only if the preview matches the estimate (±3%, at least 1,000 gp), pays the sale it was made for, creates no
+   missing buy and no unknown profit; otherwise it drops to likely with the reason in "what we saw". A guess whose batch
+   also pays other sales without a buy (a set's other pieces) is judged by the preview, not the estimate. Live guesses
+   are checked during the scan; pre-2.0 backlog guesses are checked lazily and show "not checked yet" (likely) until then.
 3. **cross-account** (`OTHER_ACCOUNT`): the selling account has no buy, but another account has free units bought in the 14
    days before, covering at least half the sale. Guess: a `transfer` from that account, backdated to the sale (likely). The
    selling account claims the profit.
@@ -92,10 +96,20 @@ Every suggestion has:
 | Always do this… | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
 | Accept N sure guesses / Older bulk | unpinned, origin `BULK`, grouped by engine component (`LedgerEngine.components`: items tied by FIFO or choices) |
 
-Accepting sure guesses is two steps (`checkSure`, then `acceptSure`): each engine component's guesses are previewed
-together; a guess that changes another's effect (two products drawing on the same inputs) is dropped to "need a look"
-greedily, so what is written moves profit by exactly the previewed amount. Bulk answers apply one component per engine
-command; a component that fails is reported, never half-written, and the result counts what was actually written.
+Every bulk answer is check-then-apply (review B5, N5):
+
+- **Sure guesses** ("Accept N sure guesses", "Use each sure guess"): `checkSure`, then `acceptSure`. Each engine
+  component's guesses are previewed together; a guess that changes another's effect (two products drawing on the same
+  inputs) is left for "a look", greedily. A guess's own check is reused from the lazy-check cache while its items are
+  unchanged.
+- **Every other bulk** ("Use each guess", leave, Investments, Kept, Used up, Mark as gone, and any `bulk` call):
+  `checkBulk` plans every answer, groups them by engine component and previews each group. A group is written whole when
+  its preview is clean: no new unknown profit, and no sale loses paired units (a new or bigger missing buy, per fill).
+  Otherwise its answers are added one at a time in sale order and each one that would make it dirty is left for a look.
+  "Use each guess" no longer includes recipe and decant guesses: they have their own, stricter button.
+- Each kept group is applied as one engine command, exactly the batch that was previewed. A group the ledger refuses at
+  apply time (it changed in between) is not written at all, never half-written, and stays in the view. The toast reports
+  what was written, what was left for a look and what was refused; `Applied.previewed` is what the check previewed.
 
 Undo reverts the decisions (`revertedAt`) and deletes the movements (`del`). One undo covers a whole bulk answer and is
 atomic: if a write fails part way, what was undone is put back (`Guesses.restore`) and the toast says so. After a bulk
@@ -111,19 +125,30 @@ as decisions and survive restarts and sync.
   of missing-buy kinds. It also carries `newCount` (live suggestions newer than the last time the view was opened, persisted
   through `Options.lastSeen/saveLastSeen`), `olderCount`, `resolvedThisMonth`, `sureWhat` ("recipes and decants"), `scanning`
   and `bulkProgress`.
+- **"Accept N sure guesses" shows the batch check** (review m1): `sureGuesses`, `sureProfit` and `sureNeedsLook` come from
+  `UnresolvedService.sureBatch`, the same `checkSure` result the click applies, computed in the background and reused
+  while every guess keeps its check on unchanged items. While it runs, the button is hidden and the status line says
+  "Checking N sure guesses together…" (`sureChecking`); it never shows the count of sure rows.
 - **High impact first**: the list shows rows of at least 1M gp, or the top 10. "Show N smaller (X gp)" reveals the rest
   (`UnresolvedScreen.inbox`).
 - `detail` gives the choices with the recommended one preselected; input choices are flagged.
 - `preview` is engine-exact (`previewAll` on a copy). It shows this period's profit before→after (`engine.totals` plus the
   added/removed transactions closing in the period), earlier profit when it differs, Unresolved count before→after, not
-  counted gp, and per-pool unit changes.
+  counted gp, and per-pool unit changes. The Unresolved row is computed from the preview (`unresolvedAfter`): this
+  suggestion leaves, so does every other open sale of the list whose missing units the preview pays (a set break pays all
+  its pieces: 4 → 0), and every sale that loses paired units and isn't open yet is added. "Leave unresolved" and input
+  choices are N → N−1.
+- `detail` and `preview` check an unchecked backlog guess first (`UnresolvedService.checked`), so its page shows the
+  engine's confidence and profit.
 - `rule` returns the rule text, how many past sales it matches and the profit delta if they were changed too (a
   `FUTURE_AND_PAST` preview). For dismiss rules it's the other open suggestions it would hide. The detail page shows it
   under "Always do this…" with an opt-in "Also change the earlier ones" checkbox. Pinned rows are never touched by rules
   (engine).
 - `older` gives the pre-2.0 backlog grouped by kind × age (under 90 days, 90 days to 1 year, over 1 year), with count, at
-  cost, worth now, sure count, examples, and bulk answers: "Use each guess" plus the answers every row in the group shares
-  (leave, Investments, Kept, Used up, Mark as gone). New screen: `UnresolvedOlderScreen`.
+  cost, worth now, sure count, examples, and bulk answers: "Use each sure guess", "Use each guess" plus the answers every
+  row in the group shares (leave, Investments, Kept, Used up, Mark as gone). New screen: `UnresolvedOlderScreen`.
+  Opening it starts the lazy checks; a group shows "checking N" until its guesses are checked, and its sure count and
+  "Use each sure guess (A of M) · profit X" are the batch check's numbers (what the click writes).
 - `resolved` gives "Resolved this month" with undo. New screen: `UnresolvedResolvedScreen`.
 - `actions(delegate)` supports `RESOLVE`: `acceptGuess`, `dismiss`, `acceptAllSure`, `applyChoice(…, always, alsoPast)`,
   `answerOlder`, `undoResolved`. Each returns a toast with undo. All other actions go to the delegate.
@@ -133,6 +158,102 @@ as decisions and survive restarts and sync.
 - **Chat**: `missingBuyHint()` is a `MissingBuyHint` for `LiveLoop.setMissingBuyHint`. The `[Flip]` line of a sale with a
   missing buy becomes "… missing buy, guess: from Kept +73M, fix it in the sidebar" once the detectors have seen the sale.
   The first line after a sale usually has no hint yet, because the detectors run after the ledger.
+
+## Lazy checks of backlog guesses
+
+Checking a sure guess is an engine preview on a copy of the ledger: about 70 ms on the largest corpus file, where the
+backlog has 532 recipe/decant guesses the detectors rate sure. Checking them all during the scan made the full pass
+almost 3× slower. Pre-2.0 guesses are listed and answered in bulk, rarely one by one, so they are checked only when
+needed.
+
+- **During the scan**, only live (2.0-era) sure guesses are checked (`UnresolvedService.verify`). Pre-2.0 ones keep the
+  detector's output. `publish` applies the cached checks (`withCheck`). A guess without one is shown as **"not checked
+  yet"**: confidence likely, `Suggestion.unchecked`, `UnresolvedRow.checking`. It is never sure, so it is in no sure
+  count and no sure button, and "Use each guess" never includes it.
+- **When a screen needs them:**
+  - **Older than 2.0 open** (`older()` calls `requestChecks(scope, false)` on every refresh): a background checker
+    checks the backlog in chunks of 8 (`CHECK_CHUNK`), most at stake first, taking the other guesses of the same item
+    along (one rescan serves them). Each chunk is a task on `flipping-unresolved` queued behind the passes, so a new
+    snapshot is scanned before the next chunk. Each check is its own engine command, so live fills run in between. After
+    each chunk the view is republished, and the sidebar's 1 s version poll refreshes the screen. It stops 5 s after the
+    screen's last refresh (`WATCH_NS`), so it only runs while the backlog is on screen.
+  - **A backlog detail or preview** (`checked(key)`): checked right away on the sidebar worker, then the view is
+    republished.
+  - **A bulk accept**: `checkSure` checks again before writing, as before (it reuses a cached check while its items
+    are unchanged).
+- **Counts while checks run.** A group shows "checking N" (cyan) and the screen says "Checking N guesses against your
+  ledger; sure ones are added as they pass." Its sure count and "Use each sure guess (A of M) · profit X" appear once
+  every guess of the group has its own check and the group's batch check (`sureBatch`, the same `checkSure` the click
+  applies) is done. So the button always shows what the click writes (review m1), and it grows as checks finish.
+- **Cache.** One entry per guess, keyed by key + estimate + unpaired units (one sale can get two suggestions under one
+  key). It holds the preview's profit and missing-units change and what keeps it from being sure. It depends on every
+  item of the guess's engine components (`LedgerEngine.components`), on every account: it is used while their
+  per-item signatures (the index rows and open lots that incremental passes compare) are what they were in the snapshot
+  the check was made against. That snapshot is never newer than what the preview ran on, so a trade that lands meanwhile
+  only causes another check. A catalog change (`rescan`) clears the cache; a full pass drops entries of guesses that are gone.
+- **The inbox stays eager.** Live sure guesses are few: on the corpus, 12 on the largest file's 30-day inbox and none on
+  the others, and a busy day adds a handful (see "Inbox per typical day"). The inbox's "Accept N sure guesses" is on the
+  Unresolved screen's first page, so it should be right as soon as the screen opens. Checking 12 guesses costs under 1 s
+  of the pass, in the background.
+
+**Measured** (`RealDataSureTest`, largest file, 179,429 orders, same machine, inline engine):
+
+| | before (eager, `v2/main` 5e799ffc) | after (lazy) |
+|---|---:|---:|
+| Full pass | 60.8 s | **25.0 s** |
+| Live checks in the pass | 553 (300 sure, 253 likely) | 12 (12 sure) |
+| First backlog page (20 guesses, most at stake) | in the pass | 8.0 s |
+| Rest of the backlog (512 guesses) | in the pass | 38.6 s, in chunks of 8 while the screen is open |
+| "Use each sure guess", whole backlog: batch check | 55.9 s | 27.8 s (one-guess checks reused) |
+| … what it writes | 121 of 279, +6.02M | 120 of 278, +33.2M |
+| … apply / undo | 56 s / 69.7 s | 22.5 s / 23.5 s, exact, rebuild 0 repairs |
+| Inbox "Accept N sure guesses": batch check | 22.7 s | 11.5 s: 2 of 11, +26.5M (same) |
+
+The other files: full pass 0.81 s / 0.24 s / 20 ms; their whole backlog checks in 4.2 s (257 guesses) and 0.14 s (39).
+The machine was busy with other builds during both runs, so the absolute times are noisy; the ratio held across three
+runs (full pass 23–29 s after).
+
+The backlog batch writes one guess fewer and +27M more than before: the dropped guess took units that another sale had
+paired, so that sale lost its buy and its profit left the total. A guess that unpairs another sale is now never sure
+(`problem` → `losesPairs`) and the batch never keeps one, so it is left for a look.
+
+Older numbers in this document (16.2 s full pass, 54 s) were measured on another run of the same machine; the before
+column above is the same run as the after column.
+
+### Every bulk button on the real files (review N5)
+
+`RealDataBulkTest` loads each corpus file as its own profile, checks the whole backlog, then clicks every bulk button
+the sidebar offers: the inbox's "Accept N sure guesses" and, for each "Older than 2.0" group, every answer it lists
+("Use each sure guess", "Use each guess", leave, Investments, Kept, Used up, Mark as gone…). It undoes each one before
+the next. For each click it asserts that nothing was refused, that what was written equals the check's preview and the
+ledger's profit change, that there are no new missing units and no new unknown profit, and that undo restores the exact
+ledger state.
+
+Everything passes on files 2–4 (63 clicks) and on every acc1 click that finished (30 clicks, all groups up to "long-held,
+90 days to 1 year"). Some numbers:
+
+| | rows | written | left for a look | written = preview | check + apply | undo |
+|---|---:|---:|---:|---|---:|---:|
+| acc1 inbox "Accept N sure guesses" | 11 | 2 | 9 | +26.5M | 15.4 s | 2.9 s |
+| acc1 missing buy > 1 year, "Use each guess" | 1,404 (128 with a guess) | 14 | 114 | +9.38M | 29.2 s | 2.5 s |
+| acc1 made from parts > 1 year, "Use each sure guess" | 7,532 (263 sure) | 113 | 150 | +27.2M | 23.0 s | 23.4 s |
+| acc1 made from parts > 1 year, leave | 7,532 | 7,532 | 0 | 0 | 63.2 s (835 s before the per-item rescan) | 48.3 s |
+| acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 57–124 s | 53–80 s |
+| acc2 made from parts, "Use each sure guess" | 1,648 (230 sure) | 35 | 195 | +6.96M | 0.7 s | 0.7 s |
+| acc3 long-held > 1 year, each answer | 95 | 95 | 0 | 0 / −1.93B | 0.3–0.6 s | 0.3–0.5 s |
+
+"Use each guess" now holds back a guess whose group preview would unpair a sale or add unknown profit. Before, the
+same button wrote the sure recipe guesses through the unchecked path: +43.6M against +4.45M shown, plus 10
+unknown-profit sales.
+
+**The largest long-held group does not finish in reasonable time.** acc1's "long-held over 1 year" group (the one the
+reviewer stopped at 1,339 rows): "Use each guess" got through check and apply, but its undo was still running when the
+run was stopped after 2 h 10 min. The time goes to the engine, not to Unresolved. `Ledger.onDecision` rematches the
+item (`rematch` → `rebuildLots`) for every decision of a batch. A component with hundreds of decisions on one item costs about
+decisions × lots per batch, and every later batch on that component replays them all. Each click on the same group got
+slower (57 s → 124 s on the 201-row group), probably because undone answers stay in the log as reverted decisions.
+This needs an engine fix (rematch once per batch, or per item at the end of `buildComponent`); it is outside this
+branch.
 
 ## Renders
 
@@ -158,9 +279,9 @@ LEDGER_DATA_DIR=…/scratch/v2-poc/data LEDGER_CACHE_DIR=…/scratch/v2-poc/anal
 |---|---|
 | Full pass, all 4 accounts | **16.2 s** for 3,015 account+items (4,018 item loads, 14.8 s of it loading); suggestions retained ~50 MB |
 | Incremental pass after one day of the largest account (50 lines) | **0.9–1.7 s** |
-| Engine check of sure guesses (review B5, `RealDataSureTest`) | largest account: 553 checked (300 stay sure), full pass 16 s → 54 s; others 3.2 s, 0.2 s, 15 ms |
-| Accept the sure guesses, largest account's inbox (11) | batch check 18.5 s: 2 accepted, 9 need a look; written +26.5M = preview; rebuild 0 repairs; undo exact |
-| "Use each sure guess" over each backlog | largest: 121 of 279, +6.02M = preview, 8,316 fewer missing units, apply 57 s, undo 69 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
+| Engine check of sure guesses (review B5, `RealDataSureTest`) | live guesses in the pass, backlog lazily (see "Lazy checks of backlog guesses"): largest account full pass 25.0 s with 12 checks (was 60.8 s with 553); first backlog page 8.0 s, the other 512 in 38.6 s; others 0.81 s, 0.24 s, 20 ms |
+| Accept the sure guesses, largest account's inbox (11) | batch check 11.5 s: 2 accepted, 9 need a look; written +26.5M = preview; rebuild 0 repairs; undo exact |
+| "Use each sure guess" over each backlog | largest: 120 of 278, +33.2M = preview, 8,314 fewer missing units, check 27.8 s, apply 22.5 s, undo 23.5 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
 
 Loading dominates. On the plugin's real store the loads are memory-mapped segment reads. The pass runs once per start,
 off the ledger thread at min priority. After that, only changed items are rescanned.
