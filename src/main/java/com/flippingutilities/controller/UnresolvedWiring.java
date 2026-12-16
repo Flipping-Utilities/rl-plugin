@@ -15,7 +15,6 @@ import java.util.function.IntFunction;
 import java.util.function.ToLongFunction;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.config.ConfigManager;
-import net.runelite.client.game.ItemStats;
 
 /**
  * W4 (Unresolved) over the running ledger: one {@link UnresolvedService} per 2.0 runtime, started once its ledger
@@ -37,7 +36,7 @@ final class UnresolvedWiring
 		/** W11's hook for the [Flip] chat line ({@code LiveLoop.setMissingBuyHint}); null clears it. */
 		void missingBuyHint(MissingBuyHint hint);
 
-		/** GE buy limit, or null when unknown. */
+		/** GE buy limit, or null when unknown (any thread: the detectors call it on theirs). */
 		Integer limit(int itemId);
 
 		long lastSeen();
@@ -63,15 +62,9 @@ final class UnresolvedWiring
 				@Override
 				public Integer limit(int itemId)
 				{
-					try
-					{
-						ItemStats s = plugin.getItemManager().getItemStats(itemId);
-						return s == null || s.getGeLimit() <= 0 ? null : s.getGeLimit();
-					}
-					catch (RuntimeException e)
-					{
-						return null;
-					}
+					// the item manager needs the client thread; the live snapshot keeps the limits it learned
+					com.flippingutilities.v2.live.LimitInfo l = plugin.getLiveLoop().snapshot().limit(itemId);
+					return l == null || l.getLimit() <= 0 ? null : l.getLimit();
 				}
 
 				@Override
