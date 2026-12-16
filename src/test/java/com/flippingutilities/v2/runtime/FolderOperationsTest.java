@@ -55,16 +55,27 @@ public class FolderOperationsTest extends MultiClientFixture
 		b.rt.read(() -> null).join();
 		settle();
 		assertEquals(Long.valueOf(5), filled(a.rt, A).get("before-redo"));
+		// recorded by B but not journaled yet when the redo starts: journaled during the wait
+		now.addAndGet(60_000);
+		b.rt.observe(A, trade("just-before-redo", true, 2, 20_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		b.rt.read(() -> null).join();
 
 		assertTrue("redo goes through with another client open", a.rt.redo(A).join());
 		assertTrue(folderAside(".redo-"));
 		assertTrue("the writer's 1.x saves the account until it is set up again", a.calls.contains("giveBack " + nameA + " true"));
 		assertTrue("the redo starts from a v1 file holding every trade", v1Offers(root.resolve(nameA + ".json")).contains("before-redo"));
+		assertTrue("what was journaled during the wait is in it too", v1Offers(root.resolve(nameA + ".json")).contains("just-before-redo"));
 
 		// B is still logged in: an offer meanwhile waits for the account to be set up again
 		now.addAndGet(60_000);
 		b.rt.observe(A, trade("during-redo", true, 4, 40_000, now.get()), now.get(), now.get(), Quality.LIVE);
 		b.rt.read(() -> null).join();
+		await("B gives the account back to its 1.x, which reloads the file", () ->
+		{
+			b.rt.syncNow().join();
+			return b.calls.contains("giveBack " + nameA + " true");
+		});
+		assertTrue("B's offers waited in the plugin meanwhile", b.calls.contains("pauseOffers"));
 		String file = nameA + ".json";
 		await("redo wizard", () -> a.rt.statuses().get(file) != null
 			&& a.rt.statuses().get(file).getState() == MigrationStatus.State.WIZARD);

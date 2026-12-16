@@ -101,6 +101,19 @@ public final class V2Runtime implements AutoCloseable
 		void beforeV1Write(String displayName);
 
 		/**
+		 * GE offers wait in the plugin, seen by neither 1.x nor 2.0, until {@link #resumeOffers} or a
+		 * {@link #giveBack} with reload (another client moves the folder of the account logged in here).
+		 */
+		default void pauseOffers()
+		{
+		}
+
+		/** The paused offers go through 1.x and 2.0, oldest first. */
+		default void resumeOffers()
+		{
+		}
+
+		/**
 		 * Before 2.0 writes an account's v1 file: copies what only the running 1.x keeps (slot timers, session time,
 		 * osrs.cloud sync marks) into {@code target}. Ledger thread.
 		 */
@@ -205,6 +218,8 @@ public final class V2Runtime implements AutoCloseable
 	private AccountLock primaryLock;
 	/** This client is the profile's writer. Written on the ledger thread. */
 	private volatile boolean primary;
+	/** The writer is letting go (guarded by roleLock): no upgrade may start. */
+	private boolean demoting;
 	/** A fast tick is queued or running on the ledger thread (they never pile up). */
 	private final java.util.concurrent.atomic.AtomicBoolean fastQueued = new java.util.concurrent.atomic.AtomicBoolean();
 	/** Followers: the last {@link #JOURNAL_SEQ} seen and when every journal was last read. Ledger thread. */
@@ -218,8 +233,10 @@ public final class V2Runtime implements AutoCloseable
 	/** Times this client became the writer / let it go (status, tests). */
 	private final AtomicLong promotions = new AtomicLong();
 	private final AtomicLong demotions = new AtomicLong();
-	/** Accounts closed here while the writer moves their folder (value: logged in here then). Ledger thread. */
-	private final Map<String, Boolean> suspended = new HashMap<>();
+	/** Accounts closed here while the writer moves their folder (value: the closed runtime). Ledger thread. */
+	private final Map<String, AccountRuntime> suspended = new HashMap<>();
+	/** This client's offers wait in the plugin while the account logged in here is suspended ({@link Host#pauseOffers}). */
+	private boolean offersPaused;
 	/** What the user should know about each account's storage (ledger thread writes, any thread reads). */
 	private final Map<String, Notice> notices = new ConcurrentHashMap<>();
 
@@ -749,7 +766,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		// the client that started a folder operation doesn't write any more: it finished or died
 		deleteFolderOp(false);
-		suspended.clear();
+		endSuspensions(profile.accounts());
 		for (String hash : profile.accounts())
 		{
 			if (!accounts.containsKey(hash))
@@ -775,20 +792,40 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		engine.setReadOnly(false);
-		for (AccountRuntime a : accounts.values())
+		try
 		{
-			// what the reopen reads isn't followed again
-			try
+			for (AccountRuntime a : accounts.values())
 			{
-				a.store.skipToEnd();
+				// what the reopen reads isn't followed again
+				try
+				{
+					a.store.skipToEnd();
+				}
+				catch (IOException e)
+				{
+					log.debug("couldn't advance the follow position of {}", a.hash, e);
+				}
+				catchUpLogged(a);
 			}
-			catch (IOException e)
-			{
-				log.debug("couldn't advance the follow position of {}", a.hash, e);
-			}
-			catchUpLogged(a);
+			engine.open().join();
 		}
-		engine.open().join();
+		catch (RuntimeException e)
+		{
+			// the engine couldn't read the journals: let the role go again (retried at the next tick, maybe elsewhere)
+			log.warn("couldn't take over writing the profile's history", e);
+			for (AccountRuntime a : accounts.values())
+			{
+				a.dropWriterLease();
+			}
+			engine.setReadOnly(true);
+			synchronized (roleLock)
+			{
+				primary = false;
+			}
+			primaryLock.releaseLease(this);
+			seenSeq = null;
+			return false;
+		}
 		for (AccountRuntime a : accounts.values())
 		{
 			a.attach(engine);
@@ -826,6 +863,8 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return false;
 			}
+			// no upgrade may start from here on (it checks under the same lock)
+			demoting = true;
 		}
 		consumeInboxes();
 		try
@@ -840,6 +879,7 @@ public final class V2Runtime implements AutoCloseable
 		synchronized (roleLock)
 		{
 			primary = false;
+			demoting = false;
 		}
 		for (AccountRuntime a : accounts.values())
 		{
@@ -1075,10 +1115,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (!onDisk.contains(a.hash))
 			{
-				// moved aside by the writer (Redo setup, a restore in progress)
+				// moved aside by the writer (Redo setup) without this client seeing the folder operation in time
 				accounts.remove(a.hash);
 				a.close();
 				profile.closeAccount(a.hash);
+				giveBackAfterRedo(a);
 				vanished = true;
 			}
 		}
@@ -1267,7 +1308,15 @@ public final class V2Runtime implements AutoCloseable
 		accounts.remove(a.hash);
 		a.close();
 		profile.closeAccount(a.hash);
-		suspended.put(a.hash, playing);
+		suspended.put(a.hash, a);
+		if (playing && !offersPaused)
+		{
+			// offers wait in the plugin, before 1.x and 2.0 see them: if the folder doesn't come back (Redo setup),
+			// 1.x reloads the file the writer wrote and gets them then (an offer 1.x took in before would be dropped by
+			// that reload)
+			offersPaused = true;
+			host.pauseOffers();
+		}
 		log.info("account {}: another RuneLite client moves its folder; closed here meanwhile", a.hash);
 		changed();
 	}
@@ -1288,7 +1337,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (!onDisk.contains(hash) || accounts.containsKey(hash))
 			{
-				continue; // gone for good (Redo setup: upgraded again later, then followed as a new account)
+				continue; // gone for good (Redo setup: endSuspensions gives it back to 1.x)
 			}
 			try
 			{
@@ -1311,7 +1360,7 @@ public final class V2Runtime implements AutoCloseable
 				return;
 			}
 		}
-		suspended.clear();
+		endSuspensions(onDisk);
 		engine.open().join();
 		for (AccountRuntime a : accounts.values())
 		{
@@ -1331,6 +1380,42 @@ public final class V2Runtime implements AutoCloseable
 		}
 		replayHeld();
 		changed();
+	}
+
+	/**
+	 * The folder operations are over. An account whose folder didn't come back (Redo setup moved it aside) goes back to
+	 * this client's 1.x, which reloads the v1 file the writer wrote last and saves what it records until the account is
+	 * set up again (then it is followed as a new account and handed over again). Paused offers go through then.
+	 */
+	private void endSuspensions(List<String> onDisk)
+	{
+		for (Map.Entry<String, AccountRuntime> e : suspended.entrySet())
+		{
+			if (!onDisk.contains(e.getKey()))
+			{
+				// offers that reached 2.0 before the pause stay held: recorded when the account is set up again
+				giveBackAfterRedo(e.getValue());
+			}
+		}
+		suspended.clear();
+		if (offersPaused)
+		{
+			offersPaused = false;
+			host.resumeOffers();
+		}
+	}
+
+	/** An account the writer moved aside: this client's 1.x writes it again, from the file the writer wrote last. */
+	private void giveBackAfterRedo(AccountRuntime a)
+	{
+		if (a.handedOver)
+		{
+			// reloads, then lets the paused offers through
+			giveBack(a, true);
+			offersPaused = false;
+		}
+		log.info("account {} was moved aside by another RuneLite client (Redo setup); 1.x records it until it is set up "
+			+ "again", a.hash);
 	}
 
 	/** Offers seen while their account was closed here (a folder operation, an upgrade elsewhere) are recorded now. */
@@ -1441,7 +1526,9 @@ public final class V2Runtime implements AutoCloseable
 		{
 			log.warn("account {} couldn't be opened again; 1.x saves it for the rest of the session", hash, e);
 			accounts.remove(hash);
-			giveBack(old, false);
+			// the v1 file was written just before the folder operation: 1.x reads it back (its own loaded copy can lack
+			// what other clients recorded)
+			giveBack(old, true);
 			changed();
 			return null;
 		}
@@ -1688,6 +1775,9 @@ public final class V2Runtime implements AutoCloseable
 			{
 				folderOperation(a, () ->
 				{
+					// what other clients recorded during the wait goes into the v1 file too: trades after the backup
+					// come back from it
+					a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
 					a.close();
 					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
 				});
@@ -2514,7 +2604,7 @@ public final class V2Runtime implements AutoCloseable
 		long orders = base.getResult().getOrders();
 		synchronized (roleLock)
 		{
-			if (!primary)
+			if (!primary || demoting)
 			{
 				// another client writes the profile now: it upgrades the file
 				throw new IllegalStateException("Another RuneLite client writes this profile; the upgrade runs there");
@@ -2785,6 +2875,12 @@ public final class V2Runtime implements AutoCloseable
 				// the account is dropped only once its folder moved (review N1)
 				folderOperation(a, () ->
 				{
+					// the redo starts from the v1 file: it must hold what other clients recorded during the wait
+					a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
+					if (!a.v1.isCurrent())
+					{
+						throw new IOException(a.v1.fileName() + " doesn't hold the trades recorded meanwhile");
+					}
 					a.close();
 					profile.closeAccount(hash);
 					AtomicFiles.moveDirectory(dir, aside);

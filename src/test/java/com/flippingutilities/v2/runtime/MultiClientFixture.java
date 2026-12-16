@@ -160,6 +160,18 @@ abstract class MultiClientFixture
 			}
 
 			@Override
+			public void pauseOffers()
+			{
+				c.calls.add("pauseOffers");
+			}
+
+			@Override
+			public void resumeOffers()
+			{
+				c.calls.add("resumeOffers");
+			}
+
+			@Override
 			public SelfCheckMetrics metrics()
 			{
 				return metrics;

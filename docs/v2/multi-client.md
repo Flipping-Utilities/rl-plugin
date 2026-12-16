@@ -109,12 +109,14 @@ within 2 s. Trades missing from it are held, never deleted: "Keep them" writes t
 with the transactions they count in, to delete trade by trade (review m3).
 
 **Redo setup and Restore (folder operations, reviews N1 and N2).** The writer writes `folder-op` and bumps the seq.
-Every other client closes that account at its next tick: the player flushes into the inbox, and new offers wait in
-memory. After 1.5 s the writer journals the inbox once more and moves the folder (`AtomicFiles.moveDirectory`
-retries for 3 s, because Windows refuses to rename a folder with an open file). The account is dropped only after
-the move succeeded. If the move fails, the writer reopens the account as it was, and if even that fails, the v1 file
-goes back to 1.x. No account is ever left recorded by neither. When the marker goes, the other clients reopen the
-account and record the offers that waited.
+Every other client closes that account at its next tick: the player flushes into the inbox, and new GE offers are
+paused in the plugin (`Host.pauseOffers`). After 1.5 s the writer journals the inbox once more, writes the v1 file
+(Redo then checks that the file holds every trade), and moves the folder (`AtomicFiles.moveDirectory` retries for
+3 s, because Windows refuses to rename a folder with an open file). The account is dropped only after the move
+succeeded. If the move fails, the writer reopens the account as it was. If even that fails, the v1 file goes back to
+1.x, which reloads it. No account is ever left recorded by neither. When the marker goes, the other clients reopen
+the account and let the paused offers through (Restore). If the folder is gone (Redo), each client's 1.x reloads the
+file and records the account until it is set up again.
 
 **osrs.cloud sync (review m4).** A pull holds back only the trades of accounts 2.0 writes, and remembers where to
 pull them again from (`SyncCursor.heldFrom`). Other accounts' trades keep flowing.
@@ -171,8 +173,13 @@ second client in the same JVM is refused a lock exactly like a second process.
   Restore, Redo, confirmations and held deletions move the writer role to the client where they're made first.
 - A choice in a follower waits for the hand-off (usually 0.5 to 2 s; it fails after 10 s).
 - A trade made in a follower shows in its own sidebar after about a second (journaled by the writer, then followed).
-- Offers seen during a Redo or Restore wait in memory only, for at most a few seconds. A crash at exactly that moment
-  loses them from 2.0 (1.x still has them, and the next re-import brings them back).
+- During a Redo or Restore, the other clients pause GE offers in the plugin for a few seconds. If the folder comes
+  back (Restore), they go through 2.0. If not (Redo setup), that client's 1.x reloads the file the writer wrote and
+  records the account until it is set up again. An offer that reached 2.0 just before the pause waits in memory
+  until then; a client closed meanwhile loses it from 2.0 (1.x has it).
+- A client whose inbox writes keep failing (a full disk) gives the account back to its own 1.x, which saves its
+  loaded copy. The writer imports it, and trades only other clients recorded may then show as held deletions ("Keep
+  them" restores them).
 - Classic mode in one client while others run 2.0, and 2.0 alongside an older 2.0 build, are not tested.
 - A follower notices an account state change (confirmation, v1 link) within 10 s, and a journal change without a
   seq bump within 60 s.
