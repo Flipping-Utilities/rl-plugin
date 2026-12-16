@@ -51,9 +51,35 @@ public class MigrationCorpusTest
 		}
 	}
 
+	/**
+	 * The fuzz part: generated 1.x files with every quirk the generator knows (duplicates, partial offers, cancels,
+	 * recipe flips, stale data...) convert in every mode under the same invariants. No corpus needed.
+	 */
+	@Test
+	public void fuzzFilesEveryMode() throws Exception
+	{
+		int files = Integer.getInteger("w3.fuzz", 24);
+		for (int seed = 1; seed <= files; seed++)
+		{
+			com.flippingutilities.v2.fixtures.V1FuzzGenerator.Result r =
+				com.flippingutilities.v2.fixtures.V1FuzzGenerator.generate(seed, 40 + seed * 17);
+			for (MigrationMode mode : MigrationMode.values())
+			{
+				Path root = Files.createTempDirectory("w3-fuzz-");
+				String name = "Fuzz" + seed;
+				Files.write(root.resolve(name + ".json"), r.json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+				run(root, name, mode);
+			}
+		}
+	}
+
 	static Map<String, Long> run(String name, MigrationMode mode) throws Exception
 	{
-		Path root = MigrationCorpus.rootWith(name);
+		return run(MigrationCorpus.rootWith(name), name, mode);
+	}
+
+	static Map<String, Long> run(Path root, String name, MigrationMode mode) throws Exception
+	{
 		Path v1 = root.resolve(name + ".json");
 		byte[] before = sha(v1);
 		long mtime = Files.getLastModifiedTime(v1).toMillis();

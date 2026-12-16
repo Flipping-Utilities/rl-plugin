@@ -355,9 +355,22 @@ public final class MigrationBuild implements V1Converter.Extra
 		return f;
 	}
 
+	/** Ids handed out by this build: every record gets its own, even from a v1 file that repeats an offer. */
+	private final java.util.Set<String> usedIds = new java.util.HashSet<>();
+
+	/**
+	 * A stable id for a record of this build. A v1 history can hold the same offer twice (a duplicated snapshot, which
+	 * 1.x counts twice): the repeat gets "|2", "|3"… so two records never share an id (the engine keys by id, and a
+	 * second line with the same id would replace the first while both stayed in the period totals).
+	 */
 	private String id(String kind, String key)
 	{
-		return kind + "-" + UUID.nameUUIDFromBytes((account + "|" + key).getBytes(StandardCharsets.UTF_8));
+		String id = kind + "-" + UUID.nameUUIDFromBytes((account + "|" + key).getBytes(StandardCharsets.UTF_8));
+		for (int n = 2; !usedIds.add(id); n++)
+		{
+			id = kind + "-" + UUID.nameUUIDFromBytes((account + "|" + key + "|" + n).getBytes(StandardCharsets.UTF_8));
+		}
+		return id;
 	}
 
 	// ------------------------------------------------------------------ hybrid: frozen v1 results
