@@ -65,6 +65,11 @@ Implement `UnresolvedSource` (`unresolved`, `detail`, `preview`) and the RESOLVE
 `acceptAllSure`, `applyChoice`). Confidence uses `v2.model.Confidence`. `UnresolvedSnapshot.newCount` drives the red
 dot on the Profit tab.
 
+Done in W4 (`v2.unresolved.UnresolvedSidebar`, see [w4-unresolved.md](w4-unresolved.md)). It also added default
+methods: `UnresolvedSource.older/resolved/rule/markSeen` and `SidebarActions.applyChoice(…, alsoPast)`, `answerOlder`,
+`undoResolved`, with two screens (`UnresolvedOlderScreen`, `UnresolvedResolvedScreen`). Wrap the ledger source and the
+actions with `sidebar.ledger(…)` / `sidebar.actions(…)` to get the Profit tile counts and History inline fixes.
+
 ### For W11 (live)
 
 The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:

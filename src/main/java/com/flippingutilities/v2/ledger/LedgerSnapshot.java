@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -18,7 +19,11 @@ import lombok.Value;
 public class LedgerSnapshot
 {
 	public static final LedgerSnapshot EMPTY = new LedgerSnapshot(0, 0, 0, Collections.emptyMap(), Collections.emptyMap(),
-		Collections.emptyList(), Collections.emptyMap(), Collections.emptyMap(), Collections.emptyList(), Collections.emptyList());
+		Collections.emptyList(), Collections.emptyMap(), Collections.emptyMap(), Collections.emptyList(), Collections.emptyList(),
+		Collections.emptyMap(), Collections.emptyList());
+
+	/** Columns of {@link #activity}. */
+	public static final int ACT_COUNT = 0, ACT_MISSING_QTY = 1, ACT_MISSING_PROCEEDS = 2, ACT_LAST_MONTH = 3;
 
 	long generation;
 	long computedAt;
@@ -36,6 +41,16 @@ public class LedgerSnapshot
 	List<SuggestionRecord> suggestions;
 	/** Active transactions of the hot window (recent months), oldest first. */
 	List<TransactionRecord> recent;
+	/**
+	 * account → item → {transactions, missing-buy units, their sale value, last UTC epoch month with either}, from the
+	 * index (whole history). Lets W4's detectors pick the items to load one at a time without reading the journals.
+	 */
+	Map<String, Map<Integer, long[]>> activity;
+	/**
+	 * Active (not reverted) answers, dismissals and standing rules, latest version per id, in arrival order. W4 reads
+	 * them to hide dismissed suggestions, apply dismiss rules and list what was resolved.
+	 */
+	List<DecisionRecord> answers;
 
 	public LedgerPosition position(String account, int itemId)
 	{

@@ -13,6 +13,12 @@ public interface Nav
 
 	void openUnresolvedDetail(String key);
 
+	/** The pre-2.0 backlog, answered in bulk. */
+	void openUnresolvedOlder();
+
+	/** Answers given this month, with undo. */
+	void openUnresolvedResolved();
+
 	void openSwap(int itemId, String itemName, String historyKey);
 
 	void openAbout();

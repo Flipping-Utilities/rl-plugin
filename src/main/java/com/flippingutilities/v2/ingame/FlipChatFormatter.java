@@ -27,10 +27,17 @@ public final class FlipChatFormatter
 
 	public static String flipText(String itemName, SaleResult sale, long sessionProfit)
 	{
+		return flipText(itemName, sale, sessionProfit, null);
+	}
+
+	/** @param hint W4's guess for a missing buy ("guess: from Kept +73M"), or null */
+	public static String flipText(String itemName, SaleResult sale, long sessionProfit, String hint)
+	{
 		StringBuilder sb = new StringBuilder(PREFIX).append(itemName).append(" ×").append(LiveFormat.exact(sale.totalQty())).append(' ');
 		if (sale.getMatchedQty() == 0)
 		{
-			sb.append("sold ").append(LiveFormat.gp(sale.getUnmatchedRevenue())).append(" · missing buy, fix it in the sidebar");
+			sb.append("sold ").append(LiveFormat.gp(sale.getUnmatchedRevenue())).append(" · missing buy, ")
+				.append(hint == null ? "" : hint + ", ").append("fix it in the sidebar");
 			return sb.toString();
 		}
 		sb.append(LiveFormat.signedExact(sale.getProfit())).append(" (");
@@ -68,6 +75,12 @@ public final class FlipChatFormatter
 	/** The chat message with the game's colours: item name highlighted, profit green/red. */
 	public static String flipMessage(String itemName, SaleResult sale, long sessionProfit)
 	{
+		return flipMessage(itemName, sale, sessionProfit, null);
+	}
+
+	/** @param hint W4's guess for a missing buy, or null */
+	public static String flipMessage(String itemName, SaleResult sale, long sessionProfit, String hint)
+	{
 		ChatMessageBuilder b = new ChatMessageBuilder()
 			.append(ChatColorType.HIGHLIGHT).append(PREFIX)
 			.append(ChatColorType.NORMAL).append(itemName + " ×" + LiveFormat.exact(sale.totalQty()) + " ");
@@ -75,7 +88,7 @@ public final class FlipChatFormatter
 		{
 			b.append("sold " + LiveFormat.gp(sale.getUnmatchedRevenue()) + " · ")
 				.append(java.awt.Color.RED, "missing buy")
-				.append(ChatColorType.NORMAL).append(", fix it in the sidebar");
+				.append(ChatColorType.NORMAL).append(", " + (hint == null ? "" : hint + ", ") + "fix it in the sidebar");
 			return b.build();
 		}
 		b.append(sale.getProfit() >= 0 ? new java.awt.Color(0x00, 0x80, 0x00) : java.awt.Color.RED, LiveFormat.signedExact(sale.getProfit()))

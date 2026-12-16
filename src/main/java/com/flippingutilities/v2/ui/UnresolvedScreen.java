@@ -48,7 +48,14 @@ public class UnresolvedScreen extends Screen
 	private final Stack older = new Stack(Theme.GAP);
 	private final Txt olderCount = Txt.small("", Theme.DIM);
 	private final Txt resolvedCount = Txt.small("", Theme.DIM).right();
+	private final WrapText status = WrapText.small("", Theme.CYAN);
+	private final FlatButton showSmaller = FlatButton.link("", null);
 	private UnresolvedSnapshot snapshot = UnresolvedSnapshot.EMPTY;
+	private boolean showAll;
+	private boolean markSeen;
+	/** The inbox shows sales of at least this much, or the top {@link #INBOX_TOP}; the rest is one click away. */
+	static final long INBOX_MIN_GP = 1_000_000L;
+	static final int INBOX_TOP = 10;
 
 	public UnresolvedScreen(SidebarController ctl, Nav nav)
 	{
@@ -59,6 +66,7 @@ public class UnresolvedScreen extends Screen
 
 		info.add(infoText);
 		body.add(info);
+		body.add(status);
 		acceptSure.onClick(() -> ctl.act(() -> ctl.sources().getActions().acceptAllSure(ctl.scope())));
 		body.add(acceptSure);
 		JPanel ok = Ui.row(new JLabel(Glyph.CHECK.icon(14, Theme.GREEN)), WrapText.small("All caught up. Every sale this month has a known cost.", Theme.TEXT), null, 6);
@@ -74,9 +82,14 @@ public class UnresolvedScreen extends Screen
 			groups.put(k, g);
 			body.add(g);
 		}
+		showSmaller.onClick(() ->
+		{
+			showAll = true;
+			bind(snapshot);
+		});
+		body.add(showSmaller);
 		older.add(Ui.row(Txt.regular("Older than 2.0", Theme.LIGHT), olderCount, null, 6));
-		JPanel bulk = linkRow("Sort out in bulk, by kind and age", null,
-			() -> nav.say("Pre-2.0 sales stay as 1.x counted them. Bulk sorting comes with the history review"));
+		JPanel bulk = linkRow("Sort out in bulk, by kind and age", null, nav::openUnresolvedOlder);
 		older.add(bulk);
 		body.add(older);
 		Stack done = new Stack(Theme.GAP);
@@ -85,7 +98,8 @@ public class UnresolvedScreen extends Screen
 		resolved.setOpaque(true);
 		resolved.setBackground(Theme.CARD);
 		resolved.setBorder(new EmptyBorder(5, 6, 5, 6));
-		resolved.setToolTipText("Answers you gave this month; undo any of them from the item's History");
+		resolved.setToolTipText("Answers you gave this month; undo any of them");
+		Ui.clickable(resolved, Theme.CARD, nav::openUnresolvedResolved);
 		done.add(resolved);
 		body.add(done);
 	}
@@ -106,6 +120,15 @@ public class UnresolvedScreen extends Screen
 		ctl.load("unresolved", () -> ctl.sources().getUnresolved().unresolved(ctl.scope()), this::bind);
 	}
 
+	/** Opened from the tile or the badge: shows what's new this time, then counts "new" from now. */
+	void opened()
+	{
+		showAll = false;
+		markSeen = true;
+		scrollTop();
+		refresh();
+	}
+
 	void bind(UnresolvedSnapshot s)
 	{
 		snapshot = s;
@@ -114,13 +137,38 @@ public class UnresolvedScreen extends Screen
 		info.setVisible(!clear);
 		infoText.segs(java.util.Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.YELLOW),
 			Seg.of(" of sales aren't counted in profit until these are sorted out.", Theme.TEXT)));
+		if (markSeen)
+		{
+			markSeen = false;
+			ctl.load("unresolvedSeen", () ->
+			{
+				ctl.sources().getUnresolved().markSeen(ctl.scope());
+				return Boolean.TRUE;
+			}, b -> { });
+		}
+		status.setVisible(s.isScanning() || s.getBulkProgress() != null);
+		status.rich(s.getBulkProgress() != null ? s.getBulkProgress() : s.isScanning() ? "Still checking your history; more may show up." : "");
 		long sure = s.sureCount();
 		acceptSure.setVisible(sure > 0 && ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE));
 		acceptSure.setText("Accept " + sure + " sure " + (sure == 1 ? "guess" : "guesses") + (s.getSureWhat() == null ? "" : " (" + s.getSureWhat() + ")"));
 		caughtUp.setVisible(clear);
+		java.util.Set<String> inbox = inbox(s.getRows());
+		int smaller = 0;
+		long smallerGp = 0;
+		for (UnresolvedRow r : s.getRows())
+		{
+			if (!showAll && !inbox.contains(r.getKey()))
+			{
+				smaller++;
+				smallerGp += r.getGp();
+			}
+		}
+		showSmaller.setVisible(smaller > 0);
+		showSmaller.setText("Show " + smaller + " smaller (" + UiFormat.gp(smallerGp) + ")");
 		for (Map.Entry<UnresolvedKind, Group> e : groups.entrySet())
 		{
 			List<UnresolvedRow> rows = s.getRows().stream().filter(r -> r.getKind() == e.getKey())
+				.filter(r -> showAll || inbox.contains(r.getKey()))
 				.sorted(Comparator.comparingLong(UnresolvedRow::getGp).reversed().thenComparing(UnresolvedRow::getKey))
 				.collect(Collectors.toList());
 			e.getValue().bind(rows);
@@ -129,6 +177,27 @@ public class UnresolvedScreen extends Screen
 		olderCount.text(UiFormat.exact(s.getOlderCount()));
 		resolvedCount.text(UiFormat.exact(s.getResolvedThisMonth()));
 		body.revalidate();
+	}
+
+	/** High impact first: rows of at least {@link #INBOX_MIN_GP}, or the {@link #INBOX_TOP} biggest. */
+	static java.util.Set<String> inbox(List<UnresolvedRow> rows)
+	{
+		List<UnresolvedRow> byGp = new ArrayList<>(rows);
+		byGp.sort(Comparator.comparingLong(UnresolvedRow::getGp).reversed().thenComparing(UnresolvedRow::getKey));
+		java.util.Set<String> out = new java.util.HashSet<>();
+		for (int i = 0; i < byGp.size(); i++)
+		{
+			if (i < INBOX_TOP || byGp.get(i).getGp() >= INBOX_MIN_GP)
+			{
+				out.add(byGp.get(i).getKey());
+			}
+		}
+		return out;
+	}
+
+	FlatButton showSmallerButton()
+	{
+		return showSmaller;
 	}
 
 	Group group(UnresolvedKind k)

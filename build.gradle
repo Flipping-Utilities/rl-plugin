@@ -105,6 +105,22 @@ tasks.register('ledgerData', Test) {
         showStandardStreams = true
     }
 }
+// Opt-in W4 detector runs on real v1 files (read-only; aggregates only):
+//   LEDGER_DATA_DIR=<dir with v1 account json> LEDGER_CACHE_DIR=<wiki mapping/latest cache> LEDGER_OUT=<report> ./gradlew unresolvedData
+tasks.register('unresolvedData', Test) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    filter {
+        includeTestsMatching 'com.flippingutilities.v2.unresolved.RealData*'
+    }
+    outputs.upToDateWhen { false }
+    maxHeapSize = '6g'
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = true
+    }
+}
 tasks.register('renderItemView', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.ui.itemview.ItemViewRenderHarness'
@@ -114,4 +130,10 @@ tasks.register('renderSidebar', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.SidebarV2Preview'
     args project.findProperty('out') ?: "docs/v2/renders/w5"
+}
+
+tasks.register('renderUnresolved', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'
+    args project.findProperty('out') ?: "docs/v2/renders/w4"
 }
