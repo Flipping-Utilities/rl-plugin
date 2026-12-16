@@ -68,6 +68,8 @@ public class SlotActivityTimer
 	//Index of the slot widget from left to right, top to bottom. (0-7)
 	@Getter
 	private int slotIndex;
+	/** When the slot last got a fill or change (the 2.0 slot overlay reads it for "idle" and "last fill"). */
+	@Getter
 	private Instant lastUpdate;
 	public Instant tradeStartTime;
 	public OfferEvent currentOffer;

@@ -65,6 +65,25 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     // Hover state for horizontal price line indicator
     private Integer hoveredPriceY;
 
+    /** 2.0 chart lines: average cost, break-even (your offer is {@link #offerPrice}). */
+    @lombok.Value
+    public static class ReferenceLine {
+        long price;
+        String label;
+        java.awt.Color color;
+    }
+
+    /** One of your fills: when, at what price, buy or sell. */
+    @lombok.Value
+    public static class FillDot {
+        long timeSeconds;
+        long price;
+        boolean buy;
+    }
+
+    private List<ReferenceLine> referenceLines = java.util.Collections.emptyList();
+    private List<FillDot> fillDots = java.util.Collections.emptyList();
+
     public TimeSeriesChart(ChartConfig config) {
         this.config = config;
         this.tickCalculator = new TickIntervalCalculator();
@@ -96,7 +115,9 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
         drawGrid(g2d, bounds, priceRange);
         drawDataSeries(g2d, bounds, priceRange, filteredData);
+        drawFillDots(g2d, bounds, priceRange, filteredData);
         drawOfferLine(g2d, bounds, priceRange);
+        drawReferenceLines(g2d, bounds, priceRange);
         drawTimeLabels(g2d, bounds);
         drawHoverLine(g2d, bounds, filteredData);
         drawHorizontalPriceLine(g2d, bounds, priceRange);
@@ -166,6 +187,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         if (!fitToData && offerPrice > 0) {
             maxPrice = Math.max(maxPrice, offerPrice);
             minPrice = Math.min(minPrice, offerPrice);
+        }
+        if (!fitToData) {
+            for (ReferenceLine line : referenceLines) {
+                maxPrice = Math.max(maxPrice, line.getPrice());
+                minPrice = Math.min(minPrice, line.getPrice());
+            }
         }
 
         return new PriceRange(minPrice, maxPrice);
@@ -659,5 +686,84 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         // Draw price label at right edge of chart
         g2d.setColor(CustomColors.CHART_ACCENT);
         g2d.drawString(priceText, bounds.getRightEdge() - textWidth - LABEL_PADDING, lineY - 2);
+    }
+
+    /** 2.0: average cost / break-even lines (drawn like the offer line, in their own colour, label on the right). */
+    public void setReferenceLines(List<ReferenceLine> lines) {
+        this.referenceLines = lines == null ? java.util.Collections.emptyList() : lines;
+    }
+
+    /** 2.0: your fills of this item, drawn as dots (green buys, orange sells). */
+    public void setFillDots(List<FillDot> dots) {
+        this.fillDots = dots == null ? java.util.Collections.emptyList() : dots;
+    }
+
+    private void drawReferenceLines(Graphics2D g2d, ChartBounds bounds, PriceRange priceRange) {
+        if (referenceLines.isEmpty()) {
+            return;
+        }
+        g2d.setFont(config.getLabelFont());
+        FontMetrics fm = g2d.getFontMetrics();
+        for (ReferenceLine line : referenceLines) {
+            if (line.getPrice() > priceRange.max || line.getPrice() < priceRange.min) {
+                continue;
+            }
+            int y = calculateYPosition(line.getPrice(), bounds, priceRange);
+            g2d.setColor(line.getColor());
+            g2d.setStroke(new BasicStroke(config.getReferenceStroke(), BasicStroke.CAP_BUTT,
+                    BasicStroke.JOIN_MITER, STROKE_ROUND_MITER, new float[] { 2.0f, 3.0f }, 0.0f));
+            g2d.drawLine(bounds.x, y, bounds.getRightEdge(), y);
+            String label = line.getLabel() + " " + UIUtilities.quantityToRSDecimalStack(line.getPrice(), false);
+            g2d.drawString(label, bounds.getRightEdge() - fm.stringWidth(label) - LABEL_PADDING, y - OFFER_LABEL_OFFSET);
+        }
+    }
+
+    private void drawFillDots(Graphics2D g2d, ChartBounds bounds, PriceRange priceRange, List<TimeseriesPoint> filteredData) {
+        if (fillDots.isEmpty()) {
+            return;
+        }
+        TimeRange timeRange = calculateTimeRange(filteredData);
+        for (FillDot dot : fillDots) {
+            long offset = dot.getTimeSeconds() - timeRange.start;
+            if (offset < 0 || offset > timeRange.range || dot.getPrice() > priceRange.max || dot.getPrice() < priceRange.min) {
+                continue;
+            }
+            int x = bounds.x + (int) ((double) offset / timeRange.range * bounds.width);
+            int y = calculateYPosition(dot.getPrice(), bounds, priceRange);
+            g2d.setColor(java.awt.Color.BLACK);
+            g2d.fillOval(x - 4, y - 4, 8, 8);
+            g2d.setColor(dot.isBuy() ? new java.awt.Color(0x2E, 0xC0, 0x3C) : new java.awt.Color(0xFF, 0x98, 0x1F));
+            g2d.fillOval(x - 3, y - 3, 6, 6);
+        }
+    }
+
+    /**
+     * The exact price of the line (your offer or a reference line) within {@code tolerancePx} of a click, so clicking
+     * a line uses its price instead of the pixel's approximate one; null when no line is that close.
+     */
+    public Long snapToLine(int mouseY, Rectangle chartBounds, int tolerancePx) {
+        if (!hasData()) {
+            return null;
+        }
+        ChartBounds bounds = calculateChartBounds();
+        PriceRange priceRange = adjustPriceRange(calculatePriceRange(filterAndSortData(timeseries.getData())));
+        Long best = null;
+        int bestDistance = tolerancePx + 1;
+        List<Long> prices = new java.util.ArrayList<>();
+        if (offerPrice > 0) {
+            prices.add(offerPrice);
+        }
+        referenceLines.forEach(l -> prices.add(l.getPrice()));
+        for (long price : prices) {
+            if (price > priceRange.max || price < priceRange.min) {
+                continue;
+            }
+            int d = Math.abs(calculateYPosition(price, bounds, priceRange) - mouseY);
+            if (d < bestDistance) {
+                bestDistance = d;
+                best = price;
+            }
+        }
+        return best;
     }
 }

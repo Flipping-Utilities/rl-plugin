@@ -1,6 +1,7 @@
 package com.flippingutilities.model;
 
 import com.flippingutilities.utilities.Recipe;
+import com.flippingutilities.v2.ingame.OptionMigration;
 import com.flippingutilities.v2.recipes.CatalogRecipe;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -18,17 +19,34 @@ public class AccountWideData {
     /** Custom recipes in the v2 model (fractions, coins out, by-products, flexible), the source of truth since 2.0. */
     List<CatalogRecipe> customRecipes = new ArrayList<>();
     boolean shouldMakeNewAdditions = true;
+    /** True until the 2.0 option sources were added to this profile once (see OptionMigration). */
+    boolean shouldAddV2Options = true;
+    /** Set when 1.x insta buy/sell options were migrated; the plugin shows a one-time notice and clears it. */
+    boolean pendingInstaMigrationNotice;
+    String instaMigrationNotice;
     boolean enhancedSlots = true;
     String jwt;
 
     public boolean setDefaults() {
-        boolean didChangeData = changeOldPropertyNames();
+        boolean didChangeData = false;
 
         if (options.isEmpty()) {
-            setDefaultOptions();
+            options.addAll(OptionMigration.defaults());
             shouldMakeNewAdditions = false;
+            shouldAddV2Options = false;
             didChangeData = true;
         }
+
+        OptionMigration.Result migration = OptionMigration.migrate(options, shouldAddV2Options);
+        if (shouldAddV2Options) {
+            shouldAddV2Options = false;
+            didChangeData = true;
+        }
+        if (!migration.migratedInsta.isEmpty()) {
+            pendingInstaMigrationNotice = true;
+            instaMigrationNotice = OptionMigration.noticeFor(migration.migratedInsta);
+        }
+        didChangeData |= migration.changed;
         //adding wiki options to users' existing options only once and making sure that its not added again by setting shouldMakeNewAdditions.
         //i need to use that flag so i don't add it multiple times in case a user deletes those options.
         boolean alreadyHasWikiOptions = options.stream().anyMatch(o -> o.getProperty().equals(Option.WIKI_BUY) || o.getProperty().equals(Option.WIKI_SELL));
@@ -44,35 +62,6 @@ public class AccountWideData {
             setDefaultFlippingItemPanelSections();
         }
         return didChangeData;
-    }
-
-    private boolean changeOldPropertyNames() {
-        boolean changedOldNames = false;
-        for (Option o : options) {
-            if (o.getProperty().equals("marg sell")) {
-                o.setProperty(Option.INSTA_BUY);
-                changedOldNames = true;
-            }
-            if (o.getProperty().equals("marg buy")) {
-                o.setProperty(Option.INSTA_SELL);
-                changedOldNames = true;
-            }
-        }
-
-        return changedOldNames;
-    }
-
-    private void setDefaultOptions() {
-        options.add(new Option("n", Option.WIKI_SELL, "+0", false));
-        options.add(new Option("j", Option.WIKI_BUY, "+0", false));
-        options.add(new Option("p", Option.INSTA_BUY, "+0", false));
-        options.add(new Option("l", Option.INSTA_SELL, "+0", false));
-        options.add(new Option("o", Option.LAST_BUY, "+0", false));
-        options.add(new Option("u", Option.LAST_SELL, "+0", false));
-
-        options.add(new Option("p", Option.GE_LIMIT, "+0", true));
-        options.add(new Option("l", Option.REMAINING_LIMIT, "+0", true));
-        options.add(new Option("o", Option.CASHSTACK, "+0", true));
     }
 
     private void setDefaultFlippingItemPanelSections() {

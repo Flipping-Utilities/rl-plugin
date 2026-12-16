@@ -78,6 +78,12 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     private int fitButtonStartPosition = -1;
     private long priceToSet = -1;
     private int currentItemId = -1;
+    /**
+     * 2.0 chart lines (average cost, break-even) and your fills for an item, from the live snapshot; set by the
+     * live loop, null when the "Chart lines" setting is off.
+     */
+    @lombok.Setter
+    private volatile java.util.function.IntFunction<com.flippingutilities.v2.ingame.ChartLines> liveLines;
     private long currentOfferPrice = 0;
     private GraphDuration selectedDuration;
 
@@ -484,6 +490,11 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             chart.setPreferredSize(new Dimension(chartBounds.width, chartBounds.height));
 
             // Update hover state and price info using the same chart bounds
+            java.util.function.IntFunction<com.flippingutilities.v2.ingame.ChartLines> lineSource = liveLines;
+            com.flippingutilities.v2.ingame.ChartLines lines = lineSource == null ? null : lineSource.apply(currentItemId);
+            chart.setReferenceLines(lines == null ? null : lines.getLines());
+            chart.setFillDots(lines == null ? null : lines.getDots());
+
             updateHoverStateAndPriceInfo(chart, chartBounds);
 
             chart.render(graphics);
@@ -685,7 +696,10 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             else if (chartBounds != null && chartBounds.contains(p) && chart != null
                     && graphLoadState == GraphLoadState.READY && chart.hasData() && isOfferCreation()) {
                 e.consume();
-                long price = Math.max(chart.calculatePriceFromY(p.y, chartBounds), 0);
+                // a click on (or within 4px of) a line uses that line's exact price; this only queues the price, it is
+                // typed into the price prompt when the user opens it (see GeClient for the automation boundary)
+                Long snapped = chart.snapToLine(p.y, chartBounds, 4);
+                long price = snapped != null ? snapped : Math.max(chart.calculatePriceFromY(p.y, chartBounds), 0);
                 this.priceToSet = price;
             }
         }

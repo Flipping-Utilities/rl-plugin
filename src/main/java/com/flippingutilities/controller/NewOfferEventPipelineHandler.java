@@ -70,12 +70,13 @@ public class NewOfferEventPipelineHandler {
         
         AccountData accountData = plugin.getDataHandler().getAccountData(currentlyLoggedInAccount);
         OfferEvent storedOffer = finalizedOfferEvent.clone();
-        updateTradesList(accountData, storedOffer);
+        FlippingItem updated = updateTradesList(accountData, storedOffer);
         //the history may have given the stored offer the id of the earlier snapshots of its trade, so the id is
         //read after the update
         accountData.getSync().markDirty(storedOffer.getUuid());
 
         plugin.setUpdateSinceLastItemAccountWideBuild(true);
+        plugin.getLiveLoop().onTradeUpdated(currentlyLoggedInAccount, updated);
 
         rebuildDisplayAfterOfferEvent(finalizedOfferEvent);
     }
@@ -187,7 +188,7 @@ public class NewOfferEventPipelineHandler {
      * @param accountData the account whose trades list should be updated
      * @param newOffer    new offer that just came in
      */
-    private void updateTradesList(AccountData accountData, OfferEvent newOffer) {
+    private FlippingItem updateTradesList(AccountData accountData, OfferEvent newOffer) {
         FlippingItem item = accountData.findOrAddItem(newOffer.getItemId(), () -> createFlippingItem(newOffer.getItemId()));
 
         //if a user buys/sells an item they previously deleted from the flipping panel, show the panel again.
@@ -197,6 +198,7 @@ public class NewOfferEventPipelineHandler {
 
         item.updateHistory(newOffer);
         item.updateLatestProperties(newOffer);
+        return item;
     }
 
     /**

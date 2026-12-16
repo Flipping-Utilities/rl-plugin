@@ -55,15 +55,237 @@ public interface FlippingConfig extends Config
 		return 2;
 	}
 
-	@ConfigItem(
-		keyName = "marginCheckLoss",
-		name = "Account for margin check loss",
-		description = "Subtract the loss from margin checking the item when calculating the total profit"
+	// ------------------------------------------------------------------ 2.0 in-game (W11)
+
+	@ConfigSection(
+		name = "Hotkeys & offer setup",
+		description = "The price/quantity chips on the GE offer screen and their hotkeys (keys are set in the sidebar's offer editor)",
+		position = 10
 	)
-	default boolean marginCheckLoss()
+	String hotkeysSection = "hotkeysSection";
+
+	@ConfigItem(
+		keyName = "offerStripEnabled",
+		name = "Show chips on the offer screen",
+		description = "Price and quantity chips (undercut, wiki, break-even, held...) with the result after tax. Click one or press its key to type the value; you still confirm the offer",
+		section = hotkeysSection,
+		position = 1
+	)
+	default boolean offerStripEnabled()
 	{
 		return true;
 	}
+
+	@ConfigItem(
+		keyName = "undercutGp",
+		name = "Undercut by (gp)",
+		description = "How far the undercut chip and Re-price go past the wiki price, in gp (used when the percent is 0)",
+		section = hotkeysSection,
+		position = 2
+	)
+	@Range(min = 0)
+	default int undercutGp()
+	{
+		return 1;
+	}
+
+	@ConfigItem(
+		keyName = "undercutPercent",
+		name = "Undercut by (%)",
+		description = "Undercut by a percent of the wiki price instead; 0 uses the gp amount",
+		section = hotkeysSection,
+		position = 3
+	)
+	@Units(Units.PERCENT)
+	default double undercutPercent()
+	{
+		return 0;
+	}
+
+	@ConfigItem(
+		keyName = "targetMarginPercent",
+		name = "Cost + target (%)",
+		description = "Profit after tax the \"cost +\" chip aims for, as a percent of what you paid",
+		section = hotkeysSection,
+		position = 4
+	)
+	@Units(Units.PERCENT)
+	default double targetMarginPercent()
+	{
+		return 3;
+	}
+
+	@ConfigSection(
+		name = "In-game",
+		description = "What Flipping Utilities draws in the game",
+		position = 20
+	)
+	String inGameSection = "inGameSection";
+
+	@ConfigItem(
+		keyName = "slotStatusEnabled",
+		name = "Slot status",
+		description = "Shape and colour per GE slot: competitive, outbid, idle, done (colour-blind safe), with a tooltip",
+		section = inGameSection,
+		position = 1
+	)
+	default boolean slotStatusEnabled()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "slotFooterEnabled",
+		name = "Slot footer",
+		description = "Profit if the offer fills and time since its last fill, under each GE slot",
+		section = inGameSection,
+		position = 2
+	)
+	default boolean slotFooterEnabled()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "repriceEnabled",
+		name = "Re-price tag",
+		description = "A Re-price tag on outbid slots: click it, then Modify the offer and the undercut price is ready",
+		section = inGameSection,
+		position = 3
+	)
+	default boolean repriceEnabled()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "sessionHudEnabled",
+		name = "Session HUD",
+		description = "Session profit, gp/h and slot states, shown only while you're at the Grand Exchange",
+		section = inGameSection,
+		position = 4
+	)
+	default boolean sessionHudEnabled()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "floatingProfitEnabled",
+		name = "Floating profit",
+		description = "Show the profit of a flip above your head when it completes",
+		section = inGameSection,
+		position = 5
+	)
+	default boolean floatingProfitEnabled()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "geSearchLineEnabled",
+		name = "GE search line",
+		description = "Margin after tax, GE limit left and your last flip under each GE search result",
+		section = inGameSection,
+		position = 6
+	)
+	default boolean geSearchLineEnabled()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "chartLinesEnabled",
+		name = "Chart lines",
+		description = "Your offer, average cost and break-even on the offer screen's price chart, with your fills; click a line to use its price",
+		section = inGameSection,
+		position = 7
+	)
+	default boolean chartLinesEnabled()
+	{
+		return true;
+	}
+
+	@ConfigSection(
+		name = "Notifications",
+		description = "Chat lines and RuneLite notifications",
+		position = 30
+	)
+	String notificationsSection = "notificationsSection";
+
+	@ConfigItem(
+		keyName = "chatFlipLines",
+		name = "[Flip] chat line per flip",
+		description = "A chat line with the profit after tax when a sell completes (and when a sale has no matching buy)",
+		section = notificationsSection,
+		position = 1
+	)
+	default boolean chatFlipLines()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "chatIdleLines",
+		name = "Chat line when a slot goes idle",
+		description = "A chat line when an offer has had no fill for the stagnation time",
+		section = notificationsSection,
+		position = 2
+	)
+	default boolean chatIdleLines()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "chatLimitResetLines",
+		name = "Chat line when a GE limit resets",
+		description = "A chat line when the buy limit of an item you bought resets",
+		section = notificationsSection,
+		position = 3
+	)
+	default boolean chatLimitResetLines()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "notifyOfferCompleted",
+		name = "Notify: offer completed",
+		description = "RuneLite notification when a GE offer completes",
+		section = notificationsSection,
+		position = 4
+	)
+	default boolean notifyOfferCompleted()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "notifySlotIdle",
+		name = "Notify: slot idle",
+		description = "RuneLite notification when an offer goes idle",
+		section = notificationsSection,
+		position = 5
+	)
+	default boolean notifySlotIdle()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "notifyOutbid",
+		name = "Notify: outbid",
+		description = "RuneLite notification when the wiki price moves past your offer",
+		section = notificationsSection,
+		position = 6
+	)
+	default boolean notifyOutbid()
+	{
+		return false;
+	}
+
+	// ------------------------------------------------------------------ 1.x settings
 
 	@ConfigItem(
 		keyName = "twelveHourFormat",

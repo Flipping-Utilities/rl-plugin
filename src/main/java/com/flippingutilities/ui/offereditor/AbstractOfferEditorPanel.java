@@ -70,12 +70,11 @@ public abstract class AbstractOfferEditorPanel extends JPanel {
         return descriptionPanel;
     }
 
-    public void highlightPressedOption(String key) {
+    public void highlightPressedOption(Option pressed) {
         boolean alreadyHighlightedOne = false;
         for (OptionPanel panel: optionPanels) {
-            String keyInOption = panel.getOption().getKey();
             //in case a user has put multiple options with the same key, don't highlight multiple.
-            if (key.equals(keyInOption) && !alreadyHighlightedOne) {
+            if (panel.getOption() == pressed && !alreadyHighlightedOne) {
                 panel.highlight();
                 alreadyHighlightedOne = true;
             }
