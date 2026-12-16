@@ -1,0 +1,704 @@
+package com.flippingutilities.v2.data.ui;
+
+import com.flippingutilities.v2.data.AnonymisedHistoryExport;
+import com.flippingutilities.v2.data.DataModel;
+import com.flippingutilities.v2.data.DataModel.Account;
+import com.flippingutilities.v2.data.DataModel.Group;
+import com.flippingutilities.v2.data.DataModel.GroupPreview;
+import com.flippingutilities.v2.data.DataModel.Migration;
+import com.flippingutilities.v2.data.DataModel.Rule;
+import com.flippingutilities.v2.data.DataModel.V1File;
+import com.flippingutilities.v2.data.DataPeriod;
+import com.flippingutilities.v2.data.HistoryCsv;
+import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.Dimension;
+import java.io.BufferedWriter;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+import javax.swing.DefaultListCellRenderer;
+import javax.swing.JComboBox;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.ScrollPaneConstants;
+import javax.swing.SwingUtilities;
+import javax.swing.border.EmptyBorder;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.client.util.Filepath;
+import net.runelite.client.util.LinkBrowser;
+
+/**
+ * The in-plugin Data screen (W9 A2/A6), per account: upgrade state with Redo setup…, the 1.x file's status, account
+ * groups, standing rules, export/import, delete account, and About (the community links that used to sit in the
+ * header). It replaces the 1.x SettingsPanel; the W5 sidebar hosts it from its menu, the classic sidebar from the
+ * header's gear.
+ *
+ * <p>Interaction rules from the UX direction: no confirm dialog except account deletion (which offers an export
+ * first); results show as a toast line at the top; long work runs on {@code background}, never the EDT.
+ */
+@Slf4j
+public class DataScreen extends JPanel
+{
+	static final String DISCORD = "https://discord.gg/GDqVgMH26s";
+	static final String GITHUB = "https://github.com/Flipping-Utilities/rl-plugin";
+	static final String TWITTER = "https://twitter.com/flippingutils";
+	static final String WEBSITE = "https://prices.osrs.cloud";
+	private static final int INNER = DataUi.WIDTH - 2 * DataUi.PAD - 2 * DataUi.PAD;
+	private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
+
+	private final DataModel model;
+	private final Executor background;
+	private final Runnable onBack;
+	private final JPanel content = DataUi.stack(DataUi.BG);
+	private final JComboBox<Account> accountBox = new JComboBox<>();
+	private Account selected;
+	private String toast;
+	private boolean toastError;
+	private HistoryCsv.Kind csvKind = HistoryCsv.Kind.TRADES;
+	private DataPeriod csvPeriod = DataPeriod.THIS_MONTH;
+	private GroupPreview pendingPreview;
+	private String pendingGroup;
+	private boolean busy;
+
+	/**
+	 * @param onBack shows a "< Back" header when not null
+	 */
+	public DataScreen(DataModel model, Executor background, Runnable onBack)
+	{
+		super(new BorderLayout());
+		this.model = model;
+		this.background = background;
+		this.onBack = onBack;
+		setBackground(DataUi.BG);
+		content.setBorder(new EmptyBorder(4, DataUi.PAD, 10, DataUi.PAD));
+
+		accountBox.setFont(DataUi.small());
+		accountBox.setFocusable(false);
+		accountBox.setRenderer(new DefaultListCellRenderer()
+		{
+			@Override
+			public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean sel, boolean focus)
+			{
+				JLabel l = (JLabel) super.getListCellRendererComponent(list, value, index, sel, focus);
+				if (value instanceof Account)
+				{
+					Account a = (Account) value;
+					l.setText(a.name + (a.loggedIn ? "  (logged in)" : ""));
+					l.setToolTipText(a.formerNames.isEmpty() ? null : "Also known as " + String.join(", ", a.formerNames));
+				}
+				return l;
+			}
+		});
+		accountBox.addActionListener(e -> {
+			Object item = accountBox.getSelectedItem();
+			if (item instanceof Account && item != selected)
+			{
+				selected = (Account) item;
+				pendingPreview = null;
+				toast = null;
+				rebuildContent();
+			}
+		});
+
+		JPanel wrapper = new JPanel(new BorderLayout());
+		wrapper.setBackground(DataUi.BG);
+		wrapper.add(content, BorderLayout.NORTH);
+		JScrollPane scroll = new JScrollPane(wrapper, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+			ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+		scroll.setBorder(null);
+		scroll.getVerticalScrollBar().setUnitIncrement(16);
+		add(scroll, BorderLayout.CENTER);
+		rebuild();
+	}
+
+	/** Re-reads the accounts and redraws (call on the EDT, e.g. when the screen is shown or accounts change). */
+	public void rebuild()
+	{
+		List<Account> accounts = model.accounts();
+		Account keep = selected;
+		selected = null;
+		accountBox.removeAllItems();
+		Account pick = null;
+		for (Account a : accounts)
+		{
+			accountBox.addItem(a);
+			if (keep != null && a.key.equals(keep.key))
+			{
+				pick = a;
+			}
+		}
+		if (pick == null && !accounts.isEmpty())
+		{
+			pick = accounts.stream().filter(a -> a.loggedIn).findFirst().orElse(accounts.get(0));
+		}
+		selected = pick;
+		if (pick != null)
+		{
+			accountBox.setSelectedItem(pick);
+		}
+		rebuildContent();
+	}
+
+	private void rebuildContent()
+	{
+		content.removeAll();
+		if (onBack != null)
+		{
+			DataUi.Button back = DataUi.button("< Back", DataUi.Style.LINK).onClick(onBack);
+			JPanel head = new JPanel(new BorderLayout());
+			head.setOpaque(false);
+			head.add(back, BorderLayout.WEST);
+			JLabel title = DataUi.label("Data", DataUi.bold(), DataUi.TEXT);
+			title.setHorizontalAlignment(JLabel.CENTER);
+			head.add(title, BorderLayout.CENTER);
+			head.setBorder(new EmptyBorder(2, 0, 4, 0));
+			content.add(DataUi.fill(head));
+		}
+		if (selected == null)
+		{
+			content.add(DataUi.text("No account has trades on this computer yet. Your accounts show up here after"
+				+ " your first trade.", DataUi.LIGHT, INNER + 2 * DataUi.PAD));
+			content.add(about());
+			refresh();
+			return;
+		}
+		accountBox.setPreferredSize(new Dimension(DataUi.WIDTH - 2 * DataUi.PAD, 24));
+		content.add(DataUi.fill(accountBox));
+		if (toast != null)
+		{
+			content.add(DataUi.gap(4));
+			JPanel t = DataUi.card(toastError ? DataUi.WARN_BG : DataUi.TOAST_BG, toastError ? DataUi.WARN_EDGE : DataUi.PRIMARY_EDGE);
+			t.add(DataUi.text(toast, DataUi.TEXT, INNER));
+			content.add(DataUi.fill(t));
+		}
+		content.add(upgrade());
+		content.add(v1File());
+		content.add(groups());
+		content.add(rules());
+		content.add(exports());
+		content.add(delete());
+		content.add(about());
+		refresh();
+	}
+
+	private void refresh()
+	{
+		content.revalidate();
+		content.repaint();
+	}
+
+	// ------------------------------------------------------------------ sections
+
+	private JPanel block(String title, JPanel card)
+	{
+		JPanel p = DataUi.stack(null);
+		p.add(DataUi.section(title));
+		p.add(DataUi.fill(card));
+		return DataUi.left(p);
+	}
+
+	private JPanel upgrade()
+	{
+		Migration m = model.migration(selected);
+		JPanel card = DataUi.card();
+		switch (m.state)
+		{
+			case WAITING_FOR_CONFIRMATION:
+				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.YELLOW));
+				card.add(DataUi.text("Waiting for your OK. Until then the 1.x file keeps being updated, so going back to"
+					+ " 1.x loses nothing.", DataUi.LIGHT, INNER));
+				break;
+			case CONFIRMED:
+				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.GREEN));
+				break;
+			default:
+				card.add(DataUi.label("Not upgraded yet", DataUi.regular(), DataUi.TEXT));
+				card.add(DataUi.text("This build still keeps your history in the 1.x file. The upgrade comes with the"
+					+ " 2.0 storage.", DataUi.LIGHT, INNER));
+		}
+		if (m.detail != null)
+		{
+			card.add(DataUi.text(m.detail, DataUi.TEXT, INNER));
+		}
+		card.add(DataUi.gap(4));
+		card.add(DataUi.button("Redo setup…", DataUi.Style.NORMAL)
+			.disabled(m.canRedo ? null : "Available once this account has been upgraded")
+			.onClick(() -> run(() -> model.redoSetup(selected), null)));
+		return block("Upgrade to 2.0", card);
+	}
+
+	private JPanel v1File()
+	{
+		V1File f = model.v1File(selected);
+		JPanel card = DataUi.card();
+		card.add(DataUi.kv("1.x file", f.fileName, DataUi.TEXT));
+		switch (f.state)
+		{
+			case DUAL_WRITE:
+				card.add(DataUi.kv("Status", "kept up to date", DataUi.GREEN));
+				card.add(DataUi.text("Until you confirm the upgrade, so 1.x still works on this account.", DataUi.LIGHT, INNER));
+				break;
+			case STOPPED:
+				card.add(DataUi.kv("Status", "no longer written", DataUi.LIGHT));
+				if (f.stoppedAt != null)
+				{
+					card.add(DataUi.text("Since " + day(f.stoppedAt) + ", when you confirmed the upgrade. 1.x would show"
+						+ " the history up to that day.", DataUi.LIGHT, INNER));
+				}
+				break;
+			default:
+				card.add(DataUi.kv("Status", "in use", DataUi.GREEN));
+				card.add(DataUi.text("The only copy of this account's history in this build.", DataUi.LIGHT, INNER));
+		}
+		if (f.lastWritten != null && f.lastWritten.getEpochSecond() > 0)
+		{
+			card.add(DataUi.kv("Last saved", day(f.lastWritten), DataUi.LIGHT));
+		}
+		return block("Old file", card);
+	}
+
+	private JPanel groups()
+	{
+		List<Group> groups = model.groups();
+		JPanel card = DataUi.card();
+		card.add(DataUi.text("Accounts in one group share holdings: an alt's buy can count for the main's sale, and the"
+			+ " selling account gets the profit. One group per account.", DataUi.LIGHT, INNER));
+		card.add(DataUi.gap(4));
+
+		JComboBox<Object> box = new JComboBox<>();
+		box.setFont(DataUi.small());
+		box.setFocusable(false);
+		box.addItem("No group");
+		String current = null;
+		for (Group g : groups)
+		{
+			box.addItem(new GroupItem(g));
+			if (g.memberKeys.contains(selected.key))
+			{
+				current = g.id;
+				box.setSelectedIndex(box.getItemCount() - 1);
+			}
+		}
+		boolean canChange = !groups.isEmpty();
+		box.setEnabled(canChange && !busy);
+		box.setToolTipText(canChange ? null : "Groups come with the 2.0 storage");
+		String before = current;
+		box.addActionListener(e -> {
+			Object item = box.getSelectedItem();
+			String target = item instanceof GroupItem ? ((GroupItem) item).group.id : null;
+			if (java.util.Objects.equals(target, before))
+			{
+				pendingPreview = null;
+				return;
+			}
+			pendingGroup = target;
+			runResult(() -> model.previewGroupChange(selected, target), preview -> {
+				pendingPreview = preview;
+				rebuildContent();
+			});
+		});
+		box.setPreferredSize(new Dimension(INNER, 22));
+		card.add(DataUi.fill(box));
+
+		for (Group g : groups)
+		{
+			if (g.memberKeys.size() > 1 && g.memberKeys.contains(selected.key))
+			{
+				card.add(DataUi.text(g.memberKeys.size() + " accounts: " + names(g), DataUi.TEXT, INNER));
+			}
+		}
+		if (pendingPreview != null)
+		{
+			card.add(DataUi.gap(4));
+			JPanel preview = DataUi.card(DataUi.BANNER_BG, DataUi.BANNER_EDGE);
+			preview.add(DataUi.text(pendingPreview.summary, DataUi.TEXT, INNER - 12));
+			if (pendingPreview.available)
+			{
+				JPanel buttons = DataUi.row(null, 4);
+				buttons.add(DataUi.button("Apply", DataUi.Style.PRIMARY).onClick(() -> {
+					String target = pendingGroup;
+					pendingPreview = null;
+					run(() -> model.applyGroupChange(selected, target), "Group changed. Undo it from Changes.");
+				}));
+				buttons.add(DataUi.button("Cancel", DataUi.Style.NORMAL).onClick(() -> {
+					pendingPreview = null;
+					rebuildContent();
+				}));
+				preview.add(DataUi.gap(3));
+				preview.add(DataUi.left(buttons));
+			}
+			card.add(DataUi.fill(preview));
+		}
+		return block("Account group", card);
+	}
+
+	private String names(Group g)
+	{
+		StringBuilder sb = new StringBuilder();
+		for (String key : g.memberKeys)
+		{
+			String name = key;
+			for (Account a : model.accounts())
+			{
+				if (a.key.equals(key))
+				{
+					name = a.name;
+				}
+			}
+			sb.append(sb.length() == 0 ? "" : ", ").append(name);
+		}
+		return sb.toString();
+	}
+
+	private JPanel rules()
+	{
+		List<Rule> rules = model.rules(selected);
+		JPanel card = DataUi.card();
+		if (rules.isEmpty())
+		{
+			card.add(DataUi.text("No standing rules. When you fix something in Unresolved and pick \"from now on\","
+				+ " the rule shows up here.", DataUi.LIGHT, INNER));
+		}
+		for (Rule r : rules)
+		{
+			JPanel line = new JPanel(new BorderLayout(4, 0));
+			line.setOpaque(false);
+			line.add(DataUi.text(r.text + (r.since != null ? " · since " + day(r.since) : ""), DataUi.TEXT, INNER - 52),
+				BorderLayout.CENTER);
+			line.add(DataUi.button("Turn off", DataUi.Style.LINK)
+				.onClick(() -> run(() -> model.turnOffRule(selected, r), "Rule turned off for new trades.")), BorderLayout.EAST);
+			line.setBorder(new EmptyBorder(1, 0, 2, 0));
+			card.add(DataUi.fill(line));
+		}
+		if (!rules.isEmpty())
+		{
+			card.add(DataUi.text("Turning a rule off keeps what it already changed; revert that from the item's"
+				+ " Changes list.", DataUi.DIM, INNER));
+		}
+		return block("Standing rules", card);
+	}
+
+	private JPanel exports()
+	{
+		JPanel card = DataUi.card();
+		HistoryCsv csv = model.csv();
+
+		card.add(DataUi.label("Spreadsheet (CSV)", DataUi.small(), DataUi.YELLOW));
+		JPanel pick = new JPanel(new BorderLayout(4, 0));
+		pick.setOpaque(false);
+		JComboBox<HistoryCsv.Kind> kind = new JComboBox<>(HistoryCsv.Kind.values());
+		kind.setFont(DataUi.small());
+		kind.setFocusable(false);
+		kind.setSelectedItem(csvKind);
+		kind.setRenderer(new DefaultListCellRenderer()
+		{
+			@Override
+			public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean sel, boolean focus)
+			{
+				JLabel l = (JLabel) super.getListCellRendererComponent(list, value, index, sel, focus);
+				String why = value instanceof HistoryCsv.Kind ? csv.unavailableReason((HistoryCsv.Kind) value) : null;
+				if (why != null)
+				{
+					l.setForeground(DataUi.DIM);
+					l.setToolTipText(why);
+				}
+				return l;
+			}
+		});
+		kind.addActionListener(e -> {
+			csvKind = (HistoryCsv.Kind) kind.getSelectedItem();
+			rebuildContent();
+		});
+		kind.setPreferredSize(new Dimension(98, 22));
+		JComboBox<DataPeriod> period = new JComboBox<>(DataPeriod.values());
+		period.setFont(DataUi.small());
+		period.setFocusable(false);
+		period.setSelectedItem(csvPeriod);
+		period.addActionListener(e -> csvPeriod = (DataPeriod) period.getSelectedItem());
+		period.setPreferredSize(new Dimension(INNER - 98 - 4, 22));
+		pick.add(kind, BorderLayout.WEST);
+		pick.add(period, BorderLayout.CENTER);
+		card.add(DataUi.fill(pick));
+		card.add(DataUi.gap(3));
+		String why = csv.unavailableReason(csvKind);
+		card.add(DataUi.button("Export CSV…", DataUi.Style.NORMAL).disabled(why).onClick(this::exportCsv));
+		if (why != null)
+		{
+			card.add(DataUi.text(why, DataUi.DIM, INNER));
+		}
+
+		card.add(DataUi.gap(8));
+		card.add(DataUi.label("Backup", DataUi.small(), DataUi.YELLOW));
+		card.add(DataUi.text("Everything about this account in one file, to move to another computer without sync or"
+			+ " to keep a copy. Restoring skips what's already there.", DataUi.LIGHT, INNER));
+		card.add(DataUi.gap(3));
+		String backupWhy = model.backupUnavailableReason();
+		JPanel backup = DataUi.row(null, 4);
+		backup.add(DataUi.button("Back up…", DataUi.Style.NORMAL).disabled(backupWhy).onClick(this::backup));
+		backup.add(DataUi.button("Restore…", DataUi.Style.NORMAL).disabled(backupWhy).onClick(this::restore));
+		card.add(DataUi.left(backup));
+		if (backupWhy != null)
+		{
+			card.add(DataUi.text(backupWhy, DataUi.DIM, INNER));
+		}
+
+		card.add(DataUi.gap(8));
+		card.add(DataUi.label("Trades the plugin missed", DataUi.small(), DataUi.YELLOW));
+		card.add(DataUi.text("Open the Grand Exchange History tab in game: trades that aren't in your history yet come"
+			+ " ticked, ready to add. Trades already there are never added twice.", DataUi.LIGHT, INNER));
+
+		card.add(DataUi.gap(8));
+		card.add(DataUi.label("Help test 2.0", DataUi.small(), DataUi.YELLOW));
+		card.add(DataUi.text("Export my history: every account in one anonymised file (no names, a random id instead"
+			+ " of the account) to send to the developers.", DataUi.LIGHT, INNER));
+		card.add(DataUi.gap(3));
+		card.add(DataUi.button("Export my history…", DataUi.Style.NORMAL).onClick(this::exportAnonymised));
+		return block("Export & backup", card);
+	}
+
+	private JPanel delete()
+	{
+		JPanel card = DataUi.card();
+		card.add(DataUi.text("Removes this account's history from this computer (not from osrs.cloud).", DataUi.LIGHT, INNER));
+		card.add(DataUi.gap(3));
+		String why = model.deleteBlockedReason(selected);
+		card.add(DataUi.button("Delete " + selected.name + "…", DataUi.Style.WARN).disabled(why).onClick(this::confirmDelete));
+		if (why != null)
+		{
+			card.add(DataUi.text(why, DataUi.DIM, INNER));
+		}
+		return block("Delete account", card);
+	}
+
+	private JPanel about()
+	{
+		JPanel card = DataUi.card();
+		card.add(DataUi.kv("Flipping Utilities", model.buildLabel(), DataUi.TEXT));
+		card.add(DataUi.gap(4));
+		JPanel links = DataUi.row(null, 10);
+		links.add(DataUi.button("Discord", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(DISCORD)));
+		links.add(DataUi.button("GitHub", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(GITHUB)));
+		links.add(DataUi.button("Twitter", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(TWITTER)));
+		links.add(DataUi.button("Website", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(WEBSITE)));
+		card.add(DataUi.left(links));
+		card.add(DataUi.gap(3));
+		card.add(DataUi.text("Settings are in RuneLite's configuration panel, under Flipping Utilities.", DataUi.DIM, INNER));
+		return block("About", card);
+	}
+
+	// ------------------------------------------------------------------ actions
+
+	private void exportCsv()
+	{
+		Account account = selected;
+		HistoryCsv.Kind kind = csvKind;
+		DataPeriod period = csvPeriod;
+		Filepath file = chooseSave(account.name + "-" + kind.slug() + "-" + period.slug() + ".csv", "CSV", "csv");
+		if (file == null)
+		{
+			return;
+		}
+		runResult(() -> {
+			try (BufferedWriter out = file.openBufferedWriter())
+			{
+				return model.csv().write(kind, account.name, period.range(Instant.now(), ZoneId.systemDefault()), out);
+			}
+		}, rows -> showToast("Saved " + rows + " " + kind.toString().toLowerCase(Locale.ENGLISH) + " to "
+			+ file.getFileName() + ".", false));
+	}
+
+	private void backup()
+	{
+		Account account = selected;
+		Filepath file = chooseSave(account.name + "-backup.jsonl", "Backup", "jsonl");
+		if (file != null)
+		{
+			run(() -> model.backup(account, file), "Backed up to " + file.getFileName() + ".");
+		}
+	}
+
+	private void restore()
+	{
+		Account account = selected;
+		List<Filepath> picked = new Filepath.Chooser().setIsOpen().setAcceptsFiles()
+			.addExtensionFilter("Backup", "jsonl").showDialog(this);
+		if (picked == null || picked.isEmpty())
+		{
+			return;
+		}
+		runResult(() -> model.restore(account, picked.get(0)), r -> showToast("Restored " + r.added + " records ("
+			+ r.alreadyThere + " already there" + (r.rejected > 0 ? ", " + r.rejected + " unreadable" : "") + ").", false));
+	}
+
+	private void exportAnonymised()
+	{
+		Filepath file = chooseSave("flipping-history-anonymised.jsonl", "Anonymised history", "jsonl");
+		if (file == null)
+		{
+			return;
+		}
+		runResult(() -> model.exportAnonymised(file), (AnonymisedHistoryExport.Summary s) -> showToast("Saved "
+			+ s.accounts + " account" + (s.accounts == 1 ? "" : "s") + " (" + s.items + " items) to " + file.getFileName()
+			+ (s.failedAccounts > 0 ? "; " + s.failedAccounts + " couldn't be read" : "") + ".", false));
+	}
+
+	/** The only confirm dialog of the plugin (UX rule): deleting history, with an export offered first. */
+	private void confirmDelete()
+	{
+		Account account = selected;
+		String[] options = {"Export first…", "Delete", "Cancel"};
+		int choice = JOptionPane.showOptionDialog(this,
+			"Delete " + account.name + "'s history from this computer?\nThis can't be undone. Export it first to keep a copy.",
+			"Delete account", JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[0]);
+		if (choice == 1)
+		{
+			run(() -> model.delete(account), "Deleted " + account.name + ".", true);
+		}
+		else if (choice == 0)
+		{
+			exportThenDelete(account);
+		}
+	}
+
+	private void exportThenDelete(Account account)
+	{
+		boolean backup = model.backupUnavailableReason() == null;
+		Filepath file = backup
+			? chooseSave(account.name + "-backup.jsonl", "Backup", "jsonl")
+			: chooseSave(account.name + "-trades-all-time.csv", "CSV", "csv");
+		if (file == null)
+		{
+			return;
+		}
+		run(() -> {
+			if (backup)
+			{
+				model.backup(account, file);
+			}
+			else
+			{
+				try (BufferedWriter out = file.openBufferedWriter())
+				{
+					model.csv().write(HistoryCsv.Kind.TRADES, account.name, DataPeriod.ALL_TIME.range(Instant.now(),
+						ZoneId.systemDefault()), out);
+				}
+			}
+			model.delete(account);
+		}, "Saved " + file.getFileName() + ", then deleted " + account.name + ".", true);
+	}
+
+	private Filepath chooseSave(String name, String filterName, String extension)
+	{
+		List<Filepath> picked = new Filepath.Chooser().setIsSave().setAcceptsFiles().setFileName(name)
+			.addExtensionFilter(filterName, extension).setDefaultExtension(extension).showDialog(this);
+		return picked == null || picked.isEmpty() ? null : picked.get(0);
+	}
+
+	private interface Work
+	{
+		void run() throws Exception;
+	}
+
+	private interface Result<T>
+	{
+		T get() throws Exception;
+	}
+
+	private void run(Work work, String done)
+	{
+		run(work, done, false);
+	}
+
+	private void run(Work work, String done, boolean accountsChanged)
+	{
+		runResult(() -> {
+			work.run();
+			return Boolean.TRUE;
+		}, ok -> {
+			if (accountsChanged)
+			{
+				toast = done;
+				toastError = false;
+				rebuild();
+			}
+			else if (done != null)
+			{
+				showToast(done, false);
+			}
+		});
+	}
+
+	private <T> void runResult(Result<T> work, Consumer<T> onDone)
+	{
+		busy = true;
+		background.execute(() -> {
+			try
+			{
+				T value = work.get();
+				SwingUtilities.invokeLater(() -> {
+					busy = false;
+					onDone.accept(value);
+				});
+			}
+			catch (Exception | LinkageError e)
+			{
+				log.warn("data screen action failed", e);
+				String message = e.getMessage() != null ? e.getMessage() : e.toString();
+				SwingUtilities.invokeLater(() -> {
+					busy = false;
+					showToast(message, true);
+				});
+			}
+		});
+	}
+
+	private void showToast(String message, boolean error)
+	{
+		toast = message;
+		toastError = error;
+		rebuildContent();
+	}
+
+	private static String day(Instant t)
+	{
+		return DAY.format(t.atZone(ZoneId.systemDefault()));
+	}
+
+	private static final class GroupItem
+	{
+		final Group group;
+
+		GroupItem(Group group)
+		{
+			this.group = group;
+		}
+
+		@Override
+		public String toString()
+		{
+			return group.name;
+		}
+	}
+
+	/** For renders and tests: shows a toast as if an action had finished. */
+	void showToastForPreview(String message, boolean error)
+	{
+		showToast(message, error);
+	}
+
+	/** For renders and tests: shows a group preview as if one had been computed. */
+	void showGroupPreviewForPreview(String groupId, GroupPreview preview)
+	{
+		pendingGroup = groupId;
+		pendingPreview = preview;
+		rebuildContent();
+	}
+}

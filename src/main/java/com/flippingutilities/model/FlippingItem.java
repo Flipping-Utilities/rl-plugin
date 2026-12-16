@@ -96,14 +96,6 @@ public class FlippingItem implements Searchable
 	//non persisted fields start here.
 	@Setter
 	@Getter
-	private transient Optional<OfferEvent> latestInstaBuy;
-
-	@Setter
-	@Getter
-	private transient Optional<OfferEvent> latestInstaSell;
-
-	@Setter
-	@Getter
 	private transient Optional<OfferEvent> latestBuy;
 
 	@Setter
@@ -121,8 +113,6 @@ public class FlippingItem implements Searchable
 
 	public FlippingItem(int itemId, String itemName, int totalGeLimit, String flippedBy)
 	{
-		this.latestInstaBuy = Optional.empty();
-		this.latestInstaSell = Optional.empty();
 		this.latestBuy = Optional.empty();
 		this.latestSell = Optional.empty();
 		this.itemName = itemName;
@@ -143,8 +133,6 @@ public class FlippingItem implements Searchable
 				validFlippingPanelItem,
 				favorite,
 				favoriteCode,
-				latestInstaBuy,
-				latestInstaSell,
 				latestBuy,
 				latestSell,
 				latestActivityTime,
@@ -164,7 +152,7 @@ public class FlippingItem implements Searchable
 	}
 
 	/**
-	 * Updates the latest margin check/buy/sell offers. Technically, we don't need this and we can just
+	 * Updates the latest buy/sell offers. Technically, we don't need this and we can just
 	 * query the history manager, but this saves us from querying the history manager which would have
 	 * to search through the offers.
 	 *
@@ -174,18 +162,10 @@ public class FlippingItem implements Searchable
 	{
 		if (newOffer.isBuy())
 		{
-			if (newOffer.isMarginCheck())
-			{
-				latestInstaBuy = Optional.of(newOffer);
-			}
 			latestBuy = Optional.of(newOffer);
 		}
 		else
 		{
-			if (newOffer.isMarginCheck())
-			{
-				latestInstaSell = Optional.of(newOffer);
-			}
 			latestSell = Optional.of(newOffer);
 		}
 		latestActivityTime = newOffer.getTime();
@@ -303,43 +283,14 @@ public class FlippingItem implements Searchable
 		validFlippingPanelItem = isValid;
 		if (!isValid)
 		{
-			latestInstaBuy = Optional.empty();
-			latestInstaSell = Optional.empty();
 			latestBuy = Optional.empty();
 			latestSell = Optional.empty();
 		}
 	}
 
-	public Optional<Long> getPotentialProfit(boolean includeMarginCheck, boolean shouldUseRemainingGeLimit)
-	{
-		if (!getLatestInstaBuy().isPresent() || !getLatestInstaSell().isPresent()) {
-			return Optional.empty();
-		}
-
-		long profitEach = getCurrentProfitEach().get();
-		int remainingGeLimit = getRemainingGeLimit();
-		int geLimit = shouldUseRemainingGeLimit ? remainingGeLimit : totalGELimit;
-		long profitTotal = geLimit * profitEach;
-		if (includeMarginCheck)
-		{
-			profitTotal -= profitEach;
-		}
-		return Optional.of(profitTotal);
-	}
-
 	public List<OfferEvent> getOfferMatches(OfferEvent offerEvent, int limit)
 	{
 		return history.getOfferMatches(offerEvent, limit);
-	}
-
-	public Optional<Float> getCurrentRoi() {
-		return getCurrentProfitEach().isPresent()?
-				Optional.of((float)getCurrentProfitEach().get() / getLatestInstaSell().get().getPrice() * 100) : Optional.empty();
-	}
-
-	public Optional<Long> getCurrentProfitEach() {
-		return getLatestInstaBuy().isPresent() && getLatestInstaSell().isPresent()?
-				Optional.of(GeTax.getPostTaxPrice(getLatestInstaBuy().get().getPrice()) - getLatestInstaSell().get().getPreTaxPrice()) : Optional.empty();
 	}
 
 	/**
@@ -351,8 +302,6 @@ public class FlippingItem implements Searchable
 	private void syncState() {
 		latestBuy = history.getLatestOfferThatMatchesPredicate(offer -> offer.isBuy());
 		latestSell = history.getLatestOfferThatMatchesPredicate(offer -> !offer.isBuy());
-		latestInstaBuy = history.getLatestOfferThatMatchesPredicate(offer -> offer.isBuy() & offer.isMarginCheck());
-		latestInstaSell = history.getLatestOfferThatMatchesPredicate(offer -> !offer.isBuy() & offer.isMarginCheck());
 		latestActivityTime = history.getCompressedOfferEvents().size() == 0? Instant.EPOCH : history.getCompressedOfferEvents().get(history.getCompressedOfferEvents().size()-1).getTime();
 	}
 

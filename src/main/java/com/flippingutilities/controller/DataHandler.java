@@ -32,6 +32,7 @@ import com.flippingutilities.model.BackupCheckpoints;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Instant;
+import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import java.util.*;
 
 /**
@@ -45,7 +46,8 @@ public class DataHandler {
     private BackupCheckpoints backupCheckpoints;
     private Map<String, AccountData> accountSpecificData = new HashMap<>();
     private boolean accountWideDataChanged = false;
-    private Set<String> accountsWithUnsavedChanges = new HashSet<>();
+    //written from the client thread, saved from the periodic save on the executor too (see FlippingPlugin.startV1Saves)
+    private final Set<String> accountsWithUnsavedChanges = java.util.concurrent.ConcurrentHashMap.newKeySet();
     public String thisClientLastStored;
 
     public DataHandler(FlippingPlugin plugin) {
@@ -157,8 +159,11 @@ public class DataHandler {
         log.debug("storing data");
         if (accountsWithUnsavedChanges.size() > 0) {
             log.debug("accounts with unsaved changes are {}. Saving them.", accountsWithUnsavedChanges);
-            accountsWithUnsavedChanges.forEach(accountName -> storeAccountData(accountName));
-            accountsWithUnsavedChanges.clear();
+            //each name is removed before its save, so a change marked while saving is saved next time, not lost
+            for (String accountName : new ArrayList<>(accountsWithUnsavedChanges)) {
+                accountsWithUnsavedChanges.remove(accountName);
+                plugin.getSelfCheckMetrics().time(SelfCheckMetrics.V1_SAVE, () -> storeAccountData(accountName));
+            }
         }
 
         if (accountWideDataChanged) {

@@ -1,0 +1,78 @@
+# W11 spike: where the offer setup strip goes
+
+**Question.** The 2.0 offer setup strip (price/quantity chips + the outcome line) should preferably sit on the GE
+"Set up offer" panel itself, so the values are visible before the user opens the price box. Is there room, and where?
+
+**Answer.** Yes, but only in the bottom band beside Confirm. The strip therefore has two placements:
+
+| Mode | When | Chips | Outcome line |
+|---|---|---|---|
+| Panel | setup panel open, no prompt | up to 6: 2×2 right of Confirm, 1×2 left of it (after the Back arrow) | in the free right part of the total-price bar |
+| Chatbox | price/quantity prompt open | one row along the top of the chatbox (all chips of that prompt) | bottom line of the chatbox, with the market line under the chips |
+
+Renders: [panel sell](renders/w11/03-offer-panel-sell.png), [panel buy](renders/w11/06-offer-panel-buy-repriced.png),
+[prompt sell](renders/w11/04-offer-prompt-sell.png), [prompt buy](renders/w11/05-offer-prompt-buy.png).
+
+## Method (about half a day)
+
+- Dumped interface 465 (GE offers) from the local game cache (`~/.runelite/jagexcache/oldschool/LIVE`) with
+  RuneLite's cache library: static widget ids, positions, sizes, actions. Script in `scratch/w11-spike/Dump.java`
+  (outside the repo).
+- Measured the real panel on the `images/editor.png` screenshot (1.85× scale) for the parts the cs2 scripts build at
+  runtime (quantity/price rows, total bar), which the cache dump can't show.
+- No login: the dynamic layout has to be confirmed in the W6 live smoke test (checklist below).
+
+## Geometry (window-relative, from the cache)
+
+| Widget | Id | Box |
+|---|---|---|
+| GE window (`CONTENTS`) | 465:1 | 484×304 |
+| Back arrow (`BACK`) | 465:4 | (17,257) 30×23, action "Back" |
+| Setup panel (`SETUP`) | 465:26 | (6,40) 472×258 |
+| Item description (`SETUP_DESC`) | 465:27 | (165,25) 284×64 inside the panel |
+| Separator graphic (`SETUP_GRAPHIC4`) | 465:31 | y 178, 472×32 |
+| Confirm (`SETUP_CONFIRM`) | 465:30 | (160,209) 152×40 |
+| Total-price bar (dynamic) | — | ≈ y 171–190, measured on the screenshot |
+
+Everything above y≈193 is taken by the game (offer type, icon, description, quantity and price rows with their
+buttons, total bar). Below it, beside Confirm, the panel is empty: ≈110×62 left of Confirm (after the Back arrow) and
+≈150×62 right of it. Two rows of 27 px chips fit; chips are 64–73 px wide, enough for "15,209,999" in the small font
+once the key badge is dropped (hotkeys only work while the prompt is open, so the panel chips don't show keys).
+
+## Options considered
+
+1. **Panel bottom band (chosen for the panel).** Visible as soon as the offer screen opens, next to Confirm, covers
+   nothing.
+2. **Chatbox (chosen while the prompt is open).** 1.x drew its red "set to…" lines there; it's where the eye is while
+   typing, and there's room for every chip of that prompt plus the market line.
+3. A panel docked to the right of the GE window: rejected. It covers the game view in fixed mode and lands in random
+   places in resizable mode.
+4. Rewriting the game's widgets (adding buttons inside the panel): rejected. It's fragile against cs2 rebuilds, and an
+   overlay makes the automation boundary easy to see.
+
+## Interaction (and the automation boundary)
+
+- **Prompt open:** a chip click or hotkey types the value into the prompt the user opened. The user presses Enter.
+- **Panel:** a chip click only queues the value (the chip turns gold, and the outcome line shows what it would give).
+  It's typed in when the user opens that prompt themselves. This is how 1.x's price chart click already worked.
+- **Re-price** (outbid slot): marks the slot. When the user opens it, picks Modify offer and opens the price box, the
+  undercut price is typed in.
+- The plugin never clicks, opens menus or interfaces, presses Enter, or confirms an offer. `GeClient.setPromptValue`
+  is the only write, and it's documented there.
+
+## Robustness
+
+Placement is computed every frame from the widgets actually on screen (`StripLayout`, unit tested on the cache
+geometry). The band starts below the lowest "N coins" text in the panel, and every visible widget with an action in
+the band (the Back arrow, any new button) is avoided. If Jagex moves things, the strip gets fewer rows or none rather
+than covering a button. The chatbox placement doesn't depend on the panel at all.
+
+## To confirm in the W6 live smoke test
+
+- [ ] The total-price text is a dynamic child of `SETUP` matching `^[\d,]+ coins$`, and its bar ends above y≈193.
+- [ ] The chips don't cover anything in fixed, resizable, and stretched mode (mouse hit-testing in stretched mode).
+- [ ] The prompt modes are 30 (price, long input) and 7 (quantity), and Modify offer opens the same panel.
+- [ ] The slot footer (bottom 13 px of each 115×110 slot) doesn't hide the game's price text; otherwise turn the
+  footer off by default.
+- [ ] GE search results are background, name, icon triples (the same layout RuneLite's GE plugin assumes), and the
+  search line fits below the name.

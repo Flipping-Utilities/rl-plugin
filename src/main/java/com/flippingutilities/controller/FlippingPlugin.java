@@ -31,6 +31,7 @@ import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.flips.FlipAlgorithm;
 import com.flippingutilities.flips.ItemFlipStats;
 import com.flippingutilities.jobs.SlotSenderJob;
+import com.flippingutilities.v2.ingame.LiveLoop;
 import com.flippingutilities.jobs.TimeseriesFetcher;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.MasterPanel;
@@ -58,7 +59,17 @@ import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.widgets.*;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.RuneLiteProperties;
 import net.runelite.client.config.ConfigManager;
+import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.selfcheck.SelfCheckMode;
+import com.flippingutilities.v2.selfcheck.SelfCheckReporter;
+import com.flippingutilities.v2.selfcheck.SelfCheckState;
+import com.flippingutilities.v2.selfcheck.StorageCounters;
+import com.flippingutilities.v2.settings.BuildInfo;
+import com.flippingutilities.v2.data.GeHistoryDedup;
+import com.flippingutilities.v2.data.GeHistoryImport;
+import com.flippingutilities.v2.settings.ConfigMigration;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ClientShutdown;
@@ -106,15 +117,12 @@ public class FlippingPlugin extends Plugin {
     public static final String CONFIG_GROUP = "flipping";
     public static final String ACCOUNT_WIDE = "Accountwide";
 
-    private static final Set<String> AUTO_SAVE_CONFIG_KEYS = Set.of(
-        "autoSaveEnabled",
-        "autoSaveInterval",
-        "showAutoSaveDisplay"
-    );
-    private static final Set<String> AUTO_SAVE_TASK_KEYS = Set.of(
-        "autoSaveEnabled",
-        "autoSaveInterval"
-    );
+    /**
+     * How often the 1.x files are saved while playing (only accounts with changes are written). 1.x made this an
+     * opt-in "Auto-Save" setting; 2.0 journals append on every event, so there is no setting any more. Until the W1
+     * journal store and its v1 dual-write take over the 1.x file, this keeps the crash protection on for everyone.
+     */
+    static final long V1_SAVE_INTERVAL_MINUTES = 5;
 
     @Inject
     @Getter
@@ -146,8 +154,12 @@ public class FlippingPlugin extends Plugin {
     private KeyManager keyManager;
 
     @Inject
+    @Getter
     private ConfigManager configManager;
-    private KeyListener offerEditorKeyListener;
+    /** 2.0 in-game surfaces (offer strip, hotkeys, slot status, HUD, chat lines), fed by the live snapshot. */
+    @Inject
+    @Getter
+    private LiveLoop liveLoop;
 
     @Inject
     @Getter
@@ -165,6 +177,8 @@ public class FlippingPlugin extends Plugin {
     private SlotsPanel slotsPanel;
     @Getter
     private MasterPanel masterPanel;
+    /** The 2.0 sidebar (W5); the nav button shows it unless "Classic sidebar" is on. */
+    private SidebarV2 sidebarV2;
     @Getter
     private GeHistoryTabPanel geHistoryTabPanel;
     private LoginPanel loginPanel;
@@ -204,15 +218,11 @@ public class FlippingPlugin extends Plugin {
     private SlotSenderJob slotStateSenderJob;
 
     private ScheduledFuture slotTimersTask;
-    private ScheduledFuture autoSaveTask;
-    @Getter
-    private Instant nextScheduledAutoSave;
+    private ScheduledFuture v1SaveTask;
     private Instant startUpTime = Instant.now();
 
     @Getter
     private int loginTickCount;
-
-    private OptionHandler optionHandler;
 
     @Getter
     private DataHandler dataHandler;
@@ -261,9 +271,17 @@ public class FlippingPlugin extends Plugin {
     private SlotStateDrawer slotStateDrawer;
     @Inject
     private OfferGraphChartOverlay offerGraphChartOverlay;
+    /** Invariant counts and timings for the anonymous self-check report (W10); recorded whether or not it's on. */
+    @Getter
+    private final SelfCheckMetrics selfCheckMetrics = new SelfCheckMetrics();
+    /** Sends the self-check report when Privacy &amp; sync allows it (on by default only in beta builds). */
+    @Getter
+    private SelfCheckReporter selfCheckReporter;
 
     @Override
     protected void startUp() throws IOException {
+        //first, so nothing reads a removed or renamed setting
+        Safely.run("migrating settings", this::migrateConfig);
         accountCurrentlyViewed = ACCOUNT_WIDE;
         ensureHybridCutover();
 
@@ -278,8 +296,9 @@ public class FlippingPlugin extends Plugin {
         recipeCatalogService.addListener(recipeHandler::setCatalog);
         flippingItemHandler = new FlippingItemHandler(this);
 
-        optionHandler = new OptionHandler(this);
         dataHandler = new DataHandler(this);
+        selfCheckReporter = new SelfCheckReporter(new SelfCheckHost(), httpClient, executor, selfCheckMetrics,
+            StorageCounters.NONE, SelfCheckState.load(getPluginDirectory()), BuildInfo.get(), System::currentTimeMillis);
         gameUiChangesHandler = new GameUiChangesHandler(this, eventBus);
         newOfferEventPipelineHandler = new NewOfferEventPipelineHandler(this);
         apiAuthHandler = new ApiAuthHandler(this);
@@ -289,28 +308,36 @@ public class FlippingPlugin extends Plugin {
         osrsCloud.addStatusListener(() -> recipeCatalogService.refresh(false));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
+        slotStateDrawer.setLiveStates(liveLoop::slotState);
         flippingPanel = new FlippingPanel(this);
         statPanel = new StatsPanel(this);
-        geHistoryTabPanel = new GeHistoryTabPanel(this);
+        geHistoryTabPanel = new GeHistoryTabPanel(this, new GeHistoryImport() {
+            @Override
+            public List<GeHistoryDedup.Key> recentTracked(int limit) {
+                if (currentlyLoggedInAccount == null) {
+                    return Collections.emptyList();
+                }
+                return GeHistoryImport.recentFinished(dataHandler.getAccountData(currentlyLoggedInAccount).getTrades(), limit);
+            }
+
+            @Override
+            public void add(List<OfferEvent> offers) {
+                addSelectedGeTabOffers(offers);
+            }
+        });
         slotsPanel = new SlotsPanel(this, itemManager);
         loginPanel = new LoginPanel(this);
 
         masterPanel = new MasterPanel(this, flippingPanel, statPanel, slotsPanel, loginPanel);
         masterPanel.addView(geHistoryTabPanel, "ge history");
-        navButton = NavigationButton.builder()
-                .tooltip("Flipping Utilities")
-                .icon(ImageUtil.loadImageResource(getClass(), "/graph_icon_green.png"))
-                .priority(3)
-                .panel(masterPanel)
-                .build();
-
+        sidebarV2 = new SidebarV2(this, configManager, loginPanel);
+        navButton = buildNavButton();
         clientToolbar.addNavigation(navButton);
-        offerEditorKeyListener = offerEditorKeyListener();
-        keyManager.registerKeyListener(offerEditorKeyListener);
         //the chart overlay is a singleton, so it is registered here (and unregistered in
         //shutDown) instead of registering itself on injection; otherwise it would keep
         //rendering after the plugin is disabled
         offerGraphChartOverlay.activate();
+        liveLoop.start(new LiveLoopHost(this));
         clientThread.invokeLater(() ->
         {
             switch (client.getGameState()) {
@@ -333,14 +360,14 @@ public class FlippingPlugin extends Plugin {
 
             //each step is guarded so a failure doesn't drop the invokeLater task, which would leave
             //the account selector empty (an empty selector crashes every paint of the panel)
-            Safely.run("loading data on startup", dataHandler::loadData);
+            Safely.run("loading data on startup", () -> selfCheckMetrics.time(SelfCheckMetrics.V1_LOAD, dataHandler::loadData));
+            Safely.run("feeding the live loop", liveLoop::reloadAll);
             Safely.run("setting up the account selector dropdown", () ->
                 masterPanel.setupAccSelectorDropdown(dataHandler.getCurrentAccounts()));
             generalRepeatingTasks = setupRepeatingTasks(1000);
-            if (config.autoSaveEnabled()) {
-                autoSaveTask = startAutoSave();
-            }
+            v1SaveTask = startV1Saves();
             Safely.run("starting jobs", this::startJobs);
+            Safely.run("starting the self-check report", selfCheckReporter::start);
             Safely.run("starting the osrs.cloud sync", osrsCloud::start);
             Safely.run("checking for recipe catalog updates", () -> recipeCatalogService.refresh(false));
             Safely.run("checking the existing jwt", () ->
@@ -361,10 +388,9 @@ public class FlippingPlugin extends Plugin {
     protected void shutDown() {
         log.debug("shutdown running!");
         offerGraphChartOverlay.deactivate();
-
-        if (offerEditorKeyListener != null) {
-            keyManager.unregisterKeyListener(offerEditorKeyListener);
-            offerEditorKeyListener = null;
+        liveLoop.stop();
+        if (selfCheckReporter != null) {
+            selfCheckReporter.stop();
         }
 
         if (gameUiChangesHandler != null) {
@@ -410,9 +436,9 @@ public class FlippingPlugin extends Plugin {
             slotTimersTask.cancel(true);
             slotTimersTask = null;
         }
-        if (autoSaveTask != null) {
-            autoSaveTask.cancel(true);
-            autoSaveTask = null;
+        if (v1SaveTask != null) {
+            v1SaveTask.cancel(true);
+            v1SaveTask = null;
         }
         if (dataHandler != null) {
             //the plugin is unregistered from the event bus when it is disabled, so
@@ -429,6 +455,22 @@ public class FlippingPlugin extends Plugin {
         if (navButton != null) {
             clientToolbar.removeNavigation(navButton);
         }
+        if (sidebarV2 != null) {
+            sidebarV2.shutDown();
+        }
+    }
+
+    private NavigationButton buildNavButton() {
+        return NavigationButton.builder()
+                .tooltip("Flipping Utilities")
+                .icon(ImageUtil.loadImageResource(getClass(), "/graph_icon_green.png"))
+                .priority(3)
+                .panel(config.classicSidebar() ? masterPanel : sidebarV2.panel())
+                .build();
+    }
+
+    SidebarV2 sidebarV2() {
+        return sidebarV2;
     }
 
     //called when the X button on the client is pressed
@@ -646,6 +688,7 @@ public class FlippingPlugin extends Plugin {
         apiAuthHandler.checkRsn(displayName);
         slotStateSenderJob.onAccountLogin();
         osrsCloud.onAccountLogin();
+        liveLoop.onLogin();
     }
 
     /**
@@ -686,6 +729,7 @@ public class FlippingPlugin extends Plugin {
         slotTimersTask = null;
         currentlyLoggedInAccount = null;
         masterPanel.revertToSafeDisplay();
+        liveLoop.onLogout();
         osrsCloud.syncSoon();
     }
 
@@ -704,6 +748,11 @@ public class FlippingPlugin extends Plugin {
      * Rebuilds the stats and flipping panels on the edt, after data changed in the background (osrs.cloud sync).
      */
     public void rebuildViewsLater() {
+        clientThread.invokeLater(() -> {
+            if (liveLoop != null) {
+                liveLoop.reloadAll();
+            }
+        });
         SwingUtilities.invokeLater(() -> {
             if (statPanel == null || flippingPanel == null) {
                 return;
@@ -746,9 +795,6 @@ public class FlippingPlugin extends Plugin {
                     flippingPanel.updateTimerDisplays();
                     statPanel.updateTimeDisplay();
                     updateSessionTime();
-                    if (config.autoSaveEnabled()) {
-                        statPanel.updateAutoSaveDisplay();
-                    }
                 });
             } catch (ConcurrentModificationException e) {
                 log.warn("concurrent modification exception. This is fine, will just restart tasks after delay." +
@@ -863,6 +909,7 @@ public class FlippingPlugin extends Plugin {
         flippingPanel.onWikiRequest(wikiRequestWrapper, timeOfRequestCompletion);
         slotStateDrawer.onWikiRequest(wikiRequestWrapper.getWikiRequest());
         slotsPanel.onWikiRequest(wikiRequestWrapper.getWikiRequest());
+        liveLoop.onWikiLatest(wikiRequestWrapper.getWikiRequest().getData());
     }
 
     /**
@@ -897,6 +944,7 @@ public class FlippingPlugin extends Plugin {
             clientThread.invokeLater(() -> {
                 log.debug("second has passed, updating cache for {}", displayNameOfChangedAcc);
                 Safely.run("loading data for " + displayNameOfChangedAcc, () -> dataHandler.loadAccountData(displayNameOfChangedAcc));
+                Safely.run("feeding the live loop", liveLoop::reloadAll);
                 if (!masterPanel.getViewSelectorItems().contains(displayNameOfChangedAcc)) {
                     masterPanel.getAccountSelector().addItem(displayNameOfChangedAcc);
                 }
@@ -1284,7 +1332,12 @@ public class FlippingPlugin extends Plugin {
     }
 
     public long calculateOptionValue(Option option) throws InvalidOptionException {
-        return optionHandler.calculateOptionValue(option, gameUiChangesHandler.highlightedItem, gameUiChangesHandler.highlightedItemId);
+        return liveLoop.optionValue(option);
+    }
+
+    /** The item highlighted in the sidebar (from the GE), or -1. */
+    public int highlightedItemId() {
+        return gameUiChangesHandler == null ? -1 : gameUiChangesHandler.highlightedItemId;
     }
 
     public void markAccountTradesAsHavingChanged(String displayName) {
@@ -1293,47 +1346,6 @@ public class FlippingPlugin extends Plugin {
 
     public Set<String> getCurrentDisplayNames() {
         return dataHandler.getCurrentAccounts();
-    }
-
-    private KeyListener offerEditorKeyListener() {
-        return new KeyListener() {
-            @Override
-            public void keyTyped(KeyEvent e) {
-
-            }
-
-            @Override
-            public void keyPressed(KeyEvent e) {
-                if (gameUiChangesHandler.quantityOrPriceChatboxOpen && gameUiChangesHandler.highlightedItem.isPresent()) {
-                    String keyPressed = KeyEvent.getKeyText(e.getKeyCode()).toLowerCase();
-                    if (flippingPanel.getOfferEditorContainerPanel() == null) {
-                        return;
-                    }
-                    boolean currentlyViewingQuantityEditor = flippingPanel.getOfferEditorContainerPanel().currentlyViewingQuantityEditor();
-
-                    Optional<Option> optionExercised = dataHandler.viewAccountWideData().getOptions().stream().filter(option -> option.isQuantityOption() == currentlyViewingQuantityEditor && option.getKey().equals(keyPressed)).findFirst();
-
-                    optionExercised.ifPresent(option -> clientThread.invoke(() -> {
-                        try {
-                            long optionValue = calculateOptionValue(option);
-                            client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(optionValue + "*");
-                            client.setVarcStrValue(VarClientStr.INPUT_TEXT, String.valueOf(optionValue));
-                            flippingPanel.getOfferEditorContainerPanel().highlightPressedOption(keyPressed);
-                            e.consume();
-                        } catch (InvalidOptionException ex) {
-                            //ignore
-                        } catch (Exception ex) {
-                            log.warn("exception during key press for offer editor", ex);
-                        }
-                    }));
-                }
-            }
-
-            @Override
-            public void keyReleased(KeyEvent e) {
-
-            }
-        };
     }
 
     public void deleteAccount(String displayName) {
@@ -1362,20 +1374,60 @@ public class FlippingPlugin extends Plugin {
                         }))), 1000, 1000, TimeUnit.MILLISECONDS);
     }
 
-    private ScheduledFuture startAutoSave() {
-        int intervalMinutes = config.autoSaveInterval();
-        log.debug("Starting auto-save task with interval of {} minutes", intervalMinutes);
-        nextScheduledAutoSave = Instant.now().plus(intervalMinutes, ChronoUnit.MINUTES);
-        return executor.scheduleAtFixedRate(() -> {
-            try {
-                log.debug("Auto-save executing");
-                dataHandler.storeData();
-                nextScheduledAutoSave = Instant.now().plus(config.autoSaveInterval(), ChronoUnit.MINUTES);
-                SwingUtilities.invokeLater(() -> statPanel.updateAutoSaveDisplay());
-            } catch (Exception e) {
-                log.error("Exception during auto-save", e);
+    /** Drops removed settings and carries renamed ones over (see ConfigMigration), once per profile. */
+    private void migrateConfig() {
+        ConfigMigration.Result result = ConfigMigration.migrate(new ConfigMigration.Store() {
+            @Override
+            public String get(String key) {
+                return configManager.getConfiguration(CONFIG_GROUP, key);
             }
-        }, intervalMinutes, intervalMinutes, TimeUnit.MINUTES);
+
+            @Override
+            public void set(String key, String value) {
+                configManager.setConfiguration(CONFIG_GROUP, key, value);
+            }
+
+            @Override
+            public void unset(String key) {
+                configManager.unsetConfiguration(CONFIG_GROUP, key);
+            }
+        });
+        if (result.ran) {
+            log.info("settings migrated to version {}: {}", ConfigMigration.CURRENT_VERSION, result);
+        }
+    }
+
+    /** What the self-check reporter reads from the plugin: counts and versions only, never names. */
+    private class SelfCheckHost implements SelfCheckReporter.Host {
+        @Override
+        public SelfCheckMode mode() {
+            return config.selfCheckReport();
+        }
+
+        @Override
+        public String siteUrl() {
+            return config.siteUrl();
+        }
+
+        @Override
+        public String game() {
+            return hardcoreDataLoaded ? "osrs-hc" : "osrs";
+        }
+
+        @Override
+        public int accountCount() {
+            return dataHandler == null ? 0 : dataHandler.getCurrentAccounts().size();
+        }
+
+        @Override
+        public String runeliteVersion() {
+            return RuneLiteProperties.getVersion();
+        }
+    }
+
+    private ScheduledFuture startV1Saves() {
+        return executor.scheduleWithFixedDelay(Safely.safely("saving trades", dataHandler::storeData),
+            V1_SAVE_INTERVAL_MINUTES, V1_SAVE_INTERVAL_MINUTES, TimeUnit.MINUTES);
     }
 
     //see RecipeHandler.getItemsInRecipe
@@ -1520,12 +1572,19 @@ public class FlippingPlugin extends Plugin {
 
         handleSlotTimersConfigChange(event);
         handleSlotBordersConfigChange(event);
-        handleAutoSaveConfigChange(event);
         if (osrsCloud != null) {
             osrsCloud.onConfigChanged(event);
         }
         if (OsrsCloudAccess.CONFIG_KEY.equals(event.getKey()) && recipeCatalogService != null) {
             recipeCatalogService.refresh(false);
+        }
+        liveLoop.onConfigChanged();
+        if ("classicSidebar".equals(event.getKey()) && navButton != null) {
+            SwingUtilities.invokeLater(() -> {
+                clientToolbar.removeNavigation(navButton);
+                navButton = buildNavButton();
+                clientToolbar.addNavigation(navButton);
+            });
         }
 
         statPanel.rebuildItemsDisplay(viewItemsForCurrentView());
@@ -1556,31 +1615,5 @@ public class FlippingPlugin extends Plugin {
         //redraws every slot, reverting to the default border sprites when the toggle
         //is off and reapplying the state colors when it is on
         slotStateDrawer.refreshSlotVisuals();
-    }
-
-    private void handleAutoSaveConfigChange(ConfigChanged event) {
-        String eventKey = event.getKey();
-        if (!AUTO_SAVE_CONFIG_KEYS.contains(eventKey)) {
-            return;
-        }
-
-        if (AUTO_SAVE_TASK_KEYS.contains(eventKey)) {
-            cancelAutoSaveTask();
-
-            if (config.autoSaveEnabled()) {
-                autoSaveTask = startAutoSave();
-            }
-        }
-
-        SwingUtilities.invokeLater(() -> statPanel.updateAutoSaveDisplay());
-    }
-
-    private void cancelAutoSaveTask() {
-        if (autoSaveTask == null) {
-            return;
-        }
-        autoSaveTask.cancel(true);
-        autoSaveTask = null;
-        nextScheduledAutoSave = null;
     }
 }

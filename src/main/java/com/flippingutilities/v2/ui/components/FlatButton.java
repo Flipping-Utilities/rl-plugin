@@ -1,0 +1,263 @@
+package com.flippingutilities.v2.ui.components;
+
+import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import javax.accessibility.AccessibleContext;
+import javax.swing.JComponent;
+import javax.swing.SwingConstants;
+
+/** The mockups' buttons: primary (green), normal, ghost, warn, or a plain orange link. Keyboard and focus aware. */
+public class FlatButton extends JComponent
+{
+	public enum Style
+	{
+		PRIMARY,
+		NORMAL,
+		GHOST,
+		WARN,
+		LINK
+	}
+
+	private String text;
+	private Style style;
+	private Runnable action = () -> { };
+	private boolean hover;
+	private boolean focused;
+	private int align = SwingConstants.CENTER;
+
+	public FlatButton(String text, Style style)
+	{
+		this.text = text;
+		this.style = style;
+		setFont(style == Style.LINK ? Theme.regular() : Theme.small());
+		setFocusable(true);
+		setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		MouseAdapter mouse = new MouseAdapter()
+		{
+			@Override
+			public void mouseEntered(MouseEvent e)
+			{
+				hover = true;
+				repaint();
+			}
+
+			@Override
+			public void mouseExited(MouseEvent e)
+			{
+				hover = false;
+				repaint();
+			}
+
+			@Override
+			public void mouseReleased(MouseEvent e)
+			{
+				if (isEnabled() && contains(e.getPoint()) && e.getButton() == MouseEvent.BUTTON1)
+				{
+					action.run();
+				}
+			}
+		};
+		addMouseListener(mouse);
+		addKeyListener(new KeyAdapter()
+		{
+			@Override
+			public void keyPressed(KeyEvent e)
+			{
+				if (isEnabled() && (e.getKeyCode() == KeyEvent.VK_ENTER || e.getKeyCode() == KeyEvent.VK_SPACE))
+				{
+					action.run();
+					e.consume();
+				}
+			}
+		});
+		addFocusListener(new FocusAdapter()
+		{
+			@Override
+			public void focusGained(FocusEvent e)
+			{
+				focused = true;
+				repaint();
+			}
+
+			@Override
+			public void focusLost(FocusEvent e)
+			{
+				focused = false;
+				repaint();
+			}
+		});
+	}
+
+	public static FlatButton primary(String text, Runnable action)
+	{
+		return new FlatButton(text, Style.PRIMARY).onClick(action);
+	}
+
+	public static FlatButton ghost(String text, Runnable action)
+	{
+		return new FlatButton(text, Style.GHOST).onClick(action);
+	}
+
+	public static FlatButton normal(String text, Runnable action)
+	{
+		return new FlatButton(text, Style.NORMAL).onClick(action);
+	}
+
+	public static FlatButton link(String text, Runnable action)
+	{
+		return new FlatButton(text, Style.LINK).onClick(action);
+	}
+
+	public FlatButton onClick(Runnable action)
+	{
+		this.action = action == null ? () -> { } : action;
+		return this;
+	}
+
+	public FlatButton alignLeft()
+	{
+		align = SwingConstants.LEFT;
+		return this;
+	}
+
+	public void setText(String text)
+	{
+		if (!text.equals(this.text))
+		{
+			this.text = text;
+			revalidate();
+			repaint();
+		}
+	}
+
+	public String getText()
+	{
+		return text;
+	}
+
+	public void setStyle(Style style)
+	{
+		this.style = style;
+		repaint();
+	}
+
+	/** Runs the click action (tests, keyboard shortcuts). */
+	public void doClick()
+	{
+		action.run();
+	}
+
+	@Override
+	public Dimension getPreferredSize()
+	{
+		if (isPreferredSizeSet())
+		{
+			return super.getPreferredSize();
+		}
+		FontMetrics fm = getFontMetrics(getFont());
+		if (style == Style.LINK)
+		{
+			return new Dimension(fm.stringWidth(text) + 2, fm.getAscent() + fm.getDescent() + 2);
+		}
+		return new Dimension(fm.stringWidth(text) + 14, 24);
+	}
+
+	@Override
+	public Dimension getMinimumSize()
+	{
+		return new Dimension(20, getPreferredSize().height);
+	}
+
+	@Override
+	protected void paintComponent(Graphics g0)
+	{
+		Graphics2D g = (Graphics2D) g0.create();
+		try
+		{
+			Theme.hints(g);
+			int w = getWidth();
+			int h = getHeight();
+			Color fg;
+			if (style == Style.LINK)
+			{
+				fg = hover ? Theme.GOLD : Theme.ORANGE;
+			}
+			else
+			{
+				Color bg;
+				Color edge;
+				switch (style)
+				{
+					case PRIMARY:
+						bg = Theme.PRIMARY_BG;
+						edge = Theme.TOAST_EDGE;
+						fg = Color.WHITE;
+						break;
+					case WARN:
+						bg = Theme.WARN_BG;
+						edge = Theme.WARN_EDGE;
+						fg = Color.WHITE;
+						break;
+					case GHOST:
+						bg = null;
+						edge = Theme.GHOST_EDGE;
+						fg = Theme.LIGHT;
+						break;
+					default:
+						bg = Theme.CARD2;
+						edge = Theme.EDGE;
+						fg = Theme.TEXT;
+						break;
+				}
+				if (hover && isEnabled())
+				{
+					bg = bg == null ? Theme.HOVER : bg.brighter();
+				}
+				if (bg != null)
+				{
+					g.setColor(bg);
+					g.fillRect(0, 0, w, h);
+				}
+				g.setColor(focused ? Theme.FOCUS : edge);
+				g.drawRect(0, 0, w - 1, h - 1);
+			}
+			if (!isEnabled())
+			{
+				fg = Theme.FAINT;
+			}
+			java.util.List<Seg> segs = java.util.Collections.singletonList(Seg.of(text, fg));
+			int inset = style == Style.LINK ? 1 : 5;
+			Txt.paintSegs(g, segs, getFont(), align, inset, 0, w - inset * 2, h);
+			if (style == Style.LINK && focused)
+			{
+				g.setColor(Theme.FOCUS);
+				g.drawLine(1, h - 1, w - 2, h - 1);
+			}
+		}
+		finally
+		{
+			g.dispose();
+		}
+	}
+
+	@Override
+	public AccessibleContext getAccessibleContext()
+	{
+		AccessibleContext ctx = super.getAccessibleContext();
+		if (ctx != null)
+		{
+			ctx.setAccessibleName(text);
+		}
+		return ctx;
+	}
+}

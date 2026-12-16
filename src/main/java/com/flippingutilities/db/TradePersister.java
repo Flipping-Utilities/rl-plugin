@@ -284,6 +284,15 @@ public class TradePersister
 		}
 	}
 
+	/**
+	 * Opens an account's file as written, for exports that must keep it byte for byte (the anonymised history
+	 * export). Callers close the reader.
+	 */
+	public java.io.Reader openRaw(String displayName) throws IOException
+	{
+		return directory.joinSegment(displayName + ".json").openBufferedReader();
+	}
+
 	public void deleteFile(String fileName)
 	{
 		try {

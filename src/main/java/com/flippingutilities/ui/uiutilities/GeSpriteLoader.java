@@ -40,6 +40,7 @@ public class GeSpriteLoader {
     public static Map<Integer, Integer> CHILDREN_IDX_TO_RED_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.RED_SLOT_SPRITES);
     public static Map<Integer, Integer> CHILDREN_IDX_TO_BLUE_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.BLUE_SLOT_SPRITES);
     public static Map<Integer, Integer> CHILDREN_IDX_TO_GREEN_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.GREEN_SLOT_SPRITES);
+    public static Map<Integer, Integer> CHILDREN_IDX_TO_YELLOW_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.YELLOW_SLOT_SPRITES);
 
     private static List<String> FILE_NAMES = Arrays.asList(
         "border_offer_bottom.png",
@@ -60,6 +61,7 @@ public class GeSpriteLoader {
         setClientSpriteOverrides(client, "red", CustomSpriteIds.RED_SLOT_SPRITES);
         setClientSpriteOverrides(client, "green", CustomSpriteIds.GREEN_SLOT_SPRITES);
         setClientSpriteOverrides(client, "blue", CustomSpriteIds.BLUE_SLOT_SPRITES);
+        setClientSpriteOverrides(client, "yellow", CustomSpriteIds.YELLOW_SLOT_SPRITES);
     }
 
     /**
@@ -70,7 +72,8 @@ public class GeSpriteLoader {
         List<List<Integer>> customSpriteGroups = Arrays.asList(
             CustomSpriteIds.RED_SLOT_SPRITES,
             CustomSpriteIds.BLUE_SLOT_SPRITES,
-            CustomSpriteIds.GREEN_SLOT_SPRITES);
+            CustomSpriteIds.GREEN_SLOT_SPRITES,
+            CustomSpriteIds.YELLOW_SLOT_SPRITES);
         for (List<Integer> spriteIds : customSpriteGroups) {
             for (int spriteId : spriteIds) {
                 client.getSpriteOverrides().remove(spriteId);

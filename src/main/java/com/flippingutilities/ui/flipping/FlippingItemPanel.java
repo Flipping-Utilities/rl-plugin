@@ -73,15 +73,12 @@ public class FlippingItemPanel extends JPanel
 	JLabel wikiSellVal = new JLabel();
 	JLabel wikiBuyTimeVal = new JLabel();
 	JLabel wikiSellTimeVal = new JLabel();
-	JLabel instaSellVal = new JLabel();
-	JLabel instaBuyVal = new JLabel();
 	JLabel latestBuyPriceVal = new JLabel();
 	JLabel latestSellPriceVal = new JLabel();
 	JLabel wikiProfitEachVal = new JLabel();
 	JLabel wikiPotentialProfitVal = new JLabel();
 	JLabel wikiRoiLabelVal = new JLabel();
 	JLabel geLimitVal = new JLabel();
-	JLabel marginCheckProfitEachVal = new JLabel();
 	JLabel geRefreshCountdownLabel = new JLabel();
 	JLabel wikiRequestCountDownTimer = new JLabel();
 	//local time the ge limit will reset
@@ -92,12 +89,9 @@ public class FlippingItemPanel extends JPanel
 	JLabel wikiSellText = new JLabel("Wiki insta sell: ");
 	JLabel wikiBuyTimeText = new JLabel("Wiki insta buy age: ");
 	JLabel wikiSellTimeText = new JLabel("Wiki insta sell age: ");
-	JLabel instaSellText = new JLabel("Last insta sell: ");
-	JLabel instaBuyText = new JLabel("Last insta buy: ");
 	JLabel latestBuyPriceText = new JLabel("Last buy price: ");
 	JLabel latestSellPriceText = new JLabel("Last sell price: ");
 	JLabel wikiProfitEachText = new JLabel("Wiki profit ea: ");
-	JLabel marginCheckProfitEachText = new JLabel("MC profit ea: ");
 	JLabel wikiPotentialProfitText = new JLabel("Potential profit: ");
 	JLabel wikiRoiText = new JLabel("ROI:", JLabel.CENTER);
 	JLabel geLimitText = new JLabel("GE limit:",JLabel.CENTER);
@@ -257,23 +251,6 @@ public class FlippingItemPanel extends JPanel
 				descriptionLabel = wikiSellText;
 				valueLabel = wikiSellVal;
 				break;
-			case Section.LAST_INSTA_SELL_PRICE:
-				JLabel instaSellPreTaxLabel = new JLabel("Pre tax");
-				instaSellPreTaxLabel.setFont(new Font("Whitney", Font.ITALIC, 6));
-
-				JPanel instaSellDescPanel = new JPanel(new DynamicGridLayout(2,1));
-				instaSellDescPanel.setBackground(CustomColors.DARK_GRAY);
-				instaSellDescPanel.add(instaSellText);
-				instaSellDescPanel.add(instaSellPreTaxLabel);
-
-				descriptionLabel = instaSellDescPanel;
-				valueLabel = instaSellVal;
-				break;
-			case Section.LAST_INSTA_BUY_PRICE:
-				descriptionLabel = instaBuyText;
-				valueLabel = instaBuyVal;
-				makePropertyPanelEditable(panel, instaBuyVal, instaBuyText);
-				break;
 			case Section.LAST_BUY_PRICE:
 				descriptionLabel = latestBuyPriceText;
 				valueLabel = latestBuyPriceVal;
@@ -310,10 +287,6 @@ public class FlippingItemPanel extends JPanel
 			case Section.GE_LIMIT_REFRESH_TIMER:
 				//no description or value label for this. The timer is a panel itself.
 				return createGeTimerPanel();
-			case Section.MARGIN_CHECK_PROFIT_EACH:
-				descriptionLabel = marginCheckProfitEachText;
-				valueLabel = marginCheckProfitEachVal;
-				break;
 			default:
 				//this should never be reached
 				return new JPanel();
@@ -457,15 +430,7 @@ public class FlippingItemPanel extends JPanel
 				}
 				valueLabel.setText(String.format(NUM_FORMAT, num) + " gp");
 				OfferEvent dummyOffer;
-				if (valueLabel == instaSellVal) {
-					dummyOffer = OfferEvent.dummyOffer(false, true, num, flippingItem.getItemId(), flippingItem.getItemName());
-					flippingItem.setLatestInstaSell(Optional.of(dummyOffer));
-				}
-				else if (valueLabel == instaBuyVal){
-					dummyOffer = OfferEvent.dummyOffer(true, true, num, flippingItem.getItemId(), flippingItem.getItemName());
-					flippingItem.setLatestInstaBuy(Optional.of(dummyOffer));
-				}
-				else if (valueLabel == latestBuyPriceVal){
+				if (valueLabel == latestBuyPriceVal){
 					dummyOffer = OfferEvent.dummyOffer(true, false, num, flippingItem.getItemId(), flippingItem.getItemName());
 					flippingItem.setLatestBuy(Optional.of(dummyOffer));
 				}
@@ -526,18 +491,14 @@ public class FlippingItemPanel extends JPanel
 	}
 
 	private void styleValueLabels() {
-		Arrays.asList(latestBuyPriceVal, latestSellPriceVal, instaSellVal, instaBuyVal, wikiProfitEachVal, marginCheckProfitEachVal, wikiPotentialProfitVal,
+		Arrays.asList(latestBuyPriceVal, latestSellPriceVal, wikiProfitEachVal, wikiPotentialProfitVal,
 			wikiRoiLabelVal, geLimitVal).
 				forEach(label -> {
 					label.setHorizontalAlignment(JLabel.RIGHT);
 					label.setFont(plugin.getFont());
 				});
 
-		instaSellVal.setForeground(ColorScheme.GRAND_EXCHANGE_ALCH);
-		instaBuyVal.setForeground(ColorScheme.GRAND_EXCHANGE_ALCH);
-
 		wikiProfitEachVal.setForeground(CustomColors.PROFIT_COLOR);
-		marginCheckProfitEachVal.setForeground(CustomColors.SOFT_ALCH);
 		wikiPotentialProfitVal.setForeground(CustomColors.PROFIT_COLOR);
 
 		geRefreshCountdownLabel.setForeground(ColorScheme.GRAND_EXCHANGE_PRICE);
@@ -569,19 +530,16 @@ public class FlippingItemPanel extends JPanel
 	}
 
 	private void styleDescriptionLabels() {
-		Arrays.asList(wikiBuyText, wikiSellText, latestBuyPriceText, latestSellPriceText, instaSellText, instaBuyText, wikiProfitEachText, marginCheckProfitEachText, wikiPotentialProfitText, geLimitText, wikiRoiText).
+		Arrays.asList(wikiBuyText, wikiSellText, latestBuyPriceText, latestSellPriceText, wikiProfitEachText, wikiPotentialProfitText, geLimitText, wikiRoiText).
 				forEach(label -> {
 					label.setForeground(ColorScheme.GRAND_EXCHANGE_PRICE);
 					label.setFont(plugin.getFont());
 				});
 
 		/* Tooltips */
-		instaSellText.setToolTipText("This is the price you insta sold the item for (pre tax)");
-		instaBuyText.setToolTipText("This is the price you insta bought the item for");
 		latestBuyPriceText.setToolTipText("The last price you bought this item for");
 		latestSellPriceText.setToolTipText("The last price you sold this item for (pre tax)");
 		wikiProfitEachText.setToolTipText("The profit margin according to the wiki insta buy and insta sell prices, after tax");
-		marginCheckProfitEachText.setToolTipText("The profit margin according to your last insta buy and insta sell price, after tax");
 		wikiPotentialProfitText.setToolTipText("The potential profit according to the wiki profit margin and the item's limit");
 		geLimitText.setToolTipText("Remaining ge limit");
 
@@ -817,23 +775,12 @@ public class FlippingItemPanel extends JPanel
 	}
 
 	public void setValueLabels() {
-		Optional<OfferEvent> latestInstaBuy = flippingItem.getLatestInstaBuy();
-		Optional<OfferEvent> latestInstaSell = flippingItem.getLatestInstaSell();
-
 		Optional<OfferEvent> latestBuy = flippingItem.getLatestBuy();
 		Optional<OfferEvent> latestSell = flippingItem.getLatestSell();
 
 
-		Optional<Long> profitEach = flippingItem.getCurrentProfitEach();
-		Optional<Float> roi =  flippingItem.getCurrentRoi();
-
-		instaSellVal.setText(latestInstaSell.isPresent() ? String.format(NUM_FORMAT, latestInstaSell.get().getPreTaxPrice()) + " gp":"N/A");
-		instaBuyVal.setText(latestInstaBuy.isPresent() ? String.format(NUM_FORMAT, latestInstaBuy.get().getPrice()) + " gp" : "N/A");
-
 		latestBuyPriceVal.setText(latestBuy.isPresent() ? String.format(NUM_FORMAT, latestBuy.get().getPrice()) + " gp" : "N/A");
 		latestSellPriceVal.setText(latestSell.isPresent() ? String.format(NUM_FORMAT, latestSell.get().getPreTaxPrice()) + " gp" : "N/A");
-
-		marginCheckProfitEachVal.setText(profitEach.isPresent()? UIUtilities.quantityToRSDecimalStack(profitEach.get(), false) + " gp": "N/A");
 
 		//the three of these will be set by wiki vals as they are dependent on em
 		wikiProfitEachVal.setText("N/A");
