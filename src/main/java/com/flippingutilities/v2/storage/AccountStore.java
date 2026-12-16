@@ -83,7 +83,8 @@ public final class AccountStore implements AutoCloseable
 	private final ItemResolver resolver = new ItemResolver(4096);
 	private final Set<String> countedLines = new HashSet<>();
 	private final Map<YearMonth, MonthIndex> sealedIndex = new TreeMap<>();
-	private final Map<String, Long> tailOffsets = new HashMap<>();
+	/** Per month, the stream offset up to which lines were delivered (stable across seals, unlike file offsets). */
+	private final Map<YearMonth, Long> tailPos = new HashMap<>();
 	private final Set<Long> ownPositions = new HashSet<>();
 	private JsonObject indexExtra = new JsonObject();
 	private AccountState state;
@@ -675,7 +676,7 @@ public final class AccountStore implements AutoCloseable
 			&& sealed.getFileName().equals(idx.file) && idx.gzBytes == sealed.size();
 	}
 
-	/** @return end offset of the plain file's whole lines, or -1 when the month has no plain file */
+	/** @return stream offset just past the month's last whole line */
 	private long scanMonthUnlocked(YearMonth m, RawSink sink) throws IOException
 	{
 		Filepath sealed = dir.joinSegment(Months.sealedName(m));
@@ -718,7 +719,7 @@ public final class AccountStore implements AutoCloseable
 		Filepath plain = dir.joinSegment(Months.plainName(m));
 		if (!plain.exists())
 		{
-			return -1;
+			return sealedBytes;
 		}
 		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
 		long base = sealedBytes - skip;
@@ -733,7 +734,7 @@ public final class AccountStore implements AutoCloseable
 				deliver(m, name, base + off, false, text, sink);
 			});
 		}
-		return end[0];
+		return base + end[0];
 	}
 
 	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, RawSink sink)
@@ -808,7 +809,6 @@ public final class AccountStore implements AutoCloseable
 
 	private void loadMonthInto(YearMonth m, Sink sink) throws IOException
 	{
-		Filepath plain = dir.joinSegment(Months.plainName(m));
 		long end;
 		List<JournalEntry> buffer = new ArrayList<>();
 		try (AccountLock.Held ignored = lock.shared())
@@ -821,10 +821,7 @@ public final class AccountStore implements AutoCloseable
 				}
 			});
 		}
-		if (end >= 0)
-		{
-			tailOffsets.put(plain.getFileName(), end);
-		}
+		tailPos.put(m, end);
 		for (JournalEntry e : buffer)
 		{
 			sink.accept(e);
@@ -1027,8 +1024,9 @@ public final class AccountStore implements AutoCloseable
 	 * Returns entries appended by other clients (or other stores of this JVM) since the last call, from every plain
 	 * journal. Starts where {@link #loadHot}/{@link #loadRecent}/{@link #loadMonth} stopped reading, or at the current
 	 * end of files nothing was read from; a month file created later is read from its start. Lines this store
-	 * appended itself are skipped. If a month was sealed meanwhile, its whole content is returned again: apply
-	 * entries idempotently (identity rules of records.md §2, or skip positions already seen).
+	 * appended itself are skipped. Following is by stream offset, which a seal doesn't change: a month sealed (and
+	 * its plain journal re-created) meanwhile still yields each line once, at its final position. Entries are
+	 * idempotent anyway (identity rules of records.md §2).
 	 */
 	public List<JournalEntry> poll() throws IOException
 	{
@@ -1039,63 +1037,91 @@ public final class AccountStore implements AutoCloseable
 		{
 			Filepath plain = dir.joinSegment(Months.plainName(m));
 			String name = plain.getFileName();
-			if (!plain.exists())
+			Long tp = tailPos.get(m);
+			List<JournalEntry> buffer = new ArrayList<>();
+			long end;
+			try (AccountLock.Held ignored = lock.shared())
 			{
-				if (tailOffsets.remove(name) != null)
+				long base = plain.exists() ? streamBase(m, plain) : -1;
+				if (tp == null && first)
 				{
-					// sealed meanwhile: hand the whole month over again
-					loadMonthInto(m, out::add);
-					tailOffsets.remove(name);
+					// the first poll only marks where following starts
+					tailPos.put(m, plain.exists() ? base + wholeLinesSize(plain) : scanMonthUnlocked(m, (e, l) ->
+					{
+					}));
+					continue;
 				}
-				continue;
-			}
-			Long from = tailOffsets.get(name);
-			if (from == null)
-			{
-				if (first)
+				long from = tp == null ? 0 : tp;
+				if (plain.exists() && from >= base)
 				{
+					// the usual case: new bytes at the end of the plain journal
+					long fileStart = from - base;
 					try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
 					{
-						tailOffsets.put(name, ch.size() - trailingFragment(ch, ch.size()));
-					}
-					continue;
-				}
-				from = 0L;
-			}
-			long start = from;
-			long[] end = {start};
-			List<JournalEntry> buffer = new ArrayList<>();
-			try (AccountLock.Held ignored = lock.shared();
-				FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-			{
-				if (ch.size() <= start)
-				{
-					continue;
-				}
-				long base = streamBase(m, plain);
-				ch.position(start);
-				LineScanner.scan(Channels.newInputStream(ch), start, (off, len, text) ->
-				{
-					end[0] = off + len;
-					long position = JournalLines.position(m, base + off);
-					synchronized (ownPositions)
-					{
-						if (ownPositions.remove(position))
+						if (ch.size() <= fileStart)
 						{
-							return;
+							continue;
 						}
+						long[] e = {from};
+						ch.position(fileStart);
+						LineScanner.scan(Channels.newInputStream(ch), fileStart, (off, len, text) ->
+						{
+							e[0] = base + off + len;
+							follow(m, name, base + off, false, text, buffer);
+						});
+						end = e[0];
 					}
-					JournalEntry e = decode(m, name, base + off, false, text);
-					if (e != null && !(e.getRecord() instanceof HeaderRecord))
+				}
+				else
+				{
+					// sealed since the last poll: the lines past `from` now start in the sealed file
+					long fromPos = JournalLines.position(m, from);
+					end = scanMonthUnlocked(m, (e, text) ->
 					{
-						buffer.add(e);
-					}
-				});
+						if (e != null && e.getPosition() >= fromPos && !(e.getRecord() instanceof HeaderRecord)
+							&& !isOwn(e.getPosition()))
+						{
+							buffer.add(e);
+						}
+					});
+					end = Math.max(end, from);
+				}
 			}
-			tailOffsets.put(name, end[0]);
+			tailPos.put(m, end);
 			out.addAll(buffer);
 		}
 		return out;
+	}
+
+	private void follow(YearMonth m, String file, long offset, boolean sealed, String text, List<JournalEntry> buffer)
+	{
+		if (isOwn(JournalLines.position(m, offset)))
+		{
+			return;
+		}
+		JournalEntry e = decode(m, file, offset, sealed, text);
+		if (e != null && !(e.getRecord() instanceof HeaderRecord))
+		{
+			buffer.add(e);
+		}
+	}
+
+	/** True (once) for a line this instance appended itself. */
+	private boolean isOwn(long position)
+	{
+		synchronized (ownPositions)
+		{
+			return ownPositions.remove(position);
+		}
+	}
+
+	/** Size of a plain journal up to its last newline. */
+	private static long wholeLinesSize(Filepath plain) throws IOException
+	{
+		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+		{
+			return ch.size() - trailingFragment(ch, ch.size());
+		}
 	}
 
 	/** Bytes after the last newline. */
@@ -1622,7 +1648,7 @@ public final class AccountStore implements AutoCloseable
 	{
 		loadState();
 		loadIndex();
-		tailOffsets.clear();
+		tailPos.clear();
 	}
 
 	@Override
