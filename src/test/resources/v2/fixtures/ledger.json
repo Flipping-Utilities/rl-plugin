@@ -1,0 +1,498 @@
+{
+	"format": "flipping-utilities/ledger-fixtures",
+	"schema": 1,
+	"taxVersion": 1,
+	"description": "Ledger cases beyond fifo_v2 (M1). Hand-designed; amounts follow docs/v2/records.md. Input lines are in arrival order; '@arr' is the arrival time when it differs from the record's own time.",
+	"cases": [
+		{
+			"name": "coalesced fills with time ranges",
+			"tags": ["coalesced-fills","time-range"],
+			"note": "One fill record per trade per flush (hourly while active, then on completion). b1#1 covers fills from atMin T+1h01m40s: it can't fund s2 (ordered at T+1h00m50s) but funds s1 (ordered at its atMax), even though it is flushed after s1 completed (a late inflow may fund a missing buy).",
+			"input": [
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":4151,"b":true,"q":100,"f":60,"sp":60000,"st":"ACTIVE","c":1767225600000,"u":1767228600000,"@arr":1767229200000},
+				{"k":"f","t":"b1","s":0,"ac":"1000000000000000001","it":4151,"b":true,"q":60,"sp":60000,"a0":1767225660000,"a1":1767228600000,"ql":"live","@arr":1767229200000},
+				{"k":"t","i":"s2","ac":"1000000000000000001","it":4151,"b":false,"q":70,"f":70,"sp":84000,"st":"COMPLETE","c":1767229200000,"u":1767229250000},
+				{"k":"f","t":"s2","s":0,"ac":"1000000000000000001","it":4151,"b":false,"q":70,"sp":84000,"a0":1767229250000,"ql":"live"},
+				{"k":"t","i":"s1","ac":"1000000000000000001","it":4151,"b":false,"q":30,"f":30,"sp":36000,"st":"COMPLETE","c":1767229300000,"u":1767229400000},
+				{"k":"f","t":"s1","s":0,"ac":"1000000000000000001","it":4151,"b":false,"q":30,"sp":36000,"a0":1767229350000,"a1":1767229400000,"ql":"live"},
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":4151,"b":true,"q":100,"f":100,"sp":100400,"st":"COMPLETE","c":1767225600000,"u":1767229500000},
+				{"k":"f","t":"b1","s":1,"ac":"1000000000000000001","it":4151,"b":true,"q":40,"sp":40400,"a0":1767229300000,"a1":1767229500000,"ql":"live"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:0",0,60]],"out":[["f:s2:0",0,60]],"c":60000,"pr":72000,"tx":1440,"pf":10560,"oa":1767225660000,"a":1767229250000},
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:1",0,30]],"out":[["f:s1:0",0,30]],"c":30300,"pr":36000,"tx":720,"pf":4980,"oa":1767229300000,"a":1767229400000}
+				],
+				"unfunded": [
+					{"r":"f:s2:0","u0":60,"u1":70}
+				],
+				"lots": [
+					{"r":"f:b1:1","u0":30,"u1":40,"pl":"flip","c":10100}
+				],
+				"profit": 15540
+			},
+			"checkpoints": [
+				{
+					"after": 6,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:0",0,60]],"out":[["f:s2:0",0,60]],"c":60000,"pr":72000,"tx":1440,"pf":10560,"oa":1767225660000,"a":1767229250000}
+						],
+						"unfunded": [
+							{"r":"f:s2:0","u0":60,"u1":70},
+							{"r":"f:s1:0","u0":0,"u1":30}
+						],
+						"lots": [],
+						"profit": 10560
+					}
+				}
+			]
+		},
+		{
+			"name": "late data within 24 h recalculates automatically",
+			"tags": ["late-data","offline-fill"],
+			"note": "b0 was filled while logged out (offline, atMin = last logout) and arrives 3.5 h after its atMax. Within the 24 h window the engine recalculates the item, so the result equals the time-ordered replay: s1 is now funded by b0, and b1 stays open.",
+			"input": [
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":4151,"b":true,"q":10,"f":10,"sp":10000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"b1","s":0,"ac":"1000000000000000001","it":4151,"b":true,"q":10,"sp":10000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"s1","ac":"1000000000000000001","it":4151,"b":false,"q":10,"f":10,"sp":15000,"st":"COMPLETE","c":1767232740000,"u":1767232800000},
+				{"k":"f","t":"s1","s":0,"ac":"1000000000000000001","it":4151,"b":false,"q":10,"sp":15000,"a0":1767232800000,"ql":"live"},
+				{"k":"t","i":"b0","ac":"1000000000000000001","it":4151,"b":true,"q":10,"f":10,"sp":9000,"st":"COMPLETE","c":1767218400000,"u":1767223800000,"@arr":1767236400000},
+				{"k":"f","t":"b0","s":0,"ac":"1000000000000000001","it":4151,"b":true,"q":10,"sp":9000,"a0":1767222000000,"a1":1767223800000,"ql":"offline","@arr":1767236400000}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b0:0",0,10]],"out":[["f:s1:0",0,10]],"c":9000,"pr":15000,"tx":300,"pf":5700,"oa":1767222000000,"a":1767232800000}
+				],
+				"unfunded": [],
+				"lots": [
+					{"r":"f:b1:0","u0":0,"u1":10,"pl":"flip","c":10000}
+				],
+				"profit": 5700
+			},
+			"checkpoints": [
+				{
+					"after": 4,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:0",0,10]],"out":[["f:s1:0",0,10]],"c":10000,"pr":15000,"tx":300,"pf":4700,"oa":1767225600000,"a":1767232800000}
+						],
+						"unfunded": [],
+						"lots": [],
+						"profit": 4700
+					}
+				}
+			]
+		},
+		{
+			"name": "late data after 24 h stays locked until recalculated",
+			"tags": ["late-data"],
+			"note": "The same late buy arrives 2 days late: known numbers stay locked, b0 becomes an open lot and a rematch suggestion is raised. Accepting it recalculates the item from b0.",
+			"input": [
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":4151,"b":true,"q":10,"f":10,"sp":10000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"b1","s":0,"ac":"1000000000000000001","it":4151,"b":true,"q":10,"sp":10000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"s1","ac":"1000000000000000001","it":4151,"b":false,"q":10,"f":10,"sp":15000,"st":"COMPLETE","c":1767232740000,"u":1767232800000},
+				{"k":"f","t":"s1","s":0,"ac":"1000000000000000001","it":4151,"b":false,"q":10,"sp":15000,"a0":1767232800000,"ql":"live"},
+				{"k":"t","i":"b0","ac":"1000000000000000001","it":4151,"b":true,"q":10,"f":10,"sp":9000,"st":"COMPLETE","c":1767218400000,"u":1767223800000,"@arr":1767398400000},
+				{"k":"f","t":"b0","s":0,"ac":"1000000000000000001","it":4151,"b":true,"q":10,"sp":9000,"a0":1767222000000,"a1":1767223800000,"ql":"offline","@arr":1767398400000},
+				{"k":"d","i":"d1","ac":"1000000000000000001","ty":"answer","op":"rematch","key":"rematch:4151:b0","it":4151,"sn":1767222000000,"pin":true,"a":1767398460000,"src":"user"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b0:0",0,10]],"out":[["f:s1:0",0,10]],"c":9000,"pr":15000,"tx":300,"pf":5700,"oa":1767222000000,"a":1767232800000}
+				],
+				"unfunded": [],
+				"lots": [
+					{"r":"f:b1:0","u0":0,"u1":10,"pl":"flip","c":10000}
+				],
+				"profit": 5700
+			},
+			"checkpoints": [
+				{
+					"after": 6,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:0",0,10]],"out":[["f:s1:0",0,10]],"c":10000,"pr":15000,"tx":300,"pf":4700,"oa":1767225600000,"a":1767232800000}
+						],
+						"unfunded": [],
+						"lots": [
+							{"r":"f:b0:0","u0":0,"u1":10,"pl":"flip","c":9000}
+						],
+						"profit": 4700,
+						"suggestions": ["rematch:4151:b0"]
+					}
+				}
+			]
+		},
+		{
+			"name": "swap a flip to a reverse flip, then undo",
+			"tags": ["swap"],
+			"note": "Bought an AGS for 50M, sold it for 60M, re-bought for 55M. Default: a flip (+8.8M). Swapped: a reverse flip recognized at the re-buy (+3.8M) and the 50M buy is back in Kept. Undo (the decision rewritten with revertedAt) restores the original exactly.",
+			"input": [
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":11802,"b":true,"q":1,"f":1,"sp":50000000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"b1","s":0,"ac":"1000000000000000001","it":11802,"b":true,"q":1,"sp":50000000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"s1","ac":"1000000000000000001","it":11802,"b":false,"q":1,"f":1,"sp":60000000,"st":"COMPLETE","c":1767311940000,"u":1767312000000},
+				{"k":"f","t":"s1","s":0,"ac":"1000000000000000001","it":11802,"b":false,"q":1,"sp":60000000,"a0":1767312000000,"ql":"live"},
+				{"k":"t","i":"b2","ac":"1000000000000000001","it":11802,"b":true,"q":1,"f":1,"sp":55000000,"st":"COMPLETE","c":1767398340000,"u":1767398400000},
+				{"k":"f","t":"b2","s":0,"ac":"1000000000000000001","it":11802,"b":true,"q":1,"sp":55000000,"a0":1767398400000,"ql":"live"},
+				{"k":"d","i":"d1","ac":"1000000000000000001","ty":"edit","op":"swap_reverse","r":"f:s1:0","u0":0,"u1":1,"refs":["f:b2:0"],"pin":true,"a":1767398460000,"src":"user"},
+				{"k":"d","i":"d1","ac":"1000000000000000001","ty":"edit","op":"swap_reverse","r":"f:s1:0","u0":0,"u1":1,"refs":["f:b2:0"],"pin":true,"a":1767398460000,"src":"user","rv":1767398520000}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:0",0,1]],"out":[["f:s1:0",0,1]],"c":50000000,"pr":60000000,"tx":1200000,"pf":8800000,"oa":1767225600000,"a":1767312000000}
+				],
+				"unfunded": [],
+				"lots": [
+					{"r":"f:b2:0","u0":0,"u1":1,"pl":"flip","c":55000000}
+				],
+				"profit": 8800000
+			},
+			"checkpoints": [
+				{
+					"after": 6,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:0",0,1]],"out":[["f:s1:0",0,1]],"c":50000000,"pr":60000000,"tx":1200000,"pf":8800000,"oa":1767225600000,"a":1767312000000}
+						],
+						"unfunded": [],
+						"lots": [
+							{"r":"f:b2:0","u0":0,"u1":1,"pl":"flip","c":55000000}
+						],
+						"profit": 8800000
+					}
+				},
+				{
+					"after": 7,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"reverse","m":"user","in":[["f:b2:0",0,1]],"out":[["f:s1:0",0,1]],"c":55000000,"pr":60000000,"tx":1200000,"pf":3800000,"oa":1767312000000,"a":1767398400000}
+						],
+						"unfunded": [],
+						"lots": [
+							{"r":"f:b1:0","u0":0,"u1":1,"pl":"personal","c":50000000}
+						],
+						"profit": 3800000
+					}
+				}
+			]
+		},
+		{
+			"name": "swap back to a regular flip later",
+			"tags": ["swap"],
+			"note": "swap_regular days later (not an undo): the flip comes back as a user transaction, the re-buy returns to Flip stock.",
+			"input": [
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":11802,"b":true,"q":1,"f":1,"sp":50000000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"b1","s":0,"ac":"1000000000000000001","it":11802,"b":true,"q":1,"sp":50000000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"s1","ac":"1000000000000000001","it":11802,"b":false,"q":1,"f":1,"sp":60000000,"st":"COMPLETE","c":1767311940000,"u":1767312000000},
+				{"k":"f","t":"s1","s":0,"ac":"1000000000000000001","it":11802,"b":false,"q":1,"sp":60000000,"a0":1767312000000,"ql":"live"},
+				{"k":"t","i":"b2","ac":"1000000000000000001","it":11802,"b":true,"q":1,"f":1,"sp":55000000,"st":"COMPLETE","c":1767398340000,"u":1767398400000},
+				{"k":"f","t":"b2","s":0,"ac":"1000000000000000001","it":11802,"b":true,"q":1,"sp":55000000,"a0":1767398400000,"ql":"live"},
+				{"k":"d","i":"d1","ac":"1000000000000000001","ty":"edit","op":"swap_reverse","r":"f:s1:0","u0":0,"u1":1,"refs":["f:b2:0"],"pin":true,"a":1767398460000,"src":"user"},
+				{"k":"d","i":"d2","ac":"1000000000000000001","ty":"edit","op":"swap_regular","r":"f:s1:0","u0":0,"u1":1,"pin":true,"a":1767484800000,"src":"user"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"user","in":[["f:b1:0",0,1]],"out":[["f:s1:0",0,1]],"c":50000000,"pr":60000000,"tx":1200000,"pf":8800000,"oa":1767225600000,"a":1767312000000}
+				],
+				"unfunded": [],
+				"lots": [
+					{"r":"f:b2:0","u0":0,"u1":1,"pl":"flip","c":55000000}
+				],
+				"profit": 8800000
+			}
+		},
+		{
+			"name": "awaiting re-buy, closed by the next buy",
+			"tags": ["swap","awaiting_rebuy"],
+			"note": "Sold personal gear meaning to buy it back: the reverse flip waits (profit unknown) until the next buy of the item closes it automatically.",
+			"input": [
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":11802,"b":true,"q":1,"f":1,"sp":50000000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"b1","s":0,"ac":"1000000000000000001","it":11802,"b":true,"q":1,"sp":50000000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"s1","ac":"1000000000000000001","it":11802,"b":false,"q":1,"f":1,"sp":60000000,"st":"COMPLETE","c":1767311940000,"u":1767312000000},
+				{"k":"f","t":"s1","s":0,"ac":"1000000000000000001","it":11802,"b":false,"q":1,"sp":60000000,"a0":1767312000000,"ql":"live"},
+				{"k":"d","i":"d1","ac":"1000000000000000001","ty":"edit","op":"swap_reverse","r":"f:s1:0","u0":0,"u1":1,"pin":true,"a":1767312060000,"src":"user"},
+				{"k":"t","i":"b2","ac":"1000000000000000001","it":11802,"b":true,"q":1,"f":1,"sp":55000000,"st":"COMPLETE","c":1767398340000,"u":1767398400000},
+				{"k":"f","t":"b2","s":0,"ac":"1000000000000000001","it":11802,"b":true,"q":1,"sp":55000000,"a0":1767398400000,"ql":"live"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"reverse","m":"v2","in":[["f:b2:0",0,1]],"out":[["f:s1:0",0,1]],"c":55000000,"pr":60000000,"tx":1200000,"pf":3800000,"oa":1767312000000,"a":1767398400000}
+				],
+				"unfunded": [],
+				"lots": [
+					{"r":"f:b1:0","u0":0,"u1":1,"pl":"personal","c":50000000}
+				],
+				"profit": 3800000
+			},
+			"checkpoints": [
+				{
+					"after": 5,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"reverse","st":"awaiting_rebuy","m":"user","in":[],"out":[["f:s1:0",0,1]],"pr":60000000,"tx":1200000,"oa":1767312000000,"a":1767312000000}
+						],
+						"unfunded": [],
+						"lots": [
+							{"r":"f:b1:0","u0":0,"u1":1,"pl":"personal","c":50000000}
+						],
+						"profit": 0
+					}
+				}
+			]
+		},
+		{
+			"name": "pools: item policy, trade tag, sell from Investments, move",
+			"tags": ["pools"],
+			"note": "b1 goes to Investments (item pool policy); b2 is tagged Flip stock. Sells consume Flip stock only, so s1 uses b2 and 3 units are a missing buy. merch_next makes the next 4 sold units come from Investments (s2: a merch transaction, the rest unfunded). Moving 2 units of b1 to Flip stock makes them available from the move on (s3), not for the earlier missing buys.",
+			"input": [
+				{"k":"pol","i":"p-merch","ac":"1000000000000000001","it":11832,"ty":"pool","pl":"merch","sn":1767139200000,"ap":"future"},
+				{"k":"t","i":"b1","ac":"1000000000000000001","it":11832,"b":true,"q":10,"f":10,"sp":100000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"b1","s":0,"ac":"1000000000000000001","it":11832,"b":true,"q":10,"sp":100000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"b2","ac":"1000000000000000001","it":11832,"b":true,"q":5,"f":5,"sp":55000,"st":"COMPLETE","c":1767229140000,"u":1767229200000,"pl":"flip"},
+				{"k":"f","t":"b2","s":0,"ac":"1000000000000000001","it":11832,"b":true,"q":5,"sp":55000,"a0":1767229200000,"ql":"live"},
+				{"k":"t","i":"s1","ac":"1000000000000000001","it":11832,"b":false,"q":8,"f":8,"sp":96000,"st":"COMPLETE","c":1767232740000,"u":1767232800000},
+				{"k":"f","t":"s1","s":0,"ac":"1000000000000000001","it":11832,"b":false,"q":8,"sp":96000,"a0":1767232800000,"ql":"live"},
+				{"k":"pol","i":"p-next","ac":"1000000000000000001","it":11832,"ty":"merch_next","n":4,"sn":1767236400000,"ap":"future"},
+				{"k":"t","i":"s2","ac":"1000000000000000001","it":11832,"b":false,"q":6,"f":6,"sp":75000,"st":"COMPLETE","c":1767239940000,"u":1767240000000},
+				{"k":"f","t":"s2","s":0,"ac":"1000000000000000001","it":11832,"b":false,"q":6,"sp":75000,"a0":1767240000000,"ql":"live"},
+				{"k":"d","i":"d-move","ac":"1000000000000000001","ty":"edit","op":"move","r":"f:b1:0","u0":4,"u1":6,"pl":"flip","pin":true,"a":1767243600000,"src":"user"},
+				{"k":"t","i":"s3","ac":"1000000000000000001","it":11832,"b":false,"q":2,"f":2,"sp":26000,"st":"COMPLETE","c":1767247140000,"u":1767247200000},
+				{"k":"f","t":"s3","s":0,"ac":"1000000000000000001","it":11832,"b":false,"q":2,"sp":26000,"a0":1767247200000,"ql":"live"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b2:0",0,5]],"out":[["f:s1:0",0,5]],"c":55000,"pr":60000,"tx":1200,"pf":3800,"oa":1767229200000,"a":1767232800000},
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","pl":"merch","in":[["f:b1:0",0,4]],"out":[["f:s2:0",0,4]],"c":40000,"pr":50000,"tx":1000,"pf":9000,"oa":1767225600000,"a":1767240000000},
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:b1:0",4,6]],"out":[["f:s3:0",0,2]],"c":20000,"pr":26000,"tx":520,"pf":5480,"oa":1767225600000,"a":1767247200000}
+				],
+				"unfunded": [
+					{"r":"f:s1:0","u0":5,"u1":8},
+					{"r":"f:s2:0","u0":4,"u1":6}
+				],
+				"lots": [
+					{"r":"f:b1:0","u0":6,"u1":10,"pl":"merch","c":40000}
+				],
+				"profit": 18280
+			}
+		},
+		{
+			"name": "recipe tree with a leftover component",
+			"tags": ["recipe-tree"],
+			"note": "Product 100 = 1 x item 101 + 2 x component 102; one batch of 102 is made from 1 x item 103 plus 300 gp and yields 3. The product takes floor(9300*2/3) = 6200 of the batch cost; the third component becomes a craft lot at 3100 (available from its inputs' time), which funds the earlier missing buy of the component sale.",
+			"input": [
+				{"k":"t","i":"pa","ac":"1000000000000000001","it":101,"b":true,"q":1,"f":1,"sp":20000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"pa","s":0,"ac":"1000000000000000001","it":101,"b":true,"q":1,"sp":20000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"pd","ac":"1000000000000000001","it":103,"b":true,"q":1,"f":1,"sp":9000,"st":"COMPLETE","c":1767229140000,"u":1767229200000},
+				{"k":"f","t":"pd","s":0,"ac":"1000000000000000001","it":103,"b":true,"q":1,"sp":9000,"a0":1767229200000,"ql":"live"},
+				{"k":"t","i":"sp","ac":"1000000000000000001","it":100,"b":false,"q":1,"f":1,"sp":50000,"st":"COMPLETE","c":1767236340000,"u":1767236400000},
+				{"k":"f","t":"sp","s":0,"ac":"1000000000000000001","it":100,"b":false,"q":1,"sp":50000,"a0":1767236400000,"ql":"live"},
+				{"k":"t","i":"sc","ac":"1000000000000000001","it":102,"b":false,"q":1,"f":1,"sp":5000,"st":"COMPLETE","c":1767239940000,"u":1767240000000},
+				{"k":"f","t":"sc","s":0,"ac":"1000000000000000001","it":102,"b":false,"q":1,"sp":5000,"a0":1767240000000,"ql":"live"},
+				{"k":"d","i":"d-r","ac":"1000000000000000001","ty":"edit","op":"recipe","r":"f:sp:0","u0":0,"u1":1,"refs":["f:pa:0","f:pd:0"],"tree":{"it":100,"q":1,"in":[0],"c":[{"it":102,"q":2,"mk":3,"oc":300,"in":[1],"lo":"m:d-r.c"}]},"pin":true,"a":1767243600000,"src":"user"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"recipe","m":"user","in":[["f:pa:0",0,1],["f:pd:0",0,1]],"out":[["f:sp:0",0,1]],"mk":[["m:d-r.c",0,1]],"c":29000,"pr":50000,"tx":1000,"oc":300,"rt":3100,"pf":22800,"oa":1767225600000,"a":1767236400000,"tree":{"it":100,"q":1,"in":[0],"c":[{"it":102,"q":2,"mk":3,"oc":300,"in":[1],"lo":"m:d-r.c"}]}},
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["m:d-r.c",0,1]],"out":[["f:sc:0",0,1]],"c":3100,"pr":5000,"tx":100,"pf":1800,"oa":1767229200000,"a":1767240000000}
+				],
+				"unfunded": [],
+				"lots": [],
+				"movements": [
+					{"k":"m","i":"d-r.c","ac":"1000000000000000001","it":102,"q":1,"val":3100,"ty":"craft","a":1767229200000,"src":"engine"}
+				],
+				"profit": 24600
+			},
+			"checkpoints": [
+				{
+					"after": 8,
+					"expected": {
+						"transactions": [],
+						"unfunded": [
+							{"r":"f:sp:0","u0":0,"u1":1},
+							{"r":"f:sc:0","u0":0,"u1":1}
+						],
+						"lots": [
+							{"r":"f:pa:0","u0":0,"u1":1,"pl":"flip","c":20000},
+							{"r":"f:pd:0","u0":0,"u1":1,"pl":"flip","c":9000}
+						],
+						"profit": 0
+					}
+				}
+			]
+		},
+		{
+			"name": "group: the alt's buy funds the main's sale",
+			"tags": ["group","cross-account"],
+			"note": "Accounts in one group share lots. The selling account (A) claims the profit; the leg keeps B's ref, so B's cost contribution stays derivable.",
+			"input": [
+				{"k":"acct","i":"1000000000000000001","names":[["Main",1767139200000]],"g":"grp-1"},
+				{"k":"acct","i":"1000000000000000002","names":[["Alt",1767139200000]],"g":"grp-1"},
+				{"k":"grp","i":"grp-1","nm":"Main + alt","mem":["1000000000000000001","1000000000000000002"]},
+				{"k":"t","i":"gb","ac":"1000000000000000002","it":4151,"b":true,"q":10,"f":10,"sp":10000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"gb","s":0,"ac":"1000000000000000002","it":4151,"b":true,"q":10,"sp":10000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"gs","ac":"1000000000000000001","it":4151,"b":false,"q":10,"f":10,"sp":13000,"st":"COMPLETE","c":1767229140000,"u":1767229200000},
+				{"k":"f","t":"gs","s":0,"ac":"1000000000000000001","it":4151,"b":false,"q":10,"sp":13000,"a0":1767229200000,"ql":"live"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","g":"grp-1","ty":"flip","m":"v2","in":[["f:gb:0",0,10]],"out":[["f:gs:0",0,10]],"c":10000,"pr":13000,"tx":260,"pf":2740,"oa":1767225600000,"a":1767229200000}
+				],
+				"unfunded": [],
+				"lots": [],
+				"profit": 2740
+			}
+		},
+		{
+			"name": "produced items: no profit by default, opt-in cost 0 or market value",
+			"tags": ["produced"],
+			"note": "Sales of items marked produced have no buy. Default (none): the sale is burned, cost = proceeds - tax, profit 0, not a missing buy. Opt-in zero: cost 0. Opt-in market: cost = market unit value at production (here the sale, from settings.prices) x qty, locked on the transaction. Cannonballs (not marked) stay a missing buy.",
+			"settings": {
+				"prices": [
+					{"it":1515,"at":1767139200000,"p":150}
+				]
+			},
+			"input": [
+				{"k":"pol","i":"p-nat","ac":"1000000000000000001","it":561,"ty":"produced","pm":"none","sn":0,"ap":"future+past"},
+				{"k":"pol","i":"p-fire","ac":"1000000000000000001","it":554,"ty":"produced","pm":"zero","sn":0,"ap":"future+past"},
+				{"k":"pol","i":"p-yew","ac":"1000000000000000001","it":1515,"ty":"produced","pm":"market","sn":0,"ap":"future+past"},
+				{"k":"t","i":"n1","ac":"1000000000000000001","it":561,"b":false,"q":1000,"f":1000,"sp":200000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"n1","s":0,"ac":"1000000000000000001","it":561,"b":false,"q":1000,"sp":200000,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"f1","ac":"1000000000000000001","it":554,"b":false,"q":2000,"f":2000,"sp":200000,"st":"COMPLETE","c":1767226140000,"u":1767226200000},
+				{"k":"f","t":"f1","s":0,"ac":"1000000000000000001","it":554,"b":false,"q":2000,"sp":200000,"a0":1767226200000,"ql":"live"},
+				{"k":"t","i":"y1","ac":"1000000000000000001","it":1515,"b":false,"q":500,"f":500,"sp":100000,"st":"COMPLETE","c":1767226740000,"u":1767226800000},
+				{"k":"f","t":"y1","s":0,"ac":"1000000000000000001","it":1515,"b":false,"q":500,"sp":100000,"a0":1767226800000,"ql":"live"},
+				{"k":"t","i":"c1","ac":"1000000000000000001","it":2,"b":false,"q":100,"f":100,"sp":20000,"st":"COMPLETE","c":1767229140000,"u":1767229200000},
+				{"k":"f","t":"c1","s":0,"ac":"1000000000000000001","it":2,"b":false,"q":100,"sp":20000,"a0":1767229200000,"ql":"live"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"produced","m":"v2","in":[],"out":[["f:n1:0",0,1000]],"c":196000,"pr":200000,"tx":4000,"pf":0,"a":1767225600000,"pm":"none"},
+					{"k":"x","ac":"1000000000000000001","ty":"produced","m":"v2","in":[],"out":[["f:f1:0",0,2000]],"c":0,"pr":200000,"tx":4000,"pf":196000,"a":1767226200000,"pm":"zero"},
+					{"k":"x","ac":"1000000000000000001","ty":"produced","m":"v2","in":[],"out":[["f:y1:0",0,500]],"c":75000,"pr":100000,"tx":2000,"pf":23000,"a":1767226800000,"pm":"market","uv":150}
+				],
+				"unfunded": [
+					{"r":"f:c1:0","u0":0,"u1":100}
+				],
+				"lots": [],
+				"profit": 219000
+			}
+		},
+		{
+			"name": "mark as gone: count as a loss, or just close",
+			"tags": ["writeoff-loss","writeoff-close"],
+			"note": "The user picks each time: the first AGS is booked as a 40M loss, the second is closed with no profit change.",
+			"input": [
+				{"k":"t","i":"wb","ac":"1000000000000000001","it":11802,"b":true,"q":2,"f":2,"sp":80000000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"wb","s":0,"ac":"1000000000000000001","it":11802,"b":true,"q":2,"sp":80000000,"a0":1767225600000,"ql":"live"},
+				{"k":"d","i":"w1","ac":"1000000000000000001","ty":"edit","op":"writeoff","r":"f:wb:0","u0":0,"u1":1,"wm":"loss","why":"gone","pin":true,"a":1767312000000,"src":"user"},
+				{"k":"d","i":"w2","ac":"1000000000000000001","ty":"edit","op":"writeoff","r":"f:wb:0","u0":1,"u1":2,"wm":"close","why":"gone","pin":true,"a":1767398400000,"src":"user"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"writeoff","m":"user","in":[["f:wb:0",0,1]],"out":[],"c":40000000,"pr":0,"pf":-40000000,"oa":1767225600000,"a":1767312000000,"wm":"loss","why":"gone"},
+					{"k":"x","ac":"1000000000000000001","ty":"writeoff","m":"user","in":[["f:wb:0",1,2]],"out":[],"c":40000000,"pr":0,"pf":0,"oa":1767225600000,"a":1767398400000,"wm":"close","why":"gone"}
+				],
+				"unfunded": [],
+				"lots": [],
+				"profit": -40000000
+			},
+			"checkpoints": [
+				{
+					"after": 3,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"writeoff","m":"user","in":[["f:wb:0",0,1]],"out":[],"c":40000000,"pr":0,"pf":-40000000,"oa":1767225600000,"a":1767312000000,"wm":"loss","why":"gone"}
+						],
+						"unfunded": [],
+						"lots": [
+							{"r":"f:wb:0","u0":1,"u1":2,"pl":"flip","c":40000000}
+						],
+						"profit": -40000000
+					}
+				}
+			]
+		},
+		{
+			"name": "rule: nature rune buys are used up (applied to the past)",
+			"tags": ["consumed","rule"],
+			"note": "A standing rule with applyTo future+past recalculates the item: the buy is written off as an expense on arrival (writeoff loss, reason consumed), so the later sale becomes a missing buy.",
+			"input": [
+				{"k":"t","i":"nb","ac":"1000000000000000001","it":561,"b":true,"q":100,"f":100,"sp":500,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"nb","s":0,"ac":"1000000000000000001","it":561,"b":true,"q":100,"sp":500,"a0":1767225600000,"ql":"live"},
+				{"k":"t","i":"ns","ac":"1000000000000000001","it":561,"b":false,"q":10,"f":10,"sp":2000,"st":"COMPLETE","c":1767229140000,"u":1767229200000},
+				{"k":"f","t":"ns","s":0,"ac":"1000000000000000001","it":561,"b":false,"q":10,"sp":2000,"a0":1767229200000,"ql":"live"},
+				{"k":"d","i":"d-rule","ac":"1000000000000000001","ty":"rule","op":"policy","rule":{"when":{"it":[561],"b":true},"pol":"consumed"},"ap":"future+past","pin":true,"a":1767232800000,"src":"user"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"writeoff","m":"v2","in":[["f:nb:0",0,100]],"out":[],"c":500,"pr":0,"pf":-500,"oa":1767225600000,"a":1767225600000,"wm":"loss","why":"consumed"}
+				],
+				"unfunded": [
+					{"r":"f:ns:0","u0":0,"u1":10}
+				],
+				"lots": [],
+				"profit": -500
+			},
+			"checkpoints": [
+				{
+					"after": 4,
+					"expected": {
+						"transactions": [
+							{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:nb:0",0,10]],"out":[["f:ns:0",0,10]],"c":50,"pr":2000,"tx":40,"pf":1910,"oa":1767225600000,"a":1767229200000}
+						],
+						"unfunded": [],
+						"lots": [
+							{"r":"f:nb:0","u0":10,"u1":100,"pl":"flip","c":450}
+						],
+						"profit": 1910
+					}
+				}
+			]
+		},
+		{
+			"name": "legacy fills: a buy counts from its start",
+			"tags": ["legacy-fills","time-range"],
+			"note": "v1 records become one legacy fill from tradeStartedAt to the last update. The buy is available from its start, the sell ordered at its end, so this sale is funded (fifo_v2 used updatedAt and left it unmatched).",
+			"input": [
+				{"k":"t","i":"lb","ac":"1000000000000000001","it":4151,"b":true,"q":10,"f":10,"sp":10000,"st":"COMPLETE","c":1767225600000,"u":1767243600000,"src":"import"},
+				{"k":"f","t":"lb","s":0,"ac":"1000000000000000001","it":4151,"b":true,"q":10,"sp":10000,"a0":1767225600000,"a1":1767243600000,"ql":"legacy"},
+				{"k":"t","i":"ls","ac":"1000000000000000001","it":4151,"b":false,"q":10,"f":10,"sp":12000,"st":"COMPLETE","c":1767229200000,"u":1767232800000,"src":"import"},
+				{"k":"f","t":"ls","s":0,"ac":"1000000000000000001","it":4151,"b":false,"q":10,"sp":12000,"a0":1767229200000,"a1":1767232800000,"ql":"legacy"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"flip","m":"v2","in":[["f:lb:0",0,10]],"out":[["f:ls:0",0,10]],"c":10000,"pr":12000,"tx":240,"pf":1760,"oa":1767225600000,"a":1767232800000}
+				],
+				"unfunded": [],
+				"lots": [],
+				"profit": 1760
+			}
+		},
+		{
+			"name": "transfer to another account at cost",
+			"tags": ["transfer","cross-account"],
+			"note": "Without a group, moving units is an explicit transfer: profit 0 on A, and B gets an inflow at A's exact cost (engine movements <decision id>.out / .in).",
+			"input": [
+				{"k":"t","i":"tb","ac":"1000000000000000001","it":4151,"b":true,"q":4,"f":4,"sp":4000,"st":"COMPLETE","c":1767225540000,"u":1767225600000},
+				{"k":"f","t":"tb","s":0,"ac":"1000000000000000001","it":4151,"b":true,"q":4,"sp":4000,"a0":1767225600000,"ql":"live"},
+				{"k":"d","i":"d-t","ac":"1000000000000000001","ty":"edit","op":"transfer","r":"f:tb:0","u0":0,"u1":4,"toac":"1000000000000000002","pin":true,"a":1767229200000,"src":"user"},
+				{"k":"t","i":"ts","ac":"1000000000000000002","it":4151,"b":false,"q":4,"f":4,"sp":6000,"st":"COMPLETE","c":1767232740000,"u":1767232800000},
+				{"k":"f","t":"ts","s":0,"ac":"1000000000000000002","it":4151,"b":false,"q":4,"sp":6000,"a0":1767232800000,"ql":"live"}
+			],
+			"expected": {
+				"transactions": [
+					{"k":"x","ac":"1000000000000000001","ty":"transfer","m":"user","in":[["f:tb:0",0,4]],"out":[["m:d-t.out",0,4]],"c":4000,"pr":4000,"pf":0,"oa":1767225600000,"a":1767229200000},
+					{"k":"x","ac":"1000000000000000002","ty":"flip","m":"v2","in":[["m:d-t.in",0,4]],"out":[["f:ts:0",0,4]],"c":4000,"pr":6000,"tx":120,"pf":1880,"oa":1767229200000,"a":1767232800000}
+				],
+				"unfunded": [],
+				"lots": [],
+				"movements": [
+					{"k":"m","i":"d-t.out","ac":"1000000000000000001","it":4151,"q":-4,"val":4000,"ty":"transfer","a":1767229200000,"src":"engine"},
+					{"k":"m","i":"d-t.in","ac":"1000000000000000002","it":4151,"q":4,"val":4000,"ty":"transfer","a":1767229200000,"src":"engine"}
+				],
+				"profit": 1880
+			}
+		}
+	]
+}
