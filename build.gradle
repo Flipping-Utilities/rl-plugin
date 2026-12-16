@@ -145,6 +145,8 @@ tasks.register('renderUnresolved', JavaExec) {
 // Every incremental ledger snapshot is checked against a full rebuild in tests (LedgerEngine.CHECK_SNAPSHOTS)
 tasks.named('test') {
 	systemProperty 'flipping.v2.checkSnapshots', 'true'
+	// ./gradlew test -Dv2.tenClients.seed=... / -Dv2.mixed.seed=... replays a random multi-client run
+	System.properties.each { k, v -> if (k.toString().startsWith('v2.')) systemProperty k.toString(), v }
 }
 // Release step, never part of a normal build (the Plugin Hub builds offline): replaces the compiled-in recipe catalog,
 // the first-run/offline fallback, with the one published in Flipping-Utilities/osrs-datasets. Commit the result.
