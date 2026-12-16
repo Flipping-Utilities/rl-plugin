@@ -220,6 +220,10 @@ public class QuickLookTooltip implements LayoutableRenderableEntity {
         addRow("", null, Color.WHITE, null);
     }
 
+    public void setFitToData(boolean fitToData) {
+        chart.setFitToData(fitToData);
+    }
+
     public void setGraphData(TimeseriesResponse timeseries, Timestep timestep, long offerPrice) {
         chart.setDataSeries(timeseries, timestep, offerPrice);
         graphLoadState = chart.hasData() ? GraphLoadState.READY : GraphLoadState.EMPTY;

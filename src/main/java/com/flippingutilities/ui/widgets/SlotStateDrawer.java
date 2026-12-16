@@ -408,6 +408,7 @@ public class SlotStateDrawer {
                 failure -> stillShowing(tooltip, slotIndex, itemId, timestep)
                     .ifPresent(current -> tooltip.showGraphFailure()));
         }
+        currentTooltip.setFitToData(plugin.getConfig().priceGraphFitToData());
         currentTooltip.update(slotInfo, margins);
         tooltipManager.add(new Tooltip(currentTooltip));
     }

@@ -836,11 +836,21 @@ public class FlippingPlugin extends Plugin {
     }
 
     public List<FlippingItem> sortItems(List<FlippingItem> items, SORT sort, Instant startOfInterval) {
-        return flippingItemHandler.sortItems(items, sort, startOfInterval);
+        return sortItems(items, sort, TimeRange.from(startOfInterval));
     }
 
-    public List<RecipeFlipGroup> sortRecipeFlipGroups(List<RecipeFlipGroup> recipeFlipGroups, SORT sort, Instant startOfInterval) {
-        return recipeHandler.sortRecipeFlipGroups(recipeFlipGroups, sort, startOfInterval);
+    public List<FlippingItem> sortItems(List<FlippingItem> items, SORT sort, TimeRange range) {
+        return flippingItemHandler.sortItems(items, sort, range);
+    }
+
+    public List<RecipeFlipGroup> sortRecipeFlipGroups(List<RecipeFlipGroup> recipeFlipGroups, SORT sort,
+                                                      Instant startOfInterval) {
+        return sortRecipeFlipGroups(recipeFlipGroups, sort, TimeRange.from(startOfInterval));
+    }
+
+    public List<RecipeFlipGroup> sortRecipeFlipGroups(List<RecipeFlipGroup> recipeFlipGroups, SORT sort,
+                                                      TimeRange range) {
+        return recipeHandler.sortRecipeFlipGroups(recipeFlipGroups, sort, range);
     }
 
     /**
@@ -997,24 +1007,18 @@ public class FlippingPlugin extends Plugin {
         if (currentlyLoggedInAccount == null) {
             return;
         }
-        Optional<FlippingItem> flippingItem = dataHandler.getAccountData(currentlyLoggedInAccount).getTrades().stream().filter(item -> item.getItemId() == selectedOffer.getItemId()).findFirst();
-        if (flippingItem.isPresent()) {
-            flippingItem.get().updateHistory(selectedOffer);
-            flippingItem.get().updateLatestProperties(selectedOffer);
-            //incase it was set to false before
-            flippingItem.get().setValidFlippingPanelItem(true);
-        } else {
-            int tradeItemId = selectedOffer.getItemId();
-            FlippingItem item = new FlippingItem(tradeItemId, "", -1, currentlyLoggedInAccount);
-            item.setValidFlippingPanelItem(true);
-            item.updateLatestProperties(selectedOffer);
-            item.updateHistory(selectedOffer);
-            dataHandler.getAccountData(currentlyLoggedInAccount).getTrades().add(0, item);
+        int tradeItemId = selectedOffer.getItemId();
+        FlippingItem newItem = new FlippingItem(tradeItemId, "", -1, currentlyLoggedInAccount);
+        FlippingItem item = dataHandler.getAccountData(currentlyLoggedInAccount).findOrAddItem(tradeItemId, () -> newItem);
+        item.updateHistory(selectedOffer);
+        item.updateLatestProperties(selectedOffer);
+        //incase it was set to false before
+        item.setValidFlippingPanelItem(true);
 
-            //itemmanager can only be used on the client thread.
-            //i can't put everything in the runnable given to the client thread cause then it executes async and if there
-            //are multiple offers for the same flipping item that doesn't yet exist in trades list, it might create multiple
-            //of them.
+        if (item == newItem) {
+            //itemmanager can only be used on the client thread, so the name and limit are filled in later. The item
+            //itself is added right away (atomically, see AccountData.findOrAddItem) so that multiple offers for the
+            //same item, or a GE event arriving on the client thread meanwhile, don't create multiple of them.
             clientThread.invokeLater(() -> {
                 String itemName = itemManager.getItemComposition(tradeItemId).getName();
                 ItemStats itemStats = itemManager.getItemStats(tradeItemId);
@@ -1056,15 +1060,22 @@ public class FlippingPlugin extends Plugin {
      * Used by the stats panel to invalidate all offers for a certain interval when a user hits the reset button.
      */
     public void deleteOffers(Instant startOfInterval) {
+        deleteOffers(TimeRange.from(startOfInterval));
+    }
+
+    /**
+     * Used by the stats panel to invalidate all offers for a certain range when a user hits the reset button.
+     */
+    public void deleteOffers(TimeRange range) {
         if (accountCurrentlyViewed.equals(ACCOUNT_WIDE)) {
             for (AccountData accountData : dataHandler.getAllAccountData()) {
                 accountData.getTrades().forEach(item -> {
-                    deleteOffers(item.getIntervalHistory(startOfInterval), item);
+                    deleteOffers(item.getIntervalHistory(range), item, range);
                 });
             }
         } else {
             getItemsForCurrentView().forEach(item -> {
-                deleteOffers(item.getIntervalHistory(startOfInterval), item);
+                deleteOffers(item.getIntervalHistory(range), item, range);
             });
         }
 
@@ -1077,9 +1088,18 @@ public class FlippingPlugin extends Plugin {
         deleteOffers(offers, viewRecipeFlipGroupsForCurrentView(), item);
     }
 
+    private void deleteOffers(List<OfferEvent> offers, FlippingItem item, TimeRange range) {
+        deleteOffers(offers, viewRecipeFlipGroupsForCurrentView(), item, range);
+    }
+
     private void deleteOffers(List<OfferEvent> offers, List<RecipeFlipGroup> recipeFlipGroups, FlippingItem item) {
+        deleteOffers(offers, recipeFlipGroups, item, TimeRange.ALL);
+    }
+
+    private void deleteOffers(List<OfferEvent> offers, List<RecipeFlipGroup> recipeFlipGroups, FlippingItem item,
+                              TimeRange range) {
         item.deleteOffers(offers);
-        recipeHandler.deleteInvalidRecipeFlips(offers, recipeFlipGroups);
+        recipeHandler.deleteInvalidRecipeFlips(offers, recipeFlipGroups, range);
         markAccountTradesAsHavingChanged(accountCurrentlyViewed);
         updateSinceLastItemAccountWideBuild = true;
         updateSinceLastRecipeFlipGroupAccountWideBuild = true;
@@ -1102,13 +1122,17 @@ public class FlippingPlugin extends Plugin {
     }
 
     public void exportToCsv(Filepath parentDirectory, Instant startOfInterval, String startOfIntervalName) throws IOException {
+        exportToCsv(parentDirectory, TimeRange.from(startOfInterval), startOfIntervalName);
+    }
+
+    public void exportToCsv(Filepath parentDirectory, TimeRange range, String intervalName) throws IOException {
         if (parentDirectory.equals(tradePersister.getDirectory())) {
             throw new RuntimeException("Cannot save csv file in the flipping directory, pick another directory");
         }
         //create new flipping item list with only history from that interval
         List<FlippingItem> items = new ArrayList<>();
         for (FlippingItem item : viewItemsForCurrentView()) {
-            List<OfferEvent> offersInInterval = item.getIntervalHistory(startOfInterval);
+            List<OfferEvent> offersInInterval = item.getIntervalHistory(range);
             if (offersInInterval.isEmpty()) {
                 continue;
             }
@@ -1117,7 +1141,7 @@ public class FlippingPlugin extends Plugin {
             items.add(itemWithOnlySelectedIntervalHistory);
         }
 
-        TradePersister.exportToCsv(parentDirectory.joinSegment(accountCurrentlyViewed + ".csv"), items, startOfIntervalName);
+        TradePersister.exportToCsv(parentDirectory.joinSegment(accountCurrentlyViewed + ".csv"), items, intervalName);
     }
 
     public long calculateOptionValue(Option option) throws InvalidOptionException {
