@@ -1,5 +1,6 @@
 package com.flippingutilities.controller;
 
+import com.flippingutilities.v2.recipes.RecipeCatalogService;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.model.RecipeFlip;
@@ -54,7 +55,7 @@ public class SortByRangeTest
 		RecipeFlipGroup hidesNewerFlip = group("A", now.minus(20, ChronoUnit.DAYS), now.plus(5, ChronoUnit.DAYS));
 		RecipeFlipGroup visibleNewestFlip = group("B", now.minus(10, ChronoUnit.DAYS));
 
-		List<RecipeFlipGroup> sorted = new RecipeHandler(new Gson(), offlineClient(), Collections.emptyList())
+		List<RecipeFlipGroup> sorted = new RecipeHandler(RecipeCatalogService.loadBundled(new Gson()))
 			.sortRecipeFlipGroups(Arrays.asList(hidesNewerFlip, visibleNewestFlip), SORT.TIME, range);
 
 		assertSame(visibleNewestFlip, sorted.get(0));

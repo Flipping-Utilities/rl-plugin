@@ -1,5 +1,8 @@
 package com.flippingutilities.ui.statistics.recipes.customrecipes;
 
+import com.flippingutilities.v2.recipes.CatalogRecipe;
+import com.flippingutilities.v2.recipes.RecipeComponent;
+import com.flippingutilities.v2.recipes.V1Recipes;
 import com.flippingutilities.SortDirection;
 import com.flippingutilities.controller.DataHandler;
 import com.flippingutilities.controller.FlippingPlugin;
@@ -300,7 +303,7 @@ public class CustomRecipeManagerPanel extends JPanel {
         tablesPanel.setBackground(ColorScheme.DARKER_GRAY_COLOR);
         tablesPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        tablesPanel.add(createItemsTable("Inputs", recipe.getInputs()));
+        tablesPanel.add(createItemsTable("Inputs", recipe, false));
         tablesPanel.add(Box.createHorizontalStrut(15));
 
         JLabel arrowLabel = new JLabel("→");
@@ -309,7 +312,7 @@ public class CustomRecipeManagerPanel extends JPanel {
         tablesPanel.add(arrowLabel);
         tablesPanel.add(Box.createHorizontalStrut(15));
 
-        tablesPanel.add(createItemsTable("Outputs", recipe.getOutputs()));
+        tablesPanel.add(createItemsTable("Outputs", recipe, true));
 
         leftPanel.add(tablesPanel);
 
@@ -337,7 +340,8 @@ public class CustomRecipeManagerPanel extends JPanel {
         return panel;
     }
 
-    private JPanel createItemsTable(String title, List<RecipeItem> items) {
+    private JPanel createItemsTable(String title, Recipe recipe, boolean outputs) {
+        List<RecipeItem> items = outputs ? recipe.getOutputs() : recipe.getInputs();
         JPanel container = new JPanel();
         container.setLayout(new BoxLayout(container, BoxLayout.Y_AXIS));
         container.setBackground(ColorScheme.DARKER_GRAY_COLOR);
@@ -365,7 +369,7 @@ public class CustomRecipeManagerPanel extends JPanel {
             JLabel nameLabel = new JLabel("Loading...");
             nameLabel.setPreferredSize(new Dimension(170, 32));
 
-            JLabel qtyLabel = new JLabel("×" + item.getQuantity());
+            JLabel qtyLabel = new JLabel(qtyText(recipe, item, outputs));
             qtyLabel.setPreferredSize(new Dimension(50, 32));
 
             plugin.getClientThread().invoke(() -> {
@@ -397,32 +401,24 @@ public class CustomRecipeManagerPanel extends JPanel {
         dialog.setModal(true);
         dialog.setIconImage(((ImageIcon) Icons.FU_ICON).getImage());
 
-        RecipeEditorPanel editorPanel = new RecipeEditorPanel(existingRecipe, plugin);
+        CatalogRecipe existing = existingRecipe == null ? null
+            : existingRecipe.getSource() != null ? existingRecipe.getSource() : V1Recipes.fromV1(existingRecipe);
+        RecipeEditorPanel editorPanel = new RecipeEditorPanel(existing, plugin);
         dialog.add(editorPanel);
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         JButton saveButton = new JButton("Save");
         saveButton.addActionListener(e -> {
-            Recipe recipe = editorPanel.buildRecipe();
-            if (recipe == null) {
-                JOptionPane.showMessageDialog(dialog, "Please fill all fields correctly. Some fields are missing.");
+            String problem = editorPanel.validateRecipe();
+            if (problem != null) {
+                JOptionPane.showMessageDialog(dialog, problem);
                 return;
             }
+            CatalogRecipe recipe = editorPanel.buildRecipe();
 
             RecipeHandler recipeHandler = plugin.getRecipeHandler();
-            if (existingRecipe != null) {
-                recipeHandler.updateLocalRecipe(existingRecipe, recipe);
-            } else {
-                recipeHandler.addLocalRecipe(recipe);
-            }
-
-            List<Recipe> fromHandler = recipeHandler.getLocalRecipes();
-            DataHandler dataHandler = plugin.getDataHandler();
-            List<Recipe> localRecipes = dataHandler.getAccountWideData().getLocalRecipes();
-            localRecipes.clear();
-            localRecipes.addAll(fromHandler);
-            dataHandler.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
-            dataHandler.storeData();
+            recipeHandler.addCustomRecipe(recipe);
+            saveCustomRecipes();
 
             refreshRecipeList();
             dialog.dispose();
@@ -453,16 +449,34 @@ public class CustomRecipeManagerPanel extends JPanel {
             return;
         }
 
-        RecipeHandler recipeHandler = plugin.getRecipeHandler();
-        recipeHandler.removeLocalRecipe(recipe);
-        List<Recipe> fromHandler = recipeHandler.getLocalRecipes();
-        DataHandler dataHandler = plugin.getDataHandler();
-        List<Recipe> localRecipes = dataHandler.getAccountWideData().getLocalRecipes();
-        localRecipes.clear();
-        localRecipes.addAll(fromHandler);
-        dataHandler.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
-        dataHandler.storeData();
+        CatalogRecipe source = recipe.getSource();
+        if (source != null) {
+            plugin.getRecipeHandler().removeCustomRecipe(source.getId());
+        }
+        saveCustomRecipes();
 
         refreshRecipeList();
+    }
+
+    /** Stores the custom recipes (v2 list + the v1 mirror for 1.x installs) in the account-wide data. */
+    private void saveCustomRecipes() {
+        DataHandler dataHandler = plugin.getDataHandler();
+        plugin.getRecipeHandler().storeCustomRecipes(dataHandler.getAccountWideData());
+        dataHandler.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
+        dataHandler.storeData();
+    }
+
+    /** The v2 quantity (0.2, 1.075...) when the recipe has one, "?" marking a by-product. */
+    private static String qtyText(Recipe recipe, RecipeItem item, boolean output) {
+        CatalogRecipe source = recipe.getSource();
+        if (source == null) {
+            return "×" + item.getQuantity();
+        }
+        for (RecipeComponent c : output ? source.getOutputs() : source.getInputs()) {
+            if (c.getItemId() == item.getId()) {
+                return "×" + c.getQty() + (c.isByproduct() ? "?" : "");
+            }
+        }
+        return "×" + item.getQuantity();
     }
 }
