@@ -181,7 +181,7 @@ the checkout, which is the case in CI.
 | Restart: an open order under a new id isn't counted twice | `anOpenOrderSeenUnderANewIdAfterARestartIsNotCountedTwice` | pass |
 | Unresolved: an upgrade puts its backlog in "Older than 2.0" (Pak hem: inbox 0, older 8); no suggestions or chat hint once 2.0 stops | `UnresolvedWiringTest` | pass |
 | Memory: Novitas under `-Xmx384m`, retained after open | `MigrationMemoryTest` | 29.4 MB recalc, 15.6 MB hybrid |
-| Memory, whole path (upgrade, login, W4 first pass, sidebar), Novitas under `-Xmx384m` | `IntegratedMemoryTest` | 48.2 MB recalc (ceiling 55), 25.8 MB hybrid (budget 30) |
+| Memory, whole path (upgrade, login, W4 first pass, sidebar), Novitas under `-Xmx384m` | `IntegratedMemoryTest` | 49.7 MB recalc (ceiling 55), 27.1 MB hybrid (budget 30; 30.2 MB once under a parallel full suite) |
 | Threads: Novitas from start through wizard, Apply, conversion, login and 300 observe rounds | `ThreadBudgetTest` | see below |
 
 `ThreadBudgetTest`, Novitas hybrid, measured with no client running:
