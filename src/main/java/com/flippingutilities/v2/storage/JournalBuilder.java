@@ -110,6 +110,8 @@ public final class JournalBuilder implements AutoCloseable
 		public long sealedBytes;
 		public long uncompressedBytes;
 		public long invalidLines;
+		/** Position just past the last line written (the start of whatever is appended next). */
+		public long endPosition;
 	}
 
 	/**
@@ -160,6 +162,7 @@ public final class JournalBuilder implements AutoCloseable
 			rows = null;
 			res.months++;
 			res.uncompressedBytes += bytes.length;
+			res.endPosition = JournalLines.position(m, bytes.length);
 			MonthIndex idx = new MonthIndex(m);
 			long[] lines = {0};
 			LineScanner.scan(new ByteArrayInputStream(bytes), 0, (off, len, text) ->
@@ -231,6 +234,11 @@ public final class JournalBuilder implements AutoCloseable
 		if (lastSealed != null)
 		{
 			state.setSealedThrough(lastSealed.toString());
+		}
+		if (state.v1() != null)
+		{
+			// everything built here came from the linked v1 file: dual-write starts after it
+			state.v1().addProperty("mirroredPos", res.endPosition);
 		}
 		byte[] st = state.toBytes();
 		AtomicFiles.write(staging, AccountStore.STATE_FILE, st);
