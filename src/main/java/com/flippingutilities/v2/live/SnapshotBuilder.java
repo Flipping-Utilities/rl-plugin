@@ -175,6 +175,7 @@ public final class SnapshotBuilder
 			.lastSellPrice(r.lastSellPrice)
 			.lastSellAt(r.lastSellAt)
 			.lastSale(r.lastSale())
+			.openLots(r.openLots)
 			.recentFills(r.recentFills)
 			.build();
 	}

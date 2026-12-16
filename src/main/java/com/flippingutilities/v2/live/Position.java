@@ -41,6 +41,10 @@ public class Position
 	/** The latest sale of this item (finished or not), for "your last flip". */
 	SaleResult lastSale;
 
+	/** The open lots behind {@link #heldQty}, oldest first (FIFO order). */
+	@Builder.Default
+	List<OpenLotReplay.Lot> openLots = Collections.emptyList();
+
 	/** Your recent trades of the item (newest last, capped), for chart dots. */
 	@Builder.Default
 	List<Fill> recentFills = Collections.emptyList();
@@ -54,5 +58,11 @@ public class Position
 	public boolean holds()
 	{
 		return heldQty > 0;
+	}
+
+	/** FIFO cost of selling the first {@code qty} held units, or null when fewer are held. */
+	public Long costOfFirst(long qty)
+	{
+		return SnapshotBuilder.costOfFirst(openLots, qty);
 	}
 }
