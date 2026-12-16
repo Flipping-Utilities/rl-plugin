@@ -297,6 +297,44 @@ final class AccountRuntime
 		{
 			this.clientId = clientId;
 			this.loginAt = loginAt;
+			adoptOwnPending();
+		}
+
+		/**
+		 * Snapshots this client left waiting the last time it played the account (it logged out or switched before the
+		 * lease was free) are still waiting: they come first. Without this, the next {@link #persistQueued} or
+		 * {@link #deleteOwnPending} of this client dropped them ({@link #foldPending} only reads other clients' files).
+		 */
+		@SuppressWarnings("deprecation")
+		private void adoptOwnPending()
+		{
+			Filepath f = store.directory().joinSegment(pendingName());
+			if (!f.exists())
+			{
+				return;
+			}
+			try
+			{
+				JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8)).getAsJsonObject();
+				for (JsonElement e : root.getAsJsonArray("snapshots"))
+				{
+					JsonObject o = e.getAsJsonObject();
+					queued.add(new Object[]{RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
+						o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString())});
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("account {}: {} is unreadable; kept aside", hash, pendingName(), e);
+				try
+				{
+					f.moveTo(store.directory().joinSegment(pendingName() + ".unreadable-" + store.options().now()));
+				}
+				catch (IOException x)
+				{
+					log.debug("couldn't set {} aside", pendingName(), x);
+				}
+			}
 		}
 
 		/**

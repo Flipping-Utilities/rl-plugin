@@ -137,6 +137,34 @@ public class TwoClientsTest extends MultiClientFixture
 	}
 
 	@Test
+	public void snapshotsLeftWaitingSurviveALoginAgain() throws Exception
+	{
+		Client a = first();
+		Client b = client();
+		a.rt.onLogin(A, nameA, now.get());
+		a.rt.read(() -> null).join();
+		b.rt.onLogin(A, nameA, now.get());
+		b.rt.read(() -> null).join();
+		now.addAndGet(60_000);
+		b.rt.observe(A, trade("waits", true, 5, 50_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		settle();
+		// B leaves before A lets go (its snapshot waits in its pending file), then plays the account again
+		b.rt.onLogout(A);
+		b.rt.read(() -> null).join();
+		now.addAndGet(10_000);
+		b.rt.onLogin(A, nameA, now.get());
+		b.rt.read(() -> null).join();
+		b.rt.observe(A, trade("later", true, 2, 20_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		settle();
+		a.rt.onLogout(A);
+		a.rt.read(() -> null).join();
+		settle();
+		Map<String, Long> f = filled(a.rt, A);
+		assertEquals("left waiting, recorded after the second login", Long.valueOf(5), f.get("waits"));
+		assertEquals(Long.valueOf(2), f.get("later"));
+	}
+
+	@Test
 	public void aRestartOverlappingTheOldProcessLosesNothing() throws Exception
 	{
 		Client a = first();
