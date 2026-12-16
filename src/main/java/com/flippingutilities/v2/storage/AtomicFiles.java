@@ -36,7 +36,10 @@ public final class AtomicFiles
 	public static void write(Filepath dir, String name, byte[] data, boolean durable) throws IOException
 	{
 		Filepath target = dir.joinSegment(name);
-		Filepath tmp = dir.joinSegment(name + TMP_SUFFIX);
+		// a name of its own per write: two writers of one file (a player closing while the next one starts) never share
+		// a temporary file, and a recovery never mistakes another write's for its own
+		Filepath tmp = dir.joinSegment(name + "." + Long.toHexString(java.util.concurrent.ThreadLocalRandom.current()
+			.nextLong() & Long.MAX_VALUE) + TMP_SUFFIX);
 		try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
 			StandardOpenOption.TRUNCATE_EXISTING))
 		{

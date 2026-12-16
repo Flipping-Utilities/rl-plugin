@@ -26,6 +26,7 @@
 
 package com.flippingutilities.db;
 
+import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.uiutilities.TimeFormatters;
 import com.google.gson.Gson;
@@ -96,7 +97,7 @@ public class TradePersister
 	public void setupFlippingFolder() throws IOException
 	{
 		directory.createDirectories();
-		try (Stream<Filepath> files = directory.walk(1)) {
+		try (Stream<Filepath> files = Dirs.listing(directory)) {
 			Iterator<Filepath> iterator = files.iterator();
 			while (iterator.hasNext()) {
 				Filepath file = iterator.next();
@@ -125,7 +126,7 @@ public class TradePersister
 	public Map<String, AccountData> loadAllAccounts() throws IOException
 	{
 		Map<String, AccountData> accountsData = new HashMap<>();
-		try (Stream<Filepath> files = directory.walk(1)) {
+		try (Stream<Filepath> files = Dirs.listing(directory)) {
 			Iterator<Filepath> iterator = files.iterator();
 			while (iterator.hasNext()) {
 				Filepath file = iterator.next();
@@ -309,7 +310,7 @@ public class TradePersister
 			return false;
 		}
 		boolean[] listed = new boolean[2];
-		try (Stream<Filepath> files = dir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(dir))
 		{
 			files.forEach(f ->
 			{

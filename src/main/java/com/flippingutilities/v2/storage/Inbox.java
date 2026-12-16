@@ -80,7 +80,7 @@ public final class Inbox
 	TreeSet<Integer> segments() throws IOException
 	{
 		TreeSet<Integer> out = new TreeSet<>();
-		try (Stream<Filepath> files = dir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(dir))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())

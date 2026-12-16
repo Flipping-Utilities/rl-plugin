@@ -78,7 +78,7 @@ public final class ProfileStore implements AutoCloseable
 	public List<String> accounts() throws IOException
 	{
 		TreeSet<String> out = new TreeSet<>();
-		try (Stream<Filepath> files = accountsDir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(accountsDir))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())
@@ -101,7 +101,7 @@ public final class ProfileStore implements AutoCloseable
 
 	private static boolean hasJournal(Filepath dir) throws IOException
 	{
-		try (Stream<Filepath> files = dir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(dir))
 		{
 			return files.anyMatch(f -> Months.parseFileName(f.getFileName()) != null);
 		}

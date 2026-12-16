@@ -674,7 +674,7 @@ public final class AccountStore implements AutoCloseable
 		TreeSet<YearMonth> set = new TreeSet<>();
 		java.util.Set<YearMonth> sealed = new java.util.HashSet<>();
 		java.util.Set<YearMonth> plain = new java.util.HashSet<>();
-		try (Stream<Filepath> files = dir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(dir))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())
@@ -1894,17 +1894,50 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
+	/**
+	 * Temporary files a crash left. The writer's own (journals, seals, account state) can't be in flight: this runs
+	 * under the writer lease and the exclusive guard. A player's ({@code slots.json}, {@code session.json}, pending
+	 * snapshots) may be: another client records without the writer lease, so only one older than
+	 * {@link #STALE_PLAYER_TMP_MS} goes (deleting a live one made that client's write fail).
+	 */
 	private void removeStaleTemps() throws IOException
 	{
 		List<Filepath> stale = new ArrayList<>();
-		try (Stream<Filepath> files = dir.walk(1))
+		long wall = System.currentTimeMillis();
+		try (Stream<Filepath> files = Dirs.listing(dir))
 		{
-			files.filter(f -> f.getFileName().endsWith(AtomicFiles.TMP_SUFFIX) && f.isFile()).forEach(stale::add);
+			files.filter(f -> f.getFileName().endsWith(AtomicFiles.TMP_SUFFIX) && f.isFile()).forEach(f ->
+			{
+				if (!playerFile(f.getFileName()) || olderThan(f, wall - STALE_PLAYER_TMP_MS))
+				{
+					stale.add(f);
+				}
+			});
 		}
 		for (Filepath f : stale)
 		{
 			f.deleteIfExists();
 			health.count(StorageHealth.Event.STALE_TMP_REMOVED);
+		}
+	}
+
+	static final long STALE_PLAYER_TMP_MS = 10 * 60_000L;
+
+	/** A file the account's player writes (no writer lease needed). */
+	static boolean playerFile(String name)
+	{
+		return name.startsWith("slots.json") || name.startsWith("session.json") || name.startsWith("pending-");
+	}
+
+	private static boolean olderThan(Filepath f, long wall)
+	{
+		try
+		{
+			return f.getLastModifiedTime().toMillis() < wall;
+		}
+		catch (IOException e)
+		{
+			return false; // gone already
 		}
 	}
 
@@ -2404,7 +2437,7 @@ public final class AccountStore implements AutoCloseable
 	public long bytesOnDisk() throws IOException
 	{
 		long total = 0;
-		try (Stream<Filepath> files = dir.walk(1))
+		try (Stream<Filepath> files = Dirs.listing(dir))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())

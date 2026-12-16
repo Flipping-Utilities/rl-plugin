@@ -284,7 +284,7 @@ public final class JournalBuilder implements AutoCloseable
 		Filepath target = accountsDir.joinSegment(accountHash);
 		if (target.exists())
 		{
-			try (Stream<Filepath> files = target.walk(1))
+			try (Stream<Filepath> files = Dirs.listing(target))
 			{
 				Iterator<Filepath> it = files.iterator();
 				while (it.hasNext())
