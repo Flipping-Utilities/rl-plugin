@@ -177,5 +177,5 @@ These differences are by design, and they explain the +3.75B on Novitas:
 - 1.x counts a GE-history import and the tracked order it repeats **twice**. 2.0 counts it once.
 - A set's other pieces are costed by **co-product weight**, not per piece sold.
 
-The setup window keeps recommending "keep past" when the gap is over 10%. Novitas is still in that case, now in the
-other direction.
+Large accounts (2,000+ orders) whose recalculation stays within 10% of 1.x now upgrade silently: TakinaInoue
+(−0.4%) no longer opens the setup window. Novitas (+14.7%) still opens it, as before.

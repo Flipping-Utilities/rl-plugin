@@ -285,7 +285,8 @@ Each change is minimal and has a test:
   because 1.x recipe flips were imported as decisions whose ingredients came from the oldest FIFO lots (the recipe part
   went from v1's +5.01B to −20.17B). Each flip is now imported on the buys v1 recorded: recalc gives 29.29B (recipes
   +5.00B, flips +24.29B). What is left is the rule difference between 1.x and 2.0 on plain flips (causal FIFO, sales
-  without a buy left out), +3.75B on Novitas, and the window still recommends keep past above a 10% gap.
+  without a buy left out), +3.75B on Novitas, which still opens the setup window (gap over 10%). TakinaInoue is now
+  within 0.4% and upgrades silently.
 - **"All accounts"** mixes upgraded accounts with 1.x ones. Unresolved counts only cover upgraded accounts.
 
 **Edge cases not covered yet:**

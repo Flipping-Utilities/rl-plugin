@@ -527,7 +527,7 @@ Format:
 
 ```jsonc
 {
-  "format": "flipping-utilities/ledger-fixtures", "schema": 1, "taxVersion": 1, "description": "…",
+  "format": "flipping-utilities/ledger-fixtures", "schema": 2, "taxVersion": 1, "description": "…",
   "cases": [{
     "name": "…", "tags": ["swap"], "note": "why the answer is what it is",
     "settings": { "autoRematchWindowMs": 86400000, "prices": [{"it": 1515, "at": 0, "p": 150}] },  // optional
