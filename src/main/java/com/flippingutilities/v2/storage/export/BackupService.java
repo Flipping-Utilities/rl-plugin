@@ -64,6 +64,8 @@ public final class BackupService
 		public final Map<String, Integer> months = new LinkedHashMap<>();
 		public long lines;
 		public long profileLines;
+		/** When the backup was written (its start line), 0 if unknown. */
+		public long backedUpAt;
 		/** Accounts replaced by a restore → the folder their previous data was moved to. */
 		public final Map<String, String> keptAside = new LinkedHashMap<>();
 	}
@@ -153,7 +155,25 @@ public final class BackupService
 	@SuppressWarnings("deprecation")
 	public static Summary restore(ProfileStore profile, StreamSource source, Set<String> only) throws IOException
 	{
-		// pass 1: verify the whole stream
+		Map<String, Section> sections = verify(source, new Summary());
+		return rebuild(profile, source, only, sections);
+	}
+
+	/**
+	 * Reads and checks a whole backup without changing anything (the restore preview): the accounts it holds, their
+	 * months and line counts, and when it was written. Throws when it isn't a complete backup.
+	 */
+	public static Summary inspect(StreamSource source) throws IOException
+	{
+		Summary sum = new Summary();
+		verify(source, sum);
+		return sum;
+	}
+
+	/** Pass 1 of a restore: the whole stream is checked (counts filled into {@code sum}). */
+	@SuppressWarnings("deprecation")
+	private static Map<String, Section> verify(StreamSource source, Summary sum) throws IOException
+	{
 		Map<String, Section> sections = new LinkedHashMap<>();
 		JsonObject end = null;
 		long lines = 0;
@@ -170,6 +190,7 @@ public final class BackupService
 			{
 				throw new IOException("backup written by a newer version (format " + start.get("v") + ")");
 			}
+			sum.backedUpAt = start.has("at") ? start.get("at").getAsLong() : 0;
 			Section cur = null;
 			YearMonth month = null;
 			boolean inProfile = false;
@@ -248,10 +269,20 @@ public final class BackupService
 				{
 					throw new IOException("the backup is damaged (" + key + ")");
 				}
+				sum.months.put(key, c.getValue());
 			}
+			sum.accounts.add(s.hash);
 		}
+		sum.lines = lines;
+		sum.profileLines = profileLines;
+		return sections;
+	}
 
-		// pass 2: rebuild each account
+	/** Pass 2 of a restore: each account is rebuilt from the verified stream and swapped in. */
+	@SuppressWarnings("deprecation")
+	private static Summary rebuild(ProfileStore profile, StreamSource source, Set<String> only,
+		Map<String, Section> sections) throws IOException
+	{
 		Summary sum = new Summary();
 		Map<String, JournalBuilder> builders = new LinkedHashMap<>();
 		Set<String> profileText = new LinkedHashSet<>();
@@ -364,6 +395,7 @@ public final class BackupService
 			v1.addProperty("mtime", -1L);
 			v1.addProperty("sha256", "");
 			v1.addProperty("mirroredPos", 0L);
+			v1.remove("mirrored");
 		}
 	}
 

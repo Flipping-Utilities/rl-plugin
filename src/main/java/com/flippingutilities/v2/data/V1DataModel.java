@@ -118,6 +118,23 @@ public class V1DataModel implements DataModel
 	}
 
 	@Override
+	public void copyV1File(Account account, Filepath target) throws Exception
+	{
+		// the file as 1.x holds it now
+		plugin.getDataHandler().storeData();
+		Filepath source = plugin.tradePersister.getDirectory().joinSegment(account.name + ".json");
+		if (!source.exists())
+		{
+			throw new java.io.IOException(account.name + ".json isn't there");
+		}
+		source.copyTo(target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		if (target.size() != source.size())
+		{
+			throw new java.io.IOException("the copy of " + account.name + ".json is incomplete");
+		}
+	}
+
+	@Override
 	public AnonymisedHistoryExport.Summary exportAnonymised(Filepath file) throws Exception
 	{
 		// the files on disk, as written: save pending changes first

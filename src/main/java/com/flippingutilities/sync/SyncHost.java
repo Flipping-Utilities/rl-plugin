@@ -48,4 +48,13 @@ public interface SyncHost
 
 	/** Adopts the flip calculation preference stored on the site. */
 	void applyRemotePrefs(FlipAlgorithm algorithm, Long hybridCutoverAt);
+
+	/**
+	 * True when 2.0 writes this account's file: trades pulled into 1.x's copy would never be saved, so the pull stops
+	 * before them without moving its cursor (review M12; they are fetched again once 2.0 takes pulled trades).
+	 */
+	default boolean ownedBy2(String accountName)
+	{
+		return false;
+	}
 }

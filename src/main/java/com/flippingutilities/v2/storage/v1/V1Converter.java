@@ -107,7 +107,7 @@ public final class V1Converter
 				V1Reader.read(in, (itemId, name, by, offers) ->
 				{
 					report.items++;
-					convertItem(itemId, offers, global, scan, report, builder, extra);
+					convertItem(itemId, offers, global, scan, report, builder, extra, now);
 				});
 				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
 			}
@@ -158,7 +158,7 @@ public final class V1Converter
 	}
 
 	private static void convertItem(int itemId, List<V1Offer> offers, int[] global, Scan scan, ConversionReport report,
-		JournalBuilder builder, Extra extra) throws IOException
+		JournalBuilder builder, Extra extra, long now) throws IOException
 	{
 		List<V1Offer> kept = new ArrayList<>(offers.size());
 		List<String> ids = new ArrayList<>(offers.size());
@@ -202,7 +202,13 @@ public final class V1Converter
 			boolean isStuck = stuck.get(i);
 			TradeRecord t = V1Mapping.trade(o, id, o.itemId, isStuck, dupOf[i]);
 			FillRecord f = V1Mapping.fill(o, id, o.itemId, 0);
-			builder.add(t, t.getUpdatedAt(), null);
+			// arrival never after the conversion: one offer dated in the future (a wrong PC clock once) would open a
+			// future month above every live append (review M1). The record keeps its own times.
+			if (t.getUpdatedAt() > now)
+			{
+				report.futureDated++;
+			}
+			builder.add(t, Math.min(t.getUpdatedAt(), now), null);
 			if (extra != null)
 			{
 				extra.fact(t);
@@ -222,7 +228,7 @@ public final class V1Converter
 			}
 			if (f != null)
 			{
-				builder.add(f, f.getAtMax(), null);
+				builder.add(f, Math.min(f.getAtMax(), now), null);
 				if (extra != null)
 				{
 					extra.fact(f);

@@ -18,6 +18,7 @@ import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -274,8 +275,13 @@ public class V1SyncTest
 			assertNotNull(r);
 			assertEquals(1, r.newTrades);
 			assertEquals(1, r.filledMore);
-			assertEquals(1, r.deletions);
-			assertEquals(0, r.deletionsHeld);
+			// a trade 1.x removed is never deleted by the re-import: it waits for the user (review M2/M3)
+			assertEquals(0, r.deletions);
+			assertEquals(1, r.deletionsHeld);
+			assertEquals(Collections.singletonList("s7"), f.sync.pendingDeletions());
+			assertFalse(latestTrades(f.store).get("s7").isDeleted());
+			assertEquals(1, f.sync.applyPendingDeletions());
+			assertTrue(f.sync.pendingDeletions().isEmpty());
 
 			Map<String, TradeRecord> trades = latestTrades(f.store);
 			assertEquals(12, trades.get("act").getFilledQty());

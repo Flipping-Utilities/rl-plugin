@@ -75,7 +75,7 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 	@Override
 	public Dimension render(Graphics2D g)
 	{
-		if (!loop.config().offerStripEnabled() || client.getGameState() != GameState.LOGGED_IN || !GeClient.setupOpen(client))
+		if (client.getGameState() != GameState.LOGGED_IN || !GeClient.setupOpen(client))
 		{
 			loop.onSetupClosed();
 			hits = NO_HITS;
@@ -89,7 +89,14 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 			hits = NO_HITS;
 			return null;
 		}
+		// the setup state also drives the option hotkeys, which keep working with the chips hidden: track it before
+		// deciding whether to draw (review M27: "Show chips" off used to clear it every frame)
 		loop.onSetupFrame(ctx, prompt);
+		if (!loop.config().offerStripEnabled())
+		{
+			hits = NO_HITS;
+			return null;
+		}
 
 		// on the panel, the outcome shows what the queued values would give
 		LiveLoop.Pending pp = loop.pending(false);
