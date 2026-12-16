@@ -800,6 +800,20 @@ public final class LedgerEngine implements AutoCloseable
 			dirty.clear();
 			return;
 		}
+		// a group shares its books: a member's sale (journaled in the seller's account only) consumes another member's
+		// lots, so every account of a dirty account's scope saves its lots again, or a fresh open seeds units sold since
+		Set<String> scopes = new HashSet<>();
+		for (String a : dirty)
+		{
+			scopes.add(hot.scopeFor(a));
+		}
+		for (String a : accounts)
+		{
+			if (scopes.contains(hot.scopeFor(a)))
+			{
+				dirty.add(a);
+			}
+		}
 		for (String a : new ArrayList<>(dirty))
 		{
 			String scope = hot.scopeFor(a);
