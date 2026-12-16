@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.PeriodTotals;
@@ -1219,7 +1220,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		try (java.util.stream.Stream<Filepath> files = dir.walk(1))
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(dir))
 		{
 			java.util.Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())
@@ -1800,6 +1801,18 @@ public final class V2Runtime implements AutoCloseable
 		if (a.player != null && !a.player.leased)
 		{
 			tryLeasePlayer(a);
+		}
+		else if (a.player != null && !a.player.queued.isEmpty())
+		{
+			try
+			{
+				a.player.retryQueued(); // a write failed while recording: tried again until it goes through
+				writeOk(a);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				writeFailed(a, "recording", e, true);
+			}
 		}
 	}
 

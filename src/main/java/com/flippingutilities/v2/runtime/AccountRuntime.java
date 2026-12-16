@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -76,6 +77,9 @@ final class AccountRuntime
 
 	/** A finished trade since the last v1 write: write it at the next tick, not in five minutes (review M9). */
 	boolean v1Due;
+	/** Tests only: recording a snapshot it accepts fails, as a write the file system refuses. */
+	static volatile java.util.function.Predicate<TradeRecord> failObserveForTest;
+
 	/** Inbox lines were journaled since the last v1 write: written as soon as the player lets the account go. */
 	boolean v1AfterPlayer;
 	/**
@@ -389,19 +393,67 @@ final class AccountRuntime
 			return true;
 		}
 
-		List<LedgerRecord> observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		void observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
 		{
 			if (!leased)
 			{
 				queued.add(new Object[]{t, atMin, atMax, q});
 				persistQueued();
-				return Collections.emptyList();
+				return;
 			}
-			return observeLeased(t, atMin, atMax, q);
+			if (queued.isEmpty())
+			{
+				try
+				{
+					observeLeased(t, atMin, atMax, q);
+					return;
+				}
+				catch (IOException | RuntimeException e)
+				{
+					// not recorded: it waits (in memory and in the pending file) and is tried again, never dropped
+					queued.add(new Object[]{t, atMin, atMax, q});
+					persistQueued();
+					throw e;
+				}
+			}
+			// earlier snapshots wait after a failure: this one goes after them, in order
+			queued.add(new Object[]{t, atMin, atMax, q});
+			retryQueued();
+		}
+
+		/**
+		 * Snapshots a failed write left waiting while this client holds the lease are recorded now, in order. What fails
+		 * again keeps waiting. Ledger thread (each observe, and every fast tick).
+		 */
+		void retryQueued() throws IOException
+		{
+			if (!leased || queued.isEmpty())
+			{
+				return;
+			}
+			try
+			{
+				for (Object[] w : new ArrayList<>(queued))
+				{
+					observeLeased((TradeRecord) w[0], (Long) w[1], (Long) w[2], (Quality) w[3]);
+					queued.remove(w);
+				}
+				deleteOwnPending();
+			}
+			catch (IOException | RuntimeException e)
+			{
+				persistQueued();
+				throw e;
+			}
 		}
 
 		private List<LedgerRecord> observeLeased(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
 		{
+			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
+			if (fail != null && fail.test(t))
+			{
+				throw new IOException("injected write failure");
+			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
 			long since = offlineSince();
@@ -600,7 +652,7 @@ final class AccountRuntime
 		private void foldPending() throws IOException
 		{
 			List<Filepath> files = new ArrayList<>();
-			try (Stream<Filepath> s = store.directory().walk(1))
+			try (Stream<Filepath> s = Dirs.listing(store.directory()))
 			{
 				Iterator<Filepath> it = s.iterator();
 				while (it.hasNext())

@@ -165,6 +165,41 @@ public class TwoClientsTest extends MultiClientFixture
 	}
 
 	@Test
+	public void aSnapshotAFailedWriteDidntRecordIsRecordedLater() throws Exception
+	{
+		Client a = first();
+		Client b = client();
+		b.rt.onLogin(A, nameA, now.get());
+		b.rt.read(() -> null).join();
+		settle();
+		java.util.concurrent.atomic.AtomicInteger failures = new java.util.concurrent.atomic.AtomicInteger(2);
+		AccountRuntime.failObserveForTest = t -> t.getId().equals("flaky") && failures.getAndDecrement() > 0;
+		try
+		{
+			now.addAndGet(60_000);
+			// the write fails (on Linux: a folder listing that met a file renamed meanwhile, CI of PR #148)
+			b.rt.observe(A, trade("flaky", true, 8, 80_000, now.get()), now.get(), now.get(), Quality.LIVE);
+			b.rt.read(() -> null).join();
+			now.addAndGet(1_000);
+			b.rt.observe(A, trade("after", true, 2, 20_000, now.get()), now.get(), now.get(), Quality.LIVE);
+			b.rt.read(() -> null).join();
+			settle();
+		}
+		finally
+		{
+			AccountRuntime.failObserveForTest = null;
+		}
+		settle();
+		Map<String, Long> f = filled(a.rt, A);
+		assertEquals("retried until it went through, once", Long.valueOf(8), f.get("flaky"));
+		assertEquals(Long.valueOf(2), f.get("after"));
+		b.rt.onLogout(A);
+		b.rt.read(() -> null).join();
+		settle();
+		assertEquals(view(a.rt), view(b.rt));
+	}
+
+	@Test
 	public void aRestartOverlappingTheOldProcessLosesNothing() throws Exception
 	{
 		Client a = first();
