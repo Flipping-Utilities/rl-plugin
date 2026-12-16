@@ -20,6 +20,7 @@ import com.flippingutilities.v2.model.WriteoffMode;
 import com.flippingutilities.v2.storage.JournalBuilder;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Converter;
+import com.flippingutilities.v2.storage.v1.V1Mapping;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -75,6 +76,14 @@ public final class MigrationBuild implements V1Converter.Extra
 		public int legacyRecipes;
 		public int recipeDecisions;
 		public int recipeFlipsSkipped;
+		/** Sold parts of v1 recipe flips no decision covers (no usable sale, or nothing to make it from). */
+		public int recipeOutputsDropped;
+		/** Ingredient units v1 consumed from offers that aren't usable buys here: taken from FIFO lots. */
+		public long recipeFifoUnits;
+		/** Ingredient units of the flip's own product (a cycle a 2.0 tree refuses). */
+		public long recipeCycleUnits;
+		/** v1 parts on a GE-history import the converter excluded as a repeat: read on the tracked order instead. */
+		public int redirectedImports;
 		public int closes;
 		public int moves;
 		public int invalid;
@@ -238,7 +247,7 @@ public final class MigrationBuild implements V1Converter.Extra
 		switch (mode)
 		{
 			case RECALC:
-				recipeDecisions(builder);
+				recipeDecisions(builder, acct.getModifiedAt() == null ? Long.MAX_VALUE : acct.getModifiedAt());
 				break;
 			case HYBRID:
 				legacyFlips(builder);
@@ -330,6 +339,12 @@ public final class MigrationBuild implements V1Converter.Extra
 			return;
 		}
 		s.add(n.getItemId());
+		// co-products are lots of their own items: without their tags, a rebuild of that item never sees the decision
+		// that makes the lot its sale uses
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			s.add(co.getItemId());
+		}
 		if (n.getChildren() != null)
 		{
 			for (RecipeNode c : n.getChildren())
@@ -348,11 +363,45 @@ public final class MigrationBuild implements V1Converter.Extra
 		}
 		Fill f = fills.get(uuid);
 		TradeRecord t = trades.get(uuid);
-		if (f == null || t == null || t.isExcluded() || t.isDeleted())
+		if (f == null || t == null || t.isDeleted())
 		{
 			return null;
 		}
+		if (t.isExcluded())
+		{
+			// a GE-history import the converter excluded as a repeat of an order the plugin tracked: v1 results that
+			// used the import's units are about the tracked order (same side, units and spent), so they use its fill
+			String tracked = duplicateOf(t);
+			Fill d = tracked == null ? null : fills.get(tracked);
+			TradeRecord dt = tracked == null ? null : trades.get(tracked);
+			if (d == null || dt == null || dt.isExcluded() || dt.isDeleted() || d.itemId != f.itemId || d.buy != f.buy
+				|| d.qty != f.qty)
+			{
+				return null;
+			}
+			summary.redirectedImports++;
+			return d;
+		}
 		return f;
+	}
+
+	/** The tracked order a converted GE-history import repeats ({@link V1Mapping#DUP}), or null. */
+	static String duplicateOf(TradeRecord t)
+	{
+		if (t.getExtra() == null || !t.getExtra().contains(V1Mapping.DUP))
+		{
+			return null;
+		}
+		try
+		{
+			com.google.gson.JsonElement e = new com.google.gson.JsonParser().parse(t.getExtra());
+			com.google.gson.JsonElement v = e.isJsonObject() ? e.getAsJsonObject().get(V1Mapping.DUP) : null;
+			return v == null || !v.isJsonPrimitive() ? null : v.getAsString();
+		}
+		catch (RuntimeException ex)
+		{
+			return null;
+		}
 	}
 
 	/** Ids handed out by this build: every record gets its own, even from a v1 file that repeats an offer. */
@@ -593,83 +642,279 @@ public final class MigrationBuild implements V1Converter.Extra
 
 	// ------------------------------------------------------------------ recalculate: v1 recipe flips as decisions
 
+	/** One ingredient lot of a v1 recipe flip: units of a converted buy, or units with no usable buy (FIFO). */
+	static final class Lot
+	{
+		final int itemId;
+		/** Trade id of the buy, null when v1's offer isn't a usable converted buy. */
+		final String tradeId;
+		final long units;
+		final long atMax;
+
+		Lot(int itemId, String tradeId, long units, long atMax)
+		{
+			this.itemId = itemId;
+			this.tradeId = tradeId;
+			this.units = units;
+			this.atMax = atMax;
+		}
+	}
+
+	/** One sold part of a v1 recipe flip. */
+	private static final class Out
+	{
+		final int itemId;
+		final V1Baseline.Part part;
+		final Fill fill;
+
+		Out(int itemId, V1Baseline.Part part, Fill fill)
+		{
+			this.itemId = itemId;
+			this.part = part;
+			this.fill = fill;
+		}
+
+		long units()
+		{
+			return part.getTo() - part.getFrom();
+		}
+	}
+
 	/**
-	 * Each consumed output part (a sale) becomes one pinned recipe decision on those sale units; its ingredients are
-	 * the flip's inputs, shared out over the flip's output parts by units (exact conserving shares), and taken by the
-	 * engine from causal FIFO lots of each ingredient.
+	 * Each v1 recipe flip becomes pinned {@code recipe} decisions that name the flip's exact buys: one decision per sold
+	 * output part (a 2.0 recipe answers one sale), a leaf per bought offer with the units v1 consumed from it (the
+	 * engine reserves exactly those units: explicit lots), and the flip's coin cost as other cost. A flip sold in
+	 * several offers of its product shares its ingredients out over them by units (exact conserving shares, offer by
+	 * offer); a flip that made several items (a set taken apart) is one decision on its main sale with the other items
+	 * as co-products (records.md §6.3), weighted by what v1 sold them for. An ingredient v1 consumed from an offer that
+	 * isn't a usable buy here (deleted, excluded) is taken from FIFO lots of that item, causal to the sale.
 	 * <p>
-	 * Each decision arrives with its sale (same arrival, journaled right after it): replayed in arrival order, it only
-	 * re-matches the few sources after the sale instead of the whole book (2,000 decisions at the cutover made the
-	 * first rebuild of a large history quadratic).
+	 * A decision arrives right after the last of its sale and buys (the engine refuses a recipe whose lots don't
+	 * exist yet), so replayed in arrival order it only re-matches the few sources after them.
 	 */
-	private void recipeDecisions(JournalBuilder builder) throws IOException
+	private void recipeDecisions(JournalBuilder builder, long now) throws IOException
 	{
 		V1Baseline.ConsumptionCursor cursor = new V1Baseline.ConsumptionCursor();
 		int n = 0;
 		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
 		{
 			n++;
-			Map<Integer, Long> inputs = new LinkedHashMap<>();
+			// ingredients: the flip's bought parts, in v1's order (placed like the header, so units never overlap)
+			Map<Integer, List<Lot>> lots = new LinkedHashMap<>();
 			for (Map.Entry<Integer, List<V1Baseline.Part>> e : r.getInputs().entrySet())
 			{
 				for (V1Baseline.Part p : e.getValue())
 				{
-					cursor.place(p);
-					inputs.merge(e.getKey(), p.getTo() - p.getFrom(), Long::sum);
+					V1Baseline.Part placed = cursor.place(p);
+					long units = placed.getTo() - placed.getFrom();
+					if (units <= 0)
+					{
+						continue;
+					}
+					Fill f = fillOf(p.getUuid());
+					boolean usable = f != null && f.buy && f.itemId == e.getKey();
+					lots.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).add(usable
+						? new Lot(e.getKey(), f.tradeId, units, f.atMax) : new Lot(e.getKey(), null, units, Long.MIN_VALUE));
+					if (!usable)
+					{
+						summary.recipeFifoUnits += units;
+					}
 				}
 			}
-			List<Object[]> outs = new ArrayList<>();
+			// outputs: the flip's sold parts
+			List<Out> outs = new ArrayList<>();
 			long total = 0;
 			for (Map.Entry<Integer, List<V1Baseline.Part>> e : r.getOutputs().entrySet())
 			{
 				for (V1Baseline.Part p : e.getValue())
 				{
 					V1Baseline.Part placed = cursor.place(p);
-					outs.add(new Object[]{e.getKey(), placed});
-					total += placed.getTo() - placed.getFrom();
+					long units = placed.getTo() - placed.getFrom();
+					Fill f = fillOf(p.getUuid());
+					if (f == null || f.buy || f.itemId != e.getKey() || placed.getTo() > f.qty || units <= 0)
+					{
+						summary.recipeOutputsDropped++;
+						continue;
+					}
+					outs.add(new Out(e.getKey(), placed, f));
+					total += units;
 				}
 			}
-			int made = 0;
-			long at = 0;
-			for (Object[] o : outs)
+			if (outs.isEmpty())
 			{
-				int item = (Integer) o[0];
-				V1Baseline.Part p = (V1Baseline.Part) o[1];
-				long units = p.getTo() - p.getFrom();
-				long from = at;
-				at += units;
-				Fill f = fillOf(p.getUuid());
-				if (f == null || f.buy || p.getTo() > f.qty || units <= 0)
+				summary.recipeFlipsSkipped++;
+				continue;
+			}
+			int made = 0;
+			java.util.Set<Integer> outItems = new java.util.HashSet<>();
+			for (Out o : outs)
+			{
+				outItems.add(o.itemId);
+			}
+			if (outItems.size() > 1)
+			{
+				made = coProductDecision(builder, n, r, lots, outs, now);
+			}
+			else
+			{
+				long at = 0;
+				for (Out o : outs)
 				{
-					continue;
-				}
-				RecipeNode.RecipeNodeBuilder root = RecipeNode.builder().itemId(item).qty(units)
-					.otherCost(floorShare(r.getCoinCost(), at, total) - floorShare(r.getCoinCost(), from, total));
-				boolean any = false;
-				for (Map.Entry<Integer, Long> in : inputs.entrySet())
-				{
-					long q = floorShare(in.getValue(), at, total) - floorShare(in.getValue(), from, total);
-					if (q > 0 && in.getKey() != item)
+					long from = at;
+					at += o.units();
+					Map<Integer, List<Lot>> mine = new LinkedHashMap<>();
+					for (Map.Entry<Integer, List<Lot>> e : lots.entrySet())
 					{
-						root.child(RecipeNode.builder().itemId(in.getKey()).qty(q).build());
-						any = true;
+						List<Lot> slice = slice(e.getValue(), from, at, total);
+						if (!slice.isEmpty())
+						{
+							mine.put(e.getKey(), slice);
+						}
+					}
+					long oc = floorShare(r.getCoinCost(), at, total) - floorShare(r.getCoinCost(), from, total);
+					if (decision(builder, id("rd", n + "|" + o.part.getUuid() + "|" + o.part.getFrom()), o, mine, oc,
+						Collections.emptyList(), 0, now))
+					{
+						made++;
 					}
 				}
-				RecipeNode tree = root.build();
-				if (!any && tree.getOtherCost() == 0)
-				{
-					continue;
-				}
-				add(builder, DecisionRecord.builder().id(id("rd", n + "|" + p.getUuid() + "|" + p.getFrom())).account(account)
-					.type(DecisionType.EDIT).op(DecisionOp.RECIPE).ref(Refs.fill(f.tradeId, 0)).from(p.getFrom()).to(p.getTo())
-					.tree(tree).pinned(true).madeAt(cutover).origin(Origin.MIGRATION).build(), f.atMax, null);
-				made++;
-				summary.recipeDecisions++;
 			}
 			if (made == 0)
 			{
 				summary.recipeFlipsSkipped++;
 			}
 		}
+	}
+
+	/** Units [from, to) of {@code total}, scaled to an ingredient's lots: the conserving share of each lot, in order. */
+	static List<Lot> slice(List<Lot> lots, long from, long to, long total)
+	{
+		long all = 0;
+		for (Lot l : lots)
+		{
+			all += l.units;
+		}
+		long a = floorShare(all, from, total);
+		long b = floorShare(all, to, total);
+		List<Lot> out = new ArrayList<>();
+		long at = 0;
+		for (Lot l : lots)
+		{
+			long x = Math.max(a, at);
+			long y = Math.min(b, at + l.units);
+			if (x < y)
+			{
+				out.add(new Lot(l.itemId, l.tradeId, y - x, l.atMax));
+			}
+			at += l.units;
+		}
+		return out;
+	}
+
+	/**
+	 * A flip that made several items: one decision on its main sale (the part v1 sold for most), every other item sold
+	 * a co-product of its own weighted by its v1 proceeds; the engine matches their sales (a craft lot of that item,
+	 * available from the ingredients' time).
+	 */
+	private int coProductDecision(JournalBuilder builder, int n, V1Baseline.RecipeSlice r, Map<Integer, List<Lot>> lots,
+		List<Out> outs, long now) throws IOException
+	{
+		Out main = null;
+		long best = -1;
+		for (Out o : outs)
+		{
+			long v = o.units() * o.part.getPreTaxPrice();
+			if (v > best)
+			{
+				best = v;
+				main = o;
+			}
+		}
+		String id = id("rd", n + "|" + main.part.getUuid() + "|" + main.part.getFrom());
+		Map<Integer, long[]> co = new LinkedHashMap<>();
+		for (Out o : outs)
+		{
+			if (o == main)
+			{
+				continue;
+			}
+			if (o.itemId == main.itemId)
+			{
+				// another offer of the main item: a co-product is another item; that sale stays with the engine
+				summary.recipeOutputsDropped++;
+				continue;
+			}
+			long[] c = co.computeIfAbsent(o.itemId, k -> new long[2]);
+			c[0] += o.units();
+			c[1] += o.units() * o.part.getPreTaxPrice();
+		}
+		List<RecipeNode.CoProduct> coProducts = new ArrayList<>();
+		int k = 0;
+		for (Map.Entry<Integer, long[]> e : co.entrySet())
+		{
+			coProducts.add(new RecipeNode.CoProduct(e.getKey(), e.getValue()[0], "m:" + id + ".co" + k++,
+				Math.max(1, Math.min(RecipeNode.MAX_WEIGHT, e.getValue()[1]))));
+		}
+		long weight = Math.max(1, Math.min(RecipeNode.MAX_WEIGHT, best));
+		return decision(builder, id, main, lots, r.getCoinCost(), coProducts, weight, now) ? 1 : 0;
+	}
+
+	/**
+	 * One pinned recipe decision on sold part {@code o}: a leaf per buy with the units v1 consumed from it (explicit
+	 * lots), a FIFO leaf for units without a usable buy. False when it has nothing to make the sale from.
+	 */
+	private boolean decision(JournalBuilder builder, String id, Out o, Map<Integer, List<Lot>> lots, long otherCost,
+		List<RecipeNode.CoProduct> coProducts, long weight, long now) throws IOException
+	{
+		RecipeNode.RecipeNodeBuilder root = RecipeNode.builder().itemId(o.itemId).qty(o.units()).otherCost(otherCost);
+		if (!coProducts.isEmpty())
+		{
+			root.weight(weight);
+			for (RecipeNode.CoProduct c : coProducts)
+			{
+				root.coProduct(c);
+			}
+		}
+		List<String> refs = new ArrayList<>();
+		long arrival = o.fill.atMax;
+		boolean any = false;
+		for (Map.Entry<Integer, List<Lot>> e : lots.entrySet())
+		{
+			if (e.getKey() == o.itemId)
+			{
+				// v1 let an item be its own ingredient; a 2.0 tree can't (cycle): those units stay plain flips
+				summary.recipeCycleUnits += e.getValue().stream().mapToLong(l -> l.units).sum();
+				continue;
+			}
+			long fifo = 0;
+			for (Lot l : e.getValue())
+			{
+				String ref = l.tradeId == null ? null : Refs.fill(l.tradeId, 0);
+				if (ref == null || refs.contains(ref))
+				{
+					fifo += l.units;
+					continue;
+				}
+				root.child(RecipeNode.builder().itemId(e.getKey()).qty(l.units).leg(refs.size()).build());
+				refs.add(ref);
+				arrival = Math.max(arrival, l.atMax);
+				any = true;
+			}
+			if (fifo > 0)
+			{
+				root.child(RecipeNode.builder().itemId(e.getKey()).qty(fifo).build());
+				any = true;
+			}
+		}
+		if (!any && otherCost == 0)
+		{
+			summary.recipeOutputsDropped++;
+			return false;
+		}
+		add(builder, DecisionRecord.builder().id(id).account(account).type(DecisionType.EDIT).op(DecisionOp.RECIPE)
+			.ref(Refs.fill(o.fill.tradeId, 0)).from(o.part.getFrom()).to(o.part.getTo()).refs(refs).tree(root.build())
+			.pinned(true).madeAt(cutover).origin(Origin.MIGRATION).build(), Math.min(arrival, now), null);
+		summary.recipeDecisions++;
+		return true;
 	}
 }

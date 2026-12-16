@@ -165,7 +165,8 @@ public class MigrationCorpusTest
 	static String summary(MigrationBuild.Summary s)
 	{
 		return "lf=" + s.legacyFlips + "(" + s.legacyNumbersOnly + " no legs) lr=" + s.legacyRecipes + " rd=" + s.recipeDecisions
-			+ " rskip=" + s.recipeFlipsSkipped + " lp=" + s.legacyProfit + " closes=" + s.closes + " moves=" + s.moves;
+			+ " rskip=" + s.recipeFlipsSkipped + " rdrop=" + s.recipeOutputsDropped + " rfifo=" + s.recipeFifoUnits
+			+ " rcycle=" + s.recipeCycleUnits + " redir=" + s.redirectedImports + " lp=" + s.legacyProfit + " closes=" + s.closes + " moves=" + s.moves;
 	}
 
 	static byte[] sha(Path p) throws Exception
