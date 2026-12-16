@@ -246,6 +246,27 @@ public class ConcurrencyTest
 		}
 	}
 
+	/** A writer that sealed a month it had followed doesn't read its own lines again once it lets go. */
+	@Test
+	public void aWriterThatSealedAMonthDoesntFollowItsOwnLinesAfterLettingGo() throws Exception
+	{
+		Filepath root = tempRoot("own-seal");
+		try (AccountStore writer = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(writer.tryAcquireLease());
+			writer.appendBatch(Collections.singletonList(new AccountStore.Append(trade("seed", 100, true, 1, 10, AT), AT, null)));
+			writer.poll(); // where following starts
+			for (int i = 0; i < 3; i++)
+			{
+				writer.appendBatch(Collections.singletonList(new AccountStore.Append(trade("w" + i, 100, true, 1, 10, AT + i),
+					AT + i, null)));
+			}
+			assertTrue(writer.seal(JAN));
+			writer.skipToEnd();
+			assertEquals("nothing new", Collections.emptyList(), writer.poll());
+		}
+	}
+
 	private static void follow(AccountStore s, Map<Long, String> followed) throws Exception
 	{
 		for (JournalEntry e : s.poll())

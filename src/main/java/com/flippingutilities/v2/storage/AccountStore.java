@@ -1744,6 +1744,18 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
+	 * A store without the writer lease lists the folder again at its next read: a month file another client created
+	 * since (a late line in an older month) is read too. The player calls it before it recovers its fills.
+	 */
+	public void relist()
+	{
+		if (!lock.holdsLease(this))
+		{
+			monthFilesChanged();
+		}
+	}
+
+	/**
 	 * Following resumes from the journal's current end, without reading what's before it: the writer calls this before
 	 * it lets the lease go (it already applied everything it journaled) and when it takes it (the reopen reads it all).
 	 */
@@ -1760,10 +1772,9 @@ public final class AccountStore implements AutoCloseable
 			try (AccountLock.Held ignored = lock.shared())
 			{
 				followIndex();
-				if (plain.exists() || !tailPos.containsKey(m))
-				{
-					tailPos.put(m, streamEnd(m, plain));
-				}
+				// every month, sealed ones included: one this store sealed itself since it last followed would be read
+				// again from the old position
+				tailPos.put(m, streamEnd(m, plain));
 			}
 		}
 		synchronized (ownPositions)

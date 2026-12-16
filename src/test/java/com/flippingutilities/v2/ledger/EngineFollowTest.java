@@ -207,4 +207,29 @@ public class EngineFollowTest
 		f.followAll(round).join();
 		assertTrue("follower", f.snapshot().getRecent().stream().noneMatch(t -> t.getId().equals("stale")));
 	}
+
+	/** The follower read the void's journal after the writer appended it, the transaction's journal just before. */
+	@Test
+	public void aVoidFollowedARoundBeforeItsTransaction() throws Exception
+	{
+		LedgerEngine w = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		w.open().join();
+		w.append(A, trade(A, "s", false, 1, 20_000, T + H)).join();
+		w.append(B, trade(B, "b", true, 1, 10_000, T + 2 * H)).join();
+		LedgerEngine f = follower();
+		int seenA = seen.get(A), seenB = seen.get(B);
+		TransactionRecord x = TransactionRecord.builder().id("stale").account(A).type(TxKind.FLIP).method(Method.V2)
+			.provenance("fifo@1").input(Leg.of("f:b:0", 0, 1)).output(Leg.of("f:s:0", 0, 1)).cost(10_000L).proceeds(20_000L)
+			.tax(400).profit(9_600L).openedAt(T + 2 * H).closedAt(T + H).createdAt(T + 3 * H).build();
+		store.append(B, Collections.singletonList(StoredRecord.of(T + 3 * H, new int[]{ITEM}, x)));
+		store.append(A, Collections.singletonList(StoredRecord.of(T + 4 * H, new int[]{ITEM},
+			VoidRecord.builder().transactionId("stale").at(T + 4 * H).reason("repair").build())));
+		clock.set(T + 5 * H);
+		List<StoredRecord> a = new ArrayList<>(), b = new ArrayList<>();
+		store.loadAll(A, a::add);
+		store.loadAll(B, b::add);
+		f.followAll(Collections.singletonMap(A, new ArrayList<>(a.subList(seenA, a.size())))).join();
+		f.followAll(Collections.singletonMap(B, new ArrayList<>(b.subList(seenB, b.size())))).join();
+		assertTrue("follower", f.snapshot().getRecent().stream().noneMatch(t -> t.getId().equals("stale")));
+	}
 }

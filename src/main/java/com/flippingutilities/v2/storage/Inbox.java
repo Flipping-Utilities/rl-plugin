@@ -138,6 +138,11 @@ public final class Inbox
 		sb.append("]}\n");
 		int seg = writeSegment();
 		Filepath f = dir.joinSegment(name(seg));
+		if (endsTorn(f))
+		{
+			// an append of this lease failed part-way (disk full): the retry must not join the fragment
+			repairTail(f);
+		}
 		try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
 			StandardOpenOption.APPEND))
 		{
@@ -186,6 +191,25 @@ public final class Inbox
 			}
 		}
 		return writeSeg;
+	}
+
+	private static boolean endsTorn(Filepath f) throws IOException
+	{
+		if (!f.exists())
+		{
+			return false;
+		}
+		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
+		{
+			long size = ch.size();
+			if (size == 0)
+			{
+				return false;
+			}
+			ByteBuffer b = ByteBuffer.allocate(1);
+			ch.read(b, size - 1);
+			return b.get(0) != (byte) 10; // newline
+		}
 	}
 
 	/** The player lease changed hands: the next append looks at the files again. */

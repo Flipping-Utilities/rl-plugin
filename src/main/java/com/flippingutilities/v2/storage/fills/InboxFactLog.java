@@ -13,8 +13,9 @@ import java.util.List;
 
 /**
  * The player's {@link FactLog} (docs/v2/multi-client.md): facts go to the account's inbox (player lease), reads are the
- * journal followed by the inbox batches the writer hasn't journaled yet. A batch journaled whose ack isn't saved yet is
- * read twice; the coalescer counts a fill once per (trade, seq) and keeps the last trade line, like the engine.
+ * journal followed by the inbox batches the writer hasn't journaled yet. The inbox is read first: a batch the writer
+ * journals (and acks) between the two reads is then read twice, never missed. The coalescer counts a fill once per
+ * (trade, seq) and keeps the last trade line, like the engine.
  */
 public final class InboxFactLog implements FactLog
 {
@@ -66,8 +67,10 @@ public final class InboxFactLog implements FactLog
 	@Override
 	public void loadItem(int itemId, AccountStore.Sink sink) throws IOException
 	{
+		List<JournalEntry> pending = pending();
+		store.relist();
 		store.loadItem(itemId, sink);
-		for (JournalEntry e : pending())
+		for (JournalEntry e : pending)
 		{
 			for (int i : e.getItems())
 			{
@@ -83,8 +86,10 @@ public final class InboxFactLog implements FactLog
 	@Override
 	public void loadAll(AccountStore.Sink sink) throws IOException
 	{
+		List<JournalEntry> pending = pending();
+		store.relist();
 		store.loadAll(sink);
-		for (JournalEntry e : pending())
+		for (JournalEntry e : pending)
 		{
 			sink.accept(e);
 		}

@@ -241,7 +241,11 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<LedgerSnapshot> followAll(Map<String, List<StoredRecord>> lines)
 	{
 		return run(() -> {
-			earlyVoids = new HashSet<>();
+			if (followVoids.size() > 50_000)
+			{
+				followVoids.clear(); // voids of transactions older than the hot window: never read
+			}
+			earlyVoids = followVoids;
 			try
 			{
 				for (Map.Entry<String, List<StoredRecord>> e : lines.entrySet())
@@ -637,6 +641,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot doOpen() throws IOException
 	{
+		followVoids.clear(); // an open reads every journal
 		boolean mine = earlyVoids == null;
 		if (mine)
 		{
@@ -1300,6 +1305,11 @@ public final class LedgerEngine implements AutoCloseable
 	 * repair voids it in the transaction's own account: read in the wrong order, the void would come first.
 	 */
 	private Set<String> earlyVoids;
+	/**
+	 * Following: voids read before their transaction, kept across rounds (a follower can read the void's journal after
+	 * the writer appended it and the transaction's journal just before the writer appended that).
+	 */
+	private final Set<String> followVoids = new HashSet<>();
 
 	private void noteJournaled(LedgerRecord r, int[] tags)
 	{

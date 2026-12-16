@@ -192,4 +192,23 @@ public class InboxTest
 			assertEquals(Collections.singletonList("b"), ids(in.pending()));
 		}
 	}
+
+	/** An append that failed part-way (disk full) and is retried in the same lease doesn't join the fragment. */
+	@Test
+	public void aRetryAfterAPartialWriteInTheSameLeaseIsReadable() throws Exception
+	{
+		Filepath root = tempRoot("inbox-retry");
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			assertTrue(s.tryAcquirePlayer());
+			Inbox in = new Inbox(s);
+			in.append(batch("a"));
+			Path dir = path(s.directory());
+			Files.write(dir.resolve(Inbox.name(0)), "{\"r\":[{\"half".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+			in.append(batch("b"));
+			assertEquals(java.util.Arrays.asList("a", "b"), ids(in, in.readAck()));
+			assertEquals(1, files(dir, Inbox.name(0) + AccountStore.TORN_SUFFIX).size());
+		}
+	}
 }
