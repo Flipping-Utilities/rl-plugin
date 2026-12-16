@@ -344,7 +344,35 @@ public final class V1Sync
 			store.saveState();
 			return null;
 		}
-		return reimport(file);
+		return reimport(file, mirroredPos(), true);
+	}
+
+	/**
+	 * Imports the linked file now, even after confirmation (attaching an old file to an account that already has a
+	 * journal). Nothing is deleted unless the file holds explicit tombstones: the journal never mirrored this file.
+	 */
+	public ConversionReport importNow() throws IOException
+	{
+		Filepath file = fileName() == null ? null : gameRoot.joinSegment(fileName());
+		if (file == null || !file.exists())
+		{
+			throw new IOException("no linked v1 file to import");
+		}
+		return reimport(file, mirroredPos(), true);
+	}
+
+	/**
+	 * Imports another v1 file of this account once, without linking it (a file left under an old name): new trades,
+	 * extra fills, closes and edits; never deletions (nothing of the journal was mirrored to it).
+	 */
+	public ConversionReport importOnce(String otherFile) throws IOException
+	{
+		Filepath file = gameRoot.joinSegment(otherFile);
+		if (!file.exists())
+		{
+			throw new IOException("no v1 file " + otherFile);
+		}
+		return reimport(file, Long.MIN_VALUE, false);
 	}
 
 	/** Compact latest state of one journaled trade. */
@@ -361,14 +389,13 @@ public final class V1Sync
 		int nextSeq;
 	}
 
-	private ConversionReport reimport(Filepath file) throws IOException
+	private ConversionReport reimport(Filepath file, long mirrored, boolean linked) throws IOException
 	{
 		long started = System.currentTimeMillis();
 		ConversionReport report = new ConversionReport();
-		report.file = fileName();
+		report.file = file.getFileName();
 		report.fileBytes = file.size();
 		long mtime = file.getLastModifiedTime().toMillis();
-		long mirrored = mirroredPos();
 
 		Map<String, Known> known = new HashMap<>();
 		store.loadAll(e ->
@@ -482,7 +509,7 @@ public final class V1Sync
 		if (deletions.size() > Math.max(MIN_DELETIONS_HELD, known.size() * MAX_DELETION_SHARE))
 		{
 			report.deletionsHeld = deletions.size();
-			log.warn("re-import of {} would delete {} of {} trades; held for the user", fileName(), deletions.size(),
+			log.warn("re-import of {} would delete {} of {} trades; held for the user", report.file, deletions.size(),
 				known.size());
 			deletions.clear();
 		}
@@ -569,7 +596,10 @@ public final class V1Sync
 		{
 			for (JournalEntry e : store.append(out.subList(i, Math.min(out.size(), i + BATCH))))
 			{
-				fromFile.add(e.getPosition());
+				if (linked)
+				{
+					fromFile.add(e.getPosition()); // already in the linked file
+				}
 			}
 		}
 		for (LedgerRecord r : out)
@@ -583,13 +613,24 @@ public final class V1Sync
 				report.fillsWritten++;
 			}
 		}
-		JsonObject v1 = store.state().v1();
-		recordFile(v1, file);
-		v1.addProperty("importedAt", store.options().now());
-		store.state().section("migration").add("lastReimport", report.toJson());
+		if (linked)
+		{
+			JsonObject v1 = store.state().v1();
+			recordFile(v1, file);
+			v1.addProperty("importedAt", store.options().now());
+			store.state().section("migration").add("lastReimport", report.toJson());
+		}
+		else
+		{
+			JsonObject imports = store.state().section("imports");
+			JsonObject one = report.toJson();
+			one.addProperty("sha256", V1Converter.sha256(file));
+			one.addProperty("at", store.options().now());
+			imports.add(file.getFileName(), one);
+		}
 		store.saveState();
 		report.millis = System.currentTimeMillis() - started;
-		log.info("re-imported 1.x changes from {}: {}", fileName(), report);
+		log.info("imported 1.x changes from {}: {}", report.file, report);
 		return report;
 	}
 
