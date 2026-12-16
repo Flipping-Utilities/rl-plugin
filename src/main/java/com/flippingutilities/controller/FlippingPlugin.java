@@ -262,7 +262,7 @@ public class FlippingPlugin extends Plugin {
     private volatile WikiDataSource currentWikiDataSource = WikiDataSource.REGULAR;
     @Getter
     private RecipeHandler recipeHandler;
-    /** The recipe catalog in use: compiled-in, or a newer one from assets.osrs.cloud when osrs.cloud access is allowed. */
+    /** The recipe catalog in use: compiled-in, or a newer one downloaded from GitHub (Flipping-Utilities/osrs-datasets). */
     @Getter
     private RecipeCatalogService recipeCatalogService;
     /** The gate for optional osrs.cloud requests (logged in, or allowed without login in Privacy &amp; sync). */
@@ -292,7 +292,7 @@ public class FlippingPlugin extends Plugin {
         tradePersister = createTradePersister(false);
         osrsCloudAccess = new OsrsCloudAccess(() -> osrsCloud != null && osrsCloud.isLoggedIn(),
             () -> config.allowOsrsCloudWithoutLogin());
-        recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(), osrsCloudAccess,
+        recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(),
             System::currentTimeMillis, RecipeCatalogService.DEFAULT_URL);
         recipeHandler = new RecipeHandler(recipeCatalogService.current());
         recipeCatalogService.addListener(recipeHandler::setCatalog);
@@ -307,8 +307,6 @@ public class FlippingPlugin extends Plugin {
         apiAuthHandler = new ApiAuthHandler(this);
         apiRequestHandler = new ApiRequestHandler(this);
         osrsCloud = new OsrsCloudHandler(this, httpClient, gson, createRootPersister());
-        //logging in or out of osrs.cloud changes whether the remote recipe catalog may be used (throttled, see the service)
-        osrsCloud.addStatusListener(() -> recipeCatalogService.refresh(false));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         slotStateDrawer.setLiveStates(liveLoop::slotState);
@@ -1626,9 +1624,6 @@ public class FlippingPlugin extends Plugin {
         handleSlotBordersConfigChange(event);
         if (osrsCloud != null) {
             osrsCloud.onConfigChanged(event);
-        }
-        if (OsrsCloudAccess.CONFIG_KEY.equals(event.getKey()) && recipeCatalogService != null) {
-            recipeCatalogService.refresh(false);
         }
         liveLoop.onConfigChanged();
         if ("classicSidebar".equals(event.getKey()) && v2 != null) {

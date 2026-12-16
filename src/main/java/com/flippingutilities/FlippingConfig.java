@@ -622,9 +622,9 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = OsrsCloudAccess.CONFIG_KEY,
 		name = "Allow osrs.cloud requests without login",
-		description = "Let the plugin download data from osrs.cloud, such as recipe updates from assets.osrs.cloud, even when"
-			+ " you are not logged in to osrs.cloud. Off: only logged-in users make these requests; everyone else uses the"
-			+ " data built into the plugin",
+		description = "Let the plugin make optional requests to osrs.cloud even when you are not logged in to osrs.cloud."
+			+ " Off: only logged-in users make these requests; everyone else uses the data built into the plugin. (Recipe"
+			+ " updates come from GitHub and don't depend on this setting)",
 		section = privacySection,
 		position = 3
 	)

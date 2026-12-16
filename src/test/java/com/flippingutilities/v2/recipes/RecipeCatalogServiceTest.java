@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.recipes;
 
-import com.flippingutilities.v2.privacy.OsrsCloudAccess;
 import com.google.gson.Gson;
 import net.runelite.client.util.Filepath;
 import okhttp3.MediaType;
@@ -21,7 +20,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -35,11 +33,9 @@ import static org.junit.Assert.assertTrue;
 public class RecipeCatalogServiceTest
 {
 	private static final Gson GSON = new Gson();
-	private static final String URL = "https://assets.example/recipes/catalog.json";
+	private static final String URL = "https://raw.example/osrs-datasets/master/catalog.json";
 
 	private Path dir;
-	private final AtomicBoolean loggedIn = new AtomicBoolean();
-	private final AtomicBoolean allowed = new AtomicBoolean();
 	private final AtomicLong now = new AtomicLong(1_000_000_000L);
 	private final List<Request> requests = new ArrayList<>();
 	private Function<Request, Response.Builder> server;
@@ -74,8 +70,7 @@ public class RecipeCatalogServiceTest
 			}
 			return server.apply(chain.request()).request(chain.request()).protocol(Protocol.HTTP_1_1).build();
 		}).build();
-		return new RecipeCatalogService(GSON, http, Filepath.Unchecked.getRooted(dir),
-			new OsrsCloudAccess(loggedIn::get, allowed::get), now::get, URL);
+		return new RecipeCatalogService(GSON, http, Filepath.Unchecked.getRooted(dir), now::get, URL);
 	}
 
 	private static String catalog(int version, String extraRecipeId)
@@ -101,19 +96,15 @@ public class RecipeCatalogServiceTest
 	}
 
 	@Test
-	public void noRequestWithoutLoginOrConsent() throws Exception
+	public void defaultUrlIsTheOsrsDatasetsCatalogOnGitHub()
 	{
-		server = r -> ok(catalog(bundledVersion + 1, "r:1>2"), "\"a\"");
-		RecipeCatalogService s = service();
-		assertFalse(await(s, true));
-		assertTrue(requests.isEmpty());
-		assertSame(s.bundled(), s.current());
+		assertEquals("https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/catalog.json",
+			RecipeCatalogService.DEFAULT_URL);
 	}
 
 	@Test
-	public void downloadsANewerCatalogWhenLoggedInAndCachesIt() throws Exception
+	public void downloadsANewerCatalogWithoutAnyLoginAndCachesIt() throws Exception
 	{
-		loggedIn.set(true);
 		server = r -> ok(catalog(bundledVersion + 1, "r:1>2"), "\"v-next\"");
 		RecipeCatalogService s = service();
 		List<RecipeCatalog> seen = new ArrayList<>();
@@ -121,6 +112,8 @@ public class RecipeCatalogServiceTest
 		assertTrue(await(s, false));
 		assertEquals(bundledVersion + 1, s.current().getVersion());
 		assertEquals(1, seen.size());
+		assertEquals(RecipeCatalogService.USER_AGENT, requests.get(0).header("User-Agent"));
+		assertNull(requests.get(0).header("If-None-Match"));
 		assertTrue(Files.exists(dir.resolve(RecipeCatalogService.CACHE_FILE)));
 
 		// throttled: no second request within the interval
@@ -133,30 +126,46 @@ public class RecipeCatalogServiceTest
 		assertEquals("\"v-next\"", requests.get(1).header("If-None-Match"));
 		assertEquals(bundledVersion + 1, s.current().getVersion());
 
-		// a new session starts from the cache without a request, and only while allowed
+		// a new session starts from the cache without a request
 		RecipeCatalogService next = service();
 		assertSame(next.bundled(), next.current());
-		next.onAccessChanged();
+		next.useCached();
 		assertEquals(bundledVersion + 1, next.current().getVersion());
-		loggedIn.set(false);
-		next.onAccessChanged();
-		assertSame(next.bundled(), next.current());
+		assertEquals(2, requests.size());
+
+		// and its first refresh is throttled by the persisted fetch time
+		assertFalse(await(next, false));
+		assertEquals(2, requests.size());
+		now.addAndGet(RecipeCatalogService.REFRESH_INTERVAL_MS);
+		server = r -> status(304);
+		assertFalse(await(next, false));
+		assertEquals(3, requests.size());
+		assertEquals(bundledVersion + 1, next.current().getVersion());
 	}
 
 	@Test
-	public void consentWithoutLoginAlsoAllowsTheDownload() throws Exception
+	public void aCacheOlderThanTheCompiledInCatalogIsDownloadedInFull() throws Exception
 	{
-		allowed.set(true);
-		server = r -> ok(catalog(bundledVersion + 2, "r:1>2"), "\"b\"");
+		if (bundledVersion < 2)
+		{
+			return;
+		}
+		Files.write(dir.resolve(RecipeCatalogService.CACHE_FILE),
+			catalog(bundledVersion - 1, "r:1>2").getBytes(StandardCharsets.UTF_8));
+		Files.write(dir.resolve(RecipeCatalogService.META_FILE),
+			("{\"etag\":\"\\\"old\\\"\",\"version\":" + (bundledVersion - 1) + ",\"fetchedAt\":0}").getBytes(StandardCharsets.UTF_8));
+		server = r -> ok(catalog(bundledVersion + 1, "r:1>2"), "\"new\"");
 		RecipeCatalogService s = service();
+		s.useCached();
+		assertSame(s.bundled(), s.current());
 		assertTrue(await(s, false));
-		assertEquals(bundledVersion + 2, s.current().getVersion());
+		assertNull(requests.get(0).header("If-None-Match"));
+		assertEquals(bundledVersion + 1, s.current().getVersion());
 	}
 
 	@Test
 	public void keepsTheCompiledInCatalogOnAnyError() throws Exception
 	{
-		loggedIn.set(true);
 		RecipeCatalogService s = service();
 		server = r -> status(500);
 		assertFalse(await(s, true));
@@ -175,7 +184,6 @@ public class RecipeCatalogServiceTest
 	@Test
 	public void neverDowngradesBelowTheCompiledInCatalog() throws Exception
 	{
-		loggedIn.set(true);
 		server = r -> ok(catalog(Math.max(1, bundledVersion - 1), "r:1>2"), "\"old\"");
 		RecipeCatalogService s = service();
 		if (bundledVersion > 1)
