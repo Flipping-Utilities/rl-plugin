@@ -21,6 +21,11 @@ public class AccountRecord implements LedgerRecord
 	List<NameSince> names;
 	/** Group id (one group per account), null when none. */
 	String group;
+	/**
+	 * Hybrid migration freeze cutover ({@code fz}, added after M1): outflows ordered before it keep their v1 result
+	 * ({@code m: legacy} transactions) and are never re-matched. Null = no freeze.
+	 */
+	Long frozenBefore;
 	Long modifiedAt;
 	String extra;
 

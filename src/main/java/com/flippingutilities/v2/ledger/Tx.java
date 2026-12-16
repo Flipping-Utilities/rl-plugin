@@ -51,6 +51,8 @@ final class Tx
 	/** Recipes: the cost computed from the tree (null when a FIFO node found too few units). */
 	Long costOverride;
 	boolean costOverrideSet;
+	/** Legacy (frozen v1) transactions: the journaled record, returned as is (legs on other components included). */
+	TransactionRecord legacyRecord;
 	/** Engine-made sources (craft lots, transfer legs) this transaction produces. */
 	final List<Src> produces = new ArrayList<>(0);
 
@@ -110,6 +112,10 @@ final class Tx
 
 	TransactionRecord toRecord()
 	{
+		if (legacyRecord != null)
+		{
+			return legacyRecord;
+		}
 		TransactionRecord.TransactionRecordBuilder b = TransactionRecord.builder()
 			.id(id).account(account).group(group).type(kind).state(state).method(method).pool(pool)
 			.cost(cost).proceeds(proceeds).tax(tax).otherCost(otherCost).retained(retained).profit(profit)

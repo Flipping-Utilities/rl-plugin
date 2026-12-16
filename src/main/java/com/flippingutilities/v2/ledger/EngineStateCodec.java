@@ -26,7 +26,7 @@ final class EngineStateCodec
 	}
 
 	/** State of the given books, restricted to one account's shorts and open trades (null = every account). */
-	static String encode(Ledger l, Set<String> bookKeys, String account)
+	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties)
 	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
@@ -86,16 +86,28 @@ final class EngineStateCodec
 			}
 		}
 		o.add("trades", trades);
+		JsonArray ts = new JsonArray();
+		for (int[] t : ties)
+		{
+			JsonArray a = new JsonArray();
+			for (int i : t)
+			{
+				a.add(i);
+			}
+			ts.add(a);
+		}
+		o.add("ties", ts);
 		return o.toString();
 	}
 
 	/** Seeds a hot ledger from an encoded state. */
 	@SuppressWarnings("deprecation")
-	static void seed(Ledger l, String encoded)
+	static List<int[]> seed(Ledger l, String encoded)
 	{
+		List<int[]> ties = new ArrayList<>();
 		if (encoded == null || encoded.isEmpty())
 		{
-			return;
+			return ties;
 		}
 		JsonObject o = new JsonParser().parse(encoded).getAsJsonObject();
 		for (JsonElement e : o.getAsJsonArray("books"))
@@ -124,6 +136,20 @@ final class EngineStateCodec
 				l.restoreChoice(RecordCodec.fromJson(e.getAsJsonObject()));
 			}
 		}
+		if (o.has("ties"))
+		{
+			for (JsonElement e : o.getAsJsonArray("ties"))
+			{
+				JsonArray a = e.getAsJsonArray();
+				int[] t = new int[a.size()];
+				for (int i = 0; i < t.length; i++)
+				{
+					t[i] = a.get(i).getAsInt();
+				}
+				ties.add(t);
+			}
+		}
+		return ties;
 	}
 
 	private static JsonArray key(OKey k)

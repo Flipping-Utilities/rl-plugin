@@ -158,6 +158,7 @@ public final class Ledger
 		cmdWhy = "rematch";
 		cmdBy = null;
 		lastNewOutflows.clear();
+		lastLegacy.clear();
 		if (r instanceof FillRecord)
 		{
 			onFill(withAccount((FillRecord) r, journalAccount), arrivedAt);
@@ -180,8 +181,13 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
-			accounts.put(((AccountRecord) r).getId(), (AccountRecord) r);
+			AccountRecord old = accounts.put(((AccountRecord) r).getId(), (AccountRecord) r);
 			regroup();
+			refreeze(old, (AccountRecord) r);
+		}
+		else if (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY)
+		{
+			onLegacy(withAccount((TransactionRecord) r, journalAccount));
 		}
 		else if (r instanceof GroupRecord)
 		{
@@ -197,6 +203,11 @@ public final class Ledger
 			regroup();
 		}
 		return commit();
+	}
+
+	private static TransactionRecord withAccount(TransactionRecord x, String acct)
+	{
+		return x.getAccount() != null || acct == null ? x : x.toBuilder().account(acct).build();
 	}
 
 	private static FillRecord withAccount(FillRecord f, String acct)
@@ -266,7 +277,7 @@ public final class Ledger
 		cmdBy = by;
 		for (Src s : fills)
 		{
-			s.usable = tradeUsable(tradeId);
+			s.usable = tradeUsable(tradeId) && !frozen(s);
 		}
 		rematch(bs, from);
 	}
@@ -325,7 +336,7 @@ public final class Ledger
 		OKey key = new OKey(f.orderTime(), inflow ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
 		Src s = new Src(ref, f.getTradeId(), true, f.getAccount(), f.getItemId(), inflow, f.getQty(), f.getSpent(),
 			f.tax(), key, f.getAtMax(), arrivedAt, f.getQuality(), null, null);
-		s.usable = tradeUsable(f.getTradeId());
+		s.usable = tradeUsable(f.getTradeId()) && !frozen(s);
 		addFact(s);
 	}
 
@@ -380,8 +391,10 @@ public final class Ledger
 	{
 		boolean inflow = m.isInflow();
 		OKey key = new OKey(m.getAt(), inflow ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
-		return new Src(m.ref(), m.getId(), false, m.getAccount(), m.getItemId(), inflow, Math.abs(m.getQty()),
+		Src s = new Src(m.ref(), m.getId(), false, m.getAccount(), m.getItemId(), inflow, Math.abs(m.getQty()),
 			m.getValue(), 0, key, m.getAt(), arrivedAt, null, m.getType(), m);
+		s.usable = !frozen(s);
+		return s;
 	}
 
 	/** A new fact: in order → frontier processing; late → auto-recalculate within the window, else lock + suggest. */
@@ -2356,7 +2369,7 @@ public final class Ledger
 		{
 			for (Src s : fillsOf(d.getTradeId()))
 			{
-				s.usable = tradeUsable(d.getTradeId());
+				s.usable = tradeUsable(d.getTradeId()) && !frozen(s);
 			}
 		}
 		if (!bs.isEmpty() && from[0] != null)
@@ -3124,6 +3137,10 @@ public final class Ledger
 				Long v = l.src.value(l.from, l.to);
 				proceeds = proceeds == null || v == null ? null : proceeds + v;
 			}
+			if (t.isLegacy())
+			{
+				continue; // frozen v1 numbers: totals need not match the legs' shares
+			}
 			if (t.kind != TxKind.WRITEOFF && t.kind != TxKind.TRANSFER && tax != t.tax)
 			{
 				p.add(t.id + ": tax " + t.tax + " != legs " + tax);
@@ -3165,6 +3182,155 @@ public final class Ledger
 		}
 		return p;
 	}
+
+	// ================================================================== hybrid: frozen v1 results
+
+	/**
+	 * Freeze cutover of an account ({@code acct.fz}, hybrid migration): its outflows ordered before it keep their v1
+	 * result and are never matched by the engine (nor listed as missing buys); inflow units its legacy transactions don't
+	 * use stay open and fund later sales.
+	 */
+	private Long freezeOf(String account)
+	{
+		AccountRecord a = account == null ? null : accounts.get(account);
+		return a == null ? null : a.getFrozenBefore();
+	}
+
+	private boolean frozen(Src s)
+	{
+		if (s.inflow || s.engineMade())
+		{
+			return false;
+		}
+		Long fz = freezeOf(s.account);
+		return fz != null && s.orderTime < fz;
+	}
+
+	/** A changed cutover re-evaluates the account's outflows and recalculates its books from the earlier cutover. */
+	private void refreeze(AccountRecord old, AccountRecord now)
+	{
+		Long a = old == null ? null : old.getFrozenBefore();
+		Long b = now.getFrozenBefore();
+		if (Objects.equals(a, b))
+		{
+			return;
+		}
+		OKey from = null;
+		Set<Book> bs = new LinkedHashSet<>();
+		for (Src s : srcs.values())
+		{
+			if (!s.inflow && now.getId().equals(s.account) && !s.engineMade())
+			{
+				boolean usable = (s.fill ? tradeUsable(s.id) : !(s.movement != null && s.movement.isDeleted())) && !frozen(s);
+				if (usable != s.usable)
+				{
+					s.usable = usable;
+					bs.add(s.book);
+					from = from == null ? s.key : OKey.min(from, s.key);
+				}
+			}
+		}
+		if (!bs.isEmpty())
+		{
+			cmdWhy = "rematch";
+			rematch(bs, from);
+		}
+	}
+
+	/** Legacy transactions restored by the last command (journal input, not engine output). */
+	private final List<Tx> lastLegacy = new ArrayList<>();
+
+	List<Tx> lastLegacy()
+	{
+		return lastLegacy;
+	}
+
+	/**
+	 * A frozen v1 result ({@code m: legacy}, written by the migration): its legs' units are used for good (a rematch
+	 * never releases them) and its totals are v1's. Legs on sources not loaded here are ignored (another component owns
+	 * them); a numbers-only record touches no lot. Refused when one of its units is already matched by the engine:
+	 * legacy results are journaled before live matching starts.
+	 */
+	private void onLegacy(TransactionRecord x)
+	{
+		if (active.containsKey(x.getId()))
+		{
+			return;
+		}
+		List<Tx.L> in = new ArrayList<>();
+		List<Tx.L> out = new ArrayList<>();
+		for (int side = 0; side < 2; side++)
+		{
+			for (com.flippingutilities.v2.model.Leg leg : side == 0 ? x.getInputs() : x.getOutputs())
+			{
+				Src s = srcs.get(leg.getRef());
+				if (s == null)
+				{
+					continue;
+				}
+				if (!s.book.hydrated)
+				{
+					throw new IllegalStateException("recalculation on a book seeded from derived state: legacy " + x.getId());
+				}
+				for (Seg g : s.segs)
+				{
+					if (g.owner != null && g.to > leg.getFrom() && g.from < leg.getTo())
+					{
+						throw new LedgerException("legacy transaction " + x.getId() + " uses units of " + s.ref
+							+ " already matched by " + g.owner.id);
+					}
+				}
+				(side == 0 ? in : out).add(new Tx.L(s, leg.getFrom(), leg.getTo()));
+			}
+		}
+		Tx t = new Tx();
+		t.id = x.getId();
+		t.kind = x.getType();
+		t.state = x.getState() == null ? TxState.CLOSED : x.getState();
+		t.method = Method.LEGACY;
+		t.account = x.getAccount();
+		t.group = x.getGroup();
+		t.pool = x.getPool() == null ? Pool.FLIP : x.getPool();
+		t.cost = x.getCost();
+		t.proceeds = x.getProceeds();
+		t.tax = x.getTax();
+		t.otherCost = x.getOtherCost();
+		t.retained = x.getRetained();
+		t.profit = x.getProfit();
+		t.openedAt = x.getOpenedAt();
+		t.closedAt = x.getClosedAt();
+		t.tree = x.getTree();
+		t.provenance = x.getProvenance();
+		t.createdAt = x.getCreatedAt();
+		t.supersedes = x.getSupersedes();
+		t.note = x.getNote();
+		t.extra = x.getExtra();
+		t.legacyRecord = x;
+		t.eventKey = new OKey(x.getClosedAt(), OKey.OUTFLOW, Long.MIN_VALUE, x.getId(), 0);
+		t.in.addAll(in);
+		t.out.addAll(out);
+		t.active = true;
+		for (Tx.L l : in)
+		{
+			for (Seg g : cut(l.src, l.from, l.to))
+			{
+				unindex(g);
+				g.owner = t;
+			}
+			l.src.book.txs.add(t);
+		}
+		for (Tx.L l : out)
+		{
+			for (Seg g : cut(l.src, l.from, l.to))
+			{
+				g.owner = t;
+			}
+			l.src.book.txs.add(t);
+		}
+		active.put(t.id, t);
+		lastLegacy.add(t);
+	}
+
 
 	// ================================================================== hot state: stub books, restore, reconcile
 
@@ -3367,6 +3533,11 @@ public final class Ledger
 	 */
 	boolean needsRecalculation(String journalAccount, LedgerRecord r)
 	{
+		if (r instanceof TransactionRecord)
+		{
+			// legacy results only; on a stub book onLegacy refuses and the engine takes the component path
+			return false;
+		}
 		if (r instanceof FillRecord)
 		{
 			FillRecord f = withAccount((FillRecord) r, journalAccount);
@@ -3670,6 +3841,11 @@ public final class Ledger
 	Map<String, GroupRecord> groups()
 	{
 		return groups;
+	}
+
+	Map<String, AccountRecord> accounts()
+	{
+		return accounts;
 	}
 
 	/** Renames an active transaction (adopting the id another device journaled for the same content). */

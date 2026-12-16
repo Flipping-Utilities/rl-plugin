@@ -441,7 +441,10 @@ public final class LedgerEngine implements AutoCloseable
 		try
 		{
 			hot.seedLots(d.getLots());
-			EngineStateCodec.seed(hot, d.getEngineState());
+			for (int[] t : EngineStateCodec.seed(hot, d.getEngineState()))
+			{
+				addTie(t);
+			}
 		}
 		catch (RuntimeException e)
 		{
@@ -513,7 +516,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			DerivedState d = DerivedState.builder().engineVersion(ENGINE_VERSION)
 				.position(lastPosition.getOrDefault(a, 0L)).savedAt(now()).lots(lots).index(index.build(a))
-				.engineState(EngineStateCodec.encode(hot, keys, a)).build();
+				.engineState(EngineStateCodec.encode(hot, keys, a, ties)).build();
 			store.saveDerived(a, d);
 			dirty.remove(a);
 		}
@@ -575,8 +578,21 @@ public final class LedgerEngine implements AutoCloseable
 	private void scanAccount(String a, Set<Integer> items) throws IOException
 	{
 		long[] maxPos = {lastPosition.getOrDefault(a, 0L)};
+		Map<String, TransactionRecord> legless = new LinkedHashMap<>();
 		store.loadAll(a, s -> {
 			LedgerRecord r = s.getRecord();
+			if (isLegacy(r))
+			{
+				if (legless((TransactionRecord) r))
+				{
+					legless.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+				}
+				noteTie(r, s.getItems());
+			}
+			else if (r instanceof VoidRecord)
+			{
+				legless.remove(((VoidRecord) r).getTransactionId());
+			}
 			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 			{
 				choices.add(new Held(a, s));
@@ -609,6 +625,44 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			accounts.add(a);
 		}
+		for (TransactionRecord x : legless.values())
+		{
+			index.add(x, 0, +1);
+		}
+	}
+
+	// ------------------------------------------------------------------ legacy results (hybrid migration)
+
+	/** Item sets tied together by multi-item legacy results (persisted in the engine state). */
+	private final List<int[]> ties = new ArrayList<>();
+	private final Set<String> tieKeys = new HashSet<>();
+
+	private static boolean isLegacy(LedgerRecord r)
+	{
+		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == com.flippingutilities.v2.model.Method.LEGACY;
+	}
+
+	private static boolean legless(TransactionRecord x)
+	{
+		return x.getInputs().isEmpty() && x.getOutputs().isEmpty() && x.getMakes().isEmpty();
+	}
+
+	private void noteTie(LedgerRecord r, int[] items)
+	{
+		if (isLegacy(r) && items.length > 1)
+		{
+			addTie(items);
+		}
+	}
+
+	private void addTie(int[] items)
+	{
+		int[] t = items.clone();
+		Arrays.sort(t);
+		if (tieKeys.add(Arrays.toString(t)))
+		{
+			ties.add(t);
+		}
 	}
 
 	// ================================================================== append
@@ -626,9 +680,16 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			LedgerRecord r = records.get(i);
 			long at = arrivals == null ? now() : arrivals.get(i);
-			if (r instanceof TransactionRecord || r instanceof VoidRecord)
+			if (isLegacy(r) && legless((TransactionRecord) r))
 			{
-				throw new IllegalArgumentException("transactions and voids are the engine's output");
+				// a numbers-only v1 result: reports only, no lot is touched
+				pending.add(StoredRecord.of(at, new int[0], r));
+				index.add((TransactionRecord) r, 0, +1);
+				continue;
+			}
+			if ((r instanceof TransactionRecord && !isLegacy(r)) || r instanceof VoidRecord)
+			{
+				throw new IllegalArgumentException("transactions and voids are the engine's output (except legacy results)");
 			}
 			if (r instanceof UnknownRecord || r instanceof HeaderRecord)
 			{
@@ -653,8 +714,16 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			if (r instanceof AccountRecord)
 			{
+				AccountRecord old = hot.accounts().get(((AccountRecord) r).getId());
+				Long before = old == null ? null : old.getFrozenBefore();
 				hot.restoreChoice(r);
 				pending.add(StoredRecord.of(at, new int[0], r));
+				if (!java.util.Objects.equals(before, ((AccountRecord) r).getFrozenBefore()))
+				{
+					// a new freeze cutover changes which outflows the engine matches: recalculate the accounts
+					journaled.addAll(flushPending(account, pending));
+					rebuildCluster(cluster(Collections.singleton(account)));
+				}
 				continue;
 			}
 			boolean recalc = r instanceof DecisionRecord || r instanceof PolicyRecord || hot.needsRecalculation(account, r);
@@ -669,7 +738,9 @@ public final class LedgerEngine implements AutoCloseable
 					{
 						out = adoptRemote(hot, out, remote);
 					}
-					pending.add(StoredRecord.of(at, itemsOf(r, hot, null), r));
+					int[] tags = itemsOf(r, hot, null);
+					pending.add(StoredRecord.of(at, tags, r));
+					noteTie(r, tags);
 					Map<String, int[]> voided = voidedItems(hot);
 					for (LedgerRecord o : out)
 					{
@@ -841,7 +912,10 @@ public final class LedgerEngine implements AutoCloseable
 			if (r instanceof TransactionRecord)
 			{
 				stored.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
-				continue;
+				if (!isLegacy(r))
+				{
+					continue;
+				}
 			}
 			if (r instanceof VoidRecord)
 			{
@@ -851,11 +925,6 @@ public final class LedgerEngine implements AutoCloseable
 			if (r instanceof SuggestionRecord || r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord
 				|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE))
 			{
-				continue;
-			}
-			if (r instanceof AccountRecord)
-			{
-				l.restoreChoice(r);
 				continue;
 			}
 			try
@@ -1245,6 +1314,38 @@ public final class LedgerEngine implements AutoCloseable
 						grew = true;
 					}
 					int ri = find(parent, i);
+					if (ri != root)
+					{
+						parent.put(ri, root);
+					}
+				}
+			}
+		}
+		// multi-item legacy results tie their items too
+		boolean tied = true;
+		while (tied)
+		{
+			tied = false;
+			for (int[] its : ties)
+			{
+				boolean hit = false;
+				for (int i : its)
+				{
+					hit |= parent.containsKey(i);
+				}
+				if (!hit)
+				{
+					continue;
+				}
+				for (int i : its)
+				{
+					if (!parent.containsKey(i))
+					{
+						parent.put(i, i);
+						tied = true;
+					}
+					int ri = find(parent, i);
+					int root = find(parent, its[0]);
 					if (ri != root)
 					{
 						parent.put(ri, root);

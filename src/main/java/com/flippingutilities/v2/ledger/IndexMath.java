@@ -165,6 +165,31 @@ final class IndexMath
 			}
 		}
 
+		/** A transaction known only as a record (numbers-only legacy result): counted under {@code item}. */
+		void add(com.flippingutilities.v2.model.TransactionRecord x, int item, int sign)
+		{
+			long[] r = rows.computeIfAbsent(key(epochMonth(x.getClosedAt()), x.getAccount(), item, x.getType(),
+				x.getPool() == null ? Pool.FLIP : x.getPool()), k -> new long[WIDTH]);
+			r[COUNT] += sign;
+			long q = 0;
+			for (com.flippingutilities.v2.model.Leg l : x.getOutputs())
+			{
+				q += l.qty();
+			}
+			r[QTY] += sign * q;
+			r[PROCEEDS] += sign * (x.getProceeds() == null ? 0 : x.getProceeds());
+			r[TAX] += sign * x.getTax();
+			if (x.getProfit() == null)
+			{
+				r[UNKNOWN] += sign;
+			}
+			else
+			{
+				r[COST] += sign * (x.getCost() == null ? 0 : x.getCost());
+				r[PROFIT] += sign * x.getProfit();
+			}
+		}
+
 		void missing(Src s, long qty, long proceeds, int sign)
 		{
 			long[] r = rows.computeIfAbsent(key(epochMonth(s.orderTime), s.account, s.item, null, null), k -> new long[WIDTH]);
@@ -269,6 +294,18 @@ final class IndexMath
 		for (Tx t : l.lastRemoved())
 		{
 			acc.add(t, -1);
+		}
+		for (Tx t : l.lastLegacy())
+		{
+			acc.add(t, +1);
+			for (Tx.L o : t.out)
+			{
+				if (o.src.usable && !o.src.engineMade())
+				{
+					Long x = o.src.value(o.from, o.to);
+					acc.missing(o.src, o.qty(), x == null ? 0 : x, -1);
+				}
+			}
 		}
 		Set<Src> fresh = Collections.newSetFromMap(new IdentityHashMap<>());
 		fresh.addAll(l.lastNewOutflows());
