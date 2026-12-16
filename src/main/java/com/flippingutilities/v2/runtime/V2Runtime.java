@@ -1667,7 +1667,119 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/** "Delete them too" / "Keep them" for trades 1.x removed from an account's v1 file. */
+	/**
+	 * The trades 1.x removed from an account's v1 file, waiting for the user (review m3), with the transactions each
+	 * one counts in (not voided).
+	 */
+	@lombok.Value
+	public static class PendingDeletions
+	{
+		/** Oldest first. */
+		List<TradeRecord> trades;
+		/** trade id -> ids of the transactions it counts in. */
+		Map<String, List<String>> uses;
+		/** transaction id -> its profit (0 when unknown). */
+		Map<String, Long> profit;
+	}
+
+	public CompletableFuture<PendingDeletions> pendingDeletions(String hash)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			Map<String, TradeRecord> trades = a == null ? Collections.emptyMap() : a.v1.pendingDeletionTrades();
+			Map<String, List<String>> uses = new HashMap<>();
+			Map<String, Long> profit = new HashMap<>();
+			if (!trades.isEmpty())
+			{
+				Map<String, com.flippingutilities.v2.model.TransactionRecord> txs = new LinkedHashMap<>();
+				a.store.loadAll(e ->
+				{
+					LedgerRecord r = e.getRecord();
+					if (r instanceof com.flippingutilities.v2.model.TransactionRecord)
+					{
+						txs.put(((com.flippingutilities.v2.model.TransactionRecord) r).getId(),
+							(com.flippingutilities.v2.model.TransactionRecord) r);
+					}
+					else if (r instanceof com.flippingutilities.v2.model.VoidRecord)
+					{
+						txs.remove(((com.flippingutilities.v2.model.VoidRecord) r).getTransactionId());
+					}
+				});
+				for (com.flippingutilities.v2.model.TransactionRecord x : txs.values())
+				{
+					java.util.Set<String> mine = new java.util.HashSet<>();
+					for (List<com.flippingutilities.v2.model.Leg> legs : java.util.Arrays.asList(x.getInputs(), x.getOutputs()))
+					{
+						for (com.flippingutilities.v2.model.Leg l : legs)
+						{
+							String id = tradeOfRef(l.getRef());
+							if (id != null && trades.containsKey(id))
+							{
+								mine.add(id);
+							}
+						}
+					}
+					for (String id : mine)
+					{
+						uses.computeIfAbsent(id, k -> new ArrayList<>()).add(x.getId());
+						profit.put(x.getId(), x.getProfit() == null ? 0L : x.getProfit());
+					}
+				}
+			}
+			List<TradeRecord> list = new ArrayList<>(trades.values());
+			list.sort(java.util.Comparator.comparingLong(TradeRecord::getUpdatedAt));
+			return new PendingDeletions(list, uses, profit);
+		});
+	}
+
+	/** The trade id of a fill reference ({@code f:<trade>:<seq>}, aliases folded in), or null. */
+	static String tradeOfRef(String ref)
+	{
+		if (ref == null || !ref.startsWith("f:"))
+		{
+			return null;
+		}
+		int end = ref.lastIndexOf(':');
+		if (end <= 2)
+		{
+			return null;
+		}
+		String id = ref.substring(2, end);
+		int alias = id.indexOf(com.flippingutilities.v2.storage.fills.FillCoalescer.ALIAS_SEPARATOR);
+		return alias < 0 ? id : id.substring(0, alias);
+	}
+
+	/**
+	 * The user's decision on the held deletions, trade by trade: those in {@code delete} are deleted in 2.0 too (a
+	 * backup is taken first), the others are kept and written back into the v1 file. Returns {deleted, kept}.
+	 */
+	public CompletableFuture<int[]> resolvePendingDeletions(String hash, java.util.Set<String> delete)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null)
+			{
+				return new int[2];
+			}
+			acquirePrimary();
+			if (!delete.isEmpty())
+			{
+				backup(a, "before-deletions");
+			}
+			int[] n = a.v1.resolvePendingDeletions(delete);
+			if (n[1] > 0)
+			{
+				a.v1Due = true;
+				a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
+			}
+			notice(a);
+			return n;
+		});
+	}
+
+	/** All the held deletions of an account at once: deleted in 2.0 too ({@code apply}), or kept. */
 	public CompletableFuture<Integer> resolvePendingDeletions(String hash, boolean apply)
 	{
 		return engine.submit(() ->
