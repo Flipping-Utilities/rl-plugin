@@ -74,3 +74,13 @@ tasks.register('exportHistory', Test) {
         showStandardStreams = true
     }
 }
+tasks.register('renderItemView', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.ui.itemview.ItemViewRenderHarness'
+    args project.findProperty('out') ?: "${buildDir}/ui-preview/item-view"
+}
+tasks.register('renderSidebar', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.SidebarV2Preview'
+    args project.findProperty('out') ?: "docs/v2/renders/w5"
+}

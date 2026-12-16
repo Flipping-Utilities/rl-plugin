@@ -1,0 +1,280 @@
+package com.flippingutilities.v2.ui;
+
+import com.flippingutilities.v2.model.Confidence;
+import com.flippingutilities.v2.ui.components.BackHeader;
+import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.Glyph;
+import com.flippingutilities.v2.ui.components.ItemRow;
+import com.flippingutilities.v2.ui.components.KeyedList;
+import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.Stack;
+import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.components.Txt;
+import com.flippingutilities.v2.ui.components.Ui;
+import com.flippingutilities.v2.ui.components.WrapText;
+import com.flippingutilities.v2.ui.model.UnresolvedKind;
+import com.flippingutilities.v2.ui.model.UnresolvedRow;
+import com.flippingutilities.v2.ui.model.UnresolvedSnapshot;
+import java.awt.BorderLayout;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.border.EmptyBorder;
+
+/**
+ * Unresolved view (mockup 09-D/F): sales whose profit we can't know yet, grouped by kind and sorted by gp, each with
+ * our best guess and its confidence (sure / likely / maybe). The check accepts the guess, the cross leaves it out of
+ * profit. "Accept N sure guesses" applies only high-precision detectors. When nothing's left it says so, no badge.
+ */
+public class UnresolvedScreen extends Screen
+{
+	private final BackHeader header;
+	private final Stack info = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
+	private final WrapText infoText = WrapText.small("", Theme.TEXT);
+	private final FlatButton acceptSure = FlatButton.primary("", null);
+	private final Stack caughtUp = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 5, 6);
+	private final Map<UnresolvedKind, Group> groups = new EnumMap<>(UnresolvedKind.class);
+	private final Stack older = new Stack(Theme.GAP);
+	private final Txt olderCount = Txt.small("", Theme.DIM);
+	private final Txt resolvedCount = Txt.small("", Theme.DIM).right();
+	private UnresolvedSnapshot snapshot = UnresolvedSnapshot.EMPTY;
+
+	public UnresolvedScreen(SidebarController ctl, Nav nav)
+	{
+		super(ctl, nav);
+		header = new BackHeader("Unresolved", nav::back);
+		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
+		add(header, BorderLayout.NORTH);
+
+		info.add(infoText);
+		body.add(info);
+		acceptSure.onClick(() -> ctl.act(() -> ctl.sources().getActions().acceptAllSure(ctl.scope())));
+		body.add(acceptSure);
+		JPanel ok = Ui.row(new JLabel(Glyph.CHECK.icon(14, Theme.GREEN)), WrapText.small("All caught up. Every sale this month has a known cost.", Theme.TEXT), null, 6);
+		caughtUp.add(ok);
+		body.add(caughtUp);
+		for (UnresolvedKind k : UnresolvedKind.values())
+		{
+			if (k == UnresolvedKind.OLDER)
+			{
+				continue;
+			}
+			Group g = new Group(k);
+			groups.put(k, g);
+			body.add(g);
+		}
+		older.add(Ui.row(Txt.regular("Older than 2.0", Theme.LIGHT), olderCount, null, 6));
+		JPanel bulk = linkRow("Sort out in bulk, by kind and age", null,
+			() -> nav.say("Pre-2.0 sales stay as 1.x counted them. Bulk sorting comes with the history review"));
+		older.add(bulk);
+		body.add(older);
+		Stack done = new Stack(Theme.GAP);
+		done.add(Txt.regular("Done", Theme.LIGHT));
+		JPanel resolved = Ui.row(Txt.small("Resolved this month", Theme.TEXT), null, resolvedCount, 4);
+		resolved.setOpaque(true);
+		resolved.setBackground(Theme.CARD);
+		resolved.setBorder(new EmptyBorder(5, 6, 5, 6));
+		resolved.setToolTipText("Answers you gave this month; undo any of them from the item's History");
+		done.add(resolved);
+		body.add(done);
+	}
+
+	private JPanel linkRow(String text, Txt right, Runnable action)
+	{
+		JPanel p = Ui.row(Txt.small(text, Theme.TEXT), null, new JLabel(Glyph.CHEVRON_RIGHT.icon(10, Theme.LIGHT)), 4);
+		p.setOpaque(true);
+		p.setBackground(Theme.CARD);
+		p.setBorder(new EmptyBorder(5, 6, 5, 6));
+		Ui.clickable(p, Theme.CARD, action);
+		return p;
+	}
+
+	@Override
+	public void refresh()
+	{
+		ctl.load("unresolved", () -> ctl.sources().getUnresolved().unresolved(ctl.scope()), this::bind);
+	}
+
+	void bind(UnresolvedSnapshot s)
+	{
+		snapshot = s;
+		header.setRight(s.getNewCount() > 0 ? s.getNewCount() + " new" : null);
+		boolean clear = s.allCaughtUp();
+		info.setVisible(!clear);
+		infoText.segs(java.util.Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.YELLOW),
+			Seg.of(" of sales aren't counted in profit until these are sorted out.", Theme.TEXT)));
+		long sure = s.sureCount();
+		acceptSure.setVisible(sure > 0 && ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE));
+		acceptSure.setText("Accept " + sure + " sure " + (sure == 1 ? "guess" : "guesses") + (s.getSureWhat() == null ? "" : " (" + s.getSureWhat() + ")"));
+		caughtUp.setVisible(clear);
+		for (Map.Entry<UnresolvedKind, Group> e : groups.entrySet())
+		{
+			List<UnresolvedRow> rows = s.getRows().stream().filter(r -> r.getKind() == e.getKey())
+				.sorted(Comparator.comparingLong(UnresolvedRow::getGp).reversed().thenComparing(UnresolvedRow::getKey))
+				.collect(Collectors.toList());
+			e.getValue().bind(rows);
+		}
+		older.setVisible(s.getOlderCount() > 0);
+		olderCount.text(UiFormat.exact(s.getOlderCount()));
+		resolvedCount.text(UiFormat.exact(s.getResolvedThisMonth()));
+		body.revalidate();
+	}
+
+	Group group(UnresolvedKind k)
+	{
+		return groups.get(k);
+	}
+
+	FlatButton acceptSureButton()
+	{
+		return acceptSure;
+	}
+
+	boolean isCaughtUp()
+	{
+		return caughtUp.isVisible();
+	}
+
+	/** One kind's group: "Missing buy  2 · 1.50B" and its rows. */
+	final class Group extends Stack
+	{
+		final UnresolvedKind kind;
+		final Txt total = Txt.small("", Theme.DIM);
+		final Stack rows = new Stack(Theme.GAP);
+		final KeyedList<String, UnresolvedRow, RowView> list;
+
+		Group(UnresolvedKind kind)
+		{
+			super(Theme.GAP);
+			this.kind = kind;
+			JPanel head = Ui.row(Txt.regular(kind.label, Theme.LIGHT), total, null, 6);
+			head.setBorder(new EmptyBorder(3, 0, 0, 0));
+			add(head);
+			add(rows);
+			list = new KeyedList<>(rows, UnresolvedRow::getKey, r -> new RowView(), RowView::bind);
+		}
+
+		void bind(List<UnresolvedRow> items)
+		{
+			setVisible(!items.isEmpty());
+			total.text(items.size() + UiFormat.DOT + UiFormat.gp(items.stream().mapToLong(UnresolvedRow::getGp).sum()));
+			list.update(items);
+		}
+	}
+
+	/** Name + headline, our guess with its confidence, and check / cross buttons. */
+	final class RowView extends JPanel
+	{
+		final ItemRow main = new ItemRow(null).height(34).rightWidth(0);
+		final JLabel accept = new JLabel(Glyph.CHECK.icon(12, Theme.GREEN));
+		final JLabel dismiss = new JLabel(Glyph.CROSS.icon(12, Theme.RED));
+		UnresolvedRow row;
+
+		RowView()
+		{
+			super(new BorderLayout());
+			setOpaque(true);
+			setBackground(Theme.CARD);
+			add(main, BorderLayout.CENTER);
+			JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 3, 9));
+			buttons.setOpaque(false);
+			for (JLabel b : new JLabel[]{accept, dismiss})
+			{
+				b.setPreferredSize(new Dimension(16, 16));
+				b.setOpaque(true);
+				b.setBackground(Theme.CARD2);
+				b.setBorder(javax.swing.BorderFactory.createLineBorder(Theme.GHOST_EDGE));
+				b.setHorizontalAlignment(JLabel.CENTER);
+				b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+				buttons.add(b);
+			}
+			accept.setToolTipText("Use this guess");
+			dismiss.setToolTipText("Leave unresolved: stays out of profit, won't ask again");
+			accept.addMouseListener(new MouseAdapter()
+			{
+				@Override
+				public void mouseReleased(MouseEvent e)
+				{
+					ctl.act(() -> ctl.sources().getActions().acceptGuess(ctl.scope(), row.getKey()));
+				}
+			});
+			dismiss.addMouseListener(new MouseAdapter()
+			{
+				@Override
+				public void mouseReleased(MouseEvent e)
+				{
+					ctl.act(() -> ctl.sources().getActions().dismiss(ctl.scope(), row.getKey()));
+				}
+			});
+			add(buttons, BorderLayout.EAST);
+			main.onClick(() -> nav.openUnresolvedDetail(row.getKey()));
+		}
+
+		void bind(UnresolvedRow r)
+		{
+			this.row = r;
+			main.setStripe(Theme.RED);
+			String name = r.getItemName() + (r.getQty() > 1 && r.getKind() != UnresolvedKind.MISSING_BUY ? " x" + UiFormat.qty(r.getQty()) : "");
+			List<Seg> title = new ArrayList<>();
+			title.add(Seg.of(name, Theme.TEXT));
+			if (r.getHeadline() != null && !r.getHeadline().startsWith("x"))
+			{
+				title.add(Seg.of("  " + r.getHeadline(), Theme.DIM, Theme.small()));
+			}
+			main.setName(title);
+			List<Seg> guess = new ArrayList<>();
+			guess.add(Seg.of("guess: ", Theme.DIM));
+			if (r.getKind() == UnresolvedKind.MADE_FROM_PARTS || r.getKind() == UnresolvedKind.OTHER_ACCOUNT)
+			{
+				guess.clear();
+			}
+			for (Seg s : Seg.rich(r.getGuess(), Theme.DIM))
+			{
+				guess.add(s.getFont() == null ? s : Seg.of(s.getText(), s.getColor(), Theme.small()));
+			}
+			if (r.getGuessEffect() != null)
+			{
+				guess.add(Seg.of(" -> ", Theme.DIM));
+				guess.add(Seg.of(UiFormat.signedGp(r.getGuessEffect()), Theme.profit(r.getGuessEffect())));
+			}
+			else if (r.getGuessResult() != null)
+			{
+				guess.add(Seg.of(" -> " + r.getGuessResult(), Theme.DIM));
+			}
+			if (r.getConfidence() != null)
+			{
+				guess.add(Seg.of(UiFormat.DOT + r.getConfidence().wire(), confidenceColor(r.getConfidence())));
+			}
+			main.setSub(guess);
+			main.setRight(Collections.emptyList(), Collections.emptyList());
+			main.setToolTipText(Seg.plain(r.getGuess()) + (r.getConfidence() == null ? "" : " (" + r.getConfidence().wire() + ")"));
+			boolean canAct = r.getConfidence() != null && ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE);
+			accept.setVisible(canAct);
+			dismiss.setVisible(ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE));
+		}
+	}
+
+	static java.awt.Color confidenceColor(Confidence c)
+	{
+		switch (c)
+		{
+			case SURE:
+				return Theme.GREEN;
+			case LIKELY:
+				return Theme.YELLOW;
+			default:
+				return Theme.LIGHT;
+		}
+	}
+}

@@ -55,6 +55,27 @@ public interface FlippingConfig extends Config
 		return 2;
 	}
 
+	@ConfigItem(
+		keyName = "classicSidebar",
+		name = "Classic sidebar",
+		description = "Show the 1.x sidebar instead of the 2.0 one (Trade and Profit tabs)"
+	)
+	default boolean classicSidebar()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sidebarState",
+		name = "",
+		description = "2.0 sidebar view state: tab, period, expanded rows, hidden history",
+		hidden = true
+	)
+	default String sidebarState()
+	{
+		return "";
+	}
+
 	// ------------------------------------------------------------------ 2.0 in-game (W11)
 
 	@ConfigSection(

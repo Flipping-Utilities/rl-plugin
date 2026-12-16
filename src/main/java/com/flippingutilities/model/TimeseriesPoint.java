@@ -19,9 +19,24 @@ public final class TimeseriesPoint {
     @JsonAdapter(LenientLongAdapter.class)
     private final Long avgLowPrice;
 
+    /** Units traded at the high (insta-buy) side in the interval; null when the source omits it. */
+    @JsonAdapter(LenientLongAdapter.class)
+    private final Long highPriceVolume;
+
+    /** Units traded at the low (insta-sell) side in the interval; null when the source omits it. */
+    @JsonAdapter(LenientLongAdapter.class)
+    private final Long lowPriceVolume;
+
     public TimeseriesPoint(long timestamp, Long avgHighPrice, Long avgLowPrice) {
+        this(timestamp, avgHighPrice, avgLowPrice, null, null);
+    }
+
+    public TimeseriesPoint(long timestamp, Long avgHighPrice, Long avgLowPrice,
+                           Long highPriceVolume, Long lowPriceVolume) {
         this.timestamp = timestamp;
         this.avgHighPrice = avgHighPrice;
         this.avgLowPrice = avgLowPrice;
+        this.highPriceVolume = highPriceVolume;
+        this.lowPriceVolume = lowPriceVolume;
     }
 }
