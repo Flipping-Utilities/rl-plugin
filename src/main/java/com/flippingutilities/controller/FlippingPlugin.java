@@ -515,6 +515,11 @@ public class FlippingPlugin extends Plugin {
             slotTimersTask.cancel(true);
             slotTimersTask = null;
         }
+        if (v2 != null) {
+            //2.0 saves buffered fills and the v1 files of upgraded accounts on its own thread; the client waits for
+            //it (bounded). 1.x saves the other accounts below: it never writes a file 2.0 still owns
+            clientShutdownEvent.waitFor(v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS));
+        }
         if (dataHandler != null) {
             dataHandler.storeData();
         }
@@ -587,9 +592,13 @@ public class FlippingPlugin extends Plugin {
     private void switchTradeHistory(boolean hardcore) throws IOException {
         log.info("switching to the {} trade history", hardcore ? "hardcore" : "regular");
         TradePersister newPersister = createTradePersister(hardcore);
-        //2.0 runs over one folder: it writes the files it owns there and stops before 1.x saves the rest
-        v2.stopDiscarding();
+        //2.0 runs over one folder: it writes the files it owns there on its own thread (review M13: never on the
+        //client thread); 1.x saves the rest now, skipping the files 2.0 still owns. The new 2.0 starts once the old
+        //one let go (V2Integration.start waits for it)
+        v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS * 3, false);
         dataHandler.storeData();
+        //the old folder's files owned by 2.0 are its to write one last time; 1.x's copies are replaced just below
+        dataHandler.giveBackAll();
 
         boolean watchingDirectory = cacheUpdaterJob != null;
         if (watchingDirectory) {
@@ -1449,7 +1458,7 @@ public class FlippingPlugin extends Plugin {
 
         @Override
         public String siteUrl() {
-            return config.siteUrl();
+            return com.flippingutilities.v2.settings.OsrsCloudHosts.site(config.siteUrl());
         }
 
         @Override

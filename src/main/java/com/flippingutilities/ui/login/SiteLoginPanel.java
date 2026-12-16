@@ -162,7 +162,7 @@ public class SiteLoginPanel extends JPanel
 	{
 		verificationUrl = deviceCode.getVerification_uri_complete() != null
 			? deviceCode.getVerification_uri_complete()
-			: plugin.getConfig().siteUrl() + "/plugin-login?code=" + deviceCode.getUser_code();
+			: com.flippingutilities.v2.settings.OsrsCloudHosts.site(plugin.getConfig().siteUrl()) + "/plugin-login?code=" + deviceCode.getUser_code();
 		code.setText(deviceCode.getUser_code());
 		LinkBrowser.browse(verificationUrl);
 		refresh();

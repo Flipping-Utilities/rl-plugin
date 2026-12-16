@@ -51,6 +51,8 @@ final class V2Integration
 	/** Offers held while 2.0 hands files back mid-session (stop, redo); replayed once 1.x reloaded them. */
 	private final Object pauseLock = new Object();
 	private List<OfferEvent> paused;
+	/** The last stop, running on its own thread; a start waits for it (the old runtime still holds the files). */
+	private volatile java.util.concurrent.CompletableFuture<Void> stopping = java.util.concurrent.CompletableFuture.completedFuture(null);
 
 	V2Integration(FlippingPlugin plugin)
 	{
@@ -87,14 +89,22 @@ final class V2Integration
 		{
 			return;
 		}
+		if (!stopping.isDone())
+		{
+			// the previous runtime is still saving (classic sidebar toggled back quickly): start once it let go
+			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game)));
+			return;
+		}
 		try
 		{
 			discarding = false;
 			V2Runtime r = new V2Runtime(new Host(gameRoot, game), plugin.getExecutor(), StoreOptions.defaults());
 			runtime = r;
 			r.start();
+			// closing the client without the plugin's shutdown still saves fills and v1 files (review M9)
+			r.installExitHook();
 			fire(r);
-			if (plugin.getConfig().syncV2() && plugin.getOsrsCloud() != null)
+			if (com.flippingutilities.v2.sync.LatentFeatures.syncV2(plugin.getConfig().syncV2()) && plugin.getOsrsCloud() != null)
 			{
 				SyncV2Wiring s = new SyncV2Wiring(plugin, r, game, () -> loggedInId);
 				s.start();
@@ -125,17 +135,66 @@ final class V2Integration
 
 	void stopDiscarding()
 	{
+		java.util.concurrent.CompletableFuture<Void> f = stopAsync(2 * 60_000);
+		try
+		{
+			f.get(2 * 60_000 + 5_000, TimeUnit.MILLISECONDS);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+		}
+		catch (Exception e)
+		{
+			log.warn("2.0 didn't stop in time", e);
+		}
+	}
+
+	/**
+	 * Shutdown or a switch of history folder, without blocking the caller: 2.0 saves and stops on its own thread
+	 * (bounded by {@code timeoutMs}), then the files go back to 1.x without a reload. The client's exit waits for the
+	 * returned future ({@code ClientShutdown.waitFor}; review M9). Calling it again returns the stop in progress.
+	 */
+	java.util.concurrent.CompletableFuture<Void> stopAsync(long timeoutMs)
+	{
+		return stopAsync(timeoutMs, true);
+	}
+
+	/**
+	 * {@code giveBackAfter}: the files go back to 1.x once 2.0 stopped. A history switch passes false and gives them
+	 * back itself at once, before loading the other folder (a give-back after that would drop its unsaved marks).
+	 */
+	java.util.concurrent.CompletableFuture<Void> stopAsync(long timeoutMs, boolean giveBackAfter)
+	{
 		V2Runtime r = runtime;
 		if (r == null)
 		{
-			return;
+			return stopping;
 		}
 		stopSync();
 		discarding = true;
 		runtime = null;
 		fire(null);
-		r.close();
-		plugin.getDataHandler().giveBackAll();
+		java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
+		stopping = f;
+		Thread t = new Thread(() ->
+		{
+			try
+			{
+				Safely.run("stopping 2.0", () -> r.close(timeoutMs));
+				if (giveBackAfter)
+				{
+					Safely.run("giving the files back to 1.x", plugin.getDataHandler()::giveBackAll);
+				}
+			}
+			finally
+			{
+				f.complete(null);
+			}
+		}, "flipping-v2-stop");
+		t.setDaemon(true);
+		t.start();
+		return f;
 	}
 
 	/**
@@ -154,9 +213,12 @@ final class V2Integration
 		discarding = true;
 		runtime = null;
 		fire(null);
+		java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
+		stopping = f;
 		plugin.getExecutor().execute(() ->
 		{
 			Safely.run("stopping 2.0", r::close);
+			f.complete(null);
 			plugin.getClientThread().invokeLater(() ->
 			{
 				DataHandler data = plugin.getDataHandler();

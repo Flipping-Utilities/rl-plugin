@@ -915,6 +915,50 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			return FirstRunState.NONE;
 		}
+		FirstRunState s = firstRunNoNotices(scope);
+		List<FirstRunState.Notice> notices = new ArrayList<>();
+		for (V2Runtime.Notice n : runtime().notices())
+		{
+			if (!scope.isAll() && !n.getAccountHash().equals(scope.getAccountId()))
+			{
+				continue;
+			}
+			FirstRunState.Notice.Kind kind;
+			switch (n.getKind())
+			{
+				case FOLLOWER:
+					kind = FirstRunState.Notice.Kind.OTHER_CLIENT;
+					break;
+				case WRITE_FAILING:
+					kind = FirstRunState.Notice.Kind.SAVE_FAILING;
+					break;
+				default:
+					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
+					break;
+			}
+			notices.add(new FirstRunState.Notice(kind, n.getAccountHash(), n.getDisplayName(), n.getCount(), n.getDetail()));
+		}
+		return notices.isEmpty() ? s : s.withNotices(notices);
+	}
+
+	@Override
+	public ActionResult resolveDeletions(String accountId, boolean apply)
+	{
+		if (runtimes.get() == null || accountId == null)
+		{
+			return ActionResult.failed("Nothing to decide");
+		}
+		int n = runtime().resolvePendingDeletions(accountId, apply).join();
+		if (n == 0)
+		{
+			return ActionResult.failed("Nothing to decide");
+		}
+		return ActionResult.done(apply ? "Deleted " + n + " trade" + (n == 1 ? "" : "s") + " (a backup was saved first)"
+			: "Kept " + n + " trade" + (n == 1 ? "" : "s") + "; they go back into the 1.x file", null);
+	}
+
+	private FirstRunState firstRunNoNotices(AccountScope scope)
+	{
 		boolean whatsNew = !host.whatsNewSeen();
 		MigrationStatus s = scope.isAll() ? null : statusFor(scope.getAccountId());
 		if (scope.isAll())

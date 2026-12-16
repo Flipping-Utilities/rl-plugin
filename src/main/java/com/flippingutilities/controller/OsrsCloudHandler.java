@@ -75,7 +75,8 @@ public class OsrsCloudHandler
 			.readTimeout(30, TimeUnit.SECONDS)
 			.writeTimeout(30, TimeUnit.SECONDS)
 			.build();
-		this.api = new SiteApi(client, gson, () -> plugin.getConfig().siteUrl(), () -> plugin.getConfig().convexUrl());
+		this.api = new SiteApi(client, gson, () -> com.flippingutilities.v2.settings.OsrsCloudHosts.site(plugin.getConfig().siteUrl()),
+			() -> com.flippingutilities.v2.settings.OsrsCloudHosts.convex(plugin.getConfig().convexUrl()));
 		this.auth = new SiteAuth(api, new SiteAuth.SessionStore()
 		{
 			@Override
@@ -339,6 +340,12 @@ public class OsrsCloudHandler
 		public Map<String, AccountData> accounts()
 		{
 			return plugin.getDataHandler().accountsForSync();
+		}
+
+		@Override
+		public boolean ownedBy2(String accountName)
+		{
+			return plugin.getDataHandler().isOwnedBy2(accountName);
 		}
 
 		@Override

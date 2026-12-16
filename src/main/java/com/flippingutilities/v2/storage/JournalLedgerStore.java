@@ -157,7 +157,7 @@ public final class JournalLedgerStore implements LedgerStore
 	public void saveDerived(String account, DerivedState state) throws IOException
 	{
 		AccountStore store = profile.account(account);
-		if (!store.holdsLease() && !store.tryAcquireLease())
+		if (!store.holdsLease() && (store.isFollowing() || !store.tryAcquireLease()))
 		{
 			log.debug("not saving derived state of {}: another client holds its lease", account);
 			return;

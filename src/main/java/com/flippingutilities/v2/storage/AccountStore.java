@@ -186,6 +186,7 @@ public final class AccountStore implements AutoCloseable
 		{
 			return false;
 		}
+		refreshIfChanged();
 		monthFilesChanged();
 		try
 		{
@@ -198,9 +199,66 @@ public final class AccountStore implements AutoCloseable
 		return true;
 	}
 
+	/** Size and mtime of account.json / index.json when they were last read (to notice another writer). */
+	private long[] stateStamp = new long[2];
+	private long[] indexStamp = new long[2];
+
+	private long[] stamp(String name)
+	{
+		Filepath f = dir.joinSegment(name);
+		try
+		{
+			return f.exists() ? new long[]{f.size(), f.getLastModifiedTime().toMillis()} : new long[2];
+		}
+		catch (IOException e)
+		{
+			return new long[]{-1, -1};
+		}
+	}
+
+	/**
+	 * The lease was just taken: if another client wrote account.json or index.json since this store read them (it
+	 * held the lease meanwhile), they are read again, so this holder never writes stale state over newer state (the
+	 * migration confirmation, the v1 mirror cursor, the last logout time; storage review #7). Health counters of this
+	 * session are kept.
+	 */
+	private void refreshIfChanged()
+	{
+		if (!java.util.Arrays.equals(stateStamp, stamp(STATE_FILE)))
+		{
+			loadState(false);
+		}
+		if (!java.util.Arrays.equals(indexStamp, stamp(INDEX_FILE)))
+		{
+			loadIndex();
+			tailPos.clear();
+			synchronized (plainIdx)
+			{
+				plainIdx.clear();
+			}
+		}
+	}
+
 	public boolean holdsLease()
 	{
 		return lock.holdsLease(this);
+	}
+
+	/**
+	 * The runtime follows this account (another client writes it, or this one let it go): helpers that take the lease
+	 * quietly when it is free (the engine saving derived state) must not, or a client that just let the account go
+	 * would take it straight back (review B1).
+	 */
+	private volatile boolean following;
+
+	public void setFollowing(boolean following)
+	{
+		this.following = following;
+	}
+
+	public boolean isFollowing()
+	{
+		return following;
 	}
 
 	public void releaseLease()
@@ -229,6 +287,12 @@ public final class AccountStore implements AutoCloseable
 
 	private void loadState()
 	{
+		loadState(true);
+	}
+
+	private void loadState(boolean mergeHealth)
+	{
+		stateStamp = stamp(STATE_FILE);
 		state = null;
 		Filepath f = dir.joinSegment(STATE_FILE);
 		if (!f.exists() && !dir.joinSegment(STATE_BACKUP).exists())
@@ -267,8 +331,11 @@ public final class AccountStore implements AutoCloseable
 		{
 			markNewer();
 		}
-		health.merge(state.json().has("health") && state.json().get("health").isJsonObject()
-			? state.json().getAsJsonObject("health") : null);
+		if (mergeHealth)
+		{
+			health.merge(state.json().has("health") && state.json().get("health").isJsonObject()
+				? state.json().getAsJsonObject("health") : null);
+		}
 	}
 
 	/** Writes {@code account.json} (lease holder only). Also persists the cumulative health counters. */
@@ -279,6 +346,7 @@ public final class AccountStore implements AutoCloseable
 		byte[] data = state.toBytes();
 		AtomicFiles.write(dir, STATE_FILE, data);
 		AtomicFiles.write(dir, STATE_BACKUP, data);
+		stateStamp = stamp(STATE_FILE);
 	}
 
 	/**
@@ -318,6 +386,7 @@ public final class AccountStore implements AutoCloseable
 	@SuppressWarnings("deprecation")
 	private void loadIndex()
 	{
+		indexStamp = stamp(INDEX_FILE);
 		sealedIndex.clear();
 		indexExtra = new java.util.LinkedHashMap<>();
 		Filepath f = dir.joinSegment(INDEX_FILE);
@@ -416,6 +485,7 @@ public final class AccountStore implements AutoCloseable
 		}
 		sb.append('}');
 		AtomicFiles.writeString(dir, INDEX_FILE, sb.toString());
+		indexStamp = stamp(INDEX_FILE);
 	}
 
 	/**
@@ -551,6 +621,36 @@ public final class AccountStore implements AutoCloseable
 	private boolean hasPlain(YearMonth m) throws IOException
 	{
 		return monthFiles().plain.contains(m);
+	}
+
+	/**
+	 * The end of a month's line stream (its sealed bytes, then the plain journal's whole lines past the part already
+	 * sealed): the offset its next line gets, the same across a seal. 0 for a month without a file. Cursors that must
+	 * not skip a line appended to an older month keep one of these per month (positions are month-major, not in
+	 * arrival order).
+	 */
+	public long monthEnd(YearMonth m) throws IOException
+	{
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			Filepath plain = dir.joinSegment(Months.plainName(m));
+			if (plain.exists())
+			{
+				return streamBase(m, plain) + wholeLinesSize(plain);
+			}
+			Filepath sealed = dir.joinSegment(Months.sealedName(m));
+			if (!sealed.exists())
+			{
+				return 0;
+			}
+			MonthIndex idx = sealedIndex.get(m);
+			if (idx == null)
+			{
+				idx = rebuildSealedIndex(m, sealed);
+				sealedIndex.put(m, idx);
+			}
+			return idx.bytes;
+		}
 	}
 
 	public boolean hasJournal() throws IOException
@@ -1211,6 +1311,19 @@ public final class AccountStore implements AutoCloseable
 
 	private final Map<String, PlainIdx> plainIdx = new HashMap<>();
 
+	/**
+	 * Drops the in-memory item index of a plain file whose bytes were cut, sealed away or rewritten: a re-created file
+	 * under the same name must be scanned from its start (review M7: stale offsets read the wrong lines and counted
+	 * false corruption).
+	 */
+	private void forgetPlainIndex(Filepath plain)
+	{
+		synchronized (plainIdx)
+		{
+			plainIdx.remove(plain.getFileName());
+		}
+	}
+
 	/** The item's lines of a month's plain file (after the part already sealed), through the in-memory item index. */
 	private void plainItem(YearMonth m, int itemId, Sink sink) throws IOException
 	{
@@ -1628,6 +1741,7 @@ public final class AccountStore implements AutoCloseable
 			AtomicFiles.write(dir, tornName, java.util.Arrays.copyOf(b.array(), b.position()));
 			ch.truncate(size - frag);
 			ch.force(true);
+			forgetPlainIndex(plain);
 			health.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
 			log.warn("journal {} of account {} had a torn last line ({} bytes, saved to {})", plain.getFileName(),
 				accountHash, frag, tornName);
@@ -1888,12 +2002,48 @@ public final class AccountStore implements AutoCloseable
 		idx.previousCrc = oldCrc;
 		idx.mergedPlainBytes = plainBytes.length;
 		idx.mergedPlainCrc = pc.getValue();
+		MonthIndex previous = sealedIndex.get(m);
 		sealedIndex.put(m, idx.compact());
-		saveIndex();
-		sealStep("indexed");
-		AtomicFiles.replace(tmp, sealed);
+		try
+		{
+			saveIndex();
+			sealStep("indexed");
+			AtomicFiles.replace(tmp, sealed);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			// the sealed file wasn't replaced: the new entry would hide the plain lines (they look merged) and the next
+			// seal would cut them (review M6). Back to the entry that describes the file on disk.
+			if (previous == null)
+			{
+				sealedIndex.remove(m);
+			}
+			else
+			{
+				sealedIndex.put(m, previous);
+			}
+			try
+			{
+				saveIndex();
+			}
+			catch (IOException | RuntimeException again)
+			{
+				// on disk the entry may still describe the new file: every open checks it against the real file first
+				e.addSuppressed(again);
+			}
+			try
+			{
+				tmp.deleteIfExists();
+			}
+			catch (IOException ignored)
+			{
+				// removed as a stale temp file on the next open
+			}
+			throw e;
+		}
 		sealStep("replaced");
 		plain.delete();
+		forgetPlainIndex(plain);
 		sealStep("deleted");
 		idx.mergedPlainBytes = -1;
 		idx.previousCrc = -1;
@@ -2001,6 +2151,7 @@ public final class AccountStore implements AutoCloseable
 
 	private void cutPrefix(Filepath plain, long bytes) throws IOException
 	{
+		forgetPlainIndex(plain);
 		monthFilesChanged();
 		long size = plain.size();
 		if (size == bytes)

@@ -209,11 +209,35 @@ public interface DataModel
 	/** Null when backup/restore works, otherwise why not (e.g. "Comes with the 2.0 storage"). */
 	String backupUnavailableReason();
 
+	/** {@link #backupUnavailableReason()} for one account (2.0 backs up upgraded accounts only). */
+	default String backupUnavailableReason(Account account)
+	{
+		return backupUnavailableReason();
+	}
+
 	/** Writes a full-fidelity JSONL backup of the account. Off the EDT. */
 	void backup(Account account, Filepath file) throws Exception;
 
 	/** Restores a JSONL backup into the account (duplicates skipped). Off the EDT. */
 	RestoreReport restore(Account account, Filepath file) throws Exception;
+
+	/**
+	 * What restoring {@code file} into the account would do, checked without changing anything (the whole file is
+	 * read: a damaged or incomplete backup fails here). Shown before the restore runs. Off the EDT.
+	 */
+	default String restorePreview(Account account, Filepath file) throws Exception
+	{
+		return null;
+	}
+
+	/**
+	 * Saves a copy of the account's 1.x file, as 1.x wrote it: a full backup of an account still on 1.x (put it back
+	 * in the plugin folder to restore it). Used by "Export first…" when the 2.0 backup isn't available. Off the EDT.
+	 */
+	default void copyV1File(Account account, Filepath target) throws Exception
+	{
+		throw new UnsupportedOperationException("No 1.x file to copy");
+	}
 
 	/** Anonymised JSONL of every account's history, for the migration corpus. Off the EDT. */
 	AnonymisedHistoryExport.Summary exportAnonymised(Filepath file) throws Exception;

@@ -170,7 +170,8 @@ public class FillCoalescerTest
 			c.observe(snap("a", 1, 4, 400, TradeState.COMPLETE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
 			FillRecord f = fills(s).get(0);
 			assertEquals(Quality.OFFLINE, f.getQuality());
-			assertEquals(T0 - 100 * MIN, f.getAtMin());
+			// the offline range starts no earlier than the order itself (created at T0; review M9)
+			assertEquals(T0, f.getAtMin());
 		}
 	}
 

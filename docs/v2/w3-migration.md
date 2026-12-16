@@ -54,11 +54,38 @@ code touches any file.
 | recipes for the engine | `v2.runtime.CatalogRecipes` (catalog + custom, `rid`/`cv` in the decision's extra keys) | any |
 | sync v2 seam | `v2.runtime.LedgerSync` + `controller.SyncV2Wiring` (**off**: hidden `syncV2`) | osrs.cloud sync thread → ledger thread |
 
-Lifecycle: start after the 1.x data loads (and again on a history-folder switch); `onLogin(hash, name)` opens or
-upgrades the account; the GE slots are read 3 s later for `reconcileLogin` (skipped when every slot looks empty while
-trades are active); every screened 1.x offer goes to `observe` with the trade id 1.x gave it (offline offers span
-last logout → login); fills are flushed every minute when due, the v1 file every 5 minutes and at logout, months sealed
-daily; shutdown flushes everything and stops.
+Lifecycle: start after the 1.x data loads (and again on a history-folder switch, once the previous runtime stopped);
+`onLogin(hash, name)` opens or upgrades the account; the GE slots are read 3 s later for `reconcileLogin` (skipped when
+every slot looks empty while trades are active); every screened 1.x offer goes to `observe` with the trade id 1.x gave
+it (offline offers span the last time the account was watched → login, and never start before the order was placed);
+fills are flushed every minute when due, the v1 file every 5 minutes, at the next minute after a trade finished and at
+logout, months sealed daily; while logged in, `lastSeenAt` is saved every minute (the bound for offline fills after an
+exit without logout).
+
+**Stopping** never blocks a UI thread: `V2Integration.stopAsync` saves on its own thread, bounded
+(`V2Runtime.close(timeout)`); the client's exit waits for it (`ClientShutdown.waitFor`); a JVM shutdown hook does the
+same if the plugin's shutdown never runs (removed by a normal close; a second close waits for the first). Disabling
+the plugin still waits (bounded) so a re-enable never overlaps the old runtime.
+
+**Write failures** (review M5) are logged, counted in the self-check (`storage.write`, the storage `failed` counter)
+and shown in the sidebar ("Couldn't save"); the trade stays buffered and is retried. After 3 failures in a row the
+account goes back to 1.x (which saves its own copy, holding every offer of the session) and 2.0 retries in 5 minutes.
+
+### Several clients (review B1)
+
+Two clients on one profile (multi-logging), or a restart overlapping the old process:
+
+- Each account has one writer: the client holding its lease. A client that doesn't hold it **follows**: it never
+  takes the v1 file from its 1.x, which keeps saving that client's trades (the safety net), and the sidebar says so
+  ("Open in another client").
+- Every 10 s, a follower takes over an account whose lease is free: 1.x hands the file over (saving what it recorded),
+  the re-import journals those trades, buffered fills are recovered, the engine re-reads the account.
+- The client **playing** an account asks for it (`accounts/<hash>/lease-request`, valid 2 minutes); the holder lets
+  it go when it isn't playing it (saves, gives the file back to its 1.x with a reload, follows). Login tries at once.
+- Known limits: a follower's sidebar shows the account as of its last read until it takes over; choices made in the
+  sidebar of a followed account fail (the store refuses appends without the lease). When the follower's 1.x saved a
+  copy that lacks trades the holder dual-wrote meanwhile, the takeover's re-import holds those as pending deletions
+  ("Keep them" restores the file).
 
 ### Who writes the v1 file
 
@@ -72,12 +99,19 @@ deletions. 1.x keeps its loaded copy current from the same offers (the classic p
 - **Classic sidebar mid-session**: offers pause, 2.0 writes and stops, the files it wrote are reloaded, then the
   paused offers go through 1.x. Same for **Redo setup** (per account).
 - **Failed upgrade**: the file was never written by 2.0; 1.x saves its own copy as before.
+- **Trades 1.x removed** from the file (or an empty/older file): held, never deleted by the re-import; the sidebar
+  asks "Delete them too" (backup first) / "Keep them" (written back).
 - **Renamed account** (same hash, new RSN): 1.x renames its loaded copy only; 2.0 moves the file byte for byte and
   relinks the dual-write. If the move fails, the old file stays 2.0's and 1.x saves its copy under the new name.
+  A capitalisation-only change names one file on Windows/macOS: nothing moves or is deleted, the link follows the
+  new name (`TradePersister.sameFile`).
 - **Trade ids across restarts**: 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded
   history holds it, which isn't true after a restart once the file stops being written. A snapshot with an unknown id
   that matches the order open in its slot (item, side, size, never less filled) continues that order, so its fills
-  aren't counted twice (`AccountRuntime.continued`).
+  aren't counted twice (`AccountRuntime.continued`). The other way round, 1.x can give a **new** order the id of an
+  old one (its history still shows the old one incomplete in that slot): a snapshot whose fills are below the known
+  trade's (and whose creation time differs) is a new order, recorded as `<id>.<base36 time>` next to the old trade,
+  which stays unchanged (`FillCoalescer.identify`, review B4).
 
 ## 3. The upgrade
 
@@ -94,7 +128,19 @@ Setup window: keep past (hybrid) / recalculate / start fresh, recommendation by 
 Last 30 days, Flips; biggest changes; sales without a buy); carry-in with nothing ticked (untouched items go to
 Unresolved › Older than 2.0). Apply keeps the dual-write on until "Looks right". Offers that arrive during a
 conversion are held and replayed. Redo moves the journal to `<hash>.redo-<time>` (never deleted) and carries the
-user's own choices (non-migration decisions, policies, groups) into the next conversion.
+user's own choices (non-migration decisions, policies; groups once they ship) into the next conversion. Redo is
+refused unless the v1 file holds everything the journal has (`V1Sync.isCurrent()`), and takes an automatic backup
+first.
+
+**Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
+first and shows what it holds before replacing the account (the old folder is kept aside, an automatic backup is
+taken, then the v1 file is re-imported and fully dual-written). Automatic backups (`accounts/.backups/`, last 5 per
+reason): the v1 file before its upgrade, before Redo, a restore, and applying deletions. "Export first…" before a
+delete saves a full backup (the 2.0 backup, or a copy of the 1.x file for an account still on 1.x).
+
+**osrs.cloud trade sync (1.x protocol)**: pulls stop before trades of an account whose file 2.0 writes, without moving
+the cursor (1.x's copy of it is never saved, so they'd be lost; review M12). They arrive once that account is back
+with 1.x, or when sync v2 takes pulled trades.
 
 2.1 auto-switch: `Host.autoSwitch()` upgrades every account in hybrid without the window. Off.
 
@@ -238,8 +284,8 @@ Each change is minimal and has a test:
 
 **Edge cases not covered yet:**
 
-- A rename while the file is locked by another client. Two clients on one profile have the writer lease, but it isn't
-  tested across machines.
+- A rename while the file is locked by another client. Several clients are tested in one JVM (`TwoClientsTest`),
+  not across machines.
 - Slot timers persist only when they change.
 - `deleteAccount` on an account 2.0 owns.
 - `build.lock` files are left in `accounts/`.

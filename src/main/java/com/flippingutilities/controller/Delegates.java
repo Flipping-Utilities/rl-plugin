@@ -1,0 +1,250 @@
+package com.flippingutilities.controller;
+
+import com.flippingutilities.v2.model.WriteoffMode;
+import com.flippingutilities.v2.ui.model.AccountRef;
+import com.flippingutilities.v2.ui.model.AccountScope;
+import com.flippingutilities.v2.ui.model.ActionResult;
+import com.flippingutilities.v2.ui.model.ChangePreview;
+import com.flippingutilities.v2.ui.model.HoldingsSnapshot;
+import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
+import com.flippingutilities.v2.ui.model.ItemQuery;
+import com.flippingutilities.v2.ui.model.LedgerSource;
+import com.flippingutilities.v2.ui.model.MoveTarget;
+import com.flippingutilities.v2.ui.model.OlderSnapshot;
+import com.flippingutilities.v2.ui.model.Period;
+import com.flippingutilities.v2.ui.model.ProfitSnapshot;
+import com.flippingutilities.v2.ui.model.ResolvedRow;
+import com.flippingutilities.v2.ui.model.RuleSummary;
+import com.flippingutilities.v2.ui.model.SearchHit;
+import com.flippingutilities.v2.ui.model.SidebarActions;
+import com.flippingutilities.v2.ui.model.SwapPreview;
+import com.flippingutilities.v2.ui.model.UnresolvedDetail;
+import com.flippingutilities.v2.ui.model.UnresolvedSnapshot;
+import com.flippingutilities.v2.ui.model.UnresolvedSource;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.function.Supplier;
+
+/**
+ * Implementations of the sidebar interfaces that forward every call to whatever {@code current} returns at that
+ * moment. The sidebar's sources are built once, while what backs them (2.0's runtime and its Unresolved service)
+ * starts and stops with the classic switch and the history folder. Written out by hand (no reflection proxies: Plugin
+ * Hub review, review M30); a method added to one of these interfaces fails to compile here until it is forwarded.
+ */
+final class Delegates
+{
+	private Delegates()
+	{
+	}
+
+	static LedgerSource ledger(Supplier<? extends LedgerSource> current)
+	{
+		return new LedgerSource()
+		{
+			@Override
+			public List<AccountRef> accounts()
+			{
+				return current.get().accounts();
+			}
+
+			@Override
+			public long sessionStartMs(AccountScope scope)
+			{
+				return current.get().sessionStartMs(scope);
+			}
+
+			@Override
+			public ProfitSnapshot profit(AccountScope scope, Period period, long nowMs)
+			{
+				return current.get().profit(scope, period, nowMs);
+			}
+
+			@Override
+			public HoldingsSnapshot holdings(AccountScope scope, long nowMs)
+			{
+				return current.get().holdings(scope, nowMs);
+			}
+
+			@Override
+			public ItemPageSnapshot item(AccountScope scope, int itemId, ItemQuery query, long nowMs)
+			{
+				return current.get().item(scope, itemId, query, nowMs);
+			}
+
+			@Override
+			public List<SearchHit> searchMine(AccountScope scope, String query, int max)
+			{
+				return current.get().searchMine(scope, query, max);
+			}
+
+			@Override
+			public String toString()
+			{
+				return "Delegates.ledger";
+			}
+		};
+	}
+
+	static SidebarActions actions(Supplier<? extends SidebarActions> current)
+	{
+		return new SidebarActions()
+		{
+			@Override
+			public boolean supports(Kind kind)
+			{
+				return current.get().supports(kind);
+			}
+
+			@Override
+			public ActionResult resetSession(AccountScope scope)
+			{
+				return current.get().resetSession(scope);
+			}
+
+			@Override
+			public ActionResult hideHistoryBefore(AccountScope scope, LocalDate day)
+			{
+				return current.get().hideHistoryBefore(scope, day);
+			}
+
+			@Override
+			public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
+			{
+				return current.get().setStarred(scope, itemId, itemName, starred);
+			}
+
+			@Override
+			public ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
+			{
+				return current.get().previewMove(scope, holdingKey, target, qty);
+			}
+
+			@Override
+			public ActionResult move(AccountScope scope, String holdingKey, MoveTarget target, long qty, boolean future)
+			{
+				return current.get().move(scope, holdingKey, target, qty, future);
+			}
+
+			@Override
+			public ActionResult markGone(AccountScope scope, String holdingKey, long qty, WriteoffMode mode)
+			{
+				return current.get().markGone(scope, holdingKey, qty, mode);
+			}
+
+			@Override
+			public ActionResult acceptGuess(AccountScope scope, String suggestionKey)
+			{
+				return current.get().acceptGuess(scope, suggestionKey);
+			}
+
+			@Override
+			public ActionResult dismiss(AccountScope scope, String suggestionKey)
+			{
+				return current.get().dismiss(scope, suggestionKey);
+			}
+
+			@Override
+			public ActionResult acceptAllSure(AccountScope scope)
+			{
+				return current.get().acceptAllSure(scope);
+			}
+
+			@Override
+			public ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, String input, boolean always)
+			{
+				return current.get().applyChoice(scope, suggestionKey, choiceId, input, always);
+			}
+
+			@Override
+			public ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, String input, boolean always,
+				boolean alsoPast)
+			{
+				return current.get().applyChoice(scope, suggestionKey, choiceId, input, always, alsoPast);
+			}
+
+			@Override
+			public ActionResult answerOlder(AccountScope scope, String groupKey, String answerId)
+			{
+				return current.get().answerOlder(scope, groupKey, answerId);
+			}
+
+			@Override
+			public ActionResult undoResolved(AccountScope scope, String resolvedKey)
+			{
+				return current.get().undoResolved(scope, resolvedKey);
+			}
+
+			@Override
+			public SwapPreview previewSwap(AccountScope scope, int itemId, String historyKey)
+			{
+				return current.get().previewSwap(scope, itemId, historyKey);
+			}
+
+			@Override
+			public ActionResult applySwap(AccountScope scope, int itemId, String historyKey, int laterBuyIndex)
+			{
+				return current.get().applySwap(scope, itemId, historyKey, laterBuyIndex);
+			}
+
+			@Override
+			public String toString()
+			{
+				return "Delegates.actions";
+			}
+		};
+	}
+
+	static UnresolvedSource unresolved(Supplier<? extends UnresolvedSource> current)
+	{
+		return new UnresolvedSource()
+		{
+			@Override
+			public UnresolvedSnapshot unresolved(AccountScope scope)
+			{
+				return current.get().unresolved(scope);
+			}
+
+			@Override
+			public UnresolvedDetail detail(AccountScope scope, String key)
+			{
+				return current.get().detail(scope, key);
+			}
+
+			@Override
+			public ChangePreview preview(AccountScope scope, String key, String choiceId, Period period, long nowMs)
+			{
+				return current.get().preview(scope, key, choiceId, period, nowMs);
+			}
+
+			@Override
+			public OlderSnapshot older(AccountScope scope)
+			{
+				return current.get().older(scope);
+			}
+
+			@Override
+			public List<ResolvedRow> resolved(AccountScope scope)
+			{
+				return current.get().resolved(scope);
+			}
+
+			@Override
+			public RuleSummary rule(AccountScope scope, String key, String choiceId)
+			{
+				return current.get().rule(scope, key, choiceId);
+			}
+
+			@Override
+			public void markSeen(AccountScope scope)
+			{
+				current.get().markSeen(scope);
+			}
+
+			@Override
+			public String toString()
+			{
+				return "Delegates.unresolved";
+			}
+		};
+	}
+}

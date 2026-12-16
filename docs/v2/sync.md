@@ -58,6 +58,12 @@ when the network is back the client re-acquires (same epoch if nobody did, and i
 - `dropAutomatic` removes refused automatic lines (they never reached the site): delete the journal lines or mark them
   dead, and release their units on the book.
 
+**Off in 2.0.** `v2.sync.LatentFeatures.SYNC_V2_READY = false` overrides the hidden `syncV2` setting at every entry
+point (a profile can hold any value for a hidden key). Before it can be turned on (review L2, L3; the list is in the
+constant's javadoc): pull-before-match for live fills, a pull cursor that never passes records it skipped, rejected
+pushes not acknowledged, the final push and lease release at stop, `appendRemote` keeping legacy v1 results, and push
+and hash cursors that follow arrival order rather than journal position (M4).
+
 Not wired yet: the plugin module (scheduler, `SiteAuth` token source, `SyncV2Host` on the config) lands with W1/W2. Give
 `HttpSyncTransport` a `TokenSource` over `SiteAuth.getJwt()` (null when signed out, `invalidateJwt()` after a 401) and
 call `tick()` from the existing sync executor.

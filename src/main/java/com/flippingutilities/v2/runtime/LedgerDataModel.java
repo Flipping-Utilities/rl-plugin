@@ -176,16 +176,79 @@ public final class LedgerDataModel implements DataModel
 		return v1.backupUnavailableReason();
 	}
 
+	/** The account's hash when it is upgraded and open here (backups are 2.0 journals), else null. */
+	private String upgradedHash(Account account)
+	{
+		MigrationStatus s = status(account);
+		return s != null && s.isUpgraded() && s.getAccountHash() != null ? s.getAccountHash() : null;
+	}
+
+	@Override
+	public String backupUnavailableReason(Account account)
+	{
+		return account != null && upgradedHash(account) != null ? null : v1.backupUnavailableReason(account);
+	}
+
 	@Override
 	public void backup(Account account, Filepath file) throws Exception
 	{
-		v1.backup(account, file);
+		String hash = upgradedHash(account);
+		if (hash == null)
+		{
+			v1.backup(account, file);
+			return;
+		}
+		runtimes.get().backupTo(hash, file).join();
+	}
+
+	@Override
+	public String restorePreview(Account account, Filepath file) throws Exception
+	{
+		String hash = upgradedHash(account);
+		if (hash == null)
+		{
+			return v1.restorePreview(account, file);
+		}
+		com.flippingutilities.v2.storage.export.BackupService.Summary s = V2Runtime.inspectBackup(file);
+		if (!s.accounts.contains(hash))
+		{
+			throw new IllegalStateException("This backup is of another account" + (s.accounts.isEmpty() ? "" : " ("
+				+ s.accounts.size() + " in it)") + "; choose a backup of " + account.name);
+		}
+		int months = 0;
+		long lines = 0;
+		for (java.util.Map.Entry<String, Integer> m : s.months.entrySet())
+		{
+			if (m.getKey().startsWith(hash + "/"))
+			{
+				months++;
+				lines += m.getValue();
+			}
+		}
+		String when = s.backedUpAt > 0 ? java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy HH:mm", java.util.Locale.ENGLISH)
+			.format(Instant.ofEpochMilli(s.backedUpAt).atZone(java.time.ZoneId.systemDefault())) : "an unknown date";
+		return "This backup of " + account.name + " was made on " + when + ": " + lines + " records over " + months
+			+ " month" + (months == 1 ? "" : "s") + ".\n\nRestoring replaces " + account.name + "'s current 2.0 history with it."
+			+ "\nThe current history isn't deleted: it is kept aside in the accounts folder, and a backup of it is"
+			+ " saved first.\nTrades made since the backup come back from the 1.x file when it has them.";
 	}
 
 	@Override
 	public RestoreReport restore(Account account, Filepath file) throws Exception
 	{
-		return v1.restore(account, file);
+		String hash = upgradedHash(account);
+		if (hash == null)
+		{
+			return v1.restore(account, file);
+		}
+		com.flippingutilities.v2.storage.export.BackupService.Summary s = runtimes.get().restoreFrom(hash, file).join();
+		return new RestoreReport(s.lines, 0, 0);
+	}
+
+	@Override
+	public void copyV1File(Account account, Filepath target) throws Exception
+	{
+		v1.copyV1File(account, target);
 	}
 
 	@Override

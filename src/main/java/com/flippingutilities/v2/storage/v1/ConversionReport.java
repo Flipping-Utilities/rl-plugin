@@ -55,8 +55,10 @@ public final class ConversionReport
 	public int userEdits;
 	public int stateChanges;
 	public int deletions;
-	/** Deletions inferred but not applied (too many at once: needs the user). */
+	/** Deletions found by a re-import, held for the user's decision (never applied by the re-import itself). */
 	public int deletionsHeld;
+	/** Offers dated after the conversion (a wrong PC clock): journaled as arriving at the conversion. */
+	public int futureDated;
 
 	void skip(String reason)
 	{
@@ -89,6 +91,10 @@ public final class ConversionReport
 		skipped.forEach(sk::addProperty);
 		o.add("skipped", sk);
 		o.addProperty("ms", millis);
+		if (futureDated > 0)
+		{
+			o.addProperty("futureDated", futureDated);
+		}
 		if (newTrades + filledMore + userEdits + stateChanges + deletions + deletionsHeld > 0)
 		{
 			o.addProperty("newTrades", newTrades);

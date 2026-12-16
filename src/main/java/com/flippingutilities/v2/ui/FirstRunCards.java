@@ -29,6 +29,8 @@ final class FirstRunCards
 	final Stack banner = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
 	/** Mockup 05-A: a large history waits for its setup (stats stay on 1.x); or 05-D's "Couldn't finish". */
 	final Stack setup = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
+	/** Storage notices: another client writes the account, saving fails, deletions wait for a decision. */
+	final Stack notices = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
 	private final Txt setupTitle = new Txt(Theme.bold(), Theme.YELLOW);
 	private final WrapText setupText = WrapText.small("", Theme.TEXT);
 	private final JPanelHolder setupButtons = new JPanelHolder();
@@ -84,6 +86,7 @@ final class FirstRunCards
 		setup.add(setupText);
 		setup.add(setupButtons.panel);
 		setup.setVisible(false);
+		notices.setVisible(false);
 		whatsNew.setVisible(false);
 		banner.setVisible(false);
 		bannerNote.setVisible(false);
@@ -93,6 +96,7 @@ final class FirstRunCards
 
 	void bind(FirstRunState s)
 	{
+		bindNotices(s.getNotices());
 		boolean showNew = s.isShowWhatsNew() && !SidebarViewState.WHATS_NEW_VERSION.equals(ctl.state().getWhatsNewSeen());
 		whatsNew.setVisible(showNew);
 		currentSetup = s.getSetup();
@@ -130,6 +134,65 @@ final class FirstRunCards
 		{
 			delta.segs(Seg.of("All time: ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV1AllTime()), Theme.DIM),
 				Seg.of(" -> ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV2AllTime()), Theme.profit(current.getV2AllTime())));
+		}
+	}
+
+	private List<FirstRunState.Notice> shownNotices = java.util.Collections.emptyList();
+
+	private void bindNotices(List<FirstRunState.Notice> list)
+	{
+		if (list.equals(shownNotices))
+		{
+			return;
+		}
+		shownNotices = list;
+		notices.removeAll();
+		for (FirstRunState.Notice n : list)
+		{
+			notices.add(new Txt(Theme.bold(), Theme.YELLOW).text(title(n), Theme.YELLOW));
+			notices.add(WrapText.small(text(n), Theme.TEXT));
+			if (n.getKind() == FirstRunState.Notice.Kind.DELETIONS_PENDING)
+			{
+				JPanelHolder b = new JPanelHolder();
+				String id = n.getAccountId();
+				b.panel.add(FlatButton.link("Delete them too", () -> ctl.act(() -> ctl.sources().getMigration().resolveDeletions(id, true))));
+				b.panel.add(FlatButton.link("Keep them", () -> ctl.act(() -> ctl.sources().getMigration().resolveDeletions(id, false))));
+				notices.add(b.panel);
+			}
+		}
+		notices.setVisible(!list.isEmpty());
+		notices.revalidate();
+	}
+
+	static String title(FirstRunState.Notice n)
+	{
+		switch (n.getKind())
+		{
+			case OTHER_CLIENT:
+				return "Open in another client";
+			case SAVE_FAILING:
+				return "Couldn't save";
+			default:
+				return "Trades removed outside 2.0";
+		}
+	}
+
+	static String text(FirstRunState.Notice n)
+	{
+		String who = n.getDisplayName();
+		switch (n.getKind())
+		{
+			case OTHER_CLIENT:
+				return who + " is open in another RuneLite client, which saves its history. Trades made here go to the"
+					+ " 1.x file and are added when this client takes over (when the other one closes).";
+			case SAVE_FAILING:
+				return who + "'s history couldn't be saved" + (n.getDetail() == null ? "" : " (" + n.getDetail() + ")")
+					+ ". Nothing is lost: it stays in memory and saving is retried"
+					+ (n.getCount() >= 3 ? "; the 1.x file keeps every trade meanwhile." : ".");
+			default:
+				return UiFormat.qty(n.getCount()) + " trade" + (n.getCount() == 1 ? " was" : "s were") + " removed from "
+					+ (n.getDetail() == null ? who + "'s 1.x file" : n.getDetail()) + " outside 2.0 (1.x, or the file"
+					+ " was replaced). 2.0 still has them.";
 		}
 	}
 

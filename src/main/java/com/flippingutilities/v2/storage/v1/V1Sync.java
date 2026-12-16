@@ -24,7 +24,6 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -45,8 +44,9 @@ import net.runelite.client.util.Filepath;
  * <li><b>Re-import</b> ({@link #checkForExternalChanges}, also run first by every flush): when the file's
  * size/mtime/SHA-256 moved since 2.0 last read or wrote it, 1.x ran on it (a rollback). Its new orders, extra fills,
  * cancels, notes/exclusions and deletions are journaled, so 2.0 → 1.x → 2.0 loses nothing. Fields an older 1.x
- * doesn't know (note, excluded, exact average) are never cleared by their absence; trades deleted in 2.0 stay deleted;
- * a re-import that would delete more than max(10, 5%) of the trades is held (reported, not applied).</li>
+ * doesn't know (note, excluded, exact average) are never cleared by their absence; trades deleted in 2.0 stay deleted.
+ * Trades missing from the file are never deleted by the re-import: they are held ({@link #pendingDeletions}, persisted)
+ * until the user applies or keeps them; kept ones are written back into the file.</li>
  * <li><b>Confirmation</b> ({@link #confirm}) ends both for good.</li>
  * </ul>
  * State lives in the {@code v1} and {@code migration} sections of account.json. Lease holder only.
@@ -54,8 +54,6 @@ import net.runelite.client.util.Filepath;
 @Slf4j
 public final class V1Sync
 {
-	static final double MAX_DELETION_SHARE = 0.05;
-	static final int MIN_DELETIONS_HELD = 10;
 	private static final int BATCH = 2000;
 
 	private final AccountStore store;
@@ -117,13 +115,118 @@ public final class V1Sync
 		store.saveState();
 	}
 
-	private long mirroredPos()
+	/** Key of the per-month mirror cursor in the {@code v1} section: month → stream offset mirrored up to. */
+	static final String MIRRORED = "mirrored";
+	/** Trade ids a re-import found missing from the file, waiting for the user (apply or keep). */
+	static final String PENDING_DELETIONS = "pendingDeletions";
+	/** Trade ids to write back into the file at the next flush (the user kept trades 1.x had dropped). */
+	static final String REMIRROR = "remirror";
+
+	/**
+	 * How far each journal month has been mirrored into the v1 file (stream offsets). One cursor per month because
+	 * positions are month-major, not in arrival order: a single position let every line appended to a month below it
+	 * slip through, and one future-dated offer put it above every live append (review M1, M4).
+	 * <p>
+	 * Before the first flush only {@code mirroredPos} exists (the end of the conversion, or 0 for a fresh link): months
+	 * below its month count as mirrored up to their current end, its month up to its offset, later months not at all.
+	 * A {@code mirroredPos} in a month after today (written before the converter capped arrivals at the conversion)
+	 * can't be trusted: every month from the upgrade on is mirrored again (an upsert by trade id, so harmless).
+	 */
+	private Map<YearMonth, Long> cursor() throws IOException
 	{
 		JsonObject v1 = store.state().v1();
-		return v1.has("mirroredPos") ? v1.get("mirroredPos").getAsLong() : 0;
+		Map<YearMonth, Long> ends = new java.util.TreeMap<>();
+		if (v1.has(MIRRORED) && v1.get(MIRRORED).isJsonObject())
+		{
+			for (Map.Entry<String, com.google.gson.JsonElement> e : v1.getAsJsonObject(MIRRORED).entrySet())
+			{
+				ends.put(YearMonth.parse(e.getKey()), e.getValue().getAsLong());
+			}
+			return ends;
+		}
+		long legacy = v1.has("mirroredPos") ? v1.get("mirroredPos").getAsLong() : 0;
+		if (legacy <= 0)
+		{
+			return ends;
+		}
+		YearMonth at = JournalLines.monthOf(legacy);
+		YearMonth today = com.flippingutilities.v2.storage.Months.of(store.options().now());
+		JsonObject m = store.state().section("migration");
+		YearMonth upgrade = m.has("cutover") ? com.flippingutilities.v2.storage.Months.of(m.get("cutover").getAsLong())
+			: m.has("convertedAt") ? com.flippingutilities.v2.storage.Months.of(m.get("convertedAt").getAsLong()) : today;
+		boolean future = at.isAfter(today);
+		for (YearMonth month : store.months())
+		{
+			if (future)
+			{
+				if (month.isBefore(upgrade))
+				{
+					ends.put(month, store.monthEnd(month));
+				}
+			}
+			else if (month.isBefore(at))
+			{
+				ends.put(month, store.monthEnd(month));
+			}
+			else if (month.equals(at))
+			{
+				ends.put(month, JournalLines.offsetOf(legacy));
+			}
+		}
+		if (future)
+		{
+			log.warn("{}: the mirror point was in a future month ({}); every month since the upgrade is mirrored again",
+				fileName(), at);
+		}
+		return ends;
+	}
+
+	private void saveCursor(Map<YearMonth, Long> ends)
+	{
+		JsonObject o = new JsonObject();
+		for (Map.Entry<YearMonth, Long> e : ends.entrySet())
+		{
+			o.addProperty(e.getKey().toString(), e.getValue());
+		}
+		store.state().v1().add(MIRRORED, o);
+	}
+
+	/** True when the line at {@code position} was already in the v1 file at the last write. */
+	private static boolean mirrored(Map<YearMonth, Long> ends, long position)
+	{
+		Long end = ends.get(JournalLines.monthOf(position));
+		return end != null && JournalLines.offsetOf(position) < end;
 	}
 
 	// ------------------------------------------------------------------ dual-write
+
+	/**
+	 * True when the v1 file holds everything the journal has: it exists, every month is mirrored to its end, nothing
+	 * waits to be written back and no deletion waits for the user. "Redo setup" rebuilds from the file, so it refuses
+	 * otherwise (review M11).
+	 */
+	public boolean isCurrent() throws IOException
+	{
+		String file = fileName();
+		if (file == null || !gameRoot.joinSegment(file).exists())
+		{
+			return false;
+		}
+		JsonObject v1 = store.state().v1();
+		if (!idSet(v1, REMIRROR).isEmpty() || !idSet(v1, PENDING_DELETIONS).isEmpty())
+		{
+			return false;
+		}
+		Map<YearMonth, Long> ends = cursor();
+		for (YearMonth m : store.months())
+		{
+			if (store.monthEnd(m) > ends.getOrDefault(m, 0L))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
 
 	/**
 	 * Re-imports 1.x changes if any, then writes the trades changed in 2.0 since the last flush into the v1 file.
@@ -137,21 +240,26 @@ public final class V1Sync
 			return false;
 		}
 		checkForExternalChanges();
-		long from = mirroredPos();
+		Map<YearMonth, Long> ends = cursor();
+		Map<YearMonth, Long> next = new java.util.TreeMap<>(ends);
 		Map<String, TradeRecord> changed = new LinkedHashMap<>();
-		long[] end = {from};
-		List<YearMonth> months = store.months();
-		if (!months.isEmpty())
+		for (YearMonth m : store.months())
 		{
-			YearMonth first = JournalLines.monthOf(from);
-			YearMonth last = months.get(months.size() - 1);
-			store.loadMonths(first.isAfter(last) ? last : first, last, e ->
+			long from = ends.getOrDefault(m, 0L);
+			long end = store.monthEnd(m);
+			if (end <= from)
 			{
-				if (e.getPosition() < from)
+				continue;
+			}
+			long fromPos = JournalLines.position(m, from);
+			long[] reached = {from};
+			store.loadMonths(m, m, e ->
+			{
+				if (e.getPosition() < fromPos)
 				{
 					return;
 				}
-				end[0] = Math.max(end[0], e.getPosition() + 1);
+				reached[0] = Math.max(reached[0], JournalLines.offsetOf(e.getPosition()) + 1);
 				if (e.getRecord() instanceof TradeRecord && !fromFile.contains(e.getPosition()))
 				{
 					TradeRecord t = (TradeRecord) e.getRecord();
@@ -159,13 +267,24 @@ public final class V1Sync
 					changed.put(t.getId(), t);
 				}
 			});
+			next.put(m, Math.max(reached[0], end));
 		}
 		JsonObject v1 = store.state().v1();
+		Set<String> remirror = idSet(v1, REMIRROR);
+		if (!remirror.isEmpty())
+		{
+			Map<String, TradeRecord> latest = latestTrades(remirror);
+			for (TradeRecord t : latest.values())
+			{
+				changed.remove(t.getId());
+				changed.put(t.getId(), t);
+			}
+		}
 		if (changed.isEmpty())
 		{
-			if (end[0] != from)
+			if (!next.equals(ends) || !v1.has(MIRRORED))
 			{
-				v1.addProperty("mirroredPos", end[0]);
+				saveCursor(next);
 				store.saveState();
 			}
 			fromFile.clear();
@@ -175,7 +294,8 @@ public final class V1Sync
 		if (!file.exists())
 		{
 			// the user removed it: never recreate it behind their back (the journal keeps everything)
-			log.warn("v1 file {} is gone; dual-write skipped", fileName());
+			log.warn("v1 file {} is gone; dual-write skipped ({} changed trades stay in the journal)", fileName(),
+				changed.size());
 			return false;
 		}
 		AccountData data = readComplete(file);
@@ -199,10 +319,115 @@ public final class V1Sync
 		new TradePersister(gson, gameRoot).writeToFile(baseName(), data);
 		fromFile.clear();
 		recordFile(v1, file);
-		v1.addProperty("mirroredPos", end[0]);
+		saveCursor(next);
+		v1.remove(REMIRROR);
 		v1.addProperty("writtenAt", store.options().now());
 		store.saveState();
 		return true;
+	}
+
+	private static Set<String> idSet(JsonObject section, String key)
+	{
+		Set<String> out = new java.util.LinkedHashSet<>();
+		if (section != null && section.has(key) && section.get(key).isJsonArray())
+		{
+			for (com.google.gson.JsonElement e : section.getAsJsonArray(key))
+			{
+				out.add(e.getAsString());
+			}
+		}
+		return out;
+	}
+
+	private static void putIdSet(JsonObject section, String key, Set<String> ids)
+	{
+		if (ids.isEmpty())
+		{
+			section.remove(key);
+			return;
+		}
+		com.google.gson.JsonArray a = new com.google.gson.JsonArray();
+		ids.forEach(a::add);
+		section.add(key, a);
+	}
+
+	/** The latest trade line of each id (a full read: only for the rare decisions below). */
+	private Map<String, TradeRecord> latestTrades(Set<String> ids) throws IOException
+	{
+		Map<String, TradeRecord> out = new LinkedHashMap<>();
+		store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord && ids.contains(((TradeRecord) e.getRecord()).getId()))
+			{
+				out.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+			}
+		});
+		return out;
+	}
+
+	// ------------------------------------------------------------------ deletions held for the user
+
+	/**
+	 * Trades the v1 file lost while 1.x ran on it (deleted there, or a file older than what 2.0 mirrored: a 1.x
+	 * fallback to its .backup.json, a hand-restored copy, a second client saving its stale copy). A re-import never
+	 * applies these: they wait here, across restarts, until the user picks {@link #applyPendingDeletions} or
+	 * {@link #keepPendingDeletions} (review M2, M3).
+	 */
+	public List<String> pendingDeletions()
+	{
+		return new ArrayList<>(idSet(store.state().v1(), PENDING_DELETIONS));
+	}
+
+	/** The user confirmed: the held trades are deleted in the journal too. Returns how many were deleted. */
+	public int applyPendingDeletions() throws IOException
+	{
+		JsonObject v1 = store.state().v1();
+		Set<String> ids = idSet(v1, PENDING_DELETIONS);
+		if (ids.isEmpty())
+		{
+			return 0;
+		}
+		long now = store.options().now();
+		List<LedgerRecord> out = new ArrayList<>();
+		for (TradeRecord t : latestTrades(ids).values())
+		{
+			if (!t.isDeleted())
+			{
+				out.add(t.toBuilder().deleted(true).modifiedAt(now).build());
+			}
+		}
+		for (int i = 0; i < out.size(); i += BATCH)
+		{
+			for (JournalEntry e : store.append(out.subList(i, Math.min(out.size(), i + BATCH))))
+			{
+				fromFile.add(e.getPosition()); // the file already lacks them: not written back
+			}
+		}
+		v1.remove(PENDING_DELETIONS);
+		store.saveState();
+		log.info("{}: {} trades removed by 1.x are now deleted in 2.0 too", fileName(), out.size());
+		return out.size();
+	}
+
+	/**
+	 * The user kept the trades: nothing is deleted, and they are written back into the v1 file at the next flush, so
+	 * the file and the journal agree again. Returns how many were kept.
+	 */
+	public int keepPendingDeletions() throws IOException
+	{
+		JsonObject v1 = store.state().v1();
+		Set<String> ids = idSet(v1, PENDING_DELETIONS);
+		if (ids.isEmpty())
+		{
+			return 0;
+		}
+		Set<String> remirror = idSet(v1, REMIRROR);
+		remirror.addAll(ids);
+		putIdSet(v1, REMIRROR, remirror);
+		v1.remove(PENDING_DELETIONS);
+		store.saveState();
+		log.info("{}: kept {} trades 1.x had removed; they go back into the file", fileName(), ids.size());
+		return ids.size();
 	}
 
 	/** The whole v1 file through the client's Gson, or null (counted) when it isn't completely readable. */
@@ -374,7 +599,7 @@ public final class V1Sync
 			store.saveState();
 			return null;
 		}
-		return reimport(file, mirroredPos(), true);
+		return reimport(file, cursor(), true);
 	}
 
 	/**
@@ -388,7 +613,7 @@ public final class V1Sync
 		{
 			throw new IOException("no linked v1 file to import");
 		}
-		return reimport(file, mirroredPos(), true);
+		return reimport(file, cursor(), true);
 	}
 
 	/**
@@ -402,7 +627,7 @@ public final class V1Sync
 		{
 			throw new IOException("no v1 file " + otherFile);
 		}
-		return reimport(file, Long.MIN_VALUE, false);
+		return reimport(file, null, false);
 	}
 
 	/** Compact latest state of one journaled trade. */
@@ -419,7 +644,11 @@ public final class V1Sync
 		int nextSeq;
 	}
 
-	private ConversionReport reimport(Filepath file, long mirrored, boolean linked) throws IOException
+	/**
+	 * @param mirrored what was mirrored into this file (null: nothing, a file never linked); trades it held then and lacks
+	 * now are deletions, held for the user ({@link #pendingDeletions})
+	 */
+	private ConversionReport reimport(Filepath file, Map<YearMonth, Long> mirrored, boolean linked) throws IOException
 	{
 		long started = System.currentTimeMillis();
 		ConversionReport report = new ConversionReport();
@@ -521,34 +750,41 @@ public final class V1Sync
 				changed.put(id, o);
 			}
 		}
-		// deletions: trades the file held when 2.0 last mirrored it (journal line before the mirror point), now gone
-		List<String> deletions = new ArrayList<>();
-		for (Map.Entry<String, Known> en : known.entrySet())
+		// deletions: trades the file held when 2.0 last mirrored it (journal line already mirrored), now gone, or
+		// tombstoned by 1.x. Never applied here: an empty, older or restored file looks exactly like this (review M2),
+		// so they wait for the user's decision, persisted until then (review M3)
+		if (linked)
 		{
-			Known k = en.getValue();
-			if (k.state == null || k.deleted || offers.containsKey(en.getKey()))
+			JsonObject v1 = store.state().v1();
+			Set<String> pending = idSet(v1, PENDING_DELETIONS);
+			for (Map.Entry<String, Known> en : known.entrySet())
 			{
-				continue;
+				Known k = en.getValue();
+				String id = en.getKey();
+				if (k.state == null || k.deleted || offers.containsKey(id))
+				{
+					pending.remove(id); // back in the file, or already deleted: nothing to decide any more
+					continue;
+				}
+				if ((mirrored != null && mirrored(mirrored, k.position)) || tombstones.contains(id))
+				{
+					pending.add(id);
+				}
 			}
-			if (k.position < mirrored || tombstones.contains(en.getKey()))
+			pending.removeIf(id -> !known.containsKey(id));
+			report.deletionsHeld = pending.size();
+			putIdSet(v1, PENDING_DELETIONS, pending);
+			if (!pending.isEmpty())
 			{
-				deletions.add(en.getKey());
+				log.warn("{} no longer holds {} of {} trades; held for the user to apply or keep", report.file,
+					pending.size(), known.size());
 			}
-		}
-		Collections.sort(deletions);
-		if (deletions.size() > Math.max(MIN_DELETIONS_HELD, known.size() * MAX_DELETION_SHARE))
-		{
-			report.deletionsHeld = deletions.size();
-			log.warn("re-import of {} would delete {} of {} trades; held for the user", report.file, deletions.size(),
-				known.size());
-			deletions.clear();
 		}
 
 		Map<String, TradeRecord> full = new HashMap<>();
-		if (!changed.isEmpty() || !deletions.isEmpty())
+		if (!changed.isEmpty())
 		{
 			Set<String> want = new HashSet<>(changed.keySet());
-			want.addAll(deletions);
 			store.loadAll(e ->
 			{
 				if (e.getRecord() instanceof TradeRecord && want.contains(((TradeRecord) e.getRecord()).getId()))
@@ -612,15 +848,6 @@ public final class V1Sync
 				report.filledMore++;
 			}
 			out.add(b.build());
-		}
-		for (String id : deletions)
-		{
-			TradeRecord prev = full.get(id);
-			if (prev != null)
-			{
-				out.add(prev.toBuilder().deleted(true).modifiedAt(mtime).build());
-				report.deletions++;
-			}
 		}
 		for (int i = 0; i < out.size(); i += BATCH)
 		{

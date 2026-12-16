@@ -19,6 +19,15 @@ public interface MigrationSource
 		return ActionResult.failed("Nothing to retry");
 	}
 
+	/**
+	 * Trades removed from an account's 1.x file outside 2.0 ({@link FirstRunState.Notice.Kind#DELETIONS_PENDING}):
+	 * {@code apply} deletes them from 2.0 too (a backup is taken first), otherwise they are kept and written back.
+	 */
+	default ActionResult resolveDeletions(String accountId, boolean apply)
+	{
+		return ActionResult.failed("Nothing to decide");
+	}
+
 	MigrationSource NONE = new MigrationSource()
 	{
 		@Override

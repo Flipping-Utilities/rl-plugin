@@ -7,7 +7,6 @@ import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
-import com.flippingutilities.v2.storage.Months;
 import com.flippingutilities.v2.storage.StorageHealth;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -15,12 +14,15 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -66,6 +68,12 @@ public final class FillCoalescer
 		long bufMax = Long.MIN_VALUE;
 		Quality bufQuality;
 		long firstBufferedAt = Long.MAX_VALUE;
+		/**
+		 * The last append of this trade threw: it may have reached the journal or not, so what is covered (and the next
+		 * fill seq) is read back from the journal before the next flush (review M8: a retry reusing the seq lost the
+		 * difference to the engine's first-wins dedupe).
+		 */
+		boolean resync;
 
 		boolean hasBufferedFill()
 		{
@@ -95,19 +103,58 @@ public final class FillCoalescer
 		throws IOException
 	{
 		Pending p = pending.get(snapshot.getId());
+		if (p != null && !sameOrder(p.trade, snapshot))
+		{
+			p = null;
+		}
 		if (p == null)
 		{
-			p = new Pending();
-			if (snapshot.getFilledQty() > 0)
+			p = activeContinuation(snapshot);
+			if (p != null)
 			{
-				// first seen already filled (placed before this session): never count journaled fills twice
-				Journaled covered = journaled(snapshot);
-				p.journaledQty = covered.qty;
-				p.journaledSpent = covered.spent;
-				p.nextSeq = covered.nextSeq;
-				p.journaledLine = covered.tradeLine;
+				snapshot = snapshot.toBuilder().id(p.trade.getId()).createdAt(Math.min(p.trade.getCreatedAt(),
+					snapshot.getCreatedAt())).build();
 			}
+		}
+		if (p == null)
+		{
+			// first seen: what the journal already holds under this id (an order placed before this session, or a
+			// trade id 1.x gave again to a new order, review B4)
+			Identity id = identify(snapshot);
+			if (id.drop)
+			{
+				return Collections.emptyList();
+			}
+			snapshot = id.snapshot;
+			if (pending.containsKey(snapshot.getId()))
+			{
+				// the id's buffered order is another one (not journaled yet): never replace it, record a new trade
+				java.util.Set<String> taken = new HashSet<>(pending.keySet());
+				taken.addAll(journaledFamily(snapshot.getId(), snapshot.getItemId(), true).keySet());
+				String fresh = freshId(snapshot, taken);
+				log.info("trade id {} belongs to an earlier buffered order; the new order is recorded as {}", snapshot.getId(), fresh);
+				snapshot = snapshot.toBuilder().id(fresh).build();
+				id.covered = new Journaled();
+			}
+			p = new Pending();
+			p.journaledQty = id.covered.qty;
+			p.journaledSpent = id.covered.spent;
+			p.nextSeq = id.covered.nextSeq;
+			p.journaledLine = id.covered.tradeLine;
 			pending.put(snapshot.getId(), p);
+		}
+		if (quality == Quality.OFFLINE)
+		{
+			// fills while logged out happened after the order existed and after it was last seen (review M9: a stale
+			// last logout put a0 before the order, so an offline buy could fund earlier sales)
+			if (snapshot.getCreatedAt() > 0)
+			{
+				fillAtMin = Math.max(fillAtMin, Math.min(snapshot.getCreatedAt(), fillAtMax));
+			}
+			if (p.trade != null && p.trade.getUpdatedAt() > 0)
+			{
+				fillAtMin = Math.max(fillAtMin, Math.min(p.trade.getUpdatedAt(), fillAtMax));
+			}
 		}
 		long prevQty = p.trade == null ? p.journaledQty : p.trade.getFilledQty();
 		if (snapshot.getFilledQty() < prevQty || snapshot.getSpent() < (p.trade == null ? p.journaledSpent
@@ -140,18 +187,27 @@ public final class FillCoalescer
 	public List<LedgerRecord> flushDue(long now) throws IOException
 	{
 		List<LedgerRecord> out = new ArrayList<>();
+		Failures failures = new Failures();
 		for (String id : new ArrayList<>(pending.keySet()))
 		{
 			Pending p = pending.get(id);
 			if (p.hasBufferedFill() && now - p.firstBufferedAt >= flushIntervalMs)
 			{
-				out.addAll(flush(id));
+				try
+				{
+					out.addAll(flush(id));
+				}
+				catch (IOException | RuntimeException e)
+				{
+					failures.add(id, e);
+				}
 			}
 		}
-		if (!out.isEmpty())
+		if (!out.isEmpty() || failures.first != null)
 		{
 			persist();
 		}
+		failures.rethrow();
 		return out;
 	}
 
@@ -159,11 +215,20 @@ public final class FillCoalescer
 	public List<LedgerRecord> flushAll() throws IOException
 	{
 		List<LedgerRecord> out = new ArrayList<>();
+		Failures failures = new Failures();
 		for (String id : new ArrayList<>(pending.keySet()))
 		{
-			out.addAll(flush(id));
+			try
+			{
+				out.addAll(flush(id));
+			}
+			catch (IOException | RuntimeException e)
+			{
+				failures.add(id, e);
+			}
 		}
 		persist();
+		failures.rethrow();
 		return out;
 	}
 
@@ -175,6 +240,15 @@ public final class FillCoalescer
 			return Collections.emptyList();
 		}
 		TradeRecord t = p.trade;
+		if (p.resync)
+		{
+			Journaled covered = journaled(id, t.getItemId());
+			p.journaledQty = covered.qty;
+			p.journaledSpent = covered.spent;
+			p.nextSeq = covered.nextSeq;
+			p.journaledLine = covered.tradeLine;
+			p.resync = false;
+		}
 		FillRecord fill = null;
 		if (p.hasBufferedFill())
 		{
@@ -197,7 +271,16 @@ public final class FillCoalescer
 		}
 		if (!batch.isEmpty())
 		{
-			store.append(batch);
+			try
+			{
+				store.append(batch);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				// nothing is dropped: the trade and its buffered fills stay in memory (and slots.json) for the next try
+				p.resync = true;
+				throw e;
+			}
 		}
 		if (fill != null)
 		{
@@ -322,25 +405,36 @@ public final class FillCoalescer
 		}
 		// the journal is the truth for what is covered: a crash between the append and slots.json can't double-count
 		List<LedgerRecord> out = new ArrayList<>();
+		Failures failures = new Failures();
 		for (Pending p : new ArrayList<>(pending.values()))
 		{
-			Journaled covered = journaled(p.trade);
-			p.journaledQty = covered.qty;
-			p.journaledSpent = covered.spent;
-			p.nextSeq = covered.nextSeq;
-			// an unchanged trade isn't journaled again
-			p.journaledLine = covered.tradeLine;
-			if (p.hasBufferedFill())
+			try
 			{
-				store.health().count(StorageHealth.Event.FILLS_RECOVERED);
-				out.addAll(flush(p.trade.getId()));
+				Journaled covered = journaled(p.trade.getId(), p.trade.getItemId());
+				p.journaledQty = covered.qty;
+				p.journaledSpent = covered.spent;
+				p.nextSeq = covered.nextSeq;
+				// an unchanged trade isn't journaled again
+				p.journaledLine = covered.tradeLine;
+				if (p.hasBufferedFill())
+				{
+					store.health().count(StorageHealth.Event.FILLS_RECOVERED);
+					out.addAll(flush(p.trade.getId()));
+				}
+				else if (p.trade.getState() != TradeState.ACTIVE)
+				{
+					out.addAll(flush(p.trade.getId()));
+				}
 			}
-			else if (p.trade.getState() != TradeState.ACTIVE)
+			catch (IOException | RuntimeException e)
 			{
-				out.addAll(flush(p.trade.getId()));
+				// this trade stays buffered (and in slots.json); the others are still recovered
+				p.resync = true;
+				failures.add(p.trade.getId(), e);
 			}
 		}
 		persist();
+		failures.rethrow();
 		return out;
 	}
 
@@ -351,46 +445,215 @@ public final class FillCoalescer
 		long spent;
 		int nextSeq;
 		String tradeLine;
+		/** The last trade line under this id. */
+		TradeRecord trade;
+	}
+
+	private Journaled journaled(String tradeId, int itemId) throws IOException
+	{
+		Journaled j = journaledFamily(tradeId, itemId, false).get(tradeId);
+		return j == null ? new Journaled() : j;
 	}
 
 	/**
-	 * A trade's lines arrive after it was placed (live appends arrive now, converted and re-imported lines at their
-	 * fill or update time, synced lines at their original arrival), so the months before the one it was placed in are
-	 * skipped, with a month to spare for clock differences between devices. A trade without a creation time reads
-	 * every month.
+	 * What the journal holds of a trade id, and (with {@code family}) of the ids minted for new orders that 1.x gave
+	 * this id ({@code <id>.<suffix>}, see {@link #identify}). Fills are counted once per seq, the first line winning,
+	 * as the engine does (a retried append can't make them look larger, review M8). Reads the item's whole history:
+	 * an id can be given again to an order years after its first one.
 	 */
-	static YearMonth firstMonthOf(TradeRecord t)
+	private Map<String, Journaled> journaledFamily(String tradeId, int itemId, boolean family) throws IOException
 	{
-		long placed = Math.min(t.getCreatedAt(), t.getUpdatedAt());
-		return placed <= 0 ? null : Months.of(placed).minusMonths(1);
-	}
-
-	private Journaled journaled(TradeRecord t) throws IOException
-	{
-		String tradeId = t.getId();
-		Journaled j = new Journaled();
-		long[] r = new long[3];
-		store.loadItem(t.getItemId(), firstMonthOf(t), e ->
+		Map<String, Journaled> out = new LinkedHashMap<>();
+		Map<String, Set<Integer>> seqs = new HashMap<>();
+		String prefix = tradeId + ALIAS_SEPARATOR;
+		store.loadItem(itemId, e ->
 		{
-			if (e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).getId().equals(tradeId))
+			if (e.getRecord() instanceof TradeRecord)
 			{
-				j.tradeLine = RecordCodec.encode(e.getRecord());
+				TradeRecord t = (TradeRecord) e.getRecord();
+				if (t.getId().equals(tradeId) || (family && t.getId().startsWith(prefix)))
+				{
+					Journaled j = out.computeIfAbsent(t.getId(), k -> new Journaled());
+					j.tradeLine = RecordCodec.encode(t);
+					j.trade = t;
+				}
 			}
 			else if (e.getRecord() instanceof FillRecord)
 			{
 				FillRecord f = (FillRecord) e.getRecord();
-				if (f.getTradeId().equals(tradeId))
+				if (f.getTradeId().equals(tradeId) || (family && f.getTradeId().startsWith(prefix)))
 				{
-					r[0] += f.getQty();
-					r[1] += f.getSpent();
-					r[2] = Math.max(r[2], f.getSeq() + 1);
+					if (!seqs.computeIfAbsent(f.getTradeId(), k -> new HashSet<>()).add(f.getSeq()))
+					{
+						return; // the same (trade, seq) again: the first line is the fact
+					}
+					Journaled j = out.computeIfAbsent(f.getTradeId(), k -> new Journaled());
+					j.qty += f.getQty();
+					j.spent += f.getSpent();
+					j.nextSeq = Math.max(j.nextSeq, f.getSeq() + 1);
 				}
 			}
 		});
-		j.qty = r[0];
-		j.spent = r[1];
-		j.nextSeq = (int) r[2];
-		return j;
+		return out;
+	}
+
+	/** Separates a 1.x trade id from the suffix minted when 1.x gave that id to a new order (review B4). */
+	public static final String ALIAS_SEPARATOR = ".";
+
+	/** How a snapshot seen for the first time maps onto the journal. */
+	private static final class Identity
+	{
+		TradeRecord snapshot;
+		Journaled covered = new Journaled();
+		/** A finished trade observed again unchanged: nothing to record, and a finished trade is never rewritten. */
+		boolean drop;
+	}
+
+	/**
+	 * Same order as a trade known under this id: same item, side, slot and size, never less filled or spent. 1.x gives
+	 * a new order the id of the latest incomplete offer of its slot (HistoryManager), so an id alone doesn't identify an
+	 * order (review B4).
+	 */
+	static boolean sameOrder(TradeRecord known, TradeRecord s)
+	{
+		if (known == null)
+		{
+			return true;
+		}
+		if (known.getItemId() != s.getItemId() || known.isBuy() != s.isBuy() || known.getTotalQty() != s.getTotalQty()
+			|| !Objects.equals(known.getSlot(), s.getSlot()))
+		{
+			return false;
+		}
+		// an order's fills never go down: lower fills are a new order 1.x gave the old id, unless the snapshot carries
+		// the very same creation time (a glitched snapshot of this order: the larger fill is kept)
+		return (s.getFilledQty() >= known.getFilledQty() && s.getSpent() >= known.getSpent())
+			|| (known.getCreatedAt() > 0 && known.getCreatedAt() == s.getCreatedAt());
+	}
+
+	/** An active trade minted for a new order that 1.x keeps calling by this id ({@code <id>....}), continued by it. */
+	private Pending activeContinuation(TradeRecord s)
+	{
+		String prefix = s.getId() + ALIAS_SEPARATOR;
+		Pending match = null;
+		for (Pending p : pending.values())
+		{
+			if (p.trade != null && p.trade.getId().startsWith(prefix) && sameOrder(p.trade, s))
+			{
+				match = p;
+			}
+		}
+		return match;
+	}
+
+	/**
+	 * First sight of a snapshot id: the journal's trades under this id (and the ids minted from it) decide.
+	 * <ul>
+	 * <li>none: a new order, recorded under its id;</li>
+	 * <li>an active trade the snapshot continues: that trade (its journaled fills count once);</li>
+	 * <li>a finished trade with exactly the snapshot's fills: the same order seen again, ignored (a finished trade is
+	 * never rewritten from a live snapshot);</li>
+	 * <li>otherwise the id belonged to another order: a new trade under a fresh id {@code <id>.<base36 time>}
+	 * (review B4: the new order used to be merged into the old finished one, and its fills were lost).</li>
+	 * </ul>
+	 */
+	private Identity identify(TradeRecord s) throws IOException
+	{
+		Identity out = new Identity();
+		out.snapshot = s;
+		Map<String, Journaled> family = journaledFamily(s.getId(), s.getItemId(), true);
+		if (family.isEmpty())
+		{
+			return out;
+		}
+		boolean used = false;
+		for (Journaled j : family.values())
+		{
+			TradeRecord known = j.trade;
+			if (known == null)
+			{
+				continue; // fills without a trade line: nothing to compare with
+			}
+			used = true;
+			if (!sameOrder(known, s))
+			{
+				continue;
+			}
+			if (known.isDeleted())
+			{
+				if (s.getFilledQty() == known.getFilledQty() && s.getSpent() == known.getSpent())
+				{
+					out.drop = true; // removed in 2.0, seen again unchanged: it stays removed
+					return out;
+				}
+				continue;
+			}
+			if (known.getState() == TradeState.ACTIVE)
+			{
+				out.snapshot = known.getId().equals(s.getId()) ? s
+					: s.toBuilder().id(known.getId()).createdAt(Math.min(known.getCreatedAt(), s.getCreatedAt())).build();
+				out.covered = j;
+				return out;
+			}
+			if (s.getFilledQty() == known.getFilledQty() && s.getSpent() == known.getSpent())
+			{
+				log.debug("trade {} is finished and unchanged; snapshot ignored", known.getId());
+				out.drop = true;
+				return out;
+			}
+		}
+		if (!used)
+		{
+			Journaled same = family.get(s.getId());
+			out.covered = same == null ? new Journaled() : same;
+			return out;
+		}
+		String fresh = freshId(s, family.keySet());
+		log.info("trade id {} belongs to an earlier order; the new order in slot {} is recorded as {}", s.getId(),
+			s.getSlot(), fresh);
+		out.snapshot = s.toBuilder().id(fresh).build();
+		return out;
+	}
+
+	private static String freshId(TradeRecord s, Set<String> taken)
+	{
+		long at = s.getCreatedAt() > 0 ? s.getCreatedAt() : s.getUpdatedAt();
+		String base = s.getId() + ALIAS_SEPARATOR + Long.toString(Math.max(0, at), 36);
+		String id = base;
+		for (int i = 2; taken.contains(id); i++)
+		{
+			id = base + "-" + i;
+		}
+		return id;
+	}
+
+	/** Per-trade failures of a loop over every trade: the others still run; the first error is thrown at the end. */
+	private static final class Failures
+	{
+		IOException first;
+		int count;
+
+		void add(String id, Exception e)
+		{
+			count++;
+			log.warn("couldn't journal trade {}; it stays buffered for the next try", id, e);
+			if (first == null)
+			{
+				first = e instanceof IOException ? (IOException) e : new IOException(e);
+			}
+		}
+
+		void rethrow() throws IOException
+		{
+			if (first != null)
+			{
+				if (count > 1)
+				{
+					first.addSuppressed(new IOException(count + " trades couldn't be journaled"));
+				}
+				throw first;
+			}
+		}
 	}
 
 	/** Active trades (last trade line per id still ACTIVE, not deleted) from the whole journal. */

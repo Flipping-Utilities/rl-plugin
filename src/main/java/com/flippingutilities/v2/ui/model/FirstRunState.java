@@ -13,6 +13,8 @@ public class FirstRunState
 	Banner banner;
 	/** The scoped account still needs the user before its upgrade (large history, or it failed); null otherwise. */
 	Setup setup;
+	/** What the user should know about storage (another client writes, saving fails, deletions wait); never null. */
+	java.util.List<Notice> notices;
 
 	public FirstRunState(boolean showWhatsNew, Banner banner)
 	{
@@ -21,9 +23,43 @@ public class FirstRunState
 
 	public FirstRunState(boolean showWhatsNew, Banner banner, Setup setup)
 	{
+		this(showWhatsNew, banner, setup, java.util.Collections.emptyList());
+	}
+
+	public FirstRunState(boolean showWhatsNew, Banner banner, Setup setup, java.util.List<Notice> notices)
+	{
 		this.showWhatsNew = showWhatsNew;
 		this.banner = banner;
 		this.setup = setup;
+		this.notices = notices == null ? java.util.Collections.emptyList()
+			: java.util.Collections.unmodifiableList(new java.util.ArrayList<>(notices));
+	}
+
+	public FirstRunState withNotices(java.util.List<Notice> n)
+	{
+		return new FirstRunState(showWhatsNew, banner, setup, n);
+	}
+
+	/** A storage notice (review B1, M2/M3, M5), shown until it clears. */
+	@Value
+	public static class Notice
+	{
+		public enum Kind
+		{
+			/** Another RuneLite client writes this account; this one's trades go through the 1.x file meanwhile. */
+			OTHER_CLIENT,
+			/** Saving failed: kept in memory and retried ({@code count} failures in a row; 1.x saves it after a few). */
+			SAVE_FAILING,
+			/** {@code count} trades were removed from the 1.x file outside 2.0: "Delete them too" / "Keep them". */
+			DELETIONS_PENDING
+		}
+
+		Kind kind;
+		String accountId;
+		String displayName;
+		long count;
+		/** SAVE_FAILING: the error; DELETIONS_PENDING: the file name. */
+		String detail;
 	}
 
 	@Value
