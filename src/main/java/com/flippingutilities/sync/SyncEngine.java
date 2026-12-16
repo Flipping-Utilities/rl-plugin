@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -391,6 +392,14 @@ public class SyncEngine
 			cursor.setCursor(0);
 		}
 		Map<String, String> knownRemoteRsns = null;
+		SyncCursor held = cursor;
+		// accounts 1.x has back since their trades were held: pull again from where the first one was held
+		Long again = data(generation, () -> released(held));
+		if (again != null && again < cursor.getCursor())
+		{
+			log.info("pulling again from rev {}: trades held while 2.0 wrote an account can be stored now", again);
+			cursor.setCursor(again);
+		}
 		while (true)
 		{
 			long since = cursor.getCursor();
@@ -399,15 +408,26 @@ public class SyncEngine
 			{
 				break;
 			}
-			List<Trade> trades = page.getTrades() == null ? new ArrayList<>() : page.getTrades();
-			String owned = trades.isEmpty() ? null : data(generation, () -> ownedBy2(trades));
-			if (owned != null)
+			List<Trade> all = page.getTrades() == null ? new ArrayList<>() : page.getTrades();
+			Set<String> owned = all.isEmpty() ? Collections.emptySet() : data(generation, () -> ownedBy2(all));
+			if (!owned.isEmpty())
 			{
-				// 1.x's copy of that account is never saved (2.0 writes its file): applying the page and moving the
-				// cursor would lose those trades for good. Stop here; the page is fetched again later.
-				log.info("pull paused: trades for {} can't be stored while 2.0 writes its file", owned);
-				break;
+				// 1.x's copy of those accounts is never saved (2.0 writes their file): their trades are held back and
+				// pulled again once 1.x has the file back; the other accounts' trades are applied (review M12, m4)
+				if (cursor.getHeldFrom() == null)
+				{
+					cursor.setHeldFrom(new HashMap<>());
+				}
+				for (String id : owned)
+				{
+					if (cursor.getHeldFrom().putIfAbsent(id, since) == null)
+					{
+						log.info("pulled trades of an account 2.0 writes are held back until 1.x has its file again");
+					}
+				}
 			}
+			List<Trade> trades = owned.isEmpty() ? all
+				: all.stream().filter(t -> !owned.contains(t.getAccountId())).collect(Collectors.toList());
 			if (!trades.isEmpty())
 			{
 				Set<String> unknown = data(generation, () -> applyRemote(trades));
@@ -497,25 +517,57 @@ public class SyncEngine
 	 * the client rules, tombstones remove the offer. Returns the account ids that have no local account.
 	 * Touched items are re-sorted and re-hydrated once at the end, so large pulls stay linear.
 	 */
-	/** The first account of {@code trades} whose file 2.0 writes, or null. Data thread. */
-	private String ownedBy2(List<Trade> trades)
+	/** The account ids of {@code trades} whose file 2.0 writes. Data thread. */
+	private Set<String> ownedBy2(List<Trade> trades)
 	{
-		Map<String, String> nameByAccountId = new HashMap<>();
-		host.accounts().forEach((name, data) -> {
-			if (data.getAccountId() != null)
-			{
-				nameByAccountId.put(data.getAccountId(), name);
-			}
-		});
+		Map<String, String> nameByAccountId = nameByAccountId();
+		Set<String> out = new HashSet<>();
 		for (Trade t : trades)
 		{
 			String name = nameByAccountId.get(t.getAccountId());
 			if (name != null && host.ownedBy2(name))
 			{
-				return name;
+				out.add(t.getAccountId());
 			}
 		}
-		return null;
+		return out;
+	}
+
+	/**
+	 * Data thread: forgets the held accounts 1.x has back and returns the earliest rev to pull again from for them, or
+	 * null.
+	 */
+	private Long released(SyncCursor cursor)
+	{
+		if (cursor.getHeldFrom() == null || cursor.getHeldFrom().isEmpty())
+		{
+			return null;
+		}
+		Map<String, String> nameByAccountId = nameByAccountId();
+		Long from = null;
+		for (java.util.Iterator<Map.Entry<String, Long>> it = cursor.getHeldFrom().entrySet().iterator(); it.hasNext(); )
+		{
+			Map.Entry<String, Long> e = it.next();
+			String name = nameByAccountId.get(e.getKey());
+			if (name == null || !host.ownedBy2(name))
+			{
+				from = from == null ? e.getValue() : Math.min(from, e.getValue());
+				it.remove();
+			}
+		}
+		return from;
+	}
+
+	private Map<String, String> nameByAccountId()
+	{
+		Map<String, String> out = new HashMap<>();
+		host.accounts().forEach((name, data) -> {
+			if (data.getAccountId() != null)
+			{
+				out.put(data.getAccountId(), name);
+			}
+		});
+		return out;
 	}
 
 	Set<String> applyRemote(List<Trade> trades)

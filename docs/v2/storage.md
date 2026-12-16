@@ -11,9 +11,11 @@ every file access, Gson tree API only (no `new Gson()`).
   <rsn>.json                       v1 files: left in place, kept current by dual-write until confirmed
   accounts/
     profile.jsonl, profile.lock    profile journal: account groups (grp)
+    primary.lock, primary-request, journal.seq, folder-op, .clients/   several clients (multi-client.md)
     <accountHash>/
       account.json, account.json.bak  account state: account record, migration, v1 link, health counters
-      account.lock                 byte 0: writer lease (one client), byte 1: read/append guard
+      account.lock                 byte 0: writer lease, byte 1: read/append guard, byte 2: player lease
+      inbox-<n>.jsonl, inbox.ack   what the player recorded, and how far the writer journaled it (multi-client.md)
       journal-2026-12.jsonl        current month (append-only, plain)
       journal-2026-11.jsonl.gz     sealed month (block gzip, independent ~64 KiB members)
       index.json                   per sealed month: block table, per-item line offsets and fill totals; W2 totals
@@ -44,12 +46,14 @@ new files. Folder names containing `.` are never accounts.
   only; a damaged sealed file is copied to `.damaged-<ms>` before a re-seal; an unreadable `account.json` falls back to
   `.bak`, and an unreadable copy is kept as `<name>.unreadable-<crc>` before anything overwrites it; `index.json`,
   `lots.json` and `slots.json` are rebuilt from the journal.
-- **Several clients**: one writer lease per account (the client that loads it first), but any client can append (the
-  guard serializes appends and seals across processes). Followers call `poll()` and get other clients' lines once each,
-  even when a seal races them (following is by stream offset). Taking a lease re-reads `account.json`/`index.json` when
-  another client wrote them meanwhile. A store marked `setFollowing(true)` never takes the lease quietly (the engine's
-  derived-state save), so a client that let an account go doesn't take it straight back. How the runtime uses this:
-  w3-migration.md, "Several clients".
+- **Several clients** ([multi-client.md](multi-client.md)): the profile's writer holds every account's writer
+  lease and is the only process that appends to journals and writes derived state. The client where an account is
+  logged in holds its player lease and records into its `Inbox` (whole fsync'd batches, one writer per file). Other
+  stores follow: `poll()` returns lines appended elsewhere once each, even when a seal races it (following is by
+  stream offset), and marks where following starts from the month index, without decoding sealed months. A store
+  that doesn't hold the lease re-reads `index.json` when the writer changed it (a seal), so its offsets and appends
+  never use a stale merged prefix. Taking a lease re-reads `account.json`/`index.json` when another client wrote them
+  meanwhile. A store marked `setFollowing(true)` never takes the lease quietly (the engine's derived-state save).
 - **Corruption is counted** (`StorageHealth`): malformed lines, unknown kinds, invalid records, torn tails, damaged
   gzip, rebuilt indexes, unreadable state/lots, stale temps, newer schema, unreadable v1 files, recovered fills, failed
   seal checks. Line events count once per line per session; totals persist in `account.json` (`health`).
@@ -90,8 +94,8 @@ from other processes. Calls do their IO inline.
   (`legacy`, estimated when no exact average), closes, notes and exclusions are journaled; fields an older 1.x doesn't
   know are never cleared by their absence; trades deleted in 2.0 stay deleted. **A re-import never deletes**: trades
   missing from the file (that 2.0 had mirrored, or tombstoned) are kept in `v1.pendingDeletions` until the user picks
-  "Delete them too" (`applyPendingDeletions`, a backup first) or "Keep them" (`keepPendingDeletions`: written back at
-  the next flush). An empty, older or replaced file therefore costs nothing. What came from the file isn't written
+  "Keep them" (`keepPendingDeletions`: written back at the next flush) or reviews them trade by trade
+  (`resolvePendingDeletions`: the ticked ones deleted after a backup, the others written back; review m3). An empty, older or replaced file therefore costs nothing. What came from the file isn't written
   back to it. Round trip 2.0 → 1.x → 2.0 is tested to lose nothing (`V1SyncTest`, `V1RoundTripRegressionTest`).
 - **Mirror cursor** (`v1.mirrored`): one stream offset per journal month, because positions are month-major, not in
   arrival order (a line appended to an older month, or one future-dated v1 offer, slipped past a single position).

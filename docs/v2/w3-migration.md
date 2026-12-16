@@ -71,21 +71,12 @@ the plugin still waits (bounded) so a re-enable never overlaps the old runtime.
 and shown in the sidebar ("Couldn't save"); the trade stays buffered and is retried. After 3 failures in a row the
 account goes back to 1.x (which saves its own copy, holding every offer of the session) and 2.0 retries in 5 minutes.
 
-### Several clients (review B1)
+### Several clients
 
-Two clients on one profile (multi-logging), or a restart overlapping the old process:
-
-- Each account has one writer: the client holding its lease. A client that doesn't hold it **follows**: it never
-  takes the v1 file from its 1.x, which keeps saving that client's trades (the safety net), and the sidebar says so
-  ("Open in another client").
-- Every 10 s, a follower takes over an account whose lease is free: 1.x hands the file over (saving what it recorded),
-  the re-import journals those trades, buffered fills are recovered, the engine re-reads the account.
-- The client **playing** an account asks for it (`accounts/<hash>/lease-request`, valid 2 minutes); the holder lets
-  it go when it isn't playing it (saves, gives the file back to its 1.x with a reload, follows). Login tries at once.
-- Known limits: a follower's sidebar shows the account as of its last read until it takes over; choices made in the
-  sidebar of a followed account fail (the store refuses appends without the lease). When the follower's 1.x saved a
-  copy that lacks trades the holder dual-wrote meanwhile, the takeover's re-import holds those as pending deletions
-  ("Keep them" restores the file).
+One client writes the profile; every client records the account logged in there through its inbox; the others
+follow the journals live; a choice made anywhere moves the writer role there first. Design, flows, costs and limits:
+[multi-client.md](multi-client.md). This replaces the per-account leases of review B1, which left followers' sidebars
+stale and refused their choices.
 
 ### Who writes the v1 file
 
@@ -100,7 +91,8 @@ deletions. 1.x keeps its loaded copy current from the same offers (the classic p
   paused offers go through 1.x. Same for **Redo setup** (per account).
 - **Failed upgrade**: the file was never written by 2.0; 1.x saves its own copy as before.
 - **Trades 1.x removed** from the file (or an empty/older file): held, never deleted by the re-import; the sidebar
-  asks "Delete them too" (backup first) / "Keep them" (written back).
+  offers "Keep them" (written back) or "Review...": the held trades with the transactions they count in, deleted
+  trade by trade after a backup (review m3).
 - **Renamed account** (same hash, new RSN): 1.x renames its loaded copy only; 2.0 moves the file byte for byte and
   relinks the dual-write. If the move fails, the old file stays 2.0's and 1.x saves its copy under the new name.
   A capitalisation-only change names one file on Windows/macOS: nothing moves or is deleted, the link follows the
@@ -291,8 +283,8 @@ Each change is minimal and has a test:
 
 **Edge cases not covered yet:**
 
-- A rename while the file is locked by another client. Several clients are tested in one JVM (`TwoClientsTest`),
-  not across machines.
+- A rename while the file is locked by another client. Several clients are tested in one JVM (`TwoClientsTest`,
+  `TenClientsTest`), not across machines.
 - Slot timers persist only when they change.
 - `deleteAccount` on an account 2.0 owns.
 - `build.lock` files are left in `accounts/`.

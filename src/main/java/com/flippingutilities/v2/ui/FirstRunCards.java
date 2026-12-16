@@ -155,8 +155,21 @@ final class FirstRunCards
 			{
 				JPanelHolder b = new JPanelHolder();
 				String id = n.getAccountId();
-				b.panel.add(FlatButton.link("Delete them too", () -> ctl.act(() -> ctl.sources().getMigration().resolveDeletions(id, true))));
+				// keeping is one click; deleting goes through the list, trade by trade (review m3)
 				b.panel.add(FlatButton.link("Keep them", () -> ctl.act(() -> ctl.sources().getMigration().resolveDeletions(id, false))));
+				b.panel.add(FlatButton.link("Review...", () -> ctl.load("deletions-" + id,
+					() -> ctl.sources().getMigration().reviewDeletions(id), review ->
+					{
+						if (review == null)
+						{
+							return;
+						}
+						java.util.Set<String> delete = DeletionReviewDialog.ask(notices, review);
+						if (delete != null)
+						{
+							ctl.act(() -> ctl.sources().getMigration().resolveDeletions(id, delete));
+						}
+					})));
 				notices.add(b.panel);
 			}
 		}
@@ -169,7 +182,7 @@ final class FirstRunCards
 		switch (n.getKind())
 		{
 			case OTHER_CLIENT:
-				return "Open in another client";
+				return "Waiting for another client";
 			case SAVE_FAILING:
 				return "Couldn't save";
 			default:
@@ -183,8 +196,9 @@ final class FirstRunCards
 		switch (n.getKind())
 		{
 			case OTHER_CLIENT:
-				return who + " is open in another RuneLite client, which saves its history. Trades made here go to the"
-					+ " 1.x file and are added when this client takes over (when the other one closes).";
+				return who + " is still logged in, or closing, in another RuneLite client. Trades made here are kept"
+					+ (n.getCount() > 0 ? " (" + UiFormat.plural(n.getCount(), "trade", "trades") + " so far)" : "")
+					+ " and recorded as soon as it lets go.";
 			case SAVE_FAILING:
 				return who + "'s history couldn't be saved" + (n.getDetail() == null ? "" : " (" + n.getDetail() + ")")
 					+ ". Nothing is lost: it stays in memory and saving is retried"

@@ -1,0 +1,107 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.model.AccountData;
+import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import org.junit.Test;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Trades removed from the v1 file outside 2.0 wait for the user (review m3): listed with the transactions they count
+ * in, then deleted or kept trade by trade.
+ */
+public class HeldDeletionsTest extends MultiClientFixture
+{
+	static final String A = "4001";
+
+	static void removeFromV1(Path file, Set<String> uuids) throws Exception
+	{
+		AccountData d = GSON.fromJson(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), AccountData.class);
+		for (FlippingItem i : d.getTrades())
+		{
+			i.getHistory().getCompressedOfferEvents().removeIf(o -> uuids.contains(o.getUuid()));
+		}
+		Files.write(file, GSON.toJson(d).getBytes(StandardCharsets.UTF_8));
+	}
+
+	static boolean deleted(V2Runtime r, String hash, String id)
+	{
+		boolean[] d = {false};
+		r.read(() ->
+		{
+			r.profile().account(hash).loadAll(e ->
+			{
+				if (e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).getId().equals(id))
+				{
+					d[0] = ((TradeRecord) e.getRecord()).isDeleted();
+				}
+			});
+			return null;
+		}).join();
+		return d[0];
+	}
+
+	@Test
+	public void heldDeletionsAreListedThenDecidedTradeByTrade() throws Exception
+	{
+		String name = seed(9, 12, A);
+		Client a = client();
+		awaitUpgraded(a, name);
+		a.rt.onLogin(A, name, now.get());
+		now.addAndGet(60_000);
+		a.rt.observe(A, trade("x1", true, 5, 50_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		now.addAndGet(60_000);
+		a.rt.observe(A, trade("x2", false, 5, 60_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		now.addAndGet(60_000);
+		a.rt.observe(A, trade("x3", true, 3, 30_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		a.rt.onLogout(A);
+		a.rt.read(() -> null).join();
+		Path v1 = root.resolve(name + ".json");
+		assertTrue(v1Offers(v1).containsAll(Arrays.asList("x1", "x2", "x3")));
+
+		// a stale copy of the file without x1 and x3 (1.x, a backup, a second client)
+		removeFromV1(v1, new HashSet<>(Arrays.asList("x1", "x3")));
+		await("deletions held", () ->
+		{
+			a.rt.syncNow().join();
+			return a.rt.notices().stream().anyMatch(n -> n.getKind() == V2Runtime.Notice.Kind.DELETIONS_PENDING);
+		});
+
+		V2Runtime.PendingDeletions p = a.rt.pendingDeletions(A).join();
+		assertEquals(Arrays.asList("x1", "x3"), Arrays.asList(p.getTrades().get(0).getId(), p.getTrades().get(1).getId()));
+		assertEquals("x1 funds the flip of x2", 1, p.getUses().get("x1").size());
+		long flip = p.getProfit().get(p.getUses().get("x1").get(0));
+		assertTrue("its profit is shown before deleting", flip != 0);
+		assertFalse("x3 counts in no transaction", p.getUses().containsKey("x3"));
+
+		assertArrayEquals(new int[]{1, 1}, a.rt.resolvePendingDeletions(A, Collections.singleton("x3")).join());
+		assertTrue(deleted(a.rt, A, "x3"));
+		assertFalse("kept", deleted(a.rt, A, "x1"));
+		Set<String> after = v1Offers(v1);
+		assertTrue("the kept trade is written back into the v1 file", after.contains("x1"));
+		assertFalse(after.contains("x3"));
+		assertFalse(a.rt.notices().stream().anyMatch(n -> n.getKind() == V2Runtime.Notice.Kind.DELETIONS_PENDING));
+		Map<String, Long> f = filled(a.rt, A);
+		assertEquals(Long.valueOf(5), f.get("x1"));
+	}
+
+	@Test
+	public void fillReferencesNameTheirTrade()
+	{
+		assertEquals("t54", V2Runtime.tradeOfRef("f:t54:0"));
+		assertEquals("abc-1", V2Runtime.tradeOfRef("f:abc-1.2:3"));
+		assertEquals(null, V2Runtime.tradeOfRef("m:x:0"));
+	}
+}
