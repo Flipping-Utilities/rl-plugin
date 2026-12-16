@@ -937,6 +937,27 @@ public final class V2Runtime implements AutoCloseable
 	 * The status of an account's upgrade, by hash, or by display name for a file that never recorded its account
 	 * (the 1.x adapter keys those accounts by name); null when unknown.
 	 */
+	/**
+	 * When 2.0 last wrote the account's v1 file and when the upgrade was confirmed (0 = never), for the Data screen.
+	 * Null when the account isn't open here.
+	 */
+	public CompletableFuture<long[]> v1Times(String hash)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null)
+			{
+				return null;
+			}
+			JsonObject v1 = a.store.state().v1();
+			JsonObject m = a.store.state().section("migration");
+			long written = v1 != null && v1.has("writtenAt") ? v1.get("writtenAt").getAsLong() : 0;
+			long confirmed = m.has("confirmedAt") ? m.get("confirmedAt").getAsLong() : 0;
+			return new long[]{written, confirmed};
+		});
+	}
+
 	/** The hash of an upgraded account known under this 1.x display name, or null (on 1.x, unknown). */
 	public String upgradedHashOf(String displayName)
 	{

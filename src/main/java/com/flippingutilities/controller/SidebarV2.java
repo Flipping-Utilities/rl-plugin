@@ -22,6 +22,7 @@ import com.flippingutilities.v2.ui.v1.V1SidebarSource;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.runtime.LedgerDataModel;
 import com.flippingutilities.v2.runtime.LedgerSidebarSource;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.ui.MigrationWizard;
@@ -364,7 +365,9 @@ final class SidebarV2
 		{
 			if (dataModal == null)
 			{
-				dataScreen = new DataScreen(new V1DataModel(plugin), plugin.getExecutor(), null);
+				dataScreen = new DataScreen(new LedgerDataModel(new V1DataModel(plugin), SidebarV2.this::runtime,
+					hash -> plugin.v2() == null ? java.util.concurrent.CompletableFuture.completedFuture(false) : plugin.v2().redo(hash),
+					hash -> SwingUtilities.invokeLater(() -> openMigration(hash))), plugin.getExecutor(), null);
 				dataScreen.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 17, 640));
 				dataModal = UIUtilities.createModalFromPanel(panel, dataScreen);
 				dataModal.setTitle("Flipping Utilities: data");

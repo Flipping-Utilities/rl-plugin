@@ -385,6 +385,51 @@ public class V2RuntimeTest
 		assertTrue(rt.upgraded("444"));
 	}
 
+	@Test
+	public void theDataScreenFollowsTheUpgradeAndRedoGivesTheFileBack() throws Exception
+	{
+		seed("Pak hem");
+		start();
+		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
+		rt.onLogin("555", "Pak hem", now);
+		await("Pak hem.json", MigrationStatus::isUpgraded);
+		com.flippingutilities.v2.data.DataModel v1 = (com.flippingutilities.v2.data.DataModel) java.lang.reflect.Proxy.newProxyInstance(
+			getClass().getClassLoader(), new Class[]{com.flippingutilities.v2.data.DataModel.class}, (p, m, a) ->
+			{
+				if (m.getName().equals("deleteBlockedReason"))
+				{
+					return null;
+				}
+				throw new UnsupportedOperationException(m.getName());
+			});
+		List<String> opened = new java.util.ArrayList<>();
+		LedgerDataModel model = new LedgerDataModel(v1, () -> rt, rt::redo, opened::add);
+		com.flippingutilities.v2.data.DataModel.Account acct = new com.flippingutilities.v2.data.DataModel.Account("555", "Pak hem",
+			null, true);
+
+		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.WAITING_FOR_CONFIRMATION, model.migration(acct).state);
+		assertTrue(model.migration(acct).canRedo);
+		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.DUAL_WRITE, model.v1File(acct).state);
+		assertNotNull("an upgraded account isn't deleted from 1.x's side", model.deleteBlockedReason(acct));
+		assertNotNull(model.keepV1UpdatedUnavailableReason(acct));
+
+		rt.confirm("555").join();
+		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.STOPPED, model.v1File(acct).state);
+		assertNotNull(model.v1File(acct).stoppedAt);
+		assertEquals(null, model.keepV1UpdatedUnavailableReason(acct));
+		model.keepV1Updated(acct);
+		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.DUAL_WRITE, model.v1File(acct).state);
+
+		model.redoSetup(acct);
+		assertEquals(Collections.singletonList("555"), opened);
+		assertTrue("the file goes back to 1.x, reloaded", calls.contains("giveBack Pak hem true"));
+		assertFalse(rt.upgraded("555"));
+		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WIZARD);
+		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.NEEDS_SETUP, model.migration(acct).state);
+		assertTrue("the old journal is moved aside, never deleted", Files.list(root.resolve("accounts"))
+			.anyMatch(p -> p.getFileName().toString().startsWith("555.redo-")));
+	}
+
 	static TradeRecord open(String id, int slot, long total, long filled, long at)
 	{
 		return TradeRecord.builder().id(id).account(null).itemId(1333).buy(true).slot(slot).offerPrice(15_000L).totalQty(total)
