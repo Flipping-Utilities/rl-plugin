@@ -36,7 +36,7 @@ import java.util.stream.Stream;
  * format): one append-only file per account, with in-memory offsets per item, per arrival month and for choices, so
  * the engine's loads read only what they need and nothing of the journal stays on the heap.
  */
-final class FileTestStore implements LedgerStore
+public final class FileTestStore implements LedgerStore
 {
 	private final Path dir;
 	private final Map<String, Journal> journals = new HashMap<>();
@@ -88,7 +88,7 @@ final class FileTestStore implements LedgerStore
 		}
 	}
 
-	FileTestStore(Path dir) throws IOException
+	public FileTestStore(Path dir) throws IOException
 	{
 		this.dir = dir;
 		Files.createDirectories(dir);
@@ -380,7 +380,7 @@ final class FileTestStore implements LedgerStore
 	}
 
 	/** Bytes of the journal (report). */
-	synchronized long journalBytes(String account)
+	public synchronized long journalBytes(String account)
 	{
 		Journal j = journals.get(account);
 		return j == null ? 0 : j.size;
