@@ -51,7 +51,7 @@ public final class FillCoalescer
 	/** Extra key on a trade closed because the login snapshot showed its slot holding something else. */
 	public static final String UNOBSERVED = "unobs";
 
-	private final AccountStore store;
+	private final FactLog store;
 	private final long flushIntervalMs;
 	private final Map<String, Pending> pending = new LinkedHashMap<>();
 
@@ -83,12 +83,23 @@ public final class FillCoalescer
 
 	public FillCoalescer(AccountStore store)
 	{
-		this(store, HOUR);
+		this(FactLog.of(store), HOUR);
 	}
 
 	public FillCoalescer(AccountStore store, long flushIntervalMs)
 	{
-		this.store = store;
+		this(FactLog.of(store), flushIntervalMs);
+	}
+
+	/** Over another fact log (the player's inbox in front of the journal, docs/v2/multi-client.md). */
+	public FillCoalescer(FactLog log)
+	{
+		this(log, HOUR);
+	}
+
+	public FillCoalescer(FactLog log, long flushIntervalMs)
+	{
+		this.store = log;
 		this.flushIntervalMs = flushIntervalMs;
 	}
 

@@ -20,6 +20,9 @@ import net.runelite.client.util.Filepath;
  * {@code lots.json} and {@code slots.json}. The OS releases it when the process dies, even on a hard kill.</li>
  * <li><b>guard</b> (byte 1): every append holds it shared for the duration of one write; sealing, compaction and tail
  * repair hold it exclusive. So a compaction can never race an append (the PoC lost 42% of appends without it).</li>
+ * <li><b>player</b> (byte 2, exclusive, {@code tryLock}): the client where the account is logged in now. Only it
+ * observes the account's GE offers, writes {@code slots.json}, {@code session.json} and the account's inbox
+ * (docs/v2/multi-client.md). Released at logout, or by the OS when the process dies.</li>
  * </ul>
  * Java refuses two overlapping locks on one file inside one JVM, so there is one instance per folder per JVM
  * ({@link #acquire}), with an in-process read/write lock in front of the guard.
@@ -37,6 +40,10 @@ public final class AccountLock implements AutoCloseable
 	private int refs;
 	private FileLock lease;
 	private Object leaseOwner;
+	private FileLock player;
+	private Object playerOwner;
+	/** Byte of the player lease. */
+	static final int PLAYER_BYTE = 2;
 	private FileLock sharedGuard;
 	private int sharedHolders;
 
@@ -117,6 +124,71 @@ public final class AccountLock implements AutoCloseable
 			}
 			lease = null;
 			leaseOwner = null;
+		}
+	}
+
+	/**
+	 * Tries to take the player lease (byte 2) for {@code owner}: true if {@code owner} holds it afterwards. Another
+	 * owner in this JVM, or another process, holding it makes this return false.
+	 */
+	public synchronized boolean tryPlayer(Object owner) throws IOException
+	{
+		if (player != null)
+		{
+			return playerOwner == owner;
+		}
+		try
+		{
+			FileLock l = channel.tryLock(PLAYER_BYTE, 1, false);
+			if (l == null)
+			{
+				return false;
+			}
+			player = l;
+			playerOwner = owner;
+			return true;
+		}
+		catch (OverlappingFileLockException e)
+		{
+			return false;
+		}
+	}
+
+	public synchronized boolean holdsPlayer(Object owner)
+	{
+		return player != null && playerOwner == owner;
+	}
+
+	public synchronized void releasePlayer(Object owner)
+	{
+		if (player != null && playerOwner == owner)
+		{
+			try
+			{
+				player.release();
+			}
+			catch (IOException e)
+			{
+				log.debug("couldn't release the player lease", e);
+			}
+			player = null;
+			playerOwner = null;
+		}
+	}
+
+	/**
+	 * Test hook for a process that dies: the leases {@code owner} holds go, as the OS drops them on a hard kill.
+	 * Nothing is saved.
+	 */
+	public synchronized void dropForTest(Object owner)
+	{
+		if (leaseOwner == owner)
+		{
+			releaseLease(owner);
+		}
+		if (playerOwner == owner)
+		{
+			releasePlayer(owner);
 		}
 	}
 

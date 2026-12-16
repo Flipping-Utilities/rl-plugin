@@ -245,6 +245,22 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
+	 * A follower (another client holds the lease): reads account.json again when the writer changed it since this
+	 * store read it (migration state, v1 cursor, confirmation). Health counters of this session are kept.
+	 *
+	 * @return whether it was read again
+	 */
+	public boolean refreshState()
+	{
+		if (lock.holdsLease(this) || java.util.Arrays.equals(stateStamp, stamp(STATE_FILE)))
+		{
+			return false;
+		}
+		loadState(false);
+		return true;
+	}
+
+	/**
 	 * The runtime follows this account (another client writes it, or this one let it go): helpers that take the lease
 	 * quietly when it is free (the engine saving derived state) must not, or a client that just let the account go
 	 * would take it straight back (review B1).
@@ -264,6 +280,75 @@ public final class AccountStore implements AutoCloseable
 	public void releaseLease()
 	{
 		lock.releaseLease(this);
+	}
+
+	/**
+	 * Takes the player lease (the client where the account is logged in: GE offers, {@code slots.json},
+	 * {@code session.json}, the inbox). Independent of the writer lease.
+	 */
+	public boolean tryAcquirePlayer() throws IOException
+	{
+		return lock.tryPlayer(this);
+	}
+
+	public boolean holdsPlayer()
+	{
+		return lock.holdsPlayer(this);
+	}
+
+	public void releasePlayer()
+	{
+		lock.releasePlayer(this);
+	}
+
+	/** Test hook: this store's leases go without saving anything, as when its process is killed. */
+	public void crashForTest()
+	{
+		lock.dropForTest(this);
+	}
+
+	/**
+	 * Writes a whole file the player lease holder owns ({@code slots.json}, {@code session.json}): tmp + atomic
+	 * replace, fsync'd when {@code durable}.
+	 */
+	public void writePlayerFile(String name, byte[] data, boolean durable) throws IOException
+	{
+		if (!lock.holdsPlayer(this))
+		{
+			throw new IllegalStateException("the player lease of account " + accountHash + " isn't held");
+		}
+		requireWritable();
+		if (Months.parseFileName(name) != null || name.equals(STATE_FILE) || name.equals(STATE_BACKUP)
+			|| name.equals(INDEX_FILE) || name.equals(AccountLock.FILE))
+		{
+			throw new IllegalArgumentException(name + " is managed by the store");
+		}
+		AtomicFiles.write(dir, name, data, durable && options.isFsync());
+	}
+
+	/**
+	 * A store that doesn't hold the writer lease reads index.json again when the writer changed it (a seal): stream
+	 * offsets of a month's plain journal start where the writer's latest seal ended, and a stale index put them where
+	 * an older one did (a follower read mid-line, an appender returned wrong positions or read a deleted plain file:
+	 * the flaky {@code ConcurrencyTest}). Call it under the guard, so no seal runs between the check and the read.
+	 * Positions already followed are stream offsets and stay valid.
+	 */
+	private void followIndex()
+	{
+		if (lock.holdsLease(this))
+		{
+			return;
+		}
+		long[] now = stamp(INDEX_FILE);
+		if (!java.util.Arrays.equals(indexStamp, now))
+		{
+			loadIndex();
+			synchronized (plainIdx)
+			{
+				plainIdx.clear();
+			}
+			monthFilesChanged();
+		}
 	}
 
 	private void requireLease()
@@ -592,10 +677,8 @@ public final class AccountStore implements AutoCloseable
 			}
 		}
 		c = new MonthFiles(new ArrayList<>(set), sealed, plain);
-		if (holdsLease())
-		{
-			monthFiles = c;
-		}
+		// followers keep it too: poll() lists again, and a changed index.json (a seal) forgets it
+		monthFiles = c;
 		return c;
 	}
 
@@ -633,6 +716,7 @@ public final class AccountStore implements AutoCloseable
 	{
 		try (AccountLock.Held ignored = lock.shared())
 		{
+			followIndex();
 			Filepath plain = dir.joinSegment(Months.plainName(m));
 			if (plain.exists())
 			{
@@ -760,6 +844,7 @@ public final class AccountStore implements AutoCloseable
 		long[] offsets = new long[lines.size()];
 		try (AccountLock.Held ignored = lock.exclusive())
 		{
+			followIndex();
 			boolean created = !f.exists();
 			long size = created ? 0 : f.size();
 			if (size > 0 && lastByte(f, size) != '\n')
@@ -1080,6 +1165,7 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public void loadHot(YearMonth fromMonth, Sink sink) throws IOException
 	{
+		followIndex();
 		tailing = true;
 		for (YearMonth m : months())
 		{
@@ -1110,6 +1196,7 @@ public final class AccountStore implements AutoCloseable
 	/** Loads the last {@code n} arrival months (n = 2: current + previous) and starts tailing them. */
 	public List<JournalEntry> loadRecent(int n) throws IOException
 	{
+		followIndex();
 		tailing = true;
 		YearMonth first = Months.of(options.now()).minusMonths(n - 1);
 		List<JournalEntry> out = new ArrayList<>();
@@ -1143,6 +1230,7 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public void loadItem(int itemId, YearMonth from, Sink sink) throws IOException
 	{
+		followIndex();
 		for (YearMonth m : months())
 		{
 			if (from != null && m.isBefore(from))
@@ -1190,6 +1278,7 @@ public final class AccountStore implements AutoCloseable
 	/** Every entry of the arrival months {@code [from, to]}, in order. */
 	public void loadMonths(YearMonth from, YearMonth to, Sink sink) throws IOException
 	{
+		followIndex();
 		for (YearMonth m : months())
 		{
 			if (!m.isBefore(from) && !m.isAfter(to))
@@ -1212,6 +1301,7 @@ public final class AccountStore implements AutoCloseable
 	/** {@link #loadSettling(YearMonth, YearMonth, long, Sink)} for transactions closed in {@code [closedFromMs, closedBeforeMs)}. */
 	public void loadSettling(YearMonth from, YearMonth to, long closedFromMs, long closedBeforeMs, Sink sink) throws IOException
 	{
+		followIndex();
 		for (YearMonth m : months())
 		{
 			if (m.isBefore(from) || m.isAfter(to))
@@ -1239,6 +1329,7 @@ public final class AccountStore implements AutoCloseable
 	/** The whole journal, in order. */
 	public void loadAll(Sink sink) throws IOException
 	{
+		followIndex();
 		for (YearMonth m : months())
 		{
 			scanMonth(m, sink);
@@ -1467,6 +1558,7 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public void loadItems(java.util.Set<Integer> itemIds, Sink sink) throws IOException
 	{
+		followIndex();
 		for (YearMonth m : months())
 		{
 			MonthIndex idx = sealedIndex.get(m);
@@ -1569,6 +1661,15 @@ public final class AccountStore implements AutoCloseable
 		List<JournalEntry> out = new ArrayList<>();
 		boolean first = !tailing;
 		tailing = true;
+		if (!holdsLease())
+		{
+			// a follower lists the folder once per poll (another client may have created or sealed a month)
+			monthFilesChanged();
+			try (AccountLock.Held ignored = lock.shared())
+			{
+				followIndex();
+			}
+		}
 		for (YearMonth m : months())
 		{
 			Filepath plain = dir.joinSegment(Months.plainName(m));
@@ -1578,6 +1679,7 @@ public final class AccountStore implements AutoCloseable
 			long end;
 			try (AccountLock.Held ignored = lock.shared())
 			{
+				followIndex();
 				long base = plain.exists() ? streamBase(m, plain) : -1;
 				if (tp == null && first)
 				{
@@ -2117,7 +2219,7 @@ public final class AccountStore implements AutoCloseable
 	private long mergedPrefix(YearMonth m, Filepath plain) throws IOException
 	{
 		MonthIndex idx = sealedIndex.get(m);
-		if (idx == null || idx.mergedPlainBytes < 0)
+		if (idx == null || idx.mergedPlainBytes < 0 || !plain.exists())
 		{
 			return 0;
 		}
