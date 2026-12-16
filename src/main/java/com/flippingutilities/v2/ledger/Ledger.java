@@ -1202,6 +1202,9 @@ public final class Ledger
 			// FIFO node: q units of its own item, causal to the sale
 			Book b = book(rb.sale.book.scope, n.getItemId());
 			OKey at = rb.sale.key;
+			// the recipe uses the ingredient at the sale: a late ingredient fact before it must recalculate (review B3)
+			b.consumedTo = OKey.max(b.consumedTo, at);
+			b.lastOutflow = OKey.max(b.lastOutflow, at);
 			List<Tx.L> legs = fifo(b, Pool.FLIP, n.getQty(), at, null);
 			long got = 0;
 			for (Tx.L l : legs)
@@ -2189,7 +2192,7 @@ public final class Ledger
 
 	private void recomputeLastOutflow(Book b)
 	{
-		OKey last = b.floor;
+		OKey last = OKey.max(b.floor, b.consumedTo);
 		for (Iterator<Src> it = b.srcs.descendingIterator(); it.hasNext(); )
 		{
 			Src s = it.next();
