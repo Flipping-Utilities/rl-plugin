@@ -19,6 +19,12 @@ import com.flippingutilities.v2.ui.SidebarPanel;
 import com.flippingutilities.v2.ui.SidebarSources;
 import com.flippingutilities.v2.ui.SidebarViewState;
 import com.flippingutilities.v2.ui.v1.V1SidebarSource;
+import com.flippingutilities.v2.migration.MigrationBuild;
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.runtime.LedgerSidebarSource;
+import com.flippingutilities.v2.runtime.V2Runtime;
+import com.flippingutilities.v2.ui.MigrationWizard;
 import java.awt.Dimension;
 import java.time.Clock;
 import java.time.ZoneId;
@@ -49,6 +55,11 @@ final class SidebarV2
 	private JDialog loginModal;
 	private JDialog dataModal;
 	private DataScreen dataScreen;
+	private JDialog migrationModal;
+	private MigrationWizard wizard;
+	/** Item names from the loaded 1.x histories (the item manager's compositions need the client thread). */
+	private final Map<Integer, String> names = new java.util.concurrent.ConcurrentHashMap<>();
+	private volatile long namesBuiltAt;
 
 	SidebarV2(FlippingPlugin plugin, ConfigManager configManager, LoginPanel loginPanel)
 	{
@@ -79,15 +90,51 @@ final class SidebarV2
 			plugin::getCurrentWikiDataSource, wiki,
 			base -> new PapiMarketSource(plugin.getHttpClient(), plugin.gson, base, Clock.systemUTC(), liveQuotes));
 
+		LedgerSidebarSource ledger = new LedgerSidebarSource(this::runtime, new LedgerHost(v1), this::itemName);
 		SidebarSources sources = SidebarSources.builder()
-			.live(v1).ledger(v1).actions(v1)
+			.live(v1).ledger(ledger).actions(ledger).migration(ledger)
 			.catalog(new RuneLiteItemCatalog(plugin.getItemManager()))
 			.market(market)
 			.icons(ItemIcons.of(plugin.getItemManager()))
-			.version(v1::version)
+			.version(() ->
+			{
+				V2Runtime r = runtime();
+				return v1.version() * 31 + (r == null ? 0 : r.version());
+			})
 			.build();
 		SidebarController ctl = new SidebarController(sources, state, this::save, worker, SwingUtilities::invokeLater);
 		panel = new SidebarPanel(ctl, new Host(loginPanel));
+	}
+
+	private V2Runtime runtime()
+	{
+		V2Integration v2 = plugin.v2();
+		return v2 == null ? null : v2.runtime();
+	}
+
+	private String itemName(int itemId)
+	{
+		String n = names.get(itemId);
+		if (n == null && System.currentTimeMillis() - namesBuiltAt > 10_000)
+		{
+			namesBuiltAt = System.currentTimeMillis();
+			DataHandler data = plugin.getDataHandler();
+			if (data != null)
+			{
+				for (AccountData a : new java.util.ArrayList<>(data.viewAllAccountData()))
+				{
+					for (com.flippingutilities.model.FlippingItem item : new java.util.ArrayList<>(a.getTrades()))
+					{
+						if (item.getItemName() != null && !item.getItemName().isEmpty())
+						{
+							names.putIfAbsent(item.getItemId(), item.getItemName());
+						}
+					}
+				}
+			}
+			n = names.get(itemId);
+		}
+		return n;
 	}
 
 	PluginPanel panel()
@@ -189,6 +236,91 @@ final class SidebarV2
 		}
 	}
 
+	/** What the ledger-backed source needs from the plugin (the 1.x adapter serves accounts still on 1.x). */
+	private final class LedgerHost implements LedgerSidebarSource.Host
+	{
+		private final V1SidebarSource v1;
+
+		LedgerHost(V1SidebarSource v1)
+		{
+			this.v1 = v1;
+		}
+
+		@Override
+		public com.flippingutilities.v2.ui.model.LedgerSource v1Ledger()
+		{
+			return v1;
+		}
+
+		@Override
+		public com.flippingutilities.v2.ui.model.SidebarActions v1Actions()
+		{
+			return v1;
+		}
+
+		@Override
+		public LiveSnapshot live()
+		{
+			return plugin.getLiveLoop().snapshot();
+		}
+
+		@Override
+		public Long hiddenBefore(String accountId)
+		{
+			return state.getHiddenBefore().get(accountId);
+		}
+
+		@Override
+		public ZoneId zone()
+		{
+			return ZoneId.systemDefault();
+		}
+
+		@Override
+		public boolean whatsNewSeen()
+		{
+			return SidebarViewState.WHATS_NEW_VERSION.equals(state.getWhatsNewSeen());
+		}
+	}
+
+	/** The wizard over the running runtime (the window polls it). */
+	private final class WizardModel implements MigrationWizard.Model
+	{
+		@Override
+		public Map<String, MigrationStatus> statuses()
+		{
+			V2Runtime r = runtime();
+			return r == null ? Collections.emptyMap() : new java.util.LinkedHashMap<>(r.statuses());
+		}
+
+		@Override
+		public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn)
+		{
+			V2Runtime r = runtime();
+			if (r != null)
+			{
+				r.apply(file, mode, carryIn);
+			}
+		}
+
+		@Override
+		public void retry(String file)
+		{
+			V2Runtime r = runtime();
+			if (r != null)
+			{
+				r.retry(file);
+			}
+		}
+
+		@Override
+		public long version()
+		{
+			V2Runtime r = runtime();
+			return r == null ? 0 : r.version();
+		}
+	}
+
 	/** Profile button, settings and the classic switch. */
 	private final class Host implements SidebarHost
 	{
@@ -241,6 +373,28 @@ final class SidebarV2
 			dataModal.pack();
 			dataModal.setLocationRelativeTo(panel);
 			dataModal.setVisible(true);
+		}
+
+		@Override
+		public void openMigration(String accountId)
+		{
+			V2Runtime r = runtime();
+			if (r == null)
+			{
+				return;
+			}
+			MigrationStatus s = accountId == null ? null : r.statusOf(accountId);
+			if (migrationModal == null)
+			{
+				wizard = new MigrationWizard(new WizardModel(), SidebarV2.this::itemName);
+				wizard.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 60, 640));
+				migrationModal = UIUtilities.createModalFromPanel(panel, wizard);
+				migrationModal.setTitle("Flipping Utilities: set up 2.0");
+			}
+			wizard.open(s == null ? null : s.getV1File());
+			migrationModal.pack();
+			migrationModal.setLocationRelativeTo(panel);
+			migrationModal.setVisible(true);
 		}
 
 		@Override

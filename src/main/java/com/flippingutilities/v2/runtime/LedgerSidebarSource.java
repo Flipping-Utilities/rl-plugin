@@ -96,20 +96,37 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		boolean whatsNewSeen();
 	}
 
-	private final V2Runtime runtime;
+	private final Supplier<V2Runtime> runtimes;
 	private final Host host;
 	private final IntFunction<String> names;
 
 	public LedgerSidebarSource(V2Runtime runtime, Host host, IntFunction<String> names)
 	{
-		this.runtime = runtime;
+		this(() -> runtime, host, names);
+	}
+
+	/** {@code runtimes}: the runtime of the loaded game root, or null (classic sidebar, 2.0 off or not started). */
+	public LedgerSidebarSource(Supplier<V2Runtime> runtimes, Host host, IntFunction<String> names)
+	{
+		this.runtimes = runtimes;
 		this.host = host;
 		this.names = names;
 	}
 
+	private V2Runtime runtime()
+	{
+		V2Runtime r = runtimes.get();
+		if (r == null)
+		{
+			throw new IllegalStateException("2.0 isn't running");
+		}
+		return r;
+	}
+
 	private boolean onLedger(AccountScope scope)
 	{
-		if (!runtime.ready().isDone() || runtime.ready().isCompletedExceptionally())
+		V2Runtime runtime = runtimes.get();
+		if (runtime == null || !runtime.ready().isDone() || runtime.ready().isCompletedExceptionally())
 		{
 			return false;
 		}
@@ -177,7 +194,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			return host.v1Ledger().profit(scope, period, nowMs);
 		}
-		LedgerEngine engine = runtime.engine();
+		LedgerEngine engine = runtime().engine();
 		Set<String> accts = accounts(scope);
 		Long hidden = hidden(scope);
 		Period.Range range = period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden);
@@ -198,7 +215,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 				.build());
 		}
 		PeriodTotals.Row flips = t.getByKind().get(TxKind.FLIP);
-		LedgerSnapshot snap = runtime.snapshot();
+		LedgerSnapshot snap = runtime().snapshot();
 		long atCost = 0;
 		Long ifSold = 0L;
 		LiveSnapshot live = host.live();
@@ -332,7 +349,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			return host.v1Ledger().holdings(scope, nowMs);
 		}
-		LedgerSnapshot snap = runtime.snapshot();
+		LedgerSnapshot snap = runtime().snapshot();
 		LiveSnapshot live = host.live();
 		Map<String, String> accountNames = accountNames();
 		List<HoldingRow> rows = new ArrayList<>();
@@ -385,7 +402,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			return host.v1Ledger().item(scope, itemId, query, nowMs);
 		}
-		LedgerEngine engine = runtime.engine();
+		LedgerEngine engine = runtime().engine();
 		Long hidden = hidden(scope);
 		Period period = query.getPeriod();
 		Period.Range range = period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden);
@@ -393,7 +410,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		List<HistoryEntry> all = new ArrayList<>();
 		List<ItemPageSnapshot.ChartFill> fills = new ArrayList<>();
 		long periodProfit = 0;
-		LedgerSnapshot snap = runtime.snapshot();
+		LedgerSnapshot snap = runtime().snapshot();
 		long held = 0;
 		long cost = 0;
 		Map<MoveTarget, Long> byType = new EnumMap<>(MoveTarget.class);
@@ -573,7 +590,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			return Collections.emptyList();
 		}
-		LedgerPosition p = runtime.snapshot().position(k[0], Integer.parseInt(k[1]));
+		LedgerPosition p = runtime().snapshot().position(k[0], Integer.parseInt(k[1]));
 		if (p == null)
 		{
 			return Collections.emptyList();
@@ -597,7 +614,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			}
 			long n = Math.min(left, u.qty());
 			out.add(op.apply(DecisionRecord.builder().id(UUID.randomUUID().toString()).account(account)
-				.type(DecisionType.EDIT).ref(u.ref).from(u.from).to(u.from + n).madeAt(runtime.options().now())
+				.type(DecisionType.EDIT).ref(u.ref).from(u.from).to(u.from + n).madeAt(runtime().options().now())
 				.origin(Origin.USER)).build());
 			left -= n;
 		}
@@ -680,7 +697,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			for (DecisionRecord d : ds)
 			{
-				Preview p = runtime.engine().apply(account, d, item).join();
+				Preview p = runtime().engine().apply(account, d, item).join();
 				delta += p.getProfitDelta();
 				applied.add(d);
 			}
@@ -702,8 +719,8 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			DecisionRecord d = applied.get(i);
 			try
 			{
-				runtime.engine().apply(account, d.toBuilder().revertedAt(runtime.options().now())
-					.modifiedAt(runtime.options().now()).build(), item).join();
+				runtime().engine().apply(account, d.toBuilder().revertedAt(runtime().options().now())
+					.modifiedAt(runtime().options().now()).build(), item).join();
 			}
 			catch (RuntimeException e)
 			{
@@ -748,7 +765,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 	/** The transaction a history key names (its id), among the item's saved transactions of the account. */
 	private TransactionRecord tx(String account, int itemId, String id)
 	{
-		for (TransactionRecord x : join(runtime.engine().itemHistory(account, itemId)).getTransactions())
+		for (TransactionRecord x : join(runtime().engine().itemHistory(account, itemId)).getTransactions())
 		{
 			if (x.getId().equals(id))
 			{
@@ -777,7 +794,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		Preview p;
 		try
 		{
-			p = runtime.engine().preview(account, d, itemId).join();
+			p = runtime().engine().preview(account, d, itemId).join();
 		}
 		catch (RuntimeException e)
 		{
@@ -799,7 +816,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		com.flippingutilities.v2.model.Leg out = x.getOutputs().get(0);
 		return DecisionRecord.builder().id(UUID.randomUUID().toString()).account(account).type(DecisionType.EDIT)
 			.op(reverseNow ? DecisionOp.SWAP_REGULAR : DecisionOp.SWAP_REVERSE).ref(out.getRef()).from(out.getFrom())
-			.to(out.getTo()).madeAt(runtime.options().now()).origin(Origin.USER).build();
+			.to(out.getTo()).madeAt(runtime().options().now()).origin(Origin.USER).build();
 	}
 
 	@Override
@@ -824,8 +841,12 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 	@Override
 	public FirstRunState firstRun(AccountScope scope)
 	{
+		if (runtimes.get() == null)
+		{
+			return FirstRunState.NONE;
+		}
 		boolean whatsNew = !host.whatsNewSeen();
-		MigrationStatus s = scope.isAll() ? null : runtime.statusOf(scope.getAccountId());
+		MigrationStatus s = scope.isAll() ? null : runtime().statusOf(scope.getAccountId());
 		if (scope.isAll())
 		{
 			// the banner of "All accounts" sums the upgraded, unconfirmed accounts
@@ -833,7 +854,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			long v2 = 0;
 			boolean anyUnconfirmed = false;
 			boolean large = false;
-			for (MigrationStatus m : runtime.statuses().values())
+			for (MigrationStatus m : runtime().statuses().values())
 			{
 				if (m.getState() == MigrationStatus.State.MIGRATED)
 				{
@@ -862,19 +883,23 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 	@Override
 	public ActionResult retry(AccountScope scope)
 	{
-		MigrationStatus s = scope.isAll() ? null : runtime.statusOf(scope.getAccountId());
+		MigrationStatus s = scope.isAll() || runtimes.get() == null ? null : runtime().statusOf(scope.getAccountId());
 		if (s == null || s.getState() != MigrationStatus.State.FAILED)
 		{
 			return ActionResult.failed("Nothing to retry");
 		}
-		runtime.retry(s.getV1File());
+		runtime().retry(s.getV1File());
 		return ActionResult.done("Building the ledger again", null);
 	}
 
 	@Override
 	public ActionResult confirm(AccountScope scope)
 	{
-		int n = runtime.confirm(scope.isAll() ? null : scope.getAccountId()).join();
+		if (runtimes.get() == null)
+		{
+			return ActionResult.failed("Nothing to confirm");
+		}
+		int n = runtime().confirm(scope.isAll() ? null : scope.getAccountId()).join();
 		if (n == 0)
 		{
 			return ActionResult.failed("Nothing to confirm");

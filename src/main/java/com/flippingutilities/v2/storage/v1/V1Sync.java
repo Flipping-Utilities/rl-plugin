@@ -63,6 +63,8 @@ public final class V1Sync
 	private final Gson gson;
 	/** Positions appended by the last re-import: they came from the file, so they aren't written back to it. */
 	private final Set<Long> fromFile = new HashSet<>();
+	/** Copies what only the running 1.x holds (slot timers, session time, sync marks) into the file being written. */
+	private java.util.function.Consumer<AccountData> overlay;
 
 	/**
 	 * @param gameRoot folder holding the v1 file (the plugin directory, or its hardcore folder)
@@ -73,6 +75,23 @@ public final class V1Sync
 		this.store = store;
 		this.gameRoot = gameRoot;
 		this.gson = gson;
+	}
+
+	/**
+	 * While 2.0 writes the file, 1.x doesn't: what 1.x alone keeps up to date (slot timers, session time, its
+	 * osrs.cloud sync marks) is copied in before each write so it isn't frozen at the upgrade.
+	 */
+	public void setOverlay(java.util.function.Consumer<AccountData> overlay)
+	{
+		this.overlay = overlay;
+	}
+
+	/** Points the link at a renamed file ({@code <rsn>.json}, the same content under the account's new name). */
+	public void relink(String newFileName) throws IOException
+	{
+		JsonObject v1 = store.state().v1();
+		v1.addProperty("file", newFileName);
+		store.saveState();
 	}
 
 	/** True while a v1 file is linked and the migration isn't confirmed. */
@@ -165,6 +184,17 @@ public final class V1Sync
 			return false;
 		}
 		apply(data, new ArrayList<>(changed.values()), displayName());
+		if (overlay != null)
+		{
+			try
+			{
+				overlay.accept(data);
+			}
+			catch (RuntimeException e)
+			{
+				log.warn("couldn't copy 1.x session fields into {}", fileName(), e);
+			}
+		}
 		data.setLastStoredAt(Instant.now());
 		new TradePersister(gson, gameRoot).writeToFile(baseName(), data);
 		fromFile.clear();

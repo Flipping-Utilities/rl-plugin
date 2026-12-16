@@ -179,6 +179,8 @@ public class FlippingPlugin extends Plugin {
     private MasterPanel masterPanel;
     /** The 2.0 sidebar (W5); the nav button shows it unless "Classic sidebar" is on. */
     private SidebarV2 sidebarV2;
+    /** 2.0's ledger and the upgrade of the v1 files (W3); off with the classic sidebar. */
+    private V2Integration v2;
     @Getter
     private GeHistoryTabPanel geHistoryTabPanel;
     private LoginPanel loginPanel;
@@ -330,6 +332,7 @@ public class FlippingPlugin extends Plugin {
 
         masterPanel = new MasterPanel(this, flippingPanel, statPanel, slotsPanel, loginPanel);
         masterPanel.addView(geHistoryTabPanel, "ge history");
+        v2 = new V2Integration(this);
         sidebarV2 = new SidebarV2(this, configManager, loginPanel);
         navButton = buildNavButton();
         clientToolbar.addNavigation(navButton);
@@ -361,6 +364,7 @@ public class FlippingPlugin extends Plugin {
             //each step is guarded so a failure doesn't drop the invokeLater task, which would leave
             //the account selector empty (an empty selector crashes every paint of the panel)
             Safely.run("loading data on startup", () -> selfCheckMetrics.time(SelfCheckMetrics.V1_LOAD, dataHandler::loadData));
+            Safely.run("starting 2.0", () -> v2.start(currentDataDirectory(), currentGame()));
             Safely.run("feeding the live loop", liveLoop::reloadAll);
             Safely.run("setting up the account selector dropdown", () ->
                 masterPanel.setupAccSelectorDropdown(dataHandler.getCurrentAccounts()));
@@ -440,6 +444,10 @@ public class FlippingPlugin extends Plugin {
             v1SaveTask.cancel(true);
             v1SaveTask = null;
         }
+        if (v2 != null) {
+            //2.0 writes the files of upgraded accounts one last time; 1.x saves the others below
+            Safely.run("stopping 2.0", v2::stopDiscarding);
+        }
         if (dataHandler != null) {
             //the plugin is unregistered from the event bus when it is disabled, so
             //onClientShutdown will no longer fire for it; store unsaved trades now
@@ -471,6 +479,29 @@ public class FlippingPlugin extends Plugin {
 
     SidebarV2 sidebarV2() {
         return sidebarV2;
+    }
+
+    V2Integration v2() {
+        return v2;
+    }
+
+    /** The loaded history folder: the plugin directory, or its hardcore folder. */
+    Filepath currentDataDirectory() {
+        try {
+            Filepath directory = getPluginDirectory();
+            return hardcoreDataLoaded ? directory.joinSegment(HARDCORE_DATA_FOLDER) : directory;
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** An offer held while 2.0 handed files back, now going through the 1.x pipeline (client thread). */
+    void replayOfferEvent(OfferEvent offerEvent) {
+        if (currentlyLoggedInAccount == null) {
+            eventsReceivedBeforeFullLogin.add(offerEvent);
+            return;
+        }
+        newOfferEventPipelineHandler.onNewOfferEvent(offerEvent);
     }
 
     //called when the X button on the client is pressed
@@ -555,6 +586,8 @@ public class FlippingPlugin extends Plugin {
     private void switchTradeHistory(boolean hardcore) throws IOException {
         log.info("switching to the {} trade history", hardcore ? "hardcore" : "regular");
         TradePersister newPersister = createTradePersister(hardcore);
+        //2.0 runs over one folder: it writes the files it owns there and stops before 1.x saves the rest
+        v2.stopDiscarding();
         dataHandler.storeData();
 
         boolean watchingDirectory = cacheUpdaterJob != null;
@@ -572,6 +605,7 @@ public class FlippingPlugin extends Plugin {
         updateSinceLastRecipeFlipGroupAccountWideBuild = true;
         accountCurrentlyViewed = ACCOUNT_WIDE;
         masterPanel.setupAccSelectorDropdown(new HashSet<>(dataHandler.getCurrentAccounts()));
+        Safely.run("starting 2.0", () -> v2.start(currentDataDirectory(), currentGame()));
 
         if (watchingDirectory) {
             startCacheUpdaterJob();
@@ -642,7 +676,9 @@ public class FlippingPlugin extends Plugin {
         String previousName = dataHandler.findAccountNameById(accountId);
         if (previousName != null && !previousName.equals(displayName) && !dataHandler.getCurrentAccounts().contains(displayName)) {
             //same account (same account hash) under a new rsn: keep its history under the new name
-            dataHandler.renameAccount(previousName, displayName);
+            if (!v2.onRename(accountId, previousName, displayName)) {
+                dataHandler.renameAccount(previousName, displayName);
+            }
             SwingUtilities.invokeLater(() -> {
                 masterPanel.getAccountSelector().removeItem(previousName);
                 masterPanel.getAccountSelector().addItem(displayName);
@@ -659,6 +695,7 @@ public class FlippingPlugin extends Plugin {
         }
 
         recordAccountId(displayName, accountId);
+        v2.onLogin(accountId, displayName);
 
         loginTickCount = client.getTickCount();
         currentlyLoggedInAccount = displayName;
@@ -728,6 +765,7 @@ public class FlippingPlugin extends Plugin {
         }
         slotTimersTask = null;
         currentlyLoggedInAccount = null;
+        v2.onLogout();
         masterPanel.revertToSafeDisplay();
         liveLoop.onLogout();
         osrsCloud.syncSoon();
@@ -926,6 +964,10 @@ public class FlippingPlugin extends Plugin {
         }
         String displayNameOfChangedAcc = fileName.substring(0, fileName.length() - ".json".length());
 
+        if (dataHandler.wasWrittenBy2(displayNameOfChangedAcc)) {
+            log.debug("not reloading data for {}: 2.0 just wrote it", displayNameOfChangedAcc);
+            return;
+        }
         if (displayNameOfChangedAcc.equals(dataHandler.thisClientLastStored)) {
             log.debug("not reloading data for {} into the cache as this client was the last one to store it", displayNameOfChangedAcc);
             dataHandler.thisClientLastStored = null;
@@ -1579,6 +1621,20 @@ public class FlippingPlugin extends Plugin {
             recipeCatalogService.refresh(false);
         }
         liveLoop.onConfigChanged();
+        if ("classicSidebar".equals(event.getKey()) && v2 != null) {
+            if (config.classicSidebar()) {
+                //1.x writes every file again, from the files 2.0 wrote last (offers pause meanwhile)
+                v2.stopKeepingSession();
+            }
+            else {
+                clientThread.invokeLater(() -> {
+                    Safely.run("starting 2.0", () -> v2.start(currentDataDirectory(), currentGame()));
+                    if (currentlyLoggedInAccount != null) {
+                        v2.onLogin(accountIdOf(client.getAccountHash()), currentlyLoggedInAccount);
+                    }
+                });
+            }
+        }
         if ("classicSidebar".equals(event.getKey()) && navButton != null) {
             SwingUtilities.invokeLater(() -> {
                 clientToolbar.removeNavigation(navButton);

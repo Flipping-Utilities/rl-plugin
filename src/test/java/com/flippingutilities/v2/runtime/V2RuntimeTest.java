@@ -130,6 +130,12 @@ public class V2RuntimeTest
 			}
 
 			@Override
+			public void v1Fields(String displayName, AccountData target)
+			{
+				target.setAccumulatedSessionTimeMillis(4242);
+			}
+
+			@Override
 			public SelfCheckMetrics metrics()
 			{
 				return metrics;
@@ -308,6 +314,82 @@ public class V2RuntimeTest
 		Files.copy(corpus().resolve("Pak hem.json"), root.resolve("Broken.json"), StandardCopyOption.REPLACE_EXISTING);
 		rt.retry("Broken.json");
 		await("Broken.json", x -> x.getState() == MigrationStatus.State.WAITING);
+	}
+
+	@Test
+	public void anOpenOrderSeenUnderANewIdAfterARestartIsNotCountedTwice() throws Exception
+	{
+		seed("Pak hem");
+		start();
+		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
+		rt.onLogin("333", "Pak hem", now);
+		await("Pak hem.json", MigrationStatus::isUpgraded);
+		now += 60_000;
+		rt.observe("333", open("w3-open-a", 3, 100, 40, now), now, now, Quality.LIVE);
+		rt.onLogout("333");
+		rt.close();
+		rt = null;
+
+		// after a restart 1.x no longer holds the earlier snapshot (the file isn't written once confirmed): new id
+		now += 60_000;
+		start();
+		rt.onLogin("333", "Pak hem", now);
+		rt.observe("333", open("w3-open-b", 3, 100, 70, now), now, now, Quality.LIVE);
+		rt.onLogout("333");
+		long[] filled = {0, 0};
+		rt.read(() ->
+		{
+			rt.profile().account("333").loadAll(e ->
+			{
+				if (e.getRecord() instanceof com.flippingutilities.v2.model.FillRecord)
+				{
+					com.flippingutilities.v2.model.FillRecord f = (com.flippingutilities.v2.model.FillRecord) e.getRecord();
+					if (f.getTradeId().equals("w3-open-a"))
+					{
+						filled[0] += f.getQty();
+					}
+					if (f.getTradeId().equals("w3-open-b"))
+					{
+						filled[1] += f.getQty();
+					}
+				}
+			});
+			return null;
+		}).join();
+		assertEquals("the order's 70 units, once", 70, filled[0]);
+		assertEquals("no second order", 0, filled[1]);
+	}
+
+	@Test
+	public void aRenamedAccountTakesItsFileAlongAndKeepsTheSessionFields() throws Exception
+	{
+		seed("Pak hem");
+		start();
+		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
+		rt.onLogin("444", "Pak hem", now);
+		await("Pak hem.json", MigrationStatus::isUpgraded);
+		byte[] before = sha(root.resolve("Pak hem.json"));
+		assertTrue(rt.renamed("444", "Pak hem", "Pak hem 2").join());
+		assertFalse(Files.exists(root.resolve("Pak hem.json")));
+		assertTrue("moved byte for byte", MessageDigest.isEqual(before, sha(root.resolve("Pak hem 2.json"))));
+		assertFalse("only the file it holds", rt.renamed("444", "Pak hem", "Other").join());
+
+		now += 60_000;
+		rt.observe("444", trade("w3-renamed-buy", true, 2, 30_000, now), now, now, Quality.LIVE);
+		rt.onLogout("444");
+		rt.read(() -> null).join();
+		AccountData v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem 2.json")), GSON);
+		assertTrue("dual-write follows the new name", hasOffer(v1, "w3-renamed-buy"));
+		assertEquals("1.x's session fields copied in", 4242, v1.getAccumulatedSessionTimeMillis());
+		assertTrue(calls.contains("write Pak hem 2"));
+		assertTrue(rt.upgraded("444"));
+	}
+
+	static TradeRecord open(String id, int slot, long total, long filled, long at)
+	{
+		return TradeRecord.builder().id(id).account(null).itemId(1333).buy(true).slot(slot).offerPrice(15_000L).totalQty(total)
+			.filledQty(filled).spent(filled * 15_000).state(TradeState.ACTIVE).createdAt(at - 1000).updatedAt(at).source("plugin")
+			.build();
 	}
 
 	static TradeRecord trade(String id, boolean buy, long qty, long spent, long at)

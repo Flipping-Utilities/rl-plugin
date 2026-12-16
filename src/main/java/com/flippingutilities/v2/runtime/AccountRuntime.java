@@ -38,8 +38,8 @@ final class AccountRuntime
 	final boolean writer;
 	final FillCoalescer coalescer;
 	final V1Sync v1;
-	/** Display name of the linked v1 file ({@code <rsn>.json} without the extension), or null. */
-	final String v1Name;
+	/** Display name of the linked v1 file ({@code <rsn>.json} without the extension), or null. Ledger thread. */
+	String v1Name;
 	private final Filepath gameRoot;
 	private long lastV1Write;
 
@@ -122,7 +122,45 @@ final class AccountRuntime
 
 	List<LedgerRecord> observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
 	{
-		return writer ? coalescer.observe(t, atMin, atMax, q) : java.util.Collections.emptyList();
+		return writer ? coalescer.observe(continued(t), atMin, atMax, q) : java.util.Collections.emptyList();
+	}
+
+	/**
+	 * 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded history holds that
+	 * snapshot. After a restart it may not (the v1 file isn't written once confirmed, and only every few minutes
+	 * before), and a new id for an order already open here would count its fills twice. A snapshot with an unknown id
+	 * that matches the order active in its slot (same item, side and size, never less filled) continues that order.
+	 */
+	TradeRecord continued(TradeRecord t)
+	{
+		if (t.getSlot() == null)
+		{
+			return t;
+		}
+		TradeRecord match = null;
+		for (TradeRecord a : coalescer.activeTrades())
+		{
+			if (a == null)
+			{
+				continue;
+			}
+			if (a.getId().equals(t.getId()))
+			{
+				return t;
+			}
+			if (a.getState() == com.flippingutilities.v2.model.TradeState.ACTIVE && !a.isDeleted()
+				&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
+				&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent())
+			{
+				match = a;
+			}
+		}
+		if (match == null)
+		{
+			return t;
+		}
+		log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
+		return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
 	}
 
 	List<LedgerRecord> reconcileLogin(List<SlotSnapshot> slots, long loginAt) throws IOException

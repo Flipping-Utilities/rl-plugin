@@ -27,17 +27,20 @@ import java.util.function.Predicate;
  * Kept are left out, the way the sidebar counts them) and the session's profit is the ledger's. Slots, limits, prices
  * and the trade-level fields (last buy/sell, chart dots) stay the 1.x replay's, which reads the same trades.
  * <p>
+ * The live snapshot is keyed by 1.x display name, the ledger by account hash: {@code hashOf} maps an upgraded
+ * account's name to its hash (null while the account is on 1.x).
+ * <p>
  * Runs on the snapshot adapter's thread and only reads the engine's published snapshot (a volatile reference).
  */
 public final class LedgerLiveOverlay implements V1LiveSnapshotAdapter.Overlay
 {
 	private final java.util.function.Supplier<LedgerSnapshot> ledger;
-	private final Predicate<String> upgraded;
+	private final java.util.function.Function<String, String> hashOf;
 
-	public LedgerLiveOverlay(java.util.function.Supplier<LedgerSnapshot> ledger, Predicate<String> upgraded)
+	public LedgerLiveOverlay(java.util.function.Supplier<LedgerSnapshot> ledger, java.util.function.Function<String, String> hashOf)
 	{
 		this.ledger = ledger;
-		this.upgraded = upgraded;
+		this.hashOf = hashOf;
 	}
 
 	@Override
@@ -51,29 +54,34 @@ public final class LedgerLiveOverlay implements V1LiveSnapshotAdapter.Overlay
 		boolean any = false;
 		Map<String, Map<Integer, Position>> positions = new HashMap<>(s.getPositions());
 		java.util.Set<String> accounts = new java.util.HashSet<>(positions.keySet());
-		accounts.addAll(l.getPositions().keySet());
+		if (s.getAccountId() != null)
+		{
+			accounts.add(s.getAccountId());
+		}
 		for (String account : accounts)
 		{
-			if (!upgraded.test(account))
+			String hash = hashOf.apply(account);
+			if (hash == null)
 			{
 				continue;
 			}
 			any = true;
-			positions.put(account, positionsOf(account, s, l, settings));
+			positions.put(account, positionsOf(account, hash, s, l, settings));
 		}
 		if (!any)
 		{
 			return s;
 		}
 		SessionTotals session = s.getSession();
-		if (s.getAccountId() != null && upgraded.test(s.getAccountId()))
+		String hash = s.getAccountId() == null ? null : hashOf.apply(s.getAccountId());
+		if (hash != null)
 		{
 			long profit = 0;
 			int flips = 0;
 			int missing = 0;
 			for (TransactionRecord x : l.getSessionSales())
 			{
-				if (s.getAccountId().equals(x.getAccount()) && x.getClosedAt() >= session.getStartMs())
+				if (hash.equals(x.getAccount()) && x.getClosedAt() >= session.getStartMs())
 				{
 					if (x.getProfit() != null)
 					{
@@ -92,11 +100,11 @@ public final class LedgerLiveOverlay implements V1LiveSnapshotAdapter.Overlay
 			s.getSlots(), session, s.getLimits(), s.getMarket(), s.getSessionSales());
 	}
 
-	private static Map<Integer, Position> positionsOf(String account, LiveSnapshot s, LedgerSnapshot l,
+	private static Map<Integer, Position> positionsOf(String account, String hash, LiveSnapshot s, LedgerSnapshot l,
 		SnapshotBuilder.Settings settings)
 	{
 		Map<Integer, Position> v1 = s.getPositions().getOrDefault(account, Collections.emptyMap());
-		Map<Integer, LedgerPosition> held = l.getPositions().getOrDefault(account, Collections.emptyMap());
+		Map<Integer, LedgerPosition> held = l.getPositions().getOrDefault(hash, Collections.emptyMap());
 		Map<Integer, Position> out = new HashMap<>(v1.size() + held.size());
 		long now = s.getComputedAtMs();
 		for (Map.Entry<Integer, Position> e : v1.entrySet())

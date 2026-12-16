@@ -90,6 +90,14 @@ public final class V2Runtime implements AutoCloseable
 		/** Before 2.0 rewrites a v1 file: the 1.x folder watcher must not reload it. */
 		void beforeV1Write(String displayName);
 
+		/**
+		 * Before 2.0 writes an account's v1 file: copies what only the running 1.x keeps (slot timers, session time,
+		 * osrs.cloud sync marks) into {@code target}. Ledger thread.
+		 */
+		default void v1Fields(String displayName, com.flippingutilities.model.AccountData target)
+		{
+		}
+
 		/** 2.1 auto-switch: every account upgrades in hybrid mode without the wizard. Off in 2.0. */
 		default boolean autoSwitch()
 		{
@@ -167,7 +175,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				try
 				{
-					AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
+					AccountRuntime a = open(hash);
 					a.catchUp();
 					accounts.put(hash, a);
 				}
@@ -204,6 +212,13 @@ public final class V2Runtime implements AutoCloseable
 		});
 		tick = scheduler.scheduleWithFixedDelay(this::tick, FLUSH_TICK_MS, FLUSH_TICK_MS, TimeUnit.MILLISECONDS);
 		return ready;
+	}
+
+	private AccountRuntime open(String hash) throws IOException
+	{
+		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
+		a.v1.setOverlay(d -> host.v1Fields(a.v1Name, d));
+		return a;
 	}
 
 	public CompletableFuture<Void> ready()
@@ -410,9 +425,48 @@ public final class V2Runtime implements AutoCloseable
 				}
 				return null;
 			}
-			a.observe(t, atMin, atMax, quality);
+			// an offer that moved while logged out (first event at login) filled at some point since the last logout
+			long from = quality == Quality.OFFLINE && atMin <= 0 ? (a.lastLogoutAt() > 0 ? a.lastLogoutAt() : atMax) : atMin;
+			a.observe(t, from, atMax, quality);
 			host.metrics().timing(M_OBSERVE, (System.nanoTime() - t0) / 1_000_000);
 			return null;
+		});
+	}
+
+	/**
+	 * The account changed its name and 1.x moved its history to the new name (client thread). Its v1 file is moved
+	 * with it, byte for byte, and the dual-write follows. Completes with false when 2.0 doesn't hold that file or the
+	 * move failed (the file stays under the old name, linked as before).
+	 */
+	public CompletableFuture<Boolean> renamed(String hash, String oldName, String newName)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null || a.v1Name == null || !a.v1Name.equals(oldName))
+			{
+				return false;
+			}
+			String oldFile = oldName + ".json";
+			String newFile = newName + ".json";
+			Filepath from = profile.gameRoot().joinSegment(oldFile);
+			Filepath to = profile.gameRoot().joinSegment(newFile);
+			if (!from.exists() || to.exists())
+			{
+				log.warn("can't move {} to {}: keeping the old name", oldFile, newFile);
+				return false;
+			}
+			host.beforeV1Write(newName);
+			from.moveTo(to);
+			a.v1.relink(newFile);
+			a.v1Name = newName;
+			MigrationStatus s = statuses.remove(oldFile);
+			if (s != null)
+			{
+				statuses.put(newFile, s.withIds(hash, newName));
+			}
+			changed();
+			return true;
 		});
 	}
 
@@ -582,7 +636,7 @@ public final class V2Runtime implements AutoCloseable
 			onLedger(() ->
 			{
 				profile.closeAccount(hash);
-				AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
+				AccountRuntime a = open(hash);
 				long t0 = System.nanoTime();
 				engine.rebuild(hash).join();
 				host.metrics().timing(SelfCheckMetrics.LEDGER_REPLAY, (System.nanoTime() - t0) / 1_000_000);
@@ -883,6 +937,23 @@ public final class V2Runtime implements AutoCloseable
 	 * The status of an account's upgrade, by hash, or by display name for a file that never recorded its account
 	 * (the 1.x adapter keys those accounts by name); null when unknown.
 	 */
+	/** The hash of an upgraded account known under this 1.x display name, or null (on 1.x, unknown). */
+	public String upgradedHashOf(String displayName)
+	{
+		if (displayName == null)
+		{
+			return null;
+		}
+		for (MigrationStatus s : statuses.values())
+		{
+			if (s.isUpgraded() && s.getAccountHash() != null && displayName.equalsIgnoreCase(s.getDisplayName()))
+			{
+				return s.getAccountHash();
+			}
+		}
+		return null;
+	}
+
 	public MigrationStatus statusOf(String id)
 	{
 		if (id == null)
