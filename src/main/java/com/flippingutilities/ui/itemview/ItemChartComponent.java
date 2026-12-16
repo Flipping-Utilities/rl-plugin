@@ -41,6 +41,8 @@ public final class ItemChartComponent extends JComponent {
     private TimeseriesPoint hovered;
     private int hoverX;
     private Runnable onRetry = () -> { };
+    private static final Color BREAK_EVEN = new Color(0xf0, 0xcf, 0x7b);
+    private long breakEven;
 
     public ItemChartComponent(int height) {
         chart = new TimeSeriesChart(ChartConfig.builder()
@@ -117,6 +119,31 @@ public final class ItemChartComponent extends JComponent {
         hovered = null;
         chart.setHoveredPoint(null);
         state = chart.hasData() ? GraphLoadState.READY : GraphLoadState.EMPTY;
+        repaint();
+    }
+
+    /**
+     * A dashed "break-even" reference line (null or 0 = none). Applies to the current data right away.
+     */
+    public void setBreakEven(Long price) {
+        long p = price == null ? 0 : price;
+        if (p != breakEven) {
+            breakEven = p;
+            chart.setReferenceLines(p <= 0 ? java.util.Collections.emptyList()
+                : java.util.Collections.singletonList(new TimeSeriesChart.ReferenceLine(p, "break-even", BREAK_EVEN)));
+            repaint();
+        }
+    }
+
+    /** Your fills as dots: each entry is {epochMs, unitPrice, buy ? 1 : 0}. */
+    public void setFills(java.util.List<long[]> fills) {
+        java.util.List<TimeSeriesChart.FillDot> dots = new java.util.ArrayList<>();
+        if (fills != null) {
+            for (long[] f : fills) {
+                dots.add(new TimeSeriesChart.FillDot(f[0] / 1000, f[1], f[2] == 1));
+            }
+        }
+        chart.setFillDots(dots);
         repaint();
     }
 
