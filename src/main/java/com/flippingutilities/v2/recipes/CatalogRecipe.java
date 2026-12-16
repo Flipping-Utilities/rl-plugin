@@ -29,6 +29,18 @@ public final class CatalogRecipe
 {
 	public static final String CUSTOM_PREFIX = "c:";
 	public static final String CATALOG_PREFIX = "r:";
+	/**
+	 * Bounds of a usable recipe (review M23): a downloaded catalog is checked against them, so one bad recipe can't
+	 * overflow the detectors or journal absurd stock. Far above anything the game has (bundled catalog: quantities up
+	 * to 150,000 units and 1.5M coins, denominators up to 5, at most 6 components a side).
+	 */
+	public static final long MAX_UNITS = 1_000_000L;
+	public static final long MAX_COINS = 10_000_000_000L;
+	public static final long MAX_DENOMINATOR = 10_000L;
+	/** Largest whole batch (the lcm of the denominators) and largest component amount in a whole batch. */
+	public static final long MAX_MULTIPLIER = 1_000_000L;
+	public static final int MAX_COMPONENTS = 32;
+	public static final int MAX_ITEM_ID = 1 << 20;
 
 	private String id;
 	private String name;
@@ -255,6 +267,47 @@ public final class CatalogRecipe
 		if (!getOutputs().isEmpty() && getOutputs().stream().allMatch(RecipeComponent::isByproduct))
 		{
 			p.add(id + ": only by-product outputs");
+		}
+		if (getInputs().size() > MAX_COMPONENTS || getOutputs().size() > MAX_COMPONENTS)
+		{
+			p.add(id + ": too many components");
+		}
+		List<RecipeComponent> all = new ArrayList<>(getInputs());
+		all.addAll(getOutputs());
+		long mult = 1;
+		for (RecipeComponent c : all)
+		{
+			Qty q = c.getQty();
+			if (c.getItemId() > MAX_ITEM_ID)
+			{
+				p.add(id + ": item id out of range " + c.getItemId());
+			}
+			if (q == null)
+			{
+				continue;
+			}
+			if (q.den() > MAX_DENOMINATOR || q.num() > (c.isCoins() ? MAX_COINS : MAX_UNITS))
+			{
+				p.add(id + ": amount out of bounds " + c);
+				continue;
+			}
+			// the whole-batch multiplier, without overflow: denominators are bounded above
+			mult = mult / Qty.gcd(mult, q.den()) * q.den();
+			if (mult > MAX_MULTIPLIER)
+			{
+				p.add(id + ": no whole batch below " + MAX_MULTIPLIER + " units");
+				return p;
+			}
+		}
+		if (p.isEmpty())
+		{
+			for (RecipeComponent c : all)
+			{
+				if (!c.isCoins() && c.getQty().num() * (mult / c.getQty().den()) > MAX_MULTIPLIER)
+				{
+					p.add(id + ": a whole batch needs too many of item " + c.getItemId());
+				}
+			}
 		}
 		return p;
 	}

@@ -23,6 +23,8 @@ public final class RecipeCatalog
 	public static final int SUPPORTED_FORMAT = 1;
 	public static final String GAME = "osrs";
 	private static final int MAX_ALIAS_HOPS = 16;
+	/** Most doses of a potion (the game has up to 4; some are 6). */
+	static final int MAX_DOSE = 16;
 
 	private final int format;
 	private final String game;
@@ -38,6 +40,7 @@ public final class RecipeCatalog
 	private final Map<Integer, List<CatalogRecipe>> consumers = new HashMap<>();
 	private final Map<String, CatalogRecipe> byLegacyKey = new HashMap<>();
 	private final Map<Integer, PotionDoses> potionOf = new HashMap<>();
+	private List<String> problems = Collections.emptyList();
 
 	private RecipeCatalog(File f)
 	{
@@ -112,8 +115,10 @@ public final class RecipeCatalog
 		{
 			throw new CatalogException("catalog without recipes");
 		}
+		// one bad entry is dropped on its own; the rest of the catalog stays usable (review M23)
 		List<String> problems = new ArrayList<>();
 		Set<String> ids = new HashSet<>();
+		List<CatalogRecipe> valid = new ArrayList<>();
 		for (CatalogRecipe r : f.recipes)
 		{
 			if (r == null)
@@ -121,17 +126,73 @@ public final class RecipeCatalog
 				problems.add("null recipe");
 				continue;
 			}
-			problems.addAll(r.problems());
-			if (r.getId() != null && !ids.add(r.getId()))
+			List<String> p = r.problems();
+			if (p.isEmpty() && !ids.add(r.getId()))
 			{
-				problems.add("duplicate id " + r.getId());
+				p = Collections.singletonList("duplicate id " + r.getId());
+			}
+			if (p.isEmpty())
+			{
+				valid.add(r);
+			}
+			else
+			{
+				problems.add(p.get(0));
 			}
 		}
-		if (!problems.isEmpty())
+		if (valid.isEmpty())
 		{
-			throw new CatalogException(problems.size() + " invalid recipes, first: " + problems.get(0));
+			throw new CatalogException("no valid recipe" + (problems.isEmpty() ? "" : ", first problem: " + problems.get(0)));
 		}
-		return new RecipeCatalog(f);
+		f.recipes = valid;
+		f.potions = validPotions(f.potions, problems);
+		RecipeCatalog c = new RecipeCatalog(f);
+		c.problems = Collections.unmodifiableList(problems);
+		return c;
+	}
+
+	/**
+	 * Potion dose groups that are safe to use: item ids in range, doses 1 to {@link #MAX_DOSE}, at least two doses, no
+	 * item or dose twice in a group and no item in two groups (a later group repeating an item is dropped).
+	 */
+	private static List<PotionDoses> validPotions(List<PotionDoses> potions, List<String> problems)
+	{
+		List<PotionDoses> out = new ArrayList<>();
+		if (potions == null)
+		{
+			return out;
+		}
+		Set<Integer> seen = new HashSet<>();
+		for (PotionDoses g : potions)
+		{
+			if (g == null)
+			{
+				problems.add("null potion group");
+				continue;
+			}
+			Set<Integer> items = new HashSet<>();
+			Set<Integer> doses = new HashSet<>();
+			String bad = g.getDoses().size() < 2 ? "fewer than two doses" : null;
+			for (PotionDoses.Dose d : g.getDoses())
+			{
+				if (d == null || d.getId() < 0 || d.getId() > CatalogRecipe.MAX_ITEM_ID || d.getDose() < 1 || d.getDose() > MAX_DOSE)
+				{
+					bad = "bad dose " + (d == null ? null : d.getId() + "x" + d.getDose());
+				}
+				else if (!items.add(d.getId()) || !doses.add(d.getDose()) || seen.contains(d.getId()))
+				{
+					bad = "item " + d.getId() + " or dose " + d.getDose() + " listed twice";
+				}
+			}
+			if (bad != null)
+			{
+				problems.add("potion " + g.getName() + ": " + bad);
+				continue;
+			}
+			seen.addAll(items);
+			out.add(g);
+		}
+		return out;
 	}
 
 	public int getFormat()
@@ -215,6 +276,12 @@ public final class RecipeCatalog
 	public Optional<PotionDoses> potionOf(int itemId)
 	{
 		return Optional.ofNullable(potionOf.get(itemId));
+	}
+
+	/** Entries dropped as invalid when this catalog was parsed (one problem each), for the log. */
+	public List<String> getProblems()
+	{
+		return problems;
 	}
 
 	public int size()
