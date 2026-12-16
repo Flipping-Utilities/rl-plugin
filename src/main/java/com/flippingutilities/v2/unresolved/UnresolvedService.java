@@ -583,6 +583,12 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return "we can't tell what its inputs cost";
 		}
+		if (pv.getUnresolvedQtyDelta() < -uncovered)
+		{
+			// it also pays other sales that had no buy (a set's other pieces, a leftover batch): the estimate covers this
+			// sale only, the preview (exact, no new missing buy, no unknown profit) is the effect
+			return null;
+		}
 		if (Math.abs(pv.getProfitDelta() - estimate) > tolerance(estimate))
 		{
 			return "the ledger says " + UiFormat.signedGp(pv.getProfitDelta()) + ", not the " + UiFormat.signedGp(estimate)

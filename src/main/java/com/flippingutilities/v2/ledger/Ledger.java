@@ -1338,6 +1338,19 @@ public final class Ledger
 		{
 			x.leftover(n.getLeftover() + ".u" + a);
 		}
+		x.clearCoProducts();
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			long cq = Shares.share(co.getQty(), a, b, q);
+			if (cq > 0)
+			{
+				x.coProduct(new RecipeNode.CoProduct(co.getItemId(), cq, a > 0 ? co.getLot() + ".u" + a : co.getLot(), co.getWeight()));
+			}
+		}
+		if (x.build().getCoProducts().isEmpty())
+		{
+			x.weight(0);
+		}
 		for (RecipeNode c : n.getChildren())
 		{
 			RecipeNode sc = scaleTree(c, a, b, q);
@@ -1459,9 +1472,46 @@ public final class Ledger
 				}
 			}
 		}
+		batch = coProducts(rb, n, batch, nc.inputsAt);
 		nc.node = out.build();
 		nc.batch = batch;
 		return nc;
+	}
+
+	/**
+	 * The other items a node's batch made (review M22): each becomes a craft lot of its own item at its weight's share of
+	 * the batch cost (null when the cost is unknown); returns what is left for the node's own units.
+	 */
+	private Long coProducts(RecipeBuild rb, RecipeNode n, Long batch, long inputsAt)
+	{
+		if (n.getCoProducts().isEmpty())
+		{
+			return batch;
+		}
+		long total = n.getWeight();
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			total += co.getWeight();
+		}
+		long w = n.getWeight();
+		long coCost = 0;
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			Long v = batch == null || total <= 0 ? null : Shares.share(batch, w, w + co.getWeight(), total);
+			w += co.getWeight();
+			MovementRecord m = MovementRecord.builder().id(Refs.id(co.getLot())).account(rb.sale.account).itemId(co.getItemId())
+				.qty(co.getQty()).value(v).type(MovementKind.CRAFT).at(inputsAt == Long.MIN_VALUE ? rb.sale.orderTime : inputsAt)
+				.origin(Origin.ENGINE).build();
+			Src craft = movementSrc(m, now);
+			rb.crafts.add(craft);
+			rb.makes.add(new Tx.L(craft, 0, co.getQty()));
+			if (v != null)
+			{
+				rb.retained += v;
+				coCost += v;
+			}
+		}
+		return batch == null ? null : batch - coCost;
 	}
 
 	private static Long sumValues(List<Tx.L> legs, Long base)
@@ -2031,6 +2081,10 @@ public final class Ledger
 	private void collectItems(RecipeNode n, List<Book> out, String scope)
 	{
 		out.add(book(scope, n.getItemId()));
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			out.add(book(scope, co.getItemId()));
+		}
 		for (RecipeNode c : n.getChildren())
 		{
 			collectItems(c, out, scope);

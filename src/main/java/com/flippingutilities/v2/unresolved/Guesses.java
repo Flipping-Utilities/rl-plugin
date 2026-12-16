@@ -152,7 +152,17 @@ public final class Guesses
 		{
 			kids.add(rekey(c, id));
 		}
-		return n.toBuilder().leftover(lo).clearChildren().children(kids).build();
+		List<RecipeNode.CoProduct> cos = new ArrayList<>();
+		for (RecipeNode.CoProduct co : n.getCoProducts())
+		{
+			String lot = co.getLot();
+			if (lot != null && lot.startsWith("m:" + PLACEHOLDER + "."))
+			{
+				lot = "m:" + id + lot.substring(2 + PLACEHOLDER.length());
+			}
+			cos.add(new RecipeNode.CoProduct(co.getItemId(), co.getQty(), lot, co.getWeight()));
+		}
+		return n.toBuilder().leftover(lo).clearChildren().children(kids).clearCoProducts().coProducts(cos).build();
 	}
 
 	/** What {@link #revert} undid, back in force: decisions active again, movements back (a failed undo puts it back). */

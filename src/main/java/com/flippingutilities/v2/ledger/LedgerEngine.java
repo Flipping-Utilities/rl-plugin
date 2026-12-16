@@ -1937,6 +1937,13 @@ public final class LedgerEngine implements AutoCloseable
 			return;
 		}
 		s.add(n.getItemId());
+		if (n.getCoProducts() != null)
+		{
+			for (RecipeNode.CoProduct co : n.getCoProducts())
+			{
+				s.add(co.getItemId());
+			}
+		}
 		if (n.getChildren() != null)
 		{
 			for (RecipeNode c : n.getChildren())

@@ -258,7 +258,7 @@ public final class Detectors
 			return null;
 		}
 		String det = hit.isDecant() ? Det.DECANT : Det.RECIPE;
-		Template t = RecipeIndex.template(hit.getRecipe(), item);
+		Template t = RecipeIndex.template(hit.getRecipe(), item, i -> prices.unitValue(i, now));
 		List<LedgerRecord> recs = new ArrayList<>();
 		for (ItemFacts.Run r : runs)
 		{
@@ -295,6 +295,16 @@ public final class Detectors
 			claims.add(new Suggestion.Claim(account, c.getItemId(), need, null));
 			parts.add(shortName(c.getItemId()));
 			bought.add(UiFormat.qty(b[0]) + " " + names.apply(c.getItemId()));
+		}
+		if (!t.getCoProducts().isEmpty())
+		{
+			// the batch also makes other items (a set's other pieces): this product carries its weight's share only
+			long total = t.getWeight();
+			for (com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct co : t.getCoProducts())
+			{
+				total = Math.addExact(total, co.getWeight());
+			}
+			cost = com.flippingutilities.v2.model.Shares.share(cost, 0, t.getWeight(), total);
 		}
 		long made = Math.multiplyExact(batches, t.getMakes());
 		long unitCost = made == 0 ? 0 : java.math.BigInteger.valueOf(cost).multiply(java.math.BigInteger.valueOf(qty))
