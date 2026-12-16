@@ -157,6 +157,7 @@ public final class Ledger
 		cmdDeactivated.clear();
 		cmdWhy = "rematch";
 		cmdBy = null;
+		lastNewOutflows.clear();
 		if (r instanceof FillRecord)
 		{
 			onFill(withAccount((FillRecord) r, journalAccount), arrivedAt);
@@ -438,6 +439,10 @@ public final class Ledger
 
 	private void registerSrc(Src s)
 	{
+		if (!s.inflow)
+		{
+			lastNewOutflows.add(s);
+		}
 		srcs.put(s.ref, s);
 		Book b = book(scopeOf(s.account), s.item);
 		s.book = b;
@@ -1610,6 +1615,13 @@ public final class Ledger
 	 */
 	void rematch(Collection<Book> seed, OKey from)
 	{
+		for (Book b : seed)
+		{
+			if (!b.hydrated)
+			{
+				throw new IllegalStateException("recalculation on a book seeded from derived state: " + b);
+			}
+		}
 		stats.rematches++;
 		Set<Book> bs = new LinkedHashSet<>(seed);
 		OKey t0 = from;
@@ -2814,6 +2826,16 @@ public final class Ledger
 		{
 			out.add(t.toRecord());
 		}
+		lastAdded.clear();
+		lastAdded.addAll(fresh);
+		lastRemoved.clear();
+		for (Tx t : removed)
+		{
+			if (!kept.contains(t))
+			{
+				lastRemoved.add(t);
+			}
+		}
 		cmdCreated.clear();
 		cmdDeactivated.clear();
 		return out;
@@ -3142,6 +3164,460 @@ public final class Ledger
 			}
 		}
 		return p;
+	}
+
+	// ================================================================== hot state: stub books, restore, reconcile
+
+	/** Owner of the units of a stub source that were used in months not loaded. Never released. */
+	static final Tx EXTERNAL = external();
+
+	private static Tx external()
+	{
+		Tx t = new Tx();
+		t.kind = TxKind.FLIP;
+		t.method = Method.LEGACY;
+		t.active = true;
+		t.eventKey = OKey.MIN;
+		return t;
+	}
+
+	/**
+	 * Seeds open lots from derived state ({@code lots.json}) as stub sources: their open ranges are free in their pool,
+	 * the rest of each source is used elsewhere. Their books are not hydrated: in-order facts match against them, and
+	 * anything needing a recalculation must run on a ledger built from the item's full history.
+	 */
+	void seedLots(Collection<DerivedState.OpenLot> lots)
+	{
+		Map<String, List<DerivedState.OpenLot>> byRef = new LinkedHashMap<>();
+		for (DerivedState.OpenLot l : lots)
+		{
+			byRef.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(l);
+		}
+		for (List<DerivedState.OpenLot> group : byRef.values())
+		{
+			DerivedState.OpenLot f = group.get(0);
+			if (srcs.containsKey(f.getRef()))
+			{
+				continue;
+			}
+			group.sort(Comparator.comparingLong(DerivedState.OpenLot::getFrom));
+			Src s = stubSrc(f.getRef(), f.getAccount(), f.getItemId(), true, f.getSourceQty(), f.getSourceTotal(), 0,
+				f.getOrderTime(), f.getTieCreatedAt());
+			long u = 0;
+			for (DerivedState.OpenLot l : group)
+			{
+				if (l.getFrom() > u)
+				{
+					Seg used = new Seg(s, u, l.getFrom(), Pool.fromWire(l.getPool()), s.orderTime);
+					used.owner = EXTERNAL;
+					s.segs.add(used);
+				}
+				s.segs.add(new Seg(s, l.getFrom(), l.getTo(), Pool.fromWire(l.getPool()), l.getAvailableAt()));
+				u = l.getTo();
+			}
+			if (u < s.qty)
+			{
+				Seg used = new Seg(s, u, s.qty, Pool.FLIP, s.orderTime);
+				used.owner = EXTERNAL;
+				s.segs.add(used);
+			}
+			placeStub(s);
+		}
+	}
+
+	private Src stubSrc(String ref, String account, int item, boolean inflow, long qty, Long total, long tax, long orderTime,
+		long tieCreated)
+	{
+		boolean fill = Refs.isFill(ref);
+		String id = Refs.id(ref);
+		int seq = fill ? Refs.seq(ref) : 0;
+		OKey key = new OKey(orderTime, inflow ? OKey.INFLOW : OKey.OUTFLOW, tieCreated, id, seq);
+		return new Src(ref, id, fill, account, item, inflow, qty, total, tax, key, orderTime, 0, null,
+			fill ? null : MovementKind.OTHER, null);
+	}
+
+	private void placeStub(Src s)
+	{
+		srcs.put(s.ref, s);
+		Book b = book(scopeOf(s.account), s.item);
+		b.hydrated = false;
+		s.book = b;
+		b.srcs.add(s);
+		for (Seg g : s.segs)
+		{
+			index(g);
+		}
+	}
+
+	/** Restores an open short (awaiting re-buy) of a stub book with a stub of its sale. */
+	void seedShort(TransactionRecord x, String saleRef, String account, int item, long qty, Long total, long tax,
+		long orderTime, long tieCreated)
+	{
+		Src sale = srcs.get(saleRef);
+		if (sale == null)
+		{
+			sale = stubSrc(saleRef, account, item, false, qty, total, tax, orderTime, tieCreated);
+			Seg all = new Seg(sale, 0, qty, null, orderTime);
+			all.owner = EXTERNAL;
+			sale.segs.add(all);
+			placeStub(sale);
+		}
+		com.flippingutilities.v2.model.Leg out = x.getOutputs().get(0);
+		Tx t = new Tx();
+		t.id = x.getId();
+		t.kind = TxKind.REVERSE;
+		t.state = TxState.AWAITING_REBUY;
+		t.method = x.getMethod();
+		t.account = x.getAccount();
+		t.group = x.getGroup();
+		t.pool = x.getPool();
+		t.proceeds = x.getProceeds();
+		t.tax = x.getTax();
+		t.openedAt = x.getOpenedAt();
+		t.closedAt = x.getClosedAt();
+		t.provenance = x.getProvenance();
+		t.shortOf = x.getProvenance() != null && x.getProvenance().startsWith("decision:") ? x.getProvenance().substring(9) : null;
+		t.createdAt = x.getCreatedAt();
+		t.supersedes = x.getSupersedes();
+		t.note = x.getNote();
+		t.extra = x.getExtra();
+		t.eventKey = sale.key;
+		t.out.add(new Tx.L(sale, out.getFrom(), out.getTo()));
+		for (Seg g : sale.cut(out.getFrom(), out.getTo()))
+		{
+			g.owner = t;
+		}
+		t.active = true;
+		active.put(t.id, t);
+		sale.book.txs.add(t);
+	}
+
+	/** Book watermarks restored from derived state (late-data detection without the old outflows loaded). */
+	void seedBook(String scope, int item, OKey lastOutflow, OKey lateFrom, Collection<String> anchors)
+	{
+		Book b = book(scope, item);
+		b.hydrated = false;
+		b.floor = OKey.max(b.floor, lastOutflow);
+		b.lastOutflow = OKey.max(b.lastOutflow, lastOutflow);
+		if (lateFrom != null)
+		{
+			b.lateFrom = b.lateFrom == null ? lateFrom : OKey.min(b.lateFrom, lateFrom);
+			b.lateAnchors.addAll(anchors);
+		}
+	}
+
+	void seedMerchProgress(String policyId, long units)
+	{
+		merchProgress.put(policyId, units);
+	}
+
+	/** Loads a choice (or account/group/trade) without recalculating anything: its effects are already journaled. */
+	void restoreChoice(LedgerRecord r)
+	{
+		if (r instanceof DecisionRecord)
+		{
+			store((DecisionRecord) r);
+		}
+		else if (r instanceof PolicyRecord)
+		{
+			PolicyRecord p = (PolicyRecord) r;
+			policies.remove(p.getId());
+			if (!p.isDeleted())
+			{
+				policies.put(p.getId(), p);
+			}
+		}
+		else if (r instanceof AccountRecord)
+		{
+			accounts.put(((AccountRecord) r).getId(), (AccountRecord) r);
+		}
+		else if (r instanceof GroupRecord)
+		{
+			GroupRecord g = (GroupRecord) r;
+			if (g.isDeleted())
+			{
+				groups.remove(g.getId());
+			}
+			else
+			{
+				groups.put(g.getId(), g);
+			}
+			scopeOfAccount.clear();
+			for (GroupRecord x : groups.values())
+			{
+				for (String m : x.getMembers())
+				{
+					scopeOfAccount.putIfAbsent(m, "g:" + x.getId());
+				}
+			}
+		}
+		else if (r instanceof TradeRecord)
+		{
+			trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
+		}
+		else if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE)
+		{
+			movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
+		}
+	}
+
+	/**
+	 * Whether applying this fact here would need a recalculation (a late fact, a trade whose flags change, an edited
+	 * movement): on a ledger with stub books such a command must run on a hydrated ledger instead.
+	 */
+	boolean needsRecalculation(String journalAccount, LedgerRecord r)
+	{
+		if (r instanceof FillRecord)
+		{
+			FillRecord f = withAccount((FillRecord) r, journalAccount);
+			if (srcs.containsKey(f.ref()))
+			{
+				return false;
+			}
+			TradeRecord t = trades.get(f.getTradeId());
+			if (t != null && (t.isExcluded() || t.isDeleted()))
+			{
+				return false;
+			}
+			long created = t != null ? t.getCreatedAt() : f.getAtMin();
+			OKey key = new OKey(f.orderTime(), f.isBuy() ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
+			Book b = books.get(Book.key(scopeOf(f.getAccount()), f.getItemId()));
+			return b != null && key.compareTo(b.lastOutflow) <= 0;
+		}
+		if (r instanceof TradeRecord)
+		{
+			TradeRecord t = (TradeRecord) r;
+			TradeRecord old = trades.get(t.getId());
+			if (old == null)
+			{
+				return t.isExcluded() || t.isDeleted() || t.getPool() != null;
+			}
+			return old.isExcluded() != t.isExcluded() || old.isDeleted() != t.isDeleted() || old.getPool() != t.getPool();
+		}
+		if (r instanceof MovementRecord)
+		{
+			MovementRecord m = withAccount((MovementRecord) r, journalAccount);
+			if (m.getOrigin() == Origin.ENGINE)
+			{
+				return false;
+			}
+			if (movements.containsKey(m.getId()) || m.isDeleted())
+			{
+				return true;
+			}
+			OKey key = new OKey(m.getAt(), m.isInflow() ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
+			Book b = books.get(Book.key(scopeOf(m.getAccount()), m.getItemId()));
+			return b != null && key.compareTo(b.lastOutflow) <= 0;
+		}
+		return true;
+	}
+
+	/** Result of mapping a rebuilt ledger onto the transactions the journal holds. */
+	static final class Reconcile
+	{
+		int adopted;
+		/** Stored active transactions the rebuild didn't produce: to void. */
+		final List<String> orphanIds = new ArrayList<>();
+		/** Rebuilt transactions the journal doesn't have: to write. */
+		final List<TransactionRecord> missing = new ArrayList<>();
+	}
+
+	/**
+	 * Renames the rebuilt active transactions to the ids of identical stored ones (by content). Differences are
+	 * divergences (an engine change or a lost line); the caller journals the repair.
+	 */
+	Reconcile adoptStoredIds(Collection<TransactionRecord> stored)
+	{
+		Reconcile r = new Reconcile();
+		Map<String, List<TransactionRecord>> bySig = new HashMap<>();
+		for (TransactionRecord x : stored)
+		{
+			bySig.computeIfAbsent(signature(x), k -> new ArrayList<>()).add(x);
+		}
+		List<Tx> mine = new ArrayList<>(active.values());
+		active.clear();
+		for (Tx t : mine)
+		{
+			List<TransactionRecord> same = bySig.get(signature(t));
+			if (same != null && !same.isEmpty())
+			{
+				TransactionRecord x = same.remove(0);
+				t.id = x.getId();
+				t.createdAt = x.getCreatedAt();
+				t.provenance = x.getProvenance();
+				t.note = x.getNote();
+				t.supersedes = x.getSupersedes();
+				t.extra = x.getExtra();
+				r.adopted++;
+			}
+			else
+			{
+				r.missing.add(t.toRecord());
+			}
+			active.put(t.id, t);
+		}
+		for (List<TransactionRecord> left : bySig.values())
+		{
+			for (TransactionRecord x : left)
+			{
+				r.orphanIds.add(x.getId());
+			}
+		}
+		return r;
+	}
+
+	private static String signature(TransactionRecord x)
+	{
+		return RecordCodec.encode(x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null)
+			.extra(null).build());
+	}
+
+	// ------------------------------------------------------------------ derived state out
+
+	/** Open lots of the given books (all when null), for {@code lots.json}. */
+	List<DerivedState.OpenLot> exportLots(Set<String> bookKeys)
+	{
+		List<DerivedState.OpenLot> out = new ArrayList<>();
+		for (Src s : srcs.values())
+		{
+			if (!s.inflow || !s.usable || (bookKeys != null && !bookKeys.contains(s.book.key())))
+			{
+				continue;
+			}
+			for (Seg g : s.segs)
+			{
+				if (g.owner != null || g.pool == null)
+				{
+					continue;
+				}
+				out.add(DerivedState.OpenLot.builder().account(s.account).itemId(s.item).ref(s.ref).from(g.from).to(g.to)
+					.pool(g.pool.wire()).availableAt(g.avail).orderTime(s.orderTime).sourceQty(s.qty).sourceTotal(s.total)
+					.tieCreatedAt(s.key.created).producer(s.producer == null ? null : s.producer.id).build());
+			}
+		}
+		return out;
+	}
+
+	/** Open shorts (awaiting re-buy) of the given books (all when null) with their sale's facts. */
+	List<ShortState> exportShorts(Set<String> bookKeys)
+	{
+		List<ShortState> out = new ArrayList<>();
+		for (Tx t : active.values())
+		{
+			if (t.isOpen())
+			{
+				Src s = t.out.get(0).src;
+				if (bookKeys == null || bookKeys.contains(s.book.key()))
+				{
+					out.add(new ShortState(t.toRecord(), s.ref, s.account, s.item, s.qty, s.total, s.tax, s.orderTime, s.key.created));
+				}
+			}
+		}
+		return out;
+	}
+
+	/** An open short and the facts of its sale (enough to restore it without the sale's month). */
+	static final class ShortState
+	{
+		final TransactionRecord tx;
+		final String saleRef;
+		final String account;
+		final int item;
+		final long qty;
+		final Long total;
+		final long tax;
+		final long orderTime;
+		final long tieCreated;
+
+		ShortState(TransactionRecord tx, String saleRef, String account, int item, long qty, Long total, long tax,
+			long orderTime, long tieCreated)
+		{
+			this.tx = tx;
+			this.saleRef = saleRef;
+			this.account = account;
+			this.item = item;
+			this.qty = qty;
+			this.total = total;
+			this.tax = tax;
+			this.orderTime = orderTime;
+			this.tieCreated = tieCreated;
+		}
+	}
+
+	/** Book watermarks of the given books (all when null). */
+	List<Book> exportBooks(Set<String> bookKeys)
+	{
+		List<Book> out = new ArrayList<>();
+		for (Book b : books.values())
+		{
+			if ((bookKeys == null || bookKeys.contains(b.key())) && (b.lastOutflow != OKey.MIN || b.lateFrom != null))
+			{
+				out.add(b);
+			}
+		}
+		return out;
+	}
+
+	Map<String, Long> merchProgress()
+	{
+		return merchProgress;
+	}
+
+	/** Drops every source, transaction and watermark of the given books (before re-seeding them). */
+	void dropBooks(Set<String> bookKeys)
+	{
+		for (String k : bookKeys)
+		{
+			Book b = books.remove(k);
+			if (b == null)
+			{
+				continue;
+			}
+			for (Tx t : new ArrayList<>(b.txs))
+			{
+				if (t.id != null)
+				{
+					active.remove(t.id);
+				}
+				t.active = false;
+				for (Tx.L l : legs(t))
+				{
+					l.src.book.txs.remove(t);
+				}
+			}
+			for (Src s : b.srcs)
+			{
+				srcs.remove(s.ref);
+				for (Seg g : s.segs)
+				{
+					g.indexed = false;
+				}
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ per-command results for the engine
+
+	private final List<Tx> lastAdded = new ArrayList<>();
+	private final List<Tx> lastRemoved = new ArrayList<>();
+	private final List<Src> lastNewOutflows = new ArrayList<>();
+
+	/** Transactions the last command wrote (new ids only). */
+	List<Tx> lastAdded()
+	{
+		return lastAdded;
+	}
+
+	/** Transactions the last command voided. */
+	List<Tx> lastRemoved()
+	{
+		return lastRemoved;
+	}
+
+	/** Outflow sources the last command registered. */
+	List<Src> lastNewOutflows()
+	{
+		return lastNewOutflows;
 	}
 
 	// ================================================================== accessors for the engine

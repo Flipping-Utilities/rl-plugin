@@ -30,6 +30,8 @@ final class Book
 	/** Late facts beyond the auto window, not yet recalculated: earliest key and their anchors (trade/movement ids). */
 	OKey lateFrom;
 	final Set<String> lateAnchors = new TreeSet<>();
+	/** Whether every fact of the book is loaded (false = seeded from derived state: open lots only). */
+	boolean hydrated = true;
 
 	Book(String scope, int item)
 	{

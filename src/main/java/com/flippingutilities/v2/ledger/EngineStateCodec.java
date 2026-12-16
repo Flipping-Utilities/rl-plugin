@@ -1,0 +1,121 @@
+package com.flippingutilities.v2.ledger;
+
+import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * {@link DerivedState#getEngineState()}: what the engine needs besides open lots to continue in order without old
+ * months loaded. Book watermarks (last matched outflow, pending late data), merch_next progress and open shorts with
+ * their sale's facts. Compact JSON, Gson tree API only.
+ */
+final class EngineStateCodec
+{
+	private EngineStateCodec()
+	{
+	}
+
+	static String encode(Ledger l, Set<String> bookKeys)
+	{
+		JsonObject o = new JsonObject();
+		o.addProperty("v", 1);
+		JsonArray books = new JsonArray();
+		for (Book b : l.exportBooks(bookKeys))
+		{
+			JsonArray a = new JsonArray();
+			a.add(b.scope);
+			a.add(b.item);
+			a.add(key(b.lastOutflow));
+			a.add(b.lateFrom == null ? JsonNull.INSTANCE : key(b.lateFrom));
+			JsonArray an = new JsonArray();
+			b.lateAnchors.forEach(an::add);
+			a.add(an);
+			books.add(a);
+		}
+		o.add("books", books);
+		JsonObject merch = new JsonObject();
+		for (Map.Entry<String, Long> e : l.merchProgress().entrySet())
+		{
+			if (e.getValue() != 0)
+			{
+				merch.addProperty(e.getKey(), e.getValue());
+			}
+		}
+		o.add("merch", merch);
+		JsonArray shorts = new JsonArray();
+		for (Ledger.ShortState s : l.exportShorts(bookKeys))
+		{
+			JsonObject j = new JsonObject();
+			j.add("x", RecordCodec.toJson(s.tx));
+			j.addProperty("r", s.saleRef);
+			j.addProperty("ac", s.account);
+			j.addProperty("it", s.item);
+			j.addProperty("q", s.qty);
+			if (s.total != null)
+			{
+				j.addProperty("t", s.total);
+			}
+			j.addProperty("tx", s.tax);
+			j.addProperty("o", s.orderTime);
+			j.addProperty("c", s.tieCreated);
+			shorts.add(j);
+		}
+		o.add("shorts", shorts);
+		return o.toString();
+	}
+
+	/** Seeds a hot ledger from an encoded state. */
+	@SuppressWarnings("deprecation")
+	static void seed(Ledger l, String encoded)
+	{
+		if (encoded == null || encoded.isEmpty())
+		{
+			return;
+		}
+		JsonObject o = new JsonParser().parse(encoded).getAsJsonObject();
+		for (JsonElement e : o.getAsJsonArray("books"))
+		{
+			JsonArray a = e.getAsJsonArray();
+			List<String> anchors = new ArrayList<>();
+			a.get(4).getAsJsonArray().forEach(x -> anchors.add(x.getAsString()));
+			l.seedBook(a.get(0).getAsString(), a.get(1).getAsInt(), key(a.get(2)),
+				a.get(3).isJsonNull() ? null : key(a.get(3)), anchors);
+		}
+		for (Map.Entry<String, JsonElement> e : o.getAsJsonObject("merch").entrySet())
+		{
+			l.seedMerchProgress(e.getKey(), e.getValue().getAsLong());
+		}
+		for (JsonElement e : o.getAsJsonArray("shorts"))
+		{
+			JsonObject j = e.getAsJsonObject();
+			TransactionRecord x = (TransactionRecord) RecordCodec.fromJson(j.getAsJsonObject("x"));
+			l.seedShort(x, j.get("r").getAsString(), j.get("ac").getAsString(), j.get("it").getAsInt(), j.get("q").getAsLong(),
+				j.has("t") ? j.get("t").getAsLong() : null, j.get("tx").getAsLong(), j.get("o").getAsLong(), j.get("c").getAsLong());
+		}
+	}
+
+	private static JsonArray key(OKey k)
+	{
+		JsonArray a = new JsonArray();
+		a.add(k.time);
+		a.add(k.cls);
+		a.add(k.created);
+		a.add(k.id);
+		a.add(k.seq);
+		return a;
+	}
+
+	private static OKey key(JsonElement e)
+	{
+		JsonArray a = e.getAsJsonArray();
+		return new OKey(a.get(0).getAsLong(), a.get(1).getAsInt(), a.get(2).getAsLong(), a.get(3).getAsString(), a.get(4).getAsInt());
+	}
+}
