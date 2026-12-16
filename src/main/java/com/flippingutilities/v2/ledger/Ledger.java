@@ -125,12 +125,10 @@ public final class Ledger
 	private final Map<String, List<Seg>> reservations = new HashMap<>();
 	private boolean replaying;
 	/**
-	 * Whether a recipe decision being applied now is refused when none of its ingredients has a lot (decision-time
-	 * validation). The engine turns it off while it replays journaled lines: a journaled recipe that can no longer be
-	 * funded then degrades (its sale is a missing buy again, review B3) instead of throwing out of the replay.
+	 * The recipe decision being applied by the current line, or null. A recipe that none of its ingredients can fund is
+	 * refused only then (decision-time validation, also when a journal replays the line, like any refused line); in any
+	 * later recalculation it degrades: its sale is a missing buy again (review B3).
 	 */
-	private boolean refuseUnfunded = true;
-	/** The recipe decision being validated by the current command (refused instead of degraded), or null. */
 	private String strictRecipe;
 
 	public final Stats stats = new Stats();
@@ -192,15 +190,6 @@ public final class Ledger
 			throw e;
 		}
 		return commit();
-	}
-
-	/**
-	 * Engine switch: off while replaying journaled lines (a journaled recipe that lost its ingredients degrades instead
-	 * of being refused), on for a new command.
-	 */
-	void refuseUnfundedRecipes(boolean on)
-	{
-		refuseUnfunded = on;
 	}
 
 	private void dispatch(String journalAccount, LedgerRecord r, long arrivedAt)
@@ -2593,7 +2582,7 @@ public final class Ledger
 		}
 		if (!bs.isEmpty() && from[0] != null)
 		{
-			strictRecipe = refuseUnfunded && d.isActive() && !revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
+			strictRecipe = d.isActive() && !revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
 			try
 			{
 				rematch(bs, from[0]);

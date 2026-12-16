@@ -1131,8 +1131,6 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		l.claimLegacy(legacy);
-		// a journaled recipe that lost its ingredients degrades instead of throwing out of the replay (review B3)
-		l.refuseUnfundedRecipes(false);
 		for (Object[] o : lines)
 		{
 			String a = (String) o[0];
@@ -1168,7 +1166,6 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		l.releaseClaims();
-		l.refuseUnfundedRecipes(true);
 		Ledger.Reconcile rec = l.adoptStoredIds(stored.values());
 		return new Comp(l, accts, items, rec, stored, (t1 - t0) / 1000, (System.nanoTime() - t1) / 1000);
 	}
