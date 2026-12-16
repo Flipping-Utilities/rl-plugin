@@ -55,6 +55,7 @@ public final class MigrationWizard extends JPanel
 	private static final int STEP_CHOOSE = 1;
 	private static final int STEP_PREVIEW = 2;
 	private static final int STEP_CARRY = 3;
+	static final int CARRY_PAGE = 20;
 
 	private final Model model;
 	private final IntFunction<String> names;
@@ -65,6 +66,8 @@ public final class MigrationWizard extends JPanel
 	private int step = STEP_CHOOSE;
 	private MigrationMode mode;
 	private final Map<Integer, Pool> ticked = new LinkedHashMap<>();
+	/** Carry-in rows shown (newest first); a big history has over a thousand, too many to lay out in one frame. */
+	private int shown = CARRY_PAGE;
 
 	public MigrationWizard(Model model, IntFunction<String> names)
 	{
@@ -100,6 +103,7 @@ public final class MigrationWizard extends JPanel
 		step = STEP_CHOOSE;
 		mode = null;
 		ticked.clear();
+		shown = CARRY_PAGE;
 		refresh(true);
 	}
 
@@ -314,12 +318,16 @@ public final class MigrationWizard extends JPanel
 		int carriedItems = 0;
 		for (MigrationPreview.Unsold u : p.getUnsold())
 		{
-			boolean on = ticked.containsKey(u.getItemId());
-			if (on)
+			if (ticked.containsKey(u.getItemId()))
 			{
 				carriedCost += u.getCost();
 				carriedItems++;
 			}
+		}
+		List<MigrationPreview.Unsold> unsold = p.getUnsold();
+		for (MigrationPreview.Unsold u : unsold.subList(0, Math.min(shown, unsold.size())))
+		{
+			boolean on = ticked.containsKey(u.getItemId());
 			JCheckBox box = new JCheckBox();
 			box.setOpaque(false);
 			box.setSelected(on);
@@ -350,6 +358,15 @@ public final class MigrationWizard extends JPanel
 				pools.onSelect(v -> ticked.put(u.getItemId(), v));
 				body.add(Ui.row(Txt.small("to", Theme.MUTED), pools, null, 4));
 			}
+		}
+		if (unsold.size() > shown)
+		{
+			int left = unsold.size() - shown;
+			body.add(FlatButton.link("Show " + Math.min(CARRY_PAGE, left) + " more (" + UiFormat.qty(left) + " older left)", () ->
+			{
+				shown += CARRY_PAGE;
+				refresh(true);
+			}).alignLeft());
 		}
 		body.add(Ui.row(Txt.small("Carry in", Theme.ORANGE), null,
 			Txt.small(carriedItems + " items" + UiFormat.DOT + UiFormat.gp(carriedCost), Theme.TEXT), 4));
@@ -458,6 +475,49 @@ public final class MigrationWizard extends JPanel
 		}
 	}
 
+	/** For tests: picks a mode as a click on its card would. */
+	void choose(MigrationMode m)
+	{
+		mode = m;
+		refresh(true);
+	}
+
+	/** For tests: the Preview / Next / Back buttons. */
+	void goTo(int s)
+	{
+		go(s);
+	}
+
+	/** For tests: ticks (pool) or unticks (null) a carry-in row. */
+	void tick(int itemId, Pool pool)
+	{
+		if (pool == null)
+		{
+			ticked.remove(itemId);
+		}
+		else
+		{
+			ticked.put(itemId, pool);
+		}
+		refresh(true);
+	}
+
+	/** For tests: the "Show more" link of the carry-in list. */
+	void showMore()
+	{
+		shown += CARRY_PAGE;
+		refresh(true);
+	}
+
+	/** For tests: the Apply button. */
+	void applyNow()
+	{
+		apply();
+	}
+
+	static final int TEST_STEP_PREVIEW = STEP_PREVIEW;
+	static final int TEST_STEP_CARRY = STEP_CARRY;
+
 	/** For tests: the visible text, top to bottom. */
 	List<String> texts()
 	{
@@ -485,6 +545,10 @@ public final class MigrationWizard extends JPanel
 			else if (k instanceof FlatButton)
 			{
 				out.add("[" + ((FlatButton) k).getText() + "]");
+			}
+			else if (k instanceof SectionHeader)
+			{
+				out.add(((SectionHeader) k).text());
 			}
 			if (k instanceof java.awt.Container)
 			{
