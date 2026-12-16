@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.Months;
 import com.flippingutilities.v2.storage.StorageHealth;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -14,6 +15,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -31,7 +33,7 @@ import lombok.extern.slf4j.Slf4j;
  * <li>at most hourly while the offer is active and something changed ({@link #flushDue}).</li>
  * </ul>
  * Crash safety (records.md §19 open item): every observation rewrites {@code slots.json} (a few hundred bytes, tmp +
- * atomic replace) with each active trade's cumulative state, what the journal already covers and the buffered time
+ * atomic replace, not fsync'd: only journal appends are) with each active trade's cumulative state, what the journal already covers and the buffered time
  * range. On start, {@link #recover} compares it with the journal itself (the fills of each trade, not a counter that a
  * crash could leave stale) and flushes what is missing with the exact times; {@link #reconcileLogin} then applies the
  * login slot snapshot: fills that happened while logged out become an {@code offline} fill from the last logout to
@@ -99,7 +101,7 @@ public final class FillCoalescer
 			if (snapshot.getFilledQty() > 0)
 			{
 				// first seen already filled (placed before this session): never count journaled fills twice
-				Journaled covered = journaled(snapshot.getId(), snapshot.getItemId());
+				Journaled covered = journaled(snapshot);
 				p.journaledQty = covered.qty;
 				p.journaledSpent = covered.spent;
 				p.nextSeq = covered.nextSeq;
@@ -263,7 +265,11 @@ public final class FillCoalescer
 			arr.add(j);
 		}
 		o.add("trades", arr);
-		store.writeFile(FILE, o.toString().getBytes(StandardCharsets.UTF_8));
+		// not fsync'd (it was half the ledger thread's time per offer event): what makes a fill saved is its journal
+		// line, appended and fsync'd by the store. This file only carries fills still buffered; a process crash keeps it
+		// (OS cache), and after a power loss recover() falls back to the journal and the login reconcile records the
+		// buffered units as an offline fill
+		store.writeFile(FILE, o.toString().getBytes(StandardCharsets.UTF_8), false);
 	}
 
 	/**
@@ -318,7 +324,7 @@ public final class FillCoalescer
 		List<LedgerRecord> out = new ArrayList<>();
 		for (Pending p : new ArrayList<>(pending.values()))
 		{
-			Journaled covered = journaled(p.trade.getId(), p.trade.getItemId());
+			Journaled covered = journaled(p.trade);
 			p.journaledQty = covered.qty;
 			p.journaledSpent = covered.spent;
 			p.nextSeq = covered.nextSeq;
@@ -347,11 +353,24 @@ public final class FillCoalescer
 		String tradeLine;
 	}
 
-	private Journaled journaled(String tradeId, int itemId) throws IOException
+	/**
+	 * A trade's lines arrive after it was placed (live appends arrive now, converted and re-imported lines at their
+	 * fill or update time, synced lines at their original arrival), so the months before the one it was placed in are
+	 * skipped, with a month to spare for clock differences between devices. A trade without a creation time reads
+	 * every month.
+	 */
+	static YearMonth firstMonthOf(TradeRecord t)
 	{
+		long placed = Math.min(t.getCreatedAt(), t.getUpdatedAt());
+		return placed <= 0 ? null : Months.of(placed).minusMonths(1);
+	}
+
+	private Journaled journaled(TradeRecord t) throws IOException
+	{
+		String tradeId = t.getId();
 		Journaled j = new Journaled();
 		long[] r = new long[3];
-		store.loadItem(itemId, e ->
+		store.loadItem(t.getItemId(), firstMonthOf(t), e ->
 		{
 			if (e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).getId().equals(tradeId))
 			{

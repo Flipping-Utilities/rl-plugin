@@ -198,7 +198,7 @@ public final class JournalBuilder implements AutoCloseable
 				try
 				{
 					JournalLines.Decoded d = JournalLines.decode(text, Months.startMs(m));
-					rec = d.record instanceof HeaderRecord ? null : d.record;
+					rec = d.record; // a header counts nowhere (not as an unreadable line either)
 					items = d.items;
 				}
 				catch (RecordFormatException | IllegalArgumentException e)

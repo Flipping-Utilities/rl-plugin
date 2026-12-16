@@ -16,14 +16,21 @@ import com.flippingutilities.v2.model.VoidRecord;
  * carry {@code it}; a transaction takes the item of its first output (else input) source and a void the item of its
  * transaction, as far as the sources were seen. Lines it can't place go to item {@link #UNKNOWN} (0), which every
  * item-history read includes.
+ * <p>
+ * Optionally bounded ({@link #ItemResolver(int, int)}): past that many known trades it forgets everything and learns
+ * again from the next lines. Nearly every line carries its items ({@code @i}), so the resolver is a fallback; unbounded,
+ * the account store's copy grew to every trade of the account (~7 MB on the largest corpus history, perf follow-up).
+ * A line it can no longer place goes to {@link #UNKNOWN}, which every item read includes: slower, never wrong.
  */
 public final class ItemResolver
 {
 	public static final int UNKNOWN = 0;
 
-	private final LongIntMap trades;
-	private final LongIntMap movements;
-	private final LongIntMap transactions;
+	private final int expectedTrades;
+	private final int maxTrades;
+	private LongIntMap trades;
+	private LongIntMap movements;
+	private LongIntMap transactions;
 
 	public ItemResolver()
 	{
@@ -32,14 +39,35 @@ public final class ItemResolver
 
 	public ItemResolver(int expectedTrades)
 	{
+		this(expectedTrades, Integer.MAX_VALUE);
+	}
+
+	public ItemResolver(int expectedTrades, int maxTrades)
+	{
+		this.expectedTrades = expectedTrades;
+		this.maxTrades = maxTrades;
+		reset();
+	}
+
+	private void reset()
+	{
 		trades = new LongIntMap(expectedTrades);
 		movements = new LongIntMap(64);
 		transactions = new LongIntMap(Math.max(64, expectedTrades / 2));
 	}
 
+	private void bound()
+	{
+		if (trades.size() + movements.size() + transactions.size() >= maxTrades)
+		{
+			reset();
+		}
+	}
+
 	/** Learns from a record and returns its item (or {@link #UNKNOWN}). */
 	public int resolve(LedgerRecord r)
 	{
+		bound();
 		if (r instanceof TradeRecord)
 		{
 			TradeRecord t = (TradeRecord) r;

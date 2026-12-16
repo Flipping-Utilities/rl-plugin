@@ -26,10 +26,15 @@ import java.util.TreeMap;
  */
 public final class MonthIndex
 {
-	/** Per-item entry. Offsets are ascending. */
+	/**
+	 * Per-item entry. Offsets are ascending. Once a month is complete ({@link #compact}) they are kept as an exact-size
+	 * int array when they fit (a month's uncompressed bytes): sealed indexes of every month stay in memory, ~5 MB of
+	 * growth-padded longs on the largest corpus history before (perf follow-up).
+	 */
 	public static final class ItemEntry
 	{
 		private long[] offsets = new long[4];
+		private int[] packed;
 		private int count;
 		/** Fill totals: buy qty / buy spent / sell qty / sell spent (gp before tax). */
 		public long buyQty;
@@ -46,6 +51,15 @@ public final class MonthIndex
 
 		void add(long offset)
 		{
+			if (packed != null)
+			{
+				offsets = new long[Math.max(4, count * 2)];
+				for (int i = 0; i < count; i++)
+				{
+					offsets[i] = packed[i];
+				}
+				packed = null;
+			}
 			if (count == offsets.length)
 			{
 				offsets = Arrays.copyOf(offsets, count * 2);
@@ -53,9 +67,40 @@ public final class MonthIndex
 			offsets[count++] = offset;
 		}
 
+		long at(int i)
+		{
+			return packed != null ? packed[i] : offsets[i];
+		}
+
 		public long[] offsets()
 		{
-			return Arrays.copyOf(offsets, count);
+			long[] out = new long[count];
+			for (int i = 0; i < count; i++)
+			{
+				out[i] = at(i);
+			}
+			return out;
+		}
+
+		void compact()
+		{
+			if (packed != null)
+			{
+				return;
+			}
+			if (count > 0 && offsets[count - 1] <= Integer.MAX_VALUE && offsets[0] >= 0)
+			{
+				packed = new int[count];
+				for (int i = 0; i < count; i++)
+				{
+					packed[i] = (int) offsets[i];
+				}
+				offsets = null;
+			}
+			else if (offsets.length != count)
+			{
+				offsets = Arrays.copyOf(offsets, Math.max(count, 1));
+			}
 		}
 
 		public int lines()
@@ -115,6 +160,16 @@ public final class MonthIndex
 	public long mergedPlainCrc;
 	/** CRC of the sealed file this one replaced (crash recovery), -1 when it's the first seal. */
 	public long previousCrc = -1;
+	/**
+	 * Month-wide line stats for period totals: the earliest {@code closedAt} of its transaction lines (MAX = none), the
+	 * months those closedAt fall in (sorted epoch months, null = unknown), its void lines and lines that didn't decode.
+	 * {@code settledKnown} is false for an index saved before they existed.
+	 */
+	private boolean settledKnown = true;
+	private long minClosedAt = Long.MAX_VALUE;
+	private int[] closedMonths = new int[0];
+	private int voidLines;
+	private int unreadLines;
 
 	public MonthIndex(YearMonth month)
 	{
@@ -144,6 +199,72 @@ public final class MonthIndex
 		{
 			choices.add(offset);
 		}
+		if (r instanceof TransactionRecord)
+		{
+			long c = ((TransactionRecord) r).getClosedAt();
+			minClosedAt = Math.min(minClosedAt, c <= 0 ? Long.MIN_VALUE : c);
+			if (c > 0 && closedMonths != null)
+			{
+				int em = epochMonth(c);
+				int i = Arrays.binarySearch(closedMonths, em);
+				if (i < 0)
+				{
+					int at = -i - 1;
+					int[] n = new int[closedMonths.length + 1];
+					System.arraycopy(closedMonths, 0, n, 0, at);
+					n[at] = em;
+					System.arraycopy(closedMonths, at, n, at + 1, closedMonths.length - at);
+					closedMonths = n;
+				}
+			}
+		}
+		else if (r instanceof VoidRecord)
+		{
+			voidLines++;
+		}
+		else if (r == null)
+		{
+			unreadLines++;
+		}
+	}
+
+	/**
+	 * Whether the month may change the totals of transactions closed before {@code closedBeforeMs}: it holds such a
+	 * transaction, a void (of a transaction anywhere), a line that didn't decode, or its stats are unknown. Partial-month
+	 * totals skip the months that can't.
+	 */
+	public boolean maySettleBefore(long closedBeforeMs)
+	{
+		return !settledKnown || voidLines > 0 || unreadLines > 0 || minClosedAt < closedBeforeMs;
+	}
+
+	/**
+	 * {@link #maySettleBefore} narrowed to transactions closed in {@code [closedFromMs, closedBeforeMs)}, by the months
+	 * their closedAt fall in. Keep-past journals need it: a legacy result is filed after its last fact, often months
+	 * after the time it counts at, so most months hold some old closedAt.
+	 */
+	public boolean maySettle(long closedFromMs, long closedBeforeMs)
+	{
+		if (!maySettleBefore(closedBeforeMs))
+		{
+			return false;
+		}
+		if (voidLines > 0 || unreadLines > 0 || !settledKnown || closedMonths == null || minClosedAt == Long.MIN_VALUE
+			|| closedFromMs <= 0 || closedBeforeMs <= closedFromMs)
+		{
+			return true;
+		}
+		int lo = epochMonth(closedFromMs);
+		int hi = epochMonth(closedBeforeMs - 1);
+		int i = Arrays.binarySearch(closedMonths, lo);
+		int at = i >= 0 ? i : -i - 1;
+		return at < closedMonths.length && closedMonths[at] <= hi;
+	}
+
+	private static int epochMonth(long ms)
+	{
+		YearMonth m = Months.of(ms);
+		return m.getYear() * 12 + m.getMonthValue() - 1;
 	}
 
 	private void add(int item, long offset, LedgerRecord r)
@@ -199,6 +320,26 @@ public final class MonthIndex
 		}
 		o.add("blocks", bl);
 		o.add("choices", deltas(choices));
+		if (settledKnown)
+		{
+			JsonObject st = new JsonObject();
+			if (minClosedAt != Long.MAX_VALUE)
+			{
+				st.addProperty("minClosed", minClosedAt);
+			}
+			putNonZero(st, "voids", voidLines);
+			putNonZero(st, "unread", unreadLines);
+			if (closedMonths != null)
+			{
+				JsonArray cm = new JsonArray();
+				for (int em : closedMonths)
+				{
+					cm.add(em);
+				}
+				st.add("months", cm);
+			}
+			o.add("settled", st);
+		}
 		JsonObject it = new JsonObject();
 		for (Map.Entry<Integer, ItemEntry> e : items.entrySet())
 		{
@@ -238,6 +379,27 @@ public final class MonthIndex
 			JsonArray p = b.getAsJsonArray();
 			m.blocks.add(new long[]{p.get(0).getAsLong(), p.get(1).getAsLong()});
 		}
+		m.settledKnown = o.has("settled") && o.get("settled").isJsonObject();
+		if (m.settledKnown)
+		{
+			JsonObject st = o.getAsJsonObject("settled");
+			m.minClosedAt = st.has("minClosed") ? st.get("minClosed").getAsLong() : Long.MAX_VALUE;
+			m.voidLines = (int) getLong(st, "voids");
+			m.unreadLines = (int) getLong(st, "unread");
+			if (st.has("months"))
+			{
+				JsonArray cm = st.getAsJsonArray("months");
+				m.closedMonths = new int[cm.size()];
+				for (int i = 0; i < cm.size(); i++)
+				{
+					m.closedMonths[i] = cm.get(i).getAsInt();
+				}
+			}
+			else
+			{
+				m.closedMonths = null;
+			}
+		}
 		if (o.has("choices"))
 		{
 			long prev = 0;
@@ -267,7 +429,18 @@ public final class MonthIndex
 			v.voids = (int) getLong(j, "xv");
 			m.items.put(Integer.parseInt(e.getKey()), v);
 		}
-		return m;
+		return m.compact();
+	}
+
+	/** Trims the offset arrays of a complete month (a later {@code add} still works). */
+	public MonthIndex compact()
+	{
+		choices.compact();
+		for (ItemEntry e : items.values())
+		{
+			e.compact();
+		}
+		return this;
 	}
 
 	private static JsonArray deltas(ItemEntry v)
@@ -276,8 +449,8 @@ public final class MonthIndex
 		long prev = 0;
 		for (int i = 0; i < v.count; i++)
 		{
-			offs.add(v.offsets[i] - prev);
-			prev = v.offsets[i];
+			offs.add(v.at(i) - prev);
+			prev = v.at(i);
 		}
 		return offs;
 	}
