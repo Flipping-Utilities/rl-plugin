@@ -182,6 +182,7 @@ public final class V2Runtime implements AutoCloseable
 				catch (IOException | RuntimeException e)
 				{
 					log.warn("couldn't open account {}: its journal stays as it is", hash, e);
+					failedOpens.incrementAndGet();
 				}
 			}
 			engine.open().join();
@@ -956,6 +957,50 @@ public final class V2Runtime implements AutoCloseable
 			long confirmed = m.has("confirmedAt") ? m.get("confirmedAt").getAsLong() : 0;
 			return new long[]{written, confirmed};
 		});
+	}
+
+	/** Accounts that couldn't be opened at start (their journal is left as it is). */
+	private final java.util.concurrent.atomic.AtomicLong failedOpens = new java.util.concurrent.atomic.AtomicLong();
+
+	/**
+	 * W10's storage counters over every open account (any thread; waits briefly for the ledger thread, zeros if busy).
+	 */
+	public com.flippingutilities.v2.selfcheck.StorageCounters.Snapshot storageCounters()
+	{
+		try
+		{
+			return engine.submit(() ->
+			{
+				long corrupt = 0;
+				long repaired = 0;
+				long failed = failedOpens.get();
+				java.util.List<com.flippingutilities.v2.storage.StorageHealth> all = new ArrayList<>();
+				all.add(profile.profileHealth());
+				for (AccountRuntime a : accounts.values())
+				{
+					all.add(a.store.health());
+				}
+				for (com.flippingutilities.v2.storage.StorageHealth h : all)
+				{
+					corrupt += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.MALFORMED_LINE)
+						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.INVALID_RECORD)
+						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.GZIP_DAMAGED);
+					repaired += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.TORN_TAIL_REPAIRED);
+					failed += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.STATE_UNREADABLE)
+						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.LOTS_UNREADABLE);
+				}
+				return new com.flippingutilities.v2.selfcheck.StorageCounters.Snapshot(corrupt, repaired, failed, 0);
+			}).get(2, TimeUnit.SECONDS);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+			return com.flippingutilities.v2.selfcheck.StorageCounters.NONE.snapshot();
+		}
+		catch (Exception e)
+		{
+			return com.flippingutilities.v2.selfcheck.StorageCounters.NONE.snapshot();
+		}
 	}
 
 	/** Accounts open here (ledger thread). */

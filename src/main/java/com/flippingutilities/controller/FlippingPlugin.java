@@ -300,7 +300,8 @@ public class FlippingPlugin extends Plugin {
 
         dataHandler = new DataHandler(this);
         selfCheckReporter = new SelfCheckReporter(new SelfCheckHost(), httpClient, executor, selfCheckMetrics,
-            StorageCounters.NONE, SelfCheckState.load(getPluginDirectory()), BuildInfo.get(), System::currentTimeMillis);
+            () -> v2 != null && v2.runtime() != null ? v2.runtime().storageCounters() : StorageCounters.NONE.snapshot(),
+            SelfCheckState.load(getPluginDirectory()), BuildInfo.get(), System::currentTimeMillis);
         gameUiChangesHandler = new GameUiChangesHandler(this, eventBus);
         newOfferEventPipelineHandler = new NewOfferEventPipelineHandler(this);
         apiAuthHandler = new ApiAuthHandler(this);
