@@ -400,6 +400,14 @@ public class SyncEngine
 				break;
 			}
 			List<Trade> trades = page.getTrades() == null ? new ArrayList<>() : page.getTrades();
+			String owned = trades.isEmpty() ? null : data(generation, () -> ownedBy2(trades));
+			if (owned != null)
+			{
+				// 1.x's copy of that account is never saved (2.0 writes its file): applying the page and moving the
+				// cursor would lose those trades for good. Stop here; the page is fetched again later.
+				log.info("pull paused: trades for {} can't be stored while 2.0 writes its file", owned);
+				break;
+			}
 			if (!trades.isEmpty())
 			{
 				Set<String> unknown = data(generation, () -> applyRemote(trades));
@@ -489,6 +497,27 @@ public class SyncEngine
 	 * the client rules, tombstones remove the offer. Returns the account ids that have no local account.
 	 * Touched items are re-sorted and re-hydrated once at the end, so large pulls stay linear.
 	 */
+	/** The first account of {@code trades} whose file 2.0 writes, or null. Data thread. */
+	private String ownedBy2(List<Trade> trades)
+	{
+		Map<String, String> nameByAccountId = new HashMap<>();
+		host.accounts().forEach((name, data) -> {
+			if (data.getAccountId() != null)
+			{
+				nameByAccountId.put(data.getAccountId(), name);
+			}
+		});
+		for (Trade t : trades)
+		{
+			String name = nameByAccountId.get(t.getAccountId());
+			if (name != null && host.ownedBy2(name))
+			{
+				return name;
+			}
+		}
+		return null;
+	}
+
 	Set<String> applyRemote(List<Trade> trades)
 	{
 		Map<String, String> nameByAccountId = new HashMap<>();

@@ -343,6 +343,12 @@ public class OsrsCloudHandler
 		}
 
 		@Override
+		public boolean ownedBy2(String accountName)
+		{
+			return plugin.getDataHandler().isOwnedBy2(accountName);
+		}
+
+		@Override
 		public <T> T onDataThread(Callable<T> op) throws Exception
 		{
 			if (plugin.getClient().isClientThread())

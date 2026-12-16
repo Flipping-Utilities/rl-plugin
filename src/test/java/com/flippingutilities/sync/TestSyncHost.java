@@ -22,6 +22,14 @@ public class TestSyncHost implements SyncHost
 	public final Set<String> changedAccounts = new HashSet<>();
 	public int historyChanges;
 	public int dataThreadCalls;
+	/** Accounts whose file 2.0 writes. */
+	public final Set<String> ownedBy2 = new HashSet<>();
+
+	@Override
+	public boolean ownedBy2(String accountName)
+	{
+		return ownedBy2.contains(accountName);
+	}
 
 	@Override
 	public String game()

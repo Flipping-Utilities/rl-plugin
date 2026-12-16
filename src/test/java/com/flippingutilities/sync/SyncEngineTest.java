@@ -216,6 +216,28 @@ public class SyncEngineTest
 		assertEquals(Collections.emptyList(), server.pushSizes);
 	}
 
+	/**
+	 * Review M12: 1.x's copy of an account 2.0 writes is never saved, so pulled trades for it would be lost while the
+	 * cursor moved past them. The pull stops before them; once the file is 1.x's again they arrive.
+	 */
+	@Test
+	public void pullsWaitWhile2WritesTheAccount()
+	{
+		AccountData data = account(RSN, ACCOUNT_ID);
+		data.getSync().setBackfilledFor("user-1");
+		server.put(siteTrade("site-1", true, 5, 500, T.toEpochMilli()));
+		host.ownedBy2.add(RSN);
+
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals("nothing applied to a copy nobody saves", 0, offers(data).size());
+		long cursor = host.cursor == null ? 0 : host.cursor.getCursor();
+		assertEquals("the cursor didn't move past the trade", 0, cursor);
+
+		host.ownedBy2.clear();
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals(1, offers(data).size());
+	}
+
 	@Test(timeout = 20_000)
 	public void aLargeFirstDownloadIsLinear()
 	{
