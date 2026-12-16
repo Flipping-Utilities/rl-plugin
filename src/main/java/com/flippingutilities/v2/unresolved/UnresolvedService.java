@@ -867,6 +867,11 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return "part of it would have an unknown cost";
 		}
+		if (losesPairs(pv))
+		{
+			// it pairs its sale but takes the buy of another one (the total of missing units can still go down)
+			return "it would take units another sale used, leaving that sale without a buy";
+		}
 		if (pv.getUnresolvedQtyDelta() > -uncovered)
 		{
 			return uncovered > 0 && pv.getUnresolvedQtyDelta() >= 0 ? "it would leave another sale without a buy"
