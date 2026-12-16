@@ -181,13 +181,8 @@ public final class IntegratedProbe
 		ledger.item(scope, top, new ItemQuery(Period.ALL, null, 1), now);
 		rt.read(() -> null).join();
 
-		for (int i = 0; i < 4; i++)
-		{
-			System.gc();
-			Thread.sleep(100);
-		}
 		Runtime jvm = Runtime.getRuntime();
-		double retained = (jvm.totalMemory() - jvm.freeMemory()) / 1048576.0;
+		double retained = retainedMb();
 		System.out.printf("PROBE %s %s upgrade %d ms, w4 first pass %d ms, retained after login %.1f MB, max heap %d MB%n",
 			name, mode, upgradeMs, w4Ms, retained, jvm.maxMemory() / 1048576);
 		if (flags.contains("layout"))
@@ -221,15 +216,23 @@ public final class IntegratedProbe
 		}
 	}
 
+	/**
+	 * What stays reachable: the heap in use right after a full GC, the smallest of several. The runtime's timers keep
+	 * running (fast tick, sync, the detector), so a single reading also counts whatever they allocated between the GC
+	 * and the reading; on a loaded machine that was up to a few MB. That noise only ever adds, so the minimum is the
+	 * closest to the live set, and it never reads below it.
+	 */
 	static double retainedMb() throws InterruptedException
 	{
-		for (int i = 0; i < 3; i++)
+		Runtime jvm = Runtime.getRuntime();
+		long min = Long.MAX_VALUE;
+		for (int i = 0; i < 6; i++)
 		{
 			System.gc();
-			Thread.sleep(50);
+			min = Math.min(min, jvm.totalMemory() - jvm.freeMemory());
+			Thread.sleep(100);
 		}
-		Runtime jvm = Runtime.getRuntime();
-		return (jvm.totalMemory() - jvm.freeMemory()) / 1048576.0;
+		return min / 1048576.0;
 	}
 
 	private static boolean state(V2Runtime rt, String file, MigrationStatus.State st)
