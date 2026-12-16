@@ -29,6 +29,17 @@ dependencies {
 group = 'com.flippingutilities'
 version = '1.4.1'
 
+// Build channel for BuildInfo (docs/v2/w9-settings.md): ./gradlew jar -Pchannel=beta for sideloaded tester builds.
+// Without -Pchannel the channel follows the version suffix (-beta = beta, -dev/SNAPSHOT = dev, none = release).
+def pluginChannel = (project.findProperty('channel') ?: '').toString()
+processResources {
+	inputs.property 'pluginVersion', project.version.toString()
+	inputs.property 'pluginChannel', pluginChannel
+	filesMatching('**/build-info.properties') {
+		expand(version: project.version.toString(), channel: pluginChannel)
+	}
+}
+
 tasks.withType(JavaCompile) {
 	options.encoding = 'UTF-8'
 	options.release.set(11)
