@@ -3,6 +3,7 @@ package com.flippingutilities.v2.ledger;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
@@ -239,6 +240,28 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
+	/**
+	 * What several choices of one account would do together (W4: "Accept N sure guesses", bulk answers), without
+	 * journaling them. {@code items}: the items they concern.
+	 */
+	public CompletableFuture<Preview> previewAll(String account, List<? extends LedgerRecord> choices, int... items)
+	{
+		return run(() -> doBatch(account, choices, now(), false, items));
+	}
+
+	/**
+	 * Applies several choices of one account in one recalculation and one journal batch (all or nothing for choices
+	 * on known items). Keep batches to items that belong together: the component ledger holds all of their history.
+	 */
+	public CompletableFuture<Preview> applyAll(String account, List<? extends LedgerRecord> choices, int... items)
+	{
+		return run(() -> {
+			Preview p = doBatch(account, choices, now(), true, items);
+			publish();
+			return p;
+		});
+	}
+
 	/** Saves derived state of the accounts changed since the last flush. */
 	public CompletableFuture<Void> flush()
 	{
@@ -314,6 +337,33 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			thread.shutdown();
 		}
+	}
+
+	/** Latest version of every answer, dismissal and rule decision, active ones only, in arrival order. */
+	private List<DecisionRecord> answers()
+	{
+		Map<String, DecisionRecord> latest = new LinkedHashMap<>();
+		for (Held h : choices)
+		{
+			if (h.line.getRecord() instanceof DecisionRecord)
+			{
+				DecisionRecord d = (DecisionRecord) h.line.getRecord();
+				if (d.getType() == DecisionType.ANSWER || d.getType() == DecisionType.DISMISS || d.getType() == DecisionType.RULE)
+				{
+					latest.remove(d.getId());
+					latest.put(d.getId(), d);
+				}
+			}
+		}
+		List<DecisionRecord> out = new ArrayList<>(latest.size());
+		for (DecisionRecord d : latest.values())
+		{
+			if (d.isActive())
+			{
+				out.add(d);
+			}
+		}
+		return Collections.unmodifiableList(out);
 	}
 
 	private <T> CompletableFuture<T> run(Callable<T> c)
@@ -1050,16 +1100,70 @@ public final class LedgerEngine implements AutoCloseable
 	private Preview doCommand(String account, LedgerRecord r, long at, boolean commit, int[] hint, Map<String, String> remote)
 		throws IOException
 	{
-		Set<String> accts = cluster(Collections.singleton(account));
-		if (r instanceof DecisionRecord && ((DecisionRecord) r).getToAccount() != null)
+		return doCommands(account, Collections.singletonList(r), at, commit, hint, remote);
+	}
+
+	/**
+	 * Several choices of one account on one component ledger: one load and replay, the choices applied in order, one
+	 * journal batch. All or nothing: if one fails, nothing is journaled. A batch whose items can't be known up front
+	 * (account-wide choices) runs the choices one at a time.
+	 */
+	private Preview doBatch(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint)
+		throws IOException
+	{
+		boolean anyWide = false;
+		for (LedgerRecord r : rs)
 		{
-			accts.add(((DecisionRecord) r).getToAccount());
-			accts = cluster(accts);
+			anyWide |= itemsOf(r, hot, null).length == 0;
 		}
-		Set<Integer> items = new TreeSet<>();
-		for (int i : itemsOf(r, hot, null))
+		if (!anyWide || rs.size() == 1)
 		{
-			items.add(i);
+			return doCommands(account, rs, at, commit, hint, null);
+		}
+		List<LedgerRecord> records = new ArrayList<>();
+		List<TransactionRecord> added = new ArrayList<>();
+		List<TransactionRecord> removed = new ArrayList<>();
+		List<Preview.LotDelta> lots = new ArrayList<>();
+		Set<Integer> items = new TreeSet<>();
+		Set<String> accts = new TreeSet<>();
+		long profit = 0, uq = 0, uv = 0, load = 0, replay = 0, apply = 0;
+		for (LedgerRecord r : rs)
+		{
+			Preview p = doCommands(account, Collections.singletonList(r), at, commit, hint, null);
+			records.addAll(p.getRecords());
+			added.addAll(p.getAdded());
+			removed.addAll(p.getRemoved());
+			lots.addAll(p.getLots());
+			items.addAll(p.getItems());
+			accts.addAll(p.getAccounts());
+			profit += p.getProfitDelta();
+			uq += p.getUnresolvedQtyDelta();
+			uv += p.getUnresolvedValueDelta();
+			load += p.getLoadMicros();
+			replay += p.getReplayMicros();
+			apply += p.getApplyMicros();
+		}
+		return new Preview(records, added, removed, profit, uq, uv, lots, new ArrayList<>(items), new ArrayList<>(accts), load,
+			replay, apply);
+	}
+
+	private Preview doCommands(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint,
+		Map<String, String> remote) throws IOException
+	{
+		LedgerRecord r = rs.get(0);
+		Set<String> accts = cluster(Collections.singleton(account));
+		Set<Integer> items = new TreeSet<>();
+		for (LedgerRecord x : rs)
+		{
+			if (x instanceof DecisionRecord && ((DecisionRecord) x).getToAccount() != null)
+			{
+				accts.add(((DecisionRecord) x).getToAccount());
+				accts = cluster(accts);
+			}
+			for (int i : itemsOf(x, hot, null))
+			{
+				items.add(i);
+			}
 		}
 		if (hint != null)
 		{
@@ -1095,7 +1199,10 @@ public final class LedgerEngine implements AutoCloseable
 			deferred = choices.remove(choices.size() - 1);
 		}
 		List<LedgerRecord> records = new ArrayList<>();
-		records.add(r);
+		if (rs.size() == 1)
+		{
+			records.add(r);
+		}
 		List<TransactionRecord> added = new ArrayList<>();
 		List<TransactionRecord> removed = new ArrayList<>();
 		Map<String, Preview.LotDelta> lots = new TreeMap<>();
@@ -1114,10 +1221,21 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			long t0 = System.nanoTime();
 			State before = State.of(c.l);
-			List<LedgerRecord> out = c.l.apply(account, r, at);
-			if (remote != null)
+			List<List<LedgerRecord>> outs = new ArrayList<>(rs.size());
+			List<LedgerRecord> out = new ArrayList<>();
+			for (LedgerRecord x : rs)
 			{
-				out = adoptRemote(c.l, out, remote);
+				List<LedgerRecord> o = c.l.apply(account, x, at);
+				if (remote != null)
+				{
+					o = adoptRemote(c.l, o, remote);
+				}
+				outs.add(o);
+				if (rs.size() > 1)
+				{
+					records.add(x);
+				}
+				out.addAll(o);
 			}
 			State after = State.of(c.l);
 			apply += (System.nanoTime() - t0) / 1000;
@@ -1156,14 +1274,30 @@ public final class LedgerEngine implements AutoCloseable
 			if (commit)
 			{
 				List<StoredRecord> lines = new ArrayList<>();
-				if (!wide && first)
-				{
-					lines.add(StoredRecord.of(at, itemsOf(r, c.l, null, tag), r));
-				}
 				Map<String, int[]> voided = voidedItems(c.l);
+				// a void the last command doesn't list (its source was deleted, e.g. a movement): index it under the
+				// voided transaction's items from before the command, or per-item loads keep the transaction alive
 				for (LedgerRecord o : out)
 				{
-					lines.add(StoredRecord.of(at, itemsOf(o, c.l, voided), o));
+					if (o instanceof VoidRecord && !voided.containsKey(((VoidRecord) o).getTransactionId()))
+					{
+						Tx x = before.tx.get(((VoidRecord) o).getTransactionId());
+						if (x != null)
+						{
+							voided.put(x.id, itemsOfTx(x));
+						}
+					}
+				}
+				for (int k = 0; k < rs.size(); k++)
+				{
+					if (!wide && first)
+					{
+						lines.add(StoredRecord.of(at, itemsOf(rs.get(k), c.l, null, tag), rs.get(k)));
+					}
+					for (LedgerRecord o : outs.get(k))
+					{
+						lines.add(StoredRecord.of(at, itemsOf(o, c.l, voided), o));
+					}
 				}
 				journaled.addAll(journal(account, lines));
 				Map<String, Long> merchBefore = new HashMap<>(hot.merchProgress());
@@ -1185,10 +1319,13 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		if (commit)
 		{
-			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof TradeRecord
-				|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+			for (LedgerRecord x : rs)
 			{
-				hot.restoreChoice(r);
+				if (x instanceof DecisionRecord || x instanceof PolicyRecord || x instanceof TradeRecord
+					|| (x instanceof MovementRecord && ((MovementRecord) x).getOrigin() != Origin.ENGINE))
+				{
+					hot.restoreChoice(x);
+				}
 			}
 			lastJournaled = journaled;
 		}
@@ -1518,18 +1655,23 @@ public final class LedgerEngine implements AutoCloseable
 		Map<String, int[]> out = new HashMap<>();
 		for (Tx t : l.lastRemoved())
 		{
-			Set<Integer> s = new TreeSet<>();
-			for (List<Tx.L> legs : Arrays.asList(t.in, t.out, t.mk))
-			{
-				for (Tx.L x : legs)
-				{
-					s.add(x.src.item);
-				}
-			}
-			addTree(s, t.tree);
-			out.put(t.id, s.stream().mapToInt(Integer::intValue).toArray());
+			out.put(t.id, itemsOfTx(t));
 		}
 		return out;
+	}
+
+	private static int[] itemsOfTx(Tx t)
+	{
+		Set<Integer> s = new TreeSet<>();
+		for (List<Tx.L> legs : Arrays.asList(t.in, t.out, t.mk))
+		{
+			for (Tx.L x : legs)
+			{
+				s.add(x.src.item);
+			}
+		}
+		addTree(s, t.tree);
+		return s.stream().mapToInt(Integer::intValue).toArray();
 	}
 
 	// ================================================================== snapshot and reports
@@ -1630,20 +1772,34 @@ public final class LedgerEngine implements AutoCloseable
 			positions.put(e.getKey(), Collections.unmodifiableMap(m));
 		}
 		Map<String, long[]> unresolved = new TreeMap<>();
+		Map<String, Map<Integer, long[]>> activity = new TreeMap<>();
 		for (Map.Entry<Long, long[]> e : index.rows.entrySet())
 		{
 			long[] v = e.getValue();
+			String acct = index.accountOf(e.getKey());
 			if (v[IndexMath.MISSING_QTY] != 0)
 			{
-				long[] u = unresolved.computeIfAbsent(index.accountOf(e.getKey()), k -> new long[2]);
+				long[] u = unresolved.computeIfAbsent(acct, k -> new long[2]);
 				u[0] += v[IndexMath.MISSING_QTY];
 				u[1] += v[IndexMath.MISSING_PROCEEDS];
 			}
+			if (v[IndexMath.COUNT] == 0 && v[IndexMath.MISSING_QTY] == 0)
+			{
+				continue;
+			}
+			long[] act = activity.computeIfAbsent(acct, k -> new HashMap<>())
+				.computeIfAbsent(IndexMath.Acc.itemOf(e.getKey()), k -> new long[4]);
+			act[LedgerSnapshot.ACT_COUNT] += v[IndexMath.COUNT];
+			act[LedgerSnapshot.ACT_MISSING_QTY] += v[IndexMath.MISSING_QTY];
+			act[LedgerSnapshot.ACT_MISSING_PROCEEDS] += v[IndexMath.MISSING_PROCEEDS];
+			act[LedgerSnapshot.ACT_LAST_MONTH] = Math.max(act[LedgerSnapshot.ACT_LAST_MONTH], IndexMath.Acc.monthOf(e.getKey()));
 		}
+		Map<String, Map<Integer, long[]>> activityView = new TreeMap<>();
+		activity.forEach((k, v) -> activityView.put(k, Collections.unmodifiableMap(v)));
 		LedgerSnapshot s = new LedgerSnapshot(++generation, now, sessionStart, Collections.unmodifiableMap(positions),
 			Collections.unmodifiableMap(holdings), Collections.unmodifiableList(session), Collections.unmodifiableMap(sessionTotals),
 			Collections.unmodifiableMap(unresolved), Collections.unmodifiableList(hot.suggestions()),
-			Collections.unmodifiableList(recent));
+			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), answers());
 		snapshot = s;
 		for (Consumer<LedgerSnapshot> l : listeners)
 		{
