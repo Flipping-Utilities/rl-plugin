@@ -1117,6 +1117,11 @@ public final class Ledger
 		long[] used = new long[1];
 		RecipeNode root = d.getTree().toBuilder().qty(b - a).build();
 		NodeCost rc = node(rb, root, used);
+		if (rc.node == null || rb.legs.isEmpty())
+		{
+			// nothing to make it from (no ingredient bought before the sale): refused, never a record without inputs
+			throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
+		}
 		rb.tree = rc.node;
 		long rootRest = root.batch() - root.getQty();
 		if (rootRest > 0 && root.getLeftover() != null)
@@ -1226,7 +1231,8 @@ public final class Ledger
 			{
 				nc.inputsAt = Math.max(nc.inputsAt, l.src.orderTime);
 			}
-			nc.node = out.build();
+			// an ingredient with no lot at all leaves the tree (its units are a missing buy: the cost is unknown)
+			nc.node = legs.isEmpty() ? null : out.build();
 			nc.batch = got < n.getQty() ? null : batch;
 			return nc;
 		}
@@ -1248,7 +1254,10 @@ public final class Ledger
 		for (RecipeNode child : n.getChildren())
 		{
 			NodeCost cc = node(rb, child, unused);
-			out.child(cc.node);
+			if (cc.node != null)
+			{
+				out.child(cc.node);
+			}
 			nc.inputsAt = Math.max(nc.inputsAt, cc.inputsAt);
 			if (cc.batch == null || batch == null)
 			{

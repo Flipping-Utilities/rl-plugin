@@ -39,6 +39,23 @@ public interface LedgerStore
 	/** Every line whose {@link StoredRecord#getItems()} contains {@code itemId}, all months, in position order. */
 	void loadItem(String account, int itemId, RecordSink sink) throws IOException;
 
+	/**
+	 * Every line concerning any of the items, each once, in position order. Stores override it to read each month
+	 * once for the whole set (a rebuild of many components); the default asks item by item.
+	 */
+	default void loadItems(String account, java.util.Set<Integer> itemIds, RecordSink sink) throws IOException
+	{
+		java.util.TreeMap<Long, StoredRecord> lines = new java.util.TreeMap<>();
+		for (int item : itemIds)
+		{
+			loadItem(account, item, s -> lines.putIfAbsent(s.getPosition(), s));
+		}
+		for (StoredRecord s : lines.values())
+		{
+			sink.accept(s);
+		}
+	}
+
 	/** Every line of the arrival months {@code [from, to]} (inclusive), in position order. */
 	void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException;
 

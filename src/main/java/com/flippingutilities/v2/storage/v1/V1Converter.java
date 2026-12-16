@@ -2,6 +2,7 @@ package com.flippingutilities.v2.storage.v1;
 
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountState;
@@ -48,7 +49,13 @@ public final class V1Converter
 	/** Lets W3 add records (frozen legacy transactions…) to the same build. */
 	public interface Extra
 	{
-		void emit(JournalBuilder builder) throws IOException;
+		/** Each converted trade and fill, as it is added (W3 keeps what its legacy results may refer to). */
+		default void fact(LedgerRecord record)
+		{
+		}
+
+		/** Called after the facts and the account record, before the build is finished. */
+		void emit(JournalBuilder builder, ConversionReport report, AccountRecord account) throws IOException;
 	}
 
 	private V1Converter()
@@ -100,7 +107,7 @@ public final class V1Converter
 				V1Reader.read(in, (itemId, name, by, offers) ->
 				{
 					report.items++;
-					convertItem(itemId, offers, global, scan, report, builder);
+					convertItem(itemId, offers, global, scan, report, builder, extra);
 				});
 				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
 			}
@@ -117,7 +124,7 @@ public final class V1Converter
 			builder.add(acct, now, null);
 			if (extra != null)
 			{
-				extra.emit(builder);
+				extra.emit(builder, report, acct);
 			}
 
 			AccountState state = AccountState.fresh(accountHash, now);
@@ -151,7 +158,7 @@ public final class V1Converter
 	}
 
 	private static void convertItem(int itemId, List<V1Offer> offers, int[] global, Scan scan, ConversionReport report,
-		JournalBuilder builder) throws IOException
+		JournalBuilder builder, Extra extra) throws IOException
 	{
 		List<V1Offer> kept = new ArrayList<>(offers.size());
 		List<String> ids = new ArrayList<>(offers.size());
@@ -196,6 +203,10 @@ public final class V1Converter
 			TradeRecord t = V1Mapping.trade(o, id, o.itemId, isStuck, dupOf[i]);
 			FillRecord f = V1Mapping.fill(o, id, o.itemId, 0);
 			builder.add(t, t.getUpdatedAt(), null);
+			if (extra != null)
+			{
+				extra.fact(t);
+			}
 			report.tradesWritten++;
 			if (isStuck)
 			{
@@ -212,6 +223,10 @@ public final class V1Converter
 			if (f != null)
 			{
 				builder.add(f, f.getAtMax(), null);
+				if (extra != null)
+				{
+					extra.fact(f);
+				}
 				report.fillsWritten++;
 				if (f.isBuy())
 				{
