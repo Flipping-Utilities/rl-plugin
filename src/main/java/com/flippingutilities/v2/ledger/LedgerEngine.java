@@ -1146,8 +1146,16 @@ public final class LedgerEngine implements AutoCloseable
 			return;
 		}
 		stats.repairs += c.rec.orphanIds.size() + c.rec.missing.size();
-		log.warn("ledger repair: {} stored transactions no longer derived, {} missing, items {}", c.rec.orphanIds.size(),
-			c.rec.missing.size(), c.items);
+		if (c.stored.isEmpty())
+		{
+			// nothing stored yet (a converted journal's first open): the first derivation, not a divergence
+			log.debug("ledger: {} transactions derived for the first time, items {}", c.rec.missing.size(), c.items);
+		}
+		else
+		{
+			log.warn("ledger repair: {} stored transactions no longer derived, {} missing, items {}", c.rec.orphanIds.size(),
+				c.rec.missing.size(), c.items);
+		}
 		long now = now();
 		Map<String, List<StoredRecord>> byAccount = new LinkedHashMap<>();
 		for (String id : c.rec.orphanIds)
