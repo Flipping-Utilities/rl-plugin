@@ -813,7 +813,7 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 		{
 			return ActionResult.failed("No account to reset");
 		}
-		Map<AccountData, long[]> before = new HashMap<>();
+		Map<AccountData, long[]> before = new java.util.IdentityHashMap<>(); // AccountData is @Data: its hash changes with the session
 		for (Account a : accounts)
 		{
 			before.put(a.data, new long[]{a.data.getSessionStartTime() == null ? 0 : a.data.getSessionStartTime().toEpochMilli(),

@@ -1,0 +1,254 @@
+package com.flippingutilities.v2.ui;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import com.flippingutilities.v2.ui.components.KeyedList;
+import com.flippingutilities.v2.ui.model.AccountScope;
+import com.flippingutilities.v2.ui.model.HoldingRow;
+import com.flippingutilities.v2.ui.model.MoveTarget;
+import com.flippingutilities.v2.ui.model.SearchHit;
+import com.flippingutilities.v2.ui.sample.SampleSidebarData;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.List;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import org.junit.Before;
+import org.junit.Test;
+
+/**
+ * The shell and its screens on the sample data, with synchronous executors: navigation, search, the GE chip, state
+ * retention across refreshes, undo toasts and the EDT budget.
+ */
+public class SidebarPanelTest
+{
+	private static final ZoneId ZONE = ZoneId.of("America/Toronto");
+	private final long now = Instant.parse("2026-12-15T19:30:00Z").toEpochMilli();
+	private SampleSidebarData data;
+	private SidebarViewState state;
+	private SidebarController ctl;
+	private SidebarPanel panel;
+
+	@Before
+	public void setUp() throws Exception
+	{
+		System.setProperty("java.awt.headless", "true");
+		SwingUtilities.invokeAndWait(() ->
+		{
+			data = SampleSidebarData.novitas(now, ZONE).whatsNew(false).migrationConfirmed(true);
+			state = new SidebarViewState();
+			SidebarSources sources = SidebarSources.builder().live(data).ledger(data).unresolved(data).migration(data)
+				.actions(data).catalog(SidebarV2Preview.catalog()).version(data::version)
+				.clock(Clock.fixed(Instant.ofEpochMilli(now), ZONE)).build();
+			ctl = new SidebarController(sources, state, null, Runnable::run, Runnable::run);
+			panel = new SidebarPanel(ctl, null);
+			panel.setSize(242, 900);
+			panel.refreshAll();
+		});
+	}
+
+	private static void edt(Runnable r) throws Exception
+	{
+		SwingUtilities.invokeAndWait(r);
+	}
+
+	@Test
+	public void drillInsStackAndBackUnwinds() throws Exception
+	{
+		edt(() ->
+		{
+			assertEquals(SidebarPanel.TRADE, panel.currentCard());
+			panel.openItem(11802, "Armadyl godsword");
+			panel.openSwap(11802, "Armadyl godsword", "ags-1");
+			assertEquals(SidebarPanel.SWAP, panel.currentCard());
+			assertEquals(2, panel.depth());
+			panel.back();
+			assertEquals(SidebarPanel.ITEM, panel.currentCard());
+			panel.back();
+			assertEquals(SidebarPanel.TRADE, panel.currentCard());
+			assertEquals(0, panel.depth());
+		});
+	}
+
+	@Test
+	public void openingTheSamePageTwiceDoesNotStackIt() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openItem(4151, "Abyssal whip");
+			panel.openItem(4151, "Abyssal whip");
+			assertEquals(1, panel.depth());
+		});
+	}
+
+	@Test
+	public void tabIsRememberedAndShowingATabPopsDrillIns() throws Exception
+	{
+		edt(() ->
+		{
+			panel.showTab(SidebarPanel.PROFIT);
+			assertEquals(SidebarViewState.TAB_PROFIT, state.getTab());
+			panel.openHoldings();
+			panel.showTab(SidebarPanel.PROFIT);
+			assertEquals(SidebarPanel.PROFIT, panel.currentCard());
+			assertEquals(0, panel.depth());
+		});
+	}
+
+	@Test
+	public void searchListsYourItemsFirstAndClearingRestoresThePage() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openItem(11802, "Armadyl godsword");
+			panel.searchField().setText("ab");
+			assertEquals(SidebarPanel.SEARCH, panel.currentCard());
+			SearchScreen search = panel.screen(SidebarPanel.SEARCH);
+			List<SearchHit> hits = search.hits();
+			assertTrue(hits.get(0).isMine());
+			assertEquals("Abyssal whip", hits.get(0).getName());
+			assertTrue(hits.stream().anyMatch(h -> !h.isMine()));
+			assertEquals(1, hits.stream().filter(h -> h.getItemId() == 4151).count());
+			panel.searchField().setText("");
+			assertEquals(SidebarPanel.ITEM, panel.currentCard());
+			assertEquals(1, panel.depth());
+		});
+	}
+
+	@Test
+	public void enterOpensTheFirstHitAndClearsTheField() throws Exception
+	{
+		edt(() ->
+		{
+			panel.searchField().setText("bludg");
+			SearchScreen search = panel.screen(SidebarPanel.SEARCH);
+			assertTrue(search.openFirst());
+			assertEquals(SidebarPanel.ITEM, panel.currentCard());
+			assertEquals("", panel.searchField().getText());
+			ItemScreen item = panel.screen(SidebarPanel.ITEM);
+			assertEquals(13263, item.itemId());
+		});
+	}
+
+	@Test
+	public void geChipTakesOverTheSearchAndClearingGoesBack() throws Exception
+	{
+		edt(() ->
+		{
+			panel.showTab(SidebarPanel.PROFIT);
+			panel.focusGeItem(4151, "Abyssal whip");
+			assertEquals(SidebarPanel.ITEM, panel.currentCard());
+			assertTrue(panel.geChip().isVisible());
+			assertFalse(panel.searchField().isVisible());
+			// another GE pick replaces the page instead of stacking deeper
+			panel.focusGeItem(11802, "Armadyl godsword");
+			assertEquals(1, panel.depth());
+			panel.clearGeItem();
+			assertEquals(SidebarPanel.PROFIT, panel.currentCard());
+			assertFalse(panel.geChip().isVisible());
+			assertTrue(panel.searchField().isVisible());
+		});
+	}
+
+	@Test
+	public void openHoldingsSurviveRefreshes() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openHoldings();
+			HoldingsScreen h = panel.screen(SidebarPanel.HOLDINGS);
+			h.expand("h-whip");
+			Object view = h.view("h-whip");
+			panel.refreshAll();
+			panel.refreshAll();
+			assertTrue(h.isExpanded("h-whip"));
+			assertSame(view, h.view("h-whip"));
+			assertTrue(h.view("h-whip").detail.isVisible());
+		});
+	}
+
+	@Test
+	public void keyedListReusesRowComponents()
+	{
+		JPanel container = new JPanel();
+		KeyedList<String, String, JLabel> list = new KeyedList<>(container, s -> s, s -> new JLabel(), JLabel::setText);
+		list.update(Arrays.asList("a", "b"));
+		JLabel a = list.get("a");
+		assertFalse(list.update(Arrays.asList("a", "b")));
+		assertSame(a, list.get("a"));
+		assertTrue(list.update(Arrays.asList("b", "a")));
+		assertSame(a, list.get("a"));
+		assertEquals(2, container.getComponentCount());
+	}
+
+	@Test
+	public void editsShowAnUndoToastThatRevertsThem() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openHoldings();
+			ctl.act(() -> data.move(AccountScope.of(SampleSidebarData.NOVITAS), "h-ags", MoveTarget.KEPT, 2, false));
+			assertTrue(panel.toastView().isVisible());
+			assertTrue(panel.toastView().text(), panel.toastView().text().contains("Kept"));
+			assertTrue(panel.toastView().undoButton().isVisible());
+			assertEquals(MoveTarget.KEPT, typeOf(11802));
+			panel.toastView().undoButton().doClick();
+			assertEquals(MoveTarget.FLIP, typeOf(11802));
+			assertEquals("Undone", panel.toastView().text());
+		});
+	}
+
+	private MoveTarget typeOf(int itemId)
+	{
+		return data.holdings(AccountScope.of(SampleSidebarData.NOVITAS), now).getRows().stream()
+			.filter(r -> r.getItemId() == itemId).findFirst().map(HoldingRow::getType).orElse(null);
+	}
+
+	@Test
+	public void warmRefreshesStayUnderTheEdtBudget() throws Exception
+	{
+		for (String card : Arrays.asList(SidebarPanel.TRADE, SidebarPanel.PROFIT, SidebarPanel.HOLDINGS))
+		{
+			long[] best = {Long.MAX_VALUE};
+			edt(() ->
+			{
+				if (SidebarPanel.HOLDINGS.equals(card))
+				{
+					panel.openHoldings();
+				}
+				else
+				{
+					panel.showTab(card);
+				}
+				for (int i = 0; i < 12; i++)
+				{
+					long t0 = System.nanoTime();
+					panel.refreshAll();
+					best[0] = Math.min(best[0], System.nanoTime() - t0);
+				}
+			});
+			assertTrue(card + " refresh took " + best[0] / 1e6 + " ms", best[0] < SidebarController.EDT_BUDGET_NANOS);
+		}
+	}
+
+	@Test
+	public void accountsAreKeyedByIdWithAnAllAccountsChoice() throws Exception
+	{
+		edt(() ->
+		{
+			assertNotNull(ctl.scopedAccount());
+			assertEquals(SampleSidebarData.NOVITAS, ctl.scope().getAccountId());
+			assertTrue(panel.accountButton().options().contains("All accounts"));
+			panel.accountButton().pick("All accounts");
+			assertTrue(ctl.scope().isAll());
+			assertTrue(state.isAllAccounts());
+		});
+	}
+}
