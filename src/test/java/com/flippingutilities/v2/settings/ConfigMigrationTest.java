@@ -44,7 +44,7 @@ public class ConfigMigrationTest
 	}
 
 	@Test
-	public void removesTheAutoSaveAndMarginCheckKeys()
+	public void keepsTheKeysThePluginHubReleaseReads()
 	{
 		MapStore store = new MapStore();
 		store.values.put("marginCheckLoss", "true");
@@ -56,10 +56,12 @@ public class ConfigMigrationTest
 		ConfigMigration.Result result = ConfigMigration.migrate(store);
 
 		assertTrue(result.ran);
-		assertNull(store.get("marginCheckLoss"));
-		assertNull(store.get("autoSaveEnabled"));
-		assertNull(store.get("autoSaveInterval"));
-		assertNull(store.get("showAutoSaveDisplay"));
+		// a 1.4.x client on the same profile still reads them: unset, its Auto-Save would go back to off
+		for (String key : ConfigMigration.REMOVED_IN_2_0)
+		{
+			assertTrue(key, store.values.containsKey(key));
+		}
+		assertEquals("true", store.get("autoSaveEnabled"));
 		assertEquals("kept settings are untouched", "false", store.get("slotTimersEnabled"));
 		assertEquals(String.valueOf(ConfigMigration.CURRENT_VERSION), store.get(ConfigMigration.VERSION_KEY));
 	}
@@ -118,7 +120,7 @@ public class ConfigMigrationTest
 	public void runsOnceAndIsIdempotent()
 	{
 		MapStore store = new MapStore();
-		store.values.put("autoSaveEnabled", "true");
+		store.values.put("storageType", "json");
 		ConfigMigration.migrate(store);
 		int writes = store.writes;
 
@@ -143,9 +145,9 @@ public class ConfigMigrationTest
 	{
 		MapStore store = new MapStore();
 		store.values.put(ConfigMigration.VERSION_KEY, "garbage");
-		store.values.put("marginCheckLoss", "false");
+		store.values.put("storageType", "json");
 		assertTrue(ConfigMigration.migrate(store).ran);
-		assertNull(store.get("marginCheckLoss"));
+		assertNull(store.get("storageType"));
 	}
 
 	/** No retired key may still be declared by FlippingConfig, and every rename target must exist. */
