@@ -45,6 +45,11 @@ public class Suggestion
 	String guessChoice;
 	@Singular
 	List<Choice> choices;
+	/**
+	 * A recipe or decant guess the detector rates sure that the engine hasn't checked yet (pre-2.0 backlog guesses are
+	 * checked lazily, see {@link UnresolvedService#requestChecks}). Its confidence stays likely until the check says sure.
+	 */
+	boolean unchecked;
 	/** Lot units a guess would consume, so later detectors don't flag them: "account|item" -> units. */
 	@Builder.Default
 	List<Claim> claims = Collections.emptyList();
