@@ -3,7 +3,7 @@ package com.flippingutilities.v2.privacy;
 import java.util.function.BooleanSupplier;
 
 /**
- * The one gate for optional requests to osrs.cloud servers (assets.osrs.cloud, prices/papi...): allowed when the user is
+ * The one gate for optional requests to osrs.cloud servers (prices/papi...): allowed when the user is
  * logged in to osrs.cloud, or turned on "Allow osrs.cloud requests without login" (Privacy &amp; sync, off by default).
  * Everyone else gets the built-in data and makes no such request.
  *
