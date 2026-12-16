@@ -1,0 +1,58 @@
+package com.flippingutilities.v2.ui.model;
+
+import com.flippingutilities.v2.model.WriteoffMode;
+import java.time.LocalDate;
+
+/**
+ * Edits the sidebar can make. Each one is a decision (W2 writes a decision record), returns a toast message and an
+ * undo, and never deletes anything. Seam for the W2 preview/apply API.
+ * <p>
+ * Threading: called on the sidebar worker thread; implementations post to the ledger thread and wait for the
+ * result. Unsupported actions are hidden ({@link #supports}), never shown disabled without a reason.
+ */
+public interface SidebarActions
+{
+	enum Kind
+	{
+		RESET_SESSION,
+		HIDE_HISTORY,
+		STAR,
+		MOVE,
+		MARK_GONE,
+		RESOLVE,
+		SWAP
+	}
+
+	boolean supports(Kind kind);
+
+	ActionResult resetSession(AccountScope scope);
+
+	/** A view filter: profit and lists ignore everything before {@code day}; null shows everything again. */
+	ActionResult hideHistoryBefore(AccountScope scope, LocalDate day);
+
+	ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred);
+
+	ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty);
+
+	/** @param future "future whips too": a standing rule for later buys of the item */
+	ActionResult move(AccountScope scope, String holdingKey, MoveTarget target, long qty, boolean future);
+
+	/** Mark as gone asks each time: count as a loss, or just close it (no profit change). */
+	ActionResult markGone(AccountScope scope, String holdingKey, long qty, WriteoffMode mode);
+
+	/** Accept the best guess of an Unresolved row (its check mark). */
+	ActionResult acceptGuess(AccountScope scope, String suggestionKey);
+
+	/** "Leave unresolved" from the list (its cross): out of profit, won't ask again. */
+	ActionResult dismiss(AccountScope scope, String suggestionKey);
+
+	ActionResult acceptAllSure(AccountScope scope);
+
+	/** @param always "Always do this…": also a rule for future trades */
+	ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, boolean always);
+
+	/** Null when the sale can't change pairing. */
+	SwapPreview previewSwap(AccountScope scope, int itemId, String historyKey);
+
+	ActionResult applySwap(AccountScope scope, int itemId, String historyKey, int laterBuyIndex);
+}

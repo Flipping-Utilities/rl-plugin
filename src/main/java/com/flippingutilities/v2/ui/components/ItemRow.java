@@ -1,0 +1,336 @@
+package com.flippingutilities.v2.ui.components;
+
+import com.flippingutilities.ui.itemview.ItemIcons;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.SwingConstants;
+
+/**
+ * The compact item row used by every list (slots, watchlist, profit items, holdings, search): optional state shape,
+ * icon, a name line and a sub line, and a right column of two lines with a reserved width so numbers never shift.
+ * Everything but the icon is painted, so updating a row on a price tick is a repaint, not a relayout.
+ */
+public class ItemRow extends JComponent
+{
+	private static final int ICON_W = 30;
+	private static final int GLYPH_W = 20;
+
+	private final JLabel icon = new JLabel();
+	private final ItemIcons icons;
+	private int iconItem = -1;
+	private int height = Theme.ROW_H;
+
+	private Glyph glyph;
+	private Color glyphColor;
+	private String sideChip;
+	private boolean star;
+	private List<Seg> name = Collections.emptyList();
+	private List<Seg> sub = Collections.emptyList();
+	private List<Seg> right1 = Collections.emptyList();
+	private List<Seg> right2 = Collections.emptyList();
+	private int rightWidth = 54;
+	private Double progress;
+	private Color progressColor = Theme.GREEN;
+	private Color edge;
+	private Color stripe;
+	private boolean dashed;
+	private String dashedText;
+	private Color background = Theme.CARD;
+	private boolean hover;
+	private Runnable onClick;
+
+	public ItemRow(ItemIcons icons)
+	{
+		this.icons = icons;
+		setLayout(null);
+		add(icon);
+		icon.setHorizontalAlignment(SwingConstants.CENTER);
+		setFont(Theme.regular());
+		MouseAdapter mouse = new MouseAdapter()
+		{
+			@Override
+			public void mouseEntered(MouseEvent e)
+			{
+				hover = onClick != null;
+				repaint();
+			}
+
+			@Override
+			public void mouseExited(MouseEvent e)
+			{
+				hover = false;
+				repaint();
+			}
+
+			@Override
+			public void mouseReleased(MouseEvent e)
+			{
+				if (onClick != null && contains(e.getPoint()) && e.getButton() == MouseEvent.BUTTON1)
+				{
+					onClick.run();
+				}
+			}
+		};
+		addMouseListener(mouse);
+	}
+
+	public ItemRow height(int h)
+	{
+		this.height = h;
+		return this;
+	}
+
+	public ItemRow onClick(Runnable onClick)
+	{
+		this.onClick = onClick;
+		setCursor(onClick == null ? Cursor.getDefaultCursor() : Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		return this;
+	}
+
+	public void click()
+	{
+		if (onClick != null)
+		{
+			onClick.run();
+		}
+	}
+
+	public ItemRow rightWidth(int w)
+	{
+		this.rightWidth = w;
+		return this;
+	}
+
+	public void setItem(int itemId)
+	{
+		if (itemId != iconItem)
+		{
+			iconItem = itemId;
+			icon.setIcon(null);
+			if (itemId > 0 && icons != null)
+			{
+				icons.apply(itemId, icon);
+			}
+			icon.setVisible(itemId > 0);
+		}
+	}
+
+	public void setGlyph(Glyph glyph, Color color)
+	{
+		if (glyph != this.glyph || !Objects.equals(color, glyphColor))
+		{
+			boolean layout = (glyph == null) != (this.glyph == null);
+			this.glyph = glyph;
+			this.glyphColor = color;
+			if (layout)
+			{
+				doLayout();
+			}
+			repaint();
+		}
+	}
+
+	/** "B" / "S" side chip before the name, or null. */
+	public void setSideChip(String chip)
+	{
+		this.sideChip = chip;
+		repaint();
+	}
+
+	public void setStar(boolean star)
+	{
+		this.star = star;
+		repaint();
+	}
+
+	public void setName(List<Seg> name)
+	{
+		this.name = name;
+		repaint();
+	}
+
+	public void setSub(List<Seg> sub)
+	{
+		this.sub = sub;
+		repaint();
+	}
+
+	public void setRight(List<Seg> line1, List<Seg> line2)
+	{
+		this.right1 = line1;
+		this.right2 = line2;
+		repaint();
+	}
+
+	/** Thin bar along the bottom (fill progress), null for none. */
+	public void setProgress(Double fraction, Color color)
+	{
+		this.progress = fraction;
+		this.progressColor = color;
+		repaint();
+	}
+
+	/** Outline colour (outbid slot), null for none. */
+	public void setEdge(Color edge)
+	{
+		this.edge = edge;
+		repaint();
+	}
+
+	/** Left colour stripe (holding type, kind), null for none. */
+	public void setStripe(Color stripe)
+	{
+		this.stripe = stripe;
+		repaint();
+	}
+
+	/** An empty placeholder ("empty slot"): dashed outline, no icon. */
+	public void setDashed(String text)
+	{
+		this.dashed = text != null;
+		this.dashedText = text;
+		icon.setVisible(!dashed && iconItem > 0);
+		repaint();
+	}
+
+	public void setRowBackground(Color bg)
+	{
+		this.background = bg;
+		repaint();
+	}
+
+	public String describe()
+	{
+		StringBuilder sb = new StringBuilder();
+		for (List<Seg> l : java.util.Arrays.asList(name, sub, right1, right2))
+		{
+			for (Seg s : l)
+			{
+				sb.append(s.getText());
+			}
+			sb.append(" | ");
+		}
+		return dashed ? dashedText : sb.toString();
+	}
+
+	@Override
+	public Dimension getPreferredSize()
+	{
+		return new Dimension(0, dashed ? 22 : height);
+	}
+
+	@Override
+	public void doLayout()
+	{
+		int x = (glyph != null ? GLYPH_W : 0) + (stripe != null ? 3 : 0);
+		icon.setBounds(x, (getHeight() - 26) / 2, ICON_W - 2, 26);
+	}
+
+	@Override
+	protected void paintComponent(Graphics g0)
+	{
+		Graphics2D g = (Graphics2D) g0.create();
+		try
+		{
+			Theme.hints(g);
+			int w = getWidth();
+			int h = getHeight();
+			if (dashed)
+			{
+				g.setColor(Theme.RULE);
+				g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1f, new float[]{3f, 2f}, 0f));
+				g.drawRect(0, 0, w - 1, h - 1);
+				Txt.paintSegs(g, Collections.singletonList(Seg.of(dashedText, Theme.FAINT)), Theme.small(),
+					SwingConstants.LEFT, 8, 0, w - 16, h);
+				return;
+			}
+			g.setColor(hover ? Theme.HOVER : background);
+			g.fillRect(0, 0, w, h);
+			int x = 0;
+			if (stripe != null)
+			{
+				g.setColor(stripe);
+				g.fillRect(0, 0, 3, h);
+				x += 3;
+			}
+			if (glyph != null)
+			{
+				glyph.paint(g, x + 4, (h - 14) / 2, 14, glyphColor);
+				x += GLYPH_W;
+			}
+			x += ICON_W + 3;
+			int textW = w - x - rightWidth - 6;
+			FontMetrics nf = g.getFontMetrics(Theme.regular());
+			FontMetrics sf = g.getFontMetrics(Theme.small());
+			int line1H = nf.getAscent() + 1;
+			int line2H = sf.getAscent() + sf.getDescent();
+			int top = sub.isEmpty() ? (h - line1H) / 2 : (h - line1H - line2H) / 2 + 1;
+			int nx = x;
+			if (sideChip != null)
+			{
+				nx += paintSideChip(g, sideChip, nx, top + 1, line1H - 2);
+			}
+			if (star)
+			{
+				Glyph.STAR.paint(g, nx, top + 1, 10, Theme.STAR);
+				nx += 12;
+			}
+			Txt.paintSegs(g, name, Theme.regular(), SwingConstants.LEFT, nx, top, Math.max(0, textW - (nx - x)), line1H);
+			if (!sub.isEmpty())
+			{
+				Txt.paintSegs(g, sub, Theme.small(), SwingConstants.LEFT, x, top + line1H, Math.max(0, textW), line2H);
+			}
+			int rx = w - rightWidth - 5;
+			if (right2.isEmpty())
+			{
+				Txt.paintSegs(g, right1, Theme.small(), SwingConstants.RIGHT, rx, 0, rightWidth, h);
+			}
+			else
+			{
+				int rTop = (h - 2 * line2H) / 2;
+				Txt.paintSegs(g, right1, Theme.small(), SwingConstants.RIGHT, rx, rTop, rightWidth, line2H);
+				Txt.paintSegs(g, right2, Theme.small(), SwingConstants.RIGHT, rx, rTop + line2H, rightWidth, line2H);
+			}
+			if (progress != null)
+			{
+				g.setColor(new Color(0x11, 0x11, 0x11));
+				g.fillRect(0, h - 2, w, 2);
+				g.setColor(progressColor);
+				g.fillRect(0, h - 2, (int) Math.round(w * Math.max(0, Math.min(1, progress))), 2);
+			}
+			if (edge != null)
+			{
+				g.setColor(edge);
+				g.drawRect(0, 0, w - 1, h - 1);
+			}
+		}
+		finally
+		{
+			g.dispose();
+		}
+	}
+
+	private int paintSideChip(Graphics2D g, String chip, int x, int y, int h)
+	{
+		boolean buy = "B".equals(chip);
+		FontMetrics fm = g.getFontMetrics(Theme.small());
+		int w = fm.stringWidth(chip) + 5;
+		g.setColor(buy ? Theme.BUY_SIDE_EDGE : Theme.SELL_SIDE_EDGE);
+		g.drawRect(x, y, w - 1, h - 1);
+		Txt.paintSegs(g, Collections.singletonList(Seg.of(chip, buy ? Theme.GREEN : Theme.SELL_SIDE)), Theme.small(),
+			SwingConstants.CENTER, x, y, w, h);
+		return w + 3;
+	}
+}
