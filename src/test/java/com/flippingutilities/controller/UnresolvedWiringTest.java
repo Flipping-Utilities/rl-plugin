@@ -180,7 +180,11 @@ public class UnresolvedWiringTest
 			Thread.sleep(100);
 		}
 		assertNotNull(snap);
+		System.out.println("[unresolved] rows " + snap.getRows().size() + " older " + snap.getOlderCount() + " kinds "
+			+ snap.getRows().stream().map(r -> r.getKind() + "").distinct().collect(java.util.stream.Collectors.toList()));
 		assertTrue("the upgraded account's history gets suggestions: " + snap, snap.getOlderCount() + snap.getRows().size() > 0);
+		// everything a conversion brings in is from before 2.0: Unresolved › Older than 2.0, not the inbox
+		assertEquals("nothing in the inbox right after the upgrade: " + snap.getRows(), 0, snap.getRows().size());
 		assertTrue("the version moves with the detectors", w.version() != 0);
 		assertNotNull("the [Flip] chat hint is hooked", hint.get());
 

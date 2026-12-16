@@ -303,7 +303,8 @@ public final class LedgerEngine implements AutoCloseable
 			Map<String, TransactionRecord> tx = new LinkedHashMap<>();
 			for (String a : cluster(Collections.singleton(account)))
 			{
-				store.loadItem(a, itemId, s -> {
+				store.loadItem(a, itemId, line -> {
+					StoredRecord s = withAccount(line, a);
 					LedgerRecord r = s.getRecord();
 					if (r instanceof TransactionRecord)
 					{
@@ -321,6 +322,33 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			return new ItemHistory(lines, new ArrayList<>(tx.values()));
 		});
+	}
+
+	/**
+	 * A journal line with its account filled in: converted v1 history doesn't repeat the account on every trade, fill
+	 * and movement (the journal is the account's), while readers of {@link #itemHistory} compare accounts.
+	 */
+	static StoredRecord withAccount(StoredRecord s, String account)
+	{
+		LedgerRecord r = s.getRecord();
+		LedgerRecord out = r;
+		if (r instanceof FillRecord && ((FillRecord) r).getAccount() == null)
+		{
+			out = ((FillRecord) r).toBuilder().account(account).build();
+		}
+		else if (r instanceof TradeRecord && ((TradeRecord) r).getAccount() == null)
+		{
+			out = ((TradeRecord) r).toBuilder().account(account).build();
+		}
+		else if (r instanceof MovementRecord && ((MovementRecord) r).getAccount() == null)
+		{
+			out = ((MovementRecord) r).toBuilder().account(account).build();
+		}
+		else if (r instanceof TransactionRecord && ((TransactionRecord) r).getAccount() == null)
+		{
+			out = ((TransactionRecord) r).toBuilder().account(account).build();
+		}
+		return out == r ? s : new StoredRecord(s.getPosition(), s.getArrivedAt(), s.getItems(), out);
 	}
 
 	@Value
