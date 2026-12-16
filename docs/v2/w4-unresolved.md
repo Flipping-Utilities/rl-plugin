@@ -158,7 +158,9 @@ LEDGER_DATA_DIR=…/scratch/v2-poc/data LEDGER_CACHE_DIR=…/scratch/v2-poc/anal
 |---|---|
 | Full pass, all 4 accounts | **16.2 s** for 3,015 account+items (4,018 item loads, 14.8 s of it loading); suggestions retained ~50 MB |
 | Incremental pass after one day of the largest account (50 lines) | **0.9–1.7 s** |
-| Accept the sure guesses of the largest account's inbox (5) | 0.7 s, profit +181M (the one-by-one previews sum to +175M); undo 0.7 s |
+| Engine check of sure guesses (review B5, `RealDataSureTest`) | largest account: 553 checked (300 stay sure), full pass 16 s → 54 s; others 3.2 s, 0.2 s, 15 ms |
+| Accept the sure guesses, largest account's inbox (11) | batch check 18.5 s: 2 accepted, 9 need a look; written +26.5M = preview; rebuild 0 repairs; undo exact |
+| "Use each sure guess" over each backlog | largest: 121 of 279, +6.02M = preview, 8,316 fewer missing units, apply 57 s, undo 69 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
 
 Loading dominates. On the plugin's real store the loads are memory-mapped segment reads. The pass runs once per start,
 off the ledger thread at min priority. After that, only changed items are rescanned.
