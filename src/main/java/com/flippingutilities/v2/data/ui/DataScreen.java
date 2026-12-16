@@ -458,7 +458,7 @@ public class DataScreen extends JPanel
 		card.add(DataUi.text("Everything about this account in one file, to move to another computer without sync or"
 			+ " to keep a copy. Restoring skips what's already there.", DataUi.LIGHT, INNER));
 		card.add(DataUi.gap(3));
-		String backupWhy = model.backupUnavailableReason();
+		String backupWhy = model.backupUnavailableReason(selected);
 		JPanel backup = DataUi.row(null, 4);
 		backup.add(DataUi.button("Back up…", DataUi.Style.NORMAL).disabled(backupWhy).onClick(this::backup));
 		backup.add(DataUi.button("Restore…", DataUi.Style.NORMAL).disabled(backupWhy).onClick(this::restore));
@@ -547,13 +547,34 @@ public class DataScreen extends JPanel
 	{
 		Account account = selected;
 		List<Filepath> picked = new Filepath.Chooser().setIsOpen().setAcceptsFiles()
-			.addExtensionFilter("Backup", "jsonl").showDialog(this);
+			.addExtensionFilter("Backup", "jsonl", "gz").showDialog(this);
 		if (picked == null || picked.isEmpty())
 		{
 			return;
 		}
-		runResult(() -> model.restore(account, picked.get(0)), r -> showToast("Restored " + r.added + " records ("
-			+ r.alreadyThere + " already there" + (r.rejected > 0 ? ", " + r.rejected + " unreadable" : "") + ").", false));
+		Filepath file = picked.get(0);
+		// the whole file is checked first and what the restore does is shown before anything changes (review M14)
+		runResult(() -> {
+			String p = model.restorePreview(account, file);
+			return p == null ? "" : p;
+		}, preview -> {
+			if (!preview.isEmpty())
+			{
+				String[] options = {"Restore", "Cancel"};
+				int choice = JOptionPane.showOptionDialog(this, preview, "Restore " + account.name,
+					JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[1]);
+				if (choice != 0)
+				{
+					return;
+				}
+			}
+			runResult(() -> model.restore(account, file), r -> {
+				toast = "Restored " + r.added + " records" + (r.alreadyThere > 0 ? " (" + r.alreadyThere
+					+ " already there)" : "") + (r.rejected > 0 ? "; " + r.rejected + " unreadable" : "") + ".";
+				toastError = false;
+				rebuild();
+			});
+		});
 	}
 
 	private void exportAnonymised()
@@ -588,10 +609,11 @@ public class DataScreen extends JPanel
 
 	private void exportThenDelete(Account account)
 	{
-		boolean backup = model.backupUnavailableReason() == null;
+		// a copy that restores everything (review M14): the 2.0 backup, or the 1.x file itself (a CSV can't be restored)
+		boolean backup = model.backupUnavailableReason(account) == null;
 		Filepath file = backup
 			? chooseSave(account.name + "-backup.jsonl", "Backup", "jsonl")
-			: chooseSave(account.name + "-trades-all-time.csv", "CSV", "csv");
+			: chooseSave(account.name + "-backup.json", "Flipping Utilities file", "json");
 		if (file == null)
 		{
 			return;
@@ -603,11 +625,7 @@ public class DataScreen extends JPanel
 			}
 			else
 			{
-				try (BufferedWriter out = file.openBufferedWriter())
-				{
-					model.csv().write(HistoryCsv.Kind.TRADES, account.name, DataPeriod.ALL_TIME.range(Instant.now(),
-						ZoneId.systemDefault()), out);
-				}
+				model.copyV1File(account, file);
 			}
 			model.delete(account);
 		}, "Saved " + file.getFileName() + ", then deleted " + account.name + ".", true);
