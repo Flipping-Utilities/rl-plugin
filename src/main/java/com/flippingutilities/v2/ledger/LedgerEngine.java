@@ -134,6 +134,11 @@ public final class LedgerEngine implements AutoCloseable
 	private final List<Held> choices = new ArrayList<>();
 	/** Active transactions closed in the hot window, by id. */
 	private final Map<String, TransactionRecord> hotTx = new HashMap<>();
+	/**
+	 * Item of each {@link #hotTx} transaction, taken when it entered (from the journal line's item tags or the ledger
+	 * that made it): after a reopen the hot ledger has no source for a closed sale (review M16).
+	 */
+	private final Map<String, Integer> hotItem = new HashMap<>();
 	private final Map<String, Long> lastPosition = new HashMap<>();
 	private final Set<String> dirty = new HashSet<>();
 	private final List<String> accounts = new ArrayList<>();
@@ -470,6 +475,7 @@ public final class LedgerEngine implements AutoCloseable
 		index = new IndexMath.Acc();
 		choices.clear();
 		hotTx.clear();
+		hotItem.clear();
 		lastPosition.clear();
 		dirty.clear();
 		accounts.clear();
@@ -569,7 +575,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				hot.restoreChoice(r);
 			}
-			noteJournaled(r);
+			noteJournaled(r, s.getItems());
 			if (isTail)
 			{
 				if (s.getItems().length == 0 && (r instanceof DecisionRecord || r instanceof PolicyRecord))
@@ -752,6 +758,7 @@ public final class LedgerEngine implements AutoCloseable
 		hot.dropBooks(keys);
 		choices.removeIf(h -> accts.contains(h.account));
 		hotTx.values().removeIf(x -> accts.contains(x.getAccount()));
+		hotItem.keySet().retainAll(hotTx.keySet());
 		index.dropAccounts(accts);
 	}
 
@@ -801,7 +808,7 @@ public final class LedgerEngine implements AutoCloseable
 					items.add(i);
 				}
 			}
-			noteJournaled(r);
+			noteJournaled(r, s.getItems());
 			maxPos[0] = Math.max(maxPos[0], s.getPosition());
 		});
 		lastPosition.put(a, maxPos[0]);
@@ -978,14 +985,14 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				choices.add(new Held(account, s));
 			}
-			noteJournaled(r);
+			noteJournaled(r, s.getItems());
 			lastPosition.merge(account, s.getPosition(), Math::max);
 		}
 		dirty.add(account);
 		return done;
 	}
 
-	private void noteJournaled(LedgerRecord r)
+	private void noteJournaled(LedgerRecord r, int[] tags)
 	{
 		if (r instanceof TransactionRecord)
 		{
@@ -993,15 +1000,18 @@ public final class LedgerEngine implements AutoCloseable
 			if (x.getClosedAt() >= hotStart)
 			{
 				hotTx.put(x.getId(), x);
+				hotItem.put(x.getId(), itemOfRecord(x, tags));
 			}
 			else
 			{
 				hotTx.remove(x.getId());
+				hotItem.remove(x.getId());
 			}
 		}
 		else if (r instanceof VoidRecord)
 		{
 			hotTx.remove(((VoidRecord) r).getTransactionId());
+			hotItem.remove(((VoidRecord) r).getTransactionId());
 		}
 	}
 
@@ -1244,6 +1254,7 @@ public final class LedgerEngine implements AutoCloseable
 			if (t.closedAt >= hotStart)
 			{
 				hotTx.put(t.id, t.toRecord());
+				hotItem.put(t.id, mainItem(t));
 			}
 		}
 		dirty.addAll(c.accounts);
@@ -1820,6 +1831,17 @@ public final class LedgerEngine implements AutoCloseable
 		return out;
 	}
 
+	/** Item a transaction is reported under: its recipe's product, else its first output's (or input's) item. */
+	private static int mainItem(Tx t)
+	{
+		if (t.tree != null)
+		{
+			return t.tree.getItemId();
+		}
+		List<Tx.L> legs = !t.out.isEmpty() ? t.out : t.in;
+		return legs.isEmpty() ? 0 : legs.get(0).src.item;
+	}
+
 	private static int[] itemsOfTx(Tx t)
 	{
 		Set<Integer> s = new TreeSet<>();
@@ -1869,7 +1891,8 @@ public final class LedgerEngine implements AutoCloseable
 			h[0] += u.qty();
 			h[1] += v == null ? 0 : v;
 		}
-		Map<Integer, TransactionRecord> lastByItem = new HashMap<>();
+		// per account: one account's position never shows another account's last sale
+		Map<String, Map<Integer, TransactionRecord>> lastByItem = new HashMap<>();
 		List<TransactionRecord> recent = new ArrayList<>(hotTx.values());
 		recent.sort(Comparator.comparingLong(TransactionRecord::getClosedAt).thenComparing(TransactionRecord::getId));
 		List<TransactionRecord> session = new ArrayList<>();
@@ -1877,7 +1900,7 @@ public final class LedgerEngine implements AutoCloseable
 		for (TransactionRecord x : recent)
 		{
 			int item = itemOfRecord(x);
-			lastByItem.put(item, x);
+			lastByItem.computeIfAbsent(x.getAccount(), k -> new HashMap<>()).put(item, x);
 			if (x.getClosedAt() >= sessionStart)
 			{
 				session.add(x);
@@ -1926,7 +1949,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					b.valueNow(price);
 				}
-				b.lastSale(lastByItem.get(item));
+				b.lastSale(lastByItem.getOrDefault(e.getKey(), Collections.emptyMap()).get(item));
 				m.put(item, b.build());
 			}
 			positions.put(e.getKey(), Collections.unmodifiableMap(m));
@@ -1977,17 +2000,27 @@ public final class LedgerEngine implements AutoCloseable
 
 	private int itemOfRecord(TransactionRecord x)
 	{
+		Integer known = hotItem.get(x.getId());
+		return known != null ? known : itemOfRecord(x, null);
+	}
+
+	/** Item of a transaction: its recipe's product, else its first output's (or input's) source, else its line's tags. */
+	private int itemOfRecord(TransactionRecord x, int[] tags)
+	{
 		if (x.getTree() != null)
 		{
 			return x.getTree().getItemId();
 		}
 		List<Leg> legs = !x.getOutputs().isEmpty() ? x.getOutputs() : x.getInputs();
-		if (legs.isEmpty())
+		if (!legs.isEmpty())
 		{
-			return 0;
+			Src s = hot.source(legs.get(0).getRef());
+			if (s != null)
+			{
+				return s.item;
+			}
 		}
-		Src s = hot.source(legs.get(0).getRef());
-		return s == null ? 0 : s.item;
+		return tags != null && tags.length > 0 && !legs.isEmpty() ? tags[0] : 0;
 	}
 
 	/** Lowest unit price p with p − tax(p) ≥ ⌈cost / qty⌉. */
@@ -2048,6 +2081,7 @@ public final class LedgerEngine implements AutoCloseable
 			long a = Math.max(fromMs, monthStart(m));
 			long b = Math.min(toMs, monthStart(m + 1));
 			Collection<TransactionRecord> source;
+			Map<String, Integer> partialItems = null;
 			if (monthStart(m) >= hotStart)
 			{
 				source = hotTx.values();
@@ -2056,12 +2090,15 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				disk = true;
 				Map<String, TransactionRecord> loaded = new HashMap<>();
+				Map<String, Integer> loadedItem = new HashMap<>();
 				for (String acct : accts == null ? accounts : accts)
 				{
 					store.loadMonths(acct, IndexMath.yearMonth(m), IndexMath.yearMonth(IndexMath.epochMonth(now())), s -> {
 						if (s.getRecord() instanceof TransactionRecord)
 						{
-							loaded.put(((TransactionRecord) s.getRecord()).getId(), (TransactionRecord) s.getRecord());
+							TransactionRecord x = (TransactionRecord) s.getRecord();
+							loaded.put(x.getId(), x);
+							loadedItem.put(x.getId(), itemOfRecord(x, s.getItems()));
 						}
 						else if (s.getRecord() instanceof VoidRecord)
 						{
@@ -2070,12 +2107,15 @@ public final class LedgerEngine implements AutoCloseable
 					});
 				}
 				source = loaded.values();
+				partialItems = loadedItem;
 			}
 			for (TransactionRecord x : source)
 			{
 				if (x.getClosedAt() >= a && x.getClosedAt() < b && (accts == null || accts.contains(x.getAccount())))
 				{
-					long[] r = rows.rows.computeIfAbsent(rows.key(m, x.getAccount(), itemOfRecord(x), x.getType(), x.getPool()),
+					Integer item = partialItems == null ? null : partialItems.get(x.getId());
+					long[] r = rows.rows.computeIfAbsent(rows.key(m, x.getAccount(), item != null ? item : itemOfRecord(x),
+						x.getType(), x.getPool()),
 						k -> new long[IndexMath.WIDTH]);
 					r[IndexMath.COUNT]++;
 					long q = 0;
