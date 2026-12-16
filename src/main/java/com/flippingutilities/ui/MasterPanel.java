@@ -35,6 +35,8 @@ import com.flippingutilities.ui.uiutilities.CustomColors;
 import com.flippingutilities.ui.uiutilities.FastTabGroup;
 import com.flippingutilities.ui.uiutilities.Icons;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
+import com.flippingutilities.v2.data.V1DataModel;
+import com.flippingutilities.v2.data.ui.DataScreen;
 import net.runelite.client.ui.components.TitleCaseListCellRenderer;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -60,6 +62,9 @@ public class MasterPanel extends PluginPanel
 	private FlippingPlugin plugin;
 	private FastTabGroup tabGroup;
 	private JDialog loginModal;
+	/** Per-account data (export/import, delete, groups...) and About; replaces the 1.x settings modal. */
+	private DataScreen dataScreen;
+	static final String DATA_VIEW = "data";
 
 	/**
 	 * THe master panel is always present. The components added to it are components that should always be visible
@@ -95,6 +100,8 @@ public class MasterPanel extends PluginPanel
 
 		accountSelector = accountSelector();
 		tabGroup = tabSelector(mainDisplay, flippingPanel, statPanel, slotsPanel);
+		dataScreen = new DataScreen(new V1DataModel(plugin), plugin.getExecutor(), this::selectPreviouslySelectedTab);
+		tabGroup.addView(dataScreen, DATA_VIEW);
 
 		JPanel header = createHeader(accountSelector, tabGroup, loginModal);
 		header.setBorder(BorderFactory.createCompoundBorder(
@@ -116,38 +123,48 @@ public class MasterPanel extends PluginPanel
 	 */
 	private JPanel createHeader(JComboBox accountSelector, MaterialTabGroup tabSelector, JDialog loginModal)
 	{
-		JPanel accountSelectorPanel = new JPanel(new BorderLayout());
-		accountSelectorPanel.setBackground(CustomColors.DARK_GRAY);
-		accountSelectorPanel.add(accountSelector, BorderLayout.CENTER);
-		accountSelectorPanel.setBorder(new EmptyBorder(0,0,4,0));
+		//one row: profile button, account selector (hidden with a single account), Data button. The GitHub / Twitter /
+		//Discord links that took a row of their own moved to Data > About (W9, B5)
+		JPanel topRow = new JPanel(new BorderLayout(4, 0));
+		topRow.setBackground(CustomColors.DARK_GRAY);
+		topRow.add(createProfileButton(loginModal), BorderLayout.WEST);
+		topRow.add(accountSelector, BorderLayout.CENTER);
+		topRow.add(createDataButton(), BorderLayout.EAST);
+		topRow.setBorder(new EmptyBorder(2,0,6,0));
 
 		JPanel header = new JPanel(new BorderLayout());
 		header.setBackground(CustomColors.DARK_GRAY);
-		header.add(accountSelectorPanel, BorderLayout.NORTH);
-		header.add(createCommunityPanel(loginModal), BorderLayout.CENTER);
+		header.add(topRow, BorderLayout.NORTH);
 		header.add(tabSelector, BorderLayout.SOUTH);
 		header.setBorder(new EmptyBorder(0,0,3,0));
 		return header;
 	}
 
-	private JPanel createCommunityPanel(JDialog loginModal) {
-		JPanel communityPanel = new JPanel(new BorderLayout());
-		communityPanel.setBackground(CustomColors.DARK_GRAY);
-		communityPanel.setBorder(new EmptyBorder(7,0,0,0));
+	private JLabel createDataButton() {
+		JLabel dataButton = new JLabel(Icons.SETTINGS_ICON_OFF);
+		dataButton.setToolTipText("Data: export, backup, account groups, delete an account, About");
+		dataButton.setBorder(new EmptyBorder(0,6,0,2));
+		dataButton.addMouseListener(new MouseAdapter() {
+			@Override
+			public void mousePressed(MouseEvent e) {
+				dataScreen.rebuild();
+				tabGroup.showView(DATA_VIEW);
+			}
 
-		JPanel centerPanel = new JPanel();
-		centerPanel.setBorder(new EmptyBorder(0,0,6,43));
+			@Override
+			public void mouseEntered(MouseEvent e) {
+				dataButton.setIcon(Icons.SETTINGS_ICON);
+			}
 
-		JLabel githubIcon = UIUtilities.createIcon(Icons.GITHUB_ICON, Icons.GITHUB_ICON_ON, "https://github.com/Flipping-Utilities/rl-plugin", "Click to go to Flipping Utilities github");
-		JLabel twitterIcon = UIUtilities.createIcon(Icons.TWITTER_ICON, Icons.TWITTER_ICON_ON, "https://twitter.com/flippingutils", "Click to go to Flipping Utilities twitter");
-		JLabel discordIcon = UIUtilities.createIcon(Icons.DISCORD_ICON, Icons.DISCORD_ICON_ON, "https://discord.gg/GDqVgMH26s","Click to go to Flipping Utilities discord");
+			@Override
+			public void mouseExited(MouseEvent e) {
+				dataButton.setIcon(Icons.SETTINGS_ICON_OFF);
+			}
+		});
+		return dataButton;
+	}
 
-		centerPanel.setBackground(CustomColors.DARK_GRAY);
-		centerPanel.add(discordIcon);
-		centerPanel.add(twitterIcon);
-		centerPanel.add(githubIcon);
-
-		communityPanel.add(centerPanel, BorderLayout.CENTER);
+	private JLabel createProfileButton(JDialog loginModal) {
 		MasterPanel m = this;
 		JLabel profileButton = new JLabel(Icons.USER);
 		plugin.getApiAuthHandler().subscribeToLogin(() -> {
@@ -158,7 +175,7 @@ public class MasterPanel extends PluginPanel
 				UIUtilities.addPopupOnHover(profileButton, profilePopup, false);
 			});
 		});
-		profileButton.setBorder(new EmptyBorder(0,15,10,0));
+		profileButton.setBorder(new EmptyBorder(0,2,0,6));
 		profileButton.addMouseListener(new MouseAdapter() {
 			@Override
 			public void mousePressed(MouseEvent e) {
@@ -184,9 +201,7 @@ public class MasterPanel extends PluginPanel
 		JPopupMenu profilePopup = new JPopupMenu();
 		profilePopup.add(new JLabel("Click to login!"));
 		UIUtilities.addPopupOnHover(profileButton, profilePopup, false);
-
-		communityPanel.add(profileButton, BorderLayout.WEST);
-		return communityPanel;
+		return profileButton;
 	}
 
 	/**

@@ -1,0 +1,28 @@
+package com.flippingutilities.v2.ui.model;
+
+import java.util.List;
+
+/**
+ * History-side data: accounts, period totals, holdings by type, an item's History. Seam for the W2 ledger snapshots
+ * (period totals from {@code index.json}, holdings from {@code lots.json}, per-item transactions).
+ * <p>
+ * Threading: called on the sidebar worker thread, never on the EDT. May read journals; must not re-match trades
+ * (reads locked transactions only), so repeated calls are cheap and stable.
+ */
+public interface LedgerSource
+{
+	/** Known accounts, the logged-in one flagged. */
+	List<AccountRef> accounts();
+
+	/** Start of the session of the scoped account (login or the last Reset session). */
+	long sessionStartMs(AccountScope scope);
+
+	ProfitSnapshot profit(AccountScope scope, Period period, long nowMs);
+
+	HoldingsSnapshot holdings(AccountScope scope, long nowMs);
+
+	ItemPageSnapshot item(AccountScope scope, int itemId, ItemQuery query, long nowMs);
+
+	/** Your items matching the query (name contains), best first. */
+	List<SearchHit> searchMine(AccountScope scope, String query, int max);
+}

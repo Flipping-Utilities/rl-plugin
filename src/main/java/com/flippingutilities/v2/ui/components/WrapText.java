@@ -1,0 +1,184 @@
+package com.flippingutilities.v2.ui.components;
+
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import javax.swing.JComponent;
+import javax.swing.SwingUtilities;
+
+/**
+ * Wrapped multi-coloured text (explanations, What's new bullets, "what we saw"). The height follows the width it gets:
+ * after the first layout it re-measures and asks for one more layout if the line count changed.
+ */
+public class WrapText extends JComponent
+{
+	private static final int FALLBACK_WIDTH = 210;
+
+	private List<Seg> segs = Collections.emptyList();
+	private int lineGap = 1;
+	private int laidOutWidth = -1;
+	private int lines = 1;
+	/** Bullet: a dot before the first line, later lines indented. */
+	private boolean bullet;
+
+	public WrapText(Font font, Color color)
+	{
+		setFont(font);
+		setForeground(color);
+		setOpaque(false);
+	}
+
+	public static WrapText small(String text, Color color)
+	{
+		WrapText t = new WrapText(Theme.small(), color);
+		t.rich(text);
+		return t;
+	}
+
+	public WrapText bullet(boolean bullet)
+	{
+		this.bullet = bullet;
+		return this;
+	}
+
+	/** Text with {Name} markers. */
+	public WrapText rich(String text)
+	{
+		return segs(Seg.rich(text, getForeground()));
+	}
+
+	public WrapText segs(List<Seg> segs)
+	{
+		if (!segs.equals(this.segs))
+		{
+			this.segs = segs;
+			laidOutWidth = -1;
+			revalidate();
+			repaint();
+		}
+		return this;
+	}
+
+	public String plainText()
+	{
+		StringBuilder sb = new StringBuilder();
+		segs.forEach(s -> sb.append(s.getText()));
+		return sb.toString();
+	}
+
+	private int indent()
+	{
+		return bullet ? 10 : 0;
+	}
+
+	@Override
+	public Dimension getPreferredSize()
+	{
+		int width = getWidth() > 0 ? getWidth() : FALLBACK_WIDTH;
+		if (width != laidOutWidth)
+		{
+			lines = Math.max(1, layout(width).size());
+			laidOutWidth = width;
+		}
+		FontMetrics fm = getFontMetrics(getFont());
+		return new Dimension(0, lines * (fm.getAscent() + fm.getDescent() + lineGap));
+	}
+
+	@Override
+	public Dimension getMaximumSize()
+	{
+		return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+	}
+
+	@Override
+	public void setBounds(int x, int y, int w, int h)
+	{
+		boolean widthChanged = w != getWidth();
+		super.setBounds(x, y, w, h);
+		if (widthChanged && w > 0)
+		{
+			int before = lines;
+			lines = Math.max(1, layout(w).size());
+			laidOutWidth = w;
+			if (lines != before)
+			{
+				SwingUtilities.invokeLater(this::revalidate);
+			}
+		}
+	}
+
+	/** Words with their segment, broken into lines that fit the width. */
+	private List<List<Seg>> layout(int width)
+	{
+		FontMetrics base = getFontMetrics(getFont());
+		int avail = Math.max(20, width - indent());
+		List<List<Seg>> out = new ArrayList<>();
+		List<Seg> line = new ArrayList<>();
+		int used = 0;
+		for (Seg s : segs)
+		{
+			Font f = s.fontOr(getFont());
+			FontMetrics fm = getFontMetrics(f);
+			String[] words = s.getText().split("(?<= )");
+			for (String word : words)
+			{
+				int arrows = word.contains(Seg.ARROW) ? 1 : 0;
+				int w = fm.stringWidth(word.replace(Seg.ARROW, "")) + arrows * Seg.ARROW_W;
+				if (used + w > avail && used > 0 && !word.trim().isEmpty())
+				{
+					out.add(line);
+					line = new ArrayList<>();
+					used = 0;
+					word = word.replaceAll("^\\s+", "");
+				}
+				line.add(s.withText(word));
+				used += w;
+			}
+		}
+		if (!line.isEmpty())
+		{
+			out.add(line);
+		}
+		return out;
+	}
+
+	@Override
+	protected void paintComponent(Graphics g0)
+	{
+		Graphics2D g = (Graphics2D) g0.create();
+		try
+		{
+			Theme.hints(g);
+			FontMetrics fm = g.getFontMetrics(getFont());
+			int lineH = fm.getAscent() + fm.getDescent() + lineGap;
+			int y = 0;
+			boolean first = true;
+			for (List<Seg> line : layout(getWidth()))
+			{
+				int x = indent();
+				if (bullet && first)
+				{
+					g.setColor(getForeground());
+					g.fillOval(2, y + lineH / 2 - 2, 4, 4);
+				}
+				int baseline = y + fm.getAscent();
+				for (Seg s : line)
+				{
+					x = Seg.paint(g, s.getText(), s.fontOr(getFont()), s.getColor(), s.isStrike(), x, baseline);
+				}
+				y += lineH;
+				first = false;
+			}
+		}
+		finally
+		{
+			g.dispose();
+		}
+	}
+}

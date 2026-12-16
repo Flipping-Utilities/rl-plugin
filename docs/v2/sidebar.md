@@ -1,0 +1,127 @@
+# 2.0 sidebar (W5)
+
+The side panel behind the Flipping Utilities nav button. It replaces the 1.x tabs with two tabs, **Trade** and
+**Profit**, plus drill-in pages. "Classic sidebar" in the plugin settings switches back to the 1.x panel at any time.
+
+Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). Regenerate them with
+`./gradlew renderSidebar`, which uses the sample data and needs no client or network.
+
+## Screens
+
+| Screen | Class | Mockup |
+|---|---|---|
+| Shell: account row, profile, search / GE chip, tabs, toast | `SidebarPanel` | 07 |
+| Trade tab: session strip, 8 slots, watchlist | `TradeTab` | 07-A |
+| What's new card and migration banner | `FirstRunCards` | 07-D |
+| Profit tab: tiles, periods, summary, bars, items / recipes | `ProfitTab` | 07-B, 09-A |
+| Holdings | `HoldingsScreen` | 09-B/C |
+| Unresolved list and detail | `UnresolvedScreen`, `UnresolvedDetailScreen` | 09-D/E/F |
+| Item page | `ItemScreen` | 07-C |
+| Change pairing | `SwapScreen` | 02-A |
+| Search results | `SearchScreen` | 07 (#54) |
+| About: community links, classic switch, slot shapes | `AboutScreen` | B5 |
+
+## Seams
+
+Screens only see the view-model interfaces in `com.flippingutilities.v2.ui.model`, bundled in `SidebarSources`.
+Two implementations exist today:
+
+- `v2.ui.sample.SampleSidebarData`: the mockup data, with working edits and undo. It drives the renders and tests.
+- `v2.ui.v1.V1SidebarSource`: the 1.x account files plus W11's `LiveSnapshot`. This is what the plugin uses.
+
+| Interface | Owner | What it serves | Today (v1 adapter) |
+|---|---|---|---|
+| `LiveSource.trade` | W11 | Session strip, slots, watchlist | `LiveSnapshot` slots, session, positions, limits, market, plus the 1.x trades for recent and starred items |
+| `LedgerSource` | W2 | Accounts, period profit, holdings, item History, search | FIFO v2 (`FlipCalculator`) per account, cached per data change; holdings from `LiveSnapshot` positions; all "Flip stock" |
+| `UnresolvedSource` | W4 | Unresolved groups, detail, preview | `NONE`: the tile and list stay hidden |
+| `MigrationSource` | W3 | What's new, migration banner, confirm | `NONE` |
+| `SidebarActions` | W2 | Edits: each returns a toast and an undo | Reset session (1.x `startNewSession`), Hide history before… (view filter), Star (1.x favourite) |
+
+Actions the source doesn't support are hidden, not greyed out (`SidebarActions.supports`). Today that covers Move
+to…, Mark as gone, Unresolved ✓/✕ and choices, and Change pairing. They appear once W2/W4 supply a source that
+supports them.
+
+### For W2 (ledger)
+
+Implement `LedgerSource` and `SidebarActions` over the journals:
+
+- `profit` reads period totals from the index; `holdings` reads lots grouped by pool (`Pool` FLIP / MERCH / PERSONAL
+  map to `MoveTarget` FLIP / INVEST / KEPT; USED is "Used up").
+- `item` returns one page of the item's transactions, newest first (`ItemQuery.PAGE_SIZE` = 20). It sets
+  `HistoryEntry.swappable` on sales that can change pairing and attaches an `InlineFix` to missing-buy rows.
+- Every action writes one decision and returns `ActionResult.done(message, undo)`. The undo reverts that decision.
+  `previewMove` and `previewSwap` must not write anything.
+- `version` (in `SidebarSources`) must be O(1): a journal generation counter is ideal.
+
+### For W3 (migration)
+
+Implement `MigrationSource`. `firstRun` returns the What's new flag and the banner (`v1AllTime` and `v2AllTime`, and
+`large` when "Review…" should open the wizard instead of the item list). `confirm` ends dual-write for the scoped
+accounts. Until it's confirmed, the banner note says the old file keeps being updated.
+
+### For W4 (Unresolved)
+
+Implement `UnresolvedSource` (`unresolved`, `detail`, `preview`) and the RESOLVE actions (`acceptGuess`, `dismiss`,
+`acceptAllSure`, `applyChoice`). Confidence uses `v2.model.Confidence`. `UnresolvedSnapshot.newCount` drives the red
+dot on the Profit tab.
+
+### For W11 (live)
+
+The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
+
+- `SlotView.state(now, idleMs)` gives the state shape;
+- `SessionTotals` gives session profit and gp/h;
+- `Position` gives held, break-even and if-sold-now;
+- `LimitInfo` gives `5/8 · resets 2h14`;
+- `MarketPrices` gives the margin after tax and the 24h volume.
+
+`LiveLoop.idleMs()` was made public for this. Once W2 lands, `LiveSource` can move to its own small class unchanged.
+
+## Threading
+
+- **One worker thread** (`flipping-sidebar`) runs every source call. The EDT only binds immutable snapshots to
+  components.
+- **Coalesced loads.** `SidebarController.load(key, …)` coalesces per key, so a burst of updates queues at most one
+  rerun per screen.
+- **Edits.** Edits run on the worker. The toast and the refresh then happen on the EDT.
+- **Polling.** A 1 s Swing timer runs only while the panel is showing. It compares `sources.version` and refreshes the
+  visible screen when the data changed, and also once a minute so relative times stay current.
+- **1.x lists.** The 1.x lists are mutated on the client thread. The adapter copies them and retries once on a
+  concurrent modification. These are the same reads the 1.x panels already make.
+- **EDT budget.** EDT binds slower than 16 ms are logged at debug level. `SidebarPanelTest` checks that warm refreshes
+  of Trade, Profit and Holdings stay under 16 ms. The first build of a screen is slower: it creates its row
+  components, and this happens once.
+
+## Interaction rules, and where they live
+
+- **Undo instead of confirms.** `Toast` shows for 10 s. Only account deletion would confirm, and it stays in the
+  classic panel for now.
+- **No layout shift.** Numbers use `Txt.reserve(sample)` widths. Rows are reconciled by key (`KeyedList`), so a refresh
+  keeps scroll, focus, expanded rows, the period and the page.
+- **One number formatter.** `UiFormat` handles K/M/B with an explicit +/- and "—" for unknown (#127).
+  - The RuneScape fonts have no "−" glyph, so negatives use "-".
+  - `->` inside text is painted as an arrow (`Seg`).
+- **Colour is never the only cue.** Slot states are shapes (`Glyph`), confidence is written out, the logged-in ring is
+  filled, and the selected radio has a dot.
+- **Persisted view state.** `SidebarViewState` is saved to the hidden `sidebarState` config key: tab, account,
+  periods, sort, expanded watchlist rows, filters, What's new seen, and hidden-history cut-offs.
+
+## Deviations from the mockups
+
+- **Painted glyphs.** The RuneScape fonts have no ✓ ▼ ● ★ ‹ › ⋯ − → glyphs, so these are drawn in code.
+- **Change pairing (02-A).**
+  - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
+    re-matches, so a separate pin adds nothing.
+  - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
+- **Unresolved rows.** They have no item icons (as in 09-D), and the sale amount sits inline after the name. Even so,
+  long names truncate at 225 px.
+- **Item page.**
+  - The market block is a 2×2 grid (Buy / Sell / Margin / Vol).
+  - Timesteps are labelled 1d / 1w / 1m / 1y.
+  - The chart uses W11's reference line and fill dots: green for buys, orange for sells, matching the in-game chart.
+- **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
+  down.
+- **Tabs on drill-ins.** The tabs are hidden on drill-in pages, which have a back header instead. The search field
+  stays visible.
+- **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to
+  find them instead.

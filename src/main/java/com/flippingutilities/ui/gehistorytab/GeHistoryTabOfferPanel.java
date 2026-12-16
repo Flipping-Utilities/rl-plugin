@@ -87,6 +87,21 @@ public class GeHistoryTabOfferPanel extends JPanel
 		return infoPanel;
 	}
 
+	/** Already in the history (GE history multiset match): not ticked, labelled. */
+	public void setTracked()
+	{
+		checkBox.setSelected(false);
+		checkBox.setToolTipText("Already in your history");
+		checkBoxPanel.setToolTipText("Already in your history");
+		checkBoxPanel.setBackground(ColorScheme.MEDIUM_GRAY_COLOR);
+	}
+
+	/** Untracked: ticked, ready to add. */
+	public void select()
+	{
+		checkBox.setSelected(true);
+	}
+
 	public void setAdded()
 	{
 		checkBox.setEnabled(false);

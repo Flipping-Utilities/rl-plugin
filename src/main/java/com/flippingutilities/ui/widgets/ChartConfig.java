@@ -58,4 +58,22 @@ public final class ChartConfig {
     private final float referenceStroke = 1.3f;
 
     private final Font labelFont;
+
+    /** Draw per-point volume bars in a band under the price lines (needs volumes in the series). */
+    @Builder.Default
+    private final boolean volumeBars = false;
+
+    /** Share of the plot height given to the volume band. */
+    @Builder.Default
+    private final double volumeBandRatio = 0.26;
+
+    /** Target bar pitch in px; points are summed into one bar per pitch so bars stay visible. */
+    @Builder.Default
+    private final int volumeBarPitch = 3;
+
+    @Builder.Default
+    private final Color volumeBuyColor = new Color(0, 200, 0, 110);
+
+    @Builder.Default
+    private final Color volumeSellColor = new Color(200, 0, 0, 110);
 }

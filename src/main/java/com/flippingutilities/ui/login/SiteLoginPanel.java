@@ -131,6 +131,11 @@ public class SiteLoginPanel extends JPanel
 		{
 			return;
 		}
+		// agreeing to submit trades is the opt-in for "Sync trades with osrs.cloud" (Privacy & sync, off by default)
+		if (!plugin.getConfig().syncTrades())
+		{
+			plugin.getConfigManager().setConfiguration(FlippingPlugin.CONFIG_GROUP, "syncTrades", true);
+		}
 		loginError = null;
 		verificationUrl = null;
 		code.setText("");

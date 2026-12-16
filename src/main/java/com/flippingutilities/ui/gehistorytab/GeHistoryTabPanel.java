@@ -3,6 +3,8 @@ package com.flippingutilities.ui.gehistorytab;
 import com.flippingutilities.controller.FlippingPlugin;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
+import com.flippingutilities.v2.data.GeHistoryDedup;
+import com.flippingutilities.v2.data.GeHistoryImport;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.ui.ColorScheme;
@@ -38,11 +40,14 @@ public class GeHistoryTabPanel extends JPanel
 	public Widget[] geHistoryTabWidgets;
 	public List<GeHistoryTabOfferPanel> offerPanels;
 	public List<List<OfferEvent>> matchingOffers;
+	/** Reads recent tracked trades and writes imported ones (the 1.x history today, the journal store with W1). */
+	private final GeHistoryImport importer;
 	FlippingPlugin plugin;
 	private static final int ORIGINAL_WIDGET_COLOR = 16750623;
 
-	public GeHistoryTabPanel(FlippingPlugin plugin) {
+	public GeHistoryTabPanel(FlippingPlugin plugin, GeHistoryImport importer) {
 		this.plugin = plugin;
+		this.importer = importer;
 		this.offerPanels = new ArrayList<>();
 		this.geHistoryTabOffersPanel = new JPanel();
 		this.selectedOfferIds = new HashSet<>();
@@ -95,13 +100,28 @@ public class GeHistoryTabPanel extends JPanel
  		return titlePanel;
 	}
 
+	private List<GeHistoryDedup.Key> tabKeys() {
+		return offersFromHistoryTab.stream().map(GeHistoryImport::keyOf).collect(Collectors.toList());
+	}
+
+	/**
+	 * Adds the ticked entries that are still untracked: a multiset match against the account's recent trades, run
+	 * right before writing, so no trade is imported twice (double click, or adding the same entries again).
+	 */
 	private void addSelectedOffers() {
-		List<OfferEvent> selectedOffers = selectedOfferIds.stream().map(idx -> offersFromHistoryTab.get(idx)).collect(Collectors.toList());
-		highlightedPanels.addAll(selectedOfferIds);
-		plugin.addSelectedGeTabOffers(selectedOffers);
+		List<Integer> toAdd = GeHistoryDedup.toImport(tabKeys(), selectedOfferIds,
+			importer.recentTracked(GeHistoryDedup.RECENT_TRADES));
+		List<OfferEvent> selectedOffers = toAdd.stream().map(idx -> offersFromHistoryTab.get(idx)).collect(Collectors.toList());
+		int skipped = selectedOfferIds.size() - toAdd.size();
+		highlightedPanels.addAll(toAdd);
+		importer.add(selectedOffers);
+		lastAddResult = "Added " + toAdd.size() + (skipped > 0 ? ", " + skipped + " already in your history" : "");
 		matchingOffers = offersFromHistoryTab.stream().map(o -> plugin.findOfferMatches(o,5)).collect(Collectors.toList());
 		rebuild(offersFromHistoryTab, matchingOffers, geHistoryTabWidgets, true);
 	}
+
+	/** Shown in the status line after an import, until the next rebuild from the game. */
+	private String lastAddResult;
 
 	private JPanel createOfferContainer() {
 		JPanel geHistoryTabOfferContainer = new JPanel(new BorderLayout());
@@ -150,6 +170,7 @@ public class GeHistoryTabPanel extends JPanel
 			selectedOfferIds.clear();
 			if (!keepHighlightedPanels) {
 				highlightedPanels.clear();
+				lastAddResult = null;
 			}
 			offerPanels.clear();
 			addOffersButton.setVisible(false);
@@ -161,6 +182,21 @@ public class GeHistoryTabPanel extends JPanel
 			}
 			UIUtilities.stackPanelsVertically((List) offerPanels, geHistoryTabOffersPanel, 4);
 			highlightedPanels.forEach(idx -> offerPanels.get(idx).setAdded());
+			//entries already in the history are marked; the untracked ones come ticked, ready to add
+			boolean[] tracked = GeHistoryDedup.tracked(tabKeys(), importer.recentTracked(GeHistoryDedup.RECENT_TRADES));
+			for (int i = 0; i < offerPanels.size(); i++) {
+				if (highlightedPanels.contains(i)) {
+					continue;
+				}
+				if (tracked[i]) {
+					offerPanels.get(i).setTracked();
+				} else {
+					offerPanels.get(i).select();
+				}
+			}
+			if (lastAddResult != null) {
+				statusTextLabel.setText(lastAddResult + " · " + selectedOfferIds.size() + " selected");
+			}
 			revalidate();
 			repaint();
 			//log.info("GeHistoryTabPanel rebuildItemsDisplay took {}", Duration.between(rebuildStart, Instant.now()).toMillis());

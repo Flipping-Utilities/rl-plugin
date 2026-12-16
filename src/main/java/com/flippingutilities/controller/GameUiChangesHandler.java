@@ -260,10 +260,16 @@ public class GameUiChangesHandler {
         }
 
         plugin.getFlippingPanel().highlightItem(highlightedItem.get());
+        if (plugin.sidebarV2() != null) {
+            plugin.sidebarV2().focusGeItem(highlightedItemId, highlightedItem.get().getItemName());
+        }
     }
 
     private void deHighlightOffer() {
         highlightedItem = Optional.empty();
         plugin.getFlippingPanel().dehighlightItem();
+        if (plugin.sidebarV2() != null) {
+            plugin.sidebarV2().clearGeItem();
+        }
     }
 }
