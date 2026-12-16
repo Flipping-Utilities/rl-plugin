@@ -1,0 +1,148 @@
+# Recipes in 2.0 (W8)
+
+The recipe catalog: what a recipe is, how ids stay stable, how the catalog is built, shipped, refreshed and migrated.
+Code: `com.flippingutilities.v2.recipes`, builder: `scripts/recipes/`, precision report:
+[recipe-detector-eval.md](recipe-detector-eval.md).
+
+## 1. Model
+
+A recipe turns N items into N items (`CatalogRecipe`):
+
+```jsonc
+{"id": "r:1734.1745>1135", "name": "Making Green d'hide body", "family": "make",
+ "in":  [{"id": 1745, "q": 3}, {"id": 1734, "q": 0.2}],     // thread: 1 per 5 uses (#35)
+ "out": [{"id": 1135, "q": 1}]}
+```
+
+| field | meaning |
+|---|---|
+| `id` | stable id ([§2](#2-ids)) |
+| `name`, `family` | display; family is one of `decant`, `potion`, `make`, `set`, `dismantle`, `repair`, `torva`, `sigil`, `rune`, `custom` |
+| `in`, `out` | components `{id, q, byproduct?}`. `q` is an exact rational (`Qty`): a JSON number when the decimal terminates (`0.2`, `1.5`), else a string `"2/3"` (#78) |
+| `byproduct` | outputs only: produced alongside the main output, amount not fixed by the recipe (fish offcuts, #70). Never an input, never the only output; optional when matching amounts |
+| `flexible` | the amounts vary per craft (Aether runes, #61; upstream recipes seen with several ratios). Matching only requires each item to be present |
+| `note` | shown to the user (e.g. "Amounts vary; also seen: ...") |
+| `legacy` | 1.x recipe keys this recipe replaced (quantity fixes), for looking up old recipe flips |
+
+- **Coins** (995) are an ordinary component on either side: an input (sigil attunement fees, Abbot Langley's 1.5M) or an
+  output (alching, #80). `RecipeFlip` counts coins in as expense and coins out as revenue.
+- **Fractional** amounts are exact; the integer view used by the 1.x screens multiplies every amount by the LCM of the
+  denominators (`integerMultiplier`), so thread 0.2 becomes "5 bodies need 1 thread".
+- **Matching amounts** (`RecipeConsumption.fits`): integer recipes need the same whole number of batches for every
+  non-coin, non-by-product item; fractional recipes need the per-item batch intervals `((a−1)/q, (a+1)/q)` to overlap
+  (the game rounds); flexible recipes need every item > 0.
+
+### Chains
+
+`RecipeChains` composes recipes into one flat recipe, e.g. a Torva platebody from damaged + Bandos chestplate, or an
+Elysian spirit shield from a spirit shield. `flatten(rootId, choices, wholeRuns)`:
+
+- `choices` maps an intermediate item to the recipe id that makes it; unspecified items stay leaves.
+- Demand propagates as exact `Qty`; with `wholeRuns` each intermediate is crafted in whole batches and the surplus
+  becomes a by-product output.
+- **Cycle protection**: an item already on the current path, a choice that consumes a root output, or depth > 8 is
+  rejected (`ChainException`), never looped.
+- Result id: `chain:<rootId>|<item>=<recipeId>,...` (choices sorted), so the same tree always has the same id.
+
+The common chains are also **curated as flat recipes** in the catalog (Torva from Bandos pieces, sigil shields from a
+spirit shield, potions from the herb), so the detector and the 1.x screens see them without building trees.
+
+## 2. Ids
+
+| prefix | example | rule |
+|---|---|---|
+| `r:` | `r:1734.1745>1135` | catalog recipe: sorted distinct input item ids `>` sorted distinct output ids, joined with `.` |
+| `c:` | `c:3fa94c01d2` | custom recipe: 10 hex chars, random for new ones, `sha1(v1Key + "#" + name)` for migrated 1.x recipes (stable across re-migration) |
+| `chain:` | `chain:r:...>26384\|26394=r:...` | flattened tree ([§1](#chains)) |
+
+- Ids come from **item sets, not quantities**: fixing an amount (thread 1 → 0.2) keeps the id. Two recipes with the same
+  item sets but different ratios cannot coexist; the builder keeps one (curated wins, then the smallest proportional
+  variant, then the first, marked `flexible` with a note).
+- A removed or renamed id must get an **alias** (`aliases: {"old": "new" | null}`); aliases are permanent and resolved
+  with loop protection (`RecipeCatalog.resolve`). The builder refuses to drop ids without one (`--allow-removals`).
+- **Legacy 1.x keys** (`id:qty,...|id:qty`) keep working: `RecipeHandler.findRecipeByKey` resolves the current key or a
+  recipe's `legacy` key. An old key keeps its **old quantities** (so stored recipe flips keep their meaning) with the
+  fixed recipe's name; new flips use the fixed key, so they land in a new group.
+
+### In records
+
+`docs/v2/records.md` (M1, frozen) has no recipe id field yet: a `recipe` transaction stores the tree (`tree`, item ids
+and units) and its legs. W8 proposes, for the engine workstream to add in a later schema version:
+
+- transaction `rid`: the recipe id (`r:`, `c:` or `chain:`), and `cv`: the catalog version it was resolved against;
+- tree node `r`: the recipe id chosen for that node (the chain choice), so expand/collapse and re-matching replay.
+
+The legs stay the source of truth for amounts; `rid` + `cv` only say which recipe the user meant.
+
+## 3. Catalog file
+
+`src/main/resources/com/flippingutilities/v2/recipes/catalog.json`, one recipe per line (diff-friendly, LF):
+
+```jsonc
+{"format": 1, "game": "osrs", "version": 1, "builtAt": "...", "hash": "4ff2d9bdd597d448",
+ "sources": ["osrs-datasets@5d971da63402", "curated.json"], "counts": {"decant": 718, ...},
+ "aliases": {}, "potions": [{"name": "Prayer potion", "doses": [{"id": 143, "dose": 1}, ...]}],
+ "recipes": [ ... ]}
+```
+
+- `format` changes only for incompatible changes; the plugin rejects formats it does not know.
+- `version` is an integer bumped by the builder whenever the content `hash` changes. The plugin never replaces its
+  compiled-in catalog with a lower version.
+- `potions` lists dose groups (decanting, dose-aware detection).
+- `RecipeCatalog.parse` validates everything (format, game, version, per-recipe problems, duplicate ids) and fails the
+  whole file on any error.
+
+## 4. Builder
+
+`python scripts/recipes/build_catalog.py [--mapping mapping.json] [--check] [--allow-removals]` (stdlib only).
+
+Inputs: `scripts/recipes/sources/osrs-datasets/{recipes,potions}.json` (pinned commit, see `sources/SOURCE.md`) and
+`scripts/recipes/curated.json`. Fixes applied to the upstream data:
+
+| issue | fix |
+|---|---|
+| #35 | thread counts 1/5 per craft |
+| #61 | Aether rune is curated as flexible (`rune` family) |
+| #27 | new curated recipe: Accursed sceptre (au) from Thammaron's sceptre (u) + Skull of Vet'ion |
+| #43 | potions from the unfinished potion and from the herb (3- and 4-dose, with vials), generated for every potion |
+| #70 | fish-offcut recipes mark the other outputs as by-products |
+| #80 | coins allowed on both sides |
+| — | elemental runes dropped only from spell recipes (1.x dropped them everywhere); zero-quantity components dropped; untradeable ingredients (crystal dust, snake weed) left out |
+
+Generated families: decants for every ordered dose pair (LCM amounts), potion chains, divine potions. Curated:
+Torva repairs and flattened Torva-from-Bandos recipes, sigil shields and their spirit-shield chains (incl. Abbot
+Langley's coin variants), Aether runes, the Accursed sceptre, Sanfew serum.
+
+Updating: refresh the sources (SOURCE.md), edit `curated.json`, run the builder, run `./gradlew test` (golden tests per
+family), commit `catalog.json`, then publish ([§5](#5-loading-and-publishing)). `--check` exits non-zero when the
+committed file is stale.
+
+## 5. Loading and publishing
+
+1. **Compiled-in** (default, no network): `RecipeCatalogService.loadBundled`.
+2. **Remote**: `https://assets.osrs.cloud/recipes/catalog.json` (served by cache-mapping, PR Flipping-Utilities/cache-mapping#37, `ETag: "<version>-<hash>"`,
+   `Cache-Control: public, max-age=300`). Requested **only** when `OsrsCloudAccess.isAllowed()`:
+   logged in to osrs.cloud **or** the new setting *Privacy & sync → Allow osrs.cloud requests without login*
+   (`allowOsrsCloudWithoutLogin`, off by default). `OsrsCloudAccess` is the reusable gate for every other osrs.cloud
+   request the plugin adds.
+   - Checked at startup, on osrs.cloud login/logout and when the setting changes, at most once per 6 h (counted from the
+     last fetch, persisted), conditional with `If-None-Match`.
+   - Cached in the plugin directory: `recipe-catalog.special.json` + `recipe-catalog.meta.special.json` (etag, version,
+     fetchedAt), written atomically. Max 8 MB.
+   - Any error (network, status, parse, validation, lower version) keeps the current catalog.
+   - The cached copy is used only while access is allowed; logging out (with the setting off) goes back to the
+     compiled-in catalog.
+3. Listeners (`RecipeHandler.setCatalog`) rebuild the lookups when the catalog changes.
+
+Publishing a new catalog: copy the built `catalog.json` to cache-mapping `src/recipes/catalog.json` and merge there
+(cache-mapping auto-deploys on merge to `main`). Also commit it here so the next plugin release ships it compiled in.
+
+## 6. Custom recipes
+
+- Stored in v2 form in `AccountWideData.customRecipes`, with a **v1 mirror** in `localRecipes` (integer view) so a
+  rollback to 1.x keeps them.
+- Migration (`V1Recipes.migrate`) runs on load: every 1.x local recipe not already represented (same key + name) gets a
+  `c:` id derived from its key and name, family `custom`.
+- Editor: item search covers **every item** (#69: exact name, prefix, word prefix, then contains; tradeable first; ids
+  with `4151` / `id:4151`; noted and untradeable items on request), fractional amounts, by-product outputs and the
+  *Amounts vary* (flexible) flag.

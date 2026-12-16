@@ -6,8 +6,6 @@ import com.flippingutilities.ui.offereditor.AbstractOfferEditorPanel;
 import com.flippingutilities.ui.offereditor.OfferEditorContainerPanel;
 import com.flippingutilities.ui.widgets.OfferEditor;
 import com.flippingutilities.utilities.Constants;
-import com.flippingutilities.utilities.WikiRequest;
-import com.flippingutilities.utilities.WikiRequestWrapper;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.FontID;
@@ -38,7 +36,6 @@ import java.util.Optional;
  */
 @Slf4j
 public class GameUiChangesHandler {
-    private static final int GE_OFFER_INIT_STATE_CHILD_ID = 20;
     private FlippingPlugin plugin;
     private final EventBus eventBus;
     boolean quantityOrPriceChatboxOpen;
@@ -101,54 +98,17 @@ public class GameUiChangesHandler {
         }
         quantityOrPriceChatboxOpen = true;
 
+        // 2.0: the price/quantity chips and the outcome line are drawn by the offer setup strip (v2.ingame); this
+        // only switches the sidebar's offer editor to the matching tab. The 1.x red "set to your insta buy/sell"
+        // lines are gone with margin checks.
         plugin.getClientThread().invokeLater(() ->
         {
-            OfferEditor flippingWidget = new OfferEditor(client.getWidget(InterfaceID.Chatbox.MES_LAYER), client);
-            Optional<FlippingItem> selectedItem = plugin.viewItemsForCurrentView().stream().filter(item -> item.getItemId() == client.getVarpValue(VarPlayerID.TRADINGPOST_SEARCH)).findFirst();
-
-            String chatInputText = client.getWidget(InterfaceID.Chatbox.MES_TEXT).getText();
-            String offerText = client.getWidget(InterfaceID.GeOffers.SETUP).getChild(GE_OFFER_INIT_STATE_CHILD_ID).getText();
-
-            if (chatInputText.equals("How many do you wish to buy?")) {
+            Widget text = client.getWidget(InterfaceID.Chatbox.MES_TEXT);
+            String chatInputText = text == null ? "" : text.getText();
+            if (chatInputText.equals("How many do you wish to buy?") || chatInputText.equals("How many do you wish to sell?")) {
                 selectOfferEditor(true);
-                //No recorded data; default to total GE limit
-                if (!selectedItem.isPresent()) {
-                    ItemStats itemStats = plugin.getItemManager().getItemStats(client.getVarpValue(VarPlayerID.TRADINGPOST_SEARCH));
-                    int itemGELimit = itemStats != null ? itemStats.getGeLimit() : 0;
-                    flippingWidget.showQuantityWidgets(itemGELimit);
-                } else {
-                    flippingWidget.showQuantityWidgets(selectedItem.get().getRemainingGeLimit());
-                }
             } else if (chatInputText.equals("Set a price for each item:")) {
                 selectOfferEditor(false);
-                //no wiki prices have been fetched yet when the sidebar was never opened and slot enhancement is off
-                WikiRequestWrapper wikiRequestWrapper = plugin.getLastWikiRequestWrapper();
-                WikiRequest wikiRequest = wikiRequestWrapper == null ? null : wikiRequestWrapper.getWikiRequest();
-
-                if (offerText.equals("Buy offer")) {
-                    long instaSellPrice = 0;
-                    long wikiInstaSellPrice = 0;
-                    if (selectedItem.isPresent() && selectedItem.get().getLatestInstaSell().isPresent()) {
-                        instaSellPrice = selectedItem.get().getLatestInstaSell().get().getPreTaxPrice();
-                    }
-                    if (wikiRequest != null && wikiRequest.getData() != null && wikiRequest.getData().containsKey(highlightedItemId)
-                        && wikiRequest.getData().get(highlightedItemId).hasLow()) {
-                        wikiInstaSellPrice = wikiRequest.getData().get(highlightedItemId).getLow();
-                    }
-                    flippingWidget.showInstaSellPrices(instaSellPrice, wikiInstaSellPrice);
-                } else if (offerText.equals("Sell offer")) {
-                    long instaBuyPrice = 0;
-                    long wikiInstaBuyPrice = 0;
-                    if (selectedItem.isPresent() && selectedItem.get().getLatestInstaBuy().isPresent()) {
-                        instaBuyPrice = selectedItem.get().getLatestInstaBuy().get().getPrice();
-                    }
-
-                    if (wikiRequest != null && wikiRequest.getData() != null && wikiRequest.getData().containsKey(highlightedItemId)
-                        && wikiRequest.getData().get(highlightedItemId).hasHigh()) {
-                        wikiInstaBuyPrice = wikiRequest.getData().get(highlightedItemId).getHigh();
-                    }
-                    flippingWidget.showInstaBuyPrices(instaBuyPrice, wikiInstaBuyPrice);
-                }
             }
         });
     }
@@ -300,10 +260,16 @@ public class GameUiChangesHandler {
         }
 
         plugin.getFlippingPanel().highlightItem(highlightedItem.get());
+        if (plugin.sidebarV2() != null) {
+            plugin.sidebarV2().focusGeItem(highlightedItemId, highlightedItem.get().getItemName());
+        }
     }
 
     private void deHighlightOffer() {
         highlightedItem = Optional.empty();
         plugin.getFlippingPanel().dehighlightItem();
+        if (plugin.sidebarV2() != null) {
+            plugin.sidebarV2().clearGeItem();
+        }
     }
 }

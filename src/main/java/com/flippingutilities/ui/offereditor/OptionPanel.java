@@ -2,6 +2,7 @@ package com.flippingutilities.ui.offereditor;
 
 import com.flippingutilities.controller.FlippingPlugin;
 import com.flippingutilities.model.Option;
+import com.flippingutilities.v2.ingame.Hotkey;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import com.flippingutilities.ui.uiutilities.Icons;
 import com.flippingutilities.utilities.InvalidOptionException;
@@ -58,17 +59,41 @@ public class OptionPanel extends JPanel {
         JPanel body = new JPanel();
         body.setBackground(CustomColors.DARK_GRAY);
 
-        JTextField keyInputField = new JTextField(2);
-        //keyInputField.setPreferredSize(new Dimension(30, 25));
-        keyInputField.setText(option.getKey());
-        keyInputField.addActionListener(e -> {
-            plugin.markAccountTradesAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
-            option.setKey(keyInputField.getText());
-            setResultingValue();
+        // Hotkey capture: the next key press (with Ctrl/Alt/Shift if held) becomes the hotkey, matched by key
+        // code so it works on every keyboard layout. Backspace or Delete clears it.
+        JTextField keyInputField = new JTextField(4);
+        keyInputField.setEditable(false);
+        keyInputField.setHorizontalAlignment(JTextField.CENTER);
+        keyInputField.setText(option.hotkey() == null ? "" : option.hotkey().label());
+        keyInputField.addKeyListener(new java.awt.event.KeyAdapter() {
+            @Override
+            public void keyPressed(java.awt.event.KeyEvent e) {
+                int code = e.getKeyCode();
+                if (code == java.awt.event.KeyEvent.VK_TAB) {
+                    return;
+                }
+                e.consume();
+                Hotkey hotkey = (code == java.awt.event.KeyEvent.VK_BACK_SPACE || code == java.awt.event.KeyEvent.VK_DELETE)
+                    && e.getModifiersEx() == 0 ? null : Hotkey.of(e);
+                if (hotkey == null && code != java.awt.event.KeyEvent.VK_BACK_SPACE && code != java.awt.event.KeyEvent.VK_DELETE) {
+                    return; // a lone modifier: wait for the key
+                }
+                option.setHotkey(hotkey);
+                keyInputField.setText(hotkey == null ? "" : hotkey.label());
+                plugin.markAccountTradesAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
+                setResultingValue();
+            }
         });
-        keyInputField.setToolTipText("Press enter after inputting a key to save your changes");
+        keyInputField.setToolTipText("Click, then press the key to use (Ctrl/Alt/Shift allowed). Backspace clears it.");
 
         JComboBox propertiesSelector = new JComboBox(option.isQuantityOption()? Option.QUANTITY_OPTIONS: Option.PRICE_OPTIONS);
+        propertiesSelector.setRenderer(new javax.swing.DefaultListCellRenderer() {
+            @Override
+            public java.awt.Component getListCellRendererComponent(javax.swing.JList<?> list, Object value, int index,
+                                                                   boolean isSelected, boolean cellHasFocus) {
+                return super.getListCellRendererComponent(list, Option.displayName((String) value), index, isSelected, cellHasFocus);
+            }
+        });
         propertiesSelector.setPreferredSize(new Dimension(88, 25));
         propertiesSelector.setSelectedItem(option.getProperty());
         propertiesSelector.addActionListener(e -> {
@@ -97,7 +122,7 @@ public class OptionPanel extends JPanel {
     }
 
     private String createResultingValueText(long resultingValue) {
-        String keyText = String.format("<span style='color:%s;'>%s</span>",ColorUtil.colorToHexCode(ColorScheme.GRAND_EXCHANGE_ALCH), option.getKey());
+        String keyText = String.format("<span style='color:%s;'>%s</span>",ColorUtil.colorToHexCode(ColorScheme.GRAND_EXCHANGE_ALCH), option.hotkey() == null ? "(no key)" : option.hotkey().label());
         String typeText = option.isQuantityOption()? "quantity":"price";
         String value = NumberFormat.getInstance(Locale.getDefault()).format(resultingValue);
         String valueText = String.format("<span style='color:%s;'>%s</span>", ColorUtil.colorToHexCode(ColorScheme.GRAND_EXCHANGE_PRICE), value);

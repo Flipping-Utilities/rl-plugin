@@ -57,6 +57,16 @@ public class SlotStateDrawer {
     private Integer hoveredSlotIndex = null;
     private QuickLookTooltip currentTooltip = null;
     private Integer currentlyFetchedItemId = null;
+    /**
+     * 2.0 slot states (competitive, outbid, idle, done) from the live snapshot, by slot index and item id; null
+     * when the snapshot doesn't know the offer, then the 1.x wiki comparison below is used.
+     */
+    public interface LiveStates {
+        com.flippingutilities.v2.live.SlotView.State get(int slot, int itemId);
+    }
+
+    @lombok.Setter
+    private volatile LiveStates liveStates;
     private Timestep currentlyFetchedTimestep = null;
 
     public SlotStateDrawer(
@@ -199,7 +209,7 @@ public class SlotStateDrawer {
         }
 
         final Map<Integer, Integer> spriteMap = plugin.getConfig().slotBordersEnabled()
-                ? getSpriteMapForState(slot.getPredictedState())
+                ? spriteMapFor(slot)
                 : GeSpriteLoader.CHILDREN_IDX_TO_DEFAULT_SPRITE_ID;
 
         GeSpriteLoader.DYNAMIC_CHILDREN_IDXS.forEach(idx -> {
@@ -210,6 +220,35 @@ public class SlotStateDrawer {
         });
 
         addQuickLookWidget(slotWidget, slot);
+    }
+
+    /**
+     * The border colour of a slot: the 2.0 state when known (green competitive, red outbid, yellow idle, blue
+     * done; the overlay adds a shape per state so colour is never the only cue), else the 1.x wiki comparison.
+     */
+    private Map<Integer, Integer> spriteMapFor(SlotInfo slot) {
+        LiveStates states = liveStates;
+        com.flippingutilities.v2.live.SlotView.State s = states == null ? null : states.get(slot.getIndex(), slot.getItemId());
+        if (s != null) {
+            switch (s) {
+                case COMPETITIVE:
+                    return GeSpriteLoader.CHILDREN_IDX_TO_GREEN_SPRITE_ID;
+                case OUTBID:
+                    return GeSpriteLoader.CHILDREN_IDX_TO_RED_SPRITE_ID;
+                case IDLE:
+                    return GeSpriteLoader.CHILDREN_IDX_TO_YELLOW_SPRITE_ID;
+                case DONE:
+                    return GeSpriteLoader.CHILDREN_IDX_TO_BLUE_SPRITE_ID;
+                default:
+                    break;
+            }
+        }
+        return getSpriteMapForState(slot.getPredictedState());
+    }
+
+    /** True while the quick-look (magnifier) tooltip is showing. */
+    public boolean isQuickLookHovered() {
+        return hoveredSlotIndex != null;
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.flippingutilities.ui.statistics.recipes.customrecipes;
 
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.v2.recipes.Qty;
 import net.runelite.api.ItemComposition;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ColorScheme;
@@ -11,13 +12,14 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.util.function.Consumer;
 
+/** One item of a custom recipe in the editor: quantity (whole, decimal or fraction) and, for outputs, a by-product flag. */
 public class SelectedItemRow extends JPanel {
-    private final FlippingPlugin plugin;
     private final int itemId;
-    private final JSpinner quantitySpinner;
+    private final JTextField quantityField;
+    private final JCheckBox byproductBox;
 
-    public SelectedItemRow(FlippingPlugin plugin, int itemId, int quantity, Consumer<SelectedItemRow> onRemove) {
-        this.plugin = plugin;
+    public SelectedItemRow(FlippingPlugin plugin, int itemId, Qty quantity, boolean output, boolean byproduct,
+                           Consumer<SelectedItemRow> onRemove) {
         this.itemId = itemId;
 
         setLayout(new BorderLayout(5, 0));
@@ -32,7 +34,7 @@ public class SelectedItemRow extends JPanel {
         iconLabel.setPreferredSize(new Dimension(32, 32));
 
         JLabel nameLabel = new JLabel();
-        nameLabel.setPreferredSize(new Dimension(170, 25));
+        nameLabel.setPreferredSize(new Dimension(150, 25));
 
         JLabel priceLabel = new JLabel();
         priceLabel.setForeground(Color.YELLOW);
@@ -46,6 +48,7 @@ public class SelectedItemRow extends JPanel {
                 AsyncBufferedImage itemImage = itemManager.getImage(itemId);
                 itemImage.addTo(iconLabel);
                 nameLabel.setText(item.getName());
+                nameLabel.setToolTipText(item.getName() + " (id " + itemId + ")");
                 if (price > 0) {
                     priceLabel.setText(String.format("%,d gp", price));
                 }
@@ -59,16 +62,22 @@ public class SelectedItemRow extends JPanel {
         JPanel controlPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 5, 0));
         controlPanel.setBackground(ColorScheme.DARKER_GRAY_COLOR);
 
-        quantitySpinner = new JSpinner(new SpinnerNumberModel(quantity, 1, 999999, 1));
-        quantitySpinner.setPreferredSize(new Dimension(80, 25));
+        quantityField = new JTextField(quantity.toString(), 6);
+        quantityField.setToolTipText("A whole number, a decimal (0.2, 1.075) or a fraction (1/3)");
+
+        byproductBox = new JCheckBox("by-product", byproduct);
+        byproductBox.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+        byproductBox.setToolTipText("A by-product may be sold in any amount, or not at all (fish offcuts, roe...)");
+        byproductBox.setVisible(output);
 
         JButton removeButton = new JButton("×");
         removeButton.setPreferredSize(new Dimension(30, 25));
         removeButton.setMargin(new Insets(0, 0, 0, 0));
         removeButton.addActionListener(e -> onRemove.accept(this));
 
+        controlPanel.add(byproductBox);
         controlPanel.add(new JLabel("Qty:"));
-        controlPanel.add(quantitySpinner);
+        controlPanel.add(quantityField);
         controlPanel.add(removeButton);
 
         add(itemInfoPanel, BorderLayout.WEST);
@@ -79,7 +88,17 @@ public class SelectedItemRow extends JPanel {
         return itemId;
     }
 
-    public int getQuantity() {
-        return (Integer) quantitySpinner.getValue();
+    /** The quantity typed, or null when it isn't a positive number. */
+    public Qty getQuantity() {
+        try {
+            Qty q = Qty.parse(quantityField.getText());
+            return q.isPositive() ? q : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    public boolean isByproduct() {
+        return byproductBox.isVisible() && byproductBox.isSelected();
     }
 }

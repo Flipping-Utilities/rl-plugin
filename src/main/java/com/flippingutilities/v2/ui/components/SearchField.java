@@ -1,0 +1,184 @@
+package com.flippingutilities.v2.ui.components;
+
+import java.awt.BorderLayout;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.util.function.Consumer;
+import javax.swing.BorderFactory;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JTextField;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+
+/**
+ * "Search any item…": a flat text field with a painted magnifier, placeholder and a clear cross. Fires
+ * {@code onChange} on every edit, {@code onEnter} on Enter; Escape clears.
+ */
+public class SearchField extends JPanel
+{
+	private final String placeholder;
+	private final JTextField field = new JTextField()
+	{
+		@Override
+		protected void paintComponent(Graphics g0)
+		{
+			super.paintComponent(g0);
+			if (getText().isEmpty())
+			{
+				Graphics2D g = (Graphics2D) g0.create();
+				try
+				{
+					Theme.hints(g);
+					g.setFont(getFont());
+					g.setColor(Theme.DIM);
+					int y = (getHeight() + g.getFontMetrics().getAscent() - g.getFontMetrics().getDescent()) / 2;
+					g.drawString(placeholder, getInsets().left, y);
+				}
+				finally
+				{
+					g.dispose();
+				}
+			}
+		}
+	};
+	private final JLabel clear = new JLabel(Glyph.CROSS.icon(10, Theme.LIGHT));
+	private Consumer<String> onChange = s -> { };
+	private Runnable onEnter = () -> { };
+	private boolean muted;
+
+	public SearchField(String placeholder)
+	{
+		super(new BorderLayout(4, 0));
+		this.placeholder = placeholder;
+		setBackground(Theme.CARD);
+		setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 6));
+		JLabel glass = new JLabel(Glyph.SEARCH.icon(12, Theme.LIGHT));
+		add(glass, BorderLayout.WEST);
+		field.setFont(Theme.small());
+		field.setForeground(Theme.TEXT);
+		field.setCaretColor(Theme.TEXT);
+		field.setBackground(Theme.CARD);
+		field.setOpaque(false);
+		field.setBorder(BorderFactory.createEmptyBorder());
+		add(field, BorderLayout.CENTER);
+		clear.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		clear.setToolTipText("Clear");
+		clear.setVisible(false);
+		clear.addMouseListener(new MouseAdapter()
+		{
+			@Override
+			public void mouseReleased(MouseEvent e)
+			{
+				setText("");
+			}
+		});
+		add(clear, BorderLayout.EAST);
+		field.getDocument().addDocumentListener(new DocumentListener()
+		{
+			@Override
+			public void insertUpdate(DocumentEvent e)
+			{
+				changed();
+			}
+
+			@Override
+			public void removeUpdate(DocumentEvent e)
+			{
+				changed();
+			}
+
+			@Override
+			public void changedUpdate(DocumentEvent e)
+			{
+				changed();
+			}
+		});
+		field.addKeyListener(new KeyAdapter()
+		{
+			@Override
+			public void keyPressed(KeyEvent e)
+			{
+				if (e.getKeyCode() == KeyEvent.VK_ENTER)
+				{
+					onEnter.run();
+				}
+				else if (e.getKeyCode() == KeyEvent.VK_ESCAPE && !field.getText().isEmpty())
+				{
+					setText("");
+					e.consume();
+				}
+			}
+		});
+		field.getAccessibleContext().setAccessibleName(placeholder);
+	}
+
+	private void changed()
+	{
+		clear.setVisible(!field.getText().isEmpty());
+		if (!muted)
+		{
+			onChange.accept(field.getText());
+		}
+	}
+
+	public SearchField onChange(Consumer<String> onChange)
+	{
+		this.onChange = onChange;
+		return this;
+	}
+
+	public SearchField onEnter(Runnable onEnter)
+	{
+		this.onEnter = onEnter;
+		return this;
+	}
+
+	public String getText()
+	{
+		return field.getText();
+	}
+
+	/** Sets the text and fires onChange. */
+	public void setText(String text)
+	{
+		field.setText(text);
+	}
+
+	/** Sets the text without firing onChange (e.g. after opening a hit). */
+	public void setTextQuietly(String text)
+	{
+		muted = true;
+		try
+		{
+			field.setText(text);
+		}
+		finally
+		{
+			muted = false;
+		}
+	}
+
+	public JTextField field()
+	{
+		return field;
+	}
+
+	@Override
+	public Dimension getPreferredSize()
+	{
+		return new Dimension(super.getPreferredSize().width, 24);
+	}
+
+	@Override
+	public Dimension getMaximumSize()
+	{
+		return new Dimension(Integer.MAX_VALUE, 24);
+	}
+}
