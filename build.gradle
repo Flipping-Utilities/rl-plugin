@@ -35,8 +35,13 @@ def pluginChannel = (project.findProperty('channel') ?: '').toString()
 processResources {
 	inputs.property 'pluginVersion', project.version.toString()
 	inputs.property 'pluginChannel', pluginChannel
+	// the committed file holds literal values (the Plugin Hub replaces this build file); a Gradle build only overrides
+	// them, line by line, so a missing property can never leave a placeholder behind
 	filesMatching('**/build-info.properties') {
-		expand(version: project.version.toString(), channel: pluginChannel)
+		filter { String line ->
+			line.startsWith('version=') ? 'version=' + project.version.toString()
+				: line.startsWith('channel=') ? 'channel=' + pluginChannel : line
+		}
 	}
 }
 

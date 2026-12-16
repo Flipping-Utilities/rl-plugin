@@ -131,17 +131,23 @@ can, and the user can't force it. Acceptable for a 20-entry tab; revisit if test
 
 ## Build channel
 
-`v2/settings/BuildInfo` reads `com/flippingutilities/build-info.properties`, which `processResources` fills in:
+`v2/settings/BuildInfo` reads `com/flippingutilities/build-info.properties`. The file is committed with literal values
+(`version=<same as build.gradle>`, `channel=release`) because the Plugin Hub packager replaces build.gradle
+(`build=standard` in runelite-plugin.properties), so `processResources` never runs there. A Gradle build only
+overrides the two lines: version from build.gradle, channel from `-Pchannel` (empty = from the version suffix).
+`BuildInfoResourceTest` fails if the file holds a placeholder or a version that differs from build.gradle and
+runelite-plugin.properties.
 
 | Build | Command | Channel |
 |---|---|---|
-| Plugin Hub | (Hub packager, no flags) | `release` (version without suffix) |
+| Plugin Hub | (Hub packager, no flags, committed file) | `release` |
+| Local / CI jar | `./gradlew jar` | `release` (version without suffix) |
 | Beta for testers (sideloaded jar) | `./gradlew jar -Pchannel=beta` | `beta` |
 | Version suffix | `version = '2.0.0-beta.3'` in build.gradle | `beta` (`-dev` / `SNAPSHOT` → `dev`) |
-| IDE run without Gradle resources | — | `dev` (file not expanded) |
+| IDE run without Gradle resources | — | `release` (the committed file) |
 
-`-Pchannel` wins over the suffix. If the Hub packager ever skipped `processResources`, the build reads as `dev`, which
-keeps the self-check off by default: the safe direction.
+`-Pchannel` wins over the suffix. A placeholder that somehow survived still reads as `dev`, which keeps the self-check
+off by default.
 
 ## Export my history (W10)
 
