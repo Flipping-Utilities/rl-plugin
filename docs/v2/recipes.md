@@ -80,7 +80,7 @@ The legs stay the source of truth for amounts; `rid` + `cv` only say which recip
 
 ```jsonc
 {"format": 1, "game": "osrs", "version": 1, "builtAt": "...", "hash": "4ff2d9bdd597d448",
- "sources": {"osrs-datasets": "5d971da63402"}, "counts": {"decant": 718, ...},
+ "sources": ["osrs-datasets@5d971da63402", "curated.json"], "counts": {"decant": 718, ...},
  "aliases": {}, "potions": [{"name": "Prayer potion", "doses": [{"id": 143, "dose": 1}, ...]}],
  "recipes": [ ... ]}
 ```
@@ -120,7 +120,7 @@ committed file is stale.
 ## 5. Loading and publishing
 
 1. **Compiled-in** (default, no network): `RecipeCatalogService.loadBundled`.
-2. **Remote**: `https://assets.osrs.cloud/recipes/catalog.json` (served by cache-mapping, `ETag: "<version>-<hash>"`,
+2. **Remote**: `https://assets.osrs.cloud/recipes/catalog.json` (served by cache-mapping, PR Flipping-Utilities/cache-mapping#37, `ETag: "<version>-<hash>"`,
    `Cache-Control: public, max-age=300`). Requested **only** when `OsrsCloudAccess.isAllowed()`:
    logged in to osrs.cloud **or** the new setting *Privacy & sync → Allow osrs.cloud requests without login*
    (`allowOsrsCloudWithoutLogin`, off by default). `OsrsCloudAccess` is the reusable gate for every other osrs.cloud
