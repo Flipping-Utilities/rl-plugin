@@ -9,6 +9,8 @@ import com.flippingutilities.model.AccountData;
 import com.flippingutilities.ui.itemview.ItemIcons;
 import com.flippingutilities.ui.login.LoginPanel;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
+import com.flippingutilities.v2.data.V1DataModel;
+import com.flippingutilities.v2.data.ui.DataScreen;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.ui.SidebarController;
@@ -17,6 +19,7 @@ import com.flippingutilities.v2.ui.SidebarPanel;
 import com.flippingutilities.v2.ui.SidebarSources;
 import com.flippingutilities.v2.ui.SidebarViewState;
 import com.flippingutilities.v2.ui.v1.V1SidebarSource;
+import java.awt.Dimension;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.util.Collections;
@@ -44,6 +47,8 @@ final class SidebarV2
 	private final SidebarPanel panel;
 	private final SidebarViewState state;
 	private JDialog loginModal;
+	private JDialog dataModal;
+	private DataScreen dataScreen;
 
 	SidebarV2(FlippingPlugin plugin, ConfigManager configManager, LoginPanel loginPanel)
 	{
@@ -67,7 +72,10 @@ final class SidebarV2
 		WikiMarketSource wiki = new WikiMarketSource(plugin.getTimeseriesFetcher(), liveQuotes);
 		MarketSourceSelector market = new MarketSourceSelector(
 			() -> plugin.getOsrsCloud() != null && plugin.getOsrsCloud().isLoggedIn(),
-			() -> plugin.getOsrsCloudAccess() != null && plugin.getOsrsCloudAccess().isAllowed(),
+			// papi consent is its own setting (Privacy & sync > Prices from osrs.cloud, off by default); being logged in
+			// alone makes OsrsCloudAccess.isAllowed() true, so it is not consent
+			() -> plugin.getConfig().pricesFromOsrsCloud()
+				&& plugin.getOsrsCloudAccess() != null && plugin.getOsrsCloudAccess().isAllowed(),
 			plugin::getCurrentWikiDataSource, wiki,
 			base -> new PapiMarketSource(plugin.getHttpClient(), plugin.gson, base, Clock.systemUTC(), liveQuotes));
 
@@ -217,6 +225,22 @@ final class SidebarV2
 			loginModal.pack();
 			loginModal.setLocationRelativeTo(panel);
 			loginModal.setVisible(true);
+		}
+
+		@Override
+		public void openData()
+		{
+			if (dataModal == null)
+			{
+				dataScreen = new DataScreen(new V1DataModel(plugin), plugin.getExecutor(), null);
+				dataScreen.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 17, 640));
+				dataModal = UIUtilities.createModalFromPanel(panel, dataScreen);
+				dataModal.setTitle("Flipping Utilities: data");
+			}
+			dataScreen.rebuild();
+			dataModal.pack();
+			dataModal.setLocationRelativeTo(panel);
+			dataModal.setVisible(true);
 		}
 
 		@Override

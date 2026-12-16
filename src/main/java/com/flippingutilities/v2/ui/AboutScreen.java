@@ -50,6 +50,7 @@ public class AboutScreen extends Screen
 		body.add(new SectionHeader("Settings"));
 		body.add(WrapText.small("All options: RuneLite settings (wrench) -> Flipping Utilities.", Theme.LIGHT));
 		body.add(FlatButton.normal("osrs.cloud account…", host::openProfile));
+		body.add(FlatButton.normal("Data, export and backup…", host::openData));
 		body.add(FlatButton.ghost("Use the classic sidebar", host::useClassicSidebar));
 		body.add(WrapText.small("The classic sidebar shows the same data the 1.x way. You can come back from its settings.", Theme.DIM));
 
