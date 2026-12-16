@@ -254,7 +254,12 @@ public final class V2Runtime implements AutoCloseable
 			/** Writes failed: buffered in memory; after a few failures the account goes back to 1.x for a while. */
 			WRITE_FAILING,
 			/** 1.x removed trades from the v1 file: held until the user applies or keeps them. */
-			DELETIONS_PENDING
+			DELETIONS_PENDING,
+			/**
+			 * A newer version of the plugin wrote this account (another RuneLite client on the profile runs it): this
+			 * build only shows it. 1.x records it here and saves its v1 file, which the newer version imports.
+			 */
+			NEWER_VERSION
 		}
 
 		String accountHash;
@@ -431,7 +436,8 @@ public final class V2Runtime implements AutoCloseable
 
 	private void handOver(AccountRuntime a) throws IOException
 	{
-		if (a.v1Name != null && !a.handedOver)
+		// an account a newer build wrote stays with 1.x here: 2.0 can't record it (docs/v2/multi-client.md)
+		if (a.v1Name != null && !a.handedOver && !a.store.isReadOnly())
 		{
 			host.handOver(a.v1Name);
 			a.handedOver = true;
@@ -522,6 +528,16 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** Test hook: this client asks to write, as a choice made here does. */
+	CompletableFuture<Void> requestPrimaryForTest()
+	{
+		return engine.submit(() ->
+		{
+			acquirePrimary();
+			return null;
+		});
+	}
+
 	/** One fast tick now (tests call it instead of waiting for the timer). */
 	CompletableFuture<Void> syncNow()
 	{
@@ -566,11 +582,69 @@ public final class V2Runtime implements AutoCloseable
 				writerWork(wall);
 			}
 		}
-		else if (primaryRequestedByOther(wall) || !promote())
+		else
 		{
-			followWork(false, s);
+			if (olderWriter(s) && !primaryRequestedByOther(wall))
+			{
+				// an older build can't journal accounts a newer one wrote (they're read-only there): this client writes
+				writePrimaryRequest();
+			}
+			if (primaryRequestedByOther(wall) || !promote())
+			{
+				followWork(false, s);
+			}
 		}
+		checkNewer();
 		playerWork();
+	}
+
+	/**
+	 * True when {@link #JOURNAL_SEQ} says the writer is a build of an older schema than this one (or one from before
+	 * builds wrote it there).
+	 */
+	private boolean olderWriter(String seq)
+	{
+		if (seq == null)
+		{
+			return false;
+		}
+		String[] p = seq.trim().split(" ");
+		if (p.length < 2 || p[0].equals(clientId))
+		{
+			return false;
+		}
+		try
+		{
+			return p.length < 3 || Integer.parseInt(p[2]) < options.getSchema();
+		}
+		catch (NumberFormatException e)
+		{
+			return false;
+		}
+	}
+
+	/**
+	 * An account a newer build wrote (read-only here, now or since it opened) goes back to this client's 1.x: 2.0 stops
+	 * recording it (what it recorded already is in the inbox, which a newer writer journals), 1.x reloads its v1 file
+	 * and saves it, and the newer build imports that. Ledger thread.
+	 */
+	private void checkNewer()
+	{
+		for (AccountRuntime a : accounts.values())
+		{
+			if (a.newerHandled || !a.store.isReadOnly())
+			{
+				continue;
+			}
+			a.newerHandled = true;
+			log.warn("account {}: a newer version of the plugin wrote it; this one only shows it and 1.x records it", a.hash);
+			if (a.player != null)
+			{
+				stopPlaying(a, options.now());
+			}
+			giveBack(a, true);
+			notice(a);
+		}
 	}
 
 	// ------------------------------------------------------------------ writer
@@ -688,8 +762,10 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void consumeInbox(AccountRuntime a)
 	{
-		if (!primary || !a.store.holdsLease())
+		if (!primary || !a.store.holdsLease() || a.store.isReadOnly())
 		{
+			// read-only: a newer build wrote the account, this one would drop what it doesn't know. The lines wait in
+			// the inbox for a newer writer (a follower of a newer build asks for the role, see olderWriter)
 			return;
 		}
 		Inbox.Pos start = a.inboxPos;
@@ -776,7 +852,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				throw ((java.io.UncheckedIOException) c).getCause();
 			}
-			if (c instanceof IllegalStateException && engine.isReadOnly())
+			if (c instanceof IllegalStateException && (engine.isReadOnly() || a.store.isReadOnly()))
 			{
 				throw (IllegalStateException) c;
 			}
@@ -801,7 +877,9 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			seq++;
-			AtomicFiles.write(profile.accountsDir(), JOURNAL_SEQ, (clientId + " " + seq).getBytes(StandardCharsets.UTF_8), false);
+			// the schema this build writes: a follower of a newer build asks for the writer role (olderWriter)
+			AtomicFiles.write(profile.accountsDir(), JOURNAL_SEQ, (clientId + " " + seq + " " + options.getSchema())
+				.getBytes(StandardCharsets.UTF_8), false);
 		}
 		catch (IOException e)
 		{
@@ -1637,6 +1715,11 @@ public final class V2Runtime implements AutoCloseable
 				stopPlaying(o, at); // a switch without a logout event
 			}
 		}
+		if (a.store.isReadOnly())
+		{
+			checkNewer();
+			return; // a newer build wrote it: 1.x records it here
+		}
 		if (a.degradedAt > 0 && at - a.degradedAt < DEGRADED_RETRY_MS)
 		{
 			return; // 1.x records it for now
@@ -1725,7 +1808,11 @@ public final class V2Runtime implements AutoCloseable
 	{
 		String name = a.v1Name == null ? a.hash : a.v1Name;
 		Notice n = null;
-		if (a.writeFailures > 0 || a.degradedAt > 0)
+		if (a.store.isReadOnly())
+		{
+			n = new Notice(a.hash, name, Notice.Kind.NEWER_VERSION, 0, null);
+		}
+		else if (a.writeFailures > 0 || a.degradedAt > 0)
 		{
 			n = new Notice(a.hash, name, Notice.Kind.WRITE_FAILING, a.writeFailures, a.lastWriteError);
 		}

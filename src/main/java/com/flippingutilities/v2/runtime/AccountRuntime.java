@@ -78,6 +78,11 @@ final class AccountRuntime
 	boolean v1Due;
 	/** Inbox lines were journaled since the last v1 write: written as soon as the player lets the account go. */
 	boolean v1AfterPlayer;
+	/**
+	 * A newer build wrote the account (read-only here) and this client gave it back to its 1.x: noticed once, when it
+	 * opened that way or the newer client stamped it meanwhile.
+	 */
+	boolean newerHandled;
 	/** How far this client journaled the inbox (writer only; null = read inbox.ack first). */
 	Inbox.Pos inboxPos;
 	/** An inbox batch that failed with an IO error: retried, and counted once. */
@@ -139,7 +144,7 @@ final class AccountRuntime
 	 */
 	ConversionReport catchUp() throws IOException
 	{
-		if (!store.holdsLease())
+		if (!store.holdsLease() || store.isReadOnly())
 		{
 			return null;
 		}
@@ -226,7 +231,7 @@ final class AccountRuntime
 	 */
 	boolean writeV1(long now, Runnable beforeV1Write, boolean force) throws IOException
 	{
-		if (!store.holdsLease() || !v1.isActive())
+		if (!store.holdsLease() || !v1.isActive() || store.isReadOnly())
 		{
 			return false;
 		}
@@ -246,7 +251,7 @@ final class AccountRuntime
 
 	void sealDue() throws IOException
 	{
-		if (store.holdsLease())
+		if (store.holdsLease() && !store.isReadOnly())
 		{
 			store.sealDue();
 		}
