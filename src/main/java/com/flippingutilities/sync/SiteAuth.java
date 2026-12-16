@@ -1,6 +1,7 @@
 package com.flippingutilities.sync;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -387,7 +388,8 @@ public class SiteAuth
 		{
 			String[] parts = token.split("\\.");
 			String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
-			return new com.google.gson.Gson().fromJson(payload, JsonObject.class);
+			// JsonParser, not a fresh Gson: the Plugin Hub packager rejects `new Gson()` (inject the client's instead)
+			return new JsonParser().parse(payload).getAsJsonObject();
 		}
 		catch (RuntimeException e)
 		{
