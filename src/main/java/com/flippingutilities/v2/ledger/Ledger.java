@@ -3466,7 +3466,7 @@ public final class Ledger
 		return r;
 	}
 
-	private static String signature(TransactionRecord x)
+	static String signature(TransactionRecord x)
 	{
 		return RecordCodec.encode(x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null)
 			.extra(null).build());
@@ -3660,6 +3660,34 @@ public final class Ledger
 	String scopeFor(String account)
 	{
 		return scopeOf(account);
+	}
+
+	Map<String, TradeRecord> trades()
+	{
+		return trades;
+	}
+
+	Map<String, GroupRecord> groups()
+	{
+		return groups;
+	}
+
+	/** Renames an active transaction (adopting the id another device journaled for the same content). */
+	boolean renameTx(String from, String to)
+	{
+		Tx t = active.get(from);
+		if (t == null || active.containsKey(to))
+		{
+			return false;
+		}
+		Map<String, Tx> copy = new LinkedHashMap<>(active);
+		active.clear();
+		for (Map.Entry<String, Tx> e : copy.entrySet())
+		{
+			active.put(e.getKey().equals(from) ? to : e.getKey(), e.getValue());
+		}
+		t.id = to;
+		return true;
 	}
 
 	static List<String> listOf(String... s)

@@ -1,6 +1,8 @@
 package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -23,7 +25,8 @@ final class EngineStateCodec
 	{
 	}
 
-	static String encode(Ledger l, Set<String> bookKeys)
+	/** State of the given books, restricted to one account's shorts and open trades (null = every account). */
+	static String encode(Ledger l, Set<String> bookKeys, String account)
 	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
@@ -53,6 +56,10 @@ final class EngineStateCodec
 		JsonArray shorts = new JsonArray();
 		for (Ledger.ShortState s : l.exportShorts(bookKeys))
 		{
+			if (account != null && !account.equals(s.account))
+			{
+				continue;
+			}
 			JsonObject j = new JsonObject();
 			j.add("x", RecordCodec.toJson(s.tx));
 			j.addProperty("r", s.saleRef);
@@ -69,6 +76,16 @@ final class EngineStateCodec
 			shorts.add(j);
 		}
 		o.add("shorts", shorts);
+		// trades still running: their fills keep arriving after their month left the hot window
+		JsonArray trades = new JsonArray();
+		for (TradeRecord t : l.trades().values())
+		{
+			if (t.getState() == TradeState.ACTIVE && (account == null || account.equals(t.getAccount())))
+			{
+				trades.add(RecordCodec.toJson(t));
+			}
+		}
+		o.add("trades", trades);
 		return o.toString();
 	}
 
@@ -99,6 +116,13 @@ final class EngineStateCodec
 			TransactionRecord x = (TransactionRecord) RecordCodec.fromJson(j.getAsJsonObject("x"));
 			l.seedShort(x, j.get("r").getAsString(), j.get("ac").getAsString(), j.get("it").getAsInt(), j.get("q").getAsLong(),
 				j.has("t") ? j.get("t").getAsLong() : null, j.get("tx").getAsLong(), j.get("o").getAsLong(), j.get("c").getAsLong());
+		}
+		if (o.has("trades"))
+		{
+			for (JsonElement e : o.getAsJsonArray("trades"))
+			{
+				l.restoreChoice(RecordCodec.fromJson(e.getAsJsonObject()));
+			}
 		}
 	}
 
