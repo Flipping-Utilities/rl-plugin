@@ -2194,7 +2194,7 @@ public final class LedgerEngine implements AutoCloseable
 				Map<String, TransactionRecord> loaded = new HashMap<>();
 				for (String acct : accts == null ? accounts : accts)
 				{
-					store.loadMonths(acct, IndexMath.yearMonth(m), IndexMath.yearMonth(IndexMath.epochMonth(now())), s -> {
+					store.loadSettling(acct, IndexMath.yearMonth(m), IndexMath.yearMonth(IndexMath.epochMonth(now())), a, b, s -> {
 						if (s.getRecord() instanceof TransactionRecord)
 						{
 							loaded.put(((TransactionRecord) s.getRecord()).getId(), (TransactionRecord) s.getRecord());

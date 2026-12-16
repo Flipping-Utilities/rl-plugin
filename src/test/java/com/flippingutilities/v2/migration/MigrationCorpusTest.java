@@ -102,9 +102,14 @@ public class MigrationCorpusTest
 
 			long t0 = System.currentTimeMillis();
 			JournalLedgerStore store = new JournalLedgerStore(profile);
+			boolean derived = store.loadDerived(hash).isPresent();
 			LedgerEngine engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).build());
 			engine.open().join();
 			long openMs = System.currentTimeMillis() - t0;
+			// filing transactions by month drops derived state: this open rebuilt from the journal alone, adopting
+			// the stored transactions wherever they were filed
+			assertTrue(name + " " + mode + ": no derived state after the conversion", mode == MigrationMode.FRESH || !derived);
+			assertEquals(name + " " + mode + ": first open (journal alone) repairs", 0, engine.stats.repairs);
 			long skipped = engine.stats.skippedChoices;
 			long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 			engine.close();
@@ -136,7 +141,7 @@ public class MigrationCorpusTest
 			assertTrue(name + " " + mode + " invariants: " + problems, problems.isEmpty());
 			assertEquals(name + " " + mode + ": engine == one plain ledger", plain.profit(), v2);
 
-			// rebuild from the journal alone: no repairs
+			// reopen from the saved derived state: no repairs
 			LedgerEngine again = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).build());
 			again.open().join();
 			assertEquals(name + " " + mode + ": reopen repairs", 0, again.stats.repairs);

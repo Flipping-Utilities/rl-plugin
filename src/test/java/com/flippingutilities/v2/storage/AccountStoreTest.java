@@ -102,6 +102,73 @@ public class AccountStoreTest
 		}
 	}
 
+	/**
+	 * The lease holder keeps the folder listing (perf follow-up): its own new month, its seals and another client's
+	 * first line of the current month all show up; the month list of a follower is always fresh.
+	 */
+	@Test
+	public void theCachedMonthListFollowsNewMonthsSealsAndOtherClients() throws Exception
+	{
+		Filepath root = tempRoot("months-cache");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.append(flipOf("a", 4151, T0));
+			assertEquals(Collections.singletonList(YearMonth.of(2026, 1)), s.months());
+			clock.set(T0 + 40 * DAY);
+			s.append(flipOf("b", 4151, clock.get()));
+			assertEquals(Arrays.asList(YearMonth.of(2026, 1), YearMonth.of(2026, 2)), s.months());
+			assertFalse(s.isSealed(YearMonth.of(2026, 1)));
+			clock.set(T0 + 70 * DAY);
+			s.sealDue();
+			assertTrue(s.isSealed(YearMonth.of(2026, 1)));
+			assertTrue(s.isSealed(YearMonth.of(2026, 2)));
+			assertEquals(10, s.itemHistory(4151).size());
+			// another client (no lease) appends the first line of March
+			try (AccountStore other = AccountStore.open(root, ACC, options(clock)))
+			{
+				other.append(flipOf("c", 4151, clock.get()));
+				assertEquals(3, other.months().size());
+			}
+			assertEquals(Arrays.asList(YearMonth.of(2026, 1), YearMonth.of(2026, 2), YearMonth.of(2026, 3)), s.months());
+			assertEquals(15, s.itemHistory(4151).size());
+		}
+	}
+
+	/** Partial-month totals skip sealed months that can't hold a transaction of the range nor a void. */
+	@Test
+	public void monthIndexTellsWhichMonthsMaySettleARange() throws Exception
+	{
+		Filepath root = tempRoot("settling");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.append(flipOf("a", 4151, T0 + DAY));
+			clock.set(T0 + 40 * DAY);
+			s.append(flipOf("b", 4151, clock.get()));
+			clock.set(T0 + 70 * DAY);
+			s.sealDue();
+			MonthIndex feb = s.sealedIndex(YearMonth.of(2026, 2));
+			assertFalse("February holds no January transaction", feb.maySettleBefore(Months.startMs(YearMonth.of(2026, 2))));
+			assertTrue(feb.maySettleBefore(Months.endMs(YearMonth.of(2026, 2))));
+			List<JournalEntry> jan = new ArrayList<>();
+			s.loadSettling(YearMonth.of(2026, 1), YearMonth.of(2026, 3), Months.startMs(YearMonth.of(2026, 2)), jan::add);
+			assertEquals("January's transaction (trades and fills aren't decoded)", 1, jan.size());
+			assertTrue(jan.get(0).getRecord() instanceof TransactionRecord);
+			assertEquals(YearMonth.of(2026, 1), jan.get(0).getMonth());
+		}
+		// persisted with the index; an index saved without the stats is read as unknown (always read)
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertFalse(s.sealedIndex(YearMonth.of(2026, 2)).maySettleBefore(Months.startMs(YearMonth.of(2026, 2))));
+			com.google.gson.JsonObject old = s.sealedIndex(YearMonth.of(2026, 2)).toJson();
+			old.remove("settled");
+			assertTrue(MonthIndex.fromJson(YearMonth.of(2026, 2), old).maySettleBefore(0));
+		}
+	}
+
 	private static int itemOf(LedgerRecord r)
 	{
 		if (r instanceof TradeRecord)
