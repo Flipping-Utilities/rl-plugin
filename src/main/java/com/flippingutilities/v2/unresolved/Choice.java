@@ -48,6 +48,17 @@ public class Choice
 	Rule rule;
 	/** What the rule says, in words: "Always use Kept whips for sales like this". */
 	String ruleText;
+	/**
+	 * True when {@link #records} were dropped to save memory (pre-2.0 backlog suggestions: thousands on a large
+	 * history); {@link UnresolvedService} rescans the item to get them back before an answer is applied.
+	 */
+	boolean deferred;
+
+	/** This choice without its records, for a suggestion kept in the view only to be listed. */
+	Choice deferRecords()
+	{
+		return deferred || records.isEmpty() ? this : toBuilder().records(Collections.emptyList()).deferred(true).build();
+	}
 
 	public boolean isLeave()
 	{

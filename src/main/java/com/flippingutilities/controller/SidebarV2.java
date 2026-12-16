@@ -51,6 +51,8 @@ final class SidebarV2
 	private final FlippingPlugin plugin;
 	private final ConfigManager configManager;
 	private final ExecutorService worker;
+	/** Sidebar reads: two threads, so a slow query (a long range, the W4 first pass) doesn't hold up the next screen. */
+	private final ExecutorService loads;
 	private final SidebarPanel panel;
 	private final SidebarViewState state;
 	/** W4 over the running ledger (suggestions, resolve actions, the [Flip] chat hint). */
@@ -71,6 +73,13 @@ final class SidebarV2
 		this.worker = Executors.newSingleThreadExecutor(r ->
 		{
 			Thread t = new Thread(r, "flipping-sidebar");
+			t.setDaemon(true);
+			return t;
+		});
+		java.util.concurrent.atomic.AtomicInteger loadThreads = new java.util.concurrent.atomic.AtomicInteger();
+		this.loads = Executors.newFixedThreadPool(2, r ->
+		{
+			Thread t = new Thread(r, "flipping-sidebar-read-" + loadThreads.incrementAndGet());
 			t.setDaemon(true);
 			return t;
 		});
@@ -122,7 +131,9 @@ final class SidebarV2
 		{
 			plugin.getRecipeCatalogService().addListener(c -> unresolved.recipesChanged());
 		}
-		SidebarController ctl = new SidebarController(sources, state, this::save, worker, SwingUtilities::invokeLater);
+		SidebarController ctl = new SidebarController(sources, state, this::save, worker, loads, SwingUtilities::invokeLater);
+		// another history folder (or 2.0 switched on/off): results read from the old runtime are dropped
+		plugin.v2().addListener(r -> ctl.invalidate());
 		panel = new SidebarPanel(ctl, new Host(loginPanel));
 	}
 
@@ -177,6 +188,7 @@ final class SidebarV2
 	{
 		panel.stop();
 		worker.shutdownNow();
+		loads.shutdownNow();
 	}
 
 	private void save(SidebarViewState s)

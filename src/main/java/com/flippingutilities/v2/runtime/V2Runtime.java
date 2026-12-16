@@ -656,6 +656,14 @@ public final class V2Runtime implements AutoCloseable
 		return a;
 	}
 
+	/** Ledger-thread time of the last observed offer (tests, benchmarks). */
+	long lastObserveNanos()
+	{
+		return lastObserveNanos;
+	}
+
+	private volatile long lastObserveNanos;
+
 	public CompletableFuture<Void> ready()
 	{
 		return ready;
@@ -1009,7 +1017,9 @@ public final class V2Runtime implements AutoCloseable
 			// last watched (the last logout, or the last heartbeat after a hard exit)
 			long since = a.offlineSince();
 			long from = quality == Quality.OFFLINE && atMin <= 0 ? (since > 0 ? since : atMax) : atMin;
+			long s0 = System.nanoTime();
 			a.observe(t, from, atMax, quality);
+			lastObserveNanos = System.nanoTime() - s0;
 			writeOk(a);
 			host.metrics().timing(M_OBSERVE, (System.nanoTime() - t0) / 1_000_000);
 			return null;
@@ -1176,7 +1186,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			Migrator.migrate(p, file, scratch, scratch, host.game(), MigrationMode.RECALC, Collections.emptyMap(),
 				options.now(), host.gson(), base, true, n -> publish(file, statuses.get(file).running(-1, n,
-					base.getResult().getOrders())));
+					base.getResult().getOrders())), false);
 			LedgerEngine e = new LedgerEngine(new JournalLedgerStore(p), LedgerEngine.Options.builder().inline(true)
 				.clock(options::now).build());
 			try
@@ -1267,6 +1277,9 @@ public final class V2Runtime implements AutoCloseable
 				publishUpgraded(a);
 				return null;
 			});
+			// the 1.x numbers (every item's slices and unsold parts: tens of MB for a large history) aren't needed once
+			// the journal holds them; a Redo recomputes them from the file
+			baselines.remove(file);
 			host.metrics().timing(M_CONVERT, o.millis);
 			host.metrics().invariant(M_UPGRADED, true);
 			log.info("upgraded {} ({}) as {}: v1 {} in {} ms", file, hash, mode.wire(), b.getResult().getAllTime(), o.millis);

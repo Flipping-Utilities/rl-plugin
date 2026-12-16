@@ -244,6 +244,42 @@ public class UnresolvedServiceTest
 	}
 
 	@Test
+	public void backlogSuggestionsKeepNoRecordsUntilAnswered()
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		k.trade(A, 26378, true, 1, 300_000_000L, T, true);
+		k.trade(A, 26394, true, 2, 10_000_000L, T + H, true);
+		k.trade(A, 26384, false, 1, 380_000_000L, T + D, true);
+		k.scan();
+		Suggestion s = only(k, Det.RECIPE);
+		assertEquals(Origin.MIGRATION, s.getRecord().getOrigin());
+		assertTrue(s.getChoices().stream().anyMatch(Choice::isDeferred));
+		assertTrue(s.getChoices().stream().allMatch(c -> c.getRecords().isEmpty()));
+		// an answer finds the records again
+		long before = k.unresolvedValue(A);
+		assertTrue(before > 0);
+		Preview p = k.service.preview(s.getKey(), Det.RECIPE, null);
+		assertEquals(-before, p.getUnresolvedValueDelta());
+		k.service.accept(s.getKey(), Det.RECIPE, null, false, false);
+		assertEquals(0, k.unresolvedValue(A));
+	}
+
+	@Test
+	public void backlogLongHeldLotsKeepNoRecordsUntilAnswered()
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		k.trade(A, 22325, true, 1, 1_100_000_000L, T, true);
+		k.clock.set(T + 40 * D);
+		k.scan();
+		Suggestion s = only(k, Det.STALE);
+		assertEquals(Origin.MIGRATION, s.getRecord().getOrigin());
+		assertTrue(s.getChoices().stream().anyMatch(Choice::isDeferred));
+		assertTrue(s.getChoices().stream().allMatch(c -> c.getRecords().isEmpty()));
+		k.service.accept(s.getKey(), "invest", null, false, false);
+		assertEquals(Long.valueOf(1), k.engine.snapshot().position(A, 22325).getByPool().get(Pool.MERCH));
+	}
+
+	@Test
 	public void reverseGuessForAMissingBuyRebuy()
 	{
 		UnresolvedKit k = new UnresolvedKit();

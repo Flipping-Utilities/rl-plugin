@@ -1,7 +1,14 @@
 package com.flippingutilities.v2.migration;
 
 import com.flippingutilities.model.AccountData;
+import com.flippingutilities.v2.ledger.DerivedState;
+import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.ledger.LedgerStore;
+import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.JournalLedgerStore;
+import com.flippingutilities.v2.storage.Repartition;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Converter;
@@ -9,7 +16,11 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.time.YearMonth;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
@@ -96,6 +107,17 @@ public final class Migrator
 		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
 		boolean auto, java.util.function.LongConsumer progress) throws IOException
 	{
+		return migrate(profile, v1File, hash, displayName, game, mode, carryIn, cutover, gson, baseline, auto, progress, true);
+	}
+
+	/**
+	 * @param byMonth derive the account's transactions now and file them under the months of their facts
+	 * ({@link #fileByMonth}); false for a throwaway dry run, which only reads the totals
+	 */
+	public static Outcome migrate(ProfileStore profile, String v1File, String hash, String displayName, String game,
+		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
+		boolean auto, java.util.function.LongConsumer progress, boolean byMonth) throws IOException
+	{
 		long started = System.currentTimeMillis();
 		if (baseline == null)
 		{
@@ -150,8 +172,150 @@ public final class Migrator
 			m.add(OLDER, older);
 		}
 		store.saveState();
+		if (byMonth)
+		{
+			fileByMonth(profile, hash);
+		}
 		long ms = System.currentTimeMillis() - started;
 		log.info("migrated {} ({}) as {} in {} ms", v1File, hash, mode.wire(), ms);
 		return new Outcome(report, s, b, ms);
+	}
+
+	/**
+	 * The engine's first derivation of a just-converted account, on a throwaway engine over this account alone, then
+	 * {@link Repartition}: the derived transactions (and keep-past's frozen v1 results) go to the months of the facts
+	 * they settle instead of all sitting in the upgrade month. The engine that takes the account in afterwards
+	 * rebuilds it from the journal and adopts these transactions (no repair). Skipped, leaving the journal as the
+	 * conversion wrote it, when the account belongs to a group (its first derivation would touch other journals).
+	 */
+	static void fileByMonth(ProfileStore profile, String hash) throws IOException
+	{
+		JournalLedgerStore all = new JournalLedgerStore(profile);
+		boolean[] grouped = {false};
+		all.loadProfile(r ->
+		{
+			if (r.getRecord() instanceof GroupRecord && ((GroupRecord) r.getRecord()).getMembers().contains(hash))
+			{
+				grouped[0] = true;
+			}
+		});
+		if (grouped[0])
+		{
+			log.info("account {} is in a group: its transactions stay in the upgrade month", hash);
+			return;
+		}
+		long t0 = System.currentTimeMillis();
+		LedgerEngine engine = new LedgerEngine(new OneAccount(all, hash), LedgerEngine.Options.builder().inline(true)
+			.clock(profile.options()::now).build());
+		try
+		{
+			engine.open().join();
+		}
+		finally
+		{
+			engine.close();
+		}
+		long derived = System.currentTimeMillis() - t0;
+		Repartition.Result r = Repartition.run(profile, hash);
+		AccountStore store = profile.account(hash);
+		if (!store.tryAcquireLease())
+		{
+			throw new IOException("another client took account " + hash + " during its upgrade");
+		}
+		log.info("account {}: first derivation in {} ms, then {}", hash, derived, r);
+	}
+
+	/** A journal store showing one account only (the throwaway engine of {@link #fileByMonth} writes nowhere else). */
+	private static final class OneAccount implements LedgerStore
+	{
+		private final LedgerStore store;
+		private final String account;
+
+		OneAccount(LedgerStore store, String account)
+		{
+			this.store = store;
+			this.account = account;
+		}
+
+		private void check(String a)
+		{
+			if (!account.equals(a))
+			{
+				throw new IllegalStateException("the upgrade of " + account + " reached account " + a);
+			}
+		}
+
+		@Override
+		public List<String> accounts()
+		{
+			return Collections.singletonList(account);
+		}
+
+		@Override
+		public List<StoredRecord> append(String a, List<StoredRecord> batch) throws IOException
+		{
+			check(a);
+			return store.append(a, batch);
+		}
+
+		@Override
+		public void loadHot(String a, YearMonth fromMonth, RecordSink sink) throws IOException
+		{
+			check(a);
+			store.loadHot(a, fromMonth, sink);
+		}
+
+		@Override
+		public void loadItem(String a, int itemId, RecordSink sink) throws IOException
+		{
+			check(a);
+			store.loadItem(a, itemId, sink);
+		}
+
+		@Override
+		public void loadItems(String a, java.util.Set<Integer> itemIds, RecordSink sink) throws IOException
+		{
+			check(a);
+			store.loadItems(a, itemIds, sink);
+		}
+
+		@Override
+		public void loadMonths(String a, YearMonth from, YearMonth to, RecordSink sink) throws IOException
+		{
+			check(a);
+			store.loadMonths(a, from, to, sink);
+		}
+
+		@Override
+		public void loadAll(String a, RecordSink sink) throws IOException
+		{
+			check(a);
+			store.loadAll(a, sink);
+		}
+
+		@Override
+		public Optional<DerivedState> loadDerived(String a) throws IOException
+		{
+			check(a);
+			return Optional.empty(); // always derive (a fresh conversion has none anyway)
+		}
+
+		@Override
+		public void saveDerived(String a, DerivedState state)
+		{
+			// nothing: the folder is rewritten next, the real engine derives its own state
+		}
+
+		@Override
+		public List<StoredRecord> appendProfile(List<StoredRecord> batch)
+		{
+			throw new IllegalStateException("the upgrade of " + account + " doesn't write profile records");
+		}
+
+		@Override
+		public void loadProfile(RecordSink sink) throws IOException
+		{
+			store.loadProfile(sink);
+		}
 	}
 }

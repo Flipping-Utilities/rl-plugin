@@ -91,6 +91,13 @@ public final class JournalLedgerStore implements LedgerStore
 	}
 
 	@Override
+	public void loadSettling(String account, YearMonth from, YearMonth to, long closedFromMs, long closedBeforeMs,
+		RecordSink sink) throws IOException
+	{
+		profile.account(account).loadSettling(from, to, closedFromMs, closedBeforeMs, e -> sink.accept(toStored(e)));
+	}
+
+	@Override
 	public void loadAll(String account, RecordSink sink) throws IOException
 	{
 		profile.account(account).loadAll(e -> sink.accept(toStored(e)));
@@ -116,7 +123,8 @@ public final class JournalLedgerStore implements LedgerStore
 		try
 		{
 			JsonObject o = new JsonParser().parse(new String(lots, StandardCharsets.UTF_8)).getAsJsonObject();
-			JsonObject totals = store.indexExtra().has(TOTALS) ? store.indexExtra().getAsJsonObject(TOTALS) : null;
+			JsonElement saved = store.indexExtra(TOTALS);
+			JsonObject totals = saved != null && saved.isJsonObject() ? saved.getAsJsonObject() : null;
 			long position = o.get("pos").getAsLong();
 			if (totals == null || totals.get("pos").getAsLong() != position)
 			{
@@ -179,7 +187,7 @@ public final class JournalLedgerStore implements LedgerStore
 			rows.add(totalsToJson(t));
 		}
 		totals.add("rows", rows);
-		store.indexExtra().add(TOTALS, totals);
+		store.setIndexExtra(TOTALS, totals);
 		store.saveIndexExtra();
 	}
 

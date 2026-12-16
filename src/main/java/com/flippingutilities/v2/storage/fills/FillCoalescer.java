@@ -35,7 +35,7 @@ import lombok.extern.slf4j.Slf4j;
  * <li>at most hourly while the offer is active and something changed ({@link #flushDue}).</li>
  * </ul>
  * Crash safety (records.md §19 open item): every observation rewrites {@code slots.json} (a few hundred bytes, tmp +
- * atomic replace) with each active trade's cumulative state, what the journal already covers and the buffered time
+ * atomic replace, not fsync'd: only journal appends are) with each active trade's cumulative state, what the journal already covers and the buffered time
  * range. On start, {@link #recover} compares it with the journal itself (the fills of each trade, not a counter that a
  * crash could leave stale) and flushes what is missing with the exact times; {@link #reconcileLogin} then applies the
  * login slot snapshot: fills that happened while logged out become an {@code offline} fill from the last logout to
@@ -348,7 +348,11 @@ public final class FillCoalescer
 			arr.add(j);
 		}
 		o.add("trades", arr);
-		store.writeFile(FILE, o.toString().getBytes(StandardCharsets.UTF_8));
+		// not fsync'd (it was half the ledger thread's time per offer event): what makes a fill saved is its journal
+		// line, appended and fsync'd by the store. This file only carries fills still buffered; a process crash keeps it
+		// (OS cache), and after a power loss recover() falls back to the journal and the login reconcile records the
+		// buffered units as an offline fill
+		store.writeFile(FILE, o.toString().getBytes(StandardCharsets.UTF_8), false);
 	}
 
 	/**

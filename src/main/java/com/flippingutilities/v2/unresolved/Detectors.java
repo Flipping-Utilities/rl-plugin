@@ -720,6 +720,12 @@ public final class Detectors
 	 */
 	public List<Suggestion> stale(List<Suggestion.Claim> claims)
 	{
+		return stale(claims, null, null);
+	}
+
+	/** {@link #stale(List)} of one account and item only (null = all). */
+	public List<Suggestion> stale(List<Suggestion.Claim> claims, String onlyAccount, Integer onlyItem)
+	{
 		Map<String, Long> oldestClaims = new HashMap<>();
 		Map<String, Long> refClaims = new HashMap<>();
 		for (Suggestion.Claim c : claims)
@@ -737,8 +743,16 @@ public final class Detectors
 		for (Map.Entry<String, Map<Integer, LedgerPosition>> ea : snap.getPositions().entrySet())
 		{
 			String account = ea.getKey();
+			if (onlyAccount != null && !onlyAccount.equals(account))
+			{
+				continue;
+			}
 			for (LedgerPosition p : ea.getValue().values())
 			{
+				if (onlyItem != null && onlyItem != p.getItemId())
+				{
+					continue;
+				}
 				Suggestion s = staleItem(account, p, oldestClaims.getOrDefault(account + "|" + p.getItemId(), 0L), refClaims);
 				if (s != null)
 				{

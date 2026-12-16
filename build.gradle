@@ -142,3 +142,7 @@ tasks.register('renderUnresolved', JavaExec) {
     mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'
     args project.findProperty('out') ?: "docs/v2/renders/w4"
 }
+// Every incremental ledger snapshot is checked against a full rebuild in tests (LedgerEngine.CHECK_SNAPSHOTS)
+tasks.named('test') {
+	systemProperty 'flipping.v2.checkSnapshots', 'true'
+}
