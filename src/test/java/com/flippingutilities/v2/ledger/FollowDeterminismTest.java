@@ -99,4 +99,27 @@ public class FollowDeterminismTest
 		assertEquals("1001=6/60000 [] 1002=- [] ", EngineFollowTest.positions(w));
 		assertEquals("an open from the saved state", EngineFollowTest.positions(w), EngineFollowTest.positions(readOnly()));
 	}
+
+	/**
+	 * A late fact's recalculation voids a transaction with the late fact's arrival time, earlier than the transaction's
+	 * own, and the same result is journaled again later under another id. A component replays by arrival time: the void
+	 * must still end its transaction, or the rebuild adopts the voided id and voids the live copy.
+	 */
+	@Test
+	public void aVoidArrivingBeforeItsTransactionStillEndsIt() throws Exception
+	{
+		LedgerEngine w = writer();
+		clock.set(T + H);
+		w.append(A, EngineFollowTest.trade(A, "b", true, 2, 20_000, T + H)).join();
+		clock.set(T + 2 * H);
+		w.append(A, EngineFollowTest.trade(A, "s", false, 2, 30_000, T + 2 * H)).join();
+		TransactionRecord x = only();
+		store.append(A, lines(T + H + 1, voidOf(x, T + H + 1)));
+		store.append(A, lines(T + 3 * H, x.toBuilder().id("again").supersedes(x.getId()).build()));
+		clock.set(T + 4 * H);
+		LedgerEngine fresh = writer(); // nothing saved: rebuilt from the journal, repairs journaled
+		assertEquals("[again]", journaled());
+		assertEquals("[again]", listed(fresh));
+		assertEquals("no repair", 0, fresh.stats.repairs);
+	}
 }

@@ -1465,6 +1465,17 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		l.claimLegacy(legacy);
+		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
+		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
+		Set<String> voided = new HashSet<>();
+		for (Object[] o : lines)
+		{
+			LedgerRecord r = ((StoredRecord) o[2]).getRecord();
+			if (r instanceof VoidRecord)
+			{
+				voided.add(((VoidRecord) r).getTransactionId());
+			}
+		}
 		for (Object[] o : lines)
 		{
 			String a = (String) o[0];
@@ -1472,7 +1483,10 @@ public final class LedgerEngine implements AutoCloseable
 			LedgerRecord r = s.getRecord();
 			if (r instanceof TransactionRecord)
 			{
-				stored.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+				if (!voided.contains(((TransactionRecord) r).getId()))
+				{
+					stored.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+				}
 				if (!isLegacy(r))
 				{
 					continue;
@@ -1480,7 +1494,6 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			if (r instanceof VoidRecord)
 			{
-				stored.remove(((VoidRecord) r).getTransactionId());
 				continue;
 			}
 			if (r instanceof SuggestionRecord || r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord
