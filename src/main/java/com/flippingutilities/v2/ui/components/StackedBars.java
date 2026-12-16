@@ -92,7 +92,9 @@ public class StackedBars extends JComponent
 
 	static String tooltip(DayBar b)
 	{
-		String when = b.getDays() == 1 ? UiFormat.day(b.getDay()) : "Week of " + UiFormat.day(b.getDay());
+		String when = b.getDays() == 1 ? UiFormat.day(b.getDay()) : b.getDays() >= 28
+			? b.getDay().getMonth().getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + " " + b.getDay().getYear()
+			: "Week of " + UiFormat.day(b.getDay());
 		return when + ": " + UiFormat.signedGp(b.total()) + " (flips " + UiFormat.signedGp(b.getFlips())
 			+ ", recipes " + UiFormat.signedGp(b.getRecipes()) + ", investments " + UiFormat.signedGp(b.getInvestments()) + ")";
 	}

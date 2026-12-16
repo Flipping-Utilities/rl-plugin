@@ -76,6 +76,8 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 {
 	private static final long DAY = 86_400_000L;
 	private static final int MAX_BARS = 30;
+	/** Ranges longer than this get monthly bars ({@link #monthlyBars}). */
+	private static final int MONTHLY_AFTER_DAYS = 62;
 
 	/** What this source needs besides the runtime. */
 	public interface Host
@@ -197,7 +199,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		LedgerEngine engine = runtime().engine();
 		Set<String> accts = accounts(scope);
 		Long hidden = hidden(scope);
-		Period.Range range = period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden);
+		Period.Range range = indexAligned(period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden), nowMs);
 		PeriodTotals t = join(engine.totals(range.getFromMs(), range.getToMs(), accts));
 		PeriodTotals.Row total = t.getTotal();
 		Map<String, String> accountNames = accountNames();
@@ -259,6 +261,34 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			.hiddenBeforeMs(hidden).hasHistory(any).build();
 	}
 
+	/** How far a local calendar boundary can sit from the UTC one (UTC-12 to UTC+14). */
+	private static final long ZONE_SLACK_MS = 14 * 3_600_000L;
+
+	/**
+	 * A range starting within a time zone's offset of a UTC month start, in a month older than the engine's hot
+	 * window ("This year" from 1 January local time), starts at that UTC month start instead: totals of whole months
+	 * come from the engine's index, while a cut month that old is summed from the journal, from that month to today
+	 * (seconds on a converted account, whose whole past is journaled in its upgrade month). The approximation counts
+	 * (or skips) the few hours between local and UTC midnight of that first day.
+	 */
+	static Period.Range indexAligned(Period.Range range, long nowMs)
+	{
+		long from = range.getFromMs();
+		if (from <= 0)
+		{
+			return range;
+		}
+		java.time.ZonedDateTime at = Instant.ofEpochMilli(from + ZONE_SLACK_MS).atZone(java.time.ZoneOffset.UTC);
+		java.time.YearMonth m = java.time.YearMonth.from(at);
+		long start = m.atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
+		java.time.YearMonth hot = java.time.YearMonth.from(Instant.ofEpochMilli(nowMs).atZone(java.time.ZoneOffset.UTC)).minusMonths(1);
+		if (start == from || Math.abs(from - start) > ZONE_SLACK_MS || !m.isBefore(hot) || start >= range.getToMs())
+		{
+			return range;
+		}
+		return new Period.Range(start, range.getToMs());
+	}
+
 	private List<DayBar> bars(LedgerEngine engine, Set<String> accts, Period.Range range, long nowMs)
 	{
 		ZoneId zone = host.zone();
@@ -276,6 +306,10 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		LocalDate from = Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate();
 		LocalDate to = Instant.ofEpochMilli(Math.min(range.getToMs(), nowMs)).atZone(zone).toLocalDate();
 		long days = Math.max(1, to.toEpochDay() - from.toEpochDay() + 1);
+		if (days > MONTHLY_AFTER_DAYS)
+		{
+			return monthlyBars(engine, accts, range, fromMs, nowMs);
+		}
 		int per = (int) Math.max(1, (days + MAX_BARS - 1) / MAX_BARS);
 		int n = (int) ((days + per - 1) / per);
 		List<DayBar> out = new ArrayList<>(n);
@@ -297,6 +331,42 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			long m = merch == null ? 0 : merch.getProfit();
 			any |= t.getTotal().getCount() > 0;
 			out.add(new DayBar(d, per, t.getTotal().getProfit() - r - m, r, m));
+		}
+		return any ? out : Collections.emptyList();
+	}
+
+	/**
+	 * Long ranges get one bar per calendar month (UTC, the engine's index months). A whole month comes from the
+	 * engine's index; bars cut mid-month would each read the journal from that month on, which on a large history
+	 * (a hybrid upgrade journals its whole past in the upgrade month) takes minutes for a year of bars.
+	 */
+	private List<DayBar> monthlyBars(LedgerEngine engine, Set<String> accts, Period.Range range, long fromMs, long nowMs)
+	{
+		java.time.YearMonth first = java.time.YearMonth.from(Instant.ofEpochMilli(fromMs).atZone(java.time.ZoneOffset.UTC));
+		java.time.YearMonth last = java.time.YearMonth.from(Instant.ofEpochMilli(Math.min(range.getToMs(), nowMs) - 1)
+			.atZone(java.time.ZoneOffset.UTC));
+		if (range.getFromMs() <= 0)
+		{
+			fromMs = first.atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
+		}
+		List<DayBar> out = new ArrayList<>();
+		boolean any = false;
+		for (java.time.YearMonth m = first; !m.isAfter(last); m = m.plusMonths(1))
+		{
+			long a = Math.max(fromMs, m.atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli());
+			long b = Math.min(range.getToMs(), m.plusMonths(1).atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli());
+			if (b <= a)
+			{
+				out.add(new DayBar(m.atDay(1), m.lengthOfMonth(), 0, 0, 0));
+				continue;
+			}
+			PeriodTotals t = join(engine.totals(a, b, accts));
+			PeriodTotals.Row recipes = t.getByKind().get(TxKind.RECIPE);
+			PeriodTotals.Row merch = t.getByPool().get(Pool.MERCH);
+			long r = recipes == null ? 0 : recipes.getProfit();
+			long mm = merch == null ? 0 : merch.getProfit();
+			any |= t.getTotal().getCount() > 0;
+			out.add(new DayBar(m.atDay(1), m.lengthOfMonth(), t.getTotal().getProfit() - r - mm, r, mm));
 		}
 		return any ? out : Collections.emptyList();
 	}
