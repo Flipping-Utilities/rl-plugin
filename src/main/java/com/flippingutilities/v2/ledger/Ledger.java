@@ -145,6 +145,8 @@ public final class Ledger
 		public long replayedEvents;
 		public long gapFills;
 		public long restoreDivergences;
+		/** Units recipe nodes with explicit lots took from FIFO because their refs no longer held them. */
+		public long explicitShort;
 	}
 
 	public Ledger()
@@ -1435,10 +1437,41 @@ public final class Ledger
 				batch = sumValues(Collections.singletonList(l), batch);
 				nc.inputsAt = Math.max(nc.inputsAt, l.src.orderTime);
 			}
-			if (rb.refLegs.getOrDefault(i, Collections.emptyList()).isEmpty())
+			if (rb.refLegs.getOrDefault(i, Collections.emptyList()).isEmpty() && !explicitLots(rb.d, n))
 			{
 				rb.unknown = true;
 				batch = null;
+			}
+		}
+		if (explicitLots(rb.d, n))
+		{
+			// lots of its own item: exactly its batch; units its refs no longer hold (used by a frozen result, or by
+			// an earlier recipe) come from FIFO lots of the item, causal to the sale, like a FIFO node
+			long got = 0;
+			for (int i : n.getLegs())
+			{
+				for (Tx.L l : rb.refLegs.getOrDefault(i, Collections.emptyList()))
+				{
+					got += l.qty();
+				}
+			}
+			if (got < n.batch())
+			{
+				stats.explicitShort += n.batch() - got;
+				NodeCost rest = node(rb, RecipeNode.builder().itemId(n.getItemId()).qty(n.batch() - got).build(), unused);
+				if (rest.node != null)
+				{
+					for (int li : rest.node.getLegs())
+					{
+						out.leg(li);
+					}
+				}
+				nc.inputsAt = Math.max(nc.inputsAt, rest.inputsAt);
+				batch = rest.batch == null || batch == null ? null : Math.addExact(batch, rest.batch);
+				if (rest.batch == null)
+				{
+					rb.unknown = true;
+				}
 			}
 		}
 		for (RecipeNode child : n.getChildren())
@@ -2225,9 +2258,17 @@ public final class Ledger
 						break;
 					}
 					long need = d.getOp() == DecisionOp.SWAP_REVERSE ? effectiveUnits(d, target) : Long.MAX_VALUE;
-					for (String r : d.getRefs())
+					// recipe nodes picking lots of their own item take only the units they use (explicit lots)
+					Map<Integer, long[]> caps = d.getOp() == DecisionOp.RECIPE ? explicitLotCaps(d) : Collections.emptyMap();
+					for (int ri = 0; ri < d.getRefs().size(); ri++)
 					{
+						String r = d.getRefs().get(ri);
 						Src s = srcs.get(r);
+						long[] cap = caps.get(ri);
+						if (d.getOp() == DecisionOp.RECIPE)
+						{
+							need = cap != null ? cap[0] : Long.MAX_VALUE;
+						}
 						if (s == null || !s.inflow || need <= 0)
 						{
 							continue;
@@ -2253,6 +2294,10 @@ public final class Ledger
 							{
 								need -= take;
 							}
+							if (cap != null)
+							{
+								cap[0] -= take;
+							}
 						}
 					}
 					break;
@@ -2266,6 +2311,58 @@ public final class Ledger
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * Recipe nodes whose lots are all of the node's own item (a v1 recipe flip's exact buys, or lots the user picked):
+	 * ref index → the units still to take for that node, shared by its refs in order. Such a node uses
+	 * {@link RecipeNode#batch()} units, so its refs reserve only those instead of every free unit (a buy shared by
+	 * several recipes, or partly sold as a flip). Other refs (ingredient lots of a component batch) keep reserving the
+	 * whole free part of the ref.
+	 */
+	private Map<Integer, long[]> explicitLotCaps(DecisionRecord d)
+	{
+		if (d.getTree() == null)
+		{
+			return Collections.emptyMap();
+		}
+		Map<Integer, long[]> out = new HashMap<>();
+		explicitLotCaps(d, d.getTree(), out);
+		return out;
+	}
+
+	private void explicitLotCaps(DecisionRecord d, RecipeNode n, Map<Integer, long[]> out)
+	{
+		if (explicitLots(d, n))
+		{
+			long[] cap = {n.batch()};
+			for (int i : n.getLegs())
+			{
+				out.putIfAbsent(i, cap);
+			}
+		}
+		for (RecipeNode c : n.getChildren())
+		{
+			explicitLotCaps(d, c, out);
+		}
+	}
+
+	/** A leaf whose legs are all lots of its own item: it takes exactly its batch from them. */
+	private boolean explicitLots(DecisionRecord d, RecipeNode n)
+	{
+		if (n.getLegs().isEmpty() || !n.getChildren().isEmpty() || !n.getCoProducts().isEmpty())
+		{
+			return false;
+		}
+		for (int i : n.getLegs())
+		{
+			Src s = i >= 0 && i < d.getRefs().size() ? srcs.get(d.getRefs().get(i)) : null;
+			if (s == null || s.item != n.getItemId())
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private long effectiveUnits(DecisionRecord d, Src target)
