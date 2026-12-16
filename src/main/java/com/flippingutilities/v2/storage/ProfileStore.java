@@ -224,6 +224,83 @@ public final class ProfileStore implements AutoCloseable
 		}
 	}
 
+	/** Receives raw lines. */
+	public interface LineSink
+	{
+		void accept(String line) throws IOException;
+	}
+
+	/** Every whole line of {@code profile.jsonl}, verbatim (backups). */
+	public void readProfileLines(LineSink sink) throws IOException
+	{
+		Filepath f = accountsDir.joinSegment(PROFILE_JOURNAL);
+		if (!f.exists())
+		{
+			return;
+		}
+		try (AccountLock.Held ignored = profileLock().shared();
+			FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
+		{
+			LineScanner.scan(Channels.newInputStream(ch), 0, (off, len, text) -> sink.accept(text));
+		}
+	}
+
+	/**
+	 * Appends the lines {@code profile.jsonl} doesn't already hold, verbatim and in order (restore). Group records
+	 * are upserts by id, so merging two histories keeps both.
+	 *
+	 * @return the number of lines appended
+	 */
+	public int mergeProfileLines(List<String> lines) throws IOException
+	{
+		if (lines.isEmpty())
+		{
+			return 0;
+		}
+		Filepath f = accountsDir.joinSegment(PROFILE_JOURNAL);
+		try (AccountLock.Held ignored = profileLock().exclusive())
+		{
+			java.util.Set<String> present = new java.util.HashSet<>();
+			long size = f.exists() ? f.size() : 0;
+			if (size > 0)
+			{
+				try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
+				{
+					LineScanner.scan(Channels.newInputStream(ch), 0, (off, len, text) -> present.add(text));
+				}
+			}
+			StringBuilder sb = new StringBuilder();
+			if (size > 0 && !endsWithNewline(f, size))
+			{
+				sb.append('\n');
+			}
+			int n = 0;
+			for (String l : lines)
+			{
+				boolean header = l.startsWith("{\"k\":\"" + com.flippingutilities.v2.model.Kinds.HEADER + "\"");
+				if ((header && size > 0) || !present.add(l))
+				{
+					continue;
+				}
+				sb.append(l).append('\n');
+				n++;
+			}
+			if (n > 0)
+			{
+				try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+					StandardOpenOption.APPEND))
+				{
+					AtomicFiles.writeFully(ch, ByteBuffer.wrap(sb.toString().getBytes(StandardCharsets.UTF_8)));
+					if (options.isFsync())
+					{
+						ch.force(false);
+					}
+				}
+			}
+			return n;
+		}
+	}
+
 	private static boolean endsWithNewline(Filepath f, long size) throws IOException
 	{
 		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))

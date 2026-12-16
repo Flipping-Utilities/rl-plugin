@@ -46,6 +46,7 @@ public final class JournalBuilder implements AutoCloseable
 	private long seq;
 	private long invalid;
 	private boolean finished;
+	private boolean mirrorAtEnd = true;
 
 	/**
 	 * @param writeHeaders add a header line per month (false when the added lines already contain them: restore)
@@ -79,6 +80,15 @@ public final class JournalBuilder implements AutoCloseable
 	}
 
 	/** Adds a raw line to a month, sorted by {@code sortKey} then insertion order (restore passes 0: file order). */
+	/**
+	 * Whether {@link #finish} records the end of what was built as the linked v1 file's mirror point (true: the
+	 * converter, whose lines all came from that file). A restore turns it off: the backup's state is kept as is.
+	 */
+	public void setMirrorAtEnd(boolean mirrorAtEnd)
+	{
+		this.mirrorAtEnd = mirrorAtEnd;
+	}
+
 	public void addLine(YearMonth month, long sortKey, String line) throws IOException
 	{
 		if (line.indexOf('\n') >= 0)
@@ -121,6 +131,21 @@ public final class JournalBuilder implements AutoCloseable
 	 * @param sealBefore months before this one are written sealed
 	 */
 	public Result finish(AccountState state, YearMonth sealBefore) throws IOException
+	{
+		return finish(state, sealBefore, null);
+	}
+
+	/** Runs just before the built folder is swapped in, after everything is written (a restore moves the old one aside). */
+	public interface BeforeSwap
+	{
+		void run() throws IOException;
+	}
+
+	/**
+	 * {@link #finish(AccountState, YearMonth)} with a step run once the staging folder is complete, right before the
+	 * swap.
+	 */
+	public Result finish(AccountState state, YearMonth sealBefore, BeforeSwap beforeSwap) throws IOException
 	{
 		for (BufferedWriter w : writers.values())
 		{
@@ -235,7 +260,7 @@ public final class JournalBuilder implements AutoCloseable
 		{
 			state.setSealedThrough(lastSealed.toString());
 		}
-		if (state.v1() != null)
+		if (mirrorAtEnd && state.v1() != null)
 		{
 			// everything built here came from the linked v1 file: dual-write starts after it
 			state.v1().addProperty("mirroredPos", res.endPosition);
@@ -243,6 +268,10 @@ public final class JournalBuilder implements AutoCloseable
 		byte[] st = state.toBytes();
 		AtomicFiles.write(staging, AccountStore.STATE_FILE, st);
 		AtomicFiles.write(staging, AccountStore.STATE_BACKUP, st);
+		if (beforeSwap != null)
+		{
+			beforeSwap.run();
+		}
 		swapIn();
 		finished = true;
 		return res;
