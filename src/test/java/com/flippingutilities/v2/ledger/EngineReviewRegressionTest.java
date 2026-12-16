@@ -202,6 +202,43 @@ public class EngineReviewRegressionTest
 		}
 	}
 
+	/**
+	 * Found on the real data (accepting a backlog of sure guesses): in one batch, the second recipe rematches a herb flip
+	 * the first recipe had just re-made. That void was journaled without item tags, so per-item loads kept the flip alive
+	 * and the next rebuild "repaired" the journal. Every void is now indexed under its transaction's items.
+	 */
+	@Test
+	public void batchVoidsAreIndexedUnderTheirItems() throws Exception
+	{
+		InMemoryLedgerStore store = new InMemoryLedgerStore();
+		AtomicLong clock = new AtomicLong(T + H);
+		LedgerEngine e = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		e.open().join();
+		e.append(A, trade("b1", HERB, true, 70, 7000, T + H)).join();
+		clock.set(T + 3 * H);
+		e.append(A, trade("s1", POT, false, 10, 10000, T + 3 * H)).join();
+		e.append(A, trade("s2", 999, false, 10, 10000, T + 3 * H + 1)).join();
+		e.append(A, trade("s3", 998, false, 10, 10000, T + 3 * H + 2)).join();
+		e.append(A, trade("hs", HERB, false, 2, 300, T + 3 * H + 3)).join();
+		clock.set(T + 4 * H);
+		// each recipe takes 20 herbs before the herb sale: d1 and d2 each re-make its flip, the middle one included
+		e.applyAll(A, Arrays.asList(recipe("d1", POT, "f:s1:0", 0, 10, 10, 20, T + 4 * H),
+			recipe("d2", 999, "f:s2:0", 0, 10, 10, 20, T + 4 * H), recipe("d3", 998, "f:s3:0", 0, 10, 10, 20, T + 4 * H)),
+			POT, 999, 998, HERB).join();
+		List<TransactionRecord> flips = ofKind(EngineKit.journaled(store).values(), TxKind.FLIP);
+		assertEquals("the herb sale is paired once", 1, flips.size());
+		assertEquals(60, flips.get(0).getInputs().get(0).getFrom());
+		store.loadAll(A, s -> {
+			if (s.getRecord() instanceof com.flippingutilities.v2.model.VoidRecord)
+			{
+				assertTrue("a void is indexed under its items", s.getItems().length > 0);
+			}
+		});
+		long repairs = e.stats.repairs;
+		e.rebuild(A).join();
+		assertEquals("a rebuild finds the journal as derived", repairs, e.stats.repairs);
+	}
+
 	// ------------------------------------------------------------------ B3
 
 	/** B3: a late ingredient sale takes the herbs a recipe used: same result as the time-ordered replay, no throw. */

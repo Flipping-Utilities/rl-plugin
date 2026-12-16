@@ -1418,6 +1418,9 @@ public final class LedgerEngine implements AutoCloseable
 				State before = State.of(c.l);
 				List<List<LedgerRecord>> outs = new ArrayList<>(rs.size());
 				List<LedgerRecord> out = new ArrayList<>();
+				// items of every transaction a record of this batch voided, including one an earlier record of the same
+				// batch created: a void journaled without its items is invisible to per-item loads
+				Map<String, int[]> voided = new HashMap<>();
 				for (int k = 0; k < rs.size(); k++)
 				{
 					LedgerRecord x = rs.get(k);
@@ -1427,6 +1430,7 @@ public final class LedgerEngine implements AutoCloseable
 						continue;
 					}
 					List<LedgerRecord> o = c.l.apply(account, x, at);
+					voided.putAll(voidedItems(c.l));
 					if (remote != null)
 					{
 						o = adoptRemote(c.l, o, remote);
@@ -1481,7 +1485,6 @@ public final class LedgerEngine implements AutoCloseable
 				if (commit)
 				{
 					List<StoredRecord> lines = new ArrayList<>();
-					Map<String, int[]> voided = voidedItems(c.l);
 					// a void the last command doesn't list (its source was deleted, e.g. a movement): index it under the
 					// voided transaction's items from before the command, or per-item loads keep the transaction alive
 					for (LedgerRecord o : out)
