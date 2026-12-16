@@ -4,7 +4,11 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.flippingutilities.v2.ui.model.AccountRef;
+import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -115,5 +119,73 @@ public class SidebarControllerTest
 		edt.runAll();
 		assertFalse(toasts.get(0).isOk());
 		assertTrue(toasts.get(0).getMessage().contains("Nothing was changed"));
+	}
+
+	private static AccountRef account(String id, boolean loggedIn)
+	{
+		return new AccountRef(id, id, Collections.emptyList(), loggedIn);
+	}
+
+	/**
+	 * After a restart the sidebar starts on the first account; a slow query for it must not land under the label of
+	 * the account that logs in meanwhile (seen in the client during the W4 first pass).
+	 */
+	@Test
+	public void aSlowResultForThePreviousAccountIsDroppedAndReadAgain()
+	{
+		ctl.setAccounts(Arrays.asList(account("A", false), account("B", false)));
+		List<String> applied = new ArrayList<>();
+		ctl.load("profit", () -> "profit of " + ctl.scope().getAccountId(), applied::add);
+		worker.runAll(); // read for A
+		ctl.setAccounts(Arrays.asList(account("A", false), account("B", true))); // B logs in, the label follows
+		assertEquals(AccountScope.of("B"), ctl.scope());
+		edt.runAll(); // A's result is stale: dropped, read again
+		assertTrue(applied.isEmpty());
+		worker.runAll();
+		edt.runAll();
+		assertEquals(Collections.singletonList("profit of B"), applied);
+	}
+
+	@Test
+	public void anInvalidateDropsResultsReadBeforeIt()
+	{
+		List<Integer> applied = new ArrayList<>();
+		AtomicInteger reads = new AtomicInteger();
+		ctl.load("profit", reads::incrementAndGet, applied::add);
+		worker.runAll();
+		ctl.invalidate(); // another runtime
+		edt.runAll();
+		assertTrue(applied.isEmpty());
+		worker.runAll();
+		edt.runAll();
+		assertEquals(Collections.singletonList(2), applied);
+	}
+
+	@Test
+	public void aResultForTheSameScopeIsShown()
+	{
+		ctl.setAccounts(Arrays.asList(account("A", true)));
+		List<String> applied = new ArrayList<>();
+		ctl.load("profit", () -> "p", applied::add);
+		worker.runAll();
+		ctl.setAccounts(Arrays.asList(account("A", true), account("B", false))); // same scope, new list
+		edt.runAll();
+		assertEquals(Collections.singletonList("p"), applied);
+		assertTrue(worker.tasks.isEmpty());
+	}
+
+	/** Reads run on their own executor: a slow read never queues behind an edit, nor another key's read. */
+	@Test
+	public void readsRunOnTheirOwnExecutor()
+	{
+		Manual edits = new Manual();
+		Manual reads = new Manual();
+		SidebarController c = new SidebarController(SidebarSources.builder().build(), new SidebarViewState(), null, edits,
+			reads, edt);
+		c.load("profit", () -> 1, v -> { });
+		c.load("item", () -> 2, v -> { });
+		c.act(() -> ActionResult.done("Moved", null));
+		assertEquals(2, reads.tasks.size());
+		assertEquals(1, edits.tasks.size());
 	}
 }
