@@ -1,0 +1,364 @@
+package com.flippingutilities.v2.storage;
+
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.fills.FillCoalescer;
+import com.flippingutilities.v2.storage.fills.SlotSnapshot;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import net.runelite.client.util.Filepath;
+import org.junit.Test;
+
+import static com.flippingutilities.v2.storage.TestRecords.*;
+import static org.junit.Assert.*;
+
+public class FillCoalescerTest
+{
+	private static final long MIN = 60_000L;
+
+	private final AtomicLong clock = new AtomicLong(T0);
+
+	private static TradeRecord snap(String id, int slot, long filled, long spent, TradeState state, long at)
+	{
+		return TradeRecord.builder().id(id).itemId(500).buy(true).slot(slot).offerPrice(100L).totalQty(10)
+			.filledQty(filled).spent(spent).state(state).createdAt(T0).updatedAt(at).source("plugin").build();
+	}
+
+	private AccountStore open(Filepath root) throws Exception
+	{
+		AccountStore s = AccountStore.open(root, ACC, options(clock));
+		assertTrue(s.tryAcquireLease());
+		return s;
+	}
+
+	private static List<LedgerRecord> journal(AccountStore s) throws Exception
+	{
+		List<LedgerRecord> out = new ArrayList<>();
+		s.loadAll(e -> out.add(e.getRecord()));
+		return out;
+	}
+
+	private static List<FillRecord> fills(AccountStore s) throws Exception
+	{
+		List<FillRecord> out = new ArrayList<>();
+		for (LedgerRecord r : journal(s))
+		{
+			if (r instanceof FillRecord)
+			{
+				out.add((FillRecord) r);
+			}
+		}
+		return out;
+	}
+
+	private static Map<String, TradeRecord> trades(AccountStore s) throws Exception
+	{
+		Map<String, TradeRecord> m = new HashMap<>();
+		for (LedgerRecord r : journal(s))
+		{
+			if (r instanceof TradeRecord)
+			{
+				m.put(((TradeRecord) r).getId(), (TradeRecord) r);
+			}
+		}
+		return m;
+	}
+
+	/** Fills tile every trade: Σq = f, Σsp = sp, seqs 0..n-1. */
+	private static void assertTiles(AccountStore s) throws Exception
+	{
+		Map<String, long[]> sums = new HashMap<>();
+		for (FillRecord f : fills(s))
+		{
+			long[] sum = sums.computeIfAbsent(f.getTradeId(), k -> new long[3]);
+			assertEquals("seq order", sum[2], f.getSeq());
+			sum[0] += f.getQty();
+			sum[1] += f.getSpent();
+			sum[2]++;
+			assertTrue(f.getAtMin() <= f.getAtMax());
+		}
+		for (TradeRecord t : trades(s).values())
+		{
+			long[] sum = sums.getOrDefault(t.getId(), new long[3]);
+			assertEquals(t.getFilledQty(), sum[0]);
+			assertEquals(t.getSpent(), sum[1]);
+		}
+	}
+
+	@Test
+	public void partialFillsCoalesceIntoOneRecordOnCompletion() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			assertTrue(c.observe(snap("a", 1, 0, 0, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE).isEmpty());
+			assertTrue(c.observe(snap("a", 1, 2, 200, TradeState.ACTIVE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE)
+				.isEmpty());
+			assertTrue(c.observe(snap("a", 1, 7, 699, TradeState.ACTIVE, T0 + 2 * MIN), T0 + 2 * MIN, T0 + 2 * MIN,
+				Quality.LIVE).isEmpty());
+			List<LedgerRecord> out = c.observe(snap("a", 1, 10, 998, TradeState.COMPLETE, T0 + 3 * MIN), T0 + 3 * MIN,
+				T0 + 3 * MIN, Quality.LIVE);
+			assertEquals(2, out.size());
+			assertTrue(out.get(0) instanceof TradeRecord);
+			FillRecord f = (FillRecord) out.get(1);
+			assertEquals(10, f.getQty());
+			assertEquals(998, f.getSpent());
+			assertEquals(T0 + MIN, f.getAtMin());
+			assertEquals(T0 + 3 * MIN, f.getAtMax());
+			assertEquals(Quality.LIVE, f.getQuality());
+			assertEquals("one trade line, one fill", 2, journal(s).size());
+			assertTrue(c.activeTrades().isEmpty());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void activeTradesFlushAtMostHourly() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			assertTrue(c.flushDue(T0 + 30 * MIN).isEmpty());
+			List<LedgerRecord> out = c.flushDue(T0 + 60 * MIN);
+			assertEquals(2, out.size());
+			assertEquals(3, ((FillRecord) out.get(1)).getQty());
+			assertTrue("nothing new", c.flushDue(T0 + 180 * MIN).isEmpty());
+			c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, T0 + 200 * MIN), T0 + 200 * MIN, T0 + 200 * MIN,
+				Quality.LIVE);
+			c.observe(snap("a", 1, 10, 1000, TradeState.COMPLETE, T0 + 210 * MIN), T0 + 210 * MIN, T0 + 210 * MIN,
+				Quality.LIVE);
+			List<FillRecord> fs = fills(s);
+			assertEquals(2, fs.size());
+			assertEquals(1, fs.get(1).getSeq());
+			assertEquals(7, fs.get(1).getQty());
+			assertEquals(T0 + 200 * MIN, fs.get(1).getAtMin());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void logoutFlushesEverythingOnce() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.observe(snap("b", 2, 0, 0, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			assertEquals(3, c.flushAll().size()); // a: trade + fill, b: trade
+			assertTrue(c.flushAll().isEmpty());
+			assertEquals(2, c.activeTrades().size());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void worstQualityOfTheBufferedFillsWins() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0 - 100 * MIN, T0, Quality.OFFLINE);
+			c.observe(snap("a", 1, 4, 400, TradeState.COMPLETE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			FillRecord f = fills(s).get(0);
+			assertEquals(Quality.OFFLINE, f.getQuality());
+			assertEquals(T0 - 100 * MIN, f.getAtMin());
+		}
+	}
+
+	@Test
+	public void crashWithBufferedFillsRecoversThemFromSlotsJson() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 0, 0, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.flushAll();
+			c.observe(snap("a", 1, 4, 400, TradeState.ACTIVE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			c.observe(snap("a", 1, 6, 590, TradeState.ACTIVE, T0 + 2 * MIN), T0 + 2 * MIN, T0 + 2 * MIN, Quality.LIVE);
+			// crash: no flush
+		}
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			List<LedgerRecord> out = c.recover();
+			assertEquals(2, out.size());
+			FillRecord f = (FillRecord) out.get(1);
+			assertEquals(6, f.getQty());
+			assertEquals(590, f.getSpent());
+			assertEquals(T0 + MIN, f.getAtMin());
+			assertEquals(T0 + 2 * MIN, f.getAtMax());
+			assertEquals(1, s.health().get(StorageHealth.Event.FILLS_RECOVERED));
+			assertEquals(1, c.activeTrades().size());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void crashBetweenAppendAndSlotsJsonNeverDoubleCounts() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		byte[] staleSlots;
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 4, 400, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			staleSlots = s.readFile(FillCoalescer.FILE);
+			c.flushAll();
+		}
+		try (AccountStore s = open(root))
+		{
+			s.writeFile(FillCoalescer.FILE, staleSlots); // as if the process died right after the append
+			FillCoalescer c = new FillCoalescer(s);
+			assertTrue(c.recover().isEmpty());
+			assertEquals(1, fills(s).size());
+			assertEquals(0, s.health().get(StorageHealth.Event.FILLS_RECOVERED));
+			c.observe(snap("a", 1, 10, 1000, TradeState.COMPLETE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			assertEquals(6, fills(s).get(1).getQty());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void missingOrDamagedSlotsJsonRebuildsActiveTradesFromTheJournal() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 2, 200, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.observe(snap("b", 2, 10, 1000, TradeState.COMPLETE, T0), T0, T0, Quality.LIVE);
+			c.flushAll();
+		}
+		try (AccountStore s = open(root))
+		{
+			s.writeFile(FillCoalescer.FILE, "{not json".getBytes());
+			FillCoalescer c = new FillCoalescer(s);
+			assertTrue(c.recover().isEmpty());
+			assertEquals(1, s.health().get(StorageHealth.Event.STATE_UNREADABLE));
+			assertEquals(Collections.singletonList("a"), Arrays.asList(c.activeTrades().get(0).getId()));
+			c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			c.flushAll();
+			assertEquals(3, fills(s).get(fills(s).size() - 1).getQty());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void loginSnapshotRecoversOfflineFillsAndClosesVanishedTrades() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		long logout = T0 + 10 * MIN;
+		long login = T0 + 300 * MIN;
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("more", 1, 2, 200, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.observe(snap("done", 2, 0, 0, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.observe(snap("gone", 3, 1, 100, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.observe(snap("same", 4, 1, 100, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.flushAll();
+		}
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.recover();
+			List<SlotSnapshot> slots = Arrays.asList(
+				new SlotSnapshot(1, 500, true, 10, 6, 590, false, false),
+				new SlotSnapshot(2, 500, true, 10, 3, 300, true, true),
+				new SlotSnapshot(3, 999, false, 5, 0, 0, false, false),
+				new SlotSnapshot(4, 500, true, 10, 1, 100, false, false));
+			c.reconcileLogin(slots, logout, login);
+			Map<String, TradeRecord> t = trades(s);
+			assertEquals(6, t.get("more").getFilledQty());
+			assertEquals(TradeState.ACTIVE, t.get("more").getState());
+			assertEquals(TradeState.CANCELLED, t.get("done").getState());
+			assertEquals(3, t.get("done").getFilledQty());
+			assertEquals(TradeState.CANCELLED, t.get("gone").getState());
+			assertTrue(t.get("gone").getExtra().contains(FillCoalescer.UNOBSERVED));
+			assertEquals(TradeState.ACTIVE, t.get("same").getState());
+			for (FillRecord f : fills(s))
+			{
+				if (f.getTradeId().equals("done"))
+				{
+					assertEquals(Quality.OFFLINE, f.getQuality());
+					assertEquals(logout, f.getAtMin());
+					assertEquals(login, f.getAtMax());
+				}
+			}
+			c.flushAll();
+			FillRecord more = fills(s).stream().filter(f -> f.getTradeId().equals("more") && f.getSeq() == 1)
+				.findFirst().get();
+			assertEquals(4, more.getQty());
+			assertEquals(Quality.OFFLINE, more.getQuality());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void tradeFirstSeenAlreadyFilledCountsOnlyTheNewUnits() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.flushAll();
+		}
+		try (AccountStore s = open(root))
+		{
+			s.writeFile(FillCoalescer.FILE, "{\"v\":1,\"trades\":[]}".getBytes()); // the coalescer lost track of it
+			FillCoalescer c = new FillCoalescer(s);
+			c.recover();
+			c.observe(snap("a", 1, 7, 700, TradeState.COMPLETE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			assertEquals(2, fills(s).get(1).getQty());
+			assertEquals(1, fills(s).get(1).getSeq());
+			assertTiles(s);
+		}
+	}
+
+	@Test
+	public void recoveringUnchangedActiveTradesJournalsNothing() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		try (AccountStore s = open(root))
+		{
+			// active trades already in the journal (a converted account), no slots.json
+			s.append(Arrays.asList(snap("a", 1, 2, 200, TradeState.ACTIVE, T0),
+				com.flippingutilities.v2.model.FillRecord.builder().tradeId("a").seq(0).itemId(500).buy(true).qty(2)
+					.spent(200).atMin(T0).atMax(T0).quality(Quality.LEGACY).build(),
+				snap("b", 2, 0, 0, TradeState.ACTIVE, T0)));
+		}
+		try (AccountStore s = open(root))
+		{
+			int before = journal(s).size();
+			FillCoalescer c = new FillCoalescer(s);
+			assertTrue(c.recover().isEmpty());
+			assertEquals(2, c.activeTrades().size());
+			assertTrue(c.flushAll().isEmpty());
+			assertEquals(before, journal(s).size());
+		}
+	}
+
+	@Test
+	public void fillsNeverGoBackwards() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.observe(snap("a", 1, 3, 300, TradeState.CANCELLED, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			assertEquals(5, trades(s).get("a").getFilledQty());
+			assertTiles(s);
+		}
+	}
+}

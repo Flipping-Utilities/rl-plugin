@@ -1,0 +1,115 @@
+# v2 storage (W1)
+
+Package `com.flippingutilities.v2.storage`. Journals of the records in [records.md](records.md), one store per
+account, crash safe, readable by 1.x users' rollback path. No new dependencies; RuneLite's `Filepath` sandbox for
+every file access, Gson tree API only (no `new Gson()`).
+
+## Layout
+
+```
+<plugin dir>/                      game root (osrs; the hardcore folder is its own root)
+  <rsn>.json                       v1 files: left in place, kept current by dual-write until confirmed
+  accounts/
+    profile.jsonl, profile.lock    profile journal: account groups (grp)
+    <accountHash>/
+      account.json, account.json.bak  account state: account record, migration, v1 link, health counters
+      account.lock                 byte 0: writer lease (one client), byte 1: read/append guard
+      journal-2026-12.jsonl        current month (append-only, plain)
+      journal-2026-11.jsonl.gz     sealed month (block gzip, independent ~64 KiB members)
+      index.json                   per sealed month: block table, per-item line offsets and fill totals; W2 totals
+      lots.json                    W2 derived state (open lots + engine state), checked against index.json totals
+      slots.json                   fill coalescing buffer (active trades, unflushed fills)
+    <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
+    <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
+```
+
+Nothing v2 is written at the game root: 1.x lists every `*.json` there as an account, so a rollback must not find
+new files. Folder names containing `.` are never accounts.
+
+## Guarantees
+
+- **Appends are one write under the exclusive guard**, so a crash leaves at worst a torn last line. The next writer
+  (or the lease holder on start) saves the torn bytes to `<file>.torn-<ms>` and cuts them; every whole line stays.
+- **Nothing is ever dropped**: sealing copies a month's bytes verbatim into the gzip, unknown kinds and unreadable
+  lines included; there is no other compaction. Positions (`monthOrdinal << 40 | offset in the month's stream`)
+  never change.
+- **Sealing is crash safe at every step** (tested by crashing between each one): write `.gz.tmp`, fsync, read it back
+  and check its CRC, record the new CRC and the merged plain size + CRC in index.json, replace, delete the plain file.
+  On start, an index that describes a file never put in place is replaced by what is really on disk (every reader does
+  this in memory; the lease holder saves it); a plain file whose prefix is already sealed has that prefix skipped,
+  then cut.
+- **Damage costs only what is damaged**: sealed months are read block by block, so a corrupt block hides its own lines
+  only; a damaged sealed file is copied to `.damaged-<ms>` before a re-seal; an unreadable `account.json` falls back to
+  `.bak`, and an unreadable copy is kept as `<name>.unreadable-<crc>` before anything overwrites it; `index.json`,
+  `lots.json` and `slots.json` are rebuilt from the journal.
+- **Several clients**: one writer lease per account (the client that loads it first), but any client can append (the
+  guard serializes appends and seals across processes). Followers call `poll()` and get other clients' lines once each,
+  even when a seal races them (following is by stream offset).
+- **Corruption is counted** (`StorageHealth`): malformed lines, unknown kinds, invalid records, torn tails, damaged
+  gzip, rebuilt indexes, unreadable state/lots, stale temps, newer schema, unreadable v1 files, recovered fills, failed
+  seal checks. Line events count once per line per session; totals persist in `account.json` (`health`).
+  `corruptionEvents()` is the number for the W10 self-check.
+- **A newer schema is never written over**: a header, index or state with a newer version makes the store read-only.
+
+## API
+
+| Class | Use |
+|---|---|
+| `ProfileStore(gameRoot, StoreOptions)` | `accounts()`, `account(hash)` (cached `AccountStore`), `closeAccount`, profile journal (`appendProfile`, `loadProfile`, raw `readProfileLines`/`mergeProfileLines`) |
+| `AccountStore` | `tryAcquireLease()` (runs housekeeping), `append(records)` / `appendBatch(Append(record, arrivedAt, items))` (validated, all or nothing, returns positions), `loadHot(fromMonth)`, `loadRecent(n)`, `loadMonths(from, to)`, `loadItem(itemId)`, `loadAll`, `poll()`, `sealDue()` / `seal(m)`, `state()` + `saveState()`, `writeFile`/`readFile` (whole-file caches), `health()` |
+| `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + index.json totals, refused when their positions disagree), profile records |
+| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `reconcileLogin(slots, lastLogout, login)` |
+| `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
+| `V1Sync(store, gameRoot, gson)` | `flush()` (re-import 1.x changes, then dual-write 2.0's), `checkForExternalChanges()`, `importNow()`, `importOnce(file)`, `confirm()` |
+| `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` |
+| `BackupService` | `backup(profile, accounts, out)`, `restore(profile, source, only)` |
+| `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |
+| `StoreOptions` | clock, app version, fsync (on), seal grace (1 day), validate on read |
+
+Threading: the ledger thread is the only caller (records.md §15), except `poll()` from the same thread and appends
+from other processes. Calls do their IO inline.
+
+## v1 migration and rollback (W3)
+
+- **Convert** (`V1Converter`): both `Instant` encodings (epoch millis and `{seconds,nanos}`); one trade + one `legacy`
+  fill per distinct v1 order, best snapshot kept; order time from `tradeStartedAt` (or `firstSeenAt`) when known; floored averages flagged `est`
+  (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`); v1 files of
+  every plugin version read (missing fields, legacy ids). `account.json` records the migration report and the v1 link
+  (name, size, mtime, SHA-256, mirror position).
+- **Dual-write** (`V1Sync.flush`, call it off the client thread after changes, debounced like 1.x saves): trades
+  journaled after the mirror point are written into `<rsn>.json` through 1.x's own `TradePersister` (same format and
+  cost as a 1.x save: ~2 s for the largest corpus file). Nothing new → no write, the file stays byte-identical. The file
+  is never written after an incomplete read, and never recreated once the user deleted it. `confirm()` ends it.
+- **Re-import**: when the v1 file's size/mtime (then SHA-256) moved, 1.x ran on it. Its new orders, extra fills
+  (`legacy`, estimated when no exact average), closes, notes and exclusions are journaled; fields an older 1.x doesn't
+  know are never cleared by their absence; trades deleted in 2.0 stay deleted; trades missing from the file are deleted
+  only if 2.0 had mirrored them, and more than max(10, 5%) at once are held (reported in `migration.lastReimport`).
+  What came from the file isn't written back to it. Round trip 2.0 → 1.x → 2.0 is tested to lose nothing.
+- **Unclaimed files** (`V1Files`): a v1 file linked to no account is matched by its `accountId`, else by name. Attach
+  converts it when the account has no journal; otherwise imports it (never deleting); while the account still
+  dual-writes another file, the attached one is imported once and left unlinked.
+
+## Notes for W2, W3, W7
+
+- W2: `JournalLedgerStore` passes every engine fixture equal to the plain ledger, in one session and reopening store and
+  engine after every line (`JournalEngineFixturesTest`). Items: pass `StoredRecord.items` as the engine does; when null,
+  the record's own item is used (`t`, `f`, `m`, `d` with `it`, `sug`). `saveDerived` is skipped when another client
+  holds the lease. New `DerivedState` fields need a line in `JournalLedgerStore` (a test fails until then).
+- W3: call `FillCoalescer.recover()` then `reconcileLogin(...)` at login, `observe(...)` on every offer event,
+  `flushDue(now)` from a timer, `flushAll()` on logout/shutdown; `V1Files.unclaimedFor` at login to offer an attach;
+  `V1Sync.flush()` after journal changes until `confirm()`; `sealDue()` once a day from the lease holder.
+- W7: sync payloads are records without `@` keys (`RecordCodec`); remote lines go through `append` like local ones.
+
+## Measured (corpus, Windows desktop, JDK 11, other load on the machine)
+
+| Account | v1 file | Journal on disk | Convert | Cold open | Cold last 3 data months | Cold top item history | Cold full load |
+|---|---|---|---|---|---|---|---|
+| Novitas (179,429 offers) | 47.1 MB | 11.5 MB (41 months, 40 sealed) | 6.3–10.3 s | 0.49 s | 3,904 lines, 0.16 s | item 566: 11,586 lines, 0.52 s | 358,859 lines, 3.1 s |
+| TakinaInoue (7,920) | 3.2 MB | 0.6 MB | 0.5 s | 0.21 s | 6,024 lines, 0.14 s | 904 lines, 0.05 s | 0.17 s |
+| Pak hem (276) | 0.1 MB | 0.03 MB | 0.1 s | 0.18 s | 206 lines, 0.05 s | 140 lines, 0.05 s | 0.03 s |
+| A big flip (1,493) | 0.4 MB | 0.1 MB | 0.35 s | 0.32 s | 9 lines, 0.03 s | 550 lines, 0.10 s | 0.16 s |
+
+Cold = fresh JVM (OS file cache warm). Save (trade + fill, one fsync'd append): p50 3–4.5 ms, p95 3.3–6.7 ms. Fill
+coalescing: 50 partial fills → 2 journal lines; `observe` (slots.json rewrite) ~6–9 ms. Dual-write: 2.0 s rewrite on
+Novitas (35 ms – 112 ms on the others), 6–25 ms when there is nothing new. Backup: Novitas 11.2 MB gzip in 4.7 s.
+Re-run: `./gradlew test --tests '*StorageTimingsTest'` (needs `scratch/v2-poc/data`, or `V2_CORPUS=<dir>`).

@@ -1,0 +1,137 @@
+package com.flippingutilities.v2.storage;
+
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.Schema;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * {@code account.json}: the small, whole-file state of one account (tmp + fsync + atomic replace, previous copy kept
+ * as {@code account.json.bak}). Backed by a JSON object, so keys written by other workstreams or newer versions are
+ * kept. Typed accessors cover the storage keys; other workstreams get their own section ({@link #section}).
+ *
+ * <pre>
+ * {"v":1, "ac":"&lt;hash&gt;", "cr":ms,
+ *  "acct":{"k":"acct",...},              current account record (also journaled when it changes)
+ *  "sealedThrough":"2026-10",            last sealed month
+ *  "migration":{"state":"converted|confirmed", "convertedAt":ms, "confirmedAt":ms, ...},
+ *  "v1":{"file":"Zezima.json", "size":n, "mtime":ms, "sha256":"..", "writtenAt":ms, "importedAt":ms},
+ *  "health":{...}, "session":{...}, "sync":{...}}
+ * </pre>
+ */
+public final class AccountState
+{
+	public static final String MIGRATION_CONVERTED = "converted";
+	public static final String MIGRATION_CONFIRMED = "confirmed";
+
+	private final JsonObject json;
+
+	public AccountState(JsonObject json)
+	{
+		this.json = json;
+	}
+
+	public static AccountState fresh(String accountHash, long now)
+	{
+		JsonObject o = new JsonObject();
+		o.addProperty("v", Schema.VERSION);
+		o.addProperty("ac", accountHash);
+		o.addProperty("cr", now);
+		return new AccountState(o);
+	}
+
+	@SuppressWarnings("deprecation")
+	public static AccountState parse(byte[] data)
+	{
+		JsonElement e = new JsonParser().parse(new String(data, StandardCharsets.UTF_8));
+		if (!e.isJsonObject())
+		{
+			throw new IllegalArgumentException("account.json isn't an object");
+		}
+		return new AccountState(e.getAsJsonObject());
+	}
+
+	public byte[] toBytes()
+	{
+		return json.toString().getBytes(StandardCharsets.UTF_8);
+	}
+
+	public JsonObject json()
+	{
+		return json;
+	}
+
+	public int version()
+	{
+		return json.has("v") ? json.get("v").getAsInt() : Schema.VERSION;
+	}
+
+	public String accountHash()
+	{
+		return str(json, "ac");
+	}
+
+	public AccountRecord account()
+	{
+		if (!json.has("acct") || !json.get("acct").isJsonObject())
+		{
+			return null;
+		}
+		LedgerRecord r = RecordCodec.fromJson(json.getAsJsonObject("acct"));
+		return r instanceof AccountRecord ? (AccountRecord) r : null;
+	}
+
+	public void setAccount(AccountRecord r)
+	{
+		json.add("acct", RecordCodec.toJson(r));
+	}
+
+	public String sealedThrough()
+	{
+		return str(json, "sealedThrough");
+	}
+
+	public void setSealedThrough(String month)
+	{
+		json.addProperty("sealedThrough", month);
+	}
+
+	/** A named section owned by another workstream (created empty when missing). */
+	public JsonObject section(String name)
+	{
+		if (!json.has(name) || !json.get(name).isJsonObject())
+		{
+			json.add(name, new JsonObject());
+		}
+		return json.getAsJsonObject(name);
+	}
+
+	public String migrationState()
+	{
+		return json.has("migration") ? str(json.getAsJsonObject("migration"), "state") : null;
+	}
+
+	public boolean isMigrationConfirmed()
+	{
+		return MIGRATION_CONFIRMED.equals(migrationState());
+	}
+
+	public JsonObject v1()
+	{
+		return json.has("v1") && json.get("v1").isJsonObject() ? json.getAsJsonObject("v1") : null;
+	}
+
+	static String str(JsonObject o, String k)
+	{
+		return o != null && o.has(k) && !o.get(k).isJsonNull() ? o.get(k).getAsString() : null;
+	}
+
+	static long lng(JsonObject o, String k, long missing)
+	{
+		return o != null && o.has(k) && !o.get(k).isJsonNull() ? o.get(k).getAsLong() : missing;
+	}
+}
