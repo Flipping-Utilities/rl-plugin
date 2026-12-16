@@ -18,7 +18,7 @@ every file access, Gson tree API only (no `new Gson()`).
       journal-2026-11.jsonl.gz     sealed month (block gzip, independent ~64 KiB members)
       index.json                   per sealed month: block table, per-item line offsets and fill totals; W2 totals
       lots.json                    W2 derived state (open lots + engine state), checked against index.json totals
-      slots.json                   fill coalescing buffer (active trades, unflushed fills)
+      slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
 ```
@@ -32,7 +32,9 @@ new files. Folder names containing `.` are never accounts.
   (or the lease holder on start) saves the torn bytes to `<file>.torn-<ms>` and cuts them; every whole line stays.
 - **Nothing is ever dropped**: sealing copies a month's bytes verbatim into the gzip, unknown kinds and unreadable
   lines included; there is no other compaction. Positions (`monthOrdinal << 40 | offset in the month's stream`)
-  never change.
+  never change, with one exception: right after a v1 conversion, before the engine reads the account, `Repartition`
+  rewrites the folder once so transactions sit in the months of their facts (see W3 below). It keeps every line's
+  bytes except the arrival of the transaction lines it moves.
 - **Sealing is crash safe at every step** (tested by crashing between each one): write `.gz.tmp`, fsync, read it back
   and check its CRC, record the new CRC and the merged plain size + CRC in index.json, replace, delete the plain file.
   On start, an index that describes a file never put in place is replaced by what is really on disk (every reader does
@@ -85,6 +87,14 @@ from other processes. Calls do their IO inline.
   know are never cleared by their absence; trades deleted in 2.0 stay deleted; trades missing from the file are deleted
   only if 2.0 had mirrored them, and more than max(10, 5%) at once are held (reported in `migration.lastReimport`).
   What came from the file isn't written back to it. Round trip 2.0 → 1.x → 2.0 is tested to lose nothing.
+- **Transactions filed by month** (`Repartition`, run by `Migrator` after a conversion): the conversion journals the
+  facts in their own months, but the transactions derived from them (the engine's first derivation, the frozen v1
+  results of keep past) were all appended at upgrade time, so the upgrade month held the whole past (27 MB plain on
+  Novitas). The migrator now runs the first derivation on a throwaway engine, then rewrites the folder once through
+  `JournalBuilder`. Every line keeps its bytes, month and order. Transaction lines move to the latest arrival of the facts
+  they reference, never before their own `closedAt` and never later than where they were. The v1 mirror point moves to the
+  new end and derived state is dropped (the engine rebuilds it and adopts the stored transactions by content). The old
+  folder is moved aside, then deleted. Skipped for accounts in a group, and for the preview's dry run.
 - **Unclaimed files** (`V1Files`): a v1 file linked to no account is matched by its `accountId`, else by name. Attach
   converts it when the account has no journal; otherwise imports it (never deleting); while the account still
   dual-writes another file, the attached one is imported once and left unlinked.
@@ -99,6 +109,23 @@ from other processes. Calls do their IO inline.
   `flushDue(now)` from a timer, `flushAll()` on logout/shutdown; `V1Files.unclaimedFor` at login to offer an attach;
   `V1Sync.flush()` after journal changes until `confirm()`; `sealDue()` once a day from the lease holder.
 - W7: sync payloads are records without `@` keys (`RecordCodec`); remote lines go through `append` like local ones.
+
+## Performance notes (perf follow-up, docs/v2/perf-followup.md)
+
+- **Month list cache**: the lease holder caches the month listing (`months()`, `isSealed`, the plain/sealed flags of
+  `loadItem`). It refreshes when an append creates a month file, on seal, lease changes, cut prefix and close, and when
+  the current month's plain file appears without the cache knowing it (another client). Followers walk the folder.
+- **`slots.json` is not fsync'd.** What makes a fill saved is its journal line (appended and fsync'd). The file only
+  carries fills still buffered. A process crash keeps it (OS cache); after a power loss `recover()` falls back to the
+  journal and the login reconcile records the buffered units as an offline fill.
+- **Sealed indexes stay in memory compactly**: per-item offsets are exact-size `int[]` once a month is complete
+  (`MonthIndex.compact`), 1.7 MB instead of 4.9 MB on Novitas.
+- **Period totals skip months**: each month index records the earliest `closedAt` of its transactions, the months those
+  `closedAt` fall in, its voids and unreadable lines (`settled` in `index.json`). `loadSettling` skips sealed months
+  that can't hold a transaction closed in the partial range (no void, no unreadable line). An index saved without the
+  stats is always read. A month's header line doesn't count as unreadable.
+- **The account store's `ItemResolver` is bounded** (64k entries). Lines carry their items (`@i`). The resolver only
+  places old lines that don't; past the bound it forgets and those lines go to item 0, which every item read includes.
 
 ## Measured (corpus, Windows desktop, JDK 11, other load on the machine)
 
