@@ -1598,7 +1598,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					continue;
 				}
-				int root = find(parent, its[0]);
+				// register every item of the line before taking a root: its lowest item may not be in the set yet
 				for (int i : its)
 				{
 					if (!parent.containsKey(i))
@@ -1606,6 +1606,10 @@ public final class LedgerEngine implements AutoCloseable
 						parent.put(i, i);
 						grew = true;
 					}
+				}
+				int root = find(parent, its[0]);
+				for (int i : its)
+				{
 					int ri = find(parent, i);
 					if (ri != root)
 					{
