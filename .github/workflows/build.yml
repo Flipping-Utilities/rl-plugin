@@ -79,6 +79,19 @@ jobs:
           distribution: temurin
           java-version: '11'
 
+      # Dependencies the packager downloads (RuneLite client, Lombok, Guice...) are cached between runs so Maven
+      # Central's rate limit (HTTP 429) doesn't fail the job. Free on public repositories.
+      - name: Cache packager dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: plugin-hub-deps-${{ runner.os }}-${{ hashFiles('build.gradle') }}
+          restore-keys: |
+            plugin-hub-deps-${{ runner.os }}-
+
       - name: Build with the official Plugin Hub packager
         shell: bash
         run: bash .github/scripts/check-plugin-hub.sh
