@@ -203,6 +203,47 @@ public class HoldingsScreen extends Screen
 		return atCost.plainText() + " | " + worth.plainText() + " | " + ifSold.plainText();
 	}
 
+	/** Open a holding in place, as a click on its row does (tests, renders). */
+	void expand(String key)
+	{
+		expanded.add(key);
+		HoldingView v = view(key);
+		if (v != null)
+		{
+			v.detail.setVisible(true);
+			v.revalidate();
+		}
+	}
+
+	boolean isExpanded(String key)
+	{
+		return expanded.contains(key);
+	}
+
+	/** Open the Move to… panel of an expanded holding (renders). */
+	void showMove(String key)
+	{
+		expand(key);
+		HoldingView v = view(key);
+		if (v != null)
+		{
+			v.openMove();
+		}
+	}
+
+	HoldingView view(String key)
+	{
+		for (Group g : groups.values())
+		{
+			HoldingView v = g.list.get(key);
+			if (v != null)
+			{
+				return v;
+			}
+		}
+		return null;
+	}
+
 	/** One type's group: a header line and its rows. */
 	final class Group extends Stack
 	{

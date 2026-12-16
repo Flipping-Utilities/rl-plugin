@@ -176,7 +176,7 @@ public class UnresolvedScreen extends Screen
 	/** Name + headline, our guess with its confidence, and check / cross buttons. */
 	final class RowView extends JPanel
 	{
-		final ItemRow main = new ItemRow(null).height(34).rightWidth(56);
+		final ItemRow main = new ItemRow(null).height(34).rightWidth(0);
 		final JLabel accept = new JLabel(Glyph.CHECK.icon(12, Theme.GREEN));
 		final JLabel dismiss = new JLabel(Glyph.CROSS.icon(12, Theme.RED));
 		UnresolvedRow row;
@@ -226,7 +226,13 @@ public class UnresolvedScreen extends Screen
 			this.row = r;
 			main.setStripe(Theme.RED);
 			String name = r.getItemName() + (r.getQty() > 1 && r.getKind() != UnresolvedKind.MISSING_BUY ? " x" + UiFormat.qty(r.getQty()) : "");
-			main.setName(Collections.singletonList(Seg.of(name, Theme.TEXT)));
+			List<Seg> title = new ArrayList<>();
+			title.add(Seg.of(name, Theme.TEXT));
+			if (r.getHeadline() != null && !r.getHeadline().startsWith("x"))
+			{
+				title.add(Seg.of("  " + r.getHeadline(), Theme.DIM, Theme.small()));
+			}
+			main.setName(title);
 			List<Seg> guess = new ArrayList<>();
 			guess.add(Seg.of("guess: ", Theme.DIM));
 			if (r.getKind() == UnresolvedKind.MADE_FROM_PARTS || r.getKind() == UnresolvedKind.OTHER_ACCOUNT)
@@ -251,8 +257,7 @@ public class UnresolvedScreen extends Screen
 				guess.add(Seg.of(UiFormat.DOT + r.getConfidence().wire(), confidenceColor(r.getConfidence())));
 			}
 			main.setSub(guess);
-			main.setRight(Collections.singletonList(Seg.of(r.getHeadline() == null || r.getHeadline().startsWith("x") ? "" : r.getHeadline(), Theme.DIM)),
-				Collections.emptyList());
+			main.setRight(Collections.emptyList(), Collections.emptyList());
 			main.setToolTipText(Seg.plain(r.getGuess()) + (r.getConfidence() == null ? "" : " (" + r.getConfidence().wire() + ")"));
 			boolean canAct = r.getConfidence() != null && ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE);
 			accept.setVisible(canAct);

@@ -270,7 +270,7 @@ public class ItemRow extends JComponent
 				glyph.paint(g, x + 4, (h - 14) / 2, 14, glyphColor);
 				x += GLYPH_W;
 			}
-			x += ICON_W + 3;
+			x += iconItem > 0 ? ICON_W + 3 : 5;
 			int textW = w - x - rightWidth - 6;
 			FontMetrics nf = g.getFontMetrics(Theme.regular());
 			FontMetrics sf = g.getFontMetrics(Theme.small());

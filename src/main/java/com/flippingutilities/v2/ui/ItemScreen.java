@@ -429,15 +429,17 @@ public class ItemScreen extends Screen
 		Txt dayTotal = null;
 		long total = 0;
 		boolean unknown = false;
+		boolean counted = false;
 		for (HistoryEntry e : s.getHistory())
 		{
 			LocalDate d = Instant.ofEpochMilli(e.getAtMs()).atZone(ctl.sources().zone()).toLocalDate();
 			if (!d.equals(day))
 			{
-				finishDay(dayTotal, total, unknown);
+				finishDay(dayTotal, total, unknown, counted);
 				day = d;
 				total = 0;
 				unknown = false;
+				counted = false;
 				dayTotal = Txt.small("", Theme.DIM).right();
 				JPanel dh = Ui.row(Txt.small(UiFormat.day(d), new java.awt.Color(0x7d, 0x7d, 0x7d)), null, dayTotal, 4);
 				dh.setBorder(new EmptyBorder(2, 2, 0, 2));
@@ -446,6 +448,7 @@ public class ItemScreen extends Screen
 			if (e.getProfit() != null)
 			{
 				total += e.getProfit();
+				counted = true;
 			}
 			unknown |= e.getKind() == HistoryKind.MISSING_BUY;
 			history.add(row(e));
@@ -454,19 +457,25 @@ public class ItemScreen extends Screen
 				history.add(fixBox(e.getFix()));
 			}
 		}
-		finishDay(dayTotal, total, unknown);
+		finishDay(dayTotal, total, unknown, counted);
 	}
 
-	private static void finishDay(Txt dayTotal, long total, boolean unknown)
+	/** Day header total: the day's profit, "?" when a sale is missing its buy, blank for buys/moves only. */
+	private static void finishDay(Txt dayTotal, long total, boolean unknown, boolean counted)
 	{
 		if (dayTotal == null)
 		{
 			return;
 		}
-		if (total == 0 && unknown)
+		if (!counted && !unknown)
+		{
+			dayTotal.text("");
+		}
+		else if (unknown)
 		{
 			dayTotal.text("?", Theme.LIGHT);
-			dayTotal.setToolTipText("A sale this day is missing its buy, so the day's profit isn't known yet");
+			dayTotal.setToolTipText("A sale this day is missing its buy, so the day's total isn't known yet"
+				+ (counted ? " (the rest: " + UiFormat.signedGp(total) + ")" : ""));
 		}
 		else
 		{

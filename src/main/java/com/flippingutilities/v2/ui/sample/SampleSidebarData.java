@@ -379,6 +379,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		}
 		List<HistoryEntry> filtered = all.stream()
 			.filter(e -> query.getFilter() == null || e.getKind() == query.getFilter())
+			.sorted(java.util.Comparator.comparingLong(HistoryEntry::getAtMs).reversed())
 			.collect(Collectors.toList());
 		int pages = Math.max(1, (filtered.size() + ItemQuery.PAGE_SIZE - 1) / ItemQuery.PAGE_SIZE);
 		int page = Math.max(1, Math.min(query.getPage(), pages));

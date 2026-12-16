@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.BackHeader;
 import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.RadioCard;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
@@ -10,18 +11,10 @@ import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.model.UnresolvedChoice;
 import com.flippingutilities.v2.ui.model.UnresolvedDetail;
 import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.Cursor;
 import java.awt.Dimension;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
-import javax.swing.JComponent;
 import javax.swing.JLabel;
-import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.border.EmptyBorder;
 
@@ -129,7 +122,7 @@ public class UnresolvedDetailScreen extends Screen
 		}
 		for (UnresolvedChoice c : d.getChoices())
 		{
-			choices.add(new ChoiceView(c));
+			choices.add(choiceView(c));
 		}
 		onSelect();
 		body.revalidate();
@@ -211,64 +204,18 @@ public class UnresolvedDetailScreen extends Screen
 		return out;
 	}
 
-	/** A radio choice: label, effect underneath, orange border when selected. */
-	final class ChoiceView extends JComponent
+	private RadioCard choiceView(UnresolvedChoice c)
 	{
-		final UnresolvedChoice choice;
-		final WrapText effect;
-
-		ChoiceView(UnresolvedChoice c)
+		Stack text = new Stack(0);
+		text.add(Txt.small(c.getLabel(), Theme.TEXT));
+		if (c.getEffect() != null)
 		{
-			this.choice = c;
-			setLayout(new BorderLayout());
-			setBorder(new EmptyBorder(4, 20, 4, 6));
-			Stack text = new Stack(0);
-			text.add(Txt.small(c.getLabel(), Theme.TEXT));
-			effect = WrapText.small(c.getEffect() == null ? "" : c.getEffect(), Theme.DIM);
-			effect.setVisible(c.getEffect() != null);
-			text.add(effect);
-			add(text, BorderLayout.CENTER);
-			setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-			addMouseListener(new MouseAdapter()
-			{
-				@Override
-				public void mouseReleased(MouseEvent e)
-				{
-					selected = choice;
-					onSelect();
-				}
-			});
+			text.add(WrapText.small(c.getEffect(), Theme.DIM));
 		}
-
-		@Override
-		protected void paintComponent(Graphics g0)
+		return new RadioCard(text, () -> selected != null && selected.getId().equals(c.getId()), () ->
 		{
-			Graphics2D g = (Graphics2D) g0.create();
-			try
-			{
-				Theme.hints(g);
-				boolean on = selected != null && selected.getId().equals(choice.getId());
-				g.setColor(Theme.CARD);
-				g.fillRect(0, 0, getWidth(), getHeight());
-				if (on)
-				{
-					g.setColor(Theme.ORANGE);
-					g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
-				}
-				g.setColor(new Color(0x15, 0x15, 0x15));
-				g.fillOval(6, 6, 11, 11);
-				g.setColor(new Color(0x77, 0x77, 0x77));
-				g.drawOval(6, 6, 11, 11);
-				if (on)
-				{
-					g.setColor(Theme.ORANGE);
-					g.fillOval(9, 9, 6, 6);
-				}
-			}
-			finally
-			{
-				g.dispose();
-			}
-		}
+			selected = c;
+			onSelect();
+		});
 	}
 }
