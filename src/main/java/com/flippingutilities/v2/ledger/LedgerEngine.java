@@ -385,64 +385,26 @@ public final class LedgerEngine implements AutoCloseable
 		accounts.addAll(store.accounts());
 		Set<String> rebuild = new LinkedHashSet<>();
 		Map<String, Set<Integer>> refresh = new LinkedHashMap<>();
-		for (String a : accounts)
+		Set<String> opened = new LinkedHashSet<>();
+		List<String> todo = new ArrayList<>(accounts);
+		while (!todo.isEmpty())
 		{
-			Optional<DerivedState> od = store.loadDerived(a);
-			if (!od.isPresent() || od.get().getEngineVersion() != ENGINE_VERSION)
+			for (String a : todo)
 			{
-				rebuild.add(a);
-				continue;
-			}
-			DerivedState d = od.get();
-			try
-			{
-				hot.seedLots(d.getLots());
-				EngineStateCodec.seed(hot, d.getEngineState());
-			}
-			catch (RuntimeException e)
-			{
-				log.warn("unreadable derived state, rebuilding", e);
-				rebuild.add(a);
-				continue;
-			}
-			index.addRows(d.getIndex());
-			long[] maxPos = {d.getPosition()};
-			Set<Integer> tail = new HashSet<>();
-			boolean[] wide = {false};
-			store.loadHot(a, hotMonth, s -> {
-				LedgerRecord r = s.getRecord();
-				boolean isTail = s.getPosition() > d.getPosition();
-				if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+				if (opened.add(a))
 				{
-					choices.add(new Held(a, s));
-					hot.restoreChoice(r);
+					openAccount(a, hotMonth, rebuild, refresh);
 				}
-				else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
-				{
-					hot.restoreChoice(r);
-				}
-				noteJournaled(r);
-				if (isTail)
-				{
-					if (s.getItems().length == 0 && (r instanceof DecisionRecord || r instanceof PolicyRecord))
-					{
-						wide[0] = true;
-					}
-					for (int i : s.getItems())
-					{
-						tail.add(i);
-					}
-				}
-				maxPos[0] = Math.max(maxPos[0], s.getPosition());
-			});
-			lastPosition.put(a, maxPos[0]);
-			if (wide[0])
-			{
-				rebuild.add(a);
 			}
-			else if (!tail.isEmpty())
+			// accounts without a journal of their own (a transfer's target, a group member) still have derived state
+			todo = new ArrayList<>(cluster(opened));
+			todo.removeAll(opened);
+			for (String a : todo)
 			{
-				refresh.put(a, tail);
+				if (!accounts.contains(a))
+				{
+					accounts.add(a);
+				}
 			}
 		}
 		if (!rebuild.isEmpty())
@@ -464,6 +426,68 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		return publish();
+	}
+
+	private void openAccount(String a, YearMonth hotMonth, Set<String> rebuild, Map<String, Set<Integer>> refresh)
+		throws IOException
+	{
+		Optional<DerivedState> od = store.loadDerived(a);
+		if (!od.isPresent() || od.get().getEngineVersion() != ENGINE_VERSION)
+		{
+			rebuild.add(a);
+			return;
+		}
+		DerivedState d = od.get();
+		try
+		{
+			hot.seedLots(d.getLots());
+			EngineStateCodec.seed(hot, d.getEngineState());
+		}
+		catch (RuntimeException e)
+		{
+			log.warn("unreadable derived state, rebuilding", e);
+			rebuild.add(a);
+			return;
+		}
+		index.addRows(d.getIndex());
+		long[] maxPos = {d.getPosition()};
+		Set<Integer> tail = new HashSet<>();
+		boolean[] wide = {false};
+		store.loadHot(a, hotMonth, s -> {
+			LedgerRecord r = s.getRecord();
+			boolean isTail = s.getPosition() > d.getPosition();
+			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+			{
+				choices.add(new Held(a, s));
+				hot.restoreChoice(r);
+			}
+			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+			{
+				hot.restoreChoice(r);
+			}
+			noteJournaled(r);
+			if (isTail)
+			{
+				if (s.getItems().length == 0 && (r instanceof DecisionRecord || r instanceof PolicyRecord))
+				{
+					wide[0] = true;
+				}
+				for (int i : s.getItems())
+				{
+					tail.add(i);
+				}
+			}
+			maxPos[0] = Math.max(maxPos[0], s.getPosition());
+		});
+		lastPosition.put(a, maxPos[0]);
+		if (wide[0])
+		{
+			rebuild.add(a);
+		}
+		else if (!tail.isEmpty())
+		{
+			refresh.put(a, tail);
+		}
 	}
 
 	private void doFlush() throws IOException
@@ -499,9 +523,35 @@ public final class LedgerEngine implements AutoCloseable
 	 * Rebuilds the whole state of a set of accounts (closed under groups and transfers): drops their books, choices,
 	 * index rows and hot transactions, scans their journals for items and choices, then replays one component at a time.
 	 */
-	private void rebuildCluster(Set<String> accts) throws IOException
+	private void rebuildCluster(Set<String> seed) throws IOException
 	{
+		Set<String> accts = new LinkedHashSet<>();
+		Set<String> todo = new LinkedHashSet<>(seed);
+		Set<Integer> items = new TreeSet<>();
+		while (!todo.isEmpty())
+		{
+			dropAccountState(todo);
+			for (String a : todo)
+			{
+				scanAccount(a, items);
+			}
+			accts.addAll(todo);
+			// choices just loaded may link more accounts (transfers)
+			todo = cluster(accts);
+			todo.removeAll(accts);
+		}
 		stats.rebuiltAccounts += accts.size();
+		for (Set<Integer> comp : components(accts, items))
+		{
+			Comp c = buildComponent(accts, comp);
+			repair(c);
+			reseed(c);
+		}
+	}
+
+	/** Forgets everything the hot state holds for some accounts (before rescanning their journals). */
+	private void dropAccountState(Set<String> accts)
+	{
 		Set<String> scopes = new HashSet<>();
 		for (String a : accts)
 		{
@@ -519,47 +569,45 @@ public final class LedgerEngine implements AutoCloseable
 		choices.removeIf(h -> accts.contains(h.account));
 		hotTx.values().removeIf(x -> accts.contains(x.getAccount()));
 		index.dropAccounts(accts);
-		Set<Integer> items = new TreeSet<>();
-		for (String a : accts)
-		{
-			long[] maxPos = {lastPosition.getOrDefault(a, 0L)};
-			store.loadAll(a, s -> {
-				LedgerRecord r = s.getRecord();
-				if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+	}
+
+	/** Streams an account's journal: choices, hot-window trades and transactions, and the items it concerns. */
+	private void scanAccount(String a, Set<Integer> items) throws IOException
+	{
+		long[] maxPos = {lastPosition.getOrDefault(a, 0L)};
+		store.loadAll(a, s -> {
+			LedgerRecord r = s.getRecord();
+			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+			{
+				choices.add(new Held(a, s));
+				hot.restoreChoice(r);
+			}
+			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+			{
+				if (!(r instanceof TradeRecord) || s.getArrivedAt() >= hotStart)
 				{
-					choices.add(new Held(a, s));
 					hot.restoreChoice(r);
 				}
-				else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+				for (int i : s.getItems())
 				{
-					TradeRecord t = r instanceof TradeRecord ? (TradeRecord) r : null;
-					if (t == null || s.getArrivedAt() >= hotStart)
-					{
-						hot.restoreChoice(r);
-					}
-					for (int i : s.getItems())
-					{
-						items.add(i);
-					}
+					items.add(i);
 				}
-				else if (r instanceof FillRecord)
+			}
+			else if (r instanceof FillRecord)
+			{
+				for (int i : s.getItems())
 				{
-					for (int i : s.getItems())
-					{
-						items.add(i);
-					}
+					items.add(i);
 				}
-				noteJournaled(r);
-				maxPos[0] = Math.max(maxPos[0], s.getPosition());
-			});
-			lastPosition.put(a, maxPos[0]);
-			dirty.add(a);
-		}
-		for (Set<Integer> comp : components(accts, items))
+			}
+			noteJournaled(r);
+			maxPos[0] = Math.max(maxPos[0], s.getPosition());
+		});
+		lastPosition.put(a, maxPos[0]);
+		dirty.add(a);
+		if (!accounts.contains(a))
 		{
-			Comp c = buildComponent(accts, comp);
-			repair(c);
-			reseed(c);
+			accounts.add(a);
 		}
 	}
 

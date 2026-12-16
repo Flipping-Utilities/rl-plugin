@@ -62,6 +62,14 @@ public final class EngineFixtureRunner
 	{
 		JsonObject settings = c.has("settings") ? c.getAsJsonObject("settings") : new JsonObject();
 		long window = settings.has("autoRematchWindowMs") ? settings.get("autoRematchWindowMs").getAsLong() : Ledger.DAY_MS;
+		Ledger l = new Ledger(window, IdSource.sequential("x"), prices(c));
+		return feed(l, lines, problems);
+	}
+
+	/** The case's price table ({@code settings.prices}) as a price source. */
+	static PriceSource prices(JsonObject c)
+	{
+		JsonObject settings = c.has("settings") ? c.getAsJsonObject("settings") : new JsonObject();
 		TreeMap<Integer, TreeMap<Long, Long>> prices = new TreeMap<>();
 		if (settings.has("prices"))
 		{
@@ -80,7 +88,11 @@ public final class EngineFixtureRunner
 			java.util.Map.Entry<Long, Long> e = m.floorEntry(at);
 			return e == null ? null : e.getValue();
 		};
-		Ledger l = new Ledger(window, IdSource.sequential("x"), ps);
+		return ps;
+	}
+
+	static Ledger feed(Ledger l, List<JsonObject> lines, List<String> problems)
+	{
 		long lastArrival = 0;
 		int n = 0;
 		for (JsonObject raw : lines)
