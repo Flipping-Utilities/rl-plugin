@@ -1,0 +1,64 @@
+package com.flippingutilities.v2.ledger;
+
+import java.io.IOException;
+import java.time.YearMonth;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Persistence the engine needs (implemented by W1's journal store; {@link InMemoryLedgerStore} for tests).
+ *
+ * <p>Threading: every method is called from the ledger thread only (docs/v2/records.md §15). Implementations may do
+ * their IO inline or hand appends to their own writer, but must keep arrival order and must not return from
+ * {@link #append} before the batch is ordered (a later load must see it).</p>
+ *
+ * <p>Months are <b>arrival months</b> (UTC, from {@link StoredRecord#getArrivedAt()}): a line lives in the file of the
+ * month it was appended in. Choices ({@code acct}, {@code pol}, {@code d}) are few and needed by every replay, so
+ * {@link #loadHot} always delivers all of them, whatever their month.</p>
+ *
+ * <p>Loads deliver records in arrival order (ascending position) to the sink and skip malformed lines (counting them is
+ * the store's business). Unknown record kinds are delivered as {@code UnknownRecord}; the engine skips them.</p>
+ */
+public interface LedgerStore
+{
+	/** Accounts (account hash strings) that have a journal in this profile. */
+	List<String> accounts() throws IOException;
+
+	/**
+	 * Appends one batch to an account's journal, in order, as one write (all lines or, after a crash, a prefix that tail
+	 * repair cuts back to whole lines). Returns the batch with positions assigned.
+	 */
+	List<StoredRecord> append(String account, List<StoredRecord> batch) throws IOException;
+
+	/**
+	 * Hot window: every line of the arrival months {@code >= fromMonth}, plus every {@code acct}/{@code pol}/{@code d}
+	 * line of older months, in position order.
+	 */
+	void loadHot(String account, YearMonth fromMonth, RecordSink sink) throws IOException;
+
+	/** Every line whose {@link StoredRecord#getItems()} contains {@code itemId}, all months, in position order. */
+	void loadItem(String account, int itemId, RecordSink sink) throws IOException;
+
+	/** Every line of the arrival months {@code [from, to]} (inclusive), in position order. */
+	void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException;
+
+	/** The whole journal (full replay, migration, rematch of the whole account), in position order. */
+	void loadAll(String account, RecordSink sink) throws IOException;
+
+	/** Derived state last saved for the account ({@code lots.json} + {@code index.json}), empty if none/corrupt. */
+	Optional<DerivedState> loadDerived(String account) throws IOException;
+
+	/** Replaces the account's derived state (atomic: write temp + rename). */
+	void saveDerived(String account, DerivedState state) throws IOException;
+
+	/** Profile-level records: account groups ({@code grp}). Upsert semantics are the engine's (last line wins). */
+	List<StoredRecord> appendProfile(List<StoredRecord> batch) throws IOException;
+
+	void loadProfile(RecordSink sink) throws IOException;
+
+	@FunctionalInterface
+	interface RecordSink
+	{
+		void accept(StoredRecord record);
+	}
+}
