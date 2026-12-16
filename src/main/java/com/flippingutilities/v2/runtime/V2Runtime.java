@@ -123,8 +123,16 @@ public final class V2Runtime implements AutoCloseable
 	 * check a file or two first and read only when something moved.
 	 */
 	public static final long FAST_TICK_MS = 500;
-	/** Followers read every journal at least this often, even when {@link #JOURNAL_SEQ} didn't move. */
+	/**
+	 * Followers look at the account list and account states (confirmation, v1 link) at least this often, even when
+	 * {@link #JOURNAL_SEQ} didn't move: a few stats.
+	 */
 	public static final long FOLLOW_FULL_MS = 10_000;
+	/**
+	 * Followers read every journal at least this often even when {@link #JOURNAL_SEQ} didn't move (the writer bumps it
+	 * after every change, best effort): a folder listing and a few stats per account.
+	 */
+	public static final long FOLLOW_JOURNALS_MS = 60_000;
 	/** How long a request to become the writer stays valid (the asking client waits {@link #PROMOTE_WAIT_MS}). */
 	public static final long PRIMARY_REQUEST_TTL_MS = 15_000;
 	/** How long a choice waits for this client to become the writer before it fails ("try again"). */
@@ -202,6 +210,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Followers: the last {@link #JOURNAL_SEQ} seen and when every journal was last read. Ledger thread. */
 	private String seenSeq;
 	private long lastFullFollow;
+	private long lastJournalFollow;
 	private long seq;
 	private long lastProfileSize = -1;
 	private long lastClientsScan;
@@ -336,7 +345,7 @@ public final class V2Runtime implements AutoCloseable
 			else
 			{
 				seenSeq = readSeq();
-				lastFullFollow = System.currentTimeMillis();
+				lastFullFollow = lastJournalFollow = System.currentTimeMillis();
 			}
 			return null;
 		}).whenComplete((v, e) ->
@@ -490,7 +499,17 @@ public final class V2Runtime implements AutoCloseable
 			return;
 		}
 		long wall = System.currentTimeMillis();
-		checkFolderOp(wall);
+		String s = primary ? null : readSeq();
+		if (!primary)
+		{
+			// the writer bumps journal.seq when it starts and ends a folder operation
+			if (!suspended.isEmpty() || !java.util.Objects.equals(s, folderSeq) || wall - lastFolderCheck >= FOLLOW_FULL_MS)
+			{
+				folderSeq = s;
+				lastFolderCheck = wall;
+				checkFolderOp(wall);
+			}
+		}
 		if (primary)
 		{
 			if (primaryRequestedByOther(wall) && demote("another RuneLite client asks to write"))
@@ -504,7 +523,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		else if (primaryRequestedByOther(wall) || !promote())
 		{
-			followWork(false);
+			followWork(false, s);
 		}
 		playerWork();
 	}
@@ -542,24 +561,16 @@ public final class V2Runtime implements AutoCloseable
 			lastClientsScan = wall;
 			scanClientLogins();
 		}
-		if (wall - lastFullFollow >= FOLLOW_FULL_MS)
-		{
-			lastFullFollow = wall;
-			skipOwnLines();
-		}
 	}
 
-	/**
-	 * Moves every store's follow position past what this client journaled as the writer (the store remembers those
-	 * positions so following skips them; this keeps that set small and lets a demoted client follow from the end).
-	 */
+	/** Before letting the writer role go: following resumes from the journals' current end (all applied here). */
 	private void skipOwnLines()
 	{
 		for (AccountRuntime a : accounts.values())
 		{
 			try
 			{
-				a.store.poll();
+				a.store.skipToEnd();
 			}
 			catch (IOException | RuntimeException e)
 			{
@@ -707,8 +718,8 @@ public final class V2Runtime implements AutoCloseable
 	{
 		try
 		{
-			Filepath f = profile.accountsDir().joinSegment(JOURNAL_SEQ);
-			return f.exists() ? new String(AtomicFiles.read(f), StandardCharsets.UTF_8) : null;
+			// read every tick by every follower: one open, no stat first (a missing file just reads as null)
+			return new String(AtomicFiles.read(accountsFile(JOURNAL_SEQ)), StandardCharsets.UTF_8);
 		}
 		catch (IOException e)
 		{
@@ -769,7 +780,7 @@ public final class V2Runtime implements AutoCloseable
 			// what the reopen reads isn't followed again
 			try
 			{
-				a.store.poll();
+				a.store.skipToEnd();
 			}
 			catch (IOException e)
 			{
@@ -903,7 +914,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		try
 		{
-			Filepath f = profile.accountsDir().joinSegment(PRIMARY_REQUEST);
+			Filepath f = accountsFile(PRIMARY_REQUEST);
 			if (!f.exists())
 			{
 				return null;
@@ -1033,20 +1044,31 @@ public final class V2Runtime implements AutoCloseable
 	// ------------------------------------------------------------------ followers
 
 	/**
-	 * Reads what the writer journaled since the last time (when {@link #JOURNAL_SEQ} moved, at least every
-	 * {@link #FOLLOW_FULL_MS}, or {@code force}): accounts it created, account state it changed (confirmation, v1
-	 * link), and every journal's new lines, applied by the engine without journaling anything. Ledger thread.
+	 * Reads what the writer journaled since the last time (when {@link #JOURNAL_SEQ} moved, or {@code force}): accounts
+	 * it created, account state it changed (confirmation, v1 link), and every journal's new lines, applied by the engine
+	 * without journaling anything. Without a bump, the accounts and their states every {@link #FOLLOW_FULL_MS}, the
+	 * journals every {@link #FOLLOW_JOURNALS_MS}. Ledger thread.
 	 */
 	private void followWork(boolean force) throws IOException
 	{
+		followWork(force, readSeq());
+	}
+
+	/** @param s {@link #JOURNAL_SEQ} as just read */
+	private void followWork(boolean force, String s) throws IOException
+	{
 		long wall = System.currentTimeMillis();
-		String s = readSeq();
 		if (!force && wall - lastFullFollow < FOLLOW_FULL_MS && java.util.Objects.equals(s, seenSeq))
 		{
 			return;
 		}
+		boolean journals = force || !java.util.Objects.equals(s, seenSeq) || wall - lastJournalFollow >= FOLLOW_JOURNALS_MS;
 		seenSeq = s;
 		lastFullFollow = wall;
+		if (journals)
+		{
+			lastJournalFollow = wall;
+		}
 		List<String> onDisk = profile.accounts();
 		boolean vanished = false;
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
@@ -1091,7 +1113,8 @@ public final class V2Runtime implements AutoCloseable
 					publishUpgraded(a);
 					notice(a);
 				}
-				List<com.flippingutilities.v2.storage.JournalEntry> lines = a.store.poll();
+				List<com.flippingutilities.v2.storage.JournalEntry> lines = journals ? a.store.poll()
+					: Collections.<com.flippingutilities.v2.storage.JournalEntry>emptyList();
 				if (!lines.isEmpty())
 				{
 					List<com.flippingutilities.v2.ledger.StoredRecord> stored = new ArrayList<>(lines.size());
@@ -1157,11 +1180,23 @@ public final class V2Runtime implements AutoCloseable
 
 	// ------------------------------------------------------------------ folder operations (Redo setup, Restore)
 
+	private final Map<String, Filepath> accountsFiles = new ConcurrentHashMap<>();
+
+	/** A file of {@code accounts/} checked every tick (the sandboxed path is built once). */
+	private Filepath accountsFile(String name)
+	{
+		return accountsFiles.computeIfAbsent(name, n -> profile.accountsDir().joinSegment(n));
+	}
+
+	/** journal.seq when this client last looked for a folder operation, and when. */
+	private String folderSeq;
+	private long lastFolderCheck;
+
 	private String[] readFolderOp()
 	{
 		try
 		{
-			Filepath f = profile.accountsDir().joinSegment(FOLDER_OP);
+			Filepath f = accountsFile(FOLDER_OP);
 			if (!f.exists())
 			{
 				return null;
