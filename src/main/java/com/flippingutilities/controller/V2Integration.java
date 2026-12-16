@@ -42,6 +42,8 @@ final class V2Integration
 	private final FlippingPlugin plugin;
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile V2Runtime runtime;
+	/** W7 sync v2 over the runtime, while the hidden "syncV2" setting is on. */
+	private SyncV2Wiring sync;
 	/** Account hash of the logged-in account (client thread). */
 	private String loggedInId;
 	/** Shutdown or a history switch: files go back without a reload (the loaded copies are discarded). */
@@ -92,6 +94,12 @@ final class V2Integration
 			runtime = r;
 			r.start();
 			fire(r);
+			if (plugin.getConfig().syncV2() && plugin.getOsrsCloud() != null)
+			{
+				SyncV2Wiring s = new SyncV2Wiring(plugin, r, game, () -> loggedInId);
+				s.start();
+				sync = s;
+			}
 			log.info("2.0 started over {}", gameRoot);
 		}
 		catch (IOException | RuntimeException e)
@@ -105,6 +113,16 @@ final class V2Integration
 	 * Shutdown or a switch of history folder: 2.0 saves everything and stops; the files go back to 1.x without a
 	 * reload (the caller discards or replaces the loaded copies). Blocking (bounded).
 	 */
+	private void stopSync()
+	{
+		SyncV2Wiring s = sync;
+		sync = null;
+		if (s != null)
+		{
+			Safely.run("stopping sync v2", s::close);
+		}
+	}
+
 	void stopDiscarding()
 	{
 		V2Runtime r = runtime;
@@ -112,6 +130,7 @@ final class V2Integration
 		{
 			return;
 		}
+		stopSync();
 		discarding = true;
 		runtime = null;
 		fire(null);
@@ -130,6 +149,7 @@ final class V2Integration
 		{
 			return;
 		}
+		stopSync();
 		pause();
 		discarding = true;
 		runtime = null;

@@ -430,6 +430,55 @@ public class V2RuntimeTest
 			.anyMatch(p -> p.getFileName().toString().startsWith("555.redo-")));
 	}
 
+	@Test
+	public void syncOutboxAdvancesAndRemoteCopiesAreNotCountedTwice() throws Exception
+	{
+		seed("Pak hem");
+		start();
+		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
+		rt.onLogin("666", "Pak hem", now);
+		await("Pak hem.json", MigrationStatus::isUpgraded);
+		now += 60_000;
+		rt.observe("666", trade("w3-sync-buy", true, 10, 150_000, now).toBuilder().account("666").build(), now, now, Quality.LIVE);
+		rt.onLogout("666");
+		rt.read(() -> null).join();
+		LedgerSync sync = new LedgerSync(rt);
+
+		List<com.flippingutilities.v2.sync.SyncLedger.Outgoing> first = sync.pending(100_000);
+		assertFalse(first.isEmpty());
+		assertTrue("the new fill is in the outbox", first.stream().anyMatch(o -> o.getRecord() instanceof com.flippingutilities.v2.model.FillRecord
+			&& ((com.flippingutilities.v2.model.FillRecord) o.getRecord()).getTradeId().equals("w3-sync-buy")));
+		assertTrue("in flight: not offered twice", sync.pending(100_000).isEmpty());
+		sync.acknowledged(first, Collections.emptyList());
+		assertTrue("answered: the watermark moved past them", sync.pending(100_000).isEmpty());
+
+		// our own lines come back with the pull: nothing changes
+		long before = rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton("666")).join().getTotal().getProfit();
+		List<com.flippingutilities.v2.model.LedgerRecord> echo = new java.util.ArrayList<>();
+		first.forEach(o ->
+		{
+			// the wire carries the account of every line
+			com.google.gson.JsonObject j = com.flippingutilities.v2.model.RecordCodec.toJson(o.getRecord());
+			j.addProperty("ac", "666");
+			echo.add(com.flippingutilities.v2.model.RecordCodec.fromJson(j));
+		});
+		sync.applyRemote(echo);
+		assertEquals(echo.size(), sync.skipped());
+
+		// another computer sold the 10: its trade and fill arrive, and only they are new
+		now += 60_000;
+		TradeRecord sell = trade("w3-sync-sell", false, 10, 170_000, now).toBuilder().account("666").build();
+		com.flippingutilities.v2.model.FillRecord fill = com.flippingutilities.v2.model.FillRecord.builder().tradeId("w3-sync-sell").seq(0)
+			.account("666").itemId(1333).buy(false).qty(10).spent(170_000).atMin(now).atMax(now).quality(Quality.LIVE).build();
+		sync.applyRemote(java.util.Arrays.asList(sell, fill));
+		sync.applyRemote(java.util.Arrays.asList(sell, fill));
+		long after = rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton("666")).join().getTotal().getProfit();
+		assertEquals("one sale, counted once", before + 20_000 - 10 * 340, after);
+		assertTrue("remote lines aren't pushed back", sync.pending(100_000).stream()
+			.noneMatch(o -> o.getRecord() instanceof com.flippingutilities.v2.model.FillRecord
+				&& ((com.flippingutilities.v2.model.FillRecord) o.getRecord()).getTradeId().equals("w3-sync-sell")));
+	}
+
 	static TradeRecord open(String id, int slot, long total, long filled, long at)
 	{
 		return TradeRecord.builder().id(id).account(null).itemId(1333).buy(true).slot(slot).offerPrice(15_000L).totalQty(total)

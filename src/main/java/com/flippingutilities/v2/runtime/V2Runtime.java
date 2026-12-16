@@ -958,6 +958,18 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
+	/** Accounts open here (ledger thread). */
+	java.util.Set<String> upgradedAccounts()
+	{
+		return new java.util.LinkedHashSet<>(accounts.keySet());
+	}
+
+	/** An open account (ledger thread), or null. */
+	AccountRuntime accountRuntime(String hash)
+	{
+		return accounts.get(hash);
+	}
+
 	/** The hash of an upgraded account known under this 1.x display name, or null (on 1.x, unknown). */
 	public String upgradedHashOf(String displayName)
 	{
