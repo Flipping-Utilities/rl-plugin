@@ -133,7 +133,7 @@ public class OfferEditorContainerPanel extends JPanel {
         return tabGroup.getLastSelectedTab().equals(QUANTITY_EDITOR);
     }
 
-    public void highlightPressedOption(String key) {
+    public void highlightPressedOption(Option key) {
         AbstractOfferEditorPanel editorPanel = (AbstractOfferEditorPanel) tabGroup.getCurrentlySelectedTab();
         editorPanel.highlightPressedOption(key);
     }

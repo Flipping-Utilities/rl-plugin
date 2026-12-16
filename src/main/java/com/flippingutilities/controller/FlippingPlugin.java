@@ -1305,20 +1305,23 @@ public class FlippingPlugin extends Plugin {
             @Override
             public void keyPressed(KeyEvent e) {
                 if (gameUiChangesHandler.quantityOrPriceChatboxOpen && gameUiChangesHandler.highlightedItem.isPresent()) {
-                    String keyPressed = KeyEvent.getKeyText(e.getKeyCode()).toLowerCase();
+                    com.flippingutilities.v2.ingame.Hotkey keyPressed = com.flippingutilities.v2.ingame.Hotkey.of(e);
+                    if (keyPressed == null) {
+                        return;
+                    }
                     if (flippingPanel.getOfferEditorContainerPanel() == null) {
                         return;
                     }
                     boolean currentlyViewingQuantityEditor = flippingPanel.getOfferEditorContainerPanel().currentlyViewingQuantityEditor();
 
-                    Optional<Option> optionExercised = dataHandler.viewAccountWideData().getOptions().stream().filter(option -> option.isQuantityOption() == currentlyViewingQuantityEditor && option.getKey().equals(keyPressed)).findFirst();
+                    Optional<Option> optionExercised = dataHandler.viewAccountWideData().getOptions().stream().filter(option -> option.isQuantityOption() == currentlyViewingQuantityEditor && keyPressed.equals(option.hotkey())).findFirst();
 
                     optionExercised.ifPresent(option -> clientThread.invoke(() -> {
                         try {
                             long optionValue = calculateOptionValue(option);
                             client.getWidget(InterfaceID.Chatbox.MES_TEXT2).setText(optionValue + "*");
                             client.setVarcStrValue(VarClientStr.INPUT_TEXT, String.valueOf(optionValue));
-                            flippingPanel.getOfferEditorContainerPanel().highlightPressedOption(keyPressed);
+                            flippingPanel.getOfferEditorContainerPanel().highlightPressedOption(option);
                             e.consume();
                         } catch (InvalidOptionException ex) {
                             //ignore
