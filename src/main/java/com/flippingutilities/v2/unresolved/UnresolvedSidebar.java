@@ -4,6 +4,7 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.Preview;
 import com.flippingutilities.v2.model.Confidence;
 import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.AccountScope;
@@ -106,6 +107,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	@Override
 	public UnresolvedSnapshot unresolved(AccountScope scope)
 	{
+		// live guesses are checked during the scan; one the ledger changed under before its pass is checked now
+		service.requestChecks(scope, true);
 		List<Suggestion> live = sorted(service.suggestions(scope, true));
 		List<UnresolvedRow> rows = new ArrayList<>(live.size());
 		long notCounted = 0;
@@ -172,6 +175,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			.guessEffect(effect)
 			.guessResult(effect == null ? s.getGuessResult() : null)
 			.confidence(s.getConfidence())
+			.checking(s.isUnchecked())
 			.gp(Math.abs(s.getStake()))
 			.atMs(s.getAtMs())
 			.build();
@@ -182,7 +186,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	@Override
 	public UnresolvedDetail detail(AccountScope scope, String key)
 	{
-		Suggestion s = service.view().get(key);
+		Suggestion s = checked(key);
 		if (s == null || !scope.covers(s.getAccount()))
 		{
 			return null;
@@ -208,10 +212,23 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		return new UnresolvedDetail(row(s), index, list.size(), sale, saw, choices);
 	}
 
+	/** A suggestion of the view, its guess engine-checked first if it wasn't yet (opening it is when a backlog guess is checked). */
+	private Suggestion checked(String key)
+	{
+		try
+		{
+			return service.checked(key);
+		}
+		catch (RuntimeException e)
+		{
+			return service.view().get(key);
+		}
+	}
+
 	@Override
 	public ChangePreview preview(AccountScope scope, String key, String choiceId, Period period, long nowMs)
 	{
-		Suggestion s = service.view().get(key);
+		Suggestion s = checked(key);
 		Choice c = s == null ? null : s.choice(choiceId);
 		if (c == null)
 		{
@@ -268,7 +285,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			lines.add(new ChangePreview.Line("Earlier profit", null, UiFormat.signedGp(p.getProfitDelta() - inPeriod),
 				Long.signum(p.getProfitDelta() - inPeriod)));
 		}
-		lines.add(new ChangePreview.Line("Unresolved", UiFormat.exact(open), UiFormat.exact(open - 1), 1));
+		int after = unresolvedAfter(scope, s, p);
+		lines.add(new ChangePreview.Line("Unresolved", UiFormat.exact(open), UiFormat.exact(after), Integer.signum(open - after)));
 		if (p.getUnresolvedValueDelta() != 0)
 		{
 			lines.add(new ChangePreview.Line("Not counted", null, UiFormat.signedGp(p.getUnresolvedValueDelta()), -Long.signum(p.getUnresolvedValueDelta())));
@@ -288,6 +306,56 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 		}
 		return new ChangePreview(lines);
+	}
+
+	/**
+	 * The open count of the suggestion's list (inbox or backlog) once a previewed choice is applied: this one goes, and so
+	 * does every other open sale the preview pays in full (a batch that also covers another missing buy); every sale the
+	 * preview leaves with fewer paired units that isn't open yet becomes a new one.
+	 */
+	int unresolvedAfter(AccountScope scope, Suggestion s, Preview p)
+	{
+		// sold units the preview pairs (negative: units that lose their buy), by trade
+		Map<String, Long> net = new HashMap<>();
+		for (TransactionRecord t : p.getAdded())
+		{
+			t.getOutputs().stream().filter(l -> Refs.isFill(l.getRef())).forEach(l -> net.merge(Refs.id(l.getRef()), l.qty(), Long::sum));
+		}
+		for (TransactionRecord t : p.getRemoved())
+		{
+			t.getOutputs().stream().filter(l -> Refs.isFill(l.getRef())).forEach(l -> net.merge(Refs.id(l.getRef()), -l.qty(), Long::sum));
+		}
+		List<Suggestion> list = service.suggestions(scope, s.isLive());
+		int after = list.size() - 1;
+		for (Suggestion o : list)
+		{
+			if (o.getKey().equals(s.getKey()) || !NOT_COUNTED.contains(o.getKind()) || o.getUncovered() <= 0)
+			{
+				continue;
+			}
+			long paired = 0;
+			for (String a : o.getRecord().getAnchors())
+			{
+				paired += net.getOrDefault(a, 0L);
+			}
+			if (paired >= o.getUncovered())
+			{
+				after--;
+			}
+		}
+		Set<String> open = new java.util.HashSet<>();
+		for (Suggestion o : service.suggestions(scope, null))
+		{
+			open.addAll(o.getRecord().getAnchors());
+		}
+		for (Map.Entry<String, Long> e : net.entrySet())
+		{
+			if (e.getValue() < 0 && !open.contains(e.getKey()))
+			{
+				after++;
+			}
+		}
+		return Math.max(0, after);
 	}
 
 	private Set<String> accounts(AccountScope scope)
@@ -326,6 +394,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	@Override
 	public OlderSnapshot older(AccountScope scope)
 	{
+		// the backlog is on screen: check its guesses in the background (inline: now); every refresh keeps it going
+		service.requestChecks(scope, false);
 		long now = opt.getClock().getAsLong();
 		Map<String, List<Suggestion>> groups = new LinkedHashMap<>();
 		for (Suggestion s : sorted(service.suggestions(scope, false)))
@@ -335,12 +405,13 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		List<OlderGroup> out = new ArrayList<>();
 		long cost = 0;
 		Long worth = null;
-		int count = 0;
+		int count = 0, checking = 0;
 		for (Map.Entry<String, List<Suggestion>> e : groups.entrySet())
 		{
 			OlderGroup g = group(e.getKey(), e.getValue());
 			out.add(g);
 			count += g.getCount();
+			checking += g.getChecking();
 			cost += g.getAtCost();
 			if (g.getWorthNow() != null)
 			{
@@ -349,7 +420,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 		out.sort(Comparator.comparing((OlderGroup g) -> g.getKind().ordinal()).thenComparing(OlderGroup::getKey));
 		UnresolvedService.BulkProgress bp = service.getBulkProgress();
-		return OlderSnapshot.builder().count(count).atCost(cost).worthNow(worth).groups(out)
+		return OlderSnapshot.builder().count(count).atCost(cost).worthNow(worth).groups(out).checking(checking)
 			.progress(bp == null ? null : progress(bp)).build();
 	}
 
@@ -369,6 +440,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		int sure = 0;
 		long guessDelta = 0, sureDelta = 0;
 		int guesses = 0, sureCount = 0;
+		int checking = 0;
 		Map<String, Integer> common = new LinkedHashMap<>();
 		Map<String, Long> deltas = new HashMap<>();
 		Set<String> names = new java.util.LinkedHashSet<>();
@@ -382,6 +454,10 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			if (s.getConfidence() == Confidence.SURE)
 			{
 				sure++;
+			}
+			if (s.isUnchecked())
+			{
+				checking++;
 			}
 			Choice g = s.guess();
 			if (g != null && bulkGuess(s))
@@ -412,7 +488,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		{
 			// each sure guess's effect is an engine preview; the bulk is checked as a batch again before it is applied
 			answers.add(new OlderGroup.Answer(SURE, "Use each sure guess (" + sureCount + " of " + list.size() + ")",
-				"profit " + UiFormat.signedGp(sureDelta)));
+				"profit " + UiFormat.signedGp(sureDelta) + (checking == 0 ? "" : UiFormat.DOT + UiFormat.exact(checking) + " more being checked")));
 		}
 		if (guesses > sureCount)
 		{
@@ -432,7 +508,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				: d == 0 ? "no profit change" : "profit " + UiFormat.signedGp(d);
 			answers.add(new OlderGroup.Answer(e.getKey(), label, effect));
 		}
-		return OlderGroup.builder().key(key).kind(kind).age(AGES[bucket]).count(list.size()).atCost(cost).worthNow(worth).sure(sure)
+		return OlderGroup.builder().key(key).kind(kind).age(AGES[bucket]).count(list.size()).atCost(cost).worthNow(worth).sure(sure).checking(checking)
 			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : "")).build();
 	}
 

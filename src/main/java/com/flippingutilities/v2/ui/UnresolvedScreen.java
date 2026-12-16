@@ -321,7 +321,11 @@ public class UnresolvedScreen extends Screen
 			{
 				guess.add(Seg.of(" -> " + r.getGuessResult(), Theme.DIM));
 			}
-			if (r.getConfidence() != null)
+			if (r.isChecking())
+			{
+				guess.add(Seg.of(UiFormat.DOT + "not checked yet", Theme.LIGHT));
+			}
+			else if (r.getConfidence() != null)
 			{
 				guess.add(Seg.of(UiFormat.DOT + r.getConfidence().wire(), confidenceColor(r.getConfidence())));
 			}
