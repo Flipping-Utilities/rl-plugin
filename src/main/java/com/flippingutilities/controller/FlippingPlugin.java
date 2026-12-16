@@ -1449,7 +1449,7 @@ public class FlippingPlugin extends Plugin {
 
         @Override
         public String siteUrl() {
-            return config.siteUrl();
+            return com.flippingutilities.v2.settings.OsrsCloudHosts.site(config.siteUrl());
         }
 
         @Override

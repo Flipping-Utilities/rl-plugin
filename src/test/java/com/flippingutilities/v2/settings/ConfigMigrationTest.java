@@ -61,7 +61,7 @@ public class ConfigMigrationTest
 		assertNull(store.get("autoSaveInterval"));
 		assertNull(store.get("showAutoSaveDisplay"));
 		assertEquals("kept settings are untouched", "false", store.get("slotTimersEnabled"));
-		assertEquals("1", store.get(ConfigMigration.VERSION_KEY));
+		assertEquals(String.valueOf(ConfigMigration.CURRENT_VERSION), store.get(ConfigMigration.VERSION_KEY));
 	}
 
 	@Test

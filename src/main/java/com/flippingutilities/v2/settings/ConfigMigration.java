@@ -28,7 +28,7 @@ public final class ConfigMigration
 {
 	/** Hidden FlippingConfig key holding the version of the saved settings. */
 	public static final String VERSION_KEY = "configVersion";
-	public static final int CURRENT_VERSION = 1;
+	public static final int CURRENT_VERSION = 2;
 
 	/** Where the settings live: RuneLite's ConfigManager in the plugin, a map in tests. */
 	public interface Store
@@ -88,6 +88,21 @@ public final class ConfigMigration
 	public static final List<Rename> RENAMED = Collections.unmodifiableList(Collections.singletonList(
 		new Rename("priceGraphEnabled", "quickLookupEnabled", "true")
 	));
+
+	/**
+	 * Version 2: the osrs.cloud host settings default to empty (resolved by {@code OsrsCloudHosts}); a profile holding
+	 * exactly the old default (RuneLite wrote it on first run) is unset, so a later host change reaches it. A value the
+	 * user typed is kept.
+	 */
+	public static final Map<String, String> PERSISTED_HOST_DEFAULTS;
+
+	static
+	{
+		Map<String, String> m = new LinkedHashMap<>();
+		m.put("siteUrl", "https://beta.osrs.cloud");
+		m.put("convexUrl", "https://c.osrs.cloud");
+		PERSISTED_HOST_DEFAULTS = Collections.unmodifiableMap(m);
+	}
 
 	/** What a run changed, for the log and tests. */
 	public static final class Result
@@ -153,8 +168,22 @@ public final class ConfigMigration
 				result.removed.add(key);
 			}
 		}
+		for (Map.Entry<String, String> e : PERSISTED_HOST_DEFAULTS.entrySet())
+		{
+			String v = store.get(e.getKey());
+			if (v != null && (v.trim().isEmpty() || trimSlash(v.trim()).equals(e.getValue())))
+			{
+				store.unset(e.getKey());
+				result.removed.add(e.getKey());
+			}
+		}
 		store.set(VERSION_KEY, String.valueOf(CURRENT_VERSION));
 		return result;
+	}
+
+	private static String trimSlash(String s)
+	{
+		return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
 	}
 
 	static int savedVersion(Store store)

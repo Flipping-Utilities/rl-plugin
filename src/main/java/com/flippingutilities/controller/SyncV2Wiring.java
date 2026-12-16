@@ -44,7 +44,7 @@ final class SyncV2Wiring implements AutoCloseable
 		this.ledger = new LedgerSync(runtime);
 		this.cursorFile = runtime.profile().accountsDir().joinSegment(CURSOR_FILE);
 		SiteAuth auth = plugin.getOsrsCloud().getAuth();
-		SyncTransport http = new HttpSyncTransport(plugin.getHttpClient(), () -> plugin.getConfig().siteUrl(), () ->
+		SyncTransport http = new HttpSyncTransport(plugin.getHttpClient(), () -> com.flippingutilities.v2.settings.OsrsCloudHosts.site(plugin.getConfig().siteUrl()), () ->
 		{
 			try
 			{
@@ -169,7 +169,8 @@ final class SyncV2Wiring implements AutoCloseable
 		@Override
 		public boolean enabled()
 		{
-			return plugin.getConfig().syncV2() && plugin.getConfig().syncTrades() && auth.isLoggedIn();
+			return com.flippingutilities.v2.sync.LatentFeatures.syncV2(plugin.getConfig().syncV2()) && plugin.getConfig().syncTrades()
+				&& auth.isLoggedIn();
 		}
 
 		@Override
