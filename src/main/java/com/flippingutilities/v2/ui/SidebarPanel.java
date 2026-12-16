@@ -60,6 +60,8 @@ public class SidebarPanel extends PluginPanel implements Nav
 	static final String HOLDINGS = "holdings";
 	static final String UNRESOLVED = "unresolved";
 	static final String UNRESOLVED_DETAIL = "unresolvedDetail";
+	static final String UNRESOLVED_OLDER = "unresolvedOlder";
+	static final String UNRESOLVED_RESOLVED = "unresolvedResolved";
 	static final String SWAP = "swap";
 	static final String ABOUT = "about";
 	static final String SEARCH = "search";
@@ -76,6 +78,8 @@ public class SidebarPanel extends PluginPanel implements Nav
 	private final HoldingsScreen holdings;
 	private final UnresolvedScreen unresolved;
 	private final UnresolvedDetailScreen unresolvedDetail;
+	private final UnresolvedOlderScreen unresolvedOlder;
+	private final UnresolvedResolvedScreen unresolvedResolved;
 	private final SwapScreen swap;
 	private final AboutScreen about;
 	private final SearchScreen search;
@@ -128,6 +132,8 @@ public class SidebarPanel extends PluginPanel implements Nav
 		holdings = add(HOLDINGS, new HoldingsScreen(ctl, this));
 		unresolved = add(UNRESOLVED, new UnresolvedScreen(ctl, this));
 		unresolvedDetail = add(UNRESOLVED_DETAIL, new UnresolvedDetailScreen(ctl, this));
+		unresolvedOlder = add(UNRESOLVED_OLDER, new UnresolvedOlderScreen(ctl, this));
+		unresolvedResolved = add(UNRESOLVED_RESOLVED, new UnresolvedResolvedScreen(ctl, this));
 		swap = add(SWAP, new SwapScreen(ctl, this));
 		about = add(ABOUT, new AboutScreen(ctl, this, this.host));
 		search = add(SEARCH, new SearchScreen(ctl, this));
@@ -472,6 +478,18 @@ public class SidebarPanel extends PluginPanel implements Nav
 	}
 
 	@Override
+	public void openUnresolvedOlder()
+	{
+		push(new Entry(UNRESOLVED_OLDER, 0, null, null));
+	}
+
+	@Override
+	public void openUnresolvedResolved()
+	{
+		push(new Entry(UNRESOLVED_RESOLVED, 0, null, null));
+	}
+
+	@Override
 	public void openSwap(int itemId, String itemName, String historyKey)
 	{
 		push(new Entry(SWAP, itemId, itemName, historyKey));
@@ -533,6 +551,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 				break;
 			case UNRESOLVED_DETAIL:
 				unresolvedDetail.show(e.key);
+				break;
+			case UNRESOLVED:
+				unresolved.opened();
 				break;
 			case SWAP:
 				swap.show(e.itemId, e.key);

@@ -5,7 +5,7 @@ import lombok.Value;
 
 /** One 2-line row of an item's History list. */
 @Value
-@Builder
+@Builder(toBuilder = true)
 public class HistoryEntry
 {
 	String key;

@@ -25,6 +25,10 @@ public class UnresolvedSnapshot
 	int resolvedThisMonth;
 	/** What the sure guesses are ("recipes"), for the bulk button. */
 	String sureWhat;
+	/** True until the first full detector pass is done (the list may still grow). */
+	boolean scanning;
+	/** A background bulk answer in progress ("Sorting out 1,204 recipes: 40%"), or null. */
+	String bulkProgress;
 
 	public long sureCount()
 	{

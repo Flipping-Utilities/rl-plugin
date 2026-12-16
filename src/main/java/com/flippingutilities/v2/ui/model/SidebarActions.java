@@ -55,6 +55,25 @@ public interface SidebarActions
 	 */
 	ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, String input, boolean always);
 
+	/** {@link #applyChoice} where "Always do this…" may also change past sales ({@code alsoPast}; default future only). */
+	default ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, String input, boolean always,
+		boolean alsoPast)
+	{
+		return applyChoice(scope, suggestionKey, choiceId, input, always);
+	}
+
+	/** One bulk answer for a group of the pre-2.0 backlog ({@link OlderGroup}). */
+	default ActionResult answerOlder(AccountScope scope, String groupKey, String answerId)
+	{
+		return ActionResult.failed("Not available yet");
+	}
+
+	/** Undo an answer listed in "Resolved this month". */
+	default ActionResult undoResolved(AccountScope scope, String resolvedKey)
+	{
+		return ActionResult.failed("Not available yet");
+	}
+
 	/** Null when the sale can't change pairing. */
 	SwapPreview previewSwap(AccountScope scope, int itemId, String historyKey);
 
