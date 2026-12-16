@@ -100,10 +100,11 @@ user's own choices (non-migration decisions, policies, groups) into the next con
 
 ## 4. Keeping the sidebar fast on a converted account
 
-A hybrid or recalculated upgrade journals the account's whole past in the upgrade month. On Novitas that month's plain
-file is 27 MB, while the older sealed months are 20 to 450 KB. The engine sums whole months from its index and partial
-months in its 2-month hot window from memory. A partial month older than that reads the journal from that month up
-to today, which takes seconds here. So the Profit tab only asks for those:
+The upgrade used to journal the account's whole past in the upgrade month (27 MB plain on Novitas). Transactions are now
+filed under the months of their facts right after the conversion (`Repartition`, perf-followup.md §2). The engine sums
+whole months from its index and partial months in its 2-month hot window from memory. A partial month older than that
+reads the arrival months from that month up to today, skipping those whose index shows they can't settle it: ~1 s on a
+recalculated Novitas, several seconds on keep past. So the Profit tab still only asks for those:
 
 - **Ranges over 62 days get one bar per UTC month** (`LedgerSidebarSource.monthlyBars`, with "December 2026" in the
   tooltip). Daily bars over a year meant hundreds of partial-month reads. Profit "All" takes 50 ms on Novitas.
@@ -131,7 +132,8 @@ the checkout, which is the case in CI.
 | v1 file ownership: hand over, give back, rename | `DataHandlerOwnershipTest` (6) | pass |
 | Restart: an open order under a new id isn't counted twice | `anOpenOrderSeenUnderANewIdAfterARestartIsNotCountedTwice` | pass |
 | Unresolved: an upgrade puts its backlog in "Older than 2.0" (Pak hem: inbox 0, older 8); no suggestions or chat hint once 2.0 stops | `UnresolvedWiringTest` | pass |
-| Memory: Novitas under `-Xmx384m`, retained after open | `MigrationMemoryTest` | 41.2 MB recalc, 29.5 MB hybrid |
+| Memory: Novitas under `-Xmx384m`, retained after open | `MigrationMemoryTest` | 29.4 MB recalc, 15.6 MB hybrid |
+| Memory, whole path (upgrade, login, W4 first pass, sidebar), Novitas under `-Xmx384m` | `IntegratedMemoryTest` | 48.2 MB recalc (ceiling 55), 25.8 MB hybrid (budget 30) |
 | Threads: Novitas from start through wizard, Apply, conversion, login and 300 observe rounds | `ThreadBudgetTest` | see below |
 
 `ThreadBudgetTest`, Novitas hybrid, measured with no client running:
@@ -213,20 +215,17 @@ Each change is minimal and has a test:
 
 **Storage and engine (W1/W2):**
 
-- **The upgrade month holds the whole past.** On Novitas that's 27 MB unsealed. Partial months older than the hot window still
-  read the journal up to today. That shows on item pages and on custom or hidden-before ranges.
-  - Options: seal by `closedAt`, or a per-month item index on disk.
-- **Each new trade costs about 46 ms on the ledger thread** for an account with years of months (Novitas).
-  - About half is `FillCoalescer.persist` (atomic write).
-  - The rest is `FillCoalescer.journaled` → `loadItem`: a directory walk plus `exists()` per month.
-  - Fine at real offer rates (at most 8 per tick). Caching the month list would remove most of it.
+- **Fixed in the perf follow-up** (perf-followup.md): the upgrade month no longer holds the whole past; a new trade
+  costs 13–26 ms on the ledger thread (was ~58 ms when completed); the sidebar drops results read for another account.
+- **A recalculated Novitas retains 48 MB** after the W4 first pass, over the 30 MB budget (keep past: 25.8 MB). The
+  rest is ~23k open lots in the engine and ~9k backlog suggestions (perf-followup.md §1).
+- **Custom ranges far back on keep past** take seconds: legacy results are filed after their last fact, so many months
+  hold old `closedAt`.
 - **Duplicate ids:** the engine's totals would double-count if two records shared an id. Migration now makes legacy ids unique.
 - **Sync follower:** the adopt gap is still open (W7 notes).
 
 **Sidebar:**
 
-- **The sidebar has one worker.** A slow query delays the next, and during the W4 first pass after a restart the
-  sidebar briefly showed the previous account's numbers under the new label.
 - **Monthly bars use UTC months.** Daily bars are local.
 
 **Migration product decisions:**

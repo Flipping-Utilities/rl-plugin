@@ -7,7 +7,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +19,11 @@ import lombok.extern.slf4j.Slf4j;
  * snapshots; the EDT only binds values to components (UX budget: under 16 ms per task, logged when exceeded).
  * Loads are coalesced per key: while one is running a second request only marks it dirty, so a burst of price ticks
  * never queues work. Edits run on the worker and come back as a toast with Undo.
+ * <p>
+ * Loads may run on their own executor (several threads), so one slow query doesn't hold the others back; a key still
+ * has at most one load in flight. A result is only shown when the account scope it was read for is still the scope
+ * on screen and no {@link #invalidate()} happened since it started; otherwise it is dropped and read again, so a
+ * slow query for the previous account never lands under the new account's label.
  */
 @Slf4j
 public class SidebarController
@@ -28,7 +35,10 @@ public class SidebarController
 	private final SidebarViewState state;
 	private final Consumer<SidebarViewState> saver;
 	private final Executor worker;
+	private final Executor loads;
 	private final Executor edt;
+	/** Bumped by {@link #invalidate()} (runtime or account switch): results read before it are dropped. */
+	private final AtomicLong generation = new AtomicLong();
 	private final Map<String, Boolean> running = new HashMap<>();
 	private final Map<String, Runnable> pending = new HashMap<>();
 	private volatile List<AccountRef> accounts = Collections.emptyList();
@@ -39,11 +49,28 @@ public class SidebarController
 	public SidebarController(SidebarSources sources, SidebarViewState state, Consumer<SidebarViewState> saver,
 		Executor worker, Executor edt)
 	{
+		this(sources, state, saver, worker, worker, edt);
+	}
+
+	/**
+	 * {@code worker} runs edits, undos and background tasks in order; {@code loads} runs reads (may be a pool, a key
+	 * never has two loads in flight).
+	 */
+	public SidebarController(SidebarSources sources, SidebarViewState state, Consumer<SidebarViewState> saver,
+		Executor worker, Executor loads, Executor edt)
+	{
 		this.sources = sources;
 		this.state = state;
 		this.saver = saver == null ? s -> { } : saver;
 		this.worker = worker;
+		this.loads = loads;
 		this.edt = edt;
+	}
+
+	/** Drops every result still being read (they are read again): call when the data behind the views changes owner. */
+	public void invalidate()
+	{
+		generation.incrementAndGet();
 	}
 
 	public SidebarSources sources()
@@ -124,8 +151,10 @@ public class SidebarController
 			}
 			running.put(key, true);
 		}
-		worker.execute(() ->
+		loads.execute(() ->
 		{
+			long gen = generation.get();
+			AccountScope asked = scope();
 			T result = null;
 			Throwable error = null;
 			try
@@ -141,9 +170,11 @@ public class SidebarController
 			boolean ok = error == null;
 			edt.execute(() ->
 			{
+				// the scope or the data owner changed while this was read: never show it under the new label
+				boolean stale = gen != generation.get() || !Objects.equals(asked, scope());
 				try
 				{
-					if (ok)
+					if (ok && !stale)
 					{
 						timed(key, () -> apply.accept(r));
 					}
@@ -155,6 +186,10 @@ public class SidebarController
 					{
 						running.put(key, false);
 						again = pending.remove(key);
+					}
+					if (again == null && stale)
+					{
+						again = task;
 					}
 					if (again != null)
 					{

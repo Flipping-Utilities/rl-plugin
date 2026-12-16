@@ -84,10 +84,14 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 
 ## Threading
 
-- **One worker thread** (`flipping-sidebar`) runs every source call. The EDT only binds immutable snapshots to
-  components.
+- **Worker threads.** Reads (`SidebarController.load`) run on a two-thread pool (`flipping-sidebar-read-N`), so a slow
+  item page or custom range doesn't hold up the next read. Edits run on `flipping-sidebar`. The EDT only binds
+  immutable snapshots to components.
 - **Coalesced loads.** `SidebarController.load(key, …)` coalesces per key, so a burst of updates queues at most one
   rerun per screen.
+- **Stale results.** Each load records the account scope and a generation. The EDT drops a result whose scope changed
+  while it was read, or one read before a ledger snapshot (`invalidate()`), then reads again. After a restart, a slow
+  read for the previous account can't show under the new account's label.
 - **Edits.** Edits run on the worker. The toast and the refresh then happen on the EDT.
 - **Polling.** A 1 s Swing timer runs only while the panel is showing. It compares `sources.version` and refreshes the
   visible screen when the data changed, and also once a minute so relative times stay current.

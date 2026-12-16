@@ -82,6 +82,8 @@ public final class Ledger
 
 	private final Map<String, TradeRecord> trades = new HashMap<>();
 	private final Map<String, Src> srcs = new HashMap<>();
+	/** One instance per account id: every source keeps its account, ~25k open lots on a large history (perf follow-up). */
+	private final Map<String, String> accountIds = new HashMap<>();
 	private final Map<String, Book> books = new HashMap<>();
 	/** Active transactions by id. */
 	private final Map<String, Tx> active = new LinkedHashMap<>();
@@ -368,7 +370,7 @@ public final class Ledger
 		long created = t != null ? t.getCreatedAt() : f.getAtMin();
 		boolean inflow = f.isBuy();
 		OKey key = new OKey(f.orderTime(), inflow ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
-		Src s = new Src(ref, f.getTradeId(), true, f.getAccount(), f.getItemId(), inflow, f.getQty(), f.getSpent(),
+		Src s = new Src(ref, f.getTradeId(), true, accountId(f.getAccount()), f.getItemId(), inflow, f.getQty(), f.getSpent(),
 			f.tax(), key, f.getAtMax(), arrivedAt, f.getQuality(), null, null);
 		s.usable = tradeUsable(f.getTradeId()) && !frozen(s);
 		addFact(s);
@@ -425,7 +427,7 @@ public final class Ledger
 	{
 		boolean inflow = m.isInflow();
 		OKey key = new OKey(m.getAt(), inflow ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
-		Src s = new Src(m.ref(), m.getId(), false, m.getAccount(), m.getItemId(), inflow, Math.abs(m.getQty()),
+		Src s = new Src(m.ref(), m.getId(), false, accountId(m.getAccount()), m.getItemId(), inflow, Math.abs(m.getQty()),
 			m.getValue(), 0, key, m.getAt(), arrivedAt, null, m.getType(), m);
 		s.usable = !frozen(s);
 		return s;
@@ -3227,10 +3229,16 @@ public final class Ledger
 	/** Open units (holdings): one entry per run of the same source and pool. */
 	public List<OpenUnits> openLots()
 	{
+		return openLots(null);
+	}
+
+	/** {@link #openLots()} of some items only (null = every item). */
+	public List<OpenUnits> openLots(Set<Integer> items)
+	{
 		List<OpenUnits> out = new ArrayList<>();
 		for (Src s : srcs.values())
 		{
-			if (!s.inflow || !s.usable)
+			if (!s.inflow || !s.usable || (items != null && !items.contains(s.item)))
 			{
 				continue;
 			}
@@ -3720,8 +3728,18 @@ public final class Ledger
 		String id = Refs.id(ref);
 		int seq = fill ? Refs.seq(ref) : 0;
 		OKey key = new OKey(orderTime, inflow ? OKey.INFLOW : OKey.OUTFLOW, tieCreated, id, seq);
-		return new Src(ref, id, fill, account, item, inflow, qty, total, tax, key, orderTime, 0, null,
+		return new Src(ref, id, fill, accountId(account), item, inflow, qty, total, tax, key, orderTime, 0, null,
 			fill ? null : MovementKind.OTHER, null);
+	}
+
+	private String accountId(String account)
+	{
+		if (account == null)
+		{
+			return null;
+		}
+		String known = accountIds.putIfAbsent(account, account);
+		return known != null ? known : account;
 	}
 
 	private void placeStub(Src s)

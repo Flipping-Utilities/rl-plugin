@@ -25,13 +25,26 @@ public final class AtomicFiles
 
 	public static void write(Filepath dir, String name, byte[] data) throws IOException
 	{
+		write(dir, name, data, true);
+	}
+
+	/**
+	 * @param durable fsync the temporary file before the replace. Without it the replace is still atomic and survives a
+	 * crash of the process (the bytes are in the OS cache), but a power loss may leave the previous version, or a file
+	 * that doesn't parse: only for files rebuilt or reconciled on start (slots.json).
+	 */
+	public static void write(Filepath dir, String name, byte[] data, boolean durable) throws IOException
+	{
 		Filepath target = dir.joinSegment(name);
 		Filepath tmp = dir.joinSegment(name + TMP_SUFFIX);
 		try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
 			StandardOpenOption.TRUNCATE_EXISTING))
 		{
 			writeFully(ch, ByteBuffer.wrap(data));
-			ch.force(true);
+			if (durable)
+			{
+				ch.force(true);
+			}
 		}
 		catch (IOException e)
 		{

@@ -488,6 +488,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot doOpen() throws IOException
 	{
+		invalidatePositions();
 		hot = newLedger();
 		index = new IndexMath.Acc();
 		choices.clear();
@@ -652,6 +653,7 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	private void rebuildCluster(Set<String> seed) throws IOException
 	{
+		invalidatePositions();
 		Set<String> accts = new LinkedHashSet<>();
 		Set<String> todo = new LinkedHashSet<>(seed);
 		Set<Integer> items = new TreeSet<>();
@@ -759,6 +761,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Forgets everything the hot state holds for some accounts (before rescanning their journals). */
 	private void dropAccountState(Set<String> accts)
 	{
+		invalidatePositions();
 		Set<String> scopes = new HashSet<>();
 		for (String a : accts)
 		{
@@ -950,10 +953,13 @@ public final class LedgerEngine implements AutoCloseable
 					int[] tags = itemsOf(r, hot, null);
 					pending.add(StoredRecord.of(at, tags, r));
 					noteTie(r, tags);
+					touched(tags);
 					Map<String, int[]> voided = voidedItems(hot);
 					for (LedgerRecord o : out)
 					{
-						pending.add(StoredRecord.of(at, itemsOf(o, hot, voided), o));
+						int[] oi = itemsOf(o, hot, voided);
+						touched(oi);
+						pending.add(StoredRecord.of(at, oi, o));
 					}
 					continue;
 				}
@@ -1255,6 +1261,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Replaces the hot ledger's books (and index rows) for a component with the component ledger's state. */
 	private void reseed(Comp c)
 	{
+		invalidatePositions();
 		Set<String> scopes = new HashSet<>();
 		for (String a : c.accounts)
 		{
@@ -1334,6 +1341,7 @@ public final class LedgerEngine implements AutoCloseable
 	private Preview doCommands(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint,
 		Map<String, String> remote) throws IOException
 	{
+		invalidatePositions();
 		Set<String> accts = cluster(Collections.singleton(account));
 		Set<Integer> items = new TreeSet<>();
 		List<int[]> recItems = new ArrayList<>(rs.size());
@@ -1994,38 +2002,170 @@ public final class LedgerEngine implements AutoCloseable
 
 	// ================================================================== snapshot and reports
 
+	/**
+	 * Open lots per account and item as of the last snapshot, with their aggregates (held, cost, unknown-cost units,
+	 * held since, units per pool). Rebuilding them from every open lot of the hot ledger took ~35 ms on the largest
+	 * corpus history (26k lots, sorted) after every command, most of the ledger thread's time per trade (perf
+	 * follow-up). The in-order hot path only changes the books of the items it journals, so the next snapshot redoes
+	 * those items only; anything else (open, rebuild, recalculation, reseed) drops the cache and the next snapshot
+	 * redoes everything.
+	 */
+	private Map<String, Map<Integer, OpenAgg>> openCache;
+	private final Set<Integer> openDirty = new HashSet<>();
+
+	private static final class OpenAgg
+	{
+		final List<Ledger.OpenUnits> lots = new ArrayList<>();
+		/** held, cost, unknown-cost units, held since, then units per pool (flip, merch, personal). */
+		final long[] a = {0, 0, 0, Long.MAX_VALUE, 0, 0, 0};
+		/** Units and known value per pool (every pool, by ordinal), for the holdings. */
+		final long[] byPool = new long[POOLS.length * 2];
+	}
+
+	private static final Pool[] POOLS = Pool.values();
+
+	private void invalidatePositions()
+	{
+		openCache = null;
+		openDirty.clear();
+	}
+
+	private void touched(int[] items)
+	{
+		if (openCache != null)
+		{
+			for (int i : items)
+			{
+				openDirty.add(i);
+			}
+		}
+	}
+
+	private static final Comparator<Ledger.OpenUnits> LOT_ORDER = Comparator.comparingLong((Ledger.OpenUnits u) -> u.orderTime)
+		.thenComparing(u -> u.ref).thenComparingLong(u -> u.from);
+
+	private static void addLot(Map<String, Map<Integer, OpenAgg>> m, Ledger.OpenUnits u)
+	{
+		OpenAgg g = m.computeIfAbsent(u.account, k -> new TreeMap<>()).computeIfAbsent(u.itemId, k -> new OpenAgg());
+		long[] a = g.a;
+		Long v = u.value();
+		a[0] += u.qty();
+		if (v == null)
+		{
+			a[2] += u.qty();
+		}
+		else
+		{
+			a[1] += v;
+		}
+		a[3] = Math.min(a[3], u.orderTime);
+		int p = u.pool == null ? 0 : u.pool.ordinal();
+		a[4 + Math.min(p, 2)] += u.qty();
+		int hp = (u.pool == null ? Pool.FLIP : u.pool).ordinal();
+		g.byPool[2 * hp] += u.qty();
+		g.byPool[2 * hp + 1] += v == null ? 0 : v;
+		g.lots.add(u);
+	}
+
+	/** The open lots per account and item, from the cache when only some items changed since the last snapshot. */
+	private Map<String, Map<Integer, OpenAgg>> openByPosition()
+	{
+		if (openCache == null)
+		{
+			List<Ledger.OpenUnits> open = hot.openLots();
+			open.sort(LOT_ORDER);
+			Map<String, Map<Integer, OpenAgg>> m = new TreeMap<>();
+			for (Ledger.OpenUnits u : open)
+			{
+				addLot(m, u);
+			}
+			openCache = m;
+		}
+		else if (!openDirty.isEmpty())
+		{
+			for (Map<Integer, OpenAgg> byItem : openCache.values())
+			{
+				byItem.keySet().removeAll(openDirty);
+			}
+			List<Ledger.OpenUnits> open = hot.openLots(openDirty);
+			open.sort(LOT_ORDER);
+			for (Ledger.OpenUnits u : open)
+			{
+				addLot(openCache, u);
+			}
+			openCache.values().removeIf(Map::isEmpty);
+			if (CHECK_SNAPSHOTS)
+			{
+				checkOpenCache();
+			}
+		}
+		openDirty.clear();
+		return openCache;
+	}
+
+	/** Tests: every incremental snapshot is compared with one rebuilt from every open lot. */
+	static final boolean CHECK_SNAPSHOTS = Boolean.getBoolean("flipping.v2.checkSnapshots");
+
+	private void checkOpenCache()
+	{
+		List<Ledger.OpenUnits> open = hot.openLots();
+		open.sort(LOT_ORDER);
+		Map<String, Map<Integer, OpenAgg>> full = new TreeMap<>();
+		for (Ledger.OpenUnits u : open)
+		{
+			addLot(full, u);
+		}
+		String a = describe(full), b = describe(openCache);
+		if (!a.equals(b))
+		{
+			throw new IllegalStateException("incremental snapshot differs from a full one:\n" + b + "\nvs\n" + a);
+		}
+	}
+
+	private static String describe(Map<String, Map<Integer, OpenAgg>> m)
+	{
+		StringBuilder sb = new StringBuilder();
+		m.forEach((acct, items) -> items.forEach((item, g) ->
+		{
+			sb.append(acct).append('#').append(item).append(Arrays.toString(g.a));
+			for (Ledger.OpenUnits u : g.lots)
+			{
+				sb.append(' ').append(u.ref).append('[').append(u.from).append(',').append(u.to).append(')').append(u.pool)
+					.append('@').append(u.availableAt);
+			}
+			sb.append('\n');
+		}));
+		return sb.toString();
+	}
+
 	private LedgerSnapshot publish()
 	{
 		long now = now();
 		Map<String, Map<Integer, LedgerPosition.LedgerPositionBuilder>> pos = new TreeMap<>();
 		Map<String, Map<Integer, long[]>> agg = new HashMap<>();
 		Map<String, Map<Pool, long[]>> holdings = new TreeMap<>();
-		List<Ledger.OpenUnits> open = hot.openLots();
-		open.sort(Comparator.comparingLong((Ledger.OpenUnits u) -> u.orderTime).thenComparing(u -> u.ref).thenComparingLong(u -> u.from));
-		for (Ledger.OpenUnits u : open)
+		for (Map.Entry<String, Map<Integer, OpenAgg>> ae : openByPosition().entrySet())
 		{
-			LedgerPosition.LedgerPositionBuilder b = pos.computeIfAbsent(u.account, k -> new TreeMap<>())
-				.computeIfAbsent(u.itemId, k -> LedgerPosition.builder().accountId(u.account).itemId(u.itemId));
-			long[] a = agg.computeIfAbsent(u.account, k -> new HashMap<>()).computeIfAbsent(u.itemId,
-				k -> new long[]{0, 0, 0, Long.MAX_VALUE, 0, 0, 0});
-			Long v = u.value();
-			a[0] += u.qty();
-			if (v == null)
+			String account = ae.getKey();
+			for (Map.Entry<Integer, OpenAgg> ie : ae.getValue().entrySet())
 			{
-				a[2] += u.qty();
+				int itemId = ie.getKey();
+				OpenAgg g = ie.getValue();
+				pos.computeIfAbsent(account, k -> new TreeMap<>()).put(itemId,
+					LedgerPosition.builder().accountId(account).itemId(itemId).openLots(Collections.unmodifiableList(g.lots)));
+				agg.computeIfAbsent(account, k -> new HashMap<>()).put(itemId, g.a);
+				for (int p = 0; p < POOLS.length; p++)
+				{
+					if (g.byPool[2 * p] == 0 && g.byPool[2 * p + 1] == 0)
+					{
+						continue;
+					}
+					long[] h = holdings.computeIfAbsent(account, k -> new EnumMap<>(Pool.class))
+						.computeIfAbsent(POOLS[p], k -> new long[2]);
+					h[0] += g.byPool[2 * p];
+					h[1] += g.byPool[2 * p + 1];
+				}
 			}
-			else
-			{
-				a[1] += v;
-			}
-			a[3] = Math.min(a[3], u.orderTime);
-			int p = u.pool == null ? 0 : u.pool.ordinal();
-			a[4 + Math.min(p, 2)] += u.qty();
-			b.openLot(u);
-			long[] h = holdings.computeIfAbsent(u.account, k -> new EnumMap<>(Pool.class))
-				.computeIfAbsent(u.pool == null ? Pool.FLIP : u.pool, k -> new long[2]);
-			h[0] += u.qty();
-			h[1] += v == null ? 0 : v;
 		}
 		// per account: one account's position never shows another account's last sale
 		Map<String, Map<Integer, TransactionRecord>> lastByItem = new HashMap<>();
@@ -2229,7 +2369,7 @@ public final class LedgerEngine implements AutoCloseable
 				Map<String, Integer> loadedItem = new HashMap<>();
 				for (String acct : accts == null ? accounts : accts)
 				{
-					store.loadMonths(acct, IndexMath.yearMonth(m), IndexMath.yearMonth(IndexMath.epochMonth(now())), s -> {
+					store.loadSettling(acct, IndexMath.yearMonth(m), IndexMath.yearMonth(IndexMath.epochMonth(now())), a, b, s -> {
 						if (s.getRecord() instanceof TransactionRecord)
 						{
 							TransactionRecord x = (TransactionRecord) s.getRecord();

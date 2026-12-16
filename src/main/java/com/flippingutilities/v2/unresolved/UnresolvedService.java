@@ -189,7 +189,10 @@ public final class UnresolvedService implements AutoCloseable
 	// ------------------------------------------------------------------ detector-thread state
 	private final Map<String, List<Suggestion>> phase1 = new HashMap<>();
 	private List<Suggestion> phase2 = Collections.emptyList();
-	private final Map<String, Long> legacyUntil = new HashMap<>();
+	/** Phase 1's claims as of the last phase 2 (any thread: {@link #full} rescans a stale suggestion with them). */
+	private volatile List<Suggestion.Claim> lastClaims = Collections.emptyList();
+	/** Shared with the Detectors built off the detector thread to get deferred records back ({@link #full}). */
+	private final Map<String, Long> legacyUntil = new ConcurrentHashMap<>();
 	private Map<String, Long> signatures = new HashMap<>();
 	private boolean fullDone;
 	/** Items a detector failed on (skipped), since start. */
@@ -292,7 +295,7 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			for (int item : e.getValue())
 			{
-				phase1.put(e.getKey() + "|" + item, scan(d, e.getKey(), item));
+				phase1.put(e.getKey() + "|" + item, slim(scan(d, e.getKey(), item)));
 				n++;
 			}
 		}
@@ -375,7 +378,7 @@ public final class UnresolvedService implements AutoCloseable
 				String k = e.getKey() + "|" + item;
 				if (e.getValue().contains(item))
 				{
-					phase1.put(k, scan(d, e.getKey(), item));
+					phase1.put(k, slim(scan(d, e.getKey(), item)));
 				}
 				else
 				{
@@ -394,7 +397,91 @@ public final class UnresolvedService implements AutoCloseable
 		submit(this::fullPass);
 	}
 
+	/**
+	 * Pre-2.0 backlog suggestions are listed and counted, rarely answered one by one: their choices are kept without
+	 * the records an answer writes (a large history has thousands, with several decisions per lot: W3 measured 34 MB
+	 * of suggestions on the largest corpus history). {@link #full} rescans the item when an answer needs them.
+	 * Suggestions of the 2.0 era keep everything.
+	 */
+	static List<Suggestion> slim(List<Suggestion> found)
+	{
+		List<Suggestion> out = null;
+		for (int i = 0; i < found.size(); i++)
+		{
+			Suggestion s = found.get(i);
+			if (s.isLive())
+			{
+				continue;
+			}
+			List<Choice> choices = new ArrayList<>(s.getChoices().size());
+			boolean changed = false;
+			for (Choice c : s.getChoices())
+			{
+				Choice d = c.deferRecords();
+				changed |= d != c;
+				choices.add(d);
+			}
+			if (!changed)
+			{
+				continue;
+			}
+			if (out == null)
+			{
+				out = new ArrayList<>(found);
+			}
+			out.set(i, s.toBuilder().clearChoices().choices(choices).build());
+		}
+		return out == null ? found : out;
+	}
+
+	/**
+	 * The suggestion with the records of every choice: a slimmed backlog suggestion is found again by rescanning its
+	 * item against the current ledger. Null when the rescan no longer finds it (the ledger changed since the view).
+	 */
+	Suggestion full(Suggestion s)
+	{
+		if (s == null || s.getChoices().stream().noneMatch(Choice::isDeferred))
+		{
+			return s;
+		}
+		Detectors d = detectors(engine.snapshot());
+		List<Suggestion> again;
+		if (Det.STALE.equals(s.getDetector()))
+		{
+			again = d.stale(lastClaims, s.getAccount(), s.getItemId());
+		}
+		else
+		{
+			again = d.scanItem(s.getAccount(), s.getItemId());
+		}
+		for (Suggestion x : again)
+		{
+			if (x.getKey().equals(s.getKey()))
+			{
+				return x;
+			}
+		}
+		return null;
+	}
+
 	private void phase2(Detectors d)
+	{
+		List<Suggestion.Claim> claims = Collections.unmodifiableList(claims());
+		lastClaims = claims;
+		try
+		{
+			phase2 = slim(d.stale(claims));
+		}
+		catch (RuntimeException e)
+		{
+			scanErrors++;
+			log.warn("unresolved: the long-held pass failed; skipped", e);
+			phase2 = Collections.emptyList();
+		}
+	}
+
+	/** What phase 1's suggestions claim (units the stale detector leaves to them). */
+	private List<Suggestion.Claim> claims()
 	{
 		List<Suggestion.Claim> claims = new ArrayList<>();
 		for (List<Suggestion> l : phase1.values())
@@ -404,16 +491,7 @@ public final class UnresolvedService implements AutoCloseable
 				claims.addAll(s.getClaims());
 			}
 		}
-		try
-		{
-			phase2 = d.stale(claims);
-		}
-		catch (RuntimeException e)
-		{
-			scanErrors++;
-			log.warn("unresolved: the long-held pass failed; skipped", e);
-			phase2 = Collections.emptyList();
-		}
+		return claims;
 	}
 
 	/**
@@ -851,6 +929,11 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return new Plan(null, null, null, "Already sorted out", null);
 		}
+		s = full(s);
+		if (s == null)
+		{
+			return new Plan(null, null, null, "This changed. Look at it again", null);
+		}
 		return plan(s, choiceId, input, origin, pinned);
 	}
 
@@ -860,8 +943,14 @@ public final class UnresolvedService implements AutoCloseable
 		return plan(s, choiceId, input, origin, pinned, opt.getIds());
 	}
 
+	/** A plan needs the records of the choice: a slimmed backlog suggestion is found again first ({@link #full}). */
 	private Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned, Supplier<String> ids)
 	{
+		s = full(s);
+		if (s == null)
+		{
+			return new Plan(null, null, null, "This changed. Look at it again", null);
+		}
 		String key = s.getKey();
 		Choice c = s.choice(choiceId);
 		if (c == null)
@@ -1363,7 +1452,12 @@ public final class UnresolvedService implements AutoCloseable
 				continue;
 			}
 			asked++;
-			Choice c = s.choice(choice);
+			Suggestion fs = full(s);
+			if (fs == null)
+			{
+				continue;
+			}
+			Choice c = fs.choice(choice);
 			if (c != null && Det.RECIPE.equals(c.getId()) && !c.getRecords().isEmpty())
 			{
 				DecisionRecord d = (DecisionRecord) c.getRecords().get(0);
@@ -1378,7 +1472,8 @@ public final class UnresolvedService implements AutoCloseable
 				long units = s.getQty() - have;
 				leftover.put(lk, makes > units ? makes - units : 0);
 			}
-			Plan p = plan(s, choice, null, Origin.BULK, false);
+			Plan p = view.get(s.getKey()) == null ? new Plan(null, null, null, "Already sorted out", null)
+				: plan(fs, choice, null, Origin.BULK, false);
 			if (p.getError() != null)
 			{
 				continue;
