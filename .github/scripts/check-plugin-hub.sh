@@ -26,7 +26,12 @@ finish() {
   done
   python3 "$script_dir/plugin-hub-summary.py" "$output_dir" "$status"
   if [[ "$status" -ne 0 && "${GITHUB_ACTIONS:-}" == true ]]; then
-    echo '::error title=Plugin Hub check failed::RuneLite packaging failed. See the job summary and plugin-hub-check artifact for details.'
+    reason='RuneLite packaging failed.'
+    if [[ -s "$output_dir/failure-reason.txt" ]]; then
+      # Escape the annotation data so packager text can't end the message or start a new command.
+      reason="$(sed -e 's/%/%25/g' -e 's/\r/%0D/g' "$output_dir/failure-reason.txt" | awk 'BEGIN { ORS = "%0A" } { print }')"
+    fi
+    echo "::error title=Plugin Hub check failed::${reason} See the job summary and plugin-hub-check artifact for details."
   fi
   exit "$status"
 }

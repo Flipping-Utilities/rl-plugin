@@ -172,7 +172,9 @@ public class DataHandler {
         log.debug("Loading data on startup");
         backupCheckpoints = plugin.tradePersister.fetchBackupCheckpoints();
         accountWideData = fetchAccountWideData();
-        plugin.getRecipeHandler().setLocalRecipes(accountWideData.getLocalRecipes());
+        if (plugin.getRecipeHandler().loadCustomRecipes(accountWideData)) {
+            accountWideDataChanged = true;
+        }
         accountSpecificData = fetchAndPrepareAllAccountData();
         backupAllAccountData();
     }
@@ -277,7 +279,9 @@ public class DataHandler {
     // Used by other components to set accountWideData on DataHandler
     public void loadAccountWideData() {
         accountWideData = fetchAccountWideData();
-        plugin.getRecipeHandler().setLocalRecipes(accountWideData.getLocalRecipes());
+        if (plugin.getRecipeHandler().loadCustomRecipes(accountWideData)) {
+            accountWideDataChanged = true;
+        }
     }
     
     // Used by other components to set account data on DataHandler

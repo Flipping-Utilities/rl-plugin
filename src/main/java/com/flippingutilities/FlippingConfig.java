@@ -34,6 +34,7 @@ import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.ConfigSection;
+import com.flippingutilities.v2.privacy.OsrsCloudAccess;
 import net.runelite.client.config.Range;
 import net.runelite.client.config.Units;
 import net.runelite.client.ui.ColorScheme;
@@ -286,6 +287,26 @@ public interface FlippingConfig extends Config
 	)
 	default SortDirection defaultRecipeSortDirection() {
 		return SortDirection.ASCENDING;
+	}
+
+	@ConfigSection(
+			name = "Privacy & sync",
+			description = "Which optional requests the plugin makes to osrs.cloud",
+			position = 115
+	)
+	String privacySection = "privacySection";
+
+	@ConfigItem(
+			keyName = OsrsCloudAccess.CONFIG_KEY,
+			name = "Allow osrs.cloud requests without login",
+			description = "Let the plugin download data from osrs.cloud, such as recipe updates from assets.osrs.cloud, even when"
+				+ " you are not logged in to osrs.cloud. Off: only logged-in users make these requests; everyone else uses the"
+				+ " data built into the plugin",
+			section = privacySection,
+			position = 1
+	)
+	default boolean allowOsrsCloudWithoutLogin() {
+		return false;
 	}
 
 	@ConfigSection(
