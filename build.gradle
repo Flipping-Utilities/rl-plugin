@@ -49,6 +49,10 @@ tasks.register('runPlugin', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.PluginRunner'
     jvmArgs "-ea"
+    // -PrlHome=<dir>: run RuneLite on a throwaway home (<dir>/.runelite), never the real profile
+    if (project.hasProperty('rlHome')) {
+        jvmArgs "-Duser.home=" + project.property('rlHome')
+    }
     args "--developer-mode"
 }
 // Opt-in live end-to-end test of the osrs.cloud sync (skipped unless the env vars are set):
