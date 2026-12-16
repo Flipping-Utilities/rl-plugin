@@ -1,0 +1,188 @@
+package com.flippingutilities.v2.ingame;
+
+import com.flippingutilities.v2.live.LiveFormat;
+import com.flippingutilities.v2.live.SlotView;
+import net.runelite.client.ui.FontManager;
+
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.FontMetrics;
+import java.awt.Graphics2D;
+import java.awt.Polygon;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.Stroke;
+
+/**
+ * Draws the per-slot status on top of a GE slot: a state glyph whose <em>shape</em> carries the meaning (so it reads
+ * without colour: check = competitive, down triangle = outbid, pause bars = idle, dot = done) and a footer with the
+ * profit if filled and the time since the last fill. Outbid slots get a "Re-price" tag. Pure drawing.
+ */
+public final class SlotRenderer
+{
+	public static final Color COMPETITIVE = new Color(0x2E, 0xC0, 0x3C);
+	public static final Color OUTBID = new Color(0xE0, 0x30, 0x30);
+	public static final Color IDLE = new Color(0xF0, 0xC0, 0x20);
+	public static final Color DONE = new Color(0x30, 0xA0, 0xE8);
+	static final Color UNKNOWN = new Color(0x90, 0x90, 0x90);
+	static final Color FOOTER_BG = new Color(0, 0, 0, 150);
+	static final int GLYPH = 13;
+	static final int FOOTER_H = 13;
+
+	/** The clickable Re-price tag of a slot (in canvas coordinates), or null. */
+	public static Rectangle repriceBounds(Rectangle slot, SlotView view, long nowMs, long idleMs)
+	{
+		if (view.state(nowMs, idleMs) != SlotView.State.OUTBID || view.getRepricePrice() == null)
+		{
+			return null;
+		}
+		int w = 44;
+		return new Rectangle(slot.x + slot.width - w - 4, footerY(slot), w, FOOTER_H - 1);
+	}
+
+	static int footerY(Rectangle slot)
+	{
+		return slot.y + slot.height - FOOTER_H - 3;
+	}
+
+	private SlotRenderer()
+	{
+	}
+
+	public static Color colorOf(SlotView.State state)
+	{
+		switch (state)
+		{
+			case COMPETITIVE:
+				return COMPETITIVE;
+			case OUTBID:
+				return OUTBID;
+			case IDLE:
+				return IDLE;
+			case DONE:
+				return DONE;
+			default:
+				return UNKNOWN;
+		}
+	}
+
+	/**
+	 * @param showFooter draw the footer (profit if filled + time since last fill)
+	 * @param armed      the slot's Re-price was clicked and waits for Modify offer
+	 * @param hoverReprice the mouse is over the Re-price tag
+	 */
+	public static void draw(Graphics2D g, Rectangle slot, SlotView view, long nowMs, long idleMs, boolean showFooter,
+							boolean armed, boolean hoverReprice)
+	{
+		SlotView.State state = view.state(nowMs, idleMs);
+		if (state == SlotView.State.EMPTY)
+		{
+			return;
+		}
+		Object aa = g.getRenderingHint(RenderingHints.KEY_ANTIALIASING);
+		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+		glyph(g, slot.x + slot.width - GLYPH - 5, slot.y + 4, state);
+		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, aa);
+
+		if (!showFooter)
+		{
+			return;
+		}
+		g.setFont(FontManager.getRunescapeSmallFont());
+		FontMetrics fm = g.getFontMetrics();
+		int fy = footerY(slot);
+		g.setColor(FOOTER_BG);
+		g.fillRect(slot.x + 3, fy, slot.width - 6, FOOTER_H);
+		int baseline = fy + FOOTER_H - 2;
+
+		String left;
+		Color leftColor;
+		switch (state)
+		{
+			case OUTBID:
+				left = "▼ " + LiveFormat.gp(view.getOutbidBy());
+				leftColor = OUTBID;
+				break;
+			case DONE:
+				left = "collect";
+				leftColor = DONE;
+				break;
+			default:
+				if (view.getProfitIfFilled() != null)
+				{
+					left = LiveFormat.signedGp(view.getProfitIfFilled());
+					leftColor = view.getProfitIfFilled() >= 0 ? StripRenderer.PROFIT : StripRenderer.LOSS;
+				}
+				else
+				{
+					left = view.getProfitUnknownReason() == null ? LiveFormat.UNKNOWN : view.getProfitUnknownReason();
+					leftColor = StripRenderer.MUTED;
+				}
+		}
+		StripRenderer.shadowText(g, left, slot.x + 6, baseline, leftColor);
+
+		Rectangle tag = repriceBounds(slot, view, nowMs, idleMs);
+		if (tag != null)
+		{
+			g.setColor(armed ? StripRenderer.CHIP_SELECTED : hoverReprice ? StripRenderer.CHIP_BG_HOVER : StripRenderer.CHIP_BG);
+			g.fillRect(tag.x, tag.y, tag.width, tag.height);
+			g.setColor(armed ? Color.BLACK : StripRenderer.CHIP_SELECTED);
+			g.drawRect(tag.x, tag.y, tag.width - 1, tag.height - 1);
+			String label = armed ? "armed" : "Re-price";
+			g.drawString(label, tag.x + (tag.width - fm.stringWidth(label)) / 2, baseline);
+			return;
+		}
+
+		Long since = view.sinceLastActivity(nowMs);
+		String right = state == SlotView.State.DONE ? "" : since == null ? "?" : LiveFormat.duration(since);
+		Color rightColor = state == SlotView.State.IDLE ? IDLE : StripRenderer.MUTED;
+		StripRenderer.shadowText(g, right, slot.x + slot.width - 6 - fm.stringWidth(right), baseline, rightColor);
+	}
+
+	/** The state glyph: a filled disc in the state colour with a shape inside (or the shape itself for outbid). */
+	public static void glyph(Graphics2D g, int x, int y, SlotView.State state)
+	{
+		Color c = colorOf(state);
+		Stroke old = g.getStroke();
+		switch (state)
+		{
+			case OUTBID:
+			{
+				Polygon tri = new Polygon(new int[]{x, x + GLYPH, x + GLYPH / 2}, new int[]{y + 2, y + 2, y + GLYPH}, 3);
+				g.setColor(Color.BLACK);
+				tri.translate(1, 1);
+				g.fillPolygon(tri);
+				tri.translate(-1, -1);
+				g.setColor(c);
+				g.fillPolygon(tri);
+				break;
+			}
+			case IDLE:
+				g.setColor(Color.BLACK);
+				g.fillRect(x + 3, y + 2, 3, GLYPH - 2);
+				g.fillRect(x + 8, y + 2, 3, GLYPH - 2);
+				g.setColor(c);
+				g.fillRect(x + 2, y + 1, 3, GLYPH - 2);
+				g.fillRect(x + 7, y + 1, 3, GLYPH - 2);
+				break;
+			case DONE:
+				g.setColor(Color.BLACK);
+				g.fillOval(x + 3, y + 3, GLYPH - 4, GLYPH - 4);
+				g.setColor(c);
+				g.fillOval(x + 2, y + 2, GLYPH - 4, GLYPH - 4);
+				break;
+			case COMPETITIVE:
+				g.setColor(c);
+				g.fillOval(x, y, GLYPH, GLYPH);
+				g.setColor(Color.WHITE);
+				g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+				g.drawPolyline(new int[]{x + 3, x + 5, x + 10}, new int[]{y + 7, y + 10, y + 3}, 3);
+				break;
+			default:
+				g.setColor(c);
+				g.drawOval(x + 1, y + 1, GLYPH - 2, GLYPH - 2);
+				g.drawString("?", x + 4, y + GLYPH - 2);
+		}
+		g.setStroke(old);
+	}
+}
