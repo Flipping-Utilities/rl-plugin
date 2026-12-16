@@ -48,8 +48,12 @@ public interface SidebarActions
 
 	ActionResult acceptAllSure(AccountScope scope);
 
-	/** @param always "Always do this…": also a rule for future trades */
-	ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, boolean always);
+	/**
+	 * @param input  what the user typed for choices that need it ("Enter what it cost…": a gp amount such as "1.4b";
+	 *               "From another account…": an account name), else null
+	 * @param always "Always do this…": also a rule for future trades
+	 */
+	ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, String input, boolean always);
 
 	/** Null when the sale can't change pairing. */
 	SwapPreview previewSwap(AccountScope scope, int itemId, String historyKey);

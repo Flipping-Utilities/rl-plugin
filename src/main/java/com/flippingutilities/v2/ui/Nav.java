@@ -1,0 +1,24 @@
+package com.flippingutilities.v2.ui;
+
+/** Navigation between the sidebar's views: two tabs, and drill-ins that always have a back. */
+public interface Nav
+{
+	void showTab(String tab);
+
+	void openItem(int itemId, String name);
+
+	void openHoldings();
+
+	void openUnresolved();
+
+	void openUnresolvedDetail(String key);
+
+	void openSwap(int itemId, String itemName, String historyKey);
+
+	void openAbout();
+
+	void back();
+
+	/** A plain message toast (no undo). */
+	void say(String message);
+}
