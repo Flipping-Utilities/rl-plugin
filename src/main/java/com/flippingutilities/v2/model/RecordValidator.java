@@ -212,7 +212,10 @@ public final class RecordValidator
 				break;
 			case WRITEOFF:
 				check(p, !x.getInputs().isEmpty(), "a writeoff has inputs");
-				check(p, x.getOutputs().isEmpty(), "a writeoff has no outputs");
+				for (Leg l : x.getOutputs())
+				{
+					check(p, Refs.isMovement(l.getRef()), "writeoff outputs can only be outflow movements: " + l);
+				}
 				check(p, x.getWriteoffMode() != null, "writeoffMode is required");
 				check(p, x.getProceeds() != null && x.getProceeds() == 0 && x.getTax() == 0, "a writeoff has proceeds 0 and no tax");
 				break;

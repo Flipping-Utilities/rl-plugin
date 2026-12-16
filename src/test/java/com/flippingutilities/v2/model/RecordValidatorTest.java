@@ -63,6 +63,10 @@ public class RecordValidatorTest
 		invalid(Samples.writeoff(WriteoffMode.LOSS).toBuilder().profit(0L).build(), "profit 0 != ");
 		invalid(Samples.writeoff(WriteoffMode.CLOSE).toBuilder().profit(-5_000L).build(), "writeoff close: profit 0");
 		invalid(Samples.writeoff(WriteoffMode.LOSS).toBuilder().writeoffMode(null).build(), "writeoffMode is required");
+		invalid(Samples.writeoff(WriteoffMode.LOSS).toBuilder().output(Leg.of("f:s1:0", 0, 1)).build(),
+			"writeoff outputs can only be outflow movements");
+		assertEquals("[]", RecordValidator.problems(Samples.writeoff(WriteoffMode.LOSS).toBuilder()
+			.output(Leg.of("m:dropped", 0, 1)).build()).toString());
 		// unknown cost: a loss is unknown, a close is still 0
 		assertEquals("[]", RecordValidator.problems(Samples.writeoff(WriteoffMode.LOSS).toBuilder().cost(null)
 			.profit(null).build()).toString());

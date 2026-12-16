@@ -328,7 +328,7 @@ public class LedgerFixturesTest
 		{
 			assertEquals(where + ": cost = input shares", cost, x.getCost());
 		}
-		if (!x.getOutputs().isEmpty())
+		if (!x.getOutputs().isEmpty() && x.getType() != TxKind.WRITEOFF)
 		{
 			assertEquals(where + ": proceeds = output shares", proceeds, x.getProceeds());
 		}
