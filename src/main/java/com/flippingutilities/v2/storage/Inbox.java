@@ -276,14 +276,28 @@ public final class Inbox
 	}
 
 	/**
-	 * Whether there may be something past {@code from}: two stats, no read (the writer checks every account often).
+	 * Whether there may be something past {@code from}: usually one stat, no read (the writer checks every account
+	 * every tick). The player starts a new segment only once the current one is past {@link #ROTATE_BYTES}.
 	 */
 	public boolean hasMore(Pos from) throws IOException
 	{
-		Filepath f = dir.joinSegment(name(from.getSeg()));
-		if (f.exists() && f.size() > from.getOff())
+		long size;
+		try
+		{
+			size = dir.joinSegment(name(from.getSeg())).size();
+		}
+		catch (java.nio.file.NoSuchFileException e)
+		{
+			size = -1;
+		}
+		if (size > from.getOff())
 		{
 			return true;
+		}
+		if (size >= 0 ? size < ROTATE_BYTES : from.getOff() == 0)
+		{
+			// a segment that isn't full, or none yet: the player's next batch goes there (writeSegment)
+			return false;
 		}
 		return dir.joinSegment(name(from.getSeg() + 1)).exists();
 	}

@@ -199,6 +199,53 @@ public class ConcurrencyTest
 		}
 	}
 
+	/**
+	 * The race behind the flaky test above, step by step: another instance appends to a month the holder sealed again
+	 * since that instance last read index.json. It used to measure the merged prefix against its stale index (its
+	 * line landed at a position another line already had, or past lines the holder never followed).
+	 */
+	@Test
+	public void anAppendAfterASealTheAppenderDidntSeeKeepsEveryPosition() throws Exception
+	{
+		Filepath root = tempRoot("reseal");
+		try (AccountStore holder = AccountStore.open(root, ACC, options(clock));
+			AccountStore other = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(holder.tryAcquireLease());
+			holder.appendBatch(Collections.singletonList(new AccountStore.Append(trade("seed", 100, true, 1, 10, AT), AT, null)));
+			assertTrue(holder.seal(JAN));
+			Map<Long, String> followed = new TreeMap<>();
+			holder.loadRecent(3);
+			follow(holder, followed);
+			Map<String, Long> returned = new HashMap<>();
+			for (int i = 0; i < 4; i++)
+			{
+				returned.put("x" + i, other.appendBatch(Collections.singletonList(new AccountStore.Append(
+					trade("x" + i, 100, true, 1, 10, AT + i), AT + i, null))).get(0).getPosition());
+				if (i % 2 == 0)
+				{
+					follow(holder, followed);
+				}
+				assertTrue(holder.seal(JAN));
+			}
+			follow(holder, followed);
+			Map<String, Long> pos = positionsById(holder);
+			assertEquals(5, pos.size());
+			assertEquals("every position distinct", 5, new java.util.HashSet<>(pos.values()).size());
+			for (int i = 0; i < 4; i++)
+			{
+				String id = "x" + i;
+				assertEquals("the appender got " + id + "'s real position", pos.get(id), returned.get(id));
+				assertEquals("followed " + id + " at its final position", pos.get(id),
+					followed.entrySet().stream().filter(e -> e.getValue().equals(id)).map(Map.Entry::getKey)
+						.findFirst().orElse(null));
+			}
+			assertEquals(4, followed.size());
+			assertEquals(0, holder.health().corruptionEvents());
+			assertEquals(0, other.health().corruptionEvents());
+		}
+	}
+
 	private static void follow(AccountStore s, Map<Long, String> followed) throws Exception
 	{
 		for (JournalEntry e : s.poll())

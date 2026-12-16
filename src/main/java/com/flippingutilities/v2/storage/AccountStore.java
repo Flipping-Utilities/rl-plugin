@@ -880,8 +880,10 @@ public final class AccountStore implements AutoCloseable
 			{
 				monthFilesChanged();
 			}
-			if (tailing)
+			if (tailing && !lock.holdsLease(this))
 			{
+				// a store appending without the lease (an older plugin's follower) skips its own lines when it polls;
+				// the lease holder never follows its own journal (skipToEnd before it lets go)
 				synchronized (ownPositions)
 				{
 					if (ownPositions.size() > 100_000)
@@ -1670,11 +1672,18 @@ public final class AccountStore implements AutoCloseable
 				followIndex();
 			}
 		}
-		for (YearMonth m : months())
+		MonthFiles listed = monthFiles();
+		for (YearMonth m : listed.months)
 		{
+			Long tp = tailPos.get(m);
+			MonthIndex known = sealedIndex.get(m);
+			if (tp != null && !listed.plain.contains(m) && known != null && tp >= known.bytes)
+			{
+				// a sealed month nothing was added to (the folder was just listed, the index re-read): no file access
+				continue;
+			}
 			Filepath plain = dir.joinSegment(Months.plainName(m));
 			String name = plain.getFileName();
-			Long tp = tailPos.get(m);
 			List<JournalEntry> buffer = new ArrayList<>();
 			long end;
 			try (AccountLock.Held ignored = lock.shared())
@@ -1684,9 +1693,7 @@ public final class AccountStore implements AutoCloseable
 				if (tp == null && first)
 				{
 					// the first poll only marks where following starts
-					tailPos.put(m, plain.exists() ? base + wholeLinesSize(plain) : scanMonthUnlocked(m, (e, l) ->
-					{
-					}));
+					tailPos.put(m, streamEnd(m, plain));
 					continue;
 				}
 				long from = tp == null ? 0 : tp;
@@ -1712,6 +1719,11 @@ public final class AccountStore implements AutoCloseable
 				}
 				else
 				{
+					if (!plain.exists() && from >= streamEnd(m, plain))
+					{
+						// a sealed month nothing was added to: its length is in the index, no need to read it
+						continue;
+					}
 					// sealed since the last poll: the lines past `from` now start in the sealed file
 					long fromPos = JournalLines.position(m, from);
 					end = scanMonthUnlocked(m, (e, text) ->
@@ -1729,6 +1741,56 @@ public final class AccountStore implements AutoCloseable
 			out.addAll(buffer);
 		}
 		return out;
+	}
+
+	/**
+	 * Following resumes from the journal's current end, without reading what's before it: the writer calls this before
+	 * it lets the lease go (it already applied everything it journaled) and when it takes it (the reopen reads it all).
+	 */
+	public void skipToEnd() throws IOException
+	{
+		tailing = true;
+		if (!holdsLease())
+		{
+			monthFilesChanged();
+		}
+		for (YearMonth m : months())
+		{
+			Filepath plain = dir.joinSegment(Months.plainName(m));
+			try (AccountLock.Held ignored = lock.shared())
+			{
+				followIndex();
+				if (plain.exists() || !tailPos.containsKey(m))
+				{
+					tailPos.put(m, streamEnd(m, plain));
+				}
+			}
+		}
+		synchronized (ownPositions)
+		{
+			ownPositions.clear();
+		}
+	}
+
+	/**
+	 * Stream offset past a month's last whole line, without decoding it: a sealed-only month's length is in its index
+	 * (scanning it would decode, and teach the resolver, the whole month).
+	 */
+	private long streamEnd(YearMonth m, Filepath plain) throws IOException
+	{
+		if (plain.exists())
+		{
+			return streamBase(m, plain) + wholeLinesSize(plain);
+		}
+		Filepath sealed = dir.joinSegment(Months.sealedName(m));
+		MonthIndex idx = sealedIndex.get(m);
+		if (sealed.exists() && describes(idx, sealed))
+		{
+			return idx.bytes;
+		}
+		return scanMonthUnlocked(m, (e, l) ->
+		{
+		});
 	}
 
 	private void follow(YearMonth m, String file, long offset, boolean sealed, String text, List<JournalEntry> buffer)
