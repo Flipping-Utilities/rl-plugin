@@ -43,6 +43,8 @@ public class DerivedState
 		String pool;
 		/** Order time from which the units are available (a0 for buys, a for movements, move time for moved units). */
 		long availableAt;
+		/** The source's own order time (openedAt of the transactions that use it). */
+		long orderTime;
 		/** Source quantity and total (null = unknown cost), so any sub-range's cost is {@code Shares.share}. */
 		long sourceQty;
 		Long sourceTotal;

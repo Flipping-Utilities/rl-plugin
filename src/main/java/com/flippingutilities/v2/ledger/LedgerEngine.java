@@ -1,12 +1,1857 @@
 package com.flippingutilities.v2.ledger;
 
-/** Placeholder: the engine facade (ledger thread, commands, snapshots). Filled in by the following commits. */
-public final class LedgerEngine
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.GroupRecord;
+import com.flippingutilities.v2.model.HeaderRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Leg;
+import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.RecipeNode;
+import com.flippingutilities.v2.model.SuggestionRecord;
+import com.flippingutilities.v2.model.Tax;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.UnknownRecord;
+import com.flippingutilities.v2.model.VoidRecord;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+import lombok.Builder;
+import lombok.Value;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * The ledger engine: one ledger thread is the single writer of a profile's journals; readers get immutable
+ * {@link LedgerSnapshot}s (docs/v2/records.md §15).
+ *
+ * <h3>Memory: hot ledger + component ledgers</h3>
+ * <ul>
+ *   <li>The <b>hot ledger</b> holds only what continuing in order needs: open lots and open shorts (seeded from
+ *   {@code lots.json}), book watermarks, running trades, every choice, and the hot window's transactions as records.
+ *   In-order facts (the normal live case) take its fast path and are journaled with their transactions.</li>
+ *   <li>Anything that needs a recalculation (late data, a decision, a policy, a trade's flags, a movement edit) runs
+ *   on a <b>component ledger</b>: a fresh {@link Ledger} replaying the full history of the affected items (closed under
+ *   the decisions that tie items together, across the accounts of a group), loaded with
+ *   {@link LedgerStore#loadItem}. Its rebuilt transactions adopt the stored ids by content, the command is applied, and
+ *   the hot ledger's books for those items are re-seeded from it. Previews do the same on a ledger that is thrown
+ *   away, so a preview is exactly what an apply journals.</li>
+ *   <li>A full rebuild (no or stale derived state) goes one component at a time, so the peak is one item's history,
+ *   not the account's.</li>
+ * </ul>
+ *
+ * <h3>Threading</h3>
+ * Every command returns a future completed on the ledger thread; listeners are called on it after each publish and
+ * must hand UI work elsewhere. {@link #snapshot()} is safe from any thread.
+ */
+@Slf4j
+public final class LedgerEngine implements AutoCloseable
 {
 	/** Bump when derived state written by an older engine must be rebuilt. */
 	public static final int ENGINE_VERSION = 1;
 
-	private LedgerEngine()
+	private static final String STUB_RECALC = "recalculation on a book seeded";
+
+	@Value
+	@Builder
+	public static class Options
 	{
+		@Builder.Default
+		long autoRematchWindowMs = Ledger.DAY_MS;
+		/** Arrival months kept in memory: the current one and the previous ones (transactions list, trades). */
+		@Builder.Default
+		int hotMonths = 2;
+		@Builder.Default
+		IdSource ids = IdSource.random();
+		@Builder.Default
+		PriceSource prices = PriceSource.NONE;
+		@Builder.Default
+		LongSupplier clock = System::currentTimeMillis;
+		/** Run commands on the caller's thread (tests) instead of the ledger thread. */
+		@Builder.Default
+		boolean inline = false;
+	}
+
+	/** Counters for tests and the debug panel. */
+	public static final class Stats
+	{
+		public long hotCommands;
+		public long componentBuilds;
+		public long componentLines;
+		public long repairs;
+		public long rebuiltAccounts;
+		public long skippedChoices;
+		public long wideCommands;
+	}
+
+	private final LedgerStore store;
+	private final Options opt;
+	private final ExecutorService thread;
+	private final List<Consumer<LedgerSnapshot>> listeners = new CopyOnWriteArrayList<>();
+	private volatile LedgerSnapshot snapshot = LedgerSnapshot.EMPTY;
+	public final Stats stats = new Stats();
+
+	// ------------------------------------------------------------------ ledger-thread state
+
+	private Ledger hot;
+	private IndexMath.Acc index;
+	/** Every choice (d, pol, acct) with its journal account, in arrival order. */
+	private final List<Held> choices = new ArrayList<>();
+	/** Active transactions closed in the hot window, by id. */
+	private final Map<String, TransactionRecord> hotTx = new HashMap<>();
+	private final Map<String, Long> lastPosition = new HashMap<>();
+	private final Set<String> dirty = new HashSet<>();
+	private final List<String> accounts = new ArrayList<>();
+	private long hotStart;
+	private long sessionStart;
+	private long generation;
+
+	private static final class Held
+	{
+		final String account;
+		final StoredRecord line;
+
+		Held(String account, StoredRecord line)
+		{
+			this.account = account;
+			this.line = line;
+		}
+	}
+
+	public LedgerEngine(LedgerStore store, Options options)
+	{
+		this.store = store;
+		this.opt = options;
+		this.thread = options.isInline() ? null : Executors.newSingleThreadExecutor(r -> {
+			Thread t = new Thread(r, "flipping-ledger");
+			t.setDaemon(true);
+			return t;
+		});
+	}
+
+	// ================================================================== public API
+
+	public LedgerSnapshot snapshot()
+	{
+		return snapshot;
+	}
+
+	public void addListener(Consumer<LedgerSnapshot> l)
+	{
+		listeners.add(l);
+	}
+
+	public void removeListener(Consumer<LedgerSnapshot> l)
+	{
+		listeners.remove(l);
+	}
+
+	/**
+	 * Loads the profile: derived state (open lots, index, engine state) plus the hot window, then refreshes the items
+	 * touched by lines journaled after the derived state was saved (a crash, or another device's lines). Accounts
+	 * without usable derived state are rebuilt one component at a time.
+	 */
+	public CompletableFuture<LedgerSnapshot> open()
+	{
+		return run(this::doOpen);
+	}
+
+	/**
+	 * Journals facts (and choices) of an account in order and applies them. Returns the journaled lines (each input
+	 * followed by what the engine derived from it).
+	 */
+	public CompletableFuture<List<StoredRecord>> append(String account, List<? extends LedgerRecord> records)
+	{
+		return run(() -> doAppend(account, records, null, null));
+	}
+
+	/**
+	 * Lines pulled from another device (W7): facts and choices are applied with their original arrival time;
+	 * transactions are re-derived here and adopt the remote ids when the content matches, so both journals converge.
+	 */
+	public CompletableFuture<List<StoredRecord>> appendRemote(String account, List<StoredRecord> lines)
+	{
+		return run(() -> {
+			Map<String, String> remote = new HashMap<>();
+			List<LedgerRecord> recs = new ArrayList<>();
+			List<Long> arrivals = new ArrayList<>();
+			for (StoredRecord s : lines)
+			{
+				if (s.getRecord() instanceof TransactionRecord)
+				{
+					remote.put(Ledger.signature((TransactionRecord) s.getRecord()), ((TransactionRecord) s.getRecord()).getId());
+				}
+				else if (!(s.getRecord() instanceof VoidRecord))
+				{
+					recs.add(s.getRecord());
+					arrivals.add(s.getArrivedAt());
+				}
+			}
+			return doAppend(account, recs, arrivals, remote);
+		});
+	}
+
+	/** What a choice would do, without journaling it. {@code items}: items the choice concerns (UI knows them). */
+	public CompletableFuture<Preview> preview(String account, LedgerRecord choice, int... items)
+	{
+		return run(() -> doCommand(account, choice, now(), false, items, null));
+	}
+
+	/** Applies and journals a choice; the returned preview is what it did. Fails with {@link LedgerException}. */
+	public CompletableFuture<Preview> apply(String account, LedgerRecord choice, int... items)
+	{
+		return run(() -> {
+			Preview p = doCommand(account, choice, now(), true, items, null);
+			publish();
+			return p;
+		});
+	}
+
+	/** Saves derived state of the accounts changed since the last flush. */
+	public CompletableFuture<Void> flush()
+	{
+		return run(() -> {
+			doFlush();
+			return null;
+		});
+	}
+
+	/** Recomputes an account's (cluster's) whole state from its journal, one component at a time. */
+	public CompletableFuture<Void> rebuild(String account)
+	{
+		return run(() -> {
+			rebuildCluster(cluster(Collections.singleton(account)));
+			publish();
+			return null;
+		});
+	}
+
+	/** Totals of {@code [fromMs, toMs)} for the given accounts (null = all), from saved transactions only. */
+	public CompletableFuture<PeriodTotals> totals(long fromMs, long toMs, Set<String> accts)
+	{
+		return run(() -> doTotals(fromMs, toMs, accts));
+	}
+
+	/** Every journal line concerning an item of an account (its group), plus its active transactions. */
+	public CompletableFuture<ItemHistory> itemHistory(String account, int itemId)
+	{
+		return run(() -> {
+			List<StoredRecord> lines = new ArrayList<>();
+			Map<String, TransactionRecord> tx = new LinkedHashMap<>();
+			for (String a : cluster(Collections.singleton(account)))
+			{
+				store.loadItem(a, itemId, s -> {
+					LedgerRecord r = s.getRecord();
+					if (r instanceof TransactionRecord)
+					{
+						tx.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+					}
+					else if (r instanceof VoidRecord)
+					{
+						tx.remove(((VoidRecord) r).getTransactionId());
+					}
+					else
+					{
+						lines.add(s);
+					}
+				});
+			}
+			return new ItemHistory(lines, new ArrayList<>(tx.values()));
+		});
+	}
+
+	@Value
+	public static class ItemHistory
+	{
+		List<StoredRecord> facts;
+		List<TransactionRecord> transactions;
+	}
+
+	@Override
+	public void close()
+	{
+		try
+		{
+			flush().get(60, TimeUnit.SECONDS);
+		}
+		catch (Exception e)
+		{
+			log.warn("ledger flush on close failed", e);
+		}
+		if (thread != null)
+		{
+			thread.shutdown();
+		}
+	}
+
+	private <T> CompletableFuture<T> run(Callable<T> c)
+	{
+		if (thread == null)
+		{
+			CompletableFuture<T> f = new CompletableFuture<>();
+			try
+			{
+				f.complete(c.call());
+			}
+			catch (Throwable e)
+			{
+				f.completeExceptionally(e);
+			}
+			return f;
+		}
+		return CompletableFuture.supplyAsync(() -> {
+			try
+			{
+				return c.call();
+			}
+			catch (RuntimeException e)
+			{
+				throw e;
+			}
+			catch (IOException e)
+			{
+				throw new UncheckedIOException(e);
+			}
+			catch (Exception e)
+			{
+				throw new IllegalStateException(e);
+			}
+		}, thread);
+	}
+
+	private long now()
+	{
+		return opt.getClock().getAsLong();
+	}
+
+	private Ledger newLedger()
+	{
+		return new Ledger(opt.getAutoRematchWindowMs(), opt.getIds(), opt.getPrices());
+	}
+
+	// ================================================================== open / flush / rebuild
+
+	private LedgerSnapshot doOpen() throws IOException
+	{
+		hot = newLedger();
+		index = new IndexMath.Acc();
+		choices.clear();
+		hotTx.clear();
+		lastPosition.clear();
+		dirty.clear();
+		accounts.clear();
+		long now = now();
+		sessionStart = now;
+		YearMonth hotMonth = YearMonth.from(Instant.ofEpochMilli(now).atOffset(ZoneOffset.UTC)).minusMonths(opt.getHotMonths() - 1);
+		hotStart = hotMonth.atDay(1).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli();
+		store.loadProfile(s -> {
+			if (s.getRecord() instanceof GroupRecord)
+			{
+				hot.restoreChoice(s.getRecord());
+			}
+		});
+		accounts.addAll(store.accounts());
+		Set<String> rebuild = new LinkedHashSet<>();
+		Map<String, Set<Integer>> refresh = new LinkedHashMap<>();
+		Set<String> opened = new LinkedHashSet<>();
+		List<String> todo = new ArrayList<>(accounts);
+		while (!todo.isEmpty())
+		{
+			for (String a : todo)
+			{
+				if (opened.add(a))
+				{
+					openAccount(a, hotMonth, rebuild, refresh);
+				}
+			}
+			// accounts without a journal of their own (a transfer's target, a group member) still have derived state
+			todo = new ArrayList<>(cluster(opened));
+			todo.removeAll(opened);
+			for (String a : todo)
+			{
+				if (!accounts.contains(a))
+				{
+					accounts.add(a);
+				}
+			}
+		}
+		if (!rebuild.isEmpty())
+		{
+			rebuildCluster(cluster(rebuild));
+		}
+		for (Map.Entry<String, Set<Integer>> e : refresh.entrySet())
+		{
+			if (!rebuild.contains(e.getKey()))
+			{
+				Set<String> accts = cluster(Collections.singleton(e.getKey()));
+				for (Set<Integer> comp : components(accts, e.getValue()))
+				{
+					Comp c = buildComponent(accts, comp);
+					repair(c);
+					reseed(c);
+				}
+				dirty.add(e.getKey());
+			}
+		}
+		return publish();
+	}
+
+	private void openAccount(String a, YearMonth hotMonth, Set<String> rebuild, Map<String, Set<Integer>> refresh)
+		throws IOException
+	{
+		Optional<DerivedState> od = store.loadDerived(a);
+		if (!od.isPresent() || od.get().getEngineVersion() != ENGINE_VERSION)
+		{
+			rebuild.add(a);
+			return;
+		}
+		DerivedState d = od.get();
+		try
+		{
+			hot.seedLots(d.getLots());
+			for (int[] t : EngineStateCodec.seed(hot, d.getEngineState()))
+			{
+				addTie(t);
+			}
+		}
+		catch (RuntimeException e)
+		{
+			log.warn("unreadable derived state, rebuilding", e);
+			rebuild.add(a);
+			return;
+		}
+		index.addRows(d.getIndex());
+		long[] maxPos = {d.getPosition()};
+		Set<Integer> tail = new HashSet<>();
+		boolean[] wide = {false};
+		store.loadHot(a, hotMonth, s -> {
+			LedgerRecord r = s.getRecord();
+			boolean isTail = s.getPosition() > d.getPosition();
+			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+			{
+				choices.add(new Held(a, s));
+				hot.restoreChoice(r);
+			}
+			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+			{
+				hot.restoreChoice(r);
+			}
+			noteJournaled(r);
+			if (isTail)
+			{
+				if (s.getItems().length == 0 && (r instanceof DecisionRecord || r instanceof PolicyRecord))
+				{
+					wide[0] = true;
+				}
+				for (int i : s.getItems())
+				{
+					tail.add(i);
+				}
+			}
+			maxPos[0] = Math.max(maxPos[0], s.getPosition());
+		});
+		lastPosition.put(a, maxPos[0]);
+		if (wide[0])
+		{
+			rebuild.add(a);
+		}
+		else if (!tail.isEmpty())
+		{
+			refresh.put(a, tail);
+		}
+	}
+
+	private void doFlush() throws IOException
+	{
+		for (String a : new ArrayList<>(dirty))
+		{
+			String scope = hot.scopeFor(a);
+			Set<String> keys = new HashSet<>();
+			for (Book b : hot.books().values())
+			{
+				if (b.scope.equals(scope))
+				{
+					keys.add(b.key());
+				}
+			}
+			List<DerivedState.OpenLot> lots = new ArrayList<>();
+			for (DerivedState.OpenLot l : hot.exportLots(keys))
+			{
+				if (l.getAccount().equals(a))
+				{
+					lots.add(l);
+				}
+			}
+			DerivedState d = DerivedState.builder().engineVersion(ENGINE_VERSION)
+				.position(lastPosition.getOrDefault(a, 0L)).savedAt(now()).lots(lots).index(index.build(a))
+				.engineState(EngineStateCodec.encode(hot, keys, a, ties)).build();
+			store.saveDerived(a, d);
+			dirty.remove(a);
+		}
+	}
+
+	/**
+	 * Rebuilds the whole state of a set of accounts (closed under groups and transfers): drops their books, choices,
+	 * index rows and hot transactions, scans their journals for items and choices, then replays one component at a time.
+	 */
+	private void rebuildCluster(Set<String> seed) throws IOException
+	{
+		Set<String> accts = new LinkedHashSet<>();
+		Set<String> todo = new LinkedHashSet<>(seed);
+		Set<Integer> items = new TreeSet<>();
+		while (!todo.isEmpty())
+		{
+			dropAccountState(todo);
+			for (String a : todo)
+			{
+				scanAccount(a, items);
+			}
+			accts.addAll(todo);
+			// choices just loaded may link more accounts (transfers)
+			todo = cluster(accts);
+			todo.removeAll(accts);
+		}
+		stats.rebuiltAccounts += accts.size();
+		for (Set<Integer> comp : components(accts, items))
+		{
+			Comp c = buildComponent(accts, comp);
+			repair(c);
+			reseed(c);
+		}
+	}
+
+	/** Forgets everything the hot state holds for some accounts (before rescanning their journals). */
+	private void dropAccountState(Set<String> accts)
+	{
+		Set<String> scopes = new HashSet<>();
+		for (String a : accts)
+		{
+			scopes.add(hot.scopeFor(a));
+		}
+		Set<String> keys = new HashSet<>();
+		for (Book b : hot.books().values())
+		{
+			if (scopes.contains(b.scope))
+			{
+				keys.add(b.key());
+			}
+		}
+		hot.dropBooks(keys);
+		choices.removeIf(h -> accts.contains(h.account));
+		hotTx.values().removeIf(x -> accts.contains(x.getAccount()));
+		index.dropAccounts(accts);
+	}
+
+	/** Streams an account's journal: choices, hot-window trades and transactions, and the items it concerns. */
+	private void scanAccount(String a, Set<Integer> items) throws IOException
+	{
+		long[] maxPos = {lastPosition.getOrDefault(a, 0L)};
+		Map<String, TransactionRecord> legless = new LinkedHashMap<>();
+		store.loadAll(a, s -> {
+			LedgerRecord r = s.getRecord();
+			if (isLegacy(r))
+			{
+				if (legless((TransactionRecord) r))
+				{
+					legless.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+				}
+				noteTie(r, s.getItems());
+			}
+			else if (r instanceof VoidRecord)
+			{
+				legless.remove(((VoidRecord) r).getTransactionId());
+			}
+			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+			{
+				choices.add(new Held(a, s));
+				hot.restoreChoice(r);
+			}
+			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+			{
+				if (!(r instanceof TradeRecord) || s.getArrivedAt() >= hotStart)
+				{
+					hot.restoreChoice(r);
+				}
+				for (int i : s.getItems())
+				{
+					items.add(i);
+				}
+			}
+			else if (r instanceof FillRecord)
+			{
+				for (int i : s.getItems())
+				{
+					items.add(i);
+				}
+			}
+			noteJournaled(r);
+			maxPos[0] = Math.max(maxPos[0], s.getPosition());
+		});
+		lastPosition.put(a, maxPos[0]);
+		dirty.add(a);
+		if (!accounts.contains(a))
+		{
+			accounts.add(a);
+		}
+		for (TransactionRecord x : legless.values())
+		{
+			index.add(x, 0, +1);
+		}
+	}
+
+	// ------------------------------------------------------------------ legacy results (hybrid migration)
+
+	/** Item sets tied together by multi-item legacy results (persisted in the engine state). */
+	private final List<int[]> ties = new ArrayList<>();
+	private final Set<String> tieKeys = new HashSet<>();
+
+	private static boolean isLegacy(LedgerRecord r)
+	{
+		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == com.flippingutilities.v2.model.Method.LEGACY;
+	}
+
+	private static boolean legless(TransactionRecord x)
+	{
+		return x.getInputs().isEmpty() && x.getOutputs().isEmpty() && x.getMakes().isEmpty();
+	}
+
+	private void noteTie(LedgerRecord r, int[] items)
+	{
+		if (isLegacy(r) && items.length > 1)
+		{
+			addTie(items);
+		}
+	}
+
+	private void addTie(int[] items)
+	{
+		int[] t = items.clone();
+		Arrays.sort(t);
+		if (tieKeys.add(Arrays.toString(t)))
+		{
+			ties.add(t);
+		}
+	}
+
+	// ================================================================== append
+
+	private List<StoredRecord> doAppend(String account, List<? extends LedgerRecord> records, List<Long> arrivals,
+		Map<String, String> remote) throws IOException
+	{
+		if (!accounts.contains(account))
+		{
+			accounts.add(account);
+		}
+		List<StoredRecord> journaled = new ArrayList<>();
+		List<StoredRecord> pending = new ArrayList<>();
+		for (int i = 0; i < records.size(); i++)
+		{
+			LedgerRecord r = records.get(i);
+			long at = arrivals == null ? now() : arrivals.get(i);
+			if (isLegacy(r) && legless((TransactionRecord) r))
+			{
+				// a numbers-only v1 result: reports only, no lot is touched
+				pending.add(StoredRecord.of(at, new int[0], r));
+				index.add((TransactionRecord) r, 0, +1);
+				continue;
+			}
+			if ((r instanceof TransactionRecord && !isLegacy(r)) || r instanceof VoidRecord)
+			{
+				throw new IllegalArgumentException("transactions and voids are the engine's output (except legacy results)");
+			}
+			if (r instanceof UnknownRecord || r instanceof HeaderRecord)
+			{
+				continue;
+			}
+			if (r instanceof SuggestionRecord)
+			{
+				pending.add(StoredRecord.of(at, new int[]{((SuggestionRecord) r).getItemId()}, r));
+				continue;
+			}
+			if (r instanceof GroupRecord)
+			{
+				journaled.addAll(flushPending(account, pending));
+				journaled.addAll(store.appendProfile(Collections.singletonList(StoredRecord.of(at, new int[0], r))));
+				Set<String> affected = cluster(Collections.singleton(account));
+				affected.addAll(((GroupRecord) r).getMembers());
+				Set<String> before = cluster(affected);
+				hot.restoreChoice(r);
+				before.addAll(cluster(affected));
+				rebuildCluster(before);
+				continue;
+			}
+			if (r instanceof AccountRecord)
+			{
+				AccountRecord old = hot.accounts().get(((AccountRecord) r).getId());
+				Long before = old == null ? null : old.getFrozenBefore();
+				hot.restoreChoice(r);
+				pending.add(StoredRecord.of(at, new int[0], r));
+				if (!java.util.Objects.equals(before, ((AccountRecord) r).getFrozenBefore()))
+				{
+					// a new freeze cutover changes which outflows the engine matches: recalculate the accounts
+					journaled.addAll(flushPending(account, pending));
+					rebuildCluster(cluster(Collections.singleton(account)));
+				}
+				continue;
+			}
+			boolean recalc = r instanceof DecisionRecord || r instanceof PolicyRecord || hot.needsRecalculation(account, r);
+			if (!recalc)
+			{
+				try
+				{
+					List<LedgerRecord> out = hot.apply(account, r, at);
+					stats.hotCommands++;
+					IndexMath.addLastCommand(index, hot);
+					if (remote != null)
+					{
+						out = adoptRemote(hot, out, remote);
+					}
+					int[] tags = itemsOf(r, hot, null);
+					pending.add(StoredRecord.of(at, tags, r));
+					noteTie(r, tags);
+					Map<String, int[]> voided = voidedItems(hot);
+					for (LedgerRecord o : out)
+					{
+						pending.add(StoredRecord.of(at, itemsOf(o, hot, voided), o));
+					}
+					continue;
+				}
+				catch (IllegalStateException e)
+				{
+					if (e.getMessage() == null || !e.getMessage().startsWith(STUB_RECALC))
+					{
+						throw e;
+					}
+					// the hot path needed a recalculation after all: the component path re-seeds the touched books
+				}
+			}
+			journaled.addAll(flushPending(account, pending));
+			doCommand(account, r, at, true, null, remote);
+			journaled.addAll(lastJournaled);
+		}
+		journaled.addAll(flushPending(account, pending));
+		publish();
+		return journaled;
+	}
+
+	private List<StoredRecord> lastJournaled = Collections.emptyList();
+
+	private List<StoredRecord> flushPending(String account, List<StoredRecord> pending) throws IOException
+	{
+		if (pending.isEmpty())
+		{
+			return Collections.emptyList();
+		}
+		List<StoredRecord> done = journal(account, new ArrayList<>(pending));
+		pending.clear();
+		return done;
+	}
+
+	private List<StoredRecord> journal(String account, List<StoredRecord> lines) throws IOException
+	{
+		if (lines.isEmpty())
+		{
+			return lines;
+		}
+		List<StoredRecord> done = store.append(account, lines);
+		for (StoredRecord s : done)
+		{
+			LedgerRecord r = s.getRecord();
+			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
+			{
+				choices.add(new Held(account, s));
+			}
+			noteJournaled(r);
+			lastPosition.merge(account, s.getPosition(), Math::max);
+		}
+		dirty.add(account);
+		return done;
+	}
+
+	private void noteJournaled(LedgerRecord r)
+	{
+		if (r instanceof TransactionRecord)
+		{
+			TransactionRecord x = (TransactionRecord) r;
+			if (x.getClosedAt() >= hotStart)
+			{
+				hotTx.put(x.getId(), x);
+			}
+			else
+			{
+				hotTx.remove(x.getId());
+			}
+		}
+		else if (r instanceof VoidRecord)
+		{
+			hotTx.remove(((VoidRecord) r).getTransactionId());
+		}
+	}
+
+	private static List<LedgerRecord> adoptRemote(Ledger l, List<LedgerRecord> out, Map<String, String> remote)
+	{
+		List<LedgerRecord> res = new ArrayList<>(out.size());
+		for (LedgerRecord r : out)
+		{
+			if (r instanceof TransactionRecord)
+			{
+				TransactionRecord x = (TransactionRecord) r;
+				String id = remote.remove(Ledger.signature(x));
+				if (id != null && !id.equals(x.getId()) && l.renameTx(x.getId(), id))
+				{
+					r = x.toBuilder().id(id).build();
+				}
+			}
+			res.add(r);
+		}
+		return res;
+	}
+
+	// ================================================================== component path
+
+	/** A ledger rebuilt from the full history of some items of some accounts. */
+	private static final class Comp
+	{
+		final Ledger l;
+		final Set<String> accounts;
+		final Set<Integer> items;
+		final Ledger.Reconcile rec;
+		final Map<String, TransactionRecord> stored;
+		final long loadMicros;
+		final long replayMicros;
+
+		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Ledger.Reconcile rec, Map<String, TransactionRecord> stored,
+			long loadMicros, long replayMicros)
+		{
+			this.l = l;
+			this.accounts = accounts;
+			this.items = items;
+			this.rec = rec;
+			this.stored = stored;
+			this.loadMicros = loadMicros;
+			this.replayMicros = replayMicros;
+		}
+	}
+
+	private Comp buildComponent(Set<String> accts, Set<Integer> items) throws IOException
+	{
+		long t0 = System.nanoTime();
+		stats.componentBuilds++;
+		Ledger l = newLedger();
+		for (GroupRecord g : hot.groups().values())
+		{
+			l.restoreChoice(g);
+		}
+		List<String> order = new ArrayList<>(new TreeSet<>(accts));
+		List<Object[]> lines = new ArrayList<>();
+		Set<String> seen = new HashSet<>();
+		for (int ai = 0; ai < order.size(); ai++)
+		{
+			String a = order.get(ai);
+			int idx = ai;
+			for (int item : items)
+			{
+				store.loadItem(a, item, s -> {
+					if (seen.add(a + "|" + s.getPosition()))
+					{
+						lines.add(new Object[]{a, idx, s});
+					}
+				});
+			}
+		}
+		for (Held h : choices)
+		{
+			if (relevant(h, accts, items) && seen.add(h.account + "|" + h.line.getPosition()))
+			{
+				int idx = order.indexOf(h.account);
+				lines.add(new Object[]{h.account, idx < 0 ? order.size() : idx, h.line});
+			}
+		}
+		lines.sort(Comparator.<Object[]>comparingLong(o -> ((StoredRecord) o[2]).getArrivedAt())
+			.thenComparingInt(o -> (Integer) o[1]).thenComparingLong(o -> ((StoredRecord) o[2]).getPosition()));
+		stats.componentLines += lines.size();
+		long t1 = System.nanoTime();
+		Map<String, TransactionRecord> stored = new LinkedHashMap<>();
+		for (Object[] o : lines)
+		{
+			String a = (String) o[0];
+			StoredRecord s = (StoredRecord) o[2];
+			LedgerRecord r = s.getRecord();
+			if (r instanceof TransactionRecord)
+			{
+				stored.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+				if (!isLegacy(r))
+				{
+					continue;
+				}
+			}
+			if (r instanceof VoidRecord)
+			{
+				stored.remove(((VoidRecord) r).getTransactionId());
+				continue;
+			}
+			if (r instanceof SuggestionRecord || r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord
+				|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE))
+			{
+				continue;
+			}
+			try
+			{
+				l.apply(a, r, s.getArrivedAt());
+			}
+			catch (LedgerException e)
+			{
+				stats.skippedChoices++;
+				log.debug("choice {} no longer applies: {}", r, e.getMessage());
+			}
+		}
+		Ledger.Reconcile rec = l.adoptStoredIds(stored.values());
+		return new Comp(l, accts, items, rec, stored, (t1 - t0) / 1000, (System.nanoTime() - t1) / 1000);
+	}
+
+	private static boolean relevant(Held h, Set<String> accts, Set<Integer> items)
+	{
+		LedgerRecord r = h.line.getRecord();
+		boolean everyAccount = r instanceof DecisionRecord && ((DecisionRecord) r).getAccount() == null;
+		if (!everyAccount && !accts.contains(h.account))
+		{
+			return false;
+		}
+		if (r instanceof AccountRecord)
+		{
+			return true;
+		}
+		int[] its = h.line.getItems();
+		if (its.length == 0)
+		{
+			return true;
+		}
+		for (int i : its)
+		{
+			if (items.contains(i))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Journals the repair of divergences between a rebuilt component and the stored transactions. */
+	private void repair(Comp c) throws IOException
+	{
+		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty())
+		{
+			return;
+		}
+		stats.repairs += c.rec.orphanIds.size() + c.rec.missing.size();
+		log.warn("ledger repair: {} stored transactions no longer derived, {} missing, items {}", c.rec.orphanIds.size(),
+			c.rec.missing.size(), c.items);
+		long now = now();
+		Map<String, List<StoredRecord>> byAccount = new LinkedHashMap<>();
+		for (String id : c.rec.orphanIds)
+		{
+			TransactionRecord x = c.stored.get(id);
+			String a = x != null && x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
+			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, itemsOf(x, c.l, null),
+				VoidRecord.builder().transactionId(id).at(now).reason("repair").build()));
+		}
+		for (TransactionRecord x : c.rec.missing)
+		{
+			String a = x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
+			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, itemsOf(x, c.l, null), x));
+		}
+		for (Map.Entry<String, List<StoredRecord>> e : byAccount.entrySet())
+		{
+			journal(e.getKey(), e.getValue());
+		}
+	}
+
+	/** Replaces the hot ledger's books (and index rows) for a component with the component ledger's state. */
+	private void reseed(Comp c)
+	{
+		Set<String> scopes = new HashSet<>();
+		for (String a : c.accounts)
+		{
+			scopes.add(hot.scopeFor(a));
+		}
+		Set<String> keys = new HashSet<>(c.l.books().keySet());
+		for (Book b : hot.books().values())
+		{
+			if (c.items.contains(b.item) && scopes.contains(b.scope))
+			{
+				keys.add(b.key());
+			}
+		}
+		hot.dropBooks(keys);
+		hot.seedLots(c.l.exportLots(keys));
+		for (Ledger.ShortState s : c.l.exportShorts(keys))
+		{
+			hot.seedShort(s.tx, s.saleRef, s.account, s.item, s.qty, s.total, s.tax, s.orderTime, s.tieCreated);
+		}
+		for (Book b : c.l.exportBooks(keys))
+		{
+			hot.seedBook(b.scope, b.item, b.lastOutflow, b.lateFrom, b.lateAnchors);
+		}
+		for (TradeRecord t : c.l.trades().values())
+		{
+			if (t.getState() == com.flippingutilities.v2.model.TradeState.ACTIVE)
+			{
+				hot.restoreChoice(t);
+			}
+		}
+		index.dropItems(c.accounts, c.items);
+		IndexMath.addLedger(index, c.l, c.items, c.accounts);
+		for (Tx t : c.l.activeTxs())
+		{
+			if (t.closedAt >= hotStart)
+			{
+				hotTx.put(t.id, t.toRecord());
+			}
+		}
+		dirty.addAll(c.accounts);
+	}
+
+	/**
+	 * Runs one command on component ledgers. Facts and item-scoped choices run on one component; choices that concern
+	 * no item (account-wide policies and rules) run on every component of the cluster.
+	 */
+	private Preview doCommand(String account, LedgerRecord r, long at, boolean commit, int[] hint, Map<String, String> remote)
+		throws IOException
+	{
+		Set<String> accts = cluster(Collections.singleton(account));
+		if (r instanceof DecisionRecord && ((DecisionRecord) r).getToAccount() != null)
+		{
+			accts.add(((DecisionRecord) r).getToAccount());
+			accts = cluster(accts);
+		}
+		Set<Integer> items = new TreeSet<>();
+		for (int i : itemsOf(r, hot, null))
+		{
+			items.add(i);
+		}
+		if (hint != null)
+		{
+			for (int i : hint)
+			{
+				items.add(i);
+			}
+		}
+		List<Set<Integer>> comps;
+		boolean wide = items.isEmpty();
+		if (wide)
+		{
+			stats.wideCommands++;
+			comps = components(accts, scanItems(accts));
+		}
+		else
+		{
+			// one ledger: the choice itself may tie items that were separate so far
+			Set<Integer> u = new TreeSet<>();
+			for (Set<Integer> c : components(accts, items))
+			{
+				u.addAll(c);
+			}
+			comps = Collections.singletonList(u);
+		}
+		int[] tag = wide ? new int[0] : items.stream().mapToInt(Integer::intValue).toArray();
+		List<StoredRecord> journaled = new ArrayList<>();
+		Held deferred = null;
+		if (commit && wide)
+		{
+			journaled.addAll(journal(account, Collections.singletonList(StoredRecord.of(at, tag, r))));
+			// the component ledgers below must not replay it as history: it is applied to each of them
+			deferred = choices.remove(choices.size() - 1);
+		}
+		List<LedgerRecord> records = new ArrayList<>();
+		records.add(r);
+		List<TransactionRecord> added = new ArrayList<>();
+		List<TransactionRecord> removed = new ArrayList<>();
+		Map<String, Preview.LotDelta> lots = new TreeMap<>();
+		long profit = 0, uq = 0, uv = 0, load = 0, replay = 0, apply = 0;
+		boolean first = true;
+		Set<Integer> allItems = new TreeSet<>();
+		for (Set<Integer> comp : comps)
+		{
+			allItems.addAll(comp);
+			Comp c = buildComponent(accts, comp);
+			load += c.loadMicros;
+			replay += c.replayMicros;
+			if (commit)
+			{
+				repair(c);
+			}
+			long t0 = System.nanoTime();
+			State before = State.of(c.l);
+			List<LedgerRecord> out = c.l.apply(account, r, at);
+			if (remote != null)
+			{
+				out = adoptRemote(c.l, out, remote);
+			}
+			State after = State.of(c.l);
+			apply += (System.nanoTime() - t0) / 1000;
+			records.addAll(out);
+			for (LedgerRecord o : out)
+			{
+				if (o instanceof TransactionRecord)
+				{
+					added.add((TransactionRecord) o);
+				}
+				else if (o instanceof VoidRecord)
+				{
+					Tx x = before.tx.get(((VoidRecord) o).getTransactionId());
+					if (x != null)
+					{
+						removed.add(x.toRecord());
+					}
+				}
+			}
+			profit += after.profit - before.profit;
+			uq += after.unresolvedQty - before.unresolvedQty;
+			uv += after.unresolvedValue - before.unresolvedValue;
+			Set<String> keys = new TreeSet<>(before.lots.keySet());
+			keys.addAll(after.lots.keySet());
+			for (String k : keys)
+			{
+				long b = before.lots.getOrDefault(k, 0L);
+				long a = after.lots.getOrDefault(k, 0L);
+				if (a != b)
+				{
+					int bar = k.lastIndexOf('|');
+					String p = k.substring(bar + 1);
+					lots.put(k, new Preview.LotDelta(k.substring(0, bar), p.isEmpty() ? null : Pool.fromWire(p), b, a));
+				}
+			}
+			if (commit)
+			{
+				List<StoredRecord> lines = new ArrayList<>();
+				if (!wide && first)
+				{
+					lines.add(StoredRecord.of(at, itemsOf(r, c.l, null, tag), r));
+				}
+				Map<String, int[]> voided = voidedItems(c.l);
+				for (LedgerRecord o : out)
+				{
+					lines.add(StoredRecord.of(at, itemsOf(o, c.l, voided), o));
+				}
+				journaled.addAll(journal(account, lines));
+				Map<String, Long> merchBefore = new HashMap<>(hot.merchProgress());
+				reseed(c);
+				for (Map.Entry<String, Long> e : after.merch.entrySet())
+				{
+					long delta = e.getValue() - before.merch.getOrDefault(e.getKey(), 0L);
+					if (delta != 0)
+					{
+						hot.seedMerchProgress(e.getKey(), merchBefore.getOrDefault(e.getKey(), 0L) + delta);
+					}
+				}
+			}
+			first = false;
+		}
+		if (deferred != null)
+		{
+			choices.add(deferred);
+		}
+		if (commit)
+		{
+			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof TradeRecord
+				|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+			{
+				hot.restoreChoice(r);
+			}
+			lastJournaled = journaled;
+		}
+		return new Preview(records, added, removed, profit, uq, uv, new ArrayList<>(lots.values()),
+			new ArrayList<>(allItems), new ArrayList<>(new TreeSet<>(accts)), load, replay, apply);
+	}
+
+	/** What a preview compares: transactions, profit, unresolved units and open lots of a ledger. */
+	private static final class State
+	{
+		/** Active transactions by id (objects: a voided one keeps its content, so records are made only for the diff). */
+		final Map<String, Tx> tx = new HashMap<>();
+		long profit;
+		long unresolvedQty;
+		long unresolvedValue;
+		final Map<String, Long> lots = new HashMap<>();
+		final Map<String, Long> merch;
+
+		private State(Ledger l)
+		{
+			for (Tx t : l.activeTxs())
+			{
+				tx.put(t.id, t);
+			}
+			profit = l.profit();
+			for (Ledger.OpenUnits u : l.unfunded())
+			{
+				unresolvedQty += u.qty();
+				Long v = u.value();
+				unresolvedValue += v == null ? 0 : v;
+			}
+			for (Ledger.OpenUnits u : l.openLots())
+			{
+				lots.merge(u.ref + "|" + (u.pool == null ? "" : u.pool.wire()), u.qty(), Long::sum);
+			}
+			merch = new HashMap<>(l.merchProgress());
+		}
+
+		static State of(Ledger l)
+		{
+			return new State(l);
+		}
+	}
+
+	// ================================================================== components
+
+	/** Accounts linked to the given ones by groups and transfer decisions. */
+	private Set<String> cluster(Collection<String> seed)
+	{
+		Set<String> out = new LinkedHashSet<>(seed);
+		boolean grew = true;
+		while (grew)
+		{
+			grew = false;
+			for (GroupRecord g : hot.groups().values())
+			{
+				boolean hit = false;
+				for (String m : g.getMembers())
+				{
+					hit |= out.contains(m);
+				}
+				if (hit)
+				{
+					for (String m : g.getMembers())
+					{
+						grew |= out.add(m);
+					}
+				}
+			}
+			for (Held h : choices)
+			{
+				LedgerRecord r = h.line.getRecord();
+				if (r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.TRANSFER
+					&& ((DecisionRecord) r).getToAccount() != null)
+				{
+					String from = ((DecisionRecord) r).getAccount() != null ? ((DecisionRecord) r).getAccount() : h.account;
+					String to = ((DecisionRecord) r).getToAccount();
+					if (out.contains(from) || out.contains(to))
+					{
+						grew |= out.add(from);
+						grew |= out.add(to);
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Splits items into components: items tied by a choice concerning several of them stay together. */
+	private List<Set<Integer>> components(Set<String> accts, Set<Integer> items)
+	{
+		Map<Integer, Integer> parent = new HashMap<>();
+		for (int i : items)
+		{
+			parent.put(i, i);
+		}
+		boolean grew = true;
+		while (grew)
+		{
+			grew = false;
+			for (Held h : choices)
+			{
+				int[] its = h.line.getItems();
+				if (its.length < 2 || !relevantAccount(h, accts))
+				{
+					continue;
+				}
+				boolean hit = false;
+				for (int i : its)
+				{
+					hit |= parent.containsKey(i);
+				}
+				if (!hit)
+				{
+					continue;
+				}
+				int root = find(parent, its[0]);
+				for (int i : its)
+				{
+					if (!parent.containsKey(i))
+					{
+						parent.put(i, i);
+						grew = true;
+					}
+					int ri = find(parent, i);
+					if (ri != root)
+					{
+						parent.put(ri, root);
+					}
+				}
+			}
+		}
+		// multi-item legacy results tie their items too
+		boolean tied = true;
+		while (tied)
+		{
+			tied = false;
+			for (int[] its : ties)
+			{
+				boolean hit = false;
+				for (int i : its)
+				{
+					hit |= parent.containsKey(i);
+				}
+				if (!hit)
+				{
+					continue;
+				}
+				for (int i : its)
+				{
+					if (!parent.containsKey(i))
+					{
+						parent.put(i, i);
+						tied = true;
+					}
+					int ri = find(parent, i);
+					int root = find(parent, its[0]);
+					if (ri != root)
+					{
+						parent.put(ri, root);
+					}
+				}
+			}
+		}
+		Map<Integer, Set<Integer>> groups = new TreeMap<>();
+		for (int i : parent.keySet())
+		{
+			groups.computeIfAbsent(find(parent, i), k -> new TreeSet<>()).add(i);
+		}
+		return new ArrayList<>(groups.values());
+	}
+
+	private static boolean relevantAccount(Held h, Set<String> accts)
+	{
+		LedgerRecord r = h.line.getRecord();
+		return accts.contains(h.account) || (r instanceof DecisionRecord && ((DecisionRecord) r).getAccount() == null);
+	}
+
+	private static int find(Map<Integer, Integer> parent, int i)
+	{
+		int r = i;
+		while (parent.get(r) != r)
+		{
+			r = parent.get(r);
+		}
+		parent.put(i, r);
+		return r;
+	}
+
+	/** Every item the accounts' journals concern (streamed, nothing retained but the ids). */
+	private Set<Integer> scanItems(Set<String> accts) throws IOException
+	{
+		Set<Integer> items = new TreeSet<>();
+		for (String a : accts)
+		{
+			store.loadAll(a, s -> {
+				if (s.getRecord() instanceof FillRecord || s.getRecord() instanceof MovementRecord)
+				{
+					for (int i : s.getItems())
+					{
+						items.add(i);
+					}
+				}
+			});
+		}
+		return items;
+	}
+
+	// ================================================================== item tags
+
+	private static int[] itemsOf(LedgerRecord r, Ledger ctx, Map<String, int[]> voided, int... extra)
+	{
+		Set<Integer> s = new TreeSet<>();
+		if (extra != null)
+		{
+			for (int i : extra)
+			{
+				s.add(i);
+			}
+		}
+		if (r instanceof FillRecord)
+		{
+			s.add(((FillRecord) r).getItemId());
+		}
+		else if (r instanceof TradeRecord)
+		{
+			s.add(((TradeRecord) r).getItemId());
+		}
+		else if (r instanceof MovementRecord)
+		{
+			s.add(((MovementRecord) r).getItemId());
+		}
+		else if (r instanceof SuggestionRecord)
+		{
+			s.add(((SuggestionRecord) r).getItemId());
+		}
+		else if (r instanceof PolicyRecord)
+		{
+			if (((PolicyRecord) r).getItemId() != null)
+			{
+				s.add(((PolicyRecord) r).getItemId());
+			}
+		}
+		else if (r instanceof TransactionRecord)
+		{
+			TransactionRecord x = (TransactionRecord) r;
+			for (List<Leg> legs : Arrays.asList(x.getInputs(), x.getOutputs(), x.getMakes()))
+			{
+				for (Leg l : legs)
+				{
+					Src src = ctx.source(l.getRef());
+					if (src != null)
+					{
+						s.add(src.item);
+					}
+				}
+			}
+			addTree(s, x.getTree());
+		}
+		else if (r instanceof VoidRecord)
+		{
+			int[] v = voided == null ? null : voided.get(((VoidRecord) r).getTransactionId());
+			if (v != null)
+			{
+				for (int i : v)
+				{
+					s.add(i);
+				}
+			}
+		}
+		else if (r instanceof DecisionRecord)
+		{
+			DecisionRecord d = (DecisionRecord) r;
+			if (d.getItemId() != null)
+			{
+				s.add(d.getItemId());
+			}
+			List<String> refs = new ArrayList<>(d.getRefs());
+			if (d.getRef() != null)
+			{
+				refs.add(d.getRef());
+			}
+			for (String ref : refs)
+			{
+				Src src = ctx.source(ref);
+				if (src != null)
+				{
+					s.add(src.item);
+				}
+			}
+			if (d.getTradeId() != null)
+			{
+				TradeRecord t = ctx.trades().get(d.getTradeId());
+				if (t != null)
+				{
+					s.add(t.getItemId());
+				}
+			}
+			addTree(s, d.getTree());
+			if (d.getRule() != null && d.getRule().getWhen() != null && d.getRule().getWhen().getItems() != null)
+			{
+				s.addAll(d.getRule().getWhen().getItems());
+			}
+		}
+		return s.stream().mapToInt(Integer::intValue).toArray();
+	}
+
+	private static void addTree(Set<Integer> s, RecipeNode n)
+	{
+		if (n == null)
+		{
+			return;
+		}
+		s.add(n.getItemId());
+		if (n.getChildren() != null)
+		{
+			for (RecipeNode c : n.getChildren())
+			{
+				addTree(s, c);
+			}
+		}
+	}
+
+	/** Items of the transactions the last command voided (their records are gone from the ledger by then). */
+	private static Map<String, int[]> voidedItems(Ledger l)
+	{
+		Map<String, int[]> out = new HashMap<>();
+		for (Tx t : l.lastRemoved())
+		{
+			Set<Integer> s = new TreeSet<>();
+			for (List<Tx.L> legs : Arrays.asList(t.in, t.out, t.mk))
+			{
+				for (Tx.L x : legs)
+				{
+					s.add(x.src.item);
+				}
+			}
+			addTree(s, t.tree);
+			out.put(t.id, s.stream().mapToInt(Integer::intValue).toArray());
+		}
+		return out;
+	}
+
+	// ================================================================== snapshot and reports
+
+	private LedgerSnapshot publish()
+	{
+		long now = now();
+		Map<String, Map<Integer, LedgerPosition.LedgerPositionBuilder>> pos = new TreeMap<>();
+		Map<String, Map<Integer, long[]>> agg = new HashMap<>();
+		Map<String, Map<Pool, long[]>> holdings = new TreeMap<>();
+		List<Ledger.OpenUnits> open = hot.openLots();
+		open.sort(Comparator.comparingLong((Ledger.OpenUnits u) -> u.orderTime).thenComparing(u -> u.ref).thenComparingLong(u -> u.from));
+		for (Ledger.OpenUnits u : open)
+		{
+			LedgerPosition.LedgerPositionBuilder b = pos.computeIfAbsent(u.account, k -> new TreeMap<>())
+				.computeIfAbsent(u.itemId, k -> LedgerPosition.builder().accountId(u.account).itemId(u.itemId));
+			long[] a = agg.computeIfAbsent(u.account, k -> new HashMap<>()).computeIfAbsent(u.itemId,
+				k -> new long[]{0, 0, 0, Long.MAX_VALUE, 0, 0, 0});
+			Long v = u.value();
+			a[0] += u.qty();
+			if (v == null)
+			{
+				a[2] += u.qty();
+			}
+			else
+			{
+				a[1] += v;
+			}
+			a[3] = Math.min(a[3], u.orderTime);
+			int p = u.pool == null ? 0 : u.pool.ordinal();
+			a[4 + Math.min(p, 2)] += u.qty();
+			b.openLot(u);
+			long[] h = holdings.computeIfAbsent(u.account, k -> new EnumMap<>(Pool.class))
+				.computeIfAbsent(u.pool == null ? Pool.FLIP : u.pool, k -> new long[2]);
+			h[0] += u.qty();
+			h[1] += v == null ? 0 : v;
+		}
+		Map<Integer, TransactionRecord> lastByItem = new HashMap<>();
+		List<TransactionRecord> recent = new ArrayList<>(hotTx.values());
+		recent.sort(Comparator.comparingLong(TransactionRecord::getClosedAt).thenComparing(TransactionRecord::getId));
+		List<TransactionRecord> session = new ArrayList<>();
+		Map<String, long[]> sessionTotals = new TreeMap<>();
+		for (TransactionRecord x : recent)
+		{
+			int item = itemOfRecord(x);
+			lastByItem.put(item, x);
+			if (x.getClosedAt() >= sessionStart)
+			{
+				session.add(x);
+				long[] t = sessionTotals.computeIfAbsent(x.getAccount(), k -> new long[3]);
+				t[0]++;
+				if (x.getProfit() == null)
+				{
+					t[2]++;
+				}
+				else
+				{
+					t[1] += x.getProfit();
+				}
+			}
+		}
+		Map<String, Map<Integer, LedgerPosition>> positions = new TreeMap<>();
+		Pool[] pools = Pool.values();
+		for (Map.Entry<String, Map<Integer, LedgerPosition.LedgerPositionBuilder>> e : pos.entrySet())
+		{
+			Map<Integer, LedgerPosition> m = new TreeMap<>();
+			for (Map.Entry<Integer, LedgerPosition.LedgerPositionBuilder> pe : e.getValue().entrySet())
+			{
+				long[] a = agg.get(e.getKey()).get(pe.getKey());
+				int item = pe.getKey();
+				LedgerPosition.LedgerPositionBuilder b = pe.getValue().heldQty(a[0]).costTotal(a[1]).unknownCostQty(a[2])
+					.heldSince(a[0] > 0 ? a[3] : null);
+				for (int i = 0; i < Math.min(3, pools.length); i++)
+				{
+					if (a[4 + i] > 0)
+					{
+						b.pool(pools[i], a[4 + i]);
+					}
+				}
+				long known = a[0] - a[2];
+				if (known > 0)
+				{
+					b.breakEven(breakEven(item, a[1], known, now));
+				}
+				Long price = opt.getPrices().unitValue(item, now);
+				if (price != null && a[0] > 0 && a[2] == 0)
+				{
+					b.valueNow(price);
+					b.profitIfSoldNow(a[0] * (price - Tax.taxFor(item, price, now)) - a[1]);
+				}
+				else if (price != null)
+				{
+					b.valueNow(price);
+				}
+				b.lastSale(lastByItem.get(item));
+				m.put(item, b.build());
+			}
+			positions.put(e.getKey(), Collections.unmodifiableMap(m));
+		}
+		Map<String, long[]> unresolved = new TreeMap<>();
+		for (Map.Entry<Long, long[]> e : index.rows.entrySet())
+		{
+			long[] v = e.getValue();
+			if (v[IndexMath.MISSING_QTY] != 0)
+			{
+				long[] u = unresolved.computeIfAbsent(index.accountOf(e.getKey()), k -> new long[2]);
+				u[0] += v[IndexMath.MISSING_QTY];
+				u[1] += v[IndexMath.MISSING_PROCEEDS];
+			}
+		}
+		LedgerSnapshot s = new LedgerSnapshot(++generation, now, sessionStart, Collections.unmodifiableMap(positions),
+			Collections.unmodifiableMap(holdings), Collections.unmodifiableList(session), Collections.unmodifiableMap(sessionTotals),
+			Collections.unmodifiableMap(unresolved), Collections.unmodifiableList(hot.suggestions()),
+			Collections.unmodifiableList(recent));
+		snapshot = s;
+		for (Consumer<LedgerSnapshot> l : listeners)
+		{
+			try
+			{
+				l.accept(s);
+			}
+			catch (RuntimeException e)
+			{
+				log.warn("ledger snapshot listener failed", e);
+			}
+		}
+		return s;
+	}
+
+	private int itemOfRecord(TransactionRecord x)
+	{
+		if (x.getTree() != null)
+		{
+			return x.getTree().getItemId();
+		}
+		List<Leg> legs = !x.getOutputs().isEmpty() ? x.getOutputs() : x.getInputs();
+		if (legs.isEmpty())
+		{
+			return 0;
+		}
+		Src s = hot.source(legs.get(0).getRef());
+		return s == null ? 0 : s.item;
+	}
+
+	/** Lowest unit price p with p − tax(p) ≥ ⌈cost / qty⌉. */
+	static long breakEven(int item, long cost, long qty, long at)
+	{
+		long avg = (cost + qty - 1) / qty;
+		long lo = Math.max(0, avg);
+		long hi = Math.max(lo, avg + avg / 10 + 5_000_001L);
+		while (lo < hi)
+		{
+			long mid = lo + (hi - lo) / 2;
+			if (mid - Tax.taxFor(item, mid, at) >= avg)
+			{
+				hi = mid;
+			}
+			else
+			{
+				lo = mid + 1;
+			}
+		}
+		return lo;
+	}
+
+	private PeriodTotals doTotals(long fromMs, long toMs, Set<String> accts) throws IOException
+	{
+		int fm = IndexMath.epochMonth(fromMs);
+		int tm = IndexMath.epochMonth(toMs - 1);
+		Map<Long, long[]> acc = new HashMap<>();
+		// whole months from the index
+		for (Map.Entry<Long, long[]> e : index.rows.entrySet())
+		{
+			int m = IndexMath.Acc.monthOf(e.getKey());
+			if (m < fm || m > tm || (accts != null && !accts.contains(index.accountOf(e.getKey()))))
+			{
+				continue;
+			}
+			boolean partial = (m == fm && fromMs > monthStart(m)) || (m == tm && toMs < monthStart(m + 1));
+			if (partial)
+			{
+				continue;
+			}
+			acc.put(e.getKey(), e.getValue().clone());
+		}
+		// partial months from the transactions
+		boolean disk = false;
+		Set<Integer> partialMonths = new TreeSet<>();
+		if (fromMs > monthStart(fm))
+		{
+			partialMonths.add(fm);
+		}
+		if (toMs < monthStart(tm + 1))
+		{
+			partialMonths.add(tm);
+		}
+		IndexMath.Acc rows = new IndexMath.Acc();
+		for (int m : partialMonths)
+		{
+			long a = Math.max(fromMs, monthStart(m));
+			long b = Math.min(toMs, monthStart(m + 1));
+			Collection<TransactionRecord> source;
+			if (monthStart(m) >= hotStart)
+			{
+				source = hotTx.values();
+			}
+			else
+			{
+				disk = true;
+				Map<String, TransactionRecord> loaded = new HashMap<>();
+				for (String acct : accts == null ? accounts : accts)
+				{
+					store.loadMonths(acct, IndexMath.yearMonth(m), IndexMath.yearMonth(IndexMath.epochMonth(now())), s -> {
+						if (s.getRecord() instanceof TransactionRecord)
+						{
+							loaded.put(((TransactionRecord) s.getRecord()).getId(), (TransactionRecord) s.getRecord());
+						}
+						else if (s.getRecord() instanceof VoidRecord)
+						{
+							loaded.remove(((VoidRecord) s.getRecord()).getTransactionId());
+						}
+					});
+				}
+				source = loaded.values();
+			}
+			for (TransactionRecord x : source)
+			{
+				if (x.getClosedAt() >= a && x.getClosedAt() < b && (accts == null || accts.contains(x.getAccount())))
+				{
+					long[] r = rows.rows.computeIfAbsent(rows.key(m, x.getAccount(), itemOfRecord(x), x.getType(), x.getPool()),
+						k -> new long[IndexMath.WIDTH]);
+					r[IndexMath.COUNT]++;
+					long q = 0;
+					for (Leg l : x.getOutputs())
+					{
+						q += l.qty();
+					}
+					r[IndexMath.QTY] += q;
+					r[IndexMath.PROCEEDS] += x.getProceeds() == null ? 0 : x.getProceeds();
+					r[IndexMath.TAX] += x.getTax();
+					if (x.getProfit() == null)
+					{
+						r[IndexMath.UNKNOWN]++;
+					}
+					else
+					{
+						r[IndexMath.COST] += x.getCost() == null ? 0 : x.getCost();
+						r[IndexMath.PROFIT] += x.getProfit();
+					}
+				}
+			}
+		}
+		long[] total = new long[IndexMath.WIDTH];
+		Map<Integer, long[]> byItem = new TreeMap<>();
+		Map<TxKind, long[]> byKind = new EnumMap<>(TxKind.class);
+		Map<Pool, long[]> byPool = new EnumMap<>(Pool.class);
+		Map<String, long[]> byAccount = new TreeMap<>();
+		List<Object[]> all = new ArrayList<>();
+		for (Map.Entry<Long, long[]> e : acc.entrySet())
+		{
+			all.add(new Object[]{e.getKey(), index.accountOf(e.getKey()), e.getValue()});
+		}
+		for (Map.Entry<Long, long[]> e : rows.rows.entrySet())
+		{
+			all.add(new Object[]{e.getKey(), rows.accountOf(e.getKey()), e.getValue()});
+		}
+		for (Object[] o : all)
+		{
+			long k = (Long) o[0];
+			long[] v = (long[]) o[2];
+			add(total, v);
+			add(byItem.computeIfAbsent(IndexMath.Acc.itemOf(k), x -> new long[IndexMath.WIDTH]), v);
+			TxKind kind = IndexMath.Acc.kindOf(k);
+			if (kind != null)
+			{
+				add(byKind.computeIfAbsent(kind, x -> new long[IndexMath.WIDTH]), v);
+			}
+			Pool pool = IndexMath.Acc.poolOf(k);
+			if (pool != null)
+			{
+				add(byPool.computeIfAbsent(pool, x -> new long[IndexMath.WIDTH]), v);
+			}
+			add(byAccount.computeIfAbsent((String) o[1], x -> new long[IndexMath.WIDTH]), v);
+		}
+		return new PeriodTotals(fromMs, toMs, PeriodTotals.Row.of(total), rowsOf(byItem), rowsOf(byKind), rowsOf(byPool),
+			rowsOf(byAccount), disk);
+	}
+
+	private static void add(long[] into, long[] v)
+	{
+		for (int i = 0; i < into.length; i++)
+		{
+			into[i] += v[i];
+		}
+	}
+
+	private static <K> Map<K, PeriodTotals.Row> rowsOf(Map<K, long[]> m)
+	{
+		Map<K, PeriodTotals.Row> out = m instanceof EnumMap ? new LinkedHashMap<>() : new TreeMap<>();
+		for (Map.Entry<K, long[]> e : m.entrySet())
+		{
+			out.put(e.getKey(), PeriodTotals.Row.of(e.getValue()));
+		}
+		return Collections.unmodifiableMap(out);
+	}
+
+	private static long monthStart(int epochMonth)
+	{
+		return IndexMath.yearMonth(epochMonth).atDay(1).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli();
+	}
+
+	// ================================================================== test hooks
+
+	/** Hot ledger (tests: invariants, memory). Ledger thread only. */
+	Ledger hotLedger()
+	{
+		return hot;
+	}
+
+	/** Index rows of an account (tests). */
+	List<DerivedState.MonthItemTotals> indexRows(String account)
+	{
+		return index.build(account);
 	}
 }

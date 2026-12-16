@@ -29,6 +29,7 @@ import org.junit.Test;
  */
 public class LedgerFixturesTest
 {
+	private static final String NL = System.lineSeparator();
 	private static final Set<String> CASE_KEYS = new HashSet<>(Arrays.asList(
 		"name", "tags", "note", "settings", "input", "expected", "checkpoints"));
 	private static final Set<String> EXPECTED_KEYS = new HashSet<>(Arrays.asList(
@@ -77,6 +78,44 @@ public class LedgerFixturesTest
 			}
 		}
 		assertTrue("expected the fifo_v2 and ledger cases, got " + cases, cases >= 25);
+	}
+
+	/** W2: every case runs through the real engine and ends in exactly the expected state (and every checkpoint). */
+	@Test
+	public void engineReproducesEveryFixture() throws Exception
+	{
+		List<String> failures = new ArrayList<>();
+		int cases = 0;
+		for (Path p : V2Fixtures.files())
+		{
+			for (JsonElement e : V2Fixtures.load(p).getAsJsonArray("cases"))
+			{
+				JsonObject c = e.getAsJsonObject();
+				String name = p.getFileName() + " / " + c.get("name").getAsString();
+				for (String problem : EngineFixtureRunner.run(c, false))
+				{
+					failures.add(name + ": " + problem);
+				}
+				cases++;
+			}
+		}
+		assertTrue(failures.size() + " problems in " + cases + " cases:" + NL + String.join(NL, failures), failures.isEmpty());
+	}
+
+	/** fifo_v2 cases fed in reverse arrival order, then recalculated, give the same answer (late data is deterministic). */
+	@Test
+	public void engineReversedArrivalPlusRematchEqualsFixture() throws Exception
+	{
+		List<String> failures = new ArrayList<>();
+		for (JsonElement e : V2Fixtures.load(V2Fixtures.SOURCE_DIR.resolve(FifoV2FixtureConverter.OUT)).getAsJsonArray("cases"))
+		{
+			JsonObject c = e.getAsJsonObject();
+			for (String problem : EngineFixtureRunner.run(c, true))
+			{
+				failures.add(c.get("name").getAsString() + ": " + problem);
+			}
+		}
+		assertTrue(String.join(NL, failures), failures.isEmpty());
 	}
 
 	/** The ledger cases the M1 brief asks for exist (by tag). */

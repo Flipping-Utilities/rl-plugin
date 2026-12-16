@@ -95,3 +95,19 @@ tasks.register('renderSidebar', JavaExec) {
     mainClass = 'com.flippingutilities.v2.ui.SidebarV2Preview'
     args project.findProperty('out') ?: "docs/v2/renders/w5"
 }
+// Opt-in W2 engine runs on real v1 files (read-only; aggregates only):
+//   LEDGER_DATA_DIR=<dir with v1 account json> LEDGER_OUT=<report.txt> ./gradlew ledgerData
+tasks.register('ledgerData', Test) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    filter {
+        includeTestsMatching 'com.flippingutilities.v2.ledger.RealData*'
+    }
+    outputs.upToDateWhen { false }
+    maxHeapSize = '6g'
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = true
+    }
+}

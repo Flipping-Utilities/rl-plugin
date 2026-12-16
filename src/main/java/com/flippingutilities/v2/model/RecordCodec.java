@@ -634,6 +634,7 @@ public final class RecordCodec
 			o.o.add("names", a);
 		}
 		o.str("g", r.getGroup());
+		o.num("fz", r.getFrozenBefore());
 		o.num("mt", r.getModifiedAt());
 		return o.done(r.getExtra());
 	}
@@ -653,6 +654,7 @@ public final class RecordCodec
 			}
 		}
 		return b.group(in.str("g"))
+			.frozenBefore(in.lng("fz"))
 			.modifiedAt(in.lng("mt"))
 			.extra(in.extra())
 			.build();

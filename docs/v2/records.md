@@ -10,7 +10,7 @@ Fixtures: `src/test/resources/v2/fixtures/*.json` ([§17](#17-golden-fixtures)).
 Contents: 1 Principles · 2 Encoding · 3 Ids and refs · 4 Facts (trade, fill, movement) · 5 Transactions · 6 Transaction kinds ·
 7 Time and ordering · 8 Fill coalescing · 9 Tax · 10 Choices (decision, policy, rule) · 11 Accounts, groups, pools ·
 12 Unresolved suggestions · 13 Schema version and upgrades · 14 Validation · 15 Threading rule · 16 Memory budgets ·
-17 Golden fixtures · 18 Decisions taken in M1 · 19 Open for W1 / W2 / W7
+17 Golden fixtures · 18 Decisions taken in M1 · 19 Open for W1 / W2 / W7 · 20 Changes after M1
 
 ---
 
@@ -398,7 +398,7 @@ Example "always treat nature rune buys as used up": `{"when":{"it":[561],"b":tru
 
 **Account `acct`**: `i` account hash (unsigned decimal of `getAccountHash()`), `gm` game (`osrs` default, `osrs-hc`,
 `rs3`), `names` = `[[displayName, firstSeenAt], …]` in the order seen (UI: latest name, older ones in a tooltip), `g`
-group, `mt`.
+group, `fz` hybrid freeze cutover ([§20](#20-changes-after-m1)), `mt`.
 
 **Group `grp`**: `i`, `nm` name, `mem` member account hashes, `del`, `mt`. **One group per account.** Members share lots:
 a buy on one account funds a sale on another; the transaction goes in the **seller's** journal with `g` set, `ac` = the
@@ -583,3 +583,33 @@ Choices where the plan was silent or ambiguous, picked to fit PLAN.md:
 - **W7**: relax ref/id regexes to §3; accept unit-range legs; recompute tax with `Tax` version 1; lossless big integers;
   map `fills[]` to the same `a0`/`a1`/`ql` shape; drop `marginCheck` and the `margin` kind; run `fifo-v2.json` with the
   site-only matcher and `ledger.json` through the validator (expected transactions must validate against the input facts).
+
+## 20. Changes after M1
+
+All additive (schema version stays 1).
+
+- **`acct.fz` (W2, for W3's hybrid migration)**: freeze cutover, epoch ms. Outflows of the account ordered before it
+  keep their v1 result and are never matched by the engine, nor listed as missing buys; inflow units the legacy
+  results don't use stay open and fund later sales in FIFO order. Changing or removing `fz` is a recalculation of the
+  account (previewable like any rematch). Without `fz` an account is fully v2.
+- **Legacy results are journal input (W2/W3)**: the migration journals `x` lines with `m: legacy` (`pv: legacy@1`)
+  after the converted facts and before live matching uses their units. The engine replays them: their legs' units are
+  used for good (no rematch releases them) and their totals are v1's (not checked against leg shares). A legacy `x`
+  whose units are already matched by a v2 transaction is refused. A numbers-only legacy `x` (no legs) touches no lot;
+  it counts in reports under item 0 (unknown item). Multi-item legacy results tie their items for recalculation.
+- **Answers to §19 for W2**:
+  - Transaction ids are random UUIDs (`IdSource.random()`); a recalculation keeps the id of every transaction whose
+    content is unchanged, so ids do not need to be deterministic. Another device's identical transaction adopts its
+    id (`LedgerEngine.appendRemote`).
+  - Rematch suggestions for late data beyond 24 h are derived from book state (late-from key and anchor trade ids), not
+    journaled; `LedgerSnapshot.suggestions` lists them, key `rematch:<item>:<anchors>`.
+  - Partial closing of an open short: the `awaiting_rebuy` record is voided and replaced by a closed `reverse` for the
+    covered units plus a new `awaiting_rebuy` for the rest.
+  - `index.json` rows come from stored totals only (`DerivedState.MonthItemTotals`, month = UTC month of `a`, recipes
+    under their root item, missing buys on rows with `kind = null` in the sale's month).
+- **Item tags (`StoredRecord.items`, W1)**: facts: their item; `x`: items of all legs (and tree); `xv`: its
+  transaction's items; `d`: target, refs, trade, tree and rule items (plus the items the UI passes); `pol`: its item;
+  account-wide choices: none. The engine relies on `loadItem` returning every line tagged with the item.
+- **Derived state (W1)**: `DerivedState.engineState` is an opaque JSON string owned by the engine (book watermarks,
+  pending late data, merch_next progress, open shorts with their sale's facts, running trades, item ties); store it
+  verbatim next to `lots.json` and `index.json`. `OpenLot.orderTime` was added (the source's order time).

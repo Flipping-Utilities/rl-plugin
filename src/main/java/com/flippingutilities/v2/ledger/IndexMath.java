@@ -1,0 +1,342 @@
+package com.flippingutilities.v2.ledger;
+
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.TxKind;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Per-month per-item totals ({@code index.json}) from stored transaction totals only: periods never re-match.
+ * A transaction counts in the UTC month of its recognition time ({@code a}), under its root item for recipes, else the
+ * item it sold (or wrote off). Missing buys count in the month of the sale, on a row with {@code kind == null}.
+ */
+final class IndexMath
+{
+	private IndexMath()
+	{
+	}
+
+	static String month(long epochMs)
+	{
+		return YearMonth.from(Instant.ofEpochMilli(epochMs).atOffset(ZoneOffset.UTC)).toString();
+	}
+
+	static int epochMonth(long epochMs)
+	{
+		YearMonth m = YearMonth.from(Instant.ofEpochMilli(epochMs).atOffset(ZoneOffset.UTC));
+		return m.getYear() * 12 + m.getMonthValue() - 1;
+	}
+
+	static YearMonth yearMonth(int epochMonth)
+	{
+		return YearMonth.of(epochMonth / 12, epochMonth % 12 + 1);
+	}
+
+	static int itemOf(Tx t)
+	{
+		if (t.tree != null)
+		{
+			return t.tree.getItemId();
+		}
+		if (!t.out.isEmpty())
+		{
+			return t.out.get(0).src.item;
+		}
+		return t.in.isEmpty() ? 0 : t.in.get(0).src.item;
+	}
+
+	// value columns
+	static final int COUNT = 0, QTY = 1, PROCEEDS = 2, TAX = 3, COST = 4, PROFIT = 5, UNKNOWN = 6, MISSING_QTY = 7,
+		MISSING_PROCEEDS = 8, WIDTH = 9;
+
+	/**
+	 * Mutable accumulator of rows. Keys are packed longs (month 20 bits | account index 12 | item 24 | kind 4 | pool 4)
+	 * so a long history costs ~100 bytes per row.
+	 */
+	static final class Acc
+	{
+		final Map<Long, long[]> rows = new HashMap<>();
+		private final List<String> accounts = new ArrayList<>();
+		private final Map<String, Integer> accountIndex = new HashMap<>();
+
+		Acc()
+		{
+		}
+
+		Acc(Collection<DerivedState.MonthItemTotals> base)
+		{
+			addRows(base);
+		}
+
+		void addRows(Collection<DerivedState.MonthItemTotals> base)
+		{
+			for (DerivedState.MonthItemTotals r : base)
+			{
+				YearMonth m = YearMonth.parse(r.getMonth());
+				long k = key(m.getYear() * 12 + m.getMonthValue() - 1, r.getAccount(), r.getItemId(),
+					r.getKind() == null ? null : TxKind.fromWire(r.getKind()), r.getPool() == null ? null : Pool.fromWire(r.getPool()));
+				long[] v = rows.computeIfAbsent(k, x -> new long[WIDTH]);
+				v[COUNT] += r.getCount();
+				v[QTY] += r.getQty();
+				v[PROCEEDS] += r.getProceeds();
+				v[TAX] += r.getTax();
+				v[COST] += r.getCost();
+				v[PROFIT] += r.getProfit();
+				v[UNKNOWN] += r.getUnknownCount();
+				v[MISSING_QTY] += r.getMissingQty();
+				v[MISSING_PROCEEDS] += r.getMissingProceeds();
+			}
+		}
+
+		private int account(String a)
+		{
+			Integer i = accountIndex.get(a);
+			if (i == null)
+			{
+				i = accounts.size();
+				if (i >= 4096)
+				{
+					throw new IllegalStateException("too many accounts for the index");
+				}
+				accounts.add(a);
+				accountIndex.put(a, i);
+			}
+			return i;
+		}
+
+		long key(int month, String account, int item, TxKind kind, Pool pool)
+		{
+			return ((long) month << 44) | ((long) account(account) << 32) | ((long) (item & 0xFFFFFF) << 8)
+				| ((kind == null ? 0 : kind.ordinal() + 1) << 4) | (pool == null ? 0 : pool.ordinal() + 1);
+		}
+
+		static int monthOf(long key)
+		{
+			return (int) (key >>> 44);
+		}
+
+		String accountOf(long key)
+		{
+			return accounts.get((int) ((key >>> 32) & 0xFFF));
+		}
+
+		static int itemOf(long key)
+		{
+			return (int) ((key >>> 8) & 0xFFFFFF);
+		}
+
+		static TxKind kindOf(long key)
+		{
+			int k = (int) ((key >>> 4) & 0xF);
+			return k == 0 ? null : TxKind.values()[k - 1];
+		}
+
+		static Pool poolOf(long key)
+		{
+			int p = (int) (key & 0xF);
+			return p == 0 ? null : Pool.values()[p - 1];
+		}
+
+		void add(Tx t, int sign)
+		{
+			long[] r = rows.computeIfAbsent(key(epochMonth(t.closedAt), t.account, IndexMath.itemOf(t), t.kind, t.pool),
+				k -> new long[WIDTH]);
+			r[COUNT] += sign;
+			r[QTY] += sign * t.outQty();
+			r[PROCEEDS] += sign * (t.proceeds == null ? 0 : t.proceeds);
+			r[TAX] += sign * t.tax;
+			if (t.profit == null)
+			{
+				r[UNKNOWN] += sign;
+			}
+			else
+			{
+				r[COST] += sign * (t.cost == null ? 0 : t.cost);
+				r[PROFIT] += sign * t.profit;
+			}
+		}
+
+		/** A transaction known only as a record (numbers-only legacy result): counted under {@code item}. */
+		void add(com.flippingutilities.v2.model.TransactionRecord x, int item, int sign)
+		{
+			long[] r = rows.computeIfAbsent(key(epochMonth(x.getClosedAt()), x.getAccount(), item, x.getType(),
+				x.getPool() == null ? Pool.FLIP : x.getPool()), k -> new long[WIDTH]);
+			r[COUNT] += sign;
+			long q = 0;
+			for (com.flippingutilities.v2.model.Leg l : x.getOutputs())
+			{
+				q += l.qty();
+			}
+			r[QTY] += sign * q;
+			r[PROCEEDS] += sign * (x.getProceeds() == null ? 0 : x.getProceeds());
+			r[TAX] += sign * x.getTax();
+			if (x.getProfit() == null)
+			{
+				r[UNKNOWN] += sign;
+			}
+			else
+			{
+				r[COST] += sign * (x.getCost() == null ? 0 : x.getCost());
+				r[PROFIT] += sign * x.getProfit();
+			}
+		}
+
+		void missing(Src s, long qty, long proceeds, int sign)
+		{
+			long[] r = rows.computeIfAbsent(key(epochMonth(s.orderTime), s.account, s.item, null, null), k -> new long[WIDTH]);
+			r[MISSING_QTY] += sign * qty;
+			r[MISSING_PROCEEDS] += sign * proceeds;
+		}
+
+		/** Drops the rows of the given items of the given accounts (before recomputing them). */
+		void dropItems(Set<String> accts, Set<Integer> items)
+		{
+			rows.keySet().removeIf(k -> accts.contains(accountOf(k)) && items.contains(itemOf(k)));
+		}
+
+		void dropAccounts(Set<String> accts)
+		{
+			rows.keySet().removeIf(k -> accts.contains(accountOf(k)));
+		}
+
+		/** Rows of one account (all when null), empty rows skipped, sorted by key. */
+		List<DerivedState.MonthItemTotals> build(String account)
+		{
+			List<Long> keys = new ArrayList<>(rows.keySet());
+			Collections.sort(keys);
+			List<DerivedState.MonthItemTotals> out = new ArrayList<>(keys.size());
+			for (Long k : keys)
+			{
+				long[] v = rows.get(k);
+				if (isEmpty(v) || (account != null && !account.equals(accountOf(k))))
+				{
+					continue;
+				}
+				TxKind kind = kindOf(k);
+				Pool pool = poolOf(k);
+				out.add(DerivedState.MonthItemTotals.builder().month(yearMonth(monthOf(k)).toString()).account(accountOf(k))
+					.itemId(itemOf(k)).kind(kind == null ? null : kind.wire()).pool(pool == null ? null : pool.wire())
+					.count((int) v[COUNT]).qty(v[QTY]).proceeds(v[PROCEEDS]).tax(v[TAX]).cost(v[COST]).profit(v[PROFIT])
+					.unknownCount((int) v[UNKNOWN]).missingQty(v[MISSING_QTY]).missingProceeds(v[MISSING_PROCEEDS]).build());
+			}
+			return out;
+		}
+
+		static boolean isEmpty(long[] v)
+		{
+			for (long x : v)
+			{
+				if (x != 0)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+	}
+
+	/** Adds a whole ledger's rows for the given items/accounts (null = all): active transactions and missing buys. */
+	static void addLedger(Acc acc, Ledger l, Set<Integer> items, Set<String> accounts)
+	{
+		for (Tx t : l.activeTxs())
+		{
+			if ((items == null || items.contains(itemOf(t))) && (accounts == null || accounts.contains(t.account)))
+			{
+				acc.add(t, +1);
+			}
+		}
+		for (Src s : l.sources())
+		{
+			if (s.inflow || !s.usable || s.engineMade() || (items != null && !items.contains(s.item))
+				|| (accounts != null && !accounts.contains(s.account)))
+			{
+				continue;
+			}
+			addUncovered(acc, s, +1);
+		}
+	}
+
+	private static void addUncovered(Acc acc, Src s, int sign)
+	{
+		long q = 0;
+		long v = 0;
+		for (Seg g : s.segs)
+		{
+			if (g.owner == null)
+			{
+				q += g.qty();
+				Long x = s.value(g.from, g.to);
+				v += x == null ? 0 : x;
+			}
+		}
+		if (q > 0)
+		{
+			acc.missing(s, q, v, sign);
+		}
+	}
+
+	/** Applies the last command of a ledger (in-order path) to the rows. */
+	static void addLastCommand(Acc acc, Ledger l)
+	{
+		for (Tx t : l.lastAdded())
+		{
+			acc.add(t, +1);
+		}
+		for (Tx t : l.lastRemoved())
+		{
+			acc.add(t, -1);
+		}
+		for (Tx t : l.lastLegacy())
+		{
+			acc.add(t, +1);
+			for (Tx.L o : t.out)
+			{
+				if (o.src.usable && !o.src.engineMade())
+				{
+					Long x = o.src.value(o.from, o.to);
+					acc.missing(o.src, o.qty(), x == null ? 0 : x, -1);
+				}
+			}
+		}
+		Set<Src> fresh = Collections.newSetFromMap(new IdentityHashMap<>());
+		fresh.addAll(l.lastNewOutflows());
+		for (Src s : fresh)
+		{
+			if (s.usable && !s.engineMade())
+			{
+				addUncovered(acc, s, +1);
+			}
+		}
+		for (Tx t : l.lastRemoved())
+		{
+			for (Tx.L o : t.out)
+			{
+				if (!fresh.contains(o.src) && !o.src.engineMade() && o.src.usable)
+				{
+					Long x = o.src.value(o.from, o.to);
+					acc.missing(o.src, o.qty(), x == null ? 0 : x, +1);
+				}
+			}
+		}
+		for (Tx t : l.lastAdded())
+		{
+			for (Tx.L o : t.out)
+			{
+				if (!fresh.contains(o.src) && !o.src.engineMade() && o.src.usable)
+				{
+					Long x = o.src.value(o.from, o.to);
+					acc.missing(o.src, o.qty(), x == null ? 0 : x, -1);
+				}
+			}
+		}
+	}
+}
