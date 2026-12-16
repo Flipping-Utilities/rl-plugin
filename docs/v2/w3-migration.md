@@ -1,0 +1,247 @@
+# W3 migration and runtime integration
+
+Status: ready for review (branch `v2/w3-integration`, PR #139).
+
+## 1. The legacy baseline ("v1" in previews)
+
+**"v1" = what the released 1.x Stats header showed for "All".** It is computed by `v2.migration.V1Baseline`, a copy
+of the released arithmetic (Plugin Hub pin `56660b28` = source `7cf3c31`; master computes the same numbers):
+
+```
+per item:      offers = the item's history with recipe-consumed units removed (partial-offer adjusted view)
+               N      = min(units bought, units sold)
+               profit = value of the first N sold units − value of the first N bought units
+                        (list order, whole-gp v1 prices, sells after tax)
++ per recipe flip:     Σ consumed sell units × post-tax price − Σ consumed buy units × price − coin cost
+```
+
+It is not a FIFO match: it ignores time order between buys and sells, so it isn't causal (that is what 2.0 fixes).
+
+### Why the PoC harnesses disagreed (65.5B vs 20.5B on Novitas)
+
+Measured by running the **released plugin's own code** (a throwaway checkout of `7cf3c31`, `TradePersister.loadAccount`
+on a copy of each file, then `StatsPanel.updateCumulativeDisplays`'s loop with the "All" interval), and again on master:
+
+| account | header (what users saw) | items part | recipe flips | items without the recipe adjustment | Σ flip rows |
+|---|---:|---:|---:|---:|---:|
+| Novitas | **25,542,626,410** | 20,534,306,316 | 5,008,320,094 | 65,479,671,905 | 20,534,452,806 |
+| TakinaInoue | **1,621,772,465** | 200,859,748 | 1,420,912,717 | 217,242,481 | 200,858,593 |
+| Pak hem | **0** | 0 | 0 | 0 | 0 |
+| A big flip | **594,710,597** | 515,023,089 | 79,687,508 | 613,308,407 | 515,023,023 |
+
+- The **ledger harness's 65.5B** ran `HistoryManager.getFlips` on the raw offers: it never removed the units that
+  recipe flips consumed, so every recipe input and output was also counted as a plain flip (65,479,671,905 here; the
+  harness's 65,481,187,895 differs only by its rounding through `TradeMapper`).
+- The **analysis's 20.5B** is the items part of the header (header and flip rows do agree within 0.1%), but it left
+  out the recipe flips, which the header adds on top: +5.0B on Novitas, and 88% of TakinaInoue's number.
+- Neither is what users saw. `V1BaselineCorpusTest` pins the four numbers above (skipped when the corpus isn't
+  next to the checkout).
+
+## 2. How 2.0 runs inside the plugin
+
+One switch: **Classic sidebar** (Settings › Trade tab). Off (the default) runs 2.0; on runs exactly 1.x, and no 2.0
+code touches any file.
+
+| piece | class | thread |
+|---|---|---|
+| lifecycle, hooks | `controller.V2Integration` | client thread (copies, queues, returns) |
+| runtime per history folder (regular / `hc`) | `v2.runtime.V2Runtime` | ledger thread (engine + every storage call), `flipping-migration` thread (conversions, previews) |
+| one upgraded account | `v2.runtime.AccountRuntime` (fill coalescer, v1 dual-write, writer lease) | ledger thread |
+| sidebar history + edits | `v2.runtime.LedgerSidebarSource` (ledger for upgraded accounts, the 1.x adapter for the rest) | sidebar worker → ledger thread |
+| live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.runtime.LedgerLiveOverlay` on the W11 snapshot | snapshot adapter thread |
+| setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
+| Data screen | `v2.runtime.LedgerDataModel` | Data screen worker → ledger thread |
+| recipes for the engine | `v2.runtime.CatalogRecipes` (catalog + custom, `rid`/`cv` in the decision's extra keys) | any |
+| sync v2 seam | `v2.runtime.LedgerSync` + `controller.SyncV2Wiring` (**off**: hidden `syncV2`) | osrs.cloud sync thread → ledger thread |
+
+Lifecycle: start after the 1.x data loads (and again on a history-folder switch); `onLogin(hash, name)` opens or
+upgrades the account; the GE slots are read 3 s later for `reconcileLogin` (skipped when every slot looks empty while
+trades are active); every screened 1.x offer goes to `observe` with the trade id 1.x gave it (offline offers span
+last logout → login); fills are flushed every minute when due, the v1 file every 5 minutes and at logout, months sealed
+daily; shutdown flushes everything and stops.
+
+### Who writes the v1 file
+
+Once an account is upgraded, **2.0 writes its `<rsn>.json` and 1.x never saves it** (`DataHandler.handOver`): 1.x's
+copy would drop what only 2.0 recorded (login reconciliation, edits), and a re-import would then journal those as
+deletions. 1.x keeps its loaded copy current from the same offers (the classic panels and the W11 replay read it), and
+2.0's writes copy in what only 1.x keeps (slot timers, session time, osrs.cloud sync marks).
+
+- **Confirmed** ("Looks right"): the file is left as it is. "Keep it updated again" on the Data screen turns the
+  dual-write back on before a trip to 1.x.
+- **Classic sidebar mid-session**: offers pause, 2.0 writes and stops, the files it wrote are reloaded, then the
+  paused offers go through 1.x. Same for **Redo setup** (per account).
+- **Failed upgrade**: the file was never written by 2.0; 1.x saves its own copy as before.
+- **Renamed account** (same hash, new RSN): 1.x renames its loaded copy only; 2.0 moves the file byte for byte and
+  relinks the dual-write. If the move fails, the old file stays 2.0's and 1.x saves its copy under the new name.
+- **Trade ids across restarts**: 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded
+  history holds it, which isn't true after a restart once the file stops being written. A snapshot with an unknown id
+  that matches the order open in its slot (item, side, size, never less filled) continues that order, so its fills
+  aren't counted twice (`AccountRuntime.continued`).
+
+## 3. The upgrade
+
+All v1 files in the background, one at a time, with progress (offers converted / total):
+
+| history | path |
+|---|---|
+| file without an account id | waits for that account's login (journals are keyed by account hash) |
+| under 2,000 orders | recalculated silently → What's new → banner "Profit is now locked per sale… All time X → Y · Looks right / Review…" |
+| 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise the **setup window**, and the account stays on 1.x until Apply |
+| broken file | "Couldn't finish. Your stats stay on v1 and nothing is lost" · Retry · Copy details |
+
+Setup window: keep past (hybrid) / recalculate / start fresh, recommendation by gap; preview (All time, Last 90 days,
+Last 30 days, Flips; biggest changes; sales without a buy); carry-in with nothing ticked (untouched items go to
+Unresolved › Older than 2.0). Apply keeps the dual-write on until "Looks right". Offers that arrive during a
+conversion are held and replayed. Redo moves the journal to `<hash>.redo-<time>` (never deleted) and carries the
+user's own choices (non-migration decisions, policies, groups) into the next conversion.
+
+2.1 auto-switch: `Host.autoSwitch()` upgrades every account in hybrid without the window. Off.
+
+## 4. Keeping the sidebar fast on a converted account
+
+A hybrid or recalculated upgrade journals the account's whole past in the upgrade month. On Novitas that month's plain
+file is 27 MB, while the older sealed months are 20 to 450 KB. The engine sums whole months from its index and partial
+months in its 2-month hot window from memory. A partial month older than that reads the journal from that month up
+to today, which takes seconds here. So the Profit tab only asks for those:
+
+- **Ranges over 62 days get one bar per UTC month** (`LedgerSidebarSource.monthlyBars`, with "December 2026" in the
+  tooltip). Daily bars over a year meant hundreds of partial-month reads. Profit "All" takes 50 ms on Novitas.
+- **A range starting within a time zone's offset of an old UTC month start begins at that UTC month start**
+  (`LedgerSidebarSource.indexAligned`). This covers "This year" from local 1 January. On Novitas it went from
+  1.7 to 2.1 s down to 7 ms.
+  - The cost: up to 14 hours around that midnight may be counted or skipped.
+  - Exact: the current and previous months, mid-month starts, and the item page.
+
+## 5. Acceptance
+
+Every command uses `JAVA_HOME=jdk-11` and `./gradlew test`. The corpus tests skip when `scratch/v2-poc/data` isn't next to
+the checkout, which is the case in CI.
+
+| check | test | result |
+|---|---|---|
+| Corpus: 4 real files × recalc / hybrid / fresh. Invariants: a plain ledger replaying the whole journal, a rebuild from the journal alone gives the engine's numbers, nothing invalid, v1 file byte-identical with the same mtime, hybrid keeps v1's all-time exactly | `MigrationCorpusTest.everyFileEveryMode` | pass |
+| Fuzz: 24 generated 1.x files (duplicates, partial offers, cancels, recipe flips, stale data) × 3 modes, same invariants | `MigrationCorpusTest.fuzzFilesEveryMode` | pass |
+| 1.x baseline = the released Stats header (Novitas 25,542,626,410; TakinaInoue 1,621,772,465; A big flip 594,710,597; Pak hem 0) | `V1BaselineCorpusTest` | pass |
+| Small account: no wizard, then What's new, then the banner | `V2RuntimeTest.smallAccountUpgradesWithoutTheWizard`, client | pass |
+| Large account: wizard, stays on 1.x until Apply | `V2RuntimeTest.largeGapGetsTheWizardAndStaysOnV1UntilApply`, `MigrationWizardTest`, client | pass |
+| Live offers reach the journal and the v1 file, round trip to 1.x and back | `V2RuntimeTest.liveOffersReachTheJournalAndTheV1FileAndSurviveARoundTrip` | pass |
+| Confirm ends the dual-write; Redo returns the file | `confirmEndsDualWrite`, `theDataScreenFollowsTheUpgradeAndRedoGivesTheFileBack` | pass |
+| Broken file: nothing touched, Retry works | `brokenFileFailsWithoutTouchingAnythingAndRetryWorks`, client | pass |
+| v1 file ownership: hand over, give back, rename | `DataHandlerOwnershipTest` (6) | pass |
+| Restart: an open order under a new id isn't counted twice | `anOpenOrderSeenUnderANewIdAfterARestartIsNotCountedTwice` | pass |
+| Unresolved: an upgrade puts its backlog in "Older than 2.0" (Pak hem: inbox 0, older 8); no suggestions or chat hint once 2.0 stops | `UnresolvedWiringTest` | pass |
+| Memory: Novitas under `-Xmx384m`, retained after open | `MigrationMemoryTest` | 41.2 MB recalc, 29.5 MB hybrid |
+| Threads: Novitas from start through wizard, Apply, conversion, login and 300 observe rounds | `ThreadBudgetTest` | see below |
+
+`ThreadBudgetTest`, Novitas hybrid, measured with no client running:
+
+| call | worst |
+|---|---:|
+| client thread: observe | 10.3 ms |
+| client thread: upgraded, statusOf, version | 0.1 ms |
+| client thread: start, login, login slots, logout | 3.1 ms |
+| EDT: setup window, choose, preview step | 7.8 ms |
+| EDT: carry-in step, 1,328 items (paged 20 at a time) | 5.2 ms |
+| EDT: tick, show more | 12.7 ms |
+| EDT: poll | 1.8 ms |
+| worker: Profit ALL / THIS_YEAR / LAST_30D / THIS_WEEK | 50 / 7 / 10 / 3 ms |
+| cold JVM: first Swing layout / first carry step (not held to a frame) | 477 / 22 ms |
+
+### Client runs
+
+The client ran on a throwaway home (`-PrlHome`), seeded with copies of the corpus with account ids appended. It stayed
+logged out the whole time. The v1 files kept their original mtime through every session and shutdown, and a restart
+reopened the journals without converting again. Screenshots are in [`renders/w3/`](renders/w3/):
+
+| file | shows |
+|---|---|
+| `w3-01` | small account (A big flip): What's new and the banner, 594M → 569M |
+| `w3-02` | Profit all time from the ledger |
+| `w3-03`–`w3-09` | large account (Novitas): setup card, choose, preview (recalc and keep past), carry-in with nothing ticked, page end, one ticked |
+| `w3-10`, `w3-11` | building progress, then the ledger ready after a hybrid upgrade (25.5B kept, 54 Rosewood saplings carried in) |
+| `w3-12` | broken file: "Couldn't finish" with Retry and Copy details |
+| `w3-13` | Data screen with the upgrade and Redo |
+
+## 6. Wired vs stubbed
+
+Wired, all behind the Classic sidebar switch:
+
+- the ledger lifecycle and the GE pipeline (observe, login reconcile, flushes, sealing);
+- `CatalogRecipes` for the engine;
+- `LedgerSidebarSource` (history, profit, item page, edits);
+- `LedgerLiveOverlay` over the W11 snapshot;
+- the W9 Data screen (`LedgerDataModel`);
+- W10 counters, through the self-check storage counters and `failedOpens`;
+- W4 Unresolved, through `controller.UnresolvedWiring`:
+  - per-runtime service;
+  - delegating ledger, actions and Unresolved sources;
+  - the [Flip] chat hint;
+  - recipe catalog changes rescan.
+
+Stubbed or off:
+
+- **Sync v2** is behind the hidden `syncV2` setting, off by default. The seam and the outbox are tested.
+- **2.1 auto-switch** (`Host.autoSwitch`) is off.
+- **W4 prices** use `PriceSource.NONE`, so the backlog "value now" is empty. Buy limits come from the live snapshot, because the
+  item manager needs the client thread. W4's last-seen time is stored in config (`unresolvedLastSeen`).
+
+## 7. Changes to other blocks
+
+Each change is minimal and has a test:
+
+- **1.x core:**
+  - `DataHandler`: `handOver` / `giveBack`, so 2.0 owns an upgraded account's file. Renames follow it.
+  - `FlippingPlugin`: lifecycle hooks; self-check storage counters.
+  - `NewOfferEventPipelineHandler`: screened offers go to 2.0 with their 1.x trade id.
+  - `OsrsCloudHandler`: sync marks for 2.0's writes.
+  - `FlippingConfig`: hidden `syncV2`.
+- **Sidebar and live (`SidebarV2`, `LiveLoop`, `V1Sync`):** runtime sources, the Unresolved wiring, the missing-buy hint, the V1Sync overlay and relink.
+- **W5 1.x adapter (`V1SidebarSource`):** a watchlist item without a known limit shows no limit, not 0.
+- **W1 storage (`AccountStore`):** a per-file item index of the plain month (`PlainIdx`), so recalculations don't decode
+  that month again for every item.
+- **W2 engine (`LedgerEngine`):**
+  - `submit` / `onLedgerThread`, merged with W4's `answers()`;
+  - a converted journal's first derivation is logged at debug, not as a repair;
+  - `itemHistory` stamps the account on converted lines that have none (`withAccount`), so W4 sees them as legacy.
+- **W9 (`DataModel` / `DataScreen`):** upgrade and Redo rows.
+- **Wizard UI (`MigrationWizard`):** test hooks; carry-in paged 20 at a time.
+- **Shared UI (`StackedBars`):** month tooltip for monthly bars.
+- **Build (`build.gradle`):** `-PrlHome` for a throwaway client home.
+
+## 8. Open questions
+
+**Storage and engine (W1/W2):**
+
+- **The upgrade month holds the whole past.** On Novitas that's 27 MB unsealed. Partial months older than the hot window still
+  read the journal up to today. That shows on item pages and on custom or hidden-before ranges.
+  - Options: seal by `closedAt`, or a per-month item index on disk.
+- **Each new trade costs about 46 ms on the ledger thread** for an account with years of months (Novitas).
+  - About half is `FillCoalescer.persist` (atomic write).
+  - The rest is `FillCoalescer.journaled` → `loadItem`: a directory walk plus `exists()` per month.
+  - Fine at real offer rates (at most 8 per tick). Caching the month list would remove most of it.
+- **Duplicate ids:** the engine's totals would double-count if two records shared an id. Migration now makes legacy ids unique.
+- **Sync follower:** the adopt gap is still open (W7 notes).
+
+**Sidebar:**
+
+- **The sidebar has one worker.** A slow query delays the next, and during the W4 first pass after a restart the
+  sidebar briefly showed the previous account's numbers under the new label.
+- **Monthly bars use UTC months.** Daily bars are local.
+
+**Migration product decisions:**
+
+- **Apply keeps the dual-write on** until "Looks right". Should an untouched hybrid confirm itself after N days?
+- **Hybrid cutover** is the upgrade time (`acct.fz`). Recipe decisions the engine refuses are counted (`skippedChoices`) but not
+  shown.
+- **Novitas recalc gap:** recalc gives 4.18B all time against v1's 25.5B, mostly 793 items with sales but no buy (the three Torva pieces go from +7.3B to −22.6B). The window recommends keep past.
+- **"All accounts"** mixes upgraded accounts with 1.x ones. Unresolved counts only cover upgraded accounts.
+
+**Edge cases not covered yet:**
+
+- A rename while the file is locked by another client. Two clients on one profile have the writer lease, but it isn't
+  tested across machines.
+- Slot timers persist only when they change.
+- `deleteAccount` on an account 2.0 owns.
+- `build.lock` files are left in `accounts/`.
+

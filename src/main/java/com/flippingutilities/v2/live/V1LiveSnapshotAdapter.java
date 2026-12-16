@@ -111,6 +111,23 @@ public class V1LiveSnapshotAdapter implements LiveSnapshotProvider
 		listeners.clear();
 	}
 
+	/**
+	 * Rewrites each snapshot before it is published (W3: positions and session totals of upgraded accounts come from
+	 * the ledger). Runs on the adapter's thread; must be quick and must not block on the ledger thread.
+	 */
+	public interface Overlay
+	{
+		LiveSnapshot apply(LiveSnapshot snapshot, SnapshotBuilder.Settings settings);
+	}
+
+	private volatile Overlay overlay;
+
+	public void setOverlay(Overlay overlay)
+	{
+		this.overlay = overlay;
+		refresh();
+	}
+
 	@Override
 	public LiveSnapshot current()
 	{
@@ -336,6 +353,18 @@ public class V1LiveSnapshotAdapter implements LiveSnapshotProvider
 			.settings(settings)
 			.build();
 		LiveSnapshot snapshot = SnapshotBuilder.build(++generation, now, inputs);
+		Overlay o = overlay;
+		if (o != null)
+		{
+			try
+			{
+				snapshot = o.apply(snapshot, settings);
+			}
+			catch (RuntimeException e)
+			{
+				log.warn("live snapshot overlay failed; showing the 1.x numbers", e);
+			}
+		}
 		current.set(snapshot);
 		List<SaleResult> finished = pendingFinishedSales.isEmpty()
 			? Collections.emptyList()

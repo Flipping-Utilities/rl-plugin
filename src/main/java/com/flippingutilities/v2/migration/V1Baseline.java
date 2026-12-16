@@ -1,0 +1,446 @@
+package com.flippingutilities.v2.migration;
+
+import com.flippingutilities.model.AccountData;
+import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.model.PartialOffer;
+import com.flippingutilities.model.RecipeFlip;
+import com.flippingutilities.model.RecipeFlipGroup;
+import com.google.gson.Gson;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import lombok.Value;
+import net.runelite.client.util.Filepath;
+
+/**
+ * What the 1.x Stats header showed for "All" (the number migration previews quote as "v1"), computed exactly like
+ * the released plugin (Plugin Hub pin 56660b28 = 7cf3c31, unchanged on master):
+ * <pre>
+ *   per item:   offers = the item's history with recipe-consumed units removed (partial-offer adjusted view)
+ *               N = min(units bought, units sold)
+ *               profit = value of the first N sold units − value of the first N bought units (list order, post-tax
+ *                        sell price, whole-gp v1 prices)
+ *   + per recipe flip: Σ consumed sell units × post-tax price − Σ consumed buy units × price − coin cost
+ * </pre>
+ * See docs/v2/w3-migration.md §1 for why the PoC harnesses disagreed (65.5B vs 20.5B on Novitas: one skipped the
+ * recipe adjustment, the other the recipe flips; the header is 25.54B).
+ * <p>
+ * The same walk yields the per-sale {@link Slice}s that hybrid migration freezes as legacy transactions: summing
+ * their profits gives back the item part of the header exactly.
+ */
+public final class V1Baseline
+{
+	/** Units [from, to) of one v1 offer. */
+	@Value
+	public static class Part
+	{
+		String uuid;
+		long from;
+		long to;
+		/** Per-unit price used by the header: post-tax for sells. */
+		long unitPrice;
+		/** Per-unit pre-tax price. */
+		long preTaxPrice;
+		long time;
+	}
+
+	/** One sell offer's matched units and the buy units the header paired them with (in list order). */
+	@Value
+	public static class Slice
+	{
+		int itemId;
+		Part sale;
+		List<Part> buys;
+
+		public long cost()
+		{
+			long c = 0;
+			for (Part b : buys)
+			{
+				c += (b.to - b.from) * b.unitPrice;
+			}
+			return c;
+		}
+
+		public long proceedsAfterTax()
+		{
+			return (sale.to - sale.from) * sale.unitPrice;
+		}
+
+		public long proceeds()
+		{
+			return (sale.to - sale.from) * sale.preTaxPrice;
+		}
+
+		public long profit()
+		{
+			return proceedsAfterTax() - cost();
+		}
+	}
+
+	/** One recipe flip as the header counted it. */
+	@Value
+	public static class RecipeSlice
+	{
+		long time;
+		long coinCost;
+		/** item id → consumed parts (sells for outputs, buys for inputs). */
+		Map<Integer, List<Part>> outputs;
+		Map<Integer, List<Part>> inputs;
+		long profit;
+		long tax;
+	}
+
+	@Value
+	public static class Result
+	{
+		long allTime;
+		long itemsProfit;
+		long recipeProfit;
+		/** Distinct v1 orders (compressed offer events), the wizard threshold's "orders". */
+		int orders;
+		Map<Integer, Long> byItem;
+		List<Slice> slices;
+		List<RecipeSlice> recipes;
+		/** Recipe-consumed units per offer uuid (they come first in the offer, by convention). */
+		Map<String, Long> consumed;
+		/** Per item, the bought units the header never paired with a sale ("items v1 thinks you never sold"). */
+		Map<Integer, List<Part>> unsold;
+
+		public long unsoldQty(int itemId)
+		{
+			long q = 0;
+			for (Part p : unsold.getOrDefault(itemId, Collections.emptyList()))
+			{
+				q += p.to - p.from;
+			}
+			return q;
+		}
+	}
+
+	private V1Baseline()
+	{
+	}
+
+	/** Reads a v1 file through the client's Gson and hydrates it the way 1.x's prepareForUse does for these numbers. */
+	public static AccountData load(Filepath file, Gson gson) throws IOException
+	{
+		AccountData data;
+		try (BufferedReader r = file.openBufferedReader())
+		{
+			data = gson.fromJson(r, AccountData.class);
+		}
+		if (data == null)
+		{
+			throw new IOException("v1 file " + file.getFileName() + " is empty");
+		}
+		hydrate(data);
+		return data;
+	}
+
+	static void hydrate(AccountData data)
+	{
+		Map<String, OfferEvent> byUuid = new HashMap<>();
+		for (FlippingItem item : data.getTrades())
+		{
+			item.hydrate(0);
+			for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
+			{
+				byUuid.put(o.getUuid(), o);
+			}
+		}
+		for (RecipeFlipGroup g : data.getRecipeFlipGroups())
+		{
+			for (PartialOffer po : g.getPartialOffers())
+			{
+				po.hydrateOffer(byUuid);
+			}
+		}
+	}
+
+	public static Result compute(AccountData data)
+	{
+		List<RecipeFlipGroup> groups = data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+		Map<String, Long> consumed = new HashMap<>();
+		long items = 0;
+		int orders = 0;
+		Map<Integer, Long> byItem = new LinkedHashMap<>();
+		List<Slice> slices = new ArrayList<>();
+		Map<Integer, List<Part>> unsold = new LinkedHashMap<>();
+		for (FlippingItem item : data.getTrades())
+		{
+			List<OfferEvent> history = item.getHistory().getCompressedOfferEvents();
+			orders += history.size();
+			Map<String, PartialOffer> partials = partials(groups, item.getItemId());
+			List<OfferEvent> offers = new ArrayList<>();
+			for (OfferEvent o : history)
+			{
+				if (o.getTime() != null && o.getTime().isAfter(Instant.EPOCH))
+				{
+					offers.add(o);
+				}
+			}
+			if (offers.isEmpty())
+			{
+				continue;
+			}
+			long profit = walk(item.getItemId(), offers, partials, slices, consumed, unsold);
+			items += profit;
+			byItem.merge(item.getItemId(), profit, Long::sum);
+		}
+		long recipe = 0;
+		List<RecipeSlice> recipes = new ArrayList<>();
+		for (RecipeFlipGroup g : groups)
+		{
+			for (RecipeFlip f : g.getRecipeFlips())
+			{
+				RecipeSlice s = recipeSlice(f);
+				recipe += s.profit;
+				recipes.add(s);
+			}
+		}
+		return new Result(items + recipe, items, recipe, orders, byItem, slices, recipes, consumed, unsold);
+	}
+
+	/** What the header showed for a "-Nd" interval: offers and recipe flips after {@code fromMs} only. */
+	public static long periodTotal(AccountData data, long fromMs)
+	{
+		List<RecipeFlipGroup> groups = data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+		long total = 0;
+		for (FlippingItem item : data.getTrades())
+		{
+			List<OfferEvent> offers = new ArrayList<>();
+			for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
+			{
+				if (o.getTime() != null && o.getTime().toEpochMilli() > fromMs)
+				{
+					offers.add(o);
+				}
+			}
+			if (!offers.isEmpty())
+			{
+				total += walk(item.getItemId(), offers, partials(groups, item.getItemId()), new ArrayList<>(), new HashMap<>(),
+					new HashMap<>());
+			}
+		}
+		for (RecipeFlipGroup g : groups)
+		{
+			for (RecipeFlip f : g.getRecipeFlips())
+			{
+				if (f.getTimeOfCreation() != null && f.getTimeOfCreation().toEpochMilli() > fromMs)
+				{
+					total += f.getProfit();
+				}
+			}
+		}
+		return total;
+	}
+
+	/** The header's per-item number, recording the slices; partial offers reduce an offer's units (first units). */
+	private static long walk(int itemId, List<OfferEvent> offers, Map<String, PartialOffer> partials, List<Slice> slices,
+		Map<String, Long> consumed, Map<Integer, List<Part>> unsold)
+	{
+		List<Part> buys = new ArrayList<>();
+		List<Part> sells = new ArrayList<>();
+		long bought = 0;
+		long sold = 0;
+		for (OfferEvent o : offers)
+		{
+			long qty = o.getCurrentQuantityInTrade();
+			long used = 0;
+			PartialOffer po = partials.get(o.getUuid());
+			if (po != null)
+			{
+				used = po.amountConsumed;
+				consumed.merge(o.getUuid(), used, Long::sum);
+			}
+			long remaining = qty - used;
+			// 1.x sums a negative remainder too (an over-consumed offer): keep its arithmetic
+			Part p = new Part(o.getUuid(), used, used + remaining, o.getPrice(), o.getPreTaxPrice(), o.getTime().toEpochMilli());
+			if (o.isBuy())
+			{
+				buys.add(p);
+				bought += remaining;
+			}
+			else
+			{
+				sells.add(p);
+				sold += remaining;
+			}
+		}
+		long n = Math.min(bought, sold);
+		long buyValue = valueUpTo(buys, n);
+		long sellValue = valueUpTo(sells, n);
+
+		// slices: pair the first n sold units with the first n bought units, sale by sale
+		int bi = 0;
+		long bOff = 0;
+		long left = n;
+		for (Part s : sells)
+		{
+			long units = s.to - s.from;
+			if (left <= 0 || units <= 0)
+			{
+				if (left <= 0)
+				{
+					break;
+				}
+				continue;
+			}
+			long take = Math.min(units, left);
+			left -= take;
+			List<Part> used = new ArrayList<>();
+			long need = take;
+			while (need > 0 && bi < buys.size())
+			{
+				Part b = buys.get(bi);
+				long avail = (b.to - b.from) - bOff;
+				if (avail <= 0)
+				{
+					bi++;
+					bOff = 0;
+					continue;
+				}
+				long t = Math.min(avail, need);
+				used.add(new Part(b.uuid, b.from + bOff, b.from + bOff + t, b.unitPrice, b.preTaxPrice, b.time));
+				bOff += t;
+				need -= t;
+			}
+			slices.add(new Slice(itemId, new Part(s.uuid, s.from, s.from + take, s.unitPrice, s.preTaxPrice, s.time), used));
+		}
+		// what is left of the buys after the first n units
+		long skip = n;
+		for (Part b : buys)
+		{
+			long q = b.to - b.from;
+			if (q <= 0)
+			{
+				continue;
+			}
+			long s = Math.min(q, skip);
+			skip -= s;
+			if (s < q)
+			{
+				unsold.computeIfAbsent(itemId, k -> new ArrayList<>())
+					.add(new Part(b.uuid, b.from + s, b.to, b.unitPrice, b.preTaxPrice, b.time));
+			}
+		}
+		return sellValue - buyValue;
+	}
+
+	/** {@code HistoryManager.getValueOfOffersUpToLimit} as released (whole-gp prices, list order). */
+	private static long valueUpTo(List<Part> parts, long limit)
+	{
+		long seen = 0;
+		long money = 0;
+		for (Part p : parts)
+		{
+			long q = p.to - p.from;
+			if (seen + q >= limit)
+			{
+				money += (limit - seen) * p.unitPrice;
+				break;
+			}
+			money += q * p.unitPrice;
+			seen += q;
+		}
+		return money;
+	}
+
+	/** {@code RecipeHandler.getOfferIdToPartialOffer} as released: consumption summed over the item's groups. */
+	static Map<String, PartialOffer> partials(List<RecipeFlipGroup> groups, int itemId)
+	{
+		Map<String, PartialOffer> out = new HashMap<>();
+		for (RecipeFlipGroup g : groups)
+		{
+			if (!g.isInGroup(itemId))
+			{
+				continue;
+			}
+			g.getOfferIdToPartialOffer(itemId).forEach((id, po) ->
+			{
+				PartialOffer prev = out.get(id);
+				if (prev != null)
+				{
+					PartialOffer c = prev.clone();
+					c.amountConsumed += po.amountConsumed;
+					out.put(id, c);
+				}
+				else
+				{
+					out.put(id, po);
+				}
+			});
+		}
+		return out;
+	}
+
+	private static RecipeSlice recipeSlice(RecipeFlip f)
+	{
+		Map<Integer, List<Part>> outputs = parts(f.getOutputs());
+		Map<Integer, List<Part>> inputs = parts(f.getInputs());
+		long tax = 0;
+		for (Map<String, PartialOffer> m : f.getOutputs().values())
+		{
+			for (PartialOffer po : m.values())
+			{
+				if (po.getOffer() != null)
+				{
+					tax += po.getOffer().getTaxPaidPerItem() * po.amountConsumed;
+				}
+			}
+		}
+		long time = f.getTimeOfCreation() == null ? 0 : f.getTimeOfCreation().toEpochMilli();
+		return new RecipeSlice(time, f.getCoinCost(), outputs, inputs, f.getProfit(), tax);
+	}
+
+	/** Consumed parts of a recipe flip side; the part's from/to are filled in by {@link ConsumptionCursor}. */
+	private static Map<Integer, List<Part>> parts(Map<Integer, Map<String, PartialOffer>> side)
+	{
+		Map<Integer, List<Part>> out = new LinkedHashMap<>();
+		if (side == null)
+		{
+			return out;
+		}
+		for (Map.Entry<Integer, Map<String, PartialOffer>> e : side.entrySet())
+		{
+			List<Part> l = new ArrayList<>();
+			for (PartialOffer po : e.getValue().values())
+			{
+				OfferEvent o = po.getOffer();
+				if (o == null || po.amountConsumed <= 0)
+				{
+					continue;
+				}
+				l.add(new Part(po.getOfferUuid(), 0, po.amountConsumed, o.isBuy() ? o.getPrice() : o.getPrice(),
+					o.getPreTaxPrice(), o.getTime() == null ? 0 : o.getTime().toEpochMilli()));
+			}
+			out.put(e.getKey(), l);
+		}
+		return out;
+	}
+
+	/**
+	 * Hands out each offer's recipe-consumed units in order ([0, consumed) of the offer, then the next flip's), so
+	 * recipe parts and the header's remaining units never overlap.
+	 */
+	public static final class ConsumptionCursor
+	{
+		private final Map<String, Long> next = new HashMap<>();
+
+		public Part place(Part p)
+		{
+			long at = next.getOrDefault(p.uuid, 0L);
+			long q = p.to - p.from;
+			next.put(p.uuid, at + q);
+			return new Part(p.uuid, at, at + q, p.unitPrice, p.preTaxPrice, p.time);
+		}
+	}
+}

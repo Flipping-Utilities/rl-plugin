@@ -157,6 +157,8 @@ public class LiveLoop
 	private Host host;
 	private V1LiveSnapshotAdapter adapter;
 	private String adapterGame;
+	/** The ledger over the 1.x replay for upgraded accounts (W3); kept across adapter rebuilds. */
+	private volatile V1LiveSnapshotAdapter.Overlay overlay;
 	private WikiAveragesFetcher averages;
 	private ScheduledFuture<?> refreshTask;
 	private OfferSetupStripOverlay stripOverlay;
@@ -269,11 +271,36 @@ public class LiveLoop
 		adapter = new V1LiveSnapshotAdapter(game);
 		adapterGame = game;
 		adapter.addListener(feedback);
+		if (overlay != null)
+		{
+			adapter.setOverlay(overlay);
+		}
 	}
 
 	private V1LiveSnapshotAdapter adapter()
 	{
 		return adapter;
+	}
+
+	/** 2.0 started (an overlay) or stopped (null). Any thread. */
+	public void setOverlay(V1LiveSnapshotAdapter.Overlay overlay)
+	{
+		this.overlay = overlay;
+		V1LiveSnapshotAdapter a = adapter;
+		if (a != null)
+		{
+			a.setOverlay(overlay);
+		}
+	}
+
+	/** The ledger moved: republish the snapshot. Any thread. */
+	public void ledgerChanged()
+	{
+		V1LiveSnapshotAdapter a = adapter;
+		if (a != null)
+		{
+			a.refresh();
+		}
 	}
 
 	// ------------------------------------------------------------------ hooks (client thread)

@@ -49,6 +49,7 @@ public class TradeTab extends Screen
 		super(ctl, nav);
 		firstRun = new FirstRunCards(ctl, nav);
 		body.add(firstRun.whatsNew);
+		body.add(firstRun.setup);
 		body.add(firstRun.banner);
 		body.add(firstRun.bannerNote);
 		body.add(strip);

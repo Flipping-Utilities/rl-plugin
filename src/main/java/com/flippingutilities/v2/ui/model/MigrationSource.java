@@ -13,6 +13,12 @@ public interface MigrationSource
 	/** "Looks right": confirms the migration of the scoped account(s); 2.0 stops writing the v1 file. */
 	ActionResult confirm(AccountScope scope);
 
+	/** "Retry" of a failed upgrade of the scoped account. */
+	default ActionResult retry(AccountScope scope)
+	{
+		return ActionResult.failed("Nothing to retry");
+	}
+
 	MigrationSource NONE = new MigrationSource()
 	{
 		@Override

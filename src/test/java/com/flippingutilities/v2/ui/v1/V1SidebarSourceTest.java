@@ -1,6 +1,10 @@
 package com.flippingutilities.v2.ui.v1;
 
+import com.flippingutilities.v2.ui.model.WatchRow;
+import com.flippingutilities.v2.ui.model.TradeSnapshot;
+import java.util.Collections;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -152,6 +156,21 @@ public class V1SidebarSourceTest
 	{
 		return new OfferEvent(UUID.randomUUID().toString(), buy, itemId, qty, price, at, 0,
 			buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD, 0, 100, qty, null, false, null, null, 0, 0, null);
+	}
+
+	@Test
+	public void watchlistItemWithoutAKnownLimitHasNoLimit()
+	{
+		// logged out (no live limits) and an item 1.x never learned a GE limit for: no limit, not a crash
+		FlippingItem noLimit = new FlippingItem(RUNE + 1, "Law rune", 0, "Novitas");
+		noLimit.setHistory(new HistoryManager(new ArrayList<>(Collections.singletonList(
+			offer(true, RUNE + 1, 10, 200, NOW.minus(1, ChronoUnit.HOURS)))), null, 0, 0));
+		noLimit.hydrate(0);
+		accounts.get("Novitas").getTrades().add(noLimit);
+		TradeSnapshot t = source.trade(AccountScope.of("111"), NOW.toEpochMilli());
+		WatchRow row = t.getWatchlist().stream().filter(r -> r.getItemId() == RUNE + 1).findFirst().orElse(null);
+		assertNotNull(row);
+		assertNull(row.getLimit());
 	}
 
 	@Test

@@ -135,6 +135,22 @@ public class OsrsCloudHandler
 		return last;
 	}
 
+	/**
+	 * Runs a task on the sync thread: every {@code periodMs}, or once when 0. Null when the thread is shut down.
+	 */
+	public ScheduledFuture<?> scheduleOnSyncThread(Runnable task, long periodMs)
+	{
+		try
+		{
+			return periodMs <= 0 ? executor.schedule(task, 0, TimeUnit.MILLISECONDS)
+				: executor.scheduleWithFixedDelay(task, periodMs, periodMs, TimeUnit.MILLISECONDS);
+		}
+		catch (RuntimeException alreadyShutDown)
+		{
+			return null;
+		}
+	}
+
 	public void addStatusListener(Runnable listener)
 	{
 		statusListeners.add(listener);

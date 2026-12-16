@@ -479,9 +479,33 @@ public final class AccountStore implements AutoCloseable
 		int[] items;
 	}
 
-	/** Appends records arriving now (items derived from the records). */
+	/**
+	 * Where {@link #append} sends facts when the runtime runs an engine over this store (W3): the fill coalescer,
+	 * v1 re-import and recovery write through it, so the engine applies (matches) what they journal instead of
+	 * finding it only at the next open. The appender journals the records itself (normally {@code LedgerEngine.append},
+	 * which ends in {@link #appendBatch}) and returns every line it wrote.
+	 */
+	public interface Appender
+	{
+		List<JournalEntry> append(List<? extends LedgerRecord> records) throws IOException;
+	}
+
+	private volatile Appender appender;
+
+	/** Null restores plain appends. */
+	public void setAppender(Appender appender)
+	{
+		this.appender = appender;
+	}
+
+	/** Appends records arriving now (items derived from the records), through the {@link Appender} when set. */
 	public List<JournalEntry> append(List<? extends LedgerRecord> records) throws IOException
 	{
+		Appender a = appender;
+		if (a != null)
+		{
+			return a.append(records);
+		}
 		long now = options.now();
 		List<Append> batch = new ArrayList<>(records.size());
 		for (LedgerRecord r : records)
@@ -898,7 +922,11 @@ public final class AccountStore implements AutoCloseable
 				{
 					readSealedOffsets(m, idx, ie.offsets(), e -> contains(e.getItems(), itemId), sink);
 				}
-				scanPlainPart(m, e -> contains(e.getItems(), itemId), sink);
+				plainItem(m, itemId, sink);
+			}
+			else if (!dir.joinSegment(Months.sealedName(m)).exists())
+			{
+				plainItem(m, itemId, sink);
 			}
 			else
 			{
@@ -970,6 +998,225 @@ public final class AccountStore implements AutoCloseable
 			if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
 			{
 				sink.accept(e);
+			}
+		}
+	}
+
+	/**
+	 * Per-item line offsets of one plain journal file, built by one scan and extended as the file grows (W3: a
+	 * migration journals every derived transaction into the current month, and every recalculation's
+	 * {@link #loadItem} would otherwise decode that whole month again). Each entry packs {@code offset << 24 | length}.
+	 */
+	private static final class PlainIdx
+	{
+		long start;
+		long scanned;
+		final Map<Integer, long[]> lines = new HashMap<>();
+		final Map<Integer, Integer> counts = new HashMap<>();
+
+		void add(int item, long packed)
+		{
+			long[] a = lines.get(item);
+			int n = counts.getOrDefault(item, 0);
+			if (a == null || n == a.length)
+			{
+				long[] b = new long[a == null ? 4 : a.length * 2];
+				if (a != null)
+				{
+					System.arraycopy(a, 0, b, 0, n);
+				}
+				a = b;
+				lines.put(item, a);
+			}
+			a[n] = packed;
+			counts.put(item, n + 1);
+		}
+	}
+
+	private final Map<String, PlainIdx> plainIdx = new HashMap<>();
+
+	/** The item's lines of a month's plain file (after the part already sealed), through the in-memory item index. */
+	private void plainItem(YearMonth m, int itemId, Sink sink) throws IOException
+	{
+		plainItems(m, java.util.Collections.singleton(itemId), sink);
+	}
+
+	/** Lines of a month's plain file concerning any of the items, once each, in file order. */
+	private void plainItems(YearMonth m, java.util.Set<Integer> itemIds, Sink sink) throws IOException
+	{
+		Filepath plain = dir.joinSegment(Months.plainName(m));
+		if (!plain.exists())
+		{
+			return;
+		}
+		List<JournalEntry> buffer = new ArrayList<>();
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			long skip = mergedPrefix(m, plain);
+			long base = streamBase(m, plain);
+			String name = plain.getFileName();
+			long size = plain.size();
+			PlainIdx idx;
+			synchronized (plainIdx)
+			{
+				idx = plainIdx.get(name);
+				if (idx == null || idx.start != skip || size < idx.scanned)
+				{
+					idx = new PlainIdx();
+					idx.start = skip;
+					idx.scanned = skip;
+					plainIdx.put(name, idx);
+				}
+			}
+			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+			{
+				synchronized (idx)
+				{
+					if (size > idx.scanned)
+					{
+						PlainIdx into = idx;
+						long[] end = {idx.scanned};
+						ch.position(idx.scanned);
+						LineScanner.scan(Channels.newInputStream(ch), idx.scanned, (off, len, text) ->
+						{
+							end[0] = off + len;
+							JournalEntry e = decode(m, name, base + off, false, text);
+							if (e == null || e.getRecord() instanceof HeaderRecord || len >= (1 << 24))
+							{
+								return;
+							}
+							for (int it : e.getItems())
+							{
+								into.add(it, off << 24 | len);
+							}
+						});
+						// a torn tail (no newline yet) is read again next time
+						idx.scanned = end[0];
+					}
+					long[] wanted = packedOf(idx, itemIds);
+					for (long packed : wanted)
+					{
+						long off = packed >>> 24;
+						int len = (int) (packed & 0xFFFFFF);
+						ByteBuffer bb = ByteBuffer.allocate(len);
+						while (bb.hasRemaining() && ch.read(bb, off + bb.position()) > 0)
+						{
+							// positional reads until the line is in
+						}
+						int l = bb.position();
+						while (l > 0 && (bb.get(l - 1) == 10 || bb.get(l - 1) == 13))
+						{
+							l--;
+						}
+						String text = new String(bb.array(), 0, l, StandardCharsets.UTF_8);
+						JournalEntry e = decode(m, name, base + off, false, text);
+						if (e != null && containsAny(e.getItems(), itemIds))
+						{
+							buffer.add(e);
+						}
+					}
+				}
+			}
+		}
+		for (JournalEntry e : buffer)
+		{
+			sink.accept(e);
+		}
+	}
+
+	/** Packed line entries of the items, sorted by offset, each line once. */
+	private static long[] packedOf(PlainIdx idx, java.util.Set<Integer> itemIds)
+	{
+		int total = 0;
+		for (int item : itemIds)
+		{
+			total += idx.counts.getOrDefault(item, 0);
+		}
+		long[] out = new long[total];
+		int k = 0;
+		for (int item : itemIds)
+		{
+			long[] a = idx.lines.get(item);
+			int n = idx.counts.getOrDefault(item, 0);
+			if (n > 0)
+			{
+				System.arraycopy(a, 0, out, k, n);
+				k += n;
+			}
+		}
+		if (itemIds.size() == 1)
+		{
+			return out;
+		}
+		java.util.Arrays.sort(out);
+		int u = 0;
+		for (int i = 0; i < out.length; i++)
+		{
+			if (u == 0 || out[i] != out[u - 1])
+			{
+				out[u++] = out[i];
+			}
+		}
+		return java.util.Arrays.copyOf(out, u);
+	}
+
+	static boolean containsAny(int[] items, java.util.Set<Integer> itemIds)
+	{
+		for (int i : items)
+		{
+			if (itemIds.contains(i))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Every entry concerning any of the items, each once, oldest month first (W3: the engine rebuilds a batch of
+	 * components with one read per month instead of one per item and month).
+	 */
+	public void loadItems(java.util.Set<Integer> itemIds, Sink sink) throws IOException
+	{
+		for (YearMonth m : months())
+		{
+			MonthIndex idx = sealedIndex.get(m);
+			if (idx != null && isSealed(m))
+			{
+				java.util.TreeSet<Long> offs = new java.util.TreeSet<>();
+				for (int item : itemIds)
+				{
+					MonthIndex.ItemEntry ie = idx.item(item);
+					if (ie != null)
+					{
+						for (long o : ie.offsets())
+						{
+							offs.add(o);
+						}
+					}
+				}
+				long[] offsets = new long[offs.size()];
+				int k = 0;
+				for (long o : offs)
+				{
+					offsets[k++] = o;
+				}
+				readSealedOffsets(m, idx, offsets, e -> containsAny(e.getItems(), itemIds), sink);
+				plainItems(m, itemIds, sink);
+			}
+			else if (!dir.joinSegment(Months.sealedName(m)).exists())
+			{
+				plainItems(m, itemIds, sink);
+			}
+			else
+			{
+				scanMonth(m, e ->
+				{
+					if (containsAny(e.getItems(), itemIds))
+					{
+						sink.accept(e);
+					}
+				});
 			}
 		}
 	}

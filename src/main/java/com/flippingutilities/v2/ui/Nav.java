@@ -27,4 +27,10 @@ public interface Nav
 
 	/** A plain message toast (no undo). */
 	void say(String message);
+
+	/** Opens the upgrade window (W3 wizard) on the scoped account. */
+	default void openMigration()
+	{
+		say("The full review opens in the migration window");
+	}
 }

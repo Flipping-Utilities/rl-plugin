@@ -23,6 +23,11 @@ public interface SidebarHost
 	{
 	}
 
+	/** Opens the upgrade window (W3: set up, preview, carry-in, progress) on an account (null: the first needing it). */
+	default void openMigration(String accountId)
+	{
+	}
+
 	SidebarHost NONE = new SidebarHost()
 	{
 		@Override

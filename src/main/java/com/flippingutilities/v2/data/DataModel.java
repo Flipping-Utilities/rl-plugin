@@ -50,8 +50,14 @@ public interface DataModel
 	{
 		public enum State
 		{
-			/** No 2.0 storage in this build yet. */
+			/** No 2.0 storage in this build yet (or 2.0 is off: classic sidebar). */
 			NOT_AVAILABLE,
+			/** The ledger is being built in the background (or waits for the account's login). */
+			IN_PROGRESS,
+			/** A large history waits for the user's choice in the setup window. */
+			NEEDS_SETUP,
+			/** "Couldn't finish": the account stays on 1.x, nothing is lost. */
+			FAILED,
 			/** Upgraded in the background, waiting for "Looks right" (the 1.x file is still written). */
 			WAITING_FOR_CONFIRMATION,
 			/** The user confirmed a choice. */
@@ -169,6 +175,21 @@ public interface DataModel
 	void redoSetup(Account account);
 
 	V1File v1File(Account account);
+
+	/**
+	 * Null when "Keep the 1.x file updated" can be turned back on for this confirmed account (before going back to
+	 * 1.x), otherwise why not.
+	 */
+	default String keepV1UpdatedUnavailableReason(Account account)
+	{
+		return "Comes with the 2.0 storage";
+	}
+
+	/** 2.0 writes the 1.x file again (until the next confirmation). Off the EDT. */
+	default void keepV1Updated(Account account)
+	{
+		throw new UnsupportedOperationException("Comes with the 2.0 storage");
+	}
 
 	List<Group> groups();
 

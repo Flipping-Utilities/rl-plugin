@@ -79,6 +79,12 @@ public final class JournalLedgerStore implements LedgerStore
 	}
 
 	@Override
+	public void loadItems(String account, java.util.Set<Integer> itemIds, RecordSink sink) throws IOException
+	{
+		profile.account(account).loadItems(itemIds, e -> sink.accept(toStored(e)));
+	}
+
+	@Override
 	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
 	{
 		profile.account(account).loadMonths(from, to, e -> sink.accept(toStored(e)));

@@ -219,6 +219,20 @@ public class DataScreen extends JPanel
 			case CONFIRMED:
 				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.GREEN));
 				break;
+			case IN_PROGRESS:
+				card.add(DataUi.label("Building the ledger…", DataUi.regular(), DataUi.YELLOW));
+				card.add(DataUi.text("Your stats stay on 1.x until it is done.", DataUi.LIGHT, INNER));
+				break;
+			case NEEDS_SETUP:
+				card.add(DataUi.label("Ready to set up", DataUi.regular(), DataUi.YELLOW));
+				card.add(DataUi.text("This history is large, so you pick how 2.0 counts it: open \"Set up\" on the"
+					+ " sidebar card. Until then your stats stay on 1.x.", DataUi.LIGHT, INNER));
+				break;
+			case FAILED:
+				card.add(DataUi.label("Couldn't finish", DataUi.regular(), DataUi.RED));
+				card.add(DataUi.text("Your stats stay on v1 and nothing is lost. Retry from the sidebar card.", DataUi.LIGHT,
+					INNER));
+				break;
 			default:
 				card.add(DataUi.label("Not upgraded yet", DataUi.regular(), DataUi.TEXT));
 				card.add(DataUi.text("This build still keeps your history in the 1.x file. The upgrade comes with the"
@@ -253,6 +267,10 @@ public class DataScreen extends JPanel
 					card.add(DataUi.text("Since " + day(f.stoppedAt) + ", when you confirmed the upgrade. 1.x would show"
 						+ " the history up to that day.", DataUi.LIGHT, INNER));
 				}
+				card.add(DataUi.gap(4));
+				card.add(DataUi.button("Keep it updated again", DataUi.Style.NORMAL)
+					.disabled(model.keepV1UpdatedUnavailableReason(selected))
+					.onClick(() -> run(() -> model.keepV1Updated(selected), "The 1.x file is kept up to date again")));
 				break;
 			default:
 				card.add(DataUi.kv("Status", "in use", DataUi.GREEN));

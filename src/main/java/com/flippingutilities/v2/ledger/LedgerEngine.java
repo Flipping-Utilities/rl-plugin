@@ -120,6 +120,8 @@ public final class LedgerEngine implements AutoCloseable
 	private final LedgerStore store;
 	private final Options opt;
 	private final ExecutorService thread;
+	/** The ledger thread itself: commands issued from it run inline (W3 runs storage work there and calls back in). */
+	private volatile Thread ledgerThread;
 	private final List<Consumer<LedgerSnapshot>> listeners = new CopyOnWriteArrayList<>();
 	private volatile LedgerSnapshot snapshot = LedgerSnapshot.EMPTY;
 	public final Stats stats = new Stats();
@@ -158,6 +160,7 @@ public final class LedgerEngine implements AutoCloseable
 		this.thread = options.isInline() ? null : Executors.newSingleThreadExecutor(r -> {
 			Thread t = new Thread(r, "flipping-ledger");
 			t.setDaemon(true);
+			ledgerThread = t;
 			return t;
 		});
 	}
@@ -282,9 +285,14 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** Totals of {@code [fromMs, toMs)} for the given accounts (null = all), from saved transactions only. */
+	/** Upper bound for period totals (2200-01-01): later {@code toMs} values mean "all time". */
+	public static final long MAX_TOTALS_MS = 7_258_118_400_000L;
+
 	public CompletableFuture<PeriodTotals> totals(long fromMs, long toMs, Set<String> accts)
 	{
-		return run(() -> doTotals(fromMs, toMs, accts));
+		// "all time" callers pass Long.MAX_VALUE: clamp to a date the month math can hold (year 2200)
+		long from = Math.max(0, fromMs), to = Math.min(toMs, MAX_TOTALS_MS);
+		return run(() -> doTotals(from, Math.max(from, to), accts));
 	}
 
 	/** Every journal line concerning an item of an account (its group), plus its active transactions. */
@@ -295,7 +303,8 @@ public final class LedgerEngine implements AutoCloseable
 			Map<String, TransactionRecord> tx = new LinkedHashMap<>();
 			for (String a : cluster(Collections.singleton(account)))
 			{
-				store.loadItem(a, itemId, s -> {
+				store.loadItem(a, itemId, line -> {
+					StoredRecord s = withAccount(line, a);
 					LedgerRecord r = s.getRecord();
 					if (r instanceof TransactionRecord)
 					{
@@ -313,6 +322,33 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			return new ItemHistory(lines, new ArrayList<>(tx.values()));
 		});
+	}
+
+	/**
+	 * A journal line with its account filled in: converted v1 history doesn't repeat the account on every trade, fill
+	 * and movement (the journal is the account's), while readers of {@link #itemHistory} compare accounts.
+	 */
+	static StoredRecord withAccount(StoredRecord s, String account)
+	{
+		LedgerRecord r = s.getRecord();
+		LedgerRecord out = r;
+		if (r instanceof FillRecord && ((FillRecord) r).getAccount() == null)
+		{
+			out = ((FillRecord) r).toBuilder().account(account).build();
+		}
+		else if (r instanceof TradeRecord && ((TradeRecord) r).getAccount() == null)
+		{
+			out = ((TradeRecord) r).toBuilder().account(account).build();
+		}
+		else if (r instanceof MovementRecord && ((MovementRecord) r).getAccount() == null)
+		{
+			out = ((MovementRecord) r).toBuilder().account(account).build();
+		}
+		else if (r instanceof TransactionRecord && ((TransactionRecord) r).getAccount() == null)
+		{
+			out = ((TransactionRecord) r).toBuilder().account(account).build();
+		}
+		return out == r ? s : new StoredRecord(s.getPosition(), s.getArrivedAt(), s.getItems(), out);
 	}
 
 	@Value
@@ -337,6 +373,21 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			thread.shutdown();
 		}
+	}
+
+	/**
+	 * Runs any work on the ledger thread (the single writer of the profile's journals, records.md §15): W3 runs its
+	 * storage calls (fill coalescing, v1 dual-write, migration) here. Engine commands called from inside run inline.
+	 */
+	public <T> CompletableFuture<T> submit(Callable<T> c)
+	{
+		return run(c);
+	}
+
+	/** True on the ledger thread (or always, for an inline engine). */
+	public boolean onLedgerThread()
+	{
+		return thread == null || Thread.currentThread() == ledgerThread;
 	}
 
 	/** Latest version of every answer, dismissal and rule decision, active ones only, in arrival order. */
@@ -368,7 +419,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private <T> CompletableFuture<T> run(Callable<T> c)
 	{
-		if (thread == null)
+		if (thread == null || Thread.currentThread() == ledgerThread)
 		{
 			CompletableFuture<T> f = new CompletableFuture<>();
 			try
@@ -581,6 +632,7 @@ public final class LedgerEngine implements AutoCloseable
 		Set<String> accts = new LinkedHashSet<>();
 		Set<String> todo = new LinkedHashSet<>(seed);
 		Set<Integer> items = new TreeSet<>();
+		scanCounts.clear();
 		while (!todo.isEmpty())
 		{
 			dropAccountState(todo);
@@ -594,11 +646,90 @@ public final class LedgerEngine implements AutoCloseable
 			todo.removeAll(accts);
 		}
 		stats.rebuiltAccounts += accts.size();
-		for (Set<Integer> comp : components(accts, items))
+		List<Set<Integer>> comps = components(accts, items);
+		if (comps.size() <= 2)
 		{
-			Comp c = buildComponent(accts, comp);
-			repair(c);
-			reseed(c);
+			for (Set<Integer> comp : comps)
+			{
+				Comp c = buildComponent(accts, comp);
+				repair(c);
+				reseed(c);
+			}
+			return;
+		}
+		// many components (a whole account after a conversion): read each batch of components with one pass over the
+		// months instead of one per item and month (W3: hundreds of items × every month); batches stay small enough
+		// for the memory budget
+		List<Set<Integer>> batch = new ArrayList<>();
+		long budget = 0;
+		for (Set<Integer> comp : comps)
+		{
+			batch.add(comp);
+			for (int i : comp)
+			{
+				budget += scanCounts.getOrDefault(i, 0);
+			}
+			if (budget >= BATCH_LINES)
+			{
+				rebuildBatch(accts, batch);
+				batch = new ArrayList<>();
+				budget = 0;
+			}
+		}
+		if (!batch.isEmpty())
+		{
+			rebuildBatch(accts, batch);
+		}
+		scanCounts.clear();
+	}
+
+	/** Lines (estimated from the scan) a batched rebuild holds in memory at once. */
+	private static final long BATCH_LINES = 25_000;
+	/** Lines per item seen by the last scan (sizes the rebuild batches). */
+	private final Map<Integer, Integer> scanCounts = new HashMap<>();
+
+	private void rebuildBatch(Set<String> accts, List<Set<Integer>> comps) throws IOException
+	{
+		Map<Integer, Integer> compOf = new HashMap<>();
+		List<List<Object[]>> lines = new ArrayList<>();
+		for (int c = 0; c < comps.size(); c++)
+		{
+			for (int i : comps.get(c))
+			{
+				compOf.put(i, c);
+			}
+			lines.add(new ArrayList<>());
+		}
+		List<String> order = new ArrayList<>(new TreeSet<>(accts));
+		for (int ai = 0; ai < order.size(); ai++)
+		{
+			String a = order.get(ai);
+			int idx = ai;
+			Set<Integer> union = new HashSet<>(compOf.keySet());
+			store.loadItems(a, union, s -> {
+				if (s.getRecord() instanceof HeaderRecord)
+				{
+					return;
+				}
+				int last = -1;
+				for (int i : s.getItems())
+				{
+					Integer c = compOf.get(i);
+					if (c != null && c != last)
+					{
+						lines.get(c).add(new Object[]{a, idx, s});
+						last = c;
+					}
+				}
+			});
+		}
+		for (int c = 0; c < comps.size(); c++)
+		{
+			List<Object[]> mine = lines.get(c);
+			lines.set(c, null);
+			Comp built = buildComponent(accts, comps.get(c), mine);
+			repair(built);
+			reseed(built);
 		}
 	}
 
@@ -631,6 +762,10 @@ public final class LedgerEngine implements AutoCloseable
 		Map<String, TransactionRecord> legless = new LinkedHashMap<>();
 		store.loadAll(a, s -> {
 			LedgerRecord r = s.getRecord();
+			for (int i : s.getItems())
+			{
+				scanCounts.merge(i, 1, Integer::sum);
+			}
 			if (isLegacy(r))
 			{
 				if (legless((TransactionRecord) r))
@@ -917,6 +1052,12 @@ public final class LedgerEngine implements AutoCloseable
 
 	private Comp buildComponent(Set<String> accts, Set<Integer> items) throws IOException
 	{
+		return buildComponent(accts, items, null);
+	}
+
+	/** @param preloaded the component's journal lines already read ({@code {account, account index, line}}), or null */
+	private Comp buildComponent(Set<String> accts, Set<Integer> items, List<Object[]> preloaded) throws IOException
+	{
 		long t0 = System.nanoTime();
 		stats.componentBuilds++;
 		Ledger l = newLedger();
@@ -925,9 +1066,16 @@ public final class LedgerEngine implements AutoCloseable
 			l.restoreChoice(g);
 		}
 		List<String> order = new ArrayList<>(new TreeSet<>(accts));
-		List<Object[]> lines = new ArrayList<>();
+		List<Object[]> lines = preloaded != null ? preloaded : new ArrayList<>();
 		Set<String> seen = new HashSet<>();
-		for (int ai = 0; ai < order.size(); ai++)
+		if (preloaded != null)
+		{
+			for (Object[] o : preloaded)
+			{
+				seen.add(o[0] + "|" + ((StoredRecord) o[2]).getPosition());
+			}
+		}
+		for (int ai = 0; preloaded == null && ai < order.size(); ai++)
 		{
 			String a = order.get(ai);
 			int idx = ai;
@@ -1026,8 +1174,16 @@ public final class LedgerEngine implements AutoCloseable
 			return;
 		}
 		stats.repairs += c.rec.orphanIds.size() + c.rec.missing.size();
-		log.warn("ledger repair: {} stored transactions no longer derived, {} missing, items {}", c.rec.orphanIds.size(),
-			c.rec.missing.size(), c.items);
+		if (c.stored.isEmpty())
+		{
+			// nothing stored yet (a converted journal's first open): the first derivation, not a divergence
+			log.debug("ledger: {} transactions derived for the first time, items {}", c.rec.missing.size(), c.items);
+		}
+		else
+		{
+			log.warn("ledger repair: {} stored transactions no longer derived, {} missing, items {}", c.rec.orphanIds.size(),
+				c.rec.missing.size(), c.items);
+		}
 		long now = now();
 		Map<String, List<StoredRecord>> byAccount = new LinkedHashMap<>();
 		for (String id : c.rec.orphanIds)

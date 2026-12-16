@@ -45,8 +45,17 @@ public final class ProfileStore implements AutoCloseable
 
 	public ProfileStore(Filepath gameRoot, StoreOptions options) throws IOException
 	{
+		this(gameRoot, gameRoot.joinSegment(ACCOUNTS_DIR), options);
+	}
+
+	/**
+	 * A store whose journals live elsewhere than {@code <gameRoot>/accounts} while v1 files are still read from the
+	 * game root (W3: the migration preview converts into a throwaway folder).
+	 */
+	public ProfileStore(Filepath gameRoot, Filepath accountsDir, StoreOptions options) throws IOException
+	{
 		this.gameRoot = gameRoot;
-		this.accountsDir = gameRoot.joinSegment(ACCOUNTS_DIR);
+		this.accountsDir = accountsDir;
 		this.options = options;
 		accountsDir.createDirectories();
 	}

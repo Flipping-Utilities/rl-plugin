@@ -55,6 +55,10 @@ public class NewOfferEventPipelineHandler {
     }
 
     public void onNewOfferEvent(OfferEvent newOfferEvent) {
+        if (plugin.v2() != null && plugin.v2().holdOffer(newOfferEvent)) {
+            //2.0 is handing a file back to 1.x: replayed once 1.x reloaded it
+            return;
+        }
         String currentlyLoggedInAccount = plugin.getCurrentlyLoggedInAccount();
         if (currentlyLoggedInAccount != null) {
             newOfferEvent.setMadeBy(currentlyLoggedInAccount);
@@ -74,6 +78,9 @@ public class NewOfferEventPipelineHandler {
         //the history may have given the stored offer the id of the earlier snapshots of its trade, so the id is
         //read after the update
         accountData.getSync().markDirty(storedOffer.getUuid());
+        if (plugin.v2() != null) {
+            plugin.v2().observe(storedOffer);
+        }
 
         plugin.setUpdateSinceLastItemAccountWideBuild(true);
         plugin.getLiveLoop().onTradeUpdated(currentlyLoggedInAccount, updated);

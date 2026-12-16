@@ -1,0 +1,433 @@
+package com.flippingutilities.controller;
+
+import com.flippingutilities.model.AccountData;
+import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.utilities.Safely;
+import com.flippingutilities.v2.runtime.CatalogRecipes;
+import com.flippingutilities.v2.runtime.LedgerLiveOverlay;
+import com.flippingutilities.v2.runtime.LiveTrades;
+import com.flippingutilities.v2.runtime.V2Runtime;
+import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.storage.fills.SlotSnapshot;
+import com.google.gson.Gson;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.GameState;
+import net.runelite.client.util.Filepath;
+
+/**
+ * Runs 2.0 (W3) inside the plugin: one {@link V2Runtime} over the loaded history folder (regular or hardcore), fed
+ * by the 1.x offer pipeline, logins and logouts. Off with the classic sidebar: then nothing of 2.0 runs and 1.x
+ * owns every file, as in 1.x.
+ * <p>
+ * <b>Files.</b> Once an account is upgraded, 2.0 writes its v1 file and 1.x stops saving it ({@link DataHandler#handOver}).
+ * 1.x keeps its loaded copy up to date from the same offers (the classic panels and the live overlays read it), and
+ * that copy is what gives offers their stable trade ids. Turning 2.0 off mid-session (classic sidebar) pauses the
+ * offer pipeline, lets 2.0 write everything, reloads the files it wrote, then replays the paused offers, so 1.x
+ * saves nothing older than what 2.0 wrote.
+ * <p>
+ * Threading: hooks run on the client thread and return at once (the runtime copies and queues).
+ */
+@Slf4j
+final class V2Integration
+{
+	/** Ticks after login before the GE slots are read for the login reconciliation (they load a little late). */
+	static final int LOGIN_SLOTS_DELAY_MS = 3_000;
+
+	private final FlippingPlugin plugin;
+	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+	private volatile V2Runtime runtime;
+	/** W7 sync v2 over the runtime, while the hidden "syncV2" setting is on. */
+	private SyncV2Wiring sync;
+	/** Account hash of the logged-in account (client thread). */
+	private String loggedInId;
+	/** Shutdown or a history switch: files go back without a reload (the loaded copies are discarded). */
+	private volatile boolean discarding;
+	/** Offers held while 2.0 hands files back mid-session (stop, redo); replayed once 1.x reloaded them. */
+	private final Object pauseLock = new Object();
+	private List<OfferEvent> paused;
+
+	V2Integration(FlippingPlugin plugin)
+	{
+		this.plugin = plugin;
+	}
+
+	V2Runtime runtime()
+	{
+		return runtime;
+	}
+
+	/** Recipes for the engine (catalog in use + the user's own), decisions tagged with recipe id and catalog version. */
+	CatalogRecipes recipes()
+	{
+		return new CatalogRecipes(() -> plugin.getRecipeHandler().getCatalog(), id ->
+			plugin.getRecipeHandler().getCustomRecipes().stream().filter(r -> id.equals(r.getId())).findFirst());
+	}
+
+	/** Called with the new runtime (or null) whenever it starts or stops. */
+	void addListener(Consumer<V2Runtime> l)
+	{
+		listeners.add(l);
+	}
+
+	boolean enabled()
+	{
+		return !plugin.getConfig().classicSidebar();
+	}
+
+	/** After the 1.x data of {@code gameRoot} is loaded (client thread). */
+	void start(Filepath gameRoot, String game)
+	{
+		if (!enabled() || runtime != null)
+		{
+			return;
+		}
+		try
+		{
+			discarding = false;
+			V2Runtime r = new V2Runtime(new Host(gameRoot, game), plugin.getExecutor(), StoreOptions.defaults());
+			runtime = r;
+			r.start();
+			fire(r);
+			if (plugin.getConfig().syncV2() && plugin.getOsrsCloud() != null)
+			{
+				SyncV2Wiring s = new SyncV2Wiring(plugin, r, game, () -> loggedInId);
+				s.start();
+				sync = s;
+			}
+			log.info("2.0 started over {}", gameRoot);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("2.0 couldn't start over {}; 1.x keeps running", gameRoot, e);
+			runtime = null;
+		}
+	}
+
+	/**
+	 * Shutdown or a switch of history folder: 2.0 saves everything and stops; the files go back to 1.x without a
+	 * reload (the caller discards or replaces the loaded copies). Blocking (bounded).
+	 */
+	private void stopSync()
+	{
+		SyncV2Wiring s = sync;
+		sync = null;
+		if (s != null)
+		{
+			Safely.run("stopping sync v2", s::close);
+		}
+	}
+
+	void stopDiscarding()
+	{
+		V2Runtime r = runtime;
+		if (r == null)
+		{
+			return;
+		}
+		stopSync();
+		discarding = true;
+		runtime = null;
+		fire(null);
+		r.close();
+		plugin.getDataHandler().giveBackAll();
+	}
+
+	/**
+	 * The classic sidebar was turned on mid-session: offers pause, 2.0 writes and stops (off the client thread), the
+	 * files it wrote are reloaded, then the paused offers go through 1.x.
+	 */
+	void stopKeepingSession()
+	{
+		V2Runtime r = runtime;
+		if (r == null)
+		{
+			return;
+		}
+		stopSync();
+		pause();
+		discarding = true;
+		runtime = null;
+		fire(null);
+		plugin.getExecutor().execute(() ->
+		{
+			Safely.run("stopping 2.0", r::close);
+			plugin.getClientThread().invokeLater(() ->
+			{
+				DataHandler data = plugin.getDataHandler();
+				for (String name : data.ownedBy2())
+				{
+					Safely.run("reloading " + name + " after 2.0 stopped", () -> data.loadAccountData(name));
+				}
+				data.giveBackAll();
+				Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
+				resume();
+			});
+		});
+	}
+
+	/**
+	 * "Redo setup" (Data screen): offers pause while the account's file goes back to 1.x and is reloaded (an offer
+	 * recorded by 1.x in between would be dropped by the reload).
+	 */
+	java.util.concurrent.CompletableFuture<Boolean> redo(String hash)
+	{
+		V2Runtime r = runtime;
+		if (r == null)
+		{
+			return java.util.concurrent.CompletableFuture.completedFuture(false);
+		}
+		pause();
+		return r.redo(hash).whenComplete((done, e) ->
+		{
+			if (e != null || !Boolean.TRUE.equals(done))
+			{
+				plugin.getClientThread().invokeLater(this::resume);
+			}
+		});
+	}
+
+	private void pause()
+	{
+		synchronized (pauseLock)
+		{
+			if (paused == null)
+			{
+				paused = new ArrayList<>();
+			}
+		}
+	}
+
+	/** Client thread: the held offers go through the 1.x pipeline, oldest first. */
+	private void resume()
+	{
+		List<OfferEvent> held;
+		synchronized (pauseLock)
+		{
+			held = paused;
+			paused = null;
+		}
+		if (held == null)
+		{
+			return;
+		}
+		for (OfferEvent o : held)
+		{
+			Safely.run("replaying an offer held while 2.0 handed a file back", () -> plugin.replayOfferEvent(o));
+		}
+	}
+
+	/** True when the offer was held (2.0 is handing files back). Client thread. */
+	boolean holdOffer(OfferEvent o)
+	{
+		synchronized (pauseLock)
+		{
+			if (paused == null)
+			{
+				return false;
+			}
+			paused.add(o);
+			return true;
+		}
+	}
+
+	// ------------------------------------------------------------------ live hooks (client thread)
+
+	void onLogin(String accountId, String displayName)
+	{
+		V2Runtime r = runtime;
+		if (r == null || accountId == null)
+		{
+			return;
+		}
+		loggedInId = accountId;
+		long at = System.currentTimeMillis();
+		r.onLogin(accountId, displayName, at);
+		plugin.getExecutor().schedule(() -> plugin.getClientThread().invokeLater(() ->
+		{
+			if (runtime != r || plugin.getClient().getGameState() != GameState.LOGGED_IN
+				|| !accountId.equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
+			{
+				return;
+			}
+			List<SlotSnapshot> slots = LiveTrades.slots(plugin.getClient().getGrandExchangeOffers());
+			r.onLoginSlots(accountId, slots, at);
+		}), LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
+	}
+
+	/** A screened 1.x offer, after 1.x gave it its trade id. */
+	void observe(OfferEvent stored)
+	{
+		V2Runtime r = runtime;
+		String accountId = loggedInId;
+		if (r == null || accountId == null || !LiveTrades.usable(stored))
+		{
+			return;
+		}
+		long at = stored.getTime().toEpochMilli();
+		// offline: filled at some point since the last logout (the runtime knows when that was)
+		r.observe(accountId, LiveTrades.toRecord(stored, accountId), stored.isBeforeLogin() ? 0 : at, at,
+			LiveTrades.quality(stored));
+	}
+
+	void onLogout()
+	{
+		V2Runtime r = runtime;
+		String accountId = loggedInId;
+		loggedInId = null;
+		if (r != null && accountId != null)
+		{
+			r.onLogout(accountId);
+		}
+	}
+
+	/**
+	 * The logged-in account changed its name: 1.x moves the history, and 2.0 its file when it owns it.
+	 *
+	 * @return true when handled here (2.0 owns the file); false: 1.x renames as before
+	 */
+	boolean onRename(String accountId, String oldName, String newName)
+	{
+		V2Runtime r = runtime;
+		DataHandler data = plugin.getDataHandler();
+		if (r == null || !data.isOwnedBy2(oldName))
+		{
+			return false;
+		}
+		if (!data.renameOwnedAccount(oldName, newName))
+		{
+			return true;
+		}
+		r.renamed(accountId, oldName, newName).whenComplete((moved, e) ->
+		{
+			if (e != null)
+			{
+				log.warn("2.0 couldn't move {}.json to {}.json", oldName, newName, e);
+			}
+			data.renameDone(oldName, newName, e == null && Boolean.TRUE.equals(moved));
+		});
+		return true;
+	}
+
+	private void fire(V2Runtime r)
+	{
+		// the live surfaces (slot overlay, chips, HUD, Trade tab) read the ledger for upgraded accounts
+		if (r != null)
+		{
+			plugin.getLiveLoop().setOverlay(new LedgerLiveOverlay(r::snapshot, r::upgradedHashOf));
+			r.addListener(x -> plugin.getLiveLoop().ledgerChanged());
+		}
+		else
+		{
+			plugin.getLiveLoop().setOverlay(null);
+		}
+		for (Consumer<V2Runtime> l : listeners)
+		{
+			Safely.run("notifying a 2.0 listener", () -> l.accept(r));
+		}
+	}
+
+	/** The plugin side of the runtime: files handed over to 2.0 and back, metrics, Gson. */
+	private final class Host implements V2Runtime.Host
+	{
+		private final Filepath gameRoot;
+		private final String game;
+
+		Host(Filepath gameRoot, String game)
+		{
+			this.gameRoot = gameRoot;
+			this.game = game;
+		}
+
+		@Override
+		public Gson gson()
+		{
+			return plugin.gson;
+		}
+
+		@Override
+		public String game()
+		{
+			return game;
+		}
+
+		@Override
+		public Filepath gameRoot()
+		{
+			return gameRoot;
+		}
+
+		@Override
+		public void handOver(String displayName)
+		{
+			plugin.getDataHandler().handOver(displayName);
+		}
+
+		@Override
+		public void giveBack(String displayName, boolean reload)
+		{
+			DataHandler data = plugin.getDataHandler();
+			if (!reload)
+			{
+				// a failed upgrade: 1.x's copy is the newest
+				data.giveBack(displayName, true);
+				return;
+			}
+			if (discarding)
+			{
+				// stopping: the caller reloads or discards the loaded copies
+				return;
+			}
+			// redo: 2.0 wrote the newest file; 1.x reads it back before it may save again
+			plugin.getClientThread().invokeLater(() ->
+			{
+				Safely.run("reloading " + displayName + " for 1.x", () -> data.loadAccountData(displayName));
+				data.giveBack(displayName, false);
+				Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
+				resume();
+			});
+		}
+
+		@Override
+		public void beforeV1Write(String displayName)
+		{
+			plugin.getDataHandler().expectWriteBy2(displayName);
+		}
+
+		@Override
+		public void v1Fields(String displayName, AccountData target)
+		{
+			AccountData live = plugin.getDataHandler().viewAccountData(displayName);
+			if (live == null)
+			{
+				return;
+			}
+			target.setSessionStartTime(live.getSessionStartTime());
+			target.setAccumulatedSessionTimeMillis(live.getAccumulatedSessionTimeMillis());
+			target.setLastSessionTimeUpdate(live.getLastSessionTimeUpdate());
+			if (live.getSlotTimers() != null)
+			{
+				target.setSlotTimers(live.getSlotTimers());
+			}
+			if (live.getSync() != null)
+			{
+				target.setSync(live.getSync());
+			}
+			if (live.getAccountId() != null)
+			{
+				target.setAccountId(live.getAccountId());
+			}
+		}
+
+		@Override
+		public SelfCheckMetrics metrics()
+		{
+			return plugin.getSelfCheckMetrics();
+		}
+	}
+}

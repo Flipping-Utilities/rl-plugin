@@ -514,6 +514,12 @@ public class SidebarPanel extends PluginPanel implements Nav
 	}
 
 	@Override
+	public void openMigration()
+	{
+		host.openMigration(ctl.scope().getAccountId());
+	}
+
+	@Override
 	public void say(String message)
 	{
 		toast.show(message, true, null);
