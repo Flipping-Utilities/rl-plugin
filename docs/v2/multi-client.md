@@ -257,7 +257,11 @@ bump. That is the safety net for a lost bump (the write is best effort).
   each case.
 - `TwoClientsTest`: a follower records, a choice from a follower (an idle third client doesn't change role: N4), a
   cross-account flip across clients (the seller claims the profit), two clients on one account, snapshots left
-  waiting survive a second login, a restart overlap, a crashed writer.
+  waiting survive a second login, a snapshot a failed write didn't record is retried, a restart overlap, a crashed
+  writer.
+- `ConcurrentFilesTest`: folder listings while other clients rename temporary files in the folder (on Linux a
+  listing reads each entry's attributes after listing it, and failed when one vanished), a temporary name per write,
+  and the writer's start-up cleanup leaving a player's live temporary file alone.
 - `FolderOperationsTest`: Redo and Restore with other clients open (N1, N2), and a Redo whose folder can't move
   (Windows) changes nothing.
 - `HeldDeletionsTest` (m3), `SyncEngineTest.pullsHoldBackOnlyTheAccounts2Writes` (m4), `EngineFollowTest` (a
