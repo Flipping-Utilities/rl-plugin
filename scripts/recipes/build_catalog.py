@@ -497,7 +497,7 @@ def direction_warnings(final, curated_ids=frozenset()):
     the game usually doesn't allow it (an attached sigil, a used-up ornament kit). Each one must be checked by hand and
     either kept (it is real: cleaning a poisoned weapon) or listed in curated.json "drop". Warnings only. Curated
     recipes were checked by hand and are never flagged: Abbot Langley really does remove a sigil from its shield (the
-    blessed spirit shield is destroyed), so "Removing Arcane sigil" is real although the assembly uses more.
+    blessed spirit shield is destroyed), so "Creating Arcane sigil" (shield -> sigil) is real although the assembly uses more.
     """
     out = []
     makers = defaultdict(list)

@@ -116,6 +116,21 @@ Generated families: decants for every ordered dose pair (LCM amounts), potion ch
 Torva repairs and flattened Torva-from-Bandos recipes, sigil shields and their spirit-shield chains (incl. Abbot
 Langley's coin variants), Aether runes, the Accursed sceptre, Sanfew serum.
 
+Builder checks:
+
+- **Aliases are permanent** (an old id keeps resolving), except an alias whose id is back in the catalog: it resolves by
+  itself and the alias goes. An alias naming an id that is in the catalog is an error.
+- **Direction warnings** flag an upstream take-apart (`dismantle`/`set`, one input) that looks reversed: some recipe
+  assembles the input from the outputs plus items the take-apart doesn't give back. Each must be checked by hand and
+  either kept or listed in `drop`. Curated recipes were checked and are never flagged. With catalog version 3 there are
+  none left and `drop` is empty.
+- The sigils: Abbot Langley takes a sigil off its blessed spirit shield, and the shield is destroyed. "Creating
+  Arcane/Elysian/Spectral sigil" (spirit shield → sigil, `dismantle`) are curated in that direction. Version 2 had dropped
+  the upstream Arcane one as reversed and aliased its id; version 3 restores it (1.x flips of it import as they are, see
+  [recalc-gap.md](recalc-gap.md)).
+- Upstream rows with no tradeable component left, or with an item on both sides, are skipped and listed (35 at the
+  pinned commit; none is a GE recipe).
+
 Updating: refresh the sources (SOURCE.md), edit `curated.json`, run the builder, run `./gradlew test` (golden tests per
 family), commit `catalog.json`, then publish ([§5](#5-loading-and-publishing)). `--check` exits non-zero when the
 committed file is stale.

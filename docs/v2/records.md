@@ -244,6 +244,11 @@ One `recipe` transaction holds a whole tree (owner add-on, from `poc/v2-ledger`)
   many units. Craft lots are available from the latest order time of their node's inputs.
 - In a `recipe` **decision**, node `in` indices point into the decision's `refs` (explicit lots); a node with neither
   legs nor children takes FIFO lots of its item, causal to the sale.
+- **Explicit-lot leaves** (schema 2): a decision node with legs, no children and no co-products, whose every leg is a
+  lot of the node's own item, takes **only its `q` units** from those lots (a node with several legs shares one cap),
+  not every free unit of each ref. Units the refs no longer hold (two decisions name the same units, as 1.x recorded
+  some recipe flips) come from FIFO lots of the item instead (counted in `Ledger.Stats.explicitShort`), and are a
+  missing buy only when no lot is left. The 1.x import writes one such leaf per buy it consumed.
 - **Co-products** (review M22): a batch that also makes other items (a set broken into its pieces, a dismantle's parts)
   lists them in `co: [{"it": 4720, "q": 1, "lo": "m:d-r.co0", "w": 1200000}]`, and the node carries its own weight `w`.
   The batch cost is split by weight: the node keeps `share(batch, 0, w, W)` (`W` = `w` + Σ co `w`), each co-product
@@ -446,8 +451,13 @@ Produced sales (any mode) are never suggestions.
 
 ## 13. Schema version and upgrades
 
-- `Schema.VERSION = 1`. Every journal file starts with `{"k":"h","v":1,"ac":…,"mo":"YYYY-MM","cr":…,"app":"2.0.0"}`;
-  a file without a header is read as version 1. `account.json` carries `v` too.
+- `Schema.VERSION = 2` (see the history below). Every journal file starts with
+  `{"k":"h","v":2,"ac":…,"mo":"YYYY-MM","cr":…,"app":"2.0.0"}`; a file without a header is read as version 1.
+  `account.json` carries `v` too: every save writes this build's version, and taking an older account's lease stamps
+  it before anything is appended, so an older build opens the account read-only rather than misreading new lines.
+- History: **1** = M1 (frozen 2026-12-15). **2** = recipe co-products (`co`, `w`, §6.3) and explicit-lot leaves
+  (§6.3): a schema-1 build would drop `co`/`w` when it rewrites a decision and would cost explicit leaves from FIFO,
+  so it must not write into these accounts.
 - **Additive changes keep the version**: new optional keys, new record kinds, new enum values (older readers skip a
   line with an unknown enum value and count it). Unknown keys are written back; unknown kinds are kept verbatim.
 - **Breaking changes bump the version.** A newer reader upgrades older lines on read (a pure `upgrade(v, json)`);
@@ -593,7 +603,14 @@ Choices where the plan was silent or ambiguous, picked to fit PLAN.md:
 
 ## 20. Changes after M1
 
-All additive (schema version stays 1).
+All additive (schema version stays 1), except the schema 2 entry below.
+
+- **Schema 2 (recalc gap, review recheck m2)**: recipe-tree co-products `co`/`w` and explicit-lot leaves (§6.3). No new
+  keys beyond those; the meaning of a decision leaf with legs changes (only its `q` units). `Schema.VERSION = 2`,
+  journal headers and `account.json` carry it; a schema-1 2.0 build sees `v: 2` and stays read-only for the account.
+  The upgrade also writes `migration.pending: true` in `account.json` until the runtime has taken the converted account
+  in (an account still pending at start is the journal of an upgrade that didn't finish: set aside as
+  `<hash>.failed-<t>`, never adopted), and `migration.build.recipeOutputsDropped/recipeFifoUnits/recipeCycleUnits`.
 
 - **`acct.fz` (W2, for W3's hybrid migration)**: freeze cutover, epoch ms. Outflows of the account ordered before it
   keep their v1 result and are never matched by the engine, nor listed as missing buys; inflow units the legacy
