@@ -11,7 +11,7 @@ W9 (A2, A6, B5) and W10; rework detail in `REWORK.md` A2/A6.
 | Section | Settings (key) |
 |---|---|
 | Slots | Idle after (`tradeStagnationTime`), Slot timers (`slotTimersEnabled`), Coloured slot borders (`slotBordersEnabled`), timer colours (`slotTimerBuyTextColor`, `slotTimerSellTextColor`) |
-| Trade tab | Detailed item rows (`verboseView`), Potential profit from remaining limit (`remainingGELimitProfit`), ROI colour range (`roiGradientMax`) |
+| Trade tab | Classic sidebar (`classicSidebar`, W5; hidden `sidebarState`), Detailed item rows (`verboseView`), Potential profit from remaining limit (`remainingGELimitProfit`), ROI colour range (`roiGradientMax`) |
 | Profit | 12 hour times (`twelveHourFormat`), Flip calculation (`flipAlgorithm`; hidden `hybridCutoverAt`) |
 | Charts | `quickLookupEnabled`, `offerPageChartEnabled`, `priceGraphTimestep`, `priceGraphFitToData` |
 | Hotkeys & offer setup | W11: `offerStripEnabled`, `undercutGp`, `undercutPercent`, `targetMarginPercent` |
@@ -25,8 +25,9 @@ Privacy & sync is **all off by default**:
 
 - `syncTrades` now defaults to off. Agreeing to the osrs.cloud login dialog ("Logging in will submit your GE trades…")
   turns it on, so logging in still syncs, and nothing is sent before that agreement. (The key was never in a Hub release.)
-- `pricesFromOsrsCloud` is the papi consent the item page's `MarketSourceSelector` (W5) should read: papi only when
-  logged in **and** this is on (`FlippingConfig.PRICES_FROM_OSRS_CLOUD_KEY`).
+- `pricesFromOsrsCloud` is the papi consent: the item page's `MarketSourceSelector` (W5, wired in `SidebarV2`) uses papi
+  only when logged in **and** this is on. W5 first used `OsrsCloudAccess.isAllowed()` as consent, which is true for
+  anyone logged in.
 - `selfCheckReport` is `Beta builds only` (default) / `On` / `Off`. Not a checkbox, because RuneLite writes defaults
   to the profile on first run: a boolean defaulting to "on in beta" would stay on when a tester moves to the Hub
   build. `Beta builds only` keeps meaning "only while this is a beta build".
@@ -63,8 +64,8 @@ the planned sections. Rule for later changes: never rename or remove a key witho
 
 `v2/data/ui/DataScreen`, a 225 px panel per account. It replaces the 1.x `SettingsPanel` (deleted; it was no longer
 reachable). The classic sidebar opens it from the gear in the header, which is now one row: profile button, account
-selector, gear. The GitHub / Twitter / Discord row moved to Data > About. The W5 sidebar should host the same panel
-from its menu: `new DataScreen(model, executor, onBack)`.
+selector, gear. The GitHub / Twitter / Discord row moved to Data > About. The 2.0 sidebar opens the same panel in a window from
+About > "Data, export and backup…" (`SidebarHost.openData`). W5's About screen keeps the community links there.
 
 Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
 [this build](renders/w9/01-data-today.png), [with W1–W3](renders/w9/02-data-v2.png),

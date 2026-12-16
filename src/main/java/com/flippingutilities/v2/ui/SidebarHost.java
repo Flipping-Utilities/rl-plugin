@@ -18,6 +18,11 @@ public interface SidebarHost
 	/** Switches the side panel back to the classic sidebar (a config toggle). */
 	void useClassicSidebar();
 
+	/** Opens the per-account Data screen (W9: upgrade state, export, backup, delete). */
+	default void openData()
+	{
+	}
+
 	SidebarHost NONE = new SidebarHost()
 	{
 		@Override
