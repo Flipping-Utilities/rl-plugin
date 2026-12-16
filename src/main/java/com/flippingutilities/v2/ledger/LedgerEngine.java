@@ -34,6 +34,7 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -273,6 +274,7 @@ public final class LedgerEngine implements AutoCloseable
 					GroupRecord g = (GroupRecord) s.getRecord();
 					affected.addAll(g.getMembers());
 					affected.addAll(cluster(g.getMembers()));
+					noteGroup(g);
 					hot.restoreChoice(g);
 					affected.addAll(cluster(affected));
 				}
@@ -675,9 +677,11 @@ public final class LedgerEngine implements AutoCloseable
 		sessionStart = now;
 		YearMonth hotMonth = YearMonth.from(Instant.ofEpochMilli(now).atOffset(ZoneOffset.UTC)).minusMonths(opt.getHotMonths() - 1);
 		hotStart = hotMonth.atDay(1).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli();
+		groupedOnce.clear();
 		store.loadProfile(s -> {
 			if (s.getRecord() instanceof GroupRecord)
 			{
+				noteGroup((GroupRecord) s.getRecord());
 				hot.restoreChoice(s.getRecord());
 			}
 		});
@@ -945,17 +949,27 @@ public final class LedgerEngine implements AutoCloseable
 		Set<String> todo = new LinkedHashSet<>(seed);
 		Set<Integer> items = new TreeSet<>();
 		scanCounts.clear();
+		List<StoredRecord> foreign = new ArrayList<>();
 		while (!todo.isEmpty())
 		{
 			dropAccountState(todo);
 			for (String a : todo)
 			{
-				scanAccount(a, items);
+				scanAccount(a, items, foreign);
 			}
 			accts.addAll(todo);
 			// choices just loaded may link more accounts (transfers)
 			todo = cluster(accts);
 			todo.removeAll(accts);
+		}
+		// another account's transactions in these journals (derived from a fact of a group member): listed only when that
+		// account is rebuilt here; otherwise its own state stands (its void may sit in a journal not read here)
+		for (StoredRecord s : foreign)
+		{
+			if (accts.contains(((TransactionRecord) s.getRecord()).getAccount()))
+			{
+				noteJournaled(s.getRecord(), s.getItems());
+			}
 		}
 		stats.rebuiltAccounts += accts.size();
 		List<Set<Integer>> comps = components(accts, items);
@@ -1077,7 +1091,7 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** Streams an account's journal: choices, hot-window trades and transactions, and the items it concerns. */
-	private void scanAccount(String a, Set<Integer> items) throws IOException
+	private void scanAccount(String a, Set<Integer> items, List<StoredRecord> foreign) throws IOException
 	{
 		long[] maxPos = {lastPosition.getOrDefault(a, 0L)};
 		Map<String, TransactionRecord> legless = new LinkedHashMap<>();
@@ -1122,7 +1136,18 @@ public final class LedgerEngine implements AutoCloseable
 					items.add(i);
 				}
 			}
-			noteJournaled(r, s.getItems());
+			if (r instanceof TransactionRecord && ((TransactionRecord) r).getAccount() != null
+				&& !((TransactionRecord) r).getAccount().equals(a))
+			{
+				if (((TransactionRecord) r).getClosedAt() >= hotStart)
+				{
+					foreign.add(s); // only the hot window is listed
+				}
+			}
+			else
+			{
+				noteJournaled(r, s.getItems());
+			}
 			maxPos[0] = Math.max(maxPos[0], s.getPosition());
 		});
 		lastPosition.put(a, maxPos[0]);
@@ -1213,6 +1238,7 @@ public final class LedgerEngine implements AutoCloseable
 				Set<String> affected = cluster(Collections.singleton(account));
 				affected.addAll(((GroupRecord) r).getMembers());
 				Set<String> before = cluster(affected);
+				noteGroup((GroupRecord) r);
 				hot.restoreChoice(r);
 				before.addAll(cluster(affected));
 				rebuildCluster(before);
@@ -1448,6 +1474,27 @@ public final class LedgerEngine implements AutoCloseable
 				lines.add(new Object[]{h.account, idx < 0 ? order.size() : idx, h.line});
 			}
 		}
+		// accounts that shared a group with these before it changed: their journals may hold these accounts'
+		// transactions (derived from a former member's fact) and voids of them. The stored transactions are the same
+		// whichever accounts are grouped now, or a rebuild adopts a voided id, or writes a copy of a live one.
+		List<String> former = new ArrayList<>(new TreeSet<>(formerMembers(accts)));
+		for (int fi = 0; fi < former.size(); fi++)
+		{
+			String a = former.get(fi);
+			int idx = order.size() + 1 + fi;
+			for (int item : items)
+			{
+				store.loadItem(a, item, s -> {
+					LedgerRecord r = s.getRecord();
+					boolean ours = r instanceof VoidRecord || (r instanceof TransactionRecord && !isLegacy(r)
+						&& accts.contains(((TransactionRecord) r).getAccount()));
+					if (ours && seen.add(a + "|" + s.getPosition()))
+					{
+						lines.add(new Object[]{a, idx, s});
+					}
+				});
+			}
+		}
 		lines.sort(Comparator.<Object[]>comparingLong(o -> ((StoredRecord) o[2]).getArrivedAt())
 			.thenComparingInt(o -> (Integer) o[1]).thenComparingLong(o -> ((StoredRecord) o[2]).getPosition()));
 		stats.componentLines += lines.size();
@@ -1634,6 +1681,24 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		index.dropItems(c.accounts, c.items);
 		IndexMath.addLedger(index, c.l, c.items, c.accounts);
+		// the component read every journal line of its items (former group members' included): what it doesn't hold as
+		// stored or derive is voided, even when the void sits in a journal a scan of the current group didn't read
+		Set<String> derived = new HashSet<>();
+		for (Tx t : c.l.activeTxs())
+		{
+			derived.add(t.id);
+		}
+		for (Iterator<Map.Entry<String, TransactionRecord>> it = hotTx.entrySet().iterator(); it.hasNext(); )
+		{
+			Map.Entry<String, TransactionRecord> e = it.next();
+			Integer item = hotItem.get(e.getKey());
+			if (item != null && c.items.contains(item) && c.accounts.contains(e.getValue().getAccount())
+				&& !c.stored.containsKey(e.getKey()) && (readOnly || !derived.contains(e.getKey())))
+			{
+				it.remove();
+				hotItem.remove(e.getKey());
+			}
+		}
 		for (Tx t : c.l.activeTxs())
 		{
 			// read-only: only what the writer journaled is listed (it journals its own result of a divergence, with
@@ -2017,6 +2082,37 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	// ================================================================== components
+
+	/** account → every account it shared a group with, in any version of the groups (the profile journal). */
+	private final Map<String, Set<String>> groupedOnce = new HashMap<>();
+
+	private void noteGroup(GroupRecord g)
+	{
+		for (String m : g.getMembers())
+		{
+			groupedOnce.computeIfAbsent(m, k -> new HashSet<>()).addAll(g.getMembers());
+		}
+	}
+
+	/** Accounts that were grouped with these (transitively) at some point and aren't now: empty unless a group shrank. */
+	private Set<String> formerMembers(Set<String> accts)
+	{
+		Set<String> out = new LinkedHashSet<>(accts);
+		List<String> todo = new ArrayList<>(accts);
+		while (!todo.isEmpty())
+		{
+			for (String m : groupedOnce.getOrDefault(todo.remove(todo.size() - 1), Collections.emptySet()))
+			{
+				if (out.add(m))
+				{
+					todo.add(m);
+				}
+			}
+		}
+		out.removeAll(accts);
+		out.retainAll(accounts);
+		return out;
+	}
 
 	/** Accounts linked to the given ones by groups and transfer decisions. */
 	private Set<String> cluster(Collection<String> seed)

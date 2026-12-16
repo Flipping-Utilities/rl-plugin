@@ -122,4 +122,67 @@ public class FollowDeterminismTest
 		assertEquals("[again]", listed(fresh));
 		assertEquals("no repair", 0, fresh.stats.repairs);
 	}
+
+	/**
+	 * A follower read a void a round before its transaction (another account's journal, read just before the writer
+	 * appended the transaction). In the next round an account-wide line makes it rebuild the group from disk, transaction
+	 * included; the same transaction then comes in that round's lines again. Read twice, it must stay voided.
+	 */
+	@Test
+	public void aTransactionReadAgainAfterARebuildStaysVoided() throws Exception
+	{
+		LedgerEngine w = writer();
+		w.append(A, Collections.singletonList(group(A, B))).join();
+		clock.set(T + H);
+		w.append(A, EngineFollowTest.trade(A, "s", false, 1, 20_000, T + H)).join();
+		w.append(B, EngineFollowTest.trade(B, "b", true, 1, 10_000, T + H)).join();
+		LedgerEngine f = readOnly();
+		int seenA = store.size(A), seenB = store.size(B);
+		TransactionRecord x = TransactionRecord.builder().id("stale").account(B).type(com.flippingutilities.v2.model.TxKind.FLIP)
+			.method(com.flippingutilities.v2.model.Method.V2).provenance("fifo@1")
+			.input(com.flippingutilities.v2.model.Leg.of("f:b:0", 0, 1)).output(com.flippingutilities.v2.model.Leg.of("f:s:0", 0, 1))
+			.cost(10_000L).proceeds(20_000L).tax(400).profit(9_600L).openedAt(T + H).closedAt(T + H).createdAt(T + 2 * H).build();
+		store.append(B, lines(T + 2 * H, x));
+		store.append(A, lines(T + 2 * H, voidOf(x, T + 2 * H)));
+		List<StoredRecord> a = new java.util.ArrayList<>(), b = new java.util.ArrayList<>();
+		store.loadAll(A, a::add);
+		f.followAll(Collections.singletonMap(A, a.subList(seenA, a.size()))).join();
+		// round 2: an account-wide line in A (a freeze cutover, read first), then B's new lines
+		store.append(A, Collections.singletonList(StoredRecord.of(T + 3 * H, new int[0],
+			com.flippingutilities.v2.model.AccountRecord.builder().id(A).frozenBefore(T).modifiedAt(T + 3 * H).build())));
+		a.clear();
+		store.loadAll(A, a::add);
+		store.loadAll(B, b::add);
+		Map<String, List<StoredRecord>> round = new java.util.LinkedHashMap<>();
+		round.put(A, a.subList(a.size() - 1, a.size()));
+		round.put(B, b.subList(seenB, b.size()));
+		f.followAll(round).join();
+		assertFalse("fresh open", listed(readOnly()).contains("stale"));
+		assertFalse("follower: " + listed(f), listed(f).contains("stale"));
+	}
+
+	/**
+	 * While three accounts were grouped, a fact of C voided A's transaction in C's journal. After C left the group, a
+	 * rebuild of A and B alone (a group saved again, as TenClientsTest does) must still see that void: it used to list
+	 * the voided transaction again (TenClientsTest seed 95028: a follower had two transactions a fresh open doesn't).
+	 */
+	@Test
+	public void aFormerGroupMembersVoidStillCounts() throws Exception
+	{
+		LedgerEngine w = writer();
+		w.append(A, Collections.singletonList(group(A, B, C))).join();
+		clock.set(T + H);
+		w.append(A, EngineFollowTest.trade(A, "b", true, 2, 20_000, T + H)).join();
+		clock.set(T + 2 * H);
+		w.append(A, EngineFollowTest.trade(A, "s", false, 2, 30_000, T + 2 * H)).join();
+		TransactionRecord x = only();
+		// C's late fact recalculated A's item: the void and the new result are journaled in C's journal
+		store.append(C, lines(T + 3 * H, voidOf(x, T + 3 * H), x.toBuilder().id("again").supersedes(x.getId()).build()));
+		clock.set(T + 4 * H);
+		w.append(A, Collections.singletonList(group(A, B))).join();
+		w.append(A, Collections.singletonList(group(A, B))).join();
+		assertEquals("[again]", journaled());
+		assertEquals("writer", "[again]", listed(w));
+		assertEquals("fresh open", "[again]", listed(readOnly()));
+	}
 }
