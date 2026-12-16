@@ -6,6 +6,11 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.VoidRecord;
+import com.flippingutilities.v2.model.Leg;
+import com.flippingutilities.v2.model.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -143,5 +148,63 @@ public class EngineFollowTest
 		assertTrue(f.isReadOnly());
 		long[] u = f.snapshot().getUnresolved().get(B);
 		assertTrue("B's sale is funded by A's buy", u == null || u[0] == 0);
+	}
+
+	/**
+	 * Units bought before two accounts were grouped move to the group's scope when the group is made: a later sale on
+	 * either account sells them first (FIFO), live as after a fresh open (the old per-account books used to stay).
+	 */
+	@Test
+	public void groupingAccountsWithHistoryOnTheSameItem() throws Exception
+	{
+		LedgerEngine w = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		w.open().join();
+		w.append(A, trade(A, "old-a", true, 1, 5, T - 48 * H)).join();
+		w.append(B, trade(B, "old-b", true, 1, 5, T - 48 * H)).join();
+		LedgerEngine f = follower();
+		w.append(A, Collections.singletonList(GroupRecord.builder().id("g1").name("g").member(A).member(B).modifiedAt(T).build()))
+			.join();
+		clock.set(T + H);
+		w.append(A, trade(A, "x-buy", true, 10, 100_000, T + H)).join();
+		clock.set(T + 2 * H);
+		w.append(B, trade(B, "x-sell", false, 10, 200_000, T + 2 * H)).join();
+		follow(f);
+		LedgerEngine fresh = follower();
+		assertEquals("live equals a fresh open", positions(fresh), positions(w));
+		assertEquals("follower", positions(fresh), positions(f));
+		assertEquals("FIFO over the group: the old units went first", "1001=2/20000 [] 1002=- [] ", positions(w));
+	}
+
+	/**
+	 * A transaction of A derived from a fact of its group member B is journaled in B's journal; its repair voids it in
+	 * A's. Opening reads A first: the void must still win (it used to stay listed in the hot window), and a follower
+	 * reading both in one round agrees.
+	 */
+	@Test
+	public void aVoidInAnotherAccountsJournalThanItsTransaction() throws Exception
+	{
+		LedgerEngine w = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		w.open().join();
+		w.append(A, trade(A, "s", false, 1, 20_000, T + H)).join();
+		w.append(B, trade(B, "b", true, 1, 10_000, T + 2 * H)).join();
+		LedgerEngine f = follower();
+		TransactionRecord x = TransactionRecord.builder().id("stale").account(A).type(TxKind.FLIP).method(Method.V2)
+			.provenance("fifo@1").input(Leg.of("f:b:0", 0, 1)).output(Leg.of("f:s:0", 0, 1)).cost(10_000L).proceeds(20_000L)
+			.tax(400).profit(9_600L).openedAt(T + 2 * H).closedAt(T + H).createdAt(T + 3 * H).build();
+		store.append(B, Collections.singletonList(StoredRecord.of(T + 3 * H, new int[]{ITEM}, x)));
+		store.append(A, Collections.singletonList(StoredRecord.of(T + 4 * H, new int[]{ITEM},
+			VoidRecord.builder().transactionId("stale").at(T + 4 * H).reason("repair").build())));
+		clock.set(T + 5 * H);
+		LedgerEngine fresh = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		fresh.open().join();
+		assertTrue("voided", fresh.snapshot().getRecent().stream().noneMatch(t -> t.getId().equals("stale")));
+		List<StoredRecord> a = new ArrayList<>(), b = new ArrayList<>();
+		store.loadAll(A, a::add);
+		store.loadAll(B, b::add);
+		Map<String, List<StoredRecord>> round = new java.util.LinkedHashMap<>();
+		round.put(A, new ArrayList<>(a.subList(seen.get(A), a.size())));
+		round.put(B, new ArrayList<>(b.subList(seen.get(B), b.size())));
+		f.followAll(round).join();
+		assertTrue("follower", f.snapshot().getRecent().stream().noneMatch(t -> t.getId().equals("stale")));
 	}
 }

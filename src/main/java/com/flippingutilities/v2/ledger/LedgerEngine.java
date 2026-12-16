@@ -234,6 +234,29 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
+	/**
+	 * {@link #follow} for every account of one poll round, in one go: a void read in one account's lines and its
+	 * transaction in another's are matched whatever the order.
+	 */
+	public CompletableFuture<LedgerSnapshot> followAll(Map<String, List<StoredRecord>> lines)
+	{
+		return run(() -> {
+			earlyVoids = new HashSet<>();
+			try
+			{
+				for (Map.Entry<String, List<StoredRecord>> e : lines.entrySet())
+				{
+					doFollow(e.getKey(), e.getValue());
+				}
+			}
+			finally
+			{
+				earlyVoids = null;
+			}
+			return publish();
+		});
+	}
+
 	/** Group records another client journaled in the profile journal (see {@link #follow}). */
 	public CompletableFuture<LedgerSnapshot> followProfile(List<StoredRecord> lines)
 	{
@@ -614,6 +637,26 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot doOpen() throws IOException
 	{
+		boolean mine = earlyVoids == null;
+		if (mine)
+		{
+			earlyVoids = new HashSet<>();
+		}
+		try
+		{
+			return doOpenAccounts();
+		}
+		finally
+		{
+			if (mine)
+			{
+				earlyVoids = null;
+			}
+		}
+	}
+
+	private LedgerSnapshot doOpenAccounts() throws IOException
+	{
 		invalidatePositions();
 		hot = newLedger();
 		index = new IndexMath.Acc();
@@ -858,6 +901,26 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	private void rebuildCluster(Set<String> seed) throws IOException
 	{
+		boolean mine = earlyVoids == null;
+		if (mine)
+		{
+			earlyVoids = new HashSet<>();
+		}
+		try
+		{
+			rebuildClusterScan(seed);
+		}
+		finally
+		{
+			if (mine)
+			{
+				earlyVoids = null;
+			}
+		}
+	}
+
+	private void rebuildClusterScan(Set<String> seed) throws IOException
+	{
 		invalidatePositions();
 		Set<String> accts = new LinkedHashSet<>();
 		Set<String> todo = new LinkedHashSet<>(seed);
@@ -972,10 +1035,17 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			scopes.add(hot.scopeFor(a));
 		}
+		// books of a scope no account has any more go too: a group change moves its members' units to the group's
+		// scope, and the books under their old scope would otherwise stay (held twice, sold from the wrong one)
+		Set<String> current = new HashSet<>();
+		for (String a : accounts)
+		{
+			current.add(hot.scopeFor(a));
+		}
 		Set<String> keys = new HashSet<>();
 		for (Book b : hot.books().values())
 		{
-			if (scopes.contains(b.scope))
+			if (scopes.contains(b.scope) || !current.contains(b.scope))
 			{
 				keys.add(b.key());
 			}
@@ -1224,11 +1294,22 @@ public final class LedgerEngine implements AutoCloseable
 		return done;
 	}
 
+	/**
+	 * While accounts are read one after the other (open, a cluster rebuild, a follow round): voids whose transaction
+	 * wasn't read yet. A transaction derived from a group member's fact is journaled in that member's journal, and its
+	 * repair voids it in the transaction's own account: read in the wrong order, the void would come first.
+	 */
+	private Set<String> earlyVoids;
+
 	private void noteJournaled(LedgerRecord r, int[] tags)
 	{
 		if (r instanceof TransactionRecord)
 		{
 			TransactionRecord x = (TransactionRecord) r;
+			if (earlyVoids != null && earlyVoids.remove(x.getId()))
+			{
+				return; // voided in a journal read earlier
+			}
 			if (x.getClosedAt() >= hotStart)
 			{
 				hotTx.put(x.getId(), x);
@@ -1242,8 +1323,12 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		else if (r instanceof VoidRecord)
 		{
-			hotTx.remove(((VoidRecord) r).getTransactionId());
-			hotItem.remove(((VoidRecord) r).getTransactionId());
+			String id = ((VoidRecord) r).getTransactionId();
+			if (hotTx.remove(id) == null && earlyVoids != null)
+			{
+				earlyVoids.add(id);
+			}
+			hotItem.remove(id);
 		}
 	}
 
@@ -1433,6 +1518,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			// the writer journals the repair (or already did, in lines not followed yet): this view shows the derivation
 			readOnlyDivergences++;
+
 			log.debug("read-only: {} stored transactions not derived, {} missing, items {}", c.rec.orphanIds.size(),
 				c.rec.missing.size(), c.items);
 			return;
@@ -1513,7 +1599,9 @@ public final class LedgerEngine implements AutoCloseable
 		IndexMath.addLedger(index, c.l, c.items, c.accounts);
 		for (Tx t : c.l.activeTxs())
 		{
-			if (t.closedAt >= hotStart)
+			// read-only: only what the writer journaled is listed (it journals its own result of a divergence, with
+			// other ids); held items and totals still come from this derivation
+			if (t.closedAt >= hotStart && (!readOnly || c.stored.containsKey(t.id)))
 			{
 				hotTx.put(t.id, t.toRecord());
 				hotItem.put(t.id, mainItem(t));
