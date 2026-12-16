@@ -1,0 +1,370 @@
+package com.flippingutilities.v2.unresolved;
+
+import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Leg;
+import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * One item's history for one account's cluster (its group), as the detectors read it: trades, buy and sell fills in
+ * order, which sold units no transaction covers (missing buys), and which transaction covers the rest. Built from
+ * {@link LedgerEngine#itemHistory} and dropped after the item is scanned: detectors never hold the whole ledger.
+ */
+final class ItemFacts
+{
+	final int itemId;
+	final Map<String, TradeRecord> trades = new LinkedHashMap<>();
+	/** Usable buy fills (trade neither deleted nor excluded), by order time. */
+	final List<Fill> buys = new ArrayList<>();
+	/** Usable sell fills, by order time. */
+	final List<Fill> sells = new ArrayList<>();
+	final Map<String, Fill> fills = new HashMap<>();
+	/** Accounts seen in the cluster's lines (the account and its group members). */
+	final Set<String> accounts = new HashSet<>();
+	/** Inflow movements that aren't the engine's (opening stock, produced, gifts...). */
+	int userInflows;
+	/** Active transactions covering units of a source of this item: ref -> [from, to, tx index]. */
+	private final Map<String, List<Cover>> covers = new HashMap<>();
+	final List<TransactionRecord> transactions;
+	private long[] buyTimes = new long[0];
+	private long[] buyQtyPrefix = new long[]{0};
+	private long[] buySpentPrefix = new long[]{0};
+
+	static final class Fill
+	{
+		final FillRecord f;
+		final TradeRecord trade;
+		final long orderTime;
+
+		Fill(FillRecord f, TradeRecord trade)
+		{
+			this.f = f;
+			this.trade = trade;
+			this.orderTime = f.orderTime();
+		}
+
+		String ref()
+		{
+			return f.ref();
+		}
+
+		String account()
+		{
+			return f.getAccount();
+		}
+
+		long unit()
+		{
+			return f.getQty() == 0 ? 0 : f.getSpent() / f.getQty();
+		}
+
+		boolean legacy()
+		{
+			return f.getQuality() == Quality.LEGACY;
+		}
+
+		/** When the order was placed: the trade's createdAt, else the fill's first time. */
+		long placedAt()
+		{
+			return trade != null && trade.getCreatedAt() > 0 ? trade.getCreatedAt() : f.getAtMin();
+		}
+	}
+
+	static final class Cover
+	{
+		final long from;
+		final long to;
+		final TransactionRecord tx;
+
+		Cover(long from, long to, TransactionRecord tx)
+		{
+			this.from = from;
+			this.to = to;
+			this.tx = tx;
+		}
+	}
+
+	/** A run of sold units of one fill: missing (no transaction) or covered by {@link #tx}. */
+	static final class Run
+	{
+		final Fill sale;
+		final long from;
+		final long to;
+		final TransactionRecord tx;
+
+		Run(Fill sale, long from, long to, TransactionRecord tx)
+		{
+			this.sale = sale;
+			this.from = from;
+			this.to = to;
+			this.tx = tx;
+		}
+
+		long qty()
+		{
+			return to - from;
+		}
+
+		/** Pre-tax proceeds of these units (conserving share of the fill's spent). */
+		long proceeds()
+		{
+			return com.flippingutilities.v2.model.Shares.share(sale.f.getSpent(), from, to, sale.f.getQty());
+		}
+
+		long tax()
+		{
+			return com.flippingutilities.v2.model.Shares.share(sale.f.tax(), from, to, sale.f.getQty());
+		}
+	}
+
+	ItemFacts(int itemId, LedgerEngine.ItemHistory h)
+	{
+		this.itemId = itemId;
+		List<FillRecord> raw = new ArrayList<>();
+		for (StoredRecord s : h.getFacts())
+		{
+			LedgerRecord r = s.getRecord();
+			if (r instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) r;
+				if (t.getItemId() == itemId)
+				{
+					trades.put(t.getId(), t);
+					if (t.getAccount() != null)
+					{
+						accounts.add(t.getAccount());
+					}
+				}
+			}
+			else if (r instanceof FillRecord)
+			{
+				if (((FillRecord) r).getItemId() == itemId)
+				{
+					raw.add((FillRecord) r);
+				}
+			}
+			else if (r instanceof MovementRecord)
+			{
+				MovementRecord m = (MovementRecord) r;
+				if (m.getItemId() == itemId && m.isInflow() && !m.isDeleted() && m.getOrigin() != Origin.ENGINE)
+				{
+					userInflows++;
+				}
+			}
+		}
+		for (FillRecord f : raw)
+		{
+			TradeRecord t = trades.get(f.getTradeId());
+			if (t != null && (t.isDeleted() || t.isExcluded()))
+			{
+				continue;
+			}
+			Fill x = new Fill(f, t);
+			fills.put(x.ref(), x);
+			(f.isBuy() ? buys : sells).add(x);
+			if (f.getAccount() != null)
+			{
+				accounts.add(f.getAccount());
+			}
+		}
+		Comparator<Fill> order = Comparator.comparingLong((Fill x) -> x.orderTime).thenComparing(Fill::ref);
+		buys.sort(order);
+		sells.sort(order);
+		this.transactions = h.getTransactions();
+		for (TransactionRecord x : transactions)
+		{
+			for (List<Leg> legs : java.util.Arrays.asList(x.getInputs(), x.getOutputs()))
+			{
+				for (Leg l : legs)
+				{
+					if (fills.containsKey(l.getRef()))
+					{
+						covers.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new Cover(l.getFrom(), l.getTo(), x));
+					}
+				}
+			}
+		}
+		for (List<Cover> c : covers.values())
+		{
+			c.sort(Comparator.comparingLong(v -> v.from));
+		}
+		index();
+	}
+
+	private void index()
+	{
+		buyTimes = new long[buys.size()];
+		buyQtyPrefix = new long[buys.size() + 1];
+		buySpentPrefix = new long[buys.size() + 1];
+		for (int i = 0; i < buys.size(); i++)
+		{
+			Fill b = buys.get(i);
+			buyTimes[i] = b.orderTime;
+			buyQtyPrefix[i + 1] = buyQtyPrefix[i] + b.f.getQty();
+			buySpentPrefix[i + 1] = buySpentPrefix[i] + b.f.getSpent();
+		}
+	}
+
+	/** Units bought (by the cluster's accounts) with order time in [from, to]. */
+	long boughtUnits(long from, long to)
+	{
+		int a = lower(from);
+		int b = upper(to);
+		return b > a ? buyQtyPrefix[b] - buyQtyPrefix[a] : 0;
+	}
+
+	/** {units, spent} bought in [from, to]. */
+	long[] bought(long from, long to)
+	{
+		int a = lower(from);
+		int b = upper(to);
+		return b > a ? new long[]{buyQtyPrefix[b] - buyQtyPrefix[a], buySpentPrefix[b] - buySpentPrefix[a]} : new long[]{0, 0};
+	}
+
+	private int lower(long t)
+	{
+		int lo = 0, hi = buyTimes.length;
+		while (lo < hi)
+		{
+			int m = (lo + hi) >>> 1;
+			if (buyTimes[m] < t)
+			{
+				lo = m + 1;
+			}
+			else
+			{
+				hi = m;
+			}
+		}
+		return lo;
+	}
+
+	private int upper(long t)
+	{
+		int lo = 0, hi = buyTimes.length;
+		while (lo < hi)
+		{
+			int m = (lo + hi) >>> 1;
+			if (buyTimes[m] <= t)
+			{
+				lo = m + 1;
+			}
+			else
+			{
+				hi = m;
+			}
+		}
+		return lo;
+	}
+
+	boolean everBought()
+	{
+		return !buys.isEmpty() || userInflows > 0;
+	}
+
+	/** Trades of the item on an account (for the low-frequency rule). */
+	int tradeCount(String account)
+	{
+		int n = 0;
+		for (TradeRecord t : trades.values())
+		{
+			if (!t.isDeleted() && !t.isExcluded() && t.getFilledQty() > 0 && (account == null || account.equals(t.getAccount())))
+			{
+				n++;
+			}
+		}
+		return n;
+	}
+
+	/** Sold units in runs: missing (tx null) or covered, in unit order. */
+	List<Run> runs(Fill sale)
+	{
+		List<Run> out = new ArrayList<>();
+		long q = sale.f.getQty();
+		long at = 0;
+		for (Cover c : covers.getOrDefault(sale.ref(), Collections.emptyList()))
+		{
+			if (c.from > at)
+			{
+				out.add(new Run(sale, at, c.from, null));
+			}
+			out.add(new Run(sale, c.from, c.to, c.tx));
+			at = Math.max(at, c.to);
+		}
+		if (at < q)
+		{
+			out.add(new Run(sale, at, q, null));
+		}
+		return out;
+	}
+
+	/** Missing-buy runs of every sale, in sale order. */
+	List<Run> missing()
+	{
+		List<Run> out = new ArrayList<>();
+		for (Fill s : sells)
+		{
+			for (Run r : runs(s))
+			{
+				if (r.tx == null)
+				{
+					out.add(r);
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Transactions using units of a buy fill. */
+	List<TransactionRecord> usersOf(String buyRef)
+	{
+		List<TransactionRecord> out = new ArrayList<>();
+		for (Cover c : covers.getOrDefault(buyRef, Collections.emptyList()))
+		{
+			out.add(c.tx);
+		}
+		return out;
+	}
+
+	/** Earliest order time of a transaction's inputs of this item, or null (none known). */
+	Long oldestInput(TransactionRecord x)
+	{
+		Long t = null;
+		for (Leg l : x.getInputs())
+		{
+			Fill f = fills.get(l.getRef());
+			if (f != null && (t == null || f.orderTime < t))
+			{
+				t = f.orderTime;
+			}
+		}
+		return t;
+	}
+
+	static boolean isRegularFlip(TransactionRecord x)
+	{
+		return x.getType() == TxKind.FLIP && x.getMethod() == com.flippingutilities.v2.model.Method.V2;
+	}
+
+	static String tradeIdOf(String ref)
+	{
+		return Refs.id(ref);
+	}
+}
