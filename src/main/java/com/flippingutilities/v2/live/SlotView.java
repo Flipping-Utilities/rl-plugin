@@ -1,0 +1,107 @@
+package com.flippingutilities.v2.live;
+
+import lombok.Builder;
+import lombok.Value;
+
+/**
+ * One GE slot as the live loop sees it. Time-dependent parts (idle) are derived at render time from
+ * {@link #lastActivityAt}, so a snapshot stays valid between recomputes.
+ */
+@Value
+@Builder(toBuilder = true)
+public class SlotView
+{
+	public enum Phase
+	{
+		EMPTY,
+		ACTIVE,
+		/** Bought / sold / cancelled, waiting to be collected. */
+		DONE
+	}
+
+	public enum Competition
+	{
+		/** At or better than the wiki price on your side. */
+		COMPETITIVE,
+		/** The wiki price moved past your offer. */
+		OUTBID,
+		/** No wiki price to compare with. */
+		UNKNOWN
+	}
+
+	/** What the slot shows: one state per slot, each with its own shape (colour-blind safe). */
+	public enum State
+	{
+		EMPTY,
+		COMPETITIVE,
+		OUTBID,
+		IDLE,
+		DONE,
+		/** Active but no wiki price to judge it. */
+		UNKNOWN
+	}
+
+	int index;
+	int itemId;
+	String itemName;
+	boolean buy;
+	Phase phase;
+	long listedPrice;
+	long filledQty;
+	long totalQty;
+	/** Epoch ms of the slot's last fill or change, or null when it happened while logged out (unknown time). */
+	Long lastActivityAt;
+
+	Competition competition;
+	/** The wiki price your offer is compared with (instant-sell for buys, instant-buy for sells), 0 when unknown. */
+	long marketPrice;
+	/** Epoch seconds of {@link #marketPrice}, 0 when unknown. */
+	long marketPriceTime;
+	/** How far past your offer the market is (gp, positive), when outbid. */
+	long outbidBy;
+	/** The undercut price a re-price would set (wiki price -/+ the undercut setting), or null. */
+	Long repricePrice;
+	/** Profit after tax if the offer fills completely (from your position), or null when it can't be known. */
+	Long profitIfFilled;
+	/** Short reason when {@link #profitIfFilled} is null ("missing buy", "no wiki price"). */
+	String profitUnknownReason;
+
+	public static SlotView empty(int index)
+	{
+		return SlotView.builder().index(index).phase(Phase.EMPTY).competition(Competition.UNKNOWN).build();
+	}
+
+	/** The slot state at {@code nowMs}. Priority: done, outbid, idle, competitive. */
+	public State state(long nowMs, long idleAfterMs)
+	{
+		switch (phase)
+		{
+			case EMPTY:
+				return State.EMPTY;
+			case DONE:
+				return State.DONE;
+			default:
+				break;
+		}
+		if (competition == Competition.OUTBID)
+		{
+			return State.OUTBID;
+		}
+		if (isIdle(nowMs, idleAfterMs))
+		{
+			return State.IDLE;
+		}
+		return competition == Competition.COMPETITIVE ? State.COMPETITIVE : State.UNKNOWN;
+	}
+
+	public boolean isIdle(long nowMs, long idleAfterMs)
+	{
+		return phase == Phase.ACTIVE && lastActivityAt != null && idleAfterMs > 0 && nowMs - lastActivityAt >= idleAfterMs;
+	}
+
+	/** Millis since the last fill/change, or null when unknown. */
+	public Long sinceLastActivity(long nowMs)
+	{
+		return lastActivityAt == null ? null : Math.max(0, nowMs - lastActivityAt);
+	}
+}
