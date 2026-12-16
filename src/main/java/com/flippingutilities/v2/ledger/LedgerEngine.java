@@ -778,17 +778,19 @@ public final class LedgerEngine implements AutoCloseable
 		final Set<Integer> items;
 		final Ledger.Reconcile rec;
 		final Map<String, TransactionRecord> stored;
-		final long micros;
+		final long loadMicros;
+		final long replayMicros;
 
 		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Ledger.Reconcile rec, Map<String, TransactionRecord> stored,
-			long micros)
+			long loadMicros, long replayMicros)
 		{
 			this.l = l;
 			this.accounts = accounts;
 			this.items = items;
 			this.rec = rec;
 			this.stored = stored;
-			this.micros = micros;
+			this.loadMicros = loadMicros;
+			this.replayMicros = replayMicros;
 		}
 	}
 
@@ -829,6 +831,7 @@ public final class LedgerEngine implements AutoCloseable
 		lines.sort(Comparator.<Object[]>comparingLong(o -> ((StoredRecord) o[2]).getArrivedAt())
 			.thenComparingInt(o -> (Integer) o[1]).thenComparingLong(o -> ((StoredRecord) o[2]).getPosition()));
 		stats.componentLines += lines.size();
+		long t1 = System.nanoTime();
 		Map<String, TransactionRecord> stored = new LinkedHashMap<>();
 		for (Object[] o : lines)
 		{
@@ -866,7 +869,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		Ledger.Reconcile rec = l.adoptStoredIds(stored.values());
-		return new Comp(l, accts, items, rec, stored, (System.nanoTime() - t0) / 1000);
+		return new Comp(l, accts, items, rec, stored, (t1 - t0) / 1000, (System.nanoTime() - t1) / 1000);
 	}
 
 	private static boolean relevant(Held h, Set<String> accts, Set<Integer> items)
@@ -1027,14 +1030,15 @@ public final class LedgerEngine implements AutoCloseable
 		List<TransactionRecord> added = new ArrayList<>();
 		List<TransactionRecord> removed = new ArrayList<>();
 		Map<String, Preview.LotDelta> lots = new TreeMap<>();
-		long profit = 0, uq = 0, uv = 0, load = 0, apply = 0;
+		long profit = 0, uq = 0, uv = 0, load = 0, replay = 0, apply = 0;
 		boolean first = true;
 		Set<Integer> allItems = new TreeSet<>();
 		for (Set<Integer> comp : comps)
 		{
 			allItems.addAll(comp);
 			Comp c = buildComponent(accts, comp);
-			load += c.micros;
+			load += c.loadMicros;
+			replay += c.replayMicros;
 			if (commit)
 			{
 				repair(c);
@@ -1057,10 +1061,10 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				else if (o instanceof VoidRecord)
 				{
-					TransactionRecord x = before.tx.get(((VoidRecord) o).getTransactionId());
+					Tx x = before.tx.get(((VoidRecord) o).getTransactionId());
 					if (x != null)
 					{
-						removed.add(x);
+						removed.add(x.toRecord());
 					}
 				}
 			}
@@ -1120,13 +1124,14 @@ public final class LedgerEngine implements AutoCloseable
 			lastJournaled = journaled;
 		}
 		return new Preview(records, added, removed, profit, uq, uv, new ArrayList<>(lots.values()),
-			new ArrayList<>(allItems), new ArrayList<>(new TreeSet<>(accts)), load, apply);
+			new ArrayList<>(allItems), new ArrayList<>(new TreeSet<>(accts)), load, replay, apply);
 	}
 
 	/** What a preview compares: transactions, profit, unresolved units and open lots of a ledger. */
 	private static final class State
 	{
-		final Map<String, TransactionRecord> tx = new HashMap<>();
+		/** Active transactions by id (objects: a voided one keeps its content, so records are made only for the diff). */
+		final Map<String, Tx> tx = new HashMap<>();
 		long profit;
 		long unresolvedQty;
 		long unresolvedValue;
@@ -1137,7 +1142,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			for (Tx t : l.activeTxs())
 			{
-				tx.put(t.id, t.toRecord());
+				tx.put(t.id, t);
 			}
 			profit = l.profit();
 			for (Ledger.OpenUnits u : l.unfunded())

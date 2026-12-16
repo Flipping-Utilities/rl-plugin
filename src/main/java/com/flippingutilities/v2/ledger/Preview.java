@@ -27,8 +27,9 @@ public class Preview
 	/** Items and accounts that were recalculated. */
 	List<Integer> items;
 	List<String> accounts;
-	/** Time spent loading and replaying the items' history, and applying the choice. */
+	/** Time spent loading the items' history from the store, replaying it, and applying the choice (with the diff). */
 	long loadMicros;
+	long replayMicros;
 	long applyMicros;
 
 	@Value
@@ -42,6 +43,6 @@ public class Preview
 
 	public long totalMicros()
 	{
-		return loadMicros + applyMicros;
+		return loadMicros + replayMicros + applyMicros;
 	}
 }
