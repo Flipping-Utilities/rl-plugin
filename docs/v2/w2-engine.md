@@ -49,6 +49,20 @@ Synthetic account with the rank curve of the largest real file: 2,069 items, 179
 | Novitas-size login under a hard limit | fits in `-Xmx40m` (2.1 s) | child JVM |
 | median account (~8k orders, 120 items) retained ≤ 5 MB | **0.5 MB** | heap after GC |
 
+**Real files through the engine facade** (opt-in `ledgerData`, read-only, aggregates only; journaled day by day
+with a reopen every month on the disk test store):
+
+| account | orders | journal == one ledger | login retained | preview on the largest item | full rebuild from disk |
+|---|---:|---|---|---|---|
+| acc1 (Novitas) | 179,429 | yes | **21.3 MB** (26,171 open lots), 254 ms | **5,793-order item: median 573–602 ms** (load 180–280, replay 155–185, apply+diff 115–125) | 11.8–12.9 s, 2,066 components, 0 repairs |
+| acc2 | 7,920 | yes | **3.9 MB** (3,799 open lots) | 452-order item: 20 ms | 0.8 s |
+| acc3 | 1,493 | yes | 0.5 MB | 275-order item: 27 ms (484 transactions changed) | 0.3 s |
+| acc4 | 276 | yes | 0.1 MB | (no buy on its largest item) | <0.2 s |
+
+The real Novitas file has far more open lots than the synthetic one (26k: its v1 history leaves many buys
+unmatched), which is what the 21.3 MB is made of; it stays under the 30 MB budget. Open lots are the next thing to
+compact if the budget gets tight (one object per lot today).
+
 For comparison, one `Ledger` holding the whole real Novitas file takes 137.8 MB. A full replay of the real file in one ledger takes 3.6 s; a per-component rebuild from disk takes about 4× that, mostly loading.
 
 **Preview latency on the largest item** (6,363 orders, 15,124 journal lines): median 456–536 ms. It breaks down as:

@@ -241,7 +241,12 @@ public class RealDataEquivalenceTest
 			int top = count.entrySet().stream().max(Map.Entry.comparingByValue()).get().getKey();
 			String firstBuy = lines.stream().map(x -> x.record).filter(r -> r instanceof com.flippingutilities.v2.model.TradeRecord)
 				.map(r -> (com.flippingutilities.v2.model.TradeRecord) r).filter(t -> t.getItemId() == top && t.isBuy())
-				.findFirst().get().getId();
+				.findFirst().map(com.flippingutilities.v2.model.TradeRecord::getId).orElse(null);
+			if (firstBuy == null)
+			{
+				p("preview: skipped (the largest item has no buy)");
+				return;
+			}
 			DecisionRecord d = DecisionRecord.builder().id("del-first").type(com.flippingutilities.v2.model.DecisionType.EDIT)
 				.op(com.flippingutilities.v2.model.DecisionOp.DELETE_TRADE).account("acc").tradeId(firstBuy).madeAt(now)
 				.origin(Origin.USER).build();
