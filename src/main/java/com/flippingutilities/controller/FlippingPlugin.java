@@ -67,6 +67,8 @@ import com.flippingutilities.v2.selfcheck.SelfCheckReporter;
 import com.flippingutilities.v2.selfcheck.SelfCheckState;
 import com.flippingutilities.v2.selfcheck.StorageCounters;
 import com.flippingutilities.v2.settings.BuildInfo;
+import com.flippingutilities.v2.data.GeHistoryDedup;
+import com.flippingutilities.v2.data.GeHistoryImport;
 import com.flippingutilities.v2.settings.ConfigMigration;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
@@ -307,7 +309,20 @@ public class FlippingPlugin extends Plugin {
         slotStateDrawer.setLiveStates(liveLoop::slotState);
         flippingPanel = new FlippingPanel(this);
         statPanel = new StatsPanel(this);
-        geHistoryTabPanel = new GeHistoryTabPanel(this);
+        geHistoryTabPanel = new GeHistoryTabPanel(this, new GeHistoryImport() {
+            @Override
+            public List<GeHistoryDedup.Key> recentTracked(int limit) {
+                if (currentlyLoggedInAccount == null) {
+                    return Collections.emptyList();
+                }
+                return GeHistoryImport.recentFinished(dataHandler.getAccountData(currentlyLoggedInAccount).getTrades(), limit);
+            }
+
+            @Override
+            public void add(List<OfferEvent> offers) {
+                addSelectedGeTabOffers(offers);
+            }
+        });
         slotsPanel = new SlotsPanel(this, itemManager);
         loginPanel = new LoginPanel(this);
 
