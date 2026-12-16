@@ -386,7 +386,8 @@ public class LiveLoop
 			adapter.setAccount(null, 0, null);
 			return;
 		}
-		adapter.setAccount(name, account.getSessionStartTime().toEpochMilli(), account::getAccumulatedSessionTimeMillis);
+		long sessionStart = account.getSessionStartTime() == null ? System.currentTimeMillis() : account.getSessionStartTime().toEpochMilli();
+		adapter.setAccount(name, sessionStart, account::getAccumulatedSessionTimeMillis);
 	}
 
 	private void pushSlotsAndLimits(boolean force)
