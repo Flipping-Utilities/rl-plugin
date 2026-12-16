@@ -7,7 +7,6 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.RecordFormatException;
 import com.flippingutilities.v2.model.RecordValidator;
-import com.flippingutilities.v2.model.Schema;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
 import com.flippingutilities.v2.model.VoidRecord;
@@ -196,7 +195,7 @@ public final class AccountStore implements AutoCloseable
 		{
 			monthFilesChanged();
 		}
-		if (!readOnly && state.version() < Schema.VERSION)
+		if (!readOnly && state.version() < options.getSchema())
 		{
 			// stamp the schema before this build appends anything an older build would misread (recheck m2)
 			saveState();
@@ -393,7 +392,7 @@ public final class AccountStore implements AutoCloseable
 		Filepath f = dir.joinSegment(STATE_FILE);
 		if (!f.exists() && !dir.joinSegment(STATE_BACKUP).exists())
 		{
-			state = AccountState.fresh(accountHash, options.now());
+			state = AccountState.fresh(accountHash, options.now(), options.getSchema());
 			return;
 		}
 		for (String name : new String[]{STATE_FILE, STATE_BACKUP})
@@ -421,9 +420,9 @@ public final class AccountStore implements AutoCloseable
 		if (state == null)
 		{
 			health.count(StorageHealth.Event.STATE_UNREADABLE);
-			state = AccountState.fresh(accountHash, options.now());
+			state = AccountState.fresh(accountHash, options.now(), options.getSchema());
 		}
-		if (!Schema.canWrite(state.version()))
+		if (!options.canWrite(state.version()))
 		{
 			markNewer();
 		}
@@ -441,7 +440,7 @@ public final class AccountStore implements AutoCloseable
 		state.json().add("health", health.toJson());
 		// this build writes its own schema's records into the account from now on: an older build must open it
 		// read-only rather than drop keys it doesn't know (records.md §13, review recheck m2)
-		state.json().addProperty("v", Schema.VERSION);
+		state.json().addProperty("v", options.getSchema());
 		byte[] data = state.toBytes();
 		AtomicFiles.write(dir, STATE_FILE, data);
 		AtomicFiles.write(dir, STATE_BACKUP, data);
@@ -497,7 +496,7 @@ public final class AccountStore implements AutoCloseable
 		{
 			JsonObject o = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8))
 				.getAsJsonObject();
-			if (o.has("v") && !Schema.canWrite(o.get("v").getAsInt()))
+			if (o.has("v") && !options.canWrite(o.get("v").getAsInt()))
 			{
 				markNewer();
 				return;
@@ -568,7 +567,7 @@ public final class AccountStore implements AutoCloseable
 	private void saveIndex() throws IOException
 	{
 		JsonObject o = new JsonObject();
-		o.addProperty("v", Schema.VERSION);
+		o.addProperty("v", options.getSchema());
 		o.addProperty("ac", accountHash);
 		JsonObject months = new JsonObject();
 		for (MonthIndex m : sealedIndex.values())
@@ -917,7 +916,7 @@ public final class AccountStore implements AutoCloseable
 
 	private HeaderRecord header(YearMonth month)
 	{
-		return HeaderRecord.builder().version(Schema.VERSION).account(accountHash).month(month.toString())
+		return HeaderRecord.builder().version(options.getSchema()).account(accountHash).month(month.toString())
 			.createdAt(options.now()).app(options.getApp()).build();
 	}
 
@@ -1088,7 +1087,7 @@ public final class AccountStore implements AutoCloseable
 		throws IOException
 	{
 		JournalEntry e = decode(m, file, off, sealed, text);
-		if (e != null && e.getRecord() instanceof HeaderRecord && !Schema.canWrite(
+		if (e != null && e.getRecord() instanceof HeaderRecord && !options.canWrite(
 			((HeaderRecord) e.getRecord()).getVersion()))
 		{
 			markNewer();
