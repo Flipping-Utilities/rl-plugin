@@ -1,0 +1,189 @@
+{
+  "_doc": "Owner-curated recipes, merged over osrs-datasets by build_catalog.py. A curated recipe replaces every upstream recipe with the same id (same input and output item sets). Quantities may be integers, decimals or \"a/b\" strings. Item names are only documentation; the builder checks them against a wiki mapping when --mapping is given.",
+  "drop": [
+  ],
+  "aliases": {
+  },
+  "recipes": [
+    {
+      "family": "torva",
+      "name": "Repairing Torva full helm",
+      "in": [{"id": 26376, "q": 1, "name": "Torva full helm (damaged)"}, {"id": 26394, "q": 1, "name": "Bandosian components"}],
+      "out": [{"id": 26382, "q": 1, "name": "Torva full helm"}],
+      "note": "90 Smithing, hammer, not reversible"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva platebody",
+      "in": [{"id": 26378, "q": 1, "name": "Torva platebody (damaged)"}, {"id": 26394, "q": 2, "name": "Bandosian components"}],
+      "out": [{"id": 26384, "q": 1, "name": "Torva platebody"}],
+      "note": "90 Smithing, hammer, not reversible"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva platelegs",
+      "in": [{"id": 26380, "q": 1, "name": "Torva platelegs (damaged)"}, {"id": 26394, "q": 2, "name": "Bandosian components"}],
+      "out": [{"id": 26386, "q": 1, "name": "Torva platelegs"}],
+      "note": "Two components (the wiki recipe); osrs-datasets also listed a one-component variant"
+    },
+    {
+      "family": "torva",
+      "name": "Breaking Bandos chestplate into components",
+      "in": [{"id": 11832, "q": 1, "name": "Bandos chestplate"}],
+      "out": [{"id": 26394, "q": 3, "name": "Bandosian components"}],
+      "note": "Ancient forge, hammer"
+    },
+    {
+      "family": "torva",
+      "name": "Breaking Bandos tassets into components",
+      "in": [{"id": 11834, "q": 1, "name": "Bandos tassets"}],
+      "out": [{"id": 26394, "q": 2, "name": "Bandosian components"}],
+      "note": "Ancient forge, hammer"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva full helm with a Bandos chestplate",
+      "in": [{"id": 26376, "q": 3, "name": "Torva full helm (damaged)"}, {"id": 11832, "q": 1, "name": "Bandos chestplate"}],
+      "out": [{"id": 26382, "q": 3, "name": "Torva full helm"}],
+      "note": "Chain: chestplate -> 3 components -> 3 helms"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva platebody with Bandos chestplates",
+      "in": [{"id": 26378, "q": 3, "name": "Torva platebody (damaged)"}, {"id": 11832, "q": 2, "name": "Bandos chestplate"}],
+      "out": [{"id": 26384, "q": 3, "name": "Torva platebody"}],
+      "note": "Chain: 2 chestplates -> 6 components -> 3 platebodies"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva platelegs with Bandos chestplates",
+      "in": [{"id": 26380, "q": 3, "name": "Torva platelegs (damaged)"}, {"id": 11832, "q": 2, "name": "Bandos chestplate"}],
+      "out": [{"id": 26386, "q": 3, "name": "Torva platelegs"}],
+      "note": "Chain: 2 chestplates -> 6 components -> 3 platelegs"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva full helm with Bandos tassets",
+      "in": [{"id": 26376, "q": 2, "name": "Torva full helm (damaged)"}, {"id": 11834, "q": 1, "name": "Bandos tassets"}],
+      "out": [{"id": 26382, "q": 2, "name": "Torva full helm"}],
+      "note": "Chain: tassets -> 2 components -> 2 helms"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva platebody with Bandos tassets",
+      "in": [{"id": 26378, "q": 1, "name": "Torva platebody (damaged)"}, {"id": 11834, "q": 1, "name": "Bandos tassets"}],
+      "out": [{"id": 26384, "q": 1, "name": "Torva platebody"}],
+      "note": "Chain: tassets -> 2 components -> 1 platebody"
+    },
+    {
+      "family": "torva",
+      "name": "Repairing Torva platelegs with Bandos tassets",
+      "in": [{"id": 26380, "q": 1, "name": "Torva platelegs (damaged)"}, {"id": 11834, "q": 1, "name": "Bandos tassets"}],
+      "out": [{"id": 26386, "q": 1, "name": "Torva platelegs"}],
+      "note": "Chain: tassets -> 2 components -> 1 platelegs"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Blessed spirit shield",
+      "in": [{"id": 12829, "q": 1, "name": "Spirit shield"}, {"id": 12833, "q": 1, "name": "Holy elixir"}],
+      "out": [{"id": 12831, "q": 1, "name": "Blessed spirit shield"}],
+      "note": "85 Prayer"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Elysian spirit shield",
+      "in": [{"id": 12831, "q": 1, "name": "Blessed spirit shield"}, {"id": 12819, "q": 1, "name": "Elysian sigil"}],
+      "out": [{"id": 12817, "q": 1, "name": "Elysian spirit shield"}],
+      "note": "85 Smithing + 90 Prayer at an altar"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Arcane spirit shield",
+      "in": [{"id": 12831, "q": 1, "name": "Blessed spirit shield"}, {"id": 12827, "q": 1, "name": "Arcane sigil"}],
+      "out": [{"id": 12825, "q": 1, "name": "Arcane spirit shield"}],
+      "note": "85 Smithing + 90 Prayer at an altar"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Spectral spirit shield",
+      "in": [{"id": 12831, "q": 1, "name": "Blessed spirit shield"}, {"id": 12823, "q": 1, "name": "Spectral sigil"}],
+      "out": [{"id": 12821, "q": 1, "name": "Spectral spirit shield"}],
+      "note": "85 Smithing + 90 Prayer at an altar"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Elysian spirit shield (Abbot Langley)",
+      "in": [{"id": 12831, "q": 1, "name": "Blessed spirit shield"}, {"id": 12819, "q": 1, "name": "Elysian sigil"}, {"id": 995, "q": 1500000, "name": "Coins"}],
+      "out": [{"id": 12817, "q": 1, "name": "Elysian spirit shield"}],
+      "note": "Abbot Langley attaches the sigil for 1.5M coins"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Arcane spirit shield (Abbot Langley)",
+      "in": [{"id": 12831, "q": 1, "name": "Blessed spirit shield"}, {"id": 12827, "q": 1, "name": "Arcane sigil"}, {"id": 995, "q": 1500000, "name": "Coins"}],
+      "out": [{"id": 12825, "q": 1, "name": "Arcane spirit shield"}],
+      "note": "Abbot Langley attaches the sigil for 1.5M coins"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Spectral spirit shield (Abbot Langley)",
+      "in": [{"id": 12831, "q": 1, "name": "Blessed spirit shield"}, {"id": 12823, "q": 1, "name": "Spectral sigil"}, {"id": 995, "q": 1500000, "name": "Coins"}],
+      "out": [{"id": 12821, "q": 1, "name": "Spectral spirit shield"}],
+      "note": "Abbot Langley attaches the sigil for 1.5M coins"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Elysian spirit shield from a spirit shield",
+      "in": [{"id": 12829, "q": 1, "name": "Spirit shield"}, {"id": 12833, "q": 1, "name": "Holy elixir"}, {"id": 12819, "q": 1, "name": "Elysian sigil"}],
+      "out": [{"id": 12817, "q": 1, "name": "Elysian spirit shield"}],
+      "note": "Chain: spirit shield + holy elixir -> blessed spirit shield, + sigil"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Arcane spirit shield from a spirit shield",
+      "in": [{"id": 12829, "q": 1, "name": "Spirit shield"}, {"id": 12833, "q": 1, "name": "Holy elixir"}, {"id": 12827, "q": 1, "name": "Arcane sigil"}],
+      "out": [{"id": 12825, "q": 1, "name": "Arcane spirit shield"}],
+      "note": "Chain: spirit shield + holy elixir -> blessed spirit shield, + sigil"
+    },
+    {
+      "family": "sigil",
+      "name": "Making Spectral spirit shield from a spirit shield",
+      "in": [{"id": 12829, "q": 1, "name": "Spirit shield"}, {"id": 12833, "q": 1, "name": "Holy elixir"}, {"id": 12823, "q": 1, "name": "Spectral sigil"}],
+      "out": [{"id": 12821, "q": 1, "name": "Spectral spirit shield"}],
+      "note": "Chain: spirit shield + holy elixir -> blessed spirit shield, + sigil"
+    },
+    {
+      "family": "rune",
+      "name": "Making Aether rune",
+      "in": [{"id": 7936, "q": 1, "name": "Pure essence"}, {"id": 566, "q": 1, "name": "Soul rune"}, {"id": 30771, "q": 1, "name": "Aether catalyst"}],
+      "out": [{"id": 30843, "q": 1, "name": "Aether rune"}],
+      "flexible": true,
+      "note": "One catalyst per rune crafted; Raiments of the Eye and scarred extracts craft extra runes (and use extra catalysts) from the same essence and soul runes, so the amounts may differ from 1:1:1:1"
+    },
+    {
+      "family": "make",
+      "name": "Making Accursed sceptre (au) from Thammaron's sceptre (u)",
+      "in": [{"id": 22552, "q": 1, "name": "Thammaron's sceptre (u)"}, {"id": 27673, "q": 1, "name": "Skull of Vet'ion"}],
+      "out": [{"id": 27676, "q": 1, "name": "Accursed sceptre (au)"}],
+      "note": "The (u) sceptre is switched to (au) for free before attaching the skull"
+    },
+    {
+      "family": "potion",
+      "name": "Making Sanfew serum(4)",
+      "in": [{"id": 3024, "q": 1, "name": "Super restore(4)"}, {"id": 235, "q": 1, "name": "Unicorn horn dust"}, {"id": 10937, "q": 1, "name": "Nail beast nails"}],
+      "out": [{"id": 10925, "q": 1, "name": "Sanfew serum(4)"}],
+      "note": "Plus a snake weed (untradeable, not listed), via the two untradeable mixture steps"
+    }
+  ],
+  "divine": {
+    "_doc": "Divine potion group -> base potion group (names as in potions.json). Divine X(n) = X(n) + n crystal dust; crystal dust is untradeable and not listed.",
+    "Divine super combat potion": "Super combat potion",
+    "Divine super attack potion": "Super attack",
+    "Divine super strength potion": "Super strength",
+    "Divine super defence potion": "Super defence",
+    "Divine ranging potion": "Ranging potion",
+    "Divine magic potion": "Magic potion",
+    "Divine battlemage potion": "Battlemage potion",
+    "Divine bastion potion": "Bastion potion"
+  }
+}
