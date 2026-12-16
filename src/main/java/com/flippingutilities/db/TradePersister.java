@@ -293,6 +293,39 @@ public class TradePersister
 		return directory.joinSegment(displayName + ".json").openBufferedReader();
 	}
 
+	/**
+	 * True when two file names in {@code dir} name the same file: equal, or equal ignoring case on a case-insensitive
+	 * file system (Windows, macOS), where {@code main man.json} and {@code Main Man.json} are one file (review M10). The
+	 * directory listing tells the two cases apart: a case-sensitive file system lists both names.
+	 */
+	public static boolean sameFile(Filepath dir, String a, String b) throws IOException
+	{
+		if (a.equals(b))
+		{
+			return true;
+		}
+		if (!a.equalsIgnoreCase(b) || !dir.joinSegment(a).exists() || !dir.joinSegment(b).exists())
+		{
+			return false;
+		}
+		boolean[] listed = new boolean[2];
+		try (Stream<Filepath> files = dir.walk(1))
+		{
+			files.forEach(f ->
+			{
+				listed[0] |= f.getFileName().equals(a);
+				listed[1] |= f.getFileName().equals(b);
+			});
+		}
+		return !(listed[0] && listed[1]);
+	}
+
+	/** {@link #sameFile(Filepath, String, String)} in this persister's folder. */
+	public boolean sameFile(String a, String b) throws IOException
+	{
+		return sameFile(directory, a, b);
+	}
+
 	public void deleteFile(String fileName)
 	{
 		try {

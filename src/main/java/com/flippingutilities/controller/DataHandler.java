@@ -121,6 +121,21 @@ public class DataHandler {
         accountSpecificData.put(newName, data);
         accountsWithUnsavedChanges.remove(oldName);
         storeAccountData(newName);
+        try {
+            // a capitalisation-only change names the same file on Windows/macOS: deleting the "old" one would delete
+            // what was just written (review M10)
+            if (plugin.tradePersister.sameFile(oldName + ".json", newName + ".json")) {
+                log.info("{} and {} are the same file here; nothing to delete", oldName, newName);
+                return;
+            }
+        } catch (java.io.IOException e) {
+            log.warn("couldn't tell whether {}.json and {}.json are one file; keeping both", oldName, newName, e);
+            return;
+        }
+        if (!plugin.tradePersister.getDirectory().joinSegment(newName + ".json").exists()) {
+            log.warn("{}.json wasn't written; keeping {}.json", newName, oldName);
+            return;
+        }
         plugin.tradePersister.deleteFile(oldName + ".json");
     }
 
