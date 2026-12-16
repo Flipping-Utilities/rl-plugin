@@ -264,6 +264,7 @@ public final class JournalBuilder implements AutoCloseable
 		{
 			// everything built here came from the linked v1 file: dual-write starts after it
 			state.v1().addProperty("mirroredPos", res.endPosition);
+			state.v1().remove("mirrored"); // V1Sync rebuilds its per-month cursor from this point
 		}
 		byte[] st = state.toBytes();
 		AtomicFiles.write(staging, AccountStore.STATE_FILE, st);
