@@ -1,7 +1,8 @@
 # Recipes in 2.0 (W8)
 
 The recipe catalog: what a recipe is, how ids stay stable, how the catalog is built, shipped, refreshed and migrated.
-Code: `com.flippingutilities.v2.recipes`, builder: `scripts/recipes/`, precision report:
+Code: `com.flippingutilities.v2.recipes`, builder and published catalog:
+[Flipping-Utilities/osrs-datasets](https://github.com/Flipping-Utilities/osrs-datasets), precision report:
 [recipe-detector-eval.md](recipe-detector-eval.md).
 
 ## 1. Model
@@ -80,7 +81,7 @@ The legs stay the source of truth for amounts; `rid` + `cv` only say which recip
 
 ```jsonc
 {"format": 1, "game": "osrs", "version": 1, "builtAt": "...", "hash": "4ff2d9bdd597d448",
- "sources": ["osrs-datasets@5d971da63402", "curated.json"], "counts": {"decant": 718, ...},
+ "sources": ["osrs-datasets/recipes.json@e67b7e884a55", ...], "counts": {"decant": 718, ...},
  "aliases": {}, "potions": [{"name": "Prayer potion", "doses": [{"id": 143, "dose": 1}, ...]}],
  "recipes": [ ... ]}
 ```
@@ -97,10 +98,14 @@ The legs stay the source of truth for amounts; `rid` + `cv` only say which recip
 
 ## 4. Builder
 
-`python scripts/recipes/build_catalog.py [--mapping mapping.json] [--check] [--allow-removals]` (stdlib only).
+The catalog is built and published in **[Flipping-Utilities/osrs-datasets](https://github.com/Flipping-Utilities/osrs-datasets)**,
+next to the upstream `recipes.json` / `potions.json` it reads: `build_catalog.py` (Python stdlib), `curated.json`, the
+built `catalog.json` at the repo root, and a CI check (`build_catalog.py --check` plus builder tests) that fails when
+the committed `catalog.json` is stale. Its README covers refreshing the upstream data, editing `curated.json`,
+rebuilding and publishing. `sources` lists the git blob ids of the three inputs (a commit sha can't be used: the
+catalog is committed together with them).
 
-Inputs: `scripts/recipes/sources/osrs-datasets/{recipes,potions}.json` (pinned commit, see `sources/SOURCE.md`) and
-`scripts/recipes/curated.json`. Fixes applied to the upstream data:
+Fixes applied to the upstream data:
 
 | issue | fix |
 |---|---|
@@ -118,6 +123,8 @@ Langley's coin variants), Aether runes, the Accursed sceptre, Sanfew serum.
 
 Builder checks:
 
+- **Ids are never removed silently**: an id of the committed catalog that disappears needs an alias in `curated.json`,
+  or the build fails (`--allow-removals` overrides).
 - **Aliases are permanent** (an old id keeps resolving), except an alias whose id is back in the catalog: it resolves by
   itself and the alias goes. An alias naming an id that is in the catalog is an error.
 - **Direction warnings** flag an upstream take-apart (`dismantle`/`set`, one input) that looks reversed: some recipe
@@ -128,32 +135,36 @@ Builder checks:
   Arcane/Elysian/Spectral sigil" (spirit shield → sigil, `dismantle`) are curated in that direction. Version 2 had dropped
   the upstream Arcane one as reversed and aliased its id; version 3 restores it (1.x flips of it import as they are, see
   [recalc-gap.md](recalc-gap.md)).
-- Upstream rows with no tradeable component left, or with an item on both sides, are skipped and listed (35 at the
-  pinned commit; none is a GE recipe).
+- Upstream rows with no tradeable component left, or with an item on both sides, are skipped and listed (35 at
+  catalog version 3; none is a GE recipe).
 
-Updating: refresh the sources (SOURCE.md), edit `curated.json`, run the builder, run `./gradlew test` (golden tests per
-family), commit `catalog.json`, then publish ([§5](#5-loading-and-publishing)). `--check` exits non-zero when the
-committed file is stale.
+Updating: change the data in osrs-datasets, rebuild, open a PR there (CI checks it), merge to `master` (that publishes
+it, [§5](#5-loading-and-publishing)). For the next plugin release, refresh the compiled-in copy here
+([§5](#5-loading-and-publishing)) and run `./gradlew test` (golden tests per family).
 
 ## 5. Loading and publishing
 
-1. **Compiled-in** (default, no network): `RecipeCatalogService.loadBundled`.
-2. **Remote**: `https://assets.osrs.cloud/recipes/catalog.json` (served by cache-mapping, PR Flipping-Utilities/cache-mapping#37, `ETag: "<version>-<hash>"`,
-   `Cache-Control: public, max-age=300`). Requested **only** when `OsrsCloudAccess.isAllowed()`:
-   logged in to osrs.cloud **or** the new setting *Privacy & sync → Allow osrs.cloud requests without login*
-   (`allowOsrsCloudWithoutLogin`, off by default). `OsrsCloudAccess` is the reusable gate for every other osrs.cloud
-   request the plugin adds.
-   - Checked at startup, on osrs.cloud login/logout and when the setting changes, at most once per 6 h (counted from the
-     last fetch, persisted), conditional with `If-None-Match`.
+1. **Compiled-in** (first run, offline): `RecipeCatalogService.loadBundled`, resource
+   `src/main/resources/com/flippingutilities/v2/recipes/catalog.json`, a byte-for-byte copy of the published file.
+2. **Remote**: `https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/catalog.json` (GitHub raw,
+   `Cache-Control: max-age=300`). Public data in a public repository: no osrs.cloud account, no consent gate
+   (`OsrsCloudAccess` stays for real osrs.cloud requests). Disclosed in the README (Plugin Hub third-party rule).
+   - Checked at startup, at most once per 6 h (counted from the last fetch, persisted), with the plugin's OkHttp client
+     and User-Agent (`FlippingUtilities - discord.gg/flipping`).
+   - Conditional with `If-None-Match`. GitHub raw answers gzip requests (OkHttp always asks for gzip) with a weak ETag
+     (`W/"<sha256>"`) and honours it: an unchanged file is a `304` (checked live, 2026-12-16). A cache older than the
+     compiled-in catalog (after a plugin update) is re-downloaded in full.
    - Cached in the plugin directory: `recipe-catalog.special.json` + `recipe-catalog.meta.special.json` (etag, version,
-     fetchedAt), written atomically. Max 8 MB.
+     fetchedAt), written atomically. Max 8 MB. The next session starts from the cached copy when it is newer than the
+     compiled-in one, without a request.
    - Any error (network, status, parse, validation, lower version) keeps the current catalog.
-   - The cached copy is used only while access is allowed; logging out (with the setting off) goes back to the
-     compiled-in catalog.
 3. Listeners (`RecipeHandler.setCatalog`) rebuild the lookups when the catalog changes.
 
-Publishing a new catalog: copy the built `catalog.json` to cache-mapping `src/recipes/catalog.json` and merge there
-(cache-mapping auto-deploys on merge to `main`). Also commit it here so the next plugin release ships it compiled in.
+Publishing a new catalog: merge it to osrs-datasets `master`; plugins pick it up within about 6 h. Before a plugin
+release, `./gradlew refreshRecipeCatalog` (optionally `-PcatalogRef=<branch|tag|commit>`) downloads the published file
+into the resources and refuses a non-catalog or a lower version; commit it. The task is not part of the build: the
+Plugin Hub builds offline from the committed file. A content change in osrs-datasets always bumps `version`, so a
+downloaded catalog replaces the compiled-in one only when it is newer.
 
 ## 6. Custom recipes
 

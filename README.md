@@ -152,6 +152,14 @@ per second, and CSV exports use a directory selected through `Filepath.Chooser`.
 The OSRS Cloud API uses `https://api.osrs.cloud/v1/`; the
 `OSRS_CLOUD_API_BASE_URL` environment override has been removed.
 
+Recipe data is fetched from GitHub: at startup, at most once every 6 hours, the
+plugin downloads the recipe catalog from
+`https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/catalog.json`
+(the public [osrs-datasets](https://github.com/Flipping-Utilities/osrs-datasets)
+repository). No account or player data is sent. A copy is built into the plugin and
+is used until a newer catalog is downloaded. Before a release, run
+`./gradlew refreshRecipeCatalog` to update that copy; normal builds never download it.
+
 ### Building and checking Plugin Hub compatibility
 
 Use Java 11 and `./gradlew clean build` to compile the plugin and run its tests.
