@@ -237,17 +237,18 @@ bump. That is the safety net for a lost bump (the write is best effort).
 - `TenClientsTest`: ten clients, six synthetic accounts, 300 random steps (logins, switches, two clients on one
   account, choices from any client, restarts, crashes). Afterwards every client's view (positions, holdings,
   unresolved, activity, totals per account and for all, hot transactions, answers) equals a fresh single client's.
-  Every trade is journaled exactly once and is in its v1 file, and nothing waits as a held deletion.
-  `-Dv2.tenClients.seed=` and `-Dv2.tenClients.steps=` replay or lengthen a run, and a mismatch dumps both views to
-  `build/ten-clients/`.
+  Every trade is journaled exactly once and is in its v1 file, and nothing waits as a held deletion. Every build
+  runs a fixed list of seeds (one seed's interleavings missed what others caught); `-Dv2.tenClients.seed=` replays
+  one, `-Dv2.tenClients.seeds=a,b,c` runs those and `-Dv2.tenClients.steps=` lengthens a run. A mismatch dumps the
+  views to `build/ten-clients/<seed>-*.txt`, and the steps go to `<seed>-trace.txt`.
 - `MixedClientsTest`: five accounts, eight clients that start as 2.0, Classic mode and Plugin Hub release clients
   (`V1ClientSim`: the release's save, load and watcher rules, and this tree's classic path), 300 random steps
   (orders and snapshots, logins that end the account's other session, logouts, restarts, crashes, Classic mode on and
   off, a 1.x sidebar showing another account, 1.x periodic saves, minute ticks). Afterwards: every 2.0 client equals a
   fresh open; every 2.0 trade is journaled once and in its v1 file; every 1.x order is journaled once with the units
   1.x saved and shows once in the file; no held deletions; every file loads in 1.x; no 1.x offer was dropped by a 2.0
-  write. `-Dv2.mixed.seed=` and `-Dv2.mixed.steps=` replay or lengthen a run; the steps go to
-  `build/ten-clients/mixed-trace.txt`.
+  write. A fixed list of seeds on every build; `-Dv2.mixed.seed=`, `-Dv2.mixed.seeds=a,b,c` and `-Dv2.mixed.steps=`
+  as above; the steps go to `build/ten-clients/mixed-<seed>-trace.txt`.
 - `OtherVersionsTest`: one order the release saves twice under two ids (imported once), a stale Classic copy (no
   held deletion, written back), an order replaced in its slot (closed, not held), a like order started later (another
   trade), a confirmed account's Classic save (imported within 2 s), the file written when the 2.0 player leaves, and
@@ -264,6 +265,13 @@ bump. That is the safety net for a lost bump (the write is best effort).
   and the writer's start-up cleanup leaving a player's live temporary file alone.
 - `FolderOperationsTest`: Redo and Restore with other clients open (N1, N2), and a Redo whose folder can't move
   (Windows) changes nothing.
+- `FollowPropertyTest`: what an engine shows is a function of the journals alone. Random journals (trades in order
+  and late, group members joining and leaving) with a follower polling random accounts at random points; the writer,
+  the follower and an open from saved state all equal an open with no derived state (200 seeds per build,
+  `-Dv2.follow.seeds=` / `-Dv2.follow.seed=`). `FollowDeterminismTest` holds one case per bug it found: a group
+  member's sale left the other member's `lots.json` stale; a void carrying a late fact's earlier arrival didn't end its
+  transaction in a component; a former group member's journal held voids (and transactions) a rebuild of the group
+  no longer read; a transaction read again after a rebuild came back although its void had been read.
 - `HeldDeletionsTest` (m3), `SyncEngineTest.pullsHoldBackOnlyTheAccounts2Writes` (m4), `EngineFollowTest` (a
   follower equals a fresh open across group changes and cross-journal voids), `InboxTest`, and
   `ConcurrencyTest.anAppendAfterASealTheAppenderDidntSeeKeepsEveryPosition` (the race behind the flaky
