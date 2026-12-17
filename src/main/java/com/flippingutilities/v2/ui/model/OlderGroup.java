@@ -24,8 +24,10 @@ public class OlderGroup
 	long atCost;
 	/** Units valued at today's price, or null when no price is known. */
 	Long worthNow;
-	/** Of {@link #count}, how many have a sure guess. */
+	/** Of {@link #count}, how many have a sure guess (engine-checked). */
 	int sure;
+	/** Of {@link #count}, guesses that may be sure, still waiting for their engine check (it runs while the group is shown). */
+	int checking;
 	/** Bulk answers, best first; the first is the group's usual guess. */
 	@Builder.Default
 	List<Answer> answers = Collections.emptyList();

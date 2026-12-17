@@ -262,8 +262,8 @@ public class RealDataUnresolvedTest
 	private void report(UnresolvedService.View v, Map<String, String> ids, Map<String, Long> cutover)
 	{
 		p("%n## Suggestions per account (open, after the produced rule)");
-		p("| account | detector | backlog (pre-2.0) | backlog at stake | inbox (last %d days) | inbox at stake | sure | likely | maybe | no guess |", LIVE_DAYS);
-		p("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+		p("| account | detector | backlog (pre-2.0) | backlog at stake | inbox (last %d days) | inbox at stake | sure | likely | not checked yet | maybe | no guess |", LIVE_DAYS);
+		p("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
 		int n = 0;
 		for (String acct : ids.values())
 		{
@@ -275,17 +275,17 @@ public class RealDataUnresolvedTest
 				{
 					continue;
 				}
-				long[] c = by.computeIfAbsent(s.getDetector(), k -> new long[8]);
+				long[] c = by.computeIfAbsent(s.getDetector(), k -> new long[9]);
 				int i = s.isLive() ? 2 : 0;
 				c[i]++;
 				c[i + 1] += s.getStake();
 				Confidence conf = s.getConfidence();
-				c[conf == null ? 7 : conf == Confidence.SURE ? 4 : conf == Confidence.LIKELY ? 5 : 6]++;
+				c[conf == null ? 7 : s.isUnchecked() ? 8 : conf == Confidence.SURE ? 4 : conf == Confidence.LIKELY ? 5 : 6]++;
 			}
 			for (Map.Entry<String, long[]> e : by.entrySet())
 			{
 				long[] c = e.getValue();
-				p("| acc%d | %s | %,d | %s | %,d | %s | %,d | %,d | %,d | %,d |", n, e.getKey(), c[0], gp(c[1]), c[2], gp(c[3]), c[4], c[5], c[6],
+				p("| acc%d | %s | %,d | %s | %,d | %s | %,d | %,d | %,d | %,d | %,d |", n, e.getKey(), c[0], gp(c[1]), c[2], gp(c[3]), c[4], c[5], c[8], c[6],
 					c[7]);
 			}
 			// inbox per day

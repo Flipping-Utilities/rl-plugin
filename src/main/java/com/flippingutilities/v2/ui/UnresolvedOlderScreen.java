@@ -67,8 +67,10 @@ public class UnresolvedOlderScreen extends Screen
 		}
 		segs.add(Seg.of(". 1.x counted them its own way; answer them by group, or leave them.", Theme.TEXT));
 		intro.segs(segs);
-		progress.setVisible(s.getProgress() != null);
-		progress.rich(s.getProgress() == null ? "" : s.getProgress());
+		String status = s.getProgress() != null ? s.getProgress() : s.getChecking() > 0 ? "Checking " + UiFormat.exact(s.getChecking())
+			+ (s.getChecking() == 1 ? " guess" : " guesses") + " against your ledger; sure ones are added as they pass." : null;
+		progress.setVisible(status != null);
+		progress.rich(status == null ? "" : status);
 		groups.removeAll();
 		Map<UnresolvedKind, List<OlderGroup>> byKind = new EnumMap<>(UnresolvedKind.class);
 		for (OlderGroup g : s.getGroups())
@@ -100,6 +102,10 @@ public class UnresolvedOlderScreen extends Screen
 		if (g.getSure() > 0)
 		{
 			sub.add(Seg.of(UiFormat.DOT + UiFormat.exact(g.getSure()) + " sure", Theme.GREEN));
+		}
+		if (g.getChecking() > 0)
+		{
+			sub.add(Seg.of(UiFormat.DOT + "checking " + UiFormat.exact(g.getChecking()), Theme.CYAN));
 		}
 		card.add(new Txt(Theme.small(), Theme.DIM).segs(sub));
 		if (g.getExamples() != null)

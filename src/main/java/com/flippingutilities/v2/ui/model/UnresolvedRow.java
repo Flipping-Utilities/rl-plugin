@@ -25,6 +25,8 @@ public class UnresolvedRow
 	String guessResult;
 	/** Null when there is no guess (only the detail page can resolve it). */
 	Confidence confidence;
+	/** The guess may be sure, but the engine hasn't checked it yet (pre-2.0 backlog): shown as "not checked yet". */
+	boolean checking;
 	/** gp at stake, for sorting and group totals. */
 	long gp;
 	long atMs;

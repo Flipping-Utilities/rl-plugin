@@ -51,6 +51,8 @@ import static org.junit.Assert.assertTrue;
  */
 public class RealDataSureTest
 {
+	/** One page of backlog guesses, for the timing. */
+	static final int PAGE = 20;
 	private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 	private final PrintStream out = new PrintStream(buffer, true);
 
@@ -66,6 +68,25 @@ public class RealDataSureTest
 	{
 		String dir = System.getenv("LEDGER_DATA_DIR");
 		Assume.assumeTrue("set LEDGER_DATA_DIR", dir != null);
+		PriceSource ps = prices();
+		List<AccountData> files = filesLargestFirst(dir);
+		p("# Sure guesses on the real files (one profile per file, largest first)");
+		for (int i = 0; i < files.size(); i++)
+		{
+			String acct = String.valueOf(1000000000000000001L + i);
+			runFile("acc" + (i + 1), acct, files.get(i), ps);
+			files.set(i, null);
+		}
+		String path = System.getenv("LEDGER_OUT");
+		if (path != null)
+		{
+			Files.write(Paths.get(path), buffer.toByteArray());
+		}
+	}
+
+	/** Wiki latest prices from {@code LEDGER_CACHE_DIR} (mid of high and low), or none. */
+	static PriceSource prices() throws java.io.IOException
+	{
 		Map<Integer, Long> prices = new HashMap<>();
 		String cache = System.getenv("LEDGER_CACHE_DIR");
 		if (cache != null)
@@ -84,7 +105,12 @@ public class RealDataSureTest
 				}
 			}
 		}
-		PriceSource ps = (item, at) -> prices.get(item);
+		return (item, at) -> prices.get(item);
+	}
+
+	/** The corpus's 1.x files, largest first. */
+	static List<AccountData> filesLargestFirst(String dir) throws java.io.IOException
+	{
 		TradePersister persister = new TradePersister(RuneLiteAPI.GSON, Filepath.Unchecked.getRooted(Paths.get(dir)));
 		Map<String, AccountData> accounts = persister.loadAllAccounts();
 		List<String> order = new ArrayList<>(accounts.keySet());
@@ -94,59 +120,93 @@ public class RealDataSureTest
 			sizes.put(a, accounts.get(a).getTrades().stream().mapToInt(i -> i.getHistory().getCompressedOfferEvents().size()).sum());
 		}
 		order.sort((a, b) -> Integer.compare(sizes.get(b), sizes.get(a)));
-		p("# Sure guesses on the real files (one profile per file, largest first)");
-		for (int i = 0; i < order.size(); i++)
-		{
-			String acct = String.valueOf(1000000000000000001L + i);
-			runFile("acc" + (i + 1), acct, accounts.get(order.get(i)), ps);
-			accounts.put(order.get(i), null);
-		}
-		String path = System.getenv("LEDGER_OUT");
-		if (path != null)
-		{
-			Files.write(Paths.get(path), buffer.toByteArray());
-		}
+		List<AccountData> out = new ArrayList<>();
+		order.forEach(a -> out.add(accounts.get(a)));
+		return out;
 	}
 
-	private void runFile(String label, String acct, AccountData data, PriceSource ps) throws Exception
+	/** One corpus file loaded into its own profile (temp file store, inline engine, inline Unresolved service). */
+	static final class Profile implements AutoCloseable
 	{
-		List<Trade> trades = new ArrayList<>();
-		Set<String> seen = new HashSet<>();
-		Map<String, Integer> slots = new HashMap<>();
-		for (FlippingItem item : data.getTrades())
+		final Path tmp;
+		final LedgerEngine engine;
+		final UnresolvedService service;
+		final int orders;
+		final AtomicLong clock = new AtomicLong();
+
+		Profile(String acct, AccountData data, PriceSource ps) throws Exception
 		{
-			item.hydrate(0);
-			for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
+			List<Trade> trades = new ArrayList<>();
+			Set<String> seen = new HashSet<>();
+			Map<String, Integer> slots = new HashMap<>();
+			for (FlippingItem item : data.getTrades())
 			{
-				if (o.getUuid() == null || o.getTime() == null || !seen.add(o.getUuid()))
+				item.hydrate(0);
+				for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
 				{
-					continue;
+					if (o.getUuid() == null || o.getTime() == null || !seen.add(o.getUuid()))
+					{
+						continue;
+					}
+					trades.add(TradeMapper.toTrade(o, acct, "osrs"));
+					slots.put(o.getUuid(), o.getSlot());
 				}
-				trades.add(TradeMapper.toTrade(o, acct, "osrs"));
-				slots.put(o.getUuid(), o.getSlot());
 			}
-		}
-		long last = trades.stream().mapToLong(Trade::getUpdatedAt).max().orElse(0);
-		long cut = last - RealDataUnresolvedTest.LIVE_DAYS * RealDataUnresolvedTest.DAY;
-		Path tmp = Files.createTempDirectory("w4-sure");
-		try
-		{
+			orders = trades.size();
+			long last = trades.stream().mapToLong(Trade::getUpdatedAt).max().orElse(0);
+			long cut = last - RealDataUnresolvedTest.LIVE_DAYS * RealDataUnresolvedTest.DAY;
+			tmp = Files.createTempDirectory("w4-sure");
 			FileTestStore store = new FileTestStore(tmp);
-			AtomicLong clock = new AtomicLong();
-			LedgerEngine engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).clock(clock::get)
+			engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).clock(clock::get)
 				.ids(IdSource.random()).prices(ps).build());
 			engine.open().join();
 			RealDataUnresolvedTest.feed(engine, clock, acct, RealDataUnresolvedTest.lines(trades, slots, cut));
 			engine.flush().join();
 			clock.set(last + 1);
-			UnresolvedService service = new UnresolvedService(engine, UnresolvedService.Options.builder()
+			service = new UnresolvedService(engine, UnresolvedService.Options.builder()
 				.recipes(RecipeIndex.of(UnresolvedKit.CATALOG)).prices(ps).zone(ZoneOffset.UTC).clock(clock::get).inline(true).build());
+		}
+
+		@Override
+		public void close() throws java.io.IOException
+		{
+			engine.close();
+			try (java.util.stream.Stream<Path> w = Files.walk(tmp))
+			{
+				w.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(java.io.File::delete);
+			}
+		}
+	}
+
+	private void runFile(String label, String acct, AccountData data, PriceSource ps) throws Exception
+	{
+		try (Profile pr = new Profile(acct, data, ps))
+		{
+			LedgerEngine engine = pr.engine;
+			UnresolvedService service = pr.service;
 			long t0 = System.nanoTime();
 			service.fullPass();
-			p("%n## %s: %,d orders; full pass %,d ms (%,d suggestions); engine check: %,d sure kept, %,d demoted to likely; %,d items skipped",
-				label, trades.size(), RealDataUnresolvedTest.ms(t0), service.view().getSuggestions().size(), service.verifiedSure,
-				service.demotedSure, service.scanErrors);
+			p("%n## %s: %,d orders; full pass %,d ms (%,d suggestions); live engine check: %,d sure kept, %,d demoted to likely; "
+					+ "%,d backlog guesses left to check; %,d items skipped",
+				label, pr.orders, RealDataUnresolvedTest.ms(t0), service.view().getSuggestions().size(), service.verifiedSure.get(),
+				service.demotedSure.get(), service.uncheckedCount(AccountScope.ALL, false), service.scanErrors);
 			assertEquals(label + ": no detector failure", 0, service.scanErrors);
+			assertTrue(label + ": nothing unchecked is sure", service.view().getSuggestions().stream()
+				.noneMatch(s -> s.isUnchecked() && s.getConfidence() == com.flippingutilities.v2.model.Confidence.SURE));
+			List<String> why = new ArrayList<>();
+			service.suggestions(AccountScope.ALL, true).stream().filter(Suggestion::isUnchecked).forEach(s -> why.add(service.whyUnchecked(s.getKey())));
+			assertTrue(label + ": live guesses are checked by the scan: " + why, why.isEmpty());
+			// the backlog is checked when it is shown: one page first (what the Older screen's first chunks do), then the rest
+			long kept0 = service.verifiedSure.get(), demoted0 = service.demotedSure.get();
+			long tp = System.nanoTime();
+			int page = service.checkUpTo(AccountScope.ALL, false, PAGE);
+			long pageMs = RealDataUnresolvedTest.ms(tp);
+			long tb = System.nanoTime();
+			int rest = service.checkAll(AccountScope.ALL, false);
+			long restMs = RealDataUnresolvedTest.ms(tb);
+			p("%s backlog checks: first page of %,d in %,d ms; the other %,d in %,d ms; %,d sure kept, %,d demoted to likely",
+				label, page, pageMs, rest, restMs, service.verifiedSure.get() - kept0, service.demotedSure.get() - demoted0);
+			assertEquals(label + ": the whole backlog is checked", 0, service.uncheckedCount(AccountScope.ALL, false));
 			for (boolean live : new boolean[]{true, false})
 			{
 				List<Suggestion> sure = service.sure(AccountScope.ALL, live);
@@ -164,7 +224,9 @@ public class RealDataSureTest
 				String before = state(engine);
 				PeriodTotals.Row t1 = totals(engine);
 				long tc = System.nanoTime();
-				UnresolvedService.SureBatch b = service.checkSure(sure);
+				// what the button shows before the click (review m1), and then writes
+				UnresolvedService.SureBatch b = service.sureBatch(sure);
+				assertTrue(label + ": the button's batch check is ready", b != null);
 				long checkMs = RealDataUnresolvedTest.ms(tc);
 				for (Suggestion s : b.getAccepted())
 				{
@@ -197,14 +259,6 @@ public class RealDataSureTest
 				p("%s %s: undo %,d ms, exact: %s", label, live ? "inbox" : "backlog", RealDataUnresolvedTest.ms(tu),
 					before.equals(state(engine)));
 				assertEquals(label + ": undo restores everything", before, state(engine));
-			}
-			engine.close();
-		}
-		finally
-		{
-			try (java.util.stream.Stream<Path> w = Files.walk(tmp))
-			{
-				w.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(java.io.File::delete);
 			}
 		}
 	}

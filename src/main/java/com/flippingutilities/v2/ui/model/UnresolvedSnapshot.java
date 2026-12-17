@@ -30,9 +30,18 @@ public class UnresolvedSnapshot
 	/** A background bulk answer in progress ("Sorting out 1,204 recipes: 40%"), or null. */
 	String bulkProgress;
 
-	/** Guesses "Accept N sure guesses" would apply (engine-checked recipes and decants); -1: count the sure rows. */
+	/**
+	 * Guesses "Accept N sure guesses" would apply: the engine's batch check of the sure recipes and decants, which leaves
+	 * out guesses that change each other's result; -1: count the sure rows (sample data).
+	 */
 	@Builder.Default
 	long sureGuesses = -1;
+	/** Exact profit change of accepting them (the batch preview), or null. */
+	Long sureProfit;
+	/** Sure rows the batch check leaves for a one-by-one answer. */
+	int sureNeedsLook;
+	/** Sure rows still being checked together: the button waits for the check (it never shows an unchecked count). */
+	int sureChecking;
 
 	public long sureCount()
 	{
