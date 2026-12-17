@@ -931,6 +931,51 @@ public final class Ledger
 	private void decisionsChanged()
 	{
 		byTarget = null;
+		poolTags = null;
+		rules = null;
+	}
+
+	/**
+	 * Pool tags of trades (the last effective {@code pool_trade} decision of each) and the effective standing rules per
+	 * policy, in journal order: {@link #resolvePool} runs for every lot a recalculation restores, and scanned every
+	 * decision each time (O(lots x decisions)); the W4 detectors' engine previews spent most of their time there
+	 * (perf follow-up 2). Rebuilt after any change to the decisions ({@link #decisionsChanged}).
+	 */
+	private Map<String, Pool> poolTags;
+	private Map<PolicyType, List<DecisionRecord>> rules;
+
+	private Map<String, Pool> poolTags()
+	{
+		if (poolTags == null)
+		{
+			poolTags = new HashMap<>();
+			for (DecisionRecord d : decisions.values())
+			{
+				if (effective(d) && d.getOp() == DecisionOp.POOL_TRADE && d.getTradeId() != null && d.getPool() != null)
+				{
+					poolTags.put(d.getTradeId(), d.getPool());
+				}
+			}
+		}
+		return poolTags;
+	}
+
+	private List<DecisionRecord> rules(PolicyType type)
+	{
+		if (rules == null)
+		{
+			rules = new java.util.EnumMap<>(PolicyType.class);
+			for (DecisionRecord d : decisions.values())
+			{
+				if (effective(d) && d.getType() == DecisionType.RULE && d.getRule() != null && !d.getRule().isDismiss()
+					&& d.getRule().getPolicy() != null)
+				{
+					rules.computeIfAbsent(d.getRule().getPolicy(), k -> new ArrayList<>()).add(d);
+				}
+			}
+		}
+		List<DecisionRecord> l = rules.get(type);
+		return l == null ? Collections.emptyList() : l;
 	}
 
 	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */
@@ -2987,12 +3032,10 @@ public final class Ledger
 			{
 				tag = t.getPool();
 			}
-			for (DecisionRecord d : decisions.values())
+			Pool decided = poolTags().get(s.id);
+			if (decided != null)
 			{
-				if (effective(d) && d.getOp() == DecisionOp.POOL_TRADE && s.id.equals(d.getTradeId()) && d.getPool() != null)
-				{
-					tag = d.getPool();
-				}
+				tag = decided;
 			}
 			if (tag != null)
 			{
@@ -3105,13 +3148,8 @@ public final class Ledger
 	private DecisionRecord rule(Src s, PolicyType type)
 	{
 		DecisionRecord best = null;
-		for (DecisionRecord d : decisions.values())
+		for (DecisionRecord d : rules(type))
 		{
-			if (!effective(d) || d.getType() != DecisionType.RULE || d.getRule() == null || d.getRule().isDismiss()
-				|| d.getRule().getPolicy() != type)
-			{
-				continue;
-			}
 			if (!accountMatches(d.getAccount(), s.account))
 			{
 				continue;
