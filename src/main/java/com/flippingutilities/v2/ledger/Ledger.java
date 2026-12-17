@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -574,16 +575,8 @@ public final class Ledger
 		{
 			DecisionRecord prev = x.lines.get(i)[0];
 			DecisionRecord d = x.lines.get(i)[1];
-			if (prev == null)
-			{
-				decisions.remove(d.getId());
-			}
-			else
-			{
-				decisions.put(d.getId(), prev);
-			}
+			decisionChanged(prev == null ? decisions.remove(d.getId()) : decisions.put(d.getId(), prev), prev);
 		}
-		decisionsChanged();
 	}
 
 	/** Set while a run recalculates: {@link #rematch} saves the books it is about to change into it. */
@@ -618,11 +611,10 @@ public final class Ledger
 				return false;
 			}
 		}
-		for (DecisionRecord d : index().events)
+		for (DecisionRecord d : index().eventKeys.subMap(from, true, to, false).values())
 		{
 			Src s = srcs.get(d.getRef());
-			OKey k = decisionKey(d);
-			if (s != null && (s.book == b || decisionBooks(d).contains(b)) && k.compareTo(from) >= 0 && k.compareTo(to) < 0)
+			if (s != null && (s.book == b || decisionBooks(d).contains(b)))
 			{
 				return false;
 			}
@@ -1606,6 +1598,8 @@ public final class Ledger
 		final Map<String, DecisionRecord> tradeToggles = new HashMap<>();
 		/** Write-offs, transfers and moves: events of a replay. */
 		final List<DecisionRecord> events = new ArrayList<>();
+		/** The same by order key. */
+		final TreeMap<OKey, DecisionRecord> eventKeys = new TreeMap<>();
 	}
 
 	private DecisionIndex decisionIndex;
@@ -1617,38 +1611,160 @@ public final class Ledger
 			DecisionIndex x = new DecisionIndex();
 			for (DecisionRecord d : decisions.values())
 			{
-				if (!effective(d))
+				if (effective(d))
 				{
-					continue;
-				}
-				if (d.getRef() != null && d.getFrom() != null && d.getTo() != null)
-				{
-					x.byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()).add(d);
-				}
-				for (String r : d.getRefs())
-				{
-					x.byRef.computeIfAbsent(r, k -> new ArrayList<>()).add(d);
-				}
-				if (d.getType() == DecisionType.RULE && d.getRule() != null && !d.getRule().isDismiss())
-				{
-					x.rules.add(d);
-				}
-				if (d.getOp() == DecisionOp.POOL_TRADE && d.getTradeId() != null && d.getPool() != null)
-				{
-					x.poolTags.put(d.getTradeId(), d);
-				}
-				if ((d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE) && d.getTradeId() != null)
-				{
-					x.tradeToggles.put(d.getTradeId(), d);
-				}
-				if (isEventOp(d.getOp()))
-				{
-					x.events.add(d);
+					indexDecision(x, d, true);
 				}
 			}
 			decisionIndex = x;
 		}
 		return decisionIndex;
+	}
+
+	/**
+	 * Adds a decision to the index, or removes it: the lists stay in journal order (by first-stored position), so the
+	 * index after a change equals one rebuilt from scratch.
+	 */
+	private void indexDecision(DecisionIndex x, DecisionRecord d, boolean add)
+	{
+		int ord = decisionOrder.get(d.getId());
+		if (d.getRef() != null && d.getFrom() != null && d.getTo() != null)
+		{
+			place(x.byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()), d, ord, add);
+		}
+		for (String r : new LinkedHashSet<>(d.getRefs()))
+		{
+			List<DecisionRecord> l = x.byRef.computeIfAbsent(r, k -> new ArrayList<>());
+			int n = Collections.frequency(d.getRefs(), r);
+			for (int i = 0; i < n; i++)
+			{
+				place(l, d, ord, add);
+			}
+			if (l.isEmpty())
+			{
+				x.byRef.remove(r);
+			}
+		}
+		if (d.getType() == DecisionType.RULE && d.getRule() != null && !d.getRule().isDismiss())
+		{
+			place(x.rules, d, ord, add);
+		}
+		if (d.getOp() == DecisionOp.POOL_TRADE && d.getTradeId() != null && d.getPool() != null)
+		{
+			lastOf(x.poolTags, d, ord, add);
+		}
+		if ((d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE) && d.getTradeId() != null)
+		{
+			lastOf(x.tradeToggles, d, ord, add);
+		}
+		if (isEventOp(d.getOp()))
+		{
+			place(x.events, d, ord, add);
+			if (add)
+			{
+				x.eventKeys.put(decisionKey(d), d);
+			}
+			else
+			{
+				x.eventKeys.remove(decisionKey(d));
+			}
+		}
+	}
+
+	/** Inserts {@code d} at its journal position, or removes one copy of it. */
+	private void place(List<DecisionRecord> l, DecisionRecord d, int ord, boolean add)
+	{
+		int lo = 0;
+		int hi = l.size();
+		while (lo < hi)
+		{
+			int mid = (lo + hi) >>> 1;
+			if (decisionOrder.get(l.get(mid).getId()) < ord)
+			{
+				lo = mid + 1;
+			}
+			else
+			{
+				hi = mid;
+			}
+		}
+		if (add)
+		{
+			l.add(lo, d);
+		}
+		else if (lo < l.size() && l.get(lo).getId().equals(d.getId()))
+		{
+			l.remove(lo);
+		}
+	}
+
+	/** Trade id → the latest such decision: the map holds it; a removal falls back to the previous one in force. */
+	private void lastOf(Map<String, DecisionRecord> m, DecisionRecord d, int ord, boolean add)
+	{
+		DecisionRecord cur = m.get(d.getTradeId());
+		if (add)
+		{
+			if (cur == null || decisionOrder.get(cur.getId()) <= ord)
+			{
+				m.put(d.getTradeId(), d);
+			}
+			return;
+		}
+		if (cur == null || !cur.getId().equals(d.getId()))
+		{
+			return;
+		}
+		// the latest goes: find the one before it (rare: an undone pool tag or delete)
+		m.remove(d.getTradeId());
+		boolean toggle = d.getOp() != DecisionOp.POOL_TRADE;
+		DecisionRecord best = null;
+		for (DecisionRecord x : decisions.values())
+		{
+			if (x != d && effective(x) && d.getTradeId().equals(x.getTradeId()) && (toggle
+				? x.getOp() == DecisionOp.DELETE_TRADE || x.getOp() == DecisionOp.INCLUDE_TRADE
+				: x.getOp() == DecisionOp.POOL_TRADE && x.getPool() != null))
+			{
+				best = x;
+			}
+		}
+		if (best != null)
+		{
+			m.put(d.getTradeId(), best);
+		}
+	}
+
+	private static String describe(DecisionIndex x)
+	{
+		java.util.function.Function<Collection<DecisionRecord>, String> ids = c -> {
+			StringBuilder b = new StringBuilder("[");
+			c.forEach(d -> b.append(RecordCodec.encode(d)).append(','));
+			return b.append(']').toString();
+		};
+		StringBuilder b = new StringBuilder();
+		new TreeMap<>(x.byTarget).forEach((k, v) -> { if (!v.isEmpty()) b.append("t ").append(k).append(ids.apply(v)); });
+		new TreeMap<>(x.byRef).forEach((k, v) -> { if (!v.isEmpty()) b.append("r ").append(k).append(ids.apply(v)); });
+		b.append("rules").append(ids.apply(x.rules));
+		new TreeMap<>(x.poolTags).forEach((k, v) -> b.append("p ").append(k).append(RecordCodec.encode(v)));
+		new TreeMap<>(x.tradeToggles).forEach((k, v) -> b.append("g ").append(k).append(RecordCodec.encode(v)));
+		b.append("events").append(ids.apply(x.events)).append(ids.apply(x.eventKeys.values()));
+		return b.toString();
+	}
+
+	/** One decision replaced {@code old} (null: new) by {@code now} (null: removed): the index follows. */
+	private void decisionChanged(DecisionRecord old, DecisionRecord now)
+	{
+		if (decisionIndex == null)
+		{
+			return;
+		}
+		if (old != null && effective(old))
+		{
+			indexDecision(decisionIndex, old, false);
+		}
+		if (now != null && effective(now))
+		{
+			indexDecision(decisionIndex, now, true);
+		}
 	}
 
 	private List<DecisionRecord> targeting(String ref)
@@ -3576,15 +3692,7 @@ public final class Ledger
 		clearReservations();
 		replaying = false;
 		lateLots.clear();
-		if (prev == null)
-		{
-			decisions.remove(d.getId());
-		}
-		else
-		{
-			decisions.put(d.getId(), prev);
-		}
-		decisionsChanged();
+		decisionChanged(prev == null ? decisions.remove(d.getId()) : decisions.put(d.getId(), prev), prev);
 		rematch(bs, from);
 		List<LedgerRecord> diverged = commit();
 		if (!diverged.isEmpty())
@@ -3608,8 +3716,7 @@ public final class Ledger
 	private void store(DecisionRecord d)
 	{
 		decisionOrder.putIfAbsent(d.getId(), decisionOrder.size());
-		decisions.put(d.getId(), d);
-		decisionsChanged();
+		decisionChanged(decisions.put(d.getId(), d), d);
 	}
 
 	/** The books a decision touches and the order key its effect starts at. */
@@ -4288,6 +4395,17 @@ public final class Ledger
 	public List<String> checkInvariants()
 	{
 		List<String> p = new ArrayList<>();
+		if (decisionIndex != null)
+		{
+			DecisionIndex kept = decisionIndex;
+			decisionIndex = null;
+			String fresh = describe(index());
+			if (!fresh.equals(describe(kept)))
+			{
+				p.add("decision index kept up to date differs from a rebuild: " + describe(kept) + " vs " + fresh);
+			}
+			decisionIndex = kept;
+		}
 		Map<Tx, Long> owned = new IdentityHashMap<>();
 		for (Src s : srcs.values())
 		{

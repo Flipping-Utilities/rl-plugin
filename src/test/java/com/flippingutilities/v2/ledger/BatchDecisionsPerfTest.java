@@ -48,6 +48,11 @@ public class BatchDecisionsPerfTest
 	/** A write-off or a move to Kept of each open run, until {@code n}. */
 	static List<DecisionRecord> answers(List<Ledger.OpenUnits> open, int n, long at)
 	{
+		return answers(open, n, at, "d");
+	}
+
+	static List<DecisionRecord> answers(List<Ledger.OpenUnits> open, int n, long at, String prefix)
+	{
 		List<DecisionRecord> ds = new ArrayList<>();
 		for (Ledger.OpenUnits o : open)
 		{
@@ -56,7 +61,7 @@ public class BatchDecisionsPerfTest
 				break;
 			}
 			int k = ds.size();
-			DecisionRecord.DecisionRecordBuilder b = DecisionRecord.builder().id("d" + k).account(A).type(DecisionType.ANSWER)
+			DecisionRecord.DecisionRecordBuilder b = DecisionRecord.builder().id(prefix + k).account(A).type(DecisionType.ANSWER)
 				.ref(o.ref).from(o.from).to(o.to).itemId(ITEM).madeAt(at).modifiedAt(at).origin(Origin.BULK);
 			ds.add(k % 2 == 0 ? b.op(DecisionOp.WRITEOFF).writeoffMode(WriteoffMode.LOSS).build()
 				: b.op(DecisionOp.MOVE).pool(Pool.PERSONAL).build());
@@ -74,6 +79,10 @@ public class BatchDecisionsPerfTest
 		return out;
 	}
 
+	/**
+	 * Three clicks of the same bulk answer, each previewed, applied and undone: undone answers stay in the journal as
+	 * reverted decisions, so each later click replays more of them (before, each click on a real group got slower).
+	 */
 	@Test
 	public void aThousandDecisionsOnOneItem() throws Exception
 	{
@@ -86,25 +95,30 @@ public class BatchDecisionsPerfTest
 		clock.set(end);
 		e.append(A, history(lots)).join();
 		List<String> before = EngineKit.signatures(EngineKit.journaled(store).values());
-		List<DecisionRecord> ds = answers(e.hotLedger().openLots(), DECISIONS, end);
-		assertEquals(DECISIONS, ds.size());
-		long t0 = System.nanoTime();
-		Preview pv = e.previewAll(A, ds, ITEM).join();
-		long t1 = System.nanoTime();
-		Preview ap = e.applyAll(A, ds, ITEM).join();
-		long t2 = System.nanoTime();
-		clock.set(end + 1);
-		e.applyAll(A, reverts(ds, end + 1), ITEM).join();
-		long t3 = System.nanoTime();
-		long preview = (t1 - t0) / 1_000_000, apply = (t2 - t1) / 1_000_000, undo = (t3 - t2) / 1_000_000;
-		System.out.printf("%,d decisions on one item (%,d lots): preview %,d ms, apply %,d ms, undo %,d ms%n", DECISIONS, lots,
-			preview, apply, undo);
-		assertEquals("written = preview", pv.getProfitDelta(), ap.getProfitDelta());
-		assertEquals("undo is exact", before, EngineKit.signatures(EngineKit.journaled(store).values()));
+		for (int click = 0; click < 3; click++)
+		{
+			long at = end + click * 10;
+			clock.set(at);
+			List<DecisionRecord> ds = answers(e.hotLedger().openLots(), DECISIONS, at, "c" + click + "d");
+			assertEquals(DECISIONS, ds.size());
+			long t0 = System.nanoTime();
+			Preview pv = e.previewAll(A, ds, ITEM).join();
+			long t1 = System.nanoTime();
+			Preview ap = e.applyAll(A, ds, ITEM).join();
+			long t2 = System.nanoTime();
+			clock.set(at + 1);
+			e.applyAll(A, reverts(ds, at + 1), ITEM).join();
+			long t3 = System.nanoTime();
+			long preview = (t1 - t0) / 1_000_000, apply = (t2 - t1) / 1_000_000, undo = (t3 - t2) / 1_000_000;
+			System.out.printf("click %d: %,d decisions on one item (%,d lots): preview %,d ms, apply %,d ms, undo %,d ms%n", click + 1,
+				DECISIONS, lots, preview, apply, undo);
+			assertEquals("written = preview", pv.getProfitDelta(), ap.getProfitDelta());
+			assertEquals("undo is exact", before, EngineKit.signatures(EngineKit.journaled(store).values()));
+			assertTrue("preview " + preview + " ms", preview < BUDGET_MS);
+			assertTrue("apply " + apply + " ms", apply < BUDGET_MS);
+			assertTrue("undo " + undo + " ms", undo < BUDGET_MS);
+		}
 		assertEquals(0, e.stats.repairs);
-		assertTrue("preview " + preview + " ms", preview < BUDGET_MS);
-		assertTrue("apply " + apply + " ms", apply < BUDGET_MS);
-		assertTrue("undo " + undo + " ms", undo < BUDGET_MS);
 		e.close();
 	}
 
