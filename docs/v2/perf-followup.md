@@ -172,6 +172,7 @@ table gives what the alternated runs showed.
 |---|---:|---:|
 | **Retained after upgrade, login, W4, sidebar** | 48.5 MB | **35.4 MB** |
 | …of which before W4's first pass | 33.7 MB | 21.0 MB |
+| `MigrationMemoryTest` (migrator + engine only), recalculate / keep past | 29.4 / 15.6 MB | **18.2** / 14.9 MB |
 | Engine part (open lots, snapshot, its caches) | ~16.6 MB | ~4.8 MB |
 | Upgrade (wizard choice to logged in), 3 runs each | 170 / 159 / 156 s | **86 / 84 / 83 s** |
 | W4 first pass, 3 runs each | 38.7 / 35.6 / 35.2 s | **18.0 / 19.3 / 18.7 s** |
