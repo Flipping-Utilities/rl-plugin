@@ -335,6 +335,9 @@ new/old/new/old on the same machine; base = `v2/main` 2601b667):
 Keep past on Novitas (`IntegratedMemoryTest`): the first pass adds 2.5 MB, and the next start takes 0.47 s (1,780 of
 1,781 from the cache).
 
+After the merge of the engine's batch decisions (`v2/batch-decisions`, 25ec08a0), the first pass without a cache
+takes 19.6 s on a recalculated Novitas (one run, in `IntegratedMemoryTest`). The next start still takes 0.48 s.
+
 **On the four corpus files with 30 days of 2.0-era trades** (`RealDataPassCacheTest`, each file its own profile,
 inline engine). Items with live rows are scanned on every start; their engine checks come from the cache:
 
