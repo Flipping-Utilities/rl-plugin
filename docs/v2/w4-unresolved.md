@@ -242,7 +242,7 @@ run before batching, except the long-held rows):
 | acc1 made from parts > 1 year, "Use each sure guess" | 7,937 (263 sure) | 113 | 150 | +27.2M | 24.5 s | 23.3 s |
 | acc1 made from parts > 1 year, leave | 7,937 | 7,937 | 0 | 0 | 69.0 s (835 s on 7,532 rows before the per-item rescan) | 48.3 s |
 | acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 47–59 s (55–228 s before) | 41–51 s (55–247 s before) |
-| acc1 long-held > 1 year, each answer | 1,062 | 1,062 | 0 | 0 / −2,180B (used up, gone) | 181–572 s | 189–485 s (did not finish in 2 h 10 min before) |
+| acc1 long-held > 1 year, each answer | 1,062 | 1,062 | 0 | 0 / −2,180B (used up, gone) | 181–572 s ("Use each guess": 1,288 s before) | 189–485 s (before: not done after 19 min, or 2 h 10 min on an earlier run) |
 | acc3 long-held > 1 year, each answer | 95 | 95 | 0 | 0 / −1.93B (used up, gone) | 0.8–1.1 s | 0.8–1.0 s |
 | acc2 made from parts, "Use each sure guess" | 1,648 (230 sure) | 35 | 195 | +6.96M | 0.7 s | 0.7 s |
 | acc3 made from parts > 1 year, "Use each sure guess" | 44 (29 sure) | 22 | 7 | −914K | 85 ms | 105 ms |
