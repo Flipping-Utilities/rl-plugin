@@ -190,7 +190,8 @@ needed.
   item of the guess's engine components (`LedgerEngine.components`), on every account: it is used while their
   per-item signatures (the index rows and open lots that incremental passes compare) are what they were in the snapshot
   the check was made against. That snapshot is never newer than what the preview ran on, so a trade that lands meanwhile
-  only causes another check. A catalog change (`rescan`) clears the cache; a full pass drops entries of guesses that are gone.
+  only causes another check. A catalog change (`rescan`) clears the cache; a full pass drops entries of guesses that are gone and saves the
+  rest in the pass cache (see "Lean backlog rows and the pass cache").
 - **The inbox stays eager.** Live sure guesses are few: on the corpus, 15 on the largest file's 30-day inbox and 2 on
   the others, and a busy day adds a handful (see "Inbox per typical day"). The inbox's "Accept N sure guesses" is on the
   Unresolved screen's first page, so it should be right as soon as the screen opens. Checking 15 guesses costs about 2 s
@@ -257,6 +258,76 @@ component with hundreds of decisions on one item costs about decisions × lots p
 component replays them all. Each click on the same group got slower (55 s → 228 s on the 201-row group), probably
 because undone answers stay in the log as reverted decisions. This needs an engine fix (rematch once per batch, or per
 item at the end of `buildComponent`); it is outside this branch.
+
+## Lean backlog rows and the pass cache
+
+A large history has thousands of pre-2.0 suggestions, and before this the first pass ran on every login: 44–48 s of
+background work on a recalculated Novitas. Two changes make it cheaper.
+
+**Lean rows** (`Suggestion.lean`). A pre-2.0 suggestion that isn't a broken order is kept as a compact row: key,
+numbers, the short guess text, choice ids with their profit changes, and the claims it makes. Texts, rules and records
+are not kept. The list, groups, counts and bulk labels read only these fields, so nothing on screen changes. A detail,
+a preview or an answer needs the rest: `full` rescans the item (one load) and finds the row again. The rebuilt
+suggestion is kept for the current snapshot, so a detail, its preview and the answer rescan only once. Rows of the 2.0
+era and broken-order rows keep their full form. Choice ids and inputs are shared (`ChoiceSpec`), and strings are
+interned per pass.
+
+**The pass cache** (`PassCache`, file `unresolved-cache.bin` in each account's folder). It stores phase 1's result per
+account+item, so a start only rescans what changed:
+
+- **What is kept:** the lean rows, the claims they make, the item's pre-2.0 cut-off, and which names, account names
+  and prices the scan read. Items with 2.0-era rows or broken-order rows are never kept; they are scanned every start.
+- **Engine previews** are kept separately: broken-order removals (`PassCache.Removal`) and the checks of sure guesses
+  (`PassCache.Check`, the same cache as "Lazy checks of backlog guesses", so live checks and backlog checks done before
+  the last pass survive a restart). Each one is valid while every item of its engine components has the signature it
+  had, on every account. Rescanning such an item costs one load; the previews can cost far more (see below).
+- **A kept result is used** only if all of these still match:
+  - the format, the detector version (`Det.VERSION`), the recipe catalog, the accounts, the account groups and the
+    time zone;
+  - no journal line about the item, or about an input of a recipe that makes it, since the cache was written. The
+    journals are append-only, so the check reads only the lines after each month's last recorded position. A choice
+    line with no item (a standing rule) means everything is scanned again;
+  - the item's signature in the snapshot (index rows and open lots of the item and its recipe inputs, on every account);
+  - the names and prices the scan read.
+- **Anything else is a scan:** a mismatch, an unreadable file, or an exception. Deleting the file is always safe.
+- **Several clients:** only the profile's writer writes the file. Followers read it and recompute whatever doesn't
+  match.
+
+Tests: `UnresolvedPassCacheTest` (each input above invalidates the result, and the cached view equals a fresh scan)
+and `RealDataPassCacheTest` (on each corpus file: cached == fresh, before and after new trades).
+
+**Why the first pass went from 22 s to 54 s.** It was in this package. Review M25 added an engine preview of every
+broken-order removal (58fc890e, after b8078958). On Novitas there is one such row, on a Torva part, and its engine
+component holds 7 items. That single preview takes 25–27 s on the ledger thread (`Ledger.onDecision` → `rematch` →
+`buildComponent`), which is more than half of the pass. Its cost is in the engine (`v2/perf-engine`). Here it is now
+paid once and then kept in the pass cache.
+
+**Before / after, recalculated Novitas** (`IntegratedProbe`, the same child JVM with -Xmx384m, runs alternated
+new/old/new/old on the same machine; base = `v2/main` 2601b667):
+
+| | v2/main (run 1 · run 2) | this branch (run 1 · run 2) |
+|---|---:|---:|
+| Heap kept after W4's first pass (9,412 suggestions) | 48.6 · 48.6 MB | **36.8 · 36.8 MB** |
+| What the first pass adds | +14.9 MB | **+3.1 MB** |
+| Retained after login, W4 and the sidebar | 48.5 MB | **36.9 MB** |
+| First pass, no cache yet | 47.8 · 47.8 s | 43.7 · 47.0 s (of which 26.7 · 27.0 s is the one removal preview) |
+| First pass on the next start | 47–48 s, every start | **0.57 · 0.51 s**: 2,061 of 2,062 account+items from the cache, 1 load, no preview, same view |
+| Cache file read / write | – | ~0.14 s / ~0.15 s |
+
+Keep past on Novitas (`IntegratedMemoryTest`): the first pass adds 2.5 MB, and the next start takes 0.47 s (1,780 of
+1,781 from the cache).
+
+**On the four corpus files with 30 days of 2.0-era trades** (`RealDataPassCacheTest`, each file its own profile,
+inline engine). Items with live rows are scanned on every start; their engine checks come from the cache:
+
+| | account+items | first start | next start | from the cache | after 2 new trades: cached / fresh |
+|---|---:|---:|---:|---:|---:|
+| acc1 (179k orders) | 2,066 | 24.7 s | **2.0 s** (15.8 s before the checks were kept) | 2,043 | 2.0 s / 23.6 s |
+| acc2 (7.9k) | 620 | 0.79 s | 0.27 s | 583 | 0.32 s / 0.69 s |
+| acc3 (1.5k) | 317 | 0.18 s | 15 ms | 313 | 15 ms / 0.18 s |
+| acc4 (276) | 12 | 19 ms | 6 ms | 11 | 8 ms / 15 ms |
+
+Every next start and every start after new trades shows exactly what a fresh scan shows.
 
 ## Renders
 
@@ -390,8 +461,8 @@ partial use isn't possible. That would let these guesses stay sure even on accou
 - **"Always do this…" for recipes, cross-account and reverse.** The rule model has no policy for "always make X from Y",
   "always transfer from Z" or "always reverse", and the validator needs a policy or `dismiss`. So these choices offer only
   the "leave unresolved" variant (a dismiss rule). Owner: W2/W8, if wanted.
-- **Suggestion records (`sug`) are not persisted.** The view is recomputed at start (16 s on the corpus, in the
-  background). Only answers persist. `SuggestionRecord` stays the wire shape for sync if needed later.
+- **Suggestion records (`sug`) are not persisted.** The view is recomputed at start, mostly from the disposable
+  pass cache (see "Lean backlog rows and the pass cache"). Only answers persist. `SuggestionRecord` stays the wire shape for sync if needed later.
 - **Produced items**: the rule is "never bought on any account and nothing held" → skipped. A user-set PRODUCED policy (W2
   rule) takes over from it once set.
 - **Stale stake on acc1 (2.2T at cost)** is the cost of every Flip-pool lot older than 30 days on a 179k-order account

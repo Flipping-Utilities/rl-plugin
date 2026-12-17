@@ -26,16 +26,22 @@ import static org.junit.Assert.assertTrue;
  * sidebar's Profit tab and an item page. What stays reachable after that must fit in {@link #BUDGET_MB} (M1) for keep
  * past, the mode the setup window recommends for this history. A recalculation of it keeps ~23k open lots (sales whose
  * buys 1.x never saw) and ~9k backlog suggestions: it is held to {@link #RECALC_CEILING_MB} until the engine's stub
- * lots and W4's backlog get a compact form (docs/v2/perf-followup.md). {@code MigrationMemoryTest} only measures the
- * migrator and the engine. Skipped without the corpus.
+ * lots get a compact form (docs/v2/perf-followup.md); W4's lean backlog rows are held to {@link #W4_BACKLOG_MB}. Then a
+ * second start (same profile, new runtime) must take W4's phase 1 from the pass cache and show the same view.
+ * {@code MigrationMemoryTest} only measures the migrator and the engine. Skipped without the corpus.
  */
 public class IntegratedMemoryTest
 {
 	static final String HEAP = "-Xmx384m";
 	static final double BUDGET_MB = 30;
-	/** Measured 48.1 MB (85.7 MB before the perf follow-up); a ceiling so it can't creep back. */
-	static final double RECALC_CEILING_MB = 55;
+	/** Measured 36.8 MB (48.1 MB before W4's lean backlog, 85.7 MB before the perf follow-up); a ceiling so it can't creep back. */
+	static final double RECALC_CEILING_MB = 40;
+	/** What W4's first pass adds on a recalculated Novitas (9,412 backlog rows): measured 3.1 MB, 14.8 MB before lean rows. */
+	static final double W4_BACKLOG_MB = 4;
 	private static final Pattern RETAINED = Pattern.compile("retained after login ([0-9.]+) MB");
+	private static final Pattern BEFORE_W4 = Pattern.compile("PROBE stage: after upgrade \\+ login ([0-9.]+) MB");
+	private static final Pattern AFTER_W4 = Pattern.compile("PROBE stage: after the W4 first pass ([0-9.]+) MB");
+	private static final Pattern RESTART = Pattern.compile("PROBE restart: .* same view (true|false), .*items=([0-9]+), cached=([0-9]+), .*removals=([0-9]+),");
 
 	@Test
 	public void novitasStaysWithinItsLimitsAfterTheUpgradeLoginAndW4() throws Exception
@@ -44,21 +50,40 @@ public class IntegratedMemoryTest
 		Assume.assumeTrue("corpus not found", Files.isRegularFile(corpus.resolve("Novitas.json")));
 		for (MigrationMode mode : Arrays.asList(MigrationMode.RECALC, MigrationMode.HYBRID))
 		{
-			String line = probe(corpus, "Novitas", mode);
+			String out = probe(corpus, "Novitas", mode, "restart");
+			String line = find(out, Pattern.compile("(PROBE Novitas .*)"));
 			System.out.println("[integrated memory] " + line);
-			Matcher m = RETAINED.matcher(line);
-			assertTrue(line, m.find());
-			double mb = Double.parseDouble(m.group(1));
+			double mb = Double.parseDouble(find(out, RETAINED));
 			double limit = mode == MigrationMode.HYBRID ? BUDGET_MB : RECALC_CEILING_MB;
 			assertTrue("Novitas " + mode + " retains " + mb + " MB, limit " + limit + " MB", mb <= limit);
+			double w4 = Double.parseDouble(find(out, AFTER_W4)) - Double.parseDouble(find(out, BEFORE_W4));
+			System.out.printf("[integrated memory] Novitas %s: W4 first pass retains %.1f MB%n", mode, w4);
+			assertTrue("Novitas " + mode + ": W4's first pass retains " + w4 + " MB, limit " + W4_BACKLOG_MB + " MB", w4 <= W4_BACKLOG_MB);
+			// the next start takes phase 1 from the pass cache and shows the same view
+			Matcher r = RESTART.matcher(out);
+			assertTrue(out, r.find());
+			System.out.println("[integrated memory] " + find(out, Pattern.compile("(PROBE restart: .*)")));
+			assertEquals("the restart shows the same view", "true", r.group(1));
+			int items = Integer.parseInt(r.group(2)), cached = Integer.parseInt(r.group(3));
+			assertTrue("the restart takes most items from the cache: " + cached + " of " + items, cached >= items * 0.95);
+			assertEquals("the restart's broken-order removal previews come from the cache", "0", r.group(4));
 		}
 	}
 
-	static String probe(Path corpus, String name, MigrationMode mode) throws Exception
+	private static String find(String out, Pattern p)
+	{
+		Matcher m = p.matcher(out);
+		assertTrue("no " + p + " in:\n" + (out.length() > 4000 ? out.substring(out.length() - 4000) : out), m.find());
+		return m.group(1);
+	}
+
+	/** Runs the probe and returns its whole output. */
+	static String probe(Path corpus, String name, MigrationMode mode, String... flags) throws Exception
 	{
 		String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
 		List<String> cmd = new ArrayList<>(Arrays.asList(java, HEAP, "-cp", System.getProperty("java.class.path"),
 			IntegratedProbe.class.getName(), corpus.toString(), name, mode.name()));
+		cmd.addAll(Arrays.asList(flags));
 		Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
 		StringBuilder out = new StringBuilder();
 		String result = null;
@@ -78,6 +103,6 @@ public class IntegratedMemoryTest
 		String tail = out.length() > 4000 ? out.substring(out.length() - 4000) : out.toString();
 		assertEquals("probe " + name + " " + mode + " " + HEAP + " failed:\n" + tail, 0, p.exitValue());
 		assertNotNull("no result line:\n" + tail, result);
-		return result;
+		return out.toString();
 	}
 }

@@ -48,6 +48,12 @@ public final class Det
 	public static final long INBOX_MIN_GP = 1_000_000L;
 	public static final int INBOX_TOP = 10;
 
+	/**
+	 * Version of what the phase-1 detectors produce. The persisted pass cache ({@link PassCache}) is only used under the
+	 * same version: bump it whenever a detector, a threshold above or a text of a backlog row changes.
+	 */
+	static final int VERSION = 1;
+
 	private Det()
 	{
 	}
@@ -94,6 +100,19 @@ public final class Det
 			default:
 				return UnresolvedKind.MISSING_BUY;
 		}
+	}
+
+	/** The constant instance of a detector name (lean rows share it), or the name itself when unknown. */
+	static String canonical(String det)
+	{
+		for (String d : ORDER)
+		{
+			if (d.equals(det))
+			{
+				return d;
+			}
+		}
+		return det;
 	}
 
 	public static String detectorOfKey(String key)

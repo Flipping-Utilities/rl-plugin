@@ -54,22 +54,25 @@ What was retained, by size (histograms with `histo`, sizes with `sizes`):
 | what | before | fix |
 |---|---:|---|
 | v1 baselines (`V2Runtime.baselines`) | ~34 MB | Dropped once a file is converted. The preview needed them; nothing reads them after. |
-| W4 backlog suggestions | ~34 MB | `UnresolvedService.slim`: pre-2.0 suggestions keep their choices without the records an answer writes. That was 120k `DecisionRecord`s, five choices per long-held lot. Answering, previewing or a bulk accept rescans that item (`full`) to get them back. Long-held lots go through the stale detector on that item, with phase 1's claims as of the last pass. Now ~16 MB on a recalculation, ~11 MB on keep past. |
+| W4 backlog suggestions | ~34 MB | `UnresolvedService.slim`: pre-2.0 suggestions keep their choices without the records an answer writes. That was 120k `DecisionRecord`s, five choices per long-held lot. Answering, previewing or a bulk accept rescans that item (`full`) to get them back. Long-held lots go through the stale detector on that item, with phase 1's claims as of the last pass. Now ~16 MB on a recalculation, ~11 MB on keep past. Since then: lean rows (`Suggestion.lean`, docs/v2/w4-unresolved.md), **+3.1 MB** for the 9,412 rows on a recalculation. |
 | Account store `ItemResolver` | ~7.5 MB | Bounded to 64k entries. Every line carries its items (`@i`); the resolver only places old lines without them. Past the bound those lines go to item 0, which every item read includes. |
 | Sealed month indexes | 4.9 MB | Offsets compacted to exact-size `int[]` once a month is complete: 1.7 MB. |
 | Account id strings on ~23k engine sources | ~1.5 MB on a real hash | One instance per account (`Ledger.accountId`). |
 
-**Not fixed: a recalculation of Novitas stays at 48 MB, over the 30 MB budget.**
+**Not fixed: a recalculation of Novitas stays at 36.9 MB (48 MB before W4's lean rows), over the 30 MB budget.**
 
 - About 29 MB of that is the engine itself (`MigrationMemoryTest`). A recalculation leaves ~23k open lots: sales whose
   buys 1.x never saw, so their buys stay open. Each lot costs ~500 B across `Src`, `Seg`, `OKey`, book maps, refs and
   the snapshot's `OpenUnits`.
-- About 16 MB is the W4 backlog: 9,379 suggestions at ~1.7 KB each (texts, choices, rules) once the records are gone.
+- About 3 MB is the W4 backlog: 9,412 lean rows (~330 B each). It was ~15 MB with full suggestions (texts, choices, rules) and no records.
 - Keep past, which the setup window recommends for Novitas (its gap is 84%), is at 25.8 MB.
 - Next steps, if a recalculated large history must fit:
-  - a compact stub form for seeded lots (primitive arrays per book instead of objects);
-  - backlog suggestions stored as their `SuggestionRecord` plus the guess, with choices built when the detail opens.
-- `IntegratedMemoryTest` holds keep past to 30 MB and a recalculation to a 55 MB ceiling.
+  - a compact stub form for seeded lots (primitive arrays per book instead of objects). That is what's left.
+- `IntegratedMemoryTest` holds keep past to 30 MB, a recalculation to a 40 MB ceiling, and W4's first pass to 4 MB on it.
+
+W4's first pass itself (44–48 s on a recalculated Novitas, every login) now runs once: later starts take phase 1 from
+the pass cache (0.5 s). The 22 s → 54 s growth was one broken-order removal preview of 25–27 s in the engine.
+See "Lean backlog rows and the pass cache" in w4-unresolved.md.
 
 The median account (TakinaInoue size and below) is far under 5 MB (`MigrationMemoryTest`: 0.5 MB).
 
