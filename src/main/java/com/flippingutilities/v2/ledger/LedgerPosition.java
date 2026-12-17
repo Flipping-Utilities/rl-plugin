@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.TransactionRecord;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import lombok.Builder;
@@ -38,9 +39,12 @@ public class LedgerPosition
 	Long profitIfSoldNow;
 	/** Latest transaction of this item in the hot window (newest closing time), or null. */
 	TransactionRecord lastSale;
-	/** Open lots, FIFO order. */
-	@Singular
-	List<Ledger.OpenUnits> openLots;
+	/**
+	 * Open lots, FIFO order. Unmodifiable and kept as given (no copy): for books still in compact form it is a lazy
+	 * list that makes each entry on read.
+	 */
+	@Builder.Default
+	List<Ledger.OpenUnits> openLots = Collections.emptyList();
 
 	/** Average cost of one held unit with a known cost (rounded down), or null. */
 	public Long avgCost()

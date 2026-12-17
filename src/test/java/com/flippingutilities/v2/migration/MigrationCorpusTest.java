@@ -113,16 +113,31 @@ public class MigrationCorpusTest
 				RuneLiteAPI.GSON, base, false);
 			assertEquals(name + " " + mode + ": nothing invalid", 0, o.build.invalid);
 
-			long t0 = System.currentTimeMillis();
 			JournalLedgerStore store = new JournalLedgerStore(profile);
 			boolean derived = store.loadDerived(hash).isPresent();
+			// the journal alone (the derived state hidden): a rebuild adopts every stored transaction where it was filed
+			LedgerEngine alone = new LedgerEngine(withoutDerived(store), LedgerEngine.Options.builder().inline(true).build());
+			alone.open().join();
+			assertEquals(name + " " + mode + ": open from the journal alone repairs", 0, alone.stats.repairs);
+			String alonePositions = positions(alone);
+			long aloneProfit = alone.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
+			alone.close();
+
+			long t0 = System.currentTimeMillis();
 			LedgerEngine engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).build());
 			engine.open().join();
 			long openMs = System.currentTimeMillis() - t0;
-			// filing transactions by month drops derived state: this open rebuilt from the journal alone, adopting
-			// the stored transactions wherever they were filed
-			assertTrue(name + " " + mode + ": no derived state after the conversion", mode == MigrationMode.FRESH || !derived);
-			assertEquals(name + " " + mode + ": first open (journal alone) repairs", 0, engine.stats.repairs);
+			// the upgrade keeps its first derivation's state under the repartitioned positions: this open adopts it
+			assertTrue(name + " " + mode + ": derived state kept by the conversion", mode == MigrationMode.FRESH || derived);
+			if (derived)
+			{
+				assertEquals(name + " " + mode + ": first open derives nothing again", 0, engine.stats.rebuiltAccounts);
+				assertEquals(name + " " + mode + ": first open component builds", 0, engine.stats.componentBuilds);
+			}
+			assertEquals(name + " " + mode + ": first open repairs", 0, engine.stats.repairs);
+			assertEquals(name + " " + mode + ": kept state == the journal alone", alonePositions, positions(engine));
+			assertEquals(name + " " + mode + ": kept totals == the journal alone", aloneProfit,
+				(long) engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit());
 			long skipped = engine.stats.skippedChoices;
 			long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 			engine.close();
@@ -200,5 +215,48 @@ public class MigrationCorpusTest
 	static byte[] sha(Path p) throws Exception
 	{
 		return MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p));
+	}
+
+	/** A store whose derived state is never found and never saved (an open from the journal alone). */
+	static com.flippingutilities.v2.ledger.LedgerStore withoutDerived(com.flippingutilities.v2.ledger.LedgerStore s)
+	{
+		return (com.flippingutilities.v2.ledger.LedgerStore) java.lang.reflect.Proxy.newProxyInstance(
+			MigrationCorpusTest.class.getClassLoader(), new Class<?>[]{com.flippingutilities.v2.ledger.LedgerStore.class},
+			(p, m, a) ->
+			{
+				if (m.getName().equals("loadDerived"))
+				{
+					return java.util.Optional.empty();
+				}
+				if (m.getName().equals("saveDerived"))
+				{
+					return null;
+				}
+				try
+				{
+					return m.invoke(s, a);
+				}
+				catch (java.lang.reflect.InvocationTargetException e)
+				{
+					throw e.getCause();
+				}
+			});
+	}
+
+	/** Every open position (held, cost, unknown-cost units, lots) of an engine's snapshot. */
+	static String positions(LedgerEngine e)
+	{
+		StringBuilder sb = new StringBuilder();
+		e.snapshot().getPositions().forEach((acct, items) -> items.forEach((item, p) ->
+		{
+			sb.append(acct).append('#').append(item).append(' ').append(p.getHeldQty()).append(' ').append(p.getCostTotal())
+				.append(' ').append(p.getUnknownCostQty()).append(' ').append(p.getByPool());
+			for (Ledger.OpenUnits u : p.getOpenLots())
+			{
+				sb.append(' ').append(u);
+			}
+			sb.append('\n');
+		}));
+		return sb.toString();
 	}
 }

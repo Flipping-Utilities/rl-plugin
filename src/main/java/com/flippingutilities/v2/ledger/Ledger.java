@@ -325,11 +325,11 @@ public final class Ledger
 		List<Src> out = new ArrayList<>();
 		for (int seq = 0; ; seq++)
 		{
-			Src s = srcs.get(Refs.fill(tradeId, seq));
+			Src s = src(Refs.fill(tradeId, seq));
 			if (s == null)
 			{
 				// seqs are dense in practice; tolerate one gap
-				if (srcs.get(Refs.fill(tradeId, seq + 1)) == null)
+				if (src(Refs.fill(tradeId, seq + 1)) == null)
 				{
 					break;
 				}
@@ -363,7 +363,7 @@ public final class Ledger
 	private void onFill(FillRecord f, long arrivedAt)
 	{
 		String ref = f.ref();
-		if (srcs.containsKey(ref))
+		if (hasSrc(ref))
 		{
 			return; // immutable: a duplicate line changes nothing
 		}
@@ -393,7 +393,7 @@ public final class Ledger
 		if (old != null)
 		{
 			// an edit or delete: replace the source and recalculate from the earlier of both times
-			Src prev = srcs.get(m.ref());
+			Src prev = src(m.ref());
 			Set<Book> bs = new LinkedHashSet<>();
 			OKey from = OKey.MIN;
 			if (prev != null)
@@ -520,7 +520,7 @@ public final class Ledger
 			{
 				legacyClaims.computeIfAbsent(leg.getRef(), k -> new ArrayList<>())
 					.add(new Object[]{x.getId(), leg.getFrom(), leg.getTo()});
-				Src s = srcs.get(leg.getRef());
+				Src s = src(leg.getRef());
 				if (s != null)
 				{
 					applyClaims(s);
@@ -536,7 +536,7 @@ public final class Ledger
 		legacyClaims.clear();
 		for (String ref : refs)
 		{
-			Src s = srcs.get(ref);
+			Src s = src(ref);
 			if (s == null)
 			{
 				continue;
@@ -598,7 +598,16 @@ public final class Ledger
 		s.book.srcs.remove(s);
 	}
 
+	/** The book, its compact stubs turned into sources (callers read or change its lots). */
 	private Book book(String scope, int item)
+	{
+		Book b = bookRaw(scope, item);
+		hydrate(b);
+		return b;
+	}
+
+	/** The book as it is (watermarks only: its lots may still be compact). */
+	private Book bookRaw(String scope, int item)
 	{
 		return books.computeIfAbsent(Book.key(scope, item), k -> new Book(scope, item));
 	}
@@ -1598,7 +1607,7 @@ public final class Ledger
 
 	private void onDecisionEvent(DecisionRecord d)
 	{
-		Src s = srcs.get(d.getRef());
+		Src s = src(d.getRef());
 		if (s == null || !s.usable)
 		{
 			return;
@@ -2077,7 +2086,7 @@ public final class Ledger
 		{
 			return false;
 		}
-		Src s = srcs.get(d.getRef());
+		Src s = src(d.getRef());
 		if (s == null || !bs.contains(s.book))
 		{
 			return false;
@@ -2089,7 +2098,7 @@ public final class Ledger
 	private List<Book> decisionBooks(DecisionRecord d)
 	{
 		List<Book> out = new ArrayList<>();
-		Src s = d.getRef() == null ? null : srcs.get(d.getRef());
+		Src s = d.getRef() == null ? null : src(d.getRef());
 		if (s != null)
 		{
 			out.add(s.book);
@@ -2104,7 +2113,7 @@ public final class Ledger
 		}
 		for (String r : d.getRefs())
 		{
-			Src x = srcs.get(r);
+			Src x = src(r);
 			if (x != null)
 			{
 				out.add(x.book);
@@ -2241,7 +2250,7 @@ public final class Ledger
 				case WRITEOFF:
 				case TRANSFER:
 				{
-					Src s = srcs.get(d.getRef());
+					Src s = src(d.getRef());
 					if (s != null)
 					{
 						res.add(new Seg(s, d.getFrom(), d.getTo(), null, 0));
@@ -2252,7 +2261,7 @@ public final class Ledger
 				case SWAP_REVERSE:
 				case RECIPE:
 				{
-					Src target = srcs.get(d.getRef());
+					Src target = src(d.getRef());
 					if (target == null || d.getRefs().isEmpty())
 					{
 						break;
@@ -2263,7 +2272,7 @@ public final class Ledger
 					for (int ri = 0; ri < d.getRefs().size(); ri++)
 					{
 						String r = d.getRefs().get(ri);
-						Src s = srcs.get(r);
+						Src s = src(r);
 						long[] cap = caps.get(ri);
 						if (d.getOp() == DecisionOp.RECIPE)
 						{
@@ -2356,7 +2365,7 @@ public final class Ledger
 		}
 		for (int i : n.getLegs())
 		{
-			Src s = i >= 0 && i < d.getRefs().size() ? srcs.get(d.getRefs().get(i)) : null;
+			Src s = i >= 0 && i < d.getRefs().size() ? src(d.getRefs().get(i)) : null;
 			if (s == null || s.item != n.getItemId())
 			{
 				return false;
@@ -2474,7 +2483,7 @@ public final class Ledger
 		{
 			if (effective(d) && isEventOp(d.getOp()))
 			{
-				Src s = srcs.get(d.getRef());
+				Src s = src(d.getRef());
 				OKey k = decisionKey(d);
 				if (s != null && bs.contains(s.book) && k.compareTo(start) >= 0)
 				{
@@ -2558,6 +2567,7 @@ public final class Ledger
 			return;
 		}
 		// membership applies to the whole history: release everything of the old books, re-key, replay from the start
+		hydrateAll();
 		Set<Book> old = new LinkedHashSet<>();
 		for (Src s : srcs.values())
 		{
@@ -2706,7 +2716,7 @@ public final class Ledger
 			{
 				if (x != d && !x.isPinned() && x.isActive() && x.getRef() != null && x.getOp() != DecisionOp.REMATCH)
 				{
-					Src s = srcs.get(x.getRef());
+					Src s = src(x.getRef());
 					if (s != null && (d.getAccount() == null || s.book.scope.equals(scopeOf(d.getAccount())))
 						&& (items == null || items.contains(s.item)) && (d.getSince() == null || s.orderTime >= d.getSince()))
 					{
@@ -2834,7 +2844,7 @@ public final class Ledger
 			default:
 				break;
 		}
-		Src s = d.getRef() == null ? null : srcs.get(d.getRef());
+		Src s = d.getRef() == null ? null : src(d.getRef());
 		if (s == null)
 		{
 			return;
@@ -2845,7 +2855,7 @@ public final class Ledger
 		{
 			for (String r : d.getRefs())
 			{
-				Src x = srcs.get(r);
+				Src x = src(r);
 				if (x != null)
 				{
 					lower(from, x.key);
@@ -2875,7 +2885,7 @@ public final class Ledger
 			}
 			return;
 		}
-		Src s = srcs.get(d.getRef());
+		Src s = src(d.getRef());
 		if (s == null)
 		{
 			throw new LedgerException("unknown source " + d.getRef());
@@ -2919,7 +2929,7 @@ public final class Ledger
 				}
 				for (String r : d.getRefs())
 				{
-					Src x = srcs.get(r);
+					Src x = src(r);
 					if (x == null || !x.inflow || !x.usable)
 					{
 						throw new LedgerException("ref " + r + " is not a usable inflow");
@@ -2934,7 +2944,7 @@ public final class Ledger
 					long free = 0;
 					for (String r : d.getRefs())
 					{
-						for (Seg g : srcs.get(r).segs)
+						for (Seg g : src(r).segs)
 						{
 							if (g.owner == null || coversTarget(g.owner, d))
 							{
@@ -3225,7 +3235,7 @@ public final class Ledger
 			{
 				for (Src p : t.produces)
 				{
-					if (!nowEngine.containsKey(p.id) && srcs.get(p.ref) == null)
+					if (!nowEngine.containsKey(p.id) && !hasSrc(p.ref))
 					{
 						retracted.add(p.id);
 					}
@@ -3333,6 +3343,22 @@ public final class Ledger
 	public List<OpenUnits> openLots(Set<Integer> items)
 	{
 		List<OpenUnits> out = new ArrayList<>();
+		if (stubRows > 0)
+		{
+			for (Book b : books.values())
+			{
+				if (b.stubs != null && (items == null || items.contains(b.item)))
+				{
+					stubOpenLots(b.stubs, b.item, out);
+				}
+			}
+		}
+		addObjectLots(items, out);
+		return out;
+	}
+
+	private void addObjectLots(Set<Integer> items, List<OpenUnits> out)
+	{
 		for (Src s : srcs.values())
 		{
 			if (!s.inflow || !s.usable || (items != null && !items.contains(s.item)))
@@ -3359,10 +3385,158 @@ public final class Ledger
 				}
 			}
 		}
-		return out;
 	}
 
-	/** Missing buys: outflow units no active transaction covers. */
+	/**
+	 * {@link #openLots(Set)} for the snapshot: each single-account book still in compact form as one lazy list (its
+	 * units in lot order, made on read), everything else in {@code flat}. A large recalculated history keeps ~23k
+	 * seeded lots in compact form; the snapshot holding them as objects cost ~2.5 MB.
+	 */
+	void openLotsForSnapshot(Set<Integer> items, List<OpenUnits> flat, List<StubLots> compact)
+	{
+		if (stubRows > 0)
+		{
+			for (Book b : books.values())
+			{
+				if (b.stubs == null || (items != null && !items.contains(b.item)))
+				{
+					continue;
+				}
+				if (groupOfScope(b.scope) == null)
+				{
+					compact.add(new StubLots(b.stubs, b.item));
+				}
+				else
+				{
+					stubOpenLots(b.stubs, b.item, flat);
+				}
+			}
+		}
+		addObjectLots(items, flat);
+	}
+
+	/**
+	 * The open lots of one single-account compact book, as {@link #stubOpenLots} gives them, made on read. Stubs are
+	 * immutable, so the list stays what it was when the snapshot was taken.
+	 */
+	static final class StubLots extends java.util.AbstractList<OpenUnits> implements java.util.RandomAccess
+	{
+		private final Stubs st;
+		final int item;
+		/** Merged runs: first run of each entry, or null when no adjacent runs merge (one entry per run). */
+		private final int[] starts;
+		private final int size;
+
+		StubLots(Stubs st, int item)
+		{
+			this.st = st;
+			this.item = item;
+			int runs = st.from.length;
+			int n = 0;
+			for (int i = 0; i < st.rows(); i++)
+			{
+				for (int k = st.runStart[i]; k < st.runStart[i + 1]; k++)
+				{
+					if (k == st.runStart[i] || !mergesWithPrevious(k))
+					{
+						n++;
+					}
+				}
+			}
+			size = n;
+			if (n == runs)
+			{
+				starts = null;
+			}
+			else
+			{
+				starts = new int[n];
+				int e = 0;
+				for (int i = 0; i < st.rows(); i++)
+				{
+					for (int k = st.runStart[i]; k < st.runStart[i + 1]; k++)
+					{
+						if (k == st.runStart[i] || !mergesWithPrevious(k))
+						{
+							starts[e++] = k;
+						}
+					}
+				}
+			}
+		}
+
+		private boolean mergesWithPrevious(int k)
+		{
+			return st.to[k - 1] == st.from[k] && st.pool[k - 1] == st.pool[k];
+		}
+
+		String account()
+		{
+			return st.accounts[0];
+		}
+
+		@Override
+		public int size()
+		{
+			return size;
+		}
+
+		@Override
+		public OpenUnits get(int index)
+		{
+			if (index < 0 || index >= size)
+			{
+				throw new IndexOutOfBoundsException(String.valueOf(index));
+			}
+			int k = starts == null ? index : starts[index];
+			int row = Arrays.binarySearch(st.runStart, k);
+			if (row < 0)
+			{
+				row = -row - 2;
+			}
+			else
+			{
+				while (row + 1 < st.rows() && st.runStart[row + 1] == k)
+				{
+					row++; // rows always have a run; stay safe
+				}
+			}
+			int end = k + 1;
+			while (end < st.runStart[row + 1] && mergesWithPrevious(end))
+			{
+				end++;
+			}
+			return new OpenUnits(st.ref(row), st.accounts[row], item, st.from[k], st.to[end - 1], st.pool(k), st.avail[k],
+				st.orderTime[row], st.qty[row], st.total(row));
+		}
+	}
+
+	/** {@link #openLots} of compact stubs: what their sources would give (adjacent runs of one pool merge). */
+	static void stubOpenLots(Stubs st, int item, List<OpenUnits> out)
+	{
+		for (int i = 0; i < st.rows(); i++)
+		{
+			OpenUnits cur = null;
+			Long total = st.total(i);
+			for (int k = st.runStart[i]; k < st.runStart[i + 1]; k++)
+			{
+				Pool pool = st.pool(k);
+				if (cur != null && cur.to == st.from[k] && cur.pool == pool)
+				{
+					cur = cur.extend(st.to[k]);
+					out.set(out.size() - 1, cur);
+				}
+				else
+				{
+					cur = new OpenUnits(st.ref(i), st.accounts[i], item, st.from[k], st.to[k], pool, st.avail[k], st.orderTime[i],
+						st.qty[i], total);
+					out.add(cur);
+				}
+			}
+		}
+	}
+
+	/** Missing buys (stubs are lots, never outflows): outflow units no active transaction covers. */
 	public List<OpenUnits> unfunded()
 	{
 		List<OpenUnits> out = new ArrayList<>();
@@ -3523,8 +3697,25 @@ public final class Ledger
 				}
 			}
 		}
+		int compactRows = 0;
 		for (Book b : books.values())
 		{
+			if (b.stubs != null)
+			{
+				compactRows += b.stubs.rows();
+				if (!b.srcs.isEmpty() || !b.txs.isEmpty() || b.hydrated)
+				{
+					p.add(b + ": compact stubs next to sources or transactions");
+				}
+				for (int i = 0; i < b.stubs.rows(); i++)
+				{
+					String ref = b.stubs.ref(i);
+					if (srcs.containsKey(ref) || stubBook(ref) != b)
+					{
+						p.add(b + ": compact stub " + ref + " not found by its ref");
+					}
+				}
+			}
 			for (Map.Entry<Pool, TreeSet<Seg>> e : b.open.entrySet())
 			{
 				for (Seg g : e.getValue())
@@ -3535,6 +3726,10 @@ public final class Ledger
 					}
 				}
 			}
+		}
+		if (compactRows != stubRows)
+		{
+			p.add("compact stub count " + stubRows + " != " + compactRows);
 		}
 		for (Tx t : active.values())
 		{
@@ -3683,7 +3878,7 @@ public final class Ledger
 		{
 			for (com.flippingutilities.v2.model.Leg leg : side == 0 ? x.getInputs() : x.getOutputs())
 			{
-				Src s = srcs.get(leg.getRef());
+				Src s = src(leg.getRef());
 				if (s == null)
 				{
 					continue;
@@ -3778,6 +3973,9 @@ public final class Ledger
 	 * Seeds open lots from derived state ({@code lots.json}) as stub sources: their open ranges are free in their pool,
 	 * the rest of each source is used elsewhere. Their books are not hydrated: in-order facts match against them, and
 	 * anything needing a recalculation must run on a ledger built from the item's full history.
+	 *
+	 * <p>A book with no sources yet keeps them in compact form ({@link Stubs}) until something touches it
+	 * ({@link #hydrate}): most seeded books of a large history are never touched in a session.</p>
 	 */
 	void seedLots(Collection<DerivedState.OpenLot> lots)
 	{
@@ -3786,35 +3984,224 @@ public final class Ledger
 		{
 			byRef.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(l);
 		}
+		Map<Book, List<Stubs.Row>> compact = new LinkedHashMap<>();
 		for (List<DerivedState.OpenLot> group : byRef.values())
 		{
 			DerivedState.OpenLot f = group.get(0);
-			if (srcs.containsKey(f.getRef()))
+			if (hasSrc(f.getRef()))
 			{
 				continue;
 			}
 			group.sort(Comparator.comparingLong(DerivedState.OpenLot::getFrom));
-			Src s = stubSrc(f.getRef(), f.getAccount(), f.getItemId(), true, f.getSourceQty(), f.getSourceTotal(), 0,
-				f.getOrderTime(), f.getTieCreatedAt());
-			long u = 0;
+			String account = accountId(f.getAccount());
+			Book b = bookRaw(scopeOf(account), f.getItemId());
+			b.hydrated = false;
+			Stubs.Row row = new Stubs.Row(f.getRef(), account, f.getSourceQty(), f.getSourceTotal(), f.getOrderTime(),
+				f.getTieCreatedAt());
 			for (DerivedState.OpenLot l : group)
 			{
-				if (l.getFrom() > u)
-				{
-					Seg used = new Seg(s, u, l.getFrom(), Pool.fromWire(l.getPool()), s.orderTime);
-					used.owner = EXTERNAL;
-					s.segs.add(used);
-				}
-				s.segs.add(new Seg(s, l.getFrom(), l.getTo(), Pool.fromWire(l.getPool()), l.getAvailableAt()));
-				u = l.getTo();
+				row.run(l.getFrom(), l.getTo(), Pool.fromWire(l.getPool()), l.getAvailableAt());
 			}
-			if (u < s.qty)
+			if (b.srcs.isEmpty())
 			{
-				Seg used = new Seg(s, u, s.qty, Pool.FLIP, s.orderTime);
+				compact.computeIfAbsent(b, k -> new ArrayList<>()).add(row);
+			}
+			else
+			{
+				placeStub(stubLot(row, b.item), b);
+			}
+		}
+		for (Map.Entry<Book, List<Stubs.Row>> e : compact.entrySet())
+		{
+			Book b = e.getKey();
+			Stubs prev = b.stubs;
+			b.stubs = Stubs.of(prev, e.getValue());
+			stubRows += b.stubs.rows() - (prev == null ? 0 : prev.rows());
+			stubIndex = null;
+		}
+	}
+
+	/** A stub source with its open runs; units between them (and after the last) are used elsewhere. */
+	private Src stubLot(Stubs.Row row, int item)
+	{
+		Src s = stubSrc(row.ref, row.account, item, true, row.qty, row.total, 0, row.orderTime, row.tieCreated);
+		long u = 0;
+		for (int j = 0; j < row.runs.size(); j++)
+		{
+			long[] r = row.runs.get(j);
+			Pool pool = row.pools.get(j);
+			if (r[0] > u)
+			{
+				Seg used = new Seg(s, u, r[0], pool, s.orderTime);
 				used.owner = EXTERNAL;
 				s.segs.add(used);
 			}
-			placeStub(s);
+			s.segs.add(new Seg(s, r[0], r[1], pool, r[2]));
+			u = r[1];
+		}
+		if (u < s.qty)
+		{
+			Seg used = new Seg(s, u, s.qty, Pool.FLIP, s.orderTime);
+			used.owner = EXTERNAL;
+			s.segs.add(used);
+		}
+		return s;
+	}
+
+	/** Compact stub rows (all books). */
+	private int stubRows;
+	/**
+	 * Ref lookup over the compact stubs: {@code (ref hash << 32) | entry}, sorted; entries numbered book by book in
+	 * {@link #stubBooks} order. Null = rebuild on next use. Entries of a book hydrated since are skipped
+	 * ({@code book.stubs} no longer the indexed instance).
+	 */
+	private long[] stubIndex;
+	private Book[] stubBooks;
+	private Stubs[] stubOf;
+	private int[] stubStart;
+
+	private void buildStubIndex()
+	{
+		List<Book> bs = new ArrayList<>();
+		int n = 0;
+		for (Book b : books.values())
+		{
+			if (b.stubs != null)
+			{
+				bs.add(b);
+				n += b.stubs.rows();
+			}
+		}
+		stubBooks = bs.toArray(new Book[0]);
+		stubOf = new Stubs[stubBooks.length];
+		stubStart = new int[stubBooks.length + 1];
+		long[] idx = new long[n];
+		int e = 0;
+		for (int k = 0; k < stubBooks.length; k++)
+		{
+			Stubs st = stubBooks[k].stubs;
+			stubOf[k] = st;
+			stubStart[k] = e;
+			for (int i = 0; i < st.rows(); i++)
+			{
+				idx[e] = ((long) st.ref(i).hashCode() << 32) | e;
+				e++;
+			}
+		}
+		stubStart[stubBooks.length] = e;
+		Arrays.sort(idx);
+		stubIndex = idx;
+		stubRows = n;
+	}
+
+	/** The book whose compact stubs hold {@code ref}, or null. */
+	private Book stubBook(String ref)
+	{
+		if (stubRows == 0)
+		{
+			return null;
+		}
+		if (stubIndex == null)
+		{
+			buildStubIndex();
+		}
+		long h = (long) ref.hashCode() << 32;
+		int i = Arrays.binarySearch(stubIndex, h);
+		if (i < 0)
+		{
+			i = -i - 1;
+		}
+		for (; i < stubIndex.length && (stubIndex[i] & 0xFFFFFFFF00000000L) == h; i++)
+		{
+			int e = (int) stubIndex[i];
+			int k = Arrays.binarySearch(stubStart, e);
+			if (k < 0)
+			{
+				k = -k - 2;
+			}
+			else
+			{
+				while (k + 1 < stubBooks.length && stubStart[k + 1] == e)
+				{
+					k++; // books with no rows don't exist, but stay safe
+				}
+			}
+			Stubs st = stubOf[k];
+			if (stubBooks[k].stubs == st && st.ref(e - stubStart[k]).equals(ref))
+			{
+				return stubBooks[k];
+			}
+		}
+		return null;
+	}
+
+	/** Whether a source with this ref is loaded (as an object or a compact stub). Never hydrates. */
+	private boolean hasSrc(String ref)
+	{
+		return srcs.containsKey(ref) || stubBook(ref) != null;
+	}
+
+	/** The source with this ref, turning its book's compact stubs into sources first if it's one of them. */
+	private Src src(String ref)
+	{
+		Src s = srcs.get(ref);
+		if (s != null || ref == null || stubRows == 0)
+		{
+			return s;
+		}
+		Book b = stubBook(ref);
+		if (b == null)
+		{
+			return null;
+		}
+		hydrate(b);
+		return srcs.get(ref);
+	}
+
+	/** Turns a book's compact stubs into sources (exactly what seeding them as objects makes). */
+	private void hydrate(Book b)
+	{
+		Stubs st = b.stubs;
+		if (st == null)
+		{
+			return;
+		}
+		b.stubs = null;
+		stubRows -= st.rows();
+		for (int i = 0; i < st.rows(); i++)
+		{
+			Stubs.Row row = new Stubs.Row(st.ref(i), st.accounts[i], st.qty[i], st.total(i), st.orderTime[i], st.tieCreated[i]);
+			for (int k = st.runStart[i]; k < st.runStart[i + 1]; k++)
+			{
+				row.run(st.from[k], st.to[k], st.pool(k), st.avail[k]);
+			}
+			placeStub(stubLot(row, b.item), b);
+		}
+		if (stubRows == 0)
+		{
+			stubIndex = null;
+			stubBooks = null;
+			stubOf = null;
+			stubStart = null;
+		}
+	}
+
+	/** Rows still in compact form (tests). */
+	int compactRows()
+	{
+		return stubRows;
+	}
+
+	/** Every compact stub as sources (commands that scan all sources, e.g. a group change; tests). */
+	void hydrateAll()
+	{
+		if (stubRows == 0)
+		{
+			return;
+		}
+		for (Book b : new ArrayList<>(books.values()))
+		{
+			hydrate(b);
 		}
 	}
 
@@ -3839,10 +4226,9 @@ public final class Ledger
 		return known != null ? known : account;
 	}
 
-	private void placeStub(Src s)
+	private void placeStub(Src s, Book b)
 	{
 		srcs.put(s.ref, s);
-		Book b = book(scopeOf(s.account), s.item);
 		b.hydrated = false;
 		s.book = b;
 		b.srcs.add(s);
@@ -3856,14 +4242,14 @@ public final class Ledger
 	void seedShort(TransactionRecord x, String saleRef, String account, int item, long qty, Long total, long tax,
 		long orderTime, long tieCreated)
 	{
-		Src sale = srcs.get(saleRef);
+		Src sale = src(saleRef);
 		if (sale == null)
 		{
 			sale = stubSrc(saleRef, account, item, false, qty, total, tax, orderTime, tieCreated);
 			Seg all = new Seg(sale, 0, qty, null, orderTime);
 			all.owner = EXTERNAL;
 			sale.segs.add(all);
-			placeStub(sale);
+			placeStub(sale, book(scopeOf(sale.account), item));
 		}
 		com.flippingutilities.v2.model.Leg out = x.getOutputs().get(0);
 		Tx t = new Tx();
@@ -3898,7 +4284,7 @@ public final class Ledger
 	/** Book watermarks restored from derived state (late-data detection without the old outflows loaded). */
 	void seedBook(String scope, int item, OKey lastOutflow, OKey lateFrom, Collection<String> anchors)
 	{
-		Book b = book(scope, item);
+		Book b = bookRaw(scope, item);
 		b.hydrated = false;
 		b.floor = OKey.max(b.floor, lastOutflow);
 		b.lastOutflow = OKey.max(b.lastOutflow, lastOutflow);
@@ -3978,7 +4364,7 @@ public final class Ledger
 		if (r instanceof FillRecord)
 		{
 			FillRecord f = withAccount((FillRecord) r, journalAccount);
-			if (srcs.containsKey(f.ref()))
+			if (hasSrc(f.ref()))
 			{
 				return false;
 			}
@@ -4082,10 +4468,35 @@ public final class Ledger
 
 	// ------------------------------------------------------------------ derived state out
 
-	/** Open lots of the given books (all when null), for {@code lots.json}. */
+	/** Open lots of the given books (all when null), for {@code lots.json}: by account, item, source and unit. */
 	List<DerivedState.OpenLot> exportLots(Set<String> bookKeys)
 	{
 		List<DerivedState.OpenLot> out = new ArrayList<>();
+		if (stubRows > 0)
+		{
+			for (Book b : books.values())
+			{
+				Stubs st = b.stubs;
+				if (st == null || (bookKeys != null && !bookKeys.contains(b.key())))
+				{
+					continue;
+				}
+				for (int i = 0; i < st.rows(); i++)
+				{
+					for (int k = st.runStart[i]; k < st.runStart[i + 1]; k++)
+					{
+						Pool pool = st.pool(k);
+						if (pool == null)
+						{
+							continue;
+						}
+						out.add(DerivedState.OpenLot.builder().account(st.accounts[i]).itemId(b.item).ref(st.ref(i)).from(st.from[k])
+							.to(st.to[k]).pool(pool.wire()).availableAt(st.avail[k]).orderTime(st.orderTime[i]).sourceQty(st.qty[i])
+							.sourceTotal(st.total(i)).tieCreatedAt(st.tieCreated[i]).producer(null).build());
+					}
+				}
+			}
+		}
 		for (Src s : srcs.values())
 		{
 			if (!s.inflow || !s.usable || (bookKeys != null && !bookKeys.contains(s.book.key())))
@@ -4103,8 +4514,15 @@ public final class Ledger
 					.tieCreatedAt(s.key.created).producer(s.producer == null ? null : s.producer.id).build());
 			}
 		}
+		// whatever is compact or not, the same lots in the same order (derived state is compared across clients)
+		out.sort(EXPORT_ORDER);
 		return out;
 	}
+
+	private static final Comparator<DerivedState.OpenLot> EXPORT_ORDER = Comparator
+		.comparing(DerivedState.OpenLot::getAccount, Comparator.nullsFirst(Comparator.naturalOrder()))
+		.thenComparingInt(DerivedState.OpenLot::getItemId).thenComparingLong(DerivedState.OpenLot::getOrderTime)
+		.thenComparing(DerivedState.OpenLot::getRef).thenComparingLong(DerivedState.OpenLot::getFrom);
 
 	/** Open shorts (awaiting re-buy) of the given books (all when null) with their sale's facts. */
 	List<ShortState> exportShorts(Set<String> bookKeys)
@@ -4181,6 +4599,12 @@ public final class Ledger
 			{
 				continue;
 			}
+			if (b.stubs != null)
+			{
+				stubRows -= b.stubs.rows();
+				b.stubs = null;
+				stubIndex = null;
+			}
 			for (Tx t : new ArrayList<>(b.txs))
 			{
 				if (t.id != null)
@@ -4237,9 +4661,10 @@ public final class Ledger
 
 	Src source(String ref)
 	{
-		return srcs.get(ref);
+		return src(ref);
 	}
 
+	/** Sources as objects: compact stubs (open lots, never outflows) are not among them. */
 	Collection<Src> sources()
 	{
 		return srcs.values();

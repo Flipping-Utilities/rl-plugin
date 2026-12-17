@@ -2453,11 +2453,23 @@ public final class LedgerEngine implements AutoCloseable
 
 	private static final class OpenAgg
 	{
-		final List<Ledger.OpenUnits> lots = new ArrayList<>();
+		/** Lot order. Never changed once the aggregate is built (snapshots share it). */
+		final List<Ledger.OpenUnits> lots;
 		/** held, cost, unknown-cost units, held since, then units per pool (flip, merch, personal). */
 		final long[] a = {0, 0, 0, Long.MAX_VALUE, 0, 0, 0};
 		/** Units and known value per pool (every pool, by ordinal), for the holdings. */
 		final long[] byPool = new long[POOLS.length * 2];
+
+		OpenAgg()
+		{
+			lots = new ArrayList<>();
+		}
+
+		/** A compact book's lots, read lazily (Ledger.StubLots). */
+		OpenAgg(List<Ledger.OpenUnits> lots)
+		{
+			this.lots = lots;
+		}
 	}
 
 	private static final Pool[] POOLS = Pool.values();
@@ -2485,6 +2497,12 @@ public final class LedgerEngine implements AutoCloseable
 	private static void addLot(Map<String, Map<Integer, OpenAgg>> m, Ledger.OpenUnits u)
 	{
 		OpenAgg g = m.computeIfAbsent(u.account, k -> new TreeMap<>()).computeIfAbsent(u.itemId, k -> new OpenAgg());
+		count(g, u);
+		g.lots.add(u);
+	}
+
+	private static void count(OpenAgg g, Ledger.OpenUnits u)
+	{
 		long[] a = g.a;
 		Long v = u.value();
 		a[0] += u.qty();
@@ -2502,7 +2520,50 @@ public final class LedgerEngine implements AutoCloseable
 		int hp = (u.pool == null ? Pool.FLIP : u.pool).ordinal();
 		g.byPool[2 * hp] += u.qty();
 		g.byPool[2 * hp + 1] += v == null ? 0 : v;
-		g.lots.add(u);
+	}
+
+	/** Adds open lots (some items, or all when null) of the hot ledger; compact books stay lazy lists. */
+	private void addOpenLots(Map<String, Map<Integer, OpenAgg>> m, Set<Integer> items)
+	{
+		List<Ledger.OpenUnits> open = new ArrayList<>();
+		List<Ledger.StubLots> compact = new ArrayList<>();
+		hot.openLotsForSnapshot(items, open, compact);
+		open.sort(LOT_ORDER);
+		for (Ledger.OpenUnits u : open)
+		{
+			addLot(m, u);
+		}
+		for (Ledger.StubLots lots : compact)
+		{
+			if (lots.isEmpty())
+			{
+				continue;
+			}
+			Map<Integer, OpenAgg> byItem = m.computeIfAbsent(lots.account(), k -> new TreeMap<>());
+			OpenAgg prev = byItem.get(lots.item);
+			OpenAgg g = new OpenAgg(lots);
+			if (prev != null)
+			{
+				// not expected (a single-account book holds all of the account's units of the item): merge as objects
+				List<Ledger.OpenUnits> all = new ArrayList<>(prev.lots);
+				all.addAll(lots);
+				all.sort(LOT_ORDER);
+				g = new OpenAgg();
+				for (Ledger.OpenUnits u : all)
+				{
+					count(g, u);
+					g.lots.add(u);
+				}
+			}
+			else
+			{
+				for (Ledger.OpenUnits u : lots)
+				{
+					count(g, u);
+				}
+			}
+			byItem.put(lots.item, g);
+		}
 	}
 
 	/** The open lots per account and item, from the cache when only some items changed since the last snapshot. */
@@ -2510,13 +2571,8 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		if (openCache == null)
 		{
-			List<Ledger.OpenUnits> open = hot.openLots();
-			open.sort(LOT_ORDER);
 			Map<String, Map<Integer, OpenAgg>> m = new TreeMap<>();
-			for (Ledger.OpenUnits u : open)
-			{
-				addLot(m, u);
-			}
+			addOpenLots(m, null);
 			openCache = m;
 		}
 		else if (!openDirty.isEmpty())
@@ -2525,12 +2581,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				byItem.keySet().removeAll(openDirty);
 			}
-			List<Ledger.OpenUnits> open = hot.openLots(openDirty);
-			open.sort(LOT_ORDER);
-			for (Ledger.OpenUnits u : open)
-			{
-				addLot(openCache, u);
-			}
+			addOpenLots(openCache, openDirty);
 			openCache.values().removeIf(Map::isEmpty);
 			if (CHECK_SNAPSHOTS)
 			{
@@ -2546,6 +2597,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private void checkOpenCache()
 	{
+		// the full rebuild takes every lot as an object (no lazy lists): the incremental path is checked against it
 		List<Ledger.OpenUnits> open = hot.openLots();
 		open.sort(LOT_ORDER);
 		Map<String, Map<Integer, OpenAgg>> full = new TreeMap<>();
