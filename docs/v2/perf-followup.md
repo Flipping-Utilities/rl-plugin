@@ -187,6 +187,28 @@ The engine part is a field-by-field walk of the engine after an open from saved 
 heap dump: before, 13.3 MB of sources, 2.2 MB of snapshot lots and 0.5 MB of position cache; after, 3.9 MB of books,
 0.5 MB and 0.3 MB.
 
+## Against `v2/main` after #151 and #152
+
+`v2/main` then took #151 (batched decisions: `Ledger.applyAll` and an incrementally kept decision index) and #152. This
+branch was merged with it and measured again against `25ec08a0`, alternated (after, before, after…) on a quiet machine:
+
+| | `25ec08a0` | this branch |
+|---|---:|---:|
+| **Retained after upgrade, login, W4, sidebar** | 48.5 / 48.7 / 48.7 MB | **35.4 / 35.4 / 35.4 MB** |
+| Upgrade (wizard choice to logged in) | 83 / 86 / 85 s | **71 / 72 / 71 s** |
+| W4 first pass | 21.0 / 21.2 / 21.9 s | 21.2 / 21.0 / 21.6 s |
+| Ledger thread per trade, completed (median) | 30.8 / 31.0 / 30.5 ms | **15.9 / 15.3 / 13.5 ms** |
+| …placed / partial fill (median) | 6.7–8.1 / 3.1–4.4 ms | 6.4–7.0 / 4.1–4.4 ms |
+| Engine snapshot publish (median) | 6.6 / 6.0 / 3.9 ms | **2.6 / 2.0 / 1.7 ms** |
+
+An earlier set of the same runs made while another stream's tests loaded the machine (~85% CPU) agreed on memory, per
+trade and publish (completed 33–43 → 16–22 ms) but was too noisy for the upgrade and W4. Keep past in that loaded pair:
+completed 26.1 → 14.4 ms, publish 8.3 → 0.8 ms, upgrade 114 → 94 s, retained 25.8 → 28.1 MB.
+
+W4 is now even: #151's decision index fixes the same per-lot scan of every decision as this branch's pool tag and rule
+caches, so the merge keeps #151's. The broken-order removal preview of review M25 (a 7-item Torva component on
+Novitas) measured on its own: 24–26 s on `2601b667`, 4.7–6.5 s on `25ec08a0`, the same on this branch.
+
 ## What caused the regressions
 
 The first-parent merges since `b8078958` were probed one by one, twice, in opposite orders.
@@ -233,8 +255,14 @@ The first-parent merges since `b8078958` were probed one by one, twice, in oppos
   and fsync'd. Anything else (another client writes, an older batch waits, a journal write fails) still goes through
   the inbox. Reads of the player's history skip the inbox when the writer has journaled all of it (one stat).
 
-**W4 first pass:** the ledger keeps the pool tags of trades and the standing rules per policy, rebuilt only when a
-decision (or the dropped set) changes. A recalculated lot no longer scans every decision.
+**W4 first pass:** the ledger kept the pool tags of trades and the standing rules per policy, rebuilt only when a
+decision (or the dropped set) changed, so a recalculated lot no longer scanned every decision. #151's decision index
+does the same (and more); the merge with `v2/main` keeps that one.
+
+**Snapshot publish:** the hot window's transactions are kept in snapshot order (closed time, id). A trade's
+transactions are placed and removed one by one; only bulk changes (an account dropped, a component refreshed, a reopen)
+sort again. Before, every publish copied and sorted every hot transaction. With `flipping.v2.checkSnapshots` (on in
+tests) each publish compares the kept order with a fresh sort.
 
 **One derivation per upgrade:**
 
@@ -262,8 +290,10 @@ decision (or the dropped set) changes. A recalculated lot no longer scans every 
 - **Keep past retains ~1–2 MB more** after login than before (16.8 vs 14.9 MB before W4, 27.1 vs 25.8 MB after). It
   stays under the budget; the cause isn't pinned down. It may be the account opened from saved state instead of
   rebuilt.
-- **W4's engine previews** are still ~18 s of ledger-thread work on the first pass for Novitas. Whether the first
-  pass needs all of them is for the unresolved stream.
+- **W4's engine previews** are still ~21 s of ledger-thread work on the first pass for Novitas. Whether the first
+  pass needs all of them is for the unresolved stream. In the Torva removal preview (~5 s), the 716 imported recipe
+  edits take 3–5 s: `applyAll` applies recipe decisions alone, so each rematches its items. Batching them would need
+  the batch equivalence #151 proves for event decisions, extended to recipes.
 - `ThreadBudgetTest` failed twice under heavy machine load on this branch: a client-thread call measured 28–33 ms
   (`observe` once, `upgraded + statusOf` once). It passed in the next two runs and on `2601b667` once. The calls that
   spiked don't touch anything changed here; it looks like load or GC pauses.
