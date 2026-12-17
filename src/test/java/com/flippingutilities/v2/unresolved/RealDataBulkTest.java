@@ -35,10 +35,14 @@ import static org.junit.Assert.assertTrue;
  * <pre>LEDGER_DATA_DIR=../../../scratch/v2-poc/data LEDGER_CACHE_DIR=../../../scratch/v2-poc/analysis/cache \
  *   LEDGER_OUT=build/w4-bulk.txt ./gradlew unresolvedData --tests '*RealDataBulk*'</pre>
  * Prints aggregates only (no player names, no per-trade rows). {@code LEDGER_FILES=1} limits it to the largest files,
- * {@code LEDGER_SKIP=1} skips the largest ones.
+ * {@code LEDGER_SKIP=1} skips the largest ones, {@code LEDGER_BULK_ONLY=LONG_HELD|2} clicks only the buttons of
+ * those groups (comma-separated keys; no inbox).
  */
 public class RealDataBulkTest
 {
+	/** Group keys to click, comma-separated (null: every group and the inbox). */
+	private static final List<String> ONLY = System.getenv("LEDGER_BULK_ONLY") == null ? null
+		: java.util.Arrays.asList(System.getenv("LEDGER_BULK_ONLY").split(","));
 	private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 	private final PrintStream out = new PrintStream(buffer, true);
 
@@ -86,7 +90,7 @@ public class RealDataBulkTest
 			.clock(pr.clock::get).build());
 		// the inbox button
 		List<Suggestion> inbox = service.sure(AccountScope.ALL, true);
-		if (!inbox.isEmpty())
+		if (!inbox.isEmpty() && ONLY == null)
 		{
 			run(label, pr, "Accept N sure guesses", "inbox", inbox.size(), () -> {
 				UnresolvedService.SureBatch b = service.sureBatch(service.sure(AccountScope.ALL, true));
@@ -105,6 +109,10 @@ public class RealDataBulkTest
 		{
 			for (String id : e.getValue())
 			{
+				if (ONLY != null && !ONLY.contains(e.getKey()))
+				{
+					continue;
+				}
 				List<Suggestion> group = sidebar.olderGroup(AccountScope.ALL, e.getKey());
 				if (group.isEmpty())
 				{
