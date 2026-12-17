@@ -676,8 +676,24 @@ final class AccountRuntime
 					return 0;
 				}
 			});
-			for (Filepath f : files)
+			int n = 0;
+			for (Filepath file : files)
 			{
+				// claimed before it is read: its owner may still be waiting and write it again meanwhile (a new
+				// snapshot); deleting the file after reading it dropped that snapshot. What the owner writes after the
+				// claim is a new file, folded later or recorded by the owner itself.
+				String name = file.getFileName();
+				Filepath f = store.directory().joinSegment(name.substring(0, name.length() - ".json".length())
+					+ ".folding-" + clientId + "-" + store.options().now() + "-" + (n++) + ".json");
+				try
+				{
+					file.moveTo(f, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+				}
+				catch (IOException e)
+				{
+					log.debug("account {}: {} went meanwhile (its owner took it back)", hash, name, e);
+					continue;
+				}
 				try
 				{
 					JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8))
@@ -688,7 +704,7 @@ final class AccountRuntime
 						observeLeased((TradeRecord) RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
 							o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString()));
 					}
-					log.info("account {}: recorded the snapshots {} left waiting", hash, f.getFileName());
+					log.info("account {}: recorded the snapshots {} left waiting", hash, name);
 				}
 				catch (RuntimeException e)
 				{

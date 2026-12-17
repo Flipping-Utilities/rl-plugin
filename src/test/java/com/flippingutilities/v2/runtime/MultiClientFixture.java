@@ -74,6 +74,35 @@ abstract class MultiClientFixture
 		}
 	}
 
+	/**
+	 * Seeds of a random multi-client test: {@code -D<single>=} replays one; {@code -D<list>=a,b,c} runs those; otherwise
+	 * the fixed list, which CI runs on every build (several seeds catch what one seed's interleavings miss).
+	 */
+	static List<Object[]> seeds(String single, String list, long... fixed)
+	{
+		List<Object[]> out = new ArrayList<>();
+		String one = System.getProperty(single), many = System.getProperty(list);
+		if (one != null && !one.trim().isEmpty())
+		{
+			out.add(new Object[]{Long.parseLong(one.trim())});
+		}
+		else if (many != null && !many.trim().isEmpty())
+		{
+			for (String x : many.split(","))
+			{
+				out.add(new Object[]{Long.parseLong(x.trim())});
+			}
+		}
+		else
+		{
+			for (long x : fixed)
+			{
+				out.add(new Object[]{x});
+			}
+		}
+		return out;
+	}
+
 	@Before
 	public void setUpClients() throws IOException
 	{
