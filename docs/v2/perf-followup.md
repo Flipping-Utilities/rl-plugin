@@ -59,16 +59,17 @@ What was retained, by size (histograms with `histo`, sizes with `sizes`):
 | Sealed month indexes | 4.9 MB | Offsets compacted to exact-size `int[]` once a month is complete: 1.7 MB. |
 | Account id strings on ~23k engine sources | ~1.5 MB on a real hash | One instance per account (`Ledger.accountId`). |
 
-**Not fixed: a recalculation of Novitas stays at 36.9 MB (48 MB before W4's lean rows), over the 30 MB budget.**
+**A recalculation of Novitas was 36.9 MB with W4's lean rows alone (48 MB before), over the 30 MB budget. With the
+compact seeded lots of follow-up 2 as well it is 23.6 MB, within it (see "Combined with W4's lean backlog rows" below).**
 
 - About 29 MB of that is the engine itself (`MigrationMemoryTest`). A recalculation leaves ~23k open lots: sales whose
   buys 1.x never saw, so their buys stay open. Each lot costs ~500 B across `Src`, `Seg`, `OKey`, book maps, refs and
   the snapshot's `OpenUnits`.
 - About 3 MB is the W4 backlog: 9,412 lean rows (~330 B each). It was ~15 MB with full suggestions (texts, choices, rules) and no records.
 - Keep past, which the setup window recommends for Novitas (its gap is 84%), is at 25.8 MB.
-- Next steps, if a recalculated large history must fit:
-  - a compact stub form for seeded lots (primitive arrays per book instead of objects). That is what's left.
-- `IntegratedMemoryTest` holds keep past to 30 MB, a recalculation to a 40 MB ceiling, and W4's first pass to 4 MB on it.
+- The compact stub form for seeded lots (primitive arrays per book instead of objects) came in follow-up 2.
+- `IntegratedMemoryTest` holds keep past to 22 MB, a recalculation to 26 MB (both under the 30 MB budget), and W4's
+  first pass to 4 MB.
 
 W4's first pass itself (44–48 s on a recalculated Novitas, every login) now runs once: later starts take phase 1 from
 the pass cache (0.5 s). The 22 s → 54 s growth was one broken-order removal preview of 25–27 s in the engine.
@@ -212,6 +213,28 @@ W4 is now even: #151's decision index fixes the same per-lot scan of every decis
 caches, so the merge keeps #151's. The broken-order removal preview of review M25 (a 7-item Torva component on
 Novitas) measured on its own: 24–26 s on `2601b667`, 4.7–6.5 s on `25ec08a0`, the same on this branch.
 
+## Combined with W4's lean backlog rows (#154)
+
+`v2/main` then took #154 (lean backlog rows and W4's pass cache). This branch merged with it, against `b7fc4a37`,
+alternated on a quiet machine (recalculate 3 pairs, keep past 2 pairs):
+
+| | `b7fc4a37` | this branch |
+|---|---:|---:|
+| **Recalculate: retained after upgrade, login, W4, sidebar** | 36.9 / 37.0 / 37.0 MB | **23.6 / 23.6 / 23.7 MB** |
+| …of which before W4's first pass | 34.0–34.1 MB | 21.1 MB |
+| **Keep past: retained** | 20.8 / 21.7 MB | **19.1 / 19.1 MB** |
+| …of which before W4's first pass | 18.1 / 19.1 MB | 16.9 / 16.9 MB |
+| Upgrade, recalculate | 86 / 104 / 100 s | 88 / 86 / 90 s |
+| Upgrade, keep past | 100 / 96 s | 87 / 86 s |
+| W4 first pass, recalculate | 24.8 / 25.5 / 30.5 s | 24.6 / 24.4 / 27.3 s |
+| Ledger thread per trade, completed (median), recalculate | 39.3 / 40.7 / 37.2 ms | **17.3 / 11.8 / 23.2 ms** |
+| …keep past | 32.3 / 32.1 ms | 9.2 / 13.6 ms |
+| Engine snapshot publish (median), recalculate | 7.3 / 8.8 / 8.7 ms | 2.8 / 2.0 / 4.2 ms |
+| …keep past | 7.3 / 7.7 ms | 0.6 / 1.1 ms |
+
+A recalculated Novitas now fits the 30 MB budget. W4's first pass adds 2.5 MB on it (2.0 MB on keep past).
+`IntegratedMemoryTest` holds a recalculation to 26 MB and keep past to 22 MB.
+
 ## What caused the regressions
 
 The first-parent merges since `b8078958` were probed one by one, twice, in opposite orders.
@@ -285,15 +308,15 @@ tests) each publish compares the kept order with a fresh sort.
 
 ## Still open
 
-- **A recalculated Novitas is still over 30 MB** (35.4 MB): the W4 backlog (~14 MB, 9,412 suggestions) is most of what
-  is left. The next step is the one already noted: backlog suggestions stored as their record plus the guess.
+- ~~A recalculated Novitas is still over 30 MB~~: with #154's lean backlog rows it is 23.6 MB (above).
 - **Placed trades still cost ~10–15 ms** on the ledger thread on a recalculated Novitas (5 ms on keep past). A new
   order reads its id's whole history (`FillCoalescer.identify`, every month of the item) and rewrites `slots.json`
   (~5–6 ms). Neither changed here.
-- **Keep past retains ~1–2 MB more** after login than before (16.8 vs 14.9 MB before W4, 27.1 vs 25.8 MB after). It
-  stays under the budget; the cause isn't pinned down. It may be the account opened from saved state instead of
-  rebuilt.
-- **W4's engine previews** are still ~21 s of ledger-thread work on the first pass for Novitas. Whether the first
+- Against `2601b667`, keep past retained ~1–2 MB more after login (16.8 vs 14.9 MB before W4, 27.1 vs 25.8 MB after).
+  Against `b7fc4a37` it retains less (16.9 vs 18.1–19.1 MB before W4, 19.1 vs 20.8–21.7 MB after), so this is not
+  pinned down further.
+- **W4's engine previews** are still ~21–25 s of ledger-thread work on the first pass for Novitas (#154 caches the
+  pass, so later starts skip it). Whether the first
   pass needs all of them is for the unresolved stream. In the Torva removal preview (~5 s), the 716 imported recipe
   edits take 3–5 s: `applyAll` applies recipe decisions alone, so each rematches its items. Batching them would need
   the batch equivalence #151 proves for event decisions, extended to recipes.
