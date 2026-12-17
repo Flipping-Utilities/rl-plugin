@@ -40,6 +40,11 @@ public class LedgerPosition
 	/** Latest transaction of this item in the hot window (newest closing time), or null. */
 	TransactionRecord lastSale;
 	/**
+	 * Time of the item's last fact on this account (its last sale, or its newest open lot's buy): a write-off dated then
+	 * changes nothing that came after it (old stock used up at the upgrade, W4). Null when unknown.
+	 */
+	Long lastFactAt;
+	/**
 	 * Open lots, FIFO order. Unmodifiable and kept as given (no copy): for books still in compact form it is a lazy
 	 * list that makes each entry on read.
 	 */

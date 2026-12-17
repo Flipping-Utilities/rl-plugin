@@ -45,4 +45,15 @@ public class Preview
 	{
 		return loadMicros + replayMicros + applyMicros;
 	}
+
+	/**
+	 * True when another preview of the same choices has the same effect: profit, unresolved units and value, open-lot
+	 * changes, and as many transactions added and removed (a recalculation gives new transactions new ids).
+	 */
+	public boolean sameEffect(Preview o)
+	{
+		return o != null && profitDelta == o.profitDelta && unresolvedQtyDelta == o.unresolvedQtyDelta
+			&& unresolvedValueDelta == o.unresolvedValueDelta && lots.equals(o.lots) && added.size() == o.added.size()
+			&& removed.size() == o.removed.size();
+	}
 }

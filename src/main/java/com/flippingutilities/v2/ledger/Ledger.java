@@ -358,6 +358,8 @@ public final class Ledger
 		Mode mode = Mode.NEUTRAL;
 		/** {previous version, line} in batch order. */
 		final List<DecisionRecord[]> lines = new ArrayList<>();
+		/** Ids of {@link #lines}' decisions. */
+		final Set<String> ids = new HashSet<>();
 		final List<Change> changes = new ArrayList<>();
 		/** Event runs: target units by source ref. */
 		final Map<String, List<long[]>> units = new HashMap<>();
@@ -420,12 +422,9 @@ public final class Ledger
 		/** Same units (or the same decision) as a line of the run: the run is recalculated first. */
 		boolean overlaps(DecisionRecord d)
 		{
-			for (DecisionRecord[] l : lines)
+			if (ids.contains(d.getId()))
 			{
-				if (l[1].getId().equals(d.getId()))
-				{
-					return true;
-				}
+				return true;
 			}
 			for (long[] u : units.getOrDefault(d.getRef(), Collections.emptyList()))
 			{
@@ -466,6 +465,7 @@ public final class Ledger
 				run.mode = m;
 			}
 			run.lines.add(new DecisionRecord[]{prev, d});
+			run.ids.add(d.getId());
 			if (c != null)
 			{
 				run.changes.add(c);
@@ -1740,6 +1740,30 @@ public final class Ledger
 		{
 			m.put(d.getTradeId(), best);
 		}
+	}
+
+	private static boolean sameIndex(DecisionIndex a, DecisionIndex b)
+	{
+		return nonEmpty(a.byTarget).equals(nonEmpty(b.byTarget)) && nonEmpty(a.byRef).equals(nonEmpty(b.byRef))
+			&& a.rules.equals(b.rules) && a.poolTags.equals(b.poolTags) && a.tradeToggles.equals(b.tradeToggles)
+			&& a.events.equals(b.events) && new ArrayList<>(a.eventKeys.values()).equals(new ArrayList<>(b.eventKeys.values()));
+	}
+
+	private static Map<String, List<DecisionRecord>> nonEmpty(Map<String, List<DecisionRecord>> m)
+	{
+		Map<String, List<DecisionRecord>> out = new HashMap<>();
+		m.forEach((k, v) -> {
+			if (!v.isEmpty())
+			{
+				out.put(k, v);
+			}
+		});
+		return out;
+	}
+
+	private static String abbreviate(String s)
+	{
+		return s.length() <= 20_000 ? s : s.substring(0, 20_000) + "… (" + s.length() + " chars)";
 	}
 
 	private static String describe(DecisionIndex x)
@@ -4573,10 +4597,16 @@ public final class Ledger
 		{
 			DecisionIndex kept = decisionIndex;
 			decisionIndex = null;
-			String fresh = describe(index());
-			if (!fresh.equals(describe(kept)))
+			DecisionIndex rebuilt = index();
+			// compared as data first: describing a long history's index takes more memory than the check needs
+			if (!sameIndex(kept, rebuilt))
 			{
-				p.add("decision index kept up to date differs from a rebuild: " + describe(kept) + " vs " + fresh);
+				String fresh = describe(rebuilt);
+				String was = describe(kept);
+				if (!fresh.equals(was))
+				{
+					p.add("decision index kept up to date differs from a rebuild: " + abbreviate(was) + " vs " + abbreviate(fresh));
+				}
 			}
 			decisionIndex = kept;
 		}
@@ -4945,7 +4975,7 @@ public final class Ledger
 			Stubs prev = b.stubs;
 			b.stubs = Stubs.of(prev, e.getValue());
 			stubRows += b.stubs.rows() - (prev == null ? 0 : prev.rows());
-			stubIndex = null;
+			indexLater(b);
 		}
 	}
 
@@ -4984,12 +5014,37 @@ public final class Ledger
 	 * ({@code book.stubs} no longer the indexed instance).
 	 */
 	private long[] stubIndex;
+	/**
+	 * Refs of compact stubs placed since {@link #stubIndex} was built (a recalculation re-seeds one component's books at
+	 * a time: rebuilding the whole index for each would cost the size of the profile per component).
+	 */
+	private final Map<String, Book> stubExtra = new HashMap<>();
 	private Book[] stubBooks;
 	private Stubs[] stubOf;
 	private int[] stubStart;
 
+	/** A book's compact stubs changed: found through {@link #stubExtra} until the index is next rebuilt. */
+	private void indexLater(Book b)
+	{
+		if (stubIndex == null)
+		{
+			return;
+		}
+		if (stubExtra.size() + b.stubs.rows() > Math.max(4_096, stubRows / 8))
+		{
+			stubIndex = null;
+			stubExtra.clear();
+			return;
+		}
+		for (int i = 0; i < b.stubs.rows(); i++)
+		{
+			stubExtra.put(b.stubs.ref(i), b);
+		}
+	}
+
 	private void buildStubIndex()
 	{
+		stubExtra.clear();
 		List<Book> bs = new ArrayList<>();
 		int n = 0;
 		for (Book b : books.values())
@@ -5032,6 +5087,11 @@ public final class Ledger
 		if (stubIndex == null)
 		{
 			buildStubIndex();
+		}
+		Book x = stubExtra.get(ref);
+		if (x != null && x.stubs != null && books.get(x.key()) == x)
+		{
+			return x;
 		}
 		long h = (long) ref.hashCode() << 32;
 		int i = Arrays.binarySearch(stubIndex, h);
@@ -5108,6 +5168,7 @@ public final class Ledger
 		if (stubRows == 0)
 		{
 			stubIndex = null;
+			stubExtra.clear();
 			stubBooks = null;
 			stubOf = null;
 			stubStart = null;
@@ -5351,31 +5412,52 @@ public final class Ledger
 	Reconcile adoptStoredIds(Collection<TransactionRecord> stored)
 	{
 		Reconcile r = new Reconcile();
-		Map<String, List<TransactionRecord>> bySig = new HashMap<>();
+		// equal records first (no encoding: a replay of a long history holds thousands); what is left is matched by
+		// signature (the encoded content), as before
+		Map<TransactionRecord, List<TransactionRecord>> byContent = new HashMap<>();
 		for (TransactionRecord x : stored)
 		{
-			bySig.computeIfAbsent(signature(x), k -> new ArrayList<>()).add(x);
+			byContent.computeIfAbsent(content(x), k -> new ArrayList<>()).add(x);
 		}
 		List<Tx> mine = new ArrayList<>(active.values());
 		active.clear();
+		List<Tx> rest = new ArrayList<>();
 		for (Tx t : mine)
+		{
+			List<TransactionRecord> same = byContent.get(content(t.toRecord()));
+			if (same != null && !same.isEmpty())
+			{
+				adopt(t, same.remove(0));
+				r.adopted++;
+			}
+			else
+			{
+				rest.add(t);
+			}
+		}
+		Map<String, List<TransactionRecord>> bySig = new HashMap<>();
+		for (List<TransactionRecord> left : byContent.values())
+		{
+			for (TransactionRecord x : left)
+			{
+				bySig.computeIfAbsent(signature(x), k -> new ArrayList<>()).add(x);
+			}
+		}
+		for (Tx t : rest)
 		{
 			List<TransactionRecord> same = bySig.get(signature(t));
 			if (same != null && !same.isEmpty())
 			{
-				TransactionRecord x = same.remove(0);
-				t.id = x.getId();
-				t.createdAt = x.getCreatedAt();
-				t.provenance = x.getProvenance();
-				t.note = x.getNote();
-				t.supersedes = x.getSupersedes();
-				t.extra = x.getExtra();
+				adopt(t, same.remove(0));
 				r.adopted++;
 			}
 			else
 			{
 				r.missing.add(t.toRecord());
 			}
+		}
+		for (Tx t : mine)
+		{
 			active.put(t.id, t);
 		}
 		for (List<TransactionRecord> left : bySig.values())
@@ -5386,6 +5468,22 @@ public final class Ledger
 			}
 		}
 		return r;
+	}
+
+	private static void adopt(Tx t, TransactionRecord x)
+	{
+		t.id = x.getId();
+		t.createdAt = x.getCreatedAt();
+		t.provenance = x.getProvenance();
+		t.note = x.getNote();
+		t.supersedes = x.getSupersedes();
+		t.extra = x.getExtra();
+	}
+
+	/** What {@link #signature} encodes, as a record: equal records have equal signatures. */
+	private static TransactionRecord content(TransactionRecord x)
+	{
+		return x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null).extra(null).build();
 	}
 
 	static String signature(TransactionRecord x)
@@ -5529,9 +5627,9 @@ public final class Ledger
 			}
 			if (b.stubs != null)
 			{
+				// its index entries are skipped from now on (book.stubs is no longer the indexed instance)
 				stubRows -= b.stubs.rows();
 				b.stubs = null;
-				stubIndex = null;
 			}
 			for (Tx t : new ArrayList<>(b.txs))
 			{

@@ -128,6 +128,25 @@ user's own choices (non-migration decisions, policies; groups once they ship) in
 refused unless the v1 file holds everything the journal has (`V1Sync.isCurrent()`), and takes an automatic backup
 first.
 
+**Old stock at upgrade time** (W4, `OldStock`): with "Recalculate everything", the preview step has one optional row
+when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
+ago, never sold" with **Keep as stock / Used up / Decide later**, and Decide later is the default. Small histories never
+see the wizard, so they never see the row either. Keep the past and Start fresh don't show it, because their carry-in
+step covers old buys. The answer is the Unresolved sidebar's own answer for each item's long-held row: the same lots and
+the same suggestion key, with origin `migration`. Keep as stock writes a dismissal per item. Used up writes a `consumed`
+loss write-off per lot. That loss is dated at the item's last 1.x trade (its last sale or newest buy), so it lands in
+the past and the preview's recent periods stay as they are; only All time moves. Dating each lot at its own buy time
+would recalculate the item's history once per lot (21 s for 199 items on TakinaInoue). Dated at the last trade, nothing
+comes after it. The Unresolved "Older than 2.0" bulk "Used up" dates pre-2.0 lots the same way, so both paths agree.
+Answers on 2.0-era lots stay dated when answered.
+
+The answer is written after the repartition, on a throwaway engine seeded from the first derivation's state. It writes
+one prepared engine group per component, and the state it saves becomes the one the runtime's engine adopts (no
+second derivation, 0 repairs). Writing it before the repartition meant every item's read scanned the whole upgrade
+month. It adds 3.2 s (Used up) or 1.4 s (Keep) to TakinaInoue's upgrade (199 items). Novitas: see the corpus run in the
+W4 doc. A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`
+(`renders/w4/w4-14` to `w4-17`).
+
 **Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
 first and shows what it holds before replacing the account (the old folder is kept aside, an automatic backup is
 taken, then the v1 file is re-imported and fully dual-written). Automatic backups (`accounts/.backups/`, last 5 per

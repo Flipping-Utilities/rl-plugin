@@ -137,6 +137,12 @@ tasks.register('renderSidebar', JavaExec) {
     args project.findProperty('out') ?: "docs/v2/renders/w5"
 }
 
+tasks.register('renderMigration', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.MigrationWizardRenders'
+    args project.findProperty('out') ?: "docs/v2/renders/w4"
+}
+
 tasks.register('renderUnresolved', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'

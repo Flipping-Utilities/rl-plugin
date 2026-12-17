@@ -2,6 +2,7 @@ package com.flippingutilities.v2.migration;
 
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.v2.ledger.DerivedState;
+import com.flippingutilities.v2.ledger.IdSource;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerStore;
 import com.flippingutilities.v2.ledger.StoredRecord;
@@ -47,6 +48,10 @@ public final class Migrator
 	public static final String BUILD = "build";
 	public static final String OLDER = "olderThan2";
 	public static final String AUTO = "auto";
+	/** The wizard's answer for items bought over a year ago never sold ({@link OldStock}), and how many items it wrote. */
+	public static final String OLD_STOCK = "oldStock";
+	public static final String OLD_STOCK_ITEMS = "oldStockItems";
+	public static final String OLD_STOCK_MS = "oldStockMs";
 	/**
 	 * Set by {@link #migrate} on the converted account and removed by the runtime once the engine took the account in:
 	 * an account folder still carrying it is what a failed upgrade left (review recheck N3), never an upgraded account.
@@ -126,6 +131,15 @@ public final class Migrator
 		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
 		boolean auto, java.util.function.LongConsumer progress, boolean byMonth) throws IOException
 	{
+		return migrate(profile, v1File, hash, displayName, game, mode, carryIn, cutover, gson, baseline, auto, progress, byMonth,
+			OldStock.Answer.LATER);
+	}
+
+	/** @param oldStock the wizard's answer for items bought over a year ago never sold ({@link OldStock}; recalculate only) */
+	public static Outcome migrate(ProfileStore profile, String v1File, String hash, String displayName, String game,
+		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
+		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Answer oldStock) throws IOException
+	{
 		long started = System.currentTimeMillis();
 		if (baseline == null)
 		{
@@ -144,7 +158,8 @@ public final class Migrator
 		ConversionReport report = V1Converter.convert(profile, v1File, hash, displayName, game, build);
 		try
 		{
-			return finish(profile, v1File, hash, mode, cutover, baseline, auto, byMonth, build, report, started);
+			return finish(profile, v1File, hash, mode, cutover, baseline, auto, byMonth, build, report, started,
+				mode == MigrationMode.RECALC && oldStock != null ? oldStock : OldStock.Answer.LATER);
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -165,8 +180,8 @@ public final class Migrator
 	}
 
 	private static Outcome finish(ProfileStore profile, String v1File, String hash, MigrationMode mode, long cutover,
-		Baseline baseline, boolean auto, boolean byMonth, MigrationBuild build, ConversionReport report, long started)
-		throws IOException
+		Baseline baseline, boolean auto, boolean byMonth, MigrationBuild build, ConversionReport report, long started,
+		OldStock.Answer oldStock) throws IOException
 	{
 		V1Baseline.Result b = baseline.getResult();
 		AccountStore store = profile.account(hash);
@@ -217,10 +232,21 @@ public final class Migrator
 		{
 			m.add(OLDER, older);
 		}
+		if (oldStock != OldStock.Answer.LATER)
+		{
+			m.addProperty(OLD_STOCK, oldStock.name().toLowerCase(java.util.Locale.ROOT));
+		}
 		store.saveState();
 		if (byMonth)
 		{
-			fileByMonth(profile, hash);
+			long[] answered = fileByMonth(profile, hash, oldStock);
+			if (oldStock != OldStock.Answer.LATER)
+			{
+				AccountStore st = profile.account(hash);
+				st.state().section("migration").addProperty(OLD_STOCK_ITEMS, answered[0]);
+				st.state().section("migration").addProperty(OLD_STOCK_MS, answered[1]);
+				st.saveState();
+			}
 		}
 		long ms = System.currentTimeMillis() - started;
 		log.info("migrated {} ({}) as {} in {} ms", v1File, hash, mode.wire(), ms);
@@ -236,6 +262,17 @@ public final class Migrator
 	 */
 	static void fileByMonth(ProfileStore profile, String hash) throws IOException
 	{
+		fileByMonth(profile, hash, OldStock.Answer.LATER);
+	}
+
+	/**
+	 * @param oldStock written once the journal is repartitioned, on a second throwaway engine seeded from the first
+	 *                 derivation's state (which it saves again with the answers in, for the engine that takes the
+	 *                 account in)
+	 * @return items the old-stock answer was written for, and the time it took (ms)
+	 */
+	static long[] fileByMonth(ProfileStore profile, String hash, OldStock.Answer oldStock) throws IOException
+	{
 		JournalLedgerStore all = new JournalLedgerStore(profile);
 		boolean[] grouped = {false};
 		all.loadProfile(r ->
@@ -247,8 +284,9 @@ public final class Migrator
 		});
 		if (grouped[0])
 		{
-			log.info("account {} is in a group: its transactions stay in the upgrade month", hash);
-			return;
+			log.info("account {} is in a group: its transactions stay in the upgrade month{}", hash,
+				oldStock == OldStock.Answer.LATER ? "" : "; old stock is left to Unresolved");
+			return new long[2];
 		}
 		long t0 = System.currentTimeMillis();
 		OneAccount one = new OneAccount(all, hash);
@@ -284,7 +322,35 @@ public final class Migrator
 		{
 			adoptDerived(profile, hash, one.saved);
 		}
-		log.info("account {}: first derivation in {} ms, then {}", hash, derived, r == null ? "kept as converted" : r);
+		int answered = 0;
+		long answerMs = 0;
+		if (oldStock != OldStock.Answer.LATER)
+		{
+			// after the repartition: each item's lines are then read through the months' item index, where before they
+			// all sat in one unindexed upgrade month that every item's read scanned whole (seconds per batch of items)
+			long a0 = System.currentTimeMillis();
+			OneAccount two = new OneAccount(new JournalLedgerStore(profile), hash);
+			LedgerEngine answers = new LedgerEngine(two, LedgerEngine.Options.builder().inline(true)
+				.clock(profile.options()::now).build());
+			try
+			{
+				answers.open().join();
+				answered = OldStock.apply(answers, hash, oldStock, profile.options().now(), IdSource.random()::next);
+			}
+			finally
+			{
+				answers.close();
+			}
+			if (two.saved != null)
+			{
+				// its state holds every line it wrote: valid as of the journal's end
+				adoptDerived(profile, hash, two.saved);
+			}
+			answerMs = System.currentTimeMillis() - a0;
+		}
+		log.info("account {}: first derivation in {} ms (old stock: {} items answered in {} ms), then {}", hash, derived, answered,
+			answerMs, r == null ? "kept as converted" : r);
+		return new long[]{answered, answerMs};
 	}
 
 	/**

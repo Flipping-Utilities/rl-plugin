@@ -243,7 +243,7 @@ run before batching, except the long-held rows):
 | acc1 made from parts > 1 year, "Use each sure guess" | 7,937 (263 sure) | 113 | 150 | +27.2M | 24.5 s | 23.3 s |
 | acc1 made from parts > 1 year, leave | 7,937 | 7,937 | 0 | 0 | 69.0 s (835 s on 7,532 rows before the per-item rescan) | 48.3 s |
 | acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 47–59 s (55–228 s before) | 41–51 s (55–247 s before) |
-| acc1 long-held > 1 year, each answer | 1,062 | 1,062 | 0 | 0 / −2,180B (used up, gone) | 181–572 s ("Use each guess": 1,288 s before) | 189–485 s (before: not done after 19 min, or 2 h 10 min on an earlier run) |
+| acc1 long-held > 1 year, each answer | 1,062 | 1,062 | 0 | 0 / −2,180B (used up, gone) | 12–24 s (169–381 s before the fast bulk answers below) | 11–24 s (159–347 s) |
 | acc3 long-held > 1 year, each answer | 95 | 95 | 0 | 0 / −1.93B (used up, gone) | 0.8–1.1 s | 0.8–1.0 s |
 | acc2 made from parts, "Use each sure guess" | 1,648 (230 sure) | 35 | 195 | +6.96M | 0.7 s | 0.7 s |
 | acc3 made from parts > 1 year, "Use each sure guess" | 44 (29 sure) | 22 | 7 | −914K | 85 ms | 105 ms |
@@ -275,7 +275,64 @@ What is left per click is per engine command, not per decision: a bulk answer is
 each command publishes a snapshot that sorts every hot transaction of the profile (`LedgerEngine.publish`, ~70% of the
 samples on the 1,062-row group), and replays the item's journal, which keeps every earlier click's decisions and their
 reverts: on the 1,062-row group the 7 answers took 181, 197, 253, 292, 316, 322 and 572 s (check + apply, in click
-order). The long-held numbers above were measured while another real-data run shared the machine.
+order). The long-held numbers above were measured while another real-data run shared the machine. Both costs are gone
+since: see "Fast bulk answers" below.
+
+### Fast bulk answers (check once, write in slices)
+
+The largest long-held group used to take minutes per click. acc1's "long-held over 1 year" group has 1,062 rows. Each
+answer used to take 3 to 6 minutes, and so did its undo. Now each takes 12 to 24 s. The table shows every answer as
+the real-data run clicks them, each one undone before the next:
+
+| answer | before: check + apply | before: undo | now: check + apply | now: undo |
+|---|---:|---:|---:|---:|
+| Use each guess | 2 min 49 s | 2 min 39 s | 14.9 s | 14.9 s |
+| Investments | 2 min 58 s | 2 min 49 s | 16.2 s | 15.3 s |
+| Kept | 3 min 29 s | 3 min 30 s | 17.2 s | 15.8 s |
+| Used up | 4 min 2 s | 5 min 47 s | 19.7 s | 18.5 s |
+| Mark as gone: count as a loss | 5 min 55 s | 5 min 37 s | 20.5 s | 21.0 s |
+| Mark as gone: just close it | 6 min 21 s | 5 min 28 s | 23.5 s | 23.5 s |
+| Keep it as Flip stock | 5 min 31 s | 3 min 15 s | 12.1 s | 11.2 s |
+
+Every click still writes exactly what it previewed. No answer is refused, no units go missing, no profit becomes unknown,
+and every undo restores the exact ledger. "Before" is v2/main at af457158, measured on the same machine.
+
+Each answer here is slower than the one before it. The test answers and then undoes all seven on the same 1,062 items,
+so every round leaves its decisions and their reverts in those items' history, and the next round replays them. A
+first answer on the group is the 15 s case. The last two loss answers stay 1 to 4 s over 20 s in this back-to-back run.
+
+Where the time went, and what changed:
+
+- **Snapshots after each item (77 % of a click).** A bulk answer recalculated one component (usually one item) at a
+  time. After each one, the engine invalidated the whole profile's open-lot cache and its sorted list of recent
+  transactions, then published. Now a recalculation marks only its own items' lots as changed. Recent transactions stay
+  sorted as they come and go, a recalculated item's books and recent transactions are found through per-item indexes,
+  and a long write publishes at most every 0.5 s (or 4 times the last snapshot's cost) and at its end.
+- **Checked twice.** The click's check recalculated every group, then the apply recalculated every group again. Now
+  `LedgerEngine.prepare` keeps each group's recalculated component, and `commit` writes it as it is when nothing changed
+  since. Per-component change counters tell. Anything that did change (a trade on that item, a transfer linking an
+  account) is recalculated and checked again: written only when it has the same effect as what the check showed, else
+  left for a look ("changed since it was checked"). After 3 rounds it falls back to one locked check-and-write per group.
+- **Trades wait for at most one slice.** The ledger thread only reads a slice of groups' journal lines (about 40 ms) and
+  writes a slice of prepared groups at a time. The replay and the choices run on the caller's thread. A trade arriving
+  during a long answer is journaled and in the snapshot after at most one slice. `BulkWhileTradingTest`: a 20,000-trade
+  item whose single recalculation takes ~0.7–0.9 s, answered with 120 other items while trades arrive every few ms. The
+  worst trade waited 116–161 ms (budget 250 ms), every trade was journaled, and the end state equals doing it all in
+  sequence. Durability is unchanged: a trade counts once its journal line is appended and fsync'd.
+- **Bounded by a rebuild.** Each group's component is recalculated once (adopted by the write). A batch of groups reads
+  its items' journal lines in one pass over the months, as a rebuild does (`readTogether`, 16 groups at a time), instead
+  of one pass per item. An unindexed month is scanned once per batch, not once per item. So a bulk answer reads and
+  replays at most what a rebuild of those items would, plus one write per group.
+- **Smaller costs that grew with the profile.** Account clustering and item components now look only at the choices that
+  tie accounts or items, and gathering a component reads its items' choices through an index. A rebuilt component no
+  longer forces the whole stub-lot index to be rebuilt. A replay matches identical stored transactions directly, encoding
+  only the rest. Groups of dismissals only ("Keep it as Flip stock", "Leave unresolved") change nothing a ledger derives,
+  so they are journaled without a recalculation.
+
+Equality: `PreparedGroupsTest` (random histories, 30 seeds) checks that prepared groups equal one command per group and
+one line at a time, after the answer and after its undo, and that a rebuild and a reopen give 0 repairs. It also checks
+that facts arriving between the check and the write are taken in (a group is written exactly when its effect didn't
+change, and the end state equals the facts first, then the written groups).
 
 ## Lean backlog rows and the pass cache
 
@@ -357,6 +414,10 @@ use a scripted demo profile (`UnresolvedDemo`: made-up trades on the sample acco
 detectors and `UnresolvedSidebar`; the rest of the sidebar comes from the W5 sample data. States: Profit tile, list
 (high impact, then all), detail for a Kept missing buy (with "Always do this…" open), recipe, other account, long-held
 and reverse, Older than 2.0, the accept-sure toast, Resolved this month, and the History inline fix.
+
+`./gradlew renderMigration` renders the upgrade window's preview step with the old-stock row (285 px, synthetic numbers):
+`w4-14` decide later (the default), `w4-15` used up (only All time moves: each item's loss is dated at its last 1.x
+trade), `w4-16` keep as stock, `w4-17` keep the past (no row).
 
 ## Measurements (4 corpus files)
 

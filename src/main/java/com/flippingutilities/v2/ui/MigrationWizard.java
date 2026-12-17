@@ -4,6 +4,7 @@ import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.ui.components.ChipBar;
 import com.flippingutilities.v2.ui.components.FlatButton;
@@ -47,6 +48,12 @@ public final class MigrationWizard extends JPanel
 
 		void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn);
 
+		/** With the answer for items bought over a year ago never sold (recalculate only). */
+		default void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, OldStock.Answer oldStock)
+		{
+			apply(file, mode, carryIn);
+		}
+
 		void retry(String file);
 
 		long version();
@@ -66,6 +73,8 @@ public final class MigrationWizard extends JPanel
 	private int step = STEP_CHOOSE;
 	private MigrationMode mode;
 	private final Map<Integer, Pool> ticked = new LinkedHashMap<>();
+	/** The answer for items bought over a year ago never sold (recalculate; {@link OldStock}): decide later by default. */
+	private OldStock.Answer oldStock = OldStock.Answer.LATER;
 	/** Carry-in rows shown (newest first); a big history has over a thousand, too many to lay out in one frame. */
 	private int shown = CARRY_PAGE;
 
@@ -103,6 +112,7 @@ public final class MigrationWizard extends JPanel
 		step = STEP_CHOOSE;
 		mode = null;
 		ticked.clear();
+		oldStock = OldStock.Answer.LATER;
 		shown = CARRY_PAGE;
 		refresh(true);
 	}
@@ -279,7 +289,12 @@ public final class MigrationWizard extends JPanel
 		if (step == STEP_PREVIEW)
 		{
 			body.add(header("Preview" + UiFormat.DOT + "2 of " + steps));
-			body.add(previewTable(p));
+			OldStock.Answer old = mode == MigrationMode.RECALC ? oldStock : OldStock.Answer.LATER;
+			body.add(previewTable(p, old));
+			if (mode == MigrationMode.RECALC && p.getOldStock() != null)
+			{
+				body.add(oldStockRow(p.getOldStock()));
+			}
 			if (p.getMissingBuyQty() > 0)
 			{
 				Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
@@ -393,7 +408,29 @@ public final class MigrationWizard extends JPanel
 		return card;
 	}
 
-	private JComponent previewTable(MigrationPreview p)
+	/** One answer for the whole group of items bought over a year ago never sold (W4: answers at upgrade time). */
+	private JComponent oldStockRow(OldStock.Summary o)
+	{
+		Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
+		c.add(Txt.small("Bought over a year ago, never sold", Theme.ORANGE));
+		c.add(WrapText.small(UiFormat.qty(o.getItems()) + " items" + UiFormat.DOT + "cost " + UiFormat.gp(o.getCost())
+			+ ". Optional: answer for all of them now.", Theme.MUTED));
+		ChipBar<OldStock.Answer> chips = new ChipBar<OldStock.Answer>().add(OldStock.Answer.KEEP, "Keep as stock")
+			.add(OldStock.Answer.USED, "Used up").add(OldStock.Answer.LATER, "Decide later");
+		chips.setSelected(oldStock);
+		chips.onSelect(v ->
+		{
+			oldStock = v;
+			refresh(true);
+		});
+		c.add(chips);
+		c.add(WrapText.small(oldStock == OldStock.Answer.KEEP ? "They stay in Flip stock; you won't be asked about them."
+			: oldStock == OldStock.Answer.USED ? "Counted as a loss of " + UiFormat.gp(o.getCost()) + " at each item's last trade."
+			: "They wait in Unresolved › Older than 2.0.", Theme.LIGHT));
+		return c;
+	}
+
+	private JComponent previewTable(MigrationPreview p, OldStock.Answer old)
 	{
 		Stack t = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
 		t.add(Ui.row(Txt.small("", Theme.MUTED), Txt.small("v1", Theme.MUTED).right(), Txt.small("new", Theme.MUTED).reserve("-999.9M"), 6));
@@ -401,9 +438,10 @@ public final class MigrationWizard extends JPanel
 		{
 			boolean count = "Flips".equals(r.getLabel());
 			String v1 = count ? UiFormat.qty(r.getV1()) : UiFormat.gp(r.getV1());
-			String v2 = count ? UiFormat.qty(r.getV2()) : UiFormat.gp(r.getV2());
+			long n = p.v2With(r, old);
+			String v2 = count ? UiFormat.qty(n) : UiFormat.gp(n);
 			t.add(Ui.row(Txt.small(r.getLabel(), Theme.ORANGE), Txt.small(v1, Theme.TEXT).right(),
-				Txt.small(v2, count ? Theme.TEXT : Theme.profit(r.getV2())).reserve("-999.9M"), 6));
+				Txt.small(v2, count ? Theme.TEXT : Theme.profit(n)).reserve("-999.9M"), 6));
 		}
 		return t;
 	}
@@ -439,9 +477,10 @@ public final class MigrationWizard extends JPanel
 				}
 			}
 		}
-		model.apply(file, mode, carry);
+		model.apply(file, mode, carry, mode == MigrationMode.RECALC ? oldStock : OldStock.Answer.LATER);
 		step = STEP_CHOOSE;
 		ticked.clear();
+		oldStock = OldStock.Answer.LATER;
 		refresh(true);
 	}
 
@@ -506,6 +545,13 @@ public final class MigrationWizard extends JPanel
 	void showMore()
 	{
 		shown += CARRY_PAGE;
+		refresh(true);
+	}
+
+	/** For tests: a chip of the old-stock row. */
+	void answerOldStock(OldStock.Answer a)
+	{
+		oldStock = a;
 		refresh(true);
 	}
 

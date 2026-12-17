@@ -10,6 +10,7 @@ import com.flippingutilities.v2.migration.MigrationPolicy;
 import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.Migrator;
+import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -2612,7 +2613,8 @@ public final class V2Runtime implements AutoCloseable
 					@SuppressWarnings("unchecked")
 					Map<Integer, MigrationBuild.CarryIn> carry = (Map<Integer, MigrationBuild.CarryIn>) choice[1];
 					publish(f, statuses.get(f).withIds(hash, displayName).running(0, 0, 0));
-					convert(f, hash, displayName, (MigrationMode) choice[0], carry, baselines.computeIfAbsent(f, this::load), false);
+					convert(f, hash, displayName, (MigrationMode) choice[0], carry, (OldStock.Answer) choice[2],
+						baselines.computeIfAbsent(f, this::load), false);
 				}
 				catch (Throwable e)
 				{
@@ -2830,7 +2832,7 @@ public final class V2Runtime implements AutoCloseable
 					waitForLogin(file, name);
 					return;
 				}
-				convert(file, hash, name, MigrationMode.HYBRID, Collections.emptyMap(), base, true);
+				convert(file, hash, name, MigrationMode.HYBRID, Collections.emptyMap(), OldStock.Answer.LATER, base, true);
 				return;
 			}
 			MigrationPreview preview = null;
@@ -2849,7 +2851,7 @@ public final class V2Runtime implements AutoCloseable
 				waitForLogin(file, name);
 				return;
 			}
-			convert(file, hash, name, MigrationMode.RECALC, Collections.emptyMap(), base, true);
+			convert(file, hash, name, MigrationMode.RECALC, Collections.emptyMap(), OldStock.Answer.LATER, base, true);
 		}
 		catch (Throwable e)
 		{
@@ -2901,7 +2903,7 @@ public final class V2Runtime implements AutoCloseable
 				PeriodTotals all = e.totals(0, Long.MAX_VALUE, null).join();
 				PeriodTotals d90 = e.totals(at - 90 * Migrator.DAY_MS, at + 1, null).join();
 				PeriodTotals d30 = e.totals(at - 30 * Migrator.DAY_MS, at + 1, null).join();
-				return MigrationPreview.of(base, all, d90, d30);
+				return MigrationPreview.of(base, all, d90, d30, OldStock.summary(e.snapshot(), scratch, options.now()));
 			}
 			finally
 			{
@@ -2926,7 +2928,7 @@ public final class V2Runtime implements AutoCloseable
 	 * then the engine takes the account in (ledger thread) and offers held meanwhile are observed.
 	 */
 	private void convert(String file, String hash, String name, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
-		Migrator.Baseline base, boolean auto) throws Exception
+		OldStock.Answer oldStock, Migrator.Baseline base, boolean auto) throws Exception
 	{
 		long orders = base.getResult().getOrders();
 		synchronized (roleLock)
@@ -2970,7 +2972,7 @@ public final class V2Runtime implements AutoCloseable
 			});
 			Migrator.Outcome o = Migrator.migrate(profile, file, hash, name, host.game(), mode, carry, cutover,
 				host.gson(), b, auto, n -> publish(file, statuses.get(file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)),
-					n, orders)));
+					n, orders)), true, oldStock);
 			publish(file, statuses.get(file).running(0.95, orders, orders));
 			onLedger(() ->
 			{
@@ -3065,6 +3067,13 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry)
 	{
+		apply(file, mode, carry, OldStock.Answer.LATER);
+	}
+
+	/** @param oldStock the answer for items bought over a year ago never sold (recalculate only; {@link OldStock}) */
+	public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry, OldStock.Answer oldStock)
+	{
+		OldStock.Answer old = oldStock == null ? OldStock.Answer.LATER : oldStock;
 		MigrationStatus s = statuses.get(file);
 		if (s == null || (s.getState() != MigrationStatus.State.WIZARD && s.getState() != MigrationStatus.State.FAILED))
 		{
@@ -3079,12 +3088,12 @@ public final class V2Runtime implements AutoCloseable
 			{
 				if (hash == null)
 				{
-					pendingChoices.put(file, new Object[]{mode, c});
+					pendingChoices.put(file, new Object[]{mode, c, old});
 					waitForLogin(file, s.getDisplayName());
 					return;
 				}
 				Migrator.Baseline base = baselines.computeIfAbsent(file, this::load);
-				convert(file, hash, s.getDisplayName(), mode, c, base, false);
+				convert(file, hash, s.getDisplayName(), mode, c, old, base, false);
 			}
 			catch (Throwable e)
 			{

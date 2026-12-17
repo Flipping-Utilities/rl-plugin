@@ -65,8 +65,40 @@ public final class Guesses
 
 	public static DecisionRecord writeoff(String account, int item, String lotRef, long from, long to, WriteoffMode mode, String why)
 	{
+		return writeoff(account, item, lotRef, from, to, mode, why, 0);
+	}
+
+	/**
+	 * @param at when the write-off happened (its transaction's time), 0 = when it is answered. Old stock "used up" is
+	 *           dated when it was bought, so a loss of long ago doesn't land in this month's profit.
+	 */
+	public static DecisionRecord writeoff(String account, int item, String lotRef, long from, long to, WriteoffMode mode, String why,
+		long at)
+	{
 		return DecisionRecord.builder().id(PLACEHOLDER).account(account).type(DecisionType.ANSWER).op(DecisionOp.WRITEOFF)
-			.ref(lotRef).from(from).to(to).writeoffMode(mode).reason(why).itemId(item).build();
+			.ref(lotRef).from(from).to(to).writeoffMode(mode).reason(why).itemId(item).madeAt(at).build();
+	}
+
+	/** When old stock was bought, for a write-off dated then (units are free in their pool from this time). */
+	public static long boughtAt(com.flippingutilities.v2.ledger.Ledger.OpenUnits u)
+	{
+		return Math.max(u.availableAt, u.orderTime);
+	}
+
+	/**
+	 * When old stock "used up" is dated: at the item's last 1.x trade (its last sale or newest buy before
+	 * {@code until}, the end of 1.x data; null = no bound), never before the lot was bought. Dated at each lot's own buy,
+	 * every lot would recalculate the item's history from that time (~100 ms an item on a 25k-line file); dated at the
+	 * item's last trade, nothing comes after it to recalculate, and the loss still lands in the past, not this month.
+	 */
+	public static long usedUpAt(com.flippingutilities.v2.ledger.Ledger.OpenUnits u, Long lastFactAt, Long until)
+	{
+		long t = lastFactAt == null ? boughtAt(u) : lastFactAt;
+		if (until != null)
+		{
+			t = Math.min(t, until);
+		}
+		return Math.max(boughtAt(u), t);
 	}
 
 	public static DecisionRecord deleteTrade(String account, int item, String tradeId)
