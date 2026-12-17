@@ -22,6 +22,7 @@ import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxState;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.AccountScope;
+import java.io.IOException;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -103,6 +104,12 @@ public final class UnresolvedService implements AutoCloseable
 		/** Bulk answers above this many suggestions run in the background. */
 		@Builder.Default
 		int backgroundBulk = 200;
+		/** Where phase 1's results are kept between starts ({@link PassCache}); null: every start scans every item. */
+		@Builder.Default
+		PassCache.Store passCache = null;
+		/** The detectors' version the pass cache is kept under ({@link Det#VERSION}; tests change it). */
+		@Builder.Default
+		int detectorVersion = Det.VERSION;
 	}
 
 	/** What the views read: active suggestions (dismissed ones filtered out) and how the last pass went. */
@@ -197,8 +204,24 @@ public final class UnresolvedService implements AutoCloseable
 	// ------------------------------------------------------------------ detector-thread state
 	private final Map<String, List<Suggestion>> phase1 = new HashMap<>();
 	private List<Suggestion> phase2 = Collections.emptyList();
-	/** Phase 1's claims as of the last phase 2 (any thread: {@link #full} rescans a stale suggestion with them). */
-	private volatile List<Suggestion.Claim> lastClaims = Collections.emptyList();
+	/** Phase 1's claims, summed, as of the last phase 2 (any thread: {@link #full} rescans a stale suggestion with them). */
+	private volatile Detectors.ClaimTotals lastClaims = new Detectors.ClaimTotals();
+	/** Shares the strings of lean backlog rows. */
+	private final Suggestion.Interner interner = new Suggestion.Interner();
+	/** Full forms rebuilt lately (detail, preview, answer of a lean row), by key, valid for one ledger snapshot. */
+	private final Map<String, Object[]> fullMemo = new LinkedHashMap<String, Object[]>(16, 0.75f, true)
+	{
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, Object[]> e)
+		{
+			return size() > 16;
+		}
+	};
+	/** How the last full pass went with the pass cache (measurements, logs). */
+	@Getter
+	private volatile PassStats passStats = PassStats.NONE;
+	/** Items the last full pass scanned (not taken from the pass cache), on any account (tests). */
+	final java.util.BitSet lastScanned = new java.util.BitSet();
 	/** Shared with the Detectors built off the detector thread to get deferred records back ({@link #full}). */
 	private final Map<String, Long> legacyUntil = new ConcurrentHashMap<>();
 	/** Per account+item signatures as of the last pass (immutable once published: any thread may read it). */
@@ -214,6 +237,8 @@ public final class UnresolvedService implements AutoCloseable
 	// ------------------------------------------------------------------ engine checks of sure guesses (lazy for the backlog)
 	/** Engine checks by suggestion key; one is used while the ledger is unchanged for every item it depends on. */
 	private final Map<String, Checked> checks = new ConcurrentHashMap<>();
+	/** Broken-order removal previews by account, then {@link #removalId} ({@link #removal}); kept in the pass cache. */
+	private final Map<String, Map<String, PassCache.Removal>> removalCache = new ConcurrentHashMap<>();
 	/** Keys the background checker tried since the last pass (each unchecked guess is tried once per pass). */
 	private final Set<String> tried = ConcurrentHashMap.newKeySet();
 	private final AtomicBoolean checking = new AtomicBoolean();
@@ -231,6 +256,9 @@ public final class UnresolvedService implements AutoCloseable
 	long producedSkipped;
 	long loads;
 	long loadMicros;
+	/** Measurements: engine previews of broken-order removals. */
+	long removals;
+	long removalMicros;
 
 	public UnresolvedService(LedgerEngine engine, Options options)
 	{
@@ -314,33 +342,351 @@ public final class UnresolvedService implements AutoCloseable
 
 	// ================================================================== scans
 
+	/** How a full pass went: items, how many came from the pass cache, loads, time. */
+	@Value
+	public static class PassStats
+	{
+		public static final PassStats NONE = new PassStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null);
+		long ms;
+		int items;
+		/** Account+items whose phase-1 result came from the pass cache. */
+		int cached;
+		int scanned;
+		long loads;
+		long loadMs;
+		/** Engine previews of broken-order removals (each rebuilds the item's component on the ledger thread). */
+		long removals;
+		long removalMs;
+		/** Reading the cache files and the journal tails, and writing the cache. */
+		long cacheReadMs;
+		long cacheWriteMs;
+		/** Why the cache wasn't used at all (null when it was, or when there is none). */
+		String cacheMiss;
+	}
+
 	/** Runs a full pass now (on the caller's thread): every item with activity or holdings on every account. */
 	public void fullPass()
 	{
 		long t0 = System.nanoTime();
-		LedgerSnapshot snap = engine.snapshot();
+		long loads0 = loads, loadMicros0 = loadMicros, removals0 = removals, removalMicros0 = removalMicros;
+		CacheRun run = opt.getPassCache() == null ? null : openCache(opt.getPassCache());
+		long readNs = System.nanoTime() - t0;
+		// with a cache, every line the journal tails counted as seen is in the snapshot the pass reads
+		LedgerSnapshot snap = run == null ? engine.snapshot() : afterPending();
 		Map<String, Set<Integer>> items = allItems(snap);
-		Detectors d = detectors(snap);
+		PassCache.Lookups lookups = run == null ? null : new PassCache.Lookups();
+		Detectors d = detectors(snap, lookups, run == null ? opt.getClock().getAsLong() : run.now);
 		phase1.clear();
-		int n = 0;
+		interner.clear();
+		synchronized (fullMemo)
+		{
+			fullMemo.clear();
+		}
+		int n = 0, cached = 0;
+		lastScanned.clear();
+		Map<String, List<PassCache.Entry>> keep = run == null ? null : new TreeMap<>();
 		for (Map.Entry<String, Set<Integer>> e : items.entrySet())
 		{
+			String account = e.getKey();
 			for (int item : e.getValue())
 			{
-				phase1.put(e.getKey() + "|" + item, slim(scan(d, snap, e.getKey(), item)));
+				List<Suggestion> found = null;
+				PassCache.Entry kept = run == null ? null : run.valid(account, item, snap);
+				if (kept != null)
+				{
+					found = kept.rows;
+					kept.legacy.forEach((a, t) -> legacyUntil.merge(a, t, Math::max));
+					cached++;
+				}
+				else
+				{
+					if (lookups != null)
+					{
+						lookups.clear();
+					}
+					long errors = scanErrors;
+					lastScanned.set(item);
+					List<Suggestion> raw = scan(d, snap, account, item);
+					found = compact(raw);
+					if (run != null && errors == scanErrors && cacheable(raw))
+					{
+						kept = new PassCache.Entry(item, run.signature(snap, item), lookups.copy(),
+							lookups.digest(opt.getItemNames(), opt.getAccountNames(), opt.getPrices(), run.now), new TreeMap<>(d.scanLegacy), found);
+					}
+				}
+				if (kept != null)
+				{
+					keep.computeIfAbsent(account, k -> new ArrayList<>()).add(kept);
+				}
+				phase1.put(account + "|" + item, found);
 				n++;
 			}
 		}
-		signatures = signatures(snap);
 		Set<String> keys = new HashSet<>();
 		phase1.values().forEach(l -> l.forEach(s -> keys.add(checkId(s))));
 		checks.keySet().retainAll(keys);
+		Set<String> removalIds = new HashSet<>();
+		phase1.values().forEach(l -> l.forEach(s -> removalIds.add(removalId(s))));
+		removalCache.values().forEach(m -> m.keySet().retainAll(removalIds));
+		long writeNs = 0;
+		if (run != null)
+		{
+			long w0 = System.nanoTime();
+			run.write(keep, items.keySet());
+			writeNs = System.nanoTime() - w0;
+		}
+		signatures = signatures(snap);
 		phase2(d);
 		fullDone = true;
 		fullMs = (System.nanoTime() - t0) / 1_000_000;
 		fullItems = n;
+		passStats = new PassStats(fullMs, n, cached, n - cached, loads - loads0, (loadMicros - loadMicros0) / 1000,
+			removals - removals0, (removalMicros - removalMicros0) / 1000, readNs / 1_000_000,
+			writeNs / 1_000_000, run == null ? null : run.miss);
+		if (run != null)
+		{
+			log.debug("unresolved first pass: {}", passStats);
+		}
 		collect(d);
 		publish(snap);
+	}
+
+	/** The engine's snapshot once every command queued before this call has run (and published). */
+	private LedgerSnapshot afterPending()
+	{
+		try
+		{
+			engine.submit(() -> null).join();
+		}
+		catch (CompletionException | IllegalStateException e)
+		{
+			// a closed engine: the snapshot as it is
+		}
+		return engine.snapshot();
+	}
+
+	/** True when an item's phase-1 result may be kept between starts: pre-2.0 rows only, and no broken-order row. */
+	static boolean cacheable(List<Suggestion> raw)
+	{
+		for (Suggestion s : raw)
+		{
+			if (s.isLive() || Det.BROKEN.equals(s.getDetector()))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// ================================================================== the pass cache
+
+	/** One full pass's use of the {@link PassCache}: the files read, what arrived since, and the write after the pass. */
+	private final class CacheRun
+	{
+		final PassCache.Store store;
+		final List<String> accounts;
+		final long global;
+		final Map<String, Map<Integer, PassCache.Entry>> entries = new HashMap<>();
+		final Map<String, Map<String, PassCache.Removal>> removals = new HashMap<>();
+		final Map<String, PassCache.Check> checks = new HashMap<>();
+		final long now = opt.getClock().getAsLong();
+		PassCache.Changes changes;
+		/** Why nothing kept was used (null when the files were used). */
+		String miss;
+
+		CacheRun(PassCache.Store store, List<String> accounts, long global)
+		{
+			this.store = store;
+			this.accounts = accounts;
+			this.global = global;
+		}
+
+		/** A kept result for this account+item still valid against {@code snap}, or null. */
+		PassCache.Entry valid(String account, int item, LedgerSnapshot snap)
+		{
+			Map<Integer, PassCache.Entry> m = entries.get(account);
+			PassCache.Entry e = m == null ? null : m.remove(item);
+			if (e == null || changes.everything || changed(item) || e.signature != signature(snap, item))
+			{
+				return null;
+			}
+			return e.lookupDigest == e.lookups.digest(opt.getItemNames(), opt.getAccountNames(), opt.getPrices(), now) ? e : null;
+		}
+
+		private boolean changed(int item)
+		{
+			if (changes.items.contains(item))
+			{
+				return true;
+			}
+			if (opt.getRecipes() != null)
+			{
+				for (int in : opt.getRecipes().inputsOf(item))
+				{
+					if (changes.items.contains(in))
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		/** The item's state on every account in the snapshot, and its recipe inputs': what phase 1 read of it. */
+		long signature(LedgerSnapshot snap, int item)
+		{
+			long h = itemSignature(snap, item, PassCache.mix(17, item));
+			if (opt.getRecipes() != null)
+			{
+				List<Integer> ins = opt.getRecipes().inputsOf(item);
+				Collections.sort(ins);
+				for (int in : ins)
+				{
+					h = itemSignature(snap, in, PassCache.mix(h, in));
+				}
+			}
+			return h;
+		}
+
+		private long itemSignature(LedgerSnapshot snap, int item, long h)
+		{
+			for (String a : accounts)
+			{
+				Long v = UnresolvedService.signature(snap, a, item);
+				h = PassCache.mix(h, v == null ? 0x5bd1e995L : v);
+			}
+			return h;
+		}
+
+		/** The cached checks of the account's suggestions in phase 1. */
+		private Map<String, PassCache.Check> checksOf(String account)
+		{
+			Map<String, PassCache.Check> out = new TreeMap<>();
+			phase1.forEach((k, rows) ->
+			{
+				if (k.startsWith(account + "|"))
+				{
+					for (Suggestion s : rows)
+					{
+						String id = checkId(s);
+						Checked c = UnresolvedService.this.checks.get(id);
+						if (c != null)
+						{
+							out.put(id, c.toCache());
+						}
+					}
+				}
+			});
+			return out;
+		}
+
+		/** Writes every account's file (writer only), with the tails read before the pass. */
+		void write(Map<String, List<PassCache.Entry>> keep, Set<String> scanned)
+		{
+			if (!store.writer() || changes == null || !accounts.containsAll(scanned))
+			{
+				return;
+			}
+			for (String a : accounts)
+			{
+				PassCache.Tail tail = changes.tails.get(a);
+				if (tail == null)
+				{
+					continue;
+				}
+				try
+				{
+					store.write(a, PassCache.encode(global, tail, keep.getOrDefault(a, Collections.emptyList()),
+						new TreeMap<>(removalCache.getOrDefault(a, Collections.emptyMap())), checksOf(a)));
+				}
+				catch (IOException | RuntimeException e)
+				{
+					log.debug("unresolved: couldn't save the pass cache of {}: {}", a, e.toString());
+					return;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Reads the pass cache files and what arrived in the journals since they were written, before the pass's snapshot.
+	 * Every account needs its file under the same {@link #globalSignature}, or nothing kept is used (the tails of all
+	 * accounts bound what changed since).
+	 */
+	private CacheRun openCache(PassCache.Store store)
+	{
+		LedgerSnapshot before = engine.snapshot();
+		List<String> accounts = new ArrayList<>(allItems(before).keySet());
+		CacheRun run;
+		try
+		{
+			run = new CacheRun(store, accounts, globalSignature(accounts, PassCache.profileDigest(store.journal())));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("unresolved: pass cache unusable: {}", e.toString());
+			return null;
+		}
+		Map<String, PassCache.Tail> since = new HashMap<>();
+		for (String a : accounts)
+		{
+			try
+			{
+				byte[] b = store.read(a);
+				PassCache.Loaded l = b == null ? null : PassCache.decode(b, interner);
+				if (l == null || l.global != run.global)
+				{
+					run.miss = b == null ? "no cache file for an account" : l == null ? "unreadable cache file" : "cache made under other settings";
+					break;
+				}
+				since.put(a, l.tail);
+				run.entries.put(a, l.entries);
+				run.removals.put(a, l.removals);
+				run.checks.putAll(l.checks);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				run.miss = "unreadable cache file (" + e.getClass().getSimpleName() + ")";
+				break;
+			}
+		}
+		if (run.miss != null)
+		{
+			since.clear();
+			run.entries.clear();
+		}
+		else
+		{
+			run.removals.forEach((a, m) -> removalCache.computeIfAbsent(a, k -> new ConcurrentHashMap<>()).putAll(m));
+			run.checks.forEach((id, c) -> checks.putIfAbsent(id, new Checked(c)));
+		}
+		try
+		{
+			run.changes = PassCache.changes(store.journal(), accounts, since, run.now);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("unresolved: couldn't read the journals' tails: {}", e.toString());
+			return null;
+		}
+		if (run.changes.everything && run.miss == null)
+		{
+			run.miss = "a standing rule arrived";
+		}
+		return run;
+	}
+
+	/** What every kept result depends on: format, detector version, catalog, accounts, groups, time zone. */
+	private long globalSignature(List<String> accounts, long profileDigest)
+	{
+		long h = PassCache.mix(PassCache.mix(17, PassCache.FORMAT), opt.getDetectorVersion());
+		h = PassCache.mix(h, opt.getRecipes() == null ? -1 : opt.getRecipes().digest());
+		h = PassCache.mix(h, opt.getZone().getId());
+		for (String a : accounts)
+		{
+			h = PassCache.mix(h, a);
+		}
+		return PassCache.mix(h, profileDigest);
 	}
 
 	private void collect(Detectors d)
@@ -413,7 +759,7 @@ public final class UnresolvedService implements AutoCloseable
 				String k = e.getKey() + "|" + item;
 				if (e.getValue().contains(item))
 				{
-					phase1.put(k, slim(scan(d, snap, e.getKey(), item)));
+					phase1.put(k, compact(scan(d, snap, e.getKey(), item)));
 				}
 				else
 				{
@@ -436,30 +782,19 @@ public final class UnresolvedService implements AutoCloseable
 	}
 
 	/**
-	 * Pre-2.0 backlog suggestions are listed and counted, rarely answered one by one: their choices are kept without
-	 * the records an answer writes (a large history has thousands, with several decisions per lot: W3 measured 34 MB
-	 * of suggestions on the largest corpus history). {@link #full} rescans the item when an answer needs them.
-	 * Suggestions of the 2.0 era keep everything.
+	 * Pre-2.0 backlog suggestions are listed and counted, rarely answered one by one: they are kept in their lean form
+	 * ({@link Suggestion#lean}: the numbers, the short guess text, choice ids and profit changes; no texts, rules or
+	 * records). A large history has thousands: W3 measured 34 MB with records and ~15 MB without on the largest corpus
+	 * history. {@link #full} rescans the item when a detail, a preview or an answer needs the rest. Suggestions of the
+	 * 2.0 era and broken-order rows (previewed during the scan) keep everything.
 	 */
-	static List<Suggestion> slim(List<Suggestion> found)
+	List<Suggestion> compact(List<Suggestion> found)
 	{
 		List<Suggestion> out = null;
 		for (int i = 0; i < found.size(); i++)
 		{
 			Suggestion s = found.get(i);
-			if (s.isLive())
-			{
-				continue;
-			}
-			List<Choice> choices = new ArrayList<>(s.getChoices().size());
-			boolean changed = false;
-			for (Choice c : s.getChoices())
-			{
-				Choice d = c.deferRecords();
-				changed |= d != c;
-				choices.add(d);
-			}
-			if (!changed)
+			if (s.isLive() || s.isLean() || Det.BROKEN.equals(s.getDetector()))
 			{
 				continue;
 			}
@@ -467,14 +802,16 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				out = new ArrayList<>(found);
 			}
-			out.set(i, s.toBuilder().clearChoices().choices(choices).build());
+			out.set(i, Suggestion.lean(s, interner));
 		}
 		return out == null ? found : out;
 	}
 
 	/**
-	 * The suggestion with the records of every choice: a slimmed backlog suggestion is found again by rescanning its
-	 * item against the current ledger. Null when the rescan no longer finds it (the ledger changed since the view).
+	 * The suggestion with the records of every choice: a lean backlog suggestion is found again by rescanning its item
+	 * against the current ledger (the detector's output: no engine check applied). Null when the rescan no longer finds
+	 * it (the ledger changed since the view). Kept for one ledger snapshot, so a detail, its preview and the answer
+	 * rescan once.
 	 */
 	Suggestion full(Suggestion s)
 	{
@@ -482,7 +819,7 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return s;
 		}
-		return full(s, detectors(engine.snapshot()), null);
+		return s.isLean() ? rescanned(s) : full(s, detectors(engine.snapshot()), null, false);
 	}
 
 	/**
@@ -491,7 +828,13 @@ public final class UnresolvedService implements AutoCloseable
 	 */
 	private Suggestion full(Suggestion s, Detectors d, Map<String, Map<String, Suggestion>> memo)
 	{
-		if (s == null || s.getChoices().stream().noneMatch(Choice::isDeferred))
+		return full(s, d, memo, false);
+	}
+
+	/** {@link #full(Suggestion, Detectors, Map)}; {@code force}: rescan even when no choice lacks its records (the detail texts). */
+	private Suggestion full(Suggestion s, Detectors d, Map<String, Map<String, Suggestion>> memo, boolean force)
+	{
+		if (s == null || !force && s.getChoices().stream().noneMatch(Choice::isDeferred))
 		{
 			return s;
 		}
@@ -506,23 +849,29 @@ public final class UnresolvedService implements AutoCloseable
 			for (Suggestion x : again)
 			{
 				byKey.putIfAbsent(x.getKey(), x);
+				if (detectorSure(x))
+				{
+					// one sale can get two suggestions under one key: a checked row is matched by its check id
+					byKey.putIfAbsent(checkId(x), x);
+				}
 			}
 			if (memo != null)
 			{
 				memo.put(scan, byKey);
 			}
 		}
-		return byKey.get(s.getKey());
+		Suggestion f = s.getCheckId() == null ? null : byKey.get(s.getCheckId());
+		return f != null ? f : byKey.get(s.getKey());
 	}
 
 	private void phase2(Detectors d)
 	{
-		List<Suggestion.Claim> claims = Collections.unmodifiableList(claims());
+		Detectors.ClaimTotals claims = claims();
 		lastClaims = claims;
 		tried.clear();
 		try
 		{
-			phase2 = slim(d.stale(claims));
+			phase2 = compact(d.stale(claims, null, null));
 		}
 		catch (RuntimeException e)
 		{
@@ -533,14 +882,14 @@ public final class UnresolvedService implements AutoCloseable
 	}
 
 	/** What phase 1's suggestions claim (units the stale detector leaves to them). */
-	private List<Suggestion.Claim> claims()
+	private Detectors.ClaimTotals claims()
 	{
-		List<Suggestion.Claim> claims = new ArrayList<>();
+		Detectors.ClaimTotals claims = new Detectors.ClaimTotals();
 		for (List<Suggestion> l : phase1.values())
 		{
 			for (Suggestion s : l)
 			{
-				claims.addAll(s.getClaims());
+				s.getClaims().forEach(claims::add);
 			}
 		}
 		return claims;
@@ -606,7 +955,7 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				out = new ArrayList<>(found);
 			}
-			out.set(i, removal(s));
+			out.set(i, removal(s, snap));
 		}
 		return out == null ? found : out;
 	}
@@ -614,7 +963,7 @@ public final class UnresolvedService implements AutoCloseable
 	/** A recipe or decant guess the detector rates sure, as the detector made it (not checked, not provisional yet). */
 	static boolean detectorSure(Suggestion s)
 	{
-		return s.guess() != null && !s.isUnchecked() && Det.bulkSure(s.getDetector()) && s.getRecord().getConfidence() == Confidence.SURE;
+		return !s.isUnchecked() && Det.bulkSure(s.getDetector()) && s.recordConfidence() == Confidence.SURE && s.hasGuess();
 	}
 
 	/**
@@ -627,7 +976,7 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return s.getCheckId();
 		}
-		return s.guess() == null ? s.getKey() : s.getKey() + "#" + s.guess().getProfitDelta() + "#" + s.getUncovered();
+		return !s.hasGuess() ? s.getKey() : s.getKey() + "#" + s.estimate() + "#" + s.getUncovered();
 	}
 
 	/** Ids for records that are only previewed (never applied), so previews don't use up the real id source. */
@@ -667,6 +1016,23 @@ public final class UnresolvedService implements AutoCloseable
 			this.problem = problem;
 		}
 
+		/** A check read from the pass cache. */
+		Checked(PassCache.Check c)
+		{
+			this.deps = c.deps;
+			this.fingerprint = c.fingerprint;
+			this.estimate = c.estimate;
+			this.uncovered = c.uncovered;
+			this.previewDelta = c.previewDelta;
+			this.unresolvedQtyDelta = c.unresolvedQtyDelta;
+			this.problem = c.problem;
+		}
+
+		PassCache.Check toCache()
+		{
+			return new PassCache.Check(deps, fingerprint, estimate, uncovered, previewDelta, unresolvedQtyDelta, problem);
+		}
+
 		/** Still what the ledger in {@code snap} would give (its items unchanged since the check). */
 		boolean holds(LedgerSnapshot snap)
 		{
@@ -688,7 +1054,7 @@ public final class UnresolvedService implements AutoCloseable
 	/** True when a cached check still holds for this suggestion, judged by the signatures {@code sig} gives. */
 	private static boolean valid(Checked c, Suggestion s, Function<String, Long> sig)
 	{
-		return c != null && java.util.Objects.equals(c.estimate, s.guess().getProfitDelta()) && c.uncovered == s.getUncovered()
+		return c != null && java.util.Objects.equals(c.estimate, s.estimate()) && c.uncovered == s.getUncovered()
 			&& c.fingerprint == fingerprint(c.deps, sig);
 	}
 
@@ -775,7 +1141,13 @@ public final class UnresolvedService implements AutoCloseable
 		}
 		String id = checkId(s);
 		Checked c = checks.get(id);
-		return (valid(c, s, sigs::get) ? applyCheck(s, c) : provisional(s)).toBuilder().checkId(id).build();
+		boolean ok = valid(c, s, sigs::get);
+		if (s.isLean())
+		{
+			return ok ? s.withCheckState(c.problem == null ? Confidence.SURE : Confidence.LIKELY, false, c.previewDelta, true)
+				: s.withCheckState(Confidence.LIKELY, true, null, true);
+		}
+		return (ok ? applyCheck(s, c) : provisional(s)).toBuilder().checkId(id).build();
 	}
 
 	/** Not checked yet: likely, never sure, until the engine says so. */
@@ -804,34 +1176,66 @@ public final class UnresolvedService implements AutoCloseable
 	/**
 	 * "Remove the extra order", previewed (review M25): the row shows the real profit change, and when the order was used
 	 * by a sale (removing it leaves that sale without a buy) it isn't a likely double count any more.
+	 * <p>
+	 * One preview rebuilds the order's engine component and can take seconds on a large one, so its result is kept
+	 * ({@link #removalCache}, saved in the pass cache) while the component's items keep the signatures they had in the
+	 * snapshot the scan read (as {@link Checked}).
 	 */
-	private Suggestion removal(Suggestion s)
+	private Suggestion removal(Suggestion s, LedgerSnapshot snap)
 	{
 		Choice g = s.guess();
-		Plan p = plan(s, g.getId(), null, Origin.BULK, false, previewIds(s.getKey()));
-		if (p.getError() != null)
+		String id = removalId(s);
+		Map<String, PassCache.Removal> kept = removalCache.computeIfAbsent(s.getAccount(), k -> new ConcurrentHashMap<>());
+		PassCache.Removal r = kept.get(id);
+		if (r == null || r.fingerprint != fingerprint(r.deps, k -> signature(snap, k)))
 		{
-			return s;
+			Plan p = plan(s, g.getId(), null, Origin.BULK, false, previewIds(s.getKey()));
+			if (p.getError() != null)
+			{
+				return s;
+			}
+			removals++;
+			long r0 = System.nanoTime();
+			Preview pv;
+			try
+			{
+				pv = engine.previewAll(p.getAccount(), p.getRecords(), p.getItems()).join();
+			}
+			catch (CompletionException | IllegalStateException e)
+			{
+				return s;
+			}
+			finally
+			{
+				removalMicros += (System.nanoTime() - r0) / 1000;
+			}
+			String[] deps = deps(snap, s.getAccount(), p.getItems());
+			r = new PassCache.Removal(deps, fingerprint(deps, k -> signature(snap, k)), pv.getProfitDelta(), pv.getUnresolvedQtyDelta());
+			kept.put(id, r);
 		}
-		Preview pv;
-		try
-		{
-			pv = engine.previewAll(p.getAccount(), p.getRecords(), p.getItems()).join();
-		}
-		catch (CompletionException | IllegalStateException e)
-		{
-			return s;
-		}
+		return removed(s, r.profitDelta, r.unresolvedQtyDelta);
+	}
+
+	/** A removal preview's id: the suggestion's key and unpaired units (its estimate is what the preview replaces). */
+	static String removalId(Suggestion s)
+	{
+		return s.getKey() + "#" + s.getUncovered();
+	}
+
+	/** The broken-order suggestion with its removal's previewed profit change and missing-buy units. */
+	private static Suggestion removed(Suggestion s, long profitDelta, long unresolvedQtyDelta)
+	{
+		Choice g = s.guess();
 		String extra = "counted once instead of twice";
-		Choice ng = g.toBuilder().profitDelta(pv.getProfitDelta()).effect(Detectors.effectText(pv.getProfitDelta(), extra)).build();
+		Choice ng = g.toBuilder().profitDelta(profitDelta).effect(Detectors.effectText(profitDelta, extra)).build();
 		List<Choice> choices = new ArrayList<>(s.getChoices());
 		choices.set(choices.indexOf(g), ng);
 		Suggestion.SuggestionBuilder b = s.toBuilder().clearChoices().choices(choices);
-		if (pv.getUnresolvedQtyDelta() > 0)
+		if (unresolvedQtyDelta > 0)
 		{
 			b.record(s.getRecord().toBuilder().confidence(Confidence.MAYBE).build())
 				.whatWeSaw(s.getWhatWeSaw() + " But a sale used this order: removing it leaves "
-					+ UiFormat.qty(pv.getUnresolvedQtyDelta()) + " sold without a buy, so it may be a real second order.");
+					+ UiFormat.qty(unresolvedQtyDelta) + " sold without a buy, so it may be a real second order.");
 		}
 		return b.build();
 	}
@@ -924,6 +1328,33 @@ public final class UnresolvedService implements AutoCloseable
 
 	private Detectors detectors(LedgerSnapshot snap)
 	{
+		return detectors(snap, null, opt.getClock().getAsLong());
+	}
+
+	/** Detectors over {@code snap}; with {@code lookups}, the names and prices they read are recorded there (pass cache). */
+	private Detectors detectors(LedgerSnapshot snap, PassCache.Lookups lookups, long now)
+	{
+		IntFunction<String> names = opt.getItemNames();
+		Function<String, String> accountNames = opt.getAccountNames();
+		PriceSource prices = opt.getPrices();
+		if (lookups != null)
+		{
+			IntFunction<String> n0 = names;
+			Function<String, String> a0 = accountNames;
+			PriceSource p0 = prices == null ? PriceSource.NONE : prices;
+			names = i -> {
+				lookups.names.add(i);
+				return n0.apply(i);
+			};
+			accountNames = a -> {
+				lookups.accounts.add(a);
+				return a0.apply(a);
+			};
+			prices = (i, at) -> {
+				lookups.prices.add(i);
+				return p0.unitValue(i, at);
+			};
+		}
 		Map<String, ItemFacts> cache = new LinkedHashMap<String, ItemFacts>(64, 0.75f, true)
 		{
 			@Override
@@ -933,8 +1364,7 @@ public final class UnresolvedService implements AutoCloseable
 			}
 		};
 		Detectors.ItemSource src = (account, item) -> cache.computeIfAbsent(account + "|" + item, k -> load(account, item));
-		return new Detectors(snap, opt.getClock().getAsLong(), opt.getRecipes(), src, opt.getItemNames(), opt.getAccountNames(),
-			opt.getPrices(), opt.getLimits(), opt.getZone(), legacyUntil);
+		return new Detectors(snap, now, opt.getRecipes(), src, names, accountNames, prices, opt.getLimits(), opt.getZone(), legacyUntil);
 	}
 
 	private ItemFacts load(String account, int item)
@@ -982,8 +1412,12 @@ public final class UnresolvedService implements AutoCloseable
 	static Long signature(LedgerSnapshot snap, String key)
 	{
 		int bar = key.indexOf('|');
-		String a = key.substring(0, bar);
-		Integer item = Integer.valueOf(key.substring(bar + 1));
+		return signature(snap, key.substring(0, bar), Integer.parseInt(key.substring(bar + 1)));
+	}
+
+	/** {@link #signature(LedgerSnapshot, String)} of an account and item. */
+	static Long signature(LedgerSnapshot snap, String a, int item)
+	{
 		Map<Integer, long[]> act = snap.getActivity().get(a);
 		Map<Integer, LedgerPosition> pos = snap.getPositions().get(a);
 		long[] v = act == null ? null : act.get(item);
@@ -1330,6 +1764,10 @@ public final class UnresolvedService implements AutoCloseable
 	public Suggestion checked(String key)
 	{
 		Suggestion s = view.get(key);
+		if (s != null && s.isLean())
+		{
+			return checkedLean(s);
+		}
 		if (s == null || !s.isUnchecked())
 		{
 			return s;
@@ -1347,6 +1785,67 @@ public final class UnresolvedService implements AutoCloseable
 		}
 		submit(this::republish);
 		return applyCheck(s, c);
+	}
+
+	/**
+	 * {@link #checked} of a lean backlog row: its full form (texts, labels, rules, records), rescanned from the item, as
+	 * the view shows it: with its engine check (made now if it waits for one), or "not checked yet". Null when the
+	 * rescan no longer finds it (the ledger changed: the next pass drops it).
+	 */
+	private Suggestion checkedLean(Suggestion s)
+	{
+		Suggestion raw = rescanned(s);
+		if (raw == null)
+		{
+			return null;
+		}
+		if (!detectorSure(raw) || s.getCheckId() == null)
+		{
+			return raw;
+		}
+		String id = checkId(raw);
+		Checked c = checks.get(id);
+		if (s.isUnchecked())
+		{
+			LedgerSnapshot seen = engine.snapshot();
+			if (!valid(c, raw, k -> signature(seen, k)))
+			{
+				c = checkAndCache(raw, seen);
+			}
+			submit(this::republish);
+		}
+		Suggestion out = c == null ? provisional(raw) : applyCheck(raw, c);
+		return out.toBuilder().checkId(id).build();
+	}
+
+	/** The full form of a lean row, always rescanned (memoized for one snapshot like {@link #full}). */
+	private Suggestion rescanned(Suggestion s)
+	{
+		LedgerSnapshot snap = engine.snapshot();
+		String id = s.getCheckId() == null ? s.getKey() : s.getCheckId();
+		synchronized (fullMemo)
+		{
+			Object[] m = fullMemo.get(id);
+			if (m != null && m[0] == snap)
+			{
+				return (Suggestion) m[1];
+			}
+		}
+		Suggestion f;
+		try
+		{
+			f = full(s, detectors(snap), null, true);
+		}
+		catch (RuntimeException e)
+		{
+			log.warn("unresolved: rescanning item {} failed", s.getItemId(), e);
+			return null;
+		}
+		synchronized (fullMemo)
+		{
+			fullMemo.put(id, new Object[]{snap, f});
+		}
+		return f;
 	}
 
 	/** Live suggestions newer than the last time the Unresolved view was opened. */
@@ -1526,7 +2025,8 @@ public final class UnresolvedService implements AutoCloseable
 	 */
 	public RuleEffect ruleEffect(String key, String choiceId)
 	{
-		Suggestion s = view.get(key);
+		Suggestion v = view.get(key);
+		Suggestion s = v != null && v.isLean() ? rescanned(v) : v;
 		Choice c = s == null ? null : s.choice(choiceId);
 		if (c == null || c.getRule() == null)
 		{
@@ -1709,7 +2209,7 @@ public final class UnresolvedService implements AutoCloseable
 				String k = e.getKey() + "|" + item;
 				if (e.getValue().contains(item))
 				{
-					phase1.put(k, slim(scan(d, snap, e.getKey(), item)));
+					phase1.put(k, compact(scan(d, snap, e.getKey(), item)));
 				}
 				else
 				{
@@ -1728,7 +2228,7 @@ public final class UnresolvedService implements AutoCloseable
 		List<Suggestion> out = new ArrayList<>();
 		for (Suggestion s : suggestions(scope, live))
 		{
-			if (Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE && s.guess() != null)
+			if (Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE && s.hasGuess())
 			{
 				out.add(s);
 			}

@@ -8,12 +8,15 @@ import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.recipes.RecipeCatalogService;
+import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ItemQuery;
 import com.flippingutilities.v2.ui.model.LedgerSource;
 import com.flippingutilities.v2.ui.model.Period;
+import com.flippingutilities.v2.unresolved.PassCache;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
 import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.flippingutilities.v2.unresolved.UnresolvedSidebar;
@@ -155,9 +158,27 @@ public final class IntegratedProbe
 
 		// W4, as UnresolvedWiring binds it (detector thread), first pass waited for
 		LedgerEngine engine = rt.engine();
-		UnresolvedService service = new UnresolvedService(engine, UnresolvedService.Options.builder()
-			.recipes(new RecipeIndex(() -> null)).itemNames(id -> "Item " + id).accountNames(a -> a)
-			.limits(id -> null).lastSeen(() -> 0L).saveLastSeen(at -> { }).build());
+		// the pass cache in the account folders, as UnresolvedWiring binds it (noCache: without)
+		PassCache.Store cache = flags.contains("noCache") ? null : PassCache.store(new JournalLedgerStore(rt.profile()), new PassCache.Files()
+		{
+			@Override
+			public byte[] read(String account) throws java.io.IOException
+			{
+				return rt.profile().account(account).readFile(PassCache.FILE);
+			}
+
+			@Override
+			public void write(String account, byte[] data) throws java.io.IOException
+			{
+				rt.profile().account(account).writeFile(PassCache.FILE, data, false);
+			}
+		}, () -> !engine.isReadOnly());
+		RecipeIndex recipes = flags.contains("catalog") ? RecipeIndex.of(RecipeCatalogService.loadBundled(RuneLiteAPI.GSON))
+			: new RecipeIndex(() -> null);
+		UnresolvedService.Options w4 = UnresolvedService.Options.builder()
+			.recipes(recipes).itemNames(id -> "Item " + id).accountNames(a -> a)
+			.limits(id -> null).lastSeen(() -> 0L).saveLastSeen(at -> { }).passCache(cache).build();
+		UnresolvedService service = new UnresolvedService(engine, w4);
 		UnresolvedSidebar unresolved = new UnresolvedSidebar(service, engine, UnresolvedSidebar.Options.builder()
 			.accountNames(a -> a).sessionStart(s -> 0L).hiddenBefore(s -> null).build());
 		long w0 = System.currentTimeMillis();
@@ -171,6 +192,7 @@ public final class IntegratedProbe
 		}
 		long w4Ms = System.currentTimeMillis() - w0;
 		System.out.printf("PROBE stage: after the W4 first pass %.1f MB (%d suggestions)%n", retainedMb(), service.view().getSuggestions().size());
+		System.out.println("PROBE w4 pass " + service.getPassStats());
 
 		LedgerSidebarSource sidebar = sidebar(rt);
 		LedgerSource ledger = unresolved.ledger(sidebar);
@@ -201,6 +223,23 @@ public final class IntegratedProbe
 		if (service.view() == null || ledger == null)
 		{
 			throw new IllegalStateException();
+		}
+		if (flags.contains("restart"))
+		{
+			// the next start's first pass: a new service over the same ledger reads what the first one kept
+			UnresolvedService.View first = service.view();
+			service.close();
+			UnresolvedService again = new UnresolvedService(engine, w4);
+			long r0 = System.currentTimeMillis();
+			again.start();
+			while (!again.view().isComplete())
+			{
+				Thread.sleep(20);
+			}
+			long restartMs = System.currentTimeMillis() - r0;
+			boolean same = sameView(first, again.view());
+			System.out.printf("PROBE restart: w4 first pass %d ms, same view %s, %s%n", restartMs, same, again.getPassStats());
+			again.close();
 		}
 
 		if (flags.contains("timings"))
@@ -497,6 +536,41 @@ public final class IntegratedProbe
 		{
 			return null;
 		}
+	}
+
+	/** True when two views list the same suggestions with the same numbers, texts and answers. */
+	static boolean sameView(UnresolvedService.View a, UnresolvedService.View b)
+	{
+		if (a.getSuggestions().size() != b.getSuggestions().size())
+		{
+			System.out.println("PROBE differs: " + a.getSuggestions().size() + " vs " + b.getSuggestions().size() + " suggestions");
+			return false;
+		}
+		for (int i = 0; i < a.getSuggestions().size(); i++)
+		{
+			String x = describe(a.getSuggestions().get(i)), y = describe(b.getSuggestions().get(i));
+			if (!x.equals(y))
+			{
+				System.out.println("PROBE differs at " + i + ":\n  " + x + "\n  " + y);
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static String describe(com.flippingutilities.v2.unresolved.Suggestion s)
+	{
+		StringBuilder b = new StringBuilder(s.getKey()).append('|').append(s.getKind()).append('|').append(s.getItemName()).append('|')
+			.append(s.getQty()).append('|').append(s.getUncovered()).append('|').append(s.getAtMs()).append('|').append(s.getStake())
+			.append('|').append(s.getValueNow()).append('|').append(s.getGuessText()).append('|').append(s.getGuessResult()).append('|')
+			.append(s.getGroup()).append('|').append(s.getGuessChoice()).append('|').append(s.getConfidence()).append('|')
+			.append(s.isUnchecked()).append('|').append(s.isLive()).append('|').append(s.getAnchors());
+		for (com.flippingutilities.v2.unresolved.Choice c : s.getChoices())
+		{
+			b.append('|').append(c.getId()).append(':').append(c.getProfitDelta()).append(':').append(c.getInput()).append(':')
+				.append(c.isDeferred() || !c.getRecords().isEmpty());
+		}
+		return b.toString();
 	}
 
 	private static void histogram(int lines) throws Exception

@@ -74,9 +74,17 @@ final class UnresolvedKit
 			.ids(IdSource.sequential("x")).prices(ps).build());
 		engine.open().join();
 		AtomicInteger ids = new AtomicInteger();
-		service = new UnresolvedService(engine, UnresolvedService.Options.builder().recipes(RecipeIndex.of(CATALOG))
+		service = new UnresolvedService(engine, options().build());
+	}
+
+	/** The kit service's options (another service over the same ledger, e.g. with a pass cache). */
+	UnresolvedService.Options.OptionsBuilder options()
+	{
+		AtomicInteger ids = new AtomicInteger();
+		PriceSource ps = (item, at) -> prices.get(item);
+		return UnresolvedService.Options.builder().recipes(RecipeIndex.of(CATALOG))
 			.itemNames(i -> NAMES.getOrDefault(i, "Item " + i)).accountNames(a -> a.equals(A) ? "Main" : "Alt")
-			.prices(ps).zone(ZoneOffset.UTC).clock(clock::get).ids(() -> "d" + ids.incrementAndGet()).inline(true).build());
+			.prices(ps).zone(ZoneOffset.UTC).clock(clock::get).ids(() -> "d" + ids.incrementAndGet()).inline(true);
 	}
 
 	/** One completed trade (trade line + one fill) at {@code at}. Returns the trade id. */

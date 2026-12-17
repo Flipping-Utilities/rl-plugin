@@ -7,6 +7,9 @@ import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.LedgerSource;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.UnresolvedSource;
+import com.flippingutilities.v2.storage.JournalLedgerStore;
+import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.unresolved.PassCache;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
 import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.flippingutilities.v2.unresolved.UnresolvedSidebar;
@@ -204,6 +207,7 @@ final class UnresolvedWiring
 					.limits(deps::limit)
 					.lastSeen(deps::lastSeen)
 					.saveLastSeen(deps::saveLastSeen)
+					.passCache(passCache(r))
 					.build());
 				UnresolvedSidebar sidebar = new UnresolvedSidebar(service, r.engine(), UnresolvedSidebar.Options.builder()
 					.accountNames(accountNames::apply)
@@ -226,6 +230,30 @@ final class UnresolvedWiring
 				bound = null;
 			}
 		}
+	}
+
+	/**
+	 * W4's pass cache in each account's folder, next to its derived state: read by every client, written by the
+	 * profile's writer only (the store refuses a follower's write: it holds no writer lease).
+	 */
+	static PassCache.Store passCache(V2Runtime r)
+	{
+		ProfileStore profile = r.profile();
+		return PassCache.store(new JournalLedgerStore(profile), new PassCache.Files()
+		{
+			@Override
+			public byte[] read(String account) throws java.io.IOException
+			{
+				return profile.account(account).readFile(PassCache.FILE);
+			}
+
+			@Override
+			public void write(String account, byte[] data) throws java.io.IOException
+			{
+				// disposable: no fsync (a torn file fails its checks and the next start scans)
+				profile.account(account).writeFile(PassCache.FILE, data, false);
+			}
+		}, () -> !r.engine().isReadOnly());
 	}
 
 	private void unbind()

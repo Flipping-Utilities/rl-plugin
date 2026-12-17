@@ -59,6 +59,17 @@ public final class RecipeIndex
 		double coverage;
 	}
 
+	/** Which catalog this reads (version, hash, size); 0 without one. The pass cache is used under the same one. */
+	long digest()
+	{
+		RecipeCatalog c = catalog.get();
+		if (c == null)
+		{
+			return 0;
+		}
+		return (31L * c.getVersion() + java.util.Objects.hashCode(c.getHash())) * 1_000_003L + c.size();
+	}
+
 	public boolean isProduct(int itemId)
 	{
 		RecipeCatalog c = catalog.get();
