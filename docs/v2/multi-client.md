@@ -28,7 +28,7 @@ there is one writer per file, at every moment, across every process.
 accounts/
   primary.lock          byte 0: the profile's writer (OS lock: released when the process dies)
   primary-request       "<client id> <time>": a follower asks the writer to let go (valid 15 s, refreshed every 2 s)
-  journal.seq           "<client id> <n>": bumped by the writer after it journals or changes account state
+  journal.seq           "<client id> <n> <schema>": bumped by the writer after it journals or changes account state
   folder-op             "<hash> <client id> <time>": the writer is about to move that account's folder (valid 60 s)
   .clients/<id>.json    the account logged in at each client (upgrades waiting for a login)
   <hash>/
@@ -104,9 +104,11 @@ does.
 
 **v1 files.** Only the writer writes them (dual-write until "Looks right"), and every client's 1.x hands an upgraded
 account's file over, so 1.x never saves a copy that lacks what another client recorded. That is where spurious held
-deletions came from before. A file 1.x changes anyway (Classic mode, an older plugin) is imported by the writer
-within 2 s. Trades missing from it are held, never deleted: "Keep them" writes them back, and "Review..." lists them
-with the transactions they count in, to delete trade by trade (review m3).
+deletions came from before. A file 1.x changes anyway (Classic mode, the Plugin Hub release, an older 2.0 build) is
+imported by the writer within 2 s, confirmed accounts included. What a re-import does with trades missing from the
+file is in [Other plugin versions](#other-plugin-versions-on-the-profile): written back when the copy that saved the
+file never had them, held when 1.x removed them. Held trades are never deleted: "Keep them" writes them back, and
+"Review..." lists them with the transactions they count in, to delete trade by trade (review m3).
 
 **Redo setup and Restore (folder operations, reviews N1 and N2).** The writer writes `folder-op` and bumps the seq.
 Every other client closes that account at its next tick: the player flushes into the inbox, and new GE offers are
@@ -120,6 +122,91 @@ file and records the account until it is set up again.
 
 **osrs.cloud sync (review m4).** A pull holds back only the trades of accounts 2.0 writes, and remembers where to
 pull them again from (`SyncCursor.heldFrom`). Other accounts' trades keep flowing.
+
+## Other plugin versions on the profile
+
+Beta testers sideload a 2.0 jar next to RuneLite clients that run something else on the same `.runelite`: the Plugin
+Hub release (1.4.x), a 2.0 build in Classic mode, or an older 2.0 build. None of them knows the others are there.
+
+### Who reads and writes what
+
+| | v1 `<rsn>.json` | `accounts/` | `accountwide.json`, RuneLite config |
+|---|---|---|---|
+| **2.0 writer** | Reads a file within 2 s of a change (import), at start and when it takes the role. Writes the files of unconfirmed accounts: at the minute tick (every 5 min, or the next minute after a trade finished), at once after an import that owes write-backs, within 2 s after an account's 2.0 player leaves (logout, switch, close), at logout and close, before a folder operation | journals, `account.json`, `index.json`, `lots.json`, `inbox.ack`, `journal.seq`, backups | its 1.x layer, as below |
+| **2.0 follower** | Never an upgraded account's file (handed over); its 1.x saves only accounts that aren't upgraded | Reads journals and `journal.seq` (each tick), states (10 s). Writes its inbox under the player lease, `pending-<id>.json`, `slots.json`, `session.json`, `.clients/<id>.json`, `primary-request` | its 1.x layer, as below |
+| **2.0 build, Classic mode** | Loads every file at start, reloads one another client wrote (directory watcher), saves the accounts it marked changed (login, offers, the sidebar showing them) from its loaded copy, whole: at logout, at its periodic save and at exit. Keeps trade ids across snapshots, and the 2.0 fields (`accountId`, `sync`, notes...) | nothing | loads both at start, saves `accountwide.json` whole when it changed |
+| **Plugin Hub release (1.4.x)** | As Classic mode, but every snapshot of an order gets a fresh uuid (the earlier one is dropped from the file), the fields it doesn't know are dropped on save, and Auto-Save is off by default | nothing | as Classic mode |
+| **Older 2.0 build** | As a 2.0 client for accounts of its own schema. Accounts a newer schema wrote are read-only there and never handed over, so its 1.x keeps saving their files like Classic mode | Reads everything. Never appends to a read-only account (no journal line, no inbox line, no pending file). As the writer it leaves their inboxes alone and lets a newer client take the role | as above |
+
+`accountwide.json` (1.x options and custom recipes) belongs to the 1.x layer in every version: loaded at start, saved
+whole when it changed. When two clients edit options at once, the last save wins, as in 1.x. 2.0 doesn't write it.
+The settings migration (`ConfigMigration`) leaves in place the keys the release still reads (`marginCheckLoss` and the
+three Auto-Save keys). Unsetting them on a shared profile would reset a Hub user's Auto-Save.
+
+### Support matrix
+
+| Next to 2.0 clients | Supported | What the user sees |
+|---|---|---|
+| Plugin Hub release (1.4.x) | yes, tested (`MixedClientsTest`, `OtherVersionsTest`) | Its trades show in 2.0 within 2 s of a save, once each. 2.0's trades show in the release after the writer's next write |
+| 2.0 build in Classic mode | yes, tested (same tests) | as the release |
+| Older 2.0 build (lower schema), on accounts a newer build wrote | read-only, tested (`OlderBuildTest`) | The older client shows the account (followed live) with "Written by a newer version". Its 1.x records the account and the newer build imports that |
+| Older 2.0 build, on accounts of its own schema | yes, as two 2.0 clients | as two 2.0 clients, until a newer client writes the account; then as above |
+| One account played in two clients at once | not possible in game (a login ends the other session) | - |
+
+### What a re-import decides
+
+1.x saves the copy it loaded, whole, so a file can be older than what 2.0 wrote, and the release gives an order a new
+id at every snapshot. Each 2.0 write stamps the file (`lastModifiedAt`, unique per write) and records the mirror
+cursor at that stamp (`bases`; the converter records the upgraded file's own stamp). 1.x never changes the stamp, so a
+saved file says which 2.0 write its copy was loaded from.
+
+- **A trade 2.0 wrote after the copy's base** is only missing from an older copy. It is written back at once, not
+  held.
+- **A trade the base held** that the file lacks was removed in 1.x, and it is held, as before. Without a known base (a
+  file of unknown origin), anything 2.0 had mirrored is held.
+- **An open order whose GE slot holds a newer snapshot in the file** ended there: the release drops an item's earlier
+  open snapshot when the next order of that item takes the slot. It is closed as cancelled with its fills (`v1stuck`)
+  and written back, never held.
+- **A snapshot with an unknown id** may continue an order 2.0 has open. It does when the file no longer holds that
+  order and the snapshot matches it: same slot, item, side and size, never less filled, and the same trade start when
+  the snapshot has one. Its fills go to that trade, and the id is remembered (`aliases`, forgotten 30 days after the
+  file last held it). A like order with another trade start is another trade.
+- **A note or exclusion** from the file wins only when it is newer: by edit time when both sides have one, otherwise
+  unless the copy is older than what 2.0 last wrote of the trade.
+- **What an import appends** moves the mirror cursor past it, so a writer that takes over doesn't write the file back
+  for nothing (every 1.x client would reload it).
+
+### Older 2.0 builds
+
+An account's files carry the schema of the newest build that wrote it (`account.json` `v`, journal headers,
+`index.json`). A build of a lower schema opens it read-only (`AccountStore.markNewer`), because it would drop keys it
+doesn't know. In that build:
+
+- the account isn't handed over, so its 1.x keeps saving the file, and 2.0 doesn't record it (no player, no inbox
+  line). The sidebar says "Written by a newer version" and why;
+- as the writer, it journals only writable accounts and leaves read-only accounts' inboxes for a newer writer;
+- the writer writes its schema in `journal.seq`. A follower of a newer schema asks for the writer role, and so does
+  one that finds no schema there (a build from before this change). A newer client always ends up writing;
+- when a newer client stamps an account mid-session, the older client stops recording it, gives the file back to its
+  1.x (which reloads it) and shows the notice. What it had recorded is in the inbox, and the newer writer journals it.
+
+Edits made in the older build on such an account fail (the store refuses them). They are never written in the old
+schema.
+
+### Decisions
+
+- **Write back what an older copy lacks; don't hold it.** Held deletions are for trades a user removed in 1.x. A stale
+  copy is the normal case on a shared profile (the release marks every account its sidebar showed as changed, and
+  saves it later), so holding would ask the user about trades nobody deleted.
+- **A trade removed in 1.x shortly after 2.0 imported it from 1.x comes back** (written back). 1.x can't tell a
+  removal from a copy that never had the trade unless 2.0 wrote the file in between. Delete it in 2.0.
+- **2.0 writes a file only when, as far as it can tell, the account isn't played in 1.x**: after a 2.0 player leaves,
+  after an import (the client that saved reloads anyway), and at the minute tick. A 1.x client reloads a file another
+  client wrote and drops the offers it hasn't saved (1.x behaviour). The game allows one session per account, so the
+  only overlap left is the few seconds after a kick, while the new session loads. `MixedClientsTest` asserts that no
+  1.x offer is dropped by a 2.0 write.
+- **An older build never appends to a newer account**, even from another client's inbox: the lines wait for a newer
+  writer. An older build alone on the profile records those accounts through 1.x, which loses nothing.
 
 ## Costs (measured)
 
@@ -153,9 +240,28 @@ bump. That is the safety net for a lost bump (the write is best effort).
   Every trade is journaled exactly once and is in its v1 file, and nothing waits as a held deletion.
   `-Dv2.tenClients.seed=` and `-Dv2.tenClients.steps=` replay or lengthen a run, and a mismatch dumps both views to
   `build/ten-clients/`.
+- `MixedClientsTest`: five accounts, eight clients that start as 2.0, Classic mode and Plugin Hub release clients
+  (`V1ClientSim`: the release's save, load and watcher rules, and this tree's classic path), 300 random steps
+  (orders and snapshots, logins that end the account's other session, logouts, restarts, crashes, Classic mode on and
+  off, a 1.x sidebar showing another account, 1.x periodic saves, minute ticks). Afterwards: every 2.0 client equals a
+  fresh open; every 2.0 trade is journaled once and in its v1 file; every 1.x order is journaled once with the units
+  1.x saved and shows once in the file; no held deletions; every file loads in 1.x; no 1.x offer was dropped by a 2.0
+  write. `-Dv2.mixed.seed=` and `-Dv2.mixed.steps=` replay or lengthen a run; the steps go to
+  `build/ten-clients/mixed-trace.txt`.
+- `OtherVersionsTest`: one order the release saves twice under two ids (imported once), a stale Classic copy (no
+  held deletion, written back), an order replaced in its slot (closed, not held), a like order started later (another
+  trade), a confirmed account's Classic save (imported within 2 s), the file written when the 2.0 player leaves, and
+  no write-back of an import by a new writer.
+- `OlderBuildTest`: an older writer lets a newer client write, never journals a newer player's inbox, an older
+  follower leaves the account to 1.x, and an account a newer client stamps mid-session goes back to 1.x; the notice in
+  each case.
 - `TwoClientsTest`: a follower records, a choice from a follower (an idle third client doesn't change role: N4), a
-  cross-account flip across clients (the seller claims the profit), two clients on one account, a restart overlap,
-  a crashed writer.
+  cross-account flip across clients (the seller claims the profit), two clients on one account, snapshots left
+  waiting survive a second login, a snapshot a failed write didn't record is retried, a restart overlap, a crashed
+  writer.
+- `ConcurrentFilesTest`: folder listings while other clients rename temporary files in the folder (on Linux a
+  listing reads each entry's attributes after listing it, and failed when one vanished), a temporary name per write,
+  and the writer's start-up cleanup leaving a player's live temporary file alone.
 - `FolderOperationsTest`: Redo and Restore with other clients open (N1, N2), and a Redo whose folder can't move
   (Windows) changes nothing.
 - `HeldDeletionsTest` (m3), `SyncEngineTest.pullsHoldBackOnlyTheAccounts2Writes` (m4), `EngineFollowTest` (a
@@ -181,7 +287,13 @@ second client in the same JVM is refused a lock exactly like a second process.
 - A client whose inbox writes keep failing (a full disk) gives the account back to its own 1.x, which saves its
   loaded copy. The writer imports it, and trades only other clients recorded may then show as held deletions ("Keep
   them" restores them).
-- Classic mode in one client while others run 2.0, and 2.0 alongside an older 2.0 build, are not tested.
+- Next to the Plugin Hub release or Classic mode, each 1.x client keeps its own 1.x limits: it reloads a file another
+  1.x client saved and drops what it hasn't saved, and the release saves accounts its sidebar only showed. 2.0 imports
+  whatever reaches the file, once; a 1.x offer lost by 1.x itself before any save never reaches 2.0.
+- A 1.x client that logs in within the 2 s after a 2.0 session of that account ended (a kick) may reload the file 2.0
+  writes then, dropping offers it saw in those seconds; later snapshots of the order bring its fills back.
+- An older 2.0 build shows a newer account read-only and records it through 1.x: its 2.0 views (positions, profit)
+  of that account include what it recorded only once the newer build imported it and the older one followed that.
 - A follower notices an account state change (confirmation, v1 link) within 10 s, and a journal change without a
   seq bump within 60 s.
 - Folder operations block the writer's ledger thread for 1.5 s or more.

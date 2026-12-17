@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.export;
 
+import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.ProfileStore;
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -88,7 +89,7 @@ public final class RollingBackups
 		{
 			return out;
 		}
-		try (Stream<Filepath> s = d.walk(1))
+		try (Stream<Filepath> s = Dirs.listing(d))
 		{
 			Iterator<Filepath> it = s.iterator();
 			while (it.hasNext())
@@ -130,7 +131,7 @@ public final class RollingBackups
 	private static void prune(ProfileStore profile, String prefix) throws IOException
 	{
 		List<Filepath> same = new ArrayList<>();
-		try (Stream<Filepath> s = dir(profile).walk(1))
+		try (Stream<Filepath> s = Dirs.listing(dir(profile)))
 		{
 			Iterator<Filepath> it = s.iterator();
 			while (it.hasNext())

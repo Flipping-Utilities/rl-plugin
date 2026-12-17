@@ -4,7 +4,6 @@ import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.RecordFormatException;
 import com.flippingutilities.v2.model.RecordValidator;
-import com.flippingutilities.v2.model.Schema;
 import com.flippingutilities.v2.model.UnknownRecord;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -175,7 +174,7 @@ public final class JournalBuilder implements AutoCloseable
 			ByteArrayOutputStream stream = new ByteArrayOutputStream(rows.size() * 200 + 256);
 			if (writeHeaders)
 			{
-				HeaderRecord h = HeaderRecord.builder().version(Schema.VERSION).account(accountHash)
+				HeaderRecord h = HeaderRecord.builder().version(options.getSchema()).account(accountHash)
 					.month(m.toString()).createdAt(options.now()).app(options.getApp()).build();
 				stream.write((JournalLines.encode(h, options.now(), null) + "\n").getBytes(StandardCharsets.UTF_8));
 			}
@@ -245,7 +244,7 @@ public final class JournalBuilder implements AutoCloseable
 		}
 		res.invalidLines = invalid;
 		com.google.gson.JsonObject io = new com.google.gson.JsonObject();
-		io.addProperty("v", Schema.VERSION);
+		io.addProperty("v", options.getSchema());
 		io.addProperty("ac", accountHash);
 		com.google.gson.JsonObject months = new com.google.gson.JsonObject();
 		YearMonth lastSealed = null;
@@ -267,7 +266,7 @@ public final class JournalBuilder implements AutoCloseable
 			state.v1().remove("mirrored"); // V1Sync rebuilds its per-month cursor from this point
 		}
 		// every file of the folder is written with this schema (records.md §13): an older build then opens it read-only
-		state.json().addProperty("v", Schema.VERSION);
+		state.json().addProperty("v", options.getSchema());
 		byte[] st = state.toBytes();
 		AtomicFiles.write(staging, AccountStore.STATE_FILE, st);
 		AtomicFiles.write(staging, AccountStore.STATE_BACKUP, st);
@@ -285,7 +284,7 @@ public final class JournalBuilder implements AutoCloseable
 		Filepath target = accountsDir.joinSegment(accountHash);
 		if (target.exists())
 		{
-			try (Stream<Filepath> files = target.walk(1))
+			try (Stream<Filepath> files = Dirs.listing(target))
 			{
 				Iterator<Filepath> it = files.iterator();
 				while (it.hasNext())

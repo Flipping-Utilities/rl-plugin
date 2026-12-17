@@ -86,7 +86,11 @@ deletions. 1.x keeps its loaded copy current from the same offers (the classic p
 2.0's writes copy in what only 1.x keeps (slot timers, session time, osrs.cloud sync marks).
 
 - **Confirmed** ("Looks right"): the file is left as it is. "Keep it updated again" on the Data screen turns the
-  dual-write back on before a trip to 1.x.
+  dual-write back on before a trip to 1.x. A Classic-mode or Plugin Hub client that saves it anyway is still imported
+  within 2 s.
+- **Other plugin versions on the profile** (the Plugin Hub release, Classic mode, an older 2.0 build): what each reads
+  and writes, the support matrix and what a re-import decides are in
+  [multi-client.md](multi-client.md#other-plugin-versions-on-the-profile).
 - **Classic sidebar mid-session**: offers pause, 2.0 writes and stops, the files it wrote are reloaded, then the
   paused offers go through 1.x. Same for **Redo setup** (per account).
 - **Failed upgrade**: the file was never written by 2.0; 1.x saves its own copy as before.

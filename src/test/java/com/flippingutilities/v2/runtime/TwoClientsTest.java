@@ -137,6 +137,69 @@ public class TwoClientsTest extends MultiClientFixture
 	}
 
 	@Test
+	public void snapshotsLeftWaitingSurviveALoginAgain() throws Exception
+	{
+		Client a = first();
+		Client b = client();
+		a.rt.onLogin(A, nameA, now.get());
+		a.rt.read(() -> null).join();
+		b.rt.onLogin(A, nameA, now.get());
+		b.rt.read(() -> null).join();
+		now.addAndGet(60_000);
+		b.rt.observe(A, trade("waits", true, 5, 50_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		settle();
+		// B leaves before A lets go (its snapshot waits in its pending file), then plays the account again
+		b.rt.onLogout(A);
+		b.rt.read(() -> null).join();
+		now.addAndGet(10_000);
+		b.rt.onLogin(A, nameA, now.get());
+		b.rt.read(() -> null).join();
+		b.rt.observe(A, trade("later", true, 2, 20_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		settle();
+		a.rt.onLogout(A);
+		a.rt.read(() -> null).join();
+		settle();
+		Map<String, Long> f = filled(a.rt, A);
+		assertEquals("left waiting, recorded after the second login", Long.valueOf(5), f.get("waits"));
+		assertEquals(Long.valueOf(2), f.get("later"));
+	}
+
+	@Test
+	public void aSnapshotAFailedWriteDidntRecordIsRecordedLater() throws Exception
+	{
+		Client a = first();
+		Client b = client();
+		b.rt.onLogin(A, nameA, now.get());
+		b.rt.read(() -> null).join();
+		settle();
+		java.util.concurrent.atomic.AtomicInteger failures = new java.util.concurrent.atomic.AtomicInteger(2);
+		AccountRuntime.failObserveForTest = t -> t.getId().equals("flaky") && failures.getAndDecrement() > 0;
+		try
+		{
+			now.addAndGet(60_000);
+			// the write fails (on Linux: a folder listing that met a file renamed meanwhile, CI of PR #148)
+			b.rt.observe(A, trade("flaky", true, 8, 80_000, now.get()), now.get(), now.get(), Quality.LIVE);
+			b.rt.read(() -> null).join();
+			now.addAndGet(1_000);
+			b.rt.observe(A, trade("after", true, 2, 20_000, now.get()), now.get(), now.get(), Quality.LIVE);
+			b.rt.read(() -> null).join();
+			settle();
+		}
+		finally
+		{
+			AccountRuntime.failObserveForTest = null;
+		}
+		settle();
+		Map<String, Long> f = filled(a.rt, A);
+		assertEquals("retried until it went through, once", Long.valueOf(8), f.get("flaky"));
+		assertEquals(Long.valueOf(2), f.get("after"));
+		b.rt.onLogout(A);
+		b.rt.read(() -> null).join();
+		settle();
+		assertEquals(view(a.rt), view(b.rt));
+	}
+
+	@Test
 	public void aRestartOverlappingTheOldProcessLosesNothing() throws Exception
 	{
 		Client a = first();

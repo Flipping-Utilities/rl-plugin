@@ -185,6 +185,8 @@ final class FirstRunCards
 				return "Waiting for another client";
 			case SAVE_FAILING:
 				return "Couldn't save";
+			case NEWER_VERSION:
+				return "Written by a newer version";
 			default:
 				return "Trades removed outside 2.0";
 		}
@@ -203,6 +205,10 @@ final class FirstRunCards
 				return who + "'s history couldn't be saved" + (n.getDetail() == null ? "" : " (" + n.getDetail() + ")")
 					+ ". Nothing is lost: it stays in memory and saving is retried"
 					+ (n.getCount() >= 3 ? "; the 1.x file keeps every trade meanwhile." : ".");
+			case NEWER_VERSION:
+				return who + " was saved by a newer version of Flipping Utilities, running in another RuneLite client on"
+					+ " this profile. This version only shows it: trades made here are recorded the 1.x way and the newer"
+					+ " version picks them up. Update the plugin in this client to record it in 2.0 again.";
 			default:
 				return UiFormat.qty(n.getCount()) + " trade" + (n.getCount() == 1 ? " was" : "s were") + " removed from "
 					+ (n.getDetail() == null ? who + "'s 1.x file" : n.getDetail()) + " outside 2.0 (1.x, or the file"

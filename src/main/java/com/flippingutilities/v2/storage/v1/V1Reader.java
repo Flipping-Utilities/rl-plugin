@@ -48,6 +48,11 @@ public final class V1Reader
 		public int recipeFlipGroups;
 		public int encodings;
 		public Long lastStoredAt;
+		/**
+		 * {@code AccountData.lastModifiedAt}: no 1.x version ever changes it, so a 1.x save carries the value of the
+		 * file it loaded. 2.0 stamps each v1 write with a unique value: it tells which write a 1.x copy descends from.
+		 */
+		public Long lastModifiedAt;
 		public final Map<Integer, V1Offer> lastOffers = new HashMap<>();
 	}
 
@@ -76,6 +81,9 @@ public final class V1Reader
 						break;
 					case "lastStoredAt":
 						s.lastStoredAt = instant(r, null);
+						break;
+					case "lastModifiedAt":
+						s.lastModifiedAt = instant(r, null);
 						break;
 					case "trades":
 						readTrades(r, s, visitor);

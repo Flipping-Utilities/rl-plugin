@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage;
 
+import com.flippingutilities.v2.model.Schema;
 import java.util.function.LongSupplier;
 import lombok.Builder;
 import lombok.Value;
@@ -25,6 +26,10 @@ public class StoreOptions
 	@Builder.Default
 	boolean validateOnRead = true;
 
+	/** Schema version this build writes; files of a higher one open read-only (tests simulate an older build). */
+	@Builder.Default
+	int schema = Schema.VERSION;
+
 	public static StoreOptions defaults()
 	{
 		return builder().build();
@@ -33,5 +38,11 @@ public class StoreOptions
 	public long now()
 	{
 		return clock.getAsLong();
+	}
+
+	/** True when this build may append to a file written with schema {@code version}. */
+	public boolean canWrite(int version)
+	{
+		return version <= schema;
 	}
 }

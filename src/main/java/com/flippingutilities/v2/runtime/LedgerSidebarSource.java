@@ -932,6 +932,9 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 				case WRITE_FAILING:
 					kind = FirstRunState.Notice.Kind.SAVE_FAILING;
 					break;
+				case NEWER_VERSION:
+					kind = FirstRunState.Notice.Kind.NEWER_VERSION;
+					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
 					break;

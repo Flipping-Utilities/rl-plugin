@@ -15,8 +15,9 @@ import java.util.Set;
  * anything reads them. Pure apart from the {@link Store} it is given, so it is tested on its own.
  *
  * <ul>
- *     <li><b>Removed keys</b> are unset, so nobody keeps stray values: the 2.0 removals (margin checks, Auto-Save) and
- *     leftovers of older releases that were never cleaned up.</li>
+ *     <li><b>Removed keys</b> are unset, so nobody keeps stray values: leftovers of older releases that were never
+ *     cleaned up. The 2.0 removals (margin checks, Auto-Save) stay while the Plugin Hub release, which reads them, may
+ *     share the profile.</li>
  *     <li><b>Renamed keys</b> carry their value to the new key, so no saved setting silently stops working. RuneLite
  *     writes every default to the profile on first run, so a new key holding its default counts as never chosen and
  *     takes the old value.</li>
@@ -57,7 +58,11 @@ public final class ConfigMigration
 		}
 	}
 
-	/** Keys removed in 2.0 (W9 A2: margin checks are gone, journals save on every event). */
+	/**
+	 * Keys 2.0 no longer reads (W9 A2: margin checks are gone, journals save on every event) and leaves in place: the
+	 * Plugin Hub release (1.4.x) reads them from the same profile, and unsetting them would reset its Auto-Save
+	 * (docs/v2/multi-client.md, "Other plugin versions on the profile"). Removed once 2.0 is the release.
+	 */
 	public static final List<String> REMOVED_IN_2_0 = Collections.unmodifiableList(Arrays.asList(
 		"marginCheckLoss",
 		"autoSaveEnabled",
@@ -122,11 +127,10 @@ public final class ConfigMigration
 	{
 	}
 
-	/** Every key the migration unsets (removed keys plus the old names of renamed ones). */
+	/** Every key the migration unsets (earlier releases' leftovers plus the old names of renamed ones). */
 	public static List<String> retiredKeys()
 	{
-		List<String> keys = new ArrayList<>(REMOVED_IN_2_0);
-		keys.addAll(REMOVED_EARLIER);
+		List<String> keys = new ArrayList<>(REMOVED_EARLIER);
 		for (Rename r : RENAMED)
 		{
 			keys.add(r.from);

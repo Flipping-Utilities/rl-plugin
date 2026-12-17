@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -185,7 +186,11 @@ public class V1RoundTripRegressionTest
 		}
 	}
 
-	/** M2: an older copy of the file (restored from a backup) deletes nothing either. */
+	/**
+	 * M2: an older copy of the file (restored from a backup, or a 1.x client that loaded it before 2.0's write) deletes
+	 * nothing either. Its stamp says which file it was loaded from, so what 2.0 wrote after that is written back, not
+	 * held (multi-client.md, "Other plugin versions").
+	 */
 	@Test
 	public void anOlderFileDeletesNothing() throws Exception
 	{
@@ -196,9 +201,51 @@ public class V1RoundTripRegressionTest
 			f.store.append(Arrays.asList(trade("v2a", 200, true, 3, 300, now), fill("v2a", 0, 200, true, 3, 300, now)));
 			assertTrue(f.sync.flush());
 			f.writeAs1x(old, now + 1000); // the copy from before 2.0's trade
+			ConversionReport r = f.sync.checkForExternalChanges();
+			assertFalse(f.latest().get("v2a").isDeleted());
+			assertEquals("only missing from an older copy", Collections.emptyList(), f.sync.pendingDeletions());
+			assertEquals(1, r.writtenBack);
+			assertTrue(f.sync.writeBackDue());
+			assertTrue(f.sync.flush());
+			assertTrue("written back", f.read().getTrades().stream()
+				.anyMatch(i -> i.getHistory().getCompressedOfferEvents().stream().anyMatch(o -> "v2a".equals(o.getUuid()))));
+			assertFalse(f.sync.writeBackDue());
+		}
+	}
+
+	/** M2: an older copy whose origin is unknown (its stamp isn't one 2.0 wrote) holds what it lacks for the user. */
+	@Test
+	public void anOlderFileOfUnknownOriginHoldsWhatItLacks() throws Exception
+	{
+		try (Fx f = new Fx(account(3, null)))
+		{
+			AccountData old = f.read();
+			old.setLastModifiedAt(java.time.Instant.ofEpochMilli(12345));
+			long now = f.clock.get();
+			f.store.append(Arrays.asList(trade("v2a", 200, true, 3, 300, now), fill("v2a", 0, 200, true, 3, 300, now)));
+			assertTrue(f.sync.flush());
+			f.writeAs1x(old, now + 1000);
 			f.sync.checkForExternalChanges();
 			assertFalse(f.latest().get("v2a").isDeleted());
 			assertEquals(Arrays.asList("v2a"), f.sync.pendingDeletions());
+		}
+	}
+
+	/** A trade the copy held (2.0 wrote it before the copy was loaded) and 1.x then removed is held, not written back. */
+	@Test
+	public void aTradeRemovedFromACurrentCopyIsHeld() throws Exception
+	{
+		try (Fx f = new Fx(account(3, null)))
+		{
+			long now = f.clock.get();
+			f.store.append(Arrays.asList(trade("v2a", 200, true, 3, 300, now), fill("v2a", 0, 200, true, 3, 300, now)));
+			assertTrue(f.sync.flush());
+			AccountData current = f.read();
+			current.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().removeIf(o -> "v2a".equals(o.getUuid())));
+			f.writeAs1x(current, now + 1000);
+			ConversionReport r = f.sync.checkForExternalChanges();
+			assertEquals(Arrays.asList("v2a"), f.sync.pendingDeletions());
+			assertEquals(0, r.writtenBack);
 		}
 	}
 
