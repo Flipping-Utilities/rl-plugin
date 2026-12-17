@@ -1523,11 +1523,20 @@ public final class LedgerEngine implements AutoCloseable
 				voided.add(((VoidRecord) r).getTransactionId());
 			}
 		}
+		// consecutive choices of one account and arrival (one command's batch) are applied together, as the command did
+		List<LedgerRecord> run = new ArrayList<>();
+		String runAccount = null;
+		long runAt = 0;
 		for (Object[] o : lines)
 		{
 			String a = (String) o[0];
 			StoredRecord s = (StoredRecord) o[2];
 			LedgerRecord r = s.getRecord();
+			if (!run.isEmpty() && (!(r instanceof DecisionRecord) || !a.equals(runAccount) || s.getArrivedAt() != runAt)
+				&& applies(r))
+			{
+				applyRun(l, runAccount, run, runAt);
+			}
 			if (r instanceof TransactionRecord)
 			{
 				if (!voided.contains(((TransactionRecord) r).getId()))
@@ -1548,6 +1557,13 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				continue;
 			}
+			if (r instanceof DecisionRecord)
+			{
+				run.add(r);
+				runAccount = a;
+				runAt = s.getArrivedAt();
+				continue;
+			}
 			try
 			{
 				l.apply(a, r, s.getArrivedAt());
@@ -1559,9 +1575,34 @@ public final class LedgerEngine implements AutoCloseable
 				log.debug("choice {} no longer applies: {}", r, e.getMessage());
 			}
 		}
+		applyRun(l, runAccount, run, runAt);
 		l.releaseClaims();
 		Ledger.Reconcile rec = l.adoptStoredIds(stored.values());
 		return new Comp(l, accts, items, rec, stored, (t1 - t0) / 1000, (System.nanoTime() - t1) / 1000);
+	}
+
+	/** Whether a component replay applies the line to its ledger (the others are derived or informational). */
+	private static boolean applies(LedgerRecord r)
+	{
+		return !(r instanceof VoidRecord || r instanceof SuggestionRecord || r instanceof UnknownRecord
+			|| r instanceof HeaderRecord || r instanceof GroupRecord
+			|| (r instanceof TransactionRecord && !isLegacy(r))
+			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE));
+	}
+
+	/** A run of choices replayed together; a choice that no longer applies is skipped, as on its own. */
+	private void applyRun(Ledger l, String account, List<LedgerRecord> run, long at)
+	{
+		if (run.isEmpty())
+		{
+			return;
+		}
+		l.applyAll(account, run, at, e -> {
+			// refused before it changed anything: the line is skipped
+			stats.skippedChoices++;
+			log.debug("choice no longer applies: {}", e.getMessage());
+		});
+		run.clear();
 	}
 
 	private static boolean relevant(Held h, Set<String> accts, Set<Integer> items)
@@ -1831,37 +1872,37 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				long t0 = System.nanoTime();
 				State before = State.of(c.l);
-				List<List<LedgerRecord>> outs = new ArrayList<>(rs.size());
-				List<LedgerRecord> out = new ArrayList<>();
-				// items of every transaction a record of this batch voided, including one an earlier record of the same
-				// batch created: a void journaled without its items is invisible to per-item loads
-				Map<String, int[]> voided = new HashMap<>();
+				List<LedgerRecord> mine = new ArrayList<>(rs.size());
+				for (int k = 0; k < rs.size(); k++)
+				{
+					if (wide && recItems.get(k).length > 0 && !intersects(comp, recItems.get(k)))
+					{
+						continue; // an item choice of a wide batch: its own component only
+					}
+					mine.add(rs.get(k));
+				}
+				// the batch's choices in order, as one command: decisions that can share a recalculation share it
+				List<LedgerRecord> out = c.l.applyAll(account, mine, at, null);
+				// items of every transaction the batch voided, including one an earlier record of the same batch created: a
+				// void journaled without its items is invisible to per-item loads
+				Map<String, int[]> voided = voidedItems(c.l);
+				if (remote != null)
+				{
+					out = adoptRemote(c.l, out, remote);
+				}
 				for (int k = 0; k < rs.size(); k++)
 				{
 					LedgerRecord x = rs.get(k);
-					if (wide && recItems.get(k).length > 0 && !intersects(comp, recItems.get(k)))
+					if (listed[k] || (wide && recItems.get(k).length > 0 && !intersects(comp, recItems.get(k))))
 					{
-						outs.add(null); // an item choice of a wide batch: its own component only
 						continue;
 					}
-					List<LedgerRecord> o = c.l.apply(account, x, at);
-					voided.putAll(voidedItems(c.l));
-					if (remote != null)
+					records.add(x);
+					listed[k] = true;
+					if (commit && wide)
 					{
-						o = adoptRemote(c.l, o, remote);
+						choiceLines[k] = StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0] : itemsOf(x, c.l, null), x);
 					}
-					outs.add(o);
-					if (!listed[k])
-					{
-						records.add(x);
-						listed[k] = true;
-						if (commit && wide)
-						{
-							choiceLines[k] = StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0]
-								: itemsOf(x, c.l, null), x);
-						}
-					}
-					out.addAll(o);
 				}
 				State after = State.of(c.l);
 				apply += (System.nanoTime() - t0) / 1000;
@@ -1913,20 +1954,14 @@ public final class LedgerEngine implements AutoCloseable
 							}
 						}
 					}
-					for (int k = 0; k < rs.size(); k++)
+					// the choices, then what they derived (a replay applies the run of choices together again)
+					for (int k = 0; !wide && k < rs.size(); k++)
 					{
-						if (!wide)
-						{
-							lines.add(StoredRecord.of(at, itemsOf(rs.get(k), c.l, null, tag), rs.get(k)));
-						}
-						if (outs.get(k) == null)
-						{
-							continue;
-						}
-						for (LedgerRecord o : outs.get(k))
-						{
-							lines.add(StoredRecord.of(at, itemsOf(o, c.l, voided), o));
-						}
+						lines.add(StoredRecord.of(at, itemsOf(rs.get(k), c.l, null, tag), rs.get(k)));
+					}
+					for (LedgerRecord o : out)
+					{
+						lines.add(StoredRecord.of(at, itemsOf(o, c.l, voided), o));
 					}
 					journaled.addAll(journal(account, lines));
 					Map<String, Long> merchBefore = new HashMap<>(hot.merchProgress());
