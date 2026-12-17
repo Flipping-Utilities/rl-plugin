@@ -157,6 +157,13 @@ public final class LedgerEngine implements AutoCloseable
 	/** Active transactions closed in the hot window, by id. */
 	private final Map<String, TransactionRecord> hotTx = new HashMap<>();
 	/**
+	 * {@link #hotTx} in snapshot order ({@link #HOT_ORDER}), null when a bulk change needs a fresh sort. A trade's own
+	 * transactions are placed one by one, so a publish after each command does not sort the whole hot window again.
+	 */
+	private List<TransactionRecord> hotSorted;
+	private static final Comparator<TransactionRecord> HOT_ORDER =
+		Comparator.comparingLong(TransactionRecord::getClosedAt).thenComparing(TransactionRecord::getId);
+	/**
 	 * Item of each {@link #hotTx} transaction, taken when it entered (from the journal line's item tags or the ledger
 	 * that made it): after a reopen the hot ledger has no source for a closed sale (review M16).
 	 */
@@ -730,6 +737,7 @@ public final class LedgerEngine implements AutoCloseable
 		index = new IndexMath.Acc();
 		choices.clear();
 		hotTx.clear();
+		hotSorted = null;
 		hotItem.clear();
 		lastPosition.clear();
 		dirty.clear();
@@ -1147,6 +1155,7 @@ public final class LedgerEngine implements AutoCloseable
 		hot.dropBooks(keys);
 		choices.removeIf(h -> accts.contains(h.account));
 		hotTx.values().removeIf(x -> accts.contains(x.getAccount()));
+		hotSorted = null;
 		hotItem.keySet().retainAll(hotTx.keySet());
 		index.dropAccounts(accts);
 	}
@@ -1423,19 +1432,19 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			if (x.getClosedAt() >= hotStart)
 			{
-				hotTx.put(x.getId(), x);
+				hotPut(x);
 				hotItem.put(x.getId(), itemOfRecord(x, tags));
 			}
 			else
 			{
-				hotTx.remove(x.getId());
+				hotRemove(x.getId());
 				hotItem.remove(x.getId());
 			}
 		}
 		else if (r instanceof VoidRecord)
 		{
 			String id = ((VoidRecord) r).getTransactionId();
-			if (hotTx.remove(id) == null && earlyVoids != null)
+			if (hotRemove(id) == null && earlyVoids != null)
 			{
 				earlyVoids.add(id);
 			}
@@ -1749,6 +1758,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			derived.add(t.id);
 		}
+		hotSorted = null;
 		for (Iterator<Map.Entry<String, TransactionRecord>> it = hotTx.entrySet().iterator(); it.hasNext(); )
 		{
 			Map.Entry<String, TransactionRecord> e = it.next();
@@ -2720,8 +2730,21 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		// per account: one account's position never shows another account's last sale
 		Map<String, Map<Integer, TransactionRecord>> lastByItem = new HashMap<>();
-		List<TransactionRecord> recent = new ArrayList<>(hotTx.values());
-		recent.sort(Comparator.comparingLong(TransactionRecord::getClosedAt).thenComparing(TransactionRecord::getId));
+		if (hotSorted == null)
+		{
+			hotSorted = new ArrayList<>(hotTx.values());
+			hotSorted.sort(HOT_ORDER);
+		}
+		else if (CHECK_SNAPSHOTS)
+		{
+			List<TransactionRecord> sorted = new ArrayList<>(hotTx.values());
+			sorted.sort(HOT_ORDER);
+			if (!sorted.equals(hotSorted))
+			{
+				throw new IllegalStateException("hot transactions out of order: " + hotSorted.size() + " kept, " + sorted.size() + " hot");
+			}
+		}
+		List<TransactionRecord> recent = new ArrayList<>(hotSorted);
 		List<TransactionRecord> session = new ArrayList<>();
 		Map<String, long[]> sessionTotals = new TreeMap<>();
 		for (TransactionRecord x : recent)
@@ -2823,6 +2846,41 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		return s;
+	}
+
+	/** Puts a hot transaction, keeping {@link #hotSorted} in order. */
+	private void hotPut(TransactionRecord x)
+	{
+		TransactionRecord old = hotTx.put(x.getId(), x);
+		if (hotSorted == null || old != null && !unsort(old))
+		{
+			return;
+		}
+		int i = Collections.binarySearch(hotSorted, x, HOT_ORDER);
+		hotSorted.add(i < 0 ? -i - 1 : i, x);
+	}
+
+	private TransactionRecord hotRemove(String id)
+	{
+		TransactionRecord old = hotTx.remove(id);
+		if (old != null && hotSorted != null)
+		{
+			unsort(old);
+		}
+		return old;
+	}
+
+	/** Takes a transaction out of {@link #hotSorted}; false (and a sort on the next publish) when it is not found. */
+	private boolean unsort(TransactionRecord old)
+	{
+		int i = Collections.binarySearch(hotSorted, old, HOT_ORDER);
+		if (i < 0 || hotSorted.get(i) != old)
+		{
+			hotSorted = null;
+			return false;
+		}
+		hotSorted.remove(i);
+		return true;
 	}
 
 	private int itemOfRecord(TransactionRecord x)
