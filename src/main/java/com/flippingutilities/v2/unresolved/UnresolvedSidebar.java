@@ -163,8 +163,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 
 	UnresolvedRow row(Suggestion s)
 	{
-		Choice g = s.guess();
-		Long effect = s.getGuessResult() == null && g != null ? g.getProfitDelta() : null;
+		Long effect = s.getGuessResult() == null && s.hasGuess() ? s.guessDelta() : null;
 		String headline = s.getKind() == UnresolvedKind.LONG_HELD
 			? "held " + UiFormat.duration(opt.getClock().getAsLong() - s.getAtMs())
 			: s.getKind() == UnresolvedKind.MISTAKE ? UiFormat.gp(Math.abs(s.getStake())) : "sold " + UiFormat.gp(Math.abs(s.getStake()));
@@ -379,7 +378,12 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		try
 		{
 			UnresolvedService.RuleEffect e = service.ruleEffect(key, choiceId);
-			Choice c = s.choice(choiceId);
+			Suggestion f = s.isLean() ? service.checked(key) : s; // a lean backlog row has no rules: its full form does
+			Choice c = f == null ? null : f.choice(choiceId);
+			if (c == null || c.getRule() == null)
+			{
+				return null;
+			}
 			return e == null ? null : new RuleSummary(e.getText(), e.getPastMatches(), e.getPastProfitDelta(), c.getRule().isDismiss());
 		}
 		catch (RuntimeException e)
@@ -464,18 +468,19 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			{
 				checking++;
 			}
-			Choice g = s.guess();
-			if (g != null && bulkGuess(s))
+			if (s.hasGuess() && bulkGuess(s))
 			{
 				guesses++;
-				guessDelta += g.getProfitDelta() == null ? 0 : g.getProfitDelta();
+				Long gd = s.guessDelta();
+				guessDelta += gd == null ? 0 : gd;
 			}
-			for (Choice c : s.getChoices())
+			for (int i = 0; i < s.choiceCount(); i++)
 			{
-				if (c.getInput() == Choice.Input.NONE)
+				if (s.choiceInput(i) == Choice.Input.NONE)
 				{
-					common.merge(c.getId(), 1, Integer::sum);
-					deltas.merge(c.getId(), c.getProfitDelta() == null ? 0 : c.getProfitDelta(), Long::sum);
+					Long d = s.choiceDelta(i);
+					common.merge(s.choiceId(i), 1, Integer::sum);
+					deltas.merge(s.choiceId(i), d == null ? 0 : d, Long::sum);
 				}
 			}
 			if (names.size() < 4)
@@ -546,7 +551,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		List<Suggestion> out = new ArrayList<>();
 		for (Suggestion s : list)
 		{
-			if (s.guess() != null && Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE)
+			if (Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE && s.hasGuess())
 			{
 				out.add(s);
 			}
@@ -605,8 +610,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		{
 			return null;
 		}
-		Choice g = s.guess();
-		String effect = g != null && g.getProfitDelta() != null && g.getProfitDelta() != 0 ? " " + UiFormat.signedGp(g.getProfitDelta()) : "";
+		Long gd = s.guessDelta();
+		String effect = gd != null && gd != 0 ? " " + UiFormat.signedGp(gd) : "";
 		return "guess: " + com.flippingutilities.v2.ui.components.Seg.plain(s.getGuessText()) + effect;
 	}
 
@@ -682,7 +687,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			List<Suggestion> sales = new ArrayList<>();
 			for (Suggestion s : service.suggestions(scope, null))
 			{
-				if (s.getItemId() == itemId && NOT_COUNTED.contains(s.getKind()) && s.guess() != null)
+				if (s.getItemId() == itemId && NOT_COUNTED.contains(s.getKind()) && s.hasGuess())
 				{
 					sales.add(s);
 				}
@@ -701,9 +706,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 					rows.add(e);
 					continue;
 				}
-				Choice g = s.guess();
 				String prompt = "Missing buy. Guess: " + s.getGuessText();
-				rows.add(e.toBuilder().fix(new InlineFix(s.getKey(), prompt, g.getProfitDelta(), "Use guess", "Other answers…")).build());
+				rows.add(e.toBuilder().fix(new InlineFix(s.getKey(), prompt, s.guessDelta(), "Use guess", "Other answers…")).build());
 				changed = true;
 			}
 			return changed ? p.toBuilder().history(rows).build() : p;
@@ -840,7 +844,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 
 		private ActionResult answer(Suggestion s, String choiceId, String input, boolean always, boolean alsoPast)
 		{
-			Choice c = s.choice(choiceId);
+			// the toast reads the choice's label and rule: a lean backlog row's full form has them (rebuilt once per snapshot)
+			Suggestion f = s.isLean() ? checked(s.getKey()) : s;
+			Choice c = (f == null ? s : f).choice(choiceId);
 			try
 			{
 				UnresolvedService.Applied a = service.accept(s.getKey(), choiceId, input, always, alsoPast);
@@ -918,7 +924,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				return acceptSure(sureOf(group));
 			}
 			Function<Suggestion, String> pick = GUESS.equals(answerId) ? s -> bulkGuess(s) ? s.getGuessChoice() : null
-				: s -> s.choice(answerId) == null ? null : answerId;
+				: s -> s.hasChoice(answerId) ? answerId : null;
 			String label = UiFormat.exact(group.size()) + " older " + (group.size() == 1 ? "sale" : "sales");
 			if (group.size() > 200)
 			{

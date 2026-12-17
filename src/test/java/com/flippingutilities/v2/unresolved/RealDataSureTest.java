@@ -130,6 +130,7 @@ public class RealDataSureTest
 	{
 		final Path tmp;
 		final LedgerEngine engine;
+		final FileTestStore store;
 		final UnresolvedService service;
 		final int orders;
 		final AtomicLong clock = new AtomicLong();
@@ -156,7 +157,7 @@ public class RealDataSureTest
 			long last = trades.stream().mapToLong(Trade::getUpdatedAt).max().orElse(0);
 			long cut = last - RealDataUnresolvedTest.LIVE_DAYS * RealDataUnresolvedTest.DAY;
 			tmp = Files.createTempDirectory("w4-sure");
-			FileTestStore store = new FileTestStore(tmp);
+			store = new FileTestStore(tmp);
 			engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).clock(clock::get)
 				.ids(IdSource.random()).prices(ps).build());
 			engine.open().join();

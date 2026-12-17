@@ -64,6 +64,8 @@ public final class Detectors
 	private final List<String> accounts;
 	/** Per account, the latest order time of a converted (pre-2.0) fill seen so far: lots up to it are pre-2.0. */
 	final Map<String, Long> legacyUntil;
+	/** What the last {@link #scanItem} found for {@link #legacyUntil} (the pass cache keeps it per item). */
+	final Map<String, Long> scanLegacy = new TreeMap<>();
 	/** Counters for the measurements (detector -> count), produced sales skipped. */
 	final Map<String, Long> counts = new TreeMap<>();
 	long producedSkipped;
@@ -92,12 +94,14 @@ public final class Detectors
 	/** Suggestions about the sales (and orders) of one item on one account. */
 	public List<Suggestion> scanItem(String account, int itemId)
 	{
+		scanLegacy.clear();
 		ItemFacts f = items.load(account, itemId);
 		for (ItemFacts.Fill x : f.fills.values())
 		{
 			if (x.legacy() && x.account() != null)
 			{
 				legacyUntil.merge(x.account(), x.orderTime, Math::max);
+				scanLegacy.merge(x.account(), x.orderTime, Math::max);
 			}
 		}
 		List<Suggestion> out = new ArrayList<>();
@@ -743,19 +747,38 @@ public final class Detectors
 	/** {@link #stale(List)} of one account and item only (null = all). */
 	public List<Suggestion> stale(List<Suggestion.Claim> claims, String onlyAccount, Integer onlyItem)
 	{
-		Map<String, Long> oldestClaims = new HashMap<>();
-		Map<String, Long> refClaims = new HashMap<>();
-		for (Suggestion.Claim c : claims)
+		ClaimTotals t = new ClaimTotals();
+		claims.forEach(t::add);
+		return stale(t, onlyAccount, onlyItem);
+	}
+
+	/**
+	 * What phase 1's guesses claim, summed: units of the oldest lots per account and item, and units per lot. The
+	 * service keeps these totals between passes (a rescan of a long-held row needs them), not the claims themselves.
+	 */
+	static final class ClaimTotals
+	{
+		final Map<String, Long> oldest = new HashMap<>();
+		final Map<String, Long> byRef = new HashMap<>();
+
+		void add(Suggestion.Claim c)
 		{
 			if (c.getRef() == null)
 			{
-				oldestClaims.merge(c.getAccount() + "|" + c.getItemId(), c.getUnits(), Long::sum);
+				oldest.merge(c.getAccount() + "|" + c.getItemId(), c.getUnits(), Long::sum);
 			}
 			else
 			{
-				refClaims.merge(c.getRef(), c.getUnits(), Long::sum);
+				byRef.merge(c.getRef(), c.getUnits(), Long::sum);
 			}
 		}
+	}
+
+	/** {@link #stale(List, String, Integer)} with the claims already summed. */
+	List<Suggestion> stale(ClaimTotals totals, String onlyAccount, Integer onlyItem)
+	{
+		Map<String, Long> oldestClaims = totals.oldest;
+		Map<String, Long> refClaims = totals.byRef;
 		List<Suggestion> out = new ArrayList<>();
 		for (Map.Entry<String, Map<Integer, LedgerPosition>> ea : snap.getPositions().entrySet())
 		{
