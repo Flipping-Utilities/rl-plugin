@@ -164,6 +164,61 @@ public class TwoClientsTest extends MultiClientFixture
 		assertEquals(Long.valueOf(2), f.get("later"));
 	}
 
+	/**
+	 * A client takes the lease and records the snapshots another client left waiting while that client, still
+	 * waiting, adds one to its pending file. The file used to be deleted after it was read: the added snapshot was then
+	 * only in the waiting client's memory, and lost when it crashed (TenClientsTest seeds 7 and 95028, rarely).
+	 */
+	@Test
+	public void aSnapshotAddedWhileItsPendingFileIsRecordedElsewhereIsKept() throws Exception
+	{
+		Client a = first();
+		Client b = client();
+		a.rt.onLogin(A, nameA, now.get());
+		a.rt.read(() -> null).join();
+		b.rt.onLogin(A, nameA, now.get());
+		b.rt.read(() -> null).join();
+		now.addAndGet(60_000);
+		b.rt.observe(A, trade("w1", true, 5, 50_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		b.rt.read(() -> null).join();
+		b.rt.onLogout(A); // w1 waits in B's pending file
+		b.rt.read(() -> null).join();
+		a.rt.onLogout(A);
+		a.rt.read(() -> null).join();
+		java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+		// while A records B's file: B plays the account again and waits with one more snapshot
+		AccountRuntime.failObserveForTest = t -> {
+			if (t.getId().equals("w1") && once.compareAndSet(false, true))
+			{
+				b.rt.onLogin(A, nameA, now.get());
+				b.rt.observe(A, trade("w2", true, 2, 20_000, now.get()), now.get(), now.get(), Quality.LIVE);
+				b.rt.read(() -> null).join();
+			}
+			return false;
+		};
+		try
+		{
+			now.addAndGet(10_000);
+			a.rt.onLogin(A, nameA, now.get());
+			a.rt.read(() -> null).join();
+		}
+		finally
+		{
+			AccountRuntime.failObserveForTest = null;
+		}
+		assertTrue("A recorded B's file", once.get());
+		crash(b);
+		a.rt.onLogout(A);
+		a.rt.read(() -> null).join();
+		now.addAndGet(10_000);
+		a.rt.onLogin(A, nameA, now.get());
+		a.rt.read(() -> null).join();
+		settle();
+		Map<String, Long> f = filled(a.rt, A);
+		assertEquals(Long.valueOf(5), f.get("w1"));
+		assertEquals("the snapshot B added meanwhile", Long.valueOf(2), f.get("w2"));
+	}
+
 	@Test
 	public void aSnapshotAFailedWriteDidntRecordIsRecordedLater() throws Exception
 	{

@@ -17,6 +17,8 @@ import java.util.Random;
 import java.util.TreeMap;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -34,10 +36,21 @@ import static org.junit.Assert.assertTrue;
  * <li>every v1 file loads in 1.x;</li>
  * <li>every 2.0 client shows what a single fresh client shows.</li>
  * </ul>
- * {@code -Dv2.mixed.seed=} and {@code -Dv2.mixed.steps=} replay or lengthen a run.
+ * Runs a fixed list of seeds (CI); {@code -Dv2.mixed.seed=} replays one, {@code -Dv2.mixed.seeds=a,b,c} runs those, and
+ * {@code -Dv2.mixed.steps=} lengthens a run.
  */
+@RunWith(Parameterized.class)
 public class MixedClientsTest extends MultiClientFixture
 {
+	@Parameterized.Parameters(name = "seed {0,number,#}")
+	public static List<Object[]> seeds()
+	{
+		return seeds("v2.mixed.seed", "v2.mixed.seeds", 20261216L, 95028L, 102947L, 4242L);
+	}
+
+	@Parameterized.Parameter
+	public long seed;
+
 	enum Kind
 	{
 		V2, CLASSIC, RELEASED
@@ -304,7 +317,6 @@ public class MixedClientsTest extends MultiClientFixture
 	@Test
 	public void mixedVersionsOnOneProfile() throws Exception
 	{
-		long seed = Long.getLong("v2.mixed.seed", 20261216L);
 		int steps = Integer.getInteger("v2.mixed.steps", 300);
 		Random rnd = new Random(seed);
 		V1ClientSim.UUIDS.set(0);
@@ -453,15 +465,15 @@ public class MixedClientsTest extends MultiClientFixture
 		close(w);
 		Client fresh = client();
 		String expectedView = view(fresh.rt);
-		TenClientsTest.dump("mixed-fresh", expectedView);
-		TenClientsTest.dump("mixed-trace", trace.toString());
+		TenClientsTest.dump("mixed-" + seed + "-fresh", expectedView);
+		TenClientsTest.dump("mixed-" + seed + "-trace", trace.toString());
 		List<String> differ = new ArrayList<>();
 		for (Map.Entry<String, String> e : views.entrySet())
 		{
 			if (!expectedView.equals(e.getValue()))
 			{
 				differ.add(e.getKey());
-				TenClientsTest.dump("mixed-" + e.getKey().replace(' ', '-').replace("(", "").replace(")", ""), e.getValue());
+				TenClientsTest.dump("mixed-" + seed + "-" + e.getKey().replace(' ', '-').replace("(", "").replace(")", ""), e.getValue());
 			}
 		}
 
