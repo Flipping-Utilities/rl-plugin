@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -20,11 +22,23 @@ import static org.junit.Assert.assertTrue;
  * Ten RuneLite clients on one profile for a few hundred random steps (docs/v2/multi-client.md): logins, account
  * switches, two clients briefly on one account, choices made in any client, restarts and crashes. Afterwards no trade
  * is lost or counted twice, every client shows what a single fresh client shows, and the v1 files hold every trade.
- * {@code -Dv2.tenClients.seed=} and {@code -Dv2.tenClients.steps=} replay or lengthen a run.
+ * Runs a fixed list of seeds (CI); {@code -Dv2.tenClients.seed=} replays one, {@code -Dv2.tenClients.seeds=a,b,c} runs
+ * those, and {@code -Dv2.tenClients.steps=} lengthens a run.
  */
+@RunWith(Parameterized.class)
 public class TenClientsTest extends MultiClientFixture
 {
 	static final int CLIENTS = 10, ACCOUNTS = 6;
+
+	/** 95028 and 102947 used to fail on Linux (a follower's derivation, and a group member's saved lots). */
+	@Parameterized.Parameters(name = "seed {0,number,#}")
+	public static List<Object[]> seeds()
+	{
+		return seeds("v2.tenClients.seed", "v2.tenClients.seeds", 20261216L, 95028L, 102947L, 7L, 31337L, 271828L);
+	}
+
+	@Parameterized.Parameter
+	public long seed;
 
 	final String[] hashes = new String[ACCOUNTS];
 	final String[] names = new String[ACCOUNTS];
@@ -33,11 +47,20 @@ public class TenClientsTest extends MultiClientFixture
 	/** account → trade id → units. */
 	final Map<String, Map<String, Long>> expected = new HashMap<>();
 	final Map<String, Integer> counts = new java.util.TreeMap<>();
-	int trades;
+	int trades, step = -1, cur;
+	/** Every step ({@code build/ten-clients/<seed>-trace.txt}): which client did what, on which account. */
+	final StringBuilder trace = new StringBuilder();
 
 	void count(String what)
 	{
+		count(what, "");
+	}
+
+	void count(String what, String detail)
+	{
 		counts.merge(what, 1, Integer::sum);
+		trace.append(step).append(" slot ").append(cur).append(' ').append(slot[cur]).append(' ').append(at[cur])
+			.append(": ").append(what).append(detail).append('\n');
 	}
 
 	int indexOf(String hash)
@@ -72,7 +95,7 @@ public class TenClientsTest extends MultiClientFixture
 		long price = 9_000 + rnd.nextInt(2_000);
 		slot[i].rt.observe(at[i], trade(id, buy, qty, qty * price, now.get()), now.get(), now.get(), Quality.LIVE);
 		expected.computeIfAbsent(at[i], k -> new HashMap<>()).put(id, qty);
-		count("trade");
+		count("trade", " " + id);
 	}
 
 	void choice(int i, Random rnd)
@@ -92,7 +115,6 @@ public class TenClientsTest extends MultiClientFixture
 	@Test
 	public void tenClientsWithSwitchesRestartsAndCrashes() throws Exception
 	{
-		long seed = Long.getLong("v2.tenClients.seed", 20261216L);
 		int steps = Integer.getInteger("v2.tenClients.steps", 300);
 		Random rnd = new Random(seed);
 		for (int a = 0; a < ACCOUNTS; a++)
@@ -115,6 +137,8 @@ public class TenClientsTest extends MultiClientFixture
 			now.addAndGet(1_000 + rnd.nextInt(30_000));
 			int i = rnd.nextInt(CLIENTS);
 			int roll = rnd.nextInt(100);
+			this.step = step;
+			cur = i;
 			if (roll < 35)
 			{
 				if (at[i] == null)
@@ -208,15 +232,16 @@ public class TenClientsTest extends MultiClientFixture
 		Client fresh = client();
 		assertTrue(fresh.rt.isWriter());
 		String expectedView = view(fresh.rt);
-		dump("fresh", expectedView);
-		dump("writer", writerView);
+		dump(seed + "-fresh", expectedView);
+		dump(seed + "-trace", trace.toString());
+		dump(seed + "-writer", writerView);
 		List<String> differ = new ArrayList<>();
 		for (Map.Entry<String, String> e : views.entrySet())
 		{
 			if (!expectedView.equals(e.getValue()))
 			{
 				differ.add(e.getKey());
-				dump(e.getKey().replace(' ', '-').replace("(", "").replace(")", ""), e.getValue());
+				dump(seed + "-" + e.getKey().replace(' ', '-').replace("(", "").replace(")", ""), e.getValue());
 			}
 		}
 		assertEquals("clients that don't show what a fresh open shows", Collections.emptyList(), differ);
