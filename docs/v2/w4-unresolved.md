@@ -161,9 +161,9 @@ as decisions and survive restarts and sync.
 
 ## Lazy checks of backlog guesses
 
-Checking a sure guess is an engine preview on a copy of the ledger: about 70 ms on the largest corpus file, where the
-backlog has 532 recipe/decant guesses the detectors rate sure. Checking them all during the scan made the full pass
-almost 3× slower. Pre-2.0 guesses are listed and answered in bulk, rarely one by one, so they are checked only when
+Checking a sure guess is an engine preview on a copy of the ledger: about 130 ms on the largest corpus file, where the
+backlog has 831 recipe/decant guesses the detectors rate sure. Checking them all during the scan made the full pass
+over 6× slower. Pre-2.0 guesses are listed and answered in bulk, rarely one by one, so they are checked only when
 needed.
 
 - **During the scan**, only live (2.0-era) sure guesses are checked (`UnresolvedService.verify`). Pre-2.0 ones keep the
@@ -191,27 +191,29 @@ needed.
   per-item signatures (the index rows and open lots that incremental passes compare) are what they were in the snapshot
   the check was made against. That snapshot is never newer than what the preview ran on, so a trade that lands meanwhile
   only causes another check. A catalog change (`rescan`) clears the cache; a full pass drops entries of guesses that are gone.
-- **The inbox stays eager.** Live sure guesses are few: on the corpus, 12 on the largest file's 30-day inbox and none on
+- **The inbox stays eager.** Live sure guesses are few: on the corpus, 15 on the largest file's 30-day inbox and 2 on
   the others, and a busy day adds a handful (see "Inbox per typical day"). The inbox's "Accept N sure guesses" is on the
-  Unresolved screen's first page, so it should be right as soon as the screen opens. Checking 12 guesses costs under 1 s
+  Unresolved screen's first page, so it should be right as soon as the screen opens. Checking 15 guesses costs about 2 s
   of the pass, in the background.
 
-**Measured** (`RealDataSureTest`, largest file, 179,429 orders, same machine, inline engine):
+**Measured** (`RealDataSureTest`, largest file, 179,429 orders, same machine, inline engine). The before column is
+`v2/main` at 22e961ad with eager checks; its recipe catalog (osrs-datasets) raises 855 sure guesses on this file, 831 of
+them pre-2.0:
 
-| | before (eager, `v2/main` 5e799ffc) | after (lazy) |
+| | before (eager) | after (lazy) |
 |---|---:|---:|
-| Full pass | 60.8 s | **25.0 s** |
-| Live checks in the pass | 553 (300 sure, 253 likely) | 12 (12 sure) |
+| Full pass | 147.3 s | **23.4 s** |
+| Engine checks in the pass | 855 (300 sure, 555 likely) | 15 live (12 sure, 3 likely) |
 | First backlog page (20 guesses, most at stake) | in the pass | 8.0 s |
-| Rest of the backlog (512 guesses) | in the pass | 38.6 s, in chunks of 8 while the screen is open |
-| "Use each sure guess", whole backlog: batch check | 55.9 s | 27.8 s (one-guess checks reused) |
+| Rest of the backlog (811 guesses) | in the pass | 105 s, in chunks of 8 while the screen is open |
+| "Use each sure guess", whole backlog: batch check | 62.6 s | 22.8 s (one-guess checks reused) |
 | … what it writes | 121 of 279, +6.02M | 120 of 278, +33.2M |
-| … apply / undo | 56 s / 69.7 s | 22.5 s / 23.5 s, exact, rebuild 0 repairs |
-| Inbox "Accept N sure guesses": batch check | 22.7 s | 11.5 s: 2 of 11, +26.5M (same) |
+| … apply / undo | 72.7 s / 80.1 s | 17.2 s / 17.5 s, exact, rebuild 0 repairs |
+| Inbox "Accept N sure guesses": batch check | 25.2 s | 10.2 s: 2 of 11, +26.5M (same) |
 
-The other files: full pass 0.81 s / 0.24 s / 20 ms; their whole backlog checks in 4.2 s (257 guesses) and 0.14 s (39).
-The machine was busy with other builds during both runs, so the absolute times are noisy; the ratio held across three
-runs (full pass 23–29 s after).
+The other files: full pass 4.1 s → 0.74 s, 0.24 s → 0.18 s, 20 ms; their whole backlog checks in 3.8 s (257 guesses)
+and 0.1 s (39). Before the catalog change (`v2/main` 5e799ffc, 553 sure guesses) the same comparison was 60.8 s → 25.0 s.
+Other builds were running on the machine, so absolute times are noisy (±20% across runs); the ratio held.
 
 The backlog batch writes one guess fewer and +27M more than before: the dropped guess took units that another sale had
 paired, so that sale lost its buy and its profit left the total. A guess that unpairs another sale is now never sure
@@ -229,31 +231,32 @@ the next. For each click it asserts that nothing was refused, that what was writ
 ledger's profit change, that there are no new missing units and no new unknown profit, and that undo restores the exact
 ledger state.
 
-Everything passes on files 2–4 (63 clicks) and on every acc1 click that finished (30 clicks, all groups up to "long-held,
-90 days to 1 year"). Some numbers:
+On the merged `v2/main` (22e961ad catalog) every click passes: 87 clicks over the 4 files, with acc1's and acc3's
+"long-held over 1 year" groups skipped (`LEDGER_BULK_SKIP=LONG_HELD|2`, see below). acc3's 95-row group passed all
+7 answers on the run before the merge (0.3–0.6 s each). Some numbers:
 
 | | rows | written | left for a look | written = preview | check + apply | undo |
 |---|---:|---:|---:|---|---:|---:|
-| acc1 inbox "Accept N sure guesses" | 11 | 2 | 9 | +26.5M | 15.4 s | 2.9 s |
-| acc1 missing buy > 1 year, "Use each guess" | 1,404 (128 with a guess) | 14 | 114 | +9.38M | 29.2 s | 2.5 s |
-| acc1 made from parts > 1 year, "Use each sure guess" | 7,532 (263 sure) | 113 | 150 | +27.2M | 23.0 s | 23.4 s |
-| acc1 made from parts > 1 year, leave | 7,532 | 7,532 | 0 | 0 | 63.2 s (835 s before the per-item rescan) | 48.3 s |
-| acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 57–124 s | 53–80 s |
+| acc1 inbox "Accept N sure guesses" | 11 | 2 | 9 | +26.5M | 18.5 s | 2.2 s |
+| acc1 missing buy > 1 year, "Use each guess" | 1,404 (128 with a guess) | 14 | 114 | +9.38M | 32.0 s | 1.5 s |
+| acc1 made from parts > 1 year, "Use each sure guess" | 7,937 (263 sure) | 113 | 150 | +27.2M | 24.5 s | 23.3 s |
+| acc1 made from parts > 1 year, leave | 7,937 | 7,937 | 0 | 0 | 69.0 s (835 s on 7,532 rows before the per-item rescan) | 48.3 s |
+| acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 55–228 s | 55–247 s |
 | acc2 made from parts, "Use each sure guess" | 1,648 (230 sure) | 35 | 195 | +6.96M | 0.7 s | 0.7 s |
-| acc3 long-held > 1 year, each answer | 95 | 95 | 0 | 0 / −1.93B | 0.3–0.6 s | 0.3–0.5 s |
+| acc3 made from parts > 1 year, "Use each sure guess" | 44 (29 sure) | 22 | 7 | −914K | 85 ms | 105 ms |
 
 "Use each guess" now holds back a guess whose group preview would unpair a sale or add unknown profit. Before, the
 same button wrote the sure recipe guesses through the unchecked path: +43.6M against +4.45M shown, plus 10
 unknown-profit sales.
 
-**The largest long-held group does not finish in reasonable time.** acc1's "long-held over 1 year" group (the one the
-reviewer stopped at 1,339 rows): "Use each guess" got through check and apply, but its undo was still running when the
-run was stopped after 2 h 10 min. The time goes to the engine, not to Unresolved. `Ledger.onDecision` rematches the
-item (`rematch` → `rebuildLots`) for every decision of a batch. A component with hundreds of decisions on one item costs about
-decisions × lots per batch, and every later batch on that component replays them all. Each click on the same group got
-slower (57 s → 124 s on the 201-row group), probably because undone answers stay in the log as reverted decisions.
-This needs an engine fix (rematch once per batch, or per item at the end of `buildComponent`); it is outside this
-branch.
+**The largest long-held group does not finish in reasonable time.** acc1's "long-held over 1 year" group (1,062 rows
+after the merge; the review stopped a 1,339-row long-held bulk): before the merge, "Use each guess" got through check
+and apply, but its undo was still running when the run was stopped after 2 h 10 min. The time goes to the engine, not
+to Unresolved. `Ledger.onDecision` rematches the item (`rematch` → `rebuildLots`) for every decision of a batch. A
+component with hundreds of decisions on one item costs about decisions × lots per batch, and every later batch on that
+component replays them all. Each click on the same group got slower (55 s → 228 s on the 201-row group), probably
+because undone answers stay in the log as reverted decisions. This needs an engine fix (rematch once per batch, or per
+item at the end of `buildComponent`); it is outside this branch.
 
 ## Renders
 
@@ -279,9 +282,9 @@ LEDGER_DATA_DIR=…/scratch/v2-poc/data LEDGER_CACHE_DIR=…/scratch/v2-poc/anal
 |---|---|
 | Full pass, all 4 accounts | **16.2 s** for 3,015 account+items (4,018 item loads, 14.8 s of it loading); suggestions retained ~50 MB |
 | Incremental pass after one day of the largest account (50 lines) | **0.9–1.7 s** |
-| Engine check of sure guesses (review B5, `RealDataSureTest`) | live guesses in the pass, backlog lazily (see "Lazy checks of backlog guesses"): largest account full pass 25.0 s with 12 checks (was 60.8 s with 553); first backlog page 8.0 s, the other 512 in 38.6 s; others 0.81 s, 0.24 s, 20 ms |
-| Accept the sure guesses, largest account's inbox (11) | batch check 11.5 s: 2 accepted, 9 need a look; written +26.5M = preview; rebuild 0 repairs; undo exact |
-| "Use each sure guess" over each backlog | largest: 120 of 278, +33.2M = preview, 8,314 fewer missing units, check 27.8 s, apply 22.5 s, undo 23.5 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
+| Engine check of sure guesses (review B5, `RealDataSureTest`) | live guesses in the pass, backlog lazily (see "Lazy checks of backlog guesses"): largest account full pass 23.4 s with 15 checks (was 147.3 s with 855); first backlog page 8.0 s, the other 811 in 105 s; others 0.74 s, 0.18 s, 25 ms |
+| Accept the sure guesses, largest account's inbox (11) | batch check 10.2 s: 2 accepted, 9 need a look; written +26.5M = preview; rebuild 0 repairs; undo exact |
+| "Use each sure guess" over each backlog | largest: 120 of 278, +33.2M = preview, 8,314 fewer missing units, check 22.8 s, apply 17.2 s, undo 17.5 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
 
 Loading dominates. On the plugin's real store the loads are memory-mapped segment reads. The pass runs once per start,
 off the ledger thread at min priority. After that, only changed items are rescanned.
