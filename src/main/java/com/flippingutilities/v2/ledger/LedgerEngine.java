@@ -420,6 +420,67 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** Recomputes an account's (cluster's) whole state from its journal, one component at a time. */
+	/**
+	 * Takes in an account that just got a journal of its own (an upgrade) from the derived state saved with it, as an
+	 * open does: its open lots and totals are seeded, lines after the state's position are refreshed. Without usable
+	 * derived state, or when the account shares books with others (a group, a transfer), it is {@link #rebuild}t from
+	 * its journal. The upgrade saves its first derivation's state (Migrator), so the account isn't derived twice.
+	 */
+	public CompletableFuture<Void> load(String account)
+	{
+		return run(() -> {
+			Set<String> cl = cluster(Collections.singleton(account));
+			Optional<DerivedState> d = cl.size() == 1 && !hot.scopeFor(account).startsWith("g:") ? store.loadDerived(account)
+				: Optional.empty();
+			if (!d.isPresent() || d.get().getEngineVersion() != ENGINE_VERSION)
+			{
+				rebuildCluster(cl);
+				publish();
+				return null;
+			}
+			boolean mine = earlyVoids == null;
+			if (mine)
+			{
+				earlyVoids = new HashSet<>();
+			}
+			try
+			{
+				dropAccountState(cl);
+				lastPosition.remove(account);
+				if (!accounts.contains(account))
+				{
+					accounts.add(account);
+				}
+				Set<String> rebuild = new LinkedHashSet<>();
+				Map<String, Set<Integer>> refresh = new LinkedHashMap<>();
+				openAccount(account, YearMonth.from(Instant.ofEpochMilli(hotStart).atOffset(ZoneOffset.UTC)), rebuild, refresh);
+				if (!rebuild.isEmpty())
+				{
+					rebuildCluster(cluster(rebuild));
+				}
+				else if (refresh.containsKey(account))
+				{
+					for (Set<Integer> comp : components(cl, refresh.get(account)))
+					{
+						Comp c = buildComponent(cl, comp);
+						repair(c);
+						reseed(c);
+					}
+					dirty.add(account);
+				}
+			}
+			finally
+			{
+				if (mine)
+				{
+					earlyVoids = null;
+				}
+			}
+			publish();
+			return null;
+		});
+	}
+
 	public CompletableFuture<Void> rebuild(String account)
 	{
 		return run(() -> {

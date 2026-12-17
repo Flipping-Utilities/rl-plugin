@@ -34,6 +34,9 @@ public final class InboxFactLog implements FactLog
 	public interface Direct
 	{
 		boolean journal(List<AccountStore.Append> batch) throws IOException;
+
+		/** True when the writer journaled everything in the inbox (reads then skip it: one stat, no ack read). */
+		boolean drained();
 	}
 
 	public InboxFactLog(AccountStore store, Inbox inbox, Runnable afterAppend)
@@ -124,6 +127,10 @@ public final class InboxFactLog implements FactLog
 	private List<JournalEntry> pending() throws IOException
 	{
 		List<JournalEntry> out = new ArrayList<>();
+		if (direct != null && direct.drained())
+		{
+			return out;
+		}
 		for (AccountStore.Append a : inbox.pending())
 		{
 			int[] items = a.getItems() != null ? a.getItems() : JournalLines.derivedItems(a.getRecord());

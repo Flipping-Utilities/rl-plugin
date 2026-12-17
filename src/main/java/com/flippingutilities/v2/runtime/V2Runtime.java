@@ -20,6 +20,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.AccountLock;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.fills.InboxFactLog;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
@@ -863,6 +864,20 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException | RuntimeException e)
 		{
 			log.debug("account {}: journaling directly failed, the inbox takes the batch", a.hash, e);
+			return false;
+		}
+	}
+
+	/** Whether this client is the account's writer and journaled everything its inbox holds. */
+	private boolean inboxDrained(AccountRuntime a)
+	{
+		try
+		{
+			return primary && a.store.holdsLease() && !a.store.isReadOnly() && !a.inboxFailing && a.inboxPos != null
+				&& !a.inbox.hasMore(a.inboxPos);
+		}
+		catch (IOException e)
+		{
 			return false;
 		}
 	}
@@ -1783,7 +1798,20 @@ public final class V2Runtime implements AutoCloseable
 		}
 		try
 		{
-			boolean ok = a.player.tryLease(() -> consumeInbox(a), batch -> journalDirect(a, batch));
+			boolean ok = a.player.tryLease(() -> consumeInbox(a), new InboxFactLog.Direct()
+			{
+				@Override
+				public boolean journal(List<AccountStore.Append> batch)
+				{
+					return journalDirect(a, batch);
+				}
+
+				@Override
+				public boolean drained()
+				{
+					return inboxDrained(a);
+				}
+			});
 			if (ok)
 			{
 				writeOk(a);
@@ -2910,7 +2938,8 @@ public final class V2Runtime implements AutoCloseable
 				a.takeWriterLease();
 				a.store.poll();
 				long t0 = System.nanoTime();
-				engine.rebuild(hash).join();
+				// the upgrade kept its first derivation's state: seeded from it, not derived a second time
+				engine.load(hash).join();
 				host.metrics().timing(SelfCheckMetrics.LEDGER_REPLAY, (System.nanoTime() - t0) / 1_000_000);
 				long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 				a.store.state().section("migration").addProperty(Migrator.V2_ALL_TIME, v2);
