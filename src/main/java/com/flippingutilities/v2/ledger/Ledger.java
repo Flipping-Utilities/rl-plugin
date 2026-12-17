@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -147,6 +148,10 @@ public final class Ledger
 		public long restoreDivergences;
 		/** Units recipe nodes with explicit lots took from FIFO because their refs no longer held them. */
 		public long explicitShort;
+		/** Runs of a batch applied with one recalculation ({@link #applyAll}). */
+		public long sharedRecalculations;
+		/** Event runs whose one recalculation changed other transactions: applied again one line at a time. */
+		public long runFallbacks;
 	}
 
 	public Ledger()
@@ -173,13 +178,7 @@ public final class Ledger
 	 */
 	public List<LedgerRecord> apply(String journalAccount, LedgerRecord r, long arrivedAt)
 	{
-		now = arrivedAt;
-		cmdCreated.clear();
-		cmdDeactivated.clear();
-		cmdWhy = "rematch";
-		cmdBy = null;
-		lastNewOutflows.clear();
-		lastLegacy.clear();
+		begin(arrivedAt);
 		try
 		{
 			dispatch(journalAccount, r, arrivedAt);
@@ -194,6 +193,700 @@ public final class Ledger
 			throw e;
 		}
 		return commit();
+	}
+
+	// ------------------------------------------------------------------ batches
+
+	/** How a decision of a batch is applied. */
+	private enum Mode
+	{
+		/** On its own, after the run so far is recalculated. */
+		ALONE,
+		/** Stored only (a dismissal, an answer marker): joins any run. */
+		NEUTRAL,
+		/** A new write-off, transfer or move, or the undo of one: one recalculation for the run, verified. */
+		EVENT
+	}
+
+	/**
+	 * Applies lines in order with the same result as {@link #apply} on each one after the other, and returns what they
+	 * derived. Decisions whose recalculations can be shared run one recalculation for the whole run instead of one each:
+	 * a bulk answer writes hundreds of decisions on one item, and one recalculation each cost decisions × lots.
+	 * <ul>
+	 *   <li><b>Event</b>: a new, re-applied or undone write-off, transfer or move whose units no other decision in force
+	 *   targets. Each new line is checked against the state before the run (its units are open) and must not overlap
+	 *   another line of the run, and the books it touches must be quiet (no fact, transaction, pool change or event
+	 *   decision) between its key and the run's earliest key, so that one recalculation from the earliest key re-derives
+	 *   what each line's own recalculation would. Taking units away or moving them to a pool changes the other units only
+	 *   through what the outflows (and other matching) take: when the one recalculation re-makes every other transaction
+	 *   and pool change exactly as it was, each new write-off or transfer makes exactly its own transaction and the only
+	 *   transactions gone are those of the lines undone, the state after any prefix of the run was the same too, so each
+	 *   line's check would have passed one by one. Otherwise (or when a transaction that makes lots, a transfer or a
+	 *   craft, was re-made: its lots are new) the ledger is put back from a snapshot and the run applied line by
+	 *   line.</li>
+	 *   <li><b>Neutral</b>: dismissals and lines in force neither before nor after; stored, they join any run.</li>
+	 *   <li>Everything else (facts, recipes, swaps, produced, trade pool / delete / include, rematch decisions, edits of a
+	 *   decision in force, lines naming engine-made lots or units another decision targets, a line the run's state
+	 *   refuses) is applied alone, after the run so far.</li>
+	 * </ul>
+	 * Transactions released and re-made identically keep their ids, as in one command; a transaction only an
+	 * intermediate line would have made is never written.
+	 *
+	 * @param refused null: a refused line throws {@link LedgerException} (the lines before it stay applied, as with a
+	 *                loop of {@link #apply}); else the line is skipped (nothing of it changed) and handed to it
+	 */
+	public List<LedgerRecord> applyAll(String journalAccount, List<? extends LedgerRecord> rs, long arrivedAt,
+		java.util.function.Consumer<LedgerException> refused)
+	{
+		Batch b = new Batch(journalAccount, arrivedAt, refused);
+		for (LedgerRecord r : rs)
+		{
+			if (!(r instanceof DecisionRecord))
+			{
+				b.flush();
+				b.alone(r);
+				continue;
+			}
+			DecisionRecord d = withAccount((DecisionRecord) r, journalAccount);
+			DecisionRecord prev = decisions.get(d.getId());
+			if (same(prev, d))
+			{
+				continue; // unchanged: nothing to do, as apply
+			}
+			Mode m = mode(d, prev);
+			if (b.run != null && (m == Mode.ALONE || (m == Mode.EVENT && !b.run.fits(d, prev))))
+			{
+				b.flush();
+				prev = decisions.get(d.getId());
+				if (same(prev, d))
+				{
+					continue;
+				}
+				m = mode(d, prev);
+			}
+			if (m == Mode.ALONE)
+			{
+				b.alone(d);
+				continue;
+			}
+			Change c;
+			try
+			{
+				c = prepare(d);
+			}
+			catch (LedgerException e)
+			{
+				// checked against the state before the run: only the state after it is authoritative
+				b.flush();
+				b.alone(d);
+				continue;
+			}
+			b.add(m, prev, d, c);
+		}
+		b.flush();
+		lastAdded.clear();
+		lastAdded.addAll(b.added);
+		lastRemoved.clear();
+		lastRemoved.addAll(b.removed);
+		return b.out;
+	}
+
+	private Mode mode(DecisionRecord d, DecisionRecord prev)
+	{
+		if (d.getType() == DecisionType.DISMISS || d.getOp() == DecisionOp.NONE)
+		{
+			// a decision targeting units splits outflow ranges even with op none: keep it in journal order
+			return d.getRef() == null ? Mode.NEUTRAL : Mode.ALONE;
+		}
+		if (d.getOp() == DecisionOp.REMATCH || namesEngineLot(d))
+		{
+			return Mode.ALONE;
+		}
+		boolean wasActive = prev != null && prev.isActive();
+		if (!d.isActive() && !wasActive)
+		{
+			return Mode.NEUTRAL; // nothing in force before or after: stored only
+		}
+		if (!isEventOp(d.getOp()))
+		{
+			return Mode.ALONE;
+		}
+		// a new (or re-applied) event decision, or the undo of one; an edit of one in force is applied alone
+		return (!d.isActive() || !wasActive) && !shared(d) ? Mode.EVENT : Mode.ALONE;
+	}
+
+	/**
+	 * Whether another decision in force targets some of the same units, or names the lot as a ref: which one gets the
+	 * units depends on where a recalculation starts (a reservation blocks an earlier move), so such a decision is
+	 * recalculated from its own key, as one by one.
+	 */
+	private boolean shared(DecisionRecord d)
+	{
+		for (DecisionRecord x : targeting(d.getRef()))
+		{
+			if (!x.getId().equals(d.getId()) && x.getFrom() < d.getTo() && d.getFrom() < x.getTo())
+			{
+				return true;
+			}
+		}
+		List<DecisionRecord> refs = index().byRef.get(d.getRef());
+		return refs != null && !refs.isEmpty();
+	}
+
+	/** Craft lots and transfer legs come and go with recalculations: a decision naming one is checked after them. */
+	private boolean namesEngineLot(DecisionRecord d)
+	{
+		Src s = d.getRef() == null ? null : srcs.get(d.getRef());
+		if (s != null && s.engineMade())
+		{
+			return true;
+		}
+		for (String r : d.getRefs())
+		{
+			Src x = srcs.get(r);
+			if (x != null && x.engineMade())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Decisions stored and waiting for their shared recalculation. */
+	private final class Run
+	{
+		Mode mode = Mode.NEUTRAL;
+		/** {previous version, line} in batch order. */
+		final List<DecisionRecord[]> lines = new ArrayList<>();
+		final List<Change> changes = new ArrayList<>();
+		/** Event runs: target units by source ref. */
+		final Map<String, List<long[]>> units = new HashMap<>();
+		/** Where the run's one recalculation starts: the earliest key of its lines. */
+		OKey from;
+		/** Each book the run recalculates → the earliest key a line of the run touches it at. */
+		final Map<Book, OKey> books = new LinkedHashMap<>();
+
+		/**
+		 * Whether an event decision can join. It must not share units (or its id) with a line of the run. And the run's
+		 * one recalculation, which starts at its earliest key in every book, must re-derive no book from earlier than
+		 * one by one would (that book's earliest line): nothing may happen in a book between the two keys. One by one
+		 * doesn't always re-derive the same thing from an earlier key (late data, reservations ahead of a move).
+		 */
+		boolean fits(DecisionRecord d, DecisionRecord prev)
+		{
+			if (overlaps(d))
+			{
+				return false;
+			}
+			Set<Book> bs = new LinkedHashSet<>();
+			OKey[] k = {null};
+			if (prev != null && effective(prev))
+			{
+				scope(prev, bs, k);
+			}
+			scope(d, bs, k);
+			if (k[0] == null || from == null)
+			{
+				return true;
+			}
+			OKey start = OKey.min(from, k[0]);
+			for (Map.Entry<Book, OKey> e : books.entrySet())
+			{
+				OKey first = bs.contains(e.getKey()) ? OKey.min(e.getValue(), k[0]) : e.getValue();
+				if (!quiet(e.getKey(), start, first))
+				{
+					return false;
+				}
+			}
+			for (Book b : bs)
+			{
+				if (!books.containsKey(b) && !quiet(b, start, k[0]))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		void note(Change c)
+		{
+			from = from == null ? c.from : OKey.min(from, c.from);
+			for (Book b : c.bs)
+			{
+				books.merge(b, c.from, OKey::min);
+			}
+		}
+
+		/** Same units (or the same decision) as a line of the run: the run is recalculated first. */
+		boolean overlaps(DecisionRecord d)
+		{
+			for (DecisionRecord[] l : lines)
+			{
+				if (l[1].getId().equals(d.getId()))
+				{
+					return true;
+				}
+			}
+			for (long[] u : units.getOrDefault(d.getRef(), Collections.emptyList()))
+			{
+				if (u[0] < d.getTo() && d.getFrom() < u[1])
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	private final class Batch
+	{
+		final String account;
+		final long at;
+		final java.util.function.Consumer<LedgerException> refused;
+		final List<LedgerRecord> out = new ArrayList<>();
+		final List<Tx> added = new ArrayList<>();
+		final List<Tx> removed = new ArrayList<>();
+		Run run;
+
+		Batch(String account, long at, java.util.function.Consumer<LedgerException> refused)
+		{
+			this.account = account;
+			this.at = at;
+			this.refused = refused;
+		}
+
+		void add(Mode m, DecisionRecord prev, DecisionRecord d, Change c)
+		{
+			if (run == null)
+			{
+				run = new Run();
+			}
+			if (m != Mode.NEUTRAL)
+			{
+				run.mode = m;
+			}
+			run.lines.add(new DecisionRecord[]{prev, d});
+			if (c != null)
+			{
+				run.changes.add(c);
+			}
+			if (c != null)
+			{
+				run.note(c);
+			}
+			if (m == Mode.EVENT)
+			{
+				run.units.computeIfAbsent(d.getRef(), k -> new ArrayList<>()).add(new long[]{d.getFrom(), d.getTo()});
+			}
+		}
+
+		/** One line as {@link Ledger#apply} does it. */
+		void alone(LedgerRecord r)
+		{
+			try
+			{
+				take(apply(account, r, at));
+			}
+			catch (LedgerException e)
+			{
+				if (refused == null)
+				{
+					throw e;
+				}
+				refused.accept(e);
+			}
+		}
+
+		void take(List<LedgerRecord> records)
+		{
+			out.addAll(records);
+			added.addAll(lastAdded);
+			removed.addAll(lastRemoved);
+		}
+
+		/** Runs the run's one recalculation (or, when it can't stand for one per line, its lines one by one). */
+		void flush()
+		{
+			Run x = run;
+			run = null;
+			if (x == null || x.changes.isEmpty())
+			{
+				return;
+			}
+			if (x.changes.size() == 1)
+			{
+				// nothing to share: as apply (no snapshot, no check)
+				unstore(x);
+				for (DecisionRecord[] l : x.lines)
+				{
+					alone(l[1]);
+				}
+				return;
+			}
+			Set<Book> bs = new LinkedHashSet<>();
+			OKey from = null;
+			boolean allReverts = true;
+			for (Change c : x.changes)
+			{
+				bs.addAll(c.bs);
+				from = from == null ? c.from : OKey.min(from, c.from);
+				allReverts &= c.revert;
+			}
+			begin(at);
+			cmdWhy = allReverts ? "revert" : "decision";
+			cmdBy = x.changes.get(x.changes.size() - 1).d.getId();
+			Snapshot before = new Snapshot();
+			snapshot = before;
+			boolean ok;
+			try
+			{
+				rematch(bs, from);
+				ok = onlyOwnEffects(x) && samePoolEvents(x, before);
+			}
+			catch (LedgerException e)
+			{
+				ok = false;
+			}
+			finally
+			{
+				snapshot = null;
+			}
+			if (ok)
+			{
+				stats.sharedRecalculations++;
+				take(commit());
+				return;
+			}
+			// put the ledger back as it was before the run, then apply its lines one by one
+			stats.runFallbacks++;
+			before.restore();
+			unstore(x);
+			for (DecisionRecord[] l : x.lines)
+			{
+				alone(l[1]);
+			}
+		}
+	}
+
+	/** Puts back the decisions a run stored (nothing was recalculated with them). */
+	private void unstore(Run x)
+	{
+		for (int i = x.lines.size() - 1; i >= 0; i--)
+		{
+			DecisionRecord prev = x.lines.get(i)[0];
+			DecisionRecord d = x.lines.get(i)[1];
+			decisionChanged(prev == null ? decisions.remove(d.getId()) : decisions.put(d.getId(), prev), prev);
+		}
+	}
+
+	/** Set while a run recalculates: {@link #rematch} saves the books it is about to change into it. */
+	private Snapshot snapshot;
+
+	/**
+	 * Whether nothing happens in a book in {@code [from, to)}: no source, transaction, pool change or event decision. A
+	 * recalculation of the book from either key then re-derives the same.
+	 */
+	private boolean quiet(Book b, OKey from, OKey to)
+	{
+		if (from.compareTo(to) >= 0)
+		{
+			return true;
+		}
+		Src next = b.srcs.ceiling(probe(from));
+		if (next != null && next.key.compareTo(to) < 0)
+		{
+			return false;
+		}
+		for (Tx t : b.txs)
+		{
+			if (t.eventKey.compareTo(from) >= 0 && t.eventKey.compareTo(to) < 0)
+			{
+				return false;
+			}
+		}
+		for (Book.PoolEvent e : b.poolEvents)
+		{
+			if (e.at.compareTo(from) >= 0 && e.at.compareTo(to) < 0)
+			{
+				return false;
+			}
+		}
+		for (DecisionRecord d : index().eventKeys.subMap(from, true, to, false).values())
+		{
+			Src s = srcs.get(d.getRef());
+			if (s != null && (s.book == b || decisionBooks(d).contains(b)))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * What a run's recalculation changes, saved so the ledger can be put back exactly when the run can't stand for one
+	 * by one (a second recalculation would not always re-derive the state before the run). The source and book maps are
+	 * copied up front; the books the recalculation changes (and their sources' units) are saved by {@link #rematch} once
+	 * it knows them; transactions it releases are in {@code cmdDeactivated}, new ones in {@code cmdCreated}.
+	 */
+	private final class Snapshot
+	{
+		final Map<String, Src> srcs = new HashMap<>(Ledger.this.srcs);
+		final Map<String, Book> books = new HashMap<>(Ledger.this.books);
+		final Map<String, Long> merch = new HashMap<>(merchProgress);
+		final Map<Book, Object[]> bookState = new IdentityHashMap<>();
+		final Map<Src, Object[]> srcState = new IdentityHashMap<>();
+
+		void save(Collection<Book> bs)
+		{
+			for (Book b : bs)
+			{
+				if (bookState.containsKey(b))
+				{
+					continue;
+				}
+				bookState.put(b, new Object[]{new ArrayList<>(b.srcs), new ArrayList<>(b.txs), new ArrayList<>(b.poolEvents),
+					b.lastOutflow, b.consumedTo, b.floor, b.lateFrom, new ArrayList<>(b.lateAnchors)});
+				for (Src s : b.srcs)
+				{
+					save(s);
+				}
+			}
+		}
+
+		private void save(Src s)
+		{
+			if (srcState.containsKey(s))
+			{
+				return;
+			}
+			Seg[] copy = new Seg[s.segs.size()];
+			boolean[] indexed = new boolean[copy.length];
+			for (int i = 0; i < copy.length; i++)
+			{
+				Seg g = s.segs.get(i);
+				copy[i] = new Seg(s, g.from, g.to, g.pool, g.avail);
+				copy[i].owner = g.owner;
+				copy[i].reservedBy = g.reservedBy;
+				indexed[i] = g.indexed;
+			}
+			srcState.put(s, new Object[]{copy, indexed, s.basePool, s.book, s.producer});
+		}
+
+		@SuppressWarnings("unchecked")
+		void restore()
+		{
+			reservations.clear();
+			lateLots.clear();
+			replaying = false;
+			for (Tx t : cmdCreated)
+			{
+				t.active = false;
+			}
+			for (Tx t : cmdDeactivated)
+			{
+				t.active = true;
+				Ledger.this.active.put(t.id, t);
+			}
+			cmdCreated.clear();
+			cmdDeactivated.clear();
+			Ledger.this.srcs.clear();
+			Ledger.this.srcs.putAll(srcs);
+			Ledger.this.books.clear();
+			Ledger.this.books.putAll(books);
+			merchProgress.clear();
+			merchProgress.putAll(merch);
+			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
+			{
+				Src s = e.getKey();
+				Object[] st = e.getValue();
+				s.segs.clear();
+				for (Seg g : (Seg[]) st[0])
+				{
+					// fresh copies: the saved ones stay untouched if the same snapshot were restored again
+					Seg c = new Seg(s, g.from, g.to, g.pool, g.avail);
+					c.owner = g.owner;
+					c.reservedBy = g.reservedBy;
+					s.segs.add(c);
+				}
+				s.basePool = (Pool) st[2];
+				s.book = (Book) st[3];
+				s.producer = (Tx) st[4];
+			}
+			for (Map.Entry<Book, Object[]> e : bookState.entrySet())
+			{
+				Book b = e.getKey();
+				Object[] st = e.getValue();
+				b.srcs.clear();
+				b.srcs.addAll((List<Src>) st[0]);
+				b.txs.clear();
+				b.txs.addAll((List<Tx>) st[1]);
+				b.poolEvents.clear();
+				b.poolEvents.addAll((List<Book.PoolEvent>) st[2]);
+				b.lastOutflow = (OKey) st[3];
+				b.consumedTo = (OKey) st[4];
+				b.floor = (OKey) st[5];
+				b.lateFrom = (OKey) st[6];
+				b.lateAnchors.clear();
+				b.lateAnchors.addAll((List<String>) st[7]);
+				for (TreeSet<Seg> open : b.open.values())
+				{
+					open.clear();
+				}
+			}
+			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
+			{
+				Src s = e.getKey();
+				boolean[] indexed = (boolean[]) e.getValue()[1];
+				for (int i = 0; i < indexed.length; i++)
+				{
+					if (indexed[i])
+					{
+						Seg g = s.segs.get(i);
+						g.src.book.open.get(g.pool).add(g);
+						g.indexed = true;
+					}
+				}
+			}
+		}
+	}
+
+	/** Starts a command (what {@link #apply} resets before a line). */
+	private void begin(long arrivedAt)
+	{
+		now = arrivedAt;
+		cmdCreated.clear();
+		cmdDeactivated.clear();
+		cmdWhy = "rematch";
+		cmdBy = null;
+		lastNewOutflows.clear();
+		lastLegacy.clear();
+	}
+
+	/**
+	 * Whether a run's recalculation changed only what its own decisions make or unmake: every other transaction released
+	 * was re-made identically, each new write-off or transfer made one transaction taking exactly its units, and the only
+	 * transactions gone are those of the decisions the run undoes.
+	 */
+	private boolean onlyOwnEffects(Run x)
+	{
+		Map<String, DecisionRecord> made = new HashMap<>();
+		Set<String> undone = new HashSet<>();
+		for (DecisionRecord[] l : x.lines)
+		{
+			DecisionRecord d = l[1];
+			if (!d.isActive())
+			{
+				undone.add("decision:" + d.getId());
+			}
+			else if (d.getOp() == DecisionOp.WRITEOFF || d.getOp() == DecisionOp.TRANSFER)
+			{
+				made.put("decision:" + d.getId(), d);
+			}
+		}
+		Map<String, List<Tx>> gone = new HashMap<>();
+		for (Tx t : cmdDeactivated)
+		{
+			if (t.id != null && !t.active)
+			{
+				gone.computeIfAbsent(signature(t), k -> new ArrayList<>()).add(t);
+			}
+		}
+		for (Tx t : cmdCreated)
+		{
+			if (!t.active || t.id != null)
+			{
+				continue;
+			}
+			List<Tx> same = gone.get(signature(t));
+			if (same != null && !same.isEmpty())
+			{
+				if (!t.produces.isEmpty())
+				{
+					return false; // its lots are made anew: what one by one does with their units can differ
+				}
+				same.remove(same.size() - 1);
+				continue;
+			}
+			DecisionRecord d = t.provenance == null ? null : made.remove(t.provenance);
+			if (d == null || t.inQty() != d.getTo() - d.getFrom())
+			{
+				return false;
+			}
+			for (Tx.L l : t.in)
+			{
+				if (!l.src.ref.equals(d.getRef()) || l.from < d.getFrom() || l.to > d.getTo())
+				{
+					return false;
+				}
+			}
+		}
+		if (!made.isEmpty())
+		{
+			return false;
+		}
+		for (List<Tx> l : gone.values())
+		{
+			for (Tx t : l)
+			{
+				if (t.provenance == null || !undone.contains(t.provenance))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Whether a run's recalculation re-made every pool change it released (a displaced buy, a move) except those of its
+	 * own decisions: a pool change re-made elsewhere (a recalculation from an earlier key, with the run's units
+	 * reserved) leaves the transactions alone but changes the pool of free units, which one by one would have kept.
+	 */
+	private boolean samePoolEvents(Run x, Snapshot before)
+	{
+		Set<String> own = new HashSet<>();
+		for (DecisionRecord[] l : x.lines)
+		{
+			own.add(l[1].getId());
+		}
+		for (Map.Entry<Book, Object[]> e : before.bookState.entrySet())
+		{
+			@SuppressWarnings("unchecked")
+			List<Book.PoolEvent> was = (List<Book.PoolEvent>) e.getValue()[2];
+			List<Book.PoolEvent> is = e.getKey().poolEvents;
+			if (was.size() == is.size() && was.equals(is))
+			{
+				continue;
+			}
+			Map<String, Integer> n = new HashMap<>();
+			for (Book.PoolEvent p : was)
+			{
+				if (!own.contains(p.decision))
+				{
+					n.merge(poolEventKey(p), 1, Integer::sum);
+				}
+			}
+			for (Book.PoolEvent p : is)
+			{
+				if (!own.contains(p.decision))
+				{
+					n.merge(poolEventKey(p), -1, Integer::sum);
+				}
+			}
+			for (int v : n.values())
+			{
+				if (v != 0)
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	private static String poolEventKey(Book.PoolEvent p)
+	{
+		return p.at + "|" + p.src.ref + "|" + p.from + "|" + p.to + "|" + p.pool + "|" + p.avail + "|" + p.decision;
 	}
 
 	private void dispatch(String journalAccount, LedgerRecord r, long arrivedAt)
@@ -344,15 +1037,7 @@ public final class Ledger
 	{
 		TradeRecord t = trades.get(tradeId);
 		boolean usable = t == null || (!t.isExcluded() && !t.isDeleted());
-		DecisionRecord last = null;
-		for (DecisionRecord d : decisions.values())
-		{
-			if (d.isActive() && !dropped.contains(d.getId()) && tradeId.equals(d.getTradeId())
-				&& (d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE))
-			{
-				last = d;
-			}
-		}
+		DecisionRecord last = index().tradeToggles.get(tradeId);
 		if (last != null)
 		{
 			usable = last.getOp() == DecisionOp.INCLUDE_TRADE;
@@ -895,22 +1580,196 @@ public final class Ledger
 			|| op == DecisionOp.PRODUCED;
 	}
 
-	private Map<String, List<DecisionRecord>> byTarget;
+	/**
+	 * Effective decisions by what the hot paths look up, in journal order, rebuilt on the first lookup after a change.
+	 * The per-source lookups (pool, rules, trade flags) used to scan every decision: a recalculation cost lots ×
+	 * decisions, so a batch of decisions on one item grew quadratically with the decisions of the profile.
+	 */
+	private static final class DecisionIndex
+	{
+		final Map<String, List<DecisionRecord>> byTarget = new HashMap<>();
+		/** Source ref → decisions naming it as a ref (re-buys, recipe lots). */
+		final Map<String, List<DecisionRecord>> byRef = new HashMap<>();
+		/** Standing rules with a policy template (not dismiss rules). */
+		final List<DecisionRecord> rules = new ArrayList<>();
+		/** Trade id → the last pool tag decision with a pool. */
+		final Map<String, DecisionRecord> poolTags = new HashMap<>();
+		/** Trade id → the last delete / include decision. */
+		final Map<String, DecisionRecord> tradeToggles = new HashMap<>();
+		/** Write-offs, transfers and moves: events of a replay. */
+		final List<DecisionRecord> events = new ArrayList<>();
+		/** The same by order key. */
+		final TreeMap<OKey, DecisionRecord> eventKeys = new TreeMap<>();
+	}
+
+	private DecisionIndex decisionIndex;
+
+	private DecisionIndex index()
+	{
+		if (decisionIndex == null)
+		{
+			DecisionIndex x = new DecisionIndex();
+			for (DecisionRecord d : decisions.values())
+			{
+				if (effective(d))
+				{
+					indexDecision(x, d, true);
+				}
+			}
+			decisionIndex = x;
+		}
+		return decisionIndex;
+	}
+
+	/**
+	 * Adds a decision to the index, or removes it: the lists stay in journal order (by first-stored position), so the
+	 * index after a change equals one rebuilt from scratch.
+	 */
+	private void indexDecision(DecisionIndex x, DecisionRecord d, boolean add)
+	{
+		int ord = decisionOrder.get(d.getId());
+		if (d.getRef() != null && d.getFrom() != null && d.getTo() != null)
+		{
+			place(x.byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()), d, ord, add);
+		}
+		for (String r : new LinkedHashSet<>(d.getRefs()))
+		{
+			List<DecisionRecord> l = x.byRef.computeIfAbsent(r, k -> new ArrayList<>());
+			int n = Collections.frequency(d.getRefs(), r);
+			for (int i = 0; i < n; i++)
+			{
+				place(l, d, ord, add);
+			}
+			if (l.isEmpty())
+			{
+				x.byRef.remove(r);
+			}
+		}
+		if (d.getType() == DecisionType.RULE && d.getRule() != null && !d.getRule().isDismiss())
+		{
+			place(x.rules, d, ord, add);
+		}
+		if (d.getOp() == DecisionOp.POOL_TRADE && d.getTradeId() != null && d.getPool() != null)
+		{
+			lastOf(x.poolTags, d, ord, add);
+		}
+		if ((d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE) && d.getTradeId() != null)
+		{
+			lastOf(x.tradeToggles, d, ord, add);
+		}
+		if (isEventOp(d.getOp()))
+		{
+			place(x.events, d, ord, add);
+			if (add)
+			{
+				x.eventKeys.put(decisionKey(d), d);
+			}
+			else
+			{
+				x.eventKeys.remove(decisionKey(d));
+			}
+		}
+	}
+
+	/** Inserts {@code d} at its journal position, or removes one copy of it. */
+	private void place(List<DecisionRecord> l, DecisionRecord d, int ord, boolean add)
+	{
+		int lo = 0;
+		int hi = l.size();
+		while (lo < hi)
+		{
+			int mid = (lo + hi) >>> 1;
+			if (decisionOrder.get(l.get(mid).getId()) < ord)
+			{
+				lo = mid + 1;
+			}
+			else
+			{
+				hi = mid;
+			}
+		}
+		if (add)
+		{
+			l.add(lo, d);
+		}
+		else if (lo < l.size() && l.get(lo).getId().equals(d.getId()))
+		{
+			l.remove(lo);
+		}
+	}
+
+	/** Trade id → the latest such decision: the map holds it; a removal falls back to the previous one in force. */
+	private void lastOf(Map<String, DecisionRecord> m, DecisionRecord d, int ord, boolean add)
+	{
+		DecisionRecord cur = m.get(d.getTradeId());
+		if (add)
+		{
+			if (cur == null || decisionOrder.get(cur.getId()) <= ord)
+			{
+				m.put(d.getTradeId(), d);
+			}
+			return;
+		}
+		if (cur == null || !cur.getId().equals(d.getId()))
+		{
+			return;
+		}
+		// the latest goes: find the one before it (rare: an undone pool tag or delete)
+		m.remove(d.getTradeId());
+		boolean toggle = d.getOp() != DecisionOp.POOL_TRADE;
+		DecisionRecord best = null;
+		for (DecisionRecord x : decisions.values())
+		{
+			if (x != d && effective(x) && d.getTradeId().equals(x.getTradeId()) && (toggle
+				? x.getOp() == DecisionOp.DELETE_TRADE || x.getOp() == DecisionOp.INCLUDE_TRADE
+				: x.getOp() == DecisionOp.POOL_TRADE && x.getPool() != null))
+			{
+				best = x;
+			}
+		}
+		if (best != null)
+		{
+			m.put(d.getTradeId(), best);
+		}
+	}
+
+	private static String describe(DecisionIndex x)
+	{
+		java.util.function.Function<Collection<DecisionRecord>, String> ids = c -> {
+			StringBuilder b = new StringBuilder("[");
+			c.forEach(d -> b.append(RecordCodec.encode(d)).append(','));
+			return b.append(']').toString();
+		};
+		StringBuilder b = new StringBuilder();
+		new TreeMap<>(x.byTarget).forEach((k, v) -> { if (!v.isEmpty()) b.append("t ").append(k).append(ids.apply(v)); });
+		new TreeMap<>(x.byRef).forEach((k, v) -> { if (!v.isEmpty()) b.append("r ").append(k).append(ids.apply(v)); });
+		b.append("rules").append(ids.apply(x.rules));
+		new TreeMap<>(x.poolTags).forEach((k, v) -> b.append("p ").append(k).append(RecordCodec.encode(v)));
+		new TreeMap<>(x.tradeToggles).forEach((k, v) -> b.append("g ").append(k).append(RecordCodec.encode(v)));
+		b.append("events").append(ids.apply(x.events)).append(ids.apply(x.eventKeys.values()));
+		return b.toString();
+	}
+
+	/** One decision replaced {@code old} (null: new) by {@code now} (null: removed): the index follows. */
+	private void decisionChanged(DecisionRecord old, DecisionRecord now)
+	{
+		if (decisionIndex == null)
+		{
+			return;
+		}
+		if (old != null && effective(old))
+		{
+			indexDecision(decisionIndex, old, false);
+		}
+		if (now != null && effective(now))
+		{
+			indexDecision(decisionIndex, now, true);
+		}
+	}
 
 	private List<DecisionRecord> targeting(String ref)
 	{
-		if (byTarget == null)
-		{
-			byTarget = new HashMap<>();
-			for (DecisionRecord d : decisions.values())
-			{
-				if (effective(d) && d.getRef() != null && d.getFrom() != null && d.getTo() != null)
-				{
-					byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()).add(d);
-				}
-			}
-		}
-		List<DecisionRecord> l = byTarget.get(ref);
+		List<DecisionRecord> l = index().byTarget.get(ref);
 		return l == null ? Collections.emptyList() : l;
 	}
 
@@ -921,7 +1780,7 @@ public final class Ledger
 
 	private void decisionsChanged()
 	{
-		byTarget = null;
+		decisionIndex = null;
 	}
 
 	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */
@@ -1159,20 +2018,29 @@ public final class Ledger
 		{
 			return legs;
 		}
-		long got = 0;
+		// the reserved units as the sources hold them now (a reserved segment may have been cut since), in reservation order
+		Set<Src> order = new LinkedHashSet<>();
 		for (Seg g : res)
 		{
-			if (got >= n)
+			order.add(g.src);
+		}
+		long got = 0;
+		for (Src s : order)
+		{
+			for (Seg g : s.segs)
 			{
-				break;
+				if (got >= n)
+				{
+					break;
+				}
+				if (g.owner != null || !decisionId.equals(g.reservedBy))
+				{
+					continue;
+				}
+				long take = Math.min(n - got, g.qty());
+				legs.add(new Tx.L(g.src, g.from, g.from + take));
+				got += take;
 			}
-			if (g.owner != null || !decisionId.equals(g.reservedBy))
-			{
-				continue;
-			}
-			long take = Math.min(n - got, g.qty());
-			legs.add(new Tx.L(g.src, g.from, g.from + take));
-			got += take;
 		}
 		for (Tx.L l : legs)
 		{
@@ -1217,9 +2085,19 @@ public final class Ledger
 		{
 			String ref = d.getRefs().get(i);
 			List<Tx.L> legs = new ArrayList<>();
+			Src held = null;
 			for (Seg g : res)
 			{
-				if (g.src.ref.equals(ref) && g.owner == null && d.getId().equals(g.reservedBy))
+				if (g.src.ref.equals(ref))
+				{
+					held = g.src;
+					break;
+				}
+			}
+			// the reserved units as the source holds them now (a reserved segment may have been cut since)
+			for (Seg g : held == null ? Collections.<Seg>emptyList() : held.segs)
+			{
+				if (g.owner == null && d.getId().equals(g.reservedBy))
 				{
 					legs.add(new Tx.L(g.src, g.from, g.to));
 				}
@@ -2012,6 +2890,10 @@ public final class Ledger
 			}
 		}
 		final OKey start = t0;
+		if (snapshot != null)
+		{
+			snapshot.save(bs);
+		}
 		for (Tx t : touched)
 		{
 			release(t, start);
@@ -2435,19 +3317,31 @@ public final class Ledger
 
 	private void clearReservations()
 	{
+		// by source, not by the reserved segments: a segment cut or merged during the replay is another object whose
+		// reservation would be left behind (and block the units in every later command)
+		Set<Src> touched = Collections.newSetFromMap(new IdentityHashMap<>());
 		for (List<Seg> l : reservations.values())
 		{
 			for (Seg g : l)
 			{
-				if (g.reservedBy != null && g.owner == null)
+				touched.add(g.src);
+			}
+		}
+		for (Src s : touched)
+		{
+			boolean changed = false;
+			for (Seg g : s.segs)
+			{
+				if (g.reservedBy != null && reservations.containsKey(g.reservedBy))
 				{
 					g.reservedBy = null;
 					index(g);
+					changed = true;
 				}
-				else
-				{
-					g.reservedBy = null;
-				}
+			}
+			if (changed)
+			{
+				merge(s);
 			}
 		}
 		reservations.clear();
@@ -2470,9 +3364,8 @@ public final class Ledger
 				}
 			}
 		}
-		for (DecisionRecord d : decisions.values())
+		for (DecisionRecord d : index().events)
 		{
-			if (effective(d) && isEventOp(d.getOp()))
 			{
 				Src s = srcs.get(d.getRef());
 				OKey k = decisionKey(d);
@@ -2673,15 +3566,68 @@ public final class Ledger
 
 	private void onDecision(DecisionRecord d)
 	{
-		DecisionRecord prev = decisions.get(d.getId());
-		if (prev != null && RecordCodec.encode(prev).equals(RecordCodec.encode(d)))
+		Change c = prepare(d);
+		if (c == null)
 		{
 			return;
+		}
+		strictRecipe = d.isActive() && !c.revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
+		try
+		{
+			rematch(c.bs, c.from);
+		}
+		catch (LedgerException e)
+		{
+			strictRecipe = null;
+			restore(c.prev, d, c.bs, c.from);
+			throw e;
+		}
+		finally
+		{
+			strictRecipe = null;
+		}
+	}
+
+	/** A stored decision whose recalculation is still to run: the books and the order key it starts at. */
+	private static final class Change
+	{
+		final DecisionRecord prev;
+		final DecisionRecord d;
+		final boolean revert;
+		final Set<Book> bs;
+		final OKey from;
+
+		Change(DecisionRecord prev, DecisionRecord d, boolean revert, Set<Book> bs, OKey from)
+		{
+			this.prev = prev;
+			this.d = d;
+			this.revert = revert;
+			this.bs = bs;
+			this.from = from;
+		}
+	}
+
+	private static boolean same(DecisionRecord a, DecisionRecord b)
+	{
+		return a != null && RecordCodec.encode(a).equals(RecordCodec.encode(b));
+	}
+
+	/**
+	 * Everything {@link #onDecision} does before its recalculation: validates, stores and returns what to recalculate,
+	 * or null when nothing is (an unchanged line, a dismissal, a choice without books). Throws {@link LedgerException}
+	 * before anything changed.
+	 */
+	private Change prepare(DecisionRecord d)
+	{
+		DecisionRecord prev = decisions.get(d.getId());
+		if (same(prev, d))
+		{
+			return null;
 		}
 		if (d.getType() == DecisionType.DISMISS || d.getOp() == DecisionOp.NONE)
 		{
 			store(d);
-			return;
+			return null;
 		}
 		boolean revert = prev != null && prev.isActive() && !d.isActive();
 		if (d.isActive() && !revert)
@@ -2733,24 +3679,7 @@ public final class Ledger
 				s.usable = tradeUsable(d.getTradeId()) && !frozen(s);
 			}
 		}
-		if (!bs.isEmpty() && from[0] != null)
-		{
-			strictRecipe = d.isActive() && !revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
-			try
-			{
-				rematch(bs, from[0]);
-			}
-			catch (LedgerException e)
-			{
-				strictRecipe = null;
-				restore(prev, d, bs, from[0]);
-				throw e;
-			}
-			finally
-			{
-				strictRecipe = null;
-			}
-		}
+		return bs.isEmpty() || from[0] == null ? null : new Change(prev, d, revert, bs, from[0]);
 	}
 
 	/**
@@ -2763,15 +3692,7 @@ public final class Ledger
 		clearReservations();
 		replaying = false;
 		lateLots.clear();
-		if (prev == null)
-		{
-			decisions.remove(d.getId());
-		}
-		else
-		{
-			decisions.put(d.getId(), prev);
-		}
-		decisionsChanged();
+		decisionChanged(prev == null ? decisions.remove(d.getId()) : decisions.put(d.getId(), prev), prev);
 		rematch(bs, from);
 		List<LedgerRecord> diverged = commit();
 		if (!diverged.isEmpty())
@@ -2795,8 +3716,7 @@ public final class Ledger
 	private void store(DecisionRecord d)
 	{
 		decisionOrder.putIfAbsent(d.getId(), decisionOrder.size());
-		decisions.put(d.getId(), d);
-		decisionsChanged();
+		decisionChanged(decisions.put(d.getId(), d), d);
 	}
 
 	/** The books a decision touches and the order key its effect starts at. */
@@ -2977,12 +3897,10 @@ public final class Ledger
 			{
 				tag = t.getPool();
 			}
-			for (DecisionRecord d : decisions.values())
+			DecisionRecord d = index().poolTags.get(s.id);
+			if (d != null)
 			{
-				if (effective(d) && d.getOp() == DecisionOp.POOL_TRADE && s.id.equals(d.getTradeId()) && d.getPool() != null)
-				{
-					tag = d.getPool();
-				}
+				tag = d.getPool();
 			}
 			if (tag != null)
 			{
@@ -3095,10 +4013,9 @@ public final class Ledger
 	private DecisionRecord rule(Src s, PolicyType type)
 	{
 		DecisionRecord best = null;
-		for (DecisionRecord d : decisions.values())
+		for (DecisionRecord d : index().rules)
 		{
-			if (!effective(d) || d.getType() != DecisionType.RULE || d.getRule() == null || d.getRule().isDismiss()
-				|| d.getRule().getPolicy() != type)
+			if (d.getRule().getPolicy() != type)
 			{
 				continue;
 			}
@@ -3478,6 +4395,17 @@ public final class Ledger
 	public List<String> checkInvariants()
 	{
 		List<String> p = new ArrayList<>();
+		if (decisionIndex != null)
+		{
+			DecisionIndex kept = decisionIndex;
+			decisionIndex = null;
+			String fresh = describe(index());
+			if (!fresh.equals(describe(kept)))
+			{
+				p.add("decision index kept up to date differs from a rebuild: " + describe(kept) + " vs " + fresh);
+			}
+			decisionIndex = kept;
+		}
 		Map<Tx, Long> owned = new IdentityHashMap<>();
 		for (Src s : srcs.values())
 		{
