@@ -23,12 +23,30 @@ public final class InboxFactLog implements FactLog
 	private final Inbox inbox;
 	/** Called after each append (the writer client journals its own inbox at once). */
 	private final Runnable afterAppend;
+	/** The writer client journals a batch itself when nothing older waits in the inbox, or null. */
+	private final Direct direct;
+
+	/**
+	 * Journals a batch straight away instead of through the inbox: the client playing the account is also its writer
+	 * and the inbox holds nothing older. Saves the inbox's fsync'd append, its read back and the ack (perf follow-up 2);
+	 * the batch counts once its journal line is fsync'd, as through the inbox. False: append to the inbox instead.
+	 */
+	public interface Direct
+	{
+		boolean journal(List<AccountStore.Append> batch) throws IOException;
+	}
 
 	public InboxFactLog(AccountStore store, Inbox inbox, Runnable afterAppend)
+	{
+		this(store, inbox, afterAppend, null);
+	}
+
+	public InboxFactLog(AccountStore store, Inbox inbox, Runnable afterAppend, Direct direct)
 	{
 		this.store = store;
 		this.inbox = inbox;
 		this.afterAppend = afterAppend;
+		this.direct = direct;
 	}
 
 	public Inbox inbox()
@@ -56,6 +74,14 @@ public final class InboxFactLog implements FactLog
 		for (LedgerRecord r : records)
 		{
 			batch.add(new AccountStore.Append(r, now, null));
+		}
+		if (direct != null && !batch.isEmpty())
+		{
+			Inbox.validate(batch);
+			if (direct.journal(batch))
+			{
+				return;
+			}
 		}
 		inbox.append(batch);
 		if (afterAppend != null)

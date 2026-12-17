@@ -119,15 +119,11 @@ public final class Inbox
 			throw new IllegalStateException("the player lease of account " + store.accountHash() + " isn't held");
 		}
 		StringBuilder sb = new StringBuilder(batch.size() * 200 + 8).append("{\"r\":[");
+		validate(batch);
 		for (int i = 0; i < batch.size(); i++)
 		{
 			AccountStore.Append a = batch.get(i);
 			LedgerRecord r = a.getRecord();
-			List<String> problems = com.flippingutilities.v2.model.RecordValidator.problems(r);
-			if (!problems.isEmpty())
-			{
-				throw new IllegalArgumentException("invalid " + r.kind() + " record: " + problems);
-			}
 			String line = JournalLines.encode(r, a.getArrivedAt(), a.getItems());
 			if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0)
 			{
@@ -150,6 +146,20 @@ public final class Inbox
 			if (store.options().isFsync())
 			{
 				ch.force(false);
+			}
+		}
+	}
+
+	/** What {@link #append} refuses: a record the journal wouldn't take. */
+	public static void validate(List<AccountStore.Append> batch)
+	{
+		for (AccountStore.Append a : batch)
+		{
+			LedgerRecord r = a.getRecord();
+			List<String> problems = com.flippingutilities.v2.model.RecordValidator.problems(r);
+			if (!problems.isEmpty())
+			{
+				throw new IllegalArgumentException("invalid " + r.kind() + " record: " + problems);
 			}
 		}
 	}
