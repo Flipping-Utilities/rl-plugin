@@ -154,6 +154,9 @@ public final class LedgerEngine implements AutoCloseable
 	private IndexMath.Acc index;
 	/** Every choice (d, pol, acct) with its journal account, in arrival order. */
 	private final List<Held> choices = new ArrayList<>();
+	/** {@link #answers()} folded over the first {@code answersSeen} choices (reset when choices are dropped). */
+	private final Map<String, DecisionRecord> latestAnswers = new LinkedHashMap<>();
+	private int answersSeen;
 	/** Active transactions closed in the hot window, by id. */
 	private final Map<String, TransactionRecord> hotTx = new HashMap<>();
 	/**
@@ -552,9 +555,16 @@ public final class LedgerEngine implements AutoCloseable
 	/** Latest version of every answer, dismissal and rule decision, active ones only, in arrival order. */
 	private List<DecisionRecord> answers()
 	{
-		Map<String, DecisionRecord> latest = new LinkedHashMap<>();
-		for (Held h : choices)
+		// choices are appended in arrival order (and only dropped wholesale): fold in the new ones only, a publish after
+		// every command scanned the whole journal's choices
+		if (answersSeen > choices.size())
 		{
+			dropAnswers();
+		}
+		Map<String, DecisionRecord> latest = latestAnswers;
+		for (int i = answersSeen; i < choices.size(); i++)
+		{
+			Held h = choices.get(i);
 			if (h.line.getRecord() instanceof DecisionRecord)
 			{
 				DecisionRecord d = (DecisionRecord) h.line.getRecord();
@@ -565,6 +575,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 			}
 		}
+		answersSeen = choices.size();
 		List<DecisionRecord> out = new ArrayList<>(latest.size());
 		for (DecisionRecord d : latest.values())
 		{
@@ -574,6 +585,12 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		return Collections.unmodifiableList(out);
+	}
+
+	private void dropAnswers()
+	{
+		latestAnswers.clear();
+		answersSeen = 0;
 	}
 
 	/** Before a command that journals: a read-only engine asks the gate (which may make this client the writer). */
@@ -668,6 +685,7 @@ public final class LedgerEngine implements AutoCloseable
 		hot = newLedger();
 		index = new IndexMath.Acc();
 		choices.clear();
+		dropAnswers();
 		hotTx.clear();
 		hotItem.clear();
 		lastPosition.clear();
@@ -1085,6 +1103,7 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		hot.dropBooks(keys);
 		choices.removeIf(h -> accts.contains(h.account));
+		dropAnswers();
 		hotTx.values().removeIf(x -> accts.contains(x.getAccount()));
 		hotItem.keySet().retainAll(hotTx.keySet());
 		index.dropAccounts(accts);
