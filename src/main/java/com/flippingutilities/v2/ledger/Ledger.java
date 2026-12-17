@@ -512,6 +512,16 @@ public final class Ledger
 			{
 				return;
 			}
+			if (x.changes.size() == 1)
+			{
+				// nothing to share: as apply (no snapshot, no check)
+				unstore(x);
+				for (DecisionRecord[] l : x.lines)
+				{
+					alone(l[1]);
+				}
+				return;
+			}
 			Set<Book> bs = new LinkedHashSet<>();
 			OKey from = null;
 			boolean allReverts = true;
@@ -525,6 +535,7 @@ public final class Ledger
 			cmdWhy = allReverts ? "revert" : "decision";
 			cmdBy = x.changes.get(x.changes.size() - 1).d.getId();
 			Snapshot before = new Snapshot();
+			snapshot = before;
 			boolean ok;
 			try
 			{
@@ -535,6 +546,10 @@ public final class Ledger
 			{
 				ok = false;
 			}
+			finally
+			{
+				snapshot = null;
+			}
 			if (ok)
 			{
 				stats.sharedRecalculations++;
@@ -544,26 +559,35 @@ public final class Ledger
 			// put the ledger back as it was before the run, then apply its lines one by one
 			stats.runFallbacks++;
 			before.restore();
-			for (int i = x.lines.size() - 1; i >= 0; i--)
-			{
-				DecisionRecord prev = x.lines.get(i)[0];
-				DecisionRecord d = x.lines.get(i)[1];
-				if (prev == null)
-				{
-					decisions.remove(d.getId());
-				}
-				else
-				{
-					decisions.put(d.getId(), prev);
-				}
-			}
-			decisionsChanged();
+			unstore(x);
 			for (DecisionRecord[] l : x.lines)
 			{
 				alone(l[1]);
 			}
 		}
 	}
+
+	/** Puts back the decisions a run stored (nothing was recalculated with them). */
+	private void unstore(Run x)
+	{
+		for (int i = x.lines.size() - 1; i >= 0; i--)
+		{
+			DecisionRecord prev = x.lines.get(i)[0];
+			DecisionRecord d = x.lines.get(i)[1];
+			if (prev == null)
+			{
+				decisions.remove(d.getId());
+			}
+			else
+			{
+				decisions.put(d.getId(), prev);
+			}
+		}
+		decisionsChanged();
+	}
+
+	/** Set while a run recalculates: {@link #rematch} saves the books it is about to change into it. */
+	private Snapshot snapshot;
 
 	/**
 	 * Whether nothing happens in a book in {@code [from, to)}: no source, transaction, pool change or event decision. A
@@ -607,32 +631,33 @@ public final class Ledger
 	}
 
 	/**
-	 * What a recalculation changes, copied before a run's one recalculation: when the run can't stand for one by one,
-	 * the ledger is put back exactly (a second recalculation would not always re-derive the state before the run).
+	 * What a run's recalculation changes, saved so the ledger can be put back exactly when the run can't stand for one
+	 * by one (a second recalculation would not always re-derive the state before the run). The source and book maps are
+	 * copied up front; the books the recalculation changes (and their sources' units) are saved by {@link #rematch} once
+	 * it knows them; transactions it releases are in {@code cmdDeactivated}, new ones in {@code cmdCreated}.
 	 */
 	private final class Snapshot
 	{
 		final Map<String, Src> srcs = new HashMap<>(Ledger.this.srcs);
 		final Map<String, Book> books = new HashMap<>(Ledger.this.books);
-		final LinkedHashMap<String, Tx> active = new LinkedHashMap<>(Ledger.this.active);
 		final Map<String, Long> merch = new HashMap<>(merchProgress);
 		final Map<Book, Object[]> bookState = new IdentityHashMap<>();
 		final Map<Src, Object[]> srcState = new IdentityHashMap<>();
 
-		Snapshot()
+		void save(Collection<Book> bs)
 		{
-			for (Book b : books.values())
+			for (Book b : bs)
 			{
+				if (bookState.containsKey(b))
+				{
+					continue;
+				}
 				bookState.put(b, new Object[]{new ArrayList<>(b.srcs), new ArrayList<>(b.txs), new ArrayList<>(b.poolEvents),
 					b.lastOutflow, b.consumedTo, b.floor, b.lateFrom, new ArrayList<>(b.lateAnchors)});
 				for (Src s : b.srcs)
 				{
 					save(s);
 				}
-			}
-			for (Src s : srcs.values())
-			{
-				save(s);
 			}
 		}
 
@@ -661,13 +686,14 @@ public final class Ledger
 			reservations.clear();
 			lateLots.clear();
 			replaying = false;
-			for (Tx t : Ledger.this.active.values())
-			{
-				t.active = false;
-			}
 			for (Tx t : cmdCreated)
 			{
 				t.active = false;
+			}
+			for (Tx t : cmdDeactivated)
+			{
+				t.active = true;
+				Ledger.this.active.put(t.id, t);
 			}
 			cmdCreated.clear();
 			cmdDeactivated.clear();
@@ -675,8 +701,6 @@ public final class Ledger
 			Ledger.this.srcs.putAll(srcs);
 			Ledger.this.books.clear();
 			Ledger.this.books.putAll(books);
-			Ledger.this.active.clear();
-			Ledger.this.active.putAll(active);
 			merchProgress.clear();
 			merchProgress.putAll(merch);
 			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
@@ -716,14 +740,6 @@ public final class Ledger
 				{
 					open.clear();
 				}
-				for (Tx t : b.txs)
-				{
-					t.active = true;
-				}
-			}
-			for (Tx t : active.values())
-			{
-				t.active = true;
 			}
 			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
 			{
@@ -2758,6 +2774,10 @@ public final class Ledger
 			}
 		}
 		final OKey start = t0;
+		if (snapshot != null)
+		{
+			snapshot.save(bs);
+		}
 		for (Tx t : touched)
 		{
 			release(t, start);
