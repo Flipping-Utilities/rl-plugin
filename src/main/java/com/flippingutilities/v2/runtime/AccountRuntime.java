@@ -83,6 +83,12 @@ final class AccountRuntime
 	/** Inbox lines were journaled since the last v1 write: written as soon as the player lets the account go. */
 	boolean v1AfterPlayer;
 	/**
+	 * The v1 file may lack journal lines a write had to skip (its 2.0 player left too long ago, see
+	 * {@link #v1WriteSafe}): written at the next moment no 1.x client can be playing the account. True when the
+	 * runtime opens (a writer before this one may have skipped one); a write clears it.
+	 */
+	boolean v1Owed = true;
+	/**
 	 * A newer build wrote the account (read-only here) and this client gave it back to its 1.x: noticed once, when it
 	 * opened that way or the newer client stamped it meanwhile.
 	 */
@@ -250,7 +256,20 @@ final class AccountRuntime
 		{
 			beforeV1Write.run();
 		}
-		return v1.flush();
+		boolean wrote = v1.flush();
+		v1Owed = false;
+		return wrote;
+	}
+
+	/**
+	 * True when writing the v1 file now can't make a 1.x client drop offers it hasn't saved (1.x reloads a file another
+	 * client wrote and drops them): a 2.0 player holds the account (the game allows one session per account, so no
+	 * 1.x client plays it), or its 2.0 player left at most {@link V2Runtime#V1_AFTER_PLAYER_MS} ago (no client can
+	 * have logged it in and recorded an offer yet). Otherwise a 1.x client may be playing it: the write waits.
+	 */
+	boolean v1WriteSafe(long now)
+	{
+		return !store.playerFree() || now - offlineSince() <= V2Runtime.V1_AFTER_PLAYER_MS;
 	}
 
 	void sealDue() throws IOException

@@ -175,6 +175,13 @@ public final class V2Runtime implements AutoCloseable
 	/** How long the writer gives the other clients to close the account before it moves the folder. */
 	static final long FOLDER_OP_WAIT_MS = 1_500;
 	public static final long V1_WRITE_MS = 5 * 60_000;
+	/**
+	 * How late after its 2.0 player left an account's v1 file may still be written. The writer checks every fast tick,
+	 * so it normally writes within one; later, a 1.x client may have logged the account in and recorded offers it
+	 * hasn't saved, which a write would make it drop (1.x reloads a file another client wrote). Logging an account in
+	 * takes longer than this.
+	 */
+	public static final long V1_AFTER_PLAYER_MS = 1_000;
 	public static final long SEAL_MS = 24 * 3600_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
 	static final String PREVIEW_DIR = ".preview";
@@ -653,27 +660,32 @@ public final class V2Runtime implements AutoCloseable
 	private void writerWork(long wall)
 	{
 		consumeInboxes();
-		if (wall - lastV1Check >= 2_000)
+		// 1.x of a client in Classic mode, an older plugin, or a player's hand-over just saved a v1 file: import it now
+		// (a player waits for this before recording, see AccountRuntime.v1Settled)
+		boolean v1Check = wall - lastV1Check >= 2_000;
+		if (v1Check)
 		{
-			// 1.x of a client in Classic mode, an older plugin, or a player's hand-over just saved a v1 file: import it
-			// now (a player waits for this before recording, see AccountRuntime.v1Settled)
 			lastV1Check = wall;
-			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+		}
+		for (AccountRuntime a : new ArrayList<>(accounts.values()))
+		{
+			if (!a.store.holdsLease() || a.store.isReadOnly())
 			{
-				if (!a.store.holdsLease() || a.store.isReadOnly())
-				{
-					continue;
-				}
+				continue;
+			}
+			if (v1Check)
+			{
 				if (!a.v1Settled())
 				{
 					// a confirmed account too: 2.0 doesn't write its file any more, but a Classic or 1.x client may
 					try
 					{
 						a.catchUp();
-						if (a.v1.isActive() && a.v1.writeBackDue())
+						if (a.v1.isActive() && (a.v1.writeBackDue() || a.v1Owed))
 						{
-							// trades an older 1.x copy lacked go back now, while the 1.x client that saved it reloads
-							// anyway (later, it may have recorded more it hasn't saved: a reload would drop that)
+							// trades an older 1.x copy lacked, and lines a write had to skip, go in now, while the 1.x
+							// client that saved it reloads anyway (later, it may have recorded more it hasn't saved: a
+							// reload would drop that)
 							writeV1Now(a);
 						}
 						notice(a);
@@ -697,13 +709,34 @@ public final class V2Runtime implements AutoCloseable
 						}
 					}
 				}
-				if (a.v1AfterPlayer && a.v1.isActive() && a.store.playerFree())
+			}
+			if (!a.v1.isActive())
+			{
+				continue;
+			}
+			if (a.v1AfterPlayer && a.store.playerFree())
+			{
+				// the account's 2.0 player logged out or closed: its trades reach the v1 file now, before a Classic or
+				// 1.x client can log the account in (a write while it plays would make it reload and drop what it
+				// hasn't saved yet). Learnt too late (this client's or the player's ledger thread was busy), the write
+				// waits for a moment no 1.x client can be playing it
+				long now = options.now();
+				if (a.v1WriteSafe(now))
 				{
-					// the account's 2.0 player logged out or closed: its trades reach the v1 file now, before a Classic
-					// or 1.x client can log the account in (a write while it plays would make it reload and drop what
-					// it hasn't saved yet)
 					writeV1Now(a);
 				}
+				else
+				{
+					a.v1AfterPlayer = false;
+					a.v1Owed = true;
+					log.info("account {}: its 2.0 player left {} ms ago, a 1.x client may play it now: {} is written at its"
+						+ " next 1.x save or 2.0 session", a.hash, now - a.offlineSince(), a.v1.fileName());
+				}
+			}
+			else if (a.v1Owed && !a.store.playerFree())
+			{
+				// played in 2.0 (so not in 1.x): what a write had to skip goes in now
+				writeV1Now(a);
 			}
 		}
 		if (wall - lastClientsScan >= 2_000)
@@ -2217,7 +2250,10 @@ public final class V2Runtime implements AutoCloseable
 				try
 				{
 					long t0 = System.nanoTime();
-					if (a.writeV1(now, () -> host.beforeV1Write(a.v1Name), false))
+					// only an account played in 2.0 now: one nobody plays in 2.0 was written when its player left (a
+					// 1.x client may play it now, and a write would make it drop what it hasn't saved)
+					if (a.store.holdsLease() && !a.store.playerFree()
+						&& a.writeV1(now, () -> host.beforeV1Write(a.v1Name), false))
 					{
 						host.metrics().timing(SelfCheckMetrics.V1_SAVE, (System.nanoTime() - t0) / 1_000_000);
 						notice(a); // the re-import inside may have held deletions
@@ -2316,7 +2352,12 @@ public final class V2Runtime implements AutoCloseable
 						{
 							try
 							{
-								a.writeV1(now, () -> host.beforeV1Write(a.v1Name), true);
+								// this client's players just left; an account nobody played in 2.0 lately may be
+								// played in 1.x: the next writer writes what it lacks at a safe moment
+								if (a.v1WriteSafe(now))
+								{
+									a.writeV1(now, () -> host.beforeV1Write(a.v1Name), true);
+								}
 							}
 							catch (IOException | RuntimeException e)
 							{
