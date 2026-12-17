@@ -232,9 +232,9 @@ the next. For each click it asserts that nothing was refused, that what was writ
 ledger's profit change, that there are no new missing units and no new unknown profit, and that undo restores the exact
 ledger state.
 
-On the merged `v2/main` (22e961ad catalog) every click passes: 87 clicks over the 4 files, with acc1's and acc3's
-"long-held over 1 year" groups skipped (`LEDGER_BULK_SKIP=LONG_HELD|2`, see below). acc3's 95-row group passed all
-7 answers on the run before the merge (0.3–0.6 s each). Some numbers:
+With decisions batched in the engine (below), every click passes on all 4 files with no group skipped: 101 clicks,
+including acc1's 1,062-row and acc3's 95-row "long-held over 1 year" groups (7 answers each). Some numbers (from the
+run before batching, except the long-held rows):
 
 | | rows | written | left for a look | written = preview | check + apply | undo |
 |---|---:|---:|---:|---|---:|---:|
@@ -242,7 +242,9 @@ On the merged `v2/main` (22e961ad catalog) every click passes: 87 clicks over th
 | acc1 missing buy > 1 year, "Use each guess" | 1,404 (128 with a guess) | 14 | 114 | +9.38M | 32.0 s | 1.5 s |
 | acc1 made from parts > 1 year, "Use each sure guess" | 7,937 (263 sure) | 113 | 150 | +27.2M | 24.5 s | 23.3 s |
 | acc1 made from parts > 1 year, leave | 7,937 | 7,937 | 0 | 0 | 69.0 s (835 s on 7,532 rows before the per-item rescan) | 48.3 s |
-| acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 55–228 s | 55–247 s |
+| acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 47–59 s (55–228 s before) | 41–51 s (55–247 s before) |
+| acc1 long-held > 1 year, each answer | 1,062 | 1,062 | 0 | 0 / −2,180B (used up, gone) | 181–572 s ("Use each guess": 1,288 s before) | 189–485 s (before: not done after 19 min, or 2 h 10 min on an earlier run) |
+| acc3 long-held > 1 year, each answer | 95 | 95 | 0 | 0 / −1.93B (used up, gone) | 0.8–1.1 s | 0.8–1.0 s |
 | acc2 made from parts, "Use each sure guess" | 1,648 (230 sure) | 35 | 195 | +6.96M | 0.7 s | 0.7 s |
 | acc3 made from parts > 1 year, "Use each sure guess" | 44 (29 sure) | 22 | 7 | −914K | 85 ms | 105 ms |
 
@@ -250,14 +252,30 @@ On the merged `v2/main` (22e961ad catalog) every click passes: 87 clicks over th
 same button wrote the sure recipe guesses through the unchecked path: +43.6M against +4.45M shown, plus 10
 unknown-profit sales.
 
-**The largest long-held group does not finish in reasonable time.** acc1's "long-held over 1 year" group (1,062 rows
-after the merge; the review stopped a 1,339-row long-held bulk): before the merge, "Use each guess" got through check
-and apply, but its undo was still running when the run was stopped after 2 h 10 min. The time goes to the engine, not
-to Unresolved. `Ledger.onDecision` rematches the item (`rematch` → `rebuildLots`) for every decision of a batch. A
-component with hundreds of decisions on one item costs about decisions × lots per batch, and every later batch on that
-component replays them all. Each click on the same group got slower (55 s → 228 s on the 201-row group), probably
-because undone answers stay in the log as reverted decisions. This needs an engine fix (rematch once per batch, or per
-item at the end of `buildComponent`); it is outside this branch.
+**Batched decisions (the largest long-held group used to not finish).** acc1's "long-held over 1 year" group (1,062
+rows): before, "Use each guess" got through check and apply, but its undo was still running when the run was stopped
+after 2 h 10 min. `Ledger.onDecision` recalculated the item for every decision of a batch, and each recalculation looked
+up every decision of the profile per lot (pool tags, rules, trade flags): decisions × lots × decisions per batch, and
+every later batch on that component replayed them all. Now:
+
+- `Ledger.applyAll` applies a batch with the same result as one line at a time. Runs of new, re-applied or undone
+  write-offs, transfers and moves on units no other decision targets share one recalculation from the run's earliest
+  key, when each line's books are quiet between its key and the run's. After the recalculation the run is verified
+  (every other transaction and pool change re-made as it was, each write-off or transfer made exactly its own
+  transaction, no transfer or craft re-made); otherwise the ledger is put back from a snapshot of the books it touched
+  and the lines are applied one by one. The engine applies a command's choices with it, and a journal replay applies a
+  command's run of choices with it again.
+- Decision lookups go through an index kept up to date as decisions are stored (journal order, checked against a
+  rebuild by `checkInvariants`); `publish` folds only new choices into the answers.
+- `BatchEquivalenceTest`: random histories and batches, batched vs one by one (and after undo), plus engine batches
+  re-derived by a full rebuild and a reopen. `BatchDecisionsPerfTest`: 1,000 decisions on one item, preview / apply /
+  undo in ~0.15 s each, three clicks in a row.
+
+What is left per click is per engine command, not per decision: a bulk answer is one command per item component, and
+each command publishes a snapshot that sorts every hot transaction of the profile (`LedgerEngine.publish`, ~70% of the
+samples on the 1,062-row group), and replays the item's journal, which keeps every earlier click's decisions and their
+reverts: on the 1,062-row group the 7 answers took 181, 197, 253, 292, 316, 322 and 572 s (check + apply, in click
+order). The long-held numbers above were measured while another real-data run shared the machine.
 
 ## Lean backlog rows and the pass cache
 

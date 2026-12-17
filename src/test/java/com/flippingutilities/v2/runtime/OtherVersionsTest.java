@@ -230,6 +230,65 @@ public class OtherVersionsTest extends MultiClientFixture
 		assertTrue("in the v1 file before a 1.x client loads it", v1Offers(root.resolve(name + ".json")).contains("y1"));
 	}
 
+	/**
+	 * The writer learns late that the 2.0 player left (the switching client's ledger thread was busy, the writer's
+	 * was): a 1.x client has logged the account in and recorded an offer meanwhile. Writing the file then would make
+	 * that client reload it and drop the offer (MixedClientsTest seed 95028 on a slow Linux runner). The write waits
+	 * for the 1.x client's own save, and goes in right after the import.
+	 */
+	@Test
+	public void aLateWriteAfterThePlayerLeftDoesntDropAOneXOffer() throws Exception
+	{
+		String name = seed(38, 8, A);
+		String other = seed(39, 8, "5002");
+		Client w = client();
+		awaitUpgraded(w, name);
+		awaitUpgraded(w, other);
+		Client f = client();
+		f.rt.onLogin(A, name, now.get());
+		settle();
+		now.addAndGet(10_000);
+		f.rt.observe(A, trade("y1", true, 5, 45_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		settle();
+
+		// f switches to another account, but its ledger thread gets to it only after the writer's next check
+		java.util.concurrent.CountDownLatch busy = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.CompletableFuture<Object> stalled = f.rt.read(() ->
+		{
+			busy.await();
+			return null;
+		});
+		f.rt.onLogin("5002", other, now.get());
+		importNow(w);
+		Path file = root.resolve(name + ".json");
+		assertFalse("the player still holds it", v1Offers(file).contains("y1"));
+
+		// seconds later a Classic client logs the account in and records an offer it hasn't saved yet
+		now.addAndGet(3_000);
+		V1ClientSim classic = new V1ClientSim("classic", V1ClientSim.Flavour.CLASSIC, root, GSON);
+		classic.login(name);
+		V1ClientSim.Order o = classic.place(1333, false, 6, 9_000, 6, now.get());
+		busy.countDown();
+		stalled.join();
+		f.rt.read(() -> null).join();
+		now.addAndGet(1_000);
+		importNow(w);
+		classic.watch();
+		assertEquals("1.x offers a 2.0 write made 1.x drop", 0, classic.droppedBy2);
+		assertEquals(0, classic.droppedByReload);
+
+		// the Classic client saves: the writer imports that and writes back what the copy lacked
+		classic.logout();
+		classic.watch();
+		importNow(w);
+		classic.watch();
+		assertEquals(0, classic.droppedByReload);
+		assertTrue("the 2.0 trade reaches the file", v1Offers(file).contains("y1"));
+		assertEquals("the 1.x order is journaled", 6, units(filled(w.rt, A), o));
+		assertTrue("and stays in the file", v1Offers(file).containsAll(o.uuids));
+		assertFalse(held(w.rt));
+	}
+
 	@Test
 	public void aNewWriterDoesntWriteBackWhatWasImported() throws Exception
 	{
