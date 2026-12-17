@@ -159,3 +159,110 @@ Tests are in `SidebarControllerTest`:
 - **`ConcurrencyTest.twoClientProcessesAppendWhileTheLeaseHolderSealsAndFollows` failed once** under load. A follower's
   append read the size of a plain file the holder's seal had just deleted (`mergedPrefix`). That code path is unchanged
   here, and five reruns passed.
+
+# Follow-up 2: regressions since #141, engine memory, one derivation per upgrade
+
+Measured on `origin/v2/main` at `2601b667` ("before") against this branch ("after"), with the same `IntegratedProbe` on
+Novitas. Other builds were running on the machine, so runs were alternated (before, after, before, after…) and the
+table gives what the alternated runs showed.
+
+## Results (Novitas, recalculated)
+
+| | before | after |
+|---|---:|---:|
+| **Retained after upgrade, login, W4, sidebar** | 48.5 MB | **35.4 MB** |
+| …of which before W4's first pass | 33.7 MB | 21.0 MB |
+| Engine part (open lots, snapshot, its caches) | ~16.6 MB | ~4.8 MB |
+| Upgrade (wizard choice to logged in), 3 runs each | 170 / 159 / 156 s | **86 / 84 / 83 s** |
+| W4 first pass, 3 runs each | 38.7 / 35.6 / 35.2 s | **18.0 / 19.3 / 18.7 s** |
+| Ledger thread per trade: placed / partial / completed (median) | 15.6 / 4.8 / 50.3 ms | 14.1 / 4.7 / **14.8 ms** |
+| …same, without W4 running (another pair of runs) | 16.9 / 3.7 / 38.5 ms | 10.9 / 3.3 / 10.3 ms |
+| Engine snapshot publish (median) | 6.9 ms | **1.6 ms** |
+
+Keep past: retained 25.8 → 27.1 MB (budget 30 MB), upgrade 112 → 72 s, per trade placed / completed 8.6 / 31.3 →
+5.0 / 9.6 ms, publish 7.8 → 1.6 ms.
+
+The engine part is a field-by-field walk of the engine after an open from saved state (`hot` and the snapshot), not a
+heap dump: before, 13.3 MB of sources, 2.2 MB of snapshot lots and 0.5 MB of position cache; after, 3.9 MB of books,
+0.5 MB and 0.3 MB.
+
+## What caused the regressions
+
+The first-parent merges since `b8078958` were probed one by one, twice, in opposite orders.
+
+- **Ledger thread per trade and snapshot publish: #147 (multi-client).** Between #146 and #147, completed went from
+  ~17–19 ms to ~46 ms and publish from ~2.5 to ~6.7 ms. Two things:
+  - Every engine snapshot rewrote `journal.seq` (temp file and rename, ~4–6 ms on Windows) so followers notice new
+    lines. It ran on the ledger thread, inside every command, and a completed trade makes several.
+  - The client that plays the account went through its inbox even when it is also the writer: an fsync'd inbox append,
+    reading the batch back, journaling it (fsync'd), then the ack file. Each read of the player's history also read
+    the ack file and listed the inbox.
+- **W4 first pass: #143 (engine-checked guesses), made worse by #145.** The first pass went 22–24 s (#141, #142) → 34 s
+  (#143) → 41 s (#145) → ~45 s today. A profile of today's pass: almost all of it is on the ledger thread, in engine
+  previews the detectors ask for (`previewAll` → a component ledger → recalculation). Each recalculated lot looked up
+  its pool by scanning every decision (Novitas has 2,178), twice (pool tags, then standing rules). #145 added more
+  recalculation work per recipe (explicit lots). The cost is in the engine, not in the unresolved package.
+- **Upgrade.** No single merge stands out (155–220 s from run to run on a loaded machine). The upgrade derived
+  everything twice: once on a throwaway engine before the repartition, then again on the runtime's engine (~37 s each
+  on an idle machine, 60+ s on a loaded one).
+
+## What changed
+
+**Compact seeded lots** (`Stubs`, `Ledger.hydrate`):
+
+- A book seeded from `lots.json` with no sources of its own keeps its lots as flat arrays: per source a ref, account,
+  quantity, total, times, and its open runs. Fill refs of UUID trade ids are stored as two longs and a seq (a ref
+  string was ~90 B).
+- The first time anything touches the book (a fact, a recipe, a lookup by ref), it is turned into exactly the `Src` and
+  `Seg` objects seeding made before. Lookups by ref go through a sorted hash index (8 B per lot); a miss, like every
+  new fill's check, never hydrates.
+- The snapshot holds each untouched single-account book's lots as a lazy list (`Ledger.StubLots`): entries are made on
+  read. `LedgerPosition.openLots` is no longer copied by its builder.
+- `lots.json` is written sorted (account, item, order time, ref, unit), so it is the same whether books were hydrated or
+  not.
+- `CompactStubsTest` seeds the same derived state both ways (25 random histories, half with UUID ids), applies every
+  in-order line to both and compares journaled records, open lots, snapshot lists, exported lots and invariants.
+
+**Ledger thread per trade:**
+
+- `journal.seq` is bumped at most once per fast tick (500 ms), and before letting the writer role go or closing.
+  Followers already read every 10 s at the latest.
+- When the client playing an account is also its writer and the inbox holds nothing older, the player's facts are
+  journaled directly (`InboxFactLog.Direct`). Durability is unchanged: a trade counts once its journal line is appended
+  and fsync'd. Anything else (another client writes, an older batch waits, a journal write fails) still goes through
+  the inbox. Reads of the player's history skip the inbox when the writer has journaled all of it (one stat).
+
+**W4 first pass:** the ledger keeps the pool tags of trades and the standing rules per policy, rebuilt only when a
+decision (or the dropped set) changes. A recalculated lot no longer scans every decision.
+
+**One derivation per upgrade:**
+
+- The throwaway engine's saved derived state is kept by `Migrator`. Once `Repartition` has rewritten the folder, it is
+  saved again under the new journal's end position. Repartition keeps every line; it only moves transaction lines
+  between months. So the lots, watermarks and per-month totals (by `closedAt`) stay valid.
+- The runtime takes the upgraded account in with `LedgerEngine.load`: it seeds from that state like an open does. It
+  rebuilds only without usable state, or when the account shares books (a group, a transfer).
+- `MigrationCorpusTest` now checks:
+  - a rebuild from the journal alone, with the derived state hidden, still makes zero repairs;
+  - the first open adopts the kept state: no rebuild, no component build, zero repairs;
+  - its positions and totals equal the journal-alone rebuild.
+
+  `V2RuntimeTest` checks that the runtime's engine doesn't derive the account again.
+
+`IntegratedMemoryTest` now holds a recalculation to 38 MB (was 55).
+
+## Still open
+
+- **A recalculated Novitas is still over 30 MB** (35.4 MB): the W4 backlog (~14 MB, 9,412 suggestions) is most of what
+  is left. The next step is the one already noted: backlog suggestions stored as their record plus the guess.
+- **Placed trades still cost ~10–15 ms** on the ledger thread on a recalculated Novitas (5 ms on keep past). A new
+  order reads its id's whole history (`FillCoalescer.identify`, every month of the item) and rewrites `slots.json`
+  (~5–6 ms). Neither changed here.
+- **Keep past retains ~1–2 MB more** after login than before (16.8 vs 14.9 MB before W4, 27.1 vs 25.8 MB after). It
+  stays under the budget; the cause isn't pinned down. It may be the account opened from saved state instead of
+  rebuilt.
+- **W4's engine previews** are still ~18 s of ledger-thread work on the first pass for Novitas. Whether the first
+  pass needs all of them is for the unresolved stream.
+- `ThreadBudgetTest` failed twice under heavy machine load on this branch: a client-thread call measured 28–33 ms
+  (`observe` once, `upgraded + statusOf` once). It passed in the next two runs and on `2601b667` once. The calls that
+  spiked don't touch anything changed here; it looks like load or GC pauses.

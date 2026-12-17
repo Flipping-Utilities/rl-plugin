@@ -25,16 +25,17 @@ import static org.junit.Assert.assertTrue;
  * {@link V2Runtime} in a child JVM ({@link IntegratedProbe}): upgrade, login, login slots, the W4 first pass, the
  * sidebar's Profit tab and an item page. What stays reachable after that must fit in {@link #BUDGET_MB} (M1) for keep
  * past, the mode the setup window recommends for this history. A recalculation of it keeps ~23k open lots (sales whose
- * buys 1.x never saw) and ~9k backlog suggestions: it is held to {@link #RECALC_CEILING_MB} until the engine's stub
- * lots and W4's backlog get a compact form (docs/v2/perf-followup.md). {@code MigrationMemoryTest} only measures the
+ * buys 1.x never saw) and ~9k backlog suggestions: the lots are kept in compact form since perf follow-up 2 (~8 MB
+ * of engine instead of ~20); the backlog (~16 MB) is what keeps it over the budget, so it is held to
+ * {@link #RECALC_CEILING_MB} (docs/v2/perf-followup.md). {@code MigrationMemoryTest} only measures the
  * migrator and the engine. Skipped without the corpus.
  */
 public class IntegratedMemoryTest
 {
 	static final String HEAP = "-Xmx384m";
 	static final double BUDGET_MB = 30;
-	/** Measured 48.1 MB (85.7 MB before the perf follow-up); a ceiling so it can't creep back. */
-	static final double RECALC_CEILING_MB = 55;
+	/** Measured 35.5 MB (48.1 MB before perf follow-up 2, 85.7 MB before the first); a ceiling so it can't creep back. */
+	static final double RECALC_CEILING_MB = 38;
 	private static final Pattern RETAINED = Pattern.compile("retained after login ([0-9.]+) MB");
 
 	@Test
