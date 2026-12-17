@@ -24,18 +24,21 @@ import static org.junit.Assert.assertTrue;
  * M1 memory budget on the path a user takes (perf follow-up): the largest corpus history (Novitas) goes through
  * {@link V2Runtime} in a child JVM ({@link IntegratedProbe}): upgrade, login, login slots, the W4 first pass, the
  * sidebar's Profit tab and an item page. What stays reachable after that must fit in {@link #BUDGET_MB} (M1) for keep
- * past, the mode the setup window recommends for this history. A recalculation of it keeps ~23k open lots (sales whose
- * buys 1.x never saw) and ~9k backlog suggestions: it is held to {@link #RECALC_CEILING_MB} until the engine's stub
- * lots get a compact form (docs/v2/perf-followup.md); W4's lean backlog rows are held to {@link #W4_BACKLOG_MB}. Then a
- * second start (same profile, new runtime) must take W4's phase 1 from the pass cache and show the same view.
+ * past, the mode the setup window recommends for this history, and for a recalculation, which keeps ~23k open lots
+ * (sales whose buys 1.x never saw) and ~9k backlog suggestions. Both are held to ceilings just over what they measure
+ * ({@link #KEEP_PAST_CEILING_MB}, {@link #RECALC_CEILING_MB}, docs/v2/perf-followup.md) so they can't creep back: the
+ * lots are kept in compact form (perf follow-up 2) and W4's backlog rows are lean, held to {@link #W4_BACKLOG_MB}. Then
+ * a second start (same profile, new runtime) must take W4's phase 1 from the pass cache and show the same view.
  * {@code MigrationMemoryTest} only measures the migrator and the engine. Skipped without the corpus.
  */
 public class IntegratedMemoryTest
 {
 	static final String HEAP = "-Xmx384m";
 	static final double BUDGET_MB = 30;
-	/** Measured 36.8 MB (48.1 MB before W4's lean backlog, 85.7 MB before the perf follow-up); a ceiling so it can't creep back. */
-	static final double RECALC_CEILING_MB = 40;
+	/** Measured 23.6 MB (36.9 MB with lean backlog rows only, 48.1 MB before both, 85.7 MB before the first follow-up). */
+	static final double RECALC_CEILING_MB = 26;
+	/** Measured 19.1 MB (20.8–21.7 MB with lean backlog rows only, 25.8 MB before both). */
+	static final double KEEP_PAST_CEILING_MB = 22;
 	/** What W4's first pass adds on a recalculated Novitas (9,412 backlog rows): measured 3.1 MB, 14.8 MB before lean rows. */
 	static final double W4_BACKLOG_MB = 4;
 	private static final Pattern RETAINED = Pattern.compile("retained after login ([0-9.]+) MB");
@@ -54,7 +57,7 @@ public class IntegratedMemoryTest
 			String line = find(out, Pattern.compile("(PROBE Novitas .*)"));
 			System.out.println("[integrated memory] " + line);
 			double mb = Double.parseDouble(find(out, RETAINED));
-			double limit = mode == MigrationMode.HYBRID ? BUDGET_MB : RECALC_CEILING_MB;
+			double limit = Math.min(BUDGET_MB, mode == MigrationMode.HYBRID ? KEEP_PAST_CEILING_MB : RECALC_CEILING_MB);
 			assertTrue("Novitas " + mode + " retains " + mb + " MB, limit " + limit + " MB", mb <= limit);
 			double w4 = Double.parseDouble(find(out, AFTER_W4)) - Double.parseDouble(find(out, BEFORE_W4));
 			System.out.printf("[integrated memory] Novitas %s: W4 first pass retains %.1f MB%n", mode, w4);

@@ -160,6 +160,13 @@ public final class LedgerEngine implements AutoCloseable
 	/** Active transactions closed in the hot window, by id. */
 	private final Map<String, TransactionRecord> hotTx = new HashMap<>();
 	/**
+	 * {@link #hotTx} in snapshot order ({@link #HOT_ORDER}), null when a bulk change needs a fresh sort. A trade's own
+	 * transactions are placed one by one, so a publish after each command does not sort the whole hot window again.
+	 */
+	private List<TransactionRecord> hotSorted;
+	private static final Comparator<TransactionRecord> HOT_ORDER =
+		Comparator.comparingLong(TransactionRecord::getClosedAt).thenComparing(TransactionRecord::getId);
+	/**
 	 * Item of each {@link #hotTx} transaction, taken when it entered (from the journal line's item tags or the ledger
 	 * that made it): after a reopen the hot ledger has no source for a closed sale (review M16).
 	 */
@@ -423,6 +430,67 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** Recomputes an account's (cluster's) whole state from its journal, one component at a time. */
+	/**
+	 * Takes in an account that just got a journal of its own (an upgrade) from the derived state saved with it, as an
+	 * open does: its open lots and totals are seeded, lines after the state's position are refreshed. Without usable
+	 * derived state, or when the account shares books with others (a group, a transfer), it is {@link #rebuild}t from
+	 * its journal. The upgrade saves its first derivation's state (Migrator), so the account isn't derived twice.
+	 */
+	public CompletableFuture<Void> load(String account)
+	{
+		return run(() -> {
+			Set<String> cl = cluster(Collections.singleton(account));
+			Optional<DerivedState> d = cl.size() == 1 && !hot.scopeFor(account).startsWith("g:") ? store.loadDerived(account)
+				: Optional.empty();
+			if (!d.isPresent() || d.get().getEngineVersion() != ENGINE_VERSION)
+			{
+				rebuildCluster(cl);
+				publish();
+				return null;
+			}
+			boolean mine = earlyVoids == null;
+			if (mine)
+			{
+				earlyVoids = new HashSet<>();
+			}
+			try
+			{
+				dropAccountState(cl);
+				lastPosition.remove(account);
+				if (!accounts.contains(account))
+				{
+					accounts.add(account);
+				}
+				Set<String> rebuild = new LinkedHashSet<>();
+				Map<String, Set<Integer>> refresh = new LinkedHashMap<>();
+				openAccount(account, YearMonth.from(Instant.ofEpochMilli(hotStart).atOffset(ZoneOffset.UTC)), rebuild, refresh);
+				if (!rebuild.isEmpty())
+				{
+					rebuildCluster(cluster(rebuild));
+				}
+				else if (refresh.containsKey(account))
+				{
+					for (Set<Integer> comp : components(cl, refresh.get(account)))
+					{
+						Comp c = buildComponent(cl, comp);
+						repair(c);
+						reseed(c);
+					}
+					dirty.add(account);
+				}
+			}
+			finally
+			{
+				if (mine)
+				{
+					earlyVoids = null;
+				}
+			}
+			publish();
+			return null;
+		});
+	}
+
 	public CompletableFuture<Void> rebuild(String account)
 	{
 		return run(() -> {
@@ -687,6 +755,7 @@ public final class LedgerEngine implements AutoCloseable
 		choices.clear();
 		dropAnswers();
 		hotTx.clear();
+		hotSorted = null;
 		hotItem.clear();
 		lastPosition.clear();
 		dirty.clear();
@@ -1105,6 +1174,7 @@ public final class LedgerEngine implements AutoCloseable
 		choices.removeIf(h -> accts.contains(h.account));
 		dropAnswers();
 		hotTx.values().removeIf(x -> accts.contains(x.getAccount()));
+		hotSorted = null;
 		hotItem.keySet().retainAll(hotTx.keySet());
 		index.dropAccounts(accts);
 	}
@@ -1381,19 +1451,19 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			if (x.getClosedAt() >= hotStart)
 			{
-				hotTx.put(x.getId(), x);
+				hotPut(x);
 				hotItem.put(x.getId(), itemOfRecord(x, tags));
 			}
 			else
 			{
-				hotTx.remove(x.getId());
+				hotRemove(x.getId());
 				hotItem.remove(x.getId());
 			}
 		}
 		else if (r instanceof VoidRecord)
 		{
 			String id = ((VoidRecord) r).getTransactionId();
-			if (hotTx.remove(id) == null && earlyVoids != null)
+			if (hotRemove(id) == null && earlyVoids != null)
 			{
 				earlyVoids.add(id);
 			}
@@ -1748,6 +1818,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			derived.add(t.id);
 		}
+		hotSorted = null;
 		for (Iterator<Map.Entry<String, TransactionRecord>> it = hotTx.entrySet().iterator(); it.hasNext(); )
 		{
 			Map.Entry<String, TransactionRecord> e = it.next();
@@ -2507,11 +2578,23 @@ public final class LedgerEngine implements AutoCloseable
 
 	private static final class OpenAgg
 	{
-		final List<Ledger.OpenUnits> lots = new ArrayList<>();
+		/** Lot order. Never changed once the aggregate is built (snapshots share it). */
+		final List<Ledger.OpenUnits> lots;
 		/** held, cost, unknown-cost units, held since, then units per pool (flip, merch, personal). */
 		final long[] a = {0, 0, 0, Long.MAX_VALUE, 0, 0, 0};
 		/** Units and known value per pool (every pool, by ordinal), for the holdings. */
 		final long[] byPool = new long[POOLS.length * 2];
+
+		OpenAgg()
+		{
+			lots = new ArrayList<>();
+		}
+
+		/** A compact book's lots, read lazily (Ledger.StubLots). */
+		OpenAgg(List<Ledger.OpenUnits> lots)
+		{
+			this.lots = lots;
+		}
 	}
 
 	private static final Pool[] POOLS = Pool.values();
@@ -2539,6 +2622,12 @@ public final class LedgerEngine implements AutoCloseable
 	private static void addLot(Map<String, Map<Integer, OpenAgg>> m, Ledger.OpenUnits u)
 	{
 		OpenAgg g = m.computeIfAbsent(u.account, k -> new TreeMap<>()).computeIfAbsent(u.itemId, k -> new OpenAgg());
+		count(g, u);
+		g.lots.add(u);
+	}
+
+	private static void count(OpenAgg g, Ledger.OpenUnits u)
+	{
 		long[] a = g.a;
 		Long v = u.value();
 		a[0] += u.qty();
@@ -2556,7 +2645,50 @@ public final class LedgerEngine implements AutoCloseable
 		int hp = (u.pool == null ? Pool.FLIP : u.pool).ordinal();
 		g.byPool[2 * hp] += u.qty();
 		g.byPool[2 * hp + 1] += v == null ? 0 : v;
-		g.lots.add(u);
+	}
+
+	/** Adds open lots (some items, or all when null) of the hot ledger; compact books stay lazy lists. */
+	private void addOpenLots(Map<String, Map<Integer, OpenAgg>> m, Set<Integer> items)
+	{
+		List<Ledger.OpenUnits> open = new ArrayList<>();
+		List<Ledger.StubLots> compact = new ArrayList<>();
+		hot.openLotsForSnapshot(items, open, compact);
+		open.sort(LOT_ORDER);
+		for (Ledger.OpenUnits u : open)
+		{
+			addLot(m, u);
+		}
+		for (Ledger.StubLots lots : compact)
+		{
+			if (lots.isEmpty())
+			{
+				continue;
+			}
+			Map<Integer, OpenAgg> byItem = m.computeIfAbsent(lots.account(), k -> new TreeMap<>());
+			OpenAgg prev = byItem.get(lots.item);
+			OpenAgg g = new OpenAgg(lots);
+			if (prev != null)
+			{
+				// not expected (a single-account book holds all of the account's units of the item): merge as objects
+				List<Ledger.OpenUnits> all = new ArrayList<>(prev.lots);
+				all.addAll(lots);
+				all.sort(LOT_ORDER);
+				g = new OpenAgg();
+				for (Ledger.OpenUnits u : all)
+				{
+					count(g, u);
+					g.lots.add(u);
+				}
+			}
+			else
+			{
+				for (Ledger.OpenUnits u : lots)
+				{
+					count(g, u);
+				}
+			}
+			byItem.put(lots.item, g);
+		}
 	}
 
 	/** The open lots per account and item, from the cache when only some items changed since the last snapshot. */
@@ -2564,13 +2696,8 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		if (openCache == null)
 		{
-			List<Ledger.OpenUnits> open = hot.openLots();
-			open.sort(LOT_ORDER);
 			Map<String, Map<Integer, OpenAgg>> m = new TreeMap<>();
-			for (Ledger.OpenUnits u : open)
-			{
-				addLot(m, u);
-			}
+			addOpenLots(m, null);
 			openCache = m;
 		}
 		else if (!openDirty.isEmpty())
@@ -2579,12 +2706,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				byItem.keySet().removeAll(openDirty);
 			}
-			List<Ledger.OpenUnits> open = hot.openLots(openDirty);
-			open.sort(LOT_ORDER);
-			for (Ledger.OpenUnits u : open)
-			{
-				addLot(openCache, u);
-			}
+			addOpenLots(openCache, openDirty);
 			openCache.values().removeIf(Map::isEmpty);
 			if (CHECK_SNAPSHOTS)
 			{
@@ -2600,6 +2722,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private void checkOpenCache()
 	{
+		// the full rebuild takes every lot as an object (no lazy lists): the incremental path is checked against it
 		List<Ledger.OpenUnits> open = hot.openLots();
 		open.sort(LOT_ORDER);
 		Map<String, Map<Integer, OpenAgg>> full = new TreeMap<>();
@@ -2661,8 +2784,21 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		// per account: one account's position never shows another account's last sale
 		Map<String, Map<Integer, TransactionRecord>> lastByItem = new HashMap<>();
-		List<TransactionRecord> recent = new ArrayList<>(hotTx.values());
-		recent.sort(Comparator.comparingLong(TransactionRecord::getClosedAt).thenComparing(TransactionRecord::getId));
+		if (hotSorted == null)
+		{
+			hotSorted = new ArrayList<>(hotTx.values());
+			hotSorted.sort(HOT_ORDER);
+		}
+		else if (CHECK_SNAPSHOTS)
+		{
+			List<TransactionRecord> sorted = new ArrayList<>(hotTx.values());
+			sorted.sort(HOT_ORDER);
+			if (!sorted.equals(hotSorted))
+			{
+				throw new IllegalStateException("hot transactions out of order: " + hotSorted.size() + " kept, " + sorted.size() + " hot");
+			}
+		}
+		List<TransactionRecord> recent = new ArrayList<>(hotSorted);
 		List<TransactionRecord> session = new ArrayList<>();
 		Map<String, long[]> sessionTotals = new TreeMap<>();
 		for (TransactionRecord x : recent)
@@ -2764,6 +2900,41 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		return s;
+	}
+
+	/** Puts a hot transaction, keeping {@link #hotSorted} in order. */
+	private void hotPut(TransactionRecord x)
+	{
+		TransactionRecord old = hotTx.put(x.getId(), x);
+		if (hotSorted == null || old != null && !unsort(old))
+		{
+			return;
+		}
+		int i = Collections.binarySearch(hotSorted, x, HOT_ORDER);
+		hotSorted.add(i < 0 ? -i - 1 : i, x);
+	}
+
+	private TransactionRecord hotRemove(String id)
+	{
+		TransactionRecord old = hotTx.remove(id);
+		if (old != null && hotSorted != null)
+		{
+			unsort(old);
+		}
+		return old;
+	}
+
+	/** Takes a transaction out of {@link #hotSorted}; false (and a sort on the next publish) when it is not found. */
+	private boolean unsort(TransactionRecord old)
+	{
+		int i = Collections.binarySearch(hotSorted, old, HOT_ORDER);
+		if (i < 0 || hotSorted.get(i) != old)
+		{
+			hotSorted = null;
+			return false;
+		}
+		hotSorted.remove(i);
+		return true;
 	}
 
 	private int itemOfRecord(TransactionRecord x)

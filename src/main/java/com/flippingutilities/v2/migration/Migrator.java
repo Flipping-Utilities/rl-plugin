@@ -251,7 +251,8 @@ public final class Migrator
 			return;
 		}
 		long t0 = System.currentTimeMillis();
-		LedgerEngine engine = new LedgerEngine(new OneAccount(all, hash), LedgerEngine.Options.builder().inline(true)
+		OneAccount one = new OneAccount(all, hash);
+		LedgerEngine engine = new LedgerEngine(one, LedgerEngine.Options.builder().inline(true)
 			.clock(profile.options()::now).build());
 		try
 		{
@@ -279,7 +280,43 @@ public final class Migrator
 		{
 			throw new IOException("another client took account " + hash + " during its upgrade");
 		}
+		if (r != null && one.saved != null)
+		{
+			adoptDerived(profile, hash, one.saved);
+		}
 		log.info("account {}: first derivation in {} ms, then {}", hash, derived, r == null ? "kept as converted" : r);
+	}
+
+	/**
+	 * Saves the throwaway engine's derived state for the repartitioned journal, so the engine that takes the account in
+	 * seeds from it instead of deriving everything a second time (~37 s on the largest corpus history). Repartition
+	 * keeps every line and only moves transaction lines between months: the open lots, book watermarks and per-month
+	 * totals (by closedAt) are the same; only the position they are valid as of changes, to the new journal's end. Best
+	 * effort: without it the engine rebuilds from the journal, as before.
+	 */
+	private static void adoptDerived(ProfileStore profile, String hash, DerivedState d)
+	{
+		try
+		{
+			AccountStore store = profile.account(hash);
+			long end = Long.MIN_VALUE;
+			List<YearMonth> months = store.months();
+			for (int i = months.size() - 1; i >= 0 && end == Long.MIN_VALUE; i--)
+			{
+				long[] max = {Long.MIN_VALUE};
+				store.scanMonth(months.get(i), e -> max[0] = Math.max(max[0], e.getPosition()));
+				end = max[0];
+			}
+			if (end == Long.MIN_VALUE)
+			{
+				return;
+			}
+			new JournalLedgerStore(profile).saveDerived(hash, d.toBuilder().position(end).build());
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't keep the first derivation's state; the engine derives it again", hash, e);
+		}
 	}
 
 	/** True when {@code accounts/<hash>} is what an upgrade that didn't finish left ({@link #PENDING}). */
@@ -430,10 +467,14 @@ public final class Migrator
 			return Optional.empty(); // always derive (a fresh conversion has none anyway)
 		}
 
+		/** The last state the derivation saved: kept for the repartitioned journal ({@link #adoptDerived}). */
+		DerivedState saved;
+
 		@Override
 		public void saveDerived(String a, DerivedState state)
 		{
-			// nothing: the folder is rewritten next, the real engine derives its own state
+			check(a);
+			saved = state; // the folder is rewritten next: written under the new positions once it is in place
 		}
 
 		@Override

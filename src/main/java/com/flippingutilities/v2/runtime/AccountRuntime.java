@@ -369,7 +369,7 @@ final class AccountRuntime
 		 * Takes the player lease if it is free (and the v1 file is settled): recovers buffered fills of the previous
 		 * player (slots.json), folds snapshots other clients left waiting, then what waited here. True when recording.
 		 */
-		boolean tryLease(Runnable afterAppend) throws IOException
+		boolean tryLease(Runnable afterAppend, InboxFactLog.Direct direct) throws IOException
 		{
 			if (leased)
 			{
@@ -385,7 +385,7 @@ final class AccountRuntime
 			}
 			leased = true;
 			inbox.forgetWriteSegment();
-			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend));
+			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
 			try
 			{
 				coalescer.recover();

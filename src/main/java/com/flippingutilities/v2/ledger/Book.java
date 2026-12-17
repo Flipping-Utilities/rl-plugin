@@ -38,6 +38,11 @@ final class Book
 	final Set<String> lateAnchors = new TreeSet<>();
 	/** Whether every fact of the book is loaded (false = seeded from derived state: open lots only). */
 	boolean hydrated = true;
+	/**
+	 * Seeded open lots not turned into sources yet (compact form), or null. While set, the book has no sources and no
+	 * indexed lots; {@code Ledger.hydrate} replaces it with them before anything reads the book's lots.
+	 */
+	Stubs stubs;
 
 	Book(String scope, int item)
 	{

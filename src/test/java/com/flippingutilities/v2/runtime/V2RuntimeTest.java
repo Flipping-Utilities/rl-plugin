@@ -111,6 +111,9 @@ public class V2RuntimeTest extends RuntimeFixture
 		assertTrue(s.isLarge());
 		assertTrue(s.isAuto());
 		assertEquals(1_615_119_202L, s.getV2AllTime());
+		// the upgrade kept its first derivation's state: the runtime's engine seeded the account from it
+		assertEquals("derived a second time", 0, rt.engine().stats.rebuiltAccounts);
+		assertEquals(0, rt.engine().stats.repairs);
 	}
 
 	@Test

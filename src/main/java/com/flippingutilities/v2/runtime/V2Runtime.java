@@ -20,6 +20,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.AccountLock;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.fills.InboxFactLog;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
@@ -303,7 +304,9 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (primary)
 			{
-				bumpSeq();
+				// written at the next fast tick: one write (~4 ms on Windows) per tick instead of one per engine
+				// command, each on the ledger thread right after a trade was journaled (perf follow-up 2)
+				seqDirty = true;
 			}
 			changed();
 		});
@@ -568,6 +571,10 @@ public final class V2Runtime implements AutoCloseable
 			return;
 		}
 		long wall = System.currentTimeMillis();
+		if (primary && seqDirty)
+		{
+			bumpSeq(); // before a demote lets the role go: followers read up to here
+		}
 		String s = primary ? null : readSeq();
 		if (!primary)
 		{
@@ -604,6 +611,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		checkNewer();
 		playerWork();
+		if (primary && seqDirty)
+		{
+			bumpSeq();
+		}
 	}
 
 	/**
@@ -862,6 +873,48 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/**
+	 * The player's facts straight into the journal when this client is the account's writer and its inbox holds
+	 * nothing older (what an earlier player left is journaled first). Otherwise false: they go through the inbox. A
+	 * journal write that fails leaves the batch to the inbox (journaling facts is idempotent).
+	 */
+	private boolean journalDirect(AccountRuntime a, List<AccountStore.Append> batch)
+	{
+		if (!primary || !a.store.holdsLease() || a.store.isReadOnly() || engine.isReadOnly())
+		{
+			return false;
+		}
+		consumeInbox(a);
+		try
+		{
+			if (a.inboxFailing || a.inboxPos == null || a.inbox.hasMore(a.inboxPos))
+			{
+				return false;
+			}
+			journalBatch(a, batch);
+			return true;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("account {}: journaling directly failed, the inbox takes the batch", a.hash, e);
+			return false;
+		}
+	}
+
+	/** Whether this client is the account's writer and journaled everything its inbox holds. */
+	private boolean inboxDrained(AccountRuntime a)
+	{
+		try
+		{
+			return primary && a.store.holdsLease() && !a.store.isReadOnly() && !a.inboxFailing && a.inboxPos != null
+				&& !a.inbox.hasMore(a.inboxPos);
+		}
+		catch (IOException e)
+		{
+			return false;
+		}
+	}
+
 	private void journalBatch(AccountRuntime a, List<AccountStore.Append> batch) throws IOException
 	{
 		List<LedgerRecord> recs = new ArrayList<>(batch.size());
@@ -905,9 +958,13 @@ public final class V2Runtime implements AutoCloseable
 		a.v1AfterPlayer = true;
 	}
 
+	/** An engine snapshot since the last {@link #bumpSeq} (writer): bumped at the next fast tick. */
+	private volatile boolean seqDirty;
+
 	/** Bumps {@link #JOURNAL_SEQ} so followers read the journals now (best effort: they also read every 10 s). */
 	private void bumpSeq()
 	{
+		seqDirty = false;
 		try
 		{
 			seq++;
@@ -1079,6 +1136,10 @@ public final class V2Runtime implements AutoCloseable
 			log.warn("saving the ledger's state before letting go failed (the next writer rebuilds it)", e);
 		}
 		skipOwnLines();
+		if (seqDirty)
+		{
+			bumpSeq();
+		}
 		synchronized (roleLock)
 		{
 			primary = false;
@@ -1770,7 +1831,20 @@ public final class V2Runtime implements AutoCloseable
 		}
 		try
 		{
-			boolean ok = a.player.tryLease(() -> consumeInbox(a));
+			boolean ok = a.player.tryLease(() -> consumeInbox(a), new InboxFactLog.Direct()
+			{
+				@Override
+				public boolean journal(List<AccountStore.Append> batch)
+				{
+					return journalDirect(a, batch);
+				}
+
+				@Override
+				public boolean drained()
+				{
+					return inboxDrained(a);
+				}
+			});
 			if (ok)
 			{
 				writeOk(a);
@@ -2372,6 +2446,10 @@ public final class V2Runtime implements AutoCloseable
 						{
 							log.warn("saving the ledger's state on shutdown failed (rebuilt at the next start)", e);
 						}
+						if (seqDirty)
+						{
+							bumpSeq();
+						}
 					}
 					for (AccountRuntime a : accounts.values())
 					{
@@ -2901,7 +2979,8 @@ public final class V2Runtime implements AutoCloseable
 				a.takeWriterLease();
 				a.store.poll();
 				long t0 = System.nanoTime();
-				engine.rebuild(hash).join();
+				// the upgrade kept its first derivation's state: seeded from it, not derived a second time
+				engine.load(hash).join();
 				host.metrics().timing(SelfCheckMetrics.LEDGER_REPLAY, (System.nanoTime() - t0) / 1_000_000);
 				long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 				a.store.state().section("migration").addProperty(Migrator.V2_ALL_TIME, v2);
