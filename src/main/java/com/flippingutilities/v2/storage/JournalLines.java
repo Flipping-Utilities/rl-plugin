@@ -31,13 +31,16 @@ import java.util.Map;
  * (the convention of the fixtures' {@code @arr}; readers strip them before decoding):
  * <ul>
  * <li>{@code @a}: arrival epoch ms, omitted when equal to the record's own time ({@link #naturalTime});</li>
- * <li>{@code @i}: the items the line concerns, omitted when derivable from the record ({@link #derivedItems}).</li>
+ * <li>{@code @i}: the items the line concerns, omitted when derivable from the record ({@link #derivedItems});</li>
+ * <li>{@code @s}: {@code 1} on a line pulled from osrs.cloud (sync v2): written by another device or the site, so never
+ * pushed back. Older builds ignore it (every {@code @} key is stripped).</li>
  * </ul>
  */
 public final class JournalLines
 {
 	public static final String ARRIVAL = "@a";
 	public static final String ITEMS = "@i";
+	public static final String REMOTE = "@s";
 	private static final int[] NONE = new int[0];
 	private static final long OFFSET_MASK = (1L << 40) - 1;
 
@@ -51,12 +54,15 @@ public final class JournalLines
 		public final LedgerRecord record;
 		public final long arrivedAt;
 		public final int[] items;
+		/** Pulled from the server ({@link #REMOTE}). */
+		public final boolean remote;
 
-		Decoded(LedgerRecord record, long arrivedAt, int[] items)
+		Decoded(LedgerRecord record, long arrivedAt, int[] items, boolean remote)
 		{
 			this.record = record;
 			this.arrivedAt = arrivedAt;
 			this.items = items;
+			this.remote = remote;
 		}
 	}
 
@@ -65,11 +71,24 @@ public final class JournalLines
 	 */
 	public static String encode(LedgerRecord r, long arrivedAt, int[] items)
 	{
+		return encode(r, arrivedAt, items, false);
+	}
+
+	/**
+	 * @param items  null = derive from the record
+	 * @param remote a line pulled from the server (marked {@link #REMOTE})
+	 */
+	public static String encode(LedgerRecord r, long arrivedAt, int[] items, boolean remote)
+	{
 		if (r instanceof UnknownRecord)
 		{
 			return ((UnknownRecord) r).getJson();
 		}
 		JsonObject o = RecordCodec.toJson(r);
+		if (remote)
+		{
+			o.addProperty(REMOTE, 1);
+		}
 		Long natural = naturalTime(r);
 		if (natural == null || natural != arrivedAt)
 		{
@@ -110,6 +129,7 @@ public final class JournalLines
 		JsonObject o = e.getAsJsonObject();
 		Long arrival = null;
 		int[] items = null;
+		boolean remote = false;
 		List<String> meta = null;
 		for (Map.Entry<String, JsonElement> en : o.entrySet())
 		{
@@ -130,6 +150,7 @@ public final class JournalLines
 				{
 					arrival = o.get(ARRIVAL).getAsLong();
 				}
+				remote = o.has(REMOTE) && o.get(REMOTE).getAsInt() == 1;
 				if (o.has(ITEMS))
 				{
 					JsonArray a = o.getAsJsonArray(ITEMS);
@@ -159,7 +180,7 @@ public final class JournalLines
 			Long natural = naturalTime(r);
 			arrival = natural != null ? natural : fallbackArrival;
 		}
-		return new Decoded(r, arrival, items != null ? sorted(items) : derivedItems(r));
+		return new Decoded(r, arrival, items != null ? sorted(items) : derivedItems(r), remote);
 	}
 
 	/** The record's own time, the default arrival (records.md §17 {@code @arr} defaults); null when it has none. */

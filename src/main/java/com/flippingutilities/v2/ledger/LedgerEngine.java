@@ -251,6 +251,214 @@ public final class LedgerEngine implements AutoCloseable
 		return readOnlyDivergences;
 	}
 
+	// ================================================================== sync v2: writer and follower accounts
+
+	/**
+	 * Sync v2 (docs/v2/sync.md): several PCs share an account's history, and only the PC holding the account's lease
+	 * writes its automatic results. On: every account is a <b>follower</b> until {@link #setSyncWriter} makes it a
+	 * writer. A follower account journals facts and choices (local and pulled ones) and derives from them as usual, but
+	 * never journals what it derives (transactions, voids, engine movements): those come from the writer, through
+	 * {@link #appendRemote}, as they are. It lists only stored transactions and never repairs. Every component it
+	 * derives differently from what is stored is remembered ({@link #waitingForWriter}); when the account becomes a
+	 * writer, those components are recalculated and repaired, which journals this PC's results.
+	 */
+	private volatile boolean syncFollow;
+	private final Set<String> syncWriters = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** Ledger thread: per follower account, items whose derivation differs from what is stored (work for a writer). */
+	private final Map<String, Set<Integer>> waitingItems = new HashMap<>();
+	/** Ledger thread: follower accounts with an account-wide change waiting (a policy, a freeze): rebuilt whole. */
+	private final Set<String> waitingWide = new HashSet<>();
+	/** {@link #waitingItems} and {@link #waitingWide} accounts, readable from any thread. */
+	private final Set<String> waitingAccounts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** Ledger thread: lines being journaled are pulled ones (verbatim, never filtered). */
+	private boolean journalingRemote;
+	/** Ledger thread: items of pulled lines not recalculated yet ({@link #settleRemote}), per account. */
+	private final Map<String, Set<Integer>> remoteTail = new LinkedHashMap<>();
+	private final Set<String> remoteWide = new LinkedHashSet<>();
+	/** Derived lines a follower account didn't journal (stats, tests). */
+	public volatile long followerHeld;
+
+	/**
+	 * Turns follower mode on or off for every account (see {@link #syncFollow}). Before {@link #open}, or on the ledger
+	 * thread. Off (the default): every account is a writer, as without sync.
+	 */
+	public void setSyncFollow(boolean on)
+	{
+		syncFollow = on;
+	}
+
+	public boolean isSyncFollow()
+	{
+		return syncFollow;
+	}
+
+	/** Whether this engine journals automatic results for {@code account}. */
+	public boolean writes(String account)
+	{
+		return !syncFollow || syncWriters.contains(account);
+	}
+
+	private boolean writesAll(Collection<String> accts)
+	{
+		if (!syncFollow)
+		{
+			return true;
+		}
+		for (String a : accts)
+		{
+			if (!syncWriters.contains(a))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Makes an account a writer of its automatic results (sync v2 holds its lease and has pulled what the previous
+	 * holder wrote), or a follower again. Becoming a writer recalculates and repairs what waited for one, and returns
+	 * the lines that journaled (to push).
+	 */
+	public CompletableFuture<List<StoredRecord>> setSyncWriter(String account, boolean writer)
+	{
+		return run(() -> {
+			if (!writer)
+			{
+				syncWriters.remove(account);
+				return Collections.<StoredRecord>emptyList();
+			}
+			syncWriters.add(account);
+			List<StoredRecord> out = settleWaiting(account);
+			publish();
+			return out;
+		});
+	}
+
+	/** Every account is a writer (sync can't reach the site for long: this PC writes on its own, see docs/v2/sync.md). */
+	public CompletableFuture<List<StoredRecord>> setSyncWriterAll(boolean writer)
+	{
+		return run(() -> {
+			List<StoredRecord> out = new ArrayList<>();
+			if (!writer)
+			{
+				syncWriters.clear();
+				return out;
+			}
+			syncWriters.addAll(accounts);
+			for (String a : new ArrayList<>(waitingAccounts))
+			{
+				out.addAll(settleWaiting(a));
+			}
+			publish();
+			return out;
+		});
+	}
+
+	/** Follower accounts whose automatic work waits for a writer (sync v2 asks for their lease). Any thread. */
+	public Set<String> waitingForWriter()
+	{
+		return new TreeSet<>(waitingAccounts);
+	}
+
+	/** Recalculates and repairs what waited for a writer in the account's cluster, once every member writes. */
+	private List<StoredRecord> settleWaiting(String account) throws IOException
+	{
+		if (readOnly || !accounts.contains(account))
+		{
+			return Collections.emptyList();
+		}
+		Set<String> accts = cluster(Collections.singleton(account));
+		if (!writesAll(accts))
+		{
+			return Collections.emptyList();
+		}
+		boolean wide = false;
+		Set<Integer> items = new TreeSet<>();
+		for (String a : accts)
+		{
+			wide |= waitingWide.contains(a);
+			items.addAll(waitingItems.getOrDefault(a, Collections.emptySet()));
+		}
+		List<StoredRecord> before = journaledSince;
+		journaledSince = new ArrayList<>();
+		try
+		{
+			if (wide)
+			{
+				rebuildCluster(accts);
+			}
+			else if (!items.isEmpty())
+			{
+				for (Set<Integer> comp : components(accts, items))
+				{
+					Comp c = buildComponent(accts, comp);
+					repair(c);
+					reseed(c);
+				}
+			}
+			for (String a : accts)
+			{
+				waitingWide.remove(a);
+				waitingItems.remove(a);
+				waitingAccounts.remove(a);
+			}
+			return journaledSince;
+		}
+		finally
+		{
+			journaledSince = before;
+		}
+	}
+
+	/** Remembers work a follower account didn't journal (ledger thread). */
+	private void waitFor(String account, int[] items)
+	{
+		if (items.length == 0)
+		{
+			waitingWide.add(account);
+		}
+		else
+		{
+			Set<Integer> s = waitingItems.computeIfAbsent(account, k -> new HashSet<>());
+			for (int i : items)
+			{
+				s.add(i);
+			}
+		}
+		waitingAccounts.add(account);
+	}
+
+	/** A follower component now derives exactly what is stored: nothing of it waits for a writer. */
+	private void waitDone(Collection<String> accts, Collection<Integer> items)
+	{
+		for (String a : accts)
+		{
+			Set<Integer> s = waitingItems.get(a);
+			if (s != null)
+			{
+				s.removeAll(items);
+				if (s.isEmpty())
+				{
+					waitingItems.remove(a);
+				}
+			}
+			if (!waitingItems.containsKey(a) && !waitingWide.contains(a))
+			{
+				waitingAccounts.remove(a);
+			}
+		}
+	}
+
+	/** Lines {@link #journal} wrote while non-null (collects what a settle journaled). */
+	private List<StoredRecord> journaledSince;
+
+	/** What the engine derives (never input from a journal line, except legacy results). */
+	static boolean derived(LedgerRecord r)
+	{
+		return (r instanceof TransactionRecord && !isLegacy(r)) || r instanceof VoidRecord
+			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE);
+	}
+
 	/**
 	 * Lines another client journaled in an account (read by {@code AccountStore.poll}), applied without journaling
 	 * anything: choices and trades are restored, transactions taken as stored, and the books of the items they concern
@@ -364,29 +572,160 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/**
-	 * Lines pulled from another device (W7): facts and choices are applied with their original arrival time;
-	 * transactions are re-derived here and adopt the remote ids when the content matches, so both journals converge.
+	 * Lines pulled from osrs.cloud (sync v2), written by other devices or the site: journaled verbatim (with their
+	 * original arrival time and items, marked as pulled so they are never pushed back), transactions, voids and legacy
+	 * results included (review L2). Nothing is derived yet: {@link #settleRemote} recalculates the items they touch
+	 * like a {@link #follow} does, so the result equals a fresh open of the journal. A pull of many pages journals
+	 * each page here and settles once at the end.
 	 */
 	public CompletableFuture<List<StoredRecord>> appendRemote(String account, List<StoredRecord> lines)
 	{
 		return run(() -> {
 			ensureWritable();
-			Map<String, String> remote = new HashMap<>();
-			List<LedgerRecord> recs = new ArrayList<>();
-			List<Long> arrivals = new ArrayList<>();
+			if (!accounts.contains(account))
+			{
+				accounts.add(account);
+				remoteWide.add(account);
+			}
+			List<StoredRecord> batch = new ArrayList<>(lines.size());
 			for (StoredRecord s : lines)
 			{
-				if (s.getRecord() instanceof TransactionRecord && !isLegacy(s.getRecord()))
+				LedgerRecord r = s.getRecord();
+				if (r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord)
 				{
-					remote.put(Ledger.signature((TransactionRecord) s.getRecord()), ((TransactionRecord) s.getRecord()).getId());
+					continue; // groups are profile records (not synced yet); unknown kinds aren't stored
 				}
-				else if (!(s.getRecord() instanceof VoidRecord))
+				batch.add(s);
+			}
+			if (batch.isEmpty())
+			{
+				return Collections.<StoredRecord>emptyList();
+			}
+			List<StoredRecord> done;
+			journalingRemote = true;
+			try
+			{
+				done = journal(account, batch);
+			}
+			finally
+			{
+				journalingRemote = false;
+			}
+			Set<Integer> tail = remoteTail.computeIfAbsent(account, k -> new TreeSet<>());
+			for (StoredRecord s : done)
+			{
+				LedgerRecord r = s.getRecord();
+				if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 				{
-					recs.add(s.getRecord());
-					arrivals.add(s.getArrivedAt());
+					hot.restoreChoice(r);
+					// account records (freeze cutover) and choices on no item concern the whole account
+					if (r instanceof AccountRecord || s.getItems().length == 0)
+					{
+						remoteWide.add(account);
+					}
+				}
+				else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
+				{
+					hot.restoreChoice(r);
+				}
+				else if (isLegacy(r) && legless((TransactionRecord) r))
+				{
+					// a numbers-only v1 result: reports only, no lot is touched
+					index.add((TransactionRecord) r, 0, +1);
+				}
+				noteTie(r, s.getItems());
+				for (int i : s.getItems())
+				{
+					tail.add(i);
 				}
 			}
-			return doAppend(account, recs, arrivals, remote);
+			return done;
+		});
+	}
+
+	/**
+	 * Recalculates what pulled lines ({@link #appendRemote}) touched: each component of their items is rebuilt from the
+	 * journal, repaired when this PC writes the account (sync v2 lease), and taken in. Returns what the repair journaled.
+	 */
+	public CompletableFuture<List<StoredRecord>> settleRemote()
+	{
+		return run(() -> {
+			if (remoteTail.isEmpty() && remoteWide.isEmpty())
+			{
+				return Collections.<StoredRecord>emptyList();
+			}
+			List<StoredRecord> before = journaledSince;
+			journaledSince = new ArrayList<>();
+			try
+			{
+				Set<String> done = new HashSet<>();
+				for (String a : new ArrayList<>(remoteWide))
+				{
+					if (done.add(a))
+					{
+						Set<String> accts = cluster(Collections.singleton(a));
+						done.addAll(accts);
+						rebuildCluster(accts);
+					}
+				}
+				for (Map.Entry<String, Set<Integer>> e : remoteTail.entrySet())
+				{
+					if (done.contains(e.getKey()) || e.getValue().isEmpty())
+					{
+						continue;
+					}
+					Set<String> accts = cluster(Collections.singleton(e.getKey()));
+					for (Set<Integer> comp : components(accts, e.getValue()))
+					{
+						Comp c = buildComponent(accts, comp);
+						repair(c);
+						reseed(c);
+					}
+				}
+				remoteTail.clear();
+				remoteWide.clear();
+				publish();
+				return journaledSince;
+			}
+			finally
+			{
+				journaledSince = before;
+			}
+		});
+	}
+
+	/**
+	 * Lines of an account that just became invisible to reads (sync v2 marked them dead in the store): the items they
+	 * concerned are recalculated from what is left (repaired when this PC writes the account).
+	 */
+	public CompletableFuture<List<StoredRecord>> reloadItems(String account, Collection<Integer> items, boolean wide)
+	{
+		return run(() -> {
+			List<StoredRecord> before = journaledSince;
+			journaledSince = new ArrayList<>();
+			try
+			{
+				Set<String> accts = cluster(Collections.singleton(account));
+				if (wide)
+				{
+					rebuildCluster(accts);
+				}
+				else if (!items.isEmpty())
+				{
+					for (Set<Integer> comp : components(accts, new TreeSet<>(items)))
+					{
+						Comp c = buildComponent(accts, comp);
+						repair(c);
+						reseed(c);
+					}
+				}
+				publish();
+				return journaledSince;
+			}
+			finally
+			{
+				journaledSince = before;
+			}
 		});
 	}
 
@@ -1450,7 +1789,19 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			throw new IllegalStateException("read-only: another RuneLite client writes this profile's history");
 		}
-		List<StoredRecord> done = store.append(account, lines);
+		if (syncFollow && !journalingRemote)
+		{
+			lines = heldBack(account, lines);
+			if (lines.isEmpty())
+			{
+				return lines;
+			}
+		}
+		List<StoredRecord> done = journalingRemote ? store.appendRemote(account, lines) : store.append(account, lines);
+		if (journaledSince != null)
+		{
+			journaledSince.addAll(done);
+		}
 		for (StoredRecord s : done)
 		{
 			LedgerRecord r = s.getRecord();
@@ -1464,6 +1815,37 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		dirty.add(account);
 		return done;
+	}
+
+	/**
+	 * Sync v2: the lines a follower account doesn't journal (what it derived: the writer's come with the pull), taken
+	 * out of a batch and remembered as work waiting for a writer.
+	 */
+	private List<StoredRecord> heldBack(String account, List<StoredRecord> lines)
+	{
+		boolean any = false;
+		for (StoredRecord s : lines)
+		{
+			any |= derived(s.getRecord());
+		}
+		if (!any || writesAll(cluster(Collections.singleton(account))))
+		{
+			return lines;
+		}
+		List<StoredRecord> kept = new ArrayList<>(lines.size());
+		for (StoredRecord s : lines)
+		{
+			if (derived(s.getRecord()))
+			{
+				followerHeld++;
+				waitFor(account, s.getItems());
+			}
+			else
+			{
+				kept.add(s);
+			}
+		}
+		return kept;
 	}
 
 	/**
@@ -1808,8 +2190,25 @@ public final class LedgerEngine implements AutoCloseable
 	/** Journals the repair of divergences between a rebuilt component and the stored transactions. */
 	private void repair(Comp c) throws IOException
 	{
+		boolean follower = !writesAll(c.accounts);
 		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty())
 		{
+			if (syncFollow)
+			{
+				waitDone(c.accounts, c.items);
+			}
+			return;
+		}
+		if (follower && !readOnly)
+		{
+			// sync v2: the lease holder writes this account's results; until then this derivation only shows
+			for (String a : c.accounts)
+			{
+				if (!writes(a))
+				{
+					waitFor(a, c.items.stream().mapToInt(Integer::intValue).toArray());
+				}
+			}
 			return;
 		}
 		if (readOnly)
@@ -1925,6 +2324,8 @@ public final class LedgerEngine implements AutoCloseable
 			derived.add(t.id);
 		}
 		// the hot window stays sorted (hotPut / hotRemove): a snapshot after a recalculation doesn't sort it again
+		// (read-only, or a sync v2 follower: only stored transactions are listed)
+		boolean storedOnly = readOnly || !writesAll(c.accounts);
 		List<String> gone = new ArrayList<>();
 		for (int item : c.items)
 		{
@@ -1932,7 +2333,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				TransactionRecord x = hotTx.get(id);
 				if (x != null && c.accounts.contains(x.getAccount()) && !c.stored.containsKey(id)
-					&& (readOnly || !derived.contains(id)))
+					&& (storedOnly || !derived.contains(id)))
 				{
 					gone.add(id);
 				}
@@ -1947,7 +2348,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			// read-only: only what the writer journaled is listed (it journals its own result of a divergence, with
 			// other ids); held items and totals still come from this derivation
-			if (t.closedAt >= hotStart && (!readOnly || c.stored.containsKey(t.id)))
+			if (t.closedAt >= hotStart && (!storedOnly || c.stored.containsKey(t.id)))
 			{
 				hotPut(t.toRecord());
 				hotItemPut(t.id, mainItem(t));

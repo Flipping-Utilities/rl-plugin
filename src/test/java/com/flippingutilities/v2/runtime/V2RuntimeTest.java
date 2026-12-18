@@ -334,25 +334,30 @@ public class V2RuntimeTest extends RuntimeFixture
 		rt.read(() -> null).join();
 		LedgerSync sync = new LedgerSync(rt);
 
-		List<com.flippingutilities.v2.sync.SyncLedger.Outgoing> first = sync.pending(100_000);
+		List<com.flippingutilities.v2.sync.SyncLedger.Outgoing> first = new java.util.ArrayList<>(sync.pending(100_000, null));
+		first.addAll(sync.pending(100_000, Collections.singleton("666")));
 		assertFalse(first.isEmpty());
 		assertTrue("the new fill is in the outbox", first.stream().anyMatch(o -> o.getRecord() instanceof com.flippingutilities.v2.model.FillRecord
 			&& ((com.flippingutilities.v2.model.FillRecord) o.getRecord()).getTradeId().equals("w3-sync-buy")));
-		assertTrue("in flight: not offered twice", sync.pending(100_000).isEmpty());
-		sync.acknowledged(first, Collections.emptyList());
-		assertTrue("answered: the watermark moved past them", sync.pending(100_000).isEmpty());
+		assertTrue("in flight: not offered twice", sync.pending(100_000, null).isEmpty());
+		List<com.flippingutilities.v2.sync.SyncResult> oks = new java.util.ArrayList<>();
+		first.forEach(o -> oks.add(com.flippingutilities.v2.sync.SyncResult.ok(o.getRecord().kind(), "x", 1)));
+		sync.acknowledged(first, oks);
+		assertTrue("answered: the watermark moved past them", sync.pending(100_000, null).isEmpty());
+		assertTrue(sync.pending(100_000, Collections.singleton("666")).isEmpty());
 
 		// our own lines come back with the pull: nothing changes
 		long before = rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton("666")).join().getTotal().getProfit();
-		List<com.flippingutilities.v2.model.LedgerRecord> echo = new java.util.ArrayList<>();
+		List<com.flippingutilities.v2.sync.SyncWire.Remote> echo = new java.util.ArrayList<>();
 		first.forEach(o ->
 		{
 			// the wire carries the account of every line
 			com.google.gson.JsonObject j = com.flippingutilities.v2.model.RecordCodec.toJson(o.getRecord());
 			j.addProperty("ac", "666");
-			echo.add(com.flippingutilities.v2.model.RecordCodec.fromJson(j));
+			echo.add(com.flippingutilities.v2.sync.SyncWire.Remote.of(com.flippingutilities.v2.model.RecordCodec.fromJson(j)));
 		});
-		sync.applyRemote(echo);
+		sync.applyRemote(echo, null);
+		sync.pullDone();
 		assertEquals(echo.size(), sync.skipped());
 
 		// another computer sold the 10: its trade and fill arrive, and only they are new
@@ -360,11 +365,14 @@ public class V2RuntimeTest extends RuntimeFixture
 		TradeRecord sell = trade("w3-sync-sell", false, 10, 170_000, now).toBuilder().account("666").build();
 		com.flippingutilities.v2.model.FillRecord fill = com.flippingutilities.v2.model.FillRecord.builder().tradeId("w3-sync-sell").seq(0)
 			.account("666").itemId(1333).buy(false).qty(10).spent(170_000).atMin(now).atMax(now).quality(Quality.LIVE).build();
-		sync.applyRemote(java.util.Arrays.asList(sell, fill));
-		sync.applyRemote(java.util.Arrays.asList(sell, fill));
+		List<com.flippingutilities.v2.sync.SyncWire.Remote> page = java.util.Arrays.asList(
+			com.flippingutilities.v2.sync.SyncWire.Remote.of(sell), com.flippingutilities.v2.sync.SyncWire.Remote.of(fill));
+		sync.applyRemote(page, null);
+		sync.applyRemote(page, null);
+		sync.pullDone();
 		long after = rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton("666")).join().getTotal().getProfit();
 		assertEquals("one sale, counted once", before + 20_000 - 10 * 340, after);
-		assertTrue("remote lines aren't pushed back", sync.pending(100_000).stream()
+		assertTrue("remote lines aren't pushed back", sync.pending(100_000, null).stream()
 			.noneMatch(o -> o.getRecord() instanceof com.flippingutilities.v2.model.FillRecord
 				&& ((com.flippingutilities.v2.model.FillRecord) o.getRecord()).getTradeId().equals("w3-sync-sell")));
 	}

@@ -4,6 +4,7 @@ import com.flippingutilities.v2.model.Kinds;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.RecordFormatException;
+import com.flippingutilities.v2.storage.JournalLines;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -157,12 +158,12 @@ public class HttpSyncTransport implements SyncTransport
 			.addQueryParameter("limit", Integer.toString(limit))
 			.build();
 		JsonObject o = object(send(request(url, false).get().build()));
-		List<LedgerRecord> records = new ArrayList<>();
+		List<SyncWire.Remote> records = new ArrayList<>();
 		for (JsonElement e : arr(o, "records"))
 		{
 			try
 			{
-				records.add(RecordCodec.fromJson(e.getAsJsonObject()));
+				records.add(decode(e.getAsJsonObject()));
 			}
 			catch (RecordFormatException | IllegalStateException ex)
 			{
@@ -179,6 +180,11 @@ public class HttpSyncTransport implements SyncTransport
 
 	// ------------------------------------------------------------------ encoding
 
+	/**
+	 * The record's codec JSON, its account when the journal implies it, and the journal's storage metadata (arrival
+	 * {@code @a} and items {@code @i}, which the site keeps as unknown keys): another PC journals the line exactly as
+	 * here, so its engine replays the same lines in the same order.
+	 */
 	static JsonObject encode(SyncLedger.Outgoing out)
 	{
 		JsonObject json = RecordCodec.toJson(out.getRecord());
@@ -186,7 +192,66 @@ public class HttpSyncTransport implements SyncTransport
 		{
 			json.addProperty("ac", out.getAccount());
 		}
+		if (out.getArrivedAt() > 0)
+		{
+			json.addProperty(JournalLines.ARRIVAL, out.getArrivedAt());
+		}
+		if (out.getItems() != null && out.getItems().length > 0
+			&& !java.util.Arrays.equals(out.getItems(), JournalLines.derivedItems(out.getRecord())))
+		{
+			JsonArray a = new JsonArray();
+			for (int i : out.getItems())
+			{
+				a.add(i);
+			}
+			json.add(JournalLines.ITEMS, a);
+		}
 		return json;
+	}
+
+	/** A pulled record: its storage metadata taken out (see {@link #encode}), the rest decoded. */
+	static SyncWire.Remote decode(JsonObject json)
+	{
+		Long arrival = null;
+		int[] items = null;
+		List<String> meta = new ArrayList<>();
+		for (java.util.Map.Entry<String, JsonElement> en : json.entrySet())
+		{
+			if (en.getKey().startsWith("@"))
+			{
+				meta.add(en.getKey());
+			}
+		}
+		if (!meta.isEmpty())
+		{
+			json = json.deepCopy();
+			try
+			{
+				if (json.has(JournalLines.ARRIVAL))
+				{
+					arrival = json.get(JournalLines.ARRIVAL).getAsLong();
+				}
+				if (json.has(JournalLines.ITEMS) && json.get(JournalLines.ITEMS).isJsonArray())
+				{
+					JsonArray a = json.getAsJsonArray(JournalLines.ITEMS);
+					items = new int[a.size()];
+					for (int i = 0; i < items.length; i++)
+					{
+						items[i] = a.get(i).getAsInt();
+					}
+				}
+			}
+			catch (RuntimeException ex)
+			{
+				arrival = null;
+				items = null;
+			}
+			for (String k : meta)
+			{
+				json.remove(k);
+			}
+		}
+		return new SyncWire.Remote(RecordCodec.fromJson(json), arrival, items);
 	}
 
 	static byte[] gzip(byte[] bytes) throws IOException

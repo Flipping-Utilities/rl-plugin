@@ -57,12 +57,31 @@ public final class SyncWire
 		long cursor;
 	}
 
+	/**
+	 * A pulled record with the storage metadata the pushing device sent along (journal keys {@code @a}, {@code @i}, kept
+	 * by the site as unknown keys): its arrival time there, so every PC replays the same lines in the same order, and
+	 * the items it concerns (transactions and voids don't name them). Null when the record came without them (the site's
+	 * own writes, an older client).
+	 */
+	@Value
+	public static class Remote
+	{
+		LedgerRecord record;
+		Long arrivedAt;
+		int[] items;
+
+		public static Remote of(LedgerRecord record)
+		{
+			return new Remote(record, null, null);
+		}
+	}
+
 	@Value
 	@Builder
 	public static class PullPage
 	{
 		@Builder.Default
-		List<LedgerRecord> records = Collections.emptyList();
+		List<Remote> records = Collections.emptyList();
 		long cursor;
 		boolean hasMore;
 	}

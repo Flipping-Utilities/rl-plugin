@@ -1,20 +1,28 @@
 package com.flippingutilities.v2.sync;
 
 import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Test;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+/** The sync client's loop over stubs: protocol, backoff, local mode, held records, pull-before-match. */
 public class SyncV2EngineTest
 {
 	private final AtomicLong clock = new AtomicLong(1_767_225_600_000L);
@@ -22,7 +30,9 @@ public class SyncV2EngineTest
 	private static final class Host implements SyncV2Host
 	{
 		long cursor;
-		String account;
+		Set<String> accounts = new TreeSet<>();
+		boolean enabled = true;
+		Map<String, Long> held = new HashMap<>();
 
 		@Override
 		public String game()
@@ -31,9 +41,9 @@ public class SyncV2EngineTest
 		}
 
 		@Override
-		public String account()
+		public Set<String> accounts()
 		{
-			return account;
+			return accounts;
 		}
 
 		@Override
@@ -45,7 +55,7 @@ public class SyncV2EngineTest
 		@Override
 		public boolean enabled()
 		{
-			return true;
+			return enabled;
 		}
 
 		@Override
@@ -59,15 +69,124 @@ public class SyncV2EngineTest
 		{
 			cursor = value;
 		}
+
+		@Override
+		public Map<String, Long> loadHeld(String game)
+		{
+			return held;
+		}
+
+		@Override
+		public void saveHeld(String game, Map<String, Long> value)
+		{
+			held = new HashMap<>(value);
+		}
 	}
 
-	/** A transport answering a fixed hello and empty pages, or failing. */
+	/** A ledger that records what the engine asks of it. */
+	private static final class Ledger implements SyncLedger
+	{
+		final List<LedgerRecord> outbox = new ArrayList<>();
+		final List<String> calls = new ArrayList<>();
+		final Set<String> canApply = new TreeSet<>();
+		final List<String> applied = new ArrayList<>();
+		int resends;
+
+		@Override
+		public List<Outgoing> pending(int max, Set<String> derivedOf)
+		{
+			List<Outgoing> out = new ArrayList<>();
+			if (derivedOf == null)
+			{
+				for (int i = 0; i < outbox.size() && out.size() < max; i++)
+				{
+					out.add(new Outgoing("1", outbox.get(i), i));
+				}
+			}
+			return out;
+		}
+
+		@Override
+		public void acknowledged(List<Outgoing> sent, List<SyncResult> results)
+		{
+			outbox.subList(0, sent.size()).clear();
+		}
+
+		@Override
+		public Set<String> applyRemote(List<SyncWire.Remote> records, Set<String> only)
+		{
+			Set<String> held = new TreeSet<>();
+			for (SyncWire.Remote r : records)
+			{
+				String a = ((TradeRecord) r.getRecord()).getAccount();
+				if (only != null && !only.contains(a))
+				{
+					continue;
+				}
+				if (canApply.contains(a))
+				{
+					applied.add(((TradeRecord) r.getRecord()).getId());
+				}
+				else
+				{
+					held.add(a);
+				}
+			}
+			return held;
+		}
+
+		@Override
+		public void pullDone()
+		{
+		}
+
+		@Override
+		public boolean canApply(String account)
+		{
+			return canApply.contains(account);
+		}
+
+		@Override
+		public void setWriter(String account, boolean writer)
+		{
+			calls.add("writer " + account + " " + writer);
+		}
+
+		@Override
+		public void setWriterAll(boolean writer)
+		{
+			calls.add("all " + writer);
+		}
+
+		@Override
+		public Set<String> needsWriter()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public void dropDerived(String account)
+		{
+			calls.add("drop " + account);
+		}
+
+		@Override
+		public void resendAll()
+		{
+			resends++;
+		}
+	}
+
+	/** A transport answering a fixed hello, a held lease and pages of trades, or failing. */
 	private static class Stub implements SyncTransport
 	{
 		int protocol = 2;
 		long serverCursor;
+		long acquiredRev;
+		boolean heldByOther;
 		IOException failure;
 		int calls;
+		final List<TradeRecord> remote = new ArrayList<>();
 
 		@Override
 		public SyncWire.Hello hello(Long since) throws IOException
@@ -77,20 +196,23 @@ public class SyncV2EngineTest
 			{
 				throw failure;
 			}
-			return SyncWire.Hello.builder().protocol(protocol).maxPushRecords(100).maxPull(100).leaseRenewMs(30_000)
+			return SyncWire.Hello.builder().protocol(protocol).maxPushRecords(100).maxPull(2).leaseRenewMs(30_000)
 				.leaseTtlMs(120_000).cursor(serverCursor).resync(since != null && since > serverCursor).build();
 		}
 
 		@Override
 		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
 		{
-			return SyncWire.Lease.builder().accountId(accountId).held(true).epoch(1).expiresAt(Long.MAX_VALUE).build();
+			calls++;
+			return SyncWire.Lease.builder().accountId(accountId).held(!heldByOther && !release).heldByOther(heldByOther)
+				.epoch(1).expiresAt(Long.MAX_VALUE).acquiredRev(acquiredRev).build();
 		}
 
 		@Override
 		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
 		{
-			List<SyncResult> results = new java.util.ArrayList<>();
+			calls++;
+			List<SyncResult> results = new ArrayList<>();
 			for (SyncLedger.Outgoing o : records)
 			{
 				results.add(SyncResult.ok(o.getRecord().kind(), "?", ++serverCursor));
@@ -101,8 +223,22 @@ public class SyncV2EngineTest
 		@Override
 		public SyncWire.PullPage pull(String game, long since, int limit)
 		{
-			return SyncWire.PullPage.builder().cursor(since).build();
+			calls++;
+			List<SyncWire.Remote> page = new ArrayList<>();
+			long cursor = since;
+			for (int i = (int) since; i < remote.size() && page.size() < limit; i++)
+			{
+				page.add(SyncWire.Remote.of(remote.get(i)));
+				cursor = i + 1;
+			}
+			return SyncWire.PullPage.builder().records(page).cursor(cursor).hasMore(cursor < remote.size()).build();
 		}
+	}
+
+	private static TradeRecord trade(String id, String account)
+	{
+		return TradeRecord.builder().id(id).account(account).itemId(4151).buy(true).totalQty(1).filledQty(1).spent(100)
+			.state(TradeState.COMPLETE).createdAt(1).updatedAt(1).build();
 	}
 
 	@Test
@@ -112,18 +248,11 @@ public class SyncV2EngineTest
 		host.cursor = 500;
 		Stub stub = new Stub();
 		stub.serverCursor = 10;
-		MiniLedger ledger = new MiniLedger("pc");
+		Ledger ledger = new Ledger();
 		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
-		ledger.trade("1", "t1", true, 4151, 1, 100, clock.get(), clock.get());
-		ledger.acknowledged(ledger.pending(10), Collections.nCopies(2, SyncResult.ok("t", "t1", 1)));
-		assertEquals(0, ledger.pending(10).size());
-
-		Stub counting = stub;
-		long before = counting.serverCursor;
 		engine.tick();
 		assertEquals(0, host.cursor);
-		assertEquals("everything sent again", before + 2, counting.serverCursor);
-		assertEquals(0, ledger.pending(10).size());
+		assertEquals("everything queued again", 1, ledger.resends);
 	}
 
 	@Test
@@ -131,19 +260,22 @@ public class SyncV2EngineTest
 	{
 		Stub stub = new Stub();
 		stub.protocol = 3;
-		SyncV2Engine engine = new SyncV2Engine(stub, new MiniLedger("pc"), new Host(), clock::get, new Random(1));
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
 		assertEquals(SyncV2Status.State.INCOMPATIBLE, engine.tick().getState());
 		engine.requestSync();
 		engine.tick();
 		assertEquals("no retry before an hour", 1, stub.calls);
+		assertTrue("an incompatible site: this PC writes on its own", ledger.calls.contains("all true"));
 	}
 
 	@Test
-	public void backsOffExponentiallyWhileOffline()
+	public void backsOffExponentiallyWhileOfflineThenWritesLocally()
 	{
 		Stub stub = new Stub();
 		stub.failure = new IOException("down");
-		SyncV2Engine engine = new SyncV2Engine(stub, new MiniLedger("pc"), new Host(), clock::get, new Random(1));
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
 		long previous = 0;
 		for (int i = 0; i < 8; i++)
 		{
@@ -157,18 +289,98 @@ public class SyncV2EngineTest
 			assertEquals("no call while backing off", i + 1, stub.calls);
 			clock.addAndGet(wait);
 		}
+		assertTrue("offline past a lease TTL: local mode", engine.isLocal());
+		assertEquals(Collections.singletonList("all true"), ledger.calls);
 		stub.failure = null;
 		assertEquals(SyncV2Status.State.SYNCED, engine.tick().getState());
+		assertFalse("back online: the accounts follow again", engine.isLocal());
+		assertEquals("all false", ledger.calls.get(ledger.calls.size() - 1));
 	}
 
 	@Test
-	public void encodesTheAccountAndParsesErrors()
+	public void signedOutWritesLocally()
+	{
+		Host host = new Host();
+		host.enabled = false;
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(new Stub(), ledger, host, clock::get, new Random(1));
+		assertEquals(SyncV2Status.State.IDLE, engine.tick().getState());
+		assertTrue(engine.isLocal());
+		assertEquals(Collections.singletonList("all true"), ledger.calls);
+	}
+
+	@Test
+	public void writerOnlyOncePulledToTheTakeover()
+	{
+		Host host = new Host();
+		host.accounts.add("1");
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("1");
+		for (int i = 0; i < 5; i++)
+		{
+			stub.remote.add(trade("r" + i, "1"));
+		}
+		stub.acquiredRev = 5;
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.tick();
+		assertEquals("pulled every page before matching", 5, ledger.applied.size());
+		assertEquals(Collections.singletonList("writer 1 true"), ledger.calls);
+		assertTrue(engine.isWriter("1"));
+
+		// held by another PC: a follower, whose derived lines are dropped
+		Stub other = new Stub();
+		other.heldByOther = true;
+		Ledger follower = new Ledger();
+		follower.canApply.add("1");
+		SyncV2Engine e2 = new SyncV2Engine(other, follower, host, clock::get, new Random(1));
+		e2.tick();
+		assertFalse(e2.isWriter("1"));
+		assertEquals(Collections.singletonList("drop 1"), follower.calls);
+	}
+
+	@Test
+	public void recordsOfAnAccountNotHereAreHeldAndPulledAgainLater()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		for (int i = 0; i < 3; i++)
+		{
+			stub.remote.add(trade("a" + i, "A"));
+			stub.remote.add(trade("b" + i, "B"));
+		}
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("A");
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.tick();
+		assertEquals(6, host.cursor);
+		assertEquals(Collections.singletonMap("B", 0L), host.held);
+		assertEquals(3, ledger.applied.size());
+
+		// B is upgraded here: its records come again, only its own
+		ledger.canApply.add("B");
+		engine.requestSync();
+		engine.tick();
+		assertEquals(6, ledger.applied.size());
+		assertTrue(ledger.applied.containsAll(java.util.Arrays.asList("b0", "b1", "b2")));
+		assertTrue(host.held.isEmpty());
+	}
+
+	@Test
+	public void encodesTheAccountAndJournalMetadata()
 	{
 		FillRecord f = FillRecord.builder().tradeId("t1").seq(0).itemId(4151).buy(true).qty(2).spent(9_007_199_254_740_993L)
 			.atMin(1).atMax(1).quality(Quality.LIVE).build();
-		JsonObject json = HttpSyncTransport.encode(new SyncLedger.Outgoing("42", f, 1));
+		JsonObject json = HttpSyncTransport.encode(new SyncLedger.Outgoing("42", f, 1, 77, new int[]{4151, 4152}));
 		assertEquals("42", json.get("ac").getAsString());
 		assertEquals("9007199254740993", json.get("sp").getAsString());
+		assertEquals(77, json.get("@a").getAsLong());
+		SyncWire.Remote back = HttpSyncTransport.decode(json);
+		assertEquals(Long.valueOf(77), back.getArrivedAt());
+		assertArrayEquals(new int[]{4151, 4152}, back.getItems());
+		assertEquals(f.toBuilder().account("42").build(), back.getRecord());
+		assertFalse("the decoded copy keeps the input intact", !json.has("@a"));
+
 		TradeRecord t = TradeRecord.builder().id("t1").account("7").itemId(1).buy(true).totalQty(1).filledQty(1).spent(1)
 			.state(TradeState.COMPLETE).createdAt(1).updatedAt(1).build();
 		assertEquals("an explicit account wins", "7",

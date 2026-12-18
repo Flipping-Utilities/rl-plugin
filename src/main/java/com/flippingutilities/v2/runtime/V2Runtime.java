@@ -3460,6 +3460,38 @@ public final class V2Runtime implements AutoCloseable
 		return new java.util.LinkedHashSet<>(accounts.keySet());
 	}
 
+	/**
+	 * Sync v2 runs over this runtime: every account follows (no automatic results journaled) until sync makes it a
+	 * writer (docs/v2/sync.md). Call before {@link #start}.
+	 */
+	public void enableSyncFollow()
+	{
+		engine.setSyncFollow(true);
+	}
+
+	/**
+	 * Accounts logged in on this PC: in this client or another one of the profile (each holds the account's player
+	 * lease). Ledger thread. Sync v2 holds their leases.
+	 */
+	public java.util.Set<String> playedAccounts()
+	{
+		java.util.Set<String> out = new java.util.TreeSet<>();
+		for (AccountRuntime a : accounts.values())
+		{
+			if (a.player != null || !a.store.playerFree() || a.hash.equals(loggedIn))
+			{
+				out.add(a.hash);
+			}
+		}
+		return out;
+	}
+
+	/** The engine's store (sync v2 marks dead lines there). */
+	com.flippingutilities.v2.storage.JournalLedgerStore ledgerStore()
+	{
+		return store;
+	}
+
 	/** An open account (ledger thread), or null. */
 	AccountRuntime accountRuntime(String hash)
 	{
