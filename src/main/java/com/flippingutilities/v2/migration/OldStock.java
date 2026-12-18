@@ -16,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
@@ -30,7 +29,8 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>The answer is exactly the Unresolved sidebar's answer for each item of the group ("Keep it as Flip stock" or
  * "Used up" on the long-held row: same lots, same suggestion key), written during the upgrade's first derivation
- * ({@link Migrator#fileByMonth}) through the engine's prepared groups, so its cost stays a part of that derivation.</p>
+ * ({@link Migrator#fileByMonth}) on each component's ledger as it is replayed ({@link LedgerEngine#answerOnRebuild}), so
+ * it costs no read or replay of its own: a few seconds on the largest history.</p>
  */
 @Slf4j
 public final class OldStock
@@ -44,9 +44,6 @@ public final class OldStock
 	public static final long AGE = 365 * Migrator.DAY_MS;
 	/** Fewer items than this aren't a large group: the wizard doesn't ask, Unresolved lists them as usual. */
 	public static final int MIN_ITEMS = 10;
-	/** Groups prepared and written together, and the journal lines their kept components may hold (memory). */
-	static final int CHUNK = 48;
-	static final long KEEP_LINES = 60_000;
 
 	/**
 	 * The group in the wizard: items, units and what they cost (known costs only), and when each lot was bought (used
@@ -120,13 +117,15 @@ public final class OldStock
 	 */
 	static List<Item> find(LedgerSnapshot snap, String account, long now)
 	{
-		List<Item> out = new ArrayList<>();
 		Map<Integer, LedgerPosition> positions = snap.getPositions().get(account);
-		if (positions == null)
-		{
-			return out;
-		}
-		for (LedgerPosition p : positions.values())
+		return positions == null ? new ArrayList<>() : find(positions.values(), now);
+	}
+
+	/** {@link #find} on some positions of one account (a component's, during the upgrade's derivation). */
+	static List<Item> find(java.util.Collection<LedgerPosition> positions, long now)
+	{
+		List<Item> out = new ArrayList<>();
+		for (LedgerPosition p : positions)
 		{
 			Item it = null;
 			long oldest = Long.MAX_VALUE;
@@ -189,40 +188,6 @@ public final class OldStock
 		return new Summary(items.size(), qty, cost, at, c);
 	}
 
-	/**
-	 * The records of the answer, one engine group per component (items recalculated together: a recipe ties its items,
-	 * and one group per item of a large recipe component would recalculate the whole component once per item).
-	 */
-	static List<LedgerEngine.Group> groups(List<Item> items, String account, Answer a, long now, Supplier<String> ids,
-		List<Set<Integer>> components)
-	{
-		Map<Integer, Item> byId = new java.util.HashMap<>();
-		for (Item i : items)
-		{
-			byId.put(i.itemId, i);
-		}
-		List<LedgerEngine.Group> out = new ArrayList<>();
-		for (Set<Integer> comp : components)
-		{
-			List<LedgerRecord> records = new ArrayList<>();
-			List<Integer> its = new ArrayList<>();
-			for (int id : comp)
-			{
-				Item i = byId.get(id);
-				if (i != null)
-				{
-					records.addAll(records(i, account, a, now, ids));
-					its.add(id);
-				}
-			}
-			if (!records.isEmpty())
-			{
-				out.add(new LedgerEngine.Group(account, records, its.stream().mapToInt(Integer::intValue).toArray()));
-			}
-		}
-		return out;
-	}
-
 	/** One item's answer, as the sidebar writes it for its long-held row. */
 	private static List<LedgerRecord> records(Item i, String account, Answer a, long now, Supplier<String> ids)
 	{
@@ -246,48 +211,56 @@ public final class OldStock
 	}
 
 	/**
-	 * Writes the answer on an engine holding the just-converted account (the upgrade's first derivation). Returns the
-	 * items answered; a group that couldn't be written stays in Unresolved (logged), the upgrade goes on.
+	 * The answer made during the upgrade's first derivation ({@link LedgerEngine#answerOnRebuild}): each component's
+	 * items of the group, answered on the component's ledger right after its replay: the same lots and records as the
+	 * sidebar's answer on the derived account. {@link #items} counts the group's items, for {@link #MIN_ITEMS}.
 	 */
-	static int apply(LedgerEngine engine, String account, Answer a, long now, Supplier<String> ids)
+	static final class Answerer implements LedgerEngine.RebuildAnswer
 	{
-		if (a == null || a == Answer.LATER)
+		private final String account;
+		private final Answer answer;
+		private final long now;
+		private final Supplier<String> ids;
+		int items;
+
+		Answerer(String account, Answer answer, long now, Supplier<String> ids)
 		{
-			return 0;
+			this.account = account;
+			this.answer = answer;
+			this.now = now;
+			this.ids = ids;
 		}
-		List<Item> items = find(engine.snapshot(), account, now);
-		if (items.size() < MIN_ITEMS)
+
+		@Override
+		public List<LedgerRecord> answer(String acct, List<LedgerPosition> positions)
 		{
-			return 0;
-		}
-		List<Integer> ids0 = new ArrayList<>();
-		for (Item i : items)
-		{
-			ids0.add(i.itemId);
-		}
-		List<LedgerEngine.Group> groups = groups(items, account, a, now, ids, engine.components(account, ids0).join());
-		// nothing else writes this throwaway engine: what was prepared is what is written (no second check); in chunks
-		// with a cap on the components kept, like a bulk answer in Unresolved (memory)
-		for (int i = 0; i < groups.size(); i += CHUNK)
-		{
-			List<LedgerEngine.Group> chunk = groups.subList(i, Math.min(groups.size(), i + CHUNK));
-			engine.prepare(chunk, KEEP_LINES);
-			engine.commit(chunk, false);
-		}
-		int done = 0;
-		for (LedgerEngine.Group g : groups)
-		{
-			if (g.isCommitted())
+			if (!account.equals(acct))
 			{
-				done += (int) g.getRecords().stream().filter(r -> r instanceof com.flippingutilities.v2.model.DecisionRecord)
-					.mapToInt(r -> ((com.flippingutilities.v2.model.DecisionRecord) r).getItemId()).distinct().count();
+				return Collections.emptyList();
 			}
-			else
+			List<LedgerRecord> out = new ArrayList<>();
+			for (Item i : find(positions, now))
 			{
-				log.warn("upgrade answer not written ({} records): {}", g.getRecords().size(),
-					g.getError() == null ? null : g.getError().getMessage());
+				items++;
+				out.addAll(records(i, account, answer, now, ids));
 			}
+			return out;
 		}
-		return done;
+	}
+
+	/**
+	 * Opens {@code engine} on a just-converted account (its first derivation) with the answer: written on each
+	 * component as it is derived, then journaled once every component is, when the group is large enough
+	 * ({@link #MIN_ITEMS}), else taken back. Returns the items answered; a component whose answer the ledger refuses
+	 * stays in Unresolved (logged), the upgrade goes on.
+	 */
+	static int answerDuringOpen(LedgerEngine engine, String account, Answer a, long now, Supplier<String> ids)
+	{
+		Answerer answerer = new Answerer(account, a, now, ids);
+		engine.answerOnRebuild(answerer).join();
+		engine.open().join();
+		List<LedgerRecord> done = engine.finishRebuildAnswer(answerer.items >= MIN_ITEMS).join();
+		return (int) done.stream().filter(r -> r instanceof com.flippingutilities.v2.model.DecisionRecord)
+			.mapToInt(r -> ((com.flippingutilities.v2.model.DecisionRecord) r).getItemId()).distinct().count();
 	}
 }

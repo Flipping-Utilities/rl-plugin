@@ -69,6 +69,9 @@ public class MigrationCorpusTest
 	 * bought over a year ago never sold. Same invariants as every upgrade (the kept derivation == the journal alone, no
 	 * repair, one plain ledger's profit), and what the answer adds to the upgrade is printed.
 	 */
+	/** The upgrade-time answer's own time, on any corpus file (Novitas, used up: ~4.6 s alone; 35 to 59 s before). */
+	static final long OLD_STOCK_CAP_MS = 10_000;
+
 	@Test
 	public void everyFileWithTheOldStockAnswer() throws Exception
 	{
@@ -94,11 +97,11 @@ public class MigrationCorpusTest
 				{
 					assertTrue(name + ": used up is a loss", out.get("v2") <= pinned[0]);
 				}
-				// a few seconds on most files; on the largest history (the answer reaches most of its items) it is about
-				// one more derivation of the account: never more than the upgrade without it
-				long rest = out.get("millis") - out.get("oldStockMs");
-				assertTrue(name + " " + a + ": the answer costs at most the upgrade without it: " + out.get("oldStockMs")
-					+ " ms vs " + rest + " ms", out.get("oldStockMs") <= Math.max(20_000, rest));
+				// written on each component's ledger as the first derivation replays it (no second read or replay): a few
+				// seconds even on the largest history, where it answers 1,411 items (~4.6 s for used up, ~0.7 s for keep,
+				// measured by the engine from the first item asked to the last line journaled)
+				assertTrue(name + " " + a + ": the answer adds a few seconds to the upgrade: " + out.get("oldStockMs") + " ms",
+					out.get("oldStockMs") <= OLD_STOCK_CAP_MS);
 			}
 		}
 	}

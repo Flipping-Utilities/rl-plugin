@@ -140,17 +140,62 @@ would recalculate the item's history once per lot (21 s for 199 items on TakinaI
 comes after it. The Unresolved "Older than 2.0" bulk "Used up" dates pre-2.0 lots the same way, so both paths agree.
 Answers on 2.0-era lots stay dated when answered.
 
-The answer is written after the repartition, on a throwaway engine seeded from the first derivation's state. It writes
-one prepared engine group per component, and the state it saves becomes the one the runtime's engine adopts (no
-second derivation, 0 repairs). Writing it before the repartition meant every item's read scanned the whole upgrade
-month. It adds 3.2 s (Used up) or 1.4 s (Keep) to TakinaInoue's upgrade (199 items). On Novitas (the largest
-history, 1,411 items) it is about one more derivation of the account: 34 s (Used up) in a full-suite run, where the
-upgrade without it takes ~60 s. The answer reaches most of the account's items, so each component is read back and
-replayed once on the throwaway engine. `MigrationCorpusTest` caps it at the upgrade's own time, not a few seconds. Writing
-the answer on the first derivation's in-memory ledger would remove that replay; it is not done yet. The Novitas loss
-(Used up) is large, 2.78T, because its long-held lots are valued the same way the Unresolved rows value them
-(the "Used up" bulk on its 1,062-row long-held group gives the same order). A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`
+The answer is written during the first derivation, on each component's ledger right after the derivation replays it
+(`LedgerEngine.answerOnRebuild`). The component's positions (open lots in snapshot order, last fact) are built from that
+ledger. `OldStock` picks the group's items among them, and the choices are applied exactly as a commit of them on that
+component would apply them. The component's state then goes into the engine with the answer in. The lines (the
+choices, then what they derived) are journaled once every component is derived (`finishRebuildAnswer`), before the
+repartition, which files the derived write-offs under their months. The group's size is only known at the end. When
+it is under `MIN_ITEMS`, the answered components are derived again from the journal, which doesn't hold the answer, and
+nothing is journaled. The saved derived state holds the answer, so the runtime's engine adopts it (no second
+derivation, 0 repairs).
+
+This costs no read or replay of its own. Before, a second throwaway engine read back and replayed every answered
+component after the repartition. On Novitas (the largest history, 1,411 items, 23,342 lots) that was about one more
+derivation: 35 to 59 s for Used up, 17 s for Keep. Now Used up takes 4.6 s, 3.6 s of it the ledger applying the 23,342
+write-offs (the same work the old path did), and Keep 0.7 s. That is measured by the engine from the first component
+answered to the last line journaled. The lines are journaled in one append per account: one append per component cost
+3.7 s (Used up) and 10 s (Keep) more, in syncs. In an A/B run of the two paths (before the single append) the whole
+upgrade went from 67 s to 37 s (Used up) and from 50 s to 31 s (Keep). TakinaInoue (199 items) went from 3.2 s to
+about 1 s (Used up) and from 1.4 s to 0.5 s (Keep). The A/B run on Novitas gave the same result for both paths, for each answer: the same
+positions, the same 30-day totals over the whole history, and the same journal lines (ids and the upgrade time aside). `MigrationCorpusTest`
+caps the answer at 10 s on every corpus file (`OLD_STOCK_CAP_MS`), and `OldStockTest.aSmallGroupIsTakenBack` covers the
+take-back. A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`
 (`renders/w4/w4-14` to `w4-17`).
+
+**The Novitas loss (Used up) is 2.78T** against a recalculated all time of 29.3B. It is not a valuation bug. All 23,342
+lots are real 1.x buys (fill refs of the file's own trades: no stub, movement, or engine-made lot, and every cost is
+known). `value()` is each lot's share of what its offer spent. No lot is counted twice. Only 1 lot is over 10 times
+its item's GE limit, and the 425 lots bought at over 10 times today's price cost 1.89B in all. 97 % of the cost was
+bought 1 to 3 years ago. The account bought 9.34T and sold 7.44T over its history, so 1.x holds about 1.9T more buys than
+sales, and also 2.63M units sold without a buy (794B of proceeds). The group is what 1.x never saw sold:
+
+- 16 items make 98.5 % of it (2.74T), and all of them are recipe inputs. The three damaged Torva pieces are 2.11T
+  (~8,300 units, 0 sold as damaged). Their repaired pieces sold about as many as were bought plus repaired, so these
+  units' sales are missing from the file. Then come the Elysian and Arcane sigils (368B), Bandos chestplate and tassets
+  (119B, the Bandosian components' source), the Enhanced crystal weapon seed, Craw's bow (u), Primordial crystal,
+  Venator shard, Imbued heart and Ahrim's "0" pieces.
+- For several of them the product sold without a buy matches the held input almost unit for unit. There are 982 Arcane
+  spirit shield sales without a buy against 985 held Arcane sigils, 2,244 Webweaver bow (u) against 1,981 Craw's bows,
+  2,572 Ahrim's robetops against 2,275 robetop 0, and 1,227 Primordial boots against 779 crystals. Those inputs were
+  used in recipes 1.x didn't record. A recipe link would turn the product's sale into a profit. Used up makes it a pure
+  loss and leaves the sale without a buy.
+
+What the wizard could do instead (not done; the row stays as it is, with Decide later the default):
+
+1. **Leave recipe inputs out of the group.** An item that is an input of a catalog recipe whose product the account
+   sold without a buy goes to Unresolved, where the recipe detector can link it. On Novitas this takes ~0.5T of the
+   2.78T out. The damaged Torva pieces stay in.
+2. **Don't offer Used up when the loss is out of scale.** For example, when it exceeds the recalculated all time, the
+   row offers Keep as stock and Decide later, and says why: "They cost 2.78T, more than your all-time profit: some
+   were likely sold or used without the plugin seeing it. Review them in Unresolved."
+3. **Add "Close them" (no profit change)**, the long-held row's "Mark as gone: just close it", for buys whose sale was
+   never recorded. This is the right bulk answer for the damaged Torva pieces.
+
+The other corpus files show the same scale: Used up costs 2.63B on TakinaInoue (all time 1.62B) and 1.78B on A big
+flip (all time 0.60B). I'd do 2 and 3 together; 1 needs the recipe detector's matching at upgrade time. The Unresolved
+long-held group values the same lots the same way (its bulk Used up on the 1,062-row group gives the same order), so the
+same applies there.
 
 **Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
 first and shows what it holds before replacing the account (the old folder is kept aside, an automatic backup is

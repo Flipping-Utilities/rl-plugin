@@ -266,9 +266,10 @@ public final class Migrator
 	}
 
 	/**
-	 * @param oldStock written once the journal is repartitioned, on a second throwaway engine seeded from the first
-	 *                 derivation's state (which it saves again with the answers in, for the engine that takes the
-	 *                 account in)
+	 * @param oldStock written during the first derivation, on each component's ledger right after its replay
+	 *                 ({@link OldStock#answerDuringOpen}), and journaled before the repartition files the transactions
+	 *                 it derived under their months; the derived state kept for the engine that takes the account in
+	 *                 holds it
 	 * @return items the old-stock answer was written for, and the time it took (ms)
 	 */
 	static long[] fileByMonth(ProfileStore profile, String hash, OldStock.Answer oldStock) throws IOException
@@ -292,9 +293,20 @@ public final class Migrator
 		OneAccount one = new OneAccount(all, hash);
 		LedgerEngine engine = new LedgerEngine(one, LedgerEngine.Options.builder().inline(true)
 			.clock(profile.options()::now).build());
+		int answered = 0;
+		long answerMs = 0;
 		try
 		{
-			engine.open().join();
+			if (oldStock != OldStock.Answer.LATER)
+			{
+				// written on each component's ledger as the derivation replays it: no second read or replay of the account
+				answered = OldStock.answerDuringOpen(engine, hash, oldStock, profile.options().now(), IdSource.random()::next);
+				answerMs = engine.rebuildAnswerMillis();
+			}
+			else
+			{
+				engine.open().join();
+			}
 		}
 		finally
 		{
@@ -322,33 +334,7 @@ public final class Migrator
 		{
 			adoptDerived(profile, hash, one.saved);
 		}
-		int answered = 0;
-		long answerMs = 0;
-		if (oldStock != OldStock.Answer.LATER)
-		{
-			// after the repartition: each item's lines are then read through the months' item index, where before they
-			// all sat in one unindexed upgrade month that every item's read scanned whole (seconds per batch of items)
-			long a0 = System.currentTimeMillis();
-			OneAccount two = new OneAccount(new JournalLedgerStore(profile), hash);
-			LedgerEngine answers = new LedgerEngine(two, LedgerEngine.Options.builder().inline(true)
-				.clock(profile.options()::now).build());
-			try
-			{
-				answers.open().join();
-				answered = OldStock.apply(answers, hash, oldStock, profile.options().now(), IdSource.random()::next);
-			}
-			finally
-			{
-				answers.close();
-			}
-			if (two.saved != null)
-			{
-				// its state holds every line it wrote: valid as of the journal's end
-				adoptDerived(profile, hash, two.saved);
-			}
-			answerMs = System.currentTimeMillis() - a0;
-		}
-		log.info("account {}: first derivation in {} ms (old stock: {} items answered in {} ms), then {}", hash, derived, answered,
+		log.info("account {}: first derivation in {} ms (old stock: {} items answered, {} ms of it), then {}", hash, derived, answered,
 			answerMs, r == null ? "kept as converted" : r);
 		return new long[]{answered, answerMs};
 	}

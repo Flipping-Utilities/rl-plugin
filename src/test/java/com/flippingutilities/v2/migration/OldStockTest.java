@@ -37,8 +37,13 @@ public class OldStockTest
 	/** 14 items bought ~2 years before the upgrade and never sold, one bought 2 months before, one flipped. */
 	static Path root() throws IOException
 	{
+		return root(OLD);
+	}
+
+	static Path root(int old) throws IOException
+	{
 		V1Json f = new V1Json();
-		for (int i = 0; i < OLD; i++)
+		for (int i = 0; i < old; i++)
 		{
 			f.offer("o" + i, 1000 + i, true, 3, 10_000 + i, T0 + i * DAY);
 		}
@@ -69,7 +74,11 @@ public class OldStockTest
 
 	static long upgrade(OldStock.Answer a, int[] answered, int[] heldOld, int[] dismissals) throws IOException
 	{
-		Path root = root();
+		return upgrade(root(), a, answered, heldOld, dismissals);
+	}
+
+	static long upgrade(Path root, OldStock.Answer a, int[] answered, int[] heldOld, int[] dismissals) throws IOException
+	{
 		try (ProfileStore p = profile(root))
 		{
 			Migrator.migrate(p, "Acc.json", HASH, "Acc", "osrs", MigrationMode.RECALC, Collections.emptyMap(), NOW,
@@ -127,6 +136,29 @@ public class OldStockTest
 		assertEquals("kept as stock: still held", 3 * OLD, held[0]);
 		assertEquals("one dismissal per item, under the long-held row's key", OLD, dismissed[0]);
 		assertEquals(later, keep);
+	}
+
+	/**
+	 * The answer is made on each component as the derivation replays it, before the group's size is known: a group under
+	 * {@link OldStock#MIN_ITEMS} items is taken back (nothing journaled, the components derived again without it).
+	 */
+	@Test
+	public void aSmallGroupIsTakenBack() throws Exception
+	{
+		int[] answered = new int[1];
+		int[] held = new int[1];
+		int[] dismissed = new int[1];
+		int old = OldStock.MIN_ITEMS - 1;
+		for (OldStock.Answer a : new OldStock.Answer[]{OldStock.Answer.USED, OldStock.Answer.KEEP})
+		{
+			long later = upgrade(root(old), OldStock.Answer.LATER, answered, held, dismissed);
+			long laterHeld = held[0];
+			long profit = upgrade(root(old), a, answered, held, dismissed);
+			assertEquals(a + ": nothing answered", 0, answered[0]);
+			assertEquals(a + ": every old lot still held", laterHeld, held[0]);
+			assertEquals(a + ": no dismissal journaled", 0, dismissed[0]);
+			assertEquals(a + ": profit as decided later", later, profit);
+		}
 	}
 
 	@Test

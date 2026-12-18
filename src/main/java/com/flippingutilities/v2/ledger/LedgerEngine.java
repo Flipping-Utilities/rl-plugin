@@ -1091,7 +1091,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				Comp c = buildComponent(accts, comp);
 				repair(c);
-				reseed(c);
+				takeInRebuilt(c);
 			}
 			return;
 		}
@@ -1167,7 +1167,7 @@ public final class LedgerEngine implements AutoCloseable
 			lines.set(c, null);
 			Comp built = buildComponent(accts, comps.get(c), mine);
 			repair(built);
-			reseed(built);
+			takeInRebuilt(built);
 		}
 	}
 
@@ -1975,6 +1975,285 @@ public final class LedgerEngine implements AutoCloseable
 		throws IOException
 	{
 		return doCommands(account, rs, at, commit, hint, null);
+	}
+
+	// ================================================================== choices made during a rebuild (W4 upgrade answer)
+
+	/**
+	 * Choices made on a rebuild's components as they are derived (the upgrade's old-stock answer, W4): asked once per
+	 * rebuilt component and account, with that account's positions on the component's items (open lots and last fact,
+	 * as a snapshot lists them). The choices are applied on the component's ledger right after its replay, so they cost
+	 * no second read or replay of the journal. {@link #finishRebuildAnswer} journals them, or takes them back.
+	 */
+	public interface RebuildAnswer
+	{
+		/** The choices for these positions (empty for none). Ledger thread. */
+		List<LedgerRecord> answer(String account, List<LedgerPosition> positions);
+	}
+
+	/** One component's answer, waiting for {@link #finishRebuildAnswer}: its lines, and how to take it back. */
+	private static final class PendingAnswer
+	{
+		final String account;
+		final List<StoredRecord> lines;
+		final List<LedgerRecord> records;
+		/** The component, when the answer changed its ledger (null for dismissals only). */
+		final Set<String> accounts;
+		final Set<Integer> items;
+		/** Merchant progress the answer moved (taken back with it). */
+		final Map<String, Long> merchDelta;
+
+		PendingAnswer(String account, List<StoredRecord> lines, List<LedgerRecord> records, Set<String> accounts,
+			Set<Integer> items, Map<String, Long> merchDelta)
+		{
+			this.account = account;
+			this.lines = lines;
+			this.records = records;
+			this.accounts = accounts;
+			this.items = items;
+			this.merchDelta = merchDelta;
+		}
+	}
+
+	private RebuildAnswer rebuildAnswer;
+	private final List<PendingAnswer> pendingAnswers = new ArrayList<>();
+	/** Time spent on the rebuild answer (choosing, applying, journaling or taking back). */
+	private long rebuildAnswerNanos;
+
+	/**
+	 * Sets the choices the next rebuilds make on their components ({@link RebuildAnswer}); end with {@link
+	 * #finishRebuildAnswer}. Meant for a throwaway engine deriving an account for the first time (an upgrade). Each
+	 * component's choices arrive at the time it was derived, as a commit of them then would have them.
+	 */
+	public CompletableFuture<Void> answerOnRebuild(RebuildAnswer a)
+	{
+		return run(() -> {
+			rebuildAnswer = a;
+			pendingAnswers.clear();
+			rebuildAnswerNanos = 0;
+			return null;
+		});
+	}
+
+	/**
+	 * Ends {@link #answerOnRebuild}. {@code keep}: journals every component's choices and what they derived (the lines a
+	 * commit of the same choices on that component writes). Otherwise the components they changed are derived again from
+	 * the journal, which doesn't hold them. Returns the choices journaled.
+	 */
+	public CompletableFuture<List<LedgerRecord>> finishRebuildAnswer(boolean keep)
+	{
+		return run(() -> {
+			long t0 = System.nanoTime();
+			rebuildAnswer = null;
+			List<LedgerRecord> done = new ArrayList<>();
+			try
+			{
+				// one append per account (one write and sync), the components' lines in the order they were derived
+				Map<String, List<StoredRecord>> lines = new LinkedHashMap<>();
+				for (PendingAnswer p : pendingAnswers)
+				{
+					if (keep)
+					{
+						lines.computeIfAbsent(p.account, k -> new ArrayList<>()).addAll(p.lines);
+					}
+				}
+				for (Map.Entry<String, List<StoredRecord>> e : lines.entrySet())
+				{
+					// split where the arrival month changes (an upgrade across a month's end): a batch goes to one month
+					List<StoredRecord> all = e.getValue();
+					int from = 0;
+					for (int i = 1; i <= all.size(); i++)
+					{
+						if (i == all.size() || !monthOf(all.get(i).getArrivedAt()).equals(monthOf(all.get(from).getArrivedAt())))
+						{
+							journal(e.getKey(), all.subList(from, i));
+							from = i;
+						}
+					}
+				}
+				for (PendingAnswer p : pendingAnswers)
+				{
+					if (keep)
+					{
+						restoreChoices(p.records);
+						done.addAll(p.records);
+					}
+					else if (p.items != null)
+					{
+						Comp c = buildComponent(p.accounts, p.items);
+						repair(c);
+						reseed(c);
+						for (Map.Entry<String, Long> e : p.merchDelta.entrySet())
+						{
+							hot.seedMerchProgress(e.getKey(), hot.merchProgress().getOrDefault(e.getKey(), 0L) - e.getValue());
+						}
+					}
+				}
+			}
+			finally
+			{
+				pendingAnswers.clear();
+				rebuildAnswerNanos += System.nanoTime() - t0;
+			}
+			publish();
+			return done;
+		});
+	}
+
+	private static YearMonth monthOf(long t)
+	{
+		return YearMonth.from(Instant.ofEpochMilli(t).atOffset(ZoneOffset.UTC));
+	}
+
+	/** Time spent on the rebuild answer since {@link #answerOnRebuild}, in ms. */
+	public long rebuildAnswerMillis()
+	{
+		return rebuildAnswerNanos / 1_000_000;
+	}
+
+	/** A rebuilt component into the hot state, with the rebuild's answer when there is one. */
+	private void takeInRebuilt(Comp c) throws IOException
+	{
+		if (rebuildAnswer == null || readOnly)
+		{
+			reseed(c);
+			return;
+		}
+		long t0 = System.nanoTime();
+		try
+		{
+			answerRebuilt(c);
+		}
+		finally
+		{
+			rebuildAnswerNanos += System.nanoTime() - t0;
+		}
+	}
+
+	/** The answer on one rebuilt component: applied like a commit of its choices on it ({@link #commitPrepared}). */
+	private void answerRebuilt(Comp c) throws IOException
+	{
+		State before = null;
+		List<PendingAnswer> mine = new ArrayList<>();
+		for (String a : new TreeSet<>(c.accounts))
+		{
+			List<LedgerPosition> positions = positionsOf(c.l, a);
+			List<LedgerRecord> rs = positions.isEmpty() ? Collections.emptyList() : rebuildAnswer.answer(a, positions);
+			if (rs == null || rs.isEmpty())
+			{
+				continue;
+			}
+			long at = now();
+			Set<Integer> tagged = new TreeSet<>();
+			for (LedgerRecord r : rs)
+			{
+				for (int i : itemsOf(r, c.l, null))
+				{
+					tagged.add(i);
+				}
+				// the items answered, as a bulk answer's group names them (its hint)
+				if (r instanceof DecisionRecord && c.items.contains(((DecisionRecord) r).getItemId()))
+				{
+					tagged.add(((DecisionRecord) r).getItemId());
+				}
+			}
+			int[] tag = tagged.stream().mapToInt(Integer::intValue).toArray();
+			if (new Group(a, rs).neutral())
+			{
+				// dismissals: journaled as a commit writes them ({@link #commitNeutral}), nothing to apply
+				List<StoredRecord> lines = new ArrayList<>();
+				for (LedgerRecord r : rs)
+				{
+					int[] its = itemsOf(r, c.l, null);
+					lines.add(StoredRecord.of(at, its.length > 0 ? its : tag, r));
+				}
+				mine.add(new PendingAnswer(a, lines, rs, null, null, null));
+				continue;
+			}
+			State b = State.of(c.l);
+			if (before == null)
+			{
+				before = b;
+			}
+			List<LedgerRecord> out;
+			try
+			{
+				out = c.l.applyAll(a, rs, at, null);
+			}
+			catch (RuntimeException e)
+			{
+				// refused: the component stays unanswered (its rows wait in Unresolved), derived again without the choices
+				log.warn("rebuild answer not written for items {}: {}", c.items, e.getMessage());
+				Comp again = buildComponent(c.accounts, c.items);
+				repair(again);
+				reseed(again);
+				for (PendingAnswer p : mine)
+				{
+					if (p.items == null)
+					{
+						pendingAnswers.add(p);
+					}
+				}
+				return;
+			}
+			Map<String, int[]> voided = voidedItems(c.l);
+			mine.add(new PendingAnswer(a, runLines(c, b, out, voided, rs, tag, at), rs, c.accounts, c.items,
+				Collections.emptyMap()));
+		}
+		if (before == null)
+		{
+			reseed(c);
+			pendingAnswers.addAll(mine);
+			return;
+		}
+		State after = State.of(c.l);
+		Map<String, Long> merch = new HashMap<>();
+		for (Map.Entry<String, Long> e : after.merch.entrySet())
+		{
+			long delta = e.getValue() - before.merch.getOrDefault(e.getKey(), 0L);
+			if (delta != 0)
+			{
+				merch.put(e.getKey(), delta);
+			}
+		}
+		adopt(c, before, after);
+		boolean first = true;
+		for (PendingAnswer p : mine)
+		{
+			if (p.items != null && first)
+			{
+				// the component is taken back once: its first answer carries the merchant progress it moved
+				p = new PendingAnswer(p.account, p.lines, p.records, p.accounts, p.items, merch);
+				first = false;
+			}
+			else if (p.items != null)
+			{
+				p = new PendingAnswer(p.account, p.lines, p.records, null, null, null);
+			}
+			pendingAnswers.add(p);
+		}
+	}
+
+	/** An account's positions in a component ledger as a snapshot lists them: open lots in snapshot order, last fact. */
+	private static List<LedgerPosition> positionsOf(Ledger l, String account)
+	{
+		Map<Integer, List<Ledger.OpenUnits>> byItem = new TreeMap<>();
+		for (Ledger.OpenUnits u : l.openLots())
+		{
+			if (account.equals(u.account))
+			{
+				byItem.computeIfAbsent(u.itemId, k -> new ArrayList<>()).add(u);
+			}
+		}
+		List<LedgerPosition> out = new ArrayList<>();
+		for (Map.Entry<Integer, List<Ledger.OpenUnits>> e : byItem.entrySet())
+		{
+			List<Ledger.OpenUnits> lots = e.getValue();
+			lots.sort(LOT_ORDER);
+			out.add(LedgerPosition.builder().accountId(account).itemId(e.getKey())
+				.openLots(Collections.unmodifiableList(lots)).lastFactAt(lastFactAt(l, account, e.getKey(), lots)).build());
+		}
+		return out;
 	}
 
 	// ================================================================== prepared groups (W4 bulk answers)
@@ -3522,7 +3801,12 @@ public final class LedgerEngine implements AutoCloseable
 	/** The item's last sale on the account's books, or its newest open lot's buy, whichever is later. */
 	private Long lastFactAt(String account, int itemId, List<Ledger.OpenUnits> lots)
 	{
-		Book b = hot.books().get(Book.key(hot.scopeFor(account), itemId));
+		return lastFactAt(hot, account, itemId, lots);
+	}
+
+	private static Long lastFactAt(Ledger l, String account, int itemId, List<Ledger.OpenUnits> lots)
+	{
+		Book b = l.books().get(Book.key(l.scopeFor(account), itemId));
 		long t = b == null || b.lastOutflow == OKey.MIN ? Long.MIN_VALUE : b.lastOutflow.time;
 		for (Ledger.OpenUnits u : lots)
 		{
