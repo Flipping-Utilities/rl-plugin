@@ -867,6 +867,10 @@ public final class Detectors
 				.policy(PolicyType.CONSUMED).build(), "Future " + name + " buys are used up"));
 		choices.add(writeoffChoice("gone-loss", "Mark as gone: count as a loss", "dropped, died, lost to a scam", account, item, lots,
 			ranges, WriteoffMode.LOSS, "gone", costKnown ? -cost : null, null, null));
+		// bought before 2.0 and sold or used where the plugin didn't see it (a recipe it never recorded, another client):
+		// closed with no profit change, dated like used up
+		choices.add(writeoffChoice(Det.OUTSIDE, "Sold or used elsewhere: just close it", "no profit change", account, item, lots,
+			ranges, WriteoffMode.CLOSE, Det.OUTSIDE, dated ? usedAt : null, 0L, null, null));
 		choices.add(writeoffChoice("gone-close", "Mark as gone: just close it", "no profit change", account, item, lots, ranges,
 			WriteoffMode.CLOSE, "gone", 0L, null, null));
 		choices.add(Choice.builder().id(Choice.LEAVE).label("Keep it as Flip stock").effect("won't ask again for these")

@@ -130,6 +130,12 @@ public final class V2Runtime implements AutoCloseable
 			return false;
 		}
 
+		/** The recipe catalog in use (the wizard keeps old recipe parts for Unresolved's recipe guesses), or null. */
+		default com.flippingutilities.v2.recipes.RecipeCatalog recipeCatalog()
+		{
+			return null;
+		}
+
 		SelfCheckMetrics metrics();
 	}
 
@@ -2613,7 +2619,7 @@ public final class V2Runtime implements AutoCloseable
 					@SuppressWarnings("unchecked")
 					Map<Integer, MigrationBuild.CarryIn> carry = (Map<Integer, MigrationBuild.CarryIn>) choice[1];
 					publish(f, statuses.get(f).withIds(hash, displayName).running(0, 0, 0));
-					convert(f, hash, displayName, (MigrationMode) choice[0], carry, (OldStock.Answer) choice[2],
+					convert(f, hash, displayName, (MigrationMode) choice[0], carry, (OldStock.Plan) choice[2],
 						baselines.computeIfAbsent(f, this::load), false);
 				}
 				catch (Throwable e)
@@ -2832,7 +2838,7 @@ public final class V2Runtime implements AutoCloseable
 					waitForLogin(file, name);
 					return;
 				}
-				convert(file, hash, name, MigrationMode.HYBRID, Collections.emptyMap(), OldStock.Answer.LATER, base, true);
+				convert(file, hash, name, MigrationMode.HYBRID, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true);
 				return;
 			}
 			MigrationPreview preview = null;
@@ -2851,7 +2857,7 @@ public final class V2Runtime implements AutoCloseable
 				waitForLogin(file, name);
 				return;
 			}
-			convert(file, hash, name, MigrationMode.RECALC, Collections.emptyMap(), OldStock.Answer.LATER, base, true);
+			convert(file, hash, name, MigrationMode.RECALC, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true);
 		}
 		catch (Throwable e)
 		{
@@ -2903,7 +2909,16 @@ public final class V2Runtime implements AutoCloseable
 				PeriodTotals all = e.totals(0, Long.MAX_VALUE, null).join();
 				PeriodTotals d90 = e.totals(at - 90 * Migrator.DAY_MS, at + 1, null).join();
 				PeriodTotals d30 = e.totals(at - 30 * Migrator.DAY_MS, at + 1, null).join();
-				return MigrationPreview.of(base, all, d90, d30, OldStock.summary(e.snapshot(), scratch, options.now()));
+				// old recipe parts of products sold without a buy stay out of the old-stock group (Unresolved links them)
+				Map<Integer, Long> missing = new HashMap<>();
+				all.getByItem().forEach((item, r) -> {
+					if (r.getMissingQty() > 0)
+					{
+						missing.put(item, r.getMissingQty());
+					}
+				});
+				Map<Integer, Long> reserved = OldStock.reserved(missing, host.recipeCatalog());
+				return MigrationPreview.of(base, all, d90, d30, OldStock.summary(e.snapshot(), scratch, options.now(), reserved));
 			}
 			finally
 			{
@@ -2928,7 +2943,7 @@ public final class V2Runtime implements AutoCloseable
 	 * then the engine takes the account in (ledger thread) and offers held meanwhile are observed.
 	 */
 	private void convert(String file, String hash, String name, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
-		OldStock.Answer oldStock, Migrator.Baseline base, boolean auto) throws Exception
+		OldStock.Plan oldStock, Migrator.Baseline base, boolean auto) throws Exception
 	{
 		long orders = base.getResult().getOrders();
 		synchronized (roleLock)
@@ -3073,12 +3088,12 @@ public final class V2Runtime implements AutoCloseable
 	/** @param oldStock the answer for items bought over a year ago never sold (recalculate only; {@link OldStock}) */
 	public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry, OldStock.Answer oldStock)
 	{
-		OldStock.Answer old = oldStock == null ? OldStock.Answer.LATER : oldStock;
 		MigrationStatus s = statuses.get(file);
 		if (s == null || (s.getState() != MigrationStatus.State.WIZARD && s.getState() != MigrationStatus.State.FAILED))
 		{
 			return;
 		}
+		OldStock.Plan old = oldStockPlan(s.getPreview(), oldStock);
 		Map<Integer, MigrationBuild.CarryIn> c = carry == null ? Collections.emptyMap() : new HashMap<>(carry);
 		String hash = s.getAccountHash();
 		publish(file, s.chose(mode).running(0, 0, s.getPreview() == null ? 0 : s.getPreview().getOrders()));
@@ -3100,6 +3115,22 @@ public final class V2Runtime implements AutoCloseable
 				fail(file, hash, s.getDisplayName(), e);
 			}
 		});
+	}
+
+	/**
+	 * The wizard's old-stock answer with what the dry run found: the units kept for recipes (the group the wizard showed),
+	 * and never "used up" when that loss is out of scale for the account ({@link OldStock#lossOutOfScale}: the wizard
+	 * doesn't offer it; an answer that still asks for it is taken as decide later).
+	 */
+	static OldStock.Plan oldStockPlan(MigrationPreview p, OldStock.Answer a)
+	{
+		OldStock.Summary s = p == null ? null : p.getOldStock();
+		if (a == OldStock.Answer.USED && s != null && s.usedUpOutOfScale(p.getV2AllTime()))
+		{
+			log.info("old stock: used up would cost {} against an all-time profit of {}; left to Unresolved", s.getCost(), p.getV2AllTime());
+			a = OldStock.Answer.LATER;
+		}
+		return OldStock.Plan.of(a, s);
 	}
 
 	private final Map<String, Object[]> pendingChoices = new ConcurrentHashMap<>();

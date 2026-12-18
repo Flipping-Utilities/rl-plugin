@@ -307,6 +307,30 @@ public final class UnresolvedService implements AutoCloseable
 		return view;
 	}
 
+	/** All-time profit per set of accounts, at a snapshot generation: {generation, profit}. */
+	private final Map<Set<String>, long[]> allTime = new ConcurrentHashMap<>();
+
+	/**
+	 * All-time profit of these accounts (the yardstick of {@link Det#lossOutOfScale}), cached until the ledger changes.
+	 * Reads the engine's index (tens of ms on the largest history); never call it on the ledger thread.
+	 */
+	public long allTimeProfit(Set<String> accounts)
+	{
+		long gen = engine.snapshot().getGeneration();
+		long[] c = allTime.get(accounts);
+		if (c != null && c[0] == gen)
+		{
+			return c[1];
+		}
+		long p = engine.totals(0, Long.MAX_VALUE, accounts).join().getTotal().getProfit();
+		if (allTime.size() > 16)
+		{
+			allTime.clear();
+		}
+		allTime.put(new HashSet<>(accounts), new long[]{gen, p});
+		return p;
+	}
+
 	/** Called (on the detector thread) whenever the view changes. */
 	public void addViewListener(Runnable r)
 	{
@@ -3089,7 +3113,7 @@ public final class UnresolvedService implements AutoCloseable
 			case SWAP_REVERSE:
 				return "Reverse flip";
 			case WRITEOFF:
-				return "consumed".equals(d.getReason()) ? "Used up" : "Marked as gone";
+				return "consumed".equals(d.getReason()) ? "Used up" : Det.OUTSIDE.equals(d.getReason()) ? "Sold or used elsewhere" : "Marked as gone";
 			case DELETE_TRADE:
 				return "Removed a double count";
 			case REMATCH:

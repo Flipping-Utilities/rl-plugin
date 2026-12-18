@@ -130,15 +130,38 @@ first.
 
 **Old stock at upgrade time** (W4, `OldStock`): with "Recalculate everything", the preview step has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
-ago, never sold" with **Keep as stock / Used up / Decide later**, and Decide later is the default. Small histories never
-see the wizard, so they never see the row either. Keep the past and Start fresh don't show it, because their carry-in
-step covers old buys. The answer is the Unresolved sidebar's own answer for each item's long-held row: the same lots and
-the same suggestion key, with origin `migration`. Keep as stock writes a dismissal per item. Used up writes a `consumed`
-loss write-off per lot. That loss is dated at the item's last 1.x trade (its last sale or newest buy), so it lands in
-the past and the preview's recent periods stay as they are; only All time moves. Dating each lot at its own buy time
-would recalculate the item's history once per lot (21 s for 199 items on TakinaInoue). Dated at the last trade, nothing
-comes after it. The Unresolved "Older than 2.0" bulk "Used up" dates pre-2.0 lots the same way, so both paths agree.
-Answers on 2.0-era lots stay dated when answered.
+ago, never sold" with **Keep as stock / Sold or used elsewhere / Used up / Decide later**, and Decide later is the
+default. Small histories never see the wizard, so they never see the row either. Keep the past and Start fresh don't
+show it, because their carry-in step covers old buys. The answer is the Unresolved sidebar's own answer for each item's
+long-held row: the same lots and the same suggestion key, with origin `migration`.
+
+- **Keep as stock** writes a dismissal per item.
+- **Sold or used elsewhere** writes a `close` write-off per lot (reason `outside`, no profit change), dated like used
+  up. It is the long-held row's "Sold or used elsewhere: just close it". It takes out of stock the buys whose sale or use
+  the plugin never saw (a recipe it didn't record, another client, a trade outside the GE) without inventing a loss.
+- **Used up** writes a `consumed` loss write-off per lot. That loss is dated at the item's last 1.x trade (its last
+  sale or newest buy), so it lands in the past and the preview's recent periods stay as they are; only All time moves.
+  Dating each lot at its own buy time would recalculate the item's history once per lot (21 s for 199 items on
+  TakinaInoue). Dated at the last trade, nothing comes after it. The Unresolved "Older than 2.0" bulk "Used up" dates
+  pre-2.0 lots the same way, so both paths agree. Answers on 2.0-era lots stay dated when answered.
+- **Used up isn't offered when the loss is out of scale** (`Det.lossOutOfScale`): when the group cost more than the
+  recalculated all-time profit (and over 10M, so a small group on an account that made little can still be used up).
+  The row says why in one line: "Used up isn't offered: they cost 2.25T, more than the all-time profit (29.29B). Most
+  were likely sold or used without the plugin seeing it." The runtime applies the same rule
+  (`V2Runtime.oldStockPlan`): an answer that still asks for used up is taken as Decide later. The reasoning: a loss
+  larger than everything the account ever made isn't a loss it had. Those buys were sold or used where the plugin
+  didn't see them (the 2.78T below), and booking them as a loss would turn a profitable history negative.
+- **Recipe parts stay out of the group** (`OldStock.reserved`). For every product the dry run sold without a buy, the
+  catalog's recipes making it name their inputs. The most any one recipe needs of each input is kept, summed over the
+  products, oldest units first (as the Unresolved recipe guesses take them). Those units aren't in the group: they
+  wait in Unresolved, whose recipe guesses link them to those sales, and whose long-held rows already leave out the
+  units those guesses claim. The row counts them: "Not in it: N recipe parts (M items, cost X) of things you sold
+  without a buy. Unresolved links them to those sales." The dry run passes the kept units along with the answer
+  (`OldStock.Plan`), so the conversion answers exactly the group the wizard showed. The catalog comes from the host
+  (`Host.recipeCatalog`, the plugin's recipe handler).
+
+Decide later stays the default (owner's call). Sold or used elsewhere is the answer I'd pick for a long history: it
+changes no profit, and the rows it clears are the ones whose sale 1.x never recorded.
 
 The answer is written during the first derivation, on each component's ledger right after the derivation replays it
 (`LedgerEngine.answerOnRebuild`). The component's positions (open lots in snapshot order, last fact) are built from that
@@ -161,41 +184,59 @@ about 1 s (Used up) and from 1.4 s to 0.5 s (Keep). The A/B run on Novitas gave 
 positions, the same 30-day totals over the whole history, and the same journal lines (ids and the upgrade time aside). `MigrationCorpusTest`
 caps the answer at 10 s on every corpus file (`OLD_STOCK_CAP_MS`), and `OldStockTest.aSmallGroupIsTakenBack` covers the
 take-back. A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`
-(`renders/w4/w4-14` to `w4-17`).
+(`renders/w4/w4-14` to `w4-19`).
 
-**The Novitas loss (Used up) is 2.78T** against a recalculated all time of 29.3B. It is not a valuation bug. All 23,342
+**The Novitas loss (Used up) was 2.78T** against a recalculated all time of 29.3B. It is not a valuation bug. All 23,342
 lots are real 1.x buys (fill refs of the file's own trades: no stub, movement, or engine-made lot, and every cost is
 known). `value()` is each lot's share of what its offer spent. No lot is counted twice. Only 1 lot is over 10 times
 its item's GE limit, and the 425 lots bought at over 10 times today's price cost 1.89B in all. 97 % of the cost was
 bought 1 to 3 years ago. The account bought 9.34T and sold 7.44T over its history, so 1.x holds about 1.9T more buys than
-sales, and also 2.63M units sold without a buy (794B of proceeds). The group is what 1.x never saw sold:
+sales, and also 2.63M units sold without a buy (794B of proceeds). The group is what 1.x never saw sold. 16 items make
+98.5 % of it (2.74T), all recipe inputs: the three damaged Torva pieces (2.11T), the Elysian and Arcane sigils (368B),
+Bandos chestplate and tassets (119B), the Enhanced crystal weapon seed, Craw's bow (u), Primordial crystal, Venator
+shard, Imbued heart and Ahrim's "0" pieces.
 
-- 16 items make 98.5 % of it (2.74T), and all of them are recipe inputs. The three damaged Torva pieces are 2.11T
-  (~8,300 units, 0 sold as damaged). Their repaired pieces sold about as many as were bought plus repaired, so these
-  units' sales are missing from the file. Then come the Elysian and Arcane sigils (368B), Bandos chestplate and tassets
-  (119B, the Bandosian components' source), the Enhanced crystal weapon seed, Craw's bow (u), Primordial crystal,
-  Venator shard, Imbued heart and Ahrim's "0" pieces.
-- For several of them the product sold without a buy matches the held input almost unit for unit. There are 982 Arcane
-  spirit shield sales without a buy against 985 held Arcane sigils, 2,244 Webweaver bow (u) against 1,981 Craw's bows,
-  2,572 Ahrim's robetops against 2,275 robetop 0, and 1,227 Primordial boots against 779 crystals. Those inputs were
-  used in recipes 1.x didn't record. A recipe link would turn the product's sale into a profit. Used up makes it a pure
-  loss and leaves the sale without a buy.
+**Why the recipe matching didn't link them** (measured on Novitas, an Unresolved full pass on the recalculated account):
 
-What the wizard could do instead (not done; the row stays as it is, with Decide later the default):
+- **Not the catalog.** Catalog v3 has every recipe involved: the Torva repairs (with components, chestplates or
+  tassets), the sigil shields (blessed spirit shield + sigil, Abbot Langley, from a spirit shield), Webweaver bow (u),
+  Ahrim's repair, Bow of Faerdhinen and Blade of Saeldor from the crystal seed, Primordial boots, Venator bow.
+- **The detector fires.** It raises 6,414 recipe guesses, e.g. 868 rows (2,222 units) of Webweaver bow (u), 834 rows of
+  Ahrim's robetop, 818 rows of Arcane spirit shield, 297 rows of Primordial boots, 702 rows of Venator bow. Of the
+  product units sold without a buy that held old parts could make, 7,055 had a part bought within the 7-day window,
+  624 within 30 days, 1,758 within 180 days and 810 earlier. So neither the window nor the age is the main cause.
+- **The Unresolved long-held rows already leave those parts out**: they subtract the units the recipe guesses claim.
+  The Elysian sigil, Craw's bow, Primordial crystal, Venator shard, crystal seed and Imbued heart have no long-held row
+  at all, and the Arcane sigil keeps 116 of 985. **The wizard didn't**: `OldStock` took every old lot from the
+  positions, without the recipe claims. That is the bug, now fixed (recipe parts stay out, above): 389 items and 0.53T
+  leave the Novitas group.
+- **The damaged Torva and Bandos pieces can't be linked**: their products sold almost nothing without a buy (3 Torva
+  platebodies, 6 platelegs, 3 full helms and 104 Bandosian components, against ~8,300 damaged pieces and ~5,300 Bandos
+  pieces held). They were sold or used where the plugin didn't see them. Sold or used elsewhere is the answer for them.
+- **Why the guesses are still answered one by one**: every one of those recipe guesses is "likely", because the
+  engine's recipe takes the oldest free parts (FIFO), older than the buys of the week before the sale. A bulk "make
+  each from the parts you held" was tried on the backlog (check-then-apply, `UnresolvedService.bulk`). On Novitas's
+  41-row "90 days to 1 year" recipe group it wrote 37 and changed profit by **−5.84B in 179 s**, because the oldest
+  parts are the expensive ones (bought at the top, the same buys 1.x never saw used). On the 6,929-row group it would
+  take hours. Not shipped. The real fix is W2's open item: a recipe decision that pins the window's buys as explicit
+  lots, so a guess uses the parts bought for that sale and stays sure.
 
-1. **Leave recipe inputs out of the group.** An item that is an input of a catalog recipe whose product the account
-   sold without a buy goes to Unresolved, where the recipe detector can link it. On Novitas this takes ~0.5T of the
-   2.78T out. The damaged Torva pieces stay in.
-2. **Don't offer Used up when the loss is out of scale.** For example, when it exceeds the recalculated all time, the
-   row offers Keep as stock and Decide later, and says why: "They cost 2.78T, more than your all-time profit: some
-   were likely sold or used without the plugin seeing it. Review them in Unresolved."
-3. **Add "Close them" (no profit change)**, the long-held row's "Mark as gone: just close it", for buys whose sale was
-   never recorded. This is the right bulk answer for the damaged Torva pieces.
+**New numbers** (the wizard's row on the recalculated account; `MigrationCorpusTest` prints it):
 
-The other corpus files show the same scale: Used up costs 2.63B on TakinaInoue (all time 1.62B) and 1.78B on A big
-flip (all time 0.60B). I'd do 2 and 3 together; 1 needs the recipe detector's matching at upgrade time. The Unresolved
-long-held group values the same lots the same way (its bulk Used up on the 1,062-row group gives the same order), so the
-same applies there.
+| account | all time (recalc) | group | cost | Used up | recipe parts left out |
+|---|---:|---:|---:|---|---:|
+| Novitas | 29.29B | 1,234 items (was 1,411) | 2.25T (was 2.78T) | not offered | 389 items, 0.53T |
+| TakinaInoue | 1.62B | 176 items (was 199) | 1.27B (was 2.63B) | offered (under the all time) | 44 items, 1.32B |
+| A big flip | 0.60B | 87 items (was 100) | 1.67B (was 1.78B) | not offered | 18 items, 0.10B |
+
+Sold or used elsewhere leaves each all time where it is (pinned by `MigrationCorpusTest` on every file).
+
+The Unresolved long-held group uses the same rule. Its "All used up" and "Mark all as gone: count as a loss" answers
+are left out when the group's loss is more than its accounts' all-time profit, with the same one-line reason on the
+group (`OlderGroup.note`). A single row's detail drops them the same way (its "what we saw" says why), and the actions
+refuse them (`UnresolvedSidebar.lossRefused`). On Novitas that removes both loss answers from the 1,339-row "over 1
+year" group (2.28T) and from every big row (the damaged Torva platebody row alone is 893B). The group and each row also
+offer "Sold or used elsewhere: just close it" (bulk: "All sold or used elsewhere: just close").
 
 **Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
 first and shows what it holds before replacing the account (the old folder is kept aside, an automatic backup is

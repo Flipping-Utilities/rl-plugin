@@ -113,6 +113,10 @@ public class UnresolvedOlderScreen extends Screen
 			card.setToolTipText(g.getExamples());
 			card.add(Txt.small(g.getExamples(), Theme.MUTED));
 		}
+		if (g.getNote() != null)
+		{
+			card.add(WrapText.small(g.getNote(), Theme.MUTED));
+		}
 		if (canAct && !g.getAnswers().isEmpty())
 		{
 			MenuButton answer = new MenuButton("Answer all " + UiFormat.exact(g.getCount()) + "…");

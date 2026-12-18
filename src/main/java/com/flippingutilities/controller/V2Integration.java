@@ -413,6 +413,12 @@ final class V2Integration
 		}
 
 		@Override
+		public com.flippingutilities.v2.recipes.RecipeCatalog recipeCatalog()
+		{
+			return plugin.getRecipeHandler() == null ? null : plugin.getRecipeHandler().getCatalog();
+		}
+
+		@Override
 		public String game()
 		{
 			return game;

@@ -289,11 +289,15 @@ public final class MigrationWizard extends JPanel
 		if (step == STEP_PREVIEW)
 		{
 			body.add(header("Preview" + UiFormat.DOT + "2 of " + steps));
+			if (oldStock == OldStock.Answer.USED && p.getOldStock() != null && p.getOldStock().usedUpOutOfScale(p.getV2AllTime()))
+			{
+				oldStock = OldStock.Answer.LATER; // not offered for this account
+			}
 			OldStock.Answer old = mode == MigrationMode.RECALC ? oldStock : OldStock.Answer.LATER;
 			body.add(previewTable(p, old));
 			if (mode == MigrationMode.RECALC && p.getOldStock() != null)
 			{
-				body.add(oldStockRow(p.getOldStock()));
+				body.add(oldStockRow(p.getOldStock(), p.getV2AllTime()));
 			}
 			if (p.getMissingBuyQty() > 0)
 			{
@@ -409,14 +413,20 @@ public final class MigrationWizard extends JPanel
 	}
 
 	/** One answer for the whole group of items bought over a year ago never sold (W4: answers at upgrade time). */
-	private JComponent oldStockRow(OldStock.Summary o)
+	private JComponent oldStockRow(OldStock.Summary o, long allTime)
 	{
 		Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
 		c.add(Txt.small("Bought over a year ago, never sold", Theme.ORANGE));
 		c.add(WrapText.small(UiFormat.qty(o.getItems()) + " items" + UiFormat.DOT + "cost " + UiFormat.gp(o.getCost())
 			+ ". Optional: answer for all of them now.", Theme.MUTED));
+		boolean usedUp = !o.usedUpOutOfScale(allTime);
 		ChipBar<OldStock.Answer> chips = new ChipBar<OldStock.Answer>().add(OldStock.Answer.KEEP, "Keep as stock")
-			.add(OldStock.Answer.USED, "Used up").add(OldStock.Answer.LATER, "Decide later");
+			.add(OldStock.Answer.CLOSE, "Sold or used elsewhere");
+		if (usedUp)
+		{
+			chips.add(OldStock.Answer.USED, "Used up");
+		}
+		chips.add(OldStock.Answer.LATER, "Decide later");
 		chips.setSelected(oldStock);
 		chips.onSelect(v ->
 		{
@@ -425,8 +435,19 @@ public final class MigrationWizard extends JPanel
 		});
 		c.add(chips);
 		c.add(WrapText.small(oldStock == OldStock.Answer.KEEP ? "They stay in Flip stock; you won't be asked about them."
+			: oldStock == OldStock.Answer.CLOSE ? "Closed with no profit change: sold or used without the plugin seeing it."
 			: oldStock == OldStock.Answer.USED ? "Counted as a loss of " + UiFormat.gp(o.getCost()) + " at each item's last trade."
 			: "They wait in Unresolved › Older than 2.0.", Theme.LIGHT));
+		if (!usedUp)
+		{
+			c.add(WrapText.small(OldStock.outOfScaleReason(o.getCost(), allTime, "they"), Theme.MUTED));
+		}
+		if (o.getPartsItems() > 0)
+		{
+			c.add(WrapText.small("Not in it: " + UiFormat.qty(o.getPartsQty()) + " recipe parts (" + UiFormat.qty(o.getPartsItems())
+				+ (o.getPartsItems() == 1 ? " item" : " items") + ", cost " + UiFormat.gp(o.getPartsCost())
+				+ ") of things you sold without a buy. Unresolved links them to those sales.", Theme.MUTED));
+		}
 		return c;
 	}
 

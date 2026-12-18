@@ -125,9 +125,7 @@ public class RealDataBulkTest
 						UnresolvedService.SureBatch b = service.sureBatch(sure);
 						return service.acceptSure(b != null ? b : service.checkSure(sure), "sure");
 					}
-					Function<Suggestion, String> pick = UnresolvedSidebar.GUESS.equals(id)
-						? s -> UnresolvedSidebar.bulkGuess(s) ? s.getGuessChoice() : null
-						: s -> s.choice(id) == null ? null : id;
+					Function<Suggestion, String> pick = UnresolvedSidebar.pick(id);
 					return service.bulk(group, pick, id);
 				});
 			}

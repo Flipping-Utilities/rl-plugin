@@ -67,7 +67,10 @@ Each sale is claimed by the first detector that explains it, so later detectors 
      answer under the key), and **Leave unresolved** (a dismissal, with a dismiss rule for "always").
 5. **stale** (`LONG_HELD`): Flip-pool lots at least 30 days old, minus units other guesses already claim. One suggestion per
    account+item, anchored on the oldest lot. Choices: Investments, Kept, Used up (expense, CONSUMED rule), Mark as gone
-   (loss or just close), and Keep as Flip stock (dismiss rule). The guess is Investments when cost ≥ 10M or the qty ≥ 2 GE
+   (loss or just close), Sold or used elsewhere (close, reason `outside`, dated like used up), and Keep as Flip stock
+   (dismiss rule). The loss answers (Used up, gone as a loss) aren't offered on a row or a group whose cost is more than
+   its accounts' all-time profit (`Det.lossOutOfScale`, one-line reason instead; see w3-migration.md "Old stock at
+   upgrade time"). The guess is Investments when cost ≥ 10M or the qty ≥ 2 GE
    limits, else Kept. Confidence: maybe.
 6. **reverse** (`REVERSE`): a regular v2 flip paired with a buy at least 30 days older, with a rebuy 1h to 7d after the sale,
    on an item with at most 20 trades. Guess: `swap_reverse` (likely). The other answer is "It was a regular flip", which
@@ -420,7 +423,9 @@ and reverse, Older than 2.0, the accept-sure toast, Resolved this month, and the
 
 `./gradlew renderMigration` renders the upgrade window's preview step with the old-stock row (285 px, synthetic numbers):
 `w4-14` decide later (the default), `w4-15` used up (only All time moves: each item's loss is dated at its last 1.x
-trade), `w4-16` keep as stock, `w4-17` keep the past (no row).
+trade), `w4-16` keep as stock, `w4-17` keep the past (no row), `w4-18` sold or used elsewhere (no profit change),
+`w4-19` a group that cost more than the all time: Used up isn't offered and a line says why. Each recalculate render shows
+the recipe parts left to Unresolved.
 
 ## Measurements (4 corpus files)
 
@@ -530,6 +535,11 @@ Accounts with clean stock keep most of their guesses sure (acc3: 38 of 42).
 Open for W2: a recipe decision could pin the window's buys as explicit lots. Today `refs` reserve a whole fill, so a
 partial use isn't possible. That would let these guesses stay sure even on accounts with old stock.
 
+A bulk "make each from the parts you held" (every pre-2.0 recipe guess that isn't sure, through the bulk check) was
+measured and not shipped: on acc1's 41-row "90 days to 1 year" recipe group it wrote 37 rows for **−5.84B in 179 s**
+(FIFO takes the oldest, most expensive parts), and the 6,929-row group would take hours. Details in w3-migration.md
+("Why the recipe matching didn't link them"). It waits for the explicit-lots change above.
+
 ## Deviations and open questions
 
 - **Not wired into the plugin yet.** The plugin still builds the sidebar from `V1SidebarSource`, and nothing creates a
@@ -551,8 +561,9 @@ partial use isn't possible. That would let these guesses stay sure even on accou
 - **Produced items**: the rule is "never bought on any account and nothing held" → skipped. A user-set PRODUCED policy (W2
   rule) takes over from it once set.
 - **Stale stake on acc1 (2.2T at cost)** is the cost of every Flip-pool lot older than 30 days on a 179k-order account
-  (1.x left many buys unsold or sold off-tracker). It is grouped by age in the backlog, and "Over 1 year → Mark all as gone:
-  just close" clears it with no profit change.
+  (1.x left many buys unsold or sold off-tracker). It is grouped by age in the backlog, and "Over 1 year → All sold or used
+  elsewhere: just close" (or "Mark all as gone: just close") clears it with no profit change. Its loss answers aren't
+  offered there: 2.28T is more than the account's all-time profit.
 - **Stuck or partial trades** (not complete) are skipped by the detectors until they finish.
 - W2 engine changes made here: `LedgerSnapshot.activity` and `answers`, `previewAll/applyAll` (several records in one
   engine command), and a fix for voids of deleted movements (they were indexed with no items, so `itemHistory` kept the tx active).

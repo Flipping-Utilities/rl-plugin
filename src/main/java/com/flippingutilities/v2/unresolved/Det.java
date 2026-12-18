@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.unresolved;
 
 import com.flippingutilities.v2.model.Confidence;
+import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.UnresolvedKind;
 
 /**
@@ -15,6 +16,8 @@ public final class Det
 	public static final String CROSS_ACCOUNT = "cross-account";
 	public static final String MISSING_BUY = "missing-buy";
 	public static final String STALE = "stale";
+	/** Long-held answer and write-off reason: sold or used where the plugin didn't see it (closed, no profit change). */
+	public static final String OUTSIDE = "outside";
 	public static final String REVERSE = "reverse";
 	public static final String REMATCH = "rematch";
 
@@ -52,7 +55,34 @@ public final class Det
 	 * Version of what the phase-1 detectors produce. The persisted pass cache ({@link PassCache}) is only used under the
 	 * same version: bump it whenever a detector, a threshold above or a text of a backlog row changes.
 	 */
-	static final int VERSION = 1;
+	static final int VERSION = 2;
+
+	/**
+	 * A loss under this is never out of scale ({@link #lossOutOfScale}): a small group on an account that made little (or
+	 * lost) can still be used up.
+	 */
+	public static final long LOSS_FLOOR = 10_000_000L;
+	/** Long-held answers that book what the units cost as a loss. */
+	public static final java.util.Set<String> LOSS_ANSWERS = java.util.Collections.unmodifiableSet(
+		new java.util.HashSet<>(java.util.Arrays.asList("used", "gone-loss")));
+
+	/**
+	 * Whether booking {@code loss} as a loss is absurd for accounts whose all-time profit is {@code allTime}: more than
+	 * everything they ever made (and over {@link #LOSS_FLOOR}). Units that large were sold or used without the plugin
+	 * seeing it (on the largest history, 2.78T of old stock against 29.3B all time), so the loss answers aren't offered.
+	 */
+	public static boolean lossOutOfScale(long loss, long allTime)
+	{
+		return loss > LOSS_FLOOR && loss > Math.max(0, allTime);
+	}
+
+	/** The one line shown instead of the loss answers when {@link #lossOutOfScale}. */
+	public static String outOfScaleReason(long loss, long allTime, String what)
+	{
+		return "Used up isn't offered: " + what + " cost " + UiFormat.gp(loss) + ", more than "
+			+ (allTime > 0 ? "the all-time profit (" + UiFormat.gp(allTime) + ")" : "this account ever made")
+			+ ". Most were likely sold or used without the plugin seeing it.";
+	}
 
 	private Det()
 	{

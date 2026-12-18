@@ -266,4 +266,72 @@ public class UnresolvedSidebarTest
 		assertTrue(com.flippingutilities.v2.ingame.FlipChatFormatter.flipText("Twisted bow", r, 0, hint)
 			.endsWith("missing buy, " + hint + ", fix it in the sidebar"));
 	}
+
+	/** Pre-2.0 stock held over a year: 12 items at {@code unit} each, and one legacy flip making {@code flipProfit}. */
+	private static UnresolvedKit oldStock(long unit, long flipProfit)
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		for (int i = 0; i < 12; i++)
+		{
+			k.trade(A, 2000 + i, true, 1, unit, T + i * H, true);
+		}
+		k.trade(A, 4151, true, 1, 1_000_000L, T + D, true);
+		k.trade(A, 4151, false, 1, 1_000_000L + flipProfit, T + 2 * D, true);
+		k.clock.set(T + 400 * D);
+		k.service.start();
+		return k;
+	}
+
+	private static OlderGroup longHeld(UnresolvedSidebar s)
+	{
+		return s.older(AccountScope.ALL).getGroups().stream().filter(g -> g.getKind() == UnresolvedKind.LONG_HELD)
+			.findFirst().orElse(null);
+	}
+
+	/**
+	 * Old stock that cost more than the account ever made: "Used up" and "count as a loss" aren't offered (in the group
+	 * or on a row, and refused if asked), a one-line reason says why, and "Sold or used elsewhere" closes them with no
+	 * profit change.
+	 */
+	@Test
+	public void aLossLargerThanAllTimeIsNotOfferedAndSoldElsewhereCloses()
+	{
+		UnresolvedKit k = oldStock(1_000_000_000L, 50_000_000L);
+		UnresolvedSidebar s = sidebar(k);
+		OlderGroup g = longHeld(s);
+		assertNotNull(g);
+		assertEquals(12, g.getCount());
+		assertTrue(g.getAnswers().stream().noneMatch(a -> Det.LOSS_ANSWERS.contains(a.getId())));
+		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals(Det.OUTSIDE)));
+		assertNotNull(g.getNote());
+		assertTrue(g.getNote(), g.getNote().startsWith("Used up isn't offered"));
+		ActionResult refused = s.actions(null).answerOlder(AccountScope.ALL, g.getKey(), "used");
+		assertFalse(refused.isOk());
+		String key = s.olderGroup(AccountScope.ALL, g.getKey()).get(0).getKey();
+		UnresolvedDetail d = s.detail(AccountScope.ALL, key);
+		assertTrue(d.getChoices().stream().noneMatch(c -> Det.LOSS_ANSWERS.contains(c.getId())));
+		assertTrue(d.getChoices().stream().anyMatch(c -> c.getId().equals(Det.OUTSIDE)));
+		assertFalse(s.actions(null).applyChoice(AccountScope.ALL, key, "used", null, false).isOk());
+
+		long before = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit();
+		ActionResult r = s.actions(null).answerOlder(AccountScope.ALL, g.getKey(), Det.OUTSIDE);
+		assertTrue(r.getMessage(), r.isOk());
+		assertEquals("closed, no profit change", before, k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit());
+		assertNull("nothing long-held left", longHeld(s));
+		r.getUndo().run();
+		assertEquals(12, longHeld(s).getCount());
+	}
+
+	/** A loss within what the account made stays on offer. */
+	@Test
+	public void aLossWithinAllTimeIsOffered()
+	{
+		UnresolvedKit k = oldStock(1_000_000L, 500_000_000L);
+		UnresolvedSidebar s = sidebar(k);
+		OlderGroup g = longHeld(s);
+		assertNotNull(g);
+		assertNull(g.getNote());
+		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals("used")));
+		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals(Det.OUTSIDE)));
+	}
 }

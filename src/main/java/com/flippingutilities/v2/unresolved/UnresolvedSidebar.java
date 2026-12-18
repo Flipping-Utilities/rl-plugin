@@ -206,13 +206,20 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 		}
 		List<UnresolvedChoice> choices = new ArrayList<>();
+		String refused = null;
 		for (Choice c : s.getChoices())
 		{
+			String why = lossRefused(Collections.singletonList(s), c.getId());
+			if (why != null)
+			{
+				refused = why;
+				continue;
+			}
 			choices.add(new UnresolvedChoice(c.getId(), c.getLabel(), c.getEffect(), c.getInput() != Choice.Input.NONE,
 				c.getId().equals(s.getGuessChoice())));
 		}
 		String sale = s.getSaleLine() + (scope.isAll() ? UiFormat.DOT + opt.getAccountNames().apply(s.getAccount()) : "");
-		String saw = s.getWhatWeSaw() + (s.isLive() ? "" : " (before 2.0)");
+		String saw = s.getWhatWeSaw() + (s.isLive() ? "" : " (before 2.0)") + (refused == null ? "" : " " + refused);
 		return new UnresolvedDetail(row(s), index, list.size(), sale, saw, choices);
 	}
 
@@ -516,6 +523,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			answers.add(new OlderGroup.Answer(GUESS, guesses == list.size() ? "Use each guess" : "Use each guess (" + guesses + " of "
 				+ list.size() + ")", "est. profit " + UiFormat.signedGp(guessDelta)));
 		}
+		String note = null;
 		for (Map.Entry<String, Integer> e : common.entrySet())
 		{
 			String label = bulkLabel(kind, e.getKey());
@@ -524,16 +532,72 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				continue;
 			}
 			long d = deltas.getOrDefault(e.getKey(), 0L);
+			if (Det.LOSS_ANSWERS.contains(e.getKey()) && d < 0)
+			{
+				long allTime = allTimeOf(list);
+				if (Det.lossOutOfScale(-d, allTime))
+				{
+					// more than the accounts ever made: not a loss the user had, so not one to click (sold or used elsewhere)
+					note = Det.outOfScaleReason(-d, allTime, "these");
+					continue;
+				}
+			}
 			String effect = Choice.LEAVE.equals(e.getKey()) ? (kind == UnresolvedKind.LONG_HELD ? "no change" : "stays out of profit")
 				: d == 0 ? "no profit change" : "profit " + UiFormat.signedGp(d);
 			answers.add(new OlderGroup.Answer(e.getKey(), label, effect));
 		}
 		return OlderGroup.builder().key(key).kind(kind).age(AGES[bucket]).count(list.size()).atCost(cost).worthNow(worth).sure(sure).checking(checking)
-			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : "")).build();
+			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : "")).note(note).build();
 	}
 
 	static final String GUESS = "guess";
 	static final String SURE = "sure";
+	/** What each row of a backlog group answers for a group answer (null: the row is skipped). */
+	static Function<Suggestion, String> pick(String answerId)
+	{
+		if (GUESS.equals(answerId))
+		{
+			return s -> bulkGuess(s) ? s.getGuessChoice() : null;
+		}
+		return s -> s.hasChoice(answerId) ? answerId : null;
+	}
+
+	/** All-time profit of the accounts these rows belong to (what a loss answer is weighed against). */
+	private long allTimeOf(List<Suggestion> rows)
+	{
+		Set<String> accounts = new java.util.TreeSet<>();
+		for (Suggestion s : rows)
+		{
+			accounts.add(s.getAccount());
+		}
+		return service.allTimeProfit(accounts);
+	}
+
+	/**
+	 * Why a loss answer ("Used up", "count as a loss") isn't offered for these rows, or null when it is: the loss would
+	 * be more than their accounts ever made ({@link Det#lossOutOfScale}).
+	 */
+	String lossRefused(List<Suggestion> rows, String choiceId)
+	{
+		if (!Det.LOSS_ANSWERS.contains(choiceId))
+		{
+			return null;
+		}
+		long loss = 0;
+		for (Suggestion s : rows)
+		{
+			if (s.getKind() == UnresolvedKind.LONG_HELD && s.hasChoice(choiceId))
+			{
+				loss += Math.abs(s.getStake());
+			}
+		}
+		if (loss <= Det.LOSS_FLOOR)
+		{
+			return null;
+		}
+		long allTime = allTimeOf(rows);
+		return Det.lossOutOfScale(loss, allTime) ? Det.outOfScaleReason(loss, allTime, rows.size() == 1 ? "they" : "these") : null;
+	}
 
 	/**
 	 * Guesses "Use each guess" applies: everything but recipe and decant guesses and broken-record deletions (review M21,
@@ -571,6 +635,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				return "Move all to Kept";
 			case "used":
 				return "All used up (expense)";
+			case Det.OUTSIDE:
+				return "All sold or used elsewhere: just close";
 			case "gone-close":
 				return "Mark all as gone: just close";
 			case "gone-loss":
@@ -847,6 +913,11 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			// the toast reads the choice's label and rule: a lean backlog row's full form has them (rebuilt once per snapshot)
 			Suggestion f = s.isLean() ? checked(s.getKey()) : s;
 			Choice c = (f == null ? s : f).choice(choiceId);
+			String refused = lossRefused(Collections.singletonList(s), choiceId);
+			if (refused != null)
+			{
+				return ActionResult.failed(refused);
+			}
 			try
 			{
 				UnresolvedService.Applied a = service.accept(s.getKey(), choiceId, input, always, alsoPast);
@@ -923,8 +994,12 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			{
 				return acceptSure(sureOf(group));
 			}
-			Function<Suggestion, String> pick = GUESS.equals(answerId) ? s -> bulkGuess(s) ? s.getGuessChoice() : null
-				: s -> s.hasChoice(answerId) ? answerId : null;
+			String refused = lossRefused(group, answerId);
+			if (refused != null)
+			{
+				return ActionResult.failed(refused);
+			}
+			Function<Suggestion, String> pick = pick(answerId);
 			String label = UiFormat.exact(group.size()) + " older " + (group.size() == 1 ? "sale" : "sales");
 			if (group.size() > 200)
 			{
