@@ -913,9 +913,10 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
-			AccountRecord old = accounts.put(((AccountRecord) r).getId(), (AccountRecord) r);
+			AccountRecord merged = withFreeze((AccountRecord) r, accounts.get(((AccountRecord) r).getId()));
+			AccountRecord old = accounts.put(merged.getId(), merged);
 			regroup();
-			refreeze(old, (AccountRecord) r);
+			refreeze(old, merged);
 		}
 		else if (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY)
 		{
@@ -4779,6 +4780,20 @@ public final class Ledger
 		return fz != null && s.orderTime < fz;
 	}
 
+	/**
+	 * An account record keeps the freeze cutover an earlier one set: a hybrid upgrade's cutover is never undone by a
+	 * later record without one (sync v2: another PC's account record, written by the upgrade of an empty 1.x file there,
+	 * or a rename). A later cutover replaces it.
+	 */
+	static AccountRecord withFreeze(AccountRecord r, AccountRecord old)
+	{
+		if (r.getFrozenBefore() != null || old == null || old.getFrozenBefore() == null)
+		{
+			return r;
+		}
+		return r.toBuilder().frozenBefore(old.getFrozenBefore()).build();
+	}
+
 	/** A changed cutover re-evaluates the account's outflows and recalculates its books from the earlier cutover. */
 	private void refreeze(AccountRecord old, AccountRecord now)
 	{
@@ -5307,7 +5322,7 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
-			accounts.put(((AccountRecord) r).getId(), (AccountRecord) r);
+			accounts.put(((AccountRecord) r).getId(), withFreeze((AccountRecord) r, accounts.get(((AccountRecord) r).getId())));
 		}
 		else if (r instanceof GroupRecord)
 		{

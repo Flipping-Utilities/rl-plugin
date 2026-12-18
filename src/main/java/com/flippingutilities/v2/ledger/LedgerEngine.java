@@ -1715,7 +1715,8 @@ public final class LedgerEngine implements AutoCloseable
 				Long before = old == null ? null : old.getFrozenBefore();
 				hot.restoreChoice(r);
 				pending.add(StoredRecord.of(at, new int[0], r));
-				if (!java.util.Objects.equals(before, ((AccountRecord) r).getFrozenBefore()))
+				AccountRecord now = hot.accounts().get(((AccountRecord) r).getId());
+				if (!java.util.Objects.equals(before, now == null ? null : now.getFrozenBefore()))
 				{
 					// a new freeze cutover changes which outflows the engine matches: recalculate the accounts
 					journaled.addAll(flushPending(account, pending));
