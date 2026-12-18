@@ -49,12 +49,14 @@ public class ReleaseReviewTest
 	}
 
 	@Test
-	public void latentSyncAndGroupsStayOffWhateverTheProfileSays()
+	public void syncFollowsItsSettingAndGroupsStayOff()
 	{
-		// review L1-L3: the hidden syncV2 key can hold true in a profile; the guard keeps sync v2 off until fixed
-		assertFalse(com.flippingutilities.v2.sync.LatentFeatures.SYNC_V2_READY);
+		// sync v2's blockers (review L2, L3, M4) are fixed: it runs when the hidden setting asks for it, never otherwise
+		assertTrue(com.flippingutilities.v2.sync.LatentFeatures.SYNC_V2_READY);
+		assertTrue(com.flippingutilities.v2.sync.LatentFeatures.syncV2(true));
+		assertFalse(com.flippingutilities.v2.sync.LatentFeatures.syncV2(false));
+		// review L1: the hidden groups don't ship
 		assertFalse(com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY);
-		assertFalse(com.flippingutilities.v2.sync.LatentFeatures.syncV2(true));
 	}
 
 	@Test

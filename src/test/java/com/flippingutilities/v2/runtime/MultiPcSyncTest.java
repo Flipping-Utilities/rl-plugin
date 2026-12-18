@@ -113,7 +113,10 @@ public class MultiPcSyncTest
 	private ScheduledExecutorService scheduler;
 	private final List<Pc> pcs = new ArrayList<>();
 	private final List<String> refusals = Collections.synchronizedList(new ArrayList<>());
+	private final List<String> leaseRefusals = Collections.synchronizedList(new ArrayList<>());
 	private final Random random = new Random(42);
+	/** Account ids are global on the site: each run uses its own. */
+	private final String run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
 
 	public MultiPcSyncTest(String kind)
 	{
@@ -157,23 +160,23 @@ public class MultiPcSyncTest
 	{
 		Pc a = pc("A");
 		Pc b = pc("B");
-		String x = a.seedFuzz(11, 30, "1001");
-		String y = b.seedFuzz(12, 30, "1002");
+		String x = a.seedFuzz(11, 30, h("1001"));
+		String y = b.seedFuzz(12, 30, h("1002"));
 		a.start();
 		b.start();
 		a.awaitUpgraded(x);
 		b.awaitUpgraded(y);
-		a.login("1001", x);
-		b.login("1002", y);
+		a.login(h("1001"), x);
+		b.login(h("1002"), y);
 		settle();
 		check("upgraded and uploaded");
-		assertTrue(a.engine.isWriter("1001") && !a.engine.isWriter("1002"));
-		assertTrue(b.engine.isWriter("1002") && !b.engine.isWriter("1001"));
+		assertTrue(a.engine.isWriter(h("1001")) && !a.engine.isWriter(h("1002")));
+		assertTrue(b.engine.isWriter(h("1002")) && !b.engine.isWriter(h("1001")));
 
 		for (int round = 0; round < 6; round++)
 		{
-			a.flip("1001", 4151 + round % 2, 5, 1_500_000 + round * 1000, 1_560_000 + round * 1000);
-			b.flip("1002", 561, 1000, 120 + round, 130 + round);
+			a.flip(h("1001"), 4151 + round % 2, 5, 1_500_000 + round * 1000, 1_560_000 + round * 1000);
+			b.flip(h("1002"), 561, 1000, 120 + round, 130 + round);
 			a.tick();
 			b.tick();
 			site.advance(5_000);
@@ -191,30 +194,30 @@ public class MultiPcSyncTest
 	{
 		Pc a = pc("A");
 		Pc b = pc("B");
-		String x = a.seedFuzz(21, 30, "2001");
-		b.seedEmpty(x, "2001");
+		String x = a.seedFuzz(21, 30, h("2001"));
+		b.seedEmpty(x, h("2001"));
 		a.start();
 		b.start();
 		a.awaitUpgraded(x);
 		b.awaitUpgraded(x);
-		a.login("2001", x);
-		b.login("2001", x);
+		a.login(h("2001"), x);
+		b.login(h("2001"), x);
 		settle();
 		check("both logged in");
-		assertTrue("exactly one writer", a.engine.isWriter("2001") ^ b.engine.isWriter("2001"));
+		assertTrue("exactly one writer", a.engine.isWriter(h("2001")) ^ b.engine.isWriter(h("2001")));
 
 		for (int round = 0; round < 8; round++)
 		{
 			Pc p = round % 2 == 0 ? a : b;
 			Pc q = p == a ? b : a;
 			// a buy here, its sale on the other PC
-			long[] buy = p.offer("2001", 4151, true, 4, 1_500_000 + round * 500);
+			long[] buy = p.offer(h("2001"), 4151, true, 4, 1_500_000 + round * 500);
 			q.tick();
 			p.tick();
-			q.offer("2001", 4151, false, 4, 1_540_000 + round * 500);
+			q.offer(h("2001"), 4151, false, 4, 1_540_000 + round * 500);
 			q.tick();
 			p.tick();
-			assertFalse("never two writers", a.engine.isWriter("2001") && b.engine.isWriter("2001"));
+			assertFalse("never two writers", a.engine.isWriter(h("2001")) && b.engine.isWriter(h("2001")));
 			site.advance(10_000);
 			assertTrue(buy[0] > 0);
 		}
@@ -228,8 +231,8 @@ public class MultiPcSyncTest
 	{
 		Pc a = pc("A");
 		Pc b = pc("B");
-		String x = a.seedFuzz(31, 30, "3001");
-		b.seedEmpty(x, "3001");
+		String x = a.seedFuzz(31, 30, h("3001"));
+		b.seedEmpty(x, h("3001"));
 		a.start();
 		b.start();
 		a.awaitUpgraded(x);
@@ -238,14 +241,14 @@ public class MultiPcSyncTest
 		{
 			Pc p = turn % 2 == 0 ? a : b;
 			Pc q = p == a ? b : a;
-			p.login("3001", x);
+			p.login(h("3001"), x);
 			settle();
-			assertTrue("turn " + turn + ": the player writes", p.engine.isWriter("3001"));
-			assertFalse(q.engine.isWriter("3001"));
-			p.flip("3001", 12934, 100, 140 + turn, 150 + turn);
-			p.offer("3001", 2434, true, 50, 8_400 + turn * 10);
+			assertTrue("turn " + turn + ": the player writes", p.engine.isWriter(h("3001")));
+			assertFalse(q.engine.isWriter(h("3001")));
+			p.flip(h("3001"), 12934, 100, 140 + turn, 150 + turn);
+			p.offer(h("3001"), 2434, true, 50, 8_400 + turn * 10);
 			p.tick();
-			p.logout("3001");
+			p.logout(h("3001"));
 			settle();
 			check("after turn " + turn);
 			site.advance(60_000);
@@ -261,37 +264,37 @@ public class MultiPcSyncTest
 	{
 		Pc a = pc("A");
 		Pc b = pc("B");
-		String x = a.seedFuzz(41, 30, "4001");
-		b.seedEmpty(x, "4001");
+		String x = a.seedFuzz(41, 30, h("4001"));
+		b.seedEmpty(x, h("4001"));
 		a.start();
 		b.start();
 		a.awaitUpgraded(x);
 		b.awaitUpgraded(x);
-		a.login("4001", x);
-		b.login("4001", x);
+		a.login(h("4001"), x);
+		b.login(h("4001"), x);
 		settle();
-		assertTrue(a.engine.isWriter("4001"));
-		a.flip("4001", 4151, 3, 1_500_000, 1_550_000);
+		assertTrue(a.engine.isWriter(h("4001")));
+		a.flip(h("4001"), 4151, 3, 1_500_000, 1_550_000);
 		a.tick();
 		// unpushed: a buy and its sale, and a sale of older stock
-		a.flip("4001", 12934, 200, 140, 152);
-		a.offer("4001", 2434, false, 10, 8_700);
+		a.flip(h("4001"), 12934, 200, 140, 152);
+		a.offer(h("4001"), 2434, false, 10, 8_700);
 		a.crash();
-		b.offer("4001", 12934, true, 300, 139);
+		b.offer(h("4001"), 12934, true, 300, 139);
 		b.tick();
-		assertFalse("the lease isn't expired yet", b.engine.isWriter("4001"));
+		assertFalse("the lease isn't expired yet", b.engine.isWriter(h("4001")));
 		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
 		settle();
-		assertTrue("B took over", b.engine.isWriter("4001"));
-		b.offer("4001", 12934, false, 300, 150);
+		assertTrue("B took over", b.engine.isWriter(h("4001")));
+		b.offer(h("4001"), 12934, false, 300, 150);
 		settle();
 		check("after the takeover");
 
 		a.restart();
-		a.login("4001", x);
+		a.login(h("4001"), x);
 		settle();
 		check("the crashed PC is back");
-		assertFalse(a.engine.isWriter("4001") && b.engine.isWriter("4001"));
+		assertFalse(a.engine.isWriter(h("4001")) && b.engine.isWriter(h("4001")));
 	}
 
 	/**
@@ -304,21 +307,21 @@ public class MultiPcSyncTest
 	{
 		Pc a = pc("A");
 		Pc b = pc("B");
-		String x = a.seedFuzz(51, 30, "5001");
-		b.seedEmpty(x, "5001");
+		String x = a.seedFuzz(51, 30, h("5001"));
+		b.seedEmpty(x, h("5001"));
 		a.start();
 		b.start();
 		a.awaitUpgraded(x);
 		b.awaitUpgraded(x);
-		a.login("5001", x);
-		b.login("5001", x);
+		a.login(h("5001"), x);
+		b.login(h("5001"), x);
 		settle();
 		// the lease stays with A; B goes offline and trades for 20 minutes
 		b.net.offline = true;
 		for (int i = 0; i < 4; i++)
 		{
-			b.flip("5001", 4151, 2, 1_500_000 + i * 100, 1_530_000 + i * 100);
-			a.flip("5001", 561, 500, 118 + i, 125 + i);
+			b.flip(h("5001"), 4151, 2, 1_500_000 + i * 100, 1_530_000 + i * 100);
+			a.flip(h("5001"), 561, 500, 118 + i, 125 + i);
 			a.tick();
 			b.tick();
 			site.advance(5 * 60_000);
@@ -330,21 +333,21 @@ public class MultiPcSyncTest
 		check("B back while A held the lease");
 
 		// now A stops playing it; B goes offline again and trades alone
-		a.logout("5001");
+		a.logout(h("5001"));
 		settle();
 		b.net.offline = true;
 		for (int i = 0; i < 3; i++)
 		{
-			b.flip("5001", 12934, 150, 141 + i, 149 + i);
+			b.flip(h("5001"), 12934, 150, 141 + i, 149 + i);
 			b.tick();
 			site.advance(5 * 60_000);
 		}
-		b.offer("5001", 2434, true, 40, 8_350);
+		b.offer(h("5001"), 2434, true, 40, 8_350);
 		b.tick();
 		assertTrue(b.engine.isLocal());
 		b.net.offline = false;
 		settle();
-		assertTrue("B writes it now", b.engine.isWriter("5001"));
+		assertTrue("B writes it now", b.engine.isWriter(h("5001")));
 		check("B back alone");
 	}
 
@@ -360,8 +363,15 @@ public class MultiPcSyncTest
 		Pc a = pc("A");
 		a.copyCorpus(name);
 		a.start();
-		a.awaitWaiting(name);
-		a.login("6001", name);
+		MigrationStatus st = a.await(name + ".json", x -> x.getState() == MigrationStatus.State.WAITING
+			|| x.getState() == MigrationStatus.State.WIZARD);
+		if (st.getState() == MigrationStatus.State.WIZARD)
+		{
+			// a large gap with 1.x: recalculate everything (the wizard's recommendation)
+			a.rt.apply(name + ".json", MigrationMode.RECALC, Collections.emptyMap());
+			a.awaitWaiting(name);
+		}
+		a.login(h("6001"), name);
 		a.awaitUpgraded(name);
 		long t0 = System.nanoTime();
 		settle();
@@ -403,7 +413,7 @@ public class MultiPcSyncTest
 		long v1 = s.getPreview().getV1AllTime();
 		a.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, Collections.emptyMap());
 		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
-		a.login("7001", "TakinaInoue");
+		a.login(h("7001"), "TakinaInoue");
 		s = a.awaitUpgraded("TakinaInoue");
 		assertEquals(MigrationMode.HYBRID, s.getMode());
 		assertEquals(v1, s.getV2AllTime());
@@ -411,7 +421,7 @@ public class MultiPcSyncTest
 		// B upgrades its empty 1.x file later: its account record is newer and has no cutover
 		site.advance(60_000);
 		Pc b = pc("B");
-		b.seedEmpty("TakinaInoue", "7001");
+		b.seedEmpty("TakinaInoue", h("7001"));
 		b.start();
 		b.awaitUpgraded("TakinaInoue");
 		settle();
@@ -424,11 +434,11 @@ public class MultiPcSyncTest
 		for (Pc p : Arrays.asList(a, b, c))
 		{
 			assertEquals(p + " shows 1.x's all-time profit", v1,
-				p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton("7001")).join().getTotal().getProfit());
+				p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(h("7001"))).join().getTotal().getProfit());
 		}
 		// and the freeze holds on the PC whose 1.x file was empty
-		b.login("7001", "TakinaInoue");
-		b.flip("7001", 4151, 1, 1_400_000, 1_450_000);
+		b.login(h("7001"), "TakinaInoue");
+		b.flip(h("7001"), 4151, 1, 1_400_000, 1_450_000);
 		settle();
 		check("after a trade on B");
 	}
@@ -439,37 +449,37 @@ public class MultiPcSyncTest
 	{
 		Pc a = pc("A");
 		Pc b = pc("B");
-		String x = a.seedFuzz(81, 20, "8001");
-		b.seedEmpty(x, "8001");
+		String x = a.seedFuzz(81, 20, h("8001"));
+		b.seedEmpty(x, h("8001"));
 		a.start();
 		b.start();
 		a.awaitUpgraded(x);
 		b.awaitUpgraded(x);
-		a.login("8001", x);
+		a.login(h("8001"), x);
 		settle();
-		assertTrue(a.engine.isWriter("8001"));
-		String buy = a.offer("8001", 4151, true, 10, 1_500_000)[1] == 0 ? null : a.lastTrade;
-		a.offer("8001", 4151, false, 4, 1_560_000);
+		assertTrue(a.engine.isWriter(h("8001")));
+		String buy = a.offer(h("8001"), 4151, true, 10, 1_500_000)[1] == 0 ? null : a.lastTrade;
+		a.offer(h("8001"), 4151, false, 4, 1_560_000);
 		String sale = a.lastTrade;
-		a.offer("8001", 12934, true, 500, 140);
+		a.offer(h("8001"), 12934, true, 500, 140);
 		settle();
 		check("trades in");
 
 		// B (not the writer) deletes the sale: the writer voids its flip and matches again
-		DecisionRecord del = decision("8001", DecisionOp.DELETE_TRADE).tradeId(sale).build();
-		b.rt.engine().apply("8001", del, 4151).join();
+		DecisionRecord del = decision(h("8001"), DecisionOp.DELETE_TRADE).tradeId(sale).build();
+		b.rt.engine().apply(h("8001"), del, 4151).join();
 		settle();
 		check("B deleted a sale");
 		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().startsWith(sale))));
 
 		// A undoes it
-		a.rt.engine().apply("8001", del.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), 4151).join();
+		a.rt.engine().apply(h("8001"), del.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), 4151).join();
 		settle();
 		check("A undid it");
 
 		// B answers Unresolved: the 500 bought are kept (moved to personal)
 		Ledger.OpenUnits lot = null;
-		LedgerPosition p = b.rt.snapshot().position("8001", 12934);
+		LedgerPosition p = b.rt.snapshot().position(h("8001"), 12934);
 		if (p != null)
 		{
 			for (Ledger.OpenUnits u : p.getOpenLots())
@@ -478,18 +488,18 @@ public class MultiPcSyncTest
 			}
 		}
 		assertTrue("B sees the open lot", lot != null);
-		DecisionRecord move = Guesses.move("8001", 12934, lot.ref, lot.from, lot.to, Pool.PERSONAL, site.now()).toBuilder()
+		DecisionRecord move = Guesses.move(h("8001"), 12934, lot.ref, lot.from, lot.to, Pool.PERSONAL, site.now()).toBuilder()
 			.id(UUID.randomUUID().toString()).type(DecisionType.EDIT).origin(Origin.USER).build();
-		b.rt.engine().apply("8001", move, 12934).join();
+		b.rt.engine().apply(h("8001"), move, 12934).join();
 		settle();
 		check("B moved units to personal");
 
 		// A deletes the buy; then B logs in and plays (the lease moves to B)
-		a.rt.engine().apply("8001", decision("8001", DecisionOp.DELETE_TRADE).tradeId(buy).build(), 4151).join();
-		a.logout("8001");
+		a.rt.engine().apply(h("8001"), decision(h("8001"), DecisionOp.DELETE_TRADE).tradeId(buy).build(), 4151).join();
+		a.logout(h("8001"));
 		settle();
-		b.login("8001", x);
-		b.flip("8001", 561, 1000, 119, 127);
+		b.login(h("8001"), x);
+		b.flip(h("8001"), 561, 1000, 119, 127);
 		settle();
 		check("A deleted a buy, B plays");
 	}
@@ -500,59 +510,59 @@ public class MultiPcSyncTest
 	{
 		Pc a = pc("A");
 		Pc b = pc("B");
-		String x = a.seedFuzz(91, 30, "9001");
-		b.seedEmpty(x, "9001");
+		String x = a.seedFuzz(91, 30, h("9001"));
+		b.seedEmpty(x, h("9001"));
 		a.start();
 		b.start();
 		a.awaitUpgraded(x);
 		b.awaitUpgraded(x);
-		a.login("9001", x);
+		a.login(h("9001"), x);
 		settle();
-		a.flip("9001", 4151, 2, 1_500_000, 1_560_000);
-		a.flip("9001", 12934, 100, 140, 149);
+		a.flip(h("9001"), 4151, 2, 1_500_000, 1_560_000);
+		a.flip(h("9001"), 12934, 100, 140, 149);
 		// the next push reaches the site, its answer doesn't; then the PC crashes
 		a.net.loseNextPushAnswer = true;
 		a.tick();
 		a.crash();
 		a.restart();
-		a.login("9001", x);
+		a.login(h("9001"), x);
 		settle();
 		check("restarted after a lost push answer");
 
 		// a stop while offline: the last push and the release fail, the lease stays until it expires, then B takes over
-		a.flip("9001", 2434, 30, 8_400, 8_600);
+		a.flip(h("9001"), 2434, 30, 8_400, 8_600);
 		a.net.offline = true;
 		a.stop();
-		b.login("9001", x);
+		b.login(h("9001"), x);
 		b.tick();
-		assertFalse(b.engine.isWriter("9001"));
+		assertFalse(b.engine.isWriter(h("9001")));
 		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
 		settle();
-		assertTrue(b.engine.isWriter("9001"));
+		assertTrue(b.engine.isWriter(h("9001")));
 		a.net.offline = false;
 		a.restart();
 		settle();
 		check("A came back after a failed last push");
 
 		// a stop whose last push fails but whose release goes through: B writes at once, A's offers go up at its restart
-		a.login("9001", x);
-		a.offer("9001", 2434, true, 20, 8_300);
+		a.login(h("9001"), x);
+		a.offer(h("9001"), 2434, true, 20, 8_300);
 		a.net.failPushes = true;
 		a.stop();
 		a.net.failPushes = false;
-		b.offer("9001", 2434, false, 20, 8_650);
+		b.offer(h("9001"), 2434, false, 20, 8_650);
 		settle();
-		assertTrue(b.engine.isWriter("9001"));
+		assertTrue(b.engine.isWriter(h("9001")));
 		a.restart();
 		settle();
 		check("A came back after its last push failed");
 
 		// a clean stop: the last push and the release go through, B takes over at once
-		b.flip("9001", 561, 700, 118, 126);
+		b.flip(h("9001"), 561, 700, 118, 126);
 		b.stop();
-		a.login("9001", x);
+		a.login(h("9001"), x);
 		settle();
-		assertTrue("released at stop: A writes at once", a.engine.isWriter("9001"));
+		assertTrue("released at stop: A writes at once", a.engine.isWriter(h("9001")));
 		b.restart();
 		settle();
 		check("clean stop");
@@ -609,7 +619,16 @@ public class MultiPcSyncTest
 			}
 			if (!s.liveJson.equals(l.liveJson))
 			{
-				fail(when + ": " + p + " transactions differ from the site's\n" + diff(s.liveJson, l.liveJson));
+				Set<String> odd = new TreeSet<>();
+				for (String t : union(s.liveJson.keySet(), l.liveJson.keySet()))
+				{
+					if (!java.util.Objects.equals(s.liveJson.get(t), l.liveJson.get(t)))
+					{
+						odd.add(t);
+					}
+				}
+				fail(when + ": " + p + " transactions differ from the site's" + NL + diff(s.liveJson, l.liveJson) + NL
+					+ p.dump(s.accounts, odd) + NL + "lease refusals " + leaseRefusals);
 			}
 			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
 			String v = p.view(s.accounts);
@@ -823,7 +842,8 @@ public class MultiPcSyncTest
 
 		String seedFuzz(long seed, int trades, String hash) throws IOException
 		{
-			V1FuzzGenerator.Result r = V1FuzzGenerator.generate(seed, trades);
+			// trade ids are global on the site: each real run has its own
+			V1FuzzGenerator.Result r = V1FuzzGenerator.generate("real".equals(kind) ? seed * 1_000_003L + Long.parseLong(run) : seed, trades);
 			JsonObject file = new JsonParser().parse(r.json).getAsJsonObject();
 			file.addProperty("accountId", hash);
 			file.addProperty("lastModifiedAt", 1_700_000_000_000L + seed);
@@ -1156,7 +1176,9 @@ public class MultiPcSyncTest
 					rt.profile().account(a).loadAll(en ->
 					{
 						LedgerRecord r = en.getRecord();
-						String t = r instanceof FillRecord ? ((FillRecord) r).getTradeId() : r instanceof TradeRecord ? ((TradeRecord) r).getId() : null;
+						String t = r instanceof FillRecord ? ((FillRecord) r).getTradeId() : r instanceof TradeRecord ? ((TradeRecord) r).getId()
+							: r instanceof TransactionRecord ? ((TransactionRecord) r).getId()
+							: r instanceof VoidRecord ? ((VoidRecord) r).getTransactionId() : null;
 						if ((t != null && trades.contains(t)) || r instanceof AccountRecord)
 						{
 							b.append("  ").append(Long.toHexString(en.getPosition())).append(" @").append(en.getArrivedAt())
@@ -1207,6 +1229,12 @@ public class MultiPcSyncTest
 			}
 			Thread.sleep(20);
 		}
+	}
+
+	/** The account id of this run for a scenario's account number. */
+	private String h(String n)
+	{
+		return run + n;
 	}
 
 	private DecisionRecord.DecisionRecordBuilder decision(String account, DecisionOp op)
@@ -1298,6 +1326,10 @@ public class MultiPcSyncTest
 			for (int i = 0; i < r.getResults().size(); i++)
 			{
 				SyncResult x = r.getResults().get(i);
+				if (!x.isAccepted() && LEASE_CODES.contains(x.code()))
+				{
+					leaseRefusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));
+				}
 				if (!x.isAccepted() && !LEASE_CODES.contains(x.code()))
 				{
 					refusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));

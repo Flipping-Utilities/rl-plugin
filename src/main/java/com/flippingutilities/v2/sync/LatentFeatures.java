@@ -8,18 +8,12 @@ package com.flippingutilities.v2.sync;
 public final class LatentFeatures
 {
 	/**
-	 * Ledger sync v2 (/api/sync/v2). Blocked by:
-	 * <ul>
-	 * <li>no pull-before-match: both PCs match live fills and push automatic results (LedgerSync's writer flag is
-	 * status only);</li>
-	 * <li>the pull cursor advances past records it skipped (accounts not open, or read-only, on this PC);</li>
-	 * <li>rejected pushes are acknowledged, so they are never sent again;</li>
-	 * <li>the final push and lease release are lost at stop (RejectedExecutionException);</li>
-	 * <li>appendRemote drops legacy (v1) results from another device (L2);</li>
-	 * <li>positions aren't arrival-ordered, so the push and hash cursors skip lines appended to an older month (M4).</li>
-	 * </ul>
+	 * Ledger sync v2 (/api/sync/v2). Its six blockers are fixed (docs/v2/sync.md): follower accounts and
+	 * pull-before-match in the engine, held records pulled again, rejected lines retried, the last push and lease
+	 * release at stop, legacy results kept (L2), per-month push cursors (M4); MultiPcSyncTest passes against the real
+	 * site handler. Still behind the hidden {@code syncV2} setting, off by default.
 	 */
-	public static final boolean SYNC_V2_READY = false;
+	public static final boolean SYNC_V2_READY = true;
 
 	/**
 	 * 2.0 account groups (shared books between accounts). Blocked by: joining a group voids frozen v1 legacy results

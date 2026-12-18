@@ -700,8 +700,8 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "syncV2",
 		name = "Sync the 2.0 ledger",
-		description = "Sync the 2.0 ledger with osrs.cloud (/api/sync/v2) instead of only the 1.x trades. Off until the"
-			+ " follower mode lands",
+		description = "Sync the 2.0 ledger with osrs.cloud (/api/sync/v2) instead of only the 1.x trades: every PC"
+			+ " shares the history; the PC playing an account writes its results",
 		hidden = true
 	)
 	default boolean syncV2()
