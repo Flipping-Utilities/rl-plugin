@@ -589,6 +589,8 @@ public class EngineReviewRegressionTest
 		lines.add(StoredRecord.of(T + 3 * H, new int[0], TransactionRecord.builder().id("L2").account(A).type(TxKind.FLIP)
 			.method(Method.LEGACY).provenance("legacy@1").cost(1L).proceeds(100L).tax(0).profit(99L).closedAt(T + 2 * H).build()));
 		List<StoredRecord> j = e.appendRemote(A, lines).join();
+		// journaled as pulled; the pull's end settles what they touch
+		e.settleRemote().join();
 		long legacy = j.stream().filter(s -> s.getRecord() instanceof TransactionRecord
 			&& ((TransactionRecord) s.getRecord()).getMethod() == Method.LEGACY).count();
 		assertEquals(2, legacy);

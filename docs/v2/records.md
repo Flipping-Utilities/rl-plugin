@@ -615,7 +615,9 @@ All additive (schema version stays 1), except the schema 2 entry below.
 - **`acct.fz` (W2, for W3's hybrid migration)**: freeze cutover, epoch ms. Outflows of the account ordered before it
   keep their v1 result and are never matched by the engine, nor listed as missing buys; inflow units the legacy
   results don't use stay open and fund later sales in FIFO order. Changing or removing `fz` is a recalculation of the
-  account (previewable like any rematch). Without `fz` an account is fully v2.
+  account (previewable like any rematch). Without `fz` an account is fully v2. `fz` is sticky: an `acct` record
+  without it keeps the cutover an earlier one set (sync v2: another PC's upgrade of an empty 1.x file writes such a
+  record; the site keeps it the same way). Removing it is `fz: 0`.
 - **Legacy results are journal input (W2/W3)**: the migration journals `x` lines with `m: legacy` (`pv: legacy@1`)
   after the converted facts and before live matching uses their units. The engine replays them: their legs' units are
   used for good (no rematch releases them) and their totals are v1's (not checked against leg shares). A legacy `x`
