@@ -65,6 +65,48 @@ public class MigrationCorpusTest
 	}
 
 	/**
+	 * Answers at upgrade time (W4): each corpus file recalculated with "used up", then "keep as stock", for the items
+	 * bought over a year ago never sold. Same invariants as every upgrade (the kept derivation == the journal alone, no
+	 * repair, one plain ledger's profit), and what the answer adds to the upgrade is printed.
+	 */
+	/** The upgrade-time answer's own time, on any corpus file (Novitas, used up: ~4.6 s alone; 35 to 59 s before). */
+	static final long OLD_STOCK_CAP_MS = 10_000;
+
+	@Test
+	public void everyFileWithTheOldStockAnswer() throws Exception
+	{
+		MigrationCorpus.assumePresent();
+		String only = System.getProperty("w3.only", System.getenv("W3_ONLY"));
+		List<String> names = new java.util.ArrayList<>(MigrationCorpus.ACCOUNTS);
+		Collections.reverse(names);
+		for (String name : names)
+		{
+			if (only != null && !only.equals(name))
+			{
+				continue;
+			}
+			for (OldStock.Answer a : new OldStock.Answer[]{OldStock.Answer.USED, OldStock.Answer.KEEP})
+			{
+				Map<String, Long> out = run(MigrationCorpus.rootWith(name), name, MigrationMode.RECALC, a);
+				long[] pinned = RECALC.get(name);
+				if (a == OldStock.Answer.KEEP && pinned != null)
+				{
+					assertEquals(name + ": keeping old stock changes no profit", pinned[0], (long) out.get("v2"));
+				}
+				if (a == OldStock.Answer.USED && pinned != null)
+				{
+					assertTrue(name + ": used up is a loss", out.get("v2") <= pinned[0]);
+				}
+				// written on each component's ledger as the first derivation replays it (no second read or replay): a few
+				// seconds even on the largest history, where it answers 1,411 items (~4.6 s for used up, ~0.7 s for keep,
+				// measured by the engine from the first item asked to the last line journaled)
+				assertTrue(name + " " + a + ": the answer adds a few seconds to the upgrade: " + out.get("oldStockMs") + " ms",
+					out.get("oldStockMs") <= OLD_STOCK_CAP_MS);
+			}
+		}
+	}
+
+	/**
 	 * The fuzz part: generated 1.x files with every quirk the generator knows (duplicates, partial offers, cancels,
 	 * recipe flips, stale data...) convert in every mode under the same invariants. No corpus needed.
 	 */
@@ -93,6 +135,11 @@ public class MigrationCorpusTest
 
 	static Map<String, Long> run(Path root, String name, MigrationMode mode) throws Exception
 	{
+		return run(root, name, mode, OldStock.Answer.LATER);
+	}
+
+	static Map<String, Long> run(Path root, String name, MigrationMode mode, OldStock.Answer oldStock) throws Exception
+	{
 		Path v1 = root.resolve(name + ".json");
 		byte[] before = sha(v1);
 		long mtime = Files.getLastModifiedTime(v1).toMillis();
@@ -110,7 +157,12 @@ public class MigrationCorpusTest
 					.ifPresent(it -> carry.put(it, new MigrationBuild.CarryIn(b.unsoldQty(it), Pool.MERCH)));
 			}
 			Migrator.Outcome o = Migrator.migrate(profile, name + ".json", hash, name, "osrs", mode, carry, CUTOVER,
-				RuneLiteAPI.GSON, base, false);
+				RuneLiteAPI.GSON, base, false, null, true, oldStock);
+			com.google.gson.JsonObject mig = profile.account(hash).state().section("migration");
+			long oldItems = mig.has(Migrator.OLD_STOCK_ITEMS) ? mig.get(Migrator.OLD_STOCK_ITEMS).getAsLong() : 0;
+			long oldMs = mig.has(Migrator.OLD_STOCK_MS) ? mig.get(Migrator.OLD_STOCK_MS).getAsLong() : 0;
+			out.put("oldStockItems", oldItems);
+			out.put("oldStockMs", oldMs);
 			assertEquals(name + " " + mode + ": nothing invalid", 0, o.build.invalid);
 
 			JournalLedgerStore store = new JournalLedgerStore(profile);
@@ -176,7 +228,7 @@ public class MigrationCorpusTest
 			again.close();
 
 			long[] pinned = RECALC.get(name);
-			if (mode == MigrationMode.RECALC && pinned != null && !name.startsWith("Fuzz"))
+			if (mode == MigrationMode.RECALC && pinned != null && !name.startsWith("Fuzz") && oldStock == OldStock.Answer.LATER)
 			{
 				assertEquals(name + ": recalculated all time", pinned[0], v2);
 				long missing = 0;
@@ -196,9 +248,11 @@ public class MigrationCorpusTest
 					b.getAllTime(), v2);
 			}
 			System.out.printf("migrate %-12s %-11s v1 %,18d  v2 %,18d  build %s  convert+build %,d ms, engine open %,d ms,"
-					+ " %,d journal lines, refused choices %d (engine %d)%n", name, mode.wire(), b.getAllTime(), v2, summary(o.build), o.millis, openMs, lines[0], refused[0], skipped);
+					+ " %,d journal lines, refused choices %d (engine %d)%s%n", name, mode.wire(), b.getAllTime(), v2, summary(o.build), o.millis, openMs, lines[0], refused[0], skipped,
+				oldStock == OldStock.Answer.LATER ? "" : String.format(", old stock %s: %,d items in %,d ms", oldStock, oldItems, oldMs));
 			out.put("v1", b.getAllTime());
 			out.put("v2", v2);
+			out.put("millis", o.millis);
 		}
 		assertTrue(name + " " + mode + ": v1 file byte-identical", MessageDigest.isEqual(before, sha(v1)));
 		assertEquals(name + " " + mode + ": v1 mtime unchanged", mtime, Files.getLastModifiedTime(v1).toMillis());

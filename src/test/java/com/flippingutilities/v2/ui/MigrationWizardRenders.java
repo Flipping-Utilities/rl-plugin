@@ -1,0 +1,115 @@
+package com.flippingutilities.v2.ui;
+
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationPreview;
+import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.migration.OldStock;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Consumer;
+import javax.imageio.ImageIO;
+import javax.swing.JScrollPane;
+import javax.swing.SwingUtilities;
+import net.runelite.client.ui.laf.RuneLiteLAF;
+
+/**
+ * The upgrade window's preview step with the old-stock answer (W4: answers at upgrade time), on a synthetic large
+ * history: {@code ./gradlew renderMigration}.
+ */
+public final class MigrationWizardRenders
+{
+	static final int WIDTH = 285;
+
+	static MigrationStatus status()
+	{
+		MigrationPreview p0 = MigrationWizardTest.wizard(1_900_000_000L, 2_600_000_000L).getPreview();
+		MigrationPreview p = new MigrationPreview(p0.getComputedAt(), 179_000, p0.getV1AllTime(), p0.getV2AllTime(),
+			java.util.Arrays.asList(new MigrationPreview.Row("All time", 1_900_000_000L, 2_600_000_000L),
+				new MigrationPreview.Row("Last 90 days", 210_000_000L, 240_000_000L),
+				new MigrationPreview.Row("Last 30 days", 64_000_000L, 71_000_000L), new MigrationPreview.Row("Flips", 88_000, 91_500)),
+			p0.getBiggest(), 412, 1_250, 37, p0.getUnsold(), "sha", new OldStock.Summary(1_062, 2_400_000, 2_200_000_000L,
+				new long[]{p0.getComputedAt() - 900 * 86_400_000L, p0.getComputedAt() - 400 * 86_400_000L},
+				new long[]{1_500_000_000L, 700_000_000L}));
+		return MigrationStatus.queued("987", "Big", MigrationWizardTest.FILE).wizard(p);
+	}
+
+	static Map<String, Consumer<MigrationWizard>> states()
+	{
+		Map<String, Consumer<MigrationWizard>> s = new LinkedHashMap<>();
+		s.put("w4-14-upgrade-old-stock-later", w -> w.goTo(MigrationWizard.TEST_STEP_PREVIEW));
+		s.put("w4-15-upgrade-old-stock-used-up", w ->
+		{
+			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+			w.answerOldStock(OldStock.Answer.USED);
+		});
+		s.put("w4-16-upgrade-old-stock-keep", w ->
+		{
+			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+			w.answerOldStock(OldStock.Answer.KEEP);
+		});
+		s.put("w4-17-upgrade-keep-past-no-row", w ->
+		{
+			w.choose(MigrationMode.HYBRID);
+			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+		});
+		return s;
+	}
+
+	public static void main(String[] args) throws Exception
+	{
+		System.setProperty("java.awt.headless", "true");
+		File out = new File(args.length == 0 ? "docs/v2/renders/w4" : args[0]);
+		out.mkdirs();
+		SwingUtilities.invokeAndWait(RuneLiteLAF::setup);
+		for (Map.Entry<String, Consumer<MigrationWizard>> state : states().entrySet())
+		{
+			BufferedImage[] img = new BufferedImage[1];
+			SwingUtilities.invokeAndWait(() ->
+			{
+				MigrationWizardTest.Model m = new MigrationWizardTest.Model();
+				m.statuses.put(MigrationWizardTest.FILE, status());
+				MigrationWizard w = new MigrationWizard(m, id -> id == 4151 ? "Abyssal whip" : "Item " + id);
+				w.open(MigrationWizardTest.FILE);
+				state.getValue().accept(w);
+				img[0] = render(w);
+			});
+			ImageIO.write(img[0], "png", new File(out, state.getKey() + ".png"));
+		}
+		System.out.println("wrote " + out.getAbsolutePath());
+		System.exit(0);
+	}
+
+	private static BufferedImage render(MigrationWizard w)
+	{
+		int height = 400;
+		for (int pass = 0; pass < 3; pass++)
+		{
+			JScrollPane scroll = (JScrollPane) w.getComponent(0);
+			height = Math.max(400, scroll.getViewport().getView().getPreferredSize().height + 4);
+			w.setSize(WIDTH, height);
+			layout(w);
+		}
+		BufferedImage img = new BufferedImage(WIDTH, height, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = img.createGraphics();
+		w.printAll(g);
+		g.dispose();
+		return img;
+	}
+
+	private static void layout(Component c)
+	{
+		c.doLayout();
+		if (c instanceof Container)
+		{
+			for (Component k : ((Container) c).getComponents())
+			{
+				layout(k);
+			}
+		}
+	}
+}

@@ -851,8 +851,19 @@ public final class Detectors
 		List<Choice> choices = new ArrayList<>();
 		choices.add(moveChoice("invest", "Investments", "hold long term", account, item, lots, ranges, Pool.MERCH, qty, name));
 		choices.add(moveChoice("kept-pool", "Kept", "I use it", account, item, lots, ranges, Pool.PERSONAL, qty, name));
-		choices.add(writeoffChoice("used", "Used up", "counts as an expense", account, item, lots, ranges, WriteoffMode.LOSS, "consumed",
-			costKnown ? -cost : null, Rule.builder().when(Rule.Predicate.builder().item(item).buy(true).account(account).build())
+		// old stock from before 2.0 used up: the loss dated at the item's last 1.x trade, as the upgrade's answer does
+		long[] usedAt = new long[lots.size()];
+		for (int i = 0; i < lots.size(); i++)
+		{
+			usedAt[i] = legacyLot(account, lots.get(i)) ? Guesses.usedUpAt(lots.get(i), p.getLastFactAt(), legacyUntil.get(account)) : 0;
+		}
+		boolean dated = false;
+		for (long t : usedAt)
+		{
+			dated |= t > 0;
+		}
+		choices.add(writeoffChoice("used", "Used up", dated ? "an expense at its last 1.x trade" : "counts as an expense", account, item, lots,
+			ranges, WriteoffMode.LOSS, "consumed", usedAt, costKnown ? -cost : null, Rule.builder().when(Rule.Predicate.builder().item(item).buy(true).account(account).build())
 				.policy(PolicyType.CONSUMED).build(), "Future " + name + " buys are used up"));
 		choices.add(writeoffChoice("gone-loss", "Mark as gone: count as a loss", "dropped, died, lost to a scam", account, item, lots,
 			ranges, WriteoffMode.LOSS, "gone", costKnown ? -cost : null, null, null));
@@ -896,10 +907,18 @@ public final class Detectors
 	private Choice writeoffChoice(String id, String label, String note, String account, int item, List<Ledger.OpenUnits> lots,
 		List<long[]> ranges, WriteoffMode mode, String why, Long effect, Rule rule, String ruleText)
 	{
+		return writeoffChoice(id, label, note, account, item, lots, ranges, mode, why, null, effect, rule, ruleText);
+	}
+
+	/** @param at each lot's write-off time (0 = when answered), or null */
+	private Choice writeoffChoice(String id, String label, String note, String account, int item, List<Ledger.OpenUnits> lots,
+		List<long[]> ranges, WriteoffMode mode, String why, long[] at, Long effect, Rule rule, String ruleText)
+	{
 		List<LedgerRecord> recs = new ArrayList<>();
 		for (int i = 0; i < lots.size(); i++)
 		{
-			recs.add(Guesses.writeoff(account, item, lots.get(i).ref, ranges.get(i)[0], ranges.get(i)[1], mode, why));
+			recs.add(Guesses.writeoff(account, item, lots.get(i).ref, ranges.get(i)[0], ranges.get(i)[1], mode, why,
+				at == null ? 0 : at[i]));
 		}
 		return Choice.builder().id(id).label(label).effect(note + (effect == null || effect == 0 ? "" : UiFormat.DOT + "profit "
 				+ UiFormat.signedGp(effect))).profitDelta(effect).account(account).records(recs).items(new int[]{item}).rule(rule)

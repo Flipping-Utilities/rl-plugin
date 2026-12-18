@@ -4,6 +4,7 @@ import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.Pool;
 import java.util.Arrays;
 import java.util.Collections;
@@ -27,6 +28,7 @@ public class MigrationWizardTest
 		String appliedFile;
 		MigrationMode appliedMode;
 		Map<Integer, MigrationBuild.CarryIn> appliedCarry;
+		OldStock.Answer appliedOldStock;
 		long version = 1;
 
 		@Override
@@ -41,6 +43,13 @@ public class MigrationWizardTest
 			appliedFile = file;
 			appliedMode = mode;
 			appliedCarry = carryIn;
+		}
+
+		@Override
+		public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, OldStock.Answer oldStock)
+		{
+			apply(file, mode, carryIn);
+			appliedOldStock = oldStock;
 		}
 
 		@Override
@@ -62,7 +71,7 @@ public class MigrationWizardTest
 				new MigrationPreview.Row("Last 30 days", 5, 6), new MigrationPreview.Row("Flips", 900, 880)),
 			Collections.singletonList(new MigrationPreview.ItemChange(4151, 1_000_000, 400_000)), 0, 3, 1,
 			Arrays.asList(new MigrationPreview.Unsold(4151, 2, 3_000_000, 0), new MigrationPreview.Unsold(11802, 1, 9_000_000, 0)),
-			"sha");
+			"sha", null);
 		return MigrationStatus.queued("987", "Big", FILE).wizard(p);
 	}
 
@@ -135,7 +144,7 @@ public class MigrationWizardTest
 		MigrationStatus base = wizard(1_000_000_000L, 1_050_000_000L);
 		MigrationPreview p0 = base.getPreview();
 		MigrationPreview p = new MigrationPreview(p0.getComputedAt(), p0.getOrders(), p0.getV1AllTime(), p0.getV2AllTime(),
-			p0.getPeriods(), p0.getBiggest(), p0.getMoreItems(), p0.getMissingBuyQty(), p0.getMissingBuyItems(), unsold, "sha");
+			p0.getPeriods(), p0.getBiggest(), p0.getMoreItems(), p0.getMissingBuyQty(), p0.getMissingBuyItems(), unsold, "sha", null);
 		Model m = new Model();
 		m.statuses.put(FILE, MigrationStatus.queued("987", "Big", FILE).wizard(p));
 		MigrationWizard w = new MigrationWizard(m, id -> "Item " + id);
@@ -155,6 +164,45 @@ public class MigrationWizardTest
 		assertTrue(all, all.contains("2 items"));
 		w.applyNow();
 		assertEquals(new java.util.HashSet<>(Arrays.asList(1000, 1074)), m.appliedCarry.keySet());
+	}
+
+	@Test
+	public void oldStockIsOneOptionalAnswerThatMovesThePreview()
+	{
+		MigrationPreview p0 = wizard(1_000_000_000L, 1_400_000_000L).getPreview();
+		MigrationPreview p = new MigrationPreview(p0.getComputedAt(), p0.getOrders(), p0.getV1AllTime(), p0.getV2AllTime(),
+			p0.getPeriods(), p0.getBiggest(), p0.getMoreItems(), p0.getMissingBuyQty(), p0.getMissingBuyItems(), p0.getUnsold(),
+			"sha", new OldStock.Summary(1_062, 50_000, 300_000_000L));
+		Model m = new Model();
+		m.statuses.put(FILE, MigrationStatus.queued("987", "Big", FILE).wizard(p));
+		MigrationWizard w = new MigrationWizard(m, id -> null);
+		w.open(FILE);
+		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+		String later = all(w.texts());
+		assertTrue(later, later.contains("Bought over a year ago, never sold"));
+		assertTrue(later, later.contains("1,062 items"));
+		assertTrue("decide later by default: " + later, later.contains("They wait in Unresolved › Older than 2.0."));
+		assertTrue(later, later.contains(UiFormat.gp(1_400_000_000L)));
+
+		w.answerOldStock(OldStock.Answer.USED);
+		String used = all(w.texts());
+		assertTrue("used up is a loss in all time: " + used, used.contains(UiFormat.gp(1_100_000_000L)));
+		assertFalse("dated when bought, not today: recent periods don't move: " + used, used.contains(UiFormat.gp(12 - 300_000_000L)));
+		assertTrue(used, used.contains("Counted as a loss of " + UiFormat.gp(300_000_000L) + " at each item's last trade."));
+		w.answerOldStock(OldStock.Answer.KEEP);
+		String keep = all(w.texts());
+		assertTrue(keep, keep.contains(UiFormat.gp(1_400_000_000L)));
+		w.applyNow();
+		assertEquals(MigrationMode.RECALC, m.appliedMode);
+		assertEquals(OldStock.Answer.KEEP, m.appliedOldStock);
+
+		// keep the past: the past isn't recalculated, the carry-in step covers old buys instead
+		w.open(FILE);
+		w.choose(MigrationMode.HYBRID);
+		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+		assertFalse(all(w.texts()).contains("Bought over a year ago"));
+		w.applyNow();
+		assertEquals(OldStock.Answer.LATER, m.appliedOldStock);
 	}
 
 	@Test

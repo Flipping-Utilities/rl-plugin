@@ -32,13 +32,22 @@ public class MigrationMemoryTest
 			assertTrue(line, line != null && line.startsWith("PROBE Novitas"));
 			System.out.println("[memory] " + line);
 		}
+		// the old-stock answer is written as the first derivation goes, its lines held until every component is derived
+		String line = probe("Novitas", MigrationMode.RECALC, OldStock.Answer.USED);
+		assertTrue(line, line != null && line.startsWith("PROBE Novitas"));
+		System.out.println("[memory] " + line);
 	}
 
 	static String probe(String name, MigrationMode mode) throws Exception
 	{
+		return probe(name, mode, OldStock.Answer.LATER);
+	}
+
+	static String probe(String name, MigrationMode mode, OldStock.Answer oldStock) throws Exception
+	{
 		String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
 		List<String> cmd = new ArrayList<>(Arrays.asList(java, HEAP, "-cp", System.getProperty("java.class.path"),
-			MigrationProbe.class.getName(), MigrationCorpus.dir().toString(), name, mode.name()));
+			MigrationProbe.class.getName(), MigrationCorpus.dir().toString(), name, mode.name(), oldStock.name()));
 		Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
 		StringBuilder out = new StringBuilder();
 		String result = null;
@@ -56,7 +65,7 @@ public class MigrationMemoryTest
 		}
 		assertTrue("probe timed out", p.waitFor(15, TimeUnit.MINUTES));
 		String tail = out.length() > 4000 ? out.substring(out.length() - 4000) : out.toString();
-		assertEquals("probe " + name + " " + mode + " " + HEAP + " failed:\n" + tail, 0, p.exitValue());
+		assertEquals("probe " + name + " " + mode + " " + oldStock + " " + HEAP + " failed:\n" + tail, 0, p.exitValue());
 		return result;
 	}
 }

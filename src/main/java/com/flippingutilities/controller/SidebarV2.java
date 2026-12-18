@@ -328,10 +328,17 @@ final class SidebarV2
 		@Override
 		public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn)
 		{
+			apply(file, mode, carryIn, com.flippingutilities.v2.migration.OldStock.Answer.LATER);
+		}
+
+		@Override
+		public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn,
+			com.flippingutilities.v2.migration.OldStock.Answer oldStock)
+		{
 			V2Runtime r = runtime();
 			if (r != null)
 			{
-				r.apply(file, mode, carryIn);
+				r.apply(file, mode, carryIn, oldStock);
 			}
 		}
 

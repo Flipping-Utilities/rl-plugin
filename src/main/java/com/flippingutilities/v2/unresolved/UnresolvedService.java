@@ -2112,41 +2112,50 @@ public final class UnresolvedService implements AutoCloseable
 	}
 
 	/**
-	 * Undoes an answer: its decisions are reverted, its movements deleted (one engine batch per batch of the answer, last
-	 * first). All or nothing (review B6): when a batch can't be reverted, the batches already reverted are put back, so
-	 * the answer stays exactly as it was, and an {@link AnswerException} says so.
+	 * Undoes an answer: its decisions are reverted, its movements deleted (one engine group per batch of the answer, last
+	 * first, each recalculated off the ledger thread and written in slices, {@link #BULK_CHUNK} at a time). All or
+	 * nothing (review B6): when a batch can't be reverted, the batches already reverted are put back, so the answer stays
+	 * exactly as it was, and an {@link AnswerException} says so.
 	 */
 	public void undo(Applied a)
 	{
 		long now = opt.getClock().getAsLong();
 		List<Applied.Batch> bs = new ArrayList<>(a.getBatches());
 		Collections.reverse(bs);
-		List<Applied.Batch> reverted = new ArrayList<>();
+		List<LedgerEngine.Group> undo = new ArrayList<>();
+		for (Applied.Batch b : bs)
+		{
+			undo.add(new LedgerEngine.Group(b.getAccount(), Guesses.revert(b.getRecords(), now), items(b.getItems())));
+		}
 		try
 		{
-			for (Applied.Batch b : bs)
+			RuntimeException failure = run(undo);
+			if (failure == null)
 			{
-				engine.applyAll(b.getAccount(), Guesses.revert(b.getRecords(), now), items(b.getItems())).join();
-				reverted.add(b);
+				return;
 			}
-		}
-		catch (RuntimeException e)
-		{
-			String cause = message(e);
-			log.warn("undo failed after {} of {} batches; putting them back", reverted.size(), bs.size(), e);
-			Collections.reverse(reverted);
-			int lost = 0;
-			for (Applied.Batch b : reverted)
+			String cause = message(failure);
+			List<LedgerEngine.Group> back = new ArrayList<>();
+			for (int k = undo.size() - 1; k >= 0; k--)
 			{
-				try
+				LedgerEngine.Group g = undo.get(k);
+				if (g.isCommitted())
 				{
-					engine.applyAll(b.getAccount(), Guesses.restore(b.getRecords(), opt.getClock().getAsLong()), items(b.getItems())).join();
+					Applied.Batch b = bs.get(k);
+					back.add(new LedgerEngine.Group(b.getAccount(), Guesses.restore(b.getRecords(), opt.getClock().getAsLong()),
+						items(b.getItems())));
 				}
-				catch (RuntimeException e2)
-				{
-					lost++;
-					log.warn("putting back an undone batch failed", e2);
-				}
+			}
+			log.warn("undo failed after {} of {} batches; putting them back", back.size(), bs.size(), failure);
+			RuntimeException again = back.isEmpty() ? null : run(back);
+			int lost = 0;
+			for (LedgerEngine.Group g : back)
+			{
+				lost += g.isCommitted() ? 0 : 1;
+			}
+			if (again != null)
+			{
+				log.warn("putting back an undone batch failed", again);
 			}
 			throw new AnswerException(lost == 0 ? "Couldn't undo (" + cause + "). Nothing was changed"
 				: "Couldn't undo all of it (" + cause + "): " + lost + " of " + bs.size() + " parts stay undone");
@@ -2155,6 +2164,40 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			rescanAfter(a.getBatches());
 		}
+	}
+
+	/**
+	 * Writes engine groups whatever their effect (an undo, or putting one back), {@link #BULK_CHUNK} at a time. Returns
+	 * the first failure (the groups not written then have no {@code committed} flag), or null.
+	 */
+	private RuntimeException run(List<LedgerEngine.Group> groups)
+	{
+		RuntimeException first = null;
+		for (int i = 0; i < groups.size(); i += BULK_CHUNK)
+		{
+			List<LedgerEngine.Group> chunk = groups.subList(i, Math.min(groups.size(), i + BULK_CHUNK));
+			try
+			{
+				engine.prepare(chunk, KEEP_LINES);
+				engine.commit(chunk, false);
+			}
+			catch (RuntimeException e)
+			{
+				first = first == null ? e : first;
+			}
+			for (LedgerEngine.Group g : chunk)
+			{
+				if (!g.isCommitted() && first == null)
+				{
+					first = g.getError() != null ? g.getError() : new IllegalStateException("not written");
+				}
+			}
+			if (first != null)
+			{
+				break;
+			}
+		}
+		return first;
 	}
 
 	private static int[] items(int[] items)
@@ -2270,6 +2313,11 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		/** Answers that will be applied, in groups (engine components) that never change each other's result. */
 		final List<List<Planned>> groups;
+		/**
+		 * Each group's engine check ({@link LedgerEngine#prepare}), same order: the apply writes it as checked, adopting the
+		 * recalculated component when it was kept and nothing touched it since (check once, not twice).
+		 */
+		final List<LedgerEngine.Group> prepared;
 		@Getter
 		final List<Suggestion> accepted;
 		/** Answers left for a one-by-one answer: they change each other's result, or failed the check. */
@@ -2281,14 +2329,16 @@ public final class UnresolvedService implements AutoCloseable
 		/** The checks each guess passed with, by key: the batch holds while they do ({@link #sureBatch}). */
 		final Map<String, Checked> basis;
 
-		SureBatch(List<List<Planned>> groups, List<Suggestion> needsLook, long profitDelta)
+		SureBatch(List<List<Planned>> groups, List<LedgerEngine.Group> prepared, List<Suggestion> needsLook, long profitDelta)
 		{
-			this(groups, needsLook, profitDelta, Collections.emptyMap());
+			this(groups, prepared, needsLook, profitDelta, Collections.emptyMap());
 		}
 
-		SureBatch(List<List<Planned>> groups, List<Suggestion> needsLook, long profitDelta, Map<String, Checked> basis)
+		SureBatch(List<List<Planned>> groups, List<LedgerEngine.Group> prepared, List<Suggestion> needsLook, long profitDelta,
+			Map<String, Checked> basis)
 		{
 			this.groups = groups;
+			this.prepared = prepared;
 			List<Suggestion> acc = new ArrayList<>();
 			groups.forEach(g -> g.forEach(p -> acc.add(p.s)));
 			this.accepted = Collections.unmodifiableList(acc);
@@ -2296,10 +2346,23 @@ public final class UnresolvedService implements AutoCloseable
 			this.profitDelta = profitDelta;
 			this.basis = basis;
 		}
+
+		/** Drops the recalculated components the check kept (memory): the apply then checks each group again. */
+		void release()
+		{
+			prepared.forEach(LedgerEngine.Group::release);
+		}
 	}
 
 	/** Groups larger than this aren't checked guess by guess when they interact: they are left for a look instead. */
 	static final int MAX_GREEDY = 128;
+	/**
+	 * Journal lines of the components a check keeps for its apply (memory, a few MB): past it, a group is checked again
+	 * when it is written. A bulk answer goes through its groups {@link #BULK_CHUNK} at a time, so this rarely binds.
+	 */
+	static final long KEEP_LINES = 60_000;
+	/** Groups a bulk answer checks then writes at a time (its progress steps). */
+	static final int BULK_CHUNK = 48;
 
 	/**
 	 * Checks a bulk of sure guesses as a batch (review B5). Guesses are grouped by engine component (items that are
@@ -2351,17 +2414,25 @@ public final class UnresolvedService implements AutoCloseable
 			alone.put(s.getKey(), new Effect(c.preview.getProfitDelta(), c.preview.getUnresolvedQtyDelta()));
 			planned.add(new Planned(s, c.plan));
 		}
+		List<List<Planned>> all = groups(planned);
+		List<LedgerEngine.Group> checked = engineGroups(all);
+		engine.prepare(checked, KEEP_LINES);
 		List<List<Planned>> groups = new ArrayList<>();
+		List<LedgerEngine.Group> prepared = new ArrayList<>();
 		long total = 0;
-		for (List<Planned> g : groups(planned))
+		for (int gi = 0; gi < all.size(); gi++)
 		{
-			Preview all = previewGroup(g);
-			if (all != null && adds(g, all, alone))
+			List<Planned> g = all.get(gi);
+			LedgerEngine.Group eg = checked.get(gi);
+			Preview whole = eg.getPreview();
+			if (whole != null && adds(g, whole, alone))
 			{
 				groups.add(g);
-				total += all.getProfitDelta();
+				prepared.add(eg);
+				total += whole.getProfitDelta();
 				continue;
 			}
+			eg.release();
 			if (g.size() > MAX_GREEDY)
 			{
 				g.forEach(p -> needsLook.add(p.s));
@@ -2369,34 +2440,43 @@ public final class UnresolvedService implements AutoCloseable
 			}
 			// guess by guess: keep the ones whose effect doesn't depend on the guesses kept before them
 			List<Planned> kept = new ArrayList<>();
+			LedgerEngine.Group keptCheck = null;
 			long profit = 0, unresolved = 0;
 			int unknown = 0;
 			for (Planned p : g)
 			{
 				List<Planned> with = new ArrayList<>(kept);
 				with.add(p);
-				Preview pv = previewGroup(with);
+				LedgerEngine.Group w = previewGroup(with);
+				Preview pv = w.getPreview();
 				Effect own = alone.get(p.s.getKey());
 				if (pv != null && pv.getProfitDelta() - profit == own.profit && pv.getUnresolvedQtyDelta() - unresolved == own.unresolvedQty
 					&& unknownProfit(pv.getAdded()) - unknownProfit(pv.getRemoved()) <= unknown && !losesPairs(pv))
 				{
 					kept.add(p);
+					if (keptCheck != null)
+					{
+						keptCheck.release();
+					}
+					keptCheck = w;
 					profit = pv.getProfitDelta();
 					unresolved = pv.getUnresolvedQtyDelta();
 					unknown = unknownProfit(pv.getAdded()) - unknownProfit(pv.getRemoved());
 				}
 				else
 				{
+					w.release();
 					needsLook.add(p.s);
 				}
 			}
 			if (!kept.isEmpty())
 			{
 				groups.add(kept);
+				prepared.add(keptCheck);
 				total += profit;
 			}
 		}
-		return new SureBatch(groups, needsLook, total, basis);
+		return new SureBatch(groups, prepared, needsLook, total, basis);
 	}
 
 	/** True when a group's preview is the sum of its guesses' own previews, with no new unknown profit or missing buy. */
@@ -2450,7 +2530,18 @@ public final class UnresolvedService implements AutoCloseable
 		return pv != null && unknownProfit(pv.getAdded()) <= unknownProfit(pv.getRemoved()) && !losesPairs(pv);
 	}
 
-	private Preview previewGroup(List<Planned> g)
+	/** Each group's answers as one engine group (one batch on its component). */
+	private static List<LedgerEngine.Group> engineGroups(List<List<Planned>> groups)
+	{
+		List<LedgerEngine.Group> out = new ArrayList<>(groups.size());
+		for (List<Planned> g : groups)
+		{
+			out.add(engineGroup(g));
+		}
+		return out;
+	}
+
+	private static LedgerEngine.Group engineGroup(List<Planned> g)
 	{
 		List<LedgerRecord> recs = new ArrayList<>();
 		Set<Integer> its = new TreeSet<>();
@@ -2462,24 +2553,25 @@ public final class UnresolvedService implements AutoCloseable
 				its.add(i);
 			}
 		}
-		try
-		{
-			return engine.previewAll(g.get(0).plan.getAccount(), recs, its.stream().mapToInt(Integer::intValue).toArray()).join();
-		}
-		catch (CompletionException | IllegalStateException e)
-		{
-			return null;
-		}
+		return new LedgerEngine.Group(g.get(0).plan.getAccount(), recs, its.stream().mapToInt(Integer::intValue).toArray());
+	}
+
+	/** One group's engine check, kept for its apply (its preview is null when the ledger refuses it). */
+	private LedgerEngine.Group previewGroup(List<Planned> g)
+	{
+		LedgerEngine.Group eg = engineGroup(g);
+		engine.prepare(Collections.singletonList(eg), KEEP_LINES);
+		return eg;
 	}
 
 	/**
 	 * Applies a checked batch ({@link #checkSure}, {@link #checkBulk}): group by group, each exactly what was previewed.
-	 * One undoable unit. A group the ledger refuses (it changed in between: a live trade) is not written at all and stays
-	 * in the view.
+	 * One undoable unit. A group the ledger changed since its check (a live trade) is checked again and written only if
+	 * its effect is the same; otherwise nothing of it is written and it stays in the view.
 	 */
 	public Applied acceptSure(SureBatch b, String label)
 	{
-		return applyGroups(b.groups, b.accepted.size() + b.needsLook.size(), b.needsLook.size(), b.profitDelta, label);
+		return applyGroups(b, b.accepted.size() + b.needsLook.size(), label);
 	}
 
 	// ------------------------------------------------------------------ "Accept N sure guesses" ahead of the click
@@ -2498,7 +2590,7 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		if (sure.isEmpty())
 		{
-			return new SureBatch(Collections.emptyList(), Collections.emptyList(), 0);
+			return new SureBatch(Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), 0);
 		}
 		Set<String> keys = new HashSet<>();
 		sure.forEach(s -> keys.add(s.getCheckId() == null ? s.getKey() : s.getCheckId()));
@@ -2544,6 +2636,8 @@ public final class UnresolvedService implements AutoCloseable
 
 	private void remember(Set<String> keys, SureBatch b)
 	{
+		// kept for the labels, maybe long before a click: not the recalculated components (memory)
+		b.release();
 		if (batches.size() > 64)
 		{
 			batches.clear();
@@ -2572,21 +2666,58 @@ public final class UnresolvedService implements AutoCloseable
 
 	// ------------------------------------------------------------------ bulk answers
 
+	/** A bulk's planned answers, before the engine checks them. */
+	private static final class Plans
+	{
+		final List<Planned> planned = new ArrayList<>();
+		final List<Suggestion> needsLook = new ArrayList<>();
+		int asked;
+	}
+
 	/**
 	 * Applies the same choice to many suggestions (a backlog group's bulk answer) as one undoable unit: unpinned bulk
 	 * decisions (records.md §10.1), one engine batch per engine component, each checked first ({@link #checkBulk}) so
 	 * what is written is exactly what was previewed, with no new unknown profit and no new missing buy (review N5).
 	 * Sales already covered by a leftover of an earlier recipe batch in the same run are skipped (the leftover pays them).
+	 * <p>
+	 * The groups are checked then written {@link #BULK_CHUNK} at a time: groups never change each other's result, so this
+	 * writes exactly what checking all of them first would, each group's check is adopted by its write (one recalculation
+	 * per component, not two), and only a chunk's recalculated components are held at once. The recalculations run on
+	 * this thread; the ledger thread only reads and writes, a slice at a time, so live trades keep their pace.
 	 */
 	public Applied bulk(List<Suggestion> targets, Function<Suggestion, String> choiceOf, String label)
 	{
-		SureBatch b = checkBulk(targets, choiceOf);
-		int asked = 0;
-		for (Suggestion s : targets)
+		Plans p = plan(targets, choiceOf);
+		List<List<Planned>> all = groups(p.planned);
+		List<Suggestion> needsLook = new ArrayList<>(p.needsLook);
+		List<Applied.Batch> batches = new ArrayList<>();
+		Set<String> written = new HashSet<>();
+		long[] sums = new long[2]; // written profit, groups refused
+		long previewed = 0;
+		int done = 0;
+		bulkProgress = new BulkProgress(label, 0, p.planned.size());
+		try
 		{
-			asked += choiceOf.apply(s) == null ? 0 : 1;
+			for (int i = 0; i < all.size(); i += BULK_CHUNK)
+			{
+				List<List<Planned>> chunk = all.subList(i, Math.min(all.size(), i + BULK_CHUNK));
+				SureBatch b = checkGroups(chunk, needsLook, KEEP_LINES);
+				previewed += b.profitDelta;
+				write(b, batches, written, sums);
+				for (List<Planned> g : chunk)
+				{
+					done += g.size();
+				}
+				bulkProgress = new BulkProgress(label, done, p.planned.size());
+			}
 		}
-		return applyGroups(b.groups, asked, b.needsLook.size(), b.profitDelta, label);
+		finally
+		{
+			bulkProgress = null;
+			hide(written);
+			rescanAfter(batches);
+		}
+		return new Applied(batches, sums[0], written.size(), p.asked, (int) sums[1], needsLook.size(), previewed);
 	}
 
 	/**
@@ -2598,11 +2729,22 @@ public final class UnresolvedService implements AutoCloseable
 	 */
 	public SureBatch checkBulk(List<Suggestion> targets, Function<Suggestion, String> choiceOf)
 	{
+		Plans p = plan(targets, choiceOf);
+		List<Suggestion> needsLook = new ArrayList<>(p.needsLook);
+		return checkGroups(groups(p.planned), needsLook, KEEP_LINES);
+	}
+
+	/** Plans each answer of a bulk (a sale an earlier recipe batch's leftover already pays is skipped). */
+	private Plans plan(List<Suggestion> targets, Function<Suggestion, String> choiceOf)
+	{
+		Plans out = new Plans();
+		for (Suggestion s : targets)
+		{
+			out.asked += choiceOf.apply(s) == null ? 0 : 1;
+		}
 		List<Suggestion> sorted = new ArrayList<>(targets);
 		sorted.sort(Comparator.comparingLong(Suggestion::getAtMs).thenComparing(Suggestion::getKey));
 		Map<String, Long> leftover = new HashMap<>();
-		List<Planned> planned = new ArrayList<>();
-		List<Suggestion> needsLook = new ArrayList<>();
 		Detectors det = null;
 		Map<String, Map<String, Suggestion>> memo = new HashMap<>();
 		for (Suggestion s : sorted)
@@ -2639,97 +2781,149 @@ public final class UnresolvedService implements AutoCloseable
 			Plan p = plan(fs, choice, null, Origin.BULK, false);
 			if (p.getError() != null)
 			{
-				needsLook.add(s);
+				out.needsLook.add(s);
 				continue;
 			}
-			planned.add(new Planned(s, p));
+			out.planned.add(new Planned(s, p));
 		}
+		return out;
+	}
+
+	/** {@link #checkBulk} on some groups of plans; {@code needsLook} gets what is left for a look. */
+	private SureBatch checkGroups(List<List<Planned>> all, List<Suggestion> needsLook, long keepLines)
+	{
+		List<LedgerEngine.Group> checked = engineGroups(all);
+		engine.prepare(checked, keepLines);
 		List<List<Planned>> groups = new ArrayList<>();
+		List<LedgerEngine.Group> prepared = new ArrayList<>();
 		long total = 0;
-		for (List<Planned> g : groups(planned))
+		for (int gi = 0; gi < all.size(); gi++)
 		{
-			Preview all = previewGroup(g);
-			if (clean(all))
+			List<Planned> g = all.get(gi);
+			LedgerEngine.Group eg = checked.get(gi);
+			if (clean(eg.getPreview()))
 			{
 				groups.add(g);
-				total += all.getProfitDelta();
+				prepared.add(eg);
+				total += eg.getPreview().getProfitDelta();
 				continue;
 			}
+			eg.release();
 			if (g.size() > MAX_GREEDY)
 			{
 				g.forEach(p -> needsLook.add(p.s));
 				continue;
 			}
 			List<Planned> kept = new ArrayList<>();
-			Preview last = null;
+			LedgerEngine.Group last = null;
 			for (Planned p : g)
 			{
 				List<Planned> with = new ArrayList<>(kept);
 				with.add(p);
-				Preview pv = previewGroup(with);
-				if (clean(pv))
+				LedgerEngine.Group w = previewGroup(with);
+				if (clean(w.getPreview()))
 				{
 					kept.add(p);
-					last = pv;
+					if (last != null)
+					{
+						last.release();
+					}
+					last = w;
 				}
 				else
 				{
+					w.release();
 					needsLook.add(p.s);
 				}
 			}
 			if (!kept.isEmpty())
 			{
 				groups.add(kept);
-				total += last.getProfitDelta();
+				prepared.add(last);
+				total += last.getPreview().getProfitDelta();
 			}
 		}
-		return new SureBatch(groups, needsLook, total);
+		return new SureBatch(groups, prepared, new ArrayList<>(needsLook), total);
 	}
 
-	private Applied applyGroups(List<List<Planned>> groups, int asked, int needsLook, long previewed, String label)
+	/** Applies a checked batch as one answer: progress, then the written suggestions leave the view and are rescanned. */
+	private Applied applyGroups(SureBatch b, int asked, String label)
 	{
-		int count = 0;
-		for (List<Planned> g : groups)
-		{
-			count += g.size();
-		}
+		int count = b.accepted.size();
 		List<Applied.Batch> batches = new ArrayList<>();
 		Set<String> written = new HashSet<>();
-		long delta = 0;
-		int done = 0, failed = 0;
-		for (List<Planned> group : groups)
+		long[] sums = new long[2];
+		bulkProgress = new BulkProgress(label, 0, count);
+		try
 		{
-			String account = group.get(0).plan.getAccount();
-			List<LedgerRecord> recs = new ArrayList<>();
+			write(b, batches, written, sums);
+		}
+		finally
+		{
+			bulkProgress = null;
+			hide(written);
+			rescanAfter(batches);
+		}
+		return new Applied(batches, sums[0], written.size(), asked, (int) sums[1], b.needsLook.size(), b.profitDelta);
+	}
+
+	/**
+	 * Writes a checked batch's groups ({@link LedgerEngine#commit}), each exactly what its check previewed. A group the
+	 * ledger changed since (it is checked again) and whose effect differs now is not written at all, never half-written:
+	 * {@code sums[1]} counts its suggestions. {@code sums[0]} adds the profit written.
+	 */
+	private void write(SureBatch b, List<Applied.Batch> batches, Set<String> written, long[] sums)
+	{
+		List<LedgerEngine.Group> todo = new ArrayList<>();
+		for (int gi = 0; gi < b.groups.size(); gi++)
+		{
+			LedgerEngine.Group eg = b.prepared.get(gi);
+			if (eg.getPreview() == null)
+			{
+				// checked by a batch the engine no longer remembers: check it now, then write
+				engine.prepare(Collections.singletonList(eg), KEEP_LINES);
+			}
+			todo.add(eg);
+		}
+		try
+		{
+			engine.commit(todo, true);
+		}
+		catch (RuntimeException e)
+		{
+			// the journal couldn't be written (or another client writes it): what was written stays, the rest is refused
+			log.warn("bulk answer stopped: {}", e.getMessage());
+		}
+		for (int gi = 0; gi < b.groups.size(); gi++)
+		{
+			List<Planned> group = b.groups.get(gi);
+			LedgerEngine.Group eg = todo.get(gi);
+			if (!eg.isCommitted())
+			{
+				sums[1] += group.size();
+				log.debug("bulk group refused: {}", eg.getError() == null ? "not written" : eg.getError().getMessage());
+				continue;
+			}
 			Set<Integer> its = new TreeSet<>();
 			for (Planned p : group)
 			{
-				recs.addAll(p.plan.getRecords());
 				for (int i : items(p.plan.getItems()))
 				{
 					its.add(i);
 				}
 			}
-			try
+			batches.add(new Applied.Batch(eg.getAccount(), eg.getRecords(), its.stream().mapToInt(Integer::intValue).toArray()));
+			for (LedgerRecord r : eg.getRecords())
 			{
-				delta += apply(account, recs, its.stream().mapToInt(Integer::intValue).toArray(), batches);
-				group.forEach(p -> written.add(p.s.getKey()));
+				if (r instanceof MovementRecord)
+				{
+					movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
+				}
 			}
-			catch (AnswerException ex)
-			{
-				// the ledger changed since the check: nothing of the group is written (an unchecked part could be wrong)
-				failed += group.size();
-				log.debug("bulk group refused: {}", ex.getMessage());
-			}
-			done += group.size();
-			bulkProgress = new BulkProgress(label, done, count);
+			sums[0] += eg.getPreview().getProfitDelta();
+			group.forEach(p -> written.add(p.s.getKey()));
 		}
-		bulkProgress = null;
-		hide(written);
-		rescanAfter(batches);
-		return new Applied(batches, delta, written.size(), asked, failed, needsLook, previewed);
 	}
-
 	/** Runs {@link #bulk} in the background when it is large; the callback gets the result (with its undo). */
 	public void bulkAsync(List<Suggestion> targets, Function<Suggestion, String> choiceOf, String label,
 		java.util.function.Consumer<Applied> done)

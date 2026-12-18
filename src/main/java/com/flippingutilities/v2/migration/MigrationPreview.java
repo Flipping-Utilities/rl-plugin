@@ -58,6 +58,26 @@ public class MigrationPreview
 	int missingBuyItems;
 	List<Unsold> unsold;
 	String v1Sha;
+	/**
+	 * Items bought over a year ago the recalculation never sold, when there are enough to ask about at upgrade time
+	 * ({@link OldStock}); null otherwise.
+	 */
+	OldStock.Summary oldStock;
+
+	/**
+	 * A period of the recalculation with the old-stock answer: used up is a loss dated at each item's last trade, so it
+	 * lands in all time, and in a recent period only for items traded then.
+	 */
+	public long v2With(Row r, OldStock.Answer a)
+	{
+		if (a != OldStock.Answer.USED || oldStock == null || "Flips".equals(r.getLabel()))
+		{
+			return r.getV2();
+		}
+		long days = "Last 90 days".equals(r.getLabel()) ? 90 : "Last 30 days".equals(r.getLabel()) ? 30 : 0;
+		long from = days == 0 ? Long.MIN_VALUE : computedAt - days * Migrator.DAY_MS;
+		return r.getV2() - oldStock.costBoughtIn(from, days == 0 ? Long.MAX_VALUE : computedAt + 1);
+	}
 
 	/** |v2 − v1| / |v1| (1 when v1 is 0 and v2 isn't). */
 	public double gap()
@@ -82,6 +102,12 @@ public class MigrationPreview
 	 *            (relative to the baseline's time)
 	 */
 	public static MigrationPreview of(Migrator.Baseline base, PeriodTotals all, PeriodTotals d90, PeriodTotals d30)
+	{
+		return of(base, all, d90, d30, null);
+	}
+
+	public static MigrationPreview of(Migrator.Baseline base, PeriodTotals all, PeriodTotals d90, PeriodTotals d30,
+		OldStock.Summary oldStock)
 	{
 		V1Baseline.Result b = base.getResult();
 		List<Row> periods = new ArrayList<>();
@@ -141,6 +167,6 @@ public class MigrationPreview
 		// newest first: what you bought lately is what you most likely still hold
 		unsold.sort(Comparator.comparingLong((Unsold u) -> -u.getNewestAt()).thenComparingInt(Unsold::getItemId));
 		return new MigrationPreview(base.getComputedAt(), b.getOrders(), b.getAllTime(), all.getTotal().getProfit(), periods,
-			biggest, changes.size() - biggest.size(), all.getTotal().getMissingQty(), missingItems, unsold, base.getSha());
+			biggest, changes.size() - biggest.size(), all.getTotal().getMissingQty(), missingItems, unsold, base.getSha(), oldStock);
 	}
 }
