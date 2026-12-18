@@ -143,8 +143,13 @@ Answers on 2.0-era lots stay dated when answered.
 The answer is written after the repartition, on a throwaway engine seeded from the first derivation's state. It writes
 one prepared engine group per component, and the state it saves becomes the one the runtime's engine adopts (no
 second derivation, 0 repairs). Writing it before the repartition meant every item's read scanned the whole upgrade
-month. It adds 3.2 s (Used up) or 1.4 s (Keep) to TakinaInoue's upgrade (199 items). Novitas: see the corpus run in the
-W4 doc. A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`
+month. It adds 3.2 s (Used up) or 1.4 s (Keep) to TakinaInoue's upgrade (199 items). On Novitas (the largest
+history, 1,411 items) it is about one more derivation of the account: 34 s (Used up) in a full-suite run, where the
+upgrade without it takes ~60 s. The answer reaches most of the account's items, so each component is read back and
+replayed once on the throwaway engine. `MigrationCorpusTest` caps it at the upgrade's own time, not a few seconds. Writing
+the answer on the first derivation's in-memory ledger would remove that replay; it is not done yet. The Novitas loss
+(Used up) is large, 2.78T, because its long-held lots are valued the same way the Unresolved rows value them
+(the "Used up" bulk on its 1,062-row long-held group gives the same order). A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`
 (`renders/w4/w4-14` to `w4-17`).
 
 **Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file

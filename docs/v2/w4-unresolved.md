@@ -300,6 +300,9 @@ and every undo restores the exact ledger. "Before" is v2/main at af457158, measu
 Each answer here is slower than the one before it. The test answers and then undoes all seven on the same 1,062 items,
 so every round leaves its decisions and their reverts in those items' history, and the next round replays them. A
 first answer on the group is the 15 s case. The last two loss answers stay 1 to 4 s over 20 s in this back-to-back run.
+The final real-data run (`unresolvedData`, with "Used up" dated at each item's last 1.x trade) ran while other work
+held the machine at ~85 % CPU. It took 17.0 s for the first answer, 37.9 s for the last loss answer and 13.8 s for
+"Keep it as Flip stock". Every row was again exact, with 0 repairs. The table above is the quieter run.
 
 Where the time went, and what changed:
 
