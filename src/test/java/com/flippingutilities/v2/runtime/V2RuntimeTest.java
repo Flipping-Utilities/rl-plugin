@@ -334,6 +334,15 @@ public class V2RuntimeTest extends RuntimeFixture
 		rt.read(() -> null).join();
 		LedgerSync sync = new LedgerSync(rt);
 
+		// nothing of an upgrade goes up before a complete pull compared it with the site's history (here: none)
+		assertTrue(sync.pending(100_000, null).isEmpty());
+		assertTrue(sync.pulledAll());
+		// then the account record alone, which registers the account
+		List<com.flippingutilities.v2.sync.SyncLedger.Outgoing> acct = sync.pending(100_000, null);
+		assertEquals(1, acct.size());
+		assertTrue(acct.get(0).getRecord() instanceof com.flippingutilities.v2.model.AccountRecord);
+		sync.acknowledged(acct, Collections.singletonList(com.flippingutilities.v2.sync.SyncResult.ok("acct", "x", 1)));
+
 		List<com.flippingutilities.v2.sync.SyncLedger.Outgoing> first = new java.util.ArrayList<>(sync.pending(100_000, null));
 		first.addAll(sync.pending(100_000, Collections.singleton("666")));
 		assertFalse(first.isEmpty());
