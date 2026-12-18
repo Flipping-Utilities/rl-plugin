@@ -90,7 +90,10 @@ the site and every PC lost them.
 Slices: `pending`, the hash refresh of a pull, `dropDerived` and a reconcile read the journal on the ledger thread in
 slices of 40 ms (`SLICE_NS`), resuming where the last one stopped, so a live trade waits at most one slice. Months are
 skipped by their gzip block index (`AccountStore.scanMonthFrom`). The first upload of a large history is linear:
-Novitas (429k lines) went from 246 s to see the numbers in the PR.
+Novitas (429k lines) against the real handler on one machine: first upload 246 s → 90 s (182 requests); a fresh PC's
+full pull 98 s → 55 s (89 requests) with prices.osrs.cloud PR #64 (the pull query used no index: every page scanned
+and sorted all rows past the cursor). What is left of the pull is mostly the one derivation of the whole account at
+the end (`settleRemote`), JSON decoding and hashing each pulled line once.
 
 Pulled pages: each line goes to the month of its own arrival time (`LedgerEngine.appendRemote` groups a page by month).
 A page went to the month of its first line before, and item reads that start at a month missed the rest.
@@ -201,6 +204,9 @@ account record without one. The plugin keeps it the same way (`Ledger.withFreeze
 - Two 1.x histories: a moved 1.x result uses the lowest free units of each buy, not the ones 1.x would have picked
   with both files at once; a numbers-only one touches no lot.
 - Device identity: a cloned VM or disk image with the same host name and user keeps the same device id.
+- A fresh PC's pull ends with one derivation of each pulled account in a single ledger-thread task (`settleRemote`,
+  as at an upgrade): about 16 s for Novitas, while a trade would wait. Every other sync task stays under one slice
+  (`MultiPcSyncTest` prints the waits: upload worst 40 ms over 3,379 probes).
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - A follower's derived numbers come from its own replay of the same journal. They equal the writer's because the
   arrival times are carried (`@a`); a line pulled without one (an older client) is placed at its natural time.

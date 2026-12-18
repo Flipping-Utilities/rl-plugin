@@ -374,9 +374,11 @@ public class MultiPcSyncTest
 		}
 		a.login(h("6001"), name);
 		a.awaitUpgraded(name);
+		HoldProbe upHold = new HoldProbe(a);
 		long t0 = System.nanoTime();
 		settle();
 		long upload = (System.nanoTime() - t0) / 1_000_000;
+		upHold.close();
 		long[] up = a.engine.counters();
 
 		Pc c = pc("C");
@@ -384,14 +386,17 @@ public class MultiPcSyncTest
 		System.gc();
 		long base = heapUsed();
 		resetPeaks();
+		HoldProbe downHold = new HoldProbe(c);
 		t0 = System.nanoTime();
 		settle(c);
 		long pull = (System.nanoTime() - t0) / 1_000_000;
+		downHold.close();
 		long peak = heapPeak();
 		long[] down = c.engine.counters();
 		System.out.printf("[e2e %s] %s: upload %d ms (%d requests, %d records pushed); new PC pull %d ms, %d requests,"
 				+ " %d records, heap peak %d MB (%d MB over the baseline, whole JVM)%n", kind, name, upload, up[0], up[1], pull,
 			down[0], down[2], peak >> 20, (peak - base) >> 20);
+		System.out.printf("[e2e %s] %s: what a trade waits for the ledger thread: upload %s; pull %s%n", kind, name, upHold, downHold);
 		settle();
 		check("the new PC has the history");
 	}
@@ -407,8 +412,8 @@ public class MultiPcSyncTest
 		Pc a = pc("A");
 		a.copyCorpus("TakinaInoue");
 		// a sale 1.x pairs with a later, cheaper buy: a large gap, so the wizard asks (V2RuntimeTest)
-		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), "gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
-		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), "gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
+		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), run + "-gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
+		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), run + "-gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
 		a.start();
 		MigrationStatus s = a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
 		long v1 = s.getPreview().getV1AllTime();
@@ -639,7 +644,7 @@ public class MultiPcSyncTest
 		assertTrue(b.engine.isWriter(h("9701")));
 		// A restarts with a cursor past the site's: the site answers resync
 		a.stop();
-		a.cursor = Long.MAX_VALUE / 4;
+		a.cursor = 1L << 50; // past the site's, still a JS safe integer like any site cursor
 		a.restart();
 		settle();
 		check("after A's resync");
@@ -790,13 +795,15 @@ public class MultiPcSyncTest
 		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
 		Pc a = pc("A");
 		Pc b = pc("B");
-		a.copyCorpus("TakinaInoue");
-		b.copyCorpus("TakinaInoue");
+		// ids of this run: the first upload scenario uploads the same file under another site user
+		String ids = String.format("%08x", run.hashCode());
+		a.copyCorpus("TakinaInoue", ids);
+		b.copyCorpus("TakinaInoue", ids);
 		for (Pc p : Arrays.asList(a, b))
 		{
 			// a large gap with 1.x: the wizard asks, and the hybrid upgrade keeps 1.x's results
-			RuntimeFixture.addV1Offer(p.root.resolve("TakinaInoue.json"), "gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
-			RuntimeFixture.addV1Offer(p.root.resolve("TakinaInoue.json"), "gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
+			RuntimeFixture.addV1Offer(p.root.resolve("TakinaInoue.json"), run + "-gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
+			RuntimeFixture.addV1Offer(p.root.resolve("TakinaInoue.json"), run + "-gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
 		}
 		divergedOffers(a, b, "TakinaInoue");
 		a.start();
@@ -1105,6 +1112,48 @@ public class MultiPcSyncTest
 
 	// ================================================================== PCs
 
+	/**
+	 * What a live trade would wait for a PC's ledger thread while it syncs: an empty ledger task every 20 ms, timed from
+	 * submission to its end.
+	 */
+	private static final class HoldProbe implements AutoCloseable
+	{
+		private final java.util.concurrent.ScheduledExecutorService timer =
+			java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+		private final List<Long> waits = java.util.Collections.synchronizedList(new ArrayList<>());
+
+		HoldProbe(Pc p)
+		{
+			timer.scheduleWithFixedDelay(() ->
+			{
+				long s = System.nanoTime();
+				p.rt.read(() -> null).join();
+				waits.add((System.nanoTime() - s) / 1_000_000);
+			}, 0, 20, java.util.concurrent.TimeUnit.MILLISECONDS);
+		}
+
+		@Override
+		public void close() throws InterruptedException
+		{
+			timer.shutdown();
+			timer.awaitTermination(1, java.util.concurrent.TimeUnit.MINUTES);
+		}
+
+		@Override
+		public String toString()
+		{
+			List<Long> w = new ArrayList<>(waits);
+			if (w.isEmpty())
+			{
+				return "no samples";
+			}
+			java.util.Collections.sort(w);
+			long over = w.stream().filter(x -> x > 150).count();
+			return String.format("worst %d ms, p99 %d ms, %d of %d over 150 ms", w.get(w.size() - 1),
+				w.get(Math.min(w.size() - 1, (int) (w.size() * 0.99))), over, w.size());
+		}
+	}
+
 	/** The plugin install id the next PCs share (a copied plugin folder), or null for their own. */
 	static String sharedInstall;
 
@@ -1181,6 +1230,17 @@ public class MultiPcSyncTest
 		void copyCorpus(String name) throws IOException
 		{
 			Files.copy(RuntimeFixture.corpus().resolve(name + ".json"), root.resolve(name + ".json"));
+		}
+
+		/**
+		 * A copy whose offers have ids of their own (the first 8 hex digits replaced): the same 1.x file uploaded by another
+		 * site user in an earlier scenario on the same site would be refused (ID_OWNED_BY_OTHER_USER).
+		 */
+		void copyCorpus(String name, String idPrefix) throws IOException
+		{
+			String text = new String(Files.readAllBytes(RuntimeFixture.corpus().resolve(name + ".json")), StandardCharsets.UTF_8);
+			text = text.replaceAll("(\"(?:offerUuid|uuid)\"\\s*:\\s*\")[0-9a-f]{8}", "$1" + idPrefix);
+			Files.write(root.resolve(name + ".json"), text.getBytes(StandardCharsets.UTF_8));
 		}
 
 		void start() throws IOException
@@ -1782,12 +1842,27 @@ public class MultiPcSyncTest
 		{
 			Request request = new Request.Builder().url(url + "/api/sync/v2/summary?game=osrs")
 				.header("Authorization", "Bearer user:" + user).build();
-			try (Response response = http.newCall(request).execute())
+			for (int attempt = 0; ; attempt++)
 			{
-				String body = response.body() == null ? "" : response.body().string();
-				if (!response.isSuccessful())
+				String body;
+				try (Response response = http.newCall(request).execute())
 				{
-					throw new IOException("summary failed: " + response.code() + " " + body);
+					body = response.body() == null ? "" : response.body().string();
+					if (!response.isSuccessful())
+					{
+						throw new IOException("summary failed: " + response.code() + " " + body);
+					}
+				}
+				catch (IOException e)
+				{
+					// a read-only check: once more on a fresh connection (a pooled one the test server had dropped, seen once
+					// right after the large scenario)
+					if (attempt > 0 || e.getMessage() == null || !e.getMessage().startsWith("unexpected end of stream"))
+					{
+						throw e;
+					}
+					http.connectionPool().evictAll();
+					continue;
 				}
 				return Long.parseLong(new JsonParser().parse(body).getAsJsonObject().get("profit").getAsString());
 			}
