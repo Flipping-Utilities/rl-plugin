@@ -205,6 +205,41 @@ public class MigrationWizardTest
 		assertEquals(OldStock.Answer.LATER, m.appliedOldStock);
 	}
 
+	/**
+	 * Old stock that cost more than the recalculated all time: "Used up" isn't offered (a one-line reason instead, and a
+	 * used-up answer falls back to decide later); "Sold or used elsewhere" closes them with no profit change; recipe
+	 * parts left to Unresolved are counted.
+	 */
+	@Test
+	public void usedUpIsNotOfferedWhenTheLossIsOutOfScale()
+	{
+		MigrationPreview p0 = wizard(1_000_000_000L, 1_400_000_000L).getPreview();
+		MigrationPreview p = new MigrationPreview(p0.getComputedAt(), p0.getOrders(), p0.getV1AllTime(), p0.getV2AllTime(),
+			p0.getPeriods(), p0.getBiggest(), p0.getMoreItems(), p0.getMissingBuyQty(), p0.getMissingBuyItems(), p0.getUnsold(),
+			"sha", new OldStock.Summary(1_062, 50_000, 9_000_000_000L, new long[0], new long[0], 3, 120, 40_000_000L,
+				java.util.Collections.emptyMap()));
+		Model m = new Model();
+		m.statuses.put(FILE, MigrationStatus.queued("987", "Big", FILE).wizard(p));
+		MigrationWizard w = new MigrationWizard(m, id -> null);
+		w.open(FILE);
+		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+		String later = all(w.texts());
+		assertTrue(later, later.contains("Used up isn't offered: they cost " + UiFormat.gp(9_000_000_000L)));
+		assertTrue(later, later.contains("120 recipe parts (3 items, cost " + UiFormat.gp(40_000_000L) + ")"));
+
+		w.answerOldStock(OldStock.Answer.USED);
+		String used = all(w.texts());
+		assertTrue("not offered: decide later instead: " + used, used.contains("They wait in Unresolved › Older than 2.0."));
+		assertTrue(used, used.contains(UiFormat.gp(1_400_000_000L)));
+
+		w.answerOldStock(OldStock.Answer.CLOSE);
+		String close = all(w.texts());
+		assertTrue(close, close.contains("Closed with no profit change"));
+		assertTrue("no profit change: " + close, close.contains(UiFormat.gp(1_400_000_000L)));
+		w.applyNow();
+		assertEquals(OldStock.Answer.CLOSE, m.appliedOldStock);
+	}
+
 	@Test
 	public void startFreshOffersTheCarryInToo()
 	{

@@ -27,14 +27,24 @@ public final class MigrationWizardRenders
 
 	static MigrationStatus status()
 	{
+		return status(false);
+	}
+
+	/** @param outOfScale the old stock cost more than the recalculated all time (2.6B): "Used up" isn't offered */
+	static MigrationStatus status(boolean outOfScale)
+	{
 		MigrationPreview p0 = MigrationWizardTest.wizard(1_900_000_000L, 2_600_000_000L).getPreview();
+		long[] at = {p0.getComputedAt() - 900 * 86_400_000L, p0.getComputedAt() - 400 * 86_400_000L};
+		OldStock.Summary old = outOfScale
+			? new OldStock.Summary(1_062, 2_400_000, 9_400_000_000L, at, new long[]{6_100_000_000L, 3_300_000_000L}, 14, 3_900,
+				310_000_000L, java.util.Collections.emptyMap())
+			: new OldStock.Summary(1_062, 2_400_000, 2_200_000_000L, at, new long[]{1_500_000_000L, 700_000_000L}, 14, 3_900,
+				310_000_000L, java.util.Collections.emptyMap());
 		MigrationPreview p = new MigrationPreview(p0.getComputedAt(), 179_000, p0.getV1AllTime(), p0.getV2AllTime(),
 			java.util.Arrays.asList(new MigrationPreview.Row("All time", 1_900_000_000L, 2_600_000_000L),
 				new MigrationPreview.Row("Last 90 days", 210_000_000L, 240_000_000L),
 				new MigrationPreview.Row("Last 30 days", 64_000_000L, 71_000_000L), new MigrationPreview.Row("Flips", 88_000, 91_500)),
-			p0.getBiggest(), 412, 1_250, 37, p0.getUnsold(), "sha", new OldStock.Summary(1_062, 2_400_000, 2_200_000_000L,
-				new long[]{p0.getComputedAt() - 900 * 86_400_000L, p0.getComputedAt() - 400 * 86_400_000L},
-				new long[]{1_500_000_000L, 700_000_000L}));
+			p0.getBiggest(), 412, 1_250, 37, p0.getUnsold(), "sha", old);
 		return MigrationStatus.queued("987", "Big", MigrationWizardTest.FILE).wizard(p);
 	}
 
@@ -57,6 +67,12 @@ public final class MigrationWizardRenders
 			w.choose(MigrationMode.HYBRID);
 			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
 		});
+		s.put("w4-18-upgrade-old-stock-sold-elsewhere", w ->
+		{
+			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+			w.answerOldStock(OldStock.Answer.CLOSE);
+		});
+		s.put("w4-19-upgrade-old-stock-out-of-scale", w -> w.goTo(MigrationWizard.TEST_STEP_PREVIEW));
 		return s;
 	}
 
@@ -72,7 +88,7 @@ public final class MigrationWizardRenders
 			SwingUtilities.invokeAndWait(() ->
 			{
 				MigrationWizardTest.Model m = new MigrationWizardTest.Model();
-				m.statuses.put(MigrationWizardTest.FILE, status());
+				m.statuses.put(MigrationWizardTest.FILE, status(state.getKey().contains("out-of-scale")));
 				MigrationWizard w = new MigrationWizard(m, id -> id == 4151 ? "Abyssal whip" : "Item " + id);
 				w.open(MigrationWizardTest.FILE);
 				state.getValue().accept(w);

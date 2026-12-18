@@ -188,4 +188,108 @@ public class OldStockTest
 			}
 		}
 	}
+
+	/** "Sold or used elsewhere": every old lot closed, no profit change. */
+	@Test
+	public void soldOrUsedElsewhereClosesWithNoProfitChange() throws Exception
+	{
+		int[] answered = new int[1];
+		int[] held = new int[1];
+		int[] dismissed = new int[1];
+		long later = upgrade(OldStock.Answer.LATER, answered, held, dismissed);
+		long laterRecent = recent[0];
+		long close = upgrade(OldStock.Answer.CLOSE, answered, held, dismissed);
+		assertEquals(OLD, answered[0]);
+		assertEquals("every old lot closed", 0, held[0]);
+		assertEquals("no profit change", later, close);
+		assertEquals(laterRecent, recent[0]);
+	}
+
+	@Test
+	public void aLossLargerThanAllTimeIsOutOfScale()
+	{
+		assertTrue(OldStock.lossOutOfScale(2_780_000_000_000L, 29_300_000_000L));
+		assertTrue("more than an account that lost ever made", OldStock.lossOutOfScale(50_000_000L, -5_000_000L));
+		assertTrue(!OldStock.lossOutOfScale(1_000_000_000L, 29_300_000_000L));
+		assertTrue("small losses stay possible", !OldStock.lossOutOfScale(OldStock.LOSS_FLOOR, 0));
+		OldStock.Summary s = new OldStock.Summary(12, 100, 3_000_000_000L);
+		assertTrue(s.usedUpOutOfScale(1_000_000_000L));
+		assertTrue(!s.usedUpOutOfScale(4_000_000_000L));
+	}
+
+	static final int SIGIL = 12827, BLESSED = 12831, ARCANE = 12825;
+
+	/**
+	 * Recipe parts of a product sold without a buy stay out of the group: an Arcane sigil bought two years ago, an Arcane
+	 * spirit shield sold later with no buy. The wizard leaves the sigil to Unresolved (its recipe guess links it), and
+	 * the answer at upgrade doesn't touch it.
+	 */
+	@Test
+	public void recipePartsOfProductsSoldWithoutABuyStayOut() throws Exception
+	{
+		V1Json f = new V1Json();
+		for (int i = 0; i < OLD; i++)
+		{
+			f.offer("o" + i, 1000 + i, true, 3, 10_000 + i, T0 + i * DAY);
+		}
+		f.offer("sig", SIGIL, true, 2, 30_000_000, T0 + 20 * DAY);
+		f.offer("bss", BLESSED, true, 1, 1_000_000, T0 + 20 * DAY);
+		f.offer("arc", ARCANE, false, 1, 40_000_000, T0 + 200 * DAY);
+		Path root = Files.createTempDirectory("old-stock-parts-");
+		Files.write(root.resolve("Acc.json"), f.json().getBytes(StandardCharsets.UTF_8));
+		com.flippingutilities.v2.recipes.RecipeCatalog catalog = com.flippingutilities.v2.recipes.RecipeCatalogService.loadBundled(RuneLiteAPI.GSON);
+		OldStock.Summary s;
+		Path dry = Files.createTempDirectory("old-stock-parts-dry-");
+		Files.copy(root.resolve("Acc.json"), dry.resolve("Acc.json"));
+		try (ProfileStore p = profile(dry))
+		{
+			Migrator.migrate(p, "Acc.json", HASH, "Acc", "osrs", MigrationMode.RECALC, Collections.emptyMap(), NOW,
+				RuneLiteAPI.GSON, Migrator.baseline(p, "Acc.json", RuneLiteAPI.GSON), false);
+			LedgerEngine e = new LedgerEngine(new JournalLedgerStore(p), LedgerEngine.Options.builder().inline(true).clock(() -> NOW).build());
+			e.open().join();
+			try
+			{
+				Map<Integer, Long> missing = new java.util.HashMap<>();
+				e.totals(0, Long.MAX_VALUE, null).join().getByItem().forEach((item, r) -> {
+					if (r.getMissingQty() > 0)
+					{
+						missing.put(item, r.getMissingQty());
+					}
+				});
+				assertEquals(Long.valueOf(1), missing.get(ARCANE));
+				Map<Integer, Long> reserved = OldStock.reserved(missing, catalog);
+				assertEquals("one sigil per shield", Long.valueOf(1), reserved.get(SIGIL));
+				assertEquals(Long.valueOf(1), reserved.get(BLESSED));
+				s = OldStock.summary(e.snapshot(), HASH, NOW, reserved);
+				assertNotNull(s);
+				assertEquals("the old items and the sigil left after the one kept for the shield", OLD + 1, s.getItems());
+				assertEquals(2, s.getPartsItems());
+				assertEquals(2, s.getPartsQty());
+				assertEquals(30_000_000L + 1_000_000L, s.getPartsCost());
+			}
+			finally
+			{
+				e.close();
+			}
+		}
+		try (ProfileStore p = profile(root))
+		{
+			Migrator.migrate(p, "Acc.json", HASH, "Acc", "osrs", MigrationMode.RECALC, Collections.emptyMap(), NOW,
+				RuneLiteAPI.GSON, Migrator.baseline(p, "Acc.json", RuneLiteAPI.GSON), false, null, true,
+				OldStock.Plan.of(OldStock.Answer.CLOSE, s));
+			LedgerEngine e = new LedgerEngine(new JournalLedgerStore(p), LedgerEngine.Options.builder().inline(true).clock(() -> NOW).build());
+			e.open().join();
+			try
+			{
+				Map<Integer, LedgerPosition> pos = e.snapshot().getPositions().get(HASH);
+				assertEquals("the sigil kept for the shield is still held", 1L, pos.get(SIGIL).getHeldQty());
+				assertEquals("the blessed shield kept for it too", 1L, pos.get(BLESSED).getHeldQty());
+				assertNull("the old items are closed", pos.get(1000));
+			}
+			finally
+			{
+				e.close();
+			}
+		}
+	}
 }

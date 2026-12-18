@@ -31,6 +31,8 @@ public class OlderGroup
 	/** Bulk answers, best first; the first is the group's usual guess. */
 	@Builder.Default
 	List<Answer> answers = Collections.emptyList();
+	/** One line on an answer the group doesn't offer and why (a loss out of scale), or null. */
+	String note;
 	/** Up to a few examples, for the row's tooltip: "Torva platebody, Saradomin brew(4), …". */
 	String examples;
 

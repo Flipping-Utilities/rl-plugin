@@ -85,13 +85,13 @@ public class MigrationCorpusTest
 			{
 				continue;
 			}
-			for (OldStock.Answer a : new OldStock.Answer[]{OldStock.Answer.USED, OldStock.Answer.KEEP})
+			for (OldStock.Answer a : new OldStock.Answer[]{OldStock.Answer.USED, OldStock.Answer.KEEP, OldStock.Answer.CLOSE})
 			{
 				Map<String, Long> out = run(MigrationCorpus.rootWith(name), name, MigrationMode.RECALC, a);
 				long[] pinned = RECALC.get(name);
-				if (a == OldStock.Answer.KEEP && pinned != null)
+				if ((a == OldStock.Answer.KEEP || a == OldStock.Answer.CLOSE) && pinned != null)
 				{
-					assertEquals(name + ": keeping old stock changes no profit", pinned[0], (long) out.get("v2"));
+					assertEquals(name + ": " + a + " changes no profit", pinned[0], (long) out.get("v2"));
 				}
 				if (a == OldStock.Answer.USED && pinned != null)
 				{
@@ -192,6 +192,18 @@ public class MigrationCorpusTest
 				(long) engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit());
 			long skipped = engine.stats.skippedChoices;
 			long v2 = engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
+			if (mode == MigrationMode.RECALC && oldStock == OldStock.Answer.LATER)
+			{
+				// the wizard's old-stock row, as the dry run computes it (recipe parts of products sold without a buy left out)
+				OldStock.Summary s = oldStockRow(engine, hash);
+				if (s != null)
+				{
+					System.out.printf("old stock %-12s group %,d items, %,d units, cost %,d (used up %s against all time %,d);"
+							+ " recipe parts left out: %,d items, %,d units, cost %,d%n", name, s.getItems(), s.getQty(), s.getCost(),
+						s.usedUpOutOfScale(v2) ? "not offered" : "offered", v2, s.getPartsItems(), s.getPartsQty(), s.getPartsCost());
+					out.put("oldStockCost", s.getCost());
+				}
+			}
 			engine.close();
 
 			// a plain ledger replaying the whole journal in arrival order: invariants and the same profit
@@ -298,6 +310,22 @@ public class MigrationCorpusTest
 	}
 
 	/** Every open position (held, cost, unknown-cost units, lots) of an engine's snapshot. */
+	static final com.flippingutilities.v2.recipes.RecipeCatalog CATALOG =
+		com.flippingutilities.v2.recipes.RecipeCatalogService.loadBundled(RuneLiteAPI.GSON);
+
+	/** The wizard's old-stock row on a recalculated account, as {@code V2Runtime.preview} computes it. */
+	static OldStock.Summary oldStockRow(LedgerEngine e, String hash)
+	{
+		Map<Integer, Long> missing = new HashMap<>();
+		e.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getByItem().forEach((item, r) -> {
+			if (r.getMissingQty() > 0)
+			{
+				missing.put(item, r.getMissingQty());
+			}
+		});
+		return OldStock.summary(e.snapshot(), hash, System.currentTimeMillis(), OldStock.reserved(missing, CATALOG));
+	}
+
 	static String positions(LedgerEngine e)
 	{
 		StringBuilder sb = new StringBuilder();

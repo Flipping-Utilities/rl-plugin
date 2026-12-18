@@ -140,6 +140,15 @@ public final class Migrator
 		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
 		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Answer oldStock) throws IOException
 	{
+		return migrate(profile, v1File, hash, displayName, game, mode, carryIn, cutover, gson, baseline, auto, progress, byMonth,
+			OldStock.Plan.of(oldStock));
+	}
+
+	/** @param oldStock the wizard's answer with the units it keeps for recipes ({@link OldStock.Plan}; recalculate only) */
+	public static Outcome migrate(ProfileStore profile, String v1File, String hash, String displayName, String game,
+		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
+		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Plan oldStock) throws IOException
+	{
 		long started = System.currentTimeMillis();
 		if (baseline == null)
 		{
@@ -159,7 +168,7 @@ public final class Migrator
 		try
 		{
 			return finish(profile, v1File, hash, mode, cutover, baseline, auto, byMonth, build, report, started,
-				mode == MigrationMode.RECALC && oldStock != null ? oldStock : OldStock.Answer.LATER);
+				mode == MigrationMode.RECALC && oldStock != null ? oldStock : OldStock.Plan.of(OldStock.Answer.LATER));
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -181,8 +190,9 @@ public final class Migrator
 
 	private static Outcome finish(ProfileStore profile, String v1File, String hash, MigrationMode mode, long cutover,
 		Baseline baseline, boolean auto, boolean byMonth, MigrationBuild build, ConversionReport report, long started,
-		OldStock.Answer oldStock) throws IOException
+		OldStock.Plan plan) throws IOException
 	{
+		OldStock.Answer oldStock = plan.getAnswer();
 		V1Baseline.Result b = baseline.getResult();
 		AccountStore store = profile.account(hash);
 		if (!report.sha256.equals(baseline.getSha()))
@@ -239,7 +249,7 @@ public final class Migrator
 		store.saveState();
 		if (byMonth)
 		{
-			long[] answered = fileByMonth(profile, hash, oldStock);
+			long[] answered = fileByMonth(profile, hash, plan);
 			if (oldStock != OldStock.Answer.LATER)
 			{
 				AccountStore st = profile.account(hash);
@@ -262,7 +272,7 @@ public final class Migrator
 	 */
 	static void fileByMonth(ProfileStore profile, String hash) throws IOException
 	{
-		fileByMonth(profile, hash, OldStock.Answer.LATER);
+		fileByMonth(profile, hash, OldStock.Plan.of(OldStock.Answer.LATER));
 	}
 
 	/**
@@ -272,8 +282,9 @@ public final class Migrator
 	 *                 holds it
 	 * @return items the old-stock answer was written for, and the time it took (ms)
 	 */
-	static long[] fileByMonth(ProfileStore profile, String hash, OldStock.Answer oldStock) throws IOException
+	static long[] fileByMonth(ProfileStore profile, String hash, OldStock.Plan plan) throws IOException
 	{
+		OldStock.Answer oldStock = plan.getAnswer();
 		JournalLedgerStore all = new JournalLedgerStore(profile);
 		boolean[] grouped = {false};
 		all.loadProfile(r ->
@@ -300,7 +311,7 @@ public final class Migrator
 			if (oldStock != OldStock.Answer.LATER)
 			{
 				// written on each component's ledger as the derivation replays it: no second read or replay of the account
-				answered = OldStock.answerDuringOpen(engine, hash, oldStock, profile.options().now(), IdSource.random()::next);
+				answered = OldStock.answerDuringOpen(engine, hash, plan, profile.options().now(), IdSource.random()::next);
 				answerMs = engine.rebuildAnswerMillis();
 			}
 			else
