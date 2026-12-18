@@ -34,4 +34,24 @@ public class SyncV2Status
 	/** Records the site rejected in this tick (validator codes in the log). */
 	int rejected;
 	long nextAttemptAt;
+	/** Lines the site refused for good: they never reach it (validator codes in the log). */
+	int refusedForGood;
+	/** Per account (hash): how it syncs here, see {@link AccountState}. */
+	@Builder.Default
+	java.util.Map<String, AccountState> accounts = java.util.Collections.emptyMap();
+
+	/** How one account syncs on this PC. */
+	public enum AccountState
+	{
+		/** This PC writes its results (lease held and pulled, or local mode). */
+		WRITER,
+		/** Another PC writes its results; this one sends facts and choices and takes the results. */
+		FOLLOWER,
+		/** The site has it under another osrs.cloud user: nothing of it is synced here. */
+		OTHER_USER,
+		/** Its history is being pulled (again) before this PC may write it. */
+		CATCHING_UP,
+		/** Not on the site yet: its account record goes first. */
+		REGISTERING,
+	}
 }

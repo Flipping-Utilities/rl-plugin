@@ -1048,6 +1048,30 @@ public final class AccountStore implements AutoCloseable
 				}
 			}, from);
 		}
+		catch (StopScan stop)
+		{
+			// the sink has what it needs
+		}
+	}
+
+	/**
+	 * Thrown by the {@link Sink} of {@link #scanMonthFrom} to end the read early (a batch is full, a time slice is used
+	 * up); the scan then returns normally. Control flow: no stack trace.
+	 */
+	public static final class StopScan extends IOException
+	{
+		public static final StopScan INSTANCE = new StopScan();
+
+		private StopScan()
+		{
+			super("scan stopped");
+		}
+
+		@Override
+		public synchronized Throwable fillInStackTrace()
+		{
+			return this;
+		}
 	}
 
 	private long scanMonthUnlocked(YearMonth m, java.util.function.Predicate<String> keep, RawSink sink, long from)
@@ -1059,7 +1083,13 @@ public final class AccountStore implements AutoCloseable
 		if (sealed.exists() && describes(sidx, sealed))
 		{
 			String name = sealed.getFileName();
-			BlockGzip.forEachBlock(sealed, sidx.blocks, (uStart, data) ->
+			// blocks that end before the offset asked for aren't even decompressed
+			int firstBlock = 0;
+			while (from > 0 && firstBlock + 1 < sidx.blocks.size() && sidx.blocks.get(firstBlock + 1)[0] <= from)
+			{
+				firstBlock++;
+			}
+			BlockGzip.forEachBlock(sealed, sidx.blocks, firstBlock, (uStart, data) ->
 			{
 				if (data == null)
 				{

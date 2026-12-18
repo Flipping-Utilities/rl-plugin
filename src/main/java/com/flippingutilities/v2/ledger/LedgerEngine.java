@@ -580,6 +580,20 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	public CompletableFuture<List<StoredRecord>> appendRemote(String account, List<StoredRecord> lines)
 	{
+		return append(account, lines, true);
+	}
+
+	/**
+	 * Lines this PC wrote itself, rewritten outside the engine (sync v2 reconcile: a 1.x result moved onto free units),
+	 * journaled like {@link #appendRemote} but as local lines, so they go up. {@link #settleRemote} takes them in.
+	 */
+	public CompletableFuture<List<StoredRecord>> appendImported(String account, List<StoredRecord> lines)
+	{
+		return append(account, lines, false);
+	}
+
+	private CompletableFuture<List<StoredRecord>> append(String account, List<StoredRecord> lines, boolean remote)
+	{
 		return run(() -> {
 			ensureWritable();
 			if (!accounts.contains(account))
@@ -601,11 +615,21 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				return Collections.<StoredRecord>emptyList();
 			}
-			List<StoredRecord> done;
-			journalingRemote = true;
+			List<StoredRecord> done = new ArrayList<>(batch.size());
+			journalingRemote = remote;
 			try
 			{
-				done = journal(account, batch);
+				// each line in its arrival month, as on the PC that wrote it (a batch goes to one month): a pull page spans
+				// months, and reads that start at a month must find every line arrived since
+				Map<YearMonth, List<StoredRecord>> byMonth = new LinkedHashMap<>();
+				for (StoredRecord s : batch)
+				{
+					byMonth.computeIfAbsent(monthOf(s.getArrivedAt()), k -> new ArrayList<>()).add(s);
+				}
+				for (List<StoredRecord> part : byMonth.values())
+				{
+					done.addAll(journal(account, part));
+				}
 			}
 			finally
 			{

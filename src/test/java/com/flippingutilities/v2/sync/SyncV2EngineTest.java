@@ -90,6 +90,7 @@ public class SyncV2EngineTest
 		final List<String> calls = new ArrayList<>();
 		final Set<String> canApply = new TreeSet<>();
 		final List<String> applied = new ArrayList<>();
+		final Set<String> needs = new TreeSet<>();
 		int resends;
 
 		@Override
@@ -161,7 +162,7 @@ public class SyncV2EngineTest
 		@Override
 		public Set<String> needsWriter()
 		{
-			return Collections.emptySet();
+			return needs;
 		}
 
 		@Override
@@ -184,6 +185,8 @@ public class SyncV2EngineTest
 		long serverCursor;
 		long acquiredRev;
 		boolean heldByOther;
+		final Set<String> foreign = new TreeSet<>();
+		int foreignAsks;
 		IOException failure;
 		int calls;
 		final List<TradeRecord> remote = new ArrayList<>();
@@ -201,9 +204,14 @@ public class SyncV2EngineTest
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws SyncException
 		{
 			calls++;
+			if (foreign.contains(accountId))
+			{
+				foreignAsks++;
+				throw new SyncException(409, "ACCOUNT_OWNED_BY_OTHER_USER", "owned");
+			}
 			return SyncWire.Lease.builder().accountId(accountId).held(!heldByOther && !release).heldByOther(heldByOther)
 				.epoch(1).expiresAt(Long.MAX_VALUE).acquiredRev(acquiredRev).build();
 		}
@@ -337,6 +345,69 @@ public class SyncV2EngineTest
 		e2.tick();
 		assertFalse(e2.isWriter("1"));
 		assertEquals(Collections.singletonList("drop 1"), follower.calls);
+	}
+
+	/** M3: an account whose pulled records are held (not upgraded here yet) never becomes the writer. */
+	@Test
+	public void neverTheWriterWhileItsRecordsAreHeld()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		for (int i = 0; i < 3; i++)
+		{
+			stub.remote.add(trade("b" + i, "B"));
+		}
+		Ledger ledger = new Ledger();
+		ledger.needs.add("B"); // its journal has derived lines waiting for a writer
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		for (int i = 0; i < 3; i++)
+		{
+			engine.requestSync();
+			engine.tick();
+			clock.addAndGet(60_000);
+		}
+		assertEquals(Collections.singletonMap("B", 0L), host.held);
+		assertFalse("held: not the writer", engine.isWriter("B"));
+		assertFalse(ledger.calls.contains("writer B true"));
+		assertFalse("its derived lines aren't dropped either", ledger.calls.contains("drop B"));
+
+		// upgraded here: its records come in, then it may write
+		ledger.canApply.add("B");
+		engine.requestSync();
+		engine.tick();
+		assertTrue(host.held.isEmpty());
+		assertEquals(3, ledger.applied.size());
+		assertTrue(engine.isWriter("B"));
+	}
+
+	/** M1: an account of another osrs.cloud user is left alone; the others sync on, and the status says which. */
+	@Test
+	public void anAccountOfAnotherUserDoesNotStopTheOthers()
+	{
+		Host host = new Host();
+		host.accounts.add("mine");
+		host.accounts.add("theirs");
+		Stub stub = new Stub();
+		stub.foreign.add("theirs");
+		stub.remote.add(trade("m0", "mine"));
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("mine");
+		ledger.canApply.add("theirs");
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		SyncV2Status s = engine.tick();
+		assertEquals("synced, writing the own account", SyncV2Status.State.WRITER, s.getState());
+		assertTrue(engine.isWriter("mine"));
+		assertEquals(SyncV2Status.AccountState.WRITER, s.getAccounts().get("mine"));
+		assertEquals(SyncV2Status.AccountState.OTHER_USER, s.getAccounts().get("theirs"));
+		assertEquals(1, ledger.applied.size());
+		assertEquals(1, stub.foreignAsks);
+		engine.requestSync();
+		engine.tick();
+		assertEquals("its lease isn't asked again before an hour", 1, stub.foreignAsks);
+		clock.addAndGet(SyncV2Engine.FOREIGN_RECHECK_MS + 1);
+		engine.requestSync();
+		engine.tick();
+		assertEquals("then it is", 2, stub.foreignAsks);
 	}
 
 	@Test

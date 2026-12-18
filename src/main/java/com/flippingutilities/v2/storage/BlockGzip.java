@@ -205,9 +205,15 @@ public final class BlockGzip
 	/** Every block in order, each decompressed on its own: a damaged block doesn't hide the ones after it. */
 	public static void forEachBlock(Filepath file, List<long[]> blocks, BlockVisitor visitor) throws IOException
 	{
+		forEachBlock(file, blocks, 0, visitor);
+	}
+
+	/** {@link #forEachBlock} from block {@code first} on (earlier blocks aren't read). */
+	public static void forEachBlock(Filepath file, List<long[]> blocks, int first, BlockVisitor visitor) throws IOException
+	{
 		try (FileChannel ch = file.openFileChannel(StandardOpenOption.READ))
 		{
-			for (int bi = 0; bi < blocks.size(); bi++)
+			for (int bi = first; bi < blocks.size(); bi++)
 			{
 				visitor.block(blocks.get(bi)[0], readBlock(ch, blocks, bi));
 			}

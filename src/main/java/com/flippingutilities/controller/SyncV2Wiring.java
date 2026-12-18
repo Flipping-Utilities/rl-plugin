@@ -231,7 +231,9 @@ final class SyncV2Wiring implements AutoCloseable
 		@Override
 		public String deviceId()
 		{
-			return auth.getSession() == null ? null : auth.getSession().getDeviceId();
+			// bound to this machine: a copied plugin folder must not make two PCs one lease holder (review B2)
+			return auth.getSession() == null ? null
+				: com.flippingutilities.v2.sync.DeviceIdentity.of(auth.getSession().getDeviceId());
 		}
 
 		@Override

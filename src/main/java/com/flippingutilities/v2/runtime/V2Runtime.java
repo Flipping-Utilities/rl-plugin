@@ -21,6 +21,10 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.AccountLock;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.ledger.StoredRecord;
+import java.time.YearMonth;
+import java.util.HashSet;
+import java.util.Set;
 import com.flippingutilities.v2.storage.fills.InboxFactLog;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
@@ -193,6 +197,7 @@ public final class V2Runtime implements AutoCloseable
 	public static final long SEAL_MS = 24 * 3600_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
 	static final String PREVIEW_DIR = ".preview";
+	static final String MERGE_DIR = ".merge";
 	/** Self-check names (W10): observe latency on the ledger thread, v1 baseline, conversion, upgrade outcome. */
 	public static final String M_OBSERVE = "ledger.observe";
 	public static final String M_BASELINE = "migration.baseline";
@@ -2939,6 +2944,128 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
+	 * The upgrade of a 1.x file whose account this PC already has from osrs.cloud (migration thread): the file is
+	 * converted in a throwaway folder as usual, then its lines this account's journal lacks (by sync identity: the same
+	 * 1.x offer is the same trade on every PC) are appended as this PC's own. The account then waits for a complete pull
+	 * to reconcile them with the site's history ({@link LedgerSync}: the site's account record and 1.x results stand,
+	 * this file's results sold on the same units move onto free ones) before any of them goes up.
+	 */
+	private void mergeInto(String file, String hash, String name, MigrationMode mode,
+		Map<Integer, MigrationBuild.CarryIn> carry, OldStock.Plan oldStock, Migrator.Baseline base, boolean auto) throws Exception
+	{
+		long orders = base.getResult().getOrders();
+		host.handOver(name);
+		try
+		{
+			com.flippingutilities.v2.storage.export.RollingBackups.v1File(profile, hash, profile.gameRoot().joinSegment(file),
+				"before-upgrade");
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("couldn't back {} up before the upgrade", file, e);
+		}
+		Migrator.Baseline b = Migrator.baseline(profile, file, host.gson());
+		baselines.put(file, b);
+		Filepath dir = profile.accountsDir().joinSegment(MERGE_DIR);
+		if (dir.exists())
+		{
+			dir.deleteRecursively();
+		}
+		List<StoredRecord> lines = new ArrayList<>();
+		long t0 = System.nanoTime();
+		try (ProfileStore p = new ProfileStore(profile.gameRoot(), dir, options.toBuilder().fsync(false).build()))
+		{
+			Migrator.migrate(p, file, hash, name, host.game(), mode, carry, options.now(), host.gson(), b, auto,
+				n -> publish(file, statuses.get(file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)), true,
+				oldStock);
+			AccountStore s = p.account(hash);
+			for (YearMonth m : s.months())
+			{
+				s.scanMonth(m, en ->
+				{
+					if (LedgerSync.syncable(en.getRecord()) && !LedgerSync.derived(en.getRecord()))
+					{
+						lines.add(StoredRecord.of(en.getArrivedAt(), en.getItems(), en.getRecord()));
+					}
+				});
+			}
+		}
+		finally
+		{
+			try
+			{
+				dir.deleteRecursively();
+			}
+			catch (IOException e)
+			{
+				log.debug("couldn't remove the merge folder", e);
+			}
+		}
+		publish(file, statuses.get(file).running(0.95, orders, orders));
+		int added = onLedger(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null)
+			{
+				throw new IllegalStateException("The account closed during the upgrade; it runs again at the next start");
+			}
+			Set<Long> dead = ledgerStore().dead(hash);
+			Set<Long> have = new HashSet<>();
+			for (YearMonth m : a.store.months())
+			{
+				a.store.scanMonth(m, en ->
+				{
+					if (!dead.contains(en.getPosition()))
+					{
+						have.add(LedgerSync.hash(en.getRecord()));
+					}
+				});
+			}
+			List<StoredRecord> fresh = new ArrayList<>();
+			for (StoredRecord r : lines)
+			{
+				if (have.add(LedgerSync.hash(r.getRecord())))
+				{
+					fresh.add(r);
+				}
+			}
+			// nothing of it goes up before the next complete pull reconciles it with the site's history
+			a.store.state().section(LedgerSync.SECTION).addProperty(LedgerSync.RECONCILED, false);
+			if (!fresh.isEmpty())
+			{
+				engine.appendImported(hash, fresh).join();
+				engine.settleRemote().join();
+			}
+			// linked like an upgrade the user confirmed: 2.0 already wrote this account here, so the file isn't written
+			// back (dual-write); a later 1.x save of it is imported as after any confirmation
+			JsonObject v1 = a.store.state().section("v1");
+			v1.addProperty("file", file);
+			JsonObject m = a.store.state().section("migration");
+			m.addProperty(Migrator.MODE, mode.wire());
+			m.addProperty(Migrator.V1_ALL_TIME, b.getResult().getAllTime());
+			m.addProperty(Migrator.V2_ALL_TIME, engine.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal()
+				.getProfit());
+			m.addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
+			m.addProperty(Migrator.AUTO, auto);
+			m.addProperty(Migrator.CUTOVER, options.now());
+			m.addProperty("merged", options.now());
+			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.remove(Migrator.PENDING);
+			a.store.saveState();
+			a.v1.markSeen();
+			a.relinkName();
+			engine.flush().join();
+			publishUpgraded(a);
+			return fresh.size();
+		});
+		baselines.remove(file);
+		host.metrics().timing(M_CONVERT, (System.nanoTime() - t0) / 1_000_000);
+		host.metrics().invariant(M_UPGRADED, true);
+		log.info("merged {} into {} (its history came from osrs.cloud): {} of its {} lines were new", file, hash, added,
+			lines.size());
+	}
+
+	/**
 	 * The real conversion (migration thread): 1.x hands the file over, the journal is built in the chosen mode,
 	 * then the engine takes the account in (ledger thread) and offers held meanwhile are observed.
 	 */
@@ -2946,6 +3073,7 @@ public final class V2Runtime implements AutoCloseable
 		OldStock.Plan oldStock, Migrator.Baseline base, boolean auto) throws Exception
 	{
 		long orders = base.getResult().getOrders();
+		boolean merge;
 		synchronized (roleLock)
 		{
 			if (!primary || demoting)
@@ -2953,13 +3081,18 @@ public final class V2Runtime implements AutoCloseable
 				// another client writes the profile now: it upgrades the file
 				throw new IllegalStateException("Another RuneLite client writes this profile; the upgrade runs there");
 			}
-			if (accounts.containsKey(hash))
+			merge = accounts.containsKey(hash);
+			if (!merge)
 			{
-				// sync v2 opened it from the site's history first: an upgrade would swap that folder out
-				throw new IllegalStateException("This account's history already came from osrs.cloud on this computer;"
-					+ " its 1.x file here isn't imported");
+				converting.add(hash);
 			}
-			converting.add(hash);
+		}
+		if (merge)
+		{
+			// sync v2 opened it from the site's history first: an upgrade would swap that folder out, so the file's history
+			// is merged into it instead (M2)
+			mergeInto(file, hash, name, mode, carry, oldStock, base, auto);
+			return;
 		}
 		boolean handedOver = false;
 		try

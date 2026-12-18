@@ -25,6 +25,7 @@ import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.sync.DeviceIdentity;
 import com.flippingutilities.v2.sync.FakeSyncServer;
 import com.flippingutilities.v2.sync.HttpSyncTransport;
 import com.flippingutilities.v2.sync.SyncException;
@@ -568,6 +569,306 @@ public class MultiPcSyncTest
 		check("clean stop");
 	}
 
+
+	/**
+	 * B1: A's derived push reaches the site but its answer is lost, and A stays offline long enough for B to take the
+	 * lease. Back online, A's pull brings its own transaction back: that acknowledges it, so A never drops it as an unsent
+	 * line, and when A writes again it never re-derives (and double-claims) those units.
+	 */
+	@Test
+	public void lostDerivedAnswerThenTheLeaseMoves() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(95, 30, h("9501"));
+		b.seedEmpty(x, h("9501"));
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login(h("9501"), x);
+		settle();
+		check("start");
+		assertTrue(a.engine.isWriter(h("9501")));
+		a.flip(h("9501"), 4151, 2, 1_500_000, 1_560_000);
+		a.net.loseDerivedAnswer = true;
+		a.tick();
+		assertTrue("answer was lost", a.net.offline);
+		b.login(h("9501"), x);
+		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		settle(b);
+		assertTrue("B took over", b.engine.isWriter(h("9501")));
+		a.net.offline = false;
+		settle();
+		check("A back after its derived answer was lost");
+		assertTrue("the pull acknowledged A's own lines", a.ledger.acknowledgedByPull() > 0);
+		assertEquals("nothing of A dropped", 0, a.ledger.dropped());
+		// B leaves, A writes again
+		b.logout(h("9501"));
+		settle();
+		a.flip(h("9501"), 4151, 1, 1_500_100, 1_560_100);
+		settle();
+		check("A writes again");
+	}
+
+	/**
+	 * B1's amplifier: a resync (the site has less than this PC saw) queues every line again. The derived lines this PC
+	 * had accepted before must not be dropped while another PC holds the lease.
+	 */
+	@Test
+	public void resyncWhileAnotherPcWrites() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(97, 30, h("9701"));
+		b.seedEmpty(x, h("9701"));
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login(h("9701"), x);
+		settle();
+		a.flip(h("9701"), 4151, 3, 1_500_000, 1_550_000);
+		a.flip(h("9701"), 12934, 100, 140, 149);
+		settle();
+		check("A wrote");
+		a.logout(h("9701"));
+		settle();
+		b.login(h("9701"), x);
+		settle();
+		assertTrue(b.engine.isWriter(h("9701")));
+		// A restarts with a cursor past the site's: the site answers resync
+		a.stop();
+		a.cursor = Long.MAX_VALUE / 4;
+		a.restart();
+		settle();
+		check("after A's resync");
+		assertEquals("nothing of A dropped", 0, a.ledger.dropped());
+		b.flip(h("9701"), 4151, 1, 1_500_100, 1_560_100);
+		b.logout(h("9701"));
+		settle();
+		a.login(h("9701"), x);
+		a.flip(h("9701"), 12934, 50, 141, 150);
+		settle();
+		check("A writes again after its resync");
+	}
+
+	/**
+	 * B2: the plugin folder copied to another PC (the usual way to bring a 1.x history along): the same install id on two
+	 * machines. Each machine has its own lease identity, so only one of them writes the account.
+	 */
+	@Test
+	public void pluginFolderCopiedToAnotherPc() throws Exception
+	{
+		sharedInstall = "copied-" + UUID.randomUUID();
+		Pc a;
+		Pc b;
+		try
+		{
+			a = pc("A");
+			b = pc("B");
+		}
+		finally
+		{
+			sharedInstall = null;
+		}
+		assertFalse("one lease identity per machine", a.device.equals(b.device));
+		assertEquals("stable on one machine", a.device, DeviceIdentity.of(a.install, a.machine));
+		String x = a.seedFuzz(96, 30, h("9601"));
+		b.seedEmpty(x, h("9601"));
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login(h("9601"), x);
+		b.login(h("9601"), x);
+		settle();
+		assertFalse("never two writers", a.engine.isWriter(h("9601")) && b.engine.isWriter(h("9601")));
+		// A buys and sells, B sells older stock of the same item before seeing A's fills
+		a.flip(h("9601"), 12934, 200, 140, 152);
+		b.offer(h("9601"), 12934, false, 150, 151);
+		a.tick();
+		b.tick();
+		assertFalse("never two writers", a.engine.isWriter(h("9601")) && b.engine.isWriter(h("9601")));
+		settle();
+		check("copied plugin folder");
+	}
+
+	/**
+	 * M1: one of the PC's accounts was synced first by another osrs.cloud user (a second site login, a shared account):
+	 * the site refuses it. That account isn't synced from here (this PC writes its results itself, nothing piles up);
+	 * every other account syncs as usual.
+	 */
+	@Test
+	public void anAccountOfAnotherSiteUser() throws Exception
+	{
+		String other = user + "-other";
+		Pc o = pc("O", other);
+		String x = o.seedFuzz(98, 20, h("9801"));
+		o.start();
+		o.awaitUpgraded(x);
+		o.login(h("9801"), x);
+		settle(o);
+		o.stop();
+
+		Pc a = pc("A");
+		Pc b = pc("B");
+		a.seedFuzz(98, 20, h("9801"));
+		String y = a.seedFuzz(99, 20, h("9901"));
+		b.seedEmpty(y, h("9901"));
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		a.awaitUpgraded(y);
+		b.awaitUpgraded(y);
+		a.login(h("9801"), x);
+		settle();
+		a.flip(h("9801"), 4151, 2, 1_500_000, 1_550_000);
+		settle();
+		assertEquals(com.flippingutilities.v2.sync.SyncV2Status.AccountState.OTHER_USER,
+			a.engine.status().getAccounts().get(h("9801")));
+		assertTrue("A writes it itself", a.engine.isWriter(h("9801")));
+		assertTrue("its trades are matched here", a.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(h("9801")))
+			.join().getTotal().getCount() > 0);
+		a.logout(h("9801"));
+		a.login(h("9901"), y);
+		a.flip(h("9901"), 561, 1000, 119, 127);
+		b.offer(h("9901"), 12934, true, 100, 140);
+		for (int i = 0; i < 5; i++)
+		{
+			site.advance(60_000);
+			settle();
+		}
+		assertTrue(a.engine.isWriter(h("9901")));
+		List<String> owned = new ArrayList<>();
+		synchronized (refusals)
+		{
+			refusals.removeIf(r -> r.contains("ACCOUNT_OWNED_BY_OTHER_USER") && owned.add(r));
+		}
+		assertTrue("only its account record went, and not every round: " + owned, owned.size() <= 2
+			&& owned.stream().allMatch(r -> r.contains("\"k\":\"acct\"")));
+		check("the other accounts synced");
+	}
+
+	/**
+	 * M2: a 1.x user who played the account on two PCs (the folder was copied once, then both went on): each PC's 1.x
+	 * history holds the shared offers and its own. Both upgrade, then both sync: the facts merge by trade identity (a
+	 * shared offer is one trade), nothing is counted twice, nothing of either PC is lost.
+	 */
+	@Test
+	public void both1xHistoriesOfOneAccount() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(71, 25, h("7101"));
+		Files.copy(a.root.resolve(x + ".json"), b.root.resolve(x + ".json"));
+		divergedOffers(a, b, x);
+		a.start();
+		a.awaitUpgraded(x);
+		a.login(h("7101"), x);
+		settle();
+		b.start();
+		b.awaitUpgraded(x);
+		settle();
+		check("both 1.x histories merged");
+		assertTrue("A's own offer is there", siteState().fills.containsKey(run + "-m2-a-sale"));
+		assertTrue("B's own offer is there", siteState().fills.containsKey(run + "-m2-b-sale"));
+		b.login(h("7101"), x);
+		b.flip(h("7101"), 4151, 1, 1_400_000, 1_450_000);
+		settle();
+		check("after a trade on B");
+	}
+
+	/**
+	 * M2 with frozen 1.x results on both PCs (hybrid upgrades of the same large history, then each PC's own sales of
+	 * the same stock): the second PC's 1.x results that collide with the site's are moved onto free units of the same
+	 * buys or dropped, never counted twice.
+	 */
+	@Test
+	public void both1xHistoriesWithFrozenResults() throws Exception
+	{
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
+		Pc a = pc("A");
+		Pc b = pc("B");
+		a.copyCorpus("TakinaInoue");
+		b.copyCorpus("TakinaInoue");
+		for (Pc p : Arrays.asList(a, b))
+		{
+			// a large gap with 1.x: the wizard asks, and the hybrid upgrade keeps 1.x's results
+			RuntimeFixture.addV1Offer(p.root.resolve("TakinaInoue.json"), "gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
+			RuntimeFixture.addV1Offer(p.root.resolve("TakinaInoue.json"), "gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
+		}
+		divergedOffers(a, b, "TakinaInoue");
+		a.start();
+		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
+		a.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, Collections.emptyMap());
+		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		a.login(h("7201"), "TakinaInoue");
+		a.awaitUpgraded("TakinaInoue");
+		settle();
+		site.advance(60_000);
+		b.start();
+		b.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
+		b.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, Collections.emptyMap());
+		b.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		b.login(h("7201"), "TakinaInoue");
+		b.awaitUpgraded("TakinaInoue");
+		settle();
+		check("both hybrid histories merged");
+		State s = siteState();
+		assertTrue(s.fills.containsKey(run + "-m2-a-sale") && s.fills.containsKey(run + "-m2-b-sale"));
+		// the corpus item's 1.x results on A use all of its buys: B's result of its own sale stays for its numbers, on no lot
+		assertTrue("B's 1.x result of its own sale counts: " + s.live.size(), s.live.values().stream()
+			.anyMatch(t -> t.getClosedAt() == 1_796_992_000_000L && t.getMethod() == com.flippingutilities.v2.model.Method.LEGACY));
+	}
+
+	/**
+	 * M2, the other order: a PC syncs the account first (its history comes from the site), then the 1.x file of that
+	 * account appears there too. Its offers are merged in rather than left out.
+	 */
+	@Test
+	public void a1xFileAfterTheAccountCameFromTheSite() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(73, 25, h("7301"));
+		Path bFile = Files.createTempFile("m2-b-", ".json");
+		Files.copy(a.root.resolve(x + ".json"), bFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		divergedOffers(a, bFile);
+		a.start();
+		a.awaitUpgraded(x);
+		a.login(h("7301"), x);
+		settle();
+		b.start();
+		settle();
+		check("B has the account from the site");
+		b.stop();
+		Files.copy(bFile, b.root.resolve(x + ".json"));
+		b.restart();
+		b.awaitUpgraded(x);
+		settle();
+		check("B's 1.x file merged");
+		assertTrue("B's own offer is there", siteState().fills.containsKey(run + "-m2-b-sale"));
+	}
+
+	/** Shared base stock on both PCs' 1.x files, then a sale of it on each (different offers). */
+	private void divergedOffers(Pc a, Pc b, String name) throws IOException
+	{
+		divergedOffers(a, b.root.resolve(name + ".json"));
+		Path af = a.root.resolve(name + ".json");
+		RuntimeFixture.addV1Offer(af, run + "-m2-a-sale", 0, false, 3, 1_100, 1_796_991_000_000L);
+	}
+
+	private void divergedOffers(Pc a, Path bFile) throws IOException
+	{
+		Path af = a.root.resolve(a.root.toFile().list((d, n) -> n.endsWith(".json"))[0]);
+		for (Path f : Arrays.asList(af, bFile))
+		{
+			RuntimeFixture.addV1Offer(f, run + "-m2-base-buy", 0, true, 10, 1_000, 1_796_990_000_000L);
+		}
+		RuntimeFixture.addV1Offer(bFile, run + "-m2-b-sale", 0, false, 4, 1_200, 1_796_992_000_000L);
+	}
+
 	// ================================================================== the check
 
 	private static final class State
@@ -804,9 +1105,17 @@ public class MultiPcSyncTest
 
 	// ================================================================== PCs
 
+	/** The plugin install id the next PCs share (a copied plugin folder), or null for their own. */
+	static String sharedInstall;
+
 	private Pc pc(String name) throws IOException
 	{
-		Pc p = new Pc(name);
+		return pc(name, user);
+	}
+
+	private Pc pc(String name, String siteUser) throws IOException
+	{
+		Pc p = new Pc(name, siteUser);
 		pcs.add(p);
 		return p;
 	}
@@ -815,6 +1124,10 @@ public class MultiPcSyncTest
 	{
 		final String name;
 		final Path root;
+		/** The plugin install id (osrscloud.special) and this PC's machine fingerprint. */
+		final String install;
+		final String machine;
+		/** The lease identity, as SyncV2Wiring derives it. */
 		final String device;
 		V2Runtime rt;
 		LedgerSync ledger;
@@ -826,12 +1139,14 @@ public class MultiPcSyncTest
 		String lastTrade;
 		private int slot;
 
-		Pc(String name) throws IOException
+		Pc(String name, String siteUser) throws IOException
 		{
 			this.name = name;
 			this.root = Files.createTempDirectory("e2e-pc-" + name + "-");
-			this.device = "pc-" + name + "-" + UUID.randomUUID().toString().substring(0, 8);
-			this.net = new Net(site.transport(user), this);
+			this.install = sharedInstall != null ? sharedInstall : UUID.randomUUID().toString();
+			this.machine = "machine-" + name + "-" + UUID.randomUUID().toString().substring(0, 8);
+			this.device = DeviceIdentity.of(install, machine);
+			this.net = new Net(site.transport(siteUser), this);
 		}
 
 		@Override
@@ -1284,6 +1599,7 @@ public class MultiPcSyncTest
 		volatile boolean offline;
 		volatile boolean loseNextPushAnswer;
 		volatile boolean failPushes;
+		volatile boolean loseDerivedAnswer;
 
 		Net(SyncTransport inner, Pc pc)
 		{
@@ -1334,6 +1650,12 @@ public class MultiPcSyncTest
 				{
 					refusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));
 				}
+			}
+			if (loseDerivedAnswer && records.stream().anyMatch(o -> o.getRecord() instanceof TransactionRecord))
+			{
+				loseDerivedAnswer = false;
+				offline = true;
+				throw new IOException("derived answer lost (probe)");
 			}
 			if (loseNextPushAnswer)
 			{

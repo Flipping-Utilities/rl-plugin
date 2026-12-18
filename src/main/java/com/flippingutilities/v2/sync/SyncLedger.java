@@ -56,6 +56,37 @@ public interface SyncLedger
 	/** End of a pull: recalculates what the pulled records touched (repairs where this client writes). */
 	void pullDone();
 
+	/**
+	 * The pull reached the site's latest rev (every page, and every held account pulled again): what this client holds
+	 * now is everything the site has. Accounts first synced here compare their own upgrade with the site's history then.
+	 * Returns true when that changed what is pending (sync again soon).
+	 */
+	default boolean pulledAll()
+	{
+		return false;
+	}
+
+	/**
+	 * Accounts whose derived lines the site refused (another result holds their units): the sync client pulls their
+	 * whole history again, then the ledger recalculates them. Each is returned once.
+	 */
+	default Set<String> takeRepairs()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** Accounts the site says belong to another osrs.cloud user: not synced here (status). */
+	default Set<String> foreignAccounts()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** Lines the site refused for good (never sent again): they don't reach the site (status). */
+	default int refusedForGood()
+	{
+		return 0;
+	}
+
 	/** Whether pulled records of {@code account} can be applied here now. */
 	boolean canApply(String account);
 
@@ -76,7 +107,8 @@ public interface SyncLedger
 
 	/**
 	 * Another device writes {@code account}: its derived lines this client hasn't had accepted are dropped locally
-	 * (they never reached the site; the holder's results replace them).
+	 * (they never reached the site; the holder's results replace them). Called only after {@link #pulledAll}: a line the
+	 * site has came back with the pull and counts as accepted, so it is never dropped (B1).
 	 */
 	void dropDerived(String account);
 

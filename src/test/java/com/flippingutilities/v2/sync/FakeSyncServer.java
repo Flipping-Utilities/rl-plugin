@@ -37,6 +37,8 @@ public final class FakeSyncServer
 
 	private final LongSupplier clock;
 	private final Map<String, UserData> users = new HashMap<>();
+	/** Account ids are global on the site: the user who registered each. */
+	private final Map<String, String> owners = new HashMap<>();
 
 	public FakeSyncServer(LongSupplier clock)
 	{
@@ -151,6 +153,10 @@ public final class FakeSyncServer
 		throws SyncException
 	{
 		UserData d = data(user);
+		if (owners.containsKey(account) && !user.equals(owners.get(account)))
+		{
+			throw new SyncException(409, "ACCOUNT_OWNED_BY_OTHER_USER", "Another user synced this account");
+		}
 		if (!d.accounts.contains(account))
 		{
 			throw new SyncException(404, "ACCOUNT_NOT_REGISTERED", "Push the account's acct record first");
@@ -220,7 +226,19 @@ public final class FakeSyncServer
 				if (r.kind().equals(kind))
 				{
 					pushing = jsons.get(i);
-					results[i] = apply(d, device, since, r, sideVoids);
+					String ac = accountOf(r);
+					if (ac != null && owners.containsKey(ac) && !user.equals(owners.get(ac)))
+					{
+						results[i] = SyncResult.rejected(r.kind(), "?", "ACCOUNT_OWNED_BY_OTHER_USER", null);
+					}
+					else
+					{
+						if (r instanceof AccountRecord)
+						{
+							owners.put(ac, user);
+						}
+						results[i] = apply(d, device, since, r, sideVoids);
+					}
 					pushing = null;
 				}
 			}
@@ -240,6 +258,27 @@ public final class FakeSyncServer
 			}
 		}
 		return SyncWire.PushResponse.builder().results(Arrays.asList(results)).sideVoids(sideVoids).cursor(d.rev).build();
+	}
+
+	private static String accountOf(LedgerRecord r)
+	{
+		if (r instanceof AccountRecord)
+		{
+			return ((AccountRecord) r).getId();
+		}
+		if (r instanceof TradeRecord)
+		{
+			return ((TradeRecord) r).getAccount();
+		}
+		if (r instanceof FillRecord)
+		{
+			return ((FillRecord) r).getAccount();
+		}
+		if (r instanceof TransactionRecord)
+		{
+			return ((TransactionRecord) r).getAccount();
+		}
+		return null;
 	}
 
 	private SyncResult apply(UserData d, String device, long since, LedgerRecord r, List<String> sideVoids)
