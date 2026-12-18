@@ -246,8 +246,38 @@ public final class FakeSyncServer
 	{
 		if (r instanceof AccountRecord)
 		{
+			// newest (mt) wins, but a freeze cutover is sticky (the site's push.ts upsertBodies)
 			AccountRecord a = (AccountRecord) r;
 			d.accounts.add(a.getId());
+			Stored prev = d.records.get("acct:" + a.getId());
+			if (prev != null)
+			{
+				AccountRecord old = (AccountRecord) prev.record;
+				if (old.equals(a))
+				{
+					return new SyncResult("acct", a.getId(), SyncResult.UNCHANGED, null, null, Collections.emptyList());
+				}
+				long mtNew = a.getModifiedAt() == null ? 0 : a.getModifiedAt(), mtOld = old.getModifiedAt() == null ? 0 : old.getModifiedAt();
+				if (mtNew <= mtOld)
+				{
+					if (old.getFrozenBefore() != null || a.getFrozenBefore() == null)
+					{
+						return new SyncResult("acct", a.getId(), SyncResult.MERGED, null, null, Collections.emptyList());
+					}
+					AccountRecord kept = old.toBuilder().frozenBefore(a.getFrozenBefore()).build();
+					com.google.gson.JsonObject j = prev.json.deepCopy();
+					j.addProperty("fz", a.getFrozenBefore());
+					store(d, "acct:" + a.getId(), kept, j);
+					return new SyncResult("acct", a.getId(), SyncResult.MERGED, d.rev, null, Collections.emptyList());
+				}
+				if (a.getFrozenBefore() == null && old.getFrozenBefore() != null)
+				{
+					com.google.gson.JsonObject j = pushing.deepCopy();
+					j.addProperty("fz", old.getFrozenBefore());
+					store(d, "acct:" + a.getId(), a.toBuilder().frozenBefore(old.getFrozenBefore()).build(), j);
+					return new SyncResult("acct", a.getId(), SyncResult.MERGED, d.rev, null, Collections.emptyList());
+				}
+			}
 			store(d, "acct:" + a.getId(), a, pushing);
 			return SyncResult.ok(r.kind(), a.getId(), d.rev);
 		}

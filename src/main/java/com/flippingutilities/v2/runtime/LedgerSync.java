@@ -64,6 +64,8 @@ public final class LedgerSync implements SyncLedger
 	static final String SECTION = JournalLedgerStore.SYNC_SECTION;
 	static final String PUSHED = "pushed";
 	static final String RETRY = "retry";
+	/** The site accepted (or sent) the account's acct record: its other lines may go. */
+	static final String REGISTERED = "registered";
 	/** Retries of a rejected line: after 30 s, then doubling up to an hour. */
 	static final long RETRY_FIRST_MS = 30_000;
 	static final long RETRY_MAX_MS = 3_600_000;
@@ -137,9 +139,14 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/** An account this client may sync now (open, written by this client, not read-only), or null. Ledger thread. */
-	private AccountRuntime writable(String hash)
+	private AccountRuntime writable(String hash) throws IOException
 	{
 		AccountRuntime a = runtime.accountRuntime(hash);
+		if (a == null)
+		{
+			// played on another PC only, or a new install: its journal starts here
+			a = runtime.openSynced(hash);
+		}
 		return a == null || !a.store.holdsLease() || a.store.isReadOnly() ? null : a;
 	}
 
@@ -182,6 +189,42 @@ public final class LedgerSync implements SyncLedger
 				});
 			}
 		}
+		// the acct record registers the account: until the site has it, it goes first (it is journaled at the upgrade's
+		// cutover, after the history it precedes on the site)
+		Set<Long> first = new HashSet<>();
+		if (!derivedPhase && !registered(section))
+		{
+			boolean[] seen = {false};
+			for (YearMonth m : a.store.months())
+			{
+				a.store.scanMonthFrom(m, 0, en ->
+				{
+					long p = en.getPosition();
+					if (en.getRecord() instanceof AccountRecord && !dead.contains(p))
+					{
+						if (en.isRemote() || done.contains(p))
+						{
+							seen[0] = true;
+						}
+						else if (!flying.contains(p) && o.size() < max)
+						{
+							o.add(outgoing(hash, en));
+							first.add(p);
+						}
+					}
+				});
+			}
+			if (seen[0])
+			{
+				section.addProperty(REGISTERED, true);
+				a.store.saveState();
+			}
+			else if (first.isEmpty())
+			{
+				// nothing to register it with (yet): its lines would only be refused
+				return;
+			}
+		}
 		for (YearMonth m : a.store.months())
 		{
 			if (o.size() >= max)
@@ -212,7 +255,7 @@ public final class LedgerSync implements SyncLedger
 						sawDerived[0] = true;
 						derivedPending.add(hash);
 					}
-					if (d == derivedPhase && !flying.contains(p) && room[0] > 0)
+					if (d == derivedPhase && !flying.contains(p) && !first.contains(p) && room[0] > 0)
 					{
 						o.add(outgoing(hash, en));
 						room[0]--;
@@ -242,6 +285,11 @@ public final class LedgerSync implements SyncLedger
 			section.add(PUSHED, pushed);
 			a.store.saveState();
 		}
+	}
+
+	private static boolean registered(JsonObject section)
+	{
+		return section.has(REGISTERED) && section.get(REGISTERED).getAsBoolean();
 	}
 
 	private static Outgoing outgoing(String hash, JournalEntry en)
@@ -311,6 +359,11 @@ public final class LedgerSync implements SyncLedger
 				if (r.isAccepted())
 				{
 					answered.computeIfAbsent(g.getAccount(), k -> new HashSet<>()).add(g.getToken());
+					if (g.getRecord() instanceof AccountRecord && !registered(a.store.state().section(SECTION)))
+					{
+						a.store.state().section(SECTION).addProperty(REGISTERED, true);
+						a.store.saveState();
+					}
 					if (retries.remove(g.getToken()) != null)
 					{
 						retryChanged.add(g.getAccount());
@@ -349,6 +402,22 @@ public final class LedgerSync implements SyncLedger
 		}).join();
 	}
 
+	@Override
+	public void unsent(List<Outgoing> sent)
+	{
+		synchronized (inflight)
+		{
+			for (Outgoing g : sent)
+			{
+				Set<Long> f = inflight.get(g.getAccount());
+				if (f != null)
+				{
+					f.remove(g.getToken());
+				}
+			}
+		}
+	}
+
 	/** Lines the server rejected, waiting to be sent again (status). */
 	public int rejectedWaiting()
 	{
@@ -382,6 +451,7 @@ public final class LedgerSync implements SyncLedger
 					JsonObject s = a.store.state().section(SECTION);
 					s.remove(PUSHED);
 					s.remove(RETRY);
+					s.remove(REGISTERED);
 					a.store.saveState();
 				}
 			}

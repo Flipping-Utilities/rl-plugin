@@ -1,0 +1,1442 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.model.AccountData;
+import com.flippingutilities.v2.fixtures.V1FuzzGenerator;
+import com.flippingutilities.v2.ledger.Ledger;
+import com.flippingutilities.v2.ledger.LedgerPosition;
+import com.flippingutilities.v2.ledger.LedgerSnapshot;
+import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.VoidRecord;
+import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.sync.FakeSyncServer;
+import com.flippingutilities.v2.sync.HttpSyncTransport;
+import com.flippingutilities.v2.sync.SyncException;
+import com.flippingutilities.v2.sync.SyncLedger;
+import com.flippingutilities.v2.sync.SyncResult;
+import com.flippingutilities.v2.sync.SyncTransport;
+import com.flippingutilities.v2.sync.SyncV2Engine;
+import com.flippingutilities.v2.sync.SyncV2Host;
+import com.flippingutilities.v2.sync.SyncWire;
+import com.flippingutilities.v2.unresolved.Guesses;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import net.runelite.client.util.Filepath;
+import net.runelite.http.api.RuneLiteAPI;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import org.junit.After;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * Sync v2 end to end: several PCs, each the real plugin runtime ({@link V2Runtime}, {@link com.flippingutilities.v2.ledger.LedgerEngine},
+ * journals) in its own profile folder with {@link LedgerSync} and {@link SyncV2Engine} over it, GE offers simulated, no
+ * game client. Every scenario ends with every PC and the site holding the same ledger: the same live transactions and
+ * voids, the same fills, the same positions and totals, the site summary's profit equal to the PCs', no
+ * {@code OVER_ALLOCATED} (or other refusal than a lease one) and nothing left waiting.
+ *
+ * <p>The site is {@link FakeSyncServer} by default (CI). With {@code SYNC_V2_TEST_URL} set, every scenario also runs
+ * against the real site handler and a disposable Postgres: prices.osrs.cloud {@code scripts/sync-v2-test-server.ts}
+ * (test auth {@code Bearer user:<id>}, test clock at {@code POST /__test/advance}). Scenarios over the real 1.x files
+ * (scratch/v2-poc/data) are skipped without them; the brand-new-PC scenario pulls Novitas against the real site and
+ * TakinaInoue against the fake one.</p>
+ */
+@RunWith(Parameterized.class)
+public class MultiPcSyncTest
+{
+	static final Gson GSON = RuneLiteAPI.GSON;
+	private static final String NL = "\n";
+	private static final String REAL_URL = System.getenv("SYNC_V2_TEST_URL");
+	private static final Set<String> LEASE_CODES = new HashSet<>(Arrays.asList(SyncResult.LEASE_NOT_HELD, SyncResult.PULL_REQUIRED));
+
+	@Parameterized.Parameters(name = "{0}")
+	public static Collection<Object[]> sites()
+	{
+		return Arrays.asList(new Object[]{"fake"}, new Object[]{"real"});
+	}
+
+	private final String kind;
+	private Site site;
+	private String user;
+	private ScheduledExecutorService scheduler;
+	private final List<Pc> pcs = new ArrayList<>();
+	private final List<String> refusals = Collections.synchronizedList(new ArrayList<>());
+	private final Random random = new Random(42);
+
+	public MultiPcSyncTest(String kind)
+	{
+		this.kind = kind;
+	}
+
+	@Before
+	public void setUp() throws IOException
+	{
+		if ("real".equals(kind))
+		{
+			Assume.assumeTrue("SYNC_V2_TEST_URL not set", REAL_URL != null && !REAL_URL.isEmpty());
+			site = new Real(REAL_URL);
+		}
+		else
+		{
+			site = new Fake();
+		}
+		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+		scheduler = Executors.newScheduledThreadPool(2);
+	}
+
+	@After
+	public void tearDown()
+	{
+		for (Pc pc : pcs)
+		{
+			pc.dispose();
+		}
+		if (scheduler != null)
+		{
+			scheduler.shutdownNow();
+		}
+	}
+
+	// ================================================================== scenarios
+
+	/** Two PCs, each playing its own account at the same time: each writes its account and follows the other's. */
+	@Test
+	public void twoPcsDifferentAccountsAtOnce() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(11, 30, "1001");
+		String y = b.seedFuzz(12, 30, "1002");
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(y);
+		a.login("1001", x);
+		b.login("1002", y);
+		settle();
+		check("upgraded and uploaded");
+		assertTrue(a.engine.isWriter("1001") && !a.engine.isWriter("1002"));
+		assertTrue(b.engine.isWriter("1002") && !b.engine.isWriter("1001"));
+
+		for (int round = 0; round < 6; round++)
+		{
+			a.flip("1001", 4151 + round % 2, 5, 1_500_000 + round * 1000, 1_560_000 + round * 1000);
+			b.flip("1002", 561, 1000, 120 + round, 130 + round);
+			a.tick();
+			b.tick();
+			site.advance(5_000);
+		}
+		settle();
+		check("both played at once");
+	}
+
+	/**
+	 * Both PCs logged into the same account (lease contention): one holds the lease and writes the results, the other's
+	 * offers go up as facts and come back as the writer's results.
+	 */
+	@Test
+	public void twoPcsSameAccountLeaseContention() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(21, 30, "2001");
+		b.seedEmpty(x, "2001");
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login("2001", x);
+		b.login("2001", x);
+		settle();
+		check("both logged in");
+		assertTrue("exactly one writer", a.engine.isWriter("2001") ^ b.engine.isWriter("2001"));
+
+		for (int round = 0; round < 8; round++)
+		{
+			Pc p = round % 2 == 0 ? a : b;
+			Pc q = p == a ? b : a;
+			// a buy here, its sale on the other PC
+			long[] buy = p.offer("2001", 4151, true, 4, 1_500_000 + round * 500);
+			q.tick();
+			p.tick();
+			q.offer("2001", 4151, false, 4, 1_540_000 + round * 500);
+			q.tick();
+			p.tick();
+			assertFalse("never two writers", a.engine.isWriter("2001") && b.engine.isWriter("2001"));
+			site.advance(10_000);
+			assertTrue(buy[0] > 0);
+		}
+		settle();
+		check("contended");
+	}
+
+	/** The account is played on one PC, then the other, back and forth: the lease follows the player. */
+	@Test
+	public void switchingBackAndForth() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(31, 30, "3001");
+		b.seedEmpty(x, "3001");
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		for (int turn = 0; turn < 4; turn++)
+		{
+			Pc p = turn % 2 == 0 ? a : b;
+			Pc q = p == a ? b : a;
+			p.login("3001", x);
+			settle();
+			assertTrue("turn " + turn + ": the player writes", p.engine.isWriter("3001"));
+			assertFalse(q.engine.isWriter("3001"));
+			p.flip("3001", 12934, 100, 140 + turn, 150 + turn);
+			p.offer("3001", 2434, true, 50, 8_400 + turn * 10);
+			p.tick();
+			p.logout("3001");
+			settle();
+			check("after turn " + turn);
+			site.advance(60_000);
+		}
+	}
+
+	/**
+	 * The lease holder crashes with work it never pushed; the other PC takes over once the lease expires, then the
+	 * crashed PC comes back: nothing lost, nothing counted twice.
+	 */
+	@Test
+	public void crashOfTheLeaseHolderAndTakeover() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(41, 30, "4001");
+		b.seedEmpty(x, "4001");
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login("4001", x);
+		b.login("4001", x);
+		settle();
+		assertTrue(a.engine.isWriter("4001"));
+		a.flip("4001", 4151, 3, 1_500_000, 1_550_000);
+		a.tick();
+		// unpushed: a buy and its sale, and a sale of older stock
+		a.flip("4001", 12934, 200, 140, 152);
+		a.offer("4001", 2434, false, 10, 8_700);
+		a.crash();
+		b.offer("4001", 12934, true, 300, 139);
+		b.tick();
+		assertFalse("the lease isn't expired yet", b.engine.isWriter("4001"));
+		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		settle();
+		assertTrue("B took over", b.engine.isWriter("4001"));
+		b.offer("4001", 12934, false, 300, 150);
+		settle();
+		check("after the takeover");
+
+		a.restart();
+		a.login("4001", x);
+		settle();
+		check("the crashed PC is back");
+		assertFalse(a.engine.isWriter("4001") && b.engine.isWriter("4001"));
+	}
+
+	/**
+	 * A PC offline for a long time: it goes local (it writes its account itself), then reconnects. While the other PC
+	 * held the lease, what it derived offline is dropped and its offers are matched by the writer; once nobody else
+	 * holds it, it takes the lease and uploads what it derived.
+	 */
+	@Test
+	public void offlineForLongThenReconnect() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(51, 30, "5001");
+		b.seedEmpty(x, "5001");
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login("5001", x);
+		b.login("5001", x);
+		settle();
+		// the lease stays with A; B goes offline and trades for 20 minutes
+		b.net.offline = true;
+		for (int i = 0; i < 4; i++)
+		{
+			b.flip("5001", 4151, 2, 1_500_000 + i * 100, 1_530_000 + i * 100);
+			a.flip("5001", 561, 500, 118 + i, 125 + i);
+			a.tick();
+			b.tick();
+			site.advance(5 * 60_000);
+		}
+		b.tick();
+		assertTrue("offline long: local mode", b.engine.isLocal());
+		b.net.offline = false;
+		settle();
+		check("B back while A held the lease");
+
+		// now A stops playing it; B goes offline again and trades alone
+		a.logout("5001");
+		settle();
+		b.net.offline = true;
+		for (int i = 0; i < 3; i++)
+		{
+			b.flip("5001", 12934, 150, 141 + i, 149 + i);
+			b.tick();
+			site.advance(5 * 60_000);
+		}
+		b.offer("5001", 2434, true, 40, 8_350);
+		b.tick();
+		assertTrue(b.engine.isLocal());
+		b.net.offline = false;
+		settle();
+		assertTrue("B writes it now", b.engine.isWriter("5001"));
+		check("B back alone");
+	}
+
+	/**
+	 * A brand-new PC pulls the whole history of a large account (Novitas against the real site, TakinaInoue against
+	 * the fake one): time, requests and peak memory are reported.
+	 */
+	@Test
+	public void brandNewPcPullsTheFullHistory() throws Exception
+	{
+		String name = "real".equals(kind) ? "Novitas" : "TakinaInoue";
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve(name + ".json")));
+		Pc a = pc("A");
+		a.copyCorpus(name);
+		a.start();
+		a.awaitWaiting(name);
+		a.login("6001", name);
+		a.awaitUpgraded(name);
+		long t0 = System.nanoTime();
+		settle();
+		long upload = (System.nanoTime() - t0) / 1_000_000;
+		long[] up = a.engine.counters();
+
+		Pc c = pc("C");
+		c.start();
+		System.gc();
+		long base = heapUsed();
+		resetPeaks();
+		t0 = System.nanoTime();
+		settle(c);
+		long pull = (System.nanoTime() - t0) / 1_000_000;
+		long peak = heapPeak();
+		long[] down = c.engine.counters();
+		System.out.printf("[e2e %s] %s: upload %d ms (%d requests, %d records pushed); new PC pull %d ms, %d requests,"
+				+ " %d records, heap peak %d MB (%d MB over the baseline, whole JVM)%n", kind, name, upload, up[0], up[1], pull,
+			down[0], down[2], peak >> 20, (peak - base) >> 20);
+		settle();
+		check("the new PC has the history");
+	}
+
+	/**
+	 * First upload from a 1.x user who kept 1.x's numbers (hybrid upgrade: results before the cutover are frozen v1
+	 * results), then another PC whose 1.x file is empty, and a brand-new one: all show the same numbers.
+	 */
+	@Test
+	public void firstUploadFromA1xUserWithFrozenResults() throws Exception
+	{
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
+		Pc a = pc("A");
+		a.copyCorpus("TakinaInoue");
+		// a sale 1.x pairs with a later, cheaper buy: a large gap, so the wizard asks (V2RuntimeTest)
+		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), "gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
+		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), "gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
+		a.start();
+		MigrationStatus s = a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
+		long v1 = s.getPreview().getV1AllTime();
+		a.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, Collections.emptyMap());
+		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		a.login("7001", "TakinaInoue");
+		s = a.awaitUpgraded("TakinaInoue");
+		assertEquals(MigrationMode.HYBRID, s.getMode());
+		assertEquals(v1, s.getV2AllTime());
+
+		// B upgrades its empty 1.x file later: its account record is newer and has no cutover
+		site.advance(60_000);
+		Pc b = pc("B");
+		b.seedEmpty("TakinaInoue", "7001");
+		b.start();
+		b.awaitUpgraded("TakinaInoue");
+		settle();
+		Pc c = pc("C");
+		c.start();
+		settle();
+		check("uploaded with its frozen results");
+		long legacy = siteState().live.values().stream().filter(t -> t.getMethod() == Method.LEGACY).count();
+		assertTrue("frozen v1 results on the site: " + legacy, legacy > 0);
+		for (Pc p : Arrays.asList(a, b, c))
+		{
+			assertEquals(p + " shows 1.x's all-time profit", v1,
+				p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton("7001")).join().getTotal().getProfit());
+		}
+		// and the freeze holds on the PC whose 1.x file was empty
+		b.login("7001", "TakinaInoue");
+		b.flip("7001", 4151, 1, 1_400_000, 1_450_000);
+		settle();
+		check("after a trade on B");
+	}
+
+	/** Choices made on one PC (deletes, an Unresolved answer, undo) reach the other, whichever PC writes. */
+	@Test
+	public void userChoicesReachTheOtherPc() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(81, 20, "8001");
+		b.seedEmpty(x, "8001");
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login("8001", x);
+		settle();
+		assertTrue(a.engine.isWriter("8001"));
+		String buy = a.offer("8001", 4151, true, 10, 1_500_000)[1] == 0 ? null : a.lastTrade;
+		a.offer("8001", 4151, false, 4, 1_560_000);
+		String sale = a.lastTrade;
+		a.offer("8001", 12934, true, 500, 140);
+		settle();
+		check("trades in");
+
+		// B (not the writer) deletes the sale: the writer voids its flip and matches again
+		DecisionRecord del = decision("8001", DecisionOp.DELETE_TRADE).tradeId(sale).build();
+		b.rt.engine().apply("8001", del, 4151).join();
+		settle();
+		check("B deleted a sale");
+		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().startsWith(sale))));
+
+		// A undoes it
+		a.rt.engine().apply("8001", del.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), 4151).join();
+		settle();
+		check("A undid it");
+
+		// B answers Unresolved: the 500 bought are kept (moved to personal)
+		Ledger.OpenUnits lot = null;
+		LedgerPosition p = b.rt.snapshot().position("8001", 12934);
+		if (p != null)
+		{
+			for (Ledger.OpenUnits u : p.getOpenLots())
+			{
+				lot = u;
+			}
+		}
+		assertTrue("B sees the open lot", lot != null);
+		DecisionRecord move = Guesses.move("8001", 12934, lot.ref, lot.from, lot.to, Pool.PERSONAL, site.now()).toBuilder()
+			.id(UUID.randomUUID().toString()).type(DecisionType.EDIT).origin(Origin.USER).build();
+		b.rt.engine().apply("8001", move, 12934).join();
+		settle();
+		check("B moved units to personal");
+
+		// A deletes the buy; then B logs in and plays (the lease moves to B)
+		a.rt.engine().apply("8001", decision("8001", DecisionOp.DELETE_TRADE).tradeId(buy).build(), 4151).join();
+		a.logout("8001");
+		settle();
+		b.login("8001", x);
+		b.flip("8001", 561, 1000, 119, 127);
+		settle();
+		check("A deleted a buy, B plays");
+	}
+
+	/** A stop or restart in the middle of a push: the site applied it but the answer was lost. */
+	@Test
+	public void restartOrStopMidPush() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(91, 30, "9001");
+		b.seedEmpty(x, "9001");
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login("9001", x);
+		settle();
+		a.flip("9001", 4151, 2, 1_500_000, 1_560_000);
+		a.flip("9001", 12934, 100, 140, 149);
+		// the next push reaches the site, its answer doesn't; then the PC crashes
+		a.net.loseNextPushAnswer = true;
+		a.tick();
+		a.crash();
+		a.restart();
+		a.login("9001", x);
+		settle();
+		check("restarted after a lost push answer");
+
+		// a stop while offline: the last push and the release fail, the lease stays until it expires, then B takes over
+		a.flip("9001", 2434, 30, 8_400, 8_600);
+		a.net.offline = true;
+		a.stop();
+		b.login("9001", x);
+		b.tick();
+		assertFalse(b.engine.isWriter("9001"));
+		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		settle();
+		assertTrue(b.engine.isWriter("9001"));
+		a.net.offline = false;
+		a.restart();
+		settle();
+		check("A came back after a failed last push");
+
+		// a stop whose last push fails but whose release goes through: B writes at once, A's offers go up at its restart
+		a.login("9001", x);
+		a.offer("9001", 2434, true, 20, 8_300);
+		a.net.failPushes = true;
+		a.stop();
+		a.net.failPushes = false;
+		b.offer("9001", 2434, false, 20, 8_650);
+		settle();
+		assertTrue(b.engine.isWriter("9001"));
+		a.restart();
+		settle();
+		check("A came back after its last push failed");
+
+		// a clean stop: the last push and the release go through, B takes over at once
+		b.flip("9001", 561, 700, 118, 126);
+		b.stop();
+		a.login("9001", x);
+		settle();
+		assertTrue("released at stop: A writes at once", a.engine.isWriter("9001"));
+		b.restart();
+		settle();
+		check("clean stop");
+	}
+
+	// ================================================================== the check
+
+	private static final class State
+	{
+		/** Live transactions by id (encoded), voided ids, fill units per trade. */
+		final Map<String, TransactionRecord> live = new TreeMap<>();
+		final Map<String, String> liveJson = new TreeMap<>();
+		final Set<String> voided = new TreeSet<>();
+		final Map<String, Long> fills = new TreeMap<>();
+		final Set<String> accounts = new TreeSet<>();
+		final List<String> duplicates = new ArrayList<>();
+		long profit;
+	}
+
+	private void check(String when) throws Exception
+	{
+		synchronized (refusals)
+		{
+			assertTrue(when + ": refusals " + refusals.subList(0, Math.min(20, refusals.size())) + " (" + refusals.size() + ")",
+				refusals.isEmpty());
+		}
+		State s = siteState();
+		Long summary = site.summaryProfit(user);
+		if (summary != null)
+		{
+			assertEquals(when + ": site summary = sum of the site's transactions", s.profit, (long) summary);
+		}
+		String first = null;
+		Pc firstPc = null;
+		for (Pc p : pcs)
+		{
+			if (p.down)
+			{
+				continue;
+			}
+			State l = p.localState(s.accounts);
+			assertTrue(when + ": " + p + " duplicate fills " + l.duplicates, l.duplicates.isEmpty());
+			if (!s.fills.equals(l.fills))
+			{
+				Set<String> odd = new TreeSet<>();
+				for (String t : union(s.fills.keySet(), l.fills.keySet()))
+				{
+					if (!java.util.Objects.equals(s.fills.get(t), l.fills.get(t)))
+					{
+						odd.add(t);
+					}
+				}
+				fail(when + ": " + p + " fills differ from the site's\n" + diff(s.fills, l.fills) + NL + p.dump(s.accounts, odd));
+			}
+			if (!s.liveJson.equals(l.liveJson))
+			{
+				fail(when + ": " + p + " transactions differ from the site's\n" + diff(s.liveJson, l.liveJson));
+			}
+			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
+			String v = p.view(s.accounts);
+			if (first == null)
+			{
+				first = v;
+				firstPc = p;
+			}
+			else
+			{
+				if (!first.equals(v))
+				{
+					fail(when + ": " + p + " shows other numbers than " + firstPc + NL + lineDiff(first, v) + NL
+						+ firstPc.dump(s.accounts, Collections.emptySet()) + p.dump(s.accounts, Collections.emptySet()));
+				}
+			}
+			long profit = p.rt.engine().totals(0, Long.MAX_VALUE, s.accounts).join().getTotal().getProfit();
+			assertEquals(when + ": " + p + " all-time profit = the site's", s.profit, profit);
+			assertEquals(when + ": " + p + " rejected and waiting", 0, p.ledger.rejectedWaiting());
+		}
+		synchronized (refusals)
+		{
+			assertTrue(when + ": refusals " + refusals, refusals.isEmpty());
+		}
+	}
+
+	private static String lineDiff(String a, String b)
+	{
+		List<String> x = Arrays.asList(a.split(NL)), y = Arrays.asList(b.split(NL));
+		StringBuilder out = new StringBuilder();
+		int n = 0;
+		for (String l : x)
+		{
+			if (!y.contains(l) && n++ < 15)
+			{
+				out.append("  - ").append(l, 0, Math.min(l.length(), 600)).append(NL);
+			}
+		}
+		for (String l : y)
+		{
+			if (!x.contains(l) && n++ < 30)
+			{
+				out.append("  + ").append(l, 0, Math.min(l.length(), 600)).append(NL);
+			}
+		}
+		return out.toString();
+	}
+
+	private static <V> String diff(Map<String, V> site, Map<String, V> pc)
+	{
+		StringBuilder b = new StringBuilder();
+		int n = 0;
+		for (String id : new TreeSet<>(union(site.keySet(), pc.keySet())))
+		{
+			V x = site.get(id), y = pc.get(id);
+			if (!java.util.Objects.equals(x, y) && n++ < 10)
+			{
+				b.append("  site ").append(x).append("\n  pc   ").append(y).append('\n');
+			}
+		}
+		return b.append("  (").append(n).append(" differ; site ").append(site.size()).append(", pc ").append(pc.size()).append(')')
+			.toString();
+	}
+
+	private static Set<String> union(Set<String> a, Set<String> b)
+	{
+		Set<String> out = new HashSet<>(a);
+		out.addAll(b);
+		return out;
+	}
+
+	private static String encode(TransactionRecord x)
+	{
+		JsonObject j = HttpSyncTransport.encode(new SyncLedger.Outgoing(x.getAccount(), x, 0));
+		j.remove("@a");
+		j.remove("@i");
+		return j.toString();
+	}
+
+	/** Everything the site holds for the user, pulled by a fresh client. */
+	private State siteState() throws IOException
+	{
+		SyncTransport t = site.transport(user);
+		State s = new State();
+		Map<String, TransactionRecord> txns = new TreeMap<>();
+		Map<String, FillRecord> fills = new TreeMap<>();
+		long cursor = 0;
+		try
+		{
+			while (true)
+			{
+				SyncWire.PullPage page = t.pull("osrs", cursor, 10_000);
+				for (SyncWire.Remote r : page.getRecords())
+				{
+					LedgerRecord rec = r.getRecord();
+					if (rec instanceof TransactionRecord)
+					{
+						txns.put(((TransactionRecord) rec).getId(), (TransactionRecord) rec);
+					}
+					else if (rec instanceof VoidRecord)
+					{
+						s.voided.add(((VoidRecord) rec).getTransactionId());
+					}
+					else if (rec instanceof FillRecord)
+					{
+						fills.put(((FillRecord) rec).ref(), (FillRecord) rec);
+					}
+					else if (rec instanceof AccountRecord)
+					{
+						s.accounts.add(((AccountRecord) rec).getId());
+					}
+				}
+				cursor = page.getCursor();
+				if (!page.isHasMore())
+				{
+					break;
+				}
+			}
+		}
+		catch (SyncException e)
+		{
+			throw new IOException(e);
+		}
+		fills.values().forEach(f -> s.fills.merge(f.getTradeId(), f.getQty(), Long::sum));
+		txns.forEach((id, x) ->
+		{
+			if (!s.voided.contains(id))
+			{
+				s.live.put(id, x);
+				s.liveJson.put(id, encode(x));
+				s.profit += x.getProfit() == null ? 0 : x.getProfit();
+			}
+		});
+		return s;
+	}
+
+	// ================================================================== settling
+
+	/** Every live PC syncs until a whole pass moves nothing. */
+	private void settle() throws Exception
+	{
+		settle(pcs.stream().filter(p -> !p.down).toArray(Pc[]::new));
+	}
+
+	private void settle(Pc... only) throws Exception
+	{
+		int quiet = 0;
+		for (int pass = 0; pass < 60; pass++)
+		{
+			long moved = 0;
+			for (Pc p : pcs)
+			{
+				if (p.down)
+				{
+					continue;
+				}
+				long[] before = p.engine.counters();
+				p.tick();
+				long[] after = p.engine.counters();
+				moved += after[1] - before[1] + after[2] - before[2];
+			}
+			if (moved == 0 && ++quiet >= 2)
+			{
+				return;
+			}
+			if (moved != 0)
+			{
+				quiet = 0;
+			}
+		}
+		fail("sync didn't settle in 60 passes");
+	}
+
+	// ================================================================== PCs
+
+	private Pc pc(String name) throws IOException
+	{
+		Pc p = new Pc(name);
+		pcs.add(p);
+		return p;
+	}
+
+	final class Pc
+	{
+		final String name;
+		final Path root;
+		final String device;
+		V2Runtime rt;
+		LedgerSync ledger;
+		SyncV2Engine engine;
+		final Net net;
+		long cursor;
+		Map<String, Long> held = new TreeMap<>();
+		boolean down = true;
+		String lastTrade;
+		private int slot;
+
+		Pc(String name) throws IOException
+		{
+			this.name = name;
+			this.root = Files.createTempDirectory("e2e-pc-" + name + "-");
+			this.device = "pc-" + name + "-" + UUID.randomUUID().toString().substring(0, 8);
+			this.net = new Net(site.transport(user), this);
+		}
+
+		@Override
+		public String toString()
+		{
+			return "PC " + name;
+		}
+
+		String seedFuzz(long seed, int trades, String hash) throws IOException
+		{
+			V1FuzzGenerator.Result r = V1FuzzGenerator.generate(seed, trades);
+			JsonObject file = new JsonParser().parse(r.json).getAsJsonObject();
+			file.addProperty("accountId", hash);
+			file.addProperty("lastModifiedAt", 1_700_000_000_000L + seed);
+			Files.write(root.resolve(r.accountName + ".json"), file.toString().getBytes(StandardCharsets.UTF_8));
+			return r.accountName;
+		}
+
+		/** The 1.x file of an account that never traded on this PC. */
+		void seedEmpty(String displayName, String hash) throws IOException
+		{
+			JsonObject file = new JsonObject();
+			file.add("trades", new com.google.gson.JsonArray());
+			file.add("lastOffers", new JsonObject());
+			file.add("recipeFlipGroups", new com.google.gson.JsonArray());
+			file.addProperty("accountId", hash);
+			file.addProperty("lastModifiedAt", 1_700_000_000_000L);
+			Files.write(root.resolve(displayName + ".json"), file.toString().getBytes(StandardCharsets.UTF_8));
+		}
+
+		void copyCorpus(String name) throws IOException
+		{
+			Files.copy(RuntimeFixture.corpus().resolve(name + ".json"), root.resolve(name + ".json"));
+		}
+
+		void start() throws IOException
+		{
+			V2Runtime.Host host = new V2Runtime.Host()
+			{
+				final SelfCheckMetrics metrics = new SelfCheckMetrics();
+
+				@Override
+				public Gson gson()
+				{
+					return GSON;
+				}
+
+				@Override
+				public String game()
+				{
+					return "osrs";
+				}
+
+				@Override
+				public Filepath gameRoot()
+				{
+					return Filepath.Unchecked.getRooted(root);
+				}
+
+				@Override
+				public void handOver(String displayName)
+				{
+				}
+
+				@Override
+				public void giveBack(String displayName, boolean reload)
+				{
+				}
+
+				@Override
+				public void beforeV1Write(String displayName)
+				{
+				}
+
+				@Override
+				public void v1Fields(String displayName, AccountData target)
+				{
+				}
+
+				@Override
+				public void pauseOffers()
+				{
+				}
+
+				@Override
+				public void resumeOffers()
+				{
+				}
+
+				@Override
+				public SelfCheckMetrics metrics()
+				{
+					return metrics;
+				}
+			};
+			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(site::now).build());
+			rt.enableSyncFollow();
+			rt.start().join();
+			ledger = new LedgerSync(rt);
+			engine = new SyncV2Engine(net, ledger, new SyncV2Host()
+			{
+				@Override
+				public String game()
+				{
+					return "osrs";
+				}
+
+				@Override
+				public Set<String> accounts()
+				{
+					return rt.read(rt::playedAccounts).join();
+				}
+
+				@Override
+				public String deviceId()
+				{
+					return device;
+				}
+
+				@Override
+				public boolean enabled()
+				{
+					return true;
+				}
+
+				@Override
+				public boolean standby()
+				{
+					return !rt.isWriter();
+				}
+
+				@Override
+				public long loadCursor(String game)
+				{
+					return cursor;
+				}
+
+				@Override
+				public void saveCursor(String game, long c)
+				{
+					cursor = c;
+				}
+
+				@Override
+				public Map<String, Long> loadHeld(String game)
+				{
+					return held;
+				}
+
+				@Override
+				public void saveHeld(String game, Map<String, Long> h)
+				{
+					held = new TreeMap<>(h);
+				}
+			}, site::now);
+			down = false;
+		}
+
+		/** One sync round now (what the 5 s tick does when work is waiting). */
+		void tick()
+		{
+			rt.syncNow().join();
+			engine.requestSync();
+			engine.clearBackoff();
+			engine.tick();
+			rt.read(() -> null).join();
+		}
+
+		void login(String hash, String displayName)
+		{
+			rt.onLogin(hash, displayName, site.now());
+			rt.read(() -> null).join();
+			engine.requestSync();
+		}
+
+		void logout(String hash)
+		{
+			rt.onLogout(hash);
+			rt.read(() -> null).join();
+			engine.requestSync();
+		}
+
+		/** Stop: the last push and the leases released (SyncV2Wiring.close), then the runtime. */
+		void stop()
+		{
+			engine.logout();
+			rt.close();
+			down = true;
+		}
+
+		void crash()
+		{
+			rt.crashForTest();
+			down = true;
+		}
+
+		void restart() throws IOException
+		{
+			start();
+		}
+
+		void dispose()
+		{
+			if (!down)
+			{
+				try
+				{
+					rt.close();
+				}
+				catch (RuntimeException e)
+				{
+					// next
+				}
+				down = true;
+			}
+		}
+
+		/** A complete GE offer, observed live; returns {qty, spent}. */
+		long[] offer(String hash, int item, boolean buy, long qty, long price)
+		{
+			long at = site.now();
+			lastTrade = UUID.randomUUID().toString();
+			// a partial fill first, then the rest: two fills
+			long part = Math.max(1, qty / 2);
+			TradeRecord t = TradeRecord.builder().id(lastTrade).account(hash).itemId(item).buy(buy).slot(slot).offerPrice(price)
+				.totalQty(qty).filledQty(part).spent(part * price).state(part == qty ? TradeState.COMPLETE : TradeState.ACTIVE)
+				.createdAt(at - 1000).updatedAt(at).source("plugin").build();
+			rt.observe(hash, t, at, at, Quality.LIVE);
+			if (part < qty)
+			{
+				site.advanceQuietly(1_000);
+				long at2 = site.now();
+				rt.observe(hash, t.toBuilder().filledQty(qty).spent(qty * price).state(TradeState.COMPLETE).updatedAt(at2).build(),
+					at2, at2, Quality.LIVE);
+			}
+			slot = (slot + 1) % 8;
+			rt.read(() -> null).join();
+			site.advanceQuietly(1_000);
+			return new long[]{qty, qty * price};
+		}
+
+		void flip(String hash, int item, long qty, long buyPrice, long sellPrice)
+		{
+			offer(hash, item, true, qty, buyPrice);
+			offer(hash, item, false, qty, sellPrice);
+		}
+
+		MigrationStatus await(String file, java.util.function.Predicate<MigrationStatus> p) throws InterruptedException
+		{
+			MigrationStatus[] out = new MigrationStatus[1];
+			awaitTrue(file, () ->
+			{
+				MigrationStatus s = rt.statuses().get(file);
+				if (s != null && s.getState() == MigrationStatus.State.FAILED)
+				{
+					throw new AssertionError("upgrade failed: " + s.getError() + "\n" + s.getDetails());
+				}
+				out[0] = s;
+				return s != null && p.test(s);
+			});
+			return out[0];
+		}
+
+		MigrationStatus awaitUpgraded(String displayName) throws InterruptedException
+		{
+			MigrationStatus s = await(displayName + ".json", MigrationStatus::isUpgraded);
+			rt.read(() -> null).join();
+			return s;
+		}
+
+		void awaitWaiting(String displayName) throws InterruptedException
+		{
+			await(displayName + ".json", s -> s.getState() == MigrationStatus.State.WAITING);
+		}
+
+		/** What the journals hold for these accounts (dead lines left out). */
+		State localState(Set<String> accounts)
+		{
+			return rt.read(() ->
+			{
+				State s = new State();
+				Map<String, TransactionRecord> txns = new TreeMap<>();
+				Set<String> fillRefs = new HashSet<>();
+				for (String a : accounts)
+				{
+					if (!rt.ledgerStore().accounts().contains(a))
+					{
+						continue;
+					}
+					rt.ledgerStore().loadAll(a, (StoredRecord r) ->
+					{
+						LedgerRecord rec = r.getRecord();
+						if (rec instanceof TransactionRecord)
+						{
+							txns.put(((TransactionRecord) rec).getId(), (TransactionRecord) rec);
+						}
+						else if (rec instanceof VoidRecord)
+						{
+							s.voided.add(((VoidRecord) rec).getTransactionId());
+						}
+						else if (rec instanceof FillRecord)
+						{
+							FillRecord f = (FillRecord) rec;
+							if (!fillRefs.add(f.ref()))
+							{
+								s.duplicates.add(f.ref());
+							}
+							else
+							{
+								s.fills.merge(f.getTradeId(), f.getQty(), Long::sum);
+							}
+						}
+					});
+				}
+				txns.forEach((id, x) ->
+				{
+					if (!s.voided.contains(id))
+					{
+						s.live.put(id, x);
+						s.liveJson.put(id, encode(x));
+					}
+				});
+				return s;
+			}).join();
+		}
+
+		/** The journal lines of these trades (debugging a failed check). */
+		String dump(Set<String> accounts, Set<String> trades)
+		{
+			return rt.read(() ->
+			{
+				StringBuilder b = new StringBuilder();
+				for (String a : accounts)
+				{
+					if (!rt.ledgerStore().accounts().contains(a))
+					{
+						continue;
+					}
+					Set<Long> dead = rt.ledgerStore().dead(a);
+					b.append(a).append(" state ").append(rt.profile().account(a).state().section("sync")).append(NL);
+					rt.profile().account(a).loadAll(en ->
+					{
+						LedgerRecord r = en.getRecord();
+						String t = r instanceof FillRecord ? ((FillRecord) r).getTradeId() : r instanceof TradeRecord ? ((TradeRecord) r).getId() : null;
+						if ((t != null && trades.contains(t)) || r instanceof AccountRecord)
+						{
+							b.append("  ").append(Long.toHexString(en.getPosition())).append(" @").append(en.getArrivedAt())
+								.append(en.isRemote() ? " remote" : "")
+								.append(dead.contains(en.getPosition()) ? " dead" : "").append(' ')
+								.append(com.flippingutilities.v2.model.RecordCodec.encode(r)).append(NL);
+						}
+					});
+				}
+				return b.toString();
+			}).join();
+		}
+
+		/** Positions, holdings, unresolved, activity and totals per account; the hot window's transactions. */
+		String view(Set<String> accts)
+		{
+			LedgerSnapshot s = rt.snapshot();
+			StringBuilder b = new StringBuilder();
+			for (String a : accts)
+			{
+				b.append("== ").append(a).append('\n');
+				Map<Integer, LedgerPosition> pos = new TreeMap<>(s.getPositions().getOrDefault(a, Collections.emptyMap()));
+				for (LedgerPosition p : pos.values())
+				{
+					b.append(" pos ").append(p.getItemId()).append(' ').append(p.getHeldQty()).append(' ').append(p.getCostTotal())
+						.append(' ').append(p.getUnknownCostQty()).append(' ').append(new TreeMap<>(p.getByPool())).append('\n');
+				}
+				s.getHoldings().getOrDefault(a, Collections.emptyMap()).entrySet().stream()
+					.sorted(Comparator.comparing(e -> e.getKey().name()))
+					.forEach(e -> b.append(" hold ").append(e.getKey()).append(' ').append(Arrays.toString(e.getValue())).append('\n'));
+				long[] u = s.getUnresolved().get(a);
+				b.append(" unresolved ").append(u == null ? "-" : Arrays.toString(u)).append('\n');
+				b.append(" total ").append(rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(a)).join()).append('\n');
+			}
+			b.append("== all ").append(rt.engine().totals(0, Long.MAX_VALUE, accts).join()).append('\n');
+			return b.toString();
+		}
+	}
+
+	private static void awaitTrue(String what, BooleanSupplier p) throws InterruptedException
+	{
+		long end = System.currentTimeMillis() + 600_000;
+		while (!p.getAsBoolean())
+		{
+			if (System.currentTimeMillis() > end)
+			{
+				throw new AssertionError("timed out: " + what);
+			}
+			Thread.sleep(20);
+		}
+	}
+
+	private DecisionRecord.DecisionRecordBuilder decision(String account, DecisionOp op)
+	{
+		long at = site.now();
+		return DecisionRecord.builder().id(UUID.randomUUID().toString()).account(account).type(DecisionType.EDIT).op(op)
+			.madeAt(at).modifiedAt(at).origin(Origin.USER);
+	}
+
+	// ================================================================== memory
+
+	private static List<MemoryPoolMXBean> heapPools()
+	{
+		List<MemoryPoolMXBean> out = new ArrayList<>();
+		for (MemoryPoolMXBean b : ManagementFactory.getMemoryPoolMXBeans())
+		{
+			if (b.getType() == MemoryType.HEAP)
+			{
+				out.add(b);
+			}
+		}
+		return out;
+	}
+
+	private static long heapUsed()
+	{
+		return heapPools().stream().mapToLong(b -> b.getUsage().getUsed()).sum();
+	}
+
+	private static void resetPeaks()
+	{
+		heapPools().forEach(MemoryPoolMXBean::resetPeakUsage);
+	}
+
+	private static long heapPeak()
+	{
+		return heapPools().stream().mapToLong(b -> b.getPeakUsage().getUsed()).sum();
+	}
+
+	// ================================================================== network
+
+	/** A PC's network: can be cut, can lose a push's answer, records every refusal other than a lease one. */
+	final class Net implements SyncTransport
+	{
+		private final SyncTransport inner;
+		private final Pc pc;
+		volatile boolean offline;
+		volatile boolean loseNextPushAnswer;
+		volatile boolean failPushes;
+
+		Net(SyncTransport inner, Pc pc)
+		{
+			this.inner = inner;
+			this.pc = pc;
+		}
+
+		private void check() throws IOException
+		{
+			if (offline)
+			{
+				throw new IOException("network down (test)");
+			}
+		}
+
+		@Override
+		public SyncWire.Hello hello(Long since) throws IOException, SyncException
+		{
+			check();
+			return inner.hello(since);
+		}
+
+		@Override
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws IOException, SyncException
+		{
+			check();
+			return inner.lease(game, accountId, deviceId, release);
+		}
+
+		@Override
+		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+			throws IOException, SyncException
+		{
+			check();
+			if (failPushes)
+			{
+				throw new IOException("push failed (test)");
+			}
+			SyncWire.PushResponse r = inner.push(game, deviceId, since, records);
+			for (int i = 0; i < r.getResults().size(); i++)
+			{
+				SyncResult x = r.getResults().get(i);
+				if (!x.isAccepted() && !LEASE_CODES.contains(x.code()))
+				{
+					refusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));
+				}
+			}
+			if (loseNextPushAnswer)
+			{
+				loseNextPushAnswer = false;
+				throw new IOException("answer lost (test)");
+			}
+			return r;
+		}
+
+		@Override
+		public SyncWire.PullPage pull(String game, long since, int limit) throws IOException, SyncException
+		{
+			check();
+			return inner.pull(game, since, limit);
+		}
+	}
+
+	// ================================================================== sites
+
+	interface Site
+	{
+		SyncTransport transport(String user);
+
+		long now();
+
+		/** Moves the site's and the PCs' clocks. */
+		void advance(long ms) throws IOException;
+
+		/** Moves the PCs' clock only (a second between two offers): the site catches up at the next {@link #advance}. */
+		void advanceQuietly(long ms);
+
+		/** The site's all-time profit summary, or null when it has none (fake). */
+		Long summaryProfit(String user) throws IOException;
+	}
+
+	private static final class Fake implements Site
+	{
+		private final AtomicLong clock = new AtomicLong(1_797_000_000_000L);
+		private final FakeSyncServer server = new FakeSyncServer(clock::get);
+
+		@Override
+		public SyncTransport transport(String user)
+		{
+			return server.transport(user);
+		}
+
+		@Override
+		public long now()
+		{
+			return clock.get();
+		}
+
+		@Override
+		public void advance(long ms)
+		{
+			clock.addAndGet(ms);
+		}
+
+		@Override
+		public void advanceQuietly(long ms)
+		{
+			clock.addAndGet(ms);
+		}
+
+		@Override
+		public Long summaryProfit(String user)
+		{
+			return server.activeTransactions(user).values().stream().mapToLong(x -> x.getProfit() == null ? 0 : x.getProfit()).sum();
+		}
+	}
+
+	/** The real site handler behind prices.osrs.cloud scripts/sync-v2-test-server.ts. */
+	private static final class Real implements Site
+	{
+		private static final AtomicLong OFFSET = new AtomicLong();
+		private final AtomicLong quiet = new AtomicLong();
+		private final OkHttpClient http = new OkHttpClient.Builder().readTimeout(5, java.util.concurrent.TimeUnit.MINUTES)
+			.writeTimeout(5, java.util.concurrent.TimeUnit.MINUTES).build();
+		private final String url;
+
+		Real(String url) throws IOException
+		{
+			this.url = url;
+			advance(0);
+		}
+
+		@Override
+		public SyncTransport transport(String user)
+		{
+			return new HttpSyncTransport(http, () -> url, () -> "user:" + user);
+		}
+
+		@Override
+		public long now()
+		{
+			return System.currentTimeMillis() + OFFSET.get() + quiet.get();
+		}
+
+		@Override
+		public void advance(long ms) throws IOException
+		{
+			long q = quiet.getAndSet(0);
+			Request request = new Request.Builder().url(url + "/__test/advance")
+				.post(RequestBody.create(MediaType.parse("application/json"), "{\"ms\":" + (ms + q) + "}")).build();
+			try (Response response = http.newCall(request).execute())
+			{
+				String body = response.body() == null ? "" : response.body().string();
+				if (!response.isSuccessful())
+				{
+					throw new IOException("advance failed: " + response.code() + " " + body);
+				}
+				OFFSET.set(Long.parseLong(body.replaceAll("\\D", "")));
+			}
+		}
+
+		@Override
+		public void advanceQuietly(long ms)
+		{
+			quiet.addAndGet(ms);
+		}
+
+		@Override
+		public Long summaryProfit(String user) throws IOException
+		{
+			Request request = new Request.Builder().url(url + "/api/sync/v2/summary?game=osrs")
+				.header("Authorization", "Bearer user:" + user).build();
+			try (Response response = http.newCall(request).execute())
+			{
+				String body = response.body() == null ? "" : response.body().string();
+				if (!response.isSuccessful())
+				{
+					throw new IOException("summary failed: " + response.code() + " " + body);
+				}
+				return Long.parseLong(new JsonParser().parse(body).getAsJsonObject().get("profit").getAsString());
+			}
+		}
+	}
+}

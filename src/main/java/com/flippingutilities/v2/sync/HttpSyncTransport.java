@@ -185,7 +185,7 @@ public class HttpSyncTransport implements SyncTransport
 	 * {@code @a} and items {@code @i}, which the site keeps as unknown keys): another PC journals the line exactly as
 	 * here, so its engine replays the same lines in the same order.
 	 */
-	static JsonObject encode(SyncLedger.Outgoing out)
+	public static JsonObject encode(SyncLedger.Outgoing out)
 	{
 		JsonObject json = RecordCodec.toJson(out.getRecord());
 		if (!json.has("ac") && out.getAccount() != null && ACCOUNT_KINDS.contains(out.getRecord().kind()))

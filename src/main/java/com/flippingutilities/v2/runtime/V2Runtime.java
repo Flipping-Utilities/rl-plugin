@@ -2953,6 +2953,12 @@ public final class V2Runtime implements AutoCloseable
 				// another client writes the profile now: it upgrades the file
 				throw new IllegalStateException("Another RuneLite client writes this profile; the upgrade runs there");
 			}
+			if (accounts.containsKey(hash))
+			{
+				// sync v2 opened it from the site's history first: an upgrade would swap that folder out
+				throw new IllegalStateException("This account's history already came from osrs.cloud on this computer;"
+					+ " its 1.x file here isn't imported");
+			}
 			converting.add(hash);
 		}
 		boolean handedOver = false;
@@ -3496,6 +3502,39 @@ public final class V2Runtime implements AutoCloseable
 	AccountRuntime accountRuntime(String hash)
 	{
 		return accounts.get(hash);
+	}
+
+	/**
+	 * Sync v2: an account this PC has no history of (no 1.x file upgraded here: played on another PC, or a brand-new
+	 * install) gets its journal here, so what is pulled for it is kept and shown. Only the client that writes the
+	 * profile opens one; null while the account is being upgraded here or another client writes. Ledger thread.
+	 */
+	AccountRuntime openSynced(String hash) throws IOException
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a != null)
+		{
+			return a;
+		}
+		synchronized (roleLock)
+		{
+			if (!primary || demoting || closed || converting.contains(hash) || hash == null
+				|| !hash.matches("[A-Za-z0-9_-]{1,64}") || Migrator.unfinished(profile, hash))
+			{
+				return null;
+			}
+			a = open(hash);
+			if (!a.takeWriterLease())
+			{
+				return null;
+			}
+			a.store.poll();
+			accounts.put(hash, a);
+			a.attach(engine);
+		}
+		log.info("sync v2: account {} opened from the site's history", hash);
+		changed();
+		return a;
 	}
 
 	/** The hash of an upgraded account known under this 1.x display name, or null (on 1.x, unknown). */

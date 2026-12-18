@@ -41,6 +41,11 @@ public interface SyncLedger
 	 */
 	void acknowledged(List<Outgoing> sent, List<SyncResult> results);
 
+	/** Lines returned by {@link #pending} whose push failed (offline, error): pending again, offered at the next push. */
+	default void unsent(List<Outgoing> sent)
+	{
+	}
+
 	/**
 	 * Records pulled from the server (rev order), written by other devices or by the site. Idempotent. Returns the
 	 * accounts some of whose records couldn't be applied on this PC (not open here, or read-only): the sync client pulls

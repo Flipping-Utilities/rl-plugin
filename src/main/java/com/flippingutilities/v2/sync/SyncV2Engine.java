@@ -477,12 +477,23 @@ public class SyncV2Engine
 				// lines answered by a retryable rejection come back at once: the next round sends them again
 				return;
 			}
-			SyncWire.PushResponse response = transport.push(game, host.deviceId(), Math.max(cursor, 0), batch);
-			List<SyncResult> results = response.getResults();
-			if (results.size() != batch.size())
+			SyncWire.PushResponse response;
+			try
 			{
-				throw new IOException("push answered " + results.size() + " results for " + batch.size() + " records");
+				response = transport.push(game, host.deviceId(), Math.max(cursor, 0), batch);
+				if (response.getResults().size() != batch.size())
+				{
+					throw new IOException("push answered " + response.getResults().size() + " results for " + batch.size() + " records");
+				}
 			}
+			catch (IOException | SyncException | RuntimeException e)
+			{
+				// not answered: the lines go again with the next push (an answer lost after the site applied them is
+				// answered "unchanged" then)
+				ledger.unsent(batch);
+				throw e;
+			}
+			List<SyncResult> results = response.getResults();
 			Set<String> leaseTrouble = new TreeSet<>();
 			for (int i = 0; i < batch.size(); i++)
 			{
