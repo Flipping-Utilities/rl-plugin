@@ -307,6 +307,13 @@ The final real-data run (`unresolvedData`, with "Used up" dated at each item's l
 held the machine at ~85 % CPU. It took 17.0 s for the first answer, 37.9 s for the last loss answer and 13.8 s for
 "Keep it as Flip stock". Every row was again exact, with 0 repairs. The table above is the quieter run.
 
+With the old-stock UX change (v2/old-stock-ux), acc1's over-1-year group (2.28T) no longer lists the two loss answers
+(out of scale) and lists "All sold or used elsewhere: just close". Measured alone (`LEDGER_FILES=1
+LEDGER_BULK_ONLY='LONG_HELD|2'`) while other software held the machine at ~68 % CPU: guess 21.8 s, Investments 23.5 s,
+Kept 27.0 s, sold or used elsewhere 28.0 s, gone (close) 32.2 s, keep as stock 16.6 s, every one exact. v2/main measured
+right after under the same load: guess 22.6 s, Investments 23.9 s, Kept 24.7 s, Used up 28.5 s. The new answer costs what
+the others do; the higher numbers are the load.
+
 Where the time went, and what changed:
 
 - **Snapshots after each item (77 % of a click).** A bulk answer recalculated one component (usually one item) at a
