@@ -22,6 +22,25 @@ public class JournalEntry
 	int[] items;
 	LedgerRecord record;
 	boolean sealed;
+	/** Pulled from osrs.cloud (sync v2, {@code @s}): never pushed back. */
+	boolean remote;
+
+	public JournalEntry(YearMonth month, long position, long arrivedAt, int[] items, LedgerRecord record, boolean sealed)
+	{
+		this(month, position, arrivedAt, items, record, sealed, false);
+	}
+
+	public JournalEntry(YearMonth month, long position, long arrivedAt, int[] items, LedgerRecord record, boolean sealed,
+		boolean remote)
+	{
+		this.month = month;
+		this.position = position;
+		this.arrivedAt = arrivedAt;
+		this.items = items;
+		this.record = record;
+		this.sealed = sealed;
+		this.remote = remote;
+	}
 
 	public long offset()
 	{

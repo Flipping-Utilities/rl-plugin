@@ -52,10 +52,21 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public List<StoredRecord> append(String account, List<StoredRecord> batch) throws IOException
 	{
+		return append(account, batch, false);
+	}
+
+	@Override
+	public List<StoredRecord> appendRemote(String account, List<StoredRecord> batch) throws IOException
+	{
+		return append(account, batch, true);
+	}
+
+	private List<StoredRecord> append(String account, List<StoredRecord> batch, boolean remote) throws IOException
+	{
 		List<AccountStore.Append> appends = new ArrayList<>(batch.size());
 		for (StoredRecord r : batch)
 		{
-			appends.add(new AccountStore.Append(r.getRecord(), r.getArrivedAt(), r.getItems()));
+			appends.add(new AccountStore.Append(r.getRecord(), r.getArrivedAt(), r.getItems(), remote));
 		}
 		List<JournalEntry> written = profile.account(account).appendBatch(appends);
 		List<StoredRecord> out = new ArrayList<>(written.size());
@@ -69,38 +80,106 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadHot(String account, YearMonth fromMonth, RecordSink sink) throws IOException
 	{
-		profile.account(account).loadHot(fromMonth, e -> sink.accept(toStored(e)));
+		profile.account(account).loadHot(fromMonth, live(account, sink));
 	}
 
 	@Override
 	public void loadItem(String account, int itemId, RecordSink sink) throws IOException
 	{
-		profile.account(account).loadItem(itemId, e -> sink.accept(toStored(e)));
+		profile.account(account).loadItem(itemId, live(account, sink));
 	}
 
 	@Override
 	public void loadItems(String account, java.util.Set<Integer> itemIds, RecordSink sink) throws IOException
 	{
-		profile.account(account).loadItems(itemIds, e -> sink.accept(toStored(e)));
+		profile.account(account).loadItems(itemIds, live(account, sink));
 	}
 
 	@Override
 	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
 	{
-		profile.account(account).loadMonths(from, to, e -> sink.accept(toStored(e)));
+		profile.account(account).loadMonths(from, to, live(account, sink));
 	}
 
 	@Override
 	public void loadSettling(String account, YearMonth from, YearMonth to, long closedFromMs, long closedBeforeMs,
 		RecordSink sink) throws IOException
 	{
-		profile.account(account).loadSettling(from, to, closedFromMs, closedBeforeMs, e -> sink.accept(toStored(e)));
+		profile.account(account).loadSettling(from, to, closedFromMs, closedBeforeMs, live(account, sink));
 	}
 
 	@Override
 	public void loadAll(String account, RecordSink sink) throws IOException
 	{
-		profile.account(account).loadAll(e -> sink.accept(toStored(e)));
+		profile.account(account).loadAll(live(account, sink));
+	}
+
+	/**
+	 * Sync v2: lines of the account's journal the server refused as automatic work of a device that no longer held the
+	 * account's lease (records.md: they never reached the site, and the lease holder's results replace them). They stay
+	 * in the file, but no read returns them. Kept in {@code account.json} (section {@code sync}, {@code dead}).
+	 */
+	public static final String SYNC_SECTION = "sync";
+	public static final String DEAD = "dead";
+
+	/**
+	 * Per account: dead positions, read from the account state once per opened store (a Redo or Restore opens a new
+	 * one), then kept up to date by {@link #markDead}.
+	 */
+	private final java.util.Map<String, Object[]> dead = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** Positions of the account's journal no read returns any more (see {@link #DEAD}). */
+	@SuppressWarnings("unchecked")
+	public java.util.Set<Long> dead(String account) throws IOException
+	{
+		AccountStore store = profile.account(account);
+		Object[] d = dead.get(account);
+		if (d != null && d[0] == store)
+		{
+			return (java.util.Set<Long>) d[1];
+		}
+		java.util.Set<Long> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
+		JsonObject section = store.state().section(SYNC_SECTION);
+		if (section.has(DEAD) && section.get(DEAD).isJsonArray())
+		{
+			for (JsonElement e : section.getAsJsonArray(DEAD))
+			{
+				loaded.add(e.getAsLong());
+			}
+		}
+		dead.put(account, new Object[]{store, loaded});
+		return loaded;
+	}
+
+	/** Marks lines dead (saved in the account state at once). Ledger thread; the engine reloads their items. */
+	public void markDead(String account, java.util.Collection<Long> positions) throws IOException
+	{
+		java.util.Set<Long> d = dead(account);
+		d.addAll(positions);
+		AccountStore store = profile.account(account);
+		JsonArray a = new JsonArray();
+		for (long p : new java.util.TreeSet<>(d))
+		{
+			a.add(p);
+		}
+		store.state().section(SYNC_SECTION).add(DEAD, a);
+		store.saveState();
+	}
+
+	private AccountStore.Sink live(String account, RecordSink sink) throws IOException
+	{
+		java.util.Set<Long> d = dead(account);
+		if (d.isEmpty())
+		{
+			return e -> sink.accept(toStored(e));
+		}
+		return e ->
+		{
+			if (!d.contains(e.getPosition()))
+			{
+				sink.accept(toStored(e));
+			}
+		};
 	}
 
 	static StoredRecord toStored(JournalEntry e)

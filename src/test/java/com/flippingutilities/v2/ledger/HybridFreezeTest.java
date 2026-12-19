@@ -172,7 +172,8 @@ public class HybridFreezeTest
 		e.open().join();
 		Ledger want = new Ledger(Ledger.DAY_MS, IdSource.sequential("x"), PriceSource.NONE);
 		List<LedgerRecord> h = history(false);
-		h.add(AccountRecord.builder().id(A).build()); // the user drops the freeze: t4 is matched by the engine now
+		// the user drops the freeze (fz 0: nothing is before it; a record without fz keeps the cutover): t4 is matched now
+		h.add(AccountRecord.builder().id(A).frozenBefore(0L).build());
 		for (LedgerRecord r : h)
 		{
 			long at = Math.max(arrival(r), T + 9 * H);

@@ -88,6 +88,11 @@ final class SyncV2Wiring implements AutoCloseable
 		return ledger;
 	}
 
+	/**
+	 * Stops ticking, then a last push and every lease released, on the calling thread (the stop thread): before the
+	 * runtime closes, so the ledger can still answer (blocker 4: scheduling it on the sync thread raced the close, and
+	 * the final push and the release were lost). Blocking, bounded by the HTTP timeouts.
+	 */
 	@Override
 	public void close()
 	{
@@ -95,7 +100,14 @@ final class SyncV2Wiring implements AutoCloseable
 		{
 			task.cancel(false);
 		}
-		plugin.getOsrsCloud().scheduleOnSyncThread(engine::logout, 0);
+		try
+		{
+			engine.logout();
+		}
+		catch (RuntimeException e)
+		{
+			log.debug("sync v2: last push at stop failed", e);
+		}
 	}
 
 	private long loadCursor(String game)
@@ -106,11 +118,7 @@ final class SyncV2Wiring implements AutoCloseable
 			{
 				return 0;
 			}
-			JsonObject o;
-			try (java.io.BufferedReader r = cursorFile.openBufferedReader())
-			{
-				o = new JsonParser().parse(r).getAsJsonObject();
-			}
+			JsonObject o = readCursorFile();
 			return o.has(game) ? o.get(game).getAsLong() : 0;
 		}
 		catch (IOException | RuntimeException e)
@@ -120,12 +128,66 @@ final class SyncV2Wiring implements AutoCloseable
 		}
 	}
 
+	private JsonObject readCursorFile() throws IOException
+	{
+		if (!cursorFile.exists())
+		{
+			return new JsonObject();
+		}
+		try (java.io.BufferedReader r = cursorFile.openBufferedReader())
+		{
+			return new JsonParser().parse(r).getAsJsonObject();
+		}
+	}
+
+	private java.util.Map<String, Long> loadHeld(String game)
+	{
+		java.util.Map<String, Long> out = new java.util.TreeMap<>();
+		try
+		{
+			JsonObject o = readCursorFile();
+			String key = "held:" + game;
+			if (o.has(key) && o.get(key).isJsonObject())
+			{
+				o.getAsJsonObject(key).entrySet().forEach(e -> out.put(e.getKey(), e.getValue().getAsLong()));
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("sync v2 held cursors unreadable; held accounts are pulled from the start when they open", e);
+		}
+		return out;
+	}
+
+	private void saveHeld(String game, java.util.Map<String, Long> held)
+	{
+		write(o ->
+		{
+			JsonObject h = new JsonObject();
+			held.forEach(h::addProperty);
+			o.add("held:" + game, h);
+		});
+	}
+
 	private void saveCursor(String game, long cursor)
+	{
+		write(o -> o.addProperty(game, cursor));
+	}
+
+	private synchronized void write(java.util.function.Consumer<JsonObject> change)
 	{
 		try
 		{
-			JsonObject o = new JsonObject();
-			o.addProperty(game, cursor);
+			JsonObject o;
+			try
+			{
+				o = readCursorFile();
+			}
+			catch (IOException | RuntimeException e)
+			{
+				o = new JsonObject();
+			}
+			change.accept(o);
 			com.flippingutilities.v2.storage.AtomicFiles.writeString(runtime.profile().accountsDir(), CURSOR_FILE, o.toString());
 		}
 		catch (IOException | RuntimeException e)
@@ -154,16 +216,24 @@ final class SyncV2Wiring implements AutoCloseable
 		}
 
 		@Override
-		public String account()
+		public java.util.Set<String> accounts()
 		{
-			String a = loggedIn.get();
-			return a != null && runtime.upgraded(a) ? a : null;
+			return runtime.read(runtime::playedAccounts).join();
+		}
+
+		@Override
+		public boolean standby()
+		{
+			// only the client that writes the profile syncs it (docs/v2/multi-client.md)
+			return !runtime.isWriter();
 		}
 
 		@Override
 		public String deviceId()
 		{
-			return auth.getSession() == null ? null : auth.getSession().getDeviceId();
+			// bound to this machine: a copied plugin folder must not make two PCs one lease holder (review B2)
+			return auth.getSession() == null ? null
+				: com.flippingutilities.v2.sync.DeviceIdentity.of(auth.getSession().getDeviceId());
 		}
 
 		@Override
@@ -183,6 +253,18 @@ final class SyncV2Wiring implements AutoCloseable
 		public void saveCursor(String game, long cursor)
 		{
 			SyncV2Wiring.this.saveCursor(game, cursor);
+		}
+
+		@Override
+		public java.util.Map<String, Long> loadHeld(String game)
+		{
+			return SyncV2Wiring.this.loadHeld(game);
+		}
+
+		@Override
+		public void saveHeld(String game, java.util.Map<String, Long> held)
+		{
+			SyncV2Wiring.this.saveHeld(game, held);
 		}
 	}
 

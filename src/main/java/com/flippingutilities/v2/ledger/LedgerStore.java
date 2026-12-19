@@ -31,6 +31,15 @@ public interface LedgerStore
 	List<StoredRecord> append(String account, List<StoredRecord> batch) throws IOException;
 
 	/**
+	 * {@link #append} for lines pulled from osrs.cloud (sync v2): the store marks them so they are never pushed back.
+	 * Stores without sync keep them like any line.
+	 */
+	default List<StoredRecord> appendRemote(String account, List<StoredRecord> batch) throws IOException
+	{
+		return append(account, batch);
+	}
+
+	/**
 	 * Hot window: every line of the arrival months {@code >= fromMonth}, plus every {@code acct}/{@code pol}/{@code d}
 	 * line of older months, in position order.
 	 */

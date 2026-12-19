@@ -30,20 +30,22 @@ import java.util.function.LongSupplier;
  * with epoch and pull-before-match, allocation (user displaces automatic, otherwise {@code OVER_ALLOCATED}) and the
  * cost/proceeds/tax recomputation of flips. One instance is one site; {@link #transport} gives a user's view.
  */
-final class FakeSyncServer
+public final class FakeSyncServer
 {
 	static final long TTL_MS = 120_000;
 	private static final Set<String> USER_VOIDS = new HashSet<>(Arrays.asList("decision", "revert", "delete", "cascade"));
 
 	private final LongSupplier clock;
 	private final Map<String, UserData> users = new HashMap<>();
+	/** Account ids are global on the site: the user who registered each. */
+	private final Map<String, String> owners = new HashMap<>();
 
-	FakeSyncServer(LongSupplier clock)
+	public FakeSyncServer(LongSupplier clock)
 	{
 		this.clock = clock;
 	}
 
-	SyncTransport transport(String user)
+	public SyncTransport transport(String user)
 	{
 		return new SyncTransport()
 		{
@@ -80,7 +82,7 @@ final class FakeSyncServer
 	}
 
 	/** Every live (not voided) transaction of the user, by id. */
-	synchronized Map<String, TransactionRecord> activeTransactions(String user)
+	public synchronized Map<String, TransactionRecord> activeTransactions(String user)
 	{
 		UserData d = data(user);
 		Map<String, TransactionRecord> out = new TreeMap<>();
@@ -98,6 +100,8 @@ final class FakeSyncServer
 	private static final class Stored
 	{
 		LedgerRecord record;
+		/** What the site stores and returns: the pushed JSON, unknown keys (the journal's @a, @i) included. */
+		com.google.gson.JsonObject json;
 		long rev;
 	}
 
@@ -129,10 +133,19 @@ final class FakeSyncServer
 
 	private void store(UserData d, String key, LedgerRecord r)
 	{
+		store(d, key, r, RecordCodec.toJson(r));
+	}
+
+	private void store(UserData d, String key, LedgerRecord r, com.google.gson.JsonObject json)
+	{
 		Stored s = d.records.computeIfAbsent(key, k -> new Stored());
 		s.record = r;
+		s.json = json;
 		s.rev = ++d.rev;
 	}
+
+	/** The JSON of the record being applied (push), stored with it. */
+	private com.google.gson.JsonObject pushing;
 
 	// ------------------------------------------------------------------ lease
 
@@ -140,6 +153,10 @@ final class FakeSyncServer
 		throws SyncException
 	{
 		UserData d = data(user);
+		if (owners.containsKey(account) && !user.equals(owners.get(account)))
+		{
+			throw new SyncException(409, "ACCOUNT_OWNED_BY_OTHER_USER", "Another user synced this account");
+		}
 		if (!d.accounts.contains(account))
 		{
 			throw new SyncException(404, "ACCOUNT_NOT_REGISTERED", "Push the account's acct record first");
@@ -194,9 +211,12 @@ final class FakeSyncServer
 		List<String> sideVoids = new ArrayList<>();
 		// the wire round trip: what the site would decode
 		List<LedgerRecord> recs = new ArrayList<>();
+		List<com.google.gson.JsonObject> jsons = new ArrayList<>();
 		for (SyncLedger.Outgoing o : in)
 		{
-			recs.add(RecordCodec.fromJson(HttpSyncTransport.encode(o)));
+			com.google.gson.JsonObject j = HttpSyncTransport.encode(o);
+			jsons.add(j);
+			recs.add(HttpSyncTransport.decode(j).getRecord());
 		}
 		for (String kind : ORDER)
 		{
@@ -205,7 +225,21 @@ final class FakeSyncServer
 				LedgerRecord r = recs.get(i);
 				if (r.kind().equals(kind))
 				{
-					results[i] = apply(d, device, since, r, sideVoids);
+					pushing = jsons.get(i);
+					String ac = accountOf(r);
+					if (ac != null && owners.containsKey(ac) && !user.equals(owners.get(ac)))
+					{
+						results[i] = SyncResult.rejected(r.kind(), "?", "ACCOUNT_OWNED_BY_OTHER_USER", null);
+					}
+					else
+					{
+						if (r instanceof AccountRecord)
+						{
+							owners.put(ac, user);
+						}
+						results[i] = apply(d, device, since, r, sideVoids);
+					}
+					pushing = null;
 				}
 			}
 		}
@@ -226,13 +260,64 @@ final class FakeSyncServer
 		return SyncWire.PushResponse.builder().results(Arrays.asList(results)).sideVoids(sideVoids).cursor(d.rev).build();
 	}
 
+	private static String accountOf(LedgerRecord r)
+	{
+		if (r instanceof AccountRecord)
+		{
+			return ((AccountRecord) r).getId();
+		}
+		if (r instanceof TradeRecord)
+		{
+			return ((TradeRecord) r).getAccount();
+		}
+		if (r instanceof FillRecord)
+		{
+			return ((FillRecord) r).getAccount();
+		}
+		if (r instanceof TransactionRecord)
+		{
+			return ((TransactionRecord) r).getAccount();
+		}
+		return null;
+	}
+
 	private SyncResult apply(UserData d, String device, long since, LedgerRecord r, List<String> sideVoids)
 	{
 		if (r instanceof AccountRecord)
 		{
+			// newest (mt) wins, but a freeze cutover is sticky (the site's push.ts upsertBodies)
 			AccountRecord a = (AccountRecord) r;
 			d.accounts.add(a.getId());
-			store(d, "acct:" + a.getId(), a);
+			Stored prev = d.records.get("acct:" + a.getId());
+			if (prev != null)
+			{
+				AccountRecord old = (AccountRecord) prev.record;
+				if (old.equals(a))
+				{
+					return new SyncResult("acct", a.getId(), SyncResult.UNCHANGED, null, null, Collections.emptyList());
+				}
+				long mtNew = a.getModifiedAt() == null ? 0 : a.getModifiedAt(), mtOld = old.getModifiedAt() == null ? 0 : old.getModifiedAt();
+				if (mtNew <= mtOld)
+				{
+					if (old.getFrozenBefore() != null || a.getFrozenBefore() == null)
+					{
+						return new SyncResult("acct", a.getId(), SyncResult.MERGED, null, null, Collections.emptyList());
+					}
+					AccountRecord kept = old.toBuilder().frozenBefore(a.getFrozenBefore()).build();
+					com.google.gson.JsonObject j = prev.json.deepCopy();
+					j.addProperty("fz", a.getFrozenBefore());
+					store(d, "acct:" + a.getId(), kept, j);
+					return new SyncResult("acct", a.getId(), SyncResult.MERGED, d.rev, null, Collections.emptyList());
+				}
+				if (a.getFrozenBefore() == null && old.getFrozenBefore() != null)
+				{
+					com.google.gson.JsonObject j = pushing.deepCopy();
+					j.addProperty("fz", old.getFrozenBefore());
+					store(d, "acct:" + a.getId(), a.toBuilder().frozenBefore(old.getFrozenBefore()).build(), j);
+					return new SyncResult("acct", a.getId(), SyncResult.MERGED, d.rev, null, Collections.emptyList());
+				}
+			}
+			store(d, "acct:" + a.getId(), a, pushing);
 			return SyncResult.ok(r.kind(), a.getId(), d.rev);
 		}
 		if (r instanceof TradeRecord)
@@ -249,7 +334,7 @@ final class FakeSyncServer
 					Collections.emptyList());
 			}
 			d.trades.put(t.getId(), t);
-			store(d, "t:" + t.getId(), t);
+			store(d, "t:" + t.getId(), t, pushing);
 			return SyncResult.ok("t", t.getId(), d.rev);
 		}
 		if (r instanceof FillRecord)
@@ -267,7 +352,7 @@ final class FakeSyncServer
 					: SyncResult.rejected("f", id, "FILLS_INCONSISTENT", null);
 			}
 			d.fills.put(f.ref(), f);
-			store(d, "f:" + f.ref(), f);
+			store(d, "f:" + f.ref(), f, pushing);
 			return SyncResult.ok("f", id, d.rev);
 		}
 		if (r instanceof VoidRecord)
@@ -291,14 +376,14 @@ final class FakeSyncServer
 				}
 			}
 			d.voided.add(x.getId());
-			store(d, "xv:" + x.getId(), v);
+			store(d, "xv:" + x.getId(), v, pushing);
 			return SyncResult.ok("xv", x.getId(), d.rev);
 		}
 		if (r instanceof TransactionRecord)
 		{
 			return applyTransaction(d, device, since, (TransactionRecord) r, sideVoids);
 		}
-		store(d, r.kind() + ":" + RecordCodec.encode(r), r);
+		store(d, r.kind() + ":" + RecordCodec.encode(r), r, pushing);
 		return SyncResult.ok(r.kind(), "?", d.rev);
 	}
 
@@ -318,6 +403,11 @@ final class FakeSyncServer
 			{
 				return SyncResult.rejected("x", id, problem, null);
 			}
+		}
+		if (x.getMethod() != Method.V2 || x.getType() != com.flippingutilities.v2.model.TxKind.FLIP)
+		{
+			// legacy results are stored with flags, other kinds are checked by the real site only
+			return allocate(d, x, sideVoids);
 		}
 		// numbers of a flip: shares of the fills, tax per fill (records.md §5, §9)
 		long cost = 0;
@@ -360,7 +450,12 @@ final class FakeSyncServer
 		{
 			return SyncResult.rejected("x", id, "CLOSED_AT_MISMATCH expected " + lastOut, null);
 		}
-		// allocation
+		return allocate(d, x, sideVoids);
+	}
+
+	private SyncResult allocate(UserData d, TransactionRecord x, List<String> sideVoids)
+	{
+		String id = x.getId();
 		List<String> conflicts = new ArrayList<>();
 		List<String> displaced = new ArrayList<>();
 		List<Leg> legs = new ArrayList<>(x.getInputs());
@@ -404,7 +499,7 @@ final class FakeSyncServer
 			sideVoids.add(v);
 		}
 		d.txns.put(id, x);
-		store(d, "x:" + id, x);
+		store(d, "x:" + id, x, pushing);
 		return SyncResult.ok("x", id, d.rev);
 	}
 
@@ -424,10 +519,10 @@ final class FakeSyncServer
 		page.sort((a, b) -> Long.compare(a.rev, b.rev));
 		boolean more = page.size() > limit;
 		List<Stored> slice = more ? page.subList(0, limit) : page;
-		List<LedgerRecord> out = new ArrayList<>();
+		List<SyncWire.Remote> out = new ArrayList<>();
 		for (Stored s : slice)
 		{
-			out.add(RecordCodec.decode(RecordCodec.encode(s.record)));
+			out.add(HttpSyncTransport.decode(s.json.deepCopy()));
 		}
 		long cursor = slice.isEmpty() ? since : slice.get(slice.size() - 1).rev;
 		return SyncWire.PullPage.builder().records(out).cursor(cursor).hasMore(more).build();

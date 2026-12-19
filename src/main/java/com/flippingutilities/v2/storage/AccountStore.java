@@ -764,6 +764,21 @@ public final class AccountStore implements AutoCloseable
 		LedgerRecord record;
 		long arrivedAt;
 		int[] items;
+		/** A line pulled from osrs.cloud (sync v2): marked so it is never pushed back. */
+		boolean remote;
+
+		public Append(LedgerRecord record, long arrivedAt, int[] items)
+		{
+			this(record, arrivedAt, items, false);
+		}
+
+		public Append(LedgerRecord record, long arrivedAt, int[] items, boolean remote)
+		{
+			this.record = record;
+			this.arrivedAt = arrivedAt;
+			this.items = items;
+			this.remote = remote;
+		}
 	}
 
 	/**
@@ -826,7 +841,7 @@ public final class AccountStore implements AutoCloseable
 					throw new IllegalArgumentException("invalid " + r.kind() + " record: " + problems);
 				}
 			}
-			String line = JournalLines.encode(r, a.getArrivedAt(), a.getItems());
+			String line = JournalLines.encode(r, a.getArrivedAt(), a.getItems(), a.isRemote());
 			if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0)
 			{
 				throw new IllegalArgumentException("a record line can't contain a newline");
@@ -842,7 +857,7 @@ public final class AccountStore implements AutoCloseable
 			int[] items = a.getItems() != null ? JournalLines.sorted(a.getItems())
 				: fallbackItems(a.getRecord(), JournalLines.derivedItems(a.getRecord()));
 			out.add(new JournalEntry(month, JournalLines.position(month, offsets[i]), a.getArrivedAt(), items,
-				a.getRecord(), false));
+				a.getRecord(), false, a.isRemote()));
 		}
 		return out;
 	}
@@ -1014,13 +1029,67 @@ public final class AccountStore implements AutoCloseable
 	/** @param keep raw lines to decode and deliver (null = all) */
 	private long scanMonthUnlocked(YearMonth m, java.util.function.Predicate<String> keep, RawSink sink) throws IOException
 	{
+		return scanMonthUnlocked(m, keep, sink, 0);
+	}
+
+	/**
+	 * Reads the lines of a month from stream offset {@code from} on (earlier lines are skipped before decoding): what a
+	 * cursor kept with {@link #monthEnd} hasn't seen yet.
+	 */
+	public void scanMonthFrom(YearMonth m, long from, Sink sink) throws IOException
+	{
+		try (AccountLock.Held ignored = lock.shared())
+		{
+			scanMonthUnlocked(m, null, (e, line) ->
+			{
+				if (e != null && !(e.getRecord() instanceof HeaderRecord))
+				{
+					sink.accept(e);
+				}
+			}, from);
+		}
+		catch (StopScan stop)
+		{
+			// the sink has what it needs
+		}
+	}
+
+	/**
+	 * Thrown by the {@link Sink} of {@link #scanMonthFrom} to end the read early (a batch is full, a time slice is used
+	 * up); the scan then returns normally. Control flow: no stack trace.
+	 */
+	public static final class StopScan extends IOException
+	{
+		public static final StopScan INSTANCE = new StopScan();
+
+		private StopScan()
+		{
+			super("scan stopped");
+		}
+
+		@Override
+		public synchronized Throwable fillInStackTrace()
+		{
+			return this;
+		}
+	}
+
+	private long scanMonthUnlocked(YearMonth m, java.util.function.Predicate<String> keep, RawSink sink, long from)
+		throws IOException
+	{
 		Filepath sealed = dir.joinSegment(Months.sealedName(m));
 		long sealedBytes = 0;
 		MonthIndex sidx = sealedIndex.get(m);
 		if (sealed.exists() && describes(sidx, sealed))
 		{
 			String name = sealed.getFileName();
-			BlockGzip.forEachBlock(sealed, sidx.blocks, (uStart, data) ->
+			// blocks that end before the offset asked for aren't even decompressed
+			int firstBlock = 0;
+			while (from > 0 && firstBlock + 1 < sidx.blocks.size() && sidx.blocks.get(firstBlock + 1)[0] <= from)
+			{
+				firstBlock++;
+			}
+			BlockGzip.forEachBlock(sealed, sidx.blocks, firstBlock, (uStart, data) ->
 			{
 				if (data == null)
 				{
@@ -1029,7 +1098,7 @@ public final class AccountStore implements AutoCloseable
 				}
 				LineScanner.scan(new ByteArrayInputStream(data), uStart, (off, len, text) ->
 				{
-					if (keep == null || keep.test(text))
+					if (off >= from && (keep == null || keep.test(text)))
 					{
 						deliver(m, name, off, true, text, sink);
 					}
@@ -1046,7 +1115,7 @@ public final class AccountStore implements AutoCloseable
 				LineScanner.scan(in, 0, (off, len, text) ->
 				{
 					end[0] = off + len;
-					if (keep == null || keep.test(text))
+					if (off >= from && (keep == null || keep.test(text)))
 					{
 						deliver(m, name, off, true, text, sink);
 					}
@@ -1074,7 +1143,7 @@ public final class AccountStore implements AutoCloseable
 			LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
 			{
 				end[0] = off + len;
-				if (keep == null || keep.test(text))
+				if (base + off >= from && (keep == null || keep.test(text)))
 				{
 					deliver(m, name, base + off, false, text, sink);
 				}
@@ -1119,7 +1188,7 @@ public final class AccountStore implements AutoCloseable
 			return null;
 		}
 		int[] items = fallbackItems(r, d.items);
-		return new JournalEntry(m, JournalLines.position(m, off), d.arrivedAt, items, r, sealed);
+		return new JournalEntry(m, JournalLines.position(m, off), d.arrivedAt, items, r, sealed, d.remote);
 	}
 
 	/** Lines written without {@code @i} whose record names no item: best effort through the resolver. */

@@ -100,11 +100,17 @@ final class V2Integration
 			discarding = false;
 			V2Runtime r = new V2Runtime(new Host(gameRoot, game), plugin.getExecutor(), StoreOptions.defaults());
 			runtime = r;
+			boolean syncV2 = com.flippingutilities.v2.sync.LatentFeatures.syncV2(plugin.getConfig().syncV2()) && plugin.getOsrsCloud() != null;
+			if (syncV2)
+			{
+				// accounts follow until sync settles who writes them (docs/v2/sync.md)
+				r.enableSyncFollow();
+			}
 			r.start();
 			// closing the client without the plugin's shutdown still saves fills and v1 files (review M9)
 			r.installExitHook();
 			fire(r);
-			if (com.flippingutilities.v2.sync.LatentFeatures.syncV2(plugin.getConfig().syncV2()) && plugin.getOsrsCloud() != null)
+			if (syncV2)
 			{
 				SyncV2Wiring s = new SyncV2Wiring(plugin, r, game, () -> loggedInId);
 				s.start();
@@ -123,10 +129,16 @@ final class V2Integration
 	 * Shutdown or a switch of history folder: 2.0 saves everything and stops; the files go back to 1.x without a
 	 * reload (the caller discards or replaces the loaded copies). Blocking (bounded).
 	 */
-	private void stopSync()
+	private SyncV2Wiring takeSync()
 	{
 		SyncV2Wiring s = sync;
 		sync = null;
+		return s;
+	}
+
+	/** The last push and lease release, before the runtime closes (blocking: call it on a stop thread). */
+	private static void stopSync(SyncV2Wiring s)
+	{
 		if (s != null)
 		{
 			Safely.run("stopping sync v2", s::close);
@@ -171,7 +183,7 @@ final class V2Integration
 		{
 			return stopping;
 		}
-		stopSync();
+		SyncV2Wiring s = takeSync();
 		discarding = true;
 		runtime = null;
 		fire(null);
@@ -181,6 +193,7 @@ final class V2Integration
 		{
 			try
 			{
+				stopSync(s);
 				Safely.run("stopping 2.0", () -> r.close(timeoutMs));
 				if (giveBackAfter)
 				{
@@ -208,7 +221,7 @@ final class V2Integration
 		{
 			return;
 		}
-		stopSync();
+		SyncV2Wiring s = takeSync();
 		pause();
 		discarding = true;
 		runtime = null;
@@ -217,6 +230,7 @@ final class V2Integration
 		stopping = f;
 		plugin.getExecutor().execute(() ->
 		{
+			stopSync(s);
 			Safely.run("stopping 2.0", r::close);
 			f.complete(null);
 			plugin.getClientThread().invokeLater(() ->

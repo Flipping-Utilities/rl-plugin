@@ -2,35 +2,41 @@ package com.flippingutilities.v2.sync;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.LongSupplier;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Sync v2 client: keeps the local ledger and the site in step, with two PCs on one account.
+ * Sync v2 client: keeps the local ledger and the site in step, with any number of PCs on one site account.
  *
  * <p>Each {@link #tick} (every few seconds from the sync thread; the work itself only runs every
- * {@link #SYNC_INTERVAL_MS} unless {@link #requestSync()} asks for it sooner):</p>
+ * {@link #SYNC_INTERVAL_MS} unless {@link #requestSync()} asks for it sooner, or a lease is due):</p>
  * <ol>
  *   <li>{@code hello} once per session: protocol check; on {@code resync} (the site lost data) the cursor goes back to
  *   0 and every local record is queued again.</li>
- *   <li>Lease of the logged-in account, renewed every {@code renewMs}. Held: this client is the <b>writer</b> of
- *   automatic results. Held by another PC: <b>follower</b>, it pushes facts and user work and pulls the writer's
- *   transactions; it takes over once the other lease expires.</li>
- *   <li>Push the outbox, in chunks. Automatic records refused for lease reasons are dropped locally
- *   ({@link SyncLedger#dropAutomatic}); the writer's results come with the pull.</li>
- *   <li>Pull until {@code hasMore} is false and apply what other devices wrote.</li>
- *   <li><b>Pull before match</b>: a client that has just acquired (or taken over) the lease becomes the writer only once
- *   its cursor has reached the rev of the takeover; then the ledger matches, and its results are pushed right away.</li>
+ *   <li>Push facts and choices (no lease needed): the account record registers the account, which the lease needs.</li>
+ *   <li>Leases: the accounts logged in on this PC, and those with work only a writer can do
+ *   ({@link SyncLedger#needsWriter}: a choice made here on an account played elsewhere, results computed offline).
+ *   Held ones are renewed every {@code renewMs}; one no longer needed is released.</li>
+ *   <li>Pull until {@code hasMore} is false and apply what other devices wrote. Records of accounts this PC can't take
+ *   yet (not upgraded here) are held: pulled again from where they started once it can.</li>
+ *   <li><b>Pull before match</b>: an account whose lease this PC holds becomes a writer once the cursor has reached the
+ *   lease's {@code acquiredRev}; the ledger then derives what waited, and the round pushes the derived lines.</li>
  * </ol>
- * Network and server failures back off exponentially (5 s → 5 min, or {@code Retry-After}); nothing is lost meanwhile
- * because the outbox is the ledger's journal. While offline, the writer stops writing automatic results once its lease
- * has expired by the local clock: another PC may have taken over.
+ * <b>Local mode</b>: with sync off (signed out) or the site unreachable for {@link #LOCAL_AFTER_MS}, this PC writes every
+ * account's results on its own, as without sync. Back online, the accounts follow again until their leases are
+ * settled; derived lines another device's lease refuses are dropped, the holder's results replace them.
+ *
+ * <p>Network and server failures back off exponentially (5 s → 5 min, or {@code Retry-After}); nothing is lost
+ * meanwhile because the outbox is the ledger's journal.</p>
  */
 @Slf4j
 public class SyncV2Engine
@@ -38,6 +44,8 @@ public class SyncV2Engine
 	public static final long SYNC_INTERVAL_MS = 30_000;
 	static final long MIN_BACKOFF_MS = 5_000;
 	static final long MAX_BACKOFF_MS = 300_000;
+	/** Offline this long (or since start without a sync): local mode. One lease TTL: another PC may take over by then. */
+	public static final long LOCAL_AFTER_MS = 120_000;
 	/** Bounds one tick's work so a huge first upload doesn't hog the sync thread. */
 	static final int MAX_PAGES_PER_TICK = 100;
 
@@ -49,16 +57,40 @@ public class SyncV2Engine
 
 	private SyncWire.Hello hello;
 	private String game;
-	private String leaseAccount;
-	private SyncWire.Lease lease;
-	private long leaseCheckedAt;
-	private boolean leaseDirty;
-	private boolean writer;
+	/** Per account: the last lease answer and this client's view of it. */
+	private final Map<String, LeaseState> leases = new TreeMap<>();
 	private long cursor = -1;
+	private Map<String, Long> held;
 	private long nextSyncAt;
 	private int failures;
 	private long backoffUntil;
+	/** Every account written here without leases (sync off, or offline for long). */
+	private boolean local;
+	/** Last time a round got through (or the session started). */
+	private long lastOkAt = -1;
+	/** The last round failed for the network (the stop then doesn't wait on HTTP timeouts). */
+	private boolean lastFailureOffline;
+	private long lastFailureAt;
+	/** Accounts whose lease the site refused as another user's, until when they are left alone. */
+	private final Map<String, Long> foreignUntil = new TreeMap<>();
+	/** Foreign accounts this PC writes itself (nothing of them is synced). */
+	private final Set<String> foreignWriters = new TreeSet<>();
+	/** Pages a stop pushes at most (it blocks the stop thread). */
+	static final int STOP_PAGES = 4;
+	static final long FOREIGN_RECHECK_MS = 3_600_000;
 	private SyncV2Status status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).build();
+	/** Requests and records of the session (tests, the debug panel). */
+	private long requests;
+	private long pushedTotal;
+	private long pulledTotal;
+
+	private static final class LeaseState
+	{
+		SyncWire.Lease lease;
+		long checkedAt;
+		boolean dirty;
+		boolean writer;
+	}
 
 	public SyncV2Engine(SyncTransport transport, SyncLedger ledger, SyncV2Host host, LongSupplier clock)
 	{
@@ -67,7 +99,7 @@ public class SyncV2Engine
 
 	SyncV2Engine(SyncTransport transport, SyncLedger ledger, SyncV2Host host, LongSupplier clock, Random jitter)
 	{
-		this.transport = transport;
+		this.transport = new Counting(transport);
 		this.ledger = ledger;
 		this.host = host;
 		this.clock = clock;
@@ -81,7 +113,7 @@ public class SyncV2Engine
 	}
 
 	/** Tests: retry now instead of waiting for the backoff. */
-	synchronized void clearBackoff()
+	public synchronized void clearBackoff()
 	{
 		backoffUntil = 0;
 	}
@@ -91,27 +123,52 @@ public class SyncV2Engine
 		return status;
 	}
 
-	public synchronized boolean isWriter()
+	/** Whether this client writes the automatic results of {@code account} (lease held and pulled, or local mode). */
+	public synchronized boolean isWriter(String account)
 	{
-		return writer;
+		LeaseState s = leases.get(account);
+		return local || foreignWriters.contains(account) || (s != null && s.writer);
+	}
+
+	public synchronized boolean isLocal()
+	{
+		return local;
+	}
+
+	/** HTTP calls, pushed and pulled records of this engine (tests, debug). */
+	public synchronized long[] counters()
+	{
+		return new long[]{requests, pushedTotal, pulledTotal};
 	}
 
 	/** Runs one sync round if one is due. Returns the latest status. */
 	public synchronized SyncV2Status tick()
 	{
 		long now = clock.getAsLong();
+		if (lastOkAt < 0)
+		{
+			lastOkAt = now;
+		}
+		if (host.standby())
+		{
+			resetSession();
+			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).detail("another client syncs").build();
+		}
 		if (!host.enabled())
 		{
 			resetSession();
+			goLocal(true);
 			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).build();
 		}
 		if (now < backoffUntil)
 		{
+			if (!local && now - lastOkAt >= LOCAL_AFTER_MS)
+			{
+				goLocal(true);
+			}
 			return status;
 		}
-		// a lease renewal can't wait for the next sync round
-		boolean leaseDue = lease != null && lease.isHeld() && now - leaseCheckedAt >= renewMs();
-		if (now < nextSyncAt && !leaseDue && !leaseDirty && !accountChanged())
+		if (now < nextSyncAt && !leaseDue(now) && !accountsChanged())
 		{
 			return status;
 		}
@@ -120,16 +177,28 @@ public class SyncV2Engine
 		{
 			syncRound(now, counts);
 			failures = 0;
-			nextSyncAt = now + SYNC_INTERVAL_MS;
-			String account = host.account();
-			SyncV2Status.State state = account == null ? SyncV2Status.State.SYNCED
-				: writer ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
+			lastOkAt = now;
+			lastFailureOffline = false;
+			if (nextSyncAt <= now)
+			{
+				nextSyncAt = now + SYNC_INTERVAL_MS;
+			}
+			boolean anyWriter = false, anyAccount = false;
+			for (String a : host.accounts())
+			{
+				anyAccount = true;
+				anyWriter |= isWriter(a);
+			}
+			SyncV2Status.State state = !anyAccount ? SyncV2Status.State.SYNCED
+				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			status = SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
-				.rejected(counts.rejected).nextAttemptAt(nextSyncAt).build();
+				.rejected(counts.rejected).nextAttemptAt(nextSyncAt).refusedForGood(ledger.refusedForGood())
+				.accounts(accountStates(now)).build();
 		}
 		catch (Incompatible e)
 		{
 			backoffUntil = now + 3_600_000;
+			goLocal(true);
 			status = SyncV2Status.builder().state(SyncV2Status.State.INCOMPATIBLE).detail(e.getMessage())
 				.cursor(cursor).nextAttemptAt(backoffUntil).build();
 		}
@@ -139,6 +208,10 @@ public class SyncV2Engine
 			{
 				backoffUntil = now + 60_000;
 				hello = null;
+				if (now - lastOkAt >= LOCAL_AFTER_MS)
+				{
+					goLocal(true);
+				}
 				status = SyncV2Status.builder().state(SyncV2Status.State.UNAUTHORIZED).detail(e.getMessage())
 					.cursor(cursor).nextAttemptAt(backoffUntil).build();
 			}
@@ -151,31 +224,78 @@ public class SyncV2Engine
 		catch (IOException e)
 		{
 			failed(now, 0, "offline: " + e.getMessage(), counts, false);
+			lastFailureOffline = true;
+			lastFailureAt = now;
+		}
+		catch (RuntimeException e)
+		{
+			// a bug or a damaged line: back off like a failure instead of trying the same page every tick (m2)
+			log.warn("sync v2 round failed", e);
+			failed(now, 0, "error: " + e, counts, false);
 		}
 		return status;
 	}
 
+	/** Per account: how it syncs here (status). */
+	private Map<String, SyncV2Status.AccountState> accountStates(long now)
+	{
+		Map<String, SyncV2Status.AccountState> out = new TreeMap<>();
+		Set<String> all = new TreeSet<>(host.accounts());
+		all.addAll(leases.keySet());
+		all.addAll(foreign());
+		for (String a : all)
+		{
+			LeaseState s = leases.get(a);
+			out.put(a, foreign().contains(a) ? SyncV2Status.AccountState.OTHER_USER
+				: isWriter(a) ? SyncV2Status.AccountState.WRITER
+				: held != null && held.containsKey(a) ? SyncV2Status.AccountState.CATCHING_UP
+				: s != null && s.lease == null ? SyncV2Status.AccountState.REGISTERING
+				: SyncV2Status.AccountState.FOLLOWER);
+		}
+		return out;
+	}
+
+	/** Accounts another osrs.cloud user has on the site (lease or account record refused): never leased here. */
+	private Set<String> foreign()
+	{
+		Set<String> out = new TreeSet<>(ledger.foreignAccounts());
+		long now = clock.getAsLong();
+		foreignUntil.entrySet().removeIf(e -> e.getValue() <= now);
+		out.addAll(foreignUntil.keySet());
+		return out;
+	}
+
 	/**
-	 * Logout or shutdown: a last push, then the lease is released so another PC can take over at once. Best effort.
+	 * Logout of every account or shutdown: a last push, then every lease is released so another PC can take over at
+	 * once. Blocking, best effort: call it before the ledger closes.
 	 */
 	public synchronized void logout()
 	{
-		if (!host.enabled() || hello == null)
+		if (!host.enabled() || game == null || cursor < 0 || host.standby())
 		{
 			resetSession();
 			return;
 		}
+		if (lastFailureOffline && clock.getAsLong() - lastFailureAt < 60_000)
+		{
+			// offline a moment ago: a push and a release would only wait for timeouts; the lease expires on its own
+			log.debug("sync v2: offline, the last push waits for the next start");
+			resetSession();
+			return;
+		}
+		// after a failed round too (m1): its session state is still valid, only the hello is redone
 		try
 		{
-			pushAll(new Counts());
-			if (leaseAccount != null && lease != null && lease.isHeld())
-			{
-				transport.lease(game, leaseAccount, host.deviceId(), true);
-			}
+			pushPhase(null, new Counts(), STOP_PAGES);
+			pushPhase(writerAccounts(), new Counts(), STOP_PAGES);
 		}
-		catch (IOException | SyncException e)
+		catch (IOException | SyncException | RuntimeException e)
 		{
-			log.debug("sync v2: logout push/release failed: {}", e.getMessage());
+			log.debug("sync v2: last push failed: {}", e.getMessage());
+		}
+		for (String a : new ArrayList<>(leases.keySet()))
+		{
+			release(a);
 		}
 		resetSession();
 	}
@@ -193,6 +313,7 @@ public class SyncV2Engine
 		if (cursor < 0)
 		{
 			cursor = host.loadCursor(game);
+			held = new TreeMap<>(host.loadHeld(game));
 		}
 		if (hello == null)
 		{
@@ -206,36 +327,161 @@ public class SyncV2Engine
 				log.info("sync v2: the site has less than this client saw (cursor {} > {}), sending everything again",
 					cursor, h.getCursor());
 				saveCursor(0);
+				held.clear();
+				host.saveHeld(game, held);
 				ledger.resendAll();
 			}
 			hello = h;
 		}
+		// back online: the accounts follow until their leases say who writes
+		goLocal(false);
 
-		// facts first: an acct record registers the account, which the lease needs
-		pushAll(counts);
-		String account = host.account();
-		if (accountChanged())
+		// facts and choices first: an acct record registers the account, which the lease needs
+		pushPhase(null, counts);
+
+		Set<String> wanted = new TreeSet<>();
+		for (String a : host.accounts())
 		{
-			releaseQuietly();
-			leaseAccount = account;
-			lease = null;
+			// an account this PC can't write now (read-only here, being upgraded) would hold the lease and write nothing
+			if (ledger.canApply(a))
+			{
+				wanted.add(a);
+			}
 		}
-		// a follower asks every round: the holder may have logged out (released) or expired
-		if (account != null && (lease == null || !lease.isHeld() || leaseDirty || now - leaseCheckedAt >= renewMs()))
+		wanted.addAll(ledger.needsWriter());
+		// another osrs.cloud user's account: never leased here, the other accounts sync on (M1). Nothing of it is
+		// synced, so this PC writes its results itself, as without sync.
+		Set<String> foreign = foreign();
+		wanted.removeAll(foreign);
+		for (String a : foreign)
 		{
-			refreshLease(account, now);
+			if (foreignWriters.add(a) && !local)
+			{
+				ledger.setWriter(a, true);
+			}
+		}
+		for (String a : new ArrayList<>(foreignWriters))
+		{
+			if (!foreign.contains(a))
+			{
+				foreignWriters.remove(a);
+				if (!local)
+				{
+					ledger.setWriter(a, false);
+				}
+			}
+		}
+		for (String a : new ArrayList<>(leases.keySet()))
+		{
+			if (!wanted.contains(a))
+			{
+				release(a);
+			}
+		}
+		for (String a : wanted)
+		{
+			LeaseState s = leases.get(a);
+			if (s == null || s.lease == null || !s.lease.isHeld() || s.dirty || now - s.checkedAt >= renewMs())
+			{
+				refreshLease(a, now);
+			}
 		}
 
-		pullAll(counts);
-		if (maybeBecomeWriter())
+		boolean complete = pullAll(counts);
+		catchUpHeld(counts);
+		ledger.pullDone();
+		if (complete && ledger.pulledAll())
 		{
-			// the engine matched what was waiting for a writer: send it now
-			pushAll(counts);
+			nextSyncAt = 0; // accounts reconciled with the site's history: their lines go next
 		}
+
+		for (Map.Entry<String, LeaseState> e : leases.entrySet())
+		{
+			LeaseState s = e.getValue();
+			if (held.containsKey(e.getKey()))
+			{
+				// its pulled records wait to be applied: no writer before it has them all (M3)
+				setWriter(e.getKey(), s, false);
+			}
+			else if (!s.writer && s.lease != null && s.lease.isHeld() && cursor >= s.lease.getAcquiredRev())
+			{
+				s.writer = true;
+				ledger.setWriter(e.getKey(), true);
+			}
+		}
+		pushPhase(writerAccounts(), counts);
+		Set<String> repairs = ledger.takeRepairs();
+		if (!repairs.isEmpty())
+		{
+			// derived lines the site refused: pull those accounts' history again, then they are recalculated (M4)
+			for (String a : repairs)
+			{
+				held.merge(a, 0L, Math::min);
+				LeaseState s = leases.get(a);
+				if (s != null)
+				{
+					setWriter(a, s, false);
+				}
+			}
+			host.saveHeld(game, held);
+			nextSyncAt = 0;
+		}
+		if (complete)
+		{
+			// another device writes these: what was derived here (offline, or before the lease moved) and never reached
+			// the site goes no further. Only after a complete pull: a line the site has came back with it (B1).
+			for (Map.Entry<String, LeaseState> e : leases.entrySet())
+			{
+				LeaseState s = e.getValue();
+				if (s.lease != null && s.lease.isHeldByOther() && !held.containsKey(e.getKey()))
+				{
+					ledger.dropDerived(e.getKey());
+				}
+			}
+		}
+	}
+
+	private Set<String> writerAccounts()
+	{
+		Set<String> out = new TreeSet<>();
+		for (Map.Entry<String, LeaseState> e : leases.entrySet())
+		{
+			if (e.getValue().writer)
+			{
+				out.add(e.getKey());
+			}
+		}
+		return out;
+	}
+
+	private boolean leaseDue(long now)
+	{
+		for (LeaseState s : leases.values())
+		{
+			if (s.dirty || (s.lease != null && s.lease.isHeld() && now - s.checkedAt >= renewMs()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private boolean accountsChanged()
+	{
+		for (String a : host.accounts())
+		{
+			LeaseState s = leases.get(a);
+			if (s == null)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private void refreshLease(String account, long now) throws IOException, SyncException
 	{
+		LeaseState s = leases.computeIfAbsent(account, k -> new LeaseState());
 		SyncWire.Lease l;
 		try
 		{
@@ -243,49 +489,112 @@ public class SyncV2Engine
 		}
 		catch (SyncException e)
 		{
+			if ("ACCOUNT_OWNED_BY_OTHER_USER".equals(e.getCode()))
+			{
+				// another osrs.cloud user synced this account: left alone here (checked again in an hour); the other
+				// accounts sync on (M1)
+				log.warn("sync v2: account {} belongs to another osrs.cloud user; it isn't synced here", account);
+				foreignUntil.put(account, now + FOREIGN_RECHECK_MS);
+				setWriter(account, s, false);
+				leases.remove(account);
+				return;
+			}
 			if (!"ACCOUNT_NOT_REGISTERED".equals(e.getCode()))
 			{
 				throw e;
 			}
-			// the ledger has not journaled the account record yet: follower until it has
+			// the ledger has not pushed the account record yet: follower until it has
 			log.debug("sync v2: {} is not registered on the site yet", account);
-			setWriter(account, false);
-			lease = null;
-			leaseCheckedAt = now;
+			setWriter(account, s, false);
+			s.lease = null;
+			s.checkedAt = now;
 			return;
 		}
-		leaseCheckedAt = now;
-		leaseDirty = false;
-		boolean changedHands = lease == null || !lease.isHeld() || lease.getEpoch() != l.getEpoch();
+		s.checkedAt = now;
+		s.dirty = false;
+		boolean changedHands = s.lease == null || !s.lease.isHeld() || s.lease.getEpoch() != l.getEpoch();
 		if (!l.isHeld() || changedHands)
 		{
 			// follower, or a fresh acquisition: no automatic work until we have pulled to the takeover
-			setWriter(account, false);
+			setWriter(account, s, false);
 		}
 		if (l.isHeld() && changedHands)
 		{
 			log.debug("sync v2: lease of {} acquired (epoch {}, pull to {})", account, l.getEpoch(), l.getAcquiredRev());
 		}
-		lease = l;
+		s.lease = l;
 	}
 
-	private boolean maybeBecomeWriter()
+	private void release(String account)
 	{
-		if (writer || leaseAccount == null || lease == null || !lease.isHeld() || cursor < lease.getAcquiredRev())
+		LeaseState s = leases.remove(account);
+		if (s == null)
 		{
-			return false;
+			return;
 		}
-		setWriter(leaseAccount, true);
-		return true;
+		setWriter(account, s, false);
+		if (s.lease != null && s.lease.isHeld())
+		{
+			try
+			{
+				transport.lease(game, account, host.deviceId(), true);
+			}
+			catch (IOException | SyncException e)
+			{
+				log.debug("sync v2: releasing the lease of {} failed: {}", account, e.getMessage());
+			}
+		}
 	}
 
-	private void pushAll(Counts counts) throws IOException, SyncException
+	private void setWriter(String account, LeaseState s, boolean value)
 	{
+		if (s.writer != value)
+		{
+			s.writer = value;
+			if (!local)
+			{
+				ledger.setWriter(account, value);
+			}
+		}
+	}
+
+	private void goLocal(boolean on)
+	{
+		if (local == on)
+		{
+			return;
+		}
+		local = on;
+		log.info(on ? "sync v2: local mode, this PC writes every account's results until it syncs again"
+			: "sync v2: back online, accounts follow until their leases are settled");
+		ledger.setWriterAll(on);
+		foreignWriters.clear(); // set again by the next round
+		if (!on)
+		{
+			for (Map.Entry<String, LeaseState> e : leases.entrySet())
+			{
+				e.getValue().writer = false;
+				e.getValue().dirty = true;
+			}
+		}
+	}
+
+	private void pushPhase(Set<String> derivedOf, Counts counts) throws IOException, SyncException
+	{
+		pushPhase(derivedOf, counts, MAX_PAGES_PER_TICK);
+	}
+
+	private void pushPhase(Set<String> derivedOf, Counts counts, int maxPages) throws IOException, SyncException
+	{
+		if (derivedOf != null && derivedOf.isEmpty())
+		{
+			return;
+		}
 		int chunk = Math.max(1, Math.min(hello == null ? 1000 : hello.getMaxPushRecords(), 5000));
 		Set<Long> seen = new HashSet<>();
-		for (int page = 0; page < MAX_PAGES_PER_TICK; page++)
+		for (int page = 0; page < maxPages; page++)
 		{
-			List<SyncLedger.Outgoing> batch = ledger.pending(chunk);
+			List<SyncLedger.Outgoing> batch = ledger.pending(chunk, derivedOf);
 			if (batch.isEmpty())
 			{
 				return;
@@ -297,64 +606,88 @@ public class SyncV2Engine
 			}
 			if (!progress)
 			{
-				log.warn("sync v2: the ledger keeps returning the same outbox lines, stopping this round");
+				// lines answered by a retryable rejection come back at once: the next round sends them again
 				return;
 			}
-			SyncWire.PushResponse response = transport.push(game, host.deviceId(), cursor, batch);
-			List<SyncResult> results = response.getResults();
-			if (results.size() != batch.size())
+			SyncWire.PushResponse response;
+			try
 			{
-				throw new IOException("push answered " + results.size() + " results for " + batch.size() + " records");
+				response = transport.push(game, host.deviceId(), Math.max(cursor, 0), batch);
+				if (response.getResults().size() != batch.size())
+				{
+					throw new IOException("push answered " + response.getResults().size() + " results for " + batch.size() + " records");
+				}
 			}
-			List<SyncLedger.Outgoing> answered = new ArrayList<>();
-			List<SyncResult> answers = new ArrayList<>();
-			Map<String, List<SyncLedger.Outgoing>> refused = new LinkedHashMap<>();
+			catch (IOException | SyncException | RuntimeException e)
+			{
+				// not answered: the lines go again with the next push (an answer lost after the site applied them is
+				// answered "unchanged" then)
+				ledger.unsent(batch);
+				throw e;
+			}
+			List<SyncResult> results = response.getResults();
+			Set<String> leaseTrouble = new TreeSet<>();
 			for (int i = 0; i < batch.size(); i++)
 			{
 				SyncResult r = results.get(i);
-				SyncLedger.Outgoing o = batch.get(i);
 				if (r.isLeaseProblem())
 				{
-					refused.computeIfAbsent(o.getAccount(), k -> new ArrayList<>()).add(o);
-					continue;
+					leaseTrouble.add(batch.get(i).getAccount());
 				}
-				if (!r.isAccepted())
+				else if (!r.isAccepted())
 				{
 					counts.rejected++;
 					log.warn("sync v2: {} {} rejected: {}", r.getKind(), r.getId(), r.getReason());
 				}
-				answered.add(o);
-				answers.add(r);
-			}
-			if (!answered.isEmpty())
-			{
-				ledger.acknowledged(answered, answers);
-			}
-			for (Map.Entry<String, List<SyncLedger.Outgoing>> e : refused.entrySet())
-			{
-				log.info("sync v2: {} automatic records for {} refused (lease moved): dropped, the writer's come with the pull",
-					e.getValue().size(), e.getKey());
-				if (e.getKey() != null && e.getKey().equals(leaseAccount))
+				else
 				{
-					setWriter(leaseAccount, false);
-					leaseDirty = true;
+					counts.pushed++;
 				}
-				ledger.dropAutomatic(e.getKey(), e.getValue());
 			}
-			counts.pushed += answered.size();
+			ledger.acknowledged(batch, results);
+			pushedTotal += batch.size();
+			for (String a : leaseTrouble)
+			{
+				// computed on a stale view of who writes: stop writing, check the lease again
+				LeaseState s = leases.get(a);
+				log.info("sync v2: derived lines of {} refused (lease moved or not pulled far enough); checking the lease", a);
+				if (s != null)
+				{
+					setWriter(a, s, false);
+					s.dirty = true;
+				}
+				nextSyncAt = 0;
+			}
 		}
+		nextSyncAt = 0; // more to push: come back right away
 	}
 
-	private void pullAll(Counts counts) throws IOException, SyncException
+	/** Pulls the pages there are, up to {@link #MAX_PAGES_PER_TICK}: true when it reached the site's latest rev. */
+	private boolean pullAll(Counts counts) throws IOException, SyncException
 	{
-		int limit = Math.max(1, Math.min(hello == null ? 1000 : hello.getMaxPull(), 5000));
+		int limit = pullLimit();
 		for (int page = 0; page < MAX_PAGES_PER_TICK; page++)
 		{
-			SyncWire.PullPage p = transport.pull(game, cursor, limit);
+			long since = cursor;
+			SyncWire.PullPage p = transport.pull(game, since, limit);
 			if (!p.getRecords().isEmpty())
 			{
-				ledger.applyRemote(p.getRecords());
+				Set<String> skipped = ledger.applyRemote(p.getRecords(), null);
 				counts.pulled += p.getRecords().size();
+				pulledTotal += p.getRecords().size();
+				boolean changed = false;
+				for (String a : skipped)
+				{
+					if (!held.containsKey(a))
+					{
+						held.put(a, since);
+						changed = true;
+					}
+				}
+				if (changed)
+				{
+					host.saveHeld(game, held);
+				}
 			}
 			if (p.getCursor() > cursor)
 			{
@@ -362,11 +695,63 @@ public class SyncV2Engine
 			}
 			if (!p.isHasMore())
 			{
-				return;
+				return true;
 			}
 		}
 		// more to pull: come back right away
 		nextSyncAt = 0;
+		return false;
+	}
+
+	/** Records held for accounts this PC can take now (just upgraded here): pulled again from where they started. */
+	private void catchUpHeld(Counts counts) throws IOException, SyncException
+	{
+		if (held.isEmpty())
+		{
+			return;
+		}
+		Set<String> ready = new TreeSet<>();
+		long from = Long.MAX_VALUE;
+		for (Map.Entry<String, Long> e : held.entrySet())
+		{
+			if (ledger.canApply(e.getKey()))
+			{
+				ready.add(e.getKey());
+				from = Math.min(from, e.getValue());
+			}
+		}
+		if (ready.isEmpty())
+		{
+			return;
+		}
+		log.info("sync v2: pulling the history of {} again from rev {}", ready, from);
+		int limit = pullLimit();
+		long at = from;
+		while (at < cursor)
+		{
+			SyncWire.PullPage p = transport.pull(game, at, limit);
+			if (!p.getRecords().isEmpty())
+			{
+				ledger.applyRemote(p.getRecords(), ready);
+				counts.pulled += p.getRecords().size();
+				pulledTotal += p.getRecords().size();
+			}
+			if (p.getCursor() <= at || !p.isHasMore())
+			{
+				break;
+			}
+			at = p.getCursor();
+		}
+		for (String a : ready)
+		{
+			held.remove(a);
+		}
+		host.saveHeld(game, held);
+	}
+
+	private int pullLimit()
+	{
+		return Math.max(1, Math.min(hello == null ? 1000 : hello.getMaxPull(), 5000));
 	}
 
 	// ------------------------------------------------------------------ helpers
@@ -379,67 +764,36 @@ public class SyncV2Engine
 		backoff = Math.max(backoff, retryAfterMs);
 		backoff += (long) (jitter.nextDouble() * backoff * 0.2);
 		backoffUntil = now + backoff;
-		// offline past the lease's end: another PC may have taken over, stop writing automatic results
-		if (writer && lease != null && now >= lease.getExpiresAt())
+		// a session needs a fresh hello and lease answers after a failure
+		hello = null;
+		if (!local && now - lastOkAt >= LOCAL_AFTER_MS)
 		{
-			setWriter(leaseAccount, false);
-			lease = lease.toBuilder().held(false).build();
+			goLocal(true);
 		}
 		log.debug("sync v2: {} (retry in {} ms)", detail, backoff);
 		status = SyncV2Status.builder().state(SyncV2Status.State.OFFLINE).detail(detail).cursor(cursor)
 			.pushed(counts.pushed).pulled(counts.pulled).rejected(counts.rejected).nextAttemptAt(backoffUntil).build();
 	}
 
-	private boolean accountChanged()
-	{
-		String account = host.account();
-		return account == null ? leaseAccount != null : !account.equals(leaseAccount);
-	}
-
-	private void setWriter(String account, boolean value)
-	{
-		if (account == null)
-		{
-			return;
-		}
-		if (writer != value || !account.equals(leaseAccount))
-		{
-			ledger.setWriter(account, value);
-		}
-		writer = value && account.equals(leaseAccount);
-	}
-
-	private void releaseQuietly()
-	{
-		if (leaseAccount == null)
-		{
-			return;
-		}
-		setWriter(leaseAccount, false);
-		if (lease != null && lease.isHeld())
-		{
-			try
-			{
-				transport.lease(game, leaseAccount, host.deviceId(), true);
-			}
-			catch (IOException | SyncException e)
-			{
-				log.debug("sync v2: releasing the lease of {} failed: {}", leaseAccount, e.getMessage());
-			}
-		}
-	}
-
 	private void resetSession()
 	{
-		if (leaseAccount != null && writer)
+		for (Map.Entry<String, LeaseState> e : leases.entrySet())
 		{
-			ledger.setWriter(leaseAccount, false);
+			if (e.getValue().writer && !local)
+			{
+				ledger.setWriter(e.getKey(), false);
+			}
 		}
+		if (!local)
+		{
+			for (String a : foreignWriters)
+			{
+				ledger.setWriter(a, false);
+			}
+		}
+		foreignWriters.clear();
+		leases.clear();
 		hello = null;
-		leaseAccount = null;
-		lease = null;
-		writer = false;
-		leaseDirty = false;
 		cursor = -1;
 		nextSyncAt = 0;
 	}
@@ -452,7 +806,7 @@ public class SyncV2Engine
 
 	private long renewMs()
 	{
-		return hello == null ? 30_000 : hello.getLeaseRenewMs();
+		return hello == null || hello.getLeaseRenewMs() <= 0 ? 30_000 : hello.getLeaseRenewMs();
 	}
 
 	private static final class Counts
@@ -467,6 +821,47 @@ public class SyncV2Engine
 		Incompatible(String message)
 		{
 			super(message);
+		}
+	}
+
+	/** Counts the HTTP calls. */
+	private final class Counting implements SyncTransport
+	{
+		private final SyncTransport inner;
+
+		Counting(SyncTransport inner)
+		{
+			this.inner = inner;
+		}
+
+		@Override
+		public SyncWire.Hello hello(Long since) throws IOException, SyncException
+		{
+			requests++;
+			return inner.hello(since);
+		}
+
+		@Override
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+			throws IOException, SyncException
+		{
+			requests++;
+			return inner.lease(game, accountId, deviceId, release);
+		}
+
+		@Override
+		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+			throws IOException, SyncException
+		{
+			requests++;
+			return inner.push(game, deviceId, since, records);
+		}
+
+		@Override
+		public SyncWire.PullPage pull(String game, long since, int limit) throws IOException, SyncException
+		{
+			requests++;
+			return inner.pull(game, since, limit);
 		}
 	}
 }
