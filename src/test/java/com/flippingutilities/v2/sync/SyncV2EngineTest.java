@@ -91,7 +91,14 @@ public class SyncV2EngineTest
 		final Set<String> canApply = new TreeSet<>();
 		final List<String> applied = new ArrayList<>();
 		final Set<String> needs = new TreeSet<>();
+		final Set<String> unreconciled = new TreeSet<>();
 		int resends;
+
+		@Override
+		public Set<String> unreconciled()
+		{
+			return new TreeSet<>(unreconciled);
+		}
 
 		@Override
 		public List<Outgoing> pending(int max, Set<String> derivedOf)
@@ -188,6 +195,9 @@ public class SyncV2EngineTest
 		final Set<String> foreign = new TreeSet<>();
 		int foreignAsks;
 		IOException failure;
+		/** Lease releases fail like the network is down. */
+		boolean releaseOffline;
+		int releases;
 		int calls;
 		final List<TradeRecord> remote = new ArrayList<>();
 
@@ -204,9 +214,18 @@ public class SyncV2EngineTest
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws SyncException
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+			throws SyncException, IOException
 		{
 			calls++;
+			if (release)
+			{
+				releases++;
+				if (releaseOffline)
+				{
+					throw new IOException("connect timed out (test)");
+				}
+			}
 			if (foreign.contains(accountId))
 			{
 				foreignAsks++;
@@ -408,6 +427,94 @@ public class SyncV2EngineTest
 		engine.requestSync();
 		engine.tick();
 		assertEquals("then it is", 2, stub.foreignAsks);
+	}
+
+	/** N2: an account whose own 1.x upgrade waits to be merged with the site's history doesn't write before. */
+	@Test
+	public void noWriterBeforeAMergeIsReconciled()
+	{
+		Host host = new Host();
+		host.accounts.add("1");
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("1");
+		ledger.unreconciled.add("1");
+		stub.heldByOther = true;
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		SyncV2Status s = engine.tick();
+		assertFalse(engine.isWriter("1"));
+		assertEquals(SyncV2Status.AccountState.MERGING, s.getAccounts().get("1"));
+		assertFalse("its lines aren't dropped either", ledger.calls.contains("drop 1"));
+		stub.heldByOther = false;
+		engine.requestSync();
+		clock.addAndGet(60_000);
+		engine.tick();
+		assertFalse("still merging: not the writer", engine.isWriter("1"));
+		ledger.unreconciled.clear();
+		engine.requestSync();
+		engine.tick();
+		assertTrue("merged: it writes", engine.isWriter("1"));
+	}
+
+	/** m-new-6: a foreign account stays written here across its hourly lease check (no writer flip). */
+	@Test
+	public void aForeignAccountIsNotFlippedEveryHour()
+	{
+		Host host = new Host();
+		host.accounts.add("theirs");
+		Stub stub = new Stub();
+		stub.foreign.add("theirs");
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("theirs");
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.tick();
+		engine.requestSync();
+		engine.tick();
+		for (int i = 0; i < 3; i++)
+		{
+			clock.addAndGet(SyncV2Engine.FOREIGN_RECHECK_MS + 1);
+			engine.requestSync();
+			engine.tick();
+		}
+		assertEquals("asked again each hour", 4, stub.foreignAsks);
+		assertEquals(Collections.singletonList("writer theirs true"), ledger.calls);
+		assertTrue(engine.isWriter("theirs"));
+	}
+
+	/** m-new-5: a stop after an incompatible round sends nothing. */
+	@Test
+	public void stopAfterAnIncompatibleRoundSendsNothing()
+	{
+		Stub stub = new Stub();
+		stub.protocol = 3;
+		Ledger ledger = new Ledger();
+		ledger.outbox.add(trade("t1", "1"));
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
+		engine.tick();
+		int calls = stub.calls;
+		engine.logout();
+		assertEquals(calls, stub.calls);
+		assertEquals("nothing pushed", 1, ledger.outbox.size());
+	}
+
+	/** m-new-5: a stop with the network gone tries one release, not one connect timeout per account. */
+	@Test
+	public void stopOfflineWaitsForOneReleaseOnly()
+	{
+		Host host = new Host();
+		host.accounts.add("1");
+		host.accounts.add("2");
+		host.accounts.add("3");
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		ledger.canApply.addAll(host.accounts);
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.tick();
+		assertTrue(engine.isWriter("1") && engine.isWriter("3"));
+		stub.releaseOffline = true;
+		engine.logout();
+		assertEquals(1, stub.releases);
+		assertFalse("the writer flags are off anyway", engine.isWriter("2"));
 	}
 
 	@Test

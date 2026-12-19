@@ -78,11 +78,17 @@ Saved with the offsets:
 - `acked`: derived lines accepted past `pushedD` (an earlier line still waits). They are never dropped (B1).
 - `retry`, `refused`: lines rejected for now, and lines given up on (below).
 - `keep` / `keepSet`: after a resync (`resendAll`) the offsets go back to 0, and what they covered is kept here, so the
-  resent derived lines aren't taken for unpushed ones if the lease moves before they go up again.
+  resent derived lines aren't taken for unpushed ones if the lease moves before they go up again. `keepNot`: the lines
+  under `keep` the site had refused (retry or refused then): not kept, so they can be dropped (m-new-3). All three are
+  forgotten once the derived offset passes them again.
 - `registered`, `reconciled`, `merge` (counts of what a reconcile replaced, below).
 
 **A pull acknowledges.** A pulled line equal to one of this PC's own unacknowledged derived lines (same content: the
-push went through, its answer was lost) acknowledges it, and that is saved (`acked`). `dropDerived` (lease held by
+push went through, its answer was lost) acknowledges it, and that is saved (`acked`). A pulled transaction or void with
+the **id** of one of this PC's own lines but other content (the site stored it differently, or another PC's upgrade of
+the same 1.x file sent that result first) replaces it: this PC's line dies, the site's is journaled
+(`merge.siteVersion`). So an acknowledgement doesn't depend on the site echoing a line byte for byte (m-new-4), and the
+same result never counts twice. `dropDerived` (lease held by
 another device) never drops a line that is acknowledged, kept, in flight, or the site's: only lines the site never
 took. B1 was a lost answer, then the lease moving: the PC dropped its own accepted results and recalculated them, and
 the site and every PC lost them.
@@ -95,6 +101,25 @@ full pull 98 s → 55 s (89 requests) with prices.osrs.cloud PR #64 (the pull qu
 and sorted all rows past the cursor). What is left of the pull is mostly the one derivation of the whole account at
 the end (`settleRemote`), JSON decoding and hashing each pulled line once.
 
+**The settle** (`LedgerEngine.settleRemote`) recalculates what a pull touched in slices of about 40 ms, so a live trade
+never waits for a whole account (a fresh PC's pull of Novitas ended with one 16 to 28 s ledger-thread task before). A
+whole-account rebuild reads one month per step to find the items and choices, indexes each month by item (one month per
+step: a batch of items then reads only its own lines), then rebuilds the components in batches of about 25,000 lines:
+the batch's lines are read a month per step, replayed on a worker thread (`flipping-settle`: the replay is pure, it
+reads no engine state; the ledger thread runs other work meanwhile), and taken in one component per step (the repair
+journals there). Meanwhile its
+accounts are *settling*: their offers are parked and recorded at the end (as during an upgrade); any other command or
+read of them finishes the settle first; no snapshot is published (the previous one stays, no half-built book shows),
+their derived state isn't saved, and totals leave them out. Other accounts' work runs between the slices.
+
+The daily seal (`AccountStore.sealDue`) runs about 50 ms per tick (at least one month), and the rest waits for the next
+tick: a fresh PC's pull leaves years of plain months, and sealing them at once held the ledger thread for about 10 s.
+
+What a trade waits for the ledger thread during a fresh PC's pull of Novitas (`MultiPcSyncTest`, fake site, a probe
+every 20 ms): worst 28.3 s before, 265 ms now (p99 130 ms, 9 of 1,169 probes over 150 ms: a month indexed or sealed
+at once, about 100 to 240 ms for the largest months). The pull itself went from 56 to 52 s. Against the real site
+handler (`sync-v2-test-server.ts`): worst 301 ms, p99 123 ms, 15 of 2,024 over 150 ms.
+
 Pulled pages: each line goes to the month of its own arrival time (`LedgerEngine.appendRemote` groups a page by month).
 A page went to the month of its first line before, and item reads that start at a month missed the rest.
 
@@ -106,8 +131,15 @@ A page went to the month of its first line before, and item reads that start at 
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
 - `OVER_ALLOCATED` on a derived line, or a derived line refused three times: the line is marked dead and the account
-  **repaired**: held from rev 0, pulled again, and its components recalculated before it may write again (M4). A legacy
-  result refused `OVER_ALLOCATED` is left out (`merge.legacySkipped`).
+  **repaired**: held from rev 0, pulled again, and its components recalculated before it may write again (M4). Repairs
+  are 30 s, 2 min, 8 min, 32 min, about 2 h and 8.5 h apart (saved in `account.json`, `repairs`), and stop after six:
+  a refusal that survives that many is a rule mismatch, so its line is refused for good and the account shows
+  `REPAIRS_STOPPED` in the status. A refusal more than a week after the last repair starts the count again.
+- A 1.x (legacy) result refused `OVER_ALLOCATED`: another result on the site holds those units (another PC's 1.x sale of
+  the same stock, or a 2.0 result). It is replaced by a **numbers-only** copy, `<id>.n`, on no lot, with 1.x's numbers
+  (`merge.legacyNumbersOnly`), journaled in the same ledger task the refused line dies in. Its profit is never lost (N1).
+- A 1.x result refused `IMMUTABLE`: the site has the same result from another PC's upgrade of the same file (only the
+  conversion time `cr` differs). This PC's copy dies; the site's comes with the pull (`merge.legacyAdopted`).
 - Any other rejection: retried after 30 s, doubling up to an hour, then **refused for good** after 10 tries
   (`refusedForGood` in the status). The lists survive restarts.
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`).
@@ -121,8 +153,13 @@ random install id saved in the plugin folder, so a copied folder (a backup resto
 gave two writers one id: both pushed derived lines as the holder. `DeviceIdentity.of(installId)` is now a name UUID of
 the install id **and** a machine fingerprint (host name, Linux machine id, OS, user name and home folder; nothing of it
 is stored). A copy on another machine gets another device id; the same folder on the same machine keeps its id across
-restarts, so the lease survives a restart. Not hardware ids or MAC addresses: they need native calls or change with
-network adapters. Limit: a cloned VM or disk image that keeps the host name and user still collides.
+restarts, so the lease survives a restart. Not MAC addresses: they change with network adapters. Limit: a cloned VM or
+disk image that keeps the host name and user still collides.
+
+On macOS a GUI app has no host name in its environment and there is no `/etc/hostname`; the network host name follows
+DHCP or reverse DNS there (and can block for seconds). So the Mac's hardware UUID is used (`ioreg -rd1 -c
+IOPlatformExpertDevice`, `IOPlatformUUID`), or its computer name (`scutil --get ComputerName`), each read once through
+`ProcessBuilder` with a 3 s limit; the network host name only when both fail. No native library.
 
 ## Accounts of another site user (M1)
 
@@ -130,7 +167,9 @@ A lease or push answered `409 ACCOUNT_OWNED_BY_OTHER_USER` concerns one account:
 first. That account is written locally on this PC (as in local mode), its lease is asked again after an hour, and its
 lines aren't counted as rejected. Every other account syncs on. An account's first line is its account record, alone,
 until the site has it, so a foreign account costs one refused line, not its whole history. The status lists each
-account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `CATCHING_UP`, `REGISTERING`).
+account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
+`REPAIRS_STOPPED`). It stays written here across its hourly lease check (it flipped to follower and back every hour,
+m-new-6). Pulled voids of transactions this PC doesn't have are ignored and counted (`SyncV2Status.orphanVoids`, m4).
 
 ## Held accounts never write (M3)
 
@@ -150,25 +189,45 @@ goes up before it):
 - This PC's 1.x results sold at or after the site's cutover, or all of them if the site has no cutover, are dropped:
   2.0 matches those sales from the fills.
 - A 1.x result whose id the site has (the same sale, from the shared part of both files) is dropped: the site's counts.
-- A 1.x result on units the site's 1.x results already use (both files sold the same stock after they diverged) is
-  moved onto units of the same buys that nobody uses, with 1.x's numbers (`<id>.m`, `merge.legacyMoved`). When there
-  are none left (the two files together sold more of those buys than they hold), it is kept as a numbers-only result
-  on no lot (`merge.legacyNumbersOnly`), as 1.x does with a sale it can't match.
+- A 1.x result on units the site's live results already use (both files sold the same stock after they diverged, or
+  the other PC's 2.0 sold units this file's 1.x sold: carried-in stock) is moved onto units of the same buys that
+  nobody uses, with 1.x's numbers (`<id>.m`, `merge.legacyMoved`). When there are none left (the two files together
+  sold more of those buys than they hold), it is kept as a numbers-only result on no lot (`merge.legacyNumbersOnly`),
+  as 1.x does with a sale it can't match.
 
 So nothing is lost and nothing counts twice. The cost is that a moved result's cost basis is 1.x's FIFO guess, as for
 any 1.x result.
 
+The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
+closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result
+the site has from this PC is `IMMUTABLE` (the site's copy stands), one on units this PC's results took is
+`OVER_ALLOCATED` (kept for its numbers). Every PC and the site end with the same profit (`MultiPcSyncTest`
+`reconcileAgainstAPartialFirstUpload`).
+
+Until it is reconciled, the account has no writer role on this PC (N2): its derived lines don't go up, it isn't made the
+writer, and its unpushed lines aren't dropped (`SyncLedger.unreconciled`, status `MERGING`).
+
+A replay applies the account records first (`LedgerEngine.replay`): a hybrid upgrade journals its own at the start of the
+history, but a PC that pulled the account has only the site's latest copy, which arrived at the cutover. Without that,
+the follower's replay matched the 1.x sales before the cutover against carried-in units, and showed other numbers than
+the writer.
+
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this
 PC's own, links the file as a confirmed upgrade (no dual-write: 2.0 already wrote this account here), and the next
-complete pull reconciles them as above (`V2Runtime.mergeInto`).
+complete pull reconciles them as above (`V2Runtime.mergeInto`). Its account record isn't appended (the site's stands:
+this PC's newer cutover would freeze the other PC's 2.0 results), and the engine stops writing the account until the
+reconcile is done (N2).
 
 ## Stop
 
 `SyncV2Wiring.close()` runs on the stop thread before the runtime closes. It cancels the tick, then calls
-`SyncV2Engine.logout()`: a last push of both phases (at most 4 pages each), then every lease released, so another PC
-writes at once. It runs after a failed round too (m1), unless the site was unreachable in the last minute. If the
-release fails, the lease expires after 120 s.
+`SyncV2Engine.logout()`: a last push of both phases (at most 4 pages each, of the size the last hello gave), then every
+lease released, so another PC writes at once. It runs after a failed round too (m1), unless the site was unreachable in
+the last minute or the last round found it incompatible. The releases share one 5 s budget and stop at the first one
+the network refuses (or when the push before them was): offline, each would wait for its own connect timeout. An
+unreleased lease expires after 120 s. The v1 files are written before all this (`V2Runtime.saveV1BeforeStop`): network time never delays
+or skips the 1.x mirror at exit (the close writes them again with anything later).
 
 ## Site rules the client relies on
 
@@ -188,8 +247,12 @@ account record without one. The plugin keeps it the same way (`Ledger.withFreeze
   undo, an answer, then the lease moving); a lost push answer and a crash, and stops whose last push or release fail.
   Review fixes: a lost derived answer, then the lease moving (B1); a resync while another PC writes (B1); a plugin
   folder copied to another PC (B2); an account of another site user (M1); two 1.x histories of one account, fuzzed and
-  with frozen results (M2); a 1.x file after the account came from the site (M2). `SyncV2EngineTest` covers M1 and M3
-  over the stub.
+  with frozen results (M2); a 1.x file after the account came from the site (M2). Second review: a moved 1.x result
+  meeting a 2.0 sale (`movedLegacyResultMeetsA2xSale`) and a reconcile against a cut-short first upload
+  (`reconcileAgainstAPartialFirstUpload`), both ending with the same profit on every PC and the site (N1).
+  `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
+  a foreign account, a stop after an incompatible round, and an offline stop's single release.
+  `SYNC_V2_PULL_CORPUS=<name>` picks the large pull's corpus; `-PtestHeap=10g` raises the test heap for Novitas.
   Every check: the same live transactions, voids and fills on every PC as on the site, the same positions and totals
   everywhere, the site summary's profit equal to the PCs', no duplicate fill, no rejection other than a lease one, and
   nothing waiting for a retry.
@@ -204,9 +267,10 @@ account record without one. The plugin keeps it the same way (`Ledger.withFreeze
 - Two 1.x histories: a moved 1.x result uses the lowest free units of each buy, not the ones 1.x would have picked
   with both files at once; a numbers-only one touches no lot.
 - Device identity: a cloned VM or disk image with the same host name and user keeps the same device id.
-- A fresh PC's pull ends with one derivation of each pulled account in a single ledger-thread task (`settleRemote`,
-  as at an upgrade): about 16 s for Novitas, while a trade would wait. Every other sync task stays under one slice
-  (`MultiPcSyncTest` prints the waits: upload worst 40 ms over 3,379 probes).
+- A site restore (`resync`) doesn't push again lines this PC holds as pulled (`@s`): a result another PC wrote goes up
+  again only when that PC writes the account again.
+- Ties in arrival time replay in the site's kind order on a puller (m3): not fixed, it needs a per-batch sequence on the
+  wire.
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - A follower's derived numbers come from its own replay of the same journal. They equal the writer's because the
   arrival times are carried (`@a`); a line pulled without one (an older client) is placed at its natural time.

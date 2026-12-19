@@ -136,11 +136,15 @@ final class V2Integration
 		return s;
 	}
 
-	/** The last push and lease release, before the runtime closes (blocking: call it on a stop thread). */
-	private static void stopSync(SyncV2Wiring s)
+	/**
+	 * The last push and lease release, before the runtime closes (blocking: call it on a stop thread). The v1 files are
+	 * written first: the network (a slow push, releases timing out) never delays or skips the 1.x mirror at exit.
+	 */
+	private static void stopSync(SyncV2Wiring s, V2Runtime r, long timeoutMs)
 	{
 		if (s != null)
 		{
+			Safely.run("saving the v1 files before the sync stop", () -> r.saveV1BeforeStop(timeoutMs));
 			Safely.run("stopping sync v2", s::close);
 		}
 	}
@@ -193,7 +197,7 @@ final class V2Integration
 		{
 			try
 			{
-				stopSync(s);
+				stopSync(s, r, timeoutMs);
 				Safely.run("stopping 2.0", () -> r.close(timeoutMs));
 				if (giveBackAfter)
 				{
@@ -230,7 +234,7 @@ final class V2Integration
 		stopping = f;
 		plugin.getExecutor().execute(() ->
 		{
-			stopSync(s);
+			stopSync(s, r, 2 * 60_000);
 			Safely.run("stopping 2.0", r::close);
 			f.complete(null);
 			plugin.getClientThread().invokeLater(() ->

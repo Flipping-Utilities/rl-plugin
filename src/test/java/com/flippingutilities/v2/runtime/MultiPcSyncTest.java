@@ -359,7 +359,8 @@ public class MultiPcSyncTest
 	@Test
 	public void brandNewPcPullsTheFullHistory() throws Exception
 	{
-		String name = "real".equals(kind) ? "Novitas" : "TakinaInoue";
+		String name = System.getenv("SYNC_V2_PULL_CORPUS") != null ? System.getenv("SYNC_V2_PULL_CORPUS")
+			: "real".equals(kind) ? "Novitas" : "TakinaInoue";
 		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve(name + ".json")));
 		Pc a = pc("A");
 		a.copyCorpus(name);
@@ -856,6 +857,169 @@ public class MultiPcSyncTest
 		settle();
 		check("B's 1.x file merged");
 		assertTrue("B's own offer is there", siteState().fills.containsKey(run + "-m2-b-sale"));
+	}
+
+	// ================================================================== review 2 probes
+
+	private static final int PROBE_ITEM = 11802;
+
+	/** A 1.x offer of PROBE_ITEM (an item of its own, so its stock is only what the probe adds). */
+	private static void addItemOffer(Path file, String uuid, boolean buy, int qty, int price, long at) throws IOException
+	{
+		AccountData d = RuntimeFixture.GSON.fromJson(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), AccountData.class);
+		com.flippingutilities.model.FlippingItem src = d.getTrades().get(0);
+		com.flippingutilities.model.FlippingItem it = d.getTrades().stream().filter(i -> i.getItemId() == PROBE_ITEM).findFirst()
+			.orElse(null);
+		if (it == null)
+		{
+			it = new com.flippingutilities.model.FlippingItem(PROBE_ITEM, "Probe item", 100_000, src.getFlippedBy());
+			d.getTrades().add(it);
+		}
+		com.flippingutilities.model.OfferEvent o = src.getHistory().getCompressedOfferEvents().get(0).clone();
+		o.setItemId(PROBE_ITEM);
+		o.setUuid(uuid);
+		o.setBuy(buy);
+		o.setCurrentQuantityInTrade(qty);
+		o.setTotalQuantityInTrade(qty);
+		o.setPrice(price);
+		o.setListedPrice(price);
+		o.setTime(java.time.Instant.ofEpochMilli(at));
+		o.setTradeStartedAt(java.time.Instant.ofEpochMilli(at - 60_000));
+		o.setState(buy ? net.runelite.api.GrandExchangeOfferState.BOUGHT : net.runelite.api.GrandExchangeOfferState.SOLD);
+		it.getHistory().getCompressedOfferEvents().add(o);
+		Files.write(file, RuntimeFixture.GSON.toJson(d).getBytes(StandardCharsets.UTF_8));
+	}
+
+	private void probeFiles(Pc a, Pc b) throws IOException
+	{
+		String ids = String.format("%08x", run.hashCode());
+		a.copyCorpus("TakinaInoue", ids);
+		b.copyCorpus("TakinaInoue", ids);
+		for (Pc p : Arrays.asList(a, b))
+		{
+			Path f = p.root.resolve("TakinaInoue.json");
+			RuntimeFixture.addV1Offer(f, run + "-gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
+			RuntimeFixture.addV1Offer(f, run + "-gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
+			addItemOffer(f, run + "-p-base", true, 10, 1_000, 1_796_990_000_000L);
+		}
+		addItemOffer(a.root.resolve("TakinaInoue.json"), run + "-p-a-sale", false, 3, 1_100, 1_796_991_000_000L);
+		addItemOffer(b.root.resolve("TakinaInoue.json"), run + "-p-b-sale", false, 4, 1_200, 1_796_992_000_000L);
+	}
+
+	private boolean carryProbe;
+
+	private void hybrid(Pc p) throws Exception
+	{
+		p.start();
+		p.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
+		p.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, carryProbe ? Collections.singletonMap(PROBE_ITEM, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(10, null)) : Collections.emptyMap());
+		p.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		p.login(h("9911"), "TakinaInoue");
+		p.awaitUpgraded("TakinaInoue");
+	}
+
+	private String probeTxns() throws Exception
+	{
+		StringBuilder out = new StringBuilder();
+		for (TransactionRecord t : siteState().live.values())
+		{
+			boolean mine = false;
+			for (List<com.flippingutilities.v2.model.Leg> legs : Arrays.asList(t.getInputs(), t.getOutputs()))
+			{
+				for (com.flippingutilities.v2.model.Leg l : legs)
+				{
+					mine |= l.getRef().contains("-p-");
+				}
+			}
+			if (mine || t.getClosedAt() >= 1_796_990_000_000L)
+			{
+				out.append("\n  ").append(t.getId()).append(' ').append(t.getMethod()).append(" closed=").append(t.getClosedAt())
+					.append(" in=").append(t.getInputs()).append(" out=").append(t.getOutputs()).append(" pf=").append(t.getProfit());
+			}
+		}
+		return out.toString();
+	}
+
+	/**
+	 * Review 2, N1 (a): A carried its open stock into 2.0 and sold some of it there; B's 1.x sale of the same buy is moved
+	 * by B's reconcile. The units A's 2.0 sale holds aren't free: B's sale goes after them, and every unit counts once.
+	 */
+	@Test
+	public void movedLegacyResultMeetsA2xSale() throws Exception
+	{
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
+		Pc a = pc("A");
+		Pc b = pc("B");
+		probeFiles(a, b);
+		carryProbe = true;
+		hybrid(a);
+		settle();
+		a.offer(h("9911"), PROBE_ITEM, false, 3, 1_300);
+		settle();
+		System.out.println("PROBE M2-a after A's 2.0 sale:" + probeTxns());
+		site.advance(60_000);
+		hybrid(b);
+		settle();
+		System.out.println("PROBE M2-a after B merged:" + probeTxns());
+		synchronized (refusals)
+		{
+			System.out.println("PROBE M2-a refusals " + refusals);
+		}
+		boolean bSale = siteState().live.values().stream().anyMatch(t -> t.getClosedAt() == 1_796_992_000_000L);
+		assertTrue("B's 1.x sale still counts", bSale);
+		// a PC that only pulls replays the same: the freeze cutover of the site's account record applies from the start
+		Pc c = pc("C");
+		c.start();
+		settle(c);
+		check("M2-a");
+	}
+
+	/**
+	 * Review 2, N1 (b): B reconciles against A's partial first upload; A then pushes its 1.x results, some the site has
+	 * from B already (refused IMMUTABLE: the site's copy counts) and its own sale of units B's sale holds (refused
+	 * OVER_ALLOCATED: kept for its numbers on no lot). Nothing is lost, nothing counts twice, both PCs agree.
+	 */
+	@Test
+	public void reconcileAgainstAPartialFirstUpload() throws Exception
+	{
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
+		Pc a = pc("A");
+		Pc b = pc("B");
+		probeFiles(a, b);
+		hybrid(a);
+		a.net.pushBudget = 3;
+		for (int i = 0; i < 6; i++)
+		{
+			a.tick();
+		}
+		System.out.println("PROBE M2-b A partial upload: fills " + siteState().fills.size() + " A's sale up: "
+			+ siteState().fills.keySet().stream().anyMatch(k -> k.contains("-p-a-sale")));
+		site.advance(60_000);
+		hybrid(b);
+		settle(b);
+		System.out.println("PROBE M2-b after B:" + probeTxns());
+		a.net.pushBudget = Integer.MAX_VALUE;
+		settle();
+		System.out.println("PROBE M2-b after A resumed:" + probeTxns());
+		synchronized (refusals)
+		{
+			System.out.println("PROBE M2-b refusals " + refusals);
+		}
+		boolean aSale = siteState().live.values().stream().anyMatch(t -> t.getClosedAt() == 1_796_991_000_000L);
+		boolean bSale = siteState().live.values().stream().anyMatch(t -> t.getClosedAt() == 1_796_992_000_000L);
+		System.out.println("PROBE M2-b A's 1.x sale counts: " + aSale + ", B's: " + bSale);
+		for (Pc p : Arrays.asList(a, b))
+		{
+			System.out.println("PROBE M2-b " + p + " all-time profit " + p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(h("9911"))).join().getTotal().getProfit());
+		}
+		assertTrue("A's 1.x sale counts", aSale);
+		assertTrue("B's 1.x sale counts", bSale);
+		synchronized (refusals)
+		{
+			// the only refusals: A's 1.x results the site holds already, or whose units another sale holds
+			refusals.removeIf(r -> r.contains("\"m\":\"legacy\"") && (r.contains(" IMMUTABLE ") || r.contains(" OVER_ALLOCATED ")));
+		}
+		check("M2-b");
 	}
 
 	/** Shared base stock on both PCs' 1.x files, then a sale of it on each (different offers). */
@@ -1567,6 +1731,30 @@ public class MultiPcSyncTest
 			}).join();
 		}
 
+		/** Every journal line of one item (tests of a single item's history). */
+		String dumpItem(String a, int item)
+		{
+			return rt.read(() ->
+			{
+				StringBuilder b = new StringBuilder();
+				Set<Long> dead = rt.ledgerStore().dead(a);
+				rt.profile().account(a).loadAll(en ->
+				{
+					for (int i : en.getItems())
+					{
+						if (i == item)
+						{
+							b.append("  ").append(Long.toHexString(en.getPosition())).append(" @").append(en.getArrivedAt())
+								.append(en.isRemote() ? " remote" : "").append(dead.contains(en.getPosition()) ? " dead" : "")
+								.append(' ').append(com.flippingutilities.v2.model.RecordCodec.encode(en.getRecord())).append(NL);
+							return;
+						}
+					}
+				});
+				return b.toString();
+			}).join();
+		}
+
 		/** Positions, holdings, unresolved, activity and totals per account; the hot window's transactions. */
 		String view(Set<String> accts)
 		{
@@ -1660,6 +1848,7 @@ public class MultiPcSyncTest
 		volatile boolean loseNextPushAnswer;
 		volatile boolean failPushes;
 		volatile boolean loseDerivedAnswer;
+		volatile int pushBudget = Integer.MAX_VALUE;
 
 		Net(SyncTransport inner, Pc pc)
 		{
@@ -1694,7 +1883,7 @@ public class MultiPcSyncTest
 			throws IOException, SyncException
 		{
 			check();
-			if (failPushes)
+			if (failPushes || pushBudget-- <= 0)
 			{
 				throw new IOException("push failed (test)");
 			}

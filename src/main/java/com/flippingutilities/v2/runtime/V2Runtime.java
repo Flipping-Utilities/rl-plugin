@@ -195,6 +195,8 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	public static final long V1_AFTER_PLAYER_MS = 1_000;
 	public static final long SEAL_MS = 24 * 3600_000L;
+	/** Sealing per tick (at least one month); what is left waits for the next tick. */
+	static final long SEAL_BUDGET_NANOS = 50_000_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
 	static final String PREVIEW_DIR = ".preview";
 	static final String MERGE_DIR = ".merge";
@@ -302,6 +304,8 @@ public final class V2Runtime implements AutoCloseable
 		this.profile = new ProfileStore(host.gameRoot(), options);
 		this.store = new JournalLedgerStore(profile);
 		this.engine = new LedgerEngine(store, LedgerEngine.Options.builder().clock(options::now).build());
+		// offers parked while sync v2 settled their account in slices are recorded now
+		this.engine.onSettled(this::replayHeld);
 		this.migrationThread = Executors.newSingleThreadExecutor(r ->
 		{
 			Thread t = new Thread(r, "flipping-migration");
@@ -2331,6 +2335,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return null;
 			}
+			boolean sealsLeft = false;
 			for (AccountRuntime a : new ArrayList<>(accounts.values()))
 			{
 				try
@@ -2351,9 +2356,9 @@ public final class V2Runtime implements AutoCloseable
 				}
 				try
 				{
-					if (now - lastSeal >= SEAL_MS)
+					if (now - lastSeal >= SEAL_MS && !sealsLeft && !a.sealDue(SEAL_BUDGET_NANOS))
 					{
-						a.sealDue();
+						sealsLeft = true; // the rest next tick: a trade doesn't wait for years of months at once
 					}
 				}
 				catch (IOException | RuntimeException e)
@@ -2361,7 +2366,7 @@ public final class V2Runtime implements AutoCloseable
 					log.warn("sealing account {} failed; retried tomorrow", a.hash, e);
 				}
 			}
-			if (now - lastSeal >= SEAL_MS)
+			if (now - lastSeal >= SEAL_MS && !sealsLeft)
 			{
 				lastSeal = now;
 			}
@@ -2372,6 +2377,59 @@ public final class V2Runtime implements AutoCloseable
 			}
 			return null;
 		});
+	}
+
+	/**
+	 * Stop path with sync v2 on, before its last push and lease releases: the v1 files are written now (what this
+	 * client's players and the inboxes recorded), so network time never delays or skips the 1.x mirror. {@link #close}
+	 * writes them again with anything later. Waits at most {@code timeoutMs}.
+	 */
+	public void saveV1BeforeStop(long timeoutMs)
+	{
+		if (closing.get())
+		{
+			return;
+		}
+		try
+		{
+			engine.submit(() ->
+			{
+				if (!primary || closed)
+				{
+					return null;
+				}
+				long now = options.now();
+				AccountRuntime played = loggedIn == null ? null : accounts.get(loggedIn);
+				if (played != null && played.player != null && played.player.leased)
+				{
+					played.player.flushDue(now);
+				}
+				consumeInboxes();
+				for (AccountRuntime a : accounts.values())
+				{
+					try
+					{
+						if (a.v1WriteSafe(now))
+						{
+							a.writeV1(now, () -> host.beforeV1Write(a.v1Name), true);
+						}
+					}
+					catch (IOException | RuntimeException e)
+					{
+						log.warn("saving account {} before the sync stop failed (retried at close)", a.hash, e);
+					}
+				}
+				return null;
+			}).get(timeoutMs, TimeUnit.MILLISECONDS);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+		}
+		catch (Exception e)
+		{
+			log.warn("saving the v1 files before the sync stop didn't finish", e);
+		}
 	}
 
 	/** Shutdown (or the classic switch): fills, v1 files and the engine's state are saved; 1.x gets its files back. */
@@ -2707,6 +2765,13 @@ public final class V2Runtime implements AutoCloseable
 		engine.submit(() ->
 		{
 			AccountRuntime a = accounts.get(hash);
+			if (a != null && engine.isSettling(hash))
+			{
+				// sync v2 is recalculating this account between other work (a large pull): the offer waits for the end
+				// of it, as during an upgrade (LedgerEngine.onSettled replays it)
+				held.computeIfAbsent(hash, k -> new ArrayList<>()).add(new Object[]{t, atMin, atMax, quality});
+				return null;
+			}
 			if (a == null)
 			{
 				if (converting.contains(hash) || suspended.containsKey(hash))
@@ -2983,7 +3048,10 @@ public final class V2Runtime implements AutoCloseable
 			{
 				s.scanMonth(m, en ->
 				{
-					if (LedgerSync.syncable(en.getRecord()) && !LedgerSync.derived(en.getRecord()))
+					// not its account record: the site's stands (N2: its newer freeze cutover would freeze the other PC's
+					// 2.0 results until the reconcile dropped it)
+					if (LedgerSync.syncable(en.getRecord()) && !LedgerSync.derived(en.getRecord())
+						&& !(en.getRecord() instanceof com.flippingutilities.v2.model.AccountRecord))
 					{
 						lines.add(StoredRecord.of(en.getArrivedAt(), en.getItems(), en.getRecord()));
 					}
@@ -3029,8 +3097,14 @@ public final class V2Runtime implements AutoCloseable
 					fresh.add(r);
 				}
 			}
-			// nothing of it goes up before the next complete pull reconciles it with the site's history
+			// nothing of it goes up before the next complete pull reconciles it with the site's history, and this PC
+			// doesn't write the account's results until then (N2: they would count this file's 1.x results against the
+			// other PC's 2.0 ones, and the voids that made would go up). Sync makes it a writer again once reconciled.
 			a.store.state().section(LedgerSync.SECTION).addProperty(LedgerSync.RECONCILED, false);
+			if (engine.isSyncFollow())
+			{
+				engine.setSyncWriter(hash, false).join();
+			}
 			if (!fresh.isEmpty())
 			{
 				engine.appendImported(hash, fresh).join();

@@ -272,12 +272,15 @@ final class AccountRuntime
 		return !store.playerFree() || now - offlineSince() <= V2Runtime.V1_AFTER_PLAYER_MS;
 	}
 
-	void sealDue() throws IOException
+	/** Seals the months due for about {@code budgetNanos}; false when some are left for the next tick. */
+	boolean sealDue(long budgetNanos) throws IOException
 	{
 		if (store.holdsLease() && !store.isReadOnly())
 		{
-			store.sealDue();
+			store.sealDue(budgetNanos);
+			return store.dueForSeal().isEmpty();
 		}
+		return true;
 	}
 
 	boolean confirmed()

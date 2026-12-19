@@ -8,6 +8,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.CompletionException;
@@ -142,7 +143,7 @@ public class FolderOperationsTest extends MultiClientFixture
 		assertTrue(folderAside(".before-restore-"));
 		assertTrue("still the writer", a.rt.isWriter());
 		assertFalse("no other client took the account meanwhile", b.rt.isWriter() || c.rt.isWriter());
-		assertFalse("1.x stays handed over: 2.0 still records the account here", a.calls.stream()
+		assertFalse("1.x stays handed over: 2.0 still records the account here", new ArrayList<>(a.calls).stream()
 			.anyMatch(x -> x.startsWith("giveBack " + nameA)));
 		assertEquals(Long.valueOf(5), filled(a.rt, A).get("in-backup"));
 		// the trade made after the backup comes back from the v1 file (dual-written before the restore)

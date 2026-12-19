@@ -36,6 +36,8 @@ public class SyncV2Status
 	long nextAttemptAt;
 	/** Lines the site refused for good: they never reach it (validator codes in the log). */
 	int refusedForGood;
+	/** Pulled voids of transactions this PC doesn't have (ignored here). */
+	long orphanVoids;
 	/** Per account (hash): how it syncs here, see {@link AccountState}. */
 	@Builder.Default
 	java.util.Map<String, AccountState> accounts = java.util.Collections.emptyMap();
@@ -53,5 +55,9 @@ public class SyncV2Status
 		CATCHING_UP,
 		/** Not on the site yet: its account record goes first. */
 		REGISTERING,
+		/** Its 1.x history, upgraded here, waits for a complete pull to be merged with the site's: nothing goes up yet. */
+		MERGING,
+		/** The site kept refusing results this PC derives, even after pulling the account again: they stay local. */
+		REPAIRS_STOPPED,
 	}
 }

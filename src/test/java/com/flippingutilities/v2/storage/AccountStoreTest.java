@@ -66,6 +66,29 @@ public class AccountStoreTest
 		}
 	}
 
+	/** A fresh PC's pull leaves years of plain months: a budgeted seal seals a month at least, the rest next time. */
+	@Test
+	public void aBudgetedSealLeavesTheRestForLater() throws Exception
+	{
+		Filepath root = tempRoot("sealBudget");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			for (int i = 0; i < 3; i++)
+			{
+				clock.set(T0 + i * 31 * DAY);
+				s.append(flipOf("b" + i + "-", 100 + i, clock.get()));
+			}
+			clock.set(T0 + 200 * DAY);
+			assertEquals(3, s.dueForSeal().size());
+			assertEquals(1, s.sealDue(0).size());
+			assertEquals(2, s.dueForSeal().size());
+			assertEquals(2, s.sealDue(Long.MAX_VALUE).size());
+			assertTrue(s.dueForSeal().isEmpty());
+		}
+	}
+
 	@Test
 	public void sealedMonthsAreGzipAndServeOneItemThroughTheIndex() throws Exception
 	{

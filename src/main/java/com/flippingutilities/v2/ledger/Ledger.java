@@ -913,6 +913,10 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
+			if (stale((AccountRecord) r, accounts.get(((AccountRecord) r).getId())))
+			{
+				return;
+			}
 			AccountRecord merged = withFreeze((AccountRecord) r, accounts.get(((AccountRecord) r).getId()));
 			AccountRecord old = accounts.put(merged.getId(), merged);
 			regroup();
@@ -4781,6 +4785,17 @@ public final class Ledger
 	}
 
 	/**
+	 * An account record older ({@code mt}) than the one in force changes nothing: the site keeps the latest by
+	 * {@code mt} whatever the order it got them in (review m9), and a PC with a skewed clock otherwise made the PCs and
+	 * the site disagree on a rename or a cutover.
+	 */
+	static boolean stale(AccountRecord r, AccountRecord old)
+	{
+		return old != null && r.getModifiedAt() != null && old.getModifiedAt() != null
+			&& r.getModifiedAt() < old.getModifiedAt();
+	}
+
+	/**
 	 * An account record keeps the freeze cutover an earlier one set: a hybrid upgrade's cutover is never undone by a
 	 * later record without one (sync v2: another PC's account record, written by the upgrade of an empty 1.x file there,
 	 * or a rename). A later cutover replaces it.
@@ -5322,7 +5337,11 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
-			accounts.put(((AccountRecord) r).getId(), withFreeze((AccountRecord) r, accounts.get(((AccountRecord) r).getId())));
+			AccountRecord old = accounts.get(((AccountRecord) r).getId());
+			if (!stale((AccountRecord) r, old))
+			{
+				accounts.put(((AccountRecord) r).getId(), withFreeze((AccountRecord) r, old));
+			}
 		}
 		else if (r instanceof GroupRecord)
 		{

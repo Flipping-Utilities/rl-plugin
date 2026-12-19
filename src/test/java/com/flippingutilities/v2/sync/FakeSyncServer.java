@@ -122,6 +122,8 @@ public final class FakeSyncServer
 		final Map<String, TradeRecord> trades = new HashMap<>();
 		final Map<String, FillRecord> fills = new HashMap<>();
 		final Map<String, TransactionRecord> txns = new HashMap<>();
+		/** Transactions by the refs of their legs (allocation checks only those: a large history is 70k transactions). */
+		final Map<String, List<TransactionRecord>> byRef = new HashMap<>();
 		final Set<String> voided = new HashSet<>();
 		final Map<String, Lease> leases = new HashMap<>();
 	}
@@ -460,7 +462,15 @@ public final class FakeSyncServer
 		List<String> displaced = new ArrayList<>();
 		List<Leg> legs = new ArrayList<>(x.getInputs());
 		legs.addAll(x.getOutputs());
-		for (TransactionRecord other : d.txns.values())
+		Map<String, TransactionRecord> candidates = new java.util.LinkedHashMap<>();
+		for (Leg l : legs)
+		{
+			for (TransactionRecord t : d.byRef.getOrDefault(l.getRef(), java.util.Collections.emptyList()))
+			{
+				candidates.putIfAbsent(t.getId(), t);
+			}
+		}
+		for (TransactionRecord other : candidates.values())
 		{
 			if (d.voided.contains(other.getId()))
 			{
@@ -499,6 +509,13 @@ public final class FakeSyncServer
 			sideVoids.add(v);
 		}
 		d.txns.put(id, x);
+		for (List<Leg> side : java.util.Arrays.asList(x.getInputs(), x.getOutputs()))
+		{
+			for (Leg l : side)
+			{
+				d.byRef.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(x);
+			}
+		}
 		store(d, "x:" + id, x, pushing);
 		return SyncResult.ok("x", id, d.rev);
 	}

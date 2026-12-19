@@ -322,6 +322,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<List<StoredRecord>> setSyncWriter(String account, boolean writer)
 	{
 		return run(() -> {
+			settled(account);
 			if (!writer)
 			{
 				syncWriters.remove(account);
@@ -338,6 +339,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<List<StoredRecord>> setSyncWriterAll(boolean writer)
 	{
 		return run(() -> {
+			settledAll();
 			List<StoredRecord> out = new ArrayList<>();
 			if (!writer)
 			{
@@ -480,6 +482,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<LedgerSnapshot> followAll(Map<String, List<StoredRecord>> lines)
 	{
 		return run(() -> {
+			settledAll();
 			if (followVoids.size() > 50_000)
 			{
 				followVoids.clear(); // voids of transactions older than the hot window: never read
@@ -504,6 +507,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<LedgerSnapshot> followProfile(List<StoredRecord> lines)
 	{
 		return run(() -> {
+			settledAll();
 			Set<String> affected = new LinkedHashSet<>();
 			for (StoredRecord s : lines)
 			{
@@ -595,6 +599,7 @@ public final class LedgerEngine implements AutoCloseable
 	private CompletableFuture<List<StoredRecord>> append(String account, List<StoredRecord> lines, boolean remote)
 	{
 		return run(() -> {
+			settled(account);
 			ensureWritable();
 			if (!accounts.contains(account))
 			{
@@ -673,49 +678,636 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	public CompletableFuture<List<StoredRecord>> settleRemote()
 	{
-		return run(() -> {
-			if (remoteTail.isEmpty() && remoteWide.isEmpty())
+		if (thread == null || Thread.currentThread() == ledgerThread)
+		{
+			// inline (an upgrade's merge, tests): all at once
+			return run(() -> {
+				settledAll();
+				SettleJob j = startSettle();
+				if (j == null)
+				{
+					return Collections.<StoredRecord>emptyList();
+				}
+				finishSettle();
+				return j.done.join();
+			});
+		}
+		CompletableFuture<SettleJob> started = run(() -> {
+			settledAll();
+			SettleJob j = startSettle();
+			if (j != null)
 			{
-				return Collections.<StoredRecord>emptyList();
+				thread.execute(() -> settleSlice(j));
 			}
-			List<StoredRecord> before = journaledSince;
-			journaledSince = new ArrayList<>();
+			return j;
+		});
+		return started.thenCompose(j -> j == null ? CompletableFuture.completedFuture(Collections.<StoredRecord>emptyList())
+			: j.done);
+	}
+
+	// ------------------------------------------------------------------ settling pulled lines in slices
+
+	/** Longest stretch of one settle slice on the ledger thread: a trade waits at most about this long. */
+	static final long SETTLE_SLICE_NS = 40_000_000L;
+	/** Lines a sliced rebuild reads per batch (sealed months: only these items' lines are read). */
+	static final long SLICE_BATCH_LINES = 25_000;
+
+	/**
+	 * A settle of pulled lines ({@link #settleRemote}) run as a chain of short ledger-thread tasks, so the live game
+	 * path never waits for a whole account's recalculation (a fresh PC's pull of a large history: about 16 s in one
+	 * task before). While it runs:
+	 * <ul>
+	 * <li>its accounts are {@link #isSettling settling}: the runtime parks their trades and replays them at the end
+	 * ({@link #onSettled}), as during an upgrade;</li>
+	 * <li>any other command or read of one of its accounts finishes it first, inline; other accounts' work runs between
+	 * the slices;</li>
+	 * <li>no snapshot is published (the previous one stays: no half-built book is shown) and the derived state of its
+	 * accounts isn't saved; totals leave its accounts out.</li>
+	 * </ul>
+	 * A rebuild reads each month once to find the items and choices, indexes each month by item (so each batch of
+	 * items reads only its own lines), then rebuilds the components a batch at a time: its lines read a month per
+	 * slice, replayed on a worker thread ({@link #replay} reads no engine state; the ledger thread runs on meanwhile),
+	 * then taken in a component per slice.
+	 */
+	private final class SettleJob
+	{
+		final CompletableFuture<List<StoredRecord>> done = new CompletableFuture<>();
+		final List<StoredRecord> journaled = new ArrayList<>();
+		final Set<String> earlyVoids = new HashSet<>();
+		final Map<Integer, Integer> counts = new HashMap<>();
+		final java.util.ArrayDeque<String> wide;
+		final Map<String, Set<Integer>> tail;
+		final Set<String> done_ = new HashSet<>();
+		int phase;
+		// a whole-cluster rebuild
+		Set<String> accts;
+		List<String> todo;
+		int todoIdx;
+		List<YearMonth> months;
+		int monthIdx = -1;
+		ScanState scan;
+		Set<Integer> items;
+		List<StoredRecord> foreign;
+		List<Object[]> index;
+		List<List<Set<Integer>>> batches;
+		int batchIdx;
+		// the batch being rebuilt: read a month per step, replayed off the ledger thread, taken in a component per step
+		List<Set<Integer>> comps;
+		Set<Integer> union;
+		Map<Integer, Integer> compOf;
+		List<List<Object[]>> lines;
+		List<Object[]> loads;
+		int loadIdx;
+		int gatherIdx;
+		List<Gathered> gathered;
+		CompletableFuture<List<Comp>> replays;
+		List<Comp> built;
+		int takeIdx;
+		final long[] skipped = {0};
+		// pulled lines of single items
+		java.util.Iterator<Map.Entry<String, Set<Integer>>> tailIt;
+		Set<String> tailAccts;
+		List<Set<Integer>> tailComps;
+		int compIdx;
+
+		SettleJob(Collection<String> wide, Map<String, Set<Integer>> tail)
+		{
+			this.wide = new java.util.ArrayDeque<>(wide);
+			this.tail = tail;
+		}
+	}
+
+	private static final int P_NEXT_WIDE = 0, P_SCAN = 1, P_INDEX = 2, P_BATCH = 3, P_NEXT_TAIL = 4, P_TAIL = 5, P_DONE = 6,
+		P_LOAD = 7, P_GATHER = 8, P_WAIT = 9, P_TAKE = 10;
+	/** {@link #settleStep}: the job is done, has more to do now, or waits for its replays (they queue the next slice). */
+	private static final int S_DONE = 0, S_MORE = 1, S_WAIT = 2;
+
+	/** Ledger thread: the settle running now, or null. */
+	private SettleJob settle;
+	/** Replays settle batches off the ledger thread (created on first use). */
+	private volatile java.util.concurrent.ExecutorService settleWorker;
+	/** Ledger thread: a settle slice is running (its own guards don't apply). */
+	private boolean inSettle;
+	/** Accounts of the settle running now (any thread reads it). */
+	private final Set<String> settling = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** Called on the ledger thread when a settle ends (the runtime replays the trades it parked). */
+	private final List<Runnable> settledHooks = new CopyOnWriteArrayList<>();
+
+	/** Whether {@code account} is being settled now: its trades are parked until {@link #onSettled}. Any thread. */
+	public boolean isSettling(String account)
+	{
+		return settling.contains(account);
+	}
+
+	/** Runs {@code r} on the ledger thread each time a settle ends. */
+	public void onSettled(Runnable r)
+	{
+		settledHooks.add(r);
+	}
+
+	/** Takes the pulled lines waiting to be settled into a new job, or null when there are none. Ledger thread. */
+	private SettleJob startSettle()
+	{
+		if (remoteTail.isEmpty() && remoteWide.isEmpty())
+		{
+			return null;
+		}
+		SettleJob j = new SettleJob(remoteWide, new LinkedHashMap<>(remoteTail));
+		remoteTail.clear();
+		remoteWide.clear();
+		for (String a : j.wide)
+		{
+			settling.addAll(cluster(Collections.singleton(a)));
+		}
+		for (Map.Entry<String, Set<Integer>> en : j.tail.entrySet())
+		{
+			if (!en.getValue().isEmpty())
+			{
+				settling.addAll(cluster(Collections.singleton(en.getKey())));
+			}
+		}
+		settle = j;
+		return j;
+	}
+
+	/** One slice of the job, then the next one is queued behind what waits (ledger thread). */
+	private void settleSlice(SettleJob j)
+	{
+		if (settle != j)
+		{
+			return; // finished inline meanwhile
+		}
+		int state;
+		try
+		{
+			state = runSettle(j, System.nanoTime() + SETTLE_SLICE_NS);
+		}
+		catch (Throwable e)
+		{
+			endSettle(j, e);
+			return;
+		}
+		if (state == S_MORE)
+		{
+			thread.execute(() -> settleSlice(j));
+		}
+		else if (state == S_DONE)
+		{
+			endSettle(j, null);
+		}
+		// S_WAIT: the replays queue the next slice when they end
+	}
+
+	/** Replays a batch's components off the ledger thread; the next slice is queued when they end. Ledger thread. */
+	private void replayOff(SettleJob j, List<Gathered> gs)
+	{
+		long[] skipped = j.skipped;
+		j.replays = CompletableFuture.supplyAsync(() -> replayAll(gs, skipped), settleWorker());
+		j.replays.whenComplete((r, e) -> {
 			try
 			{
-				Set<String> done = new HashSet<>();
-				for (String a : new ArrayList<>(remoteWide))
-				{
-					if (done.add(a))
-					{
-						Set<String> accts = cluster(Collections.singleton(a));
-						done.addAll(accts);
-						rebuildCluster(accts);
-					}
-				}
-				for (Map.Entry<String, Set<Integer>> e : remoteTail.entrySet())
-				{
-					if (done.contains(e.getKey()) || e.getValue().isEmpty())
-					{
-						continue;
-					}
-					Set<String> accts = cluster(Collections.singleton(e.getKey()));
-					for (Set<Integer> comp : components(accts, e.getValue()))
-					{
-						Comp c = buildComponent(accts, comp);
-						repair(c);
-						reseed(c);
-					}
-				}
-				remoteTail.clear();
-				remoteWide.clear();
-				publish();
-				return journaledSince;
+				thread.execute(() -> settleSlice(j));
 			}
-			finally
+			catch (java.util.concurrent.RejectedExecutionException closed)
 			{
-				journaledSince = before;
+				j.done.completeExceptionally(closed); // the engine closed meanwhile
 			}
 		});
+	}
+
+	/** Replays gathered components (any thread: {@link #replay} reads no engine state). */
+	private List<Comp> replayAll(List<Gathered> gs, long[] skipped)
+	{
+		List<Comp> out = new ArrayList<>(gs.size());
+		for (int i = 0; i < gs.size(); i++)
+		{
+			out.add(replay(gs.get(i), skipped));
+			gs.set(i, null);
+		}
+		return out;
+	}
+
+	/** Runs the replays of settles; its thread ends when idle. Ledger thread. */
+	private java.util.concurrent.ExecutorService settleWorker()
+	{
+		if (settleWorker == null)
+		{
+			java.util.concurrent.ThreadPoolExecutor w = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
+				new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
+				Thread t = new Thread(r, "flipping-settle");
+				t.setDaemon(true);
+				return t;
+			});
+			w.allowCoreThreadTimeOut(true);
+			settleWorker = w;
+		}
+		return settleWorker;
+	}
+
+	/** Finishes the running settle now, inline (a command or read of one of its accounts). Ledger thread. */
+	private void finishSettle() throws IOException
+	{
+		SettleJob j = settle;
+		if (j == null)
+		{
+			return;
+		}
+		try
+		{
+			runSettle(j, Long.MAX_VALUE);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			endSettle(j, e);
+			throw e;
+		}
+		endSettle(j, null);
+	}
+
+	/** Before work on {@code account}: a settle of its cluster finishes first. Ledger thread. */
+	private void settled(String account) throws IOException
+	{
+		if (settle != null && !inSettle && (account == null || settling.contains(account)))
+		{
+			finishSettle();
+		}
+	}
+
+	private void settledAll() throws IOException
+	{
+		if (settle != null && !inSettle)
+		{
+			finishSettle();
+		}
+	}
+
+	private int runSettle(SettleJob j, long deadline) throws IOException
+	{
+		Set<String> early = earlyVoids;
+		Map<Integer, Integer> counts = scanCounts;
+		List<StoredRecord> journaled = journaledSince;
+		earlyVoids = j.earlyVoids;
+		scanCounts = j.counts;
+		journaledSince = j.journaled;
+		inSettle = true;
+		try
+		{
+			return settleStep(j, deadline);
+		}
+		finally
+		{
+			earlyVoids = early;
+			scanCounts = counts;
+			journaledSince = journaled;
+			inSettle = false;
+		}
+	}
+
+	private void endSettle(SettleJob j, Throwable e)
+	{
+		if (settle == j)
+		{
+			settle = null;
+		}
+		settling.clear();
+		try
+		{
+			publish();
+		}
+		catch (RuntimeException pe)
+		{
+			log.warn("publish after a settle failed", pe);
+		}
+		for (Runnable r : settledHooks)
+		{
+			try
+			{
+				r.run();
+			}
+			catch (RuntimeException he)
+			{
+				log.warn("after a settle", he);
+			}
+		}
+		if (e != null)
+		{
+			j.done.completeExceptionally(e);
+		}
+		else
+		{
+			j.done.complete(j.journaled);
+		}
+	}
+
+	/** Advances the job until the deadline; false when it is done. Ledger thread. */
+	private int settleStep(SettleJob j, long deadline) throws IOException
+	{
+		do
+		{
+			switch (j.phase)
+			{
+				case P_NEXT_WIDE:
+				{
+					String seed = j.wide.poll();
+					if (seed == null)
+					{
+						j.tailIt = j.tail.entrySet().iterator();
+						j.phase = P_NEXT_TAIL;
+						break;
+					}
+					if (j.done_.contains(seed))
+					{
+						break;
+					}
+					invalidatePositions();
+					j.accts = new LinkedHashSet<>();
+					j.todo = new ArrayList<>(cluster(Collections.singleton(seed)));
+					j.todoIdx = 0;
+					j.monthIdx = -1;
+					j.items = new TreeSet<>();
+					j.foreign = new ArrayList<>();
+					j.counts.clear();
+					dropAccountState(new LinkedHashSet<>(j.todo));
+					j.phase = P_SCAN;
+					break;
+				}
+				case P_SCAN:
+					scanStep(j);
+					break;
+				case P_INDEX:
+				{
+					if (j.index.isEmpty())
+					{
+						j.phase = P_BATCH;
+						break;
+					}
+					Object[] am = j.index.remove(j.index.size() - 1);
+					store.indexMonth((String) am[0], (YearMonth) am[1]);
+					break;
+				}
+				case P_BATCH:
+				{
+					if (j.batchIdx >= j.batches.size())
+					{
+						j.counts.clear();
+						j.phase = P_NEXT_WIDE;
+						break;
+					}
+					startBatch(j, j.batches.get(j.batchIdx++));
+					j.phase = P_LOAD;
+					break;
+				}
+				case P_LOAD:
+				{
+					if (j.loadIdx >= j.loads.size())
+					{
+						j.gathered = new ArrayList<>();
+						j.gatherIdx = 0;
+						j.phase = P_GATHER;
+						break;
+					}
+					loadStep(j, j.loads.get(j.loadIdx++));
+					break;
+				}
+				case P_GATHER:
+				{
+					if (j.gatherIdx < j.comps.size())
+					{
+						int c = j.gatherIdx++;
+						List<Object[]> mine = j.lines.get(c);
+						j.lines.set(c, null);
+						j.gathered.add(gather(j.accts, j.comps.get(c), mine));
+						break;
+					}
+					List<Gathered> gs = j.gathered;
+					j.gathered = null;
+					j.lines = null;
+					j.takeIdx = 0;
+					if (thread == null || deadline == Long.MAX_VALUE)
+					{
+						j.built = replayAll(gs, j.skipped);
+						j.phase = P_TAKE;
+						break;
+					}
+					replayOff(j, gs);
+					j.phase = P_WAIT;
+					return S_WAIT;
+				}
+				case P_WAIT:
+				{
+					j.built = join(j.replays); // done (its completion queued this slice), or a finish inline waits here
+					j.replays = null;
+					j.phase = P_TAKE;
+					break;
+				}
+				case P_TAKE:
+				{
+					if (j.takeIdx >= j.built.size())
+					{
+						stats.skippedChoices += j.skipped[0];
+						j.skipped[0] = 0;
+						j.built = null;
+						j.phase = P_BATCH;
+						break;
+					}
+					Comp b = j.built.get(j.takeIdx);
+					j.built.set(j.takeIdx++, null);
+					repair(b);
+					takeInRebuilt(b);
+					break;
+				}
+				case P_NEXT_TAIL:
+				{
+					if (!j.tailIt.hasNext())
+					{
+						j.phase = P_DONE;
+						break;
+					}
+					Map.Entry<String, Set<Integer>> en = j.tailIt.next();
+					if (j.done_.contains(en.getKey()) || en.getValue().isEmpty())
+					{
+						break;
+					}
+					j.tailAccts = cluster(Collections.singleton(en.getKey()));
+					j.tailComps = components(j.tailAccts, en.getValue());
+					j.compIdx = 0;
+					j.phase = P_TAIL;
+					break;
+				}
+				case P_TAIL:
+				{
+					if (j.compIdx >= j.tailComps.size())
+					{
+						j.phase = P_NEXT_TAIL;
+						break;
+					}
+					Comp c = buildComponent(j.tailAccts, j.tailComps.get(j.compIdx++));
+					repair(c);
+					reseed(c);
+					break;
+				}
+				default:
+					return S_DONE;
+			}
+		}
+		while (j.phase != P_DONE && System.nanoTime() < deadline);
+		return j.phase != P_DONE ? S_MORE : S_DONE;
+	}
+
+	/** Sets up the rebuild of a batch of components: which months of which accounts to read. Ledger thread. */
+	private void startBatch(SettleJob j, List<Set<Integer>> comps) throws IOException
+	{
+		j.comps = comps;
+		j.compOf = new HashMap<>();
+		j.lines = new ArrayList<>();
+		for (int c = 0; c < comps.size(); c++)
+		{
+			for (int i : comps.get(c))
+			{
+				j.compOf.put(i, c);
+			}
+			j.lines.add(new ArrayList<>());
+		}
+		j.union = new HashSet<>(j.compOf.keySet());
+		j.loads = new ArrayList<>();
+		j.loadIdx = 0;
+		List<String> order = new ArrayList<>(new TreeSet<>(j.accts));
+		for (int ai = 0; ai < order.size(); ai++)
+		{
+			List<YearMonth> months = store.months(order.get(ai));
+			if (months == null)
+			{
+				j.loads.add(new Object[]{order.get(ai), ai, null});
+				continue;
+			}
+			for (YearMonth m : months)
+			{
+				j.loads.add(new Object[]{order.get(ai), ai, m});
+			}
+		}
+	}
+
+	/** One month of one account's lines on the batch's items (all of them when the store lists no months). */
+	private void loadStep(SettleJob j, Object[] load) throws IOException
+	{
+		String a = (String) load[0];
+		int idx = (Integer) load[1];
+		LedgerStore.RecordSink sink = s -> {
+			if (s.getRecord() instanceof HeaderRecord)
+			{
+				return;
+			}
+			int last = -1;
+			for (int i : s.getItems())
+			{
+				Integer c = j.compOf.get(i);
+				if (c != null && c != last)
+				{
+					j.lines.get(c).add(new Object[]{a, idx, s});
+					last = c;
+				}
+			}
+		};
+		if (load[2] == null)
+		{
+			store.loadItems(a, j.union, sink);
+		}
+		else
+		{
+			store.loadItemsMonth(a, (YearMonth) load[2], j.union, sink);
+		}
+	}
+
+	/** One month of one account read for a whole-cluster rebuild (as {@link #rebuildClusterScan}). Ledger thread. */
+	private void scanStep(SettleJob j) throws IOException
+	{
+		if (j.todoIdx >= j.todo.size())
+		{
+			j.accts.addAll(j.todo);
+			// choices just loaded may link more accounts (transfers)
+			Set<String> more = cluster(j.accts);
+			more.removeAll(j.accts);
+			if (!more.isEmpty())
+			{
+				settling.addAll(more);
+				dropAccountState(more);
+				j.todo = new ArrayList<>(more);
+				j.todoIdx = 0;
+				j.monthIdx = -1;
+				return;
+			}
+			for (StoredRecord s : j.foreign)
+			{
+				if (j.accts.contains(((TransactionRecord) s.getRecord()).getAccount()))
+				{
+					noteJournaled(s.getRecord(), s.getItems());
+				}
+			}
+			stats.rebuiltAccounts += j.accts.size();
+			j.done_.addAll(j.accts);
+			j.batches = batches(components(j.accts, j.items), j.counts, SLICE_BATCH_LINES);
+			j.batchIdx = 0;
+			j.index = new ArrayList<>();
+			for (String a : j.accts)
+			{
+				List<YearMonth> months = store.months(a);
+				for (YearMonth m : months == null ? Collections.<YearMonth>emptyList() : months)
+				{
+					j.index.add(new Object[]{a, m});
+				}
+			}
+			j.phase = P_INDEX;
+			return;
+		}
+		String a = j.todo.get(j.todoIdx);
+		if (j.monthIdx < 0)
+		{
+			j.scan = new ScanState(a, lastPosition.getOrDefault(a, 0L));
+			j.months = store.months(a);
+			j.monthIdx = 0;
+			if (j.months == null)
+			{
+				store.loadAll(a, s -> scanLine(j.scan, s, j.items, j.foreign));
+				j.months = Collections.emptyList();
+			}
+			return;
+		}
+		if (j.monthIdx >= j.months.size())
+		{
+			finishScan(j.scan);
+			j.todoIdx++;
+			j.monthIdx = -1;
+			return;
+		}
+		YearMonth m = j.months.get(j.monthIdx++);
+		store.loadMonths(a, m, m, s -> scanLine(j.scan, s, j.items, j.foreign));
+	}
+
+	/** Components in batches of about {@code budget} journal lines (from the scan's counts per item). */
+	private static List<List<Set<Integer>>> batches(List<Set<Integer>> comps, Map<Integer, Integer> counts, long budget)
+	{
+		List<List<Set<Integer>>> out = new ArrayList<>();
+		List<Set<Integer>> batch = new ArrayList<>();
+		long lines = 0;
+		for (Set<Integer> comp : comps)
+		{
+			batch.add(comp);
+			for (int i : comp)
+			{
+				lines += counts.getOrDefault(i, 0);
+			}
+			if (lines >= budget)
+			{
+				out.add(batch);
+				batch = new ArrayList<>();
+				lines = 0;
+			}
+		}
+		if (!batch.isEmpty())
+		{
+			out.add(batch);
+		}
+		return out;
 	}
 
 	/**
@@ -725,6 +1317,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<List<StoredRecord>> reloadItems(String account, Collection<Integer> items, boolean wide)
 	{
 		return run(() -> {
+			settled(account);
 			List<StoredRecord> before = journaledSince;
 			journaledSince = new ArrayList<>();
 			try
@@ -801,12 +1394,16 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	public CompletableFuture<List<Set<Integer>>> components(String account, Collection<Integer> items)
 	{
-		return run(() -> components(cluster(Collections.singleton(account)), new TreeSet<>(items)));
+		return run(() -> {
+			settled(account);
+			return components(cluster(Collections.singleton(account)), new TreeSet<>(items));
+		});
 	}
 
 	public CompletableFuture<Void> flush()
 	{
 		return run(() -> {
+			// a settle's accounts stay dirty: their state is saved once it is whole
 			doFlush();
 			return null;
 		});
@@ -822,6 +1419,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<Void> load(String account)
 	{
 		return run(() -> {
+			settled(account);
 			Set<String> cl = cluster(Collections.singleton(account));
 			Optional<DerivedState> d = cl.size() == 1 && !hot.scopeFor(account).startsWith("g:") ? store.loadDerived(account)
 				: Optional.empty();
@@ -877,6 +1475,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<Void> rebuild(String account)
 	{
 		return run(() -> {
+			settled(account);
 			rebuildCluster(cluster(Collections.singleton(account)));
 			publish();
 			return null;
@@ -891,13 +1490,23 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		// "all time" callers pass Long.MAX_VALUE: clamp to a date the month math can hold (year 2200)
 		long from = Math.max(0, fromMs), to = Math.min(toMs, MAX_TOTALS_MS);
-		return run(() -> doTotals(from, Math.max(from, to), accts));
+		return run(() -> {
+			if (settle != null && !inSettle)
+			{
+				// an account being settled is left out until it is whole (its index is being rebuilt)
+				Set<String> use = new TreeSet<>(accts == null ? accounts : accts);
+				use.removeAll(settling);
+				return doTotals(from, Math.max(from, to), use);
+			}
+			return doTotals(from, Math.max(from, to), accts);
+		});
 	}
 
 	/** Every journal line concerning an item of an account (its group), plus its active transactions. */
 	public CompletableFuture<ItemHistory> itemHistory(String account, int itemId)
 	{
 		return run(() -> {
+			settled(account);
 			List<StoredRecord> lines = new ArrayList<>();
 			Map<String, TransactionRecord> tx = new LinkedHashMap<>();
 			for (String a : cluster(Collections.singleton(account)))
@@ -976,6 +1585,10 @@ public final class LedgerEngine implements AutoCloseable
 		if (thread != null)
 		{
 			thread.shutdown();
+		}
+		if (settleWorker != null)
+		{
+			settleWorker.shutdown();
 		}
 	}
 
@@ -1111,6 +1724,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot doOpen() throws IOException
 	{
+		settledAll();
 		followVoids.clear(); // an open reads every journal
 		boolean mine = earlyVoids == null;
 		if (mine)
@@ -1294,6 +1908,10 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		for (String a : new ArrayList<>(dirty))
 		{
+			if (settle != null && settling.contains(a))
+			{
+				continue; // half rebuilt: saved once its settle ends
+			}
 			String scope = hot.scopeFor(a);
 			Set<String> keys = new HashSet<>();
 			for (Book b : hot.books().values())
@@ -1321,6 +1939,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private void doFollow(String a, List<StoredRecord> lines) throws IOException
 	{
+		settledAll();
 		if (!accounts.contains(a))
 		{
 			// an account the writer just created (an upgrade): read it whole
@@ -1487,7 +2106,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Lines (estimated from the scan) a batched rebuild holds in memory at once. */
 	private static final long BATCH_LINES = 25_000;
 	/** Lines per item seen by the last scan (sizes the rebuild batches). */
-	private final Map<Integer, Integer> scanCounts = new HashMap<>();
+	private Map<Integer, Integer> scanCounts = new HashMap<>();
 
 	private void rebuildBatch(Set<String> accts, List<Set<Integer>> comps) throws IOException
 	{
@@ -1582,9 +2201,30 @@ public final class LedgerEngine implements AutoCloseable
 	/** Streams an account's journal: choices, hot-window trades and transactions, and the items it concerns. */
 	private void scanAccount(String a, Set<Integer> items, List<StoredRecord> foreign) throws IOException
 	{
-		long[] maxPos = {lastPosition.getOrDefault(a, 0L)};
-		Map<String, TransactionRecord> legless = new LinkedHashMap<>();
-		store.loadAll(a, s -> {
+		ScanState st = new ScanState(a, lastPosition.getOrDefault(a, 0L));
+		store.loadAll(a, s -> scanLine(st, s, items, foreign));
+		finishScan(st);
+	}
+
+	/** What a scan of one account's journal gathers as it goes (it may run over several tasks: a settle). */
+	private static final class ScanState
+	{
+		final String a;
+		long maxPos;
+		final Map<String, TransactionRecord> legless = new LinkedHashMap<>();
+
+		ScanState(String a, long maxPos)
+		{
+			this.a = a;
+			this.maxPos = maxPos;
+		}
+	}
+
+	private void scanLine(ScanState st, StoredRecord s, Set<Integer> items, List<StoredRecord> foreign)
+	{
+		String a = st.a;
+		Map<String, TransactionRecord> legless = st.legless;
+		{
 			LedgerRecord r = s.getRecord();
 			for (int i : s.getItems())
 			{
@@ -1637,15 +2277,20 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				noteJournaled(r, s.getItems());
 			}
-			maxPos[0] = Math.max(maxPos[0], s.getPosition());
-		});
-		lastPosition.put(a, maxPos[0]);
+			st.maxPos = Math.max(st.maxPos, s.getPosition());
+		}
+	}
+
+	private void finishScan(ScanState st)
+	{
+		String a = st.a;
+		lastPosition.put(a, st.maxPos);
 		dirty.add(a);
 		if (!accounts.contains(a))
 		{
 			accounts.add(a);
 		}
-		for (TransactionRecord x : legless.values())
+		for (TransactionRecord x : st.legless.values())
 		{
 			index.add(x, 0, +1);
 		}
@@ -1690,6 +2335,7 @@ public final class LedgerEngine implements AutoCloseable
 	private List<StoredRecord> doAppend(String account, List<? extends LedgerRecord> records, List<Long> arrivals,
 		Map<String, String> remote) throws IOException
 	{
+		settled(account);
 		if (!accounts.contains(account))
 		{
 			accounts.add(account);
@@ -2079,6 +2725,18 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			l.restoreChoice(gr);
 		}
+		// account records (their freeze cutover) before anything: a hybrid upgrade journals its own at the start of the
+		// history, but a PC that pulled the account has the site's copy only, which arrived at the cutover. The 1.x sales
+		// before it must be frozen on both, or the follower's replay matches them against carried units (writer ≠
+		// follower). Applied again at their arrival, which changes nothing.
+		for (Object[] o : lines)
+		{
+			LedgerRecord r = ((StoredRecord) o[2]).getRecord();
+			if (r instanceof AccountRecord)
+			{
+				l.restoreChoice(r);
+			}
+		}
 		Map<String, TransactionRecord> stored = new LinkedHashMap<>();
 		// legacy results claim their units before anything is replayed: a group member's sale replayed earlier in
 		// arrival order must not take units v1 already used (review L1)
@@ -2389,6 +3047,7 @@ public final class LedgerEngine implements AutoCloseable
 	private Preview doCommand(String account, LedgerRecord r, long at, boolean commit, int[] hint, Map<String, String> remote)
 		throws IOException
 	{
+		settled(account);
 		return doCommands(account, Collections.singletonList(r), at, commit, hint, remote);
 	}
 
@@ -2400,6 +3059,7 @@ public final class LedgerEngine implements AutoCloseable
 	private Preview doBatch(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint)
 		throws IOException
 	{
+		settled(account);
 		return doCommands(account, rs, at, commit, hint, null);
 	}
 
@@ -2454,6 +3114,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<Void> answerOnRebuild(RebuildAnswer a)
 	{
 		return run(() -> {
+			settledAll();
 			rebuildAnswer = a;
 			pendingAnswers.clear();
 			rebuildAnswerNanos = 0;
@@ -2469,6 +3130,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<List<LedgerRecord>> finishRebuildAnswer(boolean keep)
 	{
 		return run(() -> {
+			settledAll();
 			long t0 = System.nanoTime();
 			rebuildAnswer = null;
 			List<LedgerRecord> done = new ArrayList<>();
@@ -4243,6 +4905,12 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot publish()
 	{
+		if (settle != null && !inSettle)
+		{
+			// a settle runs between this task's slices: its accounts are half rebuilt, the last snapshot stays until
+			// it ends (then everything is published)
+			return snapshot;
+		}
 		long now = now();
 		Map<String, Map<Integer, LedgerPosition.LedgerPositionBuilder>> pos = new TreeMap<>();
 		Map<String, Map<Integer, long[]>> agg = new HashMap<>();
