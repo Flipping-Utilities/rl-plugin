@@ -290,6 +290,43 @@ public class TwoClientsTest extends MultiClientFixture
 		assertEquals(view(b.rt), view(c.rt));
 	}
 
+	/**
+	 * TenClientsTest seed 95028: a writer journaled a player's trade, then let the role go before the player left. The
+	 * new writer had written the account's v1 file before, so it owed it nothing as far as it knew, and the trade
+	 * reached the file only if 2.0 journaled another trade of the account later.
+	 */
+	@Test
+	public void aTradeTheLastWriterJournaledReachesTheV1FileWhenItsPlayerLeaves() throws Exception
+	{
+		Client a = first();
+		Client b = client();
+		Client c = client();
+		String file = nameA + ".json";
+		// C plays A: the writer writes what it may owe the file, A first, then B once it takes the role
+		c.rt.onLogin(A, nameA, now.get());
+		settle();
+		b.rt.engine().append(B, Collections.singletonList(GroupRecord.builder().id("g1").name("solo").member(B)
+			.modifiedAt(now.get()).build())).join();
+		assertTrue(b.rt.isWriter());
+		b.rt.syncNow().join();
+
+		now.addAndGet(60_000);
+		c.rt.observe(A, trade("before-hand-over", true, 4, 40_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		c.rt.read(() -> null).join();
+		b.rt.syncNow().join();
+		assertEquals(Long.valueOf(4), filled(b.rt, A).get("before-hand-over"));
+		assertFalse("C still plays A: not written yet", v1Offers(root.resolve(file)).contains("before-hand-over"));
+
+		// A takes the role back, then C logs out: the trade goes to the file now, as if B had stayed the writer
+		a.rt.engine().append(B, Collections.singletonList(GroupRecord.builder().id("g1").name("solo").member(B)
+			.modifiedAt(now.get()).build())).join();
+		assertTrue(a.rt.isWriter());
+		c.rt.onLogout(A);
+		c.rt.read(() -> null).join();
+		a.rt.syncNow().join();
+		assertTrue("written when its player left", v1Offers(root.resolve(file)).contains("before-hand-over"));
+	}
+
 	static boolean notice(V2Runtime r, String hash, V2Runtime.Notice.Kind kind)
 	{
 		return r.notices().stream().anyMatch(n -> n.getAccountHash().equals(hash) && n.getKind() == kind);
