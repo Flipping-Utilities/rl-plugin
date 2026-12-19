@@ -1114,6 +1114,14 @@ public final class V2Runtime implements AutoCloseable
 			{
 				a.v1Due = a.v1.isActive();
 			}
+			if (a.v1Due)
+			{
+				// the previous writer journaled lines it hadn't written to the file yet: it let go or crashed before
+				// their player left. What it would have written is written here at the same moments (when the player
+				// leaves, or at the next safe moment), not only after this client journals another trade of the account
+				a.v1AfterPlayer = true;
+				a.v1Owed = true;
+			}
 			notice(a);
 		}
 		clearOwnPrimaryRequest();

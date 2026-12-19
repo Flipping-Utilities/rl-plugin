@@ -85,7 +85,8 @@ final class AccountRuntime
 	/**
 	 * The v1 file may lack journal lines a write had to skip (its 2.0 player left too long ago, see
 	 * {@link #v1WriteSafe}): written at the next moment no 1.x client can be playing the account. True when the
-	 * runtime opens (a writer before this one may have skipped one); a write clears it.
+	 * runtime opens (a writer before this one may have skipped one), and when this client takes the writer role while
+	 * the file lacks journal lines (the previous writer let go or crashed before writing them); a write clears it.
 	 */
 	boolean v1Owed = true;
 	/**

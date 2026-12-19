@@ -215,6 +215,14 @@ schema.
   file, or a 2.0 session of the account. The minute tick and the writer's shutdown follow the same rule. Cost: after a
   crash or a busy ledger, 1.x sees those 2.0 trades only after its next save (they are in the journal meanwhile).
   `OtherVersionsTest.aLateWriteAfterThePlayerLeftDoesntDropAOneXOffer` holds a follower's ledger thread to replay it.
+- **What the last writer owed the file moves with the role.** When a v1 write is due is in-memory state of the writer
+  (`v1AfterPlayer`, `v1Owed`). A writer that journaled a player's trade and then let the role go (a choice
+  elsewhere) or crashed before that player left took it with it. The new writer, if it had written the account
+  before, owed the file nothing as far as it knew: the trade reached the file only when 2.0 journaled another trade
+  of the account, so a user going back to 1.x could miss it. `TenClientsTest` seed 95028 hit this about once in 30
+  runs under load. Now a writer that takes the role and finds lines the file lacks (the mirror cursor is behind the
+  journal) writes them at the moments the previous writer would have: when the player leaves, or at the next safe
+  moment. `TwoClientsTest.aTradeTheLastWriterJournaledReachesTheV1FileWhenItsPlayerLeaves` replays it.
 - **An older build never appends to a newer account**, even from another client's inbox: the lines wait for a newer
   writer. An older build alone on the profile records those accounts through 1.x, which loses nothing.
 
@@ -271,7 +279,7 @@ bump. That is the safety net for a lost bump (the write is best effort).
   cross-account flip across clients (the seller claims the profit), two clients on one account, snapshots left
   waiting survive a second login, a snapshot a failed write didn't record is retried, a snapshot added while another
   client records the pending file is kept (the file is claimed by a rename first), a restart overlap, a crashed
-  writer.
+  writer, and a trade the last writer journaled reaching the v1 file when its player leaves.
 - `ConcurrentFilesTest`: folder listings while other clients rename temporary files in the folder (on Linux a
   listing reads each entry's attributes after listing it, and failed when one vanished), a temporary name per write,
   and the writer's start-up cleanup leaving a player's live temporary file alone.
