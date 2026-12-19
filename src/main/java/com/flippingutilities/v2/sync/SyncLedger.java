@@ -87,6 +87,27 @@ public interface SyncLedger
 		return 0;
 	}
 
+	/**
+	 * Accounts whose own upgrade waits for its first complete pull to be reconciled with the site's history: none of
+	 * their lines goes up before, and they don't write (N2: what they would derive counts this PC's 1.x results).
+	 */
+	default Set<String> unreconciled()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** Accounts whose repairs stopped: the site kept refusing what this PC derives (status). */
+	default Set<String> repairsStopped()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** Pulled voids of transactions this PC doesn't have, ignored this session (status). */
+	default long orphanVoids()
+	{
+		return 0;
+	}
+
 	/** Whether pulled records of {@code account} can be applied here now. */
 	boolean canApply(String account);
 

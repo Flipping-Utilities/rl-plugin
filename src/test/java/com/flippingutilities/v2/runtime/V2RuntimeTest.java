@@ -116,6 +116,23 @@ public class V2RuntimeTest extends RuntimeFixture
 		assertEquals(0, rt.engine().stats.repairs);
 	}
 
+	/** With sync v2 on, the stop writes the v1 files before the network work (its last push), still logged in. */
+	@Test
+	public void theV1FileIsWrittenBeforeTheSyncStop() throws Exception
+	{
+		seed("Pak hem");
+		start();
+		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
+		rt.onLogin("111", "Pak hem", now);
+		await("Pak hem.json", MigrationStatus::isUpgraded);
+		now += 60_000;
+		rt.observe("111", trade("stop-buy-1", true, 10, 150_000, now), now, now, Quality.LIVE);
+		rt.read(() -> null).join();
+		rt.saveV1BeforeStop(10_000);
+		AccountData v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem.json")), GSON);
+		assertTrue("the trade is in the v1 file before the sync stop", hasOffer(v1, "stop-buy-1"));
+	}
+
 	@Test
 	public void liveOffersReachTheJournalAndTheV1FileAndSurviveARoundTrip() throws Exception
 	{

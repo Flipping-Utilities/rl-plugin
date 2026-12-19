@@ -153,6 +153,10 @@ tasks.named('test') {
 	systemProperty 'flipping.v2.checkSnapshots', 'true'
 	// ./gradlew test -Dv2.tenClients.seed=... / -Dv2.mixed.seed=... replays a random multi-client run
 	System.properties.each { k, v -> if (k.toString().startsWith('v2.')) systemProperty k.toString(), v }
+	// -PtestHeap=8g: a large corpus against the in-process fake site (MultiPcSyncTest, SYNC_V2_PULL_CORPUS=Novitas)
+	if (project.hasProperty('testHeap')) {
+		maxHeapSize = project.property('testHeap')
+	}
 }
 // Release step, never part of a normal build (the Plugin Hub builds offline): replaces the compiled-in recipe catalog,
 // the first-run/offline fallback, with the one published in Flipping-Utilities/osrs-datasets. Commit the result.

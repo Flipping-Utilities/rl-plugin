@@ -17,6 +17,8 @@ public class SyncResult
 	public static final String LEASE_NOT_HELD = "LEASE_NOT_HELD";
 	public static final String PULL_REQUIRED = "PULL_REQUIRED";
 	public static final String OVER_ALLOCATED = "OVER_ALLOCATED";
+	/** The site holds another version of the record under its id (create-only). */
+	public static final String IMMUTABLE = "IMMUTABLE";
 
 	String kind;
 	String id;

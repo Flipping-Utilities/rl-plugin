@@ -96,6 +96,13 @@ public final class JournalLedgerStore implements LedgerStore
 	}
 
 	@Override
+	public void loadItemsMonth(String account, YearMonth month, java.util.Set<Integer> itemIds, RecordSink sink)
+		throws IOException
+	{
+		profile.account(account).loadItemsMonth(month, itemIds, live(account, sink));
+	}
+
+	@Override
 	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
 	{
 		profile.account(account).loadMonths(from, to, live(account, sink));
@@ -112,6 +119,18 @@ public final class JournalLedgerStore implements LedgerStore
 	public void loadAll(String account, RecordSink sink) throws IOException
 	{
 		profile.account(account).loadAll(live(account, sink));
+	}
+
+	@Override
+	public java.util.List<YearMonth> months(String account) throws IOException
+	{
+		return new java.util.ArrayList<>(profile.account(account).months());
+	}
+
+	@Override
+	public void indexMonth(String account, YearMonth month) throws IOException
+	{
+		profile.account(account).indexMonth(month);
 	}
 
 	/**

@@ -102,6 +102,20 @@ public class HybridFreezeTest
 		assertEquals("{f:t3:0|FLIP=1}", EngineKit.lots(l.openLots()).toString());
 	}
 
+	/** m9: an account record older by mt than the one in force changes nothing, as on the site (last writer by mt). */
+	@Test
+	public void anOlderAccountRecordArrivingLaterChangesNothing()
+	{
+		Ledger l = new Ledger(Ledger.DAY_MS, IdSource.sequential("x"), PriceSource.NONE);
+		l.apply(A, AccountRecord.builder().id(A).name(new AccountRecord.NameSince("new", 2)).modifiedAt(2L).build(), 10);
+		l.apply(A, AccountRecord.builder().id(A).name(new AccountRecord.NameSince("old", 1)).modifiedAt(1L)
+			.frozenBefore(T).build(), 20);
+		assertEquals("new", l.accounts().get(A).currentName());
+		assertEquals(null, l.accounts().get(A).getFrozenBefore());
+		l.apply(A, AccountRecord.builder().id(A).name(new AccountRecord.NameSince("newer", 3)).modifiedAt(3L).build(), 30);
+		assertEquals("newer", l.accounts().get(A).currentName());
+	}
+
 	@Test
 	public void rematchNeverTouchesFrozenResults()
 	{

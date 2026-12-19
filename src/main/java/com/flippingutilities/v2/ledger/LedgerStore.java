@@ -65,6 +65,25 @@ public interface LedgerStore
 		}
 	}
 
+	/**
+	 * {@link #loadItems} for one arrival month of {@link #months} (a settle reads a batch of items a month at a time, so
+	 * each ledger-thread step stays short). The default filters the whole month.
+	 */
+	default void loadItemsMonth(String account, YearMonth month, java.util.Set<Integer> itemIds, RecordSink sink)
+		throws IOException
+	{
+		loadMonths(account, month, month, s -> {
+			for (int i : s.getItems())
+			{
+				if (itemIds.contains(i))
+				{
+					sink.accept(s);
+					return;
+				}
+			}
+		});
+	}
+
 	/** Every line of the arrival months {@code [from, to]} (inclusive), in position order. */
 	void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException;
 
@@ -77,6 +96,20 @@ public interface LedgerStore
 		RecordSink sink) throws IOException
 	{
 		loadMonths(account, from, to, sink);
+	}
+
+	/** The account's journal months in order, or null when the store can't list them (then it is read whole). */
+	default List<YearMonth> months(String account) throws IOException
+	{
+		return null;
+	}
+
+	/**
+	 * Indexes one month by item now, so the {@link #loadItemsMonth} reads after it stay short (a settle does it a month
+	 * per step). Nothing when the store keeps no such index.
+	 */
+	default void indexMonth(String account, YearMonth month) throws IOException
+	{
 	}
 
 	/** The whole journal (full replay, migration, rematch of the whole account), in position order. */

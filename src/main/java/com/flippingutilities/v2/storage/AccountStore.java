@@ -1645,44 +1645,63 @@ public final class AccountStore implements AutoCloseable
 		followIndex();
 		for (YearMonth m : months())
 		{
-			MonthIndex idx = sealedIndex.get(m);
-			if (idx != null && isSealed(m))
+			loadItemsOf(m, itemIds, sink);
+		}
+	}
+
+	/** {@link #loadItems} for one month (a settle reads a batch of items a month at a time). */
+	public void loadItemsMonth(YearMonth m, java.util.Set<Integer> itemIds, Sink sink) throws IOException
+	{
+		followIndex();
+		loadItemsOf(m, itemIds, sink);
+	}
+
+	/** Builds the in-memory item index of the month's plain lines now (the next item reads of it are short). */
+	public void indexMonth(YearMonth m) throws IOException
+	{
+		followIndex();
+		plainItems(m, java.util.Collections.emptySet(), e -> { });
+	}
+
+	private void loadItemsOf(YearMonth m, java.util.Set<Integer> itemIds, Sink sink) throws IOException
+	{
+		MonthIndex idx = sealedIndex.get(m);
+		if (idx != null && isSealed(m))
+		{
+			java.util.TreeSet<Long> offs = new java.util.TreeSet<>();
+			for (int item : itemIds)
 			{
-				java.util.TreeSet<Long> offs = new java.util.TreeSet<>();
-				for (int item : itemIds)
+				MonthIndex.ItemEntry ie = idx.item(item);
+				if (ie != null)
 				{
-					MonthIndex.ItemEntry ie = idx.item(item);
-					if (ie != null)
+					for (long o : ie.offsets())
 					{
-						for (long o : ie.offsets())
-						{
-							offs.add(o);
-						}
+						offs.add(o);
 					}
 				}
-				long[] offsets = new long[offs.size()];
-				int k = 0;
-				for (long o : offs)
+			}
+			long[] offsets = new long[offs.size()];
+			int k = 0;
+			for (long o : offs)
+			{
+				offsets[k++] = o;
+			}
+			readSealedOffsets(m, idx, offsets, e -> containsAny(e.getItems(), itemIds), sink);
+			plainItems(m, itemIds, sink);
+		}
+		else if (!dir.joinSegment(Months.sealedName(m)).exists())
+		{
+			plainItems(m, itemIds, sink);
+		}
+		else
+		{
+			scanMonth(m, e ->
+			{
+				if (containsAny(e.getItems(), itemIds))
 				{
-					offsets[k++] = o;
+					sink.accept(e);
 				}
-				readSealedOffsets(m, idx, offsets, e -> containsAny(e.getItems(), itemIds), sink);
-				plainItems(m, itemIds, sink);
-			}
-			else if (!dir.joinSegment(Months.sealedName(m)).exists())
-			{
-				plainItems(m, itemIds, sink);
-			}
-			else
-			{
-				scanMonth(m, e ->
-				{
-					if (containsAny(e.getItems(), itemIds))
-					{
-						sink.accept(e);
-					}
-				});
-			}
+			});
 		}
 	}
 
@@ -2109,21 +2128,46 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public List<YearMonth> sealDue() throws IOException
 	{
+		return sealDue(Long.MAX_VALUE);
+	}
+
+	/**
+	 * {@link #sealDue} for about {@code budgetNanos} (at least one month): a fresh PC's pull leaves years of plain months,
+	 * and sealing them all at once held the ledger thread for seconds. The rest waits for the next call
+	 * ({@link #dueForSeal} isn't empty).
+	 */
+	public List<YearMonth> sealDue(long budgetNanos) throws IOException
+	{
 		requireLease();
+		long t0 = System.nanoTime();
 		List<YearMonth> done = new ArrayList<>();
-		long now = options.now();
-		for (YearMonth m : months())
+		for (YearMonth m : dueForSeal())
 		{
-			if (Months.endMs(m) + options.getSealGraceMs() > now)
+			if (!done.isEmpty() && System.nanoTime() - t0 >= budgetNanos)
 			{
-				continue;
+				break;
 			}
-			if (dir.joinSegment(Months.plainName(m)).exists() && seal(m))
+			if (seal(m))
 			{
 				done.add(m);
 			}
 		}
 		return done;
+	}
+
+	/** Months {@link #sealDue} would seal: ended more than the grace period ago, with a plain journal. */
+	public List<YearMonth> dueForSeal() throws IOException
+	{
+		List<YearMonth> out = new ArrayList<>();
+		long now = options.now();
+		for (YearMonth m : months())
+		{
+			if (Months.endMs(m) + options.getSealGraceMs() <= now && dir.joinSegment(Months.plainName(m)).exists())
+			{
+				out.add(m);
+			}
+		}
+		return out;
 	}
 
 	/**
