@@ -15,6 +15,7 @@ import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
@@ -59,6 +60,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
@@ -350,6 +352,86 @@ public class MultiPcSyncTest
 		settle();
 		assertTrue("B writes it now", b.engine.isWriter(h("5001")));
 		check("B back alone");
+	}
+
+	/**
+	 * A fresh PC that never played an account only follows it, whatever happens: sync unreachable for long (local mode),
+	 * a pull of the history another PC left on the site without its results (the site matcher's, or a writer that never
+	 * got to push them), a restart, local mode again, a reconnect. It never asks for that account's lease and never pushes
+	 * a derived line of it. The account it did play offline still writes and uploads its results (beta: a PC that never
+	 * logged in took the lease of a site-only account and pushed 50k transactions for it).
+	 */
+	@Test
+	public void aPcNeverLeasesAnAccountItNeverPlayed() throws Exception
+	{
+		Pc a = pc("A");
+		String x = a.seedFuzz(171, 30, h("17001"));
+		a.start();
+		a.awaitUpgraded(x);
+		// A pushes the account's facts, then its results never make it (the site holds facts only: what this PC derives
+		// from them is "missing" there, like a site-only account the site matcher derives otherwise)
+		a.net.failDerivedPushes = true;
+		a.login(h("17001"), x);
+		for (int i = 0; i < 10 && siteState().fills.isEmpty(); i++)
+		{
+			a.tick();
+		}
+		a.crash();
+		assertFalse("the site has the facts", siteState().fills.isEmpty());
+		assertTrue("and none of the results", siteState().live.isEmpty());
+		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000); // A's lease expired: nobody holds it
+
+		// a fresh PC, the site unreachable for long: local mode. It plays an account of its own meanwhile.
+		Pc c = pc("C");
+		c.seedEmpty("Mine", h("17002"));
+		c.net.offline = true;
+		c.start();
+		c.awaitUpgraded("Mine");
+		c.tick();
+		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		c.tick();
+		assertTrue("offline long: local mode", c.engine.isLocal());
+		c.login(h("17002"), "Mine");
+		c.flip(h("17002"), 4151, 2, 1_500_000, 1_530_000);
+		c.tick();
+		c.logout(h("17002"));
+
+		// back online: it pulls A's history, and uploads what it played offline
+		c.net.offline = false;
+		settle(c);
+		assertTrue("C has A's account", c.rt.ledgerStore().accounts().contains(h("17001")));
+		assertFalse("C follows A's account", c.engine.isWriter(h("17001")));
+		assertTrue("C's own account was leased", c.net.leaseAsks.contains(h("17002")));
+		assertTrue("C's own results went up", c.net.derivedPushed.contains(h("17002")));
+		assertFalse("no lease asked for A's account after the pull", c.net.leaseAsks.contains(h("17001")));
+		assertFalse("nothing derived of A's account pushed after the pull", c.net.derivedPushed.contains(h("17001")));
+
+		// the site unreachable for long again: local mode, the pulled history waiting for its writer
+		c.net.offline = true;
+		c.tick();
+		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		c.tick();
+		assertTrue(c.engine.isLocal());
+		assertFalse("local mode doesn't write an account this PC never played", c.rt.engine().writes(h("17001")));
+		assertTrue("it writes the one it played", c.rt.engine().writes(h("17002")));
+		c.offer(h("17002"), 561, true, 100, 120);
+		c.offer(h("17002"), 561, false, 100, 130);
+		c.tick();
+
+		// reconnect, then a restart (the pulled history reopened): still no lease and no push for A's account; what C
+		// played offline goes up
+		int ownBefore = c.net.derivedPushedCount(h("17002"));
+		c.net.offline = false;
+		settle(c);
+		c.stop();
+		c.restart();
+		settle(c);
+		assertFalse("never a lease of A's account: " + c.net.leaseAsks, c.net.leaseAsks.contains(h("17001")));
+		assertFalse("never a derived line of A's account pushed", c.net.derivedPushed.contains(h("17001")));
+		assertTrue("C's offline flip went up", c.net.derivedPushedCount(h("17002")) > ownBefore);
+		assertTrue("C writes its own account after the reconnect", c.ledger.playedHere(h("17002")));
+		assertFalse(c.ledger.playedHere(h("17001")));
+		assertEquals("lease refusals " + leaseRefusals, Collections.emptyList(), new ArrayList<>(leaseRefusals));
 	}
 
 	/**
@@ -1849,6 +1931,18 @@ public class MultiPcSyncTest
 		volatile boolean failPushes;
 		volatile boolean loseDerivedAnswer;
 		volatile int pushBudget = Integer.MAX_VALUE;
+		/** Pushes holding a derived line fail like the network (facts and choices go through). */
+		volatile boolean failDerivedPushes;
+		/** Accounts whose lease this PC asked for (not releases). */
+		final Set<String> leaseAsks = ConcurrentHashMap.newKeySet();
+		/** Accounts some derived line of which this PC pushed (transactions, voids, engine movements). */
+		final Set<String> derivedPushed = ConcurrentHashMap.newKeySet();
+		private final Map<String, Integer> derivedCounts = new ConcurrentHashMap<>();
+
+		int derivedPushedCount(String account)
+		{
+			return derivedCounts.getOrDefault(account, 0);
+		}
 
 		Net(SyncTransport inner, Pc pc)
 		{
@@ -1875,6 +1969,10 @@ public class MultiPcSyncTest
 		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws IOException, SyncException
 		{
 			check();
+			if (!release)
+			{
+				leaseAsks.add(accountId);
+			}
 			return inner.lease(game, accountId, deviceId, release);
 		}
 
@@ -1886,6 +1984,20 @@ public class MultiPcSyncTest
 			if (failPushes || pushBudget-- <= 0)
 			{
 				throw new IOException("push failed (test)");
+			}
+			for (SyncLedger.Outgoing o : records)
+			{
+				LedgerRecord rec = o.getRecord();
+				if (rec instanceof TransactionRecord || rec instanceof VoidRecord
+					|| (rec instanceof MovementRecord && ((MovementRecord) rec).getOrigin() == Origin.ENGINE))
+				{
+					if (failDerivedPushes)
+					{
+						throw new IOException("derived push failed (test)");
+					}
+					derivedPushed.add(o.getAccount());
+					derivedCounts.merge(o.getAccount(), 1, Integer::sum);
+				}
 			}
 			SyncWire.PushResponse r = inner.push(game, deviceId, since, records);
 			for (int i = 0; i < r.getResults().size(); i++)

@@ -24,15 +24,17 @@ import lombok.extern.slf4j.Slf4j;
  *   0 and every local record is queued again.</li>
  *   <li>Push facts and choices (no lease needed): the account record registers the account, which the lease needs.</li>
  *   <li>Leases: the accounts logged in on this PC, and those with work only a writer can do
- *   ({@link SyncLedger#needsWriter}: a choice made here on an account played elsewhere, results computed offline).
- *   Held ones are renewed every {@code renewMs}; one no longer needed is released.</li>
+ *   ({@link SyncLedger#needsWriter}: results computed offline), if this PC plays them ({@link SyncLedger#playedHere}).
+ *   An account this PC never played (its history came from the site or other devices) is never leased nor has derived
+ *   lines pushed from here, whatever the ledger says waits: its writer, or the site, writes its results (counted in
+ *   the status). Held ones are renewed every {@code renewMs}; one no longer needed is released.</li>
  *   <li>Pull until {@code hasMore} is false and apply what other devices wrote. Records of accounts this PC can't take
  *   yet (not upgraded here) are held: pulled again from where they started once it can.</li>
  *   <li><b>Pull before match</b>: an account whose lease this PC holds becomes a writer once the cursor has reached the
  *   lease's {@code acquiredRev}; the ledger then derives what waited, and the round pushes the derived lines.</li>
  * </ol>
- * <b>Local mode</b>: with sync off (signed out) or the site unreachable for {@link #LOCAL_AFTER_MS}, this PC writes every
- * account's results on its own, as without sync. Back online, the accounts follow again until their leases are
+ * <b>Local mode</b>: with sync off (signed out) or the site unreachable for {@link #LOCAL_AFTER_MS}, this PC writes the
+ * results of every account it plays on its own, as without sync (one only pulled here stays a follower). Back online, the accounts follow again until their leases are
  * settled; derived lines another device's lease refuses are dropped, the holder's results replace them.
  *
  * <p>Network and server failures back off exponentially (5 s → 5 min, or {@code Retry-After}); nothing is lost
@@ -75,6 +77,10 @@ public class SyncV2Engine
 	private final Map<String, Long> foreignUntil = new TreeMap<>();
 	/** Foreign accounts this PC writes itself (nothing of them is synced). */
 	private final Set<String> foreignWriters = new TreeSet<>();
+	/** Accounts refused a lease or a push this session: never played on this PC (logged once each, status). */
+	private final Set<String> notPlayed = new TreeSet<>();
+	/** Local mode: accounts logged in here that write (one logged in meanwhile writes from then on). */
+	private final Set<String> localPlayers = new TreeSet<>();
 	/** Pages a stop pushes at most (it blocks the stop thread). */
 	static final int STOP_PAGES = 4;
 	/** What a stop's lease releases may wait in all (each is one HTTP call; the rest are left to expire). */
@@ -129,11 +135,30 @@ public class SyncV2Engine
 		return status;
 	}
 
-	/** Whether this client writes the automatic results of {@code account} (lease held and pulled, or local mode). */
+	/**
+	 * Whether this client writes the automatic results of {@code account} (lease held and pulled, or local mode and this
+	 * PC plays it).
+	 */
 	public synchronized boolean isWriter(String account)
 	{
 		LeaseState s = leases.get(account);
-		return local || foreignWriters.contains(account) || (s != null && s.writer);
+		return (local && mayWrite(account, host.accounts())) || foreignWriters.contains(account) || (s != null && s.writer);
+	}
+
+	/** Whether this PC plays {@code account} (logged in here, or offers recorded here): only then is it leased or pushed. */
+	private boolean mayWrite(String account, Set<String> players)
+	{
+		return players.contains(account) || ledger.playedHere(account);
+	}
+
+	/** The guard: an account this PC never played asked for a lease or a push. Logged once a session, counted. */
+	private void refuseNotPlayed(String account, String what)
+	{
+		if (notPlayed.add(account))
+		{
+			log.warn("sync v2: {} wanted for {}, but this PC never played it (no login, no offer here): not leased nor"
+				+ " written here, its writer or the site writes its results", what, account);
+		}
 	}
 
 	public synchronized boolean isLocal()
@@ -164,7 +189,8 @@ public class SyncV2Engine
 		{
 			resetSession();
 			goLocal(true);
-			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).build();
+			followLocalPlayers();
+			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).notPlayedHere(notPlayed.size()).build();
 		}
 		if (now < backoffUntil)
 		{
@@ -172,6 +198,7 @@ public class SyncV2Engine
 			{
 				goLocal(true);
 			}
+			followLocalPlayers();
 			return status;
 		}
 		if (now < nextSyncAt && !leaseDue(now) && !accountsChanged())
@@ -200,7 +227,7 @@ public class SyncV2Engine
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			status = SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
 				.rejected(counts.rejected).nextAttemptAt(nextSyncAt).refusedForGood(ledger.refusedForGood())
-				.orphanVoids(ledger.orphanVoids()).accounts(accountStates(now)).build();
+				.orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)).build();
 		}
 		catch (Incompatible e)
 		{
@@ -241,7 +268,24 @@ public class SyncV2Engine
 			log.warn("sync v2 round failed", e);
 			failed(now, 0, "error: " + e, counts, false);
 		}
+		followLocalPlayers();
 		return status;
+	}
+
+	/** Local mode: an account logged in here writes, like one with offers recorded here (the ledger sees those). */
+	private void followLocalPlayers()
+	{
+		if (!local)
+		{
+			return;
+		}
+		for (String a : host.accounts())
+		{
+			if (localPlayers.add(a))
+			{
+				ledger.setWriter(a, true);
+			}
+		}
 	}
 
 	/** Per account: how it syncs here (status). */
@@ -381,7 +425,24 @@ public class SyncV2Engine
 				wanted.add(a);
 			}
 		}
-		wanted.addAll(ledger.needsWriter());
+		Set<String> players = host.accounts();
+		Set<String> notMine = new TreeSet<>();
+		for (String a : ledger.needsWriter())
+		{
+			// the guard: work the ledger says waits for a writer, on an account this PC never played (only pulled here),
+			// is its writer's or the site's (beta: a PC that never logged in leased a site-only account and pushed 50k
+			// transactions for it)
+			if (wanted.contains(a) || mayWrite(a, players))
+			{
+				wanted.add(a);
+				notPlayed.remove(a); // played here since (logged in, or an offer recorded)
+			}
+			else
+			{
+				refuseNotPlayed(a, "a lease");
+				notMine.add(a);
+			}
+		}
 		// another osrs.cloud user's account: never leased here, the other accounts sync on (M1). Nothing of it is
 		// synced, so this PC writes its results itself, as without sync.
 		Set<String> foreign = foreign();
@@ -476,17 +537,38 @@ public class SyncV2Engine
 					ledger.dropDerived(e.getKey());
 				}
 			}
+			// nor what an older plugin derived of an account this PC never played (it took that for its own work)
+			for (String a : notMine)
+			{
+				if (!held.containsKey(a) && !unreconciled.contains(a) && !foreignWriters.contains(a))
+				{
+					ledger.dropDerived(a);
+				}
+			}
 		}
 	}
 
+	/** Accounts whose derived lines go up: lease held and pulled, and played on this PC (the guard, see the class). */
 	private Set<String> writerAccounts()
 	{
 		Set<String> out = new TreeSet<>();
+		Set<String> players = null;
 		for (Map.Entry<String, LeaseState> e : leases.entrySet())
 		{
 			if (e.getValue().writer)
 			{
-				out.add(e.getKey());
+				if (players == null)
+				{
+					players = host.accounts();
+				}
+				if (mayWrite(e.getKey(), players))
+				{
+					out.add(e.getKey());
+				}
+				else
+				{
+					refuseNotPlayed(e.getKey(), "a push");
+				}
 			}
 		}
 		return out;
@@ -615,8 +697,13 @@ public class SyncV2Engine
 			return;
 		}
 		local = on;
-		log.info(on ? "sync v2: local mode, this PC writes every account's results until it syncs again"
+		log.info(on ? "sync v2: local mode, this PC writes the results of the accounts it plays until it syncs again"
 			: "sync v2: back online, accounts follow until their leases are settled");
+		localPlayers.clear();
+		if (on)
+		{
+			localPlayers.addAll(host.accounts());
+		}
 		ledger.setWriterAll(on);
 		foreignWriters.clear(); // set again by the next round
 		if (!on)

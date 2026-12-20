@@ -29,8 +29,16 @@ of the account's site lease (`POST lease`, TTL 120 s, renewed every 30 s) once i
   follower's book equals a clean open of the same journal, and equals the writer's.
 - The lease is wanted for accounts played on this PC (`V2Runtime.playedAccounts`), and for accounts that have work
   waiting for a writer. Others are released, and `logout()` releases everything.
+- **Only accounts this PC plays** (`SyncLedger.playedHere`: logged in here, or an offer, a local trade or fill line,
+  in its journal; a 1.x history upgraded here counts) are ever leased or have derived lines pushed. An account whose
+  lines all came from the site or other devices stays a follower whatever the ledger says waits: its writer, or the
+  site matcher for a site-only account, writes its results. `SyncV2Engine` refuses its lease and its push (logged once,
+  `SyncV2Status.notPlayedHere`), and after a complete pull drops what an older plugin derived of it. The answer is kept
+  in `account.json` (section `sync`, `played`; `playedScan` holds how far the journal was read). Beta: a PC that never
+  logged in pulled the user's history, took the lease of a site-only account and pushed 50k transactions for it.
 - **Local mode**: signed out, sync off, an incompatible site, or offline for longer than `LOCAL_AFTER_MS` (one lease
-  TTL): every account is written here, as without sync. When back online, accounts follow until their leases say who
+  TTL): every account this PC plays is written here, as without sync (`LedgerEngine.setSyncWriterAll(true, played)`);
+  one only pulled here stays a follower, and one that gets an offer recorded or a login meanwhile writes from then on. When back online, accounts follow until their leases say who
   writes. Derived lines made meanwhile are pushed if this PC gets the lease. If another device holds it, they are marked
   dead (`JournalLedgerStore.markDead`, kept in `account.json`; reads skip them) and their items recalculated:
   the writer's results arrive with the pull.
@@ -250,6 +258,9 @@ account record without one. The plugin keeps it the same way (`Ledger.withFreeze
   with frozen results (M2); a 1.x file after the account came from the site (M2). Second review: a moved 1.x result
   meeting a 2.0 sale (`movedLegacyResultMeetsA2xSale`) and a reconcile against a cut-short first upload
   (`reconcileAgainstAPartialFirstUpload`), both ending with the same profit on every PC and the site (N1).
+  `aPcNeverLeasesAnAccountItNeverPlayed`: a fresh PC offline for long, then pulling a history left without its results,
+  local mode again, a reconnect and a restart, never leases nor pushes for that account, while the account it played
+  offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
   `SYNC_V2_PULL_CORPUS=<name>` picks the large pull's corpus; `-PtestHeap=10g` raises the test heap for Novitas.

@@ -92,7 +92,15 @@ public class SyncV2EngineTest
 		final List<String> applied = new ArrayList<>();
 		final Set<String> needs = new TreeSet<>();
 		final Set<String> unreconciled = new TreeSet<>();
+		/** Accounts this PC never played (only pulled here). */
+		final Set<String> notPlayed = new TreeSet<>();
 		int resends;
+
+		@Override
+		public boolean playedHere(String account)
+		{
+			return !notPlayed.contains(account);
+		}
 
 		@Override
 		public Set<String> unreconciled()
@@ -364,6 +372,76 @@ public class SyncV2EngineTest
 		e2.tick();
 		assertFalse(e2.isWriter("1"));
 		assertEquals(Collections.singletonList("drop 1"), follower.calls);
+	}
+
+	/**
+	 * The guard: work the ledger says waits for a writer on an account this PC never played (its history only pulled
+	 * here) asks for no lease, pushes nothing derived, and is counted; what an older plugin derived of it is dropped after
+	 * a complete pull. Local mode doesn't make it a writer either; an account logged in here is one.
+	 */
+	@Test
+	public void neverLeasesAnAccountThisPcNeverPlayed()
+	{
+		Host host = new Host();
+		host.accounts.add("1");
+		Stub stub = new Stub();
+		List<String> asked = new ArrayList<>();
+		SyncTransport recording = new SyncTransport()
+		{
+			@Override
+			public SyncWire.Hello hello(Long since) throws IOException
+			{
+				return stub.hello(since);
+			}
+
+			@Override
+			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+				throws IOException, SyncException
+			{
+				if (!release)
+				{
+					asked.add(accountId);
+				}
+				return stub.lease(game, accountId, deviceId, release);
+			}
+
+			@Override
+			public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+			{
+				return stub.push(game, deviceId, since, records);
+			}
+
+			@Override
+			public SyncWire.PullPage pull(String game, long since, int limit)
+			{
+				return stub.pull(game, since, limit);
+			}
+		};
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("1");
+		ledger.canApply.add("site");
+		ledger.needs.add("site");
+		ledger.notPlayed.add("site");
+		SyncV2Engine engine = new SyncV2Engine(recording, ledger, host, clock::get, new Random(1));
+		SyncV2Status s = null;
+		for (int i = 0; i < 3; i++)
+		{
+			engine.requestSync();
+			s = engine.tick();
+			clock.addAndGet(60_000);
+		}
+		assertEquals("only the account logged in here is leased", Collections.singleton("1"), new TreeSet<>(asked));
+		assertFalse(engine.isWriter("site"));
+		assertFalse(ledger.calls.contains("writer site true"));
+		assertTrue("what was derived of it here goes no further", ledger.calls.contains("drop site"));
+		assertEquals("counted in the status", 1, s.getNotPlayedHere());
+
+		// local mode: the account logged in here writes, the pulled one doesn't
+		host.enabled = false;
+		engine.tick();
+		assertTrue(engine.isLocal());
+		assertTrue(engine.isWriter("1"));
+		assertFalse("local mode doesn't write an account this PC never played", engine.isWriter("site"));
 	}
 
 	/** M3: an account whose pulled records are held (not upgraded here yet) never becomes the writer. */

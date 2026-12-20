@@ -264,6 +264,8 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	private volatile boolean syncFollow;
 	private final Set<String> syncWriters = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** Ledger thread: local mode ({@link #setSyncWriterAll}): an account gets to write once an offer is recorded here. */
+	private boolean localWriters;
 	/** Ledger thread: per follower account, items whose derivation differs from what is stored (work for a writer). */
 	private final Map<String, Set<Integer>> waitingItems = new HashMap<>();
 	/** Ledger thread: follower accounts with an account-wide change waiting (a policy, a freeze): rebuilt whole. */
@@ -335,23 +337,46 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
-	/** Every account is a writer (sync can't reach the site for long: this PC writes on its own, see docs/v2/sync.md). */
+	/** Every account is a writer (tests: see {@link #setSyncWriterAll(boolean, Collection)}). */
 	public CompletableFuture<List<StoredRecord>> setSyncWriterAll(boolean writer)
+	{
+		return setSyncWriterAll(writer, null);
+	}
+
+	/**
+	 * Local mode (sync can't reach the site for long: this PC writes on its own, see docs/v2/sync.md): the accounts this
+	 * PC plays ({@code played}: logged in here, or offers recorded here; null: every account) write their results. The
+	 * others stay followers: their history came from the site or another device, whose writer (or the site matcher)
+	 * writes their results; what this PC derives of them only shows. One that gets an offer recorded here meanwhile writes
+	 * from then on ({@link #journal}). Off: every account follows again.
+	 */
+	public CompletableFuture<List<StoredRecord>> setSyncWriterAll(boolean writer, Collection<String> played)
 	{
 		return run(() -> {
 			settledAll();
 			List<StoredRecord> out = new ArrayList<>();
 			if (!writer)
 			{
+				localWriters = false;
 				syncWriters.clear();
 				return out;
 			}
-			syncWriters.addAll(accounts);
+			localWriters = true;
+			for (String a : accounts)
+			{
+				if (played == null || played.contains(a))
+				{
+					syncWriters.add(a);
+				}
+			}
 			Set<String> waiting = new TreeSet<>(waitingItems.keySet());
 			waiting.addAll(waitingWide);
 			for (String a : waiting)
 			{
-				out.addAll(settleWaiting(a));
+				if (syncWriters.contains(a))
+				{
+					out.addAll(settleWaiting(a));
+				}
 			}
 			publish();
 			return out;
@@ -2474,6 +2499,11 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		if (syncFollow && !journalingRemote)
 		{
+			if (localWriters && !syncWriters.contains(account) && recordsOffer(lines))
+			{
+				// local mode: an offer recorded here makes this PC play the account; it writes it like any it plays
+				syncWriters.add(account);
+			}
 			lines = heldBack(account, lines);
 			if (lines.isEmpty())
 			{
@@ -2498,6 +2528,19 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		dirty.add(account);
 		return done;
+	}
+
+	/** Whether a batch journaled here records an offer (a trade or a fill: the account is played on this PC). */
+	private static boolean recordsOffer(List<StoredRecord> lines)
+	{
+		for (StoredRecord s : lines)
+		{
+			if (s.getRecord() instanceof TradeRecord || s.getRecord() instanceof FillRecord)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

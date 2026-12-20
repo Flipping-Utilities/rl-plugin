@@ -97,6 +97,13 @@ public final class LedgerSync implements SyncLedger
 	static final String REGISTERED = "registered";
 	/** The first complete pull of the account was compared with this PC's own upgrade ({@link #reconcile}). */
 	static final String RECONCILED = "reconciled";
+	/**
+	 * This PC plays the account (logged in here, or an offer recorded here): only then may it hold the account's lease
+	 * and push its results ({@link #playedHere}). Set once, never cleared.
+	 */
+	static final String PLAYED = "played";
+	/** Per month, how far the journal was read for an offer recorded here (an account not played here yet). */
+	static final String PLAYED_SCAN = "playedScan";
 	/** Counts of what reconcile and refusals dropped (status, support). */
 	static final String MERGE = "merge";
 	/** Retries of a rejected line: after 30 s, then doubling up to an hour. */
@@ -130,6 +137,8 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> foreign = ConcurrentHashMap.newKeySet();
 	/** Accounts not reconciled yet (they wait for a complete pull). */
 	private final Set<String> unreconciled = ConcurrentHashMap.newKeySet();
+	/** Accounts this PC plays ({@link #playedHere}; only ever added). */
+	private final Set<String> played = ConcurrentHashMap.newKeySet();
 	/** Accounts whose repairs stopped ({@link #REPAIR_MAX}): refused results stay refused (status). */
 	private final Set<String> repairsStopped = ConcurrentHashMap.newKeySet();
 	private volatile long adopted;
@@ -2134,8 +2143,117 @@ public final class LedgerSync implements SyncLedger
 		if (!value)
 		{
 			writer.clear();
+			runtime.engine().setSyncWriterAll(false).join();
+			return;
 		}
-		runtime.engine().setSyncWriterAll(value).join();
+		// only the accounts this PC plays: a pulled history is written by its own writer (or the site), offline too
+		Set<String> mine = new TreeSet<>();
+		for (String hash : runtime.read(runtime::upgradedAccounts).join())
+		{
+			if (playedHere(hash))
+			{
+				mine.add(hash);
+			}
+		}
+		runtime.engine().setSyncWriterAll(true, mine).join();
+	}
+
+	/**
+	 * Whether this PC plays the account: logged in here, or an offer (a trade or a fill) recorded in its journal by this
+	 * PC (a 1.x history upgraded here counts). An account whose lines all came from the site or other devices is never
+	 * leased nor written here: its writer, or the site for a site-only account, writes its results (beta: a PC that never
+	 * logged in took the lease of an account it had only pulled, and pushed 50k transactions the site refused). The answer
+	 * is kept in the account's sync state once true; until then each call reads only what was journaled since the last.
+	 * Sync thread.
+	 */
+	@Override
+	public boolean playedHere(String account)
+	{
+		if (played.contains(account))
+		{
+			return true;
+		}
+		Map<YearMonth, Long> upTo = new HashMap<>();
+		boolean[] found = {false};
+		sliced(() ->
+		{
+			AccountRuntime a = runtime.accountRuntime(account);
+			if (a == null)
+			{
+				return false;
+			}
+			JsonObject section = a.store.state().section(SECTION);
+			if ((section.has(PLAYED) && section.get(PLAYED).getAsBoolean()) || runtime.playedAccounts().contains(account))
+			{
+				found[0] = true;
+				markPlayed(a, section);
+				return false;
+			}
+			long deadline = deadline();
+			JsonObject scanned = cursors(section, PLAYED_SCAN);
+			Set<Long> dead = runtime.ledgerStore().dead(account);
+			boolean[] progressed = {false};
+			for (YearMonth m : a.store.months())
+			{
+				long from = upTo.containsKey(m) ? upTo.get(m) : cursorOf(scanned, m);
+				long end = a.store.monthEnd(m);
+				if (end <= from)
+				{
+					continue;
+				}
+				long[] stoppedAt = {-1};
+				a.store.scanMonthFrom(m, from, en ->
+				{
+					long p = en.getPosition();
+					if (progressed[0] && System.nanoTime() > deadline)
+					{
+						stoppedAt[0] = JournalLines.offsetOf(p);
+						throw AccountStore.StopScan.INSTANCE;
+					}
+					progressed[0] = true;
+					LedgerRecord r = en.getRecord();
+					if (!en.isRemote() && !dead.contains(p) && (r instanceof TradeRecord || r instanceof FillRecord))
+					{
+						found[0] = true;
+						throw AccountStore.StopScan.INSTANCE;
+					}
+				});
+				if (found[0])
+				{
+					markPlayed(a, section);
+					return false;
+				}
+				if (stoppedAt[0] >= 0)
+				{
+					upTo.put(m, stoppedAt[0]);
+					return true;
+				}
+				upTo.put(m, end);
+			}
+			// nothing of this PC's: read up to here, the next call goes on from there
+			upTo.forEach((m, at) -> scanned.addProperty(m.toString(), at));
+			if (!upTo.isEmpty() && a.store.holdsLease() && !a.store.isReadOnly())
+			{
+				a.store.saveState();
+			}
+			return false;
+		});
+		return found[0];
+	}
+
+	/** Ledger thread. */
+	private void markPlayed(AccountRuntime a, JsonObject section) throws IOException
+	{
+		played.add(a.hash);
+		if (!section.has(PLAYED) || !section.get(PLAYED).getAsBoolean())
+		{
+			section.addProperty(PLAYED, true);
+			section.remove(PLAYED_SCAN);
+			if (a.store.holdsLease() && !a.store.isReadOnly())
+			{
+				a.store.saveState();
+			}
+		}
 	}
 
 	public boolean isWriter(String account)
