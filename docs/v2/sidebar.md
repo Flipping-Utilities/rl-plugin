@@ -199,16 +199,16 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 
   | Series | Colour | Mark |
   |---|---|---|
-  | sell price (instant buy, the high line) | light grey-white #dcdcdc | solid line |
-  | buy price (instant sell, the low line) | violet #a98bff | solid line |
+  | sell price (instant buy, the high line) | green #00c800 | solid line |
+  | buy price (instant sell, the low line) | red #c80000 | solid line |
   | break-even | pink #ff8fc8 | dashed line |
   | your average cost (in-game) | warm grey | dashed line |
   | your offer (in-game) | cyan | dashed line |
   | you bought / you sold | white with a black outline | ▲ / ▼ triangle (the shape is the side) |
-  | volume | grey (buys) / violet (sells), translucent | bars |
+  | volume | green (buys) / red (sells), translucent | bars |
 
-  Green and red stay for money, orange for the selection and amber for warnings, so a price line can't read as a
-  gain, a loss or "selected". Changed after the iteration-3 review (green/red price lines and orange "you sold" dots).
+  The price lines and volume keep the familiar green/red (owner's call, as on the wiki and in 1.x): the one place
+  green/red is not money. Orange stays for the selection and amber for warnings; fills are white triangles.
 - **Disabled controls.** A disabled button has no fill, a faint outline and faint text, whatever its style, with the
   reason next to it or in its tooltip; a primary is disabled until its choice is made (Move to… Apply). An option
   that isn't offered stays in its radio list as a disabled radio with its reason ("Used up (not offered)").

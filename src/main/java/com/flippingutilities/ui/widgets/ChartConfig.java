@@ -72,10 +72,10 @@ public final class ChartConfig {
     private final int volumeBarPitch = 3;
 
     @Builder.Default
-    private final Color volumeBuyColor = new Color(0xdc, 0xdc, 0xdc, 90);
+    private final Color volumeBuyColor = new Color(0, 200, 0, 110);
 
     @Builder.Default
-    private final Color volumeSellColor = new Color(0xa9, 0x8b, 0xff, 110);
+    private final Color volumeSellColor = new Color(200, 0, 0, 110);
 
     /** Hatch the stretches of the time axis with no price data (before the first / after the last point). */
     @Builder.Default

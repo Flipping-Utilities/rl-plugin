@@ -24,14 +24,13 @@ public class CustomColors {
     public static final Color CHART_BACKGROUND = new Color(0, 0, 0, 180);
     public static final Color CHART_GRID = new Color(50, 50, 50, 200);
     public static final Color CHART_FILL = new Color(80, 80, 80, 100);
-    // Price series (docs/v2/sidebar.md, "Chart series"): never green/red (those mean a gain or a loss), never the
-    // selection orange or the attention amber. Sell price (instant buy, the high line): light grey-white; buy price
-    // (instant sell, the low line): violet.
-    public static final Color CHART_INSTABUY = new Color(0xdc, 0xdc, 0xdc);
-    public static final Color CHART_INSTASELL = new Color(0xa9, 0x8b, 0xff);
+    // Price series (docs/v2/sidebar.md, "Chart series"): the familiar green sell price (instant buy, the high line) and
+    // red buy price (instant sell, the low line), as on the wiki and in 1.x. The chart exception to the money colours.
+    public static final Color CHART_INSTABUY = new Color(0, 200, 0);
+    public static final Color CHART_INSTASELL = new Color(200, 0, 0);
     // Text is a bit brighter than line for readability
-    public static final Color CHART_INSTABUY_TEXT = new Color(0xf0, 0xf0, 0xf0);
-    public static final Color CHART_INSTASELL_TEXT = new Color(0xc4, 0xae, 0xff);
+    public static final Color CHART_INSTABUY_TEXT = new Color(0, 220, 100);
+    public static final Color CHART_INSTASELL_TEXT = new Color(255, 80, 80);
     /** Break-even (dashed): pink, a chart-only hue, so it is never read as a warning or the selection. */
     public static final Color CHART_BREAK_EVEN = new Color(0xff, 0x8f, 0xc8);
     /** Your fills: neutral white triangles (up = you bought, down = you sold), the shape carries the side. */
