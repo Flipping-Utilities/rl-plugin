@@ -11,6 +11,7 @@ import com.flippingutilities.v2.data.DataModel.V1File;
 import com.flippingutilities.v2.data.DataPeriod;
 import com.flippingutilities.v2.data.HistoryCsv;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.io.BufferedWriter;
@@ -42,7 +43,9 @@ import net.runelite.client.util.LinkBrowser;
  * header's gear.
  *
  * <p>Interaction rules from the UX direction: no confirm dialog except account deletion (which offers an export
- * first); results show as a toast line at the top; long work runs on {@code background}, never the EDT.
+ * first); results show in the sidebar's toast, pinned to the bottom; long work runs on {@code background}, never the EDT.
+ * Each section is a card that folds: its header always shows the section's status ("Upgrade to 2.0 · waiting for
+ * your OK"), and only sections that need attention start open.
  */
 @Slf4j
 public class DataScreen extends JPanel
@@ -67,6 +70,9 @@ public class DataScreen extends JPanel
 	private GroupPreview pendingPreview;
 	private String pendingGroup;
 	private boolean busy;
+	/** Sections the user opened or closed, by title; the rest follow {@link #needsAttention}. */
+	private final java.util.Map<String, Boolean> open = new java.util.HashMap<>();
+	private final com.flippingutilities.v2.ui.components.Toast toastView = new com.flippingutilities.v2.ui.components.Toast();
 
 	/**
 	 * @param onBack shows a "< Back" header when not null
@@ -104,6 +110,7 @@ public class DataScreen extends JPanel
 				selected = (Account) item;
 				pendingPreview = null;
 				toast = null;
+				toastView.hideToast();
 				rebuildContent();
 			}
 		});
@@ -116,6 +123,11 @@ public class DataScreen extends JPanel
 		scroll.setBorder(null);
 		scroll.getVerticalScrollBar().setUnitIncrement(16);
 		add(scroll, BorderLayout.CENTER);
+		JPanel toastHolder = new JPanel(new BorderLayout());
+		toastHolder.setBackground(DataUi.BG);
+		toastHolder.setBorder(new EmptyBorder(0, DataUi.PAD, DataUi.PAD, DataUi.PAD));
+		toastHolder.add(toastView, BorderLayout.CENTER);
+		add(toastHolder, BorderLayout.SOUTH);
 		rebuild();
 	}
 
@@ -172,12 +184,9 @@ public class DataScreen extends JPanel
 		}
 		accountBox.setPreferredSize(new Dimension(DataUi.WIDTH - 2 * DataUi.PAD, 24));
 		content.add(DataUi.fill(accountBox));
-		if (toast != null)
+		if (toast != null && !toast.equals(toastView.isVisible() ? toastView.text() : null))
 		{
-			content.add(DataUi.gap(4));
-			JPanel t = DataUi.card(toastError ? DataUi.WARN_BG : DataUi.TOAST_BG, toastError ? DataUi.WARN_EDGE : DataUi.PRIMARY_EDGE);
-			t.add(DataUi.text(toast, DataUi.TEXT, INNER));
-			content.add(DataUi.fill(t));
+			toastView.show(toast, !toastError, null);
 		}
 		content.add(upgrade());
 		content.add(v1File());
@@ -199,9 +208,26 @@ public class DataScreen extends JPanel
 
 	private JPanel block(String title, JPanel card)
 	{
+		return block(title, null, DataUi.LIGHT, false, card);
+	}
+
+	/**
+	 * A folding section: "Title · status ›". Starts open when {@code attention} (something to decide or a problem), and
+	 * remembers what the user toggled while the screen lives.
+	 */
+	private JPanel block(String title, String status, Color statusColor, boolean attention, JPanel card)
+	{
+		boolean isOpen = open.getOrDefault(title, attention);
 		JPanel p = DataUi.stack(null);
-		p.add(DataUi.section(title));
-		p.add(DataUi.fill(card));
+		p.add(DataUi.foldHeader(title, status, statusColor, isOpen, () ->
+		{
+			open.put(title, !isOpen);
+			rebuildContent();
+		}));
+		if (isOpen)
+		{
+			p.add(DataUi.fill(card));
+		}
 		return DataUi.left(p);
 	}
 
@@ -246,7 +272,37 @@ public class DataScreen extends JPanel
 		card.add(DataUi.button("Redo setup…", DataUi.Style.NORMAL)
 			.disabled(m.canRedo ? null : "Available once this account has been upgraded")
 			.onClick(() -> run(() -> model.redoSetup(selected), null)));
-		return block("Upgrade to 2.0", card);
+		String status;
+		Color color;
+		switch (m.state)
+		{
+			case WAITING_FOR_CONFIRMATION:
+				status = "waiting for your OK";
+				color = DataUi.YELLOW;
+				break;
+			case CONFIRMED:
+				status = "done";
+				color = DataUi.GREEN;
+				break;
+			case IN_PROGRESS:
+				status = "building…";
+				color = DataUi.YELLOW;
+				break;
+			case NEEDS_SETUP:
+				status = "ready to set up";
+				color = DataUi.YELLOW;
+				break;
+			case FAILED:
+				status = "couldn't finish";
+				color = DataUi.RED;
+				break;
+			default:
+				status = "not yet";
+				color = DataUi.LIGHT;
+		}
+		boolean attention = m.state == Migration.State.WAITING_FOR_CONFIRMATION || m.state == Migration.State.NEEDS_SETUP
+			|| m.state == Migration.State.FAILED;
+		return block("Upgrade to 2.0", status, color, attention, card);
 	}
 
 	private JPanel v1File()
@@ -280,7 +336,8 @@ public class DataScreen extends JPanel
 		{
 			card.add(DataUi.kv("Last saved", day(f.lastWritten), DataUi.LIGHT));
 		}
-		return block("Old file", card);
+		String status = f.state == V1File.State.DUAL_WRITE ? "kept up to date" : f.state == V1File.State.STOPPED ? "no longer written" : "in use";
+		return block("Old file", status, f.state == V1File.State.STOPPED ? DataUi.LIGHT : DataUi.GREEN, false, card);
 	}
 
 	private JPanel groups()
@@ -303,6 +360,19 @@ public class DataScreen extends JPanel
 			{
 				current = g.id;
 				box.setSelectedIndex(box.getItemCount() - 1);
+			}
+		}
+		if (pendingPreview != null)
+		{
+			// show the choice being previewed, not the saved one, so the combo and the preview agree
+			for (int i = 0; i < box.getItemCount(); i++)
+			{
+				Object it = box.getItemAt(i);
+				String id = it instanceof GroupItem ? ((GroupItem) it).group.id : null;
+				if (java.util.Objects.equals(id, pendingGroup))
+				{
+					box.setSelectedIndex(i);
+				}
 			}
 		}
 		boolean canChange = !groups.isEmpty();
@@ -337,6 +407,7 @@ public class DataScreen extends JPanel
 		{
 			card.add(DataUi.gap(4));
 			JPanel preview = DataUi.card(DataUi.BANNER_BG, DataUi.BANNER_EDGE);
+			preview.add(DataUi.label("Not applied yet", DataUi.small(), DataUi.YELLOW));
 			preview.add(DataUi.text(pendingPreview.summary, DataUi.TEXT, INNER - 12));
 			if (pendingPreview.available)
 			{
@@ -355,7 +426,19 @@ public class DataScreen extends JPanel
 			}
 			card.add(DataUi.fill(preview));
 		}
-		return block("Account group", card);
+		String groupStatus = "no group";
+		for (Group g : groups)
+		{
+			if (g.memberKeys.contains(selected.key))
+			{
+				groupStatus = g.name + " (" + g.memberKeys.size() + ")";
+			}
+		}
+		if (pendingPreview != null)
+		{
+			groupStatus = "change pending";
+		}
+		return block("Account group", groupStatus, pendingPreview != null ? DataUi.YELLOW : DataUi.LIGHT, pendingPreview != null, card);
 	}
 
 	private String names(Group g)
@@ -401,7 +484,7 @@ public class DataScreen extends JPanel
 			card.add(DataUi.text("Turning a rule off keeps what it already changed; revert that from the item's"
 				+ " Changes list.", DataUi.DIM, INNER));
 		}
-		return block("Standing rules", card);
+		return block("Standing rules", rules.isEmpty() ? "none" : rules.size() == 1 ? "1 rule" : rules.size() + " rules", DataUi.LIGHT, false, card);
 	}
 
 	private JPanel exports()
@@ -479,7 +562,7 @@ public class DataScreen extends JPanel
 			+ " of the account) to send to the developers.", DataUi.LIGHT, INNER));
 		card.add(DataUi.gap(3));
 		card.add(DataUi.button("Export my history…", DataUi.Style.NORMAL).onClick(this::exportAnonymised));
-		return block("Export & backup", card);
+		return block("Export & backup", "CSV, backup", DataUi.LIGHT, false, card);
 	}
 
 	private JPanel delete()
@@ -493,7 +576,7 @@ public class DataScreen extends JPanel
 		{
 			card.add(DataUi.text(why, DataUi.DIM, INNER));
 		}
-		return block("Delete account", card);
+		return block("Delete account", why == null ? null : "not available", DataUi.LIGHT, false, card);
 	}
 
 	private JPanel about()
@@ -509,7 +592,7 @@ public class DataScreen extends JPanel
 		card.add(DataUi.left(links));
 		card.add(DataUi.gap(3));
 		card.add(DataUi.text("Settings are in RuneLite's configuration panel, under Flipping Utilities.", DataUi.DIM, INNER));
-		return block("About", card);
+		return block("About", model.buildLabel(), DataUi.LIGHT, false, card);
 	}
 
 	// ------------------------------------------------------------------ actions
@@ -722,6 +805,16 @@ public class DataScreen extends JPanel
 		{
 			return group.name;
 		}
+	}
+
+	/** For renders: opens every section. */
+	void openAllForPreview()
+	{
+		for (String t : new String[]{"Upgrade to 2.0", "Old file", "Account group", "Standing rules", "Export & backup", "Delete account", "About"})
+		{
+			open.put(t, true);
+		}
+		rebuildContent();
 	}
 
 	/** For renders and tests: shows a toast as if an action had finished. */

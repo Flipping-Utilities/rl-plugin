@@ -38,7 +38,8 @@ final class DataUi
 	static final Color HOVER = ColorScheme.DARKER_GRAY_HOVER_COLOR; // #3c3c3c
 	static final Color LIGHT = ColorScheme.LIGHT_GRAY_COLOR;        // #a5a5a5
 	static final Color TEXT = new Color(0xdc, 0xdc, 0xdc);
-	static final Color DIM = new Color(0x7a, 0x7a, 0x7a);
+	/** Passes WCAG AA (4.5:1) for small text on BG and CARD, like the sidebar's Theme.DIM. */
+	static final Color DIM = new Color(0x90, 0x90, 0x90);
 	static final Color GREEN = ColorScheme.GRAND_EXCHANGE_PRICE;    // #6ee16e
 	static final Color YELLOW = ColorScheme.GRAND_EXCHANGE_ALCH;    // #f0cf7b
 	static final Color RED = new Color(0xff, 0x63, 0x47);
@@ -124,6 +125,8 @@ final class DataUi
 	/** Word-wrapped text with a known width: exact height in any layout, no HTML. */
 	static final class WrapText extends JComponent
 	{
+		/** About 1.25x line height with the RuneScape small font, as in the sidebar. */
+		private static final int LINE_GAP = 1;
 		private final java.util.List<String> lines = new java.util.ArrayList<>();
 		private final int width;
 
@@ -162,7 +165,7 @@ final class DataUi
 		public Dimension getPreferredSize()
 		{
 			FontMetrics fm = getFontMetrics(getFont());
-			return new Dimension(width, lines.size() * (fm.getHeight() - 2) + 2);
+			return new Dimension(width, lines.size() * (fm.getHeight() + LINE_GAP) + 2 - LINE_GAP);
 		}
 
 		@Override
@@ -183,7 +186,7 @@ final class DataUi
 			for (String l : lines)
 			{
 				g.drawString(l, 0, y);
-				y += fm.getHeight() - 2;
+				y += fm.getHeight() + LINE_GAP;
 			}
 			g.dispose();
 		}
@@ -214,6 +217,57 @@ final class DataUi
 		p.add(rule, BorderLayout.CENTER);
 		p.setBorder(new EmptyBorder(8, 0, 3, 0));
 		return fill(p);
+	}
+
+	/**
+	 * A folding section header: "Title  status  ›" on one line, the whole row clickable; the chevron points down when
+	 * the section is open. The status is the section's state in one or two words.
+	 */
+	static JComponent foldHeader(String title, String status, Color statusColor, boolean open, Runnable toggle)
+	{
+		JPanel p = new JPanel(new BorderLayout(6, 0));
+		p.setOpaque(true);
+		p.setBackground(CARD);
+		p.setBorder(new EmptyBorder(5, PAD, 5, PAD));
+		p.add(label(title, regular(), TEXT), BorderLayout.WEST);
+		JPanel east = new JPanel(new BorderLayout(5, 0));
+		east.setOpaque(false);
+		if (status != null)
+		{
+			JLabel st = label(status, small(), statusColor);
+			st.setHorizontalAlignment(JLabel.RIGHT);
+			east.add(st, BorderLayout.CENTER);
+		}
+		east.add(new JLabel((open ? com.flippingutilities.v2.ui.components.Glyph.CHEVRON_DOWN
+			: com.flippingutilities.v2.ui.components.Glyph.CHEVRON_RIGHT).icon(9, LIGHT)), BorderLayout.EAST);
+		p.add(east, BorderLayout.EAST);
+		p.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+		p.setToolTipText(open ? "Hide" : "Show");
+		p.addMouseListener(new java.awt.event.MouseAdapter()
+		{
+			@Override
+			public void mouseEntered(java.awt.event.MouseEvent e)
+			{
+				p.setBackground(HOVER);
+			}
+
+			@Override
+			public void mouseExited(java.awt.event.MouseEvent e)
+			{
+				p.setBackground(CARD);
+			}
+
+			@Override
+			public void mouseReleased(java.awt.event.MouseEvent e)
+			{
+				toggle.run();
+			}
+		});
+		JPanel wrap = new JPanel(new BorderLayout());
+		wrap.setOpaque(false);
+		wrap.setBorder(new EmptyBorder(6, 0, open ? 1 : 0, 0));
+		wrap.add(p, BorderLayout.CENTER);
+		return fill(wrap);
 	}
 
 	/** A card (rl.css .card): dark block, 5/6 px padding. */
@@ -375,7 +429,7 @@ final class DataUi
 				if (!on)
 				{
 					bg = CARD;
-					edge = RULE;
+					edge = style == Style.WARN ? WARN_EDGE : RULE;
 					fg = DIM;
 				}
 				else if (hover)
