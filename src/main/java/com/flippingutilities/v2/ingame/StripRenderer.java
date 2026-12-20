@@ -25,7 +25,8 @@ public final class StripRenderer
 	static final Color CHIP_SELECTED = new Color(0xFF, 0xB8, 0x3F);
 	static final Color LABEL = new Color(0xFF, 0x98, 0x1F);
 	static final Color VALUE = Color.WHITE;
-	static final Color DISABLED = new Color(0x80, 0x78, 0x6E);
+	/** Disabled chips: still 4.5:1 on CHIP_BG, so "no data" is readable. */
+	static final Color DISABLED = new Color(0xA0, 0x98, 0x88);
 	static final Color BADGE_BG = new Color(0xD8, 0xD0, 0xC0);
 	static final Color BADGE_TEXT = Color.BLACK;
 	public static final Color PROFIT = new Color(0x2E, 0xD0, 0x3C);
@@ -79,6 +80,17 @@ public final class StripRenderer
 			FontMetrics fm = g.getFontMetrics();
 			int baseline = r.y + (r.height + fm.getAscent()) / 2 - 1;
 			int x = r.x;
+			if (outcome != null && placement.getMarket() == null)
+			{
+				// panel: the outcome shares the game's total-price bar; give it its own plate, right-aligned, so it
+				// reads as a separate box well clear of the game's total
+				int w = Math.min(r.width, outcomeWidth(fm, outcome));
+				x = r.x + r.width - w;
+				g.setColor(PANEL_BG);
+				g.fillRect(x - 4, r.y, w + 6, r.height);
+				g.setColor(CHIP_BORDER);
+				g.drawRect(x - 4, r.y, w + 5, r.height - 1);
+			}
 			if (outcome != null)
 			{
 				x = drawOutcome(g, outcome, x, baseline, r.x + r.width);
@@ -93,6 +105,20 @@ public final class StripRenderer
 				}
 			}
 		}
+	}
+
+	static int outcomeWidth(FontMetrics fm, ChipResolver.Outcome o)
+	{
+		int w = fm.stringWidth(o.getLead());
+		if (o.getAmount() != null)
+		{
+			w += fm.stringWidth(" = ") + fm.stringWidth(o.getAmount());
+		}
+		if (o.getTail() != null)
+		{
+			w += fm.stringWidth(o.getTail());
+		}
+		return w;
 	}
 
 	static int drawOutcome(Graphics2D g, ChipResolver.Outcome o, int x, int baseline, int maxX)
@@ -131,13 +157,27 @@ public final class StripRenderer
 
 		g.setFont(labelFont);
 		FontMetrics lfm = g.getFontMetrics();
-		shadowText(g, fit(lfm, chip.getLabel(), r.width - 8), r.x + 4, r.y + lfm.getAscent() + 1, enabled ? LABEL : DISABLED);
+		String label = fit(lfm, chip.getLabel(), r.width - 8);
+		int lx = r.x + 4;
+		int lb = r.y + lfm.getAscent() + 1;
+		shadowText(g, label, lx, lb, enabled ? LABEL : DISABLED);
+		// a hotkey whose letter is in the label is shown as that letter underlined (a mnemonic), not a badge
+		int mnemonic = mnemonicIndex(label, chip.getHotkey());
+		if (mnemonic >= 0)
+		{
+			int ux = lx + lfm.stringWidth(label.substring(0, mnemonic));
+			int uw = lfm.charWidth(label.charAt(mnemonic));
+			g.setColor(Color.BLACK);
+			g.fillRect(ux + 1, lb + 3, uw, 1);
+			g.setColor(enabled ? LABEL : DISABLED);
+			g.fillRect(ux, lb + 2, uw, 1);
+		}
 
 		g.setFont(valueFont);
 		FontMetrics vfm = g.getFontMetrics();
 		int baseline = r.y + r.height - 4;
 		int badgeW = 0;
-		if (chip.getHotkey() != null)
+		if (chip.getHotkey() != null && mnemonic < 0)
 		{
 			String key = chip.getHotkey().label();
 			badgeW = vfm.stringWidth(key) + 5;
@@ -149,6 +189,33 @@ public final class StripRenderer
 			g.drawString(key, bx + 3, baseline);
 		}
 		shadowText(g, fit(vfm, valueText(chip), r.width - 8 - badgeW), r.x + 4, baseline, enabled ? VALUE : DISABLED);
+	}
+
+	/**
+	 * Where a plain single-letter hotkey starts a word of the label ("<u>U</u>ndercut", "Last <u>s</u>ell"), or -1: then
+	 * the key keeps its badge, so a key is never shown both ways or hidden inside a word.
+	 */
+	static int mnemonicIndex(String label, Hotkey key)
+	{
+		if (key == null || key.getModifiers() != 0)
+		{
+			return -1;
+		}
+		String k = key.label();
+		if (k.length() != 1 || !Character.isLetterOrDigit(k.charAt(0)))
+		{
+			return -1;
+		}
+		char c = Character.toLowerCase(k.charAt(0));
+		String l = label.toLowerCase();
+		for (int i = 0; i < l.length(); i++)
+		{
+			if (l.charAt(i) == c && (i == 0 || !Character.isLetterOrDigit(l.charAt(i - 1))))
+			{
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	static String fit(FontMetrics fm, String text, int width)
@@ -174,7 +241,7 @@ public final class StripRenderer
 		return x + g.getFontMetrics().stringWidth(text);
 	}
 
-	/** "O undercut · P wiki · B break-even": the first bound, enabled chips, for the prompt hint. */
+	/** "O undercut · P wiki · B break-even": the first bound, enabled chips, for the prompt hint (keys are always spelled out here). */
 	public static String hints(List<Chip> chips, int max)
 	{
 		StringBuilder sb = new StringBuilder();

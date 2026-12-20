@@ -878,7 +878,7 @@ public class LiveLoop
 				if (config.chatFlipLines())
 				{
 					String hint = sale.getUnmatchedQty() > 0 ? safeHint(sale) : null;
-					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint));
+					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint, Palette.chatbox(client)));
 				}
 				FloatingProfitOverlay f = floatingOverlay;
 				if (config.floatingProfitEnabled() && f != null && sale.getMatchedQty() > 0)

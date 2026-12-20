@@ -78,28 +78,21 @@ public class InGamePreview
 			Rectangle cell = new Rectangle(chat.x + 8 + (i % 3) * 168, chat.y + 30 + (i / 3) * 40, 164, 36);
 			g.setColor(new Color(0xC8, 0xB8, 0x90));
 			g.fillRect(cell.x, cell.y, cell.width, cell.height);
-			g.setColor(new Color(0x80, 0x70, 0x50));
-			g.fillRect(cell.x + 2, cell.y + 2, 32, 32);
+			g.drawImage(com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(names[i]).getImage(), cell.x, cell.y + 2, null);
 			g.setFont(FontManager.getRunescapeFont());
 			Rectangle nb = new Rectangle(cell.x + 38, cell.y + 2, 120, 16);
 			StripRenderer.shadowText(g, names[i], nb.x, nb.y + 13, Color.BLACK);
 			g.setFont(FontManager.getRunescapeSmallFont());
 			FontMetrics fm = g.getFontMetrics();
-			List<SearchLine.Part> parts = SearchLine.parts(snap, ids[i], limits[i], W11Fixtures.NOW);
+			Palette pal = Palette.forBackground(new Color(0xC8, 0xB8, 0x90));
+			List<SearchLine.Part> parts = SearchLine.parts(snap, ids[i], limits[i], W11Fixtures.NOW, pal);
 			int x = nb.x;
 			int maxX = cell.x + cell.width - 3;
 			while (!parts.isEmpty() && x + fm.stringWidth(SearchLine.text(parts)) > maxX)
 			{
 				parts = parts.subList(0, parts.size() - 1);
 			}
-			for (int p = 0; p < parts.size(); p++)
-			{
-				if (p > 0)
-				{
-					x = StripRenderer.shadowText(g, " · ", x, cell.y + 30, StripRenderer.MUTED);
-				}
-				x = StripRenderer.shadowText(g, parts.get(p).getText(), x, cell.y + 30, parts.get(p).getColor());
-			}
+			SearchLine.draw(g, parts, x, cell.y + 30, pal);
 		}
 		g.dispose();
 		return img;
@@ -246,8 +239,7 @@ public class InGamePreview
 			return;
 		}
 		StripRenderer.shadowText(g, v.isBuy() ? "Buy" : "Sell", r.x + 6, r.y + 15, GE_ORANGE);
-		g.setColor(new Color(0x3A, 0x32, 0x2A));
-		g.fillRect(r.x + 6, r.y + 25, 36, 32);
+		g.drawImage(com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(v.getItemName()).getImage(), r.x + 6, r.y + 25, null);
 		g.setFont(FontManager.getRunescapeSmallFont());
 		String[] words = v.getItemName().split(" ", 2);
 		StripRenderer.shadowText(g, words[0], r.x + 47, r.y + 36, GE_TEXT);
@@ -261,8 +253,18 @@ public class InGamePreview
 		double frac = v.getTotalQty() == 0 ? 0 : (double) v.getFilledQty() / v.getTotalQty();
 		g.setColor(v.getPhase() == SlotView.Phase.DONE ? new Color(0x00, 0x80, 0x00) : new Color(0xD8, 0x80, 0x00));
 		g.fillRect(r.x + 8, r.y + 64, (int) ((r.width - 16) * frac), 8);
+		// stand-in for the game's own price text: like the game, it never runs past the slot (small font, then compact)
 		g.setFont(FontManager.getRunescapeFont());
-		center(g, String.format("%,d coins", v.getListedPrice()), r.x, r.y + 89, r.width, GE_ORANGE);
+		String price = String.format("%,d coins", v.getListedPrice());
+		if (g.getFontMetrics().stringWidth(price) > r.width - 8)
+		{
+			g.setFont(FontManager.getRunescapeSmallFont());
+		}
+		if (g.getFontMetrics().stringWidth(price) > r.width - 8)
+		{
+			price = com.flippingutilities.v2.live.LiveFormat.gp(v.getListedPrice()) + " coins";
+		}
+		center(g, price, r.x, r.y + 89, r.width, GE_ORANGE);
 	}
 
 	static BufferedImage slots(LiveSnapshot snap, int hover, boolean armed)
@@ -284,7 +286,7 @@ public class InGamePreview
 			SlotView v = snap.slot(hover);
 			List<SlotTooltipText.Line> lines = SlotTooltipText.lines(v, snap.limit(v.getItemId()), now, IDLE, armed);
 			Rectangle r = rects[hover];
-			tooltip(g, lines, r.x + r.width - 30, r.y + r.height - 20);
+			SlotTooltip.paint(g, SlotTooltip.layout(g, lines, r, new Rectangle(0, 0, img.getWidth(), img.getHeight())));
 		}
 		g.dispose();
 		return img;

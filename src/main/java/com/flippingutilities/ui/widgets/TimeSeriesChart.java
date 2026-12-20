@@ -831,6 +831,9 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             }
             int x = bounds.x + (int) ((double) offset / timeRange.range * bounds.width);
             int y = calculateYPosition(dot.getPrice(), bounds, priceRange);
+            // inset by the marker radius + 2 px so a dot at the plot's edge (your offer, just now) stays whole
+            x = Math.max(bounds.x + 6, Math.min(x, bounds.x + bounds.width - 6));
+            y = Math.max(bounds.y + 6, Math.min(y, bounds.y + bounds.height - 6));
             g2d.setColor(java.awt.Color.BLACK);
             g2d.fillOval(x - 4, y - 4, 8, 8);
             g2d.setColor(dot.isBuy() ? new java.awt.Color(0x2E, 0xC0, 0x3C) : new java.awt.Color(0xFF, 0x98, 0x1F));

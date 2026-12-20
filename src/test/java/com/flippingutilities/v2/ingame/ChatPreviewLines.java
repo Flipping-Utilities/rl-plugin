@@ -14,8 +14,13 @@ final class ChatPreviewLines
 {
 	static final String HIGHLIGHT = "#7F0000";
 	static final String NORMAL = "#000000";
-	static final String GREEN = "#006000";
-	static final String RED = "#C00000";
+	static final String GREEN = hex(Palette.LIGHT.profit);
+	static final String RED = hex(Palette.LIGHT.loss);
+
+	static String hex(java.awt.Color c)
+	{
+		return String.format("#%06X", c.getRGB() & 0xFFFFFF);
+	}
 
 	private ChatPreviewLines()
 	{

@@ -73,6 +73,7 @@ class SlotStatusOverlay extends Overlay implements MouseListener
 			net.runelite.api.Point mp = client.getMouseCanvasPosition();
 			Point mouse = mp == null ? null : new Point(mp.getX(), mp.getY());
 			LiveLoop.Host host = loop.host();
+			SlotTooltip.Layout tip = null;
 
 			for (int i = 0; i < 8; i++)
 			{
@@ -91,8 +92,14 @@ class SlotStatusOverlay extends Overlay implements MouseListener
 				nextItems[i] = v.getItemId();
 				if (mouse != null && r.contains(mouse) && (host == null || !host.quickLookHovered()))
 				{
-					tooltips.add(new Tooltip(tooltipText(SlotTooltipText.lines(v, snap.limit(v.getItemId()), now, idle, armed))));
+					// anchored under the slot, not at the cursor, so it never covers the slot's own Re-price tag
+					tip = SlotTooltip.layout(g, SlotTooltipText.lines(v, snap.limit(v.getItemId()), now, idle, armed), r,
+						new Rectangle(0, 0, client.getCanvasWidth(), client.getCanvasHeight()));
 				}
+			}
+			if (tip != null)
+			{
+				SlotTooltip.paint(g, tip);
 			}
 			return null;
 		}

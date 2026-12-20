@@ -69,6 +69,7 @@ class GeSearchOverlay extends Overlay
 		Shape oldClip = g.getClip();
 		g.setClip(clip);
 		FontMetrics nameFm = g.getFontMetrics(FontManager.getRunescapeFont());
+		Palette pal = Palette.chatbox(client);
 		g.setFont(FontManager.getRunescapeSmallFont());
 		FontMetrics fm = g.getFontMetrics();
 		for (int i = 0; i + 2 < children.length; i += 3)
@@ -102,7 +103,7 @@ class GeSearchOverlay extends Overlay
 				continue;
 			}
 			ItemStats stats = items.getItemStats(itemId);
-			List<SearchLine.Part> parts = SearchLine.parts(snap, itemId, stats == null ? 0 : stats.getGeLimit(), now);
+			List<SearchLine.Part> parts = SearchLine.parts(snap, itemId, stats == null ? 0 : stats.getGeLimit(), now, pal);
 			Rectangle nb = name.getBounds();
 			// under the name when the result has room for a line, else after the name on the same line
 			int textBottom = nb.y + (nb.height + nameFm.getAscent()) / 2 + 1;
@@ -114,14 +115,7 @@ class GeSearchOverlay extends Overlay
 			{
 				parts = parts.subList(0, parts.size() - 1);
 			}
-			for (int p = 0; p < parts.size(); p++)
-			{
-				if (p > 0)
-				{
-					x = StripRenderer.shadowText(g, " · ", x, baseline, StripRenderer.MUTED);
-				}
-				x = StripRenderer.shadowText(g, parts.get(p).getText(), x, baseline, parts.get(p).getColor());
-			}
+			SearchLine.draw(g, parts, x, baseline, pal);
 		}
 		g.setClip(oldClip);
 		return null;

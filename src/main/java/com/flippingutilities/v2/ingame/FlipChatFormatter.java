@@ -81,17 +81,23 @@ public final class FlipChatFormatter
 	/** @param hint W4's guess for a missing buy, or null */
 	public static String flipMessage(String itemName, SaleResult sale, long sessionProfit, String hint)
 	{
+		return flipMessage(itemName, sale, sessionProfit, hint, Palette.LIGHT);
+	}
+
+	/** @param pal the chatbox's palette ({@link Palette#chatbox}): dark green / dark red on beige, bright on transparent */
+	public static String flipMessage(String itemName, SaleResult sale, long sessionProfit, String hint, Palette pal)
+	{
 		ChatMessageBuilder b = new ChatMessageBuilder()
 			.append(ChatColorType.HIGHLIGHT).append(PREFIX)
 			.append(ChatColorType.NORMAL).append(itemName + " ×" + LiveFormat.exact(sale.totalQty()) + " ");
 		if (sale.getMatchedQty() == 0)
 		{
 			b.append("sold " + LiveFormat.gp(sale.getUnmatchedRevenue()) + " · ")
-				.append(java.awt.Color.RED, "missing buy")
+				.append(pal.loss, "missing buy")
 				.append(ChatColorType.NORMAL).append(", " + (hint == null ? "" : hint + ", ") + "fix it in the sidebar");
 			return b.build();
 		}
-		b.append(sale.getProfit() >= 0 ? new java.awt.Color(0x00, 0x80, 0x00) : java.awt.Color.RED, LiveFormat.signedExact(sale.getProfit()))
+		b.append(sale.getProfit() >= 0 ? pal.profit : pal.loss, LiveFormat.signedExact(sale.getProfit()))
 			.append(ChatColorType.NORMAL);
 		String rest = flipText(itemName, sale, sessionProfit);
 		int cut = rest.indexOf(LiveFormat.signedExact(sale.getProfit())) + LiveFormat.signedExact(sale.getProfit()).length();
