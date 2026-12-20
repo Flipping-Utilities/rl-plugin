@@ -12,6 +12,7 @@ import com.flippingutilities.v2.ui.components.RadioCard;
 import com.flippingutilities.v2.ui.components.SectionHeader;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Stack;
+import com.flippingutilities.v2.ui.components.Stepper;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
@@ -261,11 +262,12 @@ public final class MigrationWizard extends JPanel
 		{
 			mode = p.recommendRecalc() ? MigrationMode.RECALC : MigrationMode.HYBRID;
 		}
+		body.add(new Txt(Theme.bold(), Theme.TEXT).text("Set up 2.0" + (s.getDisplayName() == null ? "" : UiFormat.DOT + s.getDisplayName())));
 		boolean carry = mode != MigrationMode.RECALC && !p.getUnsold().isEmpty();
-		int steps = carry ? 3 : 2;
 		if (step == STEP_CHOOSE)
 		{
-			body.add(header("Set up ledger" + UiFormat.DOT + "1 of " + steps));
+			body.add(stepper(1, carry));
+			body.add(header("How should 2.0 treat your past?"));
 			body.add(WrapText.small(s.getDisplayName() + ": " + UiFormat.qty(p.getOrders()) + " orders. Stats below are still v1.", Theme.LIGHT));
 			body.add(choice(MigrationMode.HYBRID, "Keep past, new from now",
 				"Profit before today stays exactly as v1 shows it (marked \"v1\"). New rules from today on.", !p.recommendRecalc()));
@@ -276,19 +278,20 @@ public final class MigrationWizard extends JPanel
 			Stack note = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
 			note.add(WrapText.small("Your v1 file is never changed by this. You can redo this choice later (Settings › Data).", Theme.TEXT));
 			body.add(note);
-			body.add(Ui.buttons(FlatButton.primary("Preview", () -> go(STEP_PREVIEW)), FlatButton.ghost("Later", () ->
+			body.add(footer(FlatButton.ghost("Later", () ->
 			{
 				java.awt.Window w = javax.swing.SwingUtilities.getWindowAncestor(this);
 				if (w != null)
 				{
 					w.setVisible(false);
 				}
-			})));
+			}), FlatButton.primary("Preview", () -> go(STEP_PREVIEW))));
 			return;
 		}
 		if (step == STEP_PREVIEW)
 		{
-			body.add(header("Preview" + UiFormat.DOT + "2 of " + steps));
+			body.add(stepper(2, carry));
+			body.add(header("What changes"));
 			if (oldStock == OldStock.Answer.USED && p.getOldStock() != null && p.getOldStock().usedUpOutOfScale(p.getV2AllTime()))
 			{
 				oldStock = OldStock.Answer.LATER; // not offered for this account
@@ -326,11 +329,12 @@ public final class MigrationWizard extends JPanel
 			body.add(WrapText.small(mode == MigrationMode.RECALC ? "You chose: recalculate everything (the \"new\" column)."
 				: mode == MigrationMode.HYBRID ? "You chose: keep past. All time stays at the v1 number; the new column is for comparison."
 				: "You chose: start fresh. Profit starts at 0 today.", Theme.LIGHT));
-			body.add(Ui.buttons(carry ? FlatButton.primary("Next", () -> go(STEP_CARRY)) : FlatButton.primary("Apply", this::apply),
-				FlatButton.ghost("Back", () -> go(STEP_CHOOSE))));
+			body.add(footer(FlatButton.ghost("Back", () -> go(STEP_CHOOSE)),
+				carry ? FlatButton.primary("Next", () -> go(STEP_CARRY)) : FlatButton.primary("Apply", this::apply)));
 			return;
 		}
-		body.add(header("Still own?" + UiFormat.DOT + "3 of 3"));
+		body.add(stepper(3, true));
+		body.add(header("Which of these do you still own?"));
 		body.add(WrapText.small("Items v1 thinks you never sold. Tick what you still have; it becomes your starting stock. "
 			+ "The rest goes to Review later (Unresolved › Older than 2.0).", Theme.MUTED));
 		long carriedCost = 0;
@@ -390,7 +394,24 @@ public final class MigrationWizard extends JPanel
 		body.add(Ui.row(Txt.small("Carry in", Theme.ORANGE), null,
 			Txt.small(carriedItems + (carriedItems == 1 ? " item" : " items") + UiFormat.DOT + UiFormat.gp(carriedCost), Theme.TEXT), 4));
 		body.add(Ui.row(Txt.small("Rest", Theme.ORANGE), null, Txt.small("-> Review later", Theme.TEXT), 4));
-		body.add(Ui.buttons(FlatButton.primary("Apply", this::apply), FlatButton.ghost("Back", () -> go(STEP_PREVIEW))));
+		body.add(footer(FlatButton.ghost("Back", () -> go(STEP_PREVIEW)), FlatButton.primary("Apply", this::apply)));
+	}
+
+	/** The step list: Choose, Preview, and Still own? when the choice carries items in. */
+	private JComponent stepper(int current, boolean carry)
+	{
+		return carry ? new Stepper().set(current, "Choose", "Preview", "Still own?") : new Stepper().set(current, "Choose", "Preview");
+	}
+
+	/** Back (or Later) on the left, the step's main action on the right, the usual order. */
+	private static JComponent footer(FlatButton back, FlatButton primary)
+	{
+		JPanel row = new JPanel(new java.awt.GridLayout(1, 2, 8, 0));
+		row.setOpaque(false);
+		row.setBorder(javax.swing.BorderFactory.createEmptyBorder(4, 0, 0, 0));
+		row.add(back);
+		row.add(primary);
+		return row;
 	}
 
 	private JComponent header(String title)
@@ -418,30 +439,26 @@ public final class MigrationWizard extends JPanel
 		Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
 		c.add(Txt.small("Bought over a year ago, never sold", Theme.ORANGE));
 		c.add(WrapText.small(UiFormat.qty(o.getItems()) + " items" + UiFormat.DOT + "cost " + UiFormat.gp(o.getCost())
-			+ ". Optional: answer for all of them now.", Theme.MUTED));
+			+ ". Answer for all of them now, or leave them for later.", Theme.MUTED));
 		boolean usedUp = !o.usedUpOutOfScale(allTime);
-		ChipBar<OldStock.Answer> chips = new ChipBar<OldStock.Answer>().add(OldStock.Answer.KEEP, "Keep as stock")
-			.add(OldStock.Answer.CLOSE, "Sold or used elsewhere");
+		c.add(oldStockChoice(OldStock.Answer.KEEP, "Keep as stock", "They stay in Flip stock; you won't be asked about them."));
+		c.add(oldStockChoice(OldStock.Answer.CLOSE, "Sold or used elsewhere",
+			"Closed with no profit change: sold or used without the plugin seeing it."));
 		if (usedUp)
 		{
-			chips.add(OldStock.Answer.USED, "Used up");
+			c.add(oldStockChoice(OldStock.Answer.USED, "Used up",
+				"Counted as a loss of " + UiFormat.gp(o.getCost()) + " at each item's last trade."));
 		}
-		chips.add(OldStock.Answer.LATER, "Decide later");
-		chips.setSelected(oldStock);
-		chips.onSelect(v ->
+		else
 		{
-			oldStock = v;
-			refresh(true);
-		});
-		c.add(chips);
-		c.add(WrapText.small(oldStock == OldStock.Answer.KEEP ? "They stay in Flip stock; you won't be asked about them."
-			: oldStock == OldStock.Answer.CLOSE ? "Closed with no profit change: sold or used without the plugin seeing it."
-			: oldStock == OldStock.Answer.USED ? "Counted as a loss of " + UiFormat.gp(o.getCost()) + " at each item's last trade."
-			: "They wait in Unresolved › Older than 2.0.", Theme.LIGHT));
-		if (!usedUp)
-		{
-			c.add(WrapText.small(OldStock.outOfScaleReason(o.getCost(), allTime, "they"), Theme.MUTED));
+			// shown, not removed: say why it isn't offered
+			Stack off = new Stack(1, Theme.CARD);
+			off.setBorder(javax.swing.BorderFactory.createEmptyBorder(4, 20, 4, 6));
+			off.add(Txt.small("Used up", Theme.DIM));
+			off.add(WrapText.small(OldStock.outOfScaleReason(o.getCost(), allTime, "they"), Theme.DIM));
+			c.add(off);
 		}
+		c.add(oldStockChoice(OldStock.Answer.LATER, "Decide later", "They wait in Unresolved › Older than 2.0."));
 		if (o.getPartsItems() > 0)
 		{
 			c.add(WrapText.small("Not in it: " + UiFormat.qty(o.getPartsQty()) + " recipe parts (" + UiFormat.qty(o.getPartsItems())
@@ -449,6 +466,21 @@ public final class MigrationWizard extends JPanel
 				+ ") of things you sold without a buy. Unresolved links them to those sales.", Theme.MUTED));
 		}
 		return c;
+	}
+
+	/** One old-stock answer as a radio row with its consequence, the same pattern as the decision screen. */
+	private JComponent oldStockChoice(OldStock.Answer a, String title, String consequence)
+	{
+		Stack t = new Stack(1);
+		t.add(Txt.small(title, Theme.TEXT));
+		t.add(WrapText.small(consequence, Theme.LIGHT));
+		RadioCard card = new RadioCard(t, () -> oldStock == a, () ->
+		{
+			oldStock = a;
+			refresh(true);
+		});
+		card.setBackground(Theme.CARD);
+		return card;
 	}
 
 	private JComponent previewTable(MigrationPreview p, OldStock.Answer old)
@@ -612,6 +644,10 @@ public final class MigrationWizard extends JPanel
 			else if (k instanceof FlatButton)
 			{
 				out.add("[" + ((FlatButton) k).getText() + "]");
+			}
+			else if (k instanceof Stepper)
+			{
+				out.add(((Stepper) k).text());
 			}
 			else if (k instanceof SectionHeader)
 			{

@@ -23,7 +23,7 @@ import net.runelite.client.ui.laf.RuneLiteLAF;
  */
 public final class MigrationWizardRenders
 {
-	static final int WIDTH = 285;
+	static final int WIDTH = 420;
 
 	static MigrationStatus status()
 	{
@@ -73,6 +73,14 @@ public final class MigrationWizardRenders
 			w.answerOldStock(OldStock.Answer.CLOSE);
 		});
 		s.put("w4-19-upgrade-old-stock-out-of-scale", w -> w.goTo(MigrationWizard.TEST_STEP_PREVIEW));
+		s.put("w4-20-upgrade-step1-choose", w -> { });
+		s.put("w4-21-upgrade-step1-keep-past", w -> w.choose(MigrationMode.HYBRID));
+		s.put("w4-22-upgrade-still-own", w ->
+		{
+			w.choose(MigrationMode.HYBRID);
+			w.goTo(MigrationWizard.TEST_STEP_CARRY);
+			w.tick(4151, com.flippingutilities.v2.model.Pool.FLIP);
+		});
 		return s;
 	}
 

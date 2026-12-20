@@ -70,7 +70,7 @@ public class MigrationWizardTest
 			Arrays.asList(new MigrationPreview.Row("All time", v1, v2), new MigrationPreview.Row("Last 90 days", 10, 12),
 				new MigrationPreview.Row("Last 30 days", 5, 6), new MigrationPreview.Row("Flips", 900, 880)),
 			Collections.singletonList(new MigrationPreview.ItemChange(4151, 1_000_000, 400_000)), 0, 3, 1,
-			Arrays.asList(new MigrationPreview.Unsold(4151, 2, 3_000_000, 0), new MigrationPreview.Unsold(11802, 1, 9_000_000, 0)),
+			Arrays.asList(new MigrationPreview.Unsold(4151, 2, 3_000_000, System.currentTimeMillis() - 400L * 86_400_000L), new MigrationPreview.Unsold(11802, 1, 9_000_000, System.currentTimeMillis() - 95L * 86_400_000L)),
 			"sha", null);
 		return MigrationStatus.queued("987", "Big", FILE).wizard(p);
 	}
