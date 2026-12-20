@@ -37,10 +37,10 @@ public final class UnresolvedRenders
 	/** One state: the demo profile, the sample data for everything else, and the panel. */
 	static final class Fixture
 	{
-		final long now = Instant.parse("2026-12-14T18:00:00Z").toEpochMilli();
+		final long now = SidebarV2Preview.NOW;
 		final Clock clock = Clock.fixed(Instant.ofEpochMilli(now), SidebarV2Preview.ZONE);
 		final SampleSidebarData data = SampleSidebarData.novitas(now, SidebarV2Preview.ZONE).whatsNew(false).migrationConfirmed(true);
-		final UnresolvedDemo demo = UnresolvedDemo.build(now, SidebarV2Preview.ZONE);
+		final UnresolvedDemo demo = UnresolvedDemo.build(now, SidebarV2Preview.ZONE, SampleSidebarData.WEEK_PROFIT);
 		final SidebarViewState state = new SidebarViewState();
 		SidebarController ctl;
 		SidebarPanel panel;

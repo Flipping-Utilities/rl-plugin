@@ -27,10 +27,11 @@ public final class Theme
 	public static final Color EDGE = new Color(0x19, 0x19, 0x19);
 	public static final Color RULE = new Color(0x3a, 0x3a, 0x3a);
 	public static final Color MID = ColorScheme.MEDIUM_GRAY_COLOR;
-	public static final Color LIGHT = ColorScheme.LIGHT_GRAY_COLOR;        // #a5a5a5
+	/** Grey for headings and quiet values: a step above RuneLite's #a5a5a5 so the small font stays crisp. */
+	public static final Color LIGHT = new Color(0xb0, 0xb0, 0xb0);
 	public static final Color TEXT = new Color(0xdc, 0xdc, 0xdc);
 	/** Secondary text (sub-lines, labels, captions): about 7:1 on BG and CARD, so the small font stays legible. */
-	public static final Color MUTED = new Color(0xb0, 0xb0, 0xb0);
+	public static final Color MUTED = new Color(0xb8, 0xb8, 0xb8);
 	public static final Color DIM = MUTED;
 	/** Placeholders and disabled controls only (exempt from contrast rules), never for information. */
 	public static final Color FAINT = new Color(0x55, 0x55, 0x55);
@@ -152,7 +153,7 @@ public final class Theme
 		return NEUTRAL;
 	}
 
-	/** Colour for a {Name} marker in rich text: values are the bright text colour (the marker is set bold). */
+	/** Colour for a {Name} marker in rich text: the bright text colour, in the line's own font (colour is the emphasis). */
 	public static Color marker(String name)
 	{
 		return VALUE;

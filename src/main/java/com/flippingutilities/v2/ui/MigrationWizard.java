@@ -7,6 +7,7 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.ui.components.ChipBar;
+import com.flippingutilities.v2.ui.components.Disclosure;
 import com.flippingutilities.v2.ui.model.MoveTarget;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.RadioCard;
@@ -77,6 +78,8 @@ public final class MigrationWizard extends JPanel
 	private int step = STEP_CHOOSE;
 	private MigrationMode mode;
 	private final Map<Integer, Pool> ticked = new LinkedHashMap<>();
+	/** "Why?" under a "Used up" that isn't offered (folded: one quiet line until asked). */
+	private Disclosure usedUpWhy;
 	/** The answer for items bought over a year ago never sold (recalculate; {@link OldStock}): decide later by default. */
 	private OldStock.Answer oldStock = OldStock.Answer.LATER;
 	/** Carry-in rows shown (newest first); a big history has over a thousand, too many to lay out in one frame. */
@@ -404,15 +407,16 @@ public final class MigrationWizard extends JPanel
 			row.setBackground(Theme.CARD);
 			row.setOpaque(true);
 			body.add(row);
-			if (on)
-			{
-				// the sidebar's words for the three kinds of holdings (Holdings, Move to…, item page)
-				ChipBar<Pool> pools = new ChipBar<Pool>().add(Pool.FLIP, MoveTarget.FLIP.label).add(Pool.MERCH, MoveTarget.INVEST.label)
-					.add(Pool.PERSONAL, MoveTarget.KEPT.label);
-				pools.setSelected(ticked.get(u.getItemId()));
-				pools.onSelect(v -> ticked.put(u.getItemId(), v));
-				body.add(Ui.row(Txt.small("to", Theme.MUTED), pools, null, 4));
-			}
+			// the sidebar's words for the three kinds of holdings (Holdings, Move to…, item page); every row has the
+			// chips, greyed until ticked, so ticking one doesn't push the list down
+			ChipBar<Pool> pools = new ChipBar<Pool>().add(Pool.FLIP, MoveTarget.FLIP.label).add(Pool.MERCH, MoveTarget.INVEST.label)
+				.add(Pool.PERSONAL, MoveTarget.KEPT.label);
+			pools.setSelected(ticked.get(u.getItemId()));
+			pools.onSelect(v -> ticked.put(u.getItemId(), v));
+			pools.setEnabled(on);
+			pools.setFocusable(on);
+			pools.setToolTipText(on ? null : "Tick it first");
+			body.add(Ui.row(Txt.small("to", on ? Theme.MUTED : Theme.FAINT), pools, null, 4));
 		}
 		if (unsold.size() > shown)
 		{
@@ -431,11 +435,11 @@ public final class MigrationWizard extends JPanel
 
 	/**
 	 * The step list, always three steps so it never changes under you: Choose, Preview, Still own?. When the choice
-	 * carries nothing in, the third step stays visible, greyed, as "Skipped".
+	 * carries nothing in, the third step stays visible, greyed, and says it isn't needed (not a bare "Skipped").
 	 */
 	private JComponent stepper(int current, boolean carry)
 	{
-		Stepper st = new Stepper().set(current, "Choose", "Preview", carry ? "Still own?" : "Skipped");
+		Stepper st = new Stepper().set(current, "Choose", "Preview", carry ? "Still own?" : "Still own? (not needed)");
 		return carry ? st : st.skip(3);
 	}
 
@@ -479,10 +483,12 @@ public final class MigrationWizard extends JPanel
 		}
 		else
 		{
-			// a disabled radio, not removed or turned into bare text: the list keeps its rhythm and says why
+			// a disabled radio, not removed or turned into bare text: the list keeps its rhythm; one quiet line, the
+			// reason one click away
 			Stack off = new Stack(1);
 			off.add(Txt.small("Used up (not offered)", Theme.FAINT.brighter()));
-			off.add(WrapText.small(OldStock.outOfScaleReason(o.getCost(), allTime, "they"), Theme.DIM));
+			usedUpWhy = new Disclosure("Why?", WrapText.small(OldStock.outOfScaleReason(o.getCost(), allTime, "they"), Theme.DIM));
+			off.add(usedUpWhy);
 			RadioCard disabled = new RadioCard(off, () -> false, () -> { });
 			disabled.setBackground(Theme.CARD);
 			disabled.setEnabled(false);
@@ -671,6 +677,15 @@ public final class MigrationWizard extends JPanel
 	static final int TEST_STEP_CARRY = STEP_CARRY;
 
 	/** For tests: the visible text, top to bottom. */
+	/** For tests: opens the "Why?" of a "Used up" that isn't offered. */
+	void openUsedUpWhy()
+	{
+		if (usedUpWhy != null)
+		{
+			usedUpWhy.setOpen(true);
+		}
+	}
+
 	List<String> texts()
 	{
 		List<String> out = new ArrayList<>();

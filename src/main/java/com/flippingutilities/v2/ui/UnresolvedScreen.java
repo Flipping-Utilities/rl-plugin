@@ -274,25 +274,28 @@ public class UnresolvedScreen extends Screen
 	}
 
 	/**
-	 * One sale, never cut off, in three short lines: the item icon, then name and amount sold; the guess with what it
-	 * does to profit; and the confidence chip with one compact "Use" button on the right (or "No guess yet" and
-	 * "Answer…"). The whole card opens the sale (the chevron says so) to pick another answer; only the bulk "Accept N
-	 * sure guesses" button above the list is a filled primary.
+	 * One sale, never cut off, in three short lines: the item icon, then name and (grey, right) amount sold; the guess
+	 * with what it does to profit; and the confidence (plain dots and a word, or "No guess yet") with one fixed-width
+	 * outlined button on the right: "Use" when there is a guess, else "Answer". The whole card is the target that opens
+	 * the sale to pick another answer (no separate chevron); only the bulk "Accept N sure guesses" button above the list
+	 * is a filled primary.
 	 */
 	final class RowView extends JPanel
 	{
 		static final int BTN = 18;
+		/** One width for "Use" and "Answer", so the buttons line up from row to row. */
+		static final int BTN_W = 50;
 		final JLabel icon = new JLabel();
 		final WrapText name = new WrapText(Theme.regular(), Theme.TEXT).lineGap(1);
-		final Txt sold = Txt.small("", Theme.LIGHT).right();
+		final Txt sold = Txt.small("", Theme.LABEL).right();
 		final WrapText guess = new WrapText(Theme.small(), Theme.LIGHT).lineGap(2);
 		final ConfidenceChip chip = new ConfidenceChip();
-		final Txt noGuess = Txt.small("No guess yet", Theme.LIGHT);
+		final Txt noGuess = Txt.small("No guess yet", Theme.LABEL);
 		final Txt effect = Txt.small("", Theme.LIGHT);
 		final JPanel chipLine;
 		/** Compact, outlined, right-aligned: the row's one quick action. Row click = "pick another answer". */
 		final FlatButton accept = FlatButton.outline("Use", () -> ctl.act(() -> ctl.sources().getActions().acceptGuess(ctl.scope(), this.row.getKey())));
-		final FlatButton answer = FlatButton.outline("Answer…", () -> nav.openUnresolvedDetail(this.row.getKey()));
+		final FlatButton answer = FlatButton.outline("Answer", () -> nav.openUnresolvedDetail(this.row.getKey()));
 		final Stack text = new Stack(2);
 		UnresolvedRow row;
 
@@ -317,21 +320,17 @@ public class UnresolvedScreen extends Screen
 			for (FlatButton b : new FlatButton[]{accept, answer})
 			{
 				b.setFont(Theme.small());
-				b.setPreferredSize(new Dimension(b == accept ? 38 : 56, BTN));
+				b.setPreferredSize(new Dimension(BTN_W, BTN));
 			}
 			answer.setToolTipText("No guess for this sale: open it to say where the buy came from");
 			JPanel left = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0));
 			left.setOpaque(false);
 			left.add(chip);
 			left.add(noGuess);
-			JPanel right = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 4, 0));
+			JPanel right = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 0, 0));
 			right.setOpaque(false);
 			right.add(accept);
 			right.add(answer);
-			JLabel open = new JLabel(Glyph.CHEVRON_RIGHT.icon(9, Theme.LIGHT));
-			open.setPreferredSize(new Dimension(8, BTN));
-			open.setToolTipText("Open the sale: see what we saw and pick another answer");
-			right.add(open);
 			chipLine = new JPanel(new BorderLayout(4, 0));
 			chipLine.setOpaque(false);
 			chipLine.add(left, BorderLayout.CENTER);
@@ -340,7 +339,7 @@ public class UnresolvedScreen extends Screen
 			text.add(chipLine);
 			add(text, BorderLayout.CENTER);
 			Ui.clickable(this, Theme.CARD, () -> nav.openUnresolvedDetail(this.row.getKey()));
-			for (java.awt.Component c : new java.awt.Component[]{icon, name, sold, guess, chip, noGuess, open, left, right, chipLine})
+			for (java.awt.Component c : new java.awt.Component[]{icon, name, sold, guess, chip, noGuess, left, right, chipLine})
 			{
 				c.addMouseListener(forward);
 			}
@@ -398,7 +397,7 @@ public class UnresolvedScreen extends Screen
 			{
 				if (r.getKind() != UnresolvedKind.MADE_FROM_PARTS && r.getKind() != UnresolvedKind.OTHER_ACCOUNT)
 				{
-					g.add(Seg.of("Guess: ", Theme.LIGHT));
+					g.add(Seg.of("Guess: ", Theme.LABEL));
 				}
 				for (Seg s : Seg.rich(r.getGuess(), Theme.TEXT))
 				{
@@ -408,7 +407,7 @@ public class UnresolvedScreen extends Screen
 			if (hasGuess && r.getGuessEffect() != null)
 			{
 				// what the guess does sits with the guess (the last line is the chip and the action)
-				g.add(Seg.of(UiFormat.DOT + "profit" + WrapText.NBSP, Theme.LIGHT));
+				g.add(Seg.of(UiFormat.DOT + "profit" + WrapText.NBSP, Theme.LABEL));
 				g.add(Seg.of(UiFormat.signedGp(r.getGuessEffect()), Theme.profit(r.getGuessEffect())));
 			}
 			else if (hasGuess && r.getGuessResult() != null)
@@ -438,7 +437,7 @@ public class UnresolvedScreen extends Screen
 			boolean resolve = ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE);
 			boolean canAct = r.getConfidence() != null && resolve;
 			accept.setToolTipText(canAct ? "Use this guess (" + chip.word() + "): count it in profit. You can undo it" : null);
-			// one compact action in one place (right of the chip line): "Use" when there is a guess, else "Answer…"
+			// one fixed-width action in one place (right of the confidence line): "Use" when there is a guess, else "Answer"
 			accept.setVisible(canAct);
 			answer.setVisible(!canAct);
 		}
@@ -451,12 +450,12 @@ public class UnresolvedScreen extends Screen
 	}
 
 	/**
-	 * "sure" / "likely" / "maybe" / "not checked": a neutral outlined tag with a 3-dot strength meter (3 sure, 2 likely,
-	 * 1 maybe). No hue: confidence is not money, a warning or a selection.
+	 * "sure" / "likely" / "maybe" / "not checked": a 3-dot strength meter (3 sure, 2 likely, 1 maybe) and the word, plain
+	 * on the card (no box: it is a label, not a control). No hue: confidence is not money, a warning or a selection.
 	 */
 	static final class ConfidenceChip extends javax.swing.JComponent
 	{
-		private static final int W = 64;
+		private static final int W = 70;
 		private Confidence confidence;
 
 		ConfidenceChip()
@@ -501,18 +500,14 @@ public class UnresolvedScreen extends Screen
 			try
 			{
 				Theme.hints(g);
-				g.setColor(Theme.DEEP);
-				g.fillRect(0, 0, getWidth() - 1, getHeight() - 1);
-				g.setColor(Theme.CHIP_EDGE);
-				g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
 				int n = dots();
 				for (int i = 0; i < 3; i++)
 				{
 					g.setColor(i < n ? Theme.TEXT : Theme.FAINT);
-					g.fillOval(4 + i * 6, (getHeight() - 4) / 2, 4, 4);
+					g.fillOval(1 + i * 6, (getHeight() - 5) / 2, 5, 5);
 				}
 				Txt.paintSegs(g, Collections.singletonList(Seg.of(word(), Theme.LABEL)), Theme.small(), javax.swing.SwingConstants.LEFT,
-					24, 0, getWidth() - 26, getHeight());
+					22, 0, getWidth() - 22, getHeight());
 			}
 			finally
 			{

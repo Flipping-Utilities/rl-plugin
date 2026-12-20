@@ -35,7 +35,7 @@ final class ChatPreviewLines
 		{
 			out.add(flip(nameOf(snap, s.getItemId()), s, session));
 		}
-		SaleResult missing = new SaleResult(W11Fixtures.ACC, W11Fixtures.TBOW, "tb-s1", 0, 0, 0, 0, 0, 1, 1_476_000_000L,
+		SaleResult missing = new SaleResult(W11Fixtures.ACC, W11Fixtures.TBOW, "tb-s1", 0, 0, 0, 0, 0, 1, 1_480_000_000L,
 			null, W11Fixtures.NOW, true);
 		out.add(flip("Twisted bow", missing, session));
 		out.add(plain(FlipChatFormatter.idleText(snap.slot(3), W11Fixtures.NOW)));

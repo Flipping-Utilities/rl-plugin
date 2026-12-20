@@ -148,7 +148,7 @@ public final class ChipResolver
 				base = "Wiki buy";
 				break;
 			case Option.COST_PLUS:
-				base = "Cost +" + trimPercent(settings.getTargetMarginPercent()) + "%";
+				base = trimPercent(settings.getTargetMarginPercent()) + "% over cost";
 				break;
 			default:
 				base = Option.displayName(property);

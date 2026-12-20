@@ -133,7 +133,17 @@ public class InGamePreview
 		chart.setPreferredSize(new java.awt.Dimension(505, 176));
 		chart.render(g);
 		g.setFont(FontManager.getRunescapeSmallFont());
-		StripRenderer.shadowText(g, "Armadyl godsword · 1 day · click a line to use its price", 16, 22, StripRenderer.MUTED);
+		StripRenderer.shadowText(g, "Armadyl godsword · 1 day · click a line", 16, 22, StripRenderer.MUTED);
+		// the overlay's readouts start with a swatch of their line, so they double as the legend
+		FontMetrics lfm = g.getFontMetrics();
+		String buyText = "Buy price: 14.8M";
+		String sellText = "Sell price: 15.2M";
+		int bx = 519 - lfm.stringWidth(buyText);
+		int sx = bx - 20 - lfm.stringWidth(sellText);
+		com.flippingutilities.ui.widgets.OfferGraphChartOverlay.legendEntry(g, sellText, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY,
+			com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY_TEXT, sx, 22);
+		com.flippingutilities.ui.widgets.OfferGraphChartOverlay.legendEntry(g, buyText, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL,
+			com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL_TEXT, bx, 22);
 		g.dispose();
 		return img;
 	}
@@ -165,20 +175,10 @@ public class InGamePreview
 		return img;
 	}
 
+	/** The sell prompt for an item never sold here: "Last sell" has no value, so it takes no chip (its key stays bound). */
 	static BufferedImage disabledChipReason(LiveSnapshot snap)
 	{
-		BufferedImage img = chatboxPrompt(snap, false);
-		Graphics2D g = img.createGraphics();
-		ChipResolver.ChipSet set = ChipResolver.resolve(snap, context(false), W11Fixtures.options(), ChipResolver.Settings.builder().build(), null);
-		Chip lastSell = set.getPrice().stream().filter(c -> !c.enabled()).findFirst().orElse(null);
-		if (lastSell != null)
-		{
-			List<SlotTooltipText.Line> line = new ArrayList<>();
-			line.add(new SlotTooltipText.Line(lastSell.getLabel() + ": " + lastSell.getReason(), Color.WHITE));
-			tooltip(g, line, 330, 40);
-		}
-		g.dispose();
-		return img;
+		return chatboxPrompt(snap, false);
 	}
 
 	static File write(BufferedImage img, File dir, String name) throws IOException
@@ -416,11 +416,11 @@ public class InGamePreview
 
 		ChipResolver.ChipSet set = ChipResolver.resolve(snap, ctx, W11Fixtures.options(), ChipResolver.Settings.builder().build(),
 			buy ? null : Option_UNDERCUT());
-		List<Chip> chips = buy ? set.getQuantity() : set.getPrice();
+		List<Chip> chips = OfferStripModel.promptChips(set, buy);
 		FontMetrics fm = g.getFontMetrics(FontManager.getRunescapeSmallFont());
 		int[] widths = chips.stream().mapToInt(c -> StripLayout.chipWidth(fm, c, StripRenderer.valueText(c))).toArray();
 		StripLayout.Placement p = StripLayout.chatbox(chat, widths);
-		StripRenderer.render(g, p, chips, set.getOutcome(), set.getMarketLine(), StripRenderer.hints(chips, 3),
+		StripRenderer.render(g, p, chips, set.getOutcome(), set.getMarketLine(), StripRenderer.hints(chips, p.getChips().size()),
 			p.getChips().size() > 1 ? new Point(p.getChips().get(1).x + 5, p.getChips().get(1).y + 5) : null);
 		g.dispose();
 		return img;

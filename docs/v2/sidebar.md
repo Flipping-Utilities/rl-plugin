@@ -132,14 +132,21 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
     re-matches, so a separate pin adds nothing.
   - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
-- **Unresolved rows.** Three short lines: item icon, name and amount sold; the guess with its profit change; then the
-  neutral confidence chip (●●● sure, ●●○ likely, ●○○ maybe) with one compact outlined "Use" button and a chevron on
-  the right. A card without a guess says "No guess yet" with an outlined "Answer…" in the same place. The whole card
-  opens the sale (pick another answer, or don't count it). Only the bulk "Accept N sure guesses" is a filled primary.
+- **Unresolved rows.** Three short lines: item icon, name and (grey, right) amount sold; the guess with its profit
+  change; then the confidence as plain dots and a word (●●● sure, ●●○ likely, ●○○ maybe; no box, it is not a
+  control) with one fixed-width outlined button on the right: "Use" with a guess, "Answer" without (the line then
+  says "No guess yet"). The whole card is the one target that opens the sale (pick another answer, or don't count
+  it); there is no separate chevron. Only the bulk "Accept N sure guesses" is a filled primary.
   A group shows its 3 biggest sales, then "Show N more (gp)" (a group of 4 shows all 4). The detail has ‹ › around
   "3 of 11" to step through the list in its order without going back; "What we saw" leads with its first sentence and
   folds the rest under "Why we ask". Changed after the iteration-3 review (a full-width primary per card made 10+
-  equal buttons and about 1,470 px of scroll for 11 sales).
+  equal buttons and about 1,470 px of scroll for 11 sales), and after the iteration-4 review (a boxed chip that read
+  as a text field, buttons of two widths, a chevron next to them).
+- **One font per line.** A "{Kept}" marker in a sub-line is drawn in the line's own font, in the bright text colour
+  (colour is the emphasis); only the "You chose" summary's after-column uses bold numerals.
+- **Projections are not money.** A buy's slot figure is "est -3.80M" in neutral grey (sidebar and in game: it is what
+  the buy would make if it filled and resold at the wiki price now), and a negative watchlist margin is grey. Green
+  and red stay for realised profit and a sell's own result.
 - **Slot rows.** No legend and no B/S chip: the sub-line says the side and the state in words ("Sell · outbid by
   1.20M", "Buy · done 50/50", "Sell · idle 47m · 2/5", "Buy · best price · 1/3"), with a shorter form at 225 px; the
   shape repeats the state for scanning, the tooltip has the price. Before the first offer, the stat strip shows "—"
@@ -179,7 +186,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
   | `WARN` | amber | needs a look: outbid, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
   | `INFO` | blue | information and links: "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings, states |
-  | `NEUTRAL` | grey / white | best price (grey check), done: collect (white filled-dot check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
+  | `NEUTRAL` | grey / white | best price (grey diamond), done: collect (white disc with a check; the only check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
 
   Consequences: a card is never tinted by its money (the item page's Holding card is neutral, only its P/L number is
   coloured); before → after previews are plain text with the changed value bold; the profit bars are one gain green

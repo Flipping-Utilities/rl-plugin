@@ -88,8 +88,12 @@ public class ItemScreen extends Screen
 	private final WrapText noHistory = WrapText.small("You haven't traded this item yet. Buy it on the GE and your flips, holdings and profit show up here.", Theme.DIM);
 	/** Shown from opening the item until its history is read, so the page never claims "no trades" before it knows. */
 	private final Txt historyLoading = Txt.small("Loading your history…", Theme.DIM);
-	/** Counts by kind as a 2-column grid ("Flips 24 | Recipes 1"); a kind that needs an answer is an amber link. */
-	private final JPanel historySummary = new JPanel(new java.awt.GridLayout(0, 2, 8, 1));
+	/**
+	 * All-time counts by kind as a fixed 2-column key/value grid ("Flips 24 | Recipes 1"); a kind that needs an answer
+	 * ("1 missing buy") is a full-width amber link under it, so it never pushes a count onto a line of its own.
+	 */
+	private final Stack historySummary = new Stack(2);
+	private final JPanel historyGrid = new JPanel(new java.awt.GridLayout(0, 2, 8, 1));
 	private final ChartLegend legend = new ChartLegend();
 	/** Weeks (their Monday) opened by the user; weeks with something to answer start open. */
 	private final java.util.Set<LocalDate> openWeeks = new java.util.HashSet<>();
@@ -171,7 +175,8 @@ public class ItemScreen extends Screen
 		profitPeriod.setPreferredSize(new Dimension(70, 20));
 		JPanel left = new JPanel(new BorderLayout(4, 0));
 		left.setOpaque(false);
-		left.add(Txt.small("Your profit", Theme.LIGHT), BorderLayout.WEST);
+		// the period is the profit's only: "Profit over 30d"; the counts and the list below are all time
+		left.add(Txt.small("Profit over", Theme.LIGHT), BorderLayout.WEST);
 		left.add(profitPeriod, BorderLayout.EAST);
 		body.add(Ui.row(left, null, profit, 4));
 		body.add(historySummary);
@@ -482,22 +487,29 @@ public class ItemScreen extends Screen
 		filter.setVisible(has && s.getKindCounts().size() > 1);
 		historySummary.removeAll();
 		historySummary.setOpaque(false);
+		historyGrid.removeAll();
+		historyGrid.setOpaque(false);
+		historySummary.add(Txt.small("All time", Theme.LABEL));
+		historySummary.add(historyGrid);
 		for (Map.Entry<HistoryKind, Integer> e : s.getKindCounts().entrySet())
 		{
 			HistoryKind k = e.getKey();
 			if (k == HistoryKind.MISSING_BUY)
 			{
-				FlatButton fix = FlatButton.link(e.getValue() + " missing " + (e.getValue() == 1 ? "buy" : "buys"), () -> setFilter(HistoryKind.MISSING_BUY));
-				fix.setFont(Theme.small());
-				fix.linkColor(Theme.WARN);
-				fix.alignLeft();
-				fix.setToolTipText("Sales whose buy we can't find: show them");
-				historySummary.add(fix);
+				continue;
 			}
-			else
-			{
-				historySummary.add(Ui.kv(Txt.small(k.plural, Theme.LABEL), Txt.small(UiFormat.exact(e.getValue()), Theme.TEXT).right()));
-			}
+			historyGrid.add(Ui.kv(Txt.small(k.plural, Theme.LABEL), Txt.small(UiFormat.exact(e.getValue()), Theme.TEXT).right()));
+		}
+		Integer missing = s.getKindCounts().get(HistoryKind.MISSING_BUY);
+		if (missing != null && missing > 0)
+		{
+			FlatButton fix = FlatButton.link(missing + " missing " + (missing == 1 ? "buy" : "buys") + ": show " + (missing == 1 ? "it" : "them"),
+				() -> setFilter(HistoryKind.MISSING_BUY));
+			fix.setFont(Theme.small());
+			fix.linkColor(Theme.WARN);
+			fix.alignLeft();
+			fix.setToolTipText("Sales whose buy we can't find: show them");
+			historySummary.add(fix);
 		}
 		historySummary.setVisible(has && !s.getKindCounts().isEmpty());
 		pager.setVisible(s.getPages() > 1);

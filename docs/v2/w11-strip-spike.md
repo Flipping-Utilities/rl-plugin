@@ -70,12 +70,13 @@ than covering a button. The chatbox placement doesn't depend on the panel at all
 ## Legibility rules (UI polish, after the iteration-0 review)
 
 - **Colours by surface (`Palette`).** Text on the beige opaque chatbox and GE search uses OSRS's chat colours
-  (`#006000` gain, `#9A0000` loss, black, `#5A5040` muted, no shadow). The HUD, the strip plates and the transparent
+  (`#004E00` gain, `#800000` loss, black, `#5A5040` muted, no shadow). The HUD, the strip plates and the transparent
   chatbox keep the bright set with a shadow. `Palette.chatbox(client)` picks by the "Transparent chatbox" setting, so
   chat flip lines and the search line are 4.5:1 or better on either. Disabled chips use `#A09888`.
 - **Every number says what it is.** The search line reads `margin +95.8K · 5 left · last +1.01M`.
-- **Hotkeys.** A plain one-letter key that starts a word of the chip label is shown underlined in the label
-  ("Undercut", "Last sell"); other keys keep their badge. The default key set is unchanged (it is the user's data
+- **Hotkeys.** Every key is the same badge on its chip (underlined letters read as stray underlines), and the
+  market row says once what they do ("Press O, P, E, T or U to fill"). A chip with no value for the item ("Last
+  sell" before any sale) is left out; its key stays bound. The default key set is unchanged (it is the user's data
   and matches 1.x).
 - **Slot tooltip (`SlotTooltip`).** Drawn by the slot overlay, anchored under the hovered slot (above it when there is
   no room), clamped to the canvas and wrapped at 320 px, so it never covers that slot's Re-price tag or runs off screen.

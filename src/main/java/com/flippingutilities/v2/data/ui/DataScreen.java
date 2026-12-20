@@ -244,8 +244,8 @@ public class DataScreen extends JPanel
 		switch (m.state)
 		{
 			case WAITING_FOR_CONFIRMATION:
+				// the header already says "review and confirm": the card leads with the numbers, then the button
 				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
-				card.add(DataUi.text("2.0 is ready: check the numbers, then switch.", DataUi.LIGHT, INNER));
 				break;
 			case CONFIRMED:
 				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
@@ -280,7 +280,7 @@ public class DataScreen extends JPanel
 				.disabled(model.confirmUpgradeUnavailableReason(selected))
 				.onClick(() -> run(() -> model.confirmUpgrade(selected), "Switched to 2.0. The 1.x file is no longer updated", true))));
 			card.add(DataUi.gap(2));
-			card.add(DataUi.text("1.x keeps being updated until you switch. To go back later, turn it on under 1.x file.",
+			card.add(DataUi.text("Until then 1.x stays updated. To go back later, turn it on again under 1.x file.",
 				DataUi.DIM, INNER));
 		}
 		card.add(DataUi.gap(4));
@@ -327,12 +327,11 @@ public class DataScreen extends JPanel
 		card.add(DataUi.kv("File", f.fileName, DataUi.TEXT));
 		switch (f.state)
 		{
+			// the status is in the section header; the card says what it means
 			case DUAL_WRITE:
-				card.add(DataUi.kv("Status", "kept up to date", DataUi.TEXT));
-				card.add(DataUi.text("Until you switch to 2.0 (above), so 1.x still works on this account.", DataUi.LIGHT, INNER));
+				card.add(DataUi.text("Kept up to date until you switch to 2.0 (above), so 1.x still works on this account.", DataUi.LIGHT, INNER));
 				break;
 			case STOPPED:
-				card.add(DataUi.kv("Status", "no longer written", DataUi.LIGHT));
 				if (f.stoppedAt != null)
 				{
 					card.add(DataUi.text("Since " + day(f.stoppedAt) + ", when you confirmed the upgrade. 1.x would show"
@@ -344,7 +343,6 @@ public class DataScreen extends JPanel
 					.onClick(() -> run(() -> model.keepV1Updated(selected), "The 1.x file is kept up to date again")));
 				break;
 			default:
-				card.add(DataUi.kv("Status", "in use", DataUi.TEXT));
 				card.add(DataUi.text("The only copy of this account's history in this build.", DataUi.LIGHT, INNER));
 		}
 		if (f.lastWritten != null && f.lastWritten.getEpochSecond() > 0)
@@ -411,16 +409,25 @@ public class DataScreen extends JPanel
 		box.setPreferredSize(new Dimension(INNER, 22));
 		card.add(DataUi.fill(box));
 
+		// the members of the group shown in the box: the saved one, or while a change is pending the target, with this
+		// account marked as joining (moving to "No group" lists nothing)
 		for (Group g : groups)
 		{
-			if (g.memberKeys.size() > 1 && g.memberKeys.contains(selected.key))
+			boolean target = pendingPreview != null ? g.id.equals(pendingGroup) : g.memberKeys.contains(selected.key);
+			boolean joining = pendingPreview != null && target && !g.memberKeys.contains(selected.key);
+			int count = g.memberKeys.size() + (joining ? 1 : 0);
+			if (target && count > 1)
 			{
 				// one member per line: a list never truncates a name ("Alt of Novi...")
 				card.add(DataUi.gap(3));
-				card.add(DataUi.label(g.memberKeys.size() + " accounts in " + g.name, DataUi.small(), DataUi.DIM));
+				card.add(DataUi.text(count + " accounts in " + g.name, DataUi.DIM, INNER));
 				for (String name : names(g))
 				{
 					card.add(DataUi.text("· " + name, DataUi.TEXT, INNER));
+				}
+				if (joining)
+				{
+					card.add(DataUi.text("· " + selected.name + " (joining)", DataUi.YELLOW, INNER));
 				}
 			}
 		}

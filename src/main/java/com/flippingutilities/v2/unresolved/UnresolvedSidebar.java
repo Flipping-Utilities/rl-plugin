@@ -248,7 +248,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		List<ChangePreview.Line> lines = new ArrayList<>();
 		Period.Range range = period.resolve(nowMs, opt.getZone(), opt.getSessionStart().applyAsLong(scope), opt.getHiddenBefore().apply(scope));
 		String label = period.getKind() == Period.Kind.ALL ? "All-time profit"
-			: Character.toUpperCase(period.phrase().charAt(0)) + period.phrase().substring(1) + "'s profit";
+			: "Profit " + period.phrase();
 		int open = service.suggestions(scope, s.isLive()).size();
 		if (c.getInput() != Choice.Input.NONE)
 		{

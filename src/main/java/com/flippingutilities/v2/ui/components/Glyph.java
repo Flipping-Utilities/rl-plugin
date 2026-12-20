@@ -18,6 +18,8 @@ import javax.swing.Icon;
 public enum Glyph
 {
 	CHECK,
+	/** Best price (at or better than the wiki price): a diamond, so it never reads as the done check. */
+	BEST,
 	OUTBID,
 	PAUSE,
 	DONE,
@@ -52,6 +54,13 @@ public enum Glyph
 					g.setStroke(new BasicStroke(2.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 					g.draw(path(2.5, 8.5, 6, 12, 13.5, 4));
 					break;
+				case BEST:
+				{
+					Path2D p = path(8, 2.5, 13.5, 8, 8, 13.5, 2.5, 8);
+					p.closePath();
+					g.fill(p);
+					break;
+				}
 				case OUTBID:
 				{
 					Path2D p = path(2, 4, 14, 4, 8, 13);

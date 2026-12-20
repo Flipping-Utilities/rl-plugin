@@ -69,7 +69,7 @@ public class ChipBar<T> extends JComponent
 			public void mousePressed(MouseEvent e)
 			{
 				int h = hit(e.getX(), e.getY());
-				if (h >= 0)
+				if (h >= 0 && isEnabled())
 				{
 					choose(values.get(h));
 				}
@@ -288,16 +288,18 @@ public class ChipBar<T> extends JComponent
 		try
 		{
 			Theme.hints(g);
+			// disabled: faint outline and text, nothing selected (the row keeps its place, it just can't be used yet)
+			boolean enabled = isEnabled();
 			for (int i = 0; i < boxes.size(); i++)
 			{
 				Rectangle b = boxes.get(i);
-				boolean on = Objects.equals(values.get(i), selected);
-				g.setColor(on ? Theme.CHIP_ON_BG : i == hover ? Theme.HOVER : Theme.BG);
+				boolean on = enabled && Objects.equals(values.get(i), selected);
+				g.setColor(on ? Theme.CHIP_ON_BG : enabled && i == hover ? Theme.HOVER : Theme.BG);
 				g.fillRect(b.x, b.y, b.width, b.height);
-				g.setColor(on ? (focused ? Theme.SELECT.brighter() : Theme.SELECT) : Theme.CHIP_EDGE);
+				g.setColor(on ? (focused ? Theme.SELECT.brighter() : Theme.SELECT) : enabled ? Theme.CHIP_EDGE : Theme.RULE);
 				g.drawRect(b.x, b.y, b.width - 1, b.height - 1);
 				java.util.List<Seg> segs = java.util.Collections.singletonList(
-					Seg.of(labels.get(i), on ? java.awt.Color.WHITE : Theme.CHIP_TEXT));
+					Seg.of(labels.get(i), on ? java.awt.Color.WHITE : enabled ? Theme.CHIP_TEXT : Theme.FAINT));
 				Txt.paintSegs(g, segs, getFont(), javax.swing.SwingConstants.CENTER, b.x, b.y, b.width, b.height);
 			}
 		}

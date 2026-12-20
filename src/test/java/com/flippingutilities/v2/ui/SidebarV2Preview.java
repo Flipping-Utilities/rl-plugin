@@ -12,7 +12,10 @@ import com.flippingutilities.v2.model.WriteoffMode;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.MoveTarget;
+import com.flippingutilities.v2.ui.model.UnresolvedKind;
+import com.flippingutilities.v2.ui.model.UnresolvedRow;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
+import com.flippingutilities.v2.unresolved.UnresolvedDemo;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
@@ -52,6 +55,12 @@ public final class SidebarV2Preview
 	/** 225 = the content width of the RuneLite side panel; 242 = the unwrapped panel (content + scrollbar). */
 	static final int[] WIDTHS = {225, 242};
 	static final ZoneId ZONE = ZoneId.of("America/Toronto");
+	/**
+	 * One fixed "now" for every render (Sunday 20 Dec 2026, 18:00 Toronto: the week's bars run Monday to today),
+	 * shared with renderUnresolved, so dates, "this week" and the queue agree between the two sets and don't change
+	 * from day to day.
+	 */
+	static final long NOW = Instant.parse("2026-12-20T23:00:00Z").toEpochMilli();
 
 	private SidebarV2Preview()
 	{
@@ -96,23 +105,61 @@ public final class SidebarV2Preview
 		System.exit(0);
 	}
 
-	/** One rendered state: sample data, a synchronous controller and the panel. */
+	/**
+	 * One rendered state: sample data, a synchronous controller and the panel. The Unresolved queue (Profit badge and
+	 * tile, list, detail) is the scripted demo through the real detectors, the same one renderUnresolved shows, so a
+	 * count or a total never differs between the two sets of renders; states with no queue use the sample's own.
+	 */
 	static final class Fixture
 	{
-		final long now = System.currentTimeMillis() / 60_000 * 60_000;
+		final long now = NOW;
 		final Clock clock = Clock.fixed(Instant.ofEpochMilli(now), ZONE);
 		SampleSidebarData data = SampleSidebarData.novitas(now, ZONE);
 		final SidebarViewState state = new SidebarViewState();
 		SidebarController ctl;
 		SidebarPanel panel;
 		Consumer<SidebarPanel> after;
+		/** False: the sample's own (empty or caught-up) queue. */
+		boolean demoQueue = true;
+		private UnresolvedDemo demo;
+
+		UnresolvedDemo demo()
+		{
+			if (demo == null)
+			{
+				demo = UnresolvedDemo.build(now, ZONE, SampleSidebarData.WEEK_PROFIT);
+			}
+			return demo;
+		}
 
 		SidebarSources sources()
 		{
+			if (!demoQueue)
+			{
+				return SidebarSources.builder()
+					.live(data).ledger(data).unresolved(data).migration(data).actions(data)
+					.catalog(catalog()).market(new SyntheticMarket(now)).icons(icons())
+					.version(data::version).clock(clock).build();
+			}
+			UnresolvedDemo d = demo();
 			return SidebarSources.builder()
-				.live(data).ledger(data).unresolved(data).migration(data).actions(data)
+				.live(data).ledger(d.sidebar.ledger(UnresolvedRenders.withBowSale(data, d.bowSaleAt))).unresolved(d.sidebar).migration(data)
+				.actions(d.sidebar.actions(data))
 				.catalog(catalog()).market(new SyntheticMarket(now)).icons(icons())
-				.version(data::version).clock(clock).build();
+				.version(() -> data.version() * 31 + d.sidebar.version()).clock(clock).build();
+		}
+
+		/** The demo queue's row for a kind and item. */
+		String key(UnresolvedKind kind, int itemId)
+		{
+			for (UnresolvedRow r : demo().sidebar.unresolved(AccountScope.ALL).getRows())
+			{
+				if (r.getKind() == kind && r.getItemId() == itemId)
+				{
+					return r.getKey();
+				}
+			}
+			throw new IllegalStateException("no " + kind + " row for " + itemId);
 		}
 	}
 
@@ -153,9 +200,10 @@ public final class SidebarV2Preview
 			h.showMove("h-ags");
 		});
 		s.put("11-unresolved", f -> f.after = SidebarPanel::openUnresolved);
-		s.put("12-unresolved-detail", f -> f.after = p -> p.openUnresolvedDetail("u-tbow"));
+		s.put("12-unresolved-detail", f -> f.after = p -> p.openUnresolvedDetail(f.key(UnresolvedKind.MISSING_BUY, 20997)));
 		s.put("13-all-caught-up", f ->
 		{
+			f.demoQueue = false;
 			f.data.allCaughtUp();
 			f.after = SidebarPanel::openUnresolved;
 		});
@@ -176,9 +224,14 @@ public final class SidebarV2Preview
 			p.openHoldings();
 			f.ctl.act(() -> f.data.markGone(AccountScope.of(SampleSidebarData.NOVITAS), "h-whip", 3, WriteoffMode.CLOSE));
 		});
-		s.put("19-new-user-trade", f -> f.data = SampleSidebarData.fresh(f.now, ZONE).whatsNew(false));
+		s.put("19-new-user-trade", f ->
+		{
+			f.demoQueue = false;
+			f.data = SampleSidebarData.fresh(f.now, ZONE).whatsNew(false);
+		});
 		s.put("20-new-user-profit", f ->
 		{
+			f.demoQueue = false;
 			f.data = SampleSidebarData.fresh(f.now, ZONE).whatsNew(false);
 			f.state.setTab(SidebarViewState.TAB_PROFIT);
 		});

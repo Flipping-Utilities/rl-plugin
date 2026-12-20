@@ -15,7 +15,7 @@ import java.awt.Stroke;
 
 /**
  * Draws the per-slot status on top of a GE slot: a state glyph whose <em>shape</em> carries the meaning (so it reads
- * without colour: check = competitive, down triangle = outbid, pause bars = idle, dot = done) and a footer with the
+ * without colour: diamond = best price, down triangle = outbid, pause bars = idle, check in a disc = done) and a footer with the
  * profit if filled and the time since the last fill. Outbid slots get a "Re-price" tag. Pure drawing.
  */
 public final class SlotRenderer
@@ -117,8 +117,9 @@ public final class SlotRenderer
 				if (view.getProfitIfFilled() != null)
 				{
 					// a buy's figure is an estimate (if resold at the wiki price now), so it says so
+					// (grey: green / red are for money made, not projections)
 					left = (view.isBuy() ? "est " : "") + LiveFormat.signedGp(view.getProfitIfFilled());
-					leftColor = view.getProfitIfFilled() >= 0 ? StripRenderer.PROFIT : StripRenderer.LOSS;
+					leftColor = view.isBuy() ? StripRenderer.MUTED : view.getProfitIfFilled() >= 0 ? StripRenderer.PROFIT : StripRenderer.LOSS;
 				}
 				else
 				{
@@ -183,18 +184,28 @@ public final class SlotRenderer
 				g.fillRect(x + 7, y + 1, 3, GLYPH - 2);
 				break;
 			case DONE:
+				// the one check: a white disc with a dark tick (as in the sidebar)
 				g.setColor(Color.BLACK);
-				g.fillOval(x + 3, y + 3, GLYPH - 4, GLYPH - 4);
-				g.setColor(c);
-				g.fillOval(x + 2, y + 2, GLYPH - 4, GLYPH - 4);
-				break;
-			case COMPETITIVE:
+				g.fillOval(x + 1, y + 1, GLYPH, GLYPH);
 				g.setColor(c);
 				g.fillOval(x, y, GLYPH, GLYPH);
-				g.setColor(Color.WHITE);
+				g.setColor(new Color(0x11, 0x11, 0x11));
 				g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 				g.drawPolyline(new int[]{x + 3, x + 5, x + 10}, new int[]{y + 7, y + 10, y + 3}, 3);
 				break;
+			case COMPETITIVE:
+			{
+				// best price: a diamond, never a check (the check means done)
+				int m = GLYPH / 2;
+				Polygon d = new Polygon(new int[]{x + m, x + GLYPH - 1, x + m, x + 1}, new int[]{y + 1, y + m, y + GLYPH - 1, y + m}, 4);
+				g.setColor(Color.BLACK);
+				d.translate(1, 1);
+				g.fillPolygon(d);
+				d.translate(-1, -1);
+				g.setColor(c);
+				g.fillPolygon(d);
+				break;
+			}
 			default:
 				g.setColor(c);
 				g.drawOval(x + 1, y + 1, GLYPH - 2, GLYPH - 2);

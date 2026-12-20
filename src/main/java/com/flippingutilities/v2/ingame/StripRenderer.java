@@ -67,9 +67,19 @@ public final class StripRenderer
 			g.setFont(labelFont);
 			FontMetrics fm = g.getFontMetrics();
 			int baseline = r.y + fm.getAscent();
+			int end = r.x;
 			if (marketLine != null)
 			{
-				shadowText(g, marketLine, r.x, baseline, MUTED);
+				end = shadowText(g, marketLine, r.x, baseline, MUTED);
+			}
+			if (hints != null)
+			{
+				int hx = r.x + r.width - fm.stringWidth(hints);
+				if (hx > end + 12)
+				{
+					shadowText(g, hints, hx, baseline, MUTED);
+				}
+				hints = null;
 			}
 		}
 
@@ -188,23 +198,14 @@ public final class StripRenderer
 		int lx = r.x + 4;
 		int lb = r.y + lfm.getAscent() + 1;
 		shadowText(g, label, lx, lb, enabled ? LABEL : DISABLED);
-		// a hotkey whose letter is in the label is shown as that letter underlined (a mnemonic), not a badge
-		int mnemonic = mnemonicIndex(label, chip.getHotkey());
-		if (mnemonic >= 0)
-		{
-			int ux = lx + lfm.stringWidth(label.substring(0, mnemonic));
-			int uw = lfm.charWidth(label.charAt(mnemonic));
-			g.setColor(Color.BLACK);
-			g.fillRect(ux + 1, lb + 3, uw, 1);
-			g.setColor(enabled ? LABEL : DISABLED);
-			g.fillRect(ux, lb + 2, uw, 1);
-		}
 
 		g.setFont(valueFont);
 		FontMetrics vfm = g.getFontMetrics();
 		int baseline = r.y + r.height - 4;
 		int badgeW = 0;
-		if (chip.getHotkey() != null && mnemonic < 0)
+		// every key is the same badge (no underlined letters: they read as stray underlines); the market row says
+		// what the badges do
+		if (chip.getHotkey() != null)
 		{
 			String key = chip.getHotkey().label();
 			badgeW = vfm.stringWidth(key) + 5;
@@ -216,33 +217,6 @@ public final class StripRenderer
 			g.drawString(key, bx + 3, baseline);
 		}
 		shadowText(g, fit(vfm, valueText(chip), r.width - 8 - badgeW), r.x + 4, baseline, enabled ? VALUE : DISABLED);
-	}
-
-	/**
-	 * Where a plain single-letter hotkey starts a word of the label ("<u>U</u>ndercut", "Last <u>s</u>ell"), or -1: then
-	 * the key keeps its badge, so a key is never shown both ways or hidden inside a word.
-	 */
-	static int mnemonicIndex(String label, Hotkey key)
-	{
-		if (key == null || key.getModifiers() != 0)
-		{
-			return -1;
-		}
-		String k = key.label();
-		if (k.length() != 1 || !Character.isLetterOrDigit(k.charAt(0)))
-		{
-			return -1;
-		}
-		char c = Character.toLowerCase(k.charAt(0));
-		String l = label.toLowerCase();
-		for (int i = 0; i < l.length(); i++)
-		{
-			if (l.charAt(i) == c && (i == 0 || !Character.isLetterOrDigit(l.charAt(i - 1))))
-			{
-				return i;
-			}
-		}
-		return -1;
 	}
 
 	static String fit(FontMetrics fm, String text, int width)
@@ -268,24 +242,25 @@ public final class StripRenderer
 		return x + g.getFontMetrics().stringWidth(text);
 	}
 
-	/** "O undercut · P wiki · B break-even": the first bound, enabled chips, for the prompt hint (keys are always spelled out here). */
+	/**
+	 * "Press U, P or T to fill": what the key badges on the chips do, said once for the row (the first {@code max}
+	 * enabled chips with a key), or null when no chip has one.
+	 */
 	public static String hints(List<Chip> chips, int max)
 	{
-		StringBuilder sb = new StringBuilder();
-		int n = 0;
+		List<String> keys = new java.util.ArrayList<>();
 		for (Chip c : chips)
 		{
-			if (c.getHotkey() == null || !c.enabled() || n >= max)
+			if (c.getHotkey() != null && c.enabled() && keys.size() < max)
 			{
-				continue;
+				keys.add(c.getHotkey().label());
 			}
-			if (sb.length() > 0)
-			{
-				sb.append(" · ");
-			}
-			sb.append(c.getHotkey().label()).append(' ').append(c.getLabel().toLowerCase());
-			n++;
 		}
-		return sb.length() == 0 ? null : sb.toString();
+		if (keys.isEmpty())
+		{
+			return null;
+		}
+		String last = keys.remove(keys.size() - 1);
+		return "Press " + (keys.isEmpty() ? last : String.join(", ", keys) + " or " + last) + " to fill";
 	}
 }

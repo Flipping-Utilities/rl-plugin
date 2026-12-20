@@ -181,7 +181,7 @@ public class TradeTab extends Screen
 				break;
 			case COMPETITIVE:
 			default:
-				glyph = Glyph.CHECK;
+				glyph = Glyph.BEST;
 				color = Theme.NEUTRAL;
 				sub = sideAnd(side, Seg.of("best price" + UiFormat.DOT + qty, Theme.MUTED));
 				subShort = sideAnd(side, Seg.of("best price", Theme.MUTED));
@@ -194,8 +194,18 @@ public class TradeTab extends Screen
 		Seg right1;
 		if (s.getProfitIfFilled() != null)
 		{
-			right1 = Seg.of(UiFormat.signedGp(s.getProfitIfFilled()), Theme.profit(s.getProfitIfFilled()));
-			tip += " · " + UiFormat.signedGp(s.getProfitIfFilled()) + " if it fills";
+			if (s.isBuy())
+			{
+				// a buy's figure is a projection (if it fills and resells at the wiki price now), not money made or
+				// lost: "est" and neutral grey, so green / red stay for realised profit
+				right1 = Seg.of("est " + UiFormat.signedGp(s.getProfitIfFilled()), Theme.MUTED);
+				tip += " · est " + UiFormat.signedGp(s.getProfitIfFilled()) + " if it fills and resells at the wiki price now";
+			}
+			else
+			{
+				right1 = Seg.of(UiFormat.signedGp(s.getProfitIfFilled()), Theme.profit(s.getProfitIfFilled()));
+				tip += " · " + UiFormat.signedGp(s.getProfitIfFilled()) + " if it fills";
+			}
 		}
 		else if (s.getState() == com.flippingutilities.v2.ui.model.SlotState.DONE)
 		{
@@ -290,7 +300,8 @@ public class TradeTab extends Screen
 			head.setStar(w.isStarred());
 			head.setName(Collections.singletonList(Seg.of(w.getItemName(), Theme.TEXT)));
 			List<Seg> sub = new ArrayList<>(Arrays.asList(Seg.of("margin ", Theme.MUTED),
-				Seg.of(UiFormat.signedGp(w.getMargin()), Theme.profit(w.getMargin()))));
+				// a margin is a market quote, not money made: a negative one is grey (red is for realised losses)
+				Seg.of(UiFormat.signedGp(w.getMargin()), w.getMargin() != null && w.getMargin() < 0 ? Theme.MUTED : Theme.profit(w.getMargin()))));
 			if (w.getHeld() > 0)
 			{
 				sub.add(Seg.of(" · held " + UiFormat.qty(w.getHeld()), Theme.MUTED));

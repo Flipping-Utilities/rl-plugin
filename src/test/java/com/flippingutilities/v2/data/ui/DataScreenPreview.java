@@ -46,7 +46,7 @@ public class DataScreenPreview
 					"Data screen once W1-W3 are in"));
 				DataScreen preview = screen(new SampleDataModel(true), null);
 				preview.showGroupPreviewForPreview("g2", new DataModel.GroupPreview(true,
-					"Moving Novitas into Ironmen-free alts recalculates 41 sales: all time 20.5B → 20.4B (−112M)."));
+					"Moving Novitas into Ironmen-free alts recalculates 41 sales: all time 24.3B → 24.2B (−112M)."));
 				preview.showToastForPreview("Saved 1,204 trades to Novitas-trades-this-month.csv.", false);
 				out.add(write(preview, dir, "03-data-group-preview-and-toast.png",
 					"Group change previewed before it applies; results as a toast"));

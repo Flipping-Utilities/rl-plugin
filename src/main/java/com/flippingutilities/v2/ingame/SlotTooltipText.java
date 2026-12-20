@@ -13,8 +13,8 @@ import java.util.List;
  * The quick-look tooltip of a slot in plain words: a title and three lines, e.g.
  * <pre>
  * Twisted bow · outbid
- * Wiki buy is 1.477B, 1.2M above you (2 min ago)
- * 0/1 filled · +9.1M if filled at your price
+ * Wiki buy is 1.477B, 1.2M above you (2m ago)
+ * 0/1 filled · est +9.1M if it fills and resells now
  * Re-price to 1,477,200,001: click Re-price, then Modify offer
  * </pre>
  * Replaces 1.x's "Wiki Insta Buy Age 00:01:00 / buy offer is ultra competitive: 100 >= 100".
@@ -54,8 +54,8 @@ public final class SlotTooltipText
 					+ LiveFormat.exact(v.getTotalQty()) + ": collect it", Color.WHITE));
 				break;
 			default:
-				String[] p = distinct(v.getMarketPrice(), v.getListedPrice());
-				out.add(new Line(side + " " + p[0] + (v.isBuy() ? ", you bid " : ", you list ") + p[1] + age, Color.WHITE));
+					String[] p = distinct(v.getMarketPrice(), v.getListedPrice());
+				out.add(new Line(side + " " + p[0] + age + (v.isBuy() ? ", you bid " : ", you list ") + p[1], Color.WHITE));
 		}
 
 		StringBuilder fill = new StringBuilder();
@@ -65,8 +65,10 @@ public final class SlotTooltipText
 		}
 		if (v.getProfitIfFilled() != null)
 		{
-			fill.append(LiveFormat.signedGp(v.getProfitIfFilled()))
-				.append(state == SlotView.State.DONE ? " after tax" : " if filled at your price");
+			// a buy's figure is a projection (resold at the wiki price now): it says so
+			boolean est = v.isBuy() && state != SlotView.State.DONE;
+			fill.append(est ? "est " : "").append(LiveFormat.signedGp(v.getProfitIfFilled()))
+				.append(state == SlotView.State.DONE ? " after tax" : est ? " if it fills and resells now" : " if filled at your price");
 		}
 		else
 		{
@@ -104,12 +106,54 @@ public final class SlotTooltipText
 		return out;
 	}
 
-	/** Compact gp for both, unless they look the same compact (1.47B vs 1.47B), then exact. */
+	/**
+	 * Compact gp for both. When they look the same compact (1.47B vs 1.47B), one more digit (1.470B vs 1.476B), and
+	 * only then exact: a 10-digit number wraps the tooltip line.
+	 */
 	static String[] distinct(long a, long b)
 	{
 		String ga = LiveFormat.gp(a);
 		String gb = LiveFormat.gp(b);
-		return ga.equals(gb) && a != b ? new String[]{LiveFormat.exact(a), LiveFormat.exact(b)} : new String[]{ga, gb};
+		if (!ga.equals(gb) || a == b)
+		{
+			return new String[]{ga, gb};
+		}
+		String pa = finer(a);
+		String pb = finer(b);
+		return pa != null && pb != null && !pa.equals(pb) ? new String[]{pa, pb} : new String[]{LiveFormat.exact(a), LiveFormat.exact(b)};
+	}
+
+	/** One digit finer than {@link LiveFormat#gp}, truncated: 1.476B, 14.81M; null under 10K (already exact). */
+	static String finer(long value)
+	{
+		long abs = Math.abs(value);
+		String sign = value < 0 ? "-" : "";
+		long unit;
+		String suffix;
+		if (abs >= 1_000_000_000L)
+		{
+			unit = 1_000_000_000L;
+			suffix = "B";
+		}
+		else if (abs >= 1_000_000L)
+		{
+			unit = 1_000_000L;
+			suffix = "M";
+		}
+		else if (abs >= 10_000L)
+		{
+			unit = 1_000L;
+			suffix = "K";
+		}
+		else
+		{
+			return null;
+		}
+		long whole = abs / unit;
+		int digits = whole >= 100 ? 1 : whole >= 10 ? 2 : 3;
+		long scale = (long) Math.pow(10, digits);
+		long frac = (abs % unit) * scale / unit;
+		return sign + whole + "." + String.format(java.util.Locale.ROOT, "%0" + digits + "d", frac) + suffix;
 	}
 
 	static String stateWord(SlotView.State state)

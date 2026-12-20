@@ -135,7 +135,7 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 
 		Point mouse = mouse();
 		StripRenderer.render(g, placement, chips, outcome, inPrompt ? set.getMarketLine() : null,
-			inPrompt ? StripRenderer.hints(chips, 3) : null, mouse);
+			inPrompt ? StripRenderer.hints(chips, placement.getChips().size()) : null, mouse);
 
 		List<Rectangle> rects = placement.getChips();
 		Hit[] next = new Hit[Math.min(rects.size(), chips.size())];
