@@ -1,5 +1,7 @@
 package com.flippingutilities.ui.itemview;
 
+import com.flippingutilities.v2.ui.UiFormat;
+
 import com.flippingutilities.itemview.ItemHistorySummary;
 import com.flippingutilities.itemview.MarketQuote;
 import com.flippingutilities.model.TimeseriesResponse;
@@ -47,12 +49,14 @@ public class ItemPagePanelTest {
         quotes.get(4151).complete(new MarketQuote(793_824L, 773_583L, now, now, 1L));
         series.get("4151:" + Timestep.FIVE_MINUTES).complete(
             ItemViewFakes.series("/itemview/series-5m-4151.json", now, 600, 300));
-        assertFalse(texts(page).contains("793,824 · 0s"));
+        assertFalse(texts(page).contains(UiFormat.price(793_824L)));
         assertEquals(GraphLoadState.LOADING, page.chart().getState());
 
         quotes.get(28777).complete(new MarketQuote(199_995L, 33_000L, now, now - 7200, 12L));
-        assertTrue(texts(page).contains("199,995 · 0s"));
-        assertTrue(texts(page).contains("33,000 · 2h"));
+        // the market grid shows compact prices; the age moved to Market details and the stale note
+        assertTrue(texts(page).contains(UiFormat.price(199_995L)));
+        assertTrue(texts(page).contains("33,000"));
+        assertEquals("Buy price is 2h old: the margin may be off.", ItemPagePanel.staleNote("2h", null));
     }
 
     @Test

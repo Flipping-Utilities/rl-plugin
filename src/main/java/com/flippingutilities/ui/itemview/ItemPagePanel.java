@@ -9,7 +9,16 @@ import com.flippingutilities.itemview.ItemRef;
 import com.flippingutilities.itemview.MarketDataSource;
 import com.flippingutilities.itemview.MarketQuote;
 import com.flippingutilities.model.Timestep;
-import com.flippingutilities.ui.uiutilities.CustomColors;
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.components.ChipBar;
+import com.flippingutilities.v2.ui.components.Disclosure;
+import com.flippingutilities.v2.ui.components.ItemHeader;
+import com.flippingutilities.v2.ui.components.MetricGrid;
+import com.flippingutilities.v2.ui.components.SectionHeader;
+import com.flippingutilities.v2.ui.components.Stack;
+import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.components.Ui;
+import com.flippingutilities.v2.ui.components.WrapText;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.util.QuantityFormatter;
@@ -45,11 +54,11 @@ import java.util.concurrent.Executor;
  */
 public final class ItemPagePanel extends JPanel {
     static final String DASH = "–";
-    private static final Color LABEL = ColorScheme.LIGHT_GRAY_COLOR;
-    private static final Color VALUE = Color.WHITE;
-    private static final Color GOOD = ColorScheme.PROGRESS_COMPLETE_COLOR;
-    private static final Color BAD = CustomColors.TOMATO;
-    private static final Color WARN = CustomColors.CHEESE;
+    private static final Color LABEL = Theme.LIGHT;
+    private static final Color VALUE = Theme.TEXT;
+    private static final Color GOOD = Theme.GREEN;
+    private static final Color BAD = Theme.RED;
+    private static final Color WARN = Theme.YELLOW;
 
     private final MarketDataSource market;
     private final GeLimitSource limits;
@@ -59,20 +68,21 @@ public final class ItemPagePanel extends JPanel {
     private final Executor edt;
     private final Clock clock;
 
-    private final JLabel icon = new JLabel();
-    private final JTextArea name = new JTextArea();
-    private final JLabel subtitle = new JLabel();
+    private final ItemHeader header = new ItemHeader(() -> this.onBack.run());
     private final ItemChartComponent chart = new ItemChartComponent(170);
     private final JLabel chartCaption = new JLabel(" ");
-    private final Map<Timestep, JLabel> timestepButtons = new EnumMap<>(Timestep.class);
+    private final ChipBar<Timestep> timesteps = new ChipBar<>();
 
     private final StatsGrid market_ = new StatsGrid();
-    private final JLabel instaBuy;
-    private final JLabel instaSell;
-    private final JLabel margin;
+    private final JLabel instaBuy = value();
+    private final JLabel instaSell = value();
+    private final JLabel margin = value();
+    private final JLabel volume = value();
+    private final WrapText staleNote = WrapText.small("", Theme.YELLOW);
+    private final JLabel buyAge;
+    private final JLabel sellAge;
     private final JLabel tax;
     private final JLabel roi;
-    private final JLabel volume;
     private final JLabel limit;
     private final JLabel potential;
     private final JLabel quoteError = new JLabel();
@@ -105,21 +115,19 @@ public final class ItemPagePanel extends JPanel {
         this.clock = clock;
 
         setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
-        setBackground(ColorScheme.DARK_GRAY_COLOR);
+        setBackground(Theme.BG);
 
-        add(header());
-        add(chartSection());
-
-        instaBuy = market_.row("Insta buy");
-        instaSell = market_.row("Insta sell");
-        margin = market_.row("Margin after tax");
-        tax = market_.row("Tax");
-        roi = market_.row("ROI");
-        volume = market_.row("24h volume");
+        // Same layout as the 2.0 item page (ItemScreen): header, Market (2 x 2 grid, details folded),
+        // range chips above the chart, then Your history.
+        add(full(header));
+        tax = market_.row("Tax each");
+        roi = market_.row("ROI after tax");
         limit = market_.row("GE limit");
         potential = market_.row("Potential profit");
+        buyAge = market_.row("Buy price last traded");
+        sellAge = market_.row("Sell price last traded");
         quoteError.setFont(FontManager.getRunescapeSmallFont());
-        quoteError.setForeground(BAD);
+        quoteError.setForeground(Theme.RED);
         quoteError.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         quoteError.setVisible(false);
         quoteError.addMouseListener(new MouseAdapter() {
@@ -128,7 +136,16 @@ public final class ItemPagePanel extends JPanel {
                 loadQuote(itemGeneration);
             }
         });
-        add(section("Market", market_, quoteError));
+        Stack marketCard = Ui.card(Theme.CARD, null, 4, 6);
+        marketCard.add(new MetricGrid().cell("Buy", instaSell).cell("Sell", instaBuy).cell("Margin", margin).cell("Vol", volume));
+        marketCard.add(staleNote);
+        staleNote.setVisible(false);
+        marketCard.add(quoteError);
+        marketCard.add(new Disclosure("Market details", market_));
+        marketCard.setToolTipText("Buy = what you pay (instant-sell price), Sell = what you get (instant-buy price). Margin is after tax");
+        add(full(block(new SectionHeader("Market"), 6)));
+        add(full(block(marketCard, 0)));
+        add(full(chartSection()));
 
         realized = history_.row("Realized profit");
         flips = history_.row("Flips");
@@ -140,7 +157,11 @@ public final class ItemPagePanel extends JPanel {
         noHistory.setForeground(LABEL);
         noHistory.setText("You have not traded this item.");
         noHistory.setVisible(false);
-        add(section("Your history", history_, noHistory));
+        add(full(block(new SectionHeader("Your history"), 6)));
+        Stack hist = Ui.card(Theme.CARD, null, 4, 6);
+        hist.add(history_);
+        hist.add(noHistory);
+        add(full(block(hist, 0)));
 
         chart.setOnRetry(this::loadChart);
     }
@@ -153,14 +174,19 @@ public final class ItemPagePanel extends JPanel {
     public void showItem(ItemRef item) {
         this.item = item;
         long gen = ++itemGeneration;
-        name.setText(item.getName() == null ? "Item " + item.getId() : item.getName());
+        header.setName(item.getName() == null ? "Item " + item.getId() : item.getName());
         String members = item.getMembers() == null ? "" : item.getMembers() ? "Members" : "Free-to-play";
         String lim = item.getGeLimit() > 0 ? "limit " + QuantityFormatter.formatNumber(item.getGeLimit()) : "";
-        subtitle.setText(members.isEmpty() || lim.isEmpty() ? members + lim : members + " · " + lim);
-        icons.apply(item.getId(), icon);
+        header.setSubtitle(members.isEmpty() || lim.isEmpty() ? members + lim : members + " · " + lim);
+        icons.apply(item.getId(), header.icon());
         quote = null;
         limitState = GeLimitState.untracked(item.getGeLimit());
         market_.setAll("…", LABEL);
+        for (JLabel v : new JLabel[]{instaBuy, instaSell, margin, volume}) {
+            v.setText("…");
+            v.setForeground(LABEL);
+        }
+        staleNote.setVisible(false);
         history_.setAll("…", LABEL);
         quoteError.setVisible(false);
         noHistory.setVisible(false);
@@ -181,7 +207,7 @@ public final class ItemPagePanel extends JPanel {
 
     public void selectTimestep(Timestep t) {
         timestep = t;
-        timestepButtons.forEach((k, b) -> styleButton(b, k == t));
+        timesteps.setSelected(t);
         loadChart();
     }
 
@@ -199,6 +225,10 @@ public final class ItemPagePanel extends JPanel {
             if (e != null) {
                 if (quote == null) {
                     market_.setAll(DASH, LABEL);
+                    for (JLabel v : new JLabel[]{instaBuy, instaSell, margin, volume}) {
+                        v.setText(DASH);
+                        v.setForeground(LABEL);
+                    }
                 }
                 quoteError.setText("Prices unavailable · click to retry");
                 quoteError.setVisible(true);
@@ -261,11 +291,20 @@ public final class ItemPagePanel extends JPanel {
 
     private void applyQuote() {
         MarketQuote q = quote;
-        instaBuy.setText(price(q.getInstaBuy(), q.getInstaBuyTime()));
+        instaBuy.setText(q.getInstaBuy() == null ? "no data" : UiFormat.price(q.getInstaBuy()));
         instaBuy.setForeground(priceColor(q.getInstaBuy(), q.getInstaBuyTime()));
-        instaSell.setText(price(q.getInstaSell(), q.getInstaSellTime()));
+        instaSell.setText(q.getInstaSell() == null ? "no data" : UiFormat.price(q.getInstaSell()));
         instaSell.setForeground(priceColor(q.getInstaSell(), q.getInstaSellTime()));
-        volume.setText(q.getDailyVolume() == null ? DASH : QuantityFormatter.formatNumber(q.getDailyVolume()));
+        buyAge.setText(q.getInstaSellTime() == null ? DASH : ago(Instant.ofEpochSecond(q.getInstaSellTime())));
+        buyAge.setForeground(priceColor(q.getInstaSell(), q.getInstaSellTime()));
+        sellAge.setText(q.getInstaBuyTime() == null ? DASH : ago(Instant.ofEpochSecond(q.getInstaBuyTime())));
+        sellAge.setForeground(priceColor(q.getInstaBuy(), q.getInstaBuyTime()));
+        String buyOld = stale(q.getInstaSell(), q.getInstaSellTime()) ? ago(Instant.ofEpochSecond(q.getInstaSellTime())) : null;
+        String sellOld = stale(q.getInstaBuy(), q.getInstaBuyTime()) ? ago(Instant.ofEpochSecond(q.getInstaBuyTime())) : null;
+        String note = staleNote(buyOld, sellOld);
+        staleNote.setVisible(note != null);
+        staleNote.rich(note == null ? "" : note);
+        volume.setText(q.getDailyVolume() == null ? DASH : UiFormat.qty(q.getDailyVolume()) + "/d");
         volume.setForeground(q.getDailyVolume() == null ? LABEL : VALUE);
         applyLimit();
     }
@@ -290,6 +329,9 @@ public final class ItemPagePanel extends JPanel {
         tax.setText(m.getTaxEach() == null ? DASH : QuantityFormatter.formatNumber(m.getTaxEach()));
         tax.setForeground(m.getTaxEach() == null ? LABEL : VALUE);
         signed(margin, m.getMarginAfterTax());
+        if (m.getMarginAfterTax() != null) {
+            margin.setText(UiFormat.signedGp(m.getMarginAfterTax()));
+        }
         if (m.getRoi() == null) {
             roi.setText(DASH);
             roi.setForeground(LABEL);
@@ -366,7 +408,36 @@ public final class ItemPagePanel extends JPanel {
         if (value == null) {
             return LABEL;
         }
-        return time != null && clock.instant().getEpochSecond() - time > 3600 ? WARN : VALUE;
+        return stale(value, time) ? WARN : VALUE;
+    }
+
+    private boolean stale(Long value, Long time) {
+        return value != null && time != null && clock.instant().getEpochSecond() - time > 3600;
+    }
+
+    /** Yellow prices always come with this line, so colour is never the only cue (same text as the 2.0 item page). */
+    static String staleNote(String buyAge, String sellAge) {
+        if (buyAge == null && sellAge == null) {
+            return null;
+        }
+        String what = buyAge != null && sellAge != null ? "Buy and sell prices are " + buyAge + " and " + sellAge
+            : buyAge != null ? "Buy price is " + buyAge : "Sell price is " + sellAge;
+        return what + " old: the margin may be off.";
+    }
+
+    private static JLabel value() {
+        JLabel v = new JLabel(DASH, JLabel.RIGHT);
+        v.setFont(FontManager.getRunescapeSmallFont());
+        v.setForeground(LABEL);
+        return v;
+    }
+
+    private static JPanel block(java.awt.Component c, int top) {
+        JPanel p = new JPanel(new BorderLayout());
+        p.setOpaque(false);
+        p.setBorder(new EmptyBorder(top, 0, 4, 0));
+        p.add(c, BorderLayout.CENTER);
+        return p;
     }
 
     private static void signed(JLabel label, Long v) {
@@ -400,124 +471,31 @@ public final class ItemPagePanel extends JPanel {
 
     // ---- layout ----
 
-    private JPanel header() {
-        JPanel p = new JPanel(new BorderLayout(6, 0));
-        p.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-        p.setBorder(new EmptyBorder(6, 4, 6, 6));
-        JLabel back = new JLabel("‹");
-        back.setFont(FontManager.getRunescapeBoldFont().deriveFont(20f));
-        back.setForeground(LABEL);
-        back.setToolTipText("Back to results");
-        back.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        back.setBorder(new EmptyBorder(0, 2, 0, 2));
-        back.addMouseListener(new MouseAdapter() {
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                onBack.run();
-            }
-        });
-        icon.setPreferredSize(new Dimension(36, 32));
-        icon.setHorizontalAlignment(JLabel.CENTER);
-        JPanel west = new JPanel(new BorderLayout(2, 0));
-        west.setOpaque(false);
-        west.add(back, BorderLayout.WEST);
-        west.add(icon, BorderLayout.CENTER);
-
-        name.setEditable(false);
-        name.setFocusable(false);
-        name.setLineWrap(true);
-        name.setWrapStyleWord(true);
-        name.setOpaque(false);
-        name.setFont(FontManager.getRunescapeBoldFont());
-        name.setForeground(VALUE);
-        name.setBorder(null);
-        subtitle.setFont(FontManager.getRunescapeSmallFont());
-        subtitle.setForeground(LABEL);
-        JPanel text = new JPanel(new BorderLayout());
-        text.setOpaque(false);
-        text.add(name, BorderLayout.CENTER);
-        text.add(subtitle, BorderLayout.SOUTH);
-
-        p.add(west, BorderLayout.WEST);
-        p.add(text, BorderLayout.CENTER);
-        // A wrapping JTextArea only knows its height once it has a width: re-layout on resize
-        // when the wrapped height changed (long names such as the Trailblazer armour sets).
-        name.addComponentListener(new java.awt.event.ComponentAdapter() {
-            private int lastHeight = -1;
-
-            @Override
-            public void componentResized(java.awt.event.ComponentEvent e) {
-                int h = name.getPreferredSize().height;
-                if (h != lastHeight) {
-                    lastHeight = h;
-                    p.revalidate();
-                }
-            }
-        });
-        return full(p);
-    }
-
     private JPanel chartSection() {
-        JPanel p = new JPanel(new BorderLayout(0, 2));
-        p.setBackground(ColorScheme.DARK_GRAY_COLOR);
-        p.setBorder(new EmptyBorder(6, 0, 4, 0));
-
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 0));
-        buttons.setOpaque(false);
+        JPanel p = new JPanel(new BorderLayout(0, 3));
+        p.setOpaque(false);
+        p.setBorder(new EmptyBorder(2, 0, 6, 0));
         String[] labels = {"1d", "1w", "1m", "1y"};
         Timestep[] steps = {Timestep.FIVE_MINUTES, Timestep.ONE_HOUR, Timestep.SIX_HOURS, Timestep.TWENTY_FOUR_HOURS};
         for (int i = 0; i < steps.length; i++) {
-            Timestep t = steps[i];
-            JLabel b = new JLabel(labels[i], JLabel.CENTER);
-            b.setFont(FontManager.getRunescapeSmallFont());
-            b.setOpaque(true);
-            b.setPreferredSize(new Dimension(34, 18));
-            b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            b.setToolTipText(t.getDisplayName());
-            b.addMouseListener(new MouseAdapter() {
-                @Override
-                public void mouseClicked(MouseEvent e) {
-                    selectTimestep(t);
-                }
-            });
-            styleButton(b, t == timestep);
-            timestepButtons.put(t, b);
-            buttons.add(b);
+            timesteps.add(steps[i], labels[i]);
         }
+        timesteps.fill(true);
+        timesteps.setSelected(timestep);
+        timesteps.onSelect(this::selectTimestep);
+        timesteps.setToolTipText("Chart range");
         chartCaption.setText(market.attribution());
         chartCaption.setFont(FontManager.getRunescapeSmallFont());
-        chartCaption.setForeground(LABEL);
-        chartCaption.setHorizontalAlignment(JLabel.CENTER);
+        chartCaption.setForeground(Theme.DIM);
+        chartCaption.setHorizontalAlignment(JLabel.RIGHT);
 
-        p.add(buttons, BorderLayout.NORTH);
+        p.add(timesteps, BorderLayout.NORTH);
         p.add(chart, BorderLayout.CENTER);
         p.add(chartCaption, BorderLayout.SOUTH);
-        return full(p);
+        return p;
     }
 
-    private static void styleButton(JLabel b, boolean selected) {
-        b.setBackground(selected ? CustomColors.CHART_BUTTON_SELECTED_BG : CustomColors.CHART_BUTTON_UNSELECTED_BG);
-        b.setForeground(selected ? CustomColors.CHART_BUTTON_SELECTED_TEXT : CustomColors.CHART_BUTTON_UNSELECTED_TEXT);
-        b.setBorder(BorderFactory.createLineBorder(selected
-            ? CustomColors.CHART_BUTTON_SELECTED_BORDER : CustomColors.CHART_BUTTON_UNSELECTED_BORDER));
-    }
-
-    private static JPanel section(String title, JPanel grid, JLabel footer) {
-        JPanel p = new JPanel(new BorderLayout(0, 4));
-        p.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-        p.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(4, 0, 0, 0, ColorScheme.DARK_GRAY_COLOR),
-            new EmptyBorder(6, 8, 6, 8)));
-        JLabel t = new JLabel(title);
-        t.setFont(FontManager.getRunescapeBoldFont());
-        t.setForeground(ColorScheme.GRAND_EXCHANGE_PRICE);
-        p.add(t, BorderLayout.NORTH);
-        p.add(grid, BorderLayout.CENTER);
-        p.add(footer, BorderLayout.SOUTH);
-        return full(p);
-    }
-
-    private static JPanel full(JPanel p) {
+    private static <T extends javax.swing.JComponent> T full(T p) {
         p.setAlignmentX(Component.LEFT_ALIGNMENT);
         p.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         return p;

@@ -86,6 +86,7 @@ public class ProfitTab extends Screen
 			chips.add(k.name(), k.chip);
 		}
 		chips.add(MORE, "…");
+		chips.fill(true);
 		chips.onSelect(this::onChip);
 		body.add(chips);
 

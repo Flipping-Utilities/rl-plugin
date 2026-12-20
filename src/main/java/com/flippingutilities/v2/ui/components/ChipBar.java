@@ -37,6 +37,8 @@ public class ChipBar<T> extends JComponent
 	private boolean focused;
 	private int laidOutWidth = -1;
 	private int rows = 1;
+	/** Segmented mode: one row across the full width, chips sharing the space; wraps only when even tight chips can't fit. */
+	private boolean fill;
 
 	public ChipBar()
 	{
@@ -167,6 +169,16 @@ public class ChipBar<T> extends JComponent
 		onSelect.accept(value);
 	}
 
+	/** One full-width row of evenly grown chips (a segmented control) instead of left-packed, wrapping chips. */
+	public ChipBar<T> fill(boolean fill)
+	{
+		this.fill = fill;
+		laidOutWidth = -1;
+		revalidate();
+		repaint();
+		return this;
+	}
+
 	public List<String> labels()
 	{
 		return new ArrayList<>(labels);
@@ -188,6 +200,30 @@ public class ChipBar<T> extends JComponent
 	{
 		boxes.clear();
 		FontMetrics fm = getFontMetrics(getFont());
+		if (fill && !labels.isEmpty())
+		{
+			int text = 0;
+			for (String label : labels)
+			{
+				text += fm.stringWidth(label);
+			}
+			int n = labels.size();
+			int spare = width - text - GAP * (n - 1);
+			if (spare >= n * 5)
+			{
+				// Share the spare width: every chip gets its text plus an equal part, the remainder goes left to right.
+				int each = spare / n;
+				int extra = spare - each * n;
+				int fx = 0;
+				for (int i = 0; i < n; i++)
+				{
+					int w = fm.stringWidth(labels.get(i)) + each + (i < extra ? 1 : 0);
+					boxes.add(new Rectangle(fx, 0, w, H));
+					fx += w + GAP;
+				}
+				return 1;
+			}
+		}
 		int x = 0;
 		int y = 0;
 		int r = 1;

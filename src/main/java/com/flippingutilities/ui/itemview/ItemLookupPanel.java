@@ -106,6 +106,9 @@ public final class ItemLookupPanel extends JPanel {
 
     void showResults(String query, List<ItemRef> found) {
         results.removeAll();
+        if (query != null && !query.equals(searchBar.getText())) {
+            searchBar.setText(query); // results always show the query they answer
+        }
         if (query == null || query.trim().length() < 2) {
             showHint("Search any tradeable item.");
         } else if (found.isEmpty()) {

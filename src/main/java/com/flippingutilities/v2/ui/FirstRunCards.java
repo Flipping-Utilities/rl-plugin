@@ -15,6 +15,7 @@ import java.util.List;
 /**
  * First 2.0 launch (B4, UX 3.6): the What's new card leads with the loop features; the migration is one line under
  * it ("Looks right" confirms and ends the v1 dual-write), plus the reassurance that 1.x keeps working until then.
+ * One card at a time: the profit confirmation waits until What's new is dismissed, so the slots stay near the top.
  */
 final class FirstRunCards
 {
@@ -79,6 +80,7 @@ final class FirstRunCards
 		banner.add(Ui.row(delta, whyHolder, null, 0));
 		why.setVisible(false);
 		banner.add(why);
+		banner.add(WrapText.small("Until you confirm, the 1.x file stays up to date.", Theme.LIGHT));
 		banner.add(Ui.buttons(
 			FlatButton.primary("Looks right", () -> ctl.act(() -> ctl.sources().getMigration().confirm(ctl.scope()))),
 			FlatButton.ghost("Review…", this::review)));
@@ -128,8 +130,8 @@ final class FirstRunCards
 			setupButtons.panel.revalidate();
 		}
 		current = s.getBanner();
-		banner.setVisible(current != null);
-		bannerNote.setVisible(current != null);
+		banner.setVisible(current != null && !showNew);
+		bannerNote.setVisible(false);
 		if (current != null)
 		{
 			delta.segs(Seg.of("All time: ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV1AllTime()), Theme.DIM),
@@ -232,6 +234,7 @@ final class FirstRunCards
 		ctl.state().setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
 		ctl.save();
 		whatsNew.setVisible(false);
+		banner.setVisible(current != null);
 		whatsNew.getParent().revalidate();
 	}
 

@@ -6,6 +6,10 @@ import com.flippingutilities.model.Timestep;
 import com.flippingutilities.ui.itemview.ItemChartComponent;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
 import com.flippingutilities.v2.ui.components.ChipBar;
+import com.flippingutilities.v2.ui.components.Disclosure;
+import com.flippingutilities.v2.ui.components.ItemHeader;
+import com.flippingutilities.v2.ui.components.MetricGrid;
+import com.flippingutilities.v2.ui.components.SectionHeader;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.MenuButton;
@@ -55,9 +59,7 @@ public class ItemScreen extends Screen
 {
 	private static final long STALE_SECONDS = 3600;
 
-	private final JLabel icon = new JLabel();
-	private final Txt name = Txt.regular("", Theme.TEXT);
-	private final Txt limitLine = Txt.small("", Theme.DIM);
+	private final ItemHeader header;
 	private final Stack position = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 4, 6);
 	private final Txt posLine = Txt.small("", Theme.TEXT);
 	private final Txt posGain = Txt.small("", Theme.TEXT).right();
@@ -66,6 +68,11 @@ public class ItemScreen extends Screen
 	private final Txt sell = Txt.small("", Theme.TEXT).right().reserve("1.402B");
 	private final Txt margin = Txt.small("", Theme.TEXT).right().reserve("+999.9K");
 	private final Txt volume = Txt.small("", Theme.TEXT).right().reserve("999K/d");
+	private final WrapText staleNote = WrapText.small("", Theme.YELLOW);
+	private final Txt tax = Txt.small("", Theme.TEXT).right();
+	private final Txt roi = Txt.small("", Theme.TEXT).right();
+	private final Txt buyAge = Txt.small("", Theme.TEXT).right();
+	private final Txt sellAge = Txt.small("", Theme.TEXT).right();
 	private final ChipBar<Timestep> timesteps = new ChipBar<>();
 	private final ItemChartComponent chart = new ItemChartComponent(150);
 	private final Txt attribution = Txt.small("", Theme.DIM);
@@ -95,19 +102,6 @@ public class ItemScreen extends Screen
 	public ItemScreen(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
-		JLabel back = new JLabel(Glyph.BACK.icon(14, Theme.LIGHT));
-		back.setToolTipText("Back");
-		back.setPreferredSize(new Dimension(16, 30));
-		back.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		back.addMouseListener(new MouseAdapter()
-		{
-			@Override
-			public void mouseReleased(MouseEvent e)
-			{
-				nav.back();
-			}
-		});
-		icon.setPreferredSize(new Dimension(32, 30));
 		JLabel more = new JLabel(Glyph.MORE.icon(14, Theme.LIGHT));
 		more.setPreferredSize(new Dimension(18, 30));
 		more.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
@@ -120,44 +114,46 @@ public class ItemScreen extends Screen
 				moreMenu().show(more, 0, more.getHeight());
 			}
 		});
-		JPanel title = Ui.row(icon, new Stack(0).with(name, limitLine), null, 3);
-		JPanel head = Ui.row(back, title, more, 2);
-		head.setBorder(new EmptyBorder(4, Theme.PAD - 2, 2, Theme.PAD));
-		add(head, BorderLayout.NORTH);
+		header = new ItemHeader(nav::back).trailing(more);
+		add(header, BorderLayout.NORTH);
 
 		position.add(Ui.row(posLine, null, posGain, 4));
 		position.add(posSub);
 		body.add(position);
 
+		body.add(new SectionHeader("Market"));
 		Stack market = Ui.card(Theme.CARD, null, 4, 6);
-		JPanel grid = new JPanel(new GridLayout(2, 2, 8, 1));
-		grid.setOpaque(false);
-		grid.add(Ui.row(Txt.small("Buy", Theme.LIGHT), null, buy, 2));
-		grid.add(Ui.row(Txt.small("Sell", Theme.LIGHT), null, sell, 2));
-		grid.add(Ui.row(Txt.small("Margin", Theme.LIGHT), null, margin, 2));
-		grid.add(Ui.row(Txt.small("Vol", Theme.LIGHT), null, volume, 2));
-		market.add(grid);
-		market.setToolTipText("Wiki prices: buy = instant-sell price, sell = instant-buy price. Margin is after tax");
+		market.add(new MetricGrid().cell("Buy", buy).cell("Sell", sell).cell("Margin", margin).cell("Vol", volume));
+		market.add(staleNote);
+		staleNote.setVisible(false);
+		Stack details = new Stack(1);
+		details.add(Ui.kv(Txt.small("Tax each", Theme.LIGHT), tax));
+		details.add(Ui.kv(Txt.small("ROI after tax", Theme.LIGHT), roi));
+		details.add(Ui.kv(Txt.small("Buy price last traded", Theme.LIGHT), buyAge));
+		details.add(Ui.kv(Txt.small("Sell price last traded", Theme.LIGHT), sellAge));
+		market.add(new Disclosure("Market details", details));
+		market.setToolTipText("Buy = what you pay (instant-sell price), Sell = what you get (instant-buy price). Margin is after tax");
 		body.add(market);
 
 		for (Timestep t : Timestep.values())
 		{
 			timesteps.add(t, t == Timestep.FIVE_MINUTES ? "1d" : t == Timestep.ONE_HOUR ? "1w" : t == Timestep.SIX_HOURS ? "1m" : "1y");
 		}
+		timesteps.fill(true);
 		timesteps.setSelected(timestep);
 		timesteps.onSelect(t ->
 		{
 			timestep = t;
 			loadChart();
 		});
-		JPanel chips = new JPanel(new BorderLayout());
-		chips.setOpaque(false);
-		timesteps.setPreferredSize(new Dimension(92, 17));
-		chips.add(attribution, BorderLayout.CENTER);
-		chips.add(timesteps, BorderLayout.EAST);
-		body.add(chips);
+		timesteps.setToolTipText("Chart range");
+		body.add(timesteps);
 		chart.setOnRetry(this::loadChart);
 		body.add(chart);
+		attribution.align(javax.swing.SwingConstants.RIGHT);
+		body.add(attribution);
+
+		body.add(new SectionHeader("Your history"));
 
 		for (Period.Kind k : Arrays.asList(Period.Kind.TODAY, Period.Kind.THIS_WEEK, Period.Kind.LAST_30D, Period.Kind.THIS_YEAR, Period.Kind.ALL))
 		{
@@ -210,12 +206,12 @@ public class ItemScreen extends Screen
 			itemGeneration++;
 			quote = null;
 			snapshot = null;
-			name.text(itemName == null ? "Item " + itemId : itemName);
-			limitLine.text("");
+			header.setName(itemName == null ? "Item " + itemId : itemName);
+			header.setSubtitle("");
 			if (ctl.sources().getIcons() != null)
 			{
-				icon.setIcon(null);
-				ctl.sources().getIcons().apply(itemId, icon);
+				header.icon().setIcon(null);
+				ctl.sources().getIcons().apply(itemId, header.icon());
 			}
 			bindQuote();
 			history.removeAll();
@@ -313,19 +309,52 @@ public class ItemScreen extends Screen
 		long nowSec = ctl.sources().now() / 1000;
 		if (q == null)
 		{
-			for (Txt t : new Txt[]{buy, sell, margin, volume})
+			for (Txt t : new Txt[]{buy, sell, margin, volume, tax, roi, buyAge, sellAge})
 			{
 				t.text(UiFormat.UNKNOWN, Theme.DIM);
 			}
+			staleNote.setVisible(false);
 			return;
 		}
-		buy.text(UiFormat.price(q.getInstaSell()), stale(q.getInstaSellTime(), nowSec) ? Theme.YELLOW : Theme.TEXT);
-		sell.text(UiFormat.price(q.getInstaBuy()), stale(q.getInstaBuyTime(), nowSec) ? Theme.YELLOW : Theme.TEXT);
+		boolean buyStale = stale(q.getInstaSellTime(), nowSec);
+		boolean sellStale = stale(q.getInstaBuyTime(), nowSec);
+		buy.text(UiFormat.price(q.getInstaSell()), buyStale ? Theme.YELLOW : Theme.TEXT);
+		sell.text(UiFormat.price(q.getInstaBuy()), sellStale ? Theme.YELLOW : Theme.TEXT);
 		ItemMetrics m = ItemMetrics.of(itemId, q, null);
 		margin.text(UiFormat.signedGp(m.getMarginAfterTax()), Theme.profit(m.getMarginAfterTax()));
 		volume.text(q.getDailyVolume() == null ? UiFormat.UNKNOWN : UiFormat.qty(q.getDailyVolume()) + "/d");
-		buy.setToolTipText(stale(q.getInstaSellTime(), nowSec) ? "Last traded over an hour ago" : null);
-		sell.setToolTipText(stale(q.getInstaBuyTime(), nowSec) ? "Last traded over an hour ago" : null);
+		tax.text(m.getTaxEach() == null ? UiFormat.UNKNOWN : UiFormat.price(m.getTaxEach()));
+		roi.text(m.getRoi() == null ? UiFormat.UNKNOWN : String.format(java.util.Locale.ROOT, "%.2f%%", m.getRoi() * 100),
+			m.getRoi() == null ? Theme.DIM : m.getRoi() >= 0 ? Theme.GREEN : Theme.RED);
+		buyAge.text(age(q.getInstaSellTime(), nowSec), buyStale ? Theme.YELLOW : Theme.TEXT);
+		sellAge.text(age(q.getInstaBuyTime(), nowSec), sellStale ? Theme.YELLOW : Theme.TEXT);
+		String note = staleNote(buyStale ? age(q.getInstaSellTime(), nowSec) : null, sellStale ? age(q.getInstaBuyTime(), nowSec) : null);
+		staleNote.setVisible(note != null);
+		staleNote.rich(note == null ? "" : note);
+		buy.setToolTipText(buyStale ? "Last traded " + age(q.getInstaSellTime(), nowSec) + ": the margin may be off" : null);
+		sell.setToolTipText(sellStale ? "Last traded " + age(q.getInstaBuyTime(), nowSec) + ": the margin may be off" : null);
+	}
+
+	/** "Sell price is 3d old: the margin may be off." Yellow prices always come with this line, so colour isn't the only cue. */
+	static String staleNote(String buyAge, String sellAge)
+	{
+		if (buyAge == null && sellAge == null)
+		{
+			return null;
+		}
+		String what = buyAge != null && sellAge != null ? "Buy and sell prices are " + buyAge + " and " + sellAge
+			: buyAge != null ? "Buy price is " + buyAge : "Sell price is " + sellAge;
+		return what + " old: the margin may be off.";
+	}
+
+	private static String age(Long time, long nowSec)
+	{
+		if (time == null)
+		{
+			return UiFormat.UNKNOWN;
+		}
+		long s = Math.max(0, nowSec - time);
+		return s < 60 ? s + "s" : s < 3600 ? s / 60 + "m" : s < 86400 ? s / 3600 + "h" : s / 86400 + "d";
 	}
 
 	private static boolean stale(Long time, long nowSec)
@@ -339,14 +368,14 @@ public class ItemScreen extends Screen
 		if (s.getItemName() != null && (itemName == null || itemName.startsWith("Item ")))
 		{
 			itemName = s.getItemName();
-			name.text(itemName);
+			header.setName(itemName);
 		}
 		String limit = s.getLimit() == null || s.getLimit() <= 0 ? "limit unknown" : "limit " + UiFormat.limit(s.getLimitUsed(), s.getLimit());
 		if (s.getLimitResetAt() != null && s.getLimitResetAt() > now)
 		{
 			limit += UiFormat.DOT + "resets " + UiFormat.duration(s.getLimitResetAt() - now);
 		}
-		limitLine.text(limit);
+		header.setSubtitle(limit);
 
 		position.setVisible(s.getHeld() > 0);
 		posLine.segs(Seg.of("Holding " + UiFormat.qty(s.getHeld()), Theme.TEXT, Theme.regular()),
@@ -566,7 +595,7 @@ public class ItemScreen extends Screen
 
 	String headerText()
 	{
-		return name.plainText() + " | " + limitLine.plainText();
+		return header.nameText() + " | " + header.subtitleText();
 	}
 
 	String positionText()

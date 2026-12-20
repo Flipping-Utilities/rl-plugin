@@ -288,6 +288,12 @@ public final class SidebarV2Preview
 		return (id, label) -> label.setIcon(cache.computeIfAbsent(id, SidebarV2Preview::loadIcon));
 	}
 
+	private static String placeholderName(int id)
+	{
+		ItemRef r = catalog().get(id);
+		return r == null ? null : r.getName();
+	}
+
 	private static ImageIcon loadIcon(int id)
 	{
 		try (InputStream in = SidebarV2Preview.class.getResourceAsStream("/v2/icons/" + id + ".png"))
@@ -301,12 +307,7 @@ public final class SidebarV2Preview
 		{
 			// placeholder below
 		}
-		BufferedImage img = new BufferedImage(36, 32, BufferedImage.TYPE_INT_ARGB);
-		Graphics2D g = img.createGraphics();
-		g.setColor(new Color(90, 80, 60));
-		g.fillRoundRect(6, 4, 24, 24, 6, 6);
-		g.dispose();
-		return new ImageIcon(img);
+		return com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(placeholderName(id));
 	}
 
 	static ItemCatalog catalog()
