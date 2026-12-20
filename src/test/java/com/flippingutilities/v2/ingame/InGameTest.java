@@ -350,7 +350,9 @@ public class InGameTest
 		assertTrue(outbid.get(1).getText(), outbid.get(1).getText().startsWith("Wiki sell is 1.73M, 12.0K below you"));
 
 		List<SlotTooltipText.Line> idle = SlotTooltipText.lines(snap.slot(1), null, NOW, InGamePreview.IDLE, false);
-		assertTrue("same compact price shows exact", idle.get(1).getText().contains("1,470,000,000, you list 1,476,000,000"));
+		// the same compact price (1.47B) gets one more digit, not 10 digits that wrap the line
+		assertTrue(idle.get(1).getText(), idle.get(1).getText().startsWith("Wiki buy 1.470B (2m ago), you bid 1.476B"));
+		assertTrue(idle.get(2).getText(), idle.get(2).getText().contains("est -3.80M"));
 	}
 
 	@Test

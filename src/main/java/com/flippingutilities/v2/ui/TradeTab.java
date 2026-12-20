@@ -36,6 +36,7 @@ public class TradeTab extends Screen
 	private final StatStrip strip = new StatStrip("Session", "gp/h", "Today");
 	private final SectionHeader slotsHeader = new SectionHeader("Slots");
 	private final List<ItemRow> slotRows = new ArrayList<>();
+	private final ItemRow emptySlots = new ItemRow(null);
 	private final WrapText loggedOut = WrapText.small("Log in to see your GE offers here, with what each would make if it filled.", Theme.DIM);
 	private final SectionHeader watchHeader = new SectionHeader("Watchlist").note("recent +").noteGlyph(Glyph.STAR);
 	private final Stack watchList = new Stack(Theme.GAP);
@@ -43,6 +44,8 @@ public class TradeTab extends Screen
 		+ "Search any item above to look it up.", Theme.DIM);
 	private final KeyedList<Integer, WatchRow, WatchRowView> watch;
 	private TradeSnapshot snapshot = TradeSnapshot.EMPTY;
+	/** Under the stat strip while nothing has happened yet, so "—" reads as "not started", not "broken". */
+	private final WrapText stripNote = WrapText.small("These start with your first offer this session.", Theme.DIM);
 
 	public TradeTab(SidebarController ctl, Nav nav)
 	{
@@ -54,13 +57,15 @@ public class TradeTab extends Screen
 		body.add(firstRun.banner);
 		body.add(firstRun.bannerNote);
 		body.add(strip);
+		body.add(stripNote);
 		body.add(slotsHeader);
 		for (int i = 0; i < 8; i++)
 		{
-			ItemRow r = new ItemRow(ctl.sources().getIcons());
+			ItemRow r = new ItemRow(ctl.sources().getIcons()).height(32);
 			slotRows.add(r);
 			body.add(r);
 		}
+		body.add(emptySlots);
 		body.add(loggedOut);
 		body.add(watchHeader);
 		body.add(watchEmpty);
@@ -91,12 +96,29 @@ public class TradeTab extends Screen
 			Theme.profit(s.getSession().getSessionProfit()), "Profit since the session started (login or Reset session)");
 		strip.set(1, UiFormat.gp(s.getSession().getGpPerHour()), Theme.TEXT, "Session profit per hour logged in");
 		strip.set(2, UiFormat.signedGp(s.getSession().getToday()), Theme.profit(s.getSession().getToday()), "Profit today, all sessions");
+		boolean notStarted = s.activeSlots() == 0 && s.getSession().getSessionProfit() == 0 && s.getSession().getToday() == 0
+			&& (s.getSession().getGpPerHour() == null || s.getSession().getGpPerHour() == 0);
+		if (notStarted)
+		{
+			for (int i = 0; i < 3; i++)
+			{
+				strip.set(i, UiFormat.UNKNOWN, Theme.DIM, "Starts with your first offer");
+			}
+		}
+		stripNote.setVisible(notStarted);
 		slotsHeader.set("Slots", s.isLive() ? s.activeSlots() + "/8 active" : "last seen");
+		// empty slots fold into one line ("2 empty slots"; all 8: where to start), so offers stay on top
+		int empty = 0;
 		for (int i = 0; i < 8; i++)
 		{
-			bindSlot(slotRows.get(i), i < s.getSlots().size() ? s.getSlots().get(i) : SlotRow.empty(i), now);
+			SlotRow row = i < s.getSlots().size() ? s.getSlots().get(i) : SlotRow.empty(i);
+			bindSlot(slotRows.get(i), row, now);
+			slotRows.get(i).setVisible(!row.isEmpty());
+			empty += row.isEmpty() ? 1 : 0;
 		}
 		loggedOut.setVisible(!s.isLive() && s.activeSlots() == 0);
+		emptySlots.setDashed(empty == 8 ? "8 empty slots: place an offer on the GE" : empty == 1 ? "1 empty slot" : empty + " empty slots");
+		emptySlots.setVisible(empty > 0 && !loggedOut.isVisible());
 		watchEmpty.setVisible(s.getWatchlist().isEmpty());
 		watch.update(s.getWatchlist());
 	}
@@ -113,55 +135,77 @@ public class TradeTab extends Screen
 		}
 		r.setDashed(null);
 		r.setItem(s.getItemId());
-		r.setSideChip(s.isBuy() ? "B" : "S");
+		r.setSideChip(null);
 		r.setName(Collections.singletonList(Seg.of(s.getItemName(), Theme.TEXT)));
 		String qty = UiFormat.qty(s.getFilledQty()) + "/" + UiFormat.qty(s.getTotalQty());
 		Long since = s.getLastActivityAt() == null ? null : now - s.getLastActivityAt();
+		// The row reads without a legend: the side and the state in words ("Sell · outbid by 1.20M"), at most three
+		// items; the shape repeats the state for scanning, the tooltip has the rest.
+		String side = s.isBuy() ? "Buy" : "Sell";
+		String price = "Your " + (s.isBuy() ? "bid " : "price ") + UiFormat.exact(s.getListedPrice()) + " gp";
 		Glyph glyph;
 		Color color;
 		List<Seg> sub;
+		List<Seg> subShort = null;
 		String tip;
 		switch (s.getState())
 		{
 			case OUTBID:
 				glyph = Glyph.OUTBID;
-				color = Theme.RED;
-				sub = Collections.singletonList(Seg.of("outbid by " + UiFormat.gp(s.getOutbidBy()), Theme.RED));
-				tip = "Outbid by " + UiFormat.exact(s.getOutbidBy()) + " gp: the wiki price moved past your offer";
+				color = Theme.WARN;
+				sub = sideAnd(side, Seg.of("outbid by " + UiFormat.gp(s.getOutbidBy()), Theme.WARN));
+				tip = side + " · outbid by " + UiFormat.exact(s.getOutbidBy()) + " gp: the wiki price moved past your offer · " + qty;
 				break;
 			case DONE:
+				// done is a finished state, not information: bright white with the filled-dot check (blue stays for
+				// links and info; green stays for money)
 				glyph = Glyph.DONE;
-				color = Theme.CYAN;
-				sub = Collections.singletonList(Seg.of("done · collect", Theme.CYAN));
-				tip = "Finished: collect it from the GE";
+				color = Theme.TEXT;
+				sub = sideAnd(side, Seg.of("done " + qty, Theme.TEXT, Theme.small()));
+				subShort = sideAnd(side, Seg.of("done: collect", Theme.TEXT));
+				tip = side + " · done: collect it from the GE";
 				break;
 			case IDLE:
 				glyph = Glyph.PAUSE;
-				color = Theme.YELLOW;
-				sub = Collections.singletonList(Seg.of("idle " + UiFormat.duration(since) + " · " + qty, Theme.YELLOW));
-				tip = "No fill for " + UiFormat.duration(since);
+				color = Theme.WARN;
+				sub = sideAnd(side, Seg.of("idle " + UiFormat.duration(since), Theme.WARN), Seg.of(UiFormat.DOT + qty, Theme.MUTED));
+				subShort = sideAnd(side, Seg.of("idle " + UiFormat.duration(since), Theme.WARN));
+				tip = side + " · idle: no fill for " + UiFormat.duration(since) + " · " + price;
 				break;
 			case UNKNOWN:
 				glyph = Glyph.UNKNOWN;
-				color = Theme.LIGHT;
-				sub = Collections.singletonList(Seg.of(qty + " · " + UiFormat.price(s.getListedPrice()), Theme.MUTED));
-				tip = "No wiki price to compare your offer with";
+				color = Theme.NEUTRAL;
+				sub = sideAnd(side, Seg.of("no price" + UiFormat.DOT + qty, Theme.MUTED));
+				subShort = sideAnd(side, Seg.of("no price", Theme.MUTED));
+				tip = side + " · no wiki price to compare your offer with · " + price;
 				break;
 			case COMPETITIVE:
 			default:
-				glyph = Glyph.CHECK;
-				color = Theme.GREEN;
-				sub = Collections.singletonList(Seg.of(s.getTotalQty() > 1000 ? qty : qty + " · " + UiFormat.price(s.getListedPrice()), Theme.MUTED));
-				tip = "At or better than the wiki price";
+				glyph = Glyph.BEST;
+				color = Theme.NEUTRAL;
+				sub = sideAnd(side, Seg.of("best price" + UiFormat.DOT + qty, Theme.MUTED));
+				subShort = sideAnd(side, Seg.of("best price", Theme.MUTED));
+				tip = side + " · best price: at or better than the wiki price · " + price;
 				break;
 		}
 		r.setGlyph(glyph, color);
-		r.setSub(sub);
+		r.setSub(sub, subShort);
+		tip += " · filled " + qty;
 		Seg right1;
 		if (s.getProfitIfFilled() != null)
 		{
-			right1 = Seg.of(UiFormat.signedGp(s.getProfitIfFilled()), Theme.profit(s.getProfitIfFilled()));
-			tip += " · " + UiFormat.signedGp(s.getProfitIfFilled()) + " if it fills";
+			if (s.isBuy())
+			{
+				// a buy's figure is a projection (if it fills and resells at the wiki price now), not money made or
+				// lost: "est" and neutral grey, so green / red stay for realised profit
+				right1 = Seg.of("est " + UiFormat.signedGp(s.getProfitIfFilled()), Theme.MUTED);
+				tip += " · est " + UiFormat.signedGp(s.getProfitIfFilled()) + " if it fills and resells at the wiki price now";
+			}
+			else
+			{
+				right1 = Seg.of(UiFormat.signedGp(s.getProfitIfFilled()), Theme.profit(s.getProfitIfFilled()));
+				tip += " · " + UiFormat.signedGp(s.getProfitIfFilled()) + " if it fills";
+			}
 		}
 		else if (s.getState() == com.flippingutilities.v2.ui.model.SlotState.DONE)
 		{
@@ -173,9 +217,17 @@ public class TradeTab extends Screen
 		}
 		r.setRight(Collections.singletonList(right1), Collections.singletonList(Seg.of(UiFormat.duration(since), Theme.DIM)));
 		r.setProgress(s.getTotalQty() > 0 ? (double) s.getFilledQty() / s.getTotalQty() : null, color);
-		r.setEdge(s.getState() == com.flippingutilities.v2.ui.model.SlotState.OUTBID ? Theme.OUTBID_EDGE : null);
+		r.setEdge(s.getState() == com.flippingutilities.v2.ui.model.SlotState.OUTBID ? Theme.BANNER_EDGE : null);
 		r.setToolTipText(tip);
 		r.onClick(() -> nav.openItem(s.getItemId(), s.getItemName()));
+	}
+
+	private static List<Seg> sideAnd(String side, Seg... rest)
+	{
+		List<Seg> out = new java.util.ArrayList<>();
+		out.add(Seg.of(side + UiFormat.DOT, Theme.TEXT));
+		out.addAll(java.util.Arrays.asList(rest));
+		return out;
 	}
 
 	TradeSnapshot snapshot()
@@ -213,7 +265,7 @@ public class TradeTab extends Screen
 			super(0);
 			add(head);
 			add(detail);
-			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.ORANGE), new EmptyBorder(4, 6, 5, 6)));
+			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.SELECT), new EmptyBorder(4, 6, 5, 6)));
 			detail.add(Ui.kv(Txt.small("Buy / sell (wiki)", Theme.LIGHT), prices));
 			breakEvenRow = Ui.kv(Txt.small("Break-even sell", Theme.LIGHT), breakEven);
 			ifSoldRow = Ui.kv(Txt.small("If sold at wiki now", Theme.LIGHT), ifSold);
@@ -248,14 +300,15 @@ public class TradeTab extends Screen
 			head.setStar(w.isStarred());
 			head.setName(Collections.singletonList(Seg.of(w.getItemName(), Theme.TEXT)));
 			List<Seg> sub = new ArrayList<>(Arrays.asList(Seg.of("margin ", Theme.MUTED),
-				Seg.of(UiFormat.signedGp(w.getMargin()), Theme.profit(w.getMargin()))));
+				// a margin is a market quote, not money made: a negative one is grey (red is for realised losses)
+				Seg.of(UiFormat.signedGp(w.getMargin()), w.getMargin() != null && w.getMargin() < 0 ? Theme.MUTED : Theme.profit(w.getMargin()))));
 			if (w.getHeld() > 0)
 			{
 				sub.add(Seg.of(" · held " + UiFormat.qty(w.getHeld()), Theme.MUTED));
 			}
 			else if (w.getVolume24h() != null)
 			{
-				sub.add(Seg.of(" · vol " + UiFormat.qty(w.getVolume24h()), Theme.MUTED));
+				sub.add(Seg.of(" · vol " + UiFormat.compactQty(w.getVolume24h()), Theme.MUTED));
 			}
 			head.setSub(sub);
 			Long reset = w.getLimitResetAt() == null || w.getLimitResetAt() <= now ? null : w.getLimitResetAt() - now;

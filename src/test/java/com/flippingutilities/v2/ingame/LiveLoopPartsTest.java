@@ -82,7 +82,7 @@ public class LiveLoopPartsTest
 	{
 		LiveSnapshot snap = W11Fixtures.snapshot();
 		List<SearchLine.Part> ags = SearchLine.parts(snap, W11Fixtures.AGS, 8, NOW);
-		assertEquals("15.21M - 304,200 tax - 14.81M", "+95.8K · 5 left", SearchLine.text(ags));
+		assertEquals("15.21M - 304,200 tax - 14.81M", "margin +95.8K · 5 left", SearchLine.text(ags));
 		List<SearchLine.Part> rapier = SearchLine.parts(snap, W11Fixtures.RAPIER, 8, NOW);
 		assertTrue(SearchLine.text(rapier), SearchLine.text(rapier).endsWith("8 left · last +1.01M"));
 		assertTrue(SearchLine.parts(snap, 2, 0, NOW).isEmpty());

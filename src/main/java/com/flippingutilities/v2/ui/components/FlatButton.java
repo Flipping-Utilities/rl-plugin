@@ -24,6 +24,8 @@ public class FlatButton extends JComponent
 		PRIMARY,
 		NORMAL,
 		GHOST,
+		/** A compact secondary action inside a card: no fill, a visible grey outline, bright text. */
+		OUTLINE,
 		WARN,
 		LINK
 	}
@@ -108,9 +110,24 @@ public class FlatButton extends JComponent
 		return new FlatButton(text, Style.GHOST).onClick(action);
 	}
 
+	public static FlatButton outline(String text, Runnable action)
+	{
+		return new FlatButton(text, Style.OUTLINE).onClick(action);
+	}
+
 	public static FlatButton normal(String text, Runnable action)
 	{
 		return new FlatButton(text, Style.NORMAL).onClick(action);
+	}
+
+	private Color linkColor;
+
+	/** A link in a role colour other than the info blue (an amber "1 missing buy": needs a look). */
+	public FlatButton linkColor(Color c)
+	{
+		this.linkColor = c;
+		repaint();
+		return this;
 	}
 
 	public static FlatButton link(String text, Runnable action)
@@ -190,7 +207,7 @@ public class FlatButton extends JComponent
 			Color fg;
 			if (style == Style.LINK)
 			{
-				fg = hover ? Theme.GOLD : Theme.ORANGE;
+				fg = linkColor != null ? (hover ? linkColor.brighter() : linkColor) : hover ? Theme.LINK_HOVER : Theme.LINK;
 			}
 			else
 			{
@@ -200,7 +217,7 @@ public class FlatButton extends JComponent
 				{
 					case PRIMARY:
 						bg = Theme.PRIMARY_BG;
-						edge = Theme.TOAST_EDGE;
+						edge = Theme.PRIMARY_EDGE;
 						fg = Color.WHITE;
 						break;
 					case WARN:
@@ -213,11 +230,22 @@ public class FlatButton extends JComponent
 						edge = Theme.GHOST_EDGE;
 						fg = Theme.LIGHT;
 						break;
+					case OUTLINE:
+						bg = null;
+						edge = Theme.CHIP_EDGE;
+						fg = Theme.TEXT;
+						break;
 					default:
 						bg = Theme.CARD2;
 						edge = Theme.EDGE;
 						fg = Theme.TEXT;
 						break;
+				}
+				if (!isEnabled())
+				{
+					// disabled never looks pressable: no fill, a faint outline and faint text, whatever the style
+					bg = null;
+					edge = Theme.GHOST_EDGE;
 				}
 				if (hover && isEnabled())
 				{
@@ -238,10 +266,15 @@ public class FlatButton extends JComponent
 			java.util.List<Seg> segs = java.util.Collections.singletonList(Seg.of(text, fg));
 			int inset = style == Style.LINK ? 1 : 5;
 			Txt.paintSegs(g, segs, getFont(), align, inset, 0, w - inset * 2, h);
-			if (style == Style.LINK && focused)
+			if (style == Style.LINK)
 			{
-				g.setColor(Theme.FOCUS);
-				g.drawLine(1, h - 1, w - 2, h - 1);
+				// the underline is what makes a link a link (it has no colour of its own); gold when focused
+				g.setColor(focused ? Theme.FOCUS : isEnabled() ? fg : Theme.FAINT);
+				java.awt.FontMetrics fm = g.getFontMetrics(getFont());
+				int tw = Math.min(w - 2, fm.stringWidth(text));
+				int x0 = align == javax.swing.SwingConstants.RIGHT ? w - 1 - tw : align == javax.swing.SwingConstants.CENTER ? 1 + (w - 2 - tw) / 2 : 1;
+				int base = (h - (fm.getAscent() + fm.getDescent())) / 2 + fm.getAscent() + 1;
+				g.drawLine(x0, Math.min(h - 1, base), x0 + tw - 1, Math.min(h - 1, base));
 			}
 		}
 		finally

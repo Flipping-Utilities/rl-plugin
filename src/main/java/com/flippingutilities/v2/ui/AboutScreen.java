@@ -2,7 +2,6 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.BackHeader;
 import com.flippingutilities.v2.ui.components.FlatButton;
-import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.SectionHeader;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
@@ -49,17 +48,18 @@ public class AboutScreen extends Screen
 
 		body.add(new SectionHeader("Settings"));
 		body.add(WrapText.small("All options: RuneLite settings (wrench) -> Flipping Utilities.", Theme.LIGHT));
-		body.add(FlatButton.normal("osrs.cloud account…", host::openProfile));
-		body.add(FlatButton.normal("Data, export and backup…", host::openData));
+		body.add(FlatButton.outline("osrs.cloud account…", host::openProfile));
+		body.add(FlatButton.outline("Data, export and backup…", host::openData));
 		body.add(FlatButton.ghost("Use the classic sidebar", host::useClassicSidebar));
-		body.add(WrapText.small("The classic sidebar shows the same data the 1.x way. You can come back from its settings.", Theme.DIM));
+		body.add(WrapText.small("The classic sidebar is the 1.x layout, with the same data. You can come back from its settings.", Theme.DIM));
 
-		body.add(new SectionHeader("Slot shapes"));
-		body.add(legend(Glyph.CHECK, Theme.GREEN, "competitive: your price is best"));
-		body.add(legend(Glyph.OUTBID, Theme.RED, "outbid, by how much"));
-		body.add(legend(Glyph.PAUSE, Theme.YELLOW, "idle for a while, no fills"));
-		body.add(legend(Glyph.DONE, Theme.CYAN, "done: collect it"));
-		body.add(WrapText.small("B / S chip = buy or sell side. Profit shows + or -, unknown shows a dash.", Theme.DIM));
+		body.add(new SectionHeader("What the colours mean"));
+		body.add(swatch(Theme.GAIN, "green / red: money gained or lost"));
+		body.add(swatch(Theme.WARN, "amber: needs a look (outbid, idle…)"));
+		body.add(swatch(Theme.INFO, "blue: information and links"));
+		body.add(swatch(Theme.SELECT, "orange line: what you selected"));
+		body.add(swatch(Theme.NEUTRAL, "grey / white: states and everything else"));
+		body.add(WrapText.small("Charts use their own line colours, named in each chart's legend.", Theme.DIM));
 	}
 
 	private static FlatButton link(String text, String url)
@@ -69,11 +69,31 @@ public class AboutScreen extends Screen
 		return b;
 	}
 
-	private static javax.swing.JPanel legend(Glyph glyph, Color color, String text)
+	private static javax.swing.JPanel swatch(Color color, String text)
 	{
-		JLabel l = new JLabel(glyph.icon(12, color));
-		l.setPreferredSize(new Dimension(18, 16));
-		return Ui.row(l, Txt.small(text, Theme.LIGHT), null, 2);
+		JLabel l = new JLabel(new javax.swing.Icon()
+		{
+			@Override
+			public void paintIcon(java.awt.Component c, java.awt.Graphics g, int x, int y)
+			{
+				g.setColor(color);
+				g.fillRect(x + 2, y + 3, 8, 8);
+			}
+
+			@Override
+			public int getIconWidth()
+			{
+				return 12;
+			}
+
+			@Override
+			public int getIconHeight()
+			{
+				return 14;
+			}
+		});
+		l.setPreferredSize(new Dimension(14, 16));
+		return Ui.row(l, WrapText.small(text, Theme.LIGHT), null, 2);
 	}
 
 	@Override

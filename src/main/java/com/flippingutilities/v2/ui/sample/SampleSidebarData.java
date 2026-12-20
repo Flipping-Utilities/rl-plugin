@@ -64,6 +64,13 @@ import java.util.stream.Collectors;
 public final class SampleSidebarData implements LiveSource, LedgerSource, UnresolvedSource, MigrationSource, SidebarActions
 {
 	public static final String NOVITAS = "1001";
+	/**
+	 * Novitas's profit this week. The Unresolved render demo tops its own ledger up to this, so the Profit tab and a
+	 * decision's "Profit this week" before → after start from the same number.
+	 */
+	public static final long WEEK_PROFIT = 41_600_000L;
+	/** The session of the in-game fixture (W11Fixtures: the rapier flip and two whips sold, 2h59 logged in). */
+	public static final long SESSION_PROFIT = 1_145_320L;
 	public static final String PAK_HEM = "1002";
 	static final long H = 3_600_000L;
 	static final long D = 24 * H;
@@ -254,7 +261,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 			.lastAt(baseNow - 2 * D).build());
 		recipes.add(ProfitRow.builder().key("r-ags").itemId(AGS).name("Armadyl godsword").recipe(true)
 			.made(1).profit(310_000).roi(0.021).lastAt(baseNow - 3 * D).build());
-		long profit = Math.round(41_600_000 * scale);
+		long profit = Math.round(WEEK_PROFIT * scale);
 		int flips = (int) Math.max(1, Math.round(212 * scale));
 		Long gph = period.getKind() == Period.Kind.ALL ? null : 1_100_000L;
 		HoldingsSnapshot h = holdings(scope, nowMs);
@@ -545,16 +552,20 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 				Collections.emptyList(), true);
 		}
 		List<SlotRow> slots = new ArrayList<>();
-		slots.add(slot(0, SlotState.COMPETITIVE, false, AGS, 1, 3, 15_200_000, 0, 612_000L, nowMs - 4 * 60_000));
-		slots.add(slot(1, SlotState.OUTBID, true, TBOW, 0, 1, 1_468_000_000, 1_200_000, 9_100_000L, nowMs - 22 * 60_000));
-		slots.add(slot(2, SlotState.DONE, true, SCALES, 20_000, 20_000, 148, 0, null, nowMs - 20_000));
-		slots.add(slot(3, SlotState.IDLE, false, WHIP, 2, 5, 1_840_000, 0, 84_000L, nowMs - 47 * 60_000));
-		slots.add(slot(4, SlotState.COMPETITIVE, true, NATURE, 8_400, 18_000, 117, 0, 50_000L, nowMs - 60_000));
-		slots.add(slot(5, SlotState.COMPETITIVE, true, RAPIER, 0, 2, 26_400_000, 0, 580_000L, nowMs - 9 * 60_000));
+		// the same eight slots as the in-game fixture (W11Fixtures), so the sidebar row and the slot overlay / tooltip
+		// never disagree about one offer: AGS sell at best price, the bow an idle buy, the rapier sold (collect), the
+		// whip an outbid sell, nature runes buying, the scales bought
+		slots.add(slot(0, SlotState.COMPETITIVE, false, AGS, 1, 3, 15_200_000, 0, 688_000L, nowMs - 4 * 60_000));
+		slots.add(slot(1, SlotState.IDLE, true, TBOW, 0, 1, 1_476_000_000, 0, -3_800_000L, nowMs - 22 * 60_000));
+		slots.add(slot(2, SlotState.DONE, false, RAPIER, 1, 1, 26_950_000, 0, null, nowMs - 30_000));
+		slots.add(slot(3, SlotState.OUTBID, false, WHIP, 2, 5, 1_742_000, 12_000, 84_000L, nowMs - 47 * 60_000));
+		slots.add(slot(4, SlotState.COMPETITIVE, true, NATURE, 8_400, 18_000, 118, 0, -36_000L, nowMs - 60_000));
+		slots.add(slot(5, SlotState.DONE, true, SCALES, 20_000, 20_000, 160, 0, null, nowMs - 2 * 60_000));
 		slots.add(SlotRow.empty(6));
 		slots.add(SlotRow.empty(7));
-		long sessionProfit = 4_100_000;
-		long loggedIn = Math.max(60_000, nowMs - sessionStart);
+		long sessionProfit = SESSION_PROFIT;
+		// logged in for all but the session's first minute (2h59 of 3h, as in game)
+		long loggedIn = Math.max(60_000, nowMs - sessionStart - 60_000);
 		Long gph = sessionStart >= nowMs - 60_000 ? null : Math.round(sessionProfit * 3_600_000d / loggedIn);
 		if (sessionStart > baseNow - 3 * H)
 		{
@@ -638,7 +649,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 					r.getConfidence() == Confidence.MAYBE));
 				choices.add(new UnresolvedChoice("account", "From another account…", null, true, false));
 				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Leave unresolved", "stays out of profit; won't ask again", false, false));
+				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
 			}
 			else if (r.getKind() == UnresolvedKind.MADE_FROM_PARTS)
 			{
@@ -646,14 +657,14 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 					+ r.getGuess() + ") the same day.";
 				choices.add(new UnresolvedChoice("recipe", "Made from " + r.getGuess(), "profit " + UiFormat.signedGp(r.getGuessEffect()), false, true));
 				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Leave unresolved", "stays out of profit; won't ask again", false, false));
+				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
 			}
 			else
 			{
 				saw = "No buy on this account. Pak hem bought 2 Abyssal whip 2d ago and hasn't sold them.";
 				choices.add(new UnresolvedChoice("account", "Bought on Pak hem", "profit +40K · Pak hem's whips: 2 -> 0", false, true));
 				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Leave unresolved", "stays out of profit; won't ask again", false, false));
+				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
 			}
 			return new UnresolvedDetail(r, i + 1, unresolved.size(), sale, saw, choices);
 		}
@@ -668,7 +679,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		{
 			return ChangePreview.NONE;
 		}
-		long profit = Math.round(41_600_000 * scale(period.getKind()));
+		long profit = Math.round(WEEK_PROFIT * scale(period.getKind()));
 		long gain;
 		switch (choiceId)
 		{
@@ -688,7 +699,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		long open = unresolved.stream().mapToLong(UnresolvedRow::getGp).sum();
 		long after = "leave".equals(choiceId) ? open - r.getGp() : open - r.getGp();
 		List<ChangePreview.Line> lines = new ArrayList<>();
-		String label = Character.toUpperCase(period.phrase().charAt(0)) + period.phrase().substring(1) + "'s profit";
+		String label = "Profit " + period.phrase();
 		if (period.getKind() == Period.Kind.ALL)
 		{
 			label = "All-time profit";
@@ -940,12 +951,12 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		}
 		boolean reverse = swapped.get(historyKey) == HistoryKind.REVERSE;
 		List<ChangePreview.Line> lines = new ArrayList<>();
-		lines.add(new ChangePreview.Line("This sale", reverse ? "+292,000" : "+952,000", reverse ? "+952,000" : "+292,000", reverse ? 1 : -1));
+		lines.add(new ChangePreview.Line("Profit of this sale", reverse ? "+292K" : "+952K", reverse ? "+952K" : "+292K", reverse ? 1 : -1));
 		lines.add(new ChangePreview.Line("12 Dec buy", reverse ? "used" : "open", reverse ? "open" : "used", 0));
 		lines.add(new ChangePreview.Line("Oct 2 buy", reverse ? "kept" : "used", reverse ? "used" : "kept", 0));
 		lines.add(new ChangePreview.Line("Other flips", null, "unchanged", 0));
-		return new SwapPreview(historyKey, "Sale 2 @ 15,200,000 (" + UiFormat.day(Instant.ofEpochMilli(baseNow - 3 * D).atZone(zone).toLocalDate()) + ")",
-			reverse, "Oct 2 @ 14,420,000", Arrays.asList("Sat 12 Dec @ 14,800,000", "Sun 13 Dec @ 14,910,000"), MoveTarget.KEPT,
+		return new SwapPreview(historyKey, "2 sold @ 15.20M (" + UiFormat.day(Instant.ofEpochMilli(baseNow - 3 * D).atZone(zone).toLocalDate()) + ")",
+			reverse, "Oct 2 @ 14.42M", Arrays.asList("Sat 12 Dec @ 14.80M", "Sun 13 Dec @ 14.91M"), MoveTarget.KEPT,
 			new ChangePreview(lines));
 	}
 

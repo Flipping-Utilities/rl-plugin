@@ -25,7 +25,8 @@ public final class StripRenderer
 	static final Color CHIP_SELECTED = new Color(0xFF, 0xB8, 0x3F);
 	static final Color LABEL = new Color(0xFF, 0x98, 0x1F);
 	static final Color VALUE = Color.WHITE;
-	static final Color DISABLED = new Color(0x80, 0x78, 0x6E);
+	/** Disabled chips: still 4.5:1 on CHIP_BG, so "no data" is readable. */
+	static final Color DISABLED = new Color(0xA0, 0x98, 0x88);
 	static final Color BADGE_BG = new Color(0xD8, 0xD0, 0xC0);
 	static final Color BADGE_TEXT = Color.BLACK;
 	public static final Color PROFIT = new Color(0x2E, 0xD0, 0x3C);
@@ -66,9 +67,19 @@ public final class StripRenderer
 			g.setFont(labelFont);
 			FontMetrics fm = g.getFontMetrics();
 			int baseline = r.y + fm.getAscent();
+			int end = r.x;
 			if (marketLine != null)
 			{
-				shadowText(g, marketLine, r.x, baseline, MUTED);
+				end = shadowText(g, marketLine, r.x, baseline, MUTED);
+			}
+			if (hints != null)
+			{
+				int hx = r.x + r.width - fm.stringWidth(hints);
+				if (hx > end + 12)
+				{
+					shadowText(g, hints, hx, baseline, MUTED);
+				}
+				hints = null;
 			}
 		}
 
@@ -79,6 +90,18 @@ public final class StripRenderer
 			FontMetrics fm = g.getFontMetrics();
 			int baseline = r.y + (r.height + fm.getAscent()) / 2 - 1;
 			int x = r.x;
+			if (outcome != null && placement.getMarket() == null)
+			{
+				// panel: the outcome shares the game's total-price bar; give it its own plate, right-aligned, so it
+				// reads as a separate box well clear of the game's total
+				outcome = fitOutcome(fm, outcome, r.width);
+				int w = Math.min(r.width, outcomeWidth(fm, outcome));
+				x = r.x + r.width - w;
+				g.setColor(PANEL_BG);
+				g.fillRect(x - 4, r.y, w + 6, r.height);
+				g.setColor(CHIP_BORDER);
+				g.drawRect(x - 4, r.y, w + 5, r.height - 1);
+			}
 			if (outcome != null)
 			{
 				x = drawOutcome(g, outcome, x, baseline, r.x + r.width);
@@ -93,6 +116,46 @@ public final class StripRenderer
 				}
 			}
 		}
+	}
+
+	/**
+	 * The longest form of the outcome that fits {@code maxW} on the panel's plate, so it never runs past its box:
+	 * the full line, then without the tail, then "Profit +511,600" (the offer's own fields already show qty and
+	 * price), then the amount abbreviated ("Profit +511.6K").
+	 */
+	static ChipResolver.Outcome fitOutcome(FontMetrics fm, ChipResolver.Outcome o, int maxW)
+	{
+		if (outcomeWidth(fm, o) <= maxW)
+		{
+			return o;
+		}
+		ChipResolver.Outcome noTail = new ChipResolver.Outcome(o.getLead(), o.getAmount(), o.getSign(), null, o.getProfit());
+		if (outcomeWidth(fm, noTail) <= maxW || o.getAmount() == null)
+		{
+			return noTail;
+		}
+		String word = o.getProfit() != null ? "Profit" : "Total";
+		ChipResolver.Outcome shortLead = new ChipResolver.Outcome(word, o.getAmount(), o.getSign(), null, o.getProfit());
+		if (outcomeWidth(fm, shortLead) <= maxW || o.getProfit() == null)
+		{
+			return shortLead;
+		}
+		String compact = (o.getProfit() > 0 ? "+" : "") + LiveFormat.gp(o.getProfit());
+		return new ChipResolver.Outcome(word, compact, o.getSign(), null, o.getProfit());
+	}
+
+	static int outcomeWidth(FontMetrics fm, ChipResolver.Outcome o)
+	{
+		int w = fm.stringWidth(o.getLead());
+		if (o.getAmount() != null)
+		{
+			w += fm.stringWidth(" = ") + fm.stringWidth(o.getAmount());
+		}
+		if (o.getTail() != null)
+		{
+			w += fm.stringWidth(o.getTail());
+		}
+		return w;
 	}
 
 	static int drawOutcome(Graphics2D g, ChipResolver.Outcome o, int x, int baseline, int maxX)
@@ -131,12 +194,17 @@ public final class StripRenderer
 
 		g.setFont(labelFont);
 		FontMetrics lfm = g.getFontMetrics();
-		shadowText(g, fit(lfm, chip.getLabel(), r.width - 8), r.x + 4, r.y + lfm.getAscent() + 1, enabled ? LABEL : DISABLED);
+		String label = fit(lfm, chip.getLabel(), r.width - 8);
+		int lx = r.x + 4;
+		int lb = r.y + lfm.getAscent() + 1;
+		shadowText(g, label, lx, lb, enabled ? LABEL : DISABLED);
 
 		g.setFont(valueFont);
 		FontMetrics vfm = g.getFontMetrics();
 		int baseline = r.y + r.height - 4;
 		int badgeW = 0;
+		// every key is the same badge (no underlined letters: they read as stray underlines); the market row says
+		// what the badges do
 		if (chip.getHotkey() != null)
 		{
 			String key = chip.getHotkey().label();
@@ -174,24 +242,25 @@ public final class StripRenderer
 		return x + g.getFontMetrics().stringWidth(text);
 	}
 
-	/** "O undercut · P wiki · B break-even": the first bound, enabled chips, for the prompt hint. */
+	/**
+	 * "Press U, P or T to fill": what the key badges on the chips do, said once for the row (the first {@code max}
+	 * enabled chips with a key), or null when no chip has one.
+	 */
 	public static String hints(List<Chip> chips, int max)
 	{
-		StringBuilder sb = new StringBuilder();
-		int n = 0;
+		List<String> keys = new java.util.ArrayList<>();
 		for (Chip c : chips)
 		{
-			if (c.getHotkey() == null || !c.enabled() || n >= max)
+			if (c.getHotkey() != null && c.enabled() && keys.size() < max)
 			{
-				continue;
+				keys.add(c.getHotkey().label());
 			}
-			if (sb.length() > 0)
-			{
-				sb.append(" · ");
-			}
-			sb.append(c.getHotkey().label()).append(' ').append(c.getLabel().toLowerCase());
-			n++;
 		}
-		return sb.length() == 0 ? null : sb.toString();
+		if (keys.isEmpty())
+		{
+			return null;
+		}
+		String last = keys.remove(keys.size() - 1);
+		return "Press " + (keys.isEmpty() ? last : String.join(", ", keys) + " or " + last) + " to fill";
 	}
 }

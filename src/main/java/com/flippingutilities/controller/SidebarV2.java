@@ -428,7 +428,7 @@ final class SidebarV2
 			if (migrationModal == null)
 			{
 				wizard = new MigrationWizard(new WizardModel(), SidebarV2.this::itemName);
-				wizard.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 60, 640));
+				wizard.setPreferredSize(new Dimension(420, 640));
 				migrationModal = UIUtilities.createModalFromPanel(panel, wizard);
 				migrationModal.setTitle("Flipping Utilities: set up 2.0");
 			}

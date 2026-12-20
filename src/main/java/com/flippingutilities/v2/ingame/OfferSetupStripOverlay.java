@@ -135,7 +135,7 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 
 		Point mouse = mouse();
 		StripRenderer.render(g, placement, chips, outcome, inPrompt ? set.getMarketLine() : null,
-			inPrompt ? StripRenderer.hints(chips, 3) : null, mouse);
+			inPrompt ? StripRenderer.hints(chips, placement.getChips().size()) : null, mouse);
 
 		List<Rectangle> rects = placement.getChips();
 		Hit[] next = new Hit[Math.min(rects.size(), chips.size())];
@@ -182,8 +182,9 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 			}
 			else if (!h.prompt)
 			{
+				String key = c.getHotkey() == null ? "" : " Or press " + c.getHotkey().label() + " to use " + c.getLabel().toLowerCase(java.util.Locale.ROOT) + ".";
 				tooltips.add(new Tooltip("Click, then open the " + (c.isQuantity() ? "quantity" : "price")
-					+ " box: " + StripRenderer.valueText(c) + " is typed in for you"));
+					+ " box: " + StripRenderer.valueText(c) + " is typed in for you." + key));
 			}
 			return;
 		}

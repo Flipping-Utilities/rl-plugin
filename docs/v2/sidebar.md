@@ -103,17 +103,27 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 
 ## Interaction rules, and where they live
 
-- **Undo instead of confirms.** `Toast` shows for 10 s. Only account deletion would confirm, and it stays in the
-  classic panel for now.
+- **Undo instead of confirms.** `Toast` shows for 10 s; the timer pauses while the pointer is over it. Its message
+  wraps instead of cutting off (the profit change it reports is the part that matters) and Undo keeps a fixed slot on
+  the right. The data screen uses the same toast, also pinned to the bottom. Only account deletion would confirm, and
+  it stays in the classic panel for now.
 - **No layout shift.** Numbers use `Txt.reserve(sample)` widths. Rows are reconciled by key (`KeyedList`), so a refresh
   keeps scroll, focus, expanded rows, the period and the page.
 - **One number formatter.** `UiFormat` handles K/M/B with an explicit +/- and "—" for unknown (#127).
   - The RuneScape fonts have no "−" glyph, so negatives use "-".
   - `->` inside text is painted as an arrow (`Seg`).
 - **Colour is never the only cue.** Slot states are shapes (`Glyph`), confidence is written out, the logged-in ring is
-  filled, and the selected radio has a dot.
+  filled, and the selected radio has a dot. Stale (yellow) item prices come with a line saying how old they are.
+- **Contrast.** Secondary text (`Theme.DIM`, `Theme.MUTED`) passes WCAG AA (4.5:1) on `BG` and `CARD`; `Theme.FAINT`
+  is for placeholders and disabled controls only. `WrapText` adds 3 px between lines (about 1.25x).
+- **Never cut off what the user decides on.** Unresolved rows, toasts, choice labels and item names wrap; only
+  secondary list text (slot and watchlist rows) may end in "…", with the full text in the tooltip.
+- **One set of components.** `SectionHeader` for headings (regular, light grey: green means profit), `ItemHeader`,
+  `MetricGrid` (2x2), `ChipBar.fill` (segmented ranges and periods), `Disclosure` ("Market details ›", "Why? ›") and
+  `RadioCard` rows with a one-line consequence, shared by the sidebar, the decision screen and the setup wizard.
 - **Persisted view state.** `SidebarViewState` is saved to the hidden `sidebarState` config key: tab, account,
-  periods, sort, expanded watchlist rows, filters, What's new seen, and hidden-history cut-offs.
+  periods, sort, expanded watchlist rows, filters, What's new seen, the slot legend dismissed, and hidden-history
+  cut-offs.
 
 ## Deviations from the mockups
 
@@ -122,14 +132,97 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
     re-matches, so a separate pin adds nothing.
   - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
-- **Unresolved rows.** They have no item icons (as in 09-D), and the sale amount sits inline after the name. Even so,
-  long names truncate at 225 px.
-- **Item page.**
-  - The market block is a 2×2 grid (Buy / Sell / Margin / Vol).
-  - Timesteps are labelled 1d / 1w / 1m / 1y.
-  - The chart uses W11's reference line and fill dots: green for buys, orange for sells, matching the in-game chart.
+- **Unresolved rows.** Three short lines: item icon, name and (grey, right) amount sold; the guess with its profit
+  change; then the confidence as plain dots and a word (●●● sure, ●●○ likely, ●○○ maybe; no box, it is not a
+  control) with one fixed-width outlined button on the right: "Use" with a guess, "Answer" without (the line then
+  says "No guess yet"). The whole card is the one target that opens the sale (pick another answer, or don't count
+  it); there is no separate chevron. Only the bulk "Accept N sure guesses" is a filled primary.
+  A group shows its 3 biggest sales, then "Show N more (gp)" (a group of 4 shows all 4). The detail has ‹ › around
+  "3 of 11" to step through the list in its order without going back; "What we saw" leads with its first sentence and
+  folds the rest under "Why we ask". Changed after the iteration-3 review (a full-width primary per card made 10+
+  equal buttons and about 1,470 px of scroll for 11 sales), and after the iteration-4 review (a boxed chip that read
+  as a text field, buttons of two widths, a chevron next to them).
+- **One font per line.** A "{Kept}" marker in a sub-line is drawn in the line's own font, in the bright text colour
+  (colour is the emphasis); only the "You chose" summary's after-column uses bold numerals.
+- **Projections are not money.** A buy's slot figure is "est -3.80M" in neutral grey (sidebar and in game: it is what
+  the buy would make if it filled and resold at the wiki price now), and a negative watchlist margin is grey. Green
+  and red stay for realised profit and a sell's own result.
+- **Slot rows.** No legend and no B/S chip: the sub-line says the side and the state in words ("Sell · outbid by
+  1.20M", "Buy · done 50/50", "Sell · idle 47m · 2/5", "Buy · best price · 1/3"), with a shorter form at 225 px; the
+  shape repeats the state for scanning, the tooltip has the price. Before the first offer, the stat strip shows "—"
+  with "These start with your first offer this session."
+- **Holdings.** Filters are one chip row (All · Flip · Invest · Kept · Long-held); the dropdown only sorts. "Move
+  to…" is a sub-view that replaces the list (back arrow returns), not a panel nested in the opened row.
+- **Profit tab.** One menu: the "More" period chip holds the extra periods, custom range, Reset session and the
+  hide-history actions. Before the first sale, a greyed week of bars says "Your first sale fills this in" with the
+  three steps that fill it.
+- **Header.** The account ring (filled when logged in), the osrs.cloud profile button and a labelled "About" button
+  (it was a bare "…"); the item page's menu is a labelled "More" button.
+- **Decision detail.** The primary button says "Apply" and the summary above it says what was chosen ("You chose: It
+  was my Kept bow", source casing kept). Skip fills the row alone or shares it with "Always do this…"; the footnote about
+  rules only shows with that button, and the rule box has a real "Also apply to N earlier sales" checkbox (disabled
+  when none match).
+- **Item page.** There is one item page, `ItemScreen`, reached from search, rows, slots, chat links and the GE chip.
+  The proof-of-concept lookup (`ui.itemview.ItemLookupPanel` / `ItemPagePanel`), which nothing in the plugin opened
+  any more, was removed; `./gradlew renderItemView` renders `ItemScreen`'s edge states instead (loading, error, no
+  history, long name, data that stops early). Layout: header ("Members · limit 8", or "limit 3/8 · resets 2h14"
+  while a window runs), "Market" with the 2×2 grid (Buy / Sell / Margin / Vol; Buy = what you pay) and "Market
+  details ›", the 1d / 1w / 1m / 1y range, the chart, its legend and the price source, then "Your history".
+  - The chart uses the chart series colours below, the same as the in-game chart. A fixed two-column legend names the lines (sell price / buy price, as in the Market grid), the break-even line and your buys /
+    sells (only the marks on screen). The volume band says "vol" in the axis column and its busiest bar's trades per
+    bar time ("max 161 / 3h"). Stretches with no price data are hatched and labelled "no data". The hover says
+    "no trade" instead of "-".
+  - History: profit for the period, the counts by kind and the holdings by kind first; then the last 7 days by day
+    and older entries by week, folded unless something in them needs an answer. A plain flip is one line
+    ("2 @ 14.42M → 15.20M · 2d   +952K"); other kinds keep the two-line card. A day header has no total over a
+    single entry, and says "1 not counted" (with a tooltip) instead of "?" when a sale is missing its buy.
+  - While the history loads it says "Loading your history…", never "you haven't traded this item".
+- **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
+  same roles in the Data screen's `DataUi` and the in-game `SlotRenderer` / `Palette`; About shows the key):
+
+  | Role | Colour | Used for | Never used for |
+  |---|---|---|---|
+  | `GAIN` / `LOSS` | green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
+  | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
+  | `WARN` | amber | needs a look: outbid, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
+  | `INFO` | blue | information and links: "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings, states |
+  | `NEUTRAL` | grey / white | best price (grey diamond), done: collect (white disc with a check; the only check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
+
+  Consequences: a card is never tinted by its money (the item page's Holding card is neutral, only its P/L number is
+  coloured); before → after previews are plain text with the changed value bold; the profit bars are one gain green
+  told apart by pattern (flips solid, recipes hatched, investments outlined) with losses red, and today's bar has a
+  grey frame (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
+  blue. Changed after the iteration-2 and iteration-3 reviews (gold, blue, green and red each carried 3-5 meanings).
+
+  **Chart series** (item chart, in-game offer chart, classic sidebar chart; `CustomColors.CHART_*`): chart-only hues
+  that never borrow a role.
+
+  | Series | Colour | Mark |
+  |---|---|---|
+  | sell price (instant buy, the high line) | green #00c800 | solid line |
+  | buy price (instant sell, the low line) | red #c80000 | solid line |
+  | break-even | pink #ff8fc8 | dashed line |
+  | your average cost (in-game) | warm grey | dashed line |
+  | your offer (in-game) | cyan | dashed line |
+  | you bought / you sold | white with a black outline | ▲ / ▼ triangle (the shape is the side) |
+  | volume | green (buys) / red (sells), translucent | bars |
+
+  The price lines and volume keep the familiar green/red (owner's call, as on the wiki and in 1.x): the one place
+  green/red is not money. Orange stays for the selection and amber for warnings; fills are white triangles.
+- **Disabled controls.** A disabled button has no fill, a faint outline and faint text, whatever its style, with the
+  reason next to it or in its tooltip; a primary is disabled until its choice is made (Move to… Apply). An option
+  that isn't offered stays in its radio list as a disabled radio with its reason ("Used up (not offered)").
+- **One name for the old system: "1.x".** The 1.x file, 1.x history, "marked 1.x"; "classic sidebar" only names the
+  1.x layout of the sidebar.
+- **Secondary text.** `Theme.MUTED` / `DIM` / `LABEL` are #b0b0b0 (about 7:1 on `BG` and `CARD`). Row sub-lines use
+  the regular font when they fit (`ItemRow.setSub(full, shorter)` tries a shorter form first) and fall back to the
+  small font; metadata lines hold at most three items, the rest goes to the tooltip.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
+- **First launch.** One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
+  inside it) replaces it once dismissed, so the slots stay near the top.
+- **Profit periods.** The period chips are one segmented row that shares the width, so "More" never wraps alone at
+  225 px.
 - **Tabs on drill-ins.** The tabs are hidden on drill-in pages, which have a back header instead. The search field
   stays visible.
 - **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to

@@ -152,7 +152,7 @@ tasks.register('unresolvedData', Test) {
 }
 tasks.register('renderItemView', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'com.flippingutilities.ui.itemview.ItemViewRenderHarness'
+    mainClass = 'com.flippingutilities.v2.ui.ItemViewRenders'
     args project.findProperty('out') ?: "${buildDir}/ui-preview/item-view"
 }
 tasks.register('renderSidebar', JavaExec) {

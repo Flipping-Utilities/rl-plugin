@@ -45,6 +45,8 @@ public class SidebarViewState
 	private String itemPeriod = Period.Kind.LAST_30D.name();
 
 	private String whatsNewSeen;
+	/** The slot-shape legend above Slots was dismissed (it explains the glyphs until then). */
+	private boolean slotLegendSeen;
 
 	/** "Hide history before…" per account id (epoch ms): a view filter, nothing is deleted. */
 	private java.util.Map<String, Long> hiddenBefore = new java.util.HashMap<>();

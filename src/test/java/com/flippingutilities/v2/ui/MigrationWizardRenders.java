@@ -23,29 +23,52 @@ import net.runelite.client.ui.laf.RuneLiteLAF;
  */
 public final class MigrationWizardRenders
 {
-	static final int WIDTH = 285;
+	static final int WIDTH = 420;
+	static final long V1_ALL_TIME = 20_500_000_000L;
+	static final long V2_ALL_TIME = 24_300_000_000L;
+	static final java.util.Map<Integer, String> NAMES = new java.util.HashMap<>();
+
+	static
+	{
+		NAMES.put(4151, "Abyssal whip");
+		NAMES.put(11802, "Armadyl godsword");
+		NAMES.put(20997, "Twisted bow");
+		NAMES.put(22325, "Scythe of vitur");
+		NAMES.put(561, "Nature rune");
+	}
 
 	static MigrationStatus status()
 	{
 		return status(false);
 	}
 
-	/** @param outOfScale the old stock cost more than the recalculated all time (2.6B): "Used up" isn't offered */
+	/**
+	 * The same account and numbers as the sidebar and Data screen renders: Novitas, all time 20.5B on 1.x and 24.3B
+	 * recalculated (the first-run banner and the Data screen's Upgrade card say the same).
+	 *
+	 * @param outOfScale the old stock cost more than the recalculated all time (24.3B): "Used up" isn't offered
+	 */
 	static MigrationStatus status(boolean outOfScale)
 	{
-		MigrationPreview p0 = MigrationWizardTest.wizard(1_900_000_000L, 2_600_000_000L).getPreview();
+		MigrationPreview p0 = MigrationWizardTest.wizard(V1_ALL_TIME, V2_ALL_TIME).getPreview();
 		long[] at = {p0.getComputedAt() - 900 * 86_400_000L, p0.getComputedAt() - 400 * 86_400_000L};
 		OldStock.Summary old = outOfScale
-			? new OldStock.Summary(1_062, 2_400_000, 9_400_000_000L, at, new long[]{6_100_000_000L, 3_300_000_000L}, 14, 3_900,
+			? new OldStock.Summary(1_062, 2_400_000, 26_100_000_000L, at, new long[]{17_000_000_000L, 9_100_000_000L}, 14, 3_900,
 				310_000_000L, java.util.Collections.emptyMap())
 			: new OldStock.Summary(1_062, 2_400_000, 2_200_000_000L, at, new long[]{1_500_000_000L, 700_000_000L}, 14, 3_900,
 				310_000_000L, java.util.Collections.emptyMap());
 		MigrationPreview p = new MigrationPreview(p0.getComputedAt(), 179_000, p0.getV1AllTime(), p0.getV2AllTime(),
-			java.util.Arrays.asList(new MigrationPreview.Row("All time", 1_900_000_000L, 2_600_000_000L),
-				new MigrationPreview.Row("Last 90 days", 210_000_000L, 240_000_000L),
-				new MigrationPreview.Row("Last 30 days", 64_000_000L, 71_000_000L), new MigrationPreview.Row("Flips", 88_000, 91_500)),
-			p0.getBiggest(), 412, 1_250, 37, p0.getUnsold(), "sha", old);
-		return MigrationStatus.queued("987", "Big", MigrationWizardTest.FILE).wizard(p);
+			java.util.Arrays.asList(new MigrationPreview.Row("All time", V1_ALL_TIME, V2_ALL_TIME),
+				new MigrationPreview.Row("Last 90 days", 2_100_000_000L, 2_360_000_000L),
+				new MigrationPreview.Row("Last 30 days", 640_000_000L, 712_000_000L), new MigrationPreview.Row("Flips", 88_000, 91_500)),
+			// the engine's top 5 by size of change (gains and a loss), then "412 more items"
+			java.util.Arrays.asList(new MigrationPreview.ItemChange(20997, 4_100_000_000L, 5_200_000_000L),
+				new MigrationPreview.ItemChange(22325, 2_400_000_000L, 3_100_000_000L),
+				new MigrationPreview.ItemChange(11802, 1_320_000_000L, 1_710_000_000L),
+				new MigrationPreview.ItemChange(561, 610_000_000L, 420_000_000L),
+				new MigrationPreview.ItemChange(4151, 880_000_000L, 1_040_000_000L)),
+			412, 1_250, 37, p0.getUnsold(), "sha", old);
+		return MigrationStatus.queued("987", "Novitas", MigrationWizardTest.FILE).wizard(p);
 	}
 
 	static Map<String, Consumer<MigrationWizard>> states()
@@ -73,6 +96,14 @@ public final class MigrationWizardRenders
 			w.answerOldStock(OldStock.Answer.CLOSE);
 		});
 		s.put("w4-19-upgrade-old-stock-out-of-scale", w -> w.goTo(MigrationWizard.TEST_STEP_PREVIEW));
+		s.put("w4-20-upgrade-step1-choose", w -> { });
+		s.put("w4-21-upgrade-step1-keep-past", w -> w.choose(MigrationMode.HYBRID));
+		s.put("w4-22-upgrade-still-own", w ->
+		{
+			w.choose(MigrationMode.HYBRID);
+			w.goTo(MigrationWizard.TEST_STEP_CARRY);
+			w.tick(4151, com.flippingutilities.v2.model.Pool.FLIP);
+		});
 		return s;
 	}
 
@@ -89,7 +120,8 @@ public final class MigrationWizardRenders
 			{
 				MigrationWizardTest.Model m = new MigrationWizardTest.Model();
 				m.statuses.put(MigrationWizardTest.FILE, status(state.getKey().contains("out-of-scale")));
-				MigrationWizard w = new MigrationWizard(m, id -> id == 4151 ? "Abyssal whip" : "Item " + id);
+				// names as ItemManager gives them in the client; an id it doesn't know stays unknown
+				MigrationWizard w = new MigrationWizard(m, NAMES::get);
 				w.open(MigrationWizardTest.FILE);
 				state.getValue().accept(w);
 				img[0] = render(w);
@@ -106,7 +138,9 @@ public final class MigrationWizardRenders
 		for (int pass = 0; pass < 3; pass++)
 		{
 			JScrollPane scroll = (JScrollPane) w.getComponent(0);
-			height = Math.max(400, scroll.getViewport().getView().getPreferredSize().height + 4);
+			java.awt.Component bottom = w.getComponentCount() > 1 ? w.getComponent(1) : null;
+			int footer = bottom != null && bottom.isVisible() ? bottom.getPreferredSize().height : 0;
+			height = Math.max(400, scroll.getViewport().getView().getPreferredSize().height + footer + 4);
 			w.setSize(WIDTH, height);
 			layout(w);
 		}

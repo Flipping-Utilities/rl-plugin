@@ -248,7 +248,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		List<ChangePreview.Line> lines = new ArrayList<>();
 		Period.Range range = period.resolve(nowMs, opt.getZone(), opt.getSessionStart().applyAsLong(scope), opt.getHiddenBefore().apply(scope));
 		String label = period.getKind() == Period.Kind.ALL ? "All-time profit"
-			: Character.toUpperCase(period.phrase().charAt(0)) + period.phrase().substring(1) + "'s profit";
+			: "Profit " + period.phrase();
 		int open = service.suggestions(scope, s.isLive()).size();
 		if (c.getInput() != Choice.Input.NONE)
 		{
@@ -1060,7 +1060,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			{
 				return "Used " + l.substring("It was my ".length());
 			}
-			if (l.startsWith("Leave unresolved") || l.startsWith("It was a regular flip") || l.startsWith("Keep it as Flip stock"))
+			if (l.startsWith("Don't count it") || l.startsWith("Leave unresolved") || l.startsWith("It was a regular flip") || l.startsWith("Keep it as Flip stock"))
 			{
 				return "Won't ask again";
 			}

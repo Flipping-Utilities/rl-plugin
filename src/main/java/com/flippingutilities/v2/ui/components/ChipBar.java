@@ -37,6 +37,8 @@ public class ChipBar<T> extends JComponent
 	private boolean focused;
 	private int laidOutWidth = -1;
 	private int rows = 1;
+	/** Segmented mode: one row across the full width, chips sharing the space; wraps only when even tight chips can't fit. */
+	private boolean fill;
 
 	public ChipBar()
 	{
@@ -67,7 +69,7 @@ public class ChipBar<T> extends JComponent
 			public void mousePressed(MouseEvent e)
 			{
 				int h = hit(e.getX(), e.getY());
-				if (h >= 0)
+				if (h >= 0 && isEnabled())
 				{
 					choose(values.get(h));
 				}
@@ -167,6 +169,16 @@ public class ChipBar<T> extends JComponent
 		onSelect.accept(value);
 	}
 
+	/** One full-width row of evenly grown chips (a segmented control) instead of left-packed, wrapping chips. */
+	public ChipBar<T> fill(boolean fill)
+	{
+		this.fill = fill;
+		laidOutWidth = -1;
+		revalidate();
+		repaint();
+		return this;
+	}
+
 	public List<String> labels()
 	{
 		return new ArrayList<>(labels);
@@ -188,6 +200,30 @@ public class ChipBar<T> extends JComponent
 	{
 		boxes.clear();
 		FontMetrics fm = getFontMetrics(getFont());
+		if (fill && !labels.isEmpty())
+		{
+			int text = 0;
+			for (String label : labels)
+			{
+				text += fm.stringWidth(label);
+			}
+			int n = labels.size();
+			int spare = width - text - GAP * (n - 1);
+			if (spare >= n * 5)
+			{
+				// Share the spare width: every chip gets its text plus an equal part, the remainder goes left to right.
+				int each = spare / n;
+				int extra = spare - each * n;
+				int fx = 0;
+				for (int i = 0; i < n; i++)
+				{
+					int w = fm.stringWidth(labels.get(i)) + each + (i < extra ? 1 : 0);
+					boxes.add(new Rectangle(fx, 0, w, H));
+					fx += w + GAP;
+				}
+				return 1;
+			}
+		}
 		int x = 0;
 		int y = 0;
 		int r = 1;
@@ -252,16 +288,18 @@ public class ChipBar<T> extends JComponent
 		try
 		{
 			Theme.hints(g);
+			// disabled: faint outline and text, nothing selected (the row keeps its place, it just can't be used yet)
+			boolean enabled = isEnabled();
 			for (int i = 0; i < boxes.size(); i++)
 			{
 				Rectangle b = boxes.get(i);
-				boolean on = Objects.equals(values.get(i), selected);
-				g.setColor(on ? Theme.CHIP_ON_BG : i == hover ? Theme.HOVER : Theme.BG);
+				boolean on = enabled && Objects.equals(values.get(i), selected);
+				g.setColor(on ? Theme.CHIP_ON_BG : enabled && i == hover ? Theme.HOVER : Theme.BG);
 				g.fillRect(b.x, b.y, b.width, b.height);
-				g.setColor(on ? (focused ? Theme.GOLD.brighter() : Theme.GOLD) : Theme.CHIP_EDGE);
+				g.setColor(on ? (focused ? Theme.SELECT.brighter() : Theme.SELECT) : enabled ? Theme.CHIP_EDGE : Theme.RULE);
 				g.drawRect(b.x, b.y, b.width - 1, b.height - 1);
 				java.util.List<Seg> segs = java.util.Collections.singletonList(
-					Seg.of(labels.get(i), on ? java.awt.Color.WHITE : Theme.CHIP_TEXT));
+					Seg.of(labels.get(i), on ? java.awt.Color.WHITE : enabled ? Theme.CHIP_TEXT : Theme.FAINT));
 				Txt.paintSegs(g, segs, getFont(), javax.swing.SwingConstants.CENTER, b.x, b.y, b.width, b.height);
 			}
 		}

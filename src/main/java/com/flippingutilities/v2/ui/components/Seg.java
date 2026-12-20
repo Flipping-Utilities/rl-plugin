@@ -67,7 +67,7 @@ public class Seg
 				out.add(of(text.substring(i, open), base));
 			}
 			String name = text.substring(open + 1, close);
-			out.add(of(name, Theme.marker(name), Theme.regular()));
+			out.add(of(name, Theme.marker(name)));
 			i = close + 1;
 		}
 		return out;

@@ -20,7 +20,7 @@ import java.util.List;
 public class ChartLines
 {
 	public static final Color AVG_COST = new Color(0xB0, 0xA8, 0x98);
-	public static final Color BREAK_EVEN = new Color(0xFF, 0xD7, 0x00);
+	public static final Color BREAK_EVEN = com.flippingutilities.ui.uiutilities.CustomColors.CHART_BREAK_EVEN;
 	public static final ChartLines NONE = new ChartLines(Collections.emptyList(), Collections.emptyList());
 
 	List<TimeSeriesChart.ReferenceLine> lines;

@@ -15,6 +15,7 @@ import java.util.List;
 /**
  * First 2.0 launch (B4, UX 3.6): the What's new card leads with the loop features; the migration is one line under
  * it ("Looks right" confirms and ends the v1 dual-write), plus the reassurance that 1.x keeps working until then.
+ * One card at a time: the profit confirmation waits until What's new is dismissed, so the slots stay near the top.
  */
 final class FirstRunCards
 {
@@ -31,11 +32,11 @@ final class FirstRunCards
 	final Stack setup = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
 	/** Storage notices: another client writes the account, saving fails, deletions wait for a decision. */
 	final Stack notices = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
-	private final Txt setupTitle = new Txt(Theme.bold(), Theme.YELLOW);
+	private final Txt setupTitle = new Txt(Theme.bold(), Theme.WARN);
 	private final WrapText setupText = WrapText.small("", Theme.TEXT);
 	private final JPanelHolder setupButtons = new JPanelHolder();
 	private FirstRunState.Setup currentSetup;
-	final WrapText bannerNote = WrapText.small("Until you confirm, your old file keeps being updated, so going back to 1.x loses nothing.", Theme.DIM);
+	final WrapText bannerNote = WrapText.small("Until you confirm, your 1.x file keeps being updated, so going back to 1.x loses nothing.", Theme.DIM);
 	private final Txt delta = Txt.small("", Theme.TEXT);
 	private final WrapText why = WrapText.small("Each sale's profit is fixed when it happens, using the buys before it. "
 		+ "1.x re-matched buys and sells for every period you picked, so the same flip could show different profit. "
@@ -54,7 +55,7 @@ final class FirstRunCards
 			List<Seg> segs = new ArrayList<>();
 			for (Seg s : Seg.rich(line, Theme.TEXT))
 			{
-				segs.add(s.getText().equals("outbid") ? Seg.of("outbid", Theme.RED) : s);
+				segs.add(s.getText().equals("outbid") ? Seg.of("outbid", Theme.WARN) : s);
 			}
 			whatsNew.add(new WrapText(Theme.small(), Theme.TEXT).bullet(true).segs(segs));
 		}
@@ -79,6 +80,7 @@ final class FirstRunCards
 		banner.add(Ui.row(delta, whyHolder, null, 0));
 		why.setVisible(false);
 		banner.add(why);
+		banner.add(WrapText.small("Until you confirm, the 1.x file stays up to date.", Theme.LIGHT));
 		banner.add(Ui.buttons(
 			FlatButton.primary("Looks right", () -> ctl.act(() -> ctl.sources().getMigration().confirm(ctl.scope()))),
 			FlatButton.ghost("Review…", this::review)));
@@ -107,17 +109,17 @@ final class FirstRunCards
 			setupButtons.panel.removeAll();
 			if (x.isFailed())
 			{
-				setupTitle.text("Couldn't finish", Theme.YELLOW);
-				setupText.rich("Your stats stay on v1 and nothing is lost.");
+				setupTitle.text("Couldn't finish", Theme.WARN);
+				setupText.rich("Your stats stay on 1.x and nothing is lost.");
 				setupButtons.panel.add(FlatButton.link("Retry", () -> ctl.act(() -> ctl.sources().getMigration().retry(ctl.scope()))));
 				setupButtons.panel.add(FlatButton.link("Copy details", () -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
 					.setContents(new java.awt.datatransfer.StringSelection(x.getDetails() == null ? String.valueOf(x.getError()) : x.getDetails()), null)));
 			}
 			else
 			{
-				setupTitle.text("New ledger ready", Theme.YELLOW);
+				setupTitle.text("New ledger ready", Theme.WARN);
 				setupText.rich(x.getDisplayName() + ": " + UiFormat.qty(x.getOrders()) + " offers"
-					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ". Stats below are still v1.");
+					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ". Stats below are still 1.x.");
 				setupButtons.panel.add(FlatButton.link("Set up", nav::openMigration));
 				setupButtons.panel.add(FlatButton.link("Later", () ->
 				{
@@ -128,8 +130,8 @@ final class FirstRunCards
 			setupButtons.panel.revalidate();
 		}
 		current = s.getBanner();
-		banner.setVisible(current != null);
-		bannerNote.setVisible(current != null);
+		banner.setVisible(current != null && !showNew);
+		bannerNote.setVisible(false);
 		if (current != null)
 		{
 			delta.segs(Seg.of("All time: ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV1AllTime()), Theme.DIM),
@@ -149,7 +151,7 @@ final class FirstRunCards
 		notices.removeAll();
 		for (FirstRunState.Notice n : list)
 		{
-			notices.add(new Txt(Theme.bold(), Theme.YELLOW).text(title(n), Theme.YELLOW));
+			notices.add(new Txt(Theme.bold(), Theme.WARN).text(title(n), Theme.WARN));
 			notices.add(WrapText.small(text(n), Theme.TEXT));
 			if (n.getKind() == FirstRunState.Notice.Kind.DELETIONS_PENDING)
 			{
@@ -232,6 +234,7 @@ final class FirstRunCards
 		ctl.state().setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
 		ctl.save();
 		whatsNew.setVisible(false);
+		banner.setVisible(current != null);
 		whatsNew.getParent().revalidate();
 	}
 

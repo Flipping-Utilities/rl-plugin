@@ -70,7 +70,7 @@ public class MigrationWizardTest
 			Arrays.asList(new MigrationPreview.Row("All time", v1, v2), new MigrationPreview.Row("Last 90 days", 10, 12),
 				new MigrationPreview.Row("Last 30 days", 5, 6), new MigrationPreview.Row("Flips", 900, 880)),
 			Collections.singletonList(new MigrationPreview.ItemChange(4151, 1_000_000, 400_000)), 0, 3, 1,
-			Arrays.asList(new MigrationPreview.Unsold(4151, 2, 3_000_000, 0), new MigrationPreview.Unsold(11802, 1, 9_000_000, 0)),
+			Arrays.asList(new MigrationPreview.Unsold(4151, 2, 3_000_000, System.currentTimeMillis() - 400L * 86_400_000L), new MigrationPreview.Unsold(11802, 1, 9_000_000, System.currentTimeMillis() - 95L * 86_400_000L)),
 			"sha", null);
 		return MigrationStatus.queued("987", "Big", FILE).wizard(p);
 	}
@@ -88,8 +88,10 @@ public class MigrationWizardTest
 		MigrationWizard w = new MigrationWizard(m, id -> id == 4151 ? "Abyssal whip" : null);
 		w.open(FILE);
 		String step1 = all(w.texts());
-		assertTrue(step1, step1.contains("1 of 2"));
-		assertTrue(step1, step1.contains("Recommended. Re-match all history"));
+		assertTrue("always three steps, the third greyed when nothing carries in: " + step1, step1.contains("1 of 3"));
+		assertTrue(step1, step1.contains("Still own? (not needed)"));
+		assertTrue("the recommended choice comes first, chip on its title line: " + step1,
+			step1.indexOf("Recalculate everything") < step1.indexOf("Keep past") && step1.contains("Recalculate everything\n[Recommended]"));
 		assertFalse("the preview isn't shown before it is asked for", step1.contains("Biggest changes"));
 
 		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
@@ -113,7 +115,8 @@ public class MigrationWizardTest
 		w.open(FILE);
 		String step1 = all(w.texts());
 		assertTrue("small gap: keep the past is recommended and has a carry-in step: " + step1, step1.contains("1 of 3"));
-		assertTrue(step1, step1.contains("Recommended. Profit before today stays exactly"));
+		assertTrue(step1, step1.contains("Keep past, new from now\n[Recommended]"));
+		assertFalse(step1, step1.contains("not needed"));
 
 		w.goTo(MigrationWizard.TEST_STEP_CARRY);
 		String step3 = all(w.texts());
@@ -224,7 +227,11 @@ public class MigrationWizardTest
 		w.open(FILE);
 		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
 		String later = all(w.texts());
-		assertTrue(later, later.contains("Used up isn't offered: they cost " + UiFormat.gp(9_000_000_000L)));
+		// one quiet line, the reason folded under "Why?"
+		assertTrue(later, later.contains("Used up (not offered)") && later.contains("Why?"));
+		assertFalse(later, later.contains("Used up isn't offered"));
+		w.openUsedUpWhy();
+		assertTrue(all(w.texts()), all(w.texts()).contains("Used up isn't offered: they cost " + UiFormat.gp(9_000_000_000L)));
 		assertTrue(later, later.contains("120 recipe parts (3 items, cost " + UiFormat.gp(40_000_000L) + ")"));
 
 		w.answerOldStock(OldStock.Answer.USED);
@@ -262,7 +269,7 @@ public class MigrationWizardTest
 		w.open(FILE);
 		String t = all(w.texts());
 		assertTrue(t, t.contains("Couldn't finish"));
-		assertTrue(t, t.contains("Your stats stay on v1 and nothing is lost"));
+		assertTrue(t, t.contains("Your stats stay on 1.x and nothing is lost"));
 		assertTrue(t, t.contains("Retry") && t.contains("Copy details"));
 	}
 }

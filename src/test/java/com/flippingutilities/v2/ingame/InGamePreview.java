@@ -68,38 +68,32 @@ public class InGamePreview
 		g.setColor(CHAT_BG);
 		g.fillRect(chat.x, chat.y, chat.width, chat.height);
 		g.setFont(FontManager.getRunescapeBoldFont());
-		StripRenderer.shadowText(g, "What would you like to buy? arma*", chat.x + 8, chat.y + 18, Color.BLACK);
-		int[] ids = {W11Fixtures.AGS, W11Fixtures.RAPIER, W11Fixtures.WHIP, W11Fixtures.NATURE, 11804, 11806};
-		String[] names = {"Armadyl godsword", "Ghrazi rapier", "Abyssal whip", "Nature rune", "Bandos godsword", "Saradomin godsword"};
-		int[] limits = {8, 8, 70, 18000, 8, 8};
+		// what the game lists for "godsw": only matches (the plugin adds a line under each, it adds no items)
+		StripRenderer.shadowText(g, "What would you like to buy? godsw*", chat.x + 8, chat.y + 18, Color.BLACK);
+		int[] ids = {W11Fixtures.AGS, 11804, 11806, 11808, 26233, 11818};
+		String[] names = {"Armadyl godsword", "Bandos godsword", "Saradomin godsword", "Zamorak godsword", "Ancient godsword", "Godsword shard 1"};
+		int[] limits = {8, 8, 8, 8, 8, 8};
 		// stand-in result cells (3 per row, icon + name), with the line drawn as GeSearchOverlay does
 		for (int i = 0; i < ids.length; i++)
 		{
 			Rectangle cell = new Rectangle(chat.x + 8 + (i % 3) * 168, chat.y + 30 + (i / 3) * 40, 164, 36);
 			g.setColor(new Color(0xC8, 0xB8, 0x90));
 			g.fillRect(cell.x, cell.y, cell.width, cell.height);
-			g.setColor(new Color(0x80, 0x70, 0x50));
-			g.fillRect(cell.x + 2, cell.y + 2, 32, 32);
+			g.drawImage(icon(ids[i], names[i]), cell.x, cell.y + 2, null);
 			g.setFont(FontManager.getRunescapeFont());
 			Rectangle nb = new Rectangle(cell.x + 38, cell.y + 2, 120, 16);
 			StripRenderer.shadowText(g, names[i], nb.x, nb.y + 13, Color.BLACK);
 			g.setFont(FontManager.getRunescapeSmallFont());
 			FontMetrics fm = g.getFontMetrics();
-			List<SearchLine.Part> parts = SearchLine.parts(snap, ids[i], limits[i], W11Fixtures.NOW);
+			Palette pal = Palette.forBackground(new Color(0xC8, 0xB8, 0x90));
+			List<SearchLine.Part> parts = SearchLine.parts(snap, ids[i], limits[i], W11Fixtures.NOW, pal);
 			int x = nb.x;
 			int maxX = cell.x + cell.width - 3;
 			while (!parts.isEmpty() && x + fm.stringWidth(SearchLine.text(parts)) > maxX)
 			{
 				parts = parts.subList(0, parts.size() - 1);
 			}
-			for (int p = 0; p < parts.size(); p++)
-			{
-				if (p > 0)
-				{
-					x = StripRenderer.shadowText(g, " · ", x, cell.y + 30, StripRenderer.MUTED);
-				}
-				x = StripRenderer.shadowText(g, parts.get(p).getText(), x, cell.y + 30, parts.get(p).getColor());
-			}
+			SearchLine.draw(g, parts, x, cell.y + 30, pal);
 		}
 		g.dispose();
 		return img;
@@ -139,7 +133,17 @@ public class InGamePreview
 		chart.setPreferredSize(new java.awt.Dimension(505, 176));
 		chart.render(g);
 		g.setFont(FontManager.getRunescapeSmallFont());
-		StripRenderer.shadowText(g, "Armadyl godsword · 1 day · click a line to use its price", 16, 22, StripRenderer.MUTED);
+		StripRenderer.shadowText(g, "Armadyl godsword · 1 day · click a line", 16, 22, StripRenderer.MUTED);
+		// the overlay's readouts start with a swatch of their line, so they double as the legend
+		FontMetrics lfm = g.getFontMetrics();
+		String buyText = "Buy price: 14.8M";
+		String sellText = "Sell price: 15.2M";
+		int bx = 519 - lfm.stringWidth(buyText);
+		int sx = bx - 20 - lfm.stringWidth(sellText);
+		com.flippingutilities.ui.widgets.OfferGraphChartOverlay.legendEntry(g, sellText, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY,
+			com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY_TEXT, sx, 22);
+		com.flippingutilities.ui.widgets.OfferGraphChartOverlay.legendEntry(g, buyText, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL,
+			com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL_TEXT, bx, 22);
 		g.dispose();
 		return img;
 	}
@@ -171,20 +175,10 @@ public class InGamePreview
 		return img;
 	}
 
+	/** The sell prompt for an item never sold here: "Last sell" has no value, so it takes no chip (its key stays bound). */
 	static BufferedImage disabledChipReason(LiveSnapshot snap)
 	{
-		BufferedImage img = chatboxPrompt(snap, false);
-		Graphics2D g = img.createGraphics();
-		ChipResolver.ChipSet set = ChipResolver.resolve(snap, context(false), W11Fixtures.options(), ChipResolver.Settings.builder().build(), null);
-		Chip lastSell = set.getPrice().stream().filter(c -> !c.enabled()).findFirst().orElse(null);
-		if (lastSell != null)
-		{
-			List<SlotTooltipText.Line> line = new ArrayList<>();
-			line.add(new SlotTooltipText.Line(lastSell.getLabel() + ": " + lastSell.getReason(), Color.WHITE));
-			tooltip(g, line, 330, 40);
-		}
-		g.dispose();
-		return img;
+		return chatboxPrompt(snap, false);
 	}
 
 	static File write(BufferedImage img, File dir, String name) throws IOException
@@ -246,8 +240,7 @@ public class InGamePreview
 			return;
 		}
 		StripRenderer.shadowText(g, v.isBuy() ? "Buy" : "Sell", r.x + 6, r.y + 15, GE_ORANGE);
-		g.setColor(new Color(0x3A, 0x32, 0x2A));
-		g.fillRect(r.x + 6, r.y + 25, 36, 32);
+		g.drawImage(icon(v.getItemId(), v.getItemName()), r.x + 6, r.y + 25, null);
 		g.setFont(FontManager.getRunescapeSmallFont());
 		String[] words = v.getItemName().split(" ", 2);
 		StripRenderer.shadowText(g, words[0], r.x + 47, r.y + 36, GE_TEXT);
@@ -261,8 +254,18 @@ public class InGamePreview
 		double frac = v.getTotalQty() == 0 ? 0 : (double) v.getFilledQty() / v.getTotalQty();
 		g.setColor(v.getPhase() == SlotView.Phase.DONE ? new Color(0x00, 0x80, 0x00) : new Color(0xD8, 0x80, 0x00));
 		g.fillRect(r.x + 8, r.y + 64, (int) ((r.width - 16) * frac), 8);
+		// stand-in for the game's own price text: like the game, it never runs past the slot (small font, then compact)
 		g.setFont(FontManager.getRunescapeFont());
-		center(g, String.format("%,d coins", v.getListedPrice()), r.x, r.y + 89, r.width, GE_ORANGE);
+		String price = String.format("%,d coins", v.getListedPrice());
+		if (g.getFontMetrics().stringWidth(price) > r.width - 8)
+		{
+			g.setFont(FontManager.getRunescapeSmallFont());
+		}
+		if (g.getFontMetrics().stringWidth(price) > r.width - 8)
+		{
+			price = com.flippingutilities.v2.live.LiveFormat.gp(v.getListedPrice()) + " coins";
+		}
+		center(g, price, r.x, r.y + 89, r.width, GE_ORANGE);
 	}
 
 	static BufferedImage slots(LiveSnapshot snap, int hover, boolean armed)
@@ -284,7 +287,7 @@ public class InGamePreview
 			SlotView v = snap.slot(hover);
 			List<SlotTooltipText.Line> lines = SlotTooltipText.lines(v, snap.limit(v.getItemId()), now, IDLE, armed);
 			Rectangle r = rects[hover];
-			tooltip(g, lines, r.x + r.width - 30, r.y + r.height - 20);
+			SlotTooltip.paint(g, SlotTooltip.layout(g, lines, r, new Rectangle(0, 0, img.getWidth(), img.getHeight())));
 		}
 		g.dispose();
 		return img;
@@ -413,11 +416,11 @@ public class InGamePreview
 
 		ChipResolver.ChipSet set = ChipResolver.resolve(snap, ctx, W11Fixtures.options(), ChipResolver.Settings.builder().build(),
 			buy ? null : Option_UNDERCUT());
-		List<Chip> chips = buy ? set.getQuantity() : set.getPrice();
+		List<Chip> chips = OfferStripModel.promptChips(set, buy);
 		FontMetrics fm = g.getFontMetrics(FontManager.getRunescapeSmallFont());
 		int[] widths = chips.stream().mapToInt(c -> StripLayout.chipWidth(fm, c, StripRenderer.valueText(c))).toArray();
 		StripLayout.Placement p = StripLayout.chatbox(chat, widths);
-		StripRenderer.render(g, p, chips, set.getOutcome(), set.getMarketLine(), StripRenderer.hints(chips, 3),
+		StripRenderer.render(g, p, chips, set.getOutcome(), set.getMarketLine(), StripRenderer.hints(chips, p.getChips().size()),
 			p.getChips().size() > 1 ? new Point(p.getChips().get(1).x + 5, p.getChips().get(1).y + 5) : null);
 		g.dispose();
 		return img;
@@ -466,5 +469,22 @@ public class InGamePreview
 	{
 		int w = g.getFontMetrics().stringWidth(text);
 		StripRenderer.shadowText(g, text, x + (width - w) / 2, baseline, c);
+	}
+
+	/** The item's sprite from the test icons (as the client's ItemManager would give it), else the placeholder. */
+	static java.awt.Image icon(int id, String name)
+	{
+		try (java.io.InputStream in = InGamePreview.class.getResourceAsStream("/v2/icons/" + id + ".png"))
+		{
+			if (in != null)
+			{
+				return javax.imageio.ImageIO.read(in);
+			}
+		}
+		catch (java.io.IOException ignored)
+		{
+			// placeholder below
+		}
+		return com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(name).getImage();
 	}
 }

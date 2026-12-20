@@ -24,7 +24,50 @@ import javax.swing.SwingConstants;
  */
 public class StackedBars extends JComponent
 {
-	private static final int CHART_H = 70;
+	/** Profit is green: flips, recipes and investments are three shades of the gain green (losses are red). */
+	/**
+	 * One gain green, told apart by pattern rather than by three near-identical shades (which colour-blind users, and
+	 * most others, can't separate): flips solid, recipes hatched, investments outlined.
+	 */
+	private static final Color HATCH_BG = new Color(0x2a, 0x55, 0x2a);
+	private static final Color OUTLINE_BG = new Color(0x1c, 0x33, 0x1c);
+
+	/** Paints part {@code p} (0 flips, 1 recipes, 2 investments) of a gain bar in its pattern. */
+	static void paintPart(Graphics2D g, int p, int x, int y, int w, int h)
+	{
+		if (w <= 0 || h <= 0)
+		{
+			return;
+		}
+		switch (p)
+		{
+			case 0:
+				g.setColor(Theme.GAIN);
+				g.fillRect(x, y, w, h);
+				break;
+			case 1:
+			{
+				g.setColor(HATCH_BG);
+				g.fillRect(x, y, w, h);
+				java.awt.Shape clip = g.getClip();
+				g.clipRect(x, y, w, h);
+				g.setColor(Theme.GAIN);
+				for (int d = -h; d < w + h; d += 4)
+				{
+					g.drawLine(x + d, y + h, x + d + h, y);
+				}
+				g.setClip(clip);
+				break;
+			}
+			default:
+				g.setColor(OUTLINE_BG);
+				g.fillRect(x, y, w, h);
+				g.setColor(Theme.GAIN);
+				g.drawRect(x, y, w - 1, h - 1);
+		}
+	}
+
+	private static final int CHART_H = 84;
 	private static final int LABEL_H = 14;
 	private static final int LEGEND_H = 14;
 
@@ -127,8 +170,9 @@ public class StackedBars extends JComponent
 				max = Math.max(max, pos);
 				min = Math.min(min, neg);
 			}
-			int top = 5;
-			int bottom = CHART_H - 3;
+			// a label row above the bars (and below them when there are losses) holds the scale, so it never covers a bar
+			int top = 14;
+			int bottom = CHART_H - (min < 0 ? 13 : 3);
 			double span = (double) (max - min);
 			int zero = top + (int) Math.round((bottom - top) * (max / span));
 			double slot = (w - 8) / (double) bars.size();
@@ -140,33 +184,41 @@ public class StackedBars extends JComponent
 				int up = zero;
 				int down = zero;
 				long[] parts = {b.getFlips(), b.getRecipes(), b.getInvestments()};
-				Color[] colors = {Theme.GREEN, Theme.ORANGE, Theme.MERCH};
 				for (int p = 0; p < 3; p++)
 				{
 					int ph = (int) Math.round((bottom - top) * (Math.abs(parts[p]) / span));
 					if (parts[p] > 0)
 					{
-						g.setColor(colors[p]);
-						g.fillRect(x, up - ph, barW, ph);
+						paintPart(g, p, x, up - ph, barW, ph);
 						up -= ph;
 					}
 					else if (parts[p] < 0)
 					{
-						g.setColor(Theme.RED);
+						g.setColor(Theme.LOSS);
 						g.fillRect(x, down, barW, Math.max(1, ph));
 						down += Math.max(1, ph);
 					}
 				}
 				if (i == bars.size() - 1 || i == hover)
 				{
-					g.setColor(i == hover ? Color.WHITE : Theme.GOLD);
+					// today and the hovered bar get a frame; it is grey-white, not the selection orange (nothing is selected)
+					g.setColor(i == hover ? Color.WHITE : Theme.LIGHT);
 					g.drawRect(x - 1, Math.min(up, zero) - 1, barW + 1, Math.max(down, zero) - Math.min(up, zero) + 1);
 				}
 			}
+			// Scale: a zero line, and the tallest bar's value on a faint line at the top (the lowest one at the bottom
+			// when there are losses), so bar heights read as amounts, not just shapes.
+			g.setColor(Theme.MID);
+			g.drawLine(2, zero, w - 3, zero);
+			java.awt.Stroke stroke = g.getStroke();
+			g.setStroke(new java.awt.BasicStroke(1, java.awt.BasicStroke.CAP_BUTT, java.awt.BasicStroke.JOIN_MITER, 10, new float[]{2, 3}, 0));
+			g.setColor(Theme.RULE);
+			g.drawLine(2, top, w - 3, top);
+			g.setStroke(stroke);
+			scaleLabel(g, "max " + UiFormat.signedGp(max), 2, w);
 			if (min < 0)
 			{
-				g.setColor(Theme.MID);
-				g.drawLine(2, zero, w - 3, zero);
+				scaleLabel(g, "min " + UiFormat.signedGp(min), bottom + 1, w);
 			}
 			paintLabels(g, slot);
 			paintLegend(g, w);
@@ -175,6 +227,13 @@ public class StackedBars extends JComponent
 		{
 			g.dispose();
 		}
+	}
+
+	/** A scale value in the label row, at the left edge. */
+	private void scaleLabel(Graphics2D g, String text, int y, int w)
+	{
+		FontMetrics fm = g.getFontMetrics(getFont());
+		Txt.paintSegs(g, Collections.singletonList(Seg.of(text, Theme.LIGHT)), getFont(), SwingConstants.LEFT, 4, y, w - 8, fm.getAscent() + 1);
 	}
 
 	private void paintLabels(Graphics2D g, double slot)
@@ -192,7 +251,7 @@ public class StackedBars extends JComponent
 				? d.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
 				: String.valueOf(d.getDayOfMonth());
 			int x = 4 + (int) Math.round(i * slot);
-			Txt.paintSegs(g, Collections.singletonList(Seg.of(label, new Color(0x66, 0x66, 0x66))), getFont(),
+			Txt.paintSegs(g, Collections.singletonList(Seg.of(label, Theme.DIM)), getFont(),
 				SwingConstants.CENTER, x - 6, CHART_H, (int) slot + 12, LABEL_H);
 		}
 	}
@@ -202,13 +261,11 @@ public class StackedBars extends JComponent
 		int y = CHART_H + LABEL_H;
 		int x = 2;
 		String[] names = {"flips", "recipes", "investments"};
-		Color[] colors = {Theme.GREEN, Theme.ORANGE, Theme.MERCH};
 		FontMetrics fm = g.getFontMetrics(getFont());
 		for (int i = 0; i < 3; i++)
 		{
-			g.setColor(colors[i]);
-			g.fillRect(x, y + 4, 7, 7);
-			x += 10;
+			paintPart(g, i, x, y + 3, 9, 9);
+			x += 12;
 			Txt.paintSegs(g, Collections.singletonList(Seg.of(names[i], Theme.DIM)), getFont(), SwingConstants.LEFT, x, y, 80, LEGEND_H);
 			x += fm.stringWidth(names[i]) + 9;
 		}

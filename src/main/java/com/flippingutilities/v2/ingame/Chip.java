@@ -11,7 +11,7 @@ public class Chip
 	/** The option source ({@code Option} property). */
 	String property;
 	String modifier;
-	/** Short label ("Undercut", "Break-even", "Cost +3%"). */
+	/** Short label ("Undercut", "Break-even", "3% over cost"). */
 	String label;
 	/** The value the chip sets, or null when there is no data. */
 	Long value;

@@ -119,6 +119,9 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             drawVolumeBars(g2d, volumeBounds(), filteredData);
         }
         drawDataSeries(g2d, bounds, priceRange, filteredData);
+        if (config.isMarkNoData()) {
+            drawNoData(g2d, bounds, filteredData);
+        }
         drawFillDots(g2d, bounds, priceRange, filteredData);
         drawOfferLine(g2d, bounds, priceRange);
         drawReferenceLines(g2d, bounds, priceRange);
@@ -298,9 +301,91 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         }
         g2d.setFont(config.getLabelFont());
         FontMetrics fm = g2d.getFontMetrics();
-        String label = UIUtilities.quantityToRSDecimalStack(max, false);
+        // The band has its own unit, so it never shares the price axis: "vol" in the axis column, and the busiest
+        // bar's trades per bar time ("max 145 / 25m") inside the band, on a dark plate.
         g2d.setColor(config.getLabelColor());
-        g2d.drawString(label, band.x - fm.stringWidth(label) - LABEL_PADDING, band.y + fm.getAscent());
+        g2d.drawString("vol", band.x - fm.stringWidth("vol") - LABEL_PADDING, band.y + band.height / 2 + fm.getAscent() / 2);
+        String label = "max " + UIUtilities.quantityToRSDecimalStack(max, false) + " / " + duration(timeRange.range / buckets);
+        int lw = fm.stringWidth(label);
+        g2d.setColor(new java.awt.Color(0, 0, 0, 170));
+        g2d.fillRect(band.x + 1, band.y + 1, lw + 4, fm.getAscent() + 2);
+        g2d.setColor(config.getLabelColor());
+        g2d.drawString(label, band.x + 3, band.y + 1 + fm.getAscent());
+    }
+
+    /** "25m", "2h", "1d": the time one volume bar covers, rounded. */
+    static String duration(long seconds) {
+        if (seconds < 3600) {
+            return Math.max(1, Math.round(seconds / 60.0)) + "m";
+        }
+        if (seconds < 86400) {
+            return Math.round(seconds / 3600.0) + "h";
+        }
+        return Math.round(seconds / 86400.0) + "d";
+    }
+
+    /**
+     * Hatches the parts of the time axis that have no price data (the series starts late or stops early) and says
+     * so, instead of leaving them blank as if prices were flat or missing by accident.
+     */
+    private void drawNoData(Graphics2D g2d, ChartBounds bounds, List<TimeseriesPoint> data) {
+        if (data.isEmpty() || timestep == null) {
+            return;
+        }
+        TimeRange timeRange = calculateTimeRange(data);
+        if (timeRange.range <= 0) {
+            return;
+        }
+        long step = Math.max(1, timestep.getIntervalSeconds());
+        long first = Long.MAX_VALUE;
+        long last = Long.MIN_VALUE;
+        for (TimeseriesPoint p : data) {
+            if (p.getAvgHighPrice() != null || p.getAvgLowPrice() != null) {
+                first = Math.min(first, p.getTimestamp());
+                last = Math.max(last, p.getTimestamp());
+            }
+        }
+        if (first == Long.MAX_VALUE) {
+            return;
+        }
+        ChartBounds plot = calculatePlotBounds();
+        long gapMin = Math.max(3 * step, timeRange.range / 25);
+        long end = timeRange.start + timeRange.range;
+        if (end - last > gapMin) {
+            int x0 = bounds.x + (int) ((double) (last - timeRange.start) / timeRange.range * bounds.width) + 2;
+            hatch(g2d, x0, plot.y, bounds.getRightEdge() - x0, plot.height);
+        }
+        if (first - timeRange.start > gapMin) {
+            int x1 = bounds.x + (int) ((double) (first - timeRange.start) / timeRange.range * bounds.width) - 2;
+            hatch(g2d, bounds.x, plot.y, x1 - bounds.x, plot.height);
+        }
+    }
+
+    private void hatch(Graphics2D g2d, int x, int y, int w, int h) {
+        if (w < 6 || h <= 0) {
+            return;
+        }
+        java.awt.Shape clip = g2d.getClip();
+        g2d.clipRect(x, y, w, h);
+        g2d.setColor(new java.awt.Color(0, 0, 0, 120));
+        g2d.fillRect(x, y, w, h);
+        g2d.setColor(new java.awt.Color(0x4a, 0x4a, 0x4a));
+        g2d.setStroke(new BasicStroke(1));
+        for (int d = -h; d < w; d += 6) {
+            g2d.drawLine(x + d, y + h, x + d + h, y);
+        }
+        g2d.setClip(clip);
+        g2d.setFont(config.getLabelFont());
+        FontMetrics fm = g2d.getFontMetrics();
+        String text = "no data";
+        if (fm.stringWidth(text) + 6 <= w) {
+            int tx = x + (w - fm.stringWidth(text)) / 2;
+            int ty = y + 4 + fm.getAscent(); // top of the band: reference-line labels sit lower
+            g2d.setColor(new java.awt.Color(0x1a, 0x1a, 0x1a));
+            g2d.fillRect(tx - 2, ty - fm.getAscent(), fm.stringWidth(text) + 4, fm.getAscent() + 3);
+            g2d.setColor(config.getLabelColor());
+            g2d.drawString(text, tx, ty);
+        }
     }
 
     private TimeRange calculateTimeRange(List<TimeseriesPoint> filteredData) {
@@ -547,6 +632,10 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
         int bottomY = position.y + mutableHeight - LABEL_PADDING;
         long currentTimeSeconds = System.currentTimeMillis() / 1000;
+        if (timestep == Timestep.FIVE_MINUTES) {
+            drawRoundHourLabels(g2d, bounds, fm, bottomY, currentTimeSeconds);
+            return;
+        }
         String[] timeLabels = TimeLabelGenerator.generate(timestep, currentTimeSeconds);
         int divisions = timestep.getLabelCount() - 1;
         // In the 225 px sidebar 8 labels overlap: keep every n-th so labels never touch.
@@ -557,6 +646,10 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         int slot = Math.max(1, bounds.width / Math.max(1, divisions));
         int every = Math.max(1, (int) Math.ceil((widest + 6) / (double) slot));
 
+        // the last label is pulled inside the component instead of being cut at its edge ("Dec 1" for "Dec 19"); a
+        // label that would then touch the one before it is dropped
+        int rightLimit = bounds.getRightEdge() + config.getRightPadding() - 1;
+        int lastRight = Integer.MIN_VALUE;
         for (int i = 0; i < timeLabels.length; i++) {
             if (i % every != 0) {
                 continue;
@@ -564,7 +657,45 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             int labelX = bounds.x + (i * bounds.width / divisions);
             String label = timeLabels[i];
             int labelWidth = fm.stringWidth(label);
-            g2d.drawString(label, labelX - labelWidth / 2, bottomY);
+            int left = Math.max(position.x, Math.min(labelX - labelWidth / 2, rightLimit - labelWidth));
+            if (left < lastRight + 4) {
+                continue;
+            }
+            g2d.drawString(label, left, bottomY);
+            lastRight = left + labelWidth;
+        }
+    }
+
+    /**
+     * Hour labels on round hours (00:00, 04:00, 08:00...) rather than at even fractions of the range (03:24, 06:49),
+     * placed where that time falls; the step is the smallest of 1/2/3/4/6/12 h whose labels don't touch.
+     */
+    private void drawRoundHourLabels(Graphics2D g2d, ChartBounds bounds, FontMetrics fm, int bottomY, long now) {
+        long range = maxTimeRangeSeconds > 0 ? maxTimeRangeSeconds : timestep.getMaxTimeRangeSeconds();
+        long start = now - range;
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        int labelW = fm.stringWidth("00:00") + 8;
+        long step = 3600;
+        for (long h : new long[]{1, 2, 3, 4, 6, 12}) {
+            step = h * 3600;
+            if (bounds.width * (double) step / range >= labelW) {
+                break;
+            }
+        }
+        java.time.ZonedDateTime t = java.time.Instant.ofEpochSecond(start).atZone(zone).truncatedTo(java.time.temporal.ChronoUnit.HOURS);
+        java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("HH:mm");
+        int stepHours = (int) (step / 3600);
+        while (t.toEpochSecond() <= now) {
+            long ts = t.toEpochSecond();
+            if (ts >= start && t.getHour() % stepHours == 0) {
+                int x = bounds.x + (int) Math.round(bounds.width * (ts - start) / (double) range);
+                String label = f.format(t);
+                int w = fm.stringWidth(label);
+                if (x - w / 2 >= bounds.x - 2 && x + w / 2 <= bounds.x + bounds.width + 2) {
+                    g2d.drawString(label, x - w / 2, bottomY);
+                }
+            }
+            t = t.plusHours(1);
         }
     }
 
@@ -831,11 +962,25 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             }
             int x = bounds.x + (int) ((double) offset / timeRange.range * bounds.width);
             int y = calculateYPosition(dot.getPrice(), bounds, priceRange);
+            // inset by the marker radius + 2 px so a dot at the plot's edge (your offer, just now) stays whole
+            x = Math.max(bounds.x + 6, Math.min(x, bounds.x + bounds.width - 6));
+            y = Math.max(bounds.y + 6, Math.min(y, bounds.y + bounds.height - 6));
+            // a triangle, up for a buy and down for a sale, in one neutral colour with a dark outline: the shape says
+            // the side, so it never borrows the gain/loss green and red or the selection orange
+            java.awt.Polygon tri = fillTriangle(x, y, dot.isBuy());
+            g2d.setColor(com.flippingutilities.ui.uiutilities.CustomColors.CHART_FILL_MARK);
+            g2d.fillPolygon(tri);
             g2d.setColor(java.awt.Color.BLACK);
-            g2d.fillOval(x - 4, y - 4, 8, 8);
-            g2d.setColor(dot.isBuy() ? new java.awt.Color(0x2E, 0xC0, 0x3C) : new java.awt.Color(0xFF, 0x98, 0x1F));
-            g2d.fillOval(x - 3, y - 3, 6, 6);
+            g2d.setStroke(new BasicStroke(1f));
+            g2d.drawPolygon(tri);
         }
+    }
+
+    /** A 9 x 8 px fill marker centred on (x, y): pointing up for a buy, down for a sale. */
+    public static java.awt.Polygon fillTriangle(int x, int y, boolean up) {
+        return up
+            ? new java.awt.Polygon(new int[]{x - 4, x + 4, x}, new int[]{y + 3, y + 3, y - 4}, 3)
+            : new java.awt.Polygon(new int[]{x - 4, x + 4, x}, new int[]{y - 3, y - 3, y + 4}, 3);
     }
 
     /**

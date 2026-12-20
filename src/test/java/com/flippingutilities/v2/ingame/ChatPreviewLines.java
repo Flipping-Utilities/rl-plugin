@@ -14,8 +14,14 @@ final class ChatPreviewLines
 {
 	static final String HIGHLIGHT = "#7F0000";
 	static final String NORMAL = "#000000";
-	static final String GREEN = "#006000";
-	static final String RED = "#C00000";
+	static final String GREEN = hex(Palette.LIGHT.profit);
+	static final String RED = hex(Palette.LIGHT.loss);
+	static final String AMBER = hex(Palette.LIGHT.warn);
+
+	static String hex(java.awt.Color c)
+	{
+		return String.format("#%06X", c.getRGB() & 0xFFFFFF);
+	}
 
 	private ChatPreviewLines()
 	{
@@ -29,7 +35,7 @@ final class ChatPreviewLines
 		{
 			out.add(flip(nameOf(snap, s.getItemId()), s, session));
 		}
-		SaleResult missing = new SaleResult(W11Fixtures.ACC, W11Fixtures.TBOW, "tb-s1", 0, 0, 0, 0, 0, 1, 1_476_000_000L,
+		SaleResult missing = new SaleResult(W11Fixtures.ACC, W11Fixtures.TBOW, "tb-s1", 0, 0, 0, 0, 0, 1, 1_480_000_000L,
 			null, W11Fixtures.NOW, true);
 		out.add(flip("Twisted bow", missing, session));
 		out.add(plain(FlipChatFormatter.idleText(snap.slot(3), W11Fixtures.NOW)));
@@ -49,7 +55,7 @@ final class ChatPreviewLines
 		if (s.getMatchedQty() == 0)
 		{
 			int cut = text.indexOf("missing buy");
-			return new String[]{HIGHLIGHT, FlipChatFormatter.PREFIX, NORMAL, text.substring(0, cut), RED, "missing buy",
+			return new String[]{HIGHLIGHT, FlipChatFormatter.PREFIX, NORMAL, text.substring(0, cut), AMBER, "missing buy",
 				NORMAL, text.substring(cut + "missing buy".length())};
 		}
 		String amount = com.flippingutilities.v2.live.LiveFormat.signedExact(s.getProfit());

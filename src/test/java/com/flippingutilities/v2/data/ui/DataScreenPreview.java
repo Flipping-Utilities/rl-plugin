@@ -45,11 +45,14 @@ public class DataScreenPreview
 				out.add(write(screen(new SampleDataModel(true), null), dir, "02-data-v2.png",
 					"Data screen once W1-W3 are in"));
 				DataScreen preview = screen(new SampleDataModel(true), null);
-				preview.showGroupPreviewForPreview("g1", new DataModel.GroupPreview(true,
-					"Moving Novitas into Ironmen-free alts recalculates 41 sales: all time 20.5B → 20.4B (−112M)."));
+				preview.showGroupPreviewForPreview("g2", new DataModel.GroupPreview(true,
+					"Moving Novitas into Ironmen-free alts recalculates 41 sales: all time 24.3B → 24.2B (−112M)."));
 				preview.showToastForPreview("Saved 1,204 trades to Novitas-trades-this-month.csv.", false);
 				out.add(write(preview, dir, "03-data-group-preview-and-toast.png",
 					"Group change previewed before it applies; results as a toast"));
+				DataScreen all = screen(new SampleDataModel(true), null);
+				all.openAllForPreview();
+				out.add(write(all, dir, "04-data-all-sections-open.png", "Every section opened"));
 			}
 			catch (IOException e)
 			{
@@ -94,6 +97,24 @@ public class DataScreenPreview
 		view.printAll(g);
 		g.setColor(new Color(0x19, 0x19, 0x19));
 		g.fillRect(PANEL_W - 17, 0, 17, h);
+		// the toast is pinned under the scroll pane: paint it at the bottom, as it shows in the sidebar
+		Component toast = screen.getComponent(1);
+		if (toast instanceof java.awt.Container && ((java.awt.Container) toast).getComponent(0).isVisible())
+		{
+			toast.setSize(PANEL_W - 17, 10);
+			toast.setSize(PANEL_W - 17, toast.getPreferredSize().height);
+			layout(toast);
+			int th = toast.getHeight();
+			java.awt.image.BufferedImage tall = new java.awt.image.BufferedImage(PANEL_W, h + captionH + th, BufferedImage.TYPE_INT_RGB);
+			Graphics2D tg = tall.createGraphics();
+			tg.drawImage(img, 0, 0, null);
+			tg.setColor(new Color(0x28, 0x28, 0x28));
+			tg.fillRect(0, h + captionH, PANEL_W, th);
+			tg.translate(0, h + captionH);
+			toast.printAll(tg);
+			tg.dispose();
+			img = tall;
+		}
 		g.dispose();
 		File f = new File(dir, name);
 		ImageIO.write(img, "png", f);

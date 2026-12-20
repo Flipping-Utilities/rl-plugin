@@ -7,11 +7,14 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.ui.components.ChipBar;
+import com.flippingutilities.v2.ui.components.Disclosure;
+import com.flippingutilities.v2.ui.model.MoveTarget;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.RadioCard;
 import com.flippingutilities.v2.ui.components.SectionHeader;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Stack;
+import com.flippingutilities.v2.ui.components.Stepper;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
@@ -67,12 +70,16 @@ public final class MigrationWizard extends JPanel
 	private final Model model;
 	private final IntFunction<String> names;
 	private final Stack body = new Stack(6, Theme.BG);
+	/** Back / primary, pinned to the window's bottom edge so they sit in the same place on every step. */
+	private final JPanel bottom = new JPanel(new BorderLayout());
 	private final Timer poll;
 	private long seen = -1;
 	private String file;
 	private int step = STEP_CHOOSE;
 	private MigrationMode mode;
 	private final Map<Integer, Pool> ticked = new LinkedHashMap<>();
+	/** "Why?" under a "Used up" that isn't offered (folded: one quiet line until asked). */
+	private Disclosure usedUpWhy;
 	/** The answer for items bought over a year ago never sold (recalculate; {@link OldStock}): decide later by default. */
 	private OldStock.Answer oldStock = OldStock.Answer.LATER;
 	/** Carry-in rows shown (newest first); a big history has over a thousand, too many to lay out in one frame. */
@@ -87,6 +94,10 @@ public final class MigrationWizard extends JPanel
 		body.border(javax.swing.BorderFactory.createEmptyBorder(8, 8, 8, 8));
 		JScrollPane scroll = Ui.scroll(body);
 		add(scroll, BorderLayout.CENTER);
+		bottom.setBackground(Theme.BG);
+		bottom.setBorder(javax.swing.BorderFactory.createCompoundBorder(
+			javax.swing.BorderFactory.createMatteBorder(1, 0, 0, 0, Theme.RULE), javax.swing.BorderFactory.createEmptyBorder(4, 8, 8, 8)));
+		add(bottom, BorderLayout.SOUTH);
 		poll = new Timer(500, e -> refresh(false));
 	}
 
@@ -132,6 +143,8 @@ public final class MigrationWizard extends JPanel
 				.findFirst().orElse(all.isEmpty() ? null : all.keySet().iterator().next());
 		}
 		body.removeAll();
+		bottom.removeAll();
+		bottom.setVisible(false);
 		MigrationStatus s = file == null ? null : all.get(file);
 		if (s == null)
 		{
@@ -157,6 +170,19 @@ public final class MigrationWizard extends JPanel
 		}
 		body.revalidate();
 		body.repaint();
+		bottom.revalidate();
+		bottom.repaint();
+	}
+
+	/** Puts the step's buttons in the pinned bottom bar. */
+	private void footer(FlatButton back, FlatButton primary)
+	{
+		JPanel row = new JPanel(new java.awt.GridLayout(1, 2, 8, 0));
+		row.setOpaque(false);
+		row.add(back);
+		row.add(primary);
+		bottom.add(row, BorderLayout.CENTER);
+		bottom.setVisible(true);
 	}
 
 	static String label(MigrationStatus s)
@@ -215,7 +241,7 @@ public final class MigrationWizard extends JPanel
 			case CONFIRMED:
 			{
 				Stack card = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 6, 6);
-				card.add(new Txt(Theme.bold(), Theme.GREEN).text("Ledger ready"));
+				card.add(new Txt(Theme.bold(), Theme.TEXT).text("Ledger ready"));
 				String how = s.getMode() == MigrationMode.HYBRID
 					? "Past results are kept as 1.x showed them; new rules apply from then on."
 					: s.getMode() == MigrationMode.FRESH ? "Started fresh: your 1.x history stays readable as an archive."
@@ -223,7 +249,7 @@ public final class MigrationWizard extends JPanel
 				card.add(WrapText.small(how, Theme.LIGHT));
 				body.add(card);
 				Stack total = new Stack(2, Theme.BG);
-				total.add(new Txt(Theme.regular(), Theme.ORANGE).text("Total profit").align(javax.swing.SwingConstants.CENTER));
+				total.add(new Txt(Theme.regular(), Theme.LABEL).text("Total profit").align(javax.swing.SwingConstants.CENTER));
 				total.add(new Txt(Theme.bold(), Theme.profit(s.getV2AllTime())).text(UiFormat.gp(s.getV2AllTime()) + " gp")
 					.align(javax.swing.SwingConstants.CENTER));
 				total.add(Txt.small(UiFormat.gp(s.getV1AllTime()) + " in 1.x", Theme.MUTED).align(javax.swing.SwingConstants.CENTER));
@@ -238,8 +264,8 @@ public final class MigrationWizard extends JPanel
 			default:
 			{
 				Stack card = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 6, 6);
-				card.add(new Txt(Theme.bold(), Theme.YELLOW).text("Couldn't finish"));
-				card.add(WrapText.small("Your stats stay on v1 and nothing is lost.", Theme.TEXT));
+				card.add(new Txt(Theme.bold(), Theme.WARN).text("Couldn't finish"));
+				card.add(WrapText.small("Your stats stay on 1.x and nothing is lost.", Theme.TEXT));
 				if (s.getError() != null)
 				{
 					card.add(WrapText.small(s.getError(), Theme.MUTED));
@@ -261,34 +287,41 @@ public final class MigrationWizard extends JPanel
 		{
 			mode = p.recommendRecalc() ? MigrationMode.RECALC : MigrationMode.HYBRID;
 		}
+		// "Set up 2.0 for account Big" + "179K orders in its 1.x history": the name is said to be an account
+		body.add(new Txt(Theme.bold(), Theme.TEXT).text("Set up 2.0 for account " + (s.getDisplayName() == null ? s.getV1File() : s.getDisplayName())));
+		body.add(Txt.small(UiFormat.qty(p.getOrders()) + " orders in its 1.x history", Theme.LIGHT));
 		boolean carry = mode != MigrationMode.RECALC && !p.getUnsold().isEmpty();
-		int steps = carry ? 3 : 2;
 		if (step == STEP_CHOOSE)
 		{
-			body.add(header("Set up ledger" + UiFormat.DOT + "1 of " + steps));
-			body.add(WrapText.small(s.getDisplayName() + ": " + UiFormat.qty(p.getOrders()) + " orders. Stats below are still v1.", Theme.LIGHT));
-			body.add(choice(MigrationMode.HYBRID, "Keep past, new from now",
-				"Profit before today stays exactly as v1 shows it (marked \"v1\"). New rules from today on.", !p.recommendRecalc()));
-			body.add(choice(MigrationMode.RECALC, "Recalculate everything",
-				"Re-match all history with the new rules. Old totals will change; you'll see by how much.", p.recommendRecalc()));
+			body.add(stepper(1, carry));
+			body.add(header("How should 2.0 treat your past?"));
+			body.add(WrapText.small("Your profit stays on 1.x until you apply. You'll see the new numbers before anything changes.", Theme.MUTED));
+			// the recommended choice first, with a "Recommended" chip on its title line
+			JComponent hybrid = choice(MigrationMode.HYBRID, "Keep past, new from now",
+				"Profit before today stays exactly as 1.x shows it (marked \"1.x\"). New rules from today on.", !p.recommendRecalc());
+			JComponent recalc = choice(MigrationMode.RECALC, "Recalculate everything",
+				"Re-match all history with the new rules. Old totals will change; you'll see by how much.", p.recommendRecalc());
+			body.add(p.recommendRecalc() ? recalc : hybrid);
+			body.add(p.recommendRecalc() ? hybrid : recalc);
 			body.add(choice(MigrationMode.FRESH, "Start fresh",
 				"Empty ledger from today. You pick which items you still own. History stays viewable as an archive.", false));
 			Stack note = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
-			note.add(WrapText.small("Your v1 file is never changed by this. You can redo this choice later (Settings › Data).", Theme.TEXT));
+			note.add(WrapText.small("Your 1.x file is never changed by this. You can redo this choice later (Settings › Data).", Theme.TEXT));
 			body.add(note);
-			body.add(Ui.buttons(FlatButton.primary("Preview", () -> go(STEP_PREVIEW)), FlatButton.ghost("Later", () ->
+			footer(FlatButton.ghost("Later", () ->
 			{
 				java.awt.Window w = javax.swing.SwingUtilities.getWindowAncestor(this);
 				if (w != null)
 				{
 					w.setVisible(false);
 				}
-			})));
+			}), FlatButton.primary("Next: Preview", () -> go(STEP_PREVIEW)));
 			return;
 		}
 		if (step == STEP_PREVIEW)
 		{
-			body.add(header("Preview" + UiFormat.DOT + "2 of " + steps));
+			body.add(stepper(2, carry));
+			body.add(header("What changes"));
 			if (oldStock == OldStock.Answer.USED && p.getOldStock() != null && p.getOldStock().usedUpOutOfScale(p.getV2AllTime()))
 			{
 				oldStock = OldStock.Answer.LATER; // not offered for this account
@@ -302,36 +335,40 @@ public final class MigrationWizard extends JPanel
 			if (p.getMissingBuyQty() > 0)
 			{
 				Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
-				c.add(Ui.row(Txt.small("Sales without a buy", Theme.ORANGE), null,
-					Txt.small(UiFormat.qty(p.getMissingBuyItems()) + " items", Theme.RED), 4));
-				c.add(WrapText.small("v1 counted these at 0 cost or skipped them; now they're kept apart from profit until you "
-					+ "tell us what they cost.", Theme.MUTED));
+				c.add(Ui.row(Txt.small("Sales without a buy", Theme.LABEL), null,
+					Txt.small(UiFormat.qty(p.getMissingBuyItems()) + " items", Theme.TEXT), 4));
+				c.add(WrapText.small("1.x counted them at 0 cost. 2.0 keeps them out of profit until you say what they cost.", Theme.MUTED));
 				body.add(c);
 			}
 			if (!p.getBiggest().isEmpty())
 			{
-				body.add(new SectionHeader("Biggest changes"));
+				body.add(new SectionHeader("Biggest changes in profit"));
 				for (MigrationPreview.ItemChange c : p.getBiggest())
 				{
-					Txt t = Txt.small("", Theme.TEXT);
-					t.segs(Seg.of(name(c.getItemId()) + "  ", Theme.TEXT), Seg.struck(UiFormat.gp(c.getV1()), Theme.RED),
-						Seg.of(" " + UiFormat.gp(c.getV2()), Theme.profit(c.getV2())));
-					body.add(t);
+					// old -> new in neutral colours; only the signed change is coloured (a smaller total isn't "good")
+					long delta = c.getV2() - c.getV1();
+					Txt t = Txt.small("", Theme.TEXT).right();
+					t.segs(Seg.of(UiFormat.gp(c.getV1()) + " -> " + UiFormat.gp(c.getV2()) + "  ", Theme.LIGHT),
+						Seg.of(UiFormat.signedGp(delta), Theme.profit(delta)));
+					body.add(Ui.row(Txt.small(name(c.getItemId()), Theme.TEXT), null, t, 6));
 				}
 				if (p.getMoreItems() > 0)
 				{
-					body.add(Txt.small(UiFormat.qty(p.getMoreItems()) + " more items change", Theme.MUTED));
+					body.add(Txt.small(UiFormat.qty(p.getMoreItems()) + " more items change by less than these", Theme.MUTED));
 				}
 			}
-			body.add(WrapText.small(mode == MigrationMode.RECALC ? "You chose: recalculate everything (the \"new\" column)."
-				: mode == MigrationMode.HYBRID ? "You chose: keep past. All time stays at the v1 number; the new column is for comparison."
-				: "You chose: start fresh. Profit starts at 0 today.", Theme.LIGHT));
-			body.add(Ui.buttons(carry ? FlatButton.primary("Next", () -> go(STEP_CARRY)) : FlatButton.primary("Apply", this::apply),
-				FlatButton.ghost("Back", () -> go(STEP_CHOOSE))));
+			body.add(WrapText.small(mode == MigrationMode.RECALC ? "You chose: recalculate everything. \"After apply\" is what you'll see."
+				: mode == MigrationMode.HYBRID ? "You chose: keep past. Your totals stay at the 1.x numbers; new rules count from today. "
+				+ "\"If recalc.\" is only for comparison."
+				: "You chose: start fresh. Profit starts at 0 today; the history stays viewable as an archive.", Theme.LIGHT));
+			// the button says what happens next: another step, or the change itself
+			footer(FlatButton.ghost("Back", () -> go(STEP_CHOOSE)),
+				carry ? FlatButton.primary("Next: Still own?", () -> go(STEP_CARRY)) : FlatButton.primary("Apply", this::apply));
 			return;
 		}
-		body.add(header("Still own?" + UiFormat.DOT + "3 of 3"));
-		body.add(WrapText.small("Items v1 thinks you never sold. Tick what you still have; it becomes your starting stock. "
+		body.add(stepper(3, true));
+		body.add(header("Which of these do you still own?"));
+		body.add(WrapText.small("Items 1.x thinks you never sold. Tick what you still have; it becomes your starting stock. "
 			+ "The rest goes to Review later (Unresolved › Older than 2.0).", Theme.MUTED));
 		long carriedCost = 0;
 		int carriedItems = 0;
@@ -347,9 +384,9 @@ public final class MigrationWizard extends JPanel
 		for (MigrationPreview.Unsold u : unsold.subList(0, Math.min(shown, unsold.size())))
 		{
 			boolean on = ticked.containsKey(u.getItemId());
-			JCheckBox box = new JCheckBox();
-			box.setOpaque(false);
+			JCheckBox box = Ui.check(new JCheckBox());
 			box.setSelected(on);
+			box.setToolTipText(on ? "Untick: it waits in Unresolved instead" : "Tick if you still have it");
 			box.addActionListener(e ->
 			{
 				if (box.isSelected())
@@ -370,13 +407,16 @@ public final class MigrationWizard extends JPanel
 			row.setBackground(Theme.CARD);
 			row.setOpaque(true);
 			body.add(row);
-			if (on)
-			{
-				ChipBar<Pool> pools = new ChipBar<Pool>().add(Pool.FLIP, "Flip").add(Pool.MERCH, "Merch").add(Pool.PERSONAL, "Personal");
-				pools.setSelected(ticked.get(u.getItemId()));
-				pools.onSelect(v -> ticked.put(u.getItemId(), v));
-				body.add(Ui.row(Txt.small("to", Theme.MUTED), pools, null, 4));
-			}
+			// the sidebar's words for the three kinds of holdings (Holdings, Move to…, item page); every row has the
+			// chips, greyed until ticked, so ticking one doesn't push the list down
+			ChipBar<Pool> pools = new ChipBar<Pool>().add(Pool.FLIP, MoveTarget.FLIP.label).add(Pool.MERCH, MoveTarget.INVEST.label)
+				.add(Pool.PERSONAL, MoveTarget.KEPT.label);
+			pools.setSelected(ticked.get(u.getItemId()));
+			pools.onSelect(v -> ticked.put(u.getItemId(), v));
+			pools.setEnabled(on);
+			pools.setFocusable(on);
+			pools.setToolTipText(on ? null : "Tick it first");
+			body.add(Ui.row(Txt.small("to", on ? Theme.MUTED : Theme.FAINT), pools, null, 4));
 		}
 		if (unsold.size() > shown)
 		{
@@ -387,11 +427,22 @@ public final class MigrationWizard extends JPanel
 				refresh(true);
 			}).alignLeft());
 		}
-		body.add(Ui.row(Txt.small("Carry in", Theme.ORANGE), null,
+		body.add(Ui.row(Txt.small("Carry in", Theme.LABEL), null,
 			Txt.small(carriedItems + (carriedItems == 1 ? " item" : " items") + UiFormat.DOT + UiFormat.gp(carriedCost), Theme.TEXT), 4));
-		body.add(Ui.row(Txt.small("Rest", Theme.ORANGE), null, Txt.small("-> Review later", Theme.TEXT), 4));
-		body.add(Ui.buttons(FlatButton.primary("Apply", this::apply), FlatButton.ghost("Back", () -> go(STEP_PREVIEW))));
+		body.add(Ui.row(Txt.small("Not ticked", Theme.LABEL), null, Txt.small("wait in Unresolved › Older than 2.0", Theme.TEXT), 4));
+		footer(FlatButton.ghost("Back", () -> go(STEP_PREVIEW)), FlatButton.primary("Apply", this::apply));
 	}
+
+	/**
+	 * The step list, always three steps so it never changes under you: Choose, Preview, Still own?. When the choice
+	 * carries nothing in, the third step stays visible, greyed, and says it isn't needed (not a bare "Skipped").
+	 */
+	private JComponent stepper(int current, boolean carry)
+	{
+		Stepper st = new Stepper().set(current, "Choose", "Preview", carry ? "Still own?" : "Still own? (not needed)");
+		return carry ? st : st.skip(3);
+	}
+
 
 	private JComponent header(String title)
 	{
@@ -401,8 +452,9 @@ public final class MigrationWizard extends JPanel
 	private JComponent choice(MigrationMode m, String title, String text, boolean recommended)
 	{
 		Stack c = new Stack(1, Theme.CARD);
-		c.add(new Txt(Theme.regular(), Theme.TEXT).text(title));
-		c.add(WrapText.small((recommended ? "Recommended. " : "") + text, Theme.MUTED));
+		Txt t = new Txt(Theme.regular(), Theme.TEXT).text(title);
+		c.add(recommended ? Ui.row(t, null, new RecommendedChip(), 6) : t);
+		c.add(WrapText.small(text, Theme.MUTED));
 		RadioCard card = new RadioCard(c, () -> mode == m, () ->
 		{
 			mode = m;
@@ -416,53 +468,92 @@ public final class MigrationWizard extends JPanel
 	private JComponent oldStockRow(OldStock.Summary o, long allTime)
 	{
 		Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
-		c.add(Txt.small("Bought over a year ago, never sold", Theme.ORANGE));
-		c.add(WrapText.small(UiFormat.qty(o.getItems()) + " items" + UiFormat.DOT + "cost " + UiFormat.gp(o.getCost())
-			+ ". Optional: answer for all of them now.", Theme.MUTED));
+		// the facts first, on their own line; one short instruction under them
+		c.add(Txt.small("Bought over a year ago, never sold", Theme.LABEL));
+		c.add(new Txt(Theme.regular(), Theme.TEXT).text(UiFormat.qty(o.getItems()) + " items" + UiFormat.DOT + "cost " + UiFormat.gp(o.getCost())));
+		c.add(WrapText.small("One answer for all of them, now or later.", Theme.MUTED));
 		boolean usedUp = !o.usedUpOutOfScale(allTime);
-		ChipBar<OldStock.Answer> chips = new ChipBar<OldStock.Answer>().add(OldStock.Answer.KEEP, "Keep as stock")
-			.add(OldStock.Answer.CLOSE, "Sold or used elsewhere");
+		c.add(oldStockChoice(OldStock.Answer.KEEP, "Keep as stock", "They stay in Flip stock; you won't be asked about them."));
+		c.add(oldStockChoice(OldStock.Answer.CLOSE, "Sold or used elsewhere",
+			"Closed with no profit change."));
 		if (usedUp)
 		{
-			chips.add(OldStock.Answer.USED, "Used up");
+			c.add(oldStockChoice(OldStock.Answer.USED, "Used up",
+				"Counted as a loss of " + UiFormat.gp(o.getCost()) + " at each item's last trade."));
 		}
-		chips.add(OldStock.Answer.LATER, "Decide later");
-		chips.setSelected(oldStock);
-		chips.onSelect(v ->
+		else
 		{
-			oldStock = v;
-			refresh(true);
-		});
-		c.add(chips);
-		c.add(WrapText.small(oldStock == OldStock.Answer.KEEP ? "They stay in Flip stock; you won't be asked about them."
-			: oldStock == OldStock.Answer.CLOSE ? "Closed with no profit change: sold or used without the plugin seeing it."
-			: oldStock == OldStock.Answer.USED ? "Counted as a loss of " + UiFormat.gp(o.getCost()) + " at each item's last trade."
-			: "They wait in Unresolved › Older than 2.0.", Theme.LIGHT));
-		if (!usedUp)
-		{
-			c.add(WrapText.small(OldStock.outOfScaleReason(o.getCost(), allTime, "they"), Theme.MUTED));
+			// a disabled radio, not removed or turned into bare text: the list keeps its rhythm; one quiet line, the
+			// reason one click away
+			Stack off = new Stack(1);
+			off.add(Txt.small("Used up (not offered)", Theme.FAINT.brighter()));
+			usedUpWhy = new Disclosure("Why?", WrapText.small(OldStock.outOfScaleReason(o.getCost(), allTime, "they"), Theme.DIM));
+			off.add(usedUpWhy);
+			RadioCard disabled = new RadioCard(off, () -> false, () -> { });
+			disabled.setBackground(Theme.CARD);
+			disabled.setEnabled(false);
+			c.add(disabled);
 		}
+		c.add(oldStockChoice(OldStock.Answer.LATER, "Decide later", "They wait in Unresolved › Older than 2.0."));
 		if (o.getPartsItems() > 0)
 		{
 			c.add(WrapText.small("Not in it: " + UiFormat.qty(o.getPartsQty()) + " recipe parts (" + UiFormat.qty(o.getPartsItems())
 				+ (o.getPartsItems() == 1 ? " item" : " items") + ", cost " + UiFormat.gp(o.getPartsCost())
-				+ ") of things you sold without a buy. Unresolved links them to those sales.", Theme.MUTED));
+				+ "). Unresolved matches them to their sales.", Theme.MUTED));
 		}
 		return c;
 	}
 
+	/** One old-stock answer as a radio row with its consequence, the same pattern as the decision screen. */
+	private JComponent oldStockChoice(OldStock.Answer a, String title, String consequence)
+	{
+		Stack t = new Stack(1);
+		t.add(Txt.small(title, Theme.TEXT));
+		t.add(WrapText.small(consequence, Theme.LIGHT));
+		RadioCard card = new RadioCard(t, () -> oldStock == a, () ->
+		{
+			oldStock = a;
+			refresh(true);
+		});
+		card.setBackground(Theme.CARD);
+		return card;
+	}
+
 	private JComponent previewTable(MigrationPreview p, OldStock.Answer old)
 	{
+		// "Now" and "After apply" are what you'll see; in keep-past mode the past keeps its v1 number, so "After apply"
+		// repeats it and the recalculated figure is only a greyed comparison ("If recalculated")
 		Stack t = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
-		t.add(Ui.row(Txt.small("", Theme.MUTED), Txt.small("v1", Theme.MUTED).right(), Txt.small("new", Theme.MUTED).reserve("-999.9M"), 6));
+		boolean keep = mode == MigrationMode.HYBRID;
+		boolean fresh = mode == MigrationMode.FRESH;
+		JPanel head = new JPanel(new java.awt.GridLayout(1, keep ? 4 : 3, 6, 0));
+		head.setOpaque(false);
+		head.add(Txt.small("", Theme.MUTED));
+		head.add(Txt.small("Now", Theme.MUTED).right());
+		head.add(Txt.small("After apply", Theme.TEXT).right());
+		if (keep)
+		{
+			head.add(Txt.small("If recalc.", Theme.FAINT).right());
+		}
+		t.add(head);
 		for (MigrationPreview.Row r : p.getPeriods())
 		{
 			boolean count = "Flips".equals(r.getLabel());
 			String v1 = count ? UiFormat.qty(r.getV1()) : UiFormat.gp(r.getV1());
 			long n = p.v2With(r, old);
 			String v2 = count ? UiFormat.qty(n) : UiFormat.gp(n);
-			t.add(Ui.row(Txt.small(r.getLabel(), Theme.ORANGE), Txt.small(v1, Theme.TEXT).right(),
-				Txt.small(v2, count ? Theme.TEXT : Theme.profit(n)).reserve("-999.9M"), 6));
+			long after = keep ? r.getV1() : fresh ? 0 : n;
+			String a = count ? UiFormat.qty(after) : UiFormat.gp(after);
+			JPanel row = new JPanel(new java.awt.GridLayout(1, keep ? 4 : 3, 6, 0));
+			row.setOpaque(false);
+			row.add(Txt.small(r.getLabel(), Theme.LABEL));
+			row.add(Txt.small(v1, Theme.LIGHT).right());
+			row.add(new Txt(Theme.bold(), Theme.TEXT).text(a, count ? Theme.TEXT : Theme.profit(after)).right());
+			if (keep)
+			{
+				row.add(Txt.small(v2, Theme.FAINT.brighter()).right());
+			}
+			t.add(row);
 		}
 		return t;
 	}
@@ -470,7 +561,7 @@ public final class MigrationWizard extends JPanel
 	private String name(int itemId)
 	{
 		String n = names.apply(itemId);
-		return n == null ? "Item " + itemId : n;
+		return n == null ? "Unknown item #" + itemId : n;
 	}
 
 	private void go(int s)
@@ -521,7 +612,7 @@ public final class MigrationWizard extends JPanel
 		{
 			g.setColor(Theme.RULE);
 			g.fillRect(0, 0, getWidth(), getHeight());
-			g.setColor(Theme.ORANGE);
+			g.setColor(Theme.INFO);
 			if (fraction < 0)
 			{
 				int w = getWidth() / 4;
@@ -586,10 +677,20 @@ public final class MigrationWizard extends JPanel
 	static final int TEST_STEP_CARRY = STEP_CARRY;
 
 	/** For tests: the visible text, top to bottom. */
+	/** For tests: opens the "Why?" of a "Used up" that isn't offered. */
+	void openUsedUpWhy()
+	{
+		if (usedUpWhy != null)
+		{
+			usedUpWhy.setOpen(true);
+		}
+	}
+
 	List<String> texts()
 	{
 		List<String> out = new ArrayList<>();
 		collect(body, out);
+		collect(bottom, out);
 		return out;
 	}
 
@@ -613,6 +714,14 @@ public final class MigrationWizard extends JPanel
 			{
 				out.add("[" + ((FlatButton) k).getText() + "]");
 			}
+			else if (k instanceof RecommendedChip)
+			{
+				out.add("[Recommended]");
+			}
+			else if (k instanceof Stepper)
+			{
+				out.add(((Stepper) k).text());
+			}
 			else if (k instanceof SectionHeader)
 			{
 				out.add(((SectionHeader) k).text());
@@ -620,6 +729,41 @@ public final class MigrationWizard extends JPanel
 			if (k instanceof java.awt.Container)
 			{
 				collect((java.awt.Container) k, out);
+			}
+		}
+	}
+
+	/** "Recommended" on the title line of the advised choice: a green-edged tag, so it isn't buried in body text. */
+	static final class RecommendedChip extends javax.swing.JComponent
+	{
+		RecommendedChip()
+		{
+			setFont(Theme.small());
+			setToolTipText("What we advise for this history");
+		}
+
+		@Override
+		public java.awt.Dimension getPreferredSize()
+		{
+			java.awt.FontMetrics fm = getFontMetrics(getFont());
+			return new java.awt.Dimension(fm.stringWidth("Recommended") + 8, fm.getAscent() + fm.getDescent() + 2);
+		}
+
+		@Override
+		protected void paintComponent(java.awt.Graphics g0)
+		{
+			java.awt.Graphics2D g = (java.awt.Graphics2D) g0.create();
+			try
+			{
+				Theme.hints(g);
+				g.setColor(Theme.INFO_EDGE);
+				g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
+				Txt.paintSegs(g, java.util.Collections.singletonList(Seg.of("Recommended", Theme.INFO)), getFont(),
+					javax.swing.SwingConstants.CENTER, 0, 0, getWidth(), getHeight());
+			}
+			finally
+			{
+				g.dispose();
 			}
 		}
 	}

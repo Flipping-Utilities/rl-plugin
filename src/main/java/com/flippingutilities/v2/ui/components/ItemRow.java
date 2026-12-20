@@ -38,11 +38,13 @@ public class ItemRow extends JComponent
 	private boolean star;
 	private List<Seg> name = Collections.emptyList();
 	private List<Seg> sub = Collections.emptyList();
+	/** A shorter sub line, used (in the regular font) when the full one doesn't fit; null = none. */
+	private List<Seg> subShort;
 	private List<Seg> right1 = Collections.emptyList();
 	private List<Seg> right2 = Collections.emptyList();
 	private int rightWidth = 54;
 	private Double progress;
-	private Color progressColor = Theme.GREEN;
+	private Color progressColor = Theme.NEUTRAL;
 	private Color edge;
 	private Color stripe;
 	private boolean dashed;
@@ -163,7 +165,14 @@ public class ItemRow extends JComponent
 
 	public void setSub(List<Seg> sub)
 	{
+		setSub(sub, null);
+	}
+
+	/** The sub line and a shorter form for narrow widths (the full one belongs in the tooltip too). */
+	public void setSub(List<Seg> sub, List<Seg> shorter)
+	{
 		this.sub = sub;
+		this.subShort = shorter;
 		repaint();
 	}
 
@@ -252,7 +261,7 @@ public class ItemRow extends JComponent
 				g.setColor(Theme.RULE);
 				g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1f, new float[]{3f, 2f}, 0f));
 				g.drawRect(0, 0, w - 1, h - 1);
-				Txt.paintSegs(g, Collections.singletonList(Seg.of(dashedText, Theme.FAINT)), Theme.small(),
+				Txt.paintSegs(g, Collections.singletonList(Seg.of(dashedText, Theme.DIM)), Theme.small(),
 					SwingConstants.LEFT, 8, 0, w - 16, h);
 				return;
 			}
@@ -271,11 +280,30 @@ public class ItemRow extends JComponent
 				x += GLYPH_W;
 			}
 			x += iconItem > 0 ? ICON_W + 3 : 5;
-			int textW = w - x - rightWidth - 6;
+			// The right column takes only what its values need (up to rightWidth), so names get the rest; a name
+			// that still doesn't fit drops to the small font before it is ever cut (the tooltip has it in full).
+			int r1 = Txt.width(g, right1, Theme.small());
+			int r2 = Txt.width(g, right2, Theme.small());
+			int rightUsed = Math.min(rightWidth, Math.max(r1, r2));
+			int textW = w - x - (right2.isEmpty() ? rightUsed : r1) - 10;
+			int subW = w - x - (right2.isEmpty() ? rightUsed : r2) - 10;
 			FontMetrics nf = g.getFontMetrics(Theme.regular());
-			FontMetrics sf = g.getFontMetrics(Theme.small());
+			// the sub line is secondary, not small print: it uses the regular font when it fits (and the row is tall
+			// enough), else the small one
+			List<Seg> subLine = sub;
+			if (subShort != null && Txt.width(g, sub, Theme.regular()) > subW)
+			{
+				subLine = subShort;
+			}
+			boolean regularSub = !subLine.isEmpty() && h >= 30 && Txt.width(g, subLine, Theme.regular()) <= subW;
+			if (!regularSub)
+			{
+				subLine = sub;
+			}
+			java.awt.Font subFont = regularSub ? Theme.regular() : Theme.small();
+			FontMetrics sf = g.getFontMetrics(subFont);
 			int line1H = nf.getAscent() + 1;
-			int line2H = sf.getAscent() + sf.getDescent();
+			int line2H = regularSub ? nf.getAscent() : sf.getAscent() + sf.getDescent();
 			int top = sub.isEmpty() ? (h - line1H) / 2 : (h - line1H - line2H) / 2 + 1;
 			int nx = x;
 			if (sideChip != null)
@@ -287,10 +315,13 @@ public class ItemRow extends JComponent
 				Glyph.STAR.paint(g, nx, top + 1, 10, Theme.STAR);
 				nx += 12;
 			}
-			Txt.paintSegs(g, name, Theme.regular(), SwingConstants.LEFT, nx, top, Math.max(0, textW - (nx - x)), line1H);
+			int nameW = Math.max(0, textW - (nx - x));
+			java.awt.Font nameFont = Txt.width(g, name, Theme.regular()) > nameW && Txt.width(g, name, Theme.small()) <= nameW
+				? Theme.small() : Theme.regular();
+			Txt.paintSegs(g, name, nameFont, SwingConstants.LEFT, nx, top, nameW, line1H);
 			if (!sub.isEmpty())
 			{
-				Txt.paintSegs(g, sub, Theme.small(), SwingConstants.LEFT, x, top + line1H, Math.max(0, textW), line2H);
+				Txt.paintSegs(g, subLine, subFont, SwingConstants.LEFT, x, top + line1H, Math.max(0, subW), line2H);
 			}
 			int rx = w - rightWidth - 5;
 			if (right2.isEmpty())
@@ -324,12 +355,11 @@ public class ItemRow extends JComponent
 
 	private int paintSideChip(Graphics2D g, String chip, int x, int y, int h)
 	{
-		boolean buy = "B".equals(chip);
 		FontMetrics fm = g.getFontMetrics(Theme.small());
 		int w = fm.stringWidth(chip) + 5;
-		g.setColor(buy ? Theme.BUY_SIDE_EDGE : Theme.SELL_SIDE_EDGE);
+		g.setColor(Theme.CHIP_EDGE);
 		g.drawRect(x, y, w - 1, h - 1);
-		Txt.paintSegs(g, Collections.singletonList(Seg.of(chip, buy ? Theme.GREEN : Theme.SELL_SIDE)), Theme.small(),
+		Txt.paintSegs(g, Collections.singletonList(Seg.of(chip, Theme.LABEL)), Theme.small(),
 			SwingConstants.CENTER, x, y, w, h);
 		return w + 3;
 	}

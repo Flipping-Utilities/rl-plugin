@@ -28,7 +28,7 @@ public class UnresolvedOlderScreen extends Screen
 {
 	private final BackHeader header;
 	private final WrapText intro = WrapText.small("", Theme.TEXT);
-	private final WrapText progress = WrapText.small("", Theme.CYAN);
+	private final WrapText progress = WrapText.small("", Theme.INFO);
 	private final Stack groups = new Stack(Theme.GAP);
 	private final WrapText empty = WrapText.small("Nothing left from before 2.0.", Theme.DIM);
 	private OlderSnapshot snapshot = OlderSnapshot.EMPTY;
@@ -59,7 +59,7 @@ public class UnresolvedOlderScreen extends Screen
 		snapshot = s;
 		header.setRight(s.getCount() == 0 ? null : UiFormat.exact(s.getCount()));
 		List<Seg> segs = new ArrayList<>(Arrays.asList(Seg.of(UiFormat.exact(s.getCount()) + " sales and holdings from before 2.0", Theme.TEXT),
-			Seg.of(UiFormat.DOT + "at cost ", Theme.DIM), Seg.of(UiFormat.gp(s.getAtCost()), Theme.YELLOW)));
+			Seg.of(UiFormat.DOT + "at cost ", Theme.DIM), Seg.of(UiFormat.gp(s.getAtCost()), Theme.TEXT)));
 		if (s.getWorthNow() != null)
 		{
 			segs.add(Seg.of(UiFormat.DOT + "worth now ", Theme.DIM));
@@ -101,21 +101,22 @@ public class UnresolvedOlderScreen extends Screen
 		sub.add(Seg.of(g.getWorthNow() == null ? "no price now" : "worth now " + UiFormat.gp(g.getWorthNow()), Theme.DIM));
 		if (g.getSure() > 0)
 		{
-			sub.add(Seg.of(UiFormat.DOT + UiFormat.exact(g.getSure()) + " sure", Theme.GREEN));
+			sub.add(Seg.of(UiFormat.DOT + UiFormat.exact(g.getSure()) + " sure", Theme.TEXT));
 		}
 		if (g.getChecking() > 0)
 		{
-			sub.add(Seg.of(UiFormat.DOT + "checking " + UiFormat.exact(g.getChecking()), Theme.CYAN));
+			sub.add(Seg.of(UiFormat.DOT + "checking " + UiFormat.exact(g.getChecking()), Theme.INFO));
 		}
 		card.add(new Txt(Theme.small(), Theme.DIM).segs(sub));
 		if (g.getExamples() != null)
 		{
 			card.setToolTipText(g.getExamples());
-			card.add(Txt.small(g.getExamples(), Theme.MUTED));
+			card.add(WrapText.small(g.getExamples(), Theme.MUTED));
 		}
 		if (g.getNote() != null)
 		{
-			card.add(WrapText.small(g.getNote(), Theme.MUTED));
+			// the explanation is one click away, so the cards stay scannable
+			card.add(new com.flippingutilities.v2.ui.components.Disclosure("Why?", WrapText.small(g.getNote(), Theme.LIGHT)));
 		}
 		if (canAct && !g.getAnswers().isEmpty())
 		{

@@ -186,7 +186,17 @@ public final class UiFormat
 		{
 			return UNKNOWN;
 		}
-		return qty(used == null ? 0 : used) + "/" + qty(total);
+		return compactQty(used == null ? 0 : used) + "/" + compactQty(total);
+	}
+
+	/** Counts for tight columns (GE limits, volumes): exact below 1,000, then K/M with 2 significant digits: 2K · 18K · 3.1K. */
+	public static String compactQty(long value)
+	{
+		if (Math.abs(value) < 1000)
+		{
+			return String.valueOf(value);
+		}
+		return compact(value, 2, 1000).replaceFirst("\\.0([KMB])$", "$1");
 	}
 
 	/** "Sat 12 Dec" */

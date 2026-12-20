@@ -56,6 +56,7 @@ public final class UnresolvedDemo
 		name(11832, "Bandos chestplate", 21_000_000L);
 		name(13652, "Dragon claws", 52_000_000L);
 		name(21003, "Elder maul", 31_000_000L);
+		name(27277, "Tumeken's shadow", 1_200_000_000L);
 	}
 
 	private static void name(int id, String name, long price)
@@ -95,11 +96,51 @@ public final class UnresolvedDemo
 	/** The demo profile as of {@code now}: inbox, pre-2.0 backlog and a scan done. */
 	public static UnresolvedDemo build(long now, ZoneId zone)
 	{
+		return build(now, zone, null);
+	}
+
+	/**
+	 * The demo with the main account's profit this week (Monday to now) topped up to {@code weekProfit} by one plain
+	 * flip, so a render's Profit tab (sample data) and a decision's "Profit this week" before → after tell one story.
+	 */
+	public static UnresolvedDemo build(long now, ZoneId zone, Long weekProfit)
+	{
 		UnresolvedDemo d = new UnresolvedDemo(now, zone);
 		d.script(now);
+		if (weekProfit != null)
+		{
+			d.topUpWeek(now, zone, weekProfit);
+		}
 		d.clock.set(now);
 		d.service.start();
 		return d;
+	}
+
+	private long weekProfit(long now, ZoneId zone)
+	{
+		long from = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+			.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)).atStartOfDay(zone).toInstant().toEpochMilli();
+		return engine.totals(from, now + 1, java.util.Collections.singleton(MAIN)).join().getTotal().getProfit();
+	}
+
+	private void topUpWeek(long now, ZoneId zone, long target)
+	{
+		long need = target - weekProfit(now, zone);
+		if (need <= 0)
+		{
+			return;
+		}
+		// one Tumeken's shadow flip in the last quarter hour; above 250M the GE tax is its 5M cap, so the sale price is exact
+		int item = 27277;
+		long buy = 1_200_000_000L;
+		long sell = buy + need + com.flippingutilities.v2.model.Tax.taxFor(item, buy + need + 5_000_000L, now - 10 * 60_000L);
+		trade(MAIN, item, true, 1, buy, now - 15 * 60_000L, false);
+		trade(MAIN, item, false, 1, sell, now - 10 * 60_000L, false);
+		long got = weekProfit(now, zone);
+		if (got != target)
+		{
+			throw new IllegalStateException("demo week profit " + got + ", wanted " + target);
+		}
 	}
 
 	private void script(long now)

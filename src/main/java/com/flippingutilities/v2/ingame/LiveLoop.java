@@ -499,7 +499,7 @@ public class LiveLoop
 				{
 					SlotView s = e.getSlot();
 					notifier.notify(e.getItemName() + " was outbid: wiki " + (s.isBuy() ? "buy " : "sell ")
-						+ LiveFormat.gp(s.getMarketPrice()) + ", you list " + LiveFormat.gp(s.getListedPrice()));
+						+ LiveFormat.gp(s.getMarketPrice()) + (s.isBuy() ? ", you bid " : ", you list ") + LiveFormat.gp(s.getListedPrice()));
 				}
 				break;
 			case LIMIT_RESET:
@@ -878,7 +878,7 @@ public class LiveLoop
 				if (config.chatFlipLines())
 				{
 					String hint = sale.getUnmatchedQty() > 0 ? safeHint(sale) : null;
-					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint));
+					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint, Palette.chatbox(client)));
 				}
 				FloatingProfitOverlay f = floatingOverlay;
 				if (config.floatingProfitEnabled() && f != null && sale.getMatchedQty() > 0)

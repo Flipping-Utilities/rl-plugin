@@ -87,8 +87,8 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     private long currentOfferPrice = 0;
     private GraphDuration selectedDuration;
 
-    private String instabuyText = "Instabuy: -";
-    private String instasellText = "Instasell: -";
+    private String instabuyText = "Sell price: -";
+    private String instasellText = "Buy price: -";
 
     private GraphLoadState graphLoadState = GraphLoadState.LOADING;
     private final GraphStatusRenderer graphStatusRenderer = new GraphStatusRenderer();
@@ -615,13 +615,23 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
 
         int rightX = graphX + graphWidth - maxWidth - PADDING - 10;
 
-        graphics.setColor(CustomColors.CHART_INSTABUY_TEXT);
-        graphics.drawString(instabuyText, rightX, y);
-
+        // each line starts with a swatch of its series, so the two readouts double as the chart's legend
+        legendEntry(graphics, instabuyText, CustomColors.CHART_INSTABUY, CustomColors.CHART_INSTABUY_TEXT, rightX, y);
         y += textHeight;
-        graphics.setColor(CustomColors.CHART_INSTASELL_TEXT);
-        graphics.drawString(instasellText, rightX, y);
+        legendEntry(graphics, instasellText, CustomColors.CHART_INSTASELL, CustomColors.CHART_INSTASELL_TEXT, rightX, y);
     }
+
+    /** A legend entry: a short line in the series colour, then the text, at baseline {@code y}. */
+    public static void legendEntry(Graphics2D graphics, String text, java.awt.Color line, java.awt.Color textColor, int x, int y) {
+        FontMetrics fm = graphics.getFontMetrics();
+        int mid = y - fm.getAscent() / 2 + 1;
+        graphics.setColor(line);
+        graphics.fillRect(x - LEGEND_SWATCH - 4, mid - 1, LEGEND_SWATCH, 2);
+        graphics.setColor(textColor);
+        graphics.drawString(text, x, y);
+    }
+
+    static final int LEGEND_SWATCH = 10;
 
     @Override
     public MouseEvent mouseClicked(MouseEvent e) {
@@ -816,16 +826,17 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     }
 
     private void clearPriceInfo() {
-        instabuyText = "Instabuy: -";
-        instasellText = "Instasell: -";
+        instabuyText = "Sell price: -";
+        instasellText = "Buy price: -";
     }
 
     /**
      * Sets the price info text for instabuy and instasell.
      */
     private void setPriceInfo(String buyPrice, String sellPrice, String buyTimeAgo, String sellTimeAgo) {
-        instabuyText = "Instabuy: " + (buyPrice != null ? buyPrice : "-") + " | " + buyTimeAgo;
-        instasellText = "Instasell: " + (sellPrice != null ? sellPrice : "-") + " | " + sellTimeAgo;
+        // the sidebar chart's words for the two lines (its legend says "sell price" / "buy price")
+        instabuyText = "Sell price: " + (buyPrice != null ? buyPrice : "-") + " | " + buyTimeAgo;
+        instasellText = "Buy price: " + (sellPrice != null ? sellPrice : "-") + " | " + sellTimeAgo;
     }
 
     /**

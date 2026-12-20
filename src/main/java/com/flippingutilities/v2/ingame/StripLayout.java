@@ -126,7 +126,7 @@ public final class StripLayout
 		Rectangle outcome = null;
 		if (totalBar != null && !totalBar.isEmpty())
 		{
-			int textRight = totalBar.x + (totalBar.width + totalTextWidth) / 2 + 8;
+			int textRight = totalBar.x + (totalBar.width + totalTextWidth) / 2 + 14;
 			int w = totalBar.x + totalBar.width - 6 - textRight;
 			if (w >= 120)
 			{

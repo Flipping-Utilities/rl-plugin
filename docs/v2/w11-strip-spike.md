@@ -67,6 +67,23 @@ geometry). The band starts below the lowest "N coins" text in the panel, and eve
 the band (the Back arrow, any new button) is avoided. If Jagex moves things, the strip gets fewer rows or none rather
 than covering a button. The chatbox placement doesn't depend on the panel at all.
 
+## Legibility rules (UI polish, after the iteration-0 review)
+
+- **Colours by surface (`Palette`).** Text on the beige opaque chatbox and GE search uses OSRS's chat colours
+  (`#004E00` gain, `#800000` loss, black, `#5A5040` muted, no shadow). The HUD, the strip plates and the transparent
+  chatbox keep the bright set with a shadow. `Palette.chatbox(client)` picks by the "Transparent chatbox" setting, so
+  chat flip lines and the search line are 4.5:1 or better on either. Disabled chips use `#A09888`.
+- **Every number says what it is.** The search line reads `margin +95.8K · 5 left · last +1.01M`.
+- **Hotkeys.** Every key is the same badge on its chip (underlined letters read as stray underlines), and the
+  market row says once what they do ("Press O, P, E, T or U to fill"). A chip with no value for the item ("Last
+  sell" before any sale) is left out; its key stays bound. The default key set is unchanged (it is the user's data
+  and matches 1.x).
+- **Slot tooltip (`SlotTooltip`).** Drawn by the slot overlay, anchored under the hovered slot (above it when there is
+  no room), clamped to the canvas and wrapped at 320 px, so it never covers that slot's Re-price tag or runs off screen.
+- **Panel outcome.** The "Sell 2 @ … = +511,600" line sits in its own plate, right-aligned in the total bar, at least
+  14 px from the game's total.
+- **Chart markers.** Fill dots are inset by their radius + 2 px, so "your offer, just now" stays whole at the edge.
+
 ## To confirm in the W6 live smoke test
 
 - [ ] The total-price text is a dynamic child of `SETUP` matching `^[\d,]+ coins$`, and its bar ends above y≈193.

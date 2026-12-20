@@ -76,4 +76,8 @@ public final class ChartConfig {
 
     @Builder.Default
     private final Color volumeSellColor = new Color(200, 0, 0, 110);
+
+    /** Hatch the stretches of the time axis with no price data (before the first / after the last point). */
+    @Builder.Default
+    private final boolean markNoData = false;
 }

@@ -15,15 +15,20 @@ import java.awt.Stroke;
 
 /**
  * Draws the per-slot status on top of a GE slot: a state glyph whose <em>shape</em> carries the meaning (so it reads
- * without colour: check = competitive, down triangle = outbid, pause bars = idle, dot = done) and a footer with the
+ * without colour: diamond = best price, down triangle = outbid, pause bars = idle, check in a disc = done) and a footer with the
  * profit if filled and the time since the last fill. Outbid slots get a "Re-price" tag. Pure drawing.
  */
 public final class SlotRenderer
 {
-	public static final Color COMPETITIVE = new Color(0x2E, 0xC0, 0x3C);
-	public static final Color OUTBID = new Color(0xE0, 0x30, 0x30);
-	public static final Color IDLE = new Color(0xF0, 0xC0, 0x20);
-	public static final Color DONE = new Color(0x30, 0xA0, 0xE8);
+	/*
+	 * The sidebar's colour roles on the game: green / red only for money (the footer's profit), amber for "needs a
+	 * look" (outbid, idle), white for done (collect: a finished state, shown by the filled-dot glyph), a calmer grey
+	 * for the fine state (best price). Blue is left to information and links.
+	 */
+	public static final Color COMPETITIVE = new Color(0xB4, 0xB4, 0xB4);
+	public static final Color OUTBID = new Color(0xFF, 0x98, 0x1F);
+	public static final Color IDLE = new Color(0xF0, 0xC8, 0x40);
+	public static final Color DONE = new Color(0xFF, 0xFF, 0xFF);
 	static final Color UNKNOWN = new Color(0x90, 0x90, 0x90);
 	static final Color FOOTER_BG = new Color(0, 0, 0, 150);
 	static final int GLYPH = 13;
@@ -111,8 +116,10 @@ public final class SlotRenderer
 			default:
 				if (view.getProfitIfFilled() != null)
 				{
-					left = LiveFormat.signedGp(view.getProfitIfFilled());
-					leftColor = view.getProfitIfFilled() >= 0 ? StripRenderer.PROFIT : StripRenderer.LOSS;
+					// a buy's figure is an estimate (if resold at the wiki price now), so it says so
+					// (grey: green / red are for money made, not projections)
+					left = (view.isBuy() ? "est " : "") + LiveFormat.signedGp(view.getProfitIfFilled());
+					leftColor = view.isBuy() ? StripRenderer.MUTED : view.getProfitIfFilled() >= 0 ? StripRenderer.PROFIT : StripRenderer.LOSS;
 				}
 				else
 				{
@@ -131,6 +138,16 @@ public final class SlotRenderer
 			g.drawRect(tag.x, tag.y, tag.width - 1, tag.height - 1);
 			String label = armed ? "armed" : "Re-price";
 			g.drawString(label, tag.x + (tag.width - fm.stringWidth(label)) / 2, baseline);
+			if (armed)
+			{
+				// armed is a state of the whole slot (the next Modify offer re-prices it): a dashed gold frame inside
+				// the slot's own border, so it reads at a glance and doesn't hide the status colour
+				java.awt.Stroke stroke = g.getStroke();
+				g.setColor(StripRenderer.CHIP_SELECTED);
+				g.setStroke(new java.awt.BasicStroke(2f, java.awt.BasicStroke.CAP_BUTT, java.awt.BasicStroke.JOIN_MITER, 10f, new float[]{5f, 3f}, 0f));
+				g.drawRect(slot.x + 4, slot.y + 4, slot.width - 9, slot.height - 9);
+				g.setStroke(stroke);
+			}
 			return;
 		}
 
@@ -167,18 +184,28 @@ public final class SlotRenderer
 				g.fillRect(x + 7, y + 1, 3, GLYPH - 2);
 				break;
 			case DONE:
+				// the one check: a white disc with a dark tick (as in the sidebar)
 				g.setColor(Color.BLACK);
-				g.fillOval(x + 3, y + 3, GLYPH - 4, GLYPH - 4);
-				g.setColor(c);
-				g.fillOval(x + 2, y + 2, GLYPH - 4, GLYPH - 4);
-				break;
-			case COMPETITIVE:
+				g.fillOval(x + 1, y + 1, GLYPH, GLYPH);
 				g.setColor(c);
 				g.fillOval(x, y, GLYPH, GLYPH);
-				g.setColor(Color.WHITE);
+				g.setColor(new Color(0x11, 0x11, 0x11));
 				g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 				g.drawPolyline(new int[]{x + 3, x + 5, x + 10}, new int[]{y + 7, y + 10, y + 3}, 3);
 				break;
+			case COMPETITIVE:
+			{
+				// best price: a diamond, never a check (the check means done)
+				int m = GLYPH / 2;
+				Polygon d = new Polygon(new int[]{x + m, x + GLYPH - 1, x + m, x + 1}, new int[]{y + 1, y + m, y + GLYPH - 1, y + m}, 4);
+				g.setColor(Color.BLACK);
+				d.translate(1, 1);
+				g.fillPolygon(d);
+				d.translate(-1, -1);
+				g.setColor(c);
+				g.fillPolygon(d);
+				break;
+			}
 			default:
 				g.setColor(c);
 				g.drawOval(x + 1, y + 1, GLYPH - 2, GLYPH - 2);
