@@ -113,6 +113,16 @@ public class FlatButton extends JComponent
 		return new FlatButton(text, Style.NORMAL).onClick(action);
 	}
 
+	private Color linkColor;
+
+	/** A link in a role colour other than the info blue (an amber "1 missing buy": needs a look). */
+	public FlatButton linkColor(Color c)
+	{
+		this.linkColor = c;
+		repaint();
+		return this;
+	}
+
 	public static FlatButton link(String text, Runnable action)
 	{
 		return new FlatButton(text, Style.LINK).onClick(action);
@@ -190,7 +200,7 @@ public class FlatButton extends JComponent
 			Color fg;
 			if (style == Style.LINK)
 			{
-				fg = hover ? Theme.LINK_HOVER : Theme.LINK;
+				fg = linkColor != null ? (hover ? linkColor.brighter() : linkColor) : hover ? Theme.LINK_HOVER : Theme.LINK;
 			}
 			else
 			{
@@ -200,7 +210,7 @@ public class FlatButton extends JComponent
 				{
 					case PRIMARY:
 						bg = Theme.PRIMARY_BG;
-						edge = Theme.TOAST_EDGE;
+						edge = Theme.PRIMARY_EDGE;
 						fg = Color.WHITE;
 						break;
 					case WARN:

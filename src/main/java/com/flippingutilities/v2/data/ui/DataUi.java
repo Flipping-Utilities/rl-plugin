@@ -39,13 +39,15 @@ final class DataUi
 	static final Color LIGHT = ColorScheme.LIGHT_GRAY_COLOR;        // #a5a5a5
 	static final Color TEXT = new Color(0xdc, 0xdc, 0xdc);
 	/** Passes WCAG AA (4.5:1) for small text on BG and CARD, like the sidebar's Theme.DIM. */
-	static final Color DIM = new Color(0x9a, 0x9a, 0x9a);
+	static final Color DIM = new Color(0xb0, 0xb0, 0xb0);
+	/** Information and links: the sidebar's one blue (Theme.INFO). */
+	static final Color BLUE = new Color(0x7f, 0xb2, 0xff);
 	static final Color GREEN = ColorScheme.GRAND_EXCHANGE_PRICE;    // #6ee16e
 	static final Color YELLOW = ColorScheme.GRAND_EXCHANGE_ALCH;    // #f0cf7b
 	static final Color RED = new Color(0xff, 0x63, 0x47);
 	static final Color ORANGE = ColorScheme.BRAND_ORANGE;
-	static final Color PRIMARY_BG = new Color(0x3a, 0x5a, 0x2a);
-	static final Color PRIMARY_EDGE = new Color(0x4f, 0x7a, 0x38);
+	static final Color PRIMARY_BG = new Color(0x2b, 0x4a, 0x6e);
+	static final Color PRIMARY_EDGE = new Color(0x45, 0x6f, 0xa0);
 	static final Color WARN_BG = new Color(0x5a, 0x2a, 0x2a);
 	static final Color WARN_EDGE = new Color(0x7a, 0x38, 0x38);
 	static final Color GHOST_EDGE = new Color(0x44, 0x44, 0x44);
@@ -53,7 +55,7 @@ final class DataUi
 	static final Color BANNER_EDGE = new Color(0x6b, 0x5a, 0x2c);
 	static final Color INFO_BG = new Color(0x1e, 0x27, 0x33);
 	static final Color INFO_EDGE = new Color(0x35, 0x54, 0x6a);
-	static final Color TOAST_BG = new Color(0x2f, 0x3b, 0x2a);
+	static final Color TOAST_BG = new Color(0x30, 0x30, 0x30);
 	static final int PAD = 6;
 	static final int WIDTH = 225;
 
@@ -415,7 +417,7 @@ final class DataUi
 			if (style == Style.LINK)
 			{
 				// links are light, underlined text (one link style everywhere); orange stays for the selection
-				fg = !on ? DIM : hover ? Color.WHITE : TEXT;
+				fg = !on ? DIM : hover ? new Color(0xb0, 0xd0, 0xff) : BLUE;
 			}
 			else
 			{
@@ -450,7 +452,7 @@ final class DataUi
 				}
 				g.setColor(bg);
 				g.fillRect(0, 0, getWidth(), getHeight());
-				g.setColor(isFocusOwner() ? YELLOW : edge);
+				g.setColor(isFocusOwner() ? ORANGE : edge);
 				g.setStroke(new BasicStroke(1));
 				g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
 			}

@@ -24,6 +24,9 @@ import javax.swing.SwingConstants;
  */
 public class StackedBars extends JComponent
 {
+	/** Profit is green: flips, recipes and investments are three shades of the gain green (losses are red). */
+	private static final Color[] SHADES = {Theme.GAIN, new Color(0x3f, 0xa8, 0x3f), new Color(0x2a, 0x70, 0x2a)};
+
 	private static final int CHART_H = 84;
 	private static final int LABEL_H = 14;
 	private static final int LEGEND_H = 14;
@@ -141,7 +144,7 @@ public class StackedBars extends JComponent
 				int up = zero;
 				int down = zero;
 				long[] parts = {b.getFlips(), b.getRecipes(), b.getInvestments()};
-				Color[] colors = {Theme.GREEN, Theme.ORANGE, Theme.MERCH};
+				Color[] colors = SHADES;
 				for (int p = 0; p < 3; p++)
 				{
 					int ph = (int) Math.round((bottom - top) * (Math.abs(parts[p]) / span));
@@ -153,14 +156,14 @@ public class StackedBars extends JComponent
 					}
 					else if (parts[p] < 0)
 					{
-						g.setColor(Theme.RED);
+						g.setColor(Theme.LOSS);
 						g.fillRect(x, down, barW, Math.max(1, ph));
 						down += Math.max(1, ph);
 					}
 				}
 				if (i == bars.size() - 1 || i == hover)
 				{
-					g.setColor(i == hover ? Color.WHITE : Theme.GOLD);
+					g.setColor(i == hover ? Color.WHITE : Theme.SELECT);
 					g.drawRect(x - 1, Math.min(up, zero) - 1, barW + 1, Math.max(down, zero) - Math.min(up, zero) + 1);
 				}
 			}
@@ -219,7 +222,7 @@ public class StackedBars extends JComponent
 		int y = CHART_H + LABEL_H;
 		int x = 2;
 		String[] names = {"flips", "recipes", "investments"};
-		Color[] colors = {Theme.GREEN, Theme.ORANGE, Theme.MERCH};
+		Color[] colors = SHADES;
 		FontMetrics fm = g.getFontMetrics(getFont());
 		for (int i = 0; i < 3; i++)
 		{

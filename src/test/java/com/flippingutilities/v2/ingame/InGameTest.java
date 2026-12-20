@@ -350,7 +350,7 @@ public class InGameTest
 		assertTrue(outbid.get(1).getText(), outbid.get(1).getText().startsWith("Wiki sell is 1.73M, 12.0K below you"));
 
 		List<SlotTooltipText.Line> idle = SlotTooltipText.lines(snap.slot(1), null, NOW, InGamePreview.IDLE, false);
-		assertTrue("same compact price shows exact", idle.get(1).getText().contains("1,470,000,000, you list 1,476,000,000"));
+		assertTrue("same compact price shows exact", idle.get(1).getText().contains("1,470,000,000, you bid 1,476,000,000"));
 	}
 
 	@Test

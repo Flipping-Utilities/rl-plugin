@@ -20,9 +20,13 @@ import java.awt.Stroke;
  */
 public final class SlotRenderer
 {
-	public static final Color COMPETITIVE = new Color(0x2E, 0xC0, 0x3C);
-	public static final Color OUTBID = new Color(0xE0, 0x30, 0x30);
-	public static final Color IDLE = new Color(0xF0, 0xC0, 0x20);
+	/*
+	 * The sidebar's colour roles on the game: green / red only for money (the footer's profit), amber for "needs a
+	 * look" (outbid, idle), blue for information (done: collect), grey-white for the fine state (best price).
+	 */
+	public static final Color COMPETITIVE = new Color(0xD8, 0xD8, 0xD8);
+	public static final Color OUTBID = new Color(0xFF, 0x98, 0x1F);
+	public static final Color IDLE = new Color(0xF0, 0xC8, 0x40);
 	public static final Color DONE = new Color(0x30, 0xA0, 0xE8);
 	static final Color UNKNOWN = new Color(0x90, 0x90, 0x90);
 	static final Color FOOTER_BG = new Color(0, 0, 0, 150);
@@ -111,7 +115,8 @@ public final class SlotRenderer
 			default:
 				if (view.getProfitIfFilled() != null)
 				{
-					left = LiveFormat.signedGp(view.getProfitIfFilled());
+					// a buy's figure is an estimate (if resold at the wiki price now), so it says so
+					left = (view.isBuy() ? "est " : "") + LiveFormat.signedGp(view.getProfitIfFilled());
 					leftColor = view.getProfitIfFilled() >= 0 ? StripRenderer.PROFIT : StripRenderer.LOSS;
 				}
 				else

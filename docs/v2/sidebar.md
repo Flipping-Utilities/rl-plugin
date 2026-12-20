@@ -132,12 +132,22 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
     re-matches, so a separate pin adds nothing.
   - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
-- **Unresolved rows.** Item icon, then name and amount sold, the guess with its profit change, and a last line with
-  the confidence chip on the left and the actions on the right: ✓ (use this guess) and ✕ (leave it out of profit),
-  22 px with tooltips, or "Answer…" on a row without a guess. The left stripe is the confidence colour (green sure,
-  amber likely, grey maybe / no guess). Changed after the iteration-0 review (the one-line row cut off the guess) and
-  the iteration-1 review (every stripe was red, 14 px targets, a lone ✕ on rows without a guess, names squeezed by a
-  side column of buttons).
+- **Unresolved rows.** Item icon, then name and amount sold, the guess with its profit change, a neutral confidence
+  chip with a 3-dot meter (●●● sure, ●●○ likely, ●○○ maybe), and one action row along the bottom of every card:
+  "Use guess" (primary) + "Other…" (opens the sale to pick another answer, or leave it out of profit), each half the
+  width and 24 px high, or "Answer…" in the same first slot on a card without a guess. Changed after the iteration-2
+  review (✓/✕ were ambiguous, small and moved between cards).
+- **Slot rows.** No legend and no B/S chip: the sub-line says the side and the state in words ("Sell · outbid by
+  1.20M", "Buy · done 50/50", "Sell · idle 47m · 2/5", "Buy · best price · 1/3"), with a shorter form at 225 px; the
+  shape repeats the state for scanning, the tooltip has the price. Before the first offer, the stat strip shows "—"
+  with "These start with your first offer this session."
+- **Holdings.** Filters are one chip row (All · Flip · Invest · Kept · Long-held); the dropdown only sorts. "Move
+  to…" is a sub-view that replaces the list (back arrow returns), not a panel nested in the opened row.
+- **Profit tab.** One menu: the "More" period chip holds the extra periods, custom range, Reset session and the
+  hide-history actions. Before the first sale, a greyed week of bars says "Your first sale fills this in" with the
+  three steps that fill it.
+- **Header.** The account ring (filled when logged in), the osrs.cloud profile button and a labelled "About" button
+  (it was a bare "…"); the item page's menu is a labelled "More" button.
 - **Decision detail.** The primary button says "Apply" and the summary above it says what was chosen ("You chose: It
   was my Kept bow", source casing kept). Skip fills the row alone or shares it with "Always do this…"; the footnote about
   rules only shows with that button, and the rule box has a real "Also apply to N earlier sales" checkbox (disabled
@@ -158,16 +168,30 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
     ("2 @ 14.42M → 15.20M · 2d   +952K"); other kinds keep the two-line card. A day header has no total over a
     single entry, and says "1 not counted" (with a tooltip) instead of "?" when a sale is missing its buy.
   - While the history loads it says "Loading your history…", never "you haven't traded this item".
-- **Colour roles** (`Theme.LABEL / VALUE / SELECT / WARN / LINK`). Labels are grey, values near-white; orange is the
-  selection only (tab underline, chosen chip, chosen radio row, opened row edge); amber is attention only (idle,
-  stale price, long-held, waiting for you); links are light underlined text. Changed after the iteration-1 review:
-  orange labels, links and headings had made orange mean nothing.
+- **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
+  same roles in the Data screen's `DataUi` and the in-game `SlotRenderer` / `Palette`; About shows the key):
+
+  | Role | Colour | Used for | Never used for |
+  |---|---|---|---|
+  | `GAIN` / `LOSS` | green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
+  | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
+  | `WARN` | amber | needs a look: outbid, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
+  | `INFO` | blue | information and links: done (collect), "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings |
+  | `NEUTRAL` | grey | best price, confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
+
+  Consequences: a card is never tinted by its money (the item page's Holding card is neutral, only its P/L number is
+  coloured); before → after previews are plain text with the changed value bold; the profit bars are three shades of
+  the gain green (flips, recipes, investments) with losses red; toasts are neutral; the watchlist star is neutral.
+  Changed after the iteration-2 review (gold, blue, green and red each carried 3-5 meanings).
+- **Secondary text.** `Theme.MUTED` / `DIM` / `LABEL` are #b0b0b0 (about 7:1 on `BG` and `CARD`). Row sub-lines use
+  the regular font when they fit (`ItemRow.setSub(full, shorter)` tries a shorter form first) and fall back to the
+  small font; metadata lines hold at most three items, the rest goes to the tooltip.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
 - **First launch.** One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
   inside it) replaces it once dismissed, so the slots stay near the top.
-- **Slot legend.** A small "What the shapes mean" card sits above Slots until dismissed; it stays on About.
-- **Profit periods.** The period chips are one segmented row that shares the width, so "…" never wraps alone at 225 px.
+- **Profit periods.** The period chips are one segmented row that shares the width, so "More" never wraps alone at
+  225 px.
 - **Tabs on drill-ins.** The tabs are hidden on drill-in pages, which have a back header instead. The search field
   stays visible.
 - **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to

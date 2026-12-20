@@ -182,8 +182,9 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 			}
 			else if (!h.prompt)
 			{
+				String key = c.getHotkey() == null ? "" : " Or press " + c.getHotkey().label() + " to use " + c.getLabel().toLowerCase(java.util.Locale.ROOT) + ".";
 				tooltips.add(new Tooltip("Click, then open the " + (c.isQuantity() ? "quantity" : "price")
-					+ " box: " + StripRenderer.valueText(c) + " is typed in for you"));
+					+ " box: " + StripRenderer.valueText(c) + " is typed in for you." + key));
 			}
 			return;
 		}

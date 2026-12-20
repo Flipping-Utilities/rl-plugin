@@ -93,14 +93,14 @@ public class Stepper extends JComponent
 				boolean skip = step == skipped;
 				boolean done = step < current && !skip;
 				boolean on = step == current;
-				Color c = skip ? Theme.FAINT : on ? Theme.ORANGE : done ? Theme.GREEN : Theme.DIM;
-				g.setColor(on ? Theme.ORANGE : Theme.CARD);
+				Color c = skip ? Theme.FAINT : on ? Theme.SELECT : done ? Theme.TEXT : Theme.DIM;
+				g.setColor(on ? Theme.SELECT : Theme.CARD);
 				g.fillOval(x, y, DOT, DOT);
 				g.setColor(c);
 				g.drawOval(x, y, DOT - 1, DOT - 1);
 				if (done)
 				{
-					Glyph.CHECK.paint(g, x + 3, y + 3, 8, Theme.GREEN);
+					Glyph.CHECK.paint(g, x + 3, y + 3, 8, Theme.TEXT);
 				}
 				else
 				{

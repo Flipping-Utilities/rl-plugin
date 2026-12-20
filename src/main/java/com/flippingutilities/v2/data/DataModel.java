@@ -177,6 +177,21 @@ public interface DataModel
 	V1File v1File(Account account);
 
 	/**
+	 * Null when the upgrade can be confirmed from the Data screen (the same "Looks right" as the sidebar card), otherwise
+	 * why not.
+	 */
+	default String confirmUpgradeUnavailableReason(Account account)
+	{
+		return "Comes with the 2.0 storage";
+	}
+
+	/** "Looks right": confirms the account's upgrade; the 1.x file is no longer written. Off the EDT. */
+	default void confirmUpgrade(Account account)
+	{
+		throw new UnsupportedOperationException("Comes with the 2.0 storage");
+	}
+
+	/**
 	 * Null when "Keep the 1.x file updated" can be turned back on for this confirmed account (before going back to
 	 * 1.x), otherwise why not.
 	 */

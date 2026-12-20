@@ -19,7 +19,7 @@ public class Toast extends JPanel
 
 	private final WrapText message = new WrapText(Theme.small(), Theme.TEXT);
 	private final FlatButton undo = FlatButton.link("Undo", null);
-	private final JLabel mark = new JLabel(Glyph.CHECK.icon(12, Theme.GREEN));
+	private final JLabel mark = new JLabel(Glyph.CHECK.icon(12, Theme.TEXT));
 	private final Timer timer;
 	private Runnable undoAction;
 
@@ -75,12 +75,12 @@ public class Toast extends JPanel
 	public void show(String text, boolean ok, Runnable undoAction)
 	{
 		this.undoAction = undoAction;
-		message.segs(java.util.Collections.singletonList(Seg.of(text == null ? "" : text, ok ? Theme.TEXT : Theme.RED)));
+		message.segs(java.util.Collections.singletonList(Seg.of(text == null ? "" : text, ok ? Theme.TEXT : Theme.LOSS)));
 		setToolTipText(null);
-		mark.setIcon(ok ? Glyph.CHECK.icon(12, Theme.GREEN) : Glyph.ALERT.icon(12, Theme.RED));
+		mark.setIcon(ok ? Glyph.CHECK.icon(12, Theme.TEXT) : Glyph.ALERT.icon(12, Theme.LOSS));
 		undo.setVisible(undoAction != null);
-		setBackground(ok ? Theme.TOAST_BG : Theme.FIX_BG);
-		setBorder(Theme.box(ok ? Theme.TOAST_EDGE : Theme.FIX_EDGE, 4, 6));
+		setBackground(ok ? Theme.TOAST_BG : Theme.ERROR_BG);
+		setBorder(Theme.box(ok ? Theme.TOAST_EDGE : Theme.WARN_EDGE, 4, 6));
 		setVisible(true);
 		timer.restart();
 		revalidate();

@@ -499,7 +499,7 @@ public class LiveLoop
 				{
 					SlotView s = e.getSlot();
 					notifier.notify(e.getItemName() + " was outbid: wiki " + (s.isBuy() ? "buy " : "sell ")
-						+ LiveFormat.gp(s.getMarketPrice()) + ", you list " + LiveFormat.gp(s.getListedPrice()));
+						+ LiveFormat.gp(s.getMarketPrice()) + (s.isBuy() ? ", you bid " : ", you list ") + LiveFormat.gp(s.getListedPrice()));
 				}
 				break;
 			case LIMIT_RESET:

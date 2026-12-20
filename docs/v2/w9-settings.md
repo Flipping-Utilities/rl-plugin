@@ -73,7 +73,7 @@ Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
 
 | Section | What | Backed by today | Seam |
 |---|---|---|---|
-| Upgrade to 2.0 | state, one-line detail, Redo setup… | "Not upgraded yet", button disabled | W3: `DataModel.migration`, `redoSetup` |
+| Upgrade to 2.0 | state, one-line detail, "Looks right, switch to 2.0" while the upgrade waits (the sidebar card's same action), Redo setup… | "Not upgraded yet", button disabled | W3: `DataModel.migration`, `confirmUpgrade` (`V2Runtime.confirm`), `redoSetup` |
 | Old file | 1.x file name, in use / kept up to date until you confirm / no longer written since… | "in use, the only copy" + last save | W1: `DataModel.v1File` (dual-write state) |
 | Account group | one group per account; changing it shows a previewed recalculation with Apply / Cancel | disabled: "Groups come with the 2.0 storage" | W2: `groups`, `previewGroupChange`, `applyGroupChange` |
 | Standing rules | list with Turn off; reverting past changes happens in Changes | empty state | W2: `rules`, `turnOffRule` |
@@ -81,7 +81,7 @@ Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
 | Delete account | the only confirm dialog: Export first… / Delete / Cancel; blocked for the logged-in account | `FlippingPlugin.deleteAccount` | W1: delete the journal folder too |
 | About | version + channel, Discord, GitHub, Twitter, website | — | — |
 
-Each section is a folding card whose header shows its status ("Upgrade to 2.0 · waiting for your OK", "Account group ·
+Each section is a folding card whose header shows its status ("Upgrade to 2.0 · review and confirm", "Account group ·
 Mains (2)"). Only sections that need attention (an upgrade to confirm or set up, a failed one, a pending group change)
 start open, so the screen reads as a summary first. A pending group change shows the chosen group in the combo with a
 "Not applied yet" preview. A disabled delete button is grey like any disabled button (the reason is its tooltip and

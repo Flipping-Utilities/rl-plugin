@@ -55,7 +55,7 @@ public final class SlotTooltipText
 				break;
 			default:
 				String[] p = distinct(v.getMarketPrice(), v.getListedPrice());
-				out.add(new Line(side + " " + p[0] + ", you list " + p[1] + age, Color.WHITE));
+				out.add(new Line(side + " " + p[0] + (v.isBuy() ? ", you bid " : ", you list ") + p[1] + age, Color.WHITE));
 		}
 
 		StringBuilder fill = new StringBuilder();

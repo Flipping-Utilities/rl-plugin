@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.ui.uiutilities.Icons;
+import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.MenuButton;
 import com.flippingutilities.v2.ui.components.SearchField;
@@ -154,18 +155,11 @@ public class SidebarPanel extends PluginPanel implements Nav
 				updateProfile();
 			}
 		});
-		JLabel more = new JLabel(Glyph.MORE.icon(14, Theme.LIGHT));
-		more.setPreferredSize(new Dimension(18, 22));
-		more.setToolTipText("About, community links and settings");
-		more.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		more.addMouseListener(new MouseAdapter()
-		{
-			@Override
-			public void mouseReleased(MouseEvent e)
-			{
-				openAbout();
-			}
-		});
+		// a visible word, not a bare "…": the header's only menu-like control says where it goes
+		FlatButton more = FlatButton.ghost("About", this::openAbout);
+		more.setFont(Theme.small());
+		more.setPreferredSize(new Dimension(more.getPreferredSize().width, 20));
+		more.setToolTipText("About, community links, settings and the colour key");
 		JPanel right = new JPanel(new BorderLayout(2, 0));
 		right.setOpaque(false);
 		right.add(profile, BorderLayout.WEST);
@@ -310,7 +304,8 @@ public class SidebarPanel extends PluginPanel implements Nav
 	{
 		visible().refresh();
 		ctl.load("badge", () -> ctl.sources().getUnresolved().unresolved(ctl.scope()), u ->
-			tabs.setBadge(PROFIT, u.getNewCount() > 0, u.getNewCount() + " new Unresolved " + (u.getNewCount() == 1 ? "sale" : "sales")));
+			tabs.setBadge(PROFIT, u.getNewCount(), u.getNewCount() + " new " + (u.getNewCount() == 1 ? "sale" : "sales")
+				+ " to review in Profit › Unresolved"));
 		updateProfile();
 	}
 
@@ -639,7 +634,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 			{
 				g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
 				g.setStroke(new BasicStroke(2f));
-				g.setColor(on ? Theme.GREEN : Theme.MID);
+				g.setColor(on ? Theme.TEXT : Theme.MID);
 				g.drawOval(x + 2, y + 2, 14, 14);
 				if (on)
 				{

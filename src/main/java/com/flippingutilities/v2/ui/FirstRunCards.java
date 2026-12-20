@@ -32,7 +32,7 @@ final class FirstRunCards
 	final Stack setup = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
 	/** Storage notices: another client writes the account, saving fails, deletions wait for a decision. */
 	final Stack notices = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
-	private final Txt setupTitle = new Txt(Theme.bold(), Theme.YELLOW);
+	private final Txt setupTitle = new Txt(Theme.bold(), Theme.WARN);
 	private final WrapText setupText = WrapText.small("", Theme.TEXT);
 	private final JPanelHolder setupButtons = new JPanelHolder();
 	private FirstRunState.Setup currentSetup;
@@ -55,7 +55,7 @@ final class FirstRunCards
 			List<Seg> segs = new ArrayList<>();
 			for (Seg s : Seg.rich(line, Theme.TEXT))
 			{
-				segs.add(s.getText().equals("outbid") ? Seg.of("outbid", Theme.RED) : s);
+				segs.add(s.getText().equals("outbid") ? Seg.of("outbid", Theme.WARN) : s);
 			}
 			whatsNew.add(new WrapText(Theme.small(), Theme.TEXT).bullet(true).segs(segs));
 		}
@@ -109,7 +109,7 @@ final class FirstRunCards
 			setupButtons.panel.removeAll();
 			if (x.isFailed())
 			{
-				setupTitle.text("Couldn't finish", Theme.YELLOW);
+				setupTitle.text("Couldn't finish", Theme.WARN);
 				setupText.rich("Your stats stay on v1 and nothing is lost.");
 				setupButtons.panel.add(FlatButton.link("Retry", () -> ctl.act(() -> ctl.sources().getMigration().retry(ctl.scope()))));
 				setupButtons.panel.add(FlatButton.link("Copy details", () -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
@@ -117,7 +117,7 @@ final class FirstRunCards
 			}
 			else
 			{
-				setupTitle.text("New ledger ready", Theme.YELLOW);
+				setupTitle.text("New ledger ready", Theme.WARN);
 				setupText.rich(x.getDisplayName() + ": " + UiFormat.qty(x.getOrders()) + " offers"
 					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ". Stats below are still v1.");
 				setupButtons.panel.add(FlatButton.link("Set up", nav::openMigration));
@@ -151,7 +151,7 @@ final class FirstRunCards
 		notices.removeAll();
 		for (FirstRunState.Notice n : list)
 		{
-			notices.add(new Txt(Theme.bold(), Theme.YELLOW).text(title(n), Theme.YELLOW));
+			notices.add(new Txt(Theme.bold(), Theme.WARN).text(title(n), Theme.WARN));
 			notices.add(WrapText.small(text(n), Theme.TEXT));
 			if (n.getKind() == FirstRunState.Notice.Kind.DELETIONS_PENDING)
 			{

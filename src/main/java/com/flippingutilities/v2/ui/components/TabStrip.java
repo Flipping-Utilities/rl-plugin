@@ -25,6 +25,8 @@ public class TabStrip extends JComponent
 	private final List<String> keys = new ArrayList<>();
 	private final List<String> labels = new ArrayList<>();
 	private final Set<String> badges = new HashSet<>();
+	/** Count shown in the badge ("Profit 5"), by tab key. */
+	private final java.util.Map<String, Integer> badgeCounts = new java.util.HashMap<>();
 	private String selected;
 	private Consumer<String> onSelect = k -> { };
 
@@ -101,6 +103,17 @@ public class TabStrip extends JComponent
 		return selected;
 	}
 
+	/** An amber count after the tab's label ("Profit 5"): things that need you (attention, not an error). */
+	public void setBadge(String key, int count, String tip)
+	{
+		Integer old = badgeCounts.put(key, count);
+		if (old == null || old != count)
+		{
+			repaint();
+		}
+		setBadge(key, count > 0, tip);
+	}
+
 	public void setBadge(String key, boolean on, String tip)
 	{
 		if (on ? badges.add(key) : badges.remove(key))
@@ -148,19 +161,30 @@ public class TabStrip extends JComponent
 				boolean on = keys.get(i).equals(selected);
 				String label = labels.get(i);
 				int w = fm.stringWidth(label);
-				int x = x0 + (x1 - x0 - w) / 2;
+				boolean badge = badges.contains(keys.get(i));
+				String count = badge ? String.valueOf(badgeCounts.getOrDefault(keys.get(i), 0)) : null;
+				int countW = count == null ? 0 : g.getFontMetrics(Theme.small()).stringWidth(count) + 8;
+				int x = x0 + (x1 - x0 - w - (countW > 0 ? countW + 4 : 0)) / 2;
 				int y = (getHeight() - 3 + fm.getAscent() - fm.getDescent()) / 2;
 				g.setColor(on ? Theme.TEXT : Theme.MUTED);
 				g.drawString(label, x, y);
 				if (on)
 				{
-					g.setColor(Theme.ORANGE);
+					g.setColor(Theme.SELECT);
 					g.fillRect(x - 6, getHeight() - 3, w + 12, 2);
 				}
-				if (badges.contains(keys.get(i)))
+				if (badge)
 				{
-					g.setColor(Theme.RED);
-					g.fillOval(x + w + 3, y - fm.getAscent() + 1, 5, 5);
+					FontMetrics sm = g.getFontMetrics(Theme.small());
+					int bx = x + w + 4;
+					int bh = sm.getAscent() + 3;
+					int by = y - fm.getAscent() + (fm.getAscent() - bh) / 2 + 1;
+					g.setColor(Theme.WARN);
+					g.fillRoundRect(bx, by, countW, bh, bh, bh);
+					g.setColor(Theme.DEEP);
+					g.setFont(Theme.small());
+					g.drawString(count, bx + 4, by + sm.getAscent() + 1);
+					g.setFont(getFont());
 				}
 			}
 			if (isFocusOwner())

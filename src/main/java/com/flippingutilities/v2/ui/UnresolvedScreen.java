@@ -17,7 +17,6 @@ import com.flippingutilities.v2.ui.model.UnresolvedSnapshot;
 import java.awt.BorderLayout;
 import java.awt.Cursor;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
@@ -33,13 +32,13 @@ import javax.swing.border.EmptyBorder;
 
 /**
  * Unresolved view (mockup 09-D/F): sales whose profit we can't know yet, grouped by kind and sorted by gp, each with
- * our best guess and its confidence (sure / likely / maybe). The check accepts the guess, the cross leaves it out of
- * profit. "Accept N sure guesses" applies only high-precision detectors. When nothing's left it says so, no badge.
+ * our best guess and its confidence (sure / likely / maybe). "Use guess" accepts it (with undo), "Other…" opens the
+ * sale to pick another answer. "Accept N sure guesses" applies only high-precision detectors. When nothing's left it says so, no badge.
  */
 public class UnresolvedScreen extends Screen
 {
 	private final BackHeader header;
-	private final Stack info = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
+	private final Stack info = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
 	private final WrapText infoText = WrapText.small("", Theme.TEXT);
 	private final FlatButton acceptSure = FlatButton.primary("", null);
 	private final Stack caughtUp = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 5, 6);
@@ -47,7 +46,7 @@ public class UnresolvedScreen extends Screen
 	private final Stack older = new Stack(Theme.GAP);
 	private final Txt olderCount = Txt.small("", Theme.DIM);
 	private final Txt resolvedCount = Txt.small("", Theme.DIM).right();
-	private final WrapText status = WrapText.small("", Theme.CYAN);
+	private final WrapText status = WrapText.small("", Theme.INFO);
 	private final FlatButton showSmaller = FlatButton.link("", null);
 	private UnresolvedSnapshot snapshot = UnresolvedSnapshot.EMPTY;
 	private boolean showAll;
@@ -68,7 +67,7 @@ public class UnresolvedScreen extends Screen
 		body.add(status);
 		acceptSure.onClick(() -> ctl.act(() -> ctl.sources().getActions().acceptAllSure(ctl.scope())));
 		body.add(acceptSure);
-		JPanel ok = Ui.row(new JLabel(Glyph.CHECK.icon(14, Theme.GREEN)), WrapText.small("All caught up. Every sale this month has a known cost.", Theme.TEXT), null, 6);
+		JPanel ok = Ui.row(new JLabel(Glyph.CHECK.icon(14, Theme.TEXT)), WrapText.small("All caught up. Every sale this month has a known cost.", Theme.TEXT), null, 6);
 		caughtUp.add(ok);
 		body.add(caughtUp);
 		for (UnresolvedKind k : UnresolvedKind.values())
@@ -88,6 +87,7 @@ public class UnresolvedScreen extends Screen
 		});
 		body.add(showSmaller);
 		older.add(Ui.row(Txt.regular("Older than 2.0", Theme.LIGHT), olderCount, null, 6));
+		older.add(WrapText.small("Optional: old history that 1.x counted its own way. Your profit since 2.0 doesn't need it.", Theme.DIM));
 		JPanel bulk = linkRow("Sort out in bulk, by kind and age", null, nav::openUnresolvedOlder);
 		older.add(bulk);
 		body.add(older);
@@ -134,7 +134,7 @@ public class UnresolvedScreen extends Screen
 		header.setRight(s.getNewCount() > 0 ? s.getNewCount() + " new" : null);
 		boolean clear = s.allCaughtUp();
 		info.setVisible(!clear);
-		infoText.segs(java.util.Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.YELLOW),
+		infoText.segs(java.util.Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.TEXT, Theme.bold()),
 			Seg.of(" of sales not counted in profit: answer these to count them.", Theme.TEXT)));
 		if (markSeen)
 		{
@@ -247,15 +247,14 @@ public class UnresolvedScreen extends Screen
 	}
 
 	/**
-	 * One sale, never cut off: the item icon, then name and amount sold, the guess (wrapped), and a last line with the
-	 * confidence chip and what the guess does to profit, with the actions on its right: ✓ (use this guess) and ✕ (leave
-	 * it out of profit), 22 px each with tooltips, or "Answer…" when there is no guess. Putting the actions on the last
-	 * line instead of a side column leaves the name the full width. The left stripe is the confidence colour (green
-	 * sure, amber likely, grey maybe / no guess), so the list shows at a glance which cards are safe to accept.
+	 * One sale, never cut off: the item icon, then name and amount sold, the guess (wrapped, with what it does to
+	 * profit), a neutral confidence chip with a 3-dot meter, and one action row along the bottom of every card, in the
+	 * same place: "Use guess" + "Other…" (24 px, labelled), or "Answer…" when there is no guess to use.
 	 */
 	final class RowView extends JPanel
 	{
-		static final int BTN = 22;
+		static final int BTN = 24;
+		JPanel actions;
 		final JLabel icon = new JLabel();
 		final WrapText name = new WrapText(Theme.regular(), Theme.TEXT).lineGap(1);
 		final Txt sold = Txt.small("", Theme.LIGHT).right();
@@ -263,9 +262,10 @@ public class UnresolvedScreen extends Screen
 		final ConfidenceChip chip = new ConfidenceChip();
 		final Txt effect = Txt.small("", Theme.LIGHT);
 		final JPanel chipLine;
-		final JLabel accept = actionButton(Glyph.CHECK.icon(13, Theme.GREEN));
-		final JLabel dismiss = actionButton(Glyph.CROSS.icon(12, Theme.RED));
-		final FlatButton answer = FlatButton.normal("Answer…", () -> nav.openUnresolvedDetail(this.row.getKey()));
+		/** The action row, the same on every card and in the same place: "Use guess" + "Other…", or "Answer…". */
+		final FlatButton accept = FlatButton.primary("Use guess", () -> ctl.act(() -> ctl.sources().getActions().acceptGuess(ctl.scope(), this.row.getKey())));
+		final FlatButton dismiss = FlatButton.ghost("Other…", () -> nav.openUnresolvedDetail(this.row.getKey()));
+		final FlatButton answer = FlatButton.primary("Answer…", () -> nav.openUnresolvedDetail(this.row.getKey()));
 		final Stack text = new Stack(2);
 		UnresolvedRow row;
 
@@ -287,73 +287,30 @@ public class UnresolvedScreen extends Screen
 			soldSlot.setBorder(new EmptyBorder(3, 0, 0, 0));
 			text.add(Ui.row(null, name, soldSlot, 6));
 			text.add(guess);
-			JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+			JPanel buttons = new JPanel(new java.awt.GridLayout(1, 2, 6, 0));
 			buttons.setOpaque(false);
 			buttons.add(accept);
 			buttons.add(dismiss);
 			buttons.add(answer);
-			answer.setFont(Theme.small());
-			answer.setPreferredSize(new Dimension(answer.getPreferredSize().width, BTN));
+			for (FlatButton b : new FlatButton[]{accept, dismiss, answer})
+			{
+				b.setFont(Theme.small());
+				b.setPreferredSize(new Dimension(60, BTN));
+			}
 			answer.setToolTipText("No guess for this sale: open it to say where the buy came from");
-			JPanel chips = Ui.row(chip, null, null, 5);
-			JPanel chipsTop = new JPanel(new java.awt.GridBagLayout());
-			chipsTop.setOpaque(false);
-			java.awt.GridBagConstraints gc = new java.awt.GridBagConstraints();
-			gc.weightx = 1;
-			gc.fill = java.awt.GridBagConstraints.HORIZONTAL;
-			chipsTop.add(chips, gc);
-			chipLine = Ui.row(chipsTop, null, buttons, 4);
-			chipLine.setBorder(new EmptyBorder(2, 0, 0, 0));
+			dismiss.setToolTipText("Pick another answer (or leave it out of profit)");
+			chipLine = Ui.row(chip, null, null, 5);
+			chipLine.setBorder(new EmptyBorder(1, 0, 0, 0));
 			text.add(chipLine);
 			add(text, BorderLayout.CENTER);
-			accept.addMouseListener(new MouseAdapter()
-			{
-				@Override
-				public void mouseReleased(MouseEvent e)
-				{
-					ctl.act(() -> ctl.sources().getActions().acceptGuess(ctl.scope(), row.getKey()));
-				}
-			});
-			dismiss.setToolTipText("Not this: leave it unresolved, out of profit (it won't ask again)");
-			dismiss.addMouseListener(new MouseAdapter()
-			{
-				@Override
-				public void mouseReleased(MouseEvent e)
-				{
-					ctl.act(() -> ctl.sources().getActions().dismiss(ctl.scope(), row.getKey()));
-				}
-			});
+			actions = buttons;
+			actions.setBorder(new EmptyBorder(6, 0, 0, 0));
+			add(actions, BorderLayout.SOUTH);
 			Ui.clickable(this, Theme.CARD, () -> nav.openUnresolvedDetail(this.row.getKey()));
 			for (java.awt.Component c : new java.awt.Component[]{icon, name, sold, guess, chip})
 			{
 				c.addMouseListener(forward);
 			}
-		}
-
-		private JLabel actionButton(javax.swing.Icon glyph)
-		{
-			JLabel b = new JLabel(glyph);
-			b.setPreferredSize(new Dimension(BTN, BTN));
-			b.setOpaque(true);
-			b.setBackground(Theme.CARD2);
-			b.setBorder(javax.swing.BorderFactory.createLineBorder(Theme.CHIP_EDGE));
-			b.setHorizontalAlignment(JLabel.CENTER);
-			b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-			b.addMouseListener(new MouseAdapter()
-			{
-				@Override
-				public void mouseEntered(MouseEvent e)
-				{
-					b.setBackground(Theme.HOVER);
-				}
-
-				@Override
-				public void mouseExited(MouseEvent e)
-				{
-					b.setBackground(Theme.CARD2);
-				}
-			});
-			return b;
 		}
 
 		private void setStripe(java.awt.Color c)
@@ -398,7 +355,7 @@ public class UnresolvedScreen extends Screen
 				icon.setIcon(null);
 				ctl.sources().getIcons().apply(r.getItemId(), icon);
 			}
-			setStripe(r.isChecking() || r.getConfidence() == null ? Theme.FAINT.brighter() : confidenceColor(r.getConfidence()));
+			setStripe(Theme.RULE);
 			String n = r.getItemName() + (r.getQty() > 1 && r.getKind() != UnresolvedKind.MISSING_BUY ? " x" + UiFormat.qty(r.getQty()) : "");
 			name.segs(Collections.singletonList(Seg.of(n, Theme.TEXT)));
 			sold.text(r.getHeadline() != null && !r.getHeadline().startsWith("x") ? r.getHeadline() : "");
@@ -448,10 +405,23 @@ public class UnresolvedScreen extends Screen
 			name.setToolTipText(full);
 			boolean resolve = ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE);
 			boolean canAct = r.getConfidence() != null && resolve;
+			accept.setToolTipText(canAct ? "Use this guess (" + chip.word() + "): count it in profit. You can undo it" : null);
+			// one action row in one place: "Use guess" + "Other…" when there is a guess to use, else "Answer…" in the
+			// first slot (same width), so the buttons never jump between cards
+			actions.removeAll();
 			accept.setVisible(canAct);
-			accept.setToolTipText(canAct ? "Use this guess (" + chip.word() + "): count it in profit" : null);
-			dismiss.setVisible(resolve && hasGuess);
-			answer.setVisible(!hasGuess);
+			dismiss.setVisible(canAct);
+			answer.setVisible(!canAct);
+			if (canAct)
+			{
+				actions.add(accept);
+				actions.add(dismiss);
+			}
+			else
+			{
+				actions.add(answer);
+				actions.add(javax.swing.Box.createHorizontalStrut(1));
+			}
 		}
 
 		/** Test/describe hook: what the row reads as. */
@@ -461,10 +431,13 @@ public class UnresolvedScreen extends Screen
 		}
 	}
 
-	/** "sure" / "likely" / "maybe" / "not checked": a fixed-width tag, written out (colour is not the only cue). */
+	/**
+	 * "sure" / "likely" / "maybe" / "not checked": a neutral outlined tag with a 3-dot strength meter (3 sure, 2 likely,
+	 * 1 maybe). No hue: confidence is not money, a warning or a selection.
+	 */
 	static final class ConfidenceChip extends javax.swing.JComponent
 	{
-		private static final int W = 50;
+		private static final int W = 64;
 		private Confidence confidence;
 
 		ConfidenceChip()
@@ -476,12 +449,30 @@ public class UnresolvedScreen extends Screen
 		void set(Confidence c)
 		{
 			confidence = c;
+			setToolTipText(c == null ? "Still checking" : "How sure the guess is: " + word());
 			repaint();
 		}
 
 		String word()
 		{
 			return confidence == null ? "not checked" : confidence.wire();
+		}
+
+		int dots()
+		{
+			if (confidence == null)
+			{
+				return 0;
+			}
+			switch (confidence)
+			{
+				case SURE:
+					return 3;
+				case LIKELY:
+					return 2;
+				default:
+					return 1;
+			}
 		}
 
 		@Override
@@ -491,13 +482,18 @@ public class UnresolvedScreen extends Screen
 			try
 			{
 				Theme.hints(g);
-				java.awt.Color c = confidence == null ? Theme.LIGHT : confidenceColor(confidence);
 				g.setColor(Theme.DEEP);
 				g.fillRect(0, 0, getWidth() - 1, getHeight() - 1);
-				g.setColor(c.darker());
+				g.setColor(Theme.CHIP_EDGE);
 				g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
-				Txt.paintSegs(g, Collections.singletonList(Seg.of(word(), c)), Theme.small(), javax.swing.SwingConstants.CENTER,
-					0, 0, getWidth(), getHeight());
+				int n = dots();
+				for (int i = 0; i < 3; i++)
+				{
+					g.setColor(i < n ? Theme.TEXT : Theme.FAINT);
+					g.fillOval(4 + i * 6, (getHeight() - 4) / 2, 4, 4);
+				}
+				Txt.paintSegs(g, Collections.singletonList(Seg.of(word(), Theme.LABEL)), Theme.small(), javax.swing.SwingConstants.LEFT,
+					24, 0, getWidth() - 26, getHeight());
 			}
 			finally
 			{
@@ -510,12 +506,8 @@ public class UnresolvedScreen extends Screen
 	{
 		switch (c)
 		{
-			case SURE:
-				return Theme.GREEN;
-			case LIKELY:
-				return Theme.YELLOW;
 			default:
-				return Theme.LIGHT;
+				return Theme.NEUTRAL;
 		}
 	}
 }

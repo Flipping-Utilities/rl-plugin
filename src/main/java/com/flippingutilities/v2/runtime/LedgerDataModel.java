@@ -118,6 +118,24 @@ public final class LedgerDataModel implements DataModel
 	}
 
 	@Override
+	public String confirmUpgradeUnavailableReason(Account account)
+	{
+		MigrationStatus s = status(account);
+		return s != null && s.getState() == MigrationStatus.State.MIGRATED && s.getAccountHash() != null ? null
+			: "Only while the upgrade waits for your confirmation";
+	}
+
+	@Override
+	public void confirmUpgrade(Account account)
+	{
+		MigrationStatus s = status(account);
+		if (s == null || s.getAccountHash() == null || runtimes.get().confirm(s.getAccountHash()).join() == 0)
+		{
+			throw new IllegalStateException("Couldn't confirm: another client may be running this account");
+		}
+	}
+
+	@Override
 	public String keepV1UpdatedUnavailableReason(Account account)
 	{
 		MigrationStatus s = status(account);

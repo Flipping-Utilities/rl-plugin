@@ -44,8 +44,8 @@ public class TradeTab extends Screen
 		+ "Search any item above to look it up.", Theme.DIM);
 	private final KeyedList<Integer, WatchRow, WatchRowView> watch;
 	private TradeSnapshot snapshot = TradeSnapshot.EMPTY;
-	/** What the slot shapes mean, shown above the slots until dismissed (then it lives on About). */
-	private final Stack legend = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
+	/** Under the stat strip while nothing has happened yet, so "—" reads as "not started", not "broken". */
+	private final WrapText stripNote = WrapText.small("These start with your first offer this session.", Theme.DIM);
 
 	public TradeTab(SidebarController ctl, Nav nav)
 	{
@@ -57,12 +57,11 @@ public class TradeTab extends Screen
 		body.add(firstRun.banner);
 		body.add(firstRun.bannerNote);
 		body.add(strip);
+		body.add(stripNote);
 		body.add(slotsHeader);
-		buildLegend();
-		body.add(legend);
 		for (int i = 0; i < 8; i++)
 		{
-			ItemRow r = new ItemRow(ctl.sources().getIcons());
+			ItemRow r = new ItemRow(ctl.sources().getIcons()).height(32);
 			slotRows.add(r);
 			body.add(r);
 		}
@@ -74,41 +73,6 @@ public class TradeTab extends Screen
 		watch = new KeyedList<>(watchList, WatchRow::getItemId, w -> new WatchRowView(), WatchRowView::bind);
 		loggedOut.setVisible(false);
 		watchEmpty.setVisible(false);
-	}
-
-	private void buildLegend()
-	{
-		javax.swing.JLabel close = new javax.swing.JLabel(Glyph.CROSS.icon(9, Theme.LIGHT));
-		close.setToolTipText("Hide (it stays on About)");
-		close.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
-		close.addMouseListener(new java.awt.event.MouseAdapter()
-		{
-			@Override
-			public void mouseReleased(java.awt.event.MouseEvent e)
-			{
-				ctl.state().setSlotLegendSeen(true);
-				ctl.save();
-				legend.setVisible(false);
-				body.revalidate();
-			}
-		});
-		legend.add(Ui.row(Txt.small("What the shapes mean", Theme.LIGHT), null, close, 4));
-		javax.swing.JPanel grid = new javax.swing.JPanel(new java.awt.GridLayout(2, 2, 6, 1));
-		grid.setOpaque(false);
-		grid.add(legendCell(Glyph.CHECK, Theme.GREEN, "best price"));
-		grid.add(legendCell(Glyph.OUTBID, Theme.RED, "outbid"));
-		grid.add(legendCell(Glyph.PAUSE, Theme.YELLOW, "idle, no fills"));
-		grid.add(legendCell(Glyph.DONE, Theme.CYAN, "done: collect"));
-		legend.add(grid);
-		legend.add(WrapText.small("B / S: buy or sell offer.", Theme.LIGHT));
-		legend.setVisible(!ctl.state().isSlotLegendSeen());
-	}
-
-	private static javax.swing.JPanel legendCell(Glyph glyph, java.awt.Color color, String text)
-	{
-		javax.swing.JLabel l = new javax.swing.JLabel(glyph.icon(11, color));
-		l.setPreferredSize(new java.awt.Dimension(14, 14));
-		return Ui.row(l, Txt.small(text, Theme.TEXT), null, 3);
 	}
 
 	@Override
@@ -132,8 +96,17 @@ public class TradeTab extends Screen
 			Theme.profit(s.getSession().getSessionProfit()), "Profit since the session started (login or Reset session)");
 		strip.set(1, UiFormat.gp(s.getSession().getGpPerHour()), Theme.TEXT, "Session profit per hour logged in");
 		strip.set(2, UiFormat.signedGp(s.getSession().getToday()), Theme.profit(s.getSession().getToday()), "Profit today, all sessions");
+		boolean notStarted = s.activeSlots() == 0 && s.getSession().getSessionProfit() == 0 && s.getSession().getToday() == 0
+			&& (s.getSession().getGpPerHour() == null || s.getSession().getGpPerHour() == 0);
+		if (notStarted)
+		{
+			for (int i = 0; i < 3; i++)
+			{
+				strip.set(i, UiFormat.UNKNOWN, Theme.DIM, "Starts with your first offer");
+			}
+		}
+		stripNote.setVisible(notStarted);
 		slotsHeader.set("Slots", s.isLive() ? s.activeSlots() + "/8 active" : "last seen");
-		legend.setVisible(!ctl.state().isSlotLegendSeen() && s.activeSlots() > 0);
 		// empty slots fold into one line ("2 empty slots"; all 8: where to start), so offers stay on top
 		int empty = 0;
 		for (int i = 0; i < 8; i++)
@@ -162,50 +135,60 @@ public class TradeTab extends Screen
 		}
 		r.setDashed(null);
 		r.setItem(s.getItemId());
-		r.setSideChip(s.isBuy() ? "B" : "S");
+		r.setSideChip(null);
 		r.setName(Collections.singletonList(Seg.of(s.getItemName(), Theme.TEXT)));
 		String qty = UiFormat.qty(s.getFilledQty()) + "/" + UiFormat.qty(s.getTotalQty());
 		Long since = s.getLastActivityAt() == null ? null : now - s.getLastActivityAt();
+		// The row reads without a legend: the side and the state in words ("Sell · outbid by 1.20M"), at most three
+		// items; the shape repeats the state for scanning, the tooltip has the rest.
+		String side = s.isBuy() ? "Buy" : "Sell";
+		String price = "Your " + (s.isBuy() ? "bid " : "price ") + UiFormat.exact(s.getListedPrice()) + " gp";
 		Glyph glyph;
 		Color color;
 		List<Seg> sub;
+		List<Seg> subShort = null;
 		String tip;
 		switch (s.getState())
 		{
 			case OUTBID:
 				glyph = Glyph.OUTBID;
-				color = Theme.RED;
-				sub = Collections.singletonList(Seg.of("outbid by " + UiFormat.gp(s.getOutbidBy()), Theme.RED));
-				tip = "Outbid by " + UiFormat.exact(s.getOutbidBy()) + " gp: the wiki price moved past your offer";
+				color = Theme.WARN;
+				sub = sideAnd(side, Seg.of("outbid by " + UiFormat.gp(s.getOutbidBy()), Theme.WARN));
+				tip = side + " · outbid by " + UiFormat.exact(s.getOutbidBy()) + " gp: the wiki price moved past your offer · " + qty;
 				break;
 			case DONE:
 				glyph = Glyph.DONE;
-				color = Theme.CYAN;
-				sub = Collections.singletonList(Seg.of("done · collect", Theme.CYAN));
-				tip = "Finished: collect it from the GE";
+				color = Theme.INFO;
+				sub = sideAnd(side, Seg.of("done " + qty, Theme.INFO));
+				subShort = sideAnd(side, Seg.of("done: collect", Theme.INFO));
+				tip = side + " · done: collect it from the GE";
 				break;
 			case IDLE:
 				glyph = Glyph.PAUSE;
-				color = Theme.YELLOW;
-				sub = Collections.singletonList(Seg.of("idle " + UiFormat.duration(since) + " · " + qty, Theme.YELLOW));
-				tip = "No fill for " + UiFormat.duration(since);
+				color = Theme.WARN;
+				sub = sideAnd(side, Seg.of("idle " + UiFormat.duration(since), Theme.WARN), Seg.of(UiFormat.DOT + qty, Theme.MUTED));
+				subShort = sideAnd(side, Seg.of("idle " + UiFormat.duration(since), Theme.WARN));
+				tip = side + " · idle: no fill for " + UiFormat.duration(since) + " · " + price;
 				break;
 			case UNKNOWN:
 				glyph = Glyph.UNKNOWN;
-				color = Theme.LIGHT;
-				sub = Collections.singletonList(Seg.of(qty + " · " + UiFormat.price(s.getListedPrice()), Theme.MUTED));
-				tip = "No wiki price to compare your offer with";
+				color = Theme.NEUTRAL;
+				sub = sideAnd(side, Seg.of("no price" + UiFormat.DOT + qty, Theme.MUTED));
+				subShort = sideAnd(side, Seg.of("no price", Theme.MUTED));
+				tip = side + " · no wiki price to compare your offer with · " + price;
 				break;
 			case COMPETITIVE:
 			default:
 				glyph = Glyph.CHECK;
-				color = Theme.GREEN;
-				sub = Collections.singletonList(Seg.of(s.getTotalQty() > 1000 ? qty : qty + " · " + UiFormat.price(s.getListedPrice()), Theme.MUTED));
-				tip = "At or better than the wiki price";
+				color = Theme.NEUTRAL;
+				sub = sideAnd(side, Seg.of("best price" + UiFormat.DOT + qty, Theme.MUTED));
+				subShort = sideAnd(side, Seg.of("best price", Theme.MUTED));
+				tip = side + " · best price: at or better than the wiki price · " + price;
 				break;
 		}
 		r.setGlyph(glyph, color);
-		r.setSub(sub);
+		r.setSub(sub, subShort);
+		tip += " · filled " + qty;
 		Seg right1;
 		if (s.getProfitIfFilled() != null)
 		{
@@ -222,9 +205,17 @@ public class TradeTab extends Screen
 		}
 		r.setRight(Collections.singletonList(right1), Collections.singletonList(Seg.of(UiFormat.duration(since), Theme.DIM)));
 		r.setProgress(s.getTotalQty() > 0 ? (double) s.getFilledQty() / s.getTotalQty() : null, color);
-		r.setEdge(s.getState() == com.flippingutilities.v2.ui.model.SlotState.OUTBID ? Theme.OUTBID_EDGE : null);
+		r.setEdge(s.getState() == com.flippingutilities.v2.ui.model.SlotState.OUTBID ? Theme.BANNER_EDGE : null);
 		r.setToolTipText(tip);
 		r.onClick(() -> nav.openItem(s.getItemId(), s.getItemName()));
+	}
+
+	private static List<Seg> sideAnd(String side, Seg... rest)
+	{
+		List<Seg> out = new java.util.ArrayList<>();
+		out.add(Seg.of(side + UiFormat.DOT, Theme.TEXT));
+		out.addAll(java.util.Arrays.asList(rest));
+		return out;
 	}
 
 	TradeSnapshot snapshot()
@@ -262,7 +253,7 @@ public class TradeTab extends Screen
 			super(0);
 			add(head);
 			add(detail);
-			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.ORANGE), new EmptyBorder(4, 6, 5, 6)));
+			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.SELECT), new EmptyBorder(4, 6, 5, 6)));
 			detail.add(Ui.kv(Txt.small("Buy / sell (wiki)", Theme.LIGHT), prices));
 			breakEvenRow = Ui.kv(Txt.small("Break-even sell", Theme.LIGHT), breakEven);
 			ifSoldRow = Ui.kv(Txt.small("If sold at wiki now", Theme.LIGHT), ifSold);

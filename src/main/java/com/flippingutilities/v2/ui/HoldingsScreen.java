@@ -48,6 +48,7 @@ import javax.swing.border.MatteBorder;
 public class HoldingsScreen extends Screen
 {
 	static final String ALL = "ALL";
+	static final String LONG = "LONG";
 
 	private final BackHeader header;
 	private final Txt atCost = Txt.small("", Theme.TEXT).right();
@@ -55,7 +56,9 @@ public class HoldingsScreen extends Screen
 	private final Txt ifSold = Txt.small("", Theme.TEXT).right();
 	private final ChipBar<String> types = new ChipBar<>();
 	private final MenuButton sort = new MenuButton("Sort: value");
-	private final MenuButton longHeld = new MenuButton("Long-held");
+	/** The Move to… sub-view (replaces the list while open, with a back arrow), and the holding it moves. */
+	private final Stack moveHost = new Stack(Theme.GAP);
+	private HoldingView moving;
 	private final Map<MoveTarget, Group> groups = new EnumMap<>(MoveTarget.class);
 	private final WrapText keptNote = WrapText.small("Kept = items you use. They're not flip stock and only change profit if you sell them.", Theme.DIM);
 	private final WrapText empty = WrapText.small("Nothing held right now. What you buy and haven't sold yet shows up here, "
@@ -67,7 +70,17 @@ public class HoldingsScreen extends Screen
 	public HoldingsScreen(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
-		header = new BackHeader("Holdings", nav::back);
+		header = new BackHeader("Holdings", () ->
+		{
+			if (moving != null)
+			{
+				closeMove();
+			}
+			else
+			{
+				nav.back();
+			}
+		});
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
 		add(header, BorderLayout.NORTH);
 
@@ -78,10 +91,16 @@ public class HoldingsScreen extends Screen
 		totals.setToolTipText("Flip stock and Investments, valued at the wiki price after tax. Kept isn't counted");
 		body.add(totals);
 
-		types.add(ALL, "All").add(MoveTarget.FLIP.name(), "Flip").add(MoveTarget.INVEST.name(), "Invest").add(MoveTarget.KEPT.name(), "Kept");
+		// every filter in one chip row (Long-held is a filter too); the dropdown below only sorts
+		types.add(ALL, "All").add(MoveTarget.FLIP.name(), "Flip").add(MoveTarget.INVEST.name(), "Invest").add(MoveTarget.KEPT.name(), "Kept")
+			.add(LONG, "Long");
+		types.fill(true);
+		types.setToolTipText("Long: held much longer than you usually hold that item");
 		types.onSelect(k ->
 		{
-			ctl.state().setHoldingsType(ALL.equals(k) ? null : k);
+			boolean longOnly = LONG.equals(k);
+			ctl.state().setHoldingsType(ALL.equals(k) || longOnly ? null : k);
+			ctl.state().setLongHeldOnly(longOnly);
 			ctl.save();
 			bind(snapshot);
 		});
@@ -96,14 +115,7 @@ public class HoldingsScreen extends Screen
 				bind(snapshot);
 			});
 		}
-		longHeld.option("Show all", () -> setLongHeldOnly(false));
-		longHeld.option("Only long-held", () -> setLongHeldOnly(true));
-		longHeld.setPreferredSize(new Dimension(92, 24));
-		JPanel controls = new JPanel(new BorderLayout(4, 0));
-		controls.setOpaque(false);
-		controls.add(sort, BorderLayout.CENTER);
-		controls.add(longHeld, BorderLayout.EAST);
-		body.add(controls);
+		body.add(sort);
 
 		for (MoveTarget t : Arrays.asList(MoveTarget.FLIP, MoveTarget.INVEST, MoveTarget.KEPT))
 		{
@@ -114,13 +126,44 @@ public class HoldingsScreen extends Screen
 		body.add(keptNote);
 		body.add(empty);
 		empty.setVisible(false);
+		body.add(moveHost);
+		moveHost.setVisible(false);
 	}
 
-	private void setLongHeldOnly(boolean only)
+	/** Shows the Move to… sub-view for one holding: the list hides, the header's back arrow returns to it. */
+	private void openMoveView(HoldingView v, javax.swing.JComponent panel)
 	{
-		ctl.state().setLongHeldOnly(only);
-		ctl.save();
+		moving = v;
+		moveHost.removeAll();
+		moveHost.add(panel);
+		for (java.awt.Component c : body.getComponents())
+		{
+			c.setVisible(c == moveHost);
+		}
+		moveHost.setVisible(true);
+		header.setTitle("Move " + v.row.getItemName());
+		header.setRight(null);
+		scrollTop();
+		body.revalidate();
+		body.repaint();
+	}
+
+	void closeMove()
+	{
+		moving = null;
+		moveHost.removeAll();
+		moveHost.setVisible(false);
+		header.setTitle("Holdings");
+		for (java.awt.Component c : body.getComponents())
+		{
+			c.setVisible(c != moveHost);
+		}
 		bind(snapshot);
+	}
+
+	boolean isMoving()
+	{
+		return moving != null;
 	}
 
 	@Override
@@ -133,6 +176,14 @@ public class HoldingsScreen extends Screen
 	void bind(HoldingsSnapshot s)
 	{
 		snapshot = s;
+		if (moving != null)
+		{
+			if (s.getRows().stream().noneMatch(r -> r.getKey().equals(moving.row.getKey())))
+			{
+				closeMove();
+			}
+			return;
+		}
 		header.setRight(UiFormat.plural(s.count(null), "item", "items"));
 		atCost.text(UiFormat.price(s.atCost()));
 		worth.text(UiFormat.price(s.worthNow()));
@@ -141,10 +192,10 @@ public class HoldingsScreen extends Screen
 		types.relabel(MoveTarget.FLIP.name(), "Flip " + s.count(MoveTarget.FLIP));
 		types.relabel(MoveTarget.INVEST.name(), "Invest " + s.count(MoveTarget.INVEST));
 		types.relabel(MoveTarget.KEPT.name(), "Kept " + s.count(MoveTarget.KEPT));
-		MoveTarget only = ctl.state().holdingsType();
-		types.setSelected(only == null ? ALL : only.name());
+		types.relabel(LONG, "Long " + s.longHeldCount());
 		boolean longOnly = ctl.state().isLongHeldOnly();
-		longHeld.setText(longOnly ? "Long-held " + s.longHeldCount() + " only" : "Long-held " + s.longHeldCount());
+		MoveTarget only = longOnly ? null : ctl.state().holdingsType();
+		types.setSelected(longOnly ? LONG : only == null ? ALL : only.name());
 		Comparator<HoldingRow> order = order();
 		boolean any = false;
 		for (Map.Entry<MoveTarget, Group> e : groups.entrySet())
@@ -295,7 +346,8 @@ public class HoldingsScreen extends Screen
 		private final Txt usual = Txt.small("", Theme.TEXT).right();
 		private final Stack sellPanel = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
 		private final WrapText sellText = WrapText.small("", Theme.LIGHT);
-		private final Stack movePanel = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
+		private final Stack movePanel = new Stack(Theme.GAP);
+		private final WrapText moveFrom = WrapText.small("", Theme.LIGHT);
 		private final Stack moveOptions = new Stack(2);
 		private final Txt qtyText = Txt.small("", Theme.LIGHT);
 		private final JCheckBox future = new JCheckBox();
@@ -313,7 +365,7 @@ public class HoldingsScreen extends Screen
 			super(0);
 			add(head);
 			add(detail);
-			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.ORANGE), new EmptyBorder(4, 6, 6, 6)));
+			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.SELECT), new EmptyBorder(4, 6, 6, 6)));
 			detail.add(Txt.small("Bought in", Theme.LABEL));
 			detail.add(buys);
 			detail.add(Ui.kv(Txt.small("Break-even sell", Theme.LABEL), breakEven));
@@ -332,6 +384,8 @@ public class HoldingsScreen extends Screen
 			sellPanel.add(sellText);
 			detail.add(sellPanel);
 
+			movePanel.add(moveFrom);
+			movePanel.add(new com.flippingutilities.v2.ui.components.SectionHeader("Move to"));
 			movePanel.add(moveOptions);
 			JPanel qty = Ui.row(Txt.small("Quantity:", Theme.LIGHT), qtyText, null, 4);
 			FlatButton minus = FlatButton.normal("-", () -> setQty(moveQty - 1));
@@ -347,9 +401,9 @@ public class HoldingsScreen extends Screen
 			Ui.check(future);
 			future.setForeground(Theme.LIGHT);
 			movePanel.add(future);
+			movePanel.add(new com.flippingutilities.v2.ui.components.SectionHeader("What changes"));
 			movePanel.add(movePreview);
-			movePanel.add(Ui.buttons(FlatButton.primary("Apply", this::applyMove), FlatButton.ghost("Cancel", () -> toggle(null))));
-			detail.add(movePanel);
+			movePanel.add(Ui.buttons(FlatButton.primary("Apply", this::applyMove), FlatButton.ghost("Cancel", HoldingsScreen.this::closeMove)));
 
 			gonePanel.add(goneText);
 			goneLoss.onClick(() -> gone(WriteoffMode.LOSS));
@@ -380,7 +434,7 @@ public class HoldingsScreen extends Screen
 			sub.add(Seg.of(UiFormat.qty(r.getQty()) + " @ " + UiFormat.price(r.avgCost()) + UiFormat.DOT + UiFormat.duration(now - r.getHeldSinceMs()), Theme.DIM));
 			if (r.isLongHeld())
 			{
-				sub.add(Seg.of(UiFormat.DOT + "long-held", Theme.YELLOW));
+				sub.add(Seg.of(UiFormat.DOT + "long-held", Theme.WARN));
 			}
 			if (ctl.scope().isAll() && r.getAccountName() != null)
 			{
@@ -390,7 +444,7 @@ public class HoldingsScreen extends Screen
 			Long gain = r.gain();
 			head.setRight(Collections.singletonList(Seg.of(UiFormat.gp(r.getWorthNow() == null ? r.getCostTotal() : r.getWorthNow()), Theme.TEXT)),
 				Collections.singletonList(Seg.of(UiFormat.signedGp(gain), Theme.profit(gain))));
-			head.setEdge(expanded.contains(r.getKey()) ? Theme.ORANGE : null);
+			head.setEdge(expanded.contains(r.getKey()) ? Theme.SELECT : null);
 			head.setToolTipText(r.isLongHeld() ? "Held much longer than you usually hold this item" : null);
 
 			List<HoldingBuy> list = r.getBuys();
@@ -441,7 +495,7 @@ public class HoldingsScreen extends Screen
 
 		private void toggle(Stack panel)
 		{
-			for (Stack p : Arrays.asList(sellPanel, movePanel, gonePanel))
+			for (Stack p : Arrays.asList(sellPanel, gonePanel))
 			{
 				p.setVisible(p == panel && !p.isVisible());
 			}
@@ -460,7 +514,7 @@ public class HoldingsScreen extends Screen
 				}
 				// a radio row per target (dot + outline when chosen), like the Unresolved choices and the wizard
 				Stack text = new Stack(1);
-				text.add(Txt.small(t.label, Theme.type(t)));
+				text.add(Txt.regular(t.label, Theme.TEXT));
 				text.add(WrapText.small(t.hint, Theme.LIGHT));
 				RadioCard option = new RadioCard(text, () -> moveTo == t, () ->
 				{
@@ -471,9 +525,14 @@ public class HoldingsScreen extends Screen
 				option.setToolTipText("Move to " + t.label);
 				moveOptions.add(option);
 			}
+			moveFrom.rich("Now in " + row.getType().label + ": " + UiFormat.qty(row.getQty()) + " @ " + UiFormat.price(row.avgCost())
+				+ ". Pick where it belongs; the change shows before you apply it, and Undo takes it back.");
 			setQty(row.getQty());
 			movePreview.removeAll();
-			toggle(movePanel);
+			movePreview.add(WrapText.small("Pick a place above to see what changes.", Theme.DIM));
+			toggle(null);
+			movePanel.setVisible(true);
+			openMoveView(this, movePanel);
 		}
 
 		private void setQty(long q)
@@ -507,6 +566,7 @@ public class HoldingsScreen extends Screen
 			long q = moveQty;
 			boolean f = future.isSelected();
 			expanded.remove(r.getKey());
+			closeMove();
 			ctl.act(() -> ctl.sources().getActions().move(ctl.scope(), r.getKey(), t, q, f));
 		}
 
@@ -525,13 +585,14 @@ public class HoldingsScreen extends Screen
 		for (ChangePreview.Line l : p.getLines())
 		{
 			List<Seg> value = new ArrayList<>();
-			java.awt.Color after = l.getDirection() > 0 ? Theme.GREEN : l.getDirection() < 0 ? Theme.RED : Theme.CYAN;
+			// before -> after are levels, not gains: plain text, the changed value bold (no money colour on a level)
+			boolean changed = l.getBefore() != null && !l.getBefore().equals(l.getAfter());
 			if (l.getBefore() != null)
 			{
 				value.add(Seg.of(l.getBefore(), Theme.DIM));
-				value.add(Seg.of(" -> ", Theme.LIGHT));
+				value.add(Seg.of(" -> ", Theme.DIM));
 			}
-			value.add(Seg.of(l.getAfter(), l.getBefore() == null ? Theme.LIGHT : after));
+			value.add(changed ? Seg.of(l.getAfter(), Theme.VALUE, Theme.bold()) : Seg.of(l.getAfter(), l.getBefore() == null ? Theme.LIGHT : Theme.VALUE));
 			target.add(Ui.kv(Txt.small(l.getLabel(), Theme.LABEL), new Txt().right().segs(value)));
 		}
 		target.revalidate();

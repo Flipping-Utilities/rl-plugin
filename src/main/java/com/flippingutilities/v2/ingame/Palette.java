@@ -15,19 +15,22 @@ import net.runelite.api.gameval.VarbitID;
 public enum Palette
 {
 	/** Dark surfaces: HUD, strip plates, transparent chatbox. Text gets a black drop shadow. */
-	DARK(new Color(0x2E, 0xD0, 0x3C), new Color(0xFF, 0x44, 0x44), Color.WHITE, new Color(0xB0, 0xA8, 0x98), true),
+	DARK(new Color(0x2E, 0xD0, 0x3C), new Color(0xFF, 0x44, 0x44), Color.WHITE, new Color(0xB0, 0xA8, 0x98), new Color(0xF0, 0xC8, 0x40), true),
 	/** Beige surfaces: opaque chatbox, GE search results. OSRS chat colours, no shadow. */
-	LIGHT(new Color(0x00, 0x60, 0x00), new Color(0x9A, 0x00, 0x00), Color.BLACK, new Color(0x5A, 0x50, 0x40), false);
+	LIGHT(new Color(0x00, 0x60, 0x00), new Color(0x9A, 0x00, 0x00), Color.BLACK, new Color(0x5A, 0x50, 0x40), new Color(0x6E, 0x40, 0x00), false);
 
 	public final Color profit;
 	public final Color loss;
 	public final Color text;
 	public final Color muted;
+	/** Needs a look (missing buy): amber on dark, dark amber on beige. Never money. */
+	public final Color warn;
 	/** Dark surfaces get the game's 1 px black shadow; on beige it only smudges dark text. */
 	public final boolean shadow;
 
-	Palette(Color profit, Color loss, Color text, Color muted, boolean shadow)
+	Palette(Color profit, Color loss, Color text, Color muted, Color warn, boolean shadow)
 	{
+		this.warn = warn;
 		this.profit = profit;
 		this.loss = loss;
 		this.text = text;

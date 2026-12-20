@@ -147,7 +147,7 @@ public class TagRow extends JComponent
 			}
 			if (selected)
 			{
-				g.setColor(Theme.ORANGE);
+				g.setColor(Theme.SELECT);
 				g.drawRect(0, 0, w - 1, h - 1);
 			}
 		}

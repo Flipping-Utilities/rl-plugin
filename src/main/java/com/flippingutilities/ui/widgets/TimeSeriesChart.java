@@ -632,6 +632,10 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
         int bottomY = position.y + mutableHeight - LABEL_PADDING;
         long currentTimeSeconds = System.currentTimeMillis() / 1000;
+        if (timestep == Timestep.FIVE_MINUTES) {
+            drawRoundHourLabels(g2d, bounds, fm, bottomY, currentTimeSeconds);
+            return;
+        }
         String[] timeLabels = TimeLabelGenerator.generate(timestep, currentTimeSeconds);
         int divisions = timestep.getLabelCount() - 1;
         // In the 225 px sidebar 8 labels overlap: keep every n-th so labels never touch.
@@ -650,6 +654,39 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             String label = timeLabels[i];
             int labelWidth = fm.stringWidth(label);
             g2d.drawString(label, labelX - labelWidth / 2, bottomY);
+        }
+    }
+
+    /**
+     * Hour labels on round hours (00:00, 04:00, 08:00...) rather than at even fractions of the range (03:24, 06:49),
+     * placed where that time falls; the step is the smallest of 1/2/3/4/6/12 h whose labels don't touch.
+     */
+    private void drawRoundHourLabels(Graphics2D g2d, ChartBounds bounds, FontMetrics fm, int bottomY, long now) {
+        long range = maxTimeRangeSeconds > 0 ? maxTimeRangeSeconds : timestep.getMaxTimeRangeSeconds();
+        long start = now - range;
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        int labelW = fm.stringWidth("00:00") + 8;
+        long step = 3600;
+        for (long h : new long[]{1, 2, 3, 4, 6, 12}) {
+            step = h * 3600;
+            if (bounds.width * (double) step / range >= labelW) {
+                break;
+            }
+        }
+        java.time.ZonedDateTime t = java.time.Instant.ofEpochSecond(start).atZone(zone).truncatedTo(java.time.temporal.ChronoUnit.HOURS);
+        java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("HH:mm");
+        int stepHours = (int) (step / 3600);
+        while (t.toEpochSecond() <= now) {
+            long ts = t.toEpochSecond();
+            if (ts >= start && t.getHour() % stepHours == 0) {
+                int x = bounds.x + (int) Math.round(bounds.width * (ts - start) / (double) range);
+                String label = f.format(t);
+                int w = fm.stringWidth(label);
+                if (x - w / 2 >= bounds.x - 2 && x + w / 2 <= bounds.x + bounds.width + 2) {
+                    g2d.drawString(label, x - w / 2, bottomY);
+                }
+            }
+            t = t.plusHours(1);
         }
     }
 

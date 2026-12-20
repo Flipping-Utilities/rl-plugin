@@ -238,7 +238,7 @@ public final class MigrationWizard extends JPanel
 			case CONFIRMED:
 			{
 				Stack card = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 6, 6);
-				card.add(new Txt(Theme.bold(), Theme.GREEN).text("Ledger ready"));
+				card.add(new Txt(Theme.bold(), Theme.TEXT).text("Ledger ready"));
 				String how = s.getMode() == MigrationMode.HYBRID
 					? "Past results are kept as 1.x showed them; new rules apply from then on."
 					: s.getMode() == MigrationMode.FRESH ? "Started fresh: your 1.x history stays readable as an archive."
@@ -261,7 +261,7 @@ public final class MigrationWizard extends JPanel
 			default:
 			{
 				Stack card = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 6, 6);
-				card.add(new Txt(Theme.bold(), Theme.YELLOW).text("Couldn't finish"));
+				card.add(new Txt(Theme.bold(), Theme.WARN).text("Couldn't finish"));
 				card.add(WrapText.small("Your stats stay on v1 and nothing is lost.", Theme.TEXT));
 				if (s.getError() != null)
 				{
@@ -312,7 +312,7 @@ public final class MigrationWizard extends JPanel
 				{
 					w.setVisible(false);
 				}
-			}), FlatButton.primary("Preview", () -> go(STEP_PREVIEW)));
+			}), FlatButton.primary("Next: Preview", () -> go(STEP_PREVIEW)));
 			return;
 		}
 		if (step == STEP_PREVIEW)
@@ -333,7 +333,7 @@ public final class MigrationWizard extends JPanel
 			{
 				Stack c = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
 				c.add(Ui.row(Txt.small("Sales without a buy", Theme.LABEL), null,
-					Txt.small(UiFormat.qty(p.getMissingBuyItems()) + " items", Theme.RED), 4));
+					Txt.small(UiFormat.qty(p.getMissingBuyItems()) + " items", Theme.TEXT), 4));
 				c.add(WrapText.small("v1 counted these at 0 cost or skipped them; now they're kept apart from profit until you "
 					+ "tell us what they cost.", Theme.MUTED));
 				body.add(c);
@@ -352,14 +352,16 @@ public final class MigrationWizard extends JPanel
 				}
 				if (p.getMoreItems() > 0)
 				{
-					body.add(Txt.small(UiFormat.qty(p.getMoreItems()) + " more items change", Theme.MUTED));
+					body.add(Txt.small(UiFormat.qty(p.getMoreItems()) + " more items change by less than these", Theme.MUTED));
 				}
 			}
-			body.add(WrapText.small(mode == MigrationMode.RECALC ? "You chose: recalculate everything (the \"new\" column)."
-				: mode == MigrationMode.HYBRID ? "You chose: keep past. All time stays at the v1 number; the new column is for comparison."
-				: "You chose: start fresh. Profit starts at 0 today.", Theme.LIGHT));
+			body.add(WrapText.small(mode == MigrationMode.RECALC ? "You chose: recalculate everything. \"After apply\" is what you'll see."
+				: mode == MigrationMode.HYBRID ? "You chose: keep past. Your totals stay at the v1 numbers; new rules count from today. "
+				+ "\"If recalc.\" is only for comparison."
+				: "You chose: start fresh. Profit starts at 0 today; the history stays viewable as an archive.", Theme.LIGHT));
+			// the button says what happens next: another step, or the change itself
 			footer(FlatButton.ghost("Back", () -> go(STEP_CHOOSE)),
-				carry ? FlatButton.primary("Next", () -> go(STEP_CARRY)) : FlatButton.primary("Apply", this::apply));
+				carry ? FlatButton.primary("Next: Still own?", () -> go(STEP_CARRY)) : FlatButton.primary("Apply", this::apply));
 			return;
 		}
 		body.add(stepper(3, true));
@@ -511,16 +513,39 @@ public final class MigrationWizard extends JPanel
 
 	private JComponent previewTable(MigrationPreview p, OldStock.Answer old)
 	{
+		// "Now" and "After apply" are what you'll see; in keep-past mode the past keeps its v1 number, so "After apply"
+		// repeats it and the recalculated figure is only a greyed comparison ("If recalculated")
 		Stack t = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
-		t.add(Ui.row(Txt.small("", Theme.MUTED), Txt.small("v1", Theme.MUTED).right(), Txt.small("new", Theme.MUTED).reserve("-999.9M"), 6));
+		boolean keep = mode == MigrationMode.HYBRID;
+		boolean fresh = mode == MigrationMode.FRESH;
+		JPanel head = new JPanel(new java.awt.GridLayout(1, keep ? 4 : 3, 6, 0));
+		head.setOpaque(false);
+		head.add(Txt.small("", Theme.MUTED));
+		head.add(Txt.small("Now", Theme.MUTED).right());
+		head.add(Txt.small("After apply", Theme.TEXT).right());
+		if (keep)
+		{
+			head.add(Txt.small("If recalc.", Theme.FAINT).right());
+		}
+		t.add(head);
 		for (MigrationPreview.Row r : p.getPeriods())
 		{
 			boolean count = "Flips".equals(r.getLabel());
 			String v1 = count ? UiFormat.qty(r.getV1()) : UiFormat.gp(r.getV1());
 			long n = p.v2With(r, old);
 			String v2 = count ? UiFormat.qty(n) : UiFormat.gp(n);
-			t.add(Ui.row(Txt.small(r.getLabel(), Theme.LABEL), Txt.small(v1, Theme.TEXT).right(),
-				Txt.small(v2, count ? Theme.TEXT : Theme.profit(n)).reserve("-999.9M"), 6));
+			long after = keep ? r.getV1() : fresh ? 0 : n;
+			String a = count ? UiFormat.qty(after) : UiFormat.gp(after);
+			JPanel row = new JPanel(new java.awt.GridLayout(1, keep ? 4 : 3, 6, 0));
+			row.setOpaque(false);
+			row.add(Txt.small(r.getLabel(), Theme.LABEL));
+			row.add(Txt.small(v1, Theme.LIGHT).right());
+			row.add(new Txt(Theme.bold(), Theme.TEXT).text(a, count ? Theme.TEXT : Theme.profit(after)).right());
+			if (keep)
+			{
+				row.add(Txt.small(v2, Theme.FAINT.brighter()).right());
+			}
+			t.add(row);
 		}
 		return t;
 	}
@@ -579,7 +604,7 @@ public final class MigrationWizard extends JPanel
 		{
 			g.setColor(Theme.RULE);
 			g.fillRect(0, 0, getWidth(), getHeight());
-			g.setColor(Theme.ORANGE);
+			g.setColor(Theme.INFO);
 			if (fraction < 0)
 			{
 				int w = getWidth() / 4;
@@ -714,9 +739,9 @@ public final class MigrationWizard extends JPanel
 			try
 			{
 				Theme.hints(g);
-				g.setColor(Theme.BUY_SIDE_EDGE);
+				g.setColor(Theme.INFO_EDGE);
 				g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
-				Txt.paintSegs(g, java.util.Collections.singletonList(Seg.of("Recommended", Theme.GREEN)), getFont(),
+				Txt.paintSegs(g, java.util.Collections.singletonList(Seg.of("Recommended", Theme.INFO)), getFont(),
 					javax.swing.SwingConstants.CENTER, 0, 0, getWidth(), getHeight());
 			}
 			finally

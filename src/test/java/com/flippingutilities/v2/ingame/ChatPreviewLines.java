@@ -16,6 +16,7 @@ final class ChatPreviewLines
 	static final String NORMAL = "#000000";
 	static final String GREEN = hex(Palette.LIGHT.profit);
 	static final String RED = hex(Palette.LIGHT.loss);
+	static final String AMBER = hex(Palette.LIGHT.warn);
 
 	static String hex(java.awt.Color c)
 	{
@@ -54,7 +55,7 @@ final class ChatPreviewLines
 		if (s.getMatchedQty() == 0)
 		{
 			int cut = text.indexOf("missing buy");
-			return new String[]{HIGHLIGHT, FlipChatFormatter.PREFIX, NORMAL, text.substring(0, cut), RED, "missing buy",
+			return new String[]{HIGHLIGHT, FlipChatFormatter.PREFIX, NORMAL, text.substring(0, cut), AMBER, "missing buy",
 				NORMAL, text.substring(cut + "missing buy".length())};
 		}
 		String amount = com.flippingutilities.v2.live.LiveFormat.signedExact(s.getProfit());

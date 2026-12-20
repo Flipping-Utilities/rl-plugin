@@ -3,7 +3,6 @@ package com.flippingutilities.v2.ui;
 import com.flippingutilities.ui.uiutilities.DateRangePicker;
 import com.flippingutilities.v2.ui.components.ChipBar;
 import com.flippingutilities.v2.ui.components.FlatButton;
-import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.ItemRow;
 import com.flippingutilities.v2.ui.components.KeyedList;
 import com.flippingutilities.v2.ui.components.MenuButton;
@@ -21,10 +20,7 @@ import com.flippingutilities.v2.ui.model.ProfitSnapshot;
 import com.flippingutilities.v2.ui.model.ProfitSort;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import java.awt.BorderLayout;
-import java.awt.Cursor;
 import java.awt.GridLayout;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -34,7 +30,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
-import javax.swing.JLabel;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -48,9 +43,10 @@ import javax.swing.JPopupMenu;
 public class ProfitTab extends Screen
 {
 	static final String MORE = "MORE";
-	static final List<Period.Kind> CHIPS = Arrays.asList(Period.Kind.SESSION, Period.Kind.TODAY, Period.Kind.THIS_WEEK,
+	// Session sits in "More" (the Trade tab shows it on top), so the row fits 225 px with a worded "More" chip
+	static final List<Period.Kind> CHIPS = Arrays.asList(Period.Kind.TODAY, Period.Kind.THIS_WEEK,
 		Period.Kind.LAST_30D, Period.Kind.ALL);
-	static final List<Period.Kind> EXTRA = Arrays.asList(Period.Kind.THIS_MONTH, Period.Kind.THIS_YEAR, Period.Kind.LAST_7D);
+	static final List<Period.Kind> EXTRA = Arrays.asList(Period.Kind.SESSION, Period.Kind.THIS_MONTH, Period.Kind.THIS_YEAR, Period.Kind.LAST_7D);
 
 	private final JPanel tiles = new JPanel(new GridLayout(1, 2, 4, 0));
 	private final Tile holding = new Tile("Holding");
@@ -58,18 +54,17 @@ public class ProfitTab extends Screen
 	private final ChipBar<String> chips = new ChipBar<>();
 	private final Stack summary = Ui.card(Theme.CARD, null, 5, 6);
 	private final Txt summaryLabel = Txt.small("", Theme.LIGHT);
-	private final Txt summaryValue = new Txt(Theme.bold(), Theme.GREEN).reserve("+999.9M").right();
+	private final Txt summaryValue = new Txt(Theme.bold(), Theme.TEXT).reserve("+999.9M").right();
 	private final Txt summarySub = Txt.small("", Theme.DIM);
-	private final JLabel more = new JLabel(Glyph.MORE.icon(14, Theme.LIGHT));
 	private final JPanel hiddenRow;
-	private final Txt hiddenText = Txt.small("", Theme.YELLOW);
+	private final Txt hiddenText = Txt.small("", Theme.INFO);
 	private final StackedBars bars = new StackedBars();
 	private final MenuButton sort = new MenuButton(ProfitSort.PROFIT.label);
 	private final MenuButton grouping = new MenuButton("By item");
 	private final Stack list = new Stack(Theme.GAP);
 	private final WrapText listEmpty = WrapText.small("", Theme.DIM);
-	private final WrapText fresh = WrapText.small("Your profit shows up here after your first sale: per day, per item and per recipe. "
-		+ "Buy something on the Grand Exchange to get started.", Theme.DIM);
+	/** First run: a greyed preview of what fills in (tiles, a week of bars, item rows) and how to get there. */
+	private final Stack fresh = new Stack(Theme.GAP);
 	private final KeyedList<String, ProfitRow, ItemRow> rows;
 	private ProfitSnapshot snapshot = ProfitSnapshot.EMPTY;
 
@@ -85,24 +80,14 @@ public class ProfitTab extends Screen
 		{
 			chips.add(k.name(), k.chip);
 		}
-		chips.add(MORE, "…");
+		chips.add(MORE, "More");
 		chips.fill(true);
 		chips.onSelect(this::onChip);
 		body.add(chips);
 
 		summaryValue.setFont(Theme.bold());
-		more.setToolTipText("Reset session, hide old history");
-		more.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		more.addMouseListener(new MouseAdapter()
-		{
-			@Override
-			public void mousePressed(MouseEvent e)
-			{
-				historyMenu().show(more, 0, more.getHeight());
-			}
-		});
 		summary.add(Ui.row(summaryLabel, null, summaryValue, 4));
-		summary.add(Ui.row(null, summarySub, more, 4));
+		summary.add(summarySub);
 		FlatButton showAll = FlatButton.link("Show all", () -> hideBefore(null));
 		showAll.setFont(Theme.small());
 		hiddenRow = Ui.row(hiddenText, null, showAll, 4);
@@ -132,7 +117,70 @@ public class ProfitTab extends Screen
 		body.add(fresh);
 		rows = new KeyedList<>(list, ProfitRow::getKey, r -> new ItemRow(ctl.sources().getIcons()).height(28).rightWidth(56), this::bindRow);
 		listEmpty.setVisible(false);
+		buildFresh();
 		fresh.setVisible(false);
+	}
+
+	private void buildFresh()
+	{
+		Stack card = Ui.card(Theme.CARD, Theme.RULE, 6, 6);
+		card.add(Ui.row(Txt.small("Profit this week", Theme.LABEL), null, Txt.small(UiFormat.UNKNOWN, Theme.LABEL), 4));
+		card.add(new Skeleton());
+		card.add(WrapText.small("Your first sale fills this in.", Theme.TEXT));
+		fresh.add(card);
+		fresh.add(new com.flippingutilities.v2.ui.components.SectionHeader("How it fills in"));
+		fresh.add(WrapText.small("1. Buy an item on the Grand Exchange.", Theme.LIGHT));
+		fresh.add(WrapText.small("2. Sell it: the profit after tax lands here, per day, per item and per recipe.", Theme.LIGHT));
+		fresh.add(WrapText.small("3. What you still hold shows under Holding, at cost.", Theme.LIGHT));
+		fresh.add(FlatButton.link("See your offers on the Trade tab", () -> nav.showTab(SidebarPanel.TRADE)).alignLeft());
+	}
+
+	/** Greyed placeholder bars for the empty Profit tab: the shape of the chart, without numbers. */
+	private static final class Skeleton extends javax.swing.JComponent
+	{
+		private static final int[] HEIGHTS = {30, 55, 20, 70, 45, 85, 60};
+		private static final String[] DAYS = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+
+		Skeleton()
+		{
+			setFont(Theme.small());
+		}
+
+		@Override
+		public java.awt.Dimension getPreferredSize()
+		{
+			return new java.awt.Dimension(100, 60);
+		}
+
+		@Override
+		protected void paintComponent(java.awt.Graphics g0)
+		{
+			java.awt.Graphics2D g = (java.awt.Graphics2D) g0.create();
+			try
+			{
+				Theme.hints(g);
+				int w = getWidth();
+				int base = getHeight() - 14;
+				double slot = (w - 8) / 7.0;
+				int barW = (int) slot - 6;
+				java.awt.FontMetrics fm = g.getFontMetrics();
+				for (int i = 0; i < 7; i++)
+				{
+					int x = 4 + (int) Math.round(i * slot) + 3;
+					int h = (int) Math.round((base - 4) * HEIGHTS[i] / 100.0);
+					g.setColor(Theme.RULE);
+					g.fillRect(x, base - h, barW, h);
+					g.setColor(Theme.FAINT);
+					g.drawString(DAYS[i], x + (barW - fm.stringWidth(DAYS[i])) / 2, getHeight() - 2);
+				}
+				g.setColor(Theme.MID);
+				g.drawLine(2, base, w - 3, base);
+			}
+			finally
+			{
+				g.dispose();
+			}
+		}
 	}
 
 	@Override
@@ -148,7 +196,7 @@ public class ProfitTab extends Screen
 		snapshot = s;
 		Period p = s.getPeriod();
 		boolean extra = EXTRA.contains(p.getKind()) || p.getKind() == Period.Kind.CUSTOM;
-		chips.relabel(MORE, extra ? p.chip() : "…");
+		chips.relabel(MORE, extra ? p.chip() : "More");
 		chips.setSelected(extra ? MORE : p.getKind().name());
 
 		bindTiles(s);
@@ -214,10 +262,11 @@ public class ProfitTab extends Screen
 		{
 			visible.add(unresolved);
 			boolean clear = s.getUnresolvedCount() == 0;
-			unresolved.set(Collections.singletonList(Seg.of(UiFormat.exact(s.getUnresolvedCount()), clear ? Theme.GREEN : Theme.RED)),
+			// a count to review is attention (amber), never an error (red); zero is neutral
+			unresolved.set(Collections.singletonList(Seg.of(UiFormat.exact(s.getUnresolvedCount()), clear ? Theme.TEXT : Theme.WARN)),
 				clear ? Collections.singletonList(Seg.of("all counted", Theme.MUTED))
 					: Collections.singletonList(Seg.of(UiFormat.gp(s.getUnresolvedNotCounted()) + " not counted", Theme.MUTED)),
-				clear ? Theme.GREEN : Theme.RED);
+				clear ? Theme.NEUTRAL : Theme.WARN);
 			unresolved.setToolTipText(clear ? "Every sale has a known cost" : "Sales whose profit we can't know yet");
 		}
 		List<java.awt.Component> current = Arrays.asList(tiles.getComponents());
@@ -260,6 +309,16 @@ public class ProfitTab extends Screen
 				menu.add(item(k == Period.Kind.LAST_7D ? "Last 7 days" : k.chip, () -> setPeriod(Period.of(k))));
 			}
 			menu.add(item("Custom range…", this::customRange));
+			// the session and hide-history actions live here too, so the Profit tab has one menu, not three
+			JPopupMenu history = historyMenu();
+			if (history.getComponentCount() > 0)
+			{
+				menu.addSeparator();
+				for (java.awt.Component c : history.getComponents())
+				{
+					menu.add(c instanceof JMenuItem ? (JMenuItem) c : new javax.swing.JPopupMenu.Separator());
+				}
+			}
 			menu.show(chips, Math.max(0, chips.getWidth() - 100), chips.getHeight());
 			chips.setSelected(snapshot.getPeriod() == null ? null : snapshot.getPeriod().getKind().name());
 			return;

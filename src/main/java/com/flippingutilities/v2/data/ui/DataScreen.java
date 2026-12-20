@@ -239,11 +239,11 @@ public class DataScreen extends JPanel
 		{
 			case WAITING_FOR_CONFIRMATION:
 				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
-				card.add(DataUi.text("Waiting for your OK. Until then the 1.x file keeps being updated, so going back to"
-					+ " 1.x loses nothing.", DataUi.LIGHT, INNER));
+				card.add(DataUi.text("2.0 is ready. Check the numbers, then switch this account to 2.0.", DataUi.LIGHT,
+					INNER));
 				break;
 			case CONFIRMED:
-				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.GREEN));
+				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
 				break;
 			case IN_PROGRESS:
 				card.add(DataUi.label("Building the ledger…", DataUi.regular(), DataUi.TEXT));
@@ -268,6 +268,15 @@ public class DataScreen extends JPanel
 		{
 			card.add(DataUi.text(m.detail, DataUi.TEXT, INNER));
 		}
+		if (m.state == Migration.State.WAITING_FOR_CONFIRMATION)
+		{
+			card.add(DataUi.gap(6));
+			card.add(DataUi.fill(DataUi.button("Looks right, switch to 2.0", DataUi.Style.PRIMARY)
+				.disabled(model.confirmUpgradeUnavailableReason(selected))
+				.onClick(() -> run(() -> model.confirmUpgrade(selected), "Switched to 2.0. The 1.x file is no longer updated", true))));
+			card.add(DataUi.text("Until you switch, the 1.x file keeps being updated, so 1.x loses nothing. After, you"
+				+ " can still go back: turn the 1.x file on again under Old file.", DataUi.LIGHT, INNER));
+		}
 		card.add(DataUi.gap(4));
 		card.add(DataUi.button("Redo setup…", DataUi.Style.NORMAL)
 			.disabled(m.canRedo ? null : "Available once this account has been upgraded")
@@ -277,16 +286,16 @@ public class DataScreen extends JPanel
 		switch (m.state)
 		{
 			case WAITING_FOR_CONFIRMATION:
-				status = "waiting for your OK";
+				status = "review and confirm";
 				color = DataUi.YELLOW;
 				break;
 			case CONFIRMED:
 				status = "done";
-				color = DataUi.GREEN;
+				color = DataUi.LIGHT;
 				break;
 			case IN_PROGRESS:
 				status = "building…";
-				color = DataUi.YELLOW;
+				color = DataUi.BLUE;
 				break;
 			case NEEDS_SETUP:
 				status = "ready to set up";
@@ -313,8 +322,8 @@ public class DataScreen extends JPanel
 		switch (f.state)
 		{
 			case DUAL_WRITE:
-				card.add(DataUi.kv("Status", "kept up to date", DataUi.GREEN));
-				card.add(DataUi.text("Until you confirm the upgrade, so 1.x still works on this account.", DataUi.LIGHT, INNER));
+				card.add(DataUi.kv("Status", "kept up to date", DataUi.TEXT));
+				card.add(DataUi.text("Until you confirm the upgrade (Upgrade to 2.0, above), so 1.x still works on this account.", DataUi.LIGHT, INNER));
 				break;
 			case STOPPED:
 				card.add(DataUi.kv("Status", "no longer written", DataUi.LIGHT));
@@ -329,7 +338,7 @@ public class DataScreen extends JPanel
 					.onClick(() -> run(() -> model.keepV1Updated(selected), "The 1.x file is kept up to date again")));
 				break;
 			default:
-				card.add(DataUi.kv("Status", "in use", DataUi.GREEN));
+				card.add(DataUi.kv("Status", "in use", DataUi.TEXT));
 				card.add(DataUi.text("The only copy of this account's history in this build.", DataUi.LIGHT, INNER));
 		}
 		if (f.lastWritten != null && f.lastWritten.getEpochSecond() > 0)
@@ -337,7 +346,7 @@ public class DataScreen extends JPanel
 			card.add(DataUi.kv("Last saved", day(f.lastWritten), DataUi.LIGHT));
 		}
 		String status = f.state == V1File.State.DUAL_WRITE ? "kept up to date" : f.state == V1File.State.STOPPED ? "no longer written" : "in use";
-		return block("Old file", status, f.state == V1File.State.STOPPED ? DataUi.LIGHT : DataUi.GREEN, false, card);
+		return block("Old file", status, DataUi.LIGHT, false, card);
 	}
 
 	private JPanel groups()

@@ -294,7 +294,7 @@ public class ChipBar<T> extends JComponent
 				boolean on = Objects.equals(values.get(i), selected);
 				g.setColor(on ? Theme.CHIP_ON_BG : i == hover ? Theme.HOVER : Theme.BG);
 				g.fillRect(b.x, b.y, b.width, b.height);
-				g.setColor(on ? (focused ? Theme.GOLD.brighter() : Theme.GOLD) : Theme.CHIP_EDGE);
+				g.setColor(on ? (focused ? Theme.SELECT.brighter() : Theme.SELECT) : Theme.CHIP_EDGE);
 				g.drawRect(b.x, b.y, b.width - 1, b.height - 1);
 				java.util.List<Seg> segs = java.util.Collections.singletonList(
 					Seg.of(labels.get(i), on ? java.awt.Color.WHITE : Theme.CHIP_TEXT));

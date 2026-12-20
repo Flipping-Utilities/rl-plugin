@@ -47,6 +47,18 @@ class SampleDataModel implements DataModel
 	}
 
 	@Override
+	public String confirmUpgradeUnavailableReason(Account account)
+	{
+		return v2 ? null : "Comes with the 2.0 storage";
+	}
+
+	@Override
+	public void confirmUpgrade(Account account)
+	{
+		calls.add("confirm " + account.name);
+	}
+
+	@Override
 	public V1File v1File(Account account)
 	{
 		return new V1File(v2 ? V1File.State.DUAL_WRITE : V1File.State.ONLY_STORE, account.name + ".json",

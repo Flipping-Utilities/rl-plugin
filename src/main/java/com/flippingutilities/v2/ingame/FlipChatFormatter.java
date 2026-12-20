@@ -62,7 +62,7 @@ public final class FlipChatFormatter
 		if (slot.getMarketPrice() > 0)
 		{
 			sb.append(" · ").append(slot.isBuy() ? "wiki buy " : "wiki sell ").append(LiveFormat.gp(slot.getMarketPrice()))
-				.append(", you list ").append(LiveFormat.gp(slot.getListedPrice()));
+				.append(slot.isBuy() ? ", you bid " : ", you list ").append(LiveFormat.gp(slot.getListedPrice()));
 		}
 		return sb.toString();
 	}
@@ -93,7 +93,7 @@ public final class FlipChatFormatter
 		if (sale.getMatchedQty() == 0)
 		{
 			b.append("sold " + LiveFormat.gp(sale.getUnmatchedRevenue()) + " · ")
-				.append(pal.loss, "missing buy")
+				.append(pal.warn, "missing buy")
 				.append(ChatColorType.NORMAL).append(", " + (hint == null ? "" : hint + ", ") + "fix it in the sidebar");
 			return b.build();
 		}

@@ -160,11 +160,11 @@ public final class Ui
 				boolean enabled = c.isEnabled();
 				g.setColor(Theme.DEEP);
 				g.fillRect(x, y, 12, 12);
-				g.setColor(!enabled ? Theme.FAINT : on ? Theme.GREEN : EDGE);
+				g.setColor(!enabled ? Theme.FAINT : on ? Theme.SELECT : EDGE);
 				g.drawRect(x, y, 11, 11);
 				if (on)
 				{
-					Glyph.CHECK.paint(g, x + 2, y + 2, 8, enabled ? Theme.GREEN : Theme.FAINT);
+					Glyph.CHECK.paint(g, x + 2, y + 2, 8, enabled ? Theme.TEXT : Theme.FAINT);
 				}
 			}
 			finally

@@ -69,7 +69,7 @@ public class ItemScreen extends Screen
 	private final Txt sell = Txt.small("", Theme.TEXT).right().reserve("1.402B");
 	private final Txt margin = Txt.small("", Theme.TEXT).right().reserve("+999.9K");
 	private final Txt volume = Txt.small("", Theme.TEXT).right().reserve("999K/d");
-	private final WrapText staleNote = WrapText.small("", Theme.YELLOW);
+	private final WrapText staleNote = WrapText.small("", Theme.WARN);
 	private final Txt tax = Txt.small("", Theme.TEXT).right();
 	private final Txt roi = Txt.small("", Theme.TEXT).right();
 	private final Txt buyAge = Txt.small("", Theme.TEXT).right();
@@ -88,7 +88,8 @@ public class ItemScreen extends Screen
 	private final WrapText noHistory = WrapText.small("You haven't traded this item yet. Buy it on the GE and your flips, holdings and profit show up here.", Theme.DIM);
 	/** Shown from opening the item until its history is read, so the page never claims "no trades" before it knows. */
 	private final Txt historyLoading = Txt.small("Loading your history…", Theme.DIM);
-	private final WrapText historySummary = WrapText.small("", Theme.LABEL);
+	/** Counts by kind as a 2-column grid ("Flips 24 | Recipes 1"); a kind that needs an answer is an amber link. */
+	private final JPanel historySummary = new JPanel(new java.awt.GridLayout(0, 2, 8, 1));
 	private final ChartLegend legend = new ChartLegend();
 	/** Weeks (their Monday) opened by the user; weeks with something to answer start open. */
 	private final java.util.Set<LocalDate> openWeeks = new java.util.HashSet<>();
@@ -110,18 +111,11 @@ public class ItemScreen extends Screen
 	public ItemScreen(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
-		JLabel more = new JLabel(Glyph.MORE.icon(14, Theme.LIGHT));
-		more.setPreferredSize(new Dimension(18, 30));
-		more.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		more.setToolTipText("More");
-		more.addMouseListener(new MouseAdapter()
-		{
-			@Override
-			public void mousePressed(MouseEvent e)
-			{
-				moreMenu().show(more, 0, more.getHeight());
-			}
-		});
+		FlatButton more = FlatButton.ghost("More", null);
+		more.onClick(() -> moreMenu().show(more, 0, more.getHeight()));
+		more.setFont(Theme.small());
+		more.setPreferredSize(new Dimension(more.getPreferredSize().width, 20));
+		more.setToolTipText("Star, wiki prices, prices.osrs.cloud");
 		header = new ItemHeader(nav::back).trailing(more);
 		add(header, BorderLayout.NORTH);
 
@@ -399,16 +393,16 @@ public class ItemScreen extends Screen
 		}
 		boolean buyStale = stale(q.getInstaSellTime(), nowSec);
 		boolean sellStale = stale(q.getInstaBuyTime(), nowSec);
-		buy.text(UiFormat.price(q.getInstaSell()), buyStale ? Theme.YELLOW : Theme.TEXT);
-		sell.text(UiFormat.price(q.getInstaBuy()), sellStale ? Theme.YELLOW : Theme.TEXT);
+		buy.text(UiFormat.price(q.getInstaSell()), buyStale ? Theme.WARN : Theme.TEXT);
+		sell.text(UiFormat.price(q.getInstaBuy()), sellStale ? Theme.WARN : Theme.TEXT);
 		ItemMetrics m = ItemMetrics.of(itemId, q, null);
 		margin.text(UiFormat.signedGp(m.getMarginAfterTax()), Theme.profit(m.getMarginAfterTax()));
 		volume.text(q.getDailyVolume() == null ? UiFormat.UNKNOWN : UiFormat.qty(q.getDailyVolume()) + "/d");
 		tax.text(m.getTaxEach() == null ? UiFormat.UNKNOWN : UiFormat.price(m.getTaxEach()));
 		roi.text(m.getRoi() == null ? UiFormat.UNKNOWN : String.format(java.util.Locale.ROOT, "%.2f%%", m.getRoi() * 100),
-			m.getRoi() == null ? Theme.DIM : m.getRoi() >= 0 ? Theme.GREEN : Theme.RED);
-		buyAge.text(age(q.getInstaSellTime(), nowSec), buyStale ? Theme.YELLOW : Theme.TEXT);
-		sellAge.text(age(q.getInstaBuyTime(), nowSec), sellStale ? Theme.YELLOW : Theme.TEXT);
+			m.getRoi() == null ? Theme.DIM : m.getRoi() >= 0 ? Theme.GAIN : Theme.LOSS);
+		buyAge.text(age(q.getInstaSellTime(), nowSec), buyStale ? Theme.WARN : Theme.TEXT);
+		sellAge.text(age(q.getInstaBuyTime(), nowSec), sellStale ? Theme.WARN : Theme.TEXT);
 		String note = staleNote(buyStale ? age(q.getInstaSellTime(), nowSec) : null, sellStale ? age(q.getInstaBuyTime(), nowSec) : null);
 		staleNote.setVisible(note != null);
 		staleNote.rich(note == null ? "" : note);
@@ -484,13 +478,26 @@ public class ItemScreen extends Screen
 		boolean has = s.hasHistory();
 		noHistory.setVisible(!has);
 		filter.setVisible(has && s.getKindCounts().size() > 1);
-		List<String> kinds = new ArrayList<>();
+		historySummary.removeAll();
+		historySummary.setOpaque(false);
 		for (Map.Entry<HistoryKind, Integer> e : s.getKindCounts().entrySet())
 		{
-			kinds.add(e.getValue() + " " + (e.getValue() == 1 ? e.getKey().tag : e.getKey().plural.toLowerCase(java.util.Locale.ROOT)));
+			HistoryKind k = e.getKey();
+			if (k == HistoryKind.MISSING_BUY)
+			{
+				FlatButton fix = FlatButton.link(e.getValue() + " missing " + (e.getValue() == 1 ? "buy" : "buys"), () -> setFilter(HistoryKind.MISSING_BUY));
+				fix.setFont(Theme.small());
+				fix.linkColor(Theme.WARN);
+				fix.alignLeft();
+				fix.setToolTipText("Sales whose buy we can't find: show them");
+				historySummary.add(fix);
+			}
+			else
+			{
+				historySummary.add(Ui.kv(Txt.small(k.plural, Theme.LABEL), Txt.small(UiFormat.exact(e.getValue()), Theme.TEXT).right()));
+			}
 		}
-		historySummary.segs(Collections.singletonList(Seg.of(String.join(UiFormat.DOT, kinds), Theme.LABEL)));
-		historySummary.setVisible(has && !kinds.isEmpty());
+		historySummary.setVisible(has && !s.getKindCounts().isEmpty());
 		pager.setVisible(s.getPages() > 1);
 		pageText.text(s.getPage() + " / " + s.getPages());
 		prev.setEnabled(s.getPage() > 1);
@@ -697,7 +704,7 @@ public class ItemScreen extends Screen
 			List<Seg> line = new ArrayList<>();
 			if (e.getKind() == HistoryKind.REVERSE)
 			{
-				line.add(Seg.of("rev ", Theme.CYAN));
+				line.add(Seg.of("reverse ", Theme.LABEL));
 			}
 			line.add(Seg.of(e.getQtyText() + " @ ", Theme.TEXT));
 			line.add(Seg.of(compactDetail(e.getDetail()) + account, Theme.LIGHT));

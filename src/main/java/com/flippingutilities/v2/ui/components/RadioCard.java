@@ -70,7 +70,7 @@ public class RadioCard extends JComponent
 			g.fillRect(0, 0, getWidth(), getHeight());
 			if (on || isFocusOwner())
 			{
-				g.setColor(on ? Theme.ORANGE : Theme.FOCUS);
+				g.setColor(on ? Theme.SELECT : Theme.FOCUS);
 				g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
 			}
 			g.setColor(DOT_BG);
@@ -79,7 +79,7 @@ public class RadioCard extends JComponent
 			g.drawOval(6, 6, 11, 11);
 			if (on)
 			{
-				g.setColor(Theme.ORANGE);
+				g.setColor(Theme.SELECT);
 				g.fillOval(9, 9, 6, 6);
 			}
 		}
