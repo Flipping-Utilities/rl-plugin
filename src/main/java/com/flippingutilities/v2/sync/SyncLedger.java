@@ -13,7 +13,8 @@ import lombok.Value;
  * <p>Contract the implementation must keep:</p>
  * <ul>
  *   <li><b>Writer flag.</b> The engine journals derived results (transactions, voids, engine movements) for an account
- *   only while it is a writer ({@link #setWriter}, or every account in local mode, {@link #setWriterAll}). Otherwise it
+ *   only while it is a writer ({@link #setWriter}, or every account this PC plays in local mode, {@link #setWriterAll};
+ *   never an account it doesn't play, {@link #playedHere}). Otherwise it
  *   journals facts and the user's choices, derives from them for display, and takes the writer's results as they come
  *   ({@link #applyRemote}). When the flag turns on, the sync client has pulled everything the previous holder wrote
  *   (pull-before-match), and the engine recalculates and repairs what waited for a writer.</li>
@@ -108,6 +109,13 @@ public interface SyncLedger
 		return 0;
 	}
 
+	/**
+	 * Whether this PC plays {@code account}: logged in here, or offers recorded here. Only such an account is ever leased,
+	 * written or has its derived lines pushed from this PC; one whose data all came from the site or other devices (what
+	 * this PC derives of it only replays pulled records) stays a follower, in local mode too.
+	 */
+	boolean playedHere(String account);
+
 	/** Whether pulled records of {@code account} can be applied here now. */
 	boolean canApply(String account);
 
@@ -115,8 +123,9 @@ public interface SyncLedger
 	void setWriter(String account, boolean writer);
 
 	/**
-	 * Local mode: sync is off, or can't reach the site for long, so this client writes every account's results on its
-	 * own. Results another device's lease refuses later are dropped ({@link #dropDerived}).
+	 * Local mode: sync is off, or can't reach the site for long, so this client writes the results of every account it
+	 * plays ({@link #playedHere}) on its own; the others stay followers. Results another device's lease refuses later
+	 * are dropped ({@link #dropDerived}).
 	 */
 	void setWriterAll(boolean writer);
 

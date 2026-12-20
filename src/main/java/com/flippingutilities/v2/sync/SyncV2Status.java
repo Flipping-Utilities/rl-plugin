@@ -38,6 +38,11 @@ public class SyncV2Status
 	int refusedForGood;
 	/** Pulled voids of transactions this PC doesn't have (ignored here). */
 	long orphanVoids;
+	/**
+	 * Accounts refused a lease or a push this session because this PC never played them (their history only came from
+	 * the site or other devices): their writer, or the site, writes their results.
+	 */
+	int notPlayedHere;
 	/** Per account (hash): how it syncs here, see {@link AccountState}. */
 	@Builder.Default
 	java.util.Map<String, AccountState> accounts = java.util.Collections.emptyMap();
@@ -45,7 +50,7 @@ public class SyncV2Status
 	/** How one account syncs on this PC. */
 	public enum AccountState
 	{
-		/** This PC writes its results (lease held and pulled, or local mode). */
+		/** This PC writes its results (lease held and pulled, or local mode and played here). */
 		WRITER,
 		/** Another PC writes its results; this one sends facts and choices and takes the results. */
 		FOLLOWER,
