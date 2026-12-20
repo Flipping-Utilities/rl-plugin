@@ -419,7 +419,8 @@ public class HoldingsScreen extends Screen
 				+ ". On the GE offer screen, the Break-even and Wiki buttons set these prices.");
 			goneText.segs(goneSegs(r));
 			goneLoss.setText("Count as a loss (" + UiFormat.signedGp(-r.getCostTotal()) + ")");
-			future.setText("future " + plural(r) + " too");
+			future.setText("Same for future ones");
+			future.setToolTipText("Future " + pluralName(r) + " you buy go here too");
 			SidebarActions a = ctl.sources().getActions();
 			actionButtons.getComponent(2).setVisible(a.supports(SidebarActions.Kind.MOVE));
 			actionButtons.getComponent(3).setVisible(a.supports(SidebarActions.Kind.MARK_GONE));
@@ -458,8 +459,8 @@ public class HoldingsScreen extends Screen
 					continue;
 				}
 				TagRow option = new TagRow();
-				option.set(t.tag, Theme.type(t), Arrays.asList(Seg.of(t.label, Theme.TEXT), Seg.of(UiFormat.DOT + t.hint, Theme.DIM)),
-					Collections.emptyList(), Collections.emptyList());
+				option.set(t.tag, Theme.type(t), Collections.singletonList(Seg.of(t.label, Theme.TEXT)),
+					Collections.emptyList(), Collections.singletonList(Seg.of(t.hint, Theme.LIGHT)));
 				option.onClick(() ->
 				{
 					moveTo = t;
@@ -536,6 +537,13 @@ public class HoldingsScreen extends Screen
 		}
 		target.revalidate();
 		target.repaint();
+	}
+
+	/** "Armadyl godswords": the item's own casing (names are proper nouns in the UI). */
+	static String pluralName(HoldingRow r)
+	{
+		String n = r.getItemName();
+		return n.endsWith("s") || n.endsWith(")") ? n : n + "s";
 	}
 
 	static String plural(HoldingRow r)
