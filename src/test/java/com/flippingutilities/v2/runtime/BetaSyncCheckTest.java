@@ -368,7 +368,10 @@ public class BetaSyncCheckTest
 		if (!"takeover".equals(System.getenv("SYNC_V2_BETA_SKIP")))
 		{
 			// PC1 and PC2 were idle during the pull (their leases may have expired): both renew first
+			awaitSite();
 			settle(a, b);
+			assertFalse("PC1 online", a.engine.isLocal());
+			assertFalse("PC2 online", b.engine.isLocal());
 			long t3 = System.nanoTime();
 			assertTrue("PC2 holds T2", b.engine.isWriter(t2));
 			b.flip(t2, 1513, 200, 301, 322);
@@ -409,6 +412,29 @@ public class BetaSyncCheckTest
 		assertTrue("soft failures: " + soft, soft.isEmpty());
 	}
 
+	/** Until an authenticated hello answers (the site can hold a user's calls for minutes, see realAccounts). */
+	private void awaitSite() throws Exception
+	{
+		long end = System.currentTimeMillis() + 15 * 60_000;
+		while (true)
+		{
+			try
+			{
+				transport().hello(0L);
+				return;
+			}
+			catch (SyncException | IOException e)
+			{
+				report.add("site not answering: " + e.getMessage());
+				if (System.currentTimeMillis() > end)
+				{
+					throw e;
+				}
+				Thread.sleep(30_000);
+			}
+		}
+	}
+
 	/** Information only: PC3's totals of the real accounts beside the site summary's. */
 	private void realAccounts(Pc c) throws Exception
 	{
@@ -426,7 +452,9 @@ public class BetaSyncCheckTest
 		for (String acct : real)
 		{
 			PeriodTotals.Row r = c.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(acct)).join().getTotal();
-			JsonObject sum = summary(acct);
+			// opt-in: the site's summary of a large site-only account ran past the edge timeout and held the user's other
+			// sync calls for minutes (beta, 2026-12-19)
+			JsonObject sum = "1".equals(System.getenv("SYNC_V2_BETA_REAL_SUMMARY")) ? summary(acct) : null;
 			Map<String, Long> kinds = new TreeMap<>();
 			c.rt.read(() ->
 			{
@@ -436,7 +464,7 @@ public class BetaSyncCheckTest
 			String label = names.getOrDefault(acct, "(unlisted)");
 			report.add(String.format("2 %s %s: PC3 profit %d tax %d count %d unknown %d | site %s | records %s",
 				label.startsWith("zz-synctest-") ? "earlier test run's account" : "real account", label, r.getProfit(), r.getTax(), r.getCount(), r.getUnknownCount(),
-				sum == null ? "unavailable" : sum.toString(), kinds));
+				sum == null ? "not asked" : sum.toString(), kinds));
 		}
 	}
 
