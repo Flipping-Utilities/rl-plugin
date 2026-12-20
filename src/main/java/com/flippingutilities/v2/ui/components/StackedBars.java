@@ -24,7 +24,7 @@ import javax.swing.SwingConstants;
  */
 public class StackedBars extends JComponent
 {
-	private static final int CHART_H = 70;
+	private static final int CHART_H = 84;
 	private static final int LABEL_H = 14;
 	private static final int LEGEND_H = 14;
 
@@ -127,8 +127,9 @@ public class StackedBars extends JComponent
 				max = Math.max(max, pos);
 				min = Math.min(min, neg);
 			}
-			int top = 5;
-			int bottom = CHART_H - 3;
+			// a label row above the bars (and below them when there are losses) holds the scale, so it never covers a bar
+			int top = 14;
+			int bottom = CHART_H - (min < 0 ? 13 : 3);
 			double span = (double) (max - min);
 			int zero = top + (int) Math.round((bottom - top) * (max / span));
 			double slot = (w - 8) / (double) bars.size();
@@ -172,10 +173,10 @@ public class StackedBars extends JComponent
 			g.setColor(Theme.RULE);
 			g.drawLine(2, top, w - 3, top);
 			g.setStroke(stroke);
-			scaleLabel(g, UiFormat.signedGp(max), top + 1, w);
+			scaleLabel(g, "max " + UiFormat.signedGp(max), 2, w);
 			if (min < 0)
 			{
-				scaleLabel(g, UiFormat.signedGp(min), bottom - 11, w);
+				scaleLabel(g, "min " + UiFormat.signedGp(min), bottom + 1, w);
 			}
 			paintLabels(g, slot);
 			paintLegend(g, w);
@@ -186,14 +187,11 @@ public class StackedBars extends JComponent
 		}
 	}
 
-	/** A scale value at the chart's left edge (the oldest bar, not today's), on a dark plate so bars never hide it. */
+	/** A scale value in the label row, at the left edge. */
 	private void scaleLabel(Graphics2D g, String text, int y, int w)
 	{
 		FontMetrics fm = g.getFontMetrics(getFont());
-		int tw = fm.stringWidth(text);
-		g.setColor(new Color(0x0e, 0x0e, 0x0e, 215));
-		g.fillRect(2, y, tw + 4, fm.getAscent() + 1);
-		Txt.paintSegs(g, Collections.singletonList(Seg.of(text, Theme.LIGHT)), getFont(), SwingConstants.LEFT, 4, y, tw + 2, fm.getAscent() + 1);
+		Txt.paintSegs(g, Collections.singletonList(Seg.of(text, Theme.LIGHT)), getFont(), SwingConstants.LEFT, 4, y, w - 8, fm.getAscent() + 1);
 	}
 
 	private void paintLabels(Graphics2D g, double slot)

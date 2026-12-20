@@ -131,6 +131,16 @@ public final class SlotRenderer
 			g.drawRect(tag.x, tag.y, tag.width - 1, tag.height - 1);
 			String label = armed ? "armed" : "Re-price";
 			g.drawString(label, tag.x + (tag.width - fm.stringWidth(label)) / 2, baseline);
+			if (armed)
+			{
+				// armed is a state of the whole slot (the next Modify offer re-prices it): a dashed gold frame inside
+				// the slot's own border, so it reads at a glance and doesn't hide the status colour
+				java.awt.Stroke stroke = g.getStroke();
+				g.setColor(StripRenderer.CHIP_SELECTED);
+				g.setStroke(new java.awt.BasicStroke(2f, java.awt.BasicStroke.CAP_BUTT, java.awt.BasicStroke.JOIN_MITER, 10f, new float[]{5f, 3f}, 0f));
+				g.drawRect(slot.x + 4, slot.y + 4, slot.width - 9, slot.height - 9);
+				g.setStroke(stroke);
+			}
 			return;
 		}
 

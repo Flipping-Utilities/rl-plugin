@@ -132,19 +132,36 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
     re-matches, so a separate pin adds nothing.
   - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
-- **Unresolved rows.** They have no item icons (as in 09-D). Each row has three lines that wrap rather than truncate:
-  name and amount sold, the guess, then a fixed-width confidence chip and the profit change. The check / cross sit in a
-  fixed 44 px column. A row without a guess has no check and says "No guess: open to answer". Changed after the
-  iteration-0 design review: the one-line row cut off the very guess and confidence the check accepts.
+- **Unresolved rows.** Item icon, then name and amount sold, the guess with its profit change, and a last line with
+  the confidence chip on the left and the actions on the right: ✓ (use this guess) and ✕ (leave it out of profit),
+  22 px with tooltips, or "Answer…" on a row without a guess. The left stripe is the confidence colour (green sure,
+  amber likely, grey maybe / no guess). Changed after the iteration-0 review (the one-line row cut off the guess) and
+  the iteration-1 review (every stripe was red, 14 px targets, a lone ✕ on rows without a guess, names squeezed by a
+  side column of buttons).
 - **Decision detail.** The primary button says "Apply" and the summary above it says what was chosen ("You chose: It
   was my Kept bow", source casing kept). Skip fills the row alone or shares it with "Always do this…"; the footnote about
   rules only shows with that button, and the rule box has a real "Also apply to N earlier sales" checkbox (disabled
   when none match).
-- **Item page.** One layout for the 2.0 page and the item lookup (`ui.itemview.ItemPagePanel`), from the same
-  components: header, "Market" with the 2×2 grid (Buy / Sell / Margin / Vol; Buy = what you pay) and "Market details ›"
-  folded (tax, ROI, limit, price ages), the 1d / 1w / 1m / 1y segmented range directly above the chart, the price
-  source under it, then "Your history".
+- **Item page.** There is one item page, `ItemScreen`, reached from search, rows, slots, chat links and the GE chip.
+  The proof-of-concept lookup (`ui.itemview.ItemLookupPanel` / `ItemPagePanel`), which nothing in the plugin opened
+  any more, was removed; `./gradlew renderItemView` renders `ItemScreen`'s edge states instead (loading, error, no
+  history, long name, data that stops early). Layout: header ("Members · limit 8", or "limit 3/8 · resets 2h14"
+  while a window runs), "Market" with the 2×2 grid (Buy / Sell / Margin / Vol; Buy = what you pay) and "Market
+  details ›", the 1d / 1w / 1m / 1y range, the chart, its legend and the price source, then "Your history".
   - The chart uses W11's reference line and fill dots: green for buys, orange for sells, matching the in-game chart.
+    A legend names the lines (sell price / buy price, as in the Market grid), the break-even line and your buys /
+    sells (only the marks on screen). The volume band says "vol" in the axis column and its busiest bar's trades per
+    bar time ("max 161 / 3h"). Stretches with no price data are hatched and labelled "no data". The hover says
+    "no trade" instead of "-".
+  - History: profit for the period, the counts by kind and the holdings by kind first; then the last 7 days by day
+    and older entries by week, folded unless something in them needs an answer. A plain flip is one line
+    ("2 @ 14.42M → 15.20M · 2d   +952K"); other kinds keep the two-line card. A day header has no total over a
+    single entry, and says "1 not counted" (with a tooltip) instead of "?" when a sale is missing its buy.
+  - While the history loads it says "Loading your history…", never "you haven't traded this item".
+- **Colour roles** (`Theme.LABEL / VALUE / SELECT / WARN / LINK`). Labels are grey, values near-white; orange is the
+  selection only (tab underline, chosen chip, chosen radio row, opened row edge); amber is attention only (idle,
+  stale price, long-held, waiting for you); links are light underlined text. Changed after the iteration-1 review:
+  orange labels, links and headings had made orange mean nothing.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
 - **First launch.** One card at a time: What's new first; the profit confirmation (with the "until you confirm" note

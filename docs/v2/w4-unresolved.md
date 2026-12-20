@@ -549,12 +549,16 @@ measured and not shipped: on acc1's 41-row "90 days to 1 year" recipe group it w
 
 ## Upgrade window layout (UI polish)
 
-The setup window (`MigrationWizard`) is 420 px wide and titled "Set up 2.0 · account", with a step list (Choose ·
-Preview · Still own?). The third step only appears when the choice carries items in, and the list updates as soon as
-the choice changes, so the count never jumps without a visible reason. Back / Later sit on the left and the step's main
-action on the right. The old-stock answers ("Keep as stock", "Sold or used elsewhere", "Used up", "Decide later") are
-radio rows with their consequence, the same pattern as the decision screen. When "Used up" isn't offered it stays
-visible, disabled, with the reason. Older-than-2.0 cards keep their explanation behind "Why? ›".
+The setup window (`MigrationWizard`) is 420 px wide and titled "Set up 2.0 for account Big", with "179K orders in its
+v1 history" under it. The step list always shows three steps (Choose · Preview · Still own?); when the choice carries
+nothing in, the third stays listed, greyed, as "Still own? (not needed)", so the count never changes under you. The
+recommended choice comes first with a "Recommended" tag on its title line. Back / Later sit on the left and the step's
+main action on the right, in a bar pinned to the window's bottom edge. The old-stock answers ("Keep as stock", "Sold or
+used elsewhere", "Used up", "Decide later") are radio rows with their consequence, the same pattern as the decision
+screen. When "Used up" isn't offered it stays visible, disabled, with the reason. "Still own?" uses the sidebar's names
+(Flip stock / Investments / Kept), checkboxes with a visible edge, "Unknown item #id" when the client has no name, and
+"Not ticked → wait in Unresolved › Older than 2.0". "Biggest changes in profit" shows old → new in neutral colours
+with only the signed change coloured. Older-than-2.0 cards keep their explanation behind "Why? ›".
 
 ## Deviations and open questions
 

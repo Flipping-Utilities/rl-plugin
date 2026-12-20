@@ -95,6 +95,7 @@ public class ItemScreen extends Screen
 	private final Stack byType = new Stack(2);
 	private final Txt byTypeSummary = Txt.small("", Theme.DIM);
 	private final JPanel byTypeHeader;
+	private final JLabel byTypeChevron = new JLabel();
 	private boolean byTypeOpen;
 	private final Map<Integer, Integer> pageByItem = new HashMap<>();
 
@@ -182,7 +183,11 @@ public class ItemScreen extends Screen
 		body.add(historySummary);
 		historySummary.setVisible(false);
 
-		byTypeHeader = Ui.row(Txt.small("Holding", Theme.LABEL), null, byTypeSummary, 4);
+		byTypeChevron.setIcon(Glyph.CHEVRON_RIGHT.icon(8, Theme.LIGHT));
+		JPanel byTypeRight = Ui.row(null, byTypeSummary, byTypeChevron, 5);
+		byTypeRight.setOpaque(false);
+		byTypeHeader = Ui.row(Txt.small("Holding", Theme.LABEL), null, byTypeRight, 4);
+		byTypeHeader.setToolTipText("Show how many you hold of each kind");
 		byTypeHeader.setOpaque(true);
 		byTypeHeader.setBackground(Theme.CARD);
 		byTypeHeader.setBorder(new EmptyBorder(4, 6, 4, 6));
@@ -190,6 +195,7 @@ public class ItemScreen extends Screen
 		{
 			byTypeOpen = !byTypeOpen;
 			byType.setVisible(byTypeOpen);
+			byTypeChevron.setIcon((byTypeOpen ? Glyph.CHEVRON_DOWN : Glyph.CHEVRON_RIGHT).icon(8, Theme.LIGHT));
 			body.revalidate();
 		});
 		body.add(byTypeHeader);

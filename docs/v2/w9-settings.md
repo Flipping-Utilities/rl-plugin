@@ -84,7 +84,8 @@ Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
 Each section is a folding card whose header shows its status ("Upgrade to 2.0 · waiting for your OK", "Account group ·
 Mains (2)"). Only sections that need attention (an upgrade to confirm or set up, a failed one, a pending group change)
 start open, so the screen reads as a summary first. A pending group change shows the chosen group in the combo with a
-"Not applied yet" preview. The delete button keeps its red edge even when disabled.
+"Not applied yet" preview. A disabled delete button is grey like any disabled button (the reason is its tooltip and
+the line under it), not red. Card sub-headings are near-white and key labels grey; links are light underlined text.
 
 Rules followed: no confirm dialogs except delete; results show in the sidebar's toast, pinned to the bottom; all file
 work runs on the plugin executor; accounts are keyed by account hash when known (`Account.key`), with the RSN shown.
