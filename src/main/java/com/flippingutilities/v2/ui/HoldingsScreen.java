@@ -413,7 +413,7 @@ public class HoldingsScreen extends Screen
 			}
 			breakEven.text(UiFormat.price(r.getBreakEven()));
 			wikiSell.text(UiFormat.price(r.getWikiSell()));
-			usualLabel.text("You usually hold " + plural(r));
+			usualLabel.text("Your usual hold time");
 			usual.text(UiFormat.approxDuration(r.getUsualHoldMs()));
 			sellText.rich("Sell at break-even " + UiFormat.price(r.getBreakEven()) + " or the wiki price " + UiFormat.price(r.getWikiSell())
 				+ ". On the GE offer screen, the Break-even and Wiki buttons set these prices.");

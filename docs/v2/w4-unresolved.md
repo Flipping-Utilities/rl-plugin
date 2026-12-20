@@ -547,6 +547,15 @@ measured and not shipped: on acc1's 41-row "90 days to 1 year" recipe group it w
 (FIFO takes the oldest, most expensive parts), and the 6,929-row group would take hours. Details in w3-migration.md
 ("Why the recipe matching didn't link them"). It waits for the explicit-lots change above.
 
+## Upgrade window layout (UI polish)
+
+The setup window (`MigrationWizard`) is 420 px wide and titled "Set up 2.0 · account", with a step list (Choose ·
+Preview · Still own?). The third step only appears when the choice carries items in, and the list updates as soon as
+the choice changes, so the count never jumps without a visible reason. Back / Later sit on the left and the step's main
+action on the right. The old-stock answers ("Keep as stock", "Sold or used elsewhere", "Used up", "Decide later") are
+radio rows with their consequence, the same pattern as the decision screen. When "Used up" isn't offered it stays
+visible, disabled, with the reason. Older-than-2.0 cards keep their explanation behind "Why? ›".
+
 ## Deviations and open questions
 
 - **Not wired into the plugin yet.** The plugin still builds the sidebar from `V1SidebarSource`, and nothing creates a

@@ -111,11 +111,12 @@ public class UnresolvedOlderScreen extends Screen
 		if (g.getExamples() != null)
 		{
 			card.setToolTipText(g.getExamples());
-			card.add(Txt.small(g.getExamples(), Theme.MUTED));
+			card.add(WrapText.small(g.getExamples(), Theme.MUTED));
 		}
 		if (g.getNote() != null)
 		{
-			card.add(WrapText.small(g.getNote(), Theme.MUTED));
+			// the explanation is one click away, so the cards stay scannable
+			card.add(new com.flippingutilities.v2.ui.components.Disclosure("Why?", WrapText.small(g.getNote(), Theme.LIGHT)));
 		}
 		if (canAct && !g.getAnswers().isEmpty())
 		{

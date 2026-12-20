@@ -81,7 +81,12 @@ Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
 | Delete account | the only confirm dialog: Export first… / Delete / Cancel; blocked for the logged-in account | `FlippingPlugin.deleteAccount` | W1: delete the journal folder too |
 | About | version + channel, Discord, GitHub, Twitter, website | — | — |
 
-Rules followed: no confirm dialogs except delete; results show as a toast line under the account selector; all file
+Each section is a folding card whose header shows its status ("Upgrade to 2.0 · waiting for your OK", "Account group ·
+Mains (2)"). Only sections that need attention (an upgrade to confirm or set up, a failed one, a pending group change)
+start open, so the screen reads as a summary first. A pending group change shows the chosen group in the combo with a
+"Not applied yet" preview. The delete button keeps its red edge even when disabled.
+
+Rules followed: no confirm dialogs except delete; results show in the sidebar's toast, pinned to the bottom; all file
 work runs on the plugin executor; accounts are keyed by account hash when known (`Account.key`), with the RSN shown.
 Vocabulary: no lot / pool / rematch in the copy.
 

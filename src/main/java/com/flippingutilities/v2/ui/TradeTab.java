@@ -43,6 +43,8 @@ public class TradeTab extends Screen
 		+ "Search any item above to look it up.", Theme.DIM);
 	private final KeyedList<Integer, WatchRow, WatchRowView> watch;
 	private TradeSnapshot snapshot = TradeSnapshot.EMPTY;
+	/** What the slot shapes mean, shown above the slots until dismissed (then it lives on About). */
+	private final Stack legend = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
 
 	public TradeTab(SidebarController ctl, Nav nav)
 	{
@@ -55,6 +57,8 @@ public class TradeTab extends Screen
 		body.add(firstRun.bannerNote);
 		body.add(strip);
 		body.add(slotsHeader);
+		buildLegend();
+		body.add(legend);
 		for (int i = 0; i < 8; i++)
 		{
 			ItemRow r = new ItemRow(ctl.sources().getIcons());
@@ -68,6 +72,41 @@ public class TradeTab extends Screen
 		watch = new KeyedList<>(watchList, WatchRow::getItemId, w -> new WatchRowView(), WatchRowView::bind);
 		loggedOut.setVisible(false);
 		watchEmpty.setVisible(false);
+	}
+
+	private void buildLegend()
+	{
+		javax.swing.JLabel close = new javax.swing.JLabel(Glyph.CROSS.icon(9, Theme.LIGHT));
+		close.setToolTipText("Hide (it stays on About)");
+		close.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+		close.addMouseListener(new java.awt.event.MouseAdapter()
+		{
+			@Override
+			public void mouseReleased(java.awt.event.MouseEvent e)
+			{
+				ctl.state().setSlotLegendSeen(true);
+				ctl.save();
+				legend.setVisible(false);
+				body.revalidate();
+			}
+		});
+		legend.add(Ui.row(Txt.small("What the shapes mean", Theme.LIGHT), null, close, 4));
+		javax.swing.JPanel grid = new javax.swing.JPanel(new java.awt.GridLayout(2, 2, 6, 1));
+		grid.setOpaque(false);
+		grid.add(legendCell(Glyph.CHECK, Theme.GREEN, "best price"));
+		grid.add(legendCell(Glyph.OUTBID, Theme.RED, "outbid"));
+		grid.add(legendCell(Glyph.PAUSE, Theme.YELLOW, "idle, no fills"));
+		grid.add(legendCell(Glyph.DONE, Theme.CYAN, "done: collect"));
+		legend.add(grid);
+		legend.add(WrapText.small("B / S: buy or sell offer.", Theme.LIGHT));
+		legend.setVisible(!ctl.state().isSlotLegendSeen());
+	}
+
+	private static javax.swing.JPanel legendCell(Glyph glyph, java.awt.Color color, String text)
+	{
+		javax.swing.JLabel l = new javax.swing.JLabel(glyph.icon(11, color));
+		l.setPreferredSize(new java.awt.Dimension(14, 14));
+		return Ui.row(l, Txt.small(text, Theme.TEXT), null, 3);
 	}
 
 	@Override
@@ -92,6 +131,7 @@ public class TradeTab extends Screen
 		strip.set(1, UiFormat.gp(s.getSession().getGpPerHour()), Theme.TEXT, "Session profit per hour logged in");
 		strip.set(2, UiFormat.signedGp(s.getSession().getToday()), Theme.profit(s.getSession().getToday()), "Profit today, all sessions");
 		slotsHeader.set("Slots", s.isLive() ? s.activeSlots() + "/8 active" : "last seen");
+		legend.setVisible(!ctl.state().isSlotLegendSeen() && s.activeSlots() > 0);
 		for (int i = 0; i < 8; i++)
 		{
 			bindSlot(slotRows.get(i), i < s.getSlots().size() ? s.getSlots().get(i) : SlotRow.empty(i), now);

@@ -183,6 +183,14 @@ public final class SidebarV2Preview
 			f.state.setTab(SidebarViewState.TAB_PROFIT);
 		});
 		s.put("21-about", f -> f.after = SidebarPanel::openAbout);
+		s.put("22-first-launch-confirm", f ->
+		{
+			// What's new dismissed: the profit confirmation takes its place, one card at a time
+			f.data.whatsNew(true);
+			f.data.migrationConfirmed(false);
+			f.state.setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
+		});
+		s.put("23-trade-legend-dismissed", f -> f.state.setSlotLegendSeen(true));
 		return s;
 	}
 

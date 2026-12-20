@@ -103,17 +103,27 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 
 ## Interaction rules, and where they live
 
-- **Undo instead of confirms.** `Toast` shows for 10 s. Only account deletion would confirm, and it stays in the
-  classic panel for now.
+- **Undo instead of confirms.** `Toast` shows for 10 s; the timer pauses while the pointer is over it. Its message
+  wraps instead of cutting off (the profit change it reports is the part that matters) and Undo keeps a fixed slot on
+  the right. The data screen uses the same toast, also pinned to the bottom. Only account deletion would confirm, and
+  it stays in the classic panel for now.
 - **No layout shift.** Numbers use `Txt.reserve(sample)` widths. Rows are reconciled by key (`KeyedList`), so a refresh
   keeps scroll, focus, expanded rows, the period and the page.
 - **One number formatter.** `UiFormat` handles K/M/B with an explicit +/- and "—" for unknown (#127).
   - The RuneScape fonts have no "−" glyph, so negatives use "-".
   - `->` inside text is painted as an arrow (`Seg`).
 - **Colour is never the only cue.** Slot states are shapes (`Glyph`), confidence is written out, the logged-in ring is
-  filled, and the selected radio has a dot.
+  filled, and the selected radio has a dot. Stale (yellow) item prices come with a line saying how old they are.
+- **Contrast.** Secondary text (`Theme.DIM`, `Theme.MUTED`) passes WCAG AA (4.5:1) on `BG` and `CARD`; `Theme.FAINT`
+  is for placeholders and disabled controls only. `WrapText` adds 3 px between lines (about 1.25x).
+- **Never cut off what the user decides on.** Unresolved rows, toasts, choice labels and item names wrap; only
+  secondary list text (slot and watchlist rows) may end in "…", with the full text in the tooltip.
+- **One set of components.** `SectionHeader` for headings (regular, light grey: green means profit), `ItemHeader`,
+  `MetricGrid` (2x2), `ChipBar.fill` (segmented ranges and periods), `Disclosure` ("Market details ›", "Why? ›") and
+  `RadioCard` rows with a one-line consequence, shared by the sidebar, the decision screen and the setup wizard.
 - **Persisted view state.** `SidebarViewState` is saved to the hidden `sidebarState` config key: tab, account,
-  periods, sort, expanded watchlist rows, filters, What's new seen, and hidden-history cut-offs.
+  periods, sort, expanded watchlist rows, filters, What's new seen, the slot legend dismissed, and hidden-history
+  cut-offs.
 
 ## Deviations from the mockups
 
@@ -122,14 +132,25 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
     re-matches, so a separate pin adds nothing.
   - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
-- **Unresolved rows.** They have no item icons (as in 09-D), and the sale amount sits inline after the name. Even so,
-  long names truncate at 225 px.
-- **Item page.**
-  - The market block is a 2×2 grid (Buy / Sell / Margin / Vol).
-  - Timesteps are labelled 1d / 1w / 1m / 1y.
+- **Unresolved rows.** They have no item icons (as in 09-D). Each row has three lines that wrap rather than truncate:
+  name and amount sold, the guess, then a fixed-width confidence chip and the profit change. The check / cross sit in a
+  fixed 44 px column. A row without a guess has no check and says "No guess: open to answer". Changed after the
+  iteration-0 design review: the one-line row cut off the very guess and confidence the check accepts.
+- **Decision detail.** The primary button says "Apply" and the summary above it says what was chosen ("You chose: It
+  was my Kept bow", source casing kept). Skip fills the row alone or shares it with "Always do this…"; the footnote about
+  rules only shows with that button, and the rule box has a real "Also apply to N earlier sales" checkbox (disabled
+  when none match).
+- **Item page.** One layout for the 2.0 page and the item lookup (`ui.itemview.ItemPagePanel`), from the same
+  components: header, "Market" with the 2×2 grid (Buy / Sell / Margin / Vol; Buy = what you pay) and "Market details ›"
+  folded (tax, ROI, limit, price ages), the 1d / 1w / 1m / 1y segmented range directly above the chart, the price
+  source under it, then "Your history".
   - The chart uses W11's reference line and fill dots: green for buys, orange for sells, matching the in-game chart.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
+- **First launch.** One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
+  inside it) replaces it once dismissed, so the slots stay near the top.
+- **Slot legend.** A small "What the shapes mean" card sits above Slots until dismissed; it stays on About.
+- **Profit periods.** The period chips are one segmented row that shares the width, so "…" never wraps alone at 225 px.
 - **Tabs on drill-ins.** The tabs are hidden on drill-in pages, which have a back header instead. The search field
   stays visible.
 - **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to
