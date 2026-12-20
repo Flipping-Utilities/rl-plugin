@@ -68,7 +68,7 @@ public class ItemScreen extends Screen
 	private final Txt volume = Txt.small("", Theme.TEXT).right().reserve("999K/d");
 	private final ChipBar<Timestep> timesteps = new ChipBar<>();
 	private final ItemChartComponent chart = new ItemChartComponent(150);
-	private final Txt attribution = Txt.small("", Theme.FAINT);
+	private final Txt attribution = Txt.small("", Theme.DIM);
 	private final MenuButton profitPeriod = new MenuButton("30d").compact();
 	private final Txt profit = new Txt(Theme.bold(), Theme.TEXT).right().reserve("+999.9M");
 	private final MenuButton filter = new MenuButton("All");
@@ -441,7 +441,7 @@ public class ItemScreen extends Screen
 				unknown = false;
 				counted = false;
 				dayTotal = Txt.small("", Theme.DIM).right();
-				JPanel dh = Ui.row(Txt.small(UiFormat.day(d), new java.awt.Color(0x7d, 0x7d, 0x7d)), null, dayTotal, 4);
+				JPanel dh = Ui.row(Txt.small(UiFormat.day(d), Theme.DIM), null, dayTotal, 4);
 				dh.setBorder(new EmptyBorder(2, 2, 0, 2));
 				history.add(dh);
 			}

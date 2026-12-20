@@ -192,7 +192,7 @@ public class StackedBars extends JComponent
 				? d.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
 				: String.valueOf(d.getDayOfMonth());
 			int x = 4 + (int) Math.round(i * slot);
-			Txt.paintSegs(g, Collections.singletonList(Seg.of(label, new Color(0x66, 0x66, 0x66))), getFont(),
+			Txt.paintSegs(g, Collections.singletonList(Seg.of(label, Theme.DIM)), getFont(),
 				SwingConstants.CENTER, x - 6, CHART_H, (int) slot + 12, LABEL_H);
 		}
 	}

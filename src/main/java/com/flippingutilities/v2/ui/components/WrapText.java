@@ -21,7 +21,10 @@ public class WrapText extends JComponent
 	private static final int FALLBACK_WIDTH = 210;
 
 	private List<Seg> segs = Collections.emptyList();
-	private int lineGap = 1;
+	/** Extra pixels between lines: about 1.25x line height with the RuneScape small font, so paragraphs breathe. */
+	public static final int LINE_GAP = 3;
+
+	private int lineGap = LINE_GAP;
 	private int laidOutWidth = -1;
 	private int lines = 1;
 	/** Bullet: a dot before the first line, later lines indented. */
@@ -39,6 +42,15 @@ public class WrapText extends JComponent
 		WrapText t = new WrapText(Theme.small(), color);
 		t.rich(text);
 		return t;
+	}
+
+	/** Pixels between wrapped lines (default {@link #LINE_GAP}). */
+	public WrapText lineGap(int gap)
+	{
+		this.lineGap = gap;
+		laidOutWidth = -1;
+		revalidate();
+		return this;
 	}
 
 	public WrapText bullet(boolean bullet)

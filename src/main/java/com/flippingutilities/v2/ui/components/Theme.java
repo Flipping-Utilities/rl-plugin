@@ -29,8 +29,10 @@ public final class Theme
 	public static final Color MID = ColorScheme.MEDIUM_GRAY_COLOR;
 	public static final Color LIGHT = ColorScheme.LIGHT_GRAY_COLOR;        // #a5a5a5
 	public static final Color TEXT = new Color(0xdc, 0xdc, 0xdc);
-	public static final Color MUTED = new Color(0x8a, 0x8a, 0x8a);
-	public static final Color DIM = new Color(0x7a, 0x7a, 0x7a);
+	/** Secondary text. MUTED and DIM pass WCAG AA (4.5:1) for small text on BG and CARD. */
+	public static final Color MUTED = new Color(0x9a, 0x9a, 0x9a);
+	public static final Color DIM = new Color(0x90, 0x90, 0x90);
+	/** Placeholders and disabled controls only (exempt from contrast rules), never for information. */
 	public static final Color FAINT = new Color(0x55, 0x55, 0x55);
 	public static final Color GREEN = ColorScheme.GRAND_EXCHANGE_PRICE;    // #6ee16e
 	public static final Color YELLOW = ColorScheme.GRAND_EXCHANGE_ALCH;    // #f0cf7b

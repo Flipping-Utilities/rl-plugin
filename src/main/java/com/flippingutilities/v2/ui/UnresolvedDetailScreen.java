@@ -1,5 +1,8 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.v2.ui.components.Seg;
+import javax.swing.JPanel;
+
 import com.flippingutilities.v2.ui.components.BackHeader;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.RadioCard;
@@ -41,6 +44,11 @@ public class UnresolvedDetailScreen extends Screen
 	private final Stack ruleBox = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
 	private final WrapText ruleText = WrapText.small("", Theme.TEXT);
 	private final JCheckBox alsoPast = new JCheckBox();
+	private final FlatButton skipButton = FlatButton.normal("Skip", this::skip);
+	/** Skip, plus "Always do this…" when a rule exists: equal widths, Skip fills the row when it's alone. */
+	private final JPanel secondary = new JPanel(new java.awt.GridLayout(1, 0, 6, 0));
+	private final WrapText chosen = WrapText.small("", Theme.TEXT);
+	private final WrapText footnote = WrapText.small("\"Always do this\" also answers future sales like this one. Every answer can be undone.", Theme.LIGHT);
 	private RuleSummary rule;
 	private String key;
 	private UnresolvedDetail detail;
@@ -64,10 +72,13 @@ public class UnresolvedDetailScreen extends Screen
 		input.setToolTipText("What it cost, in gp (e.g. 1.4b, 950m, 12,000)");
 		body.add(input);
 		input.setVisible(false);
+		preview.add(chosen);
 		preview.add(previewLines);
 		body.add(preview);
 		body.add(apply);
-		body.add(Ui.buttons(FlatButton.normal("Skip", this::skip), always));
+		secondary.setOpaque(false);
+		body.add(secondary);
+		layoutSecondary(false);
 		ruleBox.add(ruleText);
 		alsoPast.setOpaque(false);
 		alsoPast.setFont(Theme.small());
@@ -75,7 +86,7 @@ public class UnresolvedDetailScreen extends Screen
 		ruleBox.add(alsoPast);
 		ruleBox.add(FlatButton.primary("Apply and always do this", () -> applyChoice(true)));
 		body.add(ruleBox);
-		body.add(WrapText.small("\"Always do this\" also answers future sales like this one; earlier ones only if you tick them. Every answer can be undone.", Theme.DIM));
+		body.add(footnote);
 		body.add(gone);
 		gone.setVisible(false);
 	}
@@ -152,13 +163,18 @@ public class UnresolvedDetailScreen extends Screen
 		}
 		input.setVisible(selected != null && selected.isNeedsInput());
 		ruleBox.setVisible(false);
-		always.setVisible(false);
 		rule = null;
-		apply.setText(selected == null ? "Apply" : "Apply" + UiFormat.DOT + shortLabel(selected));
+		layoutSecondary(false);
+		apply.setText("Apply");
+		chosen.setVisible(selected != null);
 		if (selected == null)
 		{
 			return;
 		}
+		List<Seg> you = new ArrayList<>();
+		you.add(Seg.of("You chose: ", Theme.LIGHT));
+		you.addAll(Seg.rich(selected.getLabel().replace("…", ""), Theme.TEXT));
+		chosen.segs(you);
 		String k = key;
 		String choice = selected.getId();
 		long now = ctl.sources().now();
@@ -171,7 +187,7 @@ public class UnresolvedDetailScreen extends Screen
 	private void bindRule(RuleSummary r)
 	{
 		rule = r;
-		always.setVisible(r != null);
+		layoutSecondary(r != null);
 		if (r == null)
 		{
 			ruleBox.setVisible(false);
@@ -182,10 +198,28 @@ public class UnresolvedDetailScreen extends Screen
 			: r.getPastMatches() + " earlier " + (r.getPastMatches() == 1 ? "sale matches" : "sales match")
 			+ (r.getPastProfitDelta() == 0 ? "." : " (profit " + UiFormat.signedGp(r.getPastProfitDelta()) + " if changed).");
 		ruleText.rich(r.getText() + ". " + past);
-		alsoPast.setText(r.isDismiss() ? "Also hide the other open ones" : "Also change the earlier ones");
+		int n = r.getPastMatches();
+		alsoPast.setText(n == 0 ? "No earlier sales match" : r.isDismiss() ? "Also hide the " + n + " other open " + (n == 1 ? "one" : "ones")
+			: "Also apply to " + n + " earlier " + (n == 1 ? "sale" : "sales"));
 		alsoPast.setSelected(false);
-		alsoPast.setVisible(r.getPastMatches() > 0);
+		alsoPast.setEnabled(n > 0);
+		alsoPast.setVisible(true);
 		body.revalidate();
+	}
+
+	/** Skip alone fills the row; with a rule it shares the row evenly with "Always do this…". The footnote follows the button. */
+	private void layoutSecondary(boolean withRule)
+	{
+		secondary.removeAll();
+		secondary.add(skipButton);
+		if (withRule)
+		{
+			secondary.add(always);
+		}
+		always.setVisible(withRule);
+		footnote.setVisible(withRule);
+		secondary.revalidate();
+		secondary.repaint();
 	}
 
 	private void toggleRule()
@@ -232,7 +266,7 @@ public class UnresolvedDetailScreen extends Screen
 		String k = key;
 		String choice = selected.getId();
 		String value = selected.isNeedsInput() ? input.getText().trim() : null;
-		boolean past = always && alsoPast.isVisible() && alsoPast.isSelected();
+		boolean past = always && alsoPast.isVisible() && alsoPast.isEnabled() && alsoPast.isSelected();
 		ctl.act(() -> ctl.sources().getActions().applyChoice(ctl.scope(), k, choice, value, always, past));
 		nav.back();
 	}
@@ -260,10 +294,10 @@ public class UnresolvedDetailScreen extends Screen
 	private RadioCard choiceView(UnresolvedChoice c)
 	{
 		Stack text = new Stack(0);
-		text.add(Txt.small(c.getLabel(), Theme.TEXT));
+		text.add(WrapText.small(c.getLabel(), Theme.TEXT));
 		if (c.getEffect() != null)
 		{
-			text.add(WrapText.small(c.getEffect(), Theme.DIM));
+			text.add(WrapText.small(c.getEffect(), Theme.LIGHT));
 		}
 		return new RadioCard(text, () -> selected != null && selected.getId().equals(c.getId()), () ->
 		{
