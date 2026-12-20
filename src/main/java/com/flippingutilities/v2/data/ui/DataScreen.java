@@ -238,7 +238,7 @@ public class DataScreen extends JPanel
 		switch (m.state)
 		{
 			case WAITING_FOR_CONFIRMATION:
-				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.YELLOW));
+				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
 				card.add(DataUi.text("Waiting for your OK. Until then the 1.x file keeps being updated, so going back to"
 					+ " 1.x loses nothing.", DataUi.LIGHT, INNER));
 				break;
@@ -246,11 +246,11 @@ public class DataScreen extends JPanel
 				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.GREEN));
 				break;
 			case IN_PROGRESS:
-				card.add(DataUi.label("Building the ledger…", DataUi.regular(), DataUi.YELLOW));
+				card.add(DataUi.label("Building the ledger…", DataUi.regular(), DataUi.TEXT));
 				card.add(DataUi.text("Your stats stay on 1.x until it is done.", DataUi.LIGHT, INNER));
 				break;
 			case NEEDS_SETUP:
-				card.add(DataUi.label("Ready to set up", DataUi.regular(), DataUi.YELLOW));
+				card.add(DataUi.label("Ready to set up", DataUi.regular(), DataUi.TEXT));
 				card.add(DataUi.text("This history is large, so you pick how 2.0 counts it: open \"Set up\" on the"
 					+ " sidebar card. Until then your stats stay on 1.x.", DataUi.LIGHT, INNER));
 				break;
@@ -492,7 +492,7 @@ public class DataScreen extends JPanel
 		JPanel card = DataUi.card();
 		HistoryCsv csv = model.csv();
 
-		card.add(DataUi.label("Spreadsheet (CSV)", DataUi.small(), DataUi.YELLOW));
+		card.add(DataUi.subhead("Spreadsheet (CSV)"));
 		JPanel pick = new JPanel(new BorderLayout(4, 0));
 		pick.setOpaque(false);
 		JComboBox<HistoryCsv.Kind> kind = new JComboBox<>(HistoryCsv.Kind.values());
@@ -537,7 +537,7 @@ public class DataScreen extends JPanel
 		}
 
 		card.add(DataUi.gap(8));
-		card.add(DataUi.label("Backup", DataUi.small(), DataUi.YELLOW));
+		card.add(DataUi.subhead("Backup"));
 		card.add(DataUi.text("Everything about this account in one file, to move to another computer without sync or"
 			+ " to keep a copy. Restoring skips what's already there.", DataUi.LIGHT, INNER));
 		card.add(DataUi.gap(3));
@@ -552,12 +552,12 @@ public class DataScreen extends JPanel
 		}
 
 		card.add(DataUi.gap(8));
-		card.add(DataUi.label("Trades the plugin missed", DataUi.small(), DataUi.YELLOW));
+		card.add(DataUi.subhead("Trades the plugin missed"));
 		card.add(DataUi.text("Open the Grand Exchange History tab in game: trades that aren't in your history yet come"
 			+ " ticked, ready to add. Trades already there are never added twice.", DataUi.LIGHT, INNER));
 
 		card.add(DataUi.gap(8));
-		card.add(DataUi.label("Help test 2.0", DataUi.small(), DataUi.YELLOW));
+		card.add(DataUi.subhead("Help test 2.0"));
 		card.add(DataUi.text("Export my history: every account in one anonymised file (no names, a random id instead"
 			+ " of the account) to send to the developers.", DataUi.LIGHT, INNER));
 		card.add(DataUi.gap(3));

@@ -252,7 +252,7 @@ public class ItemRow extends JComponent
 				g.setColor(Theme.RULE);
 				g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1f, new float[]{3f, 2f}, 0f));
 				g.drawRect(0, 0, w - 1, h - 1);
-				Txt.paintSegs(g, Collections.singletonList(Seg.of(dashedText, Theme.FAINT)), Theme.small(),
+				Txt.paintSegs(g, Collections.singletonList(Seg.of(dashedText, Theme.DIM)), Theme.small(),
 					SwingConstants.LEFT, 8, 0, w - 16, h);
 				return;
 			}
@@ -271,7 +271,13 @@ public class ItemRow extends JComponent
 				x += GLYPH_W;
 			}
 			x += iconItem > 0 ? ICON_W + 3 : 5;
-			int textW = w - x - rightWidth - 6;
+			// The right column takes only what its values need (up to rightWidth), so names get the rest; a name
+			// that still doesn't fit drops to the small font before it is ever cut (the tooltip has it in full).
+			int r1 = Txt.width(g, right1, Theme.small());
+			int r2 = Txt.width(g, right2, Theme.small());
+			int rightUsed = Math.min(rightWidth, Math.max(r1, r2));
+			int textW = w - x - (right2.isEmpty() ? rightUsed : r1) - 10;
+			int subW = w - x - (right2.isEmpty() ? rightUsed : r2) - 10;
 			FontMetrics nf = g.getFontMetrics(Theme.regular());
 			FontMetrics sf = g.getFontMetrics(Theme.small());
 			int line1H = nf.getAscent() + 1;
@@ -287,10 +293,13 @@ public class ItemRow extends JComponent
 				Glyph.STAR.paint(g, nx, top + 1, 10, Theme.STAR);
 				nx += 12;
 			}
-			Txt.paintSegs(g, name, Theme.regular(), SwingConstants.LEFT, nx, top, Math.max(0, textW - (nx - x)), line1H);
+			int nameW = Math.max(0, textW - (nx - x));
+			java.awt.Font nameFont = Txt.width(g, name, Theme.regular()) > nameW && Txt.width(g, name, Theme.small()) <= nameW
+				? Theme.small() : Theme.regular();
+			Txt.paintSegs(g, name, nameFont, SwingConstants.LEFT, nx, top, nameW, line1H);
 			if (!sub.isEmpty())
 			{
-				Txt.paintSegs(g, sub, Theme.small(), SwingConstants.LEFT, x, top + line1H, Math.max(0, textW), line2H);
+				Txt.paintSegs(g, sub, Theme.small(), SwingConstants.LEFT, x, top + line1H, Math.max(0, subW), line2H);
 			}
 			int rx = w - rightWidth - 5;
 			if (right2.isEmpty())

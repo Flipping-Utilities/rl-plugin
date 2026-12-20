@@ -64,7 +64,7 @@ public class UnresolvedDetailScreen extends Screen
 		Stack nameBox = new Stack(0).with(name, saleLine);
 		body.add(Ui.row(icon, nameBox, null, 4));
 		Stack sawCard = Ui.card(Theme.CARD, null, 5, 6);
-		sawCard.add(Txt.small("What we saw", Theme.YELLOW));
+		sawCard.add(Txt.small("What we saw", Theme.LABEL));
 		sawCard.add(saw);
 		body.add(sawCard);
 		body.add(choices);
@@ -80,8 +80,7 @@ public class UnresolvedDetailScreen extends Screen
 		body.add(secondary);
 		layoutSecondary(false);
 		ruleBox.add(ruleText);
-		alsoPast.setOpaque(false);
-		alsoPast.setFont(Theme.small());
+		Ui.check(alsoPast);
 		alsoPast.setForeground(Theme.LIGHT);
 		ruleBox.add(alsoPast);
 		ruleBox.add(FlatButton.primary("Apply and always do this", () -> applyChoice(true)));

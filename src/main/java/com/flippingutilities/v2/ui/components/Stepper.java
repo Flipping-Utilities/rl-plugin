@@ -21,6 +21,8 @@ public class Stepper extends JComponent
 	private static final int DOT = 14;
 	private List<String> steps = Collections.emptyList();
 	private int current = 1;
+	/** 1-based step that doesn't apply to the current choices: drawn greyed, never numbered as next. */
+	private int skipped = -1;
 
 	public Stepper()
 	{
@@ -32,6 +34,14 @@ public class Stepper extends JComponent
 	{
 		this.steps = new ArrayList<>(Arrays.asList(steps));
 		this.current = current;
+		repaint();
+		return this;
+	}
+
+	/** Greys out a step that doesn't apply (it stays listed so the count never changes). */
+	public Stepper skip(int step)
+	{
+		skipped = step;
 		repaint();
 		return this;
 	}
@@ -80,9 +90,10 @@ public class Stepper extends JComponent
 			for (int i = 0; i < n; i++)
 			{
 				int step = i + 1;
-				boolean done = step < current;
+				boolean skip = step == skipped;
+				boolean done = step < current && !skip;
 				boolean on = step == current;
-				Color c = on ? Theme.ORANGE : done ? Theme.GREEN : Theme.DIM;
+				Color c = skip ? Theme.FAINT : on ? Theme.ORANGE : done ? Theme.GREEN : Theme.DIM;
 				g.setColor(on ? Theme.ORANGE : Theme.CARD);
 				g.fillOval(x, y, DOT, DOT);
 				g.setColor(c);
@@ -93,10 +104,10 @@ public class Stepper extends JComponent
 				}
 				else
 				{
-					Txt.paintSegs(g, Collections.singletonList(Seg.of(String.valueOf(step), on ? Theme.BG : Theme.LIGHT)), getFont(),
+					Txt.paintSegs(g, Collections.singletonList(Seg.of(String.valueOf(step), on ? Theme.BG : skip ? Theme.MID : Theme.LIGHT)), getFont(),
 						SwingConstants.CENTER, x, y, DOT, DOT);
 				}
-				Txt.paintSegs(g, Collections.singletonList(Seg.of(steps.get(i), on ? Theme.TEXT : Theme.LIGHT)), getFont(),
+				Txt.paintSegs(g, Collections.singletonList(Seg.of(steps.get(i), on ? Theme.TEXT : skip ? Theme.MID : Theme.LIGHT)), getFont(),
 					SwingConstants.LEFT, x + DOT + 4, y, widths[i] - DOT - 4, DOT);
 				x += widths[i];
 				if (i < n - 1)

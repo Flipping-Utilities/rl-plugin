@@ -84,6 +84,7 @@ public final class StripRenderer
 			{
 				// panel: the outcome shares the game's total-price bar; give it its own plate, right-aligned, so it
 				// reads as a separate box well clear of the game's total
+				outcome = fitOutcome(fm, outcome, r.width);
 				int w = Math.min(r.width, outcomeWidth(fm, outcome));
 				x = r.x + r.width - w;
 				g.setColor(PANEL_BG);
@@ -105,6 +106,32 @@ public final class StripRenderer
 				}
 			}
 		}
+	}
+
+	/**
+	 * The longest form of the outcome that fits {@code maxW} on the panel's plate, so it never runs past its box:
+	 * the full line, then without the tail, then "Profit +511,600" (the offer's own fields already show qty and
+	 * price), then the amount abbreviated ("Profit +511.6K").
+	 */
+	static ChipResolver.Outcome fitOutcome(FontMetrics fm, ChipResolver.Outcome o, int maxW)
+	{
+		if (outcomeWidth(fm, o) <= maxW)
+		{
+			return o;
+		}
+		ChipResolver.Outcome noTail = new ChipResolver.Outcome(o.getLead(), o.getAmount(), o.getSign(), null, o.getProfit());
+		if (outcomeWidth(fm, noTail) <= maxW || o.getAmount() == null)
+		{
+			return noTail;
+		}
+		String word = o.getProfit() != null ? "Profit" : "Total";
+		ChipResolver.Outcome shortLead = new ChipResolver.Outcome(word, o.getAmount(), o.getSign(), null, o.getProfit());
+		if (outcomeWidth(fm, shortLead) <= maxW || o.getProfit() == null)
+		{
+			return shortLead;
+		}
+		String compact = (o.getProfit() > 0 ? "+" : "") + LiveFormat.gp(o.getProfit());
+		return new ChipResolver.Outcome(word, compact, o.getSign(), null, o.getProfit());
 	}
 
 	static int outcomeWidth(FontMetrics fm, ChipResolver.Outcome o)

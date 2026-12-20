@@ -119,6 +119,9 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             drawVolumeBars(g2d, volumeBounds(), filteredData);
         }
         drawDataSeries(g2d, bounds, priceRange, filteredData);
+        if (config.isMarkNoData()) {
+            drawNoData(g2d, bounds, filteredData);
+        }
         drawFillDots(g2d, bounds, priceRange, filteredData);
         drawOfferLine(g2d, bounds, priceRange);
         drawReferenceLines(g2d, bounds, priceRange);
@@ -298,9 +301,91 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         }
         g2d.setFont(config.getLabelFont());
         FontMetrics fm = g2d.getFontMetrics();
-        String label = UIUtilities.quantityToRSDecimalStack(max, false);
+        // The band has its own unit, so it never shares the price axis: "vol" in the axis column, and the busiest
+        // bar's trades per bar time ("max 145 / 25m") inside the band, on a dark plate.
         g2d.setColor(config.getLabelColor());
-        g2d.drawString(label, band.x - fm.stringWidth(label) - LABEL_PADDING, band.y + fm.getAscent());
+        g2d.drawString("vol", band.x - fm.stringWidth("vol") - LABEL_PADDING, band.y + band.height / 2 + fm.getAscent() / 2);
+        String label = "max " + UIUtilities.quantityToRSDecimalStack(max, false) + " / " + duration(timeRange.range / buckets);
+        int lw = fm.stringWidth(label);
+        g2d.setColor(new java.awt.Color(0, 0, 0, 170));
+        g2d.fillRect(band.x + 1, band.y + 1, lw + 4, fm.getAscent() + 2);
+        g2d.setColor(config.getLabelColor());
+        g2d.drawString(label, band.x + 3, band.y + 1 + fm.getAscent());
+    }
+
+    /** "25m", "2h", "1d": the time one volume bar covers, rounded. */
+    static String duration(long seconds) {
+        if (seconds < 3600) {
+            return Math.max(1, Math.round(seconds / 60.0)) + "m";
+        }
+        if (seconds < 86400) {
+            return Math.round(seconds / 3600.0) + "h";
+        }
+        return Math.round(seconds / 86400.0) + "d";
+    }
+
+    /**
+     * Hatches the parts of the time axis that have no price data (the series starts late or stops early) and says
+     * so, instead of leaving them blank as if prices were flat or missing by accident.
+     */
+    private void drawNoData(Graphics2D g2d, ChartBounds bounds, List<TimeseriesPoint> data) {
+        if (data.isEmpty() || timestep == null) {
+            return;
+        }
+        TimeRange timeRange = calculateTimeRange(data);
+        if (timeRange.range <= 0) {
+            return;
+        }
+        long step = Math.max(1, timestep.getIntervalSeconds());
+        long first = Long.MAX_VALUE;
+        long last = Long.MIN_VALUE;
+        for (TimeseriesPoint p : data) {
+            if (p.getAvgHighPrice() != null || p.getAvgLowPrice() != null) {
+                first = Math.min(first, p.getTimestamp());
+                last = Math.max(last, p.getTimestamp());
+            }
+        }
+        if (first == Long.MAX_VALUE) {
+            return;
+        }
+        ChartBounds plot = calculatePlotBounds();
+        long gapMin = Math.max(3 * step, timeRange.range / 25);
+        long end = timeRange.start + timeRange.range;
+        if (end - last > gapMin) {
+            int x0 = bounds.x + (int) ((double) (last - timeRange.start) / timeRange.range * bounds.width) + 2;
+            hatch(g2d, x0, plot.y, bounds.getRightEdge() - x0, plot.height);
+        }
+        if (first - timeRange.start > gapMin) {
+            int x1 = bounds.x + (int) ((double) (first - timeRange.start) / timeRange.range * bounds.width) - 2;
+            hatch(g2d, bounds.x, plot.y, x1 - bounds.x, plot.height);
+        }
+    }
+
+    private void hatch(Graphics2D g2d, int x, int y, int w, int h) {
+        if (w < 6 || h <= 0) {
+            return;
+        }
+        java.awt.Shape clip = g2d.getClip();
+        g2d.clipRect(x, y, w, h);
+        g2d.setColor(new java.awt.Color(0, 0, 0, 120));
+        g2d.fillRect(x, y, w, h);
+        g2d.setColor(new java.awt.Color(0x4a, 0x4a, 0x4a));
+        g2d.setStroke(new BasicStroke(1));
+        for (int d = -h; d < w; d += 6) {
+            g2d.drawLine(x + d, y + h, x + d + h, y);
+        }
+        g2d.setClip(clip);
+        g2d.setFont(config.getLabelFont());
+        FontMetrics fm = g2d.getFontMetrics();
+        String text = "no data";
+        if (fm.stringWidth(text) + 6 <= w) {
+            int tx = x + (w - fm.stringWidth(text)) / 2;
+            int ty = y + 4 + fm.getAscent(); // top of the band: reference-line labels sit lower
+            g2d.setColor(new java.awt.Color(0x1a, 0x1a, 0x1a));
+            g2d.fillRect(tx - 2, ty - fm.getAscent(), fm.stringWidth(text) + 4, fm.getAscent() + 3);
+            g2d.setColor(config.getLabelColor());
+            g2d.drawString(text, tx, ty);
+        }
     }
 
     private TimeRange calculateTimeRange(List<TimeseriesPoint> filteredData) {

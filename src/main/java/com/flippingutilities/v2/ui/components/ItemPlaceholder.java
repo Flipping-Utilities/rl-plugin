@@ -7,8 +7,8 @@ import java.awt.image.BufferedImage;
 import javax.swing.ImageIcon;
 
 /**
- * Icon-sized stand-in while an item's sprite is missing: a neutral tile with the item's initial, so a list of
- * unknown sprites still reads as distinct items instead of a column of identical blocks.
+ * Icon-sized stand-in while an item's sprite is missing: one neutral tile with a "?" everywhere (search, queue, item
+ * page, in-game previews), so a missing sprite always looks the same and never like a real item.
  */
 public final class ItemPlaceholder
 {
@@ -19,7 +19,7 @@ public final class ItemPlaceholder
 	{
 	}
 
-	/** 36 x 32 like RuneLite item images; the initial is the first letter of the name ("?" when unknown). */
+	/** 36 x 32 like RuneLite item images; {@code name} is unused (kept so callers needn't change). */
 	public static ImageIcon icon(String name)
 	{
 		BufferedImage img = new BufferedImage(36, 32, BufferedImage.TYPE_INT_ARGB);
@@ -31,7 +31,7 @@ public final class ItemPlaceholder
 			g.fillRoundRect(6, 4, 24, 24, 6, 6);
 			g.setColor(EDGE);
 			g.drawRoundRect(6, 4, 23, 23, 6, 6);
-			String initial = name == null || name.trim().isEmpty() ? "?" : name.trim().substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+			String initial = "?";
 			g.setFont(Theme.regular());
 			FontMetrics fm = g.getFontMetrics();
 			g.setColor(Theme.LIGHT);

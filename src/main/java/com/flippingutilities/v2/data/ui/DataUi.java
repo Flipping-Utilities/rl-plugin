@@ -39,7 +39,7 @@ final class DataUi
 	static final Color LIGHT = ColorScheme.LIGHT_GRAY_COLOR;        // #a5a5a5
 	static final Color TEXT = new Color(0xdc, 0xdc, 0xdc);
 	/** Passes WCAG AA (4.5:1) for small text on BG and CARD, like the sidebar's Theme.DIM. */
-	static final Color DIM = new Color(0x90, 0x90, 0x90);
+	static final Color DIM = new Color(0x9a, 0x9a, 0x9a);
 	static final Color GREEN = ColorScheme.GRAND_EXCHANGE_PRICE;    // #6ee16e
 	static final Color YELLOW = ColorScheme.GRAND_EXCHANGE_ALCH;    // #f0cf7b
 	static final Color RED = new Color(0xff, 0x63, 0x47);
@@ -270,6 +270,14 @@ final class DataUi
 		return fill(wrap);
 	}
 
+	/** A sub-heading inside a card: near-white, a little space above, so it reads as a title without a colour. */
+	static JComponent subhead(String text)
+	{
+		JLabel l = label(text, small(), TEXT);
+		l.setBorder(new EmptyBorder(3, 0, 1, 0));
+		return l;
+	}
+
 	/** A card (rl.css .card): dark block, 5/6 px padding. */
 	static JPanel card()
 	{
@@ -295,12 +303,15 @@ final class DataUi
 		return left(p);
 	}
 
-	/** Key/value line (rl.css .kv): yellow key, value on the right. */
+	/**
+	 * Key/value line: grey key, value on the right. Labels are grey everywhere (sidebar too); amber is kept for things
+	 * that need attention and orange for the selection, so neither loses its meaning.
+	 */
 	static JComponent kv(String key, String value, Color valueColor)
 	{
 		JPanel p = new JPanel(new BorderLayout(4, 0));
 		p.setOpaque(false);
-		p.add(label(key, small(), YELLOW), BorderLayout.WEST);
+		p.add(label(key, small(), LIGHT), BorderLayout.WEST);
 		JLabel v = label(value, small(), valueColor);
 		v.setHorizontalAlignment(JLabel.RIGHT);
 		p.add(v, BorderLayout.EAST);
@@ -403,7 +414,8 @@ final class DataUi
 			Color fg;
 			if (style == Style.LINK)
 			{
-				fg = !on ? DIM : hover ? YELLOW : ORANGE;
+				// links are light, underlined text (one link style everywhere); orange stays for the selection
+				fg = !on ? DIM : hover ? Color.WHITE : TEXT;
 			}
 			else
 			{
@@ -429,7 +441,7 @@ final class DataUi
 				if (!on)
 				{
 					bg = CARD;
-					edge = style == Style.WARN ? WARN_EDGE : RULE;
+					edge = RULE; // disabled looks disabled, even for a destructive button
 					fg = DIM;
 				}
 				else if (hover)
@@ -448,6 +460,10 @@ final class DataUi
 			int x = style == Style.LINK ? 0 : (getWidth() - fm.stringWidth(text)) / 2;
 			int y = (getHeight() - fm.getHeight()) / 2 + fm.getAscent();
 			g.drawString(text, x, y);
+			if (style == Style.LINK && on)
+			{
+				g.drawLine(x, y + 1, x + fm.stringWidth(text) - 1, y + 1);
+			}
 			g.dispose();
 		}
 	}

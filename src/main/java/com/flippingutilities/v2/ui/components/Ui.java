@@ -122,4 +122,67 @@ public final class Ui
 		p.setPreferredSize(new Dimension(0, h));
 		return p;
 	}
+
+	/**
+	 * Gives a checkbox a box you can see on the dark theme: a 1 px #8a8a8a edge when unticked (the look-and-feel's
+	 * own box nearly vanishes on #1e1e1e), a green tick when ticked, faint when disabled.
+	 */
+	public static javax.swing.JCheckBox check(javax.swing.JCheckBox box)
+	{
+		box.setOpaque(false);
+		box.setFont(Theme.small());
+		box.setIconTextGap(6);
+		box.setIcon(new CheckIcon(false));
+		box.setSelectedIcon(new CheckIcon(true));
+		box.setDisabledIcon(new CheckIcon(false));
+		box.setDisabledSelectedIcon(new CheckIcon(true));
+		box.setFocusPainted(false);
+		return box;
+	}
+
+	private static final class CheckIcon implements javax.swing.Icon
+	{
+		private static final Color EDGE = new Color(0x8a, 0x8a, 0x8a);
+		private final boolean on;
+
+		CheckIcon(boolean on)
+		{
+			this.on = on;
+		}
+
+		@Override
+		public void paintIcon(java.awt.Component c, java.awt.Graphics g0, int x, int y)
+		{
+			java.awt.Graphics2D g = (java.awt.Graphics2D) g0.create();
+			try
+			{
+				Theme.hints(g);
+				boolean enabled = c.isEnabled();
+				g.setColor(Theme.DEEP);
+				g.fillRect(x, y, 12, 12);
+				g.setColor(!enabled ? Theme.FAINT : on ? Theme.GREEN : EDGE);
+				g.drawRect(x, y, 11, 11);
+				if (on)
+				{
+					Glyph.CHECK.paint(g, x + 2, y + 2, 8, enabled ? Theme.GREEN : Theme.FAINT);
+				}
+			}
+			finally
+			{
+				g.dispose();
+			}
+		}
+
+		@Override
+		public int getIconWidth()
+		{
+			return 12;
+		}
+
+		@Override
+		public int getIconHeight()
+		{
+			return 12;
+		}
+	}
 }

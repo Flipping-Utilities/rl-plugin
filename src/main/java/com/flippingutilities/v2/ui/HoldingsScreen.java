@@ -8,6 +8,7 @@ import com.flippingutilities.v2.ui.components.ItemRow;
 import com.flippingutilities.v2.ui.components.KeyedList;
 import com.flippingutilities.v2.ui.components.MenuButton;
 import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.RadioCard;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.TagRow;
 import com.flippingutilities.v2.ui.components.Theme;
@@ -71,9 +72,9 @@ public class HoldingsScreen extends Screen
 		add(header, BorderLayout.NORTH);
 
 		Stack totals = Ui.card(Theme.CARD, null, 5, 6);
-		totals.add(Ui.kv(Txt.small("At cost", Theme.YELLOW), atCost));
-		totals.add(Ui.kv(Txt.small("Worth now (after tax)", Theme.YELLOW), worth));
-		totals.add(Ui.kv(Txt.small("If sold now", Theme.YELLOW), ifSold));
+		totals.add(Ui.kv(Txt.small("At cost", Theme.LABEL), atCost));
+		totals.add(Ui.kv(Txt.small("Worth now (after tax)", Theme.LABEL), worth));
+		totals.add(Ui.kv(Txt.small("If sold now", Theme.LABEL), ifSold));
 		totals.setToolTipText("Flip stock and Investments, valued at the wiki price after tax. Kept isn't counted");
 		body.add(totals);
 
@@ -290,7 +291,7 @@ public class HoldingsScreen extends Screen
 		private final Stack buys = new Stack(2);
 		private final Txt breakEven = Txt.small("", Theme.TEXT).right();
 		private final Txt wikiSell = Txt.small("", Theme.TEXT).right();
-		private final Txt usualLabel = Txt.small("", Theme.YELLOW);
+		private final Txt usualLabel = Txt.small("", Theme.LABEL);
 		private final Txt usual = Txt.small("", Theme.TEXT).right();
 		private final Stack sellPanel = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
 		private final WrapText sellText = WrapText.small("", Theme.LIGHT);
@@ -313,10 +314,10 @@ public class HoldingsScreen extends Screen
 			add(head);
 			add(detail);
 			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.ORANGE), new EmptyBorder(4, 6, 6, 6)));
-			detail.add(Txt.small("Bought in", Theme.YELLOW));
+			detail.add(Txt.small("Bought in", Theme.LABEL));
 			detail.add(buys);
-			detail.add(Ui.kv(Txt.small("Break-even sell", Theme.YELLOW), breakEven));
-			detail.add(Ui.kv(Txt.small("Wiki sell now", Theme.YELLOW), wikiSell));
+			detail.add(Ui.kv(Txt.small("Break-even sell", Theme.LABEL), breakEven));
+			detail.add(Ui.kv(Txt.small("Wiki sell now", Theme.LABEL), wikiSell));
 			detail.add(Ui.kv(usualLabel, usual));
 			detail.add(Ui.spacer(2));
 			JPanel grid = new JPanel(new GridLayout(2, 2, 4, 4));
@@ -343,8 +344,7 @@ public class HoldingsScreen extends Screen
 			steppers.add(plus);
 			qty.add(steppers, BorderLayout.EAST);
 			movePanel.add(qty);
-			future.setOpaque(false);
-			future.setFont(Theme.small());
+			Ui.check(future);
 			future.setForeground(Theme.LIGHT);
 			movePanel.add(future);
 			movePanel.add(movePreview);
@@ -435,8 +435,8 @@ public class HoldingsScreen extends Screen
 		private List<Seg> goneSegs(HoldingRow r)
 		{
 			return Arrays.asList(Seg.of("Mark as gone", java.awt.Color.WHITE, Theme.regular()), Seg.of(" asks: ", Theme.TEXT),
-				Seg.of("count as a loss", Theme.YELLOW), Seg.of(" (" + UiFormat.signedGp(-r.getCostTotal()) + ") or ", Theme.TEXT),
-				Seg.of("just close it", Theme.YELLOW), Seg.of(" (no profit change). Dropped, died, lost to a scam…", Theme.TEXT));
+				Seg.of("count as a loss", java.awt.Color.WHITE), Seg.of(" (" + UiFormat.signedGp(-r.getCostTotal()) + ") or ", Theme.TEXT),
+				Seg.of("just close it", java.awt.Color.WHITE), Seg.of(" (no profit change). Dropped, died, lost to a scam…", Theme.TEXT));
 		}
 
 		private void toggle(Stack panel)
@@ -458,18 +458,17 @@ public class HoldingsScreen extends Screen
 				{
 					continue;
 				}
-				TagRow option = new TagRow();
-				option.set(t.tag, Theme.type(t), Collections.singletonList(Seg.of(t.label, Theme.TEXT)),
-					Collections.emptyList(), Collections.singletonList(Seg.of(t.hint, Theme.LIGHT)));
-				option.onClick(() ->
+				// a radio row per target (dot + outline when chosen), like the Unresolved choices and the wizard
+				Stack text = new Stack(1);
+				text.add(Txt.small(t.label, Theme.type(t)));
+				text.add(WrapText.small(t.hint, Theme.LIGHT));
+				RadioCard option = new RadioCard(text, () -> moveTo == t, () ->
 				{
 					moveTo = t;
-					for (java.awt.Component c : moveOptions.getComponents())
-					{
-						((TagRow) c).setSelected(c == option);
-					}
+					moveOptions.repaint();
 					loadPreview();
 				});
+				option.setToolTipText("Move to " + t.label);
 				moveOptions.add(option);
 			}
 			setQty(row.getQty());
@@ -533,7 +532,7 @@ public class HoldingsScreen extends Screen
 				value.add(Seg.of(" -> ", Theme.LIGHT));
 			}
 			value.add(Seg.of(l.getAfter(), l.getBefore() == null ? Theme.LIGHT : after));
-			target.add(Ui.kv(Txt.small(l.getLabel(), Theme.YELLOW), new Txt().right().segs(value)));
+			target.add(Ui.kv(Txt.small(l.getLabel(), Theme.LABEL), new Txt().right().segs(value)));
 		}
 		target.revalidate();
 		target.repaint();

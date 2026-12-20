@@ -36,6 +36,7 @@ public class TradeTab extends Screen
 	private final StatStrip strip = new StatStrip("Session", "gp/h", "Today");
 	private final SectionHeader slotsHeader = new SectionHeader("Slots");
 	private final List<ItemRow> slotRows = new ArrayList<>();
+	private final ItemRow emptySlots = new ItemRow(null);
 	private final WrapText loggedOut = WrapText.small("Log in to see your GE offers here, with what each would make if it filled.", Theme.DIM);
 	private final SectionHeader watchHeader = new SectionHeader("Watchlist").note("recent +").noteGlyph(Glyph.STAR);
 	private final Stack watchList = new Stack(Theme.GAP);
@@ -65,6 +66,7 @@ public class TradeTab extends Screen
 			slotRows.add(r);
 			body.add(r);
 		}
+		body.add(emptySlots);
 		body.add(loggedOut);
 		body.add(watchHeader);
 		body.add(watchEmpty);
@@ -132,11 +134,18 @@ public class TradeTab extends Screen
 		strip.set(2, UiFormat.signedGp(s.getSession().getToday()), Theme.profit(s.getSession().getToday()), "Profit today, all sessions");
 		slotsHeader.set("Slots", s.isLive() ? s.activeSlots() + "/8 active" : "last seen");
 		legend.setVisible(!ctl.state().isSlotLegendSeen() && s.activeSlots() > 0);
+		// empty slots fold into one line ("2 empty slots"; all 8: where to start), so offers stay on top
+		int empty = 0;
 		for (int i = 0; i < 8; i++)
 		{
-			bindSlot(slotRows.get(i), i < s.getSlots().size() ? s.getSlots().get(i) : SlotRow.empty(i), now);
+			SlotRow row = i < s.getSlots().size() ? s.getSlots().get(i) : SlotRow.empty(i);
+			bindSlot(slotRows.get(i), row, now);
+			slotRows.get(i).setVisible(!row.isEmpty());
+			empty += row.isEmpty() ? 1 : 0;
 		}
 		loggedOut.setVisible(!s.isLive() && s.activeSlots() == 0);
+		emptySlots.setDashed(empty == 8 ? "8 empty slots: place an offer on the GE" : empty == 1 ? "1 empty slot" : empty + " empty slots");
+		emptySlots.setVisible(empty > 0 && !loggedOut.isVisible());
 		watchEmpty.setVisible(s.getWatchlist().isEmpty());
 		watch.update(s.getWatchlist());
 	}
@@ -295,7 +304,7 @@ public class TradeTab extends Screen
 			}
 			else if (w.getVolume24h() != null)
 			{
-				sub.add(Seg.of(" · vol " + UiFormat.qty(w.getVolume24h()), Theme.MUTED));
+				sub.add(Seg.of(" · vol " + UiFormat.compactQty(w.getVolume24h()), Theme.MUTED));
 			}
 			head.setSub(sub);
 			Long reset = w.getLimitResetAt() == null || w.getLimitResetAt() <= now ? null : w.getLimitResetAt() - now;

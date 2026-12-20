@@ -940,12 +940,12 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		}
 		boolean reverse = swapped.get(historyKey) == HistoryKind.REVERSE;
 		List<ChangePreview.Line> lines = new ArrayList<>();
-		lines.add(new ChangePreview.Line("This sale", reverse ? "+292,000" : "+952,000", reverse ? "+952,000" : "+292,000", reverse ? 1 : -1));
+		lines.add(new ChangePreview.Line("Profit of this sale", reverse ? "+292K" : "+952K", reverse ? "+952K" : "+292K", reverse ? 1 : -1));
 		lines.add(new ChangePreview.Line("12 Dec buy", reverse ? "used" : "open", reverse ? "open" : "used", 0));
 		lines.add(new ChangePreview.Line("Oct 2 buy", reverse ? "kept" : "used", reverse ? "used" : "kept", 0));
 		lines.add(new ChangePreview.Line("Other flips", null, "unchanged", 0));
-		return new SwapPreview(historyKey, "Sale 2 @ 15,200,000 (" + UiFormat.day(Instant.ofEpochMilli(baseNow - 3 * D).atZone(zone).toLocalDate()) + ")",
-			reverse, "Oct 2 @ 14,420,000", Arrays.asList("Sat 12 Dec @ 14,800,000", "Sun 13 Dec @ 14,910,000"), MoveTarget.KEPT,
+		return new SwapPreview(historyKey, "2 sold @ 15.20M (" + UiFormat.day(Instant.ofEpochMilli(baseNow - 3 * D).atZone(zone).toLocalDate()) + ")",
+			reverse, "Oct 2 @ 14.42M", Arrays.asList("Sat 12 Dec @ 14.80M", "Sun 13 Dec @ 14.91M"), MoveTarget.KEPT,
 			new ChangePreview(lines));
 	}
 

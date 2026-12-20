@@ -23,6 +23,8 @@ public class WrapText extends JComponent
 	private List<Seg> segs = Collections.emptyList();
 	/** Extra pixels between lines: about 1.25x line height with the RuneScape small font, so paragraphs breathe. */
 	public static final int LINE_GAP = 3;
+	/** A no-break space: drawn as a space, never a line break ("profit" + NBSP + "+73.0M" stays on one line). */
+	public static final char NBSP = '\u00a0';
 
 	private int lineGap = LINE_GAP;
 	private int laidOutWidth = -1;
@@ -132,6 +134,10 @@ public class WrapText extends JComponent
 		int avail = Math.max(20, width - indent());
 		List<List<Seg>> out = new ArrayList<>();
 		List<Seg> line = new ArrayList<>();
+		// widths of the pieces on the line, and whether each is glued to the next (no space between: a word split
+		// across two coloured segments, or joined with a no-break space as in "profit" + NBSP + "+73.0M")
+		List<Integer> widths = new ArrayList<>();
+		List<Boolean> glued = new ArrayList<>();
 		int used = 0;
 		for (Seg s : segs)
 		{
@@ -140,16 +146,38 @@ public class WrapText extends JComponent
 			String[] words = s.getText().split("(?<= )");
 			for (String word : words)
 			{
+				boolean glue = !word.endsWith(" ");
+				word = word.replace(NBSP, ' ');
 				int arrows = word.contains(Seg.ARROW) ? 1 : 0;
 				int w = fm.stringWidth(word.replace(Seg.ARROW, "")) + arrows * Seg.ARROW_W;
 				if (used + w > avail && used > 0 && !word.trim().isEmpty())
 				{
-					out.add(line);
-					line = new ArrayList<>();
+					// pieces glued to this word move down with it (unless that would empty the line)
+					int keep = line.size();
+					while (keep > 1 && glued.get(keep - 1))
+					{
+						keep--;
+					}
+					List<Seg> carry = new ArrayList<>(line.subList(keep, line.size()));
+					List<Integer> carryW = new ArrayList<>(widths.subList(keep, widths.size()));
+					List<Boolean> carryG = new ArrayList<>(glued.subList(keep, glued.size()));
+					out.add(new ArrayList<>(line.subList(0, keep)));
+					line = carry;
+					widths = carryW;
+					glued = carryG;
 					used = 0;
-					word = word.replaceAll("^\\s+", "");
+					for (int cw : widths)
+					{
+						used += cw;
+					}
+					if (line.isEmpty())
+					{
+						word = word.replaceAll("^\\s+", "");
+					}
 				}
 				line.add(s.withText(word));
+				widths.add(w);
+				glued.add(glue);
 				used += w;
 			}
 		}

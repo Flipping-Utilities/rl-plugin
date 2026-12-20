@@ -31,7 +31,7 @@ public final class Theme
 	public static final Color TEXT = new Color(0xdc, 0xdc, 0xdc);
 	/** Secondary text. MUTED and DIM pass WCAG AA (4.5:1) for small text on BG and CARD. */
 	public static final Color MUTED = new Color(0x9a, 0x9a, 0x9a);
-	public static final Color DIM = new Color(0x90, 0x90, 0x90);
+	public static final Color DIM = new Color(0x9a, 0x9a, 0x9a);
 	/** Placeholders and disabled controls only (exempt from contrast rules), never for information. */
 	public static final Color FAINT = new Color(0x55, 0x55, 0x55);
 	public static final Color GREEN = ColorScheme.GRAND_EXCHANGE_PRICE;    // #6ee16e
@@ -70,6 +70,19 @@ public final class Theme
 	public static final Color CHART_BG = new Color(0x0e, 0x0e, 0x0e);
 	public static final Color CHART_EDGE = new Color(0x33, 0x33, 0x33);
 	public static final Color FOCUS = GOLD;
+
+	// ---- colour roles: one meaning per colour --------------------------------------------------------------------
+	/** Static labels ("At cost", "Bought in"): grey, so the eye goes to the values. AA on BG and CARD. */
+	public static final Color LABEL = LIGHT;
+	/** Values and titles. */
+	public static final Color VALUE = TEXT;
+	/** Selected / focused: the brand orange, as an underline, outline or edge only. */
+	public static final Color SELECT = ORANGE;
+	/** Needs attention (idle slot, stale price, long-held, waiting for you): amber, and only for that. */
+	public static final Color WARN = YELLOW;
+	/** Text links and text buttons: light text with an underline (no hue, so they never read as a warning). */
+	public static final Color LINK = TEXT;
+	public static final Color LINK_HOVER = Color.WHITE;
 
 	/** Content padding inside the panel (rl.css .content). */
 	public static final int PAD = 6;

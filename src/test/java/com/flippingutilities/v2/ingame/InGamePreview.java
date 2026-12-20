@@ -68,17 +68,18 @@ public class InGamePreview
 		g.setColor(CHAT_BG);
 		g.fillRect(chat.x, chat.y, chat.width, chat.height);
 		g.setFont(FontManager.getRunescapeBoldFont());
-		StripRenderer.shadowText(g, "What would you like to buy? arma*", chat.x + 8, chat.y + 18, Color.BLACK);
-		int[] ids = {W11Fixtures.AGS, W11Fixtures.RAPIER, W11Fixtures.WHIP, W11Fixtures.NATURE, 11804, 11806};
-		String[] names = {"Armadyl godsword", "Ghrazi rapier", "Abyssal whip", "Nature rune", "Bandos godsword", "Saradomin godsword"};
-		int[] limits = {8, 8, 70, 18000, 8, 8};
+		// what the game lists for "godsw": only matches (the plugin adds a line under each, it adds no items)
+		StripRenderer.shadowText(g, "What would you like to buy? godsw*", chat.x + 8, chat.y + 18, Color.BLACK);
+		int[] ids = {W11Fixtures.AGS, 11804, 11806, 11808, 26233, 11818};
+		String[] names = {"Armadyl godsword", "Bandos godsword", "Saradomin godsword", "Zamorak godsword", "Ancient godsword", "Godsword shard 1"};
+		int[] limits = {8, 8, 8, 8, 8, 8};
 		// stand-in result cells (3 per row, icon + name), with the line drawn as GeSearchOverlay does
 		for (int i = 0; i < ids.length; i++)
 		{
 			Rectangle cell = new Rectangle(chat.x + 8 + (i % 3) * 168, chat.y + 30 + (i / 3) * 40, 164, 36);
 			g.setColor(new Color(0xC8, 0xB8, 0x90));
 			g.fillRect(cell.x, cell.y, cell.width, cell.height);
-			g.drawImage(com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(names[i]).getImage(), cell.x, cell.y + 2, null);
+			g.drawImage(icon(ids[i], names[i]), cell.x, cell.y + 2, null);
 			g.setFont(FontManager.getRunescapeFont());
 			Rectangle nb = new Rectangle(cell.x + 38, cell.y + 2, 120, 16);
 			StripRenderer.shadowText(g, names[i], nb.x, nb.y + 13, Color.BLACK);
@@ -239,7 +240,7 @@ public class InGamePreview
 			return;
 		}
 		StripRenderer.shadowText(g, v.isBuy() ? "Buy" : "Sell", r.x + 6, r.y + 15, GE_ORANGE);
-		g.drawImage(com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(v.getItemName()).getImage(), r.x + 6, r.y + 25, null);
+		g.drawImage(icon(v.getItemId(), v.getItemName()), r.x + 6, r.y + 25, null);
 		g.setFont(FontManager.getRunescapeSmallFont());
 		String[] words = v.getItemName().split(" ", 2);
 		StripRenderer.shadowText(g, words[0], r.x + 47, r.y + 36, GE_TEXT);
@@ -468,5 +469,22 @@ public class InGamePreview
 	{
 		int w = g.getFontMetrics().stringWidth(text);
 		StripRenderer.shadowText(g, text, x + (width - w) / 2, baseline, c);
+	}
+
+	/** The item's sprite from the test icons (as the client's ItemManager would give it), else the placeholder. */
+	static java.awt.Image icon(int id, String name)
+	{
+		try (java.io.InputStream in = InGamePreview.class.getResourceAsStream("/v2/icons/" + id + ".png"))
+		{
+			if (in != null)
+			{
+				return javax.imageio.ImageIO.read(in);
+			}
+		}
+		catch (java.io.IOException ignored)
+		{
+			// placeholder below
+		}
+		return com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(name).getImage();
 	}
 }

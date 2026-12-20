@@ -135,7 +135,7 @@ public class UnresolvedScreen extends Screen
 		boolean clear = s.allCaughtUp();
 		info.setVisible(!clear);
 		infoText.segs(java.util.Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.YELLOW),
-			Seg.of(" of sales aren't counted in profit until these are sorted out.", Theme.TEXT)));
+			Seg.of(" of sales not counted in profit: answer these to count them.", Theme.TEXT)));
 		if (markSeen)
 		{
 			markSeen = false;
@@ -247,57 +247,65 @@ public class UnresolvedScreen extends Screen
 	}
 
 	/**
-	 * One sale, three lines, never cut off: name and amount sold, the guess (wrapped), then a confidence chip and what
-	 * the guess does to profit. The check / cross pair sits in a fixed 44 px column so it never takes width from the
-	 * text, and the check only shows when there is a guess to accept. Without a guess the row says "Open to answer".
+	 * One sale, never cut off: the item icon, then name and amount sold, the guess (wrapped), and a last line with the
+	 * confidence chip and what the guess does to profit, with the actions on its right: ✓ (use this guess) and ✕ (leave
+	 * it out of profit), 22 px each with tooltips, or "Answer…" when there is no guess. Putting the actions on the last
+	 * line instead of a side column leaves the name the full width. The left stripe is the confidence colour (green
+	 * sure, amber likely, grey maybe / no guess), so the list shows at a glance which cards are safe to accept.
 	 */
 	final class RowView extends JPanel
 	{
-		static final int BUTTONS_W = 44;
+		static final int BTN = 22;
+		final JLabel icon = new JLabel();
 		final WrapText name = new WrapText(Theme.regular(), Theme.TEXT).lineGap(1);
 		final Txt sold = Txt.small("", Theme.LIGHT).right();
 		final WrapText guess = new WrapText(Theme.small(), Theme.LIGHT);
 		final ConfidenceChip chip = new ConfidenceChip();
 		final Txt effect = Txt.small("", Theme.LIGHT);
 		final JPanel chipLine;
-		final JLabel accept = new JLabel(Glyph.CHECK.icon(12, Theme.GREEN));
-		final JLabel dismiss = new JLabel(Glyph.CROSS.icon(12, Theme.RED));
+		final JLabel accept = actionButton(Glyph.CHECK.icon(13, Theme.GREEN));
+		final JLabel dismiss = actionButton(Glyph.CROSS.icon(12, Theme.RED));
+		final FlatButton answer = FlatButton.normal("Answer…", () -> nav.openUnresolvedDetail(this.row.getKey()));
 		final Stack text = new Stack(2);
 		UnresolvedRow row;
 
 		RowView()
 		{
-			super(new BorderLayout(4, 0));
+			super(new BorderLayout(5, 0));
 			setOpaque(true);
 			setBackground(Theme.CARD);
-			setBorder(javax.swing.BorderFactory.createCompoundBorder(
-				javax.swing.BorderFactory.createMatteBorder(0, 3, 0, 0, Theme.RED), new EmptyBorder(4, 5, 5, 4)));
+			setStripe(Theme.LIGHT);
+			icon.setPreferredSize(new Dimension(36, 32));
+			icon.setVerticalAlignment(JLabel.TOP);
+			JPanel iconSlot = new JPanel(new BorderLayout());
+			iconSlot.setOpaque(false);
+			iconSlot.add(icon, BorderLayout.NORTH);
+			add(iconSlot, BorderLayout.WEST);
 			JPanel soldSlot = new JPanel(new BorderLayout());
 			soldSlot.setOpaque(false);
 			soldSlot.add(sold, BorderLayout.NORTH);
 			soldSlot.setBorder(new EmptyBorder(3, 0, 0, 0));
 			text.add(Ui.row(null, name, soldSlot, 6));
 			text.add(guess);
-			chipLine = Ui.row(chip, effect, null, 5);
+			JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+			buttons.setOpaque(false);
+			buttons.add(accept);
+			buttons.add(dismiss);
+			buttons.add(answer);
+			answer.setFont(Theme.small());
+			answer.setPreferredSize(new Dimension(answer.getPreferredSize().width, BTN));
+			answer.setToolTipText("No guess for this sale: open it to say where the buy came from");
+			JPanel chips = Ui.row(chip, null, null, 5);
+			JPanel chipsTop = new JPanel(new java.awt.GridBagLayout());
+			chipsTop.setOpaque(false);
+			java.awt.GridBagConstraints gc = new java.awt.GridBagConstraints();
+			gc.weightx = 1;
+			gc.fill = java.awt.GridBagConstraints.HORIZONTAL;
+			chipsTop.add(chips, gc);
+			chipLine = Ui.row(chipsTop, null, buttons, 4);
+			chipLine.setBorder(new EmptyBorder(2, 0, 0, 0));
 			text.add(chipLine);
 			add(text, BorderLayout.CENTER);
-			JPanel column = new JPanel(new java.awt.GridBagLayout());
-			column.setOpaque(false);
-			column.setPreferredSize(new Dimension(BUTTONS_W, 0));
-			JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER, 2, 0));
-			buttons.setOpaque(false);
-			for (JLabel b : new JLabel[]{accept, dismiss})
-			{
-				b.setPreferredSize(new Dimension(18, 18));
-				b.setOpaque(true);
-				b.setBackground(Theme.CARD2);
-				b.setBorder(javax.swing.BorderFactory.createLineBorder(Theme.GHOST_EDGE));
-				b.setHorizontalAlignment(JLabel.CENTER);
-				b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-				buttons.add(b);
-			}
-			column.add(buttons);
-			add(column, BorderLayout.EAST);
 			accept.addMouseListener(new MouseAdapter()
 			{
 				@Override
@@ -306,7 +314,7 @@ public class UnresolvedScreen extends Screen
 					ctl.act(() -> ctl.sources().getActions().acceptGuess(ctl.scope(), row.getKey()));
 				}
 			});
-			dismiss.setToolTipText("Leave unresolved: stays out of profit, won't ask again");
+			dismiss.setToolTipText("Not this: leave it unresolved, out of profit (it won't ask again)");
 			dismiss.addMouseListener(new MouseAdapter()
 			{
 				@Override
@@ -315,11 +323,43 @@ public class UnresolvedScreen extends Screen
 					ctl.act(() -> ctl.sources().getActions().dismiss(ctl.scope(), row.getKey()));
 				}
 			});
-			Ui.clickable(this, Theme.CARD, () -> nav.openUnresolvedDetail(row.getKey()));
-			for (java.awt.Component c : new java.awt.Component[]{name, sold, guess, chip, effect})
+			Ui.clickable(this, Theme.CARD, () -> nav.openUnresolvedDetail(this.row.getKey()));
+			for (java.awt.Component c : new java.awt.Component[]{icon, name, sold, guess, chip})
 			{
 				c.addMouseListener(forward);
 			}
+		}
+
+		private JLabel actionButton(javax.swing.Icon glyph)
+		{
+			JLabel b = new JLabel(glyph);
+			b.setPreferredSize(new Dimension(BTN, BTN));
+			b.setOpaque(true);
+			b.setBackground(Theme.CARD2);
+			b.setBorder(javax.swing.BorderFactory.createLineBorder(Theme.CHIP_EDGE));
+			b.setHorizontalAlignment(JLabel.CENTER);
+			b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+			b.addMouseListener(new MouseAdapter()
+			{
+				@Override
+				public void mouseEntered(MouseEvent e)
+				{
+					b.setBackground(Theme.HOVER);
+				}
+
+				@Override
+				public void mouseExited(MouseEvent e)
+				{
+					b.setBackground(Theme.CARD2);
+				}
+			});
+			return b;
+		}
+
+		private void setStripe(java.awt.Color c)
+		{
+			setBorder(javax.swing.BorderFactory.createCompoundBorder(
+				javax.swing.BorderFactory.createMatteBorder(0, 3, 0, 0, c), new EmptyBorder(4, 3, 5, 5)));
 		}
 
 		/** Children pass hover and clicks to the row, so the whole card is one target. */
@@ -351,7 +391,14 @@ public class UnresolvedScreen extends Screen
 
 		void bind(UnresolvedRow r)
 		{
+			boolean newItem = row == null || row.getItemId() != r.getItemId();
 			this.row = r;
+			if (newItem && ctl.sources().getIcons() != null)
+			{
+				icon.setIcon(null);
+				ctl.sources().getIcons().apply(r.getItemId(), icon);
+			}
+			setStripe(r.isChecking() || r.getConfidence() == null ? Theme.FAINT.brighter() : confidenceColor(r.getConfidence()));
 			String n = r.getItemName() + (r.getQty() > 1 && r.getKind() != UnresolvedKind.MISSING_BUY ? " x" + UiFormat.qty(r.getQty()) : "");
 			name.segs(Collections.singletonList(Seg.of(n, Theme.TEXT)));
 			sold.text(r.getHeadline() != null && !r.getHeadline().startsWith("x") ? r.getHeadline() : "");
@@ -370,10 +417,20 @@ public class UnresolvedScreen extends Screen
 			}
 			else
 			{
-				g.add(Seg.of("No guess: open to answer.", Theme.LIGHT));
+				g.add(Seg.of("No guess yet: tell us where the buy came from.", Theme.LIGHT));
+			}
+			if (hasGuess && r.getGuessEffect() != null)
+			{
+				// what the guess does sits with the guess (the last line is the chip and the actions)
+				g.add(Seg.of(UiFormat.DOT + "profit" + WrapText.NBSP, Theme.LIGHT));
+				g.add(Seg.of(UiFormat.signedGp(r.getGuessEffect()), Theme.profit(r.getGuessEffect())));
+			}
+			else if (hasGuess && r.getGuessResult() != null)
+			{
+				g.add(Seg.of(UiFormat.DOT + r.getGuessResult(), Theme.LIGHT));
 			}
 			guess.segs(g);
-			chipLine.setVisible(hasGuess);
+			chip.setVisible(hasGuess);
 			chip.set(r.isChecking() ? null : r.getConfidence());
 			if (r.getGuessEffect() != null)
 			{
@@ -385,21 +442,22 @@ public class UnresolvedScreen extends Screen
 			}
 			String full = n + (r.getHeadline() == null ? "" : ", " + r.getHeadline()) + ". "
 				+ (hasGuess ? "Guess: " + Seg.plain(r.getGuess()) + (r.getGuessEffect() != null ? " (profit " + UiFormat.signedGp(r.getGuessEffect()) + ")"
-				: r.getGuessResult() != null ? " (" + r.getGuessResult() + ")" : "") + ", " + chip.word() : "No guess: open to answer");
+				: r.getGuessResult() != null ? " (" + r.getGuessResult() + ")" : "") + ", " + chip.word() : "No guess yet: click Answer… to say where the buy came from");
 			setToolTipText(full);
 			guess.setToolTipText(full);
 			name.setToolTipText(full);
 			boolean resolve = ctl.sources().getActions().supports(com.flippingutilities.v2.ui.model.SidebarActions.Kind.RESOLVE);
 			boolean canAct = r.getConfidence() != null && resolve;
 			accept.setVisible(canAct);
-			accept.setToolTipText(canAct ? "Use this guess (" + chip.word() + ")" : null);
-			dismiss.setVisible(resolve);
+			accept.setToolTipText(canAct ? "Use this guess (" + chip.word() + "): count it in profit" : null);
+			dismiss.setVisible(resolve && hasGuess);
+			answer.setVisible(!hasGuess);
 		}
 
 		/** Test/describe hook: what the row reads as. */
 		String describe()
 		{
-			return name.plainText() + " | " + sold.plainText() + " | " + guess.plainText() + (chipLine.isVisible() ? " | " + chip.word() + " " + effect.plainText() : "");
+			return name.plainText() + " | " + sold.plainText() + " | " + guess.plainText() + (chip.isVisible() ? " | " + chip.word() + " " + effect.plainText() : "");
 		}
 	}
 

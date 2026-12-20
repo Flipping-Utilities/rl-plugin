@@ -163,10 +163,19 @@ public class StackedBars extends JComponent
 					g.drawRect(x - 1, Math.min(up, zero) - 1, barW + 1, Math.max(down, zero) - Math.min(up, zero) + 1);
 				}
 			}
+			// Scale: a zero line, and the tallest bar's value on a faint line at the top (the lowest one at the bottom
+			// when there are losses), so bar heights read as amounts, not just shapes.
+			g.setColor(Theme.MID);
+			g.drawLine(2, zero, w - 3, zero);
+			java.awt.Stroke stroke = g.getStroke();
+			g.setStroke(new java.awt.BasicStroke(1, java.awt.BasicStroke.CAP_BUTT, java.awt.BasicStroke.JOIN_MITER, 10, new float[]{2, 3}, 0));
+			g.setColor(Theme.RULE);
+			g.drawLine(2, top, w - 3, top);
+			g.setStroke(stroke);
+			scaleLabel(g, UiFormat.signedGp(max), top + 1, w);
 			if (min < 0)
 			{
-				g.setColor(Theme.MID);
-				g.drawLine(2, zero, w - 3, zero);
+				scaleLabel(g, UiFormat.signedGp(min), bottom - 11, w);
 			}
 			paintLabels(g, slot);
 			paintLegend(g, w);
@@ -175,6 +184,16 @@ public class StackedBars extends JComponent
 		{
 			g.dispose();
 		}
+	}
+
+	/** A scale value at the chart's left edge (the oldest bar, not today's), on a dark plate so bars never hide it. */
+	private void scaleLabel(Graphics2D g, String text, int y, int w)
+	{
+		FontMetrics fm = g.getFontMetrics(getFont());
+		int tw = fm.stringWidth(text);
+		g.setColor(new Color(0x0e, 0x0e, 0x0e, 215));
+		g.fillRect(2, y, tw + 4, fm.getAscent() + 1);
+		Txt.paintSegs(g, Collections.singletonList(Seg.of(text, Theme.LIGHT)), getFont(), SwingConstants.LEFT, 4, y, tw + 2, fm.getAscent() + 1);
 	}
 
 	private void paintLabels(Graphics2D g, double slot)

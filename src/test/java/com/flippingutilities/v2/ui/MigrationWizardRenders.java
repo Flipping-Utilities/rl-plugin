@@ -97,7 +97,8 @@ public final class MigrationWizardRenders
 			{
 				MigrationWizardTest.Model m = new MigrationWizardTest.Model();
 				m.statuses.put(MigrationWizardTest.FILE, status(state.getKey().contains("out-of-scale")));
-				MigrationWizard w = new MigrationWizard(m, id -> id == 4151 ? "Abyssal whip" : "Item " + id);
+				// names as ItemManager gives them in the client; an id it doesn't know stays unknown
+				MigrationWizard w = new MigrationWizard(m, id -> id == 4151 ? "Abyssal whip" : id == 11802 ? "Armadyl godsword" : null);
 				w.open(MigrationWizardTest.FILE);
 				state.getValue().accept(w);
 				img[0] = render(w);
@@ -114,7 +115,9 @@ public final class MigrationWizardRenders
 		for (int pass = 0; pass < 3; pass++)
 		{
 			JScrollPane scroll = (JScrollPane) w.getComponent(0);
-			height = Math.max(400, scroll.getViewport().getView().getPreferredSize().height + 4);
+			java.awt.Component bottom = w.getComponentCount() > 1 ? w.getComponent(1) : null;
+			int footer = bottom != null && bottom.isVisible() ? bottom.getPreferredSize().height : 0;
+			height = Math.max(400, scroll.getViewport().getView().getPreferredSize().height + footer + 4);
 			w.setSize(WIDTH, height);
 			layout(w);
 		}

@@ -9,7 +9,6 @@ import com.flippingutilities.ui.uiutilities.GraphStatusRenderer;
 import com.flippingutilities.ui.widgets.ChartConfig;
 import com.flippingutilities.ui.widgets.TimeSeriesChart;
 import net.runelite.client.ui.FontManager;
-import net.runelite.client.util.QuantityFormatter;
 
 import javax.swing.JComponent;
 import java.awt.Color;
@@ -41,8 +40,12 @@ public final class ItemChartComponent extends JComponent {
     private TimeseriesPoint hovered;
     private int hoverX;
     private Runnable onRetry = () -> { };
-    private static final Color BREAK_EVEN = new Color(0xf0, 0xcf, 0x7b);
+    public static final Color BREAK_EVEN = new Color(0xf0, 0xcf, 0x7b);
+    /** Your fills, as TimeSeriesChart draws them (the legend repeats these). */
+    public static final Color BUY_DOT = new Color(0x2E, 0xC0, 0x3C);
+    public static final Color SELL_DOT = new Color(0xFF, 0x98, 0x1F);
     private long breakEven;
+    private java.util.List<TimeSeriesChart.FillDot> fills = java.util.Collections.emptyList();
 
     public ItemChartComponent(int height) {
         chart = new TimeSeriesChart(ChartConfig.builder()
@@ -51,6 +54,7 @@ public final class ItemChartComponent extends JComponent {
             .topPadding(8)
             .bottomPadding(18)
             .volumeBars(true)
+            .markNoData(true)
             .build());
         setPreferredSize(new Dimension(0, height));
         setMinimumSize(new Dimension(0, height));
@@ -83,8 +87,8 @@ public final class ItemChartComponent extends JComponent {
         addMouseMotionListener(mouse);
     }
 
-    /** Hover at component coordinates; package-private for the render harness. */
-    void hover(int x, int y) {
+    /** Hover at component coordinates (also the render harness's hook). */
+    public void hover(int x, int y) {
         hovered = chart.getHoveredDataPoint(x, y);
         hoverX = x;
         chart.setHoveredPoint(hovered);
@@ -144,6 +148,7 @@ public final class ItemChartComponent extends JComponent {
             }
         }
         chart.setFillDots(dots);
+        this.fills = dots;
         repaint();
     }
 
@@ -179,12 +184,12 @@ public final class ItemChartComponent extends JComponent {
             timestep == Timestep.FIVE_MINUTES ? "HH:mm" : "MMM d HH:mm").withZone(ZoneId.systemDefault());
         long buyVol = p.getHighPriceVolume() == null ? 0 : p.getHighPriceVolume();
         long sellVol = p.getLowPriceVolume() == null ? 0 : p.getLowPriceVolume();
+        // Same words as the Market grid: the high price is what you sell at, the low one what you buy at.
         String[] lines = {
             fmt.format(Instant.ofEpochSecond(p.getTimestamp())),
-            "Buy " + price(p.getAvgHighPrice()),
-            "Sell " + price(p.getAvgLowPrice()),
-            "Vol " + QuantityFormatter.formatNumber(buyVol + sellVol)
-                + " (" + QuantityFormatter.formatNumber(buyVol) + "/" + QuantityFormatter.formatNumber(sellVol) + ")",
+            "Sell " + price(p.getAvgHighPrice()),
+            "Buy " + price(p.getAvgLowPrice()),
+            "Vol " + qty(buyVol + sellVol) + " (" + qty(buyVol) + " high, " + qty(sellVol) + " low)",
         };
         Color[] colors = {CustomColors.CHART_LABEL, CustomColors.CHART_INSTABUY_TEXT,
             CustomColors.CHART_INSTASELL_TEXT, Color.WHITE};
@@ -210,7 +215,26 @@ public final class ItemChartComponent extends JComponent {
         }
     }
 
+    /** "1.85M" like everywhere else in the sidebar; "no trade" when nothing traded at that price in the bucket. */
     private static String price(Long v) {
-        return v == null ? "-" : QuantityFormatter.formatNumber(v);
+        return v == null ? "no trade" : com.flippingutilities.v2.ui.UiFormat.price(v);
+    }
+
+    private static String qty(long v) {
+        return com.flippingutilities.v2.ui.UiFormat.qty(v);
+    }
+
+    /** True once a break-even line is set (the legend lists it only then). */
+    public boolean hasBreakEven() {
+        return breakEven > 0;
+    }
+
+    /** {any buy dots, any sell dots}: the legend lists only the markers on screen. */
+    public boolean[] fillKinds() {
+        boolean[] k = new boolean[2];
+        for (TimeSeriesChart.FillDot d : fills) {
+            k[d.isBuy() ? 0 : 1] = true;
+        }
+        return k;
     }
 }

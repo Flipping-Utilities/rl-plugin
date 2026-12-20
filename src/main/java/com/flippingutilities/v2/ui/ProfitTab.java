@@ -154,7 +154,8 @@ public class ProfitTab extends Screen
 		bindTiles(s);
 		boolean has = s.isHasHistory();
 		fresh.setVisible(!has);
-		for (java.awt.Component c : new java.awt.Component[]{summary, bars, list})
+		// period chips only once there is a sale to filter: over an empty explanation they'd do nothing
+		for (java.awt.Component c : new java.awt.Component[]{chips, summary, bars, list})
 		{
 			c.setVisible(has);
 		}

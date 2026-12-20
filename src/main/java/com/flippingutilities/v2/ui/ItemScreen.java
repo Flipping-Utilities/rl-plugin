@@ -5,6 +5,7 @@ import com.flippingutilities.itemview.MarketQuote;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.ui.itemview.ItemChartComponent;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
+import com.flippingutilities.v2.ui.components.ChartLegend;
 import com.flippingutilities.v2.ui.components.ChipBar;
 import com.flippingutilities.v2.ui.components.Disclosure;
 import com.flippingutilities.v2.ui.components.ItemHeader;
@@ -85,6 +86,12 @@ public class ItemScreen extends Screen
 	private final FlatButton prev = FlatButton.normal("<", () -> page(-1));
 	private final FlatButton next = FlatButton.normal(">", () -> page(1));
 	private final WrapText noHistory = WrapText.small("You haven't traded this item yet. Buy it on the GE and your flips, holdings and profit show up here.", Theme.DIM);
+	/** Shown from opening the item until its history is read, so the page never claims "no trades" before it knows. */
+	private final Txt historyLoading = Txt.small("Loading your history…", Theme.DIM);
+	private final WrapText historySummary = WrapText.small("", Theme.LABEL);
+	private final ChartLegend legend = new ChartLegend();
+	/** Weeks (their Monday) opened by the user; weeks with something to answer start open. */
+	private final java.util.Set<LocalDate> openWeeks = new java.util.HashSet<>();
 	private final Stack byType = new Stack(2);
 	private final Txt byTypeSummary = Txt.small("", Theme.DIM);
 	private final JPanel byTypeHeader;
@@ -151,7 +158,9 @@ public class ItemScreen extends Screen
 		chart.setOnRetry(this::loadChart);
 		body.add(chart);
 		attribution.align(javax.swing.SwingConstants.RIGHT);
+		body.add(legend);
 		body.add(attribution);
+		legend.setVisible(false);
 
 		body.add(new SectionHeader("Your history"));
 
@@ -170,16 +179,10 @@ public class ItemScreen extends Screen
 		left.add(Txt.small("Your profit", Theme.LIGHT), BorderLayout.WEST);
 		left.add(profitPeriod, BorderLayout.EAST);
 		body.add(Ui.row(left, null, profit, 4));
-		body.add(filter);
-		body.add(history);
-		pager = Ui.row(prev, pageText, next, 6);
-		pageText.align(javax.swing.SwingConstants.CENTER);
-		prev.setPreferredSize(new Dimension(28, 20));
-		next.setPreferredSize(new Dimension(28, 20));
-		body.add(pager);
-		body.add(noHistory);
+		body.add(historySummary);
+		historySummary.setVisible(false);
 
-		byTypeHeader = Ui.row(Txt.small("Holdings by type", Theme.LIGHT), null, byTypeSummary, 4);
+		byTypeHeader = Ui.row(Txt.small("Holding", Theme.LABEL), null, byTypeSummary, 4);
 		byTypeHeader.setOpaque(true);
 		byTypeHeader.setBackground(Theme.CARD);
 		byTypeHeader.setBorder(new EmptyBorder(4, 6, 4, 6));
@@ -193,6 +196,28 @@ public class ItemScreen extends Screen
 		byType.setBorder(new EmptyBorder(0, 6, 0, 6));
 		body.add(byType);
 		byType.setVisible(false);
+
+		body.add(filter);
+		body.add(historyLoading);
+		body.add(history);
+		pager = Ui.row(prev, pageText, next, 6);
+		pageText.align(javax.swing.SwingConstants.CENTER);
+		prev.setPreferredSize(new Dimension(28, 20));
+		next.setPreferredSize(new Dimension(28, 20));
+		body.add(pager);
+		body.add(noHistory);
+		showHistoryLoading();
+	}
+
+	/** Between opening an item and reading its history: only "Loading…" in the history part. */
+	private void showHistoryLoading()
+	{
+		historyLoading.setVisible(true);
+		for (java.awt.Component c : new java.awt.Component[]{noHistory, filter, pager, historySummary, byTypeHeader, byType, position})
+		{
+			c.setVisible(false);
+		}
+		profit.text(UiFormat.UNKNOWN, Theme.DIM);
 	}
 
 	/** Open an item (from search, rows, slots, chat links…). Must run on the EDT. */
@@ -207,7 +232,7 @@ public class ItemScreen extends Screen
 			quote = null;
 			snapshot = null;
 			header.setName(itemName == null ? "Item " + itemId : itemName);
-			header.setSubtitle("");
+			header.setSubtitle(members() == null ? "" : members());
 			if (ctl.sources().getIcons() != null)
 			{
 				header.icon().setIcon(null);
@@ -215,8 +240,9 @@ public class ItemScreen extends Screen
 			}
 			bindQuote();
 			history.removeAll();
+			openWeeks.clear();
 			byTypeOpen = false;
-			byType.setVisible(false);
+			showHistoryLoading();
 			chart.setBreakEven(null);
 			chart.setFills(Collections.emptyList());
 			scrollTop();
@@ -288,7 +314,48 @@ public class ItemScreen extends Screen
 			{
 				chart.showData(r, t);
 			}
+			bindLegend();
 		}));
+	}
+
+	/** The chart key: the market lines, then only the marks drawn now (your buys / sells, break-even). */
+	private void bindLegend()
+	{
+		boolean ready = chart.getState() == com.flippingutilities.ui.uiutilities.GraphLoadState.READY;
+		legend.setVisible(ready);
+		if (!ready)
+		{
+			return;
+		}
+		boolean[] fills = chart.fillKinds();
+		legend.clear().row()
+			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY, "sell price")
+			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL, "buy price");
+		if (chart.hasBreakEven())
+		{
+			legend.add(ChartLegend.Mark.DASH, ItemChartComponent.BREAK_EVEN, "break-even");
+		}
+		legend.row();
+		if (fills[0])
+		{
+			legend.add(ChartLegend.Mark.DOT, ItemChartComponent.BUY_DOT, "you bought");
+		}
+		if (fills[1])
+		{
+			legend.add(ChartLegend.Mark.DOT, ItemChartComponent.SELL_DOT, "you sold");
+		}
+		legend.commit();
+	}
+
+	/** "Members" / "Free-to-play" from the catalog, or null when it isn't known. */
+	private String members()
+	{
+		if (ctl.sources().getCatalog() == null)
+		{
+			return null;
+		}
+		com.flippingutilities.itemview.ItemRef ref = ctl.sources().getCatalog().get(itemId);
+		return ref == null || ref.getMembers() == null ? null : ref.getMembers() ? "Members" : "Free-to-play";
 	}
 
 	/** Test/render hook: show market data without a network. */
@@ -301,6 +368,14 @@ public class ItemScreen extends Screen
 	ItemChartComponent chart()
 	{
 		return chart;
+	}
+
+	/** Test/render hook: pick a chart range as a click on its chip would. */
+	void selectRange(Timestep t)
+	{
+		timesteps.setSelected(t);
+		timestep = t;
+		loadChart();
 	}
 
 	private void bindQuote()
@@ -375,8 +450,11 @@ public class ItemScreen extends Screen
 		{
 			limit += UiFormat.DOT + "resets " + UiFormat.duration(s.getLimitResetAt() - now);
 		}
-		header.setSubtitle(limit);
+		// "Members · limit 8"; while a limit window runs, the window says more: "limit 3/8 · resets 2h14"
+		boolean resets = s.getLimitResetAt() != null && s.getLimitResetAt() > now;
+		header.setSubtitle(members() == null || resets ? limit : members() + UiFormat.DOT + limit);
 
+		historyLoading.setVisible(false);
 		position.setVisible(s.getHeld() > 0);
 		posLine.segs(Seg.of("Holding " + UiFormat.qty(s.getHeld()), Theme.TEXT, Theme.regular()),
 			Seg.of("  @ " + UiFormat.price(s.getAvgCost()), Theme.DIM));
@@ -389,6 +467,7 @@ public class ItemScreen extends Screen
 			fills.add(new long[]{f.getAtMs(), f.getUnitPrice(), f.isBuy() ? 1 : 0});
 		}
 		chart.setFills(fills);
+		bindLegend();
 
 		Period p = s.getProfitPeriod() == null ? ctl.state().itemPeriod() : s.getProfitPeriod();
 		profitPeriod.setText(p.chip());
@@ -398,7 +477,14 @@ public class ItemScreen extends Screen
 		bindHistory(s, now);
 		boolean has = s.hasHistory();
 		noHistory.setVisible(!has);
-		filter.setVisible(has);
+		filter.setVisible(has && s.getKindCounts().size() > 1);
+		List<String> kinds = new ArrayList<>();
+		for (Map.Entry<HistoryKind, Integer> e : s.getKindCounts().entrySet())
+		{
+			kinds.add(e.getValue() + " " + (e.getValue() == 1 ? e.getKey().tag : e.getKey().plural.toLowerCase(java.util.Locale.ROOT)));
+		}
+		historySummary.segs(Collections.singletonList(Seg.of(String.join(UiFormat.DOT, kinds), Theme.LABEL)));
+		historySummary.setVisible(has && !kinds.isEmpty());
 		pager.setVisible(s.getPages() > 1);
 		pageText.text(s.getPage() + " / " + s.getPages());
 		prev.setEnabled(s.getPage() > 1);
@@ -406,11 +492,12 @@ public class ItemScreen extends Screen
 
 		Map<MoveTarget, Long> held = s.getHeldByType();
 		byTypeHeader.setVisible(!held.isEmpty());
+		byType.setVisible(byTypeOpen && !held.isEmpty());
 		List<String> parts = new ArrayList<>();
 		byType.removeAll();
 		for (Map.Entry<MoveTarget, Long> e : held.entrySet())
 		{
-			parts.add(UiFormat.qty(e.getValue()) + " " + e.getKey().tag);
+			parts.add(UiFormat.qty(e.getValue()) + " " + e.getKey().label);
 			byType.add(Ui.kv(Txt.small(e.getKey().label, Theme.type(e.getKey())), Txt.small(UiFormat.qty(e.getValue()), Theme.TEXT).right()));
 		}
 		FlatButton openHoldings = FlatButton.link("Open Holdings", nav::openHoldings);
@@ -451,65 +538,133 @@ public class ItemScreen extends Screen
 		refresh();
 	}
 
+	/**
+	 * The history list, newest first. The last 7 days are grouped by day; older entries by week, folded to one line
+	 * ("Week of 30 Nov · 7 flips   +4.61M") unless something in them needs an answer. Plain flips are one compact
+	 * line; only entries that need a look (missing buy, recipe, holding…) keep the two-line card.
+	 */
 	private void bindHistory(ItemPageSnapshot s, long now)
 	{
 		history.removeAll();
-		LocalDate day = null;
-		Txt dayTotal = null;
-		long total = 0;
-		boolean unknown = false;
-		boolean counted = false;
+		java.time.ZoneId zone = ctl.sources().zone();
+		LocalDate recent = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusDays(6);
+		List<List<HistoryEntry>> groups = new ArrayList<>();
+		List<LocalDate> keys = new ArrayList<>();
 		for (HistoryEntry e : s.getHistory())
 		{
-			LocalDate d = Instant.ofEpochMilli(e.getAtMs()).atZone(ctl.sources().zone()).toLocalDate();
-			if (!d.equals(day))
+			LocalDate d = Instant.ofEpochMilli(e.getAtMs()).atZone(zone).toLocalDate();
+			LocalDate key = d.isBefore(recent) ? d.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY)) : d;
+			if (keys.isEmpty() || !keys.get(keys.size() - 1).equals(key))
 			{
-				finishDay(dayTotal, total, unknown, counted);
-				day = d;
-				total = 0;
-				unknown = false;
-				counted = false;
-				dayTotal = Txt.small("", Theme.DIM).right();
-				JPanel dh = Ui.row(Txt.small(UiFormat.day(d), Theme.DIM), null, dayTotal, 4);
-				dh.setBorder(new EmptyBorder(2, 2, 0, 2));
-				history.add(dh);
+				keys.add(key);
+				groups.add(new ArrayList<>());
 			}
+			groups.get(groups.size() - 1).add(e);
+		}
+		for (int i = 0; i < groups.size(); i++)
+		{
+			List<HistoryEntry> g = groups.get(i);
+			boolean week = Instant.ofEpochMilli(g.get(0).getAtMs()).atZone(zone).toLocalDate().isBefore(recent);
+			LocalDate key = keys.get(i);
+			boolean needsAnswer = g.stream().anyMatch(e -> e.getFix() != null || e.getKind() == HistoryKind.MISSING_BUY);
+			boolean open = !week || needsAnswer || openWeeks.contains(key);
+			history.add(groupHeader(week ? "Week of " + key.getDayOfMonth() + " " + key.getMonth().getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH)
+				: UiFormat.day(key), g, week, open, key));
+			if (!open)
+			{
+				continue;
+			}
+			for (HistoryEntry e : g)
+			{
+				history.add(row(e));
+				if (e.getFix() != null)
+				{
+					history.add(fixBox(e.getFix()));
+				}
+			}
+		}
+	}
+
+	/**
+	 * A day or week header. Its total shows only when it adds something: never over a single entry (the row says it
+	 * already). Sales missing their buy aren't in the total and the header says how many ("1 not counted").
+	 */
+	private JPanel groupHeader(String title, List<HistoryEntry> g, boolean week, boolean open, LocalDate key)
+	{
+		long total = 0;
+		boolean counted = false;
+		int unknown = 0;
+		int flips = 0;
+		for (HistoryEntry e : g)
+		{
 			if (e.getProfit() != null)
 			{
 				total += e.getProfit();
 				counted = true;
 			}
-			unknown |= e.getKind() == HistoryKind.MISSING_BUY;
-			history.add(row(e));
-			if (e.getFix() != null)
+			if (e.getKind() == HistoryKind.MISSING_BUY)
 			{
-				history.add(fixBox(e.getFix()));
+				unknown++;
+			}
+			if (e.getKind() == HistoryKind.FLIP || e.getKind() == HistoryKind.REVERSE)
+			{
+				flips++;
 			}
 		}
-		finishDay(dayTotal, total, unknown, counted);
-	}
-
-	/** Day header total: the day's profit, "?" when a sale is missing its buy, blank for buys/moves only. */
-	private static void finishDay(Txt dayTotal, long total, boolean unknown, boolean counted)
-	{
-		if (dayTotal == null)
+		Txt right = Txt.small("", Theme.DIM).right();
+		if (g.size() > 1 || week)
 		{
-			return;
+			List<Seg> segs = new ArrayList<>();
+			if (counted)
+			{
+				segs.add(Seg.of(UiFormat.signedGp(total), Theme.profit(total)));
+			}
+			if (unknown > 0)
+			{
+				segs.add(Seg.of((counted ? UiFormat.DOT : "") + unknown + " not counted", Theme.LABEL));
+				right.setToolTipText(unknown == 1 ? "1 sale is missing its buy, so it isn't in this total yet. Answer it below to count it"
+					: unknown + " sales are missing their buy, so they aren't in this total yet. Answer them below to count them");
+			}
+			right.segs(segs);
 		}
-		if (!counted && !unknown)
+		List<Seg> left = new ArrayList<>();
+		left.add(Seg.of(title, week ? Theme.LIGHT : Theme.DIM));
+		if (week)
 		{
-			dayTotal.text("");
+			left.add(Seg.of(UiFormat.DOT + (flips == g.size() ? flips + (flips == 1 ? " flip" : " flips") : g.size() + (g.size() == 1 ? " entry" : " entries")), Theme.DIM));
 		}
-		else if (unknown)
+		Txt l = new Txt(Theme.small(), Theme.DIM).segs(left);
+		JPanel dh;
+		if (week)
 		{
-			dayTotal.text("?", Theme.LIGHT);
-			dayTotal.setToolTipText("A sale this day is missing its buy, so the day's total isn't known yet"
-				+ (counted ? " (the rest: " + UiFormat.signedGp(total) + ")" : ""));
+			JLabel chevron = new JLabel((open ? Glyph.CHEVRON_DOWN : Glyph.CHEVRON_RIGHT).icon(8, Theme.LIGHT));
+			JPanel west = Ui.row(chevron, l, null, 4);
+			west.setOpaque(false);
+			dh = Ui.row(west, null, right, 4);
+			dh.setOpaque(true);
+			dh.setBackground(Theme.CARD);
+			dh.setBorder(new EmptyBorder(3, 4, 3, 4));
+			dh.setToolTipText(open ? "Hide this week" : "Show this week's " + g.size() + (g.size() == 1 ? " entry" : " entries"));
+			Ui.clickable(dh, Theme.CARD, () ->
+			{
+				if (!openWeeks.remove(key))
+				{
+					openWeeks.add(key);
+				}
+				if (snapshot != null)
+				{
+					bindHistory(snapshot, ctl.sources().now());
+					body.revalidate();
+					body.repaint();
+				}
+			});
 		}
 		else
 		{
-			dayTotal.text(UiFormat.signedGp(total), Theme.profit(total));
+			dh = Ui.row(l, null, right, 4);
+			dh.setBorder(new EmptyBorder(2, 2, 0, 2));
 		}
+		return dh;
 	}
 
 	private TagRow row(HistoryEntry e)
@@ -528,9 +683,27 @@ public class ItemScreen extends Screen
 		{
 			amount = Collections.singletonList(Seg.of(UiFormat.UNKNOWN, Theme.LIGHT));
 		}
-		String qty = e.getQtyText() + (e.getAccountName() != null && ctl.scope().isAll() ? UiFormat.DOT + e.getAccountName() : "");
-		r.set(e.getKind().tag, Theme.kind(e.getKind()), Collections.singletonList(Seg.of(qty, Theme.TEXT)), amount,
-			Collections.singletonList(Seg.of(e.getDetail() == null ? "" : e.getDetail(), Theme.LIGHT)));
+		String account = e.getAccountName() != null && ctl.scope().isAll() ? UiFormat.DOT + e.getAccountName() : "";
+		boolean compact = (e.getKind() == HistoryKind.FLIP || e.getKind() == HistoryKind.REVERSE) && e.getFix() == null && e.getDetail() != null;
+		if (compact)
+		{
+			// a plain flip is one line: "2 @ 14.42M -> 15.20M · 2d   +952K"; the stripe colour and tooltip say the kind
+			List<Seg> line = new ArrayList<>();
+			if (e.getKind() == HistoryKind.REVERSE)
+			{
+				line.add(Seg.of("rev ", Theme.CYAN));
+			}
+			line.add(Seg.of(e.getQtyText() + " @ ", Theme.TEXT));
+			line.add(Seg.of(compactDetail(e.getDetail()) + account, Theme.LIGHT));
+			r.set(null, Theme.kind(e.getKind()), line, amount, Collections.emptyList());
+			r.setRowBackground(Theme.BG);
+			r.setToolTipText((e.getKind() == HistoryKind.REVERSE ? "Reverse flip: " : "Flip: ") + e.getQtyText() + ", " + e.getDetail());
+		}
+		else
+		{
+			r.set(e.getKind().tag, Theme.kind(e.getKind()), Collections.singletonList(Seg.of(e.getQtyText() + account, Theme.TEXT)), amount,
+				Collections.singletonList(Seg.of(e.getDetail() == null ? "" : e.getDetail(), Theme.LIGHT)));
+		}
 		if (e.isSwappable() && ctl.sources().getActions().supports(SidebarActions.Kind.SWAP))
 		{
 			r.setToolTipText("Click for more: change pairing (regular / reverse flip)");
@@ -545,6 +718,12 @@ public class ItemScreen extends Screen
 			});
 		}
 		return r;
+	}
+
+	/** "14.42M -> 15.20M ea · 2d held" -> "14.42M -> 15.20M · 2d" (the compact row's words). */
+	static String compactDetail(String detail)
+	{
+		return detail.replace(" ea", "").replace(" held", "");
 	}
 
 	private Stack fixBox(InlineFix fix)
