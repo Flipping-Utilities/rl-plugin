@@ -44,6 +44,52 @@ public class AccountStoreTest
 		}
 	}
 
+	/**
+	 * A scan from an offset starts at that line (sliced readers resume at one every few ms; reading the month from its
+	 * start each time never got past a large month's prefix) and returns exactly the lines from there: from every line
+	 * start, from inside a line, from the month's end and past it.
+	 */
+	@Test
+	public void aScanFromAnOffsetReturnsTheLinesFromThere() throws Exception
+	{
+		Filepath root = tempRoot("scanFrom");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			for (int i = 0; i < 60; i++)
+			{
+				s.append(flipOf("s" + i + "-", 100 + (i % 7), T0 + i * 1000L));
+			}
+			YearMonth m = YearMonth.of(2026, 1);
+			List<Long> all = new ArrayList<>();
+			s.scanMonthFrom(m, 0, e -> all.add(JournalLines.offsetOf(e.getPosition())));
+			assertTrue(all.size() > 200);
+			long end = s.monthEnd(m);
+			List<Long> wanted = new ArrayList<>();
+			for (int i = 0; i < all.size(); i += 7)
+			{
+				wanted.add(all.get(i));
+				wanted.add(all.get(i) + 3);
+			}
+			wanted.addAll(Arrays.asList(end, end + 10));
+			for (long from : wanted)
+			{
+				List<Long> got = new ArrayList<>();
+				s.scanMonthFrom(m, from, e -> got.add(JournalLines.offsetOf(e.getPosition())));
+				List<Long> expected = new ArrayList<>();
+				for (long o : all)
+				{
+					if (o >= from)
+					{
+						expected.add(o);
+					}
+				}
+				assertEquals("from " + from, expected, got);
+			}
+		}
+	}
+
 	@Test
 	public void invalidRecordsAreRejectedBeforeAnythingIsWritten() throws Exception
 	{
