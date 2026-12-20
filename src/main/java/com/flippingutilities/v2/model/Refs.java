@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 public final class Refs
 {
 	public static final Pattern ID = Pattern.compile("[A-Za-z0-9_.\\-]{1,64}");
-	private static final Pattern REF = Pattern.compile("(f:[A-Za-z0-9_.\\-]{1,64}:\\d{1,9}|m:[A-Za-z0-9_.\\-]{1,64})");
+	static final Pattern REF = Pattern.compile("(f:[A-Za-z0-9_.\\-]{1,64}:\\d{1,9}|m:[A-Za-z0-9_.\\-]{1,64})");
 
 	private Refs()
 	{
@@ -26,14 +26,61 @@ public final class Refs
 		return "m:" + movementId;
 	}
 
+	/** Whether {@code id} matches {@link #ID}. Checked by hand: called for every id of every line read (a fresh PC's pull). */
 	public static boolean isValidId(String id)
 	{
-		return id != null && ID.matcher(id).matches();
+		return id != null && idChars(id, 0, id.length());
 	}
 
+	/** Whether {@code ref} is a fill or movement ref ({@code REF}), checked by hand like {@link #isValidId}. */
 	public static boolean isValid(String ref)
 	{
-		return ref != null && REF.matcher(ref).matches();
+		if (ref == null || ref.length() < 3 || ref.charAt(1) != ':')
+		{
+			return false;
+		}
+		if (ref.charAt(0) == 'm')
+		{
+			return idChars(ref, 2, ref.length());
+		}
+		if (ref.charAt(0) != 'f')
+		{
+			return false;
+		}
+		int colon = ref.lastIndexOf(':');
+		int digits = ref.length() - colon - 1;
+		if (colon <= 2 || digits < 1 || digits > 9 || !idChars(ref, 2, colon))
+		{
+			return false;
+		}
+		for (int i = colon + 1; i < ref.length(); i++)
+		{
+			char c = ref.charAt(i);
+			if (c < '0' || c > '9')
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** {@code [A-Za-z0-9_.-]{1,64}} over {@code s[from, to)}. */
+	private static boolean idChars(String s, int from, int to)
+	{
+		int n = to - from;
+		if (n < 1 || n > 64)
+		{
+			return false;
+		}
+		for (int i = from; i < to; i++)
+		{
+			char c = s.charAt(i);
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public static boolean isFill(String ref)

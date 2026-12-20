@@ -79,6 +79,30 @@ tasks.register('e2eTest', Test) {
         showStandardStreams = true
     }
 }
+// Opt-in sync v2 check against a real deployed site and site user (writes only to accounts it creates). See
+// BetaSyncCheckTest. Without checkSnapshots: the fresh-PC pull is measured like the plugin runs.
+//   SYNC_V2_BETA_URL=https://beta.osrs.cloud SYNC_V2_BETA_SESSION_FILE=<file with a session token> ./gradlew betaSyncCheck
+tasks.register('betaSyncCheck', Test) {
+    description = 'Runs the sync v2 end-to-end check against a real site'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    filter {
+        includeTestsMatching 'com.flippingutilities.v2.runtime.BetaSyncCheckTest'
+    }
+    outputs.upToDateWhen { false }
+    maxHeapSize = project.findProperty('testHeap') ?: '4g'
+    jvmArgs '-XX:+HeapDumpOnOutOfMemoryError'
+    // -Pjfr=<file.jfr>: a Flight Recorder profile of the run
+    if (project.hasProperty('jfr')) {
+        jvmArgs "-XX:StartFlightRecording=filename=${project.property('jfr')},settings=profile"
+    }
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+        showStandardStreams = true
+    }
+}
 // Opt-in one-off export of a local data folder to contract trades. See LocalHistoryExport.
 tasks.register('exportHistory', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
