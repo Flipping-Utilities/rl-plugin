@@ -1136,11 +1136,14 @@ public final class AccountStore implements AutoCloseable
 		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
 		long base = sealedBytes - skip;
 		String name = plain.getFileName();
-		long[] end = {skip};
 		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
 		{
-			ch.position(skip);
-			LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
+			// a scan from an offset starts there (sliced readers resume at an offset every few ms: reading the month from
+			// its start each time never got past a large month's prefix)
+			long start = lineStartAt(ch, from - base, skip);
+			long[] end = {start};
+			ch.position(start);
+			LineScanner.scan(Channels.newInputStream(ch), start, (off, len, text) ->
 			{
 				end[0] = off + len;
 				if (base + off >= from && (keep == null || keep.test(text)))
@@ -1148,8 +1151,22 @@ public final class AccountStore implements AutoCloseable
 					deliver(m, name, base + off, false, text, sink);
 				}
 			});
+			return base + end[0];
 		}
-		return base + end[0];
+	}
+
+	/**
+	 * Where a scan of a plain journal for lines at or past {@code wanted} (a file offset) may start: {@code wanted} when
+	 * a line starts there (offsets handed out are line starts or a month's end), else {@code floor}, the whole file.
+	 */
+	private static long lineStartAt(FileChannel ch, long wanted, long floor) throws IOException
+	{
+		if (wanted <= floor || wanted > ch.size())
+		{
+			return floor;
+		}
+		java.nio.ByteBuffer one = java.nio.ByteBuffer.allocate(1);
+		return ch.read(one, wanted - 1) == 1 && one.get(0) == '\n' ? wanted : floor;
 	}
 
 	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, RawSink sink)

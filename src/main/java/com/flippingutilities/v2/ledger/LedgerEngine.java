@@ -347,7 +347,9 @@ public final class LedgerEngine implements AutoCloseable
 				return out;
 			}
 			syncWriters.addAll(accounts);
-			for (String a : new ArrayList<>(waitingAccounts))
+			Set<String> waiting = new TreeSet<>(waitingItems.keySet());
+			waiting.addAll(waitingWide);
+			for (String a : waiting)
 			{
 				out.addAll(settleWaiting(a));
 			}
@@ -412,9 +414,16 @@ public final class LedgerEngine implements AutoCloseable
 		}
 	}
 
-	/** Remembers work a follower account didn't journal (ledger thread). */
+	/**
+	 * Remembers work a follower account didn't journal (ledger thread). What only a settle of pulled lines found (another
+	 * device's or the site's results, which this PC derives otherwise) is repaired if this PC becomes the writer, but
+	 * doesn't make it ask for the lease: the writer of those lines, or the site matcher of a site-only account, handles
+	 * them. A fresh PC that pulled a user's history took the lease of every account it derived differently (beta, a
+	 * read-only PC writing accounts it never played).
+	 */
 	private void waitFor(String account, int[] items)
 	{
+		boolean pulledOnly = inSettle;
 		if (items.length == 0)
 		{
 			waitingWide.add(account);
@@ -427,7 +436,10 @@ public final class LedgerEngine implements AutoCloseable
 				s.add(i);
 			}
 		}
-		waitingAccounts.add(account);
+		if (!pulledOnly)
+		{
+			waitingAccounts.add(account);
+		}
 	}
 
 	/** A follower component now derives exactly what is stored: nothing of it waits for a writer. */

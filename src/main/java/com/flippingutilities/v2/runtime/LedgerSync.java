@@ -1817,6 +1817,8 @@ public final class LedgerSync implements SyncLedger
 		Set<Long> dead = runtime.ledgerStore().dead(account);
 		JsonObject derivedCursors = cursors(a.store.state().section(SECTION), PUSHED_DERIVED);
 		h.complete = true;
+		// every call reads one line at least: a slice whose budget went on finding where to resume still moves on
+		boolean[] progressed = {false};
 		for (YearMonth m : a.store.months())
 		{
 			long from = h.upTo.getOrDefault(m, 0L);
@@ -1831,11 +1833,12 @@ public final class LedgerSync implements SyncLedger
 			a.store.scanMonthFrom(m, from, en ->
 			{
 				long p = en.getPosition();
-				if (System.nanoTime() > deadline)
+				if (progressed[0] && System.nanoTime() > deadline)
 				{
 					stoppedAt[0] = JournalLines.offsetOf(p);
 					throw AccountStore.StopScan.INSTANCE;
 				}
+				progressed[0] = true;
 				if (dead.contains(p))
 				{
 					return;
