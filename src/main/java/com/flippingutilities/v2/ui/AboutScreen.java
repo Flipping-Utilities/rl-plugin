@@ -48,17 +48,18 @@ public class AboutScreen extends Screen
 
 		body.add(new SectionHeader("Settings"));
 		body.add(WrapText.small("All options: RuneLite settings (wrench) -> Flipping Utilities.", Theme.LIGHT));
-		body.add(FlatButton.normal("osrs.cloud account…", host::openProfile));
-		body.add(FlatButton.normal("Data, export and backup…", host::openData));
+		body.add(FlatButton.outline("osrs.cloud account…", host::openProfile));
+		body.add(FlatButton.outline("Data, export and backup…", host::openData));
 		body.add(FlatButton.ghost("Use the classic sidebar", host::useClassicSidebar));
-		body.add(WrapText.small("The classic sidebar shows the same data the 1.x way. You can come back from its settings.", Theme.DIM));
+		body.add(WrapText.small("The classic sidebar is the 1.x layout, with the same data. You can come back from its settings.", Theme.DIM));
 
 		body.add(new SectionHeader("What the colours mean"));
 		body.add(swatch(Theme.GAIN, "green / red: money gained or lost"));
 		body.add(swatch(Theme.WARN, "amber: needs a look (outbid, idle…)"));
 		body.add(swatch(Theme.INFO, "blue: information and links"));
 		body.add(swatch(Theme.SELECT, "orange line: what you selected"));
-		body.add(swatch(Theme.NEUTRAL, "grey: everything else"));
+		body.add(swatch(Theme.NEUTRAL, "grey / white: states and everything else"));
+		body.add(WrapText.small("Charts use their own line colours, named in each chart's legend.", Theme.DIM));
 	}
 
 	private static FlatButton link(String text, String url)

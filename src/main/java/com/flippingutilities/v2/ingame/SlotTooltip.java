@@ -21,7 +21,7 @@ public final class SlotTooltip
 	static final int PAD = 6;
 	static final int LINE_H = 16;
 	static final int GAP = 4;
-	static final Color BG = new Color(0, 0, 0, 200);
+	static final Color BG = new Color(0x10, 0x10, 0x10, 245);
 	static final Color EDGE = new Color(0x5A, 0x4E, 0x40);
 
 	@Value

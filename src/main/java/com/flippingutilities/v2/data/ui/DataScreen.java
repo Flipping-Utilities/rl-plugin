@@ -228,6 +228,12 @@ public class DataScreen extends JPanel
 		{
 			p.add(DataUi.fill(card));
 		}
+		if (attention)
+		{
+			// the one thing to decide stands out: an amber edge down the section (amber = needs a look), so it never
+			// reads as one more card among export and help blocks
+			p.setBorder(javax.swing.BorderFactory.createMatteBorder(0, 3, 0, 0, DataUi.YELLOW));
+		}
 		return DataUi.left(p);
 	}
 
@@ -239,8 +245,7 @@ public class DataScreen extends JPanel
 		{
 			case WAITING_FOR_CONFIRMATION:
 				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
-				card.add(DataUi.text("2.0 is ready. Check the numbers, then switch this account to 2.0.", DataUi.LIGHT,
-					INNER));
+				card.add(DataUi.text("2.0 is ready: check the numbers, then switch.", DataUi.LIGHT, INNER));
 				break;
 			case CONFIRMED:
 				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
@@ -256,7 +261,7 @@ public class DataScreen extends JPanel
 				break;
 			case FAILED:
 				card.add(DataUi.label("Couldn't finish", DataUi.regular(), DataUi.RED));
-				card.add(DataUi.text("Your stats stay on v1 and nothing is lost. Retry from the sidebar card.", DataUi.LIGHT,
+				card.add(DataUi.text("Your stats stay on 1.x and nothing is lost. Retry from the sidebar card.", DataUi.LIGHT,
 					INNER));
 				break;
 			default:
@@ -274,8 +279,9 @@ public class DataScreen extends JPanel
 			card.add(DataUi.fill(DataUi.button("Looks right, switch to 2.0", DataUi.Style.PRIMARY)
 				.disabled(model.confirmUpgradeUnavailableReason(selected))
 				.onClick(() -> run(() -> model.confirmUpgrade(selected), "Switched to 2.0. The 1.x file is no longer updated", true))));
-			card.add(DataUi.text("Until you switch, the 1.x file keeps being updated, so 1.x loses nothing. After, you"
-				+ " can still go back: turn the 1.x file on again under Old file.", DataUi.LIGHT, INNER));
+			card.add(DataUi.gap(2));
+			card.add(DataUi.text("1.x keeps being updated until you switch. To go back later, turn it on under 1.x file.",
+				DataUi.DIM, INNER));
 		}
 		card.add(DataUi.gap(4));
 		card.add(DataUi.button("Redo setup…", DataUi.Style.NORMAL)
@@ -318,12 +324,12 @@ public class DataScreen extends JPanel
 	{
 		V1File f = model.v1File(selected);
 		JPanel card = DataUi.card();
-		card.add(DataUi.kv("1.x file", f.fileName, DataUi.TEXT));
+		card.add(DataUi.kv("File", f.fileName, DataUi.TEXT));
 		switch (f.state)
 		{
 			case DUAL_WRITE:
 				card.add(DataUi.kv("Status", "kept up to date", DataUi.TEXT));
-				card.add(DataUi.text("Until you confirm the upgrade (Upgrade to 2.0, above), so 1.x still works on this account.", DataUi.LIGHT, INNER));
+				card.add(DataUi.text("Until you switch to 2.0 (above), so 1.x still works on this account.", DataUi.LIGHT, INNER));
 				break;
 			case STOPPED:
 				card.add(DataUi.kv("Status", "no longer written", DataUi.LIGHT));
@@ -346,15 +352,15 @@ public class DataScreen extends JPanel
 			card.add(DataUi.kv("Last saved", day(f.lastWritten), DataUi.LIGHT));
 		}
 		String status = f.state == V1File.State.DUAL_WRITE ? "kept up to date" : f.state == V1File.State.STOPPED ? "no longer written" : "in use";
-		return block("Old file", status, DataUi.LIGHT, false, card);
+		return block("1.x file", status, DataUi.LIGHT, false, card);
 	}
 
 	private JPanel groups()
 	{
 		List<Group> groups = model.groups();
 		JPanel card = DataUi.card();
-		card.add(DataUi.text("Accounts in one group share holdings: an alt's buy can count for the main's sale, and the"
-			+ " selling account gets the profit. One group per account.", DataUi.LIGHT, INNER));
+		card.add(DataUi.text("Grouped accounts share holdings: an alt's buy can count for the main's sale. One group per"
+			+ " account.", DataUi.LIGHT, INNER));
 		card.add(DataUi.gap(4));
 
 		JComboBox<Object> box = new JComboBox<>();
@@ -409,7 +415,13 @@ public class DataScreen extends JPanel
 		{
 			if (g.memberKeys.size() > 1 && g.memberKeys.contains(selected.key))
 			{
-				card.add(DataUi.text(g.memberKeys.size() + " accounts: " + names(g), DataUi.TEXT, INNER));
+				// one member per line: a list never truncates a name ("Alt of Novi...")
+				card.add(DataUi.gap(3));
+				card.add(DataUi.label(g.memberKeys.size() + " accounts in " + g.name, DataUi.small(), DataUi.DIM));
+				for (String name : names(g))
+				{
+					card.add(DataUi.text("· " + name, DataUi.TEXT, INNER));
+				}
 			}
 		}
 		if (pendingPreview != null)
@@ -450,9 +462,9 @@ public class DataScreen extends JPanel
 		return block("Account group", groupStatus, pendingPreview != null ? DataUi.YELLOW : DataUi.LIGHT, pendingPreview != null, card);
 	}
 
-	private String names(Group g)
+	private List<String> names(Group g)
 	{
-		StringBuilder sb = new StringBuilder();
+		List<String> out = new java.util.ArrayList<>();
 		for (String key : g.memberKeys)
 		{
 			String name = key;
@@ -463,9 +475,9 @@ public class DataScreen extends JPanel
 					name = a.name;
 				}
 			}
-			sb.append(sb.length() == 0 ? "" : ", ").append(name);
+			out.add(name + (key.equals(selected.key) ? " (this account)" : ""));
 		}
-		return sb.toString();
+		return out;
 	}
 
 	private JPanel rules()
@@ -479,19 +491,22 @@ public class DataScreen extends JPanel
 		}
 		for (Rule r : rules)
 		{
-			JPanel line = new JPanel(new BorderLayout(4, 0));
-			line.setOpaque(false);
-			line.add(DataUi.text(r.text + (r.since != null ? " · since " + day(r.since) : ""), DataUi.TEXT, INNER - 52),
-				BorderLayout.CENTER);
-			line.add(DataUi.button("Turn off", DataUi.Style.LINK)
+			// the rule gets the full width; its date and "Turn off" go on the line under it
+			JPanel line = DataUi.stack(null);
+			line.add(DataUi.text(r.text, DataUi.TEXT, INNER));
+			JPanel meta = new JPanel(new BorderLayout(4, 0));
+			meta.setOpaque(false);
+			meta.add(DataUi.label(r.since != null ? "since " + day(r.since) : "", DataUi.small(), DataUi.DIM), BorderLayout.WEST);
+			meta.add(DataUi.button("Turn off", DataUi.Style.LINK)
 				.onClick(() -> run(() -> model.turnOffRule(selected, r), "Rule turned off for new trades.")), BorderLayout.EAST);
-			line.setBorder(new EmptyBorder(1, 0, 2, 0));
+			line.add(DataUi.fill(meta));
+			line.setBorder(new EmptyBorder(1, 0, 4, 0));
 			card.add(DataUi.fill(line));
 		}
 		if (!rules.isEmpty())
 		{
-			card.add(DataUi.text("Turning a rule off keeps what it already changed; revert that from the item's"
-				+ " Changes list.", DataUi.DIM, INNER));
+			card.add(DataUi.text("Turning one off keeps what it already changed (undo that from the item's Changes).",
+				DataUi.DIM, INNER));
 		}
 		return block("Standing rules", rules.isEmpty() ? "none" : rules.size() == 1 ? "1 rule" : rules.size() + " rules", DataUi.LIGHT, false, card);
 	}
@@ -547,8 +562,8 @@ public class DataScreen extends JPanel
 
 		card.add(DataUi.gap(8));
 		card.add(DataUi.subhead("Backup"));
-		card.add(DataUi.text("Everything about this account in one file, to move to another computer without sync or"
-			+ " to keep a copy. Restoring skips what's already there.", DataUi.LIGHT, INNER));
+		card.add(DataUi.text("This account in one file: a copy, or a move to another computer. Restore skips what's"
+			+ " already there.", DataUi.LIGHT, INNER));
 		card.add(DataUi.gap(3));
 		String backupWhy = model.backupUnavailableReason(selected);
 		JPanel backup = DataUi.row(null, 4);
@@ -562,15 +577,8 @@ public class DataScreen extends JPanel
 
 		card.add(DataUi.gap(8));
 		card.add(DataUi.subhead("Trades the plugin missed"));
-		card.add(DataUi.text("Open the Grand Exchange History tab in game: trades that aren't in your history yet come"
-			+ " ticked, ready to add. Trades already there are never added twice.", DataUi.LIGHT, INNER));
-
-		card.add(DataUi.gap(8));
-		card.add(DataUi.subhead("Help test 2.0"));
-		card.add(DataUi.text("Export my history: every account in one anonymised file (no names, a random id instead"
-			+ " of the account) to send to the developers.", DataUi.LIGHT, INNER));
-		card.add(DataUi.gap(3));
-		card.add(DataUi.button("Export my history…", DataUi.Style.NORMAL).onClick(this::exportAnonymised));
+		card.add(DataUi.text("Open the GE History tab in game: missing trades come ticked, ready to add. Nothing is"
+			+ " added twice.", DataUi.LIGHT, INNER));
 		return block("Export & backup", "CSV, backup", DataUi.LIGHT, false, card);
 	}
 
@@ -601,6 +609,14 @@ public class DataScreen extends JPanel
 		card.add(DataUi.left(links));
 		card.add(DataUi.gap(3));
 		card.add(DataUi.text("Settings are in RuneLite's configuration panel, under Flipping Utilities.", DataUi.DIM, INNER));
+		if (selected != null)
+		{
+			card.add(DataUi.gap(8));
+			card.add(DataUi.subhead("Help test 2.0"));
+			card.add(DataUi.text("Every account in one anonymised file (no names) to send to the developers.", DataUi.LIGHT, INNER));
+			card.add(DataUi.gap(3));
+			card.add(DataUi.button("Export my history…", DataUi.Style.NORMAL).onClick(this::exportAnonymised));
+		}
 		return block("About", model.buildLabel(), DataUi.LIGHT, false, card);
 	}
 
@@ -819,7 +835,7 @@ public class DataScreen extends JPanel
 	/** For renders: opens every section. */
 	void openAllForPreview()
 	{
-		for (String t : new String[]{"Upgrade to 2.0", "Old file", "Account group", "Standing rules", "Export & backup", "Delete account", "About"})
+		for (String t : new String[]{"Upgrade to 2.0", "1.x file", "Account group", "Standing rules", "Export & backup", "Delete account", "About"})
 		{
 			open.put(t, true);
 		}

@@ -646,6 +646,10 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         int slot = Math.max(1, bounds.width / Math.max(1, divisions));
         int every = Math.max(1, (int) Math.ceil((widest + 6) / (double) slot));
 
+        // the last label is pulled inside the component instead of being cut at its edge ("Dec 1" for "Dec 19"); a
+        // label that would then touch the one before it is dropped
+        int rightLimit = bounds.getRightEdge() + config.getRightPadding() - 1;
+        int lastRight = Integer.MIN_VALUE;
         for (int i = 0; i < timeLabels.length; i++) {
             if (i % every != 0) {
                 continue;
@@ -653,7 +657,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             int labelX = bounds.x + (i * bounds.width / divisions);
             String label = timeLabels[i];
             int labelWidth = fm.stringWidth(label);
-            g2d.drawString(label, labelX - labelWidth / 2, bottomY);
+            int left = Math.max(position.x, Math.min(labelX - labelWidth / 2, rightLimit - labelWidth));
+            if (left < lastRight + 4) {
+                continue;
+            }
+            g2d.drawString(label, left, bottomY);
+            lastRight = left + labelWidth;
         }
     }
 
@@ -956,11 +965,22 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             // inset by the marker radius + 2 px so a dot at the plot's edge (your offer, just now) stays whole
             x = Math.max(bounds.x + 6, Math.min(x, bounds.x + bounds.width - 6));
             y = Math.max(bounds.y + 6, Math.min(y, bounds.y + bounds.height - 6));
+            // a triangle, up for a buy and down for a sale, in one neutral colour with a dark outline: the shape says
+            // the side, so it never borrows the gain/loss green and red or the selection orange
+            java.awt.Polygon tri = fillTriangle(x, y, dot.isBuy());
+            g2d.setColor(com.flippingutilities.ui.uiutilities.CustomColors.CHART_FILL_MARK);
+            g2d.fillPolygon(tri);
             g2d.setColor(java.awt.Color.BLACK);
-            g2d.fillOval(x - 4, y - 4, 8, 8);
-            g2d.setColor(dot.isBuy() ? new java.awt.Color(0x2E, 0xC0, 0x3C) : new java.awt.Color(0xFF, 0x98, 0x1F));
-            g2d.fillOval(x - 3, y - 3, 6, 6);
+            g2d.setStroke(new BasicStroke(1f));
+            g2d.drawPolygon(tri);
         }
+    }
+
+    /** A 9 x 8 px fill marker centred on (x, y): pointing up for a buy, down for a sale. */
+    public static java.awt.Polygon fillTriangle(int x, int y, boolean up) {
+        return up
+            ? new java.awt.Polygon(new int[]{x - 4, x + 4, x}, new int[]{y + 3, y + 3, y - 4}, 3)
+            : new java.awt.Polygon(new int[]{x - 4, x + 4, x}, new int[]{y - 3, y - 3, y + 4}, 3);
     }
 
     /**

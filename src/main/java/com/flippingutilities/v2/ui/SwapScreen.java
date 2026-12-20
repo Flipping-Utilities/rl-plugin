@@ -47,10 +47,10 @@ public class SwapScreen extends Screen
 		body.add(introBox);
 
 		Stack flip = new Stack(0);
-		flip.add(new Txt().segs(Seg.of("flip", Theme.kind(HistoryKind.FLIP), Theme.bold()), Seg.of("  with earlier buy", Theme.TEXT)));
+		flip.add(new Txt().segs(Seg.of("Flip", Theme.TEXT, Theme.bold()), Seg.of(" with the earlier buy", Theme.LIGHT)));
 		flip.add(flipSub);
 		Stack reverse = new Stack(2);
-		reverse.add(new Txt().segs(Seg.of("reverse", Theme.kind(HistoryKind.REVERSE), Theme.bold()), Seg.of("  with later buy", Theme.TEXT)));
+		reverse.add(new Txt().segs(Seg.of("Reverse", Theme.TEXT, Theme.bold()), Seg.of(" with the later buy", Theme.LIGHT)));
 		reverse.add(laterBuy);
 		reverse.add(displaced);
 		options.add(new RadioCard(flip, () -> !wantReverse, () -> choose(false)));

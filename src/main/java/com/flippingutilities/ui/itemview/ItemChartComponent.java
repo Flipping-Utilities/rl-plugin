@@ -40,10 +40,10 @@ public final class ItemChartComponent extends JComponent {
     private TimeseriesPoint hovered;
     private int hoverX;
     private Runnable onRetry = () -> { };
-    public static final Color BREAK_EVEN = new Color(0xf0, 0xcf, 0x7b);
-    /** Your fills, as TimeSeriesChart draws them (the legend repeats these). */
-    public static final Color BUY_DOT = new Color(0x2E, 0xC0, 0x3C);
-    public static final Color SELL_DOT = new Color(0xFF, 0x98, 0x1F);
+    public static final Color BREAK_EVEN = CustomColors.CHART_BREAK_EVEN;
+    /** Your fills, as TimeSeriesChart draws them (the legend repeats these): one neutral colour, the shape tells the side. */
+    public static final Color BUY_DOT = CustomColors.CHART_FILL_MARK;
+    public static final Color SELL_DOT = CustomColors.CHART_FILL_MARK;
     private long breakEven;
     private java.util.List<TimeSeriesChart.FillDot> fills = java.util.Collections.emptyList();
 

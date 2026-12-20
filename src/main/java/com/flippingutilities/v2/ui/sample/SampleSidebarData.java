@@ -546,9 +546,11 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		}
 		List<SlotRow> slots = new ArrayList<>();
 		slots.add(slot(0, SlotState.COMPETITIVE, false, AGS, 1, 3, 15_200_000, 0, 612_000L, nowMs - 4 * 60_000));
-		slots.add(slot(1, SlotState.OUTBID, true, TBOW, 0, 1, 1_468_000_000, 1_200_000, 9_100_000L, nowMs - 22 * 60_000));
+		// the same states as the in-game fixture (W11Fixtures): the bow is an idle buy, the whip an outbid sell, so the
+		// sidebar row and the slot overlay / tooltip never disagree about one offer
+		slots.add(slot(1, SlotState.IDLE, true, TBOW, 0, 1, 1_476_000_000, 0, -3_800_000L, nowMs - 22 * 60_000));
 		slots.add(slot(2, SlotState.DONE, true, SCALES, 20_000, 20_000, 148, 0, null, nowMs - 20_000));
-		slots.add(slot(3, SlotState.IDLE, false, WHIP, 2, 5, 1_840_000, 0, 84_000L, nowMs - 47 * 60_000));
+		slots.add(slot(3, SlotState.OUTBID, false, WHIP, 2, 5, 1_742_000, 12_000, 84_000L, nowMs - 47 * 60_000));
 		slots.add(slot(4, SlotState.COMPETITIVE, true, NATURE, 8_400, 18_000, 117, 0, 50_000L, nowMs - 60_000));
 		slots.add(slot(5, SlotState.COMPETITIVE, true, RAPIER, 0, 2, 26_400_000, 0, 580_000L, nowMs - 9 * 60_000));
 		slots.add(SlotRow.empty(6));
@@ -638,7 +640,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 					r.getConfidence() == Confidence.MAYBE));
 				choices.add(new UnresolvedChoice("account", "From another account…", null, true, false));
 				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Leave unresolved", "stays out of profit; won't ask again", false, false));
+				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
 			}
 			else if (r.getKind() == UnresolvedKind.MADE_FROM_PARTS)
 			{
@@ -646,14 +648,14 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 					+ r.getGuess() + ") the same day.";
 				choices.add(new UnresolvedChoice("recipe", "Made from " + r.getGuess(), "profit " + UiFormat.signedGp(r.getGuessEffect()), false, true));
 				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Leave unresolved", "stays out of profit; won't ask again", false, false));
+				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
 			}
 			else
 			{
 				saw = "No buy on this account. Pak hem bought 2 Abyssal whip 2d ago and hasn't sold them.";
 				choices.add(new UnresolvedChoice("account", "Bought on Pak hem", "profit +40K · Pak hem's whips: 2 -> 0", false, true));
 				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Leave unresolved", "stays out of profit; won't ask again", false, false));
+				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
 			}
 			return new UnresolvedDetail(r, i + 1, unresolved.size(), sale, saw, choices);
 		}

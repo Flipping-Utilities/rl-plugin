@@ -37,7 +37,10 @@ public class RadioCard extends JComponent
 			@Override
 			public void mouseReleased(MouseEvent e)
 			{
-				onSelect.run();
+				if (isEnabled())
+				{
+					onSelect.run();
+				}
 			}
 		});
 		addKeyListener(new KeyAdapter()
@@ -45,12 +48,22 @@ public class RadioCard extends JComponent
 			@Override
 			public void keyPressed(KeyEvent e)
 			{
-				if (e.getKeyCode() == KeyEvent.VK_SPACE || e.getKeyCode() == KeyEvent.VK_ENTER)
+				if (isEnabled() && (e.getKeyCode() == KeyEvent.VK_SPACE || e.getKeyCode() == KeyEvent.VK_ENTER))
 				{
 					onSelect.run();
 				}
 			}
 		});
+	}
+
+	/** A disabled choice keeps its place in the list (faint ring, no hand cursor) and its content says why. */
+	@Override
+	public void setEnabled(boolean enabled)
+	{
+		super.setEnabled(enabled);
+		setFocusable(enabled);
+		setCursor(Cursor.getPredefinedCursor(enabled ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
+		repaint();
 	}
 
 	public boolean isSelected()
@@ -65,7 +78,7 @@ public class RadioCard extends JComponent
 		try
 		{
 			Theme.hints(g);
-			boolean on = isSelected();
+			boolean on = isEnabled() && isSelected();
 			g.setColor(Theme.CARD);
 			g.fillRect(0, 0, getWidth(), getHeight());
 			if (on || isFocusOwner())
@@ -75,7 +88,7 @@ public class RadioCard extends JComponent
 			}
 			g.setColor(DOT_BG);
 			g.fillOval(6, 6, 11, 11);
-			g.setColor(DOT_EDGE);
+			g.setColor(isEnabled() ? DOT_EDGE : Theme.FAINT);
 			g.drawOval(6, 6, 11, 11);
 			if (on)
 			{

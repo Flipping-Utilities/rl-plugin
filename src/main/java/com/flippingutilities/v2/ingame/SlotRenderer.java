@@ -22,12 +22,13 @@ public final class SlotRenderer
 {
 	/*
 	 * The sidebar's colour roles on the game: green / red only for money (the footer's profit), amber for "needs a
-	 * look" (outbid, idle), blue for information (done: collect), grey-white for the fine state (best price).
+	 * look" (outbid, idle), white for done (collect: a finished state, shown by the filled-dot glyph), a calmer grey
+	 * for the fine state (best price). Blue is left to information and links.
 	 */
-	public static final Color COMPETITIVE = new Color(0xD8, 0xD8, 0xD8);
+	public static final Color COMPETITIVE = new Color(0xB4, 0xB4, 0xB4);
 	public static final Color OUTBID = new Color(0xFF, 0x98, 0x1F);
 	public static final Color IDLE = new Color(0xF0, 0xC8, 0x40);
-	public static final Color DONE = new Color(0x30, 0xA0, 0xE8);
+	public static final Color DONE = new Color(0xFF, 0xFF, 0xFF);
 	static final Color UNKNOWN = new Color(0x90, 0x90, 0x90);
 	static final Color FOOTER_BG = new Color(0, 0, 0, 150);
 	static final int GLYPH = 13;

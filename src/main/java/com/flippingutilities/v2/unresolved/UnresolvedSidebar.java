@@ -1060,7 +1060,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			{
 				return "Used " + l.substring("It was my ".length());
 			}
-			if (l.startsWith("Leave unresolved") || l.startsWith("It was a regular flip") || l.startsWith("Keep it as Flip stock"))
+			if (l.startsWith("Don't count it") || l.startsWith("Leave unresolved") || l.startsWith("It was a regular flip") || l.startsWith("Keep it as Flip stock"))
 			{
 				return "Won't ask again";
 			}

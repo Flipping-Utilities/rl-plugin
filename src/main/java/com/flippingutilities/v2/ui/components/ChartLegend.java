@@ -21,7 +21,9 @@ public class ChartLegend extends JComponent
 {
 	public enum Mark
 	{
-		LINE, DASH, DOT
+		LINE, DASH, DOT,
+		/** Your buys / sells: the chart's neutral triangles (the shape is the side). */
+		TRI_UP, TRI_DOWN
 	}
 
 	private static final class Entry
@@ -111,11 +113,16 @@ public class ChartLegend extends JComponent
 			FontMetrics fm = g.getFontMetrics(getFont());
 			int lh = lineHeight();
 			int y = 1;
+			// a fixed two-column grid: every entry starts at a column edge, so nothing wraps unevenly or touches the
+			// right edge at 225 px
+			int col = Math.max(1, (getWidth() - 2) / 2);
 			for (List<Entry> r : rows)
 			{
 				int x = 1;
+				int index = 0;
 				for (Entry e : r)
 				{
+					x = 1 + (index++ % 2) * col;
 					int mid = y + lh / 2;
 					g.setColor(e.color);
 					switch (e.mark)
@@ -128,6 +135,15 @@ public class ChartLegend extends JComponent
 							g.setStroke(new BasicStroke(1.3f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10, new float[]{2, 3}, 0));
 							g.drawLine(x, mid, x + 10, mid);
 							break;
+						case TRI_UP:
+						case TRI_DOWN:
+						{
+							java.awt.Polygon tri = com.flippingutilities.ui.widgets.TimeSeriesChart.fillTriangle(x + 5, mid, e.mark == Mark.TRI_UP);
+							g.fillPolygon(tri);
+							g.setColor(Color.BLACK);
+							g.drawPolygon(tri);
+							break;
+						}
 						default:
 							g.setColor(Color.BLACK);
 							g.fillOval(x + 1, mid - 4, 8, 8);

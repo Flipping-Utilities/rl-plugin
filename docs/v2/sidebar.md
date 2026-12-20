@@ -132,11 +132,14 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
     re-matches, so a separate pin adds nothing.
   - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
-- **Unresolved rows.** Item icon, then name and amount sold, the guess with its profit change, a neutral confidence
-  chip with a 3-dot meter (●●● sure, ●●○ likely, ●○○ maybe), and one action row along the bottom of every card:
-  "Use guess" (primary) + "Other…" (opens the sale to pick another answer, or leave it out of profit), each half the
-  width and 24 px high, or "Answer…" in the same first slot on a card without a guess. Changed after the iteration-2
-  review (✓/✕ were ambiguous, small and moved between cards).
+- **Unresolved rows.** Three short lines: item icon, name and amount sold; the guess with its profit change; then the
+  neutral confidence chip (●●● sure, ●●○ likely, ●○○ maybe) with one compact outlined "Use" button and a chevron on
+  the right. A card without a guess says "No guess yet" with an outlined "Answer…" in the same place. The whole card
+  opens the sale (pick another answer, or don't count it). Only the bulk "Accept N sure guesses" is a filled primary.
+  A group shows its 3 biggest sales, then "Show N more (gp)" (a group of 4 shows all 4). The detail has ‹ › around
+  "3 of 11" to step through the list in its order without going back; "What we saw" leads with its first sentence and
+  folds the rest under "Why we ask". Changed after the iteration-3 review (a full-width primary per card made 10+
+  equal buttons and about 1,470 px of scroll for 11 sales).
 - **Slot rows.** No legend and no B/S chip: the sub-line says the side and the state in words ("Sell · outbid by
   1.20M", "Buy · done 50/50", "Sell · idle 47m · 2/5", "Buy · best price · 1/3"), with a shorter form at 225 px; the
   shape repeats the state for scanning, the tooltip has the price. Before the first offer, the stat strip shows "—"
@@ -158,8 +161,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   history, long name, data that stops early). Layout: header ("Members · limit 8", or "limit 3/8 · resets 2h14"
   while a window runs), "Market" with the 2×2 grid (Buy / Sell / Margin / Vol; Buy = what you pay) and "Market
   details ›", the 1d / 1w / 1m / 1y range, the chart, its legend and the price source, then "Your history".
-  - The chart uses W11's reference line and fill dots: green for buys, orange for sells, matching the in-game chart.
-    A legend names the lines (sell price / buy price, as in the Market grid), the break-even line and your buys /
+  - The chart uses the chart series colours below, the same as the in-game chart. A fixed two-column legend names the lines (sell price / buy price, as in the Market grid), the break-even line and your buys /
     sells (only the marks on screen). The volume band says "vol" in the axis column and its busiest bar's trades per
     bar time ("max 161 / 3h"). Stretches with no price data are hatched and labelled "no data". The hover says
     "no trade" instead of "-".
@@ -176,13 +178,35 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   | `GAIN` / `LOSS` | green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
   | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
   | `WARN` | amber | needs a look: outbid, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
-  | `INFO` | blue | information and links: done (collect), "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings |
-  | `NEUTRAL` | grey | best price, confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
+  | `INFO` | blue | information and links: "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings, states |
+  | `NEUTRAL` | grey / white | best price (grey check), done: collect (white filled-dot check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
 
   Consequences: a card is never tinted by its money (the item page's Holding card is neutral, only its P/L number is
-  coloured); before → after previews are plain text with the changed value bold; the profit bars are three shades of
-  the gain green (flips, recipes, investments) with losses red; toasts are neutral; the watchlist star is neutral.
-  Changed after the iteration-2 review (gold, blue, green and red each carried 3-5 meanings).
+  coloured); before → after previews are plain text with the changed value bold; the profit bars are one gain green
+  told apart by pattern (flips solid, recipes hatched, investments outlined) with losses red, and today's bar has a
+  grey frame (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
+  blue. Changed after the iteration-2 and iteration-3 reviews (gold, blue, green and red each carried 3-5 meanings).
+
+  **Chart series** (item chart, in-game offer chart, classic sidebar chart; `CustomColors.CHART_*`): chart-only hues
+  that never borrow a role.
+
+  | Series | Colour | Mark |
+  |---|---|---|
+  | sell price (instant buy, the high line) | light grey-white #dcdcdc | solid line |
+  | buy price (instant sell, the low line) | violet #a98bff | solid line |
+  | break-even | pink #ff8fc8 | dashed line |
+  | your average cost (in-game) | warm grey | dashed line |
+  | your offer (in-game) | cyan | dashed line |
+  | you bought / you sold | white with a black outline | ▲ / ▼ triangle (the shape is the side) |
+  | volume | grey (buys) / violet (sells), translucent | bars |
+
+  Green and red stay for money, orange for the selection and amber for warnings, so a price line can't read as a
+  gain, a loss or "selected". Changed after the iteration-3 review (green/red price lines and orange "you sold" dots).
+- **Disabled controls.** A disabled button has no fill, a faint outline and faint text, whatever its style, with the
+  reason next to it or in its tooltip; a primary is disabled until its choice is made (Move to… Apply). An option
+  that isn't offered stays in its radio list as a disabled radio with its reason ("Used up (not offered)").
+- **One name for the old system: "1.x".** The 1.x file, 1.x history, "marked 1.x"; "classic sidebar" only names the
+  1.x layout of the sidebar.
 - **Secondary text.** `Theme.MUTED` / `DIM` / `LABEL` are #b0b0b0 (about 7:1 on `BG` and `CARD`). Row sub-lines use
   the regular font when they fit (`ItemRow.setSub(full, shorter)` tries a shorter form first) and fall back to the
   small font; metadata lines hold at most three items, the rest goes to the tooltip.

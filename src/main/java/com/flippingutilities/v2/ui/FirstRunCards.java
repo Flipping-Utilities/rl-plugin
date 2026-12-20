@@ -36,7 +36,7 @@ final class FirstRunCards
 	private final WrapText setupText = WrapText.small("", Theme.TEXT);
 	private final JPanelHolder setupButtons = new JPanelHolder();
 	private FirstRunState.Setup currentSetup;
-	final WrapText bannerNote = WrapText.small("Until you confirm, your old file keeps being updated, so going back to 1.x loses nothing.", Theme.DIM);
+	final WrapText bannerNote = WrapText.small("Until you confirm, your 1.x file keeps being updated, so going back to 1.x loses nothing.", Theme.DIM);
 	private final Txt delta = Txt.small("", Theme.TEXT);
 	private final WrapText why = WrapText.small("Each sale's profit is fixed when it happens, using the buys before it. "
 		+ "1.x re-matched buys and sells for every period you picked, so the same flip could show different profit. "
@@ -110,7 +110,7 @@ final class FirstRunCards
 			if (x.isFailed())
 			{
 				setupTitle.text("Couldn't finish", Theme.WARN);
-				setupText.rich("Your stats stay on v1 and nothing is lost.");
+				setupText.rich("Your stats stay on 1.x and nothing is lost.");
 				setupButtons.panel.add(FlatButton.link("Retry", () -> ctl.act(() -> ctl.sources().getMigration().retry(ctl.scope()))));
 				setupButtons.panel.add(FlatButton.link("Copy details", () -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
 					.setContents(new java.awt.datatransfer.StringSelection(x.getDetails() == null ? String.valueOf(x.getError()) : x.getDetails()), null)));
@@ -119,7 +119,7 @@ final class FirstRunCards
 			{
 				setupTitle.text("New ledger ready", Theme.WARN);
 				setupText.rich(x.getDisplayName() + ": " + UiFormat.qty(x.getOrders()) + " offers"
-					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ". Stats below are still v1.");
+					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ". Stats below are still 1.x.");
 				setupButtons.panel.add(FlatButton.link("Set up", nav::openMigration));
 				setupButtons.panel.add(FlatButton.link("Later", () ->
 				{

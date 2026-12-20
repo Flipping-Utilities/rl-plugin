@@ -100,8 +100,37 @@ public class WrapText extends JComponent
 			lines = Math.max(1, layout(width).size());
 			laidOutWidth = width;
 		}
-		FontMetrics fm = getFontMetrics(getFont());
-		return new Dimension(0, lines * (fm.getAscent() + fm.getDescent() + lineGap));
+		return new Dimension(0, lines * (ascent() + descent() + lineGap));
+	}
+
+	/**
+	 * The tallest ascent of the base font and every segment font: a bold or regular-size segment ("1.87B" in a
+	 * small-font banner) is taller than the base font, and measuring only the base font cut its top off.
+	 */
+	private int ascent()
+	{
+		int a = getFontMetrics(getFont()).getAscent();
+		for (Seg s : segs)
+		{
+			if (s.getFont() != null)
+			{
+				a = Math.max(a, getFontMetrics(s.getFont()).getAscent());
+			}
+		}
+		return a;
+	}
+
+	private int descent()
+	{
+		int d = getFontMetrics(getFont()).getDescent();
+		for (Seg s : segs)
+		{
+			if (s.getFont() != null)
+			{
+				d = Math.max(d, getFontMetrics(s.getFont()).getDescent());
+			}
+		}
+		return d;
 	}
 
 	@Override
@@ -195,8 +224,8 @@ public class WrapText extends JComponent
 		try
 		{
 			Theme.hints(g);
-			FontMetrics fm = g.getFontMetrics(getFont());
-			int lineH = fm.getAscent() + fm.getDescent() + lineGap;
+			int ascent = ascent();
+			int lineH = ascent + descent() + lineGap;
 			int y = 0;
 			boolean first = true;
 			for (List<Seg> line : layout(getWidth()))
@@ -207,7 +236,7 @@ public class WrapText extends JComponent
 					g.setColor(getForeground());
 					g.fillOval(2, y + lineH / 2 - 2, 4, 4);
 				}
-				int baseline = y + fm.getAscent();
+				int baseline = y + ascent;
 				for (Seg s : line)
 				{
 					x = Seg.paint(g, s.getText(), s.fontOr(getFont()), s.getColor(), s.isStrike(), x, baseline);

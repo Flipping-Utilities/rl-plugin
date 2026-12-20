@@ -356,6 +356,8 @@ public class HoldingsScreen extends Screen
 		private final WrapText goneText = WrapText.small("", Theme.TEXT);
 		private final FlatButton goneLoss = new FlatButton("Count as a loss", FlatButton.Style.WARN);
 		private final JPanel actionButtons;
+		/** Disabled (outlined, faint) until a destination is picked: a primary is never live before a valid choice. */
+		private final FlatButton moveApply = FlatButton.primary("Apply", this::applyMove);
 		private HoldingRow row;
 		private MoveTarget moveTo;
 		private long moveQty;
@@ -403,7 +405,8 @@ public class HoldingsScreen extends Screen
 			movePanel.add(future);
 			movePanel.add(new com.flippingutilities.v2.ui.components.SectionHeader("What changes"));
 			movePanel.add(movePreview);
-			movePanel.add(Ui.buttons(FlatButton.primary("Apply", this::applyMove), FlatButton.ghost("Cancel", HoldingsScreen.this::closeMove)));
+			moveApply.setToolTipText("Pick where it belongs first");
+			movePanel.add(Ui.buttons(moveApply, FlatButton.ghost("Cancel", HoldingsScreen.this::closeMove)));
 
 			gonePanel.add(goneText);
 			goneLoss.onClick(() -> gone(WriteoffMode.LOSS));
@@ -506,6 +509,8 @@ public class HoldingsScreen extends Screen
 		{
 			moveOptions.removeAll();
 			moveTo = null;
+			moveApply.setEnabled(false);
+			moveApply.setToolTipText("Pick where it belongs first");
 			for (MoveTarget t : MoveTarget.values())
 			{
 				if (t == row.getType())
@@ -519,6 +524,8 @@ public class HoldingsScreen extends Screen
 				RadioCard option = new RadioCard(text, () -> moveTo == t, () ->
 				{
 					moveTo = t;
+					moveApply.setEnabled(true);
+					moveApply.setToolTipText(null);
 					moveOptions.repaint();
 					loadPreview();
 				});
@@ -526,7 +533,7 @@ public class HoldingsScreen extends Screen
 				moveOptions.add(option);
 			}
 			moveFrom.rich("Now in " + row.getType().label + ": " + UiFormat.qty(row.getQty()) + " @ " + UiFormat.price(row.avgCost())
-				+ ". Pick where it belongs; the change shows before you apply it, and Undo takes it back.");
+				+ ". Undo takes a move back.");
 			setQty(row.getQty());
 			movePreview.removeAll();
 			movePreview.add(WrapText.small("Pick a place above to see what changes.", Theme.DIM));

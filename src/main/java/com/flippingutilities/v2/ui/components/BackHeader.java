@@ -36,7 +36,65 @@ public class BackHeader extends JPanel
 		title.text(text);
 		add(back, BorderLayout.WEST);
 		add(title, BorderLayout.CENTER);
-		add(right, BorderLayout.EAST);
+		east.setOpaque(false);
+		east.add(right);
+		add(east, BorderLayout.EAST);
+	}
+
+	private final JPanel east = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 2, 0));
+	private JLabel prev;
+	private JLabel next;
+
+	/**
+	 * "‹ 3 of 11 ›": arrows either side of the right text that step through a queue. Call once to add the arrows,
+	 * then {@link #setPager} as the position changes.
+	 */
+	public BackHeader pager(Runnable onPrev, Runnable onNext)
+	{
+		prev = arrow(Glyph.BACK, "Previous", onPrev);
+		next = arrow(Glyph.CHEVRON_RIGHT, "Next", onNext);
+		east.removeAll();
+		east.add(prev);
+		east.add(right);
+		east.add(next);
+		return this;
+	}
+
+	private JLabel arrow(Glyph g, String tip, Runnable action)
+	{
+		JLabel l = new JLabel(g.icon(10, Theme.TEXT));
+		l.setDisabledIcon(g.icon(10, Theme.FAINT));
+		l.setPreferredSize(new Dimension(16, 22));
+		l.setHorizontalAlignment(JLabel.CENTER);
+		l.setToolTipText(tip);
+		l.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		l.addMouseListener(new MouseAdapter()
+		{
+			@Override
+			public void mouseReleased(MouseEvent e)
+			{
+				if (l.isEnabled())
+				{
+					action.run();
+				}
+			}
+		});
+		return l;
+	}
+
+	/** Shows or hides the arrows; each is enabled only when there is somewhere to go. */
+	public void setPager(boolean visible, boolean hasPrev, boolean hasNext)
+	{
+		if (prev == null)
+		{
+			return;
+		}
+		prev.setVisible(visible);
+		next.setVisible(visible);
+		prev.setEnabled(hasPrev);
+		next.setEnabled(hasNext);
+		prev.setCursor(Cursor.getPredefinedCursor(hasPrev ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
+		next.setCursor(Cursor.getPredefinedCursor(hasNext ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
 	}
 
 	public void setTitle(String text)

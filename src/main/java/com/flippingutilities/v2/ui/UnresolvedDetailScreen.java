@@ -34,6 +34,9 @@ public class UnresolvedDetailScreen extends Screen
 	private final Txt name = Txt.regular("", Theme.TEXT);
 	private final Txt saleLine = Txt.small("", Theme.DIM);
 	private final WrapText saw = WrapText.small("", Theme.TEXT);
+	/** The rest of "What we saw" after its first sentence, folded: lead with one line, the detail is one click away. */
+	private final WrapText sawMore = WrapText.small("", Theme.LIGHT);
+	private final com.flippingutilities.v2.ui.components.Disclosure sawMoreBox = new com.flippingutilities.v2.ui.components.Disclosure("Why we ask", sawMore);
 	private final Stack choices = new Stack(Theme.GAP);
 	private final JTextField input = new JTextField();
 	private final Stack preview = Ui.card(Theme.CARD, null, 4, 6);
@@ -53,11 +56,13 @@ public class UnresolvedDetailScreen extends Screen
 	private String key;
 	private UnresolvedDetail detail;
 	private UnresolvedChoice selected;
+	/** The keys in the order the Unresolved list shows them, for ‹ ›; empty until loaded. */
+	private List<String> order = java.util.Collections.emptyList();
 
 	public UnresolvedDetailScreen(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
-		header = new BackHeader("", nav::back);
+		header = new BackHeader("", nav::back).pager(() -> step(-1), () -> step(1));
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
 		add(header, BorderLayout.NORTH);
 		icon.setPreferredSize(new Dimension(32, 30));
@@ -66,6 +71,7 @@ public class UnresolvedDetailScreen extends Screen
 		Stack sawCard = Ui.card(Theme.CARD, null, 5, 6);
 		sawCard.add(Txt.small("What we saw", Theme.LABEL));
 		sawCard.add(saw);
+		sawCard.add(sawMoreBox);
 		body.add(sawCard);
 		body.add(choices);
 		input.setFont(Theme.small());
@@ -107,6 +113,41 @@ public class UnresolvedDetailScreen extends Screen
 		}
 		String k = key;
 		ctl.load("unresolvedDetail", () -> ctl.sources().getUnresolved().detail(ctl.scope(), k), this::bind);
+		ctl.load("unresolvedOrder", () -> ctl.sources().getUnresolved().unresolved(ctl.scope()), s ->
+		{
+			order = UnresolvedScreen.order(s.getRows());
+			updatePager();
+		});
+	}
+
+	/** ‹ / ›: the previous or next sale in the list's order, without going back to the list. */
+	private void step(int by)
+	{
+		int i = order.indexOf(key);
+		if (i < 0 || i + by < 0 || i + by >= order.size())
+		{
+			return;
+		}
+		show(order.get(i + by));
+	}
+
+	/** "3 of 11" in the list's order when this sale is in the list (else the service's count), with the arrows. */
+	private void updatePager()
+	{
+		if (detail == null)
+		{
+			header.setPager(false, false, false);
+			return;
+		}
+		int i = order.indexOf(key);
+		if (i < 0)
+		{
+			header.setRight(detail.getIndex() + " of " + detail.getTotal());
+			header.setPager(false, false, false);
+			return;
+		}
+		header.setRight((i + 1) + " of " + order.size());
+		header.setPager(true, i > 0, i < order.size() - 1);
 	}
 
 	void bind(UnresolvedDetail d)
@@ -125,6 +166,7 @@ public class UnresolvedDetailScreen extends Screen
 		{
 			header.setTitle("Unresolved");
 			header.setRight(null);
+			header.setPager(false, false, false);
 			body.revalidate();
 			return;
 		}
@@ -132,13 +174,18 @@ public class UnresolvedDetailScreen extends Screen
 		ruleBox.setVisible(false);
 		header.setTitle(d.getRow().getKind().label);
 		header.setRight(d.getIndex() + " of " + d.getTotal());
+		updatePager();
 		if (ctl.sources().getIcons() != null)
 		{
 			ctl.sources().getIcons().apply(d.getRow().getItemId(), icon);
 		}
 		name.text(d.getRow().getItemName());
 		saleLine.text(d.getSaleLine());
-		saw.rich(d.getWhatWeSaw());
+		String[] parts = splitSaw(d.getWhatWeSaw());
+		saw.rich(parts[0]);
+		sawMore.rich(parts[1]);
+		sawMoreBox.setVisible(!parts[1].isEmpty());
+		sawMoreBox.setOpen(false);
 		choices.removeAll();
 		if (selected == null || d.getChoices().stream().noneMatch(c -> c.getId().equals(selected.getId())))
 		{
@@ -152,6 +199,29 @@ public class UnresolvedDetailScreen extends Screen
 		onSelect();
 		body.revalidate();
 		body.repaint();
+	}
+
+	/**
+	 * "What we saw" as a lead sentence and the rest: the first sentence (up to ". " outside a number) when what follows
+	 * is long enough to be worth folding (more than one short sentence); else all of it and nothing folded.
+	 */
+	static String[] splitSaw(String text)
+	{
+		if (text == null)
+		{
+			return new String[]{"", ""};
+		}
+		java.util.regex.Matcher m = java.util.regex.Pattern.compile("[.!?] (?=[A-Z(])").matcher(text);
+		if (m.find())
+		{
+			String lead = text.substring(0, m.start() + 1);
+			String rest = text.substring(m.end()).trim();
+			if (rest.length() > 60)
+			{
+				return new String[]{lead, rest};
+			}
+		}
+		return new String[]{text, ""};
 	}
 
 	private void onSelect()

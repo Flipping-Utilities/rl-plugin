@@ -869,9 +869,9 @@ public final class Detectors
 			ranges, WriteoffMode.LOSS, "gone", costKnown ? -cost : null, null, null));
 		// bought before 2.0 and sold or used where the plugin didn't see it (a recipe it never recorded, another client):
 		// closed with no profit change, dated like used up
-		choices.add(writeoffChoice(Det.OUTSIDE, "Sold or used elsewhere: just close it", "no profit change", account, item, lots,
+		choices.add(writeoffChoice(Det.OUTSIDE, "Sold or used elsewhere", "closed, no profit change", account, item, lots,
 			ranges, WriteoffMode.CLOSE, Det.OUTSIDE, dated ? usedAt : null, 0L, null, null));
-		choices.add(writeoffChoice("gone-close", "Mark as gone: just close it", "no profit change", account, item, lots, ranges,
+		choices.add(writeoffChoice("gone-close", "Mark as gone: no loss", "dropped or lost; no profit change", account, item, lots, ranges,
 			WriteoffMode.CLOSE, "gone", 0L, null, null));
 		choices.add(Choice.builder().id(Choice.LEAVE).label("Keep it as Flip stock").effect("won't ask again for these")
 			.account(account).items(new int[]{item})
@@ -963,7 +963,7 @@ public final class Detectors
 
 	private Choice leave(String account, int item, String det)
 	{
-		return Choice.builder().id(Choice.LEAVE).label("Leave unresolved").effect("stays out of profit; won't ask again")
+		return Choice.builder().id(Choice.LEAVE).label("Don't count it").effect("stays out of profit; no more questions")
 			.account(account).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(det).build()).dismiss(true).build())
 			.ruleText("Leave " + names.apply(item) + " sales like this unresolved").build();

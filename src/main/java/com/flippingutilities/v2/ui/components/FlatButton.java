@@ -24,6 +24,8 @@ public class FlatButton extends JComponent
 		PRIMARY,
 		NORMAL,
 		GHOST,
+		/** A compact secondary action inside a card: no fill, a visible grey outline, bright text. */
+		OUTLINE,
 		WARN,
 		LINK
 	}
@@ -106,6 +108,11 @@ public class FlatButton extends JComponent
 	public static FlatButton ghost(String text, Runnable action)
 	{
 		return new FlatButton(text, Style.GHOST).onClick(action);
+	}
+
+	public static FlatButton outline(String text, Runnable action)
+	{
+		return new FlatButton(text, Style.OUTLINE).onClick(action);
 	}
 
 	public static FlatButton normal(String text, Runnable action)
@@ -223,11 +230,22 @@ public class FlatButton extends JComponent
 						edge = Theme.GHOST_EDGE;
 						fg = Theme.LIGHT;
 						break;
+					case OUTLINE:
+						bg = null;
+						edge = Theme.CHIP_EDGE;
+						fg = Theme.TEXT;
+						break;
 					default:
 						bg = Theme.CARD2;
 						edge = Theme.EDGE;
 						fg = Theme.TEXT;
 						break;
+				}
+				if (!isEnabled())
+				{
+					// disabled never looks pressable: no fill, a faint outline and faint text, whatever the style
+					bg = null;
+					edge = Theme.GHOST_EDGE;
 				}
 				if (hover && isEnabled())
 				{

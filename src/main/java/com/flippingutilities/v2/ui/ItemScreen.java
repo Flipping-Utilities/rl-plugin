@@ -331,6 +331,8 @@ public class ItemScreen extends Screen
 		legend.clear().row()
 			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY, "sell price")
 			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL, "buy price");
+		// a fixed 2-column grid: the two price lines, then break-even, then your buys / sells (only what is drawn)
+		legend.row();
 		if (chart.hasBreakEven())
 		{
 			legend.add(ChartLegend.Mark.DASH, ItemChartComponent.BREAK_EVEN, "break-even");
@@ -338,11 +340,11 @@ public class ItemScreen extends Screen
 		legend.row();
 		if (fills[0])
 		{
-			legend.add(ChartLegend.Mark.DOT, ItemChartComponent.BUY_DOT, "you bought");
+			legend.add(ChartLegend.Mark.TRI_UP, ItemChartComponent.BUY_DOT, "you bought");
 		}
 		if (fills[1])
 		{
-			legend.add(ChartLegend.Mark.DOT, ItemChartComponent.SELL_DOT, "you sold");
+			legend.add(ChartLegend.Mark.TRI_DOWN, ItemChartComponent.SELL_DOT, "you sold");
 		}
 		legend.commit();
 	}

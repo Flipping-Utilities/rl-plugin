@@ -55,6 +55,8 @@ final class DataUi
 	static final Color BANNER_EDGE = new Color(0x6b, 0x5a, 0x2c);
 	static final Color INFO_BG = new Color(0x1e, 0x27, 0x33);
 	static final Color INFO_EDGE = new Color(0x35, 0x54, 0x6a);
+	/** Disabled controls only (about 3:1, below the text greys): a disabled button never looks pressable. */
+	static final Color DISABLED = new Color(0x6e, 0x6e, 0x6e);
 	static final Color TOAST_BG = new Color(0x30, 0x30, 0x30);
 	static final int PAD = 6;
 	static final int WIDTH = 225;
@@ -417,7 +419,7 @@ final class DataUi
 			if (style == Style.LINK)
 			{
 				// links are light, underlined text (one link style everywhere); orange stays for the selection
-				fg = !on ? DIM : hover ? new Color(0xb0, 0xd0, 0xff) : BLUE;
+				fg = !on ? DISABLED : hover ? new Color(0xb0, 0xd0, 0xff) : BLUE;
 			}
 			else
 			{
@@ -443,8 +445,8 @@ final class DataUi
 				if (!on)
 				{
 					bg = CARD;
-					edge = RULE; // disabled looks disabled, even for a destructive button
-					fg = DIM;
+					edge = RULE; // disabled looks disabled, even for a destructive button: no fill, faint text
+					fg = DISABLED;
 				}
 				else if (hover)
 				{

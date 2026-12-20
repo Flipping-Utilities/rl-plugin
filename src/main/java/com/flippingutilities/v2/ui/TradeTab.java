@@ -157,10 +157,12 @@ public class TradeTab extends Screen
 				tip = side + " · outbid by " + UiFormat.exact(s.getOutbidBy()) + " gp: the wiki price moved past your offer · " + qty;
 				break;
 			case DONE:
+				// done is a finished state, not information: bright white with the filled-dot check (blue stays for
+				// links and info; green stays for money)
 				glyph = Glyph.DONE;
-				color = Theme.INFO;
-				sub = sideAnd(side, Seg.of("done " + qty, Theme.INFO));
-				subShort = sideAnd(side, Seg.of("done: collect", Theme.INFO));
+				color = Theme.TEXT;
+				sub = sideAnd(side, Seg.of("done " + qty, Theme.TEXT, Theme.small()));
+				subShort = sideAnd(side, Seg.of("done: collect", Theme.TEXT));
 				tip = side + " · done: collect it from the GE";
 				break;
 			case IDLE:
