@@ -26,6 +26,7 @@
 
 package com.flippingutilities.db;
 
+import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.uiutilities.TimeFormatters;
@@ -44,8 +45,12 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.StandardCopyOption;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -254,7 +259,9 @@ public class TradePersister
 	}
 
 	/**
-	 * Stores trades in the plugin data directory as {account's display name}.json.
+	 * Stores trades in the plugin data directory as {account's display name}.json: a temporary file, flushed to disk, then
+	 * an atomic replace, so a crash or a power loss leaves the old file or the new one. The temporary file never stays
+	 * behind after a failure.
 	 *
 	 * @param displayName display name of the account the data is associated with
 	 * @param data        the trades and last offers of that account
@@ -262,26 +269,49 @@ public class TradePersister
 	 */
 	public void writeToFile(String displayName, Object data) throws IOException {
 		log.debug("Writing to file for {}", displayName);
+		writeAtomically(displayName, channel -> {
+			// not closed here: closing the stream would close the channel before it is flushed to disk
+			Writer writer = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(channel), StandardCharsets.UTF_8));
+			JsonWriter jsonWriter = new JsonWriter(writer);
+			writeGson.toJson(data, data.getClass(), jsonWriter);
+			jsonWriter.flush();
+		});
+	}
+
+	/**
+	 * A copy of {@code data} holding exactly what {@link #writeToFile} writes of it (written to json and read back). For
+	 * the small parts of an account that have no faithful copy method; taken on the thread that owns the data, written
+	 * later on another thread.
+	 */
+	public <T> T copyViaJson(T data, Type type) {
+		return data == null ? null : writeGson.fromJson(writeGson.toJsonTree(data, type), type);
+	}
+
+	private interface ChannelWrite {
+		void write(FileChannel channel) throws IOException;
+	}
+
+	private void writeAtomically(String displayName, ChannelWrite body) throws IOException {
 		Filepath accountFile = directory.joinSegment(displayName + ".json");
 		Filepath tempFile = directory.joinSegment(displayName + ".json.tmp");
-		
-		try (BufferedWriter bufferedWriter = tempFile.openBufferedWriter();
-			JsonWriter jsonWriter = new JsonWriter(bufferedWriter)) {
-			writeGson.toJson(data, data.getClass(), jsonWriter);
-		} catch (IOException e) {
-			try { tempFile.deleteIfExists(); } catch (IOException ignored) {}
-			throw e;
-		}
-		
+		boolean replaced = false;
 		try {
-			try {
-				tempFile.moveTo(accountFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-			} catch (AtomicMoveNotSupportedException ame) {
-				tempFile.moveTo(accountFile, StandardCopyOption.REPLACE_EXISTING);
+			try (FileChannel channel = tempFile.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+				StandardOpenOption.TRUNCATE_EXISTING)) {
+				body.write(channel);
+				channel.force(true);
 			}
-		} catch (IOException e) {
-				try { tempFile.deleteIfExists(); } catch (IOException ignored) {}
-				throw e;
+			AtomicFiles.replace(tempFile, accountFile);
+			replaced = true;
+		} finally {
+			// any failure (a full disk, a serialization error, a race with the client thread) leaves no temporary file
+			if (!replaced) {
+				try {
+					tempFile.deleteIfExists();
+				} catch (IOException e) {
+					log.debug("couldn't delete {}", tempFile.getFileName(), e);
+				}
+			}
 		}
 	}
 
