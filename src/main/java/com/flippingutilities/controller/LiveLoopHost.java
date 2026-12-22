@@ -1,22 +1,17 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.Option;
-import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.ui.offereditor.OfferEditorContainerPanel;
 import com.flippingutilities.ui.widgets.SlotStateDrawer;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.v2.ingame.LiveLoop;
-import com.flippingutilities.v2.settings.LiveOptions;
+import com.flippingutilities.v2.ingame.LiveOptions;
+import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.settings.ProfileOptions;
 
 import javax.swing.SwingUtilities;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.function.Function;
 
-/** What the 2.0 live loop sees of the plugin: a thin view over its v1 data and panels. */
+/** What the 2.0 live loop sees of the plugin: the GE tracker, the options and a few panels. */
 class LiveLoopHost implements LiveLoop.Host
 {
 	private final FlippingPlugin plugin;
@@ -27,37 +22,17 @@ class LiveLoopHost implements LiveLoop.Host
 	}
 
 	@Override
-	public String loggedInAccount()
+	public GeOfferTracker tracker()
 	{
-		return plugin.getCurrentlyLoggedInAccount();
+		V2Integration v2 = plugin.v2();
+		return v2 == null ? null : v2.tracker();
 	}
 
 	@Override
-	public Map<String, AccountData> accounts()
+	public LiveOptions options()
 	{
-		DataHandler data = plugin.getDataHandler();
-		return data == null ? Collections.emptyMap() : data.accountsForSync();
-	}
-
-	@Override
-	public Function<Integer, Map<String, PartialOffer>> partialsFor(AccountData account)
-	{
-		if (account.getRecipeFlipGroups() == null || account.getRecipeFlipGroups().isEmpty())
-		{
-			return itemId -> Collections.emptyMap();
-		}
-		return itemId -> plugin.getRecipeHandler().getOfferIdToPartialOffer(account.getRecipeFlipGroups(), itemId);
-	}
-
-	@Override
-	public List<Option> options()
-	{
-		return liveOptions().options();
-	}
-
-	/** The profile options (2.0's owner of accountwide.json), or none before they are loaded. */
-	private LiveOptions liveOptions()
-	{
+		// the profile options (2.0's owner of accountwide.json) are also set with LiveLoop.setOptions when they load;
+		// before that, none
 		ProfileOptions p = plugin.getProfileOptions();
 		return p == null ? LiveOptions.NONE : p;
 	}
@@ -107,11 +82,5 @@ class LiveLoopHost implements LiveLoop.Host
 	{
 		SlotStateDrawer drawer = plugin.getSlotStateDrawer();
 		return drawer != null && drawer.isQuickLookHovered();
-	}
-
-	@Override
-	public String takeInstaMigrationNotice()
-	{
-		return liveOptions().takeInstaMigrationNotice();
 	}
 }

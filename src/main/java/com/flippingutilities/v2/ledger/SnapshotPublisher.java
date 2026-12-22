@@ -3,6 +3,7 @@ package com.flippingutilities.v2.ledger;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Tax;
+import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -84,6 +85,8 @@ final class SnapshotPublisher
 			return state.snapshot;
 		}
 		long now = state.now();
+		// the trades behind lastPrices change with the same commands as the open lots: refreshed for the same items
+		Set<Integer> priceItems = openCache == null || tradeCache == null ? null : new HashSet<>(openDirty);
 		Map<String, Map<Integer, LedgerPosition.LedgerPositionBuilder>> pos = new TreeMap<>();
 		Map<String, Map<Integer, long[]>> agg = new HashMap<>();
 		Map<String, Map<Pool, long[]>> holdings = new TreeMap<>();
@@ -218,7 +221,8 @@ final class SnapshotPublisher
 		LedgerSnapshot s = new LedgerSnapshot(++state.generation, now, state.sessionStart, Collections.unmodifiableMap(positions),
 			Collections.unmodifiableMap(holdingsView), Collections.unmodifiableList(session), CopyOnReadMap.of(sessionTotals),
 			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(state.hot.suggestions()),
-			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers());
+			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers(),
+			lastPrices(priceItems, lastByItem));
 		state.snapshot = s;
 		for (Consumer<LedgerSnapshot> l : state.listeners)
 		{
@@ -232,6 +236,89 @@ final class SnapshotPublisher
 			}
 		}
 		return s;
+	}
+
+	/**
+	 * account → item → latest trades of the hot window ({@link LastPrices} without the sale), refreshed like
+	 * {@link #openCache}: the items a command touched, everything after any other change.
+	 */
+	private Map<String, Map<Integer, LastPrices>> tradeCache;
+
+	/** The trade-level part of {@link LedgerSnapshot#getLastPrices}, plus each position's latest sale. */
+	private Map<String, Map<Integer, LastPrices>> lastPrices(Set<Integer> items,
+		Map<String, Map<Integer, TransactionRecord>> lastSale)
+	{
+		if (items == null || !items.isEmpty())
+		{
+			Map<String, Map<Integer, List<TradeRecord>>> found = new HashMap<>();
+			for (TradeRecord t : state.hot.trades().values())
+			{
+				if (t.getAccount() == null || t.getFilledQty() <= 0 || t.isDeleted() || t.isExcluded()
+					|| (items != null && !items.contains(t.getItemId())))
+				{
+					continue;
+				}
+				found.computeIfAbsent(t.getAccount(), k -> new HashMap<>()).computeIfAbsent(t.getItemId(), k -> new ArrayList<>()).add(t);
+			}
+			if (items == null)
+			{
+				tradeCache = new HashMap<>();
+			}
+			else
+			{
+				for (Map<Integer, LastPrices> byItem : tradeCache.values())
+				{
+					byItem.keySet().removeAll(items);
+				}
+			}
+			found.forEach((account, byItem) -> byItem.forEach((item, trades) ->
+				tradeCache.computeIfAbsent(account, k -> new HashMap<>()).put(item, latest(trades))));
+			tradeCache.values().removeIf(Map::isEmpty);
+		}
+		Map<String, Map<Integer, LastPrices>> out = new TreeMap<>();
+		tradeCache.forEach((account, byItem) ->
+		{
+			Map<Integer, TransactionRecord> sales = lastSale.getOrDefault(account, Collections.emptyMap());
+			Map<Integer, LastPrices> m = new HashMap<>(byItem.size() * 2);
+			byItem.forEach((item, p) -> m.put(item, p.withSale(sales.get(item))));
+			out.put(account, m);
+		});
+		lastSale.forEach((account, sales) -> sales.forEach((item, sale) ->
+		{
+			Map<Integer, LastPrices> m = out.computeIfAbsent(account, k -> new HashMap<>());
+			if (!m.containsKey(item))
+			{
+				m.put(item, LastPrices.NONE.withSale(sale));
+			}
+		}));
+		Map<String, Map<Integer, LastPrices>> view = new TreeMap<>();
+		out.forEach((k, v) -> view.put(k, Collections.unmodifiableMap(v)));
+		return Collections.unmodifiableMap(view);
+	}
+
+	/** Replay order (update time, buys first at the same instant, creation time, id), as 1.x's last prices used. */
+	static final Comparator<TradeRecord> TRADE_ORDER = Comparator.comparingLong(TradeRecord::getUpdatedAt)
+		.thenComparing(t -> !t.isBuy()).thenComparingLong(TradeRecord::getCreatedAt).thenComparing(TradeRecord::getId);
+
+	private static LastPrices latest(List<TradeRecord> trades)
+	{
+		trades.sort(TRADE_ORDER);
+		TradeRecord buy = null;
+		TradeRecord sell = null;
+		for (int i = trades.size() - 1; i >= 0 && (buy == null || sell == null); i--)
+		{
+			TradeRecord t = trades.get(i);
+			if (t.isBuy() && buy == null)
+			{
+				buy = t;
+			}
+			else if (!t.isBuy() && sell == null)
+			{
+				sell = t;
+			}
+		}
+		List<TradeRecord> recent = new ArrayList<>(trades.subList(Math.max(0, trades.size() - LastPrices.RECENT), trades.size()));
+		return new LastPrices(buy, sell, null, Collections.unmodifiableList(recent));
 	}
 
 	void invalidatePositions()

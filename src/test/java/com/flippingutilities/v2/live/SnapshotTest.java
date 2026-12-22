@@ -5,13 +5,9 @@ import com.flippingutilities.flips.FlipAlgorithm;
 import com.flippingutilities.flips.FlipCalculator;
 import com.flippingutilities.flips.FlipReport;
 import com.flippingutilities.flips.UnmatchedSale;
-import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.sync.Trade;
-import com.flippingutilities.utilities.WikiItemMargins;
-import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -21,7 +17,6 @@ import java.util.Map;
 import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -237,70 +232,6 @@ public class SnapshotTest
 		assertEquals(1, t.getMissingBuys());
 		assertEquals(Long.valueOf(flipProfit / 2), t.gpPerHour());
 		assertEquals(2, s.getSessionSales().size());
-	}
-
-	// ------------------------------------------------------------------ adapter
-
-	static OfferEvent offer(String uuid, boolean buy, int qty, long price, long atMs, GrandExchangeOfferState state)
-	{
-		OfferEvent o = new OfferEvent(uuid, buy, AGS, qty, price, Instant.ofEpochMilli(T0 + atMs), 0, state, 0, 10, qty,
-			null, false, ACC, null, price, price * qty, (double) price);
-		return o;
-	}
-
-	@Test
-	public void adapterReportsSalesThatFinishLiveOnlyOnce()
-	{
-		V1LiveSnapshotAdapter adapter = new V1LiveSnapshotAdapter("osrs", Runnable::run, () -> NOW);
-		List<SaleResult> reported = new ArrayList<>();
-		adapter.addListener(new LiveSnapshotProvider.Listener()
-		{
-			@Override
-			public void onSalesFinished(LiveSnapshot snapshot, List<SaleResult> sales)
-			{
-				reported.addAll(sales);
-			}
-		});
-		adapter.setAccount(ACC, 0, () -> 3_600_000L);
-		List<OfferEvent> history = new ArrayList<>();
-		history.add(offer("b1", true, 2, 14_650_000L, 1_000, GrandExchangeOfferState.BOUGHT));
-		history.add(offer("s0", false, 1, 15_000_000L, 1_500, GrandExchangeOfferState.SOLD));
-		adapter.replaceAll(Collections.singletonList(new V1LiveSnapshotAdapter.ItemHistory(ACC, AGS, "Armadyl godsword",
-			new ArrayList<>(history), Collections.emptyMap())));
-		assertTrue("history loaded at login is never reported", reported.isEmpty());
-		assertEquals(1, adapter.current().position(AGS).getHeldQty());
-
-		history.add(offer("s1", false, 1, 15_200_000L, 2_000, GrandExchangeOfferState.SOLD));
-		V1LiveSnapshotAdapter.ItemHistory update = new V1LiveSnapshotAdapter.ItemHistory(ACC, AGS, "Armadyl godsword",
-			new ArrayList<>(history), Collections.emptyMap());
-		adapter.updateItem(update, true);
-		assertEquals(1, reported.size());
-		assertEquals("s1", reported.get(0).getTradeId());
-		assertFalse(adapter.current().position(AGS).holds());
-
-		adapter.updateItem(update, true);
-		assertEquals("an unchanged update doesn't report again", 1, reported.size());
-	}
-
-	@Test
-	public void adapterBuildsMarketFromLatestAndAverages()
-	{
-		V1LiveSnapshotAdapter adapter = new V1LiveSnapshotAdapter("osrs", Runnable::run, () -> NOW);
-		WikiItemMargins m = new WikiItemMargins();
-		m.setHigh(15_210_000L);
-		m.setHighTime(NOW / 1000 - 60);
-		m.setLow(14_810_000L);
-		m.setLowTime(NOW / 1000 - 30);
-		Map<Integer, WikiItemMargins> latest = new HashMap<>();
-		latest.put(AGS, m);
-		adapter.updateLatest(latest);
-		Map<Integer, MarketPrices.Window> h1 = new HashMap<>();
-		h1.put(AGS, new MarketPrices.Window(15_100_000L, 12, 14_900_000L, 9));
-		adapter.updateAverages(h1, null, null);
-		MarketPrices mp = adapter.current().market(AGS);
-		assertEquals(15_210_000L, mp.getHigh());
-		assertEquals(Long.valueOf(15_100_000L), mp.getAvg1h().getAvgHigh());
-		assertEquals(15_100_000L, mp.sellValuation(1).getPrice());
 	}
 
 	@Test

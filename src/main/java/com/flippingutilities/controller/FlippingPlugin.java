@@ -1043,7 +1043,24 @@ public class FlippingPlugin extends Plugin {
      */
     @Subscribe
     public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged offerChangedEvent) {
+        //2.0's GE tracker records the offers and feeds the live surfaces; the 1.x pipeline keeps its in-memory copy
+        //for the classic panels and sync v1
+        if (v2 != null) {
+            v2.onOfferChanged(offerChangedEvent);
+        }
         newOfferEventPipelineHandler.onGrandExchangeOfferChanged(offerChangedEvent);
+    }
+
+    @Subscribe
+    public void onGameTick(GameTick gameTick) {
+        if (v2 != null) {
+            v2.onGameTick();
+        }
+    }
+
+    /** The logged-in account's GE tracker (slots, limit windows, session), or null. Client thread. */
+    public com.flippingutilities.v2.live.GeOfferTracker geTracker() {
+        return v2 == null ? null : v2.tracker();
     }
 
     public List<FlippingItem> getItemsForCurrentView() {
@@ -1805,6 +1822,10 @@ public class FlippingPlugin extends Plugin {
     void onProfileOptionsLoaded(ProfileOptions options) {
         if (recipeService != null) {
             recipeService.load(options);
+        }
+        if (liveLoop != null) {
+            //the live loop's offer setup options (hotkeys, chips) are the profile's
+            liveLoop.setOptions(options);
         }
     }
 

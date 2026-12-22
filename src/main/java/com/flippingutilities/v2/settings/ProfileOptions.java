@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.settings;
 
 import com.flippingutilities.model.Option;
+import com.flippingutilities.v2.ingame.LiveOptions;
 import com.flippingutilities.v2.ingame.OptionMigration;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.SpecialFiles;

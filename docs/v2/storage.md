@@ -13,7 +13,7 @@ every file access, Gson tree API only (no `new Gson()`).
     profile.jsonl, profile.lock    profile journal: account groups (grp)
     primary.lock, primary-request, journal.seq, folder-op, .clients/   several clients (multi-client.md)
     <accountHash>/
-      account.json, account.json.bak  account state: account record, migration, v1 link, health counters (.bak: the previous version)
+      account.json, account.json.bak  account state: account record, migration, v1 link, live seed, health counters (.bak: the previous version)
       account.lock                 byte 0: writer lease, byte 1: read/append guard, byte 2: player lease
       inbox-<n>.jsonl, inbox.ack   what the player recorded, and how far the writer journaled it (multi-client.md)
       journal-2026-12.jsonl        current month (append-only, plain)
@@ -21,6 +21,7 @@ every file access, Gson tree API only (no `new Gson()`).
       index.json                   per sealed month: block table, per-item line offsets and fill totals (changes on seal)
       lots.json, totals.json       W2 derived state (open lots + engine state; per-month totals), same position or rebuilt
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
+      session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside (the last one per account is kept)
@@ -67,6 +68,39 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
 - **A newer schema is never written over**: a header, index or state with a newer version makes the store read-only.
   `account.json` without `v` counts as the oldest schema. Derived files (`lots.json`, `totals.json`) in a newer format
   are ignored and rebuilt; a newer `slots.json` is kept as `slots.json.newer` and its fills recovered from the journal.
+
+## session.json (player-owned, live tracker)
+
+`accounts/<hash>/session.json` belongs to the client where the account is logged in (the **player lease**, byte 2 of
+`account.lock`), like `slots.json` and the inbox: only `AccountStore.writePlayerFile` writes it, tmp + rename
+(`AtomicFiles`), so a crash leaves the old file or the new one, plus at worst a `session.json.<n>.tmp` that readers
+ignore and the writer's `Housekeeping` removes once it is stale (a player's temp may be a write in flight). Each
+write reads the file, sets its own keys and keeps the others. It lives inside the account folder, never at the game
+root, so 1.x (which lists every `*.json` there as an account) never sees it, and no v2 listing takes it for an account
+(accounts are folders named by hash).
+
+| key | written by | what |
+|---|---|---|
+| `lastLogoutAt`, `lastSeenAt` | `AccountRuntime.Player` (logout, minute heartbeat) | the bound for offline fills (multi-client.md) |
+| `lv` | `SessionState.writeTo` | version of the keys below (1) |
+| `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last activity (`at`, absent when it happened while logged out), ticks to first fill |
+| `limits` | the GE tracker | `{"<item>": [used, resetAt]}`: buy-limit windows still running (4 h from the first buy of the window) |
+| `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
+| `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
+
+Writes: `V2Runtime.saveSession(hash, state)` on the ledger thread, about 2 s after the tracker changed and at least
+once a minute while logged in (not fsync'd), and with the logout time in one fsync'd write at logout. Without the
+lease (another client is still letting the account go) the state waits in memory and is written when the lease comes,
+or kept for the next login in this client. Reads: `V2Runtime.loadSession(hash)` at login, without the lease (the file
+is only ever replaced whole). Anything unreadable is skipped and logged: a damaged file costs the restored slots or
+limits, never the login.
+
+**Seed.** The upgrade stores the v1 file's running limit windows and its session (`sessionStartTime`,
+`accumulatedSessionTimeMillis`) in `account.json`, section `liveSeed` (`v2.migration.LiveSeed`, written by the
+writer in `Migrator.finish`). The first load of the account's session applies it once (`SessionState.seededFrom`:
+the tracker's own windows and session win) and sets `seeded`. When the account is upgraded at this very login, the
+tracker starts unseeded and asks `V2Runtime.liveSeed` again after each runtime change until the account opens. The
+v1 file's last offers are not carried over: their ids are not the history's.
 
 ## API
 

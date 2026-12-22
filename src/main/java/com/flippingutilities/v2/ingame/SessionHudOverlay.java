@@ -27,7 +27,7 @@ class SessionHudOverlay extends Overlay
 	public Dimension render(Graphics2D g)
 	{
 		if (!loop.config().sessionHudEnabled() || client.getGameState() != GameState.LOGGED_IN
-			|| loop.host() == null || loop.host().loggedInAccount() == null)
+			|| loop.host() == null || loop.host().tracker() == null)
 		{
 			return null;
 		}
