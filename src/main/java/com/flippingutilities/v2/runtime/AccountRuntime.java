@@ -234,7 +234,13 @@ final class AccountRuntime
 	/** The upgrade failed: the account records from an empty history; its v1 file waits for a Retry. */
 	boolean failed()
 	{
-		return V2Runtime.MIGRATION_FAILED.equals(store.state().migrationState());
+		if (V2Runtime.MIGRATION_FAILED.equals(store.state().migrationState()))
+		{
+			return true;
+		}
+		com.google.gson.JsonElement m = store.state().json().get("migration");
+		return m != null && m.isJsonObject() && m.getAsJsonObject().has(V2Runtime.UPGRADE_FAILED)
+			&& m.getAsJsonObject().get(V2Runtime.UPGRADE_FAILED).getAsBoolean();
 	}
 
 	/** A write succeeded: the failure streak ends. */

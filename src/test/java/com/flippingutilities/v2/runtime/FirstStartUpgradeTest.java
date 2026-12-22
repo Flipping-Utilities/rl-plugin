@@ -131,7 +131,10 @@ public class FirstStartUpgradeTest extends MultiClientFixture
 			return s != null && s.getState() == MigrationStatus.State.FAILED && s.isOpen();
 		});
 		JsonObject m = migration(w.rt, "8021");
-		assertEquals(V2Runtime.MIGRATION_FAILED, m.get("state").getAsString());
+		assertTrue("failed", m.get(V2Runtime.UPGRADE_FAILED).getAsBoolean());
+		// frozen like any linked file: older betas stop writing a v1 file only when the state is confirmed
+		assertEquals(AccountState.MIGRATION_CONFIRMED, m.get("state").getAsString());
+		assertTrue(m.has(com.flippingutilities.v2.storage.v1.V1Sync.FROZEN_AT));
 		assertEquals("the v1 link is kept for a Retry", good + ".json",
 			w.rt.read(() -> w.rt.accountRuntime("8021").store.state().v1().get("file").getAsString()).join());
 
@@ -160,6 +163,7 @@ public class FirstStartUpgradeTest extends MultiClientFixture
 		});
 		w.rt.read(() -> null).join();
 		assertEquals(AccountState.MIGRATION_CONFIRMED, migration(w.rt, "8021").get("state").getAsString());
+		assertFalse("no longer failed", migration(w.rt, "8021").has(V2Runtime.UPGRADE_FAILED));
 		java.util.Map<String, Long> f = filled(w.rt, "8021");
 		assertEquals("carried over", Long.valueOf(2), f.get("while-failed"));
 		assertTrue("the file's trades are in: " + f.size(), f.size() > fileTrades);

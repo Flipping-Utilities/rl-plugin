@@ -168,8 +168,14 @@ public final class V2Runtime implements AutoCloseable
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
 	static final String PREVIEW_DIR = ".preview";
 	static final String MERGE_DIR = ".merge";
-	/** Migration state of an account whose conversion failed: an empty journal records its offers until Retry. */
+	/**
+	 * Migration state of an account whose conversion failed, as the first WP1 builds wrote it. Now the state is
+	 * {@code confirmed} (frozen) with {@link #UPGRADE_FAILED}: older betas stop writing a v1 file only when the state is
+	 * {@code confirmed}, and a failed account's file is frozen too. An empty journal records its offers until Retry.
+	 */
 	public static final String MIGRATION_FAILED = "failed";
+	/** {@code migration} key: the conversion failed (see {@link #MIGRATION_FAILED}). */
+	public static final String UPGRADE_FAILED = "upgradeFailed";
 	/** {@code v1} keys of the one-time notice "1.x used this file" (when a 1.x save was imported; when dismissed). */
 	static final String ONE_X_SAVED = "oneXSavedAt";
 	static final String ONE_X_NOTICE_DONE = "oneXNoticeDone";
@@ -464,12 +470,17 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void freeze(AccountRuntime a)
 	{
-		if (!a.store.holdsLease() || a.store.isReadOnly() || !a.v1.isLinked() || a.failed())
+		if (!a.store.holdsLease() || a.store.isReadOnly() || !a.v1.isLinked())
 		{
 			return;
 		}
 		try
 		{
+			if (a.failed())
+			{
+				// frozen too (an older beta writing as the writer would dual-write it otherwise); still failed
+				a.store.state().section("migration").addProperty(UPGRADE_FAILED, true);
+			}
 			if (a.v1.freeze())
 			{
 				log.info("account {}: its 1.x file {} is frozen; 2.0 writes it only on request", a.hash, a.v1.fileName());
@@ -2693,7 +2704,10 @@ public final class V2Runtime implements AutoCloseable
 		{
 			long now = options.now();
 			JsonObject m = a.store.state().section("migration");
-			m.addProperty("state", MIGRATION_FAILED);
+			// frozen like every linked file (older betas stop writing one only when the state is confirmed)
+			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.addProperty(UPGRADE_FAILED, true);
+			m.addProperty(V1Sync.FROZEN_AT, now);
 			m.addProperty("from", "v1");
 			m.addProperty(Migrator.CUTOVER, now);
 			String[] err = failures.get(file);
