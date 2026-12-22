@@ -13,7 +13,6 @@ import com.flippingutilities.v2.model.MovementKind;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
-import com.flippingutilities.v2.model.PolicyType;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.ProducedMode;
 import com.flippingutilities.v2.model.RecipeNode;
@@ -84,6 +83,7 @@ public final class Ledger
 
 	private final LotIndex lots;
 	final DecisionIndex decisionIndex;
+	private final Policies policies;
 	public final Stats stats;
 
 	public static final class Stats
@@ -115,6 +115,7 @@ public final class Ledger
 		stats = state.stats;
 		lots = new LotIndex(state);
 		decisionIndex = new DecisionIndex(state);
+		policies = new Policies(state, decisionIndex);
 	}
 
 	// ================================================================== commands
@@ -958,7 +959,7 @@ public final class Ledger
 		{
 			// usually the trade line comes first; if its fills came first, apply its flags now
 			List<Src> fills = fillsOf(t.getId());
-			if (!fills.isEmpty() && (fills.get(0).usable != tradeUsable(t.getId()) || t.getPool() != null))
+			if (!fills.isEmpty() && (fills.get(0).usable != policies.tradeUsable(t.getId()) || t.getPool() != null))
 			{
 				retradeAndRematch(t.getId(), "delete", null);
 			}
@@ -990,7 +991,7 @@ public final class Ledger
 		state.cmdBy = by;
 		for (Src s : fills)
 		{
-			s.usable = tradeUsable(tradeId) && !state.frozen(s);
+			s.usable = policies.tradeUsable(tradeId) && !state.frozen(s);
 		}
 		rematch(bs, from);
 	}
@@ -1015,18 +1016,6 @@ public final class Ledger
 		return out;
 	}
 
-	private boolean tradeUsable(String tradeId)
-	{
-		TradeRecord t = state.trades.get(tradeId);
-		boolean usable = t == null || (!t.isExcluded() && !t.isDeleted());
-		DecisionRecord last = decisionIndex.entries().tradeToggles.get(tradeId);
-		if (last != null)
-		{
-			usable = last.getOp() == DecisionOp.INCLUDE_TRADE;
-		}
-		return usable;
-	}
-
 	private void onFill(FillRecord f, long arrivedAt)
 	{
 		String ref = f.ref();
@@ -1041,7 +1030,7 @@ public final class Ledger
 		OKey key = new OKey(f.orderTime(), inflow ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
 		Src s = new Src(ref, f.getTradeId(), true, state.accountId(f.getAccount()), f.getItemId(), inflow, f.getQty(), f.getSpent(),
 			f.tax(), key, f.getAtMax(), arrivedAt, f.getQuality(), null, null);
-		s.usable = tradeUsable(f.getTradeId()) && !state.frozen(s);
+		s.usable = policies.tradeUsable(f.getTradeId()) && !state.frozen(s);
 		addFact(s);
 	}
 
@@ -1167,7 +1156,7 @@ public final class Ledger
 		b.srcs.add(s);
 		if (s.inflow)
 		{
-			s.basePool = resolvePool(s);
+			s.basePool = policies.resolvePool(s);
 		}
 		Seg seg = new Seg(s, 0, s.qty, s.inflow ? s.basePool : null, s.orderTime);
 		s.segs.add(seg);
@@ -1271,7 +1260,7 @@ public final class Ledger
 	{
 		if (s.fill)
 		{
-			String consumedBy = consumedBy(s);
+			String consumedBy = policies.consumedBy(s);
 			if (consumedBy != null)
 			{
 				List<Tx.L> legs = new ArrayList<>();
@@ -1454,7 +1443,7 @@ public final class Ledger
 		long u = a;
 		TxKind kind = outflowKind(s);
 		{
-			PolicyRecord next = s.fill ? merchNext(s) : null;
+			PolicyRecord next = s.fill ? policies.merchNext(s) : null;
 			if (next != null)
 			{
 				long left = next.getCount() - state.merchProgress.getOrDefault(next.getId(), 0L);
@@ -1465,7 +1454,7 @@ public final class Ledger
 					u += took;
 				}
 			}
-			for (Pool p : sellPools(s))
+			for (Pool p : policies.sellPools(s))
 			{
 				if (u >= b)
 				{
@@ -1476,7 +1465,7 @@ public final class Ledger
 		}
 		if (u < b && s.fill)
 		{
-			Object[] produced = producedBy(s);
+			Object[] produced = policies.producedBy(s);
 			if (produced != null)
 			{
 				produced(s, u, b, (ProducedMode) produced[0], null, Method.V2, (String) produced[1]);
@@ -1614,7 +1603,7 @@ public final class Ledger
 		String pv = "decision:" + d.getId();
 		// the buy a regular flip would have used is displaced to Kept (decision 6)
 		long need = b - a;
-		for (Pool p : sellPools(sale))
+		for (Pool p : policies.sellPools(sale))
 		{
 			if (need <= 0)
 			{
@@ -2117,7 +2106,7 @@ public final class Ledger
 		Book b = book(state.scopeOf(craft.account), craft.item);
 		craft.book = b;
 		b.srcs.add(craft);
-		craft.basePool = resolvePool(craft);
+		craft.basePool = policies.resolvePool(craft);
 		Seg seg = new Seg(craft, 0, craft.qty, craft.inflow ? craft.basePool : null, craft.orderTime);
 		craft.segs.add(seg);
 		lots.index(seg);
@@ -2232,7 +2221,7 @@ public final class Ledger
 			{
 				long u = r[0];
 				TxKind kind = outflowKind(s);
-				for (Pool p : sellPools(s))
+				for (Pool p : policies.sellPools(s))
 				{
 					if (u >= r[1])
 					{
@@ -2698,7 +2687,7 @@ public final class Ledger
 				{
 					continue;
 				}
-				s.basePool = resolvePool(s);
+				s.basePool = policies.resolvePool(s);
 				List<Book.PoolEvent> events = bySrc.getOrDefault(s, Collections.emptyList());
 				List<Seg> rebuilt = new ArrayList<>();
 				for (Seg g : s.segs)
@@ -3342,7 +3331,7 @@ public final class Ledger
 		{
 			for (Src s : fillsOf(d.getTradeId()))
 			{
-				s.usable = tradeUsable(d.getTradeId()) && !state.frozen(s);
+				s.usable = policies.tradeUsable(d.getTradeId()) && !state.frozen(s);
 			}
 		}
 		return bs.isEmpty() || from[0] == null ? null : new Change(prev, d, revert, bs, from[0]);
@@ -3552,176 +3541,6 @@ public final class Ledger
 	}
 
 	// ------------------------------------------------------------------ pools and policies
-
-	private Pool resolvePool(Src s)
-	{
-		if (s.fill)
-		{
-			Pool tag = null;
-			TradeRecord t = state.trades.get(s.id);
-			if (t != null && t.getPool() != null)
-			{
-				tag = t.getPool();
-			}
-			DecisionRecord d = decisionIndex.entries().poolTags.get(s.id);
-			if (d != null)
-			{
-				tag = d.getPool();
-			}
-			if (tag != null)
-			{
-				return tag;
-			}
-		}
-		else if (s.movement != null && s.movement.getPool() != null)
-		{
-			return s.movement.getPool();
-		}
-		DecisionRecord rule = rule(s, PolicyType.POOL);
-		if (rule != null && rule.getRule().getPool() != null)
-		{
-			return rule.getRule().getPool();
-		}
-		PolicyRecord p = policy(s, PolicyType.POOL);
-		return p != null && p.getPool() != null ? p.getPool() : Pool.FLIP;
-	}
-
-	private List<Pool> sellPools(Src s)
-	{
-		DecisionRecord rule = rule(s, PolicyType.SELL);
-		if (rule != null && !rule.getRule().getPools().isEmpty())
-		{
-			return rule.getRule().getPools();
-		}
-		if (s.movement != null && s.movement.getPool() != null)
-		{
-			return Collections.singletonList(s.movement.getPool());
-		}
-		PolicyRecord p = policy(s, PolicyType.SELL);
-		return p != null && !p.getPools().isEmpty() ? p.getPools() : Collections.singletonList(Pool.FLIP);
-	}
-
-	private PolicyRecord merchNext(Src s)
-	{
-		PolicyRecord best = null;
-		for (PolicyRecord p : state.policies.values())
-		{
-			if (p.getType() == PolicyType.MERCH_NEXT && p.getItemId() != null && p.getItemId() == s.item
-				&& accountMatches(p.getAccount(), s.account) && s.orderTime >= p.getSince() && p.getCount() != null)
-			{
-				best = p;
-			}
-		}
-		return best;
-	}
-
-	private String consumedBy(Src s)
-	{
-		DecisionRecord rule = rule(s, PolicyType.CONSUMED);
-		if (rule != null)
-		{
-			return "decision:" + rule.getId();
-		}
-		PolicyRecord p = policy(s, PolicyType.CONSUMED);
-		return p == null ? null : "policy:" + p.getId();
-	}
-
-	/** [mode, provenance] when a produced policy or rule covers the sale, else null. */
-	private Object[] producedBy(Src s)
-	{
-		DecisionRecord rule = rule(s, PolicyType.PRODUCED);
-		if (rule != null)
-		{
-			ProducedMode m = rule.getRule().getProducedMode();
-			return new Object[]{m == null ? ProducedMode.NONE : m, "decision:" + rule.getId()};
-		}
-		PolicyRecord p = policy(s, PolicyType.PRODUCED);
-		if (p == null)
-		{
-			return null;
-		}
-		return new Object[]{p.getProducedMode() == null ? ProducedMode.NONE : p.getProducedMode(), "policy:" + p.getId()};
-	}
-
-	/** Item policy beats account policy; the last written wins among equals. */
-	private PolicyRecord policy(Src s, PolicyType type)
-	{
-		PolicyRecord item = null;
-		PolicyRecord acct = null;
-		for (PolicyRecord p : state.policies.values())
-		{
-			if (p.getType() != type || !accountMatches(p.getAccount(), s.account))
-			{
-				continue;
-			}
-			if (p.getApplyTo() != ApplyTo.FUTURE_AND_PAST && s.orderTime < p.getSince())
-			{
-				continue;
-			}
-			if (p.getItemId() == null)
-			{
-				acct = p;
-			}
-			else if (p.getItemId() == s.item)
-			{
-				item = p;
-			}
-		}
-		return item != null ? item : acct;
-	}
-
-	private static boolean accountMatches(String policyAccount, String account)
-	{
-		return policyAccount == null || policyAccount.equals(account);
-	}
-
-	/** Newest matching standing rule with the given policy template. */
-	private DecisionRecord rule(Src s, PolicyType type)
-	{
-		DecisionRecord best = null;
-		for (DecisionRecord d : decisionIndex.entries().rules)
-		{
-			if (d.getRule().getPolicy() != type)
-			{
-				continue;
-			}
-			if (!accountMatches(d.getAccount(), s.account))
-			{
-				continue;
-			}
-			long since = d.getSince() != null ? d.getSince() : d.getMadeAt();
-			if (d.getApplyTo() != ApplyTo.FUTURE_AND_PAST && s.orderTime < since)
-			{
-				continue;
-			}
-			Rule.Predicate w = d.getRule().getWhen();
-			if (w != null)
-			{
-				if (!w.getItems().isEmpty() && !w.getItems().contains(s.item))
-				{
-					continue;
-				}
-				if (w.getBuy() != null && w.getBuy() != s.inflow)
-				{
-					continue;
-				}
-				if (w.getMinQty() != null && s.qty < w.getMinQty())
-				{
-					continue;
-				}
-				if (w.getMinGp() != null && (s.total == null || s.total < w.getMinGp()))
-				{
-					continue;
-				}
-				if (!w.getAccounts().isEmpty() && !w.getAccounts().contains(s.account))
-				{
-					continue;
-				}
-			}
-			best = d;
-		}
-		return best;
-	}
 
 	// ================================================================== commit
 
@@ -4342,7 +4161,7 @@ public final class Ledger
 		{
 			if (!s.inflow && now.getId().equals(s.account) && !s.engineMade())
 			{
-				boolean usable = (s.fill ? tradeUsable(s.id) : !(s.movement != null && s.movement.isDeleted())) && !state.frozen(s);
+				boolean usable = (s.fill ? policies.tradeUsable(s.id) : !(s.movement != null && s.movement.isDeleted())) && !state.frozen(s);
 				if (usable != s.usable)
 				{
 					s.usable = usable;
