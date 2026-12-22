@@ -6,7 +6,6 @@ import com.flippingutilities.ui.uiutilities.UIUtilities;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Font;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
@@ -16,6 +15,7 @@ import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
+import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.ColorScheme;
 
 public class LoggedInPanel extends JPanel {
@@ -35,7 +35,7 @@ public class LoggedInPanel extends JPanel {
 
     private JLabel createTitle() {
         JLabel headerLabel = new JLabel("Status", JLabel.CENTER);
-        headerLabel.setFont(new Font("Whitney", Font.PLAIN + Font.BOLD, 16));
+        headerLabel.setFont(FontManager.getRunescapeBoldFont());
         headerLabel.setForeground(CustomColors.CHEESE);
         return headerLabel;
     }
@@ -59,7 +59,7 @@ public class LoggedInPanel extends JPanel {
                 ),
                 JLabel.CENTER
         );
-        errorMessage.setFont(new Font("Whitney", Font.PLAIN, 12));
+        errorMessage.setFont(FontManager.getRunescapeFont());
         errorMessage.setForeground(CustomColors.TOMATO);
         errorMessage.setAlignmentX(Component.CENTER_ALIGNMENT);
 
@@ -82,10 +82,10 @@ public class LoggedInPanel extends JPanel {
 
         JPanel slotSendingHealthPanel = new JPanel(new BorderLayout());
         JLabel slotFeatureHealthRight = new JLabel("Slot sending feature: ");
-        slotFeatureHealthRight.setFont(new Font("Whitney", Font.PLAIN, 10));
+        slotFeatureHealthRight.setFont(FontManager.getRunescapeSmallFont());
         slotFeatureHealthRight.setForeground(CustomColors.CHEESE);
         slotFeatureHealthLabel.setFont(
-                new Font("Whitney", Font.PLAIN + Font.ITALIC, 10)
+                FontManager.getRunescapeSmallFont()
         );
         slotSendingHealthPanel.add(slotFeatureHealthRight, BorderLayout.WEST);
         slotSendingHealthPanel.add(slotFeatureHealthLabel, BorderLayout.EAST);
@@ -158,7 +158,7 @@ public class LoggedInPanel extends JPanel {
 
     private JPanel createSlotEnhancementTogglePanel() {
         JLabel toggleLabel = new JLabel("Slot enhancement");
-        toggleLabel.setFont(new Font("Whitney", Font.PLAIN, 10));
+        toggleLabel.setFont(FontManager.getRunescapeSmallFont());
         toggleLabel.setForeground(CustomColors.CHEESE);
 
         JToggleButton toggleButton = UIUtilities.createToggleButton();

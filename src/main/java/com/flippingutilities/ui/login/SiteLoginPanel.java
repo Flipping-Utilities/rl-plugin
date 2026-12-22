@@ -6,6 +6,7 @@ import com.flippingutilities.sync.SiteApi;
 import com.flippingutilities.sync.SiteSession;
 import com.flippingutilities.sync.SyncStatus;
 import com.flippingutilities.ui.uiutilities.CustomColors;
+import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.util.LinkBrowser;
 
@@ -22,7 +23,6 @@ import javax.swing.border.MatteBorder;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.FlowLayout;
-import java.awt.Font;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -59,15 +59,15 @@ public class SiteLoginPanel extends JPanel
 		setBorder(new CompoundBorder(new MatteBorder(0, 0, 1, 0, ColorScheme.MEDIUM_GRAY_COLOR), new EmptyBorder(12, 20, 12, 20)));
 
 		JLabel title = new JLabel("osrs.cloud", JLabel.CENTER);
-		title.setFont(new Font("Whitney", Font.BOLD, 14));
+		title.setFont(FontManager.getRunescapeBoldFont());
 		title.setForeground(CustomColors.CHEESE);
 		add(title, BorderLayout.NORTH);
 
-		status.setFont(new Font("Whitney", Font.PLAIN, 12));
+		status.setFont(FontManager.getRunescapeFont());
 		status.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
 		status.setHorizontalAlignment(JLabel.CENTER);
 		status.setName("osrsCloudStatus");
-		code.setFont(new Font("Whitney", Font.BOLD, 20));
+		code.setFont(FontManager.getRunescapeBoldFont());
 		code.setForeground(ColorScheme.GRAND_EXCHANGE_PRICE);
 		code.setName("osrsCloudCode");
 		code.getAccessibleContext().setAccessibleName("osrs.cloud login code");

@@ -3,13 +3,13 @@ package com.flippingutilities.ui.login;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
-import java.awt.Font;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
+import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.ColorScheme;
 
 /** Token entry and request feedback; the owner supplies consent and authentication. */
@@ -49,7 +49,7 @@ public final class TokenLoginForm extends JPanel {
         status.setOpaque(false);
         status.setLineWrap(true);
         status.setWrapStyleWord(true);
-        status.setFont(new Font("Whitney", Font.PLAIN, 11));
+        status.setFont(FontManager.getRunescapeSmallFont());
         status.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
         status.getAccessibleContext().setAccessibleName("Login status");
         status.setName("loginStatus");
