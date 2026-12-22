@@ -104,27 +104,15 @@ GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOf
   the slot's order is remembered and the order the game sends again takes it back, so a finished uncollected order is
   never journaled twice. A few seconds after login the tracker drops the orders of slots the GE shows empty
   (collected while logged out), so session time stops counting. Events before the login completed, or at its tick, happened
-  while logged out (`Quality.OFFLINE`, fill range from the last logout); they wait in `GeRecorder` until the
-  tracker is ready (its `session.json` is read on the ledger thread), then are applied in order.
-- **`v2.runtime.GeRecorder`** decides when an event counts and for whom: logins, logouts, hops, what waits for the tracker
-  or for 2.0 to start, seasonal worlds (their GE is ignored), and the GE read 3 s after login, which also brings in the
+  while logged out (`Quality.OFFLINE`, fill range from the last logout).
+- **`v2.runtime.LoginTracking`** has the tracker of a login while the ledger thread reads its `session.json`: events are
+  tracked and recorded there, in order, and the client thread takes the tracker over once that is done with all of them.
+- **`v2.runtime.GeRecorder`** decides when an event counts and for whom: logins, logouts, hops, what waits for
+  2.0 to start, seasonal worlds (their GE is ignored), and the GE read 3 s after login, which also brings in the
   slots when the plugin is turned on while logged in (no event is sent then). `OfferRecordingTest` runs it against a
   simulated game, single situations and random play: every unit seen is journaled once.
-- **An order begun elsewhere.** A 1.x client on the profile, or another PC, can have recorded the first part of an order.
-  Its trade is open in the journal but unknown to this profile's coalescer; a slot that continues it (same slot, item,
-  side, size and price, never less filled) adopts it (`AccountRuntime.Player.adoptOpen`), so its first units count once.
-  The tracker then takes over the trade's id, and `session.json` remembers the pair (`aliases`).
-  - **Known limit:** 1.x doesn't save the listed price. An order it began, cancelled and listed again while logged out
-    (same slot, item and size), is told apart only when what the first one paid rules the new price out (a buy never
-    costs more than listed, a sale never brings less). Otherwise the two count as one order and the first one's units are
-    lost. It can only happen right after a 1.x client was used, and the other guess would count units twice
-    (`OfferRecordingTest.anOfferFrom1xListedAgainWhileLoggedOutIsToldApartByWhatItPaid`).
-- **Trade ids.** Minted when an order is seen being placed, or first seen with fills; restored from `session.json`
-  across restarts. An event continues the slot's order only if it is the same order (item, side, size and listed
-  price when both are known, fills and spent never go back, not finished); a new order in a slot never takes a finished order's id. A fill that races a
-  cancel (same price, within 2 ticks) still continues it. The runtime's coalescer continuation
-  (`AccountRuntime.Player.continued`) is the backstop when the tracker lost an order (no session file); it and the
-  login reconciliation also leave an order listed at another price alone (cancelled and listed again on mobile).
+- **Trade ids.** Minted when an order is seen being placed, or first seen with fills; restored from `session.json` across
+  restarts. What continues which order: storage.md, "The same order?".
 - **Limits** are counted from what 2.0 recorded, not kept: `V2Runtime.recentBuys` (the account's journal of the last
   48 hours, then every line written or followed, plus the fills the coalescer still buffers) gives the buys, and
   `v2.live.BuyWindow` the running 4 h window. **Session**: start and active time (counted while an offer is active and logged in, as 1.x did), kept

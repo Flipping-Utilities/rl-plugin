@@ -98,7 +98,7 @@ upgraded while this client's 1.x still held unsaved offers must not reach the jo
 flushes its coalescer into the inbox and releases the lease.
 
 **Two clients on one account.** The second one waits for the player lease as above. Once the first lets go, the
-second records, its pending snapshots included. The fill coalescer's identity rules (trade id, slot, seq) make the
+second records, its pending snapshots included. The fill coalescer's identity rules (storage.md, "The same order?") make the
 two views of one GE slot a single trade.
 
 **A restart overlapping the old process.** The new process is a follower until the old one exits, then promotes.
@@ -176,10 +176,9 @@ upgraded file's own stamp). 1.x never changes the stamp, so a saved file says wh
 - **An open order whose GE slot holds a newer snapshot in the file** ended there: the release drops an item's earlier
   open snapshot when the next order of that item takes the slot. It is closed as cancelled with its fills (`v1stuck`),
   never held.
-- **A snapshot with an unknown id** may continue an order 2.0 has open. It does when the file no longer holds that
-  order and the snapshot matches it: same slot, item, side and size, never less filled, and the same trade start when
-  the snapshot has one. Its fills go to that trade, and the id is remembered (`aliases`, forgotten 30 days after the
-  file last held it). A like order with another trade start is another trade.
+- **A snapshot with an unknown id** may continue an order 2.0 has open and the file doesn't hold: one that grew in 1.x, or one
+  placed in 2.0 (or on mobile) that went on there. storage.md, "The same order?" says when. Its fills go to that trade, and the
+  id is remembered (`aliases`, forgotten 30 days after the file last held it).
 - **A note or exclusion** from the file wins only when it is newer: by edit time when both sides have one, otherwise
   unless the copy is older than what 2.0 last wrote of the trade.
 - **What an import appends** moves the mirror cursor past it, so an escape hatch doesn't write it back for nothing.

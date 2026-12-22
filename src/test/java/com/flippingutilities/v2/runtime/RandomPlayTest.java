@@ -1,0 +1,382 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.SlowTests;
+import com.flippingutilities.v2.runtime.GameSim.Order;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import net.runelite.api.GameState;
+import org.junit.Test;
+import org.junit.experimental.categories.Category;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Random play in the simulated game: every unit the plugin could see is recorded, once, and never as more orders than there
+ * were. {@code -Dv2.recording.seed=N} (or {@code seeds=a,b,c}, {@code steps=N}) replays; a failure names its seed and what
+ * was done. {@code -Dv2.recording.from=N -Dv2.recording.count=M} plays a range and lists the seeds that failed.
+ */
+public class RandomPlayTest extends RecordingFixture
+{
+	/** Few slots, so orders follow each other in one. */
+	private static final int SLOTS = 3;
+
+	private CountDownLatch busy;
+	private Random rnd;
+	private StringBuilder log;
+	/** Logged in. */
+	private boolean in;
+	private int item;
+
+	/** Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. */
+	@Test
+	public void everyUnitSeenIsRecordedOnce() throws Exception
+	{
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 1, 23, 31))
+		{
+			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 60));
+		}
+	}
+
+	@Test
+	@Category(SlowTests.class)
+	public void everyUnitSeenIsRecordedOnceInLongPlay() throws Exception
+	{
+		if (Long.getLong("v2.recording.from") != null)
+		{
+			range(Long.getLong("v2.recording.from"), Integer.getInteger("v2.recording.count", 100));
+			return;
+		}
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9, 23, 41, 42, 43, 527, 641, 709))
+		{
+			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 150));
+		}
+	}
+
+	private void range(long from, int count) throws Exception
+	{
+		List<String> failed = new ArrayList<>();
+		for (long s = from; s < from + count; s++)
+		{
+			try
+			{
+				play(s, Integer.getInteger("v2.recording.steps", 80));
+			}
+			catch (AssertionError e)
+			{
+				failed.add("seed " + s);
+				System.out.println("RANDOM PLAY FAILED " + e.getMessage());
+			}
+		}
+		System.out.println("RANDOM PLAY " + count + " seeds from " + from + ", failed " + failed);
+		assertEquals(new ArrayList<String>(), failed);
+	}
+
+	private void play(long seed, int steps) throws Exception
+	{
+		tearDownClients();
+		clients.clear();
+		v1Seen.clear();
+		setUpClients();
+		begin(100 + seed);
+		rnd = new Random(seed);
+		log = new StringBuilder("seed " + seed);
+		item = 1000;
+		in = false;
+		busy = null;
+		if (rnd.nextBoolean())
+		{
+			// one order open all the time: the GE is never empty at a login
+			login();
+			game.place(7, 9999, true, 1_000_000, 5);
+			game.fill(7, 10);
+			rest();
+			logout();
+		}
+		for (int step = 0; step < steps; step++)
+		{
+			now.addAndGet(1 + rnd.nextInt(120_000));
+			log.append("\n").append(step).append(in ? " in  " : " out ");
+			step(rnd.nextInt(SLOTS), rnd.nextInt(100));
+			if (busy != null && rnd.nextInt(4) == 0)
+			{
+				free();
+			}
+		}
+		pause();
+		if (!in)
+		{
+			// what a crashed client still buffered is journaled when the account is played again
+			login();
+		}
+		logout();
+		check();
+	}
+
+	private void step(int slot, int what) throws Exception
+	{
+		Order o = game.slots[slot];
+		if (what < 45)
+		{
+			trade(slot, o);
+		}
+		else if (what < 49 && !in && o != null && o.active() && o.price > 1)
+		{
+			log.append("cancelled and listed again at another price ").append(slot);
+			game.slots[slot] = null;
+			// what an order from a 1.x client paid shows this isn't it (1.x doesn't keep the listed price)
+			game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 5 > 0 ? o.price - 5 : 1 : o.price + 5);
+			fill(slot, rnd.nextInt(o.total));
+		}
+		else if (what < 53 && !in)
+		{
+			in1x(slot, o);
+		}
+		else if (what < 53 && o != null && o.active())
+		{
+			boolean late = rnd.nextInt(3) == 0 && o.filled < o.total - 1;
+			log.append("cancel ").append(slot).append(late ? ", its last fill shows after" : "");
+			game.cancel(slot);
+			if (late)
+			{
+				o.filled++;
+				o.spent += o.price;
+				game.send(slot);
+			}
+		}
+		else if (what < 59 && in)
+		{
+			log.append("hop");
+			game.hop();
+		}
+		else if (what < 62 && in)
+		{
+			log.append("an area loads");
+			game.state = GameState.LOADING;
+			game.ticks(1 + rnd.nextInt(6));
+			game.state = GameState.LOGGED_IN;
+		}
+		else if (what < 80)
+		{
+			if (in)
+			{
+				log.append("logout");
+				if (rnd.nextInt(3) > 0)
+				{
+					pause();
+				}
+				game.logout();
+				in = false;
+			}
+			else
+			{
+				loginSomehow();
+			}
+		}
+		else if (what < 88)
+		{
+			closeSomehow();
+		}
+		else if (what < 93 && !in)
+		{
+			log.append("another client");
+			pause();
+			if (live().size() < 2)
+			{
+				client();
+			}
+			c = live().get(0) == c ? live().get(1) : live().get(0);
+			plugIn(c);
+		}
+		else
+		{
+			log.append("rest");
+			pause();
+		}
+	}
+
+	private void trade(int slot, Order o)
+	{
+		if (o == null)
+		{
+			// three offers are placed over and over; only while watched, or nobody can tell them apart
+			boolean again = in && rnd.nextInt(10) < 6;
+			int kind = rnd.nextInt(3);
+			Order placed = again ? game.place(slot, 2000 + kind, kind != 1, 10, 50)
+				: game.place(slot, item++, rnd.nextBoolean(), 1 + rnd.nextInt(30), 1 + rnd.nextInt(90));
+			placed.known |= in;
+			log.append("place ").append(slot).append(" ").append(placed);
+		}
+		else if (o.active())
+		{
+			fill(slot, 1 + rnd.nextInt(o.total));
+			log.append("fill ").append(slot).append(" ").append(o);
+		}
+		else
+		{
+			log.append("collect ").append(slot).append(" ").append(o);
+			game.collect(slot);
+		}
+	}
+
+	private void fill(int slot, int units)
+	{
+		Order o = game.slots[slot];
+		int better = rnd.nextInt(3);
+		game.fill(slot, units, o.buy ? Math.max(1, o.price - better) : o.price + better);
+	}
+
+	private void loginSomehow() throws Exception
+	{
+		if (busy == null && rnd.nextInt(5) == 0)
+		{
+			log.append("(the ledger thread is busy) ");
+			busy = busy(c);
+		}
+		boolean first = rnd.nextBoolean();
+		boolean late = rnd.nextBoolean();
+		log.append("login at ").append(now.get());
+		game.login(name, first, late);
+		in = true;
+		if (rnd.nextInt(3) > 0)
+		{
+			pause();
+			return;
+		}
+		if (rnd.nextBoolean())
+		{
+			free();
+			c.rt.read(() -> null).join();
+			game.ticks(rnd.nextInt(3));
+		}
+		for (int i = 0; i < SLOTS; i++)
+		{
+			if (game.slots[i] != null && !game.slots[i].active() && rnd.nextBoolean())
+			{
+				log.append(", collect ").append(i).append(" at once");
+				game.collect(i);
+			}
+		}
+	}
+
+	/** The client closes, with or without a logout, or crashes; the player logs in again later. */
+	private void closeSomehow() throws Exception
+	{
+		int how = rnd.nextInt(4);
+		log.append(new String[]{"restart", "closed while logged in", "crash", "crash at once"}[how]);
+		if (how == 3)
+		{
+			free();
+			c.rt.read(() -> null).join(); // what was seen reached the runtime
+		}
+		else if (how != 1)
+		{
+			pause();
+		}
+		if (in && how == 0)
+		{
+			game.logout();
+		}
+		free();
+		game.close();
+		in = false;
+		if (how >= 2)
+		{
+			crash(c);
+		}
+		else
+		{
+			close(c);
+		}
+		c = client();
+		plugIn(c);
+	}
+
+	/** A 1.x client of the profile (the Plugin Hub release, or a beta's Classic mode): it places an order, or one goes on in it. */
+	private void in1x(int slot, Order o) throws Exception
+	{
+		pause();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.values()[rnd.nextInt(2)], root, GSON);
+		if (o == null)
+		{
+			log.append("place in 1.x, item ").append(item);
+			x.login(name);
+			List<V1ClientSim.Order> taken = new ArrayList<>();
+			for (int i = 0; i < 8; i++)
+			{
+				if (game.slots[i] != null)
+				{
+					taken.add(new V1ClientSim.Order(name, i, 1, true, 1, 1, java.time.Instant.ofEpochMilli(1)));
+				}
+			}
+			int total = 2 + rnd.nextInt(20);
+			int filled = 1 + rnd.nextInt(total - 1);
+			V1ClientSim.Order p = x.place(item, rnd.nextBoolean(), total, 6 + rnd.nextInt(90), filled, now.get(), taken);
+			x.logout();
+			Order g = new Order(item++, p.buy, total, (int) p.priceEach);
+			g.filled = g.seen = filled;
+			g.spent = filled * p.priceEach;
+			g.known = true;
+			game.slots[p.slot] = g;
+			game.orders.add(g);
+		}
+		else if (o.active() && o.known && o.total - o.filled > 1)
+		{
+			int more = 1 + rnd.nextInt(o.total - o.filled - 1);
+			fill(slot, more);
+			log.append("goes on in 1.x ").append(slot).append(" ").append(o);
+			x.login(name);
+			V1ClientSim.Order p = x.found(slot, o.item, o.buy, o.total, o.spent / o.filled, o.filled - more);
+			x.snapshot(p, more, now.get());
+			x.logout();
+			o.seen = o.filled;
+		}
+		else
+		{
+			return;
+		}
+		writer().rt.checkV1Soon();
+		settle();
+	}
+
+	private void free()
+	{
+		if (busy != null)
+		{
+			busy.countDown();
+			busy = null;
+		}
+	}
+
+	private void pause() throws Exception
+	{
+		free();
+		rest();
+	}
+
+	private void check() throws Exception
+	{
+		Client w = writer();
+		Map<Integer, Long> got = recorded(w);
+		Map<Integer, List<Order>> byItem = new LinkedHashMap<>();
+		game.orders.forEach(o -> byItem.computeIfAbsent(o.item, k -> new ArrayList<>()).add(o));
+		for (Map.Entry<Integer, List<Order>> e : byItem.entrySet())
+		{
+			long seen = e.getValue().stream().mapToLong(o -> o.seen).sum();
+			long units = got.getOrDefault(e.getKey(), 0L);
+			int trades = trades(w, e.getKey()).size();
+			if (seen != units || trades > e.getValue().size())
+			{
+				log.append("\njournal:").append(lines(w, e.getKey()));
+			}
+			assertEquals(e.getValue() + ", " + log, seen, units);
+			assertTrue(e.getValue() + ", " + trades + " trades, " + log, trades <= e.getValue().size());
+		}
+		assertFalse(game.orders.isEmpty());
+	}
+}

@@ -21,7 +21,7 @@ public class SlotSenderJobTest
 		Long createdAt, Long lastFill)
 	{
 		return TrackedSlot.builder().index(slot).id("t" + slot).itemId(itemId).buy(buy).totalQty(total).listedPrice(1_400_000)
-			.createdAt(createdAt).firstSeenAt(PLACED).filledQty(filled).spent(filled * 1_400_000).state(state)
+			.createdAt(createdAt).firstSeenAt(PLACED).filledQty(filled).spent(filled * 1_300_000).state(state)
 			.lastActivityAt(lastFill).build();
 	}
 

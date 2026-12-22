@@ -152,8 +152,8 @@ public final class GeHistoryImporter implements GeImportSource
 		return out;
 	}
 
-	/** When each tab entry already tracked happened, by its trade; 0 for the others. */
-	private static long[] trackedAt(Tab t, List<TradeRecord> latest)
+	/** When each tab entry already tracked happened, by its trade; 0 for the others. {@code matched}: takes those trades. */
+	private static long[] trackedAt(Tab t, List<TradeRecord> latest, Set<String> matched)
 	{
 		long[] at = new long[t.getEntries().size()];
 		boolean[] used = new boolean[latest.size()];
@@ -165,6 +165,7 @@ public final class GeHistoryImporter implements GeImportSource
 				{
 					used[k] = true;
 					at[i] = latest.get(k).getUpdatedAt();
+					matched.add(latest.get(k).getId());
 				}
 			}
 		}
@@ -174,8 +175,9 @@ public final class GeHistoryImporter implements GeImportSource
 	/** The rows to write as trades, each between its tracked neighbours' times. */
 	private static List<V2Runtime.Imported> plan(Tab t, List<Integer> rows, List<TradeRecord> latest)
 	{
-		long[] tracked = trackedAt(t, latest);
-		java.util.Set<String> continued = new java.util.HashSet<>();
+		// trades that are a row of their own, or already finished by one: no other row finishes them
+		Set<String> taken = new java.util.HashSet<>();
+		long[] tracked = trackedAt(t, latest, taken);
 		List<V2Runtime.Imported> out = new ArrayList<>();
 		long before = t.getAt();
 		for (int i = 0; i < tracked.length; i++)
@@ -196,7 +198,7 @@ public final class GeHistoryImporter implements GeImportSource
 			long at = Math.max(before - 1, Math.min(after, before));
 			before = at;
 			Entry e = t.getEntries().get(i);
-			TradeRecord open = endedUnseen(e, latest, continued);
+			TradeRecord open = endedUnseen(e, latest, taken);
 			out.add(new V2Runtime.Imported(TradeRecord.builder().id(t.getIds().get(i)).itemId(e.getItemId()).buy(e.isBuy())
 				.totalQty(e.getQty()).filledQty(e.getQty()).spent(e.getTotal()).offerPrice(e.getPriceEach())
 				.state(TradeState.COMPLETE).createdAt(after == 0 ? at : Math.min(after, at)).updatedAt(at).build(),
@@ -208,14 +210,16 @@ public final class GeHistoryImporter implements GeImportSource
 	/**
 	 * The trade 2.0 closed without seeing its end ({@link FillCoalescer#UNOBSERVED}) that this entry finishes: same item
 	 * and side, more units than it has, no more than it was listed for.
+	 *
+	 * @param taken trades other rows are
 	 */
-	private static TradeRecord endedUnseen(Entry e, List<TradeRecord> latest, java.util.Set<String> continued)
+	private static TradeRecord endedUnseen(Entry e, List<TradeRecord> latest, Set<String> taken)
 	{
 		for (TradeRecord t : latest)
 		{
 			if (t.getExtra() != null && t.getExtra().contains("\"" + FillCoalescer.UNOBSERVED + "\"") && t.getItemId() == e.getItemId()
 				&& t.isBuy() == e.isBuy() && t.getFilledQty() < e.getQty() && t.getTotalQty() >= e.getQty()
-				&& t.getSpent() <= e.getTotal() && continued.add(t.getId()))
+				&& t.getSpent() <= e.getTotal() && taken.add(t.getId()))
 			{
 				return t;
 			}

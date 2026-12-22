@@ -13,7 +13,7 @@ import net.runelite.api.GrandExchangeOfferState;
 
 /**
  * The game as {@link GeRecorder} sees it: one account's 8 GE slots, and the events the client sends about them with
- * their quirks (README "Documenting RL events"): every event twice, a buying/selling event with every unit filled before
+ * their quirks (README "Documenting RL events"): every event twice, the second a tick later, a buying/selling event with every unit filled before
  * the bought/sold one, every slot empty and then as it is at login and at a world hop.
  */
 final class GameSim implements GeRecorder.Game
@@ -26,6 +26,8 @@ final class GameSim implements GeRecorder.Game
 		final int total;
 		final int price;
 		int filled;
+		/** gp exchanged: a buy can fill cheaper than listed, a sale dearer. */
+		long spent;
 		GrandExchangeOfferState state;
 		/** Units the plugin was shown while it could record them. */
 		int seen;
@@ -53,6 +55,7 @@ final class GameSim implements GeRecorder.Game
 		{
 			Order o = new Order(item, buy, total, price);
 			o.filled = filled;
+			o.spent = spent;
 			o.state = state;
 			return o;
 		}
@@ -84,7 +87,7 @@ final class GameSim implements GeRecorder.Game
 		@Override
 		public long getSpent()
 		{
-			return (long) filled * price;
+			return spent;
 		}
 
 		@Override
@@ -246,14 +249,27 @@ final class GameSim implements GeRecorder.Game
 		}
 	}
 
-	/** The game shows a slot: every event comes twice. */
+	/** The game shows a slot: the event, then the same one at the next tick (the RL events document). */
 	void send(int slot)
 	{
 		Order o = slots[slot];
 		show(o);
-		for (int i = 0; i < 2 && plugin != null; i++)
+		if (plugin != null)
 		{
 			plugin.offerChanged(slot, o == null ? EMPTY : o.copy());
+			step();
+		}
+		if (plugin != null)
+		{
+			plugin.offerChanged(slot, o == null ? EMPTY : o.copy());
+		}
+	}
+
+	void step()
+	{
+		if (state == GameState.LOGGED_IN)
+		{
+			ticks(1);
 		}
 	}
 
@@ -264,7 +280,7 @@ final class GameSim implements GeRecorder.Game
 		{
 			return;
 		}
-		if (o.known || o.active() || state == GameState.LOGGED_IN && plugin.account() != null && plugin.tracker() != null)
+		if (o.known || o.active())
 		{
 			o.known = true;
 			o.seen = Math.max(o.seen, o.filled);
@@ -296,8 +312,16 @@ final class GameSim implements GeRecorder.Game
 
 	void fill(int slot, int units)
 	{
+		fill(slot, units, slots[slot].price);
+	}
+
+	/** @param each what the new units cost each */
+	void fill(int slot, int units, int each)
+	{
 		Order o = slots[slot];
+		int before = o.filled;
 		o.filled = Math.min(o.total, o.filled + units);
+		o.spent += (long) (o.filled - before) * each;
 		boolean done = o.filled == o.total;
 		if (state == GameState.LOGGED_IN)
 		{
@@ -305,6 +329,7 @@ final class GameSim implements GeRecorder.Game
 		}
 		if (done)
 		{
+			step();
 			o.state = o.buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD;
 			if (state == GameState.LOGGED_IN)
 			{
@@ -332,8 +357,11 @@ final class GameSim implements GeRecorder.Game
 		}
 	}
 
-	/** Logs in: every slot empty, then as it is, before and at the tick the login completes. */
-	void login(String name, boolean burstFirst)
+	/**
+	 * Logs in: every slot empty, then as it is, before or at the tick the login completes; then every slot again, the empty
+	 * ones too, at the same tick or ({@code lateRepeat}) the next.
+	 */
+	void login(String name, boolean burstFirst, boolean lateRepeat)
 	{
 		state = GameState.LOGGING_IN;
 		tick++;
@@ -354,17 +382,32 @@ final class GameSim implements GeRecorder.Game
 		{
 			sendAll();
 		}
+		if (lateRepeat)
+		{
+			step();
+		}
+		sendAll();
+	}
+
+	void login(String name, boolean burstFirst)
+	{
+		login(name, burstFirst, false);
 	}
 
 	private void sendAll()
 	{
-		for (int i = 0; i < 8; i++)
+		for (int i = 0; i < 8 && plugin != null; i++)
 		{
-			if (slots[i] != null)
-			{
-				send(i);
-			}
+			show(slots[i]);
+			plugin.offerChanged(i, slots[i] == null ? EMPTY : slots[i].copy());
 		}
+	}
+
+	/** The client closes (its X button) or the plugin is turned off while logged in: no logout reaches the plugin. */
+	void close()
+	{
+		plugin = null;
+		state = GameState.LOGIN_SCREEN;
 	}
 
 	/** Hops to another world: every slot empty while the game isn't logged in, then as it is. */
@@ -376,6 +419,7 @@ final class GameSim implements GeRecorder.Game
 		state = GameState.LOADING;
 		tick++;
 		sendEmpties();
+		sendAll();
 		sendAll();
 		state = GameState.LOGGED_IN;
 		tick++;

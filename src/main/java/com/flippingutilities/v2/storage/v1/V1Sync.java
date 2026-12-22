@@ -8,6 +8,7 @@ import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountState;
@@ -965,12 +966,20 @@ public final class V1Sync
 		Long modifiedAt;
 		long filled;
 		long spent;
+		Long price;
 		TradeState state;
 		boolean excluded;
 		boolean deleted;
 		String note;
 		long updatedAt;
 		int nextSeq;
+
+		SameOrder.Seen seen()
+		{
+			boolean exact = price != null && price > 0; // a trade without a listed price came from 1.x: a rounded average
+			return SameOrder.Seen.builder().slot(slot == null ? -1 : slot).itemId(itemId).buy(buy).total(total).filled(filled)
+				.spent(spent).spentMax(exact ? spent : spent + Math.max(0, filled - 1)).price(exact ? price : 0).build();
+		}
 	}
 
 	/**
@@ -1007,6 +1016,7 @@ public final class V1Sync
 				k.modifiedAt = t.getModifiedAt();
 				k.filled = t.getFilledQty();
 				k.spent = t.getSpent();
+				k.price = t.getOfferPrice();
 				k.state = t.getState();
 				k.excluded = t.isExcluded();
 				k.deleted = t.isDeleted();
@@ -1338,11 +1348,11 @@ public final class V1Sync
 
 	/**
 	 * The Plugin Hub release gives every snapshot of an order a fresh uuid and drops the earlier one from the file, so
-	 * a growing order comes back under a new id at each save. A snapshot with an unknown id that matches an order 2.0
-	 * has open in the same slot (same item, side and size, never less filled, same trade start when the snapshot has
-	 * one) and that the file no longer holds
-	 * continues that order: its fills go to it, not to a new trade (counted twice otherwise), and the old id isn't a
-	 * deletion. The new id is remembered ({@link #ALIASES}) for the next saves.
+	 * a growing order comes back under a new id at each save. And an order placed in 2.0 (or on mobile) can go on in a 1.x
+	 * client, which gives it an id of its own. A snapshot with an unknown id that can be the order 2.0 has open in its slot
+	 * ({@link SameOrder}, {@link #startedLater}), and that the file doesn't hold, continues that order: its fills go to it, not
+	 * to a new trade (counted twice otherwise), and the old id isn't a deletion. The new id is remembered ({@link #ALIASES})
+	 * for the next saves.
 	 */
 	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, ConversionReport report)
 	{
@@ -1372,13 +1382,8 @@ public final class V1Sync
 			for (String id : open)
 			{
 				Known k = known.get(id);
-				if (found.containsValue(id) || k.itemId != o.itemId || k.buy != o.buy || k.slot != o.slot
-					|| k.total != Math.max(o.total, o.filled) || k.filled > o.filled
-					|| (o.tradeStartedAt != null && k.createdAt != o.createdAt()))
+				if (found.containsValue(id) || startedLater(o, k) || !SameOrder.fits(k.seen(), seen(o)))
 				{
-					// 1.x carries tradeStartedAt over every snapshot of an order and sets a fresh one when an order
-					// starts in an empty slot: another start is another order (placed after the open one ended
-					// elsewhere), however alike
 					continue;
 				}
 				Known b = best == null ? null : known.get(best);
@@ -1408,6 +1413,22 @@ public final class V1Sync
 			report.continued++;
 			log.info("{}: snapshot {} continues trade {} (a new id for the same order)", report.file, f.getKey(), f.getValue());
 		}
+	}
+
+	/**
+	 * The 1.x client saw the order being placed after 2.0 knew the open one: another order, however alike. It sets
+	 * {@code tradeStartedAt} when an order starts in an empty slot and carries it over the order's snapshots; of an order it
+	 * found in the slot it has none, or the start of what was there before.
+	 */
+	private static boolean startedLater(V1Offer o, Known k)
+	{
+		return SameOrder.placedAfter(o.tradeStartedAt, k.createdAt) || (o.time != null && o.time < k.createdAt);
+	}
+
+	private static SameOrder.Seen seen(V1Offer o)
+	{
+		return SameOrder.Seen.builder().slot(o.slot).itemId(o.itemId).buy(o.buy).total(Math.max(o.total, o.filled)).filled(o.filled)
+			.spent(o.spent()).spentMax(o.spentIsEstimate() ? o.spent() + o.filled - 1 : o.spent()).build();
 	}
 
 	/** An open order whose GE slot holds a snapshot newer than its last update in the file (it ended there). */

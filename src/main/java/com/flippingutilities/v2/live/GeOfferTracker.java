@@ -3,6 +3,7 @@ package com.flippingutilities.v2.live;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -34,8 +35,8 @@ import net.runelite.api.GrandExchangeOfferState;
  * <p>
  * <b>Offline</b>: events before the login completes, or at its tick, happened while logged out at an unknown time:
  * {@link Quality#OFFLINE}, no slot activity time, the runtime dates the fills from the last logout. An order first seen
- * already finished at login is only tracked: it may be journaled already (the game repeats uncollected orders), as 1.x
- * did.
+ * already finished then is recorded only when it continues one ({@link OfferSeen.Start#OVER}): it may be journaled already (the game
+ * repeats uncollected orders).
  * <p>
  * Pure and single-threaded (the client thread): no client calls, no IO. Clock and ids are injected for tests.
  */
@@ -57,6 +58,19 @@ public final class GeOfferTracker
 		TrackedSlot slot;
 		/** A buy or sell completed while watched: announce it. */
 		boolean completedLive;
+		/** What was seen of the order's start. */
+		OfferSeen.Start start;
+
+		/** What to record, or null. */
+		public OfferSeen seen()
+		{
+			return trade == null ? null : new OfferSeen(trade, atMin, atMax, quality, start);
+		}
+
+		private static Result nothing(TrackedSlot slot)
+		{
+			return new Result(null, null, 0, 0, slot, false, null);
+		}
 	}
 
 	private final String account;
@@ -110,12 +124,17 @@ public final class GeOfferTracker
 	 */
 	public Result observe(GeEvent e, boolean beforeLogin)
 	{
+		return observe(e, beforeLogin, clock.getAsLong());
+	}
+
+	/** {@link #observe(GeEvent, boolean)} of an event that came at {@code now} (one that waited until it could be tracked). */
+	public Result observe(GeEvent e, boolean beforeLogin, long now)
+	{
 		int i = e.getSlot();
 		if (i < 0 || i >= 8)
 		{
 			return null;
 		}
-		long now = clock.getAsLong();
 		TrackedSlot t = slots[i];
 		if (e.isEmpty())
 		{
@@ -127,11 +146,11 @@ public final class GeOfferTracker
 			cleared[i] = t;
 			slots[i] = null;
 			dirty = true;
-			return new Result(null, null, 0, 0, null, false);
+			return Result.nothing(null);
 		}
 		TrackedSlot gone = cleared[i];
 		cleared[i] = null;
-		if (t == null && gone != null && (gone.sameAs(e) || gone.continuedBy(e)))
+		if (t == null && gone != null && (gone.sameAs(e) || (!gone.isDone() && gone.continuedBy(e, beforeLogin))))
 		{
 			// the slot was cleared by an empty the game sends around a world hop (or a login read too early), not by a
 			// collect: the order sent again is the same one (a new order would start with nothing filled)
@@ -141,7 +160,7 @@ public final class GeOfferTracker
 			if (gone.sameAs(e))
 			{
 				slots[i] = gone.toBuilder().tick(e.getTick()).build();
-				return new Result(null, null, 0, 0, slots[i], false);
+				return Result.nothing(slots[i]);
 			}
 		}
 		if (t != null && t.sameAs(e))
@@ -156,7 +175,7 @@ public final class GeOfferTracker
 		{
 			return null;
 		}
-		boolean continues = t != null && t.continuedBy(e);
+		boolean continues = t != null && t.continuedBy(e, beforeLogin);
 		long prevFilled = continues ? t.getFilledQty() : 0;
 		TrackedSlot.TrackedSlotBuilder b = TrackedSlot.builder().index(i).itemId(e.getItemId()).buy(e.isBuy())
 			.totalQty(e.getTotalQty()).listedPrice(e.getListedPrice()).filledQty(e.getFilledQty()).spent(e.getSpent())
@@ -187,10 +206,9 @@ public final class GeOfferTracker
 		slots[i] = next;
 		dirty = true;
 
-		boolean record = e.getFilledQty() > 0 && (continues || !beforeLogin || !e.isFinished());
-		if (!record)
+		if (e.getFilledQty() == 0)
 		{
-			return new Result(null, null, 0, 0, next, false);
+			return Result.nothing(next);
 		}
 		TradeRecord trade = TradeRecord.builder()
 			.id(next.getId())
@@ -209,7 +227,9 @@ public final class GeOfferTracker
 			.source(SOURCE)
 			.build();
 		boolean completed = !beforeLogin && (e.getState() == GrandExchangeOfferState.BOUGHT || e.getState() == GrandExchangeOfferState.SOLD);
-		return new Result(trade, beforeLogin ? Quality.OFFLINE : Quality.LIVE, beforeLogin ? 0 : now, now, next, completed);
+		OfferSeen.Start start = next.getCreatedAt() != null ? OfferSeen.Start.PLACED
+			: continues || !beforeLogin || !e.isFinished() ? OfferSeen.Start.RUNNING : OfferSeen.Start.OVER;
+		return new Result(trade, beforeLogin ? Quality.OFFLINE : Quality.LIVE, beforeLogin ? 0 : now, now, next, completed, start);
 	}
 
 	static TradeState tradeState(GrandExchangeOfferState s)

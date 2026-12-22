@@ -1,0 +1,639 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.runtime.GameSim.Order;
+import java.nio.file.Files;
+import java.util.concurrent.CountDownLatch;
+import net.runelite.api.GameState;
+import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.client.util.Filepath;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+
+/**
+ * "Is this the same GE order?" ({@link com.flippingutilities.v2.model.SameOrder}), where the answers once differed: two
+ * orders counted as one lose units, one order counted as two doubles them.
+ */
+public class SameOrderTest extends RecordingFixture
+{
+	private static final int ITEM = 100;
+	private static final int V1_ITEM = 1333;
+
+	// ------------------------------------------------------------------ the same offer placed again
+
+	private enum Placed
+	{
+		/** After a login whose GE is empty: an empty GE doesn't close what is open (it may not be loaded). */
+		WITH_AN_EMPTY_GE,
+		WITH_ANOTHER_OFFER_OPEN,
+		/** Before the GE is read, 3 s after the login. */
+		AT_ONCE,
+		/** The game loads an area (or hops) when the GE is due to be read. */
+		AFTER_A_LOADING_SCREEN
+	}
+
+	private void anOfferEndsAwayAndIsPlacedAgain(Placed placed) throws Exception
+	{
+		begin(21);
+		login();
+		if (placed != Placed.WITH_AN_EMPTY_GE)
+		{
+			game.place(5, 555, true, 10, 50);
+			game.fill(5, 1);
+		}
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		now.addAndGet(3_600_000);
+		game.slots[0] = null; // cancelled (or filled) and collected on mobile
+		if (placed == Placed.AT_ONCE || placed == Placed.AFTER_A_LOADING_SCREEN)
+		{
+			game.login(name, true);
+			c.rt.read(() -> null).join();
+			game.pump();
+			game.ticks(3);
+			if (placed == Placed.AFTER_A_LOADING_SCREEN)
+			{
+				game.ticks(1);
+				game.state = GameState.LOADING;
+				game.ticks(3);
+				game.state = GameState.LOGGED_IN;
+				rest();
+				assertEquals("the GE is read once it can be", null, game.plugin.tracker().slot(0));
+			}
+		}
+		else
+		{
+			login();
+		}
+		game.place(0, ITEM, true, 10, 50);
+		game.ticks(2);
+		game.fill(0, 10);
+		rest();
+		game.collect(0);
+		logout();
+		assertUnits("5 of the first, 10 of the second", 15, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+	}
+
+	@Test
+	public void placedAgainWithAnEmptyGe() throws Exception
+	{
+		anOfferEndsAwayAndIsPlacedAgain(Placed.WITH_AN_EMPTY_GE);
+	}
+
+	@Test
+	public void placedAgainWithAnotherOfferOpen() throws Exception
+	{
+		anOfferEndsAwayAndIsPlacedAgain(Placed.WITH_ANOTHER_OFFER_OPEN);
+	}
+
+	@Test
+	public void placedAgainBeforeTheGeIsRead() throws Exception
+	{
+		anOfferEndsAwayAndIsPlacedAgain(Placed.AT_ONCE);
+	}
+
+	@Test
+	public void placedAgainAfterALoadingScreen() throws Exception
+	{
+		anOfferEndsAwayAndIsPlacedAgain(Placed.AFTER_A_LOADING_SCREEN);
+	}
+
+	/** An order 1.x left open ended on mobile; days later the same offer is placed in its slot. */
+	private void a1xOrderEndsAwayAndIsPlacedAgain(boolean anotherOpen) throws Exception
+	{
+		begin(22);
+		login();
+		if (anotherOpen)
+		{
+			game.place(5, 555, true, 10, 50);
+			game.fill(5, 1);
+		}
+		rest();
+		logout();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = x.place(V1_ITEM, true, 10, 90, 3, now.get());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("imported", 3, V1_ITEM);
+		now.addAndGet(5 * 86_400_000L);
+		login(); // the slot is empty: collected on mobile
+		logout();
+		now.addAndGet(5 * 86_400_000L);
+		login();
+		game.place(o.slot, V1_ITEM, true, 10, 90);
+		game.ticks(3);
+		game.fill(o.slot, 7);
+		game.ticks(3);
+		game.fill(o.slot, 3);
+		rest();
+		logout();
+		assertUnits("3 of the 1.x order, 10 of this one", 13, V1_ITEM);
+	}
+
+	@Test
+	public void placedAgainAfterA1xOrderEndedAway() throws Exception
+	{
+		a1xOrderEndsAwayAndIsPlacedAgain(false);
+	}
+
+	@Test
+	public void placedAgainAfterA1xOrderEndedAwayWithAnotherOfferOpen() throws Exception
+	{
+		a1xOrderEndsAwayAndIsPlacedAgain(true);
+	}
+
+	/** The upgraded 1.x file still shows an order open that ended on mobile. */
+	@Test
+	public void placedAgainAfterTheUpgradeFoundOneOpen() throws Exception
+	{
+		name = seed(32, 0, A);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		x.place(V1_ITEM, true, 100, 90, 40, now.get());
+		x.logout();
+		now.addAndGet(10 * 86_400_000L);
+		game = new GameSim(A, now);
+		c = client();
+		awaitUpgraded(c, name);
+		plugIn(c);
+		assertUnits("upgraded", 40, V1_ITEM);
+		login();
+		logout();
+		login();
+		game.place(0, V1_ITEM, true, 100, 95);
+		game.ticks(3);
+		game.fill(0, 100);
+		game.collect(0);
+		rest();
+		logout();
+		assertUnits("40 of the 1.x order, 100 of this one", 140, V1_ITEM);
+	}
+
+	/**
+	 * This client plays, another one writes the journal and is slow for a moment: an order of the last session ends here and
+	 * the same offer is placed again before the journal says so.
+	 */
+	private void placedAgainWhileTheWriterIsBehind(boolean cancelled) throws Exception
+	{
+		begin(41); // c is the writer
+		Client writer = c;
+		c = client();
+		assertFalse(c.rt.isWriter());
+		plugIn(c);
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		login();
+		CountDownLatch busy = busy(writer);
+		if (cancelled)
+		{
+			game.cancel(0);
+		}
+		else
+		{
+			game.fill(0, 5);
+		}
+		game.ticks(2);
+		game.collect(0);
+		game.ticks(8);
+		game.place(0, ITEM, true, 10, 50);
+		game.ticks(2);
+		game.fill(0, 10);
+		game.ticks(2);
+		c.rt.read(() -> null).join();
+		busy.countDown();
+		game.collect(0);
+		rest();
+		logout();
+		assertUnits("both orders", cancelled ? 15 : 20, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+	}
+
+	@Test
+	public void cancelledAndPlacedAgainWhileTheWriterIsBehind() throws Exception
+	{
+		placedAgainWhileTheWriterIsBehind(true);
+	}
+
+	@Test
+	public void completedAndPlacedAgainWhileTheWriterIsBehind() throws Exception
+	{
+		placedAgainWhileTheWriterIsBehind(false);
+	}
+
+	// ------------------------------------------------------------------ before the tracker is ready, and at the end
+
+	/** The ledger thread is busy for the whole visit (an upgrade, a big history opening). */
+	@Test
+	public void offersOfAVisitOverBeforeTheTrackerIsReady() throws Exception
+	{
+		begin(23);
+		CountDownLatch busy = busy(c);
+		game.login(name, true);
+		game.ticks(20);
+		game.place(0, ITEM, true, 10, 50);
+		game.ticks(5);
+		game.fill(0, 10);
+		game.collect(0);
+		game.place(1, 101, true, 10, 50);
+		game.fill(1, 10);
+		game.ticks(5);
+		game.logout();
+		busy.countDown();
+		rest();
+		assertUnits("recorded without another login", 10, ITEM);
+		login();
+		logout();
+		assertUnits("finished, not collected", 10, 101);
+		assertUnits("once", 10, ITEM);
+	}
+
+	/** They are with the runtime as soon as they come: closing the client then saves them. */
+	@Test
+	public void offersBeforeTheTrackerIsReadyAreSavedWhenTheClientCloses() throws Exception
+	{
+		begin(26);
+		CountDownLatch busy = busy(c);
+		game.login(name, true);
+		game.ticks(5);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 4);
+		game.close();
+		new Thread(() ->
+		{
+			try
+			{
+				Thread.sleep(300);
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
+			busy.countDown();
+		}).start();
+		close(c);
+		c = client();
+		plugIn(c);
+		login();
+		logout();
+		assertUnits("both sessions", 4, ITEM);
+	}
+
+	/** The X button: no logout reaches the recorder. The start of an order without a fill is only in session.json. */
+	@Test
+	public void anOfferPlacedRightBeforeTheClientCloses() throws Exception
+	{
+		begin(24);
+		login();
+		game.ticks(10);
+		game.place(1, 105, true, 10, 50);
+		game.ticks(1);
+		game.place(0, ITEM, true, 10, 50);
+		game.ticks(1);
+		c.rt.read(() -> null).join();
+		game.close();
+		close(c);
+		now.addAndGet(3_600_000);
+		game.fill(0, 10);
+		c = client();
+		plugIn(c);
+		login();
+		logout();
+		assertUnits("seen placed, filled while away", 10, ITEM);
+	}
+
+	/** 1.x (or another PC) saw it start; it finished while logged out and is collected before the GE is read. */
+	@Test
+	public void finishedAwayAndCollectedAtOnce() throws Exception
+	{
+		begin(42);
+		login();
+		logout();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = x.place(V1_ITEM, true, 10, 90, 3, now.get());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		now.addAndGet(600_000);
+		game.slots[o.slot] = new Order(V1_ITEM, true, 10, 90);
+		game.fill(o.slot, 10);
+		game.login(name, true);
+		c.rt.read(() -> null).join();
+		game.ticks(2);
+		game.collect(o.slot);
+		rest();
+		logout();
+		assertUnits("all of it", 10, V1_ITEM);
+		assertEquals(1, trades(c, V1_ITEM).size());
+	}
+
+	/** Nobody recorded any of it: it isn't known whether it was, so it is left to the GE history import. */
+	@Test
+	public void anOrderFirstSeenWhenItWasOverIsNotRecorded() throws Exception
+	{
+		begin(43);
+		login();
+		logout();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 10);
+		login();
+		logout();
+		assertUnits("not recorded", 0, ITEM);
+	}
+
+	/** 2.0 couldn't start for a session (its offers were kept aside): orders it knew went on meanwhile. */
+	@Test
+	public void ordersThatWentOnInASessionWithout2() throws Exception
+	{
+		begin(33);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		game.place(1, 101, true, 10, 50);
+		game.fill(1, 5);
+		game.place(2, 102, true, 10, 50);
+		game.fill(2, 5);
+		rest();
+		logout();
+		close(c);
+		now.addAndGet(3_600_000);
+		game.fill(0, 5);
+		game.slots[2] = null;
+		PendingRecorder kept = new PendingRecorder(Filepath.Unchecked.getRooted(root));
+		game.plugIn(new GeRecorder.Records()
+		{
+			@Override
+			public V2Runtime runtime()
+			{
+				return null;
+			}
+
+			@Override
+			public PendingRecorder kept()
+			{
+				return kept;
+			}
+
+			@Override
+			public boolean starting()
+			{
+				return false;
+			}
+		}, "kept-");
+		game.login(name, true);
+		game.ticks(10);
+		game.fill(1, 2);
+		game.collect(0);
+		game.ticks(3);
+		game.logout();
+		kept.close();
+		now.addAndGet(3_600_000);
+		c = client();
+		plugIn(c);
+		login();
+		logout();
+		assertUnits("went on", 7, 101);
+		assertUnits("finished while logged out, seen by the session without 2.0", 10, ITEM);
+		assertUnits("ended unseen", 5, 102);
+		assertEquals("in the slots it read", com.flippingutilities.v2.model.TradeState.CANCELLED, trades(c, 102).get(0).getState());
+	}
+
+	/** The GE history shows 5 of an order 2.0 knows (it ended on mobile), and a whole one placed and collected on mobile. */
+	@Test
+	public void aGeHistoryRowDoesntFinishTheTradeOfAnotherRow() throws Exception
+	{
+		begin(34);
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		now.addAndGet(3_600_000);
+		game.slots[0] = null;
+		login();
+		logout();
+		GeHistoryImporter imp = new GeHistoryImporter(() -> c.rt, i -> "item " + i, now::get);
+		imp.captured(A, name, java.util.Arrays.asList(new GeHistoryImporter.Entry(ITEM, true, 10, 50),
+			new GeHistoryImporter.Entry(ITEM, true, 5, 50)));
+		com.flippingutilities.v2.ui.model.GeImportSource.Snapshot tab = imp.tab();
+		assertFalse(tab.getRows().get(0).isTracked());
+		org.junit.Assert.assertTrue(tab.getRows().get(1).isTracked());
+		imp.importRows(tab.getTabId(), java.util.Collections.singleton(0));
+		assertUnits("both orders", 15, ITEM);
+	}
+
+	/** This PC knew the order at 5 of 10; another PC finished it, and its lines came with the sync. */
+	@Test
+	public void anOrderFinishedOnAnotherPcStaysFinished() throws Exception
+	{
+		begin(35);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		TradeRecord t = trades(c, ITEM).get(0);
+		long later = now.addAndGet(600_000);
+		c.rt.engine().append(A, java.util.Arrays.asList(
+			t.toBuilder().filledQty(10).spent(500).state(com.flippingutilities.v2.model.TradeState.COMPLETE).updatedAt(later).build(),
+			com.flippingutilities.v2.model.FillRecord.builder().tradeId(t.getId()).seq(1).account(A).itemId(ITEM).buy(true).qty(5)
+				.spent(250).atMin(later).atMax(later).quality(com.flippingutilities.v2.model.Quality.LIVE).build())).join();
+		now.addAndGet(600_000);
+		game.slots[0] = new Order(101, true, 5, 9);
+		login();
+		logout();
+		t = trades(c, ITEM).get(0);
+		assertEquals(com.flippingutilities.v2.model.TradeState.COMPLETE, t.getState());
+		assertEquals(10, t.getFilledQty());
+		assertUnits("once", 10, ITEM);
+	}
+
+	/** 2.0 crashed with fills it hadn't journaled yet; the order goes on in a 1.x client before 2.0 plays again. */
+	@Test
+	public void anOrderOfACrashedClientGoesOnInA1xClient() throws Exception
+	{
+		begin(36);
+		login();
+		game.place(0, V1_ITEM, true, 10, 90);
+		game.fill(0, 4);
+		c.rt.read(() -> null).join();
+		game.close();
+		crash(c);
+		c = client();
+		plugIn(c);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		game.slots[0].filled = 7;
+		game.slots[0].spent = 630;
+		x.snapshot(x.found(0, V1_ITEM, true, 10, 90, 4), 3, now.get());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("once", 7, V1_ITEM);
+		login();
+		game.fill(0, 3);
+		rest();
+		logout();
+		assertUnits("to its end", 10, V1_ITEM);
+		assertEquals(1, trades(c, V1_ITEM).size());
+	}
+
+	// ------------------------------------------------------------------ one order
+
+	private void event(int slot, GrandExchangeOfferState s, int filled)
+	{
+		Order o = game.slots[slot];
+		o.filled = filled;
+		o.spent = (long) filled * o.price;
+		o.state = s;
+		game.ticks(1);
+		game.plugin.offerChanged(slot, o.copy());
+	}
+
+	/** The last fill of a cancelled order comes after the cancel, as a running order or in the cancelled one. */
+	private void theCancelIsShownBeforeTheLastFill(boolean runningAgain) throws Exception
+	{
+		begin(30);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		event(0, GrandExchangeOfferState.CANCELLED_BUY, 5);
+		if (runningAgain)
+		{
+			event(0, GrandExchangeOfferState.BUYING, 6);
+		}
+		event(0, GrandExchangeOfferState.CANCELLED_BUY, 6);
+		game.ticks(3);
+		game.collect(0);
+		rest();
+		game.place(0, ITEM, true, 10, 50); // the next order in the slot is another one, whatever it looks like
+		game.fill(0, 6);
+		rest();
+		logout();
+		assertUnits("6 once, then 6 of the next", 12, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+	}
+
+	@Test
+	public void aFillRacesTheCancel() throws Exception
+	{
+		theCancelIsShownBeforeTheLastFill(true);
+	}
+
+	@Test
+	public void aCancelledOrderShowsItsLastFillLate() throws Exception
+	{
+		theCancelIsShownBeforeTheLastFill(false);
+	}
+
+	/** Its tracked state is lost: the order goes on under another id. */
+	@Test
+	public void aContinuedOrderKeepsWhenItWasCreated() throws Exception
+	{
+		begin(25);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 2);
+		c.rt.read(() -> null).join();
+		long created = c.rt.read(() -> c.rt.accountRuntime(A).player.coalescer.activeTrades().get(0).getCreatedAt()).join();
+		crash(c);
+		game.close();
+		Files.deleteIfExists(root.resolve("accounts").resolve(A).resolve("session.json"));
+		now.addAndGet(3_600_000);
+		c = client();
+		plugIn(c);
+		login();
+		game.fill(0, 2);
+		game.ticks(3);
+		rest();
+		game.fill(0, 2);
+		rest();
+		logout();
+		assertUnits("one order", 6, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+		assertEquals(created, trades(c, ITEM).get(0).getCreatedAt());
+	}
+
+	// ------------------------------------------------------------------ on in a 1.x client
+
+	/** 2.0 saw the first part of an order, a 1.x client on the profile the rest. */
+	@Test
+	public void anOrderPlacedIn2GoesOnInA1xClient() throws Exception
+	{
+		for (V1ClientSim.Flavour flavour : V1ClientSim.Flavour.values())
+		{
+			tearDownClients();
+			clients.clear();
+			v1Seen.clear();
+			setUpClients();
+			begin(29);
+			login();
+			game.place(0, V1_ITEM, true, 10, 90);
+			game.fill(0, 4, 88);
+			rest();
+			logout();
+			V1ClientSim x = new V1ClientSim("1.x", flavour, root, GSON);
+			x.login(name);
+			now.addAndGet(10_000);
+			V1ClientSim.Order o = x.found(0, V1_ITEM, true, 10, 89, 4);
+			x.snapshot(o, 3, now.get());
+			x.save();
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits(flavour + ": the fills 1.x saw are the order's", 7, V1_ITEM);
+			x.snapshot(o, 3, now.addAndGet(1_000));
+			x.logout();
+			game.slots[0] = null;
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits(flavour + ": to its end", 10, V1_ITEM);
+			login();
+			logout();
+			assertUnits(flavour + ": once", 10, V1_ITEM);
+			TradeRecord t = trades(c, V1_ITEM).get(0);
+			assertEquals(1, trades(c, V1_ITEM).size());
+			assertEquals(com.flippingutilities.v2.model.TradeState.COMPLETE, t.getState());
+		}
+	}
+
+	/** The 1.x client saw the order being placed: the one 2.0 had in the slot had ended, however alike the two are. */
+	@Test
+	public void theSameOfferPlacedAgainInA1xClient() throws Exception
+	{
+		begin(34);
+		login();
+		game.place(0, V1_ITEM, true, 10, 90);
+		game.fill(0, 4);
+		rest();
+		logout();
+		game.slots[0] = null; // cancelled and collected in the 1.x client
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		x.place(V1_ITEM, true, 10, 90, 10, now.get());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		login();
+		logout();
+		assertUnits("4 of the first, 10 of the second", 14, V1_ITEM);
+	}
+}

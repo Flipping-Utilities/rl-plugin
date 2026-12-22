@@ -226,10 +226,8 @@ public class SlotSenderJob {
                 continue;
             }
             TrackedSlot t = i < tracked.size() ? tracked.get(i) : null;
-            boolean same = t != null && t.getItemId() == inSlot.getItemId() && t.isBuy() == inSlot.isBuy()
-                    && t.getTotalQty() == inSlot.getTotalQty() && t.getFilledQty() == inSlot.getFilledQty()
-                    && t.getState() == inSlot.getState()
-                    && t.samePrice(inSlot.getListedPrice());
+            boolean same = t != null && t.fits(inSlot) && t.getFilledQty() == inSlot.getFilledQty()
+                    && t.getState() == inSlot.getState();
             Long lastFill = same ? t.getLastActivityAt() : null;
             Long created = same ? t.getCreatedAt() : null;
             slotStates.add(new SlotState(

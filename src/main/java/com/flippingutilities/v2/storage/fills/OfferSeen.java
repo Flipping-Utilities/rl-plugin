@@ -1,0 +1,97 @@
+package com.flippingutilities.v2.storage.fills;
+
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.List;
+import lombok.Value;
+
+/**
+ * One sight of an offer on its way to the journal: the order so far (cumulative), when its new units were filled, and what
+ * was seen of its start, which decides whether it can be an order recorded before under another id
+ * ({@link com.flippingutilities.v2.model.SameOrder}). Kept as JSON while it can't be recorded yet.
+ */
+@Value
+public class OfferSeen
+{
+	/** What was seen of the order's start. */
+	public enum Start
+	{
+		/** It was seen being placed, when the trade says it was created: never an order known before that. */
+		PLACED("p"),
+		/** First seen running: the slot's open order if it fits, else a new one. */
+		RUNNING(null),
+		/**
+		 * First seen when it was over (at a login): the slot's open order if it fits. Else nobody ever saw it run, or it
+		 * is recorded already (the game repeats offers until they are collected): not recorded.
+		 */
+		OVER("o");
+
+		private final String wire;
+
+		Start(String wire)
+		{
+			this.wire = wire;
+		}
+
+		static Start of(JsonElement e)
+		{
+			for (Start s : values())
+			{
+				if (e != null && e.getAsString().equals(s.wire))
+				{
+					return s;
+				}
+			}
+			return RUNNING;
+		}
+	}
+
+	TradeRecord trade;
+	/** The new units were filled in this range; {@code atMin} 0: at some point since the account was last watched. */
+	long atMin;
+	long atMax;
+	Quality quality;
+	Start start;
+
+	/** When the order was placed, or null when nobody saw that. */
+	public Long placedAt()
+	{
+		return start == Start.PLACED ? (Long) trade.getCreatedAt() : null;
+	}
+
+	public static JsonArray toJson(List<OfferSeen> list)
+	{
+		JsonArray out = new JsonArray();
+		for (OfferSeen s : list)
+		{
+			JsonObject o = new JsonObject();
+			o.add("t", RecordCodec.toJson(s.trade));
+			o.addProperty("a0", s.atMin);
+			o.addProperty("a1", s.atMax);
+			o.addProperty("q", s.quality.wire());
+			if (s.start.wire != null)
+			{
+				o.addProperty("st", s.start.wire);
+			}
+			out.add(o);
+		}
+		return out;
+	}
+
+	public static List<OfferSeen> fromJson(JsonArray list)
+	{
+		List<OfferSeen> out = new ArrayList<>();
+		for (JsonElement e : list)
+		{
+			JsonObject o = e.getAsJsonObject();
+			out.add(new OfferSeen((TradeRecord) RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
+				o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString()), Start.of(o.get("st"))));
+		}
+		return out;
+	}
+}

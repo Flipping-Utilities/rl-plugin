@@ -191,8 +191,7 @@ public final class GeClient
 	 */
 	static SnapshotBuilder.SlotInput slotInput(GeEvent e, String itemName, TrackedSlot t)
 	{
-		boolean same = t != null && t.getItemId() == e.getItemId() && t.isBuy() == e.isBuy()
-			&& t.getTotalQty() == e.getTotalQty() && t.getFilledQty() <= e.getFilledQty() && t.samePrice(e.getListedPrice());
+		boolean same = t != null && t.fits(e);
 		return SnapshotBuilder.SlotInput.builder()
 			.index(e.getSlot())
 			.itemId(e.getItemId())

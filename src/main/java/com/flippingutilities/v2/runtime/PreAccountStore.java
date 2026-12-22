@@ -1,11 +1,9 @@
 package com.flippingutilities.v2.runtime;
 
-import com.flippingutilities.v2.model.Quality;
-import com.flippingutilities.v2.model.RecordCodec;
-import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -44,8 +42,8 @@ final class PreAccountStore
 	/** What one client saw for one account. */
 	static final class Waiting
 	{
-		/** {TradeRecord, atMin, atMax, Quality}, in the order seen. */
-		final List<Object[]> snapshots = new ArrayList<>();
+		/** In the order seen. */
+		final List<OfferSeen> snapshots = new ArrayList<>();
 		/** The GE slots read after the login (null: none), and when. */
 		List<SlotSnapshot> slots;
 		long slotsAt;
@@ -97,7 +95,7 @@ final class PreAccountStore
 	}
 
 	/** One offer snapshot for an account not open here: kept, and saved at once. */
-	void add(String hash, TradeRecord t, long atMin, long atMax, Quality q)
+	void add(String hash, OfferSeen offer)
 	{
 		if (!validHash(hash))
 		{
@@ -105,7 +103,7 @@ final class PreAccountStore
 		}
 		Waiting w = mine.computeIfAbsent(hash, k -> new Waiting());
 		trimClaimed(hash, w);
-		w.snapshots.add(new Object[]{t, atMin, atMax, q});
+		w.snapshots.add(offer);
 		save(hash);
 	}
 
@@ -381,19 +379,9 @@ final class PreAccountStore
 
 	static JsonObject encode(Waiting w)
 	{
-		JsonArray arr = new JsonArray();
-		for (Object[] q : w.snapshots)
-		{
-			JsonObject o = new JsonObject();
-			o.add("t", RecordCodec.toJson((TradeRecord) q[0]));
-			o.addProperty("a0", (Long) q[1]);
-			o.addProperty("a1", (Long) q[2]);
-			o.addProperty("q", ((Quality) q[3]).wire());
-			arr.add(o);
-		}
 		JsonObject root = new JsonObject();
 		root.addProperty("v", 1);
-		root.add("snapshots", arr);
+		root.add("snapshots", OfferSeen.toJson(w.snapshots));
 		if (w.slots != null)
 		{
 			JsonArray slots = new JsonArray();
@@ -423,12 +411,7 @@ final class PreAccountStore
 		Waiting w = new Waiting();
 		if (root.has("snapshots"))
 		{
-			for (JsonElement e : root.getAsJsonArray("snapshots"))
-			{
-				JsonObject o = e.getAsJsonObject();
-				w.snapshots.add(new Object[]{RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
-					o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString())});
-			}
+			w.snapshots.addAll(OfferSeen.fromJson(root.getAsJsonArray("snapshots")));
 		}
 		if (root.has("slots") && root.get("slots").isJsonArray())
 		{

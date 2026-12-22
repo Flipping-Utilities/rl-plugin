@@ -194,40 +194,8 @@ public class StorageReviewRegressionTest
 		return n[0];
 	}
 
-	/** B4: a finished order's id reused by 1.x for a new order of the same item and slot starts a new trade. */
-	@Test
-	public void aReusedIdForANewOrderIsRecordedAsANewTrade() throws Exception
-	{
-		Filepath root = tempRoot("b4");
-		try (AccountStore s = open(root))
-		{
-			FillCoalescer c = new FillCoalescer(s);
-			c.observe(order("old-z", 40, TradeState.ACTIVE, T0, T0), T0, T0, Quality.LIVE);
-			c.observe(order("old-z", 100, TradeState.COMPLETE, T0, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
-			assertEquals(100, filledUnder(s, "old-z"));
-		}
-		long later = T0 + 3 * DAY;
-		clock.set(later);
-		try (AccountStore s = open(root))
-		{
-			// a restart: 1.x's history still shows old-z incomplete in slot 3 and gives the new buy its id
-			FillCoalescer c = new FillCoalescer(s);
-			c.observe(order("old-z", 30, TradeState.ACTIVE, later - 1000, later), later, later, Quality.LIVE);
-			c.observe(order("old-z", 100, TradeState.COMPLETE, later - 1000, later + MIN), later + MIN, later + MIN, Quality.LIVE);
-			assertEquals("both orders' 100 units are recorded", 200, filledUnder(s, "old-z"));
-			long old = 0;
-			for (JournalEntry e : s.itemHistory(100))
-			{
-				if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals("old-z"))
-				{
-					old += ((FillRecord) e.getRecord()).getQty();
-				}
-			}
-			assertEquals("the old trade is unchanged", 100, old);
-		}
-	}
 
-	/** B4's counterpart: a glitched snapshot of the same order (same creation time) never forks it. */
+	/** The same id is the same order: a glitched snapshot of it never forks it. */
 	@Test
 	public void aSnapshotGoingBackwardsIsStillTheSameOrder() throws Exception
 	{
@@ -241,33 +209,8 @@ public class StorageReviewRegressionTest
 		}
 	}
 
-	/**
-	 * WP1: 1.x reads its frozen file at each start, so slot 3's last offer there is old-z at 10/100 although 2.0 has
-	 * finished it since. 1.x gives the next order in that slot old-z's id and start time: its snapshots (later than the
-	 * finish) are a new order, not earlier snapshots of old-z.
-	 */
-	@Test
-	public void aNewOrderUnderAStaleIdAndStartTimeIsRecorded() throws Exception
-	{
-		Filepath root = tempRoot("wp1-stale");
-		try (AccountStore s = open(root))
-		{
-			FillCoalescer c = new FillCoalescer(s);
-			c.observe(order("old-z", 10, TradeState.ACTIVE, T0, T0), T0, T0, Quality.LIVE);
-			c.observe(order("old-z", 100, TradeState.COMPLETE, T0, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
-		}
-		long later = T0 + 2 * DAY;
-		clock.set(later);
-		try (AccountStore s = open(root))
-		{
-			FillCoalescer c = new FillCoalescer(s);
-			c.observe(order("old-z", 30, TradeState.ACTIVE, T0, later), later, later, Quality.LIVE);
-			c.observe(order("old-z", 60, TradeState.CANCELLED, T0, later + MIN), later + MIN, later + MIN, Quality.LIVE);
-			assertEquals("the old order's 100 and the new order's 60", 160, filledUnder(s, "old-z"));
-		}
-	}
 
-	/** The rule's own case: an earlier snapshot of a finished order, seen again later (a re-fold), adds nothing. */
+	/** An earlier snapshot of a finished order, seen again later (a re-fold), adds nothing. */
 	@Test
 	public void anEarlierSnapshotOfAFinishedOrderAddsNothing() throws Exception
 	{

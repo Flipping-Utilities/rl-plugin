@@ -1,9 +1,8 @@
 package com.flippingutilities.v2.runtime;
 
-import com.flippingutilities.v2.model.Quality;
-import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,9 +38,9 @@ public final class PendingRecorder implements AutoCloseable
 		this.pre = new PreAccountStore(gameRoot.joinSegment(ProfileStore.ACCOUNTS_DIR), clientId, StoreOptions.defaults());
 	}
 
-	public void observe(String hash, TradeRecord t, long atMin, long atMax, Quality q)
+	public void observe(String hash, OfferSeen offer)
 	{
-		run(() -> pre.add(hash, t, atMin, atMax, q));
+		run(() -> pre.add(hash, offer));
 	}
 
 	public void loginSlots(String hash, List<SlotSnapshot> slots, long at)

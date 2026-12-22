@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.live;
 
+import com.flippingutilities.v2.model.SameOrder;
 import lombok.Builder;
 import lombok.Value;
 import net.runelite.api.GrandExchangeOfferState;
@@ -62,25 +63,31 @@ public class TrackedSlot
 			&& e.getTotalQty() == totalQty && e.getSpent() == spent && e.getListedPrice() == listedPrice;
 	}
 
-	/**
-	 * The order was listed at {@code price} as far as is known (0 or less: unknown). An order cancelled and listed again
-	 * at another price (on mobile, while logged out) is another order, even with the same item and size.
-	 */
-	public boolean samePrice(long price)
+	/** A fill can still show this many ticks after the cancel. */
+	static final int RACE_TICKS = 5;
+
+	/** {@code o} can be a later sight of this order: {@link SameOrder#fits}. */
+	public boolean fits(GeEvent o)
 	{
-		return listedPrice <= 0 || price <= 0 || listedPrice == price;
+		return !o.isEmpty() && SameOrder.fits(seen(itemId, isBuy(), totalQty, filledQty, spent, listedPrice),
+			seen(o.getItemId(), o.isBuy(), o.getTotalQty(), o.getFilledQty(), o.getSpent(), o.getListedPrice()));
+	}
+
+	private SameOrder.Seen seen(int item, boolean buy, long total, long filled, long cost, long price)
+	{
+		return SameOrder.Seen.builder().slot(index).itemId(item).buy(buy).total(total).filled(filled).spent(cost).spentMax(cost)
+			.price(Math.max(0, price)).build();
 	}
 
 	/**
-	 * The event is a later snapshot of this order: same item, side, size and listed price (when both are known), fills
-	 * never going back. A finished order is never continued (a new order in the slot must not inherit its id), except the
-	 * game's update right after a cancel that raced a fill (a buying/selling event with the cancelled order's facts, within
-	 * two ticks).
+	 * The event is a later sight of this order, which was in the slot until now. A finished order isn't continued (the next
+	 * order in the slot has an id of its own), except a cancelled one that shows again within {@link #RACE_TICKS}, running or
+	 * further filled: its cancel raced a fill, and its slot was never emptied in between. One that changed while logged out can
+	 * be another order.
 	 */
-	boolean continuedBy(GeEvent e)
+	boolean continuedBy(GeEvent e, boolean whileLoggedOut)
 	{
-		if (e.isEmpty() || e.getItemId() != itemId || e.isBuy() != buy || e.getTotalQty() != totalQty
-			|| !samePrice(e.getListedPrice()) || e.getFilledQty() < filledQty || e.getSpent() < spent)
+		if (!fits(e))
 		{
 			return false;
 		}
@@ -88,7 +95,7 @@ public class TrackedSlot
 		{
 			return true;
 		}
-		return GeEvent.isCancelled(state) && e.isActive() && e.getListedPrice() == listedPrice && tick >= 0
-			&& e.getTick() - tick >= 0 && e.getTick() - tick <= 2;
+		return GeEvent.isCancelled(state) && !whileLoggedOut && tick >= 0
+			&& e.getTick() - tick >= 0 && e.getTick() - tick <= RACE_TICKS;
 	}
 }

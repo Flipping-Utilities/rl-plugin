@@ -46,6 +46,8 @@ final class V2Integration
 	private SyncV2Wiring sync;
 	/** A start waits for the previous runtime to let go (a history switch). Client thread. */
 	private boolean startPending;
+	/** The folder that start is for: where the offers of logins that wait for it go if the client closes first. */
+	private Filepath pendingRoot;
 	/** The logged-in account's GE events, tracked and recorded. */
 	private final GeRecorder recorder;
 	/** The last stop, running on its own thread; a start waits for it (the old runtime still holds the files). */
@@ -96,6 +98,7 @@ final class V2Integration
 		{
 			// the previous runtime is still saving (a history switch): start once it let go
 			startPending = true;
+			pendingRoot = gameRoot;
 			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game)));
 			return;
 		}
@@ -182,15 +185,22 @@ final class V2Integration
 		{
 			PendingRecorder kept = pendingOnly;
 			pendingOnly = null;
+			if (kept == null && startPending && recorder.hasWaiting())
+			{
+				kept = new PendingRecorder(pendingRoot);
+				recorder.keep(kept);
+			}
+			startPending = false;
 			if (kept != null)
 			{
+				PendingRecorder closing = kept;
 				java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
 				stopping = f;
 				startStopThread(() ->
 				{
 					try
 					{
-						kept.close();
+						closing.close();
 					}
 					finally
 					{
