@@ -143,7 +143,7 @@ public final class LedgerEngine implements AutoCloseable
 	private final ComponentBuilder builder;
 	private final RebuildAnswers answers;
 	private final Rebuilds rebuilds;
-	private final RemoteSettler settler;
+	final RemoteSettler settler;
 	private final EngineCommands commands;
 	private final PreparedGroups prepared;
 	private final EngineLoader loader;
@@ -174,14 +174,13 @@ public final class LedgerEngine implements AutoCloseable
 		return state.snapshot;
 	}
 
-	/** The account's trades still open in a GE slot, as last journaled (whoever recorded them). Ledger thread. */
-	public List<TradeRecord> openTrades(String account)
+	/** The account's orders by GE slot as last journaled, whoever recorded them: finished ones too, of the months in memory. */
+	public List<TradeRecord> slotTrades(String account)
 	{
 		List<TradeRecord> out = new ArrayList<>();
 		for (TradeRecord t : state.hot.trades().values())
 		{
-			if (t.getState() == com.flippingutilities.v2.model.TradeState.ACTIVE && !t.isDeleted() && t.getSlot() != null
-				&& account.equals(t.getAccount()))
+			if (!t.isDeleted() && t.getSlot() != null && t.getSlot() >= 0 && account.equals(t.getAccount()))
 			{
 				out.add(t);
 			}
@@ -854,7 +853,8 @@ public final class LedgerEngine implements AutoCloseable
 
 	/**
 	 * How many of the account's sales since {@code fromMs} sold units without a known buy: they have no transaction for those,
-	 * so no profit counts them. {@link #SOME} when there are any from before the hot window. From memory.
+	 * so no profit counts them. {@link #SOME} when there are any from before the hot window, where only the month is known: in
+	 * the one {@code fromMs} falls in, they can be from just before it. From memory.
 	 */
 	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs)
 	{
@@ -869,7 +869,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					continue;
 				}
-				if (month > first && month < hot)
+				if (month < hot)
 				{
 					return SOME;
 				}

@@ -4,6 +4,7 @@ import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
+import com.flippingutilities.v2.storage.fills.RecordedAs;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -28,7 +29,8 @@ import net.runelite.api.GrandExchangeOfferState;
  * <p>
  * <b>Ids</b>: an order gets a fresh id when it starts (the event with nothing filled; nothing is journaled at 0 fill)
  * or when the tracker first sees it, and keeps it while its snapshots continue it (same item, side, size and listed
- * price, fills never going back). A finished order is never continued: the next order in its slot gets a new id even with the same
+ * price, fills never going back). Across a logout that is a guess: the journal can know that the order ended, and the runtime
+ * gives the one that is there now its own id back ({@link #recordedAs}). A finished order is never continued: the next order in its slot gets a new id even with the same
  * item, quantity and price (1.x gave it the old one, which merged two orders). The slots and their ids are restored
  * from {@code session.json} after a restart; the fill coalescer's continuation of the active trade in a slot is the
  * backstop when they aren't (a lost file, another client's order).
@@ -101,7 +103,7 @@ public final class GeOfferTracker
 		for (int i = 0; i < 8; i++)
 		{
 			TrackedSlot t = s.slot(i);
-			slots[i] = t == null ? null : t.toBuilder().index(i).tick(-1).startTick(-1).build();
+			slots[i] = t == null ? null : t.toBuilder().index(i).tick(-1).startTick(-1).restored(true).build();
 		}
 		long now = clock.getAsLong();
 		sessionStart = s.getSessionStart() == null ? now : s.getSessionStart();
@@ -157,14 +159,25 @@ public final class GeOfferTracker
 			t = gone;
 			slots[i] = gone;
 			dirty = true;
-			if (gone.sameAs(e))
+			if (gone.sameAs(e) && !gone.isRestored())
 			{
 				slots[i] = gone.toBuilder().tick(e.getTick()).build();
 				return Result.nothing(slots[i]);
 			}
 		}
+		// the first look at the slot since the last session: whatever it shows happened while nobody watched
+		beforeLogin |= t != null && t.isRestored();
 		if (t != null && t.sameAs(e))
 		{
+			if (t.isRestored())
+			{
+				// nothing changed, if it is the same order: the journal can know better (it ended elsewhere, and the same
+				// offer was placed again)
+				TrackedSlot next = t.toBuilder().tick(e.getTick()).restored(false).build();
+				slots[i] = next;
+				return next.getFilledQty() == 0 ? Result.nothing(next)
+					: seen(next, true, now, next.isDone() ? OfferSeen.Start.OVER : OfferSeen.Start.RUNNING);
+			}
 			if (t.getTick() < 0 || e.getTick() > t.getTick())
 			{
 				slots[i] = t.toBuilder().tick(e.getTick()).build();
@@ -210,12 +223,18 @@ public final class GeOfferTracker
 		{
 			return Result.nothing(next);
 		}
+		return seen(next, beforeLogin, now, continues || !beforeLogin || !e.isFinished() ? OfferSeen.Start.RUNNING : OfferSeen.Start.OVER);
+	}
+
+	/** What the slot shows now, to record. {@code start}: when it wasn't seen being placed. */
+	private Result seen(TrackedSlot next, boolean offline, long now, OfferSeen.Start start)
+	{
 		TradeRecord trade = TradeRecord.builder()
 			.id(next.getId())
 			.account(account)
 			.itemId(next.getItemId())
 			.buy(next.isBuy())
-			.slot(i)
+			.slot(next.getIndex())
 			.offerPrice(next.getListedPrice() > 0 ? next.getListedPrice() : null)
 			.totalQty(Math.max(next.getTotalQty(), next.getFilledQty()))
 			.filledQty(next.getFilledQty())
@@ -226,10 +245,10 @@ public final class GeOfferTracker
 			.ticksToFirstFill(next.getTicksToFirstFill())
 			.source(SOURCE)
 			.build();
-		boolean completed = !beforeLogin && (e.getState() == GrandExchangeOfferState.BOUGHT || e.getState() == GrandExchangeOfferState.SOLD);
-		OfferSeen.Start start = next.getCreatedAt() != null ? OfferSeen.Start.PLACED
-			: continues || !beforeLogin || !e.isFinished() ? OfferSeen.Start.RUNNING : OfferSeen.Start.OVER;
-		return new Result(trade, beforeLogin ? Quality.OFFLINE : Quality.LIVE, beforeLogin ? 0 : now, now, next, completed, start);
+		boolean completed = !offline
+			&& (next.getState() == GrandExchangeOfferState.BOUGHT || next.getState() == GrandExchangeOfferState.SOLD);
+		return new Result(trade, offline ? Quality.OFFLINE : Quality.LIVE, offline ? 0 : now, now, next, completed,
+			next.getCreatedAt() != null ? OfferSeen.Start.PLACED : start);
 	}
 
 	static TradeState tradeState(GrandExchangeOfferState s)
@@ -248,14 +267,22 @@ public final class GeOfferTracker
 		return i >= 0 && i < 8 ? slots[i] : null;
 	}
 
-	/** The order was recorded under another id (its first part was recorded elsewhere): it has that id from now on. */
-	public boolean recordedAs(String id, String tradeId)
+	/**
+	 * The order was recorded under another id (its first part was recorded elsewhere, or it isn't the order it was taken for):
+	 * it has that id from now on.
+	 */
+	public boolean recordedAs(String id, RecordedAs as)
 	{
 		for (int i = 0; i < 8; i++)
 		{
 			if (slots[i] != null && slots[i].getId().equals(id))
 			{
-				slots[i] = slots[i].toBuilder().id(tradeId).build();
+				TrackedSlot.TrackedSlotBuilder b = slots[i].toBuilder().id(as.getId());
+				if (as.getAnotherSince() != null)
+				{
+					b.createdAt(null).firstSeenAt(as.getAnotherSince()).ticksToFirstFill(null).startTick(-1);
+				}
+				slots[i] = b.build();
 				dirty = true;
 				return true;
 			}

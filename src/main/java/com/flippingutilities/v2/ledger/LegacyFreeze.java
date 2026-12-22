@@ -181,7 +181,7 @@ final class LegacyFreeze
 
 	void applyClaims(Src s)
 	{
-		List<Object[]> claims = s.inflow ? legacyClaims.get(s.ref) : null;
+		List<Object[]> claims = s.inflow && !legacyClaims.isEmpty() ? legacyClaims.get(s.ref) : null;
 		if (claims == null)
 		{
 			return;

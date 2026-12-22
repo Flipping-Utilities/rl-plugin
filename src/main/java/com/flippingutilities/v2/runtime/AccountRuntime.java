@@ -15,6 +15,7 @@ import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.storage.fills.InboxFactLog;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
+import com.flippingutilities.v2.storage.fills.RecordedAs;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Sync;
@@ -26,6 +27,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,10 +99,11 @@ final class AccountRuntime
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
 	/**
-	 * The journal's trades still open in a GE slot, whoever recorded them. The fill coalescer only knows those this
-	 * profile's players recorded: a 1.x client on the profile, or another PC, can have recorded the first part of an order.
+	 * The journal's trades by GE slot, whoever recorded them, finished ones too. The fill coalescer only knows those this
+	 * profile's players recorded: a 1.x client on the profile, or another PC, can have recorded the first part of an order,
+	 * its end, or the order that followed it in the slot.
 	 */
-	java.util.function.Supplier<List<TradeRecord>> openTrades = Collections::emptyList;
+	java.util.function.Supplier<List<TradeRecord>> slotTrades = Collections::emptyList;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
 	PreAccountStore preAccount;
 
@@ -453,7 +456,7 @@ final class AccountRuntime
 					{
 						break;
 					}
-					observeLeased(batch.get(i));
+					observeLeased(batch.get(i), true);
 					queued.remove(0);
 					loginSlotsIndex--;
 				}
@@ -488,7 +491,7 @@ final class AccountRuntime
 			{
 				try
 				{
-					observeLeased(offer);
+					observeLeased(offer, false);
 					return;
 				}
 				catch (IOException | RuntimeException e)
@@ -518,7 +521,7 @@ final class AccountRuntime
 			{
 				while (!queued.isEmpty())
 				{
-					observeLeased(queued.get(0));
+					observeLeased(queued.get(0), true);
 					queued.remove(0);
 				}
 				deleteOwnPending();
@@ -533,48 +536,92 @@ final class AccountRuntime
 		/**
 		 * Records an offer, as the order it is ({@link com.flippingutilities.v2.model.SameOrder}): the one of its id; else the one
 		 * open in its slot if it can be that; else a new one, which means that whatever was open in the slot ended.
+		 *
+		 * @param waited it was seen a while ago: what is journaled can be from after it
 		 */
-		private void observeLeased(OfferSeen offer) throws IOException
+		private void observeLeased(OfferSeen offer, boolean waited) throws IOException
 		{
-			TradeRecord t = offer.getTrade();
 			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
-			if (fail != null && fail.test(t))
+			if (fail != null && fail.test(offer.getTrade()))
 			{
 				throw new IOException("injected write failure");
 			}
+			String seenAs = offer.getTrade().getId();
 			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
 			// snapshot can come again (a restart before the tracker's state was saved, another client)
-			String known = aliases().get(t.getId());
-			if (known != null)
+			offer = offer.withId(aliases().getOrDefault(seenAs, seenAs));
+			RecordedAs other = replaced.get(offer.getTrade().getId());
+			if (other != null && offer.getAtMax() >= other.getAnotherSince())
 			{
-				t = t.toBuilder().id(known).build();
+				offer = offer.withId(other.getId());
+				offer = new OfferSeen(offer.getTrade().toBuilder().createdAt(other.getAnotherSince()).ticksToFirstFill(null).build(),
+					offer.getAtMin(), offer.getAtMax(), offer.getQuality(), OfferSeen.Start.RUNNING);
 			}
-			else if (t.getSlot() != null && !coalescer.knows(t))
+			if (offer.getTrade().getSlot() != null && !coalescer.knows(offer, slotTrades, waited))
 			{
-				List<TradeRecord> elsewhere = openTrades.get();
-				TradeRecord open = coalescer.openOrder(offer, elsewhere);
-				if (open != null)
-				{
-					log.info("account {}: slot {} continues trade {} (seen as {})", hash, t.getSlot(), open.getId(), t.getId());
-					remember(t.getId(), open.getId());
-					t = t.toBuilder().id(open.getId()).build();
-				}
-				else if (offer.getStart() == OfferSeen.Start.OVER)
-				{
-					return;
-				}
-				else
-				{
-					coalescer.endOthers(t.getSlot(), t.getId(), elsewhere, offer.getAtMax());
-				}
+				offer = other(offer, seenAs, slotTrades.get(), waited);
+			}
+			if (offer == null || (offer.getQuality() == Quality.OFFLINE && coalescer.unchanged(offer.getTrade())))
+			{
+				return; // over, and never seen running; or a login shows an order as it was left
 			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
 			long since = offlineSince();
 			long from = offer.getQuality() == Quality.OFFLINE && offer.getAtMin() <= 0 ? (since > 0 ? since : offer.getAtMax())
 				: offer.getAtMin();
-			coalescer.observe(t, from, offer.getAtMax(), offer.getQuality());
+			coalescer.observe(offer.getTrade(), from, offer.getAtMax(), offer.getQuality(), waited);
 		}
+
+		/**
+		 * An order its id doesn't tell: nothing is recorded under it, or that order had ended when this one was seen. Null: it is
+		 * over, and nobody ever saw it run.
+		 */
+		private OfferSeen other(OfferSeen offer, String seenAs, List<TradeRecord> elsewhere, boolean waited) throws IOException
+		{
+			String was = offer.getTrade().getId();
+			boolean ended = coalescer.hasRecorded(offer.getTrade());
+			if (ended)
+			{
+				offer = offer.firstSeen();
+			}
+			int slot = offer.getTrade().getSlot();
+			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
+			if (open != null)
+			{
+				log.info("account {}: slot {} continues trade {} (seen as {})", hash, slot, open.getId(), was);
+				offer = offer.withId(open.getId());
+				if (ended)
+				{
+					replaced.put(was, new RecordedAs(open.getId(), open.getCreatedAt()));
+				}
+				else
+				{
+					remember(seenAs, open.getId());
+				}
+				coalescer.endOthers(slot, open.getId(), elsewhere, offer.getAtMax(), waited);
+				return offer;
+			}
+			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
+			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
+			{
+				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);
+				return null;
+			}
+			if (ended)
+			{
+				offer = offer.withId(coalescer.anotherId(offer.getTrade()));
+				replaced.put(was, new RecordedAs(offer.getTrade().getId(), offer.getTrade().getCreatedAt()));
+			}
+			coalescer.endOthers(slot, offer.getTrade().getId(), elsewhere, offer.getAtMax(), waited);
+			return offer;
+		}
+
+		/**
+		 * The orders this client's tracker takes for ones that had ended while nobody watched, by those ones' ids, until it has
+		 * their own ids. Not saved like {@link #aliases}: older sights of the ended order can still wait in a file.
+		 */
+		private final Map<String, RecordedAs> replaced = new HashMap<>();
 
 		void loginSlots(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
@@ -598,7 +645,7 @@ final class AccountRuntime
 				return;
 			}
 			long since = offlineSince();
-			coalescer.reconcileLogin(slots, openTrades.get(), since > 0 ? since : loginAt, loginAt);
+			coalescer.reconcileLogin(slots, slotTrades.get(), since > 0 ? since : loginAt, loginAt);
 		}
 
 		private Map<String, String> aliases;
@@ -633,10 +680,11 @@ final class AccountRuntime
 			}, false);
 		}
 
-		/** The trade id a snapshot of the tracker's is recorded under. */
-		String recordedAs(String id)
+		/** What a snapshot of the tracker's is recorded as. */
+		RecordedAs recordedAs(String id)
 		{
-			return leased ? aliases().getOrDefault(id, id) : id;
+			String known = leased ? aliases().getOrDefault(id, id) : id;
+			return replaced.getOrDefault(known, new RecordedAs(known, null));
 		}
 
 		void flushDue(long now) throws IOException
@@ -814,7 +862,7 @@ final class AccountRuntime
 					}
 					if (i < w.snapshots.size())
 					{
-						observeLeased(w.snapshots.get(i));
+						observeLeased(w.snapshots.get(i), true);
 					}
 				}
 				log.info("account {}: recorded {} offers another client saw before the account opened there", hash,
@@ -908,7 +956,7 @@ final class AccountRuntime
 						.getAsJsonObject();
 					for (OfferSeen offer : OfferSeen.fromJson(root.getAsJsonArray("snapshots")))
 					{
-						observeLeased(offer);
+						observeLeased(offer, true);
 					}
 					log.info("account {}: recorded the snapshots {} left waiting", hash, name);
 				}

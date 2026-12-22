@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.SessionState;
+import com.flippingutilities.v2.storage.fills.RecordedAs;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -527,7 +528,7 @@ public final class GeRecorder
 			String id = res.getTrade().getId();
 			r.observe(of, res.seen()).thenAccept(as ->
 			{
-				if (as != null && !as.equals(id))
+				if (as != null && !as.getId().equals(id))
 				{
 					game.later(() -> renamed(of, id, as));
 				}
@@ -558,7 +559,7 @@ public final class GeRecorder
 	}
 
 	/** The runtime recorded an order under the id its first part has. */
-	private void renamed(String of, String id, String as)
+	private void renamed(String of, String id, RecordedAs as)
 	{
 		GeOfferTracker t = tracker;
 		if (t != null && t.account().equals(of) && t.recordedAs(id, as))
