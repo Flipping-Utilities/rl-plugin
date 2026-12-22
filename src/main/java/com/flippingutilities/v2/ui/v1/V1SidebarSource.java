@@ -113,6 +113,11 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 	private final Host host;
 	private final LongSupplier clock;
 	private final Map<String, Cached> cache = new HashMap<>();
+	/**
+	 * The last account map copied without a concurrent modification. The 1.x map is a plain HashMap the client thread
+	 * changes; when a copy keeps colliding with a write, the sidebar shows this one instead of no accounts at all.
+	 */
+	private volatile Map<String, AccountData> lastAccounts = Collections.emptyMap();
 
 	public V1SidebarSource(Host host, LongSupplier clock)
 	{
@@ -149,11 +154,14 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 		}
 	}
 
-	/** O(accounts + items): changes when any account gains offers or is modified. Cheap enough for 1 Hz polling. */
+	/**
+	 * O(accounts): changes when any account gains offers or is modified. Cheap enough for 1 Hz polling. Runs on the
+	 * EDT, so it iterates a copy, never the client thread's live map.
+	 */
 	public long version()
 	{
 		long v = host.live().getGeneration() * 31;
-		for (Map.Entry<String, AccountData> e : host.accounts().entrySet())
+		for (Map.Entry<String, AccountData> e : snapshotAccounts().entrySet())
 		{
 			AccountData d = e.getValue();
 			v = v * 31 + e.getKey().hashCode();
@@ -199,20 +207,20 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 	private Map<String, AccountData> snapshotAccounts()
 	{
 		Map<String, AccountData> accounts = host.accounts();
-		for (int attempt = 0; ; attempt++)
+		for (int attempt = 0; attempt < 3; attempt++)
 		{
 			try
 			{
-				return new LinkedHashMap<>(accounts);
+				Map<String, AccountData> copy = Collections.unmodifiableMap(new LinkedHashMap<>(accounts));
+				lastAccounts = copy;
+				return copy;
 			}
 			catch (ConcurrentModificationException e)
 			{
-				if (attempt > 0)
-				{
-					return Collections.emptyMap();
-				}
+				// the client thread is adding or removing an account right now: try again
 			}
 		}
+		return lastAccounts;
 	}
 
 	private List<Account> inScope(AccountScope scope)
