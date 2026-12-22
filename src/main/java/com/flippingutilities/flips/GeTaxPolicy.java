@@ -2,6 +2,7 @@ package com.flippingutilities.flips;
 
 import com.flippingutilities.sync.Trade;
 import com.flippingutilities.utilities.Constants;
+import com.flippingutilities.v2.model.Tax;
 
 /**
  * Versioned GE tax in integer arithmetic, matching {@code OfferEvent.getPrice()}:
@@ -12,7 +13,8 @@ import com.flippingutilities.utilities.Constants;
  *     of 500,000,000 or more</li>
  *     <li>from then on: floor(2% of the unit price), 5,000,000 per unit for unit prices of 250,000,000 or more</li>
  * </ul>
- * The time used is the sell trade's updatedAt.
+ * The time used is the sell trade's updatedAt. The rules live in {@link Tax} (the 2.0 math core); this is the 1.x
+ * entry point over {@link Trade}.
  */
 public final class GeTaxPolicy
 {
@@ -22,17 +24,7 @@ public final class GeTaxPolicy
 
 	public static long unitTax(long unitPrice, long timeMs, int itemId)
 	{
-		long t = Math.floorDiv(timeMs, 1000);
-		if (t < Constants.GE_TAX_START || Constants.TAX_EXEMPT_ITEMS.contains(itemId)
-			|| (t >= Constants.GE_TAX_INCREASED && Constants.NEW_TAX_EXEMPT_ITEMS.contains(itemId)))
-		{
-			return 0;
-		}
-		if (t < Constants.GE_TAX_INCREASED)
-		{
-			return unitPrice >= Constants.OLD_MAX_PRICE_FOR_GE_TAX ? Constants.GE_TAX_CAP : unitPrice / 100;
-		}
-		return unitPrice >= Constants.MAX_PRICE_FOR_GE_TAX ? Constants.GE_TAX_CAP : unitPrice * 2 / 100;
+		return Tax.taxFor(itemId, unitPrice, timeMs);
 	}
 
 	/**
@@ -41,11 +33,6 @@ public final class GeTaxPolicy
 	 */
 	public static long tradeTax(Trade sell)
 	{
-		if (sell.isBuy() || sell.getFilledQty() <= 0)
-		{
-			return 0;
-		}
-		long unitPrice = sell.getSpent() / sell.getFilledQty();
-		return sell.getFilledQty() * unitTax(unitPrice, sell.getUpdatedAt(), sell.getItemId());
+		return Tax.tradeTax(sell.isBuy(), sell.getItemId(), sell.getFilledQty(), sell.getSpent(), sell.getUpdatedAt());
 	}
 }
