@@ -48,6 +48,12 @@ final class LedgerState
 	final LinkedHashMap<String, DecisionRecord> decisions = new LinkedHashMap<>();
 	final Map<String, Integer> decisionOrder = new HashMap<>();
 	/**
+	 * Where each decision is in the iteration of {@link #decisions}: unlike {@link #decisionOrder}, one that was refused
+	 * (taken out) and made again counts from the second time.
+	 */
+	final Map<String, Integer> decisionPlace = new HashMap<>();
+	private int nextPlace;
+	/**
 	 * Unpinned decisions dropped by a later rematch, per rematch decision: undoing the rematch brings them back
 	 * (review M18). {@link #dropped} is their union.
 	 */
@@ -93,6 +99,17 @@ final class LedgerState
 		this.autoRematchWindowMs = autoRematchWindowMs;
 		this.ids = ids;
 		this.prices = prices;
+	}
+
+	/** Stores the latest version of a decision; returns the one before it, or null. */
+	DecisionRecord putDecision(DecisionRecord d)
+	{
+		DecisionRecord old = decisions.put(d.getId(), d);
+		if (old == null)
+		{
+			decisionPlace.put(d.getId(), nextPlace++);
+		}
+		return old;
 	}
 
 	/** Starts a command (what {@link Ledger#apply} resets before a line). */

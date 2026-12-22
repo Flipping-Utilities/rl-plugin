@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Set;
 
@@ -42,8 +43,10 @@ final class Rematcher
 	private final Policies policies;
 	private final Transactions txs;
 	private final Matcher matcher;
-	private final RecipeMatcher recipes;
+	final RecipeMatcher recipes;
 	private final LegacyFreeze legacy;
+	/** Tests: restores every source of a recalculated book, also those already as they should be, to compare. */
+	boolean restoreAll;
 
 	Rematcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies,
 		Transactions txs, Matcher matcher, RecipeMatcher recipes, LegacyFreeze legacy)
@@ -76,7 +79,7 @@ final class Rematcher
 		state.stats.rematches++;
 		Set<Book> bs = new LinkedHashSet<>(seed);
 		OKey t0 = from;
-		Map<String, List<Seg>> candidates = reservationCandidates();
+		Reservations reservations = new Reservations(state, sources, decisionIndex, recipes);
 		Set<Tx> touched;
 		while (true)
 		{
@@ -85,21 +88,16 @@ final class Rematcher
 			{
 				for (Tx t : b.txs)
 				{
-					if (!t.isLegacy() && isTouched(t, t0))
+					if (!t.isLegacy() && t.latest().compareTo(t0) >= 0)
 					{
 						touched.add(t);
 					}
 				}
 			}
 			// decisions replayed from t0 need their reserved units back
-			for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
+			for (DecisionRecord d : reservations.replayed(bs, t0).values())
 			{
-				DecisionRecord d = state.decisions.get(e.getKey());
-				if (!replayedFrom(d, t0, bs))
-				{
-					continue;
-				}
-				for (Seg g : e.getValue())
+				for (Seg g : reservations.of(d))
 				{
 					for (Seg cur : g.src.segs)
 					{
@@ -145,17 +143,20 @@ final class Rematcher
 					}
 				}
 			}
-			for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
+			// in journal order; a book a decision brings in adds its own later decisions to the pass
+			NavigableMap<Integer, DecisionRecord> pending = reservations.replayed(bs, t0);
+			for (Map.Entry<Integer, DecisionRecord> e = pending.firstEntry(); e != null; e = pending.higherEntry(e.getKey()))
 			{
-				DecisionRecord d = state.decisions.get(e.getKey());
-				if (replayedFrom(d, t0, bs))
+				if (reservations.of(e.getValue()).isEmpty())
 				{
-					for (Book b : decisionBooks(d))
+					continue;
+				}
+				for (Book b : decisionBooks(e.getValue()))
+				{
+					if (bs.add(b))
 					{
-						if (bs.add(b))
-						{
-							changed = true;
-						}
+						changed = true;
+						pending.putAll(reservations.replayed(Collections.singleton(b), t0));
 					}
 				}
 			}
@@ -174,7 +175,7 @@ final class Rematcher
 			release(t, start);
 		}
 		rebuildLots(bs, start);
-		reserve(candidates, bs, start);
+		reserve(reservations.made(), bs, start);
 		replay(bs, start);
 		clearReservations();
 		for (Book b : bs)
@@ -204,36 +205,6 @@ final class Rematcher
 			DecisionRecord d = shortOf == null ? null : state.decisions.get(shortOf);
 			matcher.awaiting(sale.src, sale.from, sale.to, shortOf, d == null ? pv : "decision:" + shortOf);
 		}
-	}
-
-	private static boolean isTouched(Tx t, OKey from)
-	{
-		if (t.eventKey.compareTo(from) >= 0)
-		{
-			return true;
-		}
-		for (Tx.L l : t.in)
-		{
-			if (l.src.key.compareTo(from) >= 0)
-			{
-				return true;
-			}
-		}
-		for (Tx.L l : t.out)
-		{
-			if (l.src.key.compareTo(from) >= 0)
-			{
-				return true;
-			}
-		}
-		for (Tx.L l : t.mk)
-		{
-			if (l.src.key.compareTo(from) >= 0)
-			{
-				return true;
-			}
-		}
-		return false;
 	}
 
 	/** Whether a decision's effect is re-made by a replay of {@code bs} from {@code from}. */
@@ -305,67 +276,97 @@ final class Rematcher
 			}
 			for (Src s : b.srcs)
 			{
-				if (!s.inflow)
+				if (s.inflow && (restoreAll || !used(s)))
 				{
-					continue;
-				}
-				s.basePool = policies.resolvePool(s);
-				List<Book.PoolEvent> events = bySrc.getOrDefault(s, Collections.emptyList());
-				List<Seg> rebuilt = new ArrayList<>();
-				for (Seg g : s.segs)
-				{
-					lots.unindex(g);
-					if (g.owner != null)
+					s.basePool = policies.resolvePool(s);
+					List<Book.PoolEvent> events = bySrc.getOrDefault(s, Collections.emptyList());
+					// a recalculation reaches few of a book's sources: most are already as the start needs them
+					if (restoreAll || !events.isEmpty() || !settled(s))
 					{
-						rebuilt.add(g);
-						continue;
+						restoreFree(s, events);
 					}
-					// attribute runs over [g.from, g.to)
-					List<Seg> runs = new ArrayList<>();
-					runs.add(new Seg(s, g.from, g.to, s.basePool, s.orderTime));
-					for (Book.PoolEvent e : events)
-					{
-						List<Seg> next = new ArrayList<>();
-						for (Seg r : runs)
-						{
-							if (e.to <= r.from || e.from >= r.to)
-							{
-								next.add(r);
-								continue;
-							}
-							if (r.from < e.from)
-							{
-								next.add(new Seg(s, r.from, e.from, r.pool, r.avail));
-							}
-							long lo = Math.max(r.from, e.from);
-							long hi = Math.min(r.to, e.to);
-							next.add(new Seg(s, lo, hi, e.pool, e.avail != null ? e.avail : r.avail));
-							if (r.to > e.to)
-							{
-								next.add(new Seg(s, e.to, r.to, r.pool, r.avail));
-							}
-						}
-						runs = next;
-					}
-					rebuilt.addAll(runs);
-				}
-				s.segs.clear();
-				s.segs.addAll(rebuilt);
-				for (Seg g : s.segs)
-				{
-					lots.index(g);
 				}
 				lots.merge(s);
 				legacy.applyClaims(s);
 			}
-			for (Src s : b.srcs)
+		}
+	}
+
+	/** Makes the free runs of a source again: its base pool, then the pool changes given. */
+	private void restoreFree(Src s, List<Book.PoolEvent> events)
+	{
+		List<Seg> rebuilt = new ArrayList<>();
+		for (Seg g : s.segs)
+		{
+			lots.unindex(g);
+			if (g.owner != null)
 			{
-				if (!s.inflow)
+				rebuilt.add(g);
+				continue;
+			}
+			// attribute runs over [g.from, g.to)
+			List<Seg> runs = new ArrayList<>();
+			runs.add(new Seg(s, g.from, g.to, s.basePool, s.orderTime));
+			for (Book.PoolEvent e : events)
+			{
+				List<Seg> next = new ArrayList<>();
+				for (Seg r : runs)
 				{
-					lots.merge(s);
+					if (e.to <= r.from || e.from >= r.to)
+					{
+						next.add(r);
+						continue;
+					}
+					if (r.from < e.from)
+					{
+						next.add(new Seg(s, r.from, e.from, r.pool, r.avail));
+					}
+					long lo = Math.max(r.from, e.from);
+					long hi = Math.min(r.to, e.to);
+					next.add(new Seg(s, lo, hi, e.pool, e.avail != null ? e.avail : r.avail));
+					if (r.to > e.to)
+					{
+						next.add(new Seg(s, e.to, r.to, r.pool, r.avail));
+					}
 				}
+				runs = next;
+			}
+			rebuilt.addAll(runs);
+		}
+		s.segs.clear();
+		s.segs.addAll(rebuilt);
+		for (Seg g : s.segs)
+		{
+			lots.index(g);
+		}
+	}
+
+	/** Whether every unit is used: no free run to restore (and its base pool isn't read before one is). */
+	private static boolean used(Src s)
+	{
+		for (Seg g : s.segs)
+		{
+			if (g.owner == null || g.indexed)
+			{
+				return false;
 			}
 		}
+		return true;
+	}
+
+	/** Whether the free runs of a source without pool changes are already as {@link #restoreFree} would make them. */
+	private boolean settled(Src s)
+	{
+		boolean usable = s.usable && state.srcs.get(s.ref) == s;
+		for (Seg g : s.segs)
+		{
+			if (g.owner != null ? g.indexed
+				: g.reservedBy != null || g.pool != s.basePool || g.avail != s.orderTime || g.indexed != usable)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private void recomputeLastOutflow(Book b)
@@ -381,136 +382,6 @@ final class Rematcher
 			}
 		}
 		b.lastOutflow = last;
-	}
-
-	/**
-	 * Units each effective decision reserves (in journal order, so an earlier decision wins a shared re-buy): the
-	 * lowest units of its refs not used by a legacy transaction and not reserved by an earlier decision; write-off /
-	 * transfer reserve their exact target units.
-	 */
-	private Map<String, List<Seg>> reservationCandidates()
-	{
-		Map<String, List<Seg>> out = new LinkedHashMap<>();
-		Map<Src, List<long[]>> taken = new IdentityHashMap<>();
-		for (DecisionRecord d : state.decisions.values())
-		{
-			if (!decisionIndex.effective(d))
-			{
-				continue;
-			}
-			List<Seg> res = new ArrayList<>();
-			switch (d.getOp())
-			{
-				case WRITEOFF:
-				case TRANSFER:
-				{
-					Src s = sources.src(d.getRef());
-					if (s != null)
-					{
-						res.add(new Seg(s, d.getFrom(), d.getTo(), null, 0));
-						taken.computeIfAbsent(s, k -> new ArrayList<>()).add(new long[]{d.getFrom(), d.getTo()});
-					}
-					break;
-				}
-				case SWAP_REVERSE:
-				case RECIPE:
-				{
-					Src target = sources.src(d.getRef());
-					if (target == null || d.getRefs().isEmpty())
-					{
-						break;
-					}
-					long need = d.getOp() == DecisionOp.SWAP_REVERSE ? effectiveUnits(d, target) : Long.MAX_VALUE;
-					// recipe nodes picking lots of their own item take only the units they use (explicit lots)
-					Map<Integer, long[]> caps = d.getOp() == DecisionOp.RECIPE ? recipes.explicitLotCaps(d) : Collections.emptyMap();
-					for (int ri = 0; ri < d.getRefs().size(); ri++)
-					{
-						String r = d.getRefs().get(ri);
-						Src s = sources.src(r);
-						long[] cap = caps.get(ri);
-						if (d.getOp() == DecisionOp.RECIPE)
-						{
-							need = cap != null ? cap[0] : Long.MAX_VALUE;
-						}
-						if (s == null || !s.inflow || need <= 0)
-						{
-							continue;
-						}
-						List<long[]> busy = new ArrayList<>(taken.getOrDefault(s, Collections.emptyList()));
-						for (Seg g : s.segs)
-						{
-							if (g.owner != null && g.owner.isLegacy())
-							{
-								busy.add(new long[]{g.from, g.to});
-							}
-						}
-						for (long[] free : complement(busy, s.qty))
-						{
-							if (need <= 0)
-							{
-								break;
-							}
-							long take = Math.min(need, free[1] - free[0]);
-							res.add(new Seg(s, free[0], free[0] + take, null, 0));
-							taken.computeIfAbsent(s, k -> new ArrayList<>()).add(new long[]{free[0], free[0] + take});
-							if (need != Long.MAX_VALUE)
-							{
-								need -= take;
-							}
-							if (cap != null)
-							{
-								cap[0] -= take;
-							}
-						}
-					}
-					break;
-				}
-				default:
-					break;
-			}
-			if (!res.isEmpty())
-			{
-				out.put(d.getId(), res);
-			}
-		}
-		return out;
-	}
-
-	private long effectiveUnits(DecisionRecord d, Src target)
-	{
-		long n = 0;
-		for (long u = d.getFrom(); u < d.getTo(); u++)
-		{
-			if (decisionIndex.decisionAt(target, u) == d)
-			{
-				n++;
-			}
-			if (n > 1_000_000)
-			{
-				return d.getTo() - d.getFrom();
-			}
-		}
-		return n;
-	}
-
-	private static List<long[]> complement(List<long[]> busy, long q)
-	{
-		busy.sort(Comparator.comparingLong(x -> x[0]));
-		List<long[]> out = new ArrayList<>();
-		long u = 0;
-		for (long[] b : busy)
-		{
-			if (b[0] > u)
-			{
-				out.add(new long[]{u, b[0]});
-			}
-			u = Math.max(u, b[1]);
-		}
-		if (u < q)
-		{
-			out.add(new long[]{u, q});
-		}
-		return out;
 	}
 
 	private void reserve(Map<String, List<Seg>> candidates, Set<Book> bs, OKey start)
@@ -804,7 +675,7 @@ final class Rematcher
 		}
 		state.cmdWhy = "rematch";
 		rebuildLots(bs, OKey.MIN);
-		reserve(reservationCandidates(), bs, OKey.MIN);
+		reserve(new Reservations(state, sources, decisionIndex, recipes).all(), bs, OKey.MIN);
 		replay(bs, OKey.MIN);
 		clearReservations();
 		for (Book b : bs)

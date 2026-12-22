@@ -215,7 +215,7 @@ final class Choices
 		rematcher.clearReservations();
 		state.replaying = false;
 		state.lateLots.clear();
-		decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
+		decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.putDecision(prev), prev);
 		rematcher.rematch(bs, from);
 		List<LedgerRecord> diverged = txs.commit();
 		if (!diverged.isEmpty())
@@ -239,7 +239,7 @@ final class Choices
 	void store(DecisionRecord d)
 	{
 		state.decisionOrder.putIfAbsent(d.getId(), state.decisionOrder.size());
-		decisionIndex.decisionChanged(state.decisions.put(d.getId(), d), d);
+		decisionIndex.decisionChanged(state.putDecision(d), d);
 	}
 
 	/** The books a decision touches and the order key its effect starts at. */

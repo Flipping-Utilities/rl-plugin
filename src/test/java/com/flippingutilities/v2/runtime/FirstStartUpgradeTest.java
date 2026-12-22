@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.fixtures.V1FuzzGenerator;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.v1.V1Sync;
@@ -111,6 +112,36 @@ public class FirstStartUpgradeTest extends MultiClientFixture
 		awaitUpgraded(w, name);
 		assertTrue(w.rt.upgraded("8011"));
 		assertEquals(MigrationMode.RECALC, w.rt.statuses().get(name + ".json").getMode());
+	}
+
+	/** The numbers are ready before the login; a 1.x client saves the file in between: the file as it is then is upgraded. */
+	@Test
+	public void aFileSavedAgainBeforeItsLoginUpgradesAsItIsThen() throws Exception
+	{
+		String name = seedWithoutId(112, 10);
+		Client w = client();
+		await("waiting for its login", () ->
+		{
+			MigrationStatus s = w.rt.statuses().get(name + ".json");
+			return s != null && s.getState() == MigrationStatus.State.WAITING;
+		});
+		long before = v1AllTime(w, name);
+		Path file = root.resolve(name + ".json");
+		RuntimeFixture.addV1Offer(file, "later-buy", 0, true, 7, 1_000, 1_796_000_000_000L);
+		RuntimeFixture.addV1Offer(file, "later-sale", 0, false, 7, 9_000, 1_796_000_100_000L);
+		v1MayChange(file);
+
+		w.rt.onLogin("8012", name, now.get());
+		awaitUpgraded(w, name);
+		assertEquals(Long.valueOf(7), filled(w.rt, "8012").get("later-sale"));
+		long v1 = v1AllTime(w, name);
+		assertTrue("the test's sale changes it", v1 != before);
+		assertEquals("1.x's own total is the new file's", v1, migration(w.rt, "8012").get("v1AllTime").getAsLong());
+	}
+
+	private static long v1AllTime(Client w, String name) throws Exception
+	{
+		return Migrator.baseline(w.rt.profile(), name + ".json", RuntimeFixture.GSON).getResult().getAllTime();
 	}
 
 	@Test
