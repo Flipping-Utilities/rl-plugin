@@ -12,7 +12,7 @@ public class SessionTotals
 	/** Realized profit after tax of sales closed in the session. */
 	long profit;
 	int flips;
-	/** Sales in the session with (part of) the units missing a buy. */
+	/** Sales in the session with an unknown profit. From the ledger: not those without any buy (they have no transaction). */
 	int missingBuys;
 	/** Time logged in during the session. */
 	long loggedInMs;

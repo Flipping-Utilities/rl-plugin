@@ -339,9 +339,21 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		SessionStrip strip = isLive
 			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs(),
-				snap.getSession().getFlips(), snap.getSession().getMissingBuys(), snap.getSession().getLoggedInMs())
+				snap.getSession().getFlips(), notCounted(r, snap), snap.getSession().getLoggedInMs())
 			: new SessionStrip(0, null, today, sessionStartMs(scope));
 		return new TradeSnapshot(strip, slots, watchlist(r, accts, snap, nowMs), isLive);
+	}
+
+	/** The session's sales its profit leaves out: those without a buy, and those with one at an unknown price. */
+	private static int notCounted(V2Runtime r, LiveSnapshot snap)
+	{
+		int unknown = snap.getSession().getMissingBuys();
+		if (r == null || snap.getSession().getStartMs() <= 0)
+		{
+			return unknown;
+		}
+		int missing = join(r.engine().salesMissingBuys(snap.getAccountId(), snap.getSession().getStartMs()));
+		return missing < 0 ? missing : missing + unknown;
 	}
 
 	private SlotRow slot(SlotView v, long nowMs)

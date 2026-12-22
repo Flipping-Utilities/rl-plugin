@@ -731,7 +731,7 @@ public class DataScreen extends JPanel
 		runResult(() -> {
 			try (BufferedWriter out = file.openBufferedWriter())
 			{
-				return model.csv().write(kind, account.name, period.range(Instant.now(), ZoneId.systemDefault()), out);
+				return model.csv().write(kind, model.csvAccount(account), period.range(Instant.now(), ZoneId.systemDefault()), out);
 			}
 		}, rows -> showToast("Saved " + rows + " " + kind.toString().toLowerCase(Locale.ENGLISH) + " to "
 			+ file.getFileName() + ".", false));

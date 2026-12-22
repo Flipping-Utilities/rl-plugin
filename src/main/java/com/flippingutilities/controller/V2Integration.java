@@ -405,6 +405,7 @@ final class V2Integration
 		{
 			plugin.getLiveLoop().setLedger(r::snapshot, r::recentBuys, limitSizes::of);
 			plugin.getLiveLoop().setLastPrices(r::lastPrices, r::lastPricesChanges);
+			plugin.getLiveLoop().setOldSales(r::oldSales);
 			r.addListener(x ->
 			{
 				plugin.getLiveLoop().ledgerChanged();
@@ -415,6 +416,7 @@ final class V2Integration
 		{
 			plugin.getLiveLoop().setLedger(null, null, null);
 			plugin.getLiveLoop().setLastPrices(null, null);
+			plugin.getLiveLoop().setOldSales(null);
 		}
 		for (Consumer<V2Runtime> l : listeners)
 		{

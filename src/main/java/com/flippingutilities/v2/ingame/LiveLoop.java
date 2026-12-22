@@ -16,6 +16,7 @@ import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
 import com.flippingutilities.v2.ledger.LastPrices;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
+import com.flippingutilities.v2.ledger.OldSales;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.LedgerLiveProvider;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -169,6 +170,7 @@ public class LiveLoop
 	private volatile IntUnaryOperator limitSize;
 	private volatile BiFunction<String, Integer, CompletableFuture<LastPrices>> lastPrices;
 	private volatile LongSupplier lastPricesChanges;
+	private volatile BiFunction<String, Long, CompletableFuture<OldSales>> oldSales;
 	private WikiAveragesFetcher averages;
 	private ScheduledFuture<?> refreshTask;
 	private OfferSetupStripOverlay stripOverlay;
@@ -326,6 +328,7 @@ public class LiveLoop
 		outside.forEach(p::addListener);
 		p.setLimits(recentBuys, limitSize);
 		p.setLastPrices(lastPrices, lastPricesChanges);
+		p.setOldSales(oldSales);
 		p.setLedger(ledger);
 		provider = p;
 	}
@@ -362,6 +365,17 @@ public class LiveLoop
 		if (p != null)
 		{
 			p.setLastPrices(lookup, changes);
+		}
+	}
+
+	/** 2.0's sums of a session's old sales (see {@link LedgerLiveProvider#setOldSales}), or null. Any thread. */
+	public void setOldSales(BiFunction<String, Long, CompletableFuture<OldSales>> oldSales)
+	{
+		this.oldSales = oldSales;
+		LedgerLiveProvider p = provider;
+		if (p != null)
+		{
+			p.setOldSales(oldSales);
 		}
 	}
 

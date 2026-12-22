@@ -6,8 +6,10 @@ import com.google.gson.reflect.TypeToken;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import lombok.extern.slf4j.Slf4j;
 
@@ -16,7 +18,9 @@ import lombok.extern.slf4j.Slf4j;
  * user's custom recipes. Custom recipes live in the profile options ({@code accountwide.json}): the v2 list
  * ({@code customRecipes}) is the source of truth, and the whole-number mirror ({@code localRecipes}) is written beside it
  * so a 1.x install still sees every recipe. 1.x recipes added since (a 1.x client wrote only the mirror) are taken in
- * at {@link #load} ({@link V1Recipes#migrate}).
+ * at {@link #load} ({@link V1Recipes#migrate}). A 1.x client that is open while a recipe is removed or edited here
+ * still has the old one and writes it back with its next save: what was removed is remembered ({@link #REMOVED}) and
+ * isn't taken in again, until it is made again here.
  * <p>
  * Threading: reads are any thread (published immutable lists). Edits are any thread; the profile options write the
  * file on their IO thread.
@@ -26,7 +30,13 @@ public final class RecipeService
 {
 	public static final String CUSTOM = ProfileOptions.CUSTOM_RECIPES;
 	public static final String LOCAL = "localRecipes";
+	static final String REMOVED = ProfileOptions.REMOVED_RECIPES;
+	/** How many removed recipes are remembered, the latest ones. */
+	private static final int REMOVED_KEPT = 200;
 	private static final Type LIST = new TypeToken<List<CatalogRecipe>>()
+	{
+	}.getType();
+	private static final Type KEYS = new TypeToken<List<String>>()
 	{
 	}.getType();
 
@@ -103,12 +113,17 @@ public final class RecipeService
 		{
 			List<CatalogRecipe> stored = profile.get(CUSTOM, LIST);
 			List<CatalogRecipe> before = stored == null ? new ArrayList<>() : stored;
-			List<CatalogRecipe> merged = V1Recipes.migrate(profile.raw(LOCAL), before, gson);
+			Set<String> removed = removed(profile);
+			List<CatalogRecipe> merged = V1Recipes.migrate(profile.raw(LOCAL), before, removed, gson);
 			custom = Collections.unmodifiableList(merged);
-			if (!merged.equals(before))
+			boolean changed = !merged.equals(before);
+			if (changed)
 			{
 				log.info("took in {} custom recipes from the 1.x list", merged.size() - before.size());
-				persist(merged);
+			}
+			if (changed || V1Recipes.mirrorHasAny(profile.raw(LOCAL), removed, gson))
+			{
+				persist(merged, removed);
 			}
 		}
 		fire();
@@ -131,19 +146,20 @@ public final class RecipeService
 		synchronized (this)
 		{
 			List<CatalogRecipe> base = stored == null ? new ArrayList<>(custom) : valid(stored);
-			List<CatalogRecipe> now = V1Recipes.migrate(p.raw(LOCAL), base, gson);
+			Set<String> removed = removed(p);
+			List<CatalogRecipe> now = V1Recipes.migrate(p.raw(LOCAL), base, removed, gson);
 			changed = !now.equals(custom);
 			if (changed)
 			{
 				custom = Collections.unmodifiableList(new ArrayList<>(now));
 			}
-			if (stored == null || !now.equals(base))
+			if (stored == null || !now.equals(base) || V1Recipes.mirrorHasAny(p.raw(LOCAL), removed, gson))
 			{
 				if (!now.equals(base))
 				{
 					log.info("took in {} custom recipes a 1.x client added", now.size() - base.size());
 				}
-				persist(now);
+				persist(now, removed);
 			}
 		}
 		if (changed)
@@ -188,16 +204,17 @@ public final class RecipeService
 					at = i;
 				}
 			}
+			Set<String> removed = removed(options);
 			if (at >= 0)
 			{
-				l.set(at, recipe);
+				note(removed, l.set(at, recipe)); // a changed recipe is another one to 1.x
 			}
 			else
 			{
 				l.add(recipe);
 			}
 			custom = Collections.unmodifiableList(l);
-			persist(l);
+			persist(l, removed);
 		}
 		fire();
 		return true;
@@ -207,13 +224,17 @@ public final class RecipeService
 	{
 		synchronized (this)
 		{
-			List<CatalogRecipe> l = new ArrayList<>(custom);
-			if (!l.removeIf(r -> r.getId().equals(id)))
+			Optional<CatalogRecipe> old = custom(id);
+			if (!old.isPresent())
 			{
 				return false;
 			}
+			List<CatalogRecipe> l = new ArrayList<>(custom);
+			l.removeIf(r -> r.getId().equals(id));
 			custom = Collections.unmodifiableList(l);
-			persist(l);
+			Set<String> removed = removed(options);
+			note(removed, old.get());
+			persist(l, removed);
 		}
 		fire();
 		return true;
@@ -229,16 +250,38 @@ public final class RecipeService
 		fire();
 	}
 
+	/** The 1.x keys of the recipes removed here, oldest first (a copy). */
+	private static Set<String> removed(ProfileOptions p)
+	{
+		List<String> l = p == null ? null : p.get(REMOVED, KEYS);
+		return l == null ? new LinkedHashSet<>() : new LinkedHashSet<>(l);
+	}
+
+	private static void note(Set<String> removed, CatalogRecipe old)
+	{
+		String key = V1Recipes.mirrorKey(old);
+		if (key != null)
+		{
+			removed.remove(key);
+			removed.add(key);
+		}
+	}
+
 	/** Guarded by this. */
-	private void persist(List<CatalogRecipe> list)
+	private void persist(List<CatalogRecipe> list, Set<String> removed)
 	{
 		ProfileOptions p = options;
 		if (p == null)
 		{
 			return;
 		}
-		// both lists in one change: a listener never sees the new v2 list with the old mirror
+		// a recipe in use with the same 1.x entry (made again, or a copy): that entry isn't a removed one
+		list.forEach(r -> removed.remove(V1Recipes.mirrorKey(r)));
+		List<String> keys = new ArrayList<>(removed);
+		keys = keys.subList(Math.max(0, keys.size() - REMOVED_KEPT), keys.size());
+		// all in one change: a listener never sees the new v2 list with the old mirror
 		java.util.Map<String, Object> both = new java.util.LinkedHashMap<>();
+		both.put(REMOVED, keys.isEmpty() ? null : gson.toJsonTree(keys, KEYS));
 		both.put(CUSTOM, gson.toJsonTree(list, LIST));
 		both.put(LOCAL, V1Recipes.v1MirrorJson(list, gson));
 		p.putAll(both);

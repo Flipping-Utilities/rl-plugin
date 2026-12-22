@@ -54,13 +54,18 @@ A source left at its `NONE` default hides its About entry (`available()`).
 someone is logged in. Another account alone uses its saved `session.json` start; All with nobody logged in uses the
 latest saved start (the last session played). Only the logged-in account's session can be reset (another account's
 file is written by the client playing it); its undo fails with "Log in on that account to undo" after a logout.
+A session lasts until it is reset, and an upgrade carries 1.x's over, so it can be years old. The snapshot has two months
+of sales; what the session sold before them is read once (`LedgerEngine.oldSales`) and read again when
+`LedgerSnapshot.oldVersions` says an old month changed. Sales without a buy have no transaction, so
+`LedgerEngine.salesMissingBuys` counts them for "2 not counted" ("some not counted" when they go back further than that).
 
 ### Data the sources share (WP3)
 
 - **`AccountDirectory`** (`v2.runtime`): the accounts 2.0 knows, from the runtime statuses (upgraded, converting,
   waiting for their login with the note "Sets up at its next login"), the logged-in one first. It replaces the 1.x
   `AccountData` lookups: account names in the sidebar, Unresolved and the Data screen (`LedgerDataModel`: CSV through
-  `V2Runtime.exportCsv`, delete through `V2Runtime.deleteAccount`, migration rows from the statuses).
+  `V2Runtime.exportCsv`, delete through `V2Runtime.deleteAccount`, migration rows from the statuses). Look accounts up by
+  hash: a name can have belonged to another account. `hashOf(name)` answers with the account that has the name now.
 - **`ItemNames`** (`v2.runtime`): item names from RuneLite's tradeable item list, then the client thread for the rest,
   cached; any thread.
 - **Stars** are per account, in `accounts/stars.json` (`v2.storage.StarStore`, wired by `v2.runtime.Stars`): item, its

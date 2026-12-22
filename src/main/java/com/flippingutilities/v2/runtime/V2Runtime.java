@@ -1970,6 +1970,20 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** {@link LedgerEngine#oldSales}; null when it can't be read now. Any thread. */
+	public CompletableFuture<com.flippingutilities.v2.ledger.OldSales> oldSales(String hash, long fromMs)
+	{
+		try
+		{
+			return engine.oldSales(hash, fromMs);
+		}
+		catch (RuntimeException stopping)
+		{
+			log.debug("old sales", stopping);
+			return CompletableFuture.completedFuture(null);
+		}
+	}
+
 	/** Moves when {@link #lastPrices} read before may no longer hold. Any thread. */
 	public long lastPricesChanges()
 	{

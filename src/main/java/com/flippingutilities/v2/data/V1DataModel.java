@@ -93,6 +93,13 @@ public class V1DataModel implements DataModel
 		throw new UnsupportedOperationException(NEEDS_STORAGE);
 	}
 
+	/** The 1.x files are by name. */
+	@Override
+	public String csvAccount(Account account)
+	{
+		return account.name;
+	}
+
 	@Override
 	public HistoryCsv csv()
 	{
