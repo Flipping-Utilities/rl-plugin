@@ -29,7 +29,7 @@ public class UnreadableAccountStartTest extends MultiClientFixture
 		AutoCloseable on(Path account) throws IOException;
 	}
 
-	private void run(Break how) throws Exception
+	private void run(Break how, boolean sameSession) throws Exception
 	{
 		String bad = seed(714, 60, BAD);
 		String good = seed(715, 60, GOOD);
@@ -37,31 +37,78 @@ public class UnreadableAccountStartTest extends MultiClientFixture
 		awaitUpgraded(w, bad);
 		awaitUpgraded(w, good);
 		String badBefore = journal(w, BAD);
+		String view = view(w.rt);
 		close(w);
 		// without the derived state the start reads every month, not only the last ones
 		Files.delete(root.resolve("accounts").resolve(BAD).resolve("lots.json.gz"));
 
+		Client c;
+		Client follower;
 		try (AutoCloseable ignored = how.on(root.resolve("accounts").resolve(BAD)))
 		{
-			Client c = client();
-			assertEquals(Collections.singleton(GOOD), accounts(c));
+			c = client();
+			follower = client();
+			c.rt.onLogin(BAD, bad, now.get());
+			for (Client x : live())
+			{
+				assertEquals(Collections.singleton(GOOD), accounts(x));
+				assertEquals("the user is told", Collections.singleton(BAD), told(x));
+			}
 			observe(c, GOOD, "g");
 			observe(c, BAD, "b");
-			Client follower = client();
-			assertEquals(Collections.singleton(GOOD), accounts(follower));
-			settle();
+			for (int i = 0; i < 3; i++)
+			{
+				retry(c, follower);
+				assertEquals(Collections.singleton(GOOD), accounts(c));
+				assertEquals(Collections.singleton(GOOD), accounts(follower));
+			}
 			assertTrue("the other account records", journal(c, GOOD).contains("\"g\""));
-			assertEquals(Collections.singleton(GOOD), accounts(c));
+			assertTrue(journal(follower, GOOD).contains("\"g\""));
+		}
+		if (sameSession)
+		{
+			retry(c, follower);
+		}
+		else
+		{
 			close(follower);
 			close(c);
+			c = client();
+			follower = client();
 		}
-
-		Client d = client();
-		assertEquals(new HashSet<>(Arrays.asList(BAD, GOOD)), accounts(d));
 		settle();
-		String now = journal(d, BAD);
+		for (Client x : live())
+		{
+			assertEquals(new HashSet<>(Arrays.asList(BAD, GOOD)), accounts(x));
+			assertEquals(Collections.emptySet(), told(x));
+		}
+		String now = journal(c, BAD);
 		assertTrue("its history is what it was", now.startsWith(badBefore));
 		assertTrue("the offer seen meanwhile waited", now.substring(badBefore.length()).contains("\"b\""));
+		assertEquals("both clients show the same", view(c.rt), view(follower.rt));
+		assertTrue(view.length() > 0 && !view.equals(view(c.rt)));
+	}
+
+	private void retry(Client... of)
+	{
+		for (Client c : of)
+		{
+			c.rt.retryUnreadableSoon();
+		}
+		settle();
+	}
+
+	private static Set<String> told(Client c)
+	{
+		Set<String> out = new HashSet<>();
+		for (V2Runtime.Notice n : c.rt.notices())
+		{
+			if (n.getKind() == V2Runtime.Notice.Kind.UNREADABLE)
+			{
+				out.add(n.getAccountHash());
+			}
+		}
+		return out;
 	}
 
 	private static Set<String> accounts(Client c)
@@ -88,20 +135,29 @@ public class UnreadableAccountStartTest extends MultiClientFixture
 	}
 
 	/** Windows: another program locks a month (elsewhere such a lock doesn't stop reads: UnreadableAccountTest covers the engine). */
-	@Test
-	public void aLockedMonth() throws Exception
+	private static AutoCloseable lock(Path account) throws IOException
 	{
 		Assume.assumeTrue(File.separatorChar == '\\');
-		run(account ->
+		Path month;
+		try (Stream<Path> s = Files.list(account))
 		{
-			Path month;
-			try (Stream<Path> s = Files.list(account))
-			{
-				month = s.filter(p -> p.toString().endsWith(".col")).sorted().findFirst().get();
-			}
-			FileChannel ch = FileChannel.open(month, StandardOpenOption.READ, StandardOpenOption.WRITE);
-			ch.lock();
-			return ch;
-		});
+			month = s.filter(p -> p.toString().endsWith(".col")).sorted().findFirst().get();
+		}
+		FileChannel ch = FileChannel.open(month, StandardOpenOption.READ, StandardOpenOption.WRITE);
+		ch.lock();
+		return ch;
+	}
+
+	/** A short lock doesn't cost the session. */
+	@Test
+	public void itOpensAsSoonAsTheLockIsGone() throws Exception
+	{
+		run(UnreadableAccountStartTest::lock, true);
+	}
+
+	@Test
+	public void itOpensAtTheNextStart() throws Exception
+	{
+		run(UnreadableAccountStartTest::lock, false);
 	}
 }

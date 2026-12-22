@@ -59,7 +59,7 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 - **Preview.** Same path, but the component ledger is thrown away, so a preview is exactly what an apply would journal (`LedgerEngineTest.previewIsWhatApplyJournals`).
 - **Account-wide choices** (policies or rules without an item) run on every component of the cluster, one at a time.
 - **Open.** Derived state (`lots.json.gz` open lots, the index, and the engine state) plus the hot window (2 arrival months) plus every choice. Lines journaled after the derived state was saved (after a crash, or lines from another device) refresh only their items. Missing or stale derived state means a rebuild, one component at a time.
-- **An account that can't be read** (a file another program locked, a disk error) is left out of the open, with the accounts that share books with it, and the others open. `unreadable()` names them. The runtime closes them: nothing is derived or journaled for them, their offers wait in `.pending`, and they are tried again at the writer's next start (a follower retries within a minute).
+- **An account that can't be read** (a file another program locked, a disk error) is left out of the open, with the accounts that share books with it, and the others open. `unreadable()` names them. The runtime closes them, with a notice: nothing is derived or journaled for them and their offers wait in `.pending`. Every client tries again after 1 s, then waits twice as long each time, up to 5 minutes. As soon as the journal reads, the account opens and its waiting offers are recorded (`UnreadableAccountStartTest`).
 
 ### Guarantees tested
 

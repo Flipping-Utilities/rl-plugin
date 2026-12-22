@@ -335,7 +335,15 @@ final class EngineLoader
 		{
 			// an account the writer just created (an upgrade): read it whole
 			state.accounts.add(a);
-			rebuilds.rebuildCluster(graph.cluster(Collections.singleton(a)));
+			try
+			{
+				rebuilds.rebuildCluster(graph.cluster(Collections.singleton(a)));
+			}
+			catch (IOException | RuntimeException e)
+			{
+				state.accounts.remove(a); // still unknown: the next try reads it whole too, instead of showing it empty
+				throw e;
+			}
 			return;
 		}
 		Set<Integer> tail = new TreeSet<>();
