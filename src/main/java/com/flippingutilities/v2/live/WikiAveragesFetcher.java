@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.live;
 
+import com.flippingutilities.utilities.HttpHeaders;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -52,8 +53,6 @@ public class WikiAveragesFetcher
 			this.refreshMs = refreshMs;
 		}
 	}
-
-	private static final String USER_AGENT = "FlippingUtilities";
 
 	private final OkHttpClient httpClient;
 	private final Gson gson;
@@ -127,7 +126,7 @@ public class WikiAveragesFetcher
 	{
 		inFlight[w.ordinal()] = true;
 		String url = src.getLatestUrl().replaceAll("/latest$", "/" + w.path);
-		Request request = new Request.Builder().header("User-Agent", USER_AGENT).url(url).build();
+		Request request = new Request.Builder().header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).url(url).build();
 		httpClient.newCall(request).enqueue(new Callback()
 		{
 			@Override

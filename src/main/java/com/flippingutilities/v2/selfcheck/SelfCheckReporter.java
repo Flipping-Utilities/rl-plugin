@@ -1,15 +1,20 @@
 package com.flippingutilities.v2.selfcheck;
 
+import com.flippingutilities.utilities.HttpHeaders;
 import com.flippingutilities.v2.settings.BuildInfo;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.Call;
+import okhttp3.Callback;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -26,7 +31,8 @@ import okhttp3.Response;
  *     <li>a failed report is dropped, never retried (the site's rule); storage counts stay pending until one is
  *     accepted, so a corruption is never lost.</li>
  * </ul>
- * Runs on the given executor, never on the client thread or the EDT.
+ * Scheduled on the given executor (never the client thread or the EDT); the POST itself is enqueued on OkHttp, so the
+ * executor (RuneLite's shared scheduler) never waits on the network.
  */
 @Slf4j
 public class SelfCheckReporter
@@ -67,6 +73,8 @@ public class SelfCheckReporter
 	private final LongSupplier now;
 	private ScheduledFuture<?> ticks;
 	private volatile boolean corruptionPending;
+	/** A report is on its way (enqueued): the next waits for its answer. */
+	private final AtomicBoolean sending = new AtomicBoolean();
 
 	public SelfCheckReporter(Host host, OkHttpClient http, ScheduledExecutorService executor, SelfCheckMetrics metrics,
 		StorageCounters storage, SelfCheckState state, BuildInfo build, LongSupplier now)
@@ -139,19 +147,23 @@ public class SelfCheckReporter
 		}
 	}
 
-	/** The periodic check: sends when enabled and a day has passed since the last report. */
-	void tick()
+	/**
+	 * The periodic check: sends when enabled and a day has passed since the last report. Completes with whether a
+	 * report was accepted (false at once when none was due).
+	 */
+	CompletableFuture<Boolean> tick()
 	{
 		if (!enabled())
 		{
 			// keep periods short while off, so turning it on doesn't send weeks-old counts
 			metrics.drain();
-			return;
+			return CompletableFuture.completedFuture(false);
 		}
 		if (now.getAsLong() - state.lastSentAt() >= DAY_MS)
 		{
-			send(false);
+			return send(false);
 		}
+		return CompletableFuture.completedFuture(false);
 	}
 
 	/** Builds the report for the period since the last one (drains the metrics). */
@@ -187,9 +199,19 @@ public class SelfCheckReporter
 		return SelfCheckReport.build(in);
 	}
 
-	/** Builds and posts one report. Returns true if the site accepted it. */
-	boolean send(boolean corruption)
+	/**
+	 * Builds and posts one report. Completes with true if the site accepted it. The POST is enqueued (OkHttp's
+	 * threads): the scheduler this runs on is RuneLite's, shared by every plugin, and must never wait on the network.
+	 */
+	CompletableFuture<Boolean> send(boolean corruption)
 	{
+		CompletableFuture<Boolean> result = new CompletableFuture<>();
+		if (!sending.compareAndSet(false, true))
+		{
+			// the previous report is still on its way: this one would carry the same period
+			result.complete(false);
+			return result;
+		}
 		StorageCounters.Snapshot totals;
 		try
 		{
@@ -199,40 +221,76 @@ public class SelfCheckReporter
 		{
 			totals = StorageCounters.NONE.snapshot();
 		}
-		JsonObject report = buildReport(totals);
-		byte[] body = report.toString().getBytes(StandardCharsets.UTF_8);
 		long at = now.getAsLong();
-		boolean accepted = false;
-		if (body.length <= SelfCheckReport.MAX_BYTES)
-		{
-			Request request = new Request.Builder()
-				.url(trimSlash(host.siteUrl()) + PATH)
-				.post(RequestBody.create(JSON, body))
-				.build();
-			try (Response response = http.newCall(request).execute())
-			{
-				accepted = response.isSuccessful();
-				if (!accepted)
-				{
-					log.debug("self-check report not accepted: {}", response.code());
-				}
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.debug("self-check report failed: {}", e.toString());
-			}
-		}
-		// sent or dropped, the next one waits a day; storage counts only move on once a report got through
-		state.markSent(at, corruption, accepted ? totals : state.reportedStorage());
+		StorageCounters.Snapshot sent = totals;
 		try
 		{
-			state.save();
+			JsonObject report = buildReport(totals);
+			byte[] body = report.toString().getBytes(StandardCharsets.UTF_8);
+			if (body.length > SelfCheckReport.MAX_BYTES)
+			{
+				done(at, corruption, sent, false, result);
+				return result;
+			}
+			Request request = new Request.Builder()
+				.url(trimSlash(host.siteUrl()) + PATH)
+				.header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent())
+				.post(RequestBody.create(JSON, body))
+				.build();
+			http.newCall(request).enqueue(new Callback()
+			{
+				@Override
+				public void onFailure(Call call, IOException e)
+				{
+					log.debug("self-check report failed: {}", e.toString());
+					done(at, corruption, sent, false, result);
+				}
+
+				@Override
+				public void onResponse(Call call, Response response)
+				{
+					boolean accepted;
+					try (Response r = response)
+					{
+						accepted = r.isSuccessful();
+						if (!accepted)
+						{
+							log.debug("self-check report not accepted: {}", r.code());
+						}
+					}
+					done(at, corruption, sent, accepted, result);
+				}
+			});
 		}
-		catch (IOException e)
+		catch (RuntimeException e)
 		{
-			log.debug("couldn't save the self-check state", e);
+			log.debug("self-check report failed: {}", e.toString());
+			done(at, corruption, sent, false, result);
 		}
-		return accepted;
+		return result;
+	}
+
+	private void done(long at, boolean corruption, StorageCounters.Snapshot totals, boolean accepted,
+		CompletableFuture<Boolean> result)
+	{
+		try
+		{
+			// sent or dropped, the next one waits a day; storage counts only move on once a report got through
+			state.markSent(at, corruption, accepted ? totals : state.reportedStorage());
+			try
+			{
+				state.save();
+			}
+			catch (IOException e)
+			{
+				log.debug("couldn't save the self-check state", e);
+			}
+		}
+		finally
+		{
+			sending.set(false);
+			result.complete(accepted);
+		}
 	}
 
 	private static String trimSlash(String url)

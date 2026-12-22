@@ -112,7 +112,7 @@ public class RecipeCatalogServiceTest
 		assertTrue(await(s, false));
 		assertEquals(bundledVersion + 1, s.current().getVersion());
 		assertEquals(1, seen.size());
-		assertEquals(RecipeCatalogService.USER_AGENT, requests.get(0).header("User-Agent"));
+		assertEquals(com.flippingutilities.utilities.HttpHeaders.userAgent(), requests.get(0).header("User-Agent"));
 		assertNull(requests.get(0).header("If-None-Match"));
 		assertTrue(Files.exists(dir.resolve(RecipeCatalogService.CACHE_FILE)));
 
@@ -179,6 +179,31 @@ public class RecipeCatalogServiceTest
 		assertFalse(await(s, true));
 		assertSame(s.bundled(), s.current());
 		assertFalse(Files.exists(dir.resolve(RecipeCatalogService.CACHE_FILE)));
+	}
+
+	/** refresh() is called from the client thread: reading and parsing the cached catalog happens on {@code io}. */
+	@Test
+	public void refreshReadsTheCacheOffTheCallingThread() throws Exception
+	{
+		Files.write(dir.resolve(RecipeCatalogService.CACHE_FILE),
+			catalog(bundledVersion + 1, "r:1>2").getBytes(StandardCharsets.UTF_8));
+		Files.write(dir.resolve(RecipeCatalogService.META_FILE),
+			("{\"etag\":\"\\\"e\\\"\",\"version\":" + (bundledVersion + 1) + ",\"fetchedAt\":" + now.get() + "}")
+				.getBytes(StandardCharsets.UTF_8));
+		List<Runnable> io = new ArrayList<>();
+		OkHttpClient http = new OkHttpClient.Builder().addInterceptor(chain -> {
+			throw new IOException("no request expected");
+		}).build();
+		RecipeCatalogService s = new RecipeCatalogService(GSON, http, Filepath.Unchecked.getRooted(dir), now::get, URL,
+			io::add);
+		java.util.concurrent.CompletableFuture<Boolean> f = s.refresh(false);
+		assertFalse("nothing ran on the caller", f.isDone());
+		assertSame(s.bundled(), s.current());
+		assertEquals(1, io.size());
+		io.get(0).run();
+		assertFalse("throttled by the persisted fetch time: no download", f.get(5, TimeUnit.SECONDS));
+		assertEquals(bundledVersion + 1, s.current().getVersion());
+		assertSame("the compiled-in catalog is parsed once per class loader", s.bundled(), service().bundled());
 	}
 
 	@Test

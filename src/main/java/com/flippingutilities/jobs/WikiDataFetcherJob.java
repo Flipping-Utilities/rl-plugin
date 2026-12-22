@@ -1,6 +1,7 @@
 package com.flippingutilities.jobs;
 
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.utilities.HttpHeaders;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.utilities.WikiRequest;
 import com.flippingutilities.utilities.WikiRequestWrapper;
@@ -41,7 +42,14 @@ public class WikiDataFetcherJob {
     public WikiDataFetcherJob(FlippingPlugin plugin, OkHttpClient httpClient) {
         this.plugin = plugin;
         this.httpClient = httpClient;
-        this.executor = Executors.newSingleThreadScheduledExecutor();
+        this.executor = Executors.newSingleThreadScheduledExecutor(WikiDataFetcherJob::thread);
+    }
+
+    /** Named (thread dumps) and daemon (never keeps the client alive if a stop is missed). */
+    static Thread thread(Runnable r) {
+        Thread t = new Thread(r, "flipping-wiki-prices");
+        t.setDaemon(true);
+        return t;
     }
 
     public synchronized void subscribe(BiConsumer<WikiRequestWrapper, Instant> subscriber) {
@@ -93,7 +101,7 @@ public class WikiDataFetcherJob {
         inFlightRequest = true;
         long generation = ++requestGeneration;
         WikiDataSource source = this.source;
-        Request request = new Request.Builder().header("User-Agent", "FlippingUtilities").url(source.getLatestUrl()).build();
+        Request request = new Request.Builder().header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).url(source.getLatestUrl()).build();
         httpClient.newCall(request).enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {

@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.recipes;
 
+import com.flippingutilities.utilities.HttpHeaders;
 import com.google.gson.Gson;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
@@ -19,6 +20,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -34,25 +37,31 @@ import java.util.function.LongSupplier;
  * the compiled-in one; any error keeps the current catalog.</li>
  * </ul>
  * Thread-safe: {@link #current()} is a volatile read; listeners run on the thread that swapped the catalog.
+ * {@link #refresh} does its disk reads and parsing on {@code io} (by default OkHttp's dispatcher threads): it is called
+ * from the client thread at start, and a cached download can be megabytes of JSON.
  */
 @Slf4j
 public class RecipeCatalogService
 {
 	public static final String DEFAULT_URL = "https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/catalog.json";
-	/** The plugin's User-Agent for third-party data requests (same as the wiki and papi requests). */
-	static final String USER_AGENT = "FlippingUtilities - discord.gg/flipping";
 	public static final String RESOURCE = "/com/flippingutilities/v2/recipes/catalog.json";
 	public static final String CACHE_FILE = "recipe-catalog.special.json";
 	public static final String META_FILE = "recipe-catalog.meta.special.json";
 	public static final long REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000L;
 	/** A remote catalog bigger than this is refused (the compiled-in one is ~0.5 MB). */
 	static final long MAX_BYTES = 8L * 1024 * 1024;
+	/**
+	 * The compiled-in catalog of this jar, parsed once per class loader: a plugin restart (toggled off and on) doesn't
+	 * parse it again. Catalogs are immutable once built.
+	 */
+	private static volatile RecipeCatalog sharedBundled;
 
 	private final Gson gson;
 	private final OkHttpClient http;
 	private final Filepath dir;
 	private final LongSupplier clock;
 	private final String url;
+	private final Executor io;
 	private final RecipeCatalog bundled;
 	private final List<Consumer<RecipeCatalog>> listeners = new CopyOnWriteArrayList<>();
 	private volatile RecipeCatalog current;
@@ -61,13 +70,36 @@ public class RecipeCatalogService
 
 	public RecipeCatalogService(Gson gson, OkHttpClient http, Filepath dir, LongSupplier clock, String url)
 	{
+		this(gson, http, dir, clock, url, http.dispatcher().executorService());
+	}
+
+	public RecipeCatalogService(Gson gson, OkHttpClient http, Filepath dir, LongSupplier clock, String url, Executor io)
+	{
 		this.gson = gson;
 		this.http = http;
 		this.dir = dir;
 		this.clock = clock;
 		this.url = url;
-		this.bundled = loadBundled(gson);
+		this.io = io;
+		this.bundled = sharedBundled(gson);
 		this.current = bundled;
+	}
+
+	private static RecipeCatalog sharedBundled(Gson gson)
+	{
+		RecipeCatalog c = sharedBundled;
+		if (c == null)
+		{
+			synchronized (RecipeCatalogService.class)
+			{
+				c = sharedBundled;
+				if (c == null)
+				{
+					c = sharedBundled = loadBundled(gson);
+				}
+			}
+		}
+		return c;
 	}
 
 	/** The compiled-in catalog. Throws IllegalStateException when the jar's catalog is broken (a build error, caught by tests). */
@@ -102,7 +134,7 @@ public class RecipeCatalogService
 		listeners.add(listener);
 	}
 
-	/** Switches to the cached download when it is newer than the compiled-in catalog (no request). */
+	/** Switches to the cached download when it is newer than the compiled-in catalog (no request). Blocking (disk). */
 	public void useCached()
 	{
 		if (current != bundled)
@@ -118,29 +150,60 @@ public class RecipeCatalogService
 
 	/**
 	 * Uses the cached download, then downloads a newer catalog when due (or {@code force}). Completes with true when
-	 * the catalog in use changed. Never completes exceptionally.
+	 * the catalog in use changed. Never completes exceptionally. Returns at once: the work runs on {@code io}.
 	 */
 	public CompletableFuture<Boolean> refresh(boolean force)
 	{
-		useCached();
-		long now = clock.getAsLong();
-		if (inFlight || (!force && now - lastAttemptAt < REFRESH_INTERVAL_MS))
-		{
-			return CompletableFuture.completedFuture(false);
-		}
-		Meta meta = readMeta();
-		long last = Math.max(lastAttemptAt, meta == null ? 0 : meta.fetchedAt);
-		if (inFlight || (!force && now - last < REFRESH_INTERVAL_MS))
-		{
-			return CompletableFuture.completedFuture(false);
-		}
-		inFlight = true;
-		lastAttemptAt = now;
 		CompletableFuture<Boolean> result = new CompletableFuture<>();
+		try
+		{
+			io.execute(() ->
+			{
+				try
+				{
+					refreshNow(force, result);
+				}
+				catch (RuntimeException e)
+				{
+					log.debug("recipe catalog refresh failed", e);
+					result.complete(false);
+				}
+			});
+		}
+		catch (RejectedExecutionException e)
+		{
+			// the client is shutting down
+			result.complete(false);
+		}
+		return result;
+	}
+
+	private void refreshNow(boolean force, CompletableFuture<Boolean> result)
+	{
+		useCached();
+		Meta meta;
+		synchronized (this)
+		{
+			long now = clock.getAsLong();
+			if (inFlight || (!force && now - lastAttemptAt < REFRESH_INTERVAL_MS))
+			{
+				result.complete(false);
+				return;
+			}
+			meta = readMeta();
+			long last = Math.max(lastAttemptAt, meta == null ? 0 : meta.fetchedAt);
+			if (!force && now - last < REFRESH_INTERVAL_MS)
+			{
+				result.complete(false);
+				return;
+			}
+			inFlight = true;
+			lastAttemptAt = now;
+		}
 		// OkHttp asks for gzip on its own: GitHub then answers with a weak ETag, which it honours in If-None-Match as long as
 		// the request asks for gzip again (it always does)
 		Request.Builder req = new Request.Builder().url(url).header("Accept", "application/json")
-			.header("User-Agent", USER_AGENT);
+			.header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent());
 		// a cache older than the compiled-in catalog (plugin update) is useless: download in full
 		boolean haveCache = meta != null && meta.etag != null && meta.version >= bundled.getVersion()
 			&& dir.joinSegment(CACHE_FILE).exists();
@@ -177,7 +240,6 @@ public class RecipeCatalogService
 				}
 			}
 		});
-		return result;
 	}
 
 	private boolean handle(Response res, Meta oldMeta) throws IOException

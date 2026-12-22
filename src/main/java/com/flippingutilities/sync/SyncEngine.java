@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Random;
 import java.util.Set;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
@@ -25,15 +26,20 @@ import java.util.stream.Collectors;
 /**
  * Trade sync with osrs.cloud, per the player sync contract (prices.osrs.cloud docs/player-sync.md, "Client
  * algorithm"). One {@link #syncOnce()} pass: register accounts, sync the flip calculation preference, push the
- * outbox in chunks, apply the push results, pull until there is nothing more, apply the pulled trades and save the
- * cursor. Network calls are made on the calling (sync) thread; every read or write of the history goes through
- * {@link SyncHost#onDataThread}.
+ * outbox in chunks, apply the push results, pull until there is nothing more (at most {@link #MAX_PULL_PAGES} pages),
+ * apply the pulled trades and save the cursor. Network calls are made on the calling (sync) thread; every read or
+ * write of the history goes through {@link SyncHost#onDataThread}.
  */
 @Slf4j
 public class SyncEngine
 {
 	public static final int PUSH_CHUNK = 2000;
 	public static final int PULL_LIMIT = 1000;
+	/** Pull pages per pass: a large download goes on in the next pass ({@link #isBehind()}), not in one long one. */
+	public static final int MAX_PULL_PAGES = 20;
+	/** Waits of the periodic sync after failures ({@link RetryBackoff}): from one period to 15 minutes. */
+	static final long MIN_BACKOFF_MS = 30_000;
+	static final long MAX_BACKOFF_MS = 900_000;
 	/** Items created by a pull only show in the flipping panel if they were traded recently. */
 	private static final long RECENT_MS = Duration.ofDays(1).toMillis();
 
@@ -41,6 +47,16 @@ public class SyncEngine
 	private final SiteApi api;
 	private final SyncHost host;
 	private final LongSupplier clock;
+	private final Random jitter;
+
+	/** Failed passes in a row, and when {@link #syncIfDue()} may try again. */
+	private int failures;
+	@Getter
+	private volatile long backoffUntil;
+	/** The site's prefs are read at start, after a sign-in or account login, and after a failed pass. */
+	private volatile boolean prefsDue = true;
+	/** The last pass stopped pulling at {@link #MAX_PULL_PAGES} with more to come. */
+	private volatile boolean behind;
 
 	/** accountId|game|rsn registered with PUT /accounts for the current user. */
 	private final Set<String> registered = new HashSet<>();
@@ -53,10 +69,41 @@ public class SyncEngine
 
 	public SyncEngine(SiteAuth auth, SiteApi api, SyncHost host, LongSupplier clock)
 	{
+		this(auth, api, host, clock, new Random());
+	}
+
+	SyncEngine(SiteAuth auth, SiteApi api, SyncHost host, LongSupplier clock, Random jitter)
+	{
 		this.auth = auth;
 		this.api = api;
 		this.host = host;
 		this.clock = clock;
+		this.jitter = jitter;
+	}
+
+	/** The next pass reads the site's flip calculation preference again. */
+	public void refreshPrefs()
+	{
+		prefsDue = true;
+	}
+
+	/** The last pass pulled {@link #MAX_PULL_PAGES} pages and the site has more: run another one soon. */
+	public boolean isBehind()
+	{
+		return behind;
+	}
+
+	/**
+	 * The periodic pass: {@link #syncOnce()} unless the last failures asked to wait (doubling backoff with jitter, and
+	 * never before the site's Retry-After).
+	 */
+	public synchronized SyncStatus syncIfDue()
+	{
+		if (clock.getAsLong() < backoffUntil)
+		{
+			return status;
+		}
+		return syncOnce();
 	}
 
 	static final class StaleDataException extends Exception
@@ -96,6 +143,7 @@ public class SyncEngine
 		long generation = host.dataGeneration();
 		String game = host.game();
 		SyncStatus.Builder result = new SyncStatus.Builder(clock.getAsLong(), status.getLastSuccessAt());
+		behind = false;
 		try
 		{
 			String userId = auth.getUserId();
@@ -104,15 +152,19 @@ public class SyncEngine
 				registered.clear();
 				blockedAccounts.clear();
 				registeredFor = userId;
+				prefsDue = true;
 			}
 			registerAccounts(generation, game, result);
 			syncPrefs();
 			push(generation, game, userId, result);
 			pull(generation, game, userId, result);
 			status = result.success();
+			failures = 0;
+			backoffUntil = 0;
 		}
 		catch (StaleDataException e)
 		{
+			// the history was switched or reloaded: nothing to wait for
 			log.debug("sync pass abandoned: {}", e.getMessage());
 			status = result.failure("Interrupted, retrying");
 		}
@@ -124,18 +176,30 @@ public class SyncEngine
 		{
 			log.warn("osrs.cloud sync failed: {}", e.getMessage());
 			status = result.failure(e.getMessage());
+			failed(e.getRetryAfterSeconds() * 1000, !e.isRetryable());
 		}
 		catch (IOException e)
 		{
 			log.debug("osrs.cloud sync failed", e);
 			status = result.failure("Can't reach osrs.cloud");
+			failed(0, false);
 		}
 		catch (Exception e)
 		{
 			log.warn("osrs.cloud sync failed", e);
 			status = result.failure(e.toString());
+			failed(0, false);
 		}
 		return status;
+	}
+
+	private void failed(long retryAfterMs, boolean permanent)
+	{
+		failures++;
+		backoffUntil = clock.getAsLong()
+			+ RetryBackoff.delayMs(MIN_BACKOFF_MS, MAX_BACKOFF_MS, failures, retryAfterMs, permanent, jitter.nextDouble());
+		// the prefs may have changed on the site meanwhile: read them again once it answers
+		prefsDue = true;
 	}
 
 	private <T> T data(long generation, java.util.concurrent.Callable<T> op) throws Exception
@@ -208,9 +272,16 @@ public class SyncEngine
 				return null;
 			});
 			auth.updateSession(s -> s.setPrefsDirty(false));
+			prefsDue = false;
+			return;
+		}
+		if (!prefsDue)
+		{
+			// read at start, sign-in, account login and after a failure, not on every pass
 			return;
 		}
 		SiteApi.Prefs remote = auth.withJwt(api::getPrefs);
+		prefsDue = false;
 		if (remote == null)
 		{
 			return;
@@ -281,8 +352,9 @@ public class SyncEngine
 				continue;
 			}
 			AccountSyncState sync = account.getSync();
-			Map<String, OfferEvent> byId = index(account);
 			boolean backfill = sync.needsBackfill(userId);
+			// indexing walks the whole history (client thread): only for accounts with something to send
+			Map<String, OfferEvent> byId = backfill || !sync.getDirty().isEmpty() ? index(account) : Collections.emptyMap();
 			Collection<String> ids = backfill ? byId.keySet() : new ArrayList<>(sync.getDirty());
 			for (String id : ids)
 			{
@@ -400,7 +472,7 @@ public class SyncEngine
 			log.info("pulling again from rev {}: trades held while 2.0 wrote an account can be stored now", again);
 			cursor.setCursor(again);
 		}
-		while (true)
+		for (int pages = 1; ; pages++)
 		{
 			long since = cursor.getCursor();
 			SiteApi.PullResponse page = auth.withJwt(jwt -> api.pull(jwt, game, since, PULL_LIMIT));
@@ -461,6 +533,12 @@ public class SyncEngine
 			});
 			if (!page.isHasMore() || page.getCursor() <= since)
 			{
+				break;
+			}
+			if (pages >= MAX_PULL_PAGES)
+			{
+				// the cursor is saved: the next pass goes on from here
+				behind = true;
 				break;
 			}
 		}

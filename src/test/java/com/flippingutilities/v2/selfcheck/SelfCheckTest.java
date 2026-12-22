@@ -177,7 +177,7 @@ public class SelfCheckTest
 	{
 		SelfCheckReporter r = reporter(RELEASE, new SelfCheckMetrics(), null, tmp.getRoot());
 		assertFalse(r.enabled());
-		r.tick();
+		r.tick().join();
 		assertTrue(requests.isEmpty());
 	}
 
@@ -194,18 +194,19 @@ public class SelfCheckTest
 	public void betaBuildSendsAtMostOnceADay() throws Exception
 	{
 		SelfCheckReporter r = reporter(BETA, new SelfCheckMetrics(), null, tmp.getRoot());
-		r.tick();
+		r.tick().join();
 		assertEquals(1, requests.size());
 		assertEquals("https://beta.osrs.cloud/api/plugin/v1/selfcheck", requests.get(0).url().toString());
 		assertEquals("POST", requests.get(0).method());
+		assertEquals(com.flippingutilities.utilities.HttpHeaders.userAgent(), requests.get(0).header("User-Agent"));
 		assertTrue(requests.get(0).body().contentType().toString().startsWith("application/json"));
 		assertEquals(Collections.emptyList(), SelfCheckSchema.validate(new JsonParser().parse(bodies.get(0)).getAsJsonObject()));
 
 		clock.addAndGet(SelfCheckReporter.DAY_MS - 1);
-		r.tick();
+		r.tick().join();
 		assertEquals(1, requests.size());
 		clock.addAndGet(1);
-		r.tick();
+		r.tick().join();
 		assertEquals(2, requests.size());
 	}
 
@@ -213,7 +214,7 @@ public class SelfCheckTest
 	public void installIdIsRandomStableAndNotTheAccount() throws Exception
 	{
 		SelfCheckReporter r = reporter(BETA, new SelfCheckMetrics(), null, tmp.getRoot());
-		r.tick();
+		r.tick().join();
 		String id = new JsonParser().parse(bodies.get(0)).getAsJsonObject().get("installId").getAsString();
 		assertTrue(SelfCheckState.validInstallId(id));
 		assertEquals("kept across restarts", id, SelfCheckState.load(Filepath.Unchecked.getRooted(tmp.getRoot().toPath())).installId());
@@ -227,14 +228,14 @@ public class SelfCheckTest
 		SelfCheckReporter r = reporter(BETA, new SelfCheckMetrics(), () -> totals[0], tmp.getRoot());
 
 		status = 503;
-		assertFalse(r.send(false));
+		assertFalse(r.send(false).join());
 		status = 204;
-		assertTrue(r.send(false));
+		assertTrue(r.send(false).join());
 		JsonObject accepted = new JsonParser().parse(bodies.get(1)).getAsJsonObject();
 		assertEquals("a dropped report doesn't lose the counts", 3, accepted.getAsJsonObject("storage").get("corruptLines").getAsInt());
 
 		totals[0] = new StorageCounters.Snapshot(5, 1, 1, 0);
-		r.send(false);
+		r.send(false).join();
 		JsonObject next = new JsonParser().parse(bodies.get(2)).getAsJsonObject().getAsJsonObject("storage");
 		assertEquals(2, next.get("corruptLines").getAsInt());
 		assertEquals(1, next.get("repairedTails").getAsInt());
@@ -245,9 +246,9 @@ public class SelfCheckTest
 	public void corruptionSendsRightAwayButAtMostHourly() throws Exception
 	{
 		SelfCheckReporter r = reporter(BETA, new SelfCheckMetrics(), null, tmp.getRoot());
-		r.tick(); // the daily one
+		r.tick().join(); // the daily one
 		assertEquals(1, requests.size());
-		assertTrue(r.send(true));
+		assertTrue(r.send(true).join());
 		assertEquals(2, requests.size());
 		File state = new File(tmp.getRoot(), SelfCheckState.FILE);
 		String saved = new String(Files.readAllBytes(state.toPath()), StandardCharsets.UTF_8);
@@ -303,7 +304,7 @@ public class SelfCheckTest
 		mode = SelfCheckMode.OFF;
 		SelfCheckReporter r = reporter(BETA, metrics, null, tmp.getRoot());
 		metrics.timing("v1.save", 5);
-		r.tick();
+		r.tick().join();
 		assertTrue(requests.isEmpty());
 		assertTrue(metrics.drain().timings.isEmpty());
 	}

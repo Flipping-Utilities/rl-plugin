@@ -83,14 +83,59 @@ public class ItemViewDataTest {
         assertEquals(1, cache.hits.get());
     }
 
+    /** A clock tests move by hand. */
+    static final class MovableClock extends Clock {
+        Instant now = NOW;
+
+        @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+        @Override public Instant instant() { return now; }
+    }
+
+    private static <T> CompletableFuture<T> failed(Throwable t) {
+        CompletableFuture<T> f = new CompletableFuture<>();
+        f.completeExceptionally(t);
+        return f;
+    }
+
     @Test
-    public void failuresAreNotCached() {
-        SingleFlightCache<String, String> cache = new SingleFlightCache<>(4, CLOCK, (v, at) -> at.plusSeconds(60));
-        CompletableFuture<String> boom = new CompletableFuture<>();
-        boom.completeExceptionally(new IllegalStateException("503"));
-        assertTrue(cache.get("k", () -> boom).isCompletedExceptionally());
+    public void failuresAreRememberedForAWhileThenRetried() {
+        MovableClock clock = new MovableClock();
+        SingleFlightCache<String, String> cache = new SingleFlightCache<>(4, clock, (v, at) -> at.plusSeconds(60));
+        assertTrue(cache.get("k", () -> failed(new IllegalStateException("503"))).isCompletedExceptionally());
+        // an outage: the next views fail at once instead of one request each
+        assertTrue(cache.get("k", () -> {
+            throw new AssertionError("no request while the failure is remembered");
+        }).isCompletedExceptionally());
+        assertEquals(1, cache.failedFast.get());
+        // another key is not affected by an ordinary failure
+        assertEquals("other", cache.get("k2", () -> CompletableFuture.completedFuture("other")).join());
+        clock.now = clock.now.plus(HttpStatusException.FAILURE_TTL);
         assertEquals("ok", cache.get("k", () -> CompletableFuture.completedFuture("ok")).join());
-        assertEquals(2, cache.loads.get());
+        assertEquals(3, cache.loads.get());
+    }
+
+    @Test
+    public void aRateLimitStopsEveryKeyForItsRetryAfter() {
+        MovableClock clock = new MovableClock();
+        SingleFlightCache<String, String> cache = new SingleFlightCache<>(4, clock, (v, at) -> at.plusSeconds(60));
+        HttpStatusException limited = new HttpStatusException("papi HTTP 429", 429, "120");
+        // wrapped the way a thenApply stage wraps it
+        assertTrue(cache.get("a", () -> failed(new java.util.concurrent.CompletionException(limited)))
+            .isCompletedExceptionally());
+        assertTrue("every key waits", cache.get("b", () -> {
+            throw new AssertionError("no request while rate limited");
+        }).isCompletedExceptionally());
+        clock.now = clock.now.plusSeconds(119);
+        assertTrue(cache.get("b", () -> {
+            throw new AssertionError("no request while rate limited");
+        }).isCompletedExceptionally());
+        clock.now = clock.now.plusSeconds(1);
+        assertEquals("ok", cache.get("b", () -> CompletableFuture.completedFuture("ok")).join());
+        // a 429 without Retry-After still waits a minute; a huge one is capped
+        assertEquals(HttpStatusException.RATE_LIMIT_MIN, new HttpStatusException("x", 429, null).rateLimitWait());
+        assertEquals(HttpStatusException.RATE_LIMIT_MAX, new HttpStatusException("x", 429, "999999").rateLimitWait());
+        assertNull(HttpStatusException.rateLimit(new HttpStatusException("x", 503, "5")));
     }
 
     // ---- papi ----
@@ -175,6 +220,22 @@ public class ItemViewDataTest {
 
     interface Handler {
         String handle(Request request) throws Exception;
+    }
+
+    @Test
+    public void papiRequestsCarryThePluginUserAgent() throws Exception {
+        List<String> agents = new CopyOnWriteArrayList<>();
+        OkHttpClient http = fake(req -> {
+            agents.add(req.header("User-Agent"));
+            return "[]";
+        });
+        PapiMarketSource papi = new PapiMarketSource(http, new Gson(), "https://papi.osrs.cloud", CLOCK, null);
+        papi.quote(4151).get(5, TimeUnit.SECONDS);
+        assertFalse(agents.isEmpty());
+        for (String ua : agents) {
+            assertEquals(com.flippingutilities.utilities.HttpHeaders.userAgent(), ua);
+            assertTrue(ua, ua.startsWith("FlippingUtilities/") && ua.contains("https://github.com/Flipping-Utilities"));
+        }
     }
 
     private static OkHttpClient fake(Handler handler) {

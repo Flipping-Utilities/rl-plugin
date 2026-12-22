@@ -46,6 +46,10 @@ public class FakeSiteServer implements Interceptor
 	public long now = 1_767_225_600_000L;
 	/** Fail the next n sync calls with 401 (simulates an expired JWT). */
 	public int unauthorizedSyncCalls;
+	/** Fail the next n sync calls with {@link #failStatus} (and {@link #retryAfter} as Retry-After when set). */
+	public int failingSyncCalls;
+	public int failStatus = 503;
+	public String retryAfter;
 	public int tokenExchanges;
 	public final Map<String, String> accountOwners = new HashMap<>();
 	public final Map<String, JsonObject> accounts = new LinkedHashMap<>();
@@ -126,6 +130,12 @@ public class FakeSiteServer implements Interceptor
 		if (!path.startsWith("/api/sync/v1/"))
 		{
 			return respond(request, 404, "{}");
+		}
+		if (failingSyncCalls > 0)
+		{
+			failingSyncCalls--;
+			Response failure = error(request, failStatus, "UNAVAILABLE", "down");
+			return retryAfter == null ? failure : failure.newBuilder().header("Retry-After", retryAfter).build();
 		}
 		if (unauthorizedSyncCalls > 0)
 		{

@@ -45,14 +45,21 @@ of the account's site lease (`POST lease`, TTL 120 s, renewed every 30 s) once i
 
 ## One round
 
-1. `hello` once per session. A protocol other than 2 is `INCOMPATIBLE` for an hour (local mode). On `resync` (the site
+1. `hello` once per session. Every request carries `X-FU-Client` (plugin version) and `X-FU-Protocol` (2). A site
+   that doesn't speak protocol 2 (`protocols`, else `protocol`), whose `minClient` is above this version (enforced from
+   plugin 2.x on), or that answers 426 / `CLIENT_TOO_OLD` / `UPGRADE_REQUIRED` is `INCOMPATIBLE` for an hour (local
+   mode). `lease.ttlMs` sets how long offline lasts before local mode. On `resync` (the site
    has less than this PC saw) the cursor goes back to 0 and every line is queued again (`resendAll`).
+   Push results are matched to the batch by kind and record id; an answer that doesn't name the batch's records
+   leaves it unsent. Pulled records this version can't read are skipped, and the first page that had one is kept with
+   the plugin version: after an update the pull starts there again.
 2. Push facts and choices. An account's `acct` record goes first until the site accepted it: it registers the account,
    which its other lines and the lease need.
 3. Leases: acquire or renew the wanted accounts, release the others.
 4. Pull every page. Records of an account this PC can't apply now (another RuneLite client writes the profile, or the
    account is read-only here) are **held**: the cursor moves on, and the account's held-from cursor is saved. They are
-   pulled again (`only` = those accounts) once they can be applied, so nothing is skipped for good. An account this PC
+   pulled again (`only` = those accounts, at most `MAX_PAGES_PER_TICK` pages a round) once they can be applied, so
+   nothing is skipped for good. An account this PC
    has no history of (played on another PC, or a brand-new install) gets its journal opened here
    (`V2Runtime.openSynced`).
 5. `pullDone` settles what was pulled. Accounts whose lease is held and whose cursor reached `acquiredRev` become

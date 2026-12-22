@@ -33,6 +33,27 @@ public class SyncV2EngineTest
 		Set<String> accounts = new TreeSet<>();
 		boolean enabled = true;
 		Map<String, Long> held = new HashMap<>();
+		String version = "2.0.0";
+		SyncV2Host.Unreadable unreadable;
+
+		@Override
+		public String clientVersion()
+		{
+			return version;
+		}
+
+		@Override
+		public Unreadable loadUnreadable(String game)
+		{
+			return unreadable;
+		}
+
+		@Override
+		public void saveUnreadable(String game, Unreadable mark)
+		{
+			unreadable = mark;
+		}
+
 
 		@Override
 		public String game()
@@ -95,6 +116,8 @@ public class SyncV2EngineTest
 		/** Accounts this PC never played (only pulled here). */
 		final Set<String> notPlayed = new TreeSet<>();
 		int resends;
+		final List<List<SyncResult>> acks = new ArrayList<>();
+		int unsent;
 
 		@Override
 		public boolean playedHere(String account)
@@ -125,7 +148,14 @@ public class SyncV2EngineTest
 		@Override
 		public void acknowledged(List<Outgoing> sent, List<SyncResult> results)
 		{
+			acks.add(new ArrayList<>(results));
 			outbox.subList(0, sent.size()).clear();
+		}
+
+		@Override
+		public void unsent(List<Outgoing> sent)
+		{
+			unsent += sent.size();
 		}
 
 		@Override
@@ -197,6 +227,10 @@ public class SyncV2EngineTest
 	private static class Stub implements SyncTransport
 	{
 		int protocol = 2;
+		List<Integer> protocols = Collections.emptyList();
+		String minClient;
+		long ttl = 120_000;
+		SyncException helloError;
 		long serverCursor;
 		long acquiredRev;
 		boolean heldByOther;
@@ -207,18 +241,32 @@ public class SyncV2EngineTest
 		boolean releaseOffline;
 		int releases;
 		int calls;
+		int pulls;
 		final List<TradeRecord> remote = new ArrayList<>();
+		/** Pushes answer their results in reverse order (ids still right). */
+		boolean reverseResults;
+		/** Pushes answer a result naming another record. */
+		boolean wrongIds;
+		/** Pull pages starting at these cursors also had records this version couldn't read. */
+		final Set<Long> unreadableAt = new TreeSet<>();
+		/** Called at the start of every pull (a test can block a round there). */
+		Runnable onPull = () -> { };
 
 		@Override
-		public SyncWire.Hello hello(Long since) throws IOException
+		public SyncWire.Hello hello(Long since) throws IOException, SyncException
 		{
 			calls++;
 			if (failure != null)
 			{
 				throw failure;
 			}
-			return SyncWire.Hello.builder().protocol(protocol).maxPushRecords(100).maxPull(2).leaseRenewMs(30_000)
-				.leaseTtlMs(120_000).cursor(serverCursor).resync(since != null && since > serverCursor).build();
+			if (helloError != null)
+			{
+				throw helloError;
+			}
+			return SyncWire.Hello.builder().protocol(protocol).protocols(protocols).minClient(minClient).maxPushRecords(100)
+				.maxPull(2).leaseRenewMs(30_000).leaseTtlMs(ttl).cursor(serverCursor)
+				.resync(since != null && since > serverCursor).build();
 		}
 
 		@Override
@@ -250,15 +298,26 @@ public class SyncV2EngineTest
 			List<SyncResult> results = new ArrayList<>();
 			for (SyncLedger.Outgoing o : records)
 			{
-				results.add(SyncResult.ok(o.getRecord().kind(), "?", ++serverCursor));
+				results.add(SyncResult.ok(o.getRecord().kind(), wrongIds ? "someone-else" : SyncWire.idOf(o.getRecord()),
+					++serverCursor));
 			}
-			return SyncWire.PushResponse.builder().results(results).cursor(serverCursor).build();
+			if (reverseResults)
+			{
+				Collections.reverse(results);
+			}
+			return SyncWire.PushResponse.builder().results(results).build();
 		}
 
 		@Override
-		public SyncWire.PullPage pull(String game, long since, int limit)
+		public SyncWire.PullPage pull(String game, long since, int limit) throws IOException
 		{
 			calls++;
+			pulls++;
+			if (failure != null)
+			{
+				throw failure;
+			}
+			onPull.run();
 			List<SyncWire.Remote> page = new ArrayList<>();
 			long cursor = since;
 			for (int i = (int) since; i < remote.size() && page.size() < limit; i++)
@@ -266,7 +325,8 @@ public class SyncV2EngineTest
 				page.add(SyncWire.Remote.of(remote.get(i)));
 				cursor = i + 1;
 			}
-			return SyncWire.PullPage.builder().records(page).cursor(cursor).hasMore(cursor < remote.size()).build();
+			return SyncWire.PullPage.builder().records(page).cursor(cursor).hasMore(cursor < remote.size())
+				.unreadable(unreadableAt.contains(since) ? 1 : 0).build();
 		}
 	}
 
@@ -389,7 +449,7 @@ public class SyncV2EngineTest
 		SyncTransport recording = new SyncTransport()
 		{
 			@Override
-			public SyncWire.Hello hello(Long since) throws IOException
+			public SyncWire.Hello hello(Long since) throws IOException, SyncException
 			{
 				return stub.hello(since);
 			}
@@ -412,7 +472,7 @@ public class SyncV2EngineTest
 			}
 
 			@Override
-			public SyncWire.PullPage pull(String game, long since, int limit)
+			public SyncWire.PullPage pull(String game, long since, int limit) throws IOException
 			{
 				return stub.pull(game, since, limit);
 			}
@@ -666,5 +726,275 @@ public class SyncV2EngineTest
 			out.write(buf, 0, n);
 		}
 		assertEquals(text.length, out.size());
+	}
+
+	// ------------------------------------------------------------------ version negotiation
+
+	@Test
+	public void aPluginOlderThanTheSitesMinimumIsIncompatibleAndDoesNotRetry()
+	{
+		Host host = new Host();
+		host.version = "2.0.3";
+		Stub stub = new Stub();
+		stub.minClient = "2.1.0";
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		SyncV2Status s = engine.tick();
+		assertEquals(SyncV2Status.State.INCOMPATIBLE, s.getState());
+		assertTrue(s.getDetail(), s.getDetail().contains("2.1.0") && s.getDetail().contains("update"));
+		for (int i = 0; i < 5; i++)
+		{
+			engine.requestSync();
+			clock.addAndGet(60_000);
+			engine.tick();
+		}
+		assertEquals("one hello, then nothing for an hour", 1, stub.calls);
+		assertTrue("this PC writes on its own meanwhile", engine.isLocal());
+	}
+
+	@Test
+	public void minClientComparesReleasesAndIgnoresPreTwoPointOhAndDevBuilds()
+	{
+		assertTrue(SyncWire.tooOld("2.0.0", "2.0.1"));
+		assertTrue(SyncWire.tooOld("2.9.9", "3.0.0"));
+		assertFalse(SyncWire.tooOld("2.0.0", "2.0.0"));
+		assertFalse("a beta of the minimum release may talk to the site", SyncWire.tooOld("2.0.0-beta.3", "2.0.0"));
+		assertFalse(SyncWire.tooOld("2.1", "2.0.5"));
+		// builds before 2.0 carry sync v2 behind a hidden setting: the site's current minClient "2.0.0" would lock them out
+		assertFalse(SyncWire.tooOld("1.4.1", "2.0.0"));
+		assertFalse(SyncWire.tooOld("dev", "2.0.0"));
+		assertFalse(SyncWire.tooOld("2.0.0", null));
+
+		Host host = new Host();
+		host.version = "1.4.1";
+		Stub stub = new Stub();
+		stub.minClient = "2.0.0";
+		assertEquals(SyncV2Status.State.SYNCED,
+			new SyncV2Engine(stub, new Ledger(), host, clock::get, new Random(1)).tick().getState());
+	}
+
+	@Test
+	public void aSiteThatStillSpeaksThisProtocolIsCompatible()
+	{
+		Stub stub = new Stub();
+		stub.protocol = 3;
+		stub.protocols = java.util.Arrays.asList(2, 3);
+		assertEquals(SyncV2Status.State.SYNCED,
+			new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1)).tick().getState());
+		stub.protocols = Collections.singletonList(3);
+		assertEquals(SyncV2Status.State.INCOMPATIBLE,
+			new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1)).tick().getState());
+	}
+
+	@Test
+	public void aSiteRefusingThisVersionIsIncompatible()
+	{
+		Stub stub = new Stub();
+		stub.helloError = new SyncException(426, "CLIENT_TOO_OLD", "update");
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1));
+		assertEquals(SyncV2Status.State.INCOMPATIBLE, engine.tick().getState());
+		clock.addAndGet(60_000);
+		engine.requestSync();
+		engine.tick();
+		assertEquals(1, stub.calls);
+	}
+
+	@Test
+	public void localModeComesAfterTheSitesLeaseTtl()
+	{
+		Stub stub = new Stub();
+		stub.ttl = 30_000;
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
+		assertEquals(SyncV2Status.State.SYNCED, engine.tick().getState());
+		stub.failure = new IOException("down");
+		for (int i = 0; i < 20 && !engine.isLocal(); i++)
+		{
+			clock.addAndGet(5_000);
+			engine.requestSync();
+			engine.tick();
+			assertTrue("local within the site's TTL plus a backoff", i < 10);
+		}
+		assertTrue(engine.isLocal());
+	}
+
+	// ------------------------------------------------------------------ push results by id
+
+	@Test
+	public void pushResultsAreMatchedByIdNotPosition()
+	{
+		Stub stub = new Stub();
+		stub.reverseResults = true;
+		Ledger ledger = new Ledger();
+		ledger.outbox.add(trade("t1", "1"));
+		ledger.outbox.add(trade("t2", "1"));
+		ledger.outbox.add(trade("t3", "1"));
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
+		engine.tick();
+		assertEquals(1, ledger.acks.size());
+		List<String> ids = new ArrayList<>();
+		for (SyncResult r : ledger.acks.get(0))
+		{
+			ids.add(r.getId());
+		}
+		assertEquals(java.util.Arrays.asList("t1", "t2", "t3"), ids);
+		assertEquals(0, ledger.unsent);
+	}
+
+	@Test
+	public void anAnswerNamingOtherRecordsLeavesTheBatchUnsent()
+	{
+		Stub stub = new Stub();
+		stub.wrongIds = true;
+		Ledger ledger = new Ledger();
+		ledger.outbox.add(trade("t1", "1"));
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
+		SyncV2Status s = engine.tick();
+		assertEquals(SyncV2Status.State.OFFLINE, s.getState());
+		assertTrue(ledger.acks.isEmpty());
+		assertEquals(1, ledger.unsent);
+		assertEquals("still in the outbox", 1, ledger.outbox.size());
+	}
+
+	@Test
+	public void resultsWithoutIdsFromAnOlderSiteAreTakenByPosition() throws IOException
+	{
+		List<SyncLedger.Outgoing> batch = java.util.Arrays.asList(new SyncLedger.Outgoing("1", trade("a", "1"), 1),
+			new SyncLedger.Outgoing("1", FillRecord.builder().tradeId("a").seq(2).itemId(1).buy(true).qty(1).spent(1).atMin(1)
+				.atMax(1).quality(Quality.LIVE).build(), 2));
+		List<SyncResult> anonymous = java.util.Arrays.asList(new SyncResult(null, null, "ok", 1L, null, null),
+			new SyncResult("", "", "ok", 2L, null, null));
+		assertEquals(anonymous, SyncV2Engine.matchResults(batch, anonymous));
+		// a fill is answered under "trade:seq", as the site's recordId
+		List<SyncResult> named = java.util.Arrays.asList(SyncResult.ok("f", "a:2", 2), SyncResult.ok("t", "a", 1));
+		assertEquals(java.util.Arrays.asList(named.get(1), named.get(0)), SyncV2Engine.matchResults(batch, named));
+		try
+		{
+			SyncV2Engine.matchResults(batch, Collections.singletonList(SyncResult.ok("t", "a", 1)));
+			throw new AssertionError("a short answer must fail");
+		}
+		catch (IOException expected)
+		{
+			// the batch stays unsent
+		}
+	}
+
+	// ------------------------------------------------------------------ unreadable records
+
+	@Test
+	public void unreadablePulledRecordsArePulledAgainAfterAnUpdate()
+	{
+		Host host = new Host();
+		host.version = "2.0.0";
+		Stub stub = new Stub();
+		for (int i = 0; i < 6; i++)
+		{
+			stub.remote.add(trade("r" + i, "A"));
+		}
+		stub.serverCursor = 6;
+		stub.unreadableAt.add(2L); // the page from cursor 2 had a record of a newer plugin
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("A");
+		new SyncV2Engine(stub, ledger, host, clock::get, new Random(1)).tick();
+		assertEquals("the sync goes on past them", 6, host.cursor);
+		assertEquals(new SyncV2Host.Unreadable(2, "2.0.0"), host.unreadable);
+
+		// a restart of the same version: nothing pulled again
+		int pulls = stub.pulls;
+		new SyncV2Engine(stub, ledger, host, clock::get, new Random(1)).tick();
+		assertEquals(pulls + 1, stub.pulls);
+		assertEquals(6, host.cursor);
+
+		// the plugin is updated: pulled again from where they start, and the mark is gone once read
+		host.version = "2.0.1";
+		stub.unreadableAt.clear();
+		ledger.applied.clear();
+		new SyncV2Engine(stub, ledger, host, clock::get, new Random(1)).tick();
+		assertEquals(java.util.Arrays.asList("r2", "r3", "r4", "r5"), ledger.applied);
+		assertEquals(6, host.cursor);
+		assertEquals(null, host.unreadable);
+	}
+
+	// ------------------------------------------------------------------ threads and bounds
+
+	@Test
+	public void catchingUpHeldRecordsIsCappedPerRound()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		int n = 250; // stub pages are 2 records: 125 pages
+		for (int i = 0; i < n; i++)
+		{
+			stub.remote.add(trade("b" + i, "B"));
+		}
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.tick();
+		engine.requestSync();
+		engine.tick();
+		assertEquals(n, host.cursor);
+		assertEquals(Collections.singletonMap("B", 0L), host.held);
+
+		ledger.canApply.add("B");
+		int pulls = stub.pulls;
+		engine.requestSync();
+		engine.tick();
+		assertTrue("at most " + SyncV2Engine.MAX_PAGES_PER_TICK + " catch-up pages a round: " + (stub.pulls - pulls),
+			stub.pulls - pulls <= SyncV2Engine.MAX_PAGES_PER_TICK + 1);
+		assertEquals("goes on from where it stopped", Long.valueOf(2L * SyncV2Engine.MAX_PAGES_PER_TICK), host.held.get("B"));
+		assertFalse("still catching up: not the writer", engine.isWriter("B"));
+		engine.tick(); // comes back at once
+		assertTrue(host.held.isEmpty());
+		assertEquals(n, ledger.applied.size());
+	}
+
+	@Test
+	public void requestSyncAndStatusNeverWaitForARoundAndAStopCutsItShort() throws Exception
+	{
+		Host host = new Host();
+		host.accounts.add("1");
+		Stub stub = new Stub();
+		for (int i = 0; i < 100; i++)
+		{
+			stub.remote.add(trade("r" + i, "1"));
+		}
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("1");
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		java.util.concurrent.CountDownLatch inPull = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+		stub.onPull = () ->
+		{
+			if (stub.pulls == 1)
+			{
+				inPull.countDown();
+				try
+				{
+					release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+				}
+				catch (InterruptedException e)
+				{
+					Thread.currentThread().interrupt();
+				}
+			}
+		};
+		Thread round = new Thread(engine::tick, "test-sync-round");
+		round.start();
+		assertTrue(inPull.await(10, java.util.concurrent.TimeUnit.SECONDS));
+		// the round holds the engine's lock, blocked in its first pull
+		long t0 = System.nanoTime();
+		engine.requestSync();
+		engine.status();
+		engine.isLocal();
+		assertTrue("no wait for the round", System.nanoTime() - t0 < 1_000_000_000L);
+
+		// a stop: the round gives up at its next call, the last push and the release follow
+		engine.beginStop();
+		release.countDown();
+		engine.logout();
+		round.join(10_000);
+		assertFalse(round.isAlive());
+		assertEquals("the round stopped after the page it was in", 1, stub.pulls);
+		assertEquals("the lease is released", 1, stub.releases);
 	}
 }

@@ -16,12 +16,20 @@ public class SiteApiException extends Exception
 
 	private final int status;
 	private final String code;
+	/** Seconds to wait from {@code Retry-After}, or 0 (absent, or an HTTP date). */
+	private final long retryAfterSeconds;
 
 	public SiteApiException(int status, String code, String message)
+	{
+		this(status, code, message, 0);
+	}
+
+	public SiteApiException(int status, String code, String message, long retryAfterSeconds)
 	{
 		super(status + " " + code + ": " + message);
 		this.status = status;
 		this.code = code;
+		this.retryAfterSeconds = retryAfterSeconds;
 	}
 
 	public boolean isUnauthorized()
@@ -29,7 +37,18 @@ public class SiteApiException extends Exception
 		return status == 401;
 	}
 
+	/** Worth retrying later: rate limits, server errors, timeouts. */
+	public boolean isRetryable()
+	{
+		return status == 429 || status == 408 || status >= 500;
+	}
+
 	static SiteApiException from(int status, String raw, Gson gson)
+	{
+		return from(status, raw, gson, null);
+	}
+
+	static SiteApiException from(int status, String raw, Gson gson, String retryAfter)
 	{
 		String code = "HTTP_" + status;
 		String message = raw == null ? "" : raw;
@@ -62,6 +81,15 @@ public class SiteApiException extends Exception
 		{
 			//not json, keep the raw body as the message
 		}
-		return new SiteApiException(status, code, message.length() > 300 ? message.substring(0, 300) : message);
+		long wait = 0;
+		try
+		{
+			wait = retryAfter == null ? 0 : Math.max(0, Long.parseLong(retryAfter.trim()));
+		}
+		catch (NumberFormatException ignored)
+		{
+			// an HTTP date: the default backoff applies
+		}
+		return new SiteApiException(status, code, message.length() > 300 ? message.substring(0, 300) : message, wait);
 	}
 }

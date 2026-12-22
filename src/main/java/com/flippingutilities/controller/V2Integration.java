@@ -366,6 +366,12 @@ final class V2Integration
 		// offline: filled at some point since the last logout (the runtime knows when that was)
 		r.observe(accountId, LiveTrades.toRecord(stored, accountId), stored.isBeforeLogin() ? 0 : at, at,
 			LiveTrades.quality(stored));
+		// new work: sync on the next tick instead of up to 30 s later (sets a flag, never blocks this thread)
+		SyncV2Wiring s = sync;
+		if (s != null)
+		{
+			s.requestSync();
+		}
 	}
 
 	void onLogout()

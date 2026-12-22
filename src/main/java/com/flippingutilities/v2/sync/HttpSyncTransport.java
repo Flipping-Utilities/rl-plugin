@@ -1,9 +1,11 @@
 package com.flippingutilities.v2.sync;
 
+import com.flippingutilities.utilities.HttpHeaders;
 import com.flippingutilities.v2.model.Kinds;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.RecordFormatException;
+import com.flippingutilities.v2.settings.BuildInfo;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -16,9 +18,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.zip.GZIPOutputStream;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.Call;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -31,6 +36,11 @@ import okhttp3.ResponseBody;
  * {@link SyncTransport} over HTTP to {@code {site}/api/sync/v2}. Push bodies above {@link #GZIP_FROM} bytes are gzipped;
  * OkHttp asks for and inflates gzipped pulls by itself. Uses only Gson's tree API (no Gson instance), so it works with
  * the Gson RuneLite ships. Blocking: call it from the sync thread only.
+ *
+ * <p>Every request says which plugin asks ({@link SyncWire#CLIENT_HEADER}, the User-Agent) and which protocols it speaks
+ * ({@link SyncWire#PROTOCOL_HEADER}), so the site can answer older plugins differently or refuse them (426).
+ * {@link #beginStop()} cancels the calls in flight and switches to the stop client (short timeouts) for the last push
+ * and the lease releases.</p>
  */
 @Slf4j
 public class HttpSyncTransport implements SyncTransport
@@ -48,15 +58,46 @@ public class HttpSyncTransport implements SyncTransport
 		String token() throws IOException, SyncException;
 	}
 
-	private final OkHttpClient http;
+	private volatile OkHttpClient http;
+	private final OkHttpClient stopHttp;
 	private final Supplier<String> siteUrl;
 	private final TokenSource tokens;
+	private final String clientVersion;
+	private final String userAgent;
+	/** Calls being executed (the sync thread's): cancelled by {@link #beginStop()}. */
+	private final Set<Call> inFlight = ConcurrentHashMap.newKeySet();
 
 	public HttpSyncTransport(OkHttpClient http, Supplier<String> siteUrl, TokenSource tokens)
 	{
+		this(http, http, siteUrl, tokens, BuildInfo.get().version());
+	}
+
+	/**
+	 * {@code http} for the rounds, {@code stopHttp} (short timeouts) once {@link #beginStop()} was called;
+	 * {@code clientVersion} is sent as {@link SyncWire#CLIENT_HEADER}.
+	 */
+	public HttpSyncTransport(OkHttpClient http, OkHttpClient stopHttp, Supplier<String> siteUrl, TokenSource tokens,
+		String clientVersion)
+	{
 		this.http = http;
+		this.stopHttp = stopHttp == null ? http : stopHttp;
 		this.siteUrl = siteUrl;
 		this.tokens = tokens;
+		this.clientVersion = clientVersion == null ? "dev" : clientVersion;
+		this.userAgent = HttpHeaders.userAgent(this.clientVersion);
+	}
+
+	/**
+	 * The plugin stops: calls in flight are cancelled (the round they belong to gives up), later calls use the stop
+	 * client. Callable from any thread.
+	 */
+	public void beginStop()
+	{
+		http = stopHttp;
+		for (Call c : inFlight)
+		{
+			c.cancel();
+		}
 	}
 
 	@Override
@@ -70,8 +111,17 @@ public class HttpSyncTransport implements SyncTransport
 		JsonObject o = object(send(request(url.build(), true).get().build()));
 		JsonObject limits = obj(o, "limits");
 		JsonObject lease = obj(o, "lease");
+		List<Integer> protocols = new ArrayList<>();
+		for (JsonElement e : arr(o, "protocols"))
+		{
+			if (e.isJsonPrimitive() && e.getAsJsonPrimitive().isNumber())
+			{
+				protocols.add(e.getAsInt());
+			}
+		}
 		return SyncWire.Hello.builder()
 			.protocol(integer(o, "protocol", 0))
+			.protocols(protocols)
 			.schema(integer(o, "schema", 0))
 			.taxVersion(integer(o, "taxVersion", 0))
 			.minClient(str(o, "minClient"))
@@ -80,7 +130,8 @@ public class HttpSyncTransport implements SyncTransport
 			.leaseTtlMs(number(lease, "ttlMs", 120_000))
 			.leaseRenewMs(number(lease, "renewMs", 30_000))
 			.cursor(o.has("cursor") && !o.get("cursor").isJsonNull() ? o.get("cursor").getAsLong() : null)
-			.resync(o.has("resync") && o.get("resync").getAsBoolean())
+			// "resync": null is false (has() is true for a JSON null)
+			.resync(bool(o, "resync"))
 			.build();
 	}
 
@@ -139,14 +190,9 @@ public class HttpSyncTransport implements SyncTransport
 				conflicts.add(c.getAsString());
 			}
 			results.add(new SyncResult(str(r, "k"), str(r, "id"), str(r, "status"),
-				r.has("rev") ? r.get("rev").getAsLong() : null, str(r, "reason"), conflicts));
+				r.has("rev") && !r.get("rev").isJsonNull() ? r.get("rev").getAsLong() : null, str(r, "reason"), conflicts));
 		}
-		List<String> sideVoids = new ArrayList<>();
-		for (JsonElement e : arr(o, "sideVoids"))
-		{
-			sideVoids.add(str(e.getAsJsonObject(), "i"));
-		}
-		return SyncWire.PushResponse.builder().results(results).sideVoids(sideVoids).cursor(number(o, "cursor", 0)).build();
+		return SyncWire.PushResponse.builder().results(results).build();
 	}
 
 	@Override
@@ -159,6 +205,7 @@ public class HttpSyncTransport implements SyncTransport
 			.build();
 		JsonObject o = object(send(request(url, false).get().build()));
 		List<SyncWire.Remote> records = new ArrayList<>();
+		int unreadable = 0;
 		for (JsonElement e : arr(o, "records"))
 		{
 			try
@@ -167,7 +214,9 @@ public class HttpSyncTransport implements SyncTransport
 			}
 			catch (RecordFormatException | IllegalStateException ex)
 			{
-				// a record this version can't read: skip it rather than stall the sync forever
+				// a record this version can't read: skipped so the sync doesn't stall, and counted so the engine pulls
+				// the page again once the plugin is updated
+				unreadable++;
 				log.warn("skipping an unreadable pulled record: {}", ex.getMessage());
 			}
 		}
@@ -175,6 +224,7 @@ public class HttpSyncTransport implements SyncTransport
 			.records(records)
 			.cursor(number(o, "cursor", since))
 			.hasMore(bool(o, "hasMore"))
+			.unreadable(unreadable)
 			.build();
 	}
 
@@ -283,7 +333,10 @@ public class HttpSyncTransport implements SyncTransport
 
 	private Request.Builder request(HttpUrl url, boolean tokenOptional) throws IOException, SyncException
 	{
-		Request.Builder builder = new Request.Builder().url(url).header("User-Agent", "FlippingUtilities");
+		Request.Builder builder = new Request.Builder().url(url)
+			.header(HttpHeaders.USER_AGENT_HEADER, userAgent)
+			.header(SyncWire.CLIENT_HEADER, clientVersion)
+			.header(SyncWire.PROTOCOL_HEADER, protocols());
 		String token = tokens.token();
 		if (token != null)
 		{
@@ -301,9 +354,26 @@ public class HttpSyncTransport implements SyncTransport
 		return RequestBody.create(JSON, text.getBytes(StandardCharsets.UTF_8));
 	}
 
+	/** {@code "2"}, or {@code "2,3"} once a plugin speaks several. */
+	private static String protocols()
+	{
+		StringBuilder sb = new StringBuilder();
+		for (Integer p : SyncWire.PROTOCOLS)
+		{
+			if (sb.length() > 0)
+			{
+				sb.append(',');
+			}
+			sb.append(p);
+		}
+		return sb.toString();
+	}
+
 	private String send(Request request) throws IOException, SyncException
 	{
-		try (Response response = http.newCall(request).execute())
+		Call call = http.newCall(request);
+		inFlight.add(call);
+		try (Response response = call.execute())
 		{
 			ResponseBody body = response.body();
 			String raw = body == null ? "" : body.string();
@@ -312,6 +382,10 @@ public class HttpSyncTransport implements SyncTransport
 				throw error(response.code(), raw, response.header("Retry-After"));
 			}
 			return raw;
+		}
+		finally
+		{
+			inFlight.remove(call);
 		}
 	}
 
