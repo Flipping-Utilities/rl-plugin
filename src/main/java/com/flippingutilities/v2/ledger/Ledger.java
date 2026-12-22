@@ -4175,17 +4175,7 @@ public final class Ledger
 				out.add(VoidRecord.builder().transactionId(t.id).at(now).reason(cmdWhy).by(cmdBy).build());
 			}
 		}
-		for (Tx t : fresh)
-		{
-			for (Tx r : removed)
-			{
-				if (!kept.contains(r) && sharesOutput(r, t))
-				{
-					t.supersedes = r.id;
-					break;
-				}
-			}
-		}
+		supersede(fresh, removed, kept);
 		// engine movements: write new / changed, tombstone retracted
 		Map<String, MovementRecord> nowEngine = new HashMap<>();
 		for (Tx t : added)
@@ -4243,6 +4233,64 @@ public final class Ledger
 		cmdCreated.clear();
 		cmdDeactivated.clear();
 		return out;
+	}
+
+	/**
+	 * Each fresh transaction supersedes the first released one (in release order) whose output units it shares. The
+	 * released ones are indexed by output source, so a rematch releasing and making many transactions doesn't compare
+	 * every pair.
+	 */
+	private static void supersede(List<Tx> fresh, List<Tx> removed, Set<Tx> kept)
+	{
+		if (fresh.isEmpty() || removed.isEmpty())
+		{
+			return;
+		}
+		Map<Src, List<Integer>> byOutput = new IdentityHashMap<>();
+		for (int i = 0; i < removed.size(); i++)
+		{
+			Tx r = removed.get(i);
+			if (kept.contains(r))
+			{
+				continue;
+			}
+			for (Tx.L x : r.out)
+			{
+				List<Integer> l = byOutput.computeIfAbsent(x.src, k -> new ArrayList<>());
+				if (l.isEmpty() || l.get(l.size() - 1) != i)
+				{
+					l.add(i);
+				}
+			}
+		}
+		for (Tx t : fresh)
+		{
+			int first = Integer.MAX_VALUE;
+			for (Tx.L y : t.out)
+			{
+				List<Integer> candidates = byOutput.get(y.src);
+				if (candidates == null)
+				{
+					continue;
+				}
+				for (int i : candidates)
+				{
+					if (i >= first)
+					{
+						break;
+					}
+					if (sharesOutput(removed.get(i), t))
+					{
+						first = i;
+						break;
+					}
+				}
+			}
+			if (first != Integer.MAX_VALUE)
+			{
+				t.supersedes = removed.get(first).id;
+			}
+		}
 	}
 
 	private static boolean sharesOutput(Tx a, Tx b)
