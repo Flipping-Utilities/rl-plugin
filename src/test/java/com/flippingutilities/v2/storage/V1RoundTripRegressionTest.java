@@ -156,7 +156,7 @@ public class V1RoundTripRegressionTest
 		{
 			long now = f.clock.get();
 			f.store.append(Arrays.asList(trade("live", 200, true, 3, 300, now), fill("live", 0, 200, true, 3, 300, now)));
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 			AccountData v1 = f.read();
 			assertTrue("the live trade is dual-written", has(v1, "live"));
 
@@ -203,17 +203,17 @@ public class V1RoundTripRegressionTest
 			AccountData old = f.read();
 			long now = f.clock.get();
 			f.store.append(Arrays.asList(trade("v2a", 200, true, 3, 300, now), fill("v2a", 0, 200, true, 3, 300, now)));
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 			f.writeAs1x(old, now + 1000); // the copy from before 2.0's trade
 			ConversionReport r = f.sync.checkForExternalChanges();
 			assertFalse(f.latest().get("v2a").isDeleted());
 			assertEquals("only missing from an older copy", Collections.emptyList(), f.sync.pendingDeletions());
 			assertEquals(1, r.writtenBack);
-			assertTrue(f.sync.writeBackDue());
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeBackCount() > 0);
+			assertTrue(f.sync.writeNow(false));
 			assertTrue("written back", f.read().getTrades().stream()
 				.anyMatch(i -> i.getHistory().getCompressedOfferEvents().stream().anyMatch(o -> "v2a".equals(o.getUuid()))));
-			assertFalse(f.sync.writeBackDue());
+			assertFalse(f.sync.writeBackCount() > 0);
 		}
 	}
 
@@ -227,7 +227,7 @@ public class V1RoundTripRegressionTest
 			old.setLastModifiedAt(java.time.Instant.ofEpochMilli(12345));
 			long now = f.clock.get();
 			f.store.append(Arrays.asList(trade("v2a", 200, true, 3, 300, now), fill("v2a", 0, 200, true, 3, 300, now)));
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 			f.writeAs1x(old, now + 1000);
 			f.sync.checkForExternalChanges();
 			assertFalse(f.latest().get("v2a").isDeleted());
@@ -243,7 +243,7 @@ public class V1RoundTripRegressionTest
 		{
 			long now = f.clock.get();
 			f.store.append(Arrays.asList(trade("v2a", 200, true, 3, 300, now), fill("v2a", 0, 200, true, 3, 300, now)));
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 			AccountData current = f.read();
 			current.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().removeIf(o -> "v2a".equals(o.getUuid())));
 			f.writeAs1x(current, now + 1000);
@@ -267,7 +267,7 @@ public class V1RoundTripRegressionTest
 
 			assertEquals(30, f.sync.keepPendingDeletions());
 			assertTrue(f.sync.pendingDeletions().isEmpty());
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 			AccountData v1 = f.read();
 			int n = v1.getTrades().stream().mapToInt(i -> i.getHistory().getCompressedOfferEvents().size()).sum();
 			assertEquals("every kept trade is back in the file", 30, n);

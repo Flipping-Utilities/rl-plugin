@@ -41,9 +41,9 @@ class SampleDataModel implements DataModel
 	}
 
 	@Override
-	public void redoSetup(Account account)
+	public void reviewUpgrade(Account account)
 	{
-		calls.add("redo " + account.name);
+		calls.add("review " + account.name);
 	}
 
 	@Override
@@ -61,7 +61,7 @@ class SampleDataModel implements DataModel
 	@Override
 	public V1File v1File(Account account)
 	{
-		return new V1File(v2 ? V1File.State.DUAL_WRITE : V1File.State.ONLY_STORE, account.name + ".json",
+		return new V1File(v2 ? V1File.State.FROZEN : V1File.State.ONLY_STORE, account.name + ".json",
 			Instant.parse("2026-12-15T21:04:00Z"), null);
 	}
 

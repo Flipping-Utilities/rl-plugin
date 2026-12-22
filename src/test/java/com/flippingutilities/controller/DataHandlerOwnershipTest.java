@@ -17,7 +17,10 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-/** W3: once 2.0 holds an account's v1 file, 1.x never saves over it; giving it back restores 1.x's saves. */
+/**
+ * WP1: 1.x never writes, renames or deletes an account file (2.0 records every account; the files are frozen). Its
+ * loaded copies change in memory only; the accountwide file is still saved.
+ */
 public class DataHandlerOwnershipTest
 {
 	private Path dir;
@@ -35,6 +38,7 @@ public class DataHandlerOwnershipTest
 		main.getTrades().add(new FlippingItem(4151, "Abyssal whip", 70, "Main"));
 		accounts.put("Main", main);
 		set(data, "accountSpecificData", accounts);
+		set(data, "accountWideData", new com.flippingutilities.model.AccountWideData());
 	}
 
 	private byte[] file(String name) throws Exception
@@ -44,69 +48,43 @@ public class DataHandlerOwnershipTest
 	}
 
 	@Test
-	public void handOverSavesPendingChangesThenStopsSaving() throws Exception
+	public void aChangedAccountIsNeverSaved() throws Exception
 	{
-		data.markDataAsHavingChanged("Main");
-		data.handOver("Main");
-		byte[] handedOver = file("Main");
-		assertTrue("1.x's unsaved change is saved before 2.0 takes the file", handedOver.length > 0);
-
+		data.getAccountData("Main").getTrades().add(new FlippingItem(560, "Death rune", 25000, "Main"));
 		data.markDataAsHavingChanged("Main");
 		data.storeData();
-		assertArrayEquals("1.x doesn't save a file 2.0 holds", handedOver, file("Main"));
+		data.storeDataLater();
+		assertArrayEquals(new byte[0], file("Main"));
 	}
 
 	@Test
-	public void handOverOfAnAccountNotLoadedWritesNothing() throws Exception
+	public void theAccountwideFileIsStillSaved() throws Exception
 	{
-		data.handOver("Ghost");
-		assertArrayEquals(new byte[0], file("Ghost"));
-		assertTrue(data.isOwnedBy2("Ghost"));
-	}
-
-	@Test
-	public void aFailedUpgradeGivesBackAndOneSaveFollows() throws Exception
-	{
-		data.handOver("Main");
-		data.giveBack("Main", true);
-		assertFalse(data.isOwnedBy2("Main"));
+		data.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
 		data.storeData();
-		assertTrue("1.x's copy (the newest) is saved", file("Main").length > 0);
+		assertTrue(file("accountwide").length > 0);
+		assertTrue("its own write isn't reloaded", data.wasWrittenByThisClient("accountwide"));
 	}
 
 	@Test
-	public void givingBackForAReloadDropsThePendingSave() throws Exception
+	public void aRenameMovesTheLoadedCopyOnly() throws Exception
 	{
-		data.handOver("Main");
-		data.markDataAsHavingChanged("Main");
-		data.giveBackAll();
-		data.storeData();
-		assertArrayEquals("nothing older than 2.0's file is written", new byte[0], file("Main"));
-	}
-
-	@Test
-	public void aRenameOfAHeldAccountLeavesTheFilesToTwoPointO() throws Exception
-	{
-		data.handOver("Main");
-		assertTrue(data.renameOwnedAccount("Main", "Main2"));
-		assertTrue(data.isOwnedBy2("Main") && data.isOwnedBy2("Main2"));
-		data.markDataAsHavingChanged("Main2");
-		data.storeData();
+		Files.write(dir.resolve("Main.json"), "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		byte[] before = file("Main");
+		data.renameAccount("Main", "Main2");
+		assertTrue(data.getCurrentAccounts().contains("Main2"));
+		assertFalse(data.getCurrentAccounts().contains("Main"));
+		assertArrayEquals("2.0 moves the file, not 1.x", before, file("Main"));
 		assertArrayEquals(new byte[0], file("Main2"));
-
-		// 2.0 couldn't move the file: 1.x saves its copy under the new name, the old file stays
-		data.renameDone("Main", "Main2", false);
-		data.storeData();
-		assertTrue(file("Main2").length > 0);
-		assertFalse(data.isOwnedBy2("Main"));
 	}
 
 	@Test
-	public void twoPointOsOwnWriteIsNotReloaded()
+	public void aDeletedAccountKeepsItsFile() throws Exception
 	{
-		data.expectWriteBy2("Main");
-		assertTrue(data.wasWrittenBy2("Main"));
-		assertFalse("once", data.wasWrittenBy2("Main"));
+		Files.write(dir.resolve("Main.json"), "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		data.deleteAccount("Main");
+		assertFalse(data.getCurrentAccounts().contains("Main"));
+		assertTrue(Files.exists(dir.resolve("Main.json")));
 	}
 
 	private static void set(Object target, String name, Object value) throws Exception

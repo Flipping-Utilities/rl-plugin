@@ -41,9 +41,9 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * The runtime end to end on copies of the real files (skipped without the corpus): a small account upgrades without
- * the wizard; a large one with a large gap gets the wizard and stays on 1.x until Apply; live offers reach the
- * journal and the v1 file; 2.0 → 1.x → 2.0 loses nothing; a broken file fails without touching anything and Retry
- * works once it is fixed.
+ * the wizard; a large one with a large gap upgrades keeping its past (hybrid) and its review rebuilds it; live offers
+ * reach the journal and never the frozen v1 file (only the escape hatch writes it); 2.0 → 1.x → 2.0 loses nothing; a
+ * broken file fails without touching anything and Retry works once it is fixed.
  */
 @Category(SlowTests.class)
 public class V2RuntimeTest extends RuntimeFixture
@@ -63,13 +63,12 @@ public class V2RuntimeTest extends RuntimeFixture
 		assertTrue("silent path", s.isAuto());
 		assertFalse("small", s.isLarge());
 		assertEquals(MigrationMode.RECALC, s.getMode());
-		assertTrue(calls.contains("handOver Pak hem"));
 		assertTrue("converting reads the file only", MessageDigest.isEqual(before, sha(root.resolve("Pak hem.json"))));
 		assertTrue(rt.upgraded("123456789"));
 	}
 
 	@Test
-	public void largeGapGetsTheWizardAndStaysOnV1UntilApply() throws Exception
+	public void largeGapUpgradesKeepingThePastAndItsReviewRebuildsIt() throws Exception
 	{
 		seed("TakinaInoue");
 		// Takina alone recalculates within 0.4% of 1.x (docs/v2/recalc-gap.md): a sale 1.x pairs with a later, cheaper
@@ -78,26 +77,33 @@ public class V2RuntimeTest extends RuntimeFixture
 		addV1Offer(root.resolve("TakinaInoue.json"), "gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
 		byte[] before = sha(root.resolve("TakinaInoue.json"));
 		start();
-		MigrationStatus s = await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.WIZARD);
-		assertNotNull(s.getPreview());
-		long v1 = s.getPreview().getV1AllTime();
+		// the account is learned at login; the mode is chosen already (a large gap: keep the past)
+		MigrationStatus s = await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.WAITING);
+		assertEquals(MigrationMode.HYBRID, s.getMode());
+		rt.onLogin("987654321", "TakinaInoue", now);
+		s = await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.MIGRATED);
+		assertEquals(MigrationMode.HYBRID, s.getMode());
+		assertTrue(s.isAuto());
+		assertTrue(s.isLarge());
+		long v1 = s.getV1AllTime();
 		assertTrue("1.x counts the early sale: " + v1, v1 > 1_621_772_465L);
-		assertTrue("gap over 10%: recalculate recommended", s.getPreview().recommendRecalc());
-		assertEquals(4, s.getPreview().getPeriods().size());
-		assertFalse("nothing journaled before Apply", rt.upgraded(null));
-		assertTrue(rt.profile().accounts().isEmpty());
-		assertFalse("1.x keeps the file", calls.stream().anyMatch(c -> c.startsWith("handOver")));
+		assertEquals("hybrid keeps v1's number", v1, s.getV2AllTime());
+		assertTrue(MessageDigest.isEqual(before, sha(root.resolve("TakinaInoue.json"))));
 
-		// Apply hybrid with one carried-in item; the account is learned at login
+		// "Review…": the wizard's numbers from the frozen file; Apply rebuilds with one carried-in item
+		assertTrue(rt.review("987654321").join());
+		s = await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.REVIEW);
+		assertNotNull(s.getPreview());
+		assertTrue("gap over 10%: the wizard recommends recalculating", s.getPreview().recommendRecalc());
+		assertEquals(4, s.getPreview().getPeriods().size());
+		assertTrue("its stats stay on 2.0 meanwhile", rt.upgraded("987654321"));
 		int item = s.getPreview().getUnsold().get(0).getItemId();
 		rt.apply("TakinaInoue.json", MigrationMode.HYBRID,
 			Collections.singletonMap(item, new MigrationBuild.CarryIn(s.getPreview().getUnsold().get(0).getQty(), null)));
-		await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.WAITING);
-		rt.onLogin("987654321", "TakinaInoue", now);
-		s = await("TakinaInoue.json", MigrationStatus::isUpgraded);
+		s = await("TakinaInoue.json", x -> x.getState() == MigrationStatus.State.CONFIRMED);
 		assertEquals(MigrationMode.HYBRID, s.getMode());
 		assertEquals("hybrid keeps v1's number", v1, s.getV2AllTime());
-		assertFalse(s.isAuto());
+		assertFalse("chosen by the user", s.isAuto());
 		assertTrue(MessageDigest.isEqual(before, sha(root.resolve("TakinaInoue.json"))));
 	}
 
@@ -119,25 +125,27 @@ public class V2RuntimeTest extends RuntimeFixture
 		assertEquals(0, rt.engine().stats.repairs);
 	}
 
-	/** With sync v2 on, the stop writes the v1 files before the network work (its last push), still logged in. */
+	/** WP1: the stop (logout, close) never writes the v1 file. */
 	@Test
-	public void theV1FileIsWrittenBeforeTheSyncStop() throws Exception
+	public void theV1FileIsNeverWrittenAtStop() throws Exception
 	{
 		seed("Pak hem");
 		start();
 		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
 		rt.onLogin("111", "Pak hem", now);
 		await("Pak hem.json", MigrationStatus::isUpgraded);
+		byte[] before = sha(root.resolve("Pak hem.json"));
 		now += 60_000;
 		rt.observe("111", trade("stop-buy-1", true, 10, 150_000, now), now, now, Quality.LIVE);
+		rt.onLogout("111");
 		rt.read(() -> null).join();
-		rt.saveV1BeforeStop(10_000);
-		AccountData v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem.json")), GSON);
-		assertTrue("the trade is in the v1 file before the sync stop", hasOffer(v1, "stop-buy-1"));
+		rt.close();
+		rt = null;
+		assertTrue(MessageDigest.isEqual(before, sha(root.resolve("Pak hem.json"))));
 	}
 
 	@Test
-	public void liveOffersReachTheJournalAndTheV1FileAndSurviveARoundTrip() throws Exception
+	public void liveOffersReachTheJournalAndTheEscapeHatchAndSurviveARoundTrip() throws Exception
 	{
 		seed("Pak hem");
 		start();
@@ -157,15 +165,17 @@ public class V2RuntimeTest extends RuntimeFixture
 		long tax = 10 * 340; // 2% GE tax of 17,000 each
 		assertEquals("the new flip counts", v2Before + 20_000 - tax, v2After);
 
-		// dual-write: the v1 file now holds both offers
+		// frozen: the v1 file doesn't have them until the escape hatch writes them
 		AccountData v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem.json")), GSON);
+		assertFalse(hasOffer(v1, "w3-buy-1") || hasOffer(v1, "w3-sell-1"));
+		V2Runtime.V1CopyResult copy = rt.writeV1Copy("111").join();
+		assertEquals(copy.getSkipped().toString(), 1, copy.getWritten());
+		v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem.json")), GSON);
 		assertTrue(hasOffer(v1, "w3-buy-1") && hasOffer(v1, "w3-sell-1"));
-		assertTrue(calls.contains("write Pak hem"));
 
-		// back to 1.x (classic): the file is given back to be reloaded, then 1.x records one more trade in it
+		// back to 1.x (an old client): it records one more trade in the file
 		rt.close();
 		rt = null;
-		assertTrue(calls.contains("giveBack Pak hem true"));
 		addV1Offer(root.resolve("Pak hem.json"), "w3-1x-buy", 1333, true, 5, 16_000, now + 120_000);
 
 		// and 2.0 again: the 1.x trade is re-imported, nothing lost
@@ -192,7 +202,7 @@ public class V2RuntimeTest extends RuntimeFixture
 	}
 
 	@Test
-	public void confirmEndsDualWrite() throws Exception
+	public void aConfirmedAccountsFileIsLeftAsItIs() throws Exception
 	{
 		seed("Pak hem");
 		start();
@@ -288,15 +298,16 @@ public class V2RuntimeTest extends RuntimeFixture
 		rt.observe("444", trade("w3-renamed-buy", true, 2, 30_000, now), now, now, Quality.LIVE);
 		rt.onLogout("444");
 		rt.read(() -> null).join();
+		assertTrue("frozen", MessageDigest.isEqual(before, sha(root.resolve("Pak hem 2.json"))));
+		assertEquals(1, rt.writeV1Copy("444").join().getWritten());
 		AccountData v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem 2.json")), GSON);
-		assertTrue("dual-write follows the new name", hasOffer(v1, "w3-renamed-buy"));
+		assertTrue("the escape hatch follows the new name", hasOffer(v1, "w3-renamed-buy"));
 		assertEquals("1.x's session fields copied in", 4242, v1.getAccumulatedSessionTimeMillis());
-		assertTrue(calls.contains("write Pak hem 2"));
 		assertTrue(rt.upgraded("444"));
 	}
 
 	@Test
-	public void theDataScreenFollowsTheUpgradeAndRedoGivesTheFileBack() throws Exception
+	public void theDataScreenFollowsTheUpgradeAndItsReview() throws Exception
 	{
 		seed("Pak hem");
 		start();
@@ -313,31 +324,32 @@ public class V2RuntimeTest extends RuntimeFixture
 				throw new UnsupportedOperationException(m.getName());
 			});
 		List<String> opened = new java.util.ArrayList<>();
-		LedgerDataModel model = new LedgerDataModel(v1, () -> rt, rt::redo, opened::add);
+		LedgerDataModel model = new LedgerDataModel(v1, () -> rt, rt::review, opened::add);
 		com.flippingutilities.v2.data.DataModel.Account acct = new com.flippingutilities.v2.data.DataModel.Account("555", "Pak hem",
 			null, true);
 
 		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.WAITING_FOR_CONFIRMATION, model.migration(acct).state);
-		assertTrue(model.migration(acct).canRedo);
-		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.DUAL_WRITE, model.v1File(acct).state);
+		assertTrue(model.migration(acct).canReview);
+		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.FROZEN, model.v1File(acct).state);
+		assertNotNull("frozen at the upgrade", model.v1File(acct).stoppedAt);
 		assertNotNull("an upgraded account isn't deleted from 1.x's side", model.deleteBlockedReason(acct));
-		assertNotNull(model.keepV1UpdatedUnavailableReason(acct));
+		assertEquals(null, model.writeV1CopyUnavailableReason(acct));
 
 		rt.confirm("555").join();
-		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.STOPPED, model.v1File(acct).state);
-		assertNotNull(model.v1File(acct).stoppedAt);
-		assertEquals(null, model.keepV1UpdatedUnavailableReason(acct));
-		model.keepV1Updated(acct);
-		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.DUAL_WRITE, model.v1File(acct).state);
+		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.CONFIRMED, model.migration(acct).state);
+		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.FROZEN, model.v1File(acct).state);
 
-		model.redoSetup(acct);
+		model.reviewUpgrade(acct);
 		assertEquals(Collections.singletonList("555"), opened);
-		assertTrue("the file goes back to 1.x, reloaded", calls.contains("giveBack Pak hem true"));
-		assertFalse(rt.upgraded("555"));
-		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WIZARD);
+		assertTrue("still recorded by 2.0 during the review", rt.upgraded("555"));
+		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.REVIEW);
 		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.NEEDS_SETUP, model.migration(acct).state);
+		rt.apply("Pak hem.json", MigrationMode.HYBRID, Collections.emptyMap());
+		MigrationStatus s = await("Pak hem.json", x -> x.getState() == MigrationStatus.State.CONFIRMED
+			&& x.getMode() == MigrationMode.HYBRID);
+		assertTrue(s.isUpgraded());
 		assertTrue("the old journal is moved aside, never deleted", Files.list(root.resolve("accounts"))
-			.anyMatch(p -> p.getFileName().toString().startsWith("555.redo-")));
+			.anyMatch(p -> p.getFileName().toString().startsWith("555.rebuild-")));
 	}
 
 	@Test

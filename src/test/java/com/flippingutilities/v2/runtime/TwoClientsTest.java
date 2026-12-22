@@ -40,7 +40,7 @@ public class TwoClientsTest extends MultiClientFixture
 		Client b = client();
 		assertTrue(a.rt.isWriter());
 		assertFalse(b.rt.isWriter());
-		assertTrue("every client's 1.x leaves the file to 2.0", b.calls.contains("handOver " + nameA));
+		long v1Before = java.nio.file.Files.getLastModifiedTime(root.resolve(nameA + ".json")).toMillis();
 
 		b.rt.onLogin(A, nameA, now.get());
 		now.addAndGet(60_000);
@@ -52,8 +52,9 @@ public class TwoClientsTest extends MultiClientFixture
 
 		b.rt.onLogout(A);
 		b.rt.read(() -> null).join();
-		close(a); // the writer saves the v1 file on the way out
-		assertTrue("dual-written", v1Offers(root.resolve(nameA + ".json")).contains("b-buy"));
+		close(a);
+		assertFalse("the v1 file is frozen: nothing is written to it", v1Offers(root.resolve(nameA + ".json")).contains("b-buy"));
+		assertEquals(v1Before, java.nio.file.Files.getLastModifiedTime(root.resolve(nameA + ".json")).toMillis());
 		b.rt.syncNow().join();
 		assertTrue("the follower takes over when the writer closes", b.rt.isWriter());
 	}
@@ -291,12 +292,12 @@ public class TwoClientsTest extends MultiClientFixture
 	}
 
 	/**
-	 * TenClientsTest seed 95028: a writer journaled a player's trade, then let the role go before the player left. The
-	 * new writer had written the account's v1 file before, so it owed it nothing as far as it knew, and the trade
-	 * reached the file only if 2.0 journaled another trade of the account later.
+	 * TenClientsTest seed 95028 (dual-write era): a writer journaled a player's trade, then let the role go before the
+	 * player left, and the trade reached the v1 file late. WP1: the file is frozen; the trade reaches it only through
+	 * the escape hatch, whichever client writes then, and only once nobody plays the account.
 	 */
 	@Test
-	public void aTradeTheLastWriterJournaledReachesTheV1FileWhenItsPlayerLeaves() throws Exception
+	public void aTradeTheLastWriterJournaledReachesTheEscapeHatchCopy() throws Exception
 	{
 		Client a = first();
 		Client b = client();
@@ -315,16 +316,23 @@ public class TwoClientsTest extends MultiClientFixture
 		c.rt.read(() -> null).join();
 		b.rt.syncNow().join();
 		assertEquals(Long.valueOf(4), filled(b.rt, A).get("before-hand-over"));
-		assertFalse("C still plays A: not written yet", v1Offers(root.resolve(file)).contains("before-hand-over"));
+		assertFalse("frozen", v1Offers(root.resolve(file)).contains("before-hand-over"));
+		V2Runtime.V1CopyResult refused = b.rt.writeV1Copy(A).join();
+		assertEquals("refused while another client plays the account", 0, refused.getWritten());
+		assertEquals(1, refused.getSkipped().size());
 
-		// A takes the role back, then C logs out: the trade goes to the file now, as if B had stayed the writer
+		// A takes the role back, then C logs out: the escape hatch writes the trade now
 		a.rt.engine().append(B, Collections.singletonList(GroupRecord.builder().id("g1").name("solo").member(B)
 			.modifiedAt(now.get()).build())).join();
 		assertTrue(a.rt.isWriter());
 		c.rt.onLogout(A);
 		c.rt.read(() -> null).join();
 		a.rt.syncNow().join();
-		assertTrue("written when its player left", v1Offers(root.resolve(file)).contains("before-hand-over"));
+		assertFalse("still frozen when its player left", v1Offers(root.resolve(file)).contains("before-hand-over"));
+		V2Runtime.V1CopyResult done = a.rt.writeV1Copy(A).join();
+		assertEquals(done.getSkipped().toString(), 1, done.getWritten());
+		v1MayChange(root.resolve(file));
+		assertTrue("written on request", v1Offers(root.resolve(file)).contains("before-hand-over"));
 	}
 
 	static boolean notice(V2Runtime r, String hash, V2Runtime.Notice.Kind kind)

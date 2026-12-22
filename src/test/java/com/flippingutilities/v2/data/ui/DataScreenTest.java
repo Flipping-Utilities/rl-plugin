@@ -60,7 +60,7 @@ public class DataScreenTest
 		SwingUtilities.invokeAndWait(() -> { }); // the result lands on the EDT and the screen redraws
 		SwingUtilities.invokeAndWait(() -> text[0] = text(screen[0]));
 		assertFalse(text[0], text[0].contains("checking…"));
-		assertTrue(text[0], text[0].contains("kept up to date"));
+		assertTrue(text[0], text[0].contains("frozen"));
 		assertEquals(1, model.reads.get());
 		assertFalse(model.onEdt.get());
 
@@ -69,7 +69,7 @@ public class DataScreenTest
 			screen[0].rebuild();
 			text[0] = text(screen[0]);
 		});
-		assertTrue(text[0], text[0].contains("kept up to date"));
+		assertTrue(text[0], text[0].contains("frozen"));
 		assertEquals(1, background.size());
 	}
 

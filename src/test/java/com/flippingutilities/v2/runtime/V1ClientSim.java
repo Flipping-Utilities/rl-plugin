@@ -44,8 +44,9 @@ import net.runelite.client.util.Filepath;
  * <li>{@link Flavour#RELEASED}: the Plugin Hub release (source {@code 7cf3c31}). Every GE snapshot gets a fresh random
  * uuid and replaces the earlier incomplete snapshot of its slot ({@code HistoryManager.deletePreviousOffersForTrade}
  * there), and a save drops the fields that release doesn't know (account id, sync outbox, the 2.0-era offer fields).</li>
- * <li>{@link Flavour#CLASSIC}: a 2.0 build with the Classic sidebar switch on: the 1.x code of this tree, which keeps an
- * order's id across its snapshots ({@code HistoryManager.updateHistory}) and every field.</li>
+ * <li>{@link Flavour#CLASSIC}: an earlier 2.0 beta with the Classic sidebar switch on (its 1.x code saved account
+ * files; this tree's no longer does), which keeps an order's id across its snapshots
+ * ({@code HistoryManager.updateHistory}) and every field.</li>
  * </ul>
  */
 final class V1ClientSim
@@ -303,6 +304,57 @@ final class V1ClientSim
 		unsaved.add(loggedIn);
 	}
 
+	/**
+	 * 1.x's {@code DataHandler.renameAccount} (the account changed its display name while logged in here): the loaded
+	 * copy moves to the new name, is saved there, and the old file is deleted.
+	 */
+	void rename(String oldName, String newName)
+	{
+		if (!loaded.containsKey(oldName))
+		{
+			load(oldName);
+		}
+		AccountData d = loaded.remove(oldName);
+		if (d == null || loaded.containsKey(newName))
+		{
+			return;
+		}
+		d.getTrades().forEach(item ->
+		{
+			item.setFlippedBy(newName);
+			item.getHistory().setOfferMadeBy(newName);
+		});
+		loaded.put(newName, d);
+		unsaved.remove(oldName);
+		unsaved.add(newName);
+		if (oldName.equals(loggedIn))
+		{
+			loggedIn = newName;
+		}
+		for (int i = 0; i < orders.size(); i++)
+		{
+			Order o = orders.get(i);
+			if (o.account.equals(oldName))
+			{
+				Order moved = new Order(newName, o.slot, o.itemId, o.buy, o.total, o.priceEach, o.started);
+				moved.filled = o.filled;
+				moved.complete = o.complete;
+				moved.saved = o.saved;
+				moved.uuids.addAll(o.uuids);
+				orders.set(i, moved);
+			}
+		}
+		save();
+		try
+		{
+			Files.deleteIfExists(root.resolve(oldName + ".json"));
+		}
+		catch (IOException e)
+		{
+			throw new RuntimeException(e);
+		}
+	}
+
 	void logout()
 	{
 		if (loggedIn == null)
@@ -342,6 +394,14 @@ final class V1ClientSim
 				{
 					writeAsReleased(account, d);
 				}
+			}
+			catch (IOException e)
+			{
+				throw new RuntimeException(e);
+			}
+			try
+			{
+				WRITTEN.put(root.resolve(account + ".json"), MultiClientFixture.v1Stamp(root.resolve(account + ".json")));
 			}
 			catch (IOException e)
 			{
@@ -402,6 +462,9 @@ final class V1ClientSim
 		Files.write(tmp, o.toString().getBytes(StandardCharsets.UTF_8));
 		Files.move(tmp, root.resolve(account + ".json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 	}
+
+	/** What a simulated 1.x client last saved to each file (mtime and content): the multi-client tests' v1 write check. */
+	static final Map<Path, String> WRITTEN = new java.util.concurrent.ConcurrentHashMap<>();
 
 	private static void stripOffers(JsonArray offers)
 	{

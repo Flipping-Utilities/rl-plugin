@@ -59,7 +59,6 @@ abstract class MultiClientFixture
 	{
 		final int n;
 		V2Runtime rt;
-		final List<String> calls = Collections.synchronizedList(new ArrayList<>());
 		boolean gone;
 
 		Client(int n)
@@ -128,6 +127,58 @@ abstract class MultiClientFixture
 			}
 		}
 		scheduler.shutdownNow();
+		assertV1FilesUntouched();
+	}
+
+	/** Each v1 file as seeded, or as a test allowed it to change ({@link #v1MayChange}): its mtime and content. */
+	final Map<Path, String> v1Seen = new HashMap<>();
+
+	static String v1Stamp(Path f) throws IOException
+	{
+		return Files.getLastModifiedTime(f).toMillis() + ":" + Arrays.hashCode(Files.readAllBytes(f));
+	}
+
+	/** The test wrote this v1 file itself (the escape hatch, a hand-made 1.x save): its current state is the expected one. */
+	void v1MayChange(Path f) throws IOException
+	{
+		v1Seen.put(f, v1Stamp(f));
+	}
+
+	/**
+	 * WP1: 2.0 never writes a v1 file (no mtime moves, no new file) except through the escape hatch; only the
+	 * simulated 1.x clients ({@link V1ClientSim}) and the test itself do. Checked after every multi-client test.
+	 */
+	void assertV1FilesUntouched()
+	{
+		if (root == null || !Files.isDirectory(root))
+		{
+			return;
+		}
+		List<String> moved = new ArrayList<>();
+		try (java.util.stream.Stream<Path> s = Files.list(root))
+		{
+			for (Path f : (Iterable<Path>) s::iterator)
+			{
+				if (!Files.isRegularFile(f) || !f.getFileName().toString().endsWith(".json"))
+				{
+					continue;
+				}
+				String now = v1Stamp(f);
+				// a byte-for-byte move (2.0 follows a rename) keeps both: any known stamp is fine
+				if (!v1Seen.containsValue(now) && !V1ClientSim.WRITTEN.containsValue(now))
+				{
+					moved.add(f.getFileName() + (v1Seen.containsKey(f) || V1ClientSim.WRITTEN.containsKey(f) ? " changed" : " created"));
+				}
+			}
+		}
+		catch (IOException e)
+		{
+			throw new AssertionError(e);
+		}
+		if (!moved.isEmpty())
+		{
+			throw new AssertionError("2.0 wrote v1 files outside the escape hatch: " + moved);
+		}
 	}
 
 	/** A synthetic 1.x file that records its account id (upgraded at the writer's start); returns its display name. */
@@ -139,6 +190,7 @@ abstract class MultiClientFixture
 		// every 1.x file has it (AccountData's creation time, never changed by 1.x)
 		file.addProperty("lastModifiedAt", 1_700_000_000_000L + seed);
 		Files.write(root.resolve(r.accountName + ".json"), file.toString().getBytes(StandardCharsets.UTF_8));
+		v1MayChange(root.resolve(r.accountName + ".json"));
 		return r.accountName;
 	}
 
@@ -149,6 +201,17 @@ abstract class MultiClientFixture
 
 	/** A client of a build that writes schema {@code schema} (lower: an older build, which opens newer accounts read-only). */
 	Client client(int schema)
+	{
+		return client(schema, r -> { });
+	}
+
+	/** A current client; {@code beforeStart} runs on its runtime before {@link V2Runtime#start} (a login, a held thread). */
+	Client clientWith(java.util.function.Consumer<V2Runtime> beforeStart)
+	{
+		return client(com.flippingutilities.v2.model.Schema.VERSION, beforeStart);
+	}
+
+	Client client(int schema, java.util.function.Consumer<V2Runtime> beforeStart)
 	{
 		Client c = new Client(clients.size());
 		V2Runtime.Host host = new V2Runtime.Host()
@@ -174,38 +237,8 @@ abstract class MultiClientFixture
 			}
 
 			@Override
-			public void handOver(String displayName)
-			{
-				c.calls.add("handOver " + displayName);
-			}
-
-			@Override
-			public void giveBack(String displayName, boolean reload)
-			{
-				c.calls.add("giveBack " + displayName + " " + reload);
-			}
-
-			@Override
-			public void beforeV1Write(String displayName)
-			{
-				c.calls.add("write " + displayName);
-			}
-
-			@Override
 			public void v1Fields(String displayName, AccountData target)
 			{
-			}
-
-			@Override
-			public void pauseOffers()
-			{
-				c.calls.add("pauseOffers");
-			}
-
-			@Override
-			public void resumeOffers()
-			{
-				c.calls.add("resumeOffers");
 			}
 
 			@Override
@@ -222,8 +255,9 @@ abstract class MultiClientFixture
 		{
 			throw new RuntimeException(e);
 		}
-		c.rt.start().join();
 		clients.add(c);
+		beforeStart.accept(c.rt);
+		c.rt.start().join();
 		return c;
 	}
 

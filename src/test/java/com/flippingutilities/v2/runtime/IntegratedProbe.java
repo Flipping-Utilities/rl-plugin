@@ -90,21 +90,6 @@ public final class IntegratedProbe
 			}
 
 			@Override
-			public void handOver(String displayName)
-			{
-			}
-
-			@Override
-			public void giveBack(String displayName, boolean reload)
-			{
-			}
-
-			@Override
-			public void beforeV1Write(String displayName)
-			{
-			}
-
-			@Override
 			public SelfCheckMetrics metrics()
 			{
 				return metrics;

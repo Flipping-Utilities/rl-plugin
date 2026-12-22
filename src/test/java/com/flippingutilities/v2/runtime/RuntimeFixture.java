@@ -107,24 +107,6 @@ abstract class RuntimeFixture
 			}
 
 			@Override
-			public void handOver(String displayName)
-			{
-				calls.add("handOver " + displayName);
-			}
-
-			@Override
-			public void giveBack(String displayName, boolean reload)
-			{
-				calls.add("giveBack " + displayName + " " + reload);
-			}
-
-			@Override
-			public void beforeV1Write(String displayName)
-			{
-				calls.add("write " + displayName);
-			}
-
-			@Override
 			public void v1Fields(String displayName, AccountData target)
 			{
 				target.setAccumulatedSessionTimeMillis(4242);

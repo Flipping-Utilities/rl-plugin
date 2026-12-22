@@ -11,8 +11,9 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * An older 2.0 build next to a newer one on one profile (docs/v2/multi-client.md, "Older 2.0 builds"): an account a
- * newer schema wrote opens read-only in the older build. It shows the account, records nothing into it (its 1.x keeps
- * the v1 file, which the newer build imports), never journals another client's inbox into it, lets a newer client
+ * newer schema wrote opens read-only in the older build. It shows the account, never journals anything into it (what
+ * it sees of the account waits in {@code .pending}, which the newer writer records; a real older beta's 1.x saves the
+ * v1 file instead, which the newer build imports), never journals another client's inbox into it, lets a newer client
  * write, and says why.
  */
 public class OlderBuildTest extends MultiClientFixture
@@ -42,7 +43,6 @@ public class OlderBuildTest extends MultiClientFixture
 		Client old = client(OLDER);
 		assertTrue(old.rt.isWriter());
 		assertTrue("the older build says why it doesn't record the account", newer(old.rt, A));
-		assertFalse("its 1.x keeps saving the account's v1 file", old.calls.contains("handOver " + name));
 
 		Client n = client();
 		settle();
@@ -92,16 +92,21 @@ public class OlderBuildTest extends MultiClientFixture
 		String name = upgradedByNewer(43);
 		Client n = client();
 		Client old = client(OLDER);
-		assertFalse(old.calls.contains("handOver " + name));
 		assertTrue(newer(old.rt, A));
 
-		// logged in on the older client: 2.0 doesn't record it, 1.x does and saves the v1 file
+		// logged in on the older client: it journals nothing into the account; its offers wait in .pending, which the
+		// newer writer records (an older beta's 1.x would save the v1 file instead: below)
 		old.rt.onLogin(A, name, now.get());
 		now.addAndGet(10_000);
 		old.rt.observe(A, trade("o1", true, 4, 36_000, now.get()), now.get(), now.get(), Quality.LIVE);
 		old.rt.read(() -> null).join();
-		settle();
-		assertNull("2.0 of the older build records nothing into the account", filled(n.rt, A).get("o1"));
+		// the writer folds other clients' waiting offers every 2 s
+		await("o1 folded", () ->
+		{
+			settle();
+			return filled(n.rt, A).get("o1") != null;
+		});
+		assertEquals("the newer writer records what the older client kept waiting", Long.valueOf(4), filled(n.rt, A).get("o1"));
 		V1ClientSim classic = new V1ClientSim("older build's 1.x", V1ClientSim.Flavour.CLASSIC, root, GSON);
 		classic.login(name);
 		V1ClientSim.Order o = classic.place(1333, false, 6, 9_000, 6, now.get());
@@ -142,12 +147,12 @@ public class OlderBuildTest extends MultiClientFixture
 		settle();
 		assertTrue(n.rt.isWriter());
 		assertTrue("the older client says why it stopped recording", newer(old.rt, A));
-		assertTrue("its 1.x records the account again, from the file", old.calls.contains("giveBack " + name + " true"));
 		Map<String, Long> f = filled(n.rt, A);
 		assertEquals(Long.valueOf(2), f.get("o1"));
 		assertEquals(Long.valueOf(1), f.get("o2"));
 
-		// from now on the older client's 1.x records the account and saves the file; the newer writer imports it
+		// from now on the older client keeps the account's offers waiting (the newer writer records them); an older
+		// beta's 1.x saves the file instead, which the newer writer imports
 		now.addAndGet(10_000);
 		old.rt.observe(A, trade("o3", true, 1, 9_000, now.get()), now.get(), now.get(), Quality.LIVE);
 		old.rt.read(() -> null).join();
@@ -157,8 +162,13 @@ public class OlderBuildTest extends MultiClientFixture
 		classic.logout();
 		n.rt.checkV1Soon();
 		settle();
+		await("o3 folded", () ->
+		{
+			settle();
+			return filled(n.rt, A).get("o3") != null;
+		});
 		f = filled(n.rt, A);
-		assertNull("2.0 of the older build no longer records it", f.get("o3"));
+		assertEquals("recorded by the newer writer from what the older client kept waiting", Long.valueOf(1), f.get("o3"));
 		assertEquals(3, OtherVersionsTest.units(f, o));
 		assertTrue(old.rt.notices().stream().anyMatch(x -> x.getKind() == V2Runtime.Notice.Kind.NEWER_VERSION));
 	}
