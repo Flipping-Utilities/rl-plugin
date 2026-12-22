@@ -32,6 +32,9 @@ public interface SidebarActions
 
 	ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred);
 
+	/** Whether the item is starred on an account of the scope. */
+	boolean starred(AccountScope scope, int itemId);
+
 	ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty);
 
 	/** @param future "future whips too": a standing rule for later buys of the item */

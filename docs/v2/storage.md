@@ -25,6 +25,7 @@ every file access, Gson tree API only (no `new Gson()`).
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
+    stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
     .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
     .backups/                      automatic backups (RollingBackups)
 ```

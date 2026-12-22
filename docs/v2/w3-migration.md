@@ -119,10 +119,9 @@ stale and refused their choices.
 - **GE buy limits** of an upgraded account count what 2.0 recorded, never the 1.x copy (it starts from the frozen file,
   so after a restart it lacks every later buy). `RecentBuys` (ledger thread) reads the last two days from the
   journal at the account's first login here, then takes each line journaled or followed, and the fills the coalescer
-  still buffers; `BuyWindow` finds the running 4-hour window, and `LedgerLiveOverlay` puts it in the live snapshot.
+  still buffers; `BuyWindow` finds the running 4-hour window, and `LedgerLiveProvider` puts it in the live snapshot.
   Buys of unknown time (offline, 1.x) count as used. After a restart one fill record can span the reset (it covers up
-  to an hour): it counts wholly in the new window. The 1.x counts still show while 2.0 hasn't opened the account, or
-  when a newer build writes it.
+  to an hour): it counts wholly in the new window.
 - **1.x side.** `DataHandler` writes no account file (accountwide settings only); deletes and renames are in memory.
   The Classic sidebar reads the files as 1.x last saved them (read-only, stale for upgraded accounts). The hand-back
   paths (`giveBack`, `stopKeepingSession`, the Classic switch stopping 2.0) are gone.

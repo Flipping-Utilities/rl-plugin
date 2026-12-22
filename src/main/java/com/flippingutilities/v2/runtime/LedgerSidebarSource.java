@@ -110,14 +110,22 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			return 10 * 60_000L;
 		}
 
-		/** Starred items (every account), a live view. */
-		default Set<Integer> starred()
+		/** The items starred on these accounts. */
+		default Set<Integer> starred(Set<String> accounts)
 		{
 			return Collections.emptySet();
 		}
 
-		default void setStarred(int itemId, boolean starred)
+		/** Stars or unstars an item on these accounts; returns the undo. */
+		default Runnable setStarred(Set<String> accounts, int itemId, String name, boolean starred)
 		{
+			throw new IllegalStateException("no stars");
+		}
+
+		/** Changes when the stars did. */
+		default long starsVersion()
+		{
+			return 0;
 		}
 
 		/** When the account's session started, or null when unknown (the ledger's session start is used then). */
@@ -257,7 +265,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	public long version()
 	{
 		V2Runtime r = runtimes.get();
-		return live.current().getGeneration() * 31 + (r == null ? 0 : r.version());
+		return live.current().getGeneration() * 31 + (r == null ? 0 : r.version()) + host.starsVersion() * 1_000_003;
 	}
 
 	// ================================================================== LedgerSource
@@ -389,7 +397,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	private List<WatchRow> watchlist(V2Runtime r, Set<String> accts, LiveSnapshot snap, long nowMs)
 	{
 		LedgerSnapshot ledger = r == null ? LedgerSnapshot.EMPTY : r.snapshot();
-		Set<Integer> starred = new java.util.LinkedHashSet<>(host.starred());
+		Set<Integer> starred = new java.util.LinkedHashSet<>(host.starred(accts));
 		Set<Integer> show = new java.util.LinkedHashSet<>(byLastTrade(ledger, accts));
 		show.addAll(starred);
 		List<WatchRow> out = new ArrayList<>();
@@ -1011,16 +1019,33 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 
 	/** Stars are for every account (the scope doesn't matter): kept in the sidebar's state, not in the ledger. */
 	@Override
+	public boolean starred(AccountScope scope, int itemId)
+	{
+		return host.starred(accounts(scope)).contains(itemId);
+	}
+
+	@Override
 	public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 	{
-		boolean was = host.starred().contains(itemId);
-		if (was == starred)
+		Set<String> accts = accounts(scope);
+		if (accts.isEmpty())
+		{
+			return ActionResult.failed("This account isn't recorded by 2.0 yet");
+		}
+		Set<String> change = new java.util.LinkedHashSet<>();
+		for (String a : accts)
+		{
+			if (host.starred(Collections.singleton(a)).contains(itemId) != starred)
+			{
+				change.add(a);
+			}
+		}
+		if (change.isEmpty())
 		{
 			return ActionResult.done(starred ? "Already starred" : "Not starred", null);
 		}
-		host.setStarred(itemId, starred);
-		String n = itemName == null ? "item" : itemName;
-		return ActionResult.done((starred ? "Starred " : "Unstarred ") + n, () -> host.setStarred(itemId, was));
+		String n = itemName == null ? name(itemId) : itemName;
+		return ActionResult.done((starred ? "Starred " : "Unstarred ") + n, host.setStarred(change, itemId, n, starred));
 	}
 
 	/** {@code account:item:pool} → the open units, FIFO. */

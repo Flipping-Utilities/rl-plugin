@@ -1,12 +1,12 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.v2.ui.SidebarViewState;
 import net.runelite.api.Client;
 import net.runelite.api.events.GrandExchangeSearched;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.util.Collections;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
@@ -57,10 +57,8 @@ public class GrandExchangeSearchedTest {
                 }
             });
         set(plugin, "client", client);
-        // the stars (2.0 sidebar state, every account): the whip under the default code
-        SidebarViewState stars = new SidebarViewState();
-        stars.star(4151, true);
-        plugin.starsByCode = stars::starredWithCode;
+        // the logged-in account's stars: the whip under the default code
+        plugin.starsByCode = code -> "1".equals(code) ? Collections.singleton(4151) : Collections.emptySet();
         return plugin;
     }
 

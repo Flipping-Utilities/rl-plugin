@@ -138,6 +138,25 @@ public class OfferRecordingTest extends MultiClientFixture
 		return new ArrayList<>(out.values());
 	}
 
+	/** The journal's lines about an item, for a failure's message. */
+	private String lines(Client from, int item)
+	{
+		StringBuilder b = new StringBuilder();
+		from.rt.read(() ->
+		{
+			from.rt.profile().account(A).loadAll(e ->
+			{
+				if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getItemId() == item
+					|| e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).getItemId() == item)
+				{
+					b.append("\n  ").append(e.getArrivedAt()).append(' ').append(e.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		return b.toString();
+	}
+
 	private long units(int item) throws Exception
 	{
 		return recorded(c).getOrDefault(item, 0L);
@@ -553,7 +572,7 @@ public class OfferRecordingTest extends MultiClientFixture
 			}
 			else if (what < 80)
 			{
-				log.append("\n").append(step).append(in ? " logout" : " login");
+				log.append("\n").append(step).append(in ? " logout" : " login").append(" at ").append(now.get());
 				if (in)
 				{
 					rest();
@@ -619,6 +638,10 @@ public class OfferRecordingTest extends MultiClientFixture
 		Map<Integer, Long> got = recorded(w);
 		for (Order o : game.orders)
 		{
+			if (o.seen != (long) got.getOrDefault(o.item, 0L))
+			{
+				log.append("\njournal:").append(lines(w, o.item));
+			}
 			assertEquals(o + ", " + log, o.seen, (long) got.getOrDefault(o.item, 0L));
 			assertTrue(o + " once, " + log, trades(w, o.item).size() <= 1);
 		}

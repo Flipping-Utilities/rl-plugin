@@ -196,22 +196,26 @@ public class SurfacesRuntimeTest extends MultiClientFixture
 			}
 
 			@Override
-			public java.util.Set<Integer> starred()
+			public java.util.Set<Integer> starred(java.util.Set<String> accounts)
 			{
 				return stars;
 			}
 
 			@Override
-			public void setStarred(int itemId, boolean starred)
+			public Runnable setStarred(java.util.Set<String> accounts, int itemId, String name, boolean starred)
 			{
-				if (starred)
+				boolean was = starred ? !stars.add(itemId) : stars.remove(itemId);
+				return () ->
 				{
-					stars.add(itemId);
-				}
-				else
-				{
-					stars.remove(itemId);
-				}
+					if (was)
+					{
+						stars.add(itemId);
+					}
+					else
+					{
+						stars.remove(itemId);
+					}
+				};
 			}
 		}, LedgerSidebarSource.NO_LIVE, new AccountDirectory(() -> c.rt), id -> "Item " + id);
 		com.flippingutilities.v2.ui.model.AccountScope scope = com.flippingutilities.v2.ui.model.AccountScope.of("9341");

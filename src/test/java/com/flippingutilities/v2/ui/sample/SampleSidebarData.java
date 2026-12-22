@@ -768,6 +768,12 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	}
 
 	@Override
+	public boolean starred(AccountScope scope, int itemId)
+	{
+		return starred.contains(itemId);
+	}
+
+	@Override
 	public synchronized ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean star)
 	{
 		if (star)

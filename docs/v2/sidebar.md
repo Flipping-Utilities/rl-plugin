@@ -63,9 +63,11 @@ file is written by the client playing it); its undo fails with "Log in on that a
   `V2Runtime.exportCsv`, delete through `V2Runtime.deleteAccount`, migration rows from the statuses).
 - **`ItemNames`** (`v2.runtime`): item names from RuneLite's tradeable item list, then the client thread for the rest,
   cached; any thread.
-- **Stars** live in `SidebarViewState.starred` (item ids) and `starCodes` (the GE search code of each star, "1" by
-  default; the GE search lists the stars of the typed code). They are seeded once from the 1.x favourites of every
-  account file (`V1Favourites`, `starsSeeded`), and are global, not per account.
+- **Stars** are per account, in `accounts/stars.json` (`v2.storage.StarStore`, wired by `v2.runtime.Stars`): item, its
+  name and its GE search code ("1" by default; typing it in the GE search lists the logged-in account's stars under it).
+  An account's 1.x favourites are read from its 1.x file once (`V1Favourites`). Every edit reads, changes and replaces the
+  file under a lock, so clients on one profile never write over each other's stars; others show within 10 seconds.
+  Starring with All selected stars the item on every account.
 - **GE history import.** When the in-game GE history opens with the 2.0 sidebar shown, its entries are captured on the
   client thread (`SidebarV2.showGeHistory`) and the screen opens. Each entry is matched against the account's recent
   finished trades as a multiset (`GeHistoryDedup`: item, side, quantity, price each); the ticked untracked ones are
@@ -160,7 +162,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   `RadioCard` rows with a one-line consequence, shared by the sidebar, the decision screen and the setup wizard.
 - **Persisted view state.** `SidebarViewState` is saved to the hidden `sidebarState` config key: tab, account,
   periods, sort, expanded watchlist rows, filters, What's new seen, the slot legend dismissed, and hidden-history
-  cut-offs, and the stars (`starred`, `starCodes`, `starsSeeded`).
+  cut-offs.
 
 ## Deviations from the mockups
 

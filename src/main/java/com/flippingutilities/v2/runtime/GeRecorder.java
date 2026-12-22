@@ -124,8 +124,8 @@ public final class GeRecorder
 	/** A login that came while 2.0 waits to start: {account, display name}. */
 	private String[] deferred;
 	private final List<Early> early = new ArrayList<>();
-	/** The GE was read before the tracker was ready: read again when it is. */
-	private boolean readDue;
+	/** The GE is due to be read, but the tracker isn't ready: read when it is. */
+	private Runnable readDue;
 	private long lastSaveAt;
 	/** The tracker waits for the upgrade's v1 session (read by the runtime listener's thread too). */
 	private volatile boolean needSeed;
@@ -170,7 +170,7 @@ public final class GeRecorder
 		login++;
 		tracker = null;
 		deferred = null;
-		readDue = false;
+		readDue = null;
 		if (accountId == null || game.seasonalWorld())
 		{
 			account = null;
@@ -225,7 +225,7 @@ public final class GeRecorder
 		tracker = null;
 		account = null;
 		deferred = null;
-		readDue = false;
+		readDue = null;
 		loginTick = -1;
 		needSeed = false;
 		early.clear();
@@ -269,10 +269,11 @@ public final class GeRecorder
 				track(t, w.event, w.offline);
 			}
 		}
-		if (readDue)
+		Runnable due = readDue;
+		readDue = null;
+		if (due != null)
 		{
-			readDue = false;
-			settle(t, game.offers());
+			due.run();
 		}
 		needSeed = r != null && !t.isSeeded();
 		askSeed();
@@ -286,13 +287,15 @@ public final class GeRecorder
 		{
 			return;
 		}
-		GrandExchangeOffer[] offers = game.offers();
 		GeOfferTracker t = tracker;
 		if (t == null)
 		{
-			readDue = true;
+			// the events that wait for it come first: a slot they filled and emptied since would end its order here
+			readDue = () -> readGe(gen, r, kept, at);
+			return;
 		}
-		else if (settle(t, offers))
+		GrandExchangeOffer[] offers = game.offers();
+		if (settle(t, offers))
 		{
 			surfaces.trackerChanged();
 		}

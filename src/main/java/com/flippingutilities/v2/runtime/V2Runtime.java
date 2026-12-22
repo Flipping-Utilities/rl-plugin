@@ -2098,6 +2098,20 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** The accounts open here with their 1.x file ("" without one). Any thread. */
+	Map<String, String> v1FilesByAccount()
+	{
+		Map<String, String> out = new HashMap<>();
+		for (MigrationStatus s : statuses.values())
+		{
+			if (s.isOpen() && s.getAccountHash() != null && s.getState() != MigrationStatus.State.FAILED)
+			{
+				out.put(s.getAccountHash(), s.getV1File() == null ? "" : s.getV1File());
+			}
+		}
+		return out;
+	}
+
 	/** What the sidebar shows about storage, per account (any thread). */
 	public List<Notice> notices()
 	{

@@ -612,7 +612,8 @@ public final class FillCoalescer
 	 * First sight of a snapshot id: the journal's trades under this id (and the ids minted from it) decide.
 	 * <ul>
 	 * <li>none: a new order, recorded under its id;</li>
-	 * <li>an active trade the snapshot continues: that trade (its journaled fills count once);</li>
+	 * <li>an active trade the snapshot continues: that trade (its journaled fills count once). So does one closed because
+	 * its slot showed something else at a login ({@value #UNOBSERVED}): that was a guess, and here it is again;</li>
 	 * <li>a finished trade with exactly the snapshot's fills: the same order seen again, ignored (a finished trade is
 	 * never rewritten from a live snapshot);</li>
 	 * <li>otherwise the id belonged to another order: a new trade under a fresh id {@code <id>.<base36 time>}
@@ -650,7 +651,7 @@ public final class FillCoalescer
 				}
 				continue;
 			}
-			if (known.getState() == TradeState.ACTIVE)
+			if (known.getState() == TradeState.ACTIVE || (known.getId().equals(s.getId()) && unobserved(known)))
 			{
 				out.snapshot = known.getId().equals(s.getId()) ? s
 					: s.toBuilder().id(known.getId()).createdAt(Math.min(known.getCreatedAt(), s.getCreatedAt())).build();
@@ -687,6 +688,11 @@ public final class FillCoalescer
 			s.getSlot(), fresh);
 		out.snapshot = s.toBuilder().id(fresh).build();
 		return out;
+	}
+
+	private static boolean unobserved(TradeRecord t)
+	{
+		return t.getExtra() != null && t.getExtra().contains("\"" + UNOBSERVED + "\"");
 	}
 
 	private static String freshId(TradeRecord s, Set<String> taken)
@@ -773,8 +779,10 @@ public final class FillCoalescer
 		for (Pending p : new ArrayList<>(pending.values()))
 		{
 			TradeRecord t = p.trade;
-			if (t.getSlot() == null)
+			if (t.getSlot() == null || t.getUpdatedAt() > loginAt)
 			{
+				// recorded since that login: these slots are older than what is known (they waited for the player lease, or
+				// in another client's pending file) and would end a running order
 				continue;
 			}
 			SlotSnapshot s = bySlot.get(t.getSlot());

@@ -12,7 +12,6 @@ import com.flippingutilities.v2.data.ui.DataScreen;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
 import com.flippingutilities.v2.runtime.AccountDirectory;
 import com.flippingutilities.v2.runtime.ItemNames;
-import com.flippingutilities.v2.storage.v1.V1Favourites;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.ui.SidebarController;
 import com.flippingutilities.v2.ui.SidebarHost;
@@ -27,6 +26,7 @@ import com.flippingutilities.v2.recipes.RecipeEditor;
 import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.flippingutilities.v2.runtime.GeRecorder;
 import com.flippingutilities.v2.runtime.LedgerSidebarSource;
+import com.flippingutilities.v2.runtime.Stars;
 import com.flippingutilities.v2.settings.ProfileOfferSetup;
 import com.flippingutilities.v2.ui.model.RecipeEditorSource;
 import com.flippingutilities.v2.runtime.V2Runtime;
@@ -72,6 +72,10 @@ final class SidebarV2
 	/** Item names: the tradeable items list, and the client thread for the rest. */
 	private final ItemNames names;
 	private final AccountDirectory directory;
+	private final Stars stars;
+	/** Another client's stars show within this time. */
+	private static final long STARS_POLL_S = 10;
+	private final java.util.concurrent.ScheduledFuture<?> starsPoll;
 	/** The live snapshot the Trade tab reads (the live loop's, until WP2's provider replaces it). */
 	private final LiveSnapshotProvider live;
 	/** Other accounts' saved session starts (session.json), dropped when the logged-in account changes. */
@@ -105,6 +109,7 @@ final class SidebarV2
 			return c == null ? null : c.getName();
 		});
 		this.directory = new AccountDirectory(this::runtime);
+		this.stars = new Stars(this::runtime, worker);
 		this.geImport = new GeHistoryImporter(this::runtime, names);
 		// WP2's LedgerLiveProvider (the ledger and the GE tracker, keyed by account hash), through the live loop so a
 		// game switch's new provider is followed
@@ -140,9 +145,17 @@ final class SidebarV2
 			.version(() -> ledger.version() * 31 + unresolved.version())
 			.build();
 		plugin.v2().addListener(unresolved::runtimeChanged);
-		// the 1.x favourites become stars once (the first time 2.0 runs with this sidebar state)
-		plugin.v2().addListener(this::seedStars);
-		seedStars(runtime());
+		// each account's 1.x favourites become stars once; other clients' stars are looked for every few seconds
+		plugin.v2().addListener(r ->
+		{
+			stars.runtimeChanged();
+			if (r != null)
+			{
+				r.addListener(x -> stars.runtimeChanged());
+			}
+		});
+		stars.runtimeChanged();
+		starsPoll = plugin.getExecutor().scheduleWithFixedDelay(stars::refresh, STARS_POLL_S, STARS_POLL_S, java.util.concurrent.TimeUnit.SECONDS);
 		if (plugin.getRecipeCatalogService() != null)
 		{
 			plugin.getRecipeCatalogService().addListener(c -> unresolved.recipesChanged());
@@ -175,28 +188,11 @@ final class SidebarV2
 		return out;
 	}
 
-	/** Copies the 1.x favourites into the stars, once (sidebar worker: it reads every 1.x file). */
-	private void seedStars(V2Runtime r)
-	{
-		if (r == null || state.isStarsSeeded())
-		{
-			return;
-		}
-		worker.execute(() ->
-		{
-			// null: the 1.x files couldn't be listed or read; tried again at the next start
-			if (state.seedStars(V1Favourites.read(r.profile().gameRoot())))
-			{
-				log.info("{} 1.x favourites are stars now", state.getStarred().size());
-				save(state);
-			}
-		});
-	}
-
-	/** The starred items the GE search lists under {@code code} (any thread: the client thread's GE search). */
+	/** The logged-in account's starred items the GE search lists under {@code code} (client thread). */
 	java.util.Set<Integer> starredWithCode(String code)
 	{
-		return state.starredWithCode(code);
+		V2Runtime r = runtime();
+		return stars.withCode(r == null ? null : r.loggedIn(), code);
 	}
 
 	/**
@@ -229,6 +225,7 @@ final class SidebarV2
 
 	void shutDown()
 	{
+		starsPoll.cancel(false);
 		panel.stop();
 		worker.shutdownNow();
 		loads.shutdownNow();
@@ -282,16 +279,21 @@ final class SidebarV2
 		}
 
 		@Override
-		public java.util.Set<Integer> starred()
+		public java.util.Set<Integer> starred(java.util.Set<String> accounts)
 		{
-			return state.getStarred();
+			return stars.starred(accounts);
 		}
 
 		@Override
-		public void setStarred(int itemId, boolean starred)
+		public Runnable setStarred(java.util.Set<String> accounts, int itemId, String name, boolean starred)
 		{
-			state.star(itemId, starred);
-			save(state);
+			return stars.set(accounts, itemId, name, starred);
+		}
+
+		@Override
+		public long starsVersion()
+		{
+			return stars.version();
 		}
 
 		/**

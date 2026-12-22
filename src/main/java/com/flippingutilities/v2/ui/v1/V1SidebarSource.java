@@ -859,6 +859,12 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 	}
 
 	@Override
+	public boolean starred(AccountScope scope, int itemId)
+	{
+		return trade(scope, System.currentTimeMillis()).getWatchlist().stream().anyMatch(r -> r.getItemId() == itemId && r.isStarred());
+	}
+
+	@Override
 	public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 	{
 		List<FlippingItem> changed = new ArrayList<>();
