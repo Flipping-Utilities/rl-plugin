@@ -59,7 +59,7 @@ public final class ConversionReport
 	public int deletionsHeld;
 	/**
 	 * Trades the file lacked only because the 1.x copy that saved it was older than 2.0's last write (loaded before
-	 * it): written back at the next dual-write, never held as deletions.
+	 * it): never held as deletions (an escape hatch writes them back; the file is otherwise frozen).
 	 */
 	public int writtenBack;
 	/**

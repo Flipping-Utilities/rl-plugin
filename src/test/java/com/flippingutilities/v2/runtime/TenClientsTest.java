@@ -23,7 +23,8 @@ import static org.junit.Assert.assertTrue;
 /**
  * Ten RuneLite clients on one profile for a few hundred random steps (docs/v2/multi-client.md): logins, account
  * switches, two clients briefly on one account, choices made in any client, restarts and crashes. Afterwards no trade
- * is lost or counted twice, every client shows what a single fresh client shows, and the v1 files hold every trade.
+ * is lost or counted twice, every client shows what a single fresh client shows, and no v1 file is written (WP1: frozen;
+ * the fixture checks every file's mtime and content).
  * Runs a fixed list of seeds (CI); {@code -Dv2.tenClients.seed=} replays one, {@code -Dv2.tenClients.seeds=a,b,c} runs
  * those, and {@code -Dv2.tenClients.steps=} lengthens a run.
  */
@@ -257,7 +258,7 @@ public class TenClientsTest extends MultiClientFixture
 			for (Map.Entry<String, Long> e : want.entrySet())
 			{
 				assertEquals("account " + hashes[a] + " trade " + e.getKey() + " journaled once", e.getValue(), got.get(e.getKey()));
-				assertTrue("account " + hashes[a] + " trade " + e.getKey() + " in the v1 file", v1.contains(e.getKey()));
+				assertFalse("account " + hashes[a] + " trade " + e.getKey() + ": the v1 file is frozen", v1.contains(e.getKey()));
 				checked++;
 			}
 		}

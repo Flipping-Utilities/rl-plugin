@@ -845,7 +845,7 @@ public class LiveLoop
 		return s == SlotView.State.EMPTY || s == SlotView.State.UNKNOWN ? null : s;
 	}
 
-	void chat(String formatted)
+	public void chat(String formatted)
 	{
 		chatMessageManager.queue(QueuedMessage.builder()
 			.type(ChatMessageType.GAMEMESSAGE)

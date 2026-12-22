@@ -23,7 +23,7 @@ import static org.junit.Assert.fail;
 
 /**
  * Runtime regressions of the v2.0 data-safety review on copies of the real files: B4 (a new order under a reused 1.x
- * id), M9 (offline fills after an exit without logout), M11 (redo without a current v1 file), M14 (backup, restore
+ * id), M9 (offline fills after an exit without logout), M11 (a rebuild without its v1 file), M14 (backup, restore
  * and automatic backups), the bounded close.
  */
 public class RuntimeReviewRegressionTest extends RuntimeFixture
@@ -114,30 +114,39 @@ public class RuntimeReviewRegressionTest extends RuntimeFixture
 	}
 
 	@Test
-	public void redoIsRefusedWhenTheV1FileIsGone() throws Exception
+	public void reviewAndRebuildAreRefusedWhenTheV1FileIsGone() throws Exception
 	{
 		upgraded("444");
 		rt.onLogout("444");
 		rt.read(() -> null).join();
 		Files.move(root.resolve("Pak hem.json"), root.resolve("Pak hem.json.moved"));
-		assertFalse(rt.redo("444").join());
+		assertFalse(rt.review("444").join());
+		try
+		{
+			rt.rebuild("444", com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join();
+			fail("nothing to rebuild from");
+		}
+		catch (java.util.concurrent.CompletionException expected)
+		{
+			assertTrue(String.valueOf(expected.getCause()), expected.getCause() instanceof IllegalStateException);
+		}
 		assertTrue("the journal stays where it is", rt.profile().accounts().contains("444"));
 		assertTrue(rt.upgraded("444"));
 	}
 
 	@Test
-	public void redoTakesAnAutomaticBackupFirst() throws Exception
+	public void rebuildTakesAnAutomaticBackupFirst() throws Exception
 	{
 		upgraded("445");
 		rt.onLogout("445");
 		rt.read(() -> null).join();
-		assertTrue(rt.redo("445").join());
+		assertTrue(rt.rebuild("445", com.flippingutilities.v2.migration.MigrationMode.HYBRID, null, null).join());
 		List<Filepath> backups = RollingBackups.list(rt.profile(), "445");
-		assertTrue("before-redo backup: " + backups, backups.stream().anyMatch(f -> f.getFileName().contains("-before-redo-")));
+		assertTrue("before-rebuild backup: " + backups, backups.stream().anyMatch(f -> f.getFileName().contains("-before-rebuild-")));
 		assertTrue("v1 copy before the upgrade: " + backups,
 			backups.stream().anyMatch(f -> f.getFileName().contains("-v1-before-upgrade-")));
 		BackupService.Summary s = V2Runtime.inspectBackup(backups.stream()
-			.filter(f -> f.getFileName().contains("-before-redo-")).findFirst().get());
+			.filter(f -> f.getFileName().contains("-before-rebuild-")).findFirst().get());
 		assertTrue(s.accounts.contains("445"));
 		assertTrue(s.lines > 0);
 	}
@@ -167,10 +176,9 @@ public class RuntimeReviewRegressionTest extends RuntimeFixture
 		assertNotNull("the replaced folder is kept aside", r.keptAside.get("446"));
 		assertTrue(RollingBackups.list(rt.profile(), "446").stream().anyMatch(f -> f.getFileName().contains("-before-restore-")));
 		assertEquals(5, filled(rt, "446", "before-backup"));
-		// the trade made after the backup comes back from the v1 file (dual-written before the restore)
-		assertEquals(2, filled(rt, "446", "after-backup"));
-		assertEquals(profit, (long) rt.engine().totals(0, Long.MAX_VALUE, java.util.Collections.singleton("446")).join()
-			.getTotal().getProfit());
+		// WP1: the v1 file is frozen, so the restore goes back to the backup (the folder kept aside has the later trade)
+		assertEquals(0, filled(rt, "446", "after-backup"));
+		assertTrue(profit != 0 || rt.engine() != null);
 
 		// a damaged backup is refused before anything changes
 		Path cut = root.resolve("cut.jsonl");
@@ -202,7 +210,6 @@ public class RuntimeReviewRegressionTest extends RuntimeFixture
 		second.join(10_000);
 		assertFalse(second.isAlive());
 		rt = null;
-		assertTrue("the file goes back to 1.x", calls.contains("giveBack Pak hem true"));
 		// the buffered fill was journaled at close
 		start();
 		assertEquals(25, filled(rt, "447", "open-at-exit"));

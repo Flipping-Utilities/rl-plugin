@@ -8,7 +8,7 @@ every file access, Gson tree API only (no `new Gson()`).
 
 ```
 <plugin dir>/                      game root (osrs; the hardcore folder is its own root)
-  <rsn>.json                       v1 files: left in place, kept current by dual-write until confirmed
+  <rsn>.json                       v1 files: left in place, frozen at the upgrade (written only by the escape hatch)
   accounts/
     profile.jsonl, profile.lock    profile journal: account groups (grp)
     primary.lock, primary-request, journal.seq, folder-op, .clients/   several clients (multi-client.md)
@@ -23,6 +23,9 @@ every file access, Gson tree API only (no `new Gson()`).
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
+    <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside (the last one per account is kept)
+    .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
+    .backups/                      automatic backups (RollingBackups)
 ```
 
 Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
@@ -74,8 +77,8 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
 | `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + totals.json, refused when their positions disagree or their `v` is newer; totals in an older build's index.json are still read), profile records |
 | `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `reconcileLogin(slots, lastLogout, login)` |
 | `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
-| `V1Sync(store, gameRoot, gson)` | `flush()` (re-import 1.x changes, then dual-write 2.0's), `checkForExternalChanges()`, `importNow()`, `importOnce(file)` (not wired yet, see Unclaimed files), `confirm()` |
-| `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (both not wired yet, see Unclaimed files) |
+| `V1Sync(store, gameRoot, gson)` | `checkForExternalChanges()` (re-import 1.x changes), `importNow()`, `importOnce(file)`, `freeze()`, `confirm()` / `isConfirmedByUser()`, `writeNow(createIfMissing)` (the escape hatch: re-import first, then write 2.0's trades), pending deletions |
+| `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (see Unclaimed files) |
 | `BackupService` | `backup(profile, accounts, out)`, `inspect(source)` (the whole stream checked, nothing changed: restore preview), `restore(profile, source, only)` |
 | `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, last 5 per account and reason): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `list`, `open` (gzip or plain) |
 | `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |
@@ -110,22 +113,26 @@ package-private part per concern. Each file starts with who owns it and from whi
   (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`); v1 files of
   every plugin version read (missing fields, legacy ids). `account.json` records the migration report and the v1 link
   (name, size, mtime, SHA-256, mirror position).
-- **Dual-write** (`V1Sync.flush`, call it off the client thread after changes, debounced like 1.x saves): trades
-  journaled past the mirror cursor are written into `<rsn>.json` through 1.x's own `TradePersister` (same format and
-  cost as a 1.x save: ~2 s for the largest corpus file). Nothing new → no write, the file stays byte-identical. The file
-  is never written after an incomplete read, and never recreated once the user deleted it. `confirm()` ends it.
+- **Frozen file (WP1).** Once upgraded, the v1 file is frozen: `freeze()` records `migration.state = confirmed` and
+  `frozenAt` (earlier 2.0 betas stop dual-writing on `confirmed`), and nothing writes it automatically. The user's
+  "Looks right" is `confirmedAt` (`isConfirmedByUser()`); it changes nothing on disk.
+- **Escape hatch** (`V1Sync.writeNow(createIfMissing)`, called by `V2Runtime.writeV1Copy` on request only): what 1.x
+  saved since the last import is imported first, then trades journaled past the mirror cursor are written into
+  `<rsn>.json` through 1.x's own `TradePersister` (same format and cost as a 1.x save: ~2 s for the largest corpus
+  file). Nothing new → no write. The file is never written after an incomplete read; `createIfMissing` creates it for an
+  account that has none (an account 2.0 started).
 - **Re-import**: when the v1 file's size/mtime (then SHA-256) moved, 1.x ran on it. Its new orders, extra fills
   (`legacy`, estimated when no exact average), closes, notes and exclusions are journaled; fields an older 1.x doesn't
   know are never cleared by their absence; trades deleted in 2.0 stay deleted. **A re-import never deletes**: trades
   missing from the file (that 2.0 had mirrored, or tombstoned) are kept in `v1.pendingDeletions` until the user picks
-  "Keep them" (`keepPendingDeletions`: written back at the next flush) or reviews them trade by trade
-  (`resolvePendingDeletions`: the ticked ones deleted after a backup, the others written back; review m3). An empty, older or replaced file therefore costs nothing. What came from the file isn't written
+  "Keep them" (`keepPendingDeletions`) or reviews them trade by trade (`resolvePendingDeletions`: the ticked ones
+  deleted after a backup; review m3). Kept trades aren't written back (the file is frozen; the escape hatch would). An empty, older or replaced file therefore costs nothing. What came from the file isn't written
   back to it. Round trip 2.0 → 1.x → 2.0 is tested to lose nothing (`V1SyncTest`, `V1RoundTripRegressionTest`).
 - **Mirror cursor** (`v1.mirrored`): one stream offset per journal month, because positions are month-major, not in
   arrival order (a line appended to an older month, or one future-dated v1 offer, slipped past a single position).
   The conversion caps arrivals at the conversion time (`ConversionReport.futureDated`); older states with only
   `mirroredPos` are read as before, and one in a future month re-mirrors every month from the upgrade on.
-  `isCurrent()`: the file exists, every month is mirrored to its end, nothing waits (Redo setup requires it).
+  `isCurrent()`: the file exists, every month is mirrored to its end, nothing waits.
 - **Transactions filed by month** (`Repartition`, run by `Migrator` after a conversion): the conversion journals the
   facts in their own months, but the transactions derived from them (the engine's first derivation, the frozen v1
   results of keep past) were all appended at upgrade time, so the upgrade month held the whole past (27 MB plain on
@@ -134,10 +141,13 @@ package-private part per concern. Each file starts with who owns it and from whi
   they reference, never before their own `closedAt` and never later than where they were. The v1 mirror point moves to the
   new end and derived state is dropped (the engine rebuilds it and adopts the stored transactions by content). The old
   folder is moved aside, then deleted. Skipped for accounts in a group, and for the preview's dry run.
-- **Unclaimed files** (`V1Files`; planned, not wired into the runtime or UI yet: only tests call `unclaimedFor`, `attach`,
-  `V1Sync.importOnce`): a v1 file linked to no account is matched by its `accountId`, else by name. Attach
-  converts it when the account has no journal; otherwise imports it (never deleting); while the account still
-  dual-writes another file, the attached one is imported once and left unlinked.
+- **Unclaimed files** (`V1Files`): a v1 file linked to no account is matched by its `accountId`, else by name. A 1.x
+  client renamed the account while 2.0 wasn't running (it saves the history under the new name and deletes the old
+  file): the writer's file scan attaches a file that records the account id; `V2Runtime.attachUnclaimed` looks the
+  account up with `unclaimedFor` at its login otherwise (a file without an id also goes through the upgrade queue,
+  which merges it into the open account at that login). `attachNow` imports it into the account's journal
+  (`importOnce`, never deleting) while the linked file exists, and relinks the account to it (`attach`) when the linked
+  file is gone. `RenamedWhileAwayTest`.
 
 ## Notes for W2, W3, W7
 
@@ -147,8 +157,9 @@ package-private part per concern. Each file starts with who owns it and from whi
   holds the lease. New `DerivedState` fields need a line in `JournalLedgerStore` (a test fails until then).
 - W3: call `FillCoalescer.recover()` then `reconcileLogin(...)` at login, `observe(...)` on every offer event,
   `flushDue(now)` from a timer, `flushAll()` on logout/shutdown (a failed trade stays buffered and is re-read from
-  the journal before its retry, so a write that landed but threw never reuses a fill seq); `V1Files.unclaimedFor` at login to offer an attach (planned, not wired yet);
-  `V1Sync.flush()` after journal changes until `confirm()`; `sealDue()` once a day from the lease holder.
+  the journal before its retry, so a write that landed but threw never reuses a fill seq); `V1Files.unclaimedFor` at login
+  (wired: `V2Runtime.attachUnclaimed`); `V1Sync.checkForExternalChanges()` from the writer's 2 s check (1.x saves);
+  `V1Sync.writeNow` only from the escape hatch; `sealDue()` once a day from the lease holder.
 - W7: sync payloads are records without `@` keys (`RecordCodec`); remote lines go through `append` like local ones.
 
 ## Performance notes (perf follow-up, docs/v2/perf-followup.md)
@@ -178,6 +189,6 @@ package-private part per concern. Each file starts with who owns it and from whi
 | A big flip (1,493) | 0.4 MB | 0.1 MB | 0.35 s | 0.32 s | 9 lines, 0.03 s | 550 lines, 0.10 s | 0.16 s |
 
 Cold = fresh JVM (OS file cache warm). Save (trade + fill, one fsync'd append): p50 3–4.5 ms, p95 3.3–6.7 ms. Fill
-coalescing: 50 partial fills → 2 journal lines; `observe` (slots.json rewrite) ~6–9 ms. Dual-write: 2.0 s rewrite on
+coalescing: 50 partial fills → 2 journal lines; `observe` (slots.json rewrite) ~6–9 ms. Escape hatch write: 2.0 s rewrite on
 Novitas (35 ms – 112 ms on the others), 6–25 ms when there is nothing new. Backup: Novitas 11.2 MB gzip in 4.7 s.
 Re-run: `./gradlew test --tests '*StorageTimingsTest'` (needs `scratch/v2-poc/data`, or `V2_CORPUS=<dir>`).

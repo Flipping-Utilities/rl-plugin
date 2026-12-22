@@ -31,9 +31,11 @@ import static org.junit.Assert.assertTrue;
  * snapshots), sidebars showing another account, saves, restarts, crashes, and clients flipping the Classic switch.
  * Afterwards:
  * <ul>
- * <li>every 2.0 trade is journaled once and in its v1 file;</li>
+ * <li>every 2.0 trade is journaled once, and never in its v1 file (WP1: frozen; the fixture checks no 2.0 client
+ * wrote a v1 file);</li>
  * <li>every order a 1.x or Classic client saved is journaled once, with the units of its last saved snapshot, whatever
- * ids its snapshots had, and shows once in its v1 file;</li>
+ * ids its snapshots had, and shows at most once in its v1 file (another 1.x client's stale save may drop it there: 2.0
+ * no longer writes it back);</li>
  * <li>no held deletions;</li>
  * <li>every v1 file loads in 1.x;</li>
  * <li>every 2.0 client shows what a single fresh client shows.</li>
@@ -495,9 +497,9 @@ public class MixedClientsTest extends MultiClientFixture
 				{
 					problems.add(names[a] + ": 2.0 trade " + e.getKey() + " journaled " + got.get(e.getKey()) + ", want " + e.getValue());
 				}
-				if (!inFile.containsKey(e.getKey()))
+				if (inFile.containsKey(e.getKey()))
 				{
-					problems.add(names[a] + ": 2.0 trade " + e.getKey() + " missing from the v1 file");
+					problems.add(names[a] + ": 2.0 trade " + e.getKey() + " written into the frozen v1 file");
 				}
 			}
 			for (V1ClientSim.Order o : orders)
@@ -527,7 +529,7 @@ public class MixedClientsTest extends MultiClientFixture
 					problems.add(names[a] + ": order " + o.uuids + " journaled " + units + " units in " + live
 						+ " trades, want " + o.saved + " in 1");
 				}
-				if (shown != 1)
+				if (shown > 1)
 				{
 					problems.add(names[a] + ": order " + o.uuids + " shows " + shown + " times in the v1 file");
 				}
@@ -549,7 +551,7 @@ public class MixedClientsTest extends MultiClientFixture
 		problems.forEach(System.out::println);
 		assertEquals("clients that don't show what a fresh open shows", Collections.emptyList(), differ);
 		assertEquals("1.x offers a 2.0 write made 1.x drop (it reloads the file it plays)", 0, droppedBy2);
-		assertEquals("trades lost, doubled or missing from the v1 file", Collections.emptyList(), problems);
+		assertEquals("trades lost or doubled, or 2.0 trades in a v1 file", Collections.emptyList(), problems);
 		assertTrue("no held deletions", !held);
 	}
 

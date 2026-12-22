@@ -179,7 +179,7 @@ public class V1FilesTest
 			assertEquals("Main.json", s.state().v1().get("file").getAsString());
 			assertTrue(s.state().section("imports").has("OldName.json"));
 			// the imported trade reaches the dual-written file
-			assertTrue(new com.flippingutilities.v2.storage.v1.V1Sync(s, root, RuneLiteAPI.GSON).flush());
+			assertTrue(new com.flippingutilities.v2.storage.v1.V1Sync(s, root, RuneLiteAPI.GSON).writeNow(false));
 			assertTrue(new String(Files.readAllBytes(path(root).resolve("Main.json"))).contains("\"o1\""));
 		}
 		assertEquals("attaching never writes the attached file", oldSha,

@@ -403,10 +403,10 @@ final class SidebarV2
 		{
 			if (dataModal == null)
 			{
-				// backup, restore, confirm and redo wait on the ledger (join): they run on the sidebar's own worker,
+				// backup, restore, confirm, review and the 1.x copy wait on the ledger (join): they run on the sidebar's own worker,
 				// never on RuneLite's scheduler, which every plugin shares
 				dataScreen = new DataScreen(new LedgerDataModel(new V1DataModel(plugin), SidebarV2.this::runtime,
-					hash -> plugin.v2() == null ? java.util.concurrent.CompletableFuture.completedFuture(false) : plugin.v2().redo(hash),
+					hash -> runtime() == null ? java.util.concurrent.CompletableFuture.completedFuture(false) : runtime().review(hash),
 					hash -> SwingUtilities.invokeLater(() -> openMigration(hash))), worker, null);
 				dataScreen.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 17, 640));
 				dataModal = UIUtilities.createModalFromPanel(panel, dataScreen);
@@ -427,6 +427,12 @@ final class SidebarV2
 				return;
 			}
 			MigrationStatus s = accountId == null ? null : r.statusOf(accountId);
+			if (s != null && s.getAccountHash() != null && s.getV1File() != null
+				&& (s.getState() == MigrationStatus.State.MIGRATED || s.getState() == MigrationStatus.State.CONFIRMED))
+			{
+				// "Review…" of an upgraded account: its numbers are computed in the background (the window shows progress)
+				r.review(s.getAccountHash());
+			}
 			if (migrationModal == null)
 			{
 				wizard = new MigrationWizard(new WizardModel(), SidebarV2.this::itemName);

@@ -1,0 +1,171 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.model.ApplyTo;
+import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.PolicyType;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import com.google.gson.JsonObject;
+import java.util.Map;
+import org.junit.Test;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * WP1: {@code V2Runtime.rebuild} (the review's Apply, a failed upgrade's Retry) converts the frozen v1 file again with
+ * the original cutover, then carries over what 2.0 recorded since: new trades and their fills, the rest of an order
+ * the file has part of (only what the file lacks), and the choices made in 2.0. Rebuilding twice changes nothing more;
+ * the sync section is kept, to be reconciled again.
+ */
+public class RebuildCarriesFactsTest extends MultiClientFixture
+{
+	static final String A = "9101";
+
+	static long policies(V2Runtime r, String hash)
+	{
+		long[] n = {0};
+		r.read(() ->
+		{
+			r.profile().account(hash).loadAll(e ->
+			{
+				if (e.getRecord() instanceof PolicyRecord && !((PolicyRecord) e.getRecord()).isDeleted())
+				{
+					n[0]++;
+				}
+			});
+			return null;
+		}).join();
+		return n[0];
+	}
+
+	@Test
+	public void aRebuildKeepsWhat2Point0RecordedOnce() throws Exception
+	{
+		String name = seed(301, 10, A);
+		// 1.x saved part of an order before 2.0 started: 2 of 10 bought
+		V1ClientSim classic = new V1ClientSim("1.x before 2.0", V1ClientSim.Flavour.CLASSIC, root, GSON);
+		classic.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = classic.place(1333, true, 10, 9_000, 2, now.get());
+		classic.logout();
+		String id = o.uuids.iterator().next();
+
+		Client w = client();
+		awaitUpgraded(w, name);
+		assertEquals(2, OtherVersionsTest.units(filled(w.rt, A), o));
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(10_000);
+		// 2.0 sees the rest of that order, and a new one
+		w.rt.observe(A, TradeRecord.builder().id(id).account(null).itemId(1333).buy(true).slot(o.slot).offerPrice(9_000L)
+			.totalQty(10).filledQty(10).spent(90_000).state(TradeState.COMPLETE).createdAt(o.started.toEpochMilli())
+			.updatedAt(now.get()).source("plugin").build(), now.get(), now.get(), Quality.LIVE);
+		now.addAndGet(10_000);
+		w.rt.observe(A, trade("new-in-2", false, 7, 70_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout(A);
+		w.rt.read(() -> null).join();
+		settle();
+		assertEquals("the order's rest joined it", 10, OtherVersionsTest.units(filled(w.rt, A), o));
+		// a choice made in 2.0
+		w.rt.engine().apply(A, PolicyRecord.builder().id("keep-sell").account(A).type(PolicyType.SELL).addPool(Pool.FLIP)
+			.since(0).applyTo(ApplyTo.FUTURE_AND_PAST).modifiedAt(now.get()).build()).join();
+		// the account syncs with the site
+		w.rt.read(() ->
+		{
+			AccountRuntime a = w.rt.accountRuntime(A);
+			JsonObject s = a.store.state().section(LedgerSync.SECTION);
+			s.addProperty("marker", "kept");
+			s.addProperty(LedgerSync.RECONCILED, true);
+			a.store.saveState();
+			return null;
+		}).join();
+		String before = view(w.rt);
+
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.RECALC})
+		{
+			assertTrue(w.rt.rebuild(A, mode, null, null).join());
+			w.rt.read(() -> null).join();
+			settle();
+			Map<String, Long> f = filled(w.rt, A);
+			assertEquals(mode + ": the order once, whole", 10, OtherVersionsTest.units(f, o));
+			assertEquals(mode + ": the new trade once", Long.valueOf(7), f.get("new-in-2"));
+			assertEquals(mode + ": the choice applied again", 1, policies(w.rt, A));
+			JsonObject s = w.rt.read(() -> w.rt.accountRuntime(A).store.state().section(LedgerSync.SECTION).deepCopy()).join();
+			assertEquals("kept", s.get("marker").getAsString());
+			assertFalse("reconciled again before anything goes up", s.get(LedgerSync.RECONCILED).getAsBoolean());
+			assertEquals(MigrationStatus.State.CONFIRMED, w.rt.statusOf(A).getState());
+			assertEquals(mode, w.rt.statusOf(A).getMode());
+		}
+		// the same mode again: the same history (transaction ids are minted anew)
+		String recalc = withoutTxIds(view(w.rt));
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		w.rt.read(() -> null).join();
+		assertEquals(recalc, withoutTxIds(view(w.rt)));
+		assertFalse(before.isEmpty());
+
+		// a restart reads the same
+		String last = view(w.rt);
+		close(w);
+		Client again = client();
+		settle();
+		assertEquals(last, view(again.rt));
+	}
+
+	/**
+	 * A rebuild is marked finished only once what 2.0 recorded since is carried over: a crash before then finds the
+	 * rebuilt folder unfinished, and the next start puts the history aside back (it used to keep the rebuilt folder
+	 * without the carried trades).
+	 */
+	@Test
+	public void aRebuildIsUnfinishedUntilItsFactsAreCarriedOver() throws Exception
+	{
+		String name = seed(302, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(10_000);
+		w.rt.observe(A, trade("new-in-2", false, 7, 70_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout(A);
+		w.rt.read(() -> null).join();
+		settle();
+
+		java.util.List<String> seen = new java.util.ArrayList<>();
+		w.rt.beforeRebuildDoneForTest = hash ->
+		{
+			seen.add("unfinished=" + com.flippingutilities.v2.migration.Migrator.unfinished(w.rt.profile(), hash));
+			Map<String, Long> f = new java.util.HashMap<>();
+			try
+			{
+				w.rt.profile().account(hash).loadAll(e ->
+				{
+					if (e.getRecord() instanceof com.flippingutilities.v2.model.FillRecord)
+					{
+						f.merge(((com.flippingutilities.v2.model.FillRecord) e.getRecord()).getTradeId(),
+							((com.flippingutilities.v2.model.FillRecord) e.getRecord()).getQty(), Long::sum);
+					}
+				});
+			}
+			catch (java.io.IOException e)
+			{
+				throw new java.io.UncheckedIOException(e);
+			}
+			seen.add("carried=" + f.get("new-in-2"));
+		};
+		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+		w.rt.beforeRebuildDoneForTest = null;
+		assertEquals("[unfinished=true, carried=7]", seen.toString());
+		assertFalse("finished afterwards", w.rt.read(() ->
+			com.flippingutilities.v2.migration.Migrator.unfinished(w.rt.profile(), A)).join());
+		settle();
+		assertEquals(Long.valueOf(7), filled(w.rt, A).get("new-in-2"));
+	}
+
+	static String withoutTxIds(String view)
+	{
+		return view.replaceAll("(?m)^ tx \\S+ ", " tx ");
+	}
+}

@@ -51,7 +51,7 @@ public class V1DataModel implements DataModel
 	}
 
 	@Override
-	public void redoSetup(Account account)
+	public void reviewUpgrade(Account account)
 	{
 		throw new UnsupportedOperationException(NEEDS_STORAGE);
 	}

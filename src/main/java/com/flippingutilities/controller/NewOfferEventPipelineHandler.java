@@ -55,10 +55,6 @@ public class NewOfferEventPipelineHandler {
     }
 
     public void onNewOfferEvent(OfferEvent newOfferEvent) {
-        if (plugin.v2() != null && plugin.v2().holdOffer(newOfferEvent)) {
-            //2.0 is handing a file back to 1.x: replayed once 1.x reloaded it
-            return;
-        }
         String currentlyLoggedInAccount = plugin.getCurrentlyLoggedInAccount();
         if (currentlyLoggedInAccount != null) {
             newOfferEvent.setMadeBy(currentlyLoggedInAccount);

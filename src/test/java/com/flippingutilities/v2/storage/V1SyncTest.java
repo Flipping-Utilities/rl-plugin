@@ -199,10 +199,10 @@ public class V1SyncTest
 		{
 			String sha = f.sha();
 			long mtime = Files.getLastModifiedTime(f.file).toMillis();
-			assertTrue(f.sync.isActive());
+			assertTrue(f.sync.isLinked());
 			assertNull(f.sync.checkForExternalChanges());
-			assertFalse(f.sync.flush());
-			assertFalse(f.sync.flush());
+			assertFalse(f.sync.writeNow(false));
+			assertFalse(f.sync.writeNow(false));
 			assertEquals(sha, f.sha());
 			assertEquals(mtime, Files.getLastModifiedTime(f.file).toMillis());
 		}
@@ -224,7 +224,7 @@ public class V1SyncTest
 				fill("new1", 0, 200, false, 3, 3 * 1001 + 2, now),
 				latestTrades(f.store).get("s3").toBuilder().note("kept").modifiedAt(now).build(),
 				latestTrades(f.store).get("b4").toBuilder().deleted(true).modifiedAt(now).build()));
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 
 			AccountData d = readV1(f.root);
 			OfferEvent a = find(d, "act");
@@ -241,7 +241,7 @@ public class V1SyncTest
 			assertEquals("act", d.getLastOffers().get(2).getUuid());
 
 			String sha = f.sha();
-			assertFalse("nothing new", f.sync.flush());
+			assertFalse("nothing new", f.sync.writeNow(false));
 			assertEquals(sha, f.sha());
 			assertEquals(0, f.store.health().corruptionEvents());
 		}
@@ -254,7 +254,7 @@ public class V1SyncTest
 		{
 			long now = f.clock.get();
 			f.store.append(Arrays.asList(trade("v2a", 300, true, 5, 500, now), fill("v2a", 0, 300, true, 5, 500, now)));
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 
 			// the user rolls back to 1.x, which keeps trading on the file
 			AccountData d = readV1(f.root);
@@ -300,7 +300,7 @@ public class V1SyncTest
 
 			// what came from the file isn't written back: the file stays as 1.x left it
 			String sha = f.sha();
-			assertFalse(f.sync.flush());
+			assertFalse(f.sync.writeNow(false));
 			assertEquals(sha, f.sha());
 			assertNull(f.sync.checkForExternalChanges());
 		}
@@ -314,7 +314,7 @@ public class V1SyncTest
 			long now = f.clock.get();
 			f.store.append(Arrays.asList(latestTrades(f.store).get("s1").toBuilder().note("mine").excluded(true)
 				.modifiedAt(now).build()));
-			assertTrue(f.sync.flush());
+			assertTrue(f.sync.writeNow(false));
 			AccountData d = readV1(f.root);
 			find(d, "s1").setNote(null);
 			find(d, "s1").setExcluded(false); // absent in the file, like a released 1.x writes it
@@ -336,7 +336,7 @@ public class V1SyncTest
 				.modifiedAt(f.clock.get()).build()));
 			// 1.x rewrites its older copy (still holding b2) before 2.0 flushed
 			writeAs1x(f.root, before, f.clock.get() + 5000);
-			f.sync.flush();
+			f.sync.writeNow(false);
 			assertTrue(latestTrades(f.store).get("b2").isDeleted());
 			assertNull(find(readV1(f.root), "b2"));
 		}
@@ -371,7 +371,7 @@ public class V1SyncTest
 				fill("z", 0, 400, true, 1, 10, f.clock.get())));
 			try
 			{
-				f.sync.flush();
+				f.sync.writeNow(false);
 				fail("a torn v1 file must not be imported");
 			}
 			catch (java.io.IOException | RuntimeException expected)
@@ -391,25 +391,35 @@ public class V1SyncTest
 			Files.delete(f.file);
 			f.store.append(Arrays.asList(trade("z", 400, true, 1, 10, f.clock.get()),
 				fill("z", 0, 400, true, 1, 10, f.clock.get())));
-			assertFalse(f.sync.flush());
+			assertFalse(f.sync.writeNow(false));
 			assertFalse(Files.exists(f.file));
 		}
 	}
 
+	/**
+	 * WP1: the file is frozen (state confirmed, which older 2.0 builds read as "stop dual-writing"); only the escape
+	 * hatch writes it, and only what 2.0 recorded since.
+	 */
 	@Test
-	public void confirmationStopsDualWrite() throws Exception
+	public void aFrozenFileIsWrittenOnlyOnRequest() throws Exception
 	{
 		try (Fixture f = new Fixture(v1Account()))
 		{
-			f.sync.confirm();
-			assertFalse(f.sync.isActive());
+			assertTrue(f.sync.freeze());
+			assertFalse("frozen once", f.sync.freeze());
+			assertTrue(f.store.state().isMigrationConfirmed());
+			assertFalse("frozen isn't the user's confirmation", f.sync.isConfirmedByUser());
+			assertTrue(f.sync.isLinked());
 			String sha = f.sha();
 			f.store.append(Arrays.asList(trade("z", 400, true, 1, 10, f.clock.get()),
 				fill("z", 0, 400, true, 1, 10, f.clock.get())));
-			assertFalse(f.sync.flush());
-			assertEquals(sha, f.sha());
+			assertEquals("nothing writes it by itself", sha, f.sha());
+			assertTrue(f.sync.writeNow(false));
+			assertNotNull(find(readV1(f.root), "z"));
+			assertFalse("nothing new", f.sync.writeNow(false));
+			f.sync.confirm();
+			assertTrue(f.sync.isConfirmedByUser());
 		}
-		// a fresh session sees the confirmation
 	}
 
 	@Test
@@ -423,7 +433,7 @@ public class V1SyncTest
 		{
 			AccountStore s = p.account(HASH);
 			assertTrue(s.tryAcquireLease());
-			assertTrue(new V1Sync(s, f.root, RuneLiteAPI.GSON).flush());
+			assertTrue(new V1Sync(s, f.root, RuneLiteAPI.GSON).writeNow(false));
 			assertNotNull(find(readV1(f.root), "z"));
 		}
 	}
@@ -447,7 +457,7 @@ public class V1SyncTest
 				AccountStore s = p.account(Corpus.hashOf(account));
 				assertTrue(s.tryAcquireLease());
 				V1Sync sync = new V1Sync(s, root, RuneLiteAPI.GSON);
-				assertFalse(sync.flush());
+				assertFalse(sync.writeNow(false));
 			}
 			assertEquals(account, sha, V1Converter.sha256(root.joinSegment(account + ".json")));
 		}

@@ -269,7 +269,7 @@ public class MigrationWizardTest
 		w.open(FILE);
 		String t = all(w.texts());
 		assertTrue(t, t.contains("Couldn't finish"));
-		assertTrue(t, t.contains("Your stats stay on 1.x and nothing is lost"));
+		assertTrue(t, t.contains("Nothing is lost: your 1.x file is kept"));
 		assertTrue(t, t.contains("Retry") && t.contains("Copy details"));
 	}
 }

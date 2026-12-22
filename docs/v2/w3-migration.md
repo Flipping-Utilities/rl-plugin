@@ -39,14 +39,15 @@ on a copy of each file, then `StatsPanel.updateCumulativeDisplays`'s loop with t
 
 ## 2. How 2.0 runs inside the plugin
 
-One switch: **Classic sidebar** (Settings › Trade tab). Off (the default) runs 2.0; on runs exactly 1.x, and no 2.0
-code touches any file.
+2.0 always runs and records every account. The **Classic sidebar** switch (Settings › Trade tab) only changes the
+panel: it shows the 1.x files read-only, as of their last save (the 1.x code writes no account file, see "1.x
+retired" below).
 
 | piece | class | thread |
 |---|---|---|
 | lifecycle, hooks | `controller.V2Integration` | client thread (copies, queues, returns) |
 | runtime per history folder (regular / `hc`) | `v2.runtime.V2Runtime` | ledger thread (engine + every storage call), `flipping-migration` thread (conversions, previews) |
-| one upgraded account | `v2.runtime.AccountRuntime` (fill coalescer, v1 dual-write, writer lease) | ledger thread |
+| one upgraded account | `v2.runtime.AccountRuntime` (fill coalescer, v1 import and escape hatch, writer lease) | ledger thread |
 | sidebar history + edits | `v2.runtime.LedgerSidebarSource` (ledger for upgraded accounts, the 1.x adapter for the rest) | sidebar worker → ledger thread |
 | live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.runtime.LedgerLiveOverlay` on the W11 snapshot | snapshot adapter thread |
 | setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
@@ -58,9 +59,8 @@ Lifecycle: start after the 1.x data loads (and again on a history-folder switch,
 `onLogin(hash, name)` opens or upgrades the account; the GE slots are read 3 s later for `reconcileLogin` (skipped when
 every slot looks empty while trades are active); every screened 1.x offer goes to `observe` with the trade id 1.x gave
 it (offline offers span the last time the account was watched → login, and never start before the order was placed);
-fills are flushed every minute when due, the v1 file every 5 minutes, at the next minute after a trade finished and at
-logout, months sealed daily; while logged in, `lastSeenAt` is saved every minute (the bound for offline fills after an
-exit without logout).
+fills are flushed every minute when due, months sealed daily; while logged in, `lastSeenAt` is saved every minute (the
+bound for offline fills after an exit without logout). The v1 file is never written on a timer (frozen).
 
 **Stopping** never blocks a UI thread: `V2Integration.stopAsync` saves on its own thread, bounded
 (`V2Runtime.close(timeout)`); the client's exit waits for it (`ClientShutdown.waitFor`); a JVM shutdown hook does the
@@ -68,8 +68,8 @@ same if the plugin's shutdown never runs (removed by a normal close; a second cl
 the plugin still waits (bounded) so a re-enable never overlaps the old runtime.
 
 **Write failures** (review M5) are logged, counted in the self-check (`storage.write`, the storage `failed` counter)
-and shown in the sidebar ("Couldn't save"); the trade stays buffered and is retried. After 3 failures in a row the
-account goes back to 1.x (which saves its own copy, holding every offer of the session) and 2.0 retries in 5 minutes.
+and shown in the sidebar ("Couldn't save"); the trade stays buffered and is retried until it goes through (there is
+no fallback to 1.x any more).
 
 ### Several clients
 
@@ -78,29 +78,53 @@ follow the journals live; a choice made anywhere moves the writer role there fir
 [multi-client.md](multi-client.md). This replaces the per-account leases of review B1, which left followers' sidebars
 stale and refused their choices.
 
-### Who writes the v1 file
+### 1.x retired (WP1)
 
-Once an account is upgraded, **2.0 writes its `<rsn>.json` and 1.x never saves it** (`DataHandler.handOver`): 1.x's
-copy would drop what only 2.0 recorded (login reconciliation, edits), and a re-import would then journal those as
-deletions. 1.x keeps its loaded copy current from the same offers (the classic panels and the W11 replay read it), and
-2.0's writes copy in what only 1.x keeps (slot timers, session time, osrs.cloud sync marks).
+2.0 ships whole: 1.x's UI, storage and sync no longer record anything.
 
-- **Confirmed** ("Looks right"): the file is left as it is. "Keep it updated again" on the Data screen turns the
-  dual-write back on before a trip to 1.x. A Classic-mode or Plugin Hub client that saves it anyway is still imported
-  within 2 s.
-- **Other plugin versions on the profile** (the Plugin Hub release, Classic mode, an older 2.0 build): what each reads
-  and writes, the support matrix and what a re-import decides are in
-  [multi-client.md](multi-client.md#other-plugin-versions-on-the-profile).
-- **Classic sidebar mid-session**: offers pause, 2.0 writes and stops, the files it wrote are reloaded, then the
-  paused offers go through 1.x. Same for **Redo setup** (per account).
-- **Failed upgrade**: the file was never written by 2.0; 1.x saves its own copy as before.
+- **First start.** Every v1 file no account claims upgrades in the background without asking
+  (`V2Runtime.scanFiles` → upgrade queue), the logged-in account's first (`nextUpgrade`). The mode is
+  `MigrationPolicy.defaultMode`: recalculate when the history is small (under 2,000 orders) or the dry run's all-time
+  gap is under 10%, keep the past (hybrid) otherwise. A file without an account id waits for that account's login
+  (its numbers are computed already). The hardcore folder is its own runtime, started at the first hardcore login.
+- **Frozen v1 file.** The upgrade freezes the file (`V1Sync.freeze`: `migration.state = confirmed`, `frozenAt`): 2.0
+  never writes it on its own, and earlier 2.0 betas, which gate their dual-write on `state != confirmed`, stop
+  writing it too. Accounts an earlier beta upgraded are frozen at the first start of this build. What a 1.x client
+  (Plugin Hub release, an earlier beta's Classic mode) saves into the file is still imported within 2 s, and trades
+  missing from such a save are held, never deleted (see below). The first such import shows a one-time notice
+  (`Notice.Kind.ONE_X_SAVED`) offering the escape hatch.
+- **Escape hatch.** "Write my 2.0 trades into it" (Data screen, 1.x file card; the one-time notice) →
+  `V2Runtime.writeV1Copy(hash | null)` → `V1Sync.writeNow(createIfMissing)`: imports what 1.x saved first, then
+  writes 2.0's trades (creating the file for an account 2.0 started). Refused while another 2.0 client plays the
+  account, or a newer build writes it. The warning says to close old-version clients first: one still running keeps
+  its own copy and overwrites the file at its next save.
+- **Failed upgrade.** The account opens an empty history anyway (`failOpen`: state `failed`, the v1 link kept, no
+  catch-up), so its offers are recorded from now on. Retry rebuilds it from the file, carrying what it recorded.
+- **Brand-new accounts** (no v1 file): an empty history, confirmed at once (`openNew`, status key `#<hash>`).
+- **Offers while an account isn't open** (upgrading, rebuilding, a follower whose writer upgrades it, read-only in an
+  older build): kept in `accounts/.pending/<hash>/<clientId>.json` (`PreAccountStore`), recorded exactly once when
+  the account's player takes its lease (its own file is adopted, others' are claimed by a rename, folded, deleted). The
+  writer folds files a client left for an account nobody plays (`foldOthersWaiting`, every 2 s). A crash between
+  folding and deleting folds again: the coalescer's identity rules record nothing twice. Folders starting with `.`
+  are never accounts.
+- **Review and rebuild.** The banner's "Review…" (or the Data screen's) recomputes the wizard's numbers from the
+  frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
+  1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, the last one kept), the file converted again
+  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; an order the file
+  has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
+  sync section is kept, to be reconciled again. A rebuild interrupted by a crash is put back at the next start
+  (`recoverRebuilds`). Applying a review also confirms ("Looks right").
+- **1.x side.** `DataHandler` writes no account file (accountwide settings only); deletes and renames are in memory.
+  The Classic sidebar reads the files as 1.x last saved them (read-only, stale for upgraded accounts). The hand-back
+  paths (`giveBack`, `stopKeepingSession`, the Classic switch stopping 2.0) are gone.
+- **Renamed account** (same hash, new RSN): 2.0 moves the frozen file byte for byte and relinks
+  (`V2Runtime.renamed`). A rename 1.x made while 2.0 wasn't running is attached at start (the file records the account
+  id) or at login (`attachUnclaimed`, by name). A capitalisation-only change names one file on Windows/macOS: nothing
+  moves, the link follows the new name (`TradePersister.sameFile`).
+- **Other plugin versions on the profile**: [multi-client.md](multi-client.md#other-plugin-versions-on-the-profile).
 - **Trades 1.x removed** from the file (or an empty/older file): held, never deleted by the re-import; the sidebar
-  offers "Keep them" (written back) or "Review...": the held trades with the transactions they count in, deleted
-  trade by trade after a backup (review m3).
-- **Renamed account** (same hash, new RSN): 1.x renames its loaded copy only; 2.0 moves the file byte for byte and
-  relinks the dual-write. If the move fails, the old file stays 2.0's and 1.x saves its copy under the new name.
-  A capitalisation-only change names one file on Windows/macOS: nothing moves or is deleted, the link follows the
-  new name (`TradePersister.sameFile`).
+  offers "Keep them" or "Review...": the held trades with the transactions they count in, deleted trade by trade after
+  a backup (review m3).
 - **Trade ids across restarts**: 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded
   history holds it, which isn't true after a restart once the file stops being written. A snapshot with an unknown id
   that matches the order open in its slot (item, side, size, never less filled) continues that order, so its fills
@@ -117,16 +141,13 @@ All v1 files in the background, one at a time, with progress (offers converted /
 |---|---|
 | file without an account id | waits for that account's login (journals are keyed by account hash) |
 | under 2,000 orders | recalculated silently → What's new → banner "Profit is now locked per sale… All time X → Y · Looks right / Review…" |
-| 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise the **setup window**, and the account stays on 1.x until Apply |
-| broken file | "Couldn't finish. Your stats stay on v1 and nothing is lost" · Retry · Copy details |
+| 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Review…" opens the setup window later |
+| broken file | "Couldn't finish. Nothing is lost: your 1.x file is kept" · Retry · Copy details; the account records from an empty history meanwhile |
 
 Setup window: keep past (hybrid) / recalculate / start fresh, recommendation by gap; preview (All time, Last 90 days,
 Last 30 days, Flips; biggest changes; sales without a buy); carry-in with nothing ticked (untouched items go to
-Unresolved › Older than 2.0). Apply keeps the dual-write on until "Looks right". Offers that arrive during a
-conversion are held and replayed. Redo moves the journal to `<hash>.redo-<time>` (never deleted) and carries the
-user's own choices (non-migration decisions, policies; groups once they ship) into the next conversion. Redo is
-refused unless the v1 file holds everything the journal has (`V1Sync.isCurrent()`), and takes an automatic backup
-first.
+Unresolved › Older than 2.0). It opens from "Review…" on an upgraded account, and Apply rebuilds it (see "Review and
+rebuild" above). Offers that arrive during a conversion or rebuild wait in `.pending`.
 
 **Old stock at upgrade time** (W4, `OldStock`): with "Recalculate everything", the preview step has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
@@ -239,14 +260,14 @@ year" group (2.28T) and from every big row (the damaged Torva platebody row alon
 offer "Sold or used elsewhere: just close it" (bulk: "All sold or used elsewhere: just close").
 
 **Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
-first and shows what it holds before replacing the account (the old folder is kept aside, an automatic backup is
-taken, then the v1 file is re-imported and fully dual-written). Automatic backups (`accounts/.backups/`, last 5 per
-reason): the v1 file before its upgrade, before Redo, a restore, and applying deletions. "Export first…" before a
-delete saves a full backup (the 2.0 backup, or a copy of the 1.x file for an account still on 1.x).
+first and shows what it holds before replacing the account (the old folder is kept aside and an automatic backup is
+taken; the frozen v1 file isn't imported again, so trades made after the backup stay in the folder kept aside).
+Automatic backups (`accounts/.backups/`, last 5 per reason): the v1 file before its upgrade, before a rebuild, a
+restore, and applying deletions. "Export first…" before a delete saves a full backup.
 
-**osrs.cloud trade sync (1.x protocol)**: pulls stop before trades of an account whose file 2.0 writes, without moving
-the cursor (1.x's copy of it is never saved, so they'd be lost; review M12). They arrive once that account is back
-with 1.x, or when sync v2 takes pulled trades.
+**osrs.cloud trade sync (1.x protocol)**: pulls stop before trades of every account (`OsrsCloudHandler.ownedBy2` is
+always true: 1.x's copy is never saved, so they'd be lost; review M12), without moving the cursor. They arrive when
+sync v2 takes pulled trades.
 
 2.1 auto-switch: `Host.autoSwitch()` upgrades every account in hybrid without the window. Off.
 
@@ -279,16 +300,20 @@ the checkout, which is the case in CI.
 | Fuzz: 24 generated 1.x files (duplicates, partial offers, cancels, recipe flips, stale data) × 3 modes, same invariants | `MigrationCorpusTest.fuzzFilesEveryMode` | pass |
 | 1.x baseline = the released Stats header (Novitas 25,542,626,410; TakinaInoue 1,621,772,465; A big flip 594,710,597; Pak hem 0) | `V1BaselineCorpusTest` | pass |
 | Small account: no wizard, then What's new, then the banner | `V2RuntimeTest.smallAccountUpgradesWithoutTheWizard`, client | pass |
-| Large account: wizard, stays on 1.x until Apply | `V2RuntimeTest.largeGapGetsTheWizardAndStaysOnV1UntilApply`, `MigrationWizardTest`, client | pass |
-| Live offers reach the journal and the v1 file, round trip to 1.x and back | `V2RuntimeTest.liveOffersReachTheJournalAndTheV1FileAndSurviveARoundTrip` | pass |
-| Confirm ends the dual-write; Redo returns the file | `confirmEndsDualWrite`, `theDataScreenFollowsTheUpgradeAndRedoGivesTheFileBack` | pass |
+| Large account with a large gap: kept (hybrid) without asking; its review rebuilds it | `V2RuntimeTest.largeGapUpgradesKeepingThePastAndItsReviewRebuildsIt`, `MigrationWizardTest` | pass |
+| Live offers reach the journal; the v1 file only through the escape hatch; round trip to 1.x and back | `V2RuntimeTest.liveOffersReachTheJournalAndTheEscapeHatchAndSurviveARoundTrip`, `EscapeHatchRoundTripTest` | pass |
+| WP1 first start: every file, the logged-in one first; no-id files wait for login; failed → empty history, Retry rebuilds; earlier betas' accounts frozen; hardcore untouched; review rebuilds | `FirstStartUpgradeTest` | pass |
+| WP1 offers while an account isn't open (upgrade, follower, rebuild), folded once even twice over | `OffersDuringUpgradeTest` | pass |
+| WP1 rebuild carries 2.0's facts and choices, idempotent across rebuilds | `RebuildCarriesFactsTest` | pass |
+| WP1 a 2.0 client next to the Plugin Hub release; renames 1.x made while 2.0 was away | `OneClientIsOneXTest`, `RenamedWhileAwayTest` | pass |
+| No v1 file write outside the escape hatch (every multi-client test) | `MultiClientFixture.assertV1FilesUntouched` | pass |
 | Broken file: nothing touched, Retry works | `brokenFileFailsWithoutTouchingAnythingAndRetryWorks`, client | pass |
-| v1 file ownership: hand over, give back, rename | `DataHandlerOwnershipTest` (6) | pass |
+| 1.x writes no account file; rename and delete in memory | `DataHandlerOwnershipTest`, `DataHandlerSaveTest` | pass |
 | Restart: an open order under a new id isn't counted twice | `anOpenOrderSeenUnderANewIdAfterARestartIsNotCountedTwice` | pass |
 | Unresolved: an upgrade puts its backlog in "Older than 2.0" (Pak hem: inbox 0, older 8); no suggestions or chat hint once 2.0 stops | `UnresolvedWiringTest` | pass |
 | Memory: Novitas under `-Xmx384m`, retained after open | `MigrationMemoryTest` | 29.4 MB recalc, 15.6 MB hybrid |
 | Memory, whole path (upgrade, login, W4 first pass, sidebar), Novitas under `-Xmx384m` | `IntegratedMemoryTest` | 49.7 MB recalc (ceiling 55), 27.1 MB hybrid (budget 30; 30.2 MB once under a parallel full suite) |
-| Threads: Novitas from start through wizard, Apply, conversion, login and 300 observe rounds | `ThreadBudgetTest` | see below |
+| Threads: Novitas from start through the automatic upgrade, login, Review, the setup window, Apply (a rebuild) and 300 observe rounds | `ThreadBudgetTest` | see below |
 
 `ThreadBudgetTest`, Novitas hybrid, measured with no client running:
 
@@ -321,7 +346,7 @@ reopened the journals without converting again. Screenshots are in [`renders/w3/
 
 ## 6. Wired vs stubbed
 
-Wired, all behind the Classic sidebar switch:
+Wired (2.0 always runs; the Classic sidebar switch only changes the panel):
 
 - the ledger lifecycle and the GE pipeline (observe, login reconcile, flushes, sealing);
 - `CatalogRecipes` for the engine;
@@ -347,10 +372,10 @@ Stubbed or off:
 Each change is minimal and has a test:
 
 - **1.x core:**
-  - `DataHandler`: `handOver` / `giveBack`, so 2.0 owns an upgraded account's file. Renames follow it.
+  - `DataHandler`: writes no account file (WP1; was `handOver` / `giveBack`). Renames and deletes are in memory.
   - `FlippingPlugin`: lifecycle hooks; self-check storage counters.
   - `NewOfferEventPipelineHandler`: screened offers go to 2.0 with their 1.x trade id.
-  - `OsrsCloudHandler`: sync marks for 2.0's writes.
+  - `OsrsCloudHandler`: every account is 2.0's (`ownedBy2`), so 1.x sync pulls never land in a file.
   - `FlippingConfig`: hidden `syncV2`.
 - **Sidebar and live (`SidebarV2`, `LiveLoop`, `V1Sync`):** runtime sources, the Unresolved wiring, the missing-buy hint, the V1Sync overlay and relink.
 - **W5 1.x adapter (`V1SidebarSource`):** a watchlist item without a known limit shows no limit, not 0.
@@ -360,7 +385,8 @@ Each change is minimal and has a test:
   - `submit` / `onLedgerThread`, merged with W4's `answers()`;
   - a converted journal's first derivation is logged at debug, not as a repair;
   - `itemHistory` stamps the account on converted lines that have none (`withAccount`), so W4 sees them as legacy.
-- **W9 (`DataModel` / `DataScreen`):** upgrade and Redo rows.
+- **W9 (`DataModel` / `DataScreen`):** upgrade row with "Looks right" / "Review…"; the 1.x file card (frozen, escape
+  hatch).
 - **Wizard UI (`MigrationWizard`):** test hooks; carry-in paged 20 at a time.
 - **Shared UI (`StackedBars`):** month tooltip for monthly bars.
 - **Build (`build.gradle`):** `-PrlHome` for a throwaway client home.
@@ -384,7 +410,9 @@ Each change is minimal and has a test:
 
 **Migration product decisions:**
 
-- **Apply keeps the dual-write on** until "Looks right". Should an untouched hybrid confirm itself after N days?
+- **Recommended mode** (WP1): upgrades pick hybrid for a large history with a gap of 10% or more, but the setup
+  window's own recommendation (`MigrationWizard.recommendRecalc`) still suggests recalculating for a large gap. Align
+  the two (WP2).
 - **Hybrid cutover** is the upgrade time (`acct.fz`). Recipe decisions the engine refuses are counted (`skippedChoices`) but not
   shown.
 - **Novitas recalc gap** (resolved, [recalc-gap.md](recalc-gap.md)): recalc gave 4.08B all time against v1's 25.5B
@@ -400,6 +428,6 @@ Each change is minimal and has a test:
 - A rename while the file is locked by another client. Several clients are tested in one JVM (`TwoClientsTest`,
   `TenClientsTest`), not across machines.
 - Slot timers persist only when they change.
-- `deleteAccount` on an account 2.0 owns.
+- Deleting an account from the Classic panel only drops 1.x's in-memory copy; 2.0's history stays.
 - `build.lock` files are left in `accounts/`.
 

@@ -33,6 +33,7 @@ import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.V1Files;
+import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import java.io.IOException;
@@ -60,26 +61,32 @@ import net.runelite.client.util.Filepath;
 
 /**
  * 2.0 running over one game root (the plugin folder, or its hardcore folder): the profile's journals, the ledger
- * engine on its own thread, one {@link AccountRuntime} per upgraded account, and the upgrade of every v1 file.
+ * engine on its own thread, one {@link AccountRuntime} per account, and the upgrade of every v1 file.
  * <p>
  * <b>Threads.</b> Every storage and engine call runs on the ledger thread ({@link LedgerEngine#submit}); conversions
  * and previews run on a separate migration thread (they only touch folders the engine doesn't know yet). Public
  * methods are safe from the client thread and the EDT: they copy their arguments and return at once.
  * <p>
- * <b>v1 files.</b> An upgraded account's v1 file is written by 2.0 alone ({@link Host#handOver}): dual-written until
- * the user confirms the upgrade, then left as it is. Classic mode or a failed upgrade give it back to 1.x.
+ * <b>2.0 owns every account.</b> No 1.x layer writes a v1 file any more. A v1 file is frozen at its upgrade: what a
+ * 1.x client (the Plugin Hub release, another profile client) saves into it is imported within 2 s, and 2.0 writes it
+ * only on request ({@link #writeV1Copy}, the escape hatch for going back to 1.x).
  * <p>
  * <b>Several clients</b> on one profile (docs/v2/multi-client.md): one client, the <i>writer</i>, holds
- * {@code accounts/primary.lock} and writes every journal, derived state and v1 file. Every client records the account
- * logged in there into that account's inbox (player lease); the writer journals inboxes within a second. The other
- * clients follow the journals read-only, so every sidebar is live. A choice made in any client makes that client the
- * writer first (the writer lets go when asked).
+ * {@code accounts/primary.lock} and writes every journal and derived state. Every client records the account logged
+ * in there into that account's inbox (player lease); the writer journals inboxes within a second. The other clients
+ * follow the journals read-only, so every sidebar is live. A choice made in any client makes that client the writer
+ * first (the writer lets go when asked).
  * <p>
- * <b>Upgrade</b> (all v1 files, one after the other, in the background): a file whose account id is known converts
- * at once; others wait for that account's login (the journal is keyed by the account hash). Small histories (under
- * {@link MigrationPolicy#ORDERS} orders) are recalculated silently; larger ones are recalculated on a throwaway copy
- * first: a v1/v2 gap under {@link MigrationPolicy#GAP} keeps the recalculation, a larger one opens the wizard and the
- * account stays on 1.x until the user applies a choice. Failures leave the account on 1.x ("Couldn't finish").
+ * <b>Upgrade</b> (all v1 files, the logged-in account's first, in the background): a file whose account id is known
+ * converts at once; others wait for that account's login (the journal is keyed by the account hash). Small histories
+ * (under {@link MigrationPolicy#ORDERS} orders) are recalculated; larger ones are recalculated on a throwaway copy first
+ * and upgrade in the recommended mode ({@link MigrationPolicy#defaultMode}). "Review…" ({@link #review}) shows the
+ * choices again and {@link #rebuild}s the account, keeping what was recorded since. A conversion that fails opens an
+ * empty journal (state failed, v1 link kept) so offers still record; Retry rebuilds it.
+ * <p>
+ * <b>No offer is dropped</b>: offers of an account this client hasn't opened (converting, rebuilt, followed before the
+ * writer upgraded it, written by a newer build) wait on disk in {@code accounts/.pending/<hash>/} ({@link PreAccountStore})
+ * and are recorded once when the account opens.
  */
 @Slf4j
 public final class V2Runtime implements AutoCloseable
@@ -95,43 +102,12 @@ public final class V2Runtime implements AutoCloseable
 
 		Filepath gameRoot();
 
-		/** 1.x saves what it holds for this account now, then stops writing its v1 file. Blocking. */
-		void handOver(String displayName) throws IOException;
-
 		/**
-		 * 1.x writes the v1 file again. {@code reload}: 2.0 wrote the newest version (dual-write), so 1.x reads it
-		 * back first; otherwise (a failed upgrade) 1.x's own copy is the newest and it saves it.
-		 */
-		void giveBack(String displayName, boolean reload);
-
-		/** Before 2.0 rewrites a v1 file: the 1.x folder watcher must not reload it. */
-		void beforeV1Write(String displayName);
-
-		/**
-		 * GE offers wait in the plugin, seen by neither 1.x nor 2.0, until {@link #resumeOffers} or a
-		 * {@link #giveBack} with reload (another client moves the folder of the account logged in here).
-		 */
-		default void pauseOffers()
-		{
-		}
-
-		/** The paused offers go through 1.x and 2.0, oldest first. */
-		default void resumeOffers()
-		{
-		}
-
-		/**
-		 * Before 2.0 writes an account's v1 file: copies what only the running 1.x keeps (slot timers, session time,
-		 * osrs.cloud sync marks) into {@code target}. Ledger thread.
+		 * Before the escape hatch writes an account's v1 file: copies what only the running 1.x layer keeps (slot timers,
+		 * session time, osrs.cloud sync marks) into {@code target}. Ledger thread.
 		 */
 		default void v1Fields(String displayName, com.flippingutilities.model.AccountData target)
 		{
-		}
-
-		/** 2.1 auto-switch: every account upgrades in hybrid mode without the wizard. Off in 2.0. */
-		default boolean autoSwitch()
-		{
-			return false;
 		}
 
 		/** The recipe catalog in use (the wizard keeps old recipe parts for Unresolved's recipe guesses), or null. */
@@ -163,8 +139,6 @@ public final class V2Runtime implements AutoCloseable
 	public static final long PRIMARY_REQUEST_TTL_MS = 15_000;
 	/** How long a choice waits for this client to become the writer before it fails ("try again"). */
 	public static final long PROMOTE_WAIT_MS = 10_000;
-	/** After writes kept failing, how long the account stays with 1.x before 2.0 tries again (review M5). */
-	public static final long DEGRADED_RETRY_MS = 5 * 60_000;
 	/** How long the exit paths (client shutdown, JVM shutdown hook) wait for the final save. */
 	public static final long EXIT_TIMEOUT_MS = 20_000;
 	/** Byte 0 of this file in {@code accounts/}: the profile's writer. */
@@ -178,7 +152,7 @@ public final class V2Runtime implements AutoCloseable
 	/** A player waiting this long for the account's player lease shows a notice. */
 	static final long PLAYER_WAIT_NOTICE_MS = 10_000;
 	/**
-	 * The writer is about to move an account's folder (Redo setup, Restore): {@code <hash> <client id> <time>}. The
+	 * The writer is about to move an account's folder (rebuild, Restore): {@code <hash> <client id> <time>}. The
 	 * other clients close that account at their next tick, so Windows lets the folder move (review N1, N2).
 	 */
 	static final String FOLDER_OP = "folder-op";
@@ -186,26 +160,33 @@ public final class V2Runtime implements AutoCloseable
 	static final long FOLDER_OP_TTL_MS = 60_000;
 	/** How long the writer gives the other clients to close the account before it moves the folder. */
 	static final long FOLDER_OP_WAIT_MS = 1_500;
-	public static final long V1_WRITE_MS = 5 * 60_000;
-	/**
-	 * How late after its 2.0 player left an account's v1 file may still be written. The writer checks every fast tick,
-	 * so it normally writes within one; later, a 1.x client may have logged the account in and recorded offers it
-	 * hasn't saved, which a write would make it drop (1.x reloads a file another client wrote). Logging an account in
-	 * takes longer than this.
-	 */
-	public static final long V1_AFTER_PLAYER_MS = 1_000;
+	/** How often the writer lists the game root for v1 files a 1.x client created or renamed meanwhile. */
+	static final long FILE_SCAN_MS = 60_000;
 	public static final long SEAL_MS = 24 * 3600_000L;
 	/** Sealing per tick (at least one month); what is left waits for the next tick. */
 	static final long SEAL_BUDGET_NANOS = 50_000_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
 	static final String PREVIEW_DIR = ".preview";
 	static final String MERGE_DIR = ".merge";
+	/**
+	 * Migration state of an account whose conversion failed, as the first WP1 builds wrote it. Now the state is
+	 * {@code confirmed} (frozen) with {@link #UPGRADE_FAILED}: older betas stop writing a v1 file only when the state is
+	 * {@code confirmed}, and a failed account's file is frozen too. An empty journal records its offers until Retry.
+	 */
+	public static final String MIGRATION_FAILED = "failed";
+	/** {@code migration} key: the conversion failed (see {@link #MIGRATION_FAILED}). */
+	public static final String UPGRADE_FAILED = "upgradeFailed";
+	/** {@code v1} keys of the one-time notice "1.x used this file" (when a 1.x save was imported; when dismissed). */
+	static final String ONE_X_SAVED = "oneXSavedAt";
+	static final String ONE_X_NOTICE_DONE = "oneXNoticeDone";
+	/** Status key of an account without a v1 file (2.0 only): statuses are keyed by v1 file name otherwise. */
+	static final String NO_FILE = "#";
 	/** Self-check names (W10): observe latency on the ledger thread, v1 baseline, conversion, upgrade outcome. */
 	public static final String M_OBSERVE = "ledger.observe";
 	public static final String M_BASELINE = "migration.baseline";
 	public static final String M_CONVERT = "migration.convert";
 	public static final String M_UPGRADED = "migration.upgraded";
-	/** A live write (fills, the v1 file, account state) failed / the start-of-session 1.x import failed. */
+	/** A live write (fills, account state) failed / the import of a 1.x save failed. */
 	public static final String M_WRITE = "storage.write";
 	public static final String M_CATCH_UP = "migration.catchUp";
 
@@ -220,23 +201,35 @@ public final class V2Runtime implements AutoCloseable
 	private final Map<String, AccountRuntime> accounts = new LinkedHashMap<>();
 	/** Upgrade state per v1 file name (read by the UI from any thread). */
 	private final Map<String, MigrationStatus> statuses = new ConcurrentHashMap<>();
-	/** Offers of accounts whose conversion is running (replayed into the coalescer afterwards). Ledger thread. */
+	/** Offers parked while sync v2 settles their account in slices (replayed by {@link LedgerEngine#onSettled}). Ledger thread. */
 	private final Map<String, List<Object[]>> held = new HashMap<>();
-	/** Accounts converting now (written by the migration thread, read by the ledger thread). */
+	/**
+	 * Accounts converting or rebuilt now (written by the migration and ledger threads, read by the ledger thread): their
+	 * offers wait in {@link #pre}.
+	 */
 	private final java.util.Set<String> converting = ConcurrentHashMap.newKeySet();
 	/** Files without an account id, waiting for a login: display name (lower case) → file. */
 	private final Map<String, String> waiting = new ConcurrentHashMap<>();
 	private final Map<String, Migrator.Baseline> baselines = new ConcurrentHashMap<>();
+	/** Files queued for their upgrade; the logged-in account's goes first ({@link #nextUpgrade}). */
+	private final java.util.LinkedHashSet<String> upgradeQueue = new java.util.LinkedHashSet<>();
+	/** Why an upgrade failed (shown with "Copy details"), by v1 file. */
+	private final Map<String, String[]> failures = new ConcurrentHashMap<>();
+	/** Files attached to an open account this session (a copy 1.x saved under another name): not upgraded again. */
+	private final java.util.Set<String> attached = ConcurrentHashMap.newKeySet();
 	private final AtomicLong version = new AtomicLong();
 	private final CompletableFuture<Void> ready = new CompletableFuture<>();
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile String loggedIn;
+	private volatile String loggedInName;
 	private volatile boolean closed;
 	private ScheduledFuture<?> tick;
 	private ScheduledFuture<?> fastTick;
 	private Thread exitHook;
 	/** This client's id in the profile (pending snapshots, requests to become the writer, logins). */
 	private final String clientId;
+	/** Offers of accounts not open here, on disk until the account opens ({@code accounts/.pending}). Ledger thread. */
+	private final PreAccountStore pre;
 	/** {@code accounts/primary.lock}: byte 0 held = this client writes the profile. */
 	private AccountLock primaryLock;
 	/** This client is the profile's writer. Written on the ledger thread. */
@@ -253,13 +246,12 @@ public final class V2Runtime implements AutoCloseable
 	private long lastProfileSize = -1;
 	private long lastClientsScan;
 	private long lastV1Check;
+	private long lastFileScan;
 	/** Times this client became the writer / let it go (status, tests). */
 	private final AtomicLong promotions = new AtomicLong();
 	private final AtomicLong demotions = new AtomicLong();
 	/** Accounts closed here while the writer moves their folder (value: the closed runtime). Ledger thread. */
 	private final Map<String, AccountRuntime> suspended = new HashMap<>();
-	/** This client's offers wait in the plugin while the account logged in here is suspended ({@link Host#pauseOffers}). */
-	private boolean offersPaused;
 	/** What the user should know about each account's storage (ledger thread writes, any thread reads). */
 	private final Map<String, Notice> notices = new ConcurrentHashMap<>();
 
@@ -274,15 +266,20 @@ public final class V2Runtime implements AutoCloseable
 			 * made here wait (on disk too) and are recorded as soon as it lets go.
 			 */
 			FOLLOWER,
-			/** Writes failed: buffered in memory; after a few failures the account goes back to 1.x for a while. */
+			/** Writes failed: kept in memory (and on disk when it can) and retried until they go through. */
 			WRITE_FAILING,
 			/** 1.x removed trades from the v1 file: held until the user applies or keeps them. */
 			DELETIONS_PENDING,
 			/**
 			 * A newer version of the plugin wrote this account (another RuneLite client on the profile runs it): this
-			 * build only shows it. 1.x records it here and saves its v1 file, which the newer version imports.
+			 * build only shows it. Its offers wait in {@code accounts/.pending} for the newer version.
 			 */
-			NEWER_VERSION
+			NEWER_VERSION,
+			/**
+			 * Once: a 1.x client saved the account's v1 file and 2.0 imported it. "Write 2.0's trades into it?" (the
+			 * escape hatch), or dismiss.
+			 */
+			ONE_X_SAVED
 		}
 
 		String accountHash;
@@ -290,7 +287,7 @@ public final class V2Runtime implements AutoCloseable
 		Kind kind;
 		/** FOLLOWER: offers waiting; WRITE_FAILING: failures in a row; DELETIONS_PENDING: trades. */
 		long count;
-		/** WRITE_FAILING: the last error. */
+		/** WRITE_FAILING: the last error; DELETIONS_PENDING and ONE_X_SAVED: the file name. */
 		String detail;
 	}
 	private long lastSeal;
@@ -317,6 +314,7 @@ public final class V2Runtime implements AutoCloseable
 		});
 		this.clientId = Long.toString(System.currentTimeMillis(), 36) + "-"
 			+ Integer.toString(java.util.concurrent.ThreadLocalRandom.current().nextInt(1 << 30), 36);
+		this.pre = new PreAccountStore(profile.accountsDir(), clientId, options);
 		engine.setWriteGate(this::acquirePrimary);
 		engine.addListener(s ->
 		{
@@ -332,7 +330,10 @@ public final class V2Runtime implements AutoCloseable
 
 	// ================================================================== lifecycle
 
-	/** Opens every upgraded account, then queues the upgrade of the other v1 files. Returns at once. */
+	/**
+	 * Opens every account (the writer freezes their v1 files and imports what 1.x saved meanwhile), then queues the
+	 * upgrade of the other v1 files. Returns at once.
+	 */
 	public CompletableFuture<Void> start()
 	{
 		engine.submit(() ->
@@ -351,6 +352,7 @@ public final class V2Runtime implements AutoCloseable
 				// an interrupted folder swap is put back first (recheck N3); only the writer may: in another client it
 				// could be the writer's own swap in progress
 				com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
+				recoverRebuilds();
 			}
 			for (String hash : profile.accounts())
 			{
@@ -375,12 +377,10 @@ public final class V2Runtime implements AutoCloseable
 					continue;
 				}
 				accounts.put(hash, a);
-				// every client's 1.x leaves an upgraded account's file to the writer (1.x saves what it holds first,
-				// then the writer's re-import reads exactly that: runtime review #11)
-				handOver(a);
 				if (primary)
 				{
 					a.takeWriterLease();
+					freeze(a);
 					catchUpLogged(a);
 				}
 				else
@@ -418,7 +418,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (e != null)
 			{
-				log.warn("2.0 couldn't start; 1.x keeps running", e);
+				log.warn("2.0 couldn't start", e);
 				ready.completeExceptionally(e);
 			}
 			else
@@ -434,7 +434,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * Fallback for an exit that skips the plugin's shutdown (the client process told to stop): a JVM shutdown hook
-	 * that saves fills and v1 files, bounded by {@link #EXIT_TIMEOUT_MS}. Removed by {@link #close}.
+	 * that saves fills, bounded by {@link #EXIT_TIMEOUT_MS}. Removed by {@link #close}.
 	 */
 	public void installExitHook()
 	{
@@ -463,41 +463,79 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	private void handOver(AccountRuntime a) throws IOException
+	/**
+	 * The v1 file is frozen (writer, when it opens an account): an account an older 2.0 build upgraded without a
+	 * confirmation gets the {@code confirmed} state, which those builds read as "stop dual-writing", so they stop too
+	 * when they run on the same profile. The user's "Looks right" is recorded apart ({@link V1Sync#isConfirmedByUser}).
+	 */
+	private void freeze(AccountRuntime a)
 	{
-		// an account a newer build wrote stays with 1.x here: 2.0 can't record it (docs/v2/multi-client.md)
-		if (a.v1Name != null && !a.handedOver && !a.store.isReadOnly())
+		if (!a.store.holdsLease() || a.store.isReadOnly() || !a.v1.isLinked())
 		{
-			host.handOver(a.v1Name);
-			a.handedOver = true;
+			return;
 		}
-	}
-
-	/** 1.x writes the account's v1 file again ({@code reload}: 2.0 wrote the newest version). */
-	private void giveBack(AccountRuntime a, boolean reload)
-	{
-		if (a.handedOver && a.v1Name != null)
+		try
 		{
-			a.handedOver = false;
-			host.giveBack(a.v1Name, reload);
+			if (a.failed())
+			{
+				// frozen too (an older beta writing as the writer would dual-write it otherwise); still failed
+				a.store.state().section("migration").addProperty(UPGRADE_FAILED, true);
+			}
+			if (a.v1.freeze())
+			{
+				log.info("account {}: its 1.x file {} is frozen; 2.0 writes it only on request", a.hash, a.v1.fileName());
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't record that its 1.x file is frozen (tried again at the next start)", a.hash, e);
 		}
 	}
 
 	/**
 	 * A catch-up that fails (an unreadable v1 file) doesn't keep the account from recording live trades: the journal
-	 * still takes them, the failure is logged and counted.
+	 * still takes them, the failure is logged and counted, and the file as it is now counts as read (a player waits
+	 * for the import of a changed file: a broken one mustn't keep it waiting).
 	 */
 	private void catchUpLogged(AccountRuntime a)
 	{
 		try
 		{
-			a.catchUp();
+			oneXSaved(a, a.catchUp());
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("account {}: couldn't import 1.x changes ({}); live trades are still recorded", a.hash, a.v1.fileName(), e);
 			host.metrics().invariant(M_CATCH_UP, false);
+			try
+			{
+				a.v1.markSeen();
+			}
+			catch (IOException | RuntimeException x)
+			{
+				log.debug("couldn't note {} as seen", a.v1.fileName(), x);
+			}
 		}
+	}
+
+	/**
+	 * A 1.x save was imported: the first time it brought something, the sidebar asks once whether to write 2.0's trades
+	 * into the file (the user may be going back to 1.x).
+	 */
+	private void oneXSaved(AccountRuntime a, com.flippingutilities.v2.storage.v1.ConversionReport r) throws IOException
+	{
+		if (r == null || r.newTrades + r.filledMore + r.userEdits + r.stateChanges + r.deletionsHeld == 0)
+		{
+			return;
+		}
+		JsonObject v1 = a.store.state().v1();
+		if (v1 == null || v1.has(ONE_X_NOTICE_DONE) || v1.has(ONE_X_SAVED))
+		{
+			return;
+		}
+		v1.addProperty(ONE_X_SAVED, options.now());
+		a.store.saveState();
+		log.info("account {}: a 1.x client saved {}; offering to write 2.0's trades into it", a.hash, a.v1.fileName());
 	}
 
 	// ================================================================== several clients (docs/v2/multi-client.md)
@@ -555,6 +593,12 @@ public final class V2Runtime implements AutoCloseable
 		{
 			fastQueued.set(false); // stopping
 		}
+	}
+
+	/** Test hook: the migration thread (upgrades, reviews, rebuilds) runs nothing else until {@code gate} completes. */
+	void holdMigrationForTest(CompletableFuture<?> gate)
+	{
+		migrationThread.execute(gate::join);
 	}
 
 	/** Test hook: this client asks to write, as a choice made here does. */
@@ -629,9 +673,65 @@ public final class V2Runtime implements AutoCloseable
 		}
 		checkNewer();
 		playerWork();
+		foldWaiting();
 		if (primary && seqDirty)
 		{
 			bumpSeq();
+		}
+	}
+
+	/**
+	 * Offers this client kept for accounts it hadn't opened ({@link PreAccountStore}) are recorded once the account is
+	 * open here: by its player when it is the account logged in here, otherwise by a short session that takes the
+	 * account's player lease, records them and lets go (when another client plays the account, they go to that
+	 * account's pending file, which that player folds). Ledger thread, every fast tick (nothing to do: one empty map).
+	 */
+	private void foldWaiting()
+	{
+		for (String hash : pre.hashes())
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null || converting.contains(hash) || suspended.containsKey(hash) || a.store.isReadOnly())
+			{
+				continue;
+			}
+			if (hash.equals(loggedIn))
+			{
+				if (a.player == null)
+				{
+					startPlaying(a, options.now());
+				}
+				else
+				{
+					adoptWaiting(a);
+					if (!a.player.leased)
+					{
+						tryLeasePlayer(a);
+					}
+				}
+				continue;
+			}
+			if (a.player != null)
+			{
+				continue;
+			}
+			// not played here: record them under the player lease for a moment
+			a.play(clientId, options.now()).foldOnly = true;
+			adoptWaiting(a);
+			tryLeasePlayer(a);
+			stopPlaying(a, options.now());
+		}
+	}
+
+	/** This client's offers kept before the account opened go to its player (saved there first, then dropped here). */
+	private void adoptWaiting(AccountRuntime a)
+	{
+		PreAccountStore.Waiting w = a.player == null ? null : pre.take(a.hash);
+		if (w != null)
+		{
+			a.player.adopt(w);
+			pre.forget(a.hash);
+			log.info("account {}: {} offers seen before it opened here are recorded now", a.hash, w.snapshots.size());
 		}
 	}
 
@@ -661,9 +761,9 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * An account a newer build wrote (read-only here, now or since it opened) goes back to this client's 1.x: 2.0 stops
-	 * recording it (what it recorded already is in the inbox, which a newer writer journals), 1.x reloads its v1 file
-	 * and saves it, and the newer build imports that. Ledger thread.
+	 * An account a newer build wrote (read-only here, now or since it opened): 2.0 stops recording it here (what it
+	 * recorded already is in the inbox, which a newer writer journals); its later offers wait in {@code .pending} for
+	 * the newer build. Ledger thread.
 	 */
 	private void checkNewer()
 	{
@@ -674,12 +774,12 @@ public final class V2Runtime implements AutoCloseable
 				continue;
 			}
 			a.newerHandled = true;
-			log.warn("account {}: a newer version of the plugin wrote it; this one only shows it and 1.x records it", a.hash);
+			log.warn("account {}: a newer version of the plugin wrote it; this one only shows it and its offers wait for "
+				+ "the newer version", a.hash);
 			if (a.player != null)
 			{
 				stopPlaying(a, options.now());
 			}
-			giveBack(a, true);
 			notice(a);
 		}
 	}
@@ -689,108 +789,49 @@ public final class V2Runtime implements AutoCloseable
 	private void writerWork(long wall)
 	{
 		consumeInboxes();
-		// 1.x of a client in Classic mode, an older plugin, or a player's hand-over just saved a v1 file: import it now
-		// (a player waits for this before recording, see AccountRuntime.v1Settled)
+		// a 1.x client (the Plugin Hub release, Classic mode of an older build) just saved a v1 file: import it now (a
+		// player waits for this before recording, see AccountRuntime.v1Settled)
 		boolean v1Check = wall - lastV1Check >= 2_000;
 		if (v1Check)
 		{
 			lastV1Check = wall;
-		}
-		for (AccountRuntime a : new ArrayList<>(accounts.values()))
-		{
-			if (!a.store.holdsLease() || a.store.isReadOnly())
+			for (AccountRuntime a : new ArrayList<>(accounts.values()))
 			{
-				continue;
-			}
-			if (v1Check)
-			{
-				if (!a.v1Settled())
+				if (a.store.holdsLease() && !a.store.isReadOnly() && !a.v1Settled())
 				{
-					// a confirmed account too: 2.0 doesn't write its file any more, but a Classic or 1.x client may
-					try
-					{
-						a.catchUp();
-						if (a.v1.isActive() && (a.v1.writeBackDue() || a.v1Owed))
-						{
-							// trades an older 1.x copy lacked, and lines a write had to skip, go in now, while the 1.x
-							// client that saved it reloads anyway (later, it may have recorded more it hasn't saved: a
-							// reload would drop that)
-							writeV1Now(a);
-						}
-						notice(a);
-						bumpSeq(); // a player waiting for the import sees it now
-					}
-					catch (IOException | RuntimeException e)
-					{
-						log.warn("account {}: couldn't import 1.x changes ({})", a.hash, a.v1.fileName(), e);
-						host.metrics().invariant(M_CATCH_UP, false);
-						if (!a.v1.isActive())
-						{
-							// a confirmed account's file is only a copy: a broken one mustn't keep its player waiting
-							try
-							{
-								a.v1.markSeen();
-							}
-							catch (IOException | RuntimeException x)
-							{
-								log.debug("couldn't note {} as seen", a.v1.fileName(), x);
-							}
-						}
-					}
+					catchUpLogged(a);
+					notice(a);
+					bumpSeq(); // a player waiting for the import sees it now
 				}
-			}
-			if (!a.v1.isActive())
-			{
-				continue;
-			}
-			if (a.v1AfterPlayer && a.store.playerFree())
-			{
-				// the account's 2.0 player logged out or closed: its trades reach the v1 file now, before a Classic or
-				// 1.x client can log the account in (a write while it plays would make it reload and drop what it
-				// hasn't saved yet). Learnt too late (this client's or the player's ledger thread was busy), the write
-				// waits for a moment no 1.x client can be playing it
-				long now = options.now();
-				if (a.v1WriteSafe(now))
-				{
-					writeV1Now(a);
-				}
-				else
-				{
-					a.v1AfterPlayer = false;
-					a.v1Owed = true;
-					log.info("account {}: its 2.0 player left {} ms ago, a 1.x client may play it now: {} is written at its"
-						+ " next 1.x save or 2.0 session", a.hash, now - a.offlineSince(), a.v1.fileName());
-				}
-			}
-			else if (a.v1Owed && !a.store.playerFree())
-			{
-				// played in 2.0 (so not in 1.x): what a write had to skip goes in now
-				writeV1Now(a);
 			}
 		}
 		if (wall - lastClientsScan >= 2_000)
 		{
 			lastClientsScan = wall;
 			scanClientLogins();
+			foldOthersWaiting();
 		}
 	}
 
-	/** The v1 dual-write of one account now (writer, ledger thread). */
-	private void writeV1Now(AccountRuntime a)
+	/**
+	 * Writer: offers other clients kept in {@code .pending} for an account nobody plays now (the client exited, or it
+	 * runs a build too old to record the account) are recorded under the player lease for a moment. The owner folding
+	 * them again later records nothing twice (the coalescer's identity rules).
+	 */
+	private void foldOthersWaiting()
 	{
-		a.v1AfterPlayer = false;
-		try
+		for (String hash : pre.waitingAccounts())
 		{
-			long t0 = System.nanoTime();
-			if (a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true))
+			AccountRuntime a = accounts.get(hash);
+			if (a == null || a.player != null || converting.contains(hash) || suspended.containsKey(hash)
+				|| a.store.isReadOnly() || !a.store.holdsLease() || !a.store.playerFree() || !pre.othersWaiting(hash))
 			{
-				host.metrics().timing(SelfCheckMetrics.V1_SAVE, (System.nanoTime() - t0) / 1_000_000);
+				continue;
 			}
-			notice(a);
-		}
-		catch (IOException | RuntimeException e)
-		{
-			writeFailed(a, "v1 file", e, false);
+			long now = options.now();
+			a.play(clientId, now).foldOnly = true;
+			tryLeasePlayer(a);
+			stopPlaying(a, now);
 		}
 	}
 
@@ -964,16 +1005,7 @@ public final class V2Runtime implements AutoCloseable
 			// refused for good (invalid record): skipping it is better than blocking every batch after it
 			log.warn("account {}: an inbox batch of {} records couldn't be journaled and is skipped", a.hash, recs.size(), c);
 			host.metrics().invariant(M_WRITE, false);
-			return;
 		}
-		for (LedgerRecord r : recs)
-		{
-			if (r instanceof TradeRecord && ((TradeRecord) r).getState() != com.flippingutilities.v2.model.TradeState.ACTIVE)
-			{
-				a.v1Due = true;
-			}
-		}
-		a.v1AfterPlayer = true;
 	}
 
 	/** An engine snapshot since the last {@link #bumpSeq} (writer): bumped at the next fast tick. */
@@ -1011,7 +1043,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * Becomes the writer when nobody is (the writer closed, crashed, or let go): takes every account's writer lease
-	 * (re-reading what the previous writer saved), imports v1 files 1.x changed, reopens the engine from the journals
+	 * (re-reading what the previous writer saved), imports what 1.x saved into v1 files, reopens the engine from the journals
 	 * (journaling what a crashed writer left half done), then journals the inboxes and resumes the upgrades.
 	 */
 	private boolean promote() throws IOException
@@ -1034,6 +1066,7 @@ public final class V2Runtime implements AutoCloseable
 		endSuspensions(profile.accounts());
 		// what a writer that crashed mid-swap or mid-upgrade left (recheck N3)
 		com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
+		recoverRebuilds();
 		for (String hash : profile.accounts())
 		{
 			if (Migrator.unfinished(profile, hash))
@@ -1053,7 +1086,6 @@ public final class V2Runtime implements AutoCloseable
 				{
 					AccountRuntime a = open(hash);
 					accounts.put(hash, a);
-					handOver(a);
 				}
 				catch (IOException | RuntimeException e)
 				{
@@ -1083,6 +1115,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					log.debug("couldn't advance the follow position of {}", a.hash, e);
 				}
+				freeze(a);
 				catchUpLogged(a);
 			}
 			engine.open().join();
@@ -1108,22 +1141,6 @@ public final class V2Runtime implements AutoCloseable
 		{
 			a.attach(engine);
 			publishUpgraded(a);
-			try
-			{
-				a.v1Due = a.v1.isActive() && !a.v1.isCurrent();
-			}
-			catch (IOException | RuntimeException e)
-			{
-				a.v1Due = a.v1.isActive();
-			}
-			if (a.v1Due)
-			{
-				// the previous writer journaled lines it hadn't written to the file yet: it let go or crashed before
-				// their player left. What it would have written is written here at the same moments (when the player
-				// leaves, or at the next safe moment), not only after this client journals another trade of the account
-				a.v1AfterPlayer = true;
-				a.v1Owed = true;
-			}
 			notice(a);
 		}
 		clearOwnPrimaryRequest();
@@ -1327,14 +1344,14 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** Writer: logins in other clients of accounts whose v1 file waits for one (no account id in the file). */
+	/**
+	 * Writer: logins in other clients ({@link #loginSeen}): a v1 file waiting for its account's login (no account id in
+	 * the file) is upgraded, an account 2.0 has nothing of gets an empty history (its offers wait in that client's
+	 * {@code .pending} until then).
+	 */
 	@SuppressWarnings("deprecation")
 	private void scanClientLogins()
 	{
-		if (waiting.isEmpty())
-		{
-			return;
-		}
 		Filepath dir = profile.accountsDir().joinSegment(CLIENTS_DIR);
 		if (!dir.exists())
 		{
@@ -1405,11 +1422,15 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (!onDisk.contains(a.hash))
 			{
-				// moved aside by the writer (Redo setup) without this client seeing the folder operation in time
+				// moved aside by the writer (a rebuild) without this client seeing the folder operation in time: its
+				// offers wait in .pending until the rebuilt account appears
+				if (a.player != null)
+				{
+					stopPlaying(a, options.now());
+				}
 				accounts.remove(a.hash);
 				a.close();
 				profile.closeAccount(a.hash);
-				giveBackAfterRedo(a);
 				vanished = true;
 			}
 		}
@@ -1478,14 +1499,12 @@ public final class V2Runtime implements AutoCloseable
 			accounts.put(hash, a);
 			a.store.setFollowing(true);
 			a.store.poll();
-			handOver(a);
 			engine.follow(hash, Collections.emptyList()).join();
 			publishUpgraded(a);
 			if (hash.equals(loggedIn))
 			{
 				startPlaying(a, options.now());
 			}
-			replayHeld();
 			notice(a);
 			log.info("account {} was upgraded by another RuneLite client; following it", hash);
 		}
@@ -1509,7 +1528,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	// ------------------------------------------------------------------ folder operations (Redo setup, Restore)
+	// ------------------------------------------------------------------ folder operations (rebuild, Restore)
 
 	private final Map<String, Filepath> accountsFiles = new ConcurrentHashMap<>();
 
@@ -1593,20 +1612,12 @@ public final class V2Runtime implements AutoCloseable
 
 	private void suspend(AccountRuntime a)
 	{
-		boolean playing = a.player != null;
 		stopPlaying(a, options.now()); // into the inbox, journaled by the writer before it moves the folder
 		accounts.remove(a.hash);
 		a.close();
 		profile.closeAccount(a.hash);
 		suspended.put(a.hash, a);
-		if (playing && !offersPaused)
-		{
-			// offers wait in the plugin, before 1.x and 2.0 see them: if the folder doesn't come back (Redo setup),
-			// 1.x reloads the file the writer wrote and gets them then (an offer 1.x took in before would be dropped by
-			// that reload)
-			offersPaused = true;
-			host.pauseOffers();
-		}
+		// offers seen meanwhile wait in .pending (observe: the account isn't open here) and are recorded once it is again
 		log.info("account {}: another RuneLite client moves its folder; closed here meanwhile", a.hash);
 		changed();
 	}
@@ -1625,15 +1636,24 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : suspended.keySet())
 		{
-			if (!onDisk.contains(hash) || accounts.containsKey(hash))
+			if (!accounts.containsKey(hash) && (!onDisk.contains(hash) || Migrator.unfinished(profile, hash)))
 			{
-				continue; // gone for good (Redo setup: endSuspensions gives it back to 1.x)
+				// a rebuild converts the account's folder again: everything waits until the writer is done with it (the
+				// engine's reopen below reads every account folder on disk, and held the one being built open: its
+				// month repartition couldn't swap it in)
+				return;
+			}
+		}
+		for (String hash : suspended.keySet())
+		{
+			if (accounts.containsKey(hash))
+			{
+				continue;
 			}
 			try
 			{
 				AccountRuntime a = open(hash);
 				accounts.put(hash, a);
-				handOver(a);
 				if (primary)
 				{
 					a.takeWriterLease();
@@ -1668,47 +1688,27 @@ public final class V2Runtime implements AutoCloseable
 		{
 			startPlaying(played, options.now());
 		}
-		replayHeld();
 		changed();
 	}
 
 	/**
-	 * The folder operations are over. An account whose folder didn't come back (Redo setup moved it aside) goes back to
-	 * this client's 1.x, which reloads the v1 file the writer wrote last and saves what it records until the account is
-	 * set up again (then it is followed as a new account and handed over again). Paused offers go through then.
+	 * The folder operations are over (or this client became the writer). An account whose folder didn't come back (a
+	 * rebuild moved it aside) stays closed here: its offers wait in .pending, and it is followed as a new account once
+	 * the writer swapped the rebuilt one in. A follower doesn't get here while a rebuild runs ({@link #resume} waits).
 	 */
 	private void endSuspensions(List<String> onDisk)
 	{
-		for (Map.Entry<String, AccountRuntime> e : suspended.entrySet())
+		for (String hash : suspended.keySet())
 		{
-			if (!onDisk.contains(e.getKey()))
+			if (!onDisk.contains(hash))
 			{
-				// offers that reached 2.0 before the pause stay held: recorded when the account is set up again
-				giveBackAfterRedo(e.getValue());
+				log.info("account {} is being rebuilt by another RuneLite client; its offers wait until it is back", hash);
 			}
 		}
 		suspended.clear();
-		if (offersPaused)
-		{
-			offersPaused = false;
-			host.resumeOffers();
-		}
 	}
 
-	/** An account the writer moved aside: this client's 1.x writes it again, from the file the writer wrote last. */
-	private void giveBackAfterRedo(AccountRuntime a)
-	{
-		if (a.handedOver)
-		{
-			// reloads, then lets the paused offers through
-			giveBack(a, true);
-			offersPaused = false;
-		}
-		log.info("account {} was moved aside by another RuneLite client (Redo setup); 1.x records it until it is set up "
-			+ "again", a.hash);
-	}
-
-	/** Offers seen while their account was closed here (a folder operation, an upgrade elsewhere) are recorded now. */
+	/** Offers parked while sync v2 settled their account in slices ({@link LedgerEngine#isSettling}) are recorded now. */
 	private void replayHeld()
 	{
 		for (String hash : new ArrayList<>(held.keySet()))
@@ -1735,10 +1735,6 @@ public final class V2Runtime implements AutoCloseable
 				catch (IOException | RuntimeException e)
 				{
 					writeFailed(a, "offer " + ((TradeRecord) h[0]).getId(), e, true);
-				}
-				if (a.player == null)
-				{
-					break; // back with 1.x
 				}
 			}
 		}
@@ -1787,17 +1783,21 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * After a folder operation (done or failed): the account is opened again as written here. If even that fails, its
-	 * v1 file goes back to 1.x, which saves it (never an account neither records: review N1).
+	 * After a folder operation (done or failed): the account is opened again as written here. If even that fails, it
+	 * stays closed for the session: its offers wait in .pending (recorded when it opens, at the latest at the next
+	 * start), so no offer is lost (review N1).
 	 */
 	private AccountRuntime reopenWriter(AccountRuntime old, boolean wasPlaying)
 	{
-		String hash = old.hash;
+		return reopen(old.hash, wasPlaying);
+	}
+
+	private AccountRuntime reopen(String hash, boolean wasPlaying)
+	{
 		try
 		{
 			profile.closeAccount(hash);
 			AccountRuntime b = open(hash);
-			b.handedOver = old.handedOver;
 			accounts.put(hash, b);
 			b.takeWriterLease();
 			b.store.poll();
@@ -1814,11 +1814,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 		catch (IOException | RuntimeException e)
 		{
-			log.warn("account {} couldn't be opened again; 1.x saves it for the rest of the session", hash, e);
+			log.warn("account {} couldn't be opened again; its offers wait until it opens (next start at the latest)", hash, e);
 			accounts.remove(hash);
-			// the v1 file was written just before the folder operation: 1.x reads it back (its own loaded copy can lack
-			// what other clients recorded)
-			giveBack(old, true);
 			changed();
 			return null;
 		}
@@ -1839,13 +1836,10 @@ public final class V2Runtime implements AutoCloseable
 		if (a.store.isReadOnly())
 		{
 			checkNewer();
-			return; // a newer build wrote it: 1.x records it here
-		}
-		if (a.degradedAt > 0 && at - a.degradedAt < DEGRADED_RETRY_MS)
-		{
-			return; // 1.x records it for now
+			return; // a newer build wrote it: its offers wait in .pending for that build
 		}
 		a.play(clientId, at);
+		adoptWaiting(a);
 		tryLeasePlayer(a);
 	}
 
@@ -1916,21 +1910,6 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		long now = options.now();
-		if (a.player == null && a.degradedAt > 0 && now - a.degradedAt >= DEGRADED_RETRY_MS)
-		{
-			try
-			{
-				handOver(a); // 1.x saves what it recorded meanwhile; the writer imports it before this records again
-				a.degradedAt = 0;
-				startPlaying(a, now);
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.warn("account {}: 1.x couldn't hand its file over; it keeps recording", a.hash, e);
-			}
-			return;
-		}
 		if (a.player != null && !a.player.leased)
 		{
 			tryLeasePlayer(a);
@@ -1952,13 +1931,13 @@ public final class V2Runtime implements AutoCloseable
 	/** Recomputes what the sidebar shows about an account's storage. Ledger thread. */
 	private void notice(AccountRuntime a)
 	{
-		String name = a.v1Name == null ? a.hash : a.v1Name;
+		String name = a.displayName();
 		Notice n = null;
 		if (a.store.isReadOnly())
 		{
 			n = new Notice(a.hash, name, Notice.Kind.NEWER_VERSION, 0, null);
 		}
-		else if (a.writeFailures > 0 || a.degradedAt > 0)
+		else if (a.writeFailures > 0)
 		{
 			n = new Notice(a.hash, name, Notice.Kind.WRITE_FAILING, a.writeFailures, a.lastWriteError);
 		}
@@ -1969,9 +1948,14 @@ public final class V2Runtime implements AutoCloseable
 		else
 		{
 			int pending = a.v1.pendingDeletions().size();
+			JsonObject v1 = a.store.state().v1();
 			if (pending > 0)
 			{
 				n = new Notice(a.hash, name, Notice.Kind.DELETIONS_PENDING, pending, a.v1.fileName());
+			}
+			else if (v1 != null && v1.has(ONE_X_SAVED) && !v1.has(ONE_X_NOTICE_DONE))
+			{
+				n = new Notice(a.hash, name, Notice.Kind.ONE_X_SAVED, 0, a.v1.fileName());
 			}
 		}
 		Notice before = n == null ? notices.remove(a.hash) : notices.put(a.hash, n);
@@ -1988,25 +1972,17 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * A write failed (ledger thread): logged and counted. Player side (recording into the inbox): after
-	 * {@link AccountRuntime#MAX_WRITE_FAILURES} in a row the account goes back to this client's 1.x, which saves its own
-	 * copy (the writer imports it), until 2.0 retries ({@link #DEGRADED_RETRY_MS}). Writer side (journaling an inbox):
-	 * nothing is lost, the inbox keeps it and the writer retries.
+	 * A write failed (ledger thread): logged, counted and shown. Nothing is lost: player side, the offers stay queued
+	 * in memory (and in the player's queue file when it can) and are retried every fast tick; writer side, the inbox
+	 * keeps them and the writer retries. 1.x no longer takes an account over (its file is frozen).
 	 */
 	private void writeFailed(AccountRuntime a, String what, Throwable e, boolean playerSide)
 	{
 		log.warn("account {}: {} couldn't be saved; it stays where it is and is retried", a.hash, what, e);
 		host.metrics().invariant(M_WRITE, false);
-		if (a.writeFailed(e) && playerSide && a.player != null)
+		if (a.writeFailed(e) && playerSide)
 		{
-			log.warn("account {}: saving failed {} times in a row; 1.x saves it until 2.0 can write again", a.hash,
-				a.writeFailures);
-			a.degradedAt = options.now();
-			AccountRuntime.Player p = a.player;
-			a.player = null;
-			p.close(options.now());
-			// this client's 1.x holds every offer of its session: it saves that, the writer imports it
-			giveBack(a, false);
+			log.warn("account {}: saving failed {} times in a row; still retried", a.hash, a.writeFailures);
 		}
 		notice(a);
 	}
@@ -2070,8 +2046,8 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * Data screen "Restore…" of an upgraded account held here: a backup of the current history is taken, the account
-	 * is replaced by the backup's (the old folder is kept aside), then reopened: its v1 file is re-imported (no
-	 * deletions inferred) and dual-written in full.
+	 * is replaced by the backup's (the old folder is kept aside), then reopened: what 1.x saved into the (frozen) v1
+	 * file since the backup is imported again (no deletions inferred). The v1 file itself isn't written.
 	 */
 	public CompletableFuture<com.flippingutilities.v2.storage.export.BackupService.Summary> restoreFrom(String hash, Filepath file)
 	{
@@ -2091,7 +2067,6 @@ public final class V2Runtime implements AutoCloseable
 			}
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
-			a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
 			backup(a, "before-restore");
 			engine.flush().join();
 			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
@@ -2099,9 +2074,6 @@ public final class V2Runtime implements AutoCloseable
 			{
 				folderOperation(a, () ->
 				{
-					// what other clients recorded during the wait goes into the v1 file too: trades after the backup
-					// come back from it
-					a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
 					a.close();
 					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
 				});
@@ -2201,7 +2173,8 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * The user's decision on the held deletions, trade by trade: those in {@code delete} are deleted in 2.0 too (a
-	 * backup is taken first), the others are kept and written back into the v1 file. Returns {deleted, kept}.
+	 * backup is taken first), the others are kept (in 2.0; the frozen v1 file gets them back only through
+	 * {@link #writeV1Copy}). Returns {deleted, kept}.
 	 */
 	public CompletableFuture<int[]> resolvePendingDeletions(String hash, java.util.Set<String> delete)
 	{
@@ -2218,11 +2191,6 @@ public final class V2Runtime implements AutoCloseable
 				backup(a, "before-deletions");
 			}
 			int[] n = a.v1.resolvePendingDeletions(delete);
-			if (n[1] > 0)
-			{
-				a.v1Due = true;
-				a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
-			}
 			notice(a);
 			return n;
 		});
@@ -2244,11 +2212,6 @@ public final class V2Runtime implements AutoCloseable
 				backup(a, "before-deletions");
 			}
 			int n = apply ? a.v1.applyPendingDeletions() : a.v1.keepPendingDeletions();
-			if (!apply)
-			{
-				a.v1Due = true;
-				a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
-			}
 			notice(a);
 			return n;
 		});
@@ -2258,6 +2221,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.v1.setOverlay(d -> host.v1Fields(a.v1Name, d));
+		a.preAccount = pre;
 		return a;
 	}
 
@@ -2274,30 +2238,54 @@ public final class V2Runtime implements AutoCloseable
 		return ready;
 	}
 
-	/** Every v1 file not linked to an account yet is upgraded (or waits for its account's login). */
+	/**
+	 * Every v1 file not linked to an account yet is upgraded (the logged-in account's first), or waits for its
+	 * account's login when it doesn't record its account id. A file of an account already upgraded here (1.x saved it
+	 * under another name) is imported into it ({@link #attachNow}). Writer, ledger thread.
+	 */
 	private void scanFiles() throws IOException
 	{
+		boolean any = false;
 		for (V1Files.Candidate c : V1Files.scan(profile))
 		{
-			if (c.isClaimed() || statuses.containsKey(c.getFile()))
+			String file = c.getFile();
+			if (c.isClaimed())
 			{
 				continue;
 			}
-			MigrationStatus s = MigrationStatus.queued(c.getAccountId(), c.getDisplayName(), c.getFile());
-			statuses.put(c.getFile(), s);
+			AccountRuntime owner = c.getAccountId() == null ? null : accounts.get(c.getAccountId());
+			if (owner != null && owner.v1.fileName() != null && !converting.contains(owner.hash))
+			{
+				MigrationStatus st = statuses.get(file);
+				if ((st == null || st.getState() == MigrationStatus.State.FAILED) && !attached.contains(attachKey(file)))
+				{
+					attachNow(file, owner, c.getDisplayName());
+					any = true;
+				}
+				continue;
+			}
+			if (statuses.containsKey(file))
+			{
+				continue;
+			}
+			MigrationStatus s = MigrationStatus.queued(c.getAccountId(), c.getDisplayName(), file);
+			statuses.put(file, s);
 			if (c.getAccountId() == null)
 			{
-				waiting.put(c.getDisplayName().toLowerCase(java.util.Locale.ROOT), c.getFile());
+				waiting.put(c.getDisplayName().toLowerCase(java.util.Locale.ROOT), file);
 			}
-			String file = c.getFile();
-			migrationThread.execute(() -> upgrade(file, null));
+			queueUpgrade(file);
+			any = true;
 		}
-		changed();
+		if (any)
+		{
+			changed();
+		}
 	}
 
 	/**
-	 * Minute timer: the player's buffered fills and heartbeat; the writer's v1 dual-write (every 5 minutes), sealing
-	 * (daily) and engine state.
+	 * Minute timer: the player's buffered fills and heartbeat; the writer's scan for new v1 files (a 1.x client saved
+	 * an account under another name), sealing (daily) and engine state.
 	 */
 	private void tick()
 	{
@@ -2345,25 +2333,21 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return null;
 			}
-			boolean sealsLeft = false;
-			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+			if (now - lastFileScan >= FILE_SCAN_MS)
 			{
+				lastFileScan = now;
 				try
 				{
-					long t0 = System.nanoTime();
-					// only an account played in 2.0 now: one nobody plays in 2.0 was written when its player left (a
-					// 1.x client may play it now, and a write would make it drop what it hasn't saved)
-					if (a.store.holdsLease() && !a.store.playerFree()
-						&& a.writeV1(now, () -> host.beforeV1Write(a.v1Name), false))
-					{
-						host.metrics().timing(SelfCheckMetrics.V1_SAVE, (System.nanoTime() - t0) / 1_000_000);
-						notice(a); // the re-import inside may have held deletions
-					}
+					scanFiles();
 				}
 				catch (IOException | RuntimeException e)
 				{
-					writeFailed(a, "v1 file", e, false);
+					log.debug("couldn't look for new 1.x files; retried", e);
 				}
+			}
+			boolean sealsLeft = false;
+			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+			{
 				try
 				{
 					if (now - lastSeal >= SEAL_MS && !sealsLeft && !a.sealDue(SEAL_BUDGET_NANOS))
@@ -2389,60 +2373,7 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/**
-	 * Stop path with sync v2 on, before its last push and lease releases: the v1 files are written now (what this
-	 * client's players and the inboxes recorded), so network time never delays or skips the 1.x mirror. {@link #close}
-	 * writes them again with anything later. Waits at most {@code timeoutMs}.
-	 */
-	public void saveV1BeforeStop(long timeoutMs)
-	{
-		if (closing.get())
-		{
-			return;
-		}
-		try
-		{
-			engine.submit(() ->
-			{
-				if (!primary || closed)
-				{
-					return null;
-				}
-				long now = options.now();
-				AccountRuntime played = loggedIn == null ? null : accounts.get(loggedIn);
-				if (played != null && played.player != null && played.player.leased)
-				{
-					played.player.flushDue(now);
-				}
-				consumeInboxes();
-				for (AccountRuntime a : accounts.values())
-				{
-					try
-					{
-						if (a.v1WriteSafe(now))
-						{
-							a.writeV1(now, () -> host.beforeV1Write(a.v1Name), true);
-						}
-					}
-					catch (IOException | RuntimeException e)
-					{
-						log.warn("saving account {} before the sync stop failed (retried at close)", a.hash, e);
-					}
-				}
-				return null;
-			}).get(timeoutMs, TimeUnit.MILLISECONDS);
-		}
-		catch (InterruptedException e)
-		{
-			Thread.currentThread().interrupt();
-		}
-		catch (Exception e)
-		{
-			log.warn("saving the v1 files before the sync stop didn't finish", e);
-		}
-	}
-
-	/** Shutdown (or the classic switch): fills, v1 files and the engine's state are saved; 1.x gets its files back. */
+	/** Shutdown: fills and the engine's state are saved (the v1 files stay as they are: frozen). */
 	@Override
 	public void close()
 	{
@@ -2454,8 +2385,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * Saves and stops, waiting at most {@code timeoutMs} for the ledger thread (exit paths can't wait for ever: the
-	 * client exits anyway). A second call (the exit hook while the plugin is stopping) waits for the first. 1.x gets
-	 * back the files it handed over (followers never gave theirs).
+	 * client exits anyway). A second call (the exit hook while the plugin is stopping) waits for the first.
 	 */
 	public void close(long timeoutMs)
 	{
@@ -2500,24 +2430,8 @@ public final class V2Runtime implements AutoCloseable
 					deleteClientLogin();
 					if (primary)
 					{
-						// what the players recorded, then the v1 files, then the engine's state
+						// what the players recorded, then the engine's state
 						consumeInboxes();
-						for (AccountRuntime a : accounts.values())
-						{
-							try
-							{
-								// this client's players just left; an account nobody played in 2.0 lately may be
-								// played in 1.x: the next writer writes what it lacks at a safe moment
-								if (a.v1WriteSafe(now))
-								{
-									a.writeV1(now, () -> host.beforeV1Write(a.v1Name), true);
-								}
-							}
-							catch (IOException | RuntimeException e)
-							{
-								log.warn("saving account {} on shutdown failed", a.hash, e);
-							}
-						}
 						try
 						{
 							engine.flush().join();
@@ -2534,14 +2448,6 @@ public final class V2Runtime implements AutoCloseable
 					for (AccountRuntime a : accounts.values())
 					{
 						a.close();
-						try
-						{
-							giveBack(a, true);
-						}
-						catch (RuntimeException e)
-						{
-							log.warn("giving {} back to 1.x failed", a.v1Name, e);
-						}
 					}
 					synchronized (roleLock)
 					{
@@ -2640,7 +2546,10 @@ public final class V2Runtime implements AutoCloseable
 
 	// ================================================================== live events
 
-	/** Login (client thread): the account's history is opened, or its waiting v1 file upgraded. */
+	/**
+	 * Login (client thread): the account's history is opened and records here. A v1 file waiting for this login is
+	 * upgraded; an account with neither a history nor a v1 file (a brand-new account) gets an empty one.
+	 */
 	public void onLogin(String hash, String displayName, long loginAt)
 	{
 		if (hash == null)
@@ -2648,6 +2557,7 @@ public final class V2Runtime implements AutoCloseable
 			return;
 		}
 		loggedIn = hash;
+		loggedInName = displayName;
 		engine.submit(() ->
 		{
 			writeClientLogin(hash, displayName);
@@ -2657,6 +2567,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				startPlaying(a, loginAt);
 			}
+			loginSeen(hash, displayName);
 			return null;
 		}).whenComplete((v, e) ->
 		{
@@ -2665,20 +2576,29 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("couldn't start recording account {} at login", hash, e);
 			}
 		});
-		loginSeen(hash, displayName);
 		changed();
 	}
 
 	/**
-	 * An account logged in (here, or in another client: {@link #scanClientLogins}): its v1 file, when it waits for
-	 * this login (no account id in it), is upgraded now. Only the writer upgrades.
+	 * An account logged in (here, or in another client: {@link #scanClientLogins}). Ledger thread; only the writer acts:
+	 * its v1 file, when it waits for this login (no account id in it), is upgraded now; a file without an account id
+	 * whose upgrade failed opens an empty history; an account 2.0 has nothing of gets an empty history.
 	 */
 	private void loginSeen(String hash, String displayName)
 	{
+		if (!primary || closed || hash == null)
+		{
+			return;
+		}
 		String file = displayName == null ? null : waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
 		if (file != null)
 		{
 			String f = file;
+			MigrationStatus st = statuses.get(f);
+			if (st != null)
+			{
+				publish(f, st.withIds(hash, displayName));
+			}
 			migrationThread.execute(() ->
 			{
 				Object[] choice = pendingChoices.remove(f);
@@ -2693,13 +2613,193 @@ public final class V2Runtime implements AutoCloseable
 					Map<Integer, MigrationBuild.CarryIn> carry = (Map<Integer, MigrationBuild.CarryIn>) choice[1];
 					publish(f, statuses.get(f).withIds(hash, displayName).running(0, 0, 0));
 					convert(f, hash, displayName, (MigrationMode) choice[0], carry, (OldStock.Plan) choice[2],
-						baselines.computeIfAbsent(f, this::load), false);
+						baselines.computeIfAbsent(f, this::load), true);
 				}
 				catch (Throwable e)
 				{
 					fail(f, hash, displayName, e);
 				}
 			});
+			return;
+		}
+		AccountRuntime open = accounts.get(hash);
+		if (open != null && open.v1.fileName() != null && !converting.contains(hash) && !suspended.containsKey(hash))
+		{
+			attachUnclaimed(open, displayName);
+		}
+		if (accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash))
+		{
+			return;
+		}
+		for (Map.Entry<String, MigrationStatus> e : statuses.entrySet())
+		{
+			MigrationStatus s = e.getValue();
+			boolean mine = hash.equals(s.getAccountHash())
+				|| (s.getAccountHash() == null && displayName != null && displayName.equalsIgnoreCase(s.getDisplayName()));
+			if (mine)
+			{
+				if (s.getState() == MigrationStatus.State.FAILED && !s.isOpen())
+				{
+					publish(e.getKey(), s.withIds(hash, displayName));
+					failOpen(e.getKey(), hash, displayName);
+				}
+				return; // its v1 file is being upgraded (or waits its turn)
+			}
+		}
+		openNew(hash, displayName);
+	}
+
+	/**
+	 * At login of an upgraded account: a v1 file 1.x saved for it under another name while 2.0 wasn't running (a
+	 * rename: the file records the account id, or has the current name) is imported now rather than at the next file
+	 * scan. Files already queued (no account id: upgraded, then merged at this login) are left to that path.
+	 */
+	private void attachUnclaimed(AccountRuntime a, String displayName)
+	{
+		try
+		{
+			V1Files.Candidate c = V1Files.unclaimedFor(profile, a.hash, displayName == null ? "" : displayName);
+			if (c == null || statuses.containsKey(c.getFile()) || attached.contains(attachKey(c.getFile())))
+			{
+				return;
+			}
+			attachNow(c.getFile(), a, c.getDisplayName());
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("account {}: couldn't look for a renamed v1 file", a.hash, e);
+		}
+	}
+
+	/**
+	 * An account with no history and no v1 file here (a brand-new account, or one 1.x never saved on this profile):
+	 * an empty history, recorded from now on. Writer, ledger thread.
+	 */
+	private void openNew(String hash, String name)
+	{
+		AccountRuntime a = openEmpty(hash, name);
+		if (a == null)
+		{
+			return;
+		}
+		try
+		{
+			long now = options.now();
+			JsonObject m = a.store.state().section("migration");
+			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.addProperty("from", "new");
+			m.addProperty(Migrator.CUTOVER, now);
+			m.addProperty(V1Sync.CONFIRMED_AT, now);
+			a.store.saveState();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't record its state; it still records", hash, e);
+		}
+		log.info("account {} ({}) has no history here: 2.0 starts an empty one", hash, name);
+		opened(a);
+	}
+
+	/**
+	 * A failed upgrade of a known account: an empty history records from now on (state {@code failed}, the v1 file
+	 * stays linked, frozen, for a Retry, which rebuilds the account from it). Writer, ledger thread.
+	 */
+	private void failOpen(String file, String hash, String name)
+	{
+		AccountRuntime a = openEmpty(hash, name);
+		if (a == null)
+		{
+			return;
+		}
+		try
+		{
+			long now = options.now();
+			JsonObject m = a.store.state().section("migration");
+			// frozen like every linked file (older betas stop writing one only when the state is confirmed)
+			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.addProperty(UPGRADE_FAILED, true);
+			m.addProperty(V1Sync.FROZEN_AT, now);
+			m.addProperty("from", "v1");
+			m.addProperty(Migrator.CUTOVER, now);
+			String[] err = failures.get(file);
+			if (err != null && err[0] != null)
+			{
+				m.addProperty("error", err[0]);
+			}
+			JsonObject link = a.store.state().section("v1");
+			link.addProperty("file", file);
+			link.addProperty("linkedAt", now);
+			a.store.saveState();
+			a.relinkName();
+			a.v1.markSeen();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't record its failed upgrade; it still records", hash, e);
+		}
+		log.info("account {}: the upgrade of {} failed; 2.0 records it from an empty history until a retry", hash, file);
+		opened(a);
+	}
+
+	/** An empty account folder, written here (null when it can't be: not the writer, being upgraded, ...). */
+	private AccountRuntime openEmpty(String hash, String name)
+	{
+		synchronized (roleLock)
+		{
+			if (!primary || demoting || closed || hash == null || !hash.matches("[A-Za-z0-9_-]{1,64}")
+				|| accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash))
+			{
+				return null;
+			}
+		}
+		try
+		{
+			if (Migrator.unfinished(profile, hash))
+			{
+				setAsideUnfinished(hash);
+			}
+			AccountRuntime a = open(hash);
+			if (!a.takeWriterLease())
+			{
+				a.close();
+				profile.closeAccount(hash);
+				return null;
+			}
+			com.flippingutilities.v2.storage.AccountState st = a.store.state();
+			if (st.account() == null && name != null)
+			{
+				long now = options.now();
+				st.setAccount(com.flippingutilities.v2.model.AccountRecord.builder().id(hash).game(host.game())
+					.name(new com.flippingutilities.v2.model.AccountRecord.NameSince(name, now)).modifiedAt(now).build());
+			}
+			return a;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("couldn't open an empty history for account {}; its offers wait in .pending", hash, e);
+			return null;
+		}
+	}
+
+	/** An account opened by the writer: followed by the engine, shown, and played when it is logged in here. */
+	private void opened(AccountRuntime a)
+	{
+		try
+		{
+			a.store.poll();
+		}
+		catch (IOException e)
+		{
+			log.debug("account {}: following starts at its next change", a.hash, e);
+		}
+		accounts.put(a.hash, a);
+		a.attach(engine);
+		publishUpgraded(a);
+		notice(a);
+		bumpSeq();
+		if (a.hash.equals(loggedIn))
+		{
+			startPlaying(a, options.now());
 		}
 	}
 
@@ -2709,19 +2809,18 @@ public final class V2Runtime implements AutoCloseable
 		engine.submit(() ->
 		{
 			AccountRuntime a = accounts.get(hash);
-			if (a == null)
-			{
-				return null;
-			}
-			if (a.player == null)
+			if (a != null && a.player == null && !converting.contains(hash))
 			{
 				startPlaying(a, loginAt);
 			}
-			if (a.player != null)
+			if (a == null || a.player == null || converting.contains(hash))
 			{
-				a.player.loginSlots(slots, loginAt);
-				writeOk(a);
+				// not open here yet (upgrading, a newer build writes it, ...): kept for when it is
+				pre.slots(hash, slots, loginAt);
+				return null;
 			}
+			a.player.loginSlots(slots, loginAt);
+			writeOk(a);
 			return null;
 		}).whenComplete((v, e) -> failed(hash, "login fills", e));
 	}
@@ -2761,9 +2860,9 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * One GE offer snapshot of the logged-in account (client thread): copied, then observed on the ledger thread.
-	 * Offers of accounts still on 1.x are ignored (1.x records them); offers arriving while the account converts are
-	 * held and observed once it is done.
+	 * One GE offer snapshot of the logged-in account (client thread): copied, then observed on the ledger thread. An
+	 * account not open here yet (being upgraded or rebuilt, moved by another client, written by a newer build, or not
+	 * created yet) keeps its offers in {@code accounts/.pending}: recorded, exactly once, when it opens.
 	 */
 	public void observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
 	{
@@ -2778,25 +2877,18 @@ public final class V2Runtime implements AutoCloseable
 			if (a != null && engine.isSettling(hash))
 			{
 				// sync v2 is recalculating this account between other work (a large pull): the offer waits for the end
-				// of it, as during an upgrade (LedgerEngine.onSettled replays it)
+				// of it (LedgerEngine.onSettled replays it)
 				held.computeIfAbsent(hash, k -> new ArrayList<>()).add(new Object[]{t, atMin, atMax, quality});
 				return null;
 			}
-			if (a == null)
-			{
-				if (converting.contains(hash) || suspended.containsKey(hash))
-				{
-					held.computeIfAbsent(hash, k -> new ArrayList<>()).add(new Object[]{t, atMin, atMax, quality});
-				}
-				return null;
-			}
-			if (a.player == null)
+			if (a != null && a.player == null && !converting.contains(hash))
 			{
 				startPlaying(a, options.now());
-				if (a.player == null)
-				{
-					return null; // back with 1.x for a while after failed writes: 1.x records it
-				}
+			}
+			if (a == null || a.player == null || converting.contains(hash))
+			{
+				pre.add(hash, t, atMin, atMax, quality);
+				return null;
 			}
 			if (!a.player.leased)
 			{
@@ -2816,9 +2908,9 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * The account changed its name and 1.x moved its history to the new name (client thread). Its v1 file is moved
-	 * with it, byte for byte, and the dual-write follows. Completes with false when 2.0 doesn't hold that file or the
-	 * move failed (the file stays under the old name, linked as before).
+	 * The account changed its name (client thread). Its frozen v1 file is moved to the new name, byte for byte (a 1.x
+	 * client finds it there), and the link follows. Completes with false when 2.0 doesn't hold that file or the move
+	 * failed (the file stays under the old name, linked as before).
 	 */
 	public CompletableFuture<Boolean> renamed(String hash, String oldName, String newName)
 	{
@@ -2834,28 +2926,18 @@ public final class V2Runtime implements AutoCloseable
 			String newFile = newName + ".json";
 			Filepath from = profile.gameRoot().joinSegment(oldFile);
 			Filepath to = profile.gameRoot().joinSegment(newFile);
-			if (from.exists() && com.flippingutilities.db.TradePersister.sameFile(profile.gameRoot(), oldFile, newFile))
-			{
-				// a capitalisation-only change on Windows/macOS: one file under both names. Nothing moves; the link
-				// follows the new name, so 2.0 alone keeps writing it (review M10: 1.x used to save it too)
-				host.beforeV1Write(newName);
-				a.v1.relink(newFile);
-				a.v1Name = newName;
-				MigrationStatus s = statuses.remove(oldFile);
-				if (s != null)
-				{
-					statuses.put(newFile, s.withIds(hash, newName));
-				}
-				changed();
-				return true;
-			}
-			if (!from.exists() || to.exists())
+			boolean sameFile = from.exists()
+				&& com.flippingutilities.db.TradePersister.sameFile(profile.gameRoot(), oldFile, newFile);
+			if (!sameFile && (!from.exists() || to.exists()))
 			{
 				log.warn("can't move {} to {}: keeping the old name", oldFile, newFile);
 				return false;
 			}
-			host.beforeV1Write(newName);
-			from.moveTo(to);
+			if (!sameFile)
+			{
+				from.moveTo(to);
+			}
+			// a capitalisation-only change on Windows/macOS: one file under both names, nothing moves
 			a.v1.relink(newFile);
 			a.v1Name = newName;
 			MigrationStatus s = statuses.remove(oldFile);
@@ -2871,6 +2953,7 @@ public final class V2Runtime implements AutoCloseable
 	public void onLogout(String hash)
 	{
 		loggedIn = null;
+		loggedInName = null;
 		engine.submit(() ->
 		{
 			AccountRuntime a = hash == null ? null : accounts.get(hash);
@@ -2878,10 +2961,6 @@ public final class V2Runtime implements AutoCloseable
 			if (a != null)
 			{
 				stopPlaying(a, options.now());
-				if (primary)
-				{
-					a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
-				}
 			}
 			engine.flush().join();
 			return null;
@@ -2892,52 +2971,81 @@ public final class V2Runtime implements AutoCloseable
 	// ================================================================== upgrade
 
 	/**
-	 * Upgrades one v1 file (migration thread). {@code login}: the account hash and name learned at login, for files
-	 * that don't record their account id.
+	 * Queues a v1 file's upgrade. The migration thread takes the logged-in account's file first
+	 * ({@link #nextUpgrade}), then the others in order.
+	 */
+	private void queueUpgrade(String file)
+	{
+		synchronized (upgradeQueue)
+		{
+			upgradeQueue.add(file);
+		}
+		migrationThread.execute(this::nextUpgrade);
+	}
+
+	private void nextUpgrade()
+	{
+		String file = null;
+		synchronized (upgradeQueue)
+		{
+			if (upgradeQueue.isEmpty())
+			{
+				return;
+			}
+			String h = loggedIn;
+			String n = loggedInName;
+			for (String f : upgradeQueue)
+			{
+				MigrationStatus s = statuses.get(f);
+				if (s != null && ((h != null && h.equals(s.getAccountHash()))
+					|| (n != null && s.getAccountHash() == null && n.equalsIgnoreCase(s.getDisplayName()))))
+				{
+					file = f;
+					break;
+				}
+			}
+			if (file == null)
+			{
+				file = upgradeQueue.iterator().next();
+			}
+			upgradeQueue.remove(file);
+		}
+		upgrade(file, null);
+	}
+
+	/**
+	 * Upgrades one v1 file (migration thread) in the recommended mode, without asking
+	 * ({@link MigrationPolicy#defaultMode}: a large history's dry run decides). {@code login}: the account hash and name
+	 * learned at login, for files that don't record their account id; without it such a file waits for that login.
 	 */
 	private void upgrade(String file, String[] login)
 	{
 		MigrationStatus s = statuses.get(file);
-		if (s == null || closed || !primary)
+		if (s == null || closed || !primary
+			|| (s.getState() != MigrationStatus.State.QUEUED && s.getState() != MigrationStatus.State.WAITING))
 		{
-			return;
+			return; // done meanwhile (a login started it first), or another client writes the profile now
 		}
 		String hash = login != null ? login[0] : s.getAccountHash();
 		String name = login != null ? login[1] : s.getDisplayName();
 		try
 		{
-			publish(file, s.running(0, 0, 0));
+			publish(file, s.withIds(hash, name).running(0, 0, 0));
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
 			int orders = base.getResult().getOrders();
 			publish(file, statuses.get(file).running(0, 0, orders));
-			boolean small = MigrationPolicy.small(orders);
-			if (host.autoSwitch() && !small)
-			{
-				if (hash == null)
-				{
-					waitForLogin(file, name);
-					return;
-				}
-				convert(file, hash, name, MigrationMode.HYBRID, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true);
-				return;
-			}
-			MigrationPreview preview = null;
-			if (!small)
-			{
-				preview = preview(file, base);
-				if (!MigrationPolicy.smallGap(preview.getV1AllTime(), preview.getV2AllTime()))
-				{
-					publish(file, statuses.get(file).wizard(preview).withIds(hash, name));
-					return;
-				}
-			}
+			MigrationPreview preview = MigrationPolicy.small(orders) ? null : preview(file, base);
+			MigrationMode mode = MigrationPolicy.defaultMode(orders, preview);
+			OldStock.Plan old = OldStock.Plan.of(OldStock.Answer.LATER);
 			if (hash == null)
 			{
 				// the numbers are ready; the journal needs the account hash, known at login
+				publish(file, statuses.get(file).chose(mode));
+				pendingChoices.put(file, new Object[]{mode, Collections.emptyMap(), old});
 				waitForLogin(file, name);
 				return;
 			}
-			convert(file, hash, name, MigrationMode.RECALC, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true);
+			convert(file, hash, name, mode, Collections.emptyMap(), old, base, true);
 		}
 		catch (Throwable e)
 		{
@@ -3029,7 +3137,6 @@ public final class V2Runtime implements AutoCloseable
 		Map<Integer, MigrationBuild.CarryIn> carry, OldStock.Plan oldStock, Migrator.Baseline base, boolean auto) throws Exception
 	{
 		long orders = base.getResult().getOrders();
-		host.handOver(name);
 		try
 		{
 			com.flippingutilities.v2.storage.export.RollingBackups.v1File(profile, hash, profile.gameRoot().joinSegment(file),
@@ -3120,8 +3227,8 @@ public final class V2Runtime implements AutoCloseable
 				engine.appendImported(hash, fresh).join();
 				engine.settleRemote().join();
 			}
-			// linked like an upgrade the user confirmed: 2.0 already wrote this account here, so the file isn't written
-			// back (dual-write); a later 1.x save of it is imported as after any confirmation
+			// linked like any upgraded account (frozen): 2.0 already wrote this account here, so there is nothing to
+			// review; a later 1.x save of it is imported
 			JsonObject v1 = a.store.state().section("v1");
 			v1.addProperty("file", file);
 			JsonObject m = a.store.state().section("migration");
@@ -3134,6 +3241,8 @@ public final class V2Runtime implements AutoCloseable
 			m.addProperty(Migrator.CUTOVER, options.now());
 			m.addProperty("merged", options.now());
 			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.addProperty(V1Sync.FROZEN_AT, options.now());
+			m.addProperty(V1Sync.CONFIRMED_AT, options.now());
 			m.remove(Migrator.PENDING);
 			a.store.saveState();
 			a.v1.markSeen();
@@ -3150,8 +3259,10 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * The real conversion (migration thread): 1.x hands the file over, the journal is built in the chosen mode,
-	 * then the engine takes the account in (ledger thread) and offers held meanwhile are observed.
+	 * The real conversion (migration thread): the journal is built from the v1 file as it is (1.x no longer writes it
+	 * from a client running 2.0), then the engine takes the account in (ledger thread). Offers seen meanwhile wait in
+	 * {@code .pending} and are recorded when it opens. A file of an account this profile already has is imported into
+	 * it instead ({@link #attachNow}, or {@link #mergeInto} for an account sync v2 opened).
 	 */
 	private void convert(String file, String hash, String name, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
 		OldStock.Plan oldStock, Migrator.Baseline base, boolean auto) throws Exception
@@ -3173,19 +3284,29 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (merge)
 		{
-			// sync v2 opened it from the site's history first: an upgrade would swap that folder out, so the file's history
-			// is merged into it instead (M2)
-			mergeInto(file, hash, name, mode, carry, oldStock, base, auto);
+			boolean linked = onLedger(() ->
+			{
+				AccountRuntime a = accounts.get(hash);
+				if (a != null && a.v1.fileName() != null)
+				{
+					attachNow(file, a, name);
+					return true;
+				}
+				return false;
+			});
+			if (!linked)
+			{
+				// sync v2 opened it from the site's history first: an upgrade would swap that folder out, so the file's
+				// history is merged into it instead (M2)
+				mergeInto(file, hash, name, mode, carry, oldStock, base, auto);
+			}
 			return;
 		}
-		boolean handedOver = false;
 		try
 		{
-			host.handOver(name);
-			handedOver = true;
 			try
 			{
-				// the file exactly as 1.x saved it, before 2.0 ever rewrites it (review M14)
+				// the file exactly as 1.x saved it (review M14)
 				com.flippingutilities.v2.storage.export.RollingBackups.v1File(profile, hash, profile.gameRoot().joinSegment(file),
 					"before-upgrade");
 			}
@@ -3193,7 +3314,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				log.warn("couldn't back {} up before the upgrade", file, e);
 			}
-			// 1.x just saved its newest data: the numbers must be computed on exactly that file
+			// a 1.x client may have saved it since the numbers were computed: they must be computed on exactly that file
 			Migrator.Baseline now = Migrator.baseline(profile, file, host.gson());
 			if (!now.getSha().equals(base.getSha()))
 			{
@@ -3227,30 +3348,24 @@ public final class V2Runtime implements AutoCloseable
 				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
 				a.store.saveState();
-				a.handedOver = true; // handed over above, before the conversion
+				freeze(a);
 				a.attach(engine);
 				accounts.put(hash, a);
 				converting.remove(hash);
-				List<Object[]> waited = held.getOrDefault(hash, Collections.emptyList());
-				if (!waited.isEmpty() || hash.equals(loggedIn))
-				{
-					startPlaying(a, options.now());
-				}
-				for (Object[] h : waited)
-				{
-					if (a.player != null)
-					{
-						a.player.observe((TradeRecord) h[0], (Long) h[1], (Long) h[2], (Quality) h[3]);
-					}
-				}
-				held.remove(hash);
 				engine.flush().join();
 				publishUpgraded(a);
+				notice(a);
+				bumpSeq();
+				if (hash.equals(loggedIn))
+				{
+					startPlaying(a, options.now()); // with the offers seen during the upgrade (.pending)
+				}
 				return null;
 			});
 			// the 1.x numbers (every item's slices and unsold parts: tens of MB for a large history) aren't needed once
-			// the journal holds them; a Redo recomputes them from the file
+			// the journal holds them; a review recomputes them from the file
 			baselines.remove(file);
+			failures.remove(file);
 			host.metrics().timing(M_CONVERT, o.millis);
 			host.metrics().invariant(M_UPGRADED, true);
 			log.info("upgraded {} ({}) as {}: v1 {} in {} ms", file, hash, mode.wire(), b.getResult().getAllTime(), o.millis);
@@ -3258,34 +3373,104 @@ public final class V2Runtime implements AutoCloseable
 		catch (Exception e)
 		{
 			converting.remove(hash);
-			onLedger(() ->
-			{
-				held.remove(hash);
-				return null;
-			});
-			if (handedOver)
-			{
-				// nothing of 2.0 is used for this account: 1.x keeps (and saves) what it holds
-				host.giveBack(name, false);
-			}
 			throw e;
+		}
+	}
+
+	/**
+	 * A v1 file of an account this profile already has an upgraded history of (1.x saved it under another name, or a
+	 * file without an account id turned out to be this account's): imported into it once (new trades, extra fills,
+	 * closes and edits; never deletions). When the linked file is gone (1.x renamed it), this one becomes the link.
+	 * Writer, ledger thread. Failures are logged: the file is looked at again when it changes.
+	 */
+	private void attachNow(String file, AccountRuntime a, String name)
+	{
+		String key = attachKey(file);
+		attached.add(key);
+		try
+		{
+			acquirePrimary();
+			Filepath linked = profile.gameRoot().joinSegment(a.v1.fileName());
+			com.flippingutilities.v2.storage.v1.ConversionReport r;
+			if (linked.exists())
+			{
+				r = a.v1.importOnce(file);
+			}
+			else
+			{
+				r = V1Files.attach(profile, file, a.hash, name, host.game(), host.gson());
+				a.relinkName();
+				freeze(a);
+			}
+			statuses.remove(file);
+			attached.add(attachKey(file));
+			oneXSaved(a, r);
+			log.info("account {}: imported {} (1.x saved it under another name): {}", a.hash, file, r);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't import {}; tried again when it changes", a.hash, file, e);
+			statuses.remove(file);
+		}
+		publishUpgraded(a);
+		notice(a);
+		bumpSeq();
+	}
+
+	/** A v1 file as it is now (name, size, time): imported once per change. */
+	private String attachKey(String file)
+	{
+		Filepath f = profile.gameRoot().joinSegment(file);
+		try
+		{
+			return file + "|" + f.size() + "|" + f.getLastModifiedTime().toMillis();
+		}
+		catch (IOException e)
+		{
+			return file;
 		}
 	}
 
 	private void fail(String file, String hash, String name, Throwable e)
 	{
-		log.warn("upgrade of {} failed; it stays on 1.x", file, e);
+		log.warn("upgrade of {} failed", file, e);
 		StringWriter w = new StringWriter();
 		w.append("Flipping Utilities ").append(options.getApp()).append(" upgrade of ").append(file).append('\n');
 		e.printStackTrace(new PrintWriter(w));
 		MigrationStatus s = statuses.get(file);
+		if (s == null)
+		{
+			s = MigrationStatus.queued(hash, name, file);
+		}
 		String msg = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause().getMessage()
 			: e.getMessage();
-		publish(file, s.failed(msg == null ? e.getClass().getSimpleName() : msg, w.toString()).withIds(hash, name));
+		msg = msg == null ? e.getClass().getSimpleName() : msg;
+		failures.put(file, new String[]{msg, w.toString()});
+		publish(file, s.failed(msg, w.toString()).withIds(hash, name));
 		host.metrics().invariant(M_UPGRADED, false);
+		if (hash != null && !closed)
+		{
+			// the account records from an empty history meanwhile (its offers aren't kept waiting until a retry)
+			try
+			{
+				engine.submit(() ->
+				{
+					failOpen(file, hash, name);
+					return null;
+				});
+			}
+			catch (RuntimeException stopped)
+			{
+				log.debug("stopping: {} stays failed", file, stopped);
+			}
+		}
 	}
 
-	/** "Retry" of the failed state (or the wizard after a cancelled apply). */
+	/**
+	 * "Retry" of the failed state: an account that opened an empty history is rebuilt from its v1 file in the
+	 * recommended mode (what it recorded meanwhile is carried over); a file still waiting for its account is upgraded
+	 * again.
+	 */
 	public void retry(String file)
 	{
 		MigrationStatus s = statuses.get(file);
@@ -3294,14 +3479,25 @@ public final class V2Runtime implements AutoCloseable
 			return;
 		}
 		baselines.remove(file);
+		if (s.isOpen() && s.getAccountHash() != null)
+		{
+			rebuild(s.getAccountHash(), null, null, null, false).whenComplete((v, e) ->
+			{
+				if (e != null)
+				{
+					log.warn("retry of {} failed", file, e);
+				}
+			});
+			return;
+		}
 		publish(file, MigrationStatus.queued(s.getAccountHash(), s.getDisplayName(), file));
-		migrationThread.execute(() -> upgrade(file, s.getAccountHash() == null ? null
-			: new String[]{s.getAccountHash(), s.getDisplayName()}));
+		queueUpgrade(file);
 	}
 
 	/**
-	 * The wizard's Apply: converts in the chosen mode with the ticked carry-in. The account must be known (logged in
-	 * once, or the file records its id); otherwise the choice is kept and applied at its login.
+	 * The wizard's Apply. An upgraded account's review ({@link MigrationStatus.State#REVIEW}) is rebuilt in the chosen
+	 * mode ({@link #rebuild}); a file not upgraded yet is converted in it (the account must be known: logged in once,
+	 * or the file records its id; otherwise the choice is kept and applied at its login).
 	 */
 	public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry)
 	{
@@ -3312,7 +3508,23 @@ public final class V2Runtime implements AutoCloseable
 	public void apply(String file, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry, OldStock.Answer oldStock)
 	{
 		MigrationStatus s = statuses.get(file);
-		if (s == null || (s.getState() != MigrationStatus.State.WIZARD && s.getState() != MigrationStatus.State.FAILED))
+		if (s == null)
+		{
+			return;
+		}
+		if (s.isOpen() && s.getAccountHash() != null
+			&& (s.getState() == MigrationStatus.State.REVIEW || s.getState() == MigrationStatus.State.FAILED))
+		{
+			rebuild(s.getAccountHash(), mode, carry, oldStock).whenComplete((v, e) ->
+			{
+				if (e != null)
+				{
+					log.warn("rebuild of {} failed", file, e);
+				}
+			});
+			return;
+		}
+		if (s.getState() != MigrationStatus.State.WIZARD && s.getState() != MigrationStatus.State.FAILED)
 		{
 			return;
 		}
@@ -3358,7 +3570,7 @@ public final class V2Runtime implements AutoCloseable
 
 	private final Map<String, Object[]> pendingChoices = new ConcurrentHashMap<>();
 
-	/** "Looks right": dual-write ends for the scoped account (null = every upgraded account). */
+	/** "Looks right": recorded for the scoped account (null = every upgraded account); the banner goes away. */
 	public CompletableFuture<Integer> confirm(String hash)
 	{
 		return engine.submit(() ->
@@ -3367,10 +3579,8 @@ public final class V2Runtime implements AutoCloseable
 			int n = 0;
 			for (AccountRuntime a : accounts.values())
 			{
-				if ((hash == null || hash.equals(a.hash)) && !a.confirmed())
+				if ((hash == null || hash.equals(a.hash)) && !a.confirmed() && !a.failed())
 				{
-					// last dual-write first: the v1 file is left with everything up to now
-					a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
 					a.v1.confirm();
 					publishUpgraded(a);
 					n++;
@@ -3380,143 +3590,735 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/** "Keep the v1 file updated" (Data screen, before going back to 1.x): dual-write starts again. */
-	public CompletableFuture<Boolean> keepV1Updated(String hash)
+	// ------------------------------------------------------------------ review and rebuild
+
+	/** An upgraded account's review numbers (the wizard), by hash, until applied or cancelled. */
+	private final Map<String, MigrationPreview> reviews = new ConcurrentHashMap<>();
+
+	/**
+	 * "Review…" (banner or Data screen): the wizard's numbers are recomputed from the account's frozen v1 file in the
+	 * background, then its status turns {@link MigrationStatus.State#REVIEW}. The account keeps recording meanwhile.
+	 * False when the account isn't upgraded from a v1 file here.
+	 */
+	public CompletableFuture<Boolean> review(String hash)
 	{
 		return engine.submit(() ->
 		{
 			AccountRuntime a = accounts.get(hash);
-			if (a == null || !a.confirmed())
+			String file = a == null ? null : a.v1.fileName();
+			if (file == null || converting.contains(hash) || !profile.gameRoot().joinSegment(file).exists())
 			{
 				return false;
 			}
-			acquirePrimary();
-			JsonObject m = a.store.state().section("migration");
-			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONVERTED);
-			a.store.saveState();
-			a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
-			publishUpgraded(a);
+			MigrationStatus cur = statuses.get(file);
+			if (cur != null && (cur.getState() == MigrationStatus.State.REVIEW || cur.getState() == MigrationStatus.State.RUNNING))
+			{
+				return true;
+			}
+			publish(file, (cur == null ? MigrationStatus.queued(hash, a.displayName(), file).opened(true) : cur).running(-1, 0, 0));
+			migrationThread.execute(() ->
+			{
+				try
+				{
+					Migrator.Baseline base = load(file);
+					MigrationPreview p = preview(file, base);
+					onLedger(() ->
+					{
+						AccountRuntime b = accounts.get(hash);
+						if (b != null && !converting.contains(hash))
+						{
+							reviews.put(hash, p);
+							publishUpgraded(b);
+						}
+						return null;
+					});
+				}
+				catch (Throwable e)
+				{
+					log.warn("review of {}: couldn't compute its numbers", hash, e);
+					try
+					{
+						onLedger(() ->
+						{
+							AccountRuntime b = accounts.get(hash);
+							if (b != null)
+							{
+								publishUpgraded(b);
+							}
+							return null;
+						});
+					}
+					catch (Exception x)
+					{
+						log.debug("review of {}", hash, x);
+					}
+				}
+			});
 			return true;
 		});
+	}
+
+	/** The review closed without applying: the account's status is as before. */
+	public CompletableFuture<Void> cancelReview(String hash)
+	{
+		return engine.submit(() ->
+		{
+			reviews.remove(hash);
+			AccountRuntime a = accounts.get(hash);
+			if (a != null)
+			{
+				publishUpgraded(a);
+			}
+			return null;
+		});
+	}
+
+	/** One rebuild's state between its steps. */
+	private static final class Rebuild
+	{
+		String hash;
+		String file;
+		String name;
+		long cutover;
+		boolean wasPlaying;
+		boolean wasConfirmed;
+		Filepath dir;
+		Filepath aside;
+		JsonObject sync;
+		MigrationPreview preview;
+		final List<StoredRecord> facts = new ArrayList<>();
+		final List<LedgerRecord> choices = new ArrayList<>();
 	}
 
 	/**
-	 * "Redo setup" (Data screen): the account's journal is moved aside (never deleted), the v1 file (dual-written, so
-	 * current; a confirmed account writes it once more first) gets the wizard again. Choices you made in 2.0 are
-	 * carried over by the next apply.
+	 * Rebuilds an upgraded account from its frozen v1 file in {@code mode} (the review's Apply; replaces 1.x-era
+	 * "Redo setup"). The account's folder is moved aside (never deleted; a backup is taken first), the v1 file is
+	 * converted again with the original cutover, then what 2.0 recorded since the cutover is carried over: trades,
+	 * fills and movements (a trade the file has too gets only what it lacks), and the choices made in 2.0 (decisions,
+	 * policies, groups) are applied again. Offers seen meanwhile wait in {@code .pending}. A failure puts the old
+	 * folder back.
+	 *
+	 * @param mode     null = the recommended mode ({@link MigrationPolicy#defaultMode})
+	 * @param carry    the wizard's ticked carry-in (null = none)
+	 * @param oldStock the old-stock answer (null = decide later)
 	 */
-	public CompletableFuture<Boolean> redo(String hash)
+	public CompletableFuture<Boolean> rebuild(String hash, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
+		OldStock.Answer oldStock)
+	{
+		return rebuild(hash, mode, carry, oldStock, true);
+	}
+
+	private CompletableFuture<Boolean> rebuild(String hash, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
+		OldStock.Answer oldStock, boolean reviewed)
+	{
+		CompletableFuture<Boolean> done = new CompletableFuture<>();
+		engine.submit(() -> rebuildStart(hash)).whenComplete((r, e) ->
+		{
+			if (e != null)
+			{
+				done.completeExceptionally(e instanceof java.util.concurrent.CompletionException && e.getCause() != null
+					? e.getCause() : e);
+			}
+			else if (r == null)
+			{
+				done.complete(false);
+			}
+			else
+			{
+				migrationThread.execute(() -> rebuildRun(r, mode, carry, oldStock, reviewed, done));
+			}
+		});
+		return done;
+	}
+
+	/** Ledger thread: the account stops, what it holds is collected, its folder is moved aside. */
+	private Rebuild rebuildStart(String hash) throws IOException
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || a.v1.fileName() == null)
+		{
+			return null;
+		}
+		acquirePrimary();
+		if (a.store.isReadOnly())
+		{
+			throw new IllegalStateException("A newer version of the plugin writes this account");
+		}
+		if (converting.contains(hash))
+		{
+			throw new IllegalStateException("This account is being rebuilt already");
+		}
+		Rebuild r = new Rebuild();
+		r.hash = hash;
+		r.file = a.v1.fileName();
+		r.name = a.displayName();
+		if (!profile.gameRoot().joinSegment(r.file).exists())
+		{
+			throw new IllegalStateException(r.file + " is gone: there is nothing to rebuild from");
+		}
+		JsonObject m = a.store.state().section("migration");
+		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
+			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
+		r.wasConfirmed = a.confirmed();
+		r.preview = reviews.remove(hash);
+		JsonObject state = a.store.state().json();
+		r.sync = state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
+			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
+		r.wasPlaying = a.player != null;
+		r.dir = profile.accountsDir().joinSegment(hash);
+		r.aside = profile.accountsDir().joinSegment(hash + REBUILD_ASIDE + options.now());
+		for (int i = 2; r.aside.exists(); i++)
+		{
+			// a second rebuild within the same millisecond (a test clock): its own folder
+			r.aside = profile.accountsDir().joinSegment(hash + REBUILD_ASIDE + options.now() + "-" + i);
+		}
+		converting.add(hash);
+		boolean moved = false;
+		try
+		{
+			stopPlaying(a, options.now());
+			catchUpLogged(a); // a 1.x save not imported yet: the rebuild reads the file, the facts must match it
+			backup(a, "before-rebuild");
+			engine.flush().join();
+			Set<Long> dead = ledgerStore().dead(hash);
+			folderOperation(a, () ->
+			{
+				r.facts.clear();
+				r.choices.clear();
+				a.store.loadAll(e ->
+				{
+					LedgerRecord rec = e.getRecord();
+					if (dead.contains(e.getPosition()))
+					{
+						return;
+					}
+					if ((rec instanceof DecisionRecord && ((DecisionRecord) rec).getOrigin() != Origin.MIGRATION)
+						|| rec instanceof PolicyRecord
+						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
+					{
+						r.choices.add(rec);
+					}
+					else if (e.getArrivedAt() > r.cutover && (rec instanceof TradeRecord
+						|| rec instanceof com.flippingutilities.v2.model.FillRecord
+						|| rec instanceof com.flippingutilities.v2.model.MovementRecord))
+					{
+						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
+					}
+				});
+				a.close();
+				profile.closeAccount(hash);
+				movePendingOut(r.dir, hash);
+				Dirs.move(r.dir, r.aside);
+			});
+			moved = true;
+		}
+		catch (IOException e)
+		{
+			log.warn("rebuild of {}: its folder couldn't be moved aside; nothing changed", hash, e);
+			throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
+				+ "Try again in a moment.", e);
+		}
+		finally
+		{
+			if (!moved)
+			{
+				converting.remove(hash);
+				reopenWriter(a, r.wasPlaying);
+			}
+		}
+		accounts.remove(hash);
+		// the engine forgets the account (a rebuild would create an empty folder, in the way of the conversion's swap)
+		engine.open().join();
+		MigrationStatus s = statuses.get(r.file);
+		publish(r.file, (s == null ? MigrationStatus.queued(hash, r.name, r.file).opened(true) : s).running(0, 0, 0));
+		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
+			r.aside.getFileName(), r.facts.size(), r.choices.size());
+		return r;
+	}
+
+	/**
+	 * Snapshots that waited in the account's folder for the player lease ({@code pending-<client>.json}, and what a
+	 * crashed fold left) go to {@code accounts/.pending/<hash>}, where the rebuilt account's player folds them; in the
+	 * folder set aside nothing reads them again. Same format; named so no client takes them for its own.
+	 */
+	private void movePendingOut(Filepath dir, String hash) throws IOException
+	{
+		List<Filepath> found = new ArrayList<>();
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(dir))
+		{
+			java.util.Iterator<Filepath> it = files.iterator();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				String n = f.getFileName();
+				if (n.startsWith(AccountRuntime.PENDING_PREFIX) && n.endsWith(".json") && !n.contains(".tmp")
+					&& !n.contains(".unreadable-"))
+				{
+					found.add(f);
+				}
+			}
+		}
+		if (found.isEmpty())
+		{
+			return;
+		}
+		Filepath to = profile.accountsDir().joinSegment(PreAccountStore.DIR).joinSegment(hash);
+		to.createDirectories();
+		for (Filepath f : found)
+		{
+			f.moveTo(to.joinSegment("rebuild-" + options.now() + "-" + f.getFileName()));
+		}
+		log.info("rebuild of {}: {} files of offers waiting for its player lease kept in {}", hash, found.size(),
+			PreAccountStore.DIR);
+	}
+
+	/** Migration thread: the conversion. */
+	private void rebuildRun(Rebuild r, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
+		OldStock.Answer oldStock, boolean reviewed, CompletableFuture<Boolean> done)
+	{
+		try
+		{
+			Migrator.Baseline base = Migrator.baseline(profile, r.file, host.gson());
+			int orders = base.getResult().getOrders();
+			MigrationPreview p = r.preview;
+			MigrationMode m = mode;
+			if (m == null)
+			{
+				if (p == null && !MigrationPolicy.small(orders))
+				{
+					p = preview(r.file, base);
+				}
+				m = MigrationPolicy.defaultMode(orders, p);
+			}
+			OldStock.Plan old = oldStockPlan(p, oldStock == null ? OldStock.Answer.LATER : oldStock);
+			MigrationMode chosen = m;
+			publish(r.file, statuses.get(r.file).chose(chosen).running(0, 0, orders));
+			Migrator.Outcome o = Migrator.migrate(profile, r.file, r.hash, r.name, host.game(), chosen,
+				carry == null ? Collections.emptyMap() : new HashMap<>(carry), r.cutover, host.gson(), base, mode == null,
+				n -> publish(r.file, statuses.get(r.file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)),
+				true, old);
+			onLedger(() ->
+			{
+				rebuildFinish(r, chosen, orders, reviewed);
+				return null;
+			});
+			host.metrics().timing(M_CONVERT, o.millis);
+			done.complete(true);
+		}
+		catch (Throwable e)
+		{
+			log.warn("rebuild of {} failed; its history is put back as it was", r.hash, e);
+			try
+			{
+				onLedger(() ->
+				{
+					rebuildUndo(r);
+					return null;
+				});
+			}
+			catch (Exception x)
+			{
+				log.warn("rebuild of {}: couldn't put its history back ({} stays aside; the next start puts it back)",
+					r.hash, r.aside.getFileName(), x);
+			}
+			done.completeExceptionally(e);
+		}
+	}
+
+	/** Test hook: runs on the ledger thread when a rebuild has carried everything over, before it is marked finished. */
+	volatile java.util.function.Consumer<String> beforeRebuildDoneForTest;
+
+	/** Ledger thread: the rebuilt account opens, what 2.0 recorded since the cutover is carried over. */
+	private void rebuildFinish(Rebuild r, MigrationMode mode, int orders, boolean reviewed) throws IOException
+	{
+		profile.closeAccount(r.hash);
+		AccountRuntime a = open(r.hash);
+		a.takeWriterLease();
+		a.store.poll();
+		engine.load(r.hash).join();
+		a.attach(engine);
+		accounts.put(r.hash, a);
+		JsonObject m = a.store.state().section("migration");
+		m.addProperty(Migrator.V2_ALL_TIME,
+			engine.totals(0, Long.MAX_VALUE, Collections.singleton(r.hash)).join().getTotal().getProfit());
+		// still unfinished (Migrator.PENDING) until what 2.0 recorded since the cutover is carried over: a crash before
+		// then puts the history aside back at the next start (recoverRebuilds)
+		m.addProperty(Migrator.LARGE, !MigrationPolicy.small(orders));
+		m.addProperty("rebuiltAt", options.now());
+		if (r.sync != null)
+		{
+			// the rebuilt history waits for a complete pull to be reconciled with the site's before anything goes up
+			JsonObject s = r.sync.deepCopy();
+			s.addProperty(LedgerSync.RECONCILED, false);
+			a.store.state().json().add(LedgerSync.SECTION, s);
+		}
+		a.store.saveState();
+		if (r.sync != null && engine.isSyncFollow())
+		{
+			engine.setSyncWriter(r.hash, false).join();
+		}
+		int facts = carryFacts(a, r.facts);
+		int applied = 0;
+		for (LedgerRecord c : r.choices)
+		{
+			try
+			{
+				engine.apply(r.hash, c).join();
+				applied++;
+			}
+			catch (RuntimeException e)
+			{
+				log.debug("choice {} doesn't apply after the rebuild", c, e);
+			}
+		}
+		freeze(a);
+		if (reviewed || r.wasConfirmed)
+		{
+			a.v1.confirm();
+		}
+		java.util.function.Consumer<String> hook = beforeRebuildDoneForTest;
+		if (hook != null)
+		{
+			hook.accept(r.hash);
+		}
+		engine.flush().join();
+		a.store.state().section("migration").remove(Migrator.PENDING);
+		a.store.saveState();
+		dropOlderAsides(r);
+		converting.remove(r.hash);
+		failures.remove(r.file);
+		engine.flush().join();
+		publishUpgraded(a);
+		notice(a);
+		bumpSeq();
+		if (r.hash.equals(loggedIn))
+		{
+			startPlaying(a, options.now());
+		}
+		log.info("rebuilt {} as {}: {} lines carried over, {} of {} choices applied again", r.hash, mode.wire(), facts,
+			applied, r.choices.size());
+	}
+
+	/** Ledger thread: a failed rebuild puts the account's folder back and reopens it. */
+	private void rebuildUndo(Rebuild r) throws IOException
+	{
+		profile.closeAccount(r.hash);
+		if (r.dir.exists())
+		{
+			Dirs.move(r.dir, profile.accountsDir().joinSegment(r.hash + ".failed-" + options.now()));
+		}
+		Dirs.move(r.aside, r.dir);
+		converting.remove(r.hash);
+		reopen(r.hash, r.wasPlaying);
+	}
+
+	/**
+	 * Folders a rebuild moves an account's history to while it runs ({@code <hash>.rebuild-<ms>[-n]}). The last one
+	 * stays after the rebuild (with the {@code before-rebuild} backup); earlier ones are deleted then.
+	 */
+	static final String REBUILD_ASIDE = ".rebuild-";
+
+	private static final java.util.regex.Pattern ASIDE = java.util.regex.Pattern.compile(
+		"([A-Za-z0-9_-]{1,64})\\.rebuild-(\\d+)(?:-(\\d+))?");
+
+	/** After a finished rebuild: the account's earlier rebuilds' folders (full copies of its history) go. */
+	private void dropOlderAsides(Rebuild r)
+	{
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
+		{
+			java.util.Iterator<Filepath> it = files.iterator();
+			List<Filepath> old = new ArrayList<>();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				java.util.regex.Matcher mt = ASIDE.matcher(f.getFileName());
+				if (f.isDirectory() && mt.matches() && mt.group(1).equals(r.hash) && !f.getFileName().equals(r.aside.getFileName()))
+				{
+					old.add(f);
+				}
+			}
+			for (Filepath f : old)
+			{
+				f.deleteRecursively();
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("account {}: earlier rebuild folders stay", r.hash, e);
+		}
+	}
+
+	/** Orders a rebuild's folders by start time, then by the same-millisecond suffix. */
+	private static long[] asideOrder(java.util.regex.Matcher mt)
+	{
+		return new long[]{Long.parseLong(mt.group(2)), mt.group(3) == null ? 1 : Long.parseLong(mt.group(3))};
+	}
+
+	/**
+	 * Start (writer): a rebuild interrupted by a crash left the account's folder aside, and no (finished) folder in its
+	 * place: it is put back, so the next start doesn't upgrade the v1 file again without what 2.0 recorded.
+	 */
+	private void recoverRebuilds()
+	{
+		Map<String, Filepath> latest = new HashMap<>();
+		Map<String, long[]> latestAt = new HashMap<>();
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
+		{
+			java.util.Iterator<Filepath> it = files.iterator();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				java.util.regex.Matcher mt = ASIDE.matcher(f.getFileName());
+				if (f.isDirectory() && mt.matches())
+				{
+					long[] at = asideOrder(mt);
+					long[] prev = latestAt.get(mt.group(1));
+					if (prev == null || prev[0] < at[0] || (prev[0] == at[0] && prev[1] < at[1]))
+					{
+						latest.put(mt.group(1), f);
+						latestAt.put(mt.group(1), at);
+					}
+				}
+			}
+		}
+		catch (IOException e)
+		{
+			log.debug("couldn't look for interrupted rebuilds", e);
+			return;
+		}
+		for (Map.Entry<String, Filepath> e : latest.entrySet())
+		{
+			String hash = e.getKey();
+			Filepath dir = profile.accountsDir().joinSegment(hash);
+			try
+			{
+				if (dir.exists() && !Migrator.unfinished(profile, hash))
+				{
+					continue; // a finished rebuild: what is aside is its backup
+				}
+				if (dir.exists())
+				{
+					Migrator.setAside(profile, hash, "failed");
+				}
+				Dirs.move(e.getValue(), dir);
+				log.info("account {}: put back the history an interrupted rebuild left aside ({})", hash,
+					e.getValue().getFileName());
+			}
+			catch (IOException | RuntimeException x)
+			{
+				log.warn("account {}: couldn't put back {}", hash, e.getValue().getFileName(), x);
+			}
+		}
+	}
+
+	/**
+	 * What 2.0 recorded since the cutover, appended to the rebuilt journal. A trade the rebuilt journal lacks comes with
+	 * its fills as recorded; a trade it has (1.x saved it into the file too) gets its last record and one fill for the
+	 * quantity the file lacks; movements it doesn't have by identity are added. Returns the lines appended.
+	 */
+	private int carryFacts(AccountRuntime a, List<StoredRecord> facts) throws IOException
+	{
+		if (facts.isEmpty())
+		{
+			return 0;
+		}
+		Map<String, TradeRecord> trades = new HashMap<>();
+		Map<String, Integer> nextSeq = new HashMap<>();
+		Set<Long> have = new HashSet<>();
+		a.store.loadAll(e ->
+		{
+			LedgerRecord r = e.getRecord();
+			if (r instanceof TradeRecord)
+			{
+				trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
+			}
+			else if (r instanceof com.flippingutilities.v2.model.FillRecord)
+			{
+				com.flippingutilities.v2.model.FillRecord f = (com.flippingutilities.v2.model.FillRecord) r;
+				nextSeq.merge(f.getTradeId(), f.getSeq() + 1, Math::max);
+			}
+			else
+			{
+				have.add(LedgerSync.hash(r));
+			}
+		});
+		Map<String, TradeRecord> lastCarried = new LinkedHashMap<>();
+		Map<String, com.flippingutilities.v2.model.FillRecord> lastFill = new HashMap<>();
+		Map<String, long[]> range = new HashMap<>();
+		Map<String, int[]> items = new HashMap<>();
+		List<StoredRecord> out = new ArrayList<>();
+		for (StoredRecord s : facts)
+		{
+			LedgerRecord r = s.getRecord();
+			if (r instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) r;
+				if (!trades.containsKey(t.getId()))
+				{
+					out.add(s);
+				}
+				else
+				{
+					lastCarried.put(t.getId(), t);
+					items.put(t.getId(), s.getItems());
+				}
+			}
+			else if (r instanceof com.flippingutilities.v2.model.FillRecord)
+			{
+				com.flippingutilities.v2.model.FillRecord f = (com.flippingutilities.v2.model.FillRecord) r;
+				if (!trades.containsKey(f.getTradeId()))
+				{
+					out.add(s);
+				}
+				else
+				{
+					long[] rg = range.computeIfAbsent(f.getTradeId(), k -> new long[]{Long.MAX_VALUE, Long.MIN_VALUE});
+					rg[0] = Math.min(rg[0], f.getAtMin());
+					rg[1] = Math.max(rg[1], f.getAtMax());
+					lastFill.put(f.getTradeId(), f);
+				}
+			}
+			else if (have.add(LedgerSync.hash(r)))
+			{
+				out.add(s);
+			}
+		}
+		long now = options.now();
+		for (TradeRecord c : lastCarried.values())
+		{
+			TradeRecord b = trades.get(c.getId());
+			if (c.getFilledQty() < b.getFilledQty() || c.equals(b))
+			{
+				continue; // the file knows as much (1.x saved it there too)
+			}
+			int[] it = items.getOrDefault(c.getId(), new int[]{c.getItemId()});
+			out.add(StoredRecord.of(now, it, c));
+			long qty = c.getFilledQty() - b.getFilledQty();
+			if (qty > 0)
+			{
+				long[] rg = range.get(c.getId());
+				com.flippingutilities.v2.model.FillRecord lf = lastFill.get(c.getId());
+				out.add(StoredRecord.of(now, it, com.flippingutilities.v2.model.FillRecord.builder()
+					.tradeId(c.getId())
+					.seq(nextSeq.getOrDefault(c.getId(), 0))
+					.account(c.getAccount())
+					.itemId(c.getItemId())
+					.buy(c.isBuy())
+					.qty(qty)
+					.spent(Math.max(0, c.getSpent() - b.getSpent()))
+					.atMin(rg == null ? c.getUpdatedAt() : rg[0])
+					.atMax(rg == null ? c.getUpdatedAt() : rg[1])
+					.quality(lf == null ? Quality.LIVE : lf.getQuality())
+					.build()));
+			}
+		}
+		if (!out.isEmpty())
+		{
+			engine.appendImported(a.hash, out).join();
+			engine.settleRemote().join();
+		}
+		return out.size();
+	}
+
+	// ------------------------------------------------------------------ escape hatch
+
+	/** What {@link #writeV1Copy} did. */
+	@lombok.Value
+	public static class V1CopyResult
+	{
+		/** Accounts whose 1.x file was written (or created). */
+		int written;
+		/** "name: why" for each account it refused or couldn't write. */
+		List<String> skipped;
+	}
+
+	/**
+	 * The escape hatch, on request only (Data screen, the one-time notice after a 1.x save): writes 2.0's trades into
+	 * the account's 1.x file (created when it has none), so a 1.x client shows them. Per account: what 1.x saved since
+	 * the last import is imported first (V1Sync.writeNow); refused while another RuneLite client plays it in 2.0 (its
+	 * fills would be missing), or when a newer build writes it. Close 1.x clients first: one still running keeps its own
+	 * copy and overwrites the file at its next save.
+	 *
+	 * @param hash one account, or null for every account open here
+	 */
+	public CompletableFuture<V1CopyResult> writeV1Copy(String hash)
+	{
+		return engine.submit(() ->
+		{
+			acquirePrimary();
+			int n = 0;
+			List<String> skipped = new ArrayList<>();
+			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+			{
+				if (hash != null && !hash.equals(a.hash))
+				{
+					continue;
+				}
+				String name = a.displayName() == null ? a.hash : a.displayName();
+				if (a.store.isReadOnly())
+				{
+					skipped.add(name + ": a newer version of the plugin writes it");
+					continue;
+				}
+				boolean mine = a.player != null && a.player.leased;
+				if (!mine && !a.store.playerFree())
+				{
+					skipped.add(name + ": another RuneLite client is playing it; log out there first");
+					continue;
+				}
+				try
+				{
+					if (mine)
+					{
+						a.player.coalescer.flushAll();
+					}
+					consumeInbox(a);
+					a.writeV1Copy(true);
+					JsonObject v1 = a.store.state().v1();
+					if (v1 != null)
+					{
+						v1.addProperty(ONE_X_NOTICE_DONE, options.now());
+						a.store.saveState();
+					}
+					n++;
+					log.info("account {}: 2.0's trades written into {} on request", a.hash, a.v1.fileName());
+				}
+				catch (IOException | RuntimeException e)
+				{
+					log.warn("account {}: couldn't write its 1.x file", a.hash, e);
+					skipped.add(name + ": " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+				}
+				publishUpgraded(a);
+				notice(a);
+			}
+			if (n > 0)
+			{
+				bumpSeq();
+			}
+			return new V1CopyResult(n, skipped);
+		});
+	}
+
+	/** The one-time "a 1.x client saved this account" notice, dismissed. */
+	public CompletableFuture<Void> dismissV1Notice(String hash)
 	{
 		return engine.submit(() ->
 		{
 			AccountRuntime a = accounts.get(hash);
-			if (a == null || a.v1Name == null)
+			JsonObject v1 = a == null ? null : a.store.state().v1();
+			if (v1 != null && !a.store.isReadOnly())
 			{
-				return false;
-			}
-			acquirePrimary();
-			boolean wasConfirmed = a.confirmed();
-			if (wasConfirmed)
-			{
-				a.store.state().section("migration").addProperty("state",
-					com.flippingutilities.v2.storage.AccountState.MIGRATION_CONVERTED);
+				acquirePrimary();
+				v1.addProperty(ONE_X_NOTICE_DONE, options.now());
 				a.store.saveState();
+				bumpSeq();
 			}
-			stopPlaying(a, options.now());
-			a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
-			// the redo rebuilds from the v1 file: it must hold every trade of the journal (review M11)
-			boolean current;
-			try
+			if (a != null)
 			{
-				current = a.v1.isCurrent();
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.warn("redo of {}: can't check its v1 file", hash, e);
-				current = false;
-			}
-			if (!current)
-			{
-				log.warn("redo of {} refused: {} doesn't hold everything the journal has (missing, unreadable, or "
-					+ "deletions waiting for a decision)", hash, a.v1.fileName());
-				if (wasConfirmed)
-				{
-					a.v1.confirm();
-				}
 				notice(a);
-				return false;
 			}
-			backup(a, "before-redo");
-			List<LedgerRecord> choices = new ArrayList<>();
-			a.store.loadAll(e ->
-			{
-				LedgerRecord r = e.getRecord();
-				if ((r instanceof DecisionRecord && ((DecisionRecord) r).getOrigin() != Origin.MIGRATION)
-					|| r instanceof PolicyRecord
-					|| (r instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
-				{
-					choices.add(r);
-				}
-			});
-			String file = a.v1.fileName();
-			engine.flush().join();
-			Filepath dir = profile.accountsDir().joinSegment(hash);
-			Filepath aside = profile.accountsDir().joinSegment(hash + ".redo-" + options.now());
-			try
-			{
-				// the account is dropped only once its folder moved (review N1)
-				folderOperation(a, () ->
-				{
-					// the redo starts from the v1 file: it must hold what other clients recorded during the wait
-					a.writeV1(options.now(), () -> host.beforeV1Write(a.v1Name), true);
-					if (!a.v1.isCurrent())
-					{
-						throw new IOException(a.v1.fileName() + " doesn't hold the trades recorded meanwhile");
-					}
-					a.close();
-					profile.closeAccount(hash);
-					com.flippingutilities.v2.storage.Dirs.move(dir, aside);
-				});
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.warn("redo of {}: its folder couldn't be moved aside; nothing changed", hash, e);
-				AccountRuntime b = reopenWriter(a, false);
-				if (b != null && wasConfirmed)
-				{
-					b.v1.confirm();
-				}
-				throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
-					+ "Try again in a moment.", e);
-			}
-			accounts.remove(hash);
-			// the engine forgets the account (a rebuild would create an empty folder and keep it open, in the way of
-			// the next setup's swap)
-			engine.open().join();
-			carried.put(hash, choices);
-			giveBack(a, true);
-			baselines.remove(file);
-			statuses.put(file, MigrationStatus.queued(hash, a.v1Name, file));
-			migrationThread.execute(() -> redoPreview(file, hash, a.v1Name));
-			changed();
-			return true;
+			return null;
 		});
-	}
-
-	/** Choices made in 2.0 before a redo, re-applied after the next conversion (refused ones are skipped). */
-	private final Map<String, List<LedgerRecord>> carried = new ConcurrentHashMap<>();
-
-	private void redoPreview(String file, String hash, String name)
-	{
-		try
-		{
-			Migrator.Baseline base = baselines.computeIfAbsent(file, this::load);
-			publish(file, statuses.get(file).wizard(preview(file, base)).withIds(hash, name));
-		}
-		catch (Throwable e)
-		{
-			fail(file, hash, name, e);
-		}
 	}
 
 	private <T> T onLedger(Callable<T> c) throws Exception
@@ -3537,39 +4339,41 @@ public final class V2Runtime implements AutoCloseable
 
 	// ================================================================== read side
 
+	/**
+	 * Publishes an open account's status: keyed by its v1 file, or {@link #NO_FILE} + hash for an account 1.x never had
+	 * here (shown as confirmed: nothing to review). A failed upgrade's account shows FAILED (open), a review in progress
+	 * REVIEW. Older rows of the account (a file it was linked to before) are dropped.
+	 */
 	private void publishUpgraded(AccountRuntime a)
 	{
 		JsonObject m = a.store.state().section("migration");
 		String file = a.v1.fileName();
-		if (file == null)
-		{
-			return;
-		}
+		String key = file == null ? NO_FILE + a.hash : file;
+		String name = a.displayName();
 		MigrationMode mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
-		statuses.put(file, MigrationStatus.migrated(a.hash, a.v1Name, file, a.confirmed(), mode,
+		MigrationStatus s = MigrationStatus.migrated(a.hash, name, file, file == null || a.confirmed(), mode,
 			m.has(Migrator.V1_ALL_TIME) ? m.get(Migrator.V1_ALL_TIME).getAsLong() : 0,
 			m.has(Migrator.V2_ALL_TIME) ? m.get(Migrator.V2_ALL_TIME).getAsLong() : 0,
 			m.has(Migrator.LARGE) && m.get(Migrator.LARGE).getAsBoolean(),
 			m.has(Migrator.AUTO) && m.get(Migrator.AUTO).getAsBoolean(),
-			m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong() : 0));
-		List<LedgerRecord> choices = carried.remove(a.hash);
-		if (choices != null && !choices.isEmpty())
+			m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong() : 0);
+		if (a.failed())
 		{
-			int applied = 0;
-			for (LedgerRecord r : choices)
-			{
-				try
-				{
-					engine.apply(a.hash, r).join();
-					applied++;
-				}
-				catch (RuntimeException e)
-				{
-					log.debug("choice {} doesn't apply after the redo", r, e);
-				}
-			}
-			log.info("redo of {}: {} of {} earlier choices carried over", a.hash, applied, choices.size());
+			String[] err = file == null ? null : failures.get(file);
+			String msg = err != null ? err[0] : m.has("error") ? m.get("error").getAsString() : "The upgrade couldn't finish";
+			s = s.failed(msg, err == null ? null : err[1]);
 		}
+		else
+		{
+			MigrationPreview p = reviews.get(a.hash);
+			if (p != null)
+			{
+				s = s.review(p);
+			}
+		}
+		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
+			&& e.getValue().isOpen());
+		statuses.put(key, s);
 		changed();
 	}
 
@@ -3612,8 +4416,8 @@ public final class V2Runtime implements AutoCloseable
 	 * (the 1.x adapter keys those accounts by name); null when unknown.
 	 */
 	/**
-	 * When 2.0 last wrote the account's v1 file and when the upgrade was confirmed (0 = never), for the Data screen.
-	 * Null when the account isn't open here.
+	 * When 2.0 last wrote the account's v1 file (the escape hatch, or an older build's dual-write) and when the file
+	 * was frozen (0 = never), for the Data screen. Null when the account isn't open here.
 	 */
 	public CompletableFuture<long[]> v1Times(String hash)
 	{
@@ -3627,8 +4431,9 @@ public final class V2Runtime implements AutoCloseable
 			JsonObject v1 = a.store.state().v1();
 			JsonObject m = a.store.state().section("migration");
 			long written = v1 != null && v1.has("writtenAt") ? v1.get("writtenAt").getAsLong() : 0;
-			long confirmed = m.has("confirmedAt") ? m.get("confirmedAt").getAsLong() : 0;
-			return new long[]{written, confirmed};
+			long frozen = m.has(V1Sync.FROZEN_AT) ? m.get(V1Sync.FROZEN_AT).getAsLong()
+				: m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong() : 0;
+			return new long[]{written, frozen};
 		});
 	}
 
@@ -3841,7 +4646,7 @@ public final class V2Runtime implements AutoCloseable
 		Map<String, String> out = new LinkedHashMap<>();
 		for (AccountRuntime a : accounts.values())
 		{
-			out.put(a.hash, a.v1Name);
+			out.put(a.hash, a.displayName());
 		}
 		return out;
 	}

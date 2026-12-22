@@ -15,8 +15,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * 2.0 clients next to RuneLite clients that don't run 2.0 on the same profile (docs/v2/multi-client.md, "Other
- * plugin versions"): the Plugin Hub release and a 2.0 build in Classic mode save the v1 files themselves, whole, from
- * the copy they loaded.
+ * plugin versions"): the Plugin Hub release and an earlier 2.0 beta in Classic mode save the v1 files themselves, whole,
+ * from the copy they loaded. 2.0 never writes them (WP1: frozen at the upgrade); it imports what they save.
  */
 public class OtherVersionsTest extends MultiClientFixture
 {
@@ -109,7 +109,7 @@ public class OtherVersionsTest extends MultiClientFixture
 		Client w = client();
 		awaitUpgraded(w, name);
 		Client f = client();
-		// the Classic client loaded the files before the 2.0 follower's trade reached the v1 file
+		// the Classic client's copy never has the 2.0 follower's trade (the v1 file is frozen)
 		V1ClientSim classic = new V1ClientSim("classic", V1ClientSim.Flavour.CLASSIC, root, GSON);
 		f.rt.onLogin(A, name, now.get());
 		settle();
@@ -119,16 +119,16 @@ public class OtherVersionsTest extends MultiClientFixture
 		f.rt.read(() -> null).join();
 		settle();
 		w.rt.tickNow().join();
-		assertTrue("dual-written", v1Offers(root.resolve(name + ".json")).contains("x1"));
+		assertFalse("frozen: 2.0 doesn't write the v1 file", v1Offers(root.resolve(name + ".json")).contains("x1"));
 
-		// its sidebar shows the account: 1.x saves the copy it loaded before x1, before its watcher reloads
+		// its sidebar shows the account: 1.x saves the copy it loaded, which never had x1
 		classic.view(name);
 		classic.save();
 		importNow(w);
 		settle();
-		assertFalse("a stale copy isn't a deletion", held(w.rt));
+		assertFalse("a copy without 2.0's trades isn't a deletion", held(w.rt));
 		w.rt.tickNow().join();
-		assertTrue("x1 is back in the v1 file", v1Offers(root.resolve(name + ".json")).contains("x1"));
+		assertFalse("still not written back", v1Offers(root.resolve(name + ".json")).contains("x1"));
 		assertEquals(Long.valueOf(5), filled(w.rt, A).get("x1"));
 	}
 
@@ -165,7 +165,7 @@ public class OtherVersionsTest extends MultiClientFixture
 		assertFalse(tradeOf(t, a).isDeleted());
 		assertEquals("its fills stay", 4, units(filled(w.rt, A), a));
 		assertEquals(5, units(filled(w.rt, A), b));
-		assertTrue("written back", v1Offers(root.resolve(name + ".json")).contains(a.uuids.iterator().next()));
+		assertFalse("frozen: not written back", v1Offers(root.resolve(name + ".json")).contains(a.uuids.iterator().next()));
 	}
 
 	@Test
@@ -213,7 +213,7 @@ public class OtherVersionsTest extends MultiClientFixture
 	}
 
 	@Test
-	public void theFileIsWrittenOnceTheTwoPointOPlayerLeaves() throws Exception
+	public void theFileIsNotWrittenWhenTheTwoPointOPlayerLeaves() throws Exception
 	{
 		String name = seed(36, 8, A);
 		Client w = client();
@@ -226,15 +226,16 @@ public class OtherVersionsTest extends MultiClientFixture
 		settle();
 		f.rt.onLogout(A);
 		f.rt.read(() -> null).join();
-		importNow(w); // no minute tick: a 1.x client may log the account in within seconds
-		assertTrue("in the v1 file before a 1.x client loads it", v1Offers(root.resolve(name + ".json")).contains("y1"));
+		importNow(w);
+		w.rt.tickNow().join();
+		assertFalse("frozen (WP1): only the escape hatch writes it", v1Offers(root.resolve(name + ".json")).contains("y1"));
 	}
 
 	/**
 	 * The writer learns late that the 2.0 player left (the switching client's ledger thread was busy, the writer's
-	 * was): a 1.x client has logged the account in and recorded an offer meanwhile. Writing the file then would make
-	 * that client reload it and drop the offer (MixedClientsTest seed 95028 on a slow Linux runner). The write waits
-	 * for the 1.x client's own save, and goes in right after the import.
+	 * was): a 1.x client has logged the account in and recorded an offer meanwhile. A write then would have made that
+	 * client reload the file and drop the offer (MixedClientsTest seed 95028, dual-write era). WP1: nothing is written,
+	 * the 1.x save is imported.
 	 */
 	@Test
 	public void aLateWriteAfterThePlayerLeftDoesntDropAOneXOffer() throws Exception
@@ -277,13 +278,13 @@ public class OtherVersionsTest extends MultiClientFixture
 		assertEquals("1.x offers a 2.0 write made 1.x drop", 0, classic.droppedBy2);
 		assertEquals(0, classic.droppedByReload);
 
-		// the Classic client saves: the writer imports that and writes back what the copy lacked
+		// the Classic client saves: the writer imports that and writes nothing back
 		classic.logout();
 		classic.watch();
 		importNow(w);
 		classic.watch();
 		assertEquals(0, classic.droppedByReload);
-		assertTrue("the 2.0 trade reaches the file", v1Offers(file).contains("y1"));
+		assertFalse("frozen: the 2.0 trade isn't written", v1Offers(file).contains("y1"));
 		assertEquals("the 1.x order is journaled", 6, units(filled(w.rt, A), o));
 		assertTrue("and stays in the file", v1Offers(file).containsAll(o.uuids));
 		assertFalse(held(w.rt));

@@ -116,10 +116,10 @@ public class StorageTimingsTest
 			// dual-write: the 1.x rewrite of the whole v1 file
 			V1Sync sync = new V1Sync(s, root, RuneLiteAPI.GSON);
 			long t3 = System.nanoTime();
-			assertTrue(sync.flush());
+			assertTrue(sync.writeNow(false));
 			long flushMs = (System.nanoTime() - t3) / 1_000_000;
 			long t4 = System.nanoTime();
-			assertFalse(sync.flush());
+			assertFalse(sync.writeNow(false));
 			long idleUs = (System.nanoTime() - t4) / 1000;
 			r.append(String.format("  v1 dual-write: rewrite %d ms (same work as a 1.x save), nothing-new check %.2f ms%n",
 				flushMs, idleUs / 1000.0));

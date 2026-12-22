@@ -38,7 +38,7 @@ final class DeletionReviewDialog
 		Runnable update = () ->
 		{
 			Set<String> ids = ticked(boxes);
-			total.setText(ids.isEmpty() ? "Nothing ticked: every trade is kept and written back into the 1.x file."
+			total.setText(ids.isEmpty() ? "Nothing ticked: every trade is kept in 2.0."
 				: "Deleting " + UiFormat.plural(ids.size(), "trade", "trades") + " takes away transactions worth "
 				+ UiFormat.signedGp(review.profit(ids)) + " of profit (what's left is matched again). A backup is saved first.");
 		};

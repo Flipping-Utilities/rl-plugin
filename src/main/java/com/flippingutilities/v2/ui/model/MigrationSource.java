@@ -2,7 +2,7 @@ package com.flippingutilities.v2.ui.model;
 
 /**
  * First 2.0 launch: the What's new card and the one-line migration banner. Seam for W3 (migration state per account,
- * the v1 header number vs the recalculated one, confirm ends dual-write).
+ * the v1 header number vs the recalculated one, confirm, the 1.x file escape hatch).
  * <p>
  * Threading: called on the sidebar worker thread.
  */
@@ -10,7 +10,7 @@ public interface MigrationSource
 {
 	FirstRunState firstRun(AccountScope scope);
 
-	/** "Looks right": confirms the migration of the scoped account(s); 2.0 stops writing the v1 file. */
+	/** "Looks right": the user saw the scoped account(s)' new numbers (the banner goes away). */
 	ActionResult confirm(AccountScope scope);
 
 	/** "Retry" of a failed upgrade of the scoped account. */
@@ -21,7 +21,7 @@ public interface MigrationSource
 
 	/**
 	 * Trades removed from an account's 1.x file outside 2.0 ({@link FirstRunState.Notice.Kind#DELETIONS_PENDING}):
-	 * {@code apply} deletes them from 2.0 too (a backup is taken first), otherwise they are kept and written back.
+	 * {@code apply} deletes them from 2.0 too (a backup is taken first), otherwise they are kept (in 2.0).
 	 */
 	default ActionResult resolveDeletions(String accountId, boolean apply)
 	{
@@ -38,6 +38,21 @@ public interface MigrationSource
 	default ActionResult resolveDeletions(String accountId, java.util.Set<String> delete)
 	{
 		return ActionResult.failed("Nothing to decide");
+	}
+
+	/**
+	 * The escape hatch ({@link FirstRunState.Notice.Kind#ONE_X_SAVED}, Data screen): 2.0's trades are written into the
+	 * account's 1.x file once.
+	 */
+	default ActionResult writeV1Copy(String accountId)
+	{
+		return ActionResult.failed("Not available");
+	}
+
+	/** The one-time "a 1.x client saved this account" notice, dismissed. */
+	default ActionResult dismissV1Notice(String accountId)
+	{
+		return ActionResult.failed("Not available");
 	}
 
 	MigrationSource NONE = new MigrationSource()

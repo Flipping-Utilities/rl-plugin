@@ -14,9 +14,9 @@ import java.util.function.Supplier;
 import net.runelite.client.util.Filepath;
 
 /**
- * The Data screen over 2.0 (W9 × W3): the upgrade state and Redo setup, the 1.x file's dual-write and "keep it
- * updated again", per account. Everything else (CSV, backup, groups, rules, delete) is the 1.x model's until those
- * streams land; deleting an upgraded account is refused (its ledger would stay behind).
+ * The Data screen over 2.0 (W9 × W3): the upgrade state and its optional review, the frozen 1.x file and the escape
+ * hatch ("write my 2.0 trades into it"), per account. Everything else (CSV, backup, groups, rules, delete) is the 1.x
+ * model's until those streams land; deleting an upgraded account is refused (its ledger would stay behind).
  * <p>
  * Off the EDT except {@link #accounts} and the status getters, which only read the runtime's status map.
  */
@@ -24,19 +24,19 @@ public final class LedgerDataModel implements DataModel
 {
 	private final DataModel v1;
 	private final Supplier<V2Runtime> runtimes;
-	private final Function<String, CompletableFuture<Boolean>> redo;
+	private final Function<String, CompletableFuture<Boolean>> review;
 	private final Consumer<String> openSetup;
 
 	/**
-	 * @param redo "Redo setup" for an account hash (the plugin pauses offers around it)
-	 * @param openSetup opens the setup window on an account hash (called once the redo prepared it)
+	 * @param review "Review…" for an account hash ({@link V2Runtime#review}: its numbers are computed in the background)
+	 * @param openSetup opens the setup window on an account hash (it shows progress until the numbers are ready)
 	 */
-	public LedgerDataModel(DataModel v1, Supplier<V2Runtime> runtimes, Function<String, CompletableFuture<Boolean>> redo,
+	public LedgerDataModel(DataModel v1, Supplier<V2Runtime> runtimes, Function<String, CompletableFuture<Boolean>> review,
 		Consumer<String> openSetup)
 	{
 		this.v1 = v1;
 		this.runtimes = runtimes;
-		this.redo = redo;
+		this.review = review;
 		this.openSetup = openSetup;
 	}
 
@@ -65,35 +65,38 @@ public final class LedgerDataModel implements DataModel
 		{
 			return v1.migration(account);
 		}
-		String detail = s.isUpgraded() && s.getMode() != null
+		String detail = s.isUpgraded() && s.getMode() != null && s.getV1File() != null
 			? "All time " + UiFormat.gp(s.getV1AllTime()) + " → " + UiFormat.gp(s.getV2AllTime()) : null;
 		String choice = s.getMode() == null ? null : s.getMode().label();
+		boolean canReview = s.isUpgraded() && s.getV1File() != null && s.getAccountHash() != null;
 		switch (s.getState())
 		{
 			case MIGRATED:
-				return new Migration(Migration.State.WAITING_FOR_CONFIRMATION, choice, detail, true);
+				return new Migration(Migration.State.WAITING_FOR_CONFIRMATION, choice, detail, canReview);
 			case CONFIRMED:
-				return new Migration(Migration.State.CONFIRMED, choice, detail, true);
+				return new Migration(Migration.State.CONFIRMED, s.getV1File() == null ? "New in 2.0" : choice, detail,
+					canReview);
 			case WIZARD:
-				return new Migration(Migration.State.NEEDS_SETUP, null, null, false);
+			case REVIEW:
+				return new Migration(Migration.State.NEEDS_SETUP, choice, detail, canReview);
 			case FAILED:
-				return new Migration(Migration.State.FAILED, null, s.getError(), false);
+				return new Migration(Migration.State.FAILED, null, s.getError(), canReview);
 			default:
 				return new Migration(Migration.State.IN_PROGRESS, null, null, false);
 		}
 	}
 
 	@Override
-	public void redoSetup(Account account)
+	public void reviewUpgrade(Account account)
 	{
 		MigrationStatus s = status(account);
-		if (s == null || !s.isUpgraded() || s.getAccountHash() == null)
+		if (s == null || !s.isUpgraded() || s.getAccountHash() == null || s.getV1File() == null)
 		{
-			throw new IllegalStateException("This account isn't upgraded");
+			throw new IllegalStateException("This account wasn't upgraded from a 1.x file");
 		}
-		if (!Boolean.TRUE.equals(redo.apply(s.getAccountHash()).join()))
+		if (!Boolean.TRUE.equals(review.apply(s.getAccountHash()).join()))
 		{
-			throw new IllegalStateException("Couldn't start over: another client may be running this account");
+			throw new IllegalStateException("Couldn't review it: its 1.x file is gone, or it is being rebuilt");
 		}
 		openSetup.accept(s.getAccountHash());
 	}
@@ -109,13 +112,12 @@ public final class LedgerDataModel implements DataModel
 		}
 		long[] t = runtimes.get().v1Times(s.getAccountHash()).join();
 		Instant written = t == null || t[0] == 0 ? null : Instant.ofEpochMilli(t[0]);
-		Instant stopped = t == null || t[1] == 0 ? null : Instant.ofEpochMilli(t[1]);
-		String file = s.getV1File() != null ? s.getV1File() : account.name + ".json";
-		if (s.getState() == MigrationStatus.State.CONFIRMED)
+		Instant frozen = t == null || t[1] == 0 ? null : Instant.ofEpochMilli(t[1]);
+		if (s.getV1File() == null)
 		{
-			return new V1File(V1File.State.STOPPED, file, written, stopped);
+			return new V1File(V1File.State.NONE, account.name + ".json", written, null);
 		}
-		return new V1File(V1File.State.DUAL_WRITE, file, written, null);
+		return new V1File(V1File.State.FROZEN, s.getV1File(), written, frozen);
 	}
 
 	@Override
@@ -137,20 +139,26 @@ public final class LedgerDataModel implements DataModel
 	}
 
 	@Override
-	public String keepV1UpdatedUnavailableReason(Account account)
+	public String writeV1CopyUnavailableReason(Account account)
 	{
 		MigrationStatus s = status(account);
-		return s != null && s.getState() == MigrationStatus.State.CONFIRMED ? null : "Only after you confirmed the upgrade";
+		return s != null && s.isUpgraded() && s.getAccountHash() != null ? null : "Only for an account 2.0 records";
 	}
 
 	@Override
-	public void keepV1Updated(Account account)
+	public String writeV1Copy(Account account)
 	{
 		MigrationStatus s = status(account);
-		if (s == null || s.getAccountHash() == null || !runtimes.get().keepV1Updated(s.getAccountHash()).join())
+		if (s == null || s.getAccountHash() == null)
 		{
-			throw new IllegalStateException("Couldn't turn it back on: another client may be running this account");
+			throw new IllegalStateException("This account isn't recorded by 2.0");
 		}
+		V2Runtime.V1CopyResult r = runtimes.get().writeV1Copy(s.getAccountHash()).join();
+		if (r.getWritten() == 0)
+		{
+			throw new IllegalStateException(r.getSkipped().isEmpty() ? "Nothing was written" : r.getSkipped().get(0));
+		}
+		return "Your 2.0 trades are in " + account.name + ".json. A 1.x client opened now shows them";
 	}
 
 	@Override
@@ -249,7 +257,7 @@ public final class LedgerDataModel implements DataModel
 		return "This backup of " + account.name + " was made on " + when + ": " + lines + " records over " + months
 			+ " month" + (months == 1 ? "" : "s") + ".\n\nRestoring replaces " + account.name + "'s current 2.0 history with it."
 			+ "\nThe current history isn't deleted: it is kept aside in the accounts folder, and a backup of it is"
-			+ " saved first.\nTrades made since the backup come back from the 1.x file when it has them.";
+			+ " saved first.\nTrades recorded since the backup aren't in it (the history kept aside still has them).";
 	}
 
 	@Override

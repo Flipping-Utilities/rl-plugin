@@ -35,7 +35,7 @@ import net.runelite.client.util.Filepath;
  * {@link JournalBuilder} (arrival = the offer's last update, so months load lazily as for live data).</li>
  * </ol>
  * The file's SHA-256 must be the same in both passes (1.x could be writing it); the result is swapped in only
- * when everything is written. {@code account.json} records the link to the v1 file (for dual-write and re-import)
+ * when everything is written. {@code account.json} records the link to the v1 file (for re-import and the escape hatch)
  * and the conversion report.
  */
 @Slf4j
@@ -56,6 +56,11 @@ public final class V1Converter
 
 		/** Called after the facts and the account record, before the build is finished. */
 		void emit(JournalBuilder builder, ConversionReport report, AccountRecord account) throws IOException;
+
+		/** The account state the converted folder appears with (W3 marks it unfinished: other clients wait). */
+		default void state(AccountState state)
+		{
+		}
 	}
 
 	private V1Converter()
@@ -149,6 +154,10 @@ public final class V1Converter
 				link.addProperty(V1Sync.STAMP0, stamp);
 			}
 
+			if (extra != null)
+			{
+				extra.state(state);
+			}
 			JournalBuilder.Result res = builder.finish(state, Months.of(now).minusMonths(1));
 			report.months = res.months;
 			report.sealedMonths = res.sealedMonths;

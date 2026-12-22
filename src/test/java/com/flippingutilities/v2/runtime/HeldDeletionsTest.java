@@ -34,6 +34,7 @@ public class HeldDeletionsTest extends MultiClientFixture
 			i.getHistory().getCompressedOfferEvents().removeIf(o -> uuids.contains(o.getUuid()));
 		}
 		Files.write(file, GSON.toJson(d).getBytes(StandardCharsets.UTF_8));
+		V1ClientSim.WRITTEN.put(file, v1Stamp(file)); // a 1.x save
 	}
 
 	static boolean deleted(V2Runtime r, String hash, String id)
@@ -69,6 +70,10 @@ public class HeldDeletionsTest extends MultiClientFixture
 		a.rt.onLogout(A);
 		a.rt.read(() -> null).join();
 		Path v1 = root.resolve(name + ".json");
+		assertFalse("frozen", v1Offers(v1).contains("x1"));
+		// the escape hatch (going back to 1.x for a while)
+		assertEquals(1, a.rt.writeV1Copy(A).join().getWritten());
+		v1MayChange(v1);
 		assertTrue(v1Offers(v1).containsAll(Arrays.asList("x1", "x2", "x3")));
 
 		// a stale copy of the file without x1 and x3 (1.x, a backup, a second client)
@@ -90,7 +95,7 @@ public class HeldDeletionsTest extends MultiClientFixture
 		assertTrue(deleted(a.rt, A, "x3"));
 		assertFalse("kept", deleted(a.rt, A, "x1"));
 		Set<String> after = v1Offers(v1);
-		assertTrue("the kept trade is written back into the v1 file", after.contains("x1"));
+		assertFalse("frozen: the kept trade isn't written back (the escape hatch would)", after.contains("x1"));
 		assertFalse(after.contains("x3"));
 		assertFalse(a.rt.notices().stream().anyMatch(n -> n.getKind() == V2Runtime.Notice.Kind.DELETIONS_PENDING));
 		Map<String, Long> f = filled(a.rt, A);

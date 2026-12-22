@@ -39,21 +39,24 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Responsible for loading data from disk, handling any operations to access/change data during the plugin's life, and storing
- * data to disk.
+ * Responsible for loading data from disk and handling any operations to access/change data during the plugin's life.
+ * <p>
+ * <b>Account files are read-only here (2.0, WP1).</b> 2.0 records every account in its own history, and the 1.x files
+ * ({@code <name>.json}) are frozen at the upgrade: 1.x never writes, renames or deletes one (only 2.0's "write my 2.0
+ * trades into the 1.x file" escape hatch does). The copies loaded here still feed the classic panels and the live
+ * overlays, and keep changing in memory from the offer pipeline, but they are never saved: what they show can be
+ * older than 2.0's history (a stale view is acceptable for the classic UI). Only the accountwide file (settings,
+ * recipes) is saved.
  * <p>
  * Threads: the loaded accounts are changed on the client thread. Every other thread (sidebar readers, sync, the EDT)
  * reads them through an immutable map that is replaced on each change ({@link #accountsForSync}), so iterating it never
- * races an account being added or reloaded. The regular save copies an account on the client thread and serializes
- * and writes the copy on the plugin's IO thread ({@link #storeDataLater}), so a save never walks a list the client
- * thread is changing.
+ * races an account being added or reloaded. The accountwide save copies the data on the client thread and writes the
+ * copy on the plugin's IO thread ({@link #storeDataLater}).
  */
 @Slf4j
 public class DataHandler {
     /** Write markers older than this are stale: the write's directory event came and went. */
     private static final long WRITE_MARKER_MS = 30_000;
-    /** How long a save from another thread waits for the client thread to finish copying an account. */
-    private static final long SNAPSHOT_WAIT_MS = 10_000;
     private static final String ACCOUNT_WIDE_FILE = "accountwide";
 
     FlippingPlugin plugin;
@@ -63,34 +66,19 @@ public class DataHandler {
     private volatile Map<String, AccountData> accountSpecificData = Collections.emptyMap();
     private final Object accountsLock = new Object();
     private volatile boolean accountWideDataChanged = false;
-    //marked from the client thread (and the EDT), saved from the IO thread too
-    private final Set<String> accountsWithUnsavedChanges = ConcurrentHashMap.newKeySet();
     /**
-     * Files this client just wrote (name → until when): the directory watcher doesn't reload its own writes. One marker
-     * per file, so saving several accounts at once doesn't make the watcher reload (and drop the newer in-memory offers
-     * of) all but the last one.
+     * Files this client just wrote (name → until when): the directory watcher doesn't reload its own writes (the
+     * accountwide file; account files are never written here).
      */
     private final Map<String, Long> ownWrites = new ConcurrentHashMap<>();
-    /**
-     * Accounts whose v1 file 2.0 writes (W3: upgraded, dual-written until confirmed, then left as it is). 1.x never
-     * saves them: its copy would drop what only 2.0 recorded. See {@link #handOver} / {@link #giveBack}.
-     */
-    private final Set<String> ownedBy2 = ConcurrentHashMap.newKeySet();
-    /** Serializes 1.x file writes with the hand-over, so no 1.x save lands after 2.0 took a file. Held while writing. */
+    /** Serializes the accountwide writes. Held while writing. */
     private final Object saveLock = new Object();
-    /**
-     * Guards the save bookkeeping: {@link #ownedBy2} changes, {@link #pendingWrites}, {@link #snapshotting}. Never held
-     * while writing or serializing, so the client thread taking it never waits on the disk. Taken after saveLock.
-     */
+    /** Guards {@link #pendingWrites}. Never held while writing or serializing. */
     private final Object stateLock = new Object();
     /** Copies taken on the client thread that the IO thread hasn't written yet. Guarded by stateLock. */
     private final Map<FileKey, Object> pendingWrites = new HashMap<>();
-    /** Accounts the client thread is copying right now (dirty mark taken, copy not queued yet). Guarded by stateLock. */
-    private final Set<String> snapshotting = new HashSet<>();
     /** Set while another history folder is being read: nothing of the folder being left is saved meanwhile. */
     private volatile boolean savesHeld;
-    /** Files 2.0 is about to write (name → until when): the directory watcher must not reload them. */
-    private final Map<String, Long> writesBy2 = new ConcurrentHashMap<>();
 
     public DataHandler(FlippingPlugin plugin) {
         this.plugin = plugin;
@@ -112,15 +100,13 @@ public class DataHandler {
         putAccount(displayName, accountData);
     }
 
+    /**
+     * Forgets an account's loaded copy. Its file stays: it is frozen (2.0 keeps it linked to the account's history);
+     * removing an account's history is done in 2.0's Data screen.
+     */
     public void deleteAccount(String displayName) {
-        log.info("deleting account: {}", displayName);
+        log.info("removing {} from the loaded accounts (its file stays as it is)", displayName);
         removeAccount(displayName);
-        synchronized (stateLock) {
-            //a save marked or queued before the delete would write the file again
-            accountsWithUnsavedChanges.remove(displayName);
-            pendingWrites.remove(new FileKey(plugin.tradePersister, displayName, false));
-        }
-        plugin.tradePersister.deleteFile(displayName + ".json");
     }
 
     /**
@@ -139,158 +125,20 @@ public class DataHandler {
     }
 
     /**
-     * Moves an account's data to a new display name, used when an account changed its RSN. The data is stored
-     * under the new name before the old file is deleted, so a failure can't lose it.
+     * Moves an account's loaded copy to a new display name, used when an account changed its RSN. The file isn't
+     * touched here: 2.0 moves it with the account's history (V2Runtime.renamed).
      */
     public void renameAccount(String oldName, String newName) {
         AccountData data = accountSpecificData.get(oldName);
         if (data == null || accountSpecificData.containsKey(newName)) {
             return;
         }
-        if (ownedBy2.contains(oldName)) {
-            throw new IllegalStateException("2.0 writes " + oldName + ".json: use renameOwnedAccount");
-        }
-        log.info("account {} was renamed to {}, moving its data", oldName, newName);
+        log.info("account {} was renamed to {}, moving its loaded copy", oldName, newName);
         data.getTrades().forEach(item -> {
             item.setFlippedBy(newName);
             item.getHistory().setOfferMadeBy(newName);
         });
         moveAccount(oldName, newName, data);
-        accountsWithUnsavedChanges.remove(oldName);
-        synchronized (saveLock) {
-            storeAccountData(newName);
-        }
-        try {
-            // a capitalisation-only change names the same file on Windows/macOS: deleting the "old" one would delete
-            // what was just written (review M10)
-            if (plugin.tradePersister.sameFile(oldName + ".json", newName + ".json")) {
-                log.info("{} and {} are the same file here; nothing to delete", oldName, newName);
-                return;
-            }
-        } catch (java.io.IOException e) {
-            log.warn("couldn't tell whether {}.json and {}.json are one file; keeping both", oldName, newName, e);
-            return;
-        }
-        if (!plugin.tradePersister.getDirectory().joinSegment(newName + ".json").exists()) {
-            log.warn("{}.json wasn't written; keeping {}.json", newName, oldName);
-            return;
-        }
-        plugin.tradePersister.deleteFile(oldName + ".json");
-    }
-
-    /**
-     * The rename of an account whose file 2.0 writes: 1.x renames its loaded copy only; 2.0 moves the file (see
-     * V2Runtime.renamed), then {@link #renameDone} settles who owns what. Both names are 2.0's meanwhile.
-     *
-     * @return false when there is nothing to rename
-     */
-    public boolean renameOwnedAccount(String oldName, String newName) {
-        AccountData data = accountSpecificData.get(oldName);
-        if (data == null || accountSpecificData.containsKey(newName) || !ownedBy2.contains(oldName)) {
-            return false;
-        }
-        log.info("account {} was renamed to {}; 2.0 moves its file", oldName, newName);
-        data.getTrades().forEach(item -> {
-            item.setFlippedBy(newName);
-            item.getHistory().setOfferMadeBy(newName);
-        });
-        synchronized (stateLock) {
-            ownedBy2.add(newName);
-        }
-        moveAccount(oldName, newName, data);
-        accountsWithUnsavedChanges.remove(oldName);
-        return true;
-    }
-
-    /**
-     * {@code moved}: 2.0 moved the file to the new name and writes it there. Otherwise the old file stays 2.0's
-     * (untouched) and 1.x saves its copy under the new name, so nothing is lost either way.
-     */
-    public void renameDone(String oldName, String newName, boolean moved) {
-        synchronized (saveLock) {
-            synchronized (stateLock) {
-                ownedBy2.remove(oldName);
-                if (!moved) {
-                    ownedBy2.remove(newName);
-                    accountsWithUnsavedChanges.add(newName);
-                }
-            }
-        }
-    }
-
-    /**
-     * 2.0 takes an account's v1 file over: what 1.x changed and hasn't saved yet is saved first (2.0 re-imports it),
-     * then 1.x stops writing the file. Any thread but the client thread; blocking (it waits for a copy the client
-     * thread may be taking, and for the write).
-     */
-    public void handOver(String displayName) {
-        synchronized (saveLock) {
-            FileKey key = new FileKey(plugin.tradePersister, displayName, false);
-            Object queued;
-            boolean changed;
-            synchronized (stateLock) {
-                awaitSnapshots();
-                queued = pendingWrites.remove(key);
-                changed = accountSpecificData.containsKey(displayName) && accountsWithUnsavedChanges.remove(displayName);
-                //from here on no copy of it is queued: the client thread checks this set under the same lock
-                ownedBy2.add(displayName);
-            }
-            if (queued != null) {
-                write(key, queued);
-            }
-            if (changed) {
-                storeAccountData(displayName);
-            }
-        }
-    }
-
-    /**
-     * 1.x writes the file again. {@code saveOwnCopy}: 1.x's loaded copy is the newest (a failed upgrade, 2.0 never
-     * wrote the file), so it is saved; otherwise the caller reloads the file 2.0 wrote before anything saves it.
-     */
-    public void giveBack(String displayName, boolean saveOwnCopy) {
-        synchronized (saveLock) {
-            synchronized (stateLock) {
-                ownedBy2.remove(displayName);
-                if (saveOwnCopy) {
-                    accountsWithUnsavedChanges.add(displayName);
-                }
-                else {
-                    accountsWithUnsavedChanges.remove(displayName);
-                }
-            }
-        }
-    }
-
-    /** Every file goes back to 1.x without a save (2.0 stopped; the loaded copies are reloaded or discarded). */
-    public void giveBackAll() {
-        synchronized (saveLock) {
-            synchronized (stateLock) {
-                for (String name : ownedBy2) {
-                    accountsWithUnsavedChanges.remove(name);
-                }
-                ownedBy2.clear();
-            }
-        }
-    }
-
-    public boolean isOwnedBy2(String displayName) {
-        return ownedBy2.contains(displayName);
-    }
-
-    public Set<String> ownedBy2() {
-        return java.util.Collections.unmodifiableSet(new java.util.HashSet<>(ownedBy2));
-    }
-
-    /** 2.0 is about to rewrite this file: the next directory event for it is its own. */
-    public void expectWriteBy2(String displayName) {
-        writesBy2.put(displayName, System.currentTimeMillis() + WRITE_MARKER_MS);
-    }
-
-    /** True (once) when a directory event for this file is 2.0's own write. */
-    public boolean wasWrittenBy2(String displayName) {
-        Long until = writesBy2.remove(displayName);
-        return until != null && until >= System.currentTimeMillis();
     }
 
     /** True (once) when a directory event for this file ({@code accountwide} included) is this client's own save. */
@@ -305,21 +153,15 @@ public class DataHandler {
     }
 
     public Collection<AccountData> getAllAccountData() {
-        Map<String, AccountData> accounts = accountSpecificData;
-        accountsWithUnsavedChanges.addAll(accounts.keySet());
-        return accounts.values();
+        return accountSpecificData.values();
     }
 
     public Collection<AccountData> viewAllAccountData() {
         return accountSpecificData.values();
     }
 
-    //TODO this is a weird solution to the problem of having to know whether data changed...
-    //TODO change it to something that perhaps takes a snapshot of data at plugin start and compares it to
-    //TODO data at logout/plugin shutdown.
-    //calls it if data is going to be updated,
+    /** An account's loaded copy, to change in memory (never saved: see the class comment). */
     public AccountData getAccountData(String displayName) {
-        accountsWithUnsavedChanges.add(displayName);
         return accountSpecificData.get(displayName);
     }
 
@@ -342,21 +184,19 @@ public class DataHandler {
         return accountSpecificData.keySet();
     }
 
+    /** Only the accountwide data is saved; account copies stay in memory (see the class comment). */
     public void markDataAsHavingChanged(String displayName) {
         if (displayName.equals(FlippingPlugin.ACCOUNT_WIDE)) {
             accountWideDataChanged = true;
-        }
-        else {
-            accountsWithUnsavedChanges.add(displayName);
         }
     }
 
     // ------------------------------------------------------------------ saving
 
     /**
-     * The regular save (client thread): every changed account is copied now, on the thread that changes it, and the
-     * copy is written on the plugin's IO thread. A failed write marks the account changed again, so the next save
-     * retries it. Without the IO thread (stopped, or in tests) it saves at once instead.
+     * The regular save (client thread): the accountwide data, when it changed, is copied now and written on the
+     * plugin's IO thread. A failed write marks it changed again, so the next save retries it. Without the IO thread
+     * (stopped, or in tests) it saves at once instead. Account files are never written.
      */
     public void storeDataLater() {
         PluginIo io = plugin.io();
@@ -369,39 +209,6 @@ public class DataHandler {
             return;
         }
         TradePersister persister = plugin.tradePersister;
-        for (String accountName : new ArrayList<>(accountsWithUnsavedChanges)) {
-            synchronized (stateLock) {
-                if (!accountsWithUnsavedChanges.remove(accountName) || ownedBy2.contains(accountName)) {
-                    //2.0 writes this file (its dual-write carries the same offers)
-                    continue;
-                }
-                snapshotting.add(accountName);
-            }
-            FileKey key = new FileKey(persister, accountName, false);
-            AccountData copy = null;
-            try {
-                AccountData data = dataToStore(accountName);
-                data.setLastStoredAt(Instant.now());
-                copy = copyForSave(data, persister);
-            }
-            catch (RuntimeException e) {
-                log.warn("couldn't copy {}'s trades for saving; trying again at the next save", accountName, e);
-                accountsWithUnsavedChanges.add(accountName);
-            }
-            finally {
-                synchronized (stateLock) {
-                    snapshotting.remove(accountName);
-                    if (copy != null) {
-                        pendingWrites.put(key, copy);
-                    }
-                    stateLock.notifyAll();
-                }
-            }
-            if (copy != null) {
-                io.submit("saving " + accountName + "'s trades", () -> writePending(key));
-            }
-        }
-
         if (accountWideDataChanged) {
             accountWideDataChanged = false;
             FileKey key = new FileKey(persister, ACCOUNT_WIDE_FILE, true);
@@ -420,8 +227,8 @@ public class DataHandler {
     }
 
     /**
-     * Saves every changed account now, on the calling thread (shutdown, a hand-over, a rename, an explicit save).
-     * Copies queued by {@link #storeDataLater} and not written yet are written first.
+     * Saves the accountwide data now, on the calling thread (shutdown, an explicit save). A copy queued by
+     * {@link #storeDataLater} and not written yet is written first.
      */
     public void storeData() {
         log.debug("storing data");
@@ -432,26 +239,10 @@ public class DataHandler {
         synchronized (saveLock) {
             Map<FileKey, Object> queued;
             synchronized (stateLock) {
-                awaitSnapshots();
                 queued = new LinkedHashMap<>(pendingWrites);
                 pendingWrites.clear();
             }
             queued.forEach(this::write);
-        }
-        if (accountsWithUnsavedChanges.size() > 0) {
-            log.debug("accounts with unsaved changes are {}. Saving them.", accountsWithUnsavedChanges);
-            //each name is removed before its save, so a change marked while saving is saved next time, not lost
-            for (String accountName : new ArrayList<>(accountsWithUnsavedChanges)) {
-                synchronized (saveLock) {
-                    synchronized (stateLock) {
-                        if (!accountsWithUnsavedChanges.remove(accountName) || ownedBy2.contains(accountName)) {
-                            //2.0 writes this file (its dual-write carries the same offers)
-                            continue;
-                        }
-                    }
-                    plugin.getSelfCheckMetrics().time(SelfCheckMetrics.V1_SAVE, () -> storeAccountData(accountName));
-                }
-            }
         }
 
         if (accountWideDataChanged) {
@@ -469,7 +260,7 @@ public class DataHandler {
         }
     }
 
-    /** IO thread: writes a copy queued by {@link #storeDataLater}, unless a synchronous save or a hand-over did. */
+    /** IO thread: writes a copy queued by {@link #storeDataLater}, unless a synchronous save did. */
     private void writePending(FileKey key) {
         synchronized (saveLock) {
             Object copy;
@@ -482,139 +273,29 @@ public class DataHandler {
         }
     }
 
-    /** Under saveLock. A failure is logged and marks the file changed again (if it is still this folder's). */
+    /** Under saveLock. A failure is logged and marks the data changed again (if it is still this folder's). */
     private void write(FileKey key, Object data) {
+        if (!key.accountWide) {
+            throw new IllegalStateException("1.x never writes an account file (" + key.name + ".json)");
+        }
         boolean current = key.persister == plugin.tradePersister;
         if (current) {
             markOwnWrite(key.name);
         }
         try {
-            if (key.accountWide) {
-                key.persister.writeToFile(key.name, data);
-            }
-            else {
-                IOException[] failure = new IOException[1];
-                plugin.getSelfCheckMetrics().time(SelfCheckMetrics.V1_SAVE, () -> {
-                    try {
-                        key.persister.writeToFile(key.name, data);
-                    }
-                    catch (IOException e) {
-                        failure[0] = e;
-                    }
-                });
-                if (failure[0] != null) {
-                    throw failure[0];
-                }
-            }
+            key.persister.writeToFile(key.name, data);
         }
         catch (IOException | RuntimeException e) {
             log.warn("couldn't save {}.json; it is saved again at the next save", key.name, e);
             if (current) {
                 ownWrites.remove(key.name);
-                if (key.accountWide) {
-                    accountWideDataChanged = true;
-                }
-                else {
-                    markChangedUnlessOwned(key.name);
-                }
-            }
-        }
-    }
-
-    /** Under saveLock: serializes and writes on the calling thread. */
-    private void storeAccountData(String displayName)
-    {
-        try
-        {
-            AccountData data = dataToStore(displayName);
-            markOwnWrite(displayName);
-            data.setLastStoredAt(Instant.now());
-            plugin.tradePersister.writeToFile(displayName, data);
-        }
-        catch (IOException | RuntimeException e)
-        {
-            log.warn("couldn't save {}'s trades; they are saved again at the next save", displayName, e);
-            ownWrites.remove(displayName);
-            markChangedUnlessOwned(displayName);
-        }
-    }
-
-    private static final java.lang.reflect.Type SLOT_TIMERS =
-        new com.google.gson.reflect.TypeToken<List<com.flippingutilities.ui.widgets.SlotActivityTimer>>(){}.getType();
-    private static final java.lang.reflect.Type RECIPE_FLIP_GROUPS =
-        new com.google.gson.reflect.TypeToken<List<com.flippingutilities.model.RecipeFlipGroup>>(){}.getType();
-
-    /**
-     * Client thread: a copy of everything the account's file holds, for the IO thread to write while the client thread
-     * goes on changing the original. The history (the bulk) is cloned object by object, about twenty times faster than
-     * serializing it here; the small parts without a faithful clone go through json. A field added to
-     * {@link AccountData} must be copied here too (DataHandlerSaveTest checks every field).
-     */
-    static AccountData copyForSave(AccountData live, TradePersister persister) {
-        AccountData copy = new AccountData();
-        copy.setVersion(live.getVersion());
-        Map<Integer, com.flippingutilities.model.OfferEvent> lastOffers = new LinkedHashMap<>();
-        if (live.getLastOffers() != null) {
-            live.getLastOffers().forEach((slot, offer) -> lastOffers.put(slot, offer == null ? null : offer.clone()));
-        }
-        copy.setLastOffers(live.getLastOffers() == null ? null : lastOffers);
-        List<com.flippingutilities.model.FlippingItem> trades = new ArrayList<>(live.getTrades().size());
-        for (com.flippingutilities.model.FlippingItem item : live.getTrades()) {
-            trades.add(item.clone());
-        }
-        copy.setTrades(trades);
-        copy.setSessionStartTime(live.getSessionStartTime());
-        copy.setAccumulatedSessionTimeMillis(live.getAccumulatedSessionTimeMillis());
-        copy.setLastSessionTimeUpdate(live.getLastSessionTimeUpdate());
-        copy.setSlotTimers(persister.copyViaJson(live.getSlotTimers(), SLOT_TIMERS));
-        copy.setRecipeFlipGroups(persister.copyViaJson(live.getRecipeFlipGroups(), RECIPE_FLIP_GROUPS));
-        copy.setLastStoredAt(live.getLastStoredAt());
-        copy.setLastModifiedAt(live.getLastModifiedAt());
-        copy.setAccountId(live.getAccountId());
-        copy.setSync(live.getSync().snapshot());
-        return copy;
-    }
-
-    private AccountData dataToStore(String displayName) {
-        AccountData data = accountSpecificData.get(displayName);
-        if (data == null)
-        {
-            log.debug("for an unknown reason the data associated with {} has been set to null. Storing" +
-                    "an empty AccountData object instead.", displayName);
-            data = new AccountData();
-        }
-        return data;
-    }
-
-    private void markChangedUnlessOwned(String displayName) {
-        synchronized (stateLock) {
-            if (!ownedBy2.contains(displayName)) {
-                accountsWithUnsavedChanges.add(displayName);
+                accountWideDataChanged = true;
             }
         }
     }
 
     private void markOwnWrite(String fileName) {
         ownWrites.put(fileName, System.currentTimeMillis() + WRITE_MARKER_MS);
-    }
-
-    /** Under stateLock: waits (bounded) until the client thread has queued the copies it is taking. */
-    private void awaitSnapshots() {
-        long deadline = System.currentTimeMillis() + SNAPSHOT_WAIT_MS;
-        while (!snapshotting.isEmpty()) {
-            long left = deadline - System.currentTimeMillis();
-            if (left <= 0) {
-                log.warn("copying {} for saving is taking too long; saving without waiting for it", snapshotting);
-                return;
-            }
-            try {
-                stateLock.wait(left);
-            }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
     }
 
     // ------------------------------------------------------------------ loading
@@ -687,11 +368,7 @@ public class DataHandler {
         finally {
             //whatever failed above, the folder's accounts replace the previous folder's (saving those into this folder
             //would mix the two histories) and saves resume
-            synchronized (stateLock) {
-                //marks of the previous folder's copies: those were saved before it was left, or are discarded with it
-                accountsWithUnsavedChanges.clear();
-                savesHeld = false;
-            }
+            savesHeld = false;
             publishAccounts(loaded.accounts);
         }
     }
@@ -767,7 +444,7 @@ public class DataHandler {
                 accountData.startNewSession();
                 accountData.prepareForUse(plugin);
 
-                // Check if migration is needed and save immediately
+                // an older format is brought up to date in memory (the file stays frozen)
                 migrateIfNeeded(displayName, accountData);
             }
             catch (Exception e) {
@@ -786,20 +463,14 @@ public class DataHandler {
         }
     }
 
-    private void migrateIfNeeded(String displayName, AccountData accountData) throws IOException {
+    /** An older file format is brought up to date in memory only: the file itself stays as it is (frozen). */
+    private void migrateIfNeeded(String displayName, AccountData accountData) {
         if (!accountData.needsMigration()) {
             return;
         }
-        log.info("Migrating account data for {} (version={}, trades={}, recipeFlips={})",
+        log.info("Migrating the loaded copy of {} (version={}, trades={}, recipeFlips={}); its file stays as it is",
             displayName, accountData.getVersion(), accountData.getTrades().size(), accountData.getRecipeFlipGroups().size());
-        plugin.tradePersister.createPreMigrationBackup(displayName);
         accountData.markMigrated();
-        synchronized (saveLock) {
-            markOwnWrite(displayName);
-            plugin.tradePersister.writeToFile(displayName, accountData);
-        }
-        plugin.tradePersister.deletePreMigrationBackup(displayName);
-        log.info("Migration complete for {}", displayName);
     }
 
     private Map<String, AccountData> fetchAllAccountData(TradePersister persister) {
@@ -844,7 +515,7 @@ public class DataHandler {
         try {
             accountData.prepareForUse(plugin);
 
-            // Check if migration is needed and save immediately
+            // an older format is brought up to date in memory (the file stays frozen)
             migrateIfNeeded(displayName, accountData);
             return accountData;
         }

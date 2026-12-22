@@ -14,13 +14,21 @@ public class MigrationStatus
 		WAITING,
 		/** Converting or building; {@link #progress} 0..1, or −1 while building (no estimate). */
 		RUNNING,
-		/** Large history: the preview is ready, waiting for the user's choice. Stats stay on v1. */
+		/** The wizard's numbers for a file not upgraded yet (upgrades run in the recommended mode without asking). */
 		WIZARD,
-		/** Upgraded, not confirmed: the v1 file keeps being written (wizard path included). */
+		/** Upgraded, not reviewed: the banner offers "Looks right" or "Review…". The v1 file is frozen either way. */
 		MIGRATED,
-		/** Confirmed ("Looks right"): the v1 file is no longer written. */
+		/** The user said "Looks right" (or reviewed it). The v1 file is frozen as for every upgraded account. */
 		CONFIRMED,
-		/** "Couldn't finish": stats stay on v1, nothing is lost. */
+		/**
+		 * "Review…" of an upgraded account: the wizard's numbers, recomputed from its (frozen) v1 file. Applying a mode
+		 * rebuilds the account ({@code V2Runtime.rebuild}); its 2.0 trades and choices are carried over.
+		 */
+		REVIEW,
+		/**
+		 * "Couldn't finish". With {@link #open}, the account records in 2.0 from an empty journal meanwhile (the v1 file
+		 * is kept; "Retry" rebuilds from it); otherwise the file waits for its account's login.
+		 */
 		FAILED
 	}
 
@@ -41,60 +49,81 @@ public class MigrationStatus
 	MigrationPreview preview;
 	String error;
 	String details;
+	/**
+	 * The account's journal is open in 2.0 (its stats come from the ledger): upgraded, being reviewed or rebuilt, or a
+	 * failed upgrade that opened an empty journal.
+	 */
+	boolean open;
 
 	public static MigrationStatus queued(String hash, String name, String file)
 	{
-		return new MigrationStatus(hash, name, file, State.QUEUED, 0, 0, 0, null, 0, 0, false, false, 0, null, null, null);
+		return new MigrationStatus(hash, name, file, State.QUEUED, 0, 0, 0, null, 0, 0, false, false, 0, null, null, null,
+			false);
 	}
 
 	public MigrationStatus running(double progress, long done, long total)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.RUNNING, progress, done, total, mode, v1AllTime,
-			v2AllTime, large, auto, cutover, preview, null, null);
+			v2AllTime, large, auto, cutover, preview, null, null, open);
 	}
 
 	public MigrationStatus wizard(MigrationPreview p)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.WIZARD, 1, 0, 0, null, p.getV1AllTime(),
-			p.getV2AllTime(), true, false, 0, p, null, null);
+			p.getV2AllTime(), true, false, 0, p, null, null, false);
+	}
+
+	/** An upgraded account's review: the wizard's numbers ({@code p}); the account stays open meanwhile. */
+	public MigrationStatus review(MigrationPreview p)
+	{
+		return new MigrationStatus(accountHash, displayName, v1File, State.REVIEW, 1, 0, 0, mode, p.getV1AllTime(),
+			p.getV2AllTime(), true, auto, cutover, p, null, null, true);
 	}
 
 	/** The file waits for its account's login. */
 	public MigrationStatus waiting()
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.WAITING, 0, 0, 0, mode, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, null, null);
+			large, auto, cutover, preview, null, null, false);
 	}
 
 	/** Same status with the account learned at login (null arguments keep what is known). */
 	public MigrationStatus withIds(String hash, String name)
 	{
 		return new MigrationStatus(hash != null ? hash : accountHash, name != null ? name : displayName, v1File, state,
-			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details);
+			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details, open);
 	}
 
 	/** The wizard's choice, kept while it is applied. */
 	public MigrationStatus chose(MigrationMode m)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, state, progress, done, total, m, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, error, details);
+			large, auto, cutover, preview, error, details, open);
 	}
 
 	public MigrationStatus failed(String error, String details)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.FAILED, 0, 0, 0, mode, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, error, details);
+			large, auto, cutover, preview, error, details, open);
+	}
+
+	/** Same status, with the account's journal open in 2.0 or not. */
+	public MigrationStatus opened(boolean isOpen)
+	{
+		return new MigrationStatus(accountHash, displayName, v1File, state, progress, done, total, mode, v1AllTime,
+			v2AllTime, large, auto, cutover, preview, error, details, isOpen);
 	}
 
 	public static MigrationStatus migrated(String hash, String name, String file, boolean confirmed, MigrationMode mode,
 		long v1, long v2, boolean large, boolean auto, long cutover)
 	{
 		return new MigrationStatus(hash, name, file, confirmed ? State.CONFIRMED : State.MIGRATED, 1, 0, 0, mode, v1, v2,
-			large, auto, cutover, null, null, null);
+			large, auto, cutover, null, null, null, true);
 	}
 
+	/** True when the account's stats come from 2.0's ledger. */
 	public boolean isUpgraded()
 	{
-		return state == State.MIGRATED || state == State.CONFIRMED;
+		return open || state == State.MIGRATED || state == State.CONFIRMED;
 	}
 }

@@ -230,6 +230,17 @@ public final class MigrationBuild implements V1Converter.Extra
 		}
 	}
 
+	/**
+	 * The converted folder is swapped in unfinished ({@link Migrator#PENDING}): another client following the profile
+	 * mustn't open it before the upgrade (or a rebuild) has finished with it. It used to, between the swap and
+	 * {@code Migrator.finish}, and held its files open (the month repartition's folder swap then failed).
+	 */
+	@Override
+	public void state(com.flippingutilities.v2.storage.AccountState state)
+	{
+		state.section("migration").addProperty(Migrator.PENDING, true);
+	}
+
 	@Override
 	public void emit(JournalBuilder builder, ConversionReport report, AccountRecord acct) throws IOException
 	{
