@@ -17,6 +17,7 @@ import com.flippingutilities.v2.live.OpenLotReplay;
 import com.flippingutilities.v2.live.Position;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.model.WriteoffMode;
+import com.flippingutilities.v2.storage.StarStore;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.AccountScope;
@@ -44,6 +45,8 @@ import com.flippingutilities.v2.ui.model.SlotState;
 import com.flippingutilities.v2.ui.model.SwapPreview;
 import com.flippingutilities.v2.ui.model.TradeSnapshot;
 import com.flippingutilities.v2.ui.model.WatchRow;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -96,8 +99,17 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 		/** Idle threshold for slot states (W11 config). */
 		long idleMs();
 
-		/** After a 1.x edit (star, reset session): marks the account file dirty. */
+		/** After a 1.x edit (reset session): marks the account file dirty. */
 		void markChanged(String displayName);
+
+		/** The stars of the loaded history folder, or null before it is loaded. */
+		StarStore stars();
+
+		/** The account id {@link #stars} knows an account under: its hash, also while only its 1.x name is known here. */
+		String starAccount(String accountId);
+
+		/** A star was set or removed here (the 1.x copies follow, for the Classic sidebar). */
+		void starsChanged();
 
 		/** "Hide history before…" per account id (null = show everything). */
 		Long hiddenBefore(String accountId);
@@ -160,7 +172,8 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 	 */
 	public long version()
 	{
-		long v = host.live().getGeneration() * 31;
+		StarStore stars = host.stars();
+		long v = (host.live().getGeneration() * 31 + (stars == null ? 0 : stars.version())) * 31;
 		for (Map.Entry<String, AccountData> e : snapshotAccounts().entrySet())
 		{
 			AccountData d = e.getValue();
@@ -336,6 +349,46 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 		return start == Long.MAX_VALUE ? clock.getAsLong() : start;
 	}
 
+	/** Each account's stars by {@link Host#starAccount}: 2.0's own, or the 1.x copy's until those were taken over. */
+	private Map<String, Map<Integer, StarStore.Star>> stars(AccountScope scope)
+	{
+		Map<String, Map<Integer, StarStore.Star>> out = new LinkedHashMap<>();
+		if (!scope.isAll() && scope.getAccountId() != null)
+		{
+			out.put(host.starAccount(scope.getAccountId()), new LinkedHashMap<>());
+		}
+		for (Account a : inScope(scope))
+		{
+			out.computeIfAbsent(host.starAccount(a.id), k -> new LinkedHashMap<>()).putAll(stars1x(a.items));
+		}
+		StarStore store = host.stars();
+		out.replaceAll((id, from1x) ->
+		{
+			Map<Integer, StarStore.Star> own = store == null ? null : store.of(id);
+			return own == null ? from1x : own;
+		});
+		return out;
+	}
+
+	/** The items starred in a 1.x copy. */
+	public static Map<Integer, StarStore.Star> stars1x(List<FlippingItem> items)
+	{
+		Map<Integer, StarStore.Star> out = new LinkedHashMap<>();
+		for (FlippingItem i : items)
+		{
+			if (i.isFavorite())
+			{
+				out.put(i.getItemId(), new StarStore.Star(i.getItemName(), codeOf(i)));
+			}
+		}
+		return out;
+	}
+
+	private static String codeOf(FlippingItem i)
+	{
+		return i.getFavoriteCode() == null ? StarStore.DEFAULT_CODE : i.getFavoriteCode();
+	}
+
 	private Long hiddenBefore(AccountScope scope)
 	{
 		return scope.isAll() ? null : host.hiddenBefore(scope.getAccountId());
@@ -369,7 +422,7 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 		SessionStrip strip = live
 			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs())
 			: new SessionStrip(0, null, today, sessionStartMs(scope));
-		return new TradeSnapshot(strip, slots, watchlist(accounts, snap, nowMs), live);
+		return new TradeSnapshot(strip, slots, watchlist(accounts, stars(scope), snap, nowMs), live);
 	}
 
 	private SlotRow slot(SlotView v, long nowMs)
@@ -403,11 +456,13 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 	}
 
 	/** Recent items (last trade first) plus every starred one. */
-	private List<WatchRow> watchlist(List<Account> accounts, LiveSnapshot snap, long nowMs)
+	private List<WatchRow> watchlist(List<Account> accounts, Map<String, Map<Integer, StarStore.Star>> stars, LiveSnapshot snap,
+		long nowMs)
 	{
 		Map<Integer, FlippingItem> latest = new LinkedHashMap<>();
 		Map<Integer, Long> lastAt = new HashMap<>();
-		Set<Integer> starred = new LinkedHashSet<>();
+		Map<Integer, StarStore.Star> starred = new LinkedHashMap<>();
+		stars.values().forEach(m -> m.forEach(starred::putIfAbsent));
 		for (Account a : accounts)
 		{
 			for (FlippingItem i : a.items)
@@ -419,31 +474,29 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 					lastAt.put(i.getItemId(), at);
 					latest.put(i.getItemId(), i);
 				}
-				if (i.isFavorite())
-				{
-					starred.add(i.getItemId());
-				}
 			}
 		}
 		List<Integer> ids = lastAt.entrySet().stream()
 			.sorted(Map.Entry.<Integer, Long>comparingByValue().reversed())
 			.limit(WATCH_RECENT).map(Map.Entry::getKey).collect(Collectors.toList());
 		Set<Integer> show = new LinkedHashSet<>(ids);
-		show.addAll(starred);
+		show.addAll(starred.keySet());
 		List<WatchRow> out = new ArrayList<>();
 		for (int id : show)
 		{
+			// null: starred, but not in the 1.x copy (first traded in 2.0, or never traded)
 			FlippingItem item = latest.get(id);
+			String name = item != null ? item.getItemName() : starred.get(id).getName();
 			Position p = position(accounts, snap, id);
 			MarketPrices m = snap.market(id);
 			LimitInfo limit = snap.limit(id);
 			ComputedFlip last = lastFlip(accounts, id);
-			out.add(WatchRow.builder().itemId(id).itemName(item.getItemName()).starred(starred.contains(id))
+			out.add(WatchRow.builder().itemId(id).itemName(name == null ? "Item " + id : name).starred(starred.containsKey(id))
 				.margin(m == null ? null : m.marginAfterTax(nowMs))
 				.held(p == null ? 0 : p.getHeldQty())
 				.limitUsed(limitUsed(limit, nowMs))
 				.limit(limit != null && limit.getLimit() > 0 ? Integer.valueOf(limit.getLimit())
-					: item.getTotalGELimit() > 0 ? Integer.valueOf(item.getTotalGELimit()) : null)
+					: item != null && item.getTotalGELimit() > 0 ? Integer.valueOf(item.getTotalGELimit()) : null)
 				.limitResetAt(limit == null ? null : limit.getResetAt())
 				.wikiBuy(m == null || !m.hasLow() ? null : m.getLow())
 				.wikiSell(m == null || !m.hasHigh() ? null : m.getHigh())
@@ -861,25 +914,51 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 	@Override
 	public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 	{
-		List<FlippingItem> changed = new ArrayList<>();
-		for (Account a : inScope(scope))
+		StarStore store = host.stars();
+		if (store == null)
 		{
-			for (FlippingItem i : a.items)
+			return ActionResult.failed("Your history is still loading; try again in a moment");
+		}
+		Map<String, Map<Integer, StarStore.Star>> before = stars(scope);
+		if (before.isEmpty())
+		{
+			return ActionResult.failed("No account to star it for");
+		}
+		if (before.values().stream().allMatch(stars -> stars.containsKey(itemId) == starred))
+		{
+			return ActionResult.done(starred ? "Already starred" : "Not starred", null);
+		}
+		List<FlippingItem> in1x = inScope(scope).stream().flatMap(a -> a.items.stream()).filter(i -> i.getItemId() == itemId)
+			.collect(Collectors.toList());
+		StarStore.Star star = new StarStore.Star(itemName, in1x.isEmpty() ? StarStore.DEFAULT_CODE : codeOf(in1x.get(0)));
+		try
+		{
+			store.set(before.keySet(), itemId, id -> starred ? before.get(id).getOrDefault(itemId, star) : null, before::get);
+		}
+		catch (IOException e)
+		{
+			log.warn("couldn't save the star of item {}", itemId, e);
+			return ActionResult.failed("Couldn't save it: " + e.getMessage());
+		}
+		host.starsChanged();
+		return ActionResult.done((starred ? "Starred " : "Unstarred ") + (itemName == null ? "item" : itemName), () ->
+		{
+			try
 			{
-				if (i.getItemId() == itemId && i.isFavorite() != starred)
-				{
-					i.setFavorite(starred);
-					changed.add(i);
-					host.markChanged(a.name);
-				}
+				store.set(before.keySet(), itemId, id -> before.get(id).get(itemId), before::get);
 			}
-		}
-		if (changed.isEmpty())
-		{
-			return starred ? ActionResult.failed("Trade it once to star it (1.x data)") : ActionResult.done("Not starred", null);
-		}
-		String n = itemName == null ? "item" : itemName;
-		return ActionResult.done((starred ? "Starred " : "Unstarred ") + n, () -> changed.forEach(i -> i.setFavorite(!starred)));
+			catch (IOException e)
+			{
+				throw new UncheckedIOException(e);
+			}
+			host.starsChanged();
+		});
+	}
+
+	@Override
+	public boolean starred(AccountScope scope, int itemId)
+	{
+		return stars(scope).values().stream().anyMatch(stars -> stars.containsKey(itemId));
 	}
 
 	private static ActionResult notYet()

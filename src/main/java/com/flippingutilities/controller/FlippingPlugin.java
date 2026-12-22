@@ -73,6 +73,8 @@ import com.flippingutilities.v2.data.GeHistoryDedup;
 import com.flippingutilities.v2.data.GeHistoryImport;
 import com.flippingutilities.v2.settings.ConfigMigration;
 import com.flippingutilities.v2.settings.OsrsCloudHosts;
+import com.flippingutilities.v2.storage.StarStore;
+import com.flippingutilities.v2.ui.v1.V1SidebarSource;
 import com.flippingutilities.osrscloud.OsrsCloudSession;
 import com.flippingutilities.osrscloud.SessionFile;
 import net.runelite.client.eventbus.EventBus;
@@ -1147,6 +1149,7 @@ public class FlippingPlugin extends Plugin {
                     return;
                 }
                 Safely.run("loading data for " + displayNameOfChangedAcc, () -> data.installAccount(displayNameOfChangedAcc, read));
+                v2.stars().showIn1x();
                 Safely.run("feeding the live loop", liveLoop::reloadAll);
                 updateSinceLastItemAccountWideBuild = true;
                 updateSinceLastRecipeFlipGroupAccountWideBuild = true;
@@ -1754,20 +1757,40 @@ public class FlippingPlugin extends Plugin {
         return accountWideData != null && accountWideData.isEnhancedSlots();
     }
 
+    /** Client thread. The 1.x copy answers until 2.0 has the account's stars. */
+    private Map<Integer, StarStore.Star> starsOfLoggedInAccount() {
+        StarStore store = v2 == null ? null : v2.stars().store();
+        Map<Integer, StarStore.Star> stars = store == null ? null : store.of(accountIdOf(client.getAccountHash()));
+        if (stars != null) {
+            return stars;
+        }
+        AccountData accountData = dataHandler.viewAccountData(currentlyLoggedInAccount);
+        return accountData == null ? Collections.emptyMap() : V1SidebarSource.stars1x(accountData.getTrades());
+    }
+
+    /**
+     * The star or quick-search code of an item changed in the classic sidebar: 2.0 keeps the stars (the 1.x files are
+     * never written). In the accountwide view that is every account that has the item.
+     */
+    public void saveClassicStar(FlippingItem item) {
+        List<String> accounts = !accountCurrentlyViewed.equals(ACCOUNT_WIDE) ? Collections.singletonList(accountCurrentlyViewed)
+            : dataHandler.getCurrentAccounts().stream()
+                .filter(name -> dataHandler.viewAccountData(name).getTrades().stream().anyMatch(i -> i.getItemId() == item.getItemId()))
+                .collect(Collectors.toList());
+        v2.stars().classicEdit(accounts, item);
+    }
+
     @Subscribe
     public void onGrandExchangeSearched(GrandExchangeSearched event) {
         final String input = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
         //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account or trade
         //history, so there are no favorites to look up and the regular GE search should run
-        AccountData accountData = currentlyLoggedInAccount == null ? null : dataHandler.viewAccountData(currentlyLoggedInAccount);
-        if (input == null || accountData == null) {
+        if (input == null || currentlyLoggedInAccount == null) {
             return;
         }
-        Set<Integer> ids = accountData.
-                getTrades()
-                .stream()
-                .filter(item -> item.isFavorite() && input.equals(item.getFavoriteCode()))
-                .map(FlippingItem::getItemId)
+        Set<Integer> ids = starsOfLoggedInAccount().entrySet().stream()
+                .filter(star -> input.equals(star.getValue().getCode()))
+                .map(Map.Entry::getKey)
                 .collect(Collectors.toSet());
 
         if (ids.isEmpty()) {

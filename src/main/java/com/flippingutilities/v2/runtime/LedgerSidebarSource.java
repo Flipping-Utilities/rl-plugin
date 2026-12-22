@@ -652,6 +652,12 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		return host.v1Actions().setStarred(scope, itemId, itemName, starred);
 	}
 
+	@Override
+	public boolean starred(AccountScope scope, int itemId)
+	{
+		return host.v1Actions().starred(scope, itemId);
+	}
+
 	/** {@code account:item:pool} → the open units, FIFO. */
 	private List<Ledger.OpenUnits> lots(String holdingKey)
 	{

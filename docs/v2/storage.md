@@ -11,6 +11,7 @@ every file access, Gson tree API only (no `new Gson()`).
   <rsn>.json                       v1 files: left in place, frozen at the upgrade (written only by the escape hatch)
   accounts/
     profile.jsonl, profile.lock    profile journal: account groups (grp)
+    stars.json, stars.lock         starred items per account, with name and quick-search code (StarStore)
     primary.lock, primary-request, journal.seq, folder-op, .clients/   several clients (multi-client.md)
     <accountHash>/
       account.json, account.json.bak  account state: account record, migration, v1 link, health counters (.bak: the previous version)
@@ -27,6 +28,11 @@ every file access, Gson tree API only (no `new Gson()`).
     .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
     .backups/                      automatic backups (RollingBackups)
 ```
+
+`stars.json` (`StarStore`) is `{"v":1,"accounts":{"<hash>":{"4151":{"name":"Abyssal whip","code":"1"}}}}`. An account in it was
+filled from its 1.x copy once and never is again (an empty entry counts), so a removed star stays removed. Every edit
+reads the file, changes one item and replaces it under `stars.lock`: clients never overwrite each other's stars, and see
+them within 10 s. An unreadable file is kept as `stars.json.unreadable-<ms>`. Per-account backups don't include stars.
 
 Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
 1.x lists every other `*.json` there as an account, so a rollback must not find new ones (`V1FilesTest` lists every

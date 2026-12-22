@@ -36,7 +36,7 @@ Two implementations exist today:
 | `LedgerSource` | W2 | Accounts, period profit, holdings, item History, search | FIFO v2 (`FlipCalculator`) per account, cached per data change; holdings from `LiveSnapshot` positions; all "Flip stock" |
 | `UnresolvedSource` | W4 | Unresolved groups, detail, preview | `NONE`: the tile and list stay hidden |
 | `MigrationSource` | W3 | What's new, migration banner, confirm | `NONE` |
-| `SidebarActions` | W2 | Edits: each returns a toast and an undo | Reset session (1.x `startNewSession`), Hide history before… (view filter), Star (1.x favourite) |
+| `SidebarActions` | W2 | Edits: each returns a toast and an undo | Reset session (1.x `startNewSession`), Hide history before… (view filter), Star (2.0's `StarStore`, see [storage.md](storage.md#layout)) |
 
 Actions the source doesn't support are hidden, not greyed out (`SidebarActions.supports`). Today that covers Move
 to…, Mark as gone, Unresolved ✓/✕ and choices, and Change pairing. They appear once W2/W4 supply a source that

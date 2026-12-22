@@ -114,6 +114,12 @@ final class Delegates
 			}
 
 			@Override
+			public boolean starred(AccountScope scope, int itemId)
+			{
+				return current.get().starred(scope, itemId);
+			}
+
+			@Override
 			public ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
 			{
 				return current.get().previewMove(scope, holdingKey, target, qty);

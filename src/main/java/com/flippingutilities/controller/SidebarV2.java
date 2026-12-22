@@ -236,6 +236,24 @@ final class SidebarV2
 		}
 
 		@Override
+		public com.flippingutilities.v2.storage.StarStore stars()
+		{
+			return plugin.v2().stars().store();
+		}
+
+		@Override
+		public String starAccount(String accountId)
+		{
+			return plugin.v2().stars().keyOf(accountId);
+		}
+
+		@Override
+		public void starsChanged()
+		{
+			plugin.v2().stars().showIn1x();
+		}
+
+		@Override
 		public Long hiddenBefore(String accountId)
 		{
 			return state.getHiddenBefore().get(accountId);

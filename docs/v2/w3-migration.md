@@ -114,6 +114,9 @@ stale and refused their choices.
   has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
   sync section is kept, to be reconciled again. A rebuild interrupted by a crash is put back at the next start
   (`recoverRebuilds`). Applying a review also confirms ("Looks right").
+- **Stars** and their quick-search codes are 2.0's (`StarStore`, `accounts/stars.json`), taken over from the 1.x copy once
+  per account: when it is loaded, or at the login of a file without an account id. The GE quick search and the watchlist
+  read them there. The Classic sidebar edits the same store (`StarsWiring`), which keeps the loaded 1.x copies in step.
 - **1.x side.** `DataHandler` writes no account file (accountwide settings only); deletes and renames are in memory.
   The Classic sidebar reads the files as 1.x last saved them (read-only, stale for upgraded accounts). The hand-back
   paths (`giveBack`, `stopKeepingSession`, the Classic switch stopping 2.0) are gone.

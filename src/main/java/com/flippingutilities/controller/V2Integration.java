@@ -41,6 +41,7 @@ final class V2Integration
 	private final FlippingPlugin plugin;
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile V2Runtime runtime;
+	private final StarsWiring stars;
 	/**
 	 * When 2.0 couldn't start: this session's offers wait in {@code accounts/.pending} for its next start (1.x no longer
 	 * writes its file, so nothing else would keep them).
@@ -56,6 +57,13 @@ final class V2Integration
 	V2Integration(FlippingPlugin plugin)
 	{
 		this.plugin = plugin;
+		this.stars = new StarsWiring(plugin, this::runtime);
+	}
+
+	/** The stars of the loaded history folder. */
+	StarsWiring stars()
+	{
+		return stars;
 	}
 
 	V2Runtime runtime()
@@ -96,6 +104,7 @@ final class V2Integration
 			pendingOnly = null;
 			kept.close();
 		}
+		stars.start(gameRoot);
 		try
 		{
 			V2Runtime r = new V2Runtime(new Host(gameRoot, game), plugin.getExecutor(), StoreOptions.defaults());
@@ -154,6 +163,7 @@ final class V2Integration
 	 */
 	java.util.concurrent.CompletableFuture<Void> stopAsync(long timeoutMs)
 	{
+		stars.stop();
 		V2Runtime r = runtime;
 		if (r == null)
 		{
@@ -212,6 +222,7 @@ final class V2Integration
 
 	void onLogin(String accountId, String displayName)
 	{
+		stars.onLogin(accountId, displayName);
 		V2Runtime r = runtime;
 		if (r == null && accountId != null && pendingOnly != null)
 		{

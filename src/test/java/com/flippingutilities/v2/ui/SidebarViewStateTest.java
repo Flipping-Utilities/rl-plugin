@@ -36,7 +36,7 @@ public class SidebarViewStateTest
 	{
 		assertEquals(SidebarViewState.TAB_TRADE, SidebarViewState.fromJson(gson, "{not json").getTab());
 		assertEquals(SidebarViewState.TAB_TRADE, SidebarViewState.fromJson(gson, "").getTab());
-		SidebarViewState partial = SidebarViewState.fromJson(gson, "{\"tab\":\"nope\",\"expandedWatch\":null,\"period\":\"BOGUS\"}");
+		SidebarViewState partial = SidebarViewState.fromJson(gson, "{\"tab\":\"nope\",\"expandedWatch\":null,\"period\":\"BOGUS\",\"starred\":[4151]}");
 		assertEquals(SidebarViewState.TAB_TRADE, partial.getTab());
 		assertNotNull(partial.getExpandedWatch());
 		assertNotNull(partial.getHiddenBefore());

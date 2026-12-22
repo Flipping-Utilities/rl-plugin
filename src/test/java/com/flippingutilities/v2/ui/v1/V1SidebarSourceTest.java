@@ -14,6 +14,7 @@ import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.HistoryManager;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.v2.live.LiveSnapshot;
+import com.flippingutilities.v2.storage.StarStore;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
@@ -52,10 +53,29 @@ public class V1SidebarSourceTest
 	/** While true, the host's map throws like a HashMap the client thread is changing mid-copy. */
 	private boolean writing;
 	private V1SidebarSource source;
+	@org.junit.Rule
+	public org.junit.rules.TemporaryFolder folder = new org.junit.rules.TemporaryFolder();
+	private StarStore stars;
 
 	@Before
 	public void setUp()
 	{
+		start();
+	}
+
+	/** A start of the plugin: 1.x reads its frozen files, 2.0 its own. */
+	private void start()
+	{
+		accounts.clear();
+		stars = new StarStore(net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath()));
+		try
+		{
+			stars.refresh();
+		}
+		catch (java.io.IOException e)
+		{
+			throw new java.io.UncheckedIOException(e);
+		}
 		AccountData main = account("111", NOW.minus(2, ChronoUnit.HOURS));
 		// a buy and a sale two days ago: one flip
 		main.getTrades().add(item(WHIP, "Abyssal whip", "Novitas",
@@ -114,6 +134,23 @@ public class V1SidebarSourceTest
 		public void markChanged(String displayName)
 		{
 			changed.add(displayName);
+		}
+
+		@Override
+		public StarStore stars()
+		{
+			return stars;
+		}
+
+		@Override
+		public String starAccount(String accountId)
+		{
+			return accountId;
+		}
+
+		@Override
+		public void starsChanged()
+		{
 		}
 
 		@Override
@@ -266,6 +303,83 @@ public class V1SidebarSourceTest
 		assertTrue(changed.contains("Novitas"));
 		r.getUndo().run();
 		assertEquals(before, main.getSessionStartTime());
+	}
+
+	private WatchRow watched(int itemId)
+	{
+		return source.trade(AccountScope.of("111"), NOW.toEpochMilli()).getWatchlist().stream()
+			.filter(r -> r.getItemId() == itemId).findFirst().orElse(null);
+	}
+
+	@Test
+	public void starsAndUnstarsSurviveARestart()
+	{
+		assertTrue(source.setStarred(AccountScope.of("111"), WHIP, "Abyssal whip", true).isOk());
+		assertTrue(watched(WHIP).isStarred());
+		start();
+		assertTrue("starred after a restart", watched(WHIP).isStarred());
+		assertTrue(source.starred(AccountScope.of("111"), WHIP));
+		assertFalse("per account", source.starred(AccountScope.of("222"), WHIP));
+
+		assertTrue(source.setStarred(AccountScope.of("111"), WHIP, "Abyssal whip", false).isOk());
+		start();
+		assertFalse("the removal too", watched(WHIP).isStarred());
+	}
+
+	@Test
+	public void the1xStarsAreTheStartAndTheirRemovalStays()
+	{
+		accounts.get("Novitas").getTrades().get(0).setFavorite(true);
+		accounts.get("Novitas").getTrades().get(1).setFavorite(true);
+		assertTrue("before they are taken over", watched(WHIP).isStarred());
+		source.setStarred(AccountScope.of("111"), WHIP, "Abyssal whip", false);
+		start();
+		accounts.get("Novitas").getTrades().get(0).setFavorite(true); // the frozen file still says so
+		assertFalse(watched(WHIP).isStarred());
+		assertTrue("the other one came along", watched(RUNE).isStarred());
+	}
+
+	@Test
+	public void anItemThe1xCopyDoesntKnowCanBeStarred()
+	{
+		int bolt = 9_144;
+		long version = source.version();
+		ActionResult r = source.setStarred(AccountScope.of("111"), bolt, "Runite bolts", true);
+		assertTrue(r.isOk());
+		assertTrue(source.version() != version);
+		start();
+		WatchRow row = watched(bolt);
+		assertNotNull(row);
+		assertEquals("Runite bolts", row.getItemName());
+		assertTrue(row.isStarred());
+		assertNull(row.getLimit());
+
+		// an account with no 1.x copy at all
+		assertTrue(source.setStarred(AccountScope.of("333"), bolt, "Runite bolts", true).isOk());
+		assertTrue(source.starred(AccountScope.of("333"), bolt));
+	}
+
+	@Test
+	public void starringCanBeUndone()
+	{
+		stars1x(stars, "222");
+		ActionResult r = source.setStarred(AccountScope.ALL, WHIP, "Abyssal whip", true);
+		assertTrue(source.starred(AccountScope.of("111"), WHIP));
+		r.getUndo().run();
+		assertFalse(source.starred(AccountScope.of("111"), WHIP));
+		assertEquals("starred before, with its code", "w", stars.of("222").get(WHIP).getCode());
+	}
+
+	private static void stars1x(StarStore stars, String account)
+	{
+		try
+		{
+			stars.fill(account, null, Collections.singletonMap(WHIP, new StarStore.Star("Abyssal whip", "w")));
+		}
+		catch (java.io.IOException e)
+		{
+			throw new java.io.UncheckedIOException(e);
+		}
 	}
 
 	@Test

@@ -387,6 +387,7 @@ public class FlippingItemPanel extends JPanel
 			}
 
 			flippingItem.setFavoriteCode(searchCodeTextField.getText());
+			plugin.saveClassicStar(flippingItem);
 
 			searchCodeLabel.setText("<html> quick search code: " + UIUtilities.colorText(flippingItem.getFavoriteCode(), ColorScheme.GRAND_EXCHANGE_ALCH) + "</html>");
 
@@ -720,6 +721,7 @@ public class FlippingItemPanel extends JPanel
 				if (!wasDummyAndAccountwide) {
 					flippingItem.setFavorite(!flippingItem.isFavorite());
 				}
+				plugin.saveClassicStar(flippingItem);
 
 				favoriteIcon.setIcon(flippingItem.isFavorite()? Icons.STAR_ON_ICON:Icons.STAR_OFF_ICON);
 

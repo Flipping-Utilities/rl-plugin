@@ -885,6 +885,12 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 
 		@Override
+		public boolean starred(AccountScope scope, int itemId)
+		{
+			return d.starred(scope, itemId);
+		}
+
+		@Override
 		public ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
 		{
 			return d.previewMove(scope, holdingKey, target, qty);

@@ -783,6 +783,12 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	}
 
 	@Override
+	public synchronized boolean starred(AccountScope scope, int itemId)
+	{
+		return starred.contains(itemId);
+	}
+
+	@Override
 	public synchronized ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
 	{
 		HoldingRow h = find(holdingKey);
