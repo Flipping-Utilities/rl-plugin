@@ -44,6 +44,8 @@ public class RandomPlayTest extends RecordingFixture
 	/** Logged in. */
 	private boolean in;
 	private int item;
+	/** The order that was last in each slot. */
+	private Order[] last;
 
 	/** Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. */
 	@Test
@@ -101,6 +103,7 @@ public class RandomPlayTest extends RecordingFixture
 		rnd = new Random(seed);
 		log = new StringBuilder("seed " + seed);
 		item = 1000;
+		last = new Order[SLOTS];
 		in = false;
 		busy = null;
 		if (rnd.nextBoolean())
@@ -179,6 +182,10 @@ public class RandomPlayTest extends RecordingFixture
 
 	private void step(int slot, int what) throws Exception
 	{
+		for (int i = 0; i < SLOTS; i++)
+		{
+			last[i] = game.slots[i] == null ? last[i] : game.slots[i];
+		}
 		Order o = game.slots[slot];
 		if (what < 45)
 		{
@@ -323,6 +330,17 @@ public class RandomPlayTest extends RecordingFixture
 			{
 				log.append(", collect ").append(i).append(" at once");
 				game.collect(i);
+			}
+			else if (game.slots[i] == null && last[i] != null && rnd.nextBoolean())
+			{
+				// the same offer as was in the slot before, seen from its start: the GE isn't read yet
+				Order o = last[i];
+				game.place(i, o.item, o.buy, o.total, o.price).known = true;
+				if (rnd.nextBoolean())
+				{
+					fill(i, 1 + rnd.nextInt(o.total));
+				}
+				log.append(", again at once ").append(i).append(' ').append(game.slots[i]);
 			}
 		}
 	}

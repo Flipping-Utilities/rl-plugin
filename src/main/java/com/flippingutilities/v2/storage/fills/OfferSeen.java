@@ -27,8 +27,8 @@ public class OfferSeen
 		/** First seen running: the slot's open order if it fits, else a new one. */
 		RUNNING(null),
 		/**
-		 * First seen when it was over (at a login): the slot's open order if it fits. Else nobody ever saw it run, or it
-		 * is recorded already (the game repeats offers until they are collected): not recorded.
+		 * It was over when the login first showed it: the slot's open order if it fits. Else nobody ever saw it run, or it
+		 * is recorded already (the game repeats offers until they are collected): not recorded, and no news.
 		 */
 		OVER("o");
 

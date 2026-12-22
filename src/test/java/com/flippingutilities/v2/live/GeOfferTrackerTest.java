@@ -212,6 +212,40 @@ public class GeOfferTrackerTest
 		assertTrue(r.isCompletedLive());
 	}
 
+	/** Not collected yet at the next login: it was recorded, and announced, when it finished. */
+	@Test
+	public void aFinishedOrderShownAgainAtTheNextLoginIsNoNews()
+	{
+		live(ev(6, SELLING, AGS, 0, 3, 15_100_000, 0, ++tick));
+		assertEquals(OfferSeen.Start.PLACED, live(ev(6, SOLD, AGS, 3, 3, 15_100_000, 45_300_000, ++tick)).getStart());
+		GeOfferTracker after = tracker(roundTrip(tracker.takeState()));
+		GeOfferTracker.Result again = after.observe(ev(6, SOLD, AGS, 3, 3, 15_100_000, 45_300_000, 1), true);
+		assertEquals(OfferSeen.Start.OVER, again.getStart());
+
+		// one that finished while logged out is
+		live(ev(6, SELLING, AGS, 0, 3, 15_100_000, 0, ++tick));
+		live(ev(6, SELLING, AGS, 1, 3, 15_100_000, 15_100_000, ++tick));
+		after = tracker(roundTrip(tracker.takeState()));
+		GeOfferTracker.Result sold = after.observe(ev(6, SOLD, AGS, 3, 3, 15_100_000, 45_300_000, 1), true);
+		assertEquals(OfferSeen.Start.PLACED, sold.getStart());
+	}
+
+	/** The slot was empty at the login, and an order starts in it before the GE is read: it was seen being placed. */
+	@Test
+	public void anOrderThatStartsInARestoredSlotIsSeenLive()
+	{
+		live(buy(0, BUYING, 0, 10, 50));
+		live(buy(0, BUYING, 5, 10, 50));
+		String first = tracker.slot(0).getId();
+		GeOfferTracker after = tracker(roundTrip(tracker.takeState()));
+		after.observe(ev(0, EMPTY, 0, 0, 0, 0, 0, 1), true);
+		after.observe(buy(0, BUYING, 0, 10, 50), false);
+		GeOfferTracker.Result r = after.observe(buy(0, BUYING, 6, 10, 50), false);
+		assertFalse(first.equals(r.getTrade().getId()));
+		assertEquals(OfferSeen.Start.PLACED, r.getStart());
+		assertEquals(Quality.LIVE, r.getQuality());
+	}
+
 	@Test
 	public void aCollectClearsTheSlot()
 	{

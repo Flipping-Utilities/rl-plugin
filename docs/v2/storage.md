@@ -143,7 +143,8 @@ only grow; it ends once; a slot holds one order at a time.
    `SameOrder.underItsId` compares it with the recorded order: it is that order, or something known of it (an older sight that
    waited in a file, its end shown again until it is collected), or another order. Another one is first seen now: rules 3
    and 4, and the tracker gets its id and forgets the first one's start (`RecordedAs`).
-2. **An order seen being placed is another one than any known before that** (`SameOrder.placedAfter`).
+2. **An order seen being placed, or first seen with nothing filled, is another one than any known before that**
+   (`SameOrder.placedAfter`): nothing is recorded of an order before its first fill.
 3. **Any other is the slot's open order if it fits** (`SameOrder.fits`), else a new one. "Open" is what the journal says now, read
    again before it is used: the engine of a client that doesn't write can be behind.
 4. **A slot holds one order.** Of the recorded orders, a slot can only still show the newest one, open or finished: an older one

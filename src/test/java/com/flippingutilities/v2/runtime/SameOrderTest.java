@@ -38,6 +38,8 @@ public class SameOrderTest extends RecordingFixture
 		WITH_ANOTHER_OFFER_OPEN,
 		/** Before the GE is read, 3 s after the login. */
 		AT_ONCE,
+		/** And filled before that. */
+		AND_FILLED_AT_ONCE,
 		/** The game loads an area (or hops) when the GE is due to be read. */
 		AFTER_A_LOADING_SCREEN
 	}
@@ -57,7 +59,13 @@ public class SameOrderTest extends RecordingFixture
 		logout();
 		now.addAndGet(3_600_000);
 		game.slots[0] = null; // cancelled (or filled) and collected on mobile
-		if (placed == Placed.AT_ONCE || placed == Placed.AFTER_A_LOADING_SCREEN)
+		if (placed == Placed.AND_FILLED_AT_ONCE)
+		{
+			game.login(name, true);
+			c.rt.read(() -> null).join();
+			game.pump();
+		}
+		else if (placed == Placed.AT_ONCE || placed == Placed.AFTER_A_LOADING_SCREEN)
 		{
 			game.login(name, true);
 			c.rt.read(() -> null).join();
@@ -78,7 +86,7 @@ public class SameOrderTest extends RecordingFixture
 			login();
 		}
 		game.place(0, ITEM, true, 10, 50);
-		game.ticks(2);
+		game.ticks(placed == Placed.AND_FILLED_AT_ONCE ? 0 : 2);
 		game.fill(0, 10);
 		rest();
 		game.collect(0);
@@ -103,6 +111,12 @@ public class SameOrderTest extends RecordingFixture
 	public void placedAgainBeforeTheGeIsRead() throws Exception
 	{
 		anOfferEndsAwayAndIsPlacedAgain(Placed.AT_ONCE);
+	}
+
+	@Test
+	public void placedAgainAndFilledBeforeTheGeIsRead() throws Exception
+	{
+		anOfferEndsAwayAndIsPlacedAgain(Placed.AND_FILLED_AT_ONCE);
 	}
 
 	@Test
