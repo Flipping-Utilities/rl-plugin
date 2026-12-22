@@ -115,6 +115,55 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		assertEquals(last, view(again.rt));
 	}
 
+	/**
+	 * A rebuild is marked finished only once what 2.0 recorded since is carried over: a crash before then finds the
+	 * rebuilt folder unfinished, and the next start puts the history aside back (it used to keep the rebuilt folder
+	 * without the carried trades).
+	 */
+	@Test
+	public void aRebuildIsUnfinishedUntilItsFactsAreCarriedOver() throws Exception
+	{
+		String name = seed(302, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(10_000);
+		w.rt.observe(A, trade("new-in-2", false, 7, 70_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout(A);
+		w.rt.read(() -> null).join();
+		settle();
+
+		java.util.List<String> seen = new java.util.ArrayList<>();
+		w.rt.beforeRebuildDoneForTest = hash ->
+		{
+			seen.add("unfinished=" + com.flippingutilities.v2.migration.Migrator.unfinished(w.rt.profile(), hash));
+			Map<String, Long> f = new java.util.HashMap<>();
+			try
+			{
+				w.rt.profile().account(hash).loadAll(e ->
+				{
+					if (e.getRecord() instanceof com.flippingutilities.v2.model.FillRecord)
+					{
+						f.merge(((com.flippingutilities.v2.model.FillRecord) e.getRecord()).getTradeId(),
+							((com.flippingutilities.v2.model.FillRecord) e.getRecord()).getQty(), Long::sum);
+					}
+				});
+			}
+			catch (java.io.IOException e)
+			{
+				throw new java.io.UncheckedIOException(e);
+			}
+			seen.add("carried=" + f.get("new-in-2"));
+		};
+		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+		w.rt.beforeRebuildDoneForTest = null;
+		assertEquals("[unfinished=true, carried=7]", seen.toString());
+		assertFalse("finished afterwards", w.rt.read(() ->
+			com.flippingutilities.v2.migration.Migrator.unfinished(w.rt.profile(), A)).join());
+		settle();
+		assertEquals(Long.valueOf(7), filled(w.rt, A).get("new-in-2"));
+	}
+
 	static String withoutTxIds(String view)
 	{
 		return view.replaceAll("(?m)^ tx \\S+ ", " tx ");

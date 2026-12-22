@@ -3863,6 +3863,9 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** Test hook: runs on the ledger thread when a rebuild has carried everything over, before it is marked finished. */
+	volatile java.util.function.Consumer<String> beforeRebuildDoneForTest;
+
 	/** Ledger thread: the rebuilt account opens, what 2.0 recorded since the cutover is carried over. */
 	private void rebuildFinish(Rebuild r, MigrationMode mode, int orders, boolean reviewed) throws IOException
 	{
@@ -3876,7 +3879,8 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject m = a.store.state().section("migration");
 		m.addProperty(Migrator.V2_ALL_TIME,
 			engine.totals(0, Long.MAX_VALUE, Collections.singleton(r.hash)).join().getTotal().getProfit());
-		m.remove(Migrator.PENDING);
+		// still unfinished (Migrator.PENDING) until what 2.0 recorded since the cutover is carried over: a crash before
+		// then puts the history aside back at the next start (recoverRebuilds)
 		m.addProperty(Migrator.LARGE, !MigrationPolicy.small(orders));
 		m.addProperty("rebuiltAt", options.now());
 		if (r.sync != null)
@@ -3910,6 +3914,14 @@ public final class V2Runtime implements AutoCloseable
 		{
 			a.v1.confirm();
 		}
+		java.util.function.Consumer<String> hook = beforeRebuildDoneForTest;
+		if (hook != null)
+		{
+			hook.accept(r.hash);
+		}
+		engine.flush().join();
+		a.store.state().section("migration").remove(Migrator.PENDING);
+		a.store.saveState();
 		dropOlderAsides(r);
 		converting.remove(r.hash);
 		failures.remove(r.file);
