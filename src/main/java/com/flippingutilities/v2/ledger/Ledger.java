@@ -72,19 +72,13 @@ public final class Ledger
 	/** Shared by the parts below; owned by the ledger thread. */
 	final LedgerState state;
 
-	/**
-	 * Inflow units of legacy results the replay has not reached yet, by source ref ({@code {legacy id, from, to}}): a
-	 * component replay claims them up front so no v2 match takes units v1 already used, whatever the arrival order of
-	 * the accounts of a group (review L1).
-	 */
-	private final Map<String, List<Object[]>> legacyClaims = new HashMap<>();
-
 	private final LotIndex lots;
 	final DecisionIndex decisionIndex;
 	private final Policies policies;
 	final Sources sources;
 	private final Reconciler reconciler;
 	private final Transactions txs;
+	private final LegacyFreeze legacy;
 	public final Stats stats;
 
 	public static final class Stats
@@ -120,6 +114,7 @@ public final class Ledger
 		sources = new Sources(state, lots);
 		reconciler = new Reconciler(state);
 		txs = new Transactions(state, lots, sources);
+		legacy = new LegacyFreeze(state, lots, sources);
 	}
 
 	// ================================================================== commands
@@ -895,18 +890,18 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
-			if (stale((AccountRecord) r, state.accounts.get(((AccountRecord) r).getId())))
+			if (LegacyFreeze.stale((AccountRecord) r, state.accounts.get(((AccountRecord) r).getId())))
 			{
 				return;
 			}
-			AccountRecord merged = withFreeze((AccountRecord) r, state.accounts.get(((AccountRecord) r).getId()));
+			AccountRecord merged = LegacyFreeze.withFreeze((AccountRecord) r, state.accounts.get(((AccountRecord) r).getId()));
 			AccountRecord old = state.accounts.put(merged.getId(), merged);
 			regroup();
 			refreeze(old, merged);
 		}
 		else if (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY)
 		{
-			onLegacy(withAccount((TransactionRecord) r, journalAccount));
+			legacy.onLegacy(withAccount((TransactionRecord) r, journalAccount));
 		}
 		else if (r instanceof GroupRecord)
 		{
@@ -1145,87 +1140,7 @@ public final class Ledger
 		Seg seg = new Seg(s, 0, s.qty, s.inflow ? s.basePool : null, s.orderTime);
 		s.segs.add(seg);
 		lots.index(seg);
-		applyClaims(s);
-	}
-
-	/**
-	 * Claims, up front, the units the given legacy results use (engine component replays: their lines may come after
-	 * another account's sale in arrival order). The claim ends when the result is applied.
-	 */
-	void claimLegacy(Collection<TransactionRecord> legacy)
-	{
-		for (TransactionRecord x : legacy)
-		{
-			for (com.flippingutilities.v2.model.Leg leg : x.getInputs())
-			{
-				legacyClaims.computeIfAbsent(leg.getRef(), k -> new ArrayList<>())
-					.add(new Object[]{x.getId(), leg.getFrom(), leg.getTo()});
-				Src s = sources.src(leg.getRef());
-				if (s != null)
-				{
-					applyClaims(s);
-				}
-			}
-		}
-	}
-
-	/** Drops claims of legacy results never applied (their units are free again). */
-	void releaseClaims()
-	{
-		List<String> refs = new ArrayList<>(legacyClaims.keySet());
-		legacyClaims.clear();
-		for (String ref : refs)
-		{
-			Src s = sources.src(ref);
-			if (s == null)
-			{
-				continue;
-			}
-			for (Seg g : s.segs)
-			{
-				if (g.owner == null && g.reservedBy != null && g.reservedBy.startsWith(CLAIM))
-				{
-					g.reservedBy = null;
-					lots.index(g);
-				}
-			}
-			lots.merge(s);
-		}
-	}
-
-	static final String CLAIM = "legacy:";
-
-	private void applyClaims(Src s)
-	{
-		List<Object[]> claims = s.inflow ? legacyClaims.get(s.ref) : null;
-		if (claims == null)
-		{
-			return;
-		}
-		for (Object[] c : claims)
-		{
-			if (state.active.containsKey((String) c[0]))
-			{
-				continue;
-			}
-			long from = Math.max(0, (Long) c[1]);
-			long to = Math.min(s.qty, (Long) c[2]);
-			if (from >= to)
-			{
-				continue;
-			}
-			for (Seg g : lots.cut(s, from, to))
-			{
-				if (g.owner == null)
-				{
-					g.reservedBy = CLAIM + c[0];
-				}
-				else
-				{
-					lots.index(g);
-				}
-			}
-		}
+		legacy.applyClaims(s);
 	}
 
 	// ------------------------------------------------------------------ lot index
@@ -2520,7 +2435,7 @@ public final class Ledger
 					lots.index(g);
 				}
 				lots.merge(s);
-				applyClaims(s);
+				legacy.applyClaims(s);
 			}
 			for (Src s : b.srcs)
 			{
@@ -3696,31 +3611,6 @@ public final class Ledger
 
 	// ================================================================== hybrid: frozen v1 results
 
-	/**
-	 * An account record older ({@code mt}) than the one in force changes nothing: the site keeps the latest by
-	 * {@code mt} whatever the order it got them in (review m9), and a PC with a skewed clock otherwise made the PCs and
-	 * the site disagree on a rename or a cutover.
-	 */
-	static boolean stale(AccountRecord r, AccountRecord old)
-	{
-		return old != null && r.getModifiedAt() != null && old.getModifiedAt() != null
-			&& r.getModifiedAt() < old.getModifiedAt();
-	}
-
-	/**
-	 * An account record keeps the freeze cutover an earlier one set: a hybrid upgrade's cutover is never undone by a
-	 * later record without one (sync v2: another PC's account record, written by the upgrade of an empty 1.x file there,
-	 * or a rename). A later cutover replaces it.
-	 */
-	static AccountRecord withFreeze(AccountRecord r, AccountRecord old)
-	{
-		if (r.getFrozenBefore() != null || old == null || old.getFrozenBefore() == null)
-		{
-			return r;
-		}
-		return r.toBuilder().frozenBefore(old.getFrozenBefore()).build();
-	}
-
 	/** A changed cutover re-evaluates the account's outflows and recalculates its books from the earlier cutover. */
 	private void refreeze(AccountRecord old, AccountRecord now)
 	{
@@ -3757,99 +3647,6 @@ public final class Ledger
 		return state.lastLegacy;
 	}
 
-	/**
-	 * A frozen v1 result ({@code m: legacy}, written by the migration): its legs' units are used for good (a rematch
-	 * never releases them) and its totals are v1's. Legs on sources not loaded here are ignored (another component owns
-	 * them); a numbers-only record touches no lot. Refused when one of its units is already matched by the engine:
-	 * legacy results are journaled before live matching starts.
-	 */
-	private void onLegacy(TransactionRecord x)
-	{
-		if (state.active.containsKey(x.getId()))
-		{
-			return;
-		}
-		List<Tx.L> in = new ArrayList<>();
-		List<Tx.L> out = new ArrayList<>();
-		for (int side = 0; side < 2; side++)
-		{
-			for (com.flippingutilities.v2.model.Leg leg : side == 0 ? x.getInputs() : x.getOutputs())
-			{
-				Src s = sources.src(leg.getRef());
-				if (s == null)
-				{
-					continue;
-				}
-				if (!s.book.hydrated)
-				{
-					throw new IllegalStateException("recalculation on a book seeded from derived state: legacy " + x.getId());
-				}
-				for (Seg g : s.segs)
-				{
-					if (g.owner != null && g.to > leg.getFrom() && g.from < leg.getTo())
-					{
-						throw new LedgerException("legacy transaction " + x.getId() + " uses units of " + s.ref
-							+ " already matched by " + g.owner.id);
-					}
-					if (g.reservedBy != null && !g.reservedBy.equals(CLAIM + x.getId()) && g.to > leg.getFrom()
-						&& g.from < leg.getTo())
-					{
-						throw new LedgerException("legacy transaction " + x.getId() + " uses units of " + s.ref
-							+ " reserved by " + g.reservedBy);
-					}
-				}
-				(side == 0 ? in : out).add(new Tx.L(s, leg.getFrom(), leg.getTo()));
-			}
-		}
-		Tx t = new Tx();
-		t.id = x.getId();
-		t.kind = x.getType();
-		t.state = x.getState() == null ? TxState.CLOSED : x.getState();
-		t.method = Method.LEGACY;
-		t.account = x.getAccount();
-		t.group = x.getGroup();
-		t.pool = x.getPool() == null ? Pool.FLIP : x.getPool();
-		t.cost = x.getCost();
-		t.proceeds = x.getProceeds();
-		t.tax = x.getTax();
-		t.otherCost = x.getOtherCost();
-		t.retained = x.getRetained();
-		t.profit = x.getProfit();
-		t.openedAt = x.getOpenedAt();
-		t.closedAt = x.getClosedAt();
-		t.tree = x.getTree();
-		t.provenance = x.getProvenance();
-		t.createdAt = x.getCreatedAt();
-		t.supersedes = x.getSupersedes();
-		t.note = x.getNote();
-		t.extra = x.getExtra();
-		t.legacyRecord = x;
-		t.eventKey = new OKey(x.getClosedAt(), OKey.OUTFLOW, Long.MIN_VALUE, x.getId(), 0);
-		t.in.addAll(in);
-		t.out.addAll(out);
-		t.active = true;
-		for (Tx.L l : in)
-		{
-			for (Seg g : lots.cut(l.src, l.from, l.to))
-			{
-				lots.unindex(g);
-				g.owner = t;
-				g.reservedBy = null;
-			}
-			l.src.book.addTx(t);
-		}
-		for (Tx.L l : out)
-		{
-			for (Seg g : lots.cut(l.src, l.from, l.to))
-			{
-				g.owner = t;
-			}
-			l.src.book.addTx(t);
-		}
-		state.active.put(t.id, t);
-		state.lastLegacy.add(t);
-	}
-
 
 	// ================================================================== hot state: stub books, restore, reconcile
 
@@ -3884,6 +3681,18 @@ public final class Ledger
 		sources.hydrateAll();
 	}
 
+	/** Claims the units of legacy results a component replay will apply ({@link LegacyFreeze#claimLegacy}). */
+	void claimLegacy(Collection<TransactionRecord> legacy)
+	{
+		this.legacy.claimLegacy(legacy);
+	}
+
+	/** Drops claims of legacy results never applied ({@link LegacyFreeze#releaseClaims}). */
+	void releaseClaims()
+	{
+		legacy.releaseClaims();
+	}
+
 	void seedMerchProgress(String policyId, long units)
 	{
 		state.merchProgress.put(policyId, units);
@@ -3908,9 +3717,9 @@ public final class Ledger
 		else if (r instanceof AccountRecord)
 		{
 			AccountRecord old = state.accounts.get(((AccountRecord) r).getId());
-			if (!stale((AccountRecord) r, old))
+			if (!LegacyFreeze.stale((AccountRecord) r, old))
 			{
-				state.accounts.put(((AccountRecord) r).getId(), withFreeze((AccountRecord) r, old));
+				state.accounts.put(((AccountRecord) r).getId(), LegacyFreeze.withFreeze((AccountRecord) r, old));
 			}
 		}
 		else if (r instanceof GroupRecord)

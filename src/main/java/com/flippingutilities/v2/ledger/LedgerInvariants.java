@@ -66,7 +66,7 @@ final class LedgerInvariants
 					}
 					owned.merge(g.owner, g.qty(), Long::sum);
 				}
-				if (g.reservedBy != null && !(g.owner == null && g.reservedBy.startsWith(ledger.CLAIM)))
+				if (g.reservedBy != null && !(g.owner == null && g.reservedBy.startsWith(LegacyFreeze.CLAIM)))
 				{
 					p.add(s.ref + ": reservation left after a command");
 				}
