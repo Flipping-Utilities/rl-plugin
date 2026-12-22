@@ -1,0 +1,275 @@
+package com.flippingutilities.v2.live;
+
+import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.utilities.WikiItemMargins;
+import com.flippingutilities.v2.ledger.IdSource;
+import com.flippingutilities.v2.ledger.InMemoryLedgerStore;
+import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.runtime.LedgerLiveOverlay;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import net.runelite.api.GrandExchangeOfferState;
+import org.junit.Before;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/** {@link LedgerLiveProvider}: the live snapshot from the ledger and the tracker, keyed by account hash. */
+public class LedgerLiveProviderTest
+{
+	static final long NOW = SnapshotTest.NOW;
+	static final long T0 = SnapshotTest.T0;
+	static final int AGS = SnapshotTest.AGS;
+	static final int WHIP = 4151;
+	static final String NAME = SnapshotTest.ACC;
+	static final String HASH = "h-novitas";
+
+	private AtomicLong clock;
+	private LedgerEngine engine;
+	private LedgerLiveProvider provider;
+	private final List<SaleResult> reported = new ArrayList<>();
+
+	@Before
+	public void setUp()
+	{
+		clock = new AtomicLong(T0);
+		engine = new LedgerEngine(new InMemoryLedgerStore(), LedgerEngine.Options.builder().inline(true).clock(clock::get)
+			.ids(IdSource.sequential("x")).build());
+		engine.open().join();
+		clock.set(NOW);
+		provider = new LedgerLiveProvider(Runnable::run, () -> clock.get());
+		provider.setLedger(engine::snapshot);
+		provider.addListener(new LiveSnapshotProvider.Listener()
+		{
+			@Override
+			public void onSalesFinished(LiveSnapshot snapshot, List<SaleResult> sales)
+			{
+				reported.addAll(sales);
+			}
+		});
+	}
+
+	/** One finished (or running) trade and its single live fill, journaled at {@code T0 + at}. */
+	private void trade(String id, int item, boolean buy, long qty, long total, long unit, long at, TradeState state)
+	{
+		TradeRecord t = TradeRecord.builder().id(id).account(HASH).itemId(item).buy(buy).totalQty(total).filledQty(qty)
+			.spent(unit * qty).offerPrice(unit).state(state).createdAt(T0 + at - 5_000).updatedAt(T0 + at).source("plugin")
+			.build();
+		FillRecord f = FillRecord.builder().tradeId(id).seq(0).account(HASH).itemId(item).buy(buy).qty(qty).spent(unit * qty)
+			.atMin(T0 + at).atMax(T0 + at).quality(Quality.LIVE).build();
+		List<LedgerRecord> records = Arrays.asList(t, f);
+		engine.append(HASH, records).join();
+	}
+
+	private void trade(String id, int item, boolean buy, long qty, long unit, long at)
+	{
+		trade(id, item, buy, qty, qty, unit, at, TradeState.COMPLETE);
+	}
+
+	private static OfferEvent offer(String id, int item, boolean buy, long qty, long total, long unit, long at,
+		GrandExchangeOfferState state)
+	{
+		return new OfferEvent(id, buy, item, (int) qty, unit, Instant.ofEpochMilli(T0 + at), 0, state, 0, 10, (int) total,
+			null, false, NAME, null, unit, unit * qty, (double) unit);
+	}
+
+	private static SnapshotBuilder.SlotInput runningSell(String tradeId, long filled, long total, long unit)
+	{
+		return SnapshotBuilder.SlotInput.builder().index(0).itemId(AGS).itemName("Armadyl godsword").buy(false)
+			.phase(SlotView.Phase.ACTIVE).listedPrice(unit).filledQty(filled).totalQty(total).spent(filled * unit)
+			.lastActivityAt(T0 + 6_000).tradeId(tradeId).build();
+	}
+
+	private static Map<Integer, WikiItemMargins> latest()
+	{
+		WikiItemMargins m = new WikiItemMargins();
+		m.setHigh(15_210_000L);
+		m.setHighTime(NOW / 1000 - 60);
+		m.setLow(14_810_000L);
+		m.setLowTime(NOW / 1000 - 30);
+		Map<Integer, WikiItemMargins> latest = new HashMap<>();
+		latest.put(AGS, m);
+		return latest;
+	}
+
+	/** Same trades, same inputs: the provider shows what V1LiveSnapshotAdapter + LedgerLiveOverlay showed. */
+	@Test
+	public void matchesTheOldAdapterWithTheLedgerOverlay()
+	{
+		trade("b1", AGS, true, 3, 14_650_000L, 1_000);
+		trade("s1", AGS, false, 1, 15_200_000L, 2_000);
+		trade("b2", AGS, true, 2, 14_700_000L, 3_000);
+		trade("s2", AGS, false, 1, 15_100_000L, 4_000);
+		trade("wb", WHIP, true, 1, 1_500_000L, 4_500);
+		trade("ws", WHIP, false, 1, 1_600_000L, 5_000);
+		trade("s3", AGS, false, 1, 2, 15_300_000L, 6_000, TradeState.ACTIVE);
+
+		V1LiveSnapshotAdapter adapter = new V1LiveSnapshotAdapter("osrs", Runnable::run, clock::get);
+		adapter.setOverlay(new LedgerLiveOverlay(engine::snapshot, n -> NAME.equals(n) ? HASH : null));
+		adapter.setAccount(NAME, 0, () -> 3_600_000L);
+		adapter.replaceAll(Arrays.asList(
+			new V1LiveSnapshotAdapter.ItemHistory(NAME, AGS, "Armadyl godsword", Arrays.asList(
+				offer("b1", AGS, true, 3, 3, 14_650_000L, 1_000, GrandExchangeOfferState.BOUGHT),
+				offer("s1", AGS, false, 1, 1, 15_200_000L, 2_000, GrandExchangeOfferState.SOLD),
+				offer("b2", AGS, true, 2, 2, 14_700_000L, 3_000, GrandExchangeOfferState.BOUGHT),
+				offer("s2", AGS, false, 1, 1, 15_100_000L, 4_000, GrandExchangeOfferState.SOLD),
+				offer("s3", AGS, false, 1, 2, 15_300_000L, 6_000, GrandExchangeOfferState.SELLING)), Collections.emptyMap()),
+			new V1LiveSnapshotAdapter.ItemHistory(NAME, WHIP, "Abyssal whip", Arrays.asList(
+				offer("wb", WHIP, true, 1, 1, 1_500_000L, 4_500, GrandExchangeOfferState.BOUGHT),
+				offer("ws", WHIP, false, 1, 1, 1_600_000L, 5_000, GrandExchangeOfferState.SOLD)), Collections.emptyMap())));
+		adapter.updateLatest(latest());
+		adapter.updateSlots(Collections.singletonList(runningSell("s3", 1, 2, 15_300_000L)));
+
+		provider.setAccount(HASH, 0, () -> 3_600_000L);
+		provider.updateLatest(latest());
+		provider.updateSlots(Collections.singletonList(runningSell("s3", 1, 2, 15_300_000L)));
+
+		LiveSnapshot old = adapter.current();
+		LiveSnapshot now = provider.current();
+		assertEquals(HASH, now.getAccountId());
+		for (int item : new int[]{AGS, WHIP})
+		{
+			Position a = old.getPositions().get(NAME).get(item);
+			Position b = now.getPositions().get(HASH).get(item);
+			assertNotNull("item " + item, b);
+			assertEquals(a.getHeldQty(), b.getHeldQty());
+			assertEquals(a.getCostTotal(), b.getCostTotal());
+			assertEquals(a.getHeldSince(), b.getHeldSince());
+			assertEquals(a.getBreakEven(), b.getBreakEven());
+			assertEquals(a.getProfitIfSoldNow(), b.getProfitIfSoldNow());
+			assertEquals(a.getValuation(), b.getValuation());
+			assertEquals(a.getLastBuyPrice(), b.getLastBuyPrice());
+			assertEquals(a.getLastBuyAt(), b.getLastBuyAt());
+			assertEquals(a.getLastSellPrice(), b.getLastSellPrice());
+			assertEquals(a.getLastSellAt(), b.getLastSellAt());
+			assertEquals(a.getOpenLots().size(), b.getOpenLots().size());
+			assertEquals(a.getRecentFills().size(), b.getRecentFills().size());
+			assertEquals(a.getLastSale().getProfit(), b.getLastSale().getProfit());
+			assertEquals(a.getLastSale().getMatchedQty(), b.getLastSale().getMatchedQty());
+		}
+		assertEquals("5 bought, 3 sold (one of them in the running sell)", 2, now.position(AGS).getHeldQty());
+		assertFalse("whip: traded, nothing held", now.position(WHIP).holds());
+
+		assertEquals(old.getSession().getProfit(), now.getSession().getProfit());
+		assertEquals(old.getSession().getFlips(), now.getSession().getFlips());
+		assertEquals(old.getSession().getMissingBuys(), now.getSession().getMissingBuys());
+
+		SlotView a = old.getSlots().get(0);
+		SlotView b = now.getSlots().get(0);
+		assertEquals(a.getCompetition(), b.getCompetition());
+		assertEquals(a.getRepricePrice(), b.getRepricePrice());
+		assertEquals(a.getProfitIfFilled(), b.getProfitIfFilled());
+		assertNotNull("the running sell's filled unit is matched, the rest valued from the held lots", b.getProfitIfFilled());
+		assertTrue(reported.isEmpty());
+		adapter.shutdown();
+	}
+
+	@Test
+	public void finishedSaleIsReportedOnceTheLedgerHasIt()
+	{
+		trade("b1", AGS, true, 2, 14_650_000L, 1_000);
+		provider.setAccount(HASH, T0, () -> 0L);
+		provider.saleFinished(HASH, "s1", AGS, 2, 30_400_000L, T0 + 2_000);
+		assertTrue("not in the ledger yet", reported.isEmpty());
+
+		trade("s1", AGS, false, 2, 15_200_000L, 2_000);
+		provider.ledgerChanged();
+		assertEquals(1, reported.size());
+		SaleResult r = reported.get(0);
+		assertEquals("s1", r.getTradeId());
+		assertEquals(2, r.getMatchedQty());
+		assertEquals(0, r.getUnmatchedQty());
+		assertEquals(30_400_000L - 608_000L - 29_300_000L, r.getProfit());
+		assertTrue(r.isFinished());
+
+		provider.ledgerChanged();
+		provider.saleFinished(HASH, "s1", AGS, 2, 30_400_000L, T0 + 2_000);
+		provider.ledgerChanged();
+		assertEquals("reported once", 1, reported.size());
+		assertEquals(1, provider.current().getSessionSales().size());
+		assertEquals(1, provider.current().getSession().getFlips());
+	}
+
+	@Test
+	public void saleWithoutABuyIsAMissingBuy()
+	{
+		provider.setAccount(HASH, T0, () -> 0L);
+		trade("s1", AGS, false, 2, 15_200_000L, 2_000);
+		provider.saleFinished(HASH, "s1", AGS, 2, 30_400_000L, T0 + 2_000);
+		assertEquals(1, reported.size());
+		assertEquals(0, reported.get(0).getMatchedQty());
+		assertEquals(2, reported.get(0).getUnmatchedQty());
+		assertEquals(30_400_000L, reported.get(0).getUnmatchedRevenue());
+		// the ledger books no transaction for units without a buy (they are unresolved), so the session totals count
+		// only transactions of unknown cost as missing, as LedgerLiveOverlay did
+		assertEquals(0, provider.current().getSession().getFlips());
+	}
+
+	@Test
+	public void saleTheLedgerNeverRecordsIsDropped()
+	{
+		provider.setAccount(HASH, T0, () -> 0L);
+		provider.saleFinished(HASH, "s9", AGS, 1, 15_000_000L, NOW);
+		clock.addAndGet(LedgerLiveProvider.SALE_WAIT_MS + 1);
+		provider.refresh();
+		trade("s9", AGS, false, 1, 15_000_000L, 10 * 86_400_000L + LedgerLiveProvider.SALE_WAIT_MS + 2);
+		provider.ledgerChanged();
+		assertTrue(reported.isEmpty());
+	}
+
+	@Test
+	public void anotherAccountsSaleIsNotReported()
+	{
+		provider.setAccount(HASH, T0, () -> 0L);
+		provider.saleFinished(HASH, "s1", AGS, 1, 15_000_000L, T0 + 2_000);
+		provider.setAccount("h-other", T0, () -> 0L);
+		trade("s1", AGS, false, 1, 15_000_000L, 2_000);
+		provider.ledgerChanged();
+		assertTrue(reported.isEmpty());
+	}
+
+	@Test
+	public void sessionCountsOnlyTheAccountsSalesSinceItsStart()
+	{
+		trade("b0", AGS, true, 3, 14_000_000L, 500);
+		trade("s0", AGS, false, 1, 15_000_000L, 900);
+		trade("s1", AGS, false, 1, 15_000_000L, 2_000);
+		provider.setAccount(HASH, T0 + 1_000, () -> 7_200_000L);
+		SessionTotals s = provider.current().getSession();
+		assertEquals(1, s.getFlips());
+		assertEquals(15_000_000L - 300_000L - 14_000_000L, s.getProfit());
+		assertEquals(7_200_000L, s.getLoggedInMs());
+		provider.setAccount(null, 0, null);
+		assertNull(provider.current().getAccountId());
+		assertEquals(0, provider.current().getSession().getFlips());
+		assertEquals("every account's positions stay", 1, provider.current().getPositions().get(HASH).get(AGS).getHeldQty());
+	}
+
+	@Test
+	public void marketFromLatestAndAverages()
+	{
+		provider.updateLatest(latest());
+		Map<Integer, MarketPrices.Window> h1 = new HashMap<>();
+		h1.put(AGS, new MarketPrices.Window(15_100_000L, 12, 14_900_000L, 9));
+		provider.updateAverages(h1, null, null);
+		MarketPrices mp = provider.current().market(AGS);
+		assertEquals(15_210_000L, mp.getHigh());
+		assertEquals(Long.valueOf(15_100_000L), mp.getAvg1h().getAvgHigh());
+		assertEquals(15_100_000L, mp.sellValuation(1).getPrice());
+	}
+}
