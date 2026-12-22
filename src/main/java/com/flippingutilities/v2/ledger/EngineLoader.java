@@ -36,7 +36,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j(topic = "com.flippingutilities.v2.ledger.LedgerEngine")
 final class EngineLoader
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
 	private final ComponentGraph graph;
 	private final ComponentBuilder builder;
@@ -45,7 +45,8 @@ final class EngineLoader
 	private final Rebuilds rebuilds;
 	private final RemoteSettler settler;
 
-	EngineLoader(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal, SnapshotPublisher publisher, Rebuilds rebuilds, RemoteSettler settler)
+	EngineLoader(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal,
+		SnapshotPublisher publisher, Rebuilds rebuilds, RemoteSettler settler)
 	{
 		this.state = state;
 		this.graph = graph;

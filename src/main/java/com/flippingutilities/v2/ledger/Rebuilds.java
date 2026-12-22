@@ -31,7 +31,7 @@ import java.util.TreeSet;
  */
 final class Rebuilds
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
 	private final ComponentGraph graph;
 	private final ComponentBuilder builder;
@@ -39,7 +39,13 @@ final class Rebuilds
 	private final SnapshotPublisher publisher;
 	private final RebuildAnswers answers;
 
-	Rebuilds(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal, SnapshotPublisher publisher, RebuildAnswers answers)
+	/** Lines (estimated from the scan) a batched rebuild holds in memory at once. */
+	private static final long BATCH_LINES = 25_000;
+	/** Lines per item seen by the last scan (sizes the rebuild batches). */
+	Map<Integer, Integer> scanCounts = new HashMap<>();
+
+	Rebuilds(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal,
+		SnapshotPublisher publisher, RebuildAnswers answers)
 	{
 		this.state = state;
 		this.graph = graph;
@@ -140,12 +146,6 @@ final class Rebuilds
 		}
 		scanCounts.clear();
 	}
-
-	/** Lines (estimated from the scan) a batched rebuild holds in memory at once. */
-	private static final long BATCH_LINES = 25_000;
-
-	/** Lines per item seen by the last scan (sizes the rebuild batches). */
-	Map<Integer, Integer> scanCounts = new HashMap<>();
 
 	private void rebuildBatch(Set<String> accts, List<Set<Integer>> comps) throws IOException
 	{

@@ -32,7 +32,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j(topic = "com.flippingutilities.v2.ledger.LedgerEngine")
 final class RemoteSettler
 {
-	// Owned by the ledger thread, like the ledger.
+	// Ledger thread, except settleWorker (volatile: close shuts it down) and settledHooks (added from any thread).
 	private final EngineState state;
 	private final SyncRoles sync;
 	private final ComponentGraph graph;
@@ -42,7 +42,21 @@ final class RemoteSettler
 	private final RebuildAnswers answers;
 	private final Rebuilds rebuilds;
 
-	RemoteSettler(EngineState state, SyncRoles sync, ComponentGraph graph, SnapshotPublisher publisher, Journal journal, ComponentBuilder builder, RebuildAnswers answers, Rebuilds rebuilds)
+	/** Longest stretch of one settle slice on the ledger thread: a trade waits at most about this long. */
+	static final long SETTLE_SLICE_NS = 40_000_000L;
+	/** Lines a sliced rebuild reads per batch (sealed months: only these items' lines are read). */
+	static final long SLICE_BATCH_LINES = 25_000;
+	private static final int P_NEXT_WIDE = 0, P_SCAN = 1, P_INDEX = 2, P_BATCH = 3, P_NEXT_TAIL = 4, P_TAIL = 5, P_DONE = 6,
+		P_LOAD = 7, P_GATHER = 8, P_WAIT = 9, P_TAKE = 10;
+	/** {@link #settleStep}: the job is done, has more to do now, or waits for its replays (they queue the next slice). */
+	private static final int S_DONE = 0, S_MORE = 1, S_WAIT = 2;
+	/** Replays settle batches off the ledger thread (created on first use). */
+	volatile java.util.concurrent.ExecutorService settleWorker;
+	/** Called on the ledger thread when a settle ends (the runtime replays the trades it parked). */
+	final List<Runnable> settledHooks = new CopyOnWriteArrayList<>();
+
+	RemoteSettler(EngineState state, SyncRoles sync, ComponentGraph graph, SnapshotPublisher publisher, Journal journal,
+		ComponentBuilder builder, RebuildAnswers answers, Rebuilds rebuilds)
 	{
 		this.state = state;
 		this.sync = sync;
@@ -53,12 +67,6 @@ final class RemoteSettler
 		this.answers = answers;
 		this.rebuilds = rebuilds;
 	}
-
-	/** Longest stretch of one settle slice on the ledger thread: a trade waits at most about this long. */
-	static final long SETTLE_SLICE_NS = 40_000_000L;
-
-	/** Lines a sliced rebuild reads per batch (sealed months: only these items' lines are read). */
-	static final long SLICE_BATCH_LINES = 25_000;
 
 	/**
 	 * A settle of pulled lines ({@link LedgerEngine#settleRemote}) run as a chain of short ledger-thread tasks, so the live game
@@ -124,18 +132,6 @@ final class RemoteSettler
 			this.tail = tail;
 		}
 	}
-
-	private static final int P_NEXT_WIDE = 0, P_SCAN = 1, P_INDEX = 2, P_BATCH = 3, P_NEXT_TAIL = 4, P_TAIL = 5, P_DONE = 6,
-		P_LOAD = 7, P_GATHER = 8, P_WAIT = 9, P_TAKE = 10;
-
-	/** {@link #settleStep}: the job is done, has more to do now, or waits for its replays (they queue the next slice). */
-	private static final int S_DONE = 0, S_MORE = 1, S_WAIT = 2;
-
-	/** Replays settle batches off the ledger thread (created on first use). */
-	volatile java.util.concurrent.ExecutorService settleWorker;
-
-	/** Called on the ledger thread when a settle ends (the runtime replays the trades it parked). */
-	final List<Runnable> settledHooks = new CopyOnWriteArrayList<>();
 
 	/** Takes the pulled lines waiting to be settled into a new job, or null when there are none. Ledger thread. */
 	SettleJob startSettle()

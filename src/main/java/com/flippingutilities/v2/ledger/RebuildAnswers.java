@@ -28,11 +28,16 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j(topic = "com.flippingutilities.v2.ledger.LedgerEngine")
 final class RebuildAnswers
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
 	private final ComponentBuilder builder;
 	private final SnapshotPublisher publisher;
 	private final Journal journal;
+
+	LedgerEngine.RebuildAnswer rebuildAnswer;
+	final List<PendingAnswer> pendingAnswers = new ArrayList<>();
+	/** Time spent on the rebuild answer (choosing, applying, journaling or taking back). */
+	long rebuildAnswerNanos;
 
 	RebuildAnswers(EngineState state, ComponentBuilder builder, SnapshotPublisher publisher, Journal journal)
 	{
@@ -139,13 +144,6 @@ final class RebuildAnswers
 		}
 	}
 
-	LedgerEngine.RebuildAnswer rebuildAnswer;
-
-	final List<PendingAnswer> pendingAnswers = new ArrayList<>();
-
-	/** Time spent on the rebuild answer (choosing, applying, journaling or taking back). */
-	long rebuildAnswerNanos;
-
 	/** A rebuilt component into the hot state, with the rebuild's answer when there is one. */
 	void takeInRebuilt(Comp c) throws IOException
 	{
@@ -165,7 +163,7 @@ final class RebuildAnswers
 		}
 	}
 
-	/** The answer on one rebuilt component: applied like a commit of its choices on it ({@link LedgerEngine#commitPrepared}). */
+	/** The answer on one rebuilt component: applied like a commit of its choices on it ({@link PreparedGroups#commitPrepared}). */
 	private void answerRebuilt(Comp c) throws IOException
 	{
 		State before = null;
@@ -195,7 +193,7 @@ final class RebuildAnswers
 			int[] tag = tagged.stream().mapToInt(Integer::intValue).toArray();
 			if (new LedgerEngine.Group(a, rs).neutral())
 			{
-				// dismissals: journaled as a commit writes them ({@link #commitNeutral}), nothing to apply
+				// dismissals: journaled as a commit writes them ({@link PreparedGroups#commitNeutral}), nothing to apply
 				List<StoredRecord> lines = new ArrayList<>();
 				for (LedgerRecord r : rs)
 				{

@@ -47,7 +47,7 @@ final class SyncRoles
 	final Set<String> remoteWide = new LinkedHashSet<>();
 	/** Derived lines a follower account didn't journal (stats, tests). */
 	volatile long followerHeld;
-	/** Lines {@link LedgerEngine#journal} wrote while non-null (collects what a settle journaled). */
+	/** Lines {@link Journal#journal} wrote while non-null (collects what a settle journaled). */
 	List<StoredRecord> journaledSince;
 
 	SyncRoles(EngineState state)

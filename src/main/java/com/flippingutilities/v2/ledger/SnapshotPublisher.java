@@ -25,17 +25,12 @@ import lombok.extern.slf4j.Slf4j;
  * in snapshot order, totals and suggestions. Also keeps the hot window's transactions by id and item, and the change
  * counters prepared groups check ({@link #touched}, {@link #unchangedSince}).
  */
-// logs as the engine did before the split
+// logs under the engine's name, as before the split
 @Slf4j(topic = "com.flippingutilities.v2.ledger.LedgerEngine")
 final class SnapshotPublisher
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
-
-	SnapshotPublisher(EngineState state)
-	{
-		this.state = state;
-	}
 
 	/**
 	 * Open lots per account and item as of the last snapshot, with their aggregates (held, cost, unknown-cost units,
@@ -46,16 +41,17 @@ final class SnapshotPublisher
 	 * redoes everything.
 	 */
 	Map<String, Map<Integer, OpenAgg>> openCache;
-
 	final Set<Integer> openDirty = new HashSet<>();
-
 	private static final Pool[] POOLS = Pool.values();
-
 	static final Comparator<Ledger.OpenUnits> LOT_ORDER = Comparator.comparingLong((Ledger.OpenUnits u) -> u.orderTime)
 		.thenComparing(u -> u.ref).thenComparingLong(u -> u.from);
-
 	/** Tests: every incremental snapshot is compared with one rebuilt from every open lot. */
 	static final boolean CHECK_SNAPSHOTS = Boolean.getBoolean("flipping.v2.checkSnapshots");
+
+	SnapshotPublisher(EngineState state)
+	{
+		this.state = state;
+	}
 
 	private static final class OpenAgg
 	{
@@ -488,7 +484,7 @@ final class SnapshotPublisher
 		}
 	}
 
-	/** Puts a hot transaction, keeping {@link #hotSorted} in order. */
+	/** Puts a hot transaction, keeping {@link EngineState#hotSorted} in order. */
 	void hotPut(TransactionRecord x)
 	{
 		TransactionRecord old = state.hotTx.put(x.getId(), x);
@@ -510,7 +506,7 @@ final class SnapshotPublisher
 		return old;
 	}
 
-	/** Takes a transaction out of {@link #hotSorted}; false (and a sort on the next publish) when it is not found. */
+	/** Takes a transaction out of {@link EngineState#hotSorted}; false (and a sort on the next publish) when it is not found. */
 	private boolean unsort(TransactionRecord old)
 	{
 		int i = Collections.binarySearch(state.hotSorted, old, EngineState.HOT_ORDER);

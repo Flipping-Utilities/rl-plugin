@@ -27,7 +27,7 @@ import java.util.TreeSet;
  */
 final class PreparedGroups
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
 	private final ComponentGraph graph;
 	private final ComponentBuilder builder;
@@ -35,7 +35,15 @@ final class PreparedGroups
 	private final SnapshotPublisher publisher;
 	private final EngineCommands commands;
 
-	PreparedGroups(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal, SnapshotPublisher publisher, EngineCommands commands)
+	/** Longest a prepare or commit holds the ledger thread at a time before letting queued work (a trade) run. */
+	static final long SLICE_NANOS = 40_000_000L;
+	/** Snapshots published while a long commit runs, at least this far apart (it always publishes at its end). */
+	static final long PUBLISH_EVERY_NANOS = 500_000_000L;
+	/** Groups whose journal lines are read in one pass over the months ({@link #readTogether}). */
+	static final int GATHER_BATCH = 16;
+
+	PreparedGroups(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal,
+		SnapshotPublisher publisher, EngineCommands commands)
 	{
 		this.state = state;
 		this.graph = graph;
@@ -44,12 +52,6 @@ final class PreparedGroups
 		this.publisher = publisher;
 		this.commands = commands;
 	}
-
-	/** Longest a prepare or commit holds the ledger thread at a time before letting queued work (a trade) run. */
-	static final long SLICE_NANOS = 40_000_000L;
-
-	/** Snapshots published while a long commit runs, at least this far apart (it always publishes at its end). */
-	static final long PUBLISH_EVERY_NANOS = 500_000_000L;
 
 	/** A group and its gathered lines (null when it has none to replay: wide, or failed). */
 	static final class GroupLines
@@ -100,9 +102,6 @@ final class PreparedGroups
 		}
 		return out;
 	}
-
-	/** Groups whose journal lines are read in one pass over the months ({@link #readTogether}). */
-	static final int GATHER_BATCH = 16;
 
 	/**
 	 * Ledger thread: the journal lines of several groups' items read together, one pass over each account's months for

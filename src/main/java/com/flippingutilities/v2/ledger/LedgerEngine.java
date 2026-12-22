@@ -65,6 +65,16 @@ import lombok.extern.slf4j.Slf4j;
  * <h3>Threading</h3>
  * Every command returns a future completed on the ledger thread; listeners are called on it after each publish and
  * must hand UI work elsewhere. {@link #snapshot()} is safe from any thread.
+ *
+ * <h3>Parts</h3>
+ * This class is the facade: the public API, the ledger thread ({@link #submit}) and the blocking halves of
+ * {@link #prepare} / {@link #commit}. The work is done by its parts (package-private, ledger thread):
+ * {@link EngineState} (shared state), {@link ItemTags} (items of a record), {@link ComponentGraph} (ties, clusters,
+ * components), {@link SyncRoles} (sync v2 writer and follower accounts), {@link SnapshotPublisher} (snapshots and the
+ * hot window), {@link PeriodReports} ({@link #totals}), {@link Journal} (journal writes), {@link ComponentBuilder}
+ * (gather, replay, repair, reseed), {@link RebuildAnswers} ({@link #answerOnRebuild}), {@link Rebuilds} (whole-cluster
+ * rebuilds), {@link RemoteSettler} ({@link #settleRemote}), {@link EngineCommands} (appends and component commands),
+ * {@link PreparedGroups} (W4 bulk answers) and {@link EngineLoader} (open, flush, follow).
  */
 @Slf4j
 public final class LedgerEngine implements AutoCloseable
@@ -111,6 +121,16 @@ public final class LedgerEngine implements AutoCloseable
 		/** Legacy results a rebuild no longer derived, kept instead of voided. */
 		public volatile long keptLegacy;
 	}
+
+	/**
+	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
+	 * write (after {@link #setReadOnly}{@code (false)}), or throws why it can't.
+	 */
+	public interface WriteGate
+	{
+		void acquire() throws IOException;
+	}
+
 	/** Shared by the parts below; see {@link EngineState} for which thread owns what. */
 	final EngineState state;
 	private final ComponentGraph graph;
@@ -126,14 +146,6 @@ public final class LedgerEngine implements AutoCloseable
 	private final PreparedGroups prepared;
 	private final EngineLoader loader;
 	public final Stats stats;
-	/**
-	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
-	 * write (after {@link #setReadOnly}{@code (false)}), or throws why it can't.
-	 */
-	public interface WriteGate
-	{
-		void acquire() throws IOException;
-	}
 
 	public LedgerEngine(LedgerStore store, Options options)
 	{
@@ -160,7 +172,7 @@ public final class LedgerEngine implements AutoCloseable
 		return state.snapshot;
 	}
 
-	/** See {@link #readOnly}. Ledger thread, or before the engine opens. */
+	/** See {@link EngineState#readOnly}. Ledger thread, or before the engine opens. */
 	public void setReadOnly(boolean readOnly)
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
@@ -237,7 +249,7 @@ public final class LedgerEngine implements AutoCloseable
 	 * PC plays ({@code played}: logged in here, or offers recorded here; null: every account) write their results. The
 	 * others stay followers: their history came from the site or another device, whose writer (or the site matcher)
 	 * writes their results; what this PC derives of them only shows. One that gets an offer recorded here meanwhile writes
-	 * from then on ({@link #journal}). Off: every account follows again.
+	 * from then on ({@link Journal#journal}). Off: every account follows again.
 	 */
 	public CompletableFuture<List<StoredRecord>> setSyncWriterAll(boolean writer, Collection<String> played)
 	{
@@ -929,13 +941,6 @@ public final class LedgerEngine implements AutoCloseable
 		}, state.thread);
 	}
 
-	// ================================================================== open / flush / rebuild
-
-	// ------------------------------------------------------------------ legacy results (hybrid migration)
-	// ================================================================== append
-
-	// ================================================================== component path
-
 	// ================================================================== choices made during a rebuild (W4 upgrade answer)
 
 	/**
@@ -1227,10 +1232,6 @@ public final class LedgerEngine implements AutoCloseable
 			throw e;
 		}
 	}
-
-	// ================================================================== components
-
-	// ================================================================== item tags
 
 	// ================================================================== test hooks
 

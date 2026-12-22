@@ -22,11 +22,24 @@ import java.util.Set;
  */
 final class Journal
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
 	private final SyncRoles sync;
 	private final ComponentGraph graph;
 	private final SnapshotPublisher publisher;
+
+	List<StoredRecord> lastJournaled = Collections.emptyList();
+	/**
+	 * While accounts are read one after the other (open, a cluster rebuild, a follow round): voids whose transaction
+	 * wasn't read yet. A transaction derived from a group member's fact is journaled in that member's journal, and its
+	 * repair voids it in the transaction's own account: read in the wrong order, the void would come first.
+	 */
+	Set<String> earlyVoids;
+	/**
+	 * Following: voids read before their transaction, kept across rounds (a follower can read the void's journal after
+	 * the writer appended it and the transaction's journal just before the writer appended that).
+	 */
+	final Set<String> followVoids = new HashSet<>();
 
 	Journal(EngineState state, SyncRoles sync, ComponentGraph graph, SnapshotPublisher publisher)
 	{
@@ -165,18 +178,4 @@ final class Journal
 		}
 	}
 
-	List<StoredRecord> lastJournaled = Collections.emptyList();
-
-	/**
-	 * While accounts are read one after the other (open, a cluster rebuild, a follow round): voids whose transaction
-	 * wasn't read yet. A transaction derived from a group member's fact is journaled in that member's journal, and its
-	 * repair voids it in the transaction's own account: read in the wrong order, the void would come first.
-	 */
-	Set<String> earlyVoids;
-
-	/**
-	 * Following: voids read before their transaction, kept across rounds (a follower can read the void's journal after
-	 * the writer appended it and the transaction's journal just before the writer appended that).
-	 */
-	final Set<String> followVoids = new HashSet<>();
 }

@@ -25,7 +25,7 @@ import java.util.TreeSet;
  */
 final class PeriodReports
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
 	private final SnapshotPublisher publisher;
 
@@ -35,7 +35,6 @@ final class PeriodReports
 		this.publisher = publisher;
 	}
 
-	// ================================================================== snapshot and reports
 	PeriodTotals doTotals(long fromMs, long toMs, Set<String> accts) throws IOException
 	{
 		int fm = IndexMath.epochMonth(fromMs);

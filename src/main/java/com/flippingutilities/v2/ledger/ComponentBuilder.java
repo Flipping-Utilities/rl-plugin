@@ -43,14 +43,15 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j(topic = "com.flippingutilities.v2.ledger.LedgerEngine")
 final class ComponentBuilder
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
 	private final SyncRoles sync;
 	private final ComponentGraph graph;
 	private final SnapshotPublisher publisher;
 	private final Journal journal;
 
-	ComponentBuilder(EngineState state, SyncRoles sync, ComponentGraph graph, SnapshotPublisher publisher, Journal journal)
+	ComponentBuilder(EngineState state, SyncRoles sync, ComponentGraph graph, SnapshotPublisher publisher,
+		Journal journal)
 	{
 		this.state = state;
 		this.sync = sync;

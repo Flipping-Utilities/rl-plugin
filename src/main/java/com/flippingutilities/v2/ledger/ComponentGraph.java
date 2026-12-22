@@ -28,18 +28,19 @@ import java.util.TreeSet;
  */
 final class ComponentGraph
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
+
+	/** Item sets tied together by multi-item legacy results (persisted in the engine state). */
+	final List<int[]> ties = new ArrayList<>();
+	private final Set<String> tieKeys = new HashSet<>();
+	/** account → every account it shared a group with, in any version of the groups (the profile journal). */
+	final Map<String, Set<String>> groupedOnce = new HashMap<>();
 
 	ComponentGraph(EngineState state)
 	{
 		this.state = state;
 	}
-
-	/** Item sets tied together by multi-item legacy results (persisted in the engine state). */
-	final List<int[]> ties = new ArrayList<>();
-
-	private final Set<String> tieKeys = new HashSet<>();
 
 	void noteTie(LedgerRecord r, int[] items)
 	{
@@ -58,9 +59,6 @@ final class ComponentGraph
 			ties.add(t);
 		}
 	}
-
-	/** account → every account it shared a group with, in any version of the groups (the profile journal). */
-	final Map<String, Set<String>> groupedOnce = new HashMap<>();
 
 	void noteGroup(GroupRecord g)
 	{
