@@ -87,7 +87,7 @@ public final class SampleSurfaces
 			@Override
 			public Snapshot tab()
 			{
-				return new Snapshot(account, Collections.unmodifiableList(Arrays.asList(
+				return new Snapshot("sample", account, Collections.unmodifiableList(Arrays.asList(
 					new Row(0, 4151, "Abyssal whip", false, 1, 1_512_000, tracked[0]),
 					new Row(1, 4151, "Abyssal whip", true, 1, 1_480_000, tracked[1]),
 					new Row(2, 560, "Death rune", true, 12_000, 198, tracked[2]),
@@ -97,7 +97,7 @@ public final class SampleSurfaces
 			}
 
 			@Override
-			public ActionResult importRows(Set<Integer> indexes)
+			public ActionResult importRows(String tabId, Set<Integer> indexes)
 			{
 				indexes.forEach(i -> tracked[i] = true);
 				return ActionResult.done("Added " + indexes.size() + " trades from the GE history", null);

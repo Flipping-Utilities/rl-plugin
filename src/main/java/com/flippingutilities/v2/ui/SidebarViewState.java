@@ -177,8 +177,9 @@ public class SidebarViewState
 	 */
 	public synchronized boolean seedStars(Map<Integer, String> favourites)
 	{
-		if (starsSeeded)
+		if (starsSeeded || favourites == null)
 		{
+			// null: the 1.x favourites couldn't be read; not marked done, so the seed is tried again
 			return false;
 		}
 		if (favourites != null)

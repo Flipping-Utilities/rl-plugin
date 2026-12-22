@@ -30,7 +30,10 @@ public final class V1Favourites
 	{
 	}
 
-	/** Item id -> GE search code of every favourite in the account files of {@code gameRoot} (any account). */
+	/**
+	 * Item id -> GE search code of every favourite in the account files of {@code gameRoot} (any account), or null when
+	 * the folder couldn't be listed (try again later). A file that can't be read is skipped.
+	 */
 	public static Map<Integer, String> read(Filepath gameRoot)
 	{
 		Map<Integer, String> out = new LinkedHashMap<>();
@@ -42,7 +45,7 @@ public final class V1Favourites
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("couldn't list the 1.x files for favourites", e);
-			return out;
+			return null;
 		}
 		for (Filepath f : files)
 		{
@@ -57,6 +60,7 @@ public final class V1Favourites
 			}
 			catch (IOException | RuntimeException e)
 			{
+				// a file that doesn't parse never will (a parse error is an IOException too): its favourites are skipped
 				log.warn("couldn't read the favourites of {}", name, e);
 			}
 		}

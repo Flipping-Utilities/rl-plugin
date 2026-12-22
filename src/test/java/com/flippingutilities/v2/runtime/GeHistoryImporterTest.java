@@ -46,7 +46,7 @@ public class GeHistoryImporterTest extends MultiClientFixture
 		assertEquals("Item 4151", s.getRows().get(0).getItemName());
 
 		// one of the two whips ticked, and the runes
-		ActionResult r = importer.importRows(new HashSet<>(Arrays.asList(0, 2)));
+		ActionResult r = importer.importRows(s.getTabId(), new HashSet<>(Arrays.asList(0, 2)));
 		assertTrue(r.getMessage(), r.isOk());
 		assertEquals(2, imported(c, "9331"));
 		c.rt.read(() -> null).join();
@@ -54,13 +54,18 @@ public class GeHistoryImporterTest extends MultiClientFixture
 		assertEquals("the first copy of the whip is the tracked one", Arrays.asList(true, false, true), tracked);
 
 		// a double click: nothing twice
-		assertFalse(importer.importRows(new HashSet<>(Arrays.asList(0, 2))).isOk());
+		assertFalse(importer.importRows(s.getTabId(), new HashSet<>(Arrays.asList(0, 2))).isOk());
 		assertEquals(2, imported(c, "9331"));
 
 		// the same history opened again (new ids): the tracked ones still match by content, only the second whip is left
 		importer.captured("9331", name, TAB);
-		assertEquals(1, importer.tab().untracked());
-		assertTrue(importer.importRows(new HashSet<>(Arrays.asList(0, 1, 2))).isOk());
+		GeImportSource.Snapshot again = importer.tab();
+		assertEquals(1, again.untracked());
+		assertNotEquals("each opening is its own tab", s.getTabId(), again.getTabId());
+		assertFalse("the old snapshot's indexes aren't applied to the new tab",
+			importer.importRows(s.getTabId(), new HashSet<>(Arrays.asList(0, 1, 2))).isOk());
+		assertEquals(2, imported(c, "9331"));
+		assertTrue(importer.importRows(again.getTabId(), new HashSet<>(Arrays.asList(0, 1, 2))).isOk());
 		assertEquals(3, imported(c, "9331"));
 		c.rt.read(() -> null).join();
 		assertEquals(0, importer.tab().untracked());
@@ -76,11 +81,11 @@ public class GeHistoryImporterTest extends MultiClientFixture
 		GeImportSource.Snapshot s = importer.tab();
 		assertNotNull(s.getUnavailable());
 		assertEquals("Item 560", s.getRows().get(2).getItemName());
-		assertFalse(importer.importRows(Collections.singleton(0)).isOk());
+		assertFalse(importer.importRows(s.getTabId(), Collections.singleton(0)).isOk());
 
 		GeHistoryImporter off = new GeHistoryImporter(() -> null, id -> null, now::get);
 		off.captured("9331", "Somebody", TAB);
 		assertNotNull(off.tab().getUnavailable());
-		assertFalse(off.importRows(Collections.singleton(0)).isOk());
+		assertFalse(off.importRows(off.tab().getTabId(), Collections.singleton(0)).isOk());
 	}
 }

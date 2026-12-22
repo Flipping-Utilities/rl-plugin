@@ -33,15 +33,16 @@ public class GeImportScreenTest
 			@Override
 			public Snapshot tab()
 			{
-				return new Snapshot("Novitas", Arrays.asList(
+				return new Snapshot("tab-1", "Novitas", Arrays.asList(
 					new Row(0, 4151, "Abyssal whip", true, 1, 1_500_000, tracked[0]),
 					new Row(1, 4151, "Abyssal whip", true, 1, 1_500_000, tracked[1]),
 					new Row(2, 560, "Death rune", false, 100, 200, tracked[2])), null);
 			}
 
 			@Override
-			public ActionResult importRows(Set<Integer> indexes)
+			public ActionResult importRows(String tabId, Set<Integer> indexes)
 			{
+				assertEquals("the snapshot's own tab", "tab-1", tabId);
 				sent.add(indexes);
 				indexes.forEach(i -> tracked[i] = true);
 				return ActionResult.done("Added " + indexes.size(), null);
@@ -74,7 +75,7 @@ public class GeImportScreenTest
 			assertFalse(screen.addButton().isVisible());
 
 			// not recorded by 2.0: shown, but Add is off with the reason
-			screen.bind(new Snapshot("Other", Arrays.asList(new Row(0, 560, "Death rune", true, 5, 200, false)), "Not recorded"));
+			screen.bind(new Snapshot("tab-2", "Other", Arrays.asList(new Row(0, 560, "Death rune", true, 5, 200, false)), "Not recorded"));
 			assertFalse(screen.addButton().isEnabled());
 		});
 	}

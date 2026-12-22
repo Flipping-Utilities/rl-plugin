@@ -17,10 +17,11 @@ public interface GeImportSource
 	Snapshot tab();
 
 	/**
-	 * Writes the selected entries (indexes into {@link Snapshot#getRows()}) that are still untracked, checked against
-	 * the account's trades as they are now (a double click adds nothing twice).
+	 * Writes the selected entries (indexes into the rows of the snapshot {@code tabId} named) that are still untracked,
+	 * checked against the account's trades as they are now (a double click adds nothing twice). Fails, writing nothing,
+	 * when the GE history was opened again since that snapshot (the indexes would point at other entries).
 	 */
-	ActionResult importRows(Set<Integer> indexes);
+	ActionResult importRows(String tabId, Set<Integer> indexes);
 
 	@Value
 	class Row
@@ -38,6 +39,8 @@ public interface GeImportSource
 	@Value
 	class Snapshot
 	{
+		/** Which opening of the GE history this is (each opening has a new one). */
+		String tabId;
 		String accountName;
 		List<Row> rows;
 		/** Why nothing can be added (not recorded by 2.0 yet...), or null. */
@@ -58,7 +61,7 @@ public interface GeImportSource
 		}
 
 		@Override
-		public ActionResult importRows(Set<Integer> indexes)
+		public ActionResult importRows(String tabId, Set<Integer> indexes)
 		{
 			return ActionResult.failed("Not available");
 		}
@@ -67,6 +70,6 @@ public interface GeImportSource
 	/** An empty tab (tests, renders). */
 	static Snapshot empty(String account)
 	{
-		return new Snapshot(account, Collections.emptyList(), null);
+		return new Snapshot("empty", account, Collections.emptyList(), null);
 	}
 }

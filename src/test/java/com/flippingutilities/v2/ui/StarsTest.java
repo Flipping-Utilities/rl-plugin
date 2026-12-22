@@ -99,4 +99,18 @@ public class StarsTest
 		s.star(1, true);
 		assertTrue(s.getStarred().contains(1));
 	}
+
+	@Test
+	public void aSeedThatCouldntListThe1xFilesIsTriedAgain() throws Exception
+	{
+		assertNull("the folder couldn't be listed", V1Favourites.read(Filepath.Unchecked.getRooted(dir.resolve("missing"))));
+		SidebarViewState state = new SidebarViewState();
+		assertFalse(state.seedStars(null));
+		assertFalse("not marked done", state.isStarsSeeded());
+
+		write("Main.json", "{\"trades\":[{\"id\":4151,\"favorite\":true}]}");
+		assertTrue(state.seedStars(V1Favourites.read(Filepath.Unchecked.getRooted(dir))));
+		assertTrue(state.isStarsSeeded());
+		assertTrue(state.getStarred().contains(4151));
+	}
 }

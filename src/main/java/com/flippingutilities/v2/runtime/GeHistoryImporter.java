@@ -50,6 +50,7 @@ public final class GeHistoryImporter implements GeImportSource
 	@Value
 	static class Tab
 	{
+		String id;
 		String hash;
 		String accountName;
 		List<Entry> entries;
@@ -94,7 +95,7 @@ public final class GeHistoryImporter implements GeImportSource
 		{
 			ids.add("ge-" + UUID.randomUUID().toString().replace("-", ""));
 		}
-		tab = new Tab(hash, accountName, Collections.unmodifiableList(new ArrayList<>(entries)), ids);
+		tab = new Tab(UUID.randomUUID().toString(), hash, accountName, Collections.unmodifiableList(new ArrayList<>(entries)), ids);
 	}
 
 	public static Entry entryOf(OfferEvent o)
@@ -173,15 +174,17 @@ public final class GeHistoryImporter implements GeImportSource
 			rows.add(new Row(i, e.getItemId(), n == null ? "Item " + e.getItemId() : n, e.isBuy(), e.getQty(), e.getPriceEach(),
 				tracked[i]));
 		}
-		return new Snapshot(t.getAccountName(), Collections.unmodifiableList(rows), why);
+		return new Snapshot(t.getId(), t.getAccountName(), Collections.unmodifiableList(rows), why);
 	}
 
 	@Override
-	public ActionResult importRows(Set<Integer> indexes)
+	public ActionResult importRows(String tabId, Set<Integer> indexes)
 	{
 		Tab t = tab;
 		V2Runtime r = runtimes.get();
-		String why = t == null ? "Open the GE history in game first" : unavailable(r, t.getHash());
+		String why = t == null ? "Open the GE history in game first"
+			: !t.getId().equals(tabId) ? "The GE history was opened again: check the list and add again"
+			: unavailable(r, t.getHash());
 		if (why != null)
 		{
 			return ActionResult.failed(why);

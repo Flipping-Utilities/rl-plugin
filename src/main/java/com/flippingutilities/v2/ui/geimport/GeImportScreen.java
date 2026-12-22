@@ -120,23 +120,10 @@ public class GeImportScreen extends Screen
 		updateAdd();
 	}
 
-	/** The same tab (only the tracked marks changed): the ticks are kept. */
+	/** The same opening of the GE history (only the tracked marks changed): the ticks are kept. */
 	private static boolean sameEntries(Snapshot a, Snapshot b)
 	{
-		if (a.getRows().size() != b.getRows().size() || !Objects.equals(a.getAccountName(), b.getAccountName()))
-		{
-			return false;
-		}
-		for (int i = 0; i < a.getRows().size(); i++)
-		{
-			Row x = a.getRows().get(i);
-			Row y = b.getRows().get(i);
-			if (x.getItemId() != y.getItemId() || x.isBuy() != y.isBuy() || x.getQty() != y.getQty() || x.getPriceEach() != y.getPriceEach())
-			{
-				return false;
-			}
-		}
-		return true;
+		return Objects.equals(a.getTabId(), b.getTabId());
 	}
 
 	private JCheckBox row(Row r, boolean enabled)
@@ -195,11 +182,13 @@ public class GeImportScreen extends Screen
 	private void importSelected()
 	{
 		Set<Integer> rows = Collections.unmodifiableSet(new LinkedHashSet<>(selected));
-		if (rows.isEmpty())
+		Snapshot tab = shown;
+		if (rows.isEmpty() || tab == null)
 		{
 			return;
 		}
-		ctl.act(() -> source().importRows(rows));
+		// the indexes are this snapshot's: a GE history opened again since is refused, not mixed up
+		ctl.act(() -> source().importRows(tab.getTabId(), rows));
 	}
 
 	// ---- test hooks
