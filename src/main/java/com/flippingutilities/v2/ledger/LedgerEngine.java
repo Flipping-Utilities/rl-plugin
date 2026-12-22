@@ -13,7 +13,6 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Pool;
-import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.Tax;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -413,7 +412,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** What the engine derives (never input from a journal line, except legacy results). */
 	static boolean derived(LedgerRecord r)
 	{
-		return (r instanceof TransactionRecord && !isLegacy(r)) || r instanceof VoidRecord
+		return (r instanceof TransactionRecord && !ItemTags.isLegacy(r)) || r instanceof VoidRecord
 			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE);
 	}
 
@@ -613,7 +612,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					state.hot.restoreChoice(r);
 				}
-				else if (isLegacy(r) && legless((TransactionRecord) r))
+				else if (ItemTags.isLegacy(r) && ItemTags.legless((TransactionRecord) r))
 				{
 					// a numbers-only v1 result: reports only, no lot is touched
 					state.index.add((TransactionRecord) r, 0, +1);
@@ -2147,9 +2146,9 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				scanCounts.merge(i, 1, Integer::sum);
 			}
-			if (isLegacy(r))
+			if (ItemTags.isLegacy(r))
 			{
-				if (legless((TransactionRecord) r))
+				if (ItemTags.legless((TransactionRecord) r))
 				{
 					legless.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
 				}
@@ -2219,19 +2218,9 @@ public final class LedgerEngine implements AutoCloseable
 	private final List<int[]> ties = new ArrayList<>();
 	private final Set<String> tieKeys = new HashSet<>();
 
-	private static boolean isLegacy(LedgerRecord r)
-	{
-		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == com.flippingutilities.v2.model.Method.LEGACY;
-	}
-
-	private static boolean legless(TransactionRecord x)
-	{
-		return x.getInputs().isEmpty() && x.getOutputs().isEmpty() && x.getMakes().isEmpty();
-	}
-
 	private void noteTie(LedgerRecord r, int[] items)
 	{
-		if (isLegacy(r) && items.length > 1)
+		if (ItemTags.isLegacy(r) && items.length > 1)
 		{
 			addTie(items);
 		}
@@ -2264,14 +2253,14 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			LedgerRecord r = records.get(i);
 			long at = arrivals == null ? state.now() : arrivals.get(i);
-			if (isLegacy(r) && legless((TransactionRecord) r))
+			if (ItemTags.isLegacy(r) && ItemTags.legless((TransactionRecord) r))
 			{
 				// a numbers-only v1 result: reports only, no lot is touched
 				pending.add(StoredRecord.of(at, new int[0], r));
 				state.index.add((TransactionRecord) r, 0, +1);
 				continue;
 			}
-			if ((r instanceof TransactionRecord && !isLegacy(r)) || r instanceof VoidRecord)
+			if ((r instanceof TransactionRecord && !ItemTags.isLegacy(r)) || r instanceof VoidRecord)
 			{
 				throw new IllegalArgumentException("transactions and voids are the engine's output (except legacy results)");
 			}
@@ -2320,14 +2309,14 @@ public final class LedgerEngine implements AutoCloseable
 					List<LedgerRecord> out = state.hot.apply(account, r, at);
 					stats.hotCommands++;
 					IndexMath.addLastCommand(state.index, state.hot);
-					int[] tags = itemsOf(r, state.hot, null);
+					int[] tags = ItemTags.itemsOf(r, state.hot, null);
 					pending.add(StoredRecord.of(at, tags, r));
 					noteTie(r, tags);
 					touched(tags);
-					Map<String, int[]> voided = voidedItems(state.hot);
+					Map<String, int[]> voided = ItemTags.voidedItems(state.hot);
 					for (LedgerRecord o : out)
 					{
-						int[] oi = itemsOf(o, state.hot, voided);
+						int[] oi = ItemTags.itemsOf(o, state.hot, voided);
 						touched(oi);
 						pending.add(StoredRecord.of(at, oi, o));
 					}
@@ -2627,7 +2616,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				state.store.loadItem(a, item, s -> {
 					LedgerRecord r = s.getRecord();
-					boolean ours = r instanceof VoidRecord || (r instanceof TransactionRecord && !isLegacy(r)
+					boolean ours = r instanceof VoidRecord || (r instanceof TransactionRecord && !ItemTags.isLegacy(r)
 						&& accts.contains(((TransactionRecord) r).getAccount()));
 					if (ours && seen.add(a + "|" + s.getPosition()))
 					{
@@ -2677,7 +2666,7 @@ public final class LedgerEngine implements AutoCloseable
 		for (JournalLine o : lines)
 		{
 			LedgerRecord r = o.line.getRecord();
-			if (isLegacy(r) && !legless((TransactionRecord) r))
+			if (ItemTags.isLegacy(r) && !ItemTags.legless((TransactionRecord) r))
 			{
 				legacy.add(withAccount((TransactionRecord) r, o.account));
 			}
@@ -2714,7 +2703,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					stored.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
 				}
-				if (!isLegacy(r))
+				if (!ItemTags.isLegacy(r))
 				{
 					continue;
 				}
@@ -2757,7 +2746,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return !(r instanceof VoidRecord || r instanceof SuggestionRecord || r instanceof UnknownRecord
 			|| r instanceof HeaderRecord || r instanceof GroupRecord
-			|| (r instanceof TransactionRecord && !isLegacy(r))
+			|| (r instanceof TransactionRecord && !ItemTags.isLegacy(r))
 			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE));
 	}
 
@@ -2852,7 +2841,7 @@ public final class LedgerEngine implements AutoCloseable
 		for (String id : c.rec.orphanIds)
 		{
 			TransactionRecord x = c.stored.get(id);
-			if (x != null && isLegacy(x))
+			if (x != null && ItemTags.isLegacy(x))
 			{
 				// frozen v1 results are never voided by a repair (review L1): kept, and reported
 				stats.keptLegacy++;
@@ -2860,13 +2849,13 @@ public final class LedgerEngine implements AutoCloseable
 				continue;
 			}
 			String a = x != null && x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
-			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, itemsOf(x, c.l, null),
+			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null),
 				VoidRecord.builder().transactionId(id).at(now).reason("repair").build()));
 		}
 		for (TransactionRecord x : c.rec.missing)
 		{
 			String a = x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
-			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, itemsOf(x, c.l, null), x));
+			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null), x));
 		}
 		for (Map.Entry<String, List<StoredRecord>> e : byAccount.entrySet())
 		{
@@ -2968,7 +2957,7 @@ public final class LedgerEngine implements AutoCloseable
 			if (t.closedAt >= state.hotStart && (!storedOnly || c.stored.containsKey(t.id)))
 			{
 				hotPut(t.toRecord());
-				hotItemPut(t.id, mainItem(t));
+				hotItemPut(t.id, ItemTags.mainItem(t));
 			}
 		}
 		state.dirty.addAll(c.accounts);
@@ -3168,7 +3157,7 @@ public final class LedgerEngine implements AutoCloseable
 			Set<Integer> tagged = new TreeSet<>();
 			for (LedgerRecord r : rs)
 			{
-				for (int i : itemsOf(r, c.l, null))
+				for (int i : ItemTags.itemsOf(r, c.l, null))
 				{
 					tagged.add(i);
 				}
@@ -3185,7 +3174,7 @@ public final class LedgerEngine implements AutoCloseable
 				List<StoredRecord> lines = new ArrayList<>();
 				for (LedgerRecord r : rs)
 				{
-					int[] its = itemsOf(r, c.l, null);
+					int[] its = ItemTags.itemsOf(r, c.l, null);
 					lines.add(StoredRecord.of(at, its.length > 0 ? its : tag, r));
 				}
 				mine.add(new PendingAnswer(a, lines, rs, null, null, null));
@@ -3217,7 +3206,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				return;
 			}
-			Map<String, int[]> voided = voidedItems(c.l);
+			Map<String, int[]> voided = ItemTags.voidedItems(c.l);
 			mine.add(new PendingAnswer(a, runLines(c, b, out, voided, rs, tag, at), rs, c.accounts, c.items,
 				Collections.emptyMap()));
 		}
@@ -3577,7 +3566,7 @@ public final class LedgerEngine implements AutoCloseable
 		boolean anyWide = false;
 		for (LedgerRecord x : g.records)
 		{
-			int[] its = itemsOf(x, state.hot, null);
+			int[] its = ItemTags.itemsOf(x, state.hot, null);
 			anyWide |= its.length == 0;
 			for (int i : its)
 			{
@@ -3640,7 +3629,7 @@ public final class LedgerEngine implements AutoCloseable
 			g.error = e;
 			return;
 		}
-		Map<String, int[]> voided = voidedItems(c.l);
+		Map<String, int[]> voided = ItemTags.voidedItems(c.l);
 		State after = State.of(c.l);
 		List<LedgerRecord> records = new ArrayList<>(g.records);
 		records.addAll(out);
@@ -3791,7 +3780,7 @@ public final class LedgerEngine implements AutoCloseable
 		List<StoredRecord> lines = new ArrayList<>();
 		for (LedgerRecord r : g.records)
 		{
-			int[] its = itemsOf(r, state.hot, null);
+			int[] its = ItemTags.itemsOf(r, state.hot, null);
 			lines.add(StoredRecord.of(at, its.length > 0 ? its : g.hint, r));
 		}
 		journal(g.account, lines);
@@ -3870,7 +3859,7 @@ public final class LedgerEngine implements AutoCloseable
 				accts.add(((DecisionRecord) x).getToAccount());
 				accts = cluster(accts);
 			}
-			int[] its = itemsOf(x, state.hot, null);
+			int[] its = ItemTags.itemsOf(x, state.hot, null);
 			recItems.add(its);
 			anyWide |= its.length == 0;
 			for (int i : its)
@@ -3956,7 +3945,7 @@ public final class LedgerEngine implements AutoCloseable
 				List<LedgerRecord> out = c.l.applyAll(account, mine, at, null);
 				// items of every transaction the batch voided, including one an earlier record of the same batch created: a
 				// void journaled without its items is invisible to per-item loads
-				Map<String, int[]> voided = voidedItems(c.l);
+				Map<String, int[]> voided = ItemTags.voidedItems(c.l);
 				for (int k = 0; k < rs.size(); k++)
 				{
 					LedgerRecord x = rs.get(k);
@@ -3968,7 +3957,7 @@ public final class LedgerEngine implements AutoCloseable
 					listed[k] = true;
 					if (commit && wide)
 					{
-						choiceLines[k] = StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0] : itemsOf(x, c.l, null), x);
+						choiceLines[k] = StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0] : ItemTags.itemsOf(x, c.l, null), x);
 					}
 				}
 				State after = State.of(c.l);
@@ -4081,18 +4070,18 @@ public final class LedgerEngine implements AutoCloseable
 				Tx x = before.tx.get(((VoidRecord) o).getTransactionId());
 				if (x != null)
 				{
-					voided.put(x.id, itemsOfTx(x));
+					voided.put(x.id, ItemTags.itemsOfTx(x));
 				}
 			}
 		}
 		// the choices, then what they derived (a replay applies the run of choices together again)
 		for (int k = 0; choices != null && k < choices.size(); k++)
 		{
-			lines.add(StoredRecord.of(at, itemsOf(choices.get(k), c.l, null, tag), choices.get(k)));
+			lines.add(StoredRecord.of(at, ItemTags.itemsOf(choices.get(k), c.l, null, tag), choices.get(k)));
 		}
 		for (LedgerRecord o : out)
 		{
-			lines.add(StoredRecord.of(at, itemsOf(o, c.l, voided), o));
+			lines.add(StoredRecord.of(at, ItemTags.itemsOf(o, c.l, voided), o));
 		}
 		return lines;
 	}
@@ -4452,162 +4441,6 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	// ================================================================== item tags
-
-	private static int[] itemsOf(LedgerRecord r, Ledger ctx, Map<String, int[]> voided, int... extra)
-	{
-		Set<Integer> s = new TreeSet<>();
-		if (extra != null)
-		{
-			for (int i : extra)
-			{
-				s.add(i);
-			}
-		}
-		if (r instanceof FillRecord)
-		{
-			s.add(((FillRecord) r).getItemId());
-		}
-		else if (r instanceof TradeRecord)
-		{
-			s.add(((TradeRecord) r).getItemId());
-		}
-		else if (r instanceof MovementRecord)
-		{
-			s.add(((MovementRecord) r).getItemId());
-		}
-		else if (r instanceof SuggestionRecord)
-		{
-			s.add(((SuggestionRecord) r).getItemId());
-		}
-		else if (r instanceof PolicyRecord)
-		{
-			if (((PolicyRecord) r).getItemId() != null)
-			{
-				s.add(((PolicyRecord) r).getItemId());
-			}
-		}
-		else if (r instanceof TransactionRecord)
-		{
-			TransactionRecord x = (TransactionRecord) r;
-			for (List<Leg> legs : Arrays.asList(x.getInputs(), x.getOutputs(), x.getMakes()))
-			{
-				for (Leg l : legs)
-				{
-					Src src = ctx.source(l.getRef());
-					if (src != null)
-					{
-						s.add(src.item);
-					}
-				}
-			}
-			addTree(s, x.getTree());
-		}
-		else if (r instanceof VoidRecord)
-		{
-			int[] v = voided == null ? null : voided.get(((VoidRecord) r).getTransactionId());
-			if (v != null)
-			{
-				for (int i : v)
-				{
-					s.add(i);
-				}
-			}
-		}
-		else if (r instanceof DecisionRecord)
-		{
-			DecisionRecord d = (DecisionRecord) r;
-			if (d.getItemId() != null)
-			{
-				s.add(d.getItemId());
-			}
-			List<String> refs = new ArrayList<>(d.getRefs());
-			if (d.getRef() != null)
-			{
-				refs.add(d.getRef());
-			}
-			for (String ref : refs)
-			{
-				Src src = ctx.source(ref);
-				if (src != null)
-				{
-					s.add(src.item);
-				}
-			}
-			if (d.getTradeId() != null)
-			{
-				TradeRecord t = ctx.trades().get(d.getTradeId());
-				if (t != null)
-				{
-					s.add(t.getItemId());
-				}
-			}
-			addTree(s, d.getTree());
-			if (d.getRule() != null && d.getRule().getWhen() != null && d.getRule().getWhen().getItems() != null)
-			{
-				s.addAll(d.getRule().getWhen().getItems());
-			}
-		}
-		return s.stream().mapToInt(Integer::intValue).toArray();
-	}
-
-	private static void addTree(Set<Integer> s, RecipeNode n)
-	{
-		if (n == null)
-		{
-			return;
-		}
-		s.add(n.getItemId());
-		if (n.getCoProducts() != null)
-		{
-			for (RecipeNode.CoProduct co : n.getCoProducts())
-			{
-				s.add(co.getItemId());
-			}
-		}
-		if (n.getChildren() != null)
-		{
-			for (RecipeNode c : n.getChildren())
-			{
-				addTree(s, c);
-			}
-		}
-	}
-
-	/** Items of the transactions the last command voided (their records are gone from the ledger by then). */
-	private static Map<String, int[]> voidedItems(Ledger l)
-	{
-		Map<String, int[]> out = new HashMap<>();
-		for (Tx t : l.lastRemoved())
-		{
-			out.put(t.id, itemsOfTx(t));
-		}
-		return out;
-	}
-
-	/** Item a transaction is reported under: its recipe's product, else its first output's (or input's) item. */
-	private static int mainItem(Tx t)
-	{
-		if (t.tree != null)
-		{
-			return t.tree.getItemId();
-		}
-		List<Tx.L> legs = !t.out.isEmpty() ? t.out : t.in;
-		return legs.isEmpty() ? 0 : legs.get(0).src.item;
-	}
-
-	private static int[] itemsOfTx(Tx t)
-	{
-		Set<Integer> s = new TreeSet<>();
-		for (List<Tx.L> legs : Arrays.asList(t.in, t.out, t.mk))
-		{
-			for (Tx.L x : legs)
-			{
-				s.add(x.src.item);
-			}
-		}
-		addTree(s, t.tree);
-		return s.stream().mapToInt(Integer::intValue).toArray();
-	}
 
 	// ================================================================== snapshot and reports
 
