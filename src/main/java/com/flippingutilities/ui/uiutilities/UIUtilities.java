@@ -27,7 +27,6 @@
 package com.flippingutilities.ui.uiutilities;
 
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.client.util.ColorUtil;
 import net.runelite.client.util.LinkBrowser;
 import net.runelite.client.util.QuantityFormatter;
 import net.runelite.client.util.SwingUtil;
@@ -41,7 +40,6 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import javax.swing.SwingUtilities;
-import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Window;
@@ -167,14 +165,6 @@ public class UIUtilities
 				mainPanel.add(panel);
 			}
 		}
-	}
-
-	/**
-	 * for some reason ColorUtil.wrapWithColorTag() doesn't work sometimes, but using this
-	 * diff method of coloring does
-	 */
-	public static String colorText(String s, Color color) {
-		return String.format("<span style='color:%s;'>%s</span>",ColorUtil.colorToHexCode(color), s);
 	}
 
 	public static String buildWikiLink(int itemId) {

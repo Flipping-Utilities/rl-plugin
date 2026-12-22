@@ -31,7 +31,6 @@ import net.runelite.client.eventbus.Subscribe;
 public class GameUiChangesHandler {
     private final FlippingPlugin plugin;
     private final EventBus eventBus;
-    boolean quantityOrPriceChatboxOpen;
     /** The item looked at in the GE (an offer being set up, or a slot's), shown in the sidebar; 0 without one. */
     private int shownItem;
 
@@ -73,23 +72,6 @@ public class GameUiChangesHandler {
                 child.revalidate();
             });
         }
-
-        if (quantityOrPriceChatboxOpen
-                && event.getIndex() == VarClientID.MESLAYERMODE
-                && client.getVarcIntValue(VarClientID.MESLAYERMODE) == Constants.MESLAYER_MODE_NONE
-        ) {
-            quantityOrPriceChatboxOpen = false;
-        }
-
-        //Check that it was the chat input that got enabled.
-        int inputMode = client.getVarcIntValue(VarClientID.MESLAYERMODE);
-        if (event.getIndex() != VarClientID.MESLAYERMODE
-                || client.getWidget(InterfaceID.Chatbox.MES_TEXT) == null
-                || !GeWidgets.isNumericInputMode(inputMode)
-                || client.getWidget(InterfaceID.GeOffers.SETUP_DESC) == null) {
-            return;
-        }
-        quantityOrPriceChatboxOpen = true;
     }
 
     @Subscribe

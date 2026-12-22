@@ -6,7 +6,6 @@ import net.runelite.api.gameval.ItemID;
 
 public class Constants {
     // Chatbox input modes (VarClientID.MESLAYERMODE). RuneLite has no constants for the values.
-    public static final int MESLAYER_MODE_NONE = 0;
     // The GE item search.
     public static final int MESLAYER_MODE_GE_SEARCH = 14;
     // Numeric chatbox prompts use int input for quantities and long input for prices.
