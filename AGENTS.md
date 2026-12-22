@@ -25,7 +25,7 @@ cover each 2.0 area in depth.
 | `model`, `db`, `flips`, `ui`, `jobs`, `utilities` | 1.x: `AccountData`/`OfferEvent` model, JSON persistence, flip math, the classic sidebar, background jobs | README |
 | `v2/model` | Record types and `RecordCodec` (the journal and wire format) | `docs/v2/records.md` |
 | `v2/ledger` | The ledger engine: matching, recipes, decisions, snapshots (single writer) | `docs/v2/w2-engine.md` |
-| `v2/storage` | Journal storage per account, v1 converter and dual-write (`v1/`), fills, export | `docs/v2/storage.md` |
+| `v2/storage` | Journal storage per account, v1 converter, import and escape hatch (`v1/`), fills, export | `docs/v2/storage.md` |
 | `v2/runtime` | `V2Runtime` (lifecycle, writer role, multi-client), `LedgerSync`, sidebar sources | `docs/v2/multi-client.md` |
 | `v2/sync`, `sync` | Sync v2 engine and transport; `sync/` is sync v1 plus the osrs.cloud auth both use | `docs/v2/sync.md` |
 | `v2/migration` | Upgrading 1.x histories (preview, recalc, hybrid) | `docs/v2/w3-migration.md` |
@@ -33,9 +33,12 @@ cover each 2.0 area in depth.
 | `v2/ui`, `v2/data/ui` | The 2.0 sidebar (screens bind immutable `@Value` snapshots via `SidebarController`) | `docs/v2/sidebar.md` |
 | `v2/ingame`, `v2/live` | Live loop: slot overlay, offer setup strip, chips, completion feedback; live snapshots | `docs/v2/w11-strip-spike.md` |
 
-1.x and 2.0 run side by side: 2.0 owns ("upgraded") accounts' files and dual-writes the v1 `<rsn>.json` until the
-user confirms; 1.x keeps the others. The hand-over order (pause offers, hand over, reload, replay) lives across
-`DataHandler`, `V2Integration` and `V2Runtime`; don't reorder it.
+2.0 records every account. At the first start every v1 `<rsn>.json` upgrades without asking (the logged-in account
+first; a file without an account id at that account's login), and the file is **frozen**: 2.0 never writes it except
+through the escape hatch (`V2Runtime.writeV1Copy`, on request), and what another 1.x client saves into it is still
+imported. Offers of an account that isn't open yet wait in `accounts/.pending/`. The 1.x code (`DataHandler`, the
+Classic sidebar) writes no account file: the Classic sidebar shows the files read-only, as of their last save.
+See `docs/v2/w3-migration.md` ("1.x retired") before touching any of this.
 
 ## Threads
 
