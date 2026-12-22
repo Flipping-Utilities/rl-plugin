@@ -7,8 +7,8 @@ import java.awt.image.BufferedImage;
 import javax.swing.ImageIcon;
 
 /**
- * Icon-sized stand-in while an item's sprite is missing: one neutral tile with a "?" everywhere (search, queue, item
- * page, in-game previews), so a missing sprite always looks the same and never like a real item.
+ * Icon-sized stand-in for item sprites in the offline renders (sidebar and in-game previews have no ItemManager): one
+ * neutral tile with a "?", so a missing sprite always looks the same and never like a real item.
  */
 public final class ItemPlaceholder
 {

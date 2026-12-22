@@ -26,7 +26,8 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 Screens only see the view-model interfaces in `com.flippingutilities.v2.ui.model`, bundled in `SidebarSources`.
 Two implementations exist today:
 
-- `v2.ui.sample.SampleSidebarData`: the mockup data, with working edits and undo. It drives the renders and tests.
+- `v2.ui.sample.SampleSidebarData` (test sources): the mockup data, with working edits and undo. It drives the renders
+  and tests.
 - `v2.ui.v1.V1SidebarSource`: the 1.x account files plus W11's `LiveSnapshot`. This is what the plugin uses.
 
 | Interface | Owner | What it serves | Today (v1 adapter) |
