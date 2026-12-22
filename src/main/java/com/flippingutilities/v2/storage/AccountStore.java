@@ -63,8 +63,16 @@ import net.runelite.client.util.Filepath;
  * Only the lease holder seals and writes derived files.</li>
  * <li>Loading never fails as a whole: bad lines are skipped and counted, and kept verbatim.</li>
  * </ul>
- * {@link #append} and the reads are safe from any thread and from several processes; the ledger thread is
- * nevertheless the single intended caller (records.md §15).
+ * Threading contract: one caller at a time, the ledger thread (records.md §15). What is safe beyond that:
+ * <ul>
+ * <li>across processes and across stores of one folder: appends, seals and tail repairs, through the guard;</li>
+ * <li>inside one store: {@link #appendBatch} and {@link #seal} from several threads at once (they hold the guard
+ * exclusive; {@code ConcurrencyTest}).</li>
+ * </ul>
+ * Nothing else is: the reads, {@link #poll}, the state and whole-file methods share unsynchronized caches (the month
+ * index, follow positions, the plain-month index) and refresh them outside the guard ({@code followIndex} at the
+ * start of a read), so two of them on different threads at once, or one of them next to an append, can corrupt the
+ * caches. Handing the store from one thread to another between calls is fine (tests do).
  */
 @Slf4j
 public final class AccountStore implements AutoCloseable
