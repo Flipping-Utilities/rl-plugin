@@ -1813,15 +1813,19 @@ public class FlippingPlugin extends Plugin {
         return accountWideData != null && accountWideData.isEnhancedSlots();
     }
 
+    /** The starred items listed under a GE search code (the 2.0 sidebar's stars); a seam for tests. */
+    java.util.function.Function<String, Set<Integer>> starsByCode =
+            code -> sidebarV2 == null ? Collections.emptySet() : sidebarV2.starredWithCode(code);
+
     @Subscribe
     public void onGrandExchangeSearched(GrandExchangeSearched event) {
         final String input = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
         //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account, so the regular GE
         //search runs there; elsewhere the stars (every account) typed by their code are listed
-        if (input == null || currentlyLoggedInAccount == null || sidebarV2 == null) {
+        if (input == null || currentlyLoggedInAccount == null) {
             return;
         }
-        Set<Integer> ids = sidebarV2.starredWithCode(input);
+        Set<Integer> ids = starsByCode.apply(input);
 
         if (ids.isEmpty()) {
             return;

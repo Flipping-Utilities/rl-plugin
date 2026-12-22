@@ -77,7 +77,7 @@ public class GeImportScreen extends Screen
 		{
 			return;
 		}
-		boolean sameTab = shown != null && s != null && shown.getRows().size() == s.getRows().size();
+		boolean sameTab = shown != null && s != null && sameEntries(shown, s);
 		bound = true;
 		shown = s;
 		untracked.removeAll();
@@ -118,6 +118,25 @@ public class GeImportScreen extends Screen
 		}
 		show(n > 0, n < s.getRows().size());
 		updateAdd();
+	}
+
+	/** The same tab (only the tracked marks changed): the ticks are kept. */
+	private static boolean sameEntries(Snapshot a, Snapshot b)
+	{
+		if (a.getRows().size() != b.getRows().size() || !Objects.equals(a.getAccountName(), b.getAccountName()))
+		{
+			return false;
+		}
+		for (int i = 0; i < a.getRows().size(); i++)
+		{
+			Row x = a.getRows().get(i);
+			Row y = b.getRows().get(i);
+			if (x.getItemId() != y.getItemId() || x.isBuy() != y.isBuy() || x.getQty() != y.getQty() || x.getPriceEach() != y.getPriceEach())
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private JCheckBox row(Row r, boolean enabled)
