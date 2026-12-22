@@ -277,6 +277,8 @@ public class V1SyncTest
 			f.clock.addAndGet(2 * DAY);
 			ConversionReport r = f.sync.checkForExternalChanges();
 			assertNotNull(r);
+			assertEquals("the hash taken by the check is the one recorded (hashed once)", f.sha(),
+				f.store.state().v1().get("sha256").getAsString());
 			assertEquals(1, r.newTrades);
 			assertEquals(1, r.filledMore);
 			// a trade 1.x removed is never deleted by the re-import: it waits for the user (review M2/M3)
