@@ -19,6 +19,12 @@ final class FillColumns
 		this.g = g;
 	}
 
+	/** Fills with a value version 1 doesn't have stay text. */
+	static boolean fits(FillRecord f)
+	{
+		return ColumnValues.holdsExtra(f.getExtra()) && ColumnValues.holds(ColumnValues.QUALITIES, f.getQuality());
+	}
+
 	void write(FillRecord f, long arrivedAt, boolean remote)
 	{
 		boolean arrival = arrivedAt != f.getAtMax();

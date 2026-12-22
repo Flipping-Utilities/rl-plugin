@@ -1,5 +1,10 @@
 package com.flippingutilities.v2.storage.columns;
 
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.RecordGen;
+import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.JournalLines;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -9,7 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
@@ -18,6 +26,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
@@ -32,6 +41,7 @@ public class MonthFileFormatTest
 {
 	private static final String COLUMNS = "closed-month-v1.col";
 	private static final String LINES = "closed-month-v1.jsonl.gz";
+	private static final int RECORD_KINDS = 11;
 	private static final Path DIR = Paths.get("src", "test", "resources", "v2");
 
 	private static byte[] resource(String name) throws IOException
@@ -71,7 +81,7 @@ public class MonthFileFormatTest
 		for (MonthFile.Group g : MonthFile.of(file).groups())
 		{
 			ColumnIn in = new ColumnIn(file, g.fileOffset);
-			in.skip(4);
+			in.skip(5); // rows, and rows of each class
 			in.skip(in.size());
 			Texts.read(in);
 			in.size();
@@ -87,9 +97,71 @@ public class MonthFileFormatTest
 		assertEquals(EnumSet.noneOf(Column.class), empty);
 	}
 
+	/**
+	 * It must hold every record kind there was, with every field, as columns and as text, and lines nobody understood. The
+	 * number is what it was made with: a kind added later isn't in it, and is kept as text.
+	 */
+	@Test
+	public void theFileHoldsEveryKindOfLine() throws Exception
+	{
+		Set<Class<?>> records = new HashSet<>();
+		boolean[] columns = new boolean[3];
+		int[] text = new int[RowKind.TEXT_NOT_UNDERSTOOD + 1];
+		MonthFile f = MonthFile.of(resource(COLUMNS));
+		f.read(RowFilter.ALL, (offset, length, d, line, items) ->
+		{
+			JournalLines.Decoded now = d != null ? d : MonthFileTest.decodeLine(line);
+			LedgerRecord record = now == null ? null : now.record;
+			if (RowKind.understood(record))
+			{
+				records.add(record.getClass());
+			}
+			if (d == null)
+			{
+				text[RowKind.textKind(record)]++;
+			}
+			else
+			{
+				columns[record instanceof TradeRecord ? RowKind.TRADE : record instanceof FillRecord ? RowKind.FILL : RowKind.TX] = true;
+			}
+		}, (offset, lines) -> fail("damaged at " + offset));
+		assertEquals("record kinds", RECORD_KINDS, records.size());
+		for (int i = 0; i < 3; i++)
+		{
+			assertTrue("in columns " + i, columns[i]);
+		}
+		for (int i = RowKind.TEXT_FACT; i < text.length; i++)
+		{
+			assertTrue("as text " + i, text[i] > 0);
+		}
+	}
+
+	/** Every kind twice with all its fields, then with spaces no build writes: kept as text. */
+	private static List<String> everyKind()
+	{
+		List<String> out = new ArrayList<>();
+		for (Class<?> c : RecordGen.recordClasses())
+		{
+			for (int variant = 0; variant < 2; variant++)
+			{
+				String l = RecordCodec.encode(RecordGen.full(variant).build(c));
+				out.add(l);
+				out.add(l.replaceFirst("\\{", "{ "));
+			}
+		}
+		return out;
+	}
+
 	private static void regenerate() throws IOException
 	{
-		byte[] text = MonthFileTest.journal(new Random(1), false, 900);
+		ByteArrayOutputStream lines = new ByteArrayOutputStream();
+		lines.write(MonthFileTest.journal(new Random(1), false, 900));
+		for (String l : everyKind())
+		{
+			lines.write(l.getBytes(StandardCharsets.UTF_8));
+			lines.write('\n');
+		}
+		byte[] text = lines.toByteArray();
 		ByteArrayOutputStream gz = new ByteArrayOutputStream();
 		try (GZIPOutputStream z = new GZIPOutputStream(gz))
 		{

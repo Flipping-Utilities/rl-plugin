@@ -4,6 +4,9 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -50,12 +53,16 @@ public final class Months
 		return JOURNAL_PREFIX + m + SEALED_SUFFIX;
 	}
 
+	/** What people and tools add to the name of a copy or an unfinished download: not a format. */
+	private static final Set<String> COPY_SUFFIXES = new HashSet<>(Arrays.asList("bak", "backup", "bkp", "old", "orig", "copy", "save", "saved",
+		"tmp", "temp", "part", "partial", "crdownload", "download", "conflict", "swp", "broken", "corrupt", "deleted"));
+
 	/** Whether this is a month's file in a format this build doesn't know: its lines would be missing without a word. */
 	static boolean isForeign(String name)
 	{
 		Matcher m = MONTH_FILE.matcher(name);
 		return m.matches() && !m.group(1).equals(PLAIN_SUFFIX) && !m.group(1).equals(SEALED_SUFFIX)
-			&& !name.endsWith(AtomicFiles.TMP_SUFFIX);
+			&& !COPY_SUFFIXES.contains(name.substring(name.lastIndexOf('.') + 1));
 	}
 
 	static boolean isOldSealed(String name)

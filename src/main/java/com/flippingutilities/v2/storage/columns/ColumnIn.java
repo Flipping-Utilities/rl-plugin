@@ -42,6 +42,17 @@ final class ColumnIn
 		return (int) v;
 	}
 
+	/** How many values follow here, each at least a byte: more than there are bytes left is damage. */
+	int sizeOfRest()
+	{
+		int n = size();
+		if (n > b.length - p)
+		{
+			throw new IndexOutOfBoundsException(n + " values in " + (b.length - p) + " bytes");
+		}
+		return n;
+	}
+
 	long num()
 	{
 		long v = count();

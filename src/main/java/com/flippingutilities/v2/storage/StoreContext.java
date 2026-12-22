@@ -9,6 +9,7 @@ import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.columns.MonthFile;
+import com.flippingutilities.v2.storage.columns.RowFilter;
 import java.io.IOException;
 import java.time.YearMonth;
 import java.util.HashSet;
@@ -34,6 +35,7 @@ final class StoreContext
 	final StorageHealth health = new StorageHealth();
 	/** Bounded: lines carry their items; the resolver only places old lines without them (see ItemResolver). */
 	final ItemResolver resolver = new ItemResolver(4096, 1 << 16);
+	private static final int[] NO_ITEMS = new int[0];
 	private final Set<String> countedLines = new HashSet<>();
 	private volatile boolean readOnly;
 
@@ -164,8 +166,8 @@ final class StoreContext
 	 * Passes on a line of a closed month as {@link MonthFile.Sink} gets it: with its record, or null when it can't be read
 	 * (counted). Empty lines are left out, as in a plain journal. The items are the ones kept with the line.
 	 */
-	void sealedLine(YearMonth m, String file, long off, JournalLines.Decoded d, byte[] text, int[] items, AccountStore.RawSink sink)
-		throws IOException
+	void sealedLine(YearMonth m, String file, long off, JournalLines.Decoded d, byte[] text, int[] items, RowFilter filter,
+		AccountStore.RawSink sink) throws IOException
 	{
 		String line = text == null ? null : MonthBuild.text(text);
 		JournalLines.Decoded read = d;
@@ -176,6 +178,15 @@ final class StoreContext
 				return;
 			}
 			read = decoded(m, file, off, line);
+			if (items == null)
+			{
+				// not understood by the build that closed the month: filed by what this one makes of it
+				items = read == null ? NO_ITEMS : read.items;
+				if (!filter.wants(read == null ? null : read.record, off, items))
+				{
+					return;
+				}
+			}
 		}
 		else if (!accepts(file, off, d.record))
 		{

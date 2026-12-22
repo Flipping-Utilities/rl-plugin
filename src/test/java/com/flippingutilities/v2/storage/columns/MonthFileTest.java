@@ -44,6 +44,12 @@ public class MonthFileTest
 		}
 	}
 
+	static JournalLines.Decoded decodeLine(byte[] text)
+	{
+		int end = text.length > 0 && text[text.length - 1] == '\r' ? text.length - 1 : text.length;
+		return end == 0 ? null : decode(0, new String(text, 0, end, StandardCharsets.UTF_8));
+	}
+
 	static byte[] journal(Random random, boolean ordinary, int lines) throws IOException
 	{
 		RandomJournal journal = new RandomJournal(random, ordinary);
@@ -113,6 +119,16 @@ public class MonthFileTest
 		int[] i = {0};
 		f.read(filter, (offset, length, d, text, items) ->
 		{
+			if (items == null)
+			{
+				// not understood when the month was closed: every read gets it, and the store decides like this
+				JournalLines.Decoded now = decodeLine(text);
+				items = now == null ? new int[0] : now.items;
+				if (!filter.wants(now == null ? null : now.record, offset, items))
+				{
+					return;
+				}
+			}
 			assertTrue(what + ": more lines than expected", i[0] < expected.size());
 			Line l = expected.get(i[0]++);
 			assertEquals(what, l.offset, offset);

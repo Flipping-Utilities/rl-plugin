@@ -73,7 +73,7 @@ final class MonthScanner
 			return bytesOf(m, f);
 		}
 		f.read(filter, (offset, length, d, text, items) ->
-			ctx.sealedLine(m, name, offset, d, text, items, (e, line) -> deliver(e, line, sink)),
+			ctx.sealedLine(m, name, offset, d, text, items, filter, (e, line) -> deliver(e, line, sink)),
 			(offset, lines) -> damaged(m, name, offset, lines));
 		return bytesOf(m, f);
 	}

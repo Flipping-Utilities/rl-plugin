@@ -107,6 +107,13 @@ final class Sealer
 			return false;
 		}
 		writer.repairTail(plain);
+		long skip = sealed.exists() ? index.mergedPrefix(m, plain) : 0;
+		if (skip > 0 && skip == plain.size())
+		{
+			// closed before, but the journal couldn't be deleted (or came back): nothing new in it
+			deletePlain(plain);
+			return true;
+		}
 		MonthFile old = sealed.exists() ? MonthFile.read(sealed) : null;
 		if (old != null && old.isNewer())
 		{
@@ -119,7 +126,6 @@ final class Sealer
 			// what is left of a cut row group isn't carried over: keep the file as it was
 			keepDamaged(sealed);
 		}
-		long skip = old != null ? index.mergedPrefix(m, plain) : 0;
 		byte[] plainBytes = AtomicFiles.read(plain);
 		MonthBuild built;
 		try
@@ -137,18 +143,18 @@ final class Sealer
 		if (!writeAndReadBack(tmp, built.file))
 		{
 			ctx.health.count(StorageHealth.Event.SEAL_VERIFY_FAILED);
-			tmp.deleteIfExists();
+			AtomicFiles.delete(tmp);
 			log.warn("sealing {} of account {} failed its read-back check; the journal is kept", m, ctx.accountHash);
 			return false;
 		}
 		sealStep("verified");
 		MonthIndex idx = built.index;
+		idx.closingOver = old == null ? 0 : old.isDamaged() ? lost : old.bytes();
 		replace(m, idx, tmp, sealed);
 		sealStep("replaced");
-		plain.delete();
-		caches.plainRewritten(plain);
+		deletePlain(plain);
 		sealStep("deleted");
-		idx.mergedPlainBytes = -1;
+		idx.closingOver = -1;
 		index.save();
 		String through = stateFile.state().sealedThrough();
 		if (through == null || YearMonth.parse(through).isBefore(m))
@@ -159,6 +165,14 @@ final class Sealer
 			stateFile.save();
 		}
 		return true;
+	}
+
+	/** When it can't be deleted, reads skip it (the closed file says it holds it) and the next start or seal tries again. */
+	private void deletePlain(Filepath plain)
+	{
+		AtomicFiles.delete(plain);
+		caches.plainRewritten(plain);
+		caches.journalFilesChanged();
 	}
 
 	/** A closed file nothing can be read of: kept aside; the index still knows how long its lines were. */
@@ -172,10 +186,30 @@ final class Sealer
 
 	private void keepDamaged(Filepath sealed) throws IOException
 	{
-		sealed.copyTo(ctx.dir.joinSegment(sealed.getFileName() + ".damaged-" + ctx.options.now()));
+		String name = sealed.getFileName() + ".damaged-" + ctx.options.now();
+		Filepath to = ctx.dir.joinSegment(name);
+		for (int i = 2; to.exists(); i++)
+		{
+			to = ctx.dir.joinSegment(name + "-" + i);
+		}
+		sealed.copyTo(to);
 	}
 
 	private static boolean writeAndReadBack(Filepath tmp, byte[] file) throws IOException
+	{
+		try
+		{
+			write(tmp, file);
+			return Arrays.equals(file, AtomicFiles.read(tmp));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			AtomicFiles.delete(tmp); // a full disk shouldn't stay full of it until the next start
+			throw e;
+		}
+	}
+
+	private static void write(Filepath tmp, byte[] file) throws IOException
 	{
 		try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
 			StandardOpenOption.TRUNCATE_EXISTING))
@@ -183,7 +217,6 @@ final class Sealer
 			AtomicFiles.writeFully(ch, ByteBuffer.wrap(file));
 			ch.force(true);
 		}
-		return Arrays.equals(file, AtomicFiles.read(tmp));
 	}
 
 	/** Saves the new index entry, then puts the closed file in place. */
@@ -195,8 +228,10 @@ final class Sealer
 		try
 		{
 			index.save();
+			AtomicFiles.syncFolder(ctx.dir); // the order of the steps must hold on disk too
 			sealStep("indexed");
 			AtomicFiles.replace(tmp, sealed);
+			AtomicFiles.syncFolder(ctx.dir);
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -219,20 +254,15 @@ final class Sealer
 				// on disk the entry may still describe the new file: every open checks it against the real file first
 				e.addSuppressed(again);
 			}
-			try
-			{
-				tmp.deleteIfExists();
-			}
-			catch (IOException ignored)
-			{
-				// removed as a stale temp file on the next open
-			}
+			AtomicFiles.delete(tmp);
 			throw e;
 		}
 	}
 
 	/**
-	 * Completes seals interrupted between writing the index and deleting the plain journal (exclusive guard held).
+	 * Completes seals interrupted between writing the index and deleting the plain journal, and removes what a plain journal
+	 * repeats of its closed file (exclusive guard held). A file another program holds waits for the next start: reads know
+	 * what to skip.
 	 */
 	void finishInterruptedSeals() throws IOException
 	{
@@ -240,26 +270,20 @@ final class Sealer
 		boolean changed = index.takeUnsavedFix();
 		for (MonthIndex idx : index.all())
 		{
-			if (idx.mergedPlainBytes < 0)
+			if (idx.closingOver < 0)
 			{
 				continue;
 			}
 			YearMonth m = idx.month();
 			Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
-			Filepath plain = ctx.dir.joinSegment(Months.plainName(m));
 			if (SealedIndex.isOf(idx, sealed))
 			{
-				// the new closed file is in place: drop the merged prefix of the plain journal
-				if (plain.exists() && SealedIndex.prefixMatches(plain, idx.mergedPlainBytes, idx.mergedPlainCrc))
-				{
-					cutPrefix(plain, idx.mergedPlainBytes);
-				}
-				idx.mergedPlainBytes = -1;
+				idx.closingOver = -1; // the new closed file is in place
 			}
 			else
 			{
 				// the replace didn't happen: index what is really there; the plain journal is sealed again later
-				index.indexWhatIsThere(m, sealed);
+				index.indexWhatIsThere(m, sealed, idx.closingOver);
 			}
 			changed = true;
 		}
@@ -267,19 +291,34 @@ final class Sealer
 		{
 			index.save();
 		}
+		for (YearMonth m : caches.listing().months())
+		{
+			Filepath plain = ctx.dir.joinSegment(Months.plainName(m));
+			long repeated = index.mergedPrefix(m, plain);
+			if (repeated > 0)
+			{
+				cutPrefix(plain, repeated);
+			}
+		}
 	}
 
 	private void cutPrefix(Filepath plain, long bytes) throws IOException
 	{
-		caches.plainRewritten(plain);
-		caches.journalFilesChanged();
-		long size = plain.size();
-		if (size == bytes)
+		if (plain.size() == bytes)
 		{
-			plain.delete();
+			deletePlain(plain);
 			return;
 		}
 		byte[] all = AtomicFiles.read(plain);
-		AtomicFiles.write(ctx.dir, plain.getFileName(), Arrays.copyOfRange(all, (int) bytes, all.length));
+		try
+		{
+			AtomicFiles.write(ctx.dir, plain.getFileName(), Arrays.copyOfRange(all, (int) bytes, all.length));
+		}
+		catch (IOException e)
+		{
+			log.warn("{} of account {} still repeats lines of its closed month; tried again later", plain.getFileName(), ctx.accountHash, e);
+		}
+		caches.plainRewritten(plain);
+		caches.journalFilesChanged();
 	}
 }

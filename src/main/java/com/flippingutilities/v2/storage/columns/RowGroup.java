@@ -14,7 +14,7 @@ import java.util.zip.Inflater;
  * A few thousand consecutive lines of a month as columns, readable without the rest of the file.
  *
  * <pre>
- * header   row count, then rows per class (facts, choices, results); the items its lines concern, sorted; its texts;
+ * header   row count, then rows per class (facts, choices, results, not understood); the items its lines concern, sorted; its texts;
  *          its id count; per column: size, then size as stored (left out for an empty column; equal: not deflated)
  * columns  one after the other, in {@link Column}'s order
  * </pre>
@@ -41,7 +41,7 @@ final class RowGroup
 		private final TransactionColumns transactions = new TransactionColumns(g);
 		private final TextColumns texts = new TextColumns(g);
 		private final TreeSet<Integer> items = new TreeSet<>();
-		private final int[] classes = new int[3];
+		private final int[] classes = new int[4];
 		private int rows;
 
 		/** @param textOnly keep every line as text: the way out if columns ever don't give a line back */
@@ -63,9 +63,9 @@ final class RowGroup
 			{
 				items.add(i);
 			}
-			classes[Integer.numberOfTrailingZeros(RowKind.classOf(r))]++;
 			g.at(Column.LENGTH).count(to - from);
-			int kind = textOnly ? RowKind.textKind(r) : kind(d, b, from, to - 1);
+			int kind = isEmpty(b, from, to - 1) ? RowKind.TEXT_RESULT : textOnly ? RowKind.textKind(r) : kind(d, b, from, to - 1);
+			classes[kind == RowKind.TEXT_NOT_UNDERSTOOD ? 3 : Integer.numberOfTrailingZeros(RowKind.classOf(r))]++;
 			g.at(Column.KIND).raw(kind);
 			switch (kind)
 			{
@@ -83,6 +83,12 @@ final class RowGroup
 			}
 		}
 
+		/** A line no build will ever make anything of. */
+		private static boolean isEmpty(byte[] b, int from, int to)
+		{
+			return from == to || (from + 1 == to && b[from] == '\r');
+		}
+
 		/** Set by {@link #kind} for a transaction whose line doesn't name its items. */
 		private boolean untagged;
 
@@ -95,7 +101,7 @@ final class RowGroup
 			{
 				return RowKind.TRADE;
 			}
-			if (r instanceof FillRecord && encodes(d, null, b, from, to))
+			if (r instanceof FillRecord && FillColumns.fits((FillRecord) r) && encodes(d, null, b, from, to))
 			{
 				return RowKind.FILL;
 			}
@@ -151,38 +157,42 @@ final class RowGroup
 		 * @param offset of the line in the month's stream
 		 * @param d      the row's record, null for a line kept as text (which the store decodes itself)
 		 * @param text   the line without its newline: always for a line kept as text, else only when the filter asked for it
-		 * @param items  what a line kept as text is filed under
+		 * @param items  what a line kept as text is filed under; null when the line wasn't understood then: whoever decodes it
+		 *               now tells whether the read wants it
 		 */
 		void row(long offset, int length, JournalLines.Decoded d, byte[] text, int[] items) throws IOException;
 	}
 
 	/** Reads the rows of the group at {@code file[from...]}, whose first line starts at {@code offset}. */
-	static void read(byte[] file, int from, long offset, RowFilter filter, Inflater inflater, Sink sink) throws IOException
+	static void read(byte[] file, int from, long offset, RowFilter filter, Inflater inflater, Sink sink, MonthFile.Damage damage)
+		throws IOException
 	{
 		ColumnIn in = new ColumnIn(file, from);
 		int rows = in.size();
 		int facts = in.size();
 		int present = (facts > 0 ? RowKind.FACTS : 0) | (in.size() > 0 ? RowKind.CHOICES : 0) | (in.size() > 0 ? RowKind.RESULTS : 0);
-		int[] items = new int[in.size()];
+		boolean notUnderstood = in.size() > 0;
+		int[] items = new int[in.sizeOfRest()];
 		long previous = 0;
 		for (int i = 0; i < items.length; i++)
 		{
 			previous += in.num();
 			items[i] = (int) previous;
 		}
-		if ((present & filter.classes) == 0 || !filter.wantsAny(items))
+		boolean wanted = (present & filter.classes) != 0 && filter.wantsAny(items);
+		if (!wanted && !notUnderstood)
 		{
 			return;
 		}
 		String[] texts = Texts.read(in);
 		GroupIn g = new GroupIn(in, texts, in.size(), facts, inflater);
-		if ((filter.classes & ~RowKind.CHOICES) == 0)
+		if (!wanted || (filter.classes & ~RowKind.CHOICES) == 0)
 		{
 			readTextOnly(g, rows, offset, filter, sink);
 		}
 		else
 		{
-			readAll(g, rows, offset, filter, sink);
+			readAll(g, rows, offset, filter, sink, damage);
 		}
 	}
 
@@ -204,7 +214,8 @@ final class RowGroup
 		}
 	}
 
-	private static void readAll(GroupIn g, int rows, long offset, RowFilter filter, Sink sink) throws IOException
+	private static void readAll(GroupIn g, int rows, long offset, RowFilter filter, Sink sink, MonthFile.Damage damage)
+		throws IOException
 	{
 		ColumnIn kinds = g.at(Column.KIND);
 		ColumnIn lengths = g.at(Column.LENGTH);
@@ -241,15 +252,25 @@ final class RowGroup
 				// thrown once the row was read whole: only this line is unreadable, as it is as text
 				if (filter.text)
 				{
-					throw new IOException("a line was written by a newer version: " + e.getMessage());
+					damage.at(offset, 1);
 				}
-				sink.row(offset, length, null, UNREADABLE, new int[0]);
+				else
+				{
+					sink.row(offset, length, null, UNREADABLE, null);
+				}
 			}
 			if (d != null)
 			{
 				byte[] line = filter.text ? JournalLines.encode(d.record, d.arrivedAt, d.untagged ? null : d.items, d.remote)
 					.getBytes(StandardCharsets.UTF_8) : null;
-				sink.row(offset, length, d, line, d.items);
+				if (line != null && line.length != length - 1)
+				{
+					damage.at(offset, 1); // the encoding isn't what it was: no line is better than a wrong one
+				}
+				else
+				{
+					sink.row(offset, length, d, line, d.items);
+				}
 			}
 			offset += length;
 		}
@@ -258,9 +279,10 @@ final class RowGroup
 	private static void text(TextColumns.In texts, int kind, long offset, int length, RowFilter filter, Sink sink) throws IOException
 	{
 		texts.next();
-		if ((RowKind.classOfText(kind) & filter.classes) != 0 && offset >= filter.from && filter.wantsAny(texts.items))
+		boolean unsure = kind == RowKind.TEXT_NOT_UNDERSTOOD;
+		if (unsure ? offset >= filter.from : (RowKind.classOfText(kind) & filter.classes) != 0 && offset >= filter.from && filter.wantsAny(texts.items))
 		{
-			sink.row(offset, length, null, texts.line(length - 1), texts.items);
+			sink.row(offset, length, null, texts.line(length - 1), unsure ? null : texts.items);
 		}
 		else
 		{

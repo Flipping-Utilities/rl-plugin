@@ -35,11 +35,14 @@ final class TransactionColumns
 		this.legs = new Legs(g.facts);
 	}
 
-	/** Transactions with a recipe tree or a rare field stay text. */
+	/** Transactions with a recipe tree, a rare field or a value version 1 doesn't have stay text. */
 	static boolean fits(TransactionRecord x)
 	{
 		return x.getTree() == null && x.getMakes().isEmpty() && x.getGroup() == null && x.getProducedMode() == null
-			&& x.getUnitValue() == null && x.getNote() == null && x.getExtra() == null;
+			&& x.getUnitValue() == null && x.getNote() == null && x.getExtra() == null
+			&& ColumnValues.holds(ColumnValues.TX_KINDS, x.getType()) && ColumnValues.holds(ColumnValues.TX_STATES, x.getState())
+			&& ColumnValues.holds(ColumnValues.METHODS, x.getMethod()) && ColumnValues.holds(ColumnValues.POOLS, x.getPool())
+			&& ColumnValues.holds(ColumnValues.WRITEOFFS, x.getWriteoffMode());
 	}
 
 	private static long zero(Long v)
@@ -391,7 +394,12 @@ final class TransactionColumns
 		private void readLegs()
 		{
 			int inputs = legCounts.size();
-			legs.start(inputs, legCounts.size());
+			int outputs = legCounts.size();
+			if ((long) inputs + outputs > refColumn.b.length)
+			{
+				throw new IndexOutOfBoundsException(inputs + " + " + outputs + " legs");
+			}
+			legs.start(inputs, outputs);
 			if (legs.count > refs.length)
 			{
 				refs = new int[legs.count];
@@ -422,7 +430,7 @@ final class TransactionColumns
 
 		private int[] readItems(int expected)
 		{
-			int[] out = new int[itemColumn.size()];
+			int[] out = new int[itemColumn.sizeOfRest()];
 			long previous = expected;
 			for (int i = 0; i < out.length; i++)
 			{

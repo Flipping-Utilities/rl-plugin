@@ -64,7 +64,8 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   `corruptionEvents()` is the number for the W10 self-check.
 - **A newer schema is never written over**: a header, index or state with a newer version makes the store read-only. So
   does a month in a format this build doesn't know (a newer `.col` version, a month file with another extension): the
-  account says "Written by a newer version" instead of showing a history with a hole.
+  account says "Written by a newer version" instead of showing a history with a hole. Copies people and tools leave
+  (`.bak`, `.old`, `.partial`, `.damaged-<ms>`, `Months.COPY_SUFFIXES`) are ignored.
   `account.json` without `v` counts as the oldest schema. Derived files (`lots.json.gz`, `totals.json.gz`) in a newer format
   are ignored and rebuilt; a newer `slots.json` is kept as `slots.json.newer` and its fills recovered from the journal.
 
@@ -134,7 +135,7 @@ directory size with its 8 bytes around the body (4 bytes), version (1 byte), "FU
 directory body    line count · bytes of the lines · size and CRC of the plain journal the last seal took in · group count
                   per group: lines · bytes of its lines · its bytes in this file (0: lines that were lost) · its CRC
 
-row group         row count · rows that are facts · choices · results
+row group         row count · rows that are facts · choices · results · not understood
                   item count, then the items its lines concern (sorted, each as a num from the previous one)
                   text count, then each text: size, UTF-8 (account ids, states, reasons, id prefixes)
                   id count
@@ -145,16 +146,31 @@ row group         row count · rows that are facts · choices · results
 - **Rows.** `KIND` says how a line is stored: trade, fill and transaction rows have columns; every other line (choices,
   voids, movements, headers, recipe transactions, a record with a rare field, an unknown kind, anything unreadable) is
   text with its uuids taken out. A record takes the columns only when encoding it gives the line back byte for byte.
+- **Lines the closing build didn't understand** (an unknown kind, a line that doesn't decode) are counted apart. A newer
+  build may know them, so every read gets them whatever it asked for, decodes them, and decides then. The index counts them
+  too, and never says of such a month that an item or a choice isn't in it.
+- **Named values are frozen** (`ColumnValues`): columns hold only the states, types and methods that existed when version 1
+  was made. A record with any other value is stored as text. Never add a value there: an older build with version 1 couldn't
+  give the line back, and so couldn't back the month up or close it again. The same goes for a field the build doesn't know:
+  its line is kept as text, where a newer build finds it (`est`, which 2.0 writes itself, is the exception).
 - **Ids** are most of the size and don't compress. Each uuid is stored once per group (14 bytes, plus the 2 that hold
   its version bits in columns of their own); a use of an id is 0 for a new one or how many ids back it is.
 - **Expected values.** A fill mostly repeats its trade, and a transaction's money and times follow from its fills, so these
   columns hold the difference to what `Facts` and `Legs` expect, nearly always 0. **These expectations are part of the
   format**, the 2025 GE tax rule in them included: changing one makes every closed month read wrong.
 - **What a read skips.** Months by the index; groups by their item list, their kinds and their offsets; columns that no
-  wanted row needs aren't decompressed (`LateColumn`). Choices are read without touching the trades. A value this build
-  doesn't know (a state a newer build added) makes its own line unreadable, not the group.
+  wanted row needs aren't decompressed (`LateColumn`). Choices are read without touching the trades.
+- **What a reader doesn't trust.** Both directories must parse and add up to their own totals: an empty one (a file of
+  zeros) or one that doesn't is damage, never an error, and the other is tried. Counts and sizes are bounded by the file's
+  size before anything is allocated. A record whose text isn't as long as `LENGTH` says is reported as damage instead of being
+  given back. A value columns shouldn't hold costs its own line only, and a group holding one is carried over as it is.
+- **What else is part of the format.** Column rows are given back by encoding the record again, so **`RecordCodec`'s and
+  `JournalLines.encode`'s output, and how `Shares.share` splits an amount, are part of version 1**. A new field is only
+  written when it is set: then old lines still encode as they did, and a line with the field is stored as text until a version
+  has a column for it.
 
-`MonthFileFormatTest` reads a file made when version 1 was made. If it fails, the reader changed. To change the format,
+`MonthFileFormatTest` reads a file made when version 1 was made: every record kind with every field, as columns and as
+text, and lines nobody understands. If it fails, the reader (or one of the classes above) changed. To change the format,
 bump `MonthFile.VERSION` and add a reader for the old version, with its own file in that test.
 
 ### Sealing, step by step
@@ -166,23 +182,32 @@ Under the writer lease and the exclusive guard, so nobody appends or reads meanw
 | 1 | Repair a torn last line of the plain journal; read it and the current `.col`, if any | nothing new | - |
 | 2 | Build the new file in memory: the current file's row groups as they are, then the plain lines. Read it back and compare every new line and its offset (text rows by their bytes, column rows by their record, which encodes to the line exactly) | nothing new | - |
 | 3 | Write `journal-M.col.tmp`, fsync, read it back, compare | a `.tmp` file | removed when the lease is taken |
-| 4 | Save `index.json.gz` (fsync, atomic replace): the month's new entry, with the size and CRC of the plain journal it takes in (`mergedBytes`, `mergedCrc`) | an entry about a file that isn't there | every open compares the entry with the file (size, CRC of its directory) and indexes what is there instead |
-| 5 | Replace `journal-M.col` (atomic) | the plain lines are in both files | the entry's `mergedBytes` and CRC match the start of the plain journal: readers skip that part, the lease holder deletes it |
-| 6 | Delete the plain journal | an entry that still says "merged" | cleared when the lease is taken |
-| 7 | Save the index without the mark, then `account.json` (`sealedThrough`) | - | - |
+| 4 | Save `index.json.gz` (fsync, atomic replace, fsync of the folder): the month's new entry, with the size and CRC of the plain journal it takes in (`mergedBytes`, `mergedCrc`) and how long the closed lines were before (`closingOver`) | an entry about a file that isn't there | every open compares the entry with the file (size, CRC of its directory) and indexes what is there instead; `closingOver` says where late lines start when that file is damaged |
+| 5 | Replace `journal-M.col` (atomic), fsync of the folder | the plain lines are in both files | `mergedBytes` and CRC match the start of the plain journal: readers skip that part, the lease holder deletes it |
+| 6 | Delete the plain journal | an entry that still says "being closed" | cleared when the lease is taken |
+| 7 | Save the index without `closingOver`, then `account.json` (`sealedThrough`) | - | - |
 
-- If the index is lost as well after step 5, the file itself still says which plain journal it took in (its directory), so
-  the lines don't come back twice.
+- **The file always says which plain journal it took in last** (its directory), and every read checks a plain journal next to
+  it against that. So the lines don't come back twice when the index is lost after step 5, nor when a sync tool or an undelete
+  puts the plain journal back months later.
+- The folder is fsync'd on Linux and macOS, where a rename may otherwise reach the disk before the one it depends on. Windows
+  can't, and NTFS journals renames in order.
 - If step 2 finds a difference (a bug), the month is stored as text rows. If that differs too, or step 3 does, nothing changes:
   the month stays a plain journal, which everything reads, and `SEAL_VERIFY_FAILED` is counted.
-- If step 5 fails (Windows: the file is held open), the old index entry is put back.
+- If step 5 fails (Windows: the file is held open), the old index entry is put back and the `.tmp` is deleted, as it is when
+  step 3 fails (a full disk).
+- If the plain journal can't be deleted in step 6 (an antivirus reads it), it is tried a few times, then left: reads skip what
+  it repeats, and the next start or seal tries again. The account opens and records meanwhile.
 - **Late lines** (a sync pull, a correction) go to a new plain journal next to the closed file. Its first byte is at
   `bytes`. Sealing again adds them as another group; a last group under 2,048 lines is written again with them, so they
   don't pile up.
 - **Damage.** A group whose CRC is wrong is reported (`MONTH_DAMAGED`) and its lines are missing; the directory says how
   long they were, so later lines keep their offsets. Sealing again carries the damaged group over as it is. When both
   directories are damaged nothing can be found: the file is copied to `.damaged-<ms>` before the next seal, and the index
-  says where late lines start. The same copy is made of a file that was cut short.
+  says where late lines start. The same copy is made of a file that was cut short. No damage to a month's content keeps the
+  account from opening.
+- **A file that can't be read at all** (locked, a disk error) isn't damage: the lines are there. The engine opens without
+  that account and the ones that share its books, and with every other one ([w2-engine.md](w2-engine.md)).
 
 Followers read under the shared guard, so never during a seal. `poll()` goes on from its offset in the new file.
 

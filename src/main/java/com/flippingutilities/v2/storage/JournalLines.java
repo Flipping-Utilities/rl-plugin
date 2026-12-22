@@ -35,6 +35,8 @@ import java.util.Map;
  * <li>{@code @s}: {@code 1} on a line pulled from osrs.cloud (sync v2): written by another device or the site, so never
  * pushed back. Older builds ignore it (every {@code @} key is stripped).</li>
  * </ul>
+ * What {@link #encode} writes for an existing record is part of the closed-month format (see {@link RecordCodec}): it must
+ * never change.
  */
 public final class JournalLines
 {

@@ -17,7 +17,6 @@ import lombok.extern.slf4j.Slf4j;
 final class MonthBuild
 {
 	final byte[] file;
-	/** Marked as merging the plain journal ({@link MonthIndex#mergedPlainBytes}) until that one is gone. */
 	final MonthIndex index;
 
 	private MonthBuild(byte[] file, MonthIndex index)
@@ -93,8 +92,6 @@ final class MonthBuild
 			return null;
 		}
 		describe(index, f);
-		index.mergedPlainBytes = f.mergedBytes();
-		index.mergedPlainCrc = f.mergedCrc();
 		return index;
 	}
 
@@ -150,5 +147,7 @@ final class MonthBuild
 		index.bytes = f.bytes();
 		index.fileBytes = f.size();
 		index.identity = f.identity();
+		index.mergedPlainBytes = f.mergedBytes();
+		index.mergedPlainCrc = f.mergedCrc();
 	}
 }

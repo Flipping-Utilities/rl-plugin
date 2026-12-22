@@ -14,14 +14,17 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
  * Whole-file writes: a temporary file in the same directory, fsync, then an atomic replace. A crash leaves either
  * the old file or the new one, plus at worst a {@code *.tmp} file that {@link AccountStore} removes on open.
  */
+@Slf4j
 public final class AtomicFiles
 {
+	private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
 	public static final String TMP_SUFFIX = ".tmp";
 
 	private AtomicFiles()
@@ -93,6 +96,52 @@ public final class AtomicFiles
 		}
 		tmp.deleteIfExists();
 		throw last;
+	}
+
+	/**
+	 * Makes sure on disk what was just renamed or created in the folder: on Linux and macOS a file's own fsync doesn't cover
+	 * its name. Windows has no such call and keeps the order itself.
+	 */
+	static void syncFolder(Filepath dir)
+	{
+		if (WINDOWS)
+		{
+			return;
+		}
+		try (FileChannel ch = dir.openFileChannel(StandardOpenOption.READ))
+		{
+			ch.force(true);
+		}
+		catch (IOException e)
+		{
+			log.debug("couldn't sync the folder {}", dir, e); // some file systems refuse: as before
+		}
+	}
+
+	/**
+	 * Deletes a file, retried while another program holds it (an antivirus reads what was just written).
+	 *
+	 * @return whether it is gone
+	 */
+	static boolean delete(Filepath f)
+	{
+		for (int attempt = 0; ; attempt++)
+		{
+			try
+			{
+				f.deleteIfExists();
+				return true;
+			}
+			catch (IOException e)
+			{
+				if (attempt == 20)
+				{
+					log.warn("{} is held by another program and couldn't be deleted", f.getFileName(), e);
+					return false;
+				}
+				sleepQuietly(25);
+			}
+		}
 	}
 
 	public static byte[] read(Filepath file) throws IOException

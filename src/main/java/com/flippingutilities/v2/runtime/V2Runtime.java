@@ -378,33 +378,31 @@ public final class V2Runtime implements AutoCloseable
 					// another client is upgrading it: followed once that's done
 					continue; // its v1 file is upgraded again (scanFiles)
 				}
-				AccountRuntime a;
 				try
 				{
-					a = open(hash);
+					AccountRuntime a = open(hash);
+					accounts.put(hash, a);
+					if (primary)
+					{
+						a.takeWriterLease();
+						freeze(a);
+						catchUpLogged(a);
+					}
+					else
+					{
+						a.store.setFollowing(true);
+					}
+					// where following starts, before the engine reads the journal (lines after it are followed once more)
+					a.store.poll();
+					notice(a);
 				}
 				catch (IOException | RuntimeException e)
 				{
 					log.warn("couldn't open account {}: its journal stays as it is", hash, e);
-					failedOpens.incrementAndGet();
-					continue;
+					leaveOut(hash);
 				}
-				accounts.put(hash, a);
-				if (primary)
-				{
-					a.takeWriterLease();
-					freeze(a);
-					catchUpLogged(a);
-				}
-				else
-				{
-					a.store.setFollowing(true);
-				}
-				// where following starts, before the engine reads the journal (lines after it are followed once more)
-				a.store.poll();
-				notice(a);
 			}
-			engine.open().join();
+			openEngine();
 			for (AccountRuntime a : accounts.values())
 			{
 				if (primary)
@@ -1108,11 +1106,19 @@ public final class V2Runtime implements AutoCloseable
 				}
 			}
 		}
-		for (AccountRuntime a : accounts.values())
+		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
-			if (!a.takeWriterLease())
+			try
 			{
-				log.warn("account {}: its writer lease is held by another process (an older plugin version?)", a.hash);
+				if (!a.takeWriterLease())
+				{
+					log.warn("account {}: its writer lease is held by another process (an older plugin version?)", a.hash);
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("couldn't prepare account {} for writing: its journal stays as it is", a.hash, e);
+				leaveOut(a.hash);
 			}
 		}
 		engine.setReadOnly(false);
@@ -1132,7 +1138,7 @@ public final class V2Runtime implements AutoCloseable
 				freeze(a);
 				catchUpLogged(a);
 			}
-			engine.open().join();
+			openEngine();
 		}
 		catch (RuntimeException e)
 		{
@@ -1454,11 +1460,11 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (vanished)
 		{
-			engine.open().join();
+			openEngine();
 		}
 		for (String hash : onDisk)
 		{
-			if (!accounts.containsKey(hash) && !Migrator.unfinished(profile, hash))
+			if (!accounts.containsKey(hash) && (!retryOpen.containsKey(hash) || wall >= retryOpen.get(hash)[0]) && !Migrator.unfinished(profile, hash))
 			{
 				openFollowed(hash);
 			}
@@ -1525,12 +1531,13 @@ public final class V2Runtime implements AutoCloseable
 				startPlaying(a, options.now());
 			}
 			notice(a);
+			retryOpen.remove(hash);
 			log.info("account {} was upgraded by another RuneLite client; following it", hash);
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("couldn't open account {}: retried", hash, e);
-			accounts.remove(hash);
+			leaveOut(hash);
 		}
 	}
 
@@ -1690,7 +1697,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		endSuspensions(onDisk);
-		engine.open().join();
+		openEngine();
 		for (AccountRuntime a : accounts.values())
 		{
 			if (primary)
@@ -2307,6 +2314,40 @@ public final class V2Runtime implements AutoCloseable
 			return n;
 		});
 	}
+
+	/**
+	 * Opens the engine over the profile. An account whose history can't be read is closed here (its offers wait in {@code
+	 * .pending}, its files stay as they are); the others go on. The writer tries it again at its next start, a follower
+	 * every {@link #UNREADABLE_RETRY_MS} at most.
+	 */
+	private void openEngine()
+	{
+		engine.open().join();
+		for (String hash : engine.unreadable())
+		{
+			leaveOut(hash);
+		}
+	}
+
+	private void leaveOut(String hash)
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a != null)
+		{
+			stopPlaying(a, options.now());
+			accounts.remove(hash);
+			a.close();
+		}
+		profile.closeAccount(hash);
+		long wait = Math.min(UNREADABLE_RETRY_MS, 2 * retryOpen.getOrDefault(hash, new long[]{0, 500})[1]);
+		retryOpen.put(hash, new long[]{System.currentTimeMillis() + wait, wait});
+		failedOpens.incrementAndGet();
+	}
+
+	/** Trying reads the whole journal: not at every tick when it keeps failing (1 s at first, twice as long each time). */
+	private static final long UNREADABLE_RETRY_MS = 60_000;
+	/** When a follower may try an account again that it couldn't open, and how long it waited for that. Ledger thread. */
+	private final Map<String, long[]> retryOpen = new java.util.HashMap<>();
 
 	private AccountRuntime open(String hash) throws IOException
 	{
@@ -3938,7 +3979,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		accounts.remove(hash);
 		// the engine forgets the account (a rebuild would create an empty folder, in the way of the conversion's swap)
-		engine.open().join();
+		openEngine();
 		MigrationStatus s = statuses.get(r.file);
 		publish(r.file, (s == null ? MigrationStatus.queued(hash, r.name, r.file).opened(true) : s).running(0, 0, 0));
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,

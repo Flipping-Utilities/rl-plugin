@@ -18,10 +18,11 @@ final class TradeColumns
 		this.g = g;
 	}
 
-	/** Trades with a rare field stay text. */
+	/** Trades with a rare field, or a value version 1 doesn't have, stay text. */
 	static boolean fits(TradeRecord t)
 	{
-		return t.getNote() == null && t.getPool() == null && t.getModifiedAt() == null;
+		return t.getNote() == null && t.getPool() == null && t.getModifiedAt() == null && ColumnValues.holdsExtra(t.getExtra())
+			&& ColumnValues.holds(ColumnValues.TRADE_STATES, t.getState());
 	}
 
 	void write(TradeRecord t, long arrivedAt, boolean remote)

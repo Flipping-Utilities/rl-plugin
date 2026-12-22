@@ -92,7 +92,7 @@ final class TextColumns
 		/** Starts the next row: its {@link #items} are known. {@link #line} or {@link #skip} must follow. */
 		void next()
 		{
-			int n = itemColumn.size();
+			int n = itemColumn.sizeOfRest();
 			items = n == 0 ? NO_ITEMS : new int[n];
 			long previous = 0;
 			for (int i = 0; i < n; i++)
@@ -100,7 +100,7 @@ final class TextColumns
 				previous += itemColumn.num();
 				items[i] = (int) previous;
 			}
-			idCount = ids.size();
+			idCount = ids.sizeOfRest();
 			if (idCount == 0)
 			{
 				return;

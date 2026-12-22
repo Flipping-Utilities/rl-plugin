@@ -85,27 +85,53 @@ public final class MonthFile
 		this.damaged = !newer;
 	}
 
-	private MonthFile(byte[] file, byte[] directory, int groupsAt)
+	private MonthFile(byte[] file, byte[] directory, List<Group> groups, long[] head)
 	{
 		this.file = file;
 		this.identity = crc(directory, 0, directory.length);
 		this.newer = false;
 		this.damaged = false;
-		ColumnIn in = new ColumnIn(directory, 0);
-		this.lines = in.count();
-		this.bytes = in.count();
-		this.mergedBytes = in.count();
-		this.mergedCrc = in.count();
-		int n = in.size();
-		this.groups = new ArrayList<>(n);
-		long offset = 0;
-		int at = groupsAt;
-		for (int i = 0; i < n; i++)
+		this.lines = head[0];
+		this.bytes = head[1];
+		this.mergedBytes = head[2];
+		this.mergedCrc = head[3];
+		this.groups = groups;
+	}
+
+	/** The file by the directory at a place of it, or null when there is none that makes sense. */
+	private static MonthFile by(byte[] file, long at)
+	{
+		byte[] directory = at < HEAD || at > file.length ? null : directory(file, (int) at);
+		if (directory == null)
 		{
-			Group g = new Group(in.count(), offset, in.count(), at, in.size(), in.count());
-			groups.add(g);
-			offset += g.bytes;
-			at += g.fileBytes;
+			return null;
+		}
+		try
+		{
+			ColumnIn in = new ColumnIn(directory, 0);
+			long[] head = {in.count(), in.count(), in.count(), in.count()};
+			int n = in.sizeOfRest();
+			List<Group> groups = new ArrayList<>(n);
+			long lines = 0;
+			long bytes = 0;
+			long place = HEAD + directory.length + 8L;
+			for (int i = 0; i < n; i++)
+			{
+				Group g = new Group(in.count(), bytes, in.count(), (int) Math.min(place, file.length), in.size(), in.count());
+				if (g.lines < 0 || g.bytes < g.lines || bytes + g.bytes < bytes)
+				{
+					return null;
+				}
+				groups.add(g);
+				lines += g.lines;
+				bytes += g.bytes;
+				place += g.fileBytes;
+			}
+			return in.p == directory.length && lines == head[0] && bytes == head[1] ? new MonthFile(file, directory, groups, head) : null;
+		}
+		catch (IndexOutOfBoundsException e)
+		{
+			return null;
 		}
 	}
 
@@ -143,20 +169,14 @@ public final class MonthFile
 		{
 			return new MonthFile(file, true);
 		}
-		byte[] directory = directory(file, HEAD);
-		if (directory != null)
+		MonthFile f = by(file, HEAD);
+		if (f == null && end >= HEAD + TAIL)
 		{
-			return new MonthFile(file, directory, HEAD + directory.length + 8);
+			f = by(file, end - TAIL - new ColumnIn(file, end - TAIL).fixed32());
 		}
-		if (end >= HEAD + TAIL)
+		if (f != null)
 		{
-			long size = new ColumnIn(file, end - TAIL).fixed32();
-			long at = end - TAIL - size;
-			directory = size > 8 && at >= HEAD ? directory(file, (int) at) : null;
-			if (directory != null)
-			{
-				return new MonthFile(file, directory, HEAD + directory.length + 8);
-			}
+			return f;
 		}
 		return new MonthFile(file, false);
 	}
@@ -181,9 +201,9 @@ public final class MonthFile
 			return null;
 		}
 		long size = new ColumnIn(file, at).fixed32();
-		if (size > file.length - at - 8)
+		if (size == 0 || size > file.length - at - 8)
 		{
-			return null;
+			return null; // zeros would pass: a size of 0 with a CRC of 0
 		}
 		int n = (int) size;
 		if (crc(file, at + 4, n) != new ColumnIn(file, at + 4 + n).fixed32())
@@ -274,7 +294,8 @@ public final class MonthFile
 		 * @param length its bytes there, newline included
 		 * @param d      its record, or null: the line is to be decoded from {@code text}
 		 * @param text   the line without its newline; null for a record unless the filter asked for the text
-		 * @param items  the items the line is filed under
+		 * @param items  the items the line is filed under, or null: nobody understood the line when the month was closed. The
+		 *               caller decodes it and asks {@link RowFilter#wants} itself (a newer build may know more)
 		 */
 		void line(long offset, int length, JournalLines.Decoded d, byte[] text, int[] items) throws IOException;
 	}
@@ -332,13 +353,13 @@ public final class MonthFile
 				{
 					throw new SinkFailed(e);
 				}
-			});
+			}, damage);
 		}
 		catch (SinkFailed e)
 		{
 			throw e.failure;
 		}
-		catch (IllegalStateException | IndexOutOfBoundsException e)
+		catch (RuntimeException e)
 		{
 			// its CRC is right, so it was written like this: nothing to do but tell
 			damage.at(g.offset, g.lines);
@@ -396,9 +417,8 @@ public final class MonthFile
 			for (int i = 0; i < groups.size(); i++)
 			{
 				Group g = groups.get(i);
-				if (i == groups.size() - 1 && g.lines < SMALL_GROUP && old.intact(g))
+				if (i == groups.size() - 1 && g.lines < SMALL_GROUP && old.intact(g) && reopen(old, g))
 				{
-					reopen(old, g);
 					return this;
 				}
 				boolean there = g.fileOffset + (long) g.fileBytes <= old.file.length;
@@ -411,17 +431,21 @@ public final class MonthFile
 			return this;
 		}
 
-		private void reopen(MonthFile old, Group g) throws IOException
+		/** Takes the group's lines to write them again; false when this build can't give all of them back: it is kept as it is. */
+		private boolean reopen(MonthFile old, Group g) throws IOException
 		{
-			old.read(RowFilter.linesOf(g), (offset, length, d, text, items) ->
+			ColumnOut text = new ColumnOut();
+			old.read(RowFilter.linesOf(g), (offset, length, d, line, items) ->
 			{
-				lines.bytes(text);
-				lines.raw('\n');
+				text.bytes(line);
+				text.raw('\n');
 			}, (offset, n) -> { });
-			if (lines.size() != g.bytes)
+			if (text.size() != g.bytes)
 			{
-				throw new IOException("a closed month's last lines don't read back");
+				return false;
 			}
+			lines.bytes(text.toBytes());
+			return true;
 		}
 
 		/** Counts bytes of lines that are lost, so the lines after them keep their offsets. */

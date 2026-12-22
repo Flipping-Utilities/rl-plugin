@@ -9,6 +9,9 @@ import java.util.zip.Inflater;
 /** A row group being read: its columns, each inflated at its first use only, its texts and ids. */
 final class GroupIn
 {
+	/** Deflate can't shrink more than this many times (1032): a larger size is damage, and isn't allocated. */
+	private static final int MAX_DEFLATE = 1040;
+
 	private final byte[] file;
 	private final int[] start = new int[Column.values().length];
 	private final int[] size = new int[start.length];
@@ -38,12 +41,24 @@ final class GroupIn
 		{
 			size[i] = in.size();
 			stored[i] = size[i] == 0 ? 0 : in.size();
+			if (stored[i] > size[i] || size[i] > (long) stored[i] * MAX_DEFLATE + MAX_DEFLATE)
+			{
+				throw new IndexOutOfBoundsException("a column of " + stored[i] + " bytes holding " + size[i]);
+			}
 		}
 		int at = in.p;
 		for (int i = 0; i < start.length; i++)
 		{
 			start[i] = at;
 			at += stored[i];
+			if (at < start[i] || at > file.length)
+			{
+				throw new IndexOutOfBoundsException("columns past the end of the file");
+			}
+		}
+		if (idCount > size[Column.ID.ordinal()])
+		{
+			throw new IndexOutOfBoundsException(idCount + " ids");
 		}
 	}
 

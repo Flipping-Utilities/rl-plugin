@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.UnknownRecord;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.columns.MonthFile;
 import com.google.gson.JsonArray;
@@ -14,6 +15,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.time.YearMonth;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
 import java.util.TreeMap;
@@ -96,12 +98,18 @@ public final class MonthIndex
 	/** Bytes of the file, and what tells it from another version of the month ({@link MonthFile#identity}). */
 	public long fileBytes;
 	public long identity;
-	/** CRC/size of the plain file merged by the seal in progress, for crash recovery (see {@link AccountStore#seal}). */
-	public long mergedPlainBytes = -1;
+	/** Size and CRC of the plain journal its last seal took in, as the file itself says ({@link MonthFile#mergedBytes}). */
+	public long mergedPlainBytes;
 	public long mergedPlainCrc;
 	/**
+	 * While a seal is in progress: the bytes of the lines in the file it replaces (0: none), so that a crash can't lose
+	 * where late lines start even if that file is damaged. -1 otherwise.
+	 */
+	public long closingOver = -1;
+	/**
 	 * Month-wide line stats for period totals: the earliest {@code closedAt} of its transaction lines (MAX = none), the
-	 * months those closedAt fall in (sorted epoch months), its void lines and lines that didn't decode.
+	 * months those closedAt fall in (sorted epoch months), its void lines and lines this build didn't understand (a newer
+	 * one may: they can be anything).
 	 */
 	private long minClosedAt = Long.MAX_VALUE;
 	private int[] closedMonths = new int[0];
@@ -141,7 +149,7 @@ public final class MonthIndex
 		{
 			voidLines++;
 		}
-		else if (r == null)
+		else if (r == null || r instanceof UnknownRecord)
 		{
 			unreadLines++;
 		}
@@ -217,7 +225,13 @@ public final class MonthIndex
 		return choiceLines > 0 || unreadLines > 0;
 	}
 
-	/** Totals of an item, or null when no line of the month concerns it. */
+	/** Whether a line of the month may concern any of the items. */
+	public boolean mayConcern(Collection<Integer> itemIds)
+	{
+		return unreadLines > 0 || itemIds.stream().anyMatch(items::containsKey);
+	}
+
+	/** Totals of an item, or null when no line known to concern it is there. */
 	public ItemEntry item(int itemId)
 	{
 		return items.get(itemId);
@@ -237,10 +251,11 @@ public final class MonthIndex
 		o.addProperty("bytes", bytes);
 		o.addProperty("size", fileBytes);
 		o.addProperty("id", identity);
-		if (mergedPlainBytes >= 0)
+		putNonZero(o, "mergedBytes", mergedPlainBytes);
+		putNonZero(o, "mergedCrc", mergedPlainCrc);
+		if (closingOver >= 0)
 		{
-			o.addProperty("mergedBytes", mergedPlainBytes);
-			o.addProperty("mergedCrc", mergedPlainCrc);
+			o.addProperty("closingOver", closingOver);
 		}
 		putNonZero(o, "choices", choiceLines);
 		if (minClosedAt != Long.MAX_VALUE)
@@ -289,11 +304,9 @@ public final class MonthIndex
 		m.bytes = o.get("bytes").getAsLong();
 		m.fileBytes = o.get("size").getAsLong();
 		m.identity = o.get("id").getAsLong();
-		if (o.has("mergedBytes"))
-		{
-			m.mergedPlainBytes = o.get("mergedBytes").getAsLong();
-			m.mergedPlainCrc = o.get("mergedCrc").getAsLong();
-		}
+		m.mergedPlainBytes = getLong(o, "mergedBytes");
+		m.mergedPlainCrc = getLong(o, "mergedCrc");
+		m.closingOver = o.has("closingOver") ? o.get("closingOver").getAsLong() : -1;
 		m.choiceLines = (int) getLong(o, "choices");
 		m.minClosedAt = o.has("minClosed") ? o.get("minClosed").getAsLong() : Long.MAX_VALUE;
 		JsonArray cm = o.getAsJsonArray("closedIn");

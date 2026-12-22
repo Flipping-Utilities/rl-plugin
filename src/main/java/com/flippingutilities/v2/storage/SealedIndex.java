@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -33,6 +34,10 @@ final class SealedIndex
 	private final Map<YearMonth, MonthIndex> months = new TreeMap<>();
 	/** Size and mtime of the index file when it was last read or written ({@link StoreContext#stamp}). */
 	private long[] stamp = new long[2];
+	/** Per month, the first bytes of a plain journal known not to be the one in the closed file ({@link #mergedPrefix}). */
+	private final Map<YearMonth, byte[]> otherJournals = new HashMap<>();
+	/** A journal's first line (its header, with the time in it) fits. */
+	private static final int START = 256;
 	/** {@link #dropUnreplacedSeals} changed the in-memory index; the lease holder saves it. */
 	private boolean unsavedFix;
 
@@ -49,6 +54,7 @@ final class SealedIndex
 
 	void put(YearMonth m, MonthIndex idx)
 	{
+		otherJournals.remove(m);
 		months.put(m, idx);
 	}
 
@@ -83,6 +89,7 @@ final class SealedIndex
 	{
 		stamp = ctx.stamp(AccountStore.INDEX_FILE);
 		months.clear();
+		otherJournals.clear();
 		Filepath f = ctx.dir.joinSegment(AccountStore.INDEX_FILE);
 		if (!f.exists())
 		{
@@ -127,7 +134,7 @@ final class SealedIndex
 	{
 		for (MonthIndex idx : all())
 		{
-			if (idx.mergedPlainBytes < 0)
+			if (idx.closingOver < 0)
 			{
 				continue;
 			}
@@ -135,22 +142,31 @@ final class SealedIndex
 			Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
 			if (isOf(idx, sealed))
 			{
-				continue; // replaced: only the plain prefix is left to cut (mergedPrefix skips it meanwhile)
+				continue; // replaced: only the plain journal is left to delete (mergedPrefix skips it meanwhile)
 			}
-			indexWhatIsThere(m, sealed);
+			indexWhatIsThere(m, sealed, idx.closingOver);
 			unsavedFix = true;
 		}
 	}
 
-	/** Indexes the month's closed file as it is on disk, or forgets the month when it has none. */
-	void indexWhatIsThere(YearMonth m, Filepath sealed)
+	/**
+	 * Indexes the month's closed file as it is on disk, or forgets the month when it has none.
+	 *
+	 * @param length bytes of its lines as last known: a file nothing can be read of doesn't tell, and late lines start there
+	 */
+	void indexWhatIsThere(YearMonth m, Filepath sealed, long length)
 	{
 		months.remove(m);
 		try
 		{
 			if (sealed.exists())
 			{
-				months.put(m, rebuild(m, sealed));
+				MonthIndex now = rebuild(m, sealed);
+				if (now.bytes == 0)
+				{
+					now.bytes = length;
+				}
+				months.put(m, now);
 			}
 		}
 		catch (IOException | RuntimeException e)
@@ -198,24 +214,13 @@ final class SealedIndex
 			else if (!describes(months.get(m), sealed))
 			{
 				MonthIndex known = months.get(m);
-				indexWhatIsThere(m, sealed);
-				keepLength(known, months.get(m));
+				indexWhatIsThere(m, sealed, known == null ? 0 : known.bytes);
 				changed = true;
 			}
 		}
 		if (changed && !ctx.isReadOnly())
 		{
 			save();
-		}
-	}
-
-	/** A file nothing can be read of doesn't tell how long its lines were: the old entry does. */
-	private static void keepLength(MonthIndex known, MonthIndex now)
-	{
-		if (known != null && now != null && now.bytes == 0 && known.mergedPlainBytes < 0)
-		{
-			now.bytes = known.bytes;
-			now.lines = known.lines;
 		}
 	}
 
@@ -231,7 +236,7 @@ final class SealedIndex
 		}
 		else
 		{
-			f.read(RowFilter.ALL, (offset, length, d, text, items) -> ctx.sealedLine(m, name, offset, d, text, items,
+			f.read(RowFilter.ALL, (offset, length, d, text, items) -> ctx.sealedLine(m, name, offset, d, text, items, RowFilter.ALL,
 				(e, line) -> idx.add(e == null ? new int[0] : e.getItems(), e == null ? null : e.getRecord())), (offset, lines) ->
 			{
 				ctx.countOnce(StorageHealth.Event.MONTH_DAMAGED, name, offset);
@@ -239,13 +244,6 @@ final class SealedIndex
 			});
 		}
 		MonthBuild.describe(idx, f);
-		Filepath plain = ctx.dir.joinSegment(Months.plainName(m));
-		if (f.mergedBytes() > 0 && plain.exists() && prefixMatches(plain, f.mergedBytes(), f.mergedCrc()))
-		{
-			// a seal cut short before it deleted the plain journal, and the index lost since: its lines aren't new ones
-			idx.mergedPlainBytes = f.mergedBytes();
-			idx.mergedPlainCrc = f.mergedCrc();
-		}
 		return idx;
 	}
 
@@ -275,35 +273,56 @@ final class SealedIndex
 		return idx;
 	}
 
-	/** Bytes at the start of a plain journal already merged into its closed file (a seal cut short). */
+	/**
+	 * Bytes at the start of a plain journal that the closed file already holds: the closed file remembers which journal its
+	 * last seal took in. A crash (or a held file) can keep that journal from being deleted, and a disk or a sync tool can
+	 * bring it back.
+	 */
 	long mergedPrefix(YearMonth m, Filepath plain) throws IOException
 	{
-		if (!plain.exists())
+		Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
+		if (!plain.exists() || !sealed.exists())
 		{
 			return 0;
 		}
-		MonthIndex idx = months.get(m);
-		if (idx == null)
+		MonthIndex idx = of(m, sealed);
+		if (idx.mergedPlainBytes <= 0 || plain.size() < idx.mergedPlainBytes)
 		{
-			// without an entry (the index was lost) only the closed file tells
-			Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
-			if (!sealed.exists())
+			return 0;
+		}
+		// a journal only grows, and starts with a line of its own (when it was made): checked once, known from then on
+		byte[] start = start(plain);
+		if (Arrays.equals(start, otherJournals.get(m)))
+		{
+			return 0;
+		}
+		if (prefixMatches(plain, idx.mergedPlainBytes, idx.mergedPlainCrc))
+		{
+			return idx.mergedPlainBytes;
+		}
+		otherJournals.put(m, start);
+		return 0;
+	}
+
+	private static byte[] start(Filepath plain) throws IOException
+	{
+		byte[] b = new byte[START];
+		int n = 0;
+		try (InputStream in = plain.openInputStream())
+		{
+			int more;
+			while (n < START && (more = in.read(b, n, START - n)) > 0)
 			{
-				return 0;
+				n += more;
 			}
-			idx = of(m, sealed);
 		}
-		if (idx.mergedPlainBytes < 0)
-		{
-			return 0;
-		}
-		return prefixMatches(plain, idx.mergedPlainBytes, idx.mergedPlainCrc) ? idx.mergedPlainBytes : 0;
+		return Arrays.copyOf(b, n);
 	}
 
 	/** True when an index entry describes this closed file. */
 	static boolean describes(MonthIndex idx, Filepath sealed) throws IOException
 	{
-		return idx != null && idx.mergedPlainBytes < 0 && sealed.getFileName().equals(idx.file) && idx.fileBytes == sealed.size();
+		return idx != null && idx.closingOver < 0 && sealed.getFileName().equals(idx.file) && idx.fileBytes == sealed.size();
 	}
 
 	/** Whether the closed file on disk is the very one the entry was made for (reads the file). */

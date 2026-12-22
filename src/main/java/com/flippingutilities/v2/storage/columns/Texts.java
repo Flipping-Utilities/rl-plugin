@@ -41,7 +41,7 @@ final class Texts
 
 	static String[] read(ColumnIn in)
 	{
-		String[] out = new String[in.size()];
+		String[] out = new String[in.sizeOfRest()];
 		for (int i = 0; i < out.length; i++)
 		{
 			out[i] = in.text(in.size());

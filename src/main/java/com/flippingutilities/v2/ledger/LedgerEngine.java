@@ -443,6 +443,15 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/**
+	 * Accounts the last {@link #open} left out because their journal couldn't be read, with the ones sharing books with them.
+	 * The engine knows nothing of them: whoever holds them must not record or show them as open.
+	 */
+	public Set<String> unreadable()
+	{
+		return state.unreadable;
+	}
+
+	/**
 	 * Journals facts (and choices) of an account in order and applies them. Returns the journaled lines (each input
 	 * followed by what the engine derived from it).
 	 */

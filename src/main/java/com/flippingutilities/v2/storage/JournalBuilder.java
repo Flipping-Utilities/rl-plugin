@@ -195,7 +195,6 @@ public final class JournalBuilder implements AutoCloseable
 			{
 				MonthBuild built = MonthBuild.of(m, null, 0, bytes, 0, (offset, line) -> decode(m, offset, line));
 				writeNew(staging.joinSegment(Months.sealedName(m)), built.file);
-				built.index.mergedPlainBytes = -1; // there is no plain journal
 				index.put(m, built.index);
 				res.lines += built.index.lines;
 				res.sealedMonths++;
