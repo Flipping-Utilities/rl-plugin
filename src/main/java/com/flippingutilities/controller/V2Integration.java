@@ -6,6 +6,7 @@ import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.runtime.CatalogRecipes;
 import com.flippingutilities.v2.runtime.LedgerLiveOverlay;
 import com.flippingutilities.v2.runtime.LiveTrades;
+import com.flippingutilities.v2.runtime.PendingRecorder;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.StoreOptions;
@@ -40,6 +41,11 @@ final class V2Integration
 	private final FlippingPlugin plugin;
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile V2Runtime runtime;
+	/**
+	 * When 2.0 couldn't start: this session's offers wait in {@code accounts/.pending} for its next start (1.x no longer
+	 * writes its file, so nothing else would keep them).
+	 */
+	private volatile PendingRecorder pendingOnly;
 	/** W7 sync v2 over the runtime, while the hidden "syncV2" setting is on. */
 	private SyncV2Wiring sync;
 	/** Account hash of the logged-in account (client thread). */
@@ -83,6 +89,13 @@ final class V2Integration
 			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game)));
 			return;
 		}
+		PendingRecorder kept = pendingOnly;
+		if (kept != null)
+		{
+			// another try (a history switch): what was kept is folded by the runtime that starts now
+			pendingOnly = null;
+			kept.close();
+		}
 		try
 		{
 			V2Runtime r = new V2Runtime(new Host(gameRoot, game), plugin.getExecutor(), StoreOptions.defaults());
@@ -107,8 +120,10 @@ final class V2Integration
 		}
 		catch (IOException | RuntimeException e)
 		{
-			log.warn("2.0 couldn't start over {}; 1.x keeps running", gameRoot, e);
+			log.error("2.0 couldn't start over {}: this session's offers are kept in accounts/.pending and recorded at "
+				+ "its next start", gameRoot, e);
 			runtime = null;
+			pendingOnly = new PendingRecorder(gameRoot);
 		}
 	}
 
@@ -139,6 +154,24 @@ final class V2Integration
 		V2Runtime r = runtime;
 		if (r == null)
 		{
+			PendingRecorder kept = pendingOnly;
+			pendingOnly = null;
+			if (kept != null)
+			{
+				java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
+				stopping = f;
+				startStopThread(() ->
+				{
+					try
+					{
+						kept.close();
+					}
+					finally
+					{
+						f.complete(null);
+					}
+				});
+			}
 			return stopping;
 		}
 		SyncV2Wiring s = takeSync();
@@ -177,6 +210,11 @@ final class V2Integration
 	void onLogin(String accountId, String displayName)
 	{
 		V2Runtime r = runtime;
+		if (r == null && accountId != null && pendingOnly != null)
+		{
+			loginWithoutRuntime(accountId, pendingOnly);
+			return;
+		}
 		if (r == null || accountId == null)
 		{
 			return;
@@ -196,11 +234,38 @@ final class V2Integration
 		}), LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
 	}
 
+	/** 2.0 couldn't start: the login slots and offers are kept for its next start, and the user is told. */
+	private void loginWithoutRuntime(String accountId, PendingRecorder kept)
+	{
+		loggedInId = accountId;
+		long at = System.currentTimeMillis();
+		Safely.run("warning that 2.0 didn't start", () -> plugin.getLiveLoop().chat(
+			"<col=ff0000>Flipping Utilities couldn't start its trade history this session (see the RuneLite log). "
+				+ "Your offers are kept and recorded at the next start; restarting RuneLite may fix it.</col>"));
+		plugin.getExecutor().schedule(() -> plugin.getClientThread().invokeLater(() ->
+		{
+			if (pendingOnly != kept || plugin.getClient().getGameState() != GameState.LOGGED_IN
+				|| !accountId.equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
+			{
+				return;
+			}
+			kept.loginSlots(accountId, LiveTrades.slots(plugin.getClient().getGrandExchangeOffers()), at);
+		}), LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
+	}
+
 	/** A screened 1.x offer, after 1.x gave it its trade id. */
 	void observe(OfferEvent stored)
 	{
 		V2Runtime r = runtime;
 		String accountId = loggedInId;
+		PendingRecorder kept = pendingOnly;
+		if (r == null && kept != null && accountId != null && LiveTrades.usable(stored))
+		{
+			long at = stored.getTime().toEpochMilli();
+			kept.observe(accountId, LiveTrades.toRecord(stored, accountId), stored.isBeforeLogin() ? 0 : at, at,
+				LiveTrades.quality(stored));
+			return;
+		}
 		if (r == null || accountId == null || !LiveTrades.usable(stored))
 		{
 			return;
