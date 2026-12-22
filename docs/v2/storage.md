@@ -163,7 +163,7 @@ Under the writer lease and the exclusive guard, so nobody appends or reads meanw
 | | Step | What a crash after it leaves | Who puts it right |
 |---|---|---|---|
 | 1 | Repair a torn last line of the plain journal; read it and the current `.col`, if any | nothing new | - |
-| 2 | Build the new file in memory: the current file's row groups as they are, then the plain lines. Read it back and compare every new line's bytes and offset | nothing new | - |
+| 2 | Build the new file in memory: the current file's row groups as they are, then the plain lines. Read it back and compare every new line and its offset (text rows by their bytes, column rows by their record, which encodes to the line exactly) | nothing new | - |
 | 3 | Write `journal-M.col.tmp`, fsync, read it back, compare | a `.tmp` file | removed when the lease is taken |
 | 4 | Save `index.json.gz` (fsync, atomic replace): the month's new entry, with the size and CRC of the plain journal it takes in (`mergedBytes`, `mergedCrc`) | an entry about a file that isn't there | every open compares the entry with the file (size, CRC of its directory) and indexes what is there instead |
 | 5 | Replace `journal-M.col` (atomic) | the plain lines are in both files | the entry's `mergedBytes` and CRC match the start of the plain journal: readers skip that part, the lease holder deletes it |

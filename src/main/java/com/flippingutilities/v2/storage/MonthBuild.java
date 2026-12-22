@@ -59,7 +59,8 @@ final class MonthBuild
 
 	/**
 	 * The index of the file as it reads back, or null when a line at or past {@code from} differs from {@code lines}
-	 * (earlier ones are an older file's groups, covered by their CRC).
+	 * (earlier ones are an older file's groups, covered by their CRC). A line stored as text is compared byte for byte. One
+	 * stored as columns is compared as a record: it only got columns because encoding its record gives the line exactly.
 	 */
 	private static MonthIndex check(YearMonth m, byte[] file, long from, byte[] lines, MonthFile.LineDecoder decoder)
 		throws IOException
@@ -68,11 +69,13 @@ final class MonthBuild
 		MonthIndex index = new MonthIndex(m);
 		long[] next = {from};
 		boolean[] differs = {f.isDamaged() || f.isNewer() || f.bytes() != from + lines.length};
-		f.read(RowFilter.LINES, (offset, length, d, text, items) ->
+		f.read(RowFilter.ALL, (offset, length, d, text, items) ->
 		{
 			if (offset >= from)
 			{
-				differs[0] |= offset != next[0] || !same(text, length, lines, (int) (offset - from));
+				int at = (int) (offset - from);
+				differs[0] |= offset != next[0] || (d == null ? !same(text, length, lines, at)
+					: !same(d, decoder, offset, length, lines, at));
 				next[0] = offset + length;
 			}
 			JournalLines.Decoded line = d != null ? d : decode(decoder, offset, text);
@@ -102,6 +105,23 @@ final class MonthBuild
 			return false;
 		}
 		return java.util.Arrays.equals(text, 0, text.length, lines, at, at + text.length);
+	}
+
+	private static boolean same(JournalLines.Decoded d, MonthFile.LineDecoder decoder, long offset, int length, byte[] lines, int at)
+	{
+		if (at < 0 || at + length > lines.length || lines[at + length - 1] != '\n')
+		{
+			return false;
+		}
+		JournalLines.Decoded was = decoder.decode(offset, new String(lines, at, length - 1, StandardCharsets.UTF_8));
+		return was != null && d.record.equals(was.record) && d.arrivedAt == was.arrivedAt && d.remote == was.remote && sameItems(d, was);
+	}
+
+	/** A line that doesn't name its items may be decoded with or without them, by what the store has seen meanwhile. */
+	private static boolean sameItems(JournalLines.Decoded d, JournalLines.Decoded was)
+	{
+		return java.util.Arrays.equals(d.items, was.items)
+			|| ((d.untagged || was.untagged) && (d.items.length == 0 || was.items.length == 0));
 	}
 
 	private static JournalLines.Decoded decode(MonthFile.LineDecoder decoder, long offset, byte[] text)
