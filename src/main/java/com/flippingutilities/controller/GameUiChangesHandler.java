@@ -4,12 +4,13 @@ import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.ui.flipping.FlippingPanel;
 import com.flippingutilities.ui.offereditor.AbstractOfferEditorPanel;
 import com.flippingutilities.ui.offereditor.OfferEditorContainerPanel;
+import com.flippingutilities.ui.widgets.GeWidgets;
 import com.flippingutilities.ui.widgets.OfferEditor;
 import com.flippingutilities.utilities.Constants;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.FontID;
-import net.runelite.api.VarClientInt;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.events.VarbitChanged;
@@ -60,8 +61,8 @@ public class GameUiChangesHandler {
     public void onVarClientIntChanged(VarClientIntChanged event) {
         Client client = plugin.getClient();
 
-        if (event.getIndex() == VarClientInt.INPUT_TYPE
-                && client.getVarcIntValue(VarClientInt.INPUT_TYPE) == 14
+        if (event.getIndex() == VarClientID.MESLAYERMODE
+                && client.getVarcIntValue(VarClientID.MESLAYERMODE) == Constants.MESLAYER_MODE_GE_SEARCH
                 && client.getWidget(InterfaceID.Chatbox.MES_LAYER_SCROLLCONTENTS) != null) {
             plugin.getClientThread().invokeLater(() -> {
                 Widget geSearchResultBox = client.getWidget(InterfaceID.Chatbox.MES_LAYER_SCROLLCONTENTS);
@@ -82,15 +83,15 @@ public class GameUiChangesHandler {
         }
 
         if (quantityOrPriceChatboxOpen
-                && event.getIndex() == VarClientInt.INPUT_TYPE
-                && client.getVarcIntValue(VarClientInt.INPUT_TYPE) == 0
+                && event.getIndex() == VarClientID.MESLAYERMODE
+                && client.getVarcIntValue(VarClientID.MESLAYERMODE) == Constants.MESLAYER_MODE_NONE
         ) {
             quantityOrPriceChatboxOpen = false;
         }
 
         //Check that it was the chat input that got enabled.
-        int inputMode = client.getVarcIntValue(VarClientInt.INPUT_TYPE);
-        if (event.getIndex() != VarClientInt.INPUT_TYPE
+        int inputMode = client.getVarcIntValue(VarClientID.MESLAYERMODE);
+        if (event.getIndex() != VarClientID.MESLAYERMODE
                 || client.getWidget(InterfaceID.Chatbox.MES_TEXT) == null
                 || !OfferEditor.isNumericInputMode(inputMode)
                 || client.getWidget(InterfaceID.GeOffers.SETUP_DESC) == null) {
@@ -145,7 +146,7 @@ public class GameUiChangesHandler {
 
         FlippingPanel flippingPanel = plugin.getFlippingPanel();
         OfferEditorContainerPanel offerEditorContainerPanel = flippingPanel.getOfferEditorContainerPanel();
-        if (varpId == Constants.GE_SETUP_PRICE_VARP && offerEditorContainerPanel != null) {
+        if (varpId == VarPlayerID.GE_NEWOFFER_PRICE && offerEditorContainerPanel != null) {
             AbstractOfferEditorPanel quantityEditorPanel = offerEditorContainerPanel.quantityEditorPanel;
             quantityEditorPanel.rebuild(quantityEditorPanel.getOptions());
         }
@@ -232,15 +233,15 @@ public class GameUiChangesHandler {
     @Subscribe
     public void onScriptPostFired(ScriptPostFired event) {
         //ge history interface closed, so the geHistoryTabPanel should no longer show
-        if (event.getScriptId() == 29) {
+        if (event.getScriptId() == GeWidgets.SCRIPT_GE_HISTORY_CLOSED) {
             plugin.getMasterPanel().selectPreviouslySelectedTab();
         }
 
-        if (event.getScriptId() == 782 || event.getScriptId() == 804) {
+        if (event.getScriptId() == GeWidgets.SCRIPT_GE_OFFERS_REDRAW || event.getScriptId() == GeWidgets.SCRIPT_GE_OFFERS_SWITCHPANEL) {
             plugin.setWidgetsOnSlotStateDrawer();
         }
 
-        if (event.getScriptId() == 804 && plugin.getConfig().slotTimersEnabled()) {
+        if (event.getScriptId() == GeWidgets.SCRIPT_GE_OFFERS_SWITCHPANEL && plugin.getConfig().slotTimersEnabled()) {
             plugin.setWidgetsOnSlotTimers();
         }
     }

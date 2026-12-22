@@ -34,9 +34,9 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
+import net.runelite.api.FontID;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
-import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.util.ColorUtil;
 
@@ -50,7 +50,9 @@ public class SlotActivityTimer
 	//Spacing between the slot state text and the timer
 	private static final String BUY_SPACER = "          ";
 	private static final String SELL_SPACER = "          ";
-	private static final int FONT_ID = 495;
+	/** Font of the state text with the timer; {@link #GAME_FONT_ID} is the game's own font for it, restored without one. */
+	private static final int FONT_ID = FontID.PLAIN_12;
+	private static final int GAME_FONT_ID = FontID.BOLD_12;
 
 	//The slot that this timer object embeds to
 	@Getter
@@ -86,7 +88,7 @@ public class SlotActivityTimer
 	public void setWidget(Widget slotWidget)
 	{
 		this.slotWidget = slotWidget;
-		slotStateWidget = slotWidget.getChild(16);
+		slotStateWidget = slotWidget.getChild(GeWidgets.SLOT_STATE_TEXT_CHILD);
 		slotStateString = slotStateWidget.getText();
 	}
 
@@ -130,7 +132,7 @@ public class SlotActivityTimer
 
 		if (slotWidget.isHidden() || plugin.getCurrentlyLoggedInAccount() == null || currentOffer == null || offerOccurredAtUnknownTime || tradeStartTime == null)
 		{
-			slotStateWidget.setFontId(496);
+			slotStateWidget.setFontId(GAME_FONT_ID);
 			slotStateWidget.setXTextAlignment(1);
 			return;
 		}
@@ -138,7 +140,7 @@ public class SlotActivityTimer
 
 		//Reload offerSlot widget in case it got unloaded previously. We need to do this bc the old object we have
 		//doesn't respond to changes (like setText) after a ge slot redraw or some other script that fires.
-		Widget offerSlot = client.getWidget(InterfaceID.GeOffers.INDEX).getStaticChildren()[slotIndex + 1];
+		Widget offerSlot = GeWidgets.slot(client, slotIndex);
 
 		//Ideally this shouldn't be triggered, but just in case.
 		if (offerSlot == null)
@@ -148,7 +150,7 @@ public class SlotActivityTimer
 
 		//Reassign widgets
 		slotWidget = offerSlot;
-		slotStateWidget = slotWidget.getChild(16);
+		slotStateWidget = slotWidget.getChild(GeWidgets.SLOT_STATE_TEXT_CHILD);
 		slotStateString = slotStateWidget.getText();
 
 		if (!isSlotFilled())
@@ -156,7 +158,7 @@ public class SlotActivityTimer
 			//should i set current offer to null?
 			//The slot hasn't been filled with an offer, so default to Jagex format.
 			slotStateWidget.setText("Empty");
-			slotStateWidget.setFontId(496);
+			slotStateWidget.setFontId(GAME_FONT_ID);
 			slotStateWidget.setXTextAlignment(1);
 			return;
 		}
@@ -227,7 +229,7 @@ public class SlotActivityTimer
 			{
 				slotStateWidget.setText("Sell");
 			}
-			slotStateWidget.setFontId(496);
+			slotStateWidget.setFontId(GAME_FONT_ID);
 			slotStateWidget.setXTextAlignment(1);
 		}
 		catch (NullPointerException e) {
