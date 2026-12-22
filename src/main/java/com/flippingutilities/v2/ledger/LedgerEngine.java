@@ -121,6 +121,7 @@ public final class LedgerEngine implements AutoCloseable
 	private final SyncRoles sync;
 	private final SnapshotPublisher publisher;
 	private final PeriodReports reports;
+	private final Journal journal;
 	public final Stats stats;
 	/**
 	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
@@ -139,6 +140,7 @@ public final class LedgerEngine implements AutoCloseable
 		sync = new SyncRoles(state);
 		publisher = new SnapshotPublisher(state);
 		reports = new PeriodReports(state, publisher);
+		journal = new Journal(state, sync, graph, publisher);
 	}
 
 	// ================================================================== public API
@@ -338,11 +340,11 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settledAll();
-			if (followVoids.size() > 50_000)
+			if (journal.followVoids.size() > 50_000)
 			{
-				followVoids.clear(); // voids of transactions older than the hot window: never read
+				journal.followVoids.clear(); // voids of transactions older than the hot window: never read
 			}
-			earlyVoids = followVoids;
+			journal.earlyVoids = journal.followVoids;
 			try
 			{
 				for (Map.Entry<String, List<StoredRecord>> e : lines.entrySet())
@@ -352,7 +354,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			finally
 			{
-				earlyVoids = null;
+				journal.earlyVoids = null;
 			}
 			return publisher.publish();
 		});
@@ -488,7 +490,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				for (List<StoredRecord> part : byMonth.values())
 				{
-					done.addAll(journal(account, part));
+					done.addAll(journal.journal(account, part));
 				}
 			}
 			finally
@@ -797,10 +799,10 @@ public final class LedgerEngine implements AutoCloseable
 
 	private int runSettle(SettleJob j, long deadline) throws IOException
 	{
-		Set<String> early = earlyVoids;
+		Set<String> early = journal.earlyVoids;
 		Map<Integer, Integer> counts = scanCounts;
 		List<StoredRecord> journaled = sync.journaledSince;
-		earlyVoids = j.earlyVoids;
+		journal.earlyVoids = j.earlyVoids;
 		scanCounts = j.counts;
 		sync.journaledSince = j.journaled;
 		state.inSettle = true;
@@ -810,7 +812,7 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		finally
 		{
-			earlyVoids = early;
+			journal.earlyVoids = early;
 			scanCounts = counts;
 			sync.journaledSince = journaled;
 			state.inSettle = false;
@@ -1112,7 +1114,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				if (j.accts.contains(((TransactionRecord) s.getRecord()).getAccount()))
 				{
-					noteJournaled(s.getRecord(), s.getItems());
+					journal.noteJournaled(s.getRecord(), s.getItems());
 				}
 			}
 			stats.rebuiltAccounts += j.accts.size();
@@ -1301,10 +1303,10 @@ public final class LedgerEngine implements AutoCloseable
 				publisher.publish();
 				return null;
 			}
-			boolean mine = earlyVoids == null;
+			boolean mine = journal.earlyVoids == null;
 			if (mine)
 			{
-				earlyVoids = new HashSet<>();
+				journal.earlyVoids = new HashSet<>();
 			}
 			try
 			{
@@ -1336,7 +1338,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				if (mine)
 				{
-					earlyVoids = null;
+					journal.earlyVoids = null;
 				}
 			}
 			publisher.publish();
@@ -1532,11 +1534,11 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
 		settledAll();
-		followVoids.clear(); // an open reads every journal
-		boolean mine = earlyVoids == null;
+		journal.followVoids.clear(); // an open reads every journal
+		boolean mine = journal.earlyVoids == null;
 		if (mine)
 		{
-			earlyVoids = new HashSet<>();
+			journal.earlyVoids = new HashSet<>();
 		}
 		try
 		{
@@ -1546,7 +1548,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			if (mine)
 			{
-				earlyVoids = null;
+				journal.earlyVoids = null;
 			}
 		}
 	}
@@ -1666,7 +1668,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				state.hot.restoreChoice(r);
 			}
-			noteJournaled(r, s.getItems());
+			journal.noteJournaled(r, s.getItems());
 			if (isTail)
 			{
 				if (s.getItems().length == 0 && (r instanceof DecisionRecord || r instanceof PolicyRecord))
@@ -1793,7 +1795,7 @@ public final class LedgerEngine implements AutoCloseable
 				state.hot.restoreChoice(r);
 			}
 			graph.noteTie(r, s.getItems());
-			noteJournaled(r, s.getItems());
+			journal.noteJournaled(r, s.getItems());
 			publisher.bumpItems(s.getItems());
 			for (int i : s.getItems())
 			{
@@ -1827,10 +1829,10 @@ public final class LedgerEngine implements AutoCloseable
 	private void rebuildCluster(Set<String> seed) throws IOException
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		boolean mine = earlyVoids == null;
+		boolean mine = journal.earlyVoids == null;
 		if (mine)
 		{
-			earlyVoids = new HashSet<>();
+			journal.earlyVoids = new HashSet<>();
 		}
 		try
 		{
@@ -1840,7 +1842,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			if (mine)
 			{
-				earlyVoids = null;
+				journal.earlyVoids = null;
 			}
 		}
 	}
@@ -1871,7 +1873,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			if (accts.contains(((TransactionRecord) s.getRecord()).getAccount()))
 			{
-				noteJournaled(s.getRecord(), s.getItems());
+				journal.noteJournaled(s.getRecord(), s.getItems());
 			}
 		}
 		stats.rebuiltAccounts += accts.size();
@@ -2084,7 +2086,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			else
 			{
-				noteJournaled(r, s.getItems());
+				journal.noteJournaled(r, s.getItems());
 			}
 			st.maxPos = Math.max(st.maxPos, s.getPosition());
 		}
@@ -2145,7 +2147,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			if (r instanceof GroupRecord)
 			{
-				journaled.addAll(flushPending(account, pending));
+				journaled.addAll(journal.flushPending(account, pending));
 				journaled.addAll(state.store.appendProfile(Collections.singletonList(StoredRecord.of(at, new int[0], r))));
 				Set<String> affected = graph.cluster(Collections.singleton(account));
 				affected.addAll(((GroupRecord) r).getMembers());
@@ -2166,7 +2168,7 @@ public final class LedgerEngine implements AutoCloseable
 				if (!java.util.Objects.equals(before, now == null ? null : now.getFrozenBefore()))
 				{
 					// a new freeze cutover changes which outflows the engine matches: recalculate the accounts
-					journaled.addAll(flushPending(account, pending));
+					journaled.addAll(journal.flushPending(account, pending));
 					rebuildCluster(graph.cluster(Collections.singleton(account)));
 				}
 				continue;
@@ -2201,156 +2203,13 @@ public final class LedgerEngine implements AutoCloseable
 					// the hot path needed a recalculation after all: the component path re-seeds the touched books
 				}
 			}
-			journaled.addAll(flushPending(account, pending));
+			journaled.addAll(journal.flushPending(account, pending));
 			doCommand(account, r, at, true, null);
-			journaled.addAll(lastJournaled);
+			journaled.addAll(journal.lastJournaled);
 		}
-		journaled.addAll(flushPending(account, pending));
+		journaled.addAll(journal.flushPending(account, pending));
 		publisher.publish();
 		return journaled;
-	}
-
-	private List<StoredRecord> lastJournaled = Collections.emptyList();
-
-	private List<StoredRecord> flushPending(String account, List<StoredRecord> pending) throws IOException
-	{
-		if (pending.isEmpty())
-		{
-			return Collections.emptyList();
-		}
-		List<StoredRecord> done = journal(account, new ArrayList<>(pending));
-		pending.clear();
-		return done;
-	}
-
-	private List<StoredRecord> journal(String account, List<StoredRecord> lines) throws IOException
-	{
-		if (lines.isEmpty())
-		{
-			return lines;
-		}
-		if (state.readOnly)
-		{
-			throw new IllegalStateException("read-only: another RuneLite client writes this profile's history");
-		}
-		if (sync.syncFollow && !sync.journalingRemote)
-		{
-			if (sync.localWriters && !sync.syncWriters.contains(account) && recordsOffer(lines))
-			{
-				// local mode: an offer recorded here makes this PC play the account; it writes it like any it plays
-				sync.syncWriters.add(account);
-			}
-			lines = heldBack(account, lines);
-			if (lines.isEmpty())
-			{
-				return lines;
-			}
-		}
-		List<StoredRecord> done = sync.journalingRemote ? state.store.appendRemote(account, lines) : state.store.append(account, lines);
-		if (sync.journaledSince != null)
-		{
-			sync.journaledSince.addAll(done);
-		}
-		for (StoredRecord s : done)
-		{
-			LedgerRecord r = s.getRecord();
-			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
-			{
-				graph.addChoice(new EngineState.Held(account, s));
-			}
-			noteJournaled(r, s.getItems());
-			publisher.bumpItems(s.getItems());
-			state.lastPosition.merge(account, s.getPosition(), Math::max);
-		}
-		state.dirty.add(account);
-		return done;
-	}
-
-	/** Whether a batch journaled here records an offer (a trade or a fill: the account is played on this PC). */
-	private static boolean recordsOffer(List<StoredRecord> lines)
-	{
-		for (StoredRecord s : lines)
-		{
-			if (s.getRecord() instanceof TradeRecord || s.getRecord() instanceof FillRecord)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/**
-	 * Sync v2: the lines a follower account doesn't journal (what it derived: the writer's come with the pull), taken
-	 * out of a batch and remembered as work waiting for a writer.
-	 */
-	private List<StoredRecord> heldBack(String account, List<StoredRecord> lines)
-	{
-		boolean any = false;
-		for (StoredRecord s : lines)
-		{
-			any |= SyncRoles.derived(s.getRecord());
-		}
-		if (!any || sync.writesAll(graph.cluster(Collections.singleton(account))))
-		{
-			return lines;
-		}
-		List<StoredRecord> kept = new ArrayList<>(lines.size());
-		for (StoredRecord s : lines)
-		{
-			if (SyncRoles.derived(s.getRecord()))
-			{
-				sync.followerHeld++;
-				sync.waitFor(account, s.getItems());
-			}
-			else
-			{
-				kept.add(s);
-			}
-		}
-		return kept;
-	}
-
-	/**
-	 * While accounts are read one after the other (open, a cluster rebuild, a follow round): voids whose transaction
-	 * wasn't read yet. A transaction derived from a group member's fact is journaled in that member's journal, and its
-	 * repair voids it in the transaction's own account: read in the wrong order, the void would come first.
-	 */
-	private Set<String> earlyVoids;
-	/**
-	 * Following: voids read before their transaction, kept across rounds (a follower can read the void's journal after
-	 * the writer appended it and the transaction's journal just before the writer appended that).
-	 */
-	private final Set<String> followVoids = new HashSet<>();
-
-	private void noteJournaled(LedgerRecord r, int[] tags)
-	{
-		if (r instanceof TransactionRecord)
-		{
-			TransactionRecord x = (TransactionRecord) r;
-			if (earlyVoids != null && earlyVoids.remove(x.getId()))
-			{
-				return; // voided in a journal read earlier
-			}
-			if (x.getClosedAt() >= state.hotStart)
-			{
-				publisher.hotPut(x);
-				publisher.hotItemPut(x.getId(), publisher.itemOfRecord(x, tags));
-			}
-			else
-			{
-				publisher.hotRemove(x.getId());
-				publisher.hotItemRemove(x.getId());
-			}
-		}
-		else if (r instanceof VoidRecord)
-		{
-			String id = ((VoidRecord) r).getTransactionId();
-			if (publisher.hotRemove(id) == null && earlyVoids != null)
-			{
-				earlyVoids.add(id);
-			}
-			publisher.hotItemRemove(id);
-		}
 	}
 
 	// ================================================================== component path
@@ -2729,7 +2588,7 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		for (Map.Entry<String, List<StoredRecord>> e : byAccount.entrySet())
 		{
-			journal(e.getKey(), e.getValue());
+			journal.journal(e.getKey(), e.getValue());
 		}
 	}
 
@@ -2946,7 +2805,7 @@ public final class LedgerEngine implements AutoCloseable
 					{
 						if (i == all.size() || !monthOf(all.get(i).getArrivedAt()).equals(monthOf(all.get(from).getArrivedAt())))
 						{
-							journal(e.getKey(), all.subList(from, i));
+							journal.journal(e.getKey(), all.subList(from, i));
 							from = i;
 						}
 					}
@@ -3634,7 +3493,7 @@ public final class LedgerEngine implements AutoCloseable
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
 		Comp c = g.c;
 		repair(c);
-		journal(g.account, runLines(c, g.before, g.out, g.voided, g.records, g.tag, g.at));
+		journal.journal(g.account, runLines(c, g.before, g.out, g.voided, g.records, g.tag, g.at));
 		adopt(c, g.before, g.after);
 		restoreChoices(g.records);
 		stats.skippedChoices += g.skipped;
@@ -3653,7 +3512,7 @@ public final class LedgerEngine implements AutoCloseable
 			int[] its = ItemTags.itemsOf(r, state.hot, null);
 			lines.add(StoredRecord.of(at, its.length > 0 ? its : g.hint, r));
 		}
-		journal(g.account, lines);
+		journal.journal(g.account, lines);
 		restoreChoices(g.records);
 		g.committed = true;
 	}
@@ -3840,7 +3699,7 @@ public final class LedgerEngine implements AutoCloseable
 				uv = sums[2];
 				if (commit)
 				{
-					journaled.addAll(journal(account, runLines(c, before, out, voided, wide ? null : rs, tag, at)));
+					journaled.addAll(journal.journal(account, runLines(c, before, out, voided, wide ? null : rs, tag, at)));
 					adopt(c, before, after);
 					done.add(comp);
 				}
@@ -3853,7 +3712,7 @@ public final class LedgerEngine implements AutoCloseable
 					lines.add(choiceLines[k] != null ? choiceLines[k]
 						: StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0] : recItems.get(k), rs.get(k)));
 				}
-				journaled.addAll(journal(account, lines));
+				journaled.addAll(journal.journal(account, lines));
 			}
 		}
 		catch (RuntimeException | IOException e)
@@ -3867,7 +3726,7 @@ public final class LedgerEngine implements AutoCloseable
 		if (commit)
 		{
 			restoreChoices(rs);
-			lastJournaled = journaled;
+			journal.lastJournaled = journaled;
 		}
 		return new Preview(records, added, removed, profit, uq, uv, new ArrayList<>(lots.values()),
 			new ArrayList<>(allItems), new ArrayList<>(new TreeSet<>(accts)), load, replay, apply);
