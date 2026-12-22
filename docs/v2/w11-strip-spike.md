@@ -84,6 +84,43 @@ than covering a button. The chatbox placement doesn't depend on the panel at all
   14 px from the game's total.
 - **Chart markers.** Fill dots are inset by their radius + 2 px, so "your offer, just now" stays whole at the edge.
 
+## Live pipeline (2.0, no 1.x data)
+
+```
+GrandExchangeOfferChanged ─► V2Integration.onOfferChanged ─► GeOfferTracker (client thread, one per login)
+                                                               │ Result: trade snapshot, quality, slot, completedLive
+                     ┌─────────────────────────────────────────┼────────────────────────────┐
+                     ▼                                         ▼                            ▼
+   V2Runtime.observe (ledger thread: coalescer, inbox)   LiveLoop.onTracked          session.json (saveSession)
+                     │                                   slots, limits, [Flip] wait,
+                     ▼                                   completion notification
+   LedgerSnapshot (positions, recent, lastPrices) ─────► LedgerLiveProvider (own thread) ─► LiveSnapshot ─► surfaces
+```
+
+- **`v2.live.GeOfferTracker`** screens what the game sends, as 1.x's pipeline did: seasonal worlds (in
+  `V2Integration`), empty slots before login, the duplicate of every event, the redundant event before a completion,
+  and an empty slot after login clears it (a collect). Events before the login completed, or at its tick, happened
+  while logged out (`Quality.OFFLINE`, fill range from the last logout); they wait in `V2Integration` until the
+  tracker is ready (its `session.json` is read on the ledger thread), then are applied in order.
+- **Trade ids.** Minted when an order is seen being placed, or first seen with fills; restored from `session.json`
+  across restarts. An event continues the slot's order only if it is the same order (item, side, size, fills and
+  spent never go back, not finished); a new order in a slot never takes a finished order's id. A fill that races a
+  cancel (same price, within 2 ticks) still continues it. The runtime's coalescer continuation
+  (`AccountRuntime.Player.continued`) is the backstop when the tracker lost an order (no session file).
+- **Limits**: buy fills add to a 4 h window per item (`{item: [used, resetAt]}`), seeded once from the v1 file at the
+  upgrade. **Session**: start and active time (counted while an offer is active and logged in, as 1.x did), kept
+  across restarts until "Reset session" (`V2Integration.resetSession`).
+- **`v2.live.LedgerLiveProvider`** (replaces `V1LiveSnapshotAdapter`, `LedgerLiveOverlay`, `OpenLotReplay`):
+  positions are the ledger's flip-pool open lots (Investments and Kept left out), last buy/sell, chart dots and the
+  last flip come from `LedgerSnapshot.lastPrices` (hot window: the last 2 months), the session's profit from the
+  ledger's transactions closed since the session start. The snapshot is keyed by **account hash**. [Flip] lines: the
+  live loop reports each finished sell; once the ledger has that trade, its transactions make the `SaleResult` (units
+  no transaction covers are the missing buy), reported once; one the ledger never records is dropped after 60 s.
+- **Options** come through `v2.ingame.LiveOptions` (`LiveLoop.setOptions`); the default is
+  `v2.settings.ProfileOptions` (accountwide.json as a JSON tree, set with `LiveLoop.setOptions`).
+- The 1.x pipeline (`NewOfferEventPipelineHandler`) still runs for its in-memory copy (classic panels, the sidebar's
+  1.x source, sync v1); nothing live reads it.
+
 ## To confirm in the W6 live smoke test
 
 - [ ] The total-price text is a dynamic child of `SETUP` matching `^[\d,]+ coins$`, and its bar ends above y≈193.

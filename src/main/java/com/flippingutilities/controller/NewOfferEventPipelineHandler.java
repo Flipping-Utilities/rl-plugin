@@ -68,18 +68,16 @@ public class NewOfferEventPipelineHandler {
 
         OfferEvent finalizedOfferEvent = screenedOfferEvent.get();
         
+        //the in-memory 1.x copy only (classic panels, sync v1): 2.0 records the offer and drives the live surfaces from
+        //its own GE tracker (V2Integration.onOfferChanged)
         AccountData accountData = plugin.getDataHandler().getAccountData(currentlyLoggedInAccount);
         OfferEvent storedOffer = finalizedOfferEvent.clone();
-        FlippingItem updated = updateTradesList(accountData, storedOffer);
+        updateTradesList(accountData, storedOffer);
         //the history may have given the stored offer the id of the earlier snapshots of its trade, so the id is
         //read after the update
         accountData.getSync().markDirty(storedOffer.getUuid());
-        if (plugin.v2() != null) {
-            plugin.v2().observe(storedOffer);
-        }
 
         plugin.setUpdateSinceLastItemAccountWideBuild(true);
-        plugin.getLiveLoop().onTradeUpdated(currentlyLoggedInAccount, updated, finalizedOfferEvent);
 
         rebuildDisplayAfterOfferEvent(finalizedOfferEvent);
     }

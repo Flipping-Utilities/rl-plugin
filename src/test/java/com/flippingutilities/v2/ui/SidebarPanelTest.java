@@ -347,4 +347,57 @@ public class SidebarPanelTest
 			assertTrue(why.isOpen());
 		});
 	}
+
+	@Test
+	public void portedScreensOpenFromAboutAndGoBack() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openAbout();
+			AboutScreen about = panel.screen(SidebarPanel.ABOUT);
+			assertFalse("hidden without a source", button(about, "Offer setup hotkeys…").isVisible());
+
+			ctl = new SidebarController(SidebarV2Preview.withSurfaces(ctl.sources()), state, null, Runnable::run, Runnable::run);
+			panel = new SidebarPanel(ctl, null);
+			panel.setSize(242, 900);
+			panel.refreshAll();
+			panel.openAbout();
+			about = panel.screen(SidebarPanel.ABOUT);
+			assertTrue(button(about, "Offer setup hotkeys…").isVisible());
+			button(about, "Custom recipes…").doClick();
+			assertEquals(SidebarPanel.CUSTOM_RECIPES, panel.currentCard());
+			panel.back();
+			button(about, "Offer setup hotkeys…").doClick();
+			assertEquals(SidebarPanel.OFFER_SETUP, panel.currentCard());
+			assertEquals(2, panel.depth());
+			panel.back();
+			panel.back();
+			assertEquals(SidebarPanel.TRADE, panel.currentCard());
+
+			panel.openGeImport();
+			assertEquals(SidebarPanel.GE_IMPORT, panel.currentCard());
+			assertEquals(1, panel.depth());
+		});
+	}
+
+	private static com.flippingutilities.v2.ui.components.FlatButton button(java.awt.Container c, String text)
+	{
+		for (java.awt.Component k : c.getComponents())
+		{
+			if (k instanceof com.flippingutilities.v2.ui.components.FlatButton
+				&& text.equals(((com.flippingutilities.v2.ui.components.FlatButton) k).getText()))
+			{
+				return (com.flippingutilities.v2.ui.components.FlatButton) k;
+			}
+			if (k instanceof java.awt.Container)
+			{
+				com.flippingutilities.v2.ui.components.FlatButton b = button((java.awt.Container) k, text);
+				if (b != null)
+				{
+					return b;
+				}
+			}
+		}
+		return null;
+	}
 }

@@ -8,6 +8,14 @@ import com.flippingutilities.v2.ledger.PeriodTotals;
 import com.flippingutilities.v2.ledger.Preview;
 import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.LiveSnapshot;
+import com.flippingutilities.v2.live.LiveSnapshotProvider;
+import com.flippingutilities.v2.live.SlotView;
+import com.flippingutilities.v2.ui.model.LiveSource;
+import com.flippingutilities.v2.ui.model.SessionStrip;
+import com.flippingutilities.v2.ui.model.SlotRow;
+import com.flippingutilities.v2.ui.model.SlotState;
+import com.flippingutilities.v2.ui.model.TradeSnapshot;
+import com.flippingutilities.v2.ui.model.WatchRow;
 import com.flippingutilities.v2.live.LiveTax;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.migration.MigrationStatus;
@@ -63,57 +71,118 @@ import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * The sidebar's history side over the ledger (W2 engine): Profit, Holdings, the item page and the edits (Move, Mark
- * as gone, Change pairing) as engine decisions with an undo. Accounts still on 1.x (not upgraded yet, the wizard
- * waiting, a failed upgrade) are served by the 1.x adapter, so the sidebar always shows something; "All accounts"
- * uses the ledger once every account is upgraded.
+ * The sidebar over 2.0: the Trade tab (slots and session from the live snapshot, today's profit and the watchlist from
+ * the ledger), Profit, Holdings, the item page and the edits (Move, Mark as gone, Change pairing) as engine decisions
+ * with an undo. Accounts come from the runtime ({@link AccountDirectory}); an account 2.0 doesn't record yet (its 1.x
+ * file being upgraded, or waiting for its login) shows empty numbers and the setup card.
  * <p>
  * Threading: called on the sidebar worker thread; every engine read or command runs on the ledger thread and is
  * waited for here (never on the EDT). Reads use saved transactions only (period totals, item history), never re-match.
  */
 @Slf4j
-public final class LedgerSidebarSource implements LedgerSource, SidebarActions, MigrationSource
+public final class LedgerSidebarSource implements LiveSource, LedgerSource, SidebarActions, MigrationSource
 {
 	private static final long DAY = 86_400_000L;
 	private static final int MAX_BARS = 30;
 	/** Ranges longer than this get monthly bars ({@link #monthlyBars}). */
 	private static final int MONTHLY_AFTER_DAYS = 62;
+	/** Watchlist: this many recently traded items, plus every starred one. */
+	static final int WATCH_RECENT = 8;
+	/** How far back the watchlist looks for recent trades. */
+	static final long WATCH_WINDOW_MS = 30 * DAY;
+	/** The watchlist's recent trades are read again at most this often (they come from the journal). */
+	static final long WATCH_REFRESH_MS = 2_000;
 
-	/** What this source needs besides the runtime. */
+	/** What this source needs from the plugin besides the runtime and the live snapshot. */
 	public interface Host
 	{
-		/** The 1.x adapter (accounts, sessions, stars, hidden history; accounts still on 1.x). */
-		LedgerSource v1Ledger();
-
-		SidebarActions v1Actions();
-
-		LiveSnapshot live();
-
 		/** "Hide history before…" per account id (null = show everything). */
 		Long hiddenBefore(String accountId);
+
+		default void setHiddenBefore(String accountId, Long ms)
+		{
+		}
 
 		ZoneId zone();
 
 		/** Whether the What's new card was dismissed already (shown once per profile). */
 		boolean whatsNewSeen();
+
+		/** Idle threshold for slot states (the live loop's setting). */
+		default long idleMs()
+		{
+			return 10 * 60_000L;
+		}
+
+		/** Starred items (every account), a live view. */
+		default Set<Integer> starred()
+		{
+			return Collections.emptySet();
+		}
+
+		default void setStarred(int itemId, boolean starred)
+		{
+		}
+
+		/** When the account's session started, or null when unknown (the ledger's session start is used then). */
+		default Long sessionStartMs(String accountId)
+		{
+			return null;
+		}
+
+		/** Starts a new session for the accounts of {@code scope}; returns its undo, or null when it can't. */
+		default Runnable resetSession(AccountScope scope)
+		{
+			return null;
+		}
 	}
 
 	private final Supplier<V2Runtime> runtimes;
 	private final Host host;
+	private final LiveSnapshotProvider live;
+	private final AccountDirectory directory;
 	private final IntFunction<String> names;
+	/** The watchlist's recent items (see {@link #recentItems}). */
+	private volatile Recent recent;
 
 	public LedgerSidebarSource(V2Runtime runtime, Host host, IntFunction<String> names)
 	{
-		this(() -> runtime, host, names);
+		this(() -> runtime, host, NO_LIVE, new AccountDirectory(() -> runtime), names);
 	}
 
-	/** {@code runtimes}: the runtime of the loaded game root, or null (classic sidebar, 2.0 off or not started). */
-	public LedgerSidebarSource(Supplier<V2Runtime> runtimes, Host host, IntFunction<String> names)
+	/**
+	 * @param runtimes the runtime of the loaded game root, or null (2.0 not started)
+	 * @param live the live snapshot (slots, session, prices, limits) of the logged-in account
+	 */
+	public LedgerSidebarSource(Supplier<V2Runtime> runtimes, Host host, LiveSnapshotProvider live, AccountDirectory directory,
+		IntFunction<String> names)
 	{
 		this.runtimes = runtimes;
 		this.host = host;
+		this.live = live == null ? NO_LIVE : live;
+		this.directory = directory;
 		this.names = names;
 	}
+
+	/** No live data (tests, 2.0 without the live loop). */
+	public static final LiveSnapshotProvider NO_LIVE = new LiveSnapshotProvider()
+	{
+		@Override
+		public LiveSnapshot current()
+		{
+			return LiveSnapshot.EMPTY;
+		}
+
+		@Override
+		public void addListener(Listener listener)
+		{
+		}
+
+		@Override
+		public void removeListener(Listener listener)
+		{
+		}
+	};
 
 	private V2Runtime runtime()
 	{
@@ -125,28 +194,43 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		return r;
 	}
 
-	private boolean onLedger(AccountScope scope)
+	/** The runtime when it is started and ready, else null (nothing is read from it then). */
+	private V2Runtime ready()
 	{
 		V2Runtime runtime = runtimes.get();
 		if (runtime == null || !runtime.ready().isDone() || runtime.ready().isCompletedExceptionally())
 		{
-			return false;
+			return null;
 		}
-		if (!scope.isAll())
-		{
-			return runtime.upgraded(scope.getAccountId());
-		}
-		List<AccountRef> accounts = host.v1Ledger().accounts();
-		return !accounts.isEmpty() && accounts.stream().allMatch(a -> runtime.upgraded(a.getId()));
+		return runtime;
 	}
 
+	private boolean onLedger(AccountScope scope)
+	{
+		return ready() != null;
+	}
+
+	/** The accounts of {@code scope} 2.0 records (upgraded or new in 2.0): the others have no ledger numbers yet. */
 	private Set<String> accounts(AccountScope scope)
 	{
+		V2Runtime r = ready();
+		if (r == null)
+		{
+			return Collections.emptySet();
+		}
 		if (!scope.isAll())
 		{
-			return Collections.singleton(scope.getAccountId());
+			return r.upgraded(scope.getAccountId()) ? Collections.singleton(scope.getAccountId()) : Collections.emptySet();
 		}
-		return host.v1Ledger().accounts().stream().map(AccountRef::getId).collect(Collectors.toSet());
+		Set<String> out = new java.util.LinkedHashSet<>();
+		for (AccountRef a : directory.accounts())
+		{
+			if (r.upgraded(a.getId()))
+			{
+				out.add(a.getId());
+			}
+		}
+		return out;
 	}
 
 	private String name(int itemId)
@@ -158,7 +242,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 	private Map<String, String> accountNames()
 	{
 		Map<String, String> out = new HashMap<>();
-		for (AccountRef a : host.v1Ledger().accounts())
+		for (AccountRef a : directory.accounts())
 		{
 			out.put(a.getId(), a.getDisplayName());
 		}
@@ -175,18 +259,265 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		return f.join();
 	}
 
+	/** O(1): changes when the live snapshot or the runtime moved (the sidebar's poll). */
+	public long version()
+	{
+		V2Runtime r = runtimes.get();
+		return live.current().getGeneration() * 31 + (r == null ? 0 : r.version());
+	}
+
 	// ================================================================== LedgerSource
 
 	@Override
 	public List<AccountRef> accounts()
 	{
-		return host.v1Ledger().accounts();
+		return directory.accounts();
 	}
 
+	/**
+	 * The "Session" period's start. The logged-in account's live session (the GE tracker's, the one the HUD shows)
+	 * whenever the scope covers it, All included: a reset there moves it, and another account's old saved session
+	 * doesn't stretch it. Otherwise one account's saved session start; for All with nobody logged in, the latest
+	 * saved start (the last session played).
+	 */
 	@Override
 	public long sessionStartMs(AccountScope scope)
 	{
-		return host.v1Ledger().sessionStartMs(scope);
+		LiveSnapshot snap = live.current();
+		if (snap.getAccountId() != null && scope.covers(snap.getAccountId()) && snap.getSession().getStartMs() > 0)
+		{
+			return snap.getSession().getStartMs();
+		}
+		long start = 0;
+		List<String> ids = scope.isAll() ? directory.accounts().stream().map(AccountRef::getId).collect(Collectors.toList())
+			: Collections.singletonList(scope.getAccountId());
+		for (String id : ids)
+		{
+			Long s = host.sessionStartMs(id);
+			if (s != null && s > 0)
+			{
+				start = Math.max(start, s);
+			}
+		}
+		if (start > 0)
+		{
+			return start;
+		}
+		V2Runtime r = ready();
+		long ledger = r == null ? 0 : r.snapshot().getSessionStart();
+		return ledger > 0 ? ledger : System.currentTimeMillis();
+	}
+
+	// ================================================================== LiveSource (Trade tab)
+
+	@Override
+	public TradeSnapshot trade(AccountScope scope, long nowMs)
+	{
+		LiveSnapshot snap = live.current();
+		boolean isLive = snap.getAccountId() != null && scope.covers(snap.getAccountId());
+		List<SlotRow> slots = new ArrayList<>(8);
+		for (int i = 0; i < 8; i++)
+		{
+			slots.add(isLive ? slot(snap.slot(i), nowMs) : SlotRow.empty(i));
+		}
+		Set<String> accts = accounts(scope);
+		long today = 0;
+		V2Runtime r = ready();
+		if (r != null && !accts.isEmpty())
+		{
+			Period.Range todayRange = Period.of(Period.Kind.TODAY).resolve(nowMs, host.zone(), 0, null);
+			today = join(r.engine().totals(todayRange.getFromMs(), todayRange.getToMs(), accts)).getTotal().getProfit();
+		}
+		SessionStrip strip = isLive
+			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs())
+			: new SessionStrip(0, null, today, sessionStartMs(scope));
+		return new TradeSnapshot(strip, slots, watchlist(r, accts, snap, nowMs), isLive);
+	}
+
+	private SlotRow slot(SlotView v, long nowMs)
+	{
+		if (v.getPhase() == SlotView.Phase.EMPTY)
+		{
+			return SlotRow.empty(v.getIndex());
+		}
+		SlotState state;
+		switch (v.state(nowMs, host.idleMs()))
+		{
+			case OUTBID:
+				state = SlotState.OUTBID;
+				break;
+			case IDLE:
+				state = SlotState.IDLE;
+				break;
+			case DONE:
+				state = SlotState.DONE;
+				break;
+			case COMPETITIVE:
+				state = SlotState.COMPETITIVE;
+				break;
+			default:
+				state = SlotState.UNKNOWN;
+				break;
+		}
+		return SlotRow.builder().index(v.getIndex()).state(state).buy(v.isBuy()).itemId(v.getItemId()).itemName(v.getItemName())
+			.filledQty(v.getFilledQty()).totalQty(v.getTotalQty()).listedPrice(v.getListedPrice()).outbidBy(v.getOutbidBy())
+			.profitIfFilled(v.getProfitIfFilled()).lastActivityAt(v.getLastActivityAt()).build();
+	}
+
+	/** The watchlist's recent trades of a set of accounts: last activity per item and the item of each trade id. */
+	private static final class Recent
+	{
+		final Set<String> accounts;
+		final long generation;
+		final long readAt;
+		final Map<Integer, Long> lastAt;
+		final Map<String, Integer> itemOfTrade;
+
+		Recent(Set<String> accounts, long generation, long readAt, Map<Integer, Long> lastAt, Map<String, Integer> itemOfTrade)
+		{
+			this.accounts = accounts;
+			this.generation = generation;
+			this.readAt = readAt;
+			this.lastAt = lastAt;
+			this.itemOfTrade = itemOfTrade;
+		}
+	}
+
+	/** Recent trades of the accounts, read from the journal again when the ledger moved (at most every 2 s). */
+	private Recent recentItems(V2Runtime r, Set<String> accts, long nowMs)
+	{
+		long gen = r.snapshot().getGeneration();
+		Recent c = recent;
+		if (c != null && c.accounts.equals(accts) && (c.generation == gen || nowMs - c.readAt < WATCH_REFRESH_MS))
+		{
+			return c;
+		}
+		Map<Integer, Long> lastAt = new HashMap<>();
+		Map<String, Integer> itemOf = new HashMap<>();
+		for (String a : accts)
+		{
+			for (com.flippingutilities.v2.model.TradeRecord t : join(r.recentTrades(a, nowMs - WATCH_WINDOW_MS)))
+			{
+				itemOf.put(t.getId(), t.getItemId());
+				if (!t.isDeleted() && t.getFilledQty() > 0)
+				{
+					lastAt.merge(t.getItemId(), t.getUpdatedAt(), Math::max);
+				}
+			}
+		}
+		Recent out = new Recent(new java.util.HashSet<>(accts), gen, nowMs, lastAt, itemOf);
+		recent = out;
+		return out;
+	}
+
+	/** Recently traded items (last trade first) plus every starred one. */
+	private List<WatchRow> watchlist(V2Runtime r, Set<String> accts, LiveSnapshot snap, long nowMs)
+	{
+		Map<Integer, Long> lastAt = new HashMap<>();
+		Map<Integer, TransactionRecord> lastFlip = new HashMap<>();
+		LedgerSnapshot ledger = r == null ? LedgerSnapshot.EMPTY : r.snapshot();
+		if (r != null && !accts.isEmpty())
+		{
+			Recent rec = recentItems(r, accts, nowMs);
+			lastAt.putAll(rec.lastAt);
+			for (TransactionRecord x : ledger.getRecent())
+			{
+				if (x.getAccount() == null || !accts.contains(x.getAccount()) || x.getOutputs().isEmpty()
+					|| (x.getType() != TxKind.FLIP && x.getType() != TxKind.REVERSE) || x.getProfit() == null)
+				{
+					continue;
+				}
+				String ref = x.getOutputs().get(0).getRef();
+				Integer item = Refs.isFill(ref) ? rec.itemOfTrade.get(Refs.id(ref)) : null;
+				if (item == null)
+				{
+					continue;
+				}
+				TransactionRecord was = lastFlip.get(item);
+				if (was == null || x.getClosedAt() >= was.getClosedAt())
+				{
+					lastFlip.put(item, x);
+				}
+			}
+			for (String a : accts)
+			{
+				for (LedgerPosition p : ledger.getPositions().getOrDefault(a, Collections.emptyMap()).values())
+				{
+					for (Ledger.OpenUnits u : p.getOpenLots())
+					{
+						lastAt.merge(p.getItemId(), u.orderTime, Math::max);
+					}
+				}
+			}
+		}
+		List<Integer> ids = lastAt.entrySet().stream()
+			.sorted(Map.Entry.<Integer, Long>comparingByValue().reversed())
+			.limit(WATCH_RECENT).map(Map.Entry::getKey).collect(Collectors.toList());
+		Set<Integer> starred = new java.util.LinkedHashSet<>(host.starred());
+		Set<Integer> show = new java.util.LinkedHashSet<>(ids);
+		show.addAll(starred);
+		List<WatchRow> out = new ArrayList<>();
+		for (int id : show)
+		{
+			com.flippingutilities.v2.live.Position p = livePosition(accts, snap, id);
+			long ledgerQty = 0;
+			long ledgerCost = 0;
+			for (String a : accts)
+			{
+				LedgerPosition lp = ledger.position(a, id);
+				if (lp != null)
+				{
+					ledgerQty += flipQty(lp);
+					ledgerCost += flipCost(lp);
+				}
+			}
+			MarketPrices m = snap.market(id);
+			LimitInfo limit = snap.limit(id);
+			TransactionRecord last = lastFlip.get(id);
+			Long breakEven = p != null ? p.getBreakEven()
+				: ledgerQty > 0 ? LiveTax.breakEvenSell(id, ledgerCost, ledgerQty, nowMs) : null;
+			Long ifSold = p != null ? p.getProfitIfSoldNow() : null;
+			if (p == null && ledgerQty > 0)
+			{
+				Long worth = worth(snap, id, ledgerQty, nowMs);
+				ifSold = worth == null ? null : worth - ledgerCost;
+			}
+			out.add(WatchRow.builder().itemId(id).itemName(name(id)).starred(starred.contains(id))
+				.margin(m == null ? null : m.marginAfterTax(nowMs))
+				.held(p != null ? p.getHeldQty() : ledgerQty)
+				.limitUsed(limitUsed(limit, nowMs))
+				.limit(limit != null && limit.getLimit() > 0 ? Integer.valueOf(limit.getLimit()) : null)
+				.limitResetAt(limit == null ? null : limit.getResetAt())
+				.wikiBuy(m == null || !m.hasLow() ? null : m.getLow())
+				.wikiSell(m == null || !m.hasHigh() ? null : m.getHigh())
+				.breakEven(breakEven)
+				.ifSoldNow(ifSold)
+				.lastFlipProfit(last == null ? null : last.getProfit())
+				.lastFlipAt(last == null ? null : last.getClosedAt())
+				.volume24h(m == null ? null : m.volume24h())
+				.lastActivityAt(lastAt.getOrDefault(id, 0L)).build());
+		}
+		return out;
+	}
+
+	private static Integer limitUsed(LimitInfo limit, long nowMs)
+	{
+		Integer remaining = limit == null ? null : limit.remaining(nowMs);
+		return remaining == null ? null : limit.getLimit() - remaining;
+	}
+
+	private static com.flippingutilities.v2.live.Position livePosition(Set<String> accts, LiveSnapshot snap, int itemId)
+	{
+		com.flippingutilities.v2.live.Position best = null;
+		for (String a : accts)
+		{
+			com.flippingutilities.v2.live.Position p = snap.position(a, itemId);
+			if (p != null && p.holds() && (best == null || p.getHeldQty() > best.getHeldQty()))
+			{
+				best = p;
+			}
+		}
+		return best;
 	}
 
 	@Override
@@ -194,7 +525,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 	{
 		if (!onLedger(scope))
 		{
-			return host.v1Ledger().profit(scope, period, nowMs);
+			return ProfitSnapshot.builder().period(period).build();
 		}
 		LedgerEngine engine = runtime().engine();
 		Set<String> accts = accounts(scope);
@@ -220,7 +551,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		LedgerSnapshot snap = runtime().snapshot();
 		long atCost = 0;
 		Long ifSold = 0L;
-		LiveSnapshot live = host.live();
+		LiveSnapshot live = this.live.current();
 		long unresolvedUnits = 0;
 		long unresolvedValue = 0;
 		for (String a : accts)
@@ -417,10 +748,10 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 	{
 		if (!onLedger(scope))
 		{
-			return host.v1Ledger().holdings(scope, nowMs);
+			return new HoldingsSnapshot(Collections.emptyList());
 		}
 		LedgerSnapshot snap = runtime().snapshot();
-		LiveSnapshot live = host.live();
+		LiveSnapshot live = this.live.current();
 		Map<String, String> accountNames = accountNames();
 		List<HoldingRow> rows = new ArrayList<>();
 		for (String a : accounts(scope))
@@ -470,7 +801,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 	{
 		if (!onLedger(scope))
 		{
-			return host.v1Ledger().item(scope, itemId, query, nowMs);
+			return ItemPageSnapshot.builder().itemId(itemId).itemName(name(itemId)).build();
 		}
 		LedgerEngine engine = runtime().engine();
 		Long hidden = hidden(scope);
@@ -538,7 +869,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		List<HistoryEntry> pageRows = new ArrayList<>(filtered.subList((page - 1) * ItemQuery.PAGE_SIZE,
 			Math.min(filtered.size(), page * ItemQuery.PAGE_SIZE)));
 		fills.sort(Comparator.comparingLong(ItemPageSnapshot.ChartFill::getAtMs));
-		LiveSnapshot live = host.live();
+		LiveSnapshot live = this.live.current();
 		LimitInfo limit = live == null ? null : live.limit(itemId);
 		Long ifSold = null;
 		Long worth = held > 0 ? worth(live, itemId, held, nowMs) : null;
@@ -610,10 +941,85 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			.swappable(!legacy && (x.getType() == TxKind.FLIP || x.getType() == TxKind.REVERSE)).build();
 	}
 
+	/** All-time profit per item of a set of accounts, at a ledger generation (the search runs per keystroke). */
+	private volatile Object[] allTime;
+
+	private Map<Integer, Long> allTimeProfit(V2Runtime r, Set<String> accts)
+	{
+		long gen = r.snapshot().getGeneration();
+		Object[] c = allTime;
+		if (c != null && c[0].equals(accts) && (long) c[1] == gen)
+		{
+			@SuppressWarnings("unchecked")
+			Map<Integer, Long> m = (Map<Integer, Long>) c[2];
+			return m;
+		}
+		Map<Integer, Long> out = new HashMap<>();
+		for (Map.Entry<Integer, PeriodTotals.Row> e : join(r.engine().totals(0, Long.MAX_VALUE, accts)).getByItem().entrySet())
+		{
+			out.put(e.getKey(), e.getValue().getProfit());
+		}
+		allTime = new Object[]{new java.util.HashSet<>(accts), gen, out};
+		return out;
+	}
+
+	/** Items the accounts of {@code scope} traded (whole history, from the index) whose name matches. */
 	@Override
 	public List<SearchHit> searchMine(AccountScope scope, String query, int max)
 	{
-		return host.v1Ledger().searchMine(scope, query, max);
+		String q = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
+		V2Runtime r = ready();
+		if (q.isEmpty() || r == null)
+		{
+			return Collections.emptyList();
+		}
+		Set<String> accts = accounts(scope);
+		if (accts.isEmpty())
+		{
+			return Collections.emptyList();
+		}
+		LedgerSnapshot snap = r.snapshot();
+		Set<Integer> items = new java.util.LinkedHashSet<>();
+		for (String a : accts)
+		{
+			snap.getActivity().getOrDefault(a, Collections.emptyMap()).forEach((item, act) ->
+			{
+				if (act[LedgerSnapshot.ACT_COUNT] > 0)
+				{
+					items.add(item);
+				}
+			});
+			items.addAll(snap.getPositions().getOrDefault(a, Collections.emptyMap()).keySet());
+		}
+		Map<Integer, Long> profit = null;
+		List<SearchHit> hits = new ArrayList<>();
+		for (int item : items)
+		{
+			String n = names.apply(item);
+			if (n == null || !n.toLowerCase(java.util.Locale.ROOT).contains(q))
+			{
+				continue;
+			}
+			if (profit == null)
+			{
+				profit = allTimeProfit(r, accts);
+			}
+			long held = 0;
+			for (String a : accts)
+			{
+				LedgerPosition p = snap.position(a, item);
+				if (p != null)
+				{
+					held += p.getOpenLots().stream().mapToLong(Ledger.OpenUnits::qty).sum();
+				}
+			}
+			hits.add(new SearchHit(item, n, true, held, profit.get(item)));
+		}
+		return hits.stream()
+			.sorted(Comparator.comparing((SearchHit h) -> !h.getName().toLowerCase(java.util.Locale.ROOT).startsWith(q))
+				.thenComparing(h -> h.getHeld() == 0)
+				.thenComparing(h -> h.getName().length()))
+			.limit(max).collect(Collectors.toList());
 	}
 
 	// ================================================================== SidebarActions
@@ -629,27 +1035,50 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			case MARK_GONE:
 			case SWAP:
 				return true;
+			case RESET_SESSION:
+			case HIDE_HISTORY:
+			case STAR:
+				return true;
 			default:
-				return host.v1Actions().supports(kind);
+				return false;
 		}
 	}
 
 	@Override
 	public ActionResult resetSession(AccountScope scope)
 	{
-		return host.v1Actions().resetSession(scope);
+		Runnable undo = host.resetSession(scope);
+		return undo == null ? ActionResult.failed("No session to reset") : ActionResult.done("New session started. Nothing was deleted", undo);
 	}
 
 	@Override
 	public ActionResult hideHistoryBefore(AccountScope scope, LocalDate day)
 	{
-		return host.v1Actions().hideHistoryBefore(scope, day);
+		List<String> ids = scope.isAll() ? directory.accounts().stream().map(AccountRef::getId).collect(Collectors.toList())
+			: Collections.singletonList(scope.getAccountId());
+		Map<String, Long> before = new HashMap<>();
+		Long ms = day == null ? null : day.atStartOfDay(host.zone()).toInstant().toEpochMilli();
+		for (String id : ids)
+		{
+			before.put(id, host.hiddenBefore(id));
+			host.setHiddenBefore(id, ms);
+		}
+		return ActionResult.done(day == null ? "Showing all history" : "Hiding history before " + UiFormat.day(day)
+			+ ". Nothing was deleted", () -> before.forEach(host::setHiddenBefore));
 	}
 
+	/** Stars are for every account (the scope doesn't matter): kept in the sidebar's state, not in the ledger. */
 	@Override
 	public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 	{
-		return host.v1Actions().setStarred(scope, itemId, itemName, starred);
+		boolean was = host.starred().contains(itemId);
+		if (was == starred)
+		{
+			return ActionResult.done(starred ? "Already starred" : "Not starred", null);
+		}
+		host.setStarred(itemId, starred);
+		String n = itemName == null ? "item" : itemName;
+		return ActionResult.done((starred ? "Starred " : "Unstarred ") + n, () -> host.setStarred(itemId, was));
 	}
 
 	/** {@code account:item:pool} → the open units, FIFO. */
@@ -1085,7 +1514,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			return s;
 		}
-		for (AccountRef a : host.v1Ledger().accounts())
+		for (AccountRef a : directory.accounts())
 		{
 			if (a.getId().equals(accountId))
 			{

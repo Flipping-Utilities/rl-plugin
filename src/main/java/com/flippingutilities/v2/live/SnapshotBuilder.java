@@ -182,6 +182,17 @@ public final class SnapshotBuilder
 
 	static SlotView slot(SlotInput si, MarketPrices m, ItemState item, Settings settings, long nowMs)
 	{
+		SaleResult soFar = item == null || si.getTradeId() == null ? null : item.getReplay().sales.get(si.getTradeId());
+		return slot(si, m, soFar, item == null ? null : item.getReplay().openLots, settings, nowMs);
+	}
+
+	/**
+	 * @param soFar what the slot's sell trade made so far (its matched part), or null when nothing of it is recorded
+	 * @param lots  the account's held lots of the item, oldest first, or null when it holds none it knows of
+	 */
+	static SlotView slot(SlotInput si, MarketPrices m, SaleResult soFar, List<OpenLotReplay.Lot> lots, Settings settings,
+		long nowMs)
+	{
 		SlotView.SlotViewBuilder b = SlotView.builder()
 			.index(si.getIndex())
 			.itemId(si.getItemId())
@@ -239,7 +250,6 @@ public final class SnapshotBuilder
 		else
 		{
 			long remaining = Math.max(0, si.getTotalQty() - si.getFilledQty());
-			SaleResult soFar = item == null || si.getTradeId() == null ? null : item.getReplay().sales.get(si.getTradeId());
 			long soFarProfit = 0;
 			boolean missing = false;
 			if (soFar != null)
@@ -252,7 +262,7 @@ public final class SnapshotBuilder
 				// the history doesn't have this trade (yet): value the filled part like the remaining part
 				remaining = si.getTotalQty();
 			}
-			Long remainingCost = item == null ? null : costOfFirst(item.getReplay().openLots, remaining);
+			Long remainingCost = lots == null ? null : costOfFirst(lots, remaining);
 			if (missing || remainingCost == null)
 			{
 				b.profitUnknownReason("missing buy");

@@ -5,7 +5,16 @@ import com.flippingutilities.v2.data.DataModel;
 import com.flippingutilities.v2.data.HistoryCsv;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.utilities.TimeRange;
+import com.flippingutilities.v2.settings.BuildInfo;
+import com.flippingutilities.v2.storage.export.CsvExporter;
+import com.flippingutilities.v2.ui.model.AccountRef;
+import java.io.IOException;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -14,16 +23,20 @@ import java.util.function.Supplier;
 import net.runelite.client.util.Filepath;
 
 /**
- * The Data screen over 2.0 (W9 × W3): the upgrade state and its optional review, the frozen 1.x file and the escape
- * hatch ("write my 2.0 trades into it"), per account. Everything else (CSV, backup, groups, rules, delete) is the 1.x
- * model's until those streams land; deleting an upgraded account is refused (its ledger would stay behind).
+ * The Data screen over 2.0: accounts from the runtime ({@link AccountDirectory}), the upgrade state and its optional
+ * review, the frozen 1.x file and the escape hatch ("write my 2.0 trades into it"), CSV from the journals
+ * ({@link V2Runtime#exportCsv}), backup and restore, and delete ({@link V2Runtime#deleteAccount}). Account groups and
+ * standing rules have no 2.0 screen yet ("not yet").
  * <p>
  * Off the EDT except {@link #accounts} and the status getters, which only read the runtime's status map.
  */
 public final class LedgerDataModel implements DataModel
 {
-	private final DataModel v1;
+	static final String NOT_RECORDED = "Only for an account 2.0 records";
+
 	private final Supplier<V2Runtime> runtimes;
+	private final AccountDirectory directory;
+	private final HistoryCsv csv = new Csv();
 	private final Function<String, CompletableFuture<Boolean>> review;
 	private final Consumer<String> openSetup;
 
@@ -31,11 +44,11 @@ public final class LedgerDataModel implements DataModel
 	 * @param review "Review…" for an account hash ({@link V2Runtime#review}: its numbers are computed in the background)
 	 * @param openSetup opens the setup window on an account hash (it shows progress until the numbers are ready)
 	 */
-	public LedgerDataModel(DataModel v1, Supplier<V2Runtime> runtimes, Function<String, CompletableFuture<Boolean>> review,
-		Consumer<String> openSetup)
+	public LedgerDataModel(Supplier<V2Runtime> runtimes, AccountDirectory directory,
+		Function<String, CompletableFuture<Boolean>> review, Consumer<String> openSetup)
 	{
-		this.v1 = v1;
 		this.runtimes = runtimes;
+		this.directory = directory;
 		this.review = review;
 		this.openSetup = openSetup;
 	}
@@ -54,7 +67,22 @@ public final class LedgerDataModel implements DataModel
 	@Override
 	public List<Account> accounts()
 	{
-		return v1.accounts();
+		List<Account> out = new ArrayList<>();
+		for (AccountRef a : directory.accounts())
+		{
+			out.add(new Account(a.getId(), a.getDisplayName(), a.getFormerNames(), a.isLoggedIn()));
+		}
+		return out;
+	}
+
+	private V2Runtime running()
+	{
+		V2Runtime r = runtimes.get();
+		if (r == null)
+		{
+			throw new IllegalStateException("2.0 isn't running");
+		}
+		return r;
 	}
 
 	@Override
@@ -63,7 +91,7 @@ public final class LedgerDataModel implements DataModel
 		MigrationStatus s = status(account);
 		if (s == null)
 		{
-			return v1.migration(account);
+			return new Migration(Migration.State.NOT_AVAILABLE, null, null, false);
 		}
 		String detail = s.isUpgraded() && s.getMode() != null && s.getV1File() != null
 			? "All time " + UiFormat.gp(s.getV1AllTime()) + " → " + UiFormat.gp(s.getV2AllTime()) : null;
@@ -108,7 +136,9 @@ public final class LedgerDataModel implements DataModel
 		MigrationStatus s = status(account);
 		if (s == null || !s.isUpgraded() || s.getAccountHash() == null)
 		{
-			return v1.v1File(account);
+			// not upgraded yet: its 1.x file is all there is
+			return new V1File(V1File.State.ONLY_STORE, s == null || s.getV1File() == null ? account.name + ".json" : s.getV1File(),
+				null, null);
 		}
 		long[] t = runtimes.get().v1Times(s.getAccountHash()).join();
 		Instant written = t == null || t[0] == 0 ? null : Instant.ofEpochMilli(t[0]);
@@ -164,43 +194,43 @@ public final class LedgerDataModel implements DataModel
 	@Override
 	public List<Group> groups()
 	{
-		return v1.groups();
+		return Collections.emptyList();
 	}
 
 	@Override
 	public GroupPreview previewGroupChange(Account account, String groupId)
 	{
-		return v1.previewGroupChange(account, groupId);
+		return new GroupPreview(false, "Account groups don't have a screen in 2.0 yet; nothing was changed");
 	}
 
 	@Override
 	public void applyGroupChange(Account account, String groupId)
 	{
-		v1.applyGroupChange(account, groupId);
+		throw new UnsupportedOperationException("Account groups don't have a screen in 2.0 yet");
 	}
 
 	@Override
 	public List<Rule> rules(Account account)
 	{
-		return v1.rules(account);
+		return Collections.emptyList();
 	}
 
 	@Override
 	public void turnOffRule(Account account, Rule rule)
 	{
-		v1.turnOffRule(account, rule);
+		throw new UnsupportedOperationException("Standing rules don't have a screen in 2.0 yet");
 	}
 
 	@Override
 	public HistoryCsv csv()
 	{
-		return v1.csv();
+		return csv;
 	}
 
 	@Override
 	public String backupUnavailableReason()
 	{
-		return v1.backupUnavailableReason();
+		return runtimes.get() == null ? "2.0 isn't running" : null;
 	}
 
 	/** The account's hash when it is upgraded and open here (backups are 2.0 journals), else null. */
@@ -213,7 +243,7 @@ public final class LedgerDataModel implements DataModel
 	@Override
 	public String backupUnavailableReason(Account account)
 	{
-		return account != null && upgradedHash(account) != null ? null : v1.backupUnavailableReason(account);
+		return account != null && upgradedHash(account) != null ? null : NOT_RECORDED;
 	}
 
 	@Override
@@ -222,8 +252,7 @@ public final class LedgerDataModel implements DataModel
 		String hash = upgradedHash(account);
 		if (hash == null)
 		{
-			v1.backup(account, file);
-			return;
+			throw new IllegalStateException(NOT_RECORDED);
 		}
 		runtimes.get().backupTo(hash, file).join();
 	}
@@ -234,7 +263,7 @@ public final class LedgerDataModel implements DataModel
 		String hash = upgradedHash(account);
 		if (hash == null)
 		{
-			return v1.restorePreview(account, file);
+			throw new IllegalStateException(NOT_RECORDED);
 		}
 		com.flippingutilities.v2.storage.export.BackupService.Summary s = V2Runtime.inspectBackup(file);
 		if (!s.accounts.contains(hash))
@@ -266,48 +295,175 @@ public final class LedgerDataModel implements DataModel
 		String hash = upgradedHash(account);
 		if (hash == null)
 		{
-			return v1.restore(account, file);
+			throw new IllegalStateException(NOT_RECORDED);
 		}
 		com.flippingutilities.v2.storage.export.BackupService.Summary s = runtimes.get().restoreFrom(hash, file).join();
 		return new RestoreReport(s.lines, 0, 0);
 	}
 
-	@Override
-	public void copyV1File(Account account, Filepath target) throws Exception
+	/** The 1.x file of an account (upgraded or not), or null when it has none. */
+	private String v1FileName(Account account)
 	{
-		v1.copyV1File(account, target);
+		MigrationStatus s = status(account);
+		return s == null ? null : s.getV1File();
 	}
 
 	@Override
+	public void copyV1File(Account account, Filepath target) throws Exception
+	{
+		String name = v1FileName(account);
+		Filepath source = name == null ? null : running().profile().gameRoot().joinSegment(name);
+		if (source == null || !source.exists())
+		{
+			throw new java.io.IOException(account.name + " has no 1.x file here");
+		}
+		source.copyTo(target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		if (target.size() != source.size())
+		{
+			throw new java.io.IOException("the copy of " + name + " is incomplete");
+		}
+	}
+
+	/** Every 1.x account file of the game folder, as 1.x wrote it (the corpus export reads them raw). */
+	@Override
 	public AnonymisedHistoryExport.Summary exportAnonymised(Filepath file) throws Exception
 	{
-		return v1.exportAnonymised(file);
+		Filepath root = running().profile().gameRoot();
+		List<AnonymisedHistoryExport.Source> sources = new ArrayList<>();
+		for (com.flippingutilities.v2.storage.v1.V1Files.Candidate c : com.flippingutilities.v2.storage.v1.V1Files.scan(running().profile()))
+		{
+			Filepath f = root.joinSegment(c.getFile());
+			sources.add(f::openBufferedReader);
+		}
+		try (java.io.BufferedWriter out = file.openBufferedWriter())
+		{
+			return AnonymisedHistoryExport.write(sources, BuildInfo.get().version(), System.currentTimeMillis(), out);
+		}
 	}
 
 	@Override
 	public String deleteBlockedReason(Account account)
 	{
-		MigrationStatus s = status(account);
-		if (s != null && s.isUpgraded())
+		V2Runtime r = runtimes.get();
+		if (r == null)
 		{
-			return "2.0 keeps this account's ledger; deleting an upgraded account comes with the 2.0 storage tools";
+			return "2.0 isn't running";
 		}
-		return v1.deleteBlockedReason(account);
+		if (account.loggedIn)
+		{
+			return "You can't delete the account you're logged in on";
+		}
+		MigrationStatus s = status(account);
+		if (s == null)
+		{
+			return "Nothing of this account is stored here";
+		}
+		if (s.getState() == MigrationStatus.State.RUNNING || s.getState() == MigrationStatus.State.QUEUED)
+		{
+			return "Its upgrade is running; try again once it is done";
+		}
+		return null;
+	}
+
+	@Override
+	public String deletableV1File(Account account)
+	{
+		MigrationStatus s = status(account);
+		// an account not upgraded yet only has its 1.x file: deleting it is deleting the account
+		return s != null && s.isUpgraded() ? s.getV1File() : null;
 	}
 
 	@Override
 	public void delete(Account account) throws Exception
 	{
-		if (deleteBlockedReason(account) != null)
+		delete(account, false);
+	}
+
+	@Override
+	public void delete(Account account, boolean alsoV1File) throws Exception
+	{
+		String why = deleteBlockedReason(account);
+		if (why != null)
 		{
-			throw new IllegalStateException(deleteBlockedReason(account));
+			throw new IllegalStateException(why);
 		}
-		v1.delete(account);
+		MigrationStatus s = status(account);
+		String id = s.isUpgraded() && s.getAccountHash() != null ? s.getAccountHash() : s.getV1File();
+		running().deleteAccount(id, alsoV1File).join();
 	}
 
 	@Override
 	public String buildLabel()
 	{
-		return v1.buildLabel();
+		return BuildInfo.get().toString();
+	}
+
+	/** CSV over the journals of the accounts 2.0 records (one header; rows of every account asked for). */
+	private final class Csv implements HistoryCsv
+	{
+		@Override
+		public String unavailableReason(Kind kind)
+		{
+			return runtimes.get() == null ? "2.0 isn't running" : null;
+		}
+
+		@Override
+		public int write(Kind kind, String account, TimeRange range, Writer out) throws IOException
+		{
+			V2Runtime r = running();
+			List<String> hashes = new ArrayList<>();
+			if (account == null)
+			{
+				for (AccountRef a : directory.accounts())
+				{
+					if (r.upgraded(a.getId()))
+					{
+						hashes.add(a.getId());
+					}
+				}
+			}
+			else
+			{
+				String hash = directory.hashOf(account);
+				if (hash == null || !r.upgraded(hash))
+				{
+					throw new IllegalStateException(NOT_RECORDED);
+				}
+				hashes.add(hash);
+			}
+			CsvExporter.Kind k = kind == Kind.FILLS ? CsvExporter.Kind.FILLS
+				: kind == Kind.TRANSACTIONS ? CsvExporter.Kind.TRANSACTIONS : CsvExporter.Kind.TRADES;
+			Long from = range == null || range.getFrom().equals(Instant.EPOCH) ? null : range.getFrom().toEpochMilli();
+			Long to = range == null || range.isOpenEnded() ? null : range.getTo().toEpochMilli();
+			int rows = 0;
+			boolean header = true;
+			for (String hash : hashes)
+			{
+				java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+				try
+				{
+					rows += r.exportCsv(hash, k, from, to, buf).join();
+				}
+				catch (java.util.concurrent.CompletionException e)
+				{
+					throw new IOException("couldn't export " + directory.displayName(hash), e.getCause());
+				}
+				String text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+				if (!header)
+				{
+					int nl = text.indexOf("\r\n");
+					text = nl < 0 ? "" : text.substring(nl + 2);
+				}
+				out.write(text);
+				header = false;
+			}
+			if (header)
+			{
+				// no account: the header alone
+
+				out.write(String.join(",", CsvExporter.columns(k)) + "\r\n");
+			}
+			return rows;
+		}
 	}
 }

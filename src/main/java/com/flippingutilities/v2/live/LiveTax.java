@@ -1,9 +1,9 @@
 package com.flippingutilities.v2.live;
 
-import com.flippingutilities.flips.GeTaxPolicy;
+import com.flippingutilities.v2.model.Tax;
 
 /**
- * Tax and break-even math for the live loop, all through the one tax function ({@link GeTaxPolicy#unitTax}, which
+ * Tax and break-even math for the live loop, all through the one tax function ({@link Tax#taxFor}, which
  * knows the exempt lists and the 2025-05-29 rate change).
  */
 public final class LiveTax
@@ -18,7 +18,7 @@ public final class LiveTax
 		{
 			return 0;
 		}
-		return GeTaxPolicy.unitTax(unitPrice, atMs, itemId);
+		return Tax.taxFor(itemId, unitPrice, atMs);
 	}
 
 	/** What the seller receives for one unit sold at {@code unitPrice}. */

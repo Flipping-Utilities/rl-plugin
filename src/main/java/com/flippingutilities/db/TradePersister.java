@@ -27,6 +27,7 @@
 package com.flippingutilities.db;
 
 import com.flippingutilities.v2.storage.AtomicFiles;
+import com.flippingutilities.v2.storage.SpecialFiles;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.uiutilities.TimeFormatters;
@@ -165,8 +166,7 @@ public class TradePersister
 			while (iterator.hasNext()) {
 				Filepath file = iterator.next();
 				String name = file.getFileName();
-				if (!file.isFile() || name.equals("accountwide.json") || !name.endsWith(".json")
-					|| name.endsWith(".backup.json") || name.endsWith(".special.json")) {
+				if (!file.isFile() || !SpecialFiles.looksLikeAccount(name)) {
 					continue;
 				}
 				String displayName = name.substring(0, name.length() - ".json".length());
@@ -247,25 +247,14 @@ public class TradePersister
 	}
 
 	/**
-	 * Reads a small json file of this directory (such as the osrs.cloud session or sync cursor).
+	 * Reads a small json file of this directory (such as the osrs.cloud session or sync cursor). Delegates to
+	 * {@link SpecialFiles#read}, where 2.0 code reads them.
 	 *
-	 * @param name file name without ".json"
+	 * @param name file name without ".json", ending in ".special"
 	 * @return the parsed value, or null if the file doesn't exist or can't be read
 	 */
 	public <T> T readSpecial(String name, Class<T> type) {
-		try {
-			Filepath file = directory.joinSegment(name + ".json");
-			if (!file.exists()) {
-				return null;
-			}
-			try (BufferedReader reader = file.openBufferedReader()) {
-				return gson.fromJson(reader, type);
-			}
-		}
-		catch (Exception e) {
-			log.warn("couldn't read {}", name, e);
-			return null;
-		}
+		return SpecialFiles.read(directory, name, type, gson);
 	}
 
 	/**

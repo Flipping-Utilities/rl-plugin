@@ -72,7 +72,7 @@ final class UnresolvedWiring
 				@Override
 				public com.flippingutilities.v2.recipes.RecipeCatalog catalog()
 				{
-					return plugin.getRecipeHandler().getCatalog();
+					return plugin.getRecipeService().catalog();
 				}
 
 				@Override

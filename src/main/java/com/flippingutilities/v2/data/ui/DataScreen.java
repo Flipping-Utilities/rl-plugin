@@ -798,20 +798,30 @@ public class DataScreen extends JPanel
 	{
 		Account account = selected;
 		String[] options = {"Export first…", "Delete", "Cancel"};
-		int choice = JOptionPane.showOptionDialog(this,
-			"Delete " + account.name + "'s history from this computer?\nThis can't be undone. Export it first to keep a copy.",
+		String v1File = model.deletableV1File(account);
+		javax.swing.JCheckBox alsoV1 = v1File == null ? null
+			: new javax.swing.JCheckBox("Also delete its 1.x file (" + v1File + ")", false);
+		Object message = "Delete " + account.name + "'s history from this computer?\nThis can't be undone. Export it first to keep a copy.";
+		if (alsoV1 != null)
+		{
+			alsoV1.setToolTipText("Unticked, the 1.x file stays for a 1.x client, and 2.0 doesn't set the account up from it again");
+			alsoV1.getAccessibleContext().setAccessibleDescription(alsoV1.getToolTipText());
+			message = new Object[]{message, alsoV1};
+		}
+		int choice = JOptionPane.showOptionDialog(this, message,
 			"Delete account", JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[0]);
+		boolean withV1 = alsoV1 != null && alsoV1.isSelected();
 		if (choice == 1)
 		{
-			run(() -> model.delete(account), "Deleted " + account.name + ".", true);
+			run(() -> model.delete(account, withV1), "Deleted " + account.name + ".", true);
 		}
 		else if (choice == 0)
 		{
-			exportThenDelete(account);
+			exportThenDelete(account, withV1);
 		}
 	}
 
-	private void exportThenDelete(Account account)
+	private void exportThenDelete(Account account, boolean withV1)
 	{
 		// a copy that restores everything (review M14): the 2.0 backup, or the 1.x file itself (a CSV can't be restored)
 		boolean backup = model.backupUnavailableReason(account) == null;
@@ -831,7 +841,7 @@ public class DataScreen extends JPanel
 			{
 				model.copyV1File(account, file);
 			}
-			model.delete(account);
+			model.delete(account, withV1);
 		}, "Saved " + file.getFileName() + ", then deleted " + account.name + ".", true);
 	}
 

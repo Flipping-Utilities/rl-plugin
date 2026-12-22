@@ -5,31 +5,36 @@ import com.flippingutilities.itemview.MarketSourceSelector;
 import com.flippingutilities.itemview.PapiMarketSource;
 import com.flippingutilities.itemview.RuneLiteItemCatalog;
 import com.flippingutilities.itemview.WikiMarketSource;
-import com.flippingutilities.model.AccountData;
 import com.flippingutilities.ui.itemview.ItemIcons;
 import com.flippingutilities.ui.login.LoginPanel;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
-import com.flippingutilities.v2.data.V1DataModel;
 import com.flippingutilities.v2.data.ui.DataScreen;
-import com.flippingutilities.v2.live.LiveSnapshot;
+import com.flippingutilities.v2.live.LiveSnapshotProvider;
+import com.flippingutilities.v2.runtime.AccountDirectory;
+import com.flippingutilities.v2.runtime.ItemNames;
+import com.flippingutilities.v2.storage.v1.V1Favourites;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.ui.SidebarController;
 import com.flippingutilities.v2.ui.SidebarHost;
 import com.flippingutilities.v2.ui.SidebarPanel;
 import com.flippingutilities.v2.ui.SidebarSources;
 import com.flippingutilities.v2.ui.SidebarViewState;
-import com.flippingutilities.v2.ui.v1.V1SidebarSource;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.runtime.LedgerDataModel;
+import com.flippingutilities.v2.recipes.RecipeEditor;
+import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.flippingutilities.v2.runtime.LedgerSidebarSource;
+import com.flippingutilities.v2.settings.ProfileOfferSetup;
+import com.flippingutilities.v2.ui.model.RecipeEditorSource;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.ui.MigrationWizard;
 import java.awt.Dimension;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,9 +46,10 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.ui.PluginPanel;
 
 /**
- * Builds the 2.0 sidebar for the plugin: the v1 adapter + W11 snapshot as sources, the item catalog and prices
- * (wiki by default, papi when logged in to osrs.cloud), and the plugin-side host (profile, settings, classic
- * switch). Kept out of {@link FlippingPlugin} so its wiring stays a few lines.
+ * Builds the 2.0 sidebar for the plugin: the ledger ({@link LedgerSidebarSource}) and the live snapshot as sources,
+ * accounts from the runtime ({@link AccountDirectory}), the item catalog, names and prices (wiki by default, papi when
+ * logged in to osrs.cloud), and the plugin-side host (profile, settings, classic switch). Kept out of
+ * {@link FlippingPlugin} so its wiring stays a few lines.
  */
 @Slf4j
 final class SidebarV2
@@ -62,9 +68,16 @@ final class SidebarV2
 	private DataScreen dataScreen;
 	private JDialog migrationModal;
 	private MigrationWizard wizard;
-	/** Item names from the loaded 1.x histories (the item manager's compositions need the client thread). */
-	private final Map<Integer, String> names = new java.util.concurrent.ConcurrentHashMap<>();
-	private volatile long namesBuiltAt;
+	/** Item names: the tradeable items list, and the client thread for the rest. */
+	private final ItemNames names;
+	private final AccountDirectory directory;
+	/** The live snapshot the Trade tab reads (the live loop's, until WP2's provider replaces it). */
+	private final LiveSnapshotProvider live;
+	/** Other accounts' saved session starts (session.json), dropped when the logged-in account changes. */
+	private final Map<String, Long> savedSessionStarts = new java.util.concurrent.ConcurrentHashMap<>();
+	private volatile String sessionsLoggedIn;
+	/** The GE history tab's entries, for the untracked trades screen. */
+	private final GeHistoryImporter geImport;
 
 	SidebarV2(FlippingPlugin plugin, ConfigManager configManager, LoginPanel loginPanel)
 	{
@@ -85,7 +98,16 @@ final class SidebarV2
 		});
 		this.state = SidebarViewState.fromJson(plugin.gson, plugin.getConfig().sidebarState());
 
-		V1SidebarSource v1 = new V1SidebarSource(new V1Host(), System::currentTimeMillis);
+		this.names = new ItemNames(this::tradeableNames, r -> plugin.getClientThread().invokeLater(r), id ->
+		{
+			net.runelite.api.ItemComposition c = plugin.getItemManager().getItemComposition(id);
+			return c == null ? null : c.getName();
+		});
+		this.directory = new AccountDirectory(this::runtime);
+		this.geImport = new GeHistoryImporter(this::runtime, names);
+		// WP2's LedgerLiveProvider (the ledger and the GE tracker, keyed by account hash), through the live loop so a
+		// game switch's new provider is followed
+		this.live = plugin.getLiveLoop().snapshots();
 		Function<Integer, MarketQuote> liveQuotes = id ->
 		{
 			MarketPrices m = plugin.getLiveLoop().snapshot().market(id);
@@ -102,31 +124,24 @@ final class SidebarV2
 			plugin::getCurrentWikiDataSource, wiki,
 			base -> new PapiMarketSource(plugin.getHttpClient(), plugin.gson, base, Clock.systemUTC(), liveQuotes));
 
-		LedgerSidebarSource ledger = new LedgerSidebarSource(this::runtime, new LedgerHost(v1), this::itemName);
-		unresolved = new UnresolvedWiring(UnresolvedWiring.Deps.of(plugin, configManager), this::itemName, id ->
-		{
-			for (com.flippingutilities.v2.ui.model.AccountRef a : v1.accounts())
-			{
-				if (a.getId().equals(id))
-				{
-					return a.getDisplayName();
-				}
-			}
-			return id;
-		}, ledger::sessionStartMs, s -> s.isAll() ? null : state.getHiddenBefore().get(s.getAccountId()));
+		LedgerSidebarSource ledger = new LedgerSidebarSource(this::runtime, new LedgerHost(), live, directory, names);
+		unresolved = new UnresolvedWiring(UnresolvedWiring.Deps.of(plugin, configManager), names::apply, directory::displayName,
+			ledger::sessionStartMs, s -> s.isAll() ? null : state.getHiddenBefore().get(s.getAccountId()));
 		SidebarSources sources = SidebarSources.builder()
-			.live(v1).ledger(unresolved.ledger(ledger)).actions(unresolved.actions(ledger)).migration(ledger)
+			.live(ledger).ledger(unresolved.ledger(ledger)).actions(unresolved.actions(ledger)).migration(ledger)
 			.unresolved(unresolved.source())
+			.offerSetup(new ProfileOfferSetup(plugin::getProfileOptions))
+			.recipes(plugin.getRecipeService() == null ? RecipeEditorSource.NONE : new RecipeEditor(plugin.getRecipeService(), names))
+			.geImport(geImport)
 			.catalog(new RuneLiteItemCatalog(plugin.getItemManager()))
 			.market(market)
 			.icons(ItemIcons.of(plugin.getItemManager()))
-			.version(() ->
-			{
-				V2Runtime r = runtime();
-				return (v1.version() * 31 + (r == null ? 0 : r.version())) * 31 + unresolved.version();
-			})
+			.version(() -> ledger.version() * 31 + unresolved.version())
 			.build();
 		plugin.v2().addListener(unresolved::runtimeChanged);
+		// the 1.x favourites become stars once (the first time 2.0 runs with this sidebar state)
+		plugin.v2().addListener(this::seedStars);
+		seedStars(runtime());
 		if (plugin.getRecipeCatalogService() != null)
 		{
 			plugin.getRecipeCatalogService().addListener(c -> unresolved.recipesChanged());
@@ -145,27 +160,54 @@ final class SidebarV2
 
 	private String itemName(int itemId)
 	{
-		String n = names.get(itemId);
-		if (n == null && System.currentTimeMillis() - namesBuiltAt > 10_000)
+		return names.apply(itemId);
+	}
+
+	/** Every tradeable item's name (RuneLite's price list: any thread). */
+	private Map<Integer, String> tradeableNames()
+	{
+		Map<Integer, String> out = new java.util.HashMap<>();
+		for (net.runelite.http.api.item.ItemPrice p : plugin.getItemManager().search(""))
 		{
-			namesBuiltAt = System.currentTimeMillis();
-			DataHandler data = plugin.getDataHandler();
-			if (data != null)
-			{
-				for (AccountData a : new java.util.ArrayList<>(data.viewAllAccountData()))
-				{
-					for (com.flippingutilities.model.FlippingItem item : new java.util.ArrayList<>(a.getTrades()))
-					{
-						if (item.getItemName() != null && !item.getItemName().isEmpty())
-						{
-							names.putIfAbsent(item.getItemId(), item.getItemName());
-						}
-					}
-				}
-			}
-			n = names.get(itemId);
+			out.put(p.getId(), p.getName());
 		}
-		return n;
+		return out;
+	}
+
+	/** Copies the 1.x favourites into the stars, once (sidebar worker: it reads every 1.x file). */
+	private void seedStars(V2Runtime r)
+	{
+		if (r == null || state.isStarsSeeded())
+		{
+			return;
+		}
+		worker.execute(() ->
+		{
+			// null: the 1.x files couldn't be listed or read; tried again at the next start
+			if (state.seedStars(V1Favourites.read(r.profile().gameRoot())))
+			{
+				log.info("{} 1.x favourites are stars now", state.getStarred().size());
+				save(state);
+			}
+		});
+	}
+
+	/** The starred items the GE search lists under {@code code} (any thread: the client thread's GE search). */
+	java.util.Set<Integer> starredWithCode(String code)
+	{
+		return state.starredWithCode(code);
+	}
+
+	/**
+	 * The in-game GE history opened (client thread): its entries go to the untracked trades screen, which opens.
+	 *
+	 * @param accountName the logged-in account's display name
+	 */
+	void showGeHistory(String accountName, List<GeHistoryImporter.Entry> entries)
+	{
+		V2Runtime r = runtime();
+		geImport.captured(r == null ? null : r.loggedIn(), accountName, entries);
+		SwingUtilities.invokeLater(panel::openGeImport);
 	}
 
 	PluginPanel panel()
@@ -197,44 +239,9 @@ final class SidebarV2
 		worker.execute(() -> configManager.setConfiguration(FlippingPlugin.CONFIG_GROUP, "sidebarState", json));
 	}
 
-	/** v1 data + W11 snapshot for the adapter. */
-	private final class V1Host implements V1SidebarSource.Host
+	/** What the ledger-backed source needs from the plugin: the sidebar state (stars, hidden history) and sessions. */
+	private final class LedgerHost implements LedgerSidebarSource.Host
 	{
-		@Override
-		public Map<String, AccountData> accounts()
-		{
-			DataHandler data = plugin.getDataHandler();
-			return data == null ? Collections.emptyMap() : data.accountsForSync();
-		}
-
-		@Override
-		public String loggedInAccount()
-		{
-			return plugin.getCurrentlyLoggedInAccount();
-		}
-
-		@Override
-		public LiveSnapshot live()
-		{
-			return plugin.getLiveLoop().snapshot();
-		}
-
-		@Override
-		public long idleMs()
-		{
-			return plugin.getLiveLoop().idleMs();
-		}
-
-		@Override
-		public void markChanged(String displayName)
-		{
-			DataHandler data = plugin.getDataHandler();
-			if (data != null)
-			{
-				data.markDataAsHavingChanged(displayName);
-			}
-		}
-
 		@Override
 		public Long hiddenBefore(String accountId)
 		{
@@ -256,53 +263,6 @@ final class SidebarV2
 		}
 
 		@Override
-		public String game()
-		{
-			return null;
-		}
-
-		@Override
-		public ZoneId zone()
-		{
-			return ZoneId.systemDefault();
-		}
-	}
-
-	/** What the ledger-backed source needs from the plugin (the 1.x adapter serves accounts still on 1.x). */
-	private final class LedgerHost implements LedgerSidebarSource.Host
-	{
-		private final V1SidebarSource v1;
-
-		LedgerHost(V1SidebarSource v1)
-		{
-			this.v1 = v1;
-		}
-
-		@Override
-		public com.flippingutilities.v2.ui.model.LedgerSource v1Ledger()
-		{
-			return v1;
-		}
-
-		@Override
-		public com.flippingutilities.v2.ui.model.SidebarActions v1Actions()
-		{
-			return v1;
-		}
-
-		@Override
-		public LiveSnapshot live()
-		{
-			return plugin.getLiveLoop().snapshot();
-		}
-
-		@Override
-		public Long hiddenBefore(String accountId)
-		{
-			return state.getHiddenBefore().get(accountId);
-		}
-
-		@Override
 		public ZoneId zone()
 		{
 			return ZoneId.systemDefault();
@@ -312,6 +272,119 @@ final class SidebarV2
 		public boolean whatsNewSeen()
 		{
 			return SidebarViewState.WHATS_NEW_VERSION.equals(state.getWhatsNewSeen());
+		}
+
+		@Override
+		public long idleMs()
+		{
+			return plugin.getLiveLoop().idleMs();
+		}
+
+		@Override
+		public java.util.Set<Integer> starred()
+		{
+			return state.getStarred();
+		}
+
+		@Override
+		public void setStarred(int itemId, boolean starred)
+		{
+			state.star(itemId, starred);
+			save(state);
+		}
+
+		/**
+		 * The logged-in account's session is the GE tracker's (session.json), the one the HUD shows: the sidebar reads
+		 * it from the live snapshot. Another account's is the start its session.json keeps (read once per login
+		 * change; it only changes while that account plays).
+		 */
+		@Override
+		public Long sessionStartMs(String accountId)
+		{
+			V2Runtime r = runtime();
+			if (r == null || accountId == null || accountId.equals(r.loggedIn()))
+			{
+				return null;
+			}
+			String loggedIn = r.loggedIn();
+			if (!java.util.Objects.equals(loggedIn, sessionsLoggedIn))
+			{
+				savedSessionStarts.clear();
+				sessionsLoggedIn = loggedIn;
+			}
+			return savedSessionStarts.computeIfAbsent(accountId, id ->
+			{
+				Long start = r.loadSession(id).join().getSessionStart();
+				return start == null ? 0L : start;
+			});
+		}
+
+		/**
+		 * "Reset session": the logged-in account's GE tracker starts a new session (client thread, waited for here on
+		 * the sidebar worker); undo puts the previous start and counted time back while it is still logged in. Other
+		 * accounts' sessions are theirs to reset when they play (session.json is written by the playing client).
+		 */
+		@Override
+		public Runnable resetSession(com.flippingutilities.v2.ui.model.AccountScope scope)
+		{
+			V2Runtime r = runtime();
+			V2Integration v2 = plugin.v2();
+			String loggedIn = r == null ? null : r.loggedIn();
+			if (v2 == null || loggedIn == null || !scope.covers(loggedIn))
+			{
+				return null;
+			}
+			V2Integration.SessionUndo before = onClientThread(v2::resetSession);
+			if (before == null)
+			{
+				return null;
+			}
+			return sessionUndo(() -> onClientThread(() -> v2.restoreSession(before)));
+		}
+	}
+
+	/**
+	 * The undo of a session reset: {@code restore} answers whether the previous session was put back. After a logout or
+	 * another account's login there is nothing to put it back on: it fails, so the toast never says "Undone".
+	 */
+	static Runnable sessionUndo(java.util.function.Supplier<Boolean> restore)
+	{
+		return () ->
+		{
+			if (!Boolean.TRUE.equals(restore.get()))
+			{
+				throw new IllegalStateException("Log in on that account to undo");
+			}
+		};
+	}
+
+	/** Runs {@code work} on the client thread and waits for it (sidebar worker only; never the EDT). */
+	private <T> T onClientThread(java.util.function.Supplier<T> work)
+	{
+		java.util.concurrent.CompletableFuture<T> f = new java.util.concurrent.CompletableFuture<>();
+		plugin.getClientThread().invoke(() ->
+		{
+			try
+			{
+				f.complete(work.get());
+			}
+			catch (RuntimeException e)
+			{
+				f.completeExceptionally(e);
+			}
+		});
+		try
+		{
+			return f.get(5, java.util.concurrent.TimeUnit.SECONDS);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("interrupted", e);
+		}
+		catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e)
+		{
+			throw new IllegalStateException("the game didn't answer", e);
 		}
 	}
 
@@ -405,7 +478,7 @@ final class SidebarV2
 			{
 				// backup, restore, confirm, review and the 1.x copy wait on the ledger (join): they run on the sidebar's own worker,
 				// never on RuneLite's scheduler, which every plugin shares
-				dataScreen = new DataScreen(new LedgerDataModel(new V1DataModel(plugin), SidebarV2.this::runtime,
+				dataScreen = new DataScreen(new LedgerDataModel(SidebarV2.this::runtime, directory,
 					hash -> runtime() == null ? java.util.concurrent.CompletableFuture.completedFuture(false) : runtime().review(hash),
 					hash -> SwingUtilities.invokeLater(() -> openMigration(hash))), worker, null);
 				dataScreen.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 17, 640));

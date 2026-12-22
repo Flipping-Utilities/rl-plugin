@@ -16,15 +16,36 @@ public class AccountRef
 	String displayName;
 	List<String> formerNames;
 	boolean loggedIn;
+	/** A line about the account's state, e.g. "Sets up at its next login", or null. Shown in the tooltip. */
+	String note;
+
+	public AccountRef(String id, String displayName, List<String> formerNames, boolean loggedIn, String note)
+	{
+		this.id = id;
+		this.displayName = displayName;
+		this.formerNames = formerNames;
+		this.loggedIn = loggedIn;
+		this.note = note;
+	}
+
+	public AccountRef(String id, String displayName, List<String> formerNames, boolean loggedIn)
+	{
+		this(id, displayName, formerNames, loggedIn, null);
+	}
 
 	public static AccountRef of(String id, String displayName)
 	{
 		return new AccountRef(id, displayName, Collections.emptyList(), false);
 	}
 
-	/** "Previously: A, B", or null without former names. */
+	/** "Previously: A, B" and the note, or null without either. */
 	public String tooltip()
 	{
-		return formerNames == null || formerNames.isEmpty() ? null : "Previously: " + String.join(", ", formerNames);
+		String former = formerNames == null || formerNames.isEmpty() ? null : "Previously: " + String.join(", ", formerNames);
+		if (note == null)
+		{
+			return former;
+		}
+		return former == null ? note : former + ". " + note;
 	}
 }

@@ -22,8 +22,8 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 /**
- * The 1.x saves (WP1: the accountwide file only; account files are never written): copied on the client thread,
- * written on the plugin's IO thread, retried after a failure.
+ * The 1.x saves (the accountwide file only; account files are never written): what the classic UI changed is merged into
+ * the profile options on the client thread, which write it on the plugin's IO thread and retry after a failure.
  */
 public class DataHandlerSaveTest
 {
@@ -38,6 +38,7 @@ public class DataHandlerSaveTest
 	{
 		dir = Files.createTempDirectory("v1-saves-");
 		plugin = new FlippingPlugin();
+		plugin.gson = RuneLiteAPI.GSON;
 		plugin.tradePersister = new TradePersister(RuneLiteAPI.GSON, Filepath.Unchecked.getRooted(dir));
 		data = new DataHandler(plugin);
 		Map<String, AccountData> accounts = new HashMap<>();
@@ -48,11 +49,11 @@ public class DataHandlerSaveTest
 		alt.getTrades().add(new FlippingItem(11802, "Armadyl godsword", 8, "Alt"));
 		accounts.put("Alt", alt);
 		set(data, "accountSpecificData", accounts);
-		wide = new AccountWideData();
-		wide.setDefaults();
-		set(data, "accountWideData", wide);
 		io = new PluginIo();
 		set(plugin, "io", io);
+		data.installAccountWideData(data.readAccountWideData(plugin.tradePersister));
+		wide = data.viewAccountWideData();
+		data.storeData();
 	}
 
 	@After
@@ -104,11 +105,13 @@ public class DataHandlerSaveTest
 	{
 		// a directory where the file should go makes the replace fail
 		Path blocker = dir.resolve("accountwide.json");
+		Files.delete(blocker);
 		Files.createDirectories(blocker);
 		Files.write(blocker.resolve("keep"), new byte[]{1});
 
-		data.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
+		data.getAccountWideData().setEnhancedSlots(false);
 		data.storeData();
+		drainIo();
 		assertFalse("no temporary file stays behind", anyTmp());
 
 		Files.delete(blocker.resolve("keep"));
@@ -118,16 +121,21 @@ public class DataHandlerSaveTest
 	}
 
 	@Test
-	public void ownWritesAreRecognisedOnce() throws Exception
+	public void ownSavesAreNotReloadedButAnotherClientsAre() throws Exception
 	{
-		data.markDataAsHavingChanged("Main");
-		data.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
+		data.getAccountWideData().setEnhancedSlots(false);
 		data.storeData();
-
-		assertTrue(data.wasWrittenByThisClient("accountwide"));
-		assertFalse("once", data.wasWrittenByThisClient("accountwide"));
+		assertFalse("its own save changes nothing", data.profileOptions().reloadIfChanged());
 		assertFalse("an account file isn't written, so it isn't this client's write", data.wasWrittenByThisClient("Main"));
-		assertFalse("another client's write", data.wasWrittenByThisClient("Other"));
+
+		// another client turns the setting back on (and adds a field this version doesn't know)
+		Thread.sleep(20);
+		String other = file("accountwide").replace("\"enhancedSlots\":false", "\"enhancedSlots\":true")
+			.replace("\"enhancedSlots\"", "\"fromTheFuture\":1,\"enhancedSlots\"");
+		Files.write(dir.resolve("accountwide.json"), other.getBytes(StandardCharsets.UTF_8));
+		data.reloadAccountWideData();
+		assertTrue("another client's save is taken in", data.profileOptions().<Boolean>get("enhancedSlots", Boolean.class));
+		assertNotNull(data.profileOptions().raw("fromTheFuture"));
 	}
 
 	@Test
@@ -145,6 +153,14 @@ public class DataHandlerSaveTest
 		catch (UnsupportedOperationException expected)
 		{
 		}
+	}
+
+	/** Waits for what the IO thread has queued (one thread: a task submitted now runs after them). */
+	private void drainIo() throws InterruptedException
+	{
+		CountDownLatch done = new CountDownLatch(1);
+		io.submit("drain", done::countDown);
+		assertTrue(done.await(20, TimeUnit.SECONDS));
 	}
 
 	/** Holds the IO thread until the returned latch is released. */

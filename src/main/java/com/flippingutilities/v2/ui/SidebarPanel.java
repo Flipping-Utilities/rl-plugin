@@ -11,8 +11,11 @@ import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Toast;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
+import com.flippingutilities.v2.ui.geimport.GeImportScreen;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.ActionResult;
+import com.flippingutilities.v2.ui.offer.OfferSetupScreen;
+import com.flippingutilities.v2.ui.recipes.CustomRecipesScreen;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
@@ -66,6 +69,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 	static final String SWAP = "swap";
 	static final String ABOUT = "about";
 	static final String SEARCH = "search";
+	static final String OFFER_SETUP = "offerSetup";
+	static final String CUSTOM_RECIPES = "customRecipes";
+	static final String GE_IMPORT = "geImport";
 	private static final int MINUTE_TICKS = 60;
 
 	private final SidebarController ctl;
@@ -138,6 +144,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 		swap = add(SWAP, new SwapScreen(ctl, this));
 		about = add(ABOUT, new AboutScreen(ctl, this, this.host));
 		search = add(SEARCH, new SearchScreen(ctl, this));
+		add(OFFER_SETUP, new OfferSetupScreen(ctl, this));
+		add(CUSTOM_RECIPES, new CustomRecipesScreen(ctl, this));
+		add(GE_IMPORT, new GeImportScreen(ctl, this));
 
 		// Header: account row, search (or the GE chip), tabs.
 		Stack header = new Stack(Theme.GAP, Theme.BG);
@@ -494,6 +503,24 @@ public class SidebarPanel extends PluginPanel implements Nav
 	public void openAbout()
 	{
 		push(new Entry(ABOUT, 0, null, null));
+	}
+
+	@Override
+	public void openOfferSetup()
+	{
+		push(new Entry(OFFER_SETUP, 0, null, null));
+	}
+
+	@Override
+	public void openCustomRecipes()
+	{
+		push(new Entry(CUSTOM_RECIPES, 0, null, null));
+	}
+
+	@Override
+	public void openGeImport()
+	{
+		push(new Entry(GE_IMPORT, 0, null, null));
 	}
 
 	@Override

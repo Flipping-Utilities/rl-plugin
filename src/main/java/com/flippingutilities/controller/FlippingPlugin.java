@@ -71,6 +71,7 @@ import com.flippingutilities.v2.selfcheck.StorageCounters;
 import com.flippingutilities.v2.settings.BuildInfo;
 import com.flippingutilities.v2.data.GeHistoryDedup;
 import com.flippingutilities.v2.data.GeHistoryImport;
+import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.flippingutilities.v2.settings.ConfigMigration;
 import com.flippingutilities.v2.settings.OsrsCloudHosts;
 import com.flippingutilities.osrscloud.OsrsCloudSession;
@@ -91,6 +92,8 @@ import net.runelite.client.util.Filepath;
 import com.flippingutilities.v2.privacy.OsrsCloudAccess;
 import com.flippingutilities.v2.recipes.RecipeCatalog;
 import com.flippingutilities.v2.recipes.RecipeCatalogService;
+import com.flippingutilities.v2.recipes.RecipeService;
+import com.flippingutilities.v2.settings.ProfileOptions;
 import net.runelite.client.game.ItemStats;
 import okhttp3.*;
 
@@ -291,6 +294,9 @@ public class FlippingPlugin extends Plugin {
     private volatile WikiDataSource currentWikiDataSource = WikiDataSource.REGULAR;
     @Getter
     private RecipeHandler recipeHandler;
+    /** 2.0's recipes: the catalog in use and the custom recipes (saved in the profile options). */
+    @Getter
+    private RecipeService recipeService;
     /** The recipe catalog in use: compiled-in, or a newer one downloaded from GitHub (Flipping-Utilities/osrs-datasets). */
     @Getter
     private RecipeCatalogService recipeCatalogService;
@@ -335,9 +341,10 @@ public class FlippingPlugin extends Plugin {
             recipeCatalogService = null;
             catalog = RecipeCatalog.empty();
         }
-        recipeHandler = new RecipeHandler(catalog);
+        recipeService = new RecipeService(catalog, gson);
+        recipeHandler = new RecipeHandler(recipeService);
         if (recipeCatalogService != null) {
-            recipeCatalogService.addListener(recipeHandler::setCatalog);
+            recipeCatalogService.addListener(recipeService::setCatalog);
         }
         flippingItemHandler = new FlippingItemHandler(this);
 
@@ -998,7 +1005,24 @@ public class FlippingPlugin extends Plugin {
      */
     @Subscribe
     public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged offerChangedEvent) {
+        //2.0's GE tracker records the offers and feeds the live surfaces; the 1.x pipeline keeps its in-memory copy
+        //for the classic panels and sync v1
+        if (v2 != null) {
+            v2.onOfferChanged(offerChangedEvent);
+        }
         newOfferEventPipelineHandler.onGrandExchangeOfferChanged(offerChangedEvent);
+    }
+
+    @Subscribe
+    public void onGameTick(GameTick gameTick) {
+        if (v2 != null) {
+            v2.onGameTick();
+        }
+    }
+
+    /** The logged-in account's GE tracker (slots, limit windows, session), or null. Client thread. */
+    public com.flippingutilities.v2.live.GeOfferTracker geTracker() {
+        return v2 == null ? null : v2.tracker();
     }
 
     public List<FlippingItem> getItemsForCurrentView() {
@@ -1126,14 +1150,9 @@ public class FlippingPlugin extends Plugin {
         int updateSession = session;
 
         if (fileName.equals("accountwide.json")) {
-            current.scheduler().schedule(Safely.safely("reloading accountwide data after a directory update", () -> {
-                DataHandler.AccountWideRead read = data.readAccountWideData(persister);
-                clientThread.invokeLater(() -> {
-                    if (session == updateSession && dataHandler == data && tradePersister == persister) {
-                        Safely.run("reloading accountwide data", () -> data.installAccountWideData(read));
-                    }
-                });
-            }), 1000, TimeUnit.MILLISECONDS);
+            //another client saved the profile options: taken in (this client's own saves change nothing)
+            current.scheduler().schedule(Safely.safely("reloading the profile options after a directory update",
+                data::reloadAccountWideData), 1000, TimeUnit.MILLISECONDS);
             return;
         }
 
@@ -1398,6 +1417,12 @@ public class FlippingPlugin extends Plugin {
         clientThread.invokeLater(() -> {
             Widget[] geHistoryTabWidgets = client.getWidget(InterfaceID.GeHistory.LIST).getDynamicChildren();
             List<OfferEvent> offerEvents = GeHistoryTabExtractor.convertWidgetsToOfferEvents(geHistoryTabWidgets);
+            if (!classicUiActive() && sidebarV2 != null) {
+                //2.0 sidebar: its untracked trades screen (writes through the ledger), not the 1.x panel
+                sidebarV2.showGeHistory(getCurrentlyLoggedInAccount(), offerEvents.stream()
+                        .map(GeHistoryImporter::entryOf).collect(Collectors.toList()));
+                return;
+            }
             List<List<OfferEvent>> matchingOffers = new ArrayList<>();
             offerEvents.forEach(o -> {
                 o.setItemName(itemManager.getItemComposition(o.getItemId()).getName());
@@ -1749,26 +1774,41 @@ public class FlippingPlugin extends Plugin {
         }
     }
 
+    /** The profile options (accountwide.json) of the loaded history folder, or null before it is loaded. */
+    public ProfileOptions getProfileOptions() {
+        DataHandler data = dataHandler;
+        return data == null ? null : data.profileOptions();
+    }
+
+    /** A history folder's profile options were loaded (startup or a switch): 2.0's recipes read theirs. Client thread. */
+    void onProfileOptionsLoaded(ProfileOptions options) {
+        if (recipeService != null) {
+            recipeService.load(options);
+        }
+        if (liveLoop != null) {
+            //the live loop's offer setup options (hotkeys, chips) are the profile's
+            liveLoop.setOptions(options);
+        }
+    }
+
     public boolean shouldEnhanceSlots() {
         AccountWideData accountWideData = dataHandler.viewAccountWideData();
         return accountWideData != null && accountWideData.isEnhancedSlots();
     }
 
+    /** The starred items listed under a GE search code (the 2.0 sidebar's stars); a seam for tests. */
+    java.util.function.Function<String, Set<Integer>> starsByCode =
+            code -> sidebarV2 == null ? Collections.emptySet() : sidebarV2.starredWithCode(code);
+
     @Subscribe
     public void onGrandExchangeSearched(GrandExchangeSearched event) {
         final String input = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
-        //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account or trade
-        //history, so there are no favorites to look up and the regular GE search should run
-        AccountData accountData = currentlyLoggedInAccount == null ? null : dataHandler.viewAccountData(currentlyLoggedInAccount);
-        if (input == null || accountData == null) {
+        //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account, so the regular GE
+        //search runs there; elsewhere the stars (every account) typed by their code are listed
+        if (input == null || currentlyLoggedInAccount == null) {
             return;
         }
-        Set<Integer> ids = accountData.
-                getTrades()
-                .stream()
-                .filter(item -> item.isFavorite() && input.equals(item.getFavoriteCode()))
-                .map(FlippingItem::getItemId)
-                .collect(Collectors.toSet());
+        Set<Integer> ids = starsByCode.apply(input);
 
         if (ids.isEmpty()) {
             return;

@@ -279,6 +279,21 @@ public interface DataModel
 	/** Deletes the account's history from this computer. Off the EDT. */
 	void delete(Account account) throws Exception;
 
+	/**
+	 * The name of the account's 1.x file when deleting can also delete it (the confirmation offers it), else null.
+	 * Called on the EDT: reads published state only.
+	 */
+	default String deletableV1File(Account account)
+	{
+		return null;
+	}
+
+	/** {@link #delete(Account)}, also deleting the account's 1.x file when {@code alsoV1File}. Off the EDT. */
+	default void delete(Account account, boolean alsoV1File) throws Exception
+	{
+		delete(account);
+	}
+
 	/** Version and channel for About, e.g. "2.0.0-beta.3 (beta)". */
 	String buildLabel();
 }

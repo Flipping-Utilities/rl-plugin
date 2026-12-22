@@ -33,4 +33,22 @@ public interface Nav
 	{
 		say("The full review opens in the migration window");
 	}
+
+	/** About > "Offer setup hotkeys...". */
+	default void openOfferSetup()
+	{
+		say("Not available");
+	}
+
+	/** About > "Custom recipes...". */
+	default void openCustomRecipes()
+	{
+		say("Not available");
+	}
+
+	/** The GE history tab's untracked trades (opens with the in-game GE history). */
+	default void openGeImport()
+	{
+		say("Not available");
+	}
 }

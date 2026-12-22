@@ -3,9 +3,8 @@ package com.flippingutilities.v2.live;
 import java.util.List;
 
 /**
- * Source of {@link LiveSnapshot}s. Today {@link V1LiveSnapshotAdapter} builds them from the v1 history; the v2
- * ledger engine (W2) will implement this interface on its ledger thread and replace the adapter without any change
- * to the surfaces.
+ * Source of {@link LiveSnapshot}s: {@link LedgerLiveProvider} (the ledger and the GE tracker). The surfaces only see
+ * this interface.
  * <p>
  * Threading contract: {@link #current()} is safe from any thread and O(1). Listeners are called on the provider's
  * own thread after a snapshot is published; they must hand any game or Swing work to the client thread / EDT.

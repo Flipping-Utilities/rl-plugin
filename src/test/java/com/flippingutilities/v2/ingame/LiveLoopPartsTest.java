@@ -2,7 +2,12 @@ package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.ui.widgets.TimeSeriesChart;
 import com.flippingutilities.utilities.Constants;
+import com.flippingutilities.v2.live.GeEvent;
+import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.LimitInfo;
+import com.flippingutilities.v2.live.LimitWindow;
+import com.flippingutilities.v2.live.SessionState;
+import com.flippingutilities.v2.live.TrackedSlot;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.live.SlotView;
@@ -15,6 +20,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static net.runelite.api.GrandExchangeOfferState.CANCELLED_SELL;
+import static net.runelite.api.GrandExchangeOfferState.SELLING;
+import static net.runelite.api.GrandExchangeOfferState.SOLD;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
@@ -172,21 +180,50 @@ public class LiveLoopPartsTest
 	@Test
 	public void onlyLiveCompletionsAreAnnounced()
 	{
-		com.flippingutilities.model.OfferEvent sold = completion(net.runelite.api.GrandExchangeOfferState.SOLD, false);
-		assertTrue(LiveLoop.announcesCompletion(sold));
-		assertTrue(LiveLoop.announcesCompletion(completion(net.runelite.api.GrandExchangeOfferState.BOUGHT, false)));
+		java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(NOW);
+		java.util.concurrent.atomic.AtomicInteger ids = new java.util.concurrent.atomic.AtomicInteger();
+		GeOfferTracker t = new GeOfferTracker("acc", SessionState.EMPTY, clock::get, () -> "t" + ids.incrementAndGet());
+		assertFalse("placed", LiveLoop.announcesCompletion(t.observe(sell(0, SELLING, 0, 1), false)));
+		assertFalse("a fill is not a completion", LiveLoop.announcesCompletion(t.observe(sell(0, SELLING, 2, 2), false)));
+		assertTrue(LiveLoop.announcesCompletion(t.observe(sell(0, SOLD, 5, 3), false)));
+
+		assertFalse("cancelled", LiveLoop.announcesCompletion(t.observe(sell(1, SELLING, 1, 10), false)));
+		assertFalse("cancelled", LiveLoop.announcesCompletion(t.observe(sell(1, CANCELLED_SELL, 1, 11), false)));
+
 		assertFalse("finished while logged out, replayed at login",
-			LiveLoop.announcesCompletion(completion(net.runelite.api.GrandExchangeOfferState.SOLD, true)));
-		assertFalse("a fill is not a completion",
-			LiveLoop.announcesCompletion(completion(net.runelite.api.GrandExchangeOfferState.SELLING, false)));
-		assertFalse("cancelled", LiveLoop.announcesCompletion(completion(net.runelite.api.GrandExchangeOfferState.CANCELLED_SELL, false)));
+			LiveLoop.announcesCompletion(t.observe(sell(2, SOLD, 5, 20), true)));
 		assertFalse(LiveLoop.announcesCompletion(null));
 	}
 
-	static com.flippingutilities.model.OfferEvent completion(net.runelite.api.GrandExchangeOfferState state, boolean beforeLogin)
+	static GeEvent sell(int slot, net.runelite.api.GrandExchangeOfferState state, long filled, int tick)
 	{
-		boolean buy = com.flippingutilities.model.OfferEvent.isBuy(state);
-		return new com.flippingutilities.model.OfferEvent("id", buy, WHIP, 5, 1_700_000, java.time.Instant.ofEpochMilli(NOW), 0,
-			state, 10, 3, 5, null, beforeLogin, "acc", "Abyssal whip", 1_700_000, 8_500_000, null);
+		return new GeEvent(slot, WHIP, state, filled, 5, 1_700_000, filled * 1_700_000, tick);
+	}
+
+	/**
+	 * The slot's trade id (what "profit so far" looks up) is the tracker's only while its order is the one in the
+	 * slot: after a cancel and a re-list there, the new order isn't the cancelled one until the tracker sees it.
+	 */
+	@Test
+	public void aSlotTakesTheTrackedIdOnlyForTheSameOrder()
+	{
+		TrackedSlot cancelled = TrackedSlot.builder().index(2).id("old").itemId(WHIP).buy(false).totalQty(10)
+			.listedPrice(1_700_000).firstSeenAt(NOW).filledQty(4).spent(4 * 1_700_000).state(CANCELLED_SELL)
+			.lastActivityAt(NOW - MIN).build();
+		GeEvent relisted = new GeEvent(2, WHIP, SELLING, 0, 6, 1_650_000, 0, 5);
+		SnapshotBuilder.SlotInput in = GeClient.slotInput(relisted, "Abyssal whip", cancelled);
+		assertEquals(null, in.getTradeId());
+		assertEquals(null, in.getLastActivityAt());
+
+		TrackedSlot running = cancelled.toBuilder().id("new").totalQty(6).filledQty(2).spent(2 * 1_650_000)
+			.listedPrice(1_650_000).state(SELLING).build();
+		SnapshotBuilder.SlotInput same = GeClient.slotInput(new GeEvent(2, WHIP, SELLING, 3, 6, 1_650_000, 3 * 1_650_000, 9),
+			"Abyssal whip", running);
+		assertEquals("new", same.getTradeId());
+		assertEquals(Long.valueOf(NOW - MIN), same.getLastActivityAt());
+		assertEquals(SlotView.Phase.ACTIVE, same.getPhase());
+
+		Map<Integer, LimitInfo> limits = GeClient.limits(Collections.singletonMap(WHIP, new LimitWindow(30, NOW + MIN)), id -> 70);
+		assertEquals(new LimitInfo(WHIP, 70, 30, NOW + MIN), limits.get(WHIP));
 	}
 }
