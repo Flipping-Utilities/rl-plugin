@@ -186,7 +186,7 @@ final class LedgerInvariants
 					}
 				}
 			}
-			for (Tx.L l : Ledger.legs(t))
+			for (Tx.L l : Transactions.legs(t))
 			{
 				if (ledger.state.srcs.get(l.src.ref) != l.src)
 				{
