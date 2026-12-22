@@ -87,11 +87,13 @@ root, so 1.x (which lists every `*.json` there as an account) never sees it, and
 | `limits` | the GE tracker | `{"<item>": [used, resetAt]}`: buy-limit windows still running (4 h from the first buy of the window) |
 | `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
 | `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
+| `savedAt` | the GE tracker | when the tracker took this state (epoch ms): of a copy kept in memory and the file, the newer wins |
 
 Writes: `V2Runtime.saveSession(hash, state)` on the ledger thread, about 2 s after the tracker changed and at least
 once a minute while logged in (not fsync'd), and with the logout time in one fsync'd write at logout. Without the
 lease (another client is still letting the account go) the state waits in memory and is written when the lease comes,
-or kept for the next login in this client. Reads: `V2Runtime.loadSession(hash)` at login, without the lease (the file
+or kept for the next login in this client, where it is written only if it is newer than the file (`savedAt`: another
+client may have played the account since; a stale copy is dropped). Reads: `V2Runtime.loadSession(hash)` at login, without the lease (the file
 is only ever replaced whole). Anything unreadable is skipped and logged: a damaged file costs the restored slots or
 limits, never the login.
 

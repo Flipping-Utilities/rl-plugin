@@ -883,6 +883,12 @@ final class AccountRuntime
 		return s.isSeeded() ? s : s.seededFrom(liveSeed());
 	}
 
+	/** The tracker's state as {@code session.json} holds it now (another client may have written it since). */
+	SessionState fileSession()
+	{
+		return SessionState.read(session());
+	}
+
 	/** The v1 file's limits and session the upgrade wrote, or null (no v1 file, or upgraded before seeds). */
 	SessionState liveSeed()
 	{

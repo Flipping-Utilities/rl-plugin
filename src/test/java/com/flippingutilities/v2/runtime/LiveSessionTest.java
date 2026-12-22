@@ -170,4 +170,83 @@ public class LiveSessionTest extends MultiClientFixture
 		assertEquals(8, s.getSlots().size());
 		close(c);
 	}
+	/**
+	 * Review: a copy kept in memory (saved while this client didn't play the account) never replaces a newer
+	 * {@code session.json} another client wrote since: not when read, not when this client plays the account next.
+	 */
+	@Test
+	public void aStaleCopyInMemoryNeverReplacesANewerFile() throws Exception
+	{
+		int[] item = new int[1];
+		String name = seedWithLimits(504, item);
+		Client c = client();
+		awaitUpgraded(c, name);
+		SessionState base = c.rt.loadSession(A).join();
+		// c doesn't play the account: its copy waits in memory
+		c.rt.saveSession(A, withSlot(base, item[0]).toBuilder().savedAt(now.get()).build());
+		c.rt.read(() -> null).join();
+
+		now.addAndGet(60_000);
+		Client d = client();
+		settle();
+		d.rt.onLogin(A, name, now.get());
+		SessionState newer = d.rt.loadSession(A).join().toBuilder().sessionMs(9_000).savedAt(now.get()).build();
+		d.rt.saveSession(A, newer);
+		d.rt.onLogout(A);
+		d.rt.read(() -> null).join();
+		close(d);
+
+		now.addAndGet(60_000);
+		c.rt.onLogin(A, name, now.get());
+		SessionState got = c.rt.loadSession(A).join();
+		assertEquals("the other client's newer file", 9_000L, got.getSessionMs());
+		assertEquals(newer.getSlots(), got.getSlots());
+		c.rt.onLogout(A);
+		c.rt.read(() -> null).join();
+		@SuppressWarnings("deprecation")
+		JsonObject j = new JsonParser().parse(new String(Files.readAllBytes(sessionFile()), StandardCharsets.UTF_8)).getAsJsonObject();
+		assertEquals("not written over by the stale copy", 9_000L, SessionState.read(j).getSessionMs());
+
+		// a copy newer than the file still wins (kept while the account had no lease here)
+		c.rt.saveSession(A, got.toBuilder().sessionMs(12_000).savedAt(now.get() + 1).build());
+		c.rt.read(() -> null).join();
+		assertEquals(12_000L, c.rt.loadSession(A).join().getSessionMs());
+		close(c);
+	}
+
+	/**
+	 * Review: an order cancelled while logged out and listed again at another price (same slot, item and size, more
+	 * filled) arrives under a new id: it is another order, not a continuation of the open trade in its slot.
+	 */
+	@Test
+	public void anOrderListedAgainAtAnotherPriceDoesntContinueTheOpenTrade() throws Exception
+	{
+		String name = seed(505, 10, A);
+		Client c = client();
+		awaitUpgraded(c, name);
+		c.rt.onLogin(A, name, now.get());
+		long at = now.get();
+		c.rt.observe(A, openAt("relist-a", 100, 50, 10, at), at, at, com.flippingutilities.v2.model.Quality.LIVE);
+		now.addAndGet(60_000);
+		at = now.get();
+		c.rt.observe(A, openAt("relist-b", 100, 60, 11, at), 0, at, com.flippingutilities.v2.model.Quality.OFFLINE);
+		// the same price under an unknown id (a lost session.json) still continues the open trade
+		now.addAndGet(60_000);
+		at = now.get();
+		c.rt.observe(A, openAt("relist-c", 100, 70, 11, at), at, at, com.flippingutilities.v2.model.Quality.LIVE);
+		c.rt.onLogout(A);
+		c.rt.read(() -> null).join();
+		Map<String, Long> f = filled(c.rt, A);
+		assertEquals("the old order keeps its units", Long.valueOf(50), f.get("relist-a"));
+		assertEquals("the new order, continued by the same price", Long.valueOf(70), f.get("relist-b"));
+		assertEquals(null, f.get("relist-c"));
+		close(c);
+	}
+
+	private static com.flippingutilities.v2.model.TradeRecord openAt(String id, long total, long filled, long price, long at)
+	{
+		return com.flippingutilities.v2.model.TradeRecord.builder().id(id).itemId(1333).buy(true).slot(3).offerPrice(price)
+			.totalQty(total).filledQty(filled).spent(filled * price).state(com.flippingutilities.v2.model.TradeState.ACTIVE)
+			.createdAt(at - 1000).updatedAt(at).source("plugin").build();
+	}
 }

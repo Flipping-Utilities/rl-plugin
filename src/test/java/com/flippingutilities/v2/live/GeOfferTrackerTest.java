@@ -354,6 +354,125 @@ public class GeOfferTrackerTest
 		assertEquals(2, restored.limits(now.get()).get(AGS).getUsed());
 	}
 
+	/**
+	 * Review: a world hop sends every slot empty while the game isn't logged in, then every slot again. The caller
+	 * passes those empties as before login (dropped); should one get through as a collect, the order sent again takes
+	 * its id back: a finished uncollected order is never journaled twice, an active one that filled meanwhile goes on.
+	 */
+	@Test
+	public void aWorldHopNeverJournalsAnOrderTwice()
+	{
+		String bought = live(buy(0, BUYING, 0, 100, 10)).getSlot().getId();
+		assertNotNull(live(buy(0, BOUGHT, 100, 100, 10)).getTrade());
+		String active = live(ev(1, SELLING, AGS, 0, 3, 15_000_000, 0, ++tick)).getSlot().getId();
+		live(ev(1, SELLING, AGS, 1, 3, 15_000_000, 15_000_000, ++tick));
+		assertEquals(100, tracker.limits(now.get()).get(WHIP).getUsed());
+
+		// the caller's screening: a hop's empties come as before login, and change nothing
+		for (int i = 0; i < 8; i++)
+		{
+			assertNull(tracker.observe(ev(i, EMPTY, 0, 0, 0, 0, 0, ++tick), true));
+		}
+		assertNull("the order sent again is a repeat", live(buy(0, BOUGHT, 100, 100, 10)));
+		assertEquals(bought, tracker.slot(0).getId());
+
+		// the backstop: empties taken for collects, then the slots sent again
+		for (int i = 0; i < 8; i++)
+		{
+			live(ev(i, EMPTY, 0, 0, 0, 0, 0, tick));
+		}
+		assertNull(tracker.slot(0));
+		GeOfferTracker.Result again = live(buy(0, BOUGHT, 100, 100, 10));
+		assertNull("not journaled again", again.getTrade());
+		assertFalse("not announced again", again.isCompletedLive());
+		assertEquals(bought, tracker.slot(0).getId());
+		GeOfferTracker.Result more = live(ev(1, SELLING, AGS, 2, 3, 15_000_000, 30_000_000, ++tick));
+		assertEquals("an active order that filled during the hop keeps its id", active, more.getTrade().getId());
+		assertEquals(100, tracker.limits(now.get()).get(WHIP).getUsed());
+
+		// a real collect, then a new identical order: a new id
+		live(ev(0, EMPTY, 0, 0, 0, 0, 0, ++tick));
+		String next = live(buy(0, BUYING, 0, 100, 10)).getSlot().getId();
+		assertNotEquals(bought, next);
+		assertEquals(next, live(buy(0, BOUGHT, 100, 100, 10)).getTrade().getId());
+		assertEquals(200, tracker.limits(now.get()).get(WHIP).getUsed());
+	}
+
+	/**
+	 * Review: an order cancelled while logged out and listed again at another price (same item and size, more filled)
+	 * is another order: it doesn't take over the old id (the old order's units would be lost).
+	 */
+	@Test
+	public void anOrderListedAgainAtAnotherPriceIsANewOrder()
+	{
+		String old = live(buy(2, BUYING, 0, 100, 10)).getSlot().getId();
+		live(buy(2, BUYING, 50, 100, 10));
+		tracker.stop(now.get());
+		tracker = tracker(roundTrip(tracker.takeState()));
+		GeOfferTracker.Result r = tracker.observe(ev(2, BUYING, WHIP, 60, 100, 11, 660, 1), true);
+		assertNotEquals(old, r.getTrade().getId());
+		assertEquals(60, r.getTrade().getFilledQty());
+		assertEquals(Long.valueOf(11), r.getTrade().getOfferPrice());
+		// an unknown price (a slot kept by an earlier build) still continues
+		assertTrue(TrackedSlot.builder().itemId(WHIP).buy(true).totalQty(100).filledQty(50).spent(500)
+			.state(BUYING).build().continuedBy(ev(2, BUYING, WHIP, 60, 100, 11, 660, 2)));
+	}
+
+	/**
+	 * Review: a slot emptied while logged out (collected on mobile) sends no event at login. The login read drops its
+	 * order, so the session stops counting; read before the GE loaded, the order gets its id back when it comes.
+	 */
+	@Test
+	public void theLoginReadDropsSlotsEmptiedWhileLoggedOut()
+	{
+		String id0 = live(buy(0, BUYING, 0, 10, 100)).getSlot().getId();
+		String id3 = live(ev(3, SELLING, AGS, 0, 1, 15_000_000, 0, ++tick)).getSlot().getId();
+		tracker.stop(now.get());
+		tracker = tracker(roundTrip(tracker.takeState()));
+		now.addAndGet(3_600_000);
+		long login = now.get();
+		tracker.tick(login);
+		boolean[] empty = new boolean[8];
+		java.util.Arrays.fill(empty, true);
+		empty[3] = false;
+		assertTrue(tracker.loginSlots(empty));
+		assertNull("collected elsewhere", tracker.slot(0));
+		assertEquals(id3, tracker.slot(3).getId());
+		assertFalse("nothing more to drop", tracker.loginSlots(empty));
+		assertTrue(tracker.isDirty());
+
+		// only the sell is active now; once it's gone too, the session stops counting
+		empty[3] = true;
+		tracker.tick(login + 10_000);
+		assertTrue(tracker.loginSlots(empty));
+		long counted = tracker.sessionMs(login + 10_000);
+		tracker.tick(login + 60_000);
+		assertEquals("no live offer: no session time", counted, tracker.sessionMs(login + 60_000));
+
+		// the GE wasn't loaded yet: the order comes later and takes its id back
+		GeOfferTracker.Result back = tracker.observe(ev(3, SELLING, AGS, 0, 1, 15_000_000, 0, ++tick), false);
+		assertEquals(id3, back.getSlot().getId());
+		assertNull(back.getTrade());
+		assertNull(tracker.observe(buy(0, BUYING, 0, 10, 101), false).getTrade());
+		assertNotEquals("another order in a slot emptied for real gets a new id", id0, tracker.slot(0).getId());
+		assertFalse("no read, nothing dropped", tracker.loginSlots(null));
+	}
+
+	/** The tracker stamps each state it gives: the newer of two copies of an account's session wins. */
+	@Test
+	public void theNewerSessionCopyWins()
+	{
+		SessionState first = tracker.takeState();
+		assertEquals(now.get(), first.getSavedAt());
+		now.addAndGet(5_000);
+		SessionState second = roundTrip(tracker.takeState());
+		assertEquals(now.get(), second.getSavedAt());
+		assertTrue(second == second.newerOf(first));
+		assertTrue(second == first.newerOf(second));
+		assertTrue("a tie keeps the one asked", first == first.newerOf(first.toBuilder().build()));
+		assertTrue("an earlier build's file (no time) loses", second == SessionState.EMPTY.newerOf(second));
+	}
+
 	static SessionState roundTrip(SessionState s)
 	{
 		JsonObject o = new JsonParser().parse(s.toJson().toString()).getAsJsonObject();

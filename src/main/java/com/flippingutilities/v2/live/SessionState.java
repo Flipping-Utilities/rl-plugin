@@ -33,6 +33,8 @@ public class SessionState
 	static final String SESSION_MS = "sessionMs";
 	/** The limits and session were seeded from the v1 file once (or there was nothing to seed). */
 	static final String SEEDED = "seeded";
+	/** When the tracker took this state (epoch ms; 0 = not known, written by an earlier build). */
+	static final String SAVED_AT = "savedAt";
 
 	public static final SessionState EMPTY = SessionState.builder().build();
 
@@ -47,6 +49,8 @@ public class SessionState
 	/** Time spent flipping (an offer active while logged in) during the session. */
 	long sessionMs;
 	boolean seeded;
+	/** When the tracker took this state (epoch ms), 0 when not known: the newer of two copies wins. */
+	long savedAt;
 
 	public TrackedSlot slot(int i)
 	{
@@ -117,6 +121,7 @@ public class SessionState
 				b.sessionMs(Math.max(0, o.get(SESSION_MS).getAsLong()));
 			}
 			b.seeded(o.has(SEEDED) && o.get(SEEDED).getAsBoolean());
+			b.savedAt(o.has(SAVED_AT) ? o.get(SAVED_AT).getAsLong() : 0);
 		}
 		catch (RuntimeException e)
 		{
@@ -215,6 +220,16 @@ public class SessionState
 		}
 		target.addProperty(SESSION_MS, sessionMs);
 		target.addProperty(SEEDED, seeded);
+		target.addProperty(SAVED_AT, savedAt);
+	}
+
+	/**
+	 * Of an account's two copies (one kept in memory while it couldn't be written, one in its file, maybe written by
+	 * another client since), the one taken last; a tie (or an unknown time) keeps {@code this}.
+	 */
+	public SessionState newerOf(SessionState other)
+	{
+		return other != null && other.savedAt > savedAt ? other : this;
 	}
 
 	public JsonObject toJson()
