@@ -27,6 +27,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -106,7 +107,7 @@ public class UnresolvedPassCacheTest
 	{
 		UnresolvedService fresh = service(k, null, tweak);
 		assertEquals(describe(fresh), describe(cached));
-		assertEquals(0, cached.scanErrors);
+		assertEquals(0, cached.scanErrors.get());
 	}
 
 	static int items(UnresolvedService s)
@@ -396,7 +397,9 @@ public class UnresolvedPassCacheTest
 			{
 				continue;
 			}
-			assertNull(s.getWhatWeSaw());
+			// a lean row has no texts: asking for them is a bug, not a null to show
+			assertThrows(IllegalStateException.class, s::getWhatWeSaw);
+			assertThrows(IllegalStateException.class, s::getSaleLine);
 			Suggestion d = fresh.checked(s.getKey());
 			assertNotNull(s.getKey(), d);
 			assertFalse(d.isLean());

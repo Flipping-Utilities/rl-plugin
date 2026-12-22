@@ -190,8 +190,8 @@ public class RealDataSureTest
 			p("%n## %s: %,d orders; full pass %,d ms (%,d suggestions); live engine check: %,d sure kept, %,d demoted to likely; "
 					+ "%,d backlog guesses left to check; %,d items skipped",
 				label, pr.orders, RealDataUnresolvedTest.ms(t0), service.view().getSuggestions().size(), service.verifiedSure.get(),
-				service.demotedSure.get(), service.uncheckedCount(AccountScope.ALL, false), service.scanErrors);
-			assertEquals(label + ": no detector failure", 0, service.scanErrors);
+				service.demotedSure.get(), service.uncheckedCount(AccountScope.ALL, false), service.scanErrors.get());
+			assertEquals(label + ": no detector failure", 0, service.scanErrors.get());
 			assertTrue(label + ": nothing unchecked is sure", service.view().getSuggestions().stream()
 				.noneMatch(s -> s.isUnchecked() && s.getConfidence() == com.flippingutilities.v2.model.Confidence.SURE));
 			List<String> why = new ArrayList<>();

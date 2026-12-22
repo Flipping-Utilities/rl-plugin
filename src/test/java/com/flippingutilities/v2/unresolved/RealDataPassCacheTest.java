@@ -63,7 +63,7 @@ public class RealDataPassCacheTest
 			a.getLoads(), b.getMs(), b.getCached(), b.getScanned(), b.getLoads(), b.getCacheReadMs());
 		assertNull(label, b.getCacheMiss());
 		assertEquals(label + ": cached == fresh", UnresolvedPassCacheTest.describe(first), UnresolvedPassCacheTest.describe(second));
-		assertEquals(label, 0, second.scanErrors);
+		assertEquals(label, 0, second.scanErrors.get());
 		long live = first.view().getSuggestions().stream().filter(Suggestion::isLive).map(s -> s.getAccount() + "|" + s.getItemId())
 			.distinct().count();
 		assertTrue(label + ": only items with 2.0-era or broken-order rows are scanned: " + b.getScanned() + " vs " + live,

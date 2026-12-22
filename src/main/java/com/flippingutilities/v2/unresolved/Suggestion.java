@@ -23,7 +23,7 @@ import lombok.Value;
  *   <li><b>Lean</b> ({@link #lean}): a pre-2.0 backlog row, kept in the view only to be listed, counted, grouped and
  *   bulk-answered (a large history has thousands: W3 measured ~1.5 KB each in the full form). It keeps the numbers,
  *   the short guess text and the choice ids with their profit changes; the record is rebuilt from the key, and the
- *   detail texts ({@link #getSaleLine}, {@link #getWhatWeSaw}), labels, effects and rules are null. The detail page,
+ *   detail texts ({@link #getSaleLine}, {@link #getWhatWeSaw}: they throw), labels, effects and rules are null. The detail page,
  *   a preview or an answer rescans the item for the full form ({@link UnresolvedService#full}).</li>
  * </ul>
  */
@@ -411,10 +411,13 @@ public final class Suggestion
 		return full != null ? full.valueNow : valueNow == NONE ? null : valueNow;
 	}
 
-	/** Under the name on the detail page: "sold 1 · 1.48B · Mon 14 Dec"; null in the lean form. */
+	/**
+	 * Under the name on the detail page: "sold 1 · 1.48B · Mon 14 Dec". Full form only: a lean row has no texts, so asking
+	 * it is a bug (rescan it with {@link UnresolvedService#full} or {@link UnresolvedService#checked} first).
+	 */
 	public String getSaleLine()
 	{
-		return full == null ? null : full.saleLine;
+		return requireFull("getSaleLine").saleLine;
 	}
 
 	/** Short guess for the list row: "from {Kept}", "blowpipe + scales", "rebought 9h later". */
@@ -429,8 +432,28 @@ public final class Suggestion
 		return guessResult;
 	}
 
-	/** Plain words, may use {Kept} markers; null in the lean form. */
+	/** Plain words, may use {Kept} markers. Full form only, as {@link #getSaleLine}. */
 	public String getWhatWeSaw()
+	{
+		return requireFull("getWhatWeSaw").whatWeSaw;
+	}
+
+	private Full requireFull(String what)
+	{
+		if (full == null)
+		{
+			throw new IllegalStateException(what + " on a lean backlog row (" + key + "): it has no texts; get its full form "
+				+ "with UnresolvedService.checked or full first");
+		}
+		return full;
+	}
+
+	private String saleLineOrNull()
+	{
+		return full == null ? null : full.saleLine;
+	}
+
+	private String whatWeSawOrNull()
 	{
 		return full == null ? null : full.whatWeSaw;
 	}
@@ -643,8 +666,8 @@ public final class Suggestion
 	public SuggestionBuilder toBuilder()
 	{
 		SuggestionBuilder b = new SuggestionBuilder().record(getRecord()).kind(kind).itemName(itemName).qty(qty).uncovered(uncovered)
-			.atMs(atMs).stake(stake).valueNow(getValueNow()).saleLine(getSaleLine()).guessText(guessText).guessResult(guessResult)
-			.whatWeSaw(getWhatWeSaw()).group(group).guessChoice(guessChoice).choices(getChoices()).unchecked(isUnchecked())
+			.atMs(atMs).stake(stake).valueNow(getValueNow()).saleLine(saleLineOrNull()).guessText(guessText).guessResult(guessResult)
+			.whatWeSaw(whatWeSawOrNull()).group(group).guessChoice(guessChoice).choices(getChoices()).unchecked(isUnchecked())
 			.checkId(getCheckId()).claims(getClaims());
 		return b;
 	}
@@ -668,8 +691,8 @@ public final class Suggestion
 		Suggestion s = (Suggestion) o;
 		return Objects.equals(getRecord(), s.getRecord()) && kind == s.kind && Objects.equals(itemName, s.itemName) && qty == s.qty
 			&& uncovered == s.uncovered && atMs == s.atMs && stake == s.stake && Objects.equals(getValueNow(), s.getValueNow())
-			&& Objects.equals(getSaleLine(), s.getSaleLine()) && Objects.equals(guessText, s.guessText)
-			&& Objects.equals(guessResult, s.guessResult) && Objects.equals(getWhatWeSaw(), s.getWhatWeSaw())
+			&& Objects.equals(saleLineOrNull(), s.saleLineOrNull()) && Objects.equals(guessText, s.guessText)
+			&& Objects.equals(guessResult, s.guessResult) && Objects.equals(whatWeSawOrNull(), s.whatWeSawOrNull())
 			&& Objects.equals(group, s.group) && Objects.equals(guessChoice, s.guessChoice) && Objects.equals(getChoices(), s.getChoices())
 			&& isUnchecked() == s.isUnchecked() && Objects.equals(getCheckId(), s.getCheckId()) && Objects.equals(getClaims(), s.getClaims());
 	}

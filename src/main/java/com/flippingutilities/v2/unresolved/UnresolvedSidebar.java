@@ -88,6 +88,11 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	private final UnresolvedService service;
 	private final LedgerEngine engine;
 	private final Options opt;
+	/** How the last background bulk answer ended when it failed, shown in place of its progress for a while. */
+	private volatile String bulkNote;
+	private volatile long bulkNoteUntil;
+	/** How long the status line shows a failed background bulk answer. */
+	static final long BULK_NOTE_MS = 60_000L;
 
 	public UnresolvedSidebar(UnresolvedService service, LedgerEngine engine, Options options)
 	{
@@ -141,8 +146,39 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			.sureNeedsLook(batch == null ? 0 : batch.getNeedsLook().size())
 			.sureChecking(batch == null ? sureGuesses.size() : 0)
 			.scanning(!service.view().isComplete())
-			.bulkProgress(bp == null ? null : progress(bp))
+			.bulkProgress(statusLine(bp))
 			.build();
+	}
+
+	/** The status line of a bulk answer: its progress while it runs, then for a while how a background one failed. */
+	private String statusLine(UnresolvedService.BulkProgress bp)
+	{
+		if (bp != null)
+		{
+			return progress(bp);
+		}
+		String note = bulkNote;
+		return note != null && opt.getClock().getAsLong() < bulkNoteUntil ? note : null;
+	}
+
+	/** A background bulk answer ended: a failure (or a partial write) stays on the status line for {@link #BULK_NOTE_MS}. */
+	private void bulkEnded(String label, UnresolvedService.Applied a, RuntimeException failure)
+	{
+		String note = null;
+		if (failure != null)
+		{
+			note = label + " failed: " + (failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage())
+				+ ". Nothing was changed";
+		}
+		else if (a != null && a.getFailed() > 0)
+		{
+			note = label + ": " + UiFormat.exact(a.getFailed()) + " couldn't be applied";
+		}
+		if (note != null)
+		{
+			bulkNote = note;
+			bulkNoteUntil = opt.getClock().getAsLong() + BULK_NOTE_MS;
+		}
 	}
 
 	static String progress(UnresolvedService.BulkProgress bp)
@@ -223,7 +259,10 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		return new UnresolvedDetail(row(s), index, list.size(), sale, saw, choices);
 	}
 
-	/** A suggestion of the view, its guess engine-checked first if it wasn't yet (opening it is when a backlog guess is checked). */
+	/**
+	 * A suggestion of the view, its guess engine-checked first if it wasn't yet (opening it is when a backlog guess is
+	 * checked). When the check fails, the view's row if it is a full one (a lean row has no texts to show).
+	 */
 	private Suggestion checked(String key)
 	{
 		try
@@ -232,7 +271,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 		catch (RuntimeException e)
 		{
-			return service.view().get(key);
+			Suggestion s = service.view().get(key);
+			return s == null || s.isLean() ? null : s;
 		}
 	}
 
@@ -435,9 +475,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 		}
 		out.sort(Comparator.comparing((OlderGroup g) -> g.getKind().ordinal()).thenComparing(OlderGroup::getKey));
-		UnresolvedService.BulkProgress bp = service.getBulkProgress();
 		return OlderSnapshot.builder().count(count).atCost(cost).worthNow(worth).groups(out).checking(checking)
-			.progress(bp == null ? null : progress(bp)).build();
+			.progress(statusLine(service.getBulkProgress())).build();
 	}
 
 	static String groupKey(Suggestion s, long now)
@@ -1001,16 +1040,24 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 			Function<Suggestion, String> pick = pick(answerId);
 			String label = UiFormat.exact(group.size()) + " older " + (group.size() == 1 ? "sale" : "sales");
-			if (group.size() > 200)
+			if (service.runsInBackground(group.size()))
 			{
-				// the answer runs in the background; its undo works once it is done (review M24)
+				// the answer runs in the background; its undo works once it is done (review M24), and a failure shows on
+				// the status line (the toast is already gone by then)
+				String running = "Sorting out " + label;
 				java.util.concurrent.atomic.AtomicReference<UnresolvedService.Applied> ref = new java.util.concurrent.atomic.AtomicReference<>();
-				service.bulkAsync(group, pick, "Sorting out " + label, ref::set);
-				return ActionResult.done("Sorting out " + label + " in the background", () -> {
+				java.util.concurrent.atomic.AtomicReference<RuntimeException> failed = new java.util.concurrent.atomic.AtomicReference<>();
+				service.bulkAsync(group, pick, running, (a, e) -> {
+					ref.set(a);
+					failed.set(e);
+					bulkEnded(running, a, e);
+				});
+				return ActionResult.done(running + " in the background", () -> {
 					UnresolvedService.Applied a = ref.get();
 					if (a == null)
 					{
-						throw new UnresolvedService.AnswerException("It is still running: undo once it is done");
+						throw new UnresolvedService.AnswerException(failed.get() != null ? "It failed: nothing to undo"
+							: "It is still running: undo once it is done");
 					}
 					service.undo(a);
 				});
@@ -1042,7 +1089,14 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			{
 				if (r.getKey().equals(resolvedKey))
 				{
-					service.undoResolved(r);
+					try
+					{
+						service.undoResolved(r);
+					}
+					catch (UnresolvedService.AnswerException e)
+					{
+						return ActionResult.failed(e.getMessage());
+					}
 					return ActionResult.done("Undone: " + r.getItemName() + " is back in Unresolved", null);
 				}
 			}

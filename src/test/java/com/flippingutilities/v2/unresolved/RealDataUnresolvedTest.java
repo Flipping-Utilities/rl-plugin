@@ -190,7 +190,7 @@ public class RealDataUnresolvedTest
 		UnresolvedService.View v = service.view();
 		p("%n## Full pass");
 		p("%,d items scanned in %,d ms (%,d item loads, %,d ms loading); suggestions retained ~%.1f MB", v.getLastFullPassItems(), fullMs,
-			service.loads, service.loadMicros / 1000, (heap1 - heap0) / 1e6);
+			service.loads.sum(), service.loadMicros.sum() / 1000, (heap1 - heap0) / 1e6);
 		p("raised per detector (before dismissals): %s; produced sales skipped: %,d", service.detectorCounts, service.producedSkipped);
 		report(v, ids, cutover);
 		precision(v, labels, catalog);

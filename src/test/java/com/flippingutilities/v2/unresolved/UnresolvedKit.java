@@ -68,13 +68,18 @@ final class UnresolvedKit
 
 	UnresolvedKit(LedgerStore store)
 	{
+		this(store, false);
+	}
+
+	/** {@code threaded}: the engine on its ledger thread and the service on its own threads, as in the plugin. */
+	UnresolvedKit(LedgerStore store, boolean threaded)
+	{
 		this.store = store;
 		PriceSource ps = (item, at) -> prices.get(item);
-		engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(true).clock(clock::get)
+		engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(!threaded).clock(clock::get)
 			.ids(IdSource.sequential("x")).prices(ps).build());
 		engine.open().join();
-		AtomicInteger ids = new AtomicInteger();
-		service = new UnresolvedService(engine, options().build());
+		service = new UnresolvedService(engine, options().inline(!threaded).build());
 	}
 
 	/** The kit service's options (another service over the same ledger, e.g. with a pass cache). */
