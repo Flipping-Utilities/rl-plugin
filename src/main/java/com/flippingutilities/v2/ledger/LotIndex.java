@@ -8,7 +8,7 @@ import java.util.List;
  */
 final class LotIndex
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 
 	LotIndex(LedgerState state)

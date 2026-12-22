@@ -34,15 +34,23 @@ import java.util.Set;
  *   <li><b>In order</b> (the common case): a fact later than every outflow already matched in its book is processed
  *   at the frontier: an inflow becomes a lot (or is used up by a consumed rule, or closes open shorts), an outflow is
  *   matched by causal FIFO over its sell pools.</li>
- *   <li><b>Recalculation</b> ({@link #rematch}): every non-legacy transaction of the affected books from an order key
- *   on is released, lots are restored to their state at that key, decisions' explicit units are <b>reserved</b> first
- *   and the events are replayed in time order (reservations → causal FIFO). The result is diffed against what was
- *   active: identical transactions keep their id (nothing journaled), the rest is voided / written. Decisions,
- *   reverts, policies, rules and late data within the auto window all go through this one path, so undo restores
- *   exactly and a rematch equals the time-ordered replay.</li>
+ *   <li><b>Recalculation</b> ({@link Rematcher#rematch}): every non-legacy transaction of the affected books from an
+ *   order key on is released, lots are restored to their state at that key, decisions' explicit units are
+ *   <b>reserved</b> first and the events are replayed in time order (reservations → causal FIFO). The result is
+ *   diffed against what was active: identical transactions keep their id (nothing journaled), the rest is voided /
+ *   written. Decisions, reverts, policies, rules and late data within the auto window all go through this one path,
+ *   so undo restores exactly and a rematch equals the time-ordered replay.</li>
  *   <li><b>Late data beyond the window</b>: known pairings stay; a late inflow funds missing buys after it and a
  *   rematch suggestion is raised.</li>
  * </ul>
+ *
+ * <p>This class is the facade: commands, queries and what the engine seeds and exports. The work is done by its parts
+ * (package-private, one concern each): {@link LedgerState} (shared maps), {@link LotIndex} (open lots),
+ * {@link DecisionIndex}, {@link Policies} (pools, rules, trade flags), {@link Sources} (lookup and compact stub books),
+ * {@link Transactions} (lifecycle and commit), {@link LegacyFreeze} (frozen v1 results), {@link Matcher} and
+ * {@link RecipeMatcher} (matching at the frontier), {@link Rematcher} (recalculation), {@link Choices} (decisions and
+ * policies), {@link Facts} (trades, fills, movements), {@link LedgerBatch} ({@link #applyAll}) with
+ * {@link LedgerUndo}, and {@link Reconciler} (content keys, stored ids).</p>
  */
 public final class Ledger
 {
@@ -50,9 +58,10 @@ public final class Ledger
 	public static final String PV_FIFO = "fifo@1";
 	public static final String PV_SHORT = "short@1";
 
-	/** Shared by the parts below; owned by the ledger thread. */
+	// The parts of the ledger, each built on the ones above it. All of them, like the ledger, belong to the ledger
+	// thread (not thread-safe).
+	/** The maps the parts share: facts, choices, books, sources, active transactions, per-command scratch. */
 	final LedgerState state;
-
 	private final LotIndex lots;
 	final DecisionIndex decisionIndex;
 	private final Policies policies;
@@ -80,7 +89,7 @@ public final class Ledger
 		public long restoreDivergences;
 		/** Units recipe nodes with explicit lots took from FIFO because their refs no longer held them. */
 		public long explicitShort;
-		/** Runs of a batch applied with one recalculation ({@link LedgerBatch#applyAll}). */
+		/** Runs of a batch applied with one recalculation ({@link #applyAll}). */
 		public long sharedRecalculations;
 		/** Event runs whose one recalculation changed other transactions: applied again one line at a time. */
 		public long runFallbacks;
@@ -239,32 +248,6 @@ public final class Ledger
 	{
 		return p.getAccount() != null || acct == null ? p : p.toBuilder().account(acct).build();
 	}
-
-	// ------------------------------------------------------------------ facts
-
-	// ------------------------------------------------------------------ lot index
-
-	// ------------------------------------------------------------------ events
-
-	// ------------------------------------------------------------------ outflow decisions
-
-	// ------------------------------------------------------------------ recipes
-
-	// ------------------------------------------------------------------ decision events (at the decision time)
-
-	// ------------------------------------------------------------------ late lots: fund missing buys after them
-
-	// ------------------------------------------------------------------ transactions
-
-	// ================================================================== recalculation
-
-	// ------------------------------------------------------------------ regroup
-
-	// ------------------------------------------------------------------ choices
-
-	// ------------------------------------------------------------------ pools and policies
-
-	// ================================================================== commit
 
 	// ================================================================== queries
 
@@ -497,14 +480,6 @@ public final class Ledger
 	{
 		return LedgerInvariants.check(this);
 	}
-
-	// ================================================================== hybrid: frozen v1 results
-
-	List<Tx> lastLegacy()
-	{
-		return state.lastLegacy;
-	}
-
 
 	// ================================================================== hot state: stub books, restore, reconcile
 
@@ -841,6 +816,13 @@ public final class Ledger
 	}
 
 	// ------------------------------------------------------------------ per-command results for the engine
+
+	/** Legacy transactions restored by the last command (journal input, not engine output). */
+	List<Tx> lastLegacy()
+	{
+		return state.lastLegacy;
+	}
+
 	/** Transactions the last command wrote (new ids only). */
 	List<Tx> lastAdded()
 	{

@@ -19,7 +19,7 @@ import java.util.Set;
  */
 final class Facts
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final LotIndex lots;
 	private final Sources sources;
@@ -28,7 +28,8 @@ final class Facts
 	private final Matcher matcher;
 	private final Rematcher rematcher;
 
-	Facts(LedgerState state, LotIndex lots, Sources sources, Policies policies, LegacyFreeze legacy, Matcher matcher, Rematcher rematcher)
+	Facts(LedgerState state, LotIndex lots, Sources sources, Policies policies, LegacyFreeze legacy, Matcher matcher,
+		Rematcher rematcher)
 	{
 		this.state = state;
 		this.lots = lots;

@@ -18,7 +18,7 @@ import java.util.List;
  */
 final class Policies
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final DecisionIndex decisionIndex;
 

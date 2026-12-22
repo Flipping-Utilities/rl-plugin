@@ -27,9 +27,28 @@ import java.util.Map;
  */
 final class Sources
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final LotIndex lots;
+
+	/** Owner of the units of a stub source that were used in months not loaded. Never released. */
+	static final Tx EXTERNAL = external();
+	/** Compact stub rows (all books). */
+	int stubRows;
+	/**
+	 * Ref lookup over the compact stubs: {@code (ref hash << 32) | entry}, sorted; entries numbered book by book in
+	 * {@link #stubBooks} order. Null = rebuild on next use. Entries of a book hydrated since are skipped
+	 * ({@code book.stubs} no longer the indexed instance).
+	 */
+	private long[] stubIndex;
+	/**
+	 * Refs of compact stubs placed since {@link #stubIndex} was built (a recalculation re-seeds one component's books at
+	 * a time: rebuilding the whole index for each would cost the size of the profile per component).
+	 */
+	private final Map<String, Book> stubExtra = new HashMap<>();
+	private Book[] stubBooks;
+	private Stubs[] stubOf;
+	private int[] stubStart;
 
 	Sources(LedgerState state, LotIndex lots)
 	{
@@ -87,9 +106,6 @@ final class Sources
 		}
 		return out;
 	}
-
-	/** Owner of the units of a stub source that were used in months not loaded. Never released. */
-	static final Tx EXTERNAL = external();
 
 	private static Tx external()
 	{
@@ -269,28 +285,6 @@ final class Sources
 			lots.index(g);
 		}
 	}
-
-	/** Compact stub rows (all books). */
-	int stubRows;
-
-	/**
-	 * Ref lookup over the compact stubs: {@code (ref hash << 32) | entry}, sorted; entries numbered book by book in
-	 * {@link #stubBooks} order. Null = rebuild on next use. Entries of a book hydrated since are skipped
-	 * ({@code book.stubs} no longer the indexed instance).
-	 */
-	private long[] stubIndex;
-
-	/**
-	 * Refs of compact stubs placed since {@link #stubIndex} was built (a recalculation re-seeds one component's books at
-	 * a time: rebuilding the whole index for each would cost the size of the profile per component).
-	 */
-	private final Map<String, Book> stubExtra = new HashMap<>();
-
-	private Book[] stubBooks;
-
-	private Stubs[] stubOf;
-
-	private int[] stubStart;
 
 	/** A book's compact stubs changed: found through {@link #stubExtra} until the index is next rebuilt. */
 	private void indexLater(Book b)

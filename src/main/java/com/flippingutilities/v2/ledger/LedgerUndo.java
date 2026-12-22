@@ -18,7 +18,7 @@ import java.util.TreeSet;
  */
 final class LedgerUndo
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	final Map<String, Src> srcs;
 	final Map<String, Book> books;

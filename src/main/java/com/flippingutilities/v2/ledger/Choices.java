@@ -22,7 +22,7 @@ import java.util.Set;
  */
 final class Choices
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final Sources sources;
 	private final DecisionIndex decisionIndex;
@@ -30,7 +30,8 @@ final class Choices
 	private final Transactions txs;
 	private final Rematcher rematcher;
 
-	Choices(LedgerState state, Sources sources, DecisionIndex decisionIndex, Policies policies, Transactions txs, Rematcher rematcher)
+	Choices(LedgerState state, Sources sources, DecisionIndex decisionIndex, Policies policies, Transactions txs,
+		Rematcher rematcher)
 	{
 		this.state = state;
 		this.sources = sources;

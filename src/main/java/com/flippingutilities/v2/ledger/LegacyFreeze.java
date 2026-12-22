@@ -21,17 +21,10 @@ import java.util.Map;
  */
 final class LegacyFreeze
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final LotIndex lots;
 	private final Sources sources;
-
-	LegacyFreeze(LedgerState state, LotIndex lots, Sources sources)
-	{
-		this.state = state;
-		this.lots = lots;
-		this.sources = sources;
-	}
 
 	/**
 	 * Inflow units of legacy results the replay has not reached yet, by source ref ({@code {legacy id, from, to}}): a
@@ -39,8 +32,14 @@ final class LegacyFreeze
 	 * the accounts of a group (review L1).
 	 */
 	private final Map<String, List<Object[]>> legacyClaims = new HashMap<>();
-
 	static final String CLAIM = "legacy:";
+
+	LegacyFreeze(LedgerState state, LotIndex lots, Sources sources)
+	{
+		this.state = state;
+		this.lots = lots;
+		this.sources = sources;
+	}
 
 	/**
 	 * A frozen v1 result ({@code m: legacy}, written by the migration): its legs' units are used for good (a rematch

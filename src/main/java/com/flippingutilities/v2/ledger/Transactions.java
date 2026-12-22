@@ -24,7 +24,7 @@ import java.util.TreeSet;
  */
 final class Transactions
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final LotIndex lots;
 	private final Sources sources;

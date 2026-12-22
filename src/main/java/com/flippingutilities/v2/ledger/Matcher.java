@@ -23,7 +23,7 @@ import java.util.Set;
  */
 final class Matcher
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final LotIndex lots;
 	private final Sources sources;
@@ -33,7 +33,8 @@ final class Matcher
 	/** Recipe decisions match through this matcher (their nodes take lots by causal FIFO). */
 	final RecipeMatcher recipes;
 
-	Matcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies, Transactions txs)
+	Matcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies,
+		Transactions txs)
 	{
 		this.state = state;
 		this.lots = lots;

@@ -38,7 +38,7 @@ import java.util.Set;
  */
 final class LedgerBatch
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final Ledger ledger;
 	private final LedgerState state;
 	private final DecisionIndex decisionIndex;
@@ -46,7 +46,8 @@ final class LedgerBatch
 	private final Rematcher rematcher;
 	private final Choices choices;
 
-	LedgerBatch(Ledger ledger, LedgerState state, DecisionIndex decisionIndex, Transactions txs, Rematcher rematcher, Choices choices)
+	LedgerBatch(Ledger ledger, LedgerState state, DecisionIndex decisionIndex, Transactions txs, Rematcher rematcher,
+		Choices choices)
 	{
 		this.ledger = ledger;
 		this.state = state;

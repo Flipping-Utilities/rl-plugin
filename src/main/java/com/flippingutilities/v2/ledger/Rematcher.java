@@ -34,7 +34,7 @@ import java.util.Set;
  */
 final class Rematcher
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final LotIndex lots;
 	private final Sources sources;
@@ -45,7 +45,8 @@ final class Rematcher
 	private final RecipeMatcher recipes;
 	private final LegacyFreeze legacy;
 
-	Rematcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies, Transactions txs, Matcher matcher, RecipeMatcher recipes, LegacyFreeze legacy)
+	Rematcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies,
+		Transactions txs, Matcher matcher, RecipeMatcher recipes, LegacyFreeze legacy)
 	{
 		this.state = state;
 		this.lots = lots;

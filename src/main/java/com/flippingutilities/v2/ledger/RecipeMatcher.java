@@ -24,7 +24,7 @@ import java.util.Map;
  */
 final class RecipeMatcher
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
 	private final LotIndex lots;
 	private final Sources sources;
@@ -32,7 +32,8 @@ final class RecipeMatcher
 	private final Transactions txs;
 	private final Matcher matcher;
 
-	RecipeMatcher(LedgerState state, LotIndex lots, Sources sources, Policies policies, Transactions txs, Matcher matcher)
+	RecipeMatcher(LedgerState state, LotIndex lots, Sources sources, Policies policies, Transactions txs,
+		Matcher matcher)
 	{
 		this.state = state;
 		this.lots = lots;
@@ -47,7 +48,7 @@ final class RecipeMatcher
 		final DecisionRecord d;
 		final Src sale;
 		final List<Tx.L> legs = new ArrayList<>();
-		/** Tree with node leg indices pointing into {@link Ledger#legs}. */
+		/** Tree with node leg indices pointing into {@link #legs}. */
 		RecipeNode tree;
 		boolean unknown;
 		long otherCost;

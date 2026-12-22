@@ -21,8 +21,11 @@ import java.util.TreeMap;
  */
 final class DecisionIndex
 {
-	// Owned by the ledger thread, like the ledger.
+	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
+
+	/** Null until the first lookup after {@link #decisionsChanged}. */
+	Entries built;
 
 	DecisionIndex(LedgerState state)
 	{
@@ -46,9 +49,6 @@ final class DecisionIndex
 		/** The same by order key. */
 		final TreeMap<OKey, DecisionRecord> eventKeys = new TreeMap<>();
 	}
-
-	/** Null until the first lookup after {@link #decisionsChanged}. */
-	Entries built;
 
 	Entries entries()
 	{
