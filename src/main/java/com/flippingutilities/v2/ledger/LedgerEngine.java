@@ -122,6 +122,7 @@ public final class LedgerEngine implements AutoCloseable
 	}
 	/** Shared by the parts below; see {@link EngineState} for which thread owns what. */
 	final EngineState state;
+	private final ComponentGraph graph;
 	public final Stats stats;
 	/**
 	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
@@ -136,6 +137,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		state = new EngineState(store, options);
 		stats = state.stats;
+		graph = new ComponentGraph(state);
 	}
 
 	// ================================================================== public API
@@ -314,7 +316,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			return Collections.emptyList();
 		}
-		Set<String> accts = cluster(Collections.singleton(account));
+		Set<String> accts = graph.cluster(Collections.singleton(account));
 		if (!writesAll(accts))
 		{
 			return Collections.emptyList();
@@ -336,7 +338,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			else if (!items.isEmpty())
 			{
-				for (Set<Integer> comp : components(accts, items))
+				for (Set<Integer> comp : graph.components(accts, items))
 				{
 					Comp c = buildComponent(accts, comp);
 					repair(c);
@@ -470,10 +472,10 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					GroupRecord g = (GroupRecord) s.getRecord();
 					affected.addAll(g.getMembers());
-					affected.addAll(cluster(g.getMembers()));
-					noteGroup(g);
+					affected.addAll(graph.cluster(g.getMembers()));
+					graph.noteGroup(g);
 					state.hot.restoreChoice(g);
-					affected.addAll(cluster(affected));
+					affected.addAll(graph.cluster(affected));
 				}
 			}
 			affected.retainAll(state.accounts);
@@ -617,7 +619,7 @@ public final class LedgerEngine implements AutoCloseable
 					// a numbers-only v1 result: reports only, no lot is touched
 					state.index.add((TransactionRecord) r, 0, +1);
 				}
-				noteTie(r, s.getItems());
+				graph.noteTie(r, s.getItems());
 				for (int i : s.getItems())
 				{
 					tail.add(i);
@@ -773,13 +775,13 @@ public final class LedgerEngine implements AutoCloseable
 		remoteWide.clear();
 		for (String a : j.wide)
 		{
-			settling.addAll(cluster(Collections.singleton(a)));
+			settling.addAll(graph.cluster(Collections.singleton(a)));
 		}
 		for (Map.Entry<String, Set<Integer>> en : j.tail.entrySet())
 		{
 			if (!en.getValue().isEmpty())
 			{
-				settling.addAll(cluster(Collections.singleton(en.getKey())));
+				settling.addAll(graph.cluster(Collections.singleton(en.getKey())));
 			}
 		}
 		settle = j;
@@ -983,7 +985,7 @@ public final class LedgerEngine implements AutoCloseable
 					}
 					invalidatePositions();
 					j.accts = new LinkedHashSet<>();
-					j.todo = new ArrayList<>(cluster(Collections.singleton(seed)));
+					j.todo = new ArrayList<>(graph.cluster(Collections.singleton(seed)));
 					j.todoIdx = 0;
 					j.monthIdx = -1;
 					j.items = new TreeSet<>();
@@ -1090,8 +1092,8 @@ public final class LedgerEngine implements AutoCloseable
 					{
 						break;
 					}
-					j.tailAccts = cluster(Collections.singleton(en.getKey()));
-					j.tailComps = components(j.tailAccts, en.getValue());
+					j.tailAccts = graph.cluster(Collections.singleton(en.getKey()));
+					j.tailComps = graph.components(j.tailAccts, en.getValue());
 					j.compIdx = 0;
 					j.phase = P_TAIL;
 					break;
@@ -1204,7 +1206,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			j.accts.addAll(j.todo);
 			// choices just loaded may link more accounts (transfers)
-			Set<String> more = cluster(j.accts);
+			Set<String> more = graph.cluster(j.accts);
 			more.removeAll(j.accts);
 			if (!more.isEmpty())
 			{
@@ -1224,7 +1226,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			stats.rebuiltAccounts += j.accts.size();
 			j.done_.addAll(j.accts);
-			j.batches = batches(components(j.accts, j.items), j.counts, SLICE_BATCH_LINES);
+			j.batches = batches(graph.components(j.accts, j.items), j.counts, SLICE_BATCH_LINES);
 			j.batchIdx = 0;
 			j.index = new ArrayList<>();
 			for (String a : j.accts)
@@ -1301,14 +1303,14 @@ public final class LedgerEngine implements AutoCloseable
 			journaledSince = new ArrayList<>();
 			try
 			{
-				Set<String> accts = cluster(Collections.singleton(account));
+				Set<String> accts = graph.cluster(Collections.singleton(account));
 				if (wide)
 				{
 					rebuildCluster(accts);
 				}
 				else if (!items.isEmpty())
 				{
-					for (Set<Integer> comp : components(accts, new TreeSet<>(items)))
+					for (Set<Integer> comp : graph.components(accts, new TreeSet<>(items)))
 					{
 						Comp c = buildComponent(accts, comp);
 						repair(c);
@@ -1375,7 +1377,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settled(account);
-			return components(cluster(Collections.singleton(account)), new TreeSet<>(items));
+			return graph.components(graph.cluster(Collections.singleton(account)), new TreeSet<>(items));
 		});
 	}
 
@@ -1399,7 +1401,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settled(account);
-			Set<String> cl = cluster(Collections.singleton(account));
+			Set<String> cl = graph.cluster(Collections.singleton(account));
 			Optional<DerivedState> d = cl.size() == 1 && !state.hot.scopeFor(account).startsWith("g:") ? state.store.loadDerived(account)
 				: Optional.empty();
 			if (!d.isPresent() || d.get().getEngineVersion() != ENGINE_VERSION)
@@ -1426,11 +1428,11 @@ public final class LedgerEngine implements AutoCloseable
 				openAccount(account, YearMonth.from(Instant.ofEpochMilli(state.hotStart).atOffset(ZoneOffset.UTC)), rebuild, refresh);
 				if (!rebuild.isEmpty())
 				{
-					rebuildCluster(cluster(rebuild));
+					rebuildCluster(graph.cluster(rebuild));
 				}
 				else if (refresh.containsKey(account))
 				{
-					for (Set<Integer> comp : components(cl, refresh.get(account)))
+					for (Set<Integer> comp : graph.components(cl, refresh.get(account)))
 					{
 						Comp c = buildComponent(cl, comp);
 						repair(c);
@@ -1455,7 +1457,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settled(account);
-			rebuildCluster(cluster(Collections.singleton(account)));
+			rebuildCluster(graph.cluster(Collections.singleton(account)));
 			publish();
 			return null;
 		});
@@ -1488,7 +1490,7 @@ public final class LedgerEngine implements AutoCloseable
 			settled(account);
 			List<StoredRecord> lines = new ArrayList<>();
 			Map<String, TransactionRecord> tx = new LinkedHashMap<>();
-			for (String a : cluster(Collections.singleton(account)))
+			for (String a : graph.cluster(Collections.singleton(account)))
 			{
 				state.store.loadItem(a, itemId, line -> {
 					StoredRecord s = withAccount(line, a);
@@ -1679,11 +1681,11 @@ public final class LedgerEngine implements AutoCloseable
 		state.sessionStart = now;
 		YearMonth hotMonth = YearMonth.from(Instant.ofEpochMilli(now).atOffset(ZoneOffset.UTC)).minusMonths(state.opt.getHotMonths() - 1);
 		state.hotStart = hotMonth.atDay(1).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli();
-		groupedOnce.clear();
+		graph.groupedOnce.clear();
 		state.store.loadProfile(s -> {
 			if (s.getRecord() instanceof GroupRecord)
 			{
-				noteGroup((GroupRecord) s.getRecord());
+				graph.noteGroup((GroupRecord) s.getRecord());
 				state.hot.restoreChoice(s.getRecord());
 			}
 		});
@@ -1702,7 +1704,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 			}
 			// accounts without a journal of their own (a transfer's target, a group member) still have derived state
-			todo = new ArrayList<>(cluster(opened));
+			todo = new ArrayList<>(graph.cluster(opened));
 			todo.removeAll(opened);
 			for (String a : todo)
 			{
@@ -1714,14 +1716,14 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		if (!rebuild.isEmpty())
 		{
-			rebuildCluster(cluster(rebuild));
+			rebuildCluster(graph.cluster(rebuild));
 		}
 		for (Map.Entry<String, Set<Integer>> e : refresh.entrySet())
 		{
 			if (!rebuild.contains(e.getKey()))
 			{
-				Set<String> accts = cluster(Collections.singleton(e.getKey()));
-				for (Set<Integer> comp : components(accts, e.getValue()))
+				Set<String> accts = graph.cluster(Collections.singleton(e.getKey()));
+				for (Set<Integer> comp : graph.components(accts, e.getValue()))
 				{
 					Comp c = buildComponent(accts, comp);
 					repair(c);
@@ -1748,7 +1750,7 @@ public final class LedgerEngine implements AutoCloseable
 			state.hot.seedLots(d.getLots());
 			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState()))
 			{
-				addTie(t);
+				graph.addTie(t);
 			}
 		}
 		catch (RuntimeException e)
@@ -1766,7 +1768,7 @@ public final class LedgerEngine implements AutoCloseable
 			boolean isTail = s.getPosition() > d.getPosition();
 			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 			{
-				addChoice(new EngineState.Held(a, s));
+				graph.addChoice(new EngineState.Held(a, s));
 				state.hot.restoreChoice(r);
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
@@ -1846,7 +1848,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			DerivedState d = DerivedState.builder().engineVersion(ENGINE_VERSION)
 				.position(state.lastPosition.getOrDefault(a, 0L)).savedAt(state.now()).lots(lots).index(state.index.build(a))
-				.engineState(EngineStateCodec.encode(state.hot, keys, a, ties)).build();
+				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties)).build();
 			state.store.saveDerived(a, d);
 			state.dirty.remove(a);
 		}
@@ -1859,7 +1861,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			// an account the writer just created (an upgrade): read it whole
 			state.accounts.add(a);
-			rebuildCluster(cluster(Collections.singleton(a)));
+			rebuildCluster(graph.cluster(Collections.singleton(a)));
 			return;
 		}
 		Set<Integer> tail = new TreeSet<>();
@@ -1889,7 +1891,7 @@ public final class LedgerEngine implements AutoCloseable
 				// a group change followed first may have rebuilt the account from disk, this line included
 				if (held.add(s.getPosition()))
 				{
-					addChoice(new EngineState.Held(a, s));
+					graph.addChoice(new EngineState.Held(a, s));
 				}
 				state.hot.restoreChoice(r);
 				// account records (freeze cutover) and choices on no item concern the whole account
@@ -1899,7 +1901,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				state.hot.restoreChoice(r);
 			}
-			noteTie(r, s.getItems());
+			graph.noteTie(r, s.getItems());
 			noteJournaled(r, s.getItems());
 			bumpItems(s.getItems());
 			for (int i : s.getItems())
@@ -1909,7 +1911,7 @@ public final class LedgerEngine implements AutoCloseable
 			maxPos = Math.max(maxPos, s.getPosition());
 		}
 		state.lastPosition.put(a, maxPos);
-		Set<String> accts = cluster(Collections.singleton(a));
+		Set<String> accts = graph.cluster(Collections.singleton(a));
 		if (wide)
 		{
 			rebuildCluster(accts);
@@ -1919,7 +1921,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			return;
 		}
-		for (Set<Integer> comp : components(accts, tail))
+		for (Set<Integer> comp : graph.components(accts, tail))
 		{
 			Comp c = buildComponent(accts, comp);
 			repair(c);
@@ -1969,7 +1971,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			accts.addAll(todo);
 			// choices just loaded may link more accounts (transfers)
-			todo = cluster(accts);
+			todo = graph.cluster(accts);
 			todo.removeAll(accts);
 		}
 		// another account's transactions in these journals (derived from a fact of a group member): listed only when that
@@ -1982,7 +1984,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 		}
 		stats.rebuiltAccounts += accts.size();
-		List<Set<Integer>> comps = components(accts, items);
+		List<Set<Integer>> comps = graph.components(accts, items);
 		if (comps.size() <= 2)
 		{
 			for (Set<Integer> comp : comps)
@@ -2152,7 +2154,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					legless.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
 				}
-				noteTie(r, s.getItems());
+				graph.noteTie(r, s.getItems());
 			}
 			else if (r instanceof VoidRecord)
 			{
@@ -2160,7 +2162,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 			{
-				addChoice(new EngineState.Held(a, s));
+				graph.addChoice(new EngineState.Held(a, s));
 				state.hot.restoreChoice(r);
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
@@ -2213,29 +2215,6 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	// ------------------------------------------------------------------ legacy results (hybrid migration)
-
-	/** Item sets tied together by multi-item legacy results (persisted in the engine state). */
-	private final List<int[]> ties = new ArrayList<>();
-	private final Set<String> tieKeys = new HashSet<>();
-
-	private void noteTie(LedgerRecord r, int[] items)
-	{
-		if (ItemTags.isLegacy(r) && items.length > 1)
-		{
-			addTie(items);
-		}
-	}
-
-	private void addTie(int[] items)
-	{
-		int[] t = items.clone();
-		Arrays.sort(t);
-		if (tieKeys.add(Arrays.toString(t)))
-		{
-			ties.add(t);
-		}
-	}
-
 	// ================================================================== append
 
 	private List<StoredRecord> doAppend(String account, List<? extends LedgerRecord> records, List<Long> arrivals)
@@ -2277,12 +2256,12 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				journaled.addAll(flushPending(account, pending));
 				journaled.addAll(state.store.appendProfile(Collections.singletonList(StoredRecord.of(at, new int[0], r))));
-				Set<String> affected = cluster(Collections.singleton(account));
+				Set<String> affected = graph.cluster(Collections.singleton(account));
 				affected.addAll(((GroupRecord) r).getMembers());
-				Set<String> before = cluster(affected);
-				noteGroup((GroupRecord) r);
+				Set<String> before = graph.cluster(affected);
+				graph.noteGroup((GroupRecord) r);
 				state.hot.restoreChoice(r);
-				before.addAll(cluster(affected));
+				before.addAll(graph.cluster(affected));
 				rebuildCluster(before);
 				continue;
 			}
@@ -2297,7 +2276,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					// a new freeze cutover changes which outflows the engine matches: recalculate the accounts
 					journaled.addAll(flushPending(account, pending));
-					rebuildCluster(cluster(Collections.singleton(account)));
+					rebuildCluster(graph.cluster(Collections.singleton(account)));
 				}
 				continue;
 			}
@@ -2311,7 +2290,7 @@ public final class LedgerEngine implements AutoCloseable
 					IndexMath.addLastCommand(state.index, state.hot);
 					int[] tags = ItemTags.itemsOf(r, state.hot, null);
 					pending.add(StoredRecord.of(at, tags, r));
-					noteTie(r, tags);
+					graph.noteTie(r, tags);
 					touched(tags);
 					Map<String, int[]> voided = ItemTags.voidedItems(state.hot);
 					for (LedgerRecord o : out)
@@ -2386,7 +2365,7 @@ public final class LedgerEngine implements AutoCloseable
 			LedgerRecord r = s.getRecord();
 			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 			{
-				addChoice(new EngineState.Held(account, s));
+				graph.addChoice(new EngineState.Held(account, s));
 			}
 			noteJournaled(r, s.getItems());
 			bumpItems(s.getItems());
@@ -2420,7 +2399,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			any |= derived(s.getRecord());
 		}
-		if (!any || writesAll(cluster(Collections.singleton(account))))
+		if (!any || writesAll(graph.cluster(Collections.singleton(account))))
 		{
 			return lines;
 		}
@@ -2607,7 +2586,7 @@ public final class LedgerEngine implements AutoCloseable
 		// accounts that shared a group with these before it changed: their journals may hold these accounts'
 		// transactions (derived from a former member's fact) and voids of them. The stored transactions are the same
 		// whichever accounts are grouped now, or a rebuild adopts a voided id, or writes a copy of a live one.
-		List<String> former = new ArrayList<>(new TreeSet<>(formerMembers(accts)));
+		List<String> former = new ArrayList<>(new TreeSet<>(graph.formerMembers(accts)));
 		for (int fi = 0; fi < former.size(); fi++)
 		{
 			String a = former.get(fi);
@@ -3584,7 +3563,7 @@ public final class LedgerEngine implements AutoCloseable
 			return false;
 		}
 		Set<Integer> u = new TreeSet<>();
-		for (Set<Integer> c : components(accts, items))
+		for (Set<Integer> c : graph.components(accts, items))
 		{
 			u.addAll(c);
 		}
@@ -3599,13 +3578,13 @@ public final class LedgerEngine implements AutoCloseable
 	private Set<String> accountsOf(Group g)
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		Set<String> accts = cluster(Collections.singleton(g.account));
+		Set<String> accts = graph.cluster(Collections.singleton(g.account));
 		for (LedgerRecord x : g.records)
 		{
 			if (x instanceof DecisionRecord && ((DecisionRecord) x).getToAccount() != null)
 			{
 				accts.add(((DecisionRecord) x).getToAccount());
-				accts = cluster(accts);
+				accts = graph.cluster(accts);
 			}
 		}
 		return accts;
@@ -3848,7 +3827,7 @@ public final class LedgerEngine implements AutoCloseable
 		throws IOException
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		Set<String> accts = cluster(Collections.singleton(account));
+		Set<String> accts = graph.cluster(Collections.singleton(account));
 		Set<Integer> items = new TreeSet<>();
 		List<int[]> recItems = new ArrayList<>(rs.size());
 		boolean anyWide = false;
@@ -3857,7 +3836,7 @@ public final class LedgerEngine implements AutoCloseable
 			if (x instanceof DecisionRecord && ((DecisionRecord) x).getToAccount() != null)
 			{
 				accts.add(((DecisionRecord) x).getToAccount());
-				accts = cluster(accts);
+				accts = graph.cluster(accts);
 			}
 			int[] its = ItemTags.itemsOf(x, state.hot, null);
 			recItems.add(its);
@@ -3883,9 +3862,9 @@ public final class LedgerEngine implements AutoCloseable
 			// every component may change: the next snapshot rebuilds every open lot (an item command re-seeds only its own)
 			invalidatePositions();
 			stats.wideCommands++;
-			Set<Integer> all = scanItems(accts);
+			Set<Integer> all = graph.scanItems(accts);
 			all.addAll(items);
-			comps = components(accts, all);
+			comps = graph.components(accts, all);
 			// an item-scoped choice of the batch may tie components together
 			for (int[] its : recItems)
 			{
@@ -3899,7 +3878,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			// one ledger: the choice itself may tie items that were separate so far
 			Set<Integer> u = new TreeSet<>();
-			for (Set<Integer> c : components(accts, items))
+			for (Set<Integer> c : graph.components(accts, items))
 			{
 				u.addAll(c);
 			}
@@ -4206,239 +4185,6 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	// ================================================================== components
-
-	/** account → every account it shared a group with, in any version of the groups (the profile journal). */
-	private final Map<String, Set<String>> groupedOnce = new HashMap<>();
-
-	private void noteGroup(GroupRecord g)
-	{
-		for (String m : g.getMembers())
-		{
-			groupedOnce.computeIfAbsent(m, k -> new HashSet<>()).addAll(g.getMembers());
-		}
-	}
-
-	/** Accounts that were grouped with these (transitively) at some point and aren't now: empty unless a group shrank. */
-	private Set<String> formerMembers(Set<String> accts)
-	{
-		Set<String> out = new LinkedHashSet<>(accts);
-		List<String> todo = new ArrayList<>(accts);
-		while (!todo.isEmpty())
-		{
-			for (String m : groupedOnce.getOrDefault(todo.remove(todo.size() - 1), Collections.emptySet()))
-			{
-				if (out.add(m))
-				{
-					todo.add(m);
-				}
-			}
-		}
-		out.removeAll(accts);
-		out.retainAll(state.accounts);
-		return out;
-	}
-
-	/** Accounts linked to the given ones by groups and transfer decisions. */
-	private void addChoice(EngineState.Held h)
-	{
-		state.choices.add(h);
-		LedgerRecord r = h.line.getRecord();
-		int[] its = h.line.getItems();
-		if (r instanceof AccountRecord || its.length == 0)
-		{
-			state.itemless.add(h);
-		}
-		else
-		{
-			for (int i : its)
-			{
-				List<EngineState.Held> l = state.choicesByItem.computeIfAbsent(i, k -> new ArrayList<>());
-				if (l.isEmpty() || l.get(l.size() - 1) != h)
-				{
-					l.add(h);
-				}
-			}
-		}
-		if (h.line.getItems().length >= 2 || r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.TRANSFER
-			&& ((DecisionRecord) r).getToAccount() != null)
-		{
-			state.tying.add(h);
-		}
-	}
-
-	private Set<String> cluster(Collection<String> seed)
-	{
-		Set<String> out = new LinkedHashSet<>(seed);
-		boolean grew = true;
-		while (grew)
-		{
-			grew = false;
-			for (GroupRecord g : state.hot.groups().values())
-			{
-				boolean hit = false;
-				for (String m : g.getMembers())
-				{
-					hit |= out.contains(m);
-				}
-				if (hit)
-				{
-					for (String m : g.getMembers())
-					{
-						grew |= out.add(m);
-					}
-				}
-			}
-			for (EngineState.Held h : state.tying)
-			{
-				LedgerRecord r = h.line.getRecord();
-				if (r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.TRANSFER
-					&& ((DecisionRecord) r).getToAccount() != null)
-				{
-					String from = ((DecisionRecord) r).getAccount() != null ? ((DecisionRecord) r).getAccount() : h.account;
-					String to = ((DecisionRecord) r).getToAccount();
-					if (out.contains(from) || out.contains(to))
-					{
-						grew |= out.add(from);
-						grew |= out.add(to);
-					}
-				}
-			}
-		}
-		return out;
-	}
-
-	/** Splits items into components: items tied by a choice concerning several of them stay together. */
-	private List<Set<Integer>> components(Set<String> accts, Set<Integer> items)
-	{
-		Map<Integer, Integer> parent = new HashMap<>();
-		for (int i : items)
-		{
-			parent.put(i, i);
-		}
-		// one fixpoint over both kinds of tie: an item a legacy result brings in can hit a choice line the first loop
-		// already passed over (a legacy tie on A+B and a recipe on B+C). The loops keep their order, so components the
-		// first round settles come out exactly as before.
-		boolean more = true;
-		while (more)
-		{
-			more = false;
-			boolean grew = true;
-			while (grew)
-			{
-				grew = false;
-				for (EngineState.Held h : state.tying)
-				{
-					int[] its = h.line.getItems();
-					if (its.length < 2 || !relevantAccount(h, accts))
-					{
-						continue;
-					}
-					boolean hit = false;
-					for (int i : its)
-					{
-						hit |= parent.containsKey(i);
-					}
-					if (!hit)
-					{
-						continue;
-					}
-					// register every item of the line before taking a root: its lowest item may not be in the set yet
-					for (int i : its)
-					{
-						if (!parent.containsKey(i))
-						{
-							parent.put(i, i);
-							grew = true;
-						}
-					}
-					int root = find(parent, its[0]);
-					for (int i : its)
-					{
-						int ri = find(parent, i);
-						if (ri != root)
-						{
-							parent.put(ri, root);
-						}
-					}
-				}
-			}
-			// multi-item legacy results tie their items too
-			boolean tied = true;
-			while (tied)
-			{
-				tied = false;
-				for (int[] its : ties)
-				{
-					boolean hit = false;
-					for (int i : its)
-					{
-						hit |= parent.containsKey(i);
-					}
-					if (!hit)
-					{
-						continue;
-					}
-					for (int i : its)
-					{
-						if (!parent.containsKey(i))
-						{
-							parent.put(i, i);
-							tied = true;
-							more = true;
-						}
-						int ri = find(parent, i);
-						int root = find(parent, its[0]);
-						if (ri != root)
-						{
-							parent.put(ri, root);
-						}
-					}
-				}
-			}
-		}
-		Map<Integer, Set<Integer>> groups = new TreeMap<>();
-		for (int i : parent.keySet())
-		{
-			groups.computeIfAbsent(find(parent, i), k -> new TreeSet<>()).add(i);
-		}
-		return new ArrayList<>(groups.values());
-	}
-
-	private static boolean relevantAccount(EngineState.Held h, Set<String> accts)
-	{
-		LedgerRecord r = h.line.getRecord();
-		return accts.contains(h.account) || (r instanceof DecisionRecord && ((DecisionRecord) r).getAccount() == null);
-	}
-
-	private static int find(Map<Integer, Integer> parent, int i)
-	{
-		int r = i;
-		while (parent.get(r) != r)
-		{
-			r = parent.get(r);
-		}
-		parent.put(i, r);
-		return r;
-	}
-
-	/** Every item the accounts' journals concern (streamed, nothing retained but the ids). */
-	private Set<Integer> scanItems(Set<String> accts) throws IOException
-	{
-		Set<Integer> items = new TreeSet<>();
-		for (String a : accts)
-		{
-			state.store.loadAll(a, s -> {
-				if (s.getRecord() instanceof FillRecord || s.getRecord() instanceof MovementRecord)
-				{
-					for (int i : s.getItems())
-					{
-						items.add(i);
-					}
-				}
-			});
-		}
-		return items;
-	}
 
 	// ================================================================== item tags
 
