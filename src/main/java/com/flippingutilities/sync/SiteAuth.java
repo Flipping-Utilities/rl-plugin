@@ -139,6 +139,8 @@ public class SiteAuth
 	private String exchange(String sessionToken) throws IOException, SiteApiException, NotLoggedInException
 	{
 		String token;
+		// taken before the request: the token's lifetime counts from at most this moment
+		long askedAt = clock.getAsLong();
 		try
 		{
 			token = api.fetchConvexToken(sessionToken);
@@ -164,7 +166,7 @@ public class SiteAuth
 				throw new NotLoggedInException();
 			}
 			jwt = token;
-			jwtExpiresAt = claims != null && claims.has("exp") ? claims.get("exp").getAsLong() * 1000 : clock.getAsLong() + 10 * 60_000;
+			jwtExpiresAt = expiresAt(claims, askedAt);
 			if (sub != null && (!sub.equals(session.getUserId()) || (name != null && !name.equals(session.getUserName()))))
 			{
 				session.setUserId(sub);
@@ -377,6 +379,37 @@ public class SiteAuth
 			log.debug("device login poll failed, retrying", e);
 		}
 		schedulePoll(executor, deviceCode, future, next, deadline);
+	}
+
+	/**
+	 * When a token exchanged at {@code askedAt} (local clock) stops being valid, in local time. With {@code iat} its
+	 * lifetime ({@code exp - iat}) counts from the exchange, so a PC clock minutes off neither keeps an expired token
+	 * (401s until the next exchange) nor exchanges on every call. Without {@code iat}, {@code exp} as is; without
+	 * either, ten minutes.
+	 */
+	static long expiresAt(JsonObject claims, long askedAt)
+	{
+		try
+		{
+			if (claims != null && claims.has("exp") && !claims.get("exp").isJsonNull())
+			{
+				long exp = claims.get("exp").getAsLong();
+				if (claims.has("iat") && !claims.get("iat").isJsonNull())
+				{
+					long iat = claims.get("iat").getAsLong();
+					if (exp > iat)
+					{
+						return askedAt + (exp - iat) * 1000;
+					}
+				}
+				return exp * 1000;
+			}
+		}
+		catch (RuntimeException e)
+		{
+			log.debug("unreadable exp/iat in the convex token", e);
+		}
+		return askedAt + 10 * 60_000;
 	}
 
 	/**
