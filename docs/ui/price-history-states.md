@@ -11,3 +11,5 @@ These previews render the actual `OfferGraphChartOverlay` and `QuickLookTooltip`
 Run `ChartStateFixtures.main` from an IDE using the project's test runtime classpath to export eight PNGs and this contact sheet. The default destination is `build/price-history-previews`; an optional first argument selects another directory. Headless rendering is supported.
 
 The fixtures verify layout and controlled interactions. They do not replace an in-game check of widget placement or mouse handling.
+
+The offer graph draws its panel and chart once into an image (`ChartLayer`) and copies that each frame; only the crosshair, the hovered price and the two price readouts are drawn live. `TimeSeriesChart.renderCached` draws the image again when anything on it changes (add new inputs to `TimeSeriesChart.Shown`) and at least once a minute for the time axis. `ChartCacheTest` compares it with direct drawing, pixel by pixel; `ChartFrameProbe` prints the cost per frame.
