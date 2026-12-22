@@ -4430,74 +4430,83 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			parent.put(i, i);
 		}
-		boolean grew = true;
-		while (grew)
+		// one fixpoint over both kinds of tie: an item a legacy result brings in can hit a choice line the first loop
+		// already passed over (a legacy tie on A+B and a recipe on B+C). The loops keep their order, so components the
+		// first round settles come out exactly as before.
+		boolean more = true;
+		while (more)
 		{
-			grew = false;
-			for (Held h : tying)
+			more = false;
+			boolean grew = true;
+			while (grew)
 			{
-				int[] its = h.line.getItems();
-				if (its.length < 2 || !relevantAccount(h, accts))
+				grew = false;
+				for (Held h : tying)
 				{
-					continue;
-				}
-				boolean hit = false;
-				for (int i : its)
-				{
-					hit |= parent.containsKey(i);
-				}
-				if (!hit)
-				{
-					continue;
-				}
-				// register every item of the line before taking a root: its lowest item may not be in the set yet
-				for (int i : its)
-				{
-					if (!parent.containsKey(i))
+					int[] its = h.line.getItems();
+					if (its.length < 2 || !relevantAccount(h, accts))
 					{
-						parent.put(i, i);
-						grew = true;
+						continue;
 					}
-				}
-				int root = find(parent, its[0]);
-				for (int i : its)
-				{
-					int ri = find(parent, i);
-					if (ri != root)
+					boolean hit = false;
+					for (int i : its)
 					{
-						parent.put(ri, root);
+						hit |= parent.containsKey(i);
+					}
+					if (!hit)
+					{
+						continue;
+					}
+					// register every item of the line before taking a root: its lowest item may not be in the set yet
+					for (int i : its)
+					{
+						if (!parent.containsKey(i))
+						{
+							parent.put(i, i);
+							grew = true;
+						}
+					}
+					int root = find(parent, its[0]);
+					for (int i : its)
+					{
+						int ri = find(parent, i);
+						if (ri != root)
+						{
+							parent.put(ri, root);
+						}
 					}
 				}
 			}
-		}
-		// multi-item legacy results tie their items too
-		boolean tied = true;
-		while (tied)
-		{
-			tied = false;
-			for (int[] its : ties)
+			// multi-item legacy results tie their items too
+			boolean tied = true;
+			while (tied)
 			{
-				boolean hit = false;
-				for (int i : its)
+				tied = false;
+				for (int[] its : ties)
 				{
-					hit |= parent.containsKey(i);
-				}
-				if (!hit)
-				{
-					continue;
-				}
-				for (int i : its)
-				{
-					if (!parent.containsKey(i))
+					boolean hit = false;
+					for (int i : its)
 					{
-						parent.put(i, i);
-						tied = true;
+						hit |= parent.containsKey(i);
 					}
-					int ri = find(parent, i);
-					int root = find(parent, its[0]);
-					if (ri != root)
+					if (!hit)
 					{
-						parent.put(ri, root);
+						continue;
+					}
+					for (int i : its)
+					{
+						if (!parent.containsKey(i))
+						{
+							parent.put(i, i);
+							tied = true;
+							more = true;
+						}
+						int ri = find(parent, i);
+						int root = find(parent, its[0]);
+						if (ri != root)
+						{
+							parent.put(ri, root);
+						}
 					}
 				}
 			}
