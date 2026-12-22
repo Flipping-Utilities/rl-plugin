@@ -115,7 +115,7 @@ can, and the user can't force it. Acceptable for a 20-entry tab; revisit if test
 
 `v2/selfcheck`. Contract: prices.osrs.cloud `docs/plugin-selfcheck.md` (schema 1, `POST {siteUrl}/api/plugin/v1/selfcheck`).
 
-- **Install id**: random UUID in `.runelite/flipping/selfcheck.json`, made on first use. Not a config key, because
+- **Install id**: random UUID in `.runelite/flipping/selfcheck.special.json` (older builds: `selfcheck.json`, moved once, since 1.x read it as an account), made on first use. Not a config key, because
   RuneLite syncs config between computers. Never derived from an account.
 - **When**: checked every 15 min (first after 10), sent when a day has passed since the last report; plus 30 s after
   a corruption event (`SelfCheckReporter.onCorruption()`), at most once an hour. A failed report is dropped, not

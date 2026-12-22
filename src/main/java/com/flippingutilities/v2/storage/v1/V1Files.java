@@ -91,7 +91,7 @@ public final class V1Files
 	}
 
 	/** Same rule as 1.x's {@code TradePersister.loadAllAccounts}. */
-	static boolean isAccountFile(Filepath f, String name)
+	public static boolean isAccountFile(Filepath f, String name)
 	{
 		return f.isFile() && name.endsWith(".json") && !name.equals("accountwide.json")
 			&& !name.endsWith(".backup.json") && !name.endsWith(".special.json");

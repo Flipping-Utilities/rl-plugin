@@ -25,8 +25,9 @@ every file access, Gson tree API only (no `new Gson()`).
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
 ```
 
-Nothing v2 is written at the game root: 1.x lists every `*.json` there as an account, so a rollback must not find
-new files. Folder names containing `.` are never accounts.
+Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
+1.x lists every other `*.json` there as an account, so a rollback must not find new ones (`V1FilesTest` lists every
+game-root name and checks it against 1.x's rule). Folder names containing `.` are never accounts.
 
 ## Guarantees
 

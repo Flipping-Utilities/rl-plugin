@@ -105,6 +105,39 @@ public class V1FilesTest
 			"backupcheckpoints.special.json", "notes.txt"), sortedNames(root));
 	}
 
+	/**
+	 * 1.x lists every {@code *.json} at the game root as an account, so every file the plugin writes there must fail
+	 * {@link V1Files#isAccountFile} (a {@code selfcheck.json} once showed up as a phantom account). A new game-root
+	 * file belongs in this list.
+	 */
+	@Test
+	public void noFileThePluginWritesAtTheGameRootLooksLikeAnAccount() throws Exception
+	{
+		Filepath root = tempRoot("gameroot");
+		List<String> written = Arrays.asList(
+			com.flippingutilities.v2.selfcheck.SelfCheckState.FILE,
+			com.flippingutilities.v2.recipes.RecipeCatalogService.CACHE_FILE,
+			com.flippingutilities.v2.recipes.RecipeCatalogService.META_FILE,
+			com.flippingutilities.sync.SiteSession.FILE_NAME + ".json", // TradePersister.writeToFile adds .json
+			com.flippingutilities.sync.SyncCursor.FILE_NAME + ".json",
+			"backupcheckpoints.special.json", // TradePersister
+			"accountwide.json", // TradePersister.writeAccountWideData
+			"Zezima.backup.json"); // DataHandler's pre-change backups
+		for (String name : written)
+		{
+			Files.write(path(root).resolve(name), "{}".getBytes());
+			assertFalse(name, V1Files.isAccountFile(root.joinSegment(name), name));
+		}
+		// and v2's files live under accounts/, a folder
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			p.account("123").tryAcquireLease();
+		}
+		assertFalse(V1Files.isAccountFile(root.joinSegment(ProfileStore.ACCOUNTS_DIR), ProfileStore.ACCOUNTS_DIR));
+		write(root, "Zezima", account(null, "z1"));
+		assertTrue("the rule still finds real accounts", V1Files.isAccountFile(root.joinSegment("Zezima.json"), "Zezima.json"));
+	}
+
 	private static List<String> sortedNames(Filepath root) throws Exception
 	{
 		try (java.util.stream.Stream<java.nio.file.Path> s = Files.list(path(root)))
