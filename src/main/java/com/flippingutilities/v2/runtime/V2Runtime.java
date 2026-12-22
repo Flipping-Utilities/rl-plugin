@@ -36,7 +36,9 @@ import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
+import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1Files;
+import com.flippingutilities.v2.storage.v1.V1Source;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -3271,7 +3273,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * The account changed its name ({@link #onLogin} sees it). Its frozen v1 file is moved to the new name, byte for byte
-	 * (a 1.x client finds it there), and the link follows. Completes with false when 2.0 doesn't hold that file or it
+	 * (a 1.x client finds it there), and the link follows; only the link when the file is kept compressed. False when 2.0 doesn't hold that file or it
 	 * can't move (the file stays under the old name, linked as before).
 	 */
 	public CompletableFuture<Boolean> renamed(String hash, String oldName, String newName)
@@ -3289,13 +3291,15 @@ public final class V2Runtime implements AutoCloseable
 			Filepath to = profile.gameRoot().joinSegment(newFile);
 			boolean sameFile = from.exists()
 				&& V1Files.sameFile(profile.gameRoot(), oldFile, newFile);
-			if (!sameFile && (!from.exists() || to.exists()))
+			// kept compressed (under the account's hash): only the link has the name
+			boolean nothingToMove = !from.exists() && a.v1.archived();
+			if (!sameFile && ((!from.exists() && !nothingToMove) || to.exists()))
 			{
 				log.info("not moving {} to {}: keeping the old name", oldFile, newFile);
 				return false;
 			}
 			acquirePrimary();
-			if (!sameFile)
+			if (!sameFile && !nothingToMove)
 			{
 				from.moveTo(to);
 			}
@@ -3429,10 +3433,15 @@ public final class V2Runtime implements AutoCloseable
 
 	private Migrator.Baseline load(String file)
 	{
+		return load(V1Source.file(profile, file));
+	}
+
+	private Migrator.Baseline load(V1Source source)
+	{
 		try
 		{
 			long t0 = System.nanoTime();
-			Migrator.Baseline b = Migrator.baseline(profile, file, host.gson());
+			Migrator.Baseline b = Migrator.baseline(profile, source, host.gson());
 			host.metrics().timing(M_BASELINE, (System.nanoTime() - t0) / 1_000_000);
 			return b;
 		}
@@ -3445,6 +3454,12 @@ public final class V2Runtime implements AutoCloseable
 	/** Recalculates a copy of the file in a throwaway folder (migration thread): the wizard's numbers. */
 	private MigrationPreview preview(String file, Migrator.Baseline base) throws IOException
 	{
+		return preview(V1Source.file(profile, file), base);
+	}
+
+	private MigrationPreview preview(V1Source source, Migrator.Baseline base) throws IOException
+	{
+		String file = source.getName();
 		Filepath dir = profile.accountsDir().joinSegment(PREVIEW_DIR);
 		if (dir.exists())
 		{
@@ -3453,9 +3468,9 @@ public final class V2Runtime implements AutoCloseable
 		String scratch = "p" + Integer.toUnsignedString(file.hashCode());
 		try (ProfileStore p = new ProfileStore(profile.gameRoot(), dir, options.toBuilder().fsync(false).build()))
 		{
-			Migrator.migrate(p, file, scratch, scratch, host.game(), MigrationMode.RECALC, Collections.emptyMap(),
+			Migrator.migrate(p, source, scratch, scratch, host.game(), MigrationMode.RECALC, Collections.emptyMap(),
 				options.now(), host.gson(), base, true, n -> publish(file, statuses.get(file).running(-1, n,
-					base.getResult().getOrders())), false);
+					base.getResult().getOrders())), false, OldStock.Plan.of(OldStock.Answer.LATER));
 			LedgerEngine e = new LedgerEngine(new JournalLedgerStore(p), LedgerEngine.Options.builder().inline(true)
 				.clock(options::now).build());
 			try
@@ -3760,9 +3775,8 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			acquirePrimary();
-			Filepath linked = profile.gameRoot().joinSegment(a.v1.fileName());
 			com.flippingutilities.v2.storage.v1.ConversionReport r;
-			if (linked.exists())
+			if (V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName()))
 			{
 				r = a.v1.importOnce(file);
 			}
@@ -3976,7 +3990,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			AccountRuntime a = accounts.get(hash);
 			String file = a == null ? null : a.v1.fileName();
-			if (file == null || converting.contains(hash) || !profile.gameRoot().joinSegment(file).exists())
+			if (file == null || converting.contains(hash) || !V1Archive.has(profile.gameRoot(), hash, file))
 			{
 				return false;
 			}
@@ -3990,8 +4004,9 @@ public final class V2Runtime implements AutoCloseable
 			{
 				try
 				{
-					Migrator.Baseline base = load(file);
-					MigrationPreview p = preview(file, base);
+					V1Source source = V1Archive.source(profile.gameRoot(), hash, file);
+					Migrator.Baseline base = load(source);
+					MigrationPreview p = preview(source, base);
 					onLedger(() ->
 					{
 						AccountRuntime b = accounts.get(hash);
@@ -4122,7 +4137,7 @@ public final class V2Runtime implements AutoCloseable
 		r.hash = hash;
 		r.file = a.v1.fileName();
 		r.name = a.displayName();
-		if (!profile.gameRoot().joinSegment(r.file).exists())
+		if (!V1Archive.has(profile.gameRoot(), hash, r.file))
 		{
 			throw new IllegalStateException(r.file + " is gone: there is nothing to rebuild from");
 		}
@@ -4265,7 +4280,9 @@ public final class V2Runtime implements AutoCloseable
 	{
 		try
 		{
-			Migrator.Baseline base = Migrator.baseline(profile, r.file, host.gson());
+			// cleanups run on this thread too: whichever of the two is read here stays while it is
+			V1Source source = V1Archive.source(profile.gameRoot(), r.hash, r.file);
+			Migrator.Baseline base = Migrator.baseline(profile, source, host.gson());
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode;
@@ -4273,14 +4290,14 @@ public final class V2Runtime implements AutoCloseable
 			{
 				if (p == null && !MigrationPolicy.small(orders))
 				{
-					p = preview(r.file, base);
+					p = preview(source, base);
 				}
 				m = MigrationPolicy.defaultMode(orders, p);
 			}
 			OldStock.Plan old = oldStockPlan(p, oldStock == null ? OldStock.Answer.LATER : oldStock);
 			MigrationMode chosen = m;
 			publish(r.file, statuses.get(r.file).chose(chosen).running(0, 0, orders));
-			Migrator.Outcome o = Migrator.migrate(profile, r.file, r.hash, r.name, host.game(), chosen,
+			Migrator.Outcome o = Migrator.migrate(profile, source, r.hash, r.name, host.game(), chosen,
 				carry == null ? Collections.emptyMap() : new HashMap<>(carry), r.cutover, host.gson(), base, mode == null,
 				n -> publish(r.file, statuses.get(r.file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)),
 				true, old);
@@ -4469,7 +4486,7 @@ public final class V2Runtime implements AutoCloseable
 					JsonObject v1 = a.store.state().v1();
 					out.add(new ProfileCleanup.Account(a.hash, a.v1.fileName(),
 						v1 != null && v1.has("sha256") ? v1.get("sha256").getAsString() : null,
-						v1 != null && v1.has(V1_BACKUP_REMOVED) ? v1.get(V1_BACKUP_REMOVED).getAsLong() : 0));
+						v1 != null && v1.has(V1_BACKUP_REMOVED) ? v1.get(V1_BACKUP_REMOVED).getAsLong() : 0, v1Unused(a)));
 				}
 				return out;
 			});
@@ -4482,18 +4499,38 @@ public final class V2Runtime implements AutoCloseable
 				&& !a.store.state().section("migration").has(Migrator.PENDING);
 		}
 
+		/**
+		 * Nothing needs the account's v1 file as it is any more: the user confirmed the upgrade, long enough ago, nothing of
+		 * the file waits (an unread save, deletions the user hasn't decided on, a review), and no other client plays it.
+		 */
+		private boolean v1Unused(AccountRuntime a)
+		{
+			JsonObject m = a.store.state().section("migration");
+			long upgraded = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong() : Long.MAX_VALUE;
+			return options.now() - V1Archive.AFTER_MS >= upgraded && a.confirmed() && a.v1Settled()
+				&& a.v1.pendingDeletions().isEmpty() && !reviews.containsKey(a.hash) && (a.player != null || a.store.playerFree());
+		}
+
 		@Override
 		public boolean move(String hash, ProfileCleanup.Move move) throws Exception
 		{
+			return onLedger(() -> writing() && settled(accounts.get(hash)) && run(move));
+		}
+
+		@Override
+		public boolean replaceV1(String hash, String v1File, ProfileCleanup.Move move) throws Exception
+		{
 			return onLedger(() ->
 			{
-				if (!writing() || !settled(accounts.get(hash)))
-				{
-					return false;
-				}
-				move.run();
-				return true;
+				AccountRuntime a = accounts.get(hash);
+				return writing() && settled(a) && v1Unused(a) && v1File.equals(a.v1.fileName()) && run(move);
 			});
+		}
+
+		private boolean run(ProfileCleanup.Move move) throws IOException
+		{
+			move.run();
+			return true;
 		}
 
 		@Override
@@ -4738,6 +4775,10 @@ public final class V2Runtime implements AutoCloseable
 						a.player.coalescer.flushAll();
 					}
 					consumeInbox(a);
+					if (a.v1.archived())
+					{
+						catchUp(a); // what a 1.x client started since: imported before the file it lacks is put back
+					}
 					a.writeV1Copy(true);
 					JsonObject v1 = a.store.state().v1();
 					if (v1 != null)
@@ -4761,6 +4802,37 @@ public final class V2Runtime implements AutoCloseable
 				bumpSeq();
 			}
 			return new V1CopyResult(n, skipped);
+		});
+	}
+
+	/**
+	 * "Restore the 1.x file" (Data screen): the account's v1 file is written again from the compressed copy 2.0 kept
+	 * ({@link V1Archive}), so a 1.x client finds it. It stays uncompressed for another {@link V1Archive#AFTER_MS}.
+	 */
+	public CompletableFuture<Void> putV1Back(String hash)
+	{
+		return engine.submit(() ->
+		{
+			acquirePrimary();
+			AccountRuntime a = accounts.get(hash);
+			if (a == null || converting.contains(hash))
+			{
+				throw new IllegalStateException("This account is being set up; try again once it is done");
+			}
+			catchUp(a); // what a 1.x client saved under its name since
+			try
+			{
+				a.putV1Back();
+			}
+			catch (IOException e)
+			{
+				log.warn("account {}: couldn't restore its 1.x file", hash, e);
+				throw new IllegalStateException(e.getMessage(), e);
+			}
+			publishUpgraded(a);
+			notice(a);
+			bumpSeq();
+			return null;
 		});
 	}
 
@@ -4898,7 +4970,7 @@ public final class V2Runtime implements AutoCloseable
 			long written = v1 != null && v1.has("writtenAt") ? v1.get("writtenAt").getAsLong() : 0;
 			long frozen = m.has(V1Sync.FROZEN_AT) ? m.get(V1Sync.FROZEN_AT).getAsLong()
 				: m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong() : 0;
-			return new long[]{written, frozen};
+			return new long[]{written, frozen, a.v1.archived() ? 1 : 0};
 		});
 	}
 
@@ -5334,7 +5406,7 @@ public final class V2Runtime implements AutoCloseable
 	/**
 	 * Data screen "Delete": the account's 2.0 history leaves this computer. It is backed up first, then its folder is
 	 * moved to {@code accounts/.deleted} (kept, not erased). Its 1.x file is moved there too when {@code alsoV1File},
-	 * otherwise it stays where it is and isn't upgraded again (while 1.x doesn't change it). An account not upgraded
+	 * otherwise it stays where it is and isn't upgraded again (while 1.x doesn't change it); a compressed copy goes along. An account not upgraded
 	 * yet only has its 1.x file: it is moved. Refused while the account is played here or in another client.
 	 *
 	 * @param id the account hash, or the 1.x file name of an account not upgraded yet
@@ -5420,6 +5492,7 @@ public final class V2Runtime implements AutoCloseable
 					skipV1(v1File);
 				}
 			}
+			V1Archive.moveAll(profile.gameRoot(), id, to);
 			dropStatuses(id, v1File);
 			log.info("account {} deleted: kept in {}", id, to.getFileName());
 			changed();

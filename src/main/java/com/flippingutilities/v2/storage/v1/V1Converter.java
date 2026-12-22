@@ -75,9 +75,17 @@ public final class V1Converter
 	public static ConversionReport convert(ProfileStore profile, String v1FileName, String accountHash,
 		String displayName, String game, Extra extra) throws IOException
 	{
+		return convert(profile, V1Source.file(profile, v1FileName), accountHash, displayName, game, extra);
+	}
+
+	/** @param source the v1 file, or the compressed copy that stands in for it */
+	public static ConversionReport convert(ProfileStore profile, V1Source source, String accountHash,
+		String displayName, String game, Extra extra) throws IOException
+	{
 		StoreOptions options = profile.options();
 		long started = System.currentTimeMillis();
-		Filepath file = profile.gameRoot().joinSegment(v1FileName);
+		String v1FileName = source.getName();
+		Filepath file = source.getFile();
 		ConversionReport report = new ConversionReport();
 		report.file = v1FileName;
 		report.fileBytes = file.size();
@@ -86,7 +94,7 @@ public final class V1Converter
 		Scan scan = new Scan();
 		String sha1;
 		Long stamp;
-		try (InputStream in = digest(file.openInputStream()))
+		try (InputStream in = digest(source.open()))
 		{
 			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
 			{
@@ -109,7 +117,7 @@ public final class V1Converter
 		try (JournalBuilder builder = new JournalBuilder(profile.accountsDir(), accountHash, options, true))
 		{
 			int[] global = {0};
-			try (InputStream in = digest(file.openInputStream()))
+			try (InputStream in = digest(source.open()))
 			{
 				V1Reader.read(in, (itemId, name, by, offers) ->
 				{
@@ -143,6 +151,7 @@ public final class V1Converter
 			migration.add("report", report.toJson());
 			JsonObject link = state.section("v1");
 			link.addProperty("file", v1FileName);
+			// of a compressed copy: they fit no file, so one that 1.x started since is looked at
 			link.addProperty("size", report.fileBytes);
 			link.addProperty("mtime", mtime);
 			link.addProperty("sha256", sha1);

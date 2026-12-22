@@ -8,6 +8,7 @@ import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.utilities.TimeRange;
 import com.flippingutilities.v2.settings.BuildInfo;
 import com.flippingutilities.v2.storage.export.CsvExporter;
+import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import java.io.IOException;
 import java.io.Writer;
@@ -147,7 +148,7 @@ public final class LedgerDataModel implements DataModel
 		{
 			return new V1File(V1File.State.NONE, account.name + ".json", written, null);
 		}
-		return new V1File(V1File.State.FROZEN, s.getV1File(), written, frozen);
+		return new V1File(t != null && t[2] != 0 ? V1File.State.COMPRESSED : V1File.State.FROZEN, s.getV1File(), written, frozen);
 	}
 
 	@Override
@@ -166,6 +167,17 @@ public final class LedgerDataModel implements DataModel
 		{
 			throw new IllegalStateException("Couldn't confirm: another client may be running this account");
 		}
+	}
+
+	@Override
+	public void restoreV1File(Account account)
+	{
+		MigrationStatus s = status(account);
+		if (s == null || s.getAccountHash() == null)
+		{
+			throw new IllegalStateException(NOT_RECORDED);
+		}
+		running().putV1Back(s.getAccountHash()).join();
 	}
 
 	@Override
@@ -335,6 +347,15 @@ public final class LedgerDataModel implements DataModel
 			Filepath f = root.joinSegment(c.getFile());
 			sources.add(f::openBufferedReader);
 		}
+		// and those 2.0 keeps compressed
+		running().v1FilesByAccount().forEach((hash, name) ->
+		{
+			if (V1Archive.standsIn(root, hash))
+			{
+				sources.add(() -> new java.io.BufferedReader(new java.io.InputStreamReader(V1Archive.source(root, hash, name).open(),
+					java.nio.charset.StandardCharsets.UTF_8)));
+			}
+		});
 		try (java.io.BufferedWriter out = file.openBufferedWriter())
 		{
 			return AnonymisedHistoryExport.write(sources, BuildInfo.get().version(), System.currentTimeMillis(), out);
@@ -369,8 +390,10 @@ public final class LedgerDataModel implements DataModel
 	public String deletableV1File(Account account)
 	{
 		MigrationStatus s = status(account);
-		// an account not upgraded yet only has its 1.x file: deleting it is deleting the account
-		return s != null && s.isUpgraded() ? s.getV1File() : null;
+		// an account not upgraded yet only has its 1.x file: deleting it is deleting the account. One kept compressed goes
+		// with the account
+		return s != null && s.isUpgraded() && s.getV1File() != null
+			&& running().profile().gameRoot().joinSegment(s.getV1File()).exists() ? s.getV1File() : null;
 	}
 
 	@Override

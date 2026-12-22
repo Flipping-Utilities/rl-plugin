@@ -67,8 +67,8 @@ public final class RollingBackups
 	/** A full backup of one account (its journal and state, plus the profile journal). Returns the file. */
 	public static Filepath journal(ProfileStore profile, String hash, String reason) throws IOException
 	{
-		return write(profile, hash + "-" + reason + "-" + profile.options().now() + ".jsonl.gz",
-			o -> BackupService.backup(profile, Collections.singletonList(hash), o));
+		return write(dir(profile), hash + "-" + reason + "-" + profile.options().now() + ".jsonl.gz",
+			profile.options().isFsync(), o -> BackupService.backup(profile, Collections.singletonList(hash), o));
 	}
 
 	/** A compressed copy of a v1 file as it is now. Returns the copy, or null without a file. */
@@ -78,9 +78,16 @@ public final class RollingBackups
 		{
 			return null;
 		}
-		return write(profile, hash + V1 + reason + "-" + profile.options().now() + ".json.gz", o ->
+		return compress(v1, dir(profile), hash + V1 + reason + "-" + profile.options().now() + ".json.gz",
+			profile.options().isFsync());
+	}
+
+	/** A compressed copy of a file as it is now, in {@code dir} (created). Read it back before relying on it. */
+	public static Filepath compress(Filepath file, Filepath dir, String name, boolean fsync) throws IOException
+	{
+		return write(dir, name, fsync, o ->
 		{
-			try (InputStream in = v1.openInputStream())
+			try (InputStream in = file.openInputStream())
 			{
 				AtomicFiles.copy(in, o);
 			}
@@ -255,9 +262,8 @@ public final class RollingBackups
 	 * Written under a temporary name and flushed to disk before it takes its own: a backup that lets an original go must
 	 * survive a power cut.
 	 */
-	private static Filepath write(ProfileStore profile, String name, Body body) throws IOException
+	private static Filepath write(Filepath d, String name, boolean fsync, Body body) throws IOException
 	{
-		Filepath d = dir(profile);
 		d.createDirectories();
 		Filepath out = d.joinSegment(name);
 		Filepath tmp = d.joinSegment(name + AtomicFiles.TMP_SUFFIX);
@@ -270,7 +276,7 @@ public final class RollingBackups
 			{
 				body.write(o);
 				o.finish();
-				if (profile.options().isFsync())
+				if (fsync)
 				{
 					ch.force(true);
 				}

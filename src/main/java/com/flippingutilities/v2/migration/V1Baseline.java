@@ -6,9 +6,13 @@ import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.model.RecipeFlip;
 import com.flippingutilities.model.RecipeFlipGroup;
+import com.flippingutilities.v2.storage.v1.V1Source;
 import com.google.gson.Gson;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -132,14 +136,19 @@ public final class V1Baseline
 	/** Reads a v1 file through the client's Gson and completes it the way 1.x does for these numbers. */
 	public static AccountData load(Filepath file, Gson gson) throws IOException
 	{
+		return load(new V1Source(file.getFileName(), file), gson);
+	}
+
+	static AccountData load(V1Source source, Gson gson) throws IOException
+	{
 		AccountData data;
-		try (BufferedReader r = file.openBufferedReader())
+		try (Reader r = new BufferedReader(new InputStreamReader(source.open(), StandardCharsets.UTF_8)))
 		{
 			data = gson.fromJson(r, AccountData.class);
 		}
 		if (data == null)
 		{
-			throw new IOException("v1 file " + file.getFileName() + " is empty");
+			throw new IOException("v1 file " + source.getName() + " is empty");
 		}
 		hydrate(data);
 		return data;

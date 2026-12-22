@@ -430,6 +430,20 @@ public class DataScreen extends JPanel
 				card.add(DataLayout.text("Only before going back to 1.x. Close every RuneLite client running an older version"
 					+ " of the plugin first: one still open keeps its own copy and overwrites the file.", Theme.DIM, INNER));
 				break;
+			case COMPRESSED:
+				card.add(DataLayout.text("2.0 keeps it compressed: nothing uses it any more. An older version of the plugin"
+					+ " doesn't find it, and would start with an empty history.", Theme.LIGHT, INNER));
+				card.add(DataLayout.gap(4));
+				card.add(DataLayout.button("Restore the 1.x file", FlatButton.Style.OUTLINE)
+					.onClick(() -> run(() -> model.restoreV1File(selected), "The 1.x file is back")));
+				card.add(DataLayout.gap(4));
+				card.add(DataLayout.button("Write my 2.0 trades into it", FlatButton.Style.OUTLINE)
+					.disabled(model.writeV1CopyUnavailableReason(selected))
+					.onClick(() -> run(() -> model.writeV1Copy(selected), "The 1.x file is back, with your 2.0 trades")));
+				card.add(DataLayout.gap(2));
+				card.add(DataLayout.text("Before going back to 1.x. Close every RuneLite client running an older version of the"
+					+ " plugin first: one still open keeps its own copy and overwrites the file.", Theme.DIM, INNER));
+				break;
 			default:
 				card.add(DataLayout.text("The only copy of this account's history in this build.", Theme.LIGHT, INNER));
 		}
@@ -437,7 +451,8 @@ public class DataScreen extends JPanel
 		{
 			card.add(DataLayout.kv("Last written by 2.0", day(f.lastWritten), Theme.LIGHT));
 		}
-		String status = f.state == V1File.State.FROZEN ? "frozen" : f.state == V1File.State.NONE ? "none" : "in use";
+		String status = f.state == V1File.State.FROZEN ? "frozen" : f.state == V1File.State.COMPRESSED ? "compressed"
+			: f.state == V1File.State.NONE ? "none" : "in use";
 		return block("1.x file", status, Theme.LIGHT, false, card);
 	}
 

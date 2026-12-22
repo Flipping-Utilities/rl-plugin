@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.storage.StarStore;
 import com.flippingutilities.v2.storage.StarStore.Star;
+import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1Favourites;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -66,7 +67,7 @@ public final class Stars
 		{
 			if (s.of(hash) == null && filling.add(hash))
 			{
-				onFiles("taking over the 1.x favourites", () -> s.fill(hash, null, from1x(r.profile().gameRoot(), v1File)));
+				onFiles("taking over the 1.x favourites", () -> s.fill(hash, null, from1x(r.profile().gameRoot(), hash, v1File)));
 			}
 		});
 	}
@@ -81,10 +82,10 @@ public final class Stars
 		}
 	}
 
-	private static Map<Integer, Star> from1x(Filepath gameRoot, String v1File) throws IOException
+	private static Map<Integer, Star> from1x(Filepath gameRoot, String hash, String v1File) throws IOException
 	{
-		Filepath f = v1File == null || v1File.isEmpty() ? null : gameRoot.joinSegment(v1File);
-		return f == null || !f.exists() ? Collections.emptyMap() : V1Favourites.read(f);
+		return v1File == null || v1File.isEmpty() || !V1Archive.has(gameRoot, hash, v1File) ? Collections.emptyMap()
+			: V1Favourites.read(V1Archive.source(gameRoot, hash, v1File));
 	}
 
 	/** Changes whenever the stars did. */
@@ -163,7 +164,7 @@ public final class Stars
 				try
 				{
 					// an account that wasn't taken over yet: its 1.x favourites come with the first edit
-					return from1x(r.profile().gameRoot(), v1Files.get(a));
+					return from1x(r.profile().gameRoot(), a, v1Files.get(a));
 				}
 				catch (IOException e)
 				{

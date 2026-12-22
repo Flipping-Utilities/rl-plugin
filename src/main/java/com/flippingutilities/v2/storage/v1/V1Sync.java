@@ -292,6 +292,10 @@ public final class V1Sync
 			linkNew();
 			created = true;
 		}
+		if (archived())
+		{
+			throw new IOException(fileName() + " is kept compressed; put it back first");
+		}
 		Filepath file = gameRoot.joinSegment(fileName());
 		if (!file.exists())
 		{
@@ -382,6 +386,43 @@ public final class V1Sync
 		store.saveState();
 		log.info("wrote {} trades into {} on request{}", changed.size(), fileName(), created ? " (a new file)" : "");
 		return true;
+	}
+
+	/** The v1 file is kept compressed ({@link V1Archive}): one under its name was started by a 1.x client since. */
+	public boolean archived()
+	{
+		return isLinked() && V1Archive.standsIn(gameRoot, store.accountHash());
+	}
+
+	/**
+	 * Writes the v1 file again from its compressed copy ("Restore the 1.x file"). What a 1.x client saved under its name
+	 * since is imported first and kept compressed.
+	 */
+	public void putBack() throws IOException
+	{
+		if (!archived())
+		{
+			throw new IOException("the 1.x file isn't kept compressed");
+		}
+		checkForExternalChanges();
+		String hash = store.accountHash();
+		String sha = V1Archive.putBack(gameRoot, hash, fileName(), store.options());
+		JsonObject v1 = store.state().v1();
+		if (!v1.has("sha256") || !sha.equals(v1.get("sha256").getAsString()))
+		{
+			// what was mirrored speaks of a file 1.x started since: nothing counts as in this one (V1Files.attach)
+			v1.remove(MIRRORED);
+			v1.remove(BASES);
+			v1.remove(STAMP0);
+			v1.addProperty("mirroredPos", 0L);
+			fromFile.clear();
+		}
+		Filepath file = gameRoot.joinSegment(fileName());
+		recordFile(v1, file, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
+		store.saveState();
+		// last: until then, what the file lacks doesn't look deleted
+		V1Archive.retire(gameRoot, hash, store.options());
+		log.info("{} is back from its compressed copy", fileName());
 	}
 
 	/** Links an account that has no v1 file to a new one under its current name (the escape hatch creates it). */
@@ -888,7 +929,8 @@ public final class V1Sync
 		}
 		// the re-import records this hash rather than hashing the file a second time; taken before the import reads
 		// the file, it can only be older than what was imported, and an older one only makes the next check import again
-		return reimport(file, cursor(), true, new Seen(size, mtime, sha));
+		// a file 1.x started after this one was compressed never held the older trades: they aren't deletions
+		return reimport(file, archived() ? null : cursor(), true, new Seen(size, mtime, sha));
 	}
 
 	private static long num(JsonObject o, String key)

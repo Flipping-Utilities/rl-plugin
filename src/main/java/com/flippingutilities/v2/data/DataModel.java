@@ -96,6 +96,8 @@ public interface DataModel
 			 * only through "Write my 2.0 trades into it".
 			 */
 			FROZEN,
+			/** Upgraded and confirmed long ago: 2.0 keeps the file compressed, and can put it back. A 1.x client finds none. */
+			COMPRESSED,
 			/** The account has no 1.x file (new in 2.0); "Write my 2.0 trades" creates one. */
 			NONE
 		}
@@ -200,6 +202,12 @@ public interface DataModel
 
 	/** "Looks right": records that the user reviewed the account's upgrade (the banner goes away). Off the EDT. */
 	default void confirmUpgrade(Account account)
+	{
+		throw new UnsupportedOperationException("Comes with the 2.0 storage");
+	}
+
+	/** "Restore the 1.x file": writes a {@link V1File.State#COMPRESSED} one again. Off the EDT. */
+	default void restoreV1File(Account account)
 	{
 		throw new UnsupportedOperationException("Comes with the 2.0 storage");
 	}

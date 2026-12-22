@@ -260,12 +260,31 @@ final class AccountRuntime
 		store.setAppender(null);
 	}
 
-	/** The escape hatch: 2.0's trades into the v1 file, on request (writer, ledger thread). See {@link V1Sync#writeNow}. */
-	boolean writeV1Copy(boolean createIfMissing) throws IOException
+	/** "Restore the 1.x file": it is written again from its compressed copy (writer, ledger thread). */
+	void putV1Back() throws IOException
+	{
+		mayWriteV1();
+		v1.putBack();
+	}
+
+	private void mayWriteV1() throws IOException
 	{
 		if (!store.holdsLease() || store.isReadOnly())
 		{
 			throw new IOException("another RuneLite client writes this account");
+		}
+	}
+
+	/**
+	 * The escape hatch: 2.0's trades into the v1 file, on request (writer, ledger thread), after it is put back when it is
+	 * kept compressed. See {@link V1Sync#writeNow}.
+	 */
+	boolean writeV1Copy(boolean createIfMissing) throws IOException
+	{
+		mayWriteV1();
+		if (v1.archived())
+		{
+			v1.putBack();
 		}
 		boolean wrote = v1.writeNow(createIfMissing);
 		relinkName();
