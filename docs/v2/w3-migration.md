@@ -49,7 +49,7 @@ retired" below).
 | runtime per history folder (regular / `hc`) | `v2.runtime.V2Runtime` | ledger thread (engine + every storage call), `flipping-migration` thread (conversions, previews) |
 | one upgraded account | `v2.runtime.AccountRuntime` (fill coalescer, v1 import and escape hatch, writer lease) | ledger thread |
 | sidebar history + edits | `v2.runtime.LedgerSidebarSource` (ledger for upgraded accounts, the 1.x adapter for the rest) | sidebar worker → ledger thread |
-| GE events of the logged-in account | `v2.live.GeOfferTracker` (screening, trade ids, slots, limits, session; `session.json`) | client thread |
+| GE events of the logged-in account | `v2.live.GeOfferTracker` (screening, trade ids, slots, session; `session.json`) | client thread |
 | live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.live.LedgerLiveProvider` (ledger + tracker, keyed by account hash) | live provider thread |
 | setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
 | Data screen | `v2.runtime.LedgerDataModel` | Data screen worker → ledger thread |

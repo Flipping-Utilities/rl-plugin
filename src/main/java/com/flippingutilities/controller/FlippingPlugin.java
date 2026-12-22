@@ -1020,7 +1020,7 @@ public class FlippingPlugin extends Plugin {
         }
     }
 
-    /** The logged-in account's GE tracker (slots, limit windows, session), or null. Client thread. */
+    /** The logged-in account's GE tracker (slots, session), or null. Client thread. */
     public com.flippingutilities.v2.live.GeOfferTracker geTracker() {
         return v2 == null ? null : v2.tracker();
     }

@@ -89,7 +89,7 @@ public final class Migrator
 		/** What the header showed for the last 90 and 30 days at {@link #computedAt}. */
 		long last90;
 		long last30;
-		/** The v1 file's running limit windows and session, for the live tracker ({@link LiveSeed}). */
+		/** The v1 file's session, for the live tracker ({@link LiveSeed}). */
 		com.flippingutilities.v2.live.SessionState liveSeed;
 	}
 
@@ -103,7 +103,7 @@ public final class Migrator
 		AccountData data = V1Baseline.load(f, gson);
 		long now = profile.options().now();
 		return new Baseline(V1Baseline.compute(data), sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
-			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data, now));
+			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data));
 	}
 
 	/**

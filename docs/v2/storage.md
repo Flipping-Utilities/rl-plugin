@@ -84,7 +84,6 @@ root, so 1.x (which lists every `*.json` there as an account) never sees it, and
 | `lastLogoutAt`, `lastSeenAt` | `AccountRuntime.Player` (logout, minute heartbeat) | the bound for offline fills (multi-client.md) |
 | `lv` | `SessionState.writeTo` | version of the keys below (1) |
 | `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last activity (`at`, absent when it happened while logged out), ticks to first fill |
-| `limits` | the GE tracker | `{"<item>": [used, resetAt]}`: buy-limit windows still running (4 h from the first buy of the window) |
 | `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
 | `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
 | `savedAt` | the GE tracker | when the tracker took this state (epoch ms): of a copy kept in memory and the file, the newer wins |
@@ -94,13 +93,13 @@ once a minute while logged in (not fsync'd), and with the logout time in one fsy
 lease (another client is still letting the account go) the state waits in memory and is written when the lease comes,
 or kept for the next login in this client, where it is written only if it is newer than the file (`savedAt`: another
 client may have played the account since; a stale copy is dropped). Reads: `V2Runtime.loadSession(hash)` at login, without the lease (the file
-is only ever replaced whole). Anything unreadable is skipped and logged: a damaged file costs the restored slots or
-limits, never the login.
+is only ever replaced whole). Anything unreadable is skipped and logged: a damaged file costs the restored slots,
+never the login.
 
-**Seed.** The upgrade stores the v1 file's running limit windows and its session (`sessionStartTime`,
+**Seed.** The upgrade stores the v1 file's session (`sessionStartTime`,
 `accumulatedSessionTimeMillis`) in `account.json`, section `liveSeed` (`v2.migration.LiveSeed`, written by the
 writer in `Migrator.finish`). The first load of the account's session applies it once (`SessionState.seededFrom`:
-the tracker's own windows and session win) and sets `seeded`. When the account is upgraded at this very login, the
+the tracker's own session wins) and sets `seeded`. When the account is upgraded at this very login, the
 tracker starts unseeded and asks `V2Runtime.liveSeed` again after each runtime change until the account opens. The
 v1 file's last offers are not carried over: their ids are not the history's.
 

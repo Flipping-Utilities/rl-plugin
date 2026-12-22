@@ -6,8 +6,6 @@ import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 import lombok.Builder;
 import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
@@ -16,7 +14,7 @@ import net.runelite.api.GrandExchangeOfferState;
 /**
  * What {@link GeOfferTracker} keeps across restarts, in the account's {@code session.json} (player-owned, beside the
  * runtime's {@code lastLogoutAt}/{@code lastSeenAt}, which it leaves alone): the order in each GE slot with its trade
- * id, the buy-limit windows, and the session (start, time spent flipping). Immutable.
+ * id, and the session (start, time spent flipping). Immutable.
  * <p>
  * {@link #writeTo} only sets its own keys, so other keys of the file (the runtime's, a newer build's) survive a save.
  */
@@ -28,10 +26,9 @@ public class SessionState
 	public static final int VERSION = 1;
 	static final String V = "lv";
 	static final String SLOTS = "slots";
-	static final String LIMITS = "limits";
 	static final String SESSION_START = "sessionStart";
 	static final String SESSION_MS = "sessionMs";
-	/** The limits and session were seeded from the v1 file once (or there was nothing to seed). */
+	/** The session was seeded from the v1 file once (or there was nothing to seed). */
 	static final String SEEDED = "seeded";
 	/** When the tracker took this state (epoch ms; 0 = not known, written by an earlier build). */
 	static final String SAVED_AT = "savedAt";
@@ -41,9 +38,6 @@ public class SessionState
 	/** 8 entries, null for a slot with no known order. */
 	@Builder.Default
 	List<TrackedSlot> slots = emptySlots();
-	/** itemId -> window (only windows that may still be running). */
-	@Builder.Default
-	Map<Integer, LimitWindow> limits = Collections.emptyMap();
 	/** Epoch ms the session started (login after a reset, or "Reset session"); null = not started. */
 	Long sessionStart;
 	/** Time spent flipping (an offer active while logged in) during the session. */
@@ -91,25 +85,6 @@ public class SessionState
 			slots = new ArrayList<>(Collections.nCopies(8, (TrackedSlot) null));
 		}
 		b.slots(Collections.unmodifiableList(slots));
-		Map<Integer, LimitWindow> limits = new TreeMap<>();
-		try
-		{
-			JsonElement l = o.get(LIMITS);
-			if (l != null && l.isJsonObject())
-			{
-				for (Map.Entry<String, JsonElement> e : l.getAsJsonObject().entrySet())
-				{
-					JsonArray w = e.getValue().getAsJsonArray();
-					limits.put(Integer.parseInt(e.getKey()), new LimitWindow(w.get(0).getAsLong(), w.get(1).getAsLong()));
-				}
-			}
-		}
-		catch (RuntimeException e)
-		{
-			log.warn("session.json: unreadable limits, starting without them", e);
-			limits.clear();
-		}
-		b.limits(Collections.unmodifiableMap(limits));
 		try
 		{
 			if (o.has(SESSION_START) && !o.get(SESSION_START).isJsonNull())
@@ -201,15 +176,6 @@ public class SessionState
 			arr.add(o);
 		}
 		target.add(SLOTS, arr);
-		JsonObject l = new JsonObject();
-		for (Map.Entry<Integer, LimitWindow> e : new TreeMap<>(limits).entrySet())
-		{
-			JsonArray w = new JsonArray();
-			w.add(e.getValue().getUsed());
-			w.add(e.getValue().getResetAt());
-			l.add(String.valueOf(e.getKey()), w);
-		}
-		target.add(LIMITS, l);
 		if (sessionStart != null)
 		{
 			target.addProperty(SESSION_START, sessionStart);
@@ -240,7 +206,7 @@ public class SessionState
 	}
 
 	/**
-	 * The v1 file's limits and session, applied once to an account's session (the first load after the upgrade):
+	 * The v1 file's session, applied once to an account's session (the first load after the upgrade):
 	 * what this state already has wins, and the result is marked seeded.
 	 */
 	public SessionState seededFrom(SessionState v1)
@@ -254,9 +220,6 @@ public class SessionState
 		{
 			return b.build();
 		}
-		Map<Integer, LimitWindow> merged = new TreeMap<>(v1.getLimits());
-		merged.putAll(limits);
-		b.limits(Collections.unmodifiableMap(merged));
 		if (sessionStart == null && v1.getSessionStart() != null)
 		{
 			b.sessionStart(v1.getSessionStart()).sessionMs(Math.max(sessionMs, v1.getSessionMs()));

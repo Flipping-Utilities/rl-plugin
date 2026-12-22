@@ -92,9 +92,9 @@ GrandExchangeOfferChanged ─► V2Integration.onOfferChanged ─► GeOfferTrac
                      ┌─────────────────────────────────────────┼────────────────────────────┐
                      ▼                                         ▼                            ▼
    V2Runtime.observe (ledger thread: coalescer, inbox)   LiveLoop.onTracked          session.json (saveSession)
-                     │                                   slots, limits, [Flip] wait,
+                     │                                   slots, [Flip] wait,
                      ▼                                   completion notification
-   LedgerSnapshot (positions, recent, lastPrices) ─────► LedgerLiveProvider (own thread) ─► LiveSnapshot ─► surfaces
+   LedgerSnapshot (positions, recent, lastPrices), recentBuys ─► LedgerLiveProvider (own thread) ─► LiveSnapshot ─► surfaces
 ```
 
 - **`v2.live.GeOfferTracker`** screens what the game sends, as 1.x's pipeline did: seasonal worlds (in
@@ -112,8 +112,9 @@ GrandExchangeOfferChanged ─► V2Integration.onOfferChanged ─► GeOfferTrac
   cancel (same price, within 2 ticks) still continues it. The runtime's coalescer continuation
   (`AccountRuntime.Player.continued`) is the backstop when the tracker lost an order (no session file); it and the
   login reconciliation also leave an order listed at another price alone (cancelled and listed again on mobile).
-- **Limits**: buy fills add to a 4 h window per item (`{item: [used, resetAt]}`), seeded once from the v1 file at the
-  upgrade. **Session**: start and active time (counted while an offer is active and logged in, as 1.x did), kept
+- **Limits** are counted from what 2.0 recorded, not kept: `V2Runtime.recentBuys` (the account's journal of the last
+  48 hours, then every line written or followed, plus the fills the coalescer still buffers) gives the buys, and
+  `v2.live.BuyWindow` the running 4 h window. **Session**: start and active time (counted while an offer is active and logged in, as 1.x did), kept
   across restarts until "Reset session" (`V2Integration.resetSession`).
 - **`v2.live.LedgerLiveProvider`** (replaces `V1LiveSnapshotAdapter`, `LedgerLiveOverlay`, `OpenLotReplay`):
   positions are the ledger's flip-pool open lots (Investments and Kept left out), last buy/sell, chart dots and the

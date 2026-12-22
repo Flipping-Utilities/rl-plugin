@@ -120,7 +120,7 @@ public class LedgerLiveProviderTest
 		trade("s3", AGS, false, 1, 2, 15_300_000L, 6_000, TradeState.ACTIVE);
 
 		V1LiveSnapshotAdapter adapter = new V1LiveSnapshotAdapter("osrs", Runnable::run, clock::get);
-		adapter.setOverlay(new LedgerLiveOverlay(engine::snapshot, n -> NAME.equals(n) ? HASH : null));
+		adapter.setOverlay(new LedgerLiveOverlay(engine::snapshot, n -> NAME.equals(n) ? HASH : null, h -> null, i -> 0));
 		adapter.setAccount(NAME, 0, () -> 3_600_000L);
 		adapter.replaceAll(Arrays.asList(
 			new V1LiveSnapshotAdapter.ItemHistory(NAME, AGS, "Armadyl godsword", Arrays.asList(

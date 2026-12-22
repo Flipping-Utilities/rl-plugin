@@ -28,6 +28,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.IntUnaryOperator;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import lombok.Value;
@@ -37,8 +39,9 @@ import lombok.extern.slf4j.Slf4j;
  * The live snapshot from the ledger (replaces {@code V1LiveSnapshotAdapter}, {@code LedgerLiveOverlay} and
  * {@code OpenLotReplay}): positions are the ledger's open lots in the flip pool (Investments and Kept left out, as the
  * sidebar counts them), the trade-level fields (last buy/sell, chart dots, last flip) come from
- * {@link LedgerSnapshot#getLastPrices}, the session's profit from the ledger's transactions, and the slots, limits and
- * session time from {@link GeOfferTracker} (pushed by the live loop). Every account is keyed by its account hash.
+ * {@link LedgerSnapshot#getLastPrices}, the session's profit from the ledger's transactions, GE limits from the account's
+ * recent buys ({@link BuyWindow}), and the slots and session time from {@link GeOfferTracker} (pushed by the live loop).
+ * Every account is keyed by its account hash.
  * <p>
  * [Flip] lines: the live loop reports each sell the tracker saw finish ({@link #saleFinished}); once the ledger has
  * that trade (the writer journals it within a second), its transactions make the {@link SaleResult} given to
@@ -84,7 +87,8 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	private Map<Integer, MarketPrices> market = Collections.emptyMap();
 	private boolean marketDirty;
 	private List<SnapshotBuilder.SlotInput> slots = Collections.emptyList();
-	private Map<Integer, LimitInfo> limits = Collections.emptyMap();
+	private Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys = account -> null;
+	private IntUnaryOperator limitSize = item -> 0;
 	private String accountId;
 	private long sessionStartMs;
 	private LongSupplier loggedInMs = () -> 0;
@@ -174,6 +178,23 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		});
 	}
 
+	/**
+	 * What GE limits are counted from.
+	 *
+	 * @param recentBuys an account's recent buys per item, by hash (null: 2.0 doesn't know), fills not journaled yet
+	 *                   included
+	 * @param limitSize  an item's 4-hour buy limit (0: not known yet)
+	 */
+	public void setLimits(Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys, IntUnaryOperator limitSize)
+	{
+		post(() ->
+		{
+			this.recentBuys = recentBuys == null ? account -> null : recentBuys;
+			this.limitSize = limitSize == null ? item -> 0 : limitSize;
+			schedulePublish();
+		});
+	}
+
 	/** The ledger published a new snapshot. */
 	public void ledgerChanged()
 	{
@@ -210,16 +231,6 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		post(() ->
 		{
 			this.slots = copy;
-			schedulePublish();
-		});
-	}
-
-	public void updateLimits(Map<Integer, LimitInfo> limits)
-	{
-		Map<Integer, LimitInfo> copy = Collections.unmodifiableMap(new HashMap<>(limits));
-		post(() ->
-		{
-			this.limits = copy;
 			schedulePublish();
 		});
 	}
@@ -415,7 +426,27 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		}
 		return new LiveSnapshot(gen, now, accountId, Collections.unmodifiableMap(positions), Collections.unmodifiableList(slotViews),
 			new SessionTotals(sessionStartMs, profit, flips, missing, loggedInMs.getAsLong()),
-			Collections.unmodifiableMap(limits), market, Collections.unmodifiableList(sessionSales));
+			limits(now), market, Collections.unmodifiableList(sessionSales));
+	}
+
+	/** The logged-in account's GE limit windows still running. */
+	private Map<Integer, LimitInfo> limits(long now)
+	{
+		Map<Integer, List<BuyWindow.Buy>> buys = accountId == null ? null : recentBuys.apply(accountId);
+		if (buys == null)
+		{
+			return Collections.emptyMap();
+		}
+		Map<Integer, LimitInfo> out = new HashMap<>();
+		buys.forEach((item, list) ->
+		{
+			BuyWindow.Usage u = BuyWindow.at(list, now);
+			if (u != null)
+			{
+				out.put(item, new LimitInfo(item, limitSize.applyAsInt(item), (int) Math.min(Integer.MAX_VALUE, u.getUsed()), u.getResetAt()));
+			}
+		});
+		return Collections.unmodifiableMap(out);
 	}
 
 	private Set<String> slotTrades()

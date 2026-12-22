@@ -25,7 +25,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-/** The 2.0 GE pipeline (screening, ids, slots, limits, session), pure: no client. */
+/** The 2.0 GE pipeline (screening, ids, slots, session), pure: no client. */
 public class GeOfferTrackerTest
 {
 	static final String ACC = "1234567";
@@ -232,68 +232,13 @@ public class GeOfferTrackerTest
 	}
 
 	@Test
-	public void limitsCountBuysInAFourHourWindow()
+	public void fillsAtTheLoginTickAreOffline()
 	{
 		live(buy(0, BUYING, 0, 100, 10));
-		live(buy(0, BUYING, 30, 100, 10));
-		long windowStart = now.get();
 		live(buy(0, BUYING, 70, 100, 10));
-		live(ev(1, SELLING, WHIP, 5, 10, 12, 60, ++tick));
-		Map<Integer, LimitWindow> l = tracker.limits(now.get());
-		assertEquals(1, l.size());
-		assertEquals(70, l.get(WHIP).getUsed());
-		assertEquals(windowStart + GeOfferTracker.LIMIT_WINDOW_MS, l.get(WHIP).getResetAt());
-		// offline fills count too (at login)
 		GeOfferTracker.Result r = tracker.observe(buy(0, BUYING, 90, 100, 10), true);
 		assertEquals(Quality.OFFLINE, r.getQuality());
-		assertEquals(90, tracker.limits(now.get()).get(WHIP).getUsed());
-		// a restart keeps the window, and it ends after 4 hours
-		GeOfferTracker after = tracker(roundTrip(tracker.takeState()));
-		assertEquals(90, after.limits(now.get()).get(WHIP).getUsed());
-		assertTrue(after.limits(windowStart + GeOfferTracker.LIMIT_WINDOW_MS).isEmpty());
-		// the next buy after the window starts a new one
-		now.set(windowStart + GeOfferTracker.LIMIT_WINDOW_MS + 1);
-		tracker.observe(buy(0, BOUGHT, 100, 100, 10), false);
-		assertEquals(10, tracker.limits(now.get()).get(WHIP).getUsed());
-		assertNull("expired windows aren't restored", tracker(SessionState.builder().limits(java.util.Collections.singletonMap(AGS,
-			new LimitWindow(1, now.get() - 1))).build()).limits(0).get(AGS));
-	}
-
-	@Test
-	public void sessionTimeCountsWhileAnOfferIsActive()
-	{
-		assertEquals("a session starts at the first login", T0, tracker.sessionStart());
-		assertTrue("its start is saved", tracker.isDirty());
-		tracker.tick(T0 + 10_000);
-		assertEquals("nothing active: not flipping", 0, tracker.sessionMs(T0 + 20_000));
-		now.set(T0 + 20_000);
-		tracker.observe(buy(0, BUYING, 0, 10, 100), false);
-		tracker.tick(T0 + 20_000);
-		tracker.tick(T0 + 80_000);
-		assertEquals(60_000, tracker.sessionMs(T0 + 80_000));
-		assertEquals(70_000, tracker.sessionMs(T0 + 90_000));
-		tracker.stop(T0 + 90_000);
-		assertEquals(70_000, tracker.sessionMs(T0 + 500_000));
-		SessionState saved = roundTrip(tracker.takeState());
-		assertEquals(Long.valueOf(T0), saved.getSessionStart());
-		assertEquals(70_000, saved.getSessionMs());
-		now.set(T0 + 1_000_000);
-		GeOfferTracker after = tracker(saved);
-		assertEquals("the session goes on after a restart", T0, after.sessionStart());
-		after.tick(T0 + 1_000_000);
-		after.tick(T0 + 1_030_000);
-		assertEquals("the restored slot is still active", 100_000, after.sessionMs(T0 + 1_030_000));
-		after.resetSession(T0 + 1_030_000);
-		assertEquals(T0 + 1_030_000, after.sessionStart());
-		assertEquals(5_000, after.sessionMs(T0 + 1_035_000));
-
-		// undo of the reset (sidebar): the previous start and the time it had counted come back, and it goes on
-		after.takeState();
-		after.restoreSession(T0, 100_000, T0 + 1_035_000);
-		assertTrue(after.isDirty());
-		assertEquals(T0, after.sessionStart());
-		assertEquals(105_000, after.sessionMs(T0 + 1_040_000));
-		assertEquals(Long.valueOf(T0), after.takeState().getSessionStart());
+		assertEquals(90, r.getTrade().getFilledQty());
 	}
 
 	@Test
@@ -310,11 +255,9 @@ public class GeOfferTrackerTest
 	@Test
 	public void sessionStateIgnoresWhatItCantRead()
 	{
-		JsonObject o = new JsonParser().parse("{\"lastLogoutAt\":5,\"slots\":[{\"id\":\"a\"},7,null],\"limits\":{\"x\":[1]},"
-			+ "\"sessionStart\":\"soon\"}").getAsJsonObject();
+		JsonObject o = new JsonParser().parse("{\"lastLogoutAt\":5,\"slots\":[{\"id\":\"a\"},7,null],\"sessionStart\":\"soon\"}").getAsJsonObject();
 		SessionState s = SessionState.read(o);
 		assertNull(s.slot(0));
-		assertTrue(s.getLimits().isEmpty());
 		assertNull(s.getSessionStart());
 		s.writeTo(o);
 		assertEquals("the runtime's keys are kept", 5, o.get("lastLogoutAt").getAsLong());
@@ -323,32 +266,25 @@ public class GeOfferTrackerTest
 	@Test
 	public void seedingFromTheV1FileHappensOnce()
 	{
-		SessionState v1 = SessionState.builder().sessionStart(T0 - 5_000).sessionMs(4_000)
-			.limits(java.util.Collections.singletonMap(WHIP, new LimitWindow(5, T0 + 1_000))).build();
+		SessionState v1 = SessionState.builder().sessionStart(T0 - 5_000).sessionMs(4_000).build();
 		SessionState seeded = SessionState.EMPTY.seededFrom(v1);
 		assertTrue(seeded.isSeeded());
 		assertEquals(Long.valueOf(T0 - 5_000), seeded.getSessionStart());
-		assertEquals(5, seeded.getLimits().get(WHIP).getUsed());
-		SessionState later = roundTrip(seeded.toBuilder().sessionStart(T0).limits(java.util.Collections.emptyMap()).build());
+		SessionState later = roundTrip(seeded.toBuilder().sessionStart(T0).build());
 		assertEquals("seeded once", later, later.seededFrom(v1));
 	}
 
 	/** The account was upgraded at this login: the v1 seed comes after the tracker started. */
 	@Test
-	public void aLateSeedBringsTheV1LimitsAndSessionOnce()
+	public void aLateSeedBringsTheV1SessionOnce()
 	{
 		live(buy(0, BUYING, 0, 10, 1_000));
 		live(buy(0, BUYING, 3, 10, 1_000));
 		assertFalse(tracker.isSeeded());
-		SessionState v1 = SessionState.builder().sessionStart(T0 - 60_000).sessionMs(4_000)
-			.limits(new java.util.TreeMap<>(java.util.Map.of(WHIP, new LimitWindow(50, now.get() + 1_000), AGS,
-				new LimitWindow(2, now.get() + 1_000), 561, new LimitWindow(9, now.get() - 1)))).build();
+		SessionState v1 = SessionState.builder().sessionStart(T0 - 60_000).sessionMs(4_000).build();
 		tracker.seed(v1);
 		assertTrue(tracker.isSeeded());
 		assertTrue(tracker.isDirty());
-		assertEquals("its own window wins", 3, tracker.limits(now.get()).get(WHIP).getUsed());
-		assertEquals(2, tracker.limits(now.get()).get(AGS).getUsed());
-		assertNull("an expired window is dropped", tracker.limits(now.get()).get(561));
 		assertEquals("the session this tracker started gives way to the v1 one", T0 - 60_000, tracker.sessionStart());
 		assertTrue(tracker.sessionMs(now.get()) >= 4_000);
 
@@ -359,7 +295,6 @@ public class GeOfferTrackerTest
 		GeOfferTracker restored = tracker(SessionState.builder().sessionStart(T0 - 1_000).build());
 		restored.seed(v1);
 		assertEquals(T0 - 1_000, restored.sessionStart());
-		assertEquals(2, restored.limits(now.get()).get(AGS).getUsed());
 	}
 
 	/**
@@ -374,7 +309,6 @@ public class GeOfferTrackerTest
 		assertNotNull(live(buy(0, BOUGHT, 100, 100, 10)).getTrade());
 		String active = live(ev(1, SELLING, AGS, 0, 3, 15_000_000, 0, ++tick)).getSlot().getId();
 		live(ev(1, SELLING, AGS, 1, 3, 15_000_000, 15_000_000, ++tick));
-		assertEquals(100, tracker.limits(now.get()).get(WHIP).getUsed());
 
 		// the caller's screening: a hop's empties come as before login, and change nothing
 		for (int i = 0; i < 8; i++)
@@ -396,14 +330,12 @@ public class GeOfferTrackerTest
 		assertEquals(bought, tracker.slot(0).getId());
 		GeOfferTracker.Result more = live(ev(1, SELLING, AGS, 2, 3, 15_000_000, 30_000_000, ++tick));
 		assertEquals("an active order that filled during the hop keeps its id", active, more.getTrade().getId());
-		assertEquals(100, tracker.limits(now.get()).get(WHIP).getUsed());
 
 		// a real collect, then a new identical order: a new id
 		live(ev(0, EMPTY, 0, 0, 0, 0, 0, ++tick));
 		String next = live(buy(0, BUYING, 0, 100, 10)).getSlot().getId();
 		assertNotEquals(bought, next);
 		assertEquals(next, live(buy(0, BOUGHT, 100, 100, 10)).getTrade().getId());
-		assertEquals(200, tracker.limits(now.get()).get(WHIP).getUsed());
 	}
 
 	/**

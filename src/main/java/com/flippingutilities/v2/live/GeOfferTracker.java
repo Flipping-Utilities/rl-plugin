@@ -5,10 +5,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import lombok.Value;
@@ -16,7 +13,7 @@ import net.runelite.api.GrandExchangeOfferState;
 
 /**
  * The 2.0 GE pipeline for one logged-in account: screens the game's offer events, gives each GE order its trade id,
- * and keeps what the live surfaces need per slot (last activity), the buy-limit windows and the session. It replaces
+ * and keeps what the live surfaces need per slot (last activity) and the session. It replaces
  * 1.x's {@code screenOfferEvent}, the {@code HistoryManager} id carry-over and its {@code lastOffers}/slot timers.
  * <p>
  * <b>Screening</b> (the game's quirks, README "Documenting RL events"): every event comes twice (duplicates are dropped);
@@ -44,8 +41,6 @@ import net.runelite.api.GrandExchangeOfferState;
  */
 public final class GeOfferTracker
 {
-	/** GE buy limits reset 4 hours after the first buy of a window. */
-	public static final long LIMIT_WINDOW_MS = 4 * 3600_000L;
 	public static final String SOURCE = "plugin";
 
 	/** What one event did. */
@@ -70,7 +65,6 @@ public final class GeOfferTracker
 	private final TrackedSlot[] slots = new TrackedSlot[8];
 	/** The order an empty event (or the login read) last cleared from each slot, until the slot's next order. */
 	private final TrackedSlot[] cleared = new TrackedSlot[8];
-	private final Map<Integer, LimitWindow> limits = new HashMap<>();
 	private long sessionStart;
 	private long sessionMs;
 	/** Since when the session is counting time (an offer active while logged in), or null. */
@@ -96,13 +90,6 @@ public final class GeOfferTracker
 			slots[i] = t == null ? null : t.toBuilder().index(i).tick(-1).startTick(-1).build();
 		}
 		long now = clock.getAsLong();
-		for (Map.Entry<Integer, LimitWindow> e : s.getLimits().entrySet())
-		{
-			if (e.getValue().getResetAt() > now)
-			{
-				limits.put(e.getKey(), e.getValue());
-			}
-		}
 		sessionStart = s.getSessionStart() == null ? now : s.getSessionStart();
 		sessionMs = s.getSessionStart() == null ? 0 : s.getSessionMs();
 		seeded = s.isSeeded();
@@ -205,10 +192,6 @@ public final class GeOfferTracker
 		{
 			return new Result(null, null, 0, 0, next, false);
 		}
-		if (next.isBuy() && e.getFilledQty() > prevFilled)
-		{
-			addToLimit(next.getItemId(), e.getFilledQty() - prevFilled, now);
-		}
 		TradeRecord trade = TradeRecord.builder()
 			.id(next.getId())
 			.account(account)
@@ -236,37 +219,6 @@ public final class GeOfferTracker
 			return TradeState.ACTIVE;
 		}
 		return GeEvent.isCancelled(s) ? TradeState.CANCELLED : TradeState.COMPLETE;
-	}
-
-	// ------------------------------------------------------------------ limits
-
-	/** 1.x's rule: a window starts with the first buy after the previous one ended, and lasts 4 hours. */
-	private void addToLimit(int itemId, long units, long now)
-	{
-		LimitWindow w = limits.get(itemId);
-		if (w == null || now >= w.getResetAt())
-		{
-			w = new LimitWindow(units, now + LIMIT_WINDOW_MS);
-		}
-		else
-		{
-			w = new LimitWindow(w.getUsed() + units, w.getResetAt());
-		}
-		limits.put(itemId, w);
-	}
-
-	/** Windows still running at {@code nowMs}, by item. */
-	public Map<Integer, LimitWindow> limits(long nowMs)
-	{
-		Map<Integer, LimitWindow> out = new TreeMap<>();
-		for (Map.Entry<Integer, LimitWindow> e : limits.entrySet())
-		{
-			if (e.getValue().getResetAt() > nowMs)
-			{
-				out.put(e.getKey(), e.getValue());
-			}
-		}
-		return Collections.unmodifiableMap(out);
 	}
 
 	// ------------------------------------------------------------------ slots
@@ -394,9 +346,8 @@ public final class GeOfferTracker
 	}
 
 	/**
-	 * The upgrade's v1 limits and session, arriving after this tracker started (the account was upgraded at this
-	 * login). Applied once, like {@link SessionState#seededFrom}: the tracker's own limit windows win, and the v1
-	 * session is taken only while this tracker's session is the one it started itself.
+	 * The v1 file's session, arriving after this tracker started (the account was upgraded at this login). Applied once,
+	 * like {@link SessionState#seededFrom}, and only while this tracker's session is the one it started itself.
 	 */
 	public void seed(SessionState v1)
 	{
@@ -409,14 +360,6 @@ public final class GeOfferTracker
 		if (v1 == null)
 		{
 			return;
-		}
-		long now = clock.getAsLong();
-		for (Map.Entry<Integer, LimitWindow> e : v1.getLimits().entrySet())
-		{
-			if (e.getValue().getResetAt() > now)
-			{
-				limits.putIfAbsent(e.getKey(), e.getValue());
-			}
 		}
 		if (freshSession && v1.getSessionStart() != null && v1.getSessionStart() < sessionStart)
 		{
@@ -444,7 +387,6 @@ public final class GeOfferTracker
 		Collections.addAll(s, slots);
 		return SessionState.builder()
 			.slots(Collections.unmodifiableList(s))
-			.limits(limits(nowMs))
 			.sessionStart(sessionStart)
 			.sessionMs(sessionMs(nowMs))
 			.seeded(seeded)

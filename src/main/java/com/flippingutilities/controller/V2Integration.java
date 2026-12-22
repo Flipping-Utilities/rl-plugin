@@ -540,7 +540,7 @@ final class V2Integration
 	}
 
 	/**
-	 * The account was upgraded at this login: its v1 limits and session arrive once the upgrade wrote them (asked
+	 * The account was upgraded at this login: its v1 session arrives once the upgrade wrote them (asked
 	 * again after each runtime change until then).
 	 */
 	private void askSeed()
@@ -594,7 +594,7 @@ final class V2Integration
 		}
 	}
 
-	/** The logged-in account's GE tracker (slots, limit windows, session), or null. Client thread. */
+	/** The logged-in account's GE tracker (slots, session), or null. Client thread. */
 	GeOfferTracker tracker()
 	{
 		return tracker;
@@ -703,7 +703,7 @@ final class V2Integration
 		// the live surfaces (slot overlay, chips, HUD, Trade tab) read the ledger's published snapshot
 		if (r != null)
 		{
-			plugin.getLiveLoop().setLedger(r::snapshot);
+			plugin.getLiveLoop().setLedger(r::snapshot, r::recentBuys, limitSizes::of);
 			r.addListener(x ->
 			{
 				plugin.getLiveLoop().ledgerChanged();
@@ -715,7 +715,7 @@ final class V2Integration
 		}
 		else
 		{
-			plugin.getLiveLoop().setLedger(null);
+			plugin.getLiveLoop().setLedger(null, null, null);
 		}
 		for (Consumer<V2Runtime> l : listeners)
 		{

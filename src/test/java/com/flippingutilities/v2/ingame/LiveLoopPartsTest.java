@@ -5,7 +5,6 @@ import com.flippingutilities.utilities.Constants;
 import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.LimitInfo;
-import com.flippingutilities.v2.live.LimitWindow;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.live.TrackedSlot;
 import com.flippingutilities.v2.live.LiveSnapshot;
@@ -222,8 +221,5 @@ public class LiveLoopPartsTest
 		assertEquals("new", same.getTradeId());
 		assertEquals(Long.valueOf(NOW - MIN), same.getLastActivityAt());
 		assertEquals(SlotView.Phase.ACTIVE, same.getPhase());
-
-		Map<Integer, LimitInfo> limits = GeClient.limits(Collections.singletonMap(WHIP, new LimitWindow(30, NOW + MIN)), id -> 70);
-		assertEquals(new LimitInfo(WHIP, 70, 30, NOW + MIN), limits.get(WHIP));
 	}
 }

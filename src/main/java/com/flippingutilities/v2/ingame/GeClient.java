@@ -1,12 +1,10 @@
 package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.utilities.Constants;
-import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
 import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
-import com.flippingutilities.v2.live.LimitWindow;
 import com.flippingutilities.v2.live.TrackedSlot;
 import net.runelite.api.Client;
 import net.runelite.api.GrandExchangeOffer;
@@ -24,10 +22,7 @@ import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.ItemStats;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.function.IntUnaryOperator;
 
 /**
  * Everything the live loop reads from the game client, and the one thing it writes. Every method runs on the client
@@ -211,28 +206,5 @@ public final class GeClient
 			.lastActivityAt(same ? t.getLastActivityAt() : null)
 			.tradeId(same ? t.getId() : null)
 			.build();
-	}
-
-	/** GE limit usage of every item bought in a limit window still running ({@link GeOfferTracker#limits}). */
-	public static Map<Integer, LimitInfo> limits(Map<Integer, LimitWindow> windows, IntUnaryOperator geLimit)
-	{
-		Map<Integer, LimitInfo> out = new HashMap<>();
-		for (Map.Entry<Integer, LimitWindow> e : windows.entrySet())
-		{
-			LimitWindow w = e.getValue();
-			if (w.getUsed() > 0)
-			{
-				out.put(e.getKey(), new LimitInfo(e.getKey(), geLimit.applyAsInt(e.getKey()),
-					(int) Math.min(Integer.MAX_VALUE, w.getUsed()), w.getResetAt()));
-			}
-		}
-		return out;
-	}
-
-	/** The item's GE buy limit, or 0 when unknown (client thread: item stats are cached by the client). */
-	public static int geLimit(ItemManager items, int itemId)
-	{
-		ItemStats s = items.getItemStats(itemId);
-		return s == null ? 0 : s.getGeLimit();
 	}
 }

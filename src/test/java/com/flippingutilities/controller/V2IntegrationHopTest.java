@@ -47,7 +47,6 @@ public class V2IntegrationHopTest
 			assertNull("a repeat, not a new order", t.observe(again, false));
 			assertEquals(id, t.slot(0).getId());
 		}
-		assertEquals(100, t.limits(now.get()).get(WHIP).getUsed());
 
 		// logged in, an empty is a collect
 		GeEvent collect = new GeEvent(0, 0, GrandExchangeOfferState.EMPTY, 0, 0, 0, 0, tick++);

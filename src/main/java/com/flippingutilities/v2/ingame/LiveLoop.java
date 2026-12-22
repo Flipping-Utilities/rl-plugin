@@ -6,6 +6,7 @@ import com.flippingutilities.ui.widgets.OfferGraphChartOverlay;
 import com.flippingutilities.utilities.InvalidOptionException;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.utilities.WikiItemMargins;
+import com.flippingutilities.v2.live.BuyWindow;
 import com.flippingutilities.v2.live.LiveFormat;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
@@ -58,11 +59,13 @@ import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.function.IntUnaryOperator;
 import java.util.function.Supplier;
 
 /**
  * The 2.0 live loop in the game: keeps the {@link LiveSnapshot} fed ({@link LedgerLiveProvider}: the ledger's
- * positions and sales, the {@link GeOfferTracker}'s slots, limits and session) and drives every in-game surface from
+ * positions, sales and limits, the {@link GeOfferTracker}'s slots and session) and drives every in-game surface from
  * it: the offer setup strip and hotkeys, the GE slot status, the session HUD, the [Flip] chat lines and
  * notifications, the search line, the chart lines and the floating profit.
  * <p>
@@ -79,7 +82,7 @@ public class LiveLoop
 	/** What the live loop needs from the plugin (kept small so the plugin wiring stays a few lines). */
 	public interface Host
 	{
-		/** The logged-in account's GE tracker (slots, limits, session), or null while logged out or not tracked. */
+		/** The logged-in account's GE tracker (slots, session), or null while logged out or not tracked. */
 		GeOfferTracker tracker();
 
 		/** The offer-setup options (chips, hotkeys). */
@@ -157,6 +160,8 @@ public class LiveLoop
 	private String providerGame;
 	/** The ledger's published snapshot while 2.0 runs (null: stopped); kept across provider rebuilds. */
 	private volatile Supplier<LedgerSnapshot> ledger;
+	private volatile Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys;
+	private volatile IntUnaryOperator limitSize;
 	private WikiAveragesFetcher averages;
 	private ScheduledFuture<?> refreshTask;
 	private OfferSetupStripOverlay stripOverlay;
@@ -312,6 +317,7 @@ public class LiveLoop
 		providerGame = game;
 		p.addListener(feedback);
 		outside.forEach(p::addListener);
+		p.setLimits(recentBuys, limitSize);
 		p.setLedger(ledger);
 		provider = p;
 	}
@@ -321,13 +327,20 @@ public class LiveLoop
 		return provider;
 	}
 
-	/** 2.0 started (its ledger's published snapshot) or stopped (null). Any thread. */
-	public void setLedger(Supplier<LedgerSnapshot> ledger)
+	/**
+	 * 2.0 started (its ledger's published snapshot, each account's recent buys and the items' buy limits, see
+	 * {@link LedgerLiveProvider#setLimits}) or stopped (nulls). Any thread.
+	 */
+	public void setLedger(Supplier<LedgerSnapshot> ledger, Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys,
+		IntUnaryOperator limitSize)
 	{
 		this.ledger = ledger;
+		this.recentBuys = recentBuys;
+		this.limitSize = limitSize;
 		LedgerLiveProvider p = provider;
 		if (p != null)
 		{
+			p.setLimits(recentBuys, limitSize);
 			p.setLedger(ledger);
 		}
 	}
@@ -344,7 +357,7 @@ public class LiveLoop
 
 	// ------------------------------------------------------------------ hooks (client thread)
 
-	/** The history folder was (re)loaded or switched: the account, slots and limits are pushed again. */
+	/** The history folder was (re)loaded or switched: the account and its slots are pushed again. */
 	public void reloadAll()
 	{
 		if (host == null)
@@ -395,12 +408,12 @@ public class LiveLoop
 			return;
 		}
 		pushAccount();
-		pushSlotsAndLimits(true);
+		pushSlots(true);
 	}
 
 	/**
 	 * The tracker took a GE event of the logged-in account (it screened duplicates, replays and empty slots): the slots
-	 * and limits are pushed, a finished sell gets its [Flip] line once the ledger has it, and a buy or sell that
+	 * are pushed, a finished sell gets its [Flip] line once the ledger has it, and a buy or sell that
 	 * finished while watched is announced.
 	 */
 	public void onTracked(GeOfferTracker.Result r)
@@ -409,7 +422,7 @@ public class LiveLoop
 		{
 			return;
 		}
-		pushSlotsAndLimits(true);
+		pushSlots(true);
 		TradeRecord t = r.getTrade();
 		if (t != null && !t.isBuy() && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0)
 		{
@@ -486,7 +499,7 @@ public class LiveLoop
 		provider.setAccount(t.account(), t.sessionStart(), () -> sessionMs);
 	}
 
-	private void pushSlotsAndLimits(boolean force)
+	private void pushSlots(boolean force)
 	{
 		if (host == null || provider == null)
 		{
@@ -503,10 +516,6 @@ public class LiveLoop
 		{
 			lastSlots = slots;
 			provider.updateSlots(slots);
-		}
-		if (force)
-		{
-			provider.updateLimits(GeClient.limits(t.limits(System.currentTimeMillis()), id -> GeClient.geLimit(itemManager, id)));
 		}
 	}
 
@@ -530,7 +539,7 @@ public class LiveLoop
 		// the slots only change with GE events (and the tracker's updates after them), not every tick
 		if (slotRefresh.due())
 		{
-			pushSlotsAndLimits(false);
+			pushSlots(false);
 		}
 		if (++this.tick % 2 != 0)
 		{

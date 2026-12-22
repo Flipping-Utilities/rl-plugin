@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.runtime;
 
-import com.flippingutilities.v2.live.LimitWindow;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.live.TrackedSlot;
 import com.google.gson.JsonObject;
@@ -12,7 +11,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.stream.Stream;
 import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
@@ -30,8 +28,8 @@ public class LiveSessionTest extends MultiClientFixture
 {
 	static final String A = "9411";
 
-	/** A v1 file whose first item has a limit window running until an hour from now, and a session. */
-	private String seedWithLimits(long seed, int[] itemOut) throws Exception
+	/** A v1 file with a session, and its first item. */
+	private String seedWithSession(long seed, int[] itemOut) throws Exception
 	{
 		String name = seed(seed, 10, A);
 		Path f = root.resolve(name + ".json");
@@ -39,9 +37,6 @@ public class LiveSessionTest extends MultiClientFixture
 		JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		JsonObject item = file.getAsJsonArray("trades").get(0).getAsJsonObject();
 		itemOut[0] = item.get("id").getAsInt();
-		JsonObject h = item.getAsJsonObject("h");
-		h.addProperty("nGLR", now.get() + 3_600_000L);
-		h.addProperty("iBTLW", 7);
 		file.addProperty("sessionStartTime", now.get() - 7_200_000L);
 		file.addProperty("accumulatedSessionTimeMillis", 1_234L);
 		Files.write(f, file.toString().getBytes(StandardCharsets.UTF_8));
@@ -55,10 +50,7 @@ public class LiveSessionTest extends MultiClientFixture
 		slots.set(2, TrackedSlot.builder().index(2).id("t-live-1").itemId(item).buy(true).totalQty(10).listedPrice(100)
 			.createdAt(1_797_000_000_000L).firstSeenAt(1_797_000_000_000L).filledQty(4).spent(400)
 			.state(GrandExchangeOfferState.BUYING).lastActivityAt(1_797_000_001_000L).ticksToFirstFill(3).build());
-		Map<Integer, LimitWindow> limits = new TreeMap<>(s.getLimits());
-		limits.put(item, new LimitWindow(11, s.getLimits().get(item).getResetAt()));
-		return s.toBuilder().slots(Collections.unmodifiableList(slots)).limits(Collections.unmodifiableMap(limits))
-			.sessionMs(5_000).build();
+		return s.toBuilder().slots(Collections.unmodifiableList(slots)).sessionMs(5_000).build();
 	}
 
 	private Path sessionFile() throws Exception
@@ -74,13 +66,12 @@ public class LiveSessionTest extends MultiClientFixture
 	public void seededOnceSavedWithTheLogoutAndReadBack() throws Exception
 	{
 		int[] item = new int[1];
-		String name = seedWithLimits(501, item);
+		String name = seedWithSession(501, item);
 		Client c = client();
 		awaitUpgraded(c, name);
 		c.rt.onLogin(A, name, now.get());
 		SessionState s = c.rt.loadSession(A).join();
 		assertTrue(s.isSeeded());
-		assertEquals(new LimitWindow(7, now.get() + 3_600_000L), s.getLimits().get(item[0]));
 		assertEquals(Long.valueOf(now.get() - 7_200_000L), s.getSessionStart());
 		assertEquals(1_234L, s.getSessionMs());
 
@@ -103,7 +94,7 @@ public class LiveSessionTest extends MultiClientFixture
 		d.rt.onLogin(A, name, now.get());
 		SessionState back = d.rt.loadSession(A).join();
 		assertEquals(changed.getSlots(), back.getSlots());
-		assertEquals("the seed isn't applied again", changed.getLimits(), back.getLimits());
+		assertEquals("the seed isn't applied again", changed.getSessionStart(), back.getSessionStart());
 		assertEquals(5_000L, back.getSessionMs());
 		assertTrue(back.isSeeded());
 		d.rt.onLogout(A);
@@ -115,7 +106,7 @@ public class LiveSessionTest extends MultiClientFixture
 	public void crashKeepsTheLastSavedStateAndIgnoresALeftoverTemp() throws Exception
 	{
 		int[] item = new int[1];
-		String name = seedWithLimits(502, item);
+		String name = seedWithSession(502, item);
 		Client c = client();
 		awaitUpgraded(c, name);
 		c.rt.onLogin(A, name, now.get());
@@ -144,7 +135,6 @@ public class LiveSessionTest extends MultiClientFixture
 		d.rt.onLogin(A, name, now.get());
 		SessionState back = d.rt.loadSession(A).join();
 		assertEquals(s.getSlots(), back.getSlots());
-		assertEquals(s.getLimits(), back.getLimits());
 		d.rt.onLogout(A);
 		d.rt.read(() -> null).join();
 		assertFalse("the leftover temp was cleaned or ignored", new String(Files.readAllBytes(f), StandardCharsets.UTF_8).contains("half"));
@@ -155,7 +145,7 @@ public class LiveSessionTest extends MultiClientFixture
 	public void unreadableSessionStartsEmpty() throws Exception
 	{
 		int[] item = new int[1];
-		String name = seedWithLimits(503, item);
+		String name = seedWithSession(503, item);
 		Client c = client();
 		awaitUpgraded(c, name);
 		c.rt.onLogin(A, name, now.get());
@@ -178,7 +168,7 @@ public class LiveSessionTest extends MultiClientFixture
 	public void aStaleCopyInMemoryNeverReplacesANewerFile() throws Exception
 	{
 		int[] item = new int[1];
-		String name = seedWithLimits(504, item);
+		String name = seedWithSession(504, item);
 		Client c = client();
 		awaitUpgraded(c, name);
 		SessionState base = c.rt.loadSession(A).join();

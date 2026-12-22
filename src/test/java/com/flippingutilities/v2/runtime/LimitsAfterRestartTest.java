@@ -1,14 +1,10 @@
 package com.flippingutilities.v2.runtime;
 
-import com.flippingutilities.model.AccountData;
-import com.flippingutilities.v2.ingame.GeClient;
+import com.flippingutilities.v2.live.LedgerLiveProvider;
 import com.flippingutilities.v2.live.LimitInfo;
-import com.flippingutilities.v2.live.V1LiveSnapshotAdapter;
-import com.flippingutilities.v2.migration.V1Baseline;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
-import net.runelite.client.util.Filepath;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -27,15 +23,14 @@ public class LimitsAfterRestartTest extends MultiClientFixture
 	static final long MINUTE = 60_000L;
 	static final String HASH = "9001";
 
-	/** The live snapshot's limit of an item, wired as the plugin does after a restart: 1.x loads the frozen file. */
+	/** The live snapshot's limit of an item, wired as the plugin does ({@code LiveLoop.setLedger}). */
 	LimitInfo limit(Client c, String name, int itemId) throws Exception
 	{
 		c.rt.read(() -> null).join();
-		AccountData v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve(name + ".json")), GSON);
-		V1LiveSnapshotAdapter live = new V1LiveSnapshotAdapter("osrs", Runnable::run, now::get);
-		live.setOverlay(new LedgerLiveOverlay(c.rt::snapshot, c.rt::upgradedHashOf, c.rt::recentBuys, id -> 70));
-		live.setAccount(name, now.get(), () -> 0);
-		live.updateLimits(GeClient.limits(v1, now.get()));
+		LedgerLiveProvider live = new LedgerLiveProvider(Runnable::run, now::get);
+		live.setLimits(c.rt::recentBuys, id -> 70);
+		live.setLedger(c.rt::snapshot);
+		live.setAccount(HASH, now.get(), () -> 0);
 		return live.current().limit(itemId);
 	}
 
