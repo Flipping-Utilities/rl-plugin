@@ -36,7 +36,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 
 /**
  * The v2 matching core (docs/v2/records.md): facts and choices in, locked transactions out.
@@ -486,8 +485,8 @@ public final class Ledger
 			state.begin(at);
 			state.cmdWhy = allReverts ? "revert" : "decision";
 			state.cmdBy = x.changes.get(x.changes.size() - 1).d.getId();
-			Snapshot before = new Snapshot();
-			snapshot = before;
+			LedgerUndo before = new LedgerUndo(state);
+			state.undo = before;
 			boolean ok;
 			try
 			{
@@ -500,7 +499,7 @@ public final class Ledger
 			}
 			finally
 			{
-				snapshot = null;
+				state.undo = null;
 			}
 			if (ok)
 			{
@@ -529,9 +528,6 @@ public final class Ledger
 			decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
 		}
 	}
-
-	/** Set while a run recalculates: {@link #rematch} saves the books it is about to change into it. */
-	private Snapshot snapshot;
 
 	/**
 	 * Whether nothing happens in a book in {@code [from, to)}: no source, transaction, pool change or event decision. A
@@ -568,176 +564,6 @@ public final class Ledger
 			}
 		}
 		return true;
-	}
-
-	/** A book as {@link Snapshot#save} found it. */
-	private static final class BookState
-	{
-		final List<Src> srcs;
-		final List<Tx> txs;
-		final List<Book.PoolEvent> poolEvents;
-		final OKey lastOutflow;
-		final OKey consumedTo;
-		final OKey floor;
-		final OKey lateFrom;
-		final List<String> lateAnchors;
-
-		BookState(Book b)
-		{
-			srcs = new ArrayList<>(b.srcs);
-			txs = new ArrayList<>(b.txs);
-			poolEvents = new ArrayList<>(b.poolEvents);
-			lastOutflow = b.lastOutflow;
-			consumedTo = b.consumedTo;
-			floor = b.floor;
-			lateFrom = b.lateFrom;
-			lateAnchors = new ArrayList<>(b.lateAnchors);
-		}
-	}
-
-	/** A source's units (copies) and links as {@link Snapshot#save} found them. */
-	private static final class SrcState
-	{
-		final Seg[] segs;
-		/** Whether each of {@link #segs} was in the lot index. */
-		final boolean[] indexed;
-		final Pool basePool;
-		final Book book;
-		final Tx producer;
-
-		SrcState(Seg[] segs, boolean[] indexed, Pool basePool, Book book, Tx producer)
-		{
-			this.segs = segs;
-			this.indexed = indexed;
-			this.basePool = basePool;
-			this.book = book;
-			this.producer = producer;
-		}
-	}
-
-	/**
-	 * What a run's recalculation changes, saved so the ledger can be put back exactly when the run can't stand for one
-	 * by one (a second recalculation would not always re-derive the state before the run). The source and book maps are
-	 * copied up front; the books the recalculation changes (and their sources' units) are saved by {@link #rematch} once
-	 * it knows them; transactions it releases are in {@code cmdDeactivated}, new ones in {@code cmdCreated}.
-	 */
-	private final class Snapshot
-	{
-		final Map<String, Src> srcs = new HashMap<>(state.srcs);
-		final Map<String, Book> books = new HashMap<>(state.books);
-		final Map<String, Long> merch = new HashMap<>(state.merchProgress);
-		final Map<Book, BookState> bookState = new IdentityHashMap<>();
-		final Map<Src, SrcState> srcState = new IdentityHashMap<>();
-
-		void save(Collection<Book> bs)
-		{
-			for (Book b : bs)
-			{
-				if (bookState.containsKey(b))
-				{
-					continue;
-				}
-				bookState.put(b, new BookState(b));
-				for (Src s : b.srcs)
-				{
-					save(s);
-				}
-			}
-		}
-
-		private void save(Src s)
-		{
-			if (srcState.containsKey(s))
-			{
-				return;
-			}
-			Seg[] copy = new Seg[s.segs.size()];
-			boolean[] indexed = new boolean[copy.length];
-			for (int i = 0; i < copy.length; i++)
-			{
-				Seg g = s.segs.get(i);
-				copy[i] = new Seg(s, g.from, g.to, g.pool, g.avail);
-				copy[i].owner = g.owner;
-				copy[i].reservedBy = g.reservedBy;
-				indexed[i] = g.indexed;
-			}
-			srcState.put(s, new SrcState(copy, indexed, s.basePool, s.book, s.producer));
-		}
-
-		void restore()
-		{
-			state.reservations.clear();
-			state.lateLots.clear();
-			state.replaying = false;
-			for (Tx t : state.cmdCreated)
-			{
-				t.active = false;
-			}
-			for (Tx t : state.cmdDeactivated)
-			{
-				t.active = true;
-				state.active.put(t.id, t);
-			}
-			state.cmdCreated.clear();
-			state.cmdDeactivated.clear();
-			state.srcs.clear();
-			state.srcs.putAll(srcs);
-			state.books.clear();
-			state.books.putAll(books);
-			state.merchProgress.clear();
-			state.merchProgress.putAll(merch);
-			for (Map.Entry<Src, SrcState> e : srcState.entrySet())
-			{
-				Src s = e.getKey();
-				SrcState st = e.getValue();
-				s.segs.clear();
-				for (Seg g : st.segs)
-				{
-					// fresh copies: the saved ones stay untouched if the same snapshot were restored again
-					Seg c = new Seg(s, g.from, g.to, g.pool, g.avail);
-					c.owner = g.owner;
-					c.reservedBy = g.reservedBy;
-					s.segs.add(c);
-				}
-				s.basePool = st.basePool;
-				s.book = st.book;
-				s.producer = st.producer;
-			}
-			for (Map.Entry<Book, BookState> e : bookState.entrySet())
-			{
-				Book b = e.getKey();
-				BookState st = e.getValue();
-				b.srcs.clear();
-				b.srcs.addAll(st.srcs);
-				b.setTxs(st.txs);
-				b.poolEvents.clear();
-				b.poolEvents.addAll(st.poolEvents);
-				b.lastOutflow = st.lastOutflow;
-				b.consumedTo = st.consumedTo;
-				b.floor = st.floor;
-				b.lateFrom = st.lateFrom;
-				b.lateAnchors.clear();
-				b.lateAnchors.addAll(st.lateAnchors);
-				for (TreeSet<Seg> open : b.open.values())
-				{
-					open.clear();
-				}
-			}
-			for (Map.Entry<Src, SrcState> e : srcState.entrySet())
-			{
-				Src s = e.getKey();
-				boolean[] indexed = e.getValue().indexed;
-				for (int i = 0; i < indexed.length; i++)
-				{
-					if (indexed[i])
-					{
-						Seg g = s.segs.get(i);
-						g.src.book.open.get(g.pool).add(g);
-						g.indexed = true;
-					}
-				}
-			}
-		}
 	}
 
 	/**
@@ -820,14 +646,14 @@ public final class Ledger
 	 * own decisions: a pool change re-made elsewhere (a recalculation from an earlier key, with the run's units
 	 * reserved) leaves the transactions alone but changes the pool of free units, which one by one would have kept.
 	 */
-	private boolean samePoolEvents(Run x, Snapshot before)
+	private boolean samePoolEvents(Run x, LedgerUndo before)
 	{
 		Set<String> own = new HashSet<>();
 		for (DecisionRecord[] l : x.lines)
 		{
 			own.add(l[1].getId());
 		}
-		for (Map.Entry<Book, BookState> e : before.bookState.entrySet())
+		for (Map.Entry<Book, LedgerUndo.BookState> e : before.bookState.entrySet())
 		{
 			List<Book.PoolEvent> was = e.getValue().poolEvents;
 			List<Book.PoolEvent> is = e.getKey().poolEvents;
@@ -1344,9 +1170,9 @@ public final class Ledger
 			}
 		}
 		final OKey start = t0;
-		if (snapshot != null)
+		if (state.undo != null)
 		{
-			snapshot.save(bs);
+			state.undo.save(bs);
 		}
 		for (Tx t : touched)
 		{

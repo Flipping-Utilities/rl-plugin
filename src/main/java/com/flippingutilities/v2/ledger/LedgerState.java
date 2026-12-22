@@ -72,6 +72,8 @@ final class LedgerState
 	/** Decision reservations in force during a replay: decision id → reserved segments. */
 	final Map<String, List<Seg>> reservations = new HashMap<>();
 	boolean replaying;
+	/** Set while a run of a batch recalculates: {@link Rematcher#rematch} saves the books it is about to change into it. */
+	LedgerUndo undo;
 	/**
 	 * The recipe decision being applied by the current line, or null. A recipe that none of its ingredients can fund is
 	 * refused only then (decision-time validation, also when a journal replays the line, like any refused line); in any
