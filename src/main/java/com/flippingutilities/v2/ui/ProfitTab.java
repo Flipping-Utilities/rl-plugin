@@ -47,6 +47,8 @@ public class ProfitTab extends Screen
 	static final List<Period.Kind> CHIPS = Arrays.asList(Period.Kind.TODAY, Period.Kind.THIS_WEEK,
 		Period.Kind.LAST_30D, Period.Kind.ALL);
 	static final List<Period.Kind> EXTRA = Arrays.asList(Period.Kind.SESSION, Period.Kind.THIS_MONTH, Period.Kind.THIS_YEAR, Period.Kind.LAST_7D);
+	/** Item rows shown at first and added per "Show more": "All time" for a heavy flipper is thousands of items. */
+	static final int ROWS = 50;
 
 	private final JPanel tiles = new JPanel(new GridLayout(1, 2, 4, 0));
 	private final Tile holding = new Tile("Holding");
@@ -66,7 +68,11 @@ public class ProfitTab extends Screen
 	/** First run: a greyed preview of what fills in (tiles, a week of bars, item rows) and how to get there. */
 	private final Stack fresh = new Stack(Theme.GAP);
 	private final KeyedList<String, ProfitRow, ItemRow> rows;
+	private final FlatButton showMore = FlatButton.link("", this::showMore);
 	private ProfitSnapshot snapshot = ProfitSnapshot.EMPTY;
+	/** The rows in the order and grouping last bound (sorted off the EDT). */
+	private List<ProfitRow> sorted = Collections.emptyList();
+	private int shown = ROWS;
 
 	public ProfitTab(SidebarController ctl, Nav nav)
 	{
@@ -101,7 +107,8 @@ public class ProfitTab extends Screen
 			{
 				ctl.state().setProfitSort(s.name());
 				ctl.save();
-				bind(snapshot);
+				sort.setText(s.label);
+				resort();
 			});
 		}
 		grouping.option("By item", () -> setByRecipe(false));
@@ -114,6 +121,10 @@ public class ProfitTab extends Screen
 		body.add(controls);
 		body.add(listEmpty);
 		body.add(list);
+		showMore.setFont(Theme.small());
+		showMore.alignLeft();
+		showMore.setVisible(false);
+		body.add(showMore);
 		body.add(fresh);
 		rows = new KeyedList<>(list, ProfitRow::getKey, r -> new ItemRow(ctl.sources().getIcons()).height(28).rightWidth(56), this::bindRow);
 		listEmpty.setVisible(false);
@@ -188,11 +199,46 @@ public class ProfitTab extends Screen
 	{
 		Period period = ctl.state().period();
 		long now = ctl.sources().now();
-		ctl.load("profit", () -> ctl.sources().getLedger().profit(ctl.scope(), period, now), this::bind);
+		ProfitSort order = ctl.state().profitSort();
+		boolean byRecipe = ctl.state().isByRecipe();
+		ctl.load("profit", () -> Shown.of(ctl.sources().getLedger().profit(ctl.scope(), period, now), order, byRecipe), this::bind);
 	}
 
+	/**
+	 * Sort or grouping changed: read again, sorted on the read thread. Re-sorting the snapshot on hand instead could
+	 * take the place of a newer read already queued for this key and put older numbers back on screen.
+	 */
+	private void resort()
+	{
+		shown = ROWS;
+		refresh();
+	}
+
+	/** A snapshot with its item (or recipe) list sorted, built off the EDT. */
+	@lombok.Value
+	static class Shown
+	{
+		ProfitSnapshot snapshot;
+		List<ProfitRow> sorted;
+		ProfitSort order;
+		boolean byRecipe;
+
+		static Shown of(ProfitSnapshot s, ProfitSort order, boolean byRecipe)
+		{
+			List<ProfitRow> source = byRecipe ? s.getRecipes() : s.getItems();
+			return new Shown(s, source.stream().sorted(order.order).collect(Collectors.toList()), order, byRecipe);
+		}
+	}
+
+	/** Test hook: bind a snapshot as a load would, sorted here. */
 	void bind(ProfitSnapshot s)
 	{
+		bind(Shown.of(s, ctl.state().profitSort(), ctl.state().isByRecipe()));
+	}
+
+	void bind(Shown shownView)
+	{
+		ProfitSnapshot s = shownView.getSnapshot();
 		snapshot = s;
 		Period p = s.getPeriod();
 		boolean extra = EXTRA.contains(p.getKind()) || p.getKind() == Period.Kind.CUSTOM;
@@ -211,6 +257,7 @@ public class ProfitTab extends Screen
 		if (!has)
 		{
 			listEmpty.setVisible(false);
+			showMore.setVisible(false);
 			body.revalidate();
 			return;
 		}
@@ -234,17 +281,36 @@ public class ProfitTab extends Screen
 		}
 		bars.setBars(s.getBars());
 
-		ProfitSort order = ctl.state().profitSort();
-		sort.setText(order.label);
-		boolean byRecipe = ctl.state().isByRecipe();
+		sort.setText(shownView.getOrder().label);
+		boolean byRecipe = shownView.isByRecipe();
 		grouping.setText(byRecipe ? "By recipe" : "By item");
-		List<ProfitRow> source = byRecipe ? s.getRecipes() : s.getItems();
-		List<ProfitRow> sorted = source.stream().sorted(order.order).collect(Collectors.toList());
+		sorted = shownView.getSorted();
 		listEmpty.setVisible(sorted.isEmpty());
 		listEmpty.rich(byRecipe ? "No recipes " + p.phrase() + ". Items you make from parts (blowpipes, decants, sets) show up here."
 			: "No sales " + p.phrase() + ".");
-		rows.update(sorted);
+		bindRows();
 		body.revalidate();
+	}
+
+	/** The first {@link #shown} rows, then "Show 50 more" while there are more. */
+	private void bindRows()
+	{
+		int n = Math.min(shown, sorted.size());
+		rows.update(sorted.subList(0, n));
+		int left = sorted.size() - n;
+		showMore.setVisible(left > 0);
+		if (left > 0)
+		{
+			showMore.setText("Show " + UiFormat.exact(Math.min(ROWS, left)) + " more (" + UiFormat.exact(left) + " left)");
+		}
+	}
+
+	private void showMore()
+	{
+		shown += ROWS;
+		bindRows();
+		body.revalidate();
+		body.repaint();
 	}
 
 	private void bindTiles(ProfitSnapshot s)
@@ -296,7 +362,8 @@ public class ProfitTab extends Screen
 	{
 		ctl.state().setByRecipe(byRecipe);
 		ctl.save();
-		bind(snapshot);
+		grouping.setText(byRecipe ? "By recipe" : "By item");
+		resort();
 	}
 
 	private void onChip(String key)
@@ -330,6 +397,7 @@ public class ProfitTab extends Screen
 	{
 		ctl.state().period(p);
 		ctl.save();
+		shown = ROWS;
 		refresh();
 	}
 
@@ -410,6 +478,11 @@ public class ProfitTab extends Screen
 	KeyedList<String, ProfitRow, ItemRow> rows()
 	{
 		return rows;
+	}
+
+	FlatButton showMoreButton()
+	{
+		return showMore;
 	}
 
 	String summaryText()

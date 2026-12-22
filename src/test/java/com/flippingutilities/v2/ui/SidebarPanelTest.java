@@ -251,4 +251,51 @@ public class SidebarPanelTest
 			assertTrue(state.isAllAccounts());
 		});
 	}
+
+	/** A price tick or a new period keeps the item page's history components: hover and focus stay on them. */
+	@Test
+	public void itemHistoryIsUpdatedInPlace() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openItem(11802, "Armadyl godsword");
+			ItemScreen item = panel.screen(SidebarPanel.ITEM);
+			java.awt.Component[] before = item.historyList().getComponents();
+			assertTrue(before.length > 1);
+			panel.refreshAll();
+			org.junit.Assert.assertArrayEquals(before, item.historyList().getComponents());
+			state.setItemPeriod(com.flippingutilities.v2.ui.model.Period.Kind.ALL.name());
+			item.refresh();
+			org.junit.Assert.assertArrayEquals(before, item.historyList().getComponents());
+		});
+	}
+
+	/** "All time" for a heavy flipper: the first 50 rows, then "Show more" adds 50 at a time. */
+	@Test
+	public void profitListShowsFiftyRowsThenMore() throws Exception
+	{
+		edt(() ->
+		{
+			panel.showTab(SidebarPanel.PROFIT);
+			ProfitTab profit = panel.screen(SidebarPanel.PROFIT);
+			List<com.flippingutilities.v2.ui.model.ProfitRow> items = new java.util.ArrayList<>();
+			for (int i = 0; i < 120; i++)
+			{
+				items.add(com.flippingutilities.v2.ui.model.ProfitRow.builder().key("i" + i).itemId(1000 + i).name("Item " + i)
+					.profit(i * 1000L).flips(1).build());
+			}
+			profit.bind(com.flippingutilities.v2.ui.model.ProfitSnapshot.builder()
+				.period(com.flippingutilities.v2.ui.model.Period.ALL).hasHistory(true).items(items).build());
+			assertEquals(ProfitTab.ROWS, profit.rows().size());
+			// sorted by profit, highest first, before the cap
+			assertTrue(profit.rows().get("i119") != null);
+			assertTrue(profit.rows().get("i0") == null);
+			assertTrue(profit.showMoreButton().isVisible());
+			assertEquals("Show 50 more (70 left)", profit.showMoreButton().getText());
+			profit.showMoreButton().doClick();
+			profit.showMoreButton().doClick();
+			assertEquals(120, profit.rows().size());
+			assertFalse(profit.showMoreButton().isVisible());
+		});
+	}
 }
