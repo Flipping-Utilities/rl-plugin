@@ -97,7 +97,10 @@ public final class V1Files
 			&& !name.endsWith(".backup.json") && !name.endsWith(".special.json");
 	}
 
-	/** The unclaimed file that belongs to an account: by recorded account id first, then by name. */
+	/**
+	 * The unclaimed file that belongs to an account: by recorded account id first, then by name. Planned (offer an
+	 * attach at login), not wired into the runtime yet; see storage.md, "Unclaimed files".
+	 */
 	public static Candidate unclaimedFor(ProfileStore profile, String accountHash, String displayName)
 		throws IOException
 	{
@@ -155,6 +158,8 @@ public final class V1Files
 	 * Attaches a v1 file to an account: converts it when the account has no journal, otherwise imports it (new
 	 * trades, extra fills, closes and edits; no deletions). The file is linked to the account afterwards, so dual-write
 	 * keeps it current until the account confirms.
+	 *
+	 * <p>Planned, not wired into the runtime or UI yet (storage.md, "Unclaimed files").</p>
 	 *
 	 * @throws IOException if the file is linked to another account or records another account id
 	 */

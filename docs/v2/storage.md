@@ -115,7 +115,8 @@ from other processes. Calls do their IO inline.
   they reference, never before their own `closedAt` and never later than where they were. The v1 mirror point moves to the
   new end and derived state is dropped (the engine rebuilds it and adopts the stored transactions by content). The old
   folder is moved aside, then deleted. Skipped for accounts in a group, and for the preview's dry run.
-- **Unclaimed files** (`V1Files`): a v1 file linked to no account is matched by its `accountId`, else by name. Attach
+- **Unclaimed files** (`V1Files`; planned, not wired into the runtime or UI yet: only tests call `unclaimedFor`, `attach`,
+  `V1Sync.importOnce`): a v1 file linked to no account is matched by its `accountId`, else by name. Attach
   converts it when the account has no journal; otherwise imports it (never deleting); while the account still
   dual-writes another file, the attached one is imported once and left unlinked.
 
@@ -127,7 +128,7 @@ from other processes. Calls do their IO inline.
   holds the lease. New `DerivedState` fields need a line in `JournalLedgerStore` (a test fails until then).
 - W3: call `FillCoalescer.recover()` then `reconcileLogin(...)` at login, `observe(...)` on every offer event,
   `flushDue(now)` from a timer, `flushAll()` on logout/shutdown (a failed trade stays buffered and is re-read from
-  the journal before its retry, so a write that landed but threw never reuses a fill seq); `V1Files.unclaimedFor` at login to offer an attach;
+  the journal before its retry, so a write that landed but threw never reuses a fill seq); `V1Files.unclaimedFor` at login to offer an attach (planned, not wired yet);
   `V1Sync.flush()` after journal changes until `confirm()`; `sealDue()` once a day from the lease holder.
 - W7: sync payloads are records without `@` keys (`RecordCodec`); remote lines go through `append` like local ones.
 

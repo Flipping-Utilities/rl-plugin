@@ -849,7 +849,8 @@ public final class V1Sync
 
 	/**
 	 * Imports another v1 file of this account once, without linking it (a file left under an old name): new trades,
-	 * extra fills, closes and edits; never deletions (nothing of the journal was mirrored to it).
+	 * extra fills, closes and edits; never deletions (nothing of the journal was mirrored to it). Only
+	 * {@link V1Files#attach} calls it, which isn't wired yet.
 	 */
 	public ConversionReport importOnce(String otherFile) throws IOException
 	{

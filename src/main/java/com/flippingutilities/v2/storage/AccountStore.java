@@ -1300,7 +1300,10 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
-	/** Loads the last {@code n} arrival months (n = 2: current + previous) and starts tailing them. */
+	/**
+	 * Loads the last {@code n} arrival months (n = 2: current + previous) and starts tailing them. Only tests use it so
+	 * far (the runtime loads through {@link #loadHot}).
+	 */
 	public List<JournalEntry> loadRecent(int n) throws IOException
 	{
 		followIndex();
