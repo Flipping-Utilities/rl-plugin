@@ -82,14 +82,14 @@ public final class AccountStore implements AutoCloseable
 	public static final String INDEX_FILE = "index.json";
 	public static final String TORN_SUFFIX = ".torn-";
 
+	private final StoreContext ctx;
+	private final StateFile stateFile;
 	private final Filepath dir;
 	private final String accountHash;
 	private final StoreOptions options;
 	private final AccountLock lock;
-	private final StorageHealth health = new StorageHealth();
-	/** Bounded: lines carry their items; the resolver only places old lines without them (see ItemResolver). */
-	private final ItemResolver resolver = new ItemResolver(4096, 1 << 16);
-	private final Set<String> countedLines = new HashSet<>();
+	private final StorageHealth health;
+	private final ItemResolver resolver;
 	private final Map<YearMonth, MonthIndex> sealedIndex = new TreeMap<>();
 	/** Per month, the stream offset up to which lines were delivered (stable across seals, unlike file offsets). */
 	private final Map<YearMonth, Long> tailPos = new HashMap<>();
@@ -99,22 +99,24 @@ public final class AccountStore implements AutoCloseable
 	 * account's totals is several MB of nodes held for nothing between two saves.
 	 */
 	private Map<String, String> indexExtra = new java.util.LinkedHashMap<>();
-	private AccountState state;
-	private volatile boolean readOnly;
 	private volatile boolean tailing;
 	/** {@link #dropUnreplacedSeals} changed the in-memory index; the lease holder saves it. */
 	private boolean unsavedIndexFix;
 
 	private AccountStore(Filepath dir, String accountHash, StoreOptions options) throws IOException
 	{
+		dir.createDirectories();
+		this.ctx = new StoreContext(dir, accountHash, options, AccountLock.acquire(dir), this);
 		this.dir = dir;
 		this.accountHash = accountHash;
 		this.options = options;
-		dir.createDirectories();
-		this.lock = AccountLock.acquire(dir);
+		this.lock = ctx.lock;
+		this.health = ctx.health;
+		this.resolver = ctx.resolver;
+		this.stateFile = new StateFile(ctx);
 		try
 		{
-			loadState();
+			stateFile.load(true);
 			loadIndex();
 		}
 		catch (RuntimeException e)
@@ -167,12 +169,12 @@ public final class AccountStore implements AutoCloseable
 	/** True when a file of this account was written by a newer schema: nothing may be written (records.md §13). */
 	public boolean isReadOnly()
 	{
-		return readOnly;
+		return ctx.isReadOnly();
 	}
 
 	public AccountState state()
 	{
-		return state;
+		return stateFile.state();
 	}
 
 	// ------------------------------------------------------------------ lease
@@ -203,7 +205,7 @@ public final class AccountStore implements AutoCloseable
 		{
 			monthFilesChanged();
 		}
-		if (!readOnly && state.version() < options.getSchema())
+		if (!ctx.isReadOnly() && stateFile.state().version() < options.getSchema())
 		{
 			// stamp the schema before this build appends anything an older build would misread (recheck m2)
 			saveState();
@@ -211,28 +213,12 @@ public final class AccountStore implements AutoCloseable
 		return true;
 	}
 
-	/**
-	 * Size and mtime of account.json / index.json when they were last read (to notice another writer). A stat, not a
-	 * read: followers check it on every poll. Every write is a whole-file replace, so two versions only look the same
-	 * when they have the same size and were written within one mtime tick; the mtime is kept at the file system's
-	 * full precision (100 ns on NTFS, 1 ns on ext4/APFS), not in ms. A generation counter inside the files would need a
-	 * read per check, so there is none.
-	 */
-	private long[] stateStamp = new long[2];
+	/** Size and mtime of index.json when it was last read or written ({@link StoreContext#stamp}). */
 	private long[] indexStamp = new long[2];
 
 	private long[] stamp(String name)
 	{
-		Filepath f = dir.joinSegment(name);
-		try
-		{
-			return f.exists() ? new long[]{f.size(), f.getLastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS)}
-				: new long[2];
-		}
-		catch (IOException e)
-		{
-			return new long[]{-1, -1};
-		}
+		return ctx.stamp(name);
 	}
 
 	/**
@@ -243,9 +229,9 @@ public final class AccountStore implements AutoCloseable
 	 */
 	private void refreshIfChanged()
 	{
-		if (!java.util.Arrays.equals(stateStamp, stamp(STATE_FILE)))
+		if (stateFile.changedOnDisk())
 		{
-			loadState(false);
+			stateFile.load(false);
 		}
 		if (!java.util.Arrays.equals(indexStamp, stamp(INDEX_FILE)))
 		{
@@ -271,11 +257,11 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public boolean refreshState()
 	{
-		if (lock.holdsLease(this) || java.util.Arrays.equals(stateStamp, stamp(STATE_FILE)))
+		if (lock.holdsLease(this) || !stateFile.changedOnDisk())
 		{
 			return false;
 		}
-		loadState(false);
+		stateFile.load(false);
 		return true;
 	}
 
@@ -378,153 +364,26 @@ public final class AccountStore implements AutoCloseable
 
 	private void requireLease()
 	{
-		if (!lock.holdsLease(this))
-		{
-			throw new IllegalStateException("the writer lease of account " + accountHash + " isn't held");
-		}
-		requireWritable();
+		ctx.requireLease();
 	}
 
 	private void requireWritable()
 	{
-		if (readOnly)
-		{
-			throw new IllegalStateException("account " + accountHash + " was written by a newer version");
-		}
+		ctx.requireWritable();
 	}
 
 	// ------------------------------------------------------------------ state
-
-	private void loadState()
-	{
-		loadState(true);
-	}
-
-	private void loadState(boolean mergeHealth)
-	{
-		stateStamp = stamp(STATE_FILE);
-		state = null;
-		Filepath f = dir.joinSegment(STATE_FILE);
-		if (!f.exists() && !dir.joinSegment(STATE_BACKUP).exists())
-		{
-			state = AccountState.fresh(accountHash, options.now(), options.getSchema());
-			return;
-		}
-		for (String name : new String[]{STATE_FILE, STATE_BACKUP})
-		{
-			Filepath p = dir.joinSegment(name);
-			if (!p.exists())
-			{
-				continue;
-			}
-			try
-			{
-				state = AccountState.parse(AtomicFiles.read(p));
-				if (name.equals(STATE_BACKUP))
-				{
-					health.count(StorageHealth.Event.STATE_UNREADABLE);
-				}
-				break;
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.warn("couldn't read {} of account {}", name, accountHash, e);
-				keepUnreadable(p);
-			}
-		}
-		if (state == null)
-		{
-			health.count(StorageHealth.Event.STATE_UNREADABLE);
-			state = AccountState.fresh(accountHash, options.now(), options.getSchema());
-		}
-		if (!options.canWrite(state.version()))
-		{
-			markNewer();
-		}
-		if (mergeHealth)
-		{
-			health.merge(state.json().has("health") && state.json().get("health").isJsonObject()
-				? state.json().getAsJsonObject("health") : null);
-		}
-	}
 
 	/** Writes {@code account.json} (lease holder only). Also persists the cumulative health counters. */
 	public void saveState() throws IOException
 	{
 		requireLease();
-		state.json().add("health", health.toJson());
-		// this build writes its own schema's records into the account from now on: an older build must open it
-		// read-only rather than drop keys it doesn't know (records.md §13, review recheck m2)
-		state.json().addProperty("v", options.getSchema());
-		byte[] data = state.toBytes();
-		rotateBackup(data);
-		AtomicFiles.write(dir, STATE_FILE, data);
-		stateStamp = stamp(STATE_FILE);
-	}
-
-	/**
-	 * Keeps the version being replaced as {@code account.json.bak}, so the fallback really is the previous state (a
-	 * copy of the new bytes, as before, failed the same way the new file would). Copied, not moved: account.json is
-	 * whole at every moment. Only a current file that parses is kept, and an unchanged save keeps the older backup.
-	 */
-	private void rotateBackup(byte[] next) throws IOException
-	{
-		Filepath current = dir.joinSegment(STATE_FILE);
-		byte[] prev = current.exists() ? AtomicFiles.read(current) : null;
-		if (prev == null)
-		{
-			if (!dir.joinSegment(STATE_BACKUP).exists())
-			{
-				// the first save: a backup from the start, as every build had one
-				AtomicFiles.write(dir, STATE_BACKUP, next);
-			}
-			return;
-		}
-		if (java.util.Arrays.equals(prev, next))
-		{
-			return;
-		}
-		try
-		{
-			AccountState.parse(prev);
-		}
-		catch (RuntimeException e)
-		{
-			return; // an unreadable current file never replaces a good backup (loadState kept a copy of it)
-		}
-		AtomicFiles.write(dir, STATE_BACKUP, prev);
-	}
-
-	/**
-	 * Copies an unreadable state file aside before anything can overwrite it ({@code <name>.unreadable-<crc>}: one copy
-	 * per distinct content, however often the store is opened).
-	 */
-	private void keepUnreadable(Filepath p)
-	{
-		try
-		{
-			byte[] data = AtomicFiles.read(p);
-			CRC32 c = new CRC32();
-			c.update(data);
-			Filepath copy = dir.joinSegment(p.getFileName() + ".unreadable-" + Long.toHexString(c.getValue()));
-			if (!copy.exists())
-			{
-				AtomicFiles.write(dir, copy.getFileName(), data);
-			}
-		}
-		catch (IOException | RuntimeException e)
-		{
-			log.warn("couldn't keep a copy of unreadable {} of account {}", p.getFileName(), accountHash, e);
-		}
+		stateFile.save();
 	}
 
 	private void markNewer()
 	{
-		if (!readOnly)
-		{
-			readOnly = true;
-			health.count(StorageHealth.Event.NEWER_SCHEMA);
-		}
+		ctx.markNewer();
 	}
 
 	// ------------------------------------------------------------------ index
@@ -1190,51 +1049,17 @@ public final class AccountStore implements AutoCloseable
 	/** Decodes and validates a line; counts and returns null when it's malformed or invalid. */
 	JournalEntry decode(YearMonth m, String file, long off, boolean sealed, String text)
 	{
-		JournalLines.Decoded d;
-		try
-		{
-			d = JournalLines.decode(text, Months.startMs(m));
-		}
-		catch (RecordFormatException | IllegalArgumentException e)
-		{
-			countOnce(StorageHealth.Event.MALFORMED_LINE, file, off);
-			return null;
-		}
-		LedgerRecord r = d.record;
-		if (r instanceof UnknownRecord)
-		{
-			countOnce(StorageHealth.Event.UNKNOWN_KIND, file, off);
-		}
-		else if (options.isValidateOnRead() && !(r instanceof HeaderRecord) && !RecordValidator.isValid(r))
-		{
-			countOnce(StorageHealth.Event.INVALID_RECORD, file, off);
-			return null;
-		}
-		int[] items = fallbackItems(r, d.items);
-		return new JournalEntry(m, JournalLines.position(m, off), d.arrivedAt, items, r, sealed, d.remote);
+		return ctx.decode(m, file, off, sealed, text);
 	}
 
-	/** Lines written without {@code @i} whose record names no item: best effort through the resolver. */
 	private int[] fallbackItems(LedgerRecord r, int[] items)
 	{
-		int resolved = resolver.resolve(r);
-		if (items.length == 0 && resolved != ItemResolver.UNKNOWN
-			&& (r instanceof TransactionRecord || r instanceof VoidRecord || r instanceof DecisionRecord))
-		{
-			return new int[]{resolved};
-		}
-		return items;
+		return ctx.fallbackItems(r, items);
 	}
 
 	private void countOnce(StorageHealth.Event e, String file, long off)
 	{
-		synchronized (countedLines)
-		{
-			if (countedLines.add(e.name() + ':' + file + ':' + off))
-			{
-				health.count(e);
-			}
-		}
+		ctx.countOnce(e, file, off);
 	}
 
 	/** Every valid entry of a month, in journal order. Starts tailing the month's plain file after it. */
@@ -1963,7 +1788,7 @@ public final class AccountStore implements AutoCloseable
 
 	private void housekeeping() throws IOException
 	{
-		if (readOnly)
+		if (ctx.isReadOnly())
 		{
 			return;
 		}
@@ -2374,10 +2199,10 @@ public final class AccountStore implements AutoCloseable
 		idx.mergedPlainBytes = -1;
 		idx.previousCrc = -1;
 		saveIndex();
-		String through = state.sealedThrough();
+		String through = stateFile.state().sealedThrough();
 		if (through == null || YearMonth.parse(through).isBefore(m))
 		{
-			state.setSealedThrough(m.toString());
+			stateFile.state().setSealedThrough(m.toString());
 			saveState();
 		}
 		return true;
@@ -2566,7 +2391,7 @@ public final class AccountStore implements AutoCloseable
 	/** Re-reads account.json and index.json (after a bulk writer replaced files under the lease). */
 	void reload()
 	{
-		loadState();
+		stateFile.load(true);
 		loadIndex();
 		tailPos.clear();
 	}
