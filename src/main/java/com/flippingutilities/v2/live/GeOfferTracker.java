@@ -71,6 +71,8 @@ public final class GeOfferTracker
 	/** Since when the session is counting time (an offer active while logged in), or null. */
 	private Long countingSince;
 	private boolean seeded;
+	/** The session started with this tracker (none was restored): a late v1 seed may still bring the old one. */
+	private boolean freshSession;
 	/** Changed since the last {@link #takeState()}. */
 	private boolean dirty;
 
@@ -99,6 +101,7 @@ public final class GeOfferTracker
 		sessionStart = s.getSessionStart() == null ? now : s.getSessionStart();
 		sessionMs = s.getSessionStart() == null ? 0 : s.getSessionMs();
 		seeded = s.isSeeded();
+		freshSession = s.getSessionStart() == null;
 		dirty = s.getSessionStart() == null;
 	}
 
@@ -311,12 +314,51 @@ public final class GeOfferTracker
 	public void resetSession(long nowMs)
 	{
 		sessionStart = nowMs;
+		freshSession = false;
 		sessionMs = 0;
 		countingSince = anyActive() ? nowMs : null;
 		dirty = true;
 	}
 
 	// ------------------------------------------------------------------ persistence
+
+	public boolean isSeeded()
+	{
+		return seeded;
+	}
+
+	/**
+	 * The upgrade's v1 limits and session, arriving after this tracker started (the account was upgraded at this
+	 * login). Applied once, like {@link SessionState#seededFrom}: the tracker's own limit windows win, and the v1
+	 * session is taken only while this tracker's session is the one it started itself.
+	 */
+	public void seed(SessionState v1)
+	{
+		if (seeded)
+		{
+			return;
+		}
+		seeded = true;
+		dirty = true;
+		if (v1 == null)
+		{
+			return;
+		}
+		long now = clock.getAsLong();
+		for (Map.Entry<Integer, LimitWindow> e : v1.getLimits().entrySet())
+		{
+			if (e.getValue().getResetAt() > now)
+			{
+				limits.putIfAbsent(e.getKey(), e.getValue());
+			}
+		}
+		if (freshSession && v1.getSessionStart() != null && v1.getSessionStart() < sessionStart)
+		{
+			sessionStart = v1.getSessionStart();
+			sessionMs += v1.getSessionMs();
+			freshSession = false;
+		}
+	}
 
 	public boolean isDirty()
 	{

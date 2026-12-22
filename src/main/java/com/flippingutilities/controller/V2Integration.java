@@ -1,10 +1,11 @@
 package com.flippingutilities.controller;
 
 import com.flippingutilities.model.AccountData;
-import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.utilities.Safely;
+import com.flippingutilities.v2.live.GeEvent;
+import com.flippingutilities.v2.live.GeOfferTracker;
+import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.runtime.CatalogRecipes;
-import com.flippingutilities.v2.runtime.LedgerLiveOverlay;
 import com.flippingutilities.v2.runtime.LiveTrades;
 import com.flippingutilities.v2.runtime.PendingRecorder;
 import com.flippingutilities.v2.runtime.V2Runtime;
@@ -19,16 +20,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.GameState;
+import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.client.util.Filepath;
 
 /**
  * Runs 2.0 (W3) inside the plugin: one {@link V2Runtime} over the loaded history folder (regular or hardcore), fed
- * by the 1.x offer pipeline, logins and logouts. Always on: the classic sidebar is a view only.
+ * by the logged-in account's {@link GeOfferTracker} (GE events screened and given trade ids there), logins and
+ * logouts. Always on: the classic sidebar is a view only.
  * <p>
  * <b>Files.</b> 2.0 records every account; the 1.x files are frozen at the upgrade and 1.x never writes one
- * ({@link DataHandler}). 1.x keeps its loaded copy changing in memory from the same offers (the classic panels and
- * the live overlays read it), and that copy is what gives offers their stable trade ids. 2.0 writes a 1.x file only
- * on request (the escape hatch, {@link V2Runtime#writeV1Copy}).
+ * ({@link DataHandler}). 1.x keeps its loaded copy changing in memory from the same GE events for what still reads it
+ * (the classic panels, the sidebar's 1.x source, sync v1, the escape hatch's session fields); the live surfaces and
+ * the ledger don't. 2.0 writes a 1.x file only on request (the escape hatch, {@link V2Runtime#writeV1Copy}).
  * <p>
  * Threading: hooks run on the client thread and return at once (the runtime copies and queues).
  */
@@ -50,6 +53,41 @@ final class V2Integration
 	private SyncV2Wiring sync;
 	/** Account hash of the logged-in account (client thread). */
 	private String loggedInId;
+
+	/** At most this many GE events wait for the tracker (the login burst is 8 to 16). */
+	static final int MAX_EARLY_EVENTS = 256;
+	/** The tracker's state is saved this long after it changed, and at least this often while logged in. */
+	static final long SAVE_AFTER_MS = 2_000;
+	static final long SAVE_EVERY_MS = 60_000;
+
+	/** A GE event that came before the tracker was ready, with what was known of it then. */
+	private static final class EarlyEvent
+	{
+		final GeEvent event;
+		final boolean beforeLogin;
+		/** The account logged in when it came (null: not known yet). */
+		final String account;
+
+		EarlyEvent(GeEvent event, boolean beforeLogin, String account)
+		{
+			this.event = event;
+			this.beforeLogin = beforeLogin;
+			this.account = account;
+		}
+	}
+
+	// ---- the logged-in account's GE tracker (client thread)
+	private GeOfferTracker tracker;
+	/** The account the tracker is for, from the login until the logout (set before the tracker is ready). */
+	private String trackerAccount;
+	/** Bumped at each login and logout: a session read that completes late is dropped. */
+	private int trackerGen;
+	private int loginTick = -1;
+	private final List<EarlyEvent> early = new ArrayList<>();
+	private long lastSaveAt;
+	/** The tracker waits for the upgrade's v1 seed (read by the runtime listener's thread too). */
+	private volatile boolean needSeed;
+	private boolean seedAsking;
 	/** The last stop, running on its own thread; a start waits for it (the old runtime still holds the files). */
 	private volatile java.util.concurrent.CompletableFuture<Void> stopping = java.util.concurrent.CompletableFuture.completedFuture(null);
 
@@ -210,6 +248,10 @@ final class V2Integration
 	void onLogin(String accountId, String displayName)
 	{
 		V2Runtime r = runtime;
+		if (accountId != null)
+		{
+			startTracker(accountId, r);
+		}
 		if (r == null && accountId != null && pendingOnly != null)
 		{
 			loginWithoutRuntime(accountId, pendingOnly);
@@ -253,27 +295,73 @@ final class V2Integration
 		}), LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
 	}
 
-	/** A screened 1.x offer, after 1.x gave it its trade id. */
-	void observe(OfferEvent stored)
+	/**
+	 * Every GE event, before the 1.x pipeline sees it. Seasonal worlds aren't tracked. Events before the login
+	 * completed (or at its tick: the game replays every slot then) happened while logged out; they wait until the
+	 * account's tracker is ready (its session is read on the ledger thread).
+	 */
+	void onOfferChanged(GrandExchangeOfferChanged event)
+	{
+		if (event == null || event.getOffer() == null
+			|| plugin.getClient().getWorldType().contains(net.runelite.api.WorldType.SEASONAL))
+		{
+			return;
+		}
+		int tick = plugin.getClient().getTickCount();
+		GeEvent e = GeEvent.of(event.getSlot(), event.getOffer(), tick);
+		boolean beforeLogin = trackerAccount == null || tick == loginTick;
+		GeOfferTracker t = tracker;
+		if (t == null)
+		{
+			if (early.size() >= MAX_EARLY_EVENTS)
+			{
+				early.remove(0); // logged in without a tracker (an ironman): keep the newest only
+			}
+			early.add(new EarlyEvent(e, beforeLogin, FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())));
+			return;
+		}
+		track(t, e, beforeLogin);
+	}
+
+	private void track(GeOfferTracker t, GeEvent e, boolean beforeLogin)
+	{
+		GeOfferTracker.Result res;
+		try
+		{
+			res = t.observe(e, beforeLogin);
+		}
+		catch (RuntimeException x)
+		{
+			log.warn("the GE tracker failed on an event of slot {}", e.getSlot(), x);
+			return;
+		}
+		if (res == null)
+		{
+			return;
+		}
+		if (res.getTrade() != null)
+		{
+			record(t.account(), res);
+		}
+		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().onTracked(res));
+	}
+
+	/** One snapshot of an order with fills: recorded by 2.0 (or kept for its next start). */
+	private void record(String accountId, GeOfferTracker.Result res)
 	{
 		V2Runtime r = runtime;
-		String accountId = loggedInId;
 		PendingRecorder kept = pendingOnly;
-		if (r == null && kept != null && accountId != null && LiveTrades.usable(stored))
+		if (r == null && kept != null)
 		{
-			long at = stored.getTime().toEpochMilli();
-			kept.observe(accountId, LiveTrades.toRecord(stored, accountId), stored.isBeforeLogin() ? 0 : at, at,
-				LiveTrades.quality(stored));
+			kept.observe(accountId, res.getTrade(), res.getAtMin(), res.getAtMax(), res.getQuality());
 			return;
 		}
-		if (r == null || accountId == null || !LiveTrades.usable(stored))
+		if (r == null)
 		{
 			return;
 		}
-		long at = stored.getTime().toEpochMilli();
-		// offline: filled at some point since the last logout (the runtime knows when that was)
-		r.observe(accountId, LiveTrades.toRecord(stored, accountId), stored.isBeforeLogin() ? 0 : at, at,
-			LiveTrades.quality(stored));
+		// offline (atMin 0): filled at some point since the last logout (the runtime knows when that was)
+		r.observe(accountId, res.getTrade(), res.getAtMin(), res.getAtMax(), res.getQuality());
 		// new work: sync on the next tick instead of up to 30 s later (sets a flag, never blocks this thread)
 		SyncV2Wiring s = sync;
 		if (s != null)
@@ -282,11 +370,144 @@ final class V2Integration
 		}
 	}
 
+	/**
+	 * The logged-in account's tracker: restored from its {@code session.json} (read on the ledger thread), then the
+	 * events that came meanwhile are applied in order.
+	 */
+	private void startTracker(String accountId, V2Runtime r)
+	{
+		int gen = ++trackerGen;
+		tracker = null;
+		trackerAccount = accountId;
+		loginTick = plugin.getClient().getTickCount();
+		lastSaveAt = System.currentTimeMillis();
+		if (r == null)
+		{
+			installTracker(gen, accountId, SessionState.EMPTY, null);
+			return;
+		}
+		r.loadSession(accountId).whenComplete((s, e) -> plugin.getClientThread().invokeLater(() ->
+			installTracker(gen, accountId, s == null ? SessionState.EMPTY : s, r)));
+	}
+
+	private void installTracker(int gen, String accountId, SessionState restored, V2Runtime r)
+	{
+		if (gen != trackerGen)
+		{
+			return; // logged out (or into another account) meanwhile
+		}
+		GeOfferTracker t = new GeOfferTracker(accountId, restored, System::currentTimeMillis,
+			() -> java.util.UUID.randomUUID().toString());
+		tracker = t;
+		List<EarlyEvent> waiting = new ArrayList<>(early);
+		early.clear();
+		for (EarlyEvent w : waiting)
+		{
+			// another account's (one that isn't tracked, like an ironman, then a logout without a login) are dropped
+			if (w.account == null || w.account.equals(accountId))
+			{
+				track(t, w.event, w.beforeLogin);
+			}
+		}
+		needSeed = r != null && !t.isSeeded();
+		askSeed();
+		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
+	}
+
+	/**
+	 * The account was upgraded at this login: its v1 limits and session arrive once the upgrade wrote them (asked
+	 * again after each runtime change until then).
+	 */
+	private void askSeed()
+	{
+		V2Runtime r = runtime;
+		GeOfferTracker t = tracker;
+		if (!needSeed || seedAsking || r == null || t == null)
+		{
+			return;
+		}
+		int gen = trackerGen;
+		seedAsking = true;
+		r.liveSeed(t.account()).whenComplete((seed, e) -> plugin.getClientThread().invokeLater(() ->
+		{
+			seedAsking = false;
+			if (gen != trackerGen || tracker != t || seed == null)
+			{
+				return;
+			}
+			needSeed = false;
+			t.seed(seed);
+			saveSession(t, System.currentTimeMillis());
+			Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
+		}));
+	}
+
+	/** Each game tick: session time, and the tracker's state saved shortly after it changed (or once a minute). */
+	void onGameTick()
+	{
+		GeOfferTracker t = tracker;
+		if (t == null)
+		{
+			return;
+		}
+		long now = System.currentTimeMillis();
+		t.tick(now);
+		if ((t.isDirty() && now - lastSaveAt >= SAVE_AFTER_MS) || now - lastSaveAt >= SAVE_EVERY_MS)
+		{
+			saveSession(t, now);
+		}
+	}
+
+	private void saveSession(GeOfferTracker t, long now)
+	{
+		lastSaveAt = now;
+		SessionState s = t.takeState();
+		V2Runtime r = runtime;
+		if (r != null)
+		{
+			r.saveSession(t.account(), s);
+		}
+	}
+
+	/** The logged-in account's GE tracker (slots, limit windows, session), or null. Client thread. */
+	GeOfferTracker tracker()
+	{
+		return tracker;
+	}
+
+	/** "Reset session" of the logged-in account: its session starts now. Client thread. */
+	void resetSession()
+	{
+		GeOfferTracker t = tracker;
+		if (t == null)
+		{
+			return;
+		}
+		long now = System.currentTimeMillis();
+		t.resetSession(now);
+		saveSession(t, now);
+		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
+	}
+
 	void onLogout()
 	{
 		V2Runtime r = runtime;
 		String accountId = loggedInId;
 		loggedInId = null;
+		GeOfferTracker t = tracker;
+		tracker = null;
+		trackerAccount = null;
+		trackerGen++;
+		early.clear();
+		loginTick = -1;
+		needSeed = false;
+		if (t != null)
+		{
+			long now = System.currentTimeMillis();
+			t.stop(now);
+			// queued before the logout: written with the logout time, in one write
+			saveSession(t, now);
+		}
 		if (r != null && accountId != null)
 		{
 			r.onLogout(accountId);
@@ -315,15 +536,22 @@ final class V2Integration
 
 	private void fire(V2Runtime r)
 	{
-		// the live surfaces (slot overlay, chips, HUD, Trade tab) read the ledger for upgraded accounts
+		// the live surfaces (slot overlay, chips, HUD, Trade tab) read the ledger's published snapshot
 		if (r != null)
 		{
-			plugin.getLiveLoop().setOverlay(new LedgerLiveOverlay(r::snapshot, r::upgradedHashOf));
-			r.addListener(x -> plugin.getLiveLoop().ledgerChanged());
+			plugin.getLiveLoop().setLedger(r::snapshot);
+			r.addListener(x ->
+			{
+				plugin.getLiveLoop().ledgerChanged();
+				if (needSeed)
+				{
+					plugin.getClientThread().invokeLater(this::askSeed);
+				}
+			});
 		}
 		else
 		{
-			plugin.getLiveLoop().setOverlay(null);
+			plugin.getLiveLoop().setLedger(null);
 		}
 		for (Consumer<V2Runtime> l : listeners)
 		{

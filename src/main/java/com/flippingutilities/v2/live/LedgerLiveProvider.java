@@ -10,6 +10,7 @@ import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TradeState;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -620,12 +621,6 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 			return Collections.emptyList();
 		}
 		List<SaleResult> out = new ArrayList<>();
-		Set<String> wanted = new HashSet<>();
-		for (FinishedSale s : waitingSales)
-		{
-			wanted.add(s.getTradeId());
-		}
-		Map<String, List<TransactionRecord>> byTrade = accountId == null ? Collections.emptyMap() : salesByTrade(l, accountId, wanted);
 		for (Iterator<FinishedSale> it = waitingSales.iterator(); it.hasNext(); )
 		{
 			FinishedSale s = it.next();
@@ -635,9 +630,11 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 				waitingSince.remove(s);
 				continue;
 			}
-			if (recorded(l, s))
+			String trade = ledgerTradeOf(l, s);
+			if (trade != null)
 			{
-				List<TransactionRecord> xs = byTrade.getOrDefault(s.getTradeId(), Collections.emptyList());
+				List<TransactionRecord> xs = salesByTrade(l, accountId, Collections.singleton(trade))
+					.getOrDefault(trade, Collections.emptyList());
 				SaleResult r = sale(s.getAccount(), s.getItemId(), s.getTradeId(), xs, s.getFilledQty(), s.getSpent(), true);
 				out.add(xs.isEmpty() ? new SaleResult(r.getAccountId(), r.getItemId(), r.getTradeId(), 0, 0, 0, 0, 0,
 					r.getUnmatchedQty(), r.getUnmatchedRevenue(), null, s.getAt(), true) : r);
@@ -659,20 +656,35 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		return out;
 	}
 
-	/** The ledger has the sale's last snapshot (its transactions are derived in the same command). */
-	private static boolean recorded(LedgerSnapshot l, FinishedSale s)
+	/**
+	 * The ledger's id of a finished sale once it has the sale's last snapshot (its transactions are derived in the same
+	 * command), or null while it doesn't. Usually the tracker's id; when the runtime recorded the snapshot as the
+	 * continuation of the trade open in that slot (the tracker had lost that order), the ledger's last sell of the item,
+	 * finished at that time with those units, is that sale.
+	 */
+	static String ledgerTradeOf(LedgerSnapshot l, FinishedSale s)
 	{
 		LastPrices p = l.lastPrices(s.getAccount(), s.getItemId());
 		TradeRecord last = p == null ? null : p.getLastSell();
 		if (last == null)
 		{
-			return false;
+			return null;
 		}
-		if (ofTrade(last.getId(), s.getTradeId()))
+		for (int i = p.getRecent().size() - 1; i >= 0; i--)
 		{
-			return last.getState() != com.flippingutilities.v2.model.TradeState.ACTIVE || last.getFilledQty() >= s.getFilledQty();
+			TradeRecord r = p.getRecent().get(i);
+			if (!r.isBuy() && ofTrade(r.getId(), s.getTradeId()))
+			{
+				return r.getState() != TradeState.ACTIVE || r.getFilledQty() >= s.getFilledQty() ? s.getTradeId() : null;
+			}
 		}
-		return last.getUpdatedAt() > s.getAt();
+		if (last.getUpdatedAt() >= s.getAt() && last.getState() != TradeState.ACTIVE && last.getFilledQty() == s.getFilledQty())
+		{
+			int dot = last.getId().indexOf('.');
+			return dot < 0 ? last.getId() : last.getId().substring(0, dot);
+		}
+		// a later sell of the item is recorded: this one was journaled before it
+		return last.getUpdatedAt() > s.getAt() ? s.getTradeId() : null;
 	}
 
 	static Map<Integer, MarketPrices> buildMarket(Map<Integer, WikiItemMargins> latest, Map<Integer, MarketPrices.Window> avg1h,
