@@ -6,7 +6,6 @@ import com.flippingutilities.v2.model.RecordFormatException;
 import com.flippingutilities.v2.model.RecordValidator;
 import com.flippingutilities.v2.model.UnknownRecord;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
