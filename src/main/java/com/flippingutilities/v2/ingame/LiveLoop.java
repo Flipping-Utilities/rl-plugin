@@ -477,8 +477,10 @@ public class LiveLoop
 		}
 		pushSlots(true);
 		TradeRecord t = r.getTrade();
-		if (t != null && !t.isBuy() && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0)
+		if (t != null && !t.isBuy() && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
+			&& r.getStart() != com.flippingutilities.v2.storage.fills.OfferSeen.Start.OVER)
 		{
+			// (an offer first seen when it was over is mostly one recorded long ago, not collected yet)
 			provider.saleFinished(t.getAccount(), t.getId(), t.getItemId(), t.getFilledQty(), t.getSpent(), t.getUpdatedAt());
 		}
 		if (t != null && config.notifyOfferCompleted() && announcesCompletion(r))

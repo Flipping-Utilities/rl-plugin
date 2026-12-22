@@ -59,6 +59,9 @@ public final class FillCoalescer
 	private final long flushIntervalMs;
 	private final Map<String, Pending> pending = new LinkedHashMap<>();
 	private FillListener listener;
+	/** What {@link #knows} read of an id, for the {@link #observe} that follows. */
+	private String lookedUpId;
+	private Map<String, Journaled> lookedUp;
 
 	/** Told about new units as they are seen, long before their fill record is journaled (buy limits). */
 	public interface FillListener
@@ -130,6 +133,11 @@ public final class FillCoalescer
 	public List<LedgerRecord> observe(TradeRecord snapshot, long fillAtMin, long fillAtMax, Quality quality)
 		throws IOException
 	{
+		if (!snapshot.getId().equals(lookedUpId))
+		{
+			lookedUpId = null; // another order came in between
+			lookedUp = null;
+		}
 		Pending p = pending.get(snapshot.getId());
 		if (p != null && !sameOffer(p.trade, snapshot))
 		{
@@ -376,8 +384,13 @@ public final class FillCoalescer
 	/** The order of this id is known here: open, or recorded before. */
 	public boolean knows(TradeRecord t) throws IOException
 	{
-		return pending.containsKey(t.getId()) || activeContinuation(t) != null
-			|| journaledFamily(t.getId(), t.getItemId(), true).values().stream().anyMatch(j -> j.trade != null);
+		if (pending.containsKey(t.getId()) || activeContinuation(t) != null)
+		{
+			return true;
+		}
+		lookedUp = journaledFamily(t.getId(), t.getItemId(), true);
+		lookedUpId = t.getId();
+		return lookedUp.values().stream().anyMatch(j -> j.trade != null);
 	}
 
 	/**
@@ -736,7 +749,10 @@ public final class FillCoalescer
 	{
 		Identity out = new Identity();
 		out.snapshot = s;
-		Map<String, Journaled> family = journaledFamily(s.getId(), s.getItemId(), true);
+		// asked just before (knows): the item's whole history is read once per new order
+		Map<String, Journaled> family = s.getId().equals(lookedUpId) ? lookedUp : journaledFamily(s.getId(), s.getItemId(), true);
+		lookedUpId = null;
+		lookedUp = null;
 		boolean used = false;
 		for (Journaled j : family.values())
 		{

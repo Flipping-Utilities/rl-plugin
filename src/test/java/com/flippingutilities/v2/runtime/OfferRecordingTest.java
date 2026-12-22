@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -380,6 +381,84 @@ public class OfferRecordingTest extends RecordingFixture
 		assertEquals(10, units(100));
 		assertEquals("its id came back from session.json", 1, trades(c, 100).size());
 		assertEquals(3, units(101));
+	}
+
+	private GeRecorder.Records starting(boolean[] up)
+	{
+		return new GeRecorder.Records()
+		{
+			@Override
+			public V2Runtime runtime()
+			{
+				return up[0] ? c.rt : null;
+			}
+
+			@Override
+			public PendingRecorder kept()
+			{
+				return null;
+			}
+
+			@Override
+			public boolean starting()
+			{
+				return !up[0];
+			}
+		};
+	}
+
+	/** Logged in and out again before 2.0 runs, then in again. */
+	@Test
+	public void aVisitOverBefore2StartedIsRecorded() throws Exception
+	{
+		begin(15);
+		boolean[] up = {false};
+		game.plugIn(starting(up), "late-");
+		game.login(name, true);
+		game.place(0, 100, true, 10, 50);
+		game.fill(0, 4);
+		game.ticks(10);
+		game.logout();
+		long left = now.get();
+		now.addAndGet(600_000);
+		game.login(name, false);
+		game.fill(0, 1);
+		up[0] = true;
+		game.plugin.resume();
+		rest();
+		assertEquals("the first visit ended when it did", left, (long) c.rt.read(() -> c.rt.accountRuntime(A).lastLogoutAt()).join());
+		game.fill(0, 5);
+		rest();
+		logout();
+		assertUnits("both visits", 10, 100);
+		assertEquals(1, trades(c, 100).size());
+	}
+
+	/** The client closes before 2.0 runs: the offers are there at its next start. */
+	@Test
+	public void theClientClosesBefore2Started() throws Exception
+	{
+		begin(16);
+		game.plugIn(starting(new boolean[1]), "late-");
+		game.login(name, true);
+		game.place(0, 100, true, 10, 50);
+		game.fill(0, 4);
+		GeRecorder closing = game.plugin;
+		assertTrue(closing.hasWaiting());
+		PendingRecorder kept = new PendingRecorder(net.runelite.client.util.Filepath.Unchecked.getRooted(root));
+		closing.keep(kept);
+		kept.close();
+		assertFalse(closing.hasWaiting());
+		game.close();
+		close(c);
+		c = client();
+		plugIn(c);
+		login();
+		game.fill(0, 6);
+		rest();
+		logout();
+		assertUnits("both sessions", 10, 100);
+		assertEquals(1, trades(c, 100).size());
 	}
 
 	/** An ironman (not tracked) was logged in before: its offers never reach the next account. */

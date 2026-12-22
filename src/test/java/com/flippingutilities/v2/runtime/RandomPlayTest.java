@@ -2,12 +2,18 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.SlowTests;
 import com.flippingutilities.v2.runtime.GameSim.Order;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import net.runelite.api.GameState;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
@@ -85,7 +91,7 @@ public class RandomPlayTest extends RecordingFixture
 		// a long range would fill the disk
 		com.google.common.io.MoreFiles.deleteRecursively(root, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
 		setUpClients();
-		begin(100 + seed);
+		beginUpgraded();
 		rnd = new Random(seed);
 		log = new StringBuilder("seed " + seed);
 		item = 1000;
@@ -118,6 +124,51 @@ public class RandomPlayTest extends RecordingFixture
 		}
 		logout();
 		check();
+	}
+
+	/** An account upgraded once, copied for every seed: the upgrade took half the time. */
+	private Path upgraded;
+	private String upgradedName;
+
+	private void beginUpgraded() throws Exception
+	{
+		if (upgraded == null)
+		{
+			begin(100);
+			close(c);
+			upgradedName = name;
+			upgraded = Files.createTempDirectory("random-play-");
+			copy(root, upgraded);
+			clients.clear();
+		}
+		copy(upgraded, root);
+		name = upgradedName;
+		v1MayChange(root.resolve(name + ".json"));
+		game = new GameSim(A, now);
+		c = client();
+		c.rt.ready().join();
+		plugIn(c);
+	}
+
+	private static void copy(Path from, Path to) throws IOException
+	{
+		List<Path> files;
+		try (Stream<Path> s = Files.walk(from))
+		{
+			files = s.collect(Collectors.toList());
+		}
+		for (Path f : files)
+		{
+			Path t = to.resolve(from.relativize(f).toString());
+			if (Files.isDirectory(f))
+			{
+				Files.createDirectories(t);
+			}
+			else if (!f.getFileName().toString().endsWith(".lock"))
+			{
+				Files.copy(f, t, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+			}
+		}
 	}
 
 	private void step(int slot, int what) throws Exception
