@@ -30,7 +30,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
@@ -56,6 +58,12 @@ final class AccountRuntime
 	static final String LAST_SEEN = "lastSeenAt";
 	/** Player-owned state of the account (last logout, last seen, the live tracker's), beside the writer-owned account.json. */
 	static final String SESSION_FILE = "session.json";
+	/**
+	 * {@code session.json} key: ids the tracker gave to orders recorded under another id ({@code {"<its id>": "<trade
+	 * id>"}}), the newest {@link #MAX_ALIASES}.
+	 */
+	static final String ALIASES = "aliases";
+	static final int MAX_ALIASES = 64;
 	/** Snapshots a client recorded while it waited for the player lease ({@code pending-<client>.json}). */
 	static final String PENDING_PREFIX = "pending-";
 	/** Consecutive failed writes after which the sidebar says so (the offers keep waiting and are retried). */
@@ -526,6 +534,13 @@ final class AccountRuntime
 			{
 				return t;
 			}
+			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
+			// snapshot can come again (a restart before the tracker's state was saved, another client)
+			String known = aliases().get(t.getId());
+			if (known != null)
+			{
+				return t.toBuilder().id(known).build();
+			}
 			TradeRecord match = null;
 			for (TradeRecord a : coalescer.activeTrades())
 			{
@@ -540,7 +555,7 @@ final class AccountRuntime
 				if (a.getState() == TradeState.ACTIVE && !a.isDeleted()
 					&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
 					&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent()
-					&& samePrice(a.getOfferPrice(), t.getOfferPrice()))
+					&& samePrice(a, t.getOfferPrice()))
 				{
 					match = a;
 				}
@@ -554,6 +569,7 @@ final class AccountRuntime
 				return t;
 			}
 			log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
+			remember(t.getId(), match.getId());
 			return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
 		}
 
@@ -576,7 +592,7 @@ final class AccountRuntime
 			for (TradeRecord a : openTrades.get())
 			{
 				if (a.getSlot() == slot && a.getItemId() == item && a.isBuy() == buy && a.getTotalQty() == total
-					&& a.getFilledQty() <= filled && a.getSpent() <= spent && samePrice(a.getOfferPrice(), price)
+					&& a.getFilledQty() <= filled && a.getSpent() <= spent && samePrice(a, price)
 					&& (match == null || a.getUpdatedAt() > match.getUpdatedAt()))
 				{
 					match = a;
@@ -590,10 +606,62 @@ final class AccountRuntime
 			return match;
 		}
 
-		/** Both listed prices known and different: two orders (one cancelled and listed again at another price). */
-		private boolean samePrice(Long a, Long b)
+		private Map<String, String> aliases;
+
+		private Map<String, String> aliases()
 		{
-			return a == null || b == null || a <= 0 || b <= 0 || a.longValue() == b.longValue();
+			if (aliases == null)
+			{
+				aliases = new LinkedHashMap<>();
+				JsonElement saved = session().get(ALIASES);
+				if (saved != null && saved.isJsonObject())
+				{
+					saved.getAsJsonObject().entrySet().forEach(e -> aliases.put(e.getKey(), e.getValue().getAsString()));
+				}
+			}
+			return aliases;
+		}
+
+		/** Saved before the snapshot is recorded. */
+		private void remember(String id, String trade) throws IOException
+		{
+			aliases().put(id, trade);
+			while (aliases.size() > MAX_ALIASES)
+			{
+				aliases.remove(aliases.keySet().iterator().next());
+			}
+			writeSession(j ->
+			{
+				JsonObject o = new JsonObject();
+				aliases.forEach(o::addProperty);
+				j.add(ALIASES, o);
+			}, false);
+		}
+
+		/** The trade id a snapshot of the tracker's is recorded under. */
+		String recordedAs(String id)
+		{
+			return leased ? aliases().getOrDefault(id, id) : id;
+		}
+
+		/**
+		 * The open trade can be the order listed at {@code price}. Listed at another price, it was cancelled and listed again.
+		 * 1.x doesn't keep the listed price: then what it paid tells, a buy never costs more than listed and a sale never
+		 * brings less.
+		 */
+		private boolean samePrice(TradeRecord open, Long price)
+		{
+			Long listed = open.getOfferPrice();
+			if (price == null || price <= 0)
+			{
+				return true;
+			}
+			if (listed != null && listed > 0)
+			{
+				return listed.longValue() == price.longValue();
+			}
+			long atPrice = price * open.getFilledQty();
+			return open.isBuy() ? open.getSpent() <= atPrice : open.getSpent() + open.getFilledQty() > atPrice;
 		}
 
 		void flushDue(long now) throws IOException

@@ -228,6 +228,21 @@ public final class GeOfferTracker
 		return i >= 0 && i < 8 ? slots[i] : null;
 	}
 
+	/** The order was recorded under another id (its first part was recorded elsewhere): it has that id from now on. */
+	public boolean recordedAs(String id, String tradeId)
+	{
+		for (int i = 0; i < 8; i++)
+		{
+			if (slots[i] != null && slots[i].getId().equals(id))
+			{
+				slots[i] = slots[i].toBuilder().id(tradeId).build();
+				dirty = true;
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/** The 8 slots (null where no order is known). */
 	public List<TrackedSlot> slots()
 	{

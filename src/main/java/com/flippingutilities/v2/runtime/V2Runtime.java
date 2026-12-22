@@ -3100,15 +3100,18 @@ public final class V2Runtime implements AutoCloseable
 	 * One GE offer snapshot of the logged-in account (client thread): copied, then observed on the ledger thread. An
 	 * account not open here yet (being upgraded or rebuilt, moved by another client, written by a newer build, or not
 	 * created yet) keeps its offers in {@code accounts/.pending}: recorded, exactly once, when it opens.
+	 *
+	 * @return the trade id it was recorded under (another than the snapshot's when it continues an order recorded before
+	 * under that id), or null while it waits
 	 */
-	public void observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
+	public CompletableFuture<String> observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
 	{
 		if (hash == null || t == null)
 		{
-			return;
+			return CompletableFuture.completedFuture(null);
 		}
 		long t0 = System.nanoTime();
-		engine.submit(() ->
+		CompletableFuture<String> recorded = engine.submit(() ->
 		{
 			AccountRuntime a = accounts.get(hash);
 			if (a != null && engine.isSettling(hash))
@@ -3144,8 +3147,10 @@ public final class V2Runtime implements AutoCloseable
 				notice(a);
 			}
 			host.metrics().timing(M_OBSERVE, (System.nanoTime() - t0) / 1_000_000);
-			return null;
-		}).whenComplete((v, e) -> failed(hash, "offer " + t.getId(), e));
+			return a.player.recordedAs(t.getId());
+		});
+		recorded.whenComplete((v, e) -> failed(hash, "offer " + t.getId(), e));
+		return recorded;
 	}
 
 	/**

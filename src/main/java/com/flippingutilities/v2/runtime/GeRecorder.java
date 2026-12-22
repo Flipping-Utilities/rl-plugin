@@ -413,12 +413,29 @@ public final class GeRecorder
 		// offline (atMin 0): filled at some point since the last logout (the runtime knows when that was)
 		if (r != null)
 		{
-			r.observe(of, res.getTrade(), res.getAtMin(), res.getAtMax(), res.getQuality());
+			String id = res.getTrade().getId();
+			r.observe(of, res.getTrade(), res.getAtMin(), res.getAtMax(), res.getQuality()).thenAccept(as ->
+			{
+				if (as != null && !as.equals(id))
+				{
+					game.later(() -> renamed(of, id, as));
+				}
+			});
 			records.recorded();
 		}
 		else if (kept != null)
 		{
 			kept.observe(of, res.getTrade(), res.getAtMin(), res.getAtMax(), res.getQuality());
+		}
+	}
+
+	/** The runtime recorded an order under the id its first part has. */
+	private void renamed(String of, String id, String as)
+	{
+		GeOfferTracker t = tracker;
+		if (t != null && t.account().equals(of) && t.recordedAs(id, as))
+		{
+			surfaces.trackerChanged();
 		}
 	}
 

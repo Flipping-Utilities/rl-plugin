@@ -379,12 +379,15 @@ public class OfferRecordingTest extends MultiClientFixture
 			game.slots[o.slot].filled = 6;
 			game.slots[o.slot].known = true;
 			login();
+			assertEquals("one id for the order", o.uuids.iterator().next(), game.plugin.tracker().slot(o.slot).getId());
 			game.fill(o.slot, 4);
 			game.collect(o.slot);
 			rest();
 			logout();
 			assertEquals(flavour + ": the rest joined it", 10, units(item));
 			assertEquals(1, trades(c, item).size());
+			assertTrue("the overlay speaks of that trade too", game.shown.stream().noneMatch(r -> r.getSlot() != null
+				&& r.getSlot().getItemId() == item && r.getSlot().getFilledQty() == 10 && !r.getSlot().getId().equals(o.uuids.iterator().next())));
 		}
 	}
 
@@ -527,7 +530,11 @@ public class OfferRecordingTest extends MultiClientFixture
 		}
 	}
 
-	/** Random play over two clients on one profile: hops, logouts, restarts, crashes. */
+	/**
+	 * Random play over two clients on one profile: hops, logouts, restarts, crashes (some before the tracker's state is
+	 * saved), offers cancelled and listed again at another price while logged out, and a 1.x client that starts orders the
+	 * others finish. After a login the next events sometimes come before the tracker is ready.
+	 */
 	private void random(long seed, int steps) throws Exception
 	{
 		tearDownClients();
@@ -564,6 +571,19 @@ public class OfferRecordingTest extends MultiClientFixture
 					game.collect(slot);
 				}
 			}
+			else if (what < 48 && !in && o != null && o.active() && o.price > 1)
+			{
+				log.append("\n").append(step).append(" list again away ").append(slot);
+				game.slots[slot] = null;
+				// what an order from a 1.x client paid shows this isn't it (1.x doesn't keep the listed price)
+				game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 1 : o.price + 1);
+				game.fill(slot, rnd.nextInt(o.total));
+			}
+			else if (what < 52 && !in && o == null)
+			{
+				log.append("\n").append(step).append(" 1.x plays, item ").append(item);
+				play1x(rnd, item++);
+			}
 			else if (what < 52 && o != null && o.active())
 			{
 				log.append("\n").append(step).append(" cancel ").append(slot);
@@ -596,8 +616,22 @@ public class OfferRecordingTest extends MultiClientFixture
 			{
 				// the client restarts (cleanly or not); the player logs in again later
 				boolean crashed = rnd.nextBoolean();
-				log.append("\n").append(step).append(crashed ? " crash" : " restart");
-				rest();
+				boolean unsaved = crashed && in && game.plugin.tracker() != null && rnd.nextBoolean();
+				log.append("\n").append(step).append(unsaved ? " crash at once" : crashed ? " crash" : " restart");
+				if (unsaved)
+				{
+					// what was observed reached the runtime; an order without a fill is only in the tracker
+					c.rt.read(() -> null).join();
+					game.orders.stream().filter(x -> x.known && x.seen == 0).forEach(x ->
+					{
+						x.known = false;
+						x.unsure = true; // its start may have been saved: then a fill nobody watched is recorded too
+					});
+				}
+				else
+				{
+					rest();
+				}
 				if (in && !crashed)
 				{
 					game.logout();
@@ -633,23 +667,67 @@ public class OfferRecordingTest extends MultiClientFixture
 			}
 		}
 		rest();
-		if (in)
+		if (!in)
 		{
-			game.logout();
-			rest();
+			// what a crashed client still buffered is journaled when the account is played again
+			login();
 		}
+		logout();
 		Client w = writer();
 		Map<Integer, Long> got = recorded(w);
-		for (Order o : game.orders)
+		Map<Integer, List<Order>> byItem = new LinkedHashMap<>();
+		game.orders.forEach(o -> byItem.computeIfAbsent(o.item, k -> new ArrayList<>()).add(o));
+		for (Map.Entry<Integer, List<Order>> e : byItem.entrySet())
 		{
-			if (o.seen != (long) got.getOrDefault(o.item, 0L))
+			long seen = e.getValue().stream().mapToLong(o -> o.seen).sum();
+			long units = got.getOrDefault(e.getKey(), 0L);
+			if (e.getValue().stream().anyMatch(o -> o.unsure))
 			{
-				log.append("\njournal:").append(lines(w, o.item));
+				long filled = e.getValue().stream().mapToLong(o -> o.filled).sum();
+				assertTrue(e.getValue() + ": " + units + ", " + log, units >= seen && units <= filled);
+				continue;
 			}
-			assertEquals(o + ", " + log, o.seen, (long) got.getOrDefault(o.item, 0L));
-			assertTrue(o + " once, " + log, trades(w, o.item).size() <= 1);
+			int trades = trades(w, e.getKey()).size();
+			if (seen != units || trades > e.getValue().size())
+			{
+				log.append("\njournal:").append(lines(w, e.getKey()));
+			}
+			assertEquals(e.getValue() + ", " + log, seen, units);
+			assertTrue(e.getValue() + ", " + trades + " trades, " + log, trades <= e.getValue().size());
 		}
 		assertFalse(game.orders.isEmpty());
+	}
+
+	/** The Plugin Hub release (or Classic mode) places an order in a free slot, saves, and logs out: 2.0 imports it. */
+	private void play1x(Random rnd, int item) throws Exception
+	{
+		rest();
+		V1ClientSim.Flavour flavour = V1ClientSim.Flavour.values()[rnd.nextInt(2)];
+		V1ClientSim x = new V1ClientSim("1.x", flavour, root, GSON);
+		x.login(name);
+		List<V1ClientSim.Order> taken = new ArrayList<>();
+		for (int i = 0; i < 8; i++)
+		{
+			if (game.slots[i] != null)
+			{
+				taken.add(new V1ClientSim.Order(name, i, 1, true, 1, 1, java.time.Instant.ofEpochMilli(1)));
+			}
+		}
+		int total = 2 + rnd.nextInt(20);
+		int filled = 1 + rnd.nextInt(total - 1);
+		V1ClientSim.Order o = x.place(item, rnd.nextBoolean(), total, 1 + rnd.nextInt(90), filled, now.get(), taken);
+		x.logout();
+		if (o == null)
+		{
+			return;
+		}
+		writer().rt.checkV1Soon();
+		settle();
+		Order g = new Order(item, o.buy, total, (int) o.priceEach);
+		g.filled = g.seen = filled;
+		g.known = true;
+		game.slots[o.slot] = g;
+		game.orders.add(g);
 	}
 
 	/** What the tracker shows is what it gave to the journal (the overlay and the ledger speak of the same order). */

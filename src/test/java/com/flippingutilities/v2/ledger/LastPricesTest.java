@@ -52,6 +52,30 @@ public class LastPricesTest
 		assertEquals(Arrays.asList("b1", "s1"), ids(e.snapshot().lastPrices(A, ITEM).getRecent()));
 	}
 
+	/** Lines from a 1.x file don't name their account: after a reopen their trades still count as the account's. */
+	@Test
+	public void tradesWithoutAnAccountAreTheJournalsAccountsAfterAReopen() throws Exception
+	{
+		InMemoryLedgerStore store = new InMemoryLedgerStore();
+		AtomicLong clock = new AtomicLong(EquivalenceKit.T0);
+		LedgerEngine e = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		e.open().join();
+		long t = EquivalenceKit.T0 + 1_000;
+		TradeRecord buy = TradeRecord.builder().id("v1").itemId(ITEM).buy(true).slot(2).totalQty(10).filledQty(4).spent(400)
+			.state(com.flippingutilities.v2.model.TradeState.ACTIVE).createdAt(t).updatedAt(t).source("plugin").build();
+		e.append(A, Arrays.asList(buy, com.flippingutilities.v2.model.FillRecord.builder().tradeId("v1").seq(0).itemId(ITEM).buy(true)
+			.qty(4).spent(400).atMin(t).atMax(t).quality(com.flippingutilities.v2.model.Quality.LEGACY).build())).join();
+		assertEquals(Long.valueOf(100), e.snapshot().lastPrices(A, ITEM).lastBuyPrice());
+		assertEquals(1, e.openTrades(A).size());
+		e.close();
+
+		LedgerEngine again = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		again.open().join();
+		assertEquals(Long.valueOf(100), again.snapshot().lastPrices(A, ITEM).lastBuyPrice());
+		assertEquals("v1", again.openTrades(A).get(0).getId());
+		again.close();
+	}
+
 	/** The incremental refresh (items a command touched) always equals a recompute from every hot trade. */
 	@Test
 	public void incrementalEqualsAFullRecompute() throws Exception

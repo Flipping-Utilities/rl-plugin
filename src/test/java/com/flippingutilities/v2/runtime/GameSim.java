@@ -31,6 +31,8 @@ final class GameSim implements GeRecorder.Game
 		int seen;
 		/** The plugin has seen the order before. */
 		boolean known;
+		/** A crash may have lost that the plugin saw it start: whether a fill nobody watched is recorded is open. */
+		boolean unsure;
 
 		Order(int item, boolean buy, int total, int price)
 		{
