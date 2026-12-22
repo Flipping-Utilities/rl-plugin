@@ -29,11 +29,11 @@ final class LedgerInvariants
 	static List<String> check(Ledger ledger)
 	{
 		List<String> p = new ArrayList<>();
-		if (ledger.decisionIndex != null)
+		if (ledger.decisionIndex.built != null)
 		{
-			Ledger.DecisionIndex kept = ledger.decisionIndex;
-			ledger.decisionIndex = null;
-			Ledger.DecisionIndex rebuilt = ledger.index();
+			DecisionIndex.Entries kept = ledger.decisionIndex.built;
+			ledger.decisionIndex.built = null;
+			DecisionIndex.Entries rebuilt = ledger.decisionIndex.entries();
 			// compared as data first: describing a long history's index takes more memory than the check needs
 			if (!sameIndex(kept, rebuilt))
 			{
@@ -44,10 +44,10 @@ final class LedgerInvariants
 					p.add("decision index kept up to date differs from a rebuild: " + abbreviate(was) + " vs " + abbreviate(fresh));
 				}
 			}
-			ledger.decisionIndex = kept;
+			ledger.decisionIndex.built = kept;
 		}
 		Map<Tx, Long> owned = new IdentityHashMap<>();
-		for (Src s : ledger.srcs.values())
+		for (Src s : ledger.state.srcs.values())
 		{
 			long u = 0;
 			for (Seg g : s.segs)
@@ -66,7 +66,7 @@ final class LedgerInvariants
 					}
 					owned.merge(g.owner, g.qty(), Long::sum);
 				}
-				if (g.reservedBy != null && !(g.owner == null && g.reservedBy.startsWith(ledger.CLAIM)))
+				if (g.reservedBy != null && !(g.owner == null && g.reservedBy.startsWith(LegacyFreeze.CLAIM)))
 				{
 					p.add(s.ref + ": reservation left after a command");
 				}
@@ -92,7 +92,7 @@ final class LedgerInvariants
 			}
 		}
 		int compactRows = 0;
-		for (Book b : ledger.books.values())
+		for (Book b : ledger.state.books.values())
 		{
 			String txIndex = b.txIndexProblem();
 			if (txIndex != null)
@@ -109,7 +109,7 @@ final class LedgerInvariants
 				for (int i = 0; i < b.stubs.rows(); i++)
 				{
 					String ref = b.stubs.ref(i);
-					if (ledger.srcs.containsKey(ref) || ledger.stubBook(ref) != b)
+					if (ledger.state.srcs.containsKey(ref) || ledger.sources.stubBook(ref) != b)
 					{
 						p.add(b + ": compact stub " + ref + " not found by its ref");
 					}
@@ -119,18 +119,18 @@ final class LedgerInvariants
 			{
 				for (Seg g : e.getValue())
 				{
-					if (!g.indexed || g.pool != e.getKey() || !g.free() || ledger.srcs.get(g.src.ref) != g.src)
+					if (!g.indexed || g.pool != e.getKey() || !g.free() || ledger.state.srcs.get(g.src.ref) != g.src)
 					{
 						p.add(b + ": stale lot index entry " + g);
 					}
 				}
 			}
 		}
-		if (compactRows != ledger.stubRows)
+		if (compactRows != ledger.sources.stubRows)
 		{
-			p.add("compact stub count " + ledger.stubRows + " != " + compactRows);
+			p.add("compact stub count " + ledger.sources.stubRows + " != " + compactRows);
 		}
-		for (Tx t : ledger.active.values())
+		for (Tx t : ledger.state.active.values())
 		{
 			long legsQty = t.inQty() + t.outQty();
 			if (!Objects.equals(owned.get(t), legsQty == 0 ? null : legsQty))
@@ -186,9 +186,9 @@ final class LedgerInvariants
 					}
 				}
 			}
-			for (Tx.L l : Ledger.legs(t))
+			for (Tx.L l : Transactions.legs(t))
 			{
-				if (ledger.srcs.get(l.src.ref) != l.src)
+				if (ledger.state.srcs.get(l.src.ref) != l.src)
 				{
 					p.add(t.id + ": leg on a missing source " + l.src.ref);
 				}
@@ -197,7 +197,7 @@ final class LedgerInvariants
 		return p;
 	}
 
-	private static boolean sameIndex(Ledger.DecisionIndex a, Ledger.DecisionIndex b)
+	private static boolean sameIndex(DecisionIndex.Entries a, DecisionIndex.Entries b)
 	{
 		return nonEmpty(a.byTarget).equals(nonEmpty(b.byTarget)) && nonEmpty(a.byRef).equals(nonEmpty(b.byRef))
 			&& a.rules.equals(b.rules) && a.poolTags.equals(b.poolTags) && a.tradeToggles.equals(b.tradeToggles)
@@ -221,7 +221,7 @@ final class LedgerInvariants
 		return s.length() <= 20_000 ? s : s.substring(0, 20_000) + "… (" + s.length() + " chars)";
 	}
 
-	private static String describe(Ledger.DecisionIndex x)
+	private static String describe(DecisionIndex.Entries x)
 	{
 		java.util.function.Function<Collection<DecisionRecord>, String> ids = c -> {
 			StringBuilder b = new StringBuilder("[");
