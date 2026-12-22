@@ -338,7 +338,7 @@ public class ItemScreen extends Screen
 		boolean[] fills = chart.fillKinds();
 		legend.clear().row()
 			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY, "sell price")
-			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL, "buy price");
+			.add(ChartLegend.Mark.DASHED_LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL, "buy price");
 		// a fixed 2-column grid: the two price lines, then break-even, then your buys / sells (only what is drawn)
 		legend.row();
 		if (chart.hasBreakEven())

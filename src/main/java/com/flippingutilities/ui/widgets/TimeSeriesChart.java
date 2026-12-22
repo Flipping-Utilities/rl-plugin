@@ -506,7 +506,15 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         g2d.setStroke(new BasicStroke(config.getLineStroke(),
                 BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         drawLine(g2d, highX, highY, highCount, config.getHighLineColor());
-        drawLine(g2d, lowX, lowY, lowCount, config.getLowLineColor());
+        if (config.getLowLineDash() != null && lowCount > 1) {
+            // one polyline, so the dashes run along the line instead of restarting at every point
+            g2d.setStroke(new BasicStroke(config.getLineStroke(), BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
+                    STROKE_ROUND_MITER, config.getLowLineDash(), 0.0f));
+            g2d.setColor(config.getLowLineColor());
+            g2d.drawPolyline(lowX, lowY, lowCount);
+        } else {
+            drawLine(g2d, lowX, lowY, lowCount, config.getLowLineColor());
+        }
     }
 
     private void drawFillBetweenLines(Graphics2D g2d, int[] highX, int[] highY, int highCount,
