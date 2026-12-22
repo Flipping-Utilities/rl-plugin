@@ -286,6 +286,14 @@ public class GeOfferTrackerTest
 		after.resetSession(T0 + 1_030_000);
 		assertEquals(T0 + 1_030_000, after.sessionStart());
 		assertEquals(5_000, after.sessionMs(T0 + 1_035_000));
+
+		// undo of the reset (sidebar): the previous start and the time it had counted come back, and it goes on
+		after.takeState();
+		after.restoreSession(T0, 100_000, T0 + 1_035_000);
+		assertTrue(after.isDirty());
+		assertEquals(T0, after.sessionStart());
+		assertEquals(105_000, after.sessionMs(T0 + 1_040_000));
+		assertEquals(Long.valueOf(T0), after.takeState().getSessionStart());
 	}
 
 	@Test

@@ -320,6 +320,16 @@ public final class GeOfferTracker
 		dirty = true;
 	}
 
+	/** Undo of a reset: the session that was running before it (its start and the time it had counted). */
+	public void restoreSession(long start, long counted, long nowMs)
+	{
+		sessionStart = start;
+		freshSession = false;
+		sessionMs = Math.max(0, counted);
+		countingSince = anyActive() ? nowMs : null;
+		dirty = true;
+	}
+
 	// ------------------------------------------------------------------ persistence
 
 	public boolean isSeeded()

@@ -474,18 +474,54 @@ final class V2Integration
 		return tracker;
 	}
 
-	/** "Reset session" of the logged-in account: its session starts now. Client thread. */
-	void resetSession()
+	/**
+	 * "Reset session" of the logged-in account: its session starts now. Client thread.
+	 *
+	 * @return the session it replaced, to undo with {@link #restoreSession}, or null when no account is logged in
+	 */
+	SessionUndo resetSession()
 	{
 		GeOfferTracker t = tracker;
 		if (t == null)
 		{
-			return;
+			return null;
 		}
 		long now = System.currentTimeMillis();
+		SessionUndo before = new SessionUndo(t.account(), t.sessionStart(), t.sessionMs(now));
 		t.resetSession(now);
 		saveSession(t, now);
 		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
+		return before;
+	}
+
+	/** Undo of {@link #resetSession}: only while the same account is still logged in (else false). Client thread. */
+	boolean restoreSession(SessionUndo before)
+	{
+		GeOfferTracker t = tracker;
+		if (t == null || before == null || !t.account().equals(before.account))
+		{
+			return false;
+		}
+		long now = System.currentTimeMillis();
+		t.restoreSession(before.start, before.counted, now);
+		saveSession(t, now);
+		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
+		return true;
+	}
+
+	/** The session a reset replaced. */
+	static final class SessionUndo
+	{
+		final String account;
+		final long start;
+		final long counted;
+
+		SessionUndo(String account, long start, long counted)
+		{
+			this.account = account;
+			this.start = start;
+			this.counted = counted;
+		}
 	}
 
 	void onLogout()

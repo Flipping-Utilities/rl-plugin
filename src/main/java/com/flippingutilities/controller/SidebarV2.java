@@ -5,12 +5,10 @@ import com.flippingutilities.itemview.MarketSourceSelector;
 import com.flippingutilities.itemview.PapiMarketSource;
 import com.flippingutilities.itemview.RuneLiteItemCatalog;
 import com.flippingutilities.itemview.WikiMarketSource;
-import com.flippingutilities.model.AccountData;
 import com.flippingutilities.ui.itemview.ItemIcons;
 import com.flippingutilities.ui.login.LoginPanel;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
 import com.flippingutilities.v2.data.ui.DataScreen;
-import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
 import com.flippingutilities.v2.runtime.AccountDirectory;
 import com.flippingutilities.v2.runtime.ItemNames;
@@ -75,6 +73,9 @@ final class SidebarV2
 	private final AccountDirectory directory;
 	/** The live snapshot the Trade tab reads (the live loop's, until WP2's provider replaces it). */
 	private final LiveSnapshotProvider live;
+	/** Other accounts' saved session starts (session.json), dropped when the logged-in account changes. */
+	private final Map<String, Long> savedSessionStarts = new java.util.concurrent.ConcurrentHashMap<>();
+	private volatile String sessionsLoggedIn;
 	/** The GE history tab's entries, for the untracked trades screen. */
 	private final GeHistoryImporter geImport;
 
@@ -104,24 +105,9 @@ final class SidebarV2
 		});
 		this.directory = new AccountDirectory(this::runtime);
 		this.geImport = new GeHistoryImporter(this::runtime, names);
-		this.live = new LiveSnapshotProvider()
-		{
-			@Override
-			public LiveSnapshot current()
-			{
-				return plugin.getLiveLoop() == null ? LiveSnapshot.EMPTY : plugin.getLiveLoop().snapshot();
-			}
-
-			@Override
-			public void addListener(Listener listener)
-			{
-			}
-
-			@Override
-			public void removeListener(Listener listener)
-			{
-			}
-		};
+		// WP2's LedgerLiveProvider (the ledger and the GE tracker, keyed by account hash), through the live loop so a
+		// game switch's new provider is followed
+		this.live = plugin.getLiveLoop().snapshots();
 		Function<Integer, MarketQuote> liveQuotes = id ->
 		{
 			MarketPrices m = plugin.getLiveLoop().snapshot().market(id);
@@ -307,38 +293,82 @@ final class SidebarV2
 		}
 
 		/**
-		 * Sessions still live in the 1.x account data the live loop reads at login (WP2 moves them to session.json):
-		 * resetting starts a new session there, for the accounts of the scope that have one.
+		 * The logged-in account's session is the GE tracker's (session.json), the one the HUD shows: the sidebar reads
+		 * it from the live snapshot. Another account's is the start its session.json keeps (read once per login
+		 * change; it only changes while that account plays).
+		 */
+		@Override
+		public Long sessionStartMs(String accountId)
+		{
+			V2Runtime r = runtime();
+			if (r == null || accountId == null || accountId.equals(r.loggedIn()))
+			{
+				return null;
+			}
+			String loggedIn = r.loggedIn();
+			if (!java.util.Objects.equals(loggedIn, sessionsLoggedIn))
+			{
+				savedSessionStarts.clear();
+				sessionsLoggedIn = loggedIn;
+			}
+			return savedSessionStarts.computeIfAbsent(accountId, id ->
+			{
+				Long start = r.loadSession(id).join().getSessionStart();
+				return start == null ? 0L : start;
+			});
+		}
+
+		/**
+		 * "Reset session": the logged-in account's GE tracker starts a new session (client thread, waited for here on
+		 * the sidebar worker); undo puts the previous start and counted time back while it is still logged in. Other
+		 * accounts' sessions are theirs to reset when they play (session.json is written by the playing client).
 		 */
 		@Override
 		public Runnable resetSession(com.flippingutilities.v2.ui.model.AccountScope scope)
 		{
-			DataHandler data = plugin.getDataHandler();
-			if (data == null)
+			V2Runtime r = runtime();
+			V2Integration v2 = plugin.v2();
+			String loggedIn = r == null ? null : r.loggedIn();
+			if (v2 == null || loggedIn == null || !scope.covers(loggedIn))
 			{
 				return null;
 			}
-			java.util.Map<AccountData, long[]> before = new java.util.IdentityHashMap<>();
-			for (Map.Entry<String, AccountData> e : data.accountsForSync().entrySet())
-			{
-				AccountData d = e.getValue();
-				String id = d.getAccountId() == null ? e.getKey() : d.getAccountId();
-				if (scope.covers(id))
-				{
-					before.put(d, new long[]{d.getSessionStartTime() == null ? 0 : d.getSessionStartTime().toEpochMilli(),
-						d.getAccumulatedSessionTimeMillis()});
-					d.startNewSession();
-				}
-			}
-			if (before.isEmpty())
+			V2Integration.SessionUndo before = onClientThread(v2::resetSession);
+			if (before == null)
 			{
 				return null;
 			}
-			return () -> before.forEach((d, b) ->
+			return () -> onClientThread(() -> v2.restoreSession(before));
+		}
+	}
+
+	/** Runs {@code work} on the client thread and waits for it (sidebar worker only; never the EDT). */
+	private <T> T onClientThread(java.util.function.Supplier<T> work)
+	{
+		java.util.concurrent.CompletableFuture<T> f = new java.util.concurrent.CompletableFuture<>();
+		plugin.getClientThread().invoke(() ->
+		{
+			try
 			{
-				d.setSessionStartTime(java.time.Instant.ofEpochMilli(b[0]));
-				d.setAccumulatedSessionTimeMillis(b[1]);
-			});
+				f.complete(work.get());
+			}
+			catch (RuntimeException e)
+			{
+				f.completeExceptionally(e);
+			}
+		});
+		try
+		{
+			return f.get(5, java.util.concurrent.TimeUnit.SECONDS);
+		}
+		catch (InterruptedException e)
+		{
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("interrupted", e);
+		}
+		catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e)
+		{
+			throw new IllegalStateException("the game didn't answer", e);
 		}
 	}
 

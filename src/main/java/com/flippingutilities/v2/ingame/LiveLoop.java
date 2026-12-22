@@ -167,6 +167,39 @@ public class LiveLoop
 	private final SlotWatcher slotWatcher = new SlotWatcher();
 	private final KeyListener hotkeys = new Hotkeys();
 	private final LiveSnapshotProvider.Listener feedback = new Feedback();
+	/** Listeners added through {@link #snapshots()}: moved to each new provider (a game switch makes a new one). */
+	private final List<LiveSnapshotProvider.Listener> outside = new java.util.concurrent.CopyOnWriteArrayList<>();
+	/** The live snapshots for the surfaces (the 2.0 sidebar): whichever provider is current. */
+	private final LiveSnapshotProvider snapshots = new LiveSnapshotProvider()
+	{
+		@Override
+		public LiveSnapshot current()
+		{
+			return snapshot();
+		}
+
+		@Override
+		public void addListener(Listener listener)
+		{
+			outside.add(listener);
+			LedgerLiveProvider p = provider;
+			if (p != null)
+			{
+				p.addListener(listener);
+			}
+		}
+
+		@Override
+		public void removeListener(Listener listener)
+		{
+			outside.remove(listener);
+			LedgerLiveProvider p = provider;
+			if (p != null)
+			{
+				p.removeListener(listener);
+			}
+		}
+	};
 
 	// shared with the AWT thread (mouse/keys): written on the client thread
 	private volatile OfferContext context;
@@ -278,6 +311,7 @@ public class LiveLoop
 		LedgerLiveProvider p = new LedgerLiveProvider();
 		providerGame = game;
 		p.addListener(feedback);
+		outside.forEach(p::addListener);
 		p.setLedger(ledger);
 		provider = p;
 	}
@@ -676,6 +710,15 @@ public class LiveLoop
 	}
 
 	// ------------------------------------------------------------------ state for the overlays
+
+	/**
+	 * The live snapshots as a provider that stays valid across game switches (each makes a new
+	 * {@link LedgerLiveProvider}): {@code current()} is the current provider's, listeners move with it.
+	 */
+	public LiveSnapshotProvider snapshots()
+	{
+		return snapshots;
+	}
 
 	public LiveSnapshot snapshot()
 	{

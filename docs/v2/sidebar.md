@@ -38,16 +38,20 @@ Two implementations exist:
 
 | Interface | What it serves | Plugin source |
 |---|---|---|
-| `LiveSource.trade` | Session strip, slots, watchlist | `LedgerSidebarSource`: slots and session from the injected `LiveSnapshotProvider` (today an adapter over `LiveLoop.snapshot()`; WP2 supplies the ledger-backed one), today's profit from the ledger totals, watchlist = the 8 most recently traded items + stars |
+| `LiveSource.trade` | Session strip, slots, watchlist | `LedgerSidebarSource`: slots and session from the injected `LiveSnapshotProvider` (WP2's `LedgerLiveProvider`, keyed by account hash, through `LiveLoop.snapshots()` so a game switch's new provider is followed), today's profit from the ledger totals, watchlist = the 8 most recently traded items + stars |
 | `LedgerSource` | Accounts, period profit, holdings, item History, search | `LedgerSidebarSource` over the ledger snapshot and `AccountStore` scans |
 | `UnresolvedSource` | Unresolved groups, detail, preview | `UnresolvedWiring` (W4) |
 | `MigrationSource` | What's new, migration banner, confirm | `LedgerSidebarSource` (runtime statuses) |
-| `SidebarActions` | Edits: each returns a toast and an undo | `LedgerSidebarSource` (+ W4's resolve actions): hide history before…, star, reset session (still the 1.x `startNewSession` seam until WP2's session storage) |
+| `SidebarActions` | Edits: each returns a toast and an undo | `LedgerSidebarSource` (+ W4's resolve actions): hide history before…, star, reset session (the logged-in account's GE tracker, `V2Integration.resetSession`; undo restores the previous start and counted time while it is still logged in) |
 | `OfferSetupSource` | Offer setup hotkeys | `v2.settings.ProfileOfferSetup` over `ProfileOptions.options` (accountwide.json); undo restores the previous list |
 | `RecipeEditorSource` | Custom recipes | `v2.recipes.RecipeEditor` over `RecipeService` |
 | `GeImportSource` | GE history untracked trades | `v2.runtime.GeHistoryImporter` |
 
 A source left at its `NONE` default hides its About entry (`available()`).
+
+**Sessions.** The sidebar and the in-game HUD show one session: the logged-in account's comes from the live snapshot
+(the GE tracker's `session.json` start, `SessionTotals.startMs`); another account's from its saved `session.json`.
+Only the logged-in account's session can be reset (another account's file is written by the client playing it).
 
 ### Data the sources share (WP3)
 
