@@ -32,6 +32,10 @@ import static org.junit.Assert.*;
  */
 public class V1CorpusConversionTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	@Test
 	public void theFourCorpusFilesConvertWithTheInvariants() throws Exception
 	{

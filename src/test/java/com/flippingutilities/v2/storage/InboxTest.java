@@ -19,6 +19,10 @@ import static org.junit.Assert.*;
 /** The per-account inbox (docs/v2/multi-client.md): whole batches, ack, rotation, torn tails. */
 public class InboxTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	final AtomicLong clock = new AtomicLong(T0);
 
 	static List<AccountStore.Append> batch(String... ids)

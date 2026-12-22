@@ -31,6 +31,10 @@ import static org.junit.Assert.*;
  */
 public class RobustnessTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private static final YearMonth JAN = YearMonth.of(2026, 1);
 
 	private final AtomicLong clock = new AtomicLong(T0);

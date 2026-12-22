@@ -32,6 +32,10 @@ import static org.junit.Assert.fail;
  */
 public class RepartitionRecoveryTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private final AtomicLong clock = new AtomicLong(T0);
 
 	/** An account as the converter leaves it: three months of facts, every transaction filed at upgrade time. */

@@ -38,6 +38,10 @@ import static org.junit.Assert.*;
 @Category(SlowTests.class)
 public class StorageTimingsTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	@Test
 	public void timingsOnTheCorpus() throws Exception
 	{

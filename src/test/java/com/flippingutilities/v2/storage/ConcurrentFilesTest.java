@@ -21,6 +21,10 @@ import static org.junit.Assert.*;
  */
 public class ConcurrentFilesTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	@Test
 	public void aListingSurvivesFilesRenamedWhileItRuns() throws Exception
 	{

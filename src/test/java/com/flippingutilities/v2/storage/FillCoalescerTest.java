@@ -22,6 +22,10 @@ import static org.junit.Assert.*;
 
 public class FillCoalescerTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private static final long MIN = 60_000L;
 
 	private final AtomicLong clock = new AtomicLong(T0);

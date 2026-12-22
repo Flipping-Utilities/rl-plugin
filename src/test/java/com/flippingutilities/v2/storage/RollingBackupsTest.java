@@ -15,6 +15,10 @@ import static org.junit.Assert.*;
 /** Automatic backups (review M14): restorable, out of the account list, the last few per account and reason. */
 public class RollingBackupsTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private final AtomicLong clock = new AtomicLong(T0);
 
 	@Test

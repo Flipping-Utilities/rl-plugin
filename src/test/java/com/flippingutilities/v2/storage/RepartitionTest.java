@@ -27,6 +27,10 @@ import static org.junit.Assert.assertTrue;
 /** Filing a converted account's transactions under the months of their facts (perf follow-up). */
 public class RepartitionTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private final AtomicLong clock = new AtomicLong(T0);
 
 	@Test

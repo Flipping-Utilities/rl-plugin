@@ -25,6 +25,10 @@ import static org.junit.Assert.*;
 
 public class V1FilesTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private final AtomicLong clock = new AtomicLong(T0 + 30 * DAY);
 
 	private static AccountData account(String accountId, String... uuids)

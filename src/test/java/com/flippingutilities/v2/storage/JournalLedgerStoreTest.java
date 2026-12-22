@@ -25,6 +25,10 @@ import static org.junit.Assert.*;
 /** The W2 {@code LedgerStore} contract on the journal store. */
 public class JournalLedgerStoreTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private final AtomicLong clock = new AtomicLong(T0);
 
 	private static DerivedState full(long position)

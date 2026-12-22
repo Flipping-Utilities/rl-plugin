@@ -38,7 +38,7 @@ final class Corpus
 	/** Copies one corpus file into a fresh game root and returns the root. */
 	static Filepath gameRootWith(String account) throws IOException
 	{
-		Path root = Files.createTempDirectory("w1-corpus-");
+		Path root = TempDirs.create("w1-corpus-");
 		Files.copy(dir().resolve(account + ".json"), root.resolve(account + ".json"), StandardCopyOption.COPY_ATTRIBUTES);
 		return Filepath.Unchecked.getRooted(root);
 	}
