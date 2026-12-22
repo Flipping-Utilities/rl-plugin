@@ -56,6 +56,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.api.events.*;
 import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.widgets.*;
 import net.runelite.client.callback.ClientThread;
@@ -76,8 +77,6 @@ import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ClientShutdown;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
-import net.runelite.client.input.KeyListener;
-import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -95,7 +94,6 @@ import okhttp3.*;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import java.awt.*;
-import java.awt.event.KeyEvent;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
@@ -168,9 +166,6 @@ public class FlippingPlugin extends Plugin {
     @Inject
     @Getter
     private ItemManager itemManager;
-
-    @Inject
-    private KeyManager keyManager;
 
     @Inject
     @Getter
@@ -1357,24 +1352,13 @@ public class FlippingPlugin extends Plugin {
             return;
         }
 
-        Widget geOfferSlots = client.getWidget(InterfaceID.GeOffers.INDEX);
-        if (geOfferSlots == null) {
-            return;
-        }
-
-        Widget[] staticChildren = geOfferSlots.getStaticChildren();
-        if (staticChildren == null || staticChildren.length < 9) {
-            return;
-        }
-
         for (int slotIndex = 0; slotIndex < 8; slotIndex++) {
             SlotActivityTimer timer = accountData.getSlotTimers().get(slotIndex);
             if (timer == null) {
                 continue;
             }
 
-            // We add one to the index, as the first widget is the text above the offer slots
-            Widget offerSlot = staticChildren[slotIndex + 1];
+            Widget offerSlot = client.getWidget(InterfaceID.GeOffers.INDEX_0 + slotIndex);
             if (offerSlot == null) {
                 continue;
             }
@@ -1814,7 +1798,7 @@ public class FlippingPlugin extends Plugin {
 
     @Subscribe
     public void onGrandExchangeSearched(GrandExchangeSearched event) {
-        final String input = client.getVarcStrValue(VarClientStr.INPUT_TEXT);
+        final String input = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
         //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account or trade
         //history, so there are no favorites to look up and the regular GE search should run
         AccountData accountData = currentlyLoggedInAccount == null ? null : dataHandler.viewAccountData(currentlyLoggedInAccount);
