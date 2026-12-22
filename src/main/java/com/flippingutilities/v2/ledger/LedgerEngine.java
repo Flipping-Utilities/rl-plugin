@@ -4892,9 +4892,9 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			else
 			{
-				for (Ledger.OpenUnits u : lots)
+				for (int i = 0; i < lots.size(); i++)
 				{
-					count(g, u);
+					count(g, lot(lots, i));
 				}
 			}
 			byItem.put(lots.item, g);
@@ -4973,11 +4973,21 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		Book b = l.books().get(Book.key(l.scopeFor(account), itemId));
 		long t = b == null || b.lastOutflow == OKey.MIN ? Long.MIN_VALUE : b.lastOutflow.time;
-		for (Ledger.OpenUnits u : lots)
+		for (int i = 0; i < lots.size(); i++)
 		{
+			Ledger.OpenUnits u = lot(lots, i);
 			t = Math.max(t, Math.max(u.orderTime, u.availableAt));
 		}
 		return t == Long.MIN_VALUE ? null : t;
+	}
+
+	/**
+	 * Lot {@code i} of a list the engine reads once per publish: a compact book's entry is made without being kept, so
+	 * only what readers ask for stays cached (Ledger.StubLots). Lists are random access (array lists or stub lots).
+	 */
+	private static Ledger.OpenUnits lot(List<Ledger.OpenUnits> lots, int i)
+	{
+		return lots instanceof Ledger.StubLots ? ((Ledger.StubLots) lots).make(i) : lots.get(i);
 	}
 
 	private LedgerSnapshot publish()
@@ -5116,11 +5126,14 @@ public final class LedgerEngine implements AutoCloseable
 			act[LedgerSnapshot.ACT_MISSING_PROCEEDS] += v[IndexMath.MISSING_PROCEEDS];
 			act[LedgerSnapshot.ACT_LAST_MONTH] = Math.max(act[LedgerSnapshot.ACT_LAST_MONTH], IndexMath.Acc.monthOf(e.getKey()));
 		}
+		// the counters are arrays: every reader gets copies (CopyOnReadMap), so none can change what the others see
 		Map<String, Map<Integer, long[]>> activityView = new TreeMap<>();
-		activity.forEach((k, v) -> activityView.put(k, Collections.unmodifiableMap(v)));
+		activity.forEach((k, v) -> activityView.put(k, CopyOnReadMap.of(v)));
+		Map<String, Map<Pool, long[]>> holdingsView = new TreeMap<>();
+		holdings.forEach((k, v) -> holdingsView.put(k, CopyOnReadMap.of(v)));
 		LedgerSnapshot s = new LedgerSnapshot(++generation, now, sessionStart, Collections.unmodifiableMap(positions),
-			Collections.unmodifiableMap(holdings), Collections.unmodifiableList(session), Collections.unmodifiableMap(sessionTotals),
-			Collections.unmodifiableMap(unresolved), Collections.unmodifiableList(hot.suggestions()),
+			Collections.unmodifiableMap(holdingsView), Collections.unmodifiableList(session), CopyOnReadMap.of(sessionTotals),
+			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(hot.suggestions()),
 			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), answers());
 		snapshot = s;
 		for (Consumer<LedgerSnapshot> l : listeners)

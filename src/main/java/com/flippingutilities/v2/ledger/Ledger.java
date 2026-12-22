@@ -4349,6 +4349,13 @@ public final class Ledger
 		/** Merged runs: first run of each entry, or null when no adjacent runs merge (one entry per run). */
 		private final int[] starts;
 		private final int size;
+		/**
+		 * Entries made by {@link #get}, kept softly: the sidebar reads every position's lots after each publish, and
+		 * each entry costs an object and its ref string (a UUID formatted). Softly, so the memory a compact book saves
+		 * comes back under pressure. Racy on purpose: {@link OpenUnits} is immutable (final fields), so a reader sees a
+		 * whole entry or null and makes it again.
+		 */
+		private volatile java.lang.ref.SoftReference<OpenUnits[]> made;
 
 		StubLots(Stubs st, int item)
 		{
@@ -4411,6 +4418,25 @@ public final class Ledger
 			{
 				throw new IndexOutOfBoundsException(String.valueOf(index));
 			}
+			java.lang.ref.SoftReference<OpenUnits[]> r = made;
+			OpenUnits[] c = r == null ? null : r.get();
+			if (c == null)
+			{
+				c = new OpenUnits[size];
+				made = new java.lang.ref.SoftReference<>(c);
+			}
+			OpenUnits u = c[index];
+			if (u == null)
+			{
+				u = make(index);
+				c[index] = u;
+			}
+			return u;
+		}
+
+		/** Entry {@code index}, made now (not kept): the engine's one pass over every compact book when it publishes. */
+		OpenUnits make(int index)
+		{
 			int k = starts == null ? index : starts[index];
 			int row = Arrays.binarySearch(st.runStart, k);
 			if (row < 0)
