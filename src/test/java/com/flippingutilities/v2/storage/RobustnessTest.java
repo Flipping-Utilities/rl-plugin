@@ -100,12 +100,14 @@ public class RobustnessTest
 		{
 			for (String step : Arrays.asList("verified", "indexed", "replaced", "deleted"))
 			{
-				crashDuringSeal(step, reseal);
+				crashDuringSeal(step, reseal, false);
+				crashDuringSeal(step, reseal, true);
 			}
 		}
 	}
 
-	private void crashDuringSeal(String step, boolean reseal) throws Exception
+	/** @param indexLost the index is damaged too: the closed file itself tells what of the plain journal it holds */
+	private void crashDuringSeal(String step, boolean reseal, boolean indexLost) throws Exception
 	{
 		Filepath root = tempRoot("crash");
 		Filepath dir = root.joinSegment(ACC);
@@ -144,7 +146,11 @@ public class RobustnessTest
 			}
 			Sealer.sealStepHook = null;
 		}
-		String what = step + (reseal ? " (re-seal)" : "");
+		String what = step + (reseal ? " (re-seal)" : "") + (indexLost ? " without the index" : "");
+		if (indexLost)
+		{
+			Files.write(path(dir).resolve(AccountStore.INDEX_FILE), new byte[]{1, 2, 3});
+		}
 		// a reader that doesn't take the lease (no housekeeping) already sees every line exactly once
 		try (AccountStore reader = AccountStore.open(root, ACC, options(clock)))
 		{

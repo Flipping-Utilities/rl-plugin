@@ -19,9 +19,18 @@ final class GroupIn
 	private Ids.In ids;
 	private Facts facts;
 
-	/** @param in at the column table, followed by the columns */
-	GroupIn(ColumnIn in, String[] texts, int idCount)
+	private final int factRows;
+	private final Inflater inflater;
+
+	/**
+	 * @param in       at the column table, followed by the columns
+	 * @param factRows trade, fill and movement rows of the group
+	 * @param inflater shared by the groups of a read (making one takes longer than most columns)
+	 */
+	GroupIn(ColumnIn in, String[] texts, int idCount, int factRows, Inflater inflater)
 	{
+		this.factRows = factRows;
+		this.inflater = inflater;
 		this.file = in.b;
 		this.texts = texts;
 		this.idCount = idCount;
@@ -53,9 +62,9 @@ final class GroupIn
 	private byte[] inflate(int i)
 	{
 		byte[] out = new byte[size[i]];
-		Inflater inflater = new Inflater(true);
 		try
 		{
+			inflater.reset();
 			inflater.setInput(file, start[i], stored[i]);
 			int n = 0;
 			while (n < out.length)
@@ -73,10 +82,6 @@ final class GroupIn
 		{
 			throw new IllegalStateException("column " + i + " doesn't inflate", e);
 		}
-		finally
-		{
-			inflater.end();
-		}
 	}
 
 	Ids.In ids()
@@ -92,7 +97,7 @@ final class GroupIn
 	{
 		if (facts == null)
 		{
-			facts = new Facts(idCount);
+			facts = new Facts(idCount, factRows / 2 + 16);
 		}
 		return facts;
 	}

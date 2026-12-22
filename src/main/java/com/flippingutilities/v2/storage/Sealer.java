@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.zip.CRC32;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
@@ -122,8 +121,6 @@ final class Sealer
 		}
 		long skip = old != null ? index.mergedPrefix(m, plain) : 0;
 		byte[] plainBytes = AtomicFiles.read(plain);
-		CRC32 pc = new CRC32();
-		pc.update(plainBytes);
 		MonthBuild built;
 		try
 		{
@@ -146,8 +143,6 @@ final class Sealer
 		}
 		sealStep("verified");
 		MonthIndex idx = built.index;
-		idx.mergedPlainBytes = plainBytes.length;
-		idx.mergedPlainCrc = pc.getValue();
 		replace(m, idx, tmp, sealed);
 		sealStep("replaced");
 		plain.delete();

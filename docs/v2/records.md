@@ -171,7 +171,7 @@ The realized event: inputs (units of inflows, at cost) → outputs (units of out
 | `sup` | supersedes | the transaction this one replaces (voided in the same batch) |
 | `n`, `cr` | note, createdAt | wall clock |
 
-**Totals are stored** so that reports, `index.json` and the site never need the sources to sum profit. Each total
+**Totals are stored** so that reports, `totals.json.gz` and the site never need the sources to sum profit. Each total
 must equal the sum of its legs' shares; the engine and the site check this ([§14](#14-validation)).
 
 ```
@@ -505,8 +505,8 @@ Targets for W2's CI tests (heap retained, measured after `System.gc()`, JDK 11, 
 | Novitas-size account, peak during migration | **≤ 80 MB** |
 | median account, retained after login | **≤ 5 MB** |
 
-How (from the PoC): hot window in memory (current + previous month), `lots.json` (open lots) and `index.json`
-(per-month per-item totals with per-item line offsets) on disk, older months on demand, interned ids, legs as
+How (from the PoC): hot window in memory (current + previous month), `lots.json.gz` (open lots) and `totals.json.gz`
+(per-month per-item totals) on disk, older months on demand, interned ids, legs as
 `[refIdx, from, to]`, derived values recomputed on load. CI can use a synthetic generator scaled to Novitas's shape
 (no real user data in the repo).
 
@@ -566,7 +566,7 @@ Choices where the plan was silent or ambiguous, picked to fit PLAN.md:
 1. **Gaps are not stored.** Missing buys are derived from outflow units no active transaction covers (sync PoC rule).
    The ledger PoC's gap transactions are dropped; a partially funded sale is one transaction for the funded units.
 2. **Legs are `[ref, from, to]` without values**, and transactions store totals (`c`, `pr`, `tx`, `pf`). Reports and
-   `index.json` read totals; validators recompute legs. The sync PoC's `{ref, qty, cost}` legs become unit ranges.
+   `totals.json.gz` read totals; validators recompute legs. The sync PoC's `{ref, qty, cost}` legs become unit ranges.
 3. **One recipe transaction per tree** (ledger PoC), with leftovers/kept products as `craft` movements in `mk`
    (sync PoC's craft idea). Cycle and depth guards are on the tree.
 4. **No `consumed`, `merch`, `sale`, `convert`, `margin` kinds.** Consumed = writeoff `loss` with `why: consumed`;
@@ -595,7 +595,7 @@ Choices where the plan was silent or ambiguous, picked to fit PLAN.md:
   `offline` fill). Compaction keeps unknown lines.
 - **W2**: transaction id generation (random vs deterministic from journal position); the exact detector that raises
   `rematch` suggestions for late data > 24 h; partial closing of open shorts as void + 2 new records; producing the
-  per-item `index.json` from stored totals; making the fixtures' expected transactions pass (first run the equivalence
+  per-item totals from stored totals; making the fixtures' expected transactions pass (first run the equivalence
   suite without margin pairing).
 - **W7**: relax ref/id regexes to §3; accept unit-range legs; recompute tax with `Tax` version 1; lossless big integers;
   map `fills[]` to the same `a0`/`a1`/`ql` shape; drop `marginCheck` and the `margin` kind; run `fifo-v2.json` with the
@@ -631,7 +631,7 @@ All additive (schema version stays 1), except the schema 2 entry below.
     journaled; `LedgerSnapshot.suggestions` lists them, key `rematch:<item>:<anchors>`.
   - Partial closing of an open short: the `awaiting_rebuy` record is voided and replaced by a closed `reverse` for the
     covered units plus a new `awaiting_rebuy` for the rest.
-  - `index.json` rows come from stored totals only (`DerivedState.MonthItemTotals`, month = UTC month of `a`, recipes
+  - `totals.json.gz` rows come from stored totals only (`DerivedState.MonthItemTotals`, month = UTC month of `a`, recipes
     under their root item, missing buys on rows with `kind = null` in the sale's month).
 - **Recipe root leftovers**: the §6.3 node rule applies to the root too: a root whose batch makes more units (`mk`) than
   the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the batch's remaining cost. Built by
@@ -641,7 +641,7 @@ All additive (schema version stays 1), except the schema 2 entry below.
   account-wide choices: none. The engine relies on `loadItem` returning every line tagged with the item.
 - **Derived state (W1)**: `DerivedState.engineState` is an opaque JSON string owned by the engine (book watermarks,
   pending late data, merch_next progress, open shorts with their sale's facts, running trades, item ties); store it
-  verbatim next to `lots.json` and `index.json`. `OpenLot.orderTime` was added (the source's order time).
+  verbatim in `lots.json.gz`. `OpenLot.orderTime` was added (the source's order time).
 - **Storage metadata on journal lines (W1)**: keys starting with `@` belong to the store and are stripped before
   decoding (the fixtures' `@arr` convention). `@a` = arrival (epoch ms), omitted when it equals the record's own time
   (`t`: `u`; `f`: `a1`; `m`: `a`; `x`: `cr`, else `a`; `xv`: `a`; `d`: `ma`; `pol`: `since`; `acct`/`grp`: `mt`; `sug`:

@@ -8,6 +8,7 @@ import com.flippingutilities.v2.storage.JournalLines;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.TreeSet;
+import java.util.zip.Inflater;
 
 /**
  * A few thousand consecutive lines of a month as columns, readable without the rest of the file.
@@ -156,15 +157,12 @@ final class RowGroup
 	}
 
 	/** Reads the rows of the group at {@code file[from...]}, whose first line starts at {@code offset}. */
-	static void read(byte[] file, int from, long offset, RowFilter filter, Sink sink) throws IOException
+	static void read(byte[] file, int from, long offset, RowFilter filter, Inflater inflater, Sink sink) throws IOException
 	{
 		ColumnIn in = new ColumnIn(file, from);
 		int rows = in.size();
-		int present = 0;
-		for (int i = 0; i < 3; i++)
-		{
-			present |= in.size() > 0 ? 1 << i : 0;
-		}
+		int facts = in.size();
+		int present = (facts > 0 ? RowKind.FACTS : 0) | (in.size() > 0 ? RowKind.CHOICES : 0) | (in.size() > 0 ? RowKind.RESULTS : 0);
 		int[] items = new int[in.size()];
 		long previous = 0;
 		for (int i = 0; i < items.length; i++)
@@ -177,7 +175,7 @@ final class RowGroup
 			return;
 		}
 		String[] texts = Texts.read(in);
-		GroupIn g = new GroupIn(in, texts, in.size());
+		GroupIn g = new GroupIn(in, texts, in.size(), facts, inflater);
 		if ((filter.classes & ~RowKind.CHOICES) == 0)
 		{
 			readTextOnly(g, rows, offset, filter, sink);

@@ -239,6 +239,13 @@ final class SealedIndex
 			});
 		}
 		MonthBuild.describe(idx, f);
+		Filepath plain = ctx.dir.joinSegment(Months.plainName(m));
+		if (f.mergedBytes() > 0 && plain.exists() && prefixMatches(plain, f.mergedBytes(), f.mergedCrc()))
+		{
+			// a seal cut short before it deleted the plain journal, and the index lost since: its lines aren't new ones
+			idx.mergedPlainBytes = f.mergedBytes();
+			idx.mergedPlainCrc = f.mergedCrc();
+		}
 		return idx;
 	}
 
@@ -271,8 +278,22 @@ final class SealedIndex
 	/** Bytes at the start of a plain journal already merged into its closed file (a seal cut short). */
 	long mergedPrefix(YearMonth m, Filepath plain) throws IOException
 	{
+		if (!plain.exists())
+		{
+			return 0;
+		}
 		MonthIndex idx = months.get(m);
-		if (idx == null || idx.mergedPlainBytes < 0 || !plain.exists())
+		if (idx == null)
+		{
+			// without an entry (the index was lost) only the closed file tells
+			Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
+			if (!sealed.exists())
+			{
+				return 0;
+			}
+			idx = of(m, sealed);
+		}
+		if (idx.mergedPlainBytes < 0)
 		{
 			return 0;
 		}

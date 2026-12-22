@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.zip.CRC32;
+import java.util.zip.Inflater;
 import net.runelite.client.util.Filepath;
 
 /**
@@ -24,7 +25,8 @@ import net.runelite.client.util.Filepath;
  * directory              the same again: one damaged spot can't take the whole month
  * its total size (4), version, "FUMC"
  *
- * directory body         line count, line bytes, group count; per group: lines, line bytes, bytes in this file, CRC-32
+ * directory body         line count, line bytes; the size and CRC-32 of the plain journal the last seal merged; group
+ *                        count; per group: lines, line bytes, bytes in this file, CRC-32
  * </pre>
  *
  * A group of 0 bytes stands for lines that were lost (both directories of an earlier file were damaged): it keeps the
@@ -64,6 +66,8 @@ public final class MonthFile
 	private final long identity;
 	private final long lines;
 	private final long bytes;
+	private final long mergedBytes;
+	private final long mergedCrc;
 	private final List<Group> groups;
 	private final boolean newer;
 	private final boolean damaged;
@@ -74,6 +78,8 @@ public final class MonthFile
 		this.identity = -1;
 		this.lines = 0;
 		this.bytes = 0;
+		this.mergedBytes = 0;
+		this.mergedCrc = 0;
 		this.groups = Collections.emptyList();
 		this.newer = newer;
 		this.damaged = !newer;
@@ -88,6 +94,8 @@ public final class MonthFile
 		ColumnIn in = new ColumnIn(directory, 0);
 		this.lines = in.count();
 		this.bytes = in.count();
+		this.mergedBytes = in.count();
+		this.mergedCrc = in.count();
 		int n = in.size();
 		this.groups = new ArrayList<>(n);
 		long offset = 0;
@@ -228,6 +236,20 @@ public final class MonthFile
 		return bytes;
 	}
 
+	/**
+	 * Size and CRC-32 of the plain journal whose lines the last seal added: a plain journal that still starts with those
+	 * bytes is one a crash kept from being deleted, even when the index is lost. 0 when there was none.
+	 */
+	public long mergedBytes()
+	{
+		return mergedBytes;
+	}
+
+	public long mergedCrc()
+	{
+		return mergedCrc;
+	}
+
 	/** Bytes of this file. */
 	public long size()
 	{
@@ -271,26 +293,36 @@ public final class MonthFile
 			damage.at(-1, 0);
 			return;
 		}
-		for (Group g : groups)
+		Inflater inflater = new Inflater(true);
+		try
 		{
-			if (g.offset + g.bytes <= filter.from)
+			for (Group g : groups)
 			{
-				continue;
+				if (g.offset + g.bytes <= filter.from)
+				{
+					continue;
+				}
+				if (intact(g))
+				{
+					readGroup(g, filter, inflater, sink, damage);
+				}
+				else
+				{
+					damage.at(g.offset, g.lines);
+				}
 			}
-			if (!intact(g))
-			{
-				damage.at(g.offset, g.lines);
-				continue;
-			}
-			readGroup(g, filter, sink, damage);
+		}
+		finally
+		{
+			inflater.end();
 		}
 	}
 
-	private void readGroup(Group g, RowFilter filter, Sink sink, Damage damage) throws IOException
+	private void readGroup(Group g, RowFilter filter, Inflater inflater, Sink sink, Damage damage) throws IOException
 	{
 		try
 		{
-			RowGroup.read(file, g.fileOffset, g.offset, filter, (offset, length, d, text, items) ->
+			RowGroup.read(file, g.fileOffset, g.offset, filter, inflater, (offset, length, d, text, items) ->
 			{
 				try
 				{
@@ -347,6 +379,8 @@ public final class MonthFile
 		private final ColumnOut body = new ColumnOut();
 		private final ColumnOut lines = new ColumnOut();
 		private long keptBytes;
+		private long mergedBytes;
+		private long mergedCrc;
 
 		/** @param textOnly keeps every line as text (see {@link RowGroup.Writer}) */
 		public Builder(LineDecoder decoder, boolean textOnly)
@@ -379,13 +413,12 @@ public final class MonthFile
 
 		private void reopen(MonthFile old, Group g) throws IOException
 		{
-			boolean[] damaged = {false};
-			old.readGroup(g, RowFilter.LINES, (offset, length, d, text, items) ->
+			old.read(RowFilter.linesOf(g), (offset, length, d, text, items) ->
 			{
 				lines.bytes(text);
 				lines.raw('\n');
-			}, (offset, n) -> damaged[0] = true);
-			if (damaged[0] || lines.size() != g.bytes)
+			}, (offset, n) -> { });
+			if (lines.size() != g.bytes)
 			{
 				throw new IOException("a closed month's last lines don't read back");
 			}
@@ -415,6 +448,14 @@ public final class MonthFile
 				throw new IllegalArgumentException("lines must end with a newline");
 			}
 			lines.bytes(b, from, to - from);
+			return this;
+		}
+
+		/** Tells the file which plain journal it takes in ({@link MonthFile#mergedBytes}). */
+		public Builder merges(long plainBytes, long plainCrc)
+		{
+			mergedBytes = plainBytes;
+			mergedCrc = plainCrc;
 			return this;
 		}
 
@@ -465,11 +506,13 @@ public final class MonthFile
 			return end == from ? null : decoder.decode(keptBytes + from, new String(b, from, end - from, StandardCharsets.UTF_8));
 		}
 
-		private static byte[] assemble(List<Group> groups, ColumnOut data)
+		private byte[] assemble(List<Group> groups, ColumnOut data)
 		{
 			ColumnOut directory = new ColumnOut();
 			directory.count(groups.stream().mapToLong(g -> g.lines).sum());
 			directory.count(groups.stream().mapToLong(g -> g.bytes).sum());
+			directory.count(mergedBytes);
+			directory.count(mergedCrc);
 			directory.count(groups.size());
 			for (Group g : groups)
 			{

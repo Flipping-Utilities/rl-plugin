@@ -151,6 +151,9 @@ public class ForeignMonthsTest
 		Files.write(old.resolve("journal-2025-12.jsonl.gz"), new byte[]{1, 2, 3});
 		Files.write(old.resolve("journal-2026-01.jsonl"), "{}\n".getBytes(StandardCharsets.UTF_8));
 		Files.write(old.resolve("account.json"), "{\"v\":1}".getBytes(StandardCharsets.UTF_8));
+		// an earlier rebuild's folder, which a start puts back when the account's own is missing
+		Path rebuilt = Files.createDirectories(path(root).resolve(ACC + ".rebuild-1768003200000"));
+		Files.write(rebuilt.resolve("journal-2025-12.jsonl.gz"), new byte[]{4});
 		Path other = Files.createDirectories(path(root).resolve("42"));
 		Files.write(other.resolve("journal-2026-01.jsonl"), "{}\n".getBytes(StandardCharsets.UTF_8));
 
@@ -158,13 +161,14 @@ public class ForeignMonthsTest
 		assertTrue("only the account asked for", Files.exists(old));
 		Dirs.recoverLeftovers(root, null);
 		assertFalse(Files.exists(old));
+		assertFalse(Files.exists(rebuilt));
 		assertTrue(Files.exists(other));
-		List<String> aside = names(path(root)).stream().filter(n -> n.startsWith(ACC + ".old-format-")).collect(Collectors.toList());
-		assertEquals(1, aside.size());
+		List<String> aside = names(path(root)).stream().filter(n -> n.contains(".old-format-")).collect(Collectors.toList());
+		assertEquals(2, aside.size());
 		assertEquals("nothing is deleted", Arrays.asList("account.json", "journal-2025-12.jsonl.gz", "journal-2026-01.jsonl"),
 			names(path(root).resolve(aside.get(0))));
 		Dirs.recoverLeftovers(root, null);
-		assertEquals("and it stays", aside, names(path(root)).stream().filter(n -> n.startsWith(ACC + ".old-format-")).collect(Collectors.toList()));
+		assertEquals("and it stays", aside, names(path(root)).stream().filter(n -> n.contains(".old-format-")).collect(Collectors.toList()));
 	}
 
 	// ------------------------------------------------------------------ damage

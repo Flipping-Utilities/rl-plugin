@@ -9,7 +9,7 @@ final class GroupOut
 	private final ColumnOut[] columns = new ColumnOut[Column.values().length];
 	final Texts.Out texts = new Texts.Out();
 	final Ids.Out ids;
-	final Facts facts = new Facts(1024);
+	final Facts facts = new Facts(1024, 1024);
 
 	GroupOut()
 	{

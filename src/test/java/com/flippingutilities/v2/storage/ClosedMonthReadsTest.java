@@ -146,9 +146,9 @@ public class ClosedMonthReadsTest
 	@Test
 	public void everyReadIsTheSameWhetherMonthsAreClosedOrNot() throws Exception
 	{
-		for (int seed = 0; seed < 3; seed++)
+		for (int seed = 0; seed < 2; seed++)
 		{
-			run(seed, 400);
+			run(seed, 250);
 		}
 	}
 

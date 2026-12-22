@@ -5,6 +5,7 @@ import com.flippingutilities.v2.storage.columns.RowFilter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.YearMonth;
+import java.util.zip.CRC32;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -16,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 final class MonthBuild
 {
 	final byte[] file;
+	/** Marked as merging the plain journal ({@link MonthIndex#mergedPlainBytes}) until that one is gone. */
 	final MonthIndex index;
 
 	private MonthBuild(byte[] file, MonthIndex index)
@@ -27,13 +29,15 @@ final class MonthBuild
 	/**
 	 * @param old     the month's current file, whose row groups are kept as they are, or null
 	 * @param lost    bytes of earlier lines that can't be found any more ({@link MonthFile#isDamaged}): keeps the offsets
-	 * @param lines   whole lines to add, {@code [from, lines.length)}
+	 * @param lines   the plain journal, whole lines; the ones from byte {@code from} on are added
 	 * @param decoder decodes a line and gives the items reads file it under (null: it can't be read)
 	 * @throws IOException when neither way gives the lines back
 	 */
 	static MonthBuild of(YearMonth m, MonthFile old, long lost, byte[] lines, int from, MonthFile.LineDecoder decoder)
 		throws IOException
 	{
+		CRC32 crc = new CRC32();
+		crc.update(lines);
 		for (boolean textOnly : new boolean[]{false, true})
 		{
 			MonthFile.Builder b = new MonthFile.Builder(decoder, textOnly);
@@ -41,7 +45,7 @@ final class MonthBuild
 			{
 				b.keep(old);
 			}
-			b.lost(lost).add(lines, from, lines.length);
+			b.lost(lost).add(lines, from, lines.length).merges(lines.length, crc.getValue());
 			byte[] file = b.build();
 			MonthIndex index = check(m, file, b.newFrom(), b.newLines(), decoder);
 			if (index != null)
@@ -86,6 +90,8 @@ final class MonthBuild
 			return null;
 		}
 		describe(index, f);
+		index.mergedPlainBytes = f.mergedBytes();
+		index.mergedPlainCrc = f.mergedCrc();
 		return index;
 	}
 

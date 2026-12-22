@@ -84,6 +84,8 @@ Mark any new test that takes over ~5 s, or measures wall-clock time or heap, wit
 
 - A field added to a record in `v2/model` must be added to `RecordCodec`'s encoder **and** decoder,
   and for trades, fills, transactions and decisions to `v2/storage/FastLines` (`FastLinesTest` fails without it).
+- Closed months (`v2/storage/columns`) hold users' whole history: never change what a column means or what `Facts`/`Legs`
+  expect without a new `MonthFile.VERSION` and a reader for the old one (`MonthFileFormatTest`).
 - Change a detector, threshold or backlog-row text in `v2/unresolved` → bump `Det.VERSION` (the pass cache keys on it).
 - Config keys: declare them on `FlippingConfig`; renames and removals go through `v2/settings/ConfigMigration`
   (bump its version). Hidden config items are storage, not settings.

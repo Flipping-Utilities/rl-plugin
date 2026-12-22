@@ -7,6 +7,7 @@ import com.flippingutilities.v2.storage.columns.RowFilter;
 import java.io.IOException;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardOpenOption;
 import java.time.YearMonth;
 import lombok.extern.slf4j.Slf4j;
@@ -56,12 +57,16 @@ final class MonthScanner
 	long scanSealed(YearMonth m, RowFilter filter, AccountStore.RawSink sink) throws IOException
 	{
 		Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
-		if (!sealed.exists())
+		String name = sealed.getFileName();
+		MonthFile f;
+		try
+		{
+			f = MonthFile.read(sealed);
+		}
+		catch (NoSuchFileException e)
 		{
 			return 0;
 		}
-		String name = sealed.getFileName();
-		MonthFile f = MonthFile.read(sealed);
 		if (f.isNewer())
 		{
 			ctx.markNewer();

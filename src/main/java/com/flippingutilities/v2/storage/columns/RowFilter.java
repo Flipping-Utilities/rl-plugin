@@ -48,6 +48,12 @@ public final class RowFilter
 		return new RowFilter(RowKind.EVERYTHING, null, offset, false);
 	}
 
+	/** {@link #LINES} of a month's last row group. */
+	static RowFilter linesOf(MonthFile.Group last)
+	{
+		return new RowFilter(RowKind.EVERYTHING, null, last.offset, true);
+	}
+
 	public long from()
 	{
 		return from;

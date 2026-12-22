@@ -32,19 +32,20 @@ final class Facts
 
 	/** Fills in order of arrival, each linked to the trade's previous one. */
 	private int fills;
-	private int[] previous = new int[64];
-	private int[] seq = new int[64];
-	int[] item = new int[64];
-	boolean[] buy = new boolean[64];
-	long[] qty = new long[64];
-	private long[] spent = new long[64];
-	long[] from = new long[64];
-	long[] to = new long[64];
-	long[] arrival = new long[64];
+	private int[] previous;
+	private int[] seq;
+	int[] item;
+	boolean[] buy;
+	long[] qty;
+	private long[] spent;
+	long[] from;
+	long[] to;
+	long[] arrival;
 	/** Where the last leg taken from the fill ended: the next one usually starts there. */
-	long[] used = new long[64];
+	long[] used;
 
-	Facts(int ids)
+	/** Room for this many ids and fills; more can come (the writer does not know yet). */
+	Facts(int ids, int fills)
 	{
 		int n = Math.max(1, ids);
 		tradeKnown = new boolean[n];
@@ -59,6 +60,17 @@ final class Facts
 		fillUnits = new long[n];
 		fillSpent = new long[n];
 		Arrays.fill(lastFill, NONE);
+		int m = Math.max(16, fills);
+		previous = new int[m];
+		seq = new int[m];
+		item = new int[m];
+		buy = new boolean[m];
+		qty = new long[m];
+		spent = new long[m];
+		from = new long[m];
+		to = new long[m];
+		arrival = new long[m];
+		used = new long[m];
 	}
 
 	/** Makes room for an id number (the reader knows from the start how many there are). */

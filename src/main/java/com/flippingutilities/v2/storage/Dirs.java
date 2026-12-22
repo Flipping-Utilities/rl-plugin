@@ -115,6 +115,7 @@ public final class Dirs
 		{
 			return 0;
 		}
+		setAsideOldFormat(accountsDir, only);
 		java.util.List<Filepath> found = new java.util.ArrayList<>();
 		try (Stream<Filepath> files = Dirs.listing(accountsDir))
 		{
@@ -133,7 +134,6 @@ public final class Dirs
 			log.warn("couldn't list {} for leftovers", accountsDir, e);
 			return 0;
 		}
-		setAsideOldFormat(accountsDir, only);
 		found.sort(null);
 		for (Filepath f : found)
 		{
@@ -173,9 +173,12 @@ public final class Dirs
 		return handled;
 	}
 
+	/** An account's folder, or what a rebuild or repartition moved aside and a start may put back in its place. */
+	private static final Pattern ACCOUNT_FOLDER = Pattern.compile("([A-Za-z0-9_-]{1,64})(\\.(rebuild|repartitioned)-[0-9-]+)?");
+
 	/**
 	 * Account folders with closed months as {@code .jsonl.gz} (2.0 builds before the release) are moved to {@code
-	 * <hash>.old-format-<t>}, whole and for good: no build reads them, and showing the account without those months would
+	 * <name>.old-format-<t>}, whole and for good: no build reads them, and showing the account without those months would
 	 * look like lost history. The account then starts again from its 1.x file, like any upgrade.
 	 */
 	private static void setAsideOldFormat(Filepath accountsDir, String only)
@@ -186,13 +189,14 @@ public final class Dirs
 			while (it.hasNext())
 			{
 				Filepath f = it.next();
-				String hash = f.getFileName();
-				if (f.equals(accountsDir) || !f.isDirectory() || hash.indexOf('.') >= 0 || (only != null && !only.equals(hash))
+				Matcher m = ACCOUNT_FOLDER.matcher(f.getFileName());
+				if (f.equals(accountsDir) || !f.isDirectory() || !m.matches() || (only != null && !only.equals(m.group(1)))
 					|| !hasOldMonth(f))
 				{
 					continue;
 				}
-				Filepath aside = accountsDir.joinSegment(hash + ".old-format-" + System.currentTimeMillis());
+				String hash = m.group(1);
+				Filepath aside = accountsDir.joinSegment(f.getFileName() + ".old-format-" + System.currentTimeMillis());
 				try
 				{
 					move(f, aside);
