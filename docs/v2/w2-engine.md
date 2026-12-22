@@ -165,7 +165,7 @@ The apply of the same decision takes the same time, plus the journal write. W1's
 - `current()` builds from `snapshot()`.
 - `Position` maps field by field from `LedgerPosition` (`heldQty`, `costTotal`, `heldSince`, `breakEven`, `profitIfSoldNow`, `lastSale`, `openLots`).
 - `onSalesFinished` comes from the difference between two snapshots' `sessionSales`.
-- Slots, limits and market prices stay W11's.
+- Slots and market prices stay W11's. GE limits count the buys 2.0 recorded (`v2.live.BuyWindow`, see w3-migration.md).
 
 I left the adapter out of this PR because `live.*` is not on v2/main yet.
 

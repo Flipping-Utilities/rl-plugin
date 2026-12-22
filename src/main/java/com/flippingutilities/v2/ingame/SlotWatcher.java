@@ -106,7 +106,7 @@ public class SlotWatcher
 					int itemId = e.getKey();
 					Position p = snap.position(itemId);
 					int available = Math.max(0, e.getValue().getLimit());
-					out = add(out, new Event(Kind.LIMIT_RESET, null, itemId, p == null ? String.valueOf(itemId) : p.getItemName(), available));
+					out = add(out, new Event(Kind.LIMIT_RESET, null, itemId, p == null ? null : p.getItemName(), available));
 				}
 			}
 		}

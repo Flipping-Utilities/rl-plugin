@@ -548,7 +548,9 @@ public class LiveLoop
 			case LIMIT_RESET:
 				if (config.chatLimitResetLines())
 				{
-					chat(FlipChatFormatter.plainMessage(FlipChatFormatter.limitResetText(e.getItemName(), e.getAvailable())));
+					// the snapshot has no name for an item bought in 2.0 only
+					String name = e.getItemName() != null ? e.getItemName() : itemManager.getItemComposition(e.getItemId()).getName();
+					chat(FlipChatFormatter.plainMessage(FlipChatFormatter.limitResetText(name, e.getAvailable())));
 				}
 				break;
 		}

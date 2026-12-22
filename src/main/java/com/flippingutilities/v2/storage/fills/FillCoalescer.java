@@ -57,6 +57,19 @@ public final class FillCoalescer
 	private final FactLog store;
 	private final long flushIntervalMs;
 	private final Map<String, Pending> pending = new LinkedHashMap<>();
+	private FillListener listener;
+
+	/** Told about new units as they are seen, long before their fill record is journaled (buy limits). */
+	public interface FillListener
+	{
+		/** {@code seq}: the fill record of {@code trade} that will hold these units. */
+		void filled(TradeRecord trade, int seq, long qty, long atMin, long atMax, Quality quality);
+	}
+
+	public void setListener(FillListener listener)
+	{
+		this.listener = listener;
+	}
 
 	/** One active trade. */
 	static final class Pending
@@ -186,6 +199,10 @@ public final class FillCoalescer
 			p.bufMax = Math.max(p.bufMax, fillAtMax);
 			p.bufQuality = worst(p.bufQuality, quality);
 			p.firstBufferedAt = Math.min(p.firstBufferedAt, fillAtMax);
+			if (listener != null)
+			{
+				listener.filled(snapshot, p.nextSeq, snapshot.getFilledQty() - prevQty, fillAtMin, fillAtMax, quality);
+			}
 		}
 		p.trade = snapshot;
 		List<LedgerRecord> out = Collections.emptyList();
