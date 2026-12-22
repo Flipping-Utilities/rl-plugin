@@ -26,13 +26,14 @@ public class OfferGraphChartOverlayTest {
     private int inputMode;
     private String enteredText;
     private String enteredVarcString;
+    private String promptQuestion = "";
 
     @Test
     public void pricePromptOpeningEntersPendingPrice() throws Exception {
         OfferGraphChartOverlay overlay = overlay();
         setPendingPrice(overlay, 12345);
 
-        inputMode = Constants.MESLAYER_MODE_LONG_INPUT;
+        openPrompt(Constants.MESLAYER_MODE_LONG_INPUT, "Set a price for each item:");
         overlay.onVarClientIntChanged(new VarClientIntChanged(VarClientID.MESLAYERMODE));
 
         assertEquals("12345*", enteredText);
@@ -41,7 +42,7 @@ public class OfferGraphChartOverlayTest {
         //the pending price is consumed, so reopening the quantity prompt must not enter it again
         enteredText = null;
         enteredVarcString = null;
-        inputMode = Constants.MESLAYER_MODE_INT_INPUT;
+        openPrompt(Constants.MESLAYER_MODE_INT_INPUT, "How many do you wish to buy?");
         overlay.onVarClientIntChanged(new VarClientIntChanged(VarClientID.MESLAYERMODE));
         assertEquals(null, enteredText);
         assertEquals(null, enteredVarcString);
@@ -52,12 +53,12 @@ public class OfferGraphChartOverlayTest {
         OfferGraphChartOverlay overlay = overlay();
         setPendingPrice(overlay, 12345);
 
-        inputMode = Constants.MESLAYER_MODE_INT_INPUT;
+        openPrompt(Constants.MESLAYER_MODE_INT_INPUT, "How many do you wish to buy?");
         overlay.onVarClientIntChanged(new VarClientIntChanged(VarClientID.MESLAYERMODE));
         assertEquals(null, enteredText);
 
         //opening the price prompt afterwards still enters the price
-        inputMode = Constants.MESLAYER_MODE_LONG_INPUT;
+        openPrompt(Constants.MESLAYER_MODE_LONG_INPUT, "Set a price for each item:");
         overlay.onVarClientIntChanged(new VarClientIntChanged(VarClientID.MESLAYERMODE));
         assertEquals("12345*", enteredText);
         assertEquals("12345", enteredVarcString);
@@ -68,7 +69,7 @@ public class OfferGraphChartOverlayTest {
         OfferGraphChartOverlay overlay = overlay();
         setPendingPrice(overlay, 500);
 
-        inputMode = Constants.MESLAYER_MODE_LONG_INPUT;
+        openPrompt(Constants.MESLAYER_MODE_LONG_INPUT, "Set a price for each item:");
         overlay.onVarClientIntChanged(new VarClientIntChanged(VarClientID.MESLAYERMODE + 1));
         assertEquals(null, enteredText);
     }
@@ -78,10 +79,35 @@ public class OfferGraphChartOverlayTest {
         OfferGraphChartOverlay overlay = overlay();
         setPendingPrice(overlay, 500);
 
-        overlay.onScriptPostFired(new ScriptPostFired(108));
+        //clients from before the 2026-09-30 update price in the int mode
+        openPrompt(Constants.MESLAYER_MODE_INT_INPUT, "Set a price for each item:");
+        overlay.onScriptPostFired(new ScriptPostFired(GeWidgets.SCRIPT_CHATBOX_PROMPT_OPENED));
 
         assertEquals("500*", enteredText);
         assertEquals("500", enteredVarcString);
+    }
+
+    @Test
+    public void chartPriceIsNeverTypedIntoAQuantityPrompt() throws Exception {
+        OfferGraphChartOverlay overlay = overlay();
+        setPendingPrice(overlay, 500);
+
+        //script 108 also runs for the quantity prompt: the price must wait for the price prompt
+        openPrompt(Constants.MESLAYER_MODE_INT_INPUT, "How many do you wish to sell?");
+        overlay.onScriptPostFired(new ScriptPostFired(GeWidgets.SCRIPT_CHATBOX_PROMPT_OPENED));
+        assertEquals(null, enteredText);
+        assertEquals(null, enteredVarcString);
+        assertEquals(500, getPendingPrice(overlay));
+
+        openPrompt(Constants.MESLAYER_MODE_LONG_INPUT, "Set a price for each item:");
+        overlay.onVarClientIntChanged(new VarClientIntChanged(VarClientID.MESLAYERMODE));
+        assertEquals("500*", enteredText);
+        assertEquals(-1, getPendingPrice(overlay));
+    }
+
+    private void openPrompt(int mode, String question) {
+        inputMode = mode;
+        promptQuestion = question;
     }
 
     @Test
@@ -106,10 +132,30 @@ public class OfferGraphChartOverlayTest {
     private OfferGraphChartOverlay overlay() {
         Widget chatWidget = (Widget) Proxy.newProxyInstance(Widget.class.getClassLoader(), new Class<?>[]{Widget.class},
             (proxy, method, args) -> {
-                if (method.getName().equals("setText")) {
-                    enteredText = (String) args[0];
-                    return null;
+                switch (method.getName()) {
+                    case "setText":
+                        enteredText = (String) args[0];
+                        return null;
+                    case "getText":
+                        return "";
+                    default:
+                        throw new UnsupportedOperationException(method.getName());
                 }
+            });
+        //the prompt's question, which tells a price prompt from a quantity one
+        Widget promptText = (Widget) Proxy.newProxyInstance(Widget.class.getClassLoader(), new Class<?>[]{Widget.class},
+            (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "getText":
+                        return promptQuestion;
+                    case "isHidden":
+                        return false;
+                    default:
+                        throw new UnsupportedOperationException(method.getName());
+                }
+            });
+        Widget setupDesc = (Widget) Proxy.newProxyInstance(Widget.class.getClassLoader(), new Class<?>[]{Widget.class},
+            (proxy, method, args) -> {
                 throw new UnsupportedOperationException(method.getName());
             });
         //run deferred client thread work synchronously so the assertions see the entered price
@@ -126,7 +172,14 @@ public class OfferGraphChartOverlayTest {
                         assertEquals(VarClientID.MESLAYERMODE, args[0]);
                         return inputMode;
                     case "getWidget":
-                        return (int) args[0] == InterfaceID.Chatbox.MES_TEXT2 ? chatWidget : null;
+                        int id = (int) args[0];
+                        if (id == InterfaceID.Chatbox.MES_TEXT2) {
+                            return chatWidget;
+                        }
+                        if (id == InterfaceID.Chatbox.MES_TEXT) {
+                            return promptText;
+                        }
+                        return id == InterfaceID.GeOffers.SETUP_DESC ? setupDesc : null;
                     case "setVarcStrValue":
                         assertEquals(VarClientID.MESLAYERINPUT, args[0]);
                         enteredVarcString = (String) args[1];

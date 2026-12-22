@@ -110,8 +110,18 @@ public final class GeClient
 	 */
 	public static boolean setPromptValue(Client client, long value)
 	{
+		return setPromptValue(client, value, null);
+	}
+
+	/**
+	 * As {@link #setPromptValue(Client, long)}, only when the open prompt is of the {@code expected} kind (null: any
+	 * GE price/quantity prompt), so a price queued for the price prompt can't be typed into the quantity one.
+	 */
+	public static boolean setPromptValue(Client client, long value, Prompt expected)
+	{
 		Widget input = client.getWidget(InterfaceID.Chatbox.MES_TEXT2);
-		if (input == null || prompt(client) == Prompt.NONE)
+		Prompt open = input == null ? Prompt.NONE : prompt(client);
+		if (open == Prompt.NONE || (expected != null && open != expected))
 		{
 			return false;
 		}
@@ -148,7 +158,7 @@ public final class GeClient
 			.itemId(itemId)
 			.itemName(items.getItemComposition(itemId).getName())
 			.buy(buy)
-			.price(inSetup ? client.getVarpLongValue(Constants.GE_SETUP_PRICE_VARP) : 0)
+			.price(inSetup ? client.getVarpLongValue(VarPlayerID.GE_NEWOFFER_PRICE) : 0)
 			.quantity(inSetup ? client.getVarbitValue(VarbitID.GE_NEWOFFER_QUANTITY) : 0)
 			.coins(coins(client))
 			.geLimit(stats == null ? 0 : stats.getGeLimit())
