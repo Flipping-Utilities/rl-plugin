@@ -320,7 +320,8 @@ final class EngineLoader
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 			{
-				state.hot.restoreChoice(r);
+				// a line of an imported 1.x order doesn't repeat its account
+				state.hot.restoreChoice(LedgerEngine.withAccount(s, a).getRecord());
 			}
 			graph.noteTie(r, s.getItems());
 			journal.noteJournaled(r, s.getItems());

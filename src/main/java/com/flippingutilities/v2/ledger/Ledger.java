@@ -71,7 +71,7 @@ public final class Ledger
 	private final LegacyFreeze legacy;
 	private final Matcher matcher;
 	private final RecipeMatcher recipes;
-	private final Rematcher rematcher;
+	final Rematcher rematcher;
 	private final Choices choices;
 	private final LedgerBatch batches;
 	private final Facts facts;

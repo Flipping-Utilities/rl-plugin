@@ -30,6 +30,7 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 | `LegacyFreeze` | Frozen v1 results and the lots they claim. |
 | `Matcher`, `RecipeMatcher` | Matching at the frontier: causal FIFO, open shorts, recipe trees. |
 | `Rematcher` | Recalculation: release, restore lots, reserve, replay, regroup. |
+| `Reservations` | The units each decision holds in one recalculation, worked out only for the decisions it reaches. |
 | `Choices` | Decisions and policies: validation, scope and change. |
 | `Facts` | Fills, trades and movements. |
 | `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode) and its undo snapshot. |
@@ -87,6 +88,12 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 - **Frozen v1 results survive rebuilds** (L1): a component rebuild claims the inputs of frozen legacy results before the
   arrival-order replay (`claimLegacy`), so creating an account group no longer voids them, and repair never voids one.
   Legacy results pulled from another device are applied and journaled (L2).
+- **A recalculation looks only at what it reaches, with the same result** (`RecalculationTest`). An upgrade that
+  recalculates imports one decision per 1.x recipe flip (2,000 to 3,000 on the corpus) and recalculates after each, so work
+  over the whole ledger per recalculation added up to a third of the upgrade. Two shortcuts, both compared with doing all of it:
+  - `Reservations` works out the decisions replayed, plus the earlier ones they share a buy with (directly or through
+    others): only those decide which units are left.
+  - Restoring lots skips a source whose units are all used, or whose free units are already in their base pool.
 - **`components(account, items)`** returns the engine components (union-find over FIFO and choice ties) used by the
   Unresolved batch checks.
 

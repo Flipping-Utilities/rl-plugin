@@ -30,12 +30,14 @@ import java.util.HashSet;
 import java.util.Set;
 import com.flippingutilities.v2.storage.fills.InboxFactLog;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
+import com.flippingutilities.v2.storage.fills.RecordedAs;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
+import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Files;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
@@ -200,8 +202,6 @@ public final class V2Runtime implements AutoCloseable
 	private final Map<String, AccountRuntime> accounts = new LinkedHashMap<>();
 	/** Upgrade state per v1 file name (read by the UI from any thread). */
 	private final Map<String, MigrationStatus> statuses = new ConcurrentHashMap<>();
-	/** Offers parked while sync v2 settles their account in slices (replayed by {@link LedgerEngine#onSettled}). Ledger thread. */
-	private final Map<String, List<OfferSeen>> held = new HashMap<>();
 	/**
 	 * The live tracker's state of accounts not open here yet (their upgrade runs) or whose player had no lease when it
 	 * stopped: given to the account's player when it starts ({@link #saveSession}). Ledger thread.
@@ -314,8 +314,8 @@ public final class V2Runtime implements AutoCloseable
 		// no prices on purpose: a PRODUCED lot in MARKET mode values itself at the price at its order time, so live prices
 		// would make replayed (and locked) results depend on when they were computed; W4 reads them itself
 		this.engine = new LedgerEngine(store, LedgerEngine.Options.builder().clock(options::now).build());
-		// offers parked while sync v2 settled their account in slices are recorded now
-		this.engine.onSettled(this::replayHeld);
+		// offers that waited while sync v2 settled their account in slices are recorded now
+		this.engine.onSettled(this::recordHeld);
 		this.olderPrices = new OlderPrices(engine::snapshot, (account, item) -> engine.itemHistory(account, item)
 			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
 		this.store.onJournaled(this::noteBuys);
@@ -749,7 +749,8 @@ public final class V2Runtime implements AutoCloseable
 		for (String hash : pre.hashes())
 		{
 			AccountRuntime a = accounts.get(hash);
-			if (a == null || converting.contains(hash) || suspended.containsKey(hash) || a.store.isReadOnly())
+			if (a == null || converting.contains(hash) || suspended.containsKey(hash) || a.store.isReadOnly()
+				|| engine.isSettling(hash))
 			{
 				continue;
 			}
@@ -1199,7 +1200,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		clearOwnPrimaryRequest();
 		promotions.incrementAndGet();
-		replayHeld();
+		recordHeld();
 		log.info("this client writes the profile's history now ({} ms)", (System.nanoTime() - t0) / 1_000_000);
 		consumeInboxes();
 		catchUpUnsettled();
@@ -1764,36 +1765,11 @@ public final class V2Runtime implements AutoCloseable
 		suspended.clear();
 	}
 
-	/** Offers parked while sync v2 settled their account in slices ({@link LedgerEngine#isSettling}) are recorded now. */
-	private void replayHeld()
+	/** Offers that waited while sync v2 settled their account in slices ({@link LedgerEngine#isSettling}) are recorded now. */
+	private void recordHeld()
 	{
-		for (String hash : new ArrayList<>(held.keySet()))
-		{
-			AccountRuntime a = accounts.get(hash);
-			if (a == null || converting.contains(hash))
-			{
-				continue;
-			}
-			if (a.player == null)
-			{
-				startPlaying(a, options.now());
-			}
-			if (a.player == null)
-			{
-				continue;
-			}
-			for (OfferSeen h : held.remove(hash))
-			{
-				try
-				{
-					a.player.observe(h);
-				}
-				catch (IOException | RuntimeException e)
-				{
-					writeFailed(a, "offer " + h.getTrade().getId(), e, true);
-				}
-			}
-		}
+		foldWaiting();
+		playerWork();
 	}
 
 	interface FolderMove
@@ -2081,7 +2057,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		String hash = loggedIn;
 		AccountRuntime a = hash == null ? null : accounts.get(hash);
-		if (a == null)
+		if (a == null || engine.isSettling(hash))
 		{
 			return;
 		}
@@ -2412,7 +2388,7 @@ public final class V2Runtime implements AutoCloseable
 		olderPrices.forget(hash);
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.preAccount = pre;
-		a.openTrades = () -> engine.openTrades(hash);
+		a.slotTrades = () -> engine.slotTrades(hash);
 		return a;
 	}
 
@@ -3124,7 +3100,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 
 			@Override
-			public String record(OfferSeen offer)
+			public RecordedAs record(OfferSeen offer)
 			{
 				try
 				{
@@ -3207,36 +3183,36 @@ public final class V2Runtime implements AutoCloseable
 	 * account not open here yet (being upgraded or rebuilt, moved by another client, written by a newer build, or not
 	 * created yet) keeps its offers in {@code accounts/.pending}: recorded, exactly once, when it opens.
 	 *
-	 * @return the trade id it was recorded under (another than the snapshot's when it continues an order recorded before
-	 * under that id), or null while it waits
+	 * @return what it was recorded as (another id than the snapshot's when it continues an order recorded before under that
+	 * one, or isn't the order the tracker took it for), or null while it waits
 	 */
-	public CompletableFuture<String> observe(String hash, OfferSeen offer)
+	public CompletableFuture<RecordedAs> observe(String hash, OfferSeen offer)
 	{
 		if (hash == null || offer == null)
 		{
 			return CompletableFuture.completedFuture(null);
 		}
 		long t0 = System.nanoTime();
-		CompletableFuture<String> recorded = engine.submit(() -> record(hash, offer, t0));
+		CompletableFuture<RecordedAs> recorded = engine.submit(() -> record(hash, offer, t0));
 		recorded.whenComplete((v, e) -> failed(hash, "offer " + offer.getTrade().getId(), e));
 		return recorded;
 	}
 
 	/** An offer whose start nobody is known to have seen. */
-	public CompletableFuture<String> observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
+	public CompletableFuture<RecordedAs> observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
 	{
 		return observe(hash, t == null ? null : new OfferSeen(t, atMin, atMax, quality, OfferSeen.Start.RUNNING));
 	}
 
 	/** {@link #observe}'s work. Ledger thread. */
-	private String record(String hash, OfferSeen offer, long t0) throws IOException
+	private RecordedAs record(String hash, OfferSeen offer, long t0) throws IOException
 	{
 		AccountRuntime a = accounts.get(hash);
 		if (a != null && engine.isSettling(hash))
 		{
 			// sync v2 is recalculating this account between other work (a large pull): the offer waits for the end
-			// of it (LedgerEngine.onSettled replays it)
-			held.computeIfAbsent(hash, k -> new ArrayList<>()).add(offer);
+			// of it (LedgerEngine.onSettled records it), in a file: this client can stop before
+			pre.add(hash, offer);
 			return null;
 		}
 		if (a != null && a.player == null && !converting.contains(hash))
@@ -3252,6 +3228,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			tryLeasePlayer(a);
 		}
+		adoptWaiting(a); // what waits was seen before this one
 		long s0 = System.nanoTime();
 		a.player.observe(offer);
 		lastObserveNanos = System.nanoTime() - s0;
@@ -3684,11 +3661,10 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("couldn't back {} up before the upgrade", file, e);
 			}
 			// a 1.x client may have saved it since the numbers were computed: they must be computed on exactly that file
-			Migrator.Baseline now = Migrator.baseline(profile, file, host.gson());
-			if (!now.getSha().equals(base.getSha()))
+			if (!V1Converter.sha256(profile.gameRoot().joinSegment(file)).equals(base.getSha()))
 			{
-				base = now;
-				baselines.put(file, now);
+				base = Migrator.baseline(profile, file, host.gson());
+				baselines.put(file, base);
 			}
 			Migrator.Baseline b = base;
 			long cutover = options.now();

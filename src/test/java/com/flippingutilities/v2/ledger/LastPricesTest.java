@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.sync.Trade;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -66,13 +67,13 @@ public class LastPricesTest
 		e.append(A, Arrays.asList(buy, com.flippingutilities.v2.model.FillRecord.builder().tradeId("v1").seq(0).itemId(ITEM).buy(true)
 			.qty(4).spent(400).atMin(t).atMax(t).quality(com.flippingutilities.v2.model.Quality.LEGACY).build())).join();
 		assertEquals(Long.valueOf(100), e.snapshot().lastPrices(A, ITEM).lastBuyPrice());
-		assertEquals(1, e.openTrades(A).size());
+		assertEquals(1, open(e).size());
 		e.close();
 
 		LedgerEngine again = EngineKit.engine(store, clock, Ledger.DAY_MS);
 		again.open().join();
 		assertEquals(Long.valueOf(100), again.snapshot().lastPrices(A, ITEM).lastBuyPrice());
-		assertEquals("v1", again.openTrades(A).get(0).getId());
+		assertEquals("v1", open(again).get(0).getId());
 		again.close();
 	}
 
@@ -159,5 +160,10 @@ public class LastPricesTest
 				list.subList(Math.max(0, list.size() - LastPrices.RECENT), list.size())));
 		}));
 		return trades(m);
+	}
+
+	private static java.util.List<TradeRecord> open(LedgerEngine e)
+	{
+		return e.slotTrades(A).stream().filter(t -> t.getState() == TradeState.ACTIVE).collect(java.util.stream.Collectors.toList());
 	}
 }

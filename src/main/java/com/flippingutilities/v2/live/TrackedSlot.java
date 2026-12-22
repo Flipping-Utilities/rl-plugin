@@ -39,6 +39,10 @@ public class TrackedSlot
 	@Builder.Default
 	transient int startTick = -1;
 
+	/** As the last session left it: the game hasn't shown the slot since. */
+	@Builder.Default
+	transient boolean restored = false;
+
 	/** Bought, sold or cancelled: the order is over (waiting to be collected). */
 	public boolean isDone()
 	{

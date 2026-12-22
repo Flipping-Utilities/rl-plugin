@@ -224,6 +224,31 @@ public class StorageReviewRegressionTest
 		}
 	}
 
+	/**
+	 * An order finished; days later another one comes under its id and with its start time (a tracker that took it for the
+	 * same order while nobody watched). It is a new order, not an earlier sight of the finished one.
+	 */
+	@Test
+	public void aNewOrderUnderAStaleIdAndStartTimeIsRecorded() throws Exception
+	{
+		Filepath root = tempRoot("wp1-stale");
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(order("old-z", 10, TradeState.ACTIVE, T0, T0), T0, T0, Quality.LIVE);
+			c.observe(order("old-z", 100, TradeState.COMPLETE, T0, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+		}
+		long later = T0 + 2 * DAY;
+		clock.set(later);
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(order("old-z", 30, TradeState.ACTIVE, T0, later), later, later, Quality.LIVE);
+			c.observe(order("old-z", 60, TradeState.CANCELLED, T0, later + MIN), later + MIN, later + MIN, Quality.LIVE);
+			assertEquals("the old order's 100 and the new order's 60", 160, filledUnder(s, "old-z"));
+		}
+	}
+
 	/** M9: an offline fill range never starts before the order was placed (a stale last logout used to). */
 	@Test
 	public void offlineFillsStartNoEarlierThanTheOrder() throws Exception

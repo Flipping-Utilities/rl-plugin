@@ -1128,7 +1128,7 @@ public final class V1Sync
 			{
 				Known k = en.getValue();
 				String id = en.getKey();
-				if (k.state == null || k.deleted || offers.containsKey(id))
+				if (k.state == null || k.deleted || offers.containsKey(id) || fileIds.contains(id) && !tombstones.contains(id))
 				{
 					pending.remove(id); // back in the file, or already deleted: nothing to decide any more
 					continue;
@@ -1341,6 +1341,9 @@ public final class V1Sync
 	 * ({@link SameOrder}, {@link #startedLater}), and that the file doesn't hold, continues that order: its fills go to it, not
 	 * to a new trade (counted twice otherwise), and the old id isn't a deletion. The new id is remembered ({@link #ALIASES})
 	 * for the next saves.
+	 * <p>
+	 * So does one under the id of an order that had ended when another was placed after it in the slot: a slot holds one order,
+	 * and a client that found the same offer there again took it for the first.
 	 */
 	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, ConversionReport report)
 	{
@@ -1362,7 +1365,9 @@ public final class V1Sync
 		{
 			Known self = known.get(en.getKey());
 			V1Offer o = en.getValue();
-			if ((self != null && self.state != null) || o.slot < 0 || o.slot > 7 || o.isGeHistoryImport())
+			boolean recorded = self != null && self.state != null;
+			if (o.slot < 0 || o.slot > 7 || o.isGeHistoryImport()
+				|| recorded && (self.state == TradeState.ACTIVE || o.filled <= self.filled || o.time == null || o.time <= self.updatedAt))
 			{
 				continue;
 			}
@@ -1370,7 +1375,8 @@ public final class V1Sync
 			for (String id : open)
 			{
 				Known k = known.get(id);
-				if (found.containsValue(id) || startedLater(o, k) || !SameOrder.fits(k.seen(), seen(o)))
+				if (found.containsValue(id) || !recorded && startedLater(o, k) || recorded && k.createdAt <= self.createdAt
+					|| !SameOrder.fits(k.seen(), seen(o)))
 				{
 					continue;
 				}

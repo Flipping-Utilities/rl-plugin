@@ -438,4 +438,26 @@ public class TradeTabTest extends MultiClientFixture
 		assertTrue(s.today() > 4_000);
 		assertEquals(WHIP, s.trade(SCOPE).getWatchlist().get(0).getItemId());
 	}
+
+	/** A session older than the hot window: its first month counts too, where only the month of a sale is known. */
+	@Test
+	public void aSaleWithoutABuyInAnOldSessionsFirstMonthIsNoticed() throws Exception
+	{
+		String name = seed(395, 0, HASH);
+		Client c = client();
+		awaitUpgraded(c, name);
+		Surfaces s = new Surfaces(c);
+		s.login(name);
+		s.tracker.resetSession(now.get());
+		long start = now.get();
+		c.rt.saveSession(HASH, s.tracker.takeState());
+		trade(c, "s1x", WHIP, false, 1, 5_000);
+		assertEquals(1, c.rt.engine().salesMissingBuys(HASH, start).join().intValue());
+		quit(c);
+		now.addAndGet(100L * 86_400_000);
+		Client d = client();
+		d.rt.read(() -> null).join();
+		assertEquals(com.flippingutilities.v2.ledger.LedgerEngine.SOME, d.rt.engine().salesMissingBuys(HASH, start).join().intValue());
+		assertEquals("a session started since", 0, d.rt.engine().salesMissingBuys(HASH, now.get()).join().intValue());
+	}
 }
