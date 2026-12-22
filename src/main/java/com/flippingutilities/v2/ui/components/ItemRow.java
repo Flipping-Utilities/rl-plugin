@@ -8,11 +8,16 @@ import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import javax.accessibility.AccessibleContext;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.SwingConstants;
@@ -21,6 +26,9 @@ import javax.swing.SwingConstants;
  * The compact item row used by every list (slots, watchlist, profit items, holdings, search): optional state shape,
  * icon, a name line and a sub line, and a right column of two lines with a reserved width so numbers never shift.
  * Everything but the icon is painted, so updating a row on a price tick is a repaint, not a relayout.
+ * <p>
+ * A row with a click action is a keyboard stop: Tab reaches it, Enter or Space clicks it, and it shows the focus
+ * outline. Its accessible name is the painted text, since screen readers can't see painted text.
  */
 public class ItemRow extends JComponent
 {
@@ -51,6 +59,7 @@ public class ItemRow extends JComponent
 	private String dashedText;
 	private Color background = Theme.CARD;
 	private boolean hover;
+	private boolean focused;
 	private Runnable onClick;
 
 	public ItemRow(ItemIcons icons)
@@ -86,6 +95,35 @@ public class ItemRow extends JComponent
 			}
 		};
 		addMouseListener(mouse);
+		addKeyListener(new KeyAdapter()
+		{
+			@Override
+			public void keyPressed(KeyEvent e)
+			{
+				if (onClick != null && (e.getKeyCode() == KeyEvent.VK_ENTER || e.getKeyCode() == KeyEvent.VK_SPACE))
+				{
+					onClick.run();
+					e.consume();
+				}
+			}
+		});
+		addFocusListener(new FocusAdapter()
+		{
+			@Override
+			public void focusGained(FocusEvent e)
+			{
+				focused = true;
+				repaint();
+			}
+
+			@Override
+			public void focusLost(FocusEvent e)
+			{
+				focused = false;
+				repaint();
+			}
+		});
+		setFocusable(false);
 	}
 
 	public ItemRow height(int h)
@@ -98,6 +136,8 @@ public class ItemRow extends JComponent
 	{
 		this.onClick = onClick;
 		setCursor(onClick == null ? Cursor.getDefaultCursor() : Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		// only rows that do something are Tab stops
+		setFocusable(onClick != null);
 		return this;
 	}
 
@@ -234,6 +274,58 @@ public class ItemRow extends JComponent
 		return dashed ? dashedText : sb.toString();
 	}
 
+	/** The row's text for screen readers: its painted lines, comma-separated ("Abyssal whip, 3 flips, +1.20M"). */
+	public String accessibleName()
+	{
+		if (dashed)
+		{
+			return dashedText;
+		}
+		StringBuilder sb = new StringBuilder();
+		for (List<Seg> l : java.util.Arrays.asList(name, sub, right1, right2))
+		{
+			StringBuilder line = new StringBuilder();
+			for (Seg s : l)
+			{
+				line.append(s.getText());
+			}
+			String t = line.toString().trim();
+			if (!t.isEmpty())
+			{
+				sb.append(sb.length() == 0 ? "" : ", ").append(t);
+			}
+		}
+		return sb.toString();
+	}
+
+	@Override
+	public AccessibleContext getAccessibleContext()
+	{
+		// a bare JComponent has no accessible context of its own
+		if (accessibleContext == null)
+		{
+			accessibleContext = new AccessibleRow();
+		}
+		return accessibleContext;
+	}
+
+	/** A push button when the row opens something, else a label; named by its painted text. */
+	private final class AccessibleRow extends AccessibleJComponent
+	{
+		@Override
+		public String getAccessibleName()
+		{
+			String set = accessibleName;
+			return set != null ? set : accessibleName();
+		}
+
+		@Override
+		public javax.accessibility.AccessibleRole getAccessibleRole()
+		{
+			return onClick != null ? javax.accessibility.AccessibleRole.PUSH_BUTTON : javax.accessibility.AccessibleRole.LABEL;
+		}
+	}
+
 	@Override
 	public Dimension getPreferredSize()
 	{
@@ -341,9 +433,10 @@ public class ItemRow extends JComponent
 				g.setColor(progressColor);
 				g.fillRect(0, h - 2, (int) Math.round(w * Math.max(0, Math.min(1, progress))), 2);
 			}
-			if (edge != null)
+			if (focused || edge != null)
 			{
-				g.setColor(edge);
+				// the keyboard focus outline takes the place of the outbid edge while focused
+				g.setColor(focused ? Theme.FOCUS : edge);
 				g.drawRect(0, 0, w - 1, h - 1);
 			}
 		}

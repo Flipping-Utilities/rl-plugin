@@ -286,11 +286,24 @@ public class FlatButton extends JComponent
 	@Override
 	public AccessibleContext getAccessibleContext()
 	{
-		AccessibleContext ctx = super.getAccessibleContext();
-		if (ctx != null)
+		// a bare JComponent has no accessible context of its own (super returns null), so the name was never set
+		if (accessibleContext == null)
 		{
-			ctx.setAccessibleName(text);
+			accessibleContext = new AccessibleJComponent()
+			{
+				@Override
+				public String getAccessibleName()
+				{
+					return accessibleName != null ? accessibleName : text;
+				}
+
+				@Override
+				public javax.accessibility.AccessibleRole getAccessibleRole()
+				{
+					return javax.accessibility.AccessibleRole.PUSH_BUTTON;
+				}
+			};
 		}
-		return ctx;
+		return accessibleContext;
 	}
 }
