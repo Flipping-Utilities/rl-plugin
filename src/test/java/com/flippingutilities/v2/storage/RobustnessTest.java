@@ -222,8 +222,9 @@ public class RobustnessTest
 			for (int i = 0; i < 30; i++)
 			{
 				int nl = indexOf(whole, (byte) '\n', pos);
-				// the junk line's leading newline completes a line cut right before its own newline
-				if (nl < cut || (garbage == 2 && nl == cut))
+				// cut right before its own newline: the junk line's leading newline completes the line, and without
+				// junk the repair adds the newline (a whole record is kept, not cut)
+				if (nl < cut || (garbage != 1 && nl == cut))
 				{
 					expected.add("t" + i);
 				}
@@ -236,7 +237,10 @@ public class RobustnessTest
 				{
 					assertTrue(s.tryAcquireLease());
 				}
-				assertEquals("iter " + iter, expected, tradeIds(s));
+				boolean wholeRecordKept = garbage == 0 && whole[cut] == '\n';
+				// a reader without the lease stops before the unterminated record; the repair (lease or append) keeps it
+				List<String> before = wholeRecordKept && !lease ? expected.subList(0, expected.size() - 1) : expected;
+				assertEquals("iter " + iter, before, tradeIds(s));
 				s.append(trades("after", 2, T0 + DAY));
 				List<String> after = new ArrayList<>(expected);
 				after.add("after0");
@@ -251,8 +255,8 @@ public class RobustnessTest
 				if (tornTail)
 				{
 					assertTrue("iter " + iter, s.health().get(StorageHealth.Event.TORN_TAIL_REPAIRED) > 0);
-					assertTrue("torn bytes kept aside", files(root.joinSegment(ACC)).stream()
-						.anyMatch(p -> p.getFileName().toString().contains(".torn-")));
+					assertEquals("torn bytes kept aside, a whole record kept in place", !wholeRecordKept,
+						files(root.joinSegment(ACC)).stream().anyMatch(p -> p.getFileName().toString().contains(".torn-")));
 				}
 			}
 			try (AccountStore s = AccountStore.open(root, ACC, options(clock)))

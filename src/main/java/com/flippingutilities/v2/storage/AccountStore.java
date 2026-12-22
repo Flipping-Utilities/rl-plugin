@@ -874,12 +874,11 @@ public final class AccountStore implements AutoCloseable
 		{
 			followIndex();
 			boolean created = !f.exists();
-			long size = created ? 0 : f.size();
-			if (size > 0 && lastByte(f, size) != '\n')
+			if (!created && JournalFile.endsTorn(f))
 			{
 				repairTail(f);
-				size = f.size();
 			}
+			long size = created ? 0 : f.size();
 			StringBuilder sb = new StringBuilder(lines.size() * 200);
 			if (size == 0)
 			{
@@ -894,16 +893,7 @@ public final class AccountStore implements AutoCloseable
 				sb.append(l).append('\n');
 				pos += l.getBytes(StandardCharsets.UTF_8).length + 1;
 			}
-			byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
-			try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-				StandardOpenOption.APPEND))
-			{
-				AtomicFiles.writeFully(ch, ByteBuffer.wrap(data));
-				if (options.isFsync())
-				{
-					ch.force(false);
-				}
-			}
+			JournalFile.append(f, sb.toString().getBytes(StandardCharsets.UTF_8), options.isFsync());
 			if (created)
 			{
 				monthFilesChanged();
@@ -933,19 +923,6 @@ public final class AccountStore implements AutoCloseable
 	{
 		return HeaderRecord.builder().version(options.getSchema()).account(accountHash).month(month.toString())
 			.createdAt(options.now()).app(options.getApp()).build();
-	}
-
-	private static int lastByte(Filepath f, long size) throws IOException
-	{
-		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
-		{
-			ByteBuffer b = ByteBuffer.allocate(1);
-			if (ch.read(b, size - 1) != 1)
-			{
-				return -1;
-			}
-			return b.get(0);
-		}
 	}
 
 	/**
@@ -1140,7 +1117,7 @@ public final class AccountStore implements AutoCloseable
 		{
 			// a scan from an offset starts there (sliced readers resume at an offset every few ms: reading the month from
 			// its start each time never got past a large month's prefix)
-			long start = lineStartAt(ch, from - base, skip);
+			long start = JournalFile.lineStartAt(ch, from - base, skip);
 			long[] end = {start};
 			ch.position(start);
 			LineScanner.scan(Channels.newInputStream(ch), start, (off, len, text) ->
@@ -1153,20 +1130,6 @@ public final class AccountStore implements AutoCloseable
 			});
 			return base + end[0];
 		}
-	}
-
-	/**
-	 * Where a scan of a plain journal for lines at or past {@code wanted} (a file offset) may start: {@code wanted} when
-	 * a line starts there (offsets handed out are line starts or a month's end), else {@code floor}, the whole file.
-	 */
-	private static long lineStartAt(FileChannel ch, long wanted, long floor) throws IOException
-	{
-		if (wanted <= floor || wanted > ch.size())
-		{
-			return floor;
-		}
-		java.nio.ByteBuffer one = java.nio.ByteBuffer.allocate(1);
-		return ch.read(one, wanted - 1) == 1 && one.get(0) == '\n' ? wanted : floor;
 	}
 
 	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, RawSink sink)
@@ -1947,32 +1910,7 @@ public final class AccountStore implements AutoCloseable
 	/** Size of a plain journal up to its last newline. */
 	private static long wholeLinesSize(Filepath plain) throws IOException
 	{
-		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-		{
-			return ch.size() - trailingFragment(ch, ch.size());
-		}
-	}
-
-	/** Bytes after the last newline. */
-	private static long trailingFragment(FileChannel ch, long size) throws IOException
-	{
-		long pos = size;
-		ByteBuffer b = ByteBuffer.allocate(4096);
-		while (pos > 0)
-		{
-			int n = (int) Math.min(4096, pos);
-			b.clear().limit(n);
-			ch.read(b, pos - n);
-			for (int i = n - 1; i >= 0; i--)
-			{
-				if (b.get(i) == '\n')
-				{
-					return size - (pos - n + i + 1);
-				}
-			}
-			pos -= n;
-		}
-		return size;
+		return JournalFile.wholeLinesSize(plain);
 	}
 
 	// ------------------------------------------------------------------ housekeeping
@@ -2047,31 +1985,22 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * Cuts a last line without a newline (a crash mid-write), saving the cut bytes to
-	 * {@code <file>.torn-<epochMs>} first, so nothing is destroyed. The guard must be held exclusive (then no append
-	 * is in flight, so a fragment can only be a crash remnant).
+	 * Repairs a last line without a newline (a crash mid-write) like every line file ({@link JournalFile}): a complete
+	 * record gets its newline, anything else is saved whole to {@code <file>.torn-<epochMs>} and cut, so nothing is
+	 * destroyed. The guard must be held exclusive (then no append is in flight, so a fragment can only be a crash
+	 * remnant).
 	 */
 	private void repairTail(Filepath plain) throws IOException
 	{
-		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ, StandardOpenOption.WRITE))
+		JournalFile.Tail t = JournalFile.repairTail(plain, options.now());
+		if (t == JournalFile.Tail.CLEAN)
 		{
-			long size = ch.size();
-			long frag = trailingFragment(ch, size);
-			if (frag == 0 || size == 0)
-			{
-				return;
-			}
-			ByteBuffer b = ByteBuffer.allocate((int) Math.min(frag, 16 << 20));
-			ch.read(b, size - frag);
-			String tornName = plain.getFileName() + TORN_SUFFIX + options.now();
-			AtomicFiles.write(dir, tornName, java.util.Arrays.copyOf(b.array(), b.position()));
-			ch.truncate(size - frag);
-			ch.force(true);
-			forgetPlainIndex(plain);
-			health.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
-			log.warn("journal {} of account {} had a torn last line ({} bytes, saved to {})", plain.getFileName(),
-				accountHash, frag, tornName);
+			return;
 		}
+		forgetPlainIndex(plain);
+		health.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
+		log.warn("journal {} of account {} had a torn last line ({})", plain.getFileName(), accountHash,
+			t == JournalFile.Tail.COMPLETED ? "a whole record: its newline was added" : "saved aside and cut");
 	}
 
 	/** Rebuilds index entries of sealed months whose file doesn't match the index (lease holder). */

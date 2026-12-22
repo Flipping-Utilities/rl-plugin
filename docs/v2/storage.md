@@ -32,7 +32,9 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
 ## Guarantees
 
 - **Appends are one write under the exclusive guard**, so a crash leaves at worst a torn last line. The next writer
-  (or the lease holder on start) saves the torn bytes to `<file>.torn-<ms>` and cuts them; every whole line stays.
+  (or the lease holder on start) repairs it: a last line that is a whole JSON object only missing its newline gets the
+  newline; anything else is copied in full (streamed, any size) to `<file>.torn-<ms>`, then cut. Every whole line stays.
+  Journals, inboxes and `profile.jsonl` share this policy (`JournalFile`).
 - **Nothing is ever dropped**: sealing copies a month's bytes verbatim into the gzip, unknown kinds and unreadable
   lines included; there is no other compaction. Positions (`monthOrdinal << 40 | offset in the month's stream`)
   never change, with one exception: right after a v1 conversion, before the engine reads the account, `Repartition`

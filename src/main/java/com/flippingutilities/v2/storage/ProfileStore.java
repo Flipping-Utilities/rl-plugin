@@ -156,12 +156,9 @@ public final class ProfileStore implements AutoCloseable
 		long[] positions = new long[records.size()];
 		try (AccountLock.Held ignored = profileLock().exclusive())
 		{
+			repairTail(f);
 			long size = f.exists() ? f.size() : 0;
 			StringBuilder sb = new StringBuilder();
-			if (size > 0 && !endsWithNewline(f, size))
-			{
-				sb.append('\n');
-			}
 			if (size == 0)
 			{
 				sb.append(JournalLines.encode(HeaderRecord.builder().version(options.getSchema()).createdAt(options.now())
@@ -180,17 +177,25 @@ public final class ProfileStore implements AutoCloseable
 				sb.append(line).append('\n');
 				pos += line.getBytes(StandardCharsets.UTF_8).length + 1;
 			}
-			try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-				StandardOpenOption.APPEND))
-			{
-				AtomicFiles.writeFully(ch, ByteBuffer.wrap(sb.toString().getBytes(StandardCharsets.UTF_8)));
-				if (options.isFsync())
-				{
-					ch.force(false);
-				}
-			}
+			JournalFile.append(f, sb.toString().getBytes(StandardCharsets.UTF_8), options.isFsync());
 		}
 		return positions;
+	}
+
+	/**
+	 * A torn last line (a crash mid-append) is repaired like an account journal's ({@link JournalFile}) before the next
+	 * append: a whole record gets its newline, anything else is saved to {@code profile.jsonl.torn-<ms>} and cut.
+	 * Appending a newline after any fragment, as before, left a malformed line in the journal for good.
+	 */
+	private void repairTail(Filepath f) throws IOException
+	{
+		JournalFile.Tail t = JournalFile.repairTail(f, options.now());
+		if (t != JournalFile.Tail.CLEAN)
+		{
+			profileHealth.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
+			log.warn("{} had a torn last line ({})", f.getFileName(),
+				t == JournalFile.Tail.COMPLETED ? "a whole record: its newline was added" : "saved aside and cut");
+		}
 	}
 
 	/** Receives profile records with their position (byte offset) and arrival. */
@@ -269,6 +274,7 @@ public final class ProfileStore implements AutoCloseable
 		try (AccountLock.Held ignored = profileLock().exclusive())
 		{
 			java.util.Set<String> present = new java.util.HashSet<>();
+			repairTail(f);
 			long size = f.exists() ? f.size() : 0;
 			if (size > 0)
 			{
@@ -278,10 +284,6 @@ public final class ProfileStore implements AutoCloseable
 				}
 			}
 			StringBuilder sb = new StringBuilder();
-			if (size > 0 && !endsWithNewline(f, size))
-			{
-				sb.append('\n');
-			}
 			int n = 0;
 			for (String l : lines)
 			{
@@ -295,27 +297,9 @@ public final class ProfileStore implements AutoCloseable
 			}
 			if (n > 0)
 			{
-				try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-					StandardOpenOption.APPEND))
-				{
-					AtomicFiles.writeFully(ch, ByteBuffer.wrap(sb.toString().getBytes(StandardCharsets.UTF_8)));
-					if (options.isFsync())
-					{
-						ch.force(false);
-					}
-				}
+				JournalFile.append(f, sb.toString().getBytes(StandardCharsets.UTF_8), options.isFsync());
 			}
 			return n;
-		}
-	}
-
-	private static boolean endsWithNewline(Filepath f, long size) throws IOException
-	{
-		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
-		{
-			ByteBuffer b = ByteBuffer.allocate(1);
-			ch.read(b, size - 1);
-			return b.get(0) == '\n';
 		}
 	}
 
