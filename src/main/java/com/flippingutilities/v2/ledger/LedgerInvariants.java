@@ -47,7 +47,7 @@ final class LedgerInvariants
 			ledger.decisionIndex = kept;
 		}
 		Map<Tx, Long> owned = new IdentityHashMap<>();
-		for (Src s : ledger.srcs.values())
+		for (Src s : ledger.state.srcs.values())
 		{
 			long u = 0;
 			for (Seg g : s.segs)
@@ -92,7 +92,7 @@ final class LedgerInvariants
 			}
 		}
 		int compactRows = 0;
-		for (Book b : ledger.books.values())
+		for (Book b : ledger.state.books.values())
 		{
 			String txIndex = b.txIndexProblem();
 			if (txIndex != null)
@@ -109,7 +109,7 @@ final class LedgerInvariants
 				for (int i = 0; i < b.stubs.rows(); i++)
 				{
 					String ref = b.stubs.ref(i);
-					if (ledger.srcs.containsKey(ref) || ledger.stubBook(ref) != b)
+					if (ledger.state.srcs.containsKey(ref) || ledger.stubBook(ref) != b)
 					{
 						p.add(b + ": compact stub " + ref + " not found by its ref");
 					}
@@ -119,7 +119,7 @@ final class LedgerInvariants
 			{
 				for (Seg g : e.getValue())
 				{
-					if (!g.indexed || g.pool != e.getKey() || !g.free() || ledger.srcs.get(g.src.ref) != g.src)
+					if (!g.indexed || g.pool != e.getKey() || !g.free() || ledger.state.srcs.get(g.src.ref) != g.src)
 					{
 						p.add(b + ": stale lot index entry " + g);
 					}
@@ -130,7 +130,7 @@ final class LedgerInvariants
 		{
 			p.add("compact stub count " + ledger.stubRows + " != " + compactRows);
 		}
-		for (Tx t : ledger.active.values())
+		for (Tx t : ledger.state.active.values())
 		{
 			long legsQty = t.inQty() + t.outQty();
 			if (!Objects.equals(owned.get(t), legsQty == 0 ? null : legsQty))
@@ -188,7 +188,7 @@ final class LedgerInvariants
 			}
 			for (Tx.L l : Ledger.legs(t))
 			{
-				if (ledger.srcs.get(l.src.ref) != l.src)
+				if (ledger.state.srcs.get(l.src.ref) != l.src)
 				{
 					p.add(t.id + ": leg on a missing source " + l.src.ref);
 				}

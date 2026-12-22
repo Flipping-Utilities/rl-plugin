@@ -73,68 +73,18 @@ public final class Ledger
 	public static final String PV_FIFO = "fifo@1";
 	public static final String PV_SHORT = "short@1";
 
-	// ------------------------------------------------------------------ settings
+	/** Shared by the parts below; owned by the ledger thread. */
+	final LedgerState state;
 
-	private final long autoRematchWindowMs;
-	private final IdSource ids;
-	private final PriceSource prices;
-
-	// ------------------------------------------------------------------ state
-
-	private final Map<String, TradeRecord> trades = new HashMap<>();
-	final Map<String, Src> srcs = new HashMap<>();
-	/** One instance per account id: every source keeps its account, ~25k open lots on a large history (perf follow-up). */
-	private final Map<String, String> accountIds = new HashMap<>();
-	final Map<String, Book> books = new HashMap<>();
-	/** Active transactions by id. */
-	final Map<String, Tx> active = new LinkedHashMap<>();
-	private final Map<String, AccountRecord> accounts = new LinkedHashMap<>();
-	private final Map<String, GroupRecord> groups = new LinkedHashMap<>();
-	private final Map<String, String> scopeOfAccount = new HashMap<>();
-	/** Non-deleted policies, oldest write first. */
-	private final LinkedHashMap<String, PolicyRecord> policies = new LinkedHashMap<>();
-	/** Latest version of every decision, in first-seen (journal) order. */
-	private final LinkedHashMap<String, DecisionRecord> decisions = new LinkedHashMap<>();
-	private final Map<String, Integer> decisionOrder = new HashMap<>();
-	/**
-	 * Unpinned decisions dropped by a later rematch, per rematch decision: undoing the rematch brings them back
-	 * (review M18). {@link #dropped} is their union.
-	 */
-	private final Map<String, Set<String>> droppedBy = new HashMap<>();
-	private final Set<String> dropped = new HashSet<>();
-	/** Units consumed under each merch_next policy (from active transactions with pv policy:id). */
-	private final Map<String, Long> merchProgress = new HashMap<>();
 	/**
 	 * Inflow units of legacy results the replay has not reached yet, by source ref ({@code {legacy id, from, to}}): a
 	 * component replay claims them up front so no v2 match takes units v1 already used, whatever the arrival order of
 	 * the accounts of a group (review L1).
 	 */
 	private final Map<String, List<Object[]>> legacyClaims = new HashMap<>();
-	/** Movements the engine wrote (craft lots, transfer legs), by id, as last journaled. */
-	private final Map<String, MovementRecord> engineMovements = new HashMap<>();
-	/** Movement ids of facts already seen (an upsert of the same id edits). */
-	private final Map<String, MovementRecord> movements = new HashMap<>();
 
-	// ------------------------------------------------------------------ per command
-
-	private long now;
-	private final List<Tx> cmdCreated = new ArrayList<>();
-	private final List<Tx> cmdDeactivated = new ArrayList<>();
-	private String cmdWhy = "rematch";
-	private String cmdBy;
-	/** Craft lots created during a replay with an available time before the events already processed. */
-	private final List<Src> lateLots = new ArrayList<>();
-	/** Decision reservations in force during a replay: decision id → reserved segments. */
-	private final Map<String, List<Seg>> reservations = new HashMap<>();
-	private boolean replaying;
-	/**
-	 * The recipe decision being applied by the current line, or null. A recipe that none of its ingredients can fund is
-	 * refused only then (decision-time validation, also when a journal replays the line, like any refused line); in any
-	 * later recalculation it degrades: its sale is a missing buy again (review B3).
-	 */
-	private String strictRecipe;
-
-	public final Stats stats = new Stats();
+	private final LotIndex lots;
+	public final Stats stats;
 
 	public static final class Stats
 	{
@@ -161,9 +111,9 @@ public final class Ledger
 
 	public Ledger(long autoRematchWindowMs, IdSource ids, PriceSource prices)
 	{
-		this.autoRematchWindowMs = autoRematchWindowMs;
-		this.ids = ids;
-		this.prices = prices;
+		state = new LedgerState(autoRematchWindowMs, ids, prices);
+		stats = state.stats;
+		lots = new LotIndex(state);
 	}
 
 	// ================================================================== commands
@@ -178,14 +128,14 @@ public final class Ledger
 	 */
 	public List<LedgerRecord> apply(String journalAccount, LedgerRecord r, long arrivedAt)
 	{
-		begin(arrivedAt);
+		state.begin(arrivedAt);
 		try
 		{
 			dispatch(journalAccount, r, arrivedAt);
 		}
 		catch (LedgerException e)
 		{
-			if (!cmdCreated.isEmpty() || !cmdDeactivated.isEmpty())
+			if (!state.cmdCreated.isEmpty() || !state.cmdDeactivated.isEmpty())
 			{
 				// never let a caller skip a refused line and go on with a half-applied ledger (review P2)
 				throw new IllegalStateException("ledger left half-applied by a refused line: " + e.getMessage(), e);
@@ -248,7 +198,7 @@ public final class Ledger
 				continue;
 			}
 			DecisionRecord d = withAccount((DecisionRecord) r, journalAccount);
-			DecisionRecord prev = decisions.get(d.getId());
+			DecisionRecord prev = state.decisions.get(d.getId());
 			if (same(prev, d))
 			{
 				continue; // unchanged: nothing to do, as apply
@@ -257,7 +207,7 @@ public final class Ledger
 			if (b.run != null && (m == Mode.ALONE || (m == Mode.EVENT && !b.run.fits(d, prev))))
 			{
 				b.flush();
-				prev = decisions.get(d.getId());
+				prev = state.decisions.get(d.getId());
 				if (same(prev, d))
 				{
 					continue;
@@ -284,10 +234,10 @@ public final class Ledger
 			b.add(m, prev, d, c);
 		}
 		b.flush();
-		lastAdded.clear();
-		lastAdded.addAll(b.added);
-		lastRemoved.clear();
-		lastRemoved.addAll(b.removed);
+		state.lastAdded.clear();
+		state.lastAdded.addAll(b.added);
+		state.lastRemoved.clear();
+		state.lastRemoved.addAll(b.removed);
 		return b.out;
 	}
 
@@ -336,14 +286,14 @@ public final class Ledger
 	/** Craft lots and transfer legs come and go with recalculations: a decision naming one is checked after them. */
 	private boolean namesEngineLot(DecisionRecord d)
 	{
-		Src s = d.getRef() == null ? null : srcs.get(d.getRef());
+		Src s = d.getRef() == null ? null : state.srcs.get(d.getRef());
 		if (s != null && s.engineMade())
 		{
 			return true;
 		}
 		for (String r : d.getRefs())
 		{
-			Src x = srcs.get(r);
+			Src x = state.srcs.get(r);
 			if (x != null && x.engineMade())
 			{
 				return true;
@@ -500,8 +450,8 @@ public final class Ledger
 		void take(List<LedgerRecord> records)
 		{
 			out.addAll(records);
-			added.addAll(lastAdded);
-			removed.addAll(lastRemoved);
+			added.addAll(state.lastAdded);
+			removed.addAll(state.lastRemoved);
 		}
 
 		/** Runs the run's one recalculation (or, when it can't stand for one per line, its lines one by one). */
@@ -532,9 +482,9 @@ public final class Ledger
 				from = from == null ? c.from : OKey.min(from, c.from);
 				allReverts &= c.revert;
 			}
-			begin(at);
-			cmdWhy = allReverts ? "revert" : "decision";
-			cmdBy = x.changes.get(x.changes.size() - 1).d.getId();
+			state.begin(at);
+			state.cmdWhy = allReverts ? "revert" : "decision";
+			state.cmdBy = x.changes.get(x.changes.size() - 1).d.getId();
 			Snapshot before = new Snapshot();
 			snapshot = before;
 			boolean ok;
@@ -575,7 +525,7 @@ public final class Ledger
 		{
 			DecisionRecord prev = x.lines.get(i)[0];
 			DecisionRecord d = x.lines.get(i)[1];
-			decisionChanged(prev == null ? decisions.remove(d.getId()) : decisions.put(d.getId(), prev), prev);
+			decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
 		}
 	}
 
@@ -610,7 +560,7 @@ public final class Ledger
 		}
 		for (DecisionRecord d : index().eventKeys.subMap(from, true, to, false).values())
 		{
-			Src s = srcs.get(d.getRef());
+			Src s = state.srcs.get(d.getRef());
 			if (s != null && (s.book == b || decisionBooks(d).contains(b)))
 			{
 				return false;
@@ -672,9 +622,9 @@ public final class Ledger
 	 */
 	private final class Snapshot
 	{
-		final Map<String, Src> srcs = new HashMap<>(Ledger.this.srcs);
-		final Map<String, Book> books = new HashMap<>(Ledger.this.books);
-		final Map<String, Long> merch = new HashMap<>(merchProgress);
+		final Map<String, Src> srcs = new HashMap<>(state.srcs);
+		final Map<String, Book> books = new HashMap<>(state.books);
+		final Map<String, Long> merch = new HashMap<>(state.merchProgress);
 		final Map<Book, BookState> bookState = new IdentityHashMap<>();
 		final Map<Src, SrcState> srcState = new IdentityHashMap<>();
 
@@ -715,26 +665,26 @@ public final class Ledger
 
 		void restore()
 		{
-			reservations.clear();
-			lateLots.clear();
-			replaying = false;
-			for (Tx t : cmdCreated)
+			state.reservations.clear();
+			state.lateLots.clear();
+			state.replaying = false;
+			for (Tx t : state.cmdCreated)
 			{
 				t.active = false;
 			}
-			for (Tx t : cmdDeactivated)
+			for (Tx t : state.cmdDeactivated)
 			{
 				t.active = true;
-				Ledger.this.active.put(t.id, t);
+				state.active.put(t.id, t);
 			}
-			cmdCreated.clear();
-			cmdDeactivated.clear();
-			Ledger.this.srcs.clear();
-			Ledger.this.srcs.putAll(srcs);
-			Ledger.this.books.clear();
-			Ledger.this.books.putAll(books);
-			merchProgress.clear();
-			merchProgress.putAll(merch);
+			state.cmdCreated.clear();
+			state.cmdDeactivated.clear();
+			state.srcs.clear();
+			state.srcs.putAll(srcs);
+			state.books.clear();
+			state.books.putAll(books);
+			state.merchProgress.clear();
+			state.merchProgress.putAll(merch);
 			for (Map.Entry<Src, SrcState> e : srcState.entrySet())
 			{
 				Src s = e.getKey();
@@ -789,18 +739,6 @@ public final class Ledger
 		}
 	}
 
-	/** Starts a command (what {@link #apply} resets before a line). */
-	private void begin(long arrivedAt)
-	{
-		now = arrivedAt;
-		cmdCreated.clear();
-		cmdDeactivated.clear();
-		cmdWhy = "rematch";
-		cmdBy = null;
-		lastNewOutflows.clear();
-		lastLegacy.clear();
-	}
-
 	/**
 	 * Whether a run's recalculation changed only what its own decisions make or unmake: every other transaction released
 	 * was re-made identically, each new write-off or transfer made one transaction taking exactly its units, and the only
@@ -823,14 +761,14 @@ public final class Ledger
 			}
 		}
 		Map<TransactionRecord, List<Tx>> gone = new HashMap<>();
-		for (Tx t : cmdDeactivated)
+		for (Tx t : state.cmdDeactivated)
 		{
 			if (t.id != null && !t.active)
 			{
 				gone.computeIfAbsent(signature(t), k -> new ArrayList<>()).add(t);
 			}
 		}
-		for (Tx t : cmdCreated)
+		for (Tx t : state.cmdCreated)
 		{
 			if (!t.active || t.id != null)
 			{
@@ -951,12 +889,12 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
-			if (stale((AccountRecord) r, accounts.get(((AccountRecord) r).getId())))
+			if (stale((AccountRecord) r, state.accounts.get(((AccountRecord) r).getId())))
 			{
 				return;
 			}
-			AccountRecord merged = withFreeze((AccountRecord) r, accounts.get(((AccountRecord) r).getId()));
-			AccountRecord old = accounts.put(merged.getId(), merged);
+			AccountRecord merged = withFreeze((AccountRecord) r, state.accounts.get(((AccountRecord) r).getId()));
+			AccountRecord old = state.accounts.put(merged.getId(), merged);
 			regroup();
 			refreeze(old, merged);
 		}
@@ -969,11 +907,11 @@ public final class Ledger
 			GroupRecord g = (GroupRecord) r;
 			if (g.isDeleted())
 			{
-				groups.remove(g.getId());
+				state.groups.remove(g.getId());
 			}
 			else
 			{
-				groups.put(g.getId(), g);
+				state.groups.put(g.getId(), g);
 			}
 			regroup();
 		}
@@ -1014,7 +952,7 @@ public final class Ledger
 
 	private void onTrade(TradeRecord t)
 	{
-		TradeRecord old = trades.put(t.getId(), t);
+		TradeRecord old = state.trades.put(t.getId(), t);
 		if (old == null)
 		{
 			// usually the trade line comes first; if its fills came first, apply its flags now
@@ -1047,11 +985,11 @@ public final class Ledger
 			from = from == null ? s.key : OKey.min(from, s.key);
 			bs.add(s.book);
 		}
-		cmdWhy = why;
-		cmdBy = by;
+		state.cmdWhy = why;
+		state.cmdBy = by;
 		for (Src s : fills)
 		{
-			s.usable = tradeUsable(tradeId) && !frozen(s);
+			s.usable = tradeUsable(tradeId) && !state.frozen(s);
 		}
 		rematch(bs, from);
 	}
@@ -1078,7 +1016,7 @@ public final class Ledger
 
 	private boolean tradeUsable(String tradeId)
 	{
-		TradeRecord t = trades.get(tradeId);
+		TradeRecord t = state.trades.get(tradeId);
 		boolean usable = t == null || (!t.isExcluded() && !t.isDeleted());
 		DecisionRecord last = index().tradeToggles.get(tradeId);
 		if (last != null)
@@ -1096,13 +1034,13 @@ public final class Ledger
 			return; // immutable: a duplicate line changes nothing
 		}
 		stats.facts++;
-		TradeRecord t = trades.get(f.getTradeId());
+		TradeRecord t = state.trades.get(f.getTradeId());
 		long created = t != null ? t.getCreatedAt() : f.getAtMin();
 		boolean inflow = f.isBuy();
 		OKey key = new OKey(f.orderTime(), inflow ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
-		Src s = new Src(ref, f.getTradeId(), true, accountId(f.getAccount()), f.getItemId(), inflow, f.getQty(), f.getSpent(),
+		Src s = new Src(ref, f.getTradeId(), true, state.accountId(f.getAccount()), f.getItemId(), inflow, f.getQty(), f.getSpent(),
 			f.tax(), key, f.getAtMax(), arrivedAt, f.getQuality(), null, null);
-		s.usable = tradeUsable(f.getTradeId()) && !frozen(s);
+		s.usable = tradeUsable(f.getTradeId()) && !state.frozen(s);
 		addFact(s);
 	}
 
@@ -1112,12 +1050,12 @@ public final class Ledger
 		{
 			return; // derived: the engine re-creates it from its producer
 		}
-		MovementRecord old = movements.get(m.getId());
+		MovementRecord old = state.movements.get(m.getId());
 		if (old != null && sameEncoding(old, m))
 		{
 			return;
 		}
-		movements.put(m.getId(), m);
+		state.movements.put(m.getId(), m);
 		if (old != null)
 		{
 			// an edit or delete: replace the source and recalculate from the earlier of both times
@@ -1129,7 +1067,7 @@ public final class Ledger
 				bs.add(prev.book);
 				from = prev.key;
 				prev.usable = false;
-				removeSrc(prev);
+				lots.removeSrc(prev);
 			}
 			Src next = m.isDeleted() ? null : movementSrc(m, arrivedAt);
 			if (next != null)
@@ -1138,7 +1076,7 @@ public final class Ledger
 				bs.add(next.book);
 				from = prev == null ? next.key : OKey.min(from, next.key);
 			}
-			cmdWhy = "delete";
+			state.cmdWhy = "delete";
 			if (!bs.isEmpty())
 			{
 				rematch(bs, from);
@@ -1157,9 +1095,9 @@ public final class Ledger
 	{
 		boolean inflow = m.isInflow();
 		OKey key = new OKey(m.getAt(), inflow ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
-		Src s = new Src(m.ref(), m.getId(), false, accountId(m.getAccount()), m.getItemId(), inflow, Math.abs(m.getQty()),
+		Src s = new Src(m.ref(), m.getId(), false, state.accountId(m.getAccount()), m.getItemId(), inflow, Math.abs(m.getQty()),
 			m.getValue(), 0, key, m.getAt(), arrivedAt, null, m.getType(), m);
-		s.usable = !frozen(s);
+		s.usable = !state.frozen(s);
 		return s;
 	}
 
@@ -1179,10 +1117,10 @@ public final class Ledger
 			return;
 		}
 		long lateness = s.arrivedAt - s.lateTime;
-		if (lateness <= autoRematchWindowMs)
+		if (lateness <= state.autoRematchWindowMs)
 		{
 			stats.lateAuto++;
-			cmdWhy = "late";
+			state.cmdWhy = "late";
 			rematch(Collections.singleton(b), s.key);
 			return;
 		}
@@ -1220,10 +1158,10 @@ public final class Ledger
 	{
 		if (!s.inflow)
 		{
-			lastNewOutflows.add(s);
+			state.lastNewOutflows.add(s);
 		}
-		srcs.put(s.ref, s);
-		Book b = book(scopeOf(s.account), s.item);
+		state.srcs.put(s.ref, s);
+		Book b = book(state.scopeOf(s.account), s.item);
 		s.book = b;
 		b.srcs.add(s);
 		if (s.inflow)
@@ -1232,7 +1170,7 @@ public final class Ledger
 		}
 		Seg seg = new Seg(s, 0, s.qty, s.inflow ? s.basePool : null, s.orderTime);
 		s.segs.add(seg);
-		index(seg);
+		lots.index(seg);
 		applyClaims(s);
 	}
 
@@ -1274,10 +1212,10 @@ public final class Ledger
 				if (g.owner == null && g.reservedBy != null && g.reservedBy.startsWith(CLAIM))
 				{
 					g.reservedBy = null;
-					index(g);
+					lots.index(g);
 				}
 			}
-			merge(s);
+			lots.merge(s);
 		}
 	}
 
@@ -1292,7 +1230,7 @@ public final class Ledger
 		}
 		for (Object[] c : claims)
 		{
-			if (active.containsKey((String) c[0]))
+			if (state.active.containsKey((String) c[0]))
 			{
 				continue;
 			}
@@ -1302,7 +1240,7 @@ public final class Ledger
 			{
 				continue;
 			}
-			for (Seg g : cut(s, from, to))
+			for (Seg g : lots.cut(s, from, to))
 			{
 				if (g.owner == null)
 				{
@@ -1310,120 +1248,21 @@ public final class Ledger
 				}
 				else
 				{
-					index(g);
+					lots.index(g);
 				}
 			}
 		}
 	}
 
-	private void removeSrc(Src s)
-	{
-		for (Seg g : s.segs)
-		{
-			unindex(g);
-		}
-		srcs.remove(s.ref);
-		s.book.srcs.remove(s);
-	}
-
 	/** The book, its compact stubs turned into sources (callers read or change its lots). */
 	private Book book(String scope, int item)
 	{
-		Book b = bookRaw(scope, item);
+		Book b = state.bookRaw(scope, item);
 		hydrate(b);
 		return b;
 	}
 
-	/** The book as it is (watermarks only: its lots may still be compact). */
-	private Book bookRaw(String scope, int item)
-	{
-		return books.computeIfAbsent(Book.key(scope, item), k -> new Book(scope, item));
-	}
-
-	private String scopeOf(String account)
-	{
-		String s = scopeOfAccount.get(account);
-		return s != null ? s : account;
-	}
-
-	private String groupOfScope(String scope)
-	{
-		return scope != null && scope.startsWith("g:") ? scope.substring(2) : null;
-	}
-
 	// ------------------------------------------------------------------ lot index
-
-	private void index(Seg g)
-	{
-		if (!g.indexed && g.free() && g.src.inflow && g.src.usable && g.pool != null && srcs.get(g.src.ref) == g.src)
-		{
-			g.src.book.open.get(g.pool).add(g);
-			g.indexed = true;
-		}
-	}
-
-	private void unindex(Seg g)
-	{
-		if (g.indexed)
-		{
-			g.src.book.open.get(g.pool).remove(g);
-			g.indexed = false;
-		}
-	}
-
-	/**
-	 * Cuts [a, b) out of a source, keeping the index consistent. The segments inside are returned unindexed: the
-	 * caller changes them and must {@link #index} any it leaves free.
-	 */
-	private List<Seg> cut(Src s, long a, long b)
-	{
-		for (Seg g : s.segs)
-		{
-			if (g.to > a && g.from < b)
-			{
-				unindex(g);
-			}
-		}
-		List<Seg> inside = s.cut(a, b);
-		for (Seg g : s.segs)
-		{
-			if (!g.indexed && !containsSame(inside, g))
-			{
-				index(g);
-			}
-		}
-		return inside;
-	}
-
-	private static boolean containsSame(List<Seg> l, Seg g)
-	{
-		for (Seg x : l)
-		{
-			if (x == g)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private void merge(Src s)
-	{
-		List<Seg> segs = s.segs;
-		for (int i = segs.size() - 1; i > 0; i--)
-		{
-			Seg a = segs.get(i - 1);
-			Seg b = segs.get(i);
-			if (a.to == b.from && a.sameState(b))
-			{
-				unindex(a);
-				unindex(b);
-				a.to = b.to;
-				segs.remove(i);
-				index(a);
-			}
-		}
-	}
 
 	// ------------------------------------------------------------------ events
 
@@ -1674,7 +1513,7 @@ public final class Ledger
 		if (decisionIndex == null)
 		{
 			DecisionIndex x = new DecisionIndex();
-			for (DecisionRecord d : decisions.values())
+			for (DecisionRecord d : state.decisions.values())
 			{
 				if (effective(d))
 				{
@@ -1692,7 +1531,7 @@ public final class Ledger
 	 */
 	private void indexDecision(DecisionIndex x, DecisionRecord d, boolean add)
 	{
-		int ord = decisionOrder.get(d.getId());
+		int ord = state.decisionOrder.get(d.getId());
 		if (d.getRef() != null && d.getFrom() != null && d.getTo() != null)
 		{
 			place(x.byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()), d, ord, add);
@@ -1744,7 +1583,7 @@ public final class Ledger
 		while (lo < hi)
 		{
 			int mid = (lo + hi) >>> 1;
-			if (decisionOrder.get(l.get(mid).getId()) < ord)
+			if (state.decisionOrder.get(l.get(mid).getId()) < ord)
 			{
 				lo = mid + 1;
 			}
@@ -1769,7 +1608,7 @@ public final class Ledger
 		DecisionRecord cur = m.get(d.getTradeId());
 		if (add)
 		{
-			if (cur == null || decisionOrder.get(cur.getId()) <= ord)
+			if (cur == null || state.decisionOrder.get(cur.getId()) <= ord)
 			{
 				m.put(d.getTradeId(), d);
 			}
@@ -1783,7 +1622,7 @@ public final class Ledger
 		m.remove(d.getTradeId());
 		boolean toggle = d.getOp() != DecisionOp.POOL_TRADE;
 		DecisionRecord best = null;
-		for (DecisionRecord x : decisions.values())
+		for (DecisionRecord x : state.decisions.values())
 		{
 			if (x != d && effective(x) && d.getTradeId().equals(x.getTradeId()) && (toggle
 				? x.getOp() == DecisionOp.DELETE_TRADE || x.getOp() == DecisionOp.INCLUDE_TRADE
@@ -1823,7 +1662,7 @@ public final class Ledger
 
 	private boolean effective(DecisionRecord d)
 	{
-		return d.isActive() && !dropped.contains(d.getId());
+		return d.isActive() && !state.dropped.contains(d.getId());
 	}
 
 	private void decisionsChanged()
@@ -1840,7 +1679,7 @@ public final class Ledger
 			PolicyRecord next = s.fill ? merchNext(s) : null;
 			if (next != null)
 			{
-				long left = next.getCount() - merchProgress.getOrDefault(next.getId(), 0L);
+				long left = next.getCount() - state.merchProgress.getOrDefault(next.getId(), 0L);
 				if (left > 0)
 				{
 					long took = take(s, u, Math.min(b, u + left), Pool.MERCH, kind, method,
@@ -1962,7 +1801,7 @@ public final class Ledger
 		t.closedAt = s.orderTime;
 		if (mode == ProducedMode.MARKET)
 		{
-			t.unitValue = uv != null ? uv : prices.unitValue(s.item, s.orderTime);
+			t.unitValue = uv != null ? uv : state.prices.unitValue(s.item, s.orderTime);
 		}
 		finish(t);
 	}
@@ -2005,13 +1844,13 @@ public final class Ledger
 			}
 			for (Tx.L l : fifo(sale.book, p, need, sale.key, null))
 			{
-				for (Seg g : cut(l.src, l.from, l.to))
+				for (Seg g : lots.cut(l.src, l.from, l.to))
 				{
-					unindex(g);
+					lots.unindex(g);
 					g.pool = Pool.PERSONAL;
-					index(g);
+					lots.index(g);
 				}
-				merge(l.src);
+				lots.merge(l.src);
 				sale.book.poolEvents.add(new Book.PoolEvent(sale.key, l.src, l.from, l.to, Pool.PERSONAL, null, d.getId()));
 				need -= l.qty();
 			}
@@ -2061,7 +1900,7 @@ public final class Ledger
 	private List<Tx.L> takeReserved(String decisionId, long n)
 	{
 		List<Tx.L> legs = new ArrayList<>();
-		List<Seg> res = reservations.get(decisionId);
+		List<Seg> res = state.reservations.get(decisionId);
 		if (res == null)
 		{
 			return legs;
@@ -2128,7 +1967,7 @@ public final class Ledger
 	{
 		RecipeBuild rb = new RecipeBuild(d, sale);
 		// explicit lots: every unit reserved for the decision, by ref
-		List<Seg> res = reservations.getOrDefault(d.getId(), Collections.emptyList());
+		List<Seg> res = state.reservations.getOrDefault(d.getId(), Collections.emptyList());
 		for (int i = 0; i < d.getRefs().size(); i++)
 		{
 			String ref = d.getRefs().get(i);
@@ -2178,11 +2017,11 @@ public final class Ledger
 				{
 					for (Seg g : l.src.cut(l.from, l.to))
 					{
-						index(g);
+						lots.index(g);
 					}
 				}
 			}
-			if (d.getId().equals(strictRecipe))
+			if (d.getId().equals(state.strictRecipe))
 			{
 				// the decision being made now: refused (decision-time validation)
 				throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
@@ -2200,7 +2039,7 @@ public final class Ledger
 			MovementRecord m = MovementRecord.builder().id(Refs.id(root.getLeftover())).account(sale.account)
 				.itemId(root.getItemId()).qty(rootRest).value(leftoverCost).type(MovementKind.CRAFT)
 				.at(rc.inputsAt == Long.MIN_VALUE ? sale.orderTime : rc.inputsAt).origin(Origin.ENGINE).build();
-			Src craft = movementSrc(m, now);
+			Src craft = movementSrc(m, state.now);
 			rb.crafts.add(craft);
 			rb.makes.add(new Tx.L(craft, 0, rootRest));
 			if (leftoverCost != null)
@@ -2328,7 +2167,7 @@ public final class Ledger
 				out.leg(rb.legs.size());
 				rb.legs.add(l);
 				// own them now so a sibling FIFO node of the same item takes the next units
-				for (Seg g : cut(l.src, l.from, l.to))
+				for (Seg g : lots.cut(l.src, l.from, l.to))
 				{
 					g.reservedBy = "recipe:" + rb.d.getId();
 				}
@@ -2424,7 +2263,7 @@ public final class Ledger
 				MovementRecord m = MovementRecord.builder().id(id).account(rb.sale.account).itemId(child.getItemId())
 					.qty(rest).value(leftoverCost).type(MovementKind.CRAFT).at(cc.inputsAt == Long.MIN_VALUE ? rb.sale.orderTime : cc.inputsAt)
 					.origin(Origin.ENGINE).build();
-				Src craft = movementSrc(m, now);
+				Src craft = movementSrc(m, state.now);
 				rb.crafts.add(craft);
 				rb.makes.add(new Tx.L(craft, 0, rest));
 				if (leftoverCost != null)
@@ -2463,7 +2302,7 @@ public final class Ledger
 			MovementRecord m = MovementRecord.builder().id(Refs.id(co.getLot())).account(rb.sale.account).itemId(co.getItemId())
 				.qty(co.getQty()).value(v).type(MovementKind.CRAFT).at(inputsAt == Long.MIN_VALUE ? rb.sale.orderTime : inputsAt)
 				.origin(Origin.ENGINE).build();
-			Src craft = movementSrc(m, now);
+			Src craft = movementSrc(m, state.now);
 			rb.crafts.add(craft);
 			rb.makes.add(new Tx.L(craft, 0, co.getQty()));
 			if (v != null)
@@ -2496,17 +2335,17 @@ public final class Ledger
 
 	private void registerCraft(Src craft)
 	{
-		srcs.put(craft.ref, craft);
-		Book b = book(scopeOf(craft.account), craft.item);
+		state.srcs.put(craft.ref, craft);
+		Book b = book(state.scopeOf(craft.account), craft.item);
 		craft.book = b;
 		b.srcs.add(craft);
 		craft.basePool = resolvePool(craft);
 		Seg seg = new Seg(craft, 0, craft.qty, craft.inflow ? craft.basePool : null, craft.orderTime);
 		craft.segs.add(seg);
-		index(seg);
+		lots.index(seg);
 		if (craft.inflow)
 		{
-			lateLots.add(craft);
+			state.lateLots.add(craft);
 		}
 	}
 
@@ -2535,18 +2374,18 @@ public final class Ledger
 		{
 			case MOVE:
 			{
-				for (Seg g : cut(s, d.getFrom(), d.getTo()))
+				for (Seg g : lots.cut(s, d.getFrom(), d.getTo()))
 				{
 					if (g.free())
 					{
-						unindex(g);
+						lots.unindex(g);
 						g.pool = d.getPool();
 						g.avail = d.getMadeAt();
-						index(g);
+						lots.index(g);
 						s.book.poolEvents.add(new Book.PoolEvent(at, s, g.from, g.to, d.getPool(), d.getMadeAt(), d.getId()));
 					}
 				}
-				merge(s);
+				lots.merge(s);
 				break;
 			}
 			case WRITEOFF:
@@ -2587,8 +2426,8 @@ public final class Ledger
 					.qty(-q).value(cost).type(MovementKind.TRANSFER).at(d.getMadeAt()).origin(Origin.ENGINE).build();
 				MovementRecord inM = MovementRecord.builder().id(d.getId() + ".in").account(d.getToAccount()).itemId(s.item)
 					.qty(q).value(cost).type(MovementKind.TRANSFER).at(d.getMadeAt()).origin(Origin.ENGINE).build();
-				Src outS = movementSrc(outM, now);
-				Src inS = movementSrc(inM, now);
+				Src outS = movementSrc(outM, state.now);
+				Src inS = movementSrc(inM, state.now);
 				Tx t = newTx(TxKind.TRANSFER, s.account, s.book, at);
 				t.in.addAll(legs);
 				t.method = Method.USER;
@@ -2601,7 +2440,7 @@ public final class Ledger
 				inS.producer = t;
 				registerCraft(outS);
 				registerCraft(inS);
-				lateLots.remove(inS); // available from the transfer on: later events see it in order
+				state.lateLots.remove(inS); // available from the transfer on: later events see it in order
 				t.out.add(new Tx.L(outS, 0, q));
 				finish(t);
 				break;
@@ -2654,7 +2493,7 @@ public final class Ledger
 		Tx t = new Tx();
 		t.kind = kind;
 		t.account = account;
-		t.group = groupOfScope(book.scope);
+		t.group = state.groupOfScope(book.scope);
 		t.eventKey = eventKey;
 		return t;
 	}
@@ -2743,7 +2582,7 @@ public final class Ledger
 				t.profit = cost == null || proceeds == null ? null : proceeds - tax - cost - t.otherCost + t.retained;
 		}
 		activate(t);
-		cmdCreated.add(t);
+		state.cmdCreated.add(t);
 	}
 
 	private void activate(Tx t)
@@ -2751,9 +2590,9 @@ public final class Ledger
 		t.active = true;
 		for (Tx.L l : t.in)
 		{
-			for (Seg g : cut(l.src, l.from, l.to))
+			for (Seg g : lots.cut(l.src, l.from, l.to))
 			{
-				unindex(g);
+				lots.unindex(g);
 				g.owner = t;
 				g.reservedBy = null;
 			}
@@ -2761,7 +2600,7 @@ public final class Ledger
 		}
 		for (Tx.L l : t.out)
 		{
-			for (Seg g : cut(l.src, l.from, l.to))
+			for (Seg g : lots.cut(l.src, l.from, l.to))
 			{
 				g.owner = t;
 			}
@@ -2769,7 +2608,7 @@ public final class Ledger
 		}
 		if (t.id != null)
 		{
-			active.put(t.id, t);
+			state.active.put(t.id, t);
 		}
 		countPolicy(t, +1);
 	}
@@ -2778,7 +2617,7 @@ public final class Ledger
 	{
 		if (t.provenance != null && t.provenance.startsWith("policy:") && t.pool == Pool.MERCH)
 		{
-			merchProgress.merge(t.provenance.substring(7), sign * t.inQty(), Long::sum);
+			state.merchProgress.merge(t.provenance.substring(7), sign * t.inQty(), Long::sum);
 		}
 	}
 
@@ -2793,8 +2632,8 @@ public final class Ledger
 		countPolicy(t, -1);
 		if (t.id != null)
 		{
-			active.remove(t.id);
-			cmdDeactivated.add(t);
+			state.active.remove(t.id);
+			state.cmdDeactivated.add(t);
 		}
 		for (Tx.L l : t.in)
 		{
@@ -2803,10 +2642,10 @@ public final class Ledger
 				if (g.owner == t)
 				{
 					g.owner = null;
-					index(g);
+					lots.index(g);
 				}
 			}
-			merge(l.src);
+			lots.merge(l.src);
 			l.src.book.removeTx(t);
 		}
 		for (Tx.L l : t.out)
@@ -2818,14 +2657,14 @@ public final class Ledger
 					g.owner = null;
 				}
 			}
-			merge(l.src);
+			lots.merge(l.src);
 			l.src.book.removeTx(t);
 		}
 		for (Src p : t.produces)
 		{
-			if (srcs.get(p.ref) == p)
+			if (state.srcs.get(p.ref) == p)
 			{
-				removeSrc(p);
+				lots.removeSrc(p);
 			}
 		}
 	}
@@ -2867,7 +2706,7 @@ public final class Ledger
 			// decisions replayed from t0 need their reserved units back
 			for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
 			{
-				DecisionRecord d = decisions.get(e.getKey());
+				DecisionRecord d = state.decisions.get(e.getKey());
 				if (!replayedFrom(d, t0, bs))
 				{
 					continue;
@@ -2920,7 +2759,7 @@ public final class Ledger
 			}
 			for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
 			{
-				DecisionRecord d = decisions.get(e.getKey());
+				DecisionRecord d = state.decisions.get(e.getKey());
 				if (replayedFrom(d, t0, bs))
 				{
 					for (Book b : decisionBooks(d))
@@ -3025,7 +2864,7 @@ public final class Ledger
 			out.add(s.book);
 			if (d.getOp() == DecisionOp.TRANSFER && d.getToAccount() != null)
 			{
-				out.add(book(scopeOf(d.getToAccount()), s.item));
+				out.add(book(state.scopeOf(d.getToAccount()), s.item));
 			}
 			if (d.getOp() == DecisionOp.RECIPE && d.getTree() != null)
 			{
@@ -3066,10 +2905,10 @@ public final class Ledger
 		String shortOf = t.shortOf;
 		String pv = t.provenance;
 		deactivate(t);
-		if (sale != null && sale.src.key.compareTo(start) < 0 && srcs.get(sale.src.ref) == sale.src)
+		if (sale != null && sale.src.key.compareTo(start) < 0 && state.srcs.get(sale.src.ref) == sale.src)
 		{
 			// the closure of an older short is undone: the short is open again until the replay closes it
-			DecisionRecord d = shortOf == null ? null : decisions.get(shortOf);
+			DecisionRecord d = shortOf == null ? null : state.decisions.get(shortOf);
 			awaiting(sale.src, sale.from, sale.to, shortOf, d == null ? pv : "decision:" + shortOf);
 		}
 	}
@@ -3096,7 +2935,7 @@ public final class Ledger
 				List<Seg> rebuilt = new ArrayList<>();
 				for (Seg g : s.segs)
 				{
-					unindex(g);
+					lots.unindex(g);
 					if (g.owner != null)
 					{
 						rebuilt.add(g);
@@ -3135,16 +2974,16 @@ public final class Ledger
 				s.segs.addAll(rebuilt);
 				for (Seg g : s.segs)
 				{
-					index(g);
+					lots.index(g);
 				}
-				merge(s);
+				lots.merge(s);
 				applyClaims(s);
 			}
 			for (Src s : b.srcs)
 			{
 				if (!s.inflow)
 				{
-					merge(s);
+					lots.merge(s);
 				}
 			}
 		}
@@ -3159,7 +2998,7 @@ public final class Ledger
 	{
 		Map<String, List<Seg>> out = new LinkedHashMap<>();
 		Map<Src, List<long[]>> taken = new IdentityHashMap<>();
-		for (DecisionRecord d : decisions.values())
+		for (DecisionRecord d : state.decisions.values())
 		{
 			if (!effective(d))
 			{
@@ -3334,10 +3173,10 @@ public final class Ledger
 
 	private void reserve(Map<String, List<Seg>> candidates, Set<Book> bs, OKey start)
 	{
-		reservations.clear();
+		state.reservations.clear();
 		for (Map.Entry<String, List<Seg>> e : candidates.entrySet())
 		{
-			DecisionRecord d = decisions.get(e.getKey());
+			DecisionRecord d = state.decisions.get(e.getKey());
 			if (!replayedFrom(d, start, bs))
 			{
 				continue;
@@ -3345,21 +3184,21 @@ public final class Ledger
 			List<Seg> held = new ArrayList<>();
 			for (Seg c : e.getValue())
 			{
-				if (srcs.get(c.src.ref) != c.src)
+				if (state.srcs.get(c.src.ref) != c.src)
 				{
 					continue;
 				}
-				for (Seg g : cut(c.src, c.from, c.to))
+				for (Seg g : lots.cut(c.src, c.from, c.to))
 				{
 					if (g.owner == null && g.reservedBy == null)
 					{
-						unindex(g);
+						lots.unindex(g);
 						g.reservedBy = d.getId();
 						held.add(g);
 					}
 				}
 			}
-			reservations.put(d.getId(), held);
+			state.reservations.put(d.getId(), held);
 		}
 	}
 
@@ -3368,7 +3207,7 @@ public final class Ledger
 		// by source, not by the reserved segments: a segment cut or merged during the replay is another object whose
 		// reservation would be left behind (and block the units in every later command)
 		Set<Src> touched = Collections.newSetFromMap(new IdentityHashMap<>());
-		for (List<Seg> l : reservations.values())
+		for (List<Seg> l : state.reservations.values())
 		{
 			for (Seg g : l)
 			{
@@ -3380,25 +3219,25 @@ public final class Ledger
 			boolean changed = false;
 			for (Seg g : s.segs)
 			{
-				if (g.reservedBy != null && reservations.containsKey(g.reservedBy))
+				if (g.reservedBy != null && state.reservations.containsKey(g.reservedBy))
 				{
 					g.reservedBy = null;
-					index(g);
+					lots.index(g);
 					changed = true;
 				}
 			}
 			if (changed)
 			{
-				merge(s);
+				lots.merge(s);
 			}
 		}
-		reservations.clear();
+		state.reservations.clear();
 	}
 
 	private void replay(Set<Book> bs, OKey start)
 	{
-		replaying = true;
-		lateLots.clear();
+		state.replaying = true;
+		state.lateLots.clear();
 		List<Object> events = new ArrayList<>();
 		Map<Object, OKey> keys = new IdentityHashMap<>();
 		for (Book b : bs)
@@ -3445,16 +3284,16 @@ public final class Ledger
 				onDecisionEvent((DecisionRecord) e);
 			}
 		}
-		for (int i = 0; i < lateLots.size(); i++)
+		for (int i = 0; i < state.lateLots.size(); i++)
 		{
-			Src lot = lateLots.get(i);
-			if (srcs.get(lot.ref) == lot)
+			Src lot = state.lateLots.get(i);
+			if (state.srcs.get(lot.ref) == lot)
 			{
 				fillGaps(lot.book, lot.key);
 			}
 		}
-		lateLots.clear();
-		replaying = false;
+		state.lateLots.clear();
+		state.replaying = false;
 	}
 
 	private void recomputeLastOutflow(Book b)
@@ -3477,7 +3316,7 @@ public final class Ledger
 	private void regroup()
 	{
 		Map<String, String> next = new HashMap<>();
-		for (GroupRecord g : groups.values())
+		for (GroupRecord g : state.groups.values())
 		{
 			for (String m : g.getMembers())
 			{
@@ -3486,10 +3325,10 @@ public final class Ledger
 		}
 		Set<String> changedAccounts = new HashSet<>();
 		Set<String> all = new HashSet<>(next.keySet());
-		all.addAll(scopeOfAccount.keySet());
+		all.addAll(state.scopeOfAccount.keySet());
 		for (String a : all)
 		{
-			if (!Objects.equals(next.get(a), scopeOfAccount.get(a)))
+			if (!Objects.equals(next.get(a), state.scopeOfAccount.get(a)))
 			{
 				changedAccounts.add(a);
 			}
@@ -3501,7 +3340,7 @@ public final class Ledger
 		// membership applies to the whole history: release everything of the old books, re-key, replay from the start
 		hydrateAll();
 		Set<Book> old = new LinkedHashSet<>();
-		for (Src s : srcs.values())
+		for (Src s : state.srcs.values())
 		{
 			if (changedAccounts.contains(s.account))
 			{
@@ -3518,28 +3357,28 @@ public final class Ledger
 				}
 			}
 		}
-		scopeOfAccount.clear();
-		scopeOfAccount.putAll(next);
+		state.scopeOfAccount.clear();
+		state.scopeOfAccount.putAll(next);
 		Set<Book> bs = new LinkedHashSet<>(old);
-		for (Src s : new ArrayList<>(srcs.values()))
+		for (Src s : new ArrayList<>(state.srcs.values()))
 		{
 			if (!changedAccounts.contains(s.account) || s.engineMade())
 			{
 				continue;
 			}
-			Book nb = book(scopeOf(s.account), s.item);
+			Book nb = book(state.scopeOf(s.account), s.item);
 			if (nb != s.book)
 			{
 				for (Seg g : s.segs)
 				{
-					unindex(g);
+					lots.unindex(g);
 				}
 				s.book.srcs.remove(s);
 				s.book = nb;
 				nb.srcs.add(s);
 				for (Seg g : s.segs)
 				{
-					index(g);
+					lots.index(g);
 				}
 			}
 			bs.add(nb);
@@ -3549,7 +3388,7 @@ public final class Ledger
 			b.poolEvents.clear();
 			b.lastOutflow = OKey.MIN;
 		}
-		cmdWhy = "rematch";
+		state.cmdWhy = "rematch";
 		rebuildLots(bs, OKey.MIN);
 		reserve(reservationCandidates(), bs, OKey.MIN);
 		replay(bs, OKey.MIN);
@@ -3564,13 +3403,13 @@ public final class Ledger
 
 	private void onPolicy(PolicyRecord p)
 	{
-		PolicyRecord old = policies.remove(p.getId());
+		PolicyRecord old = state.policies.remove(p.getId());
 		if (!p.isDeleted())
 		{
-			policies.put(p.getId(), p);
+			state.policies.put(p.getId(), p);
 		}
-		cmdWhy = "decision";
-		cmdBy = p.getId();
+		state.cmdWhy = "decision";
+		state.cmdBy = p.getId();
 		OKey from = OKey.MIN;
 		boolean past = p.getApplyTo() == ApplyTo.FUTURE_AND_PAST || (old != null && old.getApplyTo() == ApplyTo.FUTURE_AND_PAST);
 		if (!past)
@@ -3602,8 +3441,8 @@ public final class Ledger
 	private Set<Book> booksFor(String account, List<Integer> items)
 	{
 		Set<Book> out = new LinkedHashSet<>();
-		String scope = account == null ? null : scopeOf(account);
-		for (Book b : books.values())
+		String scope = account == null ? null : state.scopeOf(account);
+		for (Book b : state.books.values())
 		{
 			if ((scope == null || b.scope.equals(scope)) && (items == null || items.isEmpty() || items.contains(b.item)))
 			{
@@ -3620,20 +3459,20 @@ public final class Ledger
 		{
 			return;
 		}
-		strictRecipe = d.isActive() && !c.revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
+		state.strictRecipe = d.isActive() && !c.revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
 		try
 		{
 			rematch(c.bs, c.from);
 		}
 		catch (LedgerException e)
 		{
-			strictRecipe = null;
+			state.strictRecipe = null;
 			restore(c.prev, d, c.bs, c.from);
 			throw e;
 		}
 		finally
 		{
-			strictRecipe = null;
+			state.strictRecipe = null;
 		}
 	}
 
@@ -3678,7 +3517,7 @@ public final class Ledger
 	 */
 	private Change prepare(DecisionRecord d)
 	{
-		DecisionRecord prev = decisions.get(d.getId());
+		DecisionRecord prev = state.decisions.get(d.getId());
 		if (same(prev, d))
 		{
 			return null;
@@ -3693,8 +3532,8 @@ public final class Ledger
 		{
 			validate(d);
 		}
-		cmdWhy = revert ? "revert" : d.getOp() == DecisionOp.REMATCH ? "rematch" : "decision";
-		cmdBy = d.getId();
+		state.cmdWhy = revert ? "revert" : d.getOp() == DecisionOp.REMATCH ? "rematch" : "decision";
+		state.cmdBy = d.getId();
 		Set<Book> bs = new LinkedHashSet<>();
 		OKey[] from = {null};
 		if (prev != null && effective(prev))
@@ -3707,22 +3546,22 @@ public final class Ledger
 			// unpinned decisions in its scope are dropped and their suggestions re-evaluated
 			List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
 			Set<String> mine = new HashSet<>();
-			for (DecisionRecord x : decisions.values())
+			for (DecisionRecord x : state.decisions.values())
 			{
 				if (x != d && !x.isPinned() && x.isActive() && x.getRef() != null && x.getOp() != DecisionOp.REMATCH)
 				{
 					Src s = src(x.getRef());
-					if (s != null && (d.getAccount() == null || s.book.scope.equals(scopeOf(d.getAccount())))
+					if (s != null && (d.getAccount() == null || s.book.scope.equals(state.scopeOf(d.getAccount())))
 						&& (items == null || items.contains(s.item)) && (d.getSince() == null || s.orderTime >= d.getSince()))
 					{
 						mine.add(x.getId());
 					}
 				}
 			}
-			droppedBy.put(d.getId(), mine);
+			state.droppedBy.put(d.getId(), mine);
 			recomputeDropped();
 		}
-		else if (d.getOp() == DecisionOp.REMATCH && droppedBy.remove(d.getId()) != null)
+		else if (d.getOp() == DecisionOp.REMATCH && state.droppedBy.remove(d.getId()) != null)
 		{
 			// the rematch is undone: what it dropped applies again
 			recomputeDropped();
@@ -3735,7 +3574,7 @@ public final class Ledger
 		{
 			for (Src s : fillsOf(d.getTradeId()))
 			{
-				s.usable = tradeUsable(d.getTradeId()) && !frozen(s);
+				s.usable = tradeUsable(d.getTradeId()) && !state.frozen(s);
 			}
 		}
 		return bs.isEmpty() || from[0] == null ? null : new Change(prev, d, revert, bs, from[0]);
@@ -3749,9 +3588,9 @@ public final class Ledger
 	private void restore(DecisionRecord prev, DecisionRecord d, Set<Book> bs, OKey from)
 	{
 		clearReservations();
-		replaying = false;
-		lateLots.clear();
-		decisionChanged(prev == null ? decisions.remove(d.getId()) : decisions.put(d.getId(), prev), prev);
+		state.replaying = false;
+		state.lateLots.clear();
+		decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
 		rematch(bs, from);
 		List<LedgerRecord> diverged = commit();
 		if (!diverged.isEmpty())
@@ -3764,18 +3603,18 @@ public final class Ledger
 
 	private void recomputeDropped()
 	{
-		dropped.clear();
-		for (Set<String> ids : droppedBy.values())
+		state.dropped.clear();
+		for (Set<String> ids : state.droppedBy.values())
 		{
-			dropped.addAll(ids);
+			state.dropped.addAll(ids);
 		}
 		decisionsChanged();
 	}
 
 	private void store(DecisionRecord d)
 	{
-		decisionOrder.putIfAbsent(d.getId(), decisionOrder.size());
-		decisionChanged(decisions.put(d.getId(), d), d);
+		state.decisionOrder.putIfAbsent(d.getId(), state.decisionOrder.size());
+		decisionChanged(state.decisions.put(d.getId(), d), d);
 	}
 
 	/** The books a decision touches and the order key its effect starts at. */
@@ -3848,7 +3687,7 @@ public final class Ledger
 		}
 		if (op == DecisionOp.POOL_TRADE || op == DecisionOp.DELETE_TRADE || op == DecisionOp.INCLUDE_TRADE)
 		{
-			if (!trades.containsKey(d.getTradeId()) && fillsOf(d.getTradeId()).isEmpty())
+			if (!state.trades.containsKey(d.getTradeId()) && fillsOf(d.getTradeId()).isEmpty())
 			{
 				throw new LedgerException("unknown trade " + d.getTradeId());
 			}
@@ -3951,7 +3790,7 @@ public final class Ledger
 		if (s.fill)
 		{
 			Pool tag = null;
-			TradeRecord t = trades.get(s.id);
+			TradeRecord t = state.trades.get(s.id);
 			if (t != null && t.getPool() != null)
 			{
 				tag = t.getPool();
@@ -3997,7 +3836,7 @@ public final class Ledger
 	private PolicyRecord merchNext(Src s)
 	{
 		PolicyRecord best = null;
-		for (PolicyRecord p : policies.values())
+		for (PolicyRecord p : state.policies.values())
 		{
 			if (p.getType() == PolicyType.MERCH_NEXT && p.getItemId() != null && p.getItemId() == s.item
 				&& accountMatches(p.getAccount(), s.account) && s.orderTime >= p.getSince() && p.getCount() != null)
@@ -4041,7 +3880,7 @@ public final class Ledger
 	{
 		PolicyRecord item = null;
 		PolicyRecord acct = null;
-		for (PolicyRecord p : policies.values())
+		for (PolicyRecord p : state.policies.values())
 		{
 			if (p.getType() != type || !accountMatches(p.getAccount(), s.account))
 			{
@@ -4127,7 +3966,7 @@ public final class Ledger
 		List<LedgerRecord> out = new ArrayList<>();
 		Map<TransactionRecord, List<Tx>> removedBySig = new HashMap<>();
 		List<Tx> removed = new ArrayList<>();
-		for (Tx t : cmdDeactivated)
+		for (Tx t : state.cmdDeactivated)
 		{
 			if (t.id != null && !t.active)
 			{
@@ -4136,7 +3975,7 @@ public final class Ledger
 			}
 		}
 		List<Tx> added = new ArrayList<>();
-		for (Tx t : cmdCreated)
+		for (Tx t : state.cmdCreated)
 		{
 			if (t.active && t.id == null)
 			{
@@ -4162,17 +4001,17 @@ public final class Ledger
 			}
 			else
 			{
-				t.id = ids.next();
-				t.createdAt = now;
+				t.id = state.ids.next();
+				t.createdAt = state.now;
 				fresh.add(t);
 			}
-			active.put(t.id, t);
+			state.active.put(t.id, t);
 		}
 		for (Tx t : removed)
 		{
 			if (!kept.contains(t))
 			{
-				out.add(VoidRecord.builder().transactionId(t.id).at(now).reason(cmdWhy).by(cmdBy).build());
+				out.add(VoidRecord.builder().transactionId(t.id).at(state.now).reason(state.cmdWhy).by(state.cmdBy).build());
 			}
 		}
 		supersede(fresh, removed, kept);
@@ -4201,18 +4040,18 @@ public final class Ledger
 		}
 		for (String id : retracted)
 		{
-			MovementRecord last = engineMovements.remove(id);
+			MovementRecord last = state.engineMovements.remove(id);
 			if (last != null)
 			{
-				out.add(last.toBuilder().deleted(true).modifiedAt(now).build());
+				out.add(last.toBuilder().deleted(true).modifiedAt(state.now).build());
 			}
 		}
 		for (Map.Entry<String, MovementRecord> e : nowEngine.entrySet())
 		{
-			MovementRecord last = engineMovements.get(e.getKey());
+			MovementRecord last = state.engineMovements.get(e.getKey());
 			if (last == null || !sameEncoding(last, e.getValue()))
 			{
-				engineMovements.put(e.getKey(), e.getValue());
+				state.engineMovements.put(e.getKey(), e.getValue());
 				out.add(e.getValue());
 			}
 		}
@@ -4220,18 +4059,18 @@ public final class Ledger
 		{
 			out.add(t.toRecord());
 		}
-		lastAdded.clear();
-		lastAdded.addAll(fresh);
-		lastRemoved.clear();
+		state.lastAdded.clear();
+		state.lastAdded.addAll(fresh);
+		state.lastRemoved.clear();
 		for (Tx t : removed)
 		{
 			if (!kept.contains(t))
 			{
-				lastRemoved.add(t);
+				state.lastRemoved.add(t);
 			}
 		}
-		cmdCreated.clear();
-		cmdDeactivated.clear();
+		state.cmdCreated.clear();
+		state.cmdDeactivated.clear();
 		return out;
 	}
 
@@ -4319,8 +4158,8 @@ public final class Ledger
 	/** Active transactions as records, in no particular order. */
 	public List<TransactionRecord> transactions()
 	{
-		List<TransactionRecord> out = new ArrayList<>(active.size());
-		for (Tx t : active.values())
+		List<TransactionRecord> out = new ArrayList<>(state.active.size());
+		for (Tx t : state.active.values())
 		{
 			out.add(t.toRecord());
 		}
@@ -4329,14 +4168,14 @@ public final class Ledger
 
 	public int transactionCount()
 	{
-		return active.size();
+		return state.active.size();
 	}
 
 	/** Σ known profit of the active transactions. */
 	public long profit()
 	{
 		long sum = 0;
-		for (Tx t : active.values())
+		for (Tx t : state.active.values())
 		{
 			if (t.profit != null)
 			{
@@ -4358,7 +4197,7 @@ public final class Ledger
 		List<OpenUnits> out = new ArrayList<>();
 		if (stubRows > 0)
 		{
-			for (Book b : books.values())
+			for (Book b : state.books.values())
 			{
 				if (b.stubs != null && (items == null || items.contains(b.item)))
 				{
@@ -4372,7 +4211,7 @@ public final class Ledger
 
 	private void addObjectLots(Set<Integer> items, List<OpenUnits> out)
 	{
-		for (Src s : srcs.values())
+		for (Src s : state.srcs.values())
 		{
 			if (!s.inflow || !s.usable || (items != null && !items.contains(s.item)))
 			{
@@ -4409,13 +4248,13 @@ public final class Ledger
 	{
 		if (stubRows > 0)
 		{
-			for (Book b : books.values())
+			for (Book b : state.books.values())
 			{
 				if (b.stubs == null || (items != null && !items.contains(b.item)))
 				{
 					continue;
 				}
-				if (groupOfScope(b.scope) == null)
+				if (state.groupOfScope(b.scope) == null)
 				{
 					compact.add(new StubLots(b.stubs, b.item));
 				}
@@ -4579,7 +4418,7 @@ public final class Ledger
 	public List<OpenUnits> unfunded()
 	{
 		List<OpenUnits> out = new ArrayList<>();
-		for (Src s : srcs.values())
+		for (Src s : state.srcs.values())
 		{
 			if (s.inflow || !s.usable || s.engineMade())
 			{
@@ -4597,7 +4436,7 @@ public final class Ledger
 	public List<MovementRecord> engineMovements()
 	{
 		List<MovementRecord> out = new ArrayList<>();
-		for (Src s : srcs.values())
+		for (Src s : state.srcs.values())
 		{
 			if (s.engineMade() && s.producer.active)
 			{
@@ -4611,20 +4450,20 @@ public final class Ledger
 	public List<SuggestionRecord> suggestions()
 	{
 		List<SuggestionRecord> out = new ArrayList<>();
-		for (Book b : books.values())
+		for (Book b : state.books.values())
 		{
 			if (b.lateFrom == null || b.lateAnchors.isEmpty())
 			{
 				continue;
 			}
-			String acct = groupOfScope(b.scope) == null ? b.scope : null;
+			String acct = state.groupOfScope(b.scope) == null ? b.scope : null;
 			List<String> anchors = new ArrayList<>(b.lateAnchors);
 			DecisionRecord guess = DecisionRecord.builder().type(DecisionType.ANSWER).op(DecisionOp.REMATCH)
 				.account(acct).itemId(b.item).since(b.lateFrom.time).pinned(true)
 				.key(SuggestionRecord.key("rematch", b.item, anchors)).build();
 			out.add(SuggestionRecord.builder().key(SuggestionRecord.key("rematch", b.item, anchors)).detector("rematch")
 				.itemId(b.item).account(acct).anchors(anchors).confidence(com.flippingutilities.v2.model.Confidence.SURE)
-				.origin(Origin.LIVE).createdAt(now).guess(guess).build());
+				.origin(Origin.LIVE).createdAt(state.now).guess(guess).build());
 		}
 		return out;
 	}
@@ -4696,27 +4535,6 @@ public final class Ledger
 	// ================================================================== hybrid: frozen v1 results
 
 	/**
-	 * Freeze cutover of an account ({@code acct.fz}, hybrid migration): its outflows ordered before it keep their v1
-	 * result and are never matched by the engine (nor listed as missing buys); inflow units its legacy transactions don't
-	 * use stay open and fund later sales.
-	 */
-	private Long freezeOf(String account)
-	{
-		AccountRecord a = account == null ? null : accounts.get(account);
-		return a == null ? null : a.getFrozenBefore();
-	}
-
-	private boolean frozen(Src s)
-	{
-		if (s.inflow || s.engineMade())
-		{
-			return false;
-		}
-		Long fz = freezeOf(s.account);
-		return fz != null && s.orderTime < fz;
-	}
-
-	/**
 	 * An account record older ({@code mt}) than the one in force changes nothing: the site keeps the latest by
 	 * {@code mt} whatever the order it got them in (review m9), and a PC with a skewed clock otherwise made the PCs and
 	 * the site disagree on a rename or a cutover.
@@ -4752,11 +4570,11 @@ public final class Ledger
 		}
 		OKey from = null;
 		Set<Book> bs = new LinkedHashSet<>();
-		for (Src s : srcs.values())
+		for (Src s : state.srcs.values())
 		{
 			if (!s.inflow && now.getId().equals(s.account) && !s.engineMade())
 			{
-				boolean usable = (s.fill ? tradeUsable(s.id) : !(s.movement != null && s.movement.isDeleted())) && !frozen(s);
+				boolean usable = (s.fill ? tradeUsable(s.id) : !(s.movement != null && s.movement.isDeleted())) && !state.frozen(s);
 				if (usable != s.usable)
 				{
 					s.usable = usable;
@@ -4767,17 +4585,14 @@ public final class Ledger
 		}
 		if (!bs.isEmpty())
 		{
-			cmdWhy = "rematch";
+			state.cmdWhy = "rematch";
 			rematch(bs, from);
 		}
 	}
 
-	/** Legacy transactions restored by the last command (journal input, not engine output). */
-	private final List<Tx> lastLegacy = new ArrayList<>();
-
 	List<Tx> lastLegacy()
 	{
-		return lastLegacy;
+		return state.lastLegacy;
 	}
 
 	/**
@@ -4788,7 +4603,7 @@ public final class Ledger
 	 */
 	private void onLegacy(TransactionRecord x)
 	{
-		if (active.containsKey(x.getId()))
+		if (state.active.containsKey(x.getId()))
 		{
 			return;
 		}
@@ -4853,9 +4668,9 @@ public final class Ledger
 		t.active = true;
 		for (Tx.L l : in)
 		{
-			for (Seg g : cut(l.src, l.from, l.to))
+			for (Seg g : lots.cut(l.src, l.from, l.to))
 			{
-				unindex(g);
+				lots.unindex(g);
 				g.owner = t;
 				g.reservedBy = null;
 			}
@@ -4863,14 +4678,14 @@ public final class Ledger
 		}
 		for (Tx.L l : out)
 		{
-			for (Seg g : cut(l.src, l.from, l.to))
+			for (Seg g : lots.cut(l.src, l.from, l.to))
 			{
 				g.owner = t;
 			}
 			l.src.book.addTx(t);
 		}
-		active.put(t.id, t);
-		lastLegacy.add(t);
+		state.active.put(t.id, t);
+		state.lastLegacy.add(t);
 	}
 
 
@@ -4913,8 +4728,8 @@ public final class Ledger
 				continue;
 			}
 			group.sort(Comparator.comparingLong(DerivedState.OpenLot::getFrom));
-			String account = accountId(f.getAccount());
-			Book b = bookRaw(scopeOf(account), f.getItemId());
+			String account = state.accountId(f.getAccount());
+			Book b = state.bookRaw(state.scopeOf(account), f.getItemId());
 			b.hydrated = false;
 			Stubs.Row row = new Stubs.Row(f.getRef(), account, f.getSourceQty(), f.getSourceTotal(), f.getOrderTime(),
 				f.getTieCreatedAt());
@@ -5009,7 +4824,7 @@ public final class Ledger
 		stubExtra.clear();
 		List<Book> bs = new ArrayList<>();
 		int n = 0;
-		for (Book b : books.values())
+		for (Book b : state.books.values())
 		{
 			if (b.stubs != null)
 			{
@@ -5051,7 +4866,7 @@ public final class Ledger
 			buildStubIndex();
 		}
 		Book x = stubExtra.get(ref);
-		if (x != null && x.stubs != null && books.get(x.key()) == x)
+		if (x != null && x.stubs != null && state.books.get(x.key()) == x)
 		{
 			return x;
 		}
@@ -5088,13 +4903,13 @@ public final class Ledger
 	/** Whether a source with this ref is loaded (as an object or a compact stub). Never hydrates. */
 	private boolean hasSrc(String ref)
 	{
-		return srcs.containsKey(ref) || stubBook(ref) != null;
+		return state.srcs.containsKey(ref) || stubBook(ref) != null;
 	}
 
 	/** The source with this ref, turning its book's compact stubs into sources first if it's one of them. */
 	private Src src(String ref)
 	{
-		Src s = srcs.get(ref);
+		Src s = state.srcs.get(ref);
 		if (s != null || ref == null || stubRows == 0)
 		{
 			return s;
@@ -5105,7 +4920,7 @@ public final class Ledger
 			return null;
 		}
 		hydrate(b);
-		return srcs.get(ref);
+		return state.srcs.get(ref);
 	}
 
 	/** Turns a book's compact stubs into sources (exactly what seeding them as objects makes). */
@@ -5150,7 +4965,7 @@ public final class Ledger
 		{
 			return;
 		}
-		for (Book b : new ArrayList<>(books.values()))
+		for (Book b : new ArrayList<>(state.books.values()))
 		{
 			hydrate(b);
 		}
@@ -5163,29 +4978,19 @@ public final class Ledger
 		String id = Refs.id(ref);
 		int seq = fill ? Refs.seq(ref) : 0;
 		OKey key = new OKey(orderTime, inflow ? OKey.INFLOW : OKey.OUTFLOW, tieCreated, id, seq);
-		return new Src(ref, id, fill, accountId(account), item, inflow, qty, total, tax, key, orderTime, 0, null,
+		return new Src(ref, id, fill, state.accountId(account), item, inflow, qty, total, tax, key, orderTime, 0, null,
 			fill ? null : MovementKind.OTHER, null);
-	}
-
-	private String accountId(String account)
-	{
-		if (account == null)
-		{
-			return null;
-		}
-		String known = accountIds.putIfAbsent(account, account);
-		return known != null ? known : account;
 	}
 
 	private void placeStub(Src s, Book b)
 	{
-		srcs.put(s.ref, s);
+		state.srcs.put(s.ref, s);
 		b.hydrated = false;
 		s.book = b;
 		b.srcs.add(s);
 		for (Seg g : s.segs)
 		{
-			index(g);
+			lots.index(g);
 		}
 	}
 
@@ -5200,7 +5005,7 @@ public final class Ledger
 			Seg all = new Seg(sale, 0, qty, null, orderTime);
 			all.owner = EXTERNAL;
 			sale.segs.add(all);
-			placeStub(sale, book(scopeOf(sale.account), item));
+			placeStub(sale, book(state.scopeOf(sale.account), item));
 		}
 		com.flippingutilities.v2.model.Leg out = x.getOutputs().get(0);
 		Tx t = new Tx();
@@ -5228,14 +5033,14 @@ public final class Ledger
 			g.owner = t;
 		}
 		t.active = true;
-		active.put(t.id, t);
+		state.active.put(t.id, t);
 		sale.book.addTx(t);
 	}
 
 	/** Book watermarks restored from derived state (late-data detection without the old outflows loaded). */
 	void seedBook(String scope, int item, OKey lastOutflow, OKey lateFrom, Collection<String> anchors)
 	{
-		Book b = bookRaw(scope, item);
+		Book b = state.bookRaw(scope, item);
 		b.hydrated = false;
 		b.floor = OKey.max(b.floor, lastOutflow);
 		b.lastOutflow = OKey.max(b.lastOutflow, lastOutflow);
@@ -5248,7 +5053,7 @@ public final class Ledger
 
 	void seedMerchProgress(String policyId, long units)
 	{
-		merchProgress.put(policyId, units);
+		state.merchProgress.put(policyId, units);
 	}
 
 	/** Loads a choice (or account/group/trade) without recalculating anything: its effects are already journaled. */
@@ -5261,18 +5066,18 @@ public final class Ledger
 		else if (r instanceof PolicyRecord)
 		{
 			PolicyRecord p = (PolicyRecord) r;
-			policies.remove(p.getId());
+			state.policies.remove(p.getId());
 			if (!p.isDeleted())
 			{
-				policies.put(p.getId(), p);
+				state.policies.put(p.getId(), p);
 			}
 		}
 		else if (r instanceof AccountRecord)
 		{
-			AccountRecord old = accounts.get(((AccountRecord) r).getId());
+			AccountRecord old = state.accounts.get(((AccountRecord) r).getId());
 			if (!stale((AccountRecord) r, old))
 			{
-				accounts.put(((AccountRecord) r).getId(), withFreeze((AccountRecord) r, old));
+				state.accounts.put(((AccountRecord) r).getId(), withFreeze((AccountRecord) r, old));
 			}
 		}
 		else if (r instanceof GroupRecord)
@@ -5280,28 +5085,28 @@ public final class Ledger
 			GroupRecord g = (GroupRecord) r;
 			if (g.isDeleted())
 			{
-				groups.remove(g.getId());
+				state.groups.remove(g.getId());
 			}
 			else
 			{
-				groups.put(g.getId(), g);
+				state.groups.put(g.getId(), g);
 			}
-			scopeOfAccount.clear();
-			for (GroupRecord x : groups.values())
+			state.scopeOfAccount.clear();
+			for (GroupRecord x : state.groups.values())
 			{
 				for (String m : x.getMembers())
 				{
-					scopeOfAccount.putIfAbsent(m, "g:" + x.getId());
+					state.scopeOfAccount.putIfAbsent(m, "g:" + x.getId());
 				}
 			}
 		}
 		else if (r instanceof TradeRecord)
 		{
-			trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
+			state.trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
 		}
 		else if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE)
 		{
-			movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
+			state.movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
 		}
 	}
 
@@ -5323,20 +5128,20 @@ public final class Ledger
 			{
 				return false;
 			}
-			TradeRecord t = trades.get(f.getTradeId());
+			TradeRecord t = state.trades.get(f.getTradeId());
 			if (t != null && (t.isExcluded() || t.isDeleted()))
 			{
 				return false;
 			}
 			long created = t != null ? t.getCreatedAt() : f.getAtMin();
 			OKey key = new OKey(f.orderTime(), f.isBuy() ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
-			Book b = books.get(Book.key(scopeOf(f.getAccount()), f.getItemId()));
+			Book b = state.books.get(Book.key(state.scopeOf(f.getAccount()), f.getItemId()));
 			return b != null && key.compareTo(b.lastOutflow) <= 0;
 		}
 		if (r instanceof TradeRecord)
 		{
 			TradeRecord t = (TradeRecord) r;
-			TradeRecord old = trades.get(t.getId());
+			TradeRecord old = state.trades.get(t.getId());
 			if (old == null)
 			{
 				return t.isExcluded() || t.isDeleted() || t.getPool() != null;
@@ -5350,12 +5155,12 @@ public final class Ledger
 			{
 				return false;
 			}
-			if (movements.containsKey(m.getId()) || m.isDeleted())
+			if (state.movements.containsKey(m.getId()) || m.isDeleted())
 			{
 				return true;
 			}
 			OKey key = new OKey(m.getAt(), m.isInflow() ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
-			Book b = books.get(Book.key(scopeOf(m.getAccount()), m.getItemId()));
+			Book b = state.books.get(Book.key(state.scopeOf(m.getAccount()), m.getItemId()));
 			return b != null && key.compareTo(b.lastOutflow) <= 0;
 		}
 		return true;
@@ -5385,8 +5190,8 @@ public final class Ledger
 		{
 			byContent.computeIfAbsent(content(x), k -> new ArrayList<>()).add(x);
 		}
-		List<Tx> mine = new ArrayList<>(active.values());
-		active.clear();
+		List<Tx> mine = new ArrayList<>(state.active.values());
+		state.active.clear();
 		List<Tx> rest = new ArrayList<>();
 		for (Tx t : mine)
 		{
@@ -5424,7 +5229,7 @@ public final class Ledger
 		}
 		for (Tx t : mine)
 		{
-			active.put(t.id, t);
+			state.active.put(t.id, t);
 		}
 		for (List<TransactionRecord> left : bySig.values())
 		{
@@ -5474,7 +5279,7 @@ public final class Ledger
 		List<DerivedState.OpenLot> out = new ArrayList<>();
 		if (stubRows > 0)
 		{
-			for (Book b : books.values())
+			for (Book b : state.books.values())
 			{
 				Stubs st = b.stubs;
 				if (st == null || (bookKeys != null && !bookKeys.contains(b.key())))
@@ -5497,7 +5302,7 @@ public final class Ledger
 				}
 			}
 		}
-		for (Src s : srcs.values())
+		for (Src s : state.srcs.values())
 		{
 			if (!s.inflow || !s.usable || (bookKeys != null && !bookKeys.contains(s.book.key())))
 			{
@@ -5528,7 +5333,7 @@ public final class Ledger
 	List<ShortState> exportShorts(Set<String> bookKeys)
 	{
 		List<ShortState> out = new ArrayList<>();
-		for (Tx t : active.values())
+		for (Tx t : state.active.values())
 		{
 			if (t.isOpen())
 			{
@@ -5574,7 +5379,7 @@ public final class Ledger
 	List<Book> exportBooks(Set<String> bookKeys)
 	{
 		List<Book> out = new ArrayList<>();
-		for (Book b : books.values())
+		for (Book b : state.books.values())
 		{
 			if ((bookKeys == null || bookKeys.contains(b.key())) && (b.lastOutflow != OKey.MIN || b.lateFrom != null))
 			{
@@ -5586,7 +5391,7 @@ public final class Ledger
 
 	Map<String, Long> merchProgress()
 	{
-		return merchProgress;
+		return state.merchProgress;
 	}
 
 	/** Drops every source, transaction and watermark of the given books (before re-seeding them). */
@@ -5594,7 +5399,7 @@ public final class Ledger
 	{
 		for (String k : bookKeys)
 		{
-			Book b = books.remove(k);
+			Book b = state.books.remove(k);
 			if (b == null)
 			{
 				continue;
@@ -5609,7 +5414,7 @@ public final class Ledger
 			{
 				if (t.id != null)
 				{
-					active.remove(t.id);
+					state.active.remove(t.id);
 				}
 				t.active = false;
 				for (Tx.L l : legs(t))
@@ -5619,7 +5424,7 @@ public final class Ledger
 			}
 			for (Src s : b.srcs)
 			{
-				srcs.remove(s.ref);
+				state.srcs.remove(s.ref);
 				for (Seg g : s.segs)
 				{
 					g.indexed = false;
@@ -5629,34 +5434,29 @@ public final class Ledger
 	}
 
 	// ------------------------------------------------------------------ per-command results for the engine
-
-	private final List<Tx> lastAdded = new ArrayList<>();
-	private final List<Tx> lastRemoved = new ArrayList<>();
-	private final List<Src> lastNewOutflows = new ArrayList<>();
-
 	/** Transactions the last command wrote (new ids only). */
 	List<Tx> lastAdded()
 	{
-		return lastAdded;
+		return state.lastAdded;
 	}
 
 	/** Transactions the last command voided. */
 	List<Tx> lastRemoved()
 	{
-		return lastRemoved;
+		return state.lastRemoved;
 	}
 
 	/** Outflow sources the last command registered. */
 	List<Src> lastNewOutflows()
 	{
-		return lastNewOutflows;
+		return state.lastNewOutflows;
 	}
 
 	// ================================================================== accessors for the engine
 
 	Map<String, Book> books()
 	{
-		return books;
+		return state.books;
 	}
 
 	Src source(String ref)
@@ -5667,47 +5467,47 @@ public final class Ledger
 	/** Sources as objects: compact stubs (open lots, never outflows) are not among them. */
 	Collection<Src> sources()
 	{
-		return srcs.values();
+		return state.srcs.values();
 	}
 
 	Tx activeTx(String id)
 	{
-		return active.get(id);
+		return state.active.get(id);
 	}
 
 	Collection<Tx> activeTxs()
 	{
-		return active.values();
+		return state.active.values();
 	}
 
 	Collection<DecisionRecord> decisions()
 	{
-		return decisions.values();
+		return state.decisions.values();
 	}
 
 	Collection<PolicyRecord> policies()
 	{
-		return policies.values();
+		return state.policies.values();
 	}
 
 	String scopeFor(String account)
 	{
-		return scopeOf(account);
+		return state.scopeOf(account);
 	}
 
 	Map<String, TradeRecord> trades()
 	{
-		return trades;
+		return state.trades;
 	}
 
 	Map<String, GroupRecord> groups()
 	{
-		return groups;
+		return state.groups;
 	}
 
 	Map<String, AccountRecord> accounts()
 	{
-		return accounts;
+		return state.accounts;
 	}
 
 }
