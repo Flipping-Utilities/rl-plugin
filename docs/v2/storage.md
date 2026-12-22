@@ -195,6 +195,10 @@ A folder with offers in its inbox that were never journaled always stays.
   `closedAt` fall in, its voids and unreadable lines (`settled` in `index.json`). `loadSettling` skips sealed months
   that can't hold a transaction closed in the partial range (no void, no unreadable line). An index saved without the
   stats is always read. A month's header line doesn't count as unreadable.
+- **Lines decode without a JSON tree** (`FastLines`): trades, fills, transactions and decisions exactly as the codec
+  writes them are read straight from the text, about 5x faster. Anything else (an escape, an unknown key, damage) goes to
+  the general decoder, so a line never means something else. `FastLinesTest` compares both on every fixture, on random
+  and on damaged records, and fails when a field is added to one of these records but not to `FastLines`.
 - **The account store's `ItemResolver` is bounded** (64k entries). Lines carry their items (`@i`). The resolver only
   places old lines that don't; past the bound it forgets and those lines go to item 0, which every item read includes.
 

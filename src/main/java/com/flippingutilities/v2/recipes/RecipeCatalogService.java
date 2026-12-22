@@ -11,6 +11,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
+import java.io.FilterReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
@@ -111,7 +112,7 @@ public class RecipeCatalogService
 			{
 				throw new IllegalStateException("missing " + RESOURCE);
 			}
-			return RecipeCatalog.parse(gson, readAll(new InputStreamReader(in, StandardCharsets.UTF_8)));
+			return RecipeCatalog.parse(gson, new InputStreamReader(in, StandardCharsets.UTF_8));
 		}
 		catch (IOException | RecipeCatalog.CatalogException e)
 		{
@@ -326,7 +327,7 @@ public class RecipeCatalogService
 		}
 		try (Reader r = f.openReader())
 		{
-			RecipeCatalog c = RecipeCatalog.parse(gson, readAll(r, MAX_BYTES));
+			RecipeCatalog c = RecipeCatalog.parse(gson, limited(r));
 			return c.getVersion() >= bundled.getVersion() ? c : null;
 		}
 		catch (IOException | RecipeCatalog.CatalogException | RuntimeException e)
@@ -371,9 +372,25 @@ public class RecipeCatalogService
 		tmp.moveTo(dir.joinSegment(name), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 	}
 
-	private static String readAll(Reader r) throws IOException
+	/** Fails when more than {@link #MAX_BYTES} characters are read. */
+	private static Reader limited(Reader r)
 	{
-		return readAll(r, Long.MAX_VALUE);
+		return new FilterReader(r)
+		{
+			private long read;
+
+			@Override
+			public int read(char[] buf, int off, int len) throws IOException
+			{
+				int n = super.read(buf, off, len);
+				read += Math.max(0, n);
+				if (read > MAX_BYTES)
+				{
+					throw new IOException("recipe catalog too large");
+				}
+				return n;
+			}
+		};
 	}
 
 	private static String readAll(Reader r, long maxChars) throws IOException

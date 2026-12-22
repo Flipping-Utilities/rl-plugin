@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage;
 
+import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
@@ -254,8 +255,19 @@ final class JournalReader
 		}
 	}
 
-	void loadSettling(YearMonth from, YearMonth to, long closedFromMs, long closedBeforeMs, AccountStore.Sink sink)
-		throws IOException
+	private static boolean maySettle(MonthIndex idx, List<TimeSpan> closedIn)
+	{
+		for (TimeSpan s : closedIn)
+		{
+			if (idx.maySettle(s.getFromMs(), s.getToMs()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void loadSettling(YearMonth from, YearMonth to, List<TimeSpan> closedIn, AccountStore.Sink sink) throws IOException
 	{
 		caches.followIndex();
 		MonthListing listing = caches.listing();
@@ -266,7 +278,7 @@ final class JournalReader
 				continue;
 			}
 			MonthIndex idx = caches.index().get(m);
-			if (idx != null && listing.isSealed(m) && !listing.hasPlain(m) && !idx.maySettle(closedFromMs, closedBeforeMs))
+			if (idx != null && listing.isSealed(m) && !listing.hasPlain(m) && !maySettle(idx, closedIn))
 			{
 				continue;
 			}

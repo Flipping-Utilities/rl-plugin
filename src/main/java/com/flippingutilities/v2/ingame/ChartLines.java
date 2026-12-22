@@ -10,11 +10,13 @@ import java.awt.Color;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 /**
  * What the offer screen's price chart adds from the live snapshot: your average cost and break-even as lines (your
- * offer line is the chart's own), and your recent fills as dots. Built once per snapshot and item, so the chart's
- * render just reads it.
+ * offer line is the chart's own), and your recent fills as dots. {@link #source} builds them once per position, so
+ * the chart's render just reads them.
  */
 @Value
 public class ChartLines
@@ -26,9 +28,35 @@ public class ChartLines
 	List<TimeSeriesChart.ReferenceLine> lines;
 	List<TimeSeriesChart.FillDot> dots;
 
+	/** The lines of the item asked for, built again only when its position changed. For one thread. */
+	public static IntFunction<ChartLines> source(Supplier<LiveSnapshot> snapshots)
+	{
+		return new IntFunction<ChartLines>()
+		{
+			private Position position;
+			private ChartLines lines = NONE;
+
+			@Override
+			public ChartLines apply(int itemId)
+			{
+				Position p = snapshots.get().position(itemId);
+				if (p != position)
+				{
+					lines = of(p);
+					position = p;
+				}
+				return lines;
+			}
+		};
+	}
+
 	public static ChartLines of(LiveSnapshot snap, int itemId)
 	{
-		Position p = snap.position(itemId);
+		return of(snap.position(itemId));
+	}
+
+	private static ChartLines of(Position p)
+	{
 		if (p == null)
 		{
 			return NONE;

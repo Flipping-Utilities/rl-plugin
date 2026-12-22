@@ -769,23 +769,37 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
-	/** Totals of {@code [fromMs, toMs)} for the given accounts (null = all), from saved transactions only. */
 	/** Upper bound for period totals (2200-01-01): later {@code toMs} values mean "all time". */
 	public static final long MAX_TOTALS_MS = 7_258_118_400_000L;
 
+	/** Totals of {@code [fromMs, toMs)} for the given accounts (null = all), from saved transactions only. */
 	public CompletableFuture<PeriodTotals> totals(long fromMs, long toMs, Set<String> accts)
 	{
+		return totals(Collections.singletonList(new TimeSpan(fromMs, toMs)), accts).thenApply(t -> t.get(0));
+	}
+
+	/**
+	 * The totals of several spans, in their order, as of one moment: old months cut by any of them are read from disk
+	 * once for all (a range and the bars of its chart).
+	 */
+	public CompletableFuture<List<PeriodTotals>> totals(List<TimeSpan> spans, Set<String> accts)
+	{
 		// "all time" callers pass Long.MAX_VALUE: clamp to a date the month math can hold (year 2200)
-		long from = Math.max(0, fromMs), to = Math.min(toMs, MAX_TOTALS_MS);
+		List<TimeSpan> clamped = new ArrayList<>(spans.size());
+		for (TimeSpan s : spans)
+		{
+			long from = Math.max(0, s.getFromMs());
+			clamped.add(new TimeSpan(from, Math.max(from, Math.min(s.getToMs(), MAX_TOTALS_MS))));
+		}
 		return run(() -> {
 			if (state.settle != null && !state.inSettle)
 			{
 				// an account being settled is left out until it is whole (its index is being rebuilt)
 				Set<String> use = new TreeSet<>(accts == null ? state.accounts : accts);
 				use.removeAll(state.settling);
-				return reports.doTotals(from, Math.max(from, to), use);
+				return reports.totals(clamped, use);
 			}
-			return reports.doTotals(from, Math.max(from, to), accts);
+			return reports.totals(clamped, accts);
 		});
 	}
 

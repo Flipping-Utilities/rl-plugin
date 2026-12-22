@@ -113,8 +113,11 @@ read now skips most of them:
 - `loadSettling` skips sealed months that can't hold a transaction closed in the range.
 - In the months it does read, trades, fills and movements aren't decoded.
 
-Keep past is still the slower case (5.6 s for a March 2024 range). Its legacy results are filed after their last fact,
-often months after the time they count at, so many months hold a March closedAt.
+The Profit tab asks for a range and every bar of its chart in **one** `totals(spans, accounts)` call, which reads each old
+month at most once. Before, each bar read the old months again: 24 days in March 2024 took 7.5 s in keep past (its legacy
+results are filed after their last fact, often months after the time they count at, so many months hold a March closedAt)
+and 1.4 s recalculated. It is now 0.28 s and 0.13 s. Nothing is kept between calls, so there is no cache to go stale when
+sync, a restore or a rebuild changes an old month (`PeriodReportsTest`).
 
 A month's header line used to count as unreadable. Every built month then looked like it might settle anything; that
 is fixed.

@@ -16,19 +16,10 @@ public class Icons {
     public static final ImageIcon OPEN_ICON;
     public static final ImageIcon CLOSE_ICON;
 
-    public static final ImageIcon RESET_ICON;
-    public static final ImageIcon RESET_HOVER_ICON;
-
     public static final ImageIcon DELETE_ICON;
 
     public static final ImageIcon SETTINGS_ICON;
     public static final ImageIcon SETTINGS_ICON_OFF;
-
-    public static final ImageIcon GNOME_CHILD;
-
-    public static final ImageIcon DELETE_BUTTON;
-
-    public static final ImageIcon HIGHLIGHT_DELETE_BUTTON;
 
     public static final ImageIcon STAR_ON_ICON;
     public static final ImageIcon STAR_HOVER_ICON;
@@ -43,23 +34,14 @@ public class Icons {
     public static final ImageIcon ARROW_LEFT_HOVER;
     public static final ImageIcon ARROW_RIGHT_HOVER;
 
-    public static final ImageIcon HEART_ICON;
-
     public static final ImageIcon TRASH_ICON;
     public static final ImageIcon TRASH_ICON_OFF;
 
     public static final ImageIcon DOWNLOAD_ICON;
     public static final ImageIcon DONWLOAD_ICON_OFF;
 
-    public static final ImageIcon GITHUB_ICON;
-    public static final ImageIcon GITHUB_ICON_ON;
-
-    public static final ImageIcon DISCORD_ICON;
     public static final ImageIcon DISCORD_ICON_ON;
     public static final ImageIcon DISCORD_CHEESE;
-
-    public static final ImageIcon TWITTER_ICON;
-    public static final ImageIcon TWITTER_ICON_ON;
 
     public static final ImageIcon PLUS_ICON;
     public static final ImageIcon PLUS_ICON_OFF;
@@ -74,9 +56,6 @@ public class Icons {
     public static final ImageIcon TEMPLATE;
     public static final ImageIcon TEMPLATE_HOVER;
 
-    public static final ImageIcon QUANTITY_EDITOR_PIC;
-    public static final ImageIcon PRICE_EDITOR_PIC;
-
     public static final ImageIcon SEARCH;
     public static final ImageIcon SEARCH_HOVER;
 
@@ -89,8 +68,6 @@ public class Icons {
     public static final ImageIcon TRASH_CAN_ON;
     public static final ImageIcon TRASH_CAN_OFF;
 
-    public static final ImageIcon QUESTION_MARK;
-
     public static final ImageIcon USER;
     public static final ImageIcon USER_HOVER;
     public static final ImageIcon USER_LOGGED_IN;
@@ -102,14 +79,11 @@ public class Icons {
     public static final ImageIcon FLASH;
 
     public static final ImageIcon RIGHT_ARROW_LARGE;
-    public static final ImageIcon LEFT_ARROW_LARGE;
 
     public static final ImageIcon SORT;
     public static final ImageIcon SORT_HOVER;
 
     public static final ImageIcon CONSTRUCTION;
-
-    public static final ImageIcon RECIPE_HELP;
 
     public static final ImageIcon MAGNIFYING_GLASS;
     public static final ImageIcon MAGNIFYING_GLASS_HOVER;
@@ -121,11 +95,6 @@ public class Icons {
         CLOSE_ICON = new ImageIcon(openIcon);
         OPEN_ICON = new ImageIcon(ImageUtil.rotateImage(openIcon, Math.toRadians(90)));
 
-        final BufferedImage resetIcon = ImageUtil
-                .loadImageResource(FlippingPlugin.class, "/reset.png");
-        RESET_ICON = new ImageIcon(resetIcon);
-        RESET_HOVER_ICON = new ImageIcon(ImageUtil.alphaOffset(resetIcon, 0.53f));
-
         final BufferedImage deleteIcon = ImageUtil
                 .loadImageResource(FlippingPlugin.class, "/delete_icon.png");
         DELETE_ICON = new ImageIcon(deleteIcon);
@@ -133,16 +102,6 @@ public class Icons {
         final BufferedImage settingsIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/settings_icon.png");
         SETTINGS_ICON = new ImageIcon(settingsIcon);
         SETTINGS_ICON_OFF = new ImageIcon(ImageUtil.alphaOffset(settingsIcon, 0.53f));
-
-        final BufferedImage accountIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/gnome.png");
-        GNOME_CHILD = new ImageIcon(accountIcon);
-
-        final BufferedImage deleteButton = ImageUtil.loadImageResource(FlippingPlugin.class, "/deleteButton.png");
-        DELETE_BUTTON = new ImageIcon(deleteButton);
-
-        final BufferedImage highlightDeleteButton = ImageUtil.loadImageResource(FlippingPlugin.class, "/highlightDeleteButton.png");
-        HIGHLIGHT_DELETE_BUTTON = new ImageIcon(highlightDeleteButton);
-
 
         final BufferedImage starOn = ImageUtil.loadImageResource(FlippingPlugin.class, "/star-gold.png");
         final BufferedImage starOff = ImageUtil.loadImageResource(FlippingPlugin.class, "/star_off_white.png");
@@ -166,9 +125,6 @@ public class Icons {
         ARROW_LEFT_HOVER = new ImageIcon(arrowLeft);
         ARROW_RIGHT_HOVER = new ImageIcon(arrowRight);
 
-        final BufferedImage heart = ImageUtil.loadImageResource(FlippingPlugin.class, "/heart.png");
-        HEART_ICON = new ImageIcon(heart);
-
         final BufferedImage trashIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/trash.png");
         TRASH_ICON = new ImageIcon(trashIcon);
         TRASH_ICON_OFF = new ImageIcon(ImageUtil.alphaOffset(trashIcon, 0.53f));
@@ -177,20 +133,8 @@ public class Icons {
         DOWNLOAD_ICON = new ImageIcon(downloadIcon);
         DONWLOAD_ICON_OFF = new ImageIcon(ImageUtil.alphaOffset(downloadIcon, 0.53f));
 
-        final BufferedImage githubIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/github-alch.png");
-        final BufferedImage githubIconOn = ImageUtil.loadImageResource(FlippingPlugin.class, "/githubon.png");
-        GITHUB_ICON = new ImageIcon(githubIcon);
-        GITHUB_ICON_ON = new ImageIcon(githubIconOn);
-
-        final BufferedImage twitterIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/twitter-alch.png");
-        final BufferedImage twitterIconOn = ImageUtil.loadImageResource(FlippingPlugin.class, "/twitteron.png");
-        TWITTER_ICON = new ImageIcon(twitterIcon);
-        TWITTER_ICON_ON = new ImageIcon(twitterIconOn);
-
-        final BufferedImage discordIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/discord-alch.png");
         final BufferedImage discordIconOn = ImageUtil.loadImageResource(FlippingPlugin.class, "/discordon.png");
         final BufferedImage discordCheese = ImageUtil.loadImageResource(FlippingPlugin.class, "/discord-cheese.png");
-        DISCORD_ICON = new ImageIcon(discordIcon);
         DISCORD_ICON_ON = new ImageIcon(discordIconOn);
         DISCORD_CHEESE = new ImageIcon(discordCheese);
 
@@ -214,12 +158,6 @@ public class Icons {
         final BufferedImage template = ImageUtil.loadImageResource(FlippingPlugin.class, "/template.png");
         TEMPLATE = new ImageIcon(template);
         TEMPLATE_HOVER = new ImageIcon(ImageUtil.alphaOffset(template, 0.53f));
-
-        final BufferedImage quantityEditorPic = ImageUtil.loadImageResource(FlippingPlugin.class, "/quantityeditorpic.png");
-        QUANTITY_EDITOR_PIC = new ImageIcon(quantityEditorPic);
-
-        final BufferedImage priceEditorPic = ImageUtil.loadImageResource(FlippingPlugin.class, "/priceeditorpic.png");
-        PRICE_EDITOR_PIC = new ImageIcon(priceEditorPic);
 
         final BufferedImage searchIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/search.png");
         SEARCH = new ImageIcon(searchIcon.getScaledInstance(12,12,Image.SCALE_SMOOTH));
@@ -249,9 +187,6 @@ public class Icons {
         TRASH_CAN_ON = new ImageIcon(trashCanIcon.getScaledInstance(10,10,Image.SCALE_SMOOTH));
         TRASH_CAN_OFF = new ImageIcon(ImageUtil.alphaOffset(trashCanIcon, 0.53f).getScaledInstance(10,10, Image.SCALE_SMOOTH));
 
-        final BufferedImage questionMark = ImageUtil.loadImageResource(FlippingPlugin.class, "/question-mark.png");
-        QUESTION_MARK = new ImageIcon(questionMark);
-
         final BufferedImage userIcon = ImageUtil.loadImageResource(FlippingPlugin.class, "/user-alch.png");
         final BufferedImage userIconCheese = ImageUtil.loadImageResource(FlippingPlugin.class, "/user-cheese.png");
         final BufferedImage userIconLoggedIn = ImageUtil.loadImageResource(FlippingPlugin.class, "/user-loggedin.png");
@@ -271,20 +206,12 @@ public class Icons {
         final BufferedImage rightArrowLarge = ImageUtil.loadImageResource(FlippingPlugin.class, "/right-arrow-large.png");
         RIGHT_ARROW_LARGE = new ImageIcon(rightArrowLarge);
 
-        final BufferedImage leftArrowLarge = ImageUtil.loadImageResource(FlippingPlugin.class, "/left-arrow-large.png");
-        LEFT_ARROW_LARGE = new ImageIcon(leftArrowLarge);
-
         final BufferedImage sort = ImageUtil.loadImageResource(FlippingPlugin.class, "/sort.png");
         SORT = new ImageIcon(ImageUtil.alphaOffset(sort, 0.53f));
-
-        final BufferedImage sortHover = ImageUtil.loadImageResource(FlippingPlugin.class, "/sort.png");
         SORT_HOVER = new ImageIcon(sort);
 
         final BufferedImage construction = ImageUtil.loadImageResource(FlippingPlugin.class, "/construction.png");
         CONSTRUCTION = new ImageIcon(construction);
-
-        final BufferedImage recipeHelp = ImageUtil.loadImageResource(FlippingPlugin.class, "/recipehelp.png");
-        RECIPE_HELP = new ImageIcon(recipeHelp);
 
         final BufferedImage magnifyingGlass = ImageUtil.loadImageResource(FlippingPlugin.class, "/magnifying-glass.png");
         MAGNIFYING_GLASS = new ImageIcon(magnifyingGlass);

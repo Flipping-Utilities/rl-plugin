@@ -19,8 +19,11 @@ import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.Shape;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 @Slf4j
 public final class TimeSeriesChart implements LayoutableRenderableEntity {
@@ -53,6 +56,8 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     private static final Color NO_DATA_LABEL_PLATE = new Color(0x1a, 0x1a, 0x1a);
 
     private final ChartConfig config;
+    /** The current time in ms (tests set it). */
+    private final LongSupplier clock;
     private final TickIntervalCalculator tickCalculator;
     private final BasicStroke gridStroke;
     private final BasicStroke gridSolidStroke;
@@ -211,7 +216,27 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         }
     }
 
+    /** Everything the chart's picture depends on besides the time, the hover state and the chart's own (final) config. */
+    @lombok.Value
+    private static class Shown {
+        Visible view;
+        Timestep timestep;
+        long rangeSeconds;
+        long offerPrice;
+        boolean fitToData;
+        List<ReferenceLine> lines;
+        List<FillDot> dots;
+        /** What is behind the chart, and where the chart is on it. */
+        Object panel;
+        Rectangle place;
+    }
+
     public TimeSeriesChart(ChartConfig config) {
+        this(config, System::currentTimeMillis);
+    }
+
+    TimeSeriesChart(ChartConfig config, LongSupplier clock) {
+        this.clock = clock;
         this.config = config;
         this.tickCalculator = new TickIntervalCalculator();
         this.mutableWidth = config.getWidth();
@@ -259,38 +284,96 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             return new Dimension();
         }
 
+        long now = nowSeconds();
         setupRenderingHints(g2d);
-
-        List<TimeseriesPoint> filteredData = view.points;
-
-        PriceRange priceRange = calculatePriceRange(view);
-
-        ChartBounds bounds = calculateChartBounds();
-
-        priceRange = adjustPriceRange(priceRange);
-
-        drawGrid(g2d, bounds, priceRange);
-        if (config.isVolumeBars()) {
-            drawVolumeBars(g2d, volumeBounds(), filteredData);
-        }
-        drawDataSeries(g2d, bounds, priceRange, filteredData);
-        if (config.isMarkNoData()) {
-            drawNoData(g2d, bounds, filteredData);
-        }
-        drawFillDots(g2d, bounds, priceRange, filteredData);
-        drawOfferLine(g2d, bounds, priceRange);
-        drawReferenceLines(g2d, bounds, priceRange);
-        drawTimeLabels(g2d, bounds);
-        drawHoverLine(g2d, bounds, filteredData);
-        drawHorizontalPriceLine(g2d, bounds, priceRange);
+        drawPicture(g2d, view, now);
+        drawHover(g2d, view, now);
 
         dimension.setSize(mutableWidth, mutableHeight);
         return dimension;
     }
 
+    /**
+     * {@link #render} for a chart drawn every frame: the chart and the panel behind it are kept as one image and only the
+     * hover lines are drawn live. The image is drawn again when anything it shows changes, and as time passes: once a
+     * minute, or sooner when a pixel stands for less time than that.
+     *
+     * @param panelBounds where the panel is; it holds the whole chart
+     * @param panel       what {@code paintPanel} draws, compared by value
+     */
+    Dimension renderCached(Graphics2D g2d, ChartLayer layer, Rectangle panelBounds, Object panel, Consumer<Graphics2D> paintPanel) {
+        Visible view = visible();
+        if (view == null || !view.hasData()) {
+            layer.draw(g2d, panelBounds, panel, 0, 1, paintPanel);
+            return new Dimension();
+        }
+
+        long now = nowSeconds();
+        Rectangle box = new Rectangle(position.x, position.y, mutableWidth, mutableHeight);
+        // read before drawing: a setting changed meanwhile (mouse clicks, on the AWT thread) differs at the next frame
+        Shown shown = new Shown(view, timestep, maxTimeRangeSeconds, offerPrice, fitToData, referenceLines, fillDots, panel,
+                new Rectangle(box.x - panelBounds.x, box.y - panelBounds.y, box.width, box.height));
+        long maxAge = Math.max(1, Math.min(60, maxTimeRangeSeconds / Math.max(1, mutableWidth)));
+        long drawnAt = layer.draw(g2d, panelBounds, shown, now, maxAge, g -> {
+            paintPanel.accept(g);
+            Shape clip = g.getClip();
+            g.clip(box);
+            setupRenderingHints(g);
+            drawPicture(g, view, now);
+            g.setClip(clip);
+        });
+
+        Shape clip = g2d.getClip();
+        g2d.clip(box);
+        Object antialiasing = g2d.getRenderingHint(RenderingHints.KEY_ANTIALIASING);
+        Object textAntialiasing = g2d.getRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING);
+        setupRenderingHints(g2d);
+        // the hover line sits on the picture's points, so it uses the picture's time
+        drawHover(g2d, view, drawnAt);
+        g2d.setClip(clip);
+        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, antialiasing);
+        g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, textAntialiasing);
+
+        dimension.setSize(mutableWidth, mutableHeight);
+        return dimension;
+    }
+
+    /** Everything but the hover lines. */
+    private void drawPicture(Graphics2D g2d, Visible view, long now) {
+        List<TimeseriesPoint> filteredData = view.points;
+        ChartBounds bounds = calculateChartBounds();
+        PriceRange priceRange = adjustPriceRange(calculatePriceRange(view));
+
+        drawGrid(g2d, bounds, priceRange);
+        if (config.isVolumeBars()) {
+            drawVolumeBars(g2d, volumeBounds(), filteredData, now);
+        }
+        drawDataSeries(g2d, bounds, priceRange, filteredData, now);
+        if (config.isMarkNoData()) {
+            drawNoData(g2d, bounds, filteredData, now);
+        }
+        drawFillDots(g2d, bounds, priceRange, now);
+        drawOfferLine(g2d, bounds, priceRange);
+        drawReferenceLines(g2d, bounds, priceRange);
+        drawTimeLabels(g2d, bounds, now);
+    }
+
+    private void drawHover(Graphics2D g2d, Visible view, long now) {
+        if (hoveredPoint == null && hoveredPriceY == null) {
+            return;
+        }
+        ChartBounds bounds = calculateChartBounds();
+        drawHoverLine(g2d, bounds, now);
+        drawHorizontalPriceLine(g2d, bounds, adjustPriceRange(calculatePriceRange(view)));
+    }
+
     private void setupRenderingHints(Graphics2D g2d) {
         g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+    }
+
+    private long nowSeconds() {
+        return clock.getAsLong() / 1000;
     }
 
     public List<TimeseriesPoint> filterAndSortData(List<TimeseriesPoint> dataPoints) {
@@ -396,11 +479,11 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
      * (bottom) and insta-buy volume (top), scaled linearly to the busiest bucket, whose value is
      * the band's only axis label.
      */
-    private void drawVolumeBars(Graphics2D g2d, ChartBounds band, List<TimeseriesPoint> data) {
+    private void drawVolumeBars(Graphics2D g2d, ChartBounds band, List<TimeseriesPoint> data, long now) {
         if (data.isEmpty() || band.width <= 0) {
             return;
         }
-        TimeRange timeRange = calculateTimeRange(data);
+        TimeRange timeRange = calculateTimeRange(now);
         int buckets = Math.max(1, band.width / Math.max(1, config.getVolumeBarPitch()));
         long[] buy = new long[buckets];
         long[] sell = new long[buckets];
@@ -468,11 +551,11 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
      * Hatches the parts of the time axis that have no price data (the series starts late or stops early) and says
      * so, instead of leaving them blank as if prices were flat or missing by accident.
      */
-    private void drawNoData(Graphics2D g2d, ChartBounds bounds, List<TimeseriesPoint> data) {
+    private void drawNoData(Graphics2D g2d, ChartBounds bounds, List<TimeseriesPoint> data, long now) {
         if (data.isEmpty() || timestep == null) {
             return;
         }
-        TimeRange timeRange = calculateTimeRange(data);
+        TimeRange timeRange = calculateTimeRange(now);
         if (timeRange.range <= 0) {
             return;
         }
@@ -528,11 +611,10 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         }
     }
 
-    private TimeRange calculateTimeRange(List<TimeseriesPoint> filteredData) {
+    private TimeRange calculateTimeRange(long currentTime) {
         // Always use the full range anchored to current time
         // This ensures the x-axis spans the selected duration (e.g., 24h for 1d)
         // and data points are positioned correctly within that range
-        long currentTime = System.currentTimeMillis() / 1000;
         long start = currentTime - maxTimeRangeSeconds;
         long range = maxTimeRangeSeconds;
 
@@ -604,12 +686,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     }
 
     private void drawDataSeries(Graphics2D g2d, ChartBounds bounds,
-            PriceRange priceRange, List<TimeseriesPoint> filteredData) {
+            PriceRange priceRange, List<TimeseriesPoint> filteredData, long now) {
         if (filteredData.isEmpty()) {
             return;
         }
 
-        TimeRange timeRange = calculateTimeRange(filteredData);
+        TimeRange timeRange = calculateTimeRange(now);
 
         int dataSize = filteredData.size();
         int[] highX = new int[dataSize];
@@ -737,15 +819,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     /**
      * Draws a vertical line at the hovered data point position.
      */
-    private void drawHoverLine(Graphics2D g2d, ChartBounds bounds, List<TimeseriesPoint> filteredData) {
+    private void drawHoverLine(Graphics2D g2d, ChartBounds bounds, long now) {
         if (hoveredPoint == null) {
             return;
         }
-        if (filteredData.isEmpty()) {
-            return;
-        }
 
-        TimeRange timeRange = calculateTimeRange(filteredData);
+        TimeRange timeRange = calculateTimeRange(now);
         long timeOffset = hoveredPoint.getTimestamp() - timeRange.start;
         float timePercent = timeRange.range > 0 ? (float) timeOffset / timeRange.range : 0.5f;
         int lineX = bounds.x + (int) (timePercent * bounds.width);
@@ -766,13 +845,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         this.hoveredPoint = point;
     }
 
-    private void drawTimeLabels(Graphics2D g2d, ChartBounds bounds) {
+    private void drawTimeLabels(Graphics2D g2d, ChartBounds bounds, long currentTimeSeconds) {
         g2d.setColor(config.getLabelColor());
         g2d.setFont(config.getLabelFont());
         FontMetrics fm = g2d.getFontMetrics();
 
         int bottomY = position.y + mutableHeight - LABEL_PADDING;
-        long currentTimeSeconds = System.currentTimeMillis() / 1000;
         if (timestep == Timestep.FIVE_MINUTES) {
             drawRoundHourLabels(g2d, bounds, fm, bottomY, currentTimeSeconds);
             return;
@@ -858,7 +936,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     }
 
     private long earliestVisibleTimestamp() {
-        return System.currentTimeMillis() / 1000 - maxTimeRangeSeconds;
+        return nowSeconds() - maxTimeRangeSeconds;
     }
 
     @Override
@@ -899,7 +977,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         }
 
         ChartBounds bounds = calculateChartBounds();
-        TimeRange timeRange = calculateTimeRange(dataPoints);
+        TimeRange timeRange = calculateTimeRange(nowSeconds());
 
         // Find closest data point to mouse X position
         TimeseriesPoint closest = null;
@@ -1063,11 +1141,11 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         }
     }
 
-    private void drawFillDots(Graphics2D g2d, ChartBounds bounds, PriceRange priceRange, List<TimeseriesPoint> filteredData) {
+    private void drawFillDots(Graphics2D g2d, ChartBounds bounds, PriceRange priceRange, long now) {
         if (fillDots.isEmpty()) {
             return;
         }
-        TimeRange timeRange = calculateTimeRange(filteredData);
+        TimeRange timeRange = calculateTimeRange(now);
         for (FillDot dot : fillDots) {
             long offset = dot.getTimeSeconds() - timeRange.start;
             if (offset < 0 || offset > timeRange.range || dot.getPrice() > priceRange.max || dot.getPrice() < priceRange.min) {

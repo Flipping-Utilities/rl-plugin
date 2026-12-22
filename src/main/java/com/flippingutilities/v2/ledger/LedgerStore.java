@@ -89,11 +89,11 @@ public interface LedgerStore
 
 	/**
 	 * Period totals of partial months: every transaction and void line of the arrival months {@code [from, to]} that
-	 * may concern a transaction closed in {@code [closedFromMs, closedBeforeMs)}, in position order. Stores may skip
-	 * months that hold no such transaction and no void; the default delivers every line of those months.
+	 * may concern a transaction closed in one of the spans, each once, in position order. Stores may skip months that
+	 * hold no such transaction and no void; the default delivers every line of those months.
 	 */
-	default void loadSettling(String account, YearMonth from, YearMonth to, long closedFromMs, long closedBeforeMs,
-		RecordSink sink) throws IOException
+	default void loadSettling(String account, YearMonth from, YearMonth to, List<TimeSpan> closedIn, RecordSink sink)
+		throws IOException
 	{
 		loadMonths(account, from, to, sink);
 	}

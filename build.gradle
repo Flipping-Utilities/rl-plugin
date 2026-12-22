@@ -149,6 +149,13 @@ tasks.register('renderSidebar', JavaExec) {
     args project.findProperty('out') ?: "docs/v2/renders/w5"
 }
 
+// The Trade tab and the sidebar shell in every state, at 2x: ./gradlew renderTrade [-Pout=dir] [-Ponly=01-working,03-busy]
+tasks.register('renderTrade', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.TradeTabRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
+
 tasks.register('renderMigration', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.MigrationWizardRenders'

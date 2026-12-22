@@ -65,6 +65,7 @@ Use JDK 11 (`JAVA_HOME` or a local, ignored `gradle.properties` with `org.gradle
 | `./gradlew slowTest -Dv2.corpus=<dir>` | Also the corpus tests (real v1 files; never committed) |
 | `./gradlew test --tests '*TenClientsTest' -Dv2.tenClients.seed=N` | Replay a random multi-client run (`v2.mixed.seed` for `MixedClientsTest`) |
 | `./gradlew runPlugin -PrlHome=<tmp>` | Development client on a throwaway profile |
+| `./gradlew renderTrade -Pout=<dir> [-Ponly=01-working]` | The Trade tab and sidebar header in every state (stress data, logged out, loading, toast, focus...) at real heights, 2x |
 | `./gradlew renderSidebar` / `renderItemView` / `renderMigration` / `renderUnresolved` | Render UI screens to PNG for review |
 | `./gradlew refreshRecipeCatalog` | Release step only: update the compiled-in recipe catalog |
 
@@ -81,7 +82,8 @@ Mark any new test that takes over ~5 s, or measures wall-clock time or heap, wit
 
 ## Invariants that are easy to break
 
-- A field added to a record in `v2/model` must be added to `RecordCodec`'s encoder **and** decoder.
+- A field added to a record in `v2/model` must be added to `RecordCodec`'s encoder **and** decoder,
+  and for trades, fills, transactions and decisions to `v2/storage/FastLines` (`FastLinesTest` fails without it).
 - Change a detector, threshold or backlog-row text in `v2/unresolved` → bump `Det.VERSION` (the pass cache keys on it).
 - Config keys: declare them on `FlippingConfig`; renames and removals go through `v2/settings/ConfigMigration`
   (bump its version). Hidden config items are storage, not settings.

@@ -1,16 +1,21 @@
 package com.flippingutilities.v2.ui.components;
 
+import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
+import javax.accessibility.AccessibleContext;
+import javax.accessibility.AccessibleRole;
 import javax.swing.JComponent;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
@@ -27,6 +32,11 @@ public class MenuButton extends JComponent
 	private final List<Runnable> actions = new ArrayList<>();
 	private boolean hover;
 	private boolean compact;
+	/** Drawn before the text, or null. */
+	private Glyph glyph;
+	private Color glyphColor;
+	/** Quiet words after the text, left out when they don't fit; null = none. */
+	private String note;
 
 	public MenuButton(String text)
 	{
@@ -56,6 +66,20 @@ public class MenuButton extends JComponent
 				repaint();
 			}
 		});
+		addFocusListener(new FocusAdapter()
+		{
+			@Override
+			public void focusGained(FocusEvent e)
+			{
+				repaint();
+			}
+
+			@Override
+			public void focusLost(FocusEvent e)
+			{
+				repaint();
+			}
+		});
 		addKeyListener(new KeyAdapter()
 		{
 			@Override
@@ -74,6 +98,15 @@ public class MenuButton extends JComponent
 	{
 		compact = true;
 		return this;
+	}
+
+	/** A state in front of the text (the logged-in ring), and in words after it when there is room. */
+	public void setState(Glyph glyph, Color color, String note)
+	{
+		this.glyph = glyph;
+		this.glyphColor = color;
+		this.note = note;
+		repaint();
 	}
 
 	public MenuButton option(String label, Runnable action)
@@ -133,6 +166,30 @@ public class MenuButton extends JComponent
 	}
 
 	@Override
+	public AccessibleContext getAccessibleContext()
+	{
+		// a bare JComponent has no accessible context of its own, and screen readers can't see painted text
+		if (accessibleContext == null)
+		{
+			accessibleContext = new AccessibleJComponent()
+			{
+				@Override
+				public String getAccessibleName()
+				{
+					return text + (note == null ? "" : ", " + note);
+				}
+
+				@Override
+				public AccessibleRole getAccessibleRole()
+				{
+					return AccessibleRole.POPUP_MENU;
+				}
+			};
+		}
+		return accessibleContext;
+	}
+
+	@Override
 	public Dimension getPreferredSize()
 	{
 		if (isPreferredSizeSet())
@@ -162,8 +219,23 @@ public class MenuButton extends JComponent
 			g.fillRect(0, 0, w, h);
 			g.setColor(isFocusOwner() ? Theme.FOCUS : Theme.EDGE);
 			g.drawRect(0, 0, w - 1, h - 1);
-			Txt.paintSegs(g, java.util.Collections.singletonList(Seg.of(text, Theme.TEXT)), getFont(),
-				SwingConstants.LEFT, 6, 0, w - 22, h);
+			int x = 6;
+			if (glyph != null)
+			{
+				glyph.paint(g, x, (h - 12) / 2, 12, glyphColor);
+				x += 16;
+			}
+			List<Seg> line = new ArrayList<>();
+			line.add(Seg.of(text, Theme.TEXT));
+			if (note != null)
+			{
+				line.add(Seg.of(" " + note, Theme.MUTED));
+				if (Txt.width(g, line, getFont()) > w - 18 - x)
+				{
+					line.remove(1);
+				}
+			}
+			Txt.paintSegs(g, line, getFont(), SwingConstants.LEFT, x, 0, w - 14 - x, h);
 			Glyph.CHEVRON_DOWN.paint(g, w - 15, (h - 10) / 2, 10, Theme.LIGHT);
 		}
 		finally
