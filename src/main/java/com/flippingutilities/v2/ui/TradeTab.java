@@ -115,13 +115,13 @@ public class TradeTab extends Screen
 	{
 		SessionStrip s = snapshot.getSession();
 		long profit = s.getSessionProfit();
-		boolean started = snapshot.isLive() && (profit != 0 || s.getFlips() > 0 || s.getMissingBuys() > 0 || s.getLoggedInMs() > 0);
+		boolean started = snapshot.isLive() && (profit != 0 || s.getFlips() > 0 || s.getMissingBuys() != 0 || s.getLoggedInMs() > 0);
 		boolean traded = profit != 0 || s.getFlips() > 0;
 		return SessionBar.Model.builder().player(player).all(player == null ? "all sessions" : "all accounts")
 			.session(started ? UiFormat.signedGp(profit) : UiFormat.UNKNOWN).sessionColor(Theme.profit(profit))
 			.rate(started && traded && s.getGpPerHour() != null ? UiFormat.signedGp(s.getGpPerHour()) + "/h" : "")
 			.from(from(snapshot, started, traded))
-			.missing(s.getMissingBuys() > 0 ? UiFormat.exact(s.getMissingBuys()) + " not counted" : null)
+			.missing(s.getMissingBuys() == 0 ? null : (s.getMissingBuys() < 0 ? "some" : UiFormat.exact(s.getMissingBuys())) + " not counted")
 			.today(!started && s.getToday() == 0 ? UiFormat.UNKNOWN : UiFormat.signedGp(s.getToday())).todayColor(Theme.profit(s.getToday()))
 			.tip("<html>Session: profit since you logged in (or since Reset session), and per hour logged in<br>"
 				+ "Today: profit of every session today</html>")

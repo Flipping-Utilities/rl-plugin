@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
@@ -25,9 +26,9 @@ public class PendingRecorderTest extends MultiClientFixture
 		// a session where 2.0 didn't start
 		PendingRecorder kept = new PendingRecorder(Filepath.Unchecked.getRooted(root));
 		now.addAndGet(10_000);
-		kept.observe(A, OffersDuringUpgradeTest.partial("kept", 10, 4, now.get()), now.get(), now.get(), Quality.LIVE);
+		kept.observe(A, new OfferSeen(OffersDuringUpgradeTest.partial("kept", 10, 4, now.get()), now.get(), now.get(), Quality.LIVE, OfferSeen.Start.RUNNING));
 		now.addAndGet(10_000);
-		kept.observe(A, OffersDuringUpgradeTest.partial("kept", 10, 10, now.get()), now.get(), now.get(), Quality.LIVE);
+		kept.observe(A, new OfferSeen(OffersDuringUpgradeTest.partial("kept", 10, 10, now.get()), now.get(), now.get(), Quality.LIVE, OfferSeen.Start.RUNNING));
 		kept.close();
 
 		Client next = client();
@@ -67,7 +68,7 @@ public class PendingRecorderTest extends MultiClientFixture
 
 		now.addAndGet(60_000);
 		PendingRecorder kept = new PendingRecorder(Filepath.Unchecked.getRooted(root));
-		kept.observe(A, OffersDuringUpgradeTest.partial("kept", 10, 10, now.get()), now.get(), now.get(), Quality.LIVE);
+		kept.observe(A, new OfferSeen(OffersDuringUpgradeTest.partial("kept", 10, 10, now.get()), now.get(), now.get(), Quality.LIVE, OfferSeen.Start.RUNNING));
 		kept.close();
 		now.addAndGet(60_000);
 		await("folded by the writer", () ->

@@ -520,10 +520,11 @@ public class FlippingPlugin extends Plugin {
      */
     private void openFolder(boolean hardcore) {
         log.info("opening the {} trade history", hardcore ? "hardcore" : "regular");
+        Filepath folder = folderOf(hardcore);
         hardcoreFolder = hardcore;
         v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS * 3);
-        v2.expectStart();
-        folders.open(folderOf(hardcore), (directory, options) -> {
+        v2.expectStart(folder);
+        folders.open(folder, (directory, options) -> {
             if (options != null) {
                 Safely.run("using the profile options", () -> useOptions(options));
             }

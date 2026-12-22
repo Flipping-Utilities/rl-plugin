@@ -367,6 +367,7 @@ public class TradeTabTest
 		assertEquals("Session +1.62M, 3 flips in 2h59, +544K/h; today +9.82M", session(new SessionStrip(1_625_320, 544_800L, 9_820_000, 0, 3, 0, 179 * 60_000L), true));
 		assertEquals("Session -128M, 11 flips in 6h05, -21.1M/h, 2 not counted; today -112M",
 			session(new SessionStrip(-128_400_000, -21_106_849L, -112_600_000, 0, 11, 2, 365 * 60_000L), true));
+		assertTrue(session(new SessionStrip(5_000, null, 0, 0, 3, -1, 0), true).contains("some not counted"));
 		assertEquals("Session 0, no sales in 12m; today 0", session(new SessionStrip(0, 0L, 0, 0, 0, 0, 12 * 60_000L), true));
 		assertEquals("Session —, starts with your first offer; today —", session(new SessionStrip(0, null, 0, 0), true));
 		assertEquals("Session —, logged out; today +9.82M", session(new SessionStrip(0, null, 9_820_000, 0), false));

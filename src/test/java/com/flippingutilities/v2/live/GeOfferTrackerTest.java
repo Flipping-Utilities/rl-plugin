@@ -3,6 +3,7 @@ package com.flippingutilities.v2.live;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.Map;
@@ -179,15 +180,15 @@ public class GeOfferTrackerTest
 	}
 
 	@Test
-	public void anOrderFirstSeenFinishedAtLoginIsOnlyTracked()
+	public void anOrderFirstSeenFinishedAtLoginIsRecordedOnlyAsOneKnownElsewhere()
 	{
 		GeOfferTracker.Result r = tracker.observe(ev(4, SOLD, AGS, 1, 1, 15_000_000, 15_000_000, 1), true);
 		assertNotNull(r);
-		assertNull("it may be journaled already", r.getTrade());
+		assertEquals("it may be journaled already", OfferSeen.Start.OVER, r.getStart());
 		assertTrue(tracker.slot(4).isDone());
 		assertNull(tracker.observe(ev(4, SOLD, AGS, 1, 1, 15_000_000, 15_000_000, 2), false));
 		GeOfferTracker.Result liveSale = live(ev(5, SOLD, AGS, 1, 1, 15_000_000, 15_000_000, ++tick));
-		assertNotNull("one finishing live is recorded", liveSale.getTrade());
+		assertEquals("one finishing live is recorded", OfferSeen.Start.RUNNING, liveSale.getStart());
 		assertTrue(liveSale.isCompletedLive());
 	}
 
@@ -355,7 +356,7 @@ public class GeOfferTrackerTest
 		assertEquals(Long.valueOf(11), r.getTrade().getOfferPrice());
 		// an unknown price (a slot kept by an earlier build) still continues
 		assertTrue(TrackedSlot.builder().itemId(WHIP).buy(true).totalQty(100).filledQty(50).spent(500)
-			.state(BUYING).build().continuedBy(ev(2, BUYING, WHIP, 60, 100, 11, 660, 2)));
+			.state(BUYING).index(2).build().continuedBy(ev(2, BUYING, WHIP, 60, 100, 11, 660, 2), true));
 	}
 
 	/**

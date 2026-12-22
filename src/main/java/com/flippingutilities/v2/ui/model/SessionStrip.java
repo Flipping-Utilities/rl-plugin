@@ -15,7 +15,7 @@ public class SessionStrip
 	long sessionStartMs;
 	/** Sales closed this session with a known profit. */
 	int flips;
-	/** Sales of the session left out of the profit because (part of) their buy is missing. */
+	/** Sales of the session left out of the profit because (part of) their buy is missing; negative: some, not counted here. */
 	int missingBuys;
 	/** Time logged in this session. */
 	long loggedInMs;

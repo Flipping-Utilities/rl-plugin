@@ -29,6 +29,7 @@ import java.time.YearMonth;
 import java.util.HashSet;
 import java.util.Set;
 import com.flippingutilities.v2.storage.fills.InboxFactLog;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
@@ -200,7 +201,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Upgrade state per v1 file name (read by the UI from any thread). */
 	private final Map<String, MigrationStatus> statuses = new ConcurrentHashMap<>();
 	/** Offers parked while sync v2 settles their account in slices (replayed by {@link LedgerEngine#onSettled}). Ledger thread. */
-	private final Map<String, List<Object[]>> held = new HashMap<>();
+	private final Map<String, List<OfferSeen>> held = new HashMap<>();
 	/**
 	 * The live tracker's state of accounts not open here yet (their upgrade runs) or whose player had no lease when it
 	 * stopped: given to the account's player when it starts ({@link #saveSession}). Ledger thread.
@@ -395,7 +396,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					a.takeWriterLease();
 					freeze(a);
-					catchUpLogged(a);
+					catchUpBeforeOpen(a);
 				}
 				else
 				{
@@ -419,6 +420,7 @@ public final class V2Runtime implements AutoCloseable
 			if (primary)
 			{
 				consumeInboxes();
+				catchUpUnsettled();
 				scanFiles();
 				bumpSeq();
 				cleanUpLater();
@@ -504,6 +506,47 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("account {}: couldn't record that its 1.x file is frozen (tried again at the next start)", a.hash, e);
+		}
+	}
+
+	/** Imports what 1.x saved into the v1 files since they were last read. Writer. */
+	private void catchUpUnsettled()
+	{
+		for (AccountRuntime a : new ArrayList<>(accounts.values()))
+		{
+			if (a.store.holdsLease() && !a.store.isReadOnly() && !a.v1Settled())
+			{
+				catchUp(a);
+				notice(a);
+				bumpSeq(); // a player waiting for the import sees it now
+			}
+		}
+	}
+
+	/** {@link #catchUpLogged}, after what 2.0 recorded and hasn't journaled yet: 1.x can have gone on with those orders. */
+	private void catchUp(AccountRuntime a)
+	{
+		if (!a.v1Settled())
+		{
+			try
+			{
+				a.flushBuffered();
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("account {}: buffered fills couldn't be journaled before the import of 1.x's changes", a.hash, e);
+			}
+			consumeInbox(a);
+		}
+		catchUpLogged(a);
+	}
+
+	/** Before the engine reads the journal, so it reads the import with it; later when 2.0's own facts have to go first. */
+	private void catchUpBeforeOpen(AccountRuntime a)
+	{
+		if (a.v1Settled() || !a.factsWait())
+		{
+			catchUpLogged(a);
 		}
 	}
 
@@ -810,15 +853,7 @@ public final class V2Runtime implements AutoCloseable
 		if (v1Check)
 		{
 			lastV1Check = wall;
-			for (AccountRuntime a : new ArrayList<>(accounts.values()))
-			{
-				if (a.store.holdsLease() && !a.store.isReadOnly() && !a.v1Settled())
-				{
-					catchUpLogged(a);
-					notice(a);
-					bumpSeq(); // a player waiting for the import sees it now
-				}
-			}
+			catchUpUnsettled();
 		}
 		if (wall - lastClientsScan >= 2_000)
 		{
@@ -1131,7 +1166,7 @@ public final class V2Runtime implements AutoCloseable
 					log.debug("couldn't advance the follow position of {}", a.hash, e);
 				}
 				freeze(a);
-				catchUpLogged(a);
+				catchUpBeforeOpen(a);
 			}
 			engine.open().join();
 		}
@@ -1167,6 +1202,7 @@ public final class V2Runtime implements AutoCloseable
 		replayHeld();
 		log.info("this client writes the profile's history now ({} ms)", (System.nanoTime() - t0) / 1_000_000);
 		consumeInboxes();
+		catchUpUnsettled();
 		scanFiles();
 		bumpSeq();
 		changed();
@@ -1746,15 +1782,15 @@ public final class V2Runtime implements AutoCloseable
 			{
 				continue;
 			}
-			for (Object[] h : held.remove(hash))
+			for (OfferSeen h : held.remove(hash))
 			{
 				try
 				{
-					a.player.observe((TradeRecord) h[0], (Long) h[1], (Long) h[2], (Quality) h[3]);
+					a.player.observe(h);
 				}
 				catch (IOException | RuntimeException e)
 				{
-					writeFailed(a, "offer " + ((TradeRecord) h[0]).getId(), e, true);
+					writeFailed(a, "offer " + h.getTrade().getId(), e, true);
 				}
 			}
 		}
@@ -1821,7 +1857,7 @@ public final class V2Runtime implements AutoCloseable
 			accounts.put(hash, b);
 			b.takeWriterLease();
 			b.store.poll();
-			catchUpLogged(b);
+			catchUpBeforeOpen(b);
 			engine.rebuild(hash).join();
 			b.attach(engine);
 			publishUpgraded(b);
@@ -1923,6 +1959,20 @@ public final class V2Runtime implements AutoCloseable
 		{
 			log.debug("last prices of item {}", itemId, stopping);
 			return CompletableFuture.completedFuture(com.flippingutilities.v2.ledger.LastPrices.NONE);
+		}
+	}
+
+	/** {@link LedgerEngine#oldSales}; null when it can't be read now. Any thread. */
+	public CompletableFuture<com.flippingutilities.v2.ledger.OldSales> oldSales(String hash, long fromMs)
+	{
+		try
+		{
+			return engine.oldSales(hash, fromMs);
+		}
+		catch (RuntimeException stopping)
+		{
+			log.debug("old sales", stopping);
+			return CompletableFuture.completedFuture(null);
 		}
 	}
 
@@ -3019,7 +3069,13 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	public CompletableFuture<com.flippingutilities.v2.live.SessionState> loadSession(String hash)
 	{
-		return engine.submit(() ->
+		return engine.submit(() -> session(hash));
+	}
+
+	/** Ledger thread; never fails. */
+	private com.flippingutilities.v2.live.SessionState session(String hash)
+	{
+		try
 		{
 			com.flippingutilities.v2.live.SessionState unsaved = unsavedSessions.get(hash);
 			AccountRuntime a = hash == null ? null : accounts.get(hash);
@@ -3035,12 +3091,60 @@ public final class V2Runtime implements AutoCloseable
 			// the file is newer (another client played the account since this one kept its copy): the copy is stale
 			unsavedSessions.remove(hash);
 			return current;
-		}).exceptionally(e ->
+		}
+		catch (RuntimeException e)
 		{
 			log.warn("couldn't read the live session of {}", hash, e);
 			return com.flippingutilities.v2.live.SessionState.EMPTY;
-		});
+		}
 	}
+
+	/**
+	 * The GE tracker of a login, starting from the account's {@code session.json}: {@link LoginTracking}. Client thread, before
+	 * {@link #onLogin}.
+	 */
+	LoginTracking track(String hash, java.util.function.LongSupplier clock, java.util.function.Supplier<String> ids)
+	{
+		return new LoginTracking(hash, new LoginTracking.Ledger()
+		{
+			@Override
+			public void run(Runnable r)
+			{
+				engine.submit(() ->
+				{
+					r.run();
+					return null;
+				}).whenComplete((v, e) -> failed(hash, "an offer at login", e));
+			}
+
+			@Override
+			public com.flippingutilities.v2.live.SessionState session()
+			{
+				return V2Runtime.this.session(hash);
+			}
+
+			@Override
+			public String record(OfferSeen offer)
+			{
+				try
+				{
+					return V2Runtime.this.record(hash, offer, System.nanoTime());
+				}
+				catch (IOException | RuntimeException e)
+				{
+					failed(hash, "offer " + offer.getTrade().getId(), e);
+					return null;
+				}
+			}
+
+			@Override
+			public void save(com.flippingutilities.v2.live.SessionState state)
+			{
+				saveSessionNow(hash, state);
+			}
+		}, clock, ids);
+	}
+
 
 	/**
 	 * The v1 limits and session an upgrade wrote for the account: null while the account isn't open here yet (ask
@@ -3073,23 +3177,30 @@ public final class V2Runtime implements AutoCloseable
 		}
 		engine.submit(() ->
 		{
-			AccountRuntime a = accounts.get(hash);
-			if (a == null || a.player == null || converting.contains(hash))
-			{
-				unsavedSessions.put(hash, state);
-				return null;
-			}
-			unsavedSessions.remove(hash);
-			a.player.saveLive(state);
+			saveSessionNow(hash, state);
 			return null;
-		}).whenComplete((v, e) ->
-		{
-			if (e != null)
-			{
-				log.debug("account {}: session.json not written (kept for the next save)", hash, e);
-			}
 		});
 	}
+
+	private void saveSessionNow(String hash, com.flippingutilities.v2.live.SessionState state)
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || a.player == null || converting.contains(hash))
+		{
+			unsavedSessions.put(hash, state);
+			return;
+		}
+		unsavedSessions.remove(hash);
+		try
+		{
+			a.player.saveLive(state);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("account {}: session.json not written (kept for the next save)", hash, e);
+		}
+	}
+
 
 	/**
 	 * One GE offer snapshot of the logged-in account (client thread): copied, then observed on the ledger thread. An
@@ -3099,54 +3210,64 @@ public final class V2Runtime implements AutoCloseable
 	 * @return the trade id it was recorded under (another than the snapshot's when it continues an order recorded before
 	 * under that id), or null while it waits
 	 */
-	public CompletableFuture<String> observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
+	public CompletableFuture<String> observe(String hash, OfferSeen offer)
 	{
-		if (hash == null || t == null)
+		if (hash == null || offer == null)
 		{
 			return CompletableFuture.completedFuture(null);
 		}
 		long t0 = System.nanoTime();
-		CompletableFuture<String> recorded = engine.submit(() ->
-		{
-			AccountRuntime a = accounts.get(hash);
-			if (a != null && engine.isSettling(hash))
-			{
-				// sync v2 is recalculating this account between other work (a large pull): the offer waits for the end
-				// of it (LedgerEngine.onSettled replays it)
-				held.computeIfAbsent(hash, k -> new ArrayList<>()).add(new Object[]{t, atMin, atMax, quality});
-				return null;
-			}
-			if (a != null && a.player == null && !converting.contains(hash))
-			{
-				startPlaying(a, options.now());
-			}
-			if (a == null || a.player == null || converting.contains(hash))
-			{
-				pre.add(hash, t, atMin, atMax, quality);
-				return null;
-			}
-			if (!a.player.leased)
-			{
-				tryLeasePlayer(a);
-			}
-			long s0 = System.nanoTime();
-			a.player.observe(t, atMin, atMax, quality);
-			lastObserveNanos = System.nanoTime() - s0;
-			writeOk(a);
-			if (publishBuys(a))
-			{
-				changed(); // units still buffered: no engine snapshot follows
-			}
-			if (!a.player.leased)
-			{
-				notice(a);
-			}
-			host.metrics().timing(M_OBSERVE, (System.nanoTime() - t0) / 1_000_000);
-			return a.player.recordedAs(t.getId());
-		});
-		recorded.whenComplete((v, e) -> failed(hash, "offer " + t.getId(), e));
+		CompletableFuture<String> recorded = engine.submit(() -> record(hash, offer, t0));
+		recorded.whenComplete((v, e) -> failed(hash, "offer " + offer.getTrade().getId(), e));
 		return recorded;
 	}
+
+	/** An offer whose start nobody is known to have seen. */
+	public CompletableFuture<String> observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
+	{
+		return observe(hash, t == null ? null : new OfferSeen(t, atMin, atMax, quality, OfferSeen.Start.RUNNING));
+	}
+
+	/** {@link #observe}'s work. Ledger thread. */
+	private String record(String hash, OfferSeen offer, long t0) throws IOException
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a != null && engine.isSettling(hash))
+		{
+			// sync v2 is recalculating this account between other work (a large pull): the offer waits for the end
+			// of it (LedgerEngine.onSettled replays it)
+			held.computeIfAbsent(hash, k -> new ArrayList<>()).add(offer);
+			return null;
+		}
+		if (a != null && a.player == null && !converting.contains(hash))
+		{
+			startPlaying(a, options.now());
+		}
+		if (a == null || a.player == null || converting.contains(hash))
+		{
+			pre.add(hash, offer);
+			return null;
+		}
+		if (!a.player.leased)
+		{
+			tryLeasePlayer(a);
+		}
+		long s0 = System.nanoTime();
+		a.player.observe(offer);
+		lastObserveNanos = System.nanoTime() - s0;
+		writeOk(a);
+		if (publishBuys(a))
+		{
+			changed(); // units still buffered: no engine snapshot follows
+		}
+		if (!a.player.leased)
+		{
+			notice(a);
+		}
+		host.metrics().timing(M_OBSERVE, (System.nanoTime() - t0) / 1_000_000);
+		return a.player.recordedAs(offer.getTrade().getId());
+	}
+
 
 	/**
 	 * The account changed its name ({@link #onLogin} sees it). Its frozen v1 file is moved to the new name, byte for byte
@@ -3193,6 +3314,12 @@ public final class V2Runtime implements AutoCloseable
 
 	public void onLogout(String hash)
 	{
+		onLogout(hash, 0);
+	}
+
+	/** @param at when it logged out; 0: now (when it is saved) */
+	void onLogout(String hash, long at)
+	{
 		loggedIn = null;
 		loggedInName = null;
 		engine.submit(() ->
@@ -3201,7 +3328,7 @@ public final class V2Runtime implements AutoCloseable
 			deleteClientLogin();
 			if (a != null)
 			{
-				stopPlaying(a, options.now());
+				stopPlaying(a, at > 0 ? at : options.now());
 			}
 			engine.flush().join();
 			return null;
@@ -4020,7 +4147,7 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			stopPlaying(a, options.now());
-			catchUpLogged(a); // a 1.x save not imported yet: the rebuild reads the file, the facts must match it
+			catchUp(a); // a 1.x save not imported yet: the rebuild reads the file, the facts must match it
 			backup(a, "before-rebuild");
 			String backedUp = journalEnds(a);
 			engine.flush().join();

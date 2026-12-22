@@ -135,13 +135,8 @@ stale and refused their choices.
 - **Trades 1.x removed** from the file (or an empty/older file): held, never deleted by the re-import; the sidebar
   offers "Keep them" or "Review...": the held trades with the transactions they count in, deleted trade by trade after
   a backup (review m3).
-- **Trade ids across restarts**: 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded
-  history holds it, which isn't true after a restart once the file stops being written. A snapshot with an unknown id
-  that matches the order open in its slot (item, side, size, never less filled) continues that order, so its fills
-  aren't counted twice (`AccountRuntime.continued`). The other way round, 1.x can give a **new** order the id of an
-  old one (its history still shows the old one incomplete in that slot): a snapshot whose fills are below the known
-  trade's (and whose creation time differs) is a new order, recorded as `<id>.<base36 time>` next to the old trade,
-  which stays unchanged (`FillCoalescer.identify`, review B4).
+- **1.x's ids.** The Plugin Hub release gives every snapshot of an order a new id, and an order it found in its slot has one of
+  its own. What is one order: storage.md, "The same order?".
 
 ## 3. The upgrade
 

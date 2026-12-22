@@ -112,7 +112,7 @@ v1 file's last offers are not carried over: their ids are not the history's.
 | `ProfileStore(gameRoot, StoreOptions)` | `accounts()`, `account(hash)` (cached `AccountStore`), `closeAccount`, profile journal (`appendProfile`, `loadProfile`, raw `readProfileLines`/`mergeProfileLines`) |
 | `AccountStore` | `tryAcquireLease()` (runs housekeeping), `append(records)` / `appendBatch(Append(record, arrivedAt, items))` (validated, all or nothing, returns positions), `loadHot(fromMonth)`, `loadRecent(n)` (tests only so far), `loadMonths(from, to)`, `loadItem(itemId)`, `loadAll`, `poll()`, `sealDue()` / `seal(m)`, `state()` + `saveState()`, `writeFile`/`readFile` (whole-file caches), `health()` |
 | `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + totals.json, refused when their positions disagree or their `v` is newer; totals in an older build's index.json are still read), profile records |
-| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `reconcileLogin(slots, lastLogout, login)` |
+| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `openOrder` / `endOthers` / `reconcileLogin(slots, elsewhere, lastLogout, login)` ("The same order?") |
 | `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
 | `V1Sync(store, gameRoot, gson)` | `checkForExternalChanges()` (re-import 1.x changes), `importNow()`, `importOnce(file)`, `freeze()`, `confirm()` / `isConfirmedByUser()`, `writeNow(createIfMissing)` (the escape hatch: re-import first, then write 2.0's trades), pending deletions |
 | `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (see Unclaimed files) |
@@ -124,6 +124,44 @@ v1 file's last offers are not carried over: their ids are not the history's.
 
 Threading: the ledger thread is the only caller (records.md §15), except `poll()` from the same thread and appends
 from other processes. Calls do their IO inline.
+
+### The same order?
+
+The GE gives orders no id. Two sights of an offer (an event, a login, a 1.x snapshot, another client's) are one order or two by
+**one rule**, `v2.model.SameOrder`, asked by everything that has to decide: the tracker (`TrackedSlot.continuedBy`), the player
+(`AccountRuntime.Player`, `FillCoalescer.openOrder`), the login reconciliation (`FillCoalescer.reconcileLogin`), the 1.x import
+(`V1Sync.continueOrders`), the overlay and the slot push. Two taken for one lose units; one taken for two counts them twice.
+
+It rests on what the GE guarantees: an order keeps its slot, item, side, size and listed price; its fills and what they cost
+only grow; it ends once; a slot holds one order at a time.
+
+1. **The same id is the same order.** The tracker gives each order its own id. When an order turns out to be one recorded under
+   another id, the pair is remembered (`session.json` `aliases`; `V1Sync` `aliases` for a 1.x client's ids).
+2. **An order seen being placed is another one than any known before that** (`SameOrder.placedAfter`).
+3. **Any other is the slot's open order if it fits** (`SameOrder.fits`), else a new one. "Open" is what the journal says now, read
+   again before it is used: the engine of a client that doesn't write can be behind.
+4. **A slot holds one order.** When another order is recorded in the slot, or a login shows another one or nothing, what was
+   open there ended unseen: closed as cancelled with what is known, flagged `unobs`. If it shows again after all, it opens again.
+5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
+   raced the cancel. (Not known to happen; counting it twice would be the harm.)
+6. **An order first seen when it was over** (at a login) is recorded only when rule 3 finds it. Else nobody saw any of it, or it is
+   journaled already: the game repeats offers until they are collected. The GE history import is for those.
+
+| Case | Answer |
+|---|---|
+| The same offer placed again, the first ended on mobile, in 1.x or in the last session | two (2, 4) |
+| Same slot and item, listed at another price while logged out | two (3) |
+| An order placed in 2.0 goes on in a 1.x client, or the other way round | one (3). 1.x knows when an order was placed only if it saw that; a later start than ours makes two (2) |
+| Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
+| 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
+| An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
+
+`SameOrderTest` has a test for each case, and `RandomPlayTest` plays all of them at random against a simulated game.
+
+**Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
+(`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`). The start of an order is saved
+in `session.json` at once: until its first fill nothing else has it. Before a 1.x save is imported, fills a crashed player left in
+`slots.json` are journaled.
 
 ### Inside AccountStore
 

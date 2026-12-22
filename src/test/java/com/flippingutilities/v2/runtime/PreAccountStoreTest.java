@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -24,10 +25,7 @@ public class PreAccountStoreTest
 		List<Long> out = new ArrayList<>();
 		for (PreAccountStore.Claimed c : claimed)
 		{
-			for (Object[] q : c.waiting.snapshots)
-			{
-				out.add(((TradeRecord) q[0]).getFilledQty());
-			}
+			c.waiting.snapshots.forEach(o -> out.add(o.getTrade().getFilledQty()));
 		}
 		return out;
 	}
@@ -44,7 +42,7 @@ public class PreAccountStoreTest
 		PreAccountStore mine = new PreAccountStore(accounts, "me", StoreOptions.defaults());
 		PreAccountStore writer = new PreAccountStore(accounts, "writer", StoreOptions.defaults());
 		long t = 1_797_000_010_000L;
-		mine.add("9401", snap(50, t), t, t, Quality.LIVE);
+		mine.add("9401", new OfferSeen(snap(50, t), t, t, Quality.LIVE, OfferSeen.Start.RUNNING));
 		mine.slots("9401", new ArrayList<>(), t + 1);
 
 		List<PreAccountStore.Claimed> first = writer.claimOthers("9401");
@@ -54,7 +52,7 @@ public class PreAccountStoreTest
 			writer.done("9401", c);
 		}
 
-		mine.add("9401", snap(80, t + 2), t + 2, t + 2, Quality.LIVE);
+		mine.add("9401", new OfferSeen(snap(80, t + 2), t + 2, t + 2, Quality.LIVE, OfferSeen.Start.RUNNING));
 		assertEquals("only what came after the claim", java.util.Collections.singletonList(80L),
 			filledOf(writer.claimOthers("9401")));
 		PreAccountStore.Waiting own = mine.take("9401");

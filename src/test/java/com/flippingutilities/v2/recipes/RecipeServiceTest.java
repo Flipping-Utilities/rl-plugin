@@ -143,6 +143,46 @@ public class RecipeServiceTest
 		assertEquals(runes, back.custom("c:aaaaaaaaaa").get());
 	}
 
+	/** A 1.x client that was open all along: it saves the recipes it read at its start. */
+	private void saveAsStale1x(String readAtItsStart) throws Exception
+	{
+		JsonObject f = new JsonParser().parse(readAtItsStart).getAsJsonObject();
+		f.entrySet().removeIf(e -> !Arrays.asList(RecipeService.LOCAL, "options", "shouldMakeNewAdditions").contains(e.getKey()));
+		Files.write(dir.resolve("accountwide.json"), GSON.toJson(f).getBytes(StandardCharsets.UTF_8));
+		dir.resolve("accountwide.json").toFile().setLastModified(System.currentTimeMillis() + 5_000);
+	}
+
+	@Test
+	public void aRecipeRemovedOrEditedHereDoesntComeBackFromA1xClientStillOpen() throws Exception
+	{
+		ProfileOptions options = ProfileOptions.load(root, GSON, null);
+		RecipeService s = new RecipeService(RecipeCatalogTest.CATALOG, GSON);
+		s.load(options);
+		assertTrue(s.save(flexible("c:aaaaaaaaaa", "Removed")));
+		assertTrue(s.save(flexible("c:bbbbbbbbbb", "Edited")));
+		assertTrue(s.save(flexible("c:cccccccccc", "Kept")));
+		String read1x = file();
+		assertTrue(s.remove("c:aaaaaaaaaa"));
+		assertTrue(s.save(flexible("c:bbbbbbbbbb", "Edited since")));
+		java.util.List<CatalogRecipe> mine = s.customRecipes();
+
+		saveAsStale1x(read1x);
+		assertTrue(options.reloadIfChanged());
+		assertEquals("2.0 open", mine, s.customRecipes());
+		assertEquals("the 1.x list follows, for its next start", 2,
+			GSON.fromJson(file(), In1x.class).localRecipes.size());
+
+		saveAsStale1x(read1x);
+		assertEquals("2.0 closed", mine, load().customRecipes());
+		assertEquals(2, GSON.fromJson(file(), In1x.class).localRecipes.size());
+
+		// made again here: it is wanted again
+		RecipeService again = load();
+		assertTrue(again.save(flexible("c:dddddddddd", "Removed")));
+		saveAsStale1x(read1x);
+		assertEquals(again.customRecipes(), load().customRecipes());
+	}
+
 	@Test
 	public void a1xSaveWhile20WasClosedDoesntLoseTheDetails() throws Exception
 	{

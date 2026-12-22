@@ -238,6 +238,19 @@ final class V1ClientSim
 		return o;
 	}
 
+	/**
+	 * An order that was in its slot when this client logged in (placed in 2.0, or on mobile). 1.x records nothing of it until
+	 * it changes, and doesn't know when it was placed: {@code tradeStartedAt} is set by the event of an order starting only
+	 * (the release's {@code NewOfferEventPipelineHandler.screenOfferEvent}).
+	 */
+	Order found(int slot, int itemId, boolean buy, int total, long priceEach, int filled)
+	{
+		Order o = new Order(loggedIn, slot, itemId, buy, total, priceEach, null);
+		o.filled = filled;
+		orders.add(o);
+		return o;
+	}
+
 	/** The next snapshot of an order: {@code add} more units; complete once full (or when {@code close}). */
 	void snapshot(Order o, int add, long now)
 	{

@@ -6,6 +6,8 @@ import com.flippingutilities.v2.ledger.IdSource;
 import com.flippingutilities.v2.ledger.InMemoryLedgerStore;
 import com.flippingutilities.v2.ledger.LastPrices;
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.ledger.LedgerSnapshot;
+import com.flippingutilities.v2.ledger.OldSales;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
@@ -17,6 +19,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Before;
 import org.junit.Test;
@@ -105,6 +108,52 @@ public class LedgerLiveProviderTest
 		Map<Integer, WikiItemMargins> latest = new HashMap<>();
 		latest.put(AGS, m);
 		return latest;
+	}
+
+	private static LedgerSnapshot withOldVersion(long version)
+	{
+		LedgerSnapshot e = LedgerSnapshot.EMPTY;
+		return new LedgerSnapshot(1, NOW, 0, e.getPositions(), e.getHoldings(), e.getSessionSales(), e.getSessionTotals(),
+			e.getUnresolved(), e.getSuggestions(), e.getRecent(), e.getActivity(), e.getAnswers(), e.getLastPrices(), T0,
+			java.util.Collections.singletonMap(HASH, version));
+	}
+
+	/** An old session's sales are read once, and again only when the old months changed; an undo brings a version back. */
+	@Test
+	public void theOldPartOfASessionIsReadOncePerVersion()
+	{
+		LedgerSnapshot[] ledger = {withOldVersion(1)};
+		List<Long> read = new ArrayList<>();
+		boolean[] busy = {true};
+		provider.setLedger(() -> ledger[0]);
+		provider.setOldSales((account, from) ->
+		{
+			assertEquals(HASH, account);
+			long v = ledger[0].getOldVersions().get(HASH);
+			read.add(v);
+			return CompletableFuture.completedFuture(busy[0] ? null : new OldSales(3, 1_000 * v, 1, v));
+		});
+		provider.setAccount(HASH, T0 - 1_000, () -> 0L);
+		assertEquals("being settled: nothing yet", 0, provider.current().getSession().getProfit());
+		busy[0] = false;
+		read.clear();
+		for (int i = 0; i < 5; i++)
+		{
+			provider.refresh();
+		}
+		assertEquals(1_000, provider.current().getSession().getProfit());
+		assertEquals(2, provider.current().getSession().getFlips());
+		for (long v : new long[]{2, 1})
+		{
+			ledger[0] = withOldVersion(v);
+			provider.ledgerChanged();
+			provider.refresh();
+			assertEquals(1_000 * v, provider.current().getSession().getProfit());
+		}
+		assertEquals(Arrays.asList(1L, 2L, 1L), read);
+
+		provider.setAccount(HASH, T0, () -> 0L);
+		assertEquals("reset since: none of them", 0, provider.current().getSession().getProfit());
 	}
 
 	/** Same trades, same inputs: what a plain FIFO over the trades gives. */

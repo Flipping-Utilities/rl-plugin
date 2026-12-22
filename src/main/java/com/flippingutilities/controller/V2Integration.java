@@ -44,6 +44,8 @@ final class V2Integration
 	private boolean startPending;
 	/** Bumped when another start is wanted, or none: one that waited for the previous runtime is dropped. */
 	private volatile int starts;
+	/** The folder that start is for: where the offers of logins that wait for it go if the client closes first. */
+	private Filepath pendingRoot;
 	/** The logged-in account's GE events, tracked and recorded. */
 	private final GeRecorder recorder;
 	/** The last stop, running on its own thread; a start waits for it (the old runtime still holds the files). */
@@ -84,9 +86,10 @@ final class V2Integration
 	}
 
 	/** A history folder is being opened: a login (and its offers) from here on waits for {@link #start}. Client thread. */
-	void expectStart()
+	void expectStart(Filepath gameRoot)
 	{
 		startPending = true;
+		pendingRoot = gameRoot;
 	}
 
 	/** Starts 2.0 over {@code gameRoot} once the previous runtime let go (client thread). */
@@ -104,6 +107,7 @@ final class V2Integration
 		if (!stopping.isDone())
 		{
 			startPending = true;
+			pendingRoot = gameRoot;
 			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game, start)));
 			return;
 		}
@@ -191,15 +195,22 @@ final class V2Integration
 		{
 			PendingRecorder kept = pendingOnly;
 			pendingOnly = null;
+			if (kept == null && startPending && recorder.hasWaiting())
+			{
+				kept = new PendingRecorder(pendingRoot);
+				recorder.keep(kept);
+			}
+			startPending = false;
 			if (kept != null)
 			{
+				PendingRecorder closing = kept;
 				java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
 				stopping = f;
 				startStopThread(() ->
 				{
 					try
 					{
-						kept.close();
+						closing.close();
 					}
 					finally
 					{
@@ -384,6 +395,7 @@ final class V2Integration
 		{
 			plugin.getLiveLoop().setLedger(r::snapshot, r::recentBuys, limitSizes::of);
 			plugin.getLiveLoop().setLastPrices(r::lastPrices, r::lastPricesChanges);
+			plugin.getLiveLoop().setOldSales(r::oldSales);
 			r.addListener(x ->
 			{
 				plugin.getLiveLoop().ledgerChanged();
@@ -394,6 +406,7 @@ final class V2Integration
 		{
 			plugin.getLiveLoop().setLedger(null, null, null);
 			plugin.getLiveLoop().setLastPrices(null, null);
+			plugin.getLiveLoop().setOldSales(null);
 		}
 		for (Consumer<V2Runtime> l : listeners)
 		{

@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.fills;
 
+import com.flippingutilities.v2.model.SameOrder;
 import lombok.AllArgsConstructor;
 import lombok.Value;
 
@@ -32,5 +33,11 @@ public class SlotSnapshot
 	public boolean isEmpty()
 	{
 		return itemId <= 0;
+	}
+
+	SameOrder.Seen seen()
+	{
+		return SameOrder.Seen.builder().slot(slot).itemId(itemId).buy(buy).total(totalQty).filled(filledQty).spent(spent)
+			.spentMax(spent).price(listedPrice).build();
 	}
 }

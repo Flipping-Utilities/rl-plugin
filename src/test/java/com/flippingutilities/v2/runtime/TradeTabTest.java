@@ -4,6 +4,7 @@ import com.flippingutilities.model.Option;
 import com.flippingutilities.v2.ingame.ChipResolver;
 import com.flippingutilities.v2.ingame.HudRenderer;
 import com.flippingutilities.v2.ingame.OfferContext;
+import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.LedgerLiveProvider;
@@ -11,6 +12,7 @@ import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
 import com.flippingutilities.v2.live.TrackedSlot;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
@@ -24,6 +26,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.runelite.api.GrandExchangeOfferState;
@@ -70,6 +73,7 @@ public class TradeTabTest extends MultiClientFixture
 			this.c = c;
 			live.setLimits(c.rt::recentBuys, id -> 70);
 			live.setLedger(c.rt::snapshot);
+			live.setOldSales(c.rt::oldSales);
 			source = new LedgerSidebarSource(() -> c.rt, this, live, new AccountDirectory(() -> c.rt), id -> "Name " + id);
 		}
 
@@ -145,6 +149,82 @@ public class TradeTabTest extends MultiClientFixture
 		{
 			return true;
 		}
+	}
+
+	/** 1.x keeps a session until "Reset session", and so does 2.0: months later its profit still counts every sale. */
+	@Test
+	public void aSessionOlderThanTheHotWindowCountsItsOldSales() throws Exception
+	{
+		String name = seed(390, 0, HASH);
+		Client c = client();
+		awaitUpgraded(c, name);
+		trade(c, "b0", RUNE, true, 10, 1_000);
+		trade(c, "s0", RUNE, false, 10, 7_000); // the same month, before the session
+		Surfaces s = new Surfaces(c);
+		s.login(name);
+		c.rt.saveSession(HASH, s.tracker.takeState());
+		trade(c, "b1", RUNE, true, 10, 1_000);
+		trade(c, "s1", RUNE, false, 10, 2_000);
+		long soldAt = trade(c, "s1x", WHIP, false, 1, 5_000); // no buy: not counted
+		s.push();
+		s.c.rt.read(() -> null).join();
+		int flips = s.live.current().getSession().getFlips();
+		assertTrue("the session of the 1.x file goes on: " + flips, flips >= 1);
+		long first = s.live.current().getSession().getProfit();
+		assertTrue(first > 0);
+		assertSession(s, first, flips, 1);
+		quit(c);
+
+		now.addAndGet(100L * 86_400_000);
+		Client d = client();
+		Surfaces later = new Surfaces(d);
+		later.login(name);
+		assertSession(later, first, flips, LedgerEngine.SOME);
+		trade(d, "b2", RUNE, true, 10, 1_000);
+		trade(d, "s2", RUNE, false, 10, 2_000);
+		long both = later.source.profit(SCOPE, Period.of(Period.Kind.SESSION), now.get()).getProfit();
+		assertTrue(both > first);
+		assertSession(later, both, flips + 1, LedgerEngine.SOME);
+
+		// another computer's sale of back then arrives: the old month changes under the session
+		TradeRecord late = TradeRecord.builder().id("s1y").account(HASH).itemId(WHIP).buy(false).slot(2).offerPrice(5_000L).totalQty(1)
+			.filledQty(1).spent(5_000).state(TradeState.COMPLETE).createdAt(soldAt).updatedAt(soldAt).source("plugin").build();
+		FillRecord fill = FillRecord.builder().tradeId("s1y").seq(0).account(HASH).itemId(WHIP).buy(false).qty(1).spent(5_000)
+			.atMin(soldAt).atMax(soldAt).quality(Quality.LIVE).build();
+		d.rt.engine().append(HASH, Arrays.asList(late, fill)).join();
+		assertSession(later, both, flips + 1, LedgerEngine.SOME);
+		// and one with its buy: the profit follows
+		TradeRecord buy = late.toBuilder().id("b1z").itemId(OLD).buy(true).spent(1_000).offerPrice(1_000L).build();
+		TradeRecord sell = late.toBuilder().id("s1z").itemId(OLD).build();
+		d.rt.engine().append(HASH, Arrays.asList(buy, fill.toBuilder().tradeId("b1z").itemId(OLD).buy(true).spent(1_000).build(), sell,
+			fill.toBuilder().tradeId("s1z").itemId(OLD).build())).join();
+		assertSession(later, both + 3_900, flips + 2, LedgerEngine.SOME);
+
+		// a new session counts its own sales one by one
+		now.addAndGet(HOUR);
+		later.tracker.resetSession(now.get());
+		assertSession(later, 0, 0, 0);
+		trade(d, "s3", WHIP, false, 1, 5_000);
+		assertSession(later, 0, 0, 1);
+		close(d);
+		Client e = client();
+		awaitUpgraded(e, name);
+		Surfaces again = new Surfaces(e);
+		again.login(name);
+		again.live.setAccount(HASH, now.get() - HOUR / 2, () -> 0);
+		again.c.rt.read(() -> null).join();
+		assertEquals("after a restart too", 1, again.trade(SCOPE).getSession().getMissingBuys());
+	}
+
+	private void assertSession(Surfaces s, long profit, int flips, int missing)
+	{
+		s.push();
+		s.c.rt.read(() -> null).join(); // the old part was asked for on the ledger's thread
+		com.flippingutilities.v2.live.SessionTotals t = s.live.current().getSession();
+		assertEquals("strip and HUD", profit, t.getProfit());
+		assertEquals("flips", flips, t.getFlips());
+		assertEquals("missing buys", missing, s.trade(SCOPE).getSession().getMissingBuys());
+		assertEquals("the Profit tab's Session", profit, s.source.profit(SCOPE, Period.of(Period.Kind.SESSION), now.get()).getProfit());
 	}
 
 	Client start(String name) throws Exception

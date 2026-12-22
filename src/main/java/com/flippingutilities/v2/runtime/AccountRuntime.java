@@ -5,11 +5,8 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.migration.LiveSeed;
 import com.flippingutilities.v2.ledger.StoredRecord;
-import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
-import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
-import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
@@ -17,11 +14,11 @@ import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.storage.fills.InboxFactLog;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -175,6 +172,49 @@ final class AccountRuntime
 		return v1.checkForExternalChanges();
 	}
 
+	/** Facts wait to be journaled: in the inbox, or still buffered by a player that crashed. */
+	boolean factsWait()
+	{
+		try
+		{
+			return inbox.hasMore(inboxPos == null ? inbox.readAck() : inboxPos)
+				|| FillCoalescer.leftBuffered(new InboxFactLog(store, inbox, null));
+		}
+		catch (IOException e)
+		{
+			return true;
+		}
+	}
+
+	/**
+	 * Before a 1.x save is imported: fills still buffered go to the inbox, those of the player here, or of one that crashed.
+	 * 1.x can have gone on with the same orders; without their first part in the journal they would count as new ones.
+	 */
+	void flushBuffered() throws IOException
+	{
+		if (player != null)
+		{
+			if (player.leased)
+			{
+				player.coalescer.flushAll();
+			}
+			return;
+		}
+		InboxFactLog log = new InboxFactLog(store, inbox, null);
+		if (FillCoalescer.leftBuffered(log) && store.tryAcquirePlayer())
+		{
+			try
+			{
+				inbox.forgetWriteSegment();
+				new FillCoalescer(log).recover();
+			}
+			finally
+			{
+				store.releasePlayer();
+			}
+		}
+	}
+
 	/**
 	 * The v1 file is as the writer last wrote or imported it: nothing 1.x saved waits for a re-import. A player waits
 	 * for this before recording (a 1.x client of the profile saved offers of this account a moment ago), so the same
@@ -296,8 +336,8 @@ final class AccountRuntime
 		 */
 		boolean foldOnly;
 		FillCoalescer coalescer;
-		/** Observations waiting for the lease: {TradeRecord, atMin, atMax, Quality}. */
-		final List<Object[]> queued = new ArrayList<>();
+		/** Offers waiting for the lease. */
+		final List<OfferSeen> queued = new ArrayList<>();
 		/**
 		 * Login slots waiting for the lease, when they were read, and how many of {@link #queued} came before: they are
 		 * applied at that point, in event order. Applied after everything queued, they closed (cancelled, unobserved)
@@ -332,12 +372,7 @@ final class AccountRuntime
 			try
 			{
 				JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8)).getAsJsonObject();
-				for (JsonElement e : root.getAsJsonArray("snapshots"))
-				{
-					JsonObject o = e.getAsJsonObject();
-					queued.add(new Object[]{RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
-						o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString())});
-				}
+				queued.addAll(OfferSeen.fromJson(root.getAsJsonArray("snapshots")));
 			}
 			catch (IOException | RuntimeException e)
 			{
@@ -386,7 +421,7 @@ final class AccountRuntime
 				coalescer.recover();
 				foldPending();
 				foldPreAccount();
-				List<Object[]> batch = new ArrayList<>(queued);
+				List<OfferSeen> batch = new ArrayList<>(queued);
 				for (int i = 0; ; i++)
 				{
 					if (loginSlots != null && (loginSlotsIndex <= 0 || i == batch.size()))
@@ -399,9 +434,8 @@ final class AccountRuntime
 					{
 						break;
 					}
-					Object[] q = batch.get(i);
-					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
-					queued.remove(q);
+					observeLeased(batch.get(i));
+					queued.remove(0);
 					loginSlotsIndex--;
 				}
 				deleteOwnPending();
@@ -423,11 +457,11 @@ final class AccountRuntime
 			return true;
 		}
 
-		void observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		void observe(OfferSeen offer) throws IOException
 		{
 			if (!leased)
 			{
-				queued.add(new Object[]{t, atMin, atMax, q});
+				queued.add(offer);
 				persistQueued();
 				return;
 			}
@@ -435,19 +469,19 @@ final class AccountRuntime
 			{
 				try
 				{
-					observeLeased(t, atMin, atMax, q);
+					observeLeased(offer);
 					return;
 				}
 				catch (IOException | RuntimeException e)
 				{
 					// not recorded: it waits (in memory and in the pending file) and is tried again, never dropped
-					queued.add(new Object[]{t, atMin, atMax, q});
+					queued.add(offer);
 					persistQueued();
 					throw e;
 				}
 			}
 			// earlier snapshots wait after a failure: this one goes after them, in order
-			queued.add(new Object[]{t, atMin, atMax, q});
+			queued.add(offer);
 			retryQueued();
 		}
 
@@ -463,10 +497,10 @@ final class AccountRuntime
 			}
 			try
 			{
-				for (Object[] w : new ArrayList<>(queued))
+				while (!queued.isEmpty())
 				{
-					observeLeased((TradeRecord) w[0], (Long) w[1], (Long) w[2], (Quality) w[3]);
-					queued.remove(w);
+					observeLeased(queued.get(0));
+					queued.remove(0);
 				}
 				deleteOwnPending();
 			}
@@ -477,18 +511,50 @@ final class AccountRuntime
 			}
 		}
 
-		private List<LedgerRecord> observeLeased(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		/**
+		 * Records an offer, as the order it is ({@link com.flippingutilities.v2.model.SameOrder}): the one of its id; else the one
+		 * open in its slot if it can be that; else a new one, which means that whatever was open in the slot ended.
+		 */
+		private void observeLeased(OfferSeen offer) throws IOException
 		{
+			TradeRecord t = offer.getTrade();
 			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
 			if (fail != null && fail.test(t))
 			{
 				throw new IOException("injected write failure");
 			}
+			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
+			// snapshot can come again (a restart before the tracker's state was saved, another client)
+			String known = aliases().get(t.getId());
+			if (known != null)
+			{
+				t = t.toBuilder().id(known).build();
+			}
+			else if (t.getSlot() != null && !coalescer.knows(t))
+			{
+				List<TradeRecord> elsewhere = openTrades.get();
+				TradeRecord open = coalescer.openOrder(offer, elsewhere);
+				if (open != null)
+				{
+					log.info("account {}: slot {} continues trade {} (seen as {})", hash, t.getSlot(), open.getId(), t.getId());
+					remember(t.getId(), open.getId());
+					t = t.toBuilder().id(open.getId()).build();
+				}
+				else if (offer.getStart() == OfferSeen.Start.OVER)
+				{
+					return;
+				}
+				else
+				{
+					coalescer.endOthers(t.getSlot(), t.getId(), elsewhere, offer.getAtMax());
+				}
+			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
 			long since = offlineSince();
-			long from = q == Quality.OFFLINE && atMin <= 0 ? (since > 0 ? since : atMax) : atMin;
-			return coalescer.observe(continued(t), from, atMax, q);
+			long from = offer.getQuality() == Quality.OFFLINE && offer.getAtMin() <= 0 ? (since > 0 ? since : offer.getAtMax())
+				: offer.getAtMin();
+			coalescer.observe(t, from, offer.getAtMax(), offer.getQuality());
 		}
 
 		void loginSlots(List<SlotSnapshot> slots, long loginAt) throws IOException
@@ -505,105 +571,15 @@ final class AccountRuntime
 
 		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
-			boolean allEmpty = slots.stream().allMatch(s -> s.getItemId() == 0);
-			if (allEmpty && !coalescer.activeTrades().isEmpty())
+			if (slots.stream().allMatch(SlotSnapshot::isEmpty) && !coalescer.activeTrades().isEmpty())
 			{
 				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the
-				// active trades open (the next offer event or login settles them)
+				// active trades open (the next order in their slot, or the next login, ends them)
 				log.info("GE slots look empty at login with {} active trades; not closing them", coalescer.activeTrades().size());
 				return;
 			}
-			for (SlotSnapshot s : slots)
-			{
-				adoptOpen(s.getSlot(), s.getItemId(), s.isBuy(), s.getTotalQty(), s.getFilledQty(), s.getSpent(), s.getListedPrice());
-			}
 			long since = offlineSince();
-			coalescer.reconcileLogin(slots, since > 0 ? since : loginAt, loginAt);
-		}
-
-		/**
-		 * 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded history holds that
-		 * snapshot. After a restart it may not (the v1 file isn't written once confirmed, and only every few minutes
-		 * before), and a new id for an order already open here would count its fills twice. A snapshot with an unknown
-		 * id that matches the order active in its slot (same item, side and size, never less filled, not listed at another
-		 * price) continues that order.
-		 */
-		TradeRecord continued(TradeRecord t) throws IOException
-		{
-			if (t.getSlot() == null)
-			{
-				return t;
-			}
-			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
-			// snapshot can come again (a restart before the tracker's state was saved, another client)
-			String known = aliases().get(t.getId());
-			if (known != null)
-			{
-				return t.toBuilder().id(known).build();
-			}
-			TradeRecord match = null;
-			for (TradeRecord a : coalescer.activeTrades())
-			{
-				if (a == null)
-				{
-					continue;
-				}
-				if (a.getId().equals(t.getId()) || a.getId().startsWith(t.getId() + FillCoalescer.ALIAS_SEPARATOR))
-				{
-					return t; // known id (or a new order minted from it): the coalescer decides
-				}
-				if (a.getState() == TradeState.ACTIVE && !a.isDeleted()
-					&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
-					&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent()
-					&& FillCoalescer.listedAt(a, t.getOfferPrice()))
-				{
-					match = a;
-				}
-			}
-			if (match == null)
-			{
-				match = adoptOpen(t.getSlot(), t.getItemId(), t.isBuy(), t.getTotalQty(), t.getFilledQty(), t.getSpent(), t.getOfferPrice());
-			}
-			if (match == null)
-			{
-				return t;
-			}
-			log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
-			remember(t.getId(), match.getId());
-			return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
-		}
-
-		/**
-		 * The open trade someone else recorded that this slot continues (same item, side, size and price, never less
-		 * filled), given to the coalescer; null when there is none, or the slot's order is known here already.
-		 */
-		private TradeRecord adoptOpen(int slot, int item, boolean buy, long total, long filled, long spent, Long price)
-			throws IOException
-		{
-			for (TradeRecord a : coalescer.activeTrades())
-			{
-				if (a != null && a.getSlot() != null && a.getSlot() == slot && a.getItemId() == item && a.isBuy() == buy
-					&& a.getTotalQty() == total && a.getFilledQty() <= filled)
-				{
-					return null;
-				}
-			}
-			TradeRecord match = null;
-			for (TradeRecord a : openTrades.get())
-			{
-				if (a.getSlot() == slot && a.getItemId() == item && a.isBuy() == buy && a.getTotalQty() == total
-					&& a.getFilledQty() <= filled && a.getSpent() <= spent && FillCoalescer.listedAt(a, price)
-					&& (match == null || a.getUpdatedAt() > match.getUpdatedAt()))
-				{
-					match = a;
-				}
-			}
-			if (match != null)
-			{
-				log.info("account {}: slot {} continues trade {}, recorded elsewhere", hash, slot, match.getId());
-				coalescer.adopt(match);
-			}
-			return match;
+			coalescer.reconcileLogin(slots, openTrades.get(), since > 0 ? since : loginAt, loginAt);
 		}
 
 		private Map<String, String> aliases;
@@ -810,9 +786,17 @@ final class AccountRuntime
 			}
 			for (PreAccountStore.Claimed c : preAccount.claimOthers(hash))
 			{
-				for (Object[] q : c.waiting.snapshots)
+				PreAccountStore.Waiting w = c.waiting;
+				for (int i = 0; i <= w.snapshots.size(); i++)
 				{
-					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
+					if (w.slots != null && i == w.slotsIndex)
+					{
+						reconcile(w.slots, w.slotsAt);
+					}
+					if (i < w.snapshots.size())
+					{
+						observeLeased(w.snapshots.get(i));
+					}
 				}
 				log.info("account {}: recorded {} offers another client saw before the account opened there", hash,
 					c.waiting.snapshots.size());
@@ -829,19 +813,9 @@ final class AccountRuntime
 					deleteOwnPending();
 					return;
 				}
-				JsonArray arr = new JsonArray();
-				for (Object[] q : queued)
-				{
-					JsonObject o = new JsonObject();
-					o.add("t", RecordCodec.toJson((TradeRecord) q[0]));
-					o.addProperty("a0", (Long) q[1]);
-					o.addProperty("a1", (Long) q[2]);
-					o.addProperty("q", ((Quality) q[3]).wire());
-					arr.add(o);
-				}
 				JsonObject root = new JsonObject();
 				root.addProperty("v", 1);
-				root.add("snapshots", arr);
+				root.add("snapshots", OfferSeen.toJson(queued));
 				AtomicFiles.write(store.directory(), pendingName(), root.toString().getBytes(StandardCharsets.UTF_8), false);
 			}
 			catch (IOException e)
@@ -913,11 +887,9 @@ final class AccountRuntime
 				{
 					JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8))
 						.getAsJsonObject();
-					for (JsonElement e : root.getAsJsonArray("snapshots"))
+					for (OfferSeen offer : OfferSeen.fromJson(root.getAsJsonArray("snapshots")))
 					{
-						JsonObject o = e.getAsJsonObject();
-						observeLeased((TradeRecord) RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
-							o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString()));
+						observeLeased(offer);
 					}
 					log.info("account {}: recorded the snapshots {} left waiting", hash, name);
 				}

@@ -10,7 +10,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * The accounts of the loaded game folder as 2.0 knows them: every account open in the runtime, every 1.x file being
@@ -94,7 +96,9 @@ public final class AccountDirectory
 
 	/**
 	 * The hash of an account known under {@code nameOrId} (its hash, current name or a former name, any case), or
-	 * null when it has none (unknown, or a 1.x file still waiting for its login).
+	 * null when it has none (unknown, or a 1.x file still waiting for its login). Names change hands: the account that has
+	 * the name now comes before one that had it. Two can still seem to have it (one renamed and not logged in since), so
+	 * pass the hash where there is one.
 	 */
 	public String hashOf(String nameOrId)
 	{
@@ -103,20 +107,12 @@ public final class AccountDirectory
 			return null;
 		}
 		V2Runtime r = runtimes.get();
-		for (AccountRef a : accounts())
-		{
-			boolean hasHash = a.getNote() == null;
-			if (!hasHash)
-			{
-				continue;
-			}
-			if (a.getId().equals(nameOrId) || nameOrId.equalsIgnoreCase(a.getDisplayName())
-				|| a.getFormerNames().stream().anyMatch(nameOrId::equalsIgnoreCase))
-			{
-				return a.getId();
-			}
-		}
-		return r == null ? null : r.upgradedHashOf(nameOrId);
+		List<AccountRef> known = new ArrayList<>(accounts());
+		known.removeIf(a -> a.getNote() != null); // no hash yet
+		return Stream.<Predicate<AccountRef>>of(a -> a.getId().equals(nameOrId), a -> nameOrId.equalsIgnoreCase(a.getDisplayName()),
+			a -> a.getFormerNames().stream().anyMatch(nameOrId::equalsIgnoreCase))
+			.flatMap(is -> known.stream().filter(is)).map(AccountRef::getId).findFirst()
+			.orElseGet(() -> r == null ? null : r.upgradedHashOf(nameOrId));
 	}
 
 	/** The upgrade status of an account (hash, or name of a file waiting for its login), or null. */

@@ -237,6 +237,12 @@ public interface DataModel
 
 	HistoryCsv csv();
 
+	/** What {@link #csv} knows the account by. Its key when it can: two accounts can seem to have the same name. */
+	default String csvAccount(Account account)
+	{
+		return account.key;
+	}
+
 	/** Null when backup/restore works, otherwise why not (e.g. "Comes with the 2.0 storage"). */
 	String backupUnavailableReason();
 
