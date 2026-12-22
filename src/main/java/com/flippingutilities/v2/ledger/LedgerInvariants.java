@@ -109,7 +109,7 @@ final class LedgerInvariants
 				for (int i = 0; i < b.stubs.rows(); i++)
 				{
 					String ref = b.stubs.ref(i);
-					if (ledger.state.srcs.containsKey(ref) || ledger.stubBook(ref) != b)
+					if (ledger.state.srcs.containsKey(ref) || ledger.sources.stubBook(ref) != b)
 					{
 						p.add(b + ": compact stub " + ref + " not found by its ref");
 					}
@@ -126,9 +126,9 @@ final class LedgerInvariants
 				}
 			}
 		}
-		if (compactRows != ledger.stubRows)
+		if (compactRows != ledger.sources.stubRows)
 		{
-			p.add("compact stub count " + ledger.stubRows + " != " + compactRows);
+			p.add("compact stub count " + ledger.sources.stubRows + " != " + compactRows);
 		}
 		for (Tx t : ledger.state.active.values())
 		{
