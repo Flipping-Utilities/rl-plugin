@@ -151,7 +151,7 @@ public class UnresolvedServiceTest
 		Suggestion s = only(k, Det.MISSING_BUY);
 		assertTrue(s.getKey().endsWith(sale));
 		assertNull(s.getGuessChoice());
-		UnresolvedService.Applied a = k.service.accept(s.getKey(), Choice.COST, "14.2m", false, false);
+		UnresolvedService.Applied a = k.service.accept(s.getKey(), AnswerId.COST, "14.2m", false, false);
 		assertEquals(0, k.unresolvedValue(A));
 		assertEquals(15_300_000L - 306_000L - 14_200_000L, a.getProfitDelta());
 		k.scan();
@@ -172,7 +172,7 @@ public class UnresolvedServiceTest
 		k.sell(A, 11802, 1, 15_300_000L, T + D);
 		k.scan();
 		Suggestion s = only(k, Det.MISSING_BUY);
-		k.service.accept(s.getKey(), Choice.LEAVE, null, true, false);
+		k.service.accept(s.getKey(), AnswerId.LEAVE, null, true, false);
 		k.scan();
 		assertNull(k.service.view().get(s.getKey()));
 		assertTrue(k.unresolvedValue(A) > 0); // left unresolved: still out of profit

@@ -60,7 +60,7 @@ public final class PassCache
 {
 	public static final String FILE = "unresolved-cache.bin";
 	static final int MAGIC = 0x46555734; // "FUW4"
-	static final int FORMAT = 3;
+	static final int FORMAT = 4;
 
 	/** Where the cache files are and how the journals are read. */
 	public interface Store
@@ -322,12 +322,12 @@ public final class PassCache
 	 */
 	static final class Removal
 	{
-		final String[] deps;
+		final AccountItem[] deps;
 		final long fingerprint;
 		final long profitDelta;
 		final long unresolvedQtyDelta;
 
-		Removal(String[] deps, long fingerprint, long profitDelta, long unresolvedQtyDelta)
+		Removal(AccountItem[] deps, long fingerprint, long profitDelta, long unresolvedQtyDelta)
 		{
 			this.deps = deps;
 			this.fingerprint = fingerprint;
@@ -343,7 +343,7 @@ public final class PassCache
 	 */
 	static final class Check
 	{
-		final String[] deps;
+		final AccountItem[] deps;
 		final long fingerprint;
 		final Long estimate;
 		final long uncovered;
@@ -351,7 +351,7 @@ public final class PassCache
 		final long unresolvedQtyDelta;
 		final String problem;
 
-		Check(String[] deps, long fingerprint, Long estimate, long uncovered, Long previewDelta, long unresolvedQtyDelta, String problem)
+		Check(AccountItem[] deps, long fingerprint, Long estimate, long uncovered, Long previewDelta, long unresolvedQtyDelta, String problem)
 		{
 			this.deps = deps;
 			this.fingerprint = fingerprint;
@@ -430,9 +430,10 @@ public final class PassCache
 				out.writeUTF(r.getKey());
 				Removal v = r.getValue();
 				out.writeInt(v.deps.length);
-				for (String dep : v.deps)
+				for (AccountItem dep : v.deps)
 				{
-					out.writeUTF(dep);
+					out.writeUTF(dep.getAccount());
+					out.writeInt(dep.getItem());
 				}
 				out.writeLong(v.fingerprint);
 				out.writeLong(v.profitDelta);
@@ -444,9 +445,10 @@ public final class PassCache
 				out.writeUTF(c.getKey());
 				Check v = c.getValue();
 				out.writeInt(v.deps.length);
-				for (String dep : v.deps)
+				for (AccountItem dep : v.deps)
 				{
-					out.writeUTF(dep);
+					out.writeUTF(dep.getAccount());
+					out.writeInt(dep.getItem());
 				}
 				out.writeLong(v.fingerprint);
 				nullableLong(out, v.estimate);
@@ -550,10 +552,10 @@ public final class PassCache
 			for (int k = 0; k < nrm; k++)
 			{
 				String id = d.readUTF();
-				String[] deps = new String[d.readInt()];
+				AccountItem[] deps = new AccountItem[d.readInt()];
 				for (int i = 0; i < deps.length; i++)
 				{
-					deps[i] = in.of(d.readUTF());
+					deps[i] = AccountItem.of(in.of(d.readUTF()), d.readInt());
 				}
 				removals.put(id, new Removal(deps, d.readLong(), d.readLong(), d.readLong()));
 			}
@@ -562,10 +564,10 @@ public final class PassCache
 			for (int k = 0; k < nck; k++)
 			{
 				String id = d.readUTF();
-				String[] deps = new String[d.readInt()];
+				AccountItem[] deps = new AccountItem[d.readInt()];
 				for (int i = 0; i < deps.length; i++)
 				{
-					deps[i] = in.of(d.readUTF());
+					deps[i] = AccountItem.of(in.of(d.readUTF()), d.readInt());
 				}
 				long fp = d.readLong();
 				Long estimate = readNullableLong(d);

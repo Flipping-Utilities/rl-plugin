@@ -1,6 +1,9 @@
 package com.flippingutilities.controller;
 
 import com.flippingutilities.utilities.Safely;
+import com.flippingutilities.utilities.WikiItemMargins;
+import com.flippingutilities.utilities.WikiRequest;
+import com.flippingutilities.utilities.WikiRequestWrapper;
 import com.flippingutilities.v2.ingame.MissingBuyHint;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.ui.model.AccountScope;
@@ -13,6 +16,7 @@ import com.flippingutilities.v2.unresolved.PassCache;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
 import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.flippingutilities.v2.unresolved.UnresolvedSidebar;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.ToLongFunction;
@@ -46,10 +50,25 @@ final class UnresolvedWiring
 
 		void saveLastSeen(long at);
 
+		/**
+		 * The latest wiki price of one unit (instant-buy, else instant-sell), or null when unknown (any thread). It
+		 * weighs a set's pieces when a guess splits its cost, and gives the backlog's "worth now".
+		 */
+		default Long latestPrice(int itemId)
+		{
+			return null;
+		}
+
 		static Deps of(FlippingPlugin plugin, ConfigManager config)
 		{
 			return new Deps()
 			{
+				@Override
+				public Long latestPrice(int itemId)
+				{
+					return UnresolvedWiring.latestPrice(plugin.getLastWikiRequestWrapper(), itemId);
+				}
+
 				@Override
 				public com.flippingutilities.v2.recipes.RecipeCatalog catalog()
 				{
@@ -196,17 +215,7 @@ final class UnresolvedWiring
 			}
 			try
 			{
-				UnresolvedService service = new UnresolvedService(r.engine(), UnresolvedService.Options.builder()
-					.recipes(new RecipeIndex(deps::catalog))
-					.itemNames(id ->
-					{
-						String n = itemNames.apply(id);
-						return n == null ? "Item " + id : n;
-					})
-					.accountNames(accountNames::apply)
-					.limits(deps::limit)
-					.lastSeen(deps::lastSeen)
-					.saveLastSeen(deps::saveLastSeen)
+				UnresolvedService service = new UnresolvedService(r.engine(), options(deps, itemNames, accountNames)
 					.passCache(passCache(r))
 					.build());
 				UnresolvedSidebar sidebar = new UnresolvedSidebar(service, r.engine(), UnresolvedSidebar.Options.builder()
@@ -230,6 +239,39 @@ final class UnresolvedWiring
 				bound = null;
 			}
 		}
+	}
+
+	/**
+	 * The service's options from the plugin (all but the pass cache). Prices are the latest wiki prices, read live: the
+	 * service rounds what its scans read ({@code PriceBuckets}), so they don't invalidate its pass cache every few minutes.
+	 */
+	static UnresolvedService.Options.OptionsBuilder options(Deps deps, IntFunction<String> itemNames, Function<String, String> accountNames)
+	{
+		return UnresolvedService.Options.builder()
+			.recipes(new RecipeIndex(deps::catalog))
+			.itemNames(id ->
+			{
+				String n = itemNames.apply(id);
+				return n == null ? "Item " + id : n;
+			})
+			.accountNames(accountNames::apply)
+			.limits(deps::limit)
+			.prices((item, at) -> deps.latestPrice(item))
+			.lastSeen(deps::lastSeen)
+			.saveLastSeen(deps::saveLastSeen);
+	}
+
+	/** One unit's latest wiki price: instant-buy, else instant-sell, else null. */
+	static Long latestPrice(WikiRequestWrapper wiki, int itemId)
+	{
+		WikiRequest request = wiki == null ? null : wiki.getWikiRequest();
+		Map<Integer, WikiItemMargins> data = request == null ? null : request.getData();
+		WikiItemMargins m = data == null ? null : data.get(itemId);
+		if (m == null || !m.hasHigh() && !m.hasLow())
+		{
+			return null;
+		}
+		return m.hasHigh() ? m.getHigh() : m.getLow();
 	}
 
 	/**

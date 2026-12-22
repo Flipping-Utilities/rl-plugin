@@ -3,20 +3,20 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.ledger.RecipeCatalog;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.recipes.CatalogRecipe;
-import com.flippingutilities.v2.recipes.Qty;
-import com.flippingutilities.v2.recipes.RecipeComponent;
+import com.flippingutilities.v2.recipes.RecipeTemplates;
 import com.google.gson.JsonObject;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
  * The engine's recipe seam ({@link RecipeCatalog}) over W8's catalog: a catalog recipe ({@code r:…}, aliases
- * resolved) or a custom one ({@code c:…}) as a whole-unit batch template. Fractional recipes are scaled to their
- * smallest whole batch; coins in and out become the batch's other cost; by-products are left out (they are recipes
- * of their own).
+ * resolved) or a custom one ({@code c:…}) as a whole-unit batch template ({@link RecipeTemplates}: the same builder as
+ * the Unresolved recipe guesses, so a recipe id means one batch everywhere).
+ * <p>
+ * Not wired into the plugin yet ({@code V2Integration.recipes()} has no caller): recipe decisions store their whole
+ * tree, so the engine never resolves a recipe id when it replays one, and a template change can't alter a stored
+ * decision.
  * <p>
  * Decisions built here carry the recipe id and the catalog version they were resolved against ({@code rid}, {@code cv}
  * in the record's extra keys, as docs/v2/recipes.md proposes), so a later catalog fix can tell which recipe the user
@@ -65,49 +65,13 @@ public final class CatalogRecipes implements RecipeCatalog
 		return c == null ? Optional.empty() : c.resolve(recipeId);
 	}
 
-	/** One whole batch: the main product (first output that isn't coins or a by-product), inputs, coins as cost. */
+	/**
+	 * One whole batch: the main product (first output that isn't coins or a by-product), the other outputs as
+	 * co-products, inputs, coins as cost. Built by {@link RecipeTemplates}, as the Unresolved recipe guesses are.
+	 */
 	static Optional<Template> template(CatalogRecipe r)
 	{
-		long m = r.integerMultiplier();
-		RecipeComponent product = null;
-		for (RecipeComponent c : r.getOutputs())
-		{
-			if (!c.isCoins() && !c.isByproduct())
-			{
-				product = c;
-				break;
-			}
-		}
-		if (product == null)
-		{
-			return Optional.empty();
-		}
-		List<Component> components = new ArrayList<>();
-		for (RecipeComponent c : r.getInputs())
-		{
-			if (c.getItemId() == RecipeComponent.COINS)
-			{
-				continue;
-			}
-			long q = whole(c.getQty(), m);
-			if (q <= 0)
-			{
-				return Optional.empty();
-			}
-			components.add(new Component(c.getItemId(), q));
-		}
-		long makes = whole(product.getQty(), m);
-		if (makes <= 0 || components.isEmpty())
-		{
-			return Optional.empty();
-		}
-		long otherCost = whole(r.coinsIn(), m) - whole(r.coinsOut(), m);
-		return Optional.of(new Template(r.getId(), product.getItemId(), makes, components, otherCost));
-	}
-
-	private static long whole(Qty q, long multiplier)
-	{
-		return q.times(multiplier).floor();
+		return RecipeTemplates.mainTemplate(r);
 	}
 
 	/**

@@ -177,7 +177,7 @@ public class UnresolvedLazyCheckTest
 		assertEquals("4", row.getBefore());
 		assertEquals("every piece's sale is paired", "0", row.getAfter());
 		// leaving it unresolved only hides this one
-		ChangePreview leave = sidebar(k).preview(AccountScope.ALL, helm.getKey(), Choice.LEAVE, Period.ALL, k.clock.get());
+		ChangePreview leave = sidebar(k).preview(AccountScope.ALL, helm.getKey(), AnswerId.LEAVE, Period.ALL, k.clock.get());
 		ChangePreview.Line l = leave.getLines().stream().filter(x -> x.getLabel().equals("Unresolved")).findFirst().orElse(null);
 		assertEquals("3", l.getAfter());
 	}

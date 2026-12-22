@@ -47,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.LongConsumer;
@@ -191,8 +192,8 @@ public final class UnresolvedService implements AutoCloseable
 	/** Batch checks of sure guesses ahead of the click ({@link #sureBatch}): long on a large history, so off the detector thread. */
 	private final ExecutorService checkThread;
 	private volatile View view = View.EMPTY;
-	@Getter
-	private volatile BulkProgress bulkProgress;
+	/** The bulk answers running now, oldest first: each updates its own progress (one may run while another is checked). */
+	private final List<AtomicReference<BulkProgress>> running = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private final AtomicLong lastSeenLocal = new AtomicLong();
 	private final AtomicReference<LedgerSnapshot> pending = new AtomicReference<>();
 	private final AtomicBoolean scheduled = new AtomicBoolean();
@@ -202,8 +203,17 @@ public final class UnresolvedService implements AutoCloseable
 	private final Map<String, MovementRecord> movements = new ConcurrentHashMap<>();
 
 	// ------------------------------------------------------------------ detector-thread state
-	private final Map<String, List<Suggestion>> phase1 = new HashMap<>();
-	private List<Suggestion> phase2 = Collections.emptyList();
+	private final Map<AccountItem, List<Suggestion>> phase1 = new HashMap<>();
+	/**
+	 * Items each phase-1 result read besides its own (a recipe's inputs, a potion's other doses), by account+item; no
+	 * entry when unknown (a result kept in the pass cache). An incremental pass rescans the results that read a changed
+	 * item ({@link #dependents}).
+	 */
+	private final Map<AccountItem, int[]> reads = new HashMap<>();
+	/** Phase 2's long-held rows, one per account+item at most. */
+	private final Map<AccountItem, Suggestion> phase2 = new TreeMap<>();
+	/** When phase 2 last ran over every account+item (lots age into it, limits and prices change: see {@link #FULL_PHASE2_MS}). */
+	private long phase2FullAt = Long.MIN_VALUE;
 	/** Phase 1's claims, summed, as of the last phase 2 (any thread: {@link #full} rescans a stale suggestion with them). */
 	private volatile Detectors.ClaimTotals lastClaims = new Detectors.ClaimTotals();
 	/** Shares the strings of lean backlog rows. */
@@ -225,12 +235,12 @@ public final class UnresolvedService implements AutoCloseable
 	/** Shared with the Detectors built off the detector thread to get deferred records back ({@link #full}). */
 	private final Map<String, Long> legacyUntil = new ConcurrentHashMap<>();
 	/** Per account+item signatures as of the last pass (immutable once published: any thread may read it). */
-	private volatile Map<String, Long> signatures = Collections.emptyMap();
+	private volatile Map<AccountItem, Long> signatures = Collections.emptyMap();
 	/** The snapshot of the last publish (a background check republishes with it). */
 	private volatile LedgerSnapshot lastSnap;
 	private boolean fullDone;
 	/** Items a detector failed on (skipped), since start. */
-	volatile long scanErrors;
+	final AtomicLong scanErrors = new AtomicLong();
 	/** Engine checks of sure guesses that kept them sure, and that demoted them to likely, since start. */
 	final AtomicLong verifiedSure = new AtomicLong(), demotedSure = new AtomicLong();
 
@@ -254,11 +264,12 @@ public final class UnresolvedService implements AutoCloseable
 	/** Measurements: detector -> total ms, and loads. */
 	final Map<String, Long> detectorCounts = new TreeMap<>();
 	long producedSkipped;
-	long loads;
-	long loadMicros;
-	/** Measurements: engine previews of broken-order removals. */
-	long removals;
-	long removalMicros;
+	/** Item loads and their time: the detector thread, the sidebar worker, the bulk and check threads all load. */
+	final LongAdder loads = new LongAdder();
+	final LongAdder loadMicros = new LongAdder();
+	/** Measurements: engine previews of broken-order removals (any of those threads). */
+	final LongAdder removals = new LongAdder();
+	final LongAdder removalMicros = new LongAdder();
 
 	public UnresolvedService(LedgerEngine engine, Options options)
 	{
@@ -305,6 +316,34 @@ public final class UnresolvedService implements AutoCloseable
 	public View view()
 	{
 		return view;
+	}
+
+	/** Progress of the oldest bulk answer still running, or null when none is. */
+	public BulkProgress getBulkProgress()
+	{
+		for (AtomicReference<BulkProgress> r : running)
+		{
+			BulkProgress p = r.get();
+			if (p != null)
+			{
+				return p;
+			}
+		}
+		return null;
+	}
+
+	/** A progress entry for one bulk answer (removed with {@code running.remove} when it ends). */
+	private AtomicReference<BulkProgress> track(BulkProgress start)
+	{
+		AtomicReference<BulkProgress> r = new AtomicReference<>(start);
+		running.add(r);
+		return r;
+	}
+
+	/** True when a bulk answer over {@code n} suggestions runs in the background ({@link #bulkAsync}). */
+	public boolean runsInBackground(int n)
+	{
+		return bulkThread != null && n > opt.getBackgroundBulk();
 	}
 
 	/** All-time profit per set of accounts, at a snapshot generation: {generation, profit}. */
@@ -392,7 +431,7 @@ public final class UnresolvedService implements AutoCloseable
 	public void fullPass()
 	{
 		long t0 = System.nanoTime();
-		long loads0 = loads, loadMicros0 = loadMicros, removals0 = removals, removalMicros0 = removalMicros;
+		long loads0 = loads.sum(), loadMicros0 = loadMicros.sum(), removals0 = removals.sum(), removalMicros0 = removalMicros.sum();
 		CacheRun run = opt.getPassCache() == null ? null : openCache(opt.getPassCache());
 		long readNs = System.nanoTime() - t0;
 		// with a cache, every line the journal tails counted as seen is in the snapshot the pass reads
@@ -401,6 +440,7 @@ public final class UnresolvedService implements AutoCloseable
 		PassCache.Lookups lookups = run == null ? null : new PassCache.Lookups();
 		Detectors d = detectors(snap, lookups, run == null ? opt.getClock().getAsLong() : run.now);
 		phase1.clear();
+		reads.clear();
 		interner.clear();
 		synchronized (fullMemo)
 		{
@@ -414,6 +454,7 @@ public final class UnresolvedService implements AutoCloseable
 			String account = e.getKey();
 			for (int item : e.getValue())
 			{
+				AccountItem ai = AccountItem.of(account, item);
 				List<Suggestion> found = null;
 				PassCache.Entry kept = run == null ? null : run.valid(account, item, snap);
 				if (kept != null)
@@ -428,21 +469,25 @@ public final class UnresolvedService implements AutoCloseable
 					{
 						lookups.clear();
 					}
-					long errors = scanErrors;
+					long errors = scanErrors.get();
 					lastScanned.set(item);
 					List<Suggestion> raw = scan(d, snap, account, item);
 					found = compact(raw);
-					if (run != null && errors == scanErrors && cacheable(raw))
+					if (errors == scanErrors.get())
+					{
+						reads.put(ai, d.reads(item));
+					}
+					if (run != null && errors == scanErrors.get() && cacheable(raw))
 					{
 						kept = new PassCache.Entry(item, run.signature(snap, item), lookups.copy(),
-							lookups.digest(opt.getItemNames(), opt.getAccountNames(), opt.getPrices(), run.now), new TreeMap<>(d.scanLegacy), found);
+							lookups.digest(opt.getItemNames(), opt.getAccountNames(), splitPrices(), run.now), new TreeMap<>(d.scanLegacy), found);
 					}
 				}
 				if (kept != null)
 				{
 					keep.computeIfAbsent(account, k -> new ArrayList<>()).add(kept);
 				}
-				phase1.put(account + "|" + item, found);
+				phase1.put(ai, found);
 				n++;
 			}
 		}
@@ -460,12 +505,12 @@ public final class UnresolvedService implements AutoCloseable
 			writeNs = System.nanoTime() - w0;
 		}
 		signatures = signatures(snap);
-		phase2(d);
+		phase2(d, null);
 		fullDone = true;
 		fullMs = (System.nanoTime() - t0) / 1_000_000;
 		fullItems = n;
-		passStats = new PassStats(fullMs, n, cached, n - cached, loads - loads0, (loadMicros - loadMicros0) / 1000,
-			removals - removals0, (removalMicros - removalMicros0) / 1000, readNs / 1_000_000,
+		passStats = new PassStats(fullMs, n, cached, n - cached, loads.sum() - loads0, (loadMicros.sum() - loadMicros0) / 1000,
+			removals.sum() - removals0, (removalMicros.sum() - removalMicros0) / 1000, readNs / 1_000_000,
 			writeNs / 1_000_000, run == null ? null : run.miss);
 		if (run != null)
 		{
@@ -534,7 +579,7 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				return null;
 			}
-			return e.lookupDigest == e.lookups.digest(opt.getItemNames(), opt.getAccountNames(), opt.getPrices(), now) ? e : null;
+			return e.lookupDigest == e.lookups.digest(opt.getItemNames(), opt.getAccountNames(), splitPrices(), now) ? e : null;
 		}
 
 		private boolean changed(int item)
@@ -588,7 +633,7 @@ public final class UnresolvedService implements AutoCloseable
 			Map<String, PassCache.Check> out = new TreeMap<>();
 			phase1.forEach((k, rows) ->
 			{
-				if (k.startsWith(account + "|"))
+				if (k.getAccount().equals(account))
 				{
 					for (Suggestion s : rows)
 					{
@@ -739,61 +784,138 @@ public final class UnresolvedService implements AutoCloseable
 		}
 	}
 
-	/** Rescans the items whose index rows or open lots changed since the last pass, then the long-held lots. */
+	/**
+	 * How long incremental passes run phase 2 on the changed account+items only. Long-held rows also change with time
+	 * alone (lots age past {@link Det#STALE_AGE}, limits and prices are learned), so phase 2 runs over everything again
+	 * at least this often.
+	 */
+	static final long FULL_PHASE2_MS = Det.HOUR;
+	/** Items the last incremental pass rescanned (tests). */
+	volatile Set<Integer> lastIncremental = Collections.emptySet();
+
+	/**
+	 * Rescans the items whose index rows or open lots changed since the last pass, and the items whose result read one
+	 * of them ({@link #dependents}), then the long-held lots of the account+items that changed or whose claims did.
+	 */
 	public void incremental(LedgerSnapshot snap)
 	{
-		Map<String, Long> now = signatures(snap);
-		Set<Integer> dirtyItems = new TreeSet<>();
-		for (Map.Entry<String, Long> e : now.entrySet())
+		Map<AccountItem, Long> now = signatures(snap);
+		Set<AccountItem> dirtyPairs = new TreeSet<>();
+		for (Map.Entry<AccountItem, Long> e : now.entrySet())
 		{
 			if (!e.getValue().equals(signatures.get(e.getKey())))
 			{
-				dirtyItems.add(Integer.parseInt(e.getKey().substring(e.getKey().indexOf('|') + 1)));
+				dirtyPairs.add(e.getKey());
 			}
 		}
-		for (String k : signatures.keySet())
+		for (AccountItem k : signatures.keySet())
 		{
 			if (!now.containsKey(k))
 			{
-				dirtyItems.add(Integer.parseInt(k.substring(k.indexOf('|') + 1)));
+				dirtyPairs.add(k);
 			}
 		}
 		signatures = now;
-		// a product's guesses read its inputs' lots: rescan the products of every changed input too (review M20)
-		RecipeIndex recipes = opt.getRecipes();
-		if (recipes != null)
-		{
-			for (int item : new ArrayList<>(dirtyItems))
-			{
-				dirtyItems.addAll(recipes.productsUsing(item));
-			}
-		}
-		if (dirtyItems.isEmpty())
+		if (dirtyPairs.isEmpty())
 		{
 			publish(snap); // answers or rules may have changed
 			return;
 		}
+		Set<Integer> dirtyItems = new TreeSet<>();
+		dirtyPairs.forEach(k -> dirtyItems.add(k.getItem()));
+		Set<Integer> items = new TreeSet<>(dirtyItems);
+		items.addAll(dependents(dirtyItems));
+		lastIncremental = Collections.unmodifiableSet(items);
 		Detectors d = detectors(snap);
-		Map<String, Set<Integer>> all = allItems(snap);
-		for (int item : dirtyItems)
+		rescan(d, snap, items);
+		phase2(d, dirtyPairs);
+		collect(d);
+		publish(snap);
+	}
+
+	/**
+	 * Items whose phase-1 result may change when {@code changed} items do, besides those items: a product's guesses read
+	 * its inputs' buys and lots, so a product is rescanned when an input changed (review M20). Only the results that
+	 * read a changed item are: one rune fill no longer rescans every product made with runes. A result whose reads
+	 * aren't known (kept in the pass cache) is rescanned when it is a product of a changed item, as before.
+	 */
+	Set<Integer> dependents(Set<Integer> changed)
+	{
+		Set<Integer> out = new TreeSet<>();
+		for (Map.Entry<AccountItem, int[]> e : reads.entrySet())
 		{
-			// every account: another account's lots change its cross-account guesses
+			for (int i : e.getValue())
+			{
+				if (changed.contains(i))
+				{
+					out.add(e.getKey().getItem());
+					break;
+				}
+			}
+		}
+		RecipeIndex recipes = opt.getRecipes();
+		if (recipes != null)
+		{
+			Set<Integer> unknown = null;
+			for (int x : changed)
+			{
+				for (int p : recipes.productsUsing(x))
+				{
+					if (out.contains(p))
+					{
+						continue;
+					}
+					if (unknown == null)
+					{
+						unknown = new HashSet<>();
+						for (AccountItem k : phase1.keySet())
+						{
+							if (!reads.containsKey(k))
+							{
+								unknown.add(k.getItem());
+							}
+						}
+					}
+					if (unknown.contains(p))
+					{
+						out.add(p);
+					}
+				}
+			}
+		}
+		out.removeAll(changed);
+		return out;
+	}
+
+	/** Scans these items again on every account (another account's lots change its cross-account guesses). */
+	private void rescan(Detectors d, LedgerSnapshot snap, Set<Integer> items)
+	{
+		Map<String, Set<Integer>> all = allItems(snap);
+		for (int item : items)
+		{
 			for (Map.Entry<String, Set<Integer>> e : all.entrySet())
 			{
-				String k = e.getKey() + "|" + item;
+				AccountItem k = AccountItem.of(e.getKey(), item);
 				if (e.getValue().contains(item))
 				{
+					long errors = scanErrors.get();
 					phase1.put(k, compact(scan(d, snap, e.getKey(), item)));
+					if (errors == scanErrors.get())
+					{
+						reads.put(k, d.reads(item));
+					}
+					else
+					{
+						reads.remove(k);
+					}
 				}
 				else
 				{
 					phase1.remove(k);
+					reads.remove(k);
 				}
 			}
 		}
-		phase2(d);
-		collect(d);
-		publish(snap);
 	}
 
 	/** Rescans everything (e.g. the recipe catalog changed). */
@@ -888,20 +1010,48 @@ public final class UnresolvedService implements AutoCloseable
 		return f != null ? f : byKey.get(s.getKey());
 	}
 
-	private void phase2(Detectors d)
+	/**
+	 * Phase 2 (long-held lots), over every account+item ({@code dirty} null, or at least every {@link #FULL_PHASE2_MS}),
+	 * or over the account+items in {@code dirty} and those whose claims changed since the last run.
+	 */
+	private void phase2(Detectors d, Set<AccountItem> dirty)
 	{
 		Detectors.ClaimTotals claims = claims();
+		Detectors.ClaimTotals before = lastClaims;
 		lastClaims = claims;
 		tried.clear();
+		long now = opt.getClock().getAsLong();
+		boolean everything = dirty == null || phase2FullAt == Long.MIN_VALUE || now - phase2FullAt >= FULL_PHASE2_MS
+			|| now < phase2FullAt;
 		try
 		{
-			phase2 = compact(d.stale(claims, null, null));
+			if (everything)
+			{
+				phase2.clear();
+				for (Suggestion s : compact(d.stale(claims, null, null)))
+				{
+					phase2.put(AccountItem.of(s.getAccount(), s.getItemId()), s);
+				}
+				phase2FullAt = now;
+				return;
+			}
+			Set<AccountItem> redo = new TreeSet<>(dirty);
+			redo.addAll(claims.changedSince(before));
+			for (AccountItem k : redo)
+			{
+				phase2.remove(k);
+			}
+			for (Suggestion s : compact(d.stale(claims, redo)))
+			{
+				phase2.put(AccountItem.of(s.getAccount(), s.getItemId()), s);
+			}
 		}
 		catch (RuntimeException e)
 		{
-			scanErrors++;
+			scanErrors.incrementAndGet();
 			log.warn("unresolved: the long-held pass failed; skipped", e);
-			phase2 = Collections.emptyList();
+			phase2.clear();
+			phase2FullAt = Long.MIN_VALUE;
 		}
 	}
 
@@ -932,7 +1082,7 @@ public final class UnresolvedService implements AutoCloseable
 		}
 		catch (RuntimeException e)
 		{
-			scanErrors++;
+			scanErrors.incrementAndGet();
 			log.warn("unresolved: scanning item {} failed; skipped", item, e);
 			return Collections.emptyList();
 		}
@@ -1018,7 +1168,7 @@ public final class UnresolvedService implements AutoCloseable
 	 */
 	private static final class Checked
 	{
-		final String[] deps;
+		final AccountItem[] deps;
 		final long fingerprint;
 		final Long estimate;
 		final long uncovered;
@@ -1029,7 +1179,7 @@ public final class UnresolvedService implements AutoCloseable
 		/** What keeps it from being sure, or null. */
 		final String problem;
 
-		Checked(String[] deps, long fingerprint, Long estimate, long uncovered, Preview preview, String problem)
+		Checked(AccountItem[] deps, long fingerprint, Long estimate, long uncovered, Preview preview, String problem)
 		{
 			this.deps = deps;
 			this.fingerprint = fingerprint;
@@ -1064,10 +1214,10 @@ public final class UnresolvedService implements AutoCloseable
 		}
 	}
 
-	private static long fingerprint(String[] deps, Function<String, Long> sig)
+	private static long fingerprint(AccountItem[] deps, Function<AccountItem, Long> sig)
 	{
 		long h = 17;
-		for (String k : deps)
+		for (AccountItem k : deps)
 		{
 			Long v = sig.apply(k);
 			h = h * 1_000_003L + (v == null ? 0x5bd1e995L : v);
@@ -1076,7 +1226,7 @@ public final class UnresolvedService implements AutoCloseable
 	}
 
 	/** True when a cached check still holds for this suggestion, judged by the signatures {@code sig} gives. */
-	private static boolean valid(Checked c, Suggestion s, Function<String, Long> sig)
+	private static boolean valid(Checked c, Suggestion s, Function<AccountItem, Long> sig)
 	{
 		return c != null && java.util.Objects.equals(c.estimate, s.estimate()) && c.uncovered == s.getUncovered()
 			&& c.fingerprint == fingerprint(c.deps, sig);
@@ -1091,13 +1241,13 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			return key + ": " + (s == null ? "gone" : "never checked") + ", tried " + tried.contains(key);
 		}
-		Map<String, Long> sigs = signatures;
+		Map<AccountItem, Long> sigs = signatures;
 		LedgerSnapshot snap = lastSnap;
 		StringBuilder sb = new StringBuilder(key).append(": estimate ").append(c.estimate).append(" vs ").append(s.guess().getProfitDelta())
 			.append(", uncovered ").append(c.uncovered).append(" vs ").append(s.getUncovered()).append(", deps ").append(c.deps.length)
 			.append(", fingerprint now ").append(c.fingerprint == fingerprint(c.deps, sigs::get)).append(", vs last snapshot ")
 			.append(snap != null && c.fingerprint == fingerprint(c.deps, k -> signature(snap, k)));
-		for (String d : c.deps)
+		for (AccountItem d : c.deps)
 		{
 			Long a = sigs.get(d), b = snap == null ? null : signature(snap, d);
 			if (!java.util.Objects.equals(a, b))
@@ -1112,7 +1262,7 @@ public final class UnresolvedService implements AutoCloseable
 	private Checked checkAndCache(Suggestion raw, LedgerSnapshot seen)
 	{
 		Check c = check(raw, previewIds(raw.getKey()));
-		String[] deps = deps(seen, raw.getAccount(), raw.guess().getItems());
+		AccountItem[] deps = deps(seen, raw.getAccount(), raw.guess().getItems());
 		Checked k = new Checked(deps, fingerprint(deps, key -> signature(seen, key)), raw.guess().getProfitDelta(), raw.getUncovered(),
 			c.preview, c.problem);
 		checks.put(checkId(raw), k);
@@ -1120,8 +1270,8 @@ public final class UnresolvedService implements AutoCloseable
 		return k;
 	}
 
-	/** "account|item" for every item of the engine components of {@code items}, on every account. */
-	private String[] deps(LedgerSnapshot seen, String account, int[] items)
+	/** Every item of the engine components of {@code items}, on every account. */
+	private AccountItem[] deps(LedgerSnapshot seen, String account, int[] items)
 	{
 		Set<Integer> its = new TreeSet<>();
 		for (int i : items(items))
@@ -1145,19 +1295,19 @@ public final class UnresolvedService implements AutoCloseable
 		Set<String> accounts = new TreeSet<>(seen.getActivity().keySet());
 		accounts.addAll(seen.getPositions().keySet());
 		accounts.add(account);
-		List<String> out = new ArrayList<>();
+		List<AccountItem> out = new ArrayList<>();
 		for (String a : accounts)
 		{
 			for (int i : its)
 			{
-				out.add(a + "|" + i);
+				out.add(AccountItem.of(a, i));
 			}
 		}
-		return out.toArray(new String[0]);
+		return out.toArray(new AccountItem[0]);
 	}
 
 	/** The view's form of a suggestion: a detector-sure guess with its cached check, or provisional (likely) without one. */
-	private Suggestion withCheck(Suggestion s, Map<String, Long> sigs)
+	private Suggestion withCheck(Suggestion s, Map<AccountItem, Long> sigs)
 	{
 		if (!detectorSure(s))
 		{
@@ -1218,7 +1368,7 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				return s;
 			}
-			removals++;
+			removals.increment();
 			long r0 = System.nanoTime();
 			Preview pv;
 			try
@@ -1231,9 +1381,9 @@ public final class UnresolvedService implements AutoCloseable
 			}
 			finally
 			{
-				removalMicros += (System.nanoTime() - r0) / 1000;
+				removalMicros.add((System.nanoTime() - r0) / 1000);
 			}
-			String[] deps = deps(snap, s.getAccount(), p.getItems());
+			AccountItem[] deps = deps(snap, s.getAccount(), p.getItems());
 			r = new PassCache.Removal(deps, fingerprint(deps, k -> signature(snap, k)), pv.getProfitDelta(), pv.getUnresolvedQtyDelta());
 			kept.put(id, r);
 		}
@@ -1360,12 +1510,12 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		IntFunction<String> names = opt.getItemNames();
 		Function<String, String> accountNames = opt.getAccountNames();
-		PriceSource prices = opt.getPrices();
+		PriceSource split = splitPrices();
 		if (lookups != null)
 		{
 			IntFunction<String> n0 = names;
 			Function<String, String> a0 = accountNames;
-			PriceSource p0 = prices == null ? PriceSource.NONE : prices;
+			PriceSource p0 = split;
 			names = i -> {
 				lookups.names.add(i);
 				return n0.apply(i);
@@ -1374,21 +1524,40 @@ public final class UnresolvedService implements AutoCloseable
 				lookups.accounts.add(a);
 				return a0.apply(a);
 			};
-			prices = (i, at) -> {
+			split = (i, at) -> {
 				lookups.prices.add(i);
 				return p0.unitValue(i, at);
 			};
 		}
-		Map<String, ItemFacts> cache = new LinkedHashMap<String, ItemFacts>(64, 0.75f, true)
+		Map<AccountItem, ItemFacts> cache = new LinkedHashMap<AccountItem, ItemFacts>(64, 0.75f, true)
 		{
 			@Override
-			protected boolean removeEldestEntry(Map.Entry<String, ItemFacts> e)
+			protected boolean removeEldestEntry(Map.Entry<AccountItem, ItemFacts> e)
 			{
 				return size() > 96;
 			}
 		};
-		Detectors.ItemSource src = (account, item) -> cache.computeIfAbsent(account + "|" + item, k -> load(account, item));
-		return new Detectors(snap, now, opt.getRecipes(), src, names, accountNames, prices, opt.getLimits(), opt.getZone(), legacyUntil);
+		Detectors.ItemSource src = (account, item) -> cache.computeIfAbsent(AccountItem.of(account, item), k -> load(account, item));
+		return new Detectors(snap, now, opt.getRecipes(), src, names, accountNames, opt.getPrices(), split, opt.getLimits(), opt.getZone(),
+			legacyUntil);
+	}
+
+	/** The prices phase 1 reads (rounded, {@link PriceBuckets}); the pass cache compares the same ones. */
+	private PriceSource splitPrices()
+	{
+		return PriceBuckets.of(opt.getPrices());
+	}
+
+	/**
+	 * What a suggestion's units would sell for now, after tax (the backlog's "worth now"), or null without a price.
+	 * Read from the live price each time it is shown: phase 1 doesn't keep it, so prices moving never invalidate a scan.
+	 */
+	public Long worthNow(Suggestion s)
+	{
+		PriceSource p = opt.getPrices();
+		long now = opt.getClock().getAsLong();
+		Long u = p == null ? null : p.unitValue(s.getItemId(), now);
+		return u == null ? null : s.getQty() * (u - com.flippingutilities.v2.model.Tax.taxFor(s.getItemId(), u, now));
 	}
 
 	private ItemFacts load(String account, int item)
@@ -1400,8 +1569,8 @@ public final class UnresolvedService implements AutoCloseable
 		}
 		finally
 		{
-			loads++;
-			loadMicros += (System.nanoTime() - t0) / 1000;
+			loads.increment();
+			loadMicros.add((System.nanoTime() - t0) / 1000);
 		}
 	}
 
@@ -1414,11 +1583,12 @@ public final class UnresolvedService implements AutoCloseable
 	}
 
 	/** A cheap per account+item signature of what the detectors read from the snapshot. */
-	private static Map<String, Long> signatures(LedgerSnapshot snap)
+	private static Map<AccountItem, Long> signatures(LedgerSnapshot snap)
 	{
-		Map<String, Long> out = new HashMap<>();
-		snap.getActivity().forEach((a, m) -> m.forEach((item, v) -> out.merge(a + "|" + item, (long) Arrays.hashCode(v), (x, y) -> x * 31 + y)));
-		snap.getPositions().forEach((a, m) -> m.forEach((item, p) -> out.merge(a + "|" + item, signature(p), (x, y) -> x * 31 + y)));
+		Map<AccountItem, Long> out = new HashMap<>();
+		snap.getActivity().forEach((a, m) -> m.forEach((item, v) -> out.merge(AccountItem.of(a, item), (long) Arrays.hashCode(v),
+			(x, y) -> x * 31 + y)));
+		snap.getPositions().forEach((a, m) -> m.forEach((item, p) -> out.merge(AccountItem.of(a, item), signature(p), (x, y) -> x * 31 + y)));
 		return out;
 	}
 
@@ -1432,11 +1602,10 @@ public final class UnresolvedService implements AutoCloseable
 		return h;
 	}
 
-	/** One "account|item" entry of {@link #signatures} (null when the snapshot has nothing for it), without the whole map. */
-	static Long signature(LedgerSnapshot snap, String key)
+	/** One entry of {@link #signatures} (null when the snapshot has nothing for it), without the whole map. */
+	static Long signature(LedgerSnapshot snap, AccountItem key)
 	{
-		int bar = key.indexOf('|');
-		return signature(snap, key.substring(0, bar), Integer.parseInt(key.substring(bar + 1)));
+		return signature(snap, key.getAccount(), key.getItem());
 	}
 
 	/** {@link #signature(LedgerSnapshot, String)} of an account and item. */
@@ -1463,7 +1632,7 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		lastSnap = snap;
 		Filter f = new Filter(snap.getAnswers());
-		Map<String, Long> sigs = signatures;
+		Map<AccountItem, Long> sigs = signatures;
 		List<Suggestion> all = new ArrayList<>();
 		for (List<Suggestion> l : phase1.values())
 		{
@@ -1472,7 +1641,7 @@ public final class UnresolvedService implements AutoCloseable
 				all.add(withCheck(s, sigs));
 			}
 		}
-		all.addAll(phase2);
+		all.addAll(phase2.values());
 		for (SuggestionRecord r : snap.getSuggestions())
 		{
 			all.add(rematch(r));
@@ -1710,12 +1879,12 @@ public final class UnresolvedService implements AutoCloseable
 	 */
 	List<Suggestion> nextUnchecked(AccountScope scope, Boolean live, int max)
 	{
-		Map<String, List<Suggestion>> byItem = new LinkedHashMap<>();
+		Map<AccountItem, List<Suggestion>> byItem = new LinkedHashMap<>();
 		for (Suggestion s : view.getSuggestions())
 		{
 			if (s.isUnchecked() && scope.covers(s.getAccount()) && (live == null || s.isLive() == live) && !tried.contains(s.getKey()))
 			{
-				byItem.computeIfAbsent(s.getAccount() + "|" + s.getItemId(), k -> new ArrayList<>()).add(s);
+				byItem.computeIfAbsent(AccountItem.of(s.getAccount(), s.getItemId()), k -> new ArrayList<>()).add(s);
 			}
 		}
 		List<Suggestion> out = new ArrayList<>();
@@ -1738,11 +1907,11 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		LedgerSnapshot seen = engine.snapshot();
 		Detectors d = detectors(seen);
-		Map<String, Map<String, Suggestion>> rescans = new HashMap<>();
+		Map<AccountItem, Map<String, Suggestion>> rescans = new HashMap<>();
 		for (Suggestion s : list)
 		{
 			tried.add(s.getKey());
-			Suggestion raw = rescans.computeIfAbsent(s.getAccount() + "|" + s.getItemId(), k -> rescan(d, s)).get(s.getCheckId());
+			Suggestion raw = rescans.computeIfAbsent(AccountItem.of(s.getAccount(), s.getItemId()), k -> rescan(d, s)).get(s.getCheckId());
 			if (raw != null && detectorSure(raw))
 			{
 				checkAndCache(raw, seen);
@@ -2086,7 +2255,11 @@ public final class UnresolvedService implements AutoCloseable
 		int added;
 	}
 
-	/** Applies one choice. {@code always}: also a standing rule (future only unless {@code alsoPast}). */
+	/**
+	 * Applies one choice. {@code always}: also a standing rule (future only unless {@code alsoPast}). The answer and its
+	 * rule are one answer, all or nothing: when the rule can't be written, the answer is taken back, the row stays, and
+	 * an {@link AnswerException} says so.
+	 */
 	public Applied accept(String key, String choiceId, String input, boolean always, boolean alsoPast)
 	{
 		Suggestion s = view.get(key);
@@ -2096,13 +2269,34 @@ public final class UnresolvedService implements AutoCloseable
 			throw new AnswerException(p.getError());
 		}
 		List<Applied.Batch> batches = new ArrayList<>();
-		long delta = apply(p.getAccount(), p.getRecords(), p.getItems(), batches);
+		batches.add(new Applied.Batch(p.getAccount(), p.getRecords(), p.getItems()));
 		if (always && p.getChoice() != null && p.getChoice().getRule() != null)
 		{
 			long now = opt.getClock().getAsLong();
 			List<LedgerRecord> rule = Guesses.finish(Collections.singletonList(Guesses.rule(s.getAccount(), p.getChoice().getRule(),
 				alsoPast ? ApplyTo.FUTURE_AND_PAST : ApplyTo.FUTURE, now)), key, opt.getIds(), now, Origin.USER, true);
-			delta += apply(s.getAccount(), rule, p.getChoice().getItems(), batches);
+			batches.add(new Applied.Batch(s.getAccount(), rule, p.getChoice().getItems()));
+		}
+		List<LedgerEngine.Group> groups = new ArrayList<>();
+		for (Applied.Batch b : batches)
+		{
+			groups.add(new LedgerEngine.Group(b.getAccount(), b.getRecords(), items(b.getItems())));
+		}
+		Failure f = runAll(groups, k -> {
+			Applied.Batch b = batches.get(k);
+			return new LedgerEngine.Group(b.getAccount(), Guesses.revert(b.getRecords(), opt.getClock().getAsLong()), items(b.getItems()));
+		});
+		if (f != null)
+		{
+			rescanAfter(batches);
+			throw new AnswerException(f.lost == 0 ? f.cause + (f.undone > 0 ? ". Nothing was changed" : "")
+				: "Couldn't apply all of it (" + f.cause + "): " + f.lost + " of " + batches.size() + " parts stay applied");
+		}
+		long delta = 0;
+		for (int k = 0; k < groups.size(); k++)
+		{
+			delta += groups.get(k).getPreview() == null ? 0 : groups.get(k).getPreview().getProfitDelta();
+			remember(batches.get(k).getRecords());
 		}
 		hide(Collections.singleton(key));
 		return new Applied(batches, delta, 1);
@@ -2111,28 +2305,71 @@ public final class UnresolvedService implements AutoCloseable
 	/** "Leave unresolved" / the cross on a row: a dismissal under the suggestion's key. */
 	public Applied dismiss(String key)
 	{
-		return accept(key, Choice.LEAVE, null, false, false);
+		return accept(key, AnswerId.LEAVE, null, false, false);
 	}
 
-	private long apply(String account, List<LedgerRecord> records, int[] items, List<Applied.Batch> batches)
+	/** Keeps the movements an answer wrote (undo from "Resolved this month" deletes them without reloading). */
+	private void remember(List<LedgerRecord> records)
 	{
-		try
+		for (LedgerRecord r : records)
 		{
-			Preview p = engine.applyAll(account, records, items == null ? new int[0] : items).join();
-			batches.add(new Applied.Batch(account, records, items));
-			for (LedgerRecord r : records)
+			if (r instanceof MovementRecord)
 			{
-				if (r instanceof MovementRecord)
-				{
-					movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
-				}
+				movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
 			}
-			return p.getProfitDelta();
 		}
-		catch (CompletionException e)
+	}
+
+	/** Why {@link #runAll} failed: the first error, how many written groups it took back, and how many it couldn't. */
+	private static final class Failure
+	{
+		final String cause;
+		final int undone;
+		final int lost;
+
+		Failure(String cause, int undone, int lost)
 		{
-			throw new AnswerException(e.getCause() == null ? e.getMessage() : e.getCause().getMessage());
+			this.cause = cause;
+			this.undone = undone;
+			this.lost = lost;
 		}
+	}
+
+	/**
+	 * Writes {@code groups} in order as one change, all or nothing ({@link #run}): when one can't be written, every group
+	 * already written is put back with its inverse ({@code inverse} of its index, last first). Null when everything was
+	 * written; otherwise what failed, and how many written groups couldn't be put back (normally none).
+	 */
+	private Failure runAll(List<LedgerEngine.Group> groups, IntFunction<LedgerEngine.Group> inverse)
+	{
+		RuntimeException failure = run(groups);
+		if (failure == null)
+		{
+			return null;
+		}
+		List<LedgerEngine.Group> back = new ArrayList<>();
+		for (int k = groups.size() - 1; k >= 0; k--)
+		{
+			if (groups.get(k).isCommitted())
+			{
+				back.add(inverse.apply(k));
+			}
+		}
+		if (!back.isEmpty())
+		{
+			log.warn("an answer failed after {} of {} parts; taking them back", back.size(), groups.size(), failure);
+		}
+		RuntimeException again = back.isEmpty() ? null : run(back);
+		int lost = 0;
+		for (LedgerEngine.Group g : back)
+		{
+			lost += g.isCommitted() ? 0 : 1;
+		}
+		if (again != null)
+		{
+			log.warn("taking back a written part failed", again);
+		}
+		return new Failure(message(failure), back.size(), lost);
 	}
 
 	/**
@@ -2153,36 +2390,15 @@ public final class UnresolvedService implements AutoCloseable
 		}
 		try
 		{
-			RuntimeException failure = run(undo);
-			if (failure == null)
+			Failure f = runAll(undo, k -> {
+				Applied.Batch b = bs.get(k);
+				return new LedgerEngine.Group(b.getAccount(), Guesses.restore(b.getRecords(), opt.getClock().getAsLong()), items(b.getItems()));
+			});
+			if (f != null)
 			{
-				return;
+				throw new AnswerException(f.lost == 0 ? "Couldn't undo (" + f.cause + "). Nothing was changed"
+					: "Couldn't undo all of it (" + f.cause + "): " + f.lost + " of " + bs.size() + " parts stay undone");
 			}
-			String cause = message(failure);
-			List<LedgerEngine.Group> back = new ArrayList<>();
-			for (int k = undo.size() - 1; k >= 0; k--)
-			{
-				LedgerEngine.Group g = undo.get(k);
-				if (g.isCommitted())
-				{
-					Applied.Batch b = bs.get(k);
-					back.add(new LedgerEngine.Group(b.getAccount(), Guesses.restore(b.getRecords(), opt.getClock().getAsLong()),
-						items(b.getItems())));
-				}
-			}
-			log.warn("undo failed after {} of {} batches; putting them back", back.size(), bs.size(), failure);
-			RuntimeException again = back.isEmpty() ? null : run(back);
-			int lost = 0;
-			for (LedgerEngine.Group g : back)
-			{
-				lost += g.isCommitted() ? 0 : 1;
-			}
-			if (again != null)
-			{
-				log.warn("putting back an undone batch failed", again);
-			}
-			throw new AnswerException(lost == 0 ? "Couldn't undo (" + cause + "). Nothing was changed"
-				: "Couldn't undo all of it (" + cause + "): " + lost + " of " + bs.size() + " parts stay undone");
 		}
 		finally
 		{
@@ -2269,22 +2485,8 @@ public final class UnresolvedService implements AutoCloseable
 			}
 		}
 		Detectors d = detectors(snap);
-		for (Map.Entry<String, Set<Integer>> e : allItems(snap).entrySet())
-		{
-			for (int item : dirty)
-			{
-				String k = e.getKey() + "|" + item;
-				if (e.getValue().contains(item))
-				{
-					phase1.put(k, compact(scan(d, snap, e.getKey(), item)));
-				}
-				else
-				{
-					phase1.remove(k);
-				}
-			}
-		}
-		phase2(d);
+		rescan(d, snap, dirty);
+		phase2(d, null);
 		collect(d);
 		publish(snap);
 	}
@@ -2711,37 +2913,68 @@ public final class UnresolvedService implements AutoCloseable
 	 */
 	public Applied bulk(List<Suggestion> targets, Function<Suggestion, String> choiceOf, String label)
 	{
-		Plans p = plan(targets, choiceOf);
-		List<List<Planned>> all = groups(p.planned);
-		List<Suggestion> needsLook = new ArrayList<>(p.needsLook);
-		List<Applied.Batch> batches = new ArrayList<>();
-		Set<String> written = new HashSet<>();
-		long[] sums = new long[2]; // written profit, groups refused
-		long previewed = 0;
-		int done = 0;
-		bulkProgress = new BulkProgress(label, 0, p.planned.size());
+		AtomicReference<BulkProgress> progress = track(new BulkProgress(label, 0, targets.size()));
 		try
 		{
+			return bulk(targets, choiceOf, label, progress);
+		}
+		finally
+		{
+			running.remove(progress);
+		}
+	}
+
+	/**
+	 * {@link #bulk}, reporting to {@code progress}. A failure after some groups were written (the journal, a closed
+	 * engine) stops it: what was written is returned (with its undo) and the rest counts as refused. A failure before
+	 * anything was written is thrown.
+	 */
+	private Applied bulk(List<Suggestion> targets, Function<Suggestion, String> choiceOf, String label,
+		AtomicReference<BulkProgress> progress)
+	{
+		List<Applied.Batch> batches = new ArrayList<>();
+		Set<String> written = new HashSet<>();
+		try
+		{
+			Plans p = plan(targets, choiceOf);
+			List<List<Planned>> all = groups(p.planned);
+			List<Suggestion> needsLook = new ArrayList<>(p.needsLook);
+			long[] sums = new long[2]; // written profit, groups refused
+			long previewed = 0;
+			int done = 0;
+			progress.set(new BulkProgress(label, 0, p.planned.size()));
 			for (int i = 0; i < all.size(); i += BULK_CHUNK)
 			{
 				List<List<Planned>> chunk = all.subList(i, Math.min(all.size(), i + BULK_CHUNK));
-				SureBatch b = checkGroups(chunk, needsLook, KEEP_LINES);
-				previewed += b.profitDelta;
-				write(b, batches, written, sums);
+				try
+				{
+					SureBatch b = checkGroups(chunk, needsLook, KEEP_LINES);
+					previewed += b.profitDelta;
+					write(b, batches, written, sums);
+				}
+				catch (RuntimeException e)
+				{
+					if (batches.isEmpty())
+					{
+						throw e;
+					}
+					log.warn("bulk answer stopped after {} of {} suggestions", done, p.planned.size(), e);
+					sums[1] += p.planned.size() - done; // this chunk and the rest: not written
+					break;
+				}
 				for (List<Planned> g : chunk)
 				{
 					done += g.size();
 				}
-				bulkProgress = new BulkProgress(label, done, p.planned.size());
+				progress.set(new BulkProgress(label, done, p.planned.size()));
 			}
+			return new Applied(batches, sums[0], written.size(), p.asked, (int) sums[1], needsLook.size(), previewed);
 		}
 		finally
 		{
-			bulkProgress = null;
 			hide(written);
 			rescanAfter(batches);
 		}
-		return new Applied(batches, sums[0], written.size(), p.asked, (int) sums[1], needsLook.size(), previewed);
 	}
 
 	/**
@@ -2877,14 +3110,14 @@ public final class UnresolvedService implements AutoCloseable
 		List<Applied.Batch> batches = new ArrayList<>();
 		Set<String> written = new HashSet<>();
 		long[] sums = new long[2];
-		bulkProgress = new BulkProgress(label, 0, count);
+		AtomicReference<BulkProgress> progress = track(new BulkProgress(label, 0, count));
 		try
 		{
 			write(b, batches, written, sums);
 		}
 		finally
 		{
-			bulkProgress = null;
+			running.remove(progress);
 			hide(written);
 			rescanAfter(batches);
 		}
@@ -2937,38 +3170,61 @@ public final class UnresolvedService implements AutoCloseable
 				}
 			}
 			batches.add(new Applied.Batch(eg.getAccount(), eg.getRecords(), its.stream().mapToInt(Integer::intValue).toArray()));
-			for (LedgerRecord r : eg.getRecords())
-			{
-				if (r instanceof MovementRecord)
-				{
-					movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
-				}
-			}
+			remember(eg.getRecords());
 			sums[0] += eg.getPreview().getProfitDelta();
 			group.forEach(p -> written.add(p.s.getKey()));
 		}
 	}
-	/** Runs {@link #bulk} in the background when it is large; the callback gets the result (with its undo). */
+	/**
+	 * Runs {@link #bulk} in the background when it is large ({@link #runsInBackground}), else now. The callback gets
+	 * either the result (with its undo) or, when it failed before writing anything, the failure (for a toast): exactly
+	 * one of the two is non-null.
+	 */
 	public void bulkAsync(List<Suggestion> targets, Function<Suggestion, String> choiceOf, String label,
-		java.util.function.Consumer<Applied> done)
+		java.util.function.BiConsumer<Applied, RuntimeException> done)
 	{
-		if (bulkThread == null || targets.size() <= opt.getBackgroundBulk())
+		if (!runsInBackground(targets.size()))
 		{
-			done.accept(bulk(targets, choiceOf, label));
-			return;
-		}
-		bulkProgress = new BulkProgress(label, 0, targets.size());
-		bulkThread.execute(() -> {
+			Applied a;
 			try
 			{
-				done.accept(bulk(targets, choiceOf, label));
+				a = bulk(targets, choiceOf, label);
 			}
 			catch (RuntimeException e)
 			{
-				log.warn("bulk answer failed", e);
-				bulkProgress = null;
+				done.accept(null, e);
+				return;
 			}
-		});
+			done.accept(a, null);
+			return;
+		}
+		AtomicReference<BulkProgress> progress = track(new BulkProgress(label, 0, targets.size()));
+		try
+		{
+			bulkThread.execute(() -> {
+				Applied a = null;
+				RuntimeException failure = null;
+				try
+				{
+					a = bulk(targets, choiceOf, label, progress);
+				}
+				catch (RuntimeException e)
+				{
+					log.warn("bulk answer failed", e);
+					failure = e;
+				}
+				finally
+				{
+					running.remove(progress);
+				}
+				done.accept(a, failure);
+			});
+		}
+		catch (java.util.concurrent.RejectedExecutionException e)
+		{
+			running.remove(progress);
+			done.accept(null, new AnswerException("Unresolved is stopping"));
+		}
 	}
 
 	/**
@@ -3125,16 +3381,19 @@ public final class UnresolvedService implements AutoCloseable
 		}
 	}
 
-	/** Undoes an answer listed in "Resolved this month". */
+	/**
+	 * Undoes an answer listed in "Resolved this month": its decisions are reverted and its movements deleted, one engine
+	 * group per account. All or nothing, as {@link #undo}: when an account's part can't be written, the parts already
+	 * written are put back and an {@link AnswerException} says so. The answer's item is scanned again either way.
+	 */
 	public void undoResolved(Resolved r)
 	{
 		long now = opt.getClock().getAsLong();
+		// per account, what the answer wrote (as it is now) and the item it concerns
 		Map<String, List<LedgerRecord>> byAccount = new LinkedHashMap<>();
-		Map<String, Set<Integer>> items = new HashMap<>();
 		for (DecisionRecord d : r.getDecisions())
 		{
-			byAccount.computeIfAbsent(d.getAccount(), k -> new ArrayList<>()).add(d.toBuilder().revertedAt(now).modifiedAt(now).build());
-			items.computeIfAbsent(d.getAccount(), k -> new TreeSet<>()).add(r.getItemId());
+			List<LedgerRecord> recs = byAccount.computeIfAbsent(d.getAccount(), k -> new ArrayList<>());
 			for (String ref : d.getRefs())
 			{
 				if (Refs.isMovement(ref))
@@ -3142,14 +3401,35 @@ public final class UnresolvedService implements AutoCloseable
 					MovementRecord m = movement(d.getAccount(), r.getItemId(), Refs.id(ref));
 					if (m != null)
 					{
-						byAccount.get(d.getAccount()).add(0, m.toBuilder().deleted(true).modifiedAt(now).build());
+						recs.add(0, m);
 					}
 				}
 			}
+			recs.add(d);
 		}
+		List<Applied.Batch> batches = new ArrayList<>();
+		List<LedgerEngine.Group> groups = new ArrayList<>();
 		for (Map.Entry<String, List<LedgerRecord>> e : byAccount.entrySet())
 		{
-			engine.applyAll(e.getKey(), e.getValue(), items.get(e.getKey()).stream().mapToInt(Integer::intValue).toArray()).join();
+			int[] its = {r.getItemId()};
+			batches.add(new Applied.Batch(e.getKey(), e.getValue(), its));
+			groups.add(new LedgerEngine.Group(e.getKey(), Guesses.revert(e.getValue(), now), its));
+		}
+		try
+		{
+			Failure f = runAll(groups, k -> {
+				Applied.Batch b = batches.get(k);
+				return new LedgerEngine.Group(b.getAccount(), Guesses.restore(b.getRecords(), opt.getClock().getAsLong()), items(b.getItems()));
+			});
+			if (f != null)
+			{
+				throw new AnswerException(f.lost == 0 ? "Couldn't undo (" + f.cause + "). Nothing was changed"
+					: "Couldn't undo all of it (" + f.cause + "): " + f.lost + " of " + groups.size() + " parts stay undone");
+			}
+		}
+		finally
+		{
+			rescanAfter(batches);
 		}
 	}
 

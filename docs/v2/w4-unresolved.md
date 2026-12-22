@@ -26,12 +26,19 @@ Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
   histories through `engine.itemHistory`, so every load is one small task on the ledger thread. They never hold the
   ledger thread for a whole pass.
 - `start()` runs a full pass. After that, each snapshot triggers an **incremental** pass. It compares a per account+item
-  signature (index rows of the item plus its open lots) and rescans only the items that changed, on every account (another
-  account's lots change cross-account guesses). Then it reruns phase 2.
+  signature (index rows of the item plus its open lots) and rescans the items that changed, on every account (another
+  account's lots change cross-account guesses), plus the items whose last scan **loaded** a changed item (a recipe
+  product whose input was bought late, a decant's other doses). Each scan records the items it loaded; an item kept from
+  the pass cache has no such record yet, so it is rescanned whenever one of its recipe inputs changes (the old, wider
+  rule). Phase 2 then reruns only for the changed account+items and those whose claim totals changed; every hour (and
+  when the clock goes back) it reruns for every lot, because its rows age (90 days held, limits, live prices) without
+  any snapshot change.
 - The view (`View`) is immutable and published with a volatile write, and the sidebar reads it from its worker thread.
   Answers go through `engine.previewAll/applyAll`, and the item is dropped from the view right away (the next pass confirms it).
-- Bulk answers over 200 suggestions run on `flipping-unresolved-bulk` and report progress (`BulkProgress`), which the list
-  and the Older screen show.
+- Bulk answers over `Options.backgroundBulk` (200) suggestions run on `flipping-unresolved-bulk` and report progress
+  (`BulkProgress`), which the list and the Older screen show; with several running, the oldest one's. A failure part way
+  reaches the caller's callback (`bulkAsync(..., (applied, failure) -> ...)`) with what was written before it, and the
+  sidebar shows it for a minute instead of the toast.
 - Engine checks of pre-2.0 backlog guesses run lazily (see "Lazy checks of backlog guesses"): in chunks of 8 on
   `flipping-unresolved`, queued behind the passes, while the Older screen is showing. Batch checks for the "Accept N sure
   guesses" and "Use each sure guess" labels run on `flipping-unresolved-check` (min priority).
@@ -48,7 +55,10 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    `recipe` decision from the catalog template: sure, or likely when the engine's FIFO would use stock older than the
    7-day window (see below).
    A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
-   §6.3), splitting the batch cost by value (or by units without prices); coins are `otherCost`.
+   §6.3), splitting the batch cost by the outputs' latest wiki prices, rounded to 8 steps per doubling (`PriceBuckets`,
+   within ±4.5%), or by units when one has no price; coins are `otherCost`. The rounding keeps a guess's estimate (and
+   the pass cache) the same while prices move by a few percent. The batch is built by `v2/recipes/RecipeTemplates`,
+   which the engine's recipe seam (`CatalogRecipes`) also uses.
    **Sure is engine-checked** (review B5): every sure recipe/decant guess is previewed through the engine. It stays
    sure only if the preview matches the estimate (±3%, at least 1,000 gp), pays the sale it was made for, creates no
    missing buy and no unknown profit; otherwise it drops to likely with the reason in "what we saw". A guess whose batch
@@ -115,7 +125,9 @@ Every bulk answer is check-then-apply (review B5, N5):
   what was written, what was left for a look and what was refused; `Applied.previewed` is what the check previewed.
 
 Undo reverts the decisions (`revertedAt`) and deletes the movements (`del`). One undo covers a whole bulk answer and is
-atomic: if a write fails part way, what was undone is put back (`Guesses.restore`) and the toast says so. After a bulk
+atomic: if a write fails part way, what was undone is put back (`Guesses.restore`) and the toast says so. A single
+answer with "always do this" (the answer, then its rule) and "Resolved this month"'s undo work the same way: the groups
+written before a failure are taken back, last first, so a failed click leaves the ledger as it was. After a bulk
 answer or an undo the affected items are scanned again. "Resolved
 this month" lists answers by key from `LedgerSnapshot.answers` and can undo each one.
 
@@ -354,7 +366,8 @@ background work on a recalculated Novitas. Two changes make it cheaper.
 
 **Lean rows** (`Suggestion.lean`). A pre-2.0 suggestion that isn't a broken order is kept as a compact row: key,
 numbers, the short guess text, choice ids with their profit changes, and the claims it makes. Texts, rules and records
-are not kept. The list, groups, counts and bulk labels read only these fields, so nothing on screen changes. A detail,
+are not kept (their text getters throw instead of returning null). The list, groups, counts and bulk labels read only
+these fields, so nothing on screen changes. A detail,
 a preview or an answer needs the rest: `full` rescans the item (one load) and finds the row again. The rebuilt
 suggestion is kept for the current snapshot, so a detail, its preview and the answer rescan only once. Rows of the 2.0
 era and broken-order rows keep their full form. Choice ids and inputs are shared (`ChoiceSpec`), and strings are
@@ -364,7 +377,7 @@ interned per pass.
 account+item, so a start only rescans what changed:
 
 - **What is kept:** the lean rows, the claims they make, the item's pre-2.0 cut-off, and which names, account names
-  and prices the scan read. Items with 2.0-era rows or broken-order rows are never kept; they are scanned every start.
+  and (rounded) prices the scan read. Rows keep no "worth now": the backlog reads it live (`UnresolvedService.worthNow`). Items with 2.0-era rows or broken-order rows are never kept; they are scanned every start.
 - **Engine previews** are kept separately: broken-order removals (`PassCache.Removal`) and the checks of sure guesses
   (`PassCache.Check`, the same cache as "Lazy checks of backlog guesses", so live checks and backlog checks done before
   the last pass survive a restart). Each one is valid while every item of its engine components has the signature it
@@ -376,7 +389,7 @@ account+item, so a start only rescans what changed:
     journals are append-only, so the check reads only the lines after each month's last recorded position. A choice
     line with no item (a standing rule) means everything is scanned again;
   - the item's signature in the snapshot (index rows and open lots of the item and its recipe inputs, on every account);
-  - the names and prices the scan read.
+  - the names and rounded prices the scan read.
 - **Anything else is a scan:** a mismatch, an unreadable file, or an exception. Deleting the file is always safe.
 - **Several clients:** only the profile's writer writes the file. Followers read it and recompute whatever doesn't
   match.

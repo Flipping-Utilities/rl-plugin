@@ -27,6 +27,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -106,7 +107,7 @@ public class UnresolvedPassCacheTest
 	{
 		UnresolvedService fresh = service(k, null, tweak);
 		assertEquals(describe(fresh), describe(cached));
-		assertEquals(0, cached.scanErrors);
+		assertEquals(0, cached.scanErrors.get());
 	}
 
 	static int items(UnresolvedService s)
@@ -294,13 +295,64 @@ public class UnresolvedPassCacheTest
 		assertTrue(again.lastScanned.get(AGS));
 		assertFalse(again.lastScanned.get(WHIP));
 		assertSameAsFresh(k, again, other);
-		// a price (the whip sales' value now)
+		// a price the scan doesn't read: the whip rows' worth now is read live, never kept
 		service(k, cache);
 		k.prices.put(WHIP, 2_000_000L);
 		again = service(k, cache);
-		assertTrue(again.lastScanned.get(WHIP));
-		assertFalse(again.lastScanned.get(TORVA));
+		assertFalse(again.lastScanned.get(WHIP));
 		assertSameAsFresh(k, again, o -> { });
+		Suggestion whip = again.suggestions(AccountScope.ALL, null).stream().filter(s -> s.getItemId() == WHIP).findFirst().get();
+		assertNull("phase 1 keeps no price", whip.getValueNow());
+		long tax = com.flippingutilities.v2.model.Tax.taxFor(WHIP, 2_000_000L, k.clock.get());
+		assertEquals(Long.valueOf(whip.getQty() * (2_000_000L - tax)), again.worthNow(whip));
+		k.prices.put(WHIP, 2_100_000L);
+		tax = com.flippingutilities.v2.model.Tax.taxFor(WHIP, 2_100_000L, k.clock.get());
+		assertEquals(Long.valueOf(whip.getQty() * (2_100_000L - tax)), again.worthNow(whip));
+		k.prices.remove(WHIP);
+		assertNull(again.worthNow(whip));
+	}
+
+	/**
+	 * A dismantle's guess splits its cost by the pieces' rounded prices: a move of a few percent changes nothing it
+	 * read (the kept result stays), a large one rescans the item and the split follows.
+	 */
+	@Test
+	public void aSplitByValueReadsRoundedPrices()
+	{
+		int staff = 12902, fang = 12932, sotd = 11791;
+		UnresolvedKit k = new UnresolvedKit();
+		k.trade(A, staff, true, 1, 10_000_000L, T, true);
+		k.trade(A, fang, false, 1, 6_000_000L, T + D, true);
+		k.clock.set(T + 40 * D);
+		k.prices.put(fang, 6_000_000L);
+		k.prices.put(sotd, 3_000_000L);
+		PassCache.Store cache = PassCache.memory(k.store);
+		UnresolvedService first = service(k, cache);
+		String guess = first.suggestions(AccountScope.ALL, null).stream().filter(s -> s.getItemId() == fang).findFirst().get().getGuessText();
+		k.prices.put(fang, 6_120_000L); // +2%
+		UnresolvedService again = service(k, cache);
+		assertFalse("a small move keeps the result", again.lastScanned.get(fang));
+		assertSameAsFresh(k, again, o -> { });
+		k.prices.put(fang, 12_000_000L);
+		again = service(k, cache);
+		assertTrue("a large move rescans", again.lastScanned.get(fang));
+		assertSameAsFresh(k, again, o -> { });
+		assertNotNull(guess);
+	}
+
+	@Test
+	public void priceBucketsAreStableAndClose()
+	{
+		assertNull(PriceBuckets.bucket(null));
+		assertEquals(Long.valueOf(1), PriceBuckets.bucket(1L));
+		assertEquals(Long.valueOf(0), PriceBuckets.bucket(0L));
+		for (long p : new long[]{2, 3, 7, 100, 999, 12_345, 6_000_000, 1_100_000_000L, Integer.MAX_VALUE})
+		{
+			long b = PriceBuckets.bucket(p);
+			assertTrue(p + " -> " + b, Math.abs(b - p) <= Math.max(1, p * 0.045));
+			assertEquals("a bucket is its own bucket", Long.valueOf(b), PriceBuckets.bucket(b));
+		}
+		assertEquals(PriceBuckets.bucket(6_000_000L), PriceBuckets.bucket(6_050_000L));
 	}
 
 	@Test
@@ -396,7 +448,9 @@ public class UnresolvedPassCacheTest
 			{
 				continue;
 			}
-			assertNull(s.getWhatWeSaw());
+			// a lean row has no texts: asking for them is a bug, not a null to show
+			assertThrows(IllegalStateException.class, s::getWhatWeSaw);
+			assertThrows(IllegalStateException.class, s::getSaleLine);
 			Suggestion d = fresh.checked(s.getKey());
 			assertNotNull(s.getKey(), d);
 			assertFalse(d.isLean());

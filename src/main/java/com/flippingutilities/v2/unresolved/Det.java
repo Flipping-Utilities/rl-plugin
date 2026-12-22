@@ -16,8 +16,11 @@ public final class Det
 	public static final String CROSS_ACCOUNT = "cross-account";
 	public static final String MISSING_BUY = "missing-buy";
 	public static final String STALE = "stale";
-	/** Long-held answer and write-off reason: sold or used where the plugin didn't see it (closed, no profit change). */
-	public static final String OUTSIDE = "outside";
+	/**
+	 * Write-off reason: sold or used where the plugin didn't see it (closed, no profit change). The same string as the
+	 * answer that writes it ({@link AnswerId#OUTSIDE}).
+	 */
+	public static final String OUTSIDE = AnswerId.OUTSIDE;
 	public static final String REVERSE = "reverse";
 	public static final String REMATCH = "rematch";
 
@@ -47,7 +50,11 @@ public final class Det
 	public static final int INVEST_LIMITS = 2;
 	/** Broken: an import matching a tracked trade within this window is a double count. */
 	public static final long IMPORT_DUP_WINDOW = 7 * DAY;
-	/** Inbox: suggestions at stake at least this much, or the top N; the rest is one click away. */
+	/**
+	 * Inbox: suggestions at stake at least this much, or the top N; the rest is one click away. The source of these
+	 * numbers: the screen that filters the inbox (v2/ui UnresolvedScreen) keeps a copy, since the UI doesn't depend on
+	 * this package; DetVersionTest checks the two match.
+	 */
 	public static final long INBOX_MIN_GP = 1_000_000L;
 	public static final int INBOX_TOP = 10;
 
@@ -55,7 +62,7 @@ public final class Det
 	 * Version of what the phase-1 detectors produce. The persisted pass cache ({@link PassCache}) is only used under the
 	 * same version: bump it whenever a detector, a threshold above or a text of a backlog row changes.
 	 */
-	static final int VERSION = 2;
+	static final int VERSION = 3;
 
 	/**
 	 * A loss under this is never out of scale ({@link #lossOutOfScale}): a small group on an account that made little (or
@@ -64,7 +71,7 @@ public final class Det
 	public static final long LOSS_FLOOR = 10_000_000L;
 	/** Long-held answers that book what the units cost as a loss. */
 	public static final java.util.Set<String> LOSS_ANSWERS = java.util.Collections.unmodifiableSet(
-		new java.util.HashSet<>(java.util.Arrays.asList("used", "gone-loss")));
+		new java.util.HashSet<>(java.util.Arrays.asList(AnswerId.USED, AnswerId.GONE_LOSS)));
 
 	/**
 	 * Whether booking {@code loss} as a loss is absurd for accounts whose all-time profit is {@code allTime}: more than
@@ -143,12 +150,6 @@ public final class Det
 			}
 		}
 		return det;
-	}
-
-	public static String detectorOfKey(String key)
-	{
-		int c = key.indexOf(':');
-		return c < 0 ? key : key.substring(0, c);
 	}
 
 	public static int itemOfKey(String key)

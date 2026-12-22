@@ -303,6 +303,8 @@ public final class V2Runtime implements AutoCloseable
 		this.scheduler = scheduler;
 		this.profile = new ProfileStore(host.gameRoot(), options);
 		this.store = new JournalLedgerStore(profile);
+		// no prices on purpose: a PRODUCED lot in MARKET mode values itself at the price at its order time, so live prices
+		// would make replayed (and locked) results depend on when they were computed; W4 reads them itself
 		this.engine = new LedgerEngine(store, LedgerEngine.Options.builder().clock(options::now).build());
 		// offers parked while sync v2 settled their account in slices are recorded now
 		this.engine.onSettled(this::replayHeld);
