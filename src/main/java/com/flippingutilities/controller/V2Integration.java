@@ -125,10 +125,7 @@ final class V2Integration
 		}
 	}
 
-	/**
-	 * Shutdown or a switch of history folder: 2.0 saves everything and stops; the files go back to 1.x without a
-	 * reload (the caller discards or replaces the loaded copies). Blocking (bounded).
-	 */
+	/** The sync over the runtime being stopped; the stop thread closes it. */
 	private SyncV2Wiring takeSync()
 	{
 		SyncV2Wiring s = sync;
@@ -146,23 +143,6 @@ final class V2Integration
 		{
 			Safely.run("saving the v1 files before the sync stop", () -> r.saveV1BeforeStop(timeoutMs));
 			Safely.run("stopping sync v2", s::close);
-		}
-	}
-
-	void stopDiscarding()
-	{
-		java.util.concurrent.CompletableFuture<Void> f = stopAsync(2 * 60_000);
-		try
-		{
-			f.get(2 * 60_000 + 5_000, TimeUnit.MILLISECONDS);
-		}
-		catch (InterruptedException e)
-		{
-			Thread.currentThread().interrupt();
-		}
-		catch (Exception e)
-		{
-			log.warn("2.0 didn't stop in time", e);
 		}
 	}
 
@@ -191,32 +171,44 @@ final class V2Integration
 		discarding = true;
 		runtime = null;
 		fire(null);
+		// the files go back to this session's 1.x data, even if the plugin restarted meanwhile (a new DataHandler)
+		DataHandler data = plugin.getDataHandler();
 		java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
 		stopping = f;
-		Thread t = new Thread(() ->
+		startStopThread(() ->
 		{
 			try
 			{
 				stopSync(s, r, timeoutMs);
 				Safely.run("stopping 2.0", () -> r.close(timeoutMs));
-				if (giveBackAfter)
+				if (giveBackAfter && data != null)
 				{
-					Safely.run("giving the files back to 1.x", plugin.getDataHandler()::giveBackAll);
+					Safely.run("giving the files back to 1.x", data::giveBackAll);
 				}
 			}
 			finally
 			{
 				f.complete(null);
 			}
-		}, "flipping-v2-stop");
-		t.setDaemon(true);
-		t.start();
+		});
 		return f;
 	}
 
 	/**
+	 * Stopping 2.0 takes up to minutes (the last writes, the sync's push), so it runs on a thread of its own: never on
+	 * the client thread, the EDT, RuneLite's shared scheduler, or the plugin's IO thread (saves would queue behind it).
+	 */
+	private static void startStopThread(Runnable stop)
+	{
+		Thread t = new Thread(stop, "flipping-v2-stop");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	/**
 	 * The classic sidebar was turned on mid-session: offers pause, 2.0 writes and stops (off the client thread), the
-	 * files it wrote are reloaded, then the paused offers go through 1.x.
+	 * files it wrote are read back (on the stop thread) and put in place on the client thread, then the paused offers
+	 * go through 1.x. A start waiting for this stop runs after all of it.
 	 */
 	void stopKeepingSession()
 	{
@@ -230,24 +222,45 @@ final class V2Integration
 		discarding = true;
 		runtime = null;
 		fire(null);
+		DataHandler data = plugin.getDataHandler();
+		com.flippingutilities.db.TradePersister persister = plugin.tradePersister;
 		java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
 		stopping = f;
-		plugin.getExecutor().execute(() ->
+		startStopThread(() ->
 		{
-			stopSync(s, r, 2 * 60_000);
-			Safely.run("stopping 2.0", r::close);
-			f.complete(null);
-			plugin.getClientThread().invokeLater(() ->
+			java.util.Map<String, AccountData> read = new java.util.LinkedHashMap<>();
+			try
 			{
-				DataHandler data = plugin.getDataHandler();
+				stopSync(s, r, 2 * 60_000);
+				Safely.run("stopping 2.0", r::close);
+				// parsed here, not on the client thread: a big history takes seconds
 				for (String name : data.ownedBy2())
 				{
-					Safely.run("reloading " + name + " after 2.0 stopped", () -> data.loadAccountData(name));
+					Safely.run("reading " + name + " after 2.0 stopped", () -> read.put(name, data.readAccount(persister, name)));
 				}
-				data.giveBackAll();
-				Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
-				resume();
-			});
+			}
+			finally
+			{
+				plugin.getClientThread().invokeLater(() ->
+				{
+					try
+					{
+						if (plugin.tradePersister == persister)
+						{
+							read.forEach((name, account) ->
+								Safely.run("reloading " + name + " after 2.0 stopped", () -> data.installAccount(name, account)));
+						}
+						data.giveBackAll();
+						Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
+						Safely.run("rebuilding the classic panels", plugin::rebuildClassicPanelsLater);
+						resume();
+					}
+					finally
+					{
+						f.complete(null);
+					}
+				});
+			}
 		});
 	}
 
@@ -469,14 +482,32 @@ final class V2Integration
 				// stopping: the caller reloads or discards the loaded copies
 				return;
 			}
-			// redo: 2.0 wrote the newest file; 1.x reads it back before it may save again
-			plugin.getClientThread().invokeLater(() ->
+			// redo: 2.0 wrote the newest file; 1.x reads it back before it may save again. Parsed on the IO thread (a big
+			// history takes seconds), prepared and put in place on the client thread
+			com.flippingutilities.db.TradePersister persister = plugin.tradePersister;
+			Runnable readBack = () ->
 			{
-				Safely.run("reloading " + displayName + " for 1.x", () -> data.loadAccountData(displayName));
-				data.giveBack(displayName, false);
-				Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
-				resume();
-			});
+				AccountData read = data.readAccount(persister, displayName);
+				plugin.getClientThread().invokeLater(() ->
+				{
+					if (plugin.tradePersister == persister)
+					{
+						Safely.run("reloading " + displayName + " for 1.x", () -> data.installAccount(displayName, read));
+					}
+					data.giveBack(displayName, false);
+					Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
+					resume();
+				});
+			};
+			PluginIo io = plugin.io();
+			if (io == null || io.isClosed())
+			{
+				readBack.run();
+			}
+			else
+			{
+				io.submit("reading " + displayName + " back for 1.x", readBack);
+			}
 		}
 
 		@Override
@@ -508,18 +539,33 @@ final class V2Integration
 			target.setSessionStartTime(live.getSessionStartTime());
 			target.setAccumulatedSessionTimeMillis(live.getAccumulatedSessionTimeMillis());
 			target.setLastSessionTimeUpdate(live.getLastSessionTimeUpdate());
+			// copies: 2.0 serializes the target on its own thread later, while the client thread keeps changing the live
+			// objects (a set or list changed mid-write fails the write, and three failures hand the account back to 1.x)
 			if (live.getSlotTimers() != null)
 			{
-				target.setSlotTimers(live.getSlotTimers());
+				target.setSlotTimers(copyOf(live.getSlotTimers()));
 			}
 			if (live.getSync() != null)
 			{
-				target.setSync(live.getSync());
+				target.setSync(live.getSync().snapshot());
 			}
 			if (live.getAccountId() != null)
 			{
 				target.setAccountId(live.getAccountId());
 			}
+		}
+
+		private List<com.flippingutilities.ui.widgets.SlotActivityTimer> copyOf(List<com.flippingutilities.ui.widgets.SlotActivityTimer> timers)
+		{
+			Gson gson = plugin.gson;
+			List<com.flippingutilities.ui.widgets.SlotActivityTimer> copy = new ArrayList<>(timers.size());
+			for (com.flippingutilities.ui.widgets.SlotActivityTimer timer : new ArrayList<>(timers))
+			{
+				// the persisted fields only (the widget and plugin references are transient), as the file has them
+				copy.add(timer == null || gson == null ? timer
+					: gson.fromJson(gson.toJsonTree(timer), com.flippingutilities.ui.widgets.SlotActivityTimer.class));
+			}
+			return copy;
 		}
 
 		@Override

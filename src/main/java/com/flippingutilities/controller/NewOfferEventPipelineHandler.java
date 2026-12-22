@@ -95,6 +95,11 @@ public class NewOfferEventPipelineHandler {
      * @param offerEvent   offer event just received
      */
     private void rebuildDisplayAfterOfferEvent(OfferEvent offerEvent) {
+        //the classic panels are hidden behind the 2.0 sidebar: rebuilding them (and the account-wide copy of every
+        //history they show) on every offer would cost 2.0 users for nothing; turning them on rebuilds them
+        if (!plugin.classicUiActive()) {
+            return;
+        }
 
         if (!(plugin.getAccountCurrentlyViewed().equals(plugin.getCurrentlyLoggedInAccount()) ||
                 plugin.getAccountCurrentlyViewed().equals(FlippingPlugin.ACCOUNT_WIDE))) {

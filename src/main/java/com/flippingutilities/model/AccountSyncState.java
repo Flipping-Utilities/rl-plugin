@@ -51,6 +51,20 @@ public class AccountSyncState
 		tombstones.add(deletedTrade);
 	}
 
+	/** A copy for another thread to serialize: consistent with the synchronized changes above. */
+	public synchronized AccountSyncState snapshot()
+	{
+		AccountSyncState copy = new AccountSyncState();
+		copy.dirty = new LinkedHashSet<>(dirty);
+		copy.tombstones = new ArrayList<>(tombstones.size());
+		for (OfferEvent t : tombstones)
+		{
+			copy.tombstones.add(t.clone());
+		}
+		copy.backfilledFor = backfilledFor;
+		return copy;
+	}
+
 	public boolean needsBackfill(String siteUserId)
 	{
 		return siteUserId != null && !siteUserId.equals(backfilledFor);
