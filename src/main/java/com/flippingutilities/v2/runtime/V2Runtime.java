@@ -1636,9 +1636,19 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : suspended.keySet())
 		{
-			if (!onDisk.contains(hash) || accounts.containsKey(hash) || Migrator.unfinished(profile, hash))
+			if (!accounts.containsKey(hash) && (!onDisk.contains(hash) || Migrator.unfinished(profile, hash)))
 			{
-				continue; // gone for now (a rebuild): followed as a new account once the writer is done
+				// a rebuild converts the account's folder again: everything waits until the writer is done with it (the
+				// engine's reopen below reads every account folder on disk, and held the one being built open: its
+				// month repartition couldn't swap it in)
+				return;
+			}
+		}
+		for (String hash : suspended.keySet())
+		{
+			if (accounts.containsKey(hash))
+			{
+				continue;
 			}
 			try
 			{
@@ -1682,8 +1692,9 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * The folder operations are over. An account whose folder didn't come back (a rebuild moved it aside) stays closed
-	 * here: its offers wait in .pending, and it is followed as a new account once the writer swapped the rebuilt one in.
+	 * The folder operations are over (or this client became the writer). An account whose folder didn't come back (a
+	 * rebuild moved it aside) stays closed here: its offers wait in .pending, and it is followed as a new account once
+	 * the writer swapped the rebuilt one in. A follower doesn't get here while a rebuild runs ({@link #resume} waits).
 	 */
 	private void endSuspensions(List<String> onDisk)
 	{
