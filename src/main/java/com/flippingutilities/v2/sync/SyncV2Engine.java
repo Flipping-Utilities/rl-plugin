@@ -63,6 +63,12 @@ public class SyncV2Engine
 	static final long INCOMPATIBLE_RETRY_MS = 3_600_000;
 	/** Bounds one tick's work so a huge first upload doesn't hog the sync thread. */
 	static final int MAX_PAGES_PER_TICK = 100;
+	/**
+	 * The plugin's first-sync spread ({@link #spreadFirstSync}): an install that never synced, signed in when the plugin
+	 * starts, waits a random part of this before its first round. At a release every signed-in user's first upload would
+	 * otherwise start within minutes of the Plugin Hub update.
+	 */
+	public static final long FIRST_SYNC_SPREAD_MS = 10 * 60_000;
 
 	private final SyncTransport transport;
 	private final SyncLedger ledger;
@@ -114,6 +120,12 @@ public class SyncV2Engine
 	private int maxPushRecords = 1000;
 	/** The last round found an incompatible site: nothing is sent to it until a hello says otherwise. */
 	private boolean incompatible;
+	/** See {@link #spreadFirstSync}; 0: the first round runs at once. */
+	private volatile long firstSyncSpreadMs;
+	/** When this session's first round may run: -1 not decided yet (decided at the first enabled tick), 0 at once. */
+	private long firstSyncAt = -1;
+	/** "Sync now" ({@link #syncNow}): the first sync's spread is skipped. */
+	private volatile boolean skipSpread;
 	static final long FOREIGN_RECHECK_MS = 3_600_000;
 	private volatile SyncV2Status status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).build();
 	/** Requests and records of the session (tests, the debug panel). */
@@ -150,6 +162,28 @@ public class SyncV2Engine
 	public void requestSync()
 	{
 		requested.set(true);
+	}
+
+	/**
+	 * The user asked for a sync ("Sync now", a sign-in): at the next tick, the first sync's spread included. Takes no lock
+	 * and never waits.
+	 */
+	public void syncNow()
+	{
+		skipSpread = true;
+		requested.set(true);
+	}
+
+	/**
+	 * Spreads the first sync of an install: when the plugin starts signed in with sync on and this game was never synced
+	 * here (cursor 0), the first round waits a random delay up to {@code maxMs}, in local mode meanwhile (every account
+	 * played here writes its own results, as offline). Signed out at the start, a later sign-in syncs at once (the user's
+	 * own act). A restart before the delay ran out draws again; once a round ran, the upload carries on round after round
+	 * as usual. 0 (the default, tests): no spread.
+	 */
+	public void spreadFirstSync(long maxMs)
+	{
+		firstSyncSpreadMs = Math.max(0, maxMs);
 	}
 
 	/**
@@ -225,10 +259,46 @@ public class SyncV2Engine
 		}
 		if (!host.enabled())
 		{
+			if (firstSyncAt < 0)
+			{
+				// signed out at the start: a sign-in later is the user's own act, it syncs at once
+				firstSyncAt = 0;
+			}
 			resetSession();
+			if (ledger.follows())
+			{
+				goLocal(true);
+				followLocalPlayers();
+			}
+			// else: sync was off from the start, the ledger writes every account as without sync (nothing to switch)
+			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).notPlayedHere(notPlayed.size()).build();
+		}
+		if (!ledger.follows())
+		{
+			// signed in after the start: every account wrote its own results until now. Local mode first (the accounts
+			// played here keep writing), then follow mode: the round below makes them follow until their leases say who
+			// writes, as when coming back online
+			log.info("sync v2: signed in, the accounts follow their leases from now on");
+			goLocal(true);
+			ledger.startFollowing();
+		}
+		if (firstSyncAt < 0)
+		{
+			firstSyncAt = firstSyncSpreadMs > 0 && host.loadCursor(host.game()) == 0
+				? now + (long) (jitter.nextDouble() * firstSyncSpreadMs) : 0;
+			if (firstSyncAt > now)
+			{
+				log.info("sync v2: the first sync of this install starts in {} s (spread over the release)",
+					(firstSyncAt - now) / 1000);
+			}
+		}
+		if (now < firstSyncAt && !skipSpread)
+		{
 			goLocal(true);
 			followLocalPlayers();
-			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).notPlayedHere(notPlayed.size()).build();
+			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE)
+				.detail("first sync in " + Math.max(1, (firstSyncAt - now + 59_999) / 60_000) + " min")
+				.nextAttemptAt(firstSyncAt).build();
 		}
 		if (now < backoffUntil)
 		{

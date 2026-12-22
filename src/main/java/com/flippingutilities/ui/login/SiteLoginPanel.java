@@ -4,6 +4,7 @@ import com.flippingutilities.controller.FlippingPlugin;
 import com.flippingutilities.osrscloud.OsrsCloudSession;
 import com.flippingutilities.osrscloud.SiteApi;
 import com.flippingutilities.osrscloud.SiteSession;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.ColorScheme;
@@ -41,9 +42,12 @@ public class SiteLoginPanel extends JPanel
 	private final JButton login = LoginButtons.filled(new JButton("Log in with osrs.cloud (Discord)"), CustomColors.DISCORD_BLURPLE, Color.WHITE);
 	private final JButton openPage = new JButton("Open login page");
 	private final JButton cancel = new JButton("Cancel");
+	private final JButton syncNow = new JButton("Sync now");
 	private final JButton logout = new JButton("Log out");
 	/** Refreshes the "synced Xs ago" text. A swing timer runs on the EDT and is stopped by {@link #dispose()}. */
 	private final Timer refreshTimer = new Timer(1000, e -> refresh());
+	/** Sign-in and sync status changes arrive on the osrs.cloud thread. */
+	private final Runnable statusListener = () -> SwingUtilities.invokeLater(this::refresh);
 	private CompletableFuture<Void> pendingLogin;
 	private String verificationUrl;
 	private String loginError;
@@ -93,6 +97,8 @@ public class SiteLoginPanel extends JPanel
 			pendingLogin = null;
 			refresh();
 		});
+		syncNow.setToolTipText("Sync your trades with osrs.cloud now");
+		syncNow.addActionListener(e -> handler.syncNow());
 		logout.setToolTipText("Stop syncing with osrs.cloud on this computer");
 		logout.addActionListener(e -> {
 			int result = JOptionPane.showOptionDialog(logout,
@@ -105,13 +111,14 @@ public class SiteLoginPanel extends JPanel
 			}
 		});
 
-		handler.addStatusListener(() -> SwingUtilities.invokeLater(this::refresh));
+		handler.addStatusListener(statusListener);
 		refresh();
 		refreshTimer.start();
 	}
 
 	public void dispose()
 	{
+		handler.removeStatusListener(statusListener);
 		refreshTimer.stop();
 		handler.cancelDeviceLogin();
 	}
@@ -194,6 +201,10 @@ public class SiteLoginPanel extends JPanel
 			SiteSession session = handler.getAuth().getSession();
 			String who = session.getUserName() != null ? session.getUserName() : "your osrs.cloud account";
 			status.setText(html("Connected as <b>" + escape(who) + "</b><br>" + syncText()));
+			if (plugin.getConfig().syncTrades())
+			{
+				buttons.add(syncNow);
+			}
 			buttons.add(logout);
 		}
 		buttons.revalidate();
@@ -202,21 +213,48 @@ public class SiteLoginPanel extends JPanel
 
 	private String syncText()
 	{
-		return plugin.getConfig().syncTrades() ? "Your trades sync with osrs.cloud" : "Trade sync is off in the plugin settings";
-	}
-
-	private static String ago(long at)
-	{
-		long seconds = Math.max(0, (System.currentTimeMillis() - at) / 1000);
-		if (seconds < 60)
+		if (!plugin.getConfig().syncTrades())
 		{
-			return seconds + "s ago";
+			return "Trade sync is off in the plugin settings";
 		}
-		if (seconds < 3600)
+		SyncV2Status s = handler.syncStatus();
+		if (s == null)
 		{
-			return (seconds / 60) + "m ago";
+			return "Trades sync once the trade history is loaded";
 		}
-		return (seconds / 3600) + "h ago";
+		StringBuilder text = new StringBuilder();
+		switch (s.getState())
+		{
+			case IDLE:
+				text.append(s.getDetail() != null ? "Trades sync soon: " + escape(s.getDetail()) : "Syncing your trades...");
+				break;
+			case WRITER:
+			case FOLLOWER:
+			case SYNCED:
+				text.append("Trades in sync with osrs.cloud");
+				break;
+			case OFFLINE:
+				text.append("<span style='color:#ff6347'>Sync problem: ").append(escape(s.getDetail()))
+					.append("</span><br>Retrying; your trades are kept until they go up");
+				break;
+			case INCOMPATIBLE:
+			case UNAUTHORIZED:
+			default:
+				text.append("<span style='color:#ff6347'>").append(escape(s.getDetail() != null ? s.getDetail() : s.getState().name()))
+					.append("</span>");
+				break;
+		}
+		long otherUser = s.getAccounts().values().stream().filter(a -> a == SyncV2Status.AccountState.OTHER_USER).count();
+		if (otherUser > 0)
+		{
+			text.append("<br>Not synced: ").append(otherUser).append(otherUser == 1 ? " account is" : " accounts are")
+				.append(" linked to another osrs.cloud user");
+		}
+		if (s.getRefusedForGood() > 0)
+		{
+			text.append("<br>").append(s.getRefusedForGood()).append(" lines refused by osrs.cloud (see the RuneLite log)");
+		}
+		return text.toString();
 	}
 
 	private static String html(String body)

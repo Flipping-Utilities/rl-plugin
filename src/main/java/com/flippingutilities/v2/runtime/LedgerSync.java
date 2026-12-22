@@ -2138,6 +2138,23 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	@Override
+	public boolean follows()
+	{
+		return runtime.engine().isSyncFollow();
+	}
+
+	@Override
+	public void startFollowing()
+	{
+		com.flippingutilities.v2.ledger.LedgerEngine e = runtime.engine();
+		e.submit(() ->
+		{
+			e.setSyncFollow(true);
+			return null;
+		}).join();
+	}
+
+	@Override
 	public void setWriterAll(boolean value)
 	{
 		if (!value)

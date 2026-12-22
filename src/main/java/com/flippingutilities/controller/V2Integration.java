@@ -46,7 +46,7 @@ final class V2Integration
 	 * writes its file, so nothing else would keep them).
 	 */
 	private volatile PendingRecorder pendingOnly;
-	/** W7 sync v2 over the runtime, while the hidden "syncV2" setting is on. */
+	/** Sync v2 over the runtime (it idles while signed out or "Sync trades" is off). */
 	private SyncV2Wiring sync;
 	/** Account hash of the logged-in account (client thread). */
 	private String loggedInId;
@@ -100,19 +100,22 @@ final class V2Integration
 		{
 			V2Runtime r = new V2Runtime(new Host(gameRoot, game), plugin.getExecutor(), StoreOptions.defaults());
 			runtime = r;
-			boolean syncV2 = com.flippingutilities.v2.sync.LatentFeatures.syncV2(plugin.getConfig().syncV2()) && plugin.getOsrsCloud() != null;
-			if (syncV2)
+			com.flippingutilities.osrscloud.OsrsCloudSession cloud = plugin.getOsrsCloud();
+			if (SyncV2Wiring.enabled(cloud, plugin.getConfig()::syncTrades))
 			{
-				// accounts follow until sync settles who writes them (docs/v2/sync.md)
+				// accounts follow until sync settles who writes them (docs/v2/sync.md); signed out, they write here, and
+				// follow from a sign-in on
 				r.enableSyncFollow();
 			}
 			r.start();
 			// closing the client without the plugin's shutdown still saves fills (review M9)
 			r.installExitHook();
 			fire(r);
-			if (syncV2)
+			if (cloud != null)
 			{
-				SyncV2Wiring s = new SyncV2Wiring(plugin, r, game, () -> loggedInId);
+				SyncV2Wiring s = new SyncV2Wiring(cloud, plugin.getHttpClient(),
+					() -> com.flippingutilities.v2.settings.OsrsCloudHosts.site(plugin.getConfig().siteUrl()),
+					() -> plugin.getConfig().syncTrades(), r, game, () -> loggedInId);
 				s.start();
 				sync = s;
 			}

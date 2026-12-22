@@ -82,6 +82,23 @@ public class ConfigMigrationTest
 	}
 
 	@Test
+	public void unsetsTheBetaKeysOfAVersion2Profile()
+	{
+		// a 2.0 beta profile (version 2) that turned the hidden ledger sync on
+		MapStore store = new MapStore();
+		store.values.put(ConfigMigration.VERSION_KEY, "2");
+		store.values.put("syncV2", "true");
+		store.values.put("syncTrades", "true");
+		store.values.put("siteUrl", "http://localhost:3000");
+		ConfigMigration.Result result = ConfigMigration.migrate(store);
+		assertTrue(result.ran);
+		assertNull("sync v2 follows Sync trades and the sign-in now", store.get("syncV2"));
+		assertEquals("true", store.get("syncTrades"));
+		assertEquals("a host the user typed is kept", "http://localhost:3000", store.get("siteUrl"));
+		assertEquals("3", store.get(ConfigMigration.VERSION_KEY));
+	}
+
+	@Test
 	public void renamedKeyCarriesAChosenValueOver()
 	{
 		MapStore store = new MapStore();

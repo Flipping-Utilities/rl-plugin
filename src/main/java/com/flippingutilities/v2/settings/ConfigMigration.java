@@ -29,7 +29,7 @@ public final class ConfigMigration
 {
 	/** Hidden FlippingConfig key holding the version of the saved settings. */
 	public static final String VERSION_KEY = "configVersion";
-	public static final int CURRENT_VERSION = 2;
+	public static final int CURRENT_VERSION = 3;
 
 	/** Where the settings live: RuneLite's ConfigManager in the plugin, a map in tests. */
 	public interface Store
@@ -68,6 +68,14 @@ public final class ConfigMigration
 		"autoSaveEnabled",
 		"autoSaveInterval",
 		"showAutoSaveDisplay"
+	));
+
+	/**
+	 * Version 3: keys of the 2.0 betas that the release no longer has. None was ever in a Plugin Hub release, so they are
+	 * unset. {@code syncV2}: sync v2 runs whenever "Sync trades" is on and the user is signed in.
+	 */
+	public static final List<String> REMOVED_IN_2_0_BETAS = Collections.unmodifiableList(Collections.singletonList(
+		"syncV2"
 	));
 
 	/** Keys removed by earlier releases without a cleanup (from the FlippingConfig history on master). */
@@ -131,6 +139,7 @@ public final class ConfigMigration
 	public static List<String> retiredKeys()
 	{
 		List<String> keys = new ArrayList<>(REMOVED_EARLIER);
+		keys.addAll(REMOVED_IN_2_0_BETAS);
 		for (Rename r : RENAMED)
 		{
 			keys.add(r.from);

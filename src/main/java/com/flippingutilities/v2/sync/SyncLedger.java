@@ -130,6 +130,24 @@ public interface SyncLedger
 	void setWriterAll(boolean writer);
 
 	/**
+	 * Whether the ledger is in follow mode: no account writes its automatic results unless sync made it a writer (or
+	 * local mode, {@link #setWriterAll}). Off when sync was off at the start (signed out): every account wrote its own.
+	 */
+	default boolean follows()
+	{
+		return true;
+	}
+
+	/**
+	 * Sync starts over a ledger that wrote every account on its own (signed in after the start): follow mode from now on.
+	 * Called in local mode ({@link #setWriterAll} true), so the accounts played here keep writing until their leases
+	 * settle, exactly as when coming back online.
+	 */
+	default void startFollowing()
+	{
+	}
+
+	/**
 	 * Accounts with work only a writer can do: derived lines not pushed yet, or a derivation that differs from what is
 	 * stored (a choice or a fact no writer handled). The sync client asks for their lease.
 	 */
