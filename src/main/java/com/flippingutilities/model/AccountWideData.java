@@ -8,11 +8,17 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @Data
 @Slf4j
 public class AccountWideData {
-    List<Option> options = new ArrayList<>();
+    /**
+     * Edited on the EDT (offer editor) and read on the client thread (offer strip) and the AWT thread (hotkeys), so
+     * it is a copy-on-write list. Gson fills a declared {@code List} with an ArrayList: {@link #setDefaults()}, which
+     * runs after every load, and the setter switch it back.
+     */
+    List<Option> options = new CopyOnWriteArrayList<>();
     List<Section> sections = new ArrayList<>();
     /** v1 custom recipes: since 2.0 a mirror of {@link #customRecipes} (whole numbers) kept for 1.x installs. */
     List<Recipe> localRecipes = new ArrayList<>();
@@ -27,8 +33,20 @@ public class AccountWideData {
     boolean enhancedSlots = true;
     String jwt;
 
+    public void setOptions(List<Option> options) {
+        this.options = concurrent(options);
+    }
+
+    private static List<Option> concurrent(List<Option> options) {
+        if (options instanceof CopyOnWriteArrayList) {
+            return options;
+        }
+        return options == null ? new CopyOnWriteArrayList<>() : new CopyOnWriteArrayList<>(options);
+    }
+
     public boolean setDefaults() {
         boolean didChangeData = false;
+        options = concurrent(options);
 
         if (options.isEmpty()) {
             options.addAll(OptionMigration.defaults());

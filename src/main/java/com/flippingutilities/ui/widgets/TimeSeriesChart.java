@@ -12,6 +12,7 @@ import net.runelite.client.ui.overlay.components.LayoutableRenderableEntity;
 import lombok.extern.slf4j.Slf4j;
 
 import java.awt.BasicStroke;
+import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
@@ -42,8 +43,22 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
     private static final String OFFER_LABEL_TEXT = "Your offer";
 
+    // drawn every frame: allocated once
+    private static final BasicStroke HOVER_STROKE = new BasicStroke(HOVER_LINE_STROKE, BasicStroke.CAP_BUTT,
+            BasicStroke.JOIN_MITER, STROKE_ROUND_MITER, new float[] { 5.0f, 5.0f }, 0.0f);
+    private static final BasicStroke ONE_PX = new BasicStroke(1f);
+    private static final Color VOLUME_LABEL_PLATE = new Color(0, 0, 0, 170);
+    private static final Color NO_DATA_SHADE = new Color(0, 0, 0, 120);
+    private static final Color NO_DATA_HATCH = new Color(0x4a, 0x4a, 0x4a);
+    private static final Color NO_DATA_LABEL_PLATE = new Color(0x1a, 0x1a, 0x1a);
+
     private final ChartConfig config;
     private final TickIntervalCalculator tickCalculator;
+    private final BasicStroke gridStroke;
+    private final BasicStroke gridSolidStroke;
+    private final BasicStroke lineStroke;
+    private final BasicStroke offerStroke;
+    private final BasicStroke referenceStroke;
 
     private final Point position = new Point();
     private final Dimension dimension = new Dimension();
@@ -52,13 +67,17 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     private int mutableWidth;
     private int mutableHeight;
 
-    private TimeseriesResponse timeseries;
-    private Timestep timestep;
-    private long offerPrice;
-    private long maxTimeRangeSeconds; // Custom max time range (overrides timestep default)
+    // set on the thread that renders; the in-game chart's mouse listener reads them on the AWT thread
+    private volatile TimeseriesResponse timeseries;
+    private volatile Timestep timestep;
+    private volatile long offerPrice;
+    private volatile long maxTimeRangeSeconds; // Custom max time range (overrides timestep default)
+    /** The data sorted once per data set, and its visible part (see {@link #visible()}). */
+    private volatile Series series;
+    private volatile Visible visible;
 
     // When true the price axis is scaled to the price data only; an offer outside it is shown as an edge marker.
-    private boolean fitToData;
+    private volatile boolean fitToData;
 
     // Hover state for vertical line indicator
     private TimeseriesPoint hoveredPoint;
@@ -82,33 +101,169 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         boolean buy;
     }
 
-    private List<ReferenceLine> referenceLines = java.util.Collections.emptyList();
-    private List<FillDot> fillDots = java.util.Collections.emptyList();
+    private volatile List<ReferenceLine> referenceLines = java.util.Collections.emptyList();
+    private volatile List<FillDot> fillDots = java.util.Collections.emptyList();
+
+    /**
+     * A data set sorted by time once (stable, like the per-frame insertion sort it replaces), with what the frames
+     * need precomputed. The visible window only drops points from the start as time passes, so the visible data is
+     * always a suffix {@code sorted[from..]}.
+     */
+    static final class Series {
+        final List<TimeseriesPoint> source;
+        final int sourceSize;
+        final List<TimeseriesPoint> sorted;
+        final long[] timestamps;
+        /** Index of the last point with an insta-buy (high) price, insta-sell (low) price, or either; -1 for none. */
+        final int lastHigh;
+        final int lastLow;
+        final int lastPriced;
+        /** Lowest and highest price of each suffix (both sides); null for a suffix without prices. */
+        final Long[] suffixMin;
+        final Long[] suffixMax;
+
+        Series(List<TimeseriesPoint> source) {
+            this.source = source;
+            this.sourceSize = source.size();
+            List<TimeseriesPoint> s = new ArrayList<>(source);
+            s.sort(java.util.Comparator.comparingLong(TimeseriesPoint::getTimestamp));
+            this.sorted = java.util.Collections.unmodifiableList(s);
+            int n = s.size();
+            timestamps = new long[n];
+            suffixMin = new Long[n + 1];
+            suffixMax = new Long[n + 1];
+            int high = -1;
+            int low = -1;
+            for (int i = 0; i < n; i++) {
+                TimeseriesPoint p = s.get(i);
+                timestamps[i] = p.getTimestamp();
+                if (p.getAvgHighPrice() != null) {
+                    high = i;
+                }
+                if (p.getAvgLowPrice() != null) {
+                    low = i;
+                }
+            }
+            for (int i = n - 1; i >= 0; i--) {
+                Long min = suffixMin[i + 1];
+                Long max = suffixMax[i + 1];
+                TimeseriesPoint p = s.get(i);
+                for (Long price : new Long[] { p.getAvgHighPrice(), p.getAvgLowPrice() }) {
+                    if (price != null) {
+                        min = min == null ? price : Math.min(min, price);
+                        max = max == null ? price : Math.max(max, price);
+                    }
+                }
+                suffixMin[i] = min;
+                suffixMax[i] = max;
+            }
+            lastHigh = high;
+            lastLow = low;
+            lastPriced = Math.max(high, low);
+        }
+
+        /** Index of the first point at or after {@code minTimestamp}. */
+        int firstAtOrAfter(long minTimestamp) {
+            int lo = 0;
+            int hi = timestamps.length;
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (timestamps[mid] < minTimestamp) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return lo;
+        }
+    }
+
+    /** The visible part of a {@link Series}: recomputed only when a point leaves the window or the data changes. */
+    static final class Visible {
+        final Series series;
+        final int from;
+        final List<TimeseriesPoint> points;
+
+        Visible(Series series, int from) {
+            this.series = series;
+            this.from = from;
+            this.points = series.sorted.subList(from, series.sorted.size());
+        }
+
+        boolean hasData() {
+            return series.lastPriced >= from;
+        }
+
+        TimeseriesPoint latestHigh() {
+            return series.lastHigh >= from ? series.sorted.get(series.lastHigh) : null;
+        }
+
+        TimeseriesPoint latestLow() {
+            return series.lastLow >= from ? series.sorted.get(series.lastLow) : null;
+        }
+
+        Long minPrice() {
+            return series.suffixMin[from];
+        }
+
+        Long maxPrice() {
+            return series.suffixMax[from];
+        }
+    }
 
     public TimeSeriesChart(ChartConfig config) {
         this.config = config;
         this.tickCalculator = new TickIntervalCalculator();
         this.mutableWidth = config.getWidth();
         this.mutableHeight = config.getHeight();
+        this.gridStroke = new BasicStroke(config.getGridStroke(), BasicStroke.CAP_BUTT,
+                BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,
+                new float[] { GRID_DASH_LENGTH, GRID_DASH_LENGTH }, 0.0f);
+        this.gridSolidStroke = new BasicStroke(config.getGridStroke());
+        this.lineStroke = new BasicStroke(config.getLineStroke(), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+        this.offerStroke = new BasicStroke(config.getReferenceStroke(), BasicStroke.CAP_BUTT,
+                BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,
+                new float[] { OFFER_LINE_DASH_LENGTH, OFFER_LINE_DASH_LENGTH }, 0.0f);
+        this.referenceStroke = new BasicStroke(config.getReferenceStroke(), BasicStroke.CAP_BUTT,
+                BasicStroke.JOIN_MITER, STROKE_ROUND_MITER, new float[] { 2.0f, 3.0f }, 0.0f);
+    }
+
+    /**
+     * The visible data (null without data). Sorting happens once per data set; per call this is a binary search for
+     * the window's start, and a new view only when a point left the window.
+     */
+    Visible visible() {
+        TimeseriesResponse ts = timeseries;
+        if (ts == null || timestep == null || ts.getData() == null) {
+            return null;
+        }
+        List<TimeseriesPoint> data = ts.getData();
+        Series s = series;
+        if (s == null || s.source != data || s.sourceSize != data.size()) {
+            s = new Series(data);
+            series = s;
+        }
+        int from = s.firstAtOrAfter(earliestVisibleTimestamp());
+        Visible v = visible;
+        if (v == null || v.series != s || v.from != from) {
+            v = new Visible(s, from);
+            visible = v;
+        }
+        return v;
     }
 
     @Override
     public Dimension render(Graphics2D g2d) {
-        if (!hasData()) {
+        Visible view = visible();
+        if (view == null || !view.hasData()) {
             return new Dimension();
         }
 
         setupRenderingHints(g2d);
 
-        List<TimeseriesPoint> dataPoints = timeseries.getData();
-        if (dataPoints.isEmpty()) {
-            dimension.setSize(mutableWidth, mutableHeight);
-            return dimension;
-        }
+        List<TimeseriesPoint> filteredData = view.points;
 
-        List<TimeseriesPoint> filteredData = filterAndSortData(dataPoints);
-
-        PriceRange priceRange = calculatePriceRange(filteredData);
+        PriceRange priceRange = calculatePriceRange(view);
 
         ChartBounds bounds = calculateChartBounds();
 
@@ -164,30 +319,15 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         return sorted;
     }
 
-    private PriceRange calculatePriceRange(List<TimeseriesPoint> dataPoints) {
-        Long minPrice = null;
-        Long maxPrice = null;
-
-        for (TimeseriesPoint point : dataPoints) {
-            if (point.getAvgHighPrice() != null) {
-                long highPrice = point.getAvgHighPrice();
-                maxPrice = maxPrice == null ? highPrice : Math.max(maxPrice, highPrice);
-                minPrice = minPrice == null ? highPrice : Math.min(minPrice, highPrice);
-            }
-
-            if (point.getAvgLowPrice() != null) {
-                long lowPrice = point.getAvgLowPrice();
-                minPrice = minPrice == null ? lowPrice : Math.min(minPrice, lowPrice);
-                maxPrice = maxPrice == null ? lowPrice : Math.max(maxPrice, lowPrice);
-            }
-        }
-
+    private PriceRange calculatePriceRange(Visible view) {
         // Every price counts toward both extrema, so one-sided data (only instabuys or only instasells)
         // is fully in view. With no data at all, fall back to the offer price.
-        if (minPrice == null) {
-            minPrice = offerPrice;
-            maxPrice = offerPrice;
-        }
+        long offerPrice = this.offerPrice;
+        boolean fitToData = this.fitToData;
+        Long low = view.minPrice();
+        Long high = view.maxPrice();
+        long minPrice = low == null ? offerPrice : low;
+        long maxPrice = high == null ? offerPrice : high;
 
         // Expand range to include the offer price, unless fitting to the price data only.
         // An offer price of 0 means no price is set yet and must not drag the axis down to 0.
@@ -277,7 +417,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         for (int i = 0; i < buckets; i++) {
             max = Math.max(max, buy[i] + sell[i]);
         }
-        g2d.setStroke(new BasicStroke(config.getGridStroke()));
+        g2d.setStroke(gridSolidStroke);
         g2d.setColor(config.getGridColor());
         g2d.drawLine(band.x, band.y, band.getRightEdge(), band.y);
         if (max == 0) {
@@ -307,7 +447,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         g2d.drawString("vol", band.x - fm.stringWidth("vol") - LABEL_PADDING, band.y + band.height / 2 + fm.getAscent() / 2);
         String label = "max " + UIUtilities.quantityToRSDecimalStack(max, false) + " / " + duration(timeRange.range / buckets);
         int lw = fm.stringWidth(label);
-        g2d.setColor(new java.awt.Color(0, 0, 0, 170));
+        g2d.setColor(VOLUME_LABEL_PLATE);
         g2d.fillRect(band.x + 1, band.y + 1, lw + 4, fm.getAscent() + 2);
         g2d.setColor(config.getLabelColor());
         g2d.drawString(label, band.x + 3, band.y + 1 + fm.getAscent());
@@ -367,10 +507,10 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         }
         java.awt.Shape clip = g2d.getClip();
         g2d.clipRect(x, y, w, h);
-        g2d.setColor(new java.awt.Color(0, 0, 0, 120));
+        g2d.setColor(NO_DATA_SHADE);
         g2d.fillRect(x, y, w, h);
-        g2d.setColor(new java.awt.Color(0x4a, 0x4a, 0x4a));
-        g2d.setStroke(new BasicStroke(1));
+        g2d.setColor(NO_DATA_HATCH);
+        g2d.setStroke(ONE_PX);
         for (int d = -h; d < w; d += 6) {
             g2d.drawLine(x + d, y + h, x + d + h, y);
         }
@@ -381,7 +521,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         if (fm.stringWidth(text) + 6 <= w) {
             int tx = x + (w - fm.stringWidth(text)) / 2;
             int ty = y + 4 + fm.getAscent(); // top of the band: reference-line labels sit lower
-            g2d.setColor(new java.awt.Color(0x1a, 0x1a, 0x1a));
+            g2d.setColor(NO_DATA_LABEL_PLATE);
             g2d.fillRect(tx - 2, ty - fm.getAscent(), fm.stringWidth(text) + 4, fm.getAscent() + 3);
             g2d.setColor(config.getLabelColor());
             g2d.drawString(text, tx, ty);
@@ -401,9 +541,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
     private void drawGrid(Graphics2D g2d, ChartBounds bounds, PriceRange priceRange) {
         g2d.setColor(config.getGridColor());
-        g2d.setStroke(new BasicStroke(config.getGridStroke(), BasicStroke.CAP_BUTT,
-                BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,
-                new float[] { GRID_DASH_LENGTH, GRID_DASH_LENGTH }, 0.0f));
+        g2d.setStroke(gridStroke);
 
         g2d.setFont(config.getLabelFont());
         FontMetrics fm = g2d.getFontMetrics();
@@ -503,8 +641,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
         drawFillBetweenLines(g2d, highX, highY, highCount, lowX, lowY, lowCount);
 
-        g2d.setStroke(new BasicStroke(config.getLineStroke(),
-                BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g2d.setStroke(lineStroke);
         drawLine(g2d, highX, highY, highCount, config.getHighLineColor());
         drawLine(g2d, lowX, lowY, lowCount, config.getLowLineColor());
     }
@@ -558,9 +695,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
         int offerY = calculateYPosition(offerPrice, bounds, priceRange);
 
-        g2d.setStroke(new BasicStroke(config.getReferenceStroke(), BasicStroke.CAP_BUTT,
-                BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,
-                new float[] { OFFER_LINE_DASH_LENGTH, OFFER_LINE_DASH_LENGTH }, 0.0f));
+        g2d.setStroke(offerStroke);
 
         int rightEdge = bounds.getRightEdge();
         g2d.drawLine(bounds.x, offerY, rightEdge, offerY);
@@ -611,9 +746,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
 
         int bottomEdge = calculatePlotBounds().getBottomEdge();
 
-        g2d.setStroke(new BasicStroke(HOVER_LINE_STROKE, BasicStroke.CAP_BUTT,
-                BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,
-                new float[] { 5.0f, 5.0f }, 0.0f));
+        g2d.setStroke(HOVER_STROKE);
         g2d.setColor(CustomColors.CHART_ACCENT);
         g2d.drawLine(lineX, bounds.y, lineX, bottomEdge);
     }
@@ -712,13 +845,8 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     }
 
     public boolean hasData() {
-        if (timeseries == null || timestep == null || timeseries.getData() == null) {
-            return false;
-        }
-        long minTimestamp = earliestVisibleTimestamp();
-        return timeseries.getData().stream().anyMatch(point ->
-            point.getTimestamp() >= minTimestamp
-                && (point.getAvgHighPrice() != null || point.getAvgLowPrice() != null));
+        Visible view = visible();
+        return view != null && view.hasData();
     }
 
     private long earliestVisibleTimestamp() {
@@ -749,14 +877,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
      * @return The closest data point, or null if mouse is outside the chart area
      */
     public TimeseriesPoint getHoveredDataPoint(int mouseX, int mouseY) {
-        if (!hasData()) {
+        Visible view = visible();
+        if (view == null || !view.hasData()) {
             return null;
         }
 
-        List<TimeseriesPoint> dataPoints = filterAndSortData(timeseries.getData());
-        if (dataPoints.isEmpty()) {
-            return null;
-        }
+        List<TimeseriesPoint> dataPoints = view.points;
 
         // Check if mouse is within chart area (use full dimension)
         if (mouseX < position.x || mouseX > position.x + dimension.width ||
@@ -809,30 +935,13 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     }
 
     public TimeseriesPoint getLatestInstabuyDataPoint() {
-        if (!hasData()) {
-            return null;
-        }
-
-        List<TimeseriesPoint> dataPoints = filterAndSortData(timeseries.getData());
-        if (dataPoints.isEmpty()) {
-            return null;
-        }
-        return dataPoints.stream().filter(point -> point.getAvgHighPrice() != null).reduce((first, second) -> second)
-                .orElse(null);
+        Visible view = visible();
+        return view == null || !view.hasData() ? null : view.latestHigh();
     }
 
     public TimeseriesPoint getLatestInstasellDataPoint() {
-        if (!hasData()) {
-            return null;
-        }
-
-        List<TimeseriesPoint> dataPoints = filterAndSortData(timeseries.getData());
-        if (dataPoints.isEmpty()) {
-            return null;
-        }
-
-        return dataPoints.stream().filter(point -> point.getAvgLowPrice() != null).reduce((first, second) -> second)
-                .orElse(null);
+        Visible view = visible();
+        return view == null || !view.hasData() ? null : view.latestLow();
     }
 
     /**
@@ -861,14 +970,13 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
      * Convenience overload for click handling.
      */
     public long calculatePriceFromY(int mouseY, Rectangle chartBounds) {
-        if (!hasData()) {
+        Visible view = visible();
+        if (view == null || !view.hasData()) {
             return 0;
         }
 
-        List<TimeseriesPoint> dataPoints = filterAndSortData(timeseries.getData());
         ChartBounds bounds = calculateChartBounds();
-        PriceRange priceRange = calculatePriceRange(dataPoints);
-        priceRange = adjustPriceRange(priceRange);
+        PriceRange priceRange = adjustPriceRange(calculatePriceRange(view));
 
         return calculatePriceFromY(mouseY, bounds, priceRange);
     }
@@ -901,9 +1009,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         int lineY = Math.max(bounds.y, Math.min(hoveredPriceY, bounds.getBottomEdge()));
 
         // Draw horizontal dashed line
-        g2d.setStroke(new BasicStroke(HOVER_LINE_STROKE, BasicStroke.CAP_BUTT,
-                BasicStroke.JOIN_MITER, STROKE_ROUND_MITER,
-                new float[] { 5.0f, 5.0f }, 0.0f));
+        g2d.setStroke(HOVER_STROKE);
         g2d.setColor(CustomColors.CHART_ACCENT);
         g2d.drawLine(bounds.x, lineY, bounds.getRightEdge(), lineY);
 
@@ -942,8 +1048,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             }
             int y = calculateYPosition(line.getPrice(), bounds, priceRange);
             g2d.setColor(line.getColor());
-            g2d.setStroke(new BasicStroke(config.getReferenceStroke(), BasicStroke.CAP_BUTT,
-                    BasicStroke.JOIN_MITER, STROKE_ROUND_MITER, new float[] { 2.0f, 3.0f }, 0.0f));
+            g2d.setStroke(referenceStroke);
             g2d.drawLine(bounds.x, y, bounds.getRightEdge(), y);
             String label = line.getLabel() + " " + UIUtilities.quantityToRSDecimalStack(line.getPrice(), false);
             g2d.drawString(label, bounds.getRightEdge() - fm.stringWidth(label) - LABEL_PADDING, y - OFFER_LABEL_OFFSET);
@@ -971,7 +1076,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             g2d.setColor(com.flippingutilities.ui.uiutilities.CustomColors.CHART_FILL_MARK);
             g2d.fillPolygon(tri);
             g2d.setColor(java.awt.Color.BLACK);
-            g2d.setStroke(new BasicStroke(1f));
+            g2d.setStroke(ONE_PX);
             g2d.drawPolygon(tri);
         }
     }
@@ -988,11 +1093,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
      * a line uses its price instead of the pixel's approximate one; null when no line is that close.
      */
     public Long snapToLine(int mouseY, Rectangle chartBounds, int tolerancePx) {
-        if (!hasData()) {
+        Visible view = visible();
+        if (view == null || !view.hasData()) {
             return null;
         }
         ChartBounds bounds = calculateChartBounds();
-        PriceRange priceRange = adjustPriceRange(calculatePriceRange(filterAndSortData(timeseries.getData())));
+        PriceRange priceRange = adjustPriceRange(calculatePriceRange(view));
         Long best = null;
         int bestDistance = tolerancePx + 1;
         List<Long> prices = new java.util.ArrayList<>();

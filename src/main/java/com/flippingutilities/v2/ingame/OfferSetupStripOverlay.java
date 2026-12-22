@@ -1,11 +1,11 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.v2.live.LiveSnapshot;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
-import net.runelite.client.game.ItemManager;
 import net.runelite.client.input.MouseListener;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
@@ -56,16 +56,16 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 
 	private final LiveLoop loop;
 	private final Client client;
-	private final ItemManager items;
 	private final TooltipManager tooltips;
 	/** Written by render (client thread), read by the mouse listener (AWT thread). */
 	private volatile Hit[] hits = NO_HITS;
+	/** Render thread only. */
+	private final ChipCache chips = new ChipCache();
 
-	OfferSetupStripOverlay(LiveLoop loop, Client client, ItemManager items, TooltipManager tooltips)
+	OfferSetupStripOverlay(LiveLoop loop, Client client, TooltipManager tooltips)
 	{
 		this.loop = loop;
 		this.client = client;
-		this.items = items;
 		this.tooltips = tooltips;
 		setPosition(OverlayPosition.DYNAMIC);
 		setLayer(OverlayLayer.ABOVE_WIDGETS);
@@ -75,42 +75,25 @@ class OfferSetupStripOverlay extends Overlay implements MouseListener
 	@Override
 	public Dimension render(Graphics2D g)
 	{
-		if (client.getGameState() != GameState.LOGGED_IN || !GeClient.setupOpen(client))
-		{
-			loop.onSetupClosed();
-			hits = NO_HITS;
-			return null;
-		}
-		long now = System.currentTimeMillis();
-		GeClient.Prompt prompt = GeClient.prompt(client);
-		OfferContext ctx = GeClient.offerContext(client, items, -1, now);
-		if (ctx == null)
+		// the setup itself (context, prompt) is tracked by the live loop on game events, so the option hotkeys work
+		// whether or not the strip is drawn; this only draws it
+		OfferContext ctx = loop.context();
+		if (ctx == null || !loop.config().offerStripEnabled() || client.getGameState() != GameState.LOGGED_IN
+			|| !GeClient.setupOpen(client))
 		{
 			hits = NO_HITS;
 			return null;
 		}
-		// the setup state also drives the option hotkeys, which keep working with the chips hidden: track it before
-		// deciding whether to draw (review M27: "Show chips" off used to clear it every frame)
-		loop.onSetupFrame(ctx, prompt);
-		if (!loop.config().offerStripEnabled())
-		{
-			hits = NO_HITS;
-			return null;
-		}
+		GeClient.Prompt prompt = loop.prompt();
 
 		// on the panel, the outcome shows what the queued values would give
 		LiveLoop.Pending pp = loop.pending(false);
 		LiveLoop.Pending pq = loop.pending(true);
-		OfferContext outcomeCtx = ctx;
-		if (prompt == GeClient.Prompt.NONE && (pp != null || pq != null))
-		{
-			outcomeCtx = ctx.toBuilder()
-				.price(pp != null ? pp.getValue() : ctx.getPrice())
-				.quantity(pq != null ? pq.getValue() : ctx.getQuantity())
-				.build();
-		}
-		ChipResolver.ChipSet set = ChipResolver.resolve(loop.snapshot(), ctx, loop.options(), loop.chipSettings(), loop.preselectFor(ctx));
-		ChipResolver.Outcome outcome = outcomeCtx == ctx ? set.getOutcome() : ChipResolver.outcome(loop.snapshot(), outcomeCtx);
+		LiveSnapshot snap = loop.snapshot();
+		ChipResolver.ChipSet set = chips.chipSet(snap, ctx, loop.options(), loop.chipSettings(), loop.preselectFor(ctx));
+		ChipResolver.Outcome outcome = prompt == GeClient.Prompt.NONE && (pp != null || pq != null)
+			? chips.outcome(snap, ctx, pp == null ? null : pp.getValue(), pq == null ? null : pq.getValue())
+			: set.getOutcome();
 
 		FontMetrics small = g.getFontMetrics(FontManager.getRunescapeSmallFont());
 		List<Chip> chips;

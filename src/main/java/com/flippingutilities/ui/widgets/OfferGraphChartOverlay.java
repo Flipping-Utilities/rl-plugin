@@ -11,14 +11,19 @@ import com.flippingutilities.ui.uiutilities.GraphDataLoader;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import com.flippingutilities.ui.uiutilities.TimeFormatters;
 import com.flippingutilities.utilities.Constants;
+import com.flippingutilities.v2.ingame.GeClient;
 
 import lombok.extern.slf4j.Slf4j;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.GrandExchangeOffer;
+import net.runelite.api.ScriptID;
+import net.runelite.api.events.GameTick;
 import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.events.VarbitChanged;
+import net.runelite.api.events.WidgetClosed;
+import net.runelite.api.events.WidgetLoaded;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.gameval.VarPlayerID;
@@ -62,6 +67,9 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     private static final int PADDING = 5;
     private static final int FIT_BUTTON_GAP = 10;
     private static final String FIT_BUTTON_LABEL = "Fit";
+    private static final String OFFER_CREATION_TITLE = "Grand Exchange: Set up offer";
+    private static final String OFFER_STATUS_TITLE = "Grand Exchange: Offer status";
+    private static final String ITEM_SEARCH_PROMPT = "What would you like to buy?";
 
     private final Client client;
     private final ClientThread clientThread;
@@ -72,12 +80,41 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     private final EventBus eventBus;
     private final OverlayManager overlayManager;
     private final MouseManager mouseManager;
-    private Rectangle graphBounds = new Rectangle();
-    private Rectangle chartBounds = new Rectangle();
+    // written by render (client thread), read by the mouse listener (AWT thread)
+    private volatile Rectangle graphBounds = new Rectangle();
+    private volatile Rectangle chartBounds = new Rectangle();
     private final int[] intervalButtonStartPosition = new int[4];
-    private int fitButtonStartPosition = -1;
-    private long priceToSet = -1;
+    private volatile int fitButtonStartPosition = -1;
+    /** A price clicked on the chart, typed into the price prompt when the user opens it; -1 for none. */
+    private volatile long priceToSet = -1;
     private int currentItemId = -1;
+    /**
+     * Whether the chart shows, read from the GE widgets on the client thread when they change (GE scripts, varbits,
+     * the prompt mode) and each tick. Render and the mouse listener (AWT thread) only read this.
+     */
+    private volatile Visibility visibility = Visibility.HIDDEN;
+
+    /** What the chart's visibility depends on, read together. */
+    static final class Visibility {
+        static final Visibility HIDDEN = new Visibility(false, false, false);
+
+        final boolean render;
+        /** The GE shows "Set up offer" (a chart click can queue a price). */
+        final boolean offerCreation;
+        /** A numeric chatbox prompt is open. */
+        final boolean inputModeOpen;
+
+        Visibility(boolean render, boolean offerCreation, boolean inputModeOpen) {
+            this.render = render;
+            this.offerCreation = offerCreation;
+            this.inputModeOpen = inputModeOpen;
+        }
+
+        static Visibility of(int itemId, boolean inputModeOpen, boolean selectingItem, boolean offerCreation, boolean offerStatus) {
+            boolean render = itemId > 0 && !inputModeOpen && !selectingItem && (offerCreation || offerStatus);
+            return render || offerCreation || inputModeOpen ? new Visibility(render, offerCreation, inputModeOpen) : HIDDEN;
+        }
+    }
     /**
      * 2.0 chart lines (average cost, break-even) and your fills for an item, from the live snapshot; set by the
      * live loop, null when the "Chart lines" setting is off.
@@ -226,15 +263,16 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         // Handle GE slot selection changes
         if (event.getVarbitId() == VarbitID.GE_SELECTEDSLOT) {
             handleSlotSelectionChange();
+            updateVisibility();
             return;
         }
-        
+
         // Handle offer price changes
-        if (event.getVarpId() == Constants.GE_SETUP_PRICE_VARP) {
+        if (event.getVarpId() == VarPlayerID.GE_NEWOFFER_PRICE) {
             handleOfferPriceChange();
             return;
         }
-        
+
         // Handle item search changes
         if (event.getVarpId() == VarPlayerID.TRADINGPOST_SEARCH) {
             int varpValue = client.getVarpValue(VarPlayerID.TRADINGPOST_SEARCH);
@@ -244,14 +282,56 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             } else {
                 hide();
             }
+            updateVisibility();
         }
+    }
+
+    @Subscribe
+    public void onGameTick(GameTick event) {
+        updateVisibility();
+    }
+
+    @Subscribe
+    public void onWidgetLoaded(WidgetLoaded event) {
+        if (event.getGroupId() == InterfaceID.GE_OFFERS) {
+            updateVisibility();
+        }
+    }
+
+    @Subscribe
+    public void onWidgetClosed(WidgetClosed event) {
+        if (event.getGroupId() == InterfaceID.GE_OFFERS) {
+            updateVisibility();
+        }
+    }
+
+    /** Reads whether the chart shows from the GE widgets (client thread). */
+    private void updateVisibility() {
+        boolean creation = false;
+        boolean status = false;
+        Widget geBox = client.getWidget(InterfaceID.GeOffers.FRAME);
+        Widget[] children = geBox == null ? null : geBox.getDynamicChildren();
+        if (children != null) {
+            for (Widget w : children) {
+                String text = w == null ? null : w.getText();
+                if (text != null) {
+                    creation |= text.contains(OFFER_CREATION_TITLE);
+                    status |= text.contains(OFFER_STATUS_TITLE);
+                }
+            }
+        }
+        Widget chatBox = client.getWidget(InterfaceID.Chatbox.MES_TEXT2);
+        String chatText = chatBox == null ? null : chatBox.getText();
+        boolean selectingItem = chatText != null && chatText.contains(ITEM_SEARCH_PROMPT);
+        boolean inputModeOpen = OfferEditor.isNumericInputMode(client.getVarcIntValue(VarClientID.MESLAYERMODE));
+        visibility = Visibility.of(currentItemId, inputModeOpen, selectingItem, creation, status);
     }
 
     private void handleOfferPriceChange() {
         if (currentItemId <= 0) {
             return;
         }
-        long newPrice = client.getVarpLongValue(Constants.GE_SETUP_PRICE_VARP);
+        long newPrice = client.getVarpLongValue(VarPlayerID.GE_NEWOFFER_PRICE);
         if (newPrice > 0 && newPrice != currentOfferPrice) {
             currentOfferPrice = newPrice;
             if (chart != null) {
@@ -303,7 +383,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         
         // For new offers, get the long setup price.
         if (offerPrice == 0) {
-            offerPrice = client.getVarpLongValue(Constants.GE_SETUP_PRICE_VARP);
+            offerPrice = client.getVarpLongValue(VarPlayerID.GE_NEWOFFER_PRICE);
         }
         
         return offerPrice;
@@ -335,6 +415,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             graphDataLoader.clear();
             this.currentItemId = -1;
             clearGraphData();
+            updateVisibility();
         });
     }
 
@@ -373,61 +454,13 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         }, failure -> graphLoadState = GraphLoadState.FAILED);
     }
 
-    private boolean isOfferCreation() {
-        return checkGeBoxText("Grand Exchange: Set up offer");
-    }
-
-    private boolean isOfferStatus() {
-        return checkGeBoxText("Grand Exchange: Offer status");
-    }
-
-    /**
-     * Checks if the GE offers frame widget contains the specified text.
-     */
-    private boolean checkGeBoxText(String text) {
-        Widget geBox = client.getWidget(InterfaceID.GeOffers.FRAME);
-        if (geBox == null) {
-            return false;
-        }
-        Widget[] children = geBox.getDynamicChildren();
-        if (children == null) {
-            return false;
-        }
-        return Arrays.stream(children).anyMatch(w -> w.getText().contains(text));
-    }
-
-    private boolean isSelectingItem() {
-        Widget chatBox = client.getWidget(InterfaceID.Chatbox.MES_TEXT2);
-        if (chatBox == null) {
-            return false;
-        }
-        return chatBox.getText().contains("What would you like to buy?");
-    }
-
-    /**
-     * Checks if the price/quantity input chatbox is open.
-     */
-    private boolean isInputModeOpen() {
-        int inputMode = client.getVarcIntValue(VarClientID.MESLAYERMODE);
-        return OfferEditor.isNumericInputMode(inputMode);
-    }
-
-    /**
-     * Computes whether the graph should be rendered based on current state.
-     */
-    private boolean shouldRender() {
-        return currentItemId > 0
-            && !isInputModeOpen()
-            && !isSelectingItem()
-            && (isOfferCreation() || isOfferStatus());
-    }
-
     @Override
     public Dimension render(Graphics2D graphics) {
-        if (!shouldRender()) {
+        Visibility shown = visibility;
+        if (!shown.render) {
             //keep the pending price while a numeric prompt is open; it is about to be entered
             //into that prompt and the GE frame state during the prompt is unreliable.
-            if (!isInputModeOpen() && !isOfferCreation()) {
+            if (!shown.inputModeOpen && !shown.offerCreation) {
                 priceToSet = -1;
             }
             return null;
@@ -504,7 +537,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
 
         graphics.setClip(originalClip);
 
-        if (priceToSet != -1 && isOfferCreation()) {
+        if (priceToSet != -1 && shown.offerCreation) {
             drawChangePriceHighlight(graphics);
         }
 
@@ -521,13 +554,14 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             return;
         }
 
-        Widget enterPriceButton = Arrays.stream(children)
-                .filter(btn -> {
-                    String[] actions = btn.getActions();
-                    return actions != null && Arrays.asList(actions).contains("Enter price");
-                })
-                .findFirst()
-                .orElse(null);
+        Widget enterPriceButton = null;
+        for (Widget btn : children) {
+            String[] actions = btn == null ? null : btn.getActions();
+            if (actions != null && Arrays.asList(actions).contains("Enter price")) {
+                enterPriceButton = btn;
+                break;
+            }
+        }
 
         if (enterPriceButton == null) {
             return;
@@ -669,10 +703,14 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     }
 
     private MouseEvent handleMouseEvent(MouseEvent e, boolean checkButtonClick) {
-        if (!shouldRender()) {
+        // AWT thread: only the state render and the client-thread events published, never the client itself
+        Visibility shown = visibility;
+        if (!shown.render) {
             return e;
         }
         Point p = e.getPoint();
+        Rectangle graphBounds = this.graphBounds;
+        Rectangle chartBounds = this.chartBounds;
         if (graphBounds == null || graphBounds.isEmpty() || !graphBounds.contains(p)) {
             return e;
         }
@@ -704,7 +742,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             }
             // Check if click is in chart area - set price
             else if (chartBounds != null && chartBounds.contains(p) && chart != null
-                    && graphLoadState == GraphLoadState.READY && chart.hasData() && isOfferCreation()) {
+                    && graphLoadState == GraphLoadState.READY && chart.hasData() && shown.offerCreation) {
                 e.consume();
                 // a click on (or within 4px of) a line uses that line's exact price; this only queues the price, it is
                 // typed into the price prompt when the user opens it (see GeClient for the automation boundary)
@@ -787,10 +825,16 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
 
     @Subscribe
     public void onScriptPostFired(ScriptPostFired event) {
+        int script = event.getScriptId();
         // When we want to set the price of the item, we first open the chatbox via "Enter price", then set the price
         // This is setting the price: It must wait until the chatbox is open
-        if (this.priceToSet != -1 && event.getScriptId() == 108) {
+        if (this.priceToSet != -1 && script == GeWidgets.SCRIPT_CHATBOX_PROMPT_OPENED) {
             applyPendingPriceToInput();
+        }
+        // the GE panel switched (setup, status, overview) or the chatbox prompt changed
+        if (script == ScriptID.GE_OFFERS_SETUP_BUILD || script == GeWidgets.SCRIPT_GE_OFFERS_SWITCHPANEL
+                || script == ScriptID.MESSAGE_LAYER_OPEN || script == ScriptID.MESSAGE_LAYER_CLOSE) {
+            updateVisibility();
         }
     }
 
@@ -801,26 +845,34 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
      */
     @Subscribe
     public void onVarClientIntChanged(VarClientIntChanged event) {
-        if (this.priceToSet == -1 || event.getIndex() != VarClientID.MESLAYERMODE) {
+        if (event.getIndex() != VarClientID.MESLAYERMODE) {
             return;
         }
+        updateVisibility();
+        // the prompt's text (the item search's question) is set by the script right after the mode changes
+        clientThread.invokeLater(this::updateVisibility);
         int inputMode = client.getVarcIntValue(VarClientID.MESLAYERMODE);
         //prices use the long input mode; the int input mode is for quantities
-        if (inputMode == Constants.MESLAYER_MODE_LONG_INPUT) {
+        if (this.priceToSet != -1 && inputMode == Constants.MESLAYER_MODE_LONG_INPUT) {
             applyPendingPriceToInput();
         }
     }
 
+    /**
+     * Types the clicked price into the price prompt the user opened, through the same write as the 2.0 chips and
+     * hotkeys ({@link GeClient#setPromptValue}): only into a price prompt, so a chart price can never land in a
+     * quantity prompt. It stays queued until a price prompt opens.
+     */
     private void applyPendingPriceToInput() {
-        long price = this.priceToSet;
-        this.priceToSet = -1;
         clientThread.invokeLater(() -> {
-            Widget chat = client.getWidget(InterfaceID.Chatbox.MES_TEXT2);
-            if (chat != null) {
-                chat.setText(price + "*");
-                client.setVarcStrValue(VarClientID.MESLAYERINPUT, String.valueOf(price));
+            long price = this.priceToSet;
+            if (price == -1) {
+                return;
+            }
+            if (GeClient.setPromptValue(client, price, GeClient.Prompt.PRICE)) {
+                this.priceToSet = -1;
             } else {
-                log.debug("price input widget not available; could not enter price {}", price);
+                log.debug("no price prompt open; keeping the chart price {} queued", price);
             }
         });
     }

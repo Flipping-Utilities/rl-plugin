@@ -83,7 +83,7 @@ public class NewOfferEventPipelineHandler {
         }
 
         plugin.setUpdateSinceLastItemAccountWideBuild(true);
-        plugin.getLiveLoop().onTradeUpdated(currentlyLoggedInAccount, updated);
+        plugin.getLiveLoop().onTradeUpdated(currentlyLoggedInAccount, updated, finalizedOfferEvent);
 
         rebuildDisplayAfterOfferEvent(finalizedOfferEvent);
     }

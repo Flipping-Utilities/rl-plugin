@@ -10,7 +10,6 @@ import com.flippingutilities.ui.uiutilities.CustomColors;
 import com.flippingutilities.ui.uiutilities.GraphLoadState;
 import com.flippingutilities.utilities.SlotInfo;
 import com.flippingutilities.utilities.SlotPredictedState;
-import com.flippingutilities.utilities.Constants;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.google.gson.Gson;
 import net.runelite.api.Client;
@@ -113,6 +112,8 @@ public final class ChartStateFixtures {
 
     static final class OverlayFixture {
         final ManualClient http = new ManualClient();
+        /** Calls into the fake client, to check what reads it (the mouse listener must not: it runs on the AWT thread). */
+        final java.util.concurrent.atomic.AtomicInteger clientCalls = new java.util.concurrent.atomic.AtomicInteger();
         final OfferGraphChartOverlay overlay;
         OverlayFixture() {
             ClientThread thread = new ClientThread() {
@@ -136,9 +137,10 @@ public final class ChartStateFixtures {
                 return defaultValue(method.getReturnType());
             });
             Client client = proxy(Client.class, (proxy, method, args) -> {
+                clientCalls.incrementAndGet();
                 switch (method.getName()) {
                     case "getVarpValue": return 4151;
-                    case "getVarpLongValue": return (Integer) args[0] == Constants.GE_SETUP_PRICE_VARP ? 104_500L : 0L;
+                    case "getVarpLongValue": return (Integer) args[0] == VarPlayerID.GE_NEWOFFER_PRICE ? 104_500L : 0L;
                     case "getGrandExchangeOffers": return new GrandExchangeOffer[0];
                     case "getWidget": return (Integer) args[0] == InterfaceID.GeOffers.FRAME ? frame : chatbox;
                     default: return defaultValue(method.getReturnType());

@@ -5,8 +5,10 @@ import java.util.Set;
 import net.runelite.api.gameval.ItemID;
 
 public class Constants {
-    // GE setup price moved to a long varp in the 2026-09-30 update (unnamed in RuneLite 1.13.1).
-    public static final int GE_SETUP_PRICE_VARP = 5753;
+    // Chatbox input modes (VarClientID.MESLAYERMODE). RuneLite has no constants for the values.
+    public static final int MESLAYER_MODE_NONE = 0;
+    // The GE item search.
+    public static final int MESLAYER_MODE_GE_SEARCH = 14;
     // Numeric chatbox prompts use int input for quantities and long input for prices.
     public static final int MESLAYER_MODE_INT_INPUT = 7;
     public static final int MESLAYER_MODE_LONG_INPUT = 30;

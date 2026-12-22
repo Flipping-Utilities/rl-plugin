@@ -94,11 +94,26 @@ public class V1LiveSnapshotAdapter implements LiveSnapshotProvider
 		this.game = game;
 	}
 
+	/** Stops the adapter's thread, waiting up to a second for it (plugin shutdown: no thread outlives it). */
 	public void shutdown()
 	{
+		shutdown(true);
+	}
+
+	/**
+	 * Stops the adapter's thread. {@code wait} false only interrupts it and returns at once, for callers on the
+	 * client thread (a replay in flight finishes on its own; its listeners are already gone).
+	 */
+	public void shutdown(boolean wait)
+	{
+		listeners.clear();
 		if (ownedExecutor != null)
 		{
 			ownedExecutor.shutdownNow();
+			if (!wait)
+			{
+				return;
+			}
 			try
 			{
 				ownedExecutor.awaitTermination(1, TimeUnit.SECONDS);
@@ -108,7 +123,6 @@ public class V1LiveSnapshotAdapter implements LiveSnapshotProvider
 				Thread.currentThread().interrupt();
 			}
 		}
-		listeners.clear();
 	}
 
 	/**

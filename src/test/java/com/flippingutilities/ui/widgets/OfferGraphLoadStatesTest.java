@@ -92,6 +92,19 @@ public class OfferGraphLoadStatesTest {
         assertEquals(1, fixture.http.calls.size());
     }
 
+    @Test
+    public void mouseListenerUsesTheStateReadOnTheClientThread() throws Exception {
+        ChartStateFixtures.OverlayFixture fixture = new ChartStateFixtures.OverlayFixture();
+        fixture.complete(GraphLoadState.READY);
+        render(fixture);
+        int before = fixture.clientCalls.get();
+        MouseEvent click = click(250, 140);
+        fixture.overlay.mousePressed(click);
+        fixture.overlay.mouseMoved(new MouseEvent(new JPanel(), MouseEvent.MOUSE_MOVED, 0, 0, 260, 150, 0, false));
+        assertTrue("a chart click queues a price", click.isConsumed());
+        assertEquals("the AWT thread must not read the client", before, fixture.clientCalls.get());
+    }
+
     static String point(long ageSeconds, boolean priced) {
         return "{\"timestamp\":" + (Instant.now().getEpochSecond() - ageSeconds)
             + ",\"avgHighPrice\":" + (priced ? "105500" : "null")

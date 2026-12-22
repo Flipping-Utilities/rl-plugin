@@ -473,6 +473,12 @@ public class OfferEvent
 		return copy;
 	}
 
+	/**
+	 * Same GE event: {@link #isDuplicate} plus the same arrival tick, ticks since the first offer and time. Lombok's
+	 * {@code @Data} generates neither equals nor hashCode when one is hand-written, so {@link #hashCode} below must
+	 * hash exactly these fields.
+	 */
+	@Override
 	public boolean equals(Object other)
 	{
 		if (other == this)
@@ -487,11 +493,28 @@ public class OfferEvent
 
 		OfferEvent otherOffer = (OfferEvent) other;
 
-		return
-			isDuplicate(otherOffer)
+		return state == otherOffer.state
+			&& currentQuantityInTrade == otherOffer.currentQuantityInTrade
+			&& slot == otherOffer.slot
+			&& totalQuantityInTrade == otherOffer.totalQuantityInTrade
+			&& itemId == otherOffer.itemId
 			&& tickArrivedAt == otherOffer.tickArrivedAt
 			&& ticksSinceFirstOffer == otherOffer.ticksSinceFirstOffer
-			&& time.equals(otherOffer.time);
+			&& java.util.Objects.equals(time, otherOffer.time)
+			&& comparedPrice() == otherOffer.comparedPrice();
+	}
+
+	@Override
+	public int hashCode()
+	{
+		return java.util.Objects.hash(state, currentQuantityInTrade, slot, totalQuantityInTrade, itemId, tickArrivedAt,
+			ticksSinceFirstOffer, time, comparedPrice());
+	}
+
+	/** The post-tax price equality compares; the raw price when the time (which decides the tax) is unknown. */
+	private long comparedPrice()
+	{
+		return time == null ? price : getPrice();
 	}
 
 	/**
