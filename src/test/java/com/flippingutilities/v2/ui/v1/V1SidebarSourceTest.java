@@ -14,6 +14,8 @@ import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.HistoryManager;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.v2.live.LiveSnapshot;
+import com.flippingutilities.v2.live.SessionTotals;
+import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
@@ -51,6 +53,7 @@ public class V1SidebarSourceTest
 	private final List<String> changed = new ArrayList<>();
 	/** While true, the host's map throws like a HashMap the client thread is changing mid-copy. */
 	private boolean writing;
+	private LiveSnapshot live = LiveSnapshot.EMPTY;
 	private V1SidebarSource source;
 
 	@Before
@@ -101,7 +104,7 @@ public class V1SidebarSourceTest
 		@Override
 		public LiveSnapshot live()
 		{
-			return LiveSnapshot.EMPTY;
+			return live;
 		}
 
 		@Override
@@ -184,6 +187,22 @@ public class V1SidebarSourceTest
 		WatchRow row = t.getWatchlist().stream().filter(r -> r.getItemId() == RUNE + 1).findFirst().orElse(null);
 		assertNotNull(row);
 		assertNull(row.getLimit());
+	}
+
+	/** The live loop keeps wiki times in seconds with 0 for unknown; the sidebar gets millis or null. */
+	@Test
+	public void slotsCarryTheAgeOfTheirWikiPrice()
+	{
+		List<SlotView> slots = new ArrayList<>(LiveSnapshot.EMPTY.getSlots());
+		SlotView whip = SlotView.empty(0).toBuilder().phase(SlotView.Phase.ACTIVE).itemId(WHIP).itemName("Abyssal whip").totalQty(5)
+			.listedPrice(1_742_000).marketPrice(1_730_000).marketPriceTime(NOW.getEpochSecond() - 60).build();
+		slots.set(0, whip);
+		slots.set(1, whip.toBuilder().index(1).marketPriceTime(0).build());
+		live = new LiveSnapshot(1, NOW.toEpochMilli(), "111", Collections.emptyMap(), slots, SessionTotals.EMPTY,
+			Collections.emptyMap(), Collections.emptyMap(), Collections.emptyList());
+		TradeSnapshot t = source.trade(AccountScope.of("111"), NOW.toEpochMilli());
+		assertEquals(Long.valueOf(NOW.toEpochMilli() - 60_000), t.getSlots().get(0).getMarketPriceAt());
+		assertNull(t.getSlots().get(1).getMarketPriceAt());
 	}
 
 	@Test

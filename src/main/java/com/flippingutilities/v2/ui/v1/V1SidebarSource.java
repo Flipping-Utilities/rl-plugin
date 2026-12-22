@@ -367,7 +367,8 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 			}
 		}
 		SessionStrip strip = live
-			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs())
+			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs(),
+				snap.getSession().getFlips(), snap.getSession().getMissingBuys(), snap.getSession().getLoggedInMs())
 			: new SessionStrip(0, null, today, sessionStartMs(scope));
 		return new TradeSnapshot(strip, slots, watchlist(accounts, snap, nowMs), live);
 	}
@@ -399,7 +400,9 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 		}
 		return SlotRow.builder().index(v.getIndex()).state(state).buy(v.isBuy()).itemId(v.getItemId()).itemName(v.getItemName())
 			.filledQty(v.getFilledQty()).totalQty(v.getTotalQty()).listedPrice(v.getListedPrice()).outbidBy(v.getOutbidBy())
-			.profitIfFilled(v.getProfitIfFilled()).lastActivityAt(v.getLastActivityAt()).build();
+			.marketPrice(v.getMarketPrice() > 0 ? Long.valueOf(v.getMarketPrice()) : null)
+			.marketPriceAt(v.getMarketPrice() > 0 && v.getMarketPriceTime() > 0 ? Long.valueOf(v.getMarketPriceTime() * 1000) : null)
+			.profitIfFilled(v.getProfitIfFilled()).profitUnknownReason(v.getProfitUnknownReason()).lastActivityAt(v.getLastActivityAt()).build();
 	}
 
 	/** Recent items (last trade first) plus every starred one. */
@@ -447,6 +450,8 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 				.limitResetAt(limit == null ? null : limit.getResetAt())
 				.wikiBuy(m == null || !m.hasLow() ? null : m.getLow())
 				.wikiSell(m == null || !m.hasHigh() ? null : m.getHigh())
+				.pricesAt(m == null || !m.hasLow() || !m.hasHigh() ? null : Math.min(m.getLowTime(), m.getHighTime()) * 1000)
+				.avgCost(p == null ? null : p.avgCost())
 				.breakEven(p == null ? null : p.getBreakEven())
 				.ifSoldNow(p == null ? null : p.getProfitIfSoldNow())
 				.lastFlipProfit(last == null ? null : last.getProfit())

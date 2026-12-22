@@ -3,6 +3,7 @@ package com.flippingutilities.v2.ui.components;
 import java.awt.BorderLayout;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.event.KeyAdapter;
@@ -23,7 +24,8 @@ import javax.swing.event.DocumentListener;
  */
 public class SearchField extends JPanel
 {
-	private final String placeholder;
+	/** Longest first; the empty field shows the first that fits. */
+	private final String[] hints;
 	private final JTextField field = new JTextField()
 	{
 		@Override
@@ -39,7 +41,7 @@ public class SearchField extends JPanel
 					g.setFont(getFont());
 					g.setColor(Theme.DIM);
 					int y = (getHeight() + g.getFontMetrics().getAscent() - g.getFontMetrics().getDescent()) / 2;
-					g.drawString(placeholder, getInsets().left, y);
+					g.drawString(hint(g.getFontMetrics()), getInsets().left, y);
 				}
 				finally
 				{
@@ -53,10 +55,11 @@ public class SearchField extends JPanel
 	private Runnable onEnter = () -> { };
 	private boolean muted;
 
-	public SearchField(String placeholder)
+	/** @param hints the placeholder, then shorter forms of it for a narrow field */
+	public SearchField(String... hints)
 	{
 		super(new BorderLayout(4, 0));
-		this.placeholder = placeholder;
+		this.hints = hints;
 		setBackground(Theme.CARD);
 		setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 6));
 		JLabel glass = new JLabel(Glyph.SEARCH.icon(12, Theme.LIGHT));
@@ -116,7 +119,19 @@ public class SearchField extends JPanel
 				}
 			}
 		});
-		field.getAccessibleContext().setAccessibleName(placeholder);
+		field.getAccessibleContext().setAccessibleName(hints[0]);
+	}
+
+	private String hint(FontMetrics fm)
+	{
+		for (String s : hints)
+		{
+			if (fm.stringWidth(s) <= field.getWidth())
+			{
+				return s;
+			}
+		}
+		return hints[hints.length - 1];
 	}
 
 	private void changed()
