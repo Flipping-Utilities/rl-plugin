@@ -1,44 +1,15 @@
 package com.flippingutilities.v2.storage;
 
-import com.flippingutilities.v2.model.AccountRecord;
-import com.flippingutilities.v2.model.DecisionRecord;
-import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
-import com.flippingutilities.v2.model.PolicyRecord;
-import com.flippingutilities.v2.model.RecordFormatException;
-import com.flippingutilities.v2.model.RecordValidator;
-import com.flippingutilities.v2.model.TransactionRecord;
-import com.flippingutilities.v2.model.UnknownRecord;
-import com.flippingutilities.v2.model.VoidRecord;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.channels.Channels;
-import java.nio.channels.FileChannel;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.StandardOpenOption;
 import java.time.YearMonth;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.stream.Stream;
-import java.util.zip.CRC32;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.ZipException;
 import lombok.Value;
-import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
@@ -69,12 +40,23 @@ import net.runelite.client.util.Filepath;
  * <li>inside one store: {@link #appendBatch} and {@link #seal} from several threads at once (they hold the guard
  * exclusive; {@code ConcurrencyTest}).</li>
  * </ul>
- * Nothing else is: the reads, {@link #poll}, the state and whole-file methods share unsynchronized caches (the month
- * index, follow positions, the plain-month index) and refresh them outside the guard ({@code followIndex} at the
- * start of a read), so two of them on different threads at once, or one of them next to an append, can corrupt the
- * caches. Handing the store from one thread to another between calls is fine (tests do).
+ * Nothing else is: the reads, {@link #poll}, the state and whole-file methods share unsynchronized caches
+ * ({@link JournalCaches}: the month index, follow positions, the plain-month index) and refresh them outside the guard
+ * ({@link JournalCaches#followIndex} at the start of a read), so two of them on different threads at once, or one of
+ * them next to an append, can corrupt the caches. Handing the store from one thread to another between calls is fine
+ * (tests do).
+ *
+ * <p>This class is the façade: it keeps the API and the lease, and hands the work to one part per concern (each its
+ * own file, docs/v2/storage.md "Inside AccountStore"):
+ * <ul>
+ * <li>{@link StoreContext}: folder, options, lock, health, item resolver, read-only flag, line decoding;</li>
+ * <li>{@link StateFile}: account.json and its backup;</li>
+ * <li>{@link JournalCaches}: the shared in-memory views ({@link SealedIndex} for index.json, {@link MonthListing}, the
+ * plain journals' item indexes, follow positions) and every invalidation of them;</li>
+ * <li>{@link JournalWriter}: appends and torn-tail repair; {@link MonthScanner} and {@link JournalReader}: reads;
+ * {@link Follower}: {@link #poll}; {@link Sealer}: sealing; {@link Housekeeping}: what taking the lease does.</li>
+ * </ul>
  */
-@Slf4j
 public final class AccountStore implements AutoCloseable
 {
 	public static final String STATE_FILE = "account.json";
@@ -84,34 +66,25 @@ public final class AccountStore implements AutoCloseable
 
 	private final StoreContext ctx;
 	private final StateFile stateFile;
-	private final Filepath dir;
-	private final String accountHash;
-	private final StoreOptions options;
-	private final AccountLock lock;
-	private final StorageHealth health;
-	private final ItemResolver resolver;
 	private final JournalCaches caches;
-	private final SealedIndex sealedIndex;
-	private final MonthScanner scanner;
 	private final JournalReader reader;
 	private final Follower follower;
+	private final JournalWriter writer;
+	private final Sealer sealer;
+	private final Housekeeping housekeeping;
 
 	private AccountStore(Filepath dir, String accountHash, StoreOptions options) throws IOException
 	{
 		dir.createDirectories();
 		this.ctx = new StoreContext(dir, accountHash, options, AccountLock.acquire(dir), this);
-		this.dir = dir;
-		this.accountHash = accountHash;
-		this.options = options;
-		this.lock = ctx.lock;
-		this.health = ctx.health;
-		this.resolver = ctx.resolver;
 		this.stateFile = new StateFile(ctx);
 		this.caches = new JournalCaches(ctx);
-		this.sealedIndex = caches.index();
-		this.scanner = new MonthScanner(ctx, caches);
+		MonthScanner scanner = new MonthScanner(ctx, caches);
 		this.reader = new JournalReader(ctx, caches, scanner);
 		this.follower = new Follower(ctx, caches, scanner);
+		this.writer = new JournalWriter(ctx, caches, follower);
+		this.sealer = new Sealer(ctx, caches, writer, stateFile);
+		this.housekeeping = new Housekeeping(ctx, caches, writer, sealer);
 		try
 		{
 			stateFile.load(true);
@@ -119,7 +92,7 @@ public final class AccountStore implements AutoCloseable
 		}
 		catch (RuntimeException e)
 		{
-			lock.close();
+			ctx.lock.close();
 			throw e;
 		}
 	}
@@ -141,27 +114,27 @@ public final class AccountStore implements AutoCloseable
 
 	public String accountHash()
 	{
-		return accountHash;
+		return ctx.accountHash;
 	}
 
 	public Filepath directory()
 	{
-		return dir;
+		return ctx.dir;
 	}
 
 	public StorageHealth health()
 	{
-		return health;
+		return ctx.health;
 	}
 
 	public ItemResolver resolver()
 	{
-		return resolver;
+		return ctx.resolver;
 	}
 
 	public StoreOptions options()
 	{
-		return options;
+		return ctx.options;
 	}
 
 	/** True when a file of this account was written by a newer schema: nothing may be written (records.md §13). */
@@ -185,25 +158,25 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public boolean tryAcquireLease() throws IOException
 	{
-		if (lock.holdsLease(this))
+		if (ctx.lock.holdsLease(this))
 		{
 			return true;
 		}
-		if (!lock.tryLease(this))
+		if (!ctx.lock.tryLease(this))
 		{
 			return false;
 		}
 		refreshIfChanged();
-		monthFilesChanged();
+		caches.journalFilesChanged();
 		try
 		{
-			housekeeping();
+			housekeeping.run();
 		}
 		finally
 		{
-			monthFilesChanged();
+			caches.journalFilesChanged();
 		}
-		if (!ctx.isReadOnly() && stateFile.state().version() < options.getSchema())
+		if (!ctx.isReadOnly() && stateFile.state().version() < ctx.options.getSchema())
 		{
 			// stamp the schema before this build appends anything an older build would misread (recheck m2)
 			saveState();
@@ -228,7 +201,7 @@ public final class AccountStore implements AutoCloseable
 
 	public boolean holdsLease()
 	{
-		return lock.holdsLease(this);
+		return ctx.lock.holdsLease(this);
 	}
 
 	/**
@@ -239,7 +212,7 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public boolean refreshState()
 	{
-		if (lock.holdsLease(this) || !stateFile.changedOnDisk())
+		if (ctx.lock.holdsLease(this) || !stateFile.changedOnDisk())
 		{
 			return false;
 		}
@@ -266,7 +239,7 @@ public final class AccountStore implements AutoCloseable
 
 	public void releaseLease()
 	{
-		lock.releaseLease(this);
+		ctx.lock.releaseLease(this);
 	}
 
 	/**
@@ -275,121 +248,66 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public boolean tryAcquirePlayer() throws IOException
 	{
-		return lock.tryPlayer(this);
+		return ctx.lock.tryPlayer(this);
 	}
 
 	public boolean holdsPlayer()
 	{
-		return lock.holdsPlayer(this);
+		return ctx.lock.holdsPlayer(this);
 	}
 
 	/** True when no client holds this account's player lease (nobody records it in 2.0 right now). */
 	public boolean playerFree()
 	{
-		return lock.playerFree();
+		return ctx.lock.playerFree();
 	}
 
 	public void releasePlayer()
 	{
-		lock.releasePlayer(this);
+		ctx.lock.releasePlayer(this);
 	}
 
 	/** Test hook: this store's leases go without saving anything, as when its process is killed. */
 	public void crashForTest()
 	{
-		lock.dropForTest(this);
+		ctx.lock.dropForTest(this);
 	}
 
-	/**
-	 * Writes a whole file the player lease holder owns ({@code slots.json}, {@code session.json}): tmp + atomic
-	 * replace, fsync'd when {@code durable}.
-	 */
-	public void writePlayerFile(String name, byte[] data, boolean durable) throws IOException
-	{
-		if (!lock.holdsPlayer(this))
-		{
-			throw new IllegalStateException("the player lease of account " + accountHash + " isn't held");
-		}
-		requireWritable();
-		if (Months.parseFileName(name) != null || name.equals(STATE_FILE) || name.equals(STATE_BACKUP)
-			|| name.equals(INDEX_FILE) || name.equals(AccountLock.FILE))
-		{
-			throw new IllegalArgumentException(name + " is managed by the store");
-		}
-		AtomicFiles.write(dir, name, data, durable && options.isFsync());
-	}
-
-	private void followIndex()
-	{
-		caches.followIndex();
-	}
-
-	private void requireLease()
-	{
-		ctx.requireLease();
-	}
-
-	private void requireWritable()
-	{
-		ctx.requireWritable();
-	}
-
-	// ------------------------------------------------------------------ state
+	// ------------------------------------------------------------------ state, index, listing
 
 	/** Writes {@code account.json} (lease holder only). Also persists the cumulative health counters. */
 	public void saveState() throws IOException
 	{
-		requireLease();
+		ctx.requireLease();
 		stateFile.save();
 	}
-
-	private void markNewer()
-	{
-		ctx.markNewer();
-	}
-
-	// ------------------------------------------------------------------ index
 
 	/**
 	 * A section of index.json besides the storage part, parsed from its saved text, or null. Older builds kept the
 	 * engine's per-month totals there ("totals", now {@code totals.json}): index.json was rewritten on every engine
 	 * flush. Sections are kept as they are when the index is written, unless removed.
 	 */
-	@SuppressWarnings("deprecation")
 	public JsonElement indexExtra(String key)
 	{
-		return sealedIndex.extra(key);
+		return caches.index().extra(key);
 	}
 
 	/** Drops a section of index.json at its next write (a seal); index.json isn't rewritten for it. */
 	public void removeIndexExtra(String key)
 	{
-		sealedIndex.removeExtra(key);
+		caches.index().removeExtra(key);
 	}
 
 	/** The persisted index of a sealed month (null for unsealed months). */
 	public MonthIndex sealedIndex(YearMonth m)
 	{
-		return sealedIndex.get(m);
+		return caches.index().get(m);
 	}
 
 	/** The index of any month: persisted for sealed months without late lines, else built by a scan. */
 	public MonthIndex indexOf(YearMonth m) throws IOException
 	{
 		return reader.indexOf(m);
-	}
-
-	// ------------------------------------------------------------------ listing
-
-	/** Forgets the journal file listing (after creating or removing a journal file). */
-	private void monthFilesChanged()
-	{
-		caches.journalFilesChanged();
-	}
-
-	private MonthListing.Files monthFiles() throws IOException
-	{
-		return caches.listing().get();
 	}
 
 	/** Every month with a journal file, ascending. */
@@ -419,7 +337,7 @@ public final class AccountStore implements AutoCloseable
 		return !months().isEmpty();
 	}
 
-	// ------------------------------------------------------------------ append
+	// ------------------------------------------------------------------ append (JournalWriter)
 
 	/** A record to append with its arrival time and items (null items = derive from the record). */
 	@Value
@@ -472,7 +390,7 @@ public final class AccountStore implements AutoCloseable
 		{
 			return a.append(records);
 		}
-		long now = options.now();
+		long now = ctx.options.now();
 		List<Append> batch = new ArrayList<>(records.size());
 		for (LedgerRecord r : records)
 		{
@@ -488,42 +406,7 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public List<JournalEntry> appendBatch(List<Append> batch) throws IOException
 	{
-		if (batch.isEmpty())
-		{
-			return new ArrayList<>();
-		}
-		requireWritable();
-		List<String> lines = new ArrayList<>(batch.size());
-		for (Append a : batch)
-		{
-			LedgerRecord r = a.getRecord();
-			if (!(r instanceof UnknownRecord))
-			{
-				List<String> problems = RecordValidator.problems(r);
-				if (!problems.isEmpty())
-				{
-					throw new IllegalArgumentException("invalid " + r.kind() + " record: " + problems);
-				}
-			}
-			String line = JournalLines.encode(r, a.getArrivedAt(), a.getItems(), a.isRemote());
-			if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0)
-			{
-				throw new IllegalArgumentException("a record line can't contain a newline");
-			}
-			lines.add(line);
-		}
-		YearMonth month = Months.of(batch.get(0).getArrivedAt());
-		long[] offsets = appendLines(month, lines);
-		List<JournalEntry> out = new ArrayList<>(batch.size());
-		for (int i = 0; i < batch.size(); i++)
-		{
-			Append a = batch.get(i);
-			int[] items = a.getItems() != null ? JournalLines.sorted(a.getItems())
-				: fallbackItems(a.getRecord(), JournalLines.derivedItems(a.getRecord()));
-			out.add(new JournalEntry(month, JournalLines.position(month, offsets[i]), a.getArrivedAt(), items,
-				a.getRecord(), false, a.isRemote()));
-		}
-		return out;
+		return writer.appendBatch(batch);
 	}
 
 	/**
@@ -532,50 +415,7 @@ public final class AccountStore implements AutoCloseable
 	 */
 	long[] appendLines(YearMonth month, List<String> lines) throws IOException
 	{
-		Filepath f = dir.joinSegment(Months.plainName(month));
-		long[] offsets = new long[lines.size()];
-		try (AccountLock.Held ignored = lock.exclusive())
-		{
-			followIndex();
-			boolean created = !f.exists();
-			if (!created && JournalFile.endsTorn(f))
-			{
-				repairTail(f);
-			}
-			long size = created ? 0 : f.size();
-			StringBuilder sb = new StringBuilder(lines.size() * 200);
-			if (size == 0)
-			{
-				sb.append(JournalLines.encode(header(month), options.now(), null)).append('\n');
-			}
-			long base = streamBase(month, f);
-			long pos = size + sb.toString().getBytes(StandardCharsets.UTF_8).length;
-			for (int i = 0; i < lines.size(); i++)
-			{
-				offsets[i] = base + pos;
-				String l = lines.get(i);
-				sb.append(l).append('\n');
-				pos += l.getBytes(StandardCharsets.UTF_8).length + 1;
-			}
-			JournalFile.append(f, sb.toString().getBytes(StandardCharsets.UTF_8), options.isFsync());
-			if (created)
-			{
-				monthFilesChanged();
-			}
-			follower.appended(month, offsets);
-		}
-		return offsets;
-	}
-
-	private HeaderRecord header(YearMonth month)
-	{
-		return HeaderRecord.builder().version(options.getSchema()).account(accountHash).month(month.toString())
-			.createdAt(options.now()).app(options.getApp()).build();
-	}
-
-	private long streamBase(YearMonth m, Filepath plain) throws IOException
-	{
-		return sealedIndex.streamBase(m, plain);
+		return writer.appendLines(month, lines);
 	}
 
 	// ------------------------------------------------------------------ reading (JournalReader)
@@ -713,13 +553,13 @@ public final class AccountStore implements AutoCloseable
 	 * Every entry concerning any of the items, each once, oldest month first (W3: the engine rebuilds a batch of
 	 * components with one read per month instead of one per item and month).
 	 */
-	public void loadItems(java.util.Set<Integer> itemIds, Sink sink) throws IOException
+	public void loadItems(Set<Integer> itemIds, Sink sink) throws IOException
 	{
 		reader.loadItems(itemIds, sink);
 	}
 
 	/** {@link #loadItems} for one month (a settle reads a batch of items a month at a time). */
-	public void loadItemsMonth(YearMonth m, java.util.Set<Integer> itemIds, Sink sink) throws IOException
+	public void loadItemsMonth(YearMonth m, Set<Integer> itemIds, Sink sink) throws IOException
 	{
 		reader.loadItemsMonth(m, itemIds, sink);
 	}
@@ -730,7 +570,7 @@ public final class AccountStore implements AutoCloseable
 		reader.indexMonth(m);
 	}
 
-	// ------------------------------------------------------------------ follower (Follower)
+	// ------------------------------------------------------------------ following (Follower)
 
 	/**
 	 * Returns entries appended by other clients (or other stores of this JVM) since the last call, from every plain
@@ -763,123 +603,7 @@ public final class AccountStore implements AutoCloseable
 		follower.skipToEnd();
 	}
 
-	JournalEntry decode(YearMonth m, String file, long off, boolean sealed, String text)
-	{
-		return ctx.decode(m, file, off, sealed, text);
-	}
-
-	private int[] fallbackItems(LedgerRecord r, int[] items)
-	{
-		return ctx.fallbackItems(r, items);
-	}
-
-	private void countOnce(StorageHealth.Event e, String file, long off)
-	{
-		ctx.countOnce(e, file, off);
-	}
-
-	private void forgetPlainIndex(Filepath plain)
-	{
-		caches.plainRewritten(plain);
-	}
-
-	// ------------------------------------------------------------------ housekeeping
-
-	private void housekeeping() throws IOException
-	{
-		if (ctx.isReadOnly())
-		{
-			return;
-		}
-		try (AccountLock.Held ignored = lock.exclusive())
-		{
-			removeStaleTemps();
-			finishInterruptedSeals();
-			for (YearMonth m : months())
-			{
-				Filepath plain = dir.joinSegment(Months.plainName(m));
-				if (plain.exists())
-				{
-					repairTail(plain);
-				}
-			}
-			checkIndex();
-		}
-	}
-
-	/**
-	 * Temporary files a crash left. The writer's own (journals, seals, account state) can't be in flight: this runs
-	 * under the writer lease and the exclusive guard. A player's ({@code slots.json}, {@code session.json}, pending
-	 * snapshots) may be: another client records without the writer lease, so only one older than
-	 * {@link #STALE_PLAYER_TMP_MS} goes (deleting a live one made that client's write fail).
-	 */
-	private void removeStaleTemps() throws IOException
-	{
-		List<Filepath> stale = new ArrayList<>();
-		long wall = System.currentTimeMillis();
-		try (Stream<Filepath> files = Dirs.listing(dir))
-		{
-			files.filter(f -> f.getFileName().endsWith(AtomicFiles.TMP_SUFFIX) && f.isFile()).forEach(f ->
-			{
-				if (!playerFile(f.getFileName()) || olderThan(f, wall - STALE_PLAYER_TMP_MS))
-				{
-					stale.add(f);
-				}
-			});
-		}
-		for (Filepath f : stale)
-		{
-			f.deleteIfExists();
-			health.count(StorageHealth.Event.STALE_TMP_REMOVED);
-		}
-	}
-
-	static final long STALE_PLAYER_TMP_MS = 10 * 60_000L;
-
-	/** A file the account's player writes (no writer lease needed). */
-	static boolean playerFile(String name)
-	{
-		return name.startsWith("slots.json") || name.startsWith("session.json") || name.startsWith("pending-");
-	}
-
-	private static boolean olderThan(Filepath f, long wall)
-	{
-		try
-		{
-			return f.getLastModifiedTime().toMillis() < wall;
-		}
-		catch (IOException e)
-		{
-			return false; // gone already
-		}
-	}
-
-	/**
-	 * Repairs a last line without a newline (a crash mid-write) like every line file ({@link JournalFile}): a complete
-	 * record gets its newline, anything else is saved whole to {@code <file>.torn-<epochMs>} and cut, so nothing is
-	 * destroyed. The guard must be held exclusive (then no append is in flight, so a fragment can only be a crash
-	 * remnant).
-	 */
-	private void repairTail(Filepath plain) throws IOException
-	{
-		JournalFile.Tail t = JournalFile.repairTail(plain, options.now());
-		if (t == JournalFile.Tail.CLEAN)
-		{
-			return;
-		}
-		forgetPlainIndex(plain);
-		health.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
-		log.warn("journal {} of account {} had a torn last line ({})", plain.getFileName(), accountHash,
-			t == JournalFile.Tail.COMPLETED ? "a whole record: its newline was added" : "saved aside and cut");
-	}
-
-	/** Rebuilds index entries of sealed months whose file doesn't match the index (lease holder). */
-	private void checkIndex() throws IOException
-	{
-		sealedIndex.check(months());
-	}
-
-	// ------------------------------------------------------------------ sealing
+	// ------------------------------------------------------------------ sealing (Sealer)
 
 	/**
 	 * Seals every month that ended more than the grace period ago and still has a plain journal (lease holder).
@@ -898,36 +622,13 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public List<YearMonth> sealDue(long budgetNanos) throws IOException
 	{
-		requireLease();
-		long t0 = System.nanoTime();
-		List<YearMonth> done = new ArrayList<>();
-		for (YearMonth m : dueForSeal())
-		{
-			if (!done.isEmpty() && System.nanoTime() - t0 >= budgetNanos)
-			{
-				break;
-			}
-			if (seal(m))
-			{
-				done.add(m);
-			}
-		}
-		return done;
+		return sealer.sealDue(budgetNanos);
 	}
 
 	/** Months {@link #sealDue} would seal: ended more than the grace period ago, with a plain journal. */
 	public List<YearMonth> dueForSeal() throws IOException
 	{
-		List<YearMonth> out = new ArrayList<>();
-		long now = options.now();
-		for (YearMonth m : months())
-		{
-			if (Months.endMs(m) + options.getSealGraceMs() <= now && dir.joinSegment(Months.plainName(m)).exists())
-			{
-				out.add(m);
-			}
-		}
-		return out;
+		return sealer.dueForSeal();
 	}
 
 	/**
@@ -940,295 +641,14 @@ public final class AccountStore implements AutoCloseable
 	 * <li>write index.json with the new CRC, the replaced file's CRC and the size + CRC of the plain bytes merged;</li>
 	 * <li>replace the sealed file, delete the plain journal, clear the merge marker.</li>
 	 * </ol>
-	 * {@link #finishInterruptedSeals} completes or rolls back a seal cut short between 3 and 4. The guard is held
+	 * {@link Sealer#finishInterruptedSeals} completes or rolls back a seal cut short between 3 and 4. The guard is held
 	 * exclusive throughout, so no append can land in between.
 	 *
 	 * @return false if the read-back check failed (nothing changed)
 	 */
 	public boolean seal(YearMonth m) throws IOException
 	{
-		requireLease();
-		try (AccountLock.Held ignored = lock.exclusive())
-		{
-			return sealLocked(m);
-		}
-		finally
-		{
-			monthFilesChanged();
-		}
-	}
-
-	/** Test hook, called between the steps of a seal (a test throws from it to simulate a crash there). */
-	static volatile java.util.function.Consumer<String> sealStepHook;
-
-	private static void sealStep(String step)
-	{
-		java.util.function.Consumer<String> h = sealStepHook;
-		if (h != null)
-		{
-			h.accept(step);
-		}
-	}
-
-	private boolean sealLocked(YearMonth m) throws IOException
-	{
-		Filepath sealed = dir.joinSegment(Months.sealedName(m));
-		Filepath plain = dir.joinSegment(Months.plainName(m));
-		if (!plain.exists())
-		{
-			return false;
-		}
-		repairTail(plain);
-		// memory: the old sealed bytes (in the stream's own buffer, never copied) and the plain bytes; the index is built
-		// from the two in sequence rather than from a third, concatenated copy of the month
-		byte[] oldBytes = new byte[0];
-		int oldLen = 0;
-		long oldCrc = -1;
-		if (sealed.exists())
-		{
-			Bytes old = new Bytes();
-			boolean[] damaged = {false};
-			MonthIndex prev = sealedIndex.get(m);
-			if (SealedIndex.describes(prev, sealed))
-			{
-				// block by block: a damaged block costs its own lines only
-				BlockGzip.forEachBlock(sealed, prev.blocks, (uStart, data) ->
-				{
-					if (data == null)
-					{
-						damaged[0] = true;
-					}
-					else
-					{
-						old.write(data, 0, data.length);
-					}
-				});
-			}
-			else
-			{
-				try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
-				{
-					AtomicFiles.copy(in, old);
-				}
-				catch (EOFException | ZipException e)
-				{
-					damaged[0] = true;
-				}
-			}
-			if (damaged[0])
-			{
-				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), -1);
-				sealed.copyTo(dir.joinSegment(sealed.getFileName() + ".damaged-" + options.now()));
-			}
-			oldBytes = old.array();
-			oldLen = old.size();
-			// a damaged member may end mid-line: keep whole lines only (the damaged copy keeps the rest)
-			while (oldLen > 0 && oldBytes[oldLen - 1] != '\n')
-			{
-				oldLen--;
-			}
-			CRC32 c = new CRC32();
-			c.update(oldBytes, 0, oldLen);
-			oldCrc = c.getValue();
-		}
-		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
-		byte[] plainBytes = AtomicFiles.read(plain);
-		CRC32 pc = new CRC32();
-		pc.update(plainBytes);
-
-		Filepath tmp = dir.joinSegment(sealed.getFileName() + AtomicFiles.TMP_SUFFIX);
-		BlockGzip.Writer w;
-		try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-			StandardOpenOption.TRUNCATE_EXISTING))
-		{
-			w = new BlockGzip.Writer(Channels.newOutputStream(ch));
-			if (oldLen > 0)
-			{
-				w.raw(oldBytes, 0, oldLen);
-			}
-			if (plainBytes.length > skip)
-			{
-				w.raw(plainBytes, (int) skip, plainBytes.length - (int) skip);
-			}
-			w.finish();
-			ch.force(true);
-		}
-		// read back the whole stream
-		CRC32 rc = new CRC32();
-		long[] back = {0};
-		try (InputStream in = new GZIPInputStream(tmp.openInputStream(), 1 << 16))
-		{
-			byte[] buf = new byte[1 << 16];
-			int n;
-			while ((n = in.read(buf)) > 0)
-			{
-				rc.update(buf, 0, n);
-				back[0] += n;
-			}
-		}
-		catch (IOException e)
-		{
-			back[0] = -1;
-		}
-		if (back[0] != w.uncompressedBytes() || rc.getValue() != w.crc())
-		{
-			health.count(StorageHealth.Event.SEAL_VERIFY_FAILED);
-			tmp.deleteIfExists();
-			log.warn("sealing {} of account {} failed its read-back check; the journal is kept", m, accountHash);
-			return false;
-		}
-		sealStep("verified");
-		MonthIndex idx = new MonthIndex(m);
-		String name = sealed.getFileName();
-		// the old part ends with a newline, so no line spans the two parts
-		LineScanner.scan(new java.io.SequenceInputStream(new ByteArrayInputStream(oldBytes, 0, oldLen),
-			new ByteArrayInputStream(plainBytes, (int) skip, plainBytes.length - (int) skip)), 0, (off, len, text) ->
-		{
-			JournalEntry e = decode(m, name, off, true, text);
-			idx.add(e == null ? new int[0] : e.getItems(), off, e == null ? null : e.getRecord());
-		});
-		idx.file = name;
-		idx.lines = w.lines();
-		idx.bytes = w.uncompressedBytes();
-		idx.gzBytes = w.compressedBytes();
-		idx.crc = w.crc();
-		idx.blocks = new ArrayList<>(w.blocks());
-		idx.previousCrc = oldCrc;
-		idx.mergedPlainBytes = plainBytes.length;
-		idx.mergedPlainCrc = pc.getValue();
-		MonthIndex previous = sealedIndex.get(m);
-		sealedIndex.put(m, idx.compact());
-		try
-		{
-			sealedIndex.save();
-			sealStep("indexed");
-			AtomicFiles.replace(tmp, sealed);
-		}
-		catch (IOException | RuntimeException e)
-		{
-			// the sealed file wasn't replaced: the new entry would hide the plain lines (they look merged) and the next
-			// seal would cut them (review M6). Back to the entry that describes the file on disk.
-			if (previous == null)
-			{
-				sealedIndex.remove(m);
-			}
-			else
-			{
-				sealedIndex.put(m, previous);
-			}
-			try
-			{
-				sealedIndex.save();
-			}
-			catch (IOException | RuntimeException again)
-			{
-				// on disk the entry may still describe the new file: every open checks it against the real file first
-				e.addSuppressed(again);
-			}
-			try
-			{
-				tmp.deleteIfExists();
-			}
-			catch (IOException ignored)
-			{
-				// removed as a stale temp file on the next open
-			}
-			throw e;
-		}
-		sealStep("replaced");
-		plain.delete();
-		forgetPlainIndex(plain);
-		sealStep("deleted");
-		idx.mergedPlainBytes = -1;
-		idx.previousCrc = -1;
-		sealedIndex.save();
-		String through = stateFile.state().sealedThrough();
-		if (through == null || YearMonth.parse(through).isBefore(m))
-		{
-			stateFile.state().setSealedThrough(m.toString());
-			saveState();
-		}
-		return true;
-	}
-
-	/** A byte buffer whose array is handed out as it is (a month's bytes aren't copied once more to get them). */
-	private static final class Bytes extends ByteArrayOutputStream
-	{
-		Bytes()
-		{
-			super(1 << 16);
-		}
-
-		byte[] array()
-		{
-			return buf;
-		}
-	}
-
-	/**
-	 * Completes seals interrupted between writing the index and deleting the plain journal (exclusive guard held).
-	 */
-	private void finishInterruptedSeals() throws IOException
-	{
-		boolean changed = sealedIndex.takeUnsavedFix();
-		for (MonthIndex idx : sealedIndex.all())
-		{
-			if (idx.mergedPlainBytes < 0)
-			{
-				continue;
-			}
-			YearMonth m = idx.month();
-			Filepath sealed = dir.joinSegment(Months.sealedName(m));
-			Filepath plain = dir.joinSegment(Months.plainName(m));
-			long gzCrc = sealed.exists() ? SealedIndex.crcOfGzip(sealed) : -1;
-			if (gzCrc == idx.crc)
-			{
-				// the new sealed file is in place: drop the merged prefix of the plain journal
-				if (plain.exists() && SealedIndex.prefixMatches(plain, idx.mergedPlainBytes, idx.mergedPlainCrc))
-				{
-					cutPrefix(plain, idx.mergedPlainBytes);
-				}
-				idx.mergedPlainBytes = -1;
-				idx.previousCrc = -1;
-			}
-			else
-			{
-				// the replace didn't happen: index what is really there; the plain journal is sealed again later
-				if (sealed.exists())
-				{
-					sealedIndex.put(m, sealedIndex.rebuild(m, sealed).compact());
-				}
-				else
-				{
-					sealedIndex.remove(m);
-				}
-				health.count(StorageHealth.Event.INDEX_REBUILT);
-			}
-			changed = true;
-		}
-		if (changed)
-		{
-			sealedIndex.save();
-		}
-	}
-
-	private long mergedPrefix(YearMonth m, Filepath plain) throws IOException
-	{
-		return sealedIndex.mergedPrefix(m, plain);
-	}
-
-	private void cutPrefix(Filepath plain, long bytes) throws IOException
-	{
-		forgetPlainIndex(plain);
-		monthFilesChanged();
-		long size = plain.size();
-		if (size == bytes)
-		{
-			plain.delete();
-			return;
-		}
-		byte[] all = AtomicFiles.read(plain);
-		AtomicFiles.write(dir, plain.getFileName(), java.util.Arrays.copyOfRange(all, (int) bytes, all.length));
+		return sealer.seal(m);
 	}
 
 	// ------------------------------------------------------------------ whole files
@@ -1245,19 +665,39 @@ public final class AccountStore implements AutoCloseable
 	 */
 	public void writeFile(String name, byte[] data, boolean durable) throws IOException
 	{
-		requireLease();
+		ctx.requireLease();
+		requireNotManaged(name);
+		AtomicFiles.write(ctx.dir, name, data, durable && ctx.options.isFsync());
+	}
+
+	/**
+	 * Writes a whole file the player lease holder owns ({@code slots.json}, {@code session.json}): tmp + atomic
+	 * replace, fsync'd when {@code durable}.
+	 */
+	public void writePlayerFile(String name, byte[] data, boolean durable) throws IOException
+	{
+		if (!ctx.lock.holdsPlayer(this))
+		{
+			throw new IllegalStateException("the player lease of account " + ctx.accountHash + " isn't held");
+		}
+		ctx.requireWritable();
+		requireNotManaged(name);
+		AtomicFiles.write(ctx.dir, name, data, durable && ctx.options.isFsync());
+	}
+
+	private static void requireNotManaged(String name)
+	{
 		if (Months.parseFileName(name) != null || name.equals(STATE_FILE) || name.equals(STATE_BACKUP)
 			|| name.equals(INDEX_FILE) || name.equals(AccountLock.FILE))
 		{
 			throw new IllegalArgumentException(name + " is managed by the store");
 		}
-		AtomicFiles.write(dir, name, data, durable && options.isFsync());
 	}
 
 	/** Reads a whole file of this account, or null when it doesn't exist. */
 	public byte[] readFile(String name) throws IOException
 	{
-		Filepath f = dir.joinSegment(name);
+		Filepath f = ctx.dir.joinSegment(name);
 		return f.exists() ? AtomicFiles.read(f) : null;
 	}
 
@@ -1265,7 +705,7 @@ public final class AccountStore implements AutoCloseable
 	public long bytesOnDisk() throws IOException
 	{
 		long total = 0;
-		try (Stream<Filepath> files = Dirs.listing(dir))
+		try (Stream<Filepath> files = Dirs.listing(ctx.dir))
 		{
 			Iterator<Filepath> it = files.iterator();
 			while (it.hasNext())
@@ -1290,14 +730,14 @@ public final class AccountStore implements AutoCloseable
 	@Override
 	public void close()
 	{
-		monthFilesChanged();
-		lock.releaseLease(this);
-		lock.close();
+		caches.journalFilesChanged();
+		ctx.lock.releaseLease(this);
+		ctx.lock.close();
 	}
 
 	@Override
 	public String toString()
 	{
-		return "AccountStore[" + accountHash + "]";
+		return "AccountStore[" + ctx.accountHash + "]";
 	}
 }
