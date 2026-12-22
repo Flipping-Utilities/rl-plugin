@@ -56,10 +56,12 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
 import net.runelite.api.events.*;
 import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.widgets.*;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.RuneLiteProperties;
+import net.runelite.client.config.ConfigItemDescriptor;
 import net.runelite.client.config.ConfigManager;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.selfcheck.SelfCheckMode;
@@ -75,8 +77,6 @@ import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ClientShutdown;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
-import net.runelite.client.input.KeyListener;
-import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -86,6 +86,7 @@ import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Filepath;
 import com.flippingutilities.v2.privacy.OsrsCloudAccess;
+import com.flippingutilities.v2.recipes.RecipeCatalog;
 import com.flippingutilities.v2.recipes.RecipeCatalogService;
 import net.runelite.client.game.ItemStats;
 import okhttp3.*;
@@ -93,13 +94,13 @@ import okhttp3.*;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import java.awt.*;
-import java.awt.event.KeyEvent;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -123,6 +124,16 @@ public class FlippingPlugin extends Plugin {
      * journal store and its v1 dual-write take over the 1.x file, this keeps the crash protection on for everyone.
      */
     static final long V1_SAVE_INTERVAL_MINUTES = 5;
+    /**
+     * How long a start waits for the previous session's stop (2.0's last writes, bounded at two minutes, and the last
+     * 1.x save) before loading anyway.
+     */
+    static final long PREVIOUS_STOP_WAIT_MS = 2 * 60_000 + 30_000;
+    /** Hidden, but the hybrid calculation's numbers depend on it, so the classic panels are rebuilt when it changes. */
+    static final String HYBRID_CUTOVER_KEY = "hybridCutoverAt";
+    /** Written by the plugin without a declared setting (storage): never a reason to rebuild panels. */
+    private static final Set<String> UNDECLARED_STORAGE_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "sidebarState", "unresolvedLastSeen", "syncV2", ConfigMigration.VERSION_KEY)));
 
     @Inject
     @Getter
@@ -133,7 +144,13 @@ public class FlippingPlugin extends Plugin {
     @Inject
     @Getter
     private ScheduledExecutorService executor;
-    private ScheduledFuture generalRepeatingTasks;
+    private volatile ScheduledFuture generalRepeatingTasks;
+    /** The plugin's own thread for file work (saves, reloads, the account-file poll); see {@link PluginIo}. */
+    private volatile PluginIo io;
+    /** The previous session's stop (2.0 and the last 1.x save); a start loads nothing before it is done. */
+    private volatile CompletableFuture<Void> previousStop = CompletableFuture.completedFuture(null);
+    /** The setting keys shown in the config panel; changes to anything else don't rebuild the classic panels. */
+    private volatile Set<String> visibleConfigKeys;
     @Inject
     private ClientToolbar clientToolbar;
     private NavigationButton navButton;
@@ -149,9 +166,6 @@ public class FlippingPlugin extends Plugin {
     @Inject
     @Getter
     private ItemManager itemManager;
-
-    @Inject
-    private KeyManager keyManager;
 
     @Inject
     @Getter
@@ -188,6 +202,20 @@ public class FlippingPlugin extends Plugin {
     //this flag is to know that when we see the login screen an account has actually logged out and its not just that the
     //client has started.
     private boolean previouslyLoggedIn;
+    /** The loaded data is in place (startup loaded it); logins wait for it. Client thread. */
+    private boolean dataReady;
+    /** A login is switching trade histories (the other folder is read off the client thread). Client thread. */
+    private boolean loginInProgress;
+    /**
+     * The logged-in account is an ironman: not tracked, and remembered until the next logout so the login handling (and
+     * its wiki price fetch) doesn't run again on every loading screen. Client thread.
+     */
+    private boolean ironmanLoggedIn;
+    /**
+     * Bumped whenever the session ends (shutDown) or starts: work finishing on another thread (a history read, a
+     * reload) drops its result when the session it started in is over.
+     */
+    private volatile int session;
 
     //the display name of the account whose trade list the user is currently looking at as selected
     //through the dropdown menu
@@ -207,21 +235,22 @@ public class FlippingPlugin extends Plugin {
 
     //building the account wide trade list is an expensive operation so we store it in this variable and only recompute
     //it if we have gotten an update since the last account wide trade list build.
+    //set on the client thread (offers, reloads), read on the edt (panel rebuilds)
     @Setter
-    boolean updateSinceLastItemAccountWideBuild = true;
+    volatile boolean updateSinceLastItemAccountWideBuild = true;
     @Setter
-    boolean updateSinceLastRecipeFlipGroupAccountWideBuild = true;
-    List<FlippingItem> prevBuiltAccountWideItemList;
-    List<RecipeFlipGroup> prevBuildAccountWideRecipeFlipGroup;
+    volatile boolean updateSinceLastRecipeFlipGroupAccountWideBuild = true;
+    volatile List<FlippingItem> prevBuiltAccountWideItemList;
+    volatile List<RecipeFlipGroup> prevBuildAccountWideRecipeFlipGroup;
 
     //updates the cache by monitoring the directory and loading a file's contents into the cache if it has been changed
     private CacheUpdaterJob cacheUpdaterJob;
     private WikiDataFetcherJob wikiDataFetcherJob;
     private SlotSenderJob slotStateSenderJob;
 
-    private ScheduledFuture slotTimersTask;
-    private ScheduledFuture v1SaveTask;
-    private Instant startUpTime = Instant.now();
+    private volatile ScheduledFuture slotTimersTask;
+    private volatile ScheduledFuture v1SaveTask;
+    private volatile Instant startUpTime = Instant.now();
 
     @Getter
     private int loginTickCount;
@@ -241,9 +270,9 @@ public class FlippingPlugin extends Plugin {
     private volatile long dataGeneration;
 
     @Getter
-    private WikiRequestWrapper lastWikiRequestWrapper;
+    private volatile WikiRequestWrapper lastWikiRequestWrapper;
     @Getter
-    private Instant timeOfLastWikiRequest;
+    private volatile Instant timeOfLastWikiRequest;
 
     @Inject
     public Gson gson;
@@ -282,20 +311,34 @@ public class FlippingPlugin extends Plugin {
 
     @Override
     protected void startUp() throws IOException {
+        //RuneLite keeps this instance across disable/enable: nothing of the previous session may linger (a stale
+        //logged-in account would skip the login handling, and 2.0 would record nothing)
+        resetSessionState();
         //first, so nothing reads a removed or renamed setting
         Safely.run("migrating settings", this::migrateConfig);
-        accountCurrentlyViewed = ACCOUNT_WIDE;
         ensureHybridCutover();
+        io = new PluginIo();
 
         hardcoreDataLoaded = false;
         currentWikiDataSource = WikiDataSource.REGULAR;
         tradePersister = createTradePersister(false);
         osrsCloudAccess = new OsrsCloudAccess(() -> osrsCloud != null && osrsCloud.isLoggedIn(),
             () -> config.allowOsrsCloudWithoutLogin());
-        recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(),
-            System::currentTimeMillis, RecipeCatalogService.DEFAULT_URL);
-        recipeHandler = new RecipeHandler(recipeCatalogService.current());
-        recipeCatalogService.addListener(recipeHandler::setCatalog);
+        RecipeCatalog catalog;
+        try {
+            recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(),
+                System::currentTimeMillis, RecipeCatalogService.DEFAULT_URL);
+            catalog = recipeCatalogService.current();
+        } catch (IOException | RuntimeException e) {
+            //a broken compiled-in catalog (a build error) turns recipes off instead of failing the whole plugin
+            log.error("the recipe catalog couldn't be loaded; recipes are off", e);
+            recipeCatalogService = null;
+            catalog = RecipeCatalog.empty();
+        }
+        recipeHandler = new RecipeHandler(catalog);
+        if (recipeCatalogService != null) {
+            recipeCatalogService.addListener(recipeHandler::setCatalog);
+        }
         flippingItemHandler = new FlippingItemHandler(this);
 
         dataHandler = new DataHandler(this);
@@ -340,12 +383,27 @@ public class FlippingPlugin extends Plugin {
         //rendering after the plugin is disabled
         offerGraphChartOverlay.activate();
         liveLoop.start(new LiveLoopHost(this));
+        CompletableFuture<Void> previous = previousStop;
+        long waitForPreviousUntil = System.currentTimeMillis() + PREVIOUS_STOP_WAIT_MS;
+        int startSession = session;
         clientThread.invokeLater(() ->
         {
+            if (session != startSession) {
+                //turned off before it got this far
+                return true;
+            }
             switch (client.getGameState()) {
                 case STARTING:
                 case UNKNOWN:
                     return false;
+            }
+            //the previous session (plugin turned off and on) may still be writing its files: loading them now would
+            //read the older copies, and the next save would write them back over the newer ones
+            if (!previous.isDone()) {
+                if (System.currentTimeMillis() < waitForPreviousUntil) {
+                    return false;
+                }
+                log.warn("the previous session is still saving after {} ms; loading anyway", PREVIOUS_STOP_WAIT_MS);
             }
 
             //if the plugin is enabled while logged in on a hardcore world, load the hardcore history
@@ -363,6 +421,7 @@ public class FlippingPlugin extends Plugin {
             //each step is guarded so a failure doesn't drop the invokeLater task, which would leave
             //the account selector empty (an empty selector crashes every paint of the panel)
             Safely.run("loading data on startup", () -> selfCheckMetrics.time(SelfCheckMetrics.V1_LOAD, dataHandler::loadData));
+            dataReady = true;
             Safely.run("starting 2.0", () -> v2.start(currentDataDirectory(), currentGame()));
             Safely.run("feeding the live loop", liveLoop::reloadAll);
             Safely.run("setting up the account selector dropdown", () ->
@@ -372,7 +431,9 @@ public class FlippingPlugin extends Plugin {
             Safely.run("starting jobs", this::startJobs);
             Safely.run("starting the self-check report", selfCheckReporter::start);
             Safely.run("starting the osrs.cloud sync", osrsCloud::start);
-            Safely.run("checking for recipe catalog updates", () -> recipeCatalogService.refresh(false));
+            if (recipeCatalogService != null) {
+                Safely.run("checking for recipe catalog updates", () -> recipeCatalogService.refresh(false));
+            }
             Safely.run("checking the existing jwt", () ->
                 apiAuthHandler.checkExistingJwt().thenRun(() -> apiAuthHandler.checkApiSession()));
 
@@ -443,15 +504,29 @@ public class FlippingPlugin extends Plugin {
             v1SaveTask.cancel(true);
             v1SaveTask = null;
         }
+        //runelite runs shutDown on the edt: nothing below waits for the disk or for 2.0. The next startUp waits for
+        //all of it (previousStop) before loading the files again
+        CompletableFuture<Void> v2Stopped = CompletableFuture.completedFuture(null);
         if (v2 != null) {
-            //2.0 writes the files of upgraded accounts one last time; 1.x saves the others below
-            Safely.run("stopping 2.0", v2::stopDiscarding);
+            //2.0 writes the files of upgraded accounts one last time on its own thread; 1.x saves the others below
+            v2Stopped = v2.stopAsync(2 * 60_000);
         }
-        if (dataHandler != null) {
-            //the plugin is unregistered from the event bus when it is disabled, so
-            //onClientShutdown will no longer fire for it; store unsaved trades now
-            dataHandler.storeData();
+        CompletableFuture<Void> v1Saved = CompletableFuture.completedFuture(null);
+        PluginIo closing = io;
+        io = null;
+        if (closing != null) {
+            if (dataHandler != null) {
+                //the plugin is unregistered from the event bus when it is disabled, so onClientShutdown will no
+                //longer fire for it; store unsaved trades now, on the io thread
+                v1Saved = closing.submit("saving trades on shutdown", dataHandler::storeData);
+            }
+            //the io thread ends once the queued saves are written
+            v1Saved = CompletableFuture.allOf(v1Saved, closing.close());
         }
+        else if (dataHandler != null) {
+            Safely.run("saving trades on shutdown", dataHandler::storeData);
+        }
+        previousStop = CompletableFuture.allOf(v2Stopped, v1Saved);
         if (loginPanel != null) {
             loginPanel.dispose();
         }
@@ -461,10 +536,47 @@ public class FlippingPlugin extends Plugin {
 
         if (navButton != null) {
             clientToolbar.removeNavigation(navButton);
+            navButton = null;
         }
         if (sidebarV2 != null) {
             sidebarV2.shutDown();
         }
+        resetSessionState();
+    }
+
+    /**
+     * Forgets everything about the current session: the logged-in account, queued offers, view caches. RuneLite keeps
+     * the plugin instance across disable/enable, so without this a re-enable while logged in would skip handleLogin
+     * (and with it 2.0's login, slot timers and the live loop's login).
+     */
+    void resetSessionState() {
+        session++;
+        previouslyLoggedIn = false;
+        currentlyLoggedInAccount = null;
+        eventsReceivedBeforeFullLogin.clear();
+        dataReady = false;
+        loginInProgress = false;
+        ironmanLoggedIn = false;
+        loginTickCount = 0;
+        accountCurrentlyViewed = ACCOUNT_WIDE;
+        startUpTime = Instant.now();
+        updateSinceLastItemAccountWideBuild = true;
+        updateSinceLastRecipeFlipGroupAccountWideBuild = true;
+        prevBuiltAccountWideItemList = null;
+        prevBuildAccountWideRecipeFlipGroup = null;
+        lastWikiRequestWrapper = null;
+        timeOfLastWikiRequest = null;
+        visibleConfigKeys = null;
+    }
+
+    /** The plugin's IO thread, or null when the plugin isn't running. */
+    PluginIo io() {
+        return io;
+    }
+
+    /** Whether the classic (1.x) sidebar is the one shown; otherwise its panels are hidden and never rebuilt. */
+    public boolean classicUiActive() {
+        return config != null && config.classicSidebar();
     }
 
     private NavigationButton buildNavButton() {
@@ -519,7 +631,14 @@ public class FlippingPlugin extends Plugin {
             clientShutdownEvent.waitFor(v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS));
         }
         if (dataHandler != null) {
-            dataHandler.storeData();
+            //the last save goes behind the saves already queued on the io thread; the client waits for it (bounded)
+            PluginIo current = io;
+            if (current != null && !current.isClosed()) {
+                clientShutdownEvent.waitFor(current.submit("saving trades at exit", dataHandler::storeData));
+            }
+            else {
+                dataHandler.storeData();
+            }
         }
         if (osrsCloud != null) {
             //a last push of the outbox; the client waits a little for it
@@ -535,6 +654,7 @@ public class FlippingPlugin extends Plugin {
         if (event.getGameState() == GameState.LOGGED_IN) {
             onLoggedInGameState();
         } else if (event.getGameState() == GameState.LOGIN_SCREEN && previouslyLoggedIn) {
+            ironmanLoggedIn = false;
             //this randomly fired at night hours after i had logged off...so i'm adding this guard here.
             if (currentlyLoggedInAccount != null && client.getGameState() != GameState.LOGGED_IN) {
                 handleLogout();
@@ -584,19 +704,23 @@ public class FlippingPlugin extends Plugin {
 
     /**
      * Stores the loaded history and replaces it with the one of the other folder (hardcore or regular),
-     * including the directory watched for changes made by other clients. Runs on the client thread, as
-     * loading account data uses the item manager.
+     * including the directory watched for changes made by other clients. Called on the client thread; the other
+     * folder is read on the io thread (a big history takes seconds to parse), then prepared (item manager) and put in
+     * place on the client thread, which then runs {@code then}. Until then the folder being left stays loaded but
+     * saves nothing more, and offers queue as before a login.
      */
-    private void switchTradeHistory(boolean hardcore) throws IOException {
+    private void switchTradeHistory(boolean hardcore, Runnable then) throws IOException {
         log.info("switching to the {} trade history", hardcore ? "hardcore" : "regular");
         TradePersister newPersister = createTradePersister(hardcore);
         //2.0 runs over one folder: it writes the files it owns there on its own thread (review M13: never on the
-        //client thread); 1.x saves the rest now, skipping the files 2.0 still owns. The new 2.0 starts once the old
-        //one let go (V2Integration.start waits for it)
+        //client thread); 1.x copies the rest now, the io thread writes them, skipping the files 2.0 still owns. The new
+        //2.0 starts once the old one let go (V2Integration.start waits for it)
         v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS * 3, false);
-        dataHandler.storeData();
-        //the old folder's files owned by 2.0 are its to write one last time; 1.x's copies are replaced just below
-        dataHandler.giveBackAll();
+        DataHandler data = dataHandler;
+        data.storeDataLater();
+        //the old folder's files owned by 2.0 are its to write one last time; 1.x's copies are replaced below
+        data.giveBackAll();
+        data.holdSaves();
 
         boolean watchingDirectory = cacheUpdaterJob != null;
         if (watchingDirectory) {
@@ -604,26 +728,49 @@ public class FlippingPlugin extends Plugin {
             cacheUpdaterJob = null;
         }
 
-        tradePersister = newPersister;
-        hardcoreDataLoaded = hardcore;
-        dataGeneration++;
-        dataHandler.thisClientLastStored = null;
-        dataHandler.loadData();
-        updateSinceLastItemAccountWideBuild = true;
-        updateSinceLastRecipeFlipGroupAccountWideBuild = true;
-        accountCurrentlyViewed = ACCOUNT_WIDE;
-        masterPanel.setupAccSelectorDropdown(new HashSet<>(dataHandler.getCurrentAccounts()));
-        Safely.run("starting 2.0", () -> v2.start(currentDataDirectory(), currentGame()));
-
-        if (watchingDirectory) {
-            startCacheUpdaterJob();
+        int switchSession = session;
+        Runnable read = () -> {
+            DataHandler.Loaded loaded = data.read(newPersister);
+            clientThread.invokeLater(() -> {
+                if (session != switchSession || dataHandler != data) {
+                    //the plugin was turned off meanwhile
+                    return;
+                }
+                tradePersister = newPersister;
+                hardcoreDataLoaded = hardcore;
+                dataGeneration++;
+                data.forgetOwnWrites();
+                Safely.run("loading the " + (hardcore ? "hardcore" : "regular") + " trade history", () -> data.install(loaded));
+                updateSinceLastItemAccountWideBuild = true;
+                updateSinceLastRecipeFlipGroupAccountWideBuild = true;
+                accountCurrentlyViewed = ACCOUNT_WIDE;
+                Safely.run("setting up the account selector dropdown", () ->
+                    masterPanel.setupAccSelectorDropdown(new HashSet<>(data.getCurrentAccounts())));
+                Safely.run("starting 2.0", () -> v2.start(currentDataDirectory(), currentGame()));
+                if (watchingDirectory) {
+                    Safely.run("watching the trade history folder", this::startCacheUpdaterJob);
+                }
+                then.run();
+            });
+        };
+        PluginIo current = io;
+        if (current != null && !current.isClosed()) {
+            current.submit("reading the " + (hardcore ? "hardcore" : "regular") + " trade history", read);
+        }
+        else {
+            read.run();
         }
     }
 
     private void onLoggedInGameState() {
+        int loginSession = session;
         //keep scheduling this task until it returns true (when we have access to a display name)
         clientThread.invokeLater(() ->
         {
+            if (session != loginSession) {
+                //the plugin was turned off meanwhile
+                return true;
+            }
             //we return true in this case as something went wrong and somehow the state isn't logged in, so we don't
             //want to keep scheduling this task.
             if (client.getGameState() != GameState.LOGGED_IN) {
@@ -647,9 +794,14 @@ public class FlippingPlugin extends Plugin {
             if (name.equals("")) {
                 return false;
             }
+            //the data loads after startUp (it may wait for the previous session's last save): a login before that
+            //would add the account to an empty history
+            if (!dataReady) {
+                return false;
+            }
             previouslyLoggedIn = true;
 
-            if (currentlyLoggedInAccount == null) {
+            if (currentlyLoggedInAccount == null && !loginInProgress && !ironmanLoggedIn) {
                 Safely.run("handling login for " + name, () -> handleLogin(name));
             }
             //stops scheduling this task
@@ -659,25 +811,34 @@ public class FlippingPlugin extends Plugin {
 
     public void handleLogin(String displayName) {
         currentWikiDataSource = WikiDataSource.fromWorldType(client.getWorldType());
-        if (wikiDataFetcherJob != null) {
-            wikiDataFetcherJob.onWorldSwitch(client.getWorldType());
+        if (client.getVarbitValue(VarbitID.IRONMAN) != 0) {
+            //not tracked: remembered until logout, so loading screens don't run this again
+            log.debug("account is an ironman, not adding it to the cache");
+            ironmanLoggedIn = true;
+            eventsReceivedBeforeFullLogin.clear();
+            return;
         }
         boolean hardcore = isOnHardcoreWorld();
         if (hardcore != hardcoreDataLoaded) {
+            loginInProgress = true;
             try {
-                switchTradeHistory(hardcore);
+                //the login carries on once the other history is loaded (offers queue meanwhile)
+                switchTradeHistory(hardcore, () -> {
+                    loginInProgress = false;
+                    onLoggedInGameState();
+                });
             } catch (IOException | RuntimeException e) {
+                loginInProgress = false;
                 //recording these trades into the other world's history would mix the two economies
                 log.warn("couldn't switch to the {} trade history, not tracking this session",
                     hardcore ? "hardcore" : "regular", e);
                 eventsReceivedBeforeFullLogin.clear();
-                return;
             }
+            return;
         }
-        if (client.getVarbitValue(VarbitID.IRONMAN) != 0) {
-                log.debug("account is an ironman, not adding it to the cache");
-                return;
-            }
+        if (wikiDataFetcherJob != null) {
+            wikiDataFetcherJob.onWorldSwitch(client.getWorldType());
+        }
 
         log.debug("{} has just logged in!", displayName);
         String accountId = accountIdOf(client.getAccountHash());
@@ -695,7 +856,7 @@ public class FlippingPlugin extends Plugin {
         if (!dataHandler.getCurrentAccounts().contains(displayName)) {
             log.debug("data handler does not contain data for {}", displayName);
             dataHandler.addAccount(displayName);
-            masterPanel.getAccountSelector().addItem(displayName);
+            SwingUtilities.invokeLater(() -> masterPanel.getAccountSelector().addItem(displayName));
         }
         //see documentation for AccountData.fixIncorrectItemNames
         if (client.getWorldType().contains(WorldType.MEMBERS)) {
@@ -764,8 +925,9 @@ public class FlippingPlugin extends Plugin {
     public void handleLogout() {
         log.debug("{} is logging out", currentlyLoggedInAccount);
 
-        dataHandler.getAccountData(currentlyLoggedInAccount).setLastSessionTimeUpdate(null);
-        dataHandler.storeData();
+        clearSessionTimeUpdate();
+        //copied now, written on the io thread: a big history would freeze the game for seconds here
+        dataHandler.storeDataLater();
 
         if (slotTimersTask != null && !slotTimersTask.isCancelled()) {
             log.debug("cancelling slot timers task on logout");
@@ -799,8 +961,20 @@ public class FlippingPlugin extends Plugin {
                 liveLoop.reloadAll();
             }
         });
+        rebuildClassicPanelsLater();
+    }
+
+    /**
+     * Rebuilds the classic stats and flipping panels on the edt, only while the classic sidebar is the one shown: the
+     * account-wide view deep-copies every account's history, which 2.0 sidebar users would pay for nothing. Turning
+     * the classic sidebar on rebuilds them once.
+     */
+    public void rebuildClassicPanelsLater() {
+        if (!classicUiActive()) {
+            return;
+        }
         SwingUtilities.invokeLater(() -> {
-            if (statPanel == null || flippingPanel == null) {
+            if (!classicUiActive() || statPanel == null || flippingPanel == null || dataHandler == null) {
                 return;
             }
             List<FlippingItem> items = viewItemsForCurrentView();
@@ -829,31 +1003,39 @@ public class FlippingPlugin extends Plugin {
      * @return a future object that can be used to cancel the tasks
      */
     public ScheduledFuture setupRepeatingTasks(int msStartDelay) {
-        return executor.scheduleAtFixedRate(() ->
-        {
-            try {
-                //every step below mutates swing components (labels, panels), so they must run on
-                //the edt. Mutating them from this scheduler thread races against the edt painting
-                //and rebuilding those same components and has deadlocked the client before, so
-                //they are batched into a single invokeLater per tick.
-                SwingUtilities.invokeLater(() ->
-                {
-                    flippingPanel.updateTimerDisplays();
-                    statPanel.updateTimeDisplay();
-                    updateSessionTime();
-                });
-            } catch (ConcurrentModificationException e) {
-                log.warn("concurrent modification exception. This is fine, will just restart tasks after delay." +
-                        " Cancelling general repeating tasks and starting it again after 5000 ms delay");
-                generalRepeatingTasks.cancel(true);
-                generalRepeatingTasks = setupRepeatingTasks(5000);
-            } catch (Exception e) {
-                log.warn("unknown exception in repeating tasks, error = {}, will cancel and restart them after 5 sec delay", e);
-                generalRepeatingTasks.cancel(true);
-                generalRepeatingTasks = setupRepeatingTasks(5000);
-            }
+        //every step mutates swing components (labels, panels), so they must run on the edt. Mutating them from this
+        //scheduler thread races against the edt painting and rebuilding those same components and has deadlocked the
+        //client before, so they are batched into a single invokeLater per tick
+        return executor.scheduleAtFixedRate(() -> SwingUtilities.invokeLater(this::runRepeatingTasks),
+            msStartDelay, 1000, TimeUnit.MILLISECONDS);
+    }
 
-        }, msStartDelay, 1000, TimeUnit.MILLISECONDS);
+    /** Edt, every second. A failure restarts the task after a delay instead of logging every second. */
+    private void runRepeatingTasks() {
+        try {
+            if (classicUiActive()) {
+                flippingPanel.updateTimerDisplays();
+                statPanel.updateTimeDisplay();
+            }
+            updateSessionTime();
+        } catch (ConcurrentModificationException e) {
+            log.warn("concurrent modification exception. This is fine, will just restart tasks after delay." +
+                    " Cancelling general repeating tasks and starting it again after 5000 ms delay");
+            restartRepeatingTasks();
+        } catch (Exception e) {
+            log.warn("unknown exception in repeating tasks, will cancel and restart them after 5 sec delay", e);
+            restartRepeatingTasks();
+        }
+    }
+
+    private void restartRepeatingTasks() {
+        ScheduledFuture current = generalRepeatingTasks;
+        if (current == null || current.isCancelled()) {
+            //stopped (shutDown), or an earlier tick restarted it already
+            return;
+        }
+        current.cancel(false);
+        generalRepeatingTasks = setupRepeatingTasks(5000);
     }
 
     /**
@@ -944,7 +1126,12 @@ public class FlippingPlugin extends Plugin {
     }
 
     private void startCacheUpdaterJob() {
-        cacheUpdaterJob = new CacheUpdaterJob(tradePersister.getDirectory(), executor);
+        PluginIo current = io;
+        if (current == null || current.isClosed()) {
+            return;
+        }
+        //the poll lists the folder every second: file work, so on the plugin's io thread, not runelite's shared one
+        cacheUpdaterJob = new CacheUpdaterJob(tradePersister.getDirectory(), current.scheduler());
         cacheUpdaterJob.subscribe(this::onDirectoryUpdate);
         cacheUpdaterJob.start();
     }
@@ -976,46 +1163,62 @@ public class FlippingPlugin extends Plugin {
             log.debug("not reloading data for {}: 2.0 just wrote it", displayNameOfChangedAcc);
             return;
         }
-        if (displayNameOfChangedAcc.equals(dataHandler.thisClientLastStored)) {
+        if (dataHandler.wasWrittenByThisClient(displayNameOfChangedAcc)) {
             log.debug("not reloading data for {} into the cache as this client was the last one to store it", displayNameOfChangedAcc);
-            dataHandler.thisClientLastStored = null;
             return;
         }
+        PluginIo current = io;
+        if (current == null || current.isClosed()) {
+            return;
+        }
+        //the file is parsed on the io thread (a big history takes seconds); only preparing it (item manager) and
+        //putting it in place run on the client thread
+        DataHandler data = dataHandler;
+        TradePersister persister = tradePersister;
+        int updateSession = session;
 
         if (fileName.equals("accountwide.json")) {
-            executor.schedule(Safely.safely("reloading accountwide data after a directory update",
-                dataHandler::loadAccountWideData), 1000, TimeUnit.MILLISECONDS);
+            current.scheduler().schedule(Safely.safely("reloading accountwide data after a directory update", () -> {
+                DataHandler.AccountWideRead read = data.readAccountWideData(persister);
+                clientThread.invokeLater(() -> {
+                    if (session == updateSession && dataHandler == data && tradePersister == persister) {
+                        Safely.run("reloading accountwide data", () -> data.installAccountWideData(read));
+                    }
+                });
+            }), 1000, TimeUnit.MILLISECONDS);
             return;
         }
 
-        executor.schedule(() ->
-        {
-            //have to run on client thread cause loadAccount calls accountData.prepareForUse which uses the itemmanager
+        current.scheduler().schedule(Safely.safely("reloading data for " + displayNameOfChangedAcc, () -> {
+            log.debug("second has passed, updating cache for {}", displayNameOfChangedAcc);
+            AccountData read = data.readAccount(persister, displayNameOfChangedAcc);
+            //has to run on client thread cause preparing the data uses the itemmanager
             clientThread.invokeLater(() -> {
-                log.debug("second has passed, updating cache for {}", displayNameOfChangedAcc);
-                Safely.run("loading data for " + displayNameOfChangedAcc, () -> dataHandler.loadAccountData(displayNameOfChangedAcc));
+                if (session != updateSession || dataHandler != data || tradePersister != persister) {
+                    //turned off, or another history folder was loaded meanwhile
+                    return;
+                }
+                Safely.run("loading data for " + displayNameOfChangedAcc, () -> data.installAccount(displayNameOfChangedAcc, read));
                 Safely.run("feeding the live loop", liveLoop::reloadAll);
-                if (!masterPanel.getViewSelectorItems().contains(displayNameOfChangedAcc)) {
-                    masterPanel.getAccountSelector().addItem(displayNameOfChangedAcc);
-                }
-
-                if (dataHandler.getCurrentAccounts().size() > 1) {
-                    masterPanel.getAccountSelector().setVisible(true);
-                }
-
                 updateSinceLastItemAccountWideBuild = true;
+                updateSinceLastRecipeFlipGroupAccountWideBuild = true;
+
+                int accountCount = data.getCurrentAccounts().size();
+                SwingUtilities.invokeLater(() -> {
+                    if (!masterPanel.getViewSelectorItems().contains(displayNameOfChangedAcc)) {
+                        masterPanel.getAccountSelector().addItem(displayNameOfChangedAcc);
+                    }
+                    if (accountCount > 1) {
+                        masterPanel.getAccountSelector().setVisible(true);
+                    }
+                });
 
                 //rebuildItemsDisplay if you are currently looking at the account who's cache just got updated or the account wide view.
                 if (accountCurrentlyViewed.equals(ACCOUNT_WIDE) || accountCurrentlyViewed.equals(displayNameOfChangedAcc)) {
-                    Safely.run("rebuilding panels after updating the cache for " + displayNameOfChangedAcc, () -> {
-                        List<FlippingItem> tradesForCurrentView = viewItemsForCurrentView();
-                        flippingPanel.rebuild(tradesForCurrentView);
-                        statPanel.rebuildItemsDisplay(tradesForCurrentView);
-                        statPanel.rebuildRecipesDisplay(viewRecipeFlipGroupsForCurrentView());
-                    });
+                    rebuildClassicPanelsLater();
                 }
             });
-        }, 1000, TimeUnit.MILLISECONDS);
+        }), 1000, TimeUnit.MILLISECONDS);
     }
 
     //TODO this caching logic can be generalized and put into another component. There are also a bunch of
@@ -1095,10 +1298,23 @@ public class FlippingPlugin extends Plugin {
     }
 
     private void handleNotFlipping() {
-        if (currentlyLoggedInAccount == null) {
+        clearSessionTimeUpdate();
+    }
+
+    /**
+     * Ends the active session-time interval of the logged-in account. A read first: marking the account changed every
+     * second while nothing is flipped made the periodic save rewrite its whole file for nothing.
+     */
+    private void clearSessionTimeUpdate() {
+        String account = currentlyLoggedInAccount;
+        if (account == null) {
             return;
         }
-        dataHandler.getAccountData(currentlyLoggedInAccount).setLastSessionTimeUpdate(null);
+        AccountData data = dataHandler.viewAccountData(account);
+        if (data != null && data.getLastSessionTimeUpdate() != null) {
+            data.setLastSessionTimeUpdate(null);
+            dataHandler.markDataAsHavingChanged(account);
+        }
     }
 
     private void updateActiveFlippingSessionTime() {
@@ -1115,7 +1331,7 @@ public class FlippingPlugin extends Plugin {
         dataHandler.getAccountData(currentlyLoggedInAccount).setAccumulatedSessionTimeMillis(newTotalTime);
         dataHandler.getAccountData(currentlyLoggedInAccount).setLastSessionTimeUpdate(Instant.now());
 
-        if (shouldUpdateSessionTimeDisplay()) {
+        if (classicUiActive() && shouldUpdateSessionTimeDisplay()) {
             statPanel.updateSessionTimeDisplay(viewAccumulatedTimeForCurrentView());
         }
     }
@@ -1146,24 +1362,13 @@ public class FlippingPlugin extends Plugin {
             return;
         }
 
-        Widget geOfferSlots = client.getWidget(InterfaceID.GeOffers.INDEX);
-        if (geOfferSlots == null) {
-            return;
-        }
-
-        Widget[] staticChildren = geOfferSlots.getStaticChildren();
-        if (staticChildren == null || staticChildren.length < 9) {
-            return;
-        }
-
         for (int slotIndex = 0; slotIndex < 8; slotIndex++) {
             SlotActivityTimer timer = accountData.getSlotTimers().get(slotIndex);
             if (timer == null) {
                 continue;
             }
 
-            // We add one to the index, as the first widget is the text above the offer slots
-            Widget offerSlot = staticChildren[slotIndex + 1];
+            Widget offerSlot = client.getWidget(InterfaceID.GeOffers.INDEX_0 + slotIndex);
             if (offerSlot == null) {
                 continue;
             }
@@ -1210,10 +1415,8 @@ public class FlippingPlugin extends Plugin {
 
         //have to add a delay before rebuilding as item limit and name may not have been set yet in addSelectedGeTabOffer due to
         //clientThread being async and not offering a future to wait on when you submit a runnable...
-        executor.schedule(() -> {
-            flippingPanel.rebuild(viewItemsForCurrentView());
-            statPanel.rebuildItemsDisplay(viewItemsForCurrentView());
-        }, 500, TimeUnit.MILLISECONDS);
+        updateSinceLastItemAccountWideBuild = true;
+        executor.schedule(this::rebuildClassicPanelsLater, 500, TimeUnit.MILLISECONDS);
     }
 
     private void addSelectedGeTabOffer(OfferEvent selectedOffer) {
@@ -1410,10 +1613,15 @@ public class FlippingPlugin extends Plugin {
     }
 
     private ScheduledFuture startSlotTimers() {
-        //wrapped so an exception (such as the account data not being loaded) doesn't silently cancel
-        //the timer task forever; scheduled tasks stop repeating when they throw
-        return executor.scheduleAtFixedRate(Safely.safely("updating slot timers", () ->
-                dataHandler.viewAccountData(currentlyLoggedInAccount).getSlotTimers().forEach(slotWidgetTimer ->
+        //wrapped so an exception doesn't silently cancel the timer task forever; scheduled tasks stop repeating when
+        //they throw
+        return executor.scheduleAtFixedRate(Safely.safely("updating slot timers", () -> {
+            String account = currentlyLoggedInAccount;
+            AccountData accountData = account == null ? null : dataHandler.viewAccountData(account);
+            if (accountData == null || accountData.getSlotTimers() == null) {
+                return;
+            }
+            accountData.getSlotTimers().forEach(slotWidgetTimer ->
                         clientThread.invokeLater(() -> {
                             try {
                                 slotsPanel.updateTimerDisplays(slotWidgetTimer.getSlotIndex(), slotWidgetTimer.createFormattedTimeString());
@@ -1421,7 +1629,8 @@ public class FlippingPlugin extends Plugin {
                             } catch (Exception e) {
                                 log.error("exception when trying to update timer", e);
                             }
-                        }))), 1000, 1000, TimeUnit.MILLISECONDS);
+                        }));
+        }), 1000, 1000, TimeUnit.MILLISECONDS);
     }
 
     /** Drops removed settings and carries renamed ones over (see ConfigMigration), once per profile. */
@@ -1476,7 +1685,15 @@ public class FlippingPlugin extends Plugin {
     }
 
     private ScheduledFuture startV1Saves() {
-        return executor.scheduleWithFixedDelay(Safely.safely("saving trades", dataHandler::storeData),
+        //the changed accounts are copied on the client thread (the thread that changes them) and written on the io
+        //thread, so a save never walks a list the client thread is changing
+        PluginIo current = io;
+        DataHandler data = dataHandler;
+        if (current == null || current.isClosed()) {
+            return null;
+        }
+        return current.scheduler().scheduleWithFixedDelay(() -> clientThread.invokeLater(
+                Safely.safely("saving trades", data::storeDataLater)),
             V1_SAVE_INTERVAL_MINUTES, V1_SAVE_INTERVAL_MINUTES, TimeUnit.MINUTES);
     }
 
@@ -1591,7 +1808,7 @@ public class FlippingPlugin extends Plugin {
 
     @Subscribe
     public void onGrandExchangeSearched(GrandExchangeSearched event) {
-        final String input = client.getVarcStrValue(VarClientStr.INPUT_TEXT);
+        final String input = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
         //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account or trade
         //history, so there are no favorites to look up and the regular GE search should run
         AccountData accountData = currentlyLoggedInAccount == null ? null : dataHandler.viewAccountData(currentlyLoggedInAccount);
@@ -1648,8 +1865,52 @@ public class FlippingPlugin extends Plugin {
             });
         }
 
-        statPanel.rebuildItemsDisplay(viewItemsForCurrentView());
-        flippingPanel.rebuild(viewItemsForCurrentView());
+        //storage keys (the 2.0 sidebar writes its view state on every click) and anything while the classic panels
+        //are hidden don't rebuild them; turning the classic sidebar on rebuilds them once
+        if (rebuildsClassicPanels(event.getKey(), classicUiActive(), visibleConfigKeys())) {
+            if ("classicSidebar".equals(event.getKey())) {
+                updateSinceLastItemAccountWideBuild = true;
+                updateSinceLastRecipeFlipGroupAccountWideBuild = true;
+            }
+            rebuildClassicPanelsLater();
+        }
+    }
+
+    /**
+     * Whether a change of this setting rebuilds the classic panels: only while they are shown, and only for settings
+     * of the config panel (plus the hybrid cutover, which changes their numbers). Hidden and undeclared keys are
+     * storage.
+     *
+     * @param visibleKeys the keys shown in the config panel, or null when they aren't known (then every key but the
+     *                    known storage ones counts)
+     */
+    static boolean rebuildsClassicPanels(String key, boolean classicActive, Set<String> visibleKeys) {
+        if (!classicActive || key == null) {
+            return false;
+        }
+        if (HYBRID_CUTOVER_KEY.equals(key)) {
+            return true;
+        }
+        return visibleKeys != null ? visibleKeys.contains(key) : !UNDECLARED_STORAGE_KEYS.contains(key);
+    }
+
+    private Set<String> visibleConfigKeys() {
+        Set<String> keys = visibleConfigKeys;
+        if (keys == null && configManager != null && config != null) {
+            try {
+                Set<String> visible = new HashSet<>();
+                for (ConfigItemDescriptor item : configManager.getConfigDescriptor(config).getItems()) {
+                    if (!item.getItem().hidden()) {
+                        visible.add(item.key());
+                    }
+                }
+                keys = Collections.unmodifiableSet(visible);
+                visibleConfigKeys = keys;
+            } catch (RuntimeException e) {
+                log.warn("couldn't list the settings; treating every key but the storage ones as a setting", e);
+            }
+        }
+        return keys;
     }
 
     private void handleSlotTimersConfigChange(ConfigChanged event) {
@@ -1658,14 +1919,24 @@ public class FlippingPlugin extends Plugin {
         }
 
         if (config.slotTimersEnabled()) {
-            slotTimersTask = startSlotTimers();
+            //logged out: the next login starts them. Running already: one task is enough
+            ScheduledFuture running = slotTimersTask;
+            if (currentlyLoggedInAccount != null && (running == null || running.isCancelled())) {
+                slotTimersTask = startSlotTimers();
+            }
             return;
         }
 
-        if (slotTimersTask != null) {
-            slotTimersTask.cancel(true);
+        ScheduledFuture running = slotTimersTask;
+        slotTimersTask = null;
+        if (running != null) {
+            running.cancel(true);
         }
-        dataHandler.viewAccountData(currentlyLoggedInAccount).getSlotTimers().forEach(SlotActivityTimer::resetToDefault);
+        String account = currentlyLoggedInAccount;
+        AccountData accountData = account == null ? null : dataHandler.viewAccountData(account);
+        if (accountData != null && accountData.getSlotTimers() != null) {
+            accountData.getSlotTimers().forEach(SlotActivityTimer::resetToDefault);
+        }
     }
 
     private void handleSlotBordersConfigChange(ConfigChanged event) {

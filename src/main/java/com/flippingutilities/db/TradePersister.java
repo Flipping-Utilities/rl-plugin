@@ -26,6 +26,7 @@
 
 package com.flippingutilities.db;
 
+import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.model.*;
 import com.flippingutilities.ui.uiutilities.TimeFormatters;
@@ -44,12 +45,17 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.StandardCopyOption;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Stream;
 
 /**
@@ -68,6 +74,28 @@ public class TradePersister
 
 	@Getter
 	private final Filepath directory;
+
+	private static final String TMP_SUFFIX = ".tmp";
+	/** Temporary files of {@link #writeToFile} older than this were left by a crash. */
+	private static final long STALE_TMP_MS = 60 * 60_000;
+
+	/** {@code <name>.json.<hex>.tmp}: a temporary file of {@link #writeToFile}. */
+	static boolean isOwnTmp(String fileName) {
+		if (!fileName.endsWith(TMP_SUFFIX)) {
+			return false;
+		}
+		String stem = fileName.substring(0, fileName.length() - TMP_SUFFIX.length());
+		int dot = stem.lastIndexOf('.');
+		if (dot < 0 || dot == stem.length() - 1 || !stem.substring(0, dot).endsWith(".json")) {
+			return false;
+		}
+		for (int i = dot + 1; i < stem.length(); i++) {
+			if (Character.digit(stem.charAt(i), 16) < 0) {
+				return false;
+			}
+		}
+		return true;
+	}
 
 	public TradePersister(Gson gson, Filepath directory) {
 		this.gson = gson;
@@ -97,10 +125,16 @@ public class TradePersister
 	public void setupFlippingFolder() throws IOException
 	{
 		directory.createDirectories();
+		long staleBefore = System.currentTimeMillis() - STALE_TMP_MS;
 		try (Stream<Filepath> files = Dirs.listing(directory)) {
 			Iterator<Filepath> iterator = files.iterator();
 			while (iterator.hasNext()) {
 				Filepath file = iterator.next();
+				if (isOwnTmp(file.getFileName()) && file.isFile() && file.getLastModifiedTime().toMillis() < staleBefore) {
+					// left by a write that crashed (a write that failed deletes its own)
+					file.deleteIfExists();
+					continue;
+				}
 				if (file.isFile() && file.getFileName().endsWith(".json")) {
 					try {
 						directory.joinSegment(file.getFileName());
@@ -254,7 +288,9 @@ public class TradePersister
 	}
 
 	/**
-	 * Stores trades in the plugin data directory as {account's display name}.json.
+	 * Stores trades in the plugin data directory as {account's display name}.json: a temporary file, flushed to disk, then
+	 * an atomic replace, so a crash or a power loss leaves the old file or the new one. The temporary file never stays
+	 * behind after a failure.
 	 *
 	 * @param displayName display name of the account the data is associated with
 	 * @param data        the trades and last offers of that account
@@ -262,26 +298,52 @@ public class TradePersister
 	 */
 	public void writeToFile(String displayName, Object data) throws IOException {
 		log.debug("Writing to file for {}", displayName);
-		Filepath accountFile = directory.joinSegment(displayName + ".json");
-		Filepath tempFile = directory.joinSegment(displayName + ".json.tmp");
-		
-		try (BufferedWriter bufferedWriter = tempFile.openBufferedWriter();
-			JsonWriter jsonWriter = new JsonWriter(bufferedWriter)) {
+		writeAtomically(displayName, channel -> {
+			// not closed here: closing the stream would close the channel before it is flushed to disk
+			Writer writer = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(channel), StandardCharsets.UTF_8));
+			JsonWriter jsonWriter = new JsonWriter(writer);
 			writeGson.toJson(data, data.getClass(), jsonWriter);
-		} catch (IOException e) {
-			try { tempFile.deleteIfExists(); } catch (IOException ignored) {}
-			throw e;
-		}
-		
+			jsonWriter.flush();
+		});
+	}
+
+	/**
+	 * A copy of {@code data} holding exactly what {@link #writeToFile} writes of it (written to json and read back). For
+	 * the small parts of an account that have no faithful copy method; taken on the thread that owns the data, written
+	 * later on another thread.
+	 */
+	public <T> T copyViaJson(T data, Type type) {
+		return data == null ? null : writeGson.fromJson(writeGson.toJsonTree(data, type), type);
+	}
+
+	private interface ChannelWrite {
+		void write(FileChannel channel) throws IOException;
+	}
+
+	private void writeAtomically(String displayName, ChannelWrite body) throws IOException {
+		Filepath accountFile = directory.joinSegment(displayName + ".json");
+		// a name of its own per write: two writers of one file (2.0's dual-write and a 1.x save, or another client)
+		// never write into, rename or delete each other's temporary file
+		Filepath tempFile = directory.joinSegment(displayName + ".json." + Long.toHexString(
+			ThreadLocalRandom.current().nextLong() & Long.MAX_VALUE) + TMP_SUFFIX);
+		boolean replaced = false;
 		try {
-			try {
-				tempFile.moveTo(accountFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-			} catch (AtomicMoveNotSupportedException ame) {
-				tempFile.moveTo(accountFile, StandardCopyOption.REPLACE_EXISTING);
+			try (FileChannel channel = tempFile.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+				StandardOpenOption.TRUNCATE_EXISTING)) {
+				body.write(channel);
+				channel.force(true);
 			}
-		} catch (IOException e) {
-				try { tempFile.deleteIfExists(); } catch (IOException ignored) {}
-				throw e;
+			AtomicFiles.replace(tempFile, accountFile);
+			replaced = true;
+		} finally {
+			// any failure (a full disk, a serialization error, a race with the client thread) leaves no temporary file
+			if (!replaced) {
+				try {
+					tempFile.deleteIfExists();
+				} catch (IOException e) {
+					log.debug("couldn't delete {}", tempFile.getFileName(), e);
+				}
+			}
 		}
 	}
 

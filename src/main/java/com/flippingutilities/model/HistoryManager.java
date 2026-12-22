@@ -69,10 +69,11 @@ public class HistoryManager
 	public HistoryManager clone()
 	{
 		List<OfferEvent> clonedCompressedOfferEvents = compressedOfferEvents.stream().map(OfferEvent::clone).collect(Collectors.toList());
-		Instant clonedGeLimitRefresh = nextGeLimitRefresh == null ? null : Instant.ofEpochMilli(nextGeLimitRefresh.toEpochMilli());
+		// Instant is immutable: shared as it is (a copy through epoch millis would drop its sub-millisecond part, and a
+		// copy saved to disk would then differ from the original)
 		return new HistoryManager(
 				clonedCompressedOfferEvents,
-				clonedGeLimitRefresh,
+				nextGeLimitRefresh,
 				itemsBoughtThisLimitWindow,
 				itemsBoughtThroughCompleteOffers
 		);

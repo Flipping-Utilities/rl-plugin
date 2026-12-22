@@ -83,6 +83,12 @@ public final class RecipeCatalog
 		}
 	}
 
+	/** No recipes: what the plugin runs with when the compiled-in catalog can't be loaded (recipes are off). */
+	public static RecipeCatalog empty()
+	{
+		return new RecipeCatalog(new File());
+	}
+
 	/** Parses and validates; throws {@link CatalogException} when the catalog must not be used. */
 	public static RecipeCatalog parse(Gson gson, String json) throws CatalogException
 	{
