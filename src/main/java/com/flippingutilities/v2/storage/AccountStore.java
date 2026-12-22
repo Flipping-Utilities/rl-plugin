@@ -211,7 +211,13 @@ public final class AccountStore implements AutoCloseable
 		return true;
 	}
 
-	/** Size and mtime of account.json / index.json when they were last read (to notice another writer). */
+	/**
+	 * Size and mtime of account.json / index.json when they were last read (to notice another writer). A stat, not a
+	 * read: followers check it on every poll. Every write is a whole-file replace, so two versions only look the same
+	 * when they have the same size and were written within one mtime tick; the mtime is kept at the file system's
+	 * full precision (100 ns on NTFS, 1 ns on ext4/APFS), not in ms. A generation counter inside the files would need a
+	 * read per check, so there is none.
+	 */
 	private long[] stateStamp = new long[2];
 	private long[] indexStamp = new long[2];
 
@@ -220,7 +226,8 @@ public final class AccountStore implements AutoCloseable
 		Filepath f = dir.joinSegment(name);
 		try
 		{
-			return f.exists() ? new long[]{f.size(), f.getLastModifiedTime().toMillis()} : new long[2];
+			return f.exists() ? new long[]{f.size(), f.getLastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS)}
+				: new long[2];
 		}
 		catch (IOException e)
 		{
@@ -450,9 +457,42 @@ public final class AccountStore implements AutoCloseable
 		// read-only rather than drop keys it doesn't know (records.md §13, review recheck m2)
 		state.json().addProperty("v", options.getSchema());
 		byte[] data = state.toBytes();
+		rotateBackup(data);
 		AtomicFiles.write(dir, STATE_FILE, data);
-		AtomicFiles.write(dir, STATE_BACKUP, data);
 		stateStamp = stamp(STATE_FILE);
+	}
+
+	/**
+	 * Keeps the version being replaced as {@code account.json.bak}, so the fallback really is the previous state (a
+	 * copy of the new bytes, as before, failed the same way the new file would). Copied, not moved: account.json is
+	 * whole at every moment. Only a current file that parses is kept, and an unchanged save keeps the older backup.
+	 */
+	private void rotateBackup(byte[] next) throws IOException
+	{
+		Filepath current = dir.joinSegment(STATE_FILE);
+		byte[] prev = current.exists() ? AtomicFiles.read(current) : null;
+		if (prev == null)
+		{
+			if (!dir.joinSegment(STATE_BACKUP).exists())
+			{
+				// the first save: a backup from the start, as every build had one
+				AtomicFiles.write(dir, STATE_BACKUP, next);
+			}
+			return;
+		}
+		if (java.util.Arrays.equals(prev, next))
+		{
+			return;
+		}
+		try
+		{
+			AccountState.parse(prev);
+		}
+		catch (RuntimeException e)
+		{
+			return; // an unreadable current file never replaces a good backup (loadState kept a copy of it)
+		}
+		AtomicFiles.write(dir, STATE_BACKUP, prev);
 	}
 
 	/**

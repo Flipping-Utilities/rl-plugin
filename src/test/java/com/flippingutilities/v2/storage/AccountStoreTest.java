@@ -341,4 +341,68 @@ public class AccountStoreTest
 			assertEquals("a new month file is followed from its start", 5, b.poll().size());
 		}
 	}
+	/** account.json.bak used to get the new bytes too, so it never held the previous version. */
+	@Test
+	public void theBackupIsThePreviousStateNotACopyOfTheNewOne() throws Exception
+	{
+		Filepath root = tempRoot("bak");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.state().section("test").addProperty("n", 1);
+			s.saveState();
+			Path dir = path(s.directory());
+			byte[] first = Files.readAllBytes(dir.resolve(AccountStore.STATE_FILE));
+			s.state().section("test").addProperty("n", 2);
+			s.saveState();
+			assertArrayEquals(first, Files.readAllBytes(dir.resolve(AccountStore.STATE_BACKUP)));
+			byte[] second = Files.readAllBytes(dir.resolve(AccountStore.STATE_FILE));
+			s.saveState();
+			assertArrayEquals("an unchanged save keeps the older backup", first,
+				Files.readAllBytes(dir.resolve(AccountStore.STATE_BACKUP)));
+
+			// a damaged account.json: the store reads the backup, and the next save doesn't put the damage in it
+			Files.write(dir.resolve(AccountStore.STATE_FILE), "{\"v\":2,\"ac".getBytes(StandardCharsets.UTF_8));
+		}
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertEquals(1, s.state().section("test").get("n").getAsInt());
+			assertTrue(s.tryAcquireLease());
+			s.saveState();
+			Path dir = path(s.directory());
+			assertEquals(1, AccountState.parse(Files.readAllBytes(dir.resolve(AccountStore.STATE_BACKUP)))
+				.section("test").get("n").getAsInt());
+		}
+	}
+
+	/** Every build wrote v in account.json: one without it is old, and gets this build's stamp before any append. */
+	@Test
+	public void aStateWithoutAVersionIsOld() throws Exception
+	{
+		assertEquals(1, AccountState.parse("{\"ac\":\"x\"}".getBytes(StandardCharsets.UTF_8)).version());
+		assertEquals(Integer.MAX_VALUE, AccountState.parse("{\"v\":\"next\"}".getBytes(StandardCharsets.UTF_8)).version());
+		Filepath root = tempRoot("nov");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.append(flipOf("a", 4151, T0));
+		}
+		Path state = path(root).resolve(ACC).resolve(AccountStore.STATE_FILE);
+		Files.write(state, ("{\"ac\":\"" + ACC + "\",\"cr\":1}").getBytes(StandardCharsets.UTF_8));
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertFalse(s.isReadOnly());
+			assertTrue(s.tryAcquireLease());
+			assertEquals(com.flippingutilities.v2.model.Schema.VERSION, s.state().version());
+			assertTrue(new String(Files.readAllBytes(state), StandardCharsets.UTF_8).contains(
+				"\"v\":" + com.flippingutilities.v2.model.Schema.VERSION));
+		}
+		Files.write(state, ("{\"v\":\"next\",\"ac\":\"" + ACC + "\"}").getBytes(StandardCharsets.UTF_8));
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue("an unknown version is never written over", s.isReadOnly());
+		}
+	}
 }
