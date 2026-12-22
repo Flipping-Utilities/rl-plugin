@@ -5,9 +5,12 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.geom.Arc2D;
+import java.awt.geom.Area;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.GeneralPath;
 import java.awt.geom.Path2D;
+import java.awt.geom.Rectangle2D;
 import javax.swing.Icon;
 
 /**
@@ -34,7 +37,23 @@ public enum Glyph
 	CROSS,
 	ARROW,
 	SEARCH,
-	ALERT;
+	ALERT,
+	/** A free GE slot. */
+	SLOT,
+	/** When a GE limit resets. */
+	RESET,
+	CLOCK,
+	/** A column that can be sorted by, and one that is (highest first). */
+	SORT,
+	SORTED,
+	/** Logged in here, or not: a ring with or without its dot. */
+	ONLINE,
+	OFFLINE,
+	/** osrs.cloud, not signed in. */
+	CLOUD,
+	/** osrs.cloud, signed in: filled, with a check. */
+	CLOUD_ON,
+	INFO;
 
 	/** Paint the glyph centred in a size x size box at (x, y). */
 	public void paint(Graphics2D g0, int x, int y, int size, Color color)
@@ -131,6 +150,50 @@ public enum Glyph
 					g.fillRect(7, 2, 3, 8);
 					g.fillRect(7, 12, 3, 3);
 					break;
+				case SLOT:
+					g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 4f, new float[]{3.2f, 2.4f}, 0f));
+					g.draw(new Rectangle2D.Double(2.5, 2.5, 11, 11));
+					break;
+				case RESET:
+					g.draw(new Arc2D.Double(2.5, 3, 11, 11, 60, 290, Arc2D.OPEN));
+					g.fill(closed(path(8, 0, 13.5, 3.8, 8, 7.4)));
+					break;
+				case SORT:
+					g.fill(closed(path(8, 0, 14, 6.4, 2, 6.4)));
+					g.fill(closed(path(8, 16, 14, 9.6, 2, 9.6)));
+					break;
+				case SORTED:
+					g.fill(closed(path(1, 4, 15, 4, 8, 13)));
+					break;
+				case CLOCK:
+					g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+					g.draw(new Ellipse2D.Double(1.5, 1.5, 13, 13));
+					g.draw(path(8, 4.5, 8, 8.5, 11, 9.8));
+					break;
+				case ONLINE:
+				case OFFLINE:
+					g.draw(new Ellipse2D.Double(1.5, 1.5, 13, 13));
+					if (this == ONLINE)
+					{
+						g.fill(new Ellipse2D.Double(4.5, 4.5, 7, 7));
+					}
+					break;
+				case CLOUD:
+					g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+					g.draw(cloud());
+					break;
+				case CLOUD_ON:
+					g.fill(cloud());
+					g.setColor(new Color(0x11, 0x11, 0x11));
+					g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+					g.draw(path(5.5, 9.2, 7.4, 11, 10.8, 7.2));
+					break;
+				case INFO:
+					g.setStroke(new BasicStroke(1.4f));
+					g.draw(new Ellipse2D.Double(1.5, 1.5, 13, 13));
+					g.fill(new Rectangle2D.Double(7, 4, 2, 2));
+					g.fill(new Rectangle2D.Double(7, 7, 2, 5));
+					break;
 			}
 		}
 		finally
@@ -173,6 +236,15 @@ public enum Glyph
 			p.lineTo(xy[i], xy[i + 1]);
 		}
 		return p;
+	}
+
+	private static Area cloud()
+	{
+		Area a = new Area(new Ellipse2D.Double(1, 7, 6.5, 6.5));
+		a.add(new Area(new Ellipse2D.Double(3.8, 3, 7.6, 7.6)));
+		a.add(new Area(new Ellipse2D.Double(8.6, 6.3, 6.6, 7.2)));
+		a.add(new Area(new Rectangle2D.Double(4, 8, 8, 5.5)));
+		return a;
 	}
 
 	private static Path2D star()

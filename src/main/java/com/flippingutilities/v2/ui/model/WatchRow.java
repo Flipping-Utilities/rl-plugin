@@ -23,6 +23,10 @@ public class WatchRow
 	/** Wiki instant-sell (what a buy offer pays) and instant-buy (what a sell offer gets). */
 	Long wikiBuy;
 	Long wikiSell;
+	/** Epoch ms of the older of the two wiki prices (what the margin is only as fresh as), or null when unknown. */
+	Long pricesAt;
+	/** Average cost of one held unit, or null when nothing is held. */
+	Long avgCost;
 	Long breakEven;
 	Long ifSoldNow;
 	Long lastFlipProfit;
