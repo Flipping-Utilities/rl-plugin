@@ -8,14 +8,12 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.SuggestionRecord;
-import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -638,36 +636,6 @@ public final class UnresolvedService implements AutoCloseable
 		return null;
 	}
 
-	/** Parses "1.4b", "950m", "12k", "12,000" (gp). Null when unreadable. */
-	public static Long parseGp(String s)
-	{
-		if (s == null)
-		{
-			return null;
-		}
-		String t = s.trim().toLowerCase(Locale.ROOT).replace(",", "").replace(" ", "").replace("gp", "");
-		if (t.isEmpty())
-		{
-			return null;
-		}
-		long mult = 1;
-		char last = t.charAt(t.length() - 1);
-		if (last == 'k' || last == 'm' || last == 'b')
-		{
-			mult = last == 'k' ? 1_000L : last == 'm' ? 1_000_000L : 1_000_000_000L;
-			t = t.substring(0, t.length() - 1);
-		}
-		try
-		{
-			return new java.math.BigDecimal(t).multiply(java.math.BigDecimal.valueOf(mult)).setScale(0, java.math.RoundingMode.HALF_UP)
-				.longValueExact();
-		}
-		catch (NumberFormatException | ArithmeticException e)
-		{
-			return null;
-		}
-	}
-
 	/** A failed answer, with a message for the toast. */
 	public static final class AnswerException extends RuntimeException
 	{
@@ -675,10 +643,5 @@ public final class UnresolvedService implements AutoCloseable
 		{
 			super(message);
 		}
-	}
-
-	static String gp(long v)
-	{
-		return UiFormat.gp(v);
 	}
 }

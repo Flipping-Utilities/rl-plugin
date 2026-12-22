@@ -296,13 +296,4 @@ public class UnresolvedServiceTest
 		k.service.accept(s.getKey(), Det.REVERSE, null, false, false);
 		assertEquals(0, k.unresolvedValue(A));
 	}
-
-	@Test
-	public void parsesGpAmounts()
-	{
-		assertEquals(Long.valueOf(1_400_000_000L), UnresolvedService.parseGp("1.4b"));
-		assertEquals(Long.valueOf(950_000_000L), UnresolvedService.parseGp("950m"));
-		assertEquals(Long.valueOf(12_000L), UnresolvedService.parseGp("12,000"));
-		assertNull(UnresolvedService.parseGp("abc"));
-	}
 }

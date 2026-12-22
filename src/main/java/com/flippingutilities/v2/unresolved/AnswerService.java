@@ -12,6 +12,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.unresolved.UnresolvedService.AnswerException;
 import com.flippingutilities.v2.unresolved.UnresolvedService.Applied;
 import com.flippingutilities.v2.unresolved.UnresolvedService.Options;
@@ -104,7 +105,7 @@ final class AnswerService
 		}
 		else if (c.getInput() == Choice.Input.COST)
 		{
-			Long each = UnresolvedService.parseGp(input);
+			Long each = UiFormat.parseGp(input);
 			if (each == null || each < 0)
 			{
 				return new Plan(null, null, null, "Enter a gp amount, like 1.4b or 12,000", c);

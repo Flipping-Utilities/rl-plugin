@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ui;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 import java.time.LocalDate;
 import org.junit.Test;
@@ -67,5 +68,14 @@ public class UiFormatTest
 		assertEquals("Sat 12 Dec", UiFormat.day(LocalDate.of(2026, 12, 12)));
 		assertEquals("1 flip", UiFormat.plural(1, "flip", "flips"));
 		assertEquals("2,056 flips", UiFormat.plural(2_056, "flip", "flips"));
+	}
+
+	@Test
+	public void parsesGpAmounts()
+	{
+		assertEquals(Long.valueOf(1_400_000_000L), UiFormat.parseGp("1.4b"));
+		assertEquals(Long.valueOf(950_000_000L), UiFormat.parseGp("950m"));
+		assertEquals(Long.valueOf(12_000L), UiFormat.parseGp("12,000"));
+		assertNull(UiFormat.parseGp("abc"));
 	}
 }

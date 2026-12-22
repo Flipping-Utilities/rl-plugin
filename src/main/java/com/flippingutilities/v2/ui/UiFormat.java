@@ -215,4 +215,34 @@ public final class UiFormat
 	{
 		return exact(n) + " " + (n == 1 ? one : many);
 	}
+
+	/** Parses "1.4b", "950m", "12k", "12,000" (gp). Null when unreadable. */
+	public static Long parseGp(String s)
+	{
+		if (s == null)
+		{
+			return null;
+		}
+		String t = s.trim().toLowerCase(Locale.ROOT).replace(",", "").replace(" ", "").replace("gp", "");
+		if (t.isEmpty())
+		{
+			return null;
+		}
+		long mult = 1;
+		char last = t.charAt(t.length() - 1);
+		if (last == 'k' || last == 'm' || last == 'b')
+		{
+			mult = last == 'k' ? 1_000L : last == 'm' ? 1_000_000L : 1_000_000_000L;
+			t = t.substring(0, t.length() - 1);
+		}
+		try
+		{
+			return new java.math.BigDecimal(t).multiply(java.math.BigDecimal.valueOf(mult)).setScale(0, java.math.RoundingMode.HALF_UP)
+				.longValueExact();
+		}
+		catch (NumberFormatException | ArithmeticException e)
+		{
+			return null;
+		}
+	}
 }
