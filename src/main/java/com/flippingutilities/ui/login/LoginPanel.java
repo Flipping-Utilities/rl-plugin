@@ -99,7 +99,15 @@ public class LoginPanel extends JPanel {
         }
     }
 
+    /**
+     * Told about every slot sender run (0: nothing changed, 1: sent, 2: failed). Called from the slot sender thread and
+     * http callback threads; the fields it sets are read by the health timer on the EDT, so it hops there.
+     */
     public void onSlotRequest(int success) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> onSlotRequest(success));
+            return;
+        }
         if (success == 0) {
             notSendingRequestDueToNoChange = true;
         } else if (success == 1) {
