@@ -127,10 +127,10 @@ public class UnresolvedAnswersAndPassesTest
 		// the bar is sold: the dagger's guess has no bar left to use
 		k.sell(A, BAR, 1, 2_100L, T + 6 * H);
 		k.service.incremental(k.engine.snapshot());
-		assertTrue(k.service.lastIncremental.toString(), k.service.lastIncremental.contains(BAR));
-		assertTrue("the dagger's scan read the bar", k.service.lastIncremental.contains(DAGGER));
-		assertFalse("the sword's didn't", k.service.lastIncremental.contains(SWORD));
-		assertFalse(k.service.lastIncremental.contains(BREW4));
+		assertTrue(k.service.lastIncremental().toString(), k.service.lastIncremental().contains(BAR));
+		assertTrue("the dagger's scan read the bar", k.service.lastIncremental().contains(DAGGER));
+		assertFalse("the sword's didn't", k.service.lastIncremental().contains(SWORD));
+		assertFalse(k.service.lastIncremental().contains(BREW4));
 		Suggestion after = k.service.view().get("recipe:" + DAGGER + ":" + dagger);
 		assertTrue(after == null || after.getConfidence() != Confidence.SURE);
 	}
@@ -145,7 +145,7 @@ public class UnresolvedAnswersAndPassesTest
 		assertTrue(k.service.view().getSuggestions().isEmpty());
 		k.buy(A, BAR, 1, 2_000L, T + H); // recorded later, bought before the sale
 		k.service.incremental(k.engine.snapshot());
-		assertTrue(k.service.lastIncremental.contains(DAGGER));
+		assertTrue(k.service.lastIncremental().contains(DAGGER));
 		assertNotNull(k.service.view().get("recipe:" + DAGGER + ":" + dagger));
 	}
 
@@ -164,7 +164,7 @@ public class UnresolvedAnswersAndPassesTest
 		assertEquals(2, held.getQty());
 		k.sell(A, DAGGER, 1, 3_000L, T - 39 * D); // a late sale made from one of them
 		k.service.incremental(k.engine.snapshot());
-		assertFalse("the bars themselves didn't change", k.service.lastIncremental.contains(BAR));
+		assertFalse("the bars themselves didn't change", k.service.lastIncremental().contains(BAR));
 		assertNotNull(row(k, DAGGER, Det.RECIPE));
 		held = longHeld(k, BAR);
 		assertNotNull(held);
@@ -182,7 +182,7 @@ public class UnresolvedAnswersAndPassesTest
 		k.clock.set(T + 2 * D);
 		k.buy(A, 11802, 1, 14_000_000L, T + 2 * D); // something else changes
 		k.service.incremental(k.engine.snapshot());
-		assertFalse(k.service.lastIncremental.contains(WHIP));
+		assertFalse(k.service.lastIncremental().contains(WHIP));
 		assertNotNull(longHeld(k, WHIP));
 	}
 

@@ -24,7 +24,7 @@ import lombok.Value;
  *   bulk-answered (a large history has thousands: W3 measured ~1.5 KB each in the full form). It keeps the numbers,
  *   the short guess text and the choice ids with their profit changes; the record is rebuilt from the key, and the
  *   detail texts ({@link #getSaleLine}, {@link #getWhatWeSaw}: they throw), labels, effects and rules are null. The detail page,
- *   a preview or an answer rescans the item for the full form ({@link UnresolvedService#full}).</li>
+ *   a preview or an answer rescans the item for the full form ({@link ScanCoordinator#full}).</li>
  * </ul>
  */
 public final class Suggestion
@@ -251,7 +251,7 @@ public final class Suggestion
 		return out;
 	}
 
-	/** True for the lean form (no texts, no records: {@link UnresolvedService#full} rebuilds the full one). */
+	/** True for the lean form (no texts, no records: {@link ScanCoordinator#full} rebuilds the full one). */
 	public boolean isLean()
 	{
 		return full == null;
@@ -413,7 +413,7 @@ public final class Suggestion
 
 	/**
 	 * Under the name on the detail page: "sold 1 · 1.48B · Mon 14 Dec". Full form only: a lean row has no texts, so asking
-	 * it is a bug (rescan it with {@link UnresolvedService#full} or {@link UnresolvedService#checked} first).
+	 * it is a bug (rescan it with {@link ScanCoordinator#full} or {@link UnresolvedService#checked} first).
 	 */
 	public String getSaleLine()
 	{
