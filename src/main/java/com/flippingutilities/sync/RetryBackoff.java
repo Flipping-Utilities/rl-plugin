@@ -1,7 +1,7 @@
 package com.flippingutilities.sync;
 
 /**
- * The wait before the next attempt after failed syncs, shared by the v1 and v2 engines: doubles from {@code minMs}
+ * The wait before the next attempt after failed syncs (sync v2): doubles from {@code minMs}
  * with each failure up to {@code maxMs}, never shorter than the server's Retry-After, the longest at once for a refusal
  * that retrying won't fix, plus up to 20 % of jitter so PCs that failed together don't come back together.
  */

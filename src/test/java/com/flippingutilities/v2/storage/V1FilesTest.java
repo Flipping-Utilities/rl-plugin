@@ -123,7 +123,7 @@ public class V1FilesTest
 			com.flippingutilities.v2.recipes.RecipeCatalogService.CACHE_FILE,
 			com.flippingutilities.v2.recipes.RecipeCatalogService.META_FILE,
 			com.flippingutilities.sync.SiteSession.FILE_NAME + ".json", // TradePersister.writeToFile adds .json
-			com.flippingutilities.sync.SyncCursor.FILE_NAME + ".json",
+			"sync-state.special.json", // sync v1's pull cursor, left by older builds
 			"backupcheckpoints.special.json", // TradePersister
 			"accountwide.json", // TradePersister.writeAccountWideData
 			"Zezima.backup.json"); // DataHandler's pre-change backups

@@ -1,13 +1,15 @@
 package com.flippingutilities.sync;
 
 import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.v1.V1Mapping;
 import net.runelite.api.GrandExchangeOfferState;
 
 import java.time.Instant;
 
 /**
- * Converts between the plugin's {@link OfferEvent} (one per GE order thanks to stable ids) and the contract's
- * {@link Trade}.
+ * Converts between the plugin's {@link OfferEvent} (one per GE order thanks to stable ids) and {@link Trade}, the input
+ * of the 1.x flip calculator ({@code flips/}). Sync v1 is gone; this and {@link Trade} go with the 1.x flip code.
  */
 public final class TradeMapper
 {
@@ -115,35 +117,14 @@ public final class TradeMapper
 		}
 	}
 
+	/** The contract state of a GE offer state ({@link V1Mapping#stateOf}). */
 	public static String stateOf(GrandExchangeOfferState state)
 	{
-		if (state == null)
-		{
-			return Trade.ACTIVE;
-		}
-		switch (state)
-		{
-			case BOUGHT:
-			case SOLD:
-				return Trade.COMPLETE;
-			case CANCELLED_BUY:
-			case CANCELLED_SELL:
-				return Trade.CANCELLED;
-			default:
-				return Trade.ACTIVE;
-		}
+		return V1Mapping.stateOf(state).wire();
 	}
 
 	public static GrandExchangeOfferState gameStateOf(String state, boolean buy)
 	{
-		if (Trade.COMPLETE.equals(state))
-		{
-			return buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD;
-		}
-		if (Trade.CANCELLED.equals(state))
-		{
-			return buy ? GrandExchangeOfferState.CANCELLED_BUY : GrandExchangeOfferState.CANCELLED_SELL;
-		}
-		return buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING;
+		return V1Mapping.gameStateOf(TradeState.fromWire(state), buy);
 	}
 }

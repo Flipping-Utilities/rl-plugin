@@ -63,11 +63,11 @@ tasks.register('runPlugin', JavaExec) {
     }
     args "--developer-mode"
 }
-// Opt-in live end-to-end test of the osrs.cloud sync (skipped unless the env vars are set):
+// Opt-in live check of the osrs.cloud sign-in and live slot push (skipped unless the env vars are set):
 //   OSRSCLOUD_E2E_SITE=https://beta.osrs.cloud OSRSCLOUD_E2E_SESSION=<session token> ./gradlew e2eTest
 // Optional: OSRSCLOUD_E2E_ACCOUNT, OSRSCLOUD_E2E_CONVEX. See OsrsCloudLiveE2ETest.
 tasks.register('e2eTest', Test) {
-    description = 'Runs the live osrs.cloud sync end-to-end test against a real site'
+    description = 'Runs the live osrs.cloud sign-in and slot push check against a real site'
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
@@ -100,21 +100,6 @@ tasks.register('betaSyncCheck', Test) {
     if (project.hasProperty('jfr')) {
         jvmArgs "-XX:StartFlightRecording=filename=${project.property('jfr')},settings=profile"
     }
-    testLogging {
-        events 'passed', 'skipped', 'failed'
-        exceptionFormat 'full'
-        showStandardStreams = true
-    }
-}
-// Opt-in one-off export of a local data folder to contract trades. See LocalHistoryExport.
-tasks.register('exportHistory', Test) {
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    filter {
-        includeTestsMatching 'com.flippingutilities.sync.LocalHistoryExport'
-    }
-    outputs.upToDateWhen { false }
-    maxHeapSize = '4g'
     testLogging {
         events 'passed', 'skipped', 'failed'
         exceptionFormat 'full'
@@ -180,7 +165,7 @@ tasks.register('renderUnresolved', JavaExec) {
 //   ./gradlew slowTest   corpus replays, multi-client runs, wall-clock and heap budgets (serial, one fork).
 // Corpus tests only run with an explicit -Dv2.corpus=<dir> (or V2_CORPUS); there is no relative-path fallback.
 // Classes the opt-in tasks above run on purpose; never part of test or slowTest
-def optInTestClasses = ['**/RealData*', '**/OsrsCloudLiveE2ETest*', '**/BetaSyncCheckTest*', '**/LocalHistoryExport*',
+def optInTestClasses = ['**/RealData*', '**/OsrsCloudLiveE2ETest*', '**/BetaSyncCheckTest*',
 	'**/RecalcGapReport*', '**/FlipFixturesGenerator*']
 def v2SystemProperties = providers.systemPropertiesPrefixedBy('v2.')
 def configureSuite = { Test t ->
