@@ -743,7 +743,7 @@ public final class FillCoalescer
 			SlotSnapshot s = bySlot.get(t.getSlot());
 			boolean same = s != null && !s.isEmpty() && s.getItemId() == t.getItemId() && s.isBuy() == t.isBuy()
 				&& s.getTotalQty() == t.getTotalQty() && s.getFilledQty() >= t.getFilledQty()
-				&& s.getSpent() >= t.getSpent();
+				&& s.getSpent() >= t.getSpent() && s.samePrice(t.getOfferPrice());
 			if (same)
 			{
 				if (s.getFilledQty() > t.getFilledQty() || s.isFinished())

@@ -39,7 +39,7 @@ public final class LiveTrades
 			boolean finished = s != GrandExchangeOfferState.BUYING && s != GrandExchangeOfferState.SELLING;
 			boolean cancelled = s == GrandExchangeOfferState.CANCELLED_BUY || s == GrandExchangeOfferState.CANCELLED_SELL;
 			out.add(new SlotSnapshot(i, g.getItemId(), buy, g.getTotalQuantity(), g.getQuantitySold(), g.getSpent(),
-				finished, cancelled));
+				finished, cancelled, g.getPrice()));
 		}
 		return out;
 	}
