@@ -3,6 +3,7 @@ package com.flippingutilities.v2.storage;
 import com.flippingutilities.v2.ledger.DerivedState;
 import com.flippingutilities.v2.ledger.LedgerStore;
 import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -119,10 +120,10 @@ public final class JournalLedgerStore implements LedgerStore
 	}
 
 	@Override
-	public void loadSettling(String account, YearMonth from, YearMonth to, long closedFromMs, long closedBeforeMs,
-		RecordSink sink) throws IOException
+	public void loadSettling(String account, YearMonth from, YearMonth to, List<TimeSpan> closedIn, RecordSink sink)
+		throws IOException
 	{
-		profile.account(account).loadSettling(from, to, closedFromMs, closedBeforeMs, live(account, sink));
+		profile.account(account).loadSettling(from, to, closedIn, live(account, sink));
 	}
 
 	@Override
