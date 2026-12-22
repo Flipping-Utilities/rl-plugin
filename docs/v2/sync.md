@@ -3,16 +3,51 @@
 The plugin's side of sync v2: the local ledger (records.md) and prices.osrs.cloud kept in step, with several PCs on
 one site account. The site's side and the wire contract are in prices.osrs.cloud `docs/player-sync.md` ("Sync v2").
 
-It is behind the hidden `syncV2` setting (off by default). `LatentFeatures.SYNC_V2_READY` is true since the six
-blockers of review L2/L3/M4 were fixed and `MultiPcSyncTest` passes against the real site handler.
+Sync v2 is the plugin's only trade sync. It runs whenever **"Sync trades" is on and the user is signed in** to
+osrs.cloud (`SyncV2Wiring.enabled`); the site's `minClient` is the kill switch. Sync v1 (`/api/sync/v1` trades and the
+flip-preference channel) is gone from the plugin: 2.0's hybrid cutover travels as the account record's `fz` (below).
 
 | class | role |
 | --- | --- |
-| `sync.SyncV2Engine` | The client loop: hello/resync, push in two phases, leases per account, pull, pull-before-match, local mode, backoff. `tick()` on the osrs.cloud sync thread, `requestSync()` on new work, `logout()` at stop. |
-| `sync.SyncLedger` | **The seam**: outbox per phase, acks, unsent lines, remote apply (and what was held), writer flags, dropping derived lines, resend all. |
-| `runtime.LedgerSync` | `SyncLedger` over the running `V2Runtime`: the journal is the outbox. |
-| `controller.SyncV2Wiring` | Ticks the engine, the site JWT as token, cursor file `sync-v2.json` next to the journals, a synchronous last push at stop. |
-| `sync.HttpSyncTransport` | `/api/sync/v2` over OkHttp. Each pushed line carries its arrival time `@a` and items `@i` (unknown keys: stored and returned by the site), so another PC replays it exactly where this one did. |
+| `v2.sync.SyncV2Engine` | The client loop: hello/resync, push in two phases, leases per account, pull, pull-before-match, local mode, backoff, the first sync's spread. `tick()` on the osrs.cloud thread, `requestSync()` on new work, `syncNow()` when the user asks, `logout()` at stop and sign-out. |
+| `v2.sync.SyncLedger` | **The seam**: outbox per phase, acks, unsent lines, remote apply (and what was held), writer flags, follow mode, dropping derived lines, resend all. |
+| `v2.runtime.LedgerSync` | `SyncLedger` over the running `V2Runtime`: the journal is the outbox. |
+| `controller.SyncV2Wiring` | Ticks the engine, the gate, the site JWT as token, cursor file `sync-v2.json` next to the journals, a synchronous last push at stop. Attached to the `OsrsCloudSession` as its `SyncControl` while it runs. |
+| `v2.sync.HttpSyncTransport` | `/api/sync/v2` over OkHttp. Each pushed line carries its arrival time `@a` and items `@i` (unknown keys: stored and returned by the site), so another PC replays it exactly where this one did. |
+| `osrscloud.OsrsCloudSession` | The sign-in (device login, `osrscloud.special.json`, the Convex JWT: `SiteAuth`), the osrs.cloud thread, the Convex live slot push, and what the UI reads: `isLoggedIn`, `syncStatus`, `syncNow`, a status listener. |
+
+## On, off, sign-in and sign-out
+
+- **Gate**: `SyncV2Wiring.enabled` = `syncTrades && signed in`. The wiring exists for every runtime (when osrs.cloud is
+  available) and idles while the gate is closed. The old hidden `syncV2` key is unset by `ConfigMigration` v3.
+- **Signed in at the start**: the runtime starts in follow mode (`V2Runtime.enableSyncFollow`), as before.
+- **Signed out at the start**: no follow mode. The ledger writes every account as without sync, and the engine touches
+  nothing (no local mode, no ledger reads). At a later sign-in, the next tick goes local (the accounts played here keep
+  writing), turns follow mode on (`SyncLedger.startFollowing`, on the ledger thread), and the round settles the leases
+  exactly as when coming back online: derived lines made meanwhile go up if this PC gets the lease, or die if another
+  device holds it (`MultiPcSyncTest.signedOutAtStartThenSignsIn`).
+- **Sign-out** (`OsrsCloudSession.logout`, on the osrs.cloud thread): first `SyncControl.signingOut` = `engine.logout()`,
+  a last push and every lease released while the JWT is still valid, so another PC writes at once; then the session is
+  dropped. The next tick finds the gate closed and goes local. A session the site refused (401 on the exchange) can't
+  push: its leases expire after one TTL.
+- **"Sync trades" turned off**: the next tick goes local; the leases expire.
+- **Too old**: a `minClient` above this version, 426, `CLIENT_TOO_OLD` or `UPGRADE_REQUIRED` leave the PC in local mode
+  for an hour (status `INCOMPATIBLE`, shown in the login panel).
+
+**First sync of an install (release load).** At a release every signed-in user's first v2 upload would start within
+minutes of the Hub update. So when the plugin starts signed in with sync on and this game was never synced here (pull
+cursor 0), the first round waits a random delay of up to `FIRST_SYNC_SPREAD_MS` (10 minutes), in local mode meanwhile
+(status `IDLE`, "first sync in N min"). "Sync now" and a sign-in skip it; a restart before it ran out draws again;
+once a round ran, the upload goes on round after round as usual. Plugin Hub 1.x has no osrs.cloud sign-in, so the
+signed-in users at the 2.0 release are the 2.0 beta testers; everyone else uploads when they first sign in, which
+spreads itself. The site's own bounds (`RATE_LIMITED`, `SYNC_BUSY` with `Retry-After`, honoured by the backoff) stay
+the backstop.
+
+**Trades pushed by sync v1.** Only 2.0 beta builds had sync v1 (no Plugin Hub release did). What such a build pushes
+lands in the site's `trades` table, which the v2 pull reads (same rev sequence, the v1 uuid as id), so 2.0 PCs get its
+facts. It has no fill: the site makes legacy fills only for accounts no 2.0 client ever leased (its site pass), so on an
+account 2.0 writes the trade adds no transaction anywhere (`MultiPcSyncTest.aTradePushedBy1xReachesA2xPcThroughTheV2Pull`,
+fake site only).
 
 ## Who writes an account
 
@@ -236,24 +271,32 @@ reconcile is done (N2).
 
 ## Stop
 
-`SyncV2Wiring.close()` runs on the stop thread before the runtime closes. It cancels the tick, then calls
+`SyncV2Wiring.close()` runs on the stop thread before the runtime closes. It detaches from the `OsrsCloudSession`,
+cancels the tick, then calls
 `SyncV2Engine.logout()`: a last push of both phases (at most 4 pages each, of the size the last hello gave), then every
 lease released, so another PC writes at once. It runs after a failed round too (m1), unless the site was unreachable in
 the last minute or the last round found it incompatible. The releases share one 5 s budget and stop at the first one
 the network refuses (or when the push before them was): offline, each would wait for its own connect timeout. An
-unreleased lease expires after 120 s. The v1 files are written before all this (`V2Runtime.saveV1BeforeStop`): network time never delays
-or skips the 1.x mirror at exit (the close writes them again with anything later).
+unreleased lease expires after 120 s.
 
 ## Site rules the client relies on
 
 Transactions and fills are create-only, voids are sticky, and unknown keys are stored and returned. An account record
 is last-writer-wins on `mt`, but its freeze cutover `fz` is sticky: another PC's upgrade of an empty 1.x file writes an
-account record without one. The plugin keeps it the same way (`Ledger.withFreeze`).
+account record without one. The plugin keeps it the same way (`Ledger.withFreeze`). The `fz` is what replaced sync v1's
+`hybridCutoverAt` preference: a hybrid upgrade journals it in the account's record, which goes up first, and a PC that
+only pulls the account replays its 1.x results before it (`MultiPcSyncTest.firstUploadFromA1xUserWithFrozenResults`).
+
+Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients need no site change. The v2 handler,
+`hello.minClient`, the lease and the pull are independent of v1; the v1 endpoints stay for the site's own UI.
 
 ## Tests
 
 - `SyncV2EngineTest`: the loop over a stub ledger (resync, protocol, backoff then local mode, signed-out local mode,
-  writer only once pulled to the takeover, held records pulled again, wire metadata, gzip).
+  writer only once pulled to the takeover, held records pulled again, wire metadata, gzip; signed out from the start
+  then a sign-in, the first sync's spread and Sync now, signing out with a last push and the releases).
+- `OsrsCloudSessionTest`: device login and the saved session, a sign-out that lets sync push first, the attached sync's
+  status and Sync now, the slot push only when signed in.
 - `MultiPcSyncTest`: several PCs, each the real runtime in its own profile folder, simulated GE offers, against the
   site. Scenarios: two PCs on different accounts at once; two PCs on the same account (lease contention); switching
   back and forth; a crash of the lease holder and a takeover; a PC offline for long, then back (while the other writes,
@@ -270,6 +313,8 @@ account record without one. The plugin keeps it the same way (`Ledger.withFreeze
   offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
+  WP4: `signedOutAtStartThenSignsIn` (no follow mode until a sign-in, then the lease holder's results stand) and
+  `aTradePushedBy1xReachesA2xPcThroughTheV2Pull` (fake site only).
   `SYNC_V2_PULL_CORPUS=<name>` picks the large pull's corpus; `-PtestHeap=10g` raises the test heap for Novitas.
   Every check: the same live transactions, voids and fills on every PC as on the site, the same positions and totals
   everywhere, the site summary's profit equal to the PCs', no duplicate fill, no rejection other than a lease one, and
@@ -290,5 +335,10 @@ account record without one. The plugin keeps it the same way (`Ledger.withFreeze
 - Ties in arrival time replay in the site's kind order on a puller (m3): not fixed, it needs a per-batch sequence on the
   wire.
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
+- Signing in as another site user on the same PC: the pull cursor and the pushed offsets aren't per site user. The new
+  user's accounts are refused as `ACCOUNT_OWNED_BY_OTHER_USER` until the first user releases them on the site, and lines
+  pushed to the first user aren't sent again.
+- A trade pushed by a sync v1 build (2.0 betas only) to an account a 2.0 client writes has no fill on the site, so it
+  doesn't count in 2.0 (above).
 - A follower's derived numbers come from its own replay of the same journal. They equal the writer's because the
   arrival times are carried (`@a`); a line pulled without one (an older client) is placed at its natural time.
