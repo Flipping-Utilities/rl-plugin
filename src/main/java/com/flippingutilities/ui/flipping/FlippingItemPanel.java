@@ -775,6 +775,10 @@ public class FlippingItemPanel extends JPanel
 	}
 
 	public void setValueLabels() {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(this::setValueLabels);
+			return;
+		}
 		Optional<OfferEvent> latestBuy = flippingItem.getLatestBuy();
 		Optional<OfferEvent> latestSell = flippingItem.getLatestSell();
 
@@ -796,6 +800,10 @@ public class FlippingItemPanel extends JPanel
 	}
 
 	public void updateTimerDisplays() {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(this::updateTimerDisplays);
+			return;
+		}
 		flippingItem.validateGeProperties();
 
 		geRefreshCountdownLabel.setText(flippingItem.getGeLimitResetTime() == null?
@@ -813,6 +821,10 @@ public class FlippingItemPanel extends JPanel
 	}
 
 	public void onWikiRequest(WikiRequestWrapper wr, Instant requestCompletionTime) {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> onWikiRequest(wr, requestCompletionTime));
+			return;
+		}
 		timeOfRequestCompletion = requestCompletionTime;
 		wikiRequestWrapper = wr;
 
@@ -858,6 +870,10 @@ public class FlippingItemPanel extends JPanel
 	}
 
 	public void updateWikiTimeLabels() {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(this::updateWikiTimeLabels);
+			return;
+		}
 		//can be called before wikiRequest is set cause is is called in the repeating task which can start before the
 		//request is completed
 		if (wikiRequestWrapper == null) {

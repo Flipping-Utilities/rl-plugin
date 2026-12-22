@@ -212,7 +212,7 @@ public class MasterPanel extends PluginPanel
 	 */
 	private JComboBox accountSelector()
 	{
-		JComboBox viewSelectorDropdown = new JComboBox();
+		JComboBox viewSelectorDropdown = new AccountSelector();
 		//keep it hidden until setupAccSelectorDropdown populates it. An empty combo box has a null selection,
 		//which the title case renderer can't render, so painting the panel while it is empty crashes the client.
 		viewSelectorDropdown.setVisible(false);
@@ -321,6 +321,74 @@ public class MasterPanel extends PluginPanel
 			accountSelector.setVisible(true);
 		} else {
 			accountSelector.setVisible(false);
+		}
+	}
+
+	/**
+	 * The account dropdown. FlippingPlugin and OsrsCloudHandler add, remove, select and show accounts from the client
+	 * thread (logins, account files changing on disk, osrs.cloud sync), and a swing component may only be changed on
+	 * the EDT, so those changes hop there. An account is only ever listed once, even when two of those deferred adds
+	 * for the same name were queued before either ran.
+	 */
+	static class AccountSelector extends JComboBox<String>
+	{
+		@Override
+		public void addItem(String item)
+		{
+			if (!SwingUtilities.isEventDispatchThread())
+			{
+				SwingUtilities.invokeLater(() -> addItem(item));
+				return;
+			}
+			if (getModel() instanceof DefaultComboBoxModel && ((DefaultComboBoxModel<?>) getModel()).getIndexOf(item) >= 0)
+			{
+				return;
+			}
+			super.addItem(item);
+		}
+
+		@Override
+		public void removeItem(Object item)
+		{
+			if (!SwingUtilities.isEventDispatchThread())
+			{
+				SwingUtilities.invokeLater(() -> removeItem(item));
+				return;
+			}
+			super.removeItem(item);
+		}
+
+		@Override
+		public void removeAllItems()
+		{
+			if (!SwingUtilities.isEventDispatchThread())
+			{
+				SwingUtilities.invokeLater(this::removeAllItems);
+				return;
+			}
+			super.removeAllItems();
+		}
+
+		@Override
+		public void setSelectedItem(Object item)
+		{
+			if (!SwingUtilities.isEventDispatchThread())
+			{
+				SwingUtilities.invokeLater(() -> setSelectedItem(item));
+				return;
+			}
+			super.setSelectedItem(item);
+		}
+
+		@Override
+		public void setVisible(boolean visible)
+		{
+			if (!SwingUtilities.isEventDispatchThread())
+			{
+				SwingUtilities.invokeLater(() -> setVisible(visible));
+				return;
+			}
+			super.setVisible(visible);
 		}
 	}
 
