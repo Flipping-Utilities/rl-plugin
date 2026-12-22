@@ -2665,12 +2665,12 @@ public final class LedgerEngine implements AutoCloseable
 		final Ledger l;
 		final Set<String> accounts;
 		final Set<Integer> items;
-		final Ledger.Reconcile rec;
+		final Reconciler.Reconcile rec;
 		final Map<String, TransactionRecord> stored;
 		final long loadMicros;
 		final long replayMicros;
 
-		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Ledger.Reconcile rec, Map<String, TransactionRecord> stored,
+		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Reconciler.Reconcile rec, Map<String, TransactionRecord> stored,
 			long loadMicros, long replayMicros)
 		{
 			this.l = l;
@@ -2911,7 +2911,7 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		applyRun(l, runAccount, run, runAt, skipped);
 		l.releaseClaims();
-		Ledger.Reconcile rec = l.adoptStoredIds(stored.values());
+		Reconciler.Reconcile rec = l.adoptStoredIds(stored.values());
 		return new Comp(l, accts, items, rec, stored, g.loadMicros, (System.nanoTime() - t1) / 1000);
 	}
 

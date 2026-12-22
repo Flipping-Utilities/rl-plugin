@@ -16,7 +16,6 @@ import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.ProducedMode;
 import com.flippingutilities.v2.model.RecipeNode;
-import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.Rule;
 import com.flippingutilities.v2.model.Shares;
@@ -85,6 +84,7 @@ public final class Ledger
 	final DecisionIndex decisionIndex;
 	private final Policies policies;
 	final Sources sources;
+	private final Reconciler reconciler;
 	public final Stats stats;
 
 	public static final class Stats
@@ -118,6 +118,7 @@ public final class Ledger
 		decisionIndex = new DecisionIndex(state);
 		policies = new Policies(state, decisionIndex);
 		sources = new Sources(state, lots);
+		reconciler = new Reconciler(state);
 	}
 
 	// ================================================================== commands
@@ -203,7 +204,7 @@ public final class Ledger
 			}
 			DecisionRecord d = withAccount((DecisionRecord) r, journalAccount);
 			DecisionRecord prev = state.decisions.get(d.getId());
-			if (same(prev, d))
+			if (Reconciler.same(prev, d))
 			{
 				continue; // unchanged: nothing to do, as apply
 			}
@@ -212,7 +213,7 @@ public final class Ledger
 			{
 				b.flush();
 				prev = state.decisions.get(d.getId());
-				if (same(prev, d))
+				if (Reconciler.same(prev, d))
 				{
 					continue;
 				}
@@ -769,7 +770,7 @@ public final class Ledger
 		{
 			if (t.id != null && !t.active)
 			{
-				gone.computeIfAbsent(signature(t), k -> new ArrayList<>()).add(t);
+				gone.computeIfAbsent(Reconciler.signature(t), k -> new ArrayList<>()).add(t);
 			}
 		}
 		for (Tx t : state.cmdCreated)
@@ -778,7 +779,7 @@ public final class Ledger
 			{
 				continue;
 			}
-			List<Tx> same = gone.isEmpty() ? null : gone.get(signature(t));
+			List<Tx> same = gone.isEmpty() ? null : gone.get(Reconciler.signature(t));
 			if (same != null && !same.isEmpty())
 			{
 				if (!t.produces.isEmpty())
@@ -1023,7 +1024,7 @@ public final class Ledger
 			return; // derived: the engine re-creates it from its producer
 		}
 		MovementRecord old = state.movements.get(m.getId());
-		if (old != null && sameEncoding(old, m))
+		if (old != null && Reconciler.sameEncoding(old, m))
 		{
 			return;
 		}
@@ -3226,21 +3227,6 @@ public final class Ledger
 		}
 	}
 
-	private static boolean same(DecisionRecord a, DecisionRecord b)
-	{
-		return a != null && sameEncoding(a, b);
-	}
-
-	/**
-	 * Whether two records journal the same line. Equal records always do (the encoding is a function of the fields), so
-	 * that common case skips the encoding; unequal ones still compare encoded, because a few unequal records encode the
-	 * same (an {@code extra} key the record also has, a null that decodes to a default).
-	 */
-	private static boolean sameEncoding(LedgerRecord a, LedgerRecord b)
-	{
-		return a.equals(b) || RecordCodec.encode(a).equals(RecordCodec.encode(b));
-	}
-
 	/**
 	 * Everything {@link #onDecision} does before its recalculation: validates, stores and returns what to recalculate,
 	 * or null when nothing is (an unchanged line, a dismissal, a choice without books). Throws {@link LedgerException}
@@ -3249,7 +3235,7 @@ public final class Ledger
 	private Change prepare(DecisionRecord d)
 	{
 		DecisionRecord prev = state.decisions.get(d.getId());
-		if (same(prev, d))
+		if (Reconciler.same(prev, d))
 		{
 			return null;
 		}
@@ -3532,7 +3518,7 @@ public final class Ledger
 			if (t.id != null && !t.active)
 			{
 				removed.add(t);
-				removedBySig.computeIfAbsent(signature(t), k -> new ArrayList<>()).add(t);
+				removedBySig.computeIfAbsent(Reconciler.signature(t), k -> new ArrayList<>()).add(t);
 			}
 		}
 		List<Tx> added = new ArrayList<>();
@@ -3548,7 +3534,7 @@ public final class Ledger
 		for (Tx t : added)
 		{
 			// nothing released (the usual in-order fill): no signature to build
-			List<Tx> same = removedBySig.isEmpty() ? null : removedBySig.get(signature(t));
+			List<Tx> same = removedBySig.isEmpty() ? null : removedBySig.get(Reconciler.signature(t));
 			if (same != null && !same.isEmpty())
 			{
 				Tx old = same.remove(0);
@@ -3610,7 +3596,7 @@ public final class Ledger
 		for (Map.Entry<String, MovementRecord> e : nowEngine.entrySet())
 		{
 			MovementRecord last = state.engineMovements.get(e.getKey());
-			if (last == null || !sameEncoding(last, e.getValue()))
+			if (last == null || !Reconciler.sameEncoding(last, e.getValue()))
 			{
 				state.engineMovements.put(e.getKey(), e.getValue());
 				out.add(e.getValue());
@@ -3706,12 +3692,6 @@ public final class Ledger
 			}
 		}
 		return false;
-	}
-
-	/** Content of a transaction without identity/bookkeeping fields: equal signature = the same locked result. */
-	private static TransactionRecord signature(Tx t)
-	{
-		return signature(t.toRecord());
 	}
 
 	// ================================================================== queries
@@ -4398,109 +4378,16 @@ public final class Ledger
 		return true;
 	}
 
-	/** Result of mapping a rebuilt ledger onto the transactions the journal holds. */
-	static final class Reconcile
+	/** Maps this ledger's transactions onto stored ones by content ({@link Reconciler#adoptStoredIds}). */
+	Reconciler.Reconcile adoptStoredIds(Collection<TransactionRecord> stored)
 	{
-		int adopted;
-		/** Stored active transactions the rebuild didn't produce: to void. */
-		final List<String> orphanIds = new ArrayList<>();
-		/** Rebuilt transactions the journal doesn't have: to write. */
-		final List<TransactionRecord> missing = new ArrayList<>();
+		return reconciler.adoptStoredIds(stored);
 	}
 
-	/**
-	 * Renames the rebuilt active transactions to the ids of identical stored ones (by content). Differences are
-	 * divergences (an engine change or a lost line); the caller journals the repair.
-	 */
-	Reconcile adoptStoredIds(Collection<TransactionRecord> stored)
-	{
-		Reconcile r = new Reconcile();
-		// equal records first (no encoding: a replay of a long history holds thousands); what is left is matched by
-		// signature (the encoded content), as before
-		Map<TransactionRecord, List<TransactionRecord>> byContent = new HashMap<>();
-		for (TransactionRecord x : stored)
-		{
-			byContent.computeIfAbsent(content(x), k -> new ArrayList<>()).add(x);
-		}
-		List<Tx> mine = new ArrayList<>(state.active.values());
-		state.active.clear();
-		List<Tx> rest = new ArrayList<>();
-		for (Tx t : mine)
-		{
-			List<TransactionRecord> same = byContent.get(content(t.toRecord()));
-			if (same != null && !same.isEmpty())
-			{
-				adopt(t, same.remove(0));
-				r.adopted++;
-			}
-			else
-			{
-				rest.add(t);
-			}
-		}
-		Map<TransactionRecord, List<TransactionRecord>> bySig = new HashMap<>();
-		for (List<TransactionRecord> left : byContent.values())
-		{
-			for (TransactionRecord x : left)
-			{
-				bySig.computeIfAbsent(signature(x), k -> new ArrayList<>()).add(x);
-			}
-		}
-		for (Tx t : rest)
-		{
-			List<TransactionRecord> same = bySig.get(signature(t));
-			if (same != null && !same.isEmpty())
-			{
-				adopt(t, same.remove(0));
-				r.adopted++;
-			}
-			else
-			{
-				r.missing.add(t.toRecord());
-			}
-		}
-		for (Tx t : mine)
-		{
-			state.active.put(t.id, t);
-		}
-		for (List<TransactionRecord> left : bySig.values())
-		{
-			for (TransactionRecord x : left)
-			{
-				r.orphanIds.add(x.getId());
-			}
-		}
-		return r;
-	}
-
-	private static void adopt(Tx t, TransactionRecord x)
-	{
-		t.id = x.getId();
-		t.createdAt = x.getCreatedAt();
-		t.provenance = x.getProvenance();
-		t.note = x.getNote();
-		t.supersedes = x.getSupersedes();
-		t.extra = x.getExtra();
-	}
-
-	/** What {@link #signature} encodes, as a record: equal records have equal signatures. */
-	private static TransactionRecord content(TransactionRecord x)
-	{
-		return x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null).extra(null).build();
-	}
-
-	/**
-	 * The content key two transactions share exactly when their encoded lines are equal once the identity and
-	 * bookkeeping fields are cleared (what used to be compared as JSON strings, without encoding). With {@code extra}
-	 * cleared, the codec writes every other field injectively (RecordCodecCompletenessTest checks it drops none), except
-	 * a null state or pool, which it writes like closed or flip: those are normalized here.
-	 */
+	/** The content key of a transaction ({@link Reconciler#signature}). */
 	static TransactionRecord signature(TransactionRecord x)
 	{
-		return x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null).extra(null)
-			.state(x.getState() == null ? TxState.CLOSED : x.getState())
-			.pool(x.getPool() == null ? Pool.FLIP : x.getPool())
-			.build();
+		return Reconciler.signature(x);
 	}
 
 	// ------------------------------------------------------------------ derived state out
