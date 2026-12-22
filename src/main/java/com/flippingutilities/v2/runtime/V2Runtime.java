@@ -204,6 +204,11 @@ public final class V2Runtime implements AutoCloseable
 	/** Offers parked while sync v2 settles their account in slices (replayed by {@link LedgerEngine#onSettled}). Ledger thread. */
 	private final Map<String, List<Object[]>> held = new HashMap<>();
 	/**
+	 * The live tracker's state of accounts not open here yet (their upgrade runs) or whose player had no lease when it
+	 * stopped: given to the account's player when it starts ({@link #saveSession}). Ledger thread.
+	 */
+	private final Map<String, com.flippingutilities.v2.live.SessionState> unsavedSessions = new HashMap<>();
+	/**
 	 * Accounts converting or rebuilt now (written by the migration and ledger threads, read by the ledger thread): their
 	 * offers wait in {@link #pre}.
 	 */
@@ -1839,6 +1844,11 @@ public final class V2Runtime implements AutoCloseable
 			return; // a newer build wrote it: its offers wait in .pending for that build
 		}
 		a.play(clientId, at);
+		com.flippingutilities.v2.live.SessionState unsaved = unsavedSessions.remove(a.hash);
+		if (unsaved != null && a.player != null && a.player.live == null)
+		{
+			a.player.live = unsaved;
+		}
 		adoptWaiting(a);
 		tryLeasePlayer(a);
 	}
@@ -1896,6 +1906,10 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException | RuntimeException e)
 		{
 			writeFailed(a, "logout save", e, true);
+		}
+		if (p.live != null)
+		{
+			unsavedSessions.put(a.hash, p.live); // no lease, or the write failed: the next login here writes it
 		}
 		consumeInbox(a);
 		notice(a);
@@ -2857,6 +2871,82 @@ public final class V2Runtime implements AutoCloseable
 		{
 			log.warn("{} of account {} couldn't be saved while stopping", what, hash, e);
 		}
+	}
+
+	/**
+	 * The live tracker's state of an account ({@code session.json}: slots, limit windows, session), with the upgrade's
+	 * v1 seed applied once. While the account isn't open here (its upgrade runs) it comes unseeded: ask
+	 * {@link #liveSeed} again later. Never fails: an unreadable file gives what could be read (logged).
+	 */
+	public CompletableFuture<com.flippingutilities.v2.live.SessionState> loadSession(String hash)
+	{
+		return engine.submit(() ->
+		{
+			com.flippingutilities.v2.live.SessionState unsaved = unsavedSessions.get(hash);
+			AccountRuntime a = hash == null ? null : accounts.get(hash);
+			if (a == null || converting.contains(hash))
+			{
+				return unsaved != null ? unsaved : com.flippingutilities.v2.live.SessionState.EMPTY;
+			}
+			if (unsaved != null)
+			{
+				return unsaved.isSeeded() ? unsaved : unsaved.seededFrom(a.liveSeed());
+			}
+			return a.liveSession();
+		}).exceptionally(e ->
+		{
+			log.warn("couldn't read the live session of {}", hash, e);
+			return com.flippingutilities.v2.live.SessionState.EMPTY;
+		});
+	}
+
+	/**
+	 * The v1 limits and session an upgrade wrote for the account: null while the account isn't open here yet (ask
+	 * again after the next change), {@code SessionState.EMPTY} when it has none.
+	 */
+	public CompletableFuture<com.flippingutilities.v2.live.SessionState> liveSeed(String hash)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = hash == null ? null : accounts.get(hash);
+			if (a == null || converting.contains(hash))
+			{
+				return null;
+			}
+			com.flippingutilities.v2.live.SessionState seed = a.liveSeed();
+			return seed == null ? com.flippingutilities.v2.live.SessionState.EMPTY : seed;
+		});
+	}
+
+	/**
+	 * Saves the live tracker's state into the account's {@code session.json} (player-owned: written under the player
+	 * lease, tmp + rename). Ledger thread; while the account isn't open or its player has no lease the state waits in
+	 * memory and is written when the lease comes, or with the logout time.
+	 */
+	public void saveSession(String hash, com.flippingutilities.v2.live.SessionState state)
+	{
+		if (hash == null || state == null)
+		{
+			return;
+		}
+		engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null || a.player == null || converting.contains(hash))
+			{
+				unsavedSessions.put(hash, state);
+				return null;
+			}
+			unsavedSessions.remove(hash);
+			a.player.saveLive(state);
+			return null;
+		}).whenComplete((v, e) ->
+		{
+			if (e != null)
+			{
+				log.debug("account {}: session.json not written (kept for the next save)", hash, e);
+			}
+		});
 	}
 
 	/**
@@ -4559,7 +4649,10 @@ public final class V2Runtime implements AutoCloseable
 		return a;
 	}
 
-	/** The hash of an upgraded account known under this 1.x display name, or null (on 1.x, unknown). */
+	/**
+	 * The hash of an upgraded account known under this 1.x display name, or null (on 1.x, unknown). Given an upgraded
+	 * account's hash (the live snapshot's key), returns it.
+	 */
 	public String upgradedHashOf(String displayName)
 	{
 		if (displayName == null)
@@ -4568,7 +4661,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (MigrationStatus s : statuses.values())
 		{
-			if (s.isUpgraded() && s.getAccountHash() != null && displayName.equalsIgnoreCase(s.getDisplayName()))
+			if (s.isUpgraded() && s.getAccountHash() != null && (displayName.equalsIgnoreCase(s.getDisplayName())
+				|| displayName.equals(s.getAccountHash())))
 			{
 				return s.getAccountHash();
 			}

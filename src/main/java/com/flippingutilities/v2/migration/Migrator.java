@@ -89,6 +89,8 @@ public final class Migrator
 		/** What the header showed for the last 90 and 30 days at {@link #computedAt}. */
 		long last90;
 		long last30;
+		/** The v1 file's running limit windows and session, for the live tracker ({@link LiveSeed}). */
+		com.flippingutilities.v2.live.SessionState liveSeed;
 	}
 
 	public static final long DAY_MS = 86_400_000L;
@@ -101,7 +103,7 @@ public final class Migrator
 		AccountData data = V1Baseline.load(f, gson);
 		long now = profile.options().now();
 		return new Baseline(V1Baseline.compute(data), sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
-			V1Baseline.periodTotal(data, now - 30 * DAY_MS));
+			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data, now));
 	}
 
 	/**
@@ -214,6 +216,10 @@ public final class Migrator
 		m.addProperty(ORDERS, b.getOrders());
 		m.addProperty(AUTO, auto);
 		m.addProperty(PENDING, true);
+		if (baseline.getLiveSeed() != null)
+		{
+			store.state().json().add(LiveSeed.SECTION, baseline.getLiveSeed().toJson());
+		}
 		MigrationBuild.Summary s = build.summary();
 		JsonObject bj = new JsonObject();
 		bj.addProperty("legacyFlips", s.legacyFlips);

@@ -2,6 +2,8 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.live.SessionState;
+import com.flippingutilities.v2.migration.LiveSeed;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
@@ -40,7 +42,8 @@ import net.runelite.client.util.Filepath;
  * the frozen v1 file ({@link V1Sync}), journaling the account's inbox, sealing. The store writes through the engine
  * ({@link AccountStore.Appender}), so what the v1 re-import journals is matched at once.</li>
  * <li><b>Player side</b>, while the account is logged in here ({@link Player}): the fill coalescer, recording into the
- * account's inbox under the account's player lease, and {@code session.json} (last logout, last seen).</li>
+ * account's inbox under the account's player lease, and {@code session.json} (last logout, last seen, and the live
+ * tracker's slots, limit windows and session: {@link SessionState}).</li>
  * </ul>
  * 2.0 owns every account: no 1.x layer saves its v1 file, and 2.0 only writes it on request ({@link #writeV1Copy}).
  */
@@ -51,7 +54,7 @@ final class AccountRuntime
 	static final String LAST_LOGOUT = "lastLogoutAt";
 	/** Last minute this account was seen logged in (a lower bound for offline fills after a hard exit). */
 	static final String LAST_SEEN = "lastSeenAt";
-	/** Player-owned state of the account (last logout, last seen), beside the writer-owned account.json. */
+	/** Player-owned state of the account (last logout, last seen, the live tracker's), beside the writer-owned account.json. */
 	static final String SESSION_FILE = "session.json";
 	/** Snapshots a client recorded while it waited for the player lease ({@code pending-<client>.json}). */
 	static final String PENDING_PREFIX = "pending-";
@@ -288,6 +291,8 @@ final class AccountRuntime
 		List<SlotSnapshot> loginSlots;
 		long loginSlotsAt;
 		int loginSlotsIndex;
+		/** The live tracker's latest state not written yet (no lease yet, or the last write failed), or null. */
+		SessionState live;
 
 		Player(String clientId, long loginAt)
 		{
@@ -384,6 +389,14 @@ final class AccountRuntime
 				// what didn't make it stays in memory (and in the pending file) for the next try
 				persistQueued();
 				throw e;
+			}
+			try
+			{
+				writeLive(false);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.debug("account {}: session.json not written yet (kept for the next save)", hash, e);
 			}
 			return true;
 		}
@@ -529,6 +542,33 @@ final class AccountRuntime
 			}
 		}
 
+		/**
+		 * The live tracker's state ({@link SessionState}) changed: written into {@code session.json} under the player
+		 * lease, else kept here until the lease comes (written at once then, or with the logout time at {@link #stop}).
+		 */
+		void saveLive(SessionState s) throws IOException
+		{
+			live = s;
+			if (leased)
+			{
+				writeLive(false);
+			}
+		}
+
+		private void writeLive(boolean durable) throws IOException
+		{
+			SessionState s = live;
+			if (s == null)
+			{
+				return;
+			}
+			writeSession(s::writeTo, durable);
+			if (live == s)
+			{
+				live = null;
+			}
+		}
+
 		/** Minute tick while logged in: remembers that the account was watched until now. */
 		void heartbeat(long now) throws IOException
 		{
@@ -566,7 +606,21 @@ final class AccountRuntime
 				{
 					if (!foldOnly)
 					{
-						writeSession(LAST_LOGOUT, now, true);
+						// the tracker's last state and the logout time in one write
+						SessionState s = live;
+						writeSession(j ->
+						{
+							if (s != null)
+							{
+								s.writeTo(j);
+							}
+							j.addProperty(LAST_LOGOUT, now);
+						}, true);
+						live = null;
+					}
+					else
+					{
+						writeLive(false);
 					}
 				}
 				catch (IOException e)
@@ -800,9 +854,32 @@ final class AccountRuntime
 
 	private void writeSession(String key, long value, boolean durable) throws IOException
 	{
+		writeSession(s -> s.addProperty(key, value), durable);
+	}
+
+	/** Read, change, write back (tmp + rename): keys other writers of the file own are kept. Player lease only. */
+	private void writeSession(java.util.function.Consumer<JsonObject> change, boolean durable) throws IOException
+	{
 		JsonObject s = session();
-		s.addProperty(key, value);
+		change.accept(s);
 		store.writePlayerFile(SESSION_FILE, s.toString().getBytes(StandardCharsets.UTF_8), durable);
+	}
+
+	/**
+	 * The live tracker's state as {@code session.json} has it (or as the player holds it, not written yet), with the
+	 * upgrade's seed applied once ({@link #liveSeed}). Ledger thread; reads without the lease (the file is replaced
+	 * whole, never seen half written).
+	 */
+	SessionState liveSession()
+	{
+		SessionState s = player != null && player.live != null ? player.live : SessionState.read(session());
+		return s.isSeeded() ? s : s.seededFrom(liveSeed());
+	}
+
+	/** The v1 file's limits and session the upgrade wrote, or null (no v1 file, or upgraded before seeds). */
+	SessionState liveSeed()
+	{
+		return LiveSeed.read(store.state().json());
 	}
 
 	private long sessionValue(String key)
