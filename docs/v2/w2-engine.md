@@ -41,7 +41,7 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 | `ComponentGraph` | Ties, clusters and components. |
 | `SyncRoles` | Sync v2 writer and follower accounts. |
 | `SnapshotPublisher` | Snapshots, the open-lot cache and the hot window. |
-| `PeriodReports` | `totals`. |
+| `PeriodReports` | `totals`: whole months from the index, cut months from the hot window or one read of the journal. |
 | `Journal` | Journal writes and what was journaled. |
 | `ComponentBuilder` | Component ledgers: gather, replay, repair, reseed, adopt. |
 | `RebuildAnswers` | Choices made during a rebuild (`answerOnRebuild`). |
@@ -148,7 +148,7 @@ The apply of the same decision takes the same time, plus the journal write. W1's
 **W4 / W5 (UI).**
 - Read `LedgerSnapshot` (volatile, O(1)) and listen with `addListener`; listeners run on the ledger thread.
 - `preview(account, choice, items…)` then `apply(...)`. Pass the items the choice concerns: without them, a choice whose refs are no longer in the hot ledger is treated as account-wide, which is slow but correct.
-- `totals(from, to, accounts)` for periods.
+- `totals(from, to, accounts)` for periods; `totals(spans, accounts)` for a period and its chart bars (one read for all).
 - `itemHistory(account, item)` for the item view.
 - Suggestions come from `snapshot().getSuggestions()`. Accepting one is `apply` of its `guess` (with `id`, `madeAt` and `origin` set).
 

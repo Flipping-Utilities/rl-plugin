@@ -96,6 +96,12 @@ The legs stay the source of truth for amounts; `rid` + `cv` only say which recip
   1..16, at least two, no item or dose twice, no item in two groups) is dropped and listed in `getProblems()`; the rest
   stays usable. A file with no valid recipe fails. A downloaded catalog never replaces one with a higher version.
 
+**In memory** the recipes are packed into number arrays (`PackedRecipes`, 0.4 MB with the lookups), and `CatalogReader`
+fills them straight from the file, one recipe at a time. The `CatalogRecipe`s that `RecipeCatalog` hands out are made when
+asked for (the last 64 items' are remembered for the detectors), so compare them with `equals`, and don't keep the whole
+list. A new field on `CatalogRecipe` must be added to both classes; `PackedRecipesTest` compares every recipe and lookup
+with a plain Gson read of the file. The recipe flip screens' 1.x views are made on demand too (`RecipeHandler`).
+
 ## 4. Builder
 
 The catalog is built and published in **[Flipping-Utilities/osrs-datasets](https://github.com/Flipping-Utilities/osrs-datasets)**,

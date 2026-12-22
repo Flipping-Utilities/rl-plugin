@@ -67,6 +67,12 @@ final class V2Integration
 		return runtime;
 	}
 
+	/** An item's 4-hour buy limit, 0 while it isn't known (the live snapshot moves when it is). Any thread. */
+	int buyLimit(int itemId)
+	{
+		return limitSizes.of(itemId);
+	}
+
 	/** Recipes for the engine (catalog in use + the user's own), decisions tagged with recipe id and catalog version. */
 	CatalogRecipes recipes()
 	{

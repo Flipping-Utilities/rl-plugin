@@ -4,6 +4,7 @@ import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.flippingutilities.v2.ledger.IdSource;
 import com.flippingutilities.v2.ledger.InMemoryLedgerStore;
+import com.flippingutilities.v2.ledger.LastPrices;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -276,6 +277,56 @@ public class LedgerLiveProviderTest
 		assertNull(provider.current().getAccountId());
 		assertEquals(0, provider.current().getSession().getFlips());
 		assertEquals("every account's positions stay", 1, provider.current().getPositions().get(HASH).get(AGS).getHeldQty());
+	}
+
+	/**
+	 * The offer chart's lines and dots follow the snapshot: the item asked for (never the one before), a new fill, a new
+	 * average cost, and older trades once their lookup answered.
+	 */
+	@Test
+	public void theChartsLinesFollowTheItemItsFillsAndTheLookup()
+	{
+		trade("b1", AGS, true, 3, 14_650_000L, 1_000);
+		provider.setAccount(HASH, 0, () -> 0L);
+		java.util.function.IntFunction<com.flippingutilities.v2.ingame.ChartLines> chart =
+			com.flippingutilities.v2.ingame.ChartLines.source(provider::current);
+		com.flippingutilities.v2.ingame.ChartLines first = chart.apply(AGS);
+		assertEquals("average cost and break-even", 2, first.getLines().size());
+		assertEquals(1, first.getDots().size());
+		assertTrue("another item: nothing of this one", chart.apply(WHIP).getLines().isEmpty() && chart.apply(WHIP).getDots().isEmpty());
+		assertEquals("and back", first, chart.apply(AGS));
+
+		trade("b2", AGS, true, 3, 14_050_000L, 2_000);
+		provider.ledgerChanged();
+		assertEquals("a new fill", 2, chart.apply(AGS).getDots().size());
+		assertFalse("a new average cost", first.getLines().equals(chart.apply(AGS).getLines()));
+
+		java.util.concurrent.CompletableFuture<LastPrices> old = new java.util.concurrent.CompletableFuture<>();
+		List<Integer> asked = new ArrayList<>();
+		long[] changes = {0};
+		provider.setLastPrices((account, item) ->
+		{
+			assertEquals(HASH, account);
+			asked.add(item);
+			return asked.size() == 1 ? old : java.util.concurrent.CompletableFuture.completedFuture(LastPrices.NONE);
+		}, () -> changes[0]);
+		provider.want(WHIP);
+		provider.want(WHIP);
+		assertEquals("asked once", Collections.singletonList(WHIP), asked);
+		assertTrue(chart.apply(WHIP).getDots().isEmpty());
+		TradeRecord sold = TradeRecord.builder().id("w").account(HASH).itemId(WHIP).buy(false).totalQty(1).filledQty(1)
+			.spent(1_500_000).state(TradeState.COMPLETE).createdAt(1_000).updatedAt(2_000).source("plugin").build();
+		old.complete(new LastPrices(null, sold, null, null, Collections.singletonList(sold)));
+		assertEquals("shown when the lookup answers", 1, chart.apply(WHIP).getDots().size());
+		assertEquals(Long.valueOf(1_500_000), provider.current().position(WHIP).getLastSellPrice());
+		assertEquals("the other item is untouched", 2, chart.apply(AGS).getDots().size());
+
+		// that old trade was edited: what was looked up goes, and is asked again
+		changes[0]++;
+		provider.ledgerChanged();
+		assertTrue(chart.apply(WHIP).getDots().isEmpty());
+		provider.want(WHIP);
+		assertEquals(2, asked.size());
 	}
 
 	@Test

@@ -1,21 +1,25 @@
 package com.flippingutilities.v2.recipes;
 
 import com.google.gson.Gson;
-import com.google.gson.JsonParseException;
 
+import java.io.Reader;
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * One immutable, versioned recipe catalog (catalog.json, see docs/v2/recipes.md) with its lookups. The compiled-in copy
  * is the default; {@link RecipeCatalogService} may swap in a newer remote copy.
+ *
+ * <p>The recipes are kept packed ({@link PackedRecipes}): the {@link CatalogRecipe}s handed out are made on demand, so
+ * compare them with {@code equals}, not {@code ==}.
  */
 public final class RecipeCatalog
 {
@@ -31,49 +35,41 @@ public final class RecipeCatalog
 	private final int version;
 	private final String builtAt;
 	private final String hash;
-	private final List<CatalogRecipe> recipes;
+	private final PackedRecipes recipes;
 	private final List<PotionDoses> potions;
 	private final Map<String, String> aliases;
 
-	private final Map<String, CatalogRecipe> byId = new LinkedHashMap<>();
-	private final Map<Integer, List<CatalogRecipe>> producers = new HashMap<>();
-	private final Map<Integer, List<CatalogRecipe>> consumers = new HashMap<>();
-	private final Map<String, CatalogRecipe> byLegacyKey = new HashMap<>();
 	private final Map<Integer, PotionDoses> potionOf = new HashMap<>();
-	private List<String> problems = Collections.emptyList();
+	private final List<String> problems;
+	/** The detectors ask for the same items many times in a row. */
+	private final AtomicReferenceArray<Recent> producers = new AtomicReferenceArray<>(RECENT);
+	private final AtomicReferenceArray<Recent> consumers = new AtomicReferenceArray<>(RECENT);
+	private static final int RECENT = 64;
 
-	private RecipeCatalog(File f)
+	/** The recipes last made for an item (one item per slot). */
+	private static final class Recent
 	{
-		this.format = f.format;
-		this.game = f.game;
-		this.version = f.version;
-		this.builtAt = f.builtAt;
-		this.hash = f.hash;
-		this.recipes = Collections.unmodifiableList(f.recipes == null ? new ArrayList<>() : new ArrayList<>(f.recipes));
-		this.potions = Collections.unmodifiableList(f.potions == null ? new ArrayList<>() : new ArrayList<>(f.potions));
-		this.aliases = Collections.unmodifiableMap(f.aliases == null ? new HashMap<>() : new HashMap<>(f.aliases));
-		for (CatalogRecipe r : recipes)
+		final int itemId;
+		final List<CatalogRecipe> recipes;
+
+		Recent(int itemId, List<CatalogRecipe> recipes)
 		{
-			byId.put(r.getId(), r);
-			for (RecipeComponent c : r.getOutputs())
-			{
-				if (!c.isByproduct() && !c.isCoins())
-				{
-					producers.computeIfAbsent(c.getItemId(), k -> new ArrayList<>()).add(r);
-				}
-			}
-			for (RecipeComponent c : r.getInputs())
-			{
-				if (!c.isCoins())
-				{
-					consumers.computeIfAbsent(c.getItemId(), k -> new ArrayList<>()).add(r);
-				}
-			}
-			for (String k : r.getLegacy())
-			{
-				byLegacyKey.putIfAbsent(k, r);
-			}
+			this.itemId = itemId;
+			this.recipes = recipes;
 		}
+	}
+
+	private RecipeCatalog(CatalogReader f, List<PotionDoses> potions)
+	{
+		this.format = f == null ? 0 : f.format;
+		this.game = f == null ? null : f.game;
+		this.version = f == null ? 0 : f.version;
+		this.builtAt = f == null ? null : f.builtAt;
+		this.hash = f == null ? null : f.hash;
+		this.recipes = f == null ? new PackedRecipes.Builder().build() : f.recipes;
+		this.potions = Collections.unmodifiableList(potions);
+		this.aliases = f == null || f.aliases == null ? Collections.emptyMap() : Collections.unmodifiableMap(new HashMap<>(f.aliases));
+		this.problems = f == null ? Collections.emptyList() : Collections.unmodifiableList(f.problems);
 		for (PotionDoses p : potions)
 		{
 			for (PotionDoses.Dose d : p.getDoses())
@@ -86,21 +82,19 @@ public final class RecipeCatalog
 	/** No recipes: what the plugin runs with when the compiled-in catalog can't be loaded (recipes are off). */
 	public static RecipeCatalog empty()
 	{
-		return new RecipeCatalog(new File());
+		return new RecipeCatalog(null, Collections.emptyList());
 	}
 
 	/** Parses and validates; throws {@link CatalogException} when the catalog must not be used. */
 	public static RecipeCatalog parse(Gson gson, String json) throws CatalogException
 	{
-		File f;
-		try
-		{
-			f = gson.fromJson(json, File.class);
-		}
-		catch (JsonParseException | IllegalStateException | NumberFormatException e)
-		{
-			throw new CatalogException("not a recipe catalog: " + e.getMessage());
-		}
+		return parse(gson, new StringReader(json));
+	}
+
+	/** {@link #parse(Gson, String)} without holding the whole text. A failing reader is a {@link CatalogException} too. */
+	public static RecipeCatalog parse(Gson gson, Reader json) throws CatalogException
+	{
+		CatalogReader f = CatalogReader.read(gson, json);
 		if (f == null)
 		{
 			throw new CatalogException("empty catalog");
@@ -117,44 +111,16 @@ public final class RecipeCatalog
 		{
 			throw new CatalogException("catalog without a version");
 		}
-		if (f.recipes == null || f.recipes.isEmpty())
+		if (f.listed == 0)
 		{
 			throw new CatalogException("catalog without recipes");
 		}
 		// one bad entry is dropped on its own; the rest of the catalog stays usable (review M23)
-		List<String> problems = new ArrayList<>();
-		Set<String> ids = new HashSet<>();
-		List<CatalogRecipe> valid = new ArrayList<>();
-		for (CatalogRecipe r : f.recipes)
+		if (f.recipes == null)
 		{
-			if (r == null)
-			{
-				problems.add("null recipe");
-				continue;
-			}
-			List<String> p = r.problems();
-			if (p.isEmpty() && !ids.add(r.getId()))
-			{
-				p = Collections.singletonList("duplicate id " + r.getId());
-			}
-			if (p.isEmpty())
-			{
-				valid.add(r);
-			}
-			else
-			{
-				problems.add(p.get(0));
-			}
+			throw new CatalogException("no valid recipe, first problem: " + f.problems.get(0));
 		}
-		if (valid.isEmpty())
-		{
-			throw new CatalogException("no valid recipe" + (problems.isEmpty() ? "" : ", first problem: " + problems.get(0)));
-		}
-		f.recipes = valid;
-		f.potions = validPotions(f.potions, problems);
-		RecipeCatalog c = new RecipeCatalog(f);
-		c.problems = Collections.unmodifiableList(problems);
-		return c;
+		return new RecipeCatalog(f, validPotions(f.potions, f.problems));
 	}
 
 	/**
@@ -226,6 +192,7 @@ public final class RecipeCatalog
 		return hash;
 	}
 
+	/** Every recipe, in catalog order; each is made when read, so go through it once instead of keeping it. */
 	public List<CatalogRecipe> getRecipes()
 	{
 		return recipes;
@@ -247,7 +214,7 @@ public final class RecipeCatalog
 		String cur = id;
 		for (int hop = 0; hop <= MAX_ALIAS_HOPS && cur != null; hop++)
 		{
-			CatalogRecipe r = byId.get(cur);
+			CatalogRecipe r = recipes.byId(cur);
 			if (r != null)
 			{
 				return Optional.of(r);
@@ -264,19 +231,49 @@ public final class RecipeCatalog
 	/** The recipe that replaced this v1 recipe key ("id:qty,...|id:qty"), if the catalog changed it. */
 	public Optional<CatalogRecipe> byLegacyKey(String v1Key)
 	{
-		return Optional.ofNullable(byLegacyKey.get(v1Key));
+		return Optional.ofNullable(recipes.byLegacyKey(v1Key));
 	}
 
 	/** Recipes with this item as a main output. */
 	public List<CatalogRecipe> producersOf(int itemId)
 	{
-		return Collections.unmodifiableList(producers.getOrDefault(itemId, Collections.emptyList()));
+		return recent(producers, itemId, PackedRecipes.Role.PRODUCT);
 	}
 
 	/** Recipes with this item as an input. */
 	public List<CatalogRecipe> consumersOf(int itemId)
 	{
-		return Collections.unmodifiableList(consumers.getOrDefault(itemId, Collections.emptyList()));
+		return recent(consumers, itemId, PackedRecipes.Role.INGREDIENT);
+	}
+
+	private List<CatalogRecipe> recent(AtomicReferenceArray<Recent> cache, int itemId, PackedRecipes.Role role)
+	{
+		int slot = itemId & RECENT - 1;
+		Recent r = cache.get(slot);
+		if (r == null || r.itemId != itemId)
+		{
+			r = new Recent(itemId, Collections.unmodifiableList(recipes.with(itemId, role)));
+			cache.set(slot, r);
+		}
+		return r.recipes;
+	}
+
+	/** Whether {@link #producersOf} has a recipe, without making it. */
+	public boolean isProduct(int itemId)
+	{
+		return recipes.has(itemId, PackedRecipes.Role.PRODUCT);
+	}
+
+	/** Whether {@link #consumersOf} has a recipe, without making it. */
+	public boolean isIngredient(int itemId)
+	{
+		return recipes.has(itemId, PackedRecipes.Role.INGREDIENT);
+	}
+
+	/** Recipes with this item anywhere, coins and by-products too, in catalog order. */
+	public List<CatalogRecipe> recipesWith(int itemId)
+	{
+		return recipes.with(itemId, PackedRecipes.Role.ANY);
 	}
 
 	public Optional<PotionDoses> potionOf(int itemId)
@@ -299,9 +296,9 @@ public final class RecipeCatalog
 	public Map<String, Integer> familyCounts()
 	{
 		Map<String, Integer> m = new java.util.TreeMap<>();
-		for (CatalogRecipe r : recipes)
+		for (int r = 0; r < recipes.size(); r++)
 		{
-			m.merge(r.getFamily(), 1, Integer::sum);
+			m.merge(recipes.family(r), 1, Integer::sum);
 		}
 		return m;
 	}
@@ -310,19 +307,6 @@ public final class RecipeCatalog
 	public String toString()
 	{
 		return "RecipeCatalog v" + version + " (" + recipes.size() + " recipes, " + hash + ")";
-	}
-
-	/** The JSON file layout. */
-	static final class File
-	{
-		int format;
-		String game;
-		int version;
-		String builtAt;
-		String hash;
-		Map<String, String> aliases;
-		List<PotionDoses> potions;
-		List<CatalogRecipe> recipes;
 	}
 
 	public static final class CatalogException extends Exception

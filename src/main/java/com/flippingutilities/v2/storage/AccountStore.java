@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage;
 
+import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.google.gson.JsonElement;
 import java.io.IOException;
@@ -530,17 +531,11 @@ public final class AccountStore implements AutoCloseable
 	/**
 	 * The transaction and void lines (and lines of other kinds than trades, fills and movements) of the months
 	 * {@code [from, to]}, skipping sealed months without late lines whose index shows they can't change the totals of
-	 * transactions closed before {@code closedBeforeMs} (see {@link MonthIndex#maySettleBefore}).
+	 * transactions closed in any of the spans (see {@link MonthIndex#maySettle}).
 	 */
-	public void loadSettling(YearMonth from, YearMonth to, long closedBeforeMs, Sink sink) throws IOException
+	public void loadSettling(YearMonth from, YearMonth to, List<TimeSpan> closedIn, Sink sink) throws IOException
 	{
-		loadSettling(from, to, Long.MIN_VALUE, closedBeforeMs, sink);
-	}
-
-	/** {@link #loadSettling(YearMonth, YearMonth, long, Sink)} for transactions closed in {@code [closedFromMs, closedBeforeMs)}. */
-	public void loadSettling(YearMonth from, YearMonth to, long closedFromMs, long closedBeforeMs, Sink sink) throws IOException
-	{
-		reader.loadSettling(from, to, closedFromMs, closedBeforeMs, sink);
+		reader.loadSettling(from, to, closedIn, sink);
 	}
 
 	/** The whole journal, in order. */

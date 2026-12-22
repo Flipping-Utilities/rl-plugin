@@ -184,7 +184,8 @@ public final class RecordCodec
 					return new UnknownRecord(k, o.toString());
 			}
 		}
-		catch (ClassCastException | IllegalStateException | NumberFormatException | UnsupportedOperationException ex)
+		catch (ClassCastException | IllegalStateException | NumberFormatException | UnsupportedOperationException
+			| ArithmeticException | IndexOutOfBoundsException ex)
 		{
 			throw new RecordFormatException("bad '" + k + "' record: " + ex.getMessage(), ex);
 		}

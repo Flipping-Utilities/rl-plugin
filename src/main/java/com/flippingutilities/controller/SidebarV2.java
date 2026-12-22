@@ -279,6 +279,12 @@ final class SidebarV2
 		}
 
 		@Override
+		public int buyLimit(int itemId)
+		{
+			return plugin.v2().buyLimit(itemId);
+		}
+
+		@Override
 		public java.util.Set<Integer> starred(java.util.Set<String> accounts)
 		{
 			return stars.starred(accounts);

@@ -227,7 +227,9 @@ public class AccountStoreTest
 			assertFalse("February holds no January transaction", feb.maySettleBefore(Months.startMs(YearMonth.of(2026, 2))));
 			assertTrue(feb.maySettleBefore(Months.endMs(YearMonth.of(2026, 2))));
 			List<JournalEntry> jan = new ArrayList<>();
-			s.loadSettling(YearMonth.of(2026, 1), YearMonth.of(2026, 3), Months.startMs(YearMonth.of(2026, 2)), jan::add);
+			s.loadSettling(YearMonth.of(2026, 1), YearMonth.of(2026, 3),
+				java.util.Collections.singletonList(new com.flippingutilities.v2.ledger.TimeSpan(0, Months.startMs(YearMonth.of(2026, 2)))),
+				jan::add);
 			assertEquals("January's transaction (trades and fills aren't decoded)", 1, jan.size());
 			assertTrue(jan.get(0).getRecord() instanceof TransactionRecord);
 			assertEquals(YearMonth.of(2026, 1), jan.get(0).getMonth());

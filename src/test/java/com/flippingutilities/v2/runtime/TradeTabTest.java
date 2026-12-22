@@ -123,6 +123,12 @@ public class TradeTabTest extends MultiClientFixture
 		}
 
 		@Override
+		public int buyLimit(int itemId)
+		{
+			return itemId == OLD ? 0 : 70;
+		}
+
+		@Override
 		public Long hiddenBefore(String accountId)
 		{
 			return null;
@@ -329,6 +335,8 @@ public class TradeTabTest extends MultiClientFixture
 		trade(again, "whip-b", WHIP, true, 1, 1_000);
 		Surfaces s = new Surfaces(again);
 		assertEquals("after what traded since", WHIP, s.trade(SCOPE).getWatchlist().get(0).getItemId());
+		assertEquals("nothing of it bought lately: its limit still shows", Integer.valueOf(70), s.row(SCOPE, WHIP).getLimit());
+		assertNull("not known", s.row(SCOPE, OLD).getLimit());
 		WatchRow old = s.row(SCOPE, OLD);
 		assertNotNull("listed", old);
 		assertEquals(Long.valueOf(soldAt), old.getLastFlipAt());
