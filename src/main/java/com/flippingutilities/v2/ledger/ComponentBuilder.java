@@ -1,5 +1,9 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.ledger.ComponentBuilder.Comp;
+import com.flippingutilities.v2.ledger.ComponentBuilder.Gathered;
+import com.flippingutilities.v2.ledger.ComponentBuilder.JournalLine;
+import com.flippingutilities.v2.ledger.ComponentBuilder.State;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.GroupRecord;
@@ -7,6 +11,7 @@ import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -580,6 +585,19 @@ final class ComponentBuilder
 			if (delta != 0)
 			{
 				state.hot.seedMerchProgress(e.getKey(), merchBefore.getOrDefault(e.getKey(), 0L) + delta);
+			}
+		}
+	}
+
+	/** A command's choices, once journaled, in the hot ledger's record of choices. */
+	void restoreChoices(List<? extends LedgerRecord> rs)
+	{
+		for (LedgerRecord x : rs)
+		{
+			if (x instanceof DecisionRecord || x instanceof PolicyRecord || x instanceof TradeRecord
+				|| (x instanceof MovementRecord && ((MovementRecord) x).getOrigin() != Origin.ENGINE))
+			{
+				state.hot.restoreChoice(x);
 			}
 		}
 	}
