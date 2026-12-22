@@ -337,7 +337,7 @@ public final class PassCache
 	}
 
 	/**
-	 * An engine check of a sure guess (the service's cached check: see {@code UnresolvedService.Checked}), kept so a start
+	 * An engine check of a sure guess (the service's cached check: see {@code GuessVerifier.Checked}), kept so a start
 	 * doesn't preview the live guesses again: valid while its guess has the same estimate and unpaired units and every
 	 * account+item of {@code deps} has the ledger signature it had.
 	 */
@@ -369,7 +369,7 @@ public final class PassCache
 		final long global;
 		final Tail tail;
 		final Map<Integer, Entry> entries;
-		/** Broken-order removal previews by check id (by {@code UnresolvedService.removalId}, in the file of their account). */
+		/** Broken-order removal previews by check id (by {@code GuessVerifier.removalId}, in the file of their account). */
 		final Map<String, Removal> removals;
 		/** Engine checks of sure guesses by check id (in the file of their suggestion's account). */
 		final Map<String, Check> checks;

@@ -42,7 +42,7 @@ public class RobustnessTest
 	@After
 	public void clearHook()
 	{
-		AccountStore.sealStepHook = null;
+		Sealer.sealStepHook = null;
 	}
 
 	static final class SimulatedCrash extends RuntimeException
@@ -126,7 +126,7 @@ public class RobustnessTest
 					T0 + 6 * DAY, null)));
 			}
 			expected = raw(s, JAN);
-			AccountStore.sealStepHook = st ->
+			Sealer.sealStepHook = st ->
 			{
 				if (st.equals(step))
 				{
@@ -142,7 +142,7 @@ public class RobustnessTest
 			{
 				// the process "dies" here
 			}
-			AccountStore.sealStepHook = null;
+			Sealer.sealStepHook = null;
 		}
 		String what = step + (reseal ? " (re-seal)" : "");
 		// a reader that doesn't take the lease (no housekeeping) already sees every line exactly once

@@ -15,7 +15,7 @@ import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.unresolved.PassCache;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
 import com.flippingutilities.v2.unresolved.UnresolvedService;
-import com.flippingutilities.v2.unresolved.UnresolvedSidebar;
+import com.flippingutilities.v2.ui.unresolved.UnresolvedSidebar;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.IntFunction;

@@ -105,7 +105,7 @@ public class ConcurrentFilesTest
 		{
 			Files.write(p, "x".getBytes(StandardCharsets.UTF_8));
 		}
-		Files.setLastModifiedTime(crashed, FileTime.fromMillis(System.currentTimeMillis() - AccountStore.STALE_PLAYER_TMP_MS - 60_000));
+		Files.setLastModifiedTime(crashed, FileTime.fromMillis(System.currentTimeMillis() - Housekeeping.STALE_PLAYER_TMP_MS - 60_000));
 		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
 		{
 			assertTrue(s.tryAcquireLease());

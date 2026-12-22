@@ -97,9 +97,9 @@ public class CompactStubsTest
 		assertEquals(where + ": invariants", Collections.emptyList(), objects.checkInvariants());
 		assertEquals(where + ": open lots", describe(objects.openLots()), describe(compact.openLots()));
 		List<Ledger.OpenUnits> flat = new ArrayList<>();
-		List<Ledger.StubLots> lazy = new ArrayList<>();
+		List<StubLots> lazy = new ArrayList<>();
 		compact.openLotsForSnapshot(null, flat, lazy);
-		for (Ledger.StubLots s : lazy)
+		for (StubLots s : lazy)
 		{
 			List<Ledger.OpenUnits> sorted = new ArrayList<>(s);
 			sorted.sort(java.util.Comparator.comparingLong((Ledger.OpenUnits u) -> u.orderTime).thenComparing(u -> u.ref)

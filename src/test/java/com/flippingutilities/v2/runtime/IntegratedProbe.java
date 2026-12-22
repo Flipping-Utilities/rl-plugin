@@ -19,7 +19,7 @@ import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.unresolved.PassCache;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
 import com.flippingutilities.v2.unresolved.UnresolvedService;
-import com.flippingutilities.v2.unresolved.UnresolvedSidebar;
+import com.flippingutilities.v2.ui.unresolved.UnresolvedSidebar;
 import com.google.gson.Gson;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;

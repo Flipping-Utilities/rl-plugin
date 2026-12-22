@@ -7,14 +7,49 @@ made by W2 are in its §20). Equivalence with fifo_v2 is in [w2-equivalence.md](
 
 | class | role |
 |---|---|
-| `Ledger` | The matching engine on one set of books: reservations, then causal FIFO, the time-range rule, per-fill tax (`Tax`), pools, reverse flips (swap and undo), open shorts, recipe trees, produced, consumed and writeoff, groups, transfers, decisions and rules, pins, late data, legacy results. It is single-threaded and deterministic. `apply(account, line, arrivedAt)` returns the lines to journal. |
-| `LedgerEngine` | The facade. One ledger thread is the single writer. It handles the hot ledger, component ledgers, derived state, previews and reports, and publishes an immutable `LedgerSnapshot` after every command. |
+| `Ledger` | The matching engine on one set of books: reservations, then causal FIFO, the time-range rule, per-fill tax (`Tax`), pools, reverse flips (swap and undo), open shorts, recipe trees, produced, consumed and writeoff, groups, transfers, decisions and rules, pins, late data, legacy results. It is single-threaded and deterministic. `apply(account, line, arrivedAt)` returns the lines to journal. The class is a facade over its parts (below). |
+| `LedgerEngine` | The facade. One ledger thread is the single writer. It handles the hot ledger, component ledgers, derived state, previews and reports, and publishes an immutable `LedgerSnapshot` after every command. The class holds the public API and the ledger thread; the work is done by its parts (below). |
 | `LedgerStore` | The persistence interface W1 implements: journals per account, per-item loads, derived state. `InMemoryLedgerStore` is for tests. `FileTestStore` (test code) is the disk stand-in used for the memory budgets. |
 | `LedgerSnapshot` / `LedgerPosition` | Positions per account and item: held qty by pool, cost, avg cost, heldSince, break-even after tax, value now, profit if sold, last sale, open lots. Also holdings by pool, session sales and totals, unresolved totals, suggestions, and the hot window's transactions. |
 | `Preview` | What a choice does: added and removed transactions, profit delta, unresolved delta, lot deltas, and timings. |
 | `PeriodTotals` | Totals of `[from, to)` from saved transactions only. Whole months come from the index, partial months from the transactions themselves. |
 | `RecipeCatalog` | The W8 seam: a recipe template becomes a `recipe` decision tree. |
 | `IdSource`, `PriceSource` | Transaction ids (random UUIDs in production) and the unit value used by produced items in `market` mode and by "value now". |
+
+The parts of `Ledger` and `LedgerEngine` are package-private classes, one concern each. They are owned by the ledger thread and get what they use through their constructors. `LedgerState` and `EngineState` hold the state they share.
+
+| `Ledger` part | role |
+|---|---|
+| `LedgerState` | Shared state: books, sources, transactions, decisions, policies, undo, stats. |
+| `LotIndex` | Open lots per book and pool. |
+| `DecisionIndex` | Effective decisions per source and target, rebuilt lazily after a change. |
+| `Policies` | Pools, rules and trade flags for a source. |
+| `Sources` | Source lookup, seeding, and compact stub books (`StubLots`) with their hydration. |
+| `Reconciler` | Content keys of transactions and stored-id adoption. |
+| `Transactions` | Transaction lifecycle: create, finish, activate, supersede, commit. |
+| `LegacyFreeze` | Frozen v1 results and the lots they claim. |
+| `Matcher`, `RecipeMatcher` | Matching at the frontier: causal FIFO, open shorts, recipe trees. |
+| `Rematcher` | Recalculation: release, restore lots, reserve, replay, regroup. |
+| `Choices` | Decisions and policies: validation, scope and change. |
+| `Facts` | Fills, trades and movements. |
+| `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode) and its undo snapshot. |
+
+| `LedgerEngine` part | role |
+|---|---|
+| `EngineState` | Shared state: store, options, ledger thread, hot ledger, index, choices, hot window, settle state. |
+| `ItemTags` | Items a record concerns (static). |
+| `ComponentGraph` | Ties, clusters and components. |
+| `SyncRoles` | Sync v2 writer and follower accounts. |
+| `SnapshotPublisher` | Snapshots, the open-lot cache and the hot window. |
+| `PeriodReports` | `totals`. |
+| `Journal` | Journal writes and what was journaled. |
+| `ComponentBuilder` | Component ledgers: gather, replay, repair, reseed, adopt. |
+| `RebuildAnswers` | Choices made during a rebuild (`answerOnRebuild`). |
+| `Rebuilds` | Whole-cluster rebuilds and the journal scan. |
+| `RemoteSettler` | The sliced settle of pulled lines (`settleRemote`). |
+| `EngineCommands` | Appends and component-path commands. |
+| `PreparedGroups` | The ledger-thread and replay halves of `prepare` / `commit` (W4 bulk answers). |
+| `EngineLoader` | Open, flush and follow. |
 
 ### How a command runs
 
