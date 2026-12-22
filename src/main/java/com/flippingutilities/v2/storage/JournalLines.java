@@ -110,8 +110,15 @@ public final class JournalLines
 	 * @param fallbackArrival used when the line has no {@code @a} and the record has no own time (unknown kinds)
 	 * @throws RecordFormatException when the line isn't a valid record
 	 */
-	@SuppressWarnings("deprecation")
 	public static Decoded decode(String line, long fallbackArrival)
+	{
+		Decoded fast = FastLines.decode(line);
+		return fast != null ? fast : decodeGeneral(line, fallbackArrival);
+	}
+
+	/** {@link #decode} through a JSON tree: reads every line, and alone the unusual ones ({@link FastLines}). */
+	@SuppressWarnings("deprecation")
+	static Decoded decodeGeneral(String line, long fallbackArrival)
 	{
 		JsonElement e;
 		try

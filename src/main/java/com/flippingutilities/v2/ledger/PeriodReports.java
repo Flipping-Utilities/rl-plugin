@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.ledger;
 
-import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
@@ -17,11 +16,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 
 /**
- * {@link LedgerEngine#totals}: totals of {@code [from, to)} from saved transactions only. Whole months come from the
- * index, partial months from the hot window or the transactions loaded for them.
+ * {@link LedgerEngine#totals}: totals of time spans from saved transactions only. Whole months come from the index,
+ * partial months from the hot window or from the journal.
+ *
+ * <p>The spans of one call share one read: a custom range and the bars of its chart need the same old months, and
+ * reading them again for every bar took seconds on a large history. Nothing is kept after the call, so its numbers are
+ * always those of the journal as it is now (sync and a restore add lines to old months too).
  */
 final class PeriodReports
 {
@@ -35,137 +37,206 @@ final class PeriodReports
 		this.publisher = publisher;
 	}
 
-	PeriodTotals doTotals(long fromMs, long toMs, Set<String> accts) throws IOException
+	/** One result per span, in their order. */
+	List<PeriodTotals> totals(List<TimeSpan> spans, Set<String> accts) throws IOException
 	{
-		int fm = IndexMath.epochMonth(fromMs);
-		int tm = IndexMath.epochMonth(toMs - 1);
-		Map<Long, long[]> acc = new HashMap<>();
-		// whole months from the index
+		List<Report> reports = new ArrayList<>(spans.size());
+		List<TimeSpan> cold = new ArrayList<>();
+		for (TimeSpan s : spans)
+		{
+			Report r = new Report(s);
+			reports.add(r);
+			cold.addAll(r.cold);
+		}
+		addWholeMonths(reports, accts);
+		Collection<Closed> loaded = cold.isEmpty() ? Collections.emptyList() : load(TimeSpan.union(cold), accts);
+		List<PeriodTotals> out = new ArrayList<>(reports.size());
+		for (Report r : reports)
+		{
+			for (TimeSpan part : r.cold)
+			{
+				for (Closed c : loaded)
+				{
+					r.addCut(part, c.tx, c.item, accts);
+				}
+			}
+			for (TimeSpan part : r.hot)
+			{
+				for (TransactionRecord x : state.hotTx.values())
+				{
+					r.addCut(part, x, null, accts);
+				}
+			}
+			out.add(r.build());
+		}
+		return out;
+	}
+
+	private void addWholeMonths(List<Report> reports, Set<String> accts)
+	{
 		for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
 		{
-			int m = IndexMath.Acc.monthOf(e.getKey());
-			if (m < fm || m > tm || (accts != null && !accts.contains(state.index.accountOf(e.getKey()))))
+			String account = state.index.accountOf(e.getKey());
+			if (accts != null && !accts.contains(account))
 			{
 				continue;
 			}
-			boolean partial = (m == fm && fromMs > monthStart(m)) || (m == tm && toMs < monthStart(m + 1));
-			if (partial)
+			int month = IndexMath.Acc.monthOf(e.getKey());
+			for (Report r : reports)
 			{
-				continue;
-			}
-			acc.put(e.getKey(), e.getValue().clone());
-		}
-		// partial months from the transactions
-		boolean disk = false;
-		Set<Integer> partialMonths = new TreeSet<>();
-		if (fromMs > monthStart(fm))
-		{
-			partialMonths.add(fm);
-		}
-		if (toMs < monthStart(tm + 1))
-		{
-			partialMonths.add(tm);
-		}
-		IndexMath.Acc rows = new IndexMath.Acc();
-		for (int m : partialMonths)
-		{
-			long a = Math.max(fromMs, monthStart(m));
-			long b = Math.min(toMs, monthStart(m + 1));
-			Collection<TransactionRecord> source;
-			Map<String, Integer> partialItems = null;
-			if (monthStart(m) >= state.hotStart)
-			{
-				source = state.hotTx.values();
-			}
-			else
-			{
-				disk = true;
-				Map<String, TransactionRecord> loaded = new HashMap<>();
-				Map<String, Integer> loadedItem = new HashMap<>();
-				for (String acct : accts == null ? state.accounts : accts)
+				if (r.wholeFrom <= month && month <= r.wholeTo)
 				{
-					state.store.loadSettling(acct, IndexMath.yearMonth(m), IndexMath.yearMonth(IndexMath.epochMonth(state.now())), a, b, s -> {
-						if (s.getRecord() instanceof TransactionRecord)
-						{
-							TransactionRecord x = (TransactionRecord) s.getRecord();
-							loaded.put(x.getId(), x);
-							loadedItem.put(x.getId(), publisher.itemOfRecord(x, s.getItems()));
-						}
-						else if (s.getRecord() instanceof VoidRecord)
-						{
-							loaded.remove(((VoidRecord) s.getRecord()).getTransactionId());
-						}
-					});
+					r.add(e.getKey(), account, e.getValue());
 				}
-				source = loaded.values();
-				partialItems = loadedItem;
 			}
-			for (TransactionRecord x : source)
-			{
-				if (x.getClosedAt() >= a && x.getClosedAt() < b && (accts == null || accts.contains(x.getAccount())))
+		}
+	}
+
+	/** A transaction read from the journal and the item it counts under. */
+	private static final class Closed
+	{
+		final TransactionRecord tx;
+		final int item;
+
+		Closed(TransactionRecord tx, int item)
+		{
+			this.tx = tx;
+			this.item = item;
+		}
+	}
+
+	/**
+	 * The accounts' transactions closed in the spans, voided ones left out: each journal month is read at most once. A
+	 * transaction arrives in the month it closed or later, so older months aren't read; one that arrived in an earlier
+	 * month (a clock set back) is left out whatever else is read, so a span's totals don't depend on the others.
+	 */
+	private Collection<Closed> load(List<TimeSpan> closedIn, Set<String> accts) throws IOException
+	{
+		int first = IndexMath.epochMonth(closedIn.get(0).getFromMs());
+		int last = IndexMath.epochMonth(state.now());
+		Map<String, Closed> out = new HashMap<>();
+		for (String acct : accts == null ? state.accounts : accts)
+		{
+			state.store.loadSettling(acct, IndexMath.yearMonth(first), IndexMath.yearMonth(last), closedIn, s -> {
+				if (s.getRecord() instanceof TransactionRecord)
 				{
-					Integer item = partialItems == null ? null : partialItems.get(x.getId());
-					long[] r = rows.rows.computeIfAbsent(rows.key(m, x.getAccount(), item != null ? item : publisher.itemOfRecord(x),
-						x.getType(), x.getPool()),
-						k -> new long[IndexMath.WIDTH]);
-					r[IndexMath.COUNT]++;
-					long q = 0;
-					for (Leg l : x.getOutputs())
+					TransactionRecord x = (TransactionRecord) s.getRecord();
+					if (counts(x.getClosedAt(), s.getArrivedAt(), closedIn))
 					{
-						q += l.qty();
-					}
-					r[IndexMath.QTY] += q;
-					r[IndexMath.PROCEEDS] += x.getProceeds() == null ? 0 : x.getProceeds();
-					r[IndexMath.TAX] += x.getTax();
-					if (x.getProfit() == null)
-					{
-						r[IndexMath.UNKNOWN]++;
+						out.put(x.getId(), new Closed(x, publisher.itemOfRecord(x, s.getItems())));
 					}
 					else
 					{
-						r[IndexMath.COST] += x.getCost() == null ? 0 : x.getCost();
-						r[IndexMath.PROFIT] += x.getProfit();
+						out.remove(x.getId());
 					}
 				}
-			}
+				else if (s.getRecord() instanceof VoidRecord)
+				{
+					out.remove(((VoidRecord) s.getRecord()).getTransactionId());
+				}
+			});
 		}
-		long[] total = new long[IndexMath.WIDTH];
-		Map<Integer, long[]> byItem = new TreeMap<>();
-		Map<TxKind, long[]> byKind = new EnumMap<>(TxKind.class);
-		Map<Pool, long[]> byPool = new EnumMap<>(Pool.class);
-		Map<String, long[]> byAccount = new TreeMap<>();
-		List<Object[]> all = new ArrayList<>();
-		for (Map.Entry<Long, long[]> e : acc.entrySet())
-		{
-			all.add(new Object[]{e.getKey(), state.index.accountOf(e.getKey()), e.getValue()});
-		}
-		for (Map.Entry<Long, long[]> e : rows.rows.entrySet())
-		{
-			all.add(new Object[]{e.getKey(), rows.accountOf(e.getKey()), e.getValue()});
-		}
-		for (Object[] o : all)
-		{
-			long k = (Long) o[0];
-			long[] v = (long[]) o[2];
-			add(total, v);
-			add(byItem.computeIfAbsent(IndexMath.Acc.itemOf(k), x -> new long[IndexMath.WIDTH]), v);
-			TxKind kind = IndexMath.Acc.kindOf(k);
-			if (kind != null)
-			{
-				add(byKind.computeIfAbsent(kind, x -> new long[IndexMath.WIDTH]), v);
-			}
-			Pool pool = IndexMath.Acc.poolOf(k);
-			if (pool != null)
-			{
-				add(byPool.computeIfAbsent(pool, x -> new long[IndexMath.WIDTH]), v);
-			}
-			add(byAccount.computeIfAbsent((String) o[1], x -> new long[IndexMath.WIDTH]), v);
-		}
-		return new PeriodTotals(fromMs, toMs, PeriodTotals.Row.of(total), rowsOf(byItem), rowsOf(byKind), rowsOf(byPool),
-			rowsOf(byAccount), disk);
+		return out.values();
 	}
 
-	private static void add(long[] into, long[] v)
+	private static boolean counts(long closedAt, long arrivedAt, List<TimeSpan> closedIn)
+	{
+		for (TimeSpan s : closedIn)
+		{
+			if (s.contains(closedAt))
+			{
+				return arrivedAt >= closedAt || IndexMath.epochMonth(arrivedAt) >= IndexMath.epochMonth(closedAt);
+			}
+		}
+		return false;
+	}
+
+	/** One span's totals being added up. */
+	private final class Report
+	{
+		final TimeSpan span;
+		/** The months counted whole, from the index: {@code [wholeFrom, wholeTo]} (none when from > to). */
+		final int wholeFrom;
+		final int wholeTo;
+		/** The cut months at either end: in the hot window, or older. */
+		final List<TimeSpan> hot = new ArrayList<>(2);
+		final List<TimeSpan> cold = new ArrayList<>(2);
+
+		private final long[] total = new long[IndexMath.WIDTH];
+		private final Map<Integer, long[]> byItem = new TreeMap<>();
+		private final Map<TxKind, long[]> byKind = new EnumMap<>(TxKind.class);
+		private final Map<Pool, long[]> byPool = new EnumMap<>(Pool.class);
+		private final Map<String, long[]> byAccount = new TreeMap<>();
+		/** Transactions of the cut months, in rows like the index's. */
+		private final IndexMath.Acc cut = new IndexMath.Acc();
+
+		Report(TimeSpan span)
+		{
+			this.span = span;
+			int first = IndexMath.epochMonth(span.getFromMs());
+			int last = IndexMath.epochMonth(span.getToMs() - 1);
+			boolean cutStart = span.getFromMs() > monthStart(first);
+			boolean cutEnd = span.getToMs() < monthStart(last + 1);
+			wholeFrom = cutStart ? first + 1 : first;
+			wholeTo = cutEnd ? last - 1 : last;
+			if (cutStart)
+			{
+				addPart(first);
+			}
+			if (cutEnd && !(cutStart && first == last))
+			{
+				addPart(last);
+			}
+		}
+
+		private void addPart(int month)
+		{
+			long start = monthStart(month);
+			TimeSpan part = new TimeSpan(Math.max(span.getFromMs(), start), Math.min(span.getToMs(), monthStart(month + 1)));
+			if (part.getFromMs() < part.getToMs())
+			{
+				(start >= state.hotStart ? hot : cold).add(part);
+			}
+		}
+
+		/** Counts the transaction when it closed in the part (item null: looked up). */
+		void addCut(TimeSpan part, TransactionRecord x, Integer item, Set<String> accts)
+		{
+			if (part.contains(x.getClosedAt()) && (accts == null || accts.contains(x.getAccount())))
+			{
+				cut.add(x, item != null ? item : publisher.itemOfRecord(x), 1);
+			}
+		}
+
+		void add(long key, String account, long[] v)
+		{
+			sum(total, v);
+			sum(byItem.computeIfAbsent(IndexMath.Acc.itemOf(key), x -> new long[IndexMath.WIDTH]), v);
+			TxKind kind = IndexMath.Acc.kindOf(key);
+			if (kind != null)
+			{
+				sum(byKind.computeIfAbsent(kind, x -> new long[IndexMath.WIDTH]), v);
+			}
+			Pool pool = IndexMath.Acc.poolOf(key);
+			if (pool != null)
+			{
+				sum(byPool.computeIfAbsent(pool, x -> new long[IndexMath.WIDTH]), v);
+			}
+			sum(byAccount.computeIfAbsent(account, x -> new long[IndexMath.WIDTH]), v);
+		}
+
+		PeriodTotals build()
+		{
+			for (Map.Entry<Long, long[]> e : cut.rows.entrySet())
+			{
+				add(e.getKey(), cut.accountOf(e.getKey()), e.getValue());
+			}
+			return new PeriodTotals(span.getFromMs(), span.getToMs(), PeriodTotals.Row.of(total), rowsOf(byItem), rowsOf(byKind),
+				rowsOf(byPool), rowsOf(byAccount), !cold.isEmpty());
+		}
+	}
+
+	private static void sum(long[] into, long[] v)
 	{
 		for (int i = 0; i < into.length; i++)
 		{

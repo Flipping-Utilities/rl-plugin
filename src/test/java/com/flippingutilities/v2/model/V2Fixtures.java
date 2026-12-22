@@ -23,7 +23,7 @@ import java.util.stream.Stream;
  * Loading and canonical formatting of the shared ledger fixtures in src/test/resources/v2/fixtures (format: docs/v2/
  * records.md, "Golden fixtures").
  */
-final class V2Fixtures
+public final class V2Fixtures
 {
 	static final String FORMAT = "flipping-utilities/ledger-fixtures";
 	static final String DIR = "/v2/fixtures";
@@ -39,7 +39,7 @@ final class V2Fixtures
 	{
 	}
 
-	static List<Path> files() throws IOException, URISyntaxException
+	public static List<Path> files() throws IOException, URISyntaxException
 	{
 		URL url = V2Fixtures.class.getResource(DIR);
 		if (url == null)
@@ -53,7 +53,7 @@ final class V2Fixtures
 	}
 
 	@SuppressWarnings("deprecation")
-	static JsonObject load(Path p) throws IOException
+	public static JsonObject load(Path p) throws IOException
 	{
 		return new JsonParser().parse(new String(Files.readAllBytes(p), StandardCharsets.UTF_8)).getAsJsonObject();
 	}
