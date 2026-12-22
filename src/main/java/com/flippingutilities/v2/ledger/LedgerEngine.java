@@ -123,6 +123,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Shared by the parts below; see {@link EngineState} for which thread owns what. */
 	final EngineState state;
 	private final ComponentGraph graph;
+	private final SyncRoles sync;
 	public final Stats stats;
 	/**
 	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
@@ -138,6 +139,7 @@ public final class LedgerEngine implements AutoCloseable
 		state = new EngineState(store, options);
 		stats = state.stats;
 		graph = new ComponentGraph(state);
+		sync = new SyncRoles(state);
 	}
 
 	// ================================================================== public API
@@ -172,68 +174,24 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	// ================================================================== sync v2: writer and follower accounts
-
 	/**
-	 * Sync v2 (docs/v2/sync.md): several PCs share an account's history, and only the PC holding the account's lease
-	 * writes its automatic results. On: every account is a <b>follower</b> until {@link #setSyncWriter} makes it a
-	 * writer. A follower account journals facts and choices (local and pulled ones) and derives from them as usual, but
-	 * never journals what it derives (transactions, voids, engine movements): those come from the writer, through
-	 * {@link #appendRemote}, as they are. It lists only stored transactions and never repairs. Every component it
-	 * derives differently from what is stored is remembered ({@link #waitingForWriter}); when the account becomes a
-	 * writer, those components are recalculated and repaired, which journals this PC's results.
-	 */
-	private volatile boolean syncFollow;
-	private final Set<String> syncWriters = java.util.concurrent.ConcurrentHashMap.newKeySet();
-	/** Ledger thread: local mode ({@link #setSyncWriterAll}): an account gets to write once an offer is recorded here. */
-	private boolean localWriters;
-	/** Ledger thread: per follower account, items whose derivation differs from what is stored (work for a writer). */
-	private final Map<String, Set<Integer>> waitingItems = new HashMap<>();
-	/** Ledger thread: follower accounts with an account-wide change waiting (a policy, a freeze): rebuilt whole. */
-	private final Set<String> waitingWide = new HashSet<>();
-	/** {@link #waitingItems} and {@link #waitingWide} accounts, readable from any thread. */
-	private final Set<String> waitingAccounts = java.util.concurrent.ConcurrentHashMap.newKeySet();
-	/** Ledger thread: lines being journaled are pulled ones (verbatim, never filtered). */
-	private boolean journalingRemote;
-	/** Ledger thread: items of pulled lines not recalculated yet ({@link #settleRemote}), per account. */
-	private final Map<String, Set<Integer>> remoteTail = new LinkedHashMap<>();
-	private final Set<String> remoteWide = new LinkedHashSet<>();
-	/** Derived lines a follower account didn't journal (stats, tests). */
-	public volatile long followerHeld;
-
-	/**
-	 * Turns follower mode on or off for every account (see {@link #syncFollow}). Before {@link #open}, or on the ledger
+	 * Turns follower mode on or off for every account (see {@link SyncRoles#syncFollow}). Before {@link #open}, or on the ledger
 	 * thread. Off (the default): every account is a writer, as without sync.
 	 */
 	public void setSyncFollow(boolean on)
 	{
-		syncFollow = on;
+		sync.syncFollow = on;
 	}
 
 	public boolean isSyncFollow()
 	{
-		return syncFollow;
+		return sync.syncFollow;
 	}
 
 	/** Whether this engine journals automatic results for {@code account}. */
 	public boolean writes(String account)
 	{
-		return !syncFollow || syncWriters.contains(account);
-	}
-
-	private boolean writesAll(Collection<String> accts)
-	{
-		if (!syncFollow)
-		{
-			return true;
-		}
-		for (String a : accts)
-		{
-			if (!syncWriters.contains(a))
-			{
-				return false;
-			}
-		}
-		return true;
+		return sync.writes(account);
 	}
 
 	/**
@@ -247,10 +205,10 @@ public final class LedgerEngine implements AutoCloseable
 			settled(account);
 			if (!writer)
 			{
-				syncWriters.remove(account);
+				sync.syncWriters.remove(account);
 				return Collections.<StoredRecord>emptyList();
 			}
-			syncWriters.add(account);
+			sync.syncWriters.add(account);
 			List<StoredRecord> out = settleWaiting(account);
 			publish();
 			return out;
@@ -277,23 +235,23 @@ public final class LedgerEngine implements AutoCloseable
 			List<StoredRecord> out = new ArrayList<>();
 			if (!writer)
 			{
-				localWriters = false;
-				syncWriters.clear();
+				sync.localWriters = false;
+				sync.syncWriters.clear();
 				return out;
 			}
-			localWriters = true;
+			sync.localWriters = true;
 			for (String a : state.accounts)
 			{
 				if (played == null || played.contains(a))
 				{
-					syncWriters.add(a);
+					sync.syncWriters.add(a);
 				}
 			}
-			Set<String> waiting = new TreeSet<>(waitingItems.keySet());
-			waiting.addAll(waitingWide);
+			Set<String> waiting = new TreeSet<>(sync.waitingItems.keySet());
+			waiting.addAll(sync.waitingWide);
 			for (String a : waiting)
 			{
-				if (syncWriters.contains(a))
+				if (sync.syncWriters.contains(a))
 				{
 					out.addAll(settleWaiting(a));
 				}
@@ -306,7 +264,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Follower accounts whose automatic work waits for a writer (sync v2 asks for their lease). Any thread. */
 	public Set<String> waitingForWriter()
 	{
-		return new TreeSet<>(waitingAccounts);
+		return new TreeSet<>(sync.waitingAccounts);
 	}
 
 	/** Recalculates and repairs what waited for a writer in the account's cluster, once every member writes. */
@@ -317,7 +275,7 @@ public final class LedgerEngine implements AutoCloseable
 			return Collections.emptyList();
 		}
 		Set<String> accts = graph.cluster(Collections.singleton(account));
-		if (!writesAll(accts))
+		if (!sync.writesAll(accts))
 		{
 			return Collections.emptyList();
 		}
@@ -325,11 +283,11 @@ public final class LedgerEngine implements AutoCloseable
 		Set<Integer> items = new TreeSet<>();
 		for (String a : accts)
 		{
-			wide |= waitingWide.contains(a);
-			items.addAll(waitingItems.getOrDefault(a, Collections.emptySet()));
+			wide |= sync.waitingWide.contains(a);
+			items.addAll(sync.waitingItems.getOrDefault(a, Collections.emptySet()));
 		}
-		List<StoredRecord> before = journaledSince;
-		journaledSince = new ArrayList<>();
+		List<StoredRecord> before = sync.journaledSince;
+		sync.journaledSince = new ArrayList<>();
 		try
 		{
 			if (wide)
@@ -347,75 +305,16 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			for (String a : accts)
 			{
-				waitingWide.remove(a);
-				waitingItems.remove(a);
-				waitingAccounts.remove(a);
+				sync.waitingWide.remove(a);
+				sync.waitingItems.remove(a);
+				sync.waitingAccounts.remove(a);
 			}
-			return journaledSince;
+			return sync.journaledSince;
 		}
 		finally
 		{
-			journaledSince = before;
+			sync.journaledSince = before;
 		}
-	}
-
-	/**
-	 * Remembers work a follower account didn't journal (ledger thread). What only a settle of pulled lines found (another
-	 * device's or the site's results, which this PC derives otherwise) is repaired if this PC becomes the writer, but
-	 * doesn't make it ask for the lease: the writer of those lines, or the site matcher of a site-only account, handles
-	 * them. A fresh PC that pulled a user's history took the lease of every account it derived differently (beta, a
-	 * read-only PC writing accounts it never played).
-	 */
-	private void waitFor(String account, int[] items)
-	{
-		boolean pulledOnly = inSettle;
-		if (items.length == 0)
-		{
-			waitingWide.add(account);
-		}
-		else
-		{
-			Set<Integer> s = waitingItems.computeIfAbsent(account, k -> new HashSet<>());
-			for (int i : items)
-			{
-				s.add(i);
-			}
-		}
-		if (!pulledOnly)
-		{
-			waitingAccounts.add(account);
-		}
-	}
-
-	/** A follower component now derives exactly what is stored: nothing of it waits for a writer. */
-	private void waitDone(Collection<String> accts, Collection<Integer> items)
-	{
-		for (String a : accts)
-		{
-			Set<Integer> s = waitingItems.get(a);
-			if (s != null)
-			{
-				s.removeAll(items);
-				if (s.isEmpty())
-				{
-					waitingItems.remove(a);
-				}
-			}
-			if (!waitingItems.containsKey(a) && !waitingWide.contains(a))
-			{
-				waitingAccounts.remove(a);
-			}
-		}
-	}
-
-	/** Lines {@link #journal} wrote while non-null (collects what a settle journaled). */
-	private List<StoredRecord> journaledSince;
-
-	/** What the engine derives (never input from a journal line, except legacy results). */
-	static boolean derived(LedgerRecord r)
-	{
-		return (r instanceof TransactionRecord && !ItemTags.isLegacy(r)) || r instanceof VoidRecord
-			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE);
 	}
 
 	/**
@@ -561,7 +460,7 @@ public final class LedgerEngine implements AutoCloseable
 			if (!state.accounts.contains(account))
 			{
 				state.accounts.add(account);
-				remoteWide.add(account);
+				sync.remoteWide.add(account);
 			}
 			List<StoredRecord> batch = new ArrayList<>(lines.size());
 			for (StoredRecord s : lines)
@@ -578,7 +477,7 @@ public final class LedgerEngine implements AutoCloseable
 				return Collections.<StoredRecord>emptyList();
 			}
 			List<StoredRecord> done = new ArrayList<>(batch.size());
-			journalingRemote = remote;
+			sync.journalingRemote = remote;
 			try
 			{
 				// each line in its arrival month, as on the PC that wrote it (a batch goes to one month): a pull page spans
@@ -595,9 +494,9 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			finally
 			{
-				journalingRemote = false;
+				sync.journalingRemote = false;
 			}
-			Set<Integer> tail = remoteTail.computeIfAbsent(account, k -> new TreeSet<>());
+			Set<Integer> tail = sync.remoteTail.computeIfAbsent(account, k -> new TreeSet<>());
 			for (StoredRecord s : done)
 			{
 				LedgerRecord r = s.getRecord();
@@ -607,7 +506,7 @@ public final class LedgerEngine implements AutoCloseable
 					// account records (freeze cutover) and choices on no item concern the whole account
 					if (r instanceof AccountRecord || s.getItems().length == 0)
 					{
-						remoteWide.add(account);
+						sync.remoteWide.add(account);
 					}
 				}
 				else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
@@ -686,7 +585,7 @@ public final class LedgerEngine implements AutoCloseable
 	 * slice, replayed on a worker thread ({@link #replay} reads no engine state; the ledger thread runs on meanwhile),
 	 * then taken in a component per slice.
 	 */
-	private final class SettleJob
+	final class SettleJob
 	{
 		final CompletableFuture<List<StoredRecord>> done = new CompletableFuture<>();
 		final List<StoredRecord> journaled = new ArrayList<>();
@@ -738,22 +637,15 @@ public final class LedgerEngine implements AutoCloseable
 		P_LOAD = 7, P_GATHER = 8, P_WAIT = 9, P_TAKE = 10;
 	/** {@link #settleStep}: the job is done, has more to do now, or waits for its replays (they queue the next slice). */
 	private static final int S_DONE = 0, S_MORE = 1, S_WAIT = 2;
-
-	/** Ledger thread: the settle running now, or null. */
-	private SettleJob settle;
 	/** Replays settle batches off the ledger thread (created on first use). */
 	private volatile java.util.concurrent.ExecutorService settleWorker;
-	/** Ledger thread: a settle slice is running (its own guards don't apply). */
-	private boolean inSettle;
-	/** Accounts of the settle running now (any thread reads it). */
-	private final Set<String> settling = java.util.concurrent.ConcurrentHashMap.newKeySet();
 	/** Called on the ledger thread when a settle ends (the runtime replays the trades it parked). */
 	private final List<Runnable> settledHooks = new CopyOnWriteArrayList<>();
 
 	/** Whether {@code account} is being settled now: its trades are parked until {@link #onSettled}. Any thread. */
 	public boolean isSettling(String account)
 	{
-		return settling.contains(account);
+		return state.settling.contains(account);
 	}
 
 	/** Runs {@code r} on the ledger thread each time a settle ends. */
@@ -766,25 +658,25 @@ public final class LedgerEngine implements AutoCloseable
 	private SettleJob startSettle()
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		if (remoteTail.isEmpty() && remoteWide.isEmpty())
+		if (sync.remoteTail.isEmpty() && sync.remoteWide.isEmpty())
 		{
 			return null;
 		}
-		SettleJob j = new SettleJob(remoteWide, new LinkedHashMap<>(remoteTail));
-		remoteTail.clear();
-		remoteWide.clear();
+		SettleJob j = new SettleJob(sync.remoteWide, new LinkedHashMap<>(sync.remoteTail));
+		sync.remoteTail.clear();
+		sync.remoteWide.clear();
 		for (String a : j.wide)
 		{
-			settling.addAll(graph.cluster(Collections.singleton(a)));
+			state.settling.addAll(graph.cluster(Collections.singleton(a)));
 		}
 		for (Map.Entry<String, Set<Integer>> en : j.tail.entrySet())
 		{
 			if (!en.getValue().isEmpty())
 			{
-				settling.addAll(graph.cluster(Collections.singleton(en.getKey())));
+				state.settling.addAll(graph.cluster(Collections.singleton(en.getKey())));
 			}
 		}
-		settle = j;
+		state.settle = j;
 		return j;
 	}
 
@@ -792,7 +684,7 @@ public final class LedgerEngine implements AutoCloseable
 	private void settleSlice(SettleJob j)
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		if (settle != j)
+		if (state.settle != j)
 		{
 			return; // finished inline meanwhile
 		}
@@ -869,7 +761,7 @@ public final class LedgerEngine implements AutoCloseable
 	private void finishSettle() throws IOException
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		SettleJob j = settle;
+		SettleJob j = state.settle;
 		if (j == null)
 		{
 			return;
@@ -890,7 +782,7 @@ public final class LedgerEngine implements AutoCloseable
 	private void settled(String account) throws IOException
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		if (settle != null && !inSettle && (account == null || settling.contains(account)))
+		if (state.settle != null && !state.inSettle && (account == null || state.settling.contains(account)))
 		{
 			finishSettle();
 		}
@@ -898,7 +790,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private void settledAll() throws IOException
 	{
-		if (settle != null && !inSettle)
+		if (state.settle != null && !state.inSettle)
 		{
 			finishSettle();
 		}
@@ -908,11 +800,11 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		Set<String> early = earlyVoids;
 		Map<Integer, Integer> counts = scanCounts;
-		List<StoredRecord> journaled = journaledSince;
+		List<StoredRecord> journaled = sync.journaledSince;
 		earlyVoids = j.earlyVoids;
 		scanCounts = j.counts;
-		journaledSince = j.journaled;
-		inSettle = true;
+		sync.journaledSince = j.journaled;
+		state.inSettle = true;
 		try
 		{
 			return settleStep(j, deadline);
@@ -921,18 +813,18 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			earlyVoids = early;
 			scanCounts = counts;
-			journaledSince = journaled;
-			inSettle = false;
+			sync.journaledSince = journaled;
+			state.inSettle = false;
 		}
 	}
 
 	private void endSettle(SettleJob j, Throwable e)
 	{
-		if (settle == j)
+		if (state.settle == j)
 		{
-			settle = null;
+			state.settle = null;
 		}
-		settling.clear();
+		state.settling.clear();
 		try
 		{
 			publish();
@@ -1210,7 +1102,7 @@ public final class LedgerEngine implements AutoCloseable
 			more.removeAll(j.accts);
 			if (!more.isEmpty())
 			{
-				settling.addAll(more);
+				state.settling.addAll(more);
 				dropAccountState(more);
 				j.todo = new ArrayList<>(more);
 				j.todoIdx = 0;
@@ -1299,8 +1191,8 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settled(account);
-			List<StoredRecord> before = journaledSince;
-			journaledSince = new ArrayList<>();
+			List<StoredRecord> before = sync.journaledSince;
+			sync.journaledSince = new ArrayList<>();
 			try
 			{
 				Set<String> accts = graph.cluster(Collections.singleton(account));
@@ -1318,11 +1210,11 @@ public final class LedgerEngine implements AutoCloseable
 					}
 				}
 				publish();
-				return journaledSince;
+				return sync.journaledSince;
 			}
 			finally
 			{
-				journaledSince = before;
+				sync.journaledSince = before;
 			}
 		});
 	}
@@ -1472,11 +1364,11 @@ public final class LedgerEngine implements AutoCloseable
 		// "all time" callers pass Long.MAX_VALUE: clamp to a date the month math can hold (year 2200)
 		long from = Math.max(0, fromMs), to = Math.min(toMs, MAX_TOTALS_MS);
 		return run(() -> {
-			if (settle != null && !inSettle)
+			if (state.settle != null && !state.inSettle)
 			{
 				// an account being settled is left out until it is whole (its index is being rebuilt)
 				Set<String> use = new TreeSet<>(accts == null ? state.accounts : accts);
-				use.removeAll(settling);
+				use.removeAll(state.settling);
 				return doTotals(from, Math.max(from, to), use);
 			}
 			return doTotals(from, Math.max(from, to), accts);
@@ -1825,7 +1717,7 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		for (String a : new ArrayList<>(state.dirty))
 		{
-			if (settle != null && settling.contains(a))
+			if (state.settle != null && state.settling.contains(a))
 			{
 				continue; // half rebuilt: saved once its settle ends
 			}
@@ -2342,12 +2234,12 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			throw new IllegalStateException("read-only: another RuneLite client writes this profile's history");
 		}
-		if (syncFollow && !journalingRemote)
+		if (sync.syncFollow && !sync.journalingRemote)
 		{
-			if (localWriters && !syncWriters.contains(account) && recordsOffer(lines))
+			if (sync.localWriters && !sync.syncWriters.contains(account) && recordsOffer(lines))
 			{
 				// local mode: an offer recorded here makes this PC play the account; it writes it like any it plays
-				syncWriters.add(account);
+				sync.syncWriters.add(account);
 			}
 			lines = heldBack(account, lines);
 			if (lines.isEmpty())
@@ -2355,10 +2247,10 @@ public final class LedgerEngine implements AutoCloseable
 				return lines;
 			}
 		}
-		List<StoredRecord> done = journalingRemote ? state.store.appendRemote(account, lines) : state.store.append(account, lines);
-		if (journaledSince != null)
+		List<StoredRecord> done = sync.journalingRemote ? state.store.appendRemote(account, lines) : state.store.append(account, lines);
+		if (sync.journaledSince != null)
 		{
-			journaledSince.addAll(done);
+			sync.journaledSince.addAll(done);
 		}
 		for (StoredRecord s : done)
 		{
@@ -2397,19 +2289,19 @@ public final class LedgerEngine implements AutoCloseable
 		boolean any = false;
 		for (StoredRecord s : lines)
 		{
-			any |= derived(s.getRecord());
+			any |= SyncRoles.derived(s.getRecord());
 		}
-		if (!any || writesAll(graph.cluster(Collections.singleton(account))))
+		if (!any || sync.writesAll(graph.cluster(Collections.singleton(account))))
 		{
 			return lines;
 		}
 		List<StoredRecord> kept = new ArrayList<>(lines.size());
 		for (StoredRecord s : lines)
 		{
-			if (derived(s.getRecord()))
+			if (SyncRoles.derived(s.getRecord()))
 			{
-				followerHeld++;
-				waitFor(account, s.getItems());
+				sync.followerHeld++;
+				sync.waitFor(account, s.getItems());
 			}
 			else
 			{
@@ -2774,12 +2666,12 @@ public final class LedgerEngine implements AutoCloseable
 	/** Journals the repair of divergences between a rebuilt component and the stored transactions. */
 	private void repair(Comp c) throws IOException
 	{
-		boolean follower = !writesAll(c.accounts);
+		boolean follower = !sync.writesAll(c.accounts);
 		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty())
 		{
-			if (syncFollow)
+			if (sync.syncFollow)
 			{
-				waitDone(c.accounts, c.items);
+				sync.waitDone(c.accounts, c.items);
 			}
 			return;
 		}
@@ -2788,9 +2680,9 @@ public final class LedgerEngine implements AutoCloseable
 			// sync v2: the lease holder writes this account's results; until then this derivation only shows
 			for (String a : c.accounts)
 			{
-				if (!writes(a))
+				if (!sync.writes(a))
 				{
-					waitFor(a, c.items.stream().mapToInt(Integer::intValue).toArray());
+					sync.waitFor(a, c.items.stream().mapToInt(Integer::intValue).toArray());
 				}
 			}
 			return;
@@ -2910,7 +2802,7 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		// the hot window stays sorted (hotPut / hotRemove): a snapshot after a recalculation doesn't sort it again
 		// (read-only, or a sync v2 follower: only stored transactions are listed)
-		boolean storedOnly = state.readOnly || !writesAll(c.accounts);
+		boolean storedOnly = state.readOnly || !sync.writesAll(c.accounts);
 		List<String> gone = new ArrayList<>();
 		for (int item : c.items)
 		{
@@ -4455,7 +4347,7 @@ public final class LedgerEngine implements AutoCloseable
 	private LedgerSnapshot publish()
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		if (settle != null && !inSettle)
+		if (state.settle != null && !state.inSettle)
 		{
 			// a settle runs between this task's slices: its accounts are half rebuilt, the last snapshot stays until
 			// it ends (then everything is published)

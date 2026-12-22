@@ -1,0 +1,135 @@
+package com.flippingutilities.v2.ledger;
+
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.VoidRecord;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Sync v2 roles (docs/v2/sync.md): several PCs share an account's history, and only the PC holding the account's lease
+ * writes its automatic results. With follow mode on, every account is a <b>follower</b> until it is made a writer. A
+ * follower account journals facts and choices (local and pulled ones) and derives from them as usual, but never
+ * journals what it derives (transactions, voids, engine movements): those come from the writer, as they are. It lists
+ * only stored transactions and never repairs. Every component it derives differently from what is stored is
+ * remembered ({@link #waitFor}); when the account becomes a writer, those components are recalculated and repaired.
+ *
+ * <p>The flags read from any thread are volatile or concurrent sets; the rest belongs to the ledger thread.</p>
+ */
+final class SyncRoles
+{
+	// Ledger thread unless volatile or concurrent (see each field).
+	private final EngineState state;
+
+	/** Follow mode (see the class comment). Set before the engine opens, or on the ledger thread. */
+	volatile boolean syncFollow;
+	final Set<String> syncWriters = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** Ledger thread: local mode ({@link LedgerEngine#setSyncWriterAll}): an account gets to write once an offer is recorded here. */
+	boolean localWriters;
+	/** Ledger thread: per follower account, items whose derivation differs from what is stored (work for a writer). */
+	final Map<String, Set<Integer>> waitingItems = new HashMap<>();
+	/** Ledger thread: follower accounts with an account-wide change waiting (a policy, a freeze): rebuilt whole. */
+	final Set<String> waitingWide = new HashSet<>();
+	/** {@link #waitingItems} and {@link #waitingWide} accounts, readable from any thread. */
+	final Set<String> waitingAccounts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** Ledger thread: lines being journaled are pulled ones (verbatim, never filtered). */
+	boolean journalingRemote;
+	/** Ledger thread: items of pulled lines not recalculated yet ({@link LedgerEngine#settleRemote}), per account. */
+	final Map<String, Set<Integer>> remoteTail = new LinkedHashMap<>();
+	final Set<String> remoteWide = new LinkedHashSet<>();
+	/** Derived lines a follower account didn't journal (stats, tests). */
+	volatile long followerHeld;
+	/** Lines {@link LedgerEngine#journal} wrote while non-null (collects what a settle journaled). */
+	List<StoredRecord> journaledSince;
+
+	SyncRoles(EngineState state)
+	{
+		this.state = state;
+	}
+
+	/** Whether this engine journals automatic results for {@code account}. */
+	boolean writes(String account)
+	{
+		return !syncFollow || syncWriters.contains(account);
+	}
+
+	boolean writesAll(Collection<String> accts)
+	{
+		if (!syncFollow)
+		{
+			return true;
+		}
+		for (String a : accts)
+		{
+			if (!syncWriters.contains(a))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Remembers work a follower account didn't journal (ledger thread). What only a settle of pulled lines found (another
+	 * device's or the site's results, which this PC derives otherwise) is repaired if this PC becomes the writer, but
+	 * doesn't make it ask for the lease: the writer of those lines, or the site matcher of a site-only account, handles
+	 * them. A fresh PC that pulled a user's history took the lease of every account it derived differently (beta, a
+	 * read-only PC writing accounts it never played).
+	 */
+	void waitFor(String account, int[] items)
+	{
+		boolean pulledOnly = state.inSettle;
+		if (items.length == 0)
+		{
+			waitingWide.add(account);
+		}
+		else
+		{
+			Set<Integer> s = waitingItems.computeIfAbsent(account, k -> new HashSet<>());
+			for (int i : items)
+			{
+				s.add(i);
+			}
+		}
+		if (!pulledOnly)
+		{
+			waitingAccounts.add(account);
+		}
+	}
+
+	/** A follower component now derives exactly what is stored: nothing of it waits for a writer. */
+	void waitDone(Collection<String> accts, Collection<Integer> items)
+	{
+		for (String a : accts)
+		{
+			Set<Integer> s = waitingItems.get(a);
+			if (s != null)
+			{
+				s.removeAll(items);
+				if (s.isEmpty())
+				{
+					waitingItems.remove(a);
+				}
+			}
+			if (!waitingItems.containsKey(a) && !waitingWide.contains(a))
+			{
+				waitingAccounts.remove(a);
+			}
+		}
+	}
+
+	/** What the engine derives (never input from a journal line, except legacy results). */
+	static boolean derived(LedgerRecord r)
+	{
+		return (r instanceof TransactionRecord && !ItemTags.isLegacy(r)) || r instanceof VoidRecord
+			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE);
+	}
+}

@@ -96,6 +96,18 @@ final class EngineState
 	long epochSeq;
 	final Map<Integer, Long> itemSeq = new HashMap<>();
 
+	// ------------------------------------------------------------------ the settle of pulled lines
+	// The settler runs it; commands, the publisher and the flush check it.
+
+	/** Ledger thread: the settle running now, or null. */
+	LedgerEngine.SettleJob settle;
+
+	/** Ledger thread: a settle slice is running (its own guards don't apply). */
+	boolean inSettle;
+
+	/** Accounts of the settle running now (any thread reads it). */
+	final Set<String> settling = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
 	/** Message of the asserts on methods that only the ledger thread (the single writer) may run. */
 	static final String LEDGER_THREAD_ONLY = "ledger thread only";
 
