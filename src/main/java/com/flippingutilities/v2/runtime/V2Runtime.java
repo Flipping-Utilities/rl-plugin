@@ -267,6 +267,7 @@ public final class V2Runtime implements AutoCloseable
 	private final Map<String, Notice> notices = new ConcurrentHashMap<>();
 	/** {@link #recentBuys(String)} by account hash. */
 	private final Map<String, Map<Integer, List<com.flippingutilities.v2.live.BuyWindow.Buy>>> recentBuys = new ConcurrentHashMap<>();
+	private final OlderPrices olderPrices;
 
 	/** Something about an account's storage the sidebar shows until it clears (review B1, M2/M3, M5). */
 	@lombok.Value
@@ -322,6 +323,8 @@ public final class V2Runtime implements AutoCloseable
 		this.engine = new LedgerEngine(store, LedgerEngine.Options.builder().clock(options::now).build());
 		// offers parked while sync v2 settled their account in slices are recorded now
 		this.engine.onSettled(this::replayHeld);
+		this.olderPrices = new OlderPrices(engine::snapshot, (account, item) -> engine.itemHistory(account, item)
+			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
 		this.store.onJournaled(this::noteBuys);
 		this.migrationThread = Executors.newSingleThreadExecutor(r ->
 		{
@@ -1891,6 +1894,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Lines written to an account's journal here, or followed from another client's writes. Ledger thread. */
 	private void noteBuys(String hash, List<com.flippingutilities.v2.ledger.StoredRecord> lines)
 	{
+		olderPrices.journaled(hash, lines, engine.hotStart());
 		AccountRuntime a = accounts.get(hash);
 		if (a == null || a.recentBuys == null)
 		{
@@ -1911,6 +1915,29 @@ public final class V2Runtime implements AutoCloseable
 	private boolean publishBuys(AccountRuntime a)
 	{
 		return a.recentBuys != null && recentBuys.put(a.hash, a.recentBuys.view()) != a.recentBuys.view();
+	}
+
+	/**
+	 * An item's last buy, sell and flip on an account, over its whole history: at once when it was traded in the last two
+	 * months (or never), else its history is read once ({@link OlderPrices}). Any thread.
+	 */
+	public CompletableFuture<com.flippingutilities.v2.ledger.LastPrices> lastPrices(String hash, int itemId)
+	{
+		try
+		{
+			return olderPrices.of(hash, itemId);
+		}
+		catch (RuntimeException stopping)
+		{
+			log.debug("last prices of item {}", itemId, stopping);
+			return CompletableFuture.completedFuture(com.flippingutilities.v2.ledger.LastPrices.NONE);
+		}
+	}
+
+	/** Moves when {@link #lastPrices} read before may no longer hold. Any thread. */
+	public long lastPricesChanges()
+	{
+		return olderPrices.changes();
 	}
 
 	/** The account logged in here starts recording (it may wait for its player lease). Ledger thread. */
@@ -2326,6 +2353,7 @@ public final class V2Runtime implements AutoCloseable
 
 	private AccountRuntime open(String hash) throws IOException
 	{
+		olderPrices.forget(hash);
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.v1.setOverlay(d -> host.v1Fields(a.v1Name, d));
 		a.preAccount = pre;

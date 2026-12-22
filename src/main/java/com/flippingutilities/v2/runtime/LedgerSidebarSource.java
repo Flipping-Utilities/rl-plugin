@@ -88,10 +88,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	private static final int MONTHLY_AFTER_DAYS = 62;
 	/** Watchlist: this many recently traded items, plus every starred one. */
 	static final int WATCH_RECENT = 8;
-	/** How far back the watchlist looks for recent trades. */
-	static final long WATCH_WINDOW_MS = 30 * DAY;
-	/** The watchlist's recent trades are read again at most this often (they come from the journal). */
-	static final long WATCH_REFRESH_MS = 2_000;
 
 	/** What this source needs from the plugin besides the runtime and the live snapshot. */
 	public interface Host
@@ -142,8 +138,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	private final LiveSnapshotProvider live;
 	private final AccountDirectory directory;
 	private final IntFunction<String> names;
-	/** The watchlist's recent items (see {@link #recentItems}). */
-	private volatile Recent recent;
 
 	public LedgerSidebarSource(V2Runtime runtime, Host host, IntFunction<String> names)
 	{
@@ -364,97 +358,39 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			.profitIfFilled(v.getProfitIfFilled()).lastActivityAt(v.getLastActivityAt()).build();
 	}
 
-	/** The watchlist's recent trades of a set of accounts: last activity per item and the item of each trade id. */
-	private static final class Recent
+	/**
+	 * Items of the accounts by when they were last traded, newest first: the exact time for the ledger's hot window (two
+	 * months) and for held items, the month for older ones (enough to pick which to look up).
+	 */
+	private static List<Integer> byLastTrade(LedgerSnapshot ledger, Set<String> accts)
 	{
-		final Set<String> accounts;
-		final long generation;
-		final long readAt;
-		final Map<Integer, Long> lastAt;
-		final Map<String, Integer> itemOfTrade;
-
-		Recent(Set<String> accounts, long generation, long readAt, Map<Integer, Long> lastAt, Map<String, Integer> itemOfTrade)
-		{
-			this.accounts = accounts;
-			this.generation = generation;
-			this.readAt = readAt;
-			this.lastAt = lastAt;
-			this.itemOfTrade = itemOfTrade;
-		}
-	}
-
-	/** Recent trades of the accounts, read from the journal again when the ledger moved (at most every 2 s). */
-	private Recent recentItems(V2Runtime r, Set<String> accts, long nowMs)
-	{
-		long gen = r.snapshot().getGeneration();
-		Recent c = recent;
-		if (c != null && c.accounts.equals(accts) && (c.generation == gen || nowMs - c.readAt < WATCH_REFRESH_MS))
-		{
-			return c;
-		}
-		Map<Integer, Long> lastAt = new HashMap<>();
-		Map<String, Integer> itemOf = new HashMap<>();
+		Map<Integer, Long> at = new HashMap<>();
 		for (String a : accts)
 		{
-			for (com.flippingutilities.v2.model.TradeRecord t : join(r.recentTrades(a, nowMs - WATCH_WINDOW_MS)))
+			ledger.getLastPrices().getOrDefault(a, Collections.emptyMap()).forEach((item, p) -> at.merge(item, p.lastAt(), Math::max));
+			for (LedgerPosition p : ledger.getPositions().getOrDefault(a, Collections.emptyMap()).values())
 			{
-				itemOf.put(t.getId(), t.getItemId());
-				if (!t.isDeleted() && t.getFilledQty() > 0)
+				for (Ledger.OpenUnits u : p.getOpenLots())
 				{
-					lastAt.merge(t.getItemId(), t.getUpdatedAt(), Math::max);
+					at.merge(p.getItemId(), u.orderTime, Math::max);
 				}
 			}
+			ledger.getActivity().getOrDefault(a, Collections.emptyMap()).forEach((item, v) ->
+				at.merge(item, LedgerSnapshot.monthStart(v[LedgerSnapshot.ACT_LAST_MONTH]), Math::max));
 		}
-		Recent out = new Recent(new java.util.HashSet<>(accts), gen, nowMs, lastAt, itemOf);
-		recent = out;
-		return out;
+		return at.entrySet().stream().sorted(Map.Entry.<Integer, Long>comparingByValue().reversed()).limit(WATCH_RECENT)
+			.map(Map.Entry::getKey).collect(Collectors.toList());
 	}
 
-	/** Recently traded items (last trade first) plus every starred one. */
+	/**
+	 * The items traded last plus every starred one, last trade first. Items not traded for two months are read from
+	 * their history the first time they show.
+	 */
 	private List<WatchRow> watchlist(V2Runtime r, Set<String> accts, LiveSnapshot snap, long nowMs)
 	{
-		Map<Integer, Long> lastAt = new HashMap<>();
-		Map<Integer, TransactionRecord> lastFlip = new HashMap<>();
 		LedgerSnapshot ledger = r == null ? LedgerSnapshot.EMPTY : r.snapshot();
-		if (r != null && !accts.isEmpty())
-		{
-			Recent rec = recentItems(r, accts, nowMs);
-			lastAt.putAll(rec.lastAt);
-			for (TransactionRecord x : ledger.getRecent())
-			{
-				if (x.getAccount() == null || !accts.contains(x.getAccount()) || x.getOutputs().isEmpty()
-					|| (x.getType() != TxKind.FLIP && x.getType() != TxKind.REVERSE) || x.getProfit() == null)
-				{
-					continue;
-				}
-				String ref = x.getOutputs().get(0).getRef();
-				Integer item = Refs.isFill(ref) ? rec.itemOfTrade.get(Refs.id(ref)) : null;
-				if (item == null)
-				{
-					continue;
-				}
-				TransactionRecord was = lastFlip.get(item);
-				if (was == null || x.getClosedAt() >= was.getClosedAt())
-				{
-					lastFlip.put(item, x);
-				}
-			}
-			for (String a : accts)
-			{
-				for (LedgerPosition p : ledger.getPositions().getOrDefault(a, Collections.emptyMap()).values())
-				{
-					for (Ledger.OpenUnits u : p.getOpenLots())
-					{
-						lastAt.merge(p.getItemId(), u.orderTime, Math::max);
-					}
-				}
-			}
-		}
-		List<Integer> ids = lastAt.entrySet().stream()
-			.sorted(Map.Entry.<Integer, Long>comparingByValue().reversed())
-			.limit(WATCH_RECENT).map(Map.Entry::getKey).collect(Collectors.toList());
 		Set<Integer> starred = new java.util.LinkedHashSet<>(host.starred());
-		Set<Integer> show = new java.util.LinkedHashSet<>(ids);
+		Set<Integer> show = new java.util.LinkedHashSet<>(byLastTrade(ledger, accts));
 		show.addAll(starred);
 		List<WatchRow> out = new ArrayList<>();
 		for (int id : show)
@@ -462,6 +398,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			com.flippingutilities.v2.live.Position p = livePosition(accts, snap, id);
 			long ledgerQty = 0;
 			long ledgerCost = 0;
+			long lastAt = 0;
+			TransactionRecord last = null;
 			for (String a : accts)
 			{
 				LedgerPosition lp = ledger.position(a, id);
@@ -470,10 +408,13 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 					ledgerQty += flipQty(lp);
 					ledgerCost += flipCost(lp);
 				}
+				com.flippingutilities.v2.ledger.LastPrices t = join(r.lastPrices(a, id));
+				lastAt = Math.max(lastAt, t.lastAt());
+				TransactionRecord flip = t.getLastFlip();
+				last = flip == null || (last != null && last.getClosedAt() > flip.getClosedAt()) ? last : flip;
 			}
 			MarketPrices m = snap.market(id);
 			LimitInfo limit = snap.limit(id);
-			TransactionRecord last = lastFlip.get(id);
 			Long breakEven = p != null ? p.getBreakEven()
 				: ledgerQty > 0 ? LiveTax.breakEvenSell(id, ledgerCost, ledgerQty, nowMs) : null;
 			Long ifSold = p != null ? p.getProfitIfSoldNow() : null;
@@ -495,8 +436,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 				.lastFlipProfit(last == null ? null : last.getProfit())
 				.lastFlipAt(last == null ? null : last.getClosedAt())
 				.volume24h(m == null ? null : m.volume24h())
-				.lastActivityAt(lastAt.getOrDefault(id, 0L)).build());
+				.lastActivityAt(lastAt).build());
 		}
+		out.sort(Comparator.comparingLong(WatchRow::getLastActivityAt).reversed());
 		return out;
 	}
 

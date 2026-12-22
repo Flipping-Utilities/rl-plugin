@@ -28,6 +28,12 @@ public class LedgerSnapshot
 	/** Columns of {@link #activity}. */
 	public static final int ACT_COUNT = 0, ACT_MISSING_QTY = 1, ACT_MISSING_PROCEEDS = 2, ACT_LAST_MONTH = 3;
 
+	/** When the month in {@link #ACT_LAST_MONTH} began (epoch ms, UTC): months count from year 0. */
+	public static long monthStart(long activityMonth)
+	{
+		return IndexMath.yearMonth((int) activityMonth).atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
+	}
+
 	long generation;
 	long computedAt;
 	long sessionStart;
@@ -56,7 +62,7 @@ public class LedgerSnapshot
 	List<DecisionRecord> answers;
 	/**
 	 * account → item → its latest trades and sale in the hot window (held or not), for the live surfaces: last buy/sell
-	 * prices, chart dots, the last flip.
+	 * prices, chart dots, the last flip. An item last traded before it isn't here ({@link LastPrices#of} reads it).
 	 */
 	Map<String, Map<Integer, LastPrices>> lastPrices;
 

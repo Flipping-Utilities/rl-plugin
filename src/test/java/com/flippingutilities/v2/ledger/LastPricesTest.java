@@ -131,7 +131,7 @@ public class LastPricesTest
 					sell = t;
 				}
 			}
-			m.computeIfAbsent(a, k -> new HashMap<>()).put(item, new LastPrices(buy, sell, null,
+			m.computeIfAbsent(a, k -> new HashMap<>()).put(item, new LastPrices(buy, sell, null, null,
 				list.subList(Math.max(0, list.size() - LastPrices.RECENT), list.size())));
 		}));
 		return trades(m);

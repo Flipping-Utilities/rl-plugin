@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
@@ -28,6 +29,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
 import java.util.function.LongSupplier;
@@ -89,6 +91,14 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	private List<SnapshotBuilder.SlotInput> slots = Collections.emptyList();
 	private Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys = account -> null;
 	private IntUnaryOperator limitSize = item -> 0;
+	private BiFunction<String, Integer, CompletableFuture<LastPrices>> lookup;
+	private LongSupplier lookupChanges = () -> 0;
+	private long seenChanges;
+	/** Last prices looked up for items a surface shows ({@link #want}), of the logged-in account. */
+	private final Map<Integer, LastPrices> older = new HashMap<>();
+	private final Set<Integer> asked = new HashSet<>();
+	/** Items a surface wants the last prices of, not looked at yet (any thread). */
+	private final Set<Integer> wanted = ConcurrentHashMap.newKeySet();
 	private String accountId;
 	private long sessionStartMs;
 	private LongSupplier loggedInMs = () -> 0;
@@ -195,6 +205,68 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		});
 	}
 
+	/**
+	 * Where the last prices of items traded before the ledger's hot window come from: {@code lookup} (account hash and
+	 * item) for the items a surface shows, and a counter that moves when what it answered may no longer hold.
+	 */
+	public void setLastPrices(BiFunction<String, Integer, CompletableFuture<LastPrices>> lookup, LongSupplier changes)
+	{
+		post(() ->
+		{
+			this.lookup = lookup;
+			this.lookupChanges = changes == null ? () -> 0 : changes;
+			forgetOlder();
+			schedulePublish();
+		});
+	}
+
+	/**
+	 * A surface shows this item (the offer setup, the chart, a search result): its last prices are looked up when the
+	 * snapshot lacks some of them. Any thread, every frame: a map lookup unless something is missing.
+	 */
+	public void want(int itemId)
+	{
+		LiveSnapshot s = current.get();
+		if (itemId <= 0 || s.getAccountId() == null)
+		{
+			return;
+		}
+		Position p = s.position(itemId);
+		if ((p == null || p.getLastBuyPrice() == null || p.getLastSellPrice() == null) && wanted.add(itemId))
+		{
+			post(() -> lookUp(itemId));
+		}
+	}
+
+	private void lookUp(int itemId)
+	{
+		String account = accountId;
+		if (lookup == null || account == null || !asked.add(itemId))
+		{
+			return;
+		}
+		lookup.apply(account, itemId).whenComplete((p, e) -> post(() ->
+		{
+			if (e != null || p == null)
+			{
+				log.debug("last prices of item {}", itemId, e);
+				return;
+			}
+			if (account.equals(accountId) && asked.contains(itemId) && p != LastPrices.NONE)
+			{
+				older.put(itemId, p);
+				schedulePublish();
+			}
+		}));
+	}
+
+	private void forgetOlder()
+	{
+		older.clear();
+		asked.clear();
+		wanted.clear();
+	}
+
 	/** The ledger published a new snapshot. */
 	public void ledgerChanged()
 	{
@@ -210,6 +282,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 			{
 				waitingSales.clear();
 				waitingSince.clear();
+				forgetOlder();
 			}
 			this.accountId = accountHash;
 			this.sessionStartMs = sessionStartMs;
@@ -351,6 +424,12 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		{
 			l = LedgerSnapshot.EMPTY;
 		}
+		long changes = lookupChanges.getAsLong();
+		if (changes != seenChanges)
+		{
+			seenChanges = changes;
+			forgetOlder(); // the surfaces ask again
+		}
 		LiveSnapshot snapshot = build(++generation, now, l);
 		current.set(snapshot);
 		List<SaleResult> finished = finishedSales(l, now);
@@ -468,17 +547,25 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	{
 		Set<String> accounts = new HashSet<>(l.getPositions().keySet());
 		accounts.addAll(l.getLastPrices().keySet());
+		if (!older.isEmpty())
+		{
+			accounts.add(accountId);
+		}
 		Map<String, Map<Integer, Position>> out = new HashMap<>();
 		for (String account : accounts)
 		{
 			Map<Integer, LedgerPosition> held = l.getPositions().getOrDefault(account, Collections.emptyMap());
 			Map<Integer, LastPrices> traded = l.getLastPrices().getOrDefault(account, Collections.emptyMap());
+			Map<Integer, LastPrices> before = account.equals(accountId) ? older : Collections.emptyMap();
 			Set<Integer> items = new HashSet<>(held.keySet());
 			items.addAll(traded.keySet());
+			items.addAll(before.keySet());
 			Map<Integer, Position> byItem = new HashMap<>(items.size() * 2);
 			for (int item : items)
 			{
-				byItem.put(item, position(account, item, held.get(item), traded.get(item), now));
+				LastPrices t = traded.get(item);
+				LastPrices o = before.get(item);
+				byItem.put(item, position(account, item, held.get(item), t == null || o == null ? (t == null ? o : t) : t.over(o), now));
 			}
 			out.put(account, Collections.unmodifiableMap(byItem));
 		}

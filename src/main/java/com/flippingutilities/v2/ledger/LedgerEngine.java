@@ -172,6 +172,12 @@ public final class LedgerEngine implements AutoCloseable
 		return state.snapshot;
 	}
 
+	/** From when on trades and transactions are in memory (the start of last month, at the last open). Ledger thread. */
+	public long hotStart()
+	{
+		return state.hotStart;
+	}
+
 	/** See {@link EngineState#readOnly}. Ledger thread, or before the engine opens. */
 	public void setReadOnly(boolean readOnly)
 	{

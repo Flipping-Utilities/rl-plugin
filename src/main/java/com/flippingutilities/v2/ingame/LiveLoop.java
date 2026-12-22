@@ -14,6 +14,7 @@ import com.flippingutilities.v2.live.Position;
 import com.flippingutilities.v2.live.SaleResult;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
+import com.flippingutilities.v2.ledger.LastPrices;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.LedgerLiveProvider;
@@ -56,11 +57,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -162,6 +166,8 @@ public class LiveLoop
 	private volatile Supplier<LedgerSnapshot> ledger;
 	private volatile Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys;
 	private volatile IntUnaryOperator limitSize;
+	private volatile BiFunction<String, Integer, CompletableFuture<LastPrices>> lastPrices;
+	private volatile LongSupplier lastPricesChanges;
 	private WikiAveragesFetcher averages;
 	private ScheduledFuture<?> refreshTask;
 	private OfferSetupStripOverlay stripOverlay;
@@ -254,7 +260,7 @@ public class LiveLoop
 		mouseManager.registerMouseListener(slotOverlay);
 		keyManager.registerKeyListener(hotkeys);
 		eventBus.register(this);
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? itemId -> ChartLines.of(snapshot(), itemId) : null);
+		chartOverlay.setLiveLines(config.chartLinesEnabled() ? this::chartLines : null);
 		// keeps session time and valuations current between offer events and wiki ticks
 		refreshTask = executor.scheduleAtFixedRate(() -> {
 			LedgerLiveProvider p = provider;
@@ -318,6 +324,7 @@ public class LiveLoop
 		p.addListener(feedback);
 		outside.forEach(p::addListener);
 		p.setLimits(recentBuys, limitSize);
+		p.setLastPrices(lastPrices, lastPricesChanges);
 		p.setLedger(ledger);
 		provider = p;
 	}
@@ -343,6 +350,35 @@ public class LiveLoop
 			p.setLimits(recentBuys, limitSize);
 			p.setLedger(ledger);
 		}
+	}
+
+	/** 2.0's lookup of an item's older last prices (see {@link LedgerLiveProvider#setLastPrices}), or null. Any thread. */
+	public void setLastPrices(BiFunction<String, Integer, CompletableFuture<LastPrices>> lookup, LongSupplier changes)
+	{
+		this.lastPrices = lookup;
+		this.lastPricesChanges = changes;
+		LedgerLiveProvider p = provider;
+		if (p != null)
+		{
+			p.setLastPrices(lookup, changes);
+		}
+	}
+
+	/** An overlay shows this item: its last prices are looked up when they aren't known. Any thread. */
+	void want(int itemId)
+	{
+		LedgerLiveProvider p = provider;
+		if (p != null)
+		{
+			p.want(itemId);
+		}
+	}
+
+	/** The chart's live lines and dots of an item. */
+	private ChartLines chartLines(int itemId)
+	{
+		want(itemId);
+		return ChartLines.of(snapshot(), itemId);
 	}
 
 	/** The ledger moved: republish the snapshot. Any thread. */
@@ -455,7 +491,7 @@ public class LiveLoop
 	public void onConfigChanged()
 	{
 		applySettings();
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? itemId -> ChartLines.of(snapshot(), itemId) : null);
+		chartOverlay.setLiveLines(config.chartLinesEnabled() ? this::chartLines : null);
 		if (host != null)
 		{
 			host.refreshSlotSprites();
@@ -787,6 +823,7 @@ public class LiveLoop
 		}
 		context = ctx;
 		prompt = p;
+		want(ctx.getItemId());
 	}
 
 	/** The offer setup is not showing (client thread, from {@link #refreshSetup}). */

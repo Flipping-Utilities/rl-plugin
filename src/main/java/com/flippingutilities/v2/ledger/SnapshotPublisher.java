@@ -116,6 +116,7 @@ final class SnapshotPublisher
 		}
 		// per account: one account's position never shows another account's last sale
 		Map<String, Map<Integer, TransactionRecord>> lastByItem = new HashMap<>();
+		Map<String, Map<Integer, TransactionRecord>> lastFlipByItem = new HashMap<>();
 		if (state.hotSorted == null)
 		{
 			state.hotSorted = new ArrayList<>(state.hotTx.values());
@@ -137,6 +138,10 @@ final class SnapshotPublisher
 		{
 			int item = itemOfRecord(x);
 			lastByItem.computeIfAbsent(x.getAccount(), k -> new HashMap<>()).put(item, x);
+			if (LastPrices.isFlip(x))
+			{
+				lastFlipByItem.computeIfAbsent(x.getAccount(), k -> new HashMap<>()).put(item, x);
+			}
 			if (x.getClosedAt() >= state.sessionStart)
 			{
 				session.add(x);
@@ -222,7 +227,7 @@ final class SnapshotPublisher
 			Collections.unmodifiableMap(holdingsView), Collections.unmodifiableList(session), CopyOnReadMap.of(sessionTotals),
 			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(state.hot.suggestions()),
 			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers(),
-			lastPrices(priceItems, lastByItem));
+			lastPrices(priceItems, lastByItem, lastFlipByItem));
 		state.snapshot = s;
 		for (Consumer<LedgerSnapshot> l : state.listeners)
 		{
@@ -246,14 +251,14 @@ final class SnapshotPublisher
 
 	/** The trade-level part of {@link LedgerSnapshot#getLastPrices}, plus each position's latest sale. */
 	private Map<String, Map<Integer, LastPrices>> lastPrices(Set<Integer> items,
-		Map<String, Map<Integer, TransactionRecord>> lastSale)
+		Map<String, Map<Integer, TransactionRecord>> lastSale, Map<String, Map<Integer, TransactionRecord>> lastFlip)
 	{
 		if (items == null || !items.isEmpty())
 		{
 			Map<String, Map<Integer, List<TradeRecord>>> found = new HashMap<>();
 			for (TradeRecord t : state.hot.trades().values())
 			{
-				if (t.getAccount() == null || t.getFilledQty() <= 0 || t.isDeleted() || t.isExcluded()
+				if (t.getAccount() == null || !LastPrices.counts(t)
 					|| (items != null && !items.contains(t.getItemId())))
 				{
 					continue;
@@ -272,15 +277,16 @@ final class SnapshotPublisher
 				}
 			}
 			found.forEach((account, byItem) -> byItem.forEach((item, trades) ->
-				tradeCache.computeIfAbsent(account, k -> new HashMap<>()).put(item, latest(trades))));
+				tradeCache.computeIfAbsent(account, k -> new HashMap<>()).put(item, LastPrices.latest(trades))));
 			tradeCache.values().removeIf(Map::isEmpty);
 		}
 		Map<String, Map<Integer, LastPrices>> out = new TreeMap<>();
 		tradeCache.forEach((account, byItem) ->
 		{
 			Map<Integer, TransactionRecord> sales = lastSale.getOrDefault(account, Collections.emptyMap());
+			Map<Integer, TransactionRecord> flips = lastFlip.getOrDefault(account, Collections.emptyMap());
 			Map<Integer, LastPrices> m = new HashMap<>(byItem.size() * 2);
-			byItem.forEach((item, p) -> m.put(item, p.withSale(sales.get(item))));
+			byItem.forEach((item, p) -> m.put(item, p.withSale(sales.get(item), flips.get(item))));
 			out.put(account, m);
 		});
 		lastSale.forEach((account, sales) -> sales.forEach((item, sale) ->
@@ -288,7 +294,7 @@ final class SnapshotPublisher
 			Map<Integer, LastPrices> m = out.computeIfAbsent(account, k -> new HashMap<>());
 			if (!m.containsKey(item))
 			{
-				m.put(item, LastPrices.NONE.withSale(sale));
+				m.put(item, LastPrices.NONE.withSale(sale, lastFlip.getOrDefault(account, Collections.emptyMap()).get(item)));
 			}
 		}));
 		Map<String, Map<Integer, LastPrices>> view = new TreeMap<>();
@@ -299,27 +305,6 @@ final class SnapshotPublisher
 	/** Replay order (update time, buys first at the same instant, creation time, id), as 1.x's last prices used. */
 	static final Comparator<TradeRecord> TRADE_ORDER = Comparator.comparingLong(TradeRecord::getUpdatedAt)
 		.thenComparing(t -> !t.isBuy()).thenComparingLong(TradeRecord::getCreatedAt).thenComparing(TradeRecord::getId);
-
-	private static LastPrices latest(List<TradeRecord> trades)
-	{
-		trades.sort(TRADE_ORDER);
-		TradeRecord buy = null;
-		TradeRecord sell = null;
-		for (int i = trades.size() - 1; i >= 0 && (buy == null || sell == null); i--)
-		{
-			TradeRecord t = trades.get(i);
-			if (t.isBuy() && buy == null)
-			{
-				buy = t;
-			}
-			else if (!t.isBuy() && sell == null)
-			{
-				sell = t;
-			}
-		}
-		List<TradeRecord> recent = new ArrayList<>(trades.subList(Math.max(0, trades.size() - LastPrices.RECENT), trades.size()));
-		return new LastPrices(buy, sell, null, Collections.unmodifiableList(recent));
-	}
 
 	void invalidatePositions()
 	{
