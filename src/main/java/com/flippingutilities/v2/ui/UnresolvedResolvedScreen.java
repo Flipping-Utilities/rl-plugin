@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.BackHeader;
 import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.KeyedList;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
@@ -13,13 +14,18 @@ import java.util.Collections;
 import java.util.List;
 import javax.swing.border.EmptyBorder;
 
-/** "Resolved this month": the answers given this month, newest first, each with an undo. */
+/**
+ * "Resolved this month": the answers given this month, newest first, each with an undo. Rows are keyed and updated in
+ * place; an unchanged list binds nothing.
+ */
 public class UnresolvedResolvedScreen extends Screen
 {
 	private final BackHeader header;
 	private final Stack rows = new Stack(Theme.GAP);
+	private final KeyedList<String, ResolvedRow, RowView> list;
 	private final WrapText empty = WrapText.small("Nothing resolved yet this month.", Theme.DIM);
 	private List<ResolvedRow> shown = Collections.emptyList();
+	private boolean bound;
 
 	public UnresolvedResolvedScreen(SidebarController ctl, Nav nav)
 	{
@@ -30,6 +36,7 @@ public class UnresolvedResolvedScreen extends Screen
 		body.add(rows);
 		body.add(empty);
 		body.add(WrapText.small("Undo puts the sale back in Unresolved and takes its profit out again.", Theme.DIM));
+		list = new KeyedList<>(rows, ResolvedRow::getKey, r -> new RowView(), RowView::bind);
 	}
 
 	@Override
@@ -38,25 +45,55 @@ public class UnresolvedResolvedScreen extends Screen
 		ctl.load("unresolvedResolved", () -> ctl.sources().getUnresolved().resolved(ctl.scope()), this::bind);
 	}
 
-	void bind(List<ResolvedRow> list)
+	void bind(List<ResolvedRow> rowsNow)
 	{
-		shown = list;
-		header.setRight(list.isEmpty() ? null : UiFormat.exact(list.size()));
-		rows.removeAll();
-		for (ResolvedRow r : list)
+		if (bound && rowsNow.equals(shown))
 		{
-			Stack text = new Stack(0);
-			text.add(Txt.small(r.getItemName(), Theme.TEXT));
-			String when = UiFormat.shortDay(r.getAtMs(), ctl.sources().zone());
-			text.add(Txt.small(r.getWhat() + UiFormat.DOT + when + (r.getAccountName() == null ? "" : UiFormat.DOT + r.getAccountName()), Theme.DIM));
-			FlatButton undo = FlatButton.ghost("Undo", () -> ctl.act(() -> ctl.sources().getActions().undoResolved(ctl.scope(), r.getKey())));
-			Stack card = Ui.card(Theme.CARD, null, 4, 6);
-			card.add(Ui.row(null, text, undo, 6));
-			rows.add(card);
+			return;
 		}
-		empty.setVisible(list.isEmpty());
+		bound = true;
+		shown = rowsNow;
+		header.setRight(rowsNow.isEmpty() ? null : UiFormat.exact(rowsNow.size()));
+		list.update(rowsNow);
+		empty.setVisible(rowsNow.isEmpty());
 		body.revalidate();
 		body.repaint();
+	}
+
+	/** One answer: item, what was chosen and when, and its Undo. */
+	private final class RowView extends Stack
+	{
+		private final Txt item = Txt.small("", Theme.TEXT);
+		private final Txt what = Txt.small("", Theme.DIM);
+		private final FlatButton undo = FlatButton.ghost("Undo", this::undo);
+		private ResolvedRow row;
+
+		RowView()
+		{
+			super(2, Theme.CARD);
+			setBorder(new EmptyBorder(4, 6, 4, 6));
+			Stack text = new Stack(0);
+			text.add(item);
+			text.add(what);
+			add(Ui.row(null, text, undo, 6));
+		}
+
+		void bind(ResolvedRow r)
+		{
+			row = r;
+			item.text(r.getItemName());
+			String when = UiFormat.shortDay(r.getAtMs(), ctl.sources().zone());
+			what.text(r.getWhat() + UiFormat.DOT + when + (r.getAccountName() == null ? "" : UiFormat.DOT + r.getAccountName()));
+		}
+
+		private void undo()
+		{
+			ResolvedRow r = row;
+			if (r != null)
+			{
+				ctl.act(() -> ctl.sources().getActions().undoResolved(ctl.scope(), r.getKey()));
+			}
+		}
 	}
 
 	List<ResolvedRow> shown()

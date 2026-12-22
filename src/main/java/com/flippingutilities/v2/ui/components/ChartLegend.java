@@ -22,6 +22,8 @@ public class ChartLegend extends JComponent
 	public enum Mark
 	{
 		LINE, DASH, DOT,
+		/** The dashed buy price line (long dashes; {@link #DASH} is the dotted break-even). */
+		DASHED_LINE,
 		/** Your buys / sells: the chart's neutral triangles (the shape is the side). */
 		TRI_UP, TRI_DOWN
 	}
@@ -129,6 +131,11 @@ public class ChartLegend extends JComponent
 					{
 						case LINE:
 							g.setStroke(new BasicStroke(2));
+							g.drawLine(x, mid, x + 10, mid);
+							break;
+						case DASHED_LINE:
+							g.setStroke(new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10,
+								com.flippingutilities.ui.itemview.ItemChartComponent.BUY_LINE_DASH, 0));
 							g.drawLine(x, mid, x + 10, mid);
 							break;
 						case DASH:

@@ -10,6 +10,8 @@ import com.flippingutilities.v2.data.DataModel.Rule;
 import com.flippingutilities.v2.data.DataModel.V1File;
 import com.flippingutilities.v2.data.DataPeriod;
 import com.flippingutilities.v2.data.HistoryCsv;
+import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.Theme;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -54,13 +56,13 @@ public class DataScreen extends JPanel
 	static final String GITHUB = "https://github.com/Flipping-Utilities/rl-plugin";
 	static final String TWITTER = "https://twitter.com/flippingutils";
 	static final String WEBSITE = "https://prices.osrs.cloud";
-	private static final int INNER = DataUi.WIDTH - 2 * DataUi.PAD - 2 * DataUi.PAD;
+	private static final int INNER = DataLayout.WIDTH - 2 * DataLayout.PAD - 2 * DataLayout.PAD;
 	private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
 	private final DataModel model;
 	private final Executor background;
 	private final Runnable onBack;
-	private final JPanel content = DataUi.stack(DataUi.BG);
+	private final JPanel content = DataLayout.stack(Theme.BG);
 	private final JComboBox<Account> accountBox = new JComboBox<>();
 	private Account selected;
 	private String toast;
@@ -70,6 +72,15 @@ public class DataScreen extends JPanel
 	private GroupPreview pendingPreview;
 	private String pendingGroup;
 	private boolean busy;
+	/**
+	 * The 1.x file's status per account key. For an upgraded account it asks the ledger (a blocking read), so it is
+	 * read on {@code background} and the section says "checking…" until it lands; a stale entry stays on screen while
+	 * it is read again. EDT only.
+	 */
+	private final java.util.Map<String, V1File> v1Files = new java.util.HashMap<>();
+	private final java.util.Map<String, String> v1Errors = new java.util.HashMap<>();
+	private final java.util.Set<String> v1Reading = new java.util.HashSet<>();
+	private final java.util.Set<String> v1Stale = new java.util.HashSet<>();
 	/** Sections the user opened or closed, by title; the rest follow {@link #needsAttention}. */
 	private final java.util.Map<String, Boolean> open = new java.util.HashMap<>();
 	private final com.flippingutilities.v2.ui.components.Toast toastView = new com.flippingutilities.v2.ui.components.Toast();
@@ -83,10 +94,10 @@ public class DataScreen extends JPanel
 		this.model = model;
 		this.background = background;
 		this.onBack = onBack;
-		setBackground(DataUi.BG);
-		content.setBorder(new EmptyBorder(4, DataUi.PAD, 10, DataUi.PAD));
+		setBackground(Theme.BG);
+		content.setBorder(new EmptyBorder(4, DataLayout.PAD, 10, DataLayout.PAD));
 
-		accountBox.setFont(DataUi.small());
+		accountBox.setFont(Theme.small());
 		accountBox.setFocusable(false);
 		accountBox.setRenderer(new DefaultListCellRenderer()
 		{
@@ -116,7 +127,7 @@ public class DataScreen extends JPanel
 		});
 
 		JPanel wrapper = new JPanel(new BorderLayout());
-		wrapper.setBackground(DataUi.BG);
+		wrapper.setBackground(Theme.BG);
 		wrapper.add(content, BorderLayout.NORTH);
 		JScrollPane scroll = new JScrollPane(wrapper, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
 			ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
@@ -124,8 +135,8 @@ public class DataScreen extends JPanel
 		scroll.getVerticalScrollBar().setUnitIncrement(16);
 		add(scroll, BorderLayout.CENTER);
 		JPanel toastHolder = new JPanel(new BorderLayout());
-		toastHolder.setBackground(DataUi.BG);
-		toastHolder.setBorder(new EmptyBorder(0, DataUi.PAD, DataUi.PAD, DataUi.PAD));
+		toastHolder.setBackground(Theme.BG);
+		toastHolder.setBorder(new EmptyBorder(0, DataLayout.PAD, DataLayout.PAD, DataLayout.PAD));
 		toastHolder.add(toastView, BorderLayout.CENTER);
 		add(toastHolder, BorderLayout.SOUTH);
 		rebuild();
@@ -134,6 +145,7 @@ public class DataScreen extends JPanel
 	/** Re-reads the accounts and redraws (call on the EDT, e.g. when the screen is shown or accounts change). */
 	public void rebuild()
 	{
+		markV1FilesStale();
 		List<Account> accounts = model.accounts();
 		Account keep = selected;
 		selected = null;
@@ -164,26 +176,26 @@ public class DataScreen extends JPanel
 		content.removeAll();
 		if (onBack != null)
 		{
-			DataUi.Button back = DataUi.button("< Back", DataUi.Style.LINK).onClick(onBack);
+			FlatButton back = DataLayout.button("< Back", FlatButton.Style.LINK).onClick(onBack);
 			JPanel head = new JPanel(new BorderLayout());
 			head.setOpaque(false);
 			head.add(back, BorderLayout.WEST);
-			JLabel title = DataUi.label("Data", DataUi.bold(), DataUi.TEXT);
+			JLabel title = DataLayout.label("Data", Theme.bold(), Theme.TEXT);
 			title.setHorizontalAlignment(JLabel.CENTER);
 			head.add(title, BorderLayout.CENTER);
 			head.setBorder(new EmptyBorder(2, 0, 4, 0));
-			content.add(DataUi.fill(head));
+			content.add(DataLayout.fill(head));
 		}
 		if (selected == null)
 		{
-			content.add(DataUi.text("No account has trades on this computer yet. Your accounts show up here after"
-				+ " your first trade.", DataUi.LIGHT, INNER + 2 * DataUi.PAD));
+			content.add(DataLayout.text("No account has trades on this computer yet. Your accounts show up here after"
+				+ " your first trade.", Theme.LIGHT, INNER + 2 * DataLayout.PAD));
 			content.add(about());
 			refresh();
 			return;
 		}
-		accountBox.setPreferredSize(new Dimension(DataUi.WIDTH - 2 * DataUi.PAD, 24));
-		content.add(DataUi.fill(accountBox));
+		accountBox.setPreferredSize(new Dimension(DataLayout.WIDTH - 2 * DataLayout.PAD, 24));
+		content.add(DataLayout.fill(accountBox));
 		if (toast != null && !toast.equals(toastView.isVisible() ? toastView.text() : null))
 		{
 			toastView.show(toast, !toastError, null);
@@ -208,7 +220,7 @@ public class DataScreen extends JPanel
 
 	private JPanel block(String title, JPanel card)
 	{
-		return block(title, null, DataUi.LIGHT, false, card);
+		return block(title, null, Theme.LIGHT, false, card);
 	}
 
 	/**
@@ -218,73 +230,73 @@ public class DataScreen extends JPanel
 	private JPanel block(String title, String status, Color statusColor, boolean attention, JPanel card)
 	{
 		boolean isOpen = open.getOrDefault(title, attention);
-		JPanel p = DataUi.stack(null);
-		p.add(DataUi.foldHeader(title, status, statusColor, isOpen, () ->
+		JPanel p = DataLayout.stack(null);
+		p.add(DataLayout.foldHeader(title, status, statusColor, isOpen, () ->
 		{
 			open.put(title, !isOpen);
 			rebuildContent();
 		}));
 		if (isOpen)
 		{
-			p.add(DataUi.fill(card));
+			p.add(DataLayout.fill(card));
 		}
 		if (attention)
 		{
 			// the one thing to decide stands out: an amber edge down the section (amber = needs a look), so it never
 			// reads as one more card among export and help blocks
-			p.setBorder(javax.swing.BorderFactory.createMatteBorder(0, 3, 0, 0, DataUi.YELLOW));
+			p.setBorder(javax.swing.BorderFactory.createMatteBorder(0, 3, 0, 0, Theme.WARN));
 		}
-		return DataUi.left(p);
+		return DataLayout.left(p);
 	}
 
 	private JPanel upgrade()
 	{
 		Migration m = model.migration(selected);
-		JPanel card = DataUi.card();
+		JPanel card = DataLayout.card();
 		switch (m.state)
 		{
 			case WAITING_FOR_CONFIRMATION:
 				// the header already says "review and confirm": the card leads with the numbers, then the button
-				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
+				card.add(DataLayout.label(m.choice != null ? m.choice : "Upgraded", Theme.regular(), Theme.TEXT));
 				break;
 			case CONFIRMED:
-				card.add(DataUi.label(m.choice != null ? m.choice : "Upgraded", DataUi.regular(), DataUi.TEXT));
+				card.add(DataLayout.label(m.choice != null ? m.choice : "Upgraded", Theme.regular(), Theme.TEXT));
 				break;
 			case IN_PROGRESS:
-				card.add(DataUi.label("Building the ledger…", DataUi.regular(), DataUi.TEXT));
-				card.add(DataUi.text("Your stats stay on 1.x until it is done.", DataUi.LIGHT, INNER));
+				card.add(DataLayout.label("Building the ledger…", Theme.regular(), Theme.TEXT));
+				card.add(DataLayout.text("Your stats stay on 1.x until it is done.", Theme.LIGHT, INNER));
 				break;
 			case NEEDS_SETUP:
-				card.add(DataUi.label("Ready to set up", DataUi.regular(), DataUi.TEXT));
-				card.add(DataUi.text("This history is large, so you pick how 2.0 counts it: open \"Set up\" on the"
-					+ " sidebar card. Until then your stats stay on 1.x.", DataUi.LIGHT, INNER));
+				card.add(DataLayout.label("Ready to set up", Theme.regular(), Theme.TEXT));
+				card.add(DataLayout.text("This history is large, so you pick how 2.0 counts it: open \"Set up\" on the"
+					+ " sidebar card. Until then your stats stay on 1.x.", Theme.LIGHT, INNER));
 				break;
 			case FAILED:
-				card.add(DataUi.label("Couldn't finish", DataUi.regular(), DataUi.RED));
-				card.add(DataUi.text("Your stats stay on 1.x and nothing is lost. Retry from the sidebar card.", DataUi.LIGHT,
+				card.add(DataLayout.label("Couldn't finish", Theme.regular(), Theme.LOSS));
+				card.add(DataLayout.text("Your stats stay on 1.x and nothing is lost. Retry from the sidebar card.", Theme.LIGHT,
 					INNER));
 				break;
 			default:
-				card.add(DataUi.label("Not upgraded yet", DataUi.regular(), DataUi.TEXT));
-				card.add(DataUi.text("This build still keeps your history in the 1.x file. The upgrade comes with the"
-					+ " 2.0 storage.", DataUi.LIGHT, INNER));
+				card.add(DataLayout.label("Not upgraded yet", Theme.regular(), Theme.TEXT));
+				card.add(DataLayout.text("This build still keeps your history in the 1.x file. The upgrade comes with the"
+					+ " 2.0 storage.", Theme.LIGHT, INNER));
 		}
 		if (m.detail != null)
 		{
-			card.add(DataUi.text(m.detail, DataUi.TEXT, INNER));
+			card.add(DataLayout.text(m.detail, Theme.TEXT, INNER));
 		}
 		if (m.state == Migration.State.WAITING_FOR_CONFIRMATION)
 		{
-			card.add(DataUi.gap(6));
-			card.add(DataUi.fill(DataUi.button("Looks right, switch to 2.0", DataUi.Style.PRIMARY)
+			card.add(DataLayout.gap(6));
+			card.add(DataLayout.fill(DataLayout.button("Looks right, switch to 2.0", FlatButton.Style.PRIMARY)
 				.disabled(model.confirmUpgradeUnavailableReason(selected))
 				.onClick(() -> run(() -> model.confirmUpgrade(selected), "Switched to 2.0. The 1.x file is no longer updated", true))));
-			card.add(DataUi.gap(2));
-			card.add(DataUi.text("Until then 1.x stays updated. To go back later, turn it on again under 1.x file.",
-				DataUi.DIM, INNER));
+			card.add(DataLayout.gap(2));
+			card.add(DataLayout.text("Until then 1.x stays updated. To go back later, turn it on again under 1.x file.",
+				Theme.DIM, INNER));
 		}
-		card.add(DataUi.gap(4));
-		card.add(DataUi.button("Redo setup…", DataUi.Style.NORMAL)
+		card.add(DataLayout.gap(4));
+		card.add(DataLayout.button("Redo setup…", FlatButton.Style.OUTLINE)
 			.disabled(m.canRedo ? null : "Available once this account has been upgraded")
 			.onClick(() -> run(() -> model.redoSetup(selected), null)));
 		String status;
@@ -293,76 +305,153 @@ public class DataScreen extends JPanel
 		{
 			case WAITING_FOR_CONFIRMATION:
 				status = "review and confirm";
-				color = DataUi.YELLOW;
+				color = Theme.WARN;
 				break;
 			case CONFIRMED:
 				status = "done";
-				color = DataUi.LIGHT;
+				color = Theme.LIGHT;
 				break;
 			case IN_PROGRESS:
 				status = "building…";
-				color = DataUi.BLUE;
+				color = Theme.INFO;
 				break;
 			case NEEDS_SETUP:
 				status = "ready to set up";
-				color = DataUi.YELLOW;
+				color = Theme.WARN;
 				break;
 			case FAILED:
 				status = "couldn't finish";
-				color = DataUi.RED;
+				color = Theme.LOSS;
 				break;
 			default:
 				status = "not yet";
-				color = DataUi.LIGHT;
+				color = Theme.LIGHT;
 		}
 		boolean attention = m.state == Migration.State.WAITING_FOR_CONFIRMATION || m.state == Migration.State.NEEDS_SETUP
 			|| m.state == Migration.State.FAILED;
 		return block("Upgrade to 2.0", status, color, attention, card);
 	}
 
+	private void markV1FilesStale()
+	{
+		v1Stale.addAll(v1Files.keySet());
+		v1Stale.addAll(v1Errors.keySet());
+	}
+
+	/** Reads the account's 1.x file status on {@code background}; lands on the EDT and redraws. */
+	private void readV1File(Account account)
+	{
+		String key = account.key;
+		if (!v1Reading.add(key))
+		{
+			return;
+		}
+		v1Stale.remove(key);
+		try
+		{
+			background.execute(() -> {
+				V1File read = null;
+				String error = null;
+				try
+				{
+					read = model.v1File(account);
+				}
+				catch (RuntimeException | LinkageError e)
+				{
+					log.warn("data screen: reading the 1.x file status failed", e);
+					error = e.getMessage() != null ? e.getMessage() : e.toString();
+				}
+				V1File f = read;
+				String err = error;
+				Runnable land = () -> {
+					v1Reading.remove(key);
+					if (f != null)
+					{
+						v1Files.put(key, f);
+						v1Errors.remove(key);
+					}
+					else
+					{
+						v1Errors.put(key, err);
+					}
+				};
+				if (SwingUtilities.isEventDispatchThread())
+				{
+					land.run(); // a same-thread executor (renders): the section being built reads it right away
+				}
+				else
+				{
+					SwingUtilities.invokeLater(() -> {
+						land.run();
+						rebuildContent();
+					});
+				}
+			});
+		}
+		catch (java.util.concurrent.RejectedExecutionException e)
+		{
+			v1Reading.remove(key); // shutting down
+		}
+	}
+
 	private JPanel v1File()
 	{
-		V1File f = model.v1File(selected);
-		JPanel card = DataUi.card();
-		card.add(DataUi.kv("File", f.fileName, DataUi.TEXT));
+		if ((!v1Files.containsKey(selected.key) && !v1Errors.containsKey(selected.key)) || v1Stale.contains(selected.key))
+		{
+			readV1File(selected);
+		}
+		V1File f = v1Files.get(selected.key);
+		JPanel card = DataLayout.card();
+		if (f == null)
+		{
+			String error = v1Errors.get(selected.key);
+			if (error == null)
+			{
+				card.add(DataLayout.text("Checking the 1.x file…", Theme.INFO, INNER));
+				return block("1.x file", "checking…", Theme.INFO, false, card);
+			}
+			card.add(DataLayout.text("Couldn't check the 1.x file: " + error, Theme.LIGHT, INNER));
+			return block("1.x file", "unknown", Theme.LIGHT, false, card);
+		}
+		card.add(DataLayout.kv("File", f.fileName, Theme.TEXT));
 		switch (f.state)
 		{
 			// the status is in the section header; the card says what it means
 			case DUAL_WRITE:
-				card.add(DataUi.text("Kept up to date until you switch to 2.0 (above), so 1.x still works on this account.", DataUi.LIGHT, INNER));
+				card.add(DataLayout.text("Kept up to date until you switch to 2.0 (above), so 1.x still works on this account.", Theme.LIGHT, INNER));
 				break;
 			case STOPPED:
 				if (f.stoppedAt != null)
 				{
-					card.add(DataUi.text("Since " + day(f.stoppedAt) + ", when you confirmed the upgrade. 1.x would show"
-						+ " the history up to that day.", DataUi.LIGHT, INNER));
+					card.add(DataLayout.text("Since " + day(f.stoppedAt) + ", when you confirmed the upgrade. 1.x would show"
+						+ " the history up to that day.", Theme.LIGHT, INNER));
 				}
-				card.add(DataUi.gap(4));
-				card.add(DataUi.button("Keep it updated again", DataUi.Style.NORMAL)
+				card.add(DataLayout.gap(4));
+				card.add(DataLayout.button("Keep it updated again", FlatButton.Style.OUTLINE)
 					.disabled(model.keepV1UpdatedUnavailableReason(selected))
 					.onClick(() -> run(() -> model.keepV1Updated(selected), "The 1.x file is kept up to date again")));
 				break;
 			default:
-				card.add(DataUi.text("The only copy of this account's history in this build.", DataUi.LIGHT, INNER));
+				card.add(DataLayout.text("The only copy of this account's history in this build.", Theme.LIGHT, INNER));
 		}
 		if (f.lastWritten != null && f.lastWritten.getEpochSecond() > 0)
 		{
-			card.add(DataUi.kv("Last saved", day(f.lastWritten), DataUi.LIGHT));
+			card.add(DataLayout.kv("Last saved", day(f.lastWritten), Theme.LIGHT));
 		}
 		String status = f.state == V1File.State.DUAL_WRITE ? "kept up to date" : f.state == V1File.State.STOPPED ? "no longer written" : "in use";
-		return block("1.x file", status, DataUi.LIGHT, false, card);
+		return block("1.x file", status, Theme.LIGHT, false, card);
 	}
 
 	private JPanel groups()
 	{
 		List<Group> groups = model.groups();
-		JPanel card = DataUi.card();
-		card.add(DataUi.text("Grouped accounts share holdings: an alt's buy can count for the main's sale. One group per"
-			+ " account.", DataUi.LIGHT, INNER));
-		card.add(DataUi.gap(4));
+		JPanel card = DataLayout.card();
+		card.add(DataLayout.text("Grouped accounts share holdings: an alt's buy can count for the main's sale. One group per"
+			+ " account.", Theme.LIGHT, INNER));
+		card.add(DataLayout.gap(4));
 
 		JComboBox<Object> box = new JComboBox<>();
-		box.setFont(DataUi.small());
+		box.setFont(Theme.small());
 		box.setFocusable(false);
 		box.addItem("No group");
 		String current = null;
@@ -407,7 +496,7 @@ public class DataScreen extends JPanel
 			});
 		});
 		box.setPreferredSize(new Dimension(INNER, 22));
-		card.add(DataUi.fill(box));
+		card.add(DataLayout.fill(box));
 
 		// the members of the group shown in the box: the saved one, or while a change is pending the target, with this
 		// account marked as joining (moving to "No group" lists nothing)
@@ -419,40 +508,40 @@ public class DataScreen extends JPanel
 			if (target && count > 1)
 			{
 				// one member per line: a list never truncates a name ("Alt of Novi...")
-				card.add(DataUi.gap(3));
-				card.add(DataUi.text(count + " accounts in " + g.name, DataUi.DIM, INNER));
+				card.add(DataLayout.gap(3));
+				card.add(DataLayout.text(count + " accounts in " + g.name, Theme.DIM, INNER));
 				for (String name : names(g))
 				{
-					card.add(DataUi.text("· " + name, DataUi.TEXT, INNER));
+					card.add(DataLayout.text("· " + name, Theme.TEXT, INNER));
 				}
 				if (joining)
 				{
-					card.add(DataUi.text("· " + selected.name + " (joining)", DataUi.YELLOW, INNER));
+					card.add(DataLayout.text("· " + selected.name + " (joining)", Theme.WARN, INNER));
 				}
 			}
 		}
 		if (pendingPreview != null)
 		{
-			card.add(DataUi.gap(4));
-			JPanel preview = DataUi.card(DataUi.BANNER_BG, DataUi.BANNER_EDGE);
-			preview.add(DataUi.label("Not applied yet", DataUi.small(), DataUi.YELLOW));
-			preview.add(DataUi.text(pendingPreview.summary, DataUi.TEXT, INNER - 12));
+			card.add(DataLayout.gap(4));
+			JPanel preview = DataLayout.card(Theme.BANNER_BG, Theme.BANNER_EDGE);
+			preview.add(DataLayout.label("Not applied yet", Theme.small(), Theme.WARN));
+			preview.add(DataLayout.text(pendingPreview.summary, Theme.TEXT, INNER - 12));
 			if (pendingPreview.available)
 			{
-				JPanel buttons = DataUi.row(null, 4);
-				buttons.add(DataUi.button("Apply", DataUi.Style.PRIMARY).onClick(() -> {
+				JPanel buttons = DataLayout.row(null, 4);
+				buttons.add(DataLayout.button("Apply", FlatButton.Style.PRIMARY).onClick(() -> {
 					String target = pendingGroup;
 					pendingPreview = null;
 					run(() -> model.applyGroupChange(selected, target), "Group changed. Undo it from Changes.");
 				}));
-				buttons.add(DataUi.button("Cancel", DataUi.Style.NORMAL).onClick(() -> {
+				buttons.add(DataLayout.button("Cancel", FlatButton.Style.OUTLINE).onClick(() -> {
 					pendingPreview = null;
 					rebuildContent();
 				}));
-				preview.add(DataUi.gap(3));
-				preview.add(DataUi.left(buttons));
+				preview.add(DataLayout.gap(3));
+				preview.add(DataLayout.left(buttons));
 			}
-			card.add(DataUi.fill(preview));
+			card.add(DataLayout.fill(preview));
 		}
 		String groupStatus = "no group";
 		for (Group g : groups)
@@ -466,7 +555,7 @@ public class DataScreen extends JPanel
 		{
 			groupStatus = "change pending";
 		}
-		return block("Account group", groupStatus, pendingPreview != null ? DataUi.YELLOW : DataUi.LIGHT, pendingPreview != null, card);
+		return block("Account group", groupStatus, pendingPreview != null ? Theme.WARN : Theme.LIGHT, pendingPreview != null, card);
 	}
 
 	private List<String> names(Group g)
@@ -490,44 +579,44 @@ public class DataScreen extends JPanel
 	private JPanel rules()
 	{
 		List<Rule> rules = model.rules(selected);
-		JPanel card = DataUi.card();
+		JPanel card = DataLayout.card();
 		if (rules.isEmpty())
 		{
-			card.add(DataUi.text("No standing rules. When you fix something in Unresolved and pick \"from now on\","
-				+ " the rule shows up here.", DataUi.LIGHT, INNER));
+			card.add(DataLayout.text("No standing rules. When you fix something in Unresolved and pick \"from now on\","
+				+ " the rule shows up here.", Theme.LIGHT, INNER));
 		}
 		for (Rule r : rules)
 		{
 			// the rule gets the full width; its date and "Turn off" go on the line under it
-			JPanel line = DataUi.stack(null);
-			line.add(DataUi.text(r.text, DataUi.TEXT, INNER));
+			JPanel line = DataLayout.stack(null);
+			line.add(DataLayout.text(r.text, Theme.TEXT, INNER));
 			JPanel meta = new JPanel(new BorderLayout(4, 0));
 			meta.setOpaque(false);
-			meta.add(DataUi.label(r.since != null ? "since " + day(r.since) : "", DataUi.small(), DataUi.DIM), BorderLayout.WEST);
-			meta.add(DataUi.button("Turn off", DataUi.Style.LINK)
+			meta.add(DataLayout.label(r.since != null ? "since " + day(r.since) : "", Theme.small(), Theme.DIM), BorderLayout.WEST);
+			meta.add(DataLayout.button("Turn off", FlatButton.Style.LINK)
 				.onClick(() -> run(() -> model.turnOffRule(selected, r), "Rule turned off for new trades.")), BorderLayout.EAST);
-			line.add(DataUi.fill(meta));
+			line.add(DataLayout.fill(meta));
 			line.setBorder(new EmptyBorder(1, 0, 4, 0));
-			card.add(DataUi.fill(line));
+			card.add(DataLayout.fill(line));
 		}
 		if (!rules.isEmpty())
 		{
-			card.add(DataUi.text("Turning one off keeps what it already changed (undo that from the item's Changes).",
-				DataUi.DIM, INNER));
+			card.add(DataLayout.text("Turning one off keeps what it already changed (undo that from the item's Changes).",
+				Theme.DIM, INNER));
 		}
-		return block("Standing rules", rules.isEmpty() ? "none" : rules.size() == 1 ? "1 rule" : rules.size() + " rules", DataUi.LIGHT, false, card);
+		return block("Standing rules", rules.isEmpty() ? "none" : rules.size() == 1 ? "1 rule" : rules.size() + " rules", Theme.LIGHT, false, card);
 	}
 
 	private JPanel exports()
 	{
-		JPanel card = DataUi.card();
+		JPanel card = DataLayout.card();
 		HistoryCsv csv = model.csv();
 
-		card.add(DataUi.subhead("Spreadsheet (CSV)"));
+		card.add(DataLayout.subhead("Spreadsheet (CSV)"));
 		JPanel pick = new JPanel(new BorderLayout(4, 0));
 		pick.setOpaque(false);
 		JComboBox<HistoryCsv.Kind> kind = new JComboBox<>(HistoryCsv.Kind.values());
-		kind.setFont(DataUi.small());
+		kind.setFont(Theme.small());
 		kind.setFocusable(false);
 		kind.setSelectedItem(csvKind);
 		kind.setRenderer(new DefaultListCellRenderer()
@@ -539,7 +628,7 @@ public class DataScreen extends JPanel
 				String why = value instanceof HistoryCsv.Kind ? csv.unavailableReason((HistoryCsv.Kind) value) : null;
 				if (why != null)
 				{
-					l.setForeground(DataUi.DIM);
+					l.setForeground(Theme.DIM);
 					l.setToolTipText(why);
 				}
 				return l;
@@ -551,80 +640,80 @@ public class DataScreen extends JPanel
 		});
 		kind.setPreferredSize(new Dimension(98, 22));
 		JComboBox<DataPeriod> period = new JComboBox<>(DataPeriod.values());
-		period.setFont(DataUi.small());
+		period.setFont(Theme.small());
 		period.setFocusable(false);
 		period.setSelectedItem(csvPeriod);
 		period.addActionListener(e -> csvPeriod = (DataPeriod) period.getSelectedItem());
 		period.setPreferredSize(new Dimension(INNER - 98 - 4, 22));
 		pick.add(kind, BorderLayout.WEST);
 		pick.add(period, BorderLayout.CENTER);
-		card.add(DataUi.fill(pick));
-		card.add(DataUi.gap(3));
+		card.add(DataLayout.fill(pick));
+		card.add(DataLayout.gap(3));
 		String why = csv.unavailableReason(csvKind);
-		card.add(DataUi.button("Export CSV…", DataUi.Style.NORMAL).disabled(why).onClick(this::exportCsv));
+		card.add(DataLayout.button("Export CSV…", FlatButton.Style.OUTLINE).disabled(why).onClick(this::exportCsv));
 		if (why != null)
 		{
-			card.add(DataUi.text(why, DataUi.DIM, INNER));
+			card.add(DataLayout.text(why, Theme.DIM, INNER));
 		}
 
-		card.add(DataUi.gap(8));
-		card.add(DataUi.subhead("Backup"));
-		card.add(DataUi.text("This account in one file: a copy, or a move to another computer. Restore skips what's"
-			+ " already there.", DataUi.LIGHT, INNER));
-		card.add(DataUi.gap(3));
+		card.add(DataLayout.gap(8));
+		card.add(DataLayout.subhead("Backup"));
+		card.add(DataLayout.text("This account in one file: a copy, or a move to another computer. Restore skips what's"
+			+ " already there.", Theme.LIGHT, INNER));
+		card.add(DataLayout.gap(3));
 		String backupWhy = model.backupUnavailableReason(selected);
-		JPanel backup = DataUi.row(null, 4);
-		backup.add(DataUi.button("Back up…", DataUi.Style.NORMAL).disabled(backupWhy).onClick(this::backup));
-		backup.add(DataUi.button("Restore…", DataUi.Style.NORMAL).disabled(backupWhy).onClick(this::restore));
-		card.add(DataUi.left(backup));
+		JPanel backup = DataLayout.row(null, 4);
+		backup.add(DataLayout.button("Back up…", FlatButton.Style.OUTLINE).disabled(backupWhy).onClick(this::backup));
+		backup.add(DataLayout.button("Restore…", FlatButton.Style.OUTLINE).disabled(backupWhy).onClick(this::restore));
+		card.add(DataLayout.left(backup));
 		if (backupWhy != null)
 		{
-			card.add(DataUi.text(backupWhy, DataUi.DIM, INNER));
+			card.add(DataLayout.text(backupWhy, Theme.DIM, INNER));
 		}
 
-		card.add(DataUi.gap(8));
-		card.add(DataUi.subhead("Trades the plugin missed"));
-		card.add(DataUi.text("Open the GE History tab in game: missing trades come ticked, ready to add. Nothing is"
-			+ " added twice.", DataUi.LIGHT, INNER));
-		return block("Export & backup", "CSV, backup", DataUi.LIGHT, false, card);
+		card.add(DataLayout.gap(8));
+		card.add(DataLayout.subhead("Trades the plugin missed"));
+		card.add(DataLayout.text("Open the GE History tab in game: missing trades come ticked, ready to add. Nothing is"
+			+ " added twice.", Theme.LIGHT, INNER));
+		return block("Export & backup", "CSV, backup", Theme.LIGHT, false, card);
 	}
 
 	private JPanel delete()
 	{
-		JPanel card = DataUi.card();
-		card.add(DataUi.text("Removes this account's history from this computer (not from osrs.cloud).", DataUi.LIGHT, INNER));
-		card.add(DataUi.gap(3));
+		JPanel card = DataLayout.card();
+		card.add(DataLayout.text("Removes this account's history from this computer (not from osrs.cloud).", Theme.LIGHT, INNER));
+		card.add(DataLayout.gap(3));
 		String why = model.deleteBlockedReason(selected);
-		card.add(DataUi.button("Delete " + selected.name + "…", DataUi.Style.WARN).disabled(why).onClick(this::confirmDelete));
+		card.add(DataLayout.button("Delete " + selected.name + "…", FlatButton.Style.WARN).disabled(why).onClick(this::confirmDelete));
 		if (why != null)
 		{
-			card.add(DataUi.text(why, DataUi.DIM, INNER));
+			card.add(DataLayout.text(why, Theme.DIM, INNER));
 		}
-		return block("Delete account", why == null ? null : "not available", DataUi.LIGHT, false, card);
+		return block("Delete account", why == null ? null : "not available", Theme.LIGHT, false, card);
 	}
 
 	private JPanel about()
 	{
-		JPanel card = DataUi.card();
-		card.add(DataUi.kv("Flipping Utilities", model.buildLabel(), DataUi.TEXT));
-		card.add(DataUi.gap(4));
-		JPanel links = DataUi.row(null, 10);
-		links.add(DataUi.button("Discord", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(DISCORD)));
-		links.add(DataUi.button("GitHub", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(GITHUB)));
-		links.add(DataUi.button("Twitter", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(TWITTER)));
-		links.add(DataUi.button("Website", DataUi.Style.LINK).onClick(() -> LinkBrowser.browse(WEBSITE)));
-		card.add(DataUi.left(links));
-		card.add(DataUi.gap(3));
-		card.add(DataUi.text("Settings are in RuneLite's configuration panel, under Flipping Utilities.", DataUi.DIM, INNER));
+		JPanel card = DataLayout.card();
+		card.add(DataLayout.kv("Flipping Utilities", model.buildLabel(), Theme.TEXT));
+		card.add(DataLayout.gap(4));
+		JPanel links = DataLayout.row(null, 10);
+		links.add(DataLayout.button("Discord", FlatButton.Style.LINK).onClick(() -> LinkBrowser.browse(DISCORD)));
+		links.add(DataLayout.button("GitHub", FlatButton.Style.LINK).onClick(() -> LinkBrowser.browse(GITHUB)));
+		links.add(DataLayout.button("Twitter", FlatButton.Style.LINK).onClick(() -> LinkBrowser.browse(TWITTER)));
+		links.add(DataLayout.button("Website", FlatButton.Style.LINK).onClick(() -> LinkBrowser.browse(WEBSITE)));
+		card.add(DataLayout.left(links));
+		card.add(DataLayout.gap(3));
+		card.add(DataLayout.text("Settings are in RuneLite's configuration panel, under Flipping Utilities.", Theme.DIM, INNER));
 		if (selected != null)
 		{
-			card.add(DataUi.gap(8));
-			card.add(DataUi.subhead("Help test 2.0"));
-			card.add(DataUi.text("Every account in one anonymised file (no names) to send to the developers.", DataUi.LIGHT, INNER));
-			card.add(DataUi.gap(3));
-			card.add(DataUi.button("Export my history…", DataUi.Style.NORMAL).onClick(this::exportAnonymised));
+			card.add(DataLayout.gap(8));
+			card.add(DataLayout.subhead("Help test 2.0"));
+			card.add(DataLayout.text("Every account in one anonymised file (no names) to send to the developers.", Theme.LIGHT, INNER));
+			card.add(DataLayout.gap(3));
+			card.add(DataLayout.button("Export my history…", FlatButton.Style.OUTLINE).onClick(this::exportAnonymised));
 		}
-		return block("About", model.buildLabel(), DataUi.LIGHT, false, card);
+		return block("About", model.buildLabel(), Theme.LIGHT, false, card);
 	}
 
 	// ------------------------------------------------------------------ actions
@@ -790,25 +879,35 @@ public class DataScreen extends JPanel
 	private <T> void runResult(Result<T> work, Consumer<T> onDone)
 	{
 		busy = true;
-		background.execute(() -> {
-			try
-			{
-				T value = work.get();
-				SwingUtilities.invokeLater(() -> {
-					busy = false;
-					onDone.accept(value);
-				});
-			}
-			catch (Exception | LinkageError e)
-			{
-				log.warn("data screen action failed", e);
-				String message = e.getMessage() != null ? e.getMessage() : e.toString();
-				SwingUtilities.invokeLater(() -> {
-					busy = false;
-					showToast(message, true);
-				});
-			}
-		});
+		try
+		{
+			background.execute(() -> {
+				try
+				{
+					T value = work.get();
+					SwingUtilities.invokeLater(() -> {
+						busy = false;
+						// an action may have changed the 1.x file (confirm, keep updated, restore): read it again
+						markV1FilesStale();
+						onDone.accept(value);
+					});
+				}
+				catch (Exception | LinkageError e)
+				{
+					log.warn("data screen action failed", e);
+					String message = e.getMessage() != null ? e.getMessage() : e.toString();
+					SwingUtilities.invokeLater(() -> {
+						busy = false;
+						markV1FilesStale();
+						showToast(message, true);
+					});
+				}
+			});
+		}
+		catch (java.util.concurrent.RejectedExecutionException e)
+		{
+			busy = false; // the plugin is shutting down
+		}
 	}
 
 	private void showToast(String message, boolean error)

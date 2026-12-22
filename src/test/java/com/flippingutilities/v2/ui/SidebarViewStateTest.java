@@ -43,6 +43,19 @@ public class SidebarViewStateTest
 		assertNotNull(partial.period());
 	}
 
+	/** The hide-history cut-offs are written on the sidebar worker and read on the read threads. */
+	@Test
+	public void hiddenBeforeIsThreadSafeAfterLoadingAndSetting()
+	{
+		SidebarViewState back = SidebarViewState.fromJson(gson, "{\"hiddenBefore\":{\"1001\":5,\"1002\":null}}");
+		assertTrue(back.getHiddenBefore() instanceof java.util.concurrent.ConcurrentHashMap);
+		assertEquals(Long.valueOf(5L), back.getHiddenBefore().get("1001"));
+		assertTrue(!back.getHiddenBefore().containsKey("1002"));
+		back.setHiddenBefore(new java.util.HashMap<>(java.util.Collections.singletonMap("7", 9L)));
+		assertTrue(back.getHiddenBefore() instanceof java.util.concurrent.ConcurrentHashMap);
+		assertEquals(Long.valueOf(9L), back.getHiddenBefore().get("7"));
+	}
+
 	@Test
 	public void toggleExpandedFlips()
 	{

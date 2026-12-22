@@ -80,4 +80,10 @@ public final class ChartConfig {
     /** Hatch the stretches of the time axis with no price data (before the first / after the last point). */
     @Builder.Default
     private final boolean markNoData = false;
+
+    /**
+     * Dash pattern for the low (buy price) line, or null for a solid line: tells the two price lines apart without
+     * their colours (green and red are the pair colour-blind users can't separate).
+     */
+    private final float[] lowLineDash;
 }

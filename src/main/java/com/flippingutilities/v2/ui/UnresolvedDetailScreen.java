@@ -17,6 +17,7 @@ import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.util.ArrayList;
 import java.util.List;
+import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.RuleSummary;
 import javax.swing.JCheckBox;
 import javax.swing.JLabel;
@@ -247,7 +248,8 @@ public class UnresolvedDetailScreen extends Screen
 		String k = key;
 		String choice = selected.getId();
 		long now = ctl.sources().now();
-		ctl.load("unresolvedPreview", () -> ctl.sources().getUnresolved().preview(ctl.scope(), k, choice, ctl.state().period(), now),
+		Period period = ctl.state().period(); // read here: the view state belongs to the EDT
+		ctl.load("unresolvedPreview", () -> ctl.sources().getUnresolved().preview(ctl.scope(), k, choice, period, now),
 			p -> HoldingsScreen.showPreview(previewLines, p));
 		ctl.load("unresolvedRule", () -> ctl.sources().getUnresolved().rule(ctl.scope(), k, choice), this::bindRule);
 		body.revalidate();

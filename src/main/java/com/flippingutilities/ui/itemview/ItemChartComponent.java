@@ -41,6 +41,11 @@ public final class ItemChartComponent extends JComponent {
     private int hoverX;
     private Runnable onRetry = () -> { };
     public static final Color BREAK_EVEN = CustomColors.CHART_BREAK_EVEN;
+    /**
+     * The buy price (low) line is dashed, the sell price (high) line solid: the shape tells them apart, not only
+     * green vs red. Longer dashes than the break-even line's dots. The legend draws the same pattern.
+     */
+    public static final float[] BUY_LINE_DASH = {4f, 2f};
     /** Your fills, as TimeSeriesChart draws them (the legend repeats these): one neutral colour, the shape tells the side. */
     public static final Color BUY_DOT = CustomColors.CHART_FILL_MARK;
     public static final Color SELL_DOT = CustomColors.CHART_FILL_MARK;
@@ -55,6 +60,7 @@ public final class ItemChartComponent extends JComponent {
             .bottomPadding(18)
             .volumeBars(true)
             .markNoData(true)
+            .lowLineDash(BUY_LINE_DASH)
             .build());
         setPreferredSize(new Dimension(0, height));
         setMinimumSize(new Dimension(0, height));

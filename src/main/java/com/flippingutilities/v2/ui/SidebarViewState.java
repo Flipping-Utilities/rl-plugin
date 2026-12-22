@@ -8,7 +8,9 @@ import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
 import java.time.LocalDate;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import lombok.Data;
 
 /**
@@ -48,8 +50,11 @@ public class SidebarViewState
 	/** The slot-shape legend above Slots was dismissed (it explains the glyphs until then). */
 	private boolean slotLegendSeen;
 
-	/** "Hide history before…" per account id (epoch ms): a view filter, nothing is deleted. */
-	private java.util.Map<String, Long> hiddenBefore = new java.util.HashMap<>();
+	/**
+	 * "Hide history before…" per account id (epoch ms): a view filter, nothing is deleted. Concurrent: the edit writes it
+	 * on the sidebar worker while loads read it on the read threads and the EDT.
+	 */
+	private java.util.Map<String, Long> hiddenBefore = new ConcurrentHashMap<>();
 
 	public Period period()
 	{
@@ -96,6 +101,28 @@ public class SidebarViewState
 		return parse(HistoryKind.class, historyFilter, null);
 	}
 
+	public void setHiddenBefore(Map<String, Long> hiddenBefore)
+	{
+		this.hiddenBefore = concurrent(hiddenBefore);
+	}
+
+	/** A thread-safe copy; null keys or values (hand-edited JSON) are left out, a ConcurrentHashMap can't hold them. */
+	private static Map<String, Long> concurrent(Map<String, Long> m)
+	{
+		Map<String, Long> out = new ConcurrentHashMap<>();
+		if (m != null)
+		{
+			m.forEach((k, v) ->
+			{
+				if (k != null && v != null)
+				{
+					out.put(k, v);
+				}
+			});
+		}
+		return out;
+	}
+
 	public boolean toggleExpanded(int itemId)
 	{
 		if (!expandedWatch.remove(itemId))
@@ -132,10 +159,8 @@ public class SidebarViewState
 			{
 				s.starred = new LinkedHashSet<>();
 			}
-			if (s.hiddenBefore == null)
-			{
-				s.hiddenBefore = new java.util.HashMap<>();
-			}
+			// Gson fills the field with its own map type
+			s.hiddenBefore = concurrent(s.hiddenBefore);
 			if (!TAB_PROFIT.equals(s.tab))
 			{
 				s.tab = TAB_TRADE;

@@ -188,4 +188,89 @@ public class SidebarControllerTest
 		assertEquals(2, reads.tasks.size());
 		assertEquals(1, edits.tasks.size());
 	}
+
+	/** A load reads the scope that was on screen when it started, even if the EDT changes the state meanwhile. */
+	@Test
+	public void aLoadReadsTheScopeCapturedWhenItStarted()
+	{
+		ctl.setAccounts(Arrays.asList(account("A", true), account("B", false)));
+		List<String> read = new ArrayList<>();
+		ctl.load("profit", () -> read.add(ctl.scope().getAccountId()), v -> { });
+		ctl.state().setAccountId("B"); // the user picks B before the read thread gets to it
+		worker.runAll();
+		assertEquals(Collections.singletonList("A"), read);
+		assertEquals(AccountScope.of("B"), ctl.scope());
+	}
+
+	@Test
+	public void anEditUsesTheScopeOfWhenItWasClicked()
+	{
+		ctl.setAccounts(Arrays.asList(account("A", true), account("B", false)));
+		List<String> edited = new ArrayList<>();
+		ctl.act(() ->
+		{
+			edited.add(ctl.scope().getAccountId());
+			return ActionResult.done("ok", null);
+		});
+		ctl.state().setAccountId("B");
+		worker.runAll();
+		assertEquals(Collections.singletonList("A"), edited);
+	}
+
+	@Test
+	public void loadAsyncAppliesOnlyTheLatestAnswerPerKey()
+	{
+		java.util.concurrent.CompletableFuture<String> first = new java.util.concurrent.CompletableFuture<>();
+		java.util.concurrent.CompletableFuture<String> second = new java.util.concurrent.CompletableFuture<>();
+		List<String> applied = new ArrayList<>();
+		ctl.loadAsync("chart", "1d", () -> first, applied::add, null);
+		ctl.loadAsync("chart", "1w", () -> second, applied::add, null);
+		second.complete("1w");
+		first.complete("1d"); // the range the user already left answers late
+		edt.runAll();
+		assertEquals(Collections.singletonList("1w"), applied);
+	}
+
+	@Test
+	public void loadAsyncReportsFailuresOnTheEdt()
+	{
+		java.util.concurrent.CompletableFuture<String> f = new java.util.concurrent.CompletableFuture<>();
+		List<String> applied = new ArrayList<>();
+		List<Throwable> failed = new ArrayList<>();
+		ctl.loadAsync("quote", 4151, () -> f, applied::add, failed::add);
+		f.completeExceptionally(new IllegalStateException("offline"));
+		assertTrue(failed.isEmpty());
+		edt.runAll();
+		assertTrue(applied.isEmpty());
+		assertEquals("offline", failed.get(0).getMessage());
+	}
+
+	/** Refreshes ask for the same quote every second: a slow answer is applied instead of being replaced forever. */
+	@Test
+	public void loadAsyncCoalescesTheSameRequestWhileItIsOnItsWay()
+	{
+		java.util.concurrent.CompletableFuture<String> slow = new java.util.concurrent.CompletableFuture<>();
+		AtomicInteger started = new AtomicInteger();
+		List<String> applied = new ArrayList<>();
+		for (int i = 0; i < 3; i++)
+		{
+			ctl.loadAsync("quote", 4151, () ->
+			{
+				started.incrementAndGet();
+				return slow;
+			}, applied::add, null);
+		}
+		assertEquals(1, started.get());
+		slow.complete("q");
+		edt.runAll();
+		assertEquals(Collections.singletonList("q"), applied);
+		ctl.loadAsync("quote", 4151, () ->
+		{
+			started.incrementAndGet();
+			return java.util.concurrent.CompletableFuture.completedFuture("q2");
+		}, applied::add, null);
+		edt.runAll();
+		assertEquals(2, started.get());
+		assertEquals(Arrays.asList("q", "q2"), applied);
+	}
 }

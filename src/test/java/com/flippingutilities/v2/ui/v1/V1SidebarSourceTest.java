@@ -49,6 +49,8 @@ public class V1SidebarSourceTest
 	private final Map<String, AccountData> accounts = new LinkedHashMap<>();
 	private final Map<String, Long> hidden = new HashMap<>();
 	private final List<String> changed = new ArrayList<>();
+	/** While true, the host's map throws like a HashMap the client thread is changing mid-copy. */
+	private boolean writing;
 	private V1SidebarSource source;
 
 	@Before
@@ -76,7 +78,18 @@ public class V1SidebarSourceTest
 		@Override
 		public Map<String, AccountData> accounts()
 		{
-			return accounts;
+			if (!writing)
+			{
+				return accounts;
+			}
+			return new java.util.AbstractMap<String, AccountData>()
+			{
+				@Override
+				public java.util.Set<Map.Entry<String, AccountData>> entrySet()
+				{
+					throw new java.util.ConcurrentModificationException();
+				}
+			};
 		}
 
 		@Override
@@ -271,5 +284,17 @@ public class V1SidebarSourceTest
 		long v = source.version();
 		accounts.get("Pak hem").getTrades().add(item(RUNE, "Nature rune", "Pak hem", offer(true, RUNE, 10, 110, NOW)));
 		assertTrue(v != source.version());
+	}
+
+	/** A copy that keeps colliding with a client-thread write shows the last accounts, never none. */
+	@Test
+	public void aConcurrentWriteKeepsTheLastAccounts()
+	{
+		List<com.flippingutilities.v2.ui.model.AccountRef> before = source.accounts();
+		long version = source.version();
+		assertEquals(2, before.size());
+		writing = true;
+		assertEquals(before, source.accounts());
+		assertEquals(version, source.version());
 	}
 }

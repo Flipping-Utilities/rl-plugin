@@ -26,7 +26,8 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 Screens only see the view-model interfaces in `com.flippingutilities.v2.ui.model`, bundled in `SidebarSources`.
 Two implementations exist today:
 
-- `v2.ui.sample.SampleSidebarData`: the mockup data, with working edits and undo. It drives the renders and tests.
+- `v2.ui.sample.SampleSidebarData` (test sources): the mockup data, with working edits and undo. It drives the renders
+  and tests.
 - `v2.ui.v1.V1SidebarSource`: the 1.x account files plus W11's `LiveSnapshot`. This is what the plugin uses.
 
 | Interface | Owner | What it serves | Today (v1 adapter) |
@@ -178,7 +179,8 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
     single entry, and says "1 not counted" (with a tooltip) instead of "?" when a sale is missing its buy.
   - While the history loads it says "Loading your history…", never "you haven't traded this item".
 - **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
-  same roles in the Data screen's `DataUi` and the in-game `SlotRenderer` / `Palette`; About shows the key):
+  same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotRenderer` /
+  `Palette`; About shows the key):
 
   | Role | Colour | Used for | Never used for |
   |---|---|---|---|
@@ -200,7 +202,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   | Series | Colour | Mark |
   |---|---|---|
   | sell price (instant buy, the high line) | green #00c800 | solid line |
-  | buy price (instant sell, the low line) | red #c80000 | solid line |
+  | buy price (instant sell, the low line) | red #c80000 | dashed line (long dashes; item page) |
   | break-even | pink #ff8fc8 | dashed line |
   | your average cost (in-game) | warm grey | dashed line |
   | your offer (in-game) | cyan | dashed line |
@@ -208,7 +210,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   | volume | green (buys) / red (sells), translucent | bars |
 
   The price lines and volume keep the familiar green/red (owner's call, as on the wiki and in 1.x): the one place
-  green/red is not money. Orange stays for the selection and amber for warnings; fills are white triangles.
+  green/red is not money. On the item page the buy price line is dashed, so the two lines differ by shape too. Orange stays for the selection and amber for warnings; fills are white triangles.
 - **Disabled controls.** A disabled button has no fill, a faint outline and faint text, whatever its style, with the
   reason next to it or in its tooltip; a primary is disabled until its choice is made (Move to… Apply). An option
   that isn't offered stays in its radio list as a disabled radio with its reason ("Used up (not offered)").

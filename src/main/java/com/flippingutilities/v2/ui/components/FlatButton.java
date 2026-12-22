@@ -141,6 +141,18 @@ public class FlatButton extends JComponent
 		return this;
 	}
 
+	/**
+	 * Enabled when {@code reason} is null; otherwise disabled with the reason as its tooltip, so a disabled button
+	 * always says why.
+	 */
+	public FlatButton disabled(String reason)
+	{
+		setEnabled(reason == null);
+		setToolTipText(reason);
+		setCursor(Cursor.getPredefinedCursor(reason == null ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
+		return this;
+	}
+
 	public FlatButton alignLeft()
 	{
 		align = SwingConstants.LEFT;
@@ -286,11 +298,24 @@ public class FlatButton extends JComponent
 	@Override
 	public AccessibleContext getAccessibleContext()
 	{
-		AccessibleContext ctx = super.getAccessibleContext();
-		if (ctx != null)
+		// a bare JComponent has no accessible context of its own (super returns null), so the name was never set
+		if (accessibleContext == null)
 		{
-			ctx.setAccessibleName(text);
+			accessibleContext = new AccessibleJComponent()
+			{
+				@Override
+				public String getAccessibleName()
+				{
+					return accessibleName != null ? accessibleName : text;
+				}
+
+				@Override
+				public javax.accessibility.AccessibleRole getAccessibleRole()
+				{
+					return javax.accessibility.AccessibleRole.PUSH_BUTTON;
+				}
+			};
 		}
-		return ctx;
+		return accessibleContext;
 	}
 }

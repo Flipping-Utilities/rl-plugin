@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.itemview.ItemMetrics;
 import com.flippingutilities.itemview.MarketQuote;
+import com.flippingutilities.model.TimeseriesResponse;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.ui.itemview.ItemChartComponent;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
@@ -13,6 +14,7 @@ import com.flippingutilities.v2.ui.components.MetricGrid;
 import com.flippingutilities.v2.ui.components.SectionHeader;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.Glyph;
+import com.flippingutilities.v2.ui.components.KeyedList;
 import com.flippingutilities.v2.ui.components.MenuButton;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Stack;
@@ -43,6 +45,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JMenuItem;
 import javax.swing.JPanel;
@@ -103,14 +106,16 @@ public class ItemScreen extends Screen
 	private final JLabel byTypeChevron = new JLabel();
 	private boolean byTypeOpen;
 	private final Map<Integer, Integer> pageByItem = new HashMap<>();
+	/** The history lines (day / week headers, entries, fixes), updated in place so hover and focus survive a refresh. */
+	private final KeyedList<String, HistoryLine, JComponent> historyRows;
 
 	private int itemId;
 	private String itemName;
-	private long itemGeneration;
-	private long chartGeneration;
 	private Timestep timestep = Timestep.ONE_HOUR;
 	private MarketQuote quote;
 	private ItemPageSnapshot snapshot;
+	/** What the page was last bound with: an equal snapshot in the same minute and view changes nothing on screen. */
+	private Bound bound;
 
 	public ItemScreen(SidebarController ctl, Nav nav)
 	{
@@ -205,6 +210,7 @@ public class ItemScreen extends Screen
 		body.add(filter);
 		body.add(historyLoading);
 		body.add(history);
+		historyRows = new KeyedList<>(history, HistoryLine::getKey, this::createLine, this::bindLine);
 		pager = Ui.row(prev, pageText, next, 6);
 		pageText.align(javax.swing.SwingConstants.CENTER);
 		prev.setPreferredSize(new Dimension(28, 20));
@@ -233,9 +239,9 @@ public class ItemScreen extends Screen
 		this.itemName = itemName;
 		if (!same)
 		{
-			itemGeneration++;
 			quote = null;
 			snapshot = null;
+			bound = null;
 			header.setName(itemName == null ? "Item " + itemId : itemName);
 			header.setSubtitle(members() == null ? "" : members());
 			if (ctl.sources().getIcons() != null)
@@ -244,7 +250,7 @@ public class ItemScreen extends Screen
 				ctl.sources().getIcons().apply(itemId, header.icon());
 			}
 			bindQuote();
-			history.removeAll();
+			historyRows.update(Collections.emptyList());
 			openWeeks.clear();
 			byTypeOpen = false;
 			showHistoryLoading();
@@ -282,16 +288,15 @@ public class ItemScreen extends Screen
 		{
 			return;
 		}
-		long gen = itemGeneration;
 		int id = itemId;
-		ctl.sources().getMarket().quote(id).whenComplete((q, e) -> javax.swing.SwingUtilities.invokeLater(() ->
+		ctl.loadAsync("itemQuote", id, () -> ctl.sources().getMarket().quote(id), q ->
 		{
-			if (gen == itemGeneration && e == null && q != null)
+			if (id == itemId && q != null)
 			{
 				quote = q;
 				bindQuote();
 			}
-		}));
+		}, null);
 	}
 
 	private void loadChart()
@@ -300,27 +305,25 @@ public class ItemScreen extends Screen
 		{
 			return;
 		}
-		long gen = ++chartGeneration;
 		Timestep t = timestep;
 		int id = itemId;
 		chart.showLoading();
-		ctl.sources().getMarket().series(id, t).whenComplete((r, e) -> javax.swing.SwingUtilities.invokeLater(() ->
+		ctl.loadAsync("itemChart", id + "/" + t, () -> ctl.sources().getMarket().series(id, t),
+			r -> showSeries(r, t), e -> showSeries(null, t));
+	}
+
+	private void showSeries(TimeseriesResponse r, Timestep t)
+	{
+		attribution.text(ctl.sources().getMarket().attribution());
+		if (r == null)
 		{
-			if (gen != chartGeneration)
-			{
-				return;
-			}
-			attribution.text(ctl.sources().getMarket().attribution());
-			if (e != null || r == null)
-			{
-				chart.showError();
-			}
-			else
-			{
-				chart.showData(r, t);
-			}
-			bindLegend();
-		}));
+			chart.showError();
+		}
+		else
+		{
+			chart.showData(r, t);
+		}
+		bindLegend();
 	}
 
 	/** The chart key: the market lines, then only the marks drawn now (your buys / sells, break-even). */
@@ -335,7 +338,7 @@ public class ItemScreen extends Screen
 		boolean[] fills = chart.fillKinds();
 		legend.clear().row()
 			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTABUY, "sell price")
-			.add(ChartLegend.Mark.LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL, "buy price");
+			.add(ChartLegend.Mark.DASHED_LINE, com.flippingutilities.ui.uiutilities.CustomColors.CHART_INSTASELL, "buy price");
 		// a fixed 2-column grid: the two price lines, then break-even, then your buys / sells (only what is drawn)
 		legend.row();
 		if (chart.hasBreakEven())
@@ -446,6 +449,14 @@ public class ItemScreen extends Screen
 
 	void bind(ItemPageSnapshot s, long now)
 	{
+		// live price ticks refresh the page every second: an unchanged snapshot rebuilds nothing (relative times such
+		// as "resets 2h14" and the 7-day grouping move once a minute, the poll's own cadence)
+		Bound b = new Bound(s, now / 60_000, ctl.scope().isAll(), ctl.state().historyFilter(), ctl.state().itemPeriod());
+		if (b.equals(bound))
+		{
+			return;
+		}
+		bound = b;
 		snapshot = s;
 		if (s.getItemName() != null && (itemName == null || itemName.startsWith("Item ")))
 		{
@@ -568,11 +579,11 @@ public class ItemScreen extends Screen
 	/**
 	 * The history list, newest first. The last 7 days are grouped by day; older entries by week, folded to one line
 	 * ("Week of 30 Nov · 7 flips   +4.61M") unless something in them needs an answer. Plain flips are one compact
-	 * line; only entries that need a look (missing buy, recipe, holding…) keep the two-line card.
+	 * line; only entries that need a look (missing buy, recipe, holding…) keep the two-line card. Lines are keyed, so a
+	 * refresh updates them in place (hover and focus stay).
 	 */
 	private void bindHistory(ItemPageSnapshot s, long now)
 	{
-		history.removeAll();
 		java.time.ZoneId zone = ctl.sources().zone();
 		LocalDate recent = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().minusDays(6);
 		List<List<HistoryEntry>> groups = new ArrayList<>();
@@ -588,6 +599,8 @@ public class ItemScreen extends Screen
 			}
 			groups.get(groups.size() - 1).add(e);
 		}
+		boolean allAccounts = ctl.scope().isAll();
+		List<HistoryLine> lines = new ArrayList<>();
 		for (int i = 0; i < groups.size(); i++)
 		{
 			List<HistoryEntry> g = groups.get(i);
@@ -595,20 +608,119 @@ public class ItemScreen extends Screen
 			LocalDate key = keys.get(i);
 			boolean needsAnswer = g.stream().anyMatch(e -> e.getFix() != null || e.getKind() == HistoryKind.MISSING_BUY);
 			boolean open = !week || needsAnswer || openWeeks.contains(key);
-			history.add(groupHeader(week ? "Week of " + key.getDayOfMonth() + " " + key.getMonth().getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH)
-				: UiFormat.day(key), g, week, open, key));
+			String title = week ? "Week of " + key.getDayOfMonth() + " " + key.getMonth().getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH)
+				: UiFormat.day(key);
+			lines.add(HistoryLine.header((week ? "w:" : "d:") + key, title, g, week, open, key));
 			if (!open)
 			{
 				continue;
 			}
 			for (HistoryEntry e : g)
 			{
-				history.add(row(e));
+				lines.add(HistoryLine.entry("e:" + e.getKey(), e, allAccounts));
 				if (e.getFix() != null)
 				{
-					history.add(fixBox(e.getFix()));
+					lines.add(HistoryLine.fix("f:" + e.getKey(), e));
 				}
 			}
+		}
+		historyRows.update(lines);
+	}
+
+	/** The last bind's inputs: {@link #bind} skips when they are all equal. */
+	@lombok.Value
+	private static class Bound
+	{
+		ItemPageSnapshot snapshot;
+		long minute;
+		boolean allAccounts;
+		HistoryKind filter;
+		Period period;
+	}
+
+	/**
+	 * One line of the history list: a day or week header, an entry, or the fix box under an entry. The key's prefix
+	 * fixes the component kind ("w:" week header, "d:" day header, "e:" entry, "f:" fix), so a key always maps to the
+	 * same kind of component.
+	 */
+	@lombok.Value
+	static class HistoryLine
+	{
+		enum Kind
+		{
+			DAY,
+			WEEK,
+			ENTRY,
+			FIX
+		}
+
+		String key;
+		Kind kind;
+		String title;
+		List<HistoryEntry> group;
+		boolean open;
+		LocalDate day;
+		HistoryEntry entry;
+		boolean allAccounts;
+
+		static HistoryLine header(String key, String title, List<HistoryEntry> group, boolean week, boolean open, LocalDate day)
+		{
+			return new HistoryLine(key, week ? Kind.WEEK : Kind.DAY, title, group, open, day, null, false);
+		}
+
+		static HistoryLine entry(String key, HistoryEntry e, boolean allAccounts)
+		{
+			return new HistoryLine(key, Kind.ENTRY, null, null, false, null, e, allAccounts);
+		}
+
+		static HistoryLine fix(String key, HistoryEntry e)
+		{
+			return new HistoryLine(key, Kind.FIX, null, null, false, null, e, false);
+		}
+	}
+
+	private JComponent createLine(HistoryLine l)
+	{
+		switch (l.getKind())
+		{
+			case DAY:
+			case WEEK:
+				return new GroupHeader(l.getKind() == HistoryLine.Kind.WEEK, l.getDay());
+			case FIX:
+				return new FixBox();
+			default:
+				return new TagRow();
+		}
+	}
+
+	private void bindLine(JComponent c, HistoryLine l)
+	{
+		switch (l.getKind())
+		{
+			case DAY:
+			case WEEK:
+				((GroupHeader) c).bind(l.getTitle(), l.getGroup(), l.isOpen());
+				break;
+			case FIX:
+				((FixBox) c).bind(l.getEntry().getFix());
+				break;
+			default:
+				bindRow((TagRow) c, l.getEntry(), l.isAllAccounts());
+		}
+	}
+
+	/** Opens or folds a week (its Monday) and rebinds the list in place. */
+	private void toggleWeek(LocalDate key)
+	{
+		if (!openWeeks.remove(key))
+		{
+			openWeeks.add(key);
+		}
+		if (snapshot != null)
+		{
+			bindHistory(snapshot, ctl.sources().now());
+			body.revalidate();
+			body.repaint();
 		}
 	}
 
@@ -616,87 +728,89 @@ public class ItemScreen extends Screen
 	 * A day or week header. Its total shows only when it adds something: never over a single entry (the row says it
 	 * already). Sales missing their buy aren't in the total and the header says how many ("1 not counted").
 	 */
-	private JPanel groupHeader(String title, List<HistoryEntry> g, boolean week, boolean open, LocalDate key)
+	private final class GroupHeader extends JPanel
 	{
-		long total = 0;
-		boolean counted = false;
-		int unknown = 0;
-		int flips = 0;
-		for (HistoryEntry e : g)
+		private final boolean week;
+		private final Txt left = new Txt(Theme.small(), Theme.DIM);
+		private final Txt right = Txt.small("", Theme.DIM).right();
+		private final JLabel chevron = new JLabel();
+
+		GroupHeader(boolean week, LocalDate key)
 		{
-			if (e.getProfit() != null)
+			super(new BorderLayout(4, 0));
+			this.week = week;
+			setOpaque(false);
+			if (week)
 			{
-				total += e.getProfit();
-				counted = true;
+				JPanel west = Ui.row(chevron, left, null, 4);
+				west.setOpaque(false);
+				add(west, BorderLayout.WEST);
+				setOpaque(true);
+				setBackground(Theme.CARD);
+				setBorder(new EmptyBorder(3, 4, 3, 4));
+				Ui.clickable(this, Theme.CARD, () -> toggleWeek(key));
 			}
-			if (e.getKind() == HistoryKind.MISSING_BUY)
+			else
 			{
-				unknown++;
+				add(left, BorderLayout.WEST);
+				setBorder(new EmptyBorder(2, 2, 0, 2));
 			}
-			if (e.getKind() == HistoryKind.FLIP || e.getKind() == HistoryKind.REVERSE)
-			{
-				flips++;
-			}
+			add(right, BorderLayout.EAST);
 		}
-		Txt right = Txt.small("", Theme.DIM).right();
-		if (g.size() > 1 || week)
+
+		void bind(String title, List<HistoryEntry> g, boolean open)
 		{
-			List<Seg> segs = new ArrayList<>();
-			if (counted)
+			long total = 0;
+			boolean counted = false;
+			int unknown = 0;
+			int flips = 0;
+			for (HistoryEntry e : g)
 			{
-				segs.add(Seg.of(UiFormat.signedGp(total), Theme.profit(total)));
+				if (e.getProfit() != null)
+				{
+					total += e.getProfit();
+					counted = true;
+				}
+				if (e.getKind() == HistoryKind.MISSING_BUY)
+				{
+					unknown++;
+				}
+				if (e.getKind() == HistoryKind.FLIP || e.getKind() == HistoryKind.REVERSE)
+				{
+					flips++;
+				}
 			}
-			if (unknown > 0)
+			List<Seg> segs = new ArrayList<>();
+			String tip = null;
+			if (g.size() > 1 || week)
 			{
-				segs.add(Seg.of((counted ? UiFormat.DOT : "") + unknown + " not counted", Theme.LABEL));
-				right.setToolTipText(unknown == 1 ? "1 sale is missing its buy, so it isn't in this total yet. Answer it below to count it"
-					: unknown + " sales are missing their buy, so they aren't in this total yet. Answer them below to count them");
+				if (counted)
+				{
+					segs.add(Seg.of(UiFormat.signedGp(total), Theme.profit(total)));
+				}
+				if (unknown > 0)
+				{
+					segs.add(Seg.of((counted ? UiFormat.DOT : "") + unknown + " not counted", Theme.LABEL));
+					tip = unknown == 1 ? "1 sale is missing its buy, so it isn't in this total yet. Answer it below to count it"
+						: unknown + " sales are missing their buy, so they aren't in this total yet. Answer them below to count them";
+				}
 			}
 			right.segs(segs);
-		}
-		List<Seg> left = new ArrayList<>();
-		left.add(Seg.of(title, week ? Theme.LIGHT : Theme.DIM));
-		if (week)
-		{
-			left.add(Seg.of(UiFormat.DOT + (flips == g.size() ? flips + (flips == 1 ? " flip" : " flips") : g.size() + (g.size() == 1 ? " entry" : " entries")), Theme.DIM));
-		}
-		Txt l = new Txt(Theme.small(), Theme.DIM).segs(left);
-		JPanel dh;
-		if (week)
-		{
-			JLabel chevron = new JLabel((open ? Glyph.CHEVRON_DOWN : Glyph.CHEVRON_RIGHT).icon(8, Theme.LIGHT));
-			JPanel west = Ui.row(chevron, l, null, 4);
-			west.setOpaque(false);
-			dh = Ui.row(west, null, right, 4);
-			dh.setOpaque(true);
-			dh.setBackground(Theme.CARD);
-			dh.setBorder(new EmptyBorder(3, 4, 3, 4));
-			dh.setToolTipText(open ? "Hide this week" : "Show this week's " + g.size() + (g.size() == 1 ? " entry" : " entries"));
-			Ui.clickable(dh, Theme.CARD, () ->
+			right.setToolTipText(tip);
+			List<Seg> l = new ArrayList<>();
+			l.add(Seg.of(title, week ? Theme.LIGHT : Theme.DIM));
+			if (week)
 			{
-				if (!openWeeks.remove(key))
-				{
-					openWeeks.add(key);
-				}
-				if (snapshot != null)
-				{
-					bindHistory(snapshot, ctl.sources().now());
-					body.revalidate();
-					body.repaint();
-				}
-			});
+				l.add(Seg.of(UiFormat.DOT + (flips == g.size() ? flips + (flips == 1 ? " flip" : " flips") : g.size() + (g.size() == 1 ? " entry" : " entries")), Theme.DIM));
+				chevron.setIcon((open ? Glyph.CHEVRON_DOWN : Glyph.CHEVRON_RIGHT).icon(8, Theme.LIGHT));
+				setToolTipText(open ? "Hide this week" : "Show this week's " + g.size() + (g.size() == 1 ? " entry" : " entries"));
+			}
+			left.segs(l);
 		}
-		else
-		{
-			dh = Ui.row(l, null, right, 4);
-			dh.setBorder(new EmptyBorder(2, 2, 0, 2));
-		}
-		return dh;
 	}
 
-	private TagRow row(HistoryEntry e)
+	private void bindRow(TagRow r, HistoryEntry e, boolean allAccounts)
 	{
-		TagRow r = new TagRow();
 		List<Seg> amount;
 		if (e.getProfit() != null)
 		{
@@ -710,7 +824,7 @@ public class ItemScreen extends Screen
 		{
 			amount = Collections.singletonList(Seg.of(UiFormat.UNKNOWN, Theme.LIGHT));
 		}
-		String account = e.getAccountName() != null && ctl.scope().isAll() ? UiFormat.DOT + e.getAccountName() : "";
+		String account = e.getAccountName() != null && allAccounts ? UiFormat.DOT + e.getAccountName() : "";
 		boolean compact = (e.getKind() == HistoryKind.FLIP || e.getKind() == HistoryKind.REVERSE) && e.getFix() == null && e.getDetail() != null;
 		if (compact)
 		{
@@ -730,6 +844,8 @@ public class ItemScreen extends Screen
 		{
 			r.set(e.getKind().tag, Theme.kind(e.getKind()), Collections.singletonList(Seg.of(e.getQtyText() + account, Theme.TEXT)), amount,
 				Collections.singletonList(Seg.of(e.getDetail() == null ? "" : e.getDetail(), Theme.LIGHT)));
+			r.setRowBackground(Theme.CARD);
+			r.setToolTipText(null);
 		}
 		if (e.isSwappable() && ctl.sources().getActions().supports(SidebarActions.Kind.SWAP))
 		{
@@ -744,7 +860,10 @@ public class ItemScreen extends Screen
 				menu.show(r, 20, r.getHeight());
 			});
 		}
-		return r;
+		else
+		{
+			r.onClick(null);
+		}
 	}
 
 	/** "14.42M -> 15.20M ea · 2d held" -> "14.42M -> 15.20M · 2d" (the compact row's words). */
@@ -753,19 +872,51 @@ public class ItemScreen extends Screen
 		return detail.replace(" ea", "").replace(" held", "");
 	}
 
-	private Stack fixBox(InlineFix fix)
+	/** The answer box under a missing-buy entry: the guess and its effect, accept it or pick another answer. */
+	private final class FixBox extends Stack
 	{
-		Stack box = Ui.card(Theme.FIX_BG, Theme.FIX_EDGE, 4, 6);
-		List<Seg> segs = new ArrayList<>(Seg.rich(fix.getPrompt(), Theme.TEXT));
-		if (fix.getEffect() != null)
+		private final WrapText prompt = new WrapText(Theme.small(), Theme.TEXT);
+		private final FlatButton accept = FlatButton.primary("", () -> act(true));
+		private final FlatButton other = FlatButton.ghost("", () -> act(false));
+		private InlineFix fix;
+
+		FixBox()
 		{
-			segs.add(Seg.of(" " + UiFormat.signedGp(fix.getEffect()), Theme.profit(fix.getEffect())));
+			super(2, Theme.FIX_BG);
+			setBorder(Theme.box(Theme.FIX_EDGE, 4, 6));
+			add(prompt);
+			add(Ui.buttons(accept, other));
 		}
-		box.add(new WrapText(Theme.small(), Theme.TEXT).segs(segs));
-		box.add(Ui.buttons(
-			FlatButton.primary(fix.getAcceptLabel(), () -> ctl.act(() -> ctl.sources().getActions().acceptGuess(ctl.scope(), fix.getSuggestionKey()))),
-			FlatButton.ghost(fix.getOtherLabel(), () -> nav.openUnresolvedDetail(fix.getSuggestionKey()))));
-		return box;
+
+		void bind(InlineFix f)
+		{
+			fix = f;
+			List<Seg> segs = new ArrayList<>(Seg.rich(f.getPrompt(), Theme.TEXT));
+			if (f.getEffect() != null)
+			{
+				segs.add(Seg.of(" " + UiFormat.signedGp(f.getEffect()), Theme.profit(f.getEffect())));
+			}
+			prompt.segs(segs);
+			accept.setText(f.getAcceptLabel());
+			other.setText(f.getOtherLabel());
+		}
+
+		private void act(boolean acceptGuess)
+		{
+			InlineFix f = fix;
+			if (f == null)
+			{
+				return;
+			}
+			if (acceptGuess)
+			{
+				ctl.act(() -> ctl.sources().getActions().acceptGuess(ctl.scope(), f.getSuggestionKey()));
+			}
+			else
+			{
+				nav.openUnresolvedDetail(f.getSuggestionKey());
+			}
+		}
 	}
 
 	private JPopupMenu moreMenu()
