@@ -202,7 +202,10 @@ public class GeOfferTrackerTest
 		SessionState saved = roundTrip(tracker.takeState());
 		GeOfferTracker after = tracker(saved);
 		assertEquals(id, after.slot(6).getId());
-		assertNull("the restored copy is a duplicate", after.observe(ev(6, SELLING, AGS, 1, 3, 15_100_000, 15_100_000, 1), true));
+		GeOfferTracker.Result again = after.observe(ev(6, SELLING, AGS, 1, 3, 15_100_000, 15_100_000, 1), true);
+		assertEquals("shown once: the journal tells whether it is still that order", id, again.getTrade().getId());
+		assertEquals(Quality.OFFLINE, again.getQuality());
+		assertNull("then it is a duplicate", after.observe(ev(6, SELLING, AGS, 1, 3, 15_100_000, 15_100_000, 1), true));
 		GeOfferTracker.Result r = after.observe(ev(6, SOLD, AGS, 3, 3, 15_100_000, 45_300_000, 2), false);
 		assertEquals(id, r.getTrade().getId());
 		assertEquals(createdAt, r.getTrade().getCreatedAt());

@@ -3,6 +3,7 @@ package com.flippingutilities.v2.storage.fills;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -62,6 +63,19 @@ public class OfferSeen
 	public Long placedAt()
 	{
 		return start == Start.PLACED ? (Long) trade.getCreatedAt() : null;
+	}
+
+	/** The same sight under another id. */
+	public OfferSeen withId(String id)
+	{
+		return new OfferSeen(trade.toBuilder().id(id).build(), atMin, atMax, quality, start);
+	}
+
+	/** The same sight of an order nobody saw before: the start the tracker knew of was another order's. */
+	public OfferSeen firstSeen()
+	{
+		return new OfferSeen(trade.toBuilder().createdAt(atMax).ticksToFirstFill(null).build(), atMin, atMax, quality,
+			quality == Quality.OFFLINE && trade.getState() != TradeState.ACTIVE ? Start.OVER : Start.RUNNING);
 	}
 
 	public static JsonArray toJson(List<OfferSeen> list)

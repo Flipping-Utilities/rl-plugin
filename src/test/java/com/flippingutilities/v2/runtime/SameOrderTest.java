@@ -1,8 +1,15 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Settling;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.runtime.GameSim.Order;
+import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOfferState;
@@ -11,6 +18,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /**
  * "Is this the same GE order?" ({@link com.flippingutilities.v2.model.SameOrder}), where the answers once differed: two
@@ -232,6 +240,295 @@ public class SameOrderTest extends RecordingFixture
 	public void completedAndPlacedAgainWhileTheWriterIsBehind() throws Exception
 	{
 		placedAgainWhileTheWriterIsBehind(false);
+	}
+
+	// ------------------------------------------------------------------ it ended elsewhere, and the same offer runs there now
+
+	/** Where the order this PC knows at 5 of 10 ends, and the same offer is placed again: another PC, whose lines sync brought. */
+	private long endsOnAnotherPc(int filled) throws Exception
+	{
+		begin(50);
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		TradeRecord t = trades(c, ITEM).get(0);
+		long later = now.addAndGet(600_000);
+		c.rt.engine().append(A, Arrays.asList(
+			t.toBuilder().filledQty(filled).spent(filled * 50).state(filled == 10 ? TradeState.COMPLETE : TradeState.CANCELLED).updatedAt(later).build(),
+			FillRecord.builder().tradeId(t.getId()).seq(1).account(A).itemId(ITEM).buy(true).qty(filled - 5).spent((filled - 5) * 50)
+				.atMin(later).atMax(later).quality(Quality.LIVE).build())).join();
+		return now.addAndGet(600_000);
+	}
+
+	/** The other PC recorded the second order too, as far as this. */
+	private void recordedThere(String id, int filled, long at) throws Exception
+	{
+		c.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id(id).account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(10).filledQty(filled)
+				.spent(filled * 50).state(TradeState.ACTIVE).createdAt(at - 1000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId(id).seq(0).account(A).itemId(ITEM).buy(true).qty(filled).spent(filled * 50).atMin(at)
+				.atMax(at).quality(Quality.LIVE).build())).join();
+	}
+
+	private void runsNow(int filled)
+	{
+		now.addAndGet(600_000);
+		game.slots[0] = new Order(ITEM, true, 10, 50);
+		game.slots[0].filled = filled;
+		game.slots[0].spent = filled * 50;
+	}
+
+	private void isFilledHere(int... fills) throws Exception
+	{
+		login();
+		for (int f : fills)
+		{
+			game.fill(0, f);
+			game.ticks(3);
+		}
+		rest();
+		game.collect(0);
+		rest();
+		logout();
+	}
+
+	@Test
+	public void completedOnAnotherPcAndPlacedAgainThere() throws Exception
+	{
+		endsOnAnotherPc(10);
+		runsNow(7);
+		isFilledHere(1, 2);
+		assertUnits("10 of each", 20, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+		TradeRecord second = trades(c, ITEM).get(1);
+		assertTrue("the first one's start isn't its own", second.getCreatedAt() > trades(c, ITEM).get(0).getUpdatedAt());
+	}
+
+	@Test
+	public void completedOnAnotherPcAndPlacedAgainWhichThatOneRecorded() throws Exception
+	{
+		recordedThere("other-pc-2", 3, endsOnAnotherPc(10));
+		runsNow(7);
+		isFilledHere(1, 2);
+		assertUnits("10 of each", 20, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+		assertEquals("other-pc-2", trades(c, ITEM).get(1).getId());
+	}
+
+	/** Cancelled there with more than this PC knew: what runs now can't be it, though it has more fills. */
+	@Test
+	public void cancelledOnAnotherPcAndPlacedAgainThere() throws Exception
+	{
+		endsOnAnotherPc(6);
+		runsNow(7);
+		isFilledHere(1, 2);
+		assertUnits("6 of the first, 10 of the second", 16, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+	}
+
+	/** The second one shows just what this PC knew of the first, so nothing seems to have changed. */
+	@Test
+	public void placedAgainAndFilledAsFarAsTheFirstWas() throws Exception
+	{
+		endsOnAnotherPc(10);
+		runsNow(5);
+		isFilledHere(5);
+		assertUnits("10 of each", 20, ITEM);
+
+		// and one that isn't watched to its end
+		game = null;
+		tearDownClients();
+		clients.clear();
+		setUpClients();
+		endsOnAnotherPc(10);
+		runsNow(5);
+		login();
+		logout();
+		assertUnits("10 of the first, 5 of the second", 15, ITEM);
+		game.fill(0, 5);
+		isFilledHere();
+		assertUnits("it finished while logged out", 20, ITEM);
+	}
+
+	/** It waits to be collected: shown again, not a second order. */
+	@Test
+	public void completedOnAnotherPcAndNotCollected() throws Exception
+	{
+		endsOnAnotherPc(10);
+		game.fill(0, 5);
+		isFilledHere();
+		login();
+		logout();
+		assertUnits("once", 10, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** The other PC has a second order in the slot, but nobody recorded how the first one ended. */
+	@Test
+	public void aNewerOrderIsOpenInTheSlotNextToTheOneKnownHere() throws Exception
+	{
+		begin(51);
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		recordedThere("other-pc-2", 3, now.addAndGet(600_000));
+		runsNow(7);
+		isFilledHere(3);
+		assertUnits("5 of the first, 10 of the second", 15, ITEM);
+		assertEquals("the first one ended unseen", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
+	}
+
+	/** A 1.x client of this profile instead of another PC. */
+	@Test
+	public void completedIn1xAndPlacedAgainThere() throws Exception
+	{
+		begin(52);
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, V1_ITEM, true, 10, 90);
+		game.fill(0, 5);
+		rest();
+		logout();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = x.found(0, V1_ITEM, true, 10, 90, 5);
+		x.snapshot(o, 5, now.get());
+		now.addAndGet(60_000);
+		x.place(V1_ITEM, true, 10, 90, 3, now.get());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("imported", 13, V1_ITEM);
+		now.addAndGet(600_000);
+		game.slots[0] = new Order(V1_ITEM, true, 10, 90);
+		game.slots[0].filled = 7;
+		game.slots[0].spent = 630;
+		isFilledHere(3);
+		assertUnits("10 of each", 20, V1_ITEM);
+	}
+
+	/**
+	 * The order known here ended on mobile, and 1.x placed the same offer again and saw it filled. It waits to be collected: what
+	 * the slot shows is that one, also for a client that follows the one that writes the journal.
+	 */
+	@Test
+	public void aNewerOrderFinishedIn1xIsntTheOneKnownHere() throws Exception
+	{
+		begin(56);
+		Client writer = c;
+		c = client();
+		assertFalse(c.rt.isWriter());
+		plugIn(c);
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, V1_ITEM, true, 10, 90);
+		game.fill(0, 5);
+		rest();
+		logout();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(600_000);
+		x.place(V1_ITEM, true, 10, 90, 10, now.get());
+		x.logout();
+		writer.rt.checkV1Soon();
+		settle();
+		now.addAndGet(600_000);
+		game.slots[0] = new Order(V1_ITEM, true, 10, 90);
+		game.fill(0, 10);
+		login();
+		logout();
+		assertUnits("5 of the first, 10 of the second", 15, V1_ITEM);
+		assertEquals(2, trades(c, V1_ITEM).size());
+	}
+
+	/** An offer another client left waiting is older than the order that runs in its slot now: it doesn't end that one. */
+	@Test
+	public void anOldOfferThatWaitedDoesntEndANewerOrder() throws Exception
+	{
+		begin(53);
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		long old = now.get();
+		now.addAndGet(600_000);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 4);
+		rest();
+		logout();
+		TradeRecord waited = TradeRecord.builder().id("waited").account(A).itemId(101).buy(true).slot(0).offerPrice(50L).totalQty(10)
+			.filledQty(3).spent(150).state(TradeState.CANCELLED).createdAt(old).updatedAt(old).source("plugin").build();
+		PreAccountStore other = new PreAccountStore(Filepath.Unchecked.getRooted(root.resolve("accounts")), "other",
+			StoreOptions.defaults());
+		other.add(A, new OfferSeen(waited, old, old, Quality.LIVE, OfferSeen.Start.RUNNING));
+		game.login(name, true);
+		c.rt.read(() -> null).join();
+		assertUnits("recorded", 3, 101);
+		assertEquals("still open", TradeState.ACTIVE, trades(c, ITEM).get(0).getState());
+		rest();
+		game.fill(0, 6);
+		game.collect(0);
+		rest();
+		logout();
+		assertUnits("one order", 10, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** Sync recalculates the account while offers come, and the client stops before that is over. */
+	@Test
+	public void offersDuringARecalculationSurviveTheClient() throws Exception
+	{
+		begin(54);
+		login();
+		Settling.begin(c.rt.engine(), A);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 10);
+		game.collect(0);
+		c.rt.read(() -> null).join();
+		assertUnits("not recorded in the middle of it", 0, ITEM);
+		crash(c);
+		game.close();
+		c = client();
+		plugIn(c);
+		login();
+		logout();
+		assertUnits("nothing in the GE shows it any more", 10, ITEM);
+	}
+
+	@Test
+	public void offersDuringARecalculationAreRecordedInOrderAfterIt() throws Exception
+	{
+		begin(55);
+		login();
+		game.place(1, 101, true, 10, 50);
+		game.fill(1, 2);
+		rest();
+		Settling.begin(c.rt.engine(), A);
+		game.fill(1, 3);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 10);
+		game.collect(0);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 1);
+		c.rt.read(() -> null).join();
+		Settling.end(c.rt.engine());
+		game.fill(0, 1);
+		game.fill(1, 1);
+		rest();
+		logout();
+		assertUnits("both", 12, ITEM);
+		assertUnits("went on", 6, 101);
+		assertEquals(2, trades(c, ITEM).size());
 	}
 
 	// ------------------------------------------------------------------ before the tracker is ready, and at the end

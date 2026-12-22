@@ -4,6 +4,7 @@ import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
+import com.flippingutilities.v2.storage.fills.RecordedAs;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -32,8 +33,8 @@ final class LoginTracking
 		/** The account's session as its last player left it. Ledger thread. */
 		SessionState session();
 
-		/** Records an offer now; the trade id it is recorded under, or null while it waits. Ledger thread. */
-		String record(OfferSeen offer);
+		/** Records an offer now; what it is recorded as, or null while it waits. Ledger thread. */
+		RecordedAs record(OfferSeen offer);
 
 		/** Saves the tracker's state now. Ledger thread. */
 		void save(SessionState state);
@@ -102,8 +103,8 @@ final class LoginTracking
 		if (r.getTrade() != null)
 		{
 			String id = r.getTrade().getId();
-			String as = ledger.record(r.seen());
-			if (as != null && !as.equals(id))
+			RecordedAs as = ledger.record(r.seen());
+			if (as != null && !as.getId().equals(id))
 			{
 				tracker.recordedAs(id, as);
 			}

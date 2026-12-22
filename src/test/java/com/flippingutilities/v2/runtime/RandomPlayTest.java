@@ -1,6 +1,11 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.SlowTests;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.runtime.GameSim.Order;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -15,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import net.runelite.api.GameState;
+import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
 
@@ -189,6 +195,10 @@ public class RandomPlayTest extends RecordingFixture
 		else if (what < 53 && !in)
 		{
 			in1x(slot, o);
+		}
+		else if (what < 62 && !in)
+		{
+			endsElsewhere(slot, o);
 		}
 		else if (what < 53 && o != null && o.active())
 		{
@@ -395,6 +405,139 @@ public class RandomPlayTest extends RecordingFixture
 		}
 		writer().rt.checkV1Soon();
 		settle();
+	}
+
+	/**
+	 * The player goes on with the account on another PC (whose journal lines sync brings here) or in a 1.x client of this
+	 * profile: an order known here ends there, and usually the same offer is placed again in its slot. Whether the other side
+	 * recorded the second one is random; it recorded how the first one ended, or a newer order in its slot.
+	 */
+	private void endsElsewhere(int slot, Order o) throws Exception
+	{
+		if (o == null || !o.active() || !o.known || o.filled == 0)
+		{
+			return;
+		}
+		pause();
+		TradeRecord t = null;
+		for (TradeRecord x : trades(writer(), o.item))
+		{
+			t = x.getState() == TradeState.ACTIVE && x.getSlot() != null && x.getSlot() == slot ? x : t;
+		}
+		if (t == null)
+		{
+			return; // 2.0 hasn't recorded any of it: nothing to go on with there
+		}
+		// the release: Classic mode of an earlier beta gives the second order the first one's id, so its file has only one
+		V1ClientSim x = rnd.nextBoolean() ? new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON) : null;
+		log.append("ends ").append(x == null ? "on another PC " : "in 1.x ").append(slot).append(' ').append(o);
+		int next = rnd.nextInt(6);
+		boolean unseen = next > 1 && rnd.nextInt(4) == 0; // nobody recorded how it ended, only what came next
+		int more = rnd.nextInt(o.total - o.filled + 1);
+		o.filled += more;
+		o.spent += (long) more * o.price;
+		boolean full = o.filled == o.total;
+		o.state = GrandExchangeOfferState.valueOf(full ? o.buy ? "BOUGHT" : "SOLD" : o.buy ? "CANCELLED_BUY" : "CANCELLED_SELL");
+		if (x != null)
+		{
+			x.login(name);
+		}
+		now.addAndGet(60_000);
+		if (!unseen)
+		{
+			o.seen = o.filled;
+			if (x == null)
+			{
+				synced(t.toBuilder().filledQty(o.filled).spent(o.spent).state(full ? TradeState.COMPLETE : TradeState.CANCELLED)
+					.updatedAt(now.get()).build(), o.filled - t.getFilledQty(), o.spent - t.getSpent());
+			}
+			else
+			{
+				V1ClientSim.Order p = x.found(slot, o.item, o.buy, o.total, o.spent / o.filled, o.filled - more);
+				x.snapshot(p, more, !full, now.get());
+			}
+		}
+		log.append(" -> ").append(o).append(unseen ? " (unseen)" : "");
+		if (next > 0)
+		{
+			game.slots[slot] = null; // else it waits to be collected
+		}
+		if (next > 1)
+		{
+			again(slot, o, x, unseen);
+		}
+		if (x != null)
+		{
+			x.logout();
+			writer().rt.checkV1Soon();
+		}
+		settle();
+	}
+
+	/** The same offer in the same slot, placed there. */
+	private void again(int slot, Order o, V1ClientSim x, boolean recorded) throws Exception
+	{
+		now.addAndGet(60_000);
+		Order second = new Order(o.item, o.buy, o.total, o.price);
+		int filled = recorded ? 1 + rnd.nextInt(o.total) : rnd.nextInt(o.total + 1);
+		second.filled = filled;
+		second.spent = (long) filled * o.price;
+		if (filled == o.total)
+		{
+			second.state = o.buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD;
+		}
+		recorded |= rnd.nextBoolean();
+		log.append(", again ").append(second).append(recorded ? " (recorded)" : "");
+		game.slots[slot] = second;
+		game.orders.add(second);
+		if (!recorded || filled == 0)
+		{
+			return;
+		}
+		second.seen = filled;
+		second.known = true;
+		if (x == null)
+		{
+			synced(TradeRecord.builder().id("pc" + game.orders.size()).account(A).itemId(o.item).buy(o.buy).slot(slot)
+				.offerPrice((long) o.price).totalQty(o.total).filledQty(filled).spent(second.spent)
+				.state(filled == o.total ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(now.get() - 1000)
+				.updatedAt(now.get()).source("plugin").build(), filled, second.spent);
+			return;
+		}
+		List<V1ClientSim.Order> taken = new ArrayList<>();
+		for (int i = 0; i < 8; i++)
+		{
+			if (i != slot)
+			{
+				taken.add(new V1ClientSim.Order(name, i, 1, true, 1, 1, java.time.Instant.ofEpochMilli(1)));
+			}
+		}
+		x.place(o.item, o.buy, o.total, o.price, filled, now.get(), taken);
+	}
+
+	/** Lines another PC journaled, as sync brings them. */
+	private void synced(TradeRecord t, long units, long spent) throws Exception
+	{
+		List<LedgerRecord> lines = new ArrayList<>();
+		lines.add(t);
+		if (units > 0)
+		{
+			int[] seq = {0};
+			writer().rt.read(() ->
+			{
+				writer().rt.profile().account(A).loadItem(t.getItemId(), e ->
+				{
+					if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(t.getId()))
+					{
+						seq[0] = Math.max(seq[0], ((FillRecord) e.getRecord()).getSeq() + 1);
+					}
+				});
+				return null;
+			}).join();
+			lines.add(FillRecord.builder().tradeId(t.getId()).seq(seq[0]).account(A).itemId(t.getItemId()).buy(t.isBuy()).qty(units)
+				.spent(spent).atMin(t.getUpdatedAt()).atMax(t.getUpdatedAt()).quality(Quality.LIVE).build());
+		}
+		writer().rt.engine().append(A, lines).join();
 	}
 
 	private void free()

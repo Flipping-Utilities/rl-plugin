@@ -135,15 +135,22 @@ The GE gives orders no id. Two sights of an offer (an event, a login, a 1.x snap
 It rests on what the GE guarantees: an order keeps its slot, item, side, size and listed price; its fills and what they cost
 only grow; it ends once; a slot holds one order at a time.
 
-1. **The same id is the same order.** The tracker gives each order its own id. When an order turns out to be one recorded under
-   another id, the pair is remembered (`session.json` `aliases`; `V1Sync` `aliases` for a 1.x client's ids).
+1. **The same id is the same order**, while its slot is watched. The tracker gives each order its own id. When an order turns
+   out to be one recorded under another id, the pair is remembered (`session.json` `aliases`; `V1Sync` `aliases` for a 1.x
+   client's ids).
+   **An order ends once.** Across a logout the tracker keeps an id on what it saw last; the journal can know better. So the
+   first look at a slot after a login always goes to the ledger, also when nothing seems to have changed, and
+   `SameOrder.underItsId` compares it with the recorded order: it is that order, or something known of it (an older sight that
+   waited in a file, its end shown again until it is collected), or another order. Another one is first seen now: rules 3
+   and 4, and the tracker gets its id and forgets the first one's start (`RecordedAs`).
 2. **An order seen being placed is another one than any known before that** (`SameOrder.placedAfter`).
 3. **Any other is the slot's open order if it fits** (`SameOrder.fits`), else a new one. "Open" is what the journal says now, read
    again before it is used: the engine of a client that doesn't write can be behind.
-4. **A slot holds one order.** When another order is recorded in the slot, or a login shows another one or nothing, what was
+4. **A slot holds one order.** Of the recorded orders, a slot can only still show the newest one, open or finished: an older one
+   isn't continued, whatever its id. When another order is recorded in the slot, or a login shows another one or nothing, what was
    open there ended unseen: closed as cancelled with what is known, flagged `unobs`. If it shows again after all, it opens again.
 5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
-   raced the cancel. (Not known to happen; counting it twice would be the harm.)
+   raced the cancel. (Not known to happen; counting it twice would be the harm.) Growing later than that, it is another order.
 6. **An order first seen when it was over** (at a login) is recorded only when rule 3 finds it. Else nobody saw any of it, or it is
    journaled already: the game repeats offers until they are collected. The GE history import is for those.
 
@@ -152,16 +159,21 @@ only grow; it ends once; a slot holds one order at a time.
 | The same offer placed again, the first ended on mobile, in 1.x or in the last session | two (2, 4) |
 | Same slot and item, listed at another price while logged out | two (3) |
 | An order placed in 2.0 goes on in a 1.x client, or the other way round | one (3). 1.x knows when an order was placed only if it saw that; a later start than ours makes two (2) |
+| The order known here ended on another PC or in 1.x, and the same offer was placed again there, recorded there or not | two (1, 4), also when the second one shows exactly what was known of the first |
+| Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
+| It ended elsewhere and waits to be collected | one (1) |
+| An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
 | An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
+| The same on another PC, whose journal lines come here only after this login's offers were recorded | not known at that login: one. What sync brings later isn't looked at again |
 
 `SameOrderTest` has a test for each case, and `RandomPlayTest` plays all of them at random against a simulated game.
 
 **Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
-(`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`). The start of an order is saved
-in `session.json` at once: until its first fill nothing else has it. Before a 1.x save is imported, fills a crashed player left in
-`slots.json` are journaled.
+(`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`), also while sync recalculates
+the account. The start of an order is saved in `session.json` at once: until its first fill nothing else has it. Before a 1.x
+save is imported, fills a crashed player left in `slots.json` are journaled.
 
 ### Inside AccountStore
 
