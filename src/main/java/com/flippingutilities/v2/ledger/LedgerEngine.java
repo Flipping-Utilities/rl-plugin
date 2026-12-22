@@ -790,15 +790,15 @@ public final class LedgerEngine implements AutoCloseable
 		ScanState scan;
 		Set<Integer> items;
 		List<StoredRecord> foreign;
-		List<Object[]> index;
+		List<AccountMonth> index;
 		List<List<Set<Integer>>> batches;
 		int batchIdx;
 		// the batch being rebuilt: read a month per step, replayed off the ledger thread, taken in a component per step
 		List<Set<Integer>> comps;
 		Set<Integer> union;
 		Map<Integer, Integer> compOf;
-		List<List<Object[]>> lines;
-		List<Object[]> loads;
+		List<List<JournalLine>> lines;
+		List<AccountMonth> loads;
 		int loadIdx;
 		int gatherIdx;
 		List<Gathered> gathered;
@@ -1090,8 +1090,8 @@ public final class LedgerEngine implements AutoCloseable
 						j.phase = P_BATCH;
 						break;
 					}
-					Object[] am = j.index.remove(j.index.size() - 1);
-					store.indexMonth((String) am[0], (YearMonth) am[1]);
+					AccountMonth am = j.index.remove(j.index.size() - 1);
+					store.indexMonth(am.account, am.month);
 					break;
 				}
 				case P_BATCH:
@@ -1123,7 +1123,7 @@ public final class LedgerEngine implements AutoCloseable
 					if (j.gatherIdx < j.comps.size())
 					{
 						int c = j.gatherIdx++;
-						List<Object[]> mine = j.lines.get(c);
+						List<JournalLine> mine = j.lines.get(c);
 						j.lines.set(c, null);
 						j.gathered.add(gather(j.accts, j.comps.get(c), mine));
 						break;
@@ -1227,21 +1227,36 @@ public final class LedgerEngine implements AutoCloseable
 			List<YearMonth> months = store.months(order.get(ai));
 			if (months == null)
 			{
-				j.loads.add(new Object[]{order.get(ai), ai, null});
+				j.loads.add(new AccountMonth(order.get(ai), ai, null));
 				continue;
 			}
 			for (YearMonth m : months)
 			{
-				j.loads.add(new Object[]{order.get(ai), ai, m});
+				j.loads.add(new AccountMonth(order.get(ai), ai, m));
 			}
 		}
 	}
 
-	/** One month of one account's lines on the batch's items (all of them when the store lists no months). */
-	private void loadStep(SettleJob j, Object[] load) throws IOException
+	/** One month of one account (null: all of it, the store lists no months), with the account's cluster order. */
+	private static final class AccountMonth
 	{
-		String a = (String) load[0];
-		int idx = (Integer) load[1];
+		final String account;
+		final int order;
+		final YearMonth month;
+
+		AccountMonth(String account, int order, YearMonth month)
+		{
+			this.account = account;
+			this.order = order;
+			this.month = month;
+		}
+	}
+
+	/** One month of one account's lines on the batch's items (all of them when the store lists no months). */
+	private void loadStep(SettleJob j, AccountMonth load) throws IOException
+	{
+		String a = load.account;
+		int idx = load.order;
 		LedgerStore.RecordSink sink = s -> {
 			if (s.getRecord() instanceof HeaderRecord)
 			{
@@ -1253,18 +1268,18 @@ public final class LedgerEngine implements AutoCloseable
 				Integer c = j.compOf.get(i);
 				if (c != null && c != last)
 				{
-					j.lines.get(c).add(new Object[]{a, idx, s});
+					j.lines.get(c).add(new JournalLine(a, idx, s));
 					last = c;
 				}
 			}
 		};
-		if (load[2] == null)
+		if (load.month == null)
 		{
 			store.loadItems(a, j.union, sink);
 		}
 		else
 		{
-			store.loadItemsMonth(a, (YearMonth) load[2], j.union, sink);
+			store.loadItemsMonth(a, load.month, j.union, sink);
 		}
 	}
 
@@ -1304,7 +1319,7 @@ public final class LedgerEngine implements AutoCloseable
 				List<YearMonth> months = store.months(a);
 				for (YearMonth m : months == null ? Collections.<YearMonth>emptyList() : months)
 				{
-					j.index.add(new Object[]{a, m});
+					j.index.add(new AccountMonth(a, -1, m));
 				}
 			}
 			j.phase = P_INDEX;
@@ -2176,7 +2191,7 @@ public final class LedgerEngine implements AutoCloseable
 	private void rebuildBatch(Set<String> accts, List<Set<Integer>> comps) throws IOException
 	{
 		Map<Integer, Integer> compOf = new HashMap<>();
-		List<List<Object[]>> lines = new ArrayList<>();
+		List<List<JournalLine>> lines = new ArrayList<>();
 		for (int c = 0; c < comps.size(); c++)
 		{
 			for (int i : comps.get(c))
@@ -2202,7 +2217,7 @@ public final class LedgerEngine implements AutoCloseable
 					Integer c = compOf.get(i);
 					if (c != null && c != last)
 					{
-						lines.get(c).add(new Object[]{a, idx, s});
+						lines.get(c).add(new JournalLine(a, idx, s));
 						last = c;
 					}
 				}
@@ -2210,7 +2225,7 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		for (int c = 0; c < comps.size(); c++)
 		{
-			List<Object[]> mine = lines.get(c);
+			List<JournalLine> mine = lines.get(c);
 			lines.set(c, null);
 			Comp built = buildComponent(accts, comps.get(c), mine);
 			repair(built);
@@ -2674,7 +2689,7 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** @param preloaded the component's journal lines already read ({@code {account, account index, line}}), or null */
-	private Comp buildComponent(Set<String> accts, Set<Integer> items, List<Object[]> preloaded) throws IOException
+	private Comp buildComponent(Set<String> accts, Set<Integer> items, List<JournalLine> preloaded) throws IOException
 	{
 		long[] skipped = {0};
 		Comp c = replay(gather(accts, items, preloaded), opt, skipped);
@@ -2687,11 +2702,11 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		final Set<String> accounts;
 		final Set<Integer> items;
-		final List<Object[]> lines;
+		final List<JournalLine> lines;
 		final List<GroupRecord> groups;
 		final long loadMicros;
 
-		Gathered(Set<String> accounts, Set<Integer> items, List<Object[]> lines, List<GroupRecord> groups, long loadMicros)
+		Gathered(Set<String> accounts, Set<Integer> items, List<JournalLine> lines, List<GroupRecord> groups, long loadMicros)
 		{
 			this.accounts = accounts;
 			this.items = items;
@@ -2701,20 +2716,38 @@ public final class LedgerEngine implements AutoCloseable
 		}
 	}
 
+	/**
+	 * A journal line gathered for a component: its account, that account's place in the cluster order (which breaks ties
+	 * between lines of one arrival time), and the line.
+	 */
+	private static final class JournalLine
+	{
+		final String account;
+		final int order;
+		final StoredRecord line;
+
+		JournalLine(String account, int order, StoredRecord line)
+		{
+			this.account = account;
+			this.order = order;
+			this.line = line;
+		}
+	}
+
 	/** Reads a component's journal lines (ledger thread: storage and the choices list). */
-	private Gathered gather(Set<String> accts, Set<Integer> items, List<Object[]> preloaded) throws IOException
+	private Gathered gather(Set<String> accts, Set<Integer> items, List<JournalLine> preloaded) throws IOException
 	{
 		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		long t0 = System.nanoTime();
 		stats.componentBuilds++;
 		List<String> order = new ArrayList<>(new TreeSet<>(accts));
-		List<Object[]> lines = preloaded != null ? preloaded : new ArrayList<>();
+		List<JournalLine> lines = preloaded != null ? preloaded : new ArrayList<>();
 		Set<String> seen = new HashSet<>();
 		if (preloaded != null)
 		{
-			for (Object[] o : preloaded)
+			for (JournalLine o : preloaded)
 			{
-				seen.add(o[0] + "|" + ((StoredRecord) o[2]).getPosition());
+				seen.add(o.account + "|" + o.line.getPosition());
 			}
 		}
 		for (int ai = 0; preloaded == null && ai < order.size(); ai++)
@@ -2726,7 +2759,7 @@ public final class LedgerEngine implements AutoCloseable
 				store.loadItem(a, item, s -> {
 					if (seen.add(a + "|" + s.getPosition()))
 					{
-						lines.add(new Object[]{a, idx, s});
+						lines.add(new JournalLine(a, idx, s));
 					}
 				});
 			}
@@ -2742,7 +2775,7 @@ public final class LedgerEngine implements AutoCloseable
 			if (relevant(h, accts, items) && seen.add(h.account + "|" + h.line.getPosition()))
 			{
 				int idx = order.indexOf(h.account);
-				lines.add(new Object[]{h.account, idx < 0 ? order.size() : idx, h.line});
+				lines.add(new JournalLine(h.account, idx < 0 ? order.size() : idx, h.line));
 			}
 		}
 		// accounts that shared a group with these before it changed: their journals may hold these accounts'
@@ -2761,13 +2794,13 @@ public final class LedgerEngine implements AutoCloseable
 						&& accts.contains(((TransactionRecord) r).getAccount()));
 					if (ours && seen.add(a + "|" + s.getPosition()))
 					{
-						lines.add(new Object[]{a, idx, s});
+						lines.add(new JournalLine(a, idx, s));
 					}
 				});
 			}
 		}
-		lines.sort(Comparator.<Object[]>comparingLong(o -> ((StoredRecord) o[2]).getArrivedAt())
-			.thenComparingInt(o -> (Integer) o[1]).thenComparingLong(o -> ((StoredRecord) o[2]).getPosition()));
+		lines.sort(Comparator.<JournalLine>comparingLong(o -> o.line.getArrivedAt())
+			.thenComparingInt(o -> o.order).thenComparingLong(o -> o.line.getPosition()));
 		stats.componentLines += lines.size();
 		return new Gathered(accts, items, lines, new ArrayList<>(hot.groups().values()), (System.nanoTime() - t0) / 1000);
 	}
@@ -2782,7 +2815,7 @@ public final class LedgerEngine implements AutoCloseable
 		long t1 = System.nanoTime();
 		Set<String> accts = g.accounts;
 		Set<Integer> items = g.items;
-		List<Object[]> lines = g.lines;
+		List<JournalLine> lines = g.lines;
 		Ledger l = newLedger(opt);
 		for (GroupRecord gr : g.groups)
 		{
@@ -2792,9 +2825,9 @@ public final class LedgerEngine implements AutoCloseable
 		// history, but a PC that pulled the account has the site's copy only, which arrived at the cutover. The 1.x sales
 		// before it must be frozen on both, or the follower's replay matches them against carried units (writer ≠
 		// follower). Applied again at their arrival, which changes nothing.
-		for (Object[] o : lines)
+		for (JournalLine o : lines)
 		{
-			LedgerRecord r = ((StoredRecord) o[2]).getRecord();
+			LedgerRecord r = o.line.getRecord();
 			if (r instanceof AccountRecord)
 			{
 				l.restoreChoice(r);
@@ -2804,21 +2837,21 @@ public final class LedgerEngine implements AutoCloseable
 		// legacy results claim their units before anything is replayed: a group member's sale replayed earlier in
 		// arrival order must not take units v1 already used (review L1)
 		List<TransactionRecord> legacy = new ArrayList<>();
-		for (Object[] o : lines)
+		for (JournalLine o : lines)
 		{
-			LedgerRecord r = ((StoredRecord) o[2]).getRecord();
+			LedgerRecord r = o.line.getRecord();
 			if (isLegacy(r) && !legless((TransactionRecord) r))
 			{
-				legacy.add(withAccount((TransactionRecord) r, (String) o[0]));
+				legacy.add(withAccount((TransactionRecord) r, o.account));
 			}
 		}
 		l.claimLegacy(legacy);
 		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
 		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
 		Set<String> voided = new HashSet<>();
-		for (Object[] o : lines)
+		for (JournalLine o : lines)
 		{
-			LedgerRecord r = ((StoredRecord) o[2]).getRecord();
+			LedgerRecord r = o.line.getRecord();
 			if (r instanceof VoidRecord)
 			{
 				voided.add(((VoidRecord) r).getTransactionId());
@@ -2828,10 +2861,10 @@ public final class LedgerEngine implements AutoCloseable
 		List<LedgerRecord> run = new ArrayList<>();
 		String runAccount = null;
 		long runAt = 0;
-		for (Object[] o : lines)
+		for (JournalLine o : lines)
 		{
-			String a = (String) o[0];
-			StoredRecord s = (StoredRecord) o[2];
+			String a = o.account;
+			StoredRecord s = o.line;
 			LedgerRecord r = s.getRecord();
 			if (!run.isEmpty() && (!(r instanceof DecisionRecord) || !a.equals(runAccount) || s.getArrivedAt() != runAt)
 				&& applies(r))
@@ -3541,15 +3574,15 @@ public final class LedgerEngine implements AutoCloseable
 		while (i < groups.size())
 		{
 			int from = i;
-			List<Object[]> slice = join(run(() -> gatherSlice(groups, from)));
+			List<GroupLines> slice = join(run(() -> gatherSlice(groups, from)));
 			i += slice.size();
-			for (Object[] o : slice)
+			for (GroupLines o : slice)
 			{
-				Group g = (Group) o[0];
-				if (o[1] != null)
+				Group g = o.group;
+				if (o.lines != null)
 				{
 					boolean keep = kept + g.lines <= keepLines;
-					prepareOne(g, (Gathered) o[1], keep);
+					prepareOne(g, o.lines, keep);
 					kept += keep && g.isKept() ? g.lines : 0;
 				}
 				else if (g.wide && g.error == null)
@@ -3569,12 +3602,25 @@ public final class LedgerEngine implements AutoCloseable
 		}
 	}
 
+	/** A group and its gathered lines (null when it has none to replay: wide, or failed). */
+	private static final class GroupLines
+	{
+		final Group group;
+		final Gathered lines;
+
+		GroupLines(Group group, Gathered lines)
+		{
+			this.group = group;
+			this.lines = lines;
+		}
+	}
+
 	/** Ledger thread: reads the journal lines of the next groups, for about {@link #SLICE_NANOS} (at least one group). */
-	private List<Object[]> gatherSlice(List<Group> groups, int from)
+	private List<GroupLines> gatherSlice(List<Group> groups, int from)
 	{
 		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		long t0 = System.nanoTime();
-		List<Object[]> out = new ArrayList<>();
+		List<GroupLines> out = new ArrayList<>();
 		int k = from;
 		while (k < groups.size() && (out.isEmpty() || System.nanoTime() - t0 < SLICE_NANOS))
 		{
@@ -3587,19 +3633,19 @@ public final class LedgerEngine implements AutoCloseable
 				g.error = null;
 				batch.add(g);
 			}
-			Map<Group, List<Object[]>> read = readTogether(batch);
+			Map<Group, List<JournalLine>> read = readTogether(batch);
 			for (Group g : batch)
 			{
 				try
 				{
 					Gathered ga = g.error == null && (read.containsKey(g) || setUp(g)) ? gather(g.accts, g.comp, read.get(g)) : null;
 					g.lines = ga == null ? 0 : ga.lines.size();
-					out.add(new Object[]{g, ga});
+					out.add(new GroupLines(g, ga));
 				}
 				catch (IOException | RuntimeException e)
 				{
 					g.error = e instanceof RuntimeException ? (RuntimeException) e : new UncheckedIOException((IOException) e);
-					out.add(new Object[]{g, null});
+					out.add(new GroupLines(g, null));
 				}
 			}
 		}
@@ -3616,10 +3662,10 @@ public final class LedgerEngine implements AutoCloseable
 	 * same accounts as the first) map to their lines, exactly what {@link #gather} would read for each; the others are
 	 * left to read their own.
 	 */
-	private Map<Group, List<Object[]>> readTogether(List<Group> batch)
+	private Map<Group, List<JournalLine>> readTogether(List<Group> batch)
 	{
 		assert onLedgerThread() : LEDGER_THREAD_ONLY;
-		Map<Group, List<Object[]>> out = new LinkedHashMap<>();
+		Map<Group, List<JournalLine>> out = new LinkedHashMap<>();
 		Set<String> accts = null;
 		Map<Integer, List<Group>> byItem = new HashMap<>();
 		for (Group g : batch)
@@ -3665,11 +3711,11 @@ public final class LedgerEngine implements AutoCloseable
 					{
 						for (Group g : byItem.getOrDefault(i, Collections.emptyList()))
 						{
-							List<Object[]> mine = out.get(g);
+							List<JournalLine> mine = out.get(g);
 							// a line of several of a group's items once (a group dedups by position anyway)
-							if (g != last && (mine.isEmpty() || mine.get(mine.size() - 1)[2] != s))
+							if (g != last && (mine.isEmpty() || mine.get(mine.size() - 1).line != s))
 							{
-								mine.add(new Object[]{a, idx, s});
+								mine.add(new JournalLine(a, idx, s));
 							}
 							last = g;
 						}

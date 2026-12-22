@@ -619,6 +619,51 @@ public final class Ledger
 		return true;
 	}
 
+	/** A book as {@link Snapshot#save} found it. */
+	private static final class BookState
+	{
+		final List<Src> srcs;
+		final List<Tx> txs;
+		final List<Book.PoolEvent> poolEvents;
+		final OKey lastOutflow;
+		final OKey consumedTo;
+		final OKey floor;
+		final OKey lateFrom;
+		final List<String> lateAnchors;
+
+		BookState(Book b)
+		{
+			srcs = new ArrayList<>(b.srcs);
+			txs = new ArrayList<>(b.txs);
+			poolEvents = new ArrayList<>(b.poolEvents);
+			lastOutflow = b.lastOutflow;
+			consumedTo = b.consumedTo;
+			floor = b.floor;
+			lateFrom = b.lateFrom;
+			lateAnchors = new ArrayList<>(b.lateAnchors);
+		}
+	}
+
+	/** A source's units (copies) and links as {@link Snapshot#save} found them. */
+	private static final class SrcState
+	{
+		final Seg[] segs;
+		/** Whether each of {@link #segs} was in the lot index. */
+		final boolean[] indexed;
+		final Pool basePool;
+		final Book book;
+		final Tx producer;
+
+		SrcState(Seg[] segs, boolean[] indexed, Pool basePool, Book book, Tx producer)
+		{
+			this.segs = segs;
+			this.indexed = indexed;
+			this.basePool = basePool;
+			this.book = book;
+			this.producer = producer;
+		}
+	}
+
 	/**
 	 * What a run's recalculation changes, saved so the ledger can be put back exactly when the run can't stand for one
 	 * by one (a second recalculation would not always re-derive the state before the run). The source and book maps are
@@ -630,8 +675,8 @@ public final class Ledger
 		final Map<String, Src> srcs = new HashMap<>(Ledger.this.srcs);
 		final Map<String, Book> books = new HashMap<>(Ledger.this.books);
 		final Map<String, Long> merch = new HashMap<>(merchProgress);
-		final Map<Book, Object[]> bookState = new IdentityHashMap<>();
-		final Map<Src, Object[]> srcState = new IdentityHashMap<>();
+		final Map<Book, BookState> bookState = new IdentityHashMap<>();
+		final Map<Src, SrcState> srcState = new IdentityHashMap<>();
 
 		void save(Collection<Book> bs)
 		{
@@ -641,8 +686,7 @@ public final class Ledger
 				{
 					continue;
 				}
-				bookState.put(b, new Object[]{new ArrayList<>(b.srcs), new ArrayList<>(b.txs), new ArrayList<>(b.poolEvents),
-					b.lastOutflow, b.consumedTo, b.floor, b.lateFrom, new ArrayList<>(b.lateAnchors)});
+				bookState.put(b, new BookState(b));
 				for (Src s : b.srcs)
 				{
 					save(s);
@@ -666,10 +710,9 @@ public final class Ledger
 				copy[i].reservedBy = g.reservedBy;
 				indexed[i] = g.indexed;
 			}
-			srcState.put(s, new Object[]{copy, indexed, s.basePool, s.book, s.producer});
+			srcState.put(s, new SrcState(copy, indexed, s.basePool, s.book, s.producer));
 		}
 
-		@SuppressWarnings("unchecked")
 		void restore()
 		{
 			reservations.clear();
@@ -692,12 +735,12 @@ public final class Ledger
 			Ledger.this.books.putAll(books);
 			merchProgress.clear();
 			merchProgress.putAll(merch);
-			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
+			for (Map.Entry<Src, SrcState> e : srcState.entrySet())
 			{
 				Src s = e.getKey();
-				Object[] st = e.getValue();
+				SrcState st = e.getValue();
 				s.segs.clear();
-				for (Seg g : (Seg[]) st[0])
+				for (Seg g : st.segs)
 				{
 					// fresh copies: the saved ones stay untouched if the same snapshot were restored again
 					Seg c = new Seg(s, g.from, g.to, g.pool, g.avail);
@@ -705,34 +748,34 @@ public final class Ledger
 					c.reservedBy = g.reservedBy;
 					s.segs.add(c);
 				}
-				s.basePool = (Pool) st[2];
-				s.book = (Book) st[3];
-				s.producer = (Tx) st[4];
+				s.basePool = st.basePool;
+				s.book = st.book;
+				s.producer = st.producer;
 			}
-			for (Map.Entry<Book, Object[]> e : bookState.entrySet())
+			for (Map.Entry<Book, BookState> e : bookState.entrySet())
 			{
 				Book b = e.getKey();
-				Object[] st = e.getValue();
+				BookState st = e.getValue();
 				b.srcs.clear();
-				b.srcs.addAll((List<Src>) st[0]);
-				b.setTxs((List<Tx>) st[1]);
+				b.srcs.addAll(st.srcs);
+				b.setTxs(st.txs);
 				b.poolEvents.clear();
-				b.poolEvents.addAll((List<Book.PoolEvent>) st[2]);
-				b.lastOutflow = (OKey) st[3];
-				b.consumedTo = (OKey) st[4];
-				b.floor = (OKey) st[5];
-				b.lateFrom = (OKey) st[6];
+				b.poolEvents.addAll(st.poolEvents);
+				b.lastOutflow = st.lastOutflow;
+				b.consumedTo = st.consumedTo;
+				b.floor = st.floor;
+				b.lateFrom = st.lateFrom;
 				b.lateAnchors.clear();
-				b.lateAnchors.addAll((List<String>) st[7]);
+				b.lateAnchors.addAll(st.lateAnchors);
 				for (TreeSet<Seg> open : b.open.values())
 				{
 					open.clear();
 				}
 			}
-			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
+			for (Map.Entry<Src, SrcState> e : srcState.entrySet())
 			{
 				Src s = e.getKey();
-				boolean[] indexed = (boolean[]) e.getValue()[1];
+				boolean[] indexed = e.getValue().indexed;
 				for (int i = 0; i < indexed.length; i++)
 				{
 					if (indexed[i])
@@ -845,10 +888,9 @@ public final class Ledger
 		{
 			own.add(l[1].getId());
 		}
-		for (Map.Entry<Book, Object[]> e : before.bookState.entrySet())
+		for (Map.Entry<Book, BookState> e : before.bookState.entrySet())
 		{
-			@SuppressWarnings("unchecked")
-			List<Book.PoolEvent> was = (List<Book.PoolEvent>) e.getValue()[2];
+			List<Book.PoolEvent> was = e.getValue().poolEvents;
 			List<Book.PoolEvent> is = e.getKey().poolEvents;
 			if (was.size() == is.size() && was.equals(is))
 			{
