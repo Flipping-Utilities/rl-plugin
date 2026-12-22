@@ -51,6 +51,8 @@ final class PreAccountStore
 		long slotsAt;
 		/** How many of {@link #snapshots} came before the slots were read: they are reconciled at that point. */
 		int slotsIndex;
+		/** How many of {@link #snapshots} the file on disk holds (-1: never written). */
+		int saved = -1;
 
 		boolean isEmpty()
 		{
@@ -101,7 +103,9 @@ final class PreAccountStore
 		{
 			return;
 		}
-		mine.computeIfAbsent(hash, k -> new Waiting()).snapshots.add(new Object[]{t, atMin, atMax, q});
+		Waiting w = mine.computeIfAbsent(hash, k -> new Waiting());
+		trimClaimed(hash, w);
+		w.snapshots.add(new Object[]{t, atMin, atMax, q});
 		save(hash);
 	}
 
@@ -113,6 +117,7 @@ final class PreAccountStore
 			return;
 		}
 		Waiting w = mine.computeIfAbsent(hash, k -> new Waiting());
+		trimClaimed(hash, w);
 		w.slots = new ArrayList<>(slots);
 		w.slotsAt = at;
 		w.slotsIndex = w.snapshots.size();
@@ -143,7 +148,30 @@ final class PreAccountStore
 	 */
 	Waiting take(String hash)
 	{
-		return mine.get(hash);
+		Waiting w = mine.get(hash);
+		if (w != null)
+		{
+			trimClaimed(hash, w);
+		}
+		return w;
+	}
+
+	/**
+	 * This client wrote its file and it is gone: another client claimed it ({@link #claimOthers}) and records what it
+	 * held. Those snapshots go from here, or the next save would hand them over again (an earlier snapshot of a trade
+	 * removed in 2.0 since came back as a new trade). The login slots stay: only this client's player uses them.
+	 */
+	private void trimClaimed(String hash, Waiting w)
+	{
+		if (w.saved <= 0 || root.joinSegment(hash).joinSegment(ownName()).exists())
+		{
+			return;
+		}
+		int n = Math.min(w.saved, w.snapshots.size());
+		w.snapshots.subList(0, n).clear();
+		w.slotsIndex = Math.max(0, w.slotsIndex - n);
+		w.saved = 0;
+		log.debug("account {}: another client took {} offers this client kept for it", hash, n);
 	}
 
 	/** The offers {@link #take} returned are safe elsewhere: dropped here, file deleted. */
@@ -169,6 +197,7 @@ final class PreAccountStore
 			Filepath dir = root.joinSegment(hash);
 			dir.createDirectories();
 			AtomicFiles.write(dir, ownName(), encode(w).toString().getBytes(StandardCharsets.UTF_8), false);
+			w.saved = w.snapshots.size();
 		}
 		catch (IOException e)
 		{
