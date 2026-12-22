@@ -14,7 +14,6 @@ import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.SuggestionRecord;
-import com.flippingutilities.v2.model.Tax;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
@@ -26,7 +25,6 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -124,6 +122,7 @@ public final class LedgerEngine implements AutoCloseable
 	final EngineState state;
 	private final ComponentGraph graph;
 	private final SyncRoles sync;
+	private final SnapshotPublisher publisher;
 	public final Stats stats;
 	/**
 	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
@@ -140,6 +139,7 @@ public final class LedgerEngine implements AutoCloseable
 		stats = state.stats;
 		graph = new ComponentGraph(state);
 		sync = new SyncRoles(state);
+		publisher = new SnapshotPublisher(state);
 	}
 
 	// ================================================================== public API
@@ -154,7 +154,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
 		state.readOnly = readOnly;
-		bumpAll();
+		publisher.bumpAll();
 	}
 
 	public boolean isReadOnly()
@@ -210,7 +210,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			sync.syncWriters.add(account);
 			List<StoredRecord> out = settleWaiting(account);
-			publish();
+			publisher.publish();
 			return out;
 		});
 	}
@@ -256,7 +256,7 @@ public final class LedgerEngine implements AutoCloseable
 					out.addAll(settleWaiting(a));
 				}
 			}
-			publish();
+			publisher.publish();
 			return out;
 		});
 	}
@@ -327,7 +327,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			doFollow(account, lines);
-			return publish();
+			return publisher.publish();
 		});
 	}
 
@@ -355,7 +355,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				earlyVoids = null;
 			}
-			return publish();
+			return publisher.publish();
 		});
 	}
 
@@ -382,7 +382,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				rebuildCluster(affected);
 			}
-			return publish();
+			return publisher.publish();
 		});
 	}
 
@@ -827,7 +827,7 @@ public final class LedgerEngine implements AutoCloseable
 		state.settling.clear();
 		try
 		{
-			publish();
+			publisher.publish();
 		}
 		catch (RuntimeException pe)
 		{
@@ -875,7 +875,7 @@ public final class LedgerEngine implements AutoCloseable
 					{
 						break;
 					}
-					invalidatePositions();
+					publisher.invalidatePositions();
 					j.accts = new LinkedHashSet<>();
 					j.todo = new ArrayList<>(graph.cluster(Collections.singleton(seed)));
 					j.todoIdx = 0;
@@ -1209,7 +1209,7 @@ public final class LedgerEngine implements AutoCloseable
 						reseed(c);
 					}
 				}
-				publish();
+				publisher.publish();
 				return sync.journaledSince;
 			}
 			finally
@@ -1231,7 +1231,7 @@ public final class LedgerEngine implements AutoCloseable
 		return run(() -> {
 			state.ensureWritable();
 			Preview p = doCommand(account, choice, state.now(), true, items);
-			publish();
+			publisher.publish();
 			return p;
 		});
 	}
@@ -1254,7 +1254,7 @@ public final class LedgerEngine implements AutoCloseable
 		return run(() -> {
 			state.ensureWritable();
 			Preview p = doBatch(account, choices, state.now(), true, items);
-			publish();
+			publisher.publish();
 			return p;
 		});
 	}
@@ -1299,7 +1299,7 @@ public final class LedgerEngine implements AutoCloseable
 			if (!d.isPresent() || d.get().getEngineVersion() != ENGINE_VERSION)
 			{
 				rebuildCluster(cl);
-				publish();
+				publisher.publish();
 				return null;
 			}
 			boolean mine = earlyVoids == null;
@@ -1340,7 +1340,7 @@ public final class LedgerEngine implements AutoCloseable
 					earlyVoids = null;
 				}
 			}
-			publish();
+			publisher.publish();
 			return null;
 		});
 	}
@@ -1350,7 +1350,7 @@ public final class LedgerEngine implements AutoCloseable
 		return run(() -> {
 			settled(account);
 			rebuildCluster(graph.cluster(Collections.singleton(account)));
-			publish();
+			publisher.publish();
 			return null;
 		});
 	}
@@ -1554,7 +1554,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot doOpenAccounts() throws IOException
 	{
-		invalidatePositions();
+		publisher.invalidatePositions();
 		state.hot = state.newLedger();
 		state.index = new IndexMath.Acc();
 		state.choices.clear();
@@ -1624,7 +1624,7 @@ public final class LedgerEngine implements AutoCloseable
 				state.dirty.add(e.getKey());
 			}
 		}
-		return publish();
+		return publisher.publish();
 	}
 
 	private void openAccount(String a, YearMonth hotMonth, Set<String> rebuild, Map<String, Set<Integer>> refresh)
@@ -1795,7 +1795,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			graph.noteTie(r, s.getItems());
 			noteJournaled(r, s.getItems());
-			bumpItems(s.getItems());
+			publisher.bumpItems(s.getItems());
 			for (int i : s.getItems())
 			{
 				tail.add(i);
@@ -1848,7 +1848,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private void rebuildClusterScan(Set<String> seed) throws IOException
 	{
-		invalidatePositions();
+		publisher.invalidatePositions();
 		Set<String> accts = new LinkedHashSet<>();
 		Set<String> todo = new LinkedHashSet<>(seed);
 		Set<Integer> items = new TreeSet<>();
@@ -1966,7 +1966,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Forgets everything the hot state holds for some accounts (before rescanning their journals). */
 	private void dropAccountState(Set<String> accts)
 	{
-		invalidatePositions();
+		publisher.invalidatePositions();
 		Set<String> scopes = new HashSet<>();
 		for (String a : accts)
 		{
@@ -2002,7 +2002,7 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			if (!state.hotTx.containsKey(id))
 			{
-				hotItemRemove(id);
+				publisher.hotItemRemove(id);
 			}
 		}
 		state.index.dropAccounts(accts);
@@ -2183,12 +2183,12 @@ public final class LedgerEngine implements AutoCloseable
 					int[] tags = ItemTags.itemsOf(r, state.hot, null);
 					pending.add(StoredRecord.of(at, tags, r));
 					graph.noteTie(r, tags);
-					touched(tags);
+					publisher.touched(tags);
 					Map<String, int[]> voided = ItemTags.voidedItems(state.hot);
 					for (LedgerRecord o : out)
 					{
 						int[] oi = ItemTags.itemsOf(o, state.hot, voided);
-						touched(oi);
+						publisher.touched(oi);
 						pending.add(StoredRecord.of(at, oi, o));
 					}
 					continue;
@@ -2207,7 +2207,7 @@ public final class LedgerEngine implements AutoCloseable
 			journaled.addAll(lastJournaled);
 		}
 		journaled.addAll(flushPending(account, pending));
-		publish();
+		publisher.publish();
 		return journaled;
 	}
 
@@ -2260,7 +2260,7 @@ public final class LedgerEngine implements AutoCloseable
 				graph.addChoice(new EngineState.Held(account, s));
 			}
 			noteJournaled(r, s.getItems());
-			bumpItems(s.getItems());
+			publisher.bumpItems(s.getItems());
 			state.lastPosition.merge(account, s.getPosition(), Math::max);
 		}
 		state.dirty.add(account);
@@ -2334,23 +2334,23 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			if (x.getClosedAt() >= state.hotStart)
 			{
-				hotPut(x);
-				hotItemPut(x.getId(), itemOfRecord(x, tags));
+				publisher.hotPut(x);
+				publisher.hotItemPut(x.getId(), publisher.itemOfRecord(x, tags));
 			}
 			else
 			{
-				hotRemove(x.getId());
-				hotItemRemove(x.getId());
+				publisher.hotRemove(x.getId());
+				publisher.hotItemRemove(x.getId());
 			}
 		}
 		else if (r instanceof VoidRecord)
 		{
 			String id = ((VoidRecord) r).getTransactionId();
-			if (hotRemove(id) == null && earlyVoids != null)
+			if (publisher.hotRemove(id) == null && earlyVoids != null)
 			{
 				earlyVoids.add(id);
 			}
-			hotItemRemove(id);
+			publisher.hotItemRemove(id);
 		}
 	}
 
@@ -2769,11 +2769,11 @@ public final class LedgerEngine implements AutoCloseable
 		{
 			its.add(b.item);
 		}
-		if (openCache != null)
+		if (publisher.openCache != null)
 		{
-			openDirty.addAll(its);
+			publisher.openDirty.addAll(its);
 		}
-		bumpItems(its);
+		publisher.bumpItems(its);
 		state.hot.dropBooks(keys);
 		state.hot.seedLots(c.l.exportLots(keys));
 		for (Ledger.ShortState s : c.l.exportShorts(keys))
@@ -2818,8 +2818,8 @@ public final class LedgerEngine implements AutoCloseable
 		}
 		for (String id : gone)
 		{
-			hotRemove(id);
-			hotItemRemove(id);
+			publisher.hotRemove(id);
+			publisher.hotItemRemove(id);
 		}
 		for (Tx t : c.l.activeTxs())
 		{
@@ -2827,8 +2827,8 @@ public final class LedgerEngine implements AutoCloseable
 			// other ids); held items and totals still come from this derivation
 			if (t.closedAt >= state.hotStart && (!storedOnly || c.stored.containsKey(t.id)))
 			{
-				hotPut(t.toRecord());
-				hotItemPut(t.id, ItemTags.mainItem(t));
+				publisher.hotPut(t.toRecord());
+				publisher.hotItemPut(t.id, ItemTags.mainItem(t));
 			}
 		}
 		state.dirty.addAll(c.accounts);
@@ -2976,7 +2976,7 @@ public final class LedgerEngine implements AutoCloseable
 				pendingAnswers.clear();
 				rebuildAnswerNanos += System.nanoTime() - t0;
 			}
-			publish();
+			publisher.publish();
 			return done;
 		});
 	}
@@ -3130,9 +3130,9 @@ public final class LedgerEngine implements AutoCloseable
 		for (Map.Entry<Integer, List<Ledger.OpenUnits>> e : byItem.entrySet())
 		{
 			List<Ledger.OpenUnits> lots = e.getValue();
-			lots.sort(LOT_ORDER);
+			lots.sort(SnapshotPublisher.LOT_ORDER);
 			out.add(LedgerPosition.builder().accountId(account).itemId(e.getKey())
-				.openLots(Collections.unmodifiableList(lots)).lastFactAt(lastFactAt(l, account, e.getKey(), lots)).build());
+				.openLots(Collections.unmodifiableList(lots)).lastFactAt(SnapshotPublisher.lastFactAt(l, account, e.getKey(), lots)).build());
 		}
 		return out;
 	}
@@ -3551,7 +3551,7 @@ public final class LedgerEngine implements AutoCloseable
 				{
 					join(run(() -> {
 						commitNow(g, verify ? checked.getOrDefault(g, g.preview) : null);
-						publish();
+						publisher.publish();
 						return null;
 					}));
 				}
@@ -3608,7 +3608,7 @@ public final class LedgerEngine implements AutoCloseable
 				continue;
 			}
 			// stale: its items changed, or an earlier group (a transfer) linked its account to another one
-			if (g.c == null || g.wide || !unchangedSince(g.seqAt, g.comp) || !accountsOf(g).equals(g.accts))
+			if (g.c == null || g.wide || !publisher.unchangedSince(g.seqAt, g.comp) || !accountsOf(g).equals(g.accts))
 			{
 				g.release();
 				stale.add(g);
@@ -3622,7 +3622,7 @@ public final class LedgerEngine implements AutoCloseable
 		long now = System.nanoTime();
 		if (any && (k == todo.size() || now - published[0] >= Math.max(PUBLISH_EVERY_NANOS, 4 * published[1])))
 		{
-			publish();
+			publisher.publish();
 			published[0] = System.nanoTime();
 			published[1] = published[0] - now;
 		}
@@ -3752,7 +3752,7 @@ public final class LedgerEngine implements AutoCloseable
 		if (wide)
 		{
 			// every component may change: the next snapshot rebuilds every open lot (an item command re-seeds only its own)
-			invalidatePositions();
+			publisher.invalidatePositions();
 			stats.wideCommands++;
 			Set<Integer> all = graph.scanItems(accts);
 			all.addAll(items);
@@ -4081,538 +4081,6 @@ public final class LedgerEngine implements AutoCloseable
 	// ================================================================== item tags
 
 	// ================================================================== snapshot and reports
-
-	/**
-	 * Open lots per account and item as of the last snapshot, with their aggregates (held, cost, unknown-cost units,
-	 * held since, units per pool). Rebuilding them from every open lot of the hot ledger took ~35 ms on the largest
-	 * corpus history (26k lots, sorted) after every command, most of the ledger thread's time per trade (perf
-	 * follow-up). The in-order hot path only changes the books of the items it journals, so the next snapshot redoes
-	 * those items only; anything else (open, rebuild, recalculation, reseed) drops the cache and the next snapshot
-	 * redoes everything.
-	 */
-	private Map<String, Map<Integer, OpenAgg>> openCache;
-	private final Set<Integer> openDirty = new HashSet<>();
-
-	private static final class OpenAgg
-	{
-		/** Lot order. Never changed once the aggregate is built (snapshots share it). */
-		final List<Ledger.OpenUnits> lots;
-		/** held, cost, unknown-cost units, held since, then units per pool (flip, merch, personal). */
-		final long[] a = {0, 0, 0, Long.MAX_VALUE, 0, 0, 0};
-		/** Units and known value per pool (every pool, by ordinal), for the holdings. */
-		final long[] byPool = new long[POOLS.length * 2];
-
-		OpenAgg()
-		{
-			lots = new ArrayList<>();
-		}
-
-		/** A compact book's lots, read lazily (StubLots). */
-		OpenAgg(List<Ledger.OpenUnits> lots)
-		{
-			this.lots = lots;
-		}
-	}
-
-	private static final Pool[] POOLS = Pool.values();
-
-	private void invalidatePositions()
-	{
-		openCache = null;
-		openDirty.clear();
-		bumpAll();
-	}
-
-	private void bumpAll()
-	{
-		state.epochSeq = ++state.seq;
-	}
-
-	private void bumpItems(int[] items)
-	{
-		if (items.length == 0)
-		{
-			bumpAll();
-			return;
-		}
-		long v = ++state.seq;
-		for (int i : items)
-		{
-			state.itemSeq.put(i, v);
-		}
-	}
-
-	private void bumpItems(Collection<Integer> items)
-	{
-		long v = ++state.seq;
-		for (int i : items)
-		{
-			state.itemSeq.put(i, v);
-		}
-	}
-
-	/** True while nothing touched these items (or the whole state) after {@code since}. */
-	private boolean unchangedSince(long since, Collection<Integer> items)
-	{
-		if (state.epochSeq > since)
-		{
-			return false;
-		}
-		for (int i : items)
-		{
-			Long v = state.itemSeq.get(i);
-			if (v != null && v > since)
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private void touched(int[] items)
-	{
-		if (openCache != null)
-		{
-			for (int i : items)
-			{
-				openDirty.add(i);
-			}
-		}
-	}
-
-	private static final Comparator<Ledger.OpenUnits> LOT_ORDER = Comparator.comparingLong((Ledger.OpenUnits u) -> u.orderTime)
-		.thenComparing(u -> u.ref).thenComparingLong(u -> u.from);
-
-	private static void addLot(Map<String, Map<Integer, OpenAgg>> m, Ledger.OpenUnits u)
-	{
-		OpenAgg g = m.computeIfAbsent(u.account, k -> new TreeMap<>()).computeIfAbsent(u.itemId, k -> new OpenAgg());
-		count(g, u);
-		g.lots.add(u);
-	}
-
-	private static void count(OpenAgg g, Ledger.OpenUnits u)
-	{
-		long[] a = g.a;
-		Long v = u.value();
-		a[0] += u.qty();
-		if (v == null)
-		{
-			a[2] += u.qty();
-		}
-		else
-		{
-			a[1] += v;
-		}
-		a[3] = Math.min(a[3], u.orderTime);
-		int p = u.pool == null ? 0 : u.pool.ordinal();
-		a[4 + Math.min(p, 2)] += u.qty();
-		int hp = (u.pool == null ? Pool.FLIP : u.pool).ordinal();
-		g.byPool[2 * hp] += u.qty();
-		g.byPool[2 * hp + 1] += v == null ? 0 : v;
-	}
-
-	/** Adds open lots (some items, or all when null) of the hot ledger; compact books stay lazy lists. */
-	private void addOpenLots(Map<String, Map<Integer, OpenAgg>> m, Set<Integer> items)
-	{
-		List<Ledger.OpenUnits> open = new ArrayList<>();
-		List<StubLots> compact = new ArrayList<>();
-		state.hot.openLotsForSnapshot(items, open, compact);
-		open.sort(LOT_ORDER);
-		for (Ledger.OpenUnits u : open)
-		{
-			addLot(m, u);
-		}
-		for (StubLots lots : compact)
-		{
-			if (lots.isEmpty())
-			{
-				continue;
-			}
-			Map<Integer, OpenAgg> byItem = m.computeIfAbsent(lots.account(), k -> new TreeMap<>());
-			OpenAgg prev = byItem.get(lots.item);
-			OpenAgg g = new OpenAgg(lots);
-			if (prev != null)
-			{
-				// not expected (a single-account book holds all of the account's units of the item): merge as objects
-				List<Ledger.OpenUnits> all = new ArrayList<>(prev.lots);
-				all.addAll(lots);
-				all.sort(LOT_ORDER);
-				g = new OpenAgg();
-				for (Ledger.OpenUnits u : all)
-				{
-					count(g, u);
-					g.lots.add(u);
-				}
-			}
-			else
-			{
-				for (int i = 0; i < lots.size(); i++)
-				{
-					count(g, lot(lots, i));
-				}
-			}
-			byItem.put(lots.item, g);
-		}
-	}
-
-	/** The open lots per account and item, from the cache when only some items changed since the last snapshot. */
-	private Map<String, Map<Integer, OpenAgg>> openByPosition()
-	{
-		if (openCache == null)
-		{
-			Map<String, Map<Integer, OpenAgg>> m = new TreeMap<>();
-			addOpenLots(m, null);
-			openCache = m;
-		}
-		else if (!openDirty.isEmpty())
-		{
-			for (Map<Integer, OpenAgg> byItem : openCache.values())
-			{
-				byItem.keySet().removeAll(openDirty);
-			}
-			addOpenLots(openCache, openDirty);
-			openCache.values().removeIf(Map::isEmpty);
-			if (CHECK_SNAPSHOTS)
-			{
-				checkOpenCache();
-			}
-		}
-		openDirty.clear();
-		return openCache;
-	}
-
-	/** Tests: every incremental snapshot is compared with one rebuilt from every open lot. */
-	static final boolean CHECK_SNAPSHOTS = Boolean.getBoolean("flipping.v2.checkSnapshots");
-
-	private void checkOpenCache()
-	{
-		// the full rebuild takes every lot as an object (no lazy lists): the incremental path is checked against it
-		List<Ledger.OpenUnits> open = state.hot.openLots();
-		open.sort(LOT_ORDER);
-		Map<String, Map<Integer, OpenAgg>> full = new TreeMap<>();
-		for (Ledger.OpenUnits u : open)
-		{
-			addLot(full, u);
-		}
-		String a = describe(full), b = describe(openCache);
-		if (!a.equals(b))
-		{
-			throw new IllegalStateException("incremental snapshot differs from a full one:\n" + b + "\nvs\n" + a);
-		}
-	}
-
-	private static String describe(Map<String, Map<Integer, OpenAgg>> m)
-	{
-		StringBuilder sb = new StringBuilder();
-		m.forEach((acct, items) -> items.forEach((item, g) ->
-		{
-			sb.append(acct).append('#').append(item).append(Arrays.toString(g.a));
-			for (Ledger.OpenUnits u : g.lots)
-			{
-				sb.append(' ').append(u.ref).append('[').append(u.from).append(',').append(u.to).append(')').append(u.pool)
-					.append('@').append(u.availableAt);
-			}
-			sb.append('\n');
-		}));
-		return sb.toString();
-	}
-
-	/** The item's last sale on the account's books, or its newest open lot's buy, whichever is later. */
-	private Long lastFactAt(String account, int itemId, List<Ledger.OpenUnits> lots)
-	{
-		return lastFactAt(state.hot, account, itemId, lots);
-	}
-
-	private static Long lastFactAt(Ledger l, String account, int itemId, List<Ledger.OpenUnits> lots)
-	{
-		Book b = l.books().get(Book.key(l.scopeFor(account), itemId));
-		long t = b == null || b.lastOutflow == OKey.MIN ? Long.MIN_VALUE : b.lastOutflow.time;
-		for (int i = 0; i < lots.size(); i++)
-		{
-			Ledger.OpenUnits u = lot(lots, i);
-			t = Math.max(t, Math.max(u.orderTime, u.availableAt));
-		}
-		return t == Long.MIN_VALUE ? null : t;
-	}
-
-	/**
-	 * Lot {@code i} of a list the engine reads once per publish: a compact book's entry is made without being kept, so
-	 * only what readers ask for stays cached (StubLots). Lists are random access (array lists or stub lots).
-	 */
-	private static Ledger.OpenUnits lot(List<Ledger.OpenUnits> lots, int i)
-	{
-		return lots instanceof StubLots ? ((StubLots) lots).make(i) : lots.get(i);
-	}
-
-	private LedgerSnapshot publish()
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		if (state.settle != null && !state.inSettle)
-		{
-			// a settle runs between this task's slices: its accounts are half rebuilt, the last snapshot stays until
-			// it ends (then everything is published)
-			return state.snapshot;
-		}
-		long now = state.now();
-		Map<String, Map<Integer, LedgerPosition.LedgerPositionBuilder>> pos = new TreeMap<>();
-		Map<String, Map<Integer, long[]>> agg = new HashMap<>();
-		Map<String, Map<Pool, long[]>> holdings = new TreeMap<>();
-		for (Map.Entry<String, Map<Integer, OpenAgg>> ae : openByPosition().entrySet())
-		{
-			String account = ae.getKey();
-			for (Map.Entry<Integer, OpenAgg> ie : ae.getValue().entrySet())
-			{
-				int itemId = ie.getKey();
-				OpenAgg g = ie.getValue();
-				pos.computeIfAbsent(account, k -> new TreeMap<>()).put(itemId,
-					LedgerPosition.builder().accountId(account).itemId(itemId).openLots(Collections.unmodifiableList(g.lots))
-						.lastFactAt(lastFactAt(account, itemId, g.lots)));
-				agg.computeIfAbsent(account, k -> new HashMap<>()).put(itemId, g.a);
-				for (int p = 0; p < POOLS.length; p++)
-				{
-					if (g.byPool[2 * p] == 0 && g.byPool[2 * p + 1] == 0)
-					{
-						continue;
-					}
-					long[] h = holdings.computeIfAbsent(account, k -> new EnumMap<>(Pool.class))
-						.computeIfAbsent(POOLS[p], k -> new long[2]);
-					h[0] += g.byPool[2 * p];
-					h[1] += g.byPool[2 * p + 1];
-				}
-			}
-		}
-		// per account: one account's position never shows another account's last sale
-		Map<String, Map<Integer, TransactionRecord>> lastByItem = new HashMap<>();
-		if (state.hotSorted == null)
-		{
-			state.hotSorted = new ArrayList<>(state.hotTx.values());
-			state.hotSorted.sort(EngineState.HOT_ORDER);
-		}
-		else if (CHECK_SNAPSHOTS)
-		{
-			List<TransactionRecord> sorted = new ArrayList<>(state.hotTx.values());
-			sorted.sort(EngineState.HOT_ORDER);
-			if (!sorted.equals(state.hotSorted))
-			{
-				throw new IllegalStateException("hot transactions out of order: " + state.hotSorted.size() + " kept, " + sorted.size() + " hot");
-			}
-		}
-		List<TransactionRecord> recent = new ArrayList<>(state.hotSorted);
-		List<TransactionRecord> session = new ArrayList<>();
-		Map<String, long[]> sessionTotals = new TreeMap<>();
-		for (TransactionRecord x : recent)
-		{
-			int item = itemOfRecord(x);
-			lastByItem.computeIfAbsent(x.getAccount(), k -> new HashMap<>()).put(item, x);
-			if (x.getClosedAt() >= state.sessionStart)
-			{
-				session.add(x);
-				long[] t = sessionTotals.computeIfAbsent(x.getAccount(), k -> new long[3]);
-				t[0]++;
-				if (x.getProfit() == null)
-				{
-					t[2]++;
-				}
-				else
-				{
-					t[1] += x.getProfit();
-				}
-			}
-		}
-		Map<String, Map<Integer, LedgerPosition>> positions = new TreeMap<>();
-		Pool[] pools = Pool.values();
-		for (Map.Entry<String, Map<Integer, LedgerPosition.LedgerPositionBuilder>> e : pos.entrySet())
-		{
-			Map<Integer, LedgerPosition> m = new TreeMap<>();
-			for (Map.Entry<Integer, LedgerPosition.LedgerPositionBuilder> pe : e.getValue().entrySet())
-			{
-				long[] a = agg.get(e.getKey()).get(pe.getKey());
-				int item = pe.getKey();
-				LedgerPosition.LedgerPositionBuilder b = pe.getValue().heldQty(a[0]).costTotal(a[1]).unknownCostQty(a[2])
-					.heldSince(a[0] > 0 ? a[3] : null);
-				for (int i = 0; i < Math.min(3, pools.length); i++)
-				{
-					if (a[4 + i] > 0)
-					{
-						b.pool(pools[i], a[4 + i]);
-					}
-				}
-				long known = a[0] - a[2];
-				if (known > 0)
-				{
-					b.breakEven(breakEven(item, a[1], known, now));
-				}
-				Long price = state.opt.getPrices().unitValue(item, now);
-				if (price != null && a[0] > 0 && a[2] == 0)
-				{
-					b.valueNow(price);
-					b.profitIfSoldNow(a[0] * (price - Tax.taxFor(item, price, now)) - a[1]);
-				}
-				else if (price != null)
-				{
-					b.valueNow(price);
-				}
-				b.lastSale(lastByItem.getOrDefault(e.getKey(), Collections.emptyMap()).get(item));
-				m.put(item, b.build());
-			}
-			positions.put(e.getKey(), Collections.unmodifiableMap(m));
-		}
-		Map<String, long[]> unresolved = new TreeMap<>();
-		Map<String, Map<Integer, long[]>> activity = new TreeMap<>();
-		for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
-		{
-			long[] v = e.getValue();
-			String acct = state.index.accountOf(e.getKey());
-			if (v[IndexMath.MISSING_QTY] != 0)
-			{
-				long[] u = unresolved.computeIfAbsent(acct, k -> new long[2]);
-				u[0] += v[IndexMath.MISSING_QTY];
-				u[1] += v[IndexMath.MISSING_PROCEEDS];
-			}
-			if (v[IndexMath.COUNT] == 0 && v[IndexMath.MISSING_QTY] == 0)
-			{
-				continue;
-			}
-			long[] act = activity.computeIfAbsent(acct, k -> new HashMap<>())
-				.computeIfAbsent(IndexMath.Acc.itemOf(e.getKey()), k -> new long[4]);
-			act[LedgerSnapshot.ACT_COUNT] += v[IndexMath.COUNT];
-			act[LedgerSnapshot.ACT_MISSING_QTY] += v[IndexMath.MISSING_QTY];
-			act[LedgerSnapshot.ACT_MISSING_PROCEEDS] += v[IndexMath.MISSING_PROCEEDS];
-			act[LedgerSnapshot.ACT_LAST_MONTH] = Math.max(act[LedgerSnapshot.ACT_LAST_MONTH], IndexMath.Acc.monthOf(e.getKey()));
-		}
-		// the counters are arrays: every reader gets copies (CopyOnReadMap), so none can change what the others see
-		Map<String, Map<Integer, long[]>> activityView = new TreeMap<>();
-		activity.forEach((k, v) -> activityView.put(k, CopyOnReadMap.of(v)));
-		Map<String, Map<Pool, long[]>> holdingsView = new TreeMap<>();
-		holdings.forEach((k, v) -> holdingsView.put(k, CopyOnReadMap.of(v)));
-		LedgerSnapshot s = new LedgerSnapshot(++state.generation, now, state.sessionStart, Collections.unmodifiableMap(positions),
-			Collections.unmodifiableMap(holdingsView), Collections.unmodifiableList(session), CopyOnReadMap.of(sessionTotals),
-			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(state.hot.suggestions()),
-			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers());
-		state.snapshot = s;
-		for (Consumer<LedgerSnapshot> l : state.listeners)
-		{
-			try
-			{
-				l.accept(s);
-			}
-			catch (RuntimeException e)
-			{
-				log.warn("ledger snapshot listener failed", e);
-			}
-		}
-		return s;
-	}
-
-	private void hotItemPut(String id, int item)
-	{
-		Integer old = state.hotItem.put(id, item);
-		if (old != null && old != item)
-		{
-			unindexItem(id, old);
-		}
-		state.hotByItem.computeIfAbsent(item, k -> new HashSet<>()).add(id);
-	}
-
-	private void hotItemRemove(String id)
-	{
-		Integer old = state.hotItem.remove(id);
-		if (old != null)
-		{
-			unindexItem(id, old);
-		}
-	}
-
-	private void unindexItem(String id, int item)
-	{
-		Set<String> ids = state.hotByItem.get(item);
-		if (ids != null && ids.remove(id) && ids.isEmpty())
-		{
-			state.hotByItem.remove(item);
-		}
-	}
-
-	/** Puts a hot transaction, keeping {@link #hotSorted} in order. */
-	private void hotPut(TransactionRecord x)
-	{
-		TransactionRecord old = state.hotTx.put(x.getId(), x);
-		if (state.hotSorted == null || old != null && !unsort(old))
-		{
-			return;
-		}
-		int i = Collections.binarySearch(state.hotSorted, x, EngineState.HOT_ORDER);
-		state.hotSorted.add(i < 0 ? -i - 1 : i, x);
-	}
-
-	private TransactionRecord hotRemove(String id)
-	{
-		TransactionRecord old = state.hotTx.remove(id);
-		if (old != null && state.hotSorted != null)
-		{
-			unsort(old);
-		}
-		return old;
-	}
-
-	/** Takes a transaction out of {@link #hotSorted}; false (and a sort on the next publish) when it is not found. */
-	private boolean unsort(TransactionRecord old)
-	{
-		int i = Collections.binarySearch(state.hotSorted, old, EngineState.HOT_ORDER);
-		if (i < 0 || state.hotSorted.get(i) != old)
-		{
-			state.hotSorted = null;
-			return false;
-		}
-		state.hotSorted.remove(i);
-		return true;
-	}
-
-	private int itemOfRecord(TransactionRecord x)
-	{
-		Integer known = state.hotItem.get(x.getId());
-		return known != null ? known : itemOfRecord(x, null);
-	}
-
-	/** Item of a transaction: its recipe's product, else its first output's (or input's) source, else its line's tags. */
-	private int itemOfRecord(TransactionRecord x, int[] tags)
-	{
-		if (x.getTree() != null)
-		{
-			return x.getTree().getItemId();
-		}
-		List<Leg> legs = !x.getOutputs().isEmpty() ? x.getOutputs() : x.getInputs();
-		if (!legs.isEmpty())
-		{
-			Src s = state.hot.source(legs.get(0).getRef());
-			if (s != null)
-			{
-				return s.item;
-			}
-		}
-		return tags != null && tags.length > 0 && !legs.isEmpty() ? tags[0] : 0;
-	}
-
-	/** Lowest unit price p with p − tax(p) ≥ ⌈cost / qty⌉. */
-	static long breakEven(int item, long cost, long qty, long at)
-	{
-		long avg = (cost + qty - 1) / qty;
-		long lo = Math.max(0, avg);
-		long hi = Math.max(lo, avg + avg / 10 + 5_000_001L);
-		while (lo < hi)
-		{
-			long mid = lo + (hi - lo) / 2;
-			if (mid - Tax.taxFor(item, mid, at) >= avg)
-			{
-				hi = mid;
-			}
-			else
-			{
-				lo = mid + 1;
-			}
-		}
-		return lo;
-	}
-
 	private PeriodTotals doTotals(long fromMs, long toMs, Set<String> accts) throws IOException
 	{
 		int fm = IndexMath.epochMonth(fromMs);
@@ -4667,7 +4135,7 @@ public final class LedgerEngine implements AutoCloseable
 						{
 							TransactionRecord x = (TransactionRecord) s.getRecord();
 							loaded.put(x.getId(), x);
-							loadedItem.put(x.getId(), itemOfRecord(x, s.getItems()));
+							loadedItem.put(x.getId(), publisher.itemOfRecord(x, s.getItems()));
 						}
 						else if (s.getRecord() instanceof VoidRecord)
 						{
@@ -4683,7 +4151,7 @@ public final class LedgerEngine implements AutoCloseable
 				if (x.getClosedAt() >= a && x.getClosedAt() < b && (accts == null || accts.contains(x.getAccount())))
 				{
 					Integer item = partialItems == null ? null : partialItems.get(x.getId());
-					long[] r = rows.rows.computeIfAbsent(rows.key(m, x.getAccount(), item != null ? item : itemOfRecord(x),
+					long[] r = rows.rows.computeIfAbsent(rows.key(m, x.getAccount(), item != null ? item : publisher.itemOfRecord(x),
 						x.getType(), x.getPool()),
 						k -> new long[IndexMath.WIDTH]);
 					r[IndexMath.COUNT]++;
