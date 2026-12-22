@@ -325,6 +325,35 @@ public class GeOfferTrackerTest
 		assertEquals("seeded once", later, later.seededFrom(v1));
 	}
 
+	/** The account was upgraded at this login: the v1 seed comes after the tracker started. */
+	@Test
+	public void aLateSeedBringsTheV1LimitsAndSessionOnce()
+	{
+		live(buy(0, BUYING, 0, 10, 1_000));
+		live(buy(0, BUYING, 3, 10, 1_000));
+		assertFalse(tracker.isSeeded());
+		SessionState v1 = SessionState.builder().sessionStart(T0 - 60_000).sessionMs(4_000)
+			.limits(new java.util.TreeMap<>(java.util.Map.of(WHIP, new LimitWindow(50, now.get() + 1_000), AGS,
+				new LimitWindow(2, now.get() + 1_000), 561, new LimitWindow(9, now.get() - 1)))).build();
+		tracker.seed(v1);
+		assertTrue(tracker.isSeeded());
+		assertTrue(tracker.isDirty());
+		assertEquals("its own window wins", 3, tracker.limits(now.get()).get(WHIP).getUsed());
+		assertEquals(2, tracker.limits(now.get()).get(AGS).getUsed());
+		assertNull("an expired window is dropped", tracker.limits(now.get()).get(561));
+		assertEquals("the session this tracker started gives way to the v1 one", T0 - 60_000, tracker.sessionStart());
+		assertTrue(tracker.sessionMs(now.get()) >= 4_000);
+
+		tracker.seed(SessionState.builder().sessionStart(T0 - 999_000).build());
+		assertEquals("once", T0 - 60_000, tracker.sessionStart());
+
+		// a restored session (not one the tracker started) is kept
+		GeOfferTracker restored = tracker(SessionState.builder().sessionStart(T0 - 1_000).build());
+		restored.seed(v1);
+		assertEquals(T0 - 1_000, restored.sessionStart());
+		assertEquals(2, restored.limits(now.get()).get(AGS).getUsed());
+	}
+
 	static SessionState roundTrip(SessionState s)
 	{
 		JsonObject o = new JsonParser().parse(s.toJson().toString()).getAsJsonObject();

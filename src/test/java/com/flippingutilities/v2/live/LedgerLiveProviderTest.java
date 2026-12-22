@@ -220,6 +220,24 @@ public class LedgerLiveProviderTest
 		assertEquals(0, provider.current().getSession().getFlips());
 	}
 
+	/**
+	 * The tracker had lost the order (no session file) and minted an id; the runtime recorded the snapshot as the
+	 * continuation of the trade open in that slot. The ledger's sell of that item, finished then with those units, is
+	 * the sale.
+	 */
+	@Test
+	public void aSaleTheRuntimeRecordedUnderAnotherIdIsFound()
+	{
+		trade("b1", AGS, true, 2, 14_650_000L, 1_000);
+		provider.setAccount(HASH, T0, () -> 0L);
+		trade("s-ledger", AGS, false, 2, 15_200_000L, 2_000);
+		provider.saleFinished(HASH, "s-tracker", AGS, 2, 30_400_000L, T0 + 2_000);
+		assertEquals(1, reported.size());
+		assertEquals("s-tracker", reported.get(0).getTradeId());
+		assertEquals(2, reported.get(0).getMatchedQty());
+		assertEquals(0, reported.get(0).getUnmatchedQty());
+	}
+
 	@Test
 	public void saleTheLedgerNeverRecordsIsDropped()
 	{
