@@ -46,8 +46,9 @@ public class TimeseriesFetcher {
     private final Object requestLock = new Object();
     private final Map<TimeseriesCacheKey, CachedTimeseries> cache = new LruLinkedHashMap<>(MAX_CACHE_SIZE);
     private final Map<TimeseriesCacheKey, CompletableFuture<TimeseriesResponse>> pending = new HashMap<>();
-    // Failed requests are remembered for HttpStatusException.FAILURE_TTL (a 429 for its Retry-After, every key):
-    // during an outage each chart costs one request per window, not one per view.
+    // Error answers of the server are remembered for HttpStatusException.FAILURE_TTL (a 429 for its Retry-After, every
+    // key): during an outage each chart costs one request per window, not one per view. A request that got no answer
+    // (offline, timeout) is not: the charts' Retry buttons must ask again once the connection is back.
     private final Map<TimeseriesCacheKey, Failure> failures = new LruLinkedHashMap<>(MAX_CACHE_SIZE);
     private Failure rateLimited;
     private final Clock clock;
@@ -127,7 +128,7 @@ public class TimeseriesFetcher {
             httpClient.newCall(request).enqueue(new Callback() {
                 @Override
                 public void onFailure(Call call, IOException e) {
-                    fail(cacheKey, itemId, e);
+                    fail(cacheKey, itemId, e, false);
                 }
 
                 @Override
@@ -146,7 +147,7 @@ public class TimeseriesFetcher {
                             throw new IOException("Response has no valid price history list");
                         }
                     } catch (IOException | RuntimeException e) {
-                        fail(cacheKey, itemId, e);
+                        fail(cacheKey, itemId, e, true);
                         return;
                     }
 
@@ -163,12 +164,13 @@ public class TimeseriesFetcher {
             });
         } catch (RuntimeException e) {
             // Enqueue can fail synchronously, for example after dispatcher shutdown.
-            fail(cacheKey, itemId, e);
+            fail(cacheKey, itemId, e, false);
         }
         return caller;
     }
 
-    private void fail(TimeseriesCacheKey cacheKey, int itemId, Exception error) {
+    /** @param answered the server answered (an error status or an unreadable body): remembered for a while */
+    private void fail(TimeseriesCacheKey cacheKey, int itemId, Exception error, boolean answered) {
         CompletableFuture<TimeseriesResponse> completion;
         synchronized (requestLock) {
             completion = pending.remove(cacheKey);
@@ -176,7 +178,7 @@ public class TimeseriesFetcher {
             HttpStatusException limit = HttpStatusException.rateLimit(error);
             if (limit != null) {
                 rateLimited = new Failure(error, now.plus(limit.rateLimitWait()));
-            } else {
+            } else if (answered) {
                 failures.put(cacheKey, new Failure(error, now.plus(HttpStatusException.FAILURE_TTL)));
             }
         }

@@ -418,4 +418,17 @@ public class TimeseriesFetcherTest {
         fetcher.fetch(4151, Timestep.ONE_HOUR);
         assertEquals(2, client.calls.size());
     }
+
+    @Test
+    public void aRequestThatGotNoAnswerIsNotRememberedSoRetryAsksAgain() throws Exception {
+        ManualClient client = new ManualClient();
+        MovableClock clock = new MovableClock();
+        TimeseriesFetcher fetcher = fetcher(client, clock);
+        fetcher.fetch(4151, Timestep.ONE_HOUR);
+        client.calls.get(0).fail();
+        CompletableFuture<TimeseriesResponse> retry = fetcher.fetch(4151, Timestep.ONE_HOUR);
+        assertEquals("offline is no answer: the chart's Retry asks again", 2, client.calls.size());
+        client.calls.get(1).respond(200, HISTORY);
+        assertEquals(Long.valueOf(42L), retry.join().getData().get(0).getAvgHighPrice());
+    }
 }
