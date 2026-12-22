@@ -179,7 +179,8 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
     single entry, and says "1 not counted" (with a tooltip) instead of "?" when a sale is missing its buy.
   - While the history loads it says "Loading your history…", never "you haven't traded this item".
 - **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
-  same roles in the Data screen's `DataUi` and the in-game `SlotRenderer` / `Palette`; About shows the key):
+  same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotRenderer` /
+  `Palette`; About shows the key):
 
   | Role | Colour | Used for | Never used for |
   |---|---|---|---|
