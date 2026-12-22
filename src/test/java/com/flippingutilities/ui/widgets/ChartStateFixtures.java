@@ -115,6 +115,9 @@ public final class ChartStateFixtures {
         /** Calls into the fake client, to check what reads it (the mouse listener must not: it runs on the AWT thread). */
         final java.util.concurrent.atomic.AtomicInteger clientCalls = new java.util.concurrent.atomic.AtomicInteger();
         final OfferGraphChartOverlay overlay;
+        /** Where the mouse is on the canvas, or null. */
+        net.runelite.api.Point mouse;
+        Rectangle chatBounds = new Rectangle(0, 0, 500, 220);
         OverlayFixture() {
             ClientThread thread = new ClientThread() {
                 @Override public void invoke(Runnable runnable) { runnable.run(); }
@@ -132,13 +135,14 @@ public final class ChartStateFixtures {
             Widget frame = proxy(Widget.class, (proxy, method, args) ->
                 method.getName().equals("getDynamicChildren") ? new Widget[]{title} : defaultValue(method.getReturnType()));
             Widget chatbox = proxy(Widget.class, (proxy, method, args) -> {
-                if (method.getName().equals("getBounds")) { return new Rectangle(0, 0, 500, 220); }
+                if (method.getName().equals("getBounds")) { return chatBounds; }
                 if (method.getName().equals("getText")) { return ""; }
                 return defaultValue(method.getReturnType());
             });
             Client client = proxy(Client.class, (proxy, method, args) -> {
                 clientCalls.incrementAndGet();
                 switch (method.getName()) {
+                    case "getMouseCanvasPosition": return mouse;
                     case "getVarpValue": return 4151;
                     case "getVarpLongValue": return (Integer) args[0] == VarPlayerID.GE_NEWOFFER_PRICE ? 104_500L : 0L;
                     case "getGrandExchangeOffers": return new GrandExchangeOffer[0];

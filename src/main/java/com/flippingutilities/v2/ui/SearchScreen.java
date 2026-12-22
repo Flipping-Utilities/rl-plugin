@@ -48,7 +48,7 @@ public class SearchScreen extends Screen
 
 	private ItemRow row()
 	{
-		return new ItemRow(ctl.sources().getIcons()).height(26);
+		return new ItemRow(ctl.sources().getIcons()).height(28);
 	}
 
 	private void bindRow(ItemRow r, SearchHit h)
@@ -68,6 +68,7 @@ public class SearchScreen extends Screen
 				{
 					sub.add(Seg.of(UiFormat.DOT, Theme.DIM));
 				}
+				sub.add(Seg.of("your profit ", Theme.LIGHT));
 				sub.add(Seg.of(UiFormat.signedGp(h.getProfit()), Theme.profit(h.getProfit())));
 			}
 		}
@@ -132,7 +133,7 @@ public class SearchScreen extends Screen
 		all.setVisible(!a.isEmpty());
 		empty.setVisible(results.isEmpty());
 		empty.rich(q.isEmpty() ? "Type an item name. Your items come first, then every GE item."
-			: "No tradeable item matches \"" + q + "\".");
+			: "No tradeable item matches \"" + q + "\". Part of a name is enough, like \"whip\".");
 		body.revalidate();
 		body.repaint();
 	}

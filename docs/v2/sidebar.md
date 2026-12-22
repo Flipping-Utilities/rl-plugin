@@ -10,8 +10,8 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 
 | Screen | Class | Mockup |
 |---|---|---|
-| Shell: account row, profile, search / GE chip, tabs, toast | `SidebarPanel` | 07 |
-| Trade tab: session strip, 8 slots, watchlist | `TradeTab` | 07-A |
+| Shell: account row with the osrs.cloud sign-in, tabs and search in one line (or the GE chip), toast | `SidebarPanel` | 07 |
+| Trade tab: offers by what they need, watchlist table, session bar at the bottom | `TradeTab`, `OfferList`, `WatchTable` | 07-A |
 | What's new card and migration banner | `FirstRunCards` | 07-D |
 | Profit tab: tiles, periods, summary, bars, items / recipes | `ProfitTab` | 07-B, 09-A |
 | Holdings | `HoldingsScreen` | 09-B/C |
@@ -146,6 +146,9 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   wraps instead of cutting off (the profit change it reports is the part that matters) and Undo keeps a fixed slot on
   the right. The data screen uses the same toast, also pinned to the bottom. Only account deletion confirms (Data
   screen: export first, and an "Also delete its 1.x file" checkbox).
+- **Offers don't move under the pointer.** `OfferList` groups the offers by what they need. While the pointer moves over
+  the list (and up to 3 s after it stops) a changed offer keeps its place and only its words change; the list
+  rearranges when the pointer leaves. An offer that is placed or collected shows at once.
 - **No layout shift.** Numbers use `Txt.reserve(sample)` widths. Rows are reconciled by key (`KeyedList`), so a refresh
   keeps scroll, focus, expanded rows, the period and the page.
 - **One number formatter.** `UiFormat` handles K/M/B with an explicit +/- and "—" for unknown (#127).
@@ -156,12 +159,15 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Contrast.** Secondary text (`Theme.DIM`, `Theme.MUTED`) passes WCAG AA (4.5:1) on `BG` and `CARD`; `Theme.FAINT`
   is for placeholders and disabled controls only. `WrapText` adds 3 px between lines (about 1.25x).
 - **Never cut off what the user decides on.** Unresolved rows, toasts, choice labels and item names wrap; only
-  secondary list text (slot and watchlist rows) may end in "…", with the full text in the tooltip.
+  secondary list text may end in "…", with the full text in the tooltip. Offers and watched items don't even do that:
+  their lines come in a long and a short form (`OfferText`), and only a name that doesn't fit in the small font either
+  is cut, never in its brackets: they make it another item (`ItemName`: "Scythe of vi… (uncharged)"). A number and a
+  state ("best price") are never cut; the time gives way first.
 - **One set of components.** `SectionHeader` for headings (regular, light grey: green means profit), `ItemHeader`,
   `MetricGrid` (2x2), `ChipBar.fill` (segmented ranges and periods), `Disclosure` ("Market details ›", "Why? ›") and
   `RadioCard` rows with a one-line consequence, shared by the sidebar, the decision screen and the setup wizard.
 - **Persisted view state.** `SidebarViewState` is saved to the hidden `sidebarState` config key: tab, account,
-  periods, sort, expanded watchlist rows, filters, What's new seen, the slot legend dismissed, and hidden-history
+  periods, sort, expanded watchlist rows, folded watchlist parts and their order, filters, What's new seen, the slot legend dismissed, and hidden-history
   cut-offs.
 
 ## Deviations from the mockups
@@ -186,17 +192,39 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Projections are not money.** A buy's slot figure is "est -3.80M" in neutral grey (sidebar and in game: it is what
   the buy would make if it filled and resold at the wiki price now), and a negative watchlist margin is grey. Green
   and red stay for realised profit and a sell's own result.
-- **Slot rows.** No legend and no B/S chip: the sub-line says the side and the state in words ("Sell · outbid by
-  1.20M", "Buy · done 50/50", "Sell · idle 47m · 2/5", "Buy · best price · 1/3"), with a shorter form at 225 px; the
-  shape repeats the state for scanning, the tooltip has the price. Before the first offer, the stat strip shows "—"
-  with "These start with your first offer this session."
+- **Offers.** Grouped, not in slot order: "Needs a look" (outbid first, then idle), "Collect" (finished) and "Running",
+  each with its count; the free slots stand in the Running heading, as bright as its title (a heading of their own only while nothing
+  runs). The GE slot's number stays at the left of the row, the fill is a bar along its bottom, under the words. At the right, always in
+  the same place: what it makes, and under it a time that says what it measures ("last fill 47m", "47m ago" without the room, "placed 38m"
+  while nothing filled, "2m ago" once finished). An offer that needs a look has an amber edge and three lines: the reason
+  ("Outbid by 12.0K", "Idle 22m, not outbid"), then side, fill and the two prices ("Sell 2/5 at 1.742M, wiki 1.730M").
+  From 30 minutes on, the age of the wiki price takes the verdict's place ("Idle 22m, wiki 41m old"). A finished one has a white edge ("Sold 1"), and its heading says what
+  collecting brings ("frees 2 slots"). Real profit reads "made", a projection always "est", an unknown one says why; a
+  long name gives way in the middle, never its variant ("Scythe o… (uncharged)"). The tooltip and the accessible name say what
+  an estimate rests on.
+- **Session bar.** Pinned at the bottom of the Trade tab, out of the offers' way: session profit over what it comes from
+  ("3 flips in 2h59, +544K/h"), and today over "all sessions". A toast takes its place, so no row above is sliced. "2 not counted" opens the sales whose buy is missing.
+- **Watchlist.** Two parts that fold, starred always first, then recent. Under the name, in columns at fixed places at
+  least 8 px apart: what is left of the GE limit in words ("6 left", "limit hit", "limit 8" while untouched), when it starts over,
+  the 24 h volume and the margin. The "Vol 24h" and "Margin" headings sort both parts, what can't be bought now (limit
+  hit, old price) last; again: latest first. A sorted list follows the prices, but holds still while the
+  pointer is over it (`WatchOrder`). The fold arrow
+  stands by the part's name, the sort marks by the columns. Prices older than 30 minutes say so in amber and their margin loses
+  its green. A margin is a quote, not a result: green when it is good and fresh, else neutral (below zero, old; the
+  item page's grid does the same), and dimmed with the volume when the limit is hit. For an account that isn't playing here only the plain
+  GE limit shows: what is left of it isn't known.
+- **Height.** Fixed mode gives the sidebar 503 px. A normal evening (6 offers) shows four watched items there, eight
+  offers show two. Rows are painted by baseline and counted in pixels; check the `-fold` renders of
+  `./gradlew renderTrade` before making any of them taller.
 - **Holdings.** Filters are one chip row (All · Flip · Invest · Kept · Long-held); the dropdown only sorts. "Move
   to…" is a sub-view that replaces the list (back arrow returns), not a panel nested in the opened row.
 - **Profit tab.** One menu: the "More" period chip holds the extra periods, custom range, Reset session and the
   hide-history actions. Before the first sale, a greyed week of bars says "Your first sale fills this in" with the
   three steps that fill it.
-- **Header.** The account ring (filled when logged in), the osrs.cloud profile button and a labelled "About" button
-  (it was a bare "…"); the item page's menu is a labelled "More" button.
+- **Header.** Two lines on every page, so nothing below moves: the account (a ring, filled when logged in; "logged out"
+  in words where it fits), osrs.cloud (a cloud with "Sign in" or, filled, "Signed in") and About (ⓘ); then the tabs and
+  the search beside them. With all accounts, the first offers heading,
+  the session bar and an opened item say whose they are ("on Novitas"). The item page's menu is a labelled "More" button.
 - **Decision detail.** The primary button says "Apply" and the summary above it says what was chosen ("You chose: It
   was my Kept bow", source casing kept). Skip fills the row alone or shares it with "Always do this…"; the footnote about
   rules only shows with that button, and the rule box has a real "Also apply to N earlier sales" checkbox (disabled
@@ -259,11 +287,11 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   small font; metadata lines hold at most three items, the rest goes to the tooltip.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
-- **First launch.** One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
+- **First launch.** What's new is folded to its title, one line and two buttons; "Show me" opens it. One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
   inside it) replaces it once dismissed, so the slots stay near the top.
 - **Profit periods.** The period chips are one segmented row that shares the width, so "More" never wraps alone at
   225 px.
-- **Tabs on drill-ins.** The tabs are hidden on drill-in pages, which have a back header instead. The search field
-  stays visible.
+- **Tabs on drill-ins.** The tabs stay on drill-in pages, and beside a search, without the underline: a
+  press goes back to that tab. The GE chip takes the search's place beside them.
 - **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to
   find them instead.

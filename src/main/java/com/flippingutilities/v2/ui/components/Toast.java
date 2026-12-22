@@ -1,11 +1,14 @@
 package com.flippingutilities.v2.ui.components;
 
 import java.awt.BorderLayout;
+import java.awt.Dimension;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.function.Consumer;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.Timer;
+import javax.swing.border.EmptyBorder;
 
 /**
  * "Moved 1 AGS to Kept · Undo": shown after every edit instead of an "are you sure?" dialog. Disappears after
@@ -22,21 +25,29 @@ public class Toast extends JPanel
 	private final JLabel mark = new JLabel(Glyph.CHECK.icon(12, Theme.TEXT));
 	private final Timer timer;
 	private Runnable undoAction;
+	private Consumer<Boolean> onShown = b -> { };
 
 	public Toast()
 	{
 		super(new BorderLayout(6, 0));
 		setBackground(Theme.TOAST_BG);
-		setBorder(Theme.box(Theme.TOAST_EDGE, 4, 6));
+		setBorder(Theme.box(Theme.TOAST_EDGE, 1, 6));
 		JPanel markSlot = new JPanel(new BorderLayout());
 		markSlot.setOpaque(false);
 		markSlot.add(mark, BorderLayout.NORTH);
 		add(markSlot, BorderLayout.WEST);
-		add(message, BorderLayout.CENTER);
+		// the mark, the first line of the message and Undo share one line
+		markSlot.setBorder(new EmptyBorder(6, 0, 0, 0));
+		JPanel messageSlot = new JPanel(new BorderLayout());
+		messageSlot.setOpaque(false);
+		messageSlot.setBorder(new EmptyBorder(6, 0, 3, 0));
+		messageSlot.add(message, BorderLayout.CENTER);
+		add(messageSlot, BorderLayout.CENTER);
 		JPanel undoSlot = new JPanel(new BorderLayout());
 		undoSlot.setOpaque(false);
 		undoSlot.add(undo, BorderLayout.NORTH);
 		add(undoSlot, BorderLayout.EAST);
+		undo.setPreferredSize(new Dimension(undo.getPreferredSize().width, 24));
 		undo.onClick(() ->
 		{
 			Runnable a = undoAction;
@@ -71,6 +82,12 @@ public class Toast extends JPanel
 		setVisible(false);
 	}
 
+	/** Told when the toast appears and goes, so the host can make room for it. */
+	public void onShown(Consumer<Boolean> onShown)
+	{
+		this.onShown = onShown;
+	}
+
 	/** Show a message; undo may be null (then no Undo link). Must run on the EDT. */
 	public void show(String text, boolean ok, Runnable undoAction)
 	{
@@ -80,8 +97,9 @@ public class Toast extends JPanel
 		mark.setIcon(ok ? Glyph.CHECK.icon(12, Theme.TEXT) : Glyph.ALERT.icon(12, Theme.LOSS));
 		undo.setVisible(undoAction != null);
 		setBackground(ok ? Theme.TOAST_BG : Theme.ERROR_BG);
-		setBorder(Theme.box(ok ? Theme.TOAST_EDGE : Theme.WARN_EDGE, 4, 6));
+		setBorder(Theme.box(ok ? Theme.TOAST_EDGE : Theme.WARN_EDGE, 1, 6));
 		setVisible(true);
+		onShown.accept(true);
 		timer.restart();
 		revalidate();
 		repaint();
@@ -92,6 +110,7 @@ public class Toast extends JPanel
 		timer.stop();
 		undoAction = null;
 		setVisible(false);
+		onShown.accept(false);
 		if (getParent() != null)
 		{
 			getParent().repaint();

@@ -102,6 +102,12 @@ public class Seg
 		}
 	}
 
+	/** Paints this run at a baseline, returns the x after it. For painted rows, where two sizes share a line. */
+	int paint(Graphics2D g, Font font, int x, int baseline)
+	{
+		return paint(g, text, fontOr(font), color, strike, x, baseline);
+	}
+
 	/** Paints a run at baseline y, returns the x after it. */
 	static int paint(Graphics2D g, String text, Font font, Color color, boolean strike, int x, int baseline)
 	{

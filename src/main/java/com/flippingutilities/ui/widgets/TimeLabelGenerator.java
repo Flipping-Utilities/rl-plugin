@@ -23,13 +23,13 @@ public final class TimeLabelGenerator {
         for (int i = 0; i < labelCount; i++) {
             long secondsAgo = rangeSeconds - (i * intervalSeconds);
             long timestamp = currentTimeSeconds - secondsAgo;
-            labels[i] = formatTimestamp(timestamp, timestep);
+            labels[i] = formatTimestamp(timestamp, timestep, currentTimeSeconds);
         }
 
         return labels;
     }
 
-    private static String formatTimestamp(long timestampSeconds, Timestep timestep) {
+    private static String formatTimestamp(long timestampSeconds, Timestep timestep, long currentTimeSeconds) {
         Instant instant = Instant.ofEpochSecond(timestampSeconds);
         ZoneId zoneId = ZoneId.systemDefault();
 
@@ -42,7 +42,7 @@ public final class TimeLabelGenerator {
                 return DAY_FORMATTER.format(instant.atZone(zoneId));
             case TWENTY_FOUR_HOURS:
                 int timestampYear = instant.atZone(zoneId).getYear();
-                int currentYear = Instant.now().atZone(zoneId).getYear();
+                int currentYear = Instant.ofEpochSecond(currentTimeSeconds).atZone(zoneId).getYear();
                 if (timestampYear == currentYear) {
                     return MONTH_FORMATTER.format(instant.atZone(zoneId));
                 } else {

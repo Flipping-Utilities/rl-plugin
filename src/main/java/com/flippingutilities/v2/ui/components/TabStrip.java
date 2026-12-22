@@ -5,29 +5,49 @@ import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.event.FocusEvent;
+import java.awt.event.FocusListener;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
+import javax.accessibility.AccessibleContext;
+import javax.accessibility.AccessibleRole;
 import javax.swing.JComponent;
 
 /**
- * The top-level tabs (Trade · Profit): equal-width labels, the selected one bold-ish with an orange underline, and a
- * small red dot (plus a tooltip) on a tab that has something new. Left/Right arrows switch when focused.
+ * The top-level tabs (Trade · Profit), as wide as their labels so the search fits beside them: an orange underline under
+ * the open one, and an amber count on a tab that has something to review. Left/Right arrows switch when focused.
  */
 public class TabStrip extends JComponent
 {
-	private final List<String> keys = new ArrayList<>();
-	private final List<String> labels = new ArrayList<>();
-	private final Set<String> badges = new HashSet<>();
-	/** Count shown in the badge ("Profit 5"), by tab key. */
-	private final java.util.Map<String, Integer> badgeCounts = new java.util.HashMap<>();
+	private static final int HEIGHT = 24;
+	private static final int PAD = 7;
+
+	private static final class Tab
+	{
+		final String key;
+		final String label;
+		/** Keeps room for a count, so the search field doesn't move when one appears. */
+		final boolean counts;
+		int count;
+
+		Tab(String key, String label, boolean counts)
+		{
+			this.key = key;
+			this.label = label;
+			this.counts = counts;
+		}
+	}
+
+	private final List<Tab> tabs = new ArrayList<>();
 	private String selected;
+	/** On a page above the tabs (search, an item): no tab is open, pressing one goes back to it. */
+	private boolean away;
+	private boolean hover;
 	private Consumer<String> onSelect = k -> { };
 
 	public TabStrip()
@@ -40,12 +60,16 @@ public class TabStrip extends JComponent
 			@Override
 			public void mousePressed(MouseEvent e)
 			{
-				if (keys.isEmpty())
+				int right = 0;
+				for (Tab t : tabs)
 				{
-					return;
+					right += width(t);
+					if (e.getX() < right)
+					{
+						choose(t.key);
+						return;
+					}
 				}
-				int i = Math.min(keys.size() - 1, e.getX() * keys.size() / Math.max(1, getWidth()));
-				choose(keys.get(i));
 			}
 		});
 		addKeyListener(new KeyAdapter()
@@ -53,23 +77,40 @@ public class TabStrip extends JComponent
 			@Override
 			public void keyPressed(KeyEvent e)
 			{
-				int i = keys.indexOf(selected);
-				if (e.getKeyCode() == KeyEvent.VK_LEFT && i > 0)
+				int i = index(selected);
+				if (e.getKeyCode() == KeyEvent.VK_LEFT && e.getModifiersEx() == 0 && i > 0)
 				{
-					choose(keys.get(i - 1));
+					choose(tabs.get(i - 1).key);
 				}
-				else if (e.getKeyCode() == KeyEvent.VK_RIGHT && i < keys.size() - 1)
+				else if (e.getKeyCode() == KeyEvent.VK_RIGHT && i < tabs.size() - 1)
 				{
-					choose(keys.get(i + 1));
+					choose(tabs.get(i + 1).key);
 				}
+				else if (away && (e.getKeyCode() == KeyEvent.VK_ENTER || e.getKeyCode() == KeyEvent.VK_SPACE))
+				{
+					choose(selected);
+				}
+			}
+		});
+		addFocusListener(new FocusListener()
+		{
+			@Override
+			public void focusGained(FocusEvent e)
+			{
+				repaint();
+			}
+
+			@Override
+			public void focusLost(FocusEvent e)
+			{
+				repaint();
 			}
 		});
 	}
 
-	public TabStrip add(String key, String label)
+	public TabStrip add(String key, String label, boolean counts)
 	{
-		keys.add(key);
-		labels.add(label);
+		tabs.add(new Tab(key, label, counts));
 		if (selected == null)
 		{
 			selected = key;
@@ -90,6 +131,16 @@ public class TabStrip extends JComponent
 		repaint();
 	}
 
+	/** Drops the underline while a page that isn't a tab shows. */
+	public void setAway(boolean away)
+	{
+		if (away != this.away)
+		{
+			this.away = away;
+			repaint();
+		}
+	}
+
 	/** Select and fire (also when re-selecting the current tab: that returns to its top level). */
 	public void choose(String key)
 	{
@@ -106,38 +157,89 @@ public class TabStrip extends JComponent
 	/** An amber count after the tab's label ("Profit 5"): things that need you (attention, not an error). */
 	public void setBadge(String key, int count, String tip)
 	{
-		Integer old = badgeCounts.put(key, count);
-		if (old == null || old != count)
+		Tab t = tabs.get(index(key));
+		if (t.count != count)
 		{
+			t.count = count;
+			// a two-digit count needs more than the reserved room
+			revalidate();
 			repaint();
 		}
-		setBadge(key, count > 0, tip);
+		setToolTipText(count > 0 ? tip : null);
 	}
 
-	public void setBadge(String key, boolean on, String tip)
+	private int index(String key)
 	{
-		if (on ? badges.add(key) : badges.remove(key))
+		for (int i = 0; i < tabs.size(); i++)
 		{
-			repaint();
+			if (tabs.get(i).key.equals(key))
+			{
+				return i;
+			}
 		}
-		setToolTipText(on ? tip : null);
+		return -1;
 	}
 
-	public boolean hasBadge(String key)
+	private int width(Tab t)
 	{
-		return badges.contains(key);
+		int badge = t.counts ? Math.max(badgeWidth(1), badgeWidth(t.count)) + 4 : 0;
+		return getFontMetrics(getFont()).stringWidth(t.label) + 2 * PAD + badge;
+	}
+
+	private int badgeWidth(int count)
+	{
+		return count <= 0 ? 0 : Math.max(14, getFontMetrics(Theme.small()).stringWidth(count(count)) + 8);
+	}
+
+	private static String count(int n)
+	{
+		return n > 99 ? "99+" : String.valueOf(n);
 	}
 
 	@Override
 	public Dimension getPreferredSize()
 	{
-		return new Dimension(100, 24);
+		int w = 0;
+		for (Tab t : tabs)
+		{
+			w += width(t);
+		}
+		return new Dimension(w, HEIGHT);
 	}
 
 	@Override
 	public Dimension getMaximumSize()
 	{
-		return new Dimension(Integer.MAX_VALUE, 24);
+		return getPreferredSize();
+	}
+
+	@Override
+	public AccessibleContext getAccessibleContext()
+	{
+		if (accessibleContext == null)
+		{
+			accessibleContext = new AccessibleJComponent()
+			{
+				@Override
+				public String getAccessibleName()
+				{
+					StringBuilder sb = new StringBuilder();
+					for (Tab t : tabs)
+					{
+						sb.append(sb.length() == 0 ? "" : ", ").append(t.label).append(t.count > 0 ? " " + t.count + " to review" : "")
+							.append(!away && t.key.equals(selected) ? " (open)" : "");
+					}
+					return sb.toString();
+				}
+
+				@Override
+				public AccessibleRole getAccessibleRole()
+				{
+					return AccessibleRole.PAGE_TAB_LIST;
+				}
+			};
+		}
+		return accessibleContext;
 	}
 
 	@Override
@@ -147,55 +249,49 @@ public class TabStrip extends JComponent
 		try
 		{
 			Theme.hints(g);
-			g.setColor(Theme.BG);
-			g.fillRect(0, 0, getWidth(), getHeight());
-			g.setColor(Theme.RULE);
-			g.fillRect(0, getHeight() - 1, getWidth(), 1);
-			int n = keys.size();
-			g.setFont(getFont());
-			FontMetrics fm = g.getFontMetrics();
-			for (int i = 0; i < n; i++)
+			FontMetrics fm = g.getFontMetrics(getFont());
+			int y = (HEIGHT - 3 + fm.getAscent() - fm.getDescent()) / 2;
+			int x = 0;
+			for (Tab t : tabs)
 			{
-				int x0 = i * getWidth() / n;
-				int x1 = (i + 1) * getWidth() / n;
-				boolean on = keys.get(i).equals(selected);
-				String label = labels.get(i);
-				int w = fm.stringWidth(label);
-				boolean badge = badges.contains(keys.get(i));
-				String count = badge ? String.valueOf(badgeCounts.getOrDefault(keys.get(i), 0)) : null;
-				int countW = count == null ? 0 : g.getFontMetrics(Theme.small()).stringWidth(count) + 8;
-				int x = x0 + (x1 - x0 - w - (countW > 0 ? countW + 4 : 0)) / 2;
-				int y = (getHeight() - 3 + fm.getAscent() - fm.getDescent()) / 2;
+				boolean on = !away && t.key.equals(selected);
+				int labelW = fm.stringWidth(t.label);
+				g.setFont(getFont());
 				g.setColor(on ? Theme.TEXT : Theme.MUTED);
-				g.drawString(label, x, y);
+				g.drawString(t.label, x + PAD, y);
 				if (on)
 				{
 					g.setColor(Theme.SELECT);
-					g.fillRect(x - 6, getHeight() - 3, w + 12, 2);
+					g.fillRect(x + PAD - 3, HEIGHT - 3, labelW + 6, 2);
 				}
-				if (badge)
+				if (t.count > 0)
 				{
-					FontMetrics sm = g.getFontMetrics(Theme.small());
-					int bx = x + w + 4;
-					int bh = sm.getAscent() + 3;
-					int by = y - fm.getAscent() + (fm.getAscent() - bh) / 2 + 1;
-					g.setColor(Theme.WARN);
-					g.fillRoundRect(bx, by, countW, bh, bh, bh);
-					g.setColor(Theme.DEEP);
-					g.setFont(Theme.small());
-					g.drawString(count, bx + 4, by + sm.getAscent() + 1);
-					g.setFont(getFont());
+					paintBadge(g, t.count, x + PAD + labelW + 4, y);
 				}
+				x += width(t);
 			}
 			if (isFocusOwner())
 			{
 				g.setColor(Theme.FOCUS);
-				g.drawRect(0, 0, getWidth() - 1, getHeight() - 2);
+				g.drawRect(0, 0, getWidth() - 1, HEIGHT - 1);
 			}
 		}
 		finally
 		{
 			g.dispose();
 		}
+	}
+
+	private void paintBadge(Graphics2D g, int count, int x, int baseline)
+	{
+		FontMetrics sm = g.getFontMetrics(Theme.small());
+		int w = badgeWidth(count);
+		int h = sm.getAscent() + 3;
+		int y = baseline - h + 1;
+		g.setColor(Theme.WARN);
+		g.fillRoundRect(x, y, w, h, h, h);
+		g.setColor(Theme.DEEP);
+		g.setFont(Theme.small());
+		g.drawString(count(count), x + (w - sm.stringWidth(count(count)) + 1) / 2, y + sm.getAscent() + 1);
 	}
 }

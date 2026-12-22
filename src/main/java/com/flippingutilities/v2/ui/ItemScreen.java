@@ -406,7 +406,8 @@ public class ItemScreen extends Screen
 		buy.text(UiFormat.price(q.getInstaSell()), buyStale ? Theme.WARN : Theme.TEXT);
 		sell.text(UiFormat.price(q.getInstaBuy()), sellStale ? Theme.WARN : Theme.TEXT);
 		ItemMetrics m = ItemMetrics.of(itemId, q, null);
-		margin.text(UiFormat.signedGp(m.getMarginAfterTax()), Theme.profit(m.getMarginAfterTax()));
+		// a quote, not a loss: below zero it is grey, as in the watchlist (red is for realised losses)
+		margin.text(UiFormat.signedGp(m.getMarginAfterTax()), m.getMarginAfterTax() != null && m.getMarginAfterTax() > 0 ? Theme.GAIN : Theme.DETAIL);
 		volume.text(q.getDailyVolume() == null ? UiFormat.UNKNOWN : UiFormat.qty(q.getDailyVolume()) + "/d");
 		tax.text(m.getTaxEach() == null ? UiFormat.UNKNOWN : UiFormat.price(m.getTaxEach()));
 		roi.text(m.getRoi() == null ? UiFormat.UNKNOWN : String.format(java.util.Locale.ROOT, "%.2f%%", m.getRoi() * 100),
