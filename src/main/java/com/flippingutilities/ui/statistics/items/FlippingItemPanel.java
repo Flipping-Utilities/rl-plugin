@@ -50,6 +50,7 @@ import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -57,6 +58,21 @@ import java.util.stream.Collectors;
 @Slf4j
 public class FlippingItemPanel extends JPanel
 {
+	/**
+	 * The 24px item icons, by item id. The stats tab rebuilds its item panels on every offer and page change, and
+	 * scaling an image with getScaledInstance (smooth) each time is slow, so each item is scaled once. Bounded, least
+	 * recently used first out.
+	 */
+	private static final Map<Integer, ImageIcon> SCALED_ICONS = Collections.synchronizedMap(
+		new LinkedHashMap<Integer, ImageIcon>(64, 0.75f, true)
+		{
+			@Override
+			protected boolean removeEldestEntry(Map.Entry<Integer, ImageIcon> eldest)
+			{
+				return size() > 512;
+			}
+		});
+
 	private FlippingPlugin plugin;
 	@Getter
 	private FlippingItem item;
@@ -369,6 +385,12 @@ public class FlippingItemPanel extends JPanel
 		return tradeHistoryPanel;
 	}
 
+	private static ImageIcon scaledIcon(BufferedImage itemImage)
+	{
+		BufferedImage subIcon = itemImage.getSubimage(0, 0, 32, 32);
+		return new ImageIcon(subIcon.getScaledInstance(24, 24, Image.SCALE_SMOOTH));
+	}
+
     /**
      * Creates icon panel that contains the item image and the delete icon which shows when
      * you hover over the item image.
@@ -379,16 +401,26 @@ public class FlippingItemPanel extends JPanel
 		deleteLabel.setPreferredSize(new Dimension(24, 24));
 		deleteLabel.setVisible(false);
 
-		AsyncBufferedImage itemImage = itemManager.getImage(item.getItemId());
 		JLabel itemLabel = new JLabel();
-		Runnable resize = () ->
+		int itemId = item.getItemId();
+		ImageIcon cached = SCALED_ICONS.get(itemId);
+		if (cached != null)
 		{
-			BufferedImage subIcon = itemImage.getSubimage(0, 0, 32, 32);
-			ImageIcon itemIcon = new ImageIcon(subIcon.getScaledInstance(24, 24, Image.SCALE_SMOOTH));
-			itemLabel.setIcon(itemIcon);
-		};
-		itemImage.onLoaded(resize);
-		resize.run();
+			itemLabel.setIcon(cached);
+		}
+		else
+		{
+			AsyncBufferedImage itemImage = itemManager.getImage(itemId);
+			//blank until the image is loaded, so the panel keeps its size
+			itemLabel.setIcon(scaledIcon(itemImage));
+			//onLoaded runs on the client thread: scale there, then set the icon on the edt
+			itemImage.onLoaded(() ->
+			{
+				ImageIcon itemIcon = scaledIcon(itemImage);
+				SCALED_ICONS.put(itemId, itemIcon);
+				SwingUtilities.invokeLater(() -> itemLabel.setIcon(itemIcon));
+			});
+		}
 
 		itemIconTitlePanel.add(itemLabel, BorderLayout.WEST);
 		itemIconTitlePanel.add(deleteLabel, BorderLayout.EAST);
