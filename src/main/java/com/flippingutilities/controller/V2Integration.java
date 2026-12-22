@@ -84,6 +84,14 @@ final class V2Integration
 	/** Bumped at each login and logout: a session read that completes late is dropped. */
 	private int trackerGen;
 	private int loginTick = -1;
+	/** A start waits for the previous runtime to let go (a history switch). Client thread. */
+	private boolean startPending;
+	/** A login that came while {@link #startPending}: carried on once 2.0 starts ({accountId, displayName}). */
+	private String[] deferredLogin;
+	/** Tick of that login (-1: none). */
+	private int deferredTick = -1;
+	/** The login's GE read, made before the tracker was ready (empty slots), or null. */
+	private boolean[] loginEmpties;
 	private final List<EarlyEvent> early = new ArrayList<>();
 	private long lastSaveAt;
 	/** The tracker waits for the upgrade's v1 seed (read by the runtime listener's thread too). */
@@ -129,9 +137,23 @@ final class V2Integration
 		if (!stopping.isDone())
 		{
 			// the previous runtime is still saving (a history switch): start once it let go
+			startPending = true;
 			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game)));
 			return;
 		}
+		startPending = false;
+		try
+		{
+			startNow(gameRoot, game);
+		}
+		finally
+		{
+			Safely.run("carrying on the login", this::resumeLogin);
+		}
+	}
+
+	private void startNow(Filepath gameRoot, String game)
+	{
 		PendingRecorder kept = pendingOnly;
 		if (kept != null)
 		{
@@ -256,10 +278,25 @@ final class V2Integration
 	void onLogin(String accountId, String displayName)
 	{
 		V2Runtime r = runtime;
+		deferredLogin = null;
+		if (r == null && accountId != null && pendingOnly == null && startPending)
+		{
+			// a history switch: 2.0 starts once the previous runtime let go. The tracker and the runtime's login wait
+			// for it (an empty tracker would lose session.json's ids and session, then write over it); the offers wait
+			// meanwhile, tagged with the account
+			trackerGen++;
+			tracker = null;
+			trackerAccount = accountId;
+			loginTick = plugin.getClient().getTickCount();
+			deferredTick = loginTick;
+			deferredLogin = new String[]{accountId, displayName};
+			return;
+		}
 		if (accountId != null)
 		{
-			startTracker(accountId, r);
+			startTracker(accountId, r, deferredTick >= 0 ? deferredTick : plugin.getClient().getTickCount());
 		}
+		deferredTick = -1;
 		if (r == null && accountId != null && pendingOnly != null)
 		{
 			loginWithoutRuntime(accountId, pendingOnly);
@@ -282,6 +319,27 @@ final class V2Integration
 			List<SlotSnapshot> slots = LiveTrades.slots(plugin.getClient().getGrandExchangeOffers());
 			r.onLoginSlots(accountId, slots, at);
 		}), LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
+	}
+
+	/**
+	 * 2.0 started (or failed to) after a login that waited for it ({@link #onLogin} during a history switch): the
+	 * login carries on, if the account is still logged in.
+	 */
+	private void resumeLogin()
+	{
+		String[] d = deferredLogin;
+		deferredLogin = null;
+		if (d == null)
+		{
+			return;
+		}
+		if (plugin.getClient().getGameState() != GameState.LOGGED_IN
+			|| !d[0].equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
+		{
+			deferredTick = -1;
+			return;
+		}
+		onLogin(d[0], d[1]);
 	}
 
 	/** 2.0 couldn't start: the login slots and offers are kept for its next start, and the user is told. */
@@ -317,7 +375,7 @@ final class V2Integration
 		}
 		int tick = plugin.getClient().getTickCount();
 		GeEvent e = GeEvent.of(event.getSlot(), event.getOffer(), tick);
-		boolean beforeLogin = trackerAccount == null || tick == loginTick;
+		boolean beforeLogin = beforeLogin(e, trackerAccount != null, loginTick, plugin.getClient().getGameState());
 		GeOfferTracker t = tracker;
 		if (t == null)
 		{
@@ -329,6 +387,16 @@ final class V2Integration
 			return;
 		}
 		track(t, e, beforeLogin);
+	}
+
+	/**
+	 * The event happened while logged out (or is screened like it): before the login completed or at its tick. A world
+	 * hop (or a loading screen) sends every slot empty while the game isn't logged in: those aren't collects
+	 * (RuneLite's GrandExchangePlugin drops them too), and the orders the game sends again after it are repeats.
+	 */
+	static boolean beforeLogin(GeEvent e, boolean loggedIn, int loginTick, GameState state)
+	{
+		return !loggedIn || e.getTick() == loginTick || (e.isEmpty() && state != GameState.LOGGED_IN);
 	}
 
 	private void track(GeOfferTracker t, GeEvent e, boolean beforeLogin)
@@ -382,13 +450,16 @@ final class V2Integration
 	 * The logged-in account's tracker: restored from its {@code session.json} (read on the ledger thread), then the
 	 * events that came meanwhile are applied in order.
 	 */
-	private void startTracker(String accountId, V2Runtime r)
+	private void startTracker(String accountId, V2Runtime r, int atTick)
 	{
 		int gen = ++trackerGen;
 		tracker = null;
 		trackerAccount = accountId;
-		loginTick = plugin.getClient().getTickCount();
+		loginTick = atTick;
 		lastSaveAt = System.currentTimeMillis();
+		loginEmpties = null;
+		plugin.getExecutor().schedule(() -> plugin.getClientThread().invokeLater(() -> readLoginSlots(gen, accountId)),
+			LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
 		if (r == null)
 		{
 			installTracker(gen, accountId, SessionState.EMPTY, null);
@@ -417,9 +488,55 @@ final class V2Integration
 				track(t, w.event, w.beforeLogin);
 			}
 		}
+		boolean[] empties = loginEmpties;
+		loginEmpties = null;
+		if (empties != null)
+		{
+			t.loginSlots(empties);
+		}
 		needSeed = r != null && !t.isSeeded();
 		askSeed();
 		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
+	}
+
+	/**
+	 * The GE a few seconds after login: slots emptied while logged out send no event, the tracker drops their orders
+	 * (read before the tracker is ready: applied when it is).
+	 */
+	private void readLoginSlots(int gen, String accountId)
+	{
+		if (gen != trackerGen || plugin.getClient().getGameState() != GameState.LOGGED_IN
+			|| !accountId.equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
+		{
+			return;
+		}
+		boolean[] empties = emptySlots(plugin.getClient().getGrandExchangeOffers());
+		GeOfferTracker t = tracker;
+		if (t == null)
+		{
+			loginEmpties = empties;
+			return;
+		}
+		if (t.loginSlots(empties))
+		{
+			Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
+		}
+	}
+
+	/** Which of the 8 slots show no offer; null when the client has no offers to show. */
+	static boolean[] emptySlots(net.runelite.api.GrandExchangeOffer[] offers)
+	{
+		if (offers == null)
+		{
+			return null;
+		}
+		boolean[] out = new boolean[8];
+		for (int i = 0; i < 8; i++)
+		{
+			net.runelite.api.GrandExchangeOffer o = i >= offers.length ? null : offers[i];
+			out[i] = o == null || o.getState() == net.runelite.api.GrandExchangeOfferState.EMPTY;
+		}
+		return out;
 	}
 
 	/**
@@ -542,6 +659,9 @@ final class V2Integration
 		tracker = null;
 		trackerAccount = null;
 		trackerGen++;
+		deferredLogin = null;
+		deferredTick = -1;
+		loginEmpties = null;
 		early.clear();
 		loginTick = -1;
 		needSeed = false;

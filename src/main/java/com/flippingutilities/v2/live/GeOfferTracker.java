@@ -23,11 +23,14 @@ import net.runelite.api.GrandExchangeOfferState;
  * at login the game first sends every slot empty, then the real offers, and repeats every slot at login and world hops
  * (the empties before login are dropped, the repeats are duplicates of what the slot shows); a completed offer sends a
  * buying/selling event with every unit filled before the bought/sold one (dropped); an empty slot after login is a
- * collect and clears the slot. Seasonal worlds are the caller's to skip.
+ * collect and clears the slot. The caller passes the empties of a world hop (the game isn't logged in then) as before
+ * login; should one get through, the slot's order is remembered, and the order sent again into the slot takes it back
+ * instead of being a new one (a finished uncollected order would be journaled twice). Seasonal worlds are the
+ * caller's to skip.
  * <p>
  * <b>Ids</b>: an order gets a fresh id when it starts (the event with nothing filled; nothing is journaled at 0 fill)
- * or when the tracker first sees it, and keeps it while its snapshots continue it (same item, side and size, fills
- * never going back). A finished order is never continued: the next order in its slot gets a new id even with the same
+ * or when the tracker first sees it, and keeps it while its snapshots continue it (same item, side, size and listed
+ * price, fills never going back). A finished order is never continued: the next order in its slot gets a new id even with the same
  * item, quantity and price (1.x gave it the old one, which merged two orders). The slots and their ids are restored
  * from {@code session.json} after a restart; the fill coalescer's continuation of the active trade in a slot is the
  * backstop when they aren't (a lost file, another client's order).
@@ -65,6 +68,8 @@ public final class GeOfferTracker
 	private final LongSupplier clock;
 	private final Supplier<String> ids;
 	private final TrackedSlot[] slots = new TrackedSlot[8];
+	/** The order an empty event (or the login read) last cleared from each slot, until the slot's next order. */
+	private final TrackedSlot[] cleared = new TrackedSlot[8];
 	private final Map<Integer, LimitWindow> limits = new HashMap<>();
 	private long sessionStart;
 	private long sessionMs;
@@ -132,9 +137,25 @@ public final class GeOfferTracker
 			{
 				return null;
 			}
+			cleared[i] = t;
 			slots[i] = null;
 			dirty = true;
 			return new Result(null, null, 0, 0, null, false);
+		}
+		TrackedSlot gone = cleared[i];
+		cleared[i] = null;
+		if (t == null && gone != null && (gone.sameAs(e) || gone.continuedBy(e)))
+		{
+			// the slot was cleared by an empty the game sends around a world hop (or a login read too early), not by a
+			// collect: the order sent again is the same one (a new order would start with nothing filled)
+			t = gone;
+			slots[i] = gone;
+			dirty = true;
+			if (gone.sameAs(e))
+			{
+				slots[i] = gone.toBuilder().tick(e.getTick()).build();
+				return new Result(null, null, 0, 0, slots[i], false);
+			}
 		}
 		if (t != null && t.sameAs(e))
 		{
@@ -261,6 +282,41 @@ public final class GeOfferTracker
 		List<TrackedSlot> out = new ArrayList<>(8);
 		Collections.addAll(out, slots);
 		return Collections.unmodifiableList(out);
+	}
+
+	/**
+	 * What the GE shows a few seconds after login ({@code emptyNow[i]}: slot {@code i} has no offer). A slot emptied
+	 * while logged out (collected on mobile, another client) sends no event at login: its restored order is dropped
+	 * here. It is remembered like a hop's empty: a GE read before it loaded (the offers come later) gives each order
+	 * its id back when the game sends it.
+	 *
+	 * @return true when a slot was dropped
+	 */
+	public boolean loginSlots(boolean[] emptyNow)
+	{
+		if (emptyNow == null || emptyNow.length < 8)
+		{
+			return false;
+		}
+		boolean dropped = false;
+		for (int i = 0; i < 8; i++)
+		{
+			if (emptyNow[i] && slots[i] != null)
+			{
+				cleared[i] = slots[i];
+				slots[i] = null;
+				dropped = true;
+			}
+		}
+		if (dropped)
+		{
+			dirty = true;
+			if (!anyActive() && countingSince != null)
+			{
+				tick(clock.getAsLong());
+			}
+		}
+		return dropped;
 	}
 
 	private boolean anyActive()
@@ -392,6 +448,7 @@ public final class GeOfferTracker
 			.sessionStart(sessionStart)
 			.sessionMs(sessionMs(nowMs))
 			.seeded(seeded)
+			.savedAt(nowMs)
 			.build();
 	}
 }

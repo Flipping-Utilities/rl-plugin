@@ -192,12 +192,12 @@ public final class GeClient
 
 	/**
 	 * One slot's facts. The tracked order gives its id and last activity only when it is the order in the slot (same
-	 * item, side and size, fills never behind): otherwise the tracker hasn't seen this order's events yet.
+	 * item, side, size and listed price, fills never behind): otherwise the tracker hasn't seen this order's events yet.
 	 */
 	static SnapshotBuilder.SlotInput slotInput(GeEvent e, String itemName, TrackedSlot t)
 	{
 		boolean same = t != null && t.getItemId() == e.getItemId() && t.isBuy() == e.isBuy()
-			&& t.getTotalQty() == e.getTotalQty() && t.getFilledQty() <= e.getFilledQty();
+			&& t.getTotalQty() == e.getTotalQty() && t.getFilledQty() <= e.getFilledQty() && t.samePrice(e.getListedPrice());
 		return SnapshotBuilder.SlotInput.builder()
 			.index(e.getSlot())
 			.itemId(e.getItemId())

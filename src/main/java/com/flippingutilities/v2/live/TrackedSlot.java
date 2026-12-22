@@ -63,14 +63,24 @@ public class TrackedSlot
 	}
 
 	/**
-	 * The event is a later snapshot of this order: same item, side and size, fills never going back. A finished order
-	 * is never continued (a new order in the slot must not inherit its id), except the game's update right after a
-	 * cancel that raced a fill (a buying/selling event with the cancelled order's facts, within two ticks).
+	 * The order was listed at {@code price} as far as is known (0 or less: unknown). An order cancelled and listed again
+	 * at another price (on mobile, while logged out) is another order, even with the same item and size.
+	 */
+	public boolean samePrice(long price)
+	{
+		return listedPrice <= 0 || price <= 0 || listedPrice == price;
+	}
+
+	/**
+	 * The event is a later snapshot of this order: same item, side, size and listed price (when both are known), fills
+	 * never going back. A finished order is never continued (a new order in the slot must not inherit its id), except the
+	 * game's update right after a cancel that raced a fill (a buying/selling event with the cancelled order's facts, within
+	 * two ticks).
 	 */
 	boolean continuedBy(GeEvent e)
 	{
 		if (e.isEmpty() || e.getItemId() != itemId || e.isBuy() != buy || e.getTotalQty() != totalQty
-			|| e.getFilledQty() < filledQty || e.getSpent() < spent)
+			|| !samePrice(e.getListedPrice()) || e.getFilledQty() < filledQty || e.getSpent() < spent)
 		{
 			return false;
 		}

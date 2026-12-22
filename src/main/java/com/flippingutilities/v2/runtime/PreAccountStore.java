@@ -408,6 +408,7 @@ final class PreAccountStore
 				x.add(s.getSpent());
 				x.add(s.isFinished());
 				x.add(s.isCancelled());
+				x.add(s.getListedPrice());
 				slots.add(x);
 			}
 			root.add("slots", slots);
@@ -436,7 +437,7 @@ final class PreAccountStore
 			{
 				JsonArray x = e.getAsJsonArray();
 				slots.add(new SlotSnapshot(x.get(0).getAsInt(), x.get(1).getAsInt(), x.get(2).getAsBoolean(), x.get(3).getAsLong(),
-					x.get(4).getAsLong(), x.get(5).getAsLong(), x.get(6).getAsBoolean(), x.get(7).getAsBoolean()));
+					x.get(4).getAsLong(), x.get(5).getAsLong(), x.get(6).getAsBoolean(), x.get(7).getAsBoolean(), x.size() > 8 ? x.get(8).getAsLong() : 0));
 			}
 			w.slots = slots;
 			w.slotsAt = root.has("slotsAt") ? root.get("slotsAt").getAsLong() : 0;

@@ -1934,7 +1934,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 		a.play(clientId, at);
 		com.flippingutilities.v2.live.SessionState unsaved = unsavedSessions.remove(a.hash);
-		if (unsaved != null && a.player != null && a.player.live == null)
+		// kept while it couldn't be written: written now unless another client wrote a newer one meanwhile
+		if (unsaved != null && a.player != null && a.player.live == null && a.fileSession().newerOf(unsaved) == unsaved)
 		{
 			a.player.live = unsaved;
 		}
@@ -2988,11 +2989,14 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return unsaved != null ? unsaved : com.flippingutilities.v2.live.SessionState.EMPTY;
 			}
-			if (unsaved != null)
+			com.flippingutilities.v2.live.SessionState current = a.liveSession();
+			if (unsaved != null && current.newerOf(unsaved) == unsaved)
 			{
 				return unsaved.isSeeded() ? unsaved : unsaved.seededFrom(a.liveSeed());
 			}
-			return a.liveSession();
+			// the file is newer (another client played the account since this one kept its copy): the copy is stale
+			unsavedSessions.remove(hash);
+			return current;
 		}).exceptionally(e ->
 		{
 			log.warn("couldn't read the live session of {}", hash, e);

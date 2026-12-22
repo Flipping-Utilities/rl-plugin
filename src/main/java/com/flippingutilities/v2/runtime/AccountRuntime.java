@@ -508,8 +508,8 @@ final class AccountRuntime
 		 * 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded history holds that
 		 * snapshot. After a restart it may not (the v1 file isn't written once confirmed, and only every few minutes
 		 * before), and a new id for an order already open here would count its fills twice. A snapshot with an unknown
-		 * id that matches the order active in its slot (same item, side and size, never less filled) continues that
-		 * order.
+		 * id that matches the order active in its slot (same item, side and size, never less filled, not listed at another
+		 * price) continues that order.
 		 */
 		TradeRecord continued(TradeRecord t)
 		{
@@ -530,7 +530,8 @@ final class AccountRuntime
 				}
 				if (a.getState() == TradeState.ACTIVE && !a.isDeleted()
 					&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
-					&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent())
+					&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent()
+					&& samePrice(a.getOfferPrice(), t.getOfferPrice()))
 				{
 					match = a;
 				}
@@ -541,6 +542,12 @@ final class AccountRuntime
 			}
 			log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
 			return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
+		}
+
+		/** Both listed prices known and different: two orders (one cancelled and listed again at another price). */
+		private boolean samePrice(Long a, Long b)
+		{
+			return a == null || b == null || a <= 0 || b <= 0 || a.longValue() == b.longValue();
 		}
 
 		void flushDue(long now) throws IOException
@@ -883,6 +890,12 @@ final class AccountRuntime
 	{
 		SessionState s = player != null && player.live != null ? player.live : SessionState.read(session());
 		return s.isSeeded() ? s : s.seededFrom(liveSeed());
+	}
+
+	/** The tracker's state as {@code session.json} holds it now (another client may have written it since). */
+	SessionState fileSession()
+	{
+		return SessionState.read(session());
 	}
 
 	/** The v1 file's limits and session the upgrade wrote, or null (no v1 file, or upgraded before seeds). */

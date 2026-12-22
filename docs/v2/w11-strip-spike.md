@@ -99,14 +99,19 @@ GrandExchangeOfferChanged ─► V2Integration.onOfferChanged ─► GeOfferTrac
 
 - **`v2.live.GeOfferTracker`** screens what the game sends, as 1.x's pipeline did: seasonal worlds (in
   `V2Integration`), empty slots before login, the duplicate of every event, the redundant event before a completion,
-  and an empty slot after login clears it (a collect). Events before the login completed, or at its tick, happened
+  and an empty slot after login clears it (a collect). Empties while the game isn't logged in (a world hop, a loading
+  screen) aren't collects (`V2Integration.beforeLogin`, as RuneLite's GrandExchangePlugin); should one get through,
+  the slot's order is remembered and the order the game sends again takes it back, so a finished uncollected order is
+  never journaled twice. A few seconds after login the tracker drops the orders of slots the GE shows empty
+  (collected while logged out), so session time stops counting. Events before the login completed, or at its tick, happened
   while logged out (`Quality.OFFLINE`, fill range from the last logout); they wait in `V2Integration` until the
   tracker is ready (its `session.json` is read on the ledger thread), then are applied in order.
 - **Trade ids.** Minted when an order is seen being placed, or first seen with fills; restored from `session.json`
-  across restarts. An event continues the slot's order only if it is the same order (item, side, size, fills and
-  spent never go back, not finished); a new order in a slot never takes a finished order's id. A fill that races a
+  across restarts. An event continues the slot's order only if it is the same order (item, side, size and listed
+  price when both are known, fills and spent never go back, not finished); a new order in a slot never takes a finished order's id. A fill that races a
   cancel (same price, within 2 ticks) still continues it. The runtime's coalescer continuation
-  (`AccountRuntime.Player.continued`) is the backstop when the tracker lost an order (no session file).
+  (`AccountRuntime.Player.continued`) is the backstop when the tracker lost an order (no session file); it and the
+  login reconciliation also leave an order listed at another price alone (cancelled and listed again on mobile).
 - **Limits**: buy fills add to a 4 h window per item (`{item: [used, resetAt]}`), seeded once from the v1 file at the
   upgrade. **Session**: start and active time (counted while an offer is active and logged in, as 1.x did), kept
   across restarts until "Reset session" (`V2Integration.resetSession`).
@@ -118,6 +123,8 @@ GrandExchangeOfferChanged ─► V2Integration.onOfferChanged ─► GeOfferTrac
   no transaction covers are the missing buy), reported once; one the ledger never records is dropped after 60 s.
 - **Options** come through `v2.ingame.LiveOptions` (`LiveLoop.setOptions`); the default is
   `v2.settings.ProfileOptions` (accountwide.json as a JSON tree, set with `LiveLoop.setOptions`).
+- A login during a hardcore/regular history switch waits for the new runtime (`V2Integration.resumeLogin`): the
+  tracker starts from the account's `session.json` and the runtime gets its login, instead of an empty tracker.
 - The 1.x pipeline (`NewOfferEventPipelineHandler`) still runs for its in-memory copy (classic panels, the sidebar's
   1.x source, sync v1); nothing live reads it.
 
