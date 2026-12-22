@@ -43,7 +43,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -84,6 +83,7 @@ public final class Ledger
 	private final Map<String, List<Object[]>> legacyClaims = new HashMap<>();
 
 	private final LotIndex lots;
+	final DecisionIndex decisionIndex;
 	public final Stats stats;
 
 	public static final class Stats
@@ -114,6 +114,7 @@ public final class Ledger
 		state = new LedgerState(autoRematchWindowMs, ids, prices);
 		stats = state.stats;
 		lots = new LotIndex(state);
+		decisionIndex = new DecisionIndex(state);
 	}
 
 	// ================================================================== commands
@@ -257,7 +258,7 @@ public final class Ledger
 		{
 			return Mode.NEUTRAL; // nothing in force before or after: stored only
 		}
-		if (!isEventOp(d.getOp()))
+		if (!DecisionIndex.isEventOp(d.getOp()))
 		{
 			return Mode.ALONE;
 		}
@@ -272,14 +273,14 @@ public final class Ledger
 	 */
 	private boolean shared(DecisionRecord d)
 	{
-		for (DecisionRecord x : targeting(d.getRef()))
+		for (DecisionRecord x : decisionIndex.targeting(d.getRef()))
 		{
 			if (!x.getId().equals(d.getId()) && x.getFrom() < d.getTo() && d.getFrom() < x.getTo())
 			{
 				return true;
 			}
 		}
-		List<DecisionRecord> refs = index().byRef.get(d.getRef());
+		List<DecisionRecord> refs = decisionIndex.entries().byRef.get(d.getRef());
 		return refs != null && !refs.isEmpty();
 	}
 
@@ -332,7 +333,7 @@ public final class Ledger
 			}
 			Set<Book> bs = new LinkedHashSet<>();
 			OKey[] k = {null};
-			if (prev != null && effective(prev))
+			if (prev != null && decisionIndex.effective(prev))
 			{
 				scope(prev, bs, k);
 			}
@@ -525,7 +526,7 @@ public final class Ledger
 		{
 			DecisionRecord prev = x.lines.get(i)[0];
 			DecisionRecord d = x.lines.get(i)[1];
-			decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
+			decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
 		}
 	}
 
@@ -558,7 +559,7 @@ public final class Ledger
 				return false;
 			}
 		}
-		for (DecisionRecord d : index().eventKeys.subMap(from, true, to, false).values())
+		for (DecisionRecord d : decisionIndex.entries().eventKeys.subMap(from, true, to, false).values())
 		{
 			Src s = state.srcs.get(d.getRef());
 			if (s != null && (s.book == b || decisionBooks(d).contains(b)))
@@ -1018,7 +1019,7 @@ public final class Ledger
 	{
 		TradeRecord t = state.trades.get(tradeId);
 		boolean usable = t == null || (!t.isExcluded() && !t.isDeleted());
-		DecisionRecord last = index().tradeToggles.get(tradeId);
+		DecisionRecord last = decisionIndex.entries().tradeToggles.get(tradeId);
 		if (last != null)
 		{
 			usable = last.getOp() == DecisionOp.INCLUDE_TRADE;
@@ -1405,13 +1406,13 @@ public final class Ledger
 			long a = r[0];
 			while (a < r[1])
 			{
-				DecisionRecord d = decisionAt(s, a);
+				DecisionRecord d = decisionIndex.decisionAt(s, a);
 				long b = r[1];
 				// extend while the same decision (or none) applies
 				long e = a + 1;
-				while (e < b && decisionAt(s, e) == d)
+				while (e < b && decisionIndex.decisionAt(s, e) == d)
 				{
-					e = nextBoundary(s, e, b);
+					e = decisionIndex.nextBoundary(s, e, b);
 				}
 				b = Math.min(b, e);
 				if (d == null)
@@ -1445,229 +1446,6 @@ public final class Ledger
 			}
 		}
 		return out;
-	}
-
-	/** Next unit after {@code u} where the set of decisions targeting the source may change. */
-	private long nextBoundary(Src s, long u, long limit)
-	{
-		long next = limit;
-		for (DecisionRecord d : targeting(s.ref))
-		{
-			if (d.getFrom() > u && d.getFrom() < next)
-			{
-				next = d.getFrom();
-			}
-			if (d.getTo() > u && d.getTo() < next)
-			{
-				next = d.getTo();
-			}
-		}
-		return next;
-	}
-
-	private DecisionRecord decisionAt(Src s, long unit)
-	{
-		DecisionRecord best = null;
-		for (DecisionRecord d : targeting(s.ref))
-		{
-			if (unit >= d.getFrom() && unit < d.getTo() && isOutflowOp(d.getOp()))
-			{
-				best = d; // targeting() is in journal order: the latest wins
-			}
-		}
-		return best;
-	}
-
-	private static boolean isOutflowOp(DecisionOp op)
-	{
-		return op == DecisionOp.SWAP_REVERSE || op == DecisionOp.SWAP_REGULAR || op == DecisionOp.RECIPE
-			|| op == DecisionOp.PRODUCED;
-	}
-
-	/**
-	 * Effective decisions by what the hot paths look up, in journal order, rebuilt on the first lookup after a change.
-	 * The per-source lookups (pool, rules, trade flags) used to scan every decision: a recalculation cost lots ×
-	 * decisions, so a batch of decisions on one item grew quadratically with the decisions of the profile.
-	 */
-	static final class DecisionIndex
-	{
-		final Map<String, List<DecisionRecord>> byTarget = new HashMap<>();
-		/** Source ref → decisions naming it as a ref (re-buys, recipe lots). */
-		final Map<String, List<DecisionRecord>> byRef = new HashMap<>();
-		/** Standing rules with a policy template (not dismiss rules). */
-		final List<DecisionRecord> rules = new ArrayList<>();
-		/** Trade id → the last pool tag decision with a pool. */
-		final Map<String, DecisionRecord> poolTags = new HashMap<>();
-		/** Trade id → the last delete / include decision. */
-		final Map<String, DecisionRecord> tradeToggles = new HashMap<>();
-		/** Write-offs, transfers and moves: events of a replay. */
-		final List<DecisionRecord> events = new ArrayList<>();
-		/** The same by order key. */
-		final TreeMap<OKey, DecisionRecord> eventKeys = new TreeMap<>();
-	}
-
-	DecisionIndex decisionIndex;
-
-	DecisionIndex index()
-	{
-		if (decisionIndex == null)
-		{
-			DecisionIndex x = new DecisionIndex();
-			for (DecisionRecord d : state.decisions.values())
-			{
-				if (effective(d))
-				{
-					indexDecision(x, d, true);
-				}
-			}
-			decisionIndex = x;
-		}
-		return decisionIndex;
-	}
-
-	/**
-	 * Adds a decision to the index, or removes it: the lists stay in journal order (by first-stored position), so the
-	 * index after a change equals one rebuilt from scratch.
-	 */
-	private void indexDecision(DecisionIndex x, DecisionRecord d, boolean add)
-	{
-		int ord = state.decisionOrder.get(d.getId());
-		if (d.getRef() != null && d.getFrom() != null && d.getTo() != null)
-		{
-			place(x.byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()), d, ord, add);
-		}
-		for (String r : new LinkedHashSet<>(d.getRefs()))
-		{
-			List<DecisionRecord> l = x.byRef.computeIfAbsent(r, k -> new ArrayList<>());
-			int n = Collections.frequency(d.getRefs(), r);
-			for (int i = 0; i < n; i++)
-			{
-				place(l, d, ord, add);
-			}
-			if (l.isEmpty())
-			{
-				x.byRef.remove(r);
-			}
-		}
-		if (d.getType() == DecisionType.RULE && d.getRule() != null && !d.getRule().isDismiss())
-		{
-			place(x.rules, d, ord, add);
-		}
-		if (d.getOp() == DecisionOp.POOL_TRADE && d.getTradeId() != null && d.getPool() != null)
-		{
-			lastOf(x.poolTags, d, ord, add);
-		}
-		if ((d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE) && d.getTradeId() != null)
-		{
-			lastOf(x.tradeToggles, d, ord, add);
-		}
-		if (isEventOp(d.getOp()))
-		{
-			place(x.events, d, ord, add);
-			if (add)
-			{
-				x.eventKeys.put(decisionKey(d), d);
-			}
-			else
-			{
-				x.eventKeys.remove(decisionKey(d));
-			}
-		}
-	}
-
-	/** Inserts {@code d} at its journal position, or removes one copy of it. */
-	private void place(List<DecisionRecord> l, DecisionRecord d, int ord, boolean add)
-	{
-		int lo = 0;
-		int hi = l.size();
-		while (lo < hi)
-		{
-			int mid = (lo + hi) >>> 1;
-			if (state.decisionOrder.get(l.get(mid).getId()) < ord)
-			{
-				lo = mid + 1;
-			}
-			else
-			{
-				hi = mid;
-			}
-		}
-		if (add)
-		{
-			l.add(lo, d);
-		}
-		else if (lo < l.size() && l.get(lo).getId().equals(d.getId()))
-		{
-			l.remove(lo);
-		}
-	}
-
-	/** Trade id → the latest such decision: the map holds it; a removal falls back to the previous one in force. */
-	private void lastOf(Map<String, DecisionRecord> m, DecisionRecord d, int ord, boolean add)
-	{
-		DecisionRecord cur = m.get(d.getTradeId());
-		if (add)
-		{
-			if (cur == null || state.decisionOrder.get(cur.getId()) <= ord)
-			{
-				m.put(d.getTradeId(), d);
-			}
-			return;
-		}
-		if (cur == null || !cur.getId().equals(d.getId()))
-		{
-			return;
-		}
-		// the latest goes: find the one before it (rare: an undone pool tag or delete)
-		m.remove(d.getTradeId());
-		boolean toggle = d.getOp() != DecisionOp.POOL_TRADE;
-		DecisionRecord best = null;
-		for (DecisionRecord x : state.decisions.values())
-		{
-			if (x != d && effective(x) && d.getTradeId().equals(x.getTradeId()) && (toggle
-				? x.getOp() == DecisionOp.DELETE_TRADE || x.getOp() == DecisionOp.INCLUDE_TRADE
-				: x.getOp() == DecisionOp.POOL_TRADE && x.getPool() != null))
-			{
-				best = x;
-			}
-		}
-		if (best != null)
-		{
-			m.put(d.getTradeId(), best);
-		}
-	}
-
-	/** One decision replaced {@code old} (null: new) by {@code now} (null: removed): the index follows. */
-	private void decisionChanged(DecisionRecord old, DecisionRecord now)
-	{
-		if (decisionIndex == null)
-		{
-			return;
-		}
-		if (old != null && effective(old))
-		{
-			indexDecision(decisionIndex, old, false);
-		}
-		if (now != null && effective(now))
-		{
-			indexDecision(decisionIndex, now, true);
-		}
-	}
-
-	private List<DecisionRecord> targeting(String ref)
-	{
-		List<DecisionRecord> l = index().byTarget.get(ref);
-		return l == null ? Collections.emptyList() : l;
-	}
-
-	private boolean effective(DecisionRecord d)
-	{
-		return d.isActive() && !state.dropped.contains(d.getId());
-	}
-
-	private void decisionsChanged()
-	{
-		decisionIndex = null;
 	}
 
 	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */
@@ -2351,16 +2129,6 @@ public final class Ledger
 
 	// ------------------------------------------------------------------ decision events (at the decision time)
 
-	private OKey decisionKey(DecisionRecord d)
-	{
-		return new OKey(d.getMadeAt(), OKey.DECISION, d.getMadeAt(), d.getId(), 0);
-	}
-
-	private static boolean isEventOp(DecisionOp op)
-	{
-		return op == DecisionOp.WRITEOFF || op == DecisionOp.TRANSFER || op == DecisionOp.MOVE;
-	}
-
 	private void onDecisionEvent(DecisionRecord d)
 	{
 		Src s = src(d.getRef());
@@ -2369,7 +2137,7 @@ public final class Ledger
 			return;
 		}
 		String pv = "decision:" + d.getId();
-		OKey at = decisionKey(d);
+		OKey at = DecisionIndex.decisionKey(d);
 		switch (d.getOp())
 		{
 			case MOVE:
@@ -2842,7 +2610,7 @@ public final class Ledger
 	/** Whether a decision's effect is re-made by a replay of {@code bs} from {@code from}. */
 	private boolean replayedFrom(DecisionRecord d, OKey from, Set<Book> bs)
 	{
-		if (d == null || !effective(d))
+		if (d == null || !decisionIndex.effective(d))
 		{
 			return false;
 		}
@@ -2851,7 +2619,7 @@ public final class Ledger
 		{
 			return false;
 		}
-		OKey at = isEventOp(d.getOp()) ? decisionKey(d) : s.key;
+		OKey at = DecisionIndex.isEventOp(d.getOp()) ? DecisionIndex.decisionKey(d) : s.key;
 		return at.compareTo(from) >= 0;
 	}
 
@@ -3000,7 +2768,7 @@ public final class Ledger
 		Map<Src, List<long[]>> taken = new IdentityHashMap<>();
 		for (DecisionRecord d : state.decisions.values())
 		{
-			if (!effective(d))
+			if (!decisionIndex.effective(d))
 			{
 				continue;
 			}
@@ -3139,7 +2907,7 @@ public final class Ledger
 		long n = 0;
 		for (long u = d.getFrom(); u < d.getTo(); u++)
 		{
-			if (decisionAt(target, u) == d)
+			if (decisionIndex.decisionAt(target, u) == d)
 			{
 				n++;
 			}
@@ -3251,11 +3019,11 @@ public final class Ledger
 				}
 			}
 		}
-		for (DecisionRecord d : index().events)
+		for (DecisionRecord d : decisionIndex.entries().events)
 		{
 			{
 				Src s = src(d.getRef());
-				OKey k = decisionKey(d);
+				OKey k = DecisionIndex.decisionKey(d);
 				if (s != null && bs.contains(s.book) && k.compareTo(start) >= 0)
 				{
 					events.add(d);
@@ -3536,7 +3304,7 @@ public final class Ledger
 		state.cmdBy = d.getId();
 		Set<Book> bs = new LinkedHashSet<>();
 		OKey[] from = {null};
-		if (prev != null && effective(prev))
+		if (prev != null && decisionIndex.effective(prev))
 		{
 			scope(prev, bs, from);
 		}
@@ -3590,7 +3358,7 @@ public final class Ledger
 		clearReservations();
 		state.replaying = false;
 		state.lateLots.clear();
-		decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
+		decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
 		rematch(bs, from);
 		List<LedgerRecord> diverged = commit();
 		if (!diverged.isEmpty())
@@ -3608,13 +3376,13 @@ public final class Ledger
 		{
 			state.dropped.addAll(ids);
 		}
-		decisionsChanged();
+		decisionIndex.decisionsChanged();
 	}
 
 	private void store(DecisionRecord d)
 	{
 		state.decisionOrder.putIfAbsent(d.getId(), state.decisionOrder.size());
-		decisionChanged(state.decisions.put(d.getId(), d), d);
+		decisionIndex.decisionChanged(state.decisions.put(d.getId(), d), d);
 	}
 
 	/** The books a decision touches and the order key its effect starts at. */
@@ -3658,8 +3426,8 @@ public final class Ledger
 			return;
 		}
 		bs.addAll(decisionBooks(d));
-		lower(from, isEventOp(d.getOp()) ? decisionKey(d) : s.key);
-		if (!isEventOp(d.getOp()))
+		lower(from, DecisionIndex.isEventOp(d.getOp()) ? DecisionIndex.decisionKey(d) : s.key);
+		if (!DecisionIndex.isEventOp(d.getOp()))
 		{
 			for (String r : d.getRefs())
 			{
@@ -3795,7 +3563,7 @@ public final class Ledger
 			{
 				tag = t.getPool();
 			}
-			DecisionRecord d = index().poolTags.get(s.id);
+			DecisionRecord d = decisionIndex.entries().poolTags.get(s.id);
 			if (d != null)
 			{
 				tag = d.getPool();
@@ -3911,7 +3679,7 @@ public final class Ledger
 	private DecisionRecord rule(Src s, PolicyType type)
 	{
 		DecisionRecord best = null;
-		for (DecisionRecord d : index().rules)
+		for (DecisionRecord d : decisionIndex.entries().rules)
 		{
 			if (d.getRule().getPolicy() != type)
 			{

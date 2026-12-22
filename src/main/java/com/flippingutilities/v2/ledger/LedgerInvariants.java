@@ -29,11 +29,11 @@ final class LedgerInvariants
 	static List<String> check(Ledger ledger)
 	{
 		List<String> p = new ArrayList<>();
-		if (ledger.decisionIndex != null)
+		if (ledger.decisionIndex.built != null)
 		{
-			Ledger.DecisionIndex kept = ledger.decisionIndex;
-			ledger.decisionIndex = null;
-			Ledger.DecisionIndex rebuilt = ledger.index();
+			DecisionIndex.Entries kept = ledger.decisionIndex.built;
+			ledger.decisionIndex.built = null;
+			DecisionIndex.Entries rebuilt = ledger.decisionIndex.entries();
 			// compared as data first: describing a long history's index takes more memory than the check needs
 			if (!sameIndex(kept, rebuilt))
 			{
@@ -44,7 +44,7 @@ final class LedgerInvariants
 					p.add("decision index kept up to date differs from a rebuild: " + abbreviate(was) + " vs " + abbreviate(fresh));
 				}
 			}
-			ledger.decisionIndex = kept;
+			ledger.decisionIndex.built = kept;
 		}
 		Map<Tx, Long> owned = new IdentityHashMap<>();
 		for (Src s : ledger.state.srcs.values())
@@ -197,7 +197,7 @@ final class LedgerInvariants
 		return p;
 	}
 
-	private static boolean sameIndex(Ledger.DecisionIndex a, Ledger.DecisionIndex b)
+	private static boolean sameIndex(DecisionIndex.Entries a, DecisionIndex.Entries b)
 	{
 		return nonEmpty(a.byTarget).equals(nonEmpty(b.byTarget)) && nonEmpty(a.byRef).equals(nonEmpty(b.byRef))
 			&& a.rules.equals(b.rules) && a.poolTags.equals(b.poolTags) && a.tradeToggles.equals(b.tradeToggles)
@@ -221,7 +221,7 @@ final class LedgerInvariants
 		return s.length() <= 20_000 ? s : s.substring(0, 20_000) + "… (" + s.length() + " chars)";
 	}
 
-	private static String describe(Ledger.DecisionIndex x)
+	private static String describe(DecisionIndex.Entries x)
 	{
 		java.util.function.Function<Collection<DecisionRecord>, String> ids = c -> {
 			StringBuilder b = new StringBuilder("[");
