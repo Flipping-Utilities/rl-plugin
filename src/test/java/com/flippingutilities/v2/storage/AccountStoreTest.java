@@ -405,4 +405,50 @@ public class AccountStoreTest
 			assertTrue("an unknown version is never written over", s.isReadOnly());
 		}
 	}
+	/**
+	 * Sealing builds the gzip and the index from the old sealed bytes and the plain bytes in sequence (no concatenated
+	 * copy of the month): a re-seal still holds exactly the old stream followed by the late lines.
+	 */
+	@Test
+	public void aReSealKeepsTheOldStreamThenTheLateLinesVerbatim() throws Exception
+	{
+		Filepath root = tempRoot("reseal");
+		AtomicLong clock = new AtomicLong(T0);
+		YearMonth jan = YearMonth.of(2026, 1);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.append(flipOf("a", 4151, T0));
+			clock.set(T0 + 40 * DAY);
+			assertTrue(s.seal(jan));
+			Path dir = path(s.directory());
+			byte[] sealedBefore = gunzip(dir.resolve(Months.sealedName(jan)));
+			s.appendBatch(Collections.singletonList(new AccountStore.Append(trade("late", 4151, true, 1, 10, T0 + DAY),
+				T0 + DAY, null)));
+			byte[] late = Files.readAllBytes(dir.resolve(Months.plainName(jan)));
+			assertTrue(s.seal(jan));
+			byte[] expected = Arrays.copyOf(sealedBefore, sealedBefore.length + late.length);
+			System.arraycopy(late, 0, expected, sealedBefore.length, late.length);
+			assertArrayEquals(expected, gunzip(dir.resolve(Months.sealedName(jan))));
+			assertEquals(expected.length, s.sealedIndex(jan).bytes);
+			assertEquals(6, s.loadMonth(jan).size());
+			assertEquals(2, s.itemHistory(4151).stream().filter(e -> e.getRecord() instanceof TradeRecord
+				&& ((TradeRecord) e.getRecord()).isBuy()).count());
+		}
+	}
+
+	private static byte[] gunzip(Path f) throws Exception
+	{
+		try (java.io.InputStream in = new java.util.zip.GZIPInputStream(Files.newInputStream(f)))
+		{
+			java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+			byte[] buf = new byte[1 << 16];
+			int n;
+			while ((n = in.read(buf)) > 0)
+			{
+				out.write(buf, 0, n);
+			}
+			return out.toByteArray();
+		}
+	}
 }

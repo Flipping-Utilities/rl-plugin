@@ -2208,11 +2208,14 @@ public final class AccountStore implements AutoCloseable
 			return false;
 		}
 		repairTail(plain);
+		// memory: the old sealed bytes (in the stream's own buffer, never copied) and the plain bytes; the index is built
+		// from the two in sequence rather than from a third, concatenated copy of the month
 		byte[] oldBytes = new byte[0];
+		int oldLen = 0;
 		long oldCrc = -1;
 		if (sealed.exists())
 		{
-			ByteArrayOutputStream old = new ByteArrayOutputStream();
+			Bytes old = new Bytes();
 			boolean[] damaged = {false};
 			MonthIndex prev = sealedIndex.get(m);
 			if (describes(prev, sealed))
@@ -2246,19 +2249,15 @@ public final class AccountStore implements AutoCloseable
 				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), -1);
 				sealed.copyTo(dir.joinSegment(sealed.getFileName() + ".damaged-" + options.now()));
 			}
-			oldBytes = old.toByteArray();
+			oldBytes = old.array();
+			oldLen = old.size();
 			// a damaged member may end mid-line: keep whole lines only (the damaged copy keeps the rest)
-			int cut = oldBytes.length;
-			while (cut > 0 && oldBytes[cut - 1] != '\n')
+			while (oldLen > 0 && oldBytes[oldLen - 1] != '\n')
 			{
-				cut--;
-			}
-			if (cut != oldBytes.length)
-			{
-				oldBytes = java.util.Arrays.copyOf(oldBytes, cut);
+				oldLen--;
 			}
 			CRC32 c = new CRC32();
-			c.update(oldBytes);
+			c.update(oldBytes, 0, oldLen);
 			oldCrc = c.getValue();
 		}
 		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
@@ -2272,9 +2271,9 @@ public final class AccountStore implements AutoCloseable
 			StandardOpenOption.TRUNCATE_EXISTING))
 		{
 			w = new BlockGzip.Writer(Channels.newOutputStream(ch));
-			if (oldBytes.length > 0)
+			if (oldLen > 0)
 			{
-				w.raw(oldBytes, 0, oldBytes.length);
+				w.raw(oldBytes, 0, oldLen);
 			}
 			if (plainBytes.length > skip)
 			{
@@ -2309,9 +2308,10 @@ public final class AccountStore implements AutoCloseable
 		}
 		sealStep("verified");
 		MonthIndex idx = new MonthIndex(m);
-		byte[] stream = concat(oldBytes, plainBytes, (int) skip);
 		String name = sealed.getFileName();
-		LineScanner.scan(new ByteArrayInputStream(stream), 0, (off, len, text) ->
+		// the old part ends with a newline, so no line spans the two parts
+		LineScanner.scan(new java.io.SequenceInputStream(new ByteArrayInputStream(oldBytes, 0, oldLen),
+			new ByteArrayInputStream(plainBytes, (int) skip, plainBytes.length - (int) skip)), 0, (off, len, text) ->
 		{
 			JournalEntry e = decode(m, name, off, true, text);
 			idx.add(e == null ? new int[0] : e.getItems(), off, e == null ? null : e.getRecord());
@@ -2380,12 +2380,18 @@ public final class AccountStore implements AutoCloseable
 		return true;
 	}
 
-	private static byte[] concat(byte[] a, byte[] b, int bFrom)
+	/** A byte buffer whose array is handed out as it is (a month's bytes aren't copied once more to get them). */
+	private static final class Bytes extends ByteArrayOutputStream
 	{
-		byte[] r = new byte[a.length + b.length - bFrom];
-		System.arraycopy(a, 0, r, 0, a.length);
-		System.arraycopy(b, bFrom, r, a.length, b.length - bFrom);
-		return r;
+		Bytes()
+		{
+			super(1 << 16);
+		}
+
+		byte[] array()
+		{
+			return buf;
+		}
 	}
 
 	/**
