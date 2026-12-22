@@ -87,6 +87,7 @@ import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Filepath;
 import com.flippingutilities.v2.privacy.OsrsCloudAccess;
+import com.flippingutilities.v2.recipes.RecipeCatalog;
 import com.flippingutilities.v2.recipes.RecipeCatalogService;
 import net.runelite.client.game.ItemStats;
 import okhttp3.*;
@@ -328,10 +329,21 @@ public class FlippingPlugin extends Plugin {
         tradePersister = createTradePersister(false);
         osrsCloudAccess = new OsrsCloudAccess(() -> osrsCloud != null && osrsCloud.isLoggedIn(),
             () -> config.allowOsrsCloudWithoutLogin());
-        recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(),
-            System::currentTimeMillis, RecipeCatalogService.DEFAULT_URL);
-        recipeHandler = new RecipeHandler(recipeCatalogService.current());
-        recipeCatalogService.addListener(recipeHandler::setCatalog);
+        RecipeCatalog catalog;
+        try {
+            recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(),
+                System::currentTimeMillis, RecipeCatalogService.DEFAULT_URL);
+            catalog = recipeCatalogService.current();
+        } catch (IOException | RuntimeException e) {
+            //a broken compiled-in catalog (a build error) turns recipes off instead of failing the whole plugin
+            log.error("the recipe catalog couldn't be loaded; recipes are off", e);
+            recipeCatalogService = null;
+            catalog = RecipeCatalog.empty();
+        }
+        recipeHandler = new RecipeHandler(catalog);
+        if (recipeCatalogService != null) {
+            recipeCatalogService.addListener(recipeHandler::setCatalog);
+        }
         flippingItemHandler = new FlippingItemHandler(this);
 
         dataHandler = new DataHandler(this);
@@ -419,7 +431,9 @@ public class FlippingPlugin extends Plugin {
             Safely.run("starting jobs", this::startJobs);
             Safely.run("starting the self-check report", selfCheckReporter::start);
             Safely.run("starting the osrs.cloud sync", osrsCloud::start);
-            Safely.run("checking for recipe catalog updates", () -> recipeCatalogService.refresh(false));
+            if (recipeCatalogService != null) {
+                Safely.run("checking for recipe catalog updates", () -> recipeCatalogService.refresh(false));
+            }
             Safely.run("checking the existing jwt", () ->
                 apiAuthHandler.checkExistingJwt().thenRun(() -> apiAuthHandler.checkApiSession()));
 
