@@ -100,7 +100,7 @@ final class EngineState
 	// The settler runs it; commands, the publisher and the flush check it.
 
 	/** Ledger thread: the settle running now, or null. */
-	LedgerEngine.SettleJob settle;
+	RemoteSettler.SettleJob settle;
 
 	/** Ledger thread: a settle slice is running (its own guards don't apply). */
 	boolean inSettle;
