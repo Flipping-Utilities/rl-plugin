@@ -48,7 +48,7 @@ See `docs/v2/w3-migration.md` ("1.x retired") before touching any of this.
 | EDT | Swing; RuneLite runs `startUp()`/`shutDown()` here | Swing only here (`SwingUtilities.invokeLater`). Never block. |
 | `flipping-ledger` | The ledger engine and journal storage (the single writer) | Everything engine/store-mutating runs here via `engine.submit`/`read`. Others read published snapshots. |
 | RuneLite's shared scheduler (`plugin.getExecutor()`) | One thread shared by **every** plugin | Only short, non-blocking tasks. |
-| Named daemon executors | sidebar worker/readers, osrs.cloud sync, unresolved detectors, migration, live adapter | Created and shut down by their owner. |
+| Named daemon executors | sidebar worker/readers, osrs.cloud sync, unresolved detectors, migration, live provider | Created and shut down by their owner. |
 
 ## Commands
 

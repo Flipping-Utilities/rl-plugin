@@ -49,7 +49,8 @@ retired" below).
 | runtime per history folder (regular / `hc`) | `v2.runtime.V2Runtime` | ledger thread (engine + every storage call), `flipping-migration` thread (conversions, previews) |
 | one upgraded account | `v2.runtime.AccountRuntime` (fill coalescer, v1 import and escape hatch, writer lease) | ledger thread |
 | sidebar history + edits | `v2.runtime.LedgerSidebarSource` (ledger for upgraded accounts, the 1.x adapter for the rest) | sidebar worker → ledger thread |
-| live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.runtime.LedgerLiveOverlay` on the W11 snapshot | snapshot adapter thread |
+| GE events of the logged-in account | `v2.live.GeOfferTracker` (screening, trade ids, slots, limits, session; `session.json`) | client thread |
+| live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.live.LedgerLiveProvider` (ledger + tracker, keyed by account hash) | live provider thread |
 | setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
 | Data screen | `v2.runtime.LedgerDataModel` | Data screen worker → ledger thread |
 | recipes for the engine | `v2.runtime.CatalogRecipes` (catalog + custom, `rid`/`cv` in the decision's extra keys) | any |
@@ -57,10 +58,10 @@ retired" below).
 
 Lifecycle: start after the 1.x data loads (and again on a history-folder switch, once the previous runtime stopped);
 `onLogin(hash, name)` opens or upgrades the account; the GE slots are read 3 s later for `reconcileLogin` (skipped when
-every slot looks empty while trades are active); every screened 1.x offer goes to `observe` with the trade id 1.x gave
-it (offline offers span the last time the account was watched → login, and never start before the order was placed);
-fills are flushed every minute when due, months sealed daily; while logged in, `lastSeenAt` is saved every minute (the
-bound for offline fills after an exit without logout). The v1 file is never written on a timer (frozen).
+every slot looks empty while trades are active); every GE snapshot the tracker keeps goes to `observe` with the
+trade id it gave (offline offers span the last time the account was watched → login, and never start before the order
+was placed); fills are flushed every minute when due, months sealed daily; while logged in, `lastSeenAt` is saved
+every minute (the bound for offline fills after an exit without logout). The v1 file is never written on a timer (frozen).
 
 **Stopping** never blocks a UI thread: `V2Integration.stopAsync` saves on its own thread, bounded
 (`V2Runtime.close(timeout)`); the client's exit waits for it (`ClientShutdown.waitFor`); a JVM shutdown hook does the
@@ -351,7 +352,7 @@ Wired (2.0 always runs; the Classic sidebar switch only changes the panel):
 - the ledger lifecycle and the GE pipeline (observe, login reconcile, flushes, sealing);
 - `CatalogRecipes` for the engine;
 - `LedgerSidebarSource` (history, profit, item page, edits);
-- `LedgerLiveOverlay` over the W11 snapshot;
+- `LedgerLiveProvider` and the GE tracker for the W11 snapshot (w11-strip-spike.md, "Live pipeline");
 - the W9 Data screen (`LedgerDataModel`);
 - W10 counters, through the self-check storage counters and `failedOpens`;
 - W4 Unresolved, through `controller.UnresolvedWiring`:
