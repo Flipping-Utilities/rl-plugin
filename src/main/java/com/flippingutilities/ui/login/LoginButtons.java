@@ -5,10 +5,11 @@ import java.awt.Font;
 import java.awt.Insets;
 import javax.swing.ButtonModel;
 import javax.swing.JButton;
+import net.runelite.client.ui.FontManager;
 
 /** Keeps the login panel's coloured call-to-action look on real, keyboard-operable buttons. */
 final class LoginButtons {
-    static final Font FONT = new Font("Whitney", Font.BOLD, 12);
+    static final Font FONT = FontManager.getRunescapeBoldFont();
 
     private LoginButtons() {
     }

@@ -2,7 +2,6 @@ package com.flippingutilities.ui.gehistorytab;
 
 import com.flippingutilities.model.OfferEvent;
 import net.runelite.api.GrandExchangeOfferState;
-import net.runelite.api.widgets.Widget;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.DynamicGridLayout;
 import net.runelite.client.ui.FontManager;
@@ -17,15 +16,16 @@ import java.util.function.BiConsumer;
 public class GeHistoryTabOfferPanel extends JPanel
 {
 	private int offerId;
-	private Widget[] geHistoryTabWidgets;
-	private static final int ORIGINAL_WIDGET_COLOR = 16750623;
 	private JCheckBox checkBox;
 	private JPanel checkBoxPanel;
 
-	public GeHistoryTabOfferPanel(OfferEvent offer, List<OfferEvent> matchingOffers, int offerId, BiConsumer<Integer, Boolean> onCheckBoxChangeCallback, Widget[] geHistoryTabWidgets)
+	/**
+	 * @param onCheckBoxChangeCallback told about every tick/untick; it also colors the matching game widgets (on the
+	 *                                 client thread)
+	 */
+	public GeHistoryTabOfferPanel(OfferEvent offer, List<OfferEvent> matchingOffers, int offerId, BiConsumer<Integer, Boolean> onCheckBoxChangeCallback)
 	{
 		this.offerId = offerId;
-		this.geHistoryTabWidgets = geHistoryTabWidgets;
 		setLayout(new BorderLayout());
 		setBackground(ColorScheme.DARKER_GRAY_COLOR);
 		setBorder(new EmptyBorder(0, 0, 0, 5));
@@ -35,10 +35,8 @@ public class GeHistoryTabOfferPanel extends JPanel
 		checkBox.setForeground(ColorScheme.GRAND_EXCHANGE_PRICE);
 		checkBox.setFocusPainted(false);
 		checkBoxPanel.add(checkBox, BorderLayout.CENTER);
-		checkBox.addItemListener(itemEvent -> {
-			onCheckBoxChangeCallback.accept(offerId, itemEvent.getStateChange() == itemEvent.SELECTED);
-			lightCorrespondingWidgets(itemEvent.getStateChange() == itemEvent.SELECTED);
-		});
+		checkBox.addItemListener(itemEvent ->
+			onCheckBoxChangeCallback.accept(offerId, itemEvent.getStateChange() == itemEvent.SELECTED));
 		add(checkBoxPanel, BorderLayout.WEST);
 		add(createInfoPanel(offer, matchingOffers), BorderLayout.CENTER);
 	}
@@ -107,21 +105,5 @@ public class GeHistoryTabOfferPanel extends JPanel
 		checkBox.setEnabled(false);
 		checkBox.setBackground(ColorScheme.GRAND_EXCHANGE_PRICE);
 		checkBoxPanel.setBackground(ColorScheme.GRAND_EXCHANGE_PRICE);
-	}
-
-	private void lightCorrespondingWidgets(boolean shouldLight) {
-		int offset = offerId * 6;
-		if (shouldLight)
-		{
-			geHistoryTabWidgets[offset + 2].setTextColor(ColorScheme.GRAND_EXCHANGE_PRICE.getRGB());
-			geHistoryTabWidgets[offset + 3].setTextColor(ColorScheme.GRAND_EXCHANGE_PRICE.getRGB());
-			geHistoryTabWidgets[offset + 5].setTextColor(ColorScheme.GRAND_EXCHANGE_PRICE.getRGB());
-		}
-		else
-		{
-			geHistoryTabWidgets[offset + 2].setTextColor(ORIGINAL_WIDGET_COLOR);
-			geHistoryTabWidgets[offset + 3].setTextColor(ORIGINAL_WIDGET_COLOR);
-			geHistoryTabWidgets[offset + 5].setTextColor(ORIGINAL_WIDGET_COLOR);
-		}
 	}
 }

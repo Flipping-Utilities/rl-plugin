@@ -660,6 +660,20 @@ public interface FlippingConfig extends Config
 		return false;
 	}
 
+	@ConfigItem(
+		keyName = "shareLiveSlots",
+		name = "Share live GE slots with osrs.cloud",
+		description = "While you are logged in to osrs.cloud, send your current Grand Exchange slots to osrs.cloud every few"
+			+ " seconds so the site can show them live. Off: your slots are never sent to osrs.cloud",
+		section = privacySection,
+		position = 6
+	)
+	default boolean shareLiveSlots()
+	{
+		// on by default: live slots were sent to every logged-in osrs.cloud user before this setting existed
+		return true;
+	}
+
 	// ------------------------------------------------------------------ osrs.cloud (advanced)
 
 	@ConfigSection(

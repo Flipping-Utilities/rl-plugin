@@ -215,6 +215,10 @@ public class StatsPanel extends JPanel
 	}
 
 	public void resetPaginators() {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(this::resetPaginators);
+			return;
+		}
 		flippingItemContainerPanel.resetPaginator();
 		recipeGroupContainerPanel.resetPaginator();
 	}
@@ -590,6 +594,10 @@ public class StatsPanel extends JPanel
 	 */
 	public void updateTimeDisplay()
 	{
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(this::updateTimeDisplay);
+			return;
+		}
 		flippingItemContainerPanel.updateTimeDisplay();
 		recipeGroupContainerPanel.updateTimeDisplay();
 	}
@@ -602,6 +610,10 @@ public class StatsPanel extends JPanel
 	 */
 	public void updateSessionTimeDisplay(Duration accumulatedTime)
 	{
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> updateSessionTimeDisplay(accumulatedTime));
+			return;
+		}
 		sessionTimeVal.setText(TimeFormatters.formatDuration(accumulatedTime));
 	}
 

@@ -134,6 +134,10 @@ public class SlotPanel extends JPanel {
     }
 
     public void updateTimer(String timeString) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> updateTimer(timeString));
+            return;
+        }
         if (offerEvent == null || offerEvent.isCausedByEmptySlot() || timeString == null) {
             timer.setText("");
             return;
@@ -146,6 +150,10 @@ public class SlotPanel extends JPanel {
     }
 
     public void onWikiRequest(WikiRequest wikiRequest) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> onWikiRequest(wikiRequest));
+            return;
+        }
         this.wikiRequest = wikiRequest;
         drawSlotStatus();
     }
@@ -170,6 +178,10 @@ public class SlotPanel extends JPanel {
     }
 
     public void drawSlotStatus() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::drawSlotStatus);
+            return;
+        }
         if (offerEvent == null || offerEvent.isCausedByEmptySlot() || wikiRequest == null) {
             return;
         }
@@ -192,6 +204,10 @@ public class SlotPanel extends JPanel {
     }
 
     public void reset() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::reset);
+            return;
+        }
         setVisible(false);
         verticalGap.setVisible(false);
         itemId = 0;
@@ -211,6 +227,10 @@ public class SlotPanel extends JPanel {
     }
 
     public void update(BufferedImage itemImage, String name, OfferEvent newOfferEvent) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> update(itemImage, name, newOfferEvent));
+            return;
+        }
         setVisible(true);
         verticalGap.setVisible(true);
         itemId = newOfferEvent.getItemId();

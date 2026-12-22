@@ -18,7 +18,7 @@ W9 (A2, A6, B5) and W10; rework detail in `REWORK.md` A2/A6.
 | In-game | W11: `slotStatusEnabled`, `slotFooterEnabled`, `repriceEnabled`, `sessionHudEnabled`, `floatingProfitEnabled`, `geSearchLineEnabled`, `chartLinesEnabled` |
 | Notifications | W11: `chatFlipLines`, `chatIdleLines`, `chatLimitResetLines`, `notifyOfferCompleted`, `notifySlotIdle`, `notifyOutbid` |
 | Recipes | `includeNotedItems`, `includeUntradeableItems`, `defaultRecipeSort`, `defaultRecipeSortDirection` |
-| **Privacy & sync** | Sync trades with osrs.cloud (`syncTrades`), Prices from osrs.cloud (`pricesFromOsrsCloud`), Allow osrs.cloud requests without login (`allowOsrsCloudWithoutLogin`), Self-check report (`selfCheckReport`), Donate anonymised history (`donateHistory`) |
+| **Privacy & sync** | Sync trades with osrs.cloud (`syncTrades`), Prices from osrs.cloud (`pricesFromOsrsCloud`), Allow osrs.cloud requests without login (`allowOsrsCloudWithoutLogin`), Self-check report (`selfCheckReport`), Donate anonymised history (`donateHistory`), Share live GE slots with osrs.cloud (`shareLiveSlots`, on by default: it gates the existing slot push) |
 | osrs.cloud (advanced), closed | `siteUrl`, `convexUrl` |
 
 Privacy & sync is **all off by default**:

@@ -72,9 +72,10 @@ public class FlippingPanel extends JPanel
 	private final JPanel flippingItemsPanel = new JPanel();
 	public final JPanel flippingItemContainer = new JPanel(cardLayout);
 
-	//Keeps track of all items currently displayed on the panel.
+	//Keeps track of all items currently displayed on the panel. Only read or changed on the EDT.
 	private ArrayList<FlippingItemPanel> activePanels = new ArrayList<>();
 
+	//Only read or changed on the EDT (highlightItem/dehighlightItem hop there first).
 	@Getter
 	@Setter
 	private boolean itemHighlighted = false;
@@ -82,8 +83,9 @@ public class FlippingPanel extends JPanel
 	@Getter
 	private Paginator paginator;
 
+	//written on the edt by rebuild, read by GameUiChangesHandler on the client thread
 	@Getter
-	private OfferEditorContainerPanel offerEditorContainerPanel;
+	private volatile OfferEditorContainerPanel offerEditorContainerPanel;
 	private IconTextField searchBar;
 
 	private boolean currentlySearching;
@@ -127,7 +129,7 @@ public class FlippingPanel extends JPanel
 		flippingItemContainer.add(welcomeWrapper, WELCOME_PANEL);
 
 		searchBar = UIUtilities.createSearchBar(plugin.getExecutor(),
-				(sBar) -> plugin.getClientThread().invoke(() -> this.updateSearch(sBar)));
+				(sBar) -> plugin.getClientThread().invoke(() -> this.updateSearch(sBar, plugin.viewItemsForCurrentView())));
 		searchBar.setBorder(BorderFactory.createMatteBorder(1,1,1,1, ColorScheme.DARKER_GRAY_COLOR.darker()));
 
 		final JPanel topPanel = new JPanel(new BorderLayout());
@@ -202,15 +204,24 @@ public class FlippingPanel extends JPanel
 	 * @param offerEvent the new offer that just came in
 	 */
 	public void onNewOfferEventRebuild(OfferEvent offerEvent) {
-		boolean newOfferEventAlreadyAtTop = activePanels.size() > 0 && activePanels.get(0).getFlippingItem().getItemId() == offerEvent.getItemId();
+		//called on the client thread: the items are read there (where they change), the panel is changed on the edt
+		onNewOfferEventRebuild(offerEvent.getItemId(), plugin.viewItemsForCurrentView());
+	}
+
+	private void onNewOfferEventRebuild(int itemId, List<FlippingItem> items) {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> onNewOfferEventRebuild(itemId, items));
+			return;
+		}
+		boolean newOfferEventAlreadyAtTop = activePanels.size() > 0 && activePanels.get(0).getFlippingItem().getItemId() == itemId;
 		if (newOfferEventAlreadyAtTop) {
-			refreshPricesForFlippingItemPanel(offerEvent.getItemId());
+			refreshPricesForFlippingItemPanel(itemId);
 			return;
 		}
 		//it's annoying when you have searched an item up or an item is
 		//highlighted and then the panel is rebuilt due to an offer coming in. This guard prevents that.
 		if (!isItemHighlighted() && !currentlySearching) {
-			rebuild(plugin.viewItemsForCurrentView());
+			rebuild(items);
 		}
 	}
 
@@ -270,11 +281,13 @@ public class FlippingPanel extends JPanel
 	//Clears all other items, if the item in the offer setup slot is presently available on the panel
 	public void highlightItem(FlippingItem item)
 	{
-		SwingUtilities.invokeLater(() -> {
-			paginator.setPageNumber(1);
-			itemHighlighted = true;
-			rebuild(Collections.singletonList(item));
-		});
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> highlightItem(item));
+			return;
+		}
+		paginator.setPageNumber(1);
+		itemHighlighted = true;
+		rebuild(Collections.singletonList(item));
 	}
 
 	private JToggleButton createFavoriteButton() {
@@ -292,12 +305,23 @@ public class FlippingPanel extends JPanel
 	// or if the GE is closed/history tab opened
 	public void dehighlightItem()
 	{
+		//the items are read on the calling (client) thread, as before; the highlight flag is set on the edt by
+		//highlightItem, so it is checked there too
+		dehighlightItem(plugin.viewItemsForCurrentView());
+	}
+
+	private void dehighlightItem(List<FlippingItem> items)
+	{
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> dehighlightItem(items));
+			return;
+		}
 		if (!itemHighlighted)
 		{
 			return;
 		}
 		itemHighlighted = false;
-		rebuild(plugin.viewItemsForCurrentView());
+		rebuild(items);
 	}
 
 	/**
@@ -306,6 +330,10 @@ public class FlippingPanel extends JPanel
 	 */
 	public void updateTimerDisplays()
 	{
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(this::updateTimerDisplays);
+			return;
+		}
 		for (FlippingItemPanel activePanel : activePanels)
 		{
 			activePanel.updateTimerDisplays();
@@ -314,12 +342,21 @@ public class FlippingPanel extends JPanel
 	}
 
 	public void onWikiRequest(WikiRequestWrapper wikiRequestWrapper, Instant timeOfRequestCompletion) {
+		//called from the wiki fetch's http callback thread
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> onWikiRequest(wikiRequestWrapper, timeOfRequestCompletion));
+			return;
+		}
 		activePanels.forEach(panel -> panel.onWikiRequest(wikiRequestWrapper, timeOfRequestCompletion));
 	}
 
 
-	private void updateSearch(IconTextField searchBar)
+	private void updateSearch(IconTextField searchBar, List<FlippingItem> items)
 	{
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> updateSearch(searchBar, items));
+			return;
+		}
 		String lookup = searchBar.getText().toLowerCase();
 
 		//Just so we don't mess with the highlight.
@@ -334,17 +371,21 @@ public class FlippingPanel extends JPanel
 		{
 			paginator.setPageNumber(1);
 			currentlySearching = false;
-			rebuild(plugin.viewItemsForCurrentView());
+			rebuild(items);
 			return;
 		}
 
 		searchBar.setIcon(IconTextField.Icon.SEARCH);
 		currentlySearching = true;
 		paginator.setPageNumber(1);
-		rebuild(plugin.viewItemsForCurrentView());
+		rebuild(items);
 	}
 
 	public void refreshPricesForFlippingItemPanel(int itemId) {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(() -> refreshPricesForFlippingItemPanel(itemId));
+			return;
+		}
 		for (FlippingItemPanel panel:activePanels) {
 			if (panel.getFlippingItem().getItemId() == itemId) {
 				panel.setValueLabels();
