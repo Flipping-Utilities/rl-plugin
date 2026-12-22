@@ -108,17 +108,21 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** Counters for tests and the debug panel. */
+	/**
+	 * Counters written by the ledger thread only (so {@code ++} is safe) and read from any thread (tests, diagnostics):
+	 * volatile for visibility.
+	 */
 	public static final class Stats
 	{
-		public long hotCommands;
-		public long componentBuilds;
-		public long componentLines;
-		public long repairs;
-		public long rebuiltAccounts;
-		public long skippedChoices;
-		public long wideCommands;
+		public volatile long hotCommands;
+		public volatile long componentBuilds;
+		public volatile long componentLines;
+		public volatile long repairs;
+		public volatile long rebuiltAccounts;
+		public volatile long skippedChoices;
+		public volatile long wideCommands;
 		/** Legacy results a rebuild no longer derived, kept instead of voided. */
-		public long keptLegacy;
+		public volatile long keptLegacy;
 	}
 
 	private final LedgerStore store;
@@ -138,7 +142,7 @@ public final class LedgerEngine implements AutoCloseable
 	private volatile boolean readOnly;
 	private volatile WriteGate gate;
 	/** Recalculations that found a divergence while read-only (lines the writer hasn't journaled yet, or a crash). */
-	private long readOnlyDivergences;
+	private volatile long readOnlyDivergences;
 
 	/**
 	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
@@ -231,6 +235,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** See {@link #readOnly}. Ledger thread, or before the engine opens. */
 	public void setReadOnly(boolean readOnly)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		this.readOnly = readOnly;
 		bumpAll();
 	}
@@ -845,6 +850,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Takes the pulled lines waiting to be settled into a new job, or null when there are none. Ledger thread. */
 	private SettleJob startSettle()
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		if (remoteTail.isEmpty() && remoteWide.isEmpty())
 		{
 			return null;
@@ -870,6 +876,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** One slice of the job, then the next one is queued behind what waits (ledger thread). */
 	private void settleSlice(SettleJob j)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		if (settle != j)
 		{
 			return; // finished inline meanwhile
@@ -898,8 +905,9 @@ public final class LedgerEngine implements AutoCloseable
 	/** Replays a batch's components off the ledger thread; the next slice is queued when they end. Ledger thread. */
 	private void replayOff(SettleJob j, List<Gathered> gs)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		long[] skipped = j.skipped;
-		j.replays = CompletableFuture.supplyAsync(() -> replayAll(gs, skipped), settleWorker());
+		j.replays = CompletableFuture.supplyAsync(() -> replayAll(gs, opt, skipped), settleWorker());
 		j.replays.whenComplete((r, e) -> {
 			try
 			{
@@ -913,12 +921,12 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/** Replays gathered components (any thread: {@link #replay} reads no engine state). */
-	private List<Comp> replayAll(List<Gathered> gs, long[] skipped)
+	private static List<Comp> replayAll(List<Gathered> gs, Options opt, long[] skipped)
 	{
 		List<Comp> out = new ArrayList<>(gs.size());
 		for (int i = 0; i < gs.size(); i++)
 		{
-			out.add(replay(gs.get(i), skipped));
+			out.add(replay(gs.get(i), opt, skipped));
 			gs.set(i, null);
 		}
 		return out;
@@ -927,6 +935,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Runs the replays of settles; its thread ends when idle. Ledger thread. */
 	private java.util.concurrent.ExecutorService settleWorker()
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		if (settleWorker == null)
 		{
 			java.util.concurrent.ThreadPoolExecutor w = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
@@ -944,6 +953,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Finishes the running settle now, inline (a command or read of one of its accounts). Ledger thread. */
 	private void finishSettle() throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		SettleJob j = settle;
 		if (j == null)
 		{
@@ -964,6 +974,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Before work on {@code account}: a settle of its cluster finishes first. Ledger thread. */
 	private void settled(String account) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		if (settle != null && !inSettle && (account == null || settling.contains(account)))
 		{
 			finishSettle();
@@ -1039,6 +1050,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Advances the job until the deadline; false when it is done. Ledger thread. */
 	private int settleStep(SettleJob j, long deadline) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		do
 		{
 			switch (j.phase)
@@ -1122,7 +1134,7 @@ public final class LedgerEngine implements AutoCloseable
 					j.takeIdx = 0;
 					if (thread == null || deadline == Long.MAX_VALUE)
 					{
-						j.built = replayAll(gs, j.skipped);
+						j.built = replayAll(gs, opt, j.skipped);
 						j.phase = P_TAKE;
 						break;
 					}
@@ -1194,6 +1206,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Sets up the rebuild of a batch of components: which months of which accounts to read. Ledger thread. */
 	private void startBatch(SettleJob j, List<Set<Integer>> comps) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		j.comps = comps;
 		j.compOf = new HashMap<>();
 		j.lines = new ArrayList<>();
@@ -1258,6 +1271,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** One month of one account read for a whole-cluster rebuild (as {@link #rebuildClusterScan}). Ledger thread. */
 	private void scanStep(SettleJob j) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		if (j.todoIdx >= j.todo.size())
 		{
 			j.accts.addAll(j.todo);
@@ -1629,7 +1643,10 @@ public final class LedgerEngine implements AutoCloseable
 		}
 	}
 
-	/** Test hook for a killed process: the ledger thread stops now, nothing is saved. */
+	/**
+	 * A killed process: the ledger thread stops now, nothing is saved. Named for tests, but production calls it too:
+	 * V2Runtime's crash hook uses it to drop the engine without the flush a {@link #close} would do.
+	 */
 	public void abandonForTest()
 	{
 		if (thread != null)
@@ -1757,6 +1774,11 @@ public final class LedgerEngine implements AutoCloseable
 
 	private Ledger newLedger()
 	{
+		return newLedger(opt);
+	}
+
+	private static Ledger newLedger(Options opt)
+	{
 		return new Ledger(opt.getAutoRematchWindowMs(), opt.getIds(), opt.getPrices());
 	}
 
@@ -1764,6 +1786,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot doOpen() throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		settledAll();
 		followVoids.clear(); // an open reads every journal
 		boolean mine = earlyVoids == null;
@@ -1926,6 +1949,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private void doFlush() throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		if (readOnly)
 		{
 			// the writer client saves derived state; this one rebuilds its view from the journal on open
@@ -2058,6 +2082,7 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	private void rebuildCluster(Set<String> seed) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		boolean mine = earlyVoids == null;
 		if (mine)
 		{
@@ -2652,7 +2677,7 @@ public final class LedgerEngine implements AutoCloseable
 	private Comp buildComponent(Set<String> accts, Set<Integer> items, List<Object[]> preloaded) throws IOException
 	{
 		long[] skipped = {0};
-		Comp c = replay(gather(accts, items, preloaded), skipped);
+		Comp c = replay(gather(accts, items, preloaded), opt, skipped);
 		stats.skippedChoices += skipped[0];
 		return c;
 	}
@@ -2679,6 +2704,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Reads a component's journal lines (ledger thread: storage and the choices list). */
 	private Gathered gather(Set<String> accts, Set<Integer> items, List<Object[]> preloaded) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		long t0 = System.nanoTime();
 		stats.componentBuilds++;
 		List<String> order = new ArrayList<>(new TreeSet<>(accts));
@@ -2747,16 +2773,17 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/**
-	 * Replays gathered lines into a fresh ledger. Reads no engine state, so it runs on any thread (W4 bulk answers replay
-	 * off the ledger thread, {@link #prepare}). {@code skipped[0]} counts the choices that no longer apply.
+	 * Replays gathered lines into a fresh ledger. Static: it reads no engine state, so it runs on any thread (settle
+	 * batches and W4 bulk answers replay off the ledger thread, {@link #prepare}). {@code skipped[0]} counts the choices
+	 * that no longer apply.
 	 */
-	private Comp replay(Gathered g, long[] skipped)
+	private static Comp replay(Gathered g, Options opt, long[] skipped)
 	{
 		long t1 = System.nanoTime();
 		Set<String> accts = g.accounts;
 		Set<Integer> items = g.items;
 		List<Object[]> lines = g.lines;
-		Ledger l = newLedger();
+		Ledger l = newLedger(opt);
 		for (GroupRecord gr : g.groups)
 		{
 			l.restoreChoice(gr);
@@ -2980,6 +3007,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Replaces the hot ledger's books (and index rows) for a component with the component ledger's state. */
 	private void reseed(Comp c)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		Set<String> scopes = new HashSet<>();
 		for (String a : c.accounts)
 		{
@@ -3544,6 +3572,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Ledger thread: reads the journal lines of the next groups, for about {@link #SLICE_NANOS} (at least one group). */
 	private List<Object[]> gatherSlice(List<Group> groups, int from)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		long t0 = System.nanoTime();
 		List<Object[]> out = new ArrayList<>();
 		int k = from;
@@ -3589,6 +3618,7 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	private Map<Group, List<Object[]>> readTogether(List<Group> batch)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		Map<Group, List<Object[]>> out = new LinkedHashMap<>();
 		Set<String> accts = null;
 		Map<Integer, List<Group>> byItem = new HashMap<>();
@@ -3658,6 +3688,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Ledger thread: a group's accounts, component and arrival, found as {@link #doCommands} does. False when wide. */
 	private boolean setUp(Group g)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		Set<String> accts = accountsOf(g);
 		Set<Integer> items = new TreeSet<>();
 		boolean anyWide = false;
@@ -3695,6 +3726,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Ledger thread: the accounts a group's component spans (its account's cluster, and where it transfers to). */
 	private Set<String> accountsOf(Group g)
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		Set<String> accts = cluster(Collections.singleton(g.account));
 		for (LedgerRecord x : g.records)
 		{
@@ -3711,7 +3743,7 @@ public final class LedgerEngine implements AutoCloseable
 	private void prepareOne(Group g, Gathered ga, boolean keep)
 	{
 		long[] skipped = {0};
-		Comp c = replay(ga, skipped);
+		Comp c = replay(ga, opt, skipped);
 		g.recalculations++;
 		long t0 = System.nanoTime();
 		State before = State.of(c.l);
@@ -3818,6 +3850,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Ledger thread: commits the next groups for about {@link #SLICE_NANOS}; returns how many it went through. */
 	private int commitSlice(List<Group> todo, int from, List<Group> stale, long[] published) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		long t0 = System.nanoTime();
 		int k = from;
 		boolean any = false;
@@ -3856,6 +3889,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Ledger thread: journals a prepared group and takes its component in (the commit half of {@link #doCommands}). */
 	private void commitPrepared(Group g) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		Comp c = g.c;
 		repair(c);
 		journal(g.account, runLines(c, g.before, g.out, g.voided, g.records, g.tag, g.at));
@@ -3869,6 +3903,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Ledger thread: journals a group of dismissals (no ledger state changes: nothing to recalculate or reseed). */
 	private void commitNeutral(Group g) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		long at = now();
 		List<StoredRecord> lines = new ArrayList<>();
 		for (LedgerRecord r : g.records)
@@ -3884,6 +3919,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Ledger thread: the last resort of {@link #commit}, a group checked and written in one task. */
 	private void commitNow(Group g, Preview expected) throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		try
 		{
 			ensureWritable();
@@ -4946,6 +4982,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	private LedgerSnapshot publish()
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		if (settle != null && !inSettle)
 		{
 			// a settle runs between this task's slices: its accounts are half rebuilt, the last snapshot stays until
