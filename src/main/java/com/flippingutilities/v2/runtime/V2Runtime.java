@@ -12,6 +12,7 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Origin;
@@ -254,6 +255,8 @@ public final class V2Runtime implements AutoCloseable
 	private final Map<String, AccountRuntime> suspended = new HashMap<>();
 	/** What the user should know about each account's storage (ledger thread writes, any thread reads). */
 	private final Map<String, Notice> notices = new ConcurrentHashMap<>();
+	/** {@link #recentBuys(String)} by account hash. */
+	private final Map<String, Map<Integer, List<com.flippingutilities.v2.live.BuyWindow.Buy>>> recentBuys = new ConcurrentHashMap<>();
 
 	/** Something about an account's storage the sidebar shows until it clears (review B1, M2/M3, M5). */
 	@lombok.Value
@@ -305,6 +308,7 @@ public final class V2Runtime implements AutoCloseable
 		this.engine = new LedgerEngine(store, LedgerEngine.Options.builder().clock(options::now).build());
 		// offers parked while sync v2 settled their account in slices are recorded now
 		this.engine.onSettled(this::replayHeld);
+		this.store.onJournaled(this::noteBuys);
 		this.migrationThread = Executors.newSingleThreadExecutor(r ->
 		{
 			Thread t = new Thread(r, "flipping-migration");
@@ -1142,6 +1146,10 @@ public final class V2Runtime implements AutoCloseable
 			a.attach(engine);
 			publishUpgraded(a);
 			notice(a);
+			if (a.recentBuys != null)
+			{
+				loadBuys(a);
+			}
 		}
 		clearOwnPrimaryRequest();
 		promotions.incrementAndGet();
@@ -1476,6 +1484,7 @@ public final class V2Runtime implements AutoCloseable
 							e.getItems(), e.getRecord()));
 					}
 					round.put(a.hash, stored);
+					noteBuys(a.hash, stored);
 				}
 			}
 			catch (IOException | RuntimeException e)
@@ -1823,6 +1832,71 @@ public final class V2Runtime implements AutoCloseable
 
 	// ------------------------------------------------------------------ player (the account logged in here)
 
+	/**
+	 * What the account bought lately, per item (see {@link com.flippingutilities.v2.live.BuyWindow}), or null while
+	 * 2.0 doesn't know (never logged in here, written by a newer build). Any thread.
+	 */
+	public Map<Integer, List<com.flippingutilities.v2.live.BuyWindow.Buy>> recentBuys(String hash)
+	{
+		return recentBuys.get(hash);
+	}
+
+	/**
+	 * Reads the account's recent buys from its journal: at its first login here (then {@link #noteBuys} keeps them up), and
+	 * when this client becomes the writer (it doesn't follow what the last writer journaled just before). Ledger thread.
+	 */
+	private void loadBuys(AccountRuntime a)
+	{
+		long now = options.now();
+		RecentBuys buys = a.recentBuys == null ? new RecentBuys() : a.recentBuys;
+		try
+		{
+			// a line arrives at or after its fill, so no buy of this range is in an earlier month
+			java.time.ZoneOffset utc = java.time.ZoneOffset.UTC;
+			a.store.relist();
+			store.loadMonths(a.hash, java.time.YearMonth.from(java.time.Instant.ofEpochMilli(now - RecentBuys.KEEP_MS).atOffset(utc)),
+				java.time.YearMonth.from(java.time.Instant.ofEpochMilli(now).atOffset(utc)), s ->
+				{
+					if (s.getRecord() instanceof FillRecord)
+					{
+						buys.journaled((FillRecord) s.getRecord(), now);
+					}
+				});
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't read its recent buys; its GE limits count this session only", a.hash, e);
+			return;
+		}
+		a.recentBuys = buys;
+		publishBuys(a);
+	}
+
+	/** Lines written to an account's journal here, or followed from another client's writes. Ledger thread. */
+	private void noteBuys(String hash, List<com.flippingutilities.v2.ledger.StoredRecord> lines)
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || a.recentBuys == null)
+		{
+			return;
+		}
+		for (com.flippingutilities.v2.ledger.StoredRecord s : lines)
+		{
+			if (s.getRecord() instanceof FillRecord)
+			{
+				a.recentBuys.journaled((FillRecord) s.getRecord(), options.now());
+			}
+		}
+		// the engine publishes its snapshot after these lines, and that tells the readers
+		publishBuys(a);
+	}
+
+	/** True when they changed. */
+	private boolean publishBuys(AccountRuntime a)
+	{
+		return a.recentBuys != null && recentBuys.put(a.hash, a.recentBuys.view()) != a.recentBuys.view();
+	}
+
 	/** The account logged in here starts recording (it may wait for its player lease). Ledger thread. */
 	private void startPlaying(AccountRuntime a, long at)
 	{
@@ -1838,9 +1912,15 @@ public final class V2Runtime implements AutoCloseable
 			checkNewer();
 			return; // a newer build wrote it: its offers wait in .pending for that build
 		}
+		if (a.recentBuys == null)
+		{
+			loadBuys(a);
+		}
 		a.play(clientId, at);
 		adoptWaiting(a);
 		tryLeasePlayer(a);
+		publishBuys(a);
+		changed();
 	}
 
 	private boolean tryLeasePlayer(AccountRuntime a)
@@ -2821,6 +2901,10 @@ public final class V2Runtime implements AutoCloseable
 			}
 			a.player.loginSlots(slots, loginAt);
 			writeOk(a);
+			if (publishBuys(a))
+			{
+				changed();
+			}
 			return null;
 		}).whenComplete((v, e) -> failed(hash, "login fills", e));
 	}
@@ -2898,6 +2982,10 @@ public final class V2Runtime implements AutoCloseable
 			a.player.observe(t, atMin, atMax, quality);
 			lastObserveNanos = System.nanoTime() - s0;
 			writeOk(a);
+			if (publishBuys(a))
+			{
+				changed(); // units still buffered: no engine snapshot follows
+			}
 			if (!a.player.leased)
 			{
 				notice(a);

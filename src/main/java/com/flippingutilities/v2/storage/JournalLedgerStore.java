@@ -42,6 +42,13 @@ public final class JournalLedgerStore implements LedgerStore
 	static final int DERIVED_VERSION = 1;
 
 	private final ProfileStore profile;
+	private java.util.function.BiConsumer<String, List<StoredRecord>> journaled;
+
+	/** Called on the ledger thread with each batch written to an account's journal, whoever recorded it. */
+	public void onJournaled(java.util.function.BiConsumer<String, List<StoredRecord>> listener)
+	{
+		this.journaled = listener;
+	}
 
 	public JournalLedgerStore(ProfileStore profile)
 	{
@@ -83,6 +90,10 @@ public final class JournalLedgerStore implements LedgerStore
 		for (int i = 0; i < written.size(); i++)
 		{
 			out.add(batch.get(i).withPosition(written.get(i).getPosition()));
+		}
+		if (journaled != null)
+		{
+			journaled.accept(account, out);
 		}
 		return out;
 	}

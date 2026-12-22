@@ -86,6 +86,8 @@ final class AccountRuntime
 
 	/** Non-null while the account is logged in here. */
 	Player player;
+	/** What the account bought lately (its GE limits), or null before its first login here. */
+	RecentBuys recentBuys;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
 	PreAccountStore preAccount;
 
@@ -354,6 +356,13 @@ final class AccountRuntime
 			leased = true;
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
+			coalescer.setListener((t, seq, qty, from, to, q) ->
+			{
+				if (recentBuys != null && t.isBuy())
+				{
+					recentBuys.observed(t.getId(), seq, t.getItemId(), qty, from, to, q, store.options().now());
+				}
+			});
 			try
 			{
 				coalescer.recover();

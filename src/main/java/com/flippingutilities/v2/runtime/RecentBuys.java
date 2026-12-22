@@ -1,0 +1,89 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.v2.live.BuyWindow.Buy;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.Refs;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * What one account bought lately, per item: the facts behind its GE buy limits (ledger thread; {@link #view} is
+ * immutable, for any thread). Fed by the journal (read once when the account logs in, then every line written or followed)
+ * and by the fill coalescer, whose fills reach the journal up to an hour later.
+ * <p>
+ * Both describe the same units, so both are kept under the fill's identity (trade id and seq): the coalescer announces
+ * units under the seq their fill record will get, and that record then adds nothing. The announced units stay, because
+ * they carry the time of each fill and the record only the range.
+ */
+final class RecentBuys
+{
+	/**
+	 * How far back buys are kept. The running window needs 4 hours, but where it started depends on the window before it,
+	 * and so on back to the last 4 hours without a buy: two days almost always hold such a pause.
+	 */
+	static final long KEEP_MS = 48 * 3_600_000L;
+	/** Fills of one order this close together are kept as one buy (an order can fill in hundreds of steps). */
+	private static final long MERGE_MS = 60_000L;
+
+	/** item → fill reference → its units, oldest first. */
+	private final Map<Integer, Map<String, List<Buy>>> byItem = new HashMap<>();
+	private Map<Integer, List<Buy>> view = Collections.emptyMap();
+
+	/** Item → its buys. */
+	Map<Integer, List<Buy>> view()
+	{
+		return view;
+	}
+
+	/** Units the coalescer just saw; {@code seq}: the fill record that will hold them. */
+	void observed(String tradeId, int seq, int itemId, long qty, long from, long to, Quality quality, long now)
+	{
+		List<Buy> units = byItem.computeIfAbsent(itemId, k -> new LinkedHashMap<>())
+			.computeIfAbsent(Refs.fill(tradeId, seq), k -> new ArrayList<>());
+		boolean seen = quality == Quality.LIVE;
+		Buy last = units.isEmpty() ? null : units.get(units.size() - 1);
+		if (last != null && seen && last.isSeen() && to >= last.getTo() && to - last.getFrom() < MERGE_MS)
+		{
+			units.set(units.size() - 1, new Buy(last.getQty() + qty, last.getFrom(), to, true));
+		}
+		else
+		{
+			units.add(new Buy(qty, from, to, seen));
+		}
+		publish(itemId, now);
+	}
+
+	/** A fill line of the account's journal (seeing it again changes nothing). */
+	void journaled(FillRecord f, long now)
+	{
+		if (!f.isBuy() || f.getAtMax() < now - KEEP_MS)
+		{
+			return;
+		}
+		Map<String, List<Buy>> fills = byItem.computeIfAbsent(f.getItemId(), k -> new LinkedHashMap<>());
+		List<Buy> units = fills.get(f.ref());
+		if (units != null && units.stream().mapToLong(Buy::getQty).sum() == f.getQty())
+		{
+			return;
+		}
+		fills.put(f.ref(), new ArrayList<>(Collections.singletonList(
+			new Buy(f.getQty(), f.getAtMin(), f.getAtMax(), f.getQuality() == Quality.LIVE))));
+		publish(f.getItemId(), now);
+	}
+
+	private void publish(int itemId, long now)
+	{
+		Map<String, List<Buy>> fills = byItem.get(itemId);
+		fills.values().removeIf(units -> units.get(units.size() - 1).getTo() < now - KEEP_MS);
+		List<Buy> buys = new ArrayList<>();
+		fills.values().forEach(buys::addAll);
+		Map<Integer, List<Buy>> next = new HashMap<>(view);
+		next.put(itemId, Collections.unmodifiableList(buys));
+		view = Collections.unmodifiableMap(next);
+	}
+}

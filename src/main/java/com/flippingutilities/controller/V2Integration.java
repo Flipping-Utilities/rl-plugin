@@ -41,6 +41,7 @@ final class V2Integration
 	private final FlippingPlugin plugin;
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile V2Runtime runtime;
+	private final BuyLimitSizes limitSizes;
 	/**
 	 * When 2.0 couldn't start: this session's offers wait in {@code accounts/.pending} for its next start (1.x no longer
 	 * writes its file, so nothing else would keep them).
@@ -56,6 +57,11 @@ final class V2Integration
 	V2Integration(FlippingPlugin plugin)
 	{
 		this.plugin = plugin;
+		this.limitSizes = new BuyLimitSizes(id ->
+		{
+			net.runelite.client.game.ItemStats stats = plugin.getItemManager().getItemStats(id);
+			return stats == null ? 0 : stats.getGeLimit();
+		}, task -> plugin.getClientThread().invokeLater(task), () -> plugin.getLiveLoop().ledgerChanged());
 	}
 
 	V2Runtime runtime()
@@ -321,7 +327,7 @@ final class V2Integration
 		// the live surfaces (slot overlay, chips, HUD, Trade tab) read the ledger for upgraded accounts
 		if (r != null)
 		{
-			plugin.getLiveLoop().setOverlay(new LedgerLiveOverlay(r::snapshot, r::upgradedHashOf));
+			plugin.getLiveLoop().setOverlay(new LedgerLiveOverlay(r::snapshot, r::upgradedHashOf, r::recentBuys, limitSizes::of));
 			r.addListener(x -> plugin.getLiveLoop().ledgerChanged());
 		}
 		else

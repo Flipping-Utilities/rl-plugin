@@ -3,6 +3,8 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.ledger.Ledger;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
+import com.flippingutilities.v2.live.BuyWindow;
+import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveTax;
 import com.flippingutilities.v2.live.MarketPrices;
@@ -24,8 +26,9 @@ import java.util.function.Predicate;
 /**
  * The ledger behind the live surfaces (W11's snapshot, read by the slot overlay, offer chips, HUD, chat lines and the
  * Trade tab): for every upgraded account, positions are the ledger's open lots in the flip pool (Investments and
- * Kept are left out, the way the sidebar counts them) and the session's profit is the ledger's. Slots, limits, prices
- * and the trade-level fields (last buy/sell, chart dots) stay the 1.x replay's, which reads the same trades.
+ * Kept are left out, the way the sidebar counts them), the session's profit is the ledger's, and GE limits count
+ * the buys 2.0 recorded: the 1.x copy is loaded from a frozen file, so after a restart it lacks every buy since the
+ * upgrade. Slots, prices and the trade-level fields (last buy/sell, chart dots) stay the 1.x replay's.
  * <p>
  * The live snapshot is keyed by 1.x display name, the ledger by account hash: {@code hashOf} maps an upgraded
  * account's name to its hash (null while the account is on 1.x).
@@ -36,11 +39,20 @@ public final class LedgerLiveOverlay implements V1LiveSnapshotAdapter.Overlay
 {
 	private final java.util.function.Supplier<LedgerSnapshot> ledger;
 	private final java.util.function.Function<String, String> hashOf;
+	private final java.util.function.Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys;
+	private final java.util.function.IntUnaryOperator limitSize;
 
-	public LedgerLiveOverlay(java.util.function.Supplier<LedgerSnapshot> ledger, java.util.function.Function<String, String> hashOf)
+	/**
+	 * @param recentBuys an account's recent buys per item, by hash (null: not known, the 1.x limits stay)
+	 * @param limitSize  an item's 4-hour buy limit (0: not known yet)
+	 */
+	public LedgerLiveOverlay(java.util.function.Supplier<LedgerSnapshot> ledger, java.util.function.Function<String, String> hashOf,
+		java.util.function.Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys, java.util.function.IntUnaryOperator limitSize)
 	{
 		this.ledger = ledger;
 		this.hashOf = hashOf;
+		this.recentBuys = recentBuys;
+		this.limitSize = limitSize;
 	}
 
 	@Override
@@ -97,7 +109,26 @@ public final class LedgerLiveOverlay implements V1LiveSnapshotAdapter.Overlay
 			session = new SessionTotals(session.getStartMs(), profit, flips, missing, session.getLoggedInMs());
 		}
 		return new LiveSnapshot(s.getGeneration(), s.getComputedAtMs(), s.getAccountId(), Collections.unmodifiableMap(positions),
-			s.getSlots(), session, s.getLimits(), s.getMarket(), s.getSessionSales());
+			s.getSlots(), session, limits(hash, s), s.getMarket(), s.getSessionSales());
+	}
+
+	private Map<Integer, LimitInfo> limits(String hash, LiveSnapshot s)
+	{
+		Map<Integer, List<BuyWindow.Buy>> buys = hash == null ? null : recentBuys.apply(hash);
+		if (buys == null)
+		{
+			return s.getLimits();
+		}
+		Map<Integer, LimitInfo> out = new HashMap<>();
+		buys.forEach((item, list) ->
+		{
+			BuyWindow.Usage u = BuyWindow.at(list, s.getComputedAtMs());
+			if (u != null)
+			{
+				out.put(item, new LimitInfo(item, limitSize.applyAsInt(item), (int) Math.min(Integer.MAX_VALUE, u.getUsed()), u.getResetAt()));
+			}
+		});
+		return Collections.unmodifiableMap(out);
 	}
 
 	private static Map<Integer, Position> positionsOf(String account, String hash, LiveSnapshot s, LedgerSnapshot l,
