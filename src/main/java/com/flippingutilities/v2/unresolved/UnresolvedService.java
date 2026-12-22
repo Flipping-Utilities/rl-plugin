@@ -480,7 +480,7 @@ public final class UnresolvedService implements AutoCloseable
 					if (run != null && errors == scanErrors.get() && cacheable(raw))
 					{
 						kept = new PassCache.Entry(item, run.signature(snap, item), lookups.copy(),
-							lookups.digest(opt.getItemNames(), opt.getAccountNames(), opt.getPrices(), run.now), new TreeMap<>(d.scanLegacy), found);
+							lookups.digest(opt.getItemNames(), opt.getAccountNames(), splitPrices(), run.now), new TreeMap<>(d.scanLegacy), found);
 					}
 				}
 				if (kept != null)
@@ -579,7 +579,7 @@ public final class UnresolvedService implements AutoCloseable
 			{
 				return null;
 			}
-			return e.lookupDigest == e.lookups.digest(opt.getItemNames(), opt.getAccountNames(), opt.getPrices(), now) ? e : null;
+			return e.lookupDigest == e.lookups.digest(opt.getItemNames(), opt.getAccountNames(), splitPrices(), now) ? e : null;
 		}
 
 		private boolean changed(int item)
@@ -1510,12 +1510,12 @@ public final class UnresolvedService implements AutoCloseable
 	{
 		IntFunction<String> names = opt.getItemNames();
 		Function<String, String> accountNames = opt.getAccountNames();
-		PriceSource prices = opt.getPrices();
+		PriceSource split = splitPrices();
 		if (lookups != null)
 		{
 			IntFunction<String> n0 = names;
 			Function<String, String> a0 = accountNames;
-			PriceSource p0 = prices == null ? PriceSource.NONE : prices;
+			PriceSource p0 = split;
 			names = i -> {
 				lookups.names.add(i);
 				return n0.apply(i);
@@ -1524,7 +1524,7 @@ public final class UnresolvedService implements AutoCloseable
 				lookups.accounts.add(a);
 				return a0.apply(a);
 			};
-			prices = (i, at) -> {
+			split = (i, at) -> {
 				lookups.prices.add(i);
 				return p0.unitValue(i, at);
 			};
@@ -1538,7 +1538,26 @@ public final class UnresolvedService implements AutoCloseable
 			}
 		};
 		Detectors.ItemSource src = (account, item) -> cache.computeIfAbsent(AccountItem.of(account, item), k -> load(account, item));
-		return new Detectors(snap, now, opt.getRecipes(), src, names, accountNames, prices, opt.getLimits(), opt.getZone(), legacyUntil);
+		return new Detectors(snap, now, opt.getRecipes(), src, names, accountNames, opt.getPrices(), split, opt.getLimits(), opt.getZone(),
+			legacyUntil);
+	}
+
+	/** The prices phase 1 reads (rounded, {@link PriceBuckets}); the pass cache compares the same ones. */
+	private PriceSource splitPrices()
+	{
+		return PriceBuckets.of(opt.getPrices());
+	}
+
+	/**
+	 * What a suggestion's units would sell for now, after tax (the backlog's "worth now"), or null without a price.
+	 * Read from the live price each time it is shown: phase 1 doesn't keep it, so prices moving never invalidate a scan.
+	 */
+	public Long worthNow(Suggestion s)
+	{
+		PriceSource p = opt.getPrices();
+		long now = opt.getClock().getAsLong();
+		Long u = p == null ? null : p.unitValue(s.getItemId(), now);
+		return u == null ? null : s.getQty() * (u - com.flippingutilities.v2.model.Tax.taxFor(s.getItemId(), u, now));
 	}
 
 	private ItemFacts load(String account, int item)

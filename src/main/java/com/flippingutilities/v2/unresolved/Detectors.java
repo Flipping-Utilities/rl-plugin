@@ -58,7 +58,10 @@ public final class Detectors
 	private final ItemSource items;
 	private final IntFunction<String> names;
 	private final Function<String, String> accountNames;
+	/** Live prices: phase 2 only (its rows are never kept between passes). */
 	private final PriceSource prices;
+	/** Rounded prices ({@link PriceBuckets}): phase 1 reads these only, to split a multi-output batch's cost by value. */
+	private final PriceSource splitPrices;
 	private final IntFunction<Integer> limits;
 	private final ZoneId zone;
 	private final List<String> accounts;
@@ -73,7 +76,7 @@ public final class Detectors
 	long producedSkipped;
 
 	public Detectors(LedgerSnapshot snap, long now, RecipeIndex recipes, ItemSource items, IntFunction<String> names,
-		Function<String, String> accountNames, PriceSource prices, IntFunction<Integer> limits, ZoneId zone,
+		Function<String, String> accountNames, PriceSource prices, PriceSource splitPrices, IntFunction<Integer> limits, ZoneId zone,
 		Map<String, Long> legacyUntil)
 	{
 		this.legacyUntil = legacyUntil;
@@ -87,6 +90,7 @@ public final class Detectors
 		this.names = names;
 		this.accountNames = accountNames;
 		this.prices = prices == null ? PriceSource.NONE : prices;
+		this.splitPrices = splitPrices == null ? PriceSource.NONE : splitPrices;
 		this.limits = limits == null ? i -> null : limits;
 		this.zone = zone;
 		Set<String> a = new java.util.TreeSet<>(snap.getPositions().keySet());
@@ -243,7 +247,7 @@ public final class Detectors
 			.account(account).records(Collections.singletonList(del)).items(new int[]{item}).build();
 		boolean legacy = legacyTrade(f, dup.getId());
 		return base(Det.BROKEN, item, dup.getUpdatedAt())
-			.qty(dup.getFilledQty()).stake(stake).valueNow(valueNow(item, dup.getFilledQty()))
+			.qty(dup.getFilledQty()).stake(stake)
 			.saleLine((dup.isBuy() ? "bought " : "sold ") + UiFormat.qty(dup.getFilledQty()) + UiFormat.DOT + UiFormat.gp(dup.getSpent())
 				+ UiFormat.DOT + day(dup.getUpdatedAt()))
 			.guessText("counted twice").guessResult("remove").whatWeSaw(saw).group("Double-counted orders")
@@ -278,7 +282,7 @@ public final class Detectors
 			return null;
 		}
 		String det = hit.isDecant() ? Det.DECANT : Det.RECIPE;
-		Template t = RecipeIndex.template(hit.getRecipe(), item, i -> prices.unitValue(i, now));
+		Template t = RecipeIndex.template(hit.getRecipe(), item, i -> splitPrices.unitValue(i, now));
 		List<LedgerRecord> recs = new ArrayList<>();
 		for (ItemFacts.Run r : runs)
 		{
@@ -365,7 +369,7 @@ public final class Detectors
 			.effect(effectText(effect, null)).profitDelta(effect).account(account).records(recs)
 			.items(itemsOf(item, t)).build();
 		Suggestion.SuggestionBuilder b = base(det, item, at)
-			.qty(qty).uncovered(old ? 0 : qty).stake(proceeds).valueNow(valueNow(item, qty))
+			.qty(qty).uncovered(old ? 0 : qty).stake(proceeds)
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
 			.guessText(guess).whatWeSaw(saw.toString()).group(recipeName).guessChoice(Det.RECIPE).choice(accept)
 			.claims(claims);
@@ -485,7 +489,7 @@ public final class Detectors
 			.profitDelta(effect).account(bestAccount).records(Collections.singletonList(tr)).items(new int[]{item}).build();
 		boolean legacy = runs.get(0).sale.legacy();
 		return base(Det.CROSS_ACCOUNT, item, at)
-			.qty(qty).stake(proceeds).valueNow(valueNow(item, qty))
+			.qty(qty).stake(proceeds)
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
 			.guessText("bought on " + other + " " + UiFormat.duration(at - best.orderTime) + " before")
 			.whatWeSaw("No buy for this sale on this account. " + other + " bought " + UiFormat.qty(bestHave) + " "
@@ -618,7 +622,7 @@ public final class Detectors
 		}
 		boolean legacy = runs.get(0).sale.legacy();
 		Suggestion.SuggestionBuilder b = base(Det.MISSING_BUY, item, at)
-			.qty(qty).stake(proceeds).valueNow(valueNow(item, qty))
+			.qty(qty).stake(proceeds)
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
 			.guessText(guessText == null ? "no guess" : guessText).guessResult(guessResult).whatWeSaw(saw.toString())
 			.group(name).guessChoice(guessChoice).choices(choices).claims(claims);
@@ -736,7 +740,7 @@ public final class Detectors
 			.ruleText("Don't ask about reverse flips of " + names.apply(item)).build();
 		boolean legacy = runs.get(0).sale.legacy();
 		return base(Det.REVERSE, item, at)
-			.qty(qty).stake(effect == null ? proceeds : Math.abs(effect)).valueNow(valueNow(item, qty))
+			.qty(qty).stake(effect == null ? proceeds : Math.abs(effect))
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
 			.guessText("rebought " + gap + " later").guessResult("reverse")
 			.whatWeSaw("This sale was paired with a buy from " + UiFormat.duration(at - oldestOf(f, runs)) + " before it. You bought "

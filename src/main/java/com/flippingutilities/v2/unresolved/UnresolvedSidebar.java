@@ -502,9 +502,10 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		for (Suggestion s : list)
 		{
 			cost += Math.abs(s.getStake());
-			if (s.getValueNow() != null)
+			Long value = service.worthNow(s);
+			if (value != null)
 			{
-				worth = (worth == null ? 0 : worth) + s.getValueNow();
+				worth = (worth == null ? 0 : worth) + value;
 			}
 			if (s.getConfidence() == Confidence.SURE)
 			{
