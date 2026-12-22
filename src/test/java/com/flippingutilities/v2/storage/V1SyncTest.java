@@ -37,6 +37,10 @@ import static org.junit.Assert.*;
  */
 public class V1SyncTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private static final String NAME = "Some Name";
 	private static final String HASH = "777";
 
@@ -273,6 +277,8 @@ public class V1SyncTest
 			f.clock.addAndGet(2 * DAY);
 			ConversionReport r = f.sync.checkForExternalChanges();
 			assertNotNull(r);
+			assertEquals("the hash taken by the check is the one recorded (hashed once)", f.sha(),
+				f.store.state().v1().get("sha256").getAsString());
 			assertEquals(1, r.newTrades);
 			assertEquals(1, r.filledMore);
 			// a trade 1.x removed is never deleted by the re-import: it waits for the user (review M2/M3)

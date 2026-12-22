@@ -56,7 +56,7 @@ final class TestRecords
 
 	static Filepath tempRoot(String name) throws IOException
 	{
-		Path p = Files.createTempDirectory("w1-" + name);
+		Path p = TempDirs.create("w1-" + name);
 		return Filepath.Unchecked.getRooted(p);
 	}
 

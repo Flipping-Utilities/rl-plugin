@@ -23,6 +23,10 @@ import static org.junit.Assert.*;
 
 public class AccountStoreTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	@Test
 	public void appendsLoadInOrderWithAHeaderPerMonth() throws Exception
 	{
@@ -335,6 +339,116 @@ public class AccountStoreTest
 			clock.addAndGet(31 * DAY);
 			a.append(flipOf("d", 4151, clock.get()));
 			assertEquals("a new month file is followed from its start", 5, b.poll().size());
+		}
+	}
+	/** account.json.bak used to get the new bytes too, so it never held the previous version. */
+	@Test
+	public void theBackupIsThePreviousStateNotACopyOfTheNewOne() throws Exception
+	{
+		Filepath root = tempRoot("bak");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.state().section("test").addProperty("n", 1);
+			s.saveState();
+			Path dir = path(s.directory());
+			byte[] first = Files.readAllBytes(dir.resolve(AccountStore.STATE_FILE));
+			s.state().section("test").addProperty("n", 2);
+			s.saveState();
+			assertArrayEquals(first, Files.readAllBytes(dir.resolve(AccountStore.STATE_BACKUP)));
+			byte[] second = Files.readAllBytes(dir.resolve(AccountStore.STATE_FILE));
+			s.saveState();
+			assertArrayEquals("an unchanged save keeps the older backup", first,
+				Files.readAllBytes(dir.resolve(AccountStore.STATE_BACKUP)));
+
+			// a damaged account.json: the store reads the backup, and the next save doesn't put the damage in it
+			Files.write(dir.resolve(AccountStore.STATE_FILE), "{\"v\":2,\"ac".getBytes(StandardCharsets.UTF_8));
+		}
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertEquals(1, s.state().section("test").get("n").getAsInt());
+			assertTrue(s.tryAcquireLease());
+			s.saveState();
+			Path dir = path(s.directory());
+			assertEquals(1, AccountState.parse(Files.readAllBytes(dir.resolve(AccountStore.STATE_BACKUP)))
+				.section("test").get("n").getAsInt());
+		}
+	}
+
+	/** Every build wrote v in account.json: one without it is old, and gets this build's stamp before any append. */
+	@Test
+	public void aStateWithoutAVersionIsOld() throws Exception
+	{
+		assertEquals(1, AccountState.parse("{\"ac\":\"x\"}".getBytes(StandardCharsets.UTF_8)).version());
+		assertEquals(Integer.MAX_VALUE, AccountState.parse("{\"v\":\"next\"}".getBytes(StandardCharsets.UTF_8)).version());
+		Filepath root = tempRoot("nov");
+		AtomicLong clock = new AtomicLong(T0);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.append(flipOf("a", 4151, T0));
+		}
+		Path state = path(root).resolve(ACC).resolve(AccountStore.STATE_FILE);
+		Files.write(state, ("{\"ac\":\"" + ACC + "\",\"cr\":1}").getBytes(StandardCharsets.UTF_8));
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertFalse(s.isReadOnly());
+			assertTrue(s.tryAcquireLease());
+			assertEquals(com.flippingutilities.v2.model.Schema.VERSION, s.state().version());
+			assertTrue(new String(Files.readAllBytes(state), StandardCharsets.UTF_8).contains(
+				"\"v\":" + com.flippingutilities.v2.model.Schema.VERSION));
+		}
+		Files.write(state, ("{\"v\":\"next\",\"ac\":\"" + ACC + "\"}").getBytes(StandardCharsets.UTF_8));
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue("an unknown version is never written over", s.isReadOnly());
+		}
+	}
+	/**
+	 * Sealing builds the gzip and the index from the old sealed bytes and the plain bytes in sequence (no concatenated
+	 * copy of the month): a re-seal still holds exactly the old stream followed by the late lines.
+	 */
+	@Test
+	public void aReSealKeepsTheOldStreamThenTheLateLinesVerbatim() throws Exception
+	{
+		Filepath root = tempRoot("reseal");
+		AtomicLong clock = new AtomicLong(T0);
+		YearMonth jan = YearMonth.of(2026, 1);
+		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
+		{
+			assertTrue(s.tryAcquireLease());
+			s.append(flipOf("a", 4151, T0));
+			clock.set(T0 + 40 * DAY);
+			assertTrue(s.seal(jan));
+			Path dir = path(s.directory());
+			byte[] sealedBefore = gunzip(dir.resolve(Months.sealedName(jan)));
+			s.appendBatch(Collections.singletonList(new AccountStore.Append(trade("late", 4151, true, 1, 10, T0 + DAY),
+				T0 + DAY, null)));
+			byte[] late = Files.readAllBytes(dir.resolve(Months.plainName(jan)));
+			assertTrue(s.seal(jan));
+			byte[] expected = Arrays.copyOf(sealedBefore, sealedBefore.length + late.length);
+			System.arraycopy(late, 0, expected, sealedBefore.length, late.length);
+			assertArrayEquals(expected, gunzip(dir.resolve(Months.sealedName(jan))));
+			assertEquals(expected.length, s.sealedIndex(jan).bytes);
+			assertEquals(6, s.loadMonth(jan).size());
+			assertEquals(2, s.itemHistory(4151).stream().filter(e -> e.getRecord() instanceof TradeRecord
+				&& ((TradeRecord) e.getRecord()).isBuy()).count());
+		}
+	}
+
+	private static byte[] gunzip(Path f) throws Exception
+	{
+		try (java.io.InputStream in = new java.util.zip.GZIPInputStream(Files.newInputStream(f)))
+		{
+			java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+			byte[] buf = new byte[1 << 16];
+			int n;
+			while ((n = in.read(buf)) > 0)
+			{
+				out.write(buf, 0, n);
+			}
+			return out.toByteArray();
 		}
 	}
 }

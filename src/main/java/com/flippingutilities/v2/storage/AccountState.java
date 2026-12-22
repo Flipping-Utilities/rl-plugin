@@ -70,9 +70,26 @@ public final class AccountState
 		return json;
 	}
 
+	/**
+	 * The schema the account was last written with. Every build wrote {@code v}, so a state without it is treated as the
+	 * oldest schema (1): the lease holder stamps its own before appending, and nothing older can be mistaken for
+	 * current. A {@code v} that isn't a number can only come from something this build doesn't know: newest, so the
+	 * store opens read-only rather than write over it.
+	 */
 	public int version()
 	{
-		return json.has("v") ? json.get("v").getAsInt() : Schema.VERSION;
+		if (!json.has("v") || json.get("v").isJsonNull())
+		{
+			return 1;
+		}
+		try
+		{
+			return json.get("v").getAsInt();
+		}
+		catch (RuntimeException e)
+		{
+			return Integer.MAX_VALUE;
+		}
 	}
 
 	public String accountHash()

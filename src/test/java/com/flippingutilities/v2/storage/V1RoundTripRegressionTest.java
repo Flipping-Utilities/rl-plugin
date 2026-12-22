@@ -33,6 +33,10 @@ import static org.junit.Assert.*;
  */
 public class V1RoundTripRegressionTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private static final String NAME = "Some Name";
 	private static final String HASH = "777";
 

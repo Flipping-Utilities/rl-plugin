@@ -63,8 +63,16 @@ import net.runelite.client.util.Filepath;
  * Only the lease holder seals and writes derived files.</li>
  * <li>Loading never fails as a whole: bad lines are skipped and counted, and kept verbatim.</li>
  * </ul>
- * {@link #append} and the reads are safe from any thread and from several processes; the ledger thread is
- * nevertheless the single intended caller (records.md §15).
+ * Threading contract: one caller at a time, the ledger thread (records.md §15). What is safe beyond that:
+ * <ul>
+ * <li>across processes and across stores of one folder: appends, seals and tail repairs, through the guard;</li>
+ * <li>inside one store: {@link #appendBatch} and {@link #seal} from several threads at once (they hold the guard
+ * exclusive; {@code ConcurrencyTest}).</li>
+ * </ul>
+ * Nothing else is: the reads, {@link #poll}, the state and whole-file methods share unsynchronized caches (the month
+ * index, follow positions, the plain-month index) and refresh them outside the guard ({@code followIndex} at the
+ * start of a read), so two of them on different threads at once, or one of them next to an append, can corrupt the
+ * caches. Handing the store from one thread to another between calls is fine (tests do).
  */
 @Slf4j
 public final class AccountStore implements AutoCloseable
@@ -203,7 +211,13 @@ public final class AccountStore implements AutoCloseable
 		return true;
 	}
 
-	/** Size and mtime of account.json / index.json when they were last read (to notice another writer). */
+	/**
+	 * Size and mtime of account.json / index.json when they were last read (to notice another writer). A stat, not a
+	 * read: followers check it on every poll. Every write is a whole-file replace, so two versions only look the same
+	 * when they have the same size and were written within one mtime tick; the mtime is kept at the file system's
+	 * full precision (100 ns on NTFS, 1 ns on ext4/APFS), not in ms. A generation counter inside the files would need a
+	 * read per check, so there is none.
+	 */
 	private long[] stateStamp = new long[2];
 	private long[] indexStamp = new long[2];
 
@@ -212,7 +226,8 @@ public final class AccountStore implements AutoCloseable
 		Filepath f = dir.joinSegment(name);
 		try
 		{
-			return f.exists() ? new long[]{f.size(), f.getLastModifiedTime().toMillis()} : new long[2];
+			return f.exists() ? new long[]{f.size(), f.getLastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS)}
+				: new long[2];
 		}
 		catch (IOException e)
 		{
@@ -442,9 +457,42 @@ public final class AccountStore implements AutoCloseable
 		// read-only rather than drop keys it doesn't know (records.md §13, review recheck m2)
 		state.json().addProperty("v", options.getSchema());
 		byte[] data = state.toBytes();
+		rotateBackup(data);
 		AtomicFiles.write(dir, STATE_FILE, data);
-		AtomicFiles.write(dir, STATE_BACKUP, data);
 		stateStamp = stamp(STATE_FILE);
+	}
+
+	/**
+	 * Keeps the version being replaced as {@code account.json.bak}, so the fallback really is the previous state (a
+	 * copy of the new bytes, as before, failed the same way the new file would). Copied, not moved: account.json is
+	 * whole at every moment. Only a current file that parses is kept, and an unchanged save keeps the older backup.
+	 */
+	private void rotateBackup(byte[] next) throws IOException
+	{
+		Filepath current = dir.joinSegment(STATE_FILE);
+		byte[] prev = current.exists() ? AtomicFiles.read(current) : null;
+		if (prev == null)
+		{
+			if (!dir.joinSegment(STATE_BACKUP).exists())
+			{
+				// the first save: a backup from the start, as every build had one
+				AtomicFiles.write(dir, STATE_BACKUP, next);
+			}
+			return;
+		}
+		if (java.util.Arrays.equals(prev, next))
+		{
+			return;
+		}
+		try
+		{
+			AccountState.parse(prev);
+		}
+		catch (RuntimeException e)
+		{
+			return; // an unreadable current file never replaces a good backup (loadState kept a copy of it)
+		}
+		AtomicFiles.write(dir, STATE_BACKUP, prev);
 	}
 
 	/**
@@ -587,8 +635,9 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * A section of index.json besides the storage part (the engine's per-month totals: "totals"), parsed from its
-	 * saved text, or null. Written back with the storage part; {@link #setIndexExtra} then {@link #saveIndexExtra}.
+	 * A section of index.json besides the storage part, parsed from its saved text, or null. Older builds kept the
+	 * engine's per-month totals there ("totals", now {@code totals.json}): index.json was rewritten on every engine
+	 * flush. Sections are kept as they are when the index is written, unless removed.
 	 */
 	@SuppressWarnings("deprecation")
 	public JsonElement indexExtra(String key)
@@ -597,16 +646,10 @@ public final class AccountStore implements AutoCloseable
 		return raw == null ? null : new JsonParser().parse(raw);
 	}
 
-	/** Replaces a section of index.json (lease holder; {@link #saveIndexExtra} persists). */
-	public void setIndexExtra(String key, JsonElement value)
+	/** Drops a section of index.json at its next write (a seal); index.json isn't rewritten for it. */
+	public void removeIndexExtra(String key)
 	{
-		indexExtra.put(key, value.toString());
-	}
-
-	public void saveIndexExtra() throws IOException
-	{
-		requireLease();
-		saveIndex();
+		indexExtra.remove(key);
 	}
 
 	/** The persisted index of a sealed month (null for unsealed months). */
@@ -874,12 +917,11 @@ public final class AccountStore implements AutoCloseable
 		{
 			followIndex();
 			boolean created = !f.exists();
-			long size = created ? 0 : f.size();
-			if (size > 0 && lastByte(f, size) != '\n')
+			if (!created && JournalFile.endsTorn(f))
 			{
 				repairTail(f);
-				size = f.size();
 			}
+			long size = created ? 0 : f.size();
 			StringBuilder sb = new StringBuilder(lines.size() * 200);
 			if (size == 0)
 			{
@@ -894,16 +936,7 @@ public final class AccountStore implements AutoCloseable
 				sb.append(l).append('\n');
 				pos += l.getBytes(StandardCharsets.UTF_8).length + 1;
 			}
-			byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
-			try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-				StandardOpenOption.APPEND))
-			{
-				AtomicFiles.writeFully(ch, ByteBuffer.wrap(data));
-				if (options.isFsync())
-				{
-					ch.force(false);
-				}
-			}
+			JournalFile.append(f, sb.toString().getBytes(StandardCharsets.UTF_8), options.isFsync());
 			if (created)
 			{
 				monthFilesChanged();
@@ -933,19 +966,6 @@ public final class AccountStore implements AutoCloseable
 	{
 		return HeaderRecord.builder().version(options.getSchema()).account(accountHash).month(month.toString())
 			.createdAt(options.now()).app(options.getApp()).build();
-	}
-
-	private static int lastByte(Filepath f, long size) throws IOException
-	{
-		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
-		{
-			ByteBuffer b = ByteBuffer.allocate(1);
-			if (ch.read(b, size - 1) != 1)
-			{
-				return -1;
-			}
-			return b.get(0);
-		}
 	}
 
 	/**
@@ -1140,7 +1160,7 @@ public final class AccountStore implements AutoCloseable
 		{
 			// a scan from an offset starts there (sliced readers resume at an offset every few ms: reading the month from
 			// its start each time never got past a large month's prefix)
-			long start = lineStartAt(ch, from - base, skip);
+			long start = JournalFile.lineStartAt(ch, from - base, skip);
 			long[] end = {start};
 			ch.position(start);
 			LineScanner.scan(Channels.newInputStream(ch), start, (off, len, text) ->
@@ -1153,20 +1173,6 @@ public final class AccountStore implements AutoCloseable
 			});
 			return base + end[0];
 		}
-	}
-
-	/**
-	 * Where a scan of a plain journal for lines at or past {@code wanted} (a file offset) may start: {@code wanted} when
-	 * a line starts there (offsets handed out are line starts or a month's end), else {@code floor}, the whole file.
-	 */
-	private static long lineStartAt(FileChannel ch, long wanted, long floor) throws IOException
-	{
-		if (wanted <= floor || wanted > ch.size())
-		{
-			return floor;
-		}
-		java.nio.ByteBuffer one = java.nio.ByteBuffer.allocate(1);
-		return ch.read(one, wanted - 1) == 1 && one.get(0) == '\n' ? wanted : floor;
 	}
 
 	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, RawSink sink)
@@ -1294,7 +1300,10 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
-	/** Loads the last {@code n} arrival months (n = 2: current + previous) and starts tailing them. */
+	/**
+	 * Loads the last {@code n} arrival months (n = 2: current + previous) and starts tailing them. Only tests use it so
+	 * far (the runtime loads through {@link #loadHot}).
+	 */
 	public List<JournalEntry> loadRecent(int n) throws IOException
 	{
 		followIndex();
@@ -1947,32 +1956,7 @@ public final class AccountStore implements AutoCloseable
 	/** Size of a plain journal up to its last newline. */
 	private static long wholeLinesSize(Filepath plain) throws IOException
 	{
-		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-		{
-			return ch.size() - trailingFragment(ch, ch.size());
-		}
-	}
-
-	/** Bytes after the last newline. */
-	private static long trailingFragment(FileChannel ch, long size) throws IOException
-	{
-		long pos = size;
-		ByteBuffer b = ByteBuffer.allocate(4096);
-		while (pos > 0)
-		{
-			int n = (int) Math.min(4096, pos);
-			b.clear().limit(n);
-			ch.read(b, pos - n);
-			for (int i = n - 1; i >= 0; i--)
-			{
-				if (b.get(i) == '\n')
-				{
-					return size - (pos - n + i + 1);
-				}
-			}
-			pos -= n;
-		}
-		return size;
+		return JournalFile.wholeLinesSize(plain);
 	}
 
 	// ------------------------------------------------------------------ housekeeping
@@ -2047,31 +2031,22 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * Cuts a last line without a newline (a crash mid-write), saving the cut bytes to
-	 * {@code <file>.torn-<epochMs>} first, so nothing is destroyed. The guard must be held exclusive (then no append
-	 * is in flight, so a fragment can only be a crash remnant).
+	 * Repairs a last line without a newline (a crash mid-write) like every line file ({@link JournalFile}): a complete
+	 * record gets its newline, anything else is saved whole to {@code <file>.torn-<epochMs>} and cut, so nothing is
+	 * destroyed. The guard must be held exclusive (then no append is in flight, so a fragment can only be a crash
+	 * remnant).
 	 */
 	private void repairTail(Filepath plain) throws IOException
 	{
-		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ, StandardOpenOption.WRITE))
+		JournalFile.Tail t = JournalFile.repairTail(plain, options.now());
+		if (t == JournalFile.Tail.CLEAN)
 		{
-			long size = ch.size();
-			long frag = trailingFragment(ch, size);
-			if (frag == 0 || size == 0)
-			{
-				return;
-			}
-			ByteBuffer b = ByteBuffer.allocate((int) Math.min(frag, 16 << 20));
-			ch.read(b, size - frag);
-			String tornName = plain.getFileName() + TORN_SUFFIX + options.now();
-			AtomicFiles.write(dir, tornName, java.util.Arrays.copyOf(b.array(), b.position()));
-			ch.truncate(size - frag);
-			ch.force(true);
-			forgetPlainIndex(plain);
-			health.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
-			log.warn("journal {} of account {} had a torn last line ({} bytes, saved to {})", plain.getFileName(),
-				accountHash, frag, tornName);
+			return;
 		}
+		forgetPlainIndex(plain);
+		health.count(StorageHealth.Event.TORN_TAIL_REPAIRED);
+		log.warn("journal {} of account {} had a torn last line ({})", plain.getFileName(), accountHash,
+			t == JournalFile.Tail.COMPLETED ? "a whole record: its newline was added" : "saved aside and cut");
 	}
 
 	/** Rebuilds index entries of sealed months whose file doesn't match the index (lease holder). */
@@ -2236,11 +2211,14 @@ public final class AccountStore implements AutoCloseable
 			return false;
 		}
 		repairTail(plain);
+		// memory: the old sealed bytes (in the stream's own buffer, never copied) and the plain bytes; the index is built
+		// from the two in sequence rather than from a third, concatenated copy of the month
 		byte[] oldBytes = new byte[0];
+		int oldLen = 0;
 		long oldCrc = -1;
 		if (sealed.exists())
 		{
-			ByteArrayOutputStream old = new ByteArrayOutputStream();
+			Bytes old = new Bytes();
 			boolean[] damaged = {false};
 			MonthIndex prev = sealedIndex.get(m);
 			if (describes(prev, sealed))
@@ -2274,19 +2252,15 @@ public final class AccountStore implements AutoCloseable
 				countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), -1);
 				sealed.copyTo(dir.joinSegment(sealed.getFileName() + ".damaged-" + options.now()));
 			}
-			oldBytes = old.toByteArray();
+			oldBytes = old.array();
+			oldLen = old.size();
 			// a damaged member may end mid-line: keep whole lines only (the damaged copy keeps the rest)
-			int cut = oldBytes.length;
-			while (cut > 0 && oldBytes[cut - 1] != '\n')
+			while (oldLen > 0 && oldBytes[oldLen - 1] != '\n')
 			{
-				cut--;
-			}
-			if (cut != oldBytes.length)
-			{
-				oldBytes = java.util.Arrays.copyOf(oldBytes, cut);
+				oldLen--;
 			}
 			CRC32 c = new CRC32();
-			c.update(oldBytes);
+			c.update(oldBytes, 0, oldLen);
 			oldCrc = c.getValue();
 		}
 		long skip = sealed.exists() ? mergedPrefix(m, plain) : 0;
@@ -2300,9 +2274,9 @@ public final class AccountStore implements AutoCloseable
 			StandardOpenOption.TRUNCATE_EXISTING))
 		{
 			w = new BlockGzip.Writer(Channels.newOutputStream(ch));
-			if (oldBytes.length > 0)
+			if (oldLen > 0)
 			{
-				w.raw(oldBytes, 0, oldBytes.length);
+				w.raw(oldBytes, 0, oldLen);
 			}
 			if (plainBytes.length > skip)
 			{
@@ -2337,9 +2311,10 @@ public final class AccountStore implements AutoCloseable
 		}
 		sealStep("verified");
 		MonthIndex idx = new MonthIndex(m);
-		byte[] stream = concat(oldBytes, plainBytes, (int) skip);
 		String name = sealed.getFileName();
-		LineScanner.scan(new ByteArrayInputStream(stream), 0, (off, len, text) ->
+		// the old part ends with a newline, so no line spans the two parts
+		LineScanner.scan(new java.io.SequenceInputStream(new ByteArrayInputStream(oldBytes, 0, oldLen),
+			new ByteArrayInputStream(plainBytes, (int) skip, plainBytes.length - (int) skip)), 0, (off, len, text) ->
 		{
 			JournalEntry e = decode(m, name, off, true, text);
 			idx.add(e == null ? new int[0] : e.getItems(), off, e == null ? null : e.getRecord());
@@ -2408,12 +2383,18 @@ public final class AccountStore implements AutoCloseable
 		return true;
 	}
 
-	private static byte[] concat(byte[] a, byte[] b, int bFrom)
+	/** A byte buffer whose array is handed out as it is (a month's bytes aren't copied once more to get them). */
+	private static final class Bytes extends ByteArrayOutputStream
 	{
-		byte[] r = new byte[a.length + b.length - bFrom];
-		System.arraycopy(a, 0, r, 0, a.length);
-		System.arraycopy(b, bFrom, r, a.length, b.length - bFrom);
-		return r;
+		Bytes()
+		{
+			super(1 << 16);
+		}
+
+		byte[] array()
+		{
+			return buf;
+		}
 	}
 
 	/**

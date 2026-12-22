@@ -44,6 +44,8 @@ public final class AccountLock implements AutoCloseable
 	private Object playerOwner;
 	/** Byte of the player lease. */
 	static final int PLAYER_BYTE = 2;
+	/** Guards {@link #sharedGuard} and {@link #sharedHolders} (see {@link #shared}). */
+	private final Object sharedMonitor = new Object();
 	private FileLock sharedGuard;
 	private int sharedHolders;
 
@@ -218,13 +220,21 @@ public final class AccountLock implements AutoCloseable
 		}
 	}
 
-	/** Holds the guard shared (appends) until the returned handle is closed. */
+	/**
+	 * Holds the guard shared (appends, reads) until the returned handle is closed.
+	 *
+	 * <p>The first holder in this JVM takes the OS lock on byte 1, which blocks while another process holds it
+	 * exclusive (a seal). That wait happens under {@link #sharedMonitor}, not this object's monitor: only other
+	 * {@code shared()} callers wait with it (they need the same OS lock anyway), while the lease and player methods
+	 * ({@code holdsLease}, {@code tryPlayer}…, synchronized on this object) stay answerable during another client's seal.
+	 * The lease, guard and player bytes never overlap, so the monitors never guard the same lock.
+	 */
 	public Held shared() throws IOException
 	{
 		guard.readLock().lock();
 		try
 		{
-			synchronized (this)
+			synchronized (sharedMonitor)
 			{
 				if (sharedHolders == 0)
 				{
@@ -240,7 +250,7 @@ public final class AccountLock implements AutoCloseable
 		}
 		return () ->
 		{
-			synchronized (this)
+			synchronized (sharedMonitor)
 			{
 				sharedHolders--;
 				if (sharedHolders == 0 && sharedGuard != null)

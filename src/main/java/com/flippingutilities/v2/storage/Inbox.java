@@ -6,7 +6,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -28,7 +27,8 @@ import net.runelite.client.util.Filepath;
  * <li>{@code inbox-<n>.jsonl}: append-only segments written only by the holder of the account's player lease. One
  * line per batch ({@code {"r":[<journal line>,…]}}, the journal's own line encoding with its {@code @a}/{@code @i}),
  * one {@code write()}, fsync'd: a batch is in or out as a whole. A crash mid-write leaves a fragment without a newline;
- * readers stop before it and the next player cuts it (saved aside first).</li>
+ * readers stop before it and the next player repairs it like a journal tail ({@link JournalFile}: a whole batch gets
+ * its newline, anything else is saved aside, then cut).</li>
  * <li>{@code inbox.ack}: how far the writer journaled (segment and byte offset), written only by the writer lease
  * holder after the journal append. A crash between the two replays the batch: journaling is idempotent for facts
  * (fills by trade and seq, trades and movements by id: records.md §2).</li>
@@ -134,20 +134,12 @@ public final class Inbox
 		sb.append("]}\n");
 		int seg = writeSegment();
 		Filepath f = dir.joinSegment(name(seg));
-		if (endsTorn(f))
+		if (JournalFile.endsTorn(f))
 		{
 			// an append of this lease failed part-way (disk full): the retry must not join the fragment
 			repairTail(f);
 		}
-		try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-			StandardOpenOption.APPEND))
-		{
-			AtomicFiles.writeFully(ch, ByteBuffer.wrap(sb.toString().getBytes(StandardCharsets.UTF_8)));
-			if (store.options().isFsync())
-			{
-				ch.force(false);
-			}
-		}
+		JournalFile.append(f, sb.toString().getBytes(StandardCharsets.UTF_8), store.options().isFsync());
 	}
 
 	/** What {@link #append} refuses: a record the journal wouldn't take. */
@@ -203,77 +195,25 @@ public final class Inbox
 		return writeSeg;
 	}
 
-	private static boolean endsTorn(Filepath f) throws IOException
-	{
-		if (!f.exists())
-		{
-			return false;
-		}
-		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
-		{
-			long size = ch.size();
-			if (size == 0)
-			{
-				return false;
-			}
-			ByteBuffer b = ByteBuffer.allocate(1);
-			ch.read(b, size - 1);
-			return b.get(0) != (byte) 10; // newline
-		}
-	}
-
 	/** The player lease changed hands: the next append looks at the files again. */
 	public void forgetWriteSegment()
 	{
 		writeSeg = -1;
 	}
 
-	/** A crash mid-write left a line without its newline: saved aside and cut (player lease holder, no reader past it). */
+	/**
+	 * A crash mid-write left a line without its newline (player lease holder, no reader past it): a whole batch gets
+	 * its newline, anything else is saved aside and cut ({@link JournalFile}, the journals' policy).
+	 */
 	private void repairTail(Filepath f) throws IOException
 	{
-		if (!f.exists())
+		JournalFile.Tail t = JournalFile.repairTail(f, store.options().now());
+		if (t != JournalFile.Tail.CLEAN)
 		{
-			return;
-		}
-		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ, StandardOpenOption.WRITE))
-		{
-			long size = ch.size();
-			long frag = trailingFragment(ch, size);
-			if (frag == 0)
-			{
-				return;
-			}
-			ByteBuffer b = ByteBuffer.allocate((int) Math.min(frag, 1 << 20));
-			ch.read(b, size - frag);
-			dir.joinSegment(f.getFileName() + AccountStore.TORN_SUFFIX + store.options().now()).write(
-				java.util.Arrays.copyOf(b.array(), b.position()));
-			ch.truncate(size - frag);
-			ch.force(true);
 			store.health().count(StorageHealth.Event.TORN_TAIL_REPAIRED);
-			log.warn("inbox {} of account {} ended with a torn batch ({} bytes); saved aside and cut", f.getFileName(),
-				store.accountHash(), frag);
+			log.warn("inbox {} of account {} ended with a torn batch ({})", f.getFileName(), store.accountHash(),
+				t == JournalFile.Tail.COMPLETED ? "a whole batch: its newline was added" : "saved aside and cut");
 		}
-	}
-
-	private static long trailingFragment(FileChannel ch, long size) throws IOException
-	{
-		long pos = size;
-		ByteBuffer b = ByteBuffer.allocate(4096);
-		while (pos > 0)
-		{
-			int n = (int) Math.min(4096, pos);
-			b.clear().limit(n);
-			ch.read(b, pos - n);
-			for (int i = n - 1; i >= 0; i--)
-			{
-				if (b.get(i) == '\n')
-				{
-					return size - (pos - n + i + 1);
-				}
-			}
-			pos -= n;
-		}
-		return size;
 	}
 
 	// ------------------------------------------------------------------ writer side

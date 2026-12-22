@@ -265,14 +265,10 @@ public final class V1Sync
 			{
 				continue;
 			}
-			long fromPos = JournalLines.position(m, from);
 			long[] reached = {from};
-			store.loadMonths(m, m, e ->
+			// only the lines past the cursor are decoded (sealed blocks before it aren't even decompressed)
+			store.scanMonthFrom(m, from, e ->
 			{
-				if (e.getPosition() < fromPos)
-				{
-					return;
-				}
 				reached[0] = Math.max(reached[0], JournalLines.offsetOf(e.getPosition()) + 1);
 				if (e.getRecord() instanceof TradeRecord && !fromFile.contains(e.getPosition()))
 				{
@@ -335,7 +331,7 @@ public final class V1Sync
 		data.setLastModifiedAt(Instant.ofEpochMilli(stamp));
 		new TradePersister(gson, gameRoot).writeToFile(baseName(), data);
 		fromFile.clear();
-		recordFile(v1, file);
+		recordFile(v1, file, null);
 		addBase(v1, stamp, ends, next);
 		saveCursor(next);
 		v1.remove(REMIRROR);
@@ -817,7 +813,24 @@ public final class V1Sync
 			store.saveState();
 			return null;
 		}
-		return reimport(file, cursor(), true);
+		// the re-import records this hash rather than hashing the file a second time; taken before the import reads
+		// the file, it can only be older than what was imported, and an older one only makes the next check import again
+		return reimport(file, cursor(), true, new Seen(size, mtime, sha));
+	}
+
+	/** Size, mtime and SHA-256 of the v1 file, as recorded in {@code v1}. */
+	private static final class Seen
+	{
+		final long size;
+		final long mtime;
+		final String sha256;
+
+		Seen(long size, long mtime, String sha256)
+		{
+			this.size = size;
+			this.mtime = mtime;
+			this.sha256 = sha256;
+		}
 	}
 
 	/**
@@ -831,12 +844,13 @@ public final class V1Sync
 		{
 			throw new IOException("no linked v1 file to import");
 		}
-		return reimport(file, cursor(), true);
+		return reimport(file, cursor(), true, null);
 	}
 
 	/**
 	 * Imports another v1 file of this account once, without linking it (a file left under an old name): new trades,
-	 * extra fills, closes and edits; never deletions (nothing of the journal was mirrored to it).
+	 * extra fills, closes and edits; never deletions (nothing of the journal was mirrored to it). Only
+	 * {@link V1Files#attach} calls it, which isn't wired yet.
 	 */
 	public ConversionReport importOnce(String otherFile) throws IOException
 	{
@@ -845,7 +859,7 @@ public final class V1Sync
 		{
 			throw new IOException("no v1 file " + otherFile);
 		}
-		return reimport(file, null, false);
+		return reimport(file, null, false, null);
 	}
 
 	/** Compact latest state of one journaled trade. */
@@ -874,7 +888,8 @@ public final class V1Sync
 	 * @param mirrored what was mirrored into this file (null: nothing, a file never linked); trades it held then and lacks
 	 * now are deletions, held for the user ({@link #pendingDeletions})
 	 */
-	private ConversionReport reimport(Filepath file, Map<YearMonth, Long> mirrored, boolean linked) throws IOException
+	private ConversionReport reimport(Filepath file, Map<YearMonth, Long> mirrored, boolean linked, Seen seen)
+		throws IOException
 	{
 		long started = System.currentTimeMillis();
 		ConversionReport report = new ConversionReport();
@@ -1214,7 +1229,7 @@ public final class V1Sync
 		if (linked)
 		{
 			JsonObject v1 = store.state().v1();
-			recordFile(v1, file);
+			recordFile(v1, file, seen);
 			v1.addProperty("importedAt", store.options().now());
 			store.state().section("migration").add("lastReimport", report.toJson());
 		}
@@ -1339,11 +1354,16 @@ public final class V1Sync
 		}
 	}
 
-	private void recordFile(JsonObject v1, Filepath file) throws IOException
+	/** @param seen the file as already hashed, or null to look at it now */
+	private void recordFile(JsonObject v1, Filepath file, Seen seen) throws IOException
 	{
-		v1.addProperty("size", file.size());
-		v1.addProperty("mtime", file.getLastModifiedTime().toMillis());
-		v1.addProperty("sha256", V1Converter.sha256(file));
+		if (seen == null)
+		{
+			seen = new Seen(file.size(), file.getLastModifiedTime().toMillis(), V1Converter.sha256(file));
+		}
+		v1.addProperty("size", seen.size);
+		v1.addProperty("mtime", seen.mtime);
+		v1.addProperty("sha256", seen.sha256);
 		v1.addProperty("syncedAt", store.options().now());
 	}
 }

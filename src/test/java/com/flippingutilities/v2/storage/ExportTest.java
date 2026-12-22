@@ -26,6 +26,10 @@ import static org.junit.Assert.*;
 
 public class ExportTest
 {
+	/** Deletes the temp folders each test creates. */
+	@org.junit.Rule
+	public final TempDirs tempDirs = new TempDirs();
+
 	private final AtomicLong clock = new AtomicLong(T0);
 
 	/** An account with sealed and plain months, an unknown kind, an unreadable line and a profile record. */

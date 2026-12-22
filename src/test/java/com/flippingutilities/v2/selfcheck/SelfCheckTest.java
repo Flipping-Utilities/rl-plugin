@@ -256,6 +256,47 @@ public class SelfCheckTest
 	}
 
 	@Test
+	public void anOlderBuildsSelfcheckJsonIsMovedToTheSpecialName() throws Exception
+	{
+		String id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+		File legacy = new File(tmp.getRoot(), SelfCheckState.LEGACY_FILE);
+		Files.write(legacy.toPath(), ("{\"installId\":\"" + id + "\",\"lastSentAt\":5,\"corruptLines\":2}")
+			.getBytes(StandardCharsets.UTF_8));
+
+		SelfCheckState s = SelfCheckState.load(Filepath.Unchecked.getRooted(tmp.getRoot().toPath()));
+		assertEquals("the install id survives the rename", id, s.installId());
+		assertEquals(5, s.lastSentAt());
+		assertEquals(2, s.reportedStorage().corruptLines);
+		assertFalse("1.x no longer sees a selfcheck account", legacy.exists());
+		assertTrue(new File(tmp.getRoot(), SelfCheckState.FILE).isFile());
+
+		// an older build run again recreates it: the new file wins, the stray one goes
+		Files.write(legacy.toPath(), "{\"installId\":\"2b4e28ba-2fa1-41d2-883f-0016d3cca427\"}".getBytes(StandardCharsets.UTF_8));
+		assertEquals(id, SelfCheckState.load(Filepath.Unchecked.getRooted(tmp.getRoot().toPath())).installId());
+		assertFalse(legacy.exists());
+	}
+
+	@Test
+	public void aRealAccountCalledSelfcheckIsLeftAlone() throws Exception
+	{
+		File legacy = new File(tmp.getRoot(), SelfCheckState.LEGACY_FILE);
+		byte[] account = ("{\"installId\":\"1b4e28ba-2fa1-41d2-883f-0016d3cca427\",\"trades\":[],"
+			+ "\"sessionStartTime\":1}").getBytes(StandardCharsets.UTF_8);
+		Files.write(legacy.toPath(), account);
+		SelfCheckState.load(Filepath.Unchecked.getRooted(tmp.getRoot().toPath()));
+		assertTrue(legacy.exists());
+		assertEquals(new String(account, StandardCharsets.UTF_8), new String(Files.readAllBytes(legacy.toPath()), StandardCharsets.UTF_8));
+		assertFalse(new File(tmp.getRoot(), SelfCheckState.FILE).exists());
+
+		Files.write(legacy.toPath(), "{\"trades\":[]}".getBytes(StandardCharsets.UTF_8));
+		SelfCheckState.load(Filepath.Unchecked.getRooted(tmp.getRoot().toPath()));
+		assertTrue("no install id: not ours", legacy.exists());
+		Files.write(legacy.toPath(), "not json".getBytes(StandardCharsets.UTF_8));
+		SelfCheckState.load(Filepath.Unchecked.getRooted(tmp.getRoot().toPath()));
+		assertTrue(legacy.exists());
+	}
+
+	@Test
 	public void turnedOffItKeepsNoBacklog()
 	{
 		SelfCheckMetrics metrics = new SelfCheckMetrics();
