@@ -14,17 +14,13 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Pool;
-import com.flippingutilities.v2.model.ProducedMode;
 import com.flippingutilities.v2.model.RecipeNode;
-import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.Rule;
 import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
-import com.flippingutilities.v2.model.TxState;
-import com.flippingutilities.v2.model.WriteoffMode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -79,6 +75,8 @@ public final class Ledger
 	private final Reconciler reconciler;
 	private final Transactions txs;
 	private final LegacyFreeze legacy;
+	private final Matcher matcher;
+	private final RecipeMatcher recipes;
 	public final Stats stats;
 
 	public static final class Stats
@@ -115,6 +113,8 @@ public final class Ledger
 		reconciler = new Reconciler(state);
 		txs = new Transactions(state, lots, sources);
 		legacy = new LegacyFreeze(state, lots, sources);
+		matcher = new Matcher(state, lots, sources, decisionIndex, policies, txs);
+		recipes = matcher.recipes;
 	}
 
 	// ================================================================== commands
@@ -543,7 +543,7 @@ public final class Ledger
 		{
 			return true;
 		}
-		Src next = b.srcs.ceiling(probe(from));
+		Src next = b.srcs.ceiling(Matcher.probe(from));
 		if (next != null && next.key.compareTo(to) < 0)
 		{
 			return false;
@@ -1038,7 +1038,7 @@ public final class Ledger
 				prev.usable = false;
 				lots.removeSrc(prev);
 			}
-			Src next = m.isDeleted() ? null : movementSrc(m, arrivedAt);
+			Src next = m.isDeleted() ? null : sources.movementSrc(m, arrivedAt);
 			if (next != null)
 			{
 				registerSrc(next);
@@ -1057,17 +1057,7 @@ public final class Ledger
 			return;
 		}
 		stats.facts++;
-		addFact(movementSrc(m, arrivedAt));
-	}
-
-	private Src movementSrc(MovementRecord m, long arrivedAt)
-	{
-		boolean inflow = m.isInflow();
-		OKey key = new OKey(m.getAt(), inflow ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
-		Src s = new Src(m.ref(), m.getId(), false, state.accountId(m.getAccount()), m.getItemId(), inflow, Math.abs(m.getQty()),
-			m.getValue(), 0, key, m.getAt(), arrivedAt, null, m.getType(), m);
-		s.usable = !state.frozen(s);
-		return s;
+		addFact(sources.movementSrc(m, arrivedAt));
 	}
 
 	/** A new fact: in order → frontier processing; late → auto-recalculate within the window, else lock + suggest. */
@@ -1098,12 +1088,12 @@ public final class Ledger
 		b.lateAnchors.add(s.id);
 		if (s.inflow)
 		{
-			onInflow(s);
-			fillGaps(b, s.key);
+			matcher.onInflow(s);
+			matcher.fillGaps(b, s.key);
 		}
 		else
 		{
-			onOutflow(s);
+			matcher.onOutflow(s);
 		}
 	}
 
@@ -1111,11 +1101,11 @@ public final class Ledger
 	{
 		if (s.inflow)
 		{
-			onInflow(s);
+			matcher.onInflow(s);
 		}
 		else
 		{
-			onOutflow(s);
+			matcher.onOutflow(s);
 			if (s.key.compareTo(s.book.lastOutflow) > 0)
 			{
 				s.book.lastOutflow = s.key;
@@ -1147,865 +1137,9 @@ public final class Ledger
 
 	// ------------------------------------------------------------------ events
 
-	private void onInflow(Src s)
-	{
-		if (s.fill)
-		{
-			String consumedBy = policies.consumedBy(s);
-			if (consumedBy != null)
-			{
-				List<Tx.L> legs = new ArrayList<>();
-				for (Seg g : freeSegs(s))
-				{
-					legs.add(new Tx.L(s, g.from, g.to));
-				}
-				if (!legs.isEmpty())
-				{
-					Tx t = txs.newTx(TxKind.WRITEOFF, s.account, s.book, s.key);
-					t.in.addAll(legs);
-					t.writeoffMode = WriteoffMode.LOSS;
-					t.reason = "consumed";
-					t.provenance = consumedBy;
-					t.pool = s.basePool;
-					t.closedAt = s.orderTime;
-					txs.finish(t);
-				}
-				return;
-			}
-			closeShorts(s);
-		}
-	}
-
-	private List<Seg> freeSegs(Src s)
-	{
-		List<Seg> out = new ArrayList<>();
-		for (Seg g : s.segs)
-		{
-			if (g.free())
-			{
-				out.add(g);
-			}
-		}
-		return out;
-	}
-
-	/** The next buy closes open shorts (awaiting re-buy) of its book, oldest first. */
-	private void closeShorts(Src buy)
-	{
-		Book b = buy.book;
-		if (!b.mayHaveShorts)
-		{
-			return; // no open short in the book: no pass over its transactions for every buy
-		}
-		List<Tx> shorts = null;
-		boolean anyOpen = false;
-		for (Tx t : b.txs)
-		{
-			if (t.isOpen())
-			{
-				anyOpen = true;
-				if (t.eventKey.compareTo(buy.key) < 0 && t.out.get(0).src.book == b)
-				{
-					if (shorts == null)
-					{
-						shorts = new ArrayList<>();
-					}
-					shorts.add(t);
-				}
-			}
-		}
-		if (!anyOpen)
-		{
-			b.mayHaveShorts = false;
-		}
-		if (shorts == null)
-		{
-			return;
-		}
-		shorts.sort(Comparator.comparing((Tx t) -> t.eventKey));
-		for (Tx open : shorts)
-		{
-			List<Seg> free = freeSegs(buy);
-			if (free.isEmpty())
-			{
-				return;
-			}
-			long need = open.outQty();
-			List<Tx.L> legs = new ArrayList<>();
-			Pool pool = free.get(0).pool;
-			long got = 0;
-			for (Seg g : free)
-			{
-				if (got == need || g.pool != pool)
-				{
-					break;
-				}
-				long take = Math.min(need - got, g.qty());
-				legs.add(new Tx.L(buy, g.from, g.from + take));
-				got += take;
-			}
-			Tx.L sale = open.out.get(0);
-			String decision = open.shortOf;
-			String pv = open.provenance;
-			txs.deactivate(open);
-			Tx closed = txs.newTx(TxKind.REVERSE, sale.src.account, b, buy.key);
-			closed.in.addAll(legs);
-			closed.out.add(new Tx.L(sale.src, sale.from, sale.from + got));
-			closed.pool = pool;
-			closed.provenance = PV_SHORT;
-			closed.shortOf = decision;
-			closed.openedAt = sale.src.orderTime;
-			closed.closedAt = buy.orderTime;
-			txs.finish(closed);
-			if (got < need)
-			{
-				awaiting(sale.src, sale.from + got, sale.to, decision, pv);
-			}
-		}
-	}
-
-	private Tx awaiting(Src sale, long from, long to, String decision, String pv)
-	{
-		Tx t = txs.newTx(TxKind.REVERSE, sale.account, sale.book, sale.key);
-		t.state = TxState.AWAITING_REBUY;
-		t.method = Method.USER;
-		t.out.add(new Tx.L(sale, from, to));
-		t.provenance = pv;
-		t.shortOf = decision;
-		t.openedAt = sale.orderTime;
-		t.closedAt = sale.orderTime;
-		txs.finish(t);
-		return t;
-	}
-
-	private void onOutflow(Src s)
-	{
-		// ranges not yet covered, split by the decisions that target them (latest decision per unit wins)
-		for (long[] r : uncoveredRanges(s))
-		{
-			long a = r[0];
-			while (a < r[1])
-			{
-				DecisionRecord d = decisionIndex.decisionAt(s, a);
-				long b = r[1];
-				// extend while the same decision (or none) applies
-				long e = a + 1;
-				while (e < b && decisionIndex.decisionAt(s, e) == d)
-				{
-					e = decisionIndex.nextBoundary(s, e, b);
-				}
-				b = Math.min(b, e);
-				if (d == null)
-				{
-					regular(s, a, b, Method.V2, null);
-				}
-				else
-				{
-					applyOutflowDecision(d, s, a, b);
-				}
-				a = b;
-			}
-		}
-	}
-
-	private List<long[]> uncoveredRanges(Src s)
-	{
-		List<long[]> out = new ArrayList<>();
-		for (Seg g : s.segs)
-		{
-			if (g.owner == null)
-			{
-				if (!out.isEmpty() && out.get(out.size() - 1)[1] == g.from)
-				{
-					out.get(out.size() - 1)[1] = g.to;
-				}
-				else
-				{
-					out.add(new long[]{g.from, g.to});
-				}
-			}
-		}
-		return out;
-	}
-
-	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */
-	private void regular(Src s, long a, long b, Method method, String decisionPv)
-	{
-		long u = a;
-		TxKind kind = outflowKind(s);
-		{
-			PolicyRecord next = s.fill ? policies.merchNext(s) : null;
-			if (next != null)
-			{
-				long left = next.getCount() - state.merchProgress.getOrDefault(next.getId(), 0L);
-				if (left > 0)
-				{
-					long took = take(s, u, Math.min(b, u + left), Pool.MERCH, kind, method,
-						decisionPv != null ? decisionPv : "policy:" + next.getId());
-					u += took;
-				}
-			}
-			for (Pool p : policies.sellPools(s))
-			{
-				if (u >= b)
-				{
-					break;
-				}
-				u += take(s, u, b, p, kind, method, decisionPv != null ? decisionPv : PV_FIFO);
-			}
-		}
-		if (u < b && s.fill)
-		{
-			Object[] produced = policies.producedBy(s);
-			if (produced != null)
-			{
-				produced(s, u, b, (ProducedMode) produced[0], null, Method.V2, (String) produced[1]);
-			}
-		}
-	}
-
-	/** Takes up to b - a units by causal FIFO from one pool; writes one transaction; returns the units funded. */
-	private long take(Src s, long a, long b, Pool pool, TxKind kind, Method method, String pv)
-	{
-		List<Tx.L> legs = fifo(s.book, pool, b - a, s.key, null);
-		long got = 0;
-		for (Tx.L l : legs)
-		{
-			got += l.qty();
-		}
-		if (got == 0)
-		{
-			return 0;
-		}
-		Tx t = txs.newTx(kind, s.account, s.book, s.key);
-		t.in.addAll(legs);
-		t.out.add(new Tx.L(s, a, a + got));
-		t.pool = pool;
-		t.method = method;
-		t.provenance = pv;
-		t.closedAt = s.orderTime;
-		if (kind == TxKind.WRITEOFF)
-		{
-			t.writeoffMode = WriteoffMode.LOSS;
-			t.reason = s.movementKind == MovementKind.DROP ? "dropped" : s.movementKind == MovementKind.GIFT ? "gift" : "consumed";
-		}
-		txs.finish(t);
-		return got;
-	}
-
-	/**
-	 * Collects up to {@code need} free units of a pool available before {@code at}, earliest first. The returned legs
-	 * are not owned yet: {@link Transactions#finish} assigns them.
-	 */
-	private List<Tx.L> fifo(Book b, Pool pool, long need, OKey at, Set<Seg> skip)
-	{
-		List<Tx.L> legs = new ArrayList<>(1);
-		if (need <= 0)
-		{
-			return legs;
-		}
-		long got = 0;
-		for (Seg g : b.open.get(pool))
-		{
-			if (got >= need)
-			{
-				break;
-			}
-			if (!g.availableFor(at))
-			{
-				break;
-			}
-			if (!g.free())
-			{
-				continue;
-			}
-			long take = Math.min(need - got, g.qty());
-			legs.add(new Tx.L(g.src, g.from, g.from + take));
-			got += take;
-		}
-		return legs;
-	}
-
-	private TxKind outflowKind(Src s)
-	{
-		if (s.fill)
-		{
-			return TxKind.FLIP;
-		}
-		switch (s.movementKind)
-		{
-			case ALCH:
-				return TxKind.ALCH;
-			case PLAYER_TRADE:
-				return TxKind.TRADE;
-			case TRANSFER:
-				return TxKind.TRANSFER;
-			case CONSUMED:
-			case DROP:
-			case GIFT:
-				return TxKind.WRITEOFF;
-			default:
-				return TxKind.FLIP;
-		}
-	}
-
-	private void produced(Src s, long a, long b, ProducedMode mode, Long uv, Method method, String pv)
-	{
-		Tx t = txs.newTx(TxKind.PRODUCED, s.account, s.book, s.key);
-		t.out.add(new Tx.L(s, a, b));
-		t.producedMode = mode;
-		t.method = method;
-		t.provenance = pv;
-		t.closedAt = s.orderTime;
-		if (mode == ProducedMode.MARKET)
-		{
-			t.unitValue = uv != null ? uv : state.prices.unitValue(s.item, s.orderTime);
-		}
-		txs.finish(t);
-	}
-
 	// ------------------------------------------------------------------ outflow decisions
 
-	private void applyOutflowDecision(DecisionRecord d, Src s, long a, long b)
-	{
-		String pv = "decision:" + d.getId();
-		switch (d.getOp())
-		{
-			case SWAP_REGULAR:
-				regular(s, a, b, Method.USER, pv);
-				break;
-			case PRODUCED:
-				produced(s, a, b, d.getProducedMode() == null ? ProducedMode.NONE : d.getProducedMode(), d.getUnitValue(),
-					Method.USER, pv);
-				break;
-			case SWAP_REVERSE:
-				swapReverse(d, s, a, b);
-				break;
-			case RECIPE:
-				recipe(d, s, a, b);
-				break;
-			default:
-				regular(s, a, b, Method.V2, null);
-		}
-	}
-
-	private void swapReverse(DecisionRecord d, Src sale, long a, long b)
-	{
-		String pv = "decision:" + d.getId();
-		// the buy a regular flip would have used is displaced to Kept (decision 6)
-		long need = b - a;
-		for (Pool p : policies.sellPools(sale))
-		{
-			if (need <= 0)
-			{
-				break;
-			}
-			for (Tx.L l : fifo(sale.book, p, need, sale.key, null))
-			{
-				for (Seg g : lots.cut(l.src, l.from, l.to))
-				{
-					lots.unindex(g);
-					g.pool = Pool.PERSONAL;
-					lots.index(g);
-				}
-				lots.merge(l.src);
-				sale.book.poolEvents.add(new Book.PoolEvent(sale.key, l.src, l.from, l.to, Pool.PERSONAL, null, d.getId()));
-				need -= l.qty();
-			}
-		}
-		// the re-buys reserved for this decision fund the reverse flip; the rest waits for a re-buy
-		List<Tx.L> legs = takeReserved(d.getId(), b - a);
-		long got = 0;
-		long rebuyAt = Long.MIN_VALUE;
-		Pool pool = null;
-		for (Tx.L l : legs)
-		{
-			got += l.qty();
-			rebuyAt = Math.max(rebuyAt, l.src.orderTime);
-			pool = pool == null ? segPool(l) : pool;
-		}
-		if (got > 0)
-		{
-			Tx t = txs.newTx(TxKind.REVERSE, sale.account, sale.book, sale.key);
-			t.in.addAll(legs);
-			t.out.add(new Tx.L(sale, a, a + got));
-			t.method = Method.USER;
-			t.provenance = pv;
-			t.pool = pool;
-			t.openedAt = sale.orderTime;
-			t.closedAt = rebuyAt;
-			txs.finish(t);
-		}
-		if (a + got < b)
-		{
-			awaiting(sale, a + got, b, d.getId(), pv);
-		}
-	}
-
-	private Pool segPool(Tx.L l)
-	{
-		for (Seg g : l.src.segs)
-		{
-			if (g.from <= l.from && g.to > l.from)
-			{
-				return g.pool;
-			}
-		}
-		return Pool.FLIP;
-	}
-
-	/** Takes up to {@code n} units reserved by a decision, in reservation order. Unreserves them (owned by finish). */
-	private List<Tx.L> takeReserved(String decisionId, long n)
-	{
-		List<Tx.L> legs = new ArrayList<>();
-		List<Seg> res = state.reservations.get(decisionId);
-		if (res == null)
-		{
-			return legs;
-		}
-		// the reserved units as the sources hold them now (a reserved segment may have been cut since), in reservation order
-		Set<Src> order = new LinkedHashSet<>();
-		for (Seg g : res)
-		{
-			order.add(g.src);
-		}
-		long got = 0;
-		for (Src s : order)
-		{
-			for (Seg g : s.segs)
-			{
-				if (got >= n)
-				{
-					break;
-				}
-				if (g.owner != null || !decisionId.equals(g.reservedBy))
-				{
-					continue;
-				}
-				long take = Math.min(n - got, g.qty());
-				legs.add(new Tx.L(g.src, g.from, g.from + take));
-				got += take;
-			}
-		}
-		for (Tx.L l : legs)
-		{
-			for (Seg g : l.src.cut(l.from, l.to))
-			{
-				g.reservedBy = null;
-			}
-		}
-		return legs;
-	}
-
 	// ------------------------------------------------------------------ recipes
-
-	private final class RecipeBuild
-	{
-		final DecisionRecord d;
-		final Src sale;
-		final List<Tx.L> legs = new ArrayList<>();
-		/** Tree with node leg indices pointing into {@link #legs}. */
-		RecipeNode tree;
-		boolean unknown;
-		long otherCost;
-		long retained;
-		final List<Src> crafts = new ArrayList<>();
-		final List<Tx.L> makes = new ArrayList<>();
-		/** Reserved legs per decision ref index. */
-		final Map<Integer, List<Tx.L>> refLegs = new HashMap<>();
-
-		RecipeBuild(DecisionRecord d, Src sale)
-		{
-			this.d = d;
-			this.sale = sale;
-		}
-	}
-
-	private void recipe(DecisionRecord d, Src sale, long a, long b)
-	{
-		RecipeBuild rb = new RecipeBuild(d, sale);
-		// explicit lots: every unit reserved for the decision, by ref
-		List<Seg> res = state.reservations.getOrDefault(d.getId(), Collections.emptyList());
-		for (int i = 0; i < d.getRefs().size(); i++)
-		{
-			String ref = d.getRefs().get(i);
-			List<Tx.L> legs = new ArrayList<>();
-			Src held = null;
-			for (Seg g : res)
-			{
-				if (g.src.ref.equals(ref))
-				{
-					held = g.src;
-					break;
-				}
-			}
-			// the reserved units as the source holds them now (a reserved segment may have been cut since)
-			for (Seg g : held == null ? Collections.<Seg>emptyList() : held.segs)
-			{
-				if (g.owner == null && d.getId().equals(g.reservedBy))
-				{
-					legs.add(new Tx.L(g.src, g.from, g.to));
-				}
-			}
-			for (Tx.L l : legs)
-			{
-				for (Seg g : l.src.cut(l.from, l.to))
-				{
-					g.reservedBy = null;
-				}
-			}
-			rb.refLegs.put(i, legs);
-		}
-		long[] used = new long[1];
-		RecipeNode tree = d.getTree();
-		if (a != d.getFrom() || b != d.getTo())
-		{
-			// a later decision covers part of the sale: the recipe makes only [a, b), so every quantity of the tree is
-			// its conserving share of that range (review M15)
-			tree = scaleTree(tree, a - d.getFrom(), b - d.getFrom(), d.getTo() - d.getFrom());
-		}
-		RecipeNode root = tree.toBuilder().qty(b - a).build();
-		NodeCost rc = node(rb, root, used);
-		if (rc.node == null || rb.legs.isEmpty())
-		{
-			// nothing to make it from (no ingredient lot before the sale): never a record without inputs
-			for (List<Tx.L> legs : rb.refLegs.values())
-			{
-				for (Tx.L l : legs)
-				{
-					for (Seg g : l.src.cut(l.from, l.to))
-					{
-						lots.index(g);
-					}
-				}
-			}
-			if (d.getId().equals(state.strictRecipe))
-			{
-				// the decision being made now: refused (decision-time validation)
-				throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
-			}
-			// a recipe that can no longer be funded (its ingredients went to an earlier sale meanwhile): degraded, the
-			// units stay a missing buy (Unresolved) and the decision applies again once a lot is there (review B3)
-			return;
-		}
-		rb.tree = rc.node;
-		long rootRest = root.batch() - root.getQty();
-		if (rootRest > 0 && root.getLeftover() != null)
-		{
-			// the root batch made more than was sold: the extra product units are a craft lot (same rule as any node)
-			Long leftoverCost = rc.batch == null ? null : rc.batch - Shares.share(rc.batch, 0, root.getQty(), root.batch());
-			MovementRecord m = MovementRecord.builder().id(Refs.id(root.getLeftover())).account(sale.account)
-				.itemId(root.getItemId()).qty(rootRest).value(leftoverCost).type(MovementKind.CRAFT)
-				.at(rc.inputsAt == Long.MIN_VALUE ? sale.orderTime : rc.inputsAt).origin(Origin.ENGINE).build();
-			Src craft = movementSrc(m, state.now);
-			rb.crafts.add(craft);
-			rb.makes.add(new Tx.L(craft, 0, rootRest));
-			if (leftoverCost != null)
-			{
-				rb.retained += leftoverCost;
-			}
-		}
-		Long cost = null;
-		boolean known = !rb.unknown;
-		long c = 0;
-		for (Tx.L l : rb.legs)
-		{
-			Long v = l.src.value(l.from, l.to);
-			if (v == null)
-			{
-				known = false;
-			}
-			else
-			{
-				c = Math.addExact(c, v);
-			}
-		}
-		if (known)
-		{
-			cost = c;
-		}
-		Tx t = txs.newTx(TxKind.RECIPE, sale.account, sale.book, sale.key);
-		t.in.addAll(rb.legs);
-		t.out.add(new Tx.L(sale, a, b));
-		t.mk.addAll(rb.makes);
-		t.method = Method.USER;
-		t.provenance = "decision:" + d.getId();
-		t.tree = rb.tree;
-		t.otherCost = rb.otherCost;
-		t.retained = known ? rb.retained : 0;
-		long last = sale.orderTime;
-		for (Tx.L l : rb.legs)
-		{
-			last = Math.max(last, l.src.orderTime);
-		}
-		t.closedAt = last;
-		t.costOverride = cost;
-		t.costOverrideSet = true;
-		t.produces.addAll(rb.crafts);
-		txs.finish(t);
-		for (Src craft : rb.crafts)
-		{
-			craft.producer = t;
-			registerCraft(craft);
-		}
-	}
-
-	/**
-	 * The part of a recipe tree for units {@code [a, b)} of the {@code q} units it was made for: quantities, batches and
-	 * other costs are conserving shares (the parts of a split add up to the whole). Leftover craft lots of a part that
-	 * doesn't start at unit 0 get their own ref (two parts never share a lot). Nodes scaled to nothing are left out.
-	 */
-	static RecipeNode scaleTree(RecipeNode n, long a, long b, long q)
-	{
-		RecipeNode.RecipeNodeBuilder x = n.toBuilder().clearChildren();
-		long qty = Shares.share(n.getQty(), a, b, q);
-		long produced = n.getProduced() > 0 ? Shares.share(n.getProduced(), a, b, q) : 0;
-		x.qty(qty).produced(produced > qty ? produced : 0).otherCost(Shares.share(n.getOtherCost(), a, b, q));
-		if (n.getLeftover() != null && a > 0)
-		{
-			x.leftover(n.getLeftover() + ".u" + a);
-		}
-		x.clearCoProducts();
-		for (RecipeNode.CoProduct co : n.getCoProducts())
-		{
-			long cq = Shares.share(co.getQty(), a, b, q);
-			if (cq > 0)
-			{
-				x.coProduct(new RecipeNode.CoProduct(co.getItemId(), cq, a > 0 ? co.getLot() + ".u" + a : co.getLot(), co.getWeight()));
-			}
-		}
-		if (x.build().getCoProducts().isEmpty())
-		{
-			x.weight(0);
-		}
-		for (RecipeNode c : n.getChildren())
-		{
-			RecipeNode sc = scaleTree(c, a, b, q);
-			if (sc.getQty() > 0)
-			{
-				x.child(sc);
-			}
-		}
-		RecipeNode out = x.build();
-		boolean wasFifo = n.getLegs().isEmpty() && n.getChildren().isEmpty() && n.getOtherCost() == 0;
-		if (!wasFifo && out.getLegs().isEmpty() && out.getChildren().isEmpty() && out.getOtherCost() == 0)
-		{
-			// everything below it scaled to nothing: never turn an intermediate into a FIFO node of its own item
-			return out.toBuilder().qty(0).build();
-		}
-		return out;
-	}
-
-	private static final class NodeCost
-	{
-		RecipeNode node;
-		Long batch;
-		long inputsAt = Long.MIN_VALUE;
-	}
-
-	private NodeCost node(RecipeBuild rb, RecipeNode n, long[] unused)
-	{
-		NodeCost nc = new NodeCost();
-		RecipeNode.RecipeNodeBuilder out = n.toBuilder().clearLegs().clearChildren();
-		Long batch = n.getOtherCost();
-		rb.otherCost += n.getOtherCost();
-		if (n.getLegs().isEmpty() && n.getChildren().isEmpty() && n.getOtherCost() == 0)
-		{
-			// FIFO node: q units of its own item, causal to the sale
-			Book b = sources.book(rb.sale.book.scope, n.getItemId());
-			OKey at = rb.sale.key;
-			// the recipe uses the ingredient at the sale: a late ingredient fact before it must recalculate (review B3)
-			b.consumedTo = OKey.max(b.consumedTo, at);
-			b.lastOutflow = OKey.max(b.lastOutflow, at);
-			List<Tx.L> legs = fifo(b, Pool.FLIP, n.getQty(), at, null);
-			long got = 0;
-			for (Tx.L l : legs)
-			{
-				got += l.qty();
-				out.leg(rb.legs.size());
-				rb.legs.add(l);
-				// own them now so a sibling FIFO node of the same item takes the next units
-				for (Seg g : lots.cut(l.src, l.from, l.to))
-				{
-					g.reservedBy = "recipe:" + rb.d.getId();
-				}
-			}
-			for (Tx.L l : legs)
-			{
-				for (Seg g : l.src.cut(l.from, l.to))
-				{
-					g.reservedBy = null;
-				}
-			}
-			if (got < n.getQty())
-			{
-				rb.unknown = true;
-			}
-			batch = sumValues(legs, batch);
-			for (Tx.L l : legs)
-			{
-				nc.inputsAt = Math.max(nc.inputsAt, l.src.orderTime);
-			}
-			// an ingredient with no lot at all leaves the tree (its units are a missing buy: the cost is unknown)
-			nc.node = legs.isEmpty() ? null : out.build();
-			nc.batch = got < n.getQty() ? null : batch;
-			return nc;
-		}
-		for (int i : n.getLegs())
-		{
-			for (Tx.L l : rb.refLegs.getOrDefault(i, Collections.emptyList()))
-			{
-				out.leg(rb.legs.size());
-				rb.legs.add(l);
-				batch = sumValues(Collections.singletonList(l), batch);
-				nc.inputsAt = Math.max(nc.inputsAt, l.src.orderTime);
-			}
-			if (rb.refLegs.getOrDefault(i, Collections.emptyList()).isEmpty() && !explicitLots(rb.d, n))
-			{
-				rb.unknown = true;
-				batch = null;
-			}
-		}
-		if (explicitLots(rb.d, n))
-		{
-			// lots of its own item: exactly its batch; units its refs no longer hold (used by a frozen result, or by
-			// an earlier recipe) come from FIFO lots of the item, causal to the sale, like a FIFO node
-			long got = 0;
-			for (int i : n.getLegs())
-			{
-				for (Tx.L l : rb.refLegs.getOrDefault(i, Collections.emptyList()))
-				{
-					got += l.qty();
-				}
-			}
-			if (got < n.batch())
-			{
-				stats.explicitShort += n.batch() - got;
-				NodeCost rest = node(rb, RecipeNode.builder().itemId(n.getItemId()).qty(n.batch() - got).build(), unused);
-				if (rest.node != null)
-				{
-					for (int li : rest.node.getLegs())
-					{
-						out.leg(li);
-					}
-				}
-				nc.inputsAt = Math.max(nc.inputsAt, rest.inputsAt);
-				batch = rest.batch == null || batch == null ? null : Math.addExact(batch, rest.batch);
-				if (rest.batch == null)
-				{
-					rb.unknown = true;
-				}
-			}
-		}
-		for (RecipeNode child : n.getChildren())
-		{
-			NodeCost cc = node(rb, child, unused);
-			if (cc.node != null)
-			{
-				out.child(cc.node);
-			}
-			nc.inputsAt = Math.max(nc.inputsAt, cc.inputsAt);
-			if (cc.batch == null || batch == null)
-			{
-				batch = null;
-			}
-			else
-			{
-				batch = Math.addExact(batch, Shares.share(cc.batch, 0, child.getQty(), child.batch()));
-			}
-			long rest = child.batch() - child.getQty();
-			if (rest > 0 && child.getLeftover() != null)
-			{
-				Long leftoverCost = cc.batch == null ? null : cc.batch - Shares.share(cc.batch, 0, child.getQty(), child.batch());
-				String id = Refs.id(child.getLeftover());
-				MovementRecord m = MovementRecord.builder().id(id).account(rb.sale.account).itemId(child.getItemId())
-					.qty(rest).value(leftoverCost).type(MovementKind.CRAFT).at(cc.inputsAt == Long.MIN_VALUE ? rb.sale.orderTime : cc.inputsAt)
-					.origin(Origin.ENGINE).build();
-				Src craft = movementSrc(m, state.now);
-				rb.crafts.add(craft);
-				rb.makes.add(new Tx.L(craft, 0, rest));
-				if (leftoverCost != null)
-				{
-					rb.retained += leftoverCost;
-				}
-			}
-		}
-		batch = coProducts(rb, n, batch, nc.inputsAt);
-		nc.node = out.build();
-		nc.batch = batch;
-		return nc;
-	}
-
-	/**
-	 * The other items a node's batch made (review M22): each becomes a craft lot of its own item at its weight's share of
-	 * the batch cost (null when the cost is unknown); returns what is left for the node's own units.
-	 */
-	private Long coProducts(RecipeBuild rb, RecipeNode n, Long batch, long inputsAt)
-	{
-		if (n.getCoProducts().isEmpty())
-		{
-			return batch;
-		}
-		long total = n.getWeight();
-		for (RecipeNode.CoProduct co : n.getCoProducts())
-		{
-			total += co.getWeight();
-		}
-		long w = n.getWeight();
-		long coCost = 0;
-		for (RecipeNode.CoProduct co : n.getCoProducts())
-		{
-			Long v = batch == null || total <= 0 ? null : Shares.share(batch, w, w + co.getWeight(), total);
-			w += co.getWeight();
-			MovementRecord m = MovementRecord.builder().id(Refs.id(co.getLot())).account(rb.sale.account).itemId(co.getItemId())
-				.qty(co.getQty()).value(v).type(MovementKind.CRAFT).at(inputsAt == Long.MIN_VALUE ? rb.sale.orderTime : inputsAt)
-				.origin(Origin.ENGINE).build();
-			Src craft = movementSrc(m, state.now);
-			rb.crafts.add(craft);
-			rb.makes.add(new Tx.L(craft, 0, co.getQty()));
-			if (v != null)
-			{
-				rb.retained += v;
-				coCost += v;
-			}
-		}
-		return batch == null ? null : batch - coCost;
-	}
-
-	private static Long sumValues(List<Tx.L> legs, Long base)
-	{
-		if (base == null)
-		{
-			return null;
-		}
-		long sum = base;
-		for (Tx.L l : legs)
-		{
-			Long v = l.src.value(l.from, l.to);
-			if (v == null)
-			{
-				return null;
-			}
-			sum = Math.addExact(sum, v);
-		}
-		return sum;
-	}
-
-	private void registerCraft(Src craft)
-	{
-		state.srcs.put(craft.ref, craft);
-		Book b = sources.book(state.scopeOf(craft.account), craft.item);
-		craft.book = b;
-		b.srcs.add(craft);
-		craft.basePool = policies.resolvePool(craft);
-		Seg seg = new Seg(craft, 0, craft.qty, craft.inflow ? craft.basePool : null, craft.orderTime);
-		craft.segs.add(seg);
-		lots.index(seg);
-		if (craft.inflow)
-		{
-			state.lateLots.add(craft);
-		}
-	}
 
 	// ------------------------------------------------------------------ decision events (at the decision time)
 
@@ -2038,7 +1172,7 @@ public final class Ledger
 			}
 			case WRITEOFF:
 			{
-				List<Tx.L> legs = takeReserved(d.getId(), Long.MAX_VALUE);
+				List<Tx.L> legs = matcher.takeReserved(d.getId(), Long.MAX_VALUE);
 				if (legs.isEmpty())
 				{
 					return;
@@ -2050,14 +1184,14 @@ public final class Ledger
 				t.writeoffMode = d.getWriteoffMode();
 				t.reason = d.getReason();
 				t.otherCost = d.getOtherCost() == null ? 0 : d.getOtherCost();
-				t.pool = segPool(legs.get(0));
+				t.pool = matcher.segPool(legs.get(0));
 				t.closedAt = d.getMadeAt();
 				txs.finish(t);
 				break;
 			}
 			case TRANSFER:
 			{
-				List<Tx.L> legs = takeReserved(d.getId(), Long.MAX_VALUE);
+				List<Tx.L> legs = matcher.takeReserved(d.getId(), Long.MAX_VALUE);
 				if (legs.isEmpty())
 				{
 					return;
@@ -2074,20 +1208,20 @@ public final class Ledger
 					.qty(-q).value(cost).type(MovementKind.TRANSFER).at(d.getMadeAt()).origin(Origin.ENGINE).build();
 				MovementRecord inM = MovementRecord.builder().id(d.getId() + ".in").account(d.getToAccount()).itemId(s.item)
 					.qty(q).value(cost).type(MovementKind.TRANSFER).at(d.getMadeAt()).origin(Origin.ENGINE).build();
-				Src outS = movementSrc(outM, state.now);
-				Src inS = movementSrc(inM, state.now);
+				Src outS = sources.movementSrc(outM, state.now);
+				Src inS = sources.movementSrc(inM, state.now);
 				Tx t = txs.newTx(TxKind.TRANSFER, s.account, s.book, at);
 				t.in.addAll(legs);
 				t.method = Method.USER;
 				t.provenance = pv;
-				t.pool = segPool(legs.get(0));
+				t.pool = matcher.segPool(legs.get(0));
 				t.closedAt = d.getMadeAt();
 				t.produces.add(outS);
 				t.produces.add(inS);
 				outS.producer = t;
 				inS.producer = t;
-				registerCraft(outS);
-				registerCraft(inS);
+				recipes.registerCraft(outS);
+				recipes.registerCraft(inS);
 				state.lateLots.remove(inS); // available from the transfer on: later events see it in order
 				t.out.add(new Tx.L(outS, 0, q));
 				txs.finish(t);
@@ -2099,40 +1233,6 @@ public final class Ledger
 	}
 
 	// ------------------------------------------------------------------ late lots: fund missing buys after them
-
-	private void fillGaps(Book b, OKey from)
-	{
-		for (Src s : new ArrayList<>(b.srcs.tailSet(probe(from), true)))
-		{
-			if (s.inflow || !s.usable || s.engineMade())
-			{
-				continue;
-			}
-			for (long[] r : uncoveredRanges(s))
-			{
-				long u = r[0];
-				TxKind kind = outflowKind(s);
-				for (Pool p : policies.sellPools(s))
-				{
-					if (u >= r[1])
-					{
-						break;
-					}
-					long got = take(s, u, r[1], p, kind, Method.V2, PV_FIFO);
-					if (got > 0)
-					{
-						stats.gapFills++;
-					}
-					u += got;
-				}
-			}
-		}
-	}
-
-	private static Src probe(OKey k)
-	{
-		return new Src("", "", false, null, 0, true, 0, 0L, 0, k, 0, 0, null, null, null);
-	}
 
 	// ------------------------------------------------------------------ transactions
 
@@ -2367,7 +1467,7 @@ public final class Ledger
 		{
 			// the closure of an older short is undone: the short is open again until the replay closes it
 			DecisionRecord d = shortOf == null ? null : state.decisions.get(shortOf);
-			awaiting(sale.src, sale.from, sale.to, shortOf, d == null ? pv : "decision:" + shortOf);
+			matcher.awaiting(sale.src, sale.from, sale.to, shortOf, d == null ? pv : "decision:" + shortOf);
 		}
 	}
 
@@ -2486,7 +1586,7 @@ public final class Ledger
 					}
 					long need = d.getOp() == DecisionOp.SWAP_REVERSE ? effectiveUnits(d, target) : Long.MAX_VALUE;
 					// recipe nodes picking lots of their own item take only the units they use (explicit lots)
-					Map<Integer, long[]> caps = d.getOp() == DecisionOp.RECIPE ? explicitLotCaps(d) : Collections.emptyMap();
+					Map<Integer, long[]> caps = d.getOp() == DecisionOp.RECIPE ? recipes.explicitLotCaps(d) : Collections.emptyMap();
 					for (int ri = 0; ri < d.getRefs().size(); ri++)
 					{
 						String r = d.getRefs().get(ri);
@@ -2538,58 +1638,6 @@ public final class Ledger
 			}
 		}
 		return out;
-	}
-
-	/**
-	 * Recipe nodes whose lots are all of the node's own item (a v1 recipe flip's exact buys, or lots the user picked):
-	 * ref index → the units still to take for that node, shared by its refs in order. Such a node uses
-	 * {@link RecipeNode#batch()} units, so its refs reserve only those instead of every free unit (a buy shared by
-	 * several recipes, or partly sold as a flip). Other refs (ingredient lots of a component batch) keep reserving the
-	 * whole free part of the ref.
-	 */
-	private Map<Integer, long[]> explicitLotCaps(DecisionRecord d)
-	{
-		if (d.getTree() == null)
-		{
-			return Collections.emptyMap();
-		}
-		Map<Integer, long[]> out = new HashMap<>();
-		explicitLotCaps(d, d.getTree(), out);
-		return out;
-	}
-
-	private void explicitLotCaps(DecisionRecord d, RecipeNode n, Map<Integer, long[]> out)
-	{
-		if (explicitLots(d, n))
-		{
-			long[] cap = {n.batch()};
-			for (int i : n.getLegs())
-			{
-				out.putIfAbsent(i, cap);
-			}
-		}
-		for (RecipeNode c : n.getChildren())
-		{
-			explicitLotCaps(d, c, out);
-		}
-	}
-
-	/** A leaf whose legs are all lots of its own item: it takes exactly its batch from them. */
-	private boolean explicitLots(DecisionRecord d, RecipeNode n)
-	{
-		if (n.getLegs().isEmpty() || !n.getChildren().isEmpty() || !n.getCoProducts().isEmpty())
-		{
-			return false;
-		}
-		for (int i : n.getLegs())
-		{
-			Src s = i >= 0 && i < d.getRefs().size() ? sources.src(d.getRefs().get(i)) : null;
-			if (s == null || s.item != n.getItemId())
-			{
-				return false;
-			}
-		}
-		return true;
 	}
 
 	private long effectiveUnits(DecisionRecord d, Src target)
@@ -2700,7 +1748,7 @@ public final class Ledger
 		Map<Object, OKey> keys = new IdentityHashMap<>();
 		for (Book b : bs)
 		{
-			for (Src s : b.srcs.tailSet(probe(start), true))
+			for (Src s : b.srcs.tailSet(Matcher.probe(start), true))
 			{
 				if (s.usable && !s.engineMade())
 				{
@@ -2730,11 +1778,11 @@ public final class Ledger
 				Src s = (Src) e;
 				if (s.inflow)
 				{
-					onInflow(s);
+					matcher.onInflow(s);
 				}
 				else
 				{
-					onOutflow(s);
+					matcher.onOutflow(s);
 				}
 			}
 			else
@@ -2747,7 +1795,7 @@ public final class Ledger
 			Src lot = state.lateLots.get(i);
 			if (state.srcs.get(lot.ref) == lot)
 			{
-				fillGaps(lot.book, lot.key);
+				matcher.fillGaps(lot.book, lot.key);
 			}
 		}
 		state.lateLots.clear();
@@ -3501,7 +2549,7 @@ public final class Ledger
 			{
 				continue;
 			}
-			for (long[] r : uncoveredRanges(s))
+			for (long[] r : matcher.uncoveredRanges(s))
 			{
 				out.add(new OpenUnits(s.ref, s.account, s.item, r[0], r[1], null, s.orderTime, s.orderTime, s.qty, s.total));
 			}

@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.MovementKind;
+import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -233,6 +234,16 @@ final class Sources
 			used.owner = EXTERNAL;
 			s.segs.add(used);
 		}
+		return s;
+	}
+
+	Src movementSrc(MovementRecord m, long arrivedAt)
+	{
+		boolean inflow = m.isInflow();
+		OKey key = new OKey(m.getAt(), inflow ? OKey.INFLOW : OKey.OUTFLOW, m.getAt(), m.getId(), 0);
+		Src s = new Src(m.ref(), m.getId(), false, state.accountId(m.getAccount()), m.getItemId(), inflow, Math.abs(m.getQty()),
+			m.getValue(), 0, key, m.getAt(), arrivedAt, null, m.getType(), m);
+		s.usable = !state.frozen(s);
 		return s;
 	}
 
