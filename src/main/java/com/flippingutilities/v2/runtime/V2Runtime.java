@@ -18,6 +18,8 @@ import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.AccountLock;
 import com.flippingutilities.v2.storage.AccountStore;
@@ -2249,7 +2251,7 @@ public final class V2Runtime implements AutoCloseable
 		for (V1Files.Candidate c : V1Files.scan(profile))
 		{
 			String file = c.getFile();
-			if (c.isClaimed())
+			if (c.isClaimed() || deletedV1(file))
 			{
 				continue;
 			}
@@ -4647,6 +4649,343 @@ public final class V2Runtime implements AutoCloseable
 		for (AccountRuntime a : accounts.values())
 		{
 			out.put(a.hash, a.displayName());
+		}
+		return out;
+	}
+
+	// ================================================================== surfaces (WP3): import, delete, CSV, recent trades
+
+	/** Where deleted accounts (and 1.x files deleted with them) are kept, under the accounts folder. */
+	public static final String DELETED_DIR = ".deleted";
+	/** 1.x files whose account was deleted but which the user kept: never upgraded again while unchanged. */
+	static final String V1_SKIP_FILE = "v1-skip.json";
+	/** Source of trades written from the GE history tab. */
+	public static final String SOURCE_IMPORT = "import";
+
+	/**
+	 * The latest version of each trade of an account journaled since {@code sinceMs} (arrival months from then on),
+	 * deleted ones included, oldest first. Empty when the account isn't open here. Ledger thread; reads only the
+	 * months asked for (the GE import's dedupe, the watchlist's recent items).
+	 */
+	public CompletableFuture<List<TradeRecord>> recentTrades(String hash, long sinceMs)
+	{
+		return engine.submit(() -> recentTradesNow(hash, sinceMs));
+	}
+
+	private List<TradeRecord> recentTradesNow(String hash, long sinceMs) throws IOException
+	{
+		AccountRuntime a = hash == null ? null : accounts.get(hash);
+		if (a == null)
+		{
+			return Collections.emptyList();
+		}
+		java.time.YearMonth from = java.time.YearMonth.from(java.time.Instant.ofEpochMilli(Math.max(0, sinceMs))
+			.atZone(java.time.ZoneOffset.UTC));
+		Map<String, TradeRecord> latest = new LinkedHashMap<>();
+		for (java.time.YearMonth m : a.store.months())
+		{
+			if (m.isBefore(from))
+			{
+				continue;
+			}
+			a.store.scanMonth(m, e ->
+			{
+				if (e.getRecord() instanceof TradeRecord)
+				{
+					TradeRecord t = (TradeRecord) e.getRecord();
+					latest.remove(t.getId());
+					latest.put(t.getId(), t);
+				}
+			});
+		}
+		List<TradeRecord> out = new ArrayList<>();
+		for (TradeRecord t : latest.values())
+		{
+			if (t.getUpdatedAt() >= sinceMs)
+			{
+				out.add(t);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Writes finished trades the plugin didn't see (the GE history tab's "add untracked trades") into an account
+	 * open here: each one as a completed trade (source {@value #SOURCE_IMPORT}) with one offline fill at its time,
+	 * journaled on the ledger thread and matched like any trade. A trade whose id the account's recent journal has
+	 * already is skipped, so sending the same selection twice adds it once (the caller dedupes by content with
+	 * {@link com.flippingutilities.v2.data.GeHistoryDedup} against {@link #recentTrades}).
+	 *
+	 * @return the number of trades written
+	 */
+	public CompletableFuture<Integer> importTrades(String hash, List<TradeRecord> trades)
+	{
+		List<TradeRecord> copy = new ArrayList<>(trades);
+		return engine.submit(() ->
+		{
+			AccountRuntime a = hash == null ? null : accounts.get(hash);
+			if (a == null)
+			{
+				throw new IllegalStateException("This account isn't recorded by 2.0 here yet");
+			}
+			if (converting.contains(hash))
+			{
+				throw new IllegalStateException("This account is being rebuilt; try again in a moment");
+			}
+			acquirePrimary();
+			long now = options.now();
+			Set<String> have = new HashSet<>();
+			for (TradeRecord t : recentTradesNow(hash, now - 62L * 86_400_000L))
+			{
+				have.add(t.getId());
+			}
+			List<LedgerRecord> records = new ArrayList<>();
+			int n = 0;
+			for (TradeRecord t : copy)
+			{
+				if (t == null || t.getId() == null || !Refs.isValidId(t.getId()) || t.getItemId() <= 0
+					|| t.getFilledQty() <= 0 || !have.add(t.getId()))
+				{
+					continue;
+				}
+				long at = t.getUpdatedAt() > 0 ? t.getUpdatedAt() : now;
+				TradeRecord r = t.toBuilder().account(hash).state(TradeState.COMPLETE)
+					.totalQty(Math.max(t.getTotalQty(), t.getFilledQty()))
+					.createdAt(t.getCreatedAt() > 0 ? t.getCreatedAt() : at).updatedAt(at).source(SOURCE_IMPORT).build();
+				records.add(r);
+				records.add(com.flippingutilities.v2.model.FillRecord.builder().tradeId(r.getId()).seq(0).account(hash)
+					.itemId(r.getItemId()).buy(r.isBuy()).qty(r.getFilledQty()).spent(r.getSpent()).atMin(at).atMax(at)
+					.quality(Quality.OFFLINE).build());
+				n++;
+			}
+			if (!records.isEmpty())
+			{
+				engine.append(hash, records).join();
+				log.info("account {}: {} trades imported from the GE history", hash, n);
+			}
+			return n;
+		});
+	}
+
+	/**
+	 * Data screen "Delete": the account's 2.0 history leaves this computer. It is backed up first, then its folder is
+	 * moved to {@code accounts/.deleted} (kept, not erased). Its 1.x file is moved there too when {@code alsoV1File},
+	 * otherwise it stays where it is and isn't upgraded again (while 1.x doesn't change it). An account not upgraded
+	 * yet only has its 1.x file: it is moved. Refused while the account is played here or in another client.
+	 *
+	 * @param id the account hash, or the 1.x file name of an account not upgraded yet
+	 */
+	public CompletableFuture<Void> deleteAccount(String id, boolean alsoV1File)
+	{
+		return engine.submit(() ->
+		{
+			acquirePrimary();
+			AccountRuntime a = id == null ? null : accounts.get(id);
+			String stamp = String.valueOf(options.now());
+			Filepath deleted = profile.accountsDir().joinSegment(DELETED_DIR);
+			if (a == null)
+			{
+				MigrationStatus s = id == null ? null : statuses.get(id);
+				if (s == null)
+				{
+					s = statusOf(id);
+				}
+				if (s == null || s.getV1File() == null)
+				{
+					throw new IllegalStateException("Nothing of this account is stored here");
+				}
+				if (s.getState() == MigrationStatus.State.RUNNING || converting.contains(String.valueOf(s.getAccountHash())))
+				{
+					throw new IllegalStateException("This account is being set up; try again once it is done");
+				}
+				moveV1Aside(s.getV1File(), deleted, stamp);
+				dropStatuses(s.getAccountHash(), s.getV1File());
+				changed();
+				return null;
+			}
+			if (id.equals(loggedIn) || (a.player == null && !a.store.playerFree()))
+			{
+				throw new IllegalStateException("Log out of this account first (here and in any other RuneLite client)");
+			}
+			if (converting.contains(id))
+			{
+				throw new IllegalStateException("This account is being rebuilt; try again in a moment");
+			}
+			String v1File = a.v1.fileName();
+			boolean wasPlaying = a.player != null;
+			stopPlaying(a, options.now());
+			backup(a, "before-delete");
+			engine.flush().join();
+			Filepath dir = profile.accountsDir().joinSegment(id);
+			Filepath to = deleted.joinSegment(id + "-" + stamp);
+			boolean moved = false;
+			try
+			{
+				folderOperation(a, () ->
+				{
+					a.close();
+					profile.closeAccount(id);
+					deleted.createDirectories();
+					Dirs.move(dir, to);
+				});
+				moved = true;
+			}
+			catch (IOException e)
+			{
+				log.warn("delete of {}: its folder couldn't be moved; nothing changed", id, e);
+				throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
+					+ "Try again in a moment.", e);
+			}
+			finally
+			{
+				if (!moved)
+				{
+					reopenWriter(a, wasPlaying);
+				}
+			}
+			accounts.remove(id);
+			engine.open().join();
+			if (v1File != null && profile.gameRoot().joinSegment(v1File).exists())
+			{
+				if (alsoV1File)
+				{
+					moveV1Aside(v1File, to, "");
+				}
+				else
+				{
+					skipV1(v1File);
+				}
+			}
+			dropStatuses(id, v1File);
+			log.info("account {} deleted: kept in {}", id, to.getFileName());
+			changed();
+			return null;
+		});
+	}
+
+	private void dropStatuses(String hash, String v1File)
+	{
+		statuses.entrySet().removeIf(e -> (hash != null && hash.equals(e.getValue().getAccountHash()))
+			|| (v1File != null && v1File.equals(e.getKey())));
+		if (v1File != null)
+		{
+			waiting.values().removeIf(v1File::equals);
+		}
+	}
+
+	/** Moves a 1.x file into {@code dir} (created) as {@code <name>[-stamp].json.deleted}: never loaded as an account. */
+	private void moveV1Aside(String v1File, Filepath dir, String stamp) throws IOException
+	{
+		Filepath from = profile.gameRoot().joinSegment(v1File);
+		if (!from.exists())
+		{
+			return;
+		}
+		dir.createDirectories();
+		String base = v1File.endsWith(".json") ? v1File.substring(0, v1File.length() - 5) : v1File;
+		from.moveTo(dir.joinSegment(base + (stamp.isEmpty() ? "" : "-" + stamp) + ".json.deleted"));
+	}
+
+	/** The 1.x files kept after their account was deleted: name → [size, mtime] when deleted. */
+	private JsonObject v1Skips()
+	{
+		Filepath f = profile.accountsDir().joinSegment(DELETED_DIR).joinSegment(V1_SKIP_FILE);
+		if (!f.exists())
+		{
+			return new JsonObject();
+		}
+		try
+		{
+			com.google.gson.JsonElement e = new com.google.gson.JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8));
+			return e != null && e.isJsonObject() ? e.getAsJsonObject() : new JsonObject();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("couldn't read {}", V1_SKIP_FILE, e);
+			return new JsonObject();
+		}
+	}
+
+	private void skipV1(String v1File) throws IOException
+	{
+		Filepath f = profile.gameRoot().joinSegment(v1File);
+		JsonObject skips = v1Skips();
+		com.google.gson.JsonArray at = new com.google.gson.JsonArray();
+		at.add(f.size());
+		at.add(f.getLastModifiedTime().toMillis());
+		skips.add(v1File, at);
+		Filepath dir = profile.accountsDir().joinSegment(DELETED_DIR);
+		dir.createDirectories();
+		AtomicFiles.write(dir, V1_SKIP_FILE, skips.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** Whether {@code v1File} belongs to a deleted account and is unchanged since (scanFiles leaves it alone). */
+	private boolean deletedV1(String v1File)
+	{
+		JsonObject skips = v1Skips();
+		if (!skips.has(v1File))
+		{
+			return false;
+		}
+		try
+		{
+			com.google.gson.JsonArray at = skips.getAsJsonArray(v1File);
+			Filepath f = profile.gameRoot().joinSegment(v1File);
+			return f.exists() && f.size() == at.get(0).getAsLong() && f.getLastModifiedTime().toMillis() == at.get(1).getAsLong();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return false;
+		}
+	}
+
+	/**
+	 * CSV export of an account open here ({@link com.flippingutilities.v2.storage.export.CsvExporter}), written to
+	 * {@code out} on the ledger thread after the buffered fills are journaled.
+	 */
+	public CompletableFuture<Integer> exportCsv(String hash, com.flippingutilities.v2.storage.export.CsvExporter.Kind kind,
+		Long fromMs, Long toMs, java.io.OutputStream out)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			if (a == null)
+			{
+				throw new IllegalStateException("This account isn't recorded by 2.0 here");
+			}
+			if (a.player != null && a.player.leased)
+			{
+				a.player.coalescer.flushAll();
+			}
+			return com.flippingutilities.v2.storage.export.CsvExporter.export(a.store, kind, fromMs, toMs, false, out);
+		});
+	}
+
+	/** Every name of each account open here, oldest first (ledger thread). For {@link AccountDirectory}. */
+	Map<String, List<String>> nameHistory()
+	{
+		Map<String, List<String>> out = new LinkedHashMap<>();
+		for (AccountRuntime a : accounts.values())
+		{
+			List<String> names = new ArrayList<>();
+			com.flippingutilities.v2.model.AccountRecord r = a.store.state().account();
+			if (r != null)
+			{
+				for (com.flippingutilities.v2.model.AccountRecord.NameSince n : r.getNames())
+				{
+					if (n.getName() != null && !names.contains(n.getName()))
+					{
+						names.add(n.getName());
+					}
+				}
+			}
+			String current = a.displayName();
+			if (current != null)
+			{
+				names.remove(current);
+				names.add(current);
+			}
+			out.put(a.hash, names);
 		}
 		return out;
 	}
