@@ -1605,10 +1605,15 @@ public class FlippingPlugin extends Plugin {
     }
 
     private ScheduledFuture startSlotTimers() {
-        //wrapped so an exception (such as the account data not being loaded) doesn't silently cancel
-        //the timer task forever; scheduled tasks stop repeating when they throw
-        return executor.scheduleAtFixedRate(Safely.safely("updating slot timers", () ->
-                dataHandler.viewAccountData(currentlyLoggedInAccount).getSlotTimers().forEach(slotWidgetTimer ->
+        //wrapped so an exception doesn't silently cancel the timer task forever; scheduled tasks stop repeating when
+        //they throw
+        return executor.scheduleAtFixedRate(Safely.safely("updating slot timers", () -> {
+            String account = currentlyLoggedInAccount;
+            AccountData accountData = account == null ? null : dataHandler.viewAccountData(account);
+            if (accountData == null || accountData.getSlotTimers() == null) {
+                return;
+            }
+            accountData.getSlotTimers().forEach(slotWidgetTimer ->
                         clientThread.invokeLater(() -> {
                             try {
                                 slotsPanel.updateTimerDisplays(slotWidgetTimer.getSlotIndex(), slotWidgetTimer.createFormattedTimeString());
@@ -1616,7 +1621,8 @@ public class FlippingPlugin extends Plugin {
                             } catch (Exception e) {
                                 log.error("exception when trying to update timer", e);
                             }
-                        }))), 1000, 1000, TimeUnit.MILLISECONDS);
+                        }));
+        }), 1000, 1000, TimeUnit.MILLISECONDS);
     }
 
     /** Drops removed settings and carries renamed ones over (see ConfigMigration), once per profile. */
@@ -1905,14 +1911,24 @@ public class FlippingPlugin extends Plugin {
         }
 
         if (config.slotTimersEnabled()) {
-            slotTimersTask = startSlotTimers();
+            //logged out: the next login starts them. Running already: one task is enough
+            ScheduledFuture running = slotTimersTask;
+            if (currentlyLoggedInAccount != null && (running == null || running.isCancelled())) {
+                slotTimersTask = startSlotTimers();
+            }
             return;
         }
 
-        if (slotTimersTask != null) {
-            slotTimersTask.cancel(true);
+        ScheduledFuture running = slotTimersTask;
+        slotTimersTask = null;
+        if (running != null) {
+            running.cancel(true);
         }
-        dataHandler.viewAccountData(currentlyLoggedInAccount).getSlotTimers().forEach(SlotActivityTimer::resetToDefault);
+        String account = currentlyLoggedInAccount;
+        AccountData accountData = account == null ? null : dataHandler.viewAccountData(account);
+        if (accountData != null && accountData.getSlotTimers() != null) {
+            accountData.getSlotTimers().forEach(SlotActivityTimer::resetToDefault);
+        }
     }
 
     private void handleSlotBordersConfigChange(ConfigChanged event) {
