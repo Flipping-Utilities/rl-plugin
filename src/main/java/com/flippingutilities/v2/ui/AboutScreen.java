@@ -28,6 +28,8 @@ public class AboutScreen extends Screen
 
 	private final SidebarHost host;
 	private final Txt version = Txt.small("", Theme.DIM);
+	private final FlatButton offerSetup;
+	private final FlatButton recipes;
 
 	public AboutScreen(SidebarController ctl, Nav nav, SidebarHost host)
 	{
@@ -50,6 +52,12 @@ public class AboutScreen extends Screen
 		body.add(WrapText.small("All options: RuneLite settings (wrench) -> Flipping Utilities.", Theme.LIGHT));
 		body.add(FlatButton.outline("osrs.cloud account…", host::openProfile));
 		body.add(FlatButton.outline("Data, export and backup…", host::openData));
+		offerSetup = FlatButton.outline("Offer setup hotkeys…", nav::openOfferSetup);
+		offerSetup.setToolTipText("The price and quantity hotkeys of the GE offer setup");
+		body.add(offerSetup);
+		recipes = FlatButton.outline("Custom recipes…", nav::openCustomRecipes);
+		recipes.setToolTipText("Your own recipes, for what the catalog lacks");
+		body.add(recipes);
 		body.add(FlatButton.ghost("Use the classic sidebar", host::useClassicSidebar));
 		body.add(WrapText.small("The classic sidebar is the 1.x layout, with the same data. You can come back from its settings.", Theme.DIM));
 
@@ -100,5 +108,7 @@ public class AboutScreen extends Screen
 	public void refresh()
 	{
 		version.text("Version " + host.version());
+		offerSetup.setVisible(ctl.sources().getOfferSetup().available());
+		recipes.setVisible(ctl.sources().getRecipes().available());
 	}
 }

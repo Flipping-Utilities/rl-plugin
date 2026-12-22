@@ -4,9 +4,12 @@ import com.flippingutilities.itemview.GeLimitSource;
 import com.flippingutilities.itemview.ItemCatalog;
 import com.flippingutilities.itemview.MarketDataSource;
 import com.flippingutilities.ui.itemview.ItemIcons;
+import com.flippingutilities.v2.ui.model.GeImportSource;
 import com.flippingutilities.v2.ui.model.LedgerSource;
 import com.flippingutilities.v2.ui.model.LiveSource;
 import com.flippingutilities.v2.ui.model.MigrationSource;
+import com.flippingutilities.v2.ui.model.OfferSetupSource;
+import com.flippingutilities.v2.ui.model.RecipeEditorSource;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.UnresolvedSource;
 import java.time.Clock;
@@ -31,6 +34,15 @@ public class SidebarSources
 	@Builder.Default
 	MigrationSource migration = MigrationSource.NONE;
 	SidebarActions actions;
+	/** About > "Offer setup hotkeys...": the offer editor's options (ProfileOptions). */
+	@Builder.Default
+	OfferSetupSource offerSetup = OfferSetupSource.NONE;
+	/** About > "Custom recipes...": the user's own recipes (RecipeService). */
+	@Builder.Default
+	RecipeEditorSource recipes = RecipeEditorSource.NONE;
+	/** The GE history tab's "add untracked trades" screen. */
+	@Builder.Default
+	GeImportSource geImport = GeImportSource.NONE;
 
 	/** All GE items for the search (existing ItemManager-backed catalog). */
 	ItemCatalog catalog;

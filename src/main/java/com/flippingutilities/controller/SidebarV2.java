@@ -25,13 +25,18 @@ import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.runtime.LedgerDataModel;
+import com.flippingutilities.v2.recipes.RecipeEditor;
+import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.flippingutilities.v2.runtime.LedgerSidebarSource;
+import com.flippingutilities.v2.settings.ProfileOfferSetup;
+import com.flippingutilities.v2.ui.model.RecipeEditorSource;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.ui.MigrationWizard;
 import java.awt.Dimension;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -70,6 +75,8 @@ final class SidebarV2
 	private final AccountDirectory directory;
 	/** The live snapshot the Trade tab reads (the live loop's, until WP2's provider replaces it). */
 	private final LiveSnapshotProvider live;
+	/** The GE history tab's entries, for the untracked trades screen. */
+	private final GeHistoryImporter geImport;
 
 	SidebarV2(FlippingPlugin plugin, ConfigManager configManager, LoginPanel loginPanel)
 	{
@@ -96,6 +103,7 @@ final class SidebarV2
 			return c == null ? null : c.getName();
 		});
 		this.directory = new AccountDirectory(this::runtime);
+		this.geImport = new GeHistoryImporter(this::runtime, names);
 		this.live = new LiveSnapshotProvider()
 		{
 			@Override
@@ -136,6 +144,9 @@ final class SidebarV2
 		SidebarSources sources = SidebarSources.builder()
 			.live(ledger).ledger(unresolved.ledger(ledger)).actions(unresolved.actions(ledger)).migration(ledger)
 			.unresolved(unresolved.source())
+			.offerSetup(new ProfileOfferSetup(plugin::getProfileOptions))
+			.recipes(plugin.getRecipeService() == null ? RecipeEditorSource.NONE : new RecipeEditor(plugin.getRecipeService(), names))
+			.geImport(geImport)
 			.catalog(new RuneLiteItemCatalog(plugin.getItemManager()))
 			.market(market)
 			.icons(ItemIcons.of(plugin.getItemManager()))
@@ -198,6 +209,18 @@ final class SidebarV2
 	java.util.Set<Integer> starredWithCode(String code)
 	{
 		return state.starredWithCode(code);
+	}
+
+	/**
+	 * The in-game GE history opened (client thread): its entries go to the untracked trades screen, which opens.
+	 *
+	 * @param accountName the logged-in account's display name
+	 */
+	void showGeHistory(String accountName, List<GeHistoryImporter.Entry> entries)
+	{
+		V2Runtime r = runtime();
+		geImport.captured(r == null ? null : r.loggedIn(), accountName, entries);
+		SwingUtilities.invokeLater(panel::openGeImport);
 	}
 
 	PluginPanel panel()

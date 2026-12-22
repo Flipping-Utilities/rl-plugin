@@ -71,6 +71,7 @@ import com.flippingutilities.v2.selfcheck.StorageCounters;
 import com.flippingutilities.v2.settings.BuildInfo;
 import com.flippingutilities.v2.data.GeHistoryDedup;
 import com.flippingutilities.v2.data.GeHistoryImport;
+import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.flippingutilities.v2.settings.ConfigMigration;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
@@ -1437,6 +1438,12 @@ public class FlippingPlugin extends Plugin {
         clientThread.invokeLater(() -> {
             Widget[] geHistoryTabWidgets = client.getWidget(InterfaceID.GeHistory.LIST).getDynamicChildren();
             List<OfferEvent> offerEvents = GeHistoryTabExtractor.convertWidgetsToOfferEvents(geHistoryTabWidgets);
+            if (!classicUiActive() && sidebarV2 != null) {
+                //2.0 sidebar: its untracked trades screen (writes through the ledger), not the 1.x panel
+                sidebarV2.showGeHistory(getCurrentlyLoggedInAccount(), offerEvents.stream()
+                        .map(GeHistoryImporter::entryOf).collect(Collectors.toList()));
+                return;
+            }
             List<List<OfferEvent>> matchingOffers = new ArrayList<>();
             offerEvents.forEach(o -> {
                 o.setItemName(itemManager.getItemComposition(o.getItemId()).getName());
