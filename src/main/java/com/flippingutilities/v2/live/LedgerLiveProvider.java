@@ -38,8 +38,7 @@ import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * The live snapshot from the ledger (replaces {@code V1LiveSnapshotAdapter}, {@code LedgerLiveOverlay} and
- * {@code OpenLotReplay}): positions are the ledger's open lots in the flip pool (Investments and Kept left out, as the
+ * The live snapshot from the ledger: positions are the ledger's open lots in the flip pool (Investments and Kept left out, as the
  * sidebar counts them), the trade-level fields (last buy/sell, chart dots, last flip) come from
  * {@link LedgerSnapshot#getLastPrices}, the session's profit from the ledger's transactions, GE limits from the account's
  * recent buys ({@link BuyWindow}), and the slots and session time from {@link GeOfferTracker} (pushed by the live loop).
@@ -574,7 +573,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 
 	private Position position(String account, int item, LedgerPosition p, LastPrices t, long now)
 	{
-		List<OpenLotReplay.Lot> lots = new ArrayList<>();
+		List<OpenLot> lots = new ArrayList<>();
 		long qty = 0;
 		long cost = 0;
 		Long since = null;
@@ -590,7 +589,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 				qty += u.qty();
 				cost += c;
 				since = since == null ? u.orderTime : Math.min(since, u.orderTime);
-				lots.add(new OpenLotReplay.Lot(Refs.isFill(u.ref) ? Refs.id(u.ref) : u.ref, u.orderTime, u.qty(), u.qty(), c));
+				lots.add(new OpenLot(Refs.isFill(u.ref) ? Refs.id(u.ref) : u.ref, u.orderTime, u.qty(), u.qty(), c));
 			}
 		}
 		MarketPrices m = market.get(item);

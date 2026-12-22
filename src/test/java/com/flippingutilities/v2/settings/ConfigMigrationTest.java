@@ -51,7 +51,11 @@ public class ConfigMigrationTest
 		store.values.put("autoSaveEnabled", "true");
 		store.values.put("autoSaveInterval", "5");
 		store.values.put("showAutoSaveDisplay", "false");
-		store.values.put("slotTimersEnabled", "false");
+		for (String key : ConfigMigration.REMOVED_IN_2_0)
+		{
+			store.values.putIfAbsent(key, "x");
+		}
+		store.values.put("slotBordersEnabled", "false");
 
 		ConfigMigration.Result result = ConfigMigration.migrate(store);
 
@@ -62,7 +66,7 @@ public class ConfigMigrationTest
 			assertTrue(key, store.values.containsKey(key));
 		}
 		assertEquals("true", store.get("autoSaveEnabled"));
-		assertEquals("kept settings are untouched", "false", store.get("slotTimersEnabled"));
+		assertEquals("kept settings are untouched", "false", store.get("slotBordersEnabled"));
 		assertEquals(String.valueOf(ConfigMigration.CURRENT_VERSION), store.get(ConfigMigration.VERSION_KEY));
 	}
 
@@ -82,20 +86,26 @@ public class ConfigMigrationTest
 	}
 
 	@Test
-	public void unsetsTheBetaKeysOfAVersion2Profile()
+	public void unsetsTheBetaKeysOfAVersion3Profile()
 	{
-		// a 2.0 beta profile (version 2) that turned the hidden ledger sync on
+		// a 2.0 beta profile that turned the hidden ledger sync on, or went back to the 1.x sidebar
 		MapStore store = new MapStore();
-		store.values.put(ConfigMigration.VERSION_KEY, "2");
+		store.values.put(ConfigMigration.VERSION_KEY, "3");
 		store.values.put("syncV2", "true");
+		store.values.put("classicSidebar", "true");
+		store.values.put("flipAlgorithm", "LEGACY");
+		store.values.put("hybridCutoverAt", "1700000000000");
 		store.values.put("syncTrades", "true");
 		store.values.put("siteUrl", "http://localhost:3000");
 		ConfigMigration.Result result = ConfigMigration.migrate(store);
 		assertTrue(result.ran);
 		assertNull("sync v2 follows Sync trades and the sign-in now", store.get("syncV2"));
+		assertNull(store.get("classicSidebar"));
+		assertNull(store.get("flipAlgorithm"));
+		assertNull(store.get("hybridCutoverAt"));
 		assertEquals("true", store.get("syncTrades"));
 		assertEquals("a host the user typed is kept", "http://localhost:3000", store.get("siteUrl"));
-		assertEquals("3", store.get(ConfigMigration.VERSION_KEY));
+		assertEquals("4", store.get(ConfigMigration.VERSION_KEY));
 	}
 
 	@Test
@@ -198,8 +208,8 @@ public class ConfigMigrationTest
 				sectionNames.put((String) f.get(null), s.name());
 			}
 		}
-		Set<String> planned = new HashSet<>(java.util.Arrays.asList("Slots", "Trade tab", "Profit", "Charts",
-			"Hotkeys & offer setup", "In-game", "Notifications", "Recipes", "Privacy & sync", "osrs.cloud (advanced)"));
+		Set<String> planned = new HashSet<>(java.util.Arrays.asList("Slots", "Charts", "Hotkeys & offer setup",
+			"In-game", "Notifications", "Privacy & sync", "osrs.cloud (advanced)"));
 		assertEquals(planned, new HashSet<>(sectionNames.values()));
 		for (Method m : configItems().values())
 		{

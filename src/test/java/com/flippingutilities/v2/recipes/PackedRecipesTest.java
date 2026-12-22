@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.recipes;
 
-import com.flippingutilities.controller.RecipeHandler;
 import com.flippingutilities.utilities.Recipe;
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
@@ -10,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -19,7 +17,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
-import java.util.stream.Collectors;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -300,55 +297,5 @@ public class PackedRecipesTest
 		assertFalse(none.isProduct(2) || none.isIngredient(2) || none.resolve("r:1>2").isPresent() || none.byLegacyKey("1:1|2:1").isPresent());
 		assertTrue(none.familyCounts().isEmpty());
 		assertNull(none.getHash());
-	}
-
-	/** The recipe flip screens: the same recipes for every item, side and key as with a view of every recipe kept. */
-	@Test
-	public void theRecipeScreensFindTheSameRecipes()
-	{
-		RecipeCatalog catalog = RecipeCatalogTest.CATALOG;
-		RecipeService service = new RecipeService(catalog, null);
-		RecipeHandler handler = new RecipeHandler(service);
-		CatalogRecipe known = catalog.producersOf(2434).get(0);
-		List<CatalogRecipe> custom = Arrays.asList(
-			new CatalogRecipe("c:1", "Mine", "custom", Arrays.asList(RecipeComponent.of(2436, 1), RecipeComponent.of(995, 5)),
-				Collections.singletonList(RecipeComponent.of(2434, 3)), false, null, null),
-			// the same key as a catalog recipe: the catalog's one is found
-			new CatalogRecipe("c:2", "Copy", "custom", known.getInputs(), known.getOutputs(), false, null, null));
-		service.replaceInMemory(custom);
-
-		List<Recipe> views = catalog.getRecipes().stream().map(V1Recipes::toV1).collect(Collectors.toList());
-		views.sort(Comparator.comparing((Recipe r) -> !"decant".equals(r.getSource().getFamily())));
-		custom.forEach(r -> views.add(V1Recipes.toV1(r)));
-		Map<Integer, List<Recipe>> byItem = new LinkedHashMap<>();
-		Map<String, Recipe> byKey = new LinkedHashMap<>();
-		for (Recipe r : views)
-		{
-			byKey.putIfAbsent(V1Recipes.key(r), r);
-			r.getIds().forEach(id -> byItem.computeIfAbsent(id, k -> new ArrayList<>()).add(r));
-		}
-		assertTrue(byItem.size() > 2500);
-		byItem.forEach((item, recipes) -> {
-			for (boolean buy : new boolean[]{true, false})
-			{
-				List<Recipe> expected = recipes.stream().filter(r -> buy == r.isInput(item)).collect(Collectors.toList());
-				List<Recipe> actual = handler.getApplicableRecipes(item, buy);
-				assertEquals(expected, actual);
-				assertEquals(sources(expected), sources(actual));
-			}
-		});
-		byKey.forEach((key, r) -> {
-			assertEquals(r, handler.findRecipeByKey(key).get());
-			assertEquals(r.getSource(), handler.findRecipeByKey(key).get().getSource());
-		});
-		for (String key : new String[]{null, "", "|", "x:1|2:1", "1:1", ":|", "99999999999:1|2:1"})
-		{
-			assertFalse(key, handler.findRecipeByKey(key).isPresent());
-		}
-	}
-
-	private static List<CatalogRecipe> sources(List<Recipe> views)
-	{
-		return views.stream().map(Recipe::getSource).collect(Collectors.toList());
 	}
 }

@@ -105,14 +105,6 @@ public final class V2Runtime implements AutoCloseable
 
 		Filepath gameRoot();
 
-		/**
-		 * Before the escape hatch writes an account's v1 file: copies what only the running 1.x layer keeps (slot timers,
-		 * session time, osrs.cloud sync marks) into {@code target}. Ledger thread.
-		 */
-		default void v1Fields(String displayName, com.flippingutilities.model.AccountData target)
-		{
-		}
-
 		/** The recipe catalog in use (the wizard keeps old recipe parts for Unresolved's recipe guesses), or null. */
 		default com.flippingutilities.v2.recipes.RecipeCatalog recipeCatalog()
 		{
@@ -2369,7 +2361,6 @@ public final class V2Runtime implements AutoCloseable
 	{
 		olderPrices.forget(hash);
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
-		a.v1.setOverlay(d -> host.v1Fields(a.v1Name, d));
 		a.preAccount = pre;
 		a.openTrades = () -> engine.openTrades(hash);
 		return a;
@@ -2722,12 +2713,16 @@ public final class V2Runtime implements AutoCloseable
 				startPlaying(a, loginAt);
 			}
 			loginSeen(hash, displayName);
-			return null;
-		}).whenComplete((v, e) ->
+			return a == null ? null : a.v1Name;
+		}).whenComplete((v1Name, e) ->
 		{
 			if (e != null)
 			{
 				log.warn("couldn't start recording account {} at login", hash, e);
+			}
+			else if (v1Name != null && displayName != null && !v1Name.equals(displayName))
+			{
+				renamed(hash, v1Name, displayName).whenComplete((moved, x) -> failed(hash, "rename of its 1.x file", x));
 			}
 		});
 		changed();
@@ -3154,9 +3149,9 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * The account changed its name (client thread). Its frozen v1 file is moved to the new name, byte for byte (a 1.x
-	 * client finds it there), and the link follows. Completes with false when 2.0 doesn't hold that file or the move
-	 * failed (the file stays under the old name, linked as before).
+	 * The account changed its name ({@link #onLogin} sees it). Its frozen v1 file is moved to the new name, byte for byte
+	 * (a 1.x client finds it there), and the link follows. Completes with false when 2.0 doesn't hold that file or it
+	 * can't move (the file stays under the old name, linked as before).
 	 */
 	public CompletableFuture<Boolean> renamed(String hash, String oldName, String newName)
 	{
@@ -3167,18 +3162,18 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return false;
 			}
-			acquirePrimary();
 			String oldFile = oldName + ".json";
 			String newFile = newName + ".json";
 			Filepath from = profile.gameRoot().joinSegment(oldFile);
 			Filepath to = profile.gameRoot().joinSegment(newFile);
 			boolean sameFile = from.exists()
-				&& com.flippingutilities.db.TradePersister.sameFile(profile.gameRoot(), oldFile, newFile);
+				&& V1Files.sameFile(profile.gameRoot(), oldFile, newFile);
 			if (!sameFile && (!from.exists() || to.exists()))
 			{
-				log.warn("can't move {} to {}: keeping the old name", oldFile, newFile);
+				log.info("not moving {} to {}: keeping the old name", oldFile, newFile);
 				return false;
 			}
+			acquirePrimary();
 			if (!sameFile)
 			{
 				from.moveTo(to);

@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.runtime;
 
-import com.flippingutilities.model.AccountData;
 import com.flippingutilities.osrscloud.SiteApi;
 import com.flippingutilities.osrscloud.SiteApiException;
 import com.flippingutilities.osrscloud.SiteAuth;
@@ -819,11 +818,6 @@ public class BetaSyncCheckTest
 				public Filepath gameRoot()
 				{
 					return Filepath.Unchecked.getRooted(root);
-				}
-
-				@Override
-				public void v1Fields(String displayName, AccountData target)
-				{
 				}
 
 				@Override

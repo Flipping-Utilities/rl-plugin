@@ -62,6 +62,10 @@ public final class ProfileOptions implements LiveOptions
 	static final String MAKE_NEW_ADDITIONS = "shouldMakeNewAdditions";
 	static final String INSTA_PENDING = "pendingInstaMigrationNotice";
 	static final String INSTA_NOTICE = "instaMigrationNotice";
+	/** The token of the legacy Flipping Utilities api (Flopper). */
+	public static final String JWT = "jwt";
+	/** Whether the GE slots show the quick look and the state colors (1.x's setting in its login panel). */
+	public static final String ENHANCED_SLOTS = "enhancedSlots";
 	/** The custom recipes (owned by {@code v2.recipes.RecipeService}). */
 	public static final String CUSTOM_RECIPES = "customRecipes";
 	/**
@@ -92,6 +96,7 @@ public final class ProfileOptions implements LiveOptions
 	/** Keys changed here since the last save. Guarded by this. */
 	private final Set<String> dirty = new LinkedHashSet<>();
 	private volatile List<Option> options = Collections.emptyList();
+	private volatile boolean enhancedSlots = true;
 	/** Size and modification time of the file as last read or written here (to skip reloading our own save). */
 	private volatile long seenSize = -1;
 	private volatile long seenModified = -1;
@@ -417,6 +422,7 @@ public final class ProfileOptions implements LiveOptions
 			copy.add(copy(o));
 		}
 		options = Collections.unmodifiableList(copy);
+		enhancedSlots = bool(ENHANCED_SLOTS, true);
 	}
 
 	private static Option copy(Option o)
@@ -471,6 +477,12 @@ public final class ProfileOptions implements LiveOptions
 		return notice;
 	}
 
+	/** {@link #ENHANCED_SLOTS}; asked every frame. */
+	public boolean enhancedSlots()
+	{
+		return enhancedSlots;
+	}
+
 	/** The value of {@code key} decoded as {@code type}, or null when missing or of another shape. A fresh copy. */
 	public synchronized <T> T get(String key, Type type)
 	{
@@ -495,12 +507,6 @@ public final class ProfileOptions implements LiveOptions
 	{
 		JsonElement e = root.get(key);
 		return e == null ? null : e.deepCopy();
-	}
-
-	/** A copy of the whole tree (the 1.x view of the file is decoded from it). */
-	public synchronized JsonObject tree()
-	{
-		return root.deepCopy();
 	}
 
 	public Filepath directory()
@@ -540,10 +546,7 @@ public final class ProfileOptions implements LiveOptions
 				Object value = e.getValue();
 				setRaw(e.getKey(), value == null ? JsonNull.INSTANCE : value instanceof JsonElement ? (JsonElement) value : gson.toJsonTree(value));
 			}
-			if (values.containsKey(OPTIONS))
-			{
-				publish();
-			}
+			publish();
 		}
 		changed();
 		saveLater();
@@ -552,56 +555,13 @@ public final class ProfileOptions implements LiveOptions
 	/** Sets {@code key} to {@code value} (null removes it) and queues a save. */
 	public void put(String key, Object value)
 	{
-		boolean typed;
 		synchronized (this)
 		{
 			setRaw(key, value == null ? JsonNull.INSTANCE : value instanceof JsonElement ? (JsonElement) value : gson.toJsonTree(value));
-			typed = OPTIONS.equals(key);
-			if (typed)
-			{
-				publish();
-			}
+			publish();
 		}
 		changed();
 		saveLater();
-	}
-
-	/**
-	 * The 1.x layer saved its account-wide data: the keys it changed since it read {@code base} are taken in (a
-	 * three-way merge, so a stale 1.x copy never overwrites what 2.0 changed meanwhile). Queues a save when anything
-	 * changed.
-	 *
-	 * @return true when something changed
-	 */
-	public boolean absorb(JsonObject legacy, JsonObject base)
-	{
-		boolean any = false;
-		synchronized (this)
-		{
-			Set<String> keys = new HashSet<>(legacy.keySet());
-			keys.addAll(base.keySet());
-			for (String k : keys)
-			{
-				JsonElement now = legacy.get(k);
-				if (Objects.equals(now, base.get(k)))
-				{
-					continue;
-				}
-				JsonElement before = root.get(k);
-				setRaw(k, now == null ? JsonNull.INSTANCE : now);
-				any |= !Objects.equals(before, root.get(k));
-			}
-			if (any)
-			{
-				publish();
-			}
-		}
-		if (any)
-		{
-			changed();
-			saveLater();
-		}
-		return any;
 	}
 
 	public void addListener(Runnable l)

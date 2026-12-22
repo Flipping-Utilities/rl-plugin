@@ -36,16 +36,14 @@ public class OldFormatJsonTest
 		Gson gson = new Gson();
 		AccountData data = gson.fromJson(OLD_ACCOUNT, AccountData.class);
 		assertNull(data.getAccountId());
-		assertTrue(data.getSync().getDirty().isEmpty());
-		assertNull(data.getSync().getBackfilledFor());
 
 		FlippingItem item = data.getTrades().get(0);
-		item.hydrate(70);
+		item.addMissingIds();
 		OfferEvent buy = item.getHistory().getCompressedOfferEvents().get(0);
 		OfferEvent sell = item.getHistory().getCompressedOfferEvents().get(1);
 
 		assertEquals("existing ids are kept", "6f1c1a52-2b8e-4c56-9d0a-1d7f3b0b9a01", buy.getUuid());
-		assertNotNull("offers saved without an id get one on hydrate", sell.getUuid());
+		assertNotNull("offers saved without an id get one", sell.getUuid());
 		assertEquals(GrandExchangeOfferState.BOUGHT, buy.getState());
 		assertEquals(3_000_000, buy.getExactSpent());
 		assertEquals(3_200_001, sell.getExactSpent());
@@ -85,11 +83,6 @@ public class OldFormatJsonTest
 		offer.setModifiedAt(1L);
 		offer.setRev(42L);
 		offer.setSource("site");
-		data.getSync().markDirty(offer.getUuid());
-		data.getSync().setBackfilledFor("user-1");
-		OfferEvent tomb = offer.clone();
-		tomb.setDeleted(true);
-		data.getSync().addTombstone(tomb);
 
 		AccountData back = gson.fromJson(gson.toJson(data), AccountData.class);
 		OfferEvent read = back.getTrades().get(0).getHistory().getCompressedOfferEvents().get(0);
@@ -98,8 +91,19 @@ public class OldFormatJsonTest
 		assertTrue(read.isExcluded());
 		assertEquals(Long.valueOf(42L), read.getRev());
 		assertEquals("site", read.getSource());
-		assertEquals("user-1", back.getSync().getBackfilledFor());
-		assertTrue("a tombstone replaces the dirty entry", back.getSync().getDirty().isEmpty());
-		assertTrue(back.getSync().getTombstones().get(0).isDeleted());
+	}
+
+	/** What 2.0 has no use for (1.x's slot timers, its sync outbox) is written back as it was read. */
+	@Test
+	public void whatOnly1xUsesIsKept()
+	{
+		String timers = "[{\"slotIndex\":0,\"lastUpdate\":{\"seconds\":1700000000,\"nanos\":0}}]";
+		String sync = "{\"d\":[\"a\",\"b\"],\"t\":[],\"b\":\"user-1\"}";
+		Gson gson = new Gson();
+		AccountData data = gson.fromJson(OLD_ACCOUNT.replace("\"version\":1,",
+			"\"version\":1,\"slotTimers\":" + timers + ",\"sync\":" + sync + ","), AccountData.class);
+		JsonObject back = gson.toJsonTree(data).getAsJsonObject();
+		assertEquals(gson.fromJson(timers, com.google.gson.JsonElement.class), back.get("slotTimers"));
+		assertEquals(gson.fromJson(sync, com.google.gson.JsonElement.class), back.get("sync"));
 	}
 }

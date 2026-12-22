@@ -11,8 +11,7 @@ import net.runelite.client.util.Filepath;
  * The plugin's own small files in a game folder (the plugin directory, or its hardcore folder): settings, sessions,
  * caches. 1.x lists every {@code *.json} there as an account except {@code accountwide.json}, {@code *.backup.json}
  * and {@code *.special.json}, so every file the plugin adds there must end in {@code .special.json} (or not in
- * {@code .json} at all). Moved here from 1.x's {@code TradePersister} (special-file helpers) so 2.0 code doesn't need
- * the 1.x persister.
+ * {@code .json} at all).
  */
 @Slf4j
 public final class SpecialFiles

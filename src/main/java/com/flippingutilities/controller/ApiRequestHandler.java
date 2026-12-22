@@ -51,7 +51,7 @@ public class ApiRequestHandler {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
             return notSignedIn();
         }
-        String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
+        String jwt = plugin.getApiAuthHandler().jwt();
         Request request = new Request.Builder().
             header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
             header("Authorization", "bearer " + jwt).
@@ -64,7 +64,7 @@ public class ApiRequestHandler {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
             return notSignedIn();
         }
-        String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
+        String jwt = plugin.getApiAuthHandler().jwt();
         Request request = new Request.Builder().
                 header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
                 header("Authorization", "bearer " + jwt).
@@ -77,7 +77,7 @@ public class ApiRequestHandler {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
             return notSignedIn();
         }
-        String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
+        String jwt = plugin.getApiAuthHandler().jwt();
         HttpUrl url = HttpUrl.parse(ACCOUNT_REGISTRATION_URL).newBuilder().addQueryParameter("rsn", rsn).build();
         Request request = new Request.Builder().
                 header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
@@ -106,7 +106,7 @@ public class ApiRequestHandler {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
             return notSignedIn();
         }
-        String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
+        String jwt = plugin.getApiAuthHandler().jwt();
         String json = plugin.gson.newBuilder().setDateFormat(SlotState.DATE_FORMAT).create().toJson(accountSlotsUpdate);
         RequestBody body = RequestBody.create(MediaType.parse("application/json"), json);
         Request request = new Request.Builder().

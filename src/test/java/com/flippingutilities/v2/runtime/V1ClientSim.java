@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.In1x;
 import com.flippingutilities.model.OfferEvent;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -46,7 +47,7 @@ import net.runelite.client.util.Filepath;
  * there), and a save drops the fields that release doesn't know (account id, sync outbox, the 2.0-era offer fields).</li>
  * <li>{@link Flavour#CLASSIC}: an earlier 2.0 beta with the Classic sidebar switch on (its 1.x code saved account
  * files; this tree's no longer does), which keeps an order's id across its snapshots
- * ({@code HistoryManager.updateHistory}) and every field.</li>
+ * ({@link In1x#record}) and every field.</li>
  * </ul>
  */
 final class V1ClientSim
@@ -172,8 +173,7 @@ final class V1ClientSim
 	private void load(String account)
 	{
 		int h = contentHash(account);
-		AccountData d = persister.loadAccount(account);
-		loaded.put(account, d == null ? new AccountData() : d);
+		loaded.put(account, In1x.load(root, account, gson));
 		seen.put(account, h);
 		loadedFrom.put(account, h);
 	}
@@ -270,16 +270,17 @@ final class V1ClientSim
 			: (o.buy ? GrandExchangeOfferState.CANCELLED_BUY : GrandExchangeOfferState.CANCELLED_SELL))
 			: (o.buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING));
 		AccountData d = loaded.get(loggedIn);
-		FlippingItem item = d.findOrAddItem(o.itemId, () ->
+		FlippingItem item = d.getTrades().stream().filter(i -> i.getItemId() == o.itemId).findFirst().orElse(null);
+		if (item == null)
 		{
-			FlippingItem f = new FlippingItem(o.itemId, "item " + o.itemId, 100, loggedIn);
-			f.setValidFlippingPanelItem(true);
-			return f;
-		});
+			item = new FlippingItem(o.itemId, "item " + o.itemId, 100, loggedIn);
+			item.setValidFlippingPanelItem(true);
+			d.getTrades().add(0, item);
+		}
 		if (flavour == Flavour.CLASSIC)
 		{
 			// this tree's 1.x: the snapshot inherits the id of the one it replaces
-			item.getHistory().updateHistory(e);
+			In1x.record(item.getHistory().getCompressedOfferEvents(), e);
 		}
 		else
 		{
@@ -322,7 +323,6 @@ final class V1ClientSim
 		d.getTrades().forEach(item ->
 		{
 			item.setFlippedBy(newName);
-			item.getHistory().setOfferMadeBy(newName);
 		});
 		loaded.put(newName, d);
 		unsaved.remove(oldName);

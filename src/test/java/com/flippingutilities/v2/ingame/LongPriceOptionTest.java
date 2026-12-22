@@ -4,7 +4,7 @@ import com.flippingutilities.model.Option;
 import com.flippingutilities.utilities.InvalidOptionException;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.MarketPrices;
-import com.flippingutilities.v2.live.SnapshotBuilder;
+import com.flippingutilities.v2.live.TestSnapshots;
 import org.junit.Test;
 
 import java.util.Collections;
@@ -20,7 +20,7 @@ public class LongPriceOptionTest
 	static LiveSnapshot snapshotWithHigh(long high)
 	{
 		MarketPrices m = W11Fixtures.market(WHIP, 1, high, 60, 1000);
-		return SnapshotBuilder.build(1, W11Fixtures.NOW, SnapshotBuilder.Inputs.builder()
+		return TestSnapshots.build(1, W11Fixtures.NOW, TestSnapshots.Inputs.builder()
 			.market(Collections.singletonMap(WHIP, m)).build());
 	}
 

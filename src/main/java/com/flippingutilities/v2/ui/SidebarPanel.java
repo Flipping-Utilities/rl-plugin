@@ -27,10 +27,11 @@ import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.JComponent;
@@ -74,18 +75,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 	private final SidebarHost host;
 	private final CardLayout cards = new CardLayout();
 	private final JPanel deck = new JPanel(cards);
-	private final Map<String, Screen> screens = new LinkedHashMap<>();
-	private final TradeTab trade;
-	private final ProfitTab profit;
-	private final ItemScreen item;
-	private final HoldingsScreen holdings;
-	private final UnresolvedScreen unresolved;
-	private final UnresolvedDetailScreen unresolvedDetail;
-	private final UnresolvedOlderScreen unresolvedOlder;
-	private final UnresolvedResolvedScreen unresolvedResolved;
-	private final SwapScreen swap;
-	private final AboutScreen about;
-	private final SearchScreen search;
+	/** Every page, by card. A page is built the first time it shows ({@link #screen}): together they take most of a second. */
+	private final Map<String, Supplier<Screen>> pages = new HashMap<>();
+	private final Map<String, Screen> screens = new HashMap<>();
 	private final MenuButton account = new MenuButton("Loading…");
 	private final HeaderButton profile = new HeaderButton(this::openProfile);
 	private final SearchField searchField = new SearchField("Search any item…", "Search item…", "Search…");
@@ -128,20 +120,20 @@ public class SidebarPanel extends PluginPanel implements Nav
 		setLayout(new BorderLayout());
 		setBackground(Theme.BG);
 
-		trade = add(TRADE, new TradeTab(ctl, this));
-		profit = add(PROFIT, new ProfitTab(ctl, this));
-		item = add(ITEM, new ItemScreen(ctl, this));
-		holdings = add(HOLDINGS, new HoldingsScreen(ctl, this));
-		unresolved = add(UNRESOLVED, new UnresolvedScreen(ctl, this));
-		unresolvedDetail = add(UNRESOLVED_DETAIL, new UnresolvedDetailScreen(ctl, this));
-		unresolvedOlder = add(UNRESOLVED_OLDER, new UnresolvedOlderScreen(ctl, this));
-		unresolvedResolved = add(UNRESOLVED_RESOLVED, new UnresolvedResolvedScreen(ctl, this));
-		swap = add(SWAP, new SwapScreen(ctl, this));
-		about = add(ABOUT, new AboutScreen(ctl, this, this.host));
-		search = add(SEARCH, new SearchScreen(ctl, this));
-		add(OFFER_SETUP, new OfferSetupScreen(ctl, this));
-		add(CUSTOM_RECIPES, new CustomRecipesScreen(ctl, this));
-		add(GE_IMPORT, new GeImportScreen(ctl, this));
+		pages.put(TRADE, () -> new TradeTab(ctl, this));
+		pages.put(PROFIT, () -> new ProfitTab(ctl, this));
+		pages.put(ITEM, () -> new ItemScreen(ctl, this));
+		pages.put(HOLDINGS, () -> new HoldingsScreen(ctl, this));
+		pages.put(UNRESOLVED, () -> new UnresolvedScreen(ctl, this));
+		pages.put(UNRESOLVED_DETAIL, () -> new UnresolvedDetailScreen(ctl, this));
+		pages.put(UNRESOLVED_OLDER, () -> new UnresolvedOlderScreen(ctl, this));
+		pages.put(UNRESOLVED_RESOLVED, () -> new UnresolvedResolvedScreen(ctl, this));
+		pages.put(SWAP, () -> new SwapScreen(ctl, this));
+		pages.put(ABOUT, () -> new AboutScreen(ctl, this, this.host));
+		pages.put(SEARCH, () -> new SearchScreen(ctl, this));
+		pages.put(OFFER_SETUP, () -> new OfferSetupScreen(ctl, this));
+		pages.put(CUSTOM_RECIPES, () -> new CustomRecipesScreen(ctl, this));
+		pages.put(GE_IMPORT, () -> new GeImportScreen(ctl, this));
 
 		// Header, two lines on every page so nothing below it moves: whose offers these are, then where to go.
 		Stack header = new Stack(3, Theme.BG);
@@ -149,7 +141,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 		HeaderButton more = new HeaderButton(this::openAbout).set(Glyph.INFO, null, "About: community links, settings and the colour key");
 		header.add(Ui.row(null, account, Ui.row(null, profile, more, Theme.GAP), Theme.GAP));
 
-		searchField.onChange(this::onSearch).onEnter(() -> search.openFirst());
+		searchField.onChange(this::onSearch).onEnter(() -> this.<SearchScreen>screen(SEARCH).openFirst());
 		tabs.add(TRADE, "Trade", false).add(PROFIT, "Profit", true);
 		tabs.onSelect(this::showTab);
 		// in the search's place, next to the tabs; blue, because the item came from the game
@@ -180,7 +172,13 @@ public class SidebarPanel extends PluginPanel implements Nav
 		toastHolder.setOpaque(false);
 		// with the toast's 26 px: exactly the session bar it stands in for on the Trade tab
 		toastHolder.setBorder(new EmptyBorder(1, Theme.PAD, 2, Theme.PAD));
-		toast.onShown(trade::toastShown);
+		toast.onShown(shown ->
+		{
+			if (screens.containsKey(TRADE))
+			{
+				this.<TradeTab>screen(TRADE).toastShown(shown);
+			}
+		});
 		toastHolder.add(toast, BorderLayout.CENTER);
 		center.add(toastHolder, BorderLayout.SOUTH);
 		add(center, BorderLayout.CENTER);
@@ -195,15 +193,32 @@ public class SidebarPanel extends PluginPanel implements Nav
 		String startTab = PROFIT.equals(ctl.state().getTab()) ? PROFIT : TRADE;
 		current = new Entry(startTab, 0, null, null);
 		tabs.setSelected(startTab);
-		cards.show(deck, startTab);
 		updateProfile();
 	}
 
-	private <S extends Screen> S add(String name, S screen)
+	/** The page of a card, built now when this is its first use. */
+	@SuppressWarnings("unchecked")
+	<S extends Screen> S screen(String card)
 	{
-		screens.put(name, screen);
-		deck.add(screen, name);
-		return screen;
+		Screen s = screens.get(card);
+		if (s == null)
+		{
+			s = pages.get(card).get();
+			screens.put(card, s);
+			deck.add(s, card);
+			if (s instanceof TradeTab)
+			{
+				((TradeTab) s).toastShown(toast.isVisible());
+			}
+		}
+		return (S) s;
+	}
+
+	private <S extends Screen> S show(String card)
+	{
+		S s = screen(card);
+		cards.show(deck, card);
+		return s;
 	}
 
 	private void bindKeys()
@@ -237,6 +252,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 	/** Start polling (call from {@code onActivate}, or when the panel becomes visible). */
 	public void start()
 	{
+		show(currentCard());
 		lastVersion = Long.MIN_VALUE;
 		timer.start();
 	}
@@ -287,7 +303,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 
 	Screen visible()
 	{
-		return isSearching() ? search : screens.get(current.card);
+		return screen(currentCard());
 	}
 
 	private void bindAccounts(List<AccountRef> accounts)
@@ -354,14 +370,12 @@ public class SidebarPanel extends PluginPanel implements Nav
 		{
 			// back to the page under the search, as it was (no reload of its selection or scroll)
 			tabs.setAway(!onTab());
-			cards.show(deck, current.card);
-			screens.get(current.card).refresh();
+			show(current.card).refresh();
 			revalidate();
 			return;
 		}
-		cards.show(deck, SEARCH);
 		tabs.setAway(true);
-		search.setQuery(text);
+		this.<SearchScreen>show(SEARCH).setQuery(text);
 		revalidate();
 	}
 
@@ -559,23 +573,22 @@ public class SidebarPanel extends PluginPanel implements Nav
 	{
 		Entry e = current;
 		tabs.setAway(!onTab());
-		cards.show(deck, e.card);
 		switch (e.card)
 		{
 			case ITEM:
-				item.show(e.itemId, e.itemName);
+				this.<ItemScreen>show(ITEM).show(e.itemId, e.itemName);
 				break;
 			case UNRESOLVED_DETAIL:
-				unresolvedDetail.show(e.key);
+				this.<UnresolvedDetailScreen>show(UNRESOLVED_DETAIL).show(e.key);
 				break;
 			case UNRESOLVED:
-				unresolved.opened();
+				this.<UnresolvedScreen>show(UNRESOLVED).opened();
 				break;
 			case SWAP:
-				swap.show(e.itemId, e.key);
+				this.<SwapScreen>show(SWAP).show(e.itemId, e.key);
 				break;
 			default:
-				screens.get(e.card).refresh();
+				show(e.card).refresh();
 				break;
 		}
 		revalidate();
@@ -624,12 +637,6 @@ public class SidebarPanel extends PluginPanel implements Nav
 	MenuButton accountButton()
 	{
 		return account;
-	}
-
-	@SuppressWarnings("unchecked")
-	<S extends Screen> S screen(String name)
-	{
-		return (S) screens.get(name);
 	}
 
 	Component geChip()

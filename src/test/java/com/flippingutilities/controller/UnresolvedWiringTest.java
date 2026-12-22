@@ -1,6 +1,5 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.model.AccountData;
 import com.flippingutilities.v2.ingame.MissingBuyHint;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.recipes.RecipeCatalog;
@@ -141,11 +140,6 @@ public class UnresolvedWiringTest
 			public Filepath gameRoot()
 			{
 				return Filepath.Unchecked.getRooted(root);
-			}
-
-			@Override
-			public void v1Fields(String displayName, AccountData target)
-			{
 			}
 
 			@Override

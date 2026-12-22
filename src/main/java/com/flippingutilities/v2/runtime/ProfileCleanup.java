@@ -7,6 +7,7 @@ import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.export.BackupService;
 import com.flippingutilities.v2.storage.export.RollingBackups;
 import com.flippingutilities.v2.storage.v1.V1BackupFile;
+import com.flippingutilities.v2.storage.v1.V1Files;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -107,6 +108,7 @@ final class ProfileCleanup
 		{
 			step("1.x backup of " + a.hash, () -> v1Backup(a));
 		}
+		step("temporary files of 1.x writes", () -> V1Files.removeStaleTmp(profile.gameRoot()));
 		step("folders set aside", () -> foldersSetAside(accounts));
 		step("older automatic backups", () -> RollingBackups.prune(profile, owner::writing));
 	}

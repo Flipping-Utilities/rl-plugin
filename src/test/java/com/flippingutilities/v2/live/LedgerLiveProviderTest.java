@@ -1,6 +1,6 @@
 package com.flippingutilities.v2.live;
 
-import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.sync.Trade;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.flippingutilities.v2.ledger.IdSource;
 import com.flippingutilities.v2.ledger.InMemoryLedgerStore;
@@ -11,8 +11,6 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
-import com.flippingutilities.v2.runtime.LedgerLiveOverlay;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -20,7 +18,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
-import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -82,11 +79,13 @@ public class LedgerLiveProviderTest
 		trade(id, item, buy, qty, qty, unit, at, TradeState.COMPLETE);
 	}
 
-	private static OfferEvent offer(String id, int item, boolean buy, long qty, long total, long unit, long at,
-		GrandExchangeOfferState state)
+	private static Trade plain(String id, int item, boolean buy, long qty, long total, long unit, long at)
 	{
-		return new OfferEvent(id, buy, item, (int) qty, unit, Instant.ofEpochMilli(T0 + at), 0, state, 0, 10, (int) total,
-			null, false, NAME, null, unit, unit * qty, (double) unit);
+		Trade t = SnapshotTest.trade(id, buy, qty, unit * qty, at);
+		t.setItemId(item);
+		t.setTotalQty(total);
+		t.setState(qty < total ? Trade.ACTIVE : Trade.COMPLETE);
+		return t;
 	}
 
 	private static SnapshotBuilder.SlotInput runningSell(String tradeId, long filled, long total, long unit)
@@ -108,9 +107,9 @@ public class LedgerLiveProviderTest
 		return latest;
 	}
 
-	/** Same trades, same inputs: the provider shows what V1LiveSnapshotAdapter + LedgerLiveOverlay showed. */
+	/** Same trades, same inputs: what a plain FIFO over the trades gives. */
 	@Test
-	public void matchesTheOldAdapterWithTheLedgerOverlay()
+	public void matchesAPlainReplayOfTheTrades()
 	{
 		trade("b1", AGS, true, 3, 14_650_000L, 1_000);
 		trade("s1", AGS, false, 1, 15_200_000L, 2_000);
@@ -120,28 +119,25 @@ public class LedgerLiveProviderTest
 		trade("ws", WHIP, false, 1, 1_600_000L, 5_000);
 		trade("s3", AGS, false, 1, 2, 15_300_000L, 6_000, TradeState.ACTIVE);
 
-		V1LiveSnapshotAdapter adapter = new V1LiveSnapshotAdapter("osrs", Runnable::run, clock::get);
-		adapter.setOverlay(new LedgerLiveOverlay(engine::snapshot, n -> NAME.equals(n) ? HASH : null, h -> null, i -> 0));
-		adapter.setAccount(NAME, 0, () -> 3_600_000L);
-		adapter.replaceAll(Arrays.asList(
-			new V1LiveSnapshotAdapter.ItemHistory(NAME, AGS, "Armadyl godsword", Arrays.asList(
-				offer("b1", AGS, true, 3, 3, 14_650_000L, 1_000, GrandExchangeOfferState.BOUGHT),
-				offer("s1", AGS, false, 1, 1, 15_200_000L, 2_000, GrandExchangeOfferState.SOLD),
-				offer("b2", AGS, true, 2, 2, 14_700_000L, 3_000, GrandExchangeOfferState.BOUGHT),
-				offer("s2", AGS, false, 1, 1, 15_100_000L, 4_000, GrandExchangeOfferState.SOLD),
-				offer("s3", AGS, false, 1, 2, 15_300_000L, 6_000, GrandExchangeOfferState.SELLING)), Collections.emptyMap()),
-			new V1LiveSnapshotAdapter.ItemHistory(NAME, WHIP, "Abyssal whip", Arrays.asList(
-				offer("wb", WHIP, true, 1, 1, 1_500_000L, 4_500, GrandExchangeOfferState.BOUGHT),
-				offer("ws", WHIP, false, 1, 1, 1_600_000L, 5_000, GrandExchangeOfferState.SOLD)), Collections.emptyMap())));
-		adapter.updateLatest(latest());
-		adapter.updateSlots(Collections.singletonList(runningSell("s3", 1, 2, 15_300_000L)));
+		Map<Integer, TestSnapshots.ItemState> replayed = new HashMap<>();
+		replayed.put(AGS, new TestSnapshots.ItemState(NAME, AGS, "Armadyl godsword", OpenLotReplay.replay(Arrays.asList(
+			plain("b1", AGS, true, 3, 3, 14_650_000L, 1_000),
+			plain("s1", AGS, false, 1, 1, 15_200_000L, 2_000),
+			plain("b2", AGS, true, 2, 2, 14_700_000L, 3_000),
+			plain("s2", AGS, false, 1, 1, 15_100_000L, 4_000),
+			plain("s3", AGS, false, 1, 2, 15_300_000L, 6_000)))));
+		replayed.put(WHIP, new TestSnapshots.ItemState(NAME, WHIP, "Abyssal whip", OpenLotReplay.replay(Arrays.asList(
+			plain("wb", WHIP, true, 1, 1, 1_500_000L, 4_500),
+			plain("ws", WHIP, false, 1, 1, 1_600_000L, 5_000)))));
 
 		provider.setAccount(HASH, 0, () -> 3_600_000L);
 		provider.updateLatest(latest());
 		provider.updateSlots(Collections.singletonList(runningSell("s3", 1, 2, 15_300_000L)));
 
-		LiveSnapshot old = adapter.current();
 		LiveSnapshot now = provider.current();
+		LiveSnapshot old = TestSnapshots.build(1, NOW, TestSnapshots.Inputs.builder().accountId(NAME)
+			.items(Collections.singletonMap(NAME, replayed)).market(now.getMarket())
+			.slots(Collections.singletonList(runningSell("s3", 1, 2, 15_300_000L))).build());
 		assertEquals(HASH, now.getAccountId());
 		for (int item : new int[]{AGS, WHIP})
 		{
@@ -177,7 +173,6 @@ public class LedgerLiveProviderTest
 		assertEquals(a.getProfitIfFilled(), b.getProfitIfFilled());
 		assertNotNull("the running sell's filled unit is matched, the rest valued from the held lots", b.getProfitIfFilled());
 		assertTrue(reported.isEmpty());
-		adapter.shutdown();
 	}
 
 	@Test

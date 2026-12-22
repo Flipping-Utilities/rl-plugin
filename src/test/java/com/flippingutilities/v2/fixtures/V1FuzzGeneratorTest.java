@@ -46,7 +46,6 @@ public class V1FuzzGeneratorTest
 			int offers = 0;
 			for (FlippingItem item : data.getTrades())
 			{
-				item.hydrate(item.getTotalGELimit());
 				offers += item.getHistory().getCompressedOfferEvents().size();
 			}
 			assertEquals("seed " + seed, r.offers, offers);

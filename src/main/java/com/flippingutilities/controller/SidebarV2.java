@@ -28,7 +28,6 @@ import com.flippingutilities.v2.runtime.GeRecorder;
 import com.flippingutilities.v2.runtime.LedgerSidebarSource;
 import com.flippingutilities.v2.runtime.Stars;
 import com.flippingutilities.v2.settings.ProfileOfferSetup;
-import com.flippingutilities.v2.ui.model.RecipeEditorSource;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.ui.MigrationWizard;
 import java.awt.Dimension;
@@ -49,7 +48,7 @@ import net.runelite.client.ui.PluginPanel;
 /**
  * Builds the 2.0 sidebar for the plugin: the ledger ({@link LedgerSidebarSource}) and the live snapshot as sources,
  * accounts from the runtime ({@link AccountDirectory}), the item catalog, names and prices (wiki by default, papi when
- * logged in to osrs.cloud), and the plugin-side host (profile, settings, classic switch). Kept out of
+ * logged in to osrs.cloud), and the plugin-side host (profile, settings). Kept out of
  * {@link FlippingPlugin} so its wiring stays a few lines.
  */
 @Slf4j
@@ -76,7 +75,7 @@ final class SidebarV2
 	/** Another client's stars show within this time. */
 	private static final long STARS_POLL_S = 10;
 	private final java.util.concurrent.ScheduledFuture<?> starsPoll;
-	/** The live snapshot the Trade tab reads (the live loop's, until WP2's provider replaces it). */
+	/** The live snapshot the Trade tab reads. */
 	private final LiveSnapshotProvider live;
 	/** Other accounts' saved session starts (session.json), dropped when the logged-in account changes. */
 	private final Map<String, Long> savedSessionStarts = new java.util.concurrent.ConcurrentHashMap<>();
@@ -137,7 +136,7 @@ final class SidebarV2
 			.live(ledger).ledger(unresolved.ledger(ledger)).actions(unresolved.actions(ledger)).migration(ledger)
 			.unresolved(unresolved.source())
 			.offerSetup(new ProfileOfferSetup(plugin::getProfileOptions))
-			.recipes(plugin.getRecipeService() == null ? RecipeEditorSource.NONE : new RecipeEditor(plugin.getRecipeService(), names))
+			.recipes(new RecipeEditor(plugin.getRecipeService(), names))
 			.geImport(geImport)
 			.catalog(new RuneLiteItemCatalog(plugin.getItemManager()))
 			.market(market)
@@ -156,10 +155,7 @@ final class SidebarV2
 		});
 		stars.runtimeChanged();
 		starsPoll = plugin.getExecutor().scheduleWithFixedDelay(stars::refresh, STARS_POLL_S, STARS_POLL_S, java.util.concurrent.TimeUnit.SECONDS);
-		if (plugin.getRecipeCatalogService() != null)
-		{
-			plugin.getRecipeCatalogService().addListener(c -> unresolved.recipesChanged());
-		}
+		plugin.getRecipeCatalogService().addListener(c -> unresolved.recipesChanged());
 		SidebarController ctl = new SidebarController(sources, state, this::save, worker, loads, SwingUtilities::invokeLater);
 		// another history folder (or 2.0 switched on/off): results read from the old runtime are dropped
 		plugin.v2().addListener(r -> ctl.invalidate());
@@ -442,7 +438,7 @@ final class SidebarV2
 		}
 	}
 
-	/** Profile button, settings and the classic switch. */
+	/** The profile button and the windows around the sidebar. */
 	private final class Host implements SidebarHost
 	{
 		private final LoginPanel loginPanel;
@@ -526,12 +522,6 @@ final class SidebarV2
 			migrationModal.pack();
 			migrationModal.setLocationRelativeTo(panel);
 			migrationModal.setVisible(true);
-		}
-
-		@Override
-		public void useClassicSidebar()
-		{
-			configManager.setConfiguration(FlippingPlugin.CONFIG_GROUP, "classicSidebar", true);
 		}
 	}
 }

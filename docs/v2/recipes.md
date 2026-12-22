@@ -27,7 +27,7 @@ A recipe turns N items into N items (`CatalogRecipe`):
 
 - **Coins** (995) are an ordinary component on either side: an input (sigil attunement fees, Abbot Langley's 1.5M) or an
   output (alching, #80). `RecipeFlip` counts coins in as expense and coins out as revenue.
-- **Fractional** amounts are exact; the integer view used by the 1.x screens multiplies every amount by the LCM of the
+- **Fractional** amounts are exact; the integer view written for 1.x installs multiplies every amount by the LCM of the
   denominators (`integerMultiplier`), so thread 0.2 becomes "5 bodies need 1 thread".
 - **Matching amounts** (`RecipeConsumption.fits`): integer recipes need the same whole number of batches for every
   non-coin, non-by-product item; fractional recipes need the per-item batch intervals `((a−1)/q, (a+1)/q)` to overlap
@@ -61,7 +61,7 @@ spirit shield, potions from the herb), so the detector and the 1.x screens see t
   variant, then the first, marked `flexible` with a note).
 - A removed or renamed id must get an **alias** (`aliases: {"old": "new" | null}`); aliases are permanent and resolved
   with loop protection (`RecipeCatalog.resolve`). The builder refuses to drop ids without one (`--allow-removals`).
-- **Legacy 1.x keys** (`id:qty,...|id:qty`) keep working: `RecipeHandler.findRecipeByKey` resolves the current key or a
+- **Legacy 1.x keys** (`id:qty,...|id:qty`) keep working: `RecipeCatalog.byLegacyKey` finds a
   recipe's `legacy` key. An old key keeps its **old quantities** (so stored recipe flips keep their meaning) with the
   fixed recipe's name; new flips use the fixed key, so they land in a new group.
 
@@ -100,7 +100,7 @@ The legs stay the source of truth for amounts; `rid` + `cv` only say which recip
 fills them straight from the file, one recipe at a time. The `CatalogRecipe`s that `RecipeCatalog` hands out are made when
 asked for (the last 64 items' are remembered for the detectors), so compare them with `equals`, and don't keep the whole
 list. A new field on `CatalogRecipe` must be added to both classes; `PackedRecipesTest` compares every recipe and lookup
-with a plain Gson read of the file. The recipe flip screens' 1.x views are made on demand too (`RecipeHandler`).
+with a plain Gson read of the file.
 
 ## 4. Builder
 
@@ -164,7 +164,8 @@ it, [§5](#5-loading-and-publishing)). For the next plugin release, refresh the 
      fetchedAt), written atomically. Max 8 MB. The next session starts from the cached copy when it is newer than the
      compiled-in one, without a request.
    - Any error (network, status, parse, validation, lower version) keeps the current catalog.
-3. Listeners (`RecipeHandler.setCatalog`) rebuild the lookups when the catalog changes.
+3. Nothing is parsed when the plugin starts: `RecipeCatalogService.load` reads the catalog on the plugin's IO thread, before
+   2.0 starts (the first upgrade uses it). Listeners (`RecipeService.setCatalog`, Unresolved) hear when it changes.
 
 Publishing a new catalog: merge it to osrs-datasets `master`; plugins pick it up within about 6 h. Before a plugin
 release, `./gradlew refreshRecipeCatalog` (optionally `-PcatalogRef=<branch|tag|commit>`) downloads the published file
@@ -187,7 +188,7 @@ downloaded catalog replaces the compiled-in one only when it is newer.
   renamed there is not mirrored back (the 2.0 list is the source of truth).
 - An unreadable accountwide.json is copied to `accountwide.corrupt-<ms>.backup.json` before 2.0 first writes it.
 - `RecipeService` also holds the catalog (`catalog()`, updated by `RecipeCatalogService` listeners); the ledger's
-  recipe lookups (`CatalogRecipes` in `V2Integration`), Unresolved and the 1.x `RecipeHandler` all read it.
+  recipe lookups (`CatalogRecipes` in `V2Integration`) and Unresolved read it.
 - Migration (`V1Recipes.migrate`) runs on load: every 1.x local recipe not already represented (same key + name) gets a
   `c:` id derived from its key and name, family `custom`.
 - 2.0 editor: About › "Custom recipes…" (`v2.ui.recipes.CustomRecipesScreen`, source `RecipeEditor`). A name,
@@ -196,7 +197,5 @@ downloaded catalog replaces the compiled-in one only when it is newer.
   output. An edited recipe keeps its id, so transactions made with it still point at it. Save and Remove show a toast
   with Undo. `RecipeEditor.problem` gives one short reason a draft can't be saved (no name, no input or output, a bad
   amount, the same item on both sides, or the recipe's own `problems()`).
-- Classic editor (until WP5 removes it): item search covers **every item** (#69: exact name, prefix, word prefix, then
-  contains; tradeable first; ids with `4151` / `id:4151`; noted and untradeable items on request), fractional amounts,
-  by-product outputs and the *Amounts vary* (flexible) flag. The 2.0 editor has no by-product toggle and searches
-  tradeable items only.
+- The 1.x editor is gone. What it had and this one hasn't: noted and untradeable items in the search, and a by-product toggle.
+  Recipes made with them keep working.

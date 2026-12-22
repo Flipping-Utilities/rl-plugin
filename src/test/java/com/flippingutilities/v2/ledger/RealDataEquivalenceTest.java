@@ -1,9 +1,9 @@
 package com.flippingutilities.v2.ledger;
 
-import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.flips.FlipReport;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.In1x;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.sync.Trade;
 import com.flippingutilities.sync.TradeMapper;
@@ -21,7 +21,6 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
-import net.runelite.client.util.Filepath;
 import net.runelite.http.api.RuneLiteAPI;
 import static org.junit.Assert.assertEquals;
 import org.junit.Assume;
@@ -50,8 +49,7 @@ public class RealDataEquivalenceTest
 		String dir = System.getenv("LEDGER_DATA_DIR");
 		Assume.assumeTrue("set LEDGER_DATA_DIR", dir != null);
 		long t0 = System.nanoTime();
-		TradePersister persister = new TradePersister(RuneLiteAPI.GSON, Filepath.Unchecked.getRooted(Paths.get(dir)));
-		Map<String, AccountData> accounts = persister.loadAllAccounts();
+		Map<String, AccountData> accounts = In1x.loadAll(Paths.get(dir), RuneLiteAPI.GSON);
 		p("loaded %d accounts in %d ms", accounts.size(), ms(t0));
 		Map<String, List<Trade>> byAccount = new TreeMap<>();
 		Map<String, Integer> sizes = new TreeMap<>();
@@ -62,7 +60,6 @@ public class RealDataEquivalenceTest
 			int skipped = 0;
 			for (FlippingItem item : e.getValue().getTrades())
 			{
-				item.hydrate(0);
 				for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
 				{
 					if (o.getUuid() == null || o.getTime() == null || !seen.add(o.getUuid()))

@@ -4,6 +4,7 @@ import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.model.RecipeFlipGroup;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -11,6 +12,7 @@ import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountState;
+import com.flippingutilities.v2.recipes.V1Recipes;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
@@ -59,8 +61,6 @@ public final class V1Sync
 	private final Gson gson;
 	/** Positions appended by the last re-import: they came from the file, so they aren't written back to it. */
 	private final Set<Long> fromFile = new HashSet<>();
-	/** Copies what only the running 1.x holds (slot timers, session time, sync marks) into the file being written. */
-	private java.util.function.Consumer<AccountData> overlay;
 
 	/**
 	 * @param gameRoot folder holding the v1 file (the plugin directory, or its hardcore folder)
@@ -71,15 +71,6 @@ public final class V1Sync
 		this.store = store;
 		this.gameRoot = gameRoot;
 		this.gson = gson;
-	}
-
-	/**
-	 * Copies what only the running 1.x holds (slot timers, session time, sync marks) into the file the escape hatch
-	 * writes, so it isn't frozen at the upgrade.
-	 */
-	public void setOverlay(java.util.function.Consumer<AccountData> overlay)
-	{
-		this.overlay = overlay;
 	}
 
 	/** Points the link at a renamed file ({@code <rsn>.json}, the same content under the account's new name). */
@@ -377,17 +368,6 @@ public final class V1Sync
 		}
 		renameAliases(data, aliasTargets(v1));
 		apply(data, new ArrayList<>(changed.values()), displayName());
-		if (overlay != null)
-		{
-			try
-			{
-				overlay.accept(data);
-			}
-			catch (RuntimeException e)
-			{
-				log.warn("couldn't copy 1.x session fields into {}", fileName(), e);
-			}
-		}
 		data.setLastStoredAt(Instant.now());
 		long stamp = nextStamp(v1);
 		data.setLastModifiedAt(Instant.ofEpochMilli(stamp));
@@ -747,6 +727,14 @@ public final class V1Sync
 			store.health().count(StorageHealth.Event.V1_UNREADABLE);
 			log.warn("v1 file {} read as empty; not writing it", fileName());
 			return null;
+		}
+		for (RecipeFlipGroup g : data.getRecipeFlipGroups())
+		{
+			// an older 1.x wrote the whole recipe, which is not written any more: its key takes its place, as 1.x does
+			if (g.getRecipeKey() == null && g.getRecipe() != null)
+			{
+				g.setRecipeKey(V1Recipes.key(g.getRecipe()));
+			}
 		}
 		return data;
 	}

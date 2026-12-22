@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.runtime;
 
-import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.v2.data.GeHistoryDedup;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
@@ -117,13 +116,6 @@ public final class GeHistoryImporter implements GeImportSource
 			ids.add("ge-" + UUID.randomUUID().toString().replace("-", ""));
 		}
 		tab = new Tab(UUID.randomUUID().toString(), hash, accountName, clock.getAsLong(), Collections.unmodifiableList(new ArrayList<>(entries)), ids);
-	}
-
-	public static Entry entryOf(OfferEvent o)
-	{
-		long qty = o.getCurrentQuantityInTrade();
-		Double exact = o.getExactPreTaxPrice();
-		return new Entry(o.getItemId(), o.isBuy(), qty, o.getPreTaxPrice(), exact == null ? qty * o.getPreTaxPrice() : Math.round(exact * qty));
 	}
 
 	/** The account's latest finished trades, read again when the ledger moved. */

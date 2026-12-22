@@ -1,7 +1,7 @@
 # 2.0 sidebar (W5)
 
 The side panel behind the Flipping Utilities nav button. It replaces the 1.x tabs with two tabs, **Trade** and
-**Profit**, plus drill-in pages. "Classic sidebar" in the plugin settings switches back to the 1.x panel at any time.
+**Profit**, plus drill-in pages. The 1.x panel is gone.
 
 Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). Regenerate them with
 `./gradlew renderSidebar`, which uses the sample data and needs no client or network.
@@ -19,7 +19,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Item page | `ItemScreen` | 07-C |
 | Change pairing | `SwapScreen` | 02-A |
 | Search results | `SearchScreen` | 07 (#54) |
-| About: community links, classic switch, slot shapes | `AboutScreen` | B5 |
+| About: community links, slot shapes | `AboutScreen` | B5 |
 | Offer setup hotkeys (About › "Offer setup hotkeys…") | `offer.OfferSetupScreen` | 1.x offer editor |
 | Custom recipes (About › "Custom recipes…") | `recipes.CustomRecipesScreen` | 1.x recipe editor |
 | GE history: untracked trades (opens with the in-game GE history) | `geimport.GeImportScreen` | 1.x GE history panel |
@@ -33,8 +33,7 @@ Two implementations exist:
   and tests (`SampleSurfaces` adds the ported screens' sources).
 - `v2.runtime.LedgerSidebarSource` (2.0 only, since the 1.x retirement): the running ledger (`V2Runtime`) plus a
   `LiveSnapshotProvider`. It is the plugin's `LiveSource`, `LedgerSource`, `SidebarActions` and `MigrationSource`;
-  W4's `UnresolvedWiring` wraps the ledger and the actions. Accounts not upgraded yet show empty numbers. The 1.x
-  adapter `v2.ui.v1.V1SidebarSource` is no longer wired (WP5 deletes it).
+  W4's `UnresolvedWiring` wraps the ledger and the actions. Accounts not upgraded yet show empty numbers.
 
 | Interface | What it serves | Plugin source |
 |---|---|---|
@@ -46,6 +45,9 @@ Two implementations exist:
 | `OfferSetupSource` | Offer setup hotkeys | `v2.settings.ProfileOfferSetup` over `ProfileOptions.options` (accountwide.json); undo restores the previous list |
 | `RecipeEditorSource` | Custom recipes | `v2.recipes.RecipeEditor` over `RecipeService` |
 | `GeImportSource` | GE history untracked trades | `v2.runtime.GeHistoryImporter` |
+
+Pages are built the first time they show (`SidebarPanel.screen`), and none before the sidebar is first opened: building them
+all took most of a second on the EDT at start. A page must not need to exist to hear of something: it asks when it is built.
 
 A source left at its `NONE` default hides its About entry (`available()`).
 
@@ -68,12 +70,12 @@ file is written by the client playing it); its undo fails with "Log in on that a
   An account's 1.x favourites are read from its 1.x file once (`V1Favourites`). Every edit reads, changes and replaces the
   file under a lock, so clients on one profile never write over each other's stars; others show within 10 seconds.
   Starring with All selected stars the item on every account.
-- **GE history import.** When the in-game GE history opens with the 2.0 sidebar shown, its entries are captured on the
+- **GE history import.** When the in-game GE history opens, its entries are captured on the
   client thread (`SidebarV2.showGeHistory`) and the screen opens. Each entry is matched against the account's recent
   finished trades as a multiset (`GeHistoryDedup`: item, side, quantity, price each); the ticked untracked ones are
   written with `V2Runtime.importTrades(hash, trades)` (source `import`, a COMPLETE trade + one OFFLINE fill each,
   journaled on the ledger thread, ids deduped). The match is run again right before writing, and a tab's entries keep
-  their ids, so a double click adds nothing. The classic sidebar keeps its 1.x panel.
+  their ids, so a double click adds nothing.
 
 Actions the source doesn't support are hidden, not greyed out (`SidebarActions.supports`). Today that covers Move
 to…, Mark as gone, Unresolved ✓/✕ and choices, and Change pairing. They appear once W2/W4 supply a source that
@@ -262,7 +264,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   grey frame (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
   blue. Changed after the iteration-2 and iteration-3 reviews (gold, blue, green and red each carried 3-5 meanings).
 
-  **Chart series** (item chart, in-game offer chart, classic sidebar chart; `CustomColors.CHART_*`): chart-only hues
+  **Chart series** (item chart, in-game offer chart; `CustomColors.CHART_*`): chart-only hues
   that never borrow a role.
 
   | Series | Colour | Mark |
@@ -280,8 +282,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Disabled controls.** A disabled button has no fill, a faint outline and faint text, whatever its style, with the
   reason next to it or in its tooltip; a primary is disabled until its choice is made (Move to… Apply). An option
   that isn't offered stays in its radio list as a disabled radio with its reason ("Used up (not offered)").
-- **One name for the old system: "1.x".** The 1.x file, 1.x history, "marked 1.x"; "classic sidebar" only names the
-  1.x layout of the sidebar.
+- **One name for the old system: "1.x".** The 1.x file, 1.x history, "marked 1.x".
 - **Secondary text.** `Theme.MUTED` / `DIM` / `LABEL` are #b0b0b0 (about 7:1 on `BG` and `CARD`). Row sub-lines use
   the regular font when they fit (`ItemRow.setSub(full, shorter)` tries a shorter form first) and fall back to the
   small font; metadata lines hold at most three items, the rest goes to the tooltip.

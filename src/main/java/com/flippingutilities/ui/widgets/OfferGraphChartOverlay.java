@@ -326,7 +326,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         Widget chatBox = client.getWidget(InterfaceID.Chatbox.MES_TEXT2);
         String chatText = chatBox == null ? null : chatBox.getText();
         boolean selectingItem = chatText != null && chatText.contains(ITEM_SEARCH_PROMPT);
-        boolean inputModeOpen = OfferEditor.isNumericInputMode(client.getVarcIntValue(VarClientID.MESLAYERMODE));
+        boolean inputModeOpen = GeWidgets.isNumericInputMode(client.getVarcIntValue(VarClientID.MESLAYERMODE));
         visibility = Visibility.of(currentItemId, inputModeOpen, selectingItem, creation, status);
     }
 

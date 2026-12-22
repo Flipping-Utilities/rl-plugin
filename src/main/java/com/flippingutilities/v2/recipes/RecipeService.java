@@ -115,7 +115,7 @@ public final class RecipeService
 	}
 
 	/**
-	 * Another client (or the 1.x view) changed the profile options: the v2 list is read again, and recipes a 1.x client
+	 * Another client changed the profile options: the v2 list is read again, and recipes a 1.x client
 	 * added to its list are taken in. A file without the v2 list (a 1.x save drops it; ProfileOptions writes it back)
 	 * never empties the recipes here.
 	 */
@@ -217,16 +217,6 @@ public final class RecipeService
 		}
 		fire();
 		return true;
-	}
-
-	/**
-	 * Replaces the whole list without saving it (the 1.x screens' {@code RecipeHandler.loadCustomRecipes}, which saves
-	 * through the 1.x view).
-	 */
-	public void replaceInMemory(List<CatalogRecipe> recipes)
-	{
-		custom = Collections.unmodifiableList(recipes == null ? new ArrayList<>() : valid(recipes));
-		fire();
 	}
 
 	/** Guarded by this. */

@@ -232,30 +232,17 @@ commit by SHA, and reviewers diff the previous pin against the new one.
 This section will talk about the purpose of various parts of the codebase, specifically the folders.
 
 **controller/**
-- This folder contains the components that handle some specific responsibility of the plugin, mainly by handling runelite
-  events (such as new GE offers) or presenting APIs to alter/view user data. Each class in this folder is instantiated
-  by the FlippingPlugin in its `startUp` method, which is run on client startup. Each of these classes handles a specific
-  responsibility of the plugin. For example, the `NewOfferEventPipelineHandler` is responsible for consuming new offer
-  events and adding it to the data structures that model a user's trade history. The classes are used via the FlippingPlugin
-  calling their methods. For example, when the FlippingPlugin gets an offer event in the `onGrandExchangeOfferChanged`
-  method it calls `newOfferEventPipelineHandler.onGrandExchangeOfferChanged(newOffer);`.
-  Much of the logic in these controller classes used to live in the FlippingPlugin class but was moved out as the
-  FlippingPlugin class had become huge and was doing too many things.
+- The plugin itself (`FlippingPlugin`: RuneLite's events) and the classes that wire 2.0 into it.
 
+**v2/**
+- 2.0: records and their journals (`model`, `storage`), the ledger that matches them (`ledger`), what runs it (`runtime`,
+  `live`), the sidebar (`ui`) and what is drawn in the game (`ingame`). Each area has a page in `docs/v2`.
 
-**model/**
-- This folder contains the classes that represent the data that will be stored on disk. These classes are turned into
-  JSON and saved to disk and are also created from JSON that was previously saved to disk. To see what each of these
-  classes actually model, check out the [Data model](#Data-model) section.
-
-
-**db/**
-- This folder contains the class responsible for taking the models and saving them
-  to disk as JSON. It also loads JSON from disk (previously saved) and turns them into objects.
+**model/**, **db/**
+- The 1.x account file (`<account>.json`): read once to upgrade a history, and written on request, for going back to 1.x.
 
 **ui/**
-- This folder contains all the UI code for the plugin which is the code that draws the "plugin" you see, such as the slots
-  tab, the flipping tab, the statistics tab, and all the content within them.
+- What is drawn on the GE slots, the charts, and the sign-in panel.
 
 **jobs/**
 - This folder contains code that is running in background threads to periodically perform some action, such as the
@@ -273,14 +260,8 @@ The starting point to this plugin is the FlippingPlugin class. On Runelite start
 instance of the FlippingPlugin class and then call its `startUp()` method.
 
 #### On Runelite Client Startup
-The FlippingPlugin does three main things on startup (all in the `startUp()` method):
-1. It creates instances of all the controller classes, described in the controller section of [General Structure of Codebase](#General-structure-of-codebase)
-2. It initializes the various UI classes such as the FlippingPanel and StatsPanel. This will result in the UI being
-   drawn eventually.
-3. It loads the user's previously saved trading history from the disk via the DataHandler - one of the controller classes, 
-
-Now things have been setup properly, and the UI has been drawn and populated with the user's previously saved data from
-disk.
+The FlippingPlugin creates its parts and the sidebar in `startUp()`, then opens the history folder: the options and the
+recipe catalog are read in the background, and 2.0 starts over the folder.
 
 #### During Runelite Client's Lifetime
 During the lifetime of the Runelite Client (between startup and shutdown), there are primarily three ways the plugin does work
@@ -305,27 +286,11 @@ user data to disk and cancelling any background jobs that were running.
 
 ### Data model
 
-This section describes how the plugin models users' trade history. The main model classes used to do this are:
-AccountData, FlippingItem, HistoryManager, and OfferEvent.
+Every account has a folder under `.runelite/plugin-data/flipping-utilities/accounts/` with its journals: one line per GE
+order, fill, sale, recipe and choice you made. `docs/v2/records.md` describes the lines and `docs/v2/storage.md` the files.
 
-When you go to `.runelite/plugin-data/flipping-utilities/<username>.json` and open it, you will see the JSON version of an `AccountData`
-object. Each of the user's osrs accounts get their own AccountData object, each of which is stored in a file
-of the format `.runelite/plugin-data/flipping-utilities/<account_username>.json`.
-
-AccountData objects are created from the JSON in those files on client startup (or created on account login if they have
-no previously saved data for that account). As the user makes trades, deletes trades via the UI, and so on, the
-AccountData object for the correct account is mutated. Then, on account logout or client shutdown, it is turned back
-into JSON and saved into the same file it was loaded from (or creates a new file if there was no previously saved data).
-
-The AccountData object's most important field is `List<FlippingItem> trades`. This field contains FlippingItem objects.
-FlippingItem objects have an itemId (every runescape item has a unique number to identify it) and represents the trade history
-for that item on that account. So, for example, if you flipped dragon claws on an account, you would have one and only one
-FlippingItem in that account's AccountData object that holds all the buy and sell offers you have ever made for dragon
-claws on that account.
-
-The FlippingItem stores all the offers for that item in the `HistoryManager history` field. Put simply, a HistoryManager
-is just a list of OfferEvent. An OfferEvent represents a buy and sell offer in which some amount of an
-item bought or sold. It has various fields like price, quantity, etc.
+`<account>.json` next to it is the file of the 1.x versions. 2.0 reads it once, when it upgrades the history, and leaves it
+as it was.
 
 
 ### Documenting RL events

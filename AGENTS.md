@@ -1,6 +1,6 @@
 # Flipping Utilities (RuneLite plugin): notes for agents
 
-Read this before changing code. `README.md` covers features, Hub publishing and the 1.x structure; `docs/v2/*.md`
+Read this before changing code. `README.md` covers features and Hub publishing; `docs/v2/*.md`
 cover each 2.0 area in depth.
 
 ## Rules
@@ -21,15 +21,15 @@ cover each 2.0 area in depth.
 
 | Package | What | Docs |
 |---|---|---|
-| `controller` | Plugin entry (`FlippingPlugin`), 1.x data (`DataHandler`), the offer pipeline, and the wiring for 2.0 (`V2Integration`, `SidebarV2`, `SyncV2Wiring`, `UnresolvedWiring`) | README "General Structure" |
-| `model`, `db`, `flips`, `ui`, `jobs`, `utilities` | 1.x: `AccountData`/`OfferEvent` model, JSON persistence, flip math, the classic sidebar, background jobs | README |
+| `controller` | Plugin entry (`FlippingPlugin`), opening a history folder (`FolderOpener`), and the wiring for 2.0 (`V2Integration`, `SidebarV2`, `SyncV2Wiring`, `UnresolvedWiring`) | README "General Structure" |
+| `model`, `db` | The 1.x account file, for the upgrade and the escape hatch only (`No1xDependencyTest`); also `Option` and the chart series | `docs/v2/w3-migration.md` |
+| `ui`, `jobs`, `itemview`, `utilities` | GE slot decorations, charts and the sign-in panel; wiki prices and the slot push; market data | |
 | `v2/model` | Record types and `RecordCodec` (the journal and wire format) | `docs/v2/records.md` |
 | `v2/ledger` | The ledger engine: matching, recipes, decisions, snapshots (single writer) | `docs/v2/w2-engine.md` |
 | `v2/storage` | Journal storage per account, v1 converter, import and escape hatch (`v1/`), fills, export | `docs/v2/storage.md` |
 | `v2/runtime` | `V2Runtime` (lifecycle, writer role, multi-client), `LedgerSync`, sidebar sources | `docs/v2/multi-client.md` |
 | `v2/sync` | Sync v2 engine and transport, the plugin's only trade sync (on with "Sync trades" and a sign-in) | `docs/v2/sync.md` |
 | `osrscloud` | osrs.cloud sign-in (`SiteAuth`, `SiteApi`, `SessionFile`), `OsrsCloudSession` (sign-in state and listener, the osrs.cloud thread, the Convex slot push, the `SyncControl` sync v2 attaches to), `RetryBackoff` | `docs/v2/sync.md` |
-| `sync` | Only `Trade`/`TradeMapper`, the 1.x flip calculator's input (sync v1 is gone); deleted with `flips/` | |
 | `v2/migration` | Upgrading 1.x histories (preview, recalc, hybrid) | `docs/v2/w3-migration.md` |
 | `v2/unresolved`, `v2/recipes` | Review queue (detectors, suggestions, answers) and the recipe catalog | `docs/v2/w4-unresolved.md`, `recipes.md` |
 | `v2/ui`, `v2/data/ui` | The 2.0 sidebar (screens bind immutable `@Value` snapshots via `SidebarController`) | `docs/v2/sidebar.md` |
@@ -38,8 +38,8 @@ cover each 2.0 area in depth.
 2.0 records every account. At the first start every v1 `<rsn>.json` upgrades without asking (the logged-in account
 first; a file without an account id at that account's login), and the file is **frozen**: 2.0 never writes it except
 through the escape hatch (`V2Runtime.writeV1Copy`, on request), and what another 1.x client saves into it is still
-imported. Offers of an account that isn't open yet wait in `accounts/.pending/`. The 1.x code (`DataHandler`, the
-Classic sidebar) writes no account file: the Classic sidebar shows the files read-only, as of their last save.
+imported. Offers of an account that isn't open yet wait in `accounts/.pending/`. No 1.x account is ever
+loaded to run the plugin.
 See `docs/v2/w3-migration.md` ("1.x retired") before touching any of this.
 
 ## Threads
@@ -78,7 +78,7 @@ Mark any new test that takes over ~5 s, or measures wall-clock time or heap, wit
 | `ledgerData` / `unresolvedData` | `LEDGER_DATA_DIR`, `LEDGER_CACHE_DIR`, `LEDGER_OUT` (real v1 files, aggregates only) |
 | `betaSyncCheck` | `SYNC_V2_BETA_URL`, `SYNC_V2_BETA_SESSION_FILE` (writes only to accounts it creates) |
 | `e2eTest` (sign-in and slot push) | `OSRSCLOUD_E2E_SITE`, `OSRSCLOUD_E2E_SESSION` (+ optional `_ACCOUNT`, `_CONVEX`) |
-| fixture regeneration | `REGEN_V2_FIXTURES=1`, `REGENERATE_FLIP_FIXTURES=1` |
+| fixture regeneration | `REGEN_V2_FIXTURES=1` |
 
 ## Invariants that are easy to break
 

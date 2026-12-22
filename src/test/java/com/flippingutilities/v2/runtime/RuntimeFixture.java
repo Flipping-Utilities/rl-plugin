@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.In1x;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
@@ -107,12 +108,6 @@ abstract class RuntimeFixture
 			}
 
 			@Override
-			public void v1Fields(String displayName, AccountData target)
-			{
-				target.setAccumulatedSessionTimeMillis(4242);
-			}
-
-			@Override
 			public SelfCheckMetrics metrics()
 			{
 				return metrics;
@@ -188,7 +183,7 @@ abstract class RuntimeFixture
 	{
 		AccountData d = GSON.fromJson(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), AccountData.class);
 		FlippingItem item = d.getTrades().get(0);
-		OfferEvent o = item.getHistory().getCompressedOfferEvents().get(0).clone();
+		OfferEvent o = In1x.copy(item.getHistory().getCompressedOfferEvents().get(0));
 		o.setUuid(uuid);
 		o.setBuy(buy);
 		o.setCurrentQuantityInTrade(qty);

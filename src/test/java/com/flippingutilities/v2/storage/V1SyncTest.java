@@ -1,5 +1,8 @@
 package com.flippingutilities.v2.storage;
 
+import java.nio.charset.StandardCharsets;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonObject;
 import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
@@ -205,6 +208,24 @@ public class V1SyncTest
 			assertFalse(f.sync.writeNow(false));
 			assertEquals(sha, f.sha());
 			assertEquals(mtime, Files.getLastModifiedTime(f.file).toMillis());
+		}
+	}
+
+	/** An older 1.x wrote the whole recipe, which no version writes any more: the flips keep knowing theirs by its key. */
+	@Test
+	public void theRecipeFlipsOfAnOldFileKeepTheirRecipe() throws Exception
+	{
+		try (Fixture f = new Fixture(v1Account()))
+		{
+			JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f.file), StandardCharsets.UTF_8)).getAsJsonObject();
+			file.add("recipeFlipGroups", new JsonParser().parse("[{\"recipe\":{\"inputs\":[{\"id\":200,\"quantity\":3}],"
+				+ "\"outputs\":[{\"id\":100,\"quantity\":1}],\"name\":\"Make\"},\"recipeFlips\":[]}]"));
+			Files.write(f.file, file.toString().getBytes(StandardCharsets.UTF_8));
+			f.sync.checkForExternalChanges();
+			long now = f.clock.get();
+			f.store.append(Arrays.asList(trade("new1", 200, false, 3, 3 * 1001, now), fill("new1", 0, 200, false, 3, 3 * 1001, now)));
+			assertTrue(f.sync.writeNow(false));
+			assertEquals("200:3|100:1", readV1(f.root).getRecipeFlipGroups().get(0).getRecipeKey());
 		}
 	}
 

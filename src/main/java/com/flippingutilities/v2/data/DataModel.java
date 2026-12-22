@@ -50,7 +50,7 @@ public interface DataModel
 	{
 		public enum State
 		{
-			/** No 2.0 storage in this build yet (or 2.0 is off: classic sidebar). */
+			/** 2.0 is not running. */
 			NOT_AVAILABLE,
 			/** The ledger is being built in the background (or waits for the account's login). */
 			IN_PROGRESS,

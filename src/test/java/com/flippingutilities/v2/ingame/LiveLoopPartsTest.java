@@ -11,6 +11,7 @@ import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
+import com.flippingutilities.v2.live.TestSnapshots;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -39,7 +40,7 @@ public class LiveLoopPartsTest
 		Map<Integer, MarketPrices> market = Collections.singletonMap(WHIP, W11Fixtures.market(WHIP, low, high, 60, 1000));
 		SnapshotBuilder.SlotInput slot = SnapshotBuilder.SlotInput.builder().index(0).itemId(WHIP).itemName("Abyssal whip")
 			.buy(false).phase(SlotView.Phase.ACTIVE).listedPrice(listed).filledQty(0).totalQty(5).lastActivityAt(lastActivity).build();
-		return SnapshotBuilder.build(1, NOW, SnapshotBuilder.Inputs.builder().accountId("a")
+		return TestSnapshots.build(1, NOW, TestSnapshots.Inputs.builder().accountId("a")
 			.slots(Collections.singletonList(slot)).market(market).limits(limits).build());
 	}
 

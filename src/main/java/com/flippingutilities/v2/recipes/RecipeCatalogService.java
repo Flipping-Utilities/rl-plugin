@@ -30,7 +30,8 @@ import java.util.function.LongSupplier;
  * Holds the recipe catalog in use.
  *
  * <ul>
- * <li>Start: the compiled-in catalog (resource {@value #RESOURCE}), or the cached download when it is newer.</li>
+ * <li>Start: none ({@link RecipeCatalog#empty}) until {@link #load} read the compiled-in one (resource {@value
+ * #RESOURCE}), or the cached download when it is newer. The plugin calls it on its IO thread before 2.0 starts.</li>
  * <li>A newer catalog is downloaded from {@value #DEFAULT_URL} (the public Flipping-Utilities/osrs-datasets repository
  * on GitHub, no account or consent involved) at most every {@link #REFRESH_INTERVAL_MS} ms, with an ETag check, and
  * cached on disk ({@value #CACHE_FILE}, {@value #META_FILE}).</li>
@@ -63,9 +64,9 @@ public class RecipeCatalogService
 	private final LongSupplier clock;
 	private final String url;
 	private final Executor io;
-	private final RecipeCatalog bundled;
+	private volatile RecipeCatalog bundled = RecipeCatalog.empty();
 	private final List<Consumer<RecipeCatalog>> listeners = new CopyOnWriteArrayList<>();
-	private volatile RecipeCatalog current;
+	private volatile RecipeCatalog current = bundled;
 	private volatile long lastAttemptAt;
 	private volatile boolean inFlight;
 
@@ -82,8 +83,25 @@ public class RecipeCatalogService
 		this.clock = clock;
 		this.url = url;
 		this.io = io;
-		this.bundled = sharedBundled(gson);
-		this.current = bundled;
+	}
+
+	/**
+	 * Reads the compiled-in catalog, or the cached download when it is newer; does nothing when it did already. Blocking
+	 * (parsing takes a while, and the disk): never on the EDT or the client thread. Throws IllegalStateException when the
+	 * jar's catalog is broken (a build error): recipes stay off.
+	 */
+	public void load()
+	{
+		synchronized (this)
+		{
+			if (bundled.size() > 0)
+			{
+				return;
+			}
+			bundled = sharedBundled(gson);
+		}
+		RecipeCatalog cached = readCache();
+		swap(cached != null && cached.getVersion() >= bundled.getVersion() ? cached : bundled);
 	}
 
 	private static RecipeCatalog sharedBundled(Gson gson)
@@ -135,20 +153,6 @@ public class RecipeCatalogService
 		listeners.add(listener);
 	}
 
-	/** Switches to the cached download when it is newer than the compiled-in catalog (no request). Blocking (disk). */
-	public void useCached()
-	{
-		if (current != bundled)
-		{
-			return; // already on a downloaded catalog
-		}
-		RecipeCatalog cached = readCache();
-		if (cached != null && isNewer(cached))
-		{
-			swap(cached);
-		}
-	}
-
 	/**
 	 * Uses the cached download, then downloads a newer catalog when due (or {@code force}). Completes with true when
 	 * the catalog in use changed. Never completes exceptionally. Returns at once: the work runs on {@code io}.
@@ -181,7 +185,7 @@ public class RecipeCatalogService
 
 	private void refreshNow(boolean force, CompletableFuture<Boolean> result)
 	{
-		useCached();
+		load();
 		Meta meta;
 		synchronized (this)
 		{

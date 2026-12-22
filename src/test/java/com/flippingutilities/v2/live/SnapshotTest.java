@@ -1,7 +1,6 @@
 package com.flippingutilities.v2.live;
 
 import com.flippingutilities.flips.ComputedFlip;
-import com.flippingutilities.flips.FlipAlgorithm;
 import com.flippingutilities.flips.FlipCalculator;
 import com.flippingutilities.flips.FlipReport;
 import com.flippingutilities.flips.UnmatchedSale;
@@ -64,7 +63,7 @@ public class SnapshotTest
 				trades.add(trade("t" + i, r.nextBoolean(), qty, unit * qty + r.nextInt((int) qty), at));
 			}
 			OpenLotReplay.Result res = OpenLotReplay.replay(trades);
-			FlipReport ref = FlipCalculator.compute(FlipAlgorithm.FIFO_V2, null, trades);
+			FlipReport ref = FlipCalculator.compute(trades);
 
 			long refProfit = ref.getFlips().stream().mapToLong(ComputedFlip::getProfit).sum();
 			long refMatched = ref.getFlips().stream().mapToLong(ComputedFlip::getQty).sum();
@@ -108,23 +107,23 @@ public class SnapshotTest
 		return new MarketPrices(AGS, high, t, low, t, w, w, w);
 	}
 
-	static SnapshotBuilder.ItemState state(Trade... trades)
+	static TestSnapshots.ItemState state(Trade... trades)
 	{
-		return new SnapshotBuilder.ItemState(ACC, AGS, "Armadyl godsword", OpenLotReplay.replay(Arrays.asList(trades)));
+		return new TestSnapshots.ItemState(ACC, AGS, "Armadyl godsword", OpenLotReplay.replay(Arrays.asList(trades)));
 	}
 
-	static SnapshotBuilder.Inputs.InputsBuilder inputs(SnapshotBuilder.ItemState item, MarketPrices m, SnapshotBuilder.SlotInput... slots)
+	static TestSnapshots.Inputs.InputsBuilder inputs(TestSnapshots.ItemState item, MarketPrices m, SnapshotBuilder.SlotInput... slots)
 	{
-		Map<Integer, SnapshotBuilder.ItemState> byItem = new HashMap<>();
+		Map<Integer, TestSnapshots.ItemState> byItem = new HashMap<>();
 		byItem.put(AGS, item);
-		Map<String, Map<Integer, SnapshotBuilder.ItemState>> items = new HashMap<>();
+		Map<String, Map<Integer, TestSnapshots.ItemState>> items = new HashMap<>();
 		items.put(ACC, byItem);
 		Map<Integer, MarketPrices> market = new HashMap<>();
 		if (m != null)
 		{
 			market.put(AGS, m);
 		}
-		return SnapshotBuilder.Inputs.builder().accountId(ACC).items(items).market(market).slots(Arrays.asList(slots))
+		return TestSnapshots.Inputs.builder().accountId(ACC).items(items).market(market).slots(Arrays.asList(slots))
 			.limits(Collections.emptyMap()).sessionStartMs(0).loggedInMs(0);
 	}
 
@@ -138,7 +137,7 @@ public class SnapshotTest
 	@Test
 	public void positionHasBreakEvenAndProfitIfSoldNow()
 	{
-		LiveSnapshot s = SnapshotBuilder.build(1, NOW, inputs(
+		LiveSnapshot s = TestSnapshots.build(1, NOW, inputs(
 			state(trade("b1", true, 2, 29_300_000L, 1_000)), market(14_810_000, 15_210_000)).build());
 		Position p = s.position(AGS);
 		assertEquals(2, p.getHeldQty());
@@ -151,8 +150,8 @@ public class SnapshotTest
 	@Test
 	public void slotStatesAndRepricing()
 	{
-		SnapshotBuilder.ItemState item = state(trade("b1", true, 2, 29_300_000L, 1_000));
-		LiveSnapshot s = SnapshotBuilder.build(1, NOW, inputs(item, market(14_810_000, 15_210_000),
+		TestSnapshots.ItemState item = state(trade("b1", true, 2, 29_300_000L, 1_000));
+		LiveSnapshot s = TestSnapshots.build(1, NOW, inputs(item, market(14_810_000, 15_210_000),
 			slot(0, false, 15_200_000, 0, 2).build(),                       // sell under the high: competitive
 			slot(1, false, 15_400_000, 0, 2).build(),                       // sell above the high: outbid by 190K
 			slot(2, true, 14_700_000, 0, 1).build(),                        // buy under the low: outbid by 110K
@@ -184,8 +183,8 @@ public class SnapshotTest
 	@Test
 	public void profitIfFilled()
 	{
-		SnapshotBuilder.ItemState item = state(trade("b1", true, 2, 29_300_000L, 1_000));
-		LiveSnapshot s = SnapshotBuilder.build(1, NOW, inputs(item, market(14_810_000, 15_210_000),
+		TestSnapshots.ItemState item = state(trade("b1", true, 2, 29_300_000L, 1_000));
+		LiveSnapshot s = TestSnapshots.build(1, NOW, inputs(item, market(14_810_000, 15_210_000),
 			slot(0, false, 15_200_000, 0, 2).build(),
 			slot(1, false, 15_200_000, 0, 3).build(),  // only 2 held: a missing buy
 			slot(2, true, 14_810_000, 0, 1).build()).build());
@@ -194,7 +193,7 @@ public class SnapshotTest
 		assertEquals("missing buy", s.slot(1).getProfitUnknownReason());
 		assertEquals(Long.valueOf(15_210_000L - 304_200L - 14_810_000L), s.slot(2).getProfitIfFilled());
 
-		LiveSnapshot noWiki = SnapshotBuilder.build(2, NOW, inputs(item, null, slot(0, true, 100, 0, 1).build()).build());
+		LiveSnapshot noWiki = TestSnapshots.build(2, NOW, inputs(item, null, slot(0, true, 100, 0, 1).build()).build());
 		assertEquals("no wiki price", noWiki.slot(0).getProfitUnknownReason());
 		assertEquals(SlotView.State.UNKNOWN, noWiki.slot(0).state(NOW, 15 * 60_000));
 	}
@@ -205,8 +204,8 @@ public class SnapshotTest
 		Trade partial = trade("s1", false, 1, 15_200_000L, 2_000);
 		partial.setState(Trade.ACTIVE);
 		partial.setTotalQty(3);
-		SnapshotBuilder.ItemState item = state(trade("b1", true, 3, 3 * 14_650_000L, 1_000), partial);
-		LiveSnapshot s = SnapshotBuilder.build(1, NOW, inputs(item, market(14_810_000, 15_210_000),
+		TestSnapshots.ItemState item = state(trade("b1", true, 3, 3 * 14_650_000L, 1_000), partial);
+		LiveSnapshot s = TestSnapshots.build(1, NOW, inputs(item, market(14_810_000, 15_210_000),
 			slot(0, false, 15_200_000, 1, 3).tradeId("s1").build()).build());
 		long perUnit = 15_200_000L - 304_000L - 14_650_000L;
 		assertEquals(Long.valueOf(3 * perUnit), s.slot(0).getProfitIfFilled());
@@ -218,13 +217,13 @@ public class SnapshotTest
 	@Test
 	public void sessionTotals()
 	{
-		SnapshotBuilder.ItemState item = state(
+		TestSnapshots.ItemState item = state(
 			trade("b0", true, 1, 10_000_000L, 500),
 			trade("s0", false, 1, 11_000_000L, 900),        // before the session
 			trade("b1", true, 2, 29_300_000L, 1_000),
 			trade("s1", false, 2, 30_400_000L, 2_000),
 			trade("s2", false, 1, 15_000_000L, 3_000));     // nothing left: missing buy
-		LiveSnapshot s = SnapshotBuilder.build(1, NOW, inputs(item, null).sessionStartMs(T0 + 1_000).loggedInMs(2 * 3_600_000L).build());
+		LiveSnapshot s = TestSnapshots.build(1, NOW, inputs(item, null).sessionStartMs(T0 + 1_000).loggedInMs(2 * 3_600_000L).build());
 		SessionTotals t = s.getSession();
 		long flipProfit = 30_400_000L - 608_000L - 29_300_000L;
 		assertEquals(flipProfit, t.getProfit());

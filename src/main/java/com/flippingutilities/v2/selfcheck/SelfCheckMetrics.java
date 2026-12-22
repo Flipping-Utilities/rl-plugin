@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
  * built from account names, items or prices. Anything else is dropped and counted in {@link #droppedNames()}.
  *
  * <p>Seams: W2 records invariants ({@link #invariant}) and the replay/preview timings; W1 the journal load/save
- * timings. The 1.x file load and save are recorded today ({@link #V1_LOAD}, {@link #V1_SAVE}).
+ * timings.
  */
 public final class SelfCheckMetrics
 {
@@ -32,9 +32,6 @@ public final class SelfCheckMetrics
 	public static final String STORE_SAVE = "store.save";
 	public static final String LEDGER_REPLAY = "ledger.replay";
 	public static final String LEDGER_PREVIEW = "ledger.preview";
-	/** The 1.x files, recorded by DataHandler until the journal store replaces them. */
-	public static final String V1_LOAD = "v1.load";
-	public static final String V1_SAVE = "v1.save";
 
 	/** One timing's statistics for the report period. */
 	public static final class TimingStats

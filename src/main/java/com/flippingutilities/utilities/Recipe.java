@@ -4,7 +4,6 @@ import com.flippingutilities.v2.recipes.CatalogRecipe;
 import lombok.Data;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * v1 recipe (integer quantities), used by the recipe flip screens and stored in v1 files. Since 2.0 every v1 recipe the
@@ -39,32 +38,10 @@ public class Recipe {
         return ids;
     }
 
-    public boolean isInRecipe(int itemId) {
-        return getIds().contains(itemId);
-    }
-
-    /**
-     * Gets a mapping of item id in the recipe to desired quantity of that item
-     */
-    public Map<Integer, Integer> getItemIdToQuantity() {
-        Map<Integer, Integer> itemIdToQuantity = new HashMap<>();
-        inputs.forEach(r -> itemIdToQuantity.put(r.id, r.quantity));
-        outputs.forEach(r -> itemIdToQuantity.put(r.id, r.quantity));
-        return itemIdToQuantity;
-    }
-
     /**
      * Checks whether the given item is an input for this recipe
      */
     public boolean isInput(int itemId) {
         return inputs.stream().anyMatch(ri -> ri.id == itemId);
-    }
-
-    public Set<Integer> getInputIds() {
-        return inputs.stream().map(ri -> ri.id).collect(Collectors.toSet());
-    }
-
-    public Set<Integer> getOutputIds() {
-        return outputs.stream().map(ri -> ri.id).collect(Collectors.toSet());
     }
 }

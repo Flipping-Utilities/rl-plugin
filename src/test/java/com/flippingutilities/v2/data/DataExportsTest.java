@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.data;
 
-import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.utilities.TimeRange;
 import com.flippingutilities.v2.fixtures.V1FuzzGenerator;
@@ -13,16 +12,13 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import net.runelite.http.api.RuneLiteAPI;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class DataExportsTest
@@ -100,7 +96,6 @@ public class DataExportsTest
 			if (o.get("kind").getAsString().equals("item"))
 			{
 				FlippingItem item = RuneLiteAPI.GSON.fromJson(o.get("item"), FlippingItem.class);
-				item.hydrate(item.getTotalGELimit());
 				offers += item.getHistory().getCompressedOfferEvents().size();
 			}
 		}
@@ -117,39 +112,6 @@ public class DataExportsTest
 			"x", 0, out);
 		assertEquals(1, s.accounts);
 		assertEquals(1, s.failedAccounts);
-	}
-
-	@Test
-	public void csvTradesAndFlips() throws Exception
-	{
-		AccountData data = RuneLiteAPI.GSON.fromJson(V1FuzzGenerator.generate(5, 40).json, AccountData.class);
-		for (FlippingItem item : data.getTrades())
-		{
-			item.hydrate(item.getTotalGELimit());
-		}
-		Map<String, List<FlippingItem>> accounts = new LinkedHashMap<>();
-		accounts.put("Main, the \"best\"", data.getTrades());
-		accounts.put("Other", Collections.emptyList());
-		V1HistoryCsv csv = new V1HistoryCsv(() -> accounts);
-
-		StringWriter trades = new StringWriter();
-		int rows = csv.write(HistoryCsv.Kind.TRADES, null, TimeRange.ALL, trades);
-		String[] lines = trades.toString().split("\r\n");
-		assertEquals("time_utc,account,item_id,item,side,state,quantity,price_each,total_gp,trade_id", lines[0]);
-		assertEquals(rows + 1, lines.length);
-		assertTrue(rows > 50);
-		assertTrue("quoted per RFC 4180", lines[1].contains("\"Main, the \"\"best\"\"\""));
-		assertTrue("sorted by time", lines[1].compareTo(lines[lines.length - 1]) <= 0);
-
-		StringWriter none = new StringWriter();
-		assertEquals(0, csv.write(HistoryCsv.Kind.TRADES, "Other", TimeRange.ALL, none));
-
-		StringWriter flips = new StringWriter();
-		assertTrue(csv.write(HistoryCsv.Kind.TRANSACTIONS, null, TimeRange.ALL, flips) > 0);
-		assertTrue(flips.toString().startsWith("time_utc,account,item_id,item,quantity,buy_each,sell_each_after_tax"));
-
-		assertNull(csv.unavailableReason(HistoryCsv.Kind.TRADES));
-		assertTrue(csv.unavailableReason(HistoryCsv.Kind.FILLS) != null);
 	}
 
 	@Test

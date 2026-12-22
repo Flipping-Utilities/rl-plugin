@@ -10,7 +10,7 @@ import com.flippingutilities.utilities.Constants;
  * Rules (version 1): no tax before 2021-12-09 or for the always-exempt items; 1% (floor, per unit), capped at
  * 5,000,000 per unit from a 500,000,000 unit price, until 2025-05-29; then 2% capped at 5,000,000 from 250,000,000,
  * with the 2025-05-29 exempt list added. The exempt lists and dates are {@code Constants} (shared with the site
- * fixtures' {@code taxPolicy}). The 1.x flip math ({@code GeTaxPolicy}) delegates here.
+ * fixtures' {@code taxPolicy}).
  */
 public final class Tax
 {

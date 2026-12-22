@@ -119,7 +119,7 @@ public class SelfCheckTest
 		{
 			metrics.timing(SelfCheckMetrics.LEDGER_LOAD, i);
 		}
-		metrics.timing(SelfCheckMetrics.V1_SAVE, 3.14159);
+		metrics.timing(SelfCheckMetrics.STORE_SAVE, 3.14159);
 		SelfCheckReporter r = reporter(BETA, metrics, () -> new StorageCounters.Snapshot(2, 1, 0, 123456), tmp.getRoot());
 
 		JsonObject report = r.buildReport(new StorageCounters.Snapshot(2, 1, 0, 123456));

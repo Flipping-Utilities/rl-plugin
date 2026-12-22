@@ -5,7 +5,7 @@ import java.math.BigInteger;
 /**
  * The conserving split shared by plugin and site: the part of a total T over Q units that belongs to units
  * {@code [a, b)} is {@code floor(T*b/Q) - floor(T*a/Q)}. Consecutive ranges add up to exactly T. Exact for every
- * long (falls back to BigInteger on overflow). The 1.x flip math ({@code FlipCalculator}) uses this one too.
+ * long (falls back to BigInteger on overflow).
  */
 public final class Shares
 {

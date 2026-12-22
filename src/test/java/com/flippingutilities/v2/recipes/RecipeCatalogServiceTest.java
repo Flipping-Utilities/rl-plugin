@@ -73,6 +73,13 @@ public class RecipeCatalogServiceTest
 		return new RecipeCatalogService(GSON, http, Filepath.Unchecked.getRooted(dir), now::get, URL);
 	}
 
+	private RecipeCatalogService loaded()
+	{
+		RecipeCatalogService s = service();
+		s.load();
+		return s;
+	}
+
 	private static String catalog(int version, String extraRecipeId)
 	{
 		return "{\"format\":1,\"game\":\"osrs\",\"version\":" + version + ",\"hash\":\"h" + version + "\",\"recipes\":["
@@ -106,7 +113,7 @@ public class RecipeCatalogServiceTest
 	public void downloadsANewerCatalogWithoutAnyLoginAndCachesIt() throws Exception
 	{
 		server = r -> ok(catalog(bundledVersion + 1, "r:1>2"), "\"v-next\"");
-		RecipeCatalogService s = service();
+		RecipeCatalogService s = loaded();
 		List<RecipeCatalog> seen = new ArrayList<>();
 		s.addListener(seen::add);
 		assertTrue(await(s, false));
@@ -128,8 +135,8 @@ public class RecipeCatalogServiceTest
 
 		// a new session starts from the cache without a request
 		RecipeCatalogService next = service();
-		assertSame(next.bundled(), next.current());
-		next.useCached();
+		assertEquals("nothing is parsed before it is asked to", 0, next.current().size());
+		next.load();
 		assertEquals(bundledVersion + 1, next.current().getVersion());
 		assertEquals(2, requests.size());
 
@@ -156,7 +163,7 @@ public class RecipeCatalogServiceTest
 			("{\"etag\":\"\\\"old\\\"\",\"version\":" + (bundledVersion - 1) + ",\"fetchedAt\":0}").getBytes(StandardCharsets.UTF_8));
 		server = r -> ok(catalog(bundledVersion + 1, "r:1>2"), "\"new\"");
 		RecipeCatalogService s = service();
-		s.useCached();
+		s.load();
 		assertSame(s.bundled(), s.current());
 		assertTrue(await(s, false));
 		assertNull(requests.get(0).header("If-None-Match"));
@@ -198,12 +205,12 @@ public class RecipeCatalogServiceTest
 			io::add);
 		java.util.concurrent.CompletableFuture<Boolean> f = s.refresh(false);
 		assertFalse("nothing ran on the caller", f.isDone());
-		assertSame(s.bundled(), s.current());
+		assertEquals("not even the compiled-in catalog", 0, s.current().size());
 		assertEquals(1, io.size());
 		io.get(0).run();
 		assertFalse("throttled by the persisted fetch time: no download", f.get(5, TimeUnit.SECONDS));
 		assertEquals(bundledVersion + 1, s.current().getVersion());
-		assertSame("the compiled-in catalog is parsed once per class loader", s.bundled(), service().bundled());
+		assertSame("the compiled-in catalog is parsed once per class loader", s.bundled(), loaded().bundled());
 	}
 
 	@Test

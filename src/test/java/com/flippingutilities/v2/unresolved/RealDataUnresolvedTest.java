@@ -1,8 +1,8 @@
 package com.flippingutilities.v2.unresolved;
 
-import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.In1x;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.model.RecipeFlip;
@@ -47,7 +47,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
-import net.runelite.client.util.Filepath;
 import net.runelite.http.api.RuneLiteAPI;
 import org.junit.Assume;
 import org.junit.Test;
@@ -109,8 +108,7 @@ public class RealDataUnresolvedTest
 				}
 			}
 		}
-		TradePersister persister = new TradePersister(RuneLiteAPI.GSON, Filepath.Unchecked.getRooted(Paths.get(dir)));
-		Map<String, AccountData> accounts = persister.loadAllAccounts();
+		Map<String, AccountData> accounts = In1x.loadAll(Paths.get(dir), RuneLiteAPI.GSON);
 		// anonymous account ids, largest first
 		List<String> order = new ArrayList<>(accounts.keySet());
 		Map<String, Integer> sizes = new HashMap<>();
@@ -144,7 +142,6 @@ public class RealDataUnresolvedTest
 			Map<String, Integer> slots = new HashMap<>();
 			for (FlippingItem item : data.getTrades())
 			{
-				item.hydrate(0);
 				for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
 				{
 					if (o.getUuid() == null || o.getTime() == null || !seen.add(o.getUuid()))

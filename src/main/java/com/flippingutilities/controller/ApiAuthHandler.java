@@ -1,6 +1,7 @@
 package com.flippingutilities.controller;
 
 import com.flippingutilities.utilities.Jwt;
+import com.flippingutilities.v2.settings.ProfileOptions;
 import com.flippingutilities.utilities.OsrsAccount;
 import lombok.Getter;
 import lombok.Setter;
@@ -42,6 +43,24 @@ public class ApiAuthHandler {
         this.errorsSubscribers.add(consumer);
     }
 
+    /** The stored token, or null (signed out, or the profile options aren't read yet). */
+    String jwt() {
+        ProfileOptions options = plugin.getProfileOptions();
+        return options == null ? null : options.get(ProfileOptions.JWT, String.class);
+    }
+
+    private void setJwt(String jwt) {
+        ProfileOptions options = plugin.getProfileOptions();
+        if (options != null) {
+            options.put(ProfileOptions.JWT, jwt);
+        }
+    }
+
+    public void signOut() {
+        setJwt(null);
+        hasValidJWT = false;
+    }
+
     /**
      * Shouldn't bother sending requests to the api if the jwt is not valid or the rsn was not successfully registered.
      * This is purely to prevent the plugin from sending unnecessary requests, the api would reject the requests anyway.
@@ -72,7 +91,7 @@ public class ApiAuthHandler {
      * This should be called on client start up
      */
     public CompletableFuture<String> checkExistingJwt() {
-        String jwtString = plugin.getDataHandler().getAccountWideData().getJwt();
+        String jwtString = jwt();
         if (jwtString == null) {
             log.debug("no jwt stored locally, not attempting to check existing jwt");
             return CompletableFuture.completedFuture("no jwt");
@@ -80,7 +99,7 @@ public class ApiAuthHandler {
         try {
             Jwt jwt = Jwt.fromString(jwtString, plugin.gson);
             if (jwt.isExpired()) {
-                //TODO use master panel to display message about having to relog using a new token from flopper
+                //TODO display a message about having to relog using a new token from flopper
                 log.debug("jwt is expired, prompting user to re log");
                 hasValidJWT = false;
                 return CompletableFuture.completedFuture("expired");
@@ -109,7 +128,7 @@ public class ApiAuthHandler {
                 log.warn("failed to refresh jwt, error: ", exception);
                 hasValidJWT = false; //validJwt is false by default, just setting it here for clarity
             } else {
-                plugin.getDataHandler().getAccountWideData().setJwt(newJwt);
+                setJwt(newJwt);
                 hasValidJWT = true;
                 log.debug("successfully refreshed jwt");
                 validJwtSubscriberActions.forEach(Runnable::run);
@@ -155,7 +174,7 @@ public class ApiAuthHandler {
             if (exception != null) {
                 log.warn("failed to login with token!", exception);
             } else {
-                plugin.getDataHandler().getAccountWideData().setJwt(jwt);
+                setJwt(jwt);
                 hasValidJWT = true;
                 validJwtSubscriberActions.forEach(Runnable::run);
                 log.debug("successfully logged in with token!");

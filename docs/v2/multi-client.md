@@ -135,7 +135,7 @@ finished) and their waiting offers are recorded.
 
 Beta testers sideload a 2.0 jar next to RuneLite clients that run something else on the same `.runelite`: the Plugin
 Hub release (1.4.x), an earlier 2.0 beta in Classic mode, or an older 2.0 build. None of them knows the others are
-there. (This build's own Classic sidebar writes nothing: it shows the files read-only.)
+there.
 
 ### Who reads and writes what
 

@@ -84,14 +84,10 @@ public class WikiDataFetcherJob {
     }
 
 
-    //only problem with this is that then master panel will be visible even if they have opened and then closed flipping utils
-    //as long as they haven't opened another plugin. But if they have another plugin open or they haven't opened flipping utils
-    //then masterpanel.isVisible() will correctly return false.
+    /** While an account is logged in (the slots, the chips and the notices use them) or the sidebar shows. */
     private boolean shouldFetch() {
         boolean lastRequestOldEnough = timeOfLastRequestCompletion == null || Instant.now().minus(requestInterval, ChronoUnit.SECONDS).isAfter(timeOfLastRequestCompletion);
-        //for the purpose of SlotStateDrawer, we need wiki data even if the master panel is not visible, but only
-        //if the user has slot enhancement enabled.
-        return (plugin.getMasterPanel().isVisible() || plugin.shouldEnhanceSlots()) && !inFlightRequest && lastRequestOldEnough;
+        return plugin.pricesWanted() && !inFlightRequest && lastRequestOldEnough;
     }
 
     public synchronized void attemptToFetchWikiData(boolean force) {

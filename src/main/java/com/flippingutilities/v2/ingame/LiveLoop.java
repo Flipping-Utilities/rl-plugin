@@ -93,16 +93,10 @@ public class LiveLoop
 		/** The offer-setup options (chips, hotkeys). */
 		LiveOptions options();
 
-		/** An option was used by hotkey or chip: the sidebar editor highlights it. */
-		void onOptionUsed(Option option);
-
 		WikiDataSource wikiSource();
 
 		/** "osrs" or "osrs-hc" (separate histories and markets). */
 		String game();
-
-		/** The sidebar's highlighted item, for previewing option values outside the offer screen. */
-		int highlightedItemId();
 
 		/** The slot border sprites follow the slot states; called when a state changes. */
 		void refreshSlotSprites();
@@ -507,17 +501,6 @@ public class LiveLoop
 		}
 	}
 
-	/** Value of an option for the sidebar editor's preview ("Press O to set price to ..."). Client thread. */
-	public long optionValue(Option option) throws InvalidOptionException
-	{
-		OfferContext ctx = GeClient.offerContext(client, itemManager, host == null ? -1 : host.highlightedItemId(),
-			System.currentTimeMillis());
-		if (ctx == null)
-		{
-			throw new InvalidOptionException("pick an item first");
-		}
-		return ChipResolver.value(snapshot(), ctx, chipSettings, option.getProperty(), option.getModifier(), option.isQuantityOption());
-	}
 
 	private void applySettings()
 	{
@@ -900,7 +883,6 @@ public class LiveLoop
 		{
 			long value = chip.getValue();
 			clientThread.invoke(() -> GeClient.setPromptValue(client, value));
-			usedOption(chip);
 			return;
 		}
 		Pending p = new Pending(ctx.getItemId(), chip.getProperty(), chip.getValue());
@@ -914,23 +896,6 @@ public class LiveLoop
 		}
 	}
 
-	private void usedOption(Chip chip)
-	{
-		Host h = host;
-		if (h == null)
-		{
-			return;
-		}
-		for (Option o : liveOptions().options())
-		{
-			if (o.isQuantityOption() == chip.isQuantity() && chip.getProperty().equals(o.getProperty())
-				&& Objects.equals(chip.getModifier(), o.getModifier()))
-			{
-				h.onOptionUsed(o);
-				return;
-			}
-		}
-	}
 
 	boolean isArmed(int slot, int itemId)
 	{
@@ -1021,12 +986,9 @@ public class LiveLoop
 			try
 			{
 				long value = ChipResolver.value(snapshot(), ctx, chipSettings, option.getProperty(), option.getModifier(), quantity);
-				Option used = option;
-				clientThread.invoke(() -> {
-					if (GeClient.setPromptValue(client, value) && host != null)
-					{
-						host.onOptionUsed(used);
-					}
+				clientThread.invoke(() ->
+				{
+					GeClient.setPromptValue(client, value);
 				});
 			}
 			catch (InvalidOptionException ex)

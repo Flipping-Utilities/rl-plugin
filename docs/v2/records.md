@@ -327,7 +327,7 @@ taxFor(item, unitPrice, at):
   otherwise:                 unitPrice ≥ 250,000,000 ? 5,000,000 : floor(unitPrice × 2%)
 ```
 
-Dates and lists are `Constants` / `GeTaxPolicy` (the same table as the fixtures' `taxPolicy`). A leg's tax is
+Dates and lists are `Constants` / `Tax` (the same table as the fixtures' `taxPolicy`). A leg's tax is
 `share(fillTax, from, to, qty)`. Tax is per fill, so a sale spanning the rate change is split correctly when its
 flushes are; a single record spanning it (a v1 record, or an offline flush across that instant) is taxed at `atMax`.
 **The server recomputes tax** with the same version and rejects a mismatch. A future rule change bumps `Tax.VERSION`;
