@@ -140,24 +140,38 @@ public class GeHistoryTabPanel extends JPanel
 		return geHistoryTabOfferContainer;
 	}
 
+	/** Runs on the EDT (a checkbox listener). */
 	private void onCheckBoxChange(int offerId, boolean selected) {
-		int offset = offerId * 6;
 		if (selected) {
 			selectedOfferIds.add(offerId);
-			geHistoryTabWidgets[offset + 2].setTextColor(ColorScheme.GRAND_EXCHANGE_PRICE.getRGB());
-			geHistoryTabWidgets[offset + 3].setTextColor(ColorScheme.GRAND_EXCHANGE_PRICE.getRGB());
-			geHistoryTabWidgets[offset + 5].setTextColor(ColorScheme.GRAND_EXCHANGE_PRICE.getRGB());
+			colorWidgets(geHistoryTabWidgets, offerId, ColorScheme.GRAND_EXCHANGE_PRICE.getRGB());
 		}
 		else {
 			if (selectedOfferIds.contains(offerId)) {
 				selectedOfferIds.remove(offerId);
-				geHistoryTabWidgets[offset + 2].setTextColor(ORIGINAL_WIDGET_COLOR);
-				geHistoryTabWidgets[offset + 3].setTextColor(ORIGINAL_WIDGET_COLOR);
-				geHistoryTabWidgets[offset + 5].setTextColor(ORIGINAL_WIDGET_COLOR);
+				colorWidgets(geHistoryTabWidgets, offerId, ORIGINAL_WIDGET_COLOR);
 			}
 		}
 		statusTextLabel.setText(selectedOfferIds.size() + " items selected");
 		addOffersButton.setVisible(selectedOfferIds.size() > 0);
+	}
+
+	/**
+	 * Colors the ge history tab entry (name, quantity and price text) that matches an offer panel. Game widgets may only
+	 * be changed on the client thread, and this is called from swing listeners, so the change is queued there.
+	 */
+	private void colorWidgets(Widget[] widgets, int offerId, int color) {
+		if (widgets == null) {
+			return;
+		}
+		plugin.getClientThread().invokeLater(() -> {
+			int offset = offerId * 6;
+			for (int child : new int[]{2, 3, 5}) {
+				if (offset + child < widgets.length && widgets[offset + child] != null) {
+					widgets[offset + child].setTextColor(color);
+				}
+			}
+		});
 	}
 
 	public void rebuild(List<OfferEvent> offers, List<List<OfferEvent>> matchingOffers, Widget[] widgets, boolean keepHighlightedPanels) {
@@ -178,7 +192,7 @@ public class GeHistoryTabPanel extends JPanel
 			geHistoryTabOffersPanel.removeAll();
 
 			for (int i=0; i < offers.size();i++) {
-				offerPanels.add(new GeHistoryTabOfferPanel(offers.get(i),matchingOffers.get(i), i, this::onCheckBoxChange, geHistoryTabWidgets));
+				offerPanels.add(new GeHistoryTabOfferPanel(offers.get(i),matchingOffers.get(i), i, this::onCheckBoxChange));
 			}
 			UIUtilities.stackPanelsVertically((List) offerPanels, geHistoryTabOffersPanel, 4);
 			highlightedPanels.forEach(idx -> offerPanels.get(idx).setAdded());
