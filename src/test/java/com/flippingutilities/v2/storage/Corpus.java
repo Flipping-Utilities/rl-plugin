@@ -11,8 +11,9 @@ import net.runelite.client.util.Filepath;
 import org.junit.Assume;
 
 /**
- * The real v1 files (read-only copies in scratch/v2-poc/data, never in the repo). Tests using them are skipped
- * when the folder isn't there (CI). Override with -Dv2.corpus=<dir> or V2_CORPUS.
+ * The real v1 files (read-only copies kept outside the repo). Tests using them are skipped unless the folder is
+ * given explicitly with -Dv2.corpus=<dir> or V2_CORPUS: no relative fallback, so a run's cost never depends on where
+ * the checkout sits.
  */
 final class Corpus
 {
@@ -25,7 +26,7 @@ final class Corpus
 	static Path dir()
 	{
 		String p = System.getProperty("v2.corpus", System.getenv("V2_CORPUS"));
-		Path d = p != null ? Paths.get(p) : Paths.get("..", "..", "..", "scratch", "v2-poc", "data");
+		Path d = p != null ? Paths.get(p) : Paths.get("corpus-not-set");
 		return d.toAbsolutePath().normalize();
 	}
 

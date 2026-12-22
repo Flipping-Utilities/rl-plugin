@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
@@ -29,6 +31,7 @@ import static org.junit.Assert.assertTrue;
  * groups at a time and the recalculations run on the worker. The end state equals the trades and the answer applied
  * one after the other.
  */
+@Category(SlowTests.class)
 public class BulkWhileTradingTest
 {
 	static final String A = "1000000000000000001";

@@ -10,7 +10,9 @@ repositories {
 	mavenCentral()
 }
 
-def runeLiteVersion = 'latest.release'
+// Pinned so local and CI builds compile against the same client; the Plugin Hub uses its own build file and version.
+// Bump with the Hub's runelite.version (or try one-off: ./gradlew build -PruneLiteVersion=latest.release).
+def runeLiteVersion = (project.findProperty('runeLiteVersion') ?: '1.13.10').toString()
 def lombokVersion = '1.18.30'
 
 dependencies {
@@ -19,8 +21,8 @@ dependencies {
     annotationProcessor "org.projectlombok:lombok:${lombokVersion}"
 
 
-    testImplementation 'junit:junit:4.12'
-    testImplementation 'org.slf4j:slf4j-simple:1.7.12'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.slf4j:slf4j-simple:1.7.25'
     testImplementation group: 'net.runelite', name:'client', version: runeLiteVersion, {
         exclude group: 'ch.qos.logback', module: 'logback-classic'
     }
@@ -32,20 +34,21 @@ version = '1.4.1'
 // Build channel for BuildInfo (docs/v2/w9-settings.md): ./gradlew jar -Pchannel=beta for sideloaded tester builds.
 // Without -Pchannel the channel follows the version suffix (-beta = beta, -dev/SNAPSHOT = dev, none = release).
 def pluginChannel = (project.findProperty('channel') ?: '').toString()
+def pluginVersion = project.version.toString()
 processResources {
-	inputs.property 'pluginVersion', project.version.toString()
+	inputs.property 'pluginVersion', pluginVersion
 	inputs.property 'pluginChannel', pluginChannel
 	// the committed file holds literal values (the Plugin Hub replaces this build file); a Gradle build only overrides
 	// them, line by line, so a missing property can never leave a placeholder behind
 	filesMatching('**/build-info.properties') {
 		filter { String line ->
-			line.startsWith('version=') ? 'version=' + project.version.toString()
+			line.startsWith('version=') ? 'version=' + pluginVersion
 				: line.startsWith('channel=') ? 'channel=' + pluginChannel : line
 		}
 	}
 }
 
-tasks.withType(JavaCompile) {
+tasks.withType(JavaCompile).configureEach {
 	options.encoding = 'UTF-8'
 	options.release.set(11)
 }
@@ -92,7 +95,7 @@ tasks.register('betaSyncCheck', Test) {
     }
     outputs.upToDateWhen { false }
     maxHeapSize = project.findProperty('testHeap') ?: '4g'
-    jvmArgs '-XX:+HeapDumpOnOutOfMemoryError'
+    jvmArgs '-XX:+HeapDumpOnOutOfMemoryError', "-XX:HeapDumpPath=${layout.buildDirectory.get().asFile}/heap"
     // -Pjfr=<file.jfr>: a Flight Recorder profile of the run
     if (project.hasProperty('jfr')) {
         jvmArgs "-XX:StartFlightRecording=filename=${project.property('jfr')},settings=profile"
@@ -153,7 +156,7 @@ tasks.register('unresolvedData', Test) {
 tasks.register('renderItemView', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.ItemViewRenders'
-    args project.findProperty('out') ?: "${buildDir}/ui-preview/item-view"
+    args project.findProperty('out') ?: "${layout.buildDirectory.get().asFile}/ui-preview/item-view"
 }
 tasks.register('renderSidebar', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
@@ -172,15 +175,43 @@ tasks.register('renderUnresolved', JavaExec) {
     mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'
     args project.findProperty('out') ?: "docs/v2/renders/w4"
 }
-// Every incremental ledger snapshot is checked against a full rebuild in tests (LedgerEngine.CHECK_SNAPSHOTS)
-tasks.named('test') {
-	systemProperty 'flipping.v2.checkSnapshots', 'true'
-	// ./gradlew test -Dv2.tenClients.seed=... / -Dv2.mixed.seed=... replays a random multi-client run
-	System.properties.each { k, v -> if (k.toString().startsWith('v2.')) systemProperty k.toString(), v }
-	// -PtestHeap=8g: a large corpus against the in-process fake site (MultiPcSyncTest, SYNC_V2_PULL_CORPUS=Novitas)
-	if (project.hasProperty('testHeap')) {
-		maxHeapSize = project.property('testHeap')
+// Tests split in two (see AGENTS.md):
+//   ./gradlew test       fast tests, a few minutes, parallel forks. Skips @Category(SlowTests.class) and the opt-in tools.
+//   ./gradlew slowTest   corpus replays, multi-client runs, wall-clock and heap budgets (serial, one fork).
+// Corpus tests only run with an explicit -Dv2.corpus=<dir> (or V2_CORPUS); there is no relative-path fallback.
+// Classes the opt-in tasks above run on purpose; never part of test or slowTest
+def optInTestClasses = ['**/RealData*', '**/OsrsCloudLiveE2ETest*', '**/BetaSyncCheckTest*', '**/LocalHistoryExport*',
+	'**/RecalcGapReport*', '**/FlipFixturesGenerator*']
+def v2SystemProperties = providers.systemPropertiesPrefixedBy('v2.')
+def configureSuite = { Test t ->
+	// Every incremental ledger snapshot is checked against a full rebuild in tests (LedgerEngine.CHECK_SNAPSHOTS)
+	t.systemProperty 'flipping.v2.checkSnapshots', 'true'
+	// ./gradlew test -Dv2.tenClients.seed=... / -Dv2.mixed.seed=... replays a random multi-client run; -Dv2.corpus=<dir>
+	t.systemProperties(v2SystemProperties.get())
+	t.exclude optInTestClasses
+	t.testLogging {
+		events 'failed'
+		exceptionFormat 'full'
 	}
+}
+tasks.named('test', Test) {
+	configureSuite(it)
+	useJUnit { excludeCategories 'com.flippingutilities.SlowTests' }
+	// -PtestForks=N caps the parallel test JVMs (e.g. when several builds share the machine)
+	maxParallelForks = (project.findProperty('testForks') ?: Math.max(1, Runtime.runtime.availableProcessors().intdiv(2))) as int
+	maxHeapSize = project.findProperty('testHeap') ?: '1g'
+}
+tasks.register('slowTest', Test) {
+	description = 'Runs the slow tests: corpus replays (with -Dv2.corpus), multi-client runs, timing and heap budgets'
+	group = 'verification'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	configureSuite(it)
+	useJUnit { includeCategories 'com.flippingutilities.SlowTests' }
+	// -PtestHeap=8g: a large corpus against the in-process fake site (MultiPcSyncTest, SYNC_V2_PULL_CORPUS=Novitas)
+	maxHeapSize = project.findProperty('testHeap') ?: '4g'
+	jvmArgs '-XX:+HeapDumpOnOutOfMemoryError', "-XX:HeapDumpPath=${layout.buildDirectory.get().asFile}/heap"
+	shouldRunAfter tasks.named('test')
 }
 // Release step, never part of a normal build (the Plugin Hub builds offline): replaces the compiled-in recipe catalog,
 // the first-run/offline fallback, with the one published in Flipping-Utilities/osrs-datasets. Commit the result.
@@ -189,10 +220,10 @@ tasks.register('refreshRecipeCatalog') {
 	description = 'Downloads the published recipe catalog from osrs-datasets into src/main/resources'
 	group = 'release'
 	outputs.upToDateWhen { false }
+	def ref = (project.findProperty('catalogRef') ?: 'master').toString()
+	def target = file('src/main/resources/com/flippingutilities/v2/recipes/catalog.json')
 	doLast {
-		def ref = (project.findProperty('catalogRef') ?: 'master').toString()
 		def url = "https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/${ref}/catalog.json"
-		def target = file('src/main/resources/com/flippingutilities/v2/recipes/catalog.json')
 		def conn = new URL(url).openConnection()
 		conn.setRequestProperty('User-Agent', 'FlippingUtilities - discord.gg/flipping')
 		conn.connectTimeout = 15000
@@ -209,7 +240,7 @@ tasks.register('refreshRecipeCatalog') {
 		def tmp = new File(target.path + '.tmp')
 		tmp.bytes = bytes
 		java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-		logger.lifecycle("recipe catalog: v${local.version} (${local.hash}) -> v${remote.version} (${remote.hash}), " +
+		println("recipe catalog: v${local.version} (${local.hash}) -> v${remote.version} (${remote.hash}), " +
 			"${remote.recipes.size()} recipes, from ${url}")
 	}
 }

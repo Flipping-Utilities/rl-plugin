@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
@@ -43,6 +45,7 @@ import static org.junit.Assert.assertTrue;
  * journal and the v1 file; 2.0 → 1.x → 2.0 loses nothing; a broken file fails without touching anything and Retry
  * works once it is fixed.
  */
+@Category(SlowTests.class)
 public class V2RuntimeTest extends RuntimeFixture
 {
 	@Test

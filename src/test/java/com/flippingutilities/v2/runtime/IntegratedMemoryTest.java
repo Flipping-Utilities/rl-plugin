@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.migration.MigrationMode;
 import java.io.BufferedReader;
 import java.io.File;
@@ -31,6 +33,7 @@ import static org.junit.Assert.assertTrue;
  * a second start (same profile, new runtime) must take W4's phase 1 from the pass cache and show the same view.
  * {@code MigrationMemoryTest} only measures the migrator and the engine. Skipped without the corpus.
  */
+@Category(SlowTests.class)
 public class IntegratedMemoryTest
 {
 	static final String HEAP = "-Xmx384m";

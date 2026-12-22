@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.model.Quality;
@@ -25,6 +27,7 @@ import static org.junit.Assert.fail;
  * Redo setup and Restore with other clients open (review N1, N2): the writer tells them to close the account, moves
  * the folder (retrying on Windows), and never drops the account before the move succeeded.
  */
+@Category(SlowTests.class)
 public class FolderOperationsTest extends MultiClientFixture
 {
 	static final String A = "3001";

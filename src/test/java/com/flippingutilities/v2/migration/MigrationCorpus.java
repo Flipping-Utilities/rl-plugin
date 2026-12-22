@@ -22,7 +22,7 @@ final class MigrationCorpus
 	static Path dir()
 	{
 		String p = System.getProperty("v2.corpus", System.getenv("V2_CORPUS"));
-		Path d = p != null ? Paths.get(p) : Paths.get("..", "..", "..", "scratch", "v2-poc", "data");
+		Path d = p != null ? Paths.get(p) : Paths.get("corpus-not-set");
 		return d.toAbsolutePath().normalize();
 	}
 
