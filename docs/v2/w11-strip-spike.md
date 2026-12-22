@@ -113,6 +113,12 @@ GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOf
 - **An order begun elsewhere.** A 1.x client on the profile, or another PC, can have recorded the first part of an order.
   Its trade is open in the journal but unknown to this profile's coalescer; a slot that continues it (same slot, item,
   side, size and price, never less filled) adopts it (`AccountRuntime.Player.adoptOpen`), so its first units count once.
+  The tracker then takes over the trade's id, and `session.json` remembers the pair (`aliases`).
+  - **Known limit:** 1.x doesn't save the listed price. An order it began, cancelled and listed again while logged out
+    (same slot, item and size), is told apart only when what the first one paid rules the new price out (a buy never
+    costs more than listed, a sale never brings less). Otherwise the two count as one order and the first one's units are
+    lost. It can only happen right after a 1.x client was used, and the other guess would count units twice
+    (`OfferRecordingTest.anOfferFrom1xListedAgainWhileLoggedOutIsToldApartByWhatItPaid`).
 - **Trade ids.** Minted when an order is seen being placed, or first seen with fills; restored from `session.json`
   across restarts. An event continues the slot's order only if it is the same order (item, side, size and listed
   price when both are known, fills and spent never go back, not finished); a new order in a slot never takes a finished order's id. A fill that races a

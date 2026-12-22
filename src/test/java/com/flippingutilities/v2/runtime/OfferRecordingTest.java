@@ -414,6 +414,38 @@ public class OfferRecordingTest extends MultiClientFixture
 		assertEquals(TradeState.COMPLETE, trades(c, 1333).get(0).getState());
 	}
 
+	/**
+	 * A known limit (docs/v2/w11-strip-spike.md, "An order begun elsewhere"). 1.x doesn't save the price an order was
+	 * listed at. Cancelled and listed again while logged out, same slot, item and size, the new order is told apart from
+	 * the 1.x one only by what that one paid: a buy that paid 90 each wasn't listed at 80, but it can have been listed at
+	 * 100. Then the two count as one order, and the first one's units are lost. The other guess would count units twice.
+	 */
+	@Test
+	public void anOfferFrom1xListedAgainWhileLoggedOutIsToldApartByWhatItPaid() throws Exception
+	{
+		begin(14);
+		int item = 1333;
+		for (int listedAgainAt : new int[]{80, 100, 80})
+		{
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			now.addAndGet(10_000);
+			V1ClientSim.Order o = x.place(++item, true, 10, 90, 3, now.get());
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			now.addAndGet(600_000);
+			game.place(o.slot, item, true, 10, listedAgainAt);
+			game.fill(o.slot, 5);
+			login();
+			logout();
+			boolean toldApart = listedAgainAt < 90;
+			assertEquals("listed again at " + listedAgainAt + lines(c, item), toldApart ? 8 : 5, units(item));
+			assertEquals(toldApart ? 2 : 1, trades(c, item).size());
+			game.slots[o.slot] = null;
+		}
+	}
+
 	@Test
 	public void aSeasonalWorldsGeIsIgnored() throws Exception
 	{

@@ -690,6 +690,26 @@ public final class FillCoalescer
 		return out;
 	}
 
+	/**
+	 * The open trade can be an order listed at {@code price} (null or 0: not known). Listed at another price it was
+	 * cancelled and listed again. 1.x doesn't keep the listed price: then what it paid tells, a buy never costs more than
+	 * listed and a sale never brings less. Every match of a slot with an open trade asks this, so they all agree.
+	 */
+	public static boolean listedAt(TradeRecord open, Long price)
+	{
+		Long listed = open.getOfferPrice();
+		if (price == null || price <= 0)
+		{
+			return true;
+		}
+		if (listed != null && listed > 0)
+		{
+			return listed.longValue() == price.longValue();
+		}
+		long atPrice = price * open.getFilledQty();
+		return open.isBuy() ? open.getSpent() <= atPrice : open.getSpent() + open.getFilledQty() > atPrice;
+	}
+
 	private static boolean unobserved(TradeRecord t)
 	{
 		return t.getExtra() != null && t.getExtra().contains("\"" + UNOBSERVED + "\"");
@@ -788,7 +808,7 @@ public final class FillCoalescer
 			SlotSnapshot s = bySlot.get(t.getSlot());
 			boolean same = s != null && !s.isEmpty() && s.getItemId() == t.getItemId() && s.isBuy() == t.isBuy()
 				&& s.getTotalQty() == t.getTotalQty() && s.getFilledQty() >= t.getFilledQty()
-				&& s.getSpent() >= t.getSpent() && s.samePrice(t.getOfferPrice());
+				&& s.getSpent() >= t.getSpent() && listedAt(t, s.getListedPrice());
 			if (same)
 			{
 				if (s.getFilledQty() > t.getFilledQty() || s.isFinished())

@@ -33,13 +33,4 @@ public class SlotSnapshot
 	{
 		return itemId <= 0;
 	}
-
-	/**
-	 * The order was listed at {@code price} as far as is known (either side 0 or less, or null: unknown). An order
-	 * cancelled and listed again at another price while logged out is another order, even with the same item and size.
-	 */
-	public boolean samePrice(Long price)
-	{
-		return listedPrice <= 0 || price == null || price <= 0 || listedPrice == price;
-	}
 }

@@ -555,7 +555,7 @@ final class AccountRuntime
 				if (a.getState() == TradeState.ACTIVE && !a.isDeleted()
 					&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
 					&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent()
-					&& samePrice(a, t.getOfferPrice()))
+					&& FillCoalescer.listedAt(a, t.getOfferPrice()))
 				{
 					match = a;
 				}
@@ -592,7 +592,7 @@ final class AccountRuntime
 			for (TradeRecord a : openTrades.get())
 			{
 				if (a.getSlot() == slot && a.getItemId() == item && a.isBuy() == buy && a.getTotalQty() == total
-					&& a.getFilledQty() <= filled && a.getSpent() <= spent && samePrice(a, price)
+					&& a.getFilledQty() <= filled && a.getSpent() <= spent && FillCoalescer.listedAt(a, price)
 					&& (match == null || a.getUpdatedAt() > match.getUpdatedAt()))
 				{
 					match = a;
@@ -642,26 +642,6 @@ final class AccountRuntime
 		String recordedAs(String id)
 		{
 			return leased ? aliases().getOrDefault(id, id) : id;
-		}
-
-		/**
-		 * The open trade can be the order listed at {@code price}. Listed at another price, it was cancelled and listed again.
-		 * 1.x doesn't keep the listed price: then what it paid tells, a buy never costs more than listed and a sale never
-		 * brings less.
-		 */
-		private boolean samePrice(TradeRecord open, Long price)
-		{
-			Long listed = open.getOfferPrice();
-			if (price == null || price <= 0)
-			{
-				return true;
-			}
-			if (listed != null && listed > 0)
-			{
-				return listed.longValue() == price.longValue();
-			}
-			long atPrice = price * open.getFilledQty();
-			return open.isBuy() ? open.getSpent() <= atPrice : open.getSpent() + open.getFilledQty() > atPrice;
 		}
 
 		void flushDue(long now) throws IOException

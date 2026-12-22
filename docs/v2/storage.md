@@ -86,6 +86,7 @@ root, so 1.x (which lists every `*.json` there as an account) never sees it, and
 | `lv` | `SessionState.writeTo` | version of the keys below (1) |
 | `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last activity (`at`, absent when it happened while logged out), ticks to first fill |
 | `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
+| `aliases` | `AccountRuntime.Player` | `{"<tracker's id>": "<trade id>"}`: orders recorded under the id their first part has (a 1.x client's, another PC's); the newest 64 |
 | `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
 | `savedAt` | the GE tracker | when the tracker took this state (epoch ms): of a copy kept in memory and the file, the newer wins |
 
