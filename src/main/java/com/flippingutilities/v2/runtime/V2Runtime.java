@@ -37,6 +37,7 @@ import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
+import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Files;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
@@ -3665,11 +3666,10 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("couldn't back {} up before the upgrade", file, e);
 			}
 			// a 1.x client may have saved it since the numbers were computed: they must be computed on exactly that file
-			Migrator.Baseline now = Migrator.baseline(profile, file, host.gson());
-			if (!now.getSha().equals(base.getSha()))
+			if (!V1Converter.sha256(profile.gameRoot().joinSegment(file)).equals(base.getSha()))
 			{
-				base = now;
-				baselines.put(file, now);
+				base = Migrator.baseline(profile, file, host.gson());
+				baselines.put(file, base);
 			}
 			Migrator.Baseline b = base;
 			long cutover = options.now();

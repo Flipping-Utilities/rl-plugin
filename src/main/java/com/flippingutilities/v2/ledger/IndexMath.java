@@ -228,7 +228,7 @@ final class IndexMath
 		/** Drops the rows of the given items of the given accounts (before recomputing them). */
 		void dropItems(Set<String> accts, Set<Integer> items)
 		{
-			rows.keySet().removeIf(k -> accts.contains(accountOf(k)) && items.contains(itemOf(k)));
+			rows.keySet().removeIf(k -> items.contains(itemOf(k)) && accts.contains(accountOf(k)));
 		}
 
 		void dropAccounts(Set<String> accts)
