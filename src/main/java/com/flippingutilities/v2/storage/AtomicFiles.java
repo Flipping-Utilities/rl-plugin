@@ -1,14 +1,19 @@
 package com.flippingutilities.v2.storage;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import net.runelite.client.util.Filepath;
 
 /**
@@ -100,7 +105,7 @@ public final class AtomicFiles
 
 	public static byte[] readAll(InputStream in) throws IOException
 	{
-		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
 		byte[] buf = new byte[1 << 16];
 		int n;
 		while ((n = in.read(buf)) > 0)
@@ -117,6 +122,30 @@ public final class AtomicFiles
 		while ((n = in.read(buf)) > 0)
 		{
 			out.write(buf, 0, n);
+		}
+	}
+
+	/** Compresses a whole file ({@code .gz}). */
+	static byte[] gzip(byte[] data)
+	{
+		ByteArrayOutputStream out = new ByteArrayOutputStream(data.length / 4 + 64);
+		try (GZIPOutputStream gz = new GZIPOutputStream(out, 1 << 13))
+		{
+			gz.write(data);
+		}
+		catch (IOException e)
+		{
+			throw new UncheckedIOException(e); // memory only
+		}
+		return out.toByteArray();
+	}
+
+	/** @throws IOException when it isn't whole */
+	static byte[] gunzip(byte[] data) throws IOException
+	{
+		try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(data), 1 << 13))
+		{
+			return readAll(in);
 		}
 	}
 

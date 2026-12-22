@@ -2,7 +2,7 @@ package com.flippingutilities.v2.storage;
 
 import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.model.LedgerRecord;
-import com.google.gson.JsonElement;
+import com.flippingutilities.v2.storage.columns.MonthFile;
 import java.io.IOException;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -20,9 +20,9 @@ import net.runelite.client.util.Filepath;
  * account.json          small state (tmp + fsync + atomic replace, .bak copy)
  * account.lock          writer lease + append/seal guard ({@link AccountLock})
  * journal-YYYY-MM.jsonl         arrival months still open: append-only, one record per line, header first
- * journal-YYYY-MM.jsonl.gz      sealed months: the same bytes, block-gzip ({@link BlockGzip}), never appended to
- * index.json            per sealed month: block table, per-item and choice line offsets, totals ({@link MonthIndex})
- * lots.json, slots.json…        whole files written by their owners through {@link #writeFile}
+ * journal-YYYY-MM.col           closed ("sealed") months: the same lines as columns ({@link MonthFile}), never appended to
+ * index.json.gz         per closed month: its size, items and totals ({@link MonthIndex})
+ * lots.json.gz, slots.json…     whole files written by their owners through {@link #writeFile}
  * </pre>
  *
  * Rules (from the PoC's crash and concurrency tests):
@@ -52,7 +52,7 @@ import net.runelite.client.util.Filepath;
  * <ul>
  * <li>{@link StoreContext}: folder, options, lock, health, item resolver, read-only flag, line decoding;</li>
  * <li>{@link StateFile}: account.json and its backup;</li>
- * <li>{@link JournalCaches}: the shared in-memory views ({@link SealedIndex} for index.json, {@link MonthListing}, the
+ * <li>{@link JournalCaches}: the shared in-memory views ({@link SealedIndex} for the index file, {@link MonthListing}, the
  * plain journals' item indexes, follow positions) and every invalidation of them;</li>
  * <li>{@link JournalWriter}: appends and torn-tail repair; {@link MonthScanner} and {@link JournalReader}: reads;
  * {@link Follower}: {@link #poll}; {@link Sealer}: sealing; {@link Housekeeping}: what taking the lease does.</li>
@@ -62,7 +62,7 @@ public final class AccountStore implements AutoCloseable
 {
 	public static final String STATE_FILE = "account.json";
 	public static final String STATE_BACKUP = "account.json.bak";
-	public static final String INDEX_FILE = "index.json";
+	public static final String INDEX_FILE = "index.json.gz";
 	public static final String TORN_SUFFIX = ".torn-";
 
 	private final StoreContext ctx;
@@ -186,7 +186,7 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * The lease was just taken: if another client wrote account.json or index.json since this store read them (it
+	 * The lease was just taken: if another client wrote account.json or the index file since this store read them (it
 	 * held the lease meanwhile), they are read again, so this holder never writes stale state over newer state (the
 	 * migration confirmation, the v1 mirror cursor, the last logout time; storage review #7). Health counters of this
 	 * session are kept.
@@ -281,22 +281,6 @@ public final class AccountStore implements AutoCloseable
 	{
 		ctx.requireLease();
 		stateFile.save();
-	}
-
-	/**
-	 * A section of index.json besides the storage part, parsed from its saved text, or null. Older builds kept the
-	 * engine's per-month totals there ("totals", now {@code totals.json}): index.json was rewritten on every engine
-	 * flush. Sections are kept as they are when the index is written, unless removed.
-	 */
-	public JsonElement indexExtra(String key)
-	{
-		return caches.index().extra(key);
-	}
-
-	/** Drops a section of index.json at its next write (a seal); index.json isn't rewritten for it. */
-	public void removeIndexExtra(String key)
-	{
-		caches.index().removeExtra(key);
 	}
 
 	/** The persisted index of a sealed month (null for unsealed months). */
@@ -481,7 +465,7 @@ public final class AccountStore implements AutoCloseable
 
 	/**
 	 * The hot window: every entry of the arrival months {@code >= fromMonth}, plus every {@code acct}/{@code pol}/
-	 * {@code d} entry of older months (from the index for sealed months), in position order. Starts tailing.
+	 * {@code d} entry of older months, in position order. Starts tailing.
 	 */
 	public void loadHot(YearMonth fromMonth, Sink sink) throws IOException
 	{
@@ -498,8 +482,7 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * Every entry concerning one item, oldest month first: sealed months through index offsets (only the gzip
-	 * blocks holding them are decompressed), other months by a scan.
+	 * Every entry concerning one item, oldest month first: only the closed months and row groups holding it are read.
 	 */
 	public void loadItem(int itemId, Sink sink) throws IOException
 	{
@@ -627,19 +610,20 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * Moves a month's plain journal into its sealed file (lease holder). The month's stream (old sealed bytes, then the
-	 * plain bytes) is written verbatim as block-gzip, so positions and unknown or damaged lines are all kept.
-	 * Crash-safe at every step:
+	 * Moves a month's plain journal into its closed file (lease holder). Every line of the month's stream (the closed
+	 * file's, then the plain ones) comes back byte for byte and at its offset, so positions and unknown or damaged lines
+	 * are all kept. Crash-safe at every step:
 	 * <ol>
-	 * <li>cut a torn tail (saved aside), read the old sealed bytes and the plain bytes;</li>
-	 * <li>write {@code .gz.tmp}, fsync, read it back and compare the CRC of the whole stream;</li>
-	 * <li>write index.json with the new CRC, the replaced file's CRC and the size + CRC of the plain bytes merged;</li>
-	 * <li>replace the sealed file, delete the plain journal, clear the merge marker.</li>
+	 * <li>cut a torn tail (saved aside), read the closed file and the plain bytes;</li>
+	 * <li>build the new file in memory and check that it gives every line back ({@link MonthBuild}); write {@code .tmp},
+	 * fsync, and read it back;</li>
+	 * <li>write the index with the new file's identity and the size + CRC of the plain bytes merged;</li>
+	 * <li>replace the closed file, delete the plain journal, clear the merge marker.</li>
 	 * </ol>
 	 * {@link Sealer#finishInterruptedSeals} completes or rolls back a seal cut short between 3 and 4. The guard is held
 	 * exclusive throughout, so no append can land in between.
 	 *
-	 * @return false if the read-back check failed (nothing changed)
+	 * @return false if a check failed (nothing changed)
 	 */
 	public boolean seal(YearMonth m) throws IOException
 	{
@@ -648,7 +632,7 @@ public final class AccountStore implements AutoCloseable
 
 	// ------------------------------------------------------------------ whole files
 
-	/** Writes a whole file of this account (lease holder): lots.json, slots.json, suggestions.json… */
+	/** Writes a whole file of this account (lease holder): lots.json.gz, slots.json, suggestions.json… */
 	public void writeFile(String name, byte[] data) throws IOException
 	{
 		writeFile(name, data, true);
@@ -715,7 +699,7 @@ public final class AccountStore implements AutoCloseable
 		return total;
 	}
 
-	/** Re-reads account.json and index.json (after a bulk writer replaced files under the lease). */
+	/** Re-reads account.json and the index file (after a bulk writer replaced files under the lease). */
 	void reload()
 	{
 		stateFile.load(true);

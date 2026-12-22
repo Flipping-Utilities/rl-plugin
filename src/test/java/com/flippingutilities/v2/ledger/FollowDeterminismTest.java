@@ -82,7 +82,7 @@ public class FollowDeterminismTest
 
 	/**
 	 * A group member's sale is journaled in the seller's account only, but it sells the other member's units: both
-	 * accounts' {@code lots.json} must be saved, or an open seeds units sold since (every client that took the writer
+	 * accounts' {@code lots.json.gz} must be saved, or an open seeds units sold since (every client that took the writer
 	 * role afterwards showed them; TenClientsTest seed 102947).
 	 */
 	@Test

@@ -6,8 +6,8 @@ import lombok.Singular;
 import lombok.Value;
 
 /**
- * What the engine needs on login without reading old months: open lots ({@code lots.json}) and per-month per-item
- * totals ({@code index.json}), valid as of journal {@link #position}. On load the engine replays only the lines after
+ * What the engine needs on login without reading old months: open lots ({@code lots.json.gz}) and per-month per-item
+ * totals ({@code totals.json.gz}), valid as of journal {@link #position}. On load the engine replays only the lines after
  * {@code position} (normally none: it saves on logout and after each flush batch). If the state is missing, its
  * {@link #engineVersion} differs from {@link LedgerEngine#ENGINE_VERSION}, or its position is ahead of the journal, the
  * engine rebuilds from {@link LedgerStore#loadAll} and saves a fresh one.

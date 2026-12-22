@@ -95,6 +95,32 @@ public class FirstStartUpgradeTest extends MultiClientFixture
 		assertEquals(Long.valueOf(3), filled(w.rt, "8003").get("live-1"));
 	}
 
+	/** A folder of a 2.0 test build whose closed months nothing reads any more: set aside, and upgraded from the 1.x file. */
+	@Test
+	public void aHistoryInTheTestBuildsFormatIsUpgradedAgain() throws Exception
+	{
+		String a = seed(131, 10, "8031");
+		Path old = Files.createDirectories(root.resolve("accounts").resolve("8031"));
+		Files.write(old.resolve("journal-2024-05.jsonl.gz"), new byte[]{31, -117, 8, 0});
+		Files.write(old.resolve("account.json"), ("{\"v\":1,\"ac\":\"8031\",\"migration\":{\"state\":\"confirmed\"},\"v1\":{\"file\":\"" + a
+			+ ".json\"}}").getBytes(StandardCharsets.UTF_8));
+		Client w = client();
+		awaitUpgraded(w, a);
+		assertTrue(w.rt.upgraded("8031"));
+		assertTrue("its 1.x trades are back", w.rt.read(() ->
+		{
+			long[] n = {0};
+			w.rt.profile().account("8031").loadAll(e -> n[0]++);
+			return n[0] > 10;
+		}).join());
+		try (java.util.stream.Stream<Path> dirs = Files.list(root.resolve("accounts")))
+		{
+			Path aside = dirs.filter(p -> p.getFileName().toString().startsWith("8031.old-format-")).findFirst().orElse(null);
+			assertNotNull("kept", aside);
+			assertTrue(Files.exists(aside.resolve("journal-2024-05.jsonl.gz")));
+		}
+	}
+
 	@Test
 	public void aFileWithoutAnAccountIdWaitsForItsLogin() throws Exception
 	{

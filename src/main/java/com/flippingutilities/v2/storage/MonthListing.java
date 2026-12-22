@@ -76,6 +76,10 @@ final class MonthListing
 				Filepath f = it.next();
 				String name = f.getFileName();
 				YearMonth m = Months.parseFileName(name);
+				if (Months.isForeign(name))
+				{
+					ctx.markNewer(); // a month this build can't read: say so instead of showing a history with a hole
+				}
 				if (m != null && f.isFile())
 				{
 					set.add(m);
@@ -84,7 +88,7 @@ final class MonthListing
 			}
 		}
 		c = new Files(new ArrayList<>(set), sealed, plain);
-		// followers keep it too: poll() lists again, and a changed index.json (a seal) forgets it
+		// followers keep it too: poll() lists again, and a changed index file (a seal) forgets it
 		files = c;
 		return c;
 	}

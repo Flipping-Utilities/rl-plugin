@@ -22,11 +22,11 @@ public final class StorageHealth
 		INVALID_RECORD,
 		/** A journal whose last line had no newline at open/seal (a crash mid-write). The fragment is saved aside. */
 		TORN_TAIL_REPAIRED,
-		/** A sealed month whose gzip stream is damaged; everything before the damage is read. */
-		GZIP_DAMAGED,
-		/** index.json was missing, unreadable or stale and was rebuilt from the journals. */
+		/** A damaged part of a closed month (or all of it); the rest is read. */
+		MONTH_DAMAGED,
+		/** index.json.gz was missing, unreadable or stale and was rebuilt from the journals. */
 		INDEX_REBUILT,
-		/** lots.json was unreadable and was ignored (rebuilt by the engine). */
+		/** lots.json.gz or totals.json.gz was unreadable and was ignored (rebuilt by the engine). */
 		LOTS_UNREADABLE,
 		/** account.json was unreadable and its .bak copy (or defaults) was used. */
 		STATE_UNREADABLE,
@@ -71,7 +71,7 @@ public final class StorageHealth
 	public long corruptionEvents()
 	{
 		return get(Event.MALFORMED_LINE) + get(Event.INVALID_RECORD) + get(Event.TORN_TAIL_REPAIRED)
-			+ get(Event.GZIP_DAMAGED) + get(Event.STATE_UNREADABLE) + get(Event.LOTS_UNREADABLE)
+			+ get(Event.MONTH_DAMAGED) + get(Event.STATE_UNREADABLE) + get(Event.LOTS_UNREADABLE)
 			+ get(Event.SEAL_VERIFY_FAILED) + get(Event.V1_UNREADABLE);
 	}
 

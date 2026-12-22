@@ -97,7 +97,7 @@ public class FolderOperationsTest extends MultiClientFixture
 	{
 		Assume.assumeTrue("only Windows refuses to rename a folder with an open file", File.separatorChar == '\\');
 		Client a = first();
-		Path held = root.resolve("accounts").resolve(A).resolve("index.json");
+		Path held = root.resolve("accounts").resolve(A).resolve("index.json.gz");
 		assertTrue(Files.exists(held));
 		try (FileChannel ignored = FileChannel.open(held, StandardOpenOption.READ))
 		{

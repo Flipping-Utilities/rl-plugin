@@ -4662,7 +4662,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					corrupt += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.MALFORMED_LINE)
 						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.INVALID_RECORD)
-						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.GZIP_DAMAGED);
+						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.MONTH_DAMAGED);
 					repaired += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.TORN_TAIL_REPAIRED);
 					failed += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.STATE_UNREADABLE)
 						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.LOTS_UNREADABLE);

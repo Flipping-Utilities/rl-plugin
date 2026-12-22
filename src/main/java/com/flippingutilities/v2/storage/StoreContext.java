@@ -8,6 +8,7 @@ import com.flippingutilities.v2.model.RecordValidator;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
 import com.flippingutilities.v2.model.VoidRecord;
+import com.flippingutilities.v2.storage.columns.MonthFile;
 import java.io.IOException;
 import java.time.YearMonth;
 import java.util.HashSet;
@@ -83,7 +84,7 @@ final class StoreContext
 	}
 
 	/**
-	 * Size and mtime of a file of the folder (account.json / index.json: to notice another writer). A stat, not a
+	 * Size and mtime of a file of the folder (account.json / index.json.gz: to notice another writer). A stat, not a
 	 * read: followers check it on every poll. Every write is a whole-file replace, so two versions only look the same
 	 * when they have the same size and were written within one mtime tick; the mtime is kept at the file system's
 	 * full precision (100 ns on NTFS, 1 ns on ext4/APFS), not in ms. A generation counter inside the files would need a
@@ -103,20 +104,29 @@ final class StoreContext
 		}
 	}
 
-	/** Counts a line event once per line per session. */
-	void countOnce(StorageHealth.Event e, String file, long off)
+	/** Counts a line event once per line per session; true the first time. */
+	boolean countOnce(StorageHealth.Event e, String file, long off)
 	{
 		synchronized (countedLines)
 		{
 			if (countedLines.add(e.name() + ':' + file + ':' + off))
 			{
 				health.count(e);
+				return true;
 			}
+			return false;
 		}
 	}
 
-	/** Decodes and validates a line; counts and returns null when it's malformed or invalid. */
-	JournalEntry decode(YearMonth m, String file, long off, boolean sealed, String text)
+	/** Decodes and validates a line of a plain journal; counts and returns null when it's malformed or invalid. */
+	JournalEntry decode(YearMonth m, String file, long off, String text)
+	{
+		JournalLines.Decoded d = decoded(m, file, off, text);
+		return d == null ? null : new JournalEntry(m, JournalLines.position(m, off), d.arrivedAt, d.items, d.record, false, d.remote);
+	}
+
+	/** {@link #decode} as the closed months keep it, with the items reads file the line under. */
+	JournalLines.Decoded decoded(YearMonth m, String file, long off, String text)
 	{
 		JournalLines.Decoded d;
 		try
@@ -128,7 +138,16 @@ final class StoreContext
 			countOnce(StorageHealth.Event.MALFORMED_LINE, file, off);
 			return null;
 		}
-		LedgerRecord r = d.record;
+		if (!accepts(file, off, d.record))
+		{
+			return null;
+		}
+		int[] items = fallbackItems(d.record, d.items);
+		return items == d.items ? d : new JournalLines.Decoded(d.record, d.arrivedAt, items, d.remote, true);
+	}
+
+	private boolean accepts(String file, long off, LedgerRecord r)
+	{
 		if (r instanceof UnknownRecord)
 		{
 			countOnce(StorageHealth.Event.UNKNOWN_KIND, file, off);
@@ -136,14 +155,47 @@ final class StoreContext
 		else if (options.isValidateOnRead() && !(r instanceof HeaderRecord) && !RecordValidator.isValid(r))
 		{
 			countOnce(StorageHealth.Event.INVALID_RECORD, file, off);
-			return null;
+			return false;
 		}
-		int[] items = fallbackItems(r, d.items);
-		return new JournalEntry(m, JournalLines.position(m, off), d.arrivedAt, items, r, sealed, d.remote);
+		return true;
+	}
+
+	/**
+	 * Passes on a line of a closed month as {@link MonthFile.Sink} gets it: with its record, or null when it can't be read
+	 * (counted). Empty lines are left out, as in a plain journal. The items are the ones kept with the line.
+	 */
+	void sealedLine(YearMonth m, String file, long off, JournalLines.Decoded d, byte[] text, int[] items, AccountStore.RawSink sink)
+		throws IOException
+	{
+		String line = text == null ? null : MonthBuild.text(text);
+		JournalLines.Decoded read = d;
+		if (d == null)
+		{
+			if (line.isEmpty())
+			{
+				return;
+			}
+			read = decoded(m, file, off, line);
+		}
+		else if (!accepts(file, off, d.record))
+		{
+			read = null;
+		}
+		else
+		{
+			items = fallbackItems(d.record, items);
+		}
+		sink.accept(read == null ? null : new JournalEntry(m, JournalLines.position(m, off), read.arrivedAt,
+			read.items.length == 0 ? items : read.items, read.record, true, read.remote), line);
 	}
 
 	/** Lines written without {@code @i} whose record names no item: best effort through the resolver. */
 	int[] fallbackItems(LedgerRecord r, int[] items)
+	{
+		return fallbackItems(resolver, r, items);
+	}
+
+	static int[] fallbackItems(ItemResolver resolver, LedgerRecord r, int[] items)
 	{
 		int resolved = resolver.resolve(r);
 		if (items.length == 0 && resolved != ItemResolver.UNKNOWN

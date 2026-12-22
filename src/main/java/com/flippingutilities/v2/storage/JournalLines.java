@@ -56,13 +56,21 @@ public final class JournalLines
 		public final int[] items;
 		/** Pulled from the server ({@link #REMOTE}). */
 		public final boolean remote;
+		/** {@link #items} aren't in the line: the store found them (a transaction written without its items). */
+		public final boolean untagged;
 
-		Decoded(LedgerRecord record, long arrivedAt, int[] items, boolean remote)
+		public Decoded(LedgerRecord record, long arrivedAt, int[] items, boolean remote)
+		{
+			this(record, arrivedAt, items, remote, false);
+		}
+
+		public Decoded(LedgerRecord record, long arrivedAt, int[] items, boolean remote, boolean untagged)
 		{
 			this.record = record;
 			this.arrivedAt = arrivedAt;
 			this.items = items;
 			this.remote = remote;
+			this.untagged = untagged;
 		}
 	}
 
