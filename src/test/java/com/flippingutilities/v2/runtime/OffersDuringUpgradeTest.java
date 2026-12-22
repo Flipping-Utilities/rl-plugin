@@ -145,6 +145,44 @@ public class OffersDuringUpgradeTest extends MultiClientFixture
 		assertEquals("the order's 10 units, once", Long.valueOf(10), filled(w.rt, A).get("late"));
 	}
 
+	/**
+	 * Snapshots another client left waiting for the player lease in the account's folder ({@code pending-<client>.json})
+	 * aren't set aside with the folder by a rebuild: the rebuilt account records them.
+	 */
+	@Test
+	public void offersWaitingForThePlayerLeaseSurviveARebuild() throws Exception
+	{
+		STARTED.put("ghost", 1_797_000_005_000L);
+		String name = seed(205, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+		o.add("t", com.flippingutilities.v2.model.RecordCodec.toJson(partial("ghost", 5, 5, now.get())));
+		o.addProperty("a0", now.get());
+		o.addProperty("a1", now.get());
+		o.addProperty("q", Quality.LIVE.wire());
+		com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+		arr.add(o);
+		com.google.gson.JsonObject file = new com.google.gson.JsonObject();
+		file.addProperty("v", 1);
+		file.add("snapshots", arr);
+		Files.write(root.resolve("accounts").resolve(A).resolve(AccountRuntime.PENDING_PREFIX + "gone-client.json"),
+			file.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+		w.rt.onLogin(A, name, now.get());
+		await("recorded", () ->
+		{
+			settle();
+			return Long.valueOf(5).equals(filled(w.rt, A).get("ghost"));
+		});
+		w.rt.onLogout(A);
+		w.rt.read(() -> null).join();
+		settle();
+		assertEquals(Long.valueOf(5), filled(w.rt, A).get("ghost"));
+		assertEquals("folded and deleted", 0, pendingFiles(A));
+	}
+
 	@Test
 	public void aFollowersOffersWhileTheWriterUpgradesAreRecordedOnce() throws Exception
 	{

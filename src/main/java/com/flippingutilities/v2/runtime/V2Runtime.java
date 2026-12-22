@@ -3782,6 +3782,7 @@ public final class V2Runtime implements AutoCloseable
 				});
 				a.close();
 				profile.closeAccount(hash);
+				movePendingOut(r.dir, hash);
 				Dirs.move(r.dir, r.aside);
 			});
 			moved = true;
@@ -3808,6 +3809,42 @@ public final class V2Runtime implements AutoCloseable
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
 			r.aside.getFileName(), r.facts.size(), r.choices.size());
 		return r;
+	}
+
+	/**
+	 * Snapshots that waited in the account's folder for the player lease ({@code pending-<client>.json}, and what a
+	 * crashed fold left) go to {@code accounts/.pending/<hash>}, where the rebuilt account's player folds them; in the
+	 * folder set aside nothing reads them again. Same format; named so no client takes them for its own.
+	 */
+	private void movePendingOut(Filepath dir, String hash) throws IOException
+	{
+		List<Filepath> found = new ArrayList<>();
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(dir))
+		{
+			java.util.Iterator<Filepath> it = files.iterator();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				String n = f.getFileName();
+				if (n.startsWith(AccountRuntime.PENDING_PREFIX) && n.endsWith(".json") && !n.contains(".tmp")
+					&& !n.contains(".unreadable-"))
+				{
+					found.add(f);
+				}
+			}
+		}
+		if (found.isEmpty())
+		{
+			return;
+		}
+		Filepath to = profile.accountsDir().joinSegment(PreAccountStore.DIR).joinSegment(hash);
+		to.createDirectories();
+		for (Filepath f : found)
+		{
+			f.moveTo(to.joinSegment("rebuild-" + options.now() + "-" + f.getFileName()));
+		}
+		log.info("rebuild of {}: {} files of offers waiting for its player lease kept in {}", hash, found.size(),
+			PreAccountStore.DIR);
 	}
 
 	/** Migration thread: the conversion. */
