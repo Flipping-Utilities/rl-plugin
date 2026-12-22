@@ -19,12 +19,9 @@ import com.flippingutilities.v2.model.TransactionRecord;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -69,6 +66,7 @@ public final class Ledger
 	private final Rematcher rematcher;
 	private final Choices choices;
 	private final LedgerBatch batches;
+	private final Facts facts;
 	public final Stats stats;
 
 	public static final class Stats
@@ -110,6 +108,7 @@ public final class Ledger
 		rematcher = new Rematcher(state, lots, sources, decisionIndex, policies, txs, matcher, recipes, legacy);
 		choices = new Choices(state, sources, decisionIndex, policies, txs, rematcher);
 		batches = new LedgerBatch(this, state, decisionIndex, txs, rematcher, choices);
+		facts = new Facts(state, lots, sources, policies, legacy, matcher, rematcher);
 	}
 
 	// ================================================================== commands
@@ -163,15 +162,15 @@ public final class Ledger
 	{
 		if (r instanceof FillRecord)
 		{
-			onFill(withAccount((FillRecord) r, journalAccount), arrivedAt);
+			facts.onFill(withAccount((FillRecord) r, journalAccount), arrivedAt);
 		}
 		else if (r instanceof TradeRecord)
 		{
-			onTrade(withAccount((TradeRecord) r, journalAccount));
+			facts.onTrade(withAccount((TradeRecord) r, journalAccount));
 		}
 		else if (r instanceof MovementRecord)
 		{
-			onMovement(withAccount((MovementRecord) r, journalAccount), arrivedAt);
+			facts.onMovement(withAccount((MovementRecord) r, journalAccount), arrivedAt);
 		}
 		else if (r instanceof DecisionRecord)
 		{
@@ -190,7 +189,7 @@ public final class Ledger
 			AccountRecord merged = LegacyFreeze.withFreeze((AccountRecord) r, state.accounts.get(((AccountRecord) r).getId()));
 			AccountRecord old = state.accounts.put(merged.getId(), merged);
 			rematcher.regroup();
-			refreeze(old, merged);
+			facts.refreeze(old, merged);
 		}
 		else if (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY)
 		{
@@ -243,188 +242,6 @@ public final class Ledger
 	}
 
 	// ------------------------------------------------------------------ facts
-
-	private void onTrade(TradeRecord t)
-	{
-		TradeRecord old = state.trades.put(t.getId(), t);
-		if (old == null)
-		{
-			// usually the trade line comes first; if its fills came first, apply its flags now
-			List<Src> fills = sources.fillsOf(t.getId());
-			if (!fills.isEmpty() && (fills.get(0).usable != policies.tradeUsable(t.getId()) || t.getPool() != null))
-			{
-				retradeAndRematch(t.getId(), "delete", null);
-			}
-			return;
-		}
-		boolean usableBefore = !old.isExcluded() && !old.isDeleted();
-		boolean usableNow = !t.isExcluded() && !t.isDeleted();
-		if (usableBefore != usableNow || old.getPool() != t.getPool())
-		{
-			retradeAndRematch(t.getId(), "delete", null);
-		}
-	}
-
-	private void retradeAndRematch(String tradeId, String why, String by)
-	{
-		List<Src> fills = sources.fillsOf(tradeId);
-		if (fills.isEmpty())
-		{
-			return;
-		}
-		OKey from = null;
-		Set<Book> bs = new LinkedHashSet<>();
-		for (Src s : fills)
-		{
-			from = from == null ? s.key : OKey.min(from, s.key);
-			bs.add(s.book);
-		}
-		state.cmdWhy = why;
-		state.cmdBy = by;
-		for (Src s : fills)
-		{
-			s.usable = policies.tradeUsable(tradeId) && !state.frozen(s);
-		}
-		rematcher.rematch(bs, from);
-	}
-
-	private void onFill(FillRecord f, long arrivedAt)
-	{
-		String ref = f.ref();
-		if (sources.hasSrc(ref))
-		{
-			return; // immutable: a duplicate line changes nothing
-		}
-		stats.facts++;
-		TradeRecord t = state.trades.get(f.getTradeId());
-		long created = t != null ? t.getCreatedAt() : f.getAtMin();
-		boolean inflow = f.isBuy();
-		OKey key = new OKey(f.orderTime(), inflow ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());
-		Src s = new Src(ref, f.getTradeId(), true, state.accountId(f.getAccount()), f.getItemId(), inflow, f.getQty(), f.getSpent(),
-			f.tax(), key, f.getAtMax(), arrivedAt, f.getQuality(), null, null);
-		s.usable = policies.tradeUsable(f.getTradeId()) && !state.frozen(s);
-		addFact(s);
-	}
-
-	private void onMovement(MovementRecord m, long arrivedAt)
-	{
-		if (m.getOrigin() == Origin.ENGINE)
-		{
-			return; // derived: the engine re-creates it from its producer
-		}
-		MovementRecord old = state.movements.get(m.getId());
-		if (old != null && Reconciler.sameEncoding(old, m))
-		{
-			return;
-		}
-		state.movements.put(m.getId(), m);
-		if (old != null)
-		{
-			// an edit or delete: replace the source and recalculate from the earlier of both times
-			Src prev = sources.src(m.ref());
-			Set<Book> bs = new LinkedHashSet<>();
-			OKey from = OKey.MIN;
-			if (prev != null)
-			{
-				bs.add(prev.book);
-				from = prev.key;
-				prev.usable = false;
-				lots.removeSrc(prev);
-			}
-			Src next = m.isDeleted() ? null : sources.movementSrc(m, arrivedAt);
-			if (next != null)
-			{
-				registerSrc(next);
-				bs.add(next.book);
-				from = prev == null ? next.key : OKey.min(from, next.key);
-			}
-			state.cmdWhy = "delete";
-			if (!bs.isEmpty())
-			{
-				rematcher.rematch(bs, from);
-			}
-			return;
-		}
-		if (m.isDeleted())
-		{
-			return;
-		}
-		stats.facts++;
-		addFact(sources.movementSrc(m, arrivedAt));
-	}
-
-	/** A new fact: in order → frontier processing; late → auto-recalculate within the window, else lock + suggest. */
-	private void addFact(Src s)
-	{
-		registerSrc(s);
-		if (!s.usable)
-		{
-			return;
-		}
-		Book b = s.book;
-		if (s.key.compareTo(b.lastOutflow) > 0)
-		{
-			stats.fastPath++;
-			process(s);
-			return;
-		}
-		long lateness = s.arrivedAt - s.lateTime;
-		if (lateness <= state.autoRematchWindowMs)
-		{
-			stats.lateAuto++;
-			state.cmdWhy = "late";
-			rematcher.rematch(Collections.singleton(b), s.key);
-			return;
-		}
-		stats.lateLocked++;
-		b.lateFrom = b.lateFrom == null ? s.key : OKey.min(b.lateFrom, s.key);
-		b.lateAnchors.add(s.id);
-		if (s.inflow)
-		{
-			matcher.onInflow(s);
-			matcher.fillGaps(b, s.key);
-		}
-		else
-		{
-			matcher.onOutflow(s);
-		}
-	}
-
-	private void process(Src s)
-	{
-		if (s.inflow)
-		{
-			matcher.onInflow(s);
-		}
-		else
-		{
-			matcher.onOutflow(s);
-			if (s.key.compareTo(s.book.lastOutflow) > 0)
-			{
-				s.book.lastOutflow = s.key;
-			}
-		}
-	}
-
-	private void registerSrc(Src s)
-	{
-		if (!s.inflow)
-		{
-			state.lastNewOutflows.add(s);
-		}
-		state.srcs.put(s.ref, s);
-		Book b = sources.book(state.scopeOf(s.account), s.item);
-		s.book = b;
-		b.srcs.add(s);
-		if (s.inflow)
-		{
-			s.basePool = policies.resolvePool(s);
-		}
-		Seg seg = new Seg(s, 0, s.qty, s.inflow ? s.basePool : null, s.orderTime);
-		s.segs.add(seg);
-		lots.index(seg);
-		legacy.applyClaims(s);
-	}
 
 	// ------------------------------------------------------------------ lot index
 
@@ -830,37 +647,6 @@ public final class Ledger
 	}
 
 	// ================================================================== hybrid: frozen v1 results
-
-	/** A changed cutover re-evaluates the account's outflows and recalculates its books from the earlier cutover. */
-	private void refreeze(AccountRecord old, AccountRecord now)
-	{
-		Long a = old == null ? null : old.getFrozenBefore();
-		Long b = now.getFrozenBefore();
-		if (Objects.equals(a, b))
-		{
-			return;
-		}
-		OKey from = null;
-		Set<Book> bs = new LinkedHashSet<>();
-		for (Src s : state.srcs.values())
-		{
-			if (!s.inflow && now.getId().equals(s.account) && !s.engineMade())
-			{
-				boolean usable = (s.fill ? policies.tradeUsable(s.id) : !(s.movement != null && s.movement.isDeleted())) && !state.frozen(s);
-				if (usable != s.usable)
-				{
-					s.usable = usable;
-					bs.add(s.book);
-					from = from == null ? s.key : OKey.min(from, s.key);
-				}
-			}
-		}
-		if (!bs.isEmpty())
-		{
-			state.cmdWhy = "rematch";
-			rematcher.rematch(bs, from);
-		}
-	}
 
 	List<Tx> lastLegacy()
 	{
