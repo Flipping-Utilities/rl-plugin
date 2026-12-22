@@ -674,15 +674,26 @@ public class DataHandler {
 
     /** Client thread: prepares what {@link #read} returned and puts it in place of the loaded data. */
     void install(Loaded loaded) {
-        backupCheckpoints = loaded.checkpoints;
-        installAccountWideData(loaded.accountWide);
-        prepareAllAccountData(loaded.accounts);
-        synchronized (stateLock) {
-            //marks of the previous folder's copies: those were saved before it was left, or are discarded with it
-            accountsWithUnsavedChanges.clear();
-            savesHeld = false;
+        try {
+            backupCheckpoints = loaded.checkpoints;
+            try {
+                installAccountWideData(loaded.accountWide);
+            }
+            catch (RuntimeException e) {
+                log.warn("couldn't load the accountwide data; loading the accounts anyway", e);
+            }
+            prepareAllAccountData(loaded.accounts);
         }
-        publishAccounts(loaded.accounts);
+        finally {
+            //whatever failed above, the folder's accounts replace the previous folder's (saving those into this folder
+            //would mix the two histories) and saves resume
+            synchronized (stateLock) {
+                //marks of the previous folder's copies: those were saved before it was left, or are discarded with it
+                accountsWithUnsavedChanges.clear();
+                savesHeld = false;
+            }
+            publishAccounts(loaded.accounts);
+        }
     }
 
     /**

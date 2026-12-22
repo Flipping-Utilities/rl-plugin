@@ -385,8 +385,13 @@ public class FlippingPlugin extends Plugin {
         liveLoop.start(new LiveLoopHost(this));
         CompletableFuture<Void> previous = previousStop;
         long waitForPreviousUntil = System.currentTimeMillis() + PREVIOUS_STOP_WAIT_MS;
+        int startSession = session;
         clientThread.invokeLater(() ->
         {
+            if (session != startSession) {
+                //turned off before it got this far
+                return true;
+            }
             switch (client.getGameState()) {
                 case STARTING:
                 case UNKNOWN:
@@ -758,9 +763,14 @@ public class FlippingPlugin extends Plugin {
     }
 
     private void onLoggedInGameState() {
+        int loginSession = session;
         //keep scheduling this task until it returns true (when we have access to a display name)
         clientThread.invokeLater(() ->
         {
+            if (session != loginSession) {
+                //the plugin was turned off meanwhile
+                return true;
+            }
             //we return true in this case as something went wrong and somehow the state isn't logged in, so we don't
             //want to keep scheduling this task.
             if (client.getGameState() != GameState.LOGGED_IN) {
