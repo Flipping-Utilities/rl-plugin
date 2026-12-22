@@ -716,7 +716,7 @@ public final class V2Runtime implements AutoCloseable
 				continue;
 			}
 			// not played here: record them under the player lease for a moment
-			a.play(clientId, options.now());
+			a.play(clientId, options.now()).foldOnly = true;
 			adoptWaiting(a);
 			tryLeasePlayer(a);
 			stopPlaying(a, options.now());
@@ -829,7 +829,7 @@ public final class V2Runtime implements AutoCloseable
 				continue;
 			}
 			long now = options.now();
-			a.play(clientId, now);
+			a.play(clientId, now).foldOnly = true;
 			tryLeasePlayer(a);
 			stopPlaying(a, now);
 		}

@@ -272,6 +272,11 @@ final class AccountRuntime
 		final String clientId;
 		final long loginAt;
 		boolean leased;
+		/**
+		 * A moment under the player lease to record offers waiting in {@code .pending} while the account isn't logged
+		 * in here: its stop isn't a logout (a last logout of now would shorten the next login's offline fill range).
+		 */
+		boolean foldOnly;
 		FillCoalescer coalescer;
 		/** Observations waiting for the lease: {TradeRecord, atMin, atMax, Quality}. */
 		final List<Object[]> queued = new ArrayList<>();
@@ -559,7 +564,10 @@ final class AccountRuntime
 				}
 				try
 				{
-					writeSession(LAST_LOGOUT, now, true);
+					if (!foldOnly)
+					{
+						writeSession(LAST_LOGOUT, now, true);
+					}
 				}
 				catch (IOException e)
 				{

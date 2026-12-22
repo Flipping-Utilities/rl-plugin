@@ -46,4 +46,35 @@ public class PendingRecorderTest extends MultiClientFixture
 		settle();
 		assertEquals("once after a restart", Long.valueOf(10), filled(again.rt, A).get("kept"));
 	}
+
+	/**
+	 * The writer records another client's waiting offers for an account nobody plays here in a moment under the player
+	 * lease: that isn't a logout, and the account's last logout stays (it starts the next login's offline fill range).
+	 */
+	@Test
+	public void foldingWaitingOffersKeepsTheLastLogout() throws Exception
+	{
+		OffersDuringUpgradeTest.STARTED.put("kept", 1_797_000_005_000L);
+		String name = seed(402, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(10_000);
+		long loggedOut = now.get();
+		w.rt.onLogout(A);
+		w.rt.read(() -> null).join();
+		assertEquals(loggedOut, (long) w.rt.read(() -> w.rt.accountRuntime(A).lastLogoutAt()).join());
+
+		now.addAndGet(60_000);
+		PendingRecorder kept = new PendingRecorder(Filepath.Unchecked.getRooted(root));
+		kept.observe(A, OffersDuringUpgradeTest.partial("kept", 10, 10, now.get()), now.get(), now.get(), Quality.LIVE);
+		kept.close();
+		now.addAndGet(60_000);
+		await("folded by the writer", () ->
+		{
+			settle();
+			return Long.valueOf(10).equals(filled(w.rt, A).get("kept"));
+		});
+		assertEquals("not a logout", loggedOut, (long) w.rt.read(() -> w.rt.accountRuntime(A).lastLogoutAt()).join());
+	}
 }
