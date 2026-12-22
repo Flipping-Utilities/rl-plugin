@@ -84,7 +84,9 @@ public final class SidebarV2Preview
 				SwingUtilities.invokeAndWait(() -> setUp(f, state.getValue()));
 				for (int i = 0; i < 3; i++)
 				{
-					SwingUtilities.invokeAndWait(() -> { }); // let invokeLater'd quote/chart callbacks land
+					// let invokeLater'd relayouts land (WrapText re-measures after its first layout); the quote and
+					// chart answers need no pumping: they go through the controller's EDT executor, here synchronous
+					SwingUtilities.invokeAndWait(() -> { });
 				}
 				SwingUtilities.invokeAndWait(() ->
 				{
