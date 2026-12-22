@@ -1,6 +1,5 @@
-package com.flippingutilities.sync;
+package com.flippingutilities.osrscloud;
 
-import com.flippingutilities.controller.OsrsCloudHandler;
 import com.flippingutilities.utilities.SlotState;
 import com.google.gson.Gson;
 import okhttp3.OkHttpClient;
@@ -27,7 +26,7 @@ import static org.junit.Assert.assertNotNull;
  * {@link FakeSiteServer} instead (checks the test itself, no network).
  * <p>
  * It uses the plugin's own classes: {@link SiteAuth} (session token to Convex JWT), {@link SiteApi}, and
- * {@link OsrsCloudHandler#slotArgs} + {@code slots:pushFromPlugin} (the body of the live slot push). The ledger sync (v2)
+ * {@link OsrsCloudSession#slotArgs} + {@code slots:pushFromPlugin} (the body of the live slot push). The ledger sync (v2)
  * has its own live check, {@code BetaSyncCheckTest} ({@code ./gradlew betaSyncCheck}).
  */
 public class OsrsCloudLiveE2ETest
@@ -104,7 +103,7 @@ public class OsrsCloudLiveE2ETest
 		{
 			slots.add(SlotState.createEmptySlot(i));
 		}
-		Map<String, Object> args = OsrsCloudHandler.slotArgs(RSN, accountId, GAME, slots);
+		Map<String, Object> args = OsrsCloudSession.slotArgs(RSN, accountId, GAME, slots);
 		auth.withJwt(jwt -> api.convexMutation(jwt, "slots:pushFromPlugin", args));
 		log("slots:pushFromPlugin succeeded");
 	}

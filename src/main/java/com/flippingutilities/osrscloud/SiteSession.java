@@ -1,4 +1,4 @@
-package com.flippingutilities.sync;
+package com.flippingutilities.osrscloud;
 
 import lombok.Data;
 

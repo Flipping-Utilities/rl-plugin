@@ -1,4 +1,4 @@
-package com.flippingutilities.sync;
+package com.flippingutilities.osrscloud;
 
 /**
  * The wait before the next attempt after failed syncs (sync v2): doubles from {@code minMs}

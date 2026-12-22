@@ -1,6 +1,5 @@
-package com.flippingutilities.sync;
+package com.flippingutilities.osrscloud;
 
-import com.flippingutilities.controller.OsrsCloudHandler;
 import com.flippingutilities.utilities.SlotState;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -43,7 +42,7 @@ public class ConvexSlotPushTest
 		{
 			slots.add(SlotState.createEmptySlot(i));
 		}
-		Map<String, Object> args = OsrsCloudHandler.slotArgs("Zezima", "18446744073709551615", "osrs", slots);
+		Map<String, Object> args = OsrsCloudSession.slotArgs("Zezima", "18446744073709551615", "osrs", slots);
 		auth.withJwt(jwt -> api.convexMutation(jwt, "slots:pushFromPlugin", args));
 
 		assertEquals(1, server.convexMutations.size());

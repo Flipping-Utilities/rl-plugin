@@ -1,7 +1,7 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.sync.SiteApiException;
-import com.flippingutilities.sync.SiteAuth;
+import com.flippingutilities.osrscloud.SiteApiException;
+import com.flippingutilities.osrscloud.SiteAuth;
 import com.flippingutilities.v2.runtime.LedgerSync;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.settings.BuildInfo;

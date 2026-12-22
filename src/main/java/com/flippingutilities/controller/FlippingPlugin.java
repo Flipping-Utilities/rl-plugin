@@ -72,6 +72,9 @@ import com.flippingutilities.v2.settings.BuildInfo;
 import com.flippingutilities.v2.data.GeHistoryDedup;
 import com.flippingutilities.v2.data.GeHistoryImport;
 import com.flippingutilities.v2.settings.ConfigMigration;
+import com.flippingutilities.v2.settings.OsrsCloudHosts;
+import com.flippingutilities.osrscloud.OsrsCloudSession;
+import com.flippingutilities.osrscloud.SessionFile;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ClientShutdown;
@@ -264,7 +267,7 @@ public class FlippingPlugin extends Plugin {
     @Getter
     private ApiRequestHandler apiRequestHandler;
     @Getter
-    private OsrsCloudHandler osrsCloud;
+    private OsrsCloudSession osrsCloud;
 
     @Getter
     private volatile WikiRequestWrapper lastWikiRequestWrapper;
@@ -346,7 +349,8 @@ public class FlippingPlugin extends Plugin {
         newOfferEventPipelineHandler = new NewOfferEventPipelineHandler(this);
         apiAuthHandler = new ApiAuthHandler(this);
         apiRequestHandler = new ApiRequestHandler(this);
-        osrsCloud = new OsrsCloudHandler(this, httpClient, gson, createRootPersister());
+        osrsCloud = new OsrsCloudSession(httpClient, gson, () -> OsrsCloudHosts.site(config.siteUrl()),
+            () -> OsrsCloudHosts.convex(config.convexUrl()), this::currentGame, new SessionFile(gson, getPluginDirectory()));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         slotStateDrawer.setLiveStates(liveLoop::slotState);
@@ -920,12 +924,6 @@ public class FlippingPlugin extends Plugin {
     /** "osrs-hc" while the hardcore history is loaded, "osrs" otherwise. */
     public String currentGame() {
         return hardcoreDataLoaded ? "osrs-hc" : "osrs";
-    }
-
-    private TradePersister createRootPersister() throws IOException {
-        TradePersister persister = new TradePersister(gson, getPluginDirectory());
-        persister.setupFlippingFolder();
-        return persister;
     }
 
     /**

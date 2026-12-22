@@ -1,9 +1,9 @@
 package com.flippingutilities.ui.login;
 
 import com.flippingutilities.controller.FlippingPlugin;
-import com.flippingutilities.controller.OsrsCloudHandler;
-import com.flippingutilities.sync.SiteApi;
-import com.flippingutilities.sync.SiteSession;
+import com.flippingutilities.osrscloud.OsrsCloudSession;
+import com.flippingutilities.osrscloud.SiteApi;
+import com.flippingutilities.osrscloud.SiteSession;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.ColorScheme;
@@ -33,7 +33,7 @@ import java.util.concurrent.CompletionException;
  */
 public class SiteLoginPanel extends JPanel
 {
-	private final OsrsCloudHandler handler;
+	private final OsrsCloudSession handler;
 	private final FlippingPlugin plugin;
 	private final JLabel status = new JLabel();
 	private final JLabel code = new JLabel("", JLabel.CENTER);
@@ -48,7 +48,7 @@ public class SiteLoginPanel extends JPanel
 	private String verificationUrl;
 	private String loginError;
 
-	public SiteLoginPanel(OsrsCloudHandler handler, FlippingPlugin plugin)
+	public SiteLoginPanel(OsrsCloudSession handler, FlippingPlugin plugin)
 	{
 		super(new BorderLayout(0, 6));
 		this.handler = handler;

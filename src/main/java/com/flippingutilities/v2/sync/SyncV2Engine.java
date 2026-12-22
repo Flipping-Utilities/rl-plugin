@@ -1113,7 +1113,7 @@ public class SyncV2Engine
 	private void failed(long now, long retryAfterMs, String detail, Counts counts, boolean permanent)
 	{
 		failures++;
-		long backoff = com.flippingutilities.sync.RetryBackoff.delayMs(MIN_BACKOFF_MS, MAX_BACKOFF_MS, failures, retryAfterMs,
+		long backoff = com.flippingutilities.osrscloud.RetryBackoff.delayMs(MIN_BACKOFF_MS, MAX_BACKOFF_MS, failures, retryAfterMs,
 			permanent, jitter.nextDouble());
 		backoffUntil = now + backoff;
 		// a session needs a fresh hello and lease answers after a failure

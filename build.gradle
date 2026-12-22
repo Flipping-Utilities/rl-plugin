@@ -72,7 +72,7 @@ tasks.register('e2eTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     filter {
-        includeTestsMatching 'com.flippingutilities.sync.OsrsCloudLiveE2ETest'
+        includeTestsMatching 'com.flippingutilities.osrscloud.OsrsCloudLiveE2ETest'
     }
     // the env vars aren't task inputs, so never reuse an earlier (skipped) result
     outputs.upToDateWhen { false }

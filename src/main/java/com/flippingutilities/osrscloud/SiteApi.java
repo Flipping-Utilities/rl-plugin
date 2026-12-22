@@ -1,4 +1,4 @@
-package com.flippingutilities.sync;
+package com.flippingutilities.osrscloud;
 
 import com.flippingutilities.utilities.HttpHeaders;
 import com.google.gson.Gson;
