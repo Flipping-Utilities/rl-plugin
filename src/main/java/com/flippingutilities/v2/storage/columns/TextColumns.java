@@ -73,7 +73,8 @@ final class TextColumns
 		private final ColumnIn itemColumn;
 		private final ColumnIn ids;
 		private final ColumnIn lengths;
-		private final ColumnIn text;
+		/** Where the row's bytes start in {@link Column#TEXT}, which is only decompressed for a wanted row. */
+		private int at;
 		private int idsThen;
 		/** The row being read: its items and ids. */
 		int[] items;
@@ -86,7 +87,6 @@ final class TextColumns
 			this.itemColumn = g.at(Column.TEXT_ITEMS);
 			this.ids = g.at(Column.TEXT_IDS);
 			this.lengths = g.at(Column.TEXT_LENGTHS);
-			this.text = g.at(Column.TEXT);
 		}
 
 		/** Starts the next row: its {@link #items} are known. {@link #line} or {@link #skip} must follow. */
@@ -121,29 +121,30 @@ final class TextColumns
 		{
 			for (int i = 0; i <= idCount; i++)
 			{
-				text.p += lengths.size();
+				at += lengths.size();
 			}
 		}
 
 		/** The row's line, without its newline. */
 		byte[] line(int length)
 		{
+			ColumnIn text = g.at(Column.TEXT);
 			byte[] out = new byte[length];
-			int at = 0;
+			int k = 0;
 			for (int i = 0; i <= idCount; i++)
 			{
 				int n = lengths.size();
-				System.arraycopy(text.b, text.p, out, at, n);
-				text.p += n;
+				System.arraycopy(text.b, text.p + at, out, k, n);
 				at += n;
+				k += n;
 				if (i < idCount)
 				{
-					at = Uuids.copy(g.ids().text(numbers[i]), out, at);
+					k = Uuids.copy(g.ids().text(numbers[i]), out, k);
 				}
 			}
-			if (at != length)
+			if (k != length)
 			{
-				throw new IllegalStateException("a text row of " + at + " bytes instead of " + length);
+				throw new IllegalStateException("a text row of " + k + " bytes instead of " + length);
 			}
 			return out;
 		}
