@@ -1,5 +1,6 @@
 package com.flippingutilities.sync;
 
+import com.flippingutilities.utilities.HttpHeaders;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -95,7 +96,7 @@ public class SiteApi
 					return token;
 				}
 			}
-			throw SiteApiException.from(response.code(), raw, gson);
+			throw SiteApiException.from(response.code(), raw, gson, response.header("Retry-After"));
 		}
 	}
 
@@ -235,7 +236,7 @@ public class SiteApi
 
 	private Request.Builder base(String url, String bearer)
 	{
-		Request.Builder builder = new Request.Builder().url(url).header("User-Agent", "FlippingUtilities");
+		Request.Builder builder = new Request.Builder().url(url).header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent());
 		if (bearer != null)
 		{
 			builder.header("Authorization", "Bearer " + bearer);
@@ -255,7 +256,7 @@ public class SiteApi
 			String raw = bodyOf(response);
 			if (!response.isSuccessful())
 			{
-				throw SiteApiException.from(response.code(), raw, gson);
+				throw SiteApiException.from(response.code(), raw, gson, response.header("Retry-After"));
 			}
 			return raw;
 		}

@@ -37,13 +37,23 @@ public class ApiRequestHandler {
             .build();
     }
 
+    /**
+     * Signed out (no valid JWT): a failed future rather than null, so callers chaining {@code whenComplete} or
+     * {@code thenCompose} take their error path instead of throwing a NullPointerException.
+     */
+    static <T> CompletableFuture<T> notSignedIn() {
+        CompletableFuture<T> f = new CompletableFuture<>();
+        f.completeExceptionally(new IllegalStateException("not signed in to the api (no valid JWT)"));
+        return f;
+    }
+
     public CompletableFuture<User> getUser() {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
-            return null;
+            return notSignedIn();
         }
         String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
         Request request = new Request.Builder().
-            header("User-Agent", "FlippingUtilities").
+            header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
             header("Authorization", "bearer " + jwt).
             url(USER_URL).
             build();
@@ -52,11 +62,11 @@ public class ApiRequestHandler {
 
     public CompletableFuture<List<OsrsAccount>> getUserAccounts() {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
-            return null;
+            return notSignedIn();
         }
         String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
         Request request = new Request.Builder().
-                header("User-Agent", "FlippingUtilities").
+                header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
                 header("Authorization", "bearer " + jwt).
                 url(ACCOUNT_URL).
                 build();
@@ -65,12 +75,12 @@ public class ApiRequestHandler {
 
     public CompletableFuture<OsrsAccount> registerNewAccount(String rsn) {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
-            return null;
+            return notSignedIn();
         }
         String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
         HttpUrl url = HttpUrl.parse(ACCOUNT_REGISTRATION_URL).newBuilder().addQueryParameter("rsn", rsn).build();
         Request request = new Request.Builder().
-                header("User-Agent", "FlippingUtilities").
+                header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
                 header("Authorization", "bearer " + jwt).
                 url(url).
                 build();
@@ -80,10 +90,10 @@ public class ApiRequestHandler {
 
     public CompletableFuture<String> refreshJwt(String jwtString) {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
-            return null;
+            return notSignedIn();
         }
         Request request = new Request.Builder().
-                header("User-Agent", "FlippingUtilities").
+                header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
                 header("Authorization", "bearer " + jwtString).
                 url(JWT_REFRESH_URL).
                 build();
@@ -94,13 +104,13 @@ public class ApiRequestHandler {
     //wants something.
     public CompletableFuture<Integer> updateGeSlots(AccountSlotsUpdate accountSlotsUpdate) {
         if (!plugin.getApiAuthHandler().isHasValidJWT()) {
-            return null;
+            return notSignedIn();
         }
         String jwt = plugin.getDataHandler().viewAccountWideData().getJwt();
         String json = plugin.gson.newBuilder().setDateFormat(SlotState.DATE_FORMAT).create().toJson(accountSlotsUpdate);
         RequestBody body = RequestBody.create(MediaType.parse("application/json"), json);
         Request request = new Request.Builder().
-                header("User-Agent", "FlippingUtilities").
+                header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
                 header("Authorization", "bearer " + jwt).
                 post(body).
                 url(SLOT_UPDATE_URL).
@@ -128,7 +138,7 @@ public class ApiRequestHandler {
         RequestBody body = RequestBody.create(
                 MediaType.parse("application/json"), json);
         Request request = new Request.Builder().
-                header("User-Agent", "FlippingUtilities").
+                header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).
                 post(body).
                 url(TOKEN_URL).
                 build();
