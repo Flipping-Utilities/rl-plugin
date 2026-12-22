@@ -107,7 +107,7 @@ public class OsrsCloudHandler
 		periodicSync = executor.scheduleWithFixedDelay(() -> {
 			if (plugin.getCurrentlyLoggedInAccount() != null)
 			{
-				runSync();
+				runSync(true);
 			}
 		}, 15, SYNC_PERIOD_SECONDS, TimeUnit.SECONDS);
 	}
@@ -126,7 +126,7 @@ public class OsrsCloudHandler
 		Future<?> last;
 		try
 		{
-			last = executor.submit(this::runSync);
+			last = executor.submit(() -> runSync(false));
 		}
 		catch (RuntimeException alreadyShutDown)
 		{
@@ -183,7 +183,7 @@ public class OsrsCloudHandler
 		{
 			executor.execute(() -> {
 				syncQueued.set(false);
-				runSync();
+				runSync(false);
 			});
 		}
 		catch (RuntimeException alreadyShutDown)
@@ -192,20 +192,37 @@ public class OsrsCloudHandler
 		}
 	}
 
-	private void runSync()
+	/**
+	 * One pass. The periodic one waits out the backoff after failures (doubling, with jitter and the site's
+	 * Retry-After); passes asked for (logins, logout, config changes, "Sync now", shutdown) run at once. A pass that
+	 * stopped at its pull page cap is followed by another one right away.
+	 */
+	private void runSync(boolean periodic)
 	{
 		try
 		{
-			engine.syncOnce();
+			if (periodic)
+			{
+				engine.syncIfDue();
+			}
+			else
+			{
+				engine.syncOnce();
+			}
 		}
 		finally
 		{
 			notifyStatus();
 		}
+		if (engine.isBehind())
+		{
+			syncSoon();
+		}
 	}
 
 	public void onAccountLogin()
 	{
+		engine.refreshPrefs();
 		syncSoon();
 	}
 
@@ -230,7 +247,10 @@ public class OsrsCloudHandler
 	public CompletableFuture<Void> startDeviceLogin(Consumer<SiteApi.DeviceCode> onCode)
 	{
 		CompletableFuture<Void> login = auth.startDeviceLogin(executor, onCode);
-		login.thenRun(this::syncSoon);
+		login.thenRun(() -> {
+			engine.refreshPrefs();
+			syncSoon();
+		});
 		return login;
 	}
 

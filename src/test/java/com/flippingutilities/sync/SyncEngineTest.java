@@ -264,6 +264,12 @@ public class SyncEngineTest
 			server.put(siteTrade("bulk-" + i, i % 2 == 0, 1, 100, T.toEpochMilli() + ((i * 7919L) % 30_000) * 1000));
 		}
 		assertTrue(engine.syncOnce().isOk());
+		for (int passes = 1; engine.isBehind(); passes++)
+		{
+			// at most MAX_PULL_PAGES pages a pass: the handler runs the next one right away
+			assertTrue(passes < 30_000 / SyncEngine.PULL_LIMIT);
+			assertTrue(engine.syncOnce().isOk());
+		}
 		List<OfferEvent> local = item(data, 4151).getHistory().getCompressedOfferEvents();
 		assertEquals(30_000, local.size());
 		for (int i = 1; i < local.size(); i++)
@@ -463,7 +469,143 @@ public class SyncEngineTest
 
 		server.prefs.setFlipAlgorithm("legacy");
 		assertTrue(engine.syncOnce().isOk());
+		assertEquals("read at start, sign-in and account login only", FlipAlgorithm.FIFO_V2, host.algorithm);
+		engine.refreshPrefs();
+		assertTrue(engine.syncOnce().isOk());
 		assertEquals(FlipAlgorithm.LEGACY, host.algorithm);
+	}
+
+	long prefsReads()
+	{
+		return server.requests.stream().filter("GET /api/sync/v1/prefs"::equals).count();
+	}
+
+	@Test
+	public void prefsAreReadAtStartAndAfterAFailureNotOnEveryPass()
+	{
+		account(RSN, ACCOUNT_ID);
+		assertTrue(engine.syncOnce().isOk());
+		assertTrue(engine.syncOnce().isOk());
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals(1, prefsReads());
+
+		server.failingSyncCalls = 1;
+		assertFalse(engine.syncOnce().isOk());
+		server.prefs.setFlipAlgorithm("legacy");
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals("read again once the site answers", 2, prefsReads());
+		assertEquals(FlipAlgorithm.LEGACY, host.algorithm);
+	}
+
+	@Test
+	public void accountsWithNothingToSendAreNotIndexed()
+	{
+		java.util.concurrent.atomic.AtomicInteger walks = new java.util.concurrent.atomic.AtomicInteger();
+		AccountData idle = new AccountData()
+		{
+			@Override
+			public List<FlippingItem> getTrades()
+			{
+				walks.incrementAndGet();
+				return super.getTrades();
+			}
+		};
+		idle.setAccountId(ACCOUNT_ID);
+		host.accounts.put(RSN, idle);
+		record(idle, Utils.offer(true, 5, 100, T, 1, GrandExchangeOfferState.BOUGHT, 5));
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals(1, server.rows.size());
+
+		walks.set(0);
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals("no dirty trade, no backfill: the history isn't walked", 0, walks.get());
+
+		record(idle, Utils.offer(false, 5, 120, T.plusSeconds(60), 2, GrandExchangeOfferState.SOLD, 5));
+		walks.set(0);
+		assertTrue(engine.syncOnce().isOk());
+		assertTrue(walks.get() > 0);
+		assertEquals(2, server.rows.size());
+	}
+
+	@Test
+	public void pullsAreCappedPerPassAndGoOnInTheNext()
+	{
+		AccountData data = account(RSN, ACCOUNT_ID);
+		data.getSync().setBackfilledFor("user-1");
+		int n = (SyncEngine.MAX_PULL_PAGES + 1) * SyncEngine.PULL_LIMIT + 1;
+		for (int i = 0; i < n; i++)
+		{
+			server.put(siteTrade("bulk-" + i, true, 1, 100, T.toEpochMilli() + i));
+		}
+		assertTrue(engine.syncOnce().isOk());
+		assertTrue(engine.isBehind());
+		assertEquals(SyncEngine.MAX_PULL_PAGES * SyncEngine.PULL_LIMIT, host.cursor.getCursor());
+		assertTrue(engine.syncOnce().isOk());
+		assertFalse(engine.isBehind());
+		assertEquals(n, host.cursor.getCursor());
+		assertEquals(n, offers(data).size());
+	}
+
+	@Test
+	public void thePeriodicSyncBacksOffAndHonoursRetryAfter()
+	{
+		account(RSN, ACCOUNT_ID);
+		engine = new SyncEngine(auth, api, host, () -> server.now, new java.util.Random(7));
+		server.failingSyncCalls = 3;
+		server.failStatus = 503;
+		assertFalse(engine.syncIfDue().isOk());
+		long first = engine.getBackoffUntil() - server.now;
+		assertTrue(first >= SyncEngine.MIN_BACKOFF_MS && first <= SyncEngine.MIN_BACKOFF_MS * 6 / 5);
+
+		int calls = server.requests.size();
+		server.now += first - 1;
+		engine.syncIfDue();
+		assertEquals("nothing sent while backing off", calls, server.requests.size());
+
+		server.now += 1;
+		assertFalse(engine.syncIfDue().isOk());
+		long second = engine.getBackoffUntil() - server.now;
+		assertTrue("doubles: " + second, second >= 2 * SyncEngine.MIN_BACKOFF_MS && second <= 2 * SyncEngine.MIN_BACKOFF_MS * 6 / 5);
+
+		// a 429 with Retry-After: never earlier than the site asked
+		server.now += second;
+		server.failStatus = 429;
+		server.retryAfter = "600";
+		assertFalse(engine.syncIfDue().isOk());
+		assertTrue(engine.getBackoffUntil() - server.now >= 600_000);
+
+		// a pass asked for (login, Sync now) runs anyway; a success clears the backoff
+		assertTrue(engine.syncOnce().isOk());
+		assertEquals(0, engine.getBackoffUntil());
+		calls = server.requests.size();
+		assertTrue(engine.syncIfDue().isOk());
+		assertTrue(server.requests.size() > calls);
+	}
+
+	@Test
+	public void aRefusalWaitsTheLongestAndAnInterruptionNotAtAll()
+	{
+		assertEquals(SyncEngine.MAX_BACKOFF_MS, RetryBackoff.delayMs(SyncEngine.MIN_BACKOFF_MS, SyncEngine.MAX_BACKOFF_MS, 1, 0,
+			true, 0));
+		assertEquals(SyncEngine.MAX_BACKOFF_MS, RetryBackoff.delayMs(SyncEngine.MIN_BACKOFF_MS, SyncEngine.MAX_BACKOFF_MS, 40, 0,
+			false, 0));
+		assertEquals(33_000, RetryBackoff.delayMs(30_000, 900_000, 1, 0, false, 0.5));
+
+		AccountData data = account(RSN, ACCOUNT_ID);
+		record(data, Utils.offer(true, 5, 100, T, 1, GrandExchangeOfferState.BOUGHT, 5));
+		TestSyncHost switching = new TestSyncHost()
+		{
+			@Override
+			public <T> T onDataThread(java.util.concurrent.Callable<T> op) throws Exception
+			{
+				generation++;
+				return super.onDataThread(op);
+			}
+		};
+		switching.accounts.putAll(host.accounts);
+		SyncEngine e = new SyncEngine(auth, api, switching, () -> server.now);
+		assertFalse(e.syncIfDue().isOk());
+		assertEquals("a switched history is no reason to wait", 0, e.getBackoffUntil());
 	}
 
 	@Test

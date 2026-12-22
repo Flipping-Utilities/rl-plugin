@@ -1113,10 +1113,8 @@ public class SyncV2Engine
 	private void failed(long now, long retryAfterMs, String detail, Counts counts, boolean permanent)
 	{
 		failures++;
-		long backoff = permanent ? MAX_BACKOFF_MS
-			: Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS << Math.min(failures - 1, 10));
-		backoff = Math.max(backoff, retryAfterMs);
-		backoff += (long) (jitter.nextDouble() * backoff * 0.2);
+		long backoff = com.flippingutilities.sync.RetryBackoff.delayMs(MIN_BACKOFF_MS, MAX_BACKOFF_MS, failures, retryAfterMs,
+			permanent, jitter.nextDouble());
 		backoffUntil = now + backoff;
 		// a session needs a fresh hello and lease answers after a failure
 		hello = null;
