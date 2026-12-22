@@ -75,7 +75,8 @@ public class FolderOperationsTest extends MultiClientFixture
 		b.rt.observe(A, trade("during-rebuild", true, 4, 40_000, now.get()), now.get(), now.get(), Quality.LIVE);
 		b.rt.read(() -> null).join();
 		assertTrue("rebuild goes through with another client open", rebuilt.join());
-		assertTrue(folderAside(".rebuild-"));
+		a.rt.cleanUpNow().join();
+		assertFalse("the old folder goes once its backup, late lines of B included, read back", folderAside(".rebuild-"));
 		assertEquals("the v1 file isn't written", v1Mtime, Files.getLastModifiedTime(root.resolve(nameA + ".json")).toMillis());
 		awaitUpgraded(a, nameA);
 		await("B follows the rebuilt account", () ->

@@ -37,6 +37,9 @@ public class RollingBackupsTest
 			}
 			clock.addAndGet(1000);
 			RollingBackups.journal(p, ACC, "before-restore");
+			assertEquals("taking a backup deletes none", RollingBackups.KEEP + 4, RollingBackups.list(p, ACC).size());
+			assertEquals(0, RollingBackups.prune(p, () -> false));
+			assertEquals(3, RollingBackups.prune(p, () -> true));
 			List<Filepath> all = RollingBackups.list(p, ACC);
 			assertEquals("KEEP per reason", RollingBackups.KEEP + 1, all.size());
 			assertTrue("newest first", all.get(0).getFileName().contains("-before-restore-"));
@@ -45,6 +48,38 @@ public class RollingBackupsTest
 			BackupService.Summary sum = BackupService.inspect(() -> RollingBackups.open(all.get(1)));
 			assertEquals(Collections.singletonList(ACC), sum.accounts);
 			assertEquals("the month header and the trade", 2, sum.lines);
+		}
+	}
+
+	/** A backup that doesn't read back doesn't count: an older good one stays instead. */
+	@Test
+	public void aDamagedBackupNeverPushesAGoodOneOut() throws Exception
+	{
+		Filepath root = tempRoot("rolling-damaged");
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			AccountStore s = p.account(ACC);
+			assertTrue(s.tryAcquireLease());
+			s.append(Collections.singletonList(trade("a1", 100, true, 1, 100, T0)));
+			List<Filepath> made = new java.util.ArrayList<>();
+			for (int i = 0; i < 5; i++)
+			{
+				clock.addAndGet(1000);
+				made.add(RollingBackups.journal(p, ACC, "before-rebuild"));
+			}
+			for (int i = 2; i < 5; i++)
+			{
+				byte[] b = AtomicFiles.read(made.get(i));
+				made.get(i).write(java.util.Arrays.copyOf(b, b.length - 9));
+			}
+			assertEquals("the three damaged ones are newer and stay; nothing older than two good ones", 0,
+				RollingBackups.prune(p, () -> true));
+			assertEquals(5, RollingBackups.list(p, ACC).size());
+			clock.addAndGet(1000);
+			RollingBackups.journal(p, ACC, "before-rebuild");
+			assertEquals("the oldest good one goes", 1, RollingBackups.prune(p, () -> true));
+			assertFalse(made.get(0).exists());
+			assertTrue(made.get(1).exists());
 		}
 	}
 

@@ -63,6 +63,8 @@ public final class BackupService
 	{
 		public final List<String> accounts = new ArrayList<>();
 		public final Map<String, Integer> months = new LinkedHashMap<>();
+		/** Per month, a hash over its lines in order (filled by {@link #inspect}). */
+		public final Map<String, Long> hashes = new LinkedHashMap<>();
 		public long lines;
 		public long profileLines;
 		/** When the backup was written (its start line), 0 if unknown. */
@@ -147,6 +149,7 @@ public final class BackupService
 		String hash;
 		JsonObject state;
 		final Map<YearMonth, Integer> counts = new LinkedHashMap<>();
+		final Map<YearMonth, Long> hashes = new LinkedHashMap<>();
 	}
 
 	/**
@@ -169,6 +172,45 @@ public final class BackupService
 		Summary sum = new Summary();
 		verify(source, sum);
 		return sum;
+	}
+
+	/**
+	 * True when a backup, read back in full, holds every journal line of an account's folder, month by month: the folder
+	 * (one set aside by a rebuild or a restore) is a second copy then. A folder that can't be read completely is never
+	 * "held": its damaged bytes are only there.
+	 */
+	public static boolean holds(StreamSource backup, AccountStore folder, String hash) throws IOException
+	{
+		Summary b = inspect(backup);
+		// the counters are cumulative over the account's life: only what this read finds matters
+		long damage = folder.health().corruptionEvents();
+		for (YearMonth m : folder.months())
+		{
+			long[] h = {0};
+			int[] n = {0};
+			folder.scanMonthRaw(m, (e, text) ->
+			{
+				h[0] = hash(h[0], text);
+				n[0]++;
+			});
+			String key = hash + "/" + m;
+			if (b.months.getOrDefault(key, -1) != n[0] || b.hashes.get(key) != h[0])
+			{
+				return false;
+			}
+		}
+		return b.accounts.contains(hash) && folder.health().corruptionEvents() == damage;
+	}
+
+	/** 64-bit FNV-1a over a line's characters, chained line after line. */
+	private static long hash(long seed, String line)
+	{
+		long h = seed ^ 0xcbf29ce484222325L;
+		for (int i = 0; i < line.length(); i++)
+		{
+			h = (h ^ line.charAt(i)) * 0x100000001b3L;
+		}
+		return (h ^ '\n') * 0x100000001b3L;
 	}
 
 	/** Pass 1 of a restore: the whole stream is checked (counts filled into {@code sum}). */
@@ -225,6 +267,7 @@ public final class BackupService
 							}
 							month = YearMonth.parse(o.get("m").getAsString());
 							cur.counts.put(month, 0);
+							cur.hashes.put(month, 0L);
 							continue;
 						case "profile":
 							inProfile = true;
@@ -244,6 +287,7 @@ public final class BackupService
 				else if (month != null)
 				{
 					cur.counts.merge(month, 1, Integer::sum);
+					cur.hashes.put(month, hash(cur.hashes.get(month), l));
 					lines++;
 				}
 				else
@@ -271,6 +315,7 @@ public final class BackupService
 					throw new IOException("the backup is damaged (" + key + ")");
 				}
 				sum.months.put(key, c.getValue());
+				sum.hashes.put(key, s.hashes.get(c.getKey()));
 			}
 			sum.accounts.add(s.hash);
 		}

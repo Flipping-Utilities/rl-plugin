@@ -1,16 +1,26 @@
 package com.flippingutilities.v2.storage.export;
 
+import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.v1.V1Converter;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -20,17 +30,30 @@ import net.runelite.client.util.Filepath;
 /**
  * Automatic backups taken before anything that replaces history (review M14): the upgrade of a v1 file (a copy of
  * the file 1.x just saved), a rebuild, a restore, applying deletions 1.x made. They go to
- * {@code accounts/.backups/} (a dot folder: never mistaken for an account), gzip-compressed, the last {@link #KEEP}
- * per account and kind; a backup is restorable from the Data screen like a manual one.
+ * {@code accounts/.backups/} (a dot folder: never mistaken for an account), gzip-compressed and flushed to disk; a
+ * backup is restorable from the Data screen like a manual one.
  * <p>
  * File names: {@code <hash>-<reason>-<ms>.jsonl.gz} (a {@link BackupService} stream) and
  * {@code <hash>-v1-<reason>-<ms>.json.gz} (a v1 file copy).
+ * <p>
+ * Taking a backup never deletes another one, so a full disk or a copy that can't be read costs none of the older
+ * ones. They go in {@link #prune}, which reads the ones that stay back first.
  */
 @Slf4j
 public final class RollingBackups
 {
 	public static final String DIR = ".backups";
-	public static final int KEEP = 5;
+	/** Readable backups kept per account and kind. */
+	public static final int KEEP = 2;
+	/**
+	 * Reason of the copy of 1.x's own {@code <name>.backup.json} when that file holds trades the v1 file lacks: the only
+	 * copy of those trades, so {@link #prune} never touches it.
+	 */
+	public static final String V1_BACKUP = "1x-backup";
+	private static final String V1 = "-v1-";
+	/** A temporary file older than this was left by a crash. */
+	private static final long STALE_TMP_MS = 24 * 3600_000L;
+	private static final Pattern NAME = Pattern.compile("([A-Za-z0-9_-]+)-(\\d+)\\.json(l)?\\.gz");
 
 	private RollingBackups()
 	{
@@ -44,40 +67,51 @@ public final class RollingBackups
 	/** A full backup of one account (its journal and state, plus the profile journal). Returns the file. */
 	public static Filepath journal(ProfileStore profile, String hash, String reason) throws IOException
 	{
-		String prefix = hash + "-" + reason + "-";
-		Filepath out = target(profile, prefix + profile.options().now() + ".jsonl.gz");
-		Filepath tmp = out.getParent().joinSegment(out.getFileName() + ".tmp");
-		try (OutputStream o = new GZIPOutputStream(tmp.openOutputStream(), 1 << 16))
-		{
-			BackupService.backup(profile, Collections.singletonList(hash), o);
-		}
-		tmp.moveTo(out, StandardCopyOption.REPLACE_EXISTING);
-		prune(profile, prefix);
-		return out;
+		return write(profile, hash + "-" + reason + "-" + profile.options().now() + ".jsonl.gz",
+			o -> BackupService.backup(profile, Collections.singletonList(hash), o));
 	}
 
-	/** A compressed copy of a v1 file, before 2.0 starts rewriting it. Returns the copy, or null without a file. */
+	/** A compressed copy of a v1 file as it is now. Returns the copy, or null without a file. */
 	public static Filepath v1File(ProfileStore profile, String hash, Filepath v1, String reason) throws IOException
 	{
 		if (v1 == null || !v1.exists())
 		{
 			return null;
 		}
-		String prefix = hash + "-v1-" + reason + "-";
-		Filepath out = target(profile, prefix + profile.options().now() + ".json.gz");
-		Filepath tmp = out.getParent().joinSegment(out.getFileName() + ".tmp");
-		try (InputStream in = v1.openInputStream(); OutputStream o = new GZIPOutputStream(tmp.openOutputStream(), 1 << 16))
+		return write(profile, hash + V1 + reason + "-" + profile.options().now() + ".json.gz", o ->
 		{
-			byte[] buf = new byte[1 << 16];
-			int n;
-			while ((n = in.read(buf)) > 0)
+			try (InputStream in = v1.openInputStream())
 			{
-				o.write(buf, 0, n);
+				AtomicFiles.copy(in, o);
+			}
+		});
+	}
+
+	/** An account's compressed copy of the v1 file with this SHA-256 (read back in full to tell), or null. */
+	public static Filepath v1Copy(ProfileStore profile, String hash, String sha256) throws IOException
+	{
+		for (Filepath f : list(profile, hash))
+		{
+			if (f.getFileName().startsWith(hash + V1) && sha256.equals(sha256(f)))
+			{
+				return f;
 			}
 		}
-		tmp.moveTo(out, StandardCopyOption.REPLACE_EXISTING);
-		prune(profile, prefix);
-		return out;
+		return null;
+	}
+
+	/** SHA-256 of what a backup holds (uncompressed), or null when it can't be read to its end. */
+	private static String sha256(Filepath file)
+	{
+		try (InputStream in = open(file))
+		{
+			return V1Converter.sha256(in);
+		}
+		catch (IOException e)
+		{
+			log.warn("the backup {} can't be read ({})", file.getFileName(), e.toString());
+			return null;
+		}
 	}
 
 	/** Automatic backups of an account, newest first. */
@@ -96,7 +130,7 @@ public final class RollingBackups
 			{
 				Filepath f = it.next();
 				String name = f.getFileName();
-				if (f.isFile() && name.startsWith(hash + "-") && !name.endsWith(".tmp"))
+				if (f.isFile() && name.startsWith(hash + "-") && !name.endsWith(AtomicFiles.TMP_SUFFIX))
 				{
 					out.add(f);
 				}
@@ -120,47 +154,142 @@ public final class RollingBackups
 		return b1 == 0x1f && b2 == 0x8b ? new GZIPInputStream(in, 1 << 16) : in;
 	}
 
-	private static Filepath target(ProfileStore profile, String name) throws IOException
+	/**
+	 * Keeps the newest {@link #KEEP} readable backups per account and kind and deletes the older ones. The ones that
+	 * stay are read back in full first; one that can't be read doesn't count, so an older good one stays instead. Files
+	 * are read only when there is something to delete. Any thread, in the client that writes the profile.
+	 *
+	 * @param mayDelete asked before each deletion (this client may have stopped writing the profile meanwhile)
+	 * @return backups deleted
+	 */
+	public static int prune(ProfileStore profile, BooleanSupplier mayDelete) throws IOException
 	{
-		Filepath d = dir(profile);
-		d.createDirectories();
-		return d.joinSegment(name);
+		if (!dir(profile).exists())
+		{
+			return 0;
+		}
+		int deleted = 0;
+		for (List<Filepath> same : byKind(profile, mayDelete).values())
+		{
+			if (same.size() <= KEEP)
+			{
+				continue;
+			}
+			same.sort((a, b) -> Long.compare(stamp(b.getFileName()), stamp(a.getFileName())));
+			int good = 0;
+			for (Filepath f : same)
+			{
+				if (good < KEEP)
+				{
+					good += readable(f) ? 1 : 0;
+				}
+				else if (mayDelete.getAsBoolean())
+				{
+					f.deleteIfExists();
+					deleted++;
+				}
+			}
+		}
+		return deleted;
 	}
 
-	/** Keeps the newest {@link #KEEP} files starting with {@code prefix}. */
-	private static void prune(ProfileStore profile, String prefix) throws IOException
+	/** The backups that may be pruned, by {@code <hash>-<reason>}; temporary files a crash left are removed. */
+	private static Map<String, List<Filepath>> byKind(ProfileStore profile, BooleanSupplier mayDelete) throws IOException
 	{
-		List<Filepath> same = new ArrayList<>();
+		Map<String, List<Filepath>> kinds = new TreeMap<>();
+		long now = System.currentTimeMillis();
 		try (Stream<Filepath> s = Dirs.listing(dir(profile)))
 		{
 			Iterator<Filepath> it = s.iterator();
 			while (it.hasNext())
 			{
 				Filepath f = it.next();
-				String rest = f.getFileName().startsWith(prefix) ? f.getFileName().substring(prefix.length()) : null;
-				// the reason must match exactly: "<ms>.<ext>" follows the prefix
-				if (f.isFile() && rest != null && rest.matches("\\d+\\.json(l)?\\.gz"))
+				if (!f.isFile())
 				{
-					same.add(f);
+					continue;
+				}
+				String name = f.getFileName();
+				Matcher m = NAME.matcher(name);
+				if (m.matches())
+				{
+					if (!m.group(1).endsWith(V1 + V1_BACKUP))
+					{
+						kinds.computeIfAbsent(m.group(1), k -> new ArrayList<>()).add(f);
+					}
+				}
+				else if (name.endsWith(AtomicFiles.TMP_SUFFIX)
+					&& now - f.getLastModifiedTime().toMillis() > STALE_TMP_MS && mayDelete.getAsBoolean())
+				{
+					f.deleteIfExists();
 				}
 			}
 		}
-		same.sort((a, b) -> Long.compare(stamp(b.getFileName()), stamp(a.getFileName())));
-		for (int i = KEEP; i < same.size(); i++)
+		return kinds;
+	}
+
+	/** True when a backup reads back to its end: a journal's stream checked line by line, a v1 copy's gzip checksum. */
+	private static boolean readable(Filepath f)
+	{
+		if (!f.getFileName().endsWith(".jsonl.gz"))
 		{
-			try
+			return sha256(f) != null;
+		}
+		try
+		{
+			BackupService.inspect(() -> open(f));
+			return true;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("the backup {} can't be read ({})", f.getFileName(), e.toString());
+			return false;
+		}
+	}
+
+	private interface Body
+	{
+		void write(OutputStream out) throws IOException;
+	}
+
+	/**
+	 * Written under a temporary name and flushed to disk before it takes its own: a backup that lets an original go must
+	 * survive a power cut.
+	 */
+	private static Filepath write(ProfileStore profile, String name, Body body) throws IOException
+	{
+		Filepath d = dir(profile);
+		d.createDirectories();
+		Filepath out = d.joinSegment(name);
+		Filepath tmp = d.joinSegment(name + AtomicFiles.TMP_SUFFIX);
+		boolean done = false;
+		try
+		{
+			try (FileChannel ch = tmp.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+				StandardOpenOption.TRUNCATE_EXISTING);
+				GZIPOutputStream o = new GZIPOutputStream(Channels.newOutputStream(ch), 1 << 16))
 			{
-				same.get(i).delete();
+				body.write(o);
+				o.finish();
+				if (profile.options().isFsync())
+				{
+					ch.force(true);
+				}
 			}
-			catch (IOException e)
+			tmp.moveTo(out, StandardCopyOption.REPLACE_EXISTING);
+			done = true;
+			return out;
+		}
+		finally
+		{
+			if (!done)
 			{
-				log.debug("couldn't remove the old backup {}", same.get(i), e);
+				tmp.deleteIfExists();
 			}
 		}
 	}
 
 	/** The time stamp in a backup name ({@code …-<ms>.json[l].gz}), 0 if none. */
-	static long stamp(String name)
+	public static long stamp(String name)
 	{
 		int dot = name.indexOf('.');
 		int dash = name.lastIndexOf('-', dot < 0 ? name.length() : dot);
