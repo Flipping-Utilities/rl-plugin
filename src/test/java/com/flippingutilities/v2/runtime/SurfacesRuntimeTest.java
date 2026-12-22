@@ -233,6 +233,95 @@ public class SurfacesRuntimeTest extends MultiClientFixture
 		assertTrue(src.searchMine(scope, "item 41", 10).stream().anyMatch(h -> h.getItemId() == 4151));
 	}
 
+	/** A live provider publishing one fixed snapshot. */
+	private static com.flippingutilities.v2.live.LiveSnapshotProvider liveOf(java.util.concurrent.atomic.AtomicReference<
+		com.flippingutilities.v2.live.LiveSnapshot> snap)
+	{
+		return new com.flippingutilities.v2.live.LiveSnapshotProvider()
+		{
+			@Override
+			public com.flippingutilities.v2.live.LiveSnapshot current()
+			{
+				return snap.get();
+			}
+
+			@Override
+			public void addListener(Listener listener)
+			{
+			}
+
+			@Override
+			public void removeListener(Listener listener)
+			{
+			}
+		};
+	}
+
+	private static com.flippingutilities.v2.live.LiveSnapshot loggedIn(String hash, long sessionStart)
+	{
+		com.flippingutilities.v2.live.LiveSnapshot e = com.flippingutilities.v2.live.LiveSnapshot.EMPTY;
+		return new com.flippingutilities.v2.live.LiveSnapshot(1, sessionStart, hash, Collections.emptyMap(), e.getSlots(),
+			new com.flippingutilities.v2.live.SessionTotals(sessionStart, 0, 0, 0, 0), Collections.emptyMap(),
+			Collections.emptyMap(), Collections.emptyList());
+	}
+
+	@Test
+	public void theSessionPeriodIsTheLiveSessionWhereverItIsCovered() throws Exception
+	{
+		String main = seed(351, 5, "9351");
+		String alt = seed(352, 5, "9352");
+		Client c = client();
+		awaitUpgraded(c, main);
+		awaitUpgraded(c, alt);
+		long t = now.get();
+		java.util.Map<String, Long> saved = new java.util.HashMap<>();
+		saved.put("9352", t - 21L * 86_400_000L); // the alt last played three weeks ago
+		java.util.concurrent.atomic.AtomicReference<com.flippingutilities.v2.live.LiveSnapshot> live =
+			new java.util.concurrent.atomic.AtomicReference<>(loggedIn("9351", t - 4 * 3_600_000L));
+		LedgerSidebarSource src = new LedgerSidebarSource(() -> c.rt, new LedgerSidebarSource.Host()
+		{
+			@Override
+			public Long hiddenBefore(String accountId)
+			{
+				return null;
+			}
+
+			@Override
+			public java.time.ZoneId zone()
+			{
+				return java.time.ZoneOffset.UTC;
+			}
+
+			@Override
+			public boolean whatsNewSeen()
+			{
+				return true;
+			}
+
+			@Override
+			public Long sessionStartMs(String accountId)
+			{
+				return saved.get(accountId);
+			}
+		}, liveOf(live), new AccountDirectory(() -> c.rt), id -> "Item " + id);
+		com.flippingutilities.v2.ui.model.AccountScope all = com.flippingutilities.v2.ui.model.AccountScope.ALL;
+
+		assertEquals("All: the logged-in account's live session, as the HUD shows it, not the alt's old one",
+			t - 4 * 3_600_000L, src.sessionStartMs(all));
+		assertEquals(t - 4 * 3_600_000L, src.sessionStartMs(com.flippingutilities.v2.ui.model.AccountScope.of("9351")));
+		assertEquals("one other account: its saved session", t - 21L * 86_400_000L,
+			src.sessionStartMs(com.flippingutilities.v2.ui.model.AccountScope.of("9352")));
+
+		// a reset moves the live start: All follows it
+		live.set(loggedIn("9351", t - 60_000L));
+		assertEquals(t - 60_000L, src.sessionStartMs(all));
+
+		// nobody logged in: the last session played
+		live.set(com.flippingutilities.v2.live.LiveSnapshot.EMPTY);
+		saved.put("9351", t - 2 * 3_600_000L);
+		assertEquals(t - 2 * 3_600_000L, src.sessionStartMs(all));
+	}
+
 	@Test
 	public void recentTradesAreTheLatestVersionOfEach() throws Exception
 	{

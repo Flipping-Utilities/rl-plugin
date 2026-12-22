@@ -274,10 +274,21 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return directory.accounts();
 	}
 
+	/**
+	 * The "Session" period's start. The logged-in account's live session (the GE tracker's, the one the HUD shows)
+	 * whenever the scope covers it, All included: a reset there moves it, and another account's old saved session
+	 * doesn't stretch it. Otherwise one account's saved session start; for All with nobody logged in, the latest
+	 * saved start (the last session played).
+	 */
 	@Override
 	public long sessionStartMs(AccountScope scope)
 	{
-		long start = Long.MAX_VALUE;
+		LiveSnapshot snap = live.current();
+		if (snap.getAccountId() != null && scope.covers(snap.getAccountId()) && snap.getSession().getStartMs() > 0)
+		{
+			return snap.getSession().getStartMs();
+		}
+		long start = 0;
 		List<String> ids = scope.isAll() ? directory.accounts().stream().map(AccountRef::getId).collect(Collectors.toList())
 			: Collections.singletonList(scope.getAccountId());
 		for (String id : ids)
@@ -285,17 +296,12 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			Long s = host.sessionStartMs(id);
 			if (s != null && s > 0)
 			{
-				start = Math.min(start, s);
+				start = Math.max(start, s);
 			}
 		}
-		if (start != Long.MAX_VALUE)
+		if (start > 0)
 		{
 			return start;
-		}
-		LiveSnapshot snap = live.current();
-		if (snap.getAccountId() != null && scope.covers(snap.getAccountId()) && snap.getSession().getStartMs() > 0)
-		{
-			return snap.getSession().getStartMs();
 		}
 		V2Runtime r = ready();
 		long ledger = r == null ? 0 : r.snapshot().getSessionStart();

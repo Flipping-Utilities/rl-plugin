@@ -183,6 +183,7 @@ final class SidebarV2
 		}
 		worker.execute(() ->
 		{
+			// null: the 1.x files couldn't be listed or read; tried again at the next start
 			if (state.seedStars(V1Favourites.read(r.profile().gameRoot())))
 			{
 				log.info("{} 1.x favourites are stars now", state.getStarred().size());
@@ -338,8 +339,23 @@ final class SidebarV2
 			{
 				return null;
 			}
-			return () -> onClientThread(() -> v2.restoreSession(before));
+			return sessionUndo(() -> onClientThread(() -> v2.restoreSession(before)));
 		}
+	}
+
+	/**
+	 * The undo of a session reset: {@code restore} answers whether the previous session was put back. After a logout or
+	 * another account's login there is nothing to put it back on: it fails, so the toast never says "Undone".
+	 */
+	static Runnable sessionUndo(java.util.function.Supplier<Boolean> restore)
+	{
+		return () ->
+		{
+			if (!Boolean.TRUE.equals(restore.get()))
+			{
+				throw new IllegalStateException("Log in on that account to undo");
+			}
+		};
 	}
 
 	/** Runs {@code work} on the client thread and waits for it (sidebar worker only; never the EDT). */

@@ -50,8 +50,10 @@ Two implementations exist:
 A source left at its `NONE` default hides its About entry (`available()`).
 
 **Sessions.** The sidebar and the in-game HUD show one session: the logged-in account's comes from the live snapshot
-(the GE tracker's `session.json` start, `SessionTotals.startMs`); another account's from its saved `session.json`.
-Only the logged-in account's session can be reset (another account's file is written by the client playing it).
+(the GE tracker's `session.json` start, `SessionTotals.startMs`), and it is also the "Session" period of All while
+someone is logged in. Another account alone uses its saved `session.json` start; All with nobody logged in uses the
+latest saved start (the last session played). Only the logged-in account's session can be reset (another account's
+file is written by the client playing it); its undo fails with "Log in on that account to undo" after a logout.
 
 ### Data the sources share (WP3)
 
