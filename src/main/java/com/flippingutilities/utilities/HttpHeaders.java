@@ -29,7 +29,7 @@ public final class HttpHeaders
         return ua;
     }
 
-    static String userAgent(String version)
+    public static String userAgent(String version)
     {
         return "FlippingUtilities/" + version + " (+" + CONTACT + ")";
     }

@@ -231,7 +231,7 @@ public final class FakeSyncServer
 					String ac = accountOf(r);
 					if (ac != null && owners.containsKey(ac) && !user.equals(owners.get(ac)))
 					{
-						results[i] = SyncResult.rejected(r.kind(), "?", "ACCOUNT_OWNED_BY_OTHER_USER", null);
+						results[i] = SyncResult.rejected(r.kind(), SyncWire.idOf(r), "ACCOUNT_OWNED_BY_OTHER_USER", null);
 					}
 					else
 					{
@@ -249,7 +249,7 @@ public final class FakeSyncServer
 		{
 			if (results[i] == null)
 			{
-				results[i] = SyncResult.rejected(recs.get(i).kind(), "?", "INVALID unsupported", null);
+				results[i] = SyncResult.rejected(recs.get(i).kind(), SyncWire.idOf(recs.get(i)), "INVALID unsupported", null);
 			}
 		}
 		for (Lease x : d.leases.values())
@@ -259,7 +259,7 @@ public final class FakeSyncServer
 				x.expiresAt = Math.max(x.expiresAt, clock.getAsLong() + TTL_MS);
 			}
 		}
-		return SyncWire.PushResponse.builder().results(Arrays.asList(results)).sideVoids(sideVoids).cursor(d.rev).build();
+		return SyncWire.PushResponse.builder().results(Arrays.asList(results)).build();
 	}
 
 	private static String accountOf(LedgerRecord r)
@@ -386,7 +386,7 @@ public final class FakeSyncServer
 			return applyTransaction(d, device, since, (TransactionRecord) r, sideVoids);
 		}
 		store(d, r.kind() + ":" + RecordCodec.encode(r), r, pushing);
-		return SyncResult.ok(r.kind(), "?", d.rev);
+		return SyncResult.ok(r.kind(), SyncWire.idOf(r), d.rev);
 	}
 
 	private SyncResult applyTransaction(UserData d, String device, long since, TransactionRecord x, List<String> sideVoids)

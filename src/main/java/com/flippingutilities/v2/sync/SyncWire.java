@@ -1,6 +1,9 @@
 package com.flippingutilities.v2.sync;
 
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.RecordCodec;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import java.util.Collections;
 import java.util.List;
 import lombok.Builder;
@@ -9,7 +12,19 @@ import lombok.Value;
 /** Wire values of the site's sync v2 API ({@code /api/sync/v2}, the site's docs/player-sync.md). */
 public final class SyncWire
 {
+	/** The protocol this plugin speaks. */
 	public static final int PROTOCOL = 2;
+	/** The protocols this plugin can speak, oldest first: sent as {@code X-FU-Protocol} on every request. */
+	public static final List<Integer> PROTOCOLS = Collections.singletonList(PROTOCOL);
+	/** Request headers: the plugin version and the protocols it speaks (a site that doesn't know them ignores them). */
+	public static final String CLIENT_HEADER = "X-FU-Client";
+	public static final String PROTOCOL_HEADER = "X-FU-Protocol";
+	/**
+	 * The site's {@code minClient} is honoured from this plugin version on. Builds before 2.0 carry sync v2 behind a
+	 * hidden setting (testers) and predate the version numbers {@code minClient} is written in: the site's current
+	 * {@code "2.0.0"} would lock every one of them out. A site that must refuse them answers 426 instead.
+	 */
+	static final int ENFORCE_MIN_CLIENT_FROM_MAJOR = 2;
 
 	private SyncWire()
 	{
@@ -21,6 +36,12 @@ public final class SyncWire
 	public static class Hello
 	{
 		int protocol;
+		/**
+		 * Every protocol the site speaks, when it says (a later site may keep older ones for older plugins). Empty: only
+		 * {@link #protocol}.
+		 */
+		@Builder.Default
+		List<Integer> protocols = Collections.emptyList();
 		int schema;
 		int taxVersion;
 		String minClient;
@@ -30,6 +51,23 @@ public final class SyncWire
 		long leaseRenewMs;
 		Long cursor;
 		boolean resync;
+
+		/** Whether this plugin can talk to the site: one of the site's protocols is one this plugin speaks. */
+		public boolean speaks(List<Integer> ours)
+		{
+			if (protocols != null && !protocols.isEmpty())
+			{
+				for (Integer p : protocols)
+				{
+					if (p != null && ours.contains(p))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			return ours.contains(protocol);
+		}
 	}
 
 	/** {@code POST lease}. */
@@ -45,16 +83,17 @@ public final class SyncWire
 		boolean heldByOther;
 	}
 
+	/**
+	 * {@code POST push}: one result per pushed record, in the order sent. The site also answers {@code sideVoids} (they
+	 * come back with the next pull) and its rev after the push (not a pull cursor: other devices' records may sit below
+	 * it); the client uses neither.
+	 */
 	@Value
 	@Builder
 	public static class PushResponse
 	{
 		@Builder.Default
 		List<SyncResult> results = Collections.emptyList();
-		/** Transactions the server voided as a side effect (displaced, cascades); they come back on the next pull. */
-		@Builder.Default
-		List<String> sideVoids = Collections.emptyList();
-		long cursor;
 	}
 
 	/**
@@ -84,5 +123,98 @@ public final class SyncWire
 		List<Remote> records = Collections.emptyList();
 		long cursor;
 		boolean hasMore;
+		/** Records of the page this plugin version couldn't read (a newer plugin's format): not in {@link #records}. */
+		int unreadable;
+	}
+
+	/**
+	 * The id the site answers a pushed record under (its {@code recordId}): {@code t:s} for a fill, the key of a
+	 * suggestion, {@code i} for every other kind. Null when the record has none.
+	 */
+	public static String idOf(LedgerRecord record)
+	{
+		JsonObject json = RecordCodec.toJson(record);
+		switch (record.kind())
+		{
+			case "f":
+				return str(json, "t") + ":" + raw(json, "s");
+			case "sug":
+				return str(json, "key");
+			default:
+				return str(json, "i");
+		}
+	}
+
+	private static String str(JsonObject o, String key)
+	{
+		JsonElement e = o.get(key);
+		return e == null || e.isJsonNull() ? null : e.getAsString();
+	}
+
+	private static String raw(JsonObject o, String key)
+	{
+		JsonElement e = o.get(key);
+		return e == null || e.isJsonNull() ? "undefined" : e.getAsString();
+	}
+
+	/**
+	 * Whether plugin {@code client} is older than the site's {@code minClient}, comparing major.minor.patch (a
+	 * pre-release suffix such as {@code -beta.3} is ignored: a beta of the minimum release may talk to the site). False
+	 * when either is missing or unreadable (a dev build) or the plugin predates {@link #ENFORCE_MIN_CLIENT_FROM_MAJOR}.
+	 */
+	public static boolean tooOld(String client, String minClient)
+	{
+		int[] c = version(client), m = version(minClient);
+		if (c == null || m == null || c[0] < ENFORCE_MIN_CLIENT_FROM_MAJOR)
+		{
+			return false;
+		}
+		for (int i = 0; i < 3; i++)
+		{
+			if (c[i] != m[i])
+			{
+				return c[i] < m[i];
+			}
+		}
+		return false;
+	}
+
+	/** major.minor.patch of a version string, missing parts 0; null when it doesn't start with a number. */
+	static int[] version(String v)
+	{
+		if (v == null)
+		{
+			return null;
+		}
+		String core = v.trim();
+		int cut = core.length();
+		for (int i = 0; i < core.length(); i++)
+		{
+			char ch = core.charAt(i);
+			if (ch == '-' || ch == '+' || ch == ' ')
+			{
+				cut = i;
+				break;
+			}
+		}
+		core = core.substring(0, cut);
+		if (core.isEmpty() || !Character.isDigit(core.charAt(0)))
+		{
+			return null;
+		}
+		String[] parts = core.split("\\.");
+		int[] out = new int[3];
+		try
+		{
+			for (int i = 0; i < Math.min(3, parts.length); i++)
+			{
+				out[i] = parts[i].isEmpty() ? 0 : Integer.parseInt(parts[i]);
+			}
+		}
+		catch (NumberFormatException e)
+		{
+			return null;
+		}
+		return out;
 	}
 }
