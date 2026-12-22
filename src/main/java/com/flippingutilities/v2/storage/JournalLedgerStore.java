@@ -118,6 +118,12 @@ public final class JournalLedgerStore implements LedgerStore
 	}
 
 	@Override
+	public long countLines(String account, int itemId) throws IOException
+	{
+		return profile.account(account).countLines(itemId);
+	}
+
+	@Override
 	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
 	{
 		profile.account(account).loadMonths(from, to, live(account, sink));

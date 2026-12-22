@@ -547,6 +547,18 @@ public final class AccountStore implements AutoCloseable
 		reader.loadItemsMonth(m, itemIds, sink);
 	}
 
+	/** Lines concerning the item in the closed months, from the index alone. */
+	public long countLines(int itemId)
+	{
+		long n = 0;
+		for (MonthIndex m : caches.index().all())
+		{
+			MonthIndex.ItemEntry e = m.item(itemId);
+			n += e == null ? 0 : e.lines();
+		}
+		return n;
+	}
+
 	/** Builds the in-memory item index of the month's plain lines now (the next item reads of it are short). */
 	public void indexMonth(YearMonth m) throws IOException
 	{

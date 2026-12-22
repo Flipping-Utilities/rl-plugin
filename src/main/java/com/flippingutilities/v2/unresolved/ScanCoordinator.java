@@ -171,7 +171,8 @@ final class ScanCoordinator
 		LedgerSnapshot snap = run == null ? engine.snapshot() : afterPending();
 		Map<String, Set<Integer>> items = allItems(snap);
 		PassCache.Lookups lookups = run == null ? null : new PassCache.Lookups();
-		Detectors d = detectors(snap, lookups, run == null ? opt.getClock().getAsLong() : run.now);
+		ItemLoads source = new ItemLoads(engine, loads, loadMicros);
+		Detectors d = detectors(snap, lookups, run == null ? opt.getClock().getAsLong() : run.now, source);
 		phase1.clear();
 		reads.clear();
 		interner.clear();
@@ -185,11 +186,26 @@ final class ScanCoordinator
 		for (Map.Entry<String, Set<Integer>> e : items.entrySet())
 		{
 			String account = e.getKey();
+			Map<Integer, PassCache.Entry> valid = new HashMap<>();
+			List<Integer> toScan = new ArrayList<>();
+			for (int item : e.getValue())
+			{
+				PassCache.Entry kept = run == null ? null : run.valid(account, item, snap);
+				if (kept != null)
+				{
+					valid.put(item, kept);
+				}
+				else
+				{
+					toScan.add(item);
+				}
+			}
+			int scanned = 0;
 			for (int item : e.getValue())
 			{
 				AccountItem ai = AccountItem.of(account, item);
 				List<Suggestion> found = null;
-				PassCache.Entry kept = run == null ? null : run.valid(account, item, snap);
+				PassCache.Entry kept = valid.remove(item);
 				if (kept != null)
 				{
 					found = kept.rows;
@@ -202,6 +218,7 @@ final class ScanCoordinator
 					{
 						lookups.clear();
 					}
+					source.coming(account, toScan.subList(scanned++, toScan.size()));
 					long errors = scanErrors.get();
 					lastScanned.set(item);
 					List<Suggestion> raw = scan(d, snap, account, item);
@@ -834,6 +851,11 @@ final class ScanCoordinator
 	/** Detectors over {@code snap}; with {@code lookups}, the names and prices they read are recorded there (pass cache). */
 	private Detectors detectors(LedgerSnapshot snap, PassCache.Lookups lookups, long now)
 	{
+		return detectors(snap, lookups, now, new ItemLoads(engine, loads, loadMicros));
+	}
+
+	private Detectors detectors(LedgerSnapshot snap, PassCache.Lookups lookups, long now, ItemLoads src)
+	{
 		IntFunction<String> names = opt.getItemNames();
 		Function<String, String> accountNames = opt.getAccountNames();
 		PriceSource split = splitPrices();
@@ -855,15 +877,6 @@ final class ScanCoordinator
 				return p0.unitValue(i, at);
 			};
 		}
-		Map<AccountItem, ItemFacts> cache = new LinkedHashMap<AccountItem, ItemFacts>(64, 0.75f, true)
-		{
-			@Override
-			protected boolean removeEldestEntry(Map.Entry<AccountItem, ItemFacts> e)
-			{
-				return size() > 96;
-			}
-		};
-		Detectors.ItemSource src = (account, item) -> cache.computeIfAbsent(AccountItem.of(account, item), k -> load(account, item));
 		return new Detectors(snap, now, opt.getRecipes(), src, names, accountNames, opt.getPrices(), split, opt.getLimits(), opt.getZone(),
 			legacyUntil);
 	}
@@ -872,20 +885,6 @@ final class ScanCoordinator
 	private PriceSource splitPrices()
 	{
 		return PriceBuckets.of(opt.getPrices());
-	}
-
-	private ItemFacts load(String account, int item)
-	{
-		long t0 = System.nanoTime();
-		try
-		{
-			return new ItemFacts(item, engine.itemHistory(account, item).join());
-		}
-		finally
-		{
-			loads.increment();
-			loadMicros.add((System.nanoTime() - t0) / 1000);
-		}
 	}
 
 	private static Map<String, Set<Integer>> allItems(LedgerSnapshot snap)

@@ -156,7 +156,7 @@ The apply of the same decision takes the same time, plus the journal write. W1's
 - Read `LedgerSnapshot` (volatile, O(1)) and listen with `addListener`; listeners run on the ledger thread.
 - `preview(account, choice, items…)` then `apply(...)`. Pass the items the choice concerns: without them, a choice whose refs are no longer in the hot ledger is treated as account-wide, which is slow but correct.
 - `totals(from, to, accounts)` for periods; `totals(spans, accounts)` for a period and its chart bars (one read for all).
-- `itemHistory(account, item)` for the item view.
+- `itemHistory(account, item)` for the item view. `itemHistories(account, items)` gives the same for several items at once, for whoever goes through an account; it blocks its caller, so never on the client thread or Swing's.
 - Suggestions come from `snapshot().getSuggestions()`. Accepting one is `apply` of its `guess` (with `id`, `madeAt` and `origin` set).
 
 **W7 (sync).**

@@ -84,6 +84,15 @@ public interface LedgerStore
 		});
 	}
 
+	/**
+	 * How many lines concern the item, as far as the store knows without reading (0 when it doesn't): to decide what fits in
+	 * memory together.
+	 */
+	default long countLines(String account, int itemId) throws IOException
+	{
+		return 0;
+	}
+
 	/** Every line of the arrival months {@code [from, to]} (inclusive), in position order. */
 	void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException;
 
