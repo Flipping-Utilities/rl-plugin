@@ -4799,7 +4799,7 @@ public final class LedgerEngine implements AutoCloseable
 			lots = new ArrayList<>();
 		}
 
-		/** A compact book's lots, read lazily (Ledger.StubLots). */
+		/** A compact book's lots, read lazily (StubLots). */
 		OpenAgg(List<Ledger.OpenUnits> lots)
 		{
 			this.lots = lots;
@@ -4907,14 +4907,14 @@ public final class LedgerEngine implements AutoCloseable
 	private void addOpenLots(Map<String, Map<Integer, OpenAgg>> m, Set<Integer> items)
 	{
 		List<Ledger.OpenUnits> open = new ArrayList<>();
-		List<Ledger.StubLots> compact = new ArrayList<>();
+		List<StubLots> compact = new ArrayList<>();
 		hot.openLotsForSnapshot(items, open, compact);
 		open.sort(LOT_ORDER);
 		for (Ledger.OpenUnits u : open)
 		{
 			addLot(m, u);
 		}
-		for (Ledger.StubLots lots : compact)
+		for (StubLots lots : compact)
 		{
 			if (lots.isEmpty())
 			{
@@ -5029,11 +5029,11 @@ public final class LedgerEngine implements AutoCloseable
 
 	/**
 	 * Lot {@code i} of a list the engine reads once per publish: a compact book's entry is made without being kept, so
-	 * only what readers ask for stays cached (Ledger.StubLots). Lists are random access (array lists or stub lots).
+	 * only what readers ask for stays cached (StubLots). Lists are random access (array lists or stub lots).
 	 */
 	private static Ledger.OpenUnits lot(List<Ledger.OpenUnits> lots, int i)
 	{
-		return lots instanceof Ledger.StubLots ? ((Ledger.StubLots) lots).make(i) : lots.get(i);
+		return lots instanceof StubLots ? ((StubLots) lots).make(i) : lots.get(i);
 	}
 
 	private LedgerSnapshot publish()
