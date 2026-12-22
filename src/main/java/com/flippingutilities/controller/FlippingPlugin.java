@@ -217,6 +217,8 @@ public class FlippingPlugin extends Plugin {
      * its wiki price fetch) doesn't run again on every loading screen. Client thread.
      */
     private boolean ironmanLoggedIn;
+    /** The account logged in on a seasonal world, where nothing is tracked. Client thread. */
+    private boolean onSeasonalWorld;
     /**
      * Bumped whenever the session ends (shutDown) or starts: work finishing on another thread (a history read, a
      * reload) drops its result when the session it started in is over.
@@ -653,6 +655,9 @@ public class FlippingPlugin extends Plugin {
                 handleLogout();
             }
         }
+        if (event.getGameState() == GameState.LOGIN_SCREEN && v2 != null) {
+            v2.onLoginScreen();
+        }
     }
 
     /**
@@ -665,6 +670,12 @@ public class FlippingPlugin extends Plugin {
     public void onWorldChanged(WorldChanged event) {
         if (currentlyLoggedInAccount == null) {
             //not logged in yet, handleLogin picks the history and market of the world logged into
+            return;
+        }
+        if (client.getWorldType().contains(WorldType.SEASONAL) != onSeasonalWorld) {
+            //a seasonal world has its own ge under the same account: the login handling runs again there (nothing is
+            //tracked on it) and back
+            Safely.run("logging out before a seasonal world hop", this::handleLogout);
             return;
         }
         if (isOnHardcoreWorld() != hardcoreDataLoaded) {
@@ -855,6 +866,7 @@ public class FlippingPlugin extends Plugin {
         recordAccountId(displayName, accountId);
         v2.onLogin(accountId, displayName);
 
+        onSeasonalWorld = client.getWorldType().contains(WorldType.SEASONAL);
         loginTickCount = client.getTickCount();
         currentlyLoggedInAccount = displayName;
 
@@ -1022,7 +1034,7 @@ public class FlippingPlugin extends Plugin {
 
     /** The logged-in account's GE tracker (slots, session), or null. Client thread. */
     public com.flippingutilities.v2.live.GeOfferTracker geTracker() {
-        return v2 == null ? null : v2.tracker();
+        return v2 == null ? null : v2.recorder().tracker();
     }
 
     public List<FlippingItem> getItemsForCurrentView() {

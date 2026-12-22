@@ -2357,6 +2357,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.v1.setOverlay(d -> host.v1Fields(a.v1Name, d));
 		a.preAccount = pre;
+		a.openTrades = () -> engine.openTrades(hash);
 		return a;
 	}
 
@@ -5034,18 +5035,69 @@ public final class V2Runtime implements AutoCloseable
 		return out;
 	}
 
+	/** The account's latest finished trades with fills (complete, or cancelled after a fill), newest first. Any thread. */
+	public CompletableFuture<List<TradeRecord>> latestTrades(String hash, int limit)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = hash == null ? null : accounts.get(hash);
+			Map<String, TradeRecord> latest = new HashMap<>();
+			List<java.time.YearMonth> months = a == null ? Collections.emptyList() : new ArrayList<>(a.store.months());
+			for (int i = months.size() - 1; i >= 0; i--)
+			{
+				// a trade's last line decides, and that is in its newest month
+				Map<String, TradeRecord> month = new HashMap<>();
+				a.store.scanMonth(months.get(i), e ->
+				{
+					if (e.getRecord() instanceof TradeRecord)
+					{
+						month.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+					}
+				});
+				month.forEach(latest::putIfAbsent);
+				if (latest.values().stream().filter(V2Runtime::finished).count() >= limit)
+				{
+					break;
+				}
+			}
+			return latest.values().stream().filter(V2Runtime::finished)
+				.sorted(java.util.Comparator.comparingLong(TradeRecord::getUpdatedAt).reversed()).limit(limit)
+				.collect(java.util.stream.Collectors.toList());
+		});
+	}
+
+	private static boolean finished(TradeRecord t)
+	{
+		return !t.isDeleted() && t.getFilledQty() > 0 && t.getState() != TradeState.ACTIVE;
+	}
+
+	/** A finished trade the plugin didn't see. */
+	@lombok.Value
+	public static class Imported
+	{
+		/** Its updated time is when it finished, its created time the earliest that can have been (0: not known). */
+		TradeRecord trade;
+		/** The trade 2.0 recorded a part of and closed without seeing its end, completed by this one; null: a new trade. */
+		String completes;
+	}
+
+	/** {@link #importGeHistory} of new trades. */
+	CompletableFuture<Integer> importTrades(String hash, List<TradeRecord> trades)
+	{
+		return importGeHistory(hash, trades.stream().map(t -> new Imported(t, null)).collect(java.util.stream.Collectors.toList()));
+	}
+
 	/**
-	 * Writes finished trades the plugin didn't see (the GE history tab's "add untracked trades") into an account
-	 * open here: each one as a completed trade (source {@value #SOURCE_IMPORT}) with one offline fill at its time,
-	 * journaled on the ledger thread and matched like any trade. A trade whose id the account's recent journal has
-	 * already is skipped, so sending the same selection twice adds it once (the caller dedupes by content with
-	 * {@link com.flippingutilities.v2.data.GeHistoryDedup} against {@link #recentTrades}).
+	 * Writes finished trades the plugin didn't see (the GE history tab's "add untracked trades") into an account open
+	 * here: each as a completed trade (source {@value #SOURCE_IMPORT}) with one offline fill, journaled on the ledger
+	 * thread and matched like any trade. A trade whose id the journal has already is skipped, so a repeated call writes
+	 * nothing twice (the caller drops what is tracked already: {@link com.flippingutilities.v2.data.GeHistoryDedup}).
 	 *
 	 * @return the number of trades written
 	 */
-	public CompletableFuture<Integer> importTrades(String hash, List<TradeRecord> trades)
+	public CompletableFuture<Integer> importGeHistory(String hash, List<Imported> trades)
 	{
-		List<TradeRecord> copy = new ArrayList<>(trades);
+		List<Imported> copy = new ArrayList<>(trades);
 		return engine.submit(() ->
 		{
 			AccountRuntime a = hash == null ? null : accounts.get(hash);
@@ -5058,30 +5110,17 @@ public final class V2Runtime implements AutoCloseable
 				throw new IllegalStateException("This account is being rebuilt; try again in a moment");
 			}
 			acquirePrimary();
-			long now = options.now();
-			Set<String> have = new HashSet<>();
-			for (TradeRecord t : recentTradesNow(hash, now - 62L * 86_400_000L))
-			{
-				have.add(t.getId());
-			}
 			List<LedgerRecord> records = new ArrayList<>();
 			int n = 0;
-			for (TradeRecord t : copy)
+			Set<String> written = new HashSet<>();
+			for (Imported i : copy)
 			{
-				if (t == null || t.getId() == null || !Refs.isValidId(t.getId()) || t.getItemId() <= 0
-					|| t.getFilledQty() <= 0 || !have.add(t.getId()))
+				TradeRecord t = i.getTrade();
+				if (t != null && t.getId() != null && Refs.isValidId(t.getId()) && t.getItemId() > 0 && t.getFilledQty() > 0
+					&& written.add(t.getId()) && importOne(a, t, i.getCompletes(), records))
 				{
-					continue;
+					n++;
 				}
-				long at = t.getUpdatedAt() > 0 ? t.getUpdatedAt() : now;
-				TradeRecord r = t.toBuilder().account(hash).state(TradeState.COMPLETE)
-					.totalQty(Math.max(t.getTotalQty(), t.getFilledQty()))
-					.createdAt(t.getCreatedAt() > 0 ? t.getCreatedAt() : at).updatedAt(at).source(SOURCE_IMPORT).build();
-				records.add(r);
-				records.add(com.flippingutilities.v2.model.FillRecord.builder().tradeId(r.getId()).seq(0).account(hash)
-					.itemId(r.getItemId()).buy(r.isBuy()).qty(r.getFilledQty()).spent(r.getSpent()).atMin(at).atMax(at)
-					.quality(Quality.OFFLINE).build());
-				n++;
 			}
 			if (!records.isEmpty())
 			{
@@ -5091,6 +5130,65 @@ public final class V2Runtime implements AutoCloseable
 			return n;
 		});
 	}
+
+	/** The lines of one imported trade. False when the journal has it already. */
+	private boolean importOne(AccountRuntime a, TradeRecord t, String completes, List<LedgerRecord> out) throws IOException
+	{
+		TradeRecord[] known = {null, null};
+		Map<Integer, FillRecord> fills = new HashMap<>();
+		a.store.loadItem(t.getItemId(), e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				TradeRecord k = (TradeRecord) e.getRecord();
+				known[0] = k.getId().equals(t.getId()) ? k : known[0];
+				known[1] = k.getId().equals(completes) ? k : known[1];
+			}
+			else if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(completes))
+			{
+				fills.putIfAbsent(((FillRecord) e.getRecord()).getSeq(), (FillRecord) e.getRecord());
+			}
+		});
+		if (known[0] != null)
+		{
+			return false;
+		}
+		long at = t.getUpdatedAt() > 0 ? t.getUpdatedAt() : options.now();
+		long from = t.getCreatedAt() > 0 ? Math.min(t.getCreatedAt(), at) : at;
+		long qty = t.getFilledQty();
+		long spent = t.getSpent();
+		int seq = 0;
+		TradeRecord r;
+		TradeRecord part = known[1];
+		long had = fills.values().stream().mapToLong(FillRecord::getQty).sum();
+		if (part != null && !part.isDeleted() && had < qty)
+		{
+			JsonObject extra = part.getExtra() == null ? new JsonObject() : new com.google.gson.JsonParser().parse(part.getExtra())
+				.getAsJsonObject();
+			extra.remove(com.flippingutilities.v2.storage.fills.FillCoalescer.UNOBSERVED);
+			// when it was last seen filling: the rest came after
+			long last = fills.values().stream().mapToLong(FillRecord::getAtMax).max().orElse(part.getCreatedAt());
+			at = Math.max(at, last);
+			from = Math.min(Math.max(from, last), at);
+			seq = fills.keySet().stream().mapToInt(x -> x + 1).max().orElse(0);
+			long paid = fills.values().stream().mapToLong(FillRecord::getSpent).sum();
+			r = part.toBuilder().filledQty(qty).spent(Math.max(spent, paid)).updatedAt(at).extra(extra.size() == 0 ? null : extra.toString())
+				.state(qty >= part.getTotalQty() ? TradeState.COMPLETE : TradeState.CANCELLED)
+				.build();
+			spent = r.getSpent() - paid;
+			qty -= had;
+		}
+		else
+		{
+			r = t.toBuilder().account(a.hash).state(TradeState.COMPLETE)
+				.totalQty(Math.max(t.getTotalQty(), qty)).createdAt(from).updatedAt(at).source(SOURCE_IMPORT).build();
+		}
+		out.add(r);
+		out.add(FillRecord.builder().tradeId(r.getId()).seq(seq).account(a.hash).itemId(r.getItemId()).buy(r.isBuy()).qty(qty)
+			.spent(spent).atMin(from).atMax(at).quality(Quality.OFFLINE).build());
+		return true;
+	}
+
 
 	/**
 	 * Data screen "Delete": the account's 2.0 history leaves this computer. It is backed up first, then its folder is

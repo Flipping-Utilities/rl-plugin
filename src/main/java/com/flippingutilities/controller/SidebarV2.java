@@ -25,6 +25,7 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.runtime.LedgerDataModel;
 import com.flippingutilities.v2.recipes.RecipeEditor;
 import com.flippingutilities.v2.runtime.GeHistoryImporter;
+import com.flippingutilities.v2.runtime.GeRecorder;
 import com.flippingutilities.v2.runtime.LedgerSidebarSource;
 import com.flippingutilities.v2.settings.ProfileOfferSetup;
 import com.flippingutilities.v2.ui.model.RecipeEditorSource;
@@ -334,12 +335,12 @@ final class SidebarV2
 			{
 				return null;
 			}
-			V2Integration.SessionUndo before = onClientThread(v2::resetSession);
+			GeRecorder.SessionUndo before = onClientThread(v2.recorder()::resetSession);
 			if (before == null)
 			{
 				return null;
 			}
-			return sessionUndo(() -> onClientThread(() -> v2.restoreSession(before)));
+			return sessionUndo(() -> onClientThread(() -> v2.recorder().restoreSession(before)));
 		}
 	}
 

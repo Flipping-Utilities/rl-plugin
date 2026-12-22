@@ -25,7 +25,7 @@ class LiveLoopHost implements LiveLoop.Host
 	public GeOfferTracker tracker()
 	{
 		V2Integration v2 = plugin.v2();
-		return v2 == null ? null : v2.tracker();
+		return v2 == null ? null : v2.recorder().tracker();
 	}
 
 	@Override

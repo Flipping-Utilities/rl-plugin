@@ -2,16 +2,12 @@ package com.flippingutilities.controller;
 
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.utilities.Safely;
-import com.flippingutilities.v2.live.GeEvent;
-import com.flippingutilities.v2.live.GeOfferTracker;
-import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.runtime.CatalogRecipes;
-import com.flippingutilities.v2.runtime.LiveTrades;
+import com.flippingutilities.v2.runtime.GeRecorder;
 import com.flippingutilities.v2.runtime.PendingRecorder;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.StoreOptions;
-import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.google.gson.Gson;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -25,8 +21,7 @@ import net.runelite.client.util.Filepath;
 
 /**
  * Runs 2.0 (W3) inside the plugin: one {@link V2Runtime} over the loaded history folder (regular or hardcore), fed
- * by the logged-in account's {@link GeOfferTracker} (GE events screened and given trade ids there), logins and
- * logouts. Always on: the classic sidebar is a view only.
+ * by the logged-in account's {@link GeRecorder} (GE events, logins and logouts). Always on: the classic sidebar is a view only.
  * <p>
  * <b>Files.</b> 2.0 records every account; the 1.x files are frozen at the upgrade and 1.x never writes one
  * ({@link DataHandler}). 1.x keeps its loaded copy changing in memory from the same GE events for what still reads it
@@ -38,9 +33,6 @@ import net.runelite.client.util.Filepath;
 @Slf4j
 final class V2Integration
 {
-	/** Ticks after login before the GE slots are read for the login reconciliation (they load a little late). */
-	static final int LOGIN_SLOTS_DELAY_MS = 3_000;
-
 	private final FlippingPlugin plugin;
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile V2Runtime runtime;
@@ -52,51 +44,10 @@ final class V2Integration
 	private volatile PendingRecorder pendingOnly;
 	/** Sync v2 over the runtime (it idles while signed out or "Sync trades" is off). */
 	private SyncV2Wiring sync;
-	/** Account hash of the logged-in account (client thread). */
-	private String loggedInId;
-
-	/** At most this many GE events wait for the tracker (the login burst is 8 to 16). */
-	static final int MAX_EARLY_EVENTS = 256;
-	/** The tracker's state is saved this long after it changed, and at least this often while logged in. */
-	static final long SAVE_AFTER_MS = 2_000;
-	static final long SAVE_EVERY_MS = 60_000;
-
-	/** A GE event that came before the tracker was ready, with what was known of it then. */
-	private static final class EarlyEvent
-	{
-		final GeEvent event;
-		final boolean beforeLogin;
-		/** The account logged in when it came (null: not known yet). */
-		final String account;
-
-		EarlyEvent(GeEvent event, boolean beforeLogin, String account)
-		{
-			this.event = event;
-			this.beforeLogin = beforeLogin;
-			this.account = account;
-		}
-	}
-
-	// ---- the logged-in account's GE tracker (client thread)
-	private GeOfferTracker tracker;
-	/** The account the tracker is for, from the login until the logout (set before the tracker is ready). */
-	private String trackerAccount;
-	/** Bumped at each login and logout: a session read that completes late is dropped. */
-	private int trackerGen;
-	private int loginTick = -1;
 	/** A start waits for the previous runtime to let go (a history switch). Client thread. */
 	private boolean startPending;
-	/** A login that came while {@link #startPending}: carried on once 2.0 starts ({accountId, displayName}). */
-	private String[] deferredLogin;
-	/** Tick of that login (-1: none). */
-	private int deferredTick = -1;
-	/** The login's GE read, made before the tracker was ready (empty slots), or null. */
-	private boolean[] loginEmpties;
-	private final List<EarlyEvent> early = new ArrayList<>();
-	private long lastSaveAt;
-	/** The tracker waits for the upgrade's v1 seed (read by the runtime listener's thread too). */
-	private volatile boolean needSeed;
-	private boolean seedAsking;
+	/** The logged-in account's GE events, tracked and recorded. */
+	private final GeRecorder recorder;
 	/** The last stop, running on its own thread; a start waits for it (the old runtime still holds the files). */
 	private volatile java.util.concurrent.CompletableFuture<Void> stopping = java.util.concurrent.CompletableFuture.completedFuture(null);
 
@@ -108,6 +59,7 @@ final class V2Integration
 			net.runelite.client.game.ItemStats stats = plugin.getItemManager().getItemStats(id);
 			return stats == null ? 0 : stats.getGeLimit();
 		}, task -> plugin.getClientThread().invokeLater(task), () -> plugin.getLiveLoop().ledgerChanged());
+		this.recorder = new GeRecorder(new Game(), new Records(), new Surfaces());
 	}
 
 	V2Runtime runtime()
@@ -148,7 +100,7 @@ final class V2Integration
 		}
 		finally
 		{
-			Safely.run("carrying on the login", this::resumeLogin);
+			Safely.run("carrying on the login", recorder::resume);
 		}
 	}
 
@@ -180,7 +132,7 @@ final class V2Integration
 			{
 				SyncV2Wiring s = new SyncV2Wiring(cloud, plugin.getHttpClient(),
 					() -> com.flippingutilities.v2.settings.OsrsCloudHosts.site(plugin.getConfig().siteUrl()),
-					() -> plugin.getConfig().syncTrades(), r, game, () -> loggedInId);
+					() -> plugin.getConfig().syncTrades(), r, game, recorder::account);
 				s.start();
 				sync = s;
 			}
@@ -277,404 +229,136 @@ final class V2Integration
 
 	void onLogin(String accountId, String displayName)
 	{
-		V2Runtime r = runtime;
-		deferredLogin = null;
-		if (r == null && accountId != null && pendingOnly == null && startPending)
+		recorder.login(accountId, displayName);
+		if (accountId != null && runtime == null && pendingOnly != null)
 		{
-			// a history switch: 2.0 starts once the previous runtime let go. The tracker and the runtime's login wait
-			// for it (an empty tracker would lose session.json's ids and session, then write over it); the offers wait
-			// meanwhile, tagged with the account
-			trackerGen++;
-			tracker = null;
-			trackerAccount = accountId;
-			loginTick = plugin.getClient().getTickCount();
-			deferredTick = loginTick;
-			deferredLogin = new String[]{accountId, displayName};
-			return;
-		}
-		if (accountId != null)
-		{
-			startTracker(accountId, r, deferredTick >= 0 ? deferredTick : plugin.getClient().getTickCount());
-		}
-		deferredTick = -1;
-		if (r == null && accountId != null && pendingOnly != null)
-		{
-			loginWithoutRuntime(accountId, pendingOnly);
-			return;
-		}
-		if (r == null || accountId == null)
-		{
-			return;
-		}
-		loggedInId = accountId;
-		long at = System.currentTimeMillis();
-		r.onLogin(accountId, displayName, at);
-		plugin.getExecutor().schedule(() -> plugin.getClientThread().invokeLater(() ->
-		{
-			if (runtime != r || plugin.getClient().getGameState() != GameState.LOGGED_IN
-				|| !accountId.equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
-			{
-				return;
-			}
-			List<SlotSnapshot> slots = LiveTrades.slots(plugin.getClient().getGrandExchangeOffers());
-			r.onLoginSlots(accountId, slots, at);
-		}), LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
-	}
-
-	/**
-	 * 2.0 started (or failed to) after a login that waited for it ({@link #onLogin} during a history switch): the
-	 * login carries on, if the account is still logged in.
-	 */
-	private void resumeLogin()
-	{
-		String[] d = deferredLogin;
-		deferredLogin = null;
-		if (d == null)
-		{
-			return;
-		}
-		if (plugin.getClient().getGameState() != GameState.LOGGED_IN
-			|| !d[0].equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
-		{
-			deferredTick = -1;
-			return;
-		}
-		onLogin(d[0], d[1]);
-	}
-
-	/** 2.0 couldn't start: the login slots and offers are kept for its next start, and the user is told. */
-	private void loginWithoutRuntime(String accountId, PendingRecorder kept)
-	{
-		loggedInId = accountId;
-		long at = System.currentTimeMillis();
-		Safely.run("warning that 2.0 didn't start", () -> plugin.getLiveLoop().chat(
-			"<col=ff0000>Flipping Utilities couldn't start its trade history this session (see the RuneLite log). "
-				+ "Your offers are kept and recorded at the next start; restarting RuneLite may fix it.</col>"));
-		plugin.getExecutor().schedule(() -> plugin.getClientThread().invokeLater(() ->
-		{
-			if (pendingOnly != kept || plugin.getClient().getGameState() != GameState.LOGGED_IN
-				|| !accountId.equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
-			{
-				return;
-			}
-			kept.loginSlots(accountId, LiveTrades.slots(plugin.getClient().getGrandExchangeOffers()), at);
-		}), LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
-	}
-
-	/**
-	 * Every GE event, before the 1.x pipeline sees it. Seasonal worlds aren't tracked. Events before the login
-	 * completed (or at its tick: the game replays every slot then) happened while logged out; they wait until the
-	 * account's tracker is ready (its session is read on the ledger thread).
-	 */
-	void onOfferChanged(GrandExchangeOfferChanged event)
-	{
-		if (event == null || event.getOffer() == null
-			|| plugin.getClient().getWorldType().contains(net.runelite.api.WorldType.SEASONAL))
-		{
-			return;
-		}
-		int tick = plugin.getClient().getTickCount();
-		GeEvent e = GeEvent.of(event.getSlot(), event.getOffer(), tick);
-		boolean beforeLogin = beforeLogin(e, trackerAccount != null, loginTick, plugin.getClient().getGameState());
-		GeOfferTracker t = tracker;
-		if (t == null)
-		{
-			if (early.size() >= MAX_EARLY_EVENTS)
-			{
-				early.remove(0); // logged in without a tracker (an ironman): keep the newest only
-			}
-			early.add(new EarlyEvent(e, beforeLogin, FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())));
-			return;
-		}
-		track(t, e, beforeLogin);
-	}
-
-	/**
-	 * The event happened while logged out (or is screened like it): before the login completed or at its tick. A world
-	 * hop (or a loading screen) sends every slot empty while the game isn't logged in: those aren't collects
-	 * (RuneLite's GrandExchangePlugin drops them too), and the orders the game sends again after it are repeats.
-	 */
-	static boolean beforeLogin(GeEvent e, boolean loggedIn, int loginTick, GameState state)
-	{
-		return !loggedIn || e.getTick() == loginTick || (e.isEmpty() && state != GameState.LOGGED_IN);
-	}
-
-	private void track(GeOfferTracker t, GeEvent e, boolean beforeLogin)
-	{
-		GeOfferTracker.Result res;
-		try
-		{
-			res = t.observe(e, beforeLogin);
-		}
-		catch (RuntimeException x)
-		{
-			log.warn("the GE tracker failed on an event of slot {}", e.getSlot(), x);
-			return;
-		}
-		if (res == null)
-		{
-			return;
-		}
-		if (res.getTrade() != null)
-		{
-			record(t.account(), res);
-		}
-		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().onTracked(res));
-	}
-
-	/** One snapshot of an order with fills: recorded by 2.0 (or kept for its next start). */
-	private void record(String accountId, GeOfferTracker.Result res)
-	{
-		V2Runtime r = runtime;
-		PendingRecorder kept = pendingOnly;
-		if (r == null && kept != null)
-		{
-			kept.observe(accountId, res.getTrade(), res.getAtMin(), res.getAtMax(), res.getQuality());
-			return;
-		}
-		if (r == null)
-		{
-			return;
-		}
-		// offline (atMin 0): filled at some point since the last logout (the runtime knows when that was)
-		r.observe(accountId, res.getTrade(), res.getAtMin(), res.getAtMax(), res.getQuality());
-		// new work: sync on the next tick instead of up to 30 s later (sets a flag, never blocks this thread)
-		SyncV2Wiring s = sync;
-		if (s != null)
-		{
-			s.requestSync();
-		}
-	}
-
-	/**
-	 * The logged-in account's tracker: restored from its {@code session.json} (read on the ledger thread), then the
-	 * events that came meanwhile are applied in order.
-	 */
-	private void startTracker(String accountId, V2Runtime r, int atTick)
-	{
-		int gen = ++trackerGen;
-		tracker = null;
-		trackerAccount = accountId;
-		loginTick = atTick;
-		lastSaveAt = System.currentTimeMillis();
-		loginEmpties = null;
-		plugin.getExecutor().schedule(() -> plugin.getClientThread().invokeLater(() -> readLoginSlots(gen, accountId)),
-			LOGIN_SLOTS_DELAY_MS, TimeUnit.MILLISECONDS);
-		if (r == null)
-		{
-			installTracker(gen, accountId, SessionState.EMPTY, null);
-			return;
-		}
-		r.loadSession(accountId).whenComplete((s, e) -> plugin.getClientThread().invokeLater(() ->
-			installTracker(gen, accountId, s == null ? SessionState.EMPTY : s, r)));
-	}
-
-	private void installTracker(int gen, String accountId, SessionState restored, V2Runtime r)
-	{
-		if (gen != trackerGen)
-		{
-			return; // logged out (or into another account) meanwhile
-		}
-		GeOfferTracker t = new GeOfferTracker(accountId, restored, System::currentTimeMillis,
-			() -> java.util.UUID.randomUUID().toString());
-		tracker = t;
-		List<EarlyEvent> waiting = new ArrayList<>(early);
-		early.clear();
-		for (EarlyEvent w : waiting)
-		{
-			// another account's (one that isn't tracked, like an ironman, then a logout without a login) are dropped
-			if (w.account == null || w.account.equals(accountId))
-			{
-				track(t, w.event, w.beforeLogin);
-			}
-		}
-		boolean[] empties = loginEmpties;
-		loginEmpties = null;
-		if (empties != null)
-		{
-			t.loginSlots(empties);
-		}
-		needSeed = r != null && !t.isSeeded();
-		askSeed();
-		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
-	}
-
-	/**
-	 * The GE a few seconds after login: slots emptied while logged out send no event, the tracker drops their orders
-	 * (read before the tracker is ready: applied when it is).
-	 */
-	private void readLoginSlots(int gen, String accountId)
-	{
-		if (gen != trackerGen || plugin.getClient().getGameState() != GameState.LOGGED_IN
-			|| !accountId.equals(FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash())))
-		{
-			return;
-		}
-		boolean[] empties = emptySlots(plugin.getClient().getGrandExchangeOffers());
-		GeOfferTracker t = tracker;
-		if (t == null)
-		{
-			loginEmpties = empties;
-			return;
-		}
-		if (t.loginSlots(empties))
-		{
-			Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
-		}
-	}
-
-	/** Which of the 8 slots show no offer; null when the client has no offers to show. */
-	static boolean[] emptySlots(net.runelite.api.GrandExchangeOffer[] offers)
-	{
-		if (offers == null)
-		{
-			return null;
-		}
-		boolean[] out = new boolean[8];
-		for (int i = 0; i < 8; i++)
-		{
-			net.runelite.api.GrandExchangeOffer o = i >= offers.length ? null : offers[i];
-			out[i] = o == null || o.getState() == net.runelite.api.GrandExchangeOfferState.EMPTY;
-		}
-		return out;
-	}
-
-	/**
-	 * The account was upgraded at this login: its v1 session arrives once the upgrade wrote them (asked
-	 * again after each runtime change until then).
-	 */
-	private void askSeed()
-	{
-		V2Runtime r = runtime;
-		GeOfferTracker t = tracker;
-		if (!needSeed || seedAsking || r == null || t == null)
-		{
-			return;
-		}
-		int gen = trackerGen;
-		seedAsking = true;
-		r.liveSeed(t.account()).whenComplete((seed, e) -> plugin.getClientThread().invokeLater(() ->
-		{
-			seedAsking = false;
-			if (gen != trackerGen || tracker != t || seed == null)
-			{
-				return;
-			}
-			needSeed = false;
-			t.seed(seed);
-			saveSession(t, System.currentTimeMillis());
-			Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
-		}));
-	}
-
-	/** Each game tick: session time, and the tracker's state saved shortly after it changed (or once a minute). */
-	void onGameTick()
-	{
-		GeOfferTracker t = tracker;
-		if (t == null)
-		{
-			return;
-		}
-		long now = System.currentTimeMillis();
-		t.tick(now);
-		if ((t.isDirty() && now - lastSaveAt >= SAVE_AFTER_MS) || now - lastSaveAt >= SAVE_EVERY_MS)
-		{
-			saveSession(t, now);
-		}
-	}
-
-	private void saveSession(GeOfferTracker t, long now)
-	{
-		lastSaveAt = now;
-		SessionState s = t.takeState();
-		V2Runtime r = runtime;
-		if (r != null)
-		{
-			r.saveSession(t.account(), s);
-		}
-	}
-
-	/** The logged-in account's GE tracker (slots, session), or null. Client thread. */
-	GeOfferTracker tracker()
-	{
-		return tracker;
-	}
-
-	/**
-	 * "Reset session" of the logged-in account: its session starts now. Client thread.
-	 *
-	 * @return the session it replaced, to undo with {@link #restoreSession}, or null when no account is logged in
-	 */
-	SessionUndo resetSession()
-	{
-		GeOfferTracker t = tracker;
-		if (t == null)
-		{
-			return null;
-		}
-		long now = System.currentTimeMillis();
-		SessionUndo before = new SessionUndo(t.account(), t.sessionStart(), t.sessionMs(now));
-		t.resetSession(now);
-		saveSession(t, now);
-		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
-		return before;
-	}
-
-	/** Undo of {@link #resetSession}: only while the same account is still logged in (else false). Client thread. */
-	boolean restoreSession(SessionUndo before)
-	{
-		GeOfferTracker t = tracker;
-		if (t == null || before == null || !t.account().equals(before.account))
-		{
-			return false;
-		}
-		long now = System.currentTimeMillis();
-		t.restoreSession(before.start, before.counted, now);
-		saveSession(t, now);
-		Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
-		return true;
-	}
-
-	/** The session a reset replaced. */
-	static final class SessionUndo
-	{
-		final String account;
-		final long start;
-		final long counted;
-
-		SessionUndo(String account, long start, long counted)
-		{
-			this.account = account;
-			this.start = start;
-			this.counted = counted;
+			Safely.run("warning that 2.0 didn't start", () -> plugin.getLiveLoop().chat(
+				"<col=ff0000>Flipping Utilities couldn't start its trade history this session (see the RuneLite log). "
+					+ "Your offers are kept and recorded at the next start; restarting RuneLite may fix it.</col>"));
 		}
 	}
 
 	void onLogout()
 	{
-		V2Runtime r = runtime;
-		String accountId = loggedInId;
-		loggedInId = null;
-		GeOfferTracker t = tracker;
-		tracker = null;
-		trackerAccount = null;
-		trackerGen++;
-		deferredLogin = null;
-		deferredTick = -1;
-		loginEmpties = null;
-		early.clear();
-		loginTick = -1;
-		needSeed = false;
-		if (t != null)
+		recorder.logout();
+	}
+
+	/** The login screen shows, whoever was logged in. */
+	void onLoginScreen()
+	{
+		recorder.loginScreen();
+	}
+
+	/** Every GE event, before the 1.x pipeline sees it. */
+	void onOfferChanged(GrandExchangeOfferChanged event)
+	{
+		if (event != null)
 		{
-			long now = System.currentTimeMillis();
-			t.stop(now);
-			// queued before the logout: written with the logout time, in one write
-			saveSession(t, now);
+			recorder.offerChanged(event.getSlot(), event.getOffer());
 		}
-		if (r != null && accountId != null)
+	}
+
+	void onGameTick()
+	{
+		recorder.tick();
+	}
+
+	/** The logged-in account's GE recorder: its tracker (slots, session). Client thread. */
+	GeRecorder recorder()
+	{
+		return recorder;
+	}
+
+	/** The game client for {@link GeRecorder}. */
+	private final class Game implements GeRecorder.Game
+	{
+		@Override
+		public GameState state()
 		{
-			r.onLogout(accountId);
+			return plugin.getClient().getGameState();
+		}
+
+		@Override
+		public int tick()
+		{
+			return plugin.getClient().getTickCount();
+		}
+
+		@Override
+		public String account()
+		{
+			return FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash());
+		}
+
+		@Override
+		public boolean seasonalWorld()
+		{
+			return plugin.getClient().getWorldType().contains(net.runelite.api.WorldType.SEASONAL);
+		}
+
+		@Override
+		public net.runelite.api.GrandExchangeOffer[] offers()
+		{
+			return plugin.getClient().getGrandExchangeOffers();
+		}
+
+		@Override
+		public void later(Runnable r)
+		{
+			plugin.getClientThread().invokeLater(r);
+		}
+
+		@Override
+		public void later(Runnable r, int delayMs)
+		{
+			plugin.getExecutor().schedule(() -> later(r), delayMs, TimeUnit.MILLISECONDS);
+		}
+	}
+
+	private final class Records implements GeRecorder.Records
+	{
+		@Override
+		public V2Runtime runtime()
+		{
+			return runtime;
+		}
+
+		@Override
+		public PendingRecorder kept()
+		{
+			return pendingOnly;
+		}
+
+		@Override
+		public boolean starting()
+		{
+			return startPending;
+		}
+
+		@Override
+		public void recorded()
+		{
+			// new work: sync on the next tick instead of up to 30 s later (sets a flag, never blocks this thread)
+			SyncV2Wiring s = sync;
+			if (s != null)
+			{
+				s.requestSync();
+			}
+		}
+	}
+
+	private final class Surfaces implements GeRecorder.Surfaces
+	{
+		@Override
+		public void tracked(com.flippingutilities.v2.live.GeOfferTracker.Result r)
+		{
+			plugin.getLiveLoop().onTracked(r);
+		}
+
+		@Override
+		public void trackerChanged()
+		{
+			Safely.run("updating the live surfaces", () -> plugin.getLiveLoop().trackerChanged());
 		}
 	}
 
@@ -708,10 +392,7 @@ final class V2Integration
 			r.addListener(x ->
 			{
 				plugin.getLiveLoop().ledgerChanged();
-				if (needSeed)
-				{
-					plugin.getClientThread().invokeLater(this::askSeed);
-				}
+				recorder.runtimeChanged();
 			});
 		}
 		else

@@ -355,6 +355,26 @@ public final class FillCoalescer
 		return out;
 	}
 
+	/**
+	 * An open trade of the journal that this player didn't record itself (a 1.x client's, saved into the v1 file and
+	 * imported, or another PC's, synced) and that a GE slot continues: known from now on, with what the journal has of it.
+	 */
+	public void adopt(TradeRecord t) throws IOException
+	{
+		if (pending.containsKey(t.getId()))
+		{
+			return;
+		}
+		Journaled covered = journaled(t.getId(), t.getItemId());
+		Pending p = new Pending();
+		p.trade = t;
+		p.journaledQty = covered.qty;
+		p.journaledSpent = covered.spent;
+		p.nextSeq = covered.nextSeq;
+		p.journaledLine = covered.tradeLine;
+		pending.put(t.getId(), p);
+	}
+
 	// ------------------------------------------------------------------ persistence and recovery
 
 	private void persist() throws IOException

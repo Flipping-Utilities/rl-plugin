@@ -4,6 +4,7 @@ import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.v2.data.GeHistoryDedup;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.GeImportSource;
 import java.util.ArrayList;
@@ -18,19 +19,21 @@ import lombok.Value;
 
 /**
  * The GE history tab import over 2.0: the tab's entries (captured on the client thread when the tab opens) are
- * matched against the account's recent trades ({@link V2Runtime#recentTrades}, multiset by item, side, quantity and
- * price: {@link GeHistoryDedup}), and the selected untracked ones are written with {@link V2Runtime#importTrades}
- * (source {@code import}). Serves the sidebar screen ({@link GeImportSource}); the classic panel keeps its 1.x path
- * (it reads on the EDT) until it is deleted.
+ * matched against the account's latest trades (multiset by item, side, quantity and price: {@link GeHistoryDedup}), and
+ * the selected untracked ones are written with {@link V2Runtime#importTrades} (source {@code import}). Serves the sidebar
+ * screen ({@link GeImportSource}).
+ * <p>
+ * <b>When.</b> The tab shows no times, only an order: newest first. An untracked entry happened between its tracked
+ * neighbours, so that is the time it gets: a buy imported below a sale already recorded can still pay for that sale.
+ * <p>
+ * <b>The rest of an order.</b> An order that ended while logged out, collected before 2.0 saw it, is closed with the
+ * units 2.0 had seen. Its tab entry shows all of them: importing it completes that trade instead of adding a second one.
  * <p>
  * Threading: {@link #captured} is any thread; the rest runs off the EDT and the client thread (it waits for the
  * ledger thread).
  */
 public final class GeHistoryImporter implements GeImportSource
 {
-	/** How far back the tab is matched: the tab holds the last 20 offers, rarely older than this. */
-	static final long LOOKBACK_MS = 400L * 86_400_000L;
-
 	/** One tab entry as captured. */
 	@Value
 	public static class Entry
@@ -39,6 +42,22 @@ public final class GeHistoryImporter implements GeImportSource
 		boolean buy;
 		long qty;
 		long priceEach;
+		/** Everything paid or received, before tax: exact where the tab shows a total, which a price each rounds off. */
+		long total;
+
+		public Entry(int itemId, boolean buy, long qty, long priceEach)
+		{
+			this(itemId, buy, qty, priceEach, qty * priceEach);
+		}
+
+		public Entry(int itemId, boolean buy, long qty, long priceEach, long total)
+		{
+			this.itemId = itemId;
+			this.buy = buy;
+			this.qty = qty;
+			this.priceEach = priceEach;
+			this.total = total;
+		}
 
 		GeHistoryDedup.Key key()
 		{
@@ -53,6 +72,8 @@ public final class GeHistoryImporter implements GeImportSource
 		String id;
 		String hash;
 		String accountName;
+		/** When the tab was read: everything on it happened before. */
+		long at;
 		List<Entry> entries;
 		/** Ids the selection of this tab is written under (a double click sends the same ids: written once). */
 		List<String> ids;
@@ -69,7 +90,7 @@ public final class GeHistoryImporter implements GeImportSource
 	{
 		String hash;
 		long generation;
-		List<GeHistoryDedup.Key> keys;
+		List<TradeRecord> trades;
 	}
 
 	private final LongSupplier clock;
@@ -79,7 +100,7 @@ public final class GeHistoryImporter implements GeImportSource
 		this(runtimes, names, System::currentTimeMillis);
 	}
 
-	/** @param clock for how far back the tab is matched (the trades themselves are stamped by the runtime) */
+	/** @param clock when a tab was read */
 	public GeHistoryImporter(Supplier<V2Runtime> runtimes, IntFunction<String> names, LongSupplier clock)
 	{
 		this.runtimes = runtimes;
@@ -95,42 +116,111 @@ public final class GeHistoryImporter implements GeImportSource
 		{
 			ids.add("ge-" + UUID.randomUUID().toString().replace("-", ""));
 		}
-		tab = new Tab(UUID.randomUUID().toString(), hash, accountName, Collections.unmodifiableList(new ArrayList<>(entries)), ids);
+		tab = new Tab(UUID.randomUUID().toString(), hash, accountName, clock.getAsLong(), Collections.unmodifiableList(new ArrayList<>(entries)), ids);
 	}
 
 	public static Entry entryOf(OfferEvent o)
 	{
-		return new Entry(o.getItemId(), o.isBuy(), o.getCurrentQuantityInTrade(), o.getPreTaxPrice());
+		long qty = o.getCurrentQuantityInTrade();
+		Double exact = o.getExactPreTaxPrice();
+		return new Entry(o.getItemId(), o.isBuy(), qty, o.getPreTaxPrice(), exact == null ? qty * o.getPreTaxPrice() : Math.round(exact * qty));
 	}
 
-	/**
-	 * Keys of the account's most recent finished trades (complete, or cancelled after a fill: the tab lists those too),
-	 * newest first, at most {@code limit}.
-	 */
-	private List<GeHistoryDedup.Key> existing(V2Runtime r, String hash, int limit)
-	{
-		List<TradeRecord> trades = new ArrayList<>(r.recentTrades(hash, clock.getAsLong() - LOOKBACK_MS).join());
-		trades.removeIf(t -> t.isDeleted() || t.getFilledQty() <= 0 || t.getState() == TradeState.ACTIVE);
-		trades.sort((a, b) -> Long.compare(b.getUpdatedAt(), a.getUpdatedAt()));
-		List<GeHistoryDedup.Key> out = new ArrayList<>();
-		for (TradeRecord t : trades.subList(0, Math.min(limit, trades.size())))
-		{
-			out.add(new GeHistoryDedup.Key(t.getItemId(), t.isBuy(), t.getFilledQty(), t.getSpent() / t.getFilledQty()));
-		}
-		return out;
-	}
-
-	private List<GeHistoryDedup.Key> existingCached(V2Runtime r, String hash)
+	/** The account's latest finished trades, read again when the ledger moved. */
+	private List<TradeRecord> latest(V2Runtime r, String hash)
 	{
 		long gen = r.snapshot().getGeneration();
 		Cached c = cached;
 		if (c != null && c.getHash().equals(hash) && c.getGeneration() == gen)
 		{
-			return c.getKeys();
+			return c.getTrades();
 		}
-		List<GeHistoryDedup.Key> keys = existing(r, hash, GeHistoryDedup.RECENT_TRADES);
-		cached = new Cached(hash, gen, keys);
-		return keys;
+		List<TradeRecord> trades = r.latestTrades(hash, GeHistoryDedup.RECENT_TRADES).join();
+		cached = new Cached(hash, gen, trades);
+		return trades;
+	}
+
+	private static GeHistoryDedup.Key keyOf(TradeRecord t)
+	{
+		return new GeHistoryDedup.Key(t.getItemId(), t.isBuy(), t.getFilledQty(), t.getSpent() / t.getFilledQty());
+	}
+
+	private static List<GeHistoryDedup.Key> keysOf(List<TradeRecord> trades)
+	{
+		List<GeHistoryDedup.Key> out = new ArrayList<>();
+		trades.forEach(t -> out.add(keyOf(t)));
+		return out;
+	}
+
+	/** When each tab entry already tracked happened, by its trade; 0 for the others. */
+	private static long[] trackedAt(Tab t, List<TradeRecord> latest)
+	{
+		long[] at = new long[t.getEntries().size()];
+		boolean[] used = new boolean[latest.size()];
+		for (int i = 0; i < at.length; i++)
+		{
+			for (int k = 0; k < used.length && at[i] == 0; k++)
+			{
+				if (!used[k] && keyOf(latest.get(k)).equals(t.getEntries().get(i).key()))
+				{
+					used[k] = true;
+					at[i] = latest.get(k).getUpdatedAt();
+				}
+			}
+		}
+		return at;
+	}
+
+	/** The rows to write as trades, each between its tracked neighbours' times. */
+	private static List<V2Runtime.Imported> plan(Tab t, List<Integer> rows, List<TradeRecord> latest)
+	{
+		long[] tracked = trackedAt(t, latest);
+		java.util.Set<String> continued = new java.util.HashSet<>();
+		List<V2Runtime.Imported> out = new ArrayList<>();
+		long before = t.getAt();
+		for (int i = 0; i < tracked.length; i++)
+		{
+			if (tracked[i] > 0)
+			{
+				before = Math.min(before, tracked[i]);
+			}
+			if (!rows.contains(i))
+			{
+				continue;
+			}
+			long after = 0;
+			for (int j = i + 1; j < tracked.length && after == 0; j++)
+			{
+				after = tracked[j];
+			}
+			long at = Math.max(before - 1, Math.min(after, before));
+			before = at;
+			Entry e = t.getEntries().get(i);
+			TradeRecord open = endedUnseen(e, latest, continued);
+			out.add(new V2Runtime.Imported(TradeRecord.builder().id(t.getIds().get(i)).itemId(e.getItemId()).buy(e.isBuy())
+				.totalQty(e.getQty()).filledQty(e.getQty()).spent(e.getTotal()).offerPrice(e.getPriceEach())
+				.state(TradeState.COMPLETE).createdAt(after == 0 ? at : Math.min(after, at)).updatedAt(at).build(),
+				open == null ? null : open.getId()));
+		}
+		return out;
+	}
+
+	/**
+	 * The trade 2.0 closed without seeing its end ({@link FillCoalescer#UNOBSERVED}) that this entry finishes: same item
+	 * and side, more units than it has, no more than it was listed for.
+	 */
+	private static TradeRecord endedUnseen(Entry e, List<TradeRecord> latest, java.util.Set<String> continued)
+	{
+		for (TradeRecord t : latest)
+		{
+			if (t.getExtra() != null && t.getExtra().contains("\"" + FillCoalescer.UNOBSERVED + "\"") && t.getItemId() == e.getItemId()
+				&& t.isBuy() == e.isBuy() && t.getFilledQty() < e.getQty() && t.getTotalQty() >= e.getQty()
+				&& t.getSpent() <= e.getTotal() && continued.add(t.getId()))
+			{
+				return t;
+			}
+		}
+		return null;
 	}
 
 	private static List<GeHistoryDedup.Key> keys(Tab t)
@@ -165,7 +255,7 @@ public final class GeHistoryImporter implements GeImportSource
 		}
 		V2Runtime r = runtimes.get();
 		String why = unavailable(r, t.getHash());
-		boolean[] tracked = why != null ? new boolean[t.getEntries().size()] : GeHistoryDedup.tracked(keys(t), existingCached(r, t.getHash()));
+		boolean[] tracked = why != null ? new boolean[t.getEntries().size()] : GeHistoryDedup.tracked(keys(t), keysOf(latest(r, t.getHash())));
 		List<Row> rows = new ArrayList<>();
 		for (int i = 0; i < t.getEntries().size(); i++)
 		{
@@ -189,23 +279,16 @@ public final class GeHistoryImporter implements GeImportSource
 		{
 			return ActionResult.failed(why);
 		}
-		List<Integer> write = GeHistoryDedup.toImport(keys(t), indexes, existing(r, t.getHash(), GeHistoryDedup.RECENT_TRADES));
+		List<TradeRecord> latest = r.latestTrades(t.getHash(), GeHistoryDedup.RECENT_TRADES).join();
+		List<Integer> write = GeHistoryDedup.toImport(keys(t), indexes, keysOf(latest));
 		if (write.isEmpty())
 		{
 			return ActionResult.failed("Those are tracked already");
 		}
-		List<TradeRecord> trades = new ArrayList<>();
-		for (int i : write)
-		{
-			Entry e = t.getEntries().get(i);
-			trades.add(TradeRecord.builder().id(t.getIds().get(i)).itemId(e.getItemId()).buy(e.isBuy()).totalQty(e.getQty())
-				.filledQty(e.getQty()).spent(e.getQty() * e.getPriceEach()).offerPrice(e.getPriceEach())
-				.state(TradeState.COMPLETE).build());
-		}
 		int n;
 		try
 		{
-			n = r.importTrades(t.getHash(), trades).join();
+			n = r.importGeHistory(t.getHash(), plan(t, write, latest)).join();
 		}
 		catch (java.util.concurrent.CompletionException e)
 		{

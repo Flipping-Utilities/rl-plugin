@@ -172,6 +172,21 @@ public final class LedgerEngine implements AutoCloseable
 		return state.snapshot;
 	}
 
+	/** The account's trades still open in a GE slot, as last journaled (whoever recorded them). Ledger thread. */
+	public List<TradeRecord> openTrades(String account)
+	{
+		List<TradeRecord> out = new ArrayList<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (t.getState() == com.flippingutilities.v2.model.TradeState.ACTIVE && !t.isDeleted() && t.getSlot() != null
+				&& account.equals(t.getAccount()))
+			{
+				out.add(t);
+			}
+		}
+		return out;
+	}
+
 	/** From when on trades and transactions are in memory (the start of last month, at the last open). Ledger thread. */
 	public long hotStart()
 	{

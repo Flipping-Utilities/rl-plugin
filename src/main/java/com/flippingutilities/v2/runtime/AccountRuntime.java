@@ -91,6 +91,11 @@ final class AccountRuntime
 	Player player;
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
+	/**
+	 * The journal's trades still open in a GE slot, whoever recorded them. The fill coalescer only knows those this
+	 * profile's players recorded: a 1.x client on the profile, or another PC, can have recorded the first part of an order.
+	 */
+	java.util.function.Supplier<List<TradeRecord>> openTrades = Collections::emptyList;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
 	PreAccountStore preAccount;
 
@@ -500,6 +505,10 @@ final class AccountRuntime
 				log.info("GE slots look empty at login with {} active trades; not closing them", coalescer.activeTrades().size());
 				return;
 			}
+			for (SlotSnapshot s : slots)
+			{
+				adoptOpen(s.getSlot(), s.getItemId(), s.isBuy(), s.getTotalQty(), s.getFilledQty(), s.getSpent(), s.getListedPrice());
+			}
 			long since = offlineSince();
 			coalescer.reconcileLogin(slots, since > 0 ? since : loginAt, loginAt);
 		}
@@ -511,7 +520,7 @@ final class AccountRuntime
 		 * id that matches the order active in its slot (same item, side and size, never less filled, not listed at another
 		 * price) continues that order.
 		 */
-		TradeRecord continued(TradeRecord t)
+		TradeRecord continued(TradeRecord t) throws IOException
 		{
 			if (t.getSlot() == null)
 			{
@@ -538,10 +547,47 @@ final class AccountRuntime
 			}
 			if (match == null)
 			{
+				match = adoptOpen(t.getSlot(), t.getItemId(), t.isBuy(), t.getTotalQty(), t.getFilledQty(), t.getSpent(), t.getOfferPrice());
+			}
+			if (match == null)
+			{
 				return t;
 			}
 			log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
 			return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
+		}
+
+		/**
+		 * The open trade someone else recorded that this slot continues (same item, side, size and price, never less
+		 * filled), given to the coalescer; null when there is none, or the slot's order is known here already.
+		 */
+		private TradeRecord adoptOpen(int slot, int item, boolean buy, long total, long filled, long spent, Long price)
+			throws IOException
+		{
+			for (TradeRecord a : coalescer.activeTrades())
+			{
+				if (a != null && a.getSlot() != null && a.getSlot() == slot && a.getItemId() == item && a.isBuy() == buy
+					&& a.getTotalQty() == total && a.getFilledQty() <= filled)
+				{
+					return null;
+				}
+			}
+			TradeRecord match = null;
+			for (TradeRecord a : openTrades.get())
+			{
+				if (a.getSlot() == slot && a.getItemId() == item && a.isBuy() == buy && a.getTotalQty() == total
+					&& a.getFilledQty() <= filled && a.getSpent() <= spent && samePrice(a.getOfferPrice(), price)
+					&& (match == null || a.getUpdatedAt() > match.getUpdatedAt()))
+				{
+					match = a;
+				}
+			}
+			if (match != null)
+			{
+				log.info("account {}: slot {} continues trade {}, recorded elsewhere", hash, slot, match.getId());
+				coalescer.adopt(match);
+			}
+			return match;
 		}
 
 		/** Both listed prices known and different: two orders (one cancelled and listed again at another price). */
