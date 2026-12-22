@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
@@ -37,6 +39,7 @@ import static org.junit.Assert.assertTrue;
  * (one frame). The heavy work runs on the ledger and migration threads; these calls only copy and queue. Skipped
  * without the corpus.
  */
+@Category(SlowTests.class)
 public class ThreadBudgetTest
 {
 	static final long FRAME_NS = 16_000_000L;

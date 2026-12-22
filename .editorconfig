@@ -1,0 +1,26 @@
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Java: the v2 packages use tabs (RuneLite style); the 1.x packages still use 4 spaces. Match the file you edit;
+# new files use tabs.
+[*.java]
+indent_style = tab
+indent_size = 4
+
+[src/main/java/com/flippingutilities/{controller,model,ui,db,jobs,flips,utilities,itemview}/**.java]
+indent_style = space
+indent_size = 4
+
+[*.{gradle,yml,yaml,json,md}]
+indent_size = 2
+
+[build.gradle]
+indent_style = tab
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false

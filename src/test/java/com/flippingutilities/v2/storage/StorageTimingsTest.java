@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.storage;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -33,6 +35,7 @@ import static org.junit.Assert.*;
  * coalesced fill flushes, the v1 dual-write rewrite and a backup. Prints a report; asserts only the budgets
  * that matter to the client thread budget (generous, machine-independent margins).
  */
+@Category(SlowTests.class)
 public class StorageTimingsTest
 {
 	@Test

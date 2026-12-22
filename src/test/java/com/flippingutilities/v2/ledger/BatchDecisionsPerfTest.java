@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
@@ -20,6 +22,7 @@ import static org.junit.Assert.assertTrue;
  * recalculated the item and every lookup scanned every decision (9 s / 11 s / 24 s here, and hours on the largest real
  * profile); now well under a second each. The budget is loose so a loaded CI machine passes.
  */
+@Category(SlowTests.class)
 public class BatchDecisionsPerfTest
 {
 	static final String A = EngineDecisionsTest.A;

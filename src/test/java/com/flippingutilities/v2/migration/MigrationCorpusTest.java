@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.migration;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.ledger.IdSource;
 import com.flippingutilities.v2.ledger.Ledger;
 import com.flippingutilities.v2.ledger.LedgerEngine;
@@ -27,6 +29,7 @@ import static org.junit.Assert.assertTrue;
  * ledger replaying the whole journal, and a rebuild from the journal alone giving the engine's numbers) and the v1
  * file byte-identical. Hybrid keeps v1's all-time number exactly. Skipped without the corpus.
  */
+@Category(SlowTests.class)
 public class MigrationCorpusTest
 {
 	static final long CUTOVER = 1_797_000_000_000L; // 2026-12-14

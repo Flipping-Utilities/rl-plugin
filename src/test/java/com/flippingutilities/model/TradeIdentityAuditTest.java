@@ -1,5 +1,7 @@
 package com.flippingutilities.model;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.Utils;
 import com.google.gson.Gson;
 import net.runelite.api.GrandExchangeOfferState;
@@ -16,6 +18,7 @@ import static org.junit.Assert.*;
  * foundations for v2: restarts, slot reuse, cancels, offline fills and orders replaced outside RuneLite.
  * Tests named knownLimitation* pin down behaviour that is wrong but can't be fixed from the snapshots alone.
  */
+@Category(SlowTests.class)
 public class TradeIdentityAuditTest
 {
 	private static final Instant T = Instant.parse("2026-11-01T12:00:00Z");

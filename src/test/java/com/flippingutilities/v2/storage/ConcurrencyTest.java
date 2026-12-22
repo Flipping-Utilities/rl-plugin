@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.storage;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.model.TradeRecord;
 import java.io.File;
 import java.nio.file.Path;
@@ -25,6 +27,7 @@ import static org.junit.Assert.*;
  * while the lease holder seals the same month and follows the journal). No append may be lost or duplicated, every
  * writer's lines stay in its order, and the follower sees every line once per position.
  */
+@Category(SlowTests.class)
 public class ConcurrencyTest
 {
 	private static final YearMonth JAN = YearMonth.of(2026, 1);

@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
@@ -39,6 +41,7 @@ import static org.junit.Assert.assertTrue;
  * Runs a fixed list of seeds (CI); {@code -Dv2.mixed.seed=} replays one, {@code -Dv2.mixed.seeds=a,b,c} runs those, and
  * {@code -Dv2.mixed.steps=} lengthens a run.
  */
+@Category(SlowTests.class)
 @RunWith(Parameterized.class)
 public class MixedClientsTest extends MultiClientFixture
 {

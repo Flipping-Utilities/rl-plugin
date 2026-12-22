@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
@@ -29,6 +31,7 @@ import org.junit.Test;
  * history is synthetic (same rank curve as the real file) and written to a disk store, so the heap holds only what
  * the engine keeps. The 80 MB check runs in a child JVM with {@code -Xmx80m}: finishing proves the live set fits.
  */
+@Category(SlowTests.class)
 public class MemoryBudgetTest
 {
 	static final long MB = 1024 * 1024;

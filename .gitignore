@@ -8,4 +8,5 @@ bin/
 .classpath
 .project
 .sisyphus
-gradle.properties
+gradle.properties*.hprof
+*.jfr

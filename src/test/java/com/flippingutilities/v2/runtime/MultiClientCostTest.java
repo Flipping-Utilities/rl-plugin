@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.v2.model.Quality;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
@@ -16,6 +18,7 @@ import static org.junit.Assert.assertTrue;
  * What ten clients on one profile cost (docs/v2/multi-client.md, "Costs"): CPU and file writes while idle, bytes
  * written per trade. Ten runtimes in one JVM, real timers (500 ms fast tick). Prints COST lines.
  */
+@Category(SlowTests.class)
 public class MultiClientCostTest extends MultiClientFixture
 {
 	static final int CLIENTS = 10, ACCOUNTS = 6;

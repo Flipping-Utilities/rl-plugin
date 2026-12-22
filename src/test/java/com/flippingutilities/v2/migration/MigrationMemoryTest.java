@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.migration;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -18,6 +20,7 @@ import static org.junit.Assert.assertTrue;
  * a child JVM capped at {@link #HEAP}. 1.x itself holds that whole file in memory, so the cap is the plugin's own
  * footprint for this account plus the engine's 80 MB replay budget, not a fresh allowance. Skipped without the corpus.
  */
+@Category(SlowTests.class)
 public class MigrationMemoryTest
 {
 	static final String HEAP = "-Xmx384m";

@@ -162,8 +162,10 @@ is used until a newer catalog is downloaded. Before a release, run
 
 ### Building and checking Plugin Hub compatibility
 
-Use Java 11 and `./gradlew clean build` to compile the plugin and run its tests.
-`./gradlew runPlugin` starts the development client.
+Use Java 11 and `./gradlew clean build` to compile the plugin and run its fast tests (a few minutes).
+`./gradlew slowTest` runs the slow ones (multi-client runs, timing and heap budgets; corpus replays only with
+`-Dv2.corpus=<dir>`). `./gradlew runPlugin -PrlHome=<tmp dir>` starts the development client on a throwaway profile.
+See [AGENTS.md](AGENTS.md) for the full list of commands and the rules for working in this repo.
 
 `runelite-plugin.properties` selects `build=standard` for Plugin Hub distribution.
 The Hub replaces this repository's `build.gradle` and `settings.gradle` with its
@@ -173,9 +175,10 @@ and tasks in those files do not configure the Hub build. Set the displayed plugi
 version in `runelite-plugin.properties`; the Hub does not read the local Gradle
 version in standard mode.
 
-GitHub Actions runs two independent checks on pull requests and pushes to `master`:
+GitHub Actions runs these checks on pull requests and pushes to `master` and `v2/main`:
 
-- **Build and test:** runs the local Gradle build and uploads HTML/XML test reports.
+- **Build and test:** runs the local Gradle build (fast tests) and uploads HTML/XML test reports.
+- **Slow tests:** runs `slowTest` (no corpus on CI) and uploads its reports.
 - **Plugin Hub:** uses RuneLite's official packager, the Hub's current RuneLite
   version and dependency verification metadata, and strict PR checks. This catches
   standard-build compilation failures, unsupported APIs, invalid plugin metadata,

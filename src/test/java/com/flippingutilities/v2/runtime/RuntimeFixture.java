@@ -50,7 +50,7 @@ abstract class RuntimeFixture
 	static Path corpus()
 	{
 		String p = System.getProperty("v2.corpus", System.getenv("V2_CORPUS"));
-		return (p != null ? Paths.get(p) : Paths.get("..", "..", "..", "scratch", "v2-poc", "data")).toAbsolutePath().normalize();
+		return (p != null ? Paths.get(p) : Paths.get("corpus-not-set")).toAbsolutePath().normalize();
 	}
 
 	@Before

@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
+import org.junit.experimental.categories.Category;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.v2.fixtures.V1FuzzGenerator;
 import com.flippingutilities.v2.ledger.Ledger;
@@ -96,6 +98,7 @@ import static org.junit.Assert.fail;
  * (scratch/v2-poc/data) are skipped without them; the brand-new-PC scenario pulls Novitas against the real site and
  * TakinaInoue against the fake one.</p>
  */
+@Category(SlowTests.class)
 @RunWith(Parameterized.class)
 public class MultiPcSyncTest
 {
