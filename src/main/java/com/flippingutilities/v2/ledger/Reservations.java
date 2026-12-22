@@ -72,7 +72,7 @@ final class Reservations
 
 	private int order(DecisionRecord d)
 	{
-		return state.decisionPlace.get(d.getId());
+		return state.placeOf(d);
 	}
 
 	/** The decisions reserving units that a replay of the books from a key on makes again, by journal position. */
