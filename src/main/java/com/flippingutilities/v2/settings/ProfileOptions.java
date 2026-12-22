@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.settings;
 
 import com.flippingutilities.model.Option;
+import com.flippingutilities.v2.ingame.Hotkey;
 import com.flippingutilities.v2.ingame.LiveOptions;
 import com.flippingutilities.v2.ingame.OptionMigration;
 import com.flippingutilities.v2.storage.AtomicFiles;
@@ -61,6 +62,20 @@ public final class ProfileOptions implements LiveOptions
 	static final String MAKE_NEW_ADDITIONS = "shouldMakeNewAdditions";
 	static final String INSTA_PENDING = "pendingInstaMigrationNotice";
 	static final String INSTA_NOTICE = "instaMigrationNotice";
+	/** The custom recipes (owned by {@code v2.recipes.RecipeService}). */
+	public static final String CUSTOM_RECIPES = "customRecipes";
+	/**
+	 * Keys only 2.0 writes. A released 1.x client saves accountwide.json whole, from its own fields, so its save drops
+	 * them: they are kept from this client's copy (and from {@link #KEEP_FILE} at the next start) instead.
+	 */
+	static final Set<String> V2_ONLY = Collections.unmodifiableSet(new LinkedHashSet<>(java.util.Arrays.asList(
+		CUSTOM_RECIPES, ADD_V2_OPTIONS, INSTA_PENDING, INSTA_NOTICE)));
+	/**
+	 * 2.0's copy of its own keys and of the options with their hotkeys (1.x drops {@code keyCode} and
+	 * {@code modifiers}), written with every save; what a 1.x save dropped comes back from it at the next start. A
+	 * {@code .special.json}: 1.x never reads or writes it.
+	 */
+	static final String KEEP_FILE = SpecialFiles.fileName("profile-options");
 	/** How long a save waits for another client's save of the same file. */
 	private static final long LOCK_WAIT_MS = 2_000;
 	private static final Type OPTION_LIST = new TypeToken<List<Option>>()
@@ -82,6 +97,10 @@ public final class ProfileOptions implements LiveOptions
 	private volatile long seenModified = -1;
 	private final java.util.concurrent.atomic.AtomicBoolean saveQueued = new java.util.concurrent.atomic.AtomicBoolean();
 	private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
+	/** {@link #KEEP_FILE} is missing or behind: the next save writes it even with nothing dirty. */
+	private volatile boolean keepStale;
+	/** Size and modification time of the unreadable file last copied aside (one copy per version of it). */
+	private volatile long[] keptUnreadable = {-2, -2};
 
 	private ProfileOptions(Filepath dir, Gson gson, Executor io, JsonObject root)
 	{
@@ -100,20 +119,188 @@ public final class ProfileOptions implements LiveOptions
 	 */
 	public static ProfileOptions load(Filepath dir, Gson gson, Executor io)
 	{
-		JsonObject tree = readTree(dir.joinSegment(FILE));
+		Filepath file = dir.joinSegment(FILE);
+		JsonObject tree = readTree(file);
+		JsonObject kept = readTree(dir.joinSegment(KEEP_FILE));
 		ProfileOptions p = new ProfileOptions(dir, gson, io, tree == null ? new JsonObject() : tree);
+		if (tree == null && file.exists())
+		{
+			// unreadable, not missing: kept aside before the first save replaces it with what 2.0 knows
+			p.keepUnreadable();
+		}
 		p.noteSeen();
 		boolean changed;
 		synchronized (p)
 		{
-			changed = p.applyDefaults();
+			// what a 1.x save dropped since 2.0 last wrote the file
+			Set<String> restored = kept == null ? Collections.emptySet() : keepDropped(p.root, kept);
+			p.dirty.addAll(restored);
+			changed = !restored.isEmpty();
+			if (changed)
+			{
+				log.info("{}: took back 2.0's {} that a 1.x save dropped", FILE, restored);
+			}
+			changed |= p.applyDefaults();
 			p.publish();
+			p.keepStale = kept == null || !kept.equals(keepTree(p.root));
 		}
+		changed |= p.keepStale;
 		if (changed)
 		{
 			p.saveLater();
 		}
 		return p;
+	}
+
+	/**
+	 * Puts back into {@code incoming} (a tree a 1.x save may have written) what that save dropped, taken from
+	 * {@code reference} (this client's tree, or {@link #KEEP_FILE}): the {@link #V2_ONLY} keys it lacks, and the hotkeys
+	 * of the options it wrote without them (matched by side, source, modifier and legacy key; an option 1.x changed
+	 * gets its hotkey from its legacy key).
+	 *
+	 * @return the keys changed in {@code incoming}
+	 */
+	static Set<String> keepDropped(JsonObject incoming, JsonObject reference)
+	{
+		Set<String> out = new LinkedHashSet<>();
+		for (String k : V2_ONLY)
+		{
+			JsonElement r = reference.get(k);
+			if (!incoming.has(k) && r != null && !r.isJsonNull())
+			{
+				incoming.add(k, r.deepCopy());
+				out.add(k);
+			}
+		}
+		JsonElement in = incoming.get(OPTIONS);
+		if (in == null || !in.isJsonArray())
+		{
+			return out;
+		}
+		List<JsonObject> pool = new ArrayList<>();
+		JsonElement ref = reference.get(OPTIONS);
+		if (ref != null && ref.isJsonArray())
+		{
+			for (JsonElement e : ref.getAsJsonArray())
+			{
+				if (e.isJsonObject() && e.getAsJsonObject().has(KEY_CODE))
+				{
+					pool.add(e.getAsJsonObject());
+				}
+			}
+		}
+		boolean any = false;
+		for (JsonElement e : in.getAsJsonArray())
+		{
+			if (!e.isJsonObject() || e.getAsJsonObject().has(KEY_CODE))
+			{
+				continue;
+			}
+			JsonObject o = e.getAsJsonObject();
+			JsonObject match = null;
+			for (JsonObject r : pool)
+			{
+				if (same(o, r, "isQuantityOption") && same(o, r, "property") && same(o, r, "modifier") && keyOf(o).equals(keyOf(r)))
+				{
+					match = r;
+					break;
+				}
+			}
+			int code = 0;
+			int mods = 0;
+			if (match != null)
+			{
+				pool.remove(match);
+				code = intOf(match.get(KEY_CODE));
+				mods = intOf(match.get(MODIFIERS));
+			}
+			else
+			{
+				Hotkey h = Hotkey.fromLegacyKey(keyOf(o));
+				if (h != null)
+				{
+					code = h.getKeyCode();
+					mods = h.getModifiers();
+				}
+			}
+			o.addProperty(KEY_CODE, code);
+			o.addProperty(MODIFIERS, mods);
+			any = true;
+		}
+		if (any)
+		{
+			out.add(OPTIONS);
+		}
+		return out;
+	}
+
+	private static final String KEY_CODE = "keyCode";
+	private static final String MODIFIERS = "modifiers";
+
+	private static boolean same(JsonObject a, JsonObject b, String field)
+	{
+		return Objects.equals(a.get(field), b.get(field));
+	}
+
+	/** The legacy key; missing reads as "". */
+	private static String keyOf(JsonObject o)
+	{
+		JsonElement k = o.get("key");
+		return k == null || !k.isJsonPrimitive() ? "" : k.getAsString();
+	}
+
+	private static int intOf(JsonElement e)
+	{
+		try
+		{
+			return e == null || e.isJsonNull() ? 0 : e.getAsInt();
+		}
+		catch (RuntimeException ex)
+		{
+			return 0;
+		}
+	}
+
+	/** What {@link #KEEP_FILE} holds of a tree: the {@link #V2_ONLY} keys and the options. */
+	static JsonObject keepTree(JsonObject tree)
+	{
+		JsonObject out = new JsonObject();
+		for (String k : V2_ONLY)
+		{
+			if (tree.has(k))
+			{
+				out.add(k, tree.get(k).deepCopy());
+			}
+		}
+		if (tree.has(OPTIONS))
+		{
+			out.add(OPTIONS, tree.get(OPTIONS).deepCopy());
+		}
+		return out;
+	}
+
+	/**
+	 * Copies an unreadable accountwide.json aside ({@code accountwide.corrupt-<ms>.backup.json}: 1.x skips
+	 * {@code *.backup.json}) before 2.0 writes over it. Logged; never throws.
+	 */
+	private void keepUnreadable()
+	{
+		long[] now = stat(dir.joinSegment(FILE));
+		if (java.util.Arrays.equals(now, keptUnreadable))
+		{
+			return;
+		}
+		keptUnreadable = now;
+		String name = "accountwide.corrupt-" + System.currentTimeMillis() + ".backup.json";
+		try
+		{
+			AtomicFiles.write(dir, name, AtomicFiles.read(dir.joinSegment(FILE)));
+			log.warn("{} doesn't parse; kept as {} before it is written again", FILE, name);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("couldn't keep a copy of the unreadable {}", FILE, e);
+		}
 	}
 
 	/** The file's tree, or null when it is missing or doesn't parse (logged). */
@@ -340,6 +527,28 @@ public final class ProfileOptions implements LiveOptions
 		saveLater();
 	}
 
+	/**
+	 * Sets several keys at once (a null value removes its key) and queues one save: listeners see them all changed
+	 * together, never one without the other.
+	 */
+	public void putAll(Map<String, ?> values)
+	{
+		synchronized (this)
+		{
+			for (Map.Entry<String, ?> e : values.entrySet())
+			{
+				Object value = e.getValue();
+				setRaw(e.getKey(), value == null ? JsonNull.INSTANCE : value instanceof JsonElement ? (JsonElement) value : gson.toJsonTree(value));
+			}
+			if (values.containsKey(OPTIONS))
+			{
+				publish();
+			}
+		}
+		changed();
+		saveLater();
+	}
+
 	/** Sets {@code key} to {@code value} (null removes it) and queues a save. */
 	public void put(String key, Object value)
 	{
@@ -494,7 +703,7 @@ public final class ProfileOptions implements LiveOptions
 			JsonObject mine = new JsonObject();
 			synchronized (this)
 			{
-				if (dirty.isEmpty())
+				if (dirty.isEmpty() && !keepStale)
 				{
 					return;
 				}
@@ -511,13 +720,26 @@ public final class ProfileOptions implements LiveOptions
 			}
 			try
 			{
-				JsonObject disk = readTree(dir.joinSegment(FILE));
+				Filepath file = dir.joinSegment(FILE);
+				JsonObject disk = readTree(file);
 				if (disk == null)
 				{
+					if (file.exists())
+					{
+						keepUnreadable();
+					}
 					// missing or unreadable: everything this client knows is written, not only its changes
 					synchronized (this)
 					{
 						disk = root.deepCopy();
+					}
+				}
+				else
+				{
+					// a 1.x save since: what it dropped of 2.0's is written back, not lost
+					synchronized (this)
+					{
+						keys.addAll(keepDropped(disk, root));
 					}
 				}
 				for (String k : keys)
@@ -531,8 +753,13 @@ public final class ProfileOptions implements LiveOptions
 						disk.remove(k);
 					}
 				}
-				AtomicFiles.write(dir, FILE, gson.toJson(disk).getBytes(StandardCharsets.UTF_8));
-				noteSeen();
+				if (!keys.isEmpty())
+				{
+					AtomicFiles.write(dir, FILE, gson.toJson(disk).getBytes(StandardCharsets.UTF_8));
+					noteSeen();
+				}
+				AtomicFiles.write(dir, KEEP_FILE, gson.toJson(keepTree(disk)).getBytes(StandardCharsets.UTF_8));
+				keepStale = false;
 				takeIn(disk);
 			}
 			catch (IOException | RuntimeException e)
@@ -554,8 +781,12 @@ public final class ProfileOptions implements LiveOptions
 	private void takeIn(JsonObject disk)
 	{
 		boolean any = false;
+		boolean resave;
 		synchronized (this)
 		{
+			// a 1.x client's save drops 2.0's keys and hotkeys: this client's stay, and are written back
+			Set<String> restored = keepDropped(disk, root);
+			restored.removeIf(dirty::contains);
 			Set<String> keys = new HashSet<>(root.keySet());
 			keys.addAll(disk.keySet());
 			for (String k : keys)
@@ -582,10 +813,20 @@ public final class ProfileOptions implements LiveOptions
 			{
 				publish();
 			}
+			dirty.addAll(restored);
+			resave = !restored.isEmpty();
+			if (resave)
+			{
+				log.info("{}: a 1.x save dropped 2.0's {}; writing them back", FILE, restored);
+			}
 		}
 		if (any)
 		{
 			changed();
+		}
+		if (resave)
+		{
+			saveLater();
 		}
 	}
 

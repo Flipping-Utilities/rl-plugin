@@ -24,7 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class RecipeService
 {
-	public static final String CUSTOM = "customRecipes";
+	public static final String CUSTOM = ProfileOptions.CUSTOM_RECIPES;
 	public static final String LOCAL = "localRecipes";
 	private static final Type LIST = new TypeToken<List<CatalogRecipe>>()
 	{
@@ -114,7 +114,11 @@ public final class RecipeService
 		fire();
 	}
 
-	/** Another client (or the 1.x view) changed the profile options: the v2 list is read again. */
+	/**
+	 * Another client (or the 1.x view) changed the profile options: the v2 list is read again, and recipes a 1.x client
+	 * added to its list are taken in. A file without the v2 list (a 1.x save drops it; ProfileOptions writes it back)
+	 * never empties the recipes here.
+	 */
 	private void reloadFromOptions()
 	{
 		ProfileOptions p = options;
@@ -123,14 +127,23 @@ public final class RecipeService
 			return;
 		}
 		List<CatalogRecipe> stored = p.get(CUSTOM, LIST);
-		List<CatalogRecipe> now = stored == null ? Collections.emptyList() : valid(stored);
 		boolean changed;
 		synchronized (this)
 		{
+			List<CatalogRecipe> base = stored == null ? new ArrayList<>(custom) : valid(stored);
+			List<CatalogRecipe> now = V1Recipes.migrate(p.raw(LOCAL), base, gson);
 			changed = !now.equals(custom);
 			if (changed)
 			{
 				custom = Collections.unmodifiableList(new ArrayList<>(now));
+			}
+			if (stored == null || !now.equals(base))
+			{
+				if (!now.equals(base))
+				{
+					log.info("took in {} custom recipes a 1.x client added", now.size() - base.size());
+				}
+				persist(now);
 			}
 		}
 		if (changed)
@@ -224,8 +237,11 @@ public final class RecipeService
 		{
 			return;
 		}
-		p.put(CUSTOM, gson.toJsonTree(list, LIST));
-		p.put(LOCAL, V1Recipes.v1MirrorJson(list, gson));
+		// both lists in one change: a listener never sees the new v2 list with the old mirror
+		java.util.Map<String, Object> both = new java.util.LinkedHashMap<>();
+		both.put(CUSTOM, gson.toJsonTree(list, LIST));
+		both.put(LOCAL, V1Recipes.v1MirrorJson(list, gson));
+		p.putAll(both);
 	}
 
 	// ================================================================== listeners

@@ -171,7 +171,15 @@ downloaded catalog replaces the compiled-in one only when it is newer.
 - Owned by `v2.recipes.RecipeService`, stored in the profile options (`accountwide.json`, edited as a JSON tree by
   `v2.settings.ProfileOptions`, so fields it doesn't know survive): v2 form in `customRecipes`, with a **v1 mirror** in
   `localRecipes` (integer view) so a rollback to 1.x keeps them. A save that changes nothing doesn't rewrite the file;
-  another client's recipes are picked up when the file changes (`reloadIfChanged`).
+  another client's recipes are picked up when the file changes (`reloadIfChanged`). Both lists are written in one
+  change (`ProfileOptions.putAll`).
+- **A released 1.x client rewrites accountwide.json from its own fields**, dropping `customRecipes` (and 2.0's
+  `shouldAddV2Options`, the insta notice keys and the options' `keyCode`/`modifiers`). `ProfileOptions` keeps them:
+  a 1.x save taken in while 2.0 runs keeps this client's values and writes them back; at the next start they come
+  back from `profile-options.special.json` (2.0's copy of its keys and the options, written with every save; 1.x
+  never touches a `.special.json`). Recipes a 1.x client added to `localRecipes` are taken in; a recipe it deleted or
+  renamed there is not mirrored back (the 2.0 list is the source of truth).
+- An unreadable accountwide.json is copied to `accountwide.corrupt-<ms>.backup.json` before 2.0 first writes it.
 - `RecipeService` also holds the catalog (`catalog()`, updated by `RecipeCatalogService` listeners); the ledger's
   recipe lookups (`CatalogRecipes` in `V2Integration`), Unresolved and the 1.x `RecipeHandler` all read it.
 - Migration (`V1Recipes.migrate`) runs on load: every 1.x local recipe not already represented (same key + name) gets a

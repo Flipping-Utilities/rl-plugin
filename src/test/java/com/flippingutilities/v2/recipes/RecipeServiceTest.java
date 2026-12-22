@@ -93,6 +93,62 @@ public class RecipeServiceTest
 		assertEquals(s.customRecipes(), back.customRecipes());
 	}
 
+	/** A released 1.x client's save: its own fields only (no customRecipes), optionally with one more 1.x recipe. */
+	private void saveAs1x(Recipe added) throws Exception
+	{
+		com.google.gson.JsonObject f = new JsonParser().parse(file()).getAsJsonObject();
+		f.remove(RecipeService.CUSTOM);
+		f.remove("shouldAddV2Options");
+		if (added != null)
+		{
+			f.getAsJsonArray(RecipeService.LOCAL).add(GSON.toJsonTree(added));
+		}
+		Files.write(dir.resolve("accountwide.json"), GSON.toJson(f).getBytes(StandardCharsets.UTF_8));
+		dir.resolve("accountwide.json").toFile().setLastModified(System.currentTimeMillis() + 5_000);
+	}
+
+	@Test
+	public void a1xSaveNeverWipesTheCustomRecipes() throws Exception
+	{
+		ProfileOptions options = ProfileOptions.load(root, GSON, null);
+		RecipeService s = new RecipeService(RecipeCatalogTest.CATALOG, GSON);
+		s.load(options);
+		CatalogRecipe runes = flexible("c:aaaaaaaaaa", "Runes");
+		assertTrue(s.save(runes));
+		assertTrue(s.save(flexible("c:bbbbbbbbbb", "More runes")));
+
+		// a 1.x client saves the file (and added a recipe of its own); this client's watcher takes it in
+		saveAs1x(new Recipe(Collections.singletonList(new RecipeItem(1, 2)), Collections.singletonList(new RecipeItem(2, 1)), "From 1.x"));
+		assertTrue(options.reloadIfChanged());
+		assertEquals("kept, plus the 1.x one", 3, s.customRecipes().size());
+		assertEquals("ids and fractional, flexible details kept", runes, s.custom("c:aaaaaaaaaa").get());
+
+		// an edit afterwards persists every recipe, not just the edited one
+		assertTrue(s.remove("c:bbbbbbbbbb"));
+		String json = file();
+		AccountWideData as1x = GSON.fromJson(json, AccountWideData.class);
+		assertEquals(2, as1x.getCustomRecipes().size());
+		assertEquals(2, as1x.getLocalRecipes().size());
+
+		// and the next start has the same recipes, with their ids
+		RecipeService back = load();
+		assertEquals(s.customRecipes(), back.customRecipes());
+		assertEquals(runes, back.custom("c:aaaaaaaaaa").get());
+	}
+
+	@Test
+	public void a1xSaveWhile20WasClosedDoesntLoseTheDetails() throws Exception
+	{
+		RecipeService s = load();
+		CatalogRecipe runes = flexible("c:aaaaaaaaaa", "Runes");
+		assertTrue(s.save(runes));
+		saveAs1x(null);
+
+		RecipeService back = load();
+		assertEquals(Collections.singletonList(runes), back.customRecipes());
+		assertTrue("written back", file().contains("\"customRecipes\""));
+	}
+
 	@Test
 	public void aFileWithNothingToTakeInIsNotRewritten() throws Exception
 	{

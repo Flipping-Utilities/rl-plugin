@@ -212,5 +212,136 @@ public class ProfileOptionsTest
 		JsonObject f = file();
 		assertTrue(f.has("after"));
 		assertTrue("not only the changed key", f.has(ProfileOptions.OPTIONS));
+		assertEquals("the unreadable file was kept aside first", "{not json", new String(Files.readAllBytes(corruptCopy()),
+			StandardCharsets.UTF_8));
+	}
+
+	@Test
+	public void anUnreadableFileIsKeptAsideBeforeTheFirstWrite() throws Exception
+	{
+		write("{\"options\": [oops");
+		ProfileOptions p = ProfileOptions.load(root, GSON, null);
+		assertEquals("started from the defaults", OptionMigration.defaults().size(), p.options().size());
+		assertTrue("and wrote them", file().has(ProfileOptions.OPTIONS));
+		Path copy = corruptCopy();
+		assertEquals("{\"options\": [oops", new String(Files.readAllBytes(copy), StandardCharsets.UTF_8));
+		assertFalse("1.x doesn't take the copy for an account",
+			com.flippingutilities.v2.storage.SpecialFiles.looksLikeAccount(copy.getFileName().toString()));
+
+		// a missing file is not unreadable: nothing is copied
+		Files.delete(copy);
+		Files.delete(dir.resolve("accountwide.json"));
+		ProfileOptions.load(root, GSON, null);
+		try (Stream<Path> s = Files.list(dir))
+		{
+			assertFalse(s.anyMatch(f -> f.getFileName().toString().startsWith("accountwide.corrupt-")));
+		}
+	}
+
+	private Path corruptCopy() throws Exception
+	{
+		try (Stream<Path> s = Files.list(dir))
+		{
+			return s.filter(f -> f.getFileName().toString().startsWith("accountwide.corrupt-")
+				&& f.getFileName().toString().endsWith(".backup.json")).findFirst().orElseThrow(AssertionError::new);
+		}
+	}
+
+	/** What a released 1.x client writes: its own fields only (no 2.0 keys, options without key codes). */
+	private void saveAs1x() throws Exception
+	{
+		JsonObject f = file();
+		JsonObject v1 = new JsonObject();
+		for (String k : new String[]{"options", "sections", "localRecipes", "shouldMakeNewAdditions", "enhancedSlots", "jwt"})
+		{
+			if (f.has(k))
+			{
+				v1.add(k, f.get(k).deepCopy());
+			}
+		}
+		for (com.google.gson.JsonElement o : v1.getAsJsonArray("options"))
+		{
+			o.getAsJsonObject().remove("keyCode");
+			o.getAsJsonObject().remove("modifiers");
+		}
+		write(GSON.toJson(v1));
+		// another mtime than our own save's, as a real later write has
+		dir.resolve("accountwide.json").toFile().setLastModified(System.currentTimeMillis() + 5_000);
+	}
+
+	private static List<Option> withCtrlHotkey(List<Option> options)
+	{
+		List<Option> out = new ArrayList<>(options);
+		Option o = new Option("", Option.UNDERCUT, "-7", false);
+		o.setHotkey(new com.flippingutilities.v2.ingame.Hotkey(java.awt.event.KeyEvent.VK_U, java.awt.event.InputEvent.CTRL_DOWN_MASK));
+		out.add(o);
+		return out;
+	}
+
+	private static Option undercut7(List<Option> options)
+	{
+		return options.stream().filter(o -> "-7".equals(o.getModifier())).findFirst().orElseThrow(AssertionError::new);
+	}
+
+	@Test
+	public void a1xSaveDoesntDrop20sKeysOrHotkeysInTheSession() throws Exception
+	{
+		ProfileOptions p = ProfileOptions.load(root, GSON, null);
+		int n = p.options().size() + 1;
+		p.setOptions(withCtrlHotkey(p.options()));
+		p.put(ProfileOptions.CUSTOM_RECIPES, GSON.fromJson("[{\"id\":\"c:x\"}]", com.google.gson.JsonArray.class));
+		assertFalse(file().get(ProfileOptions.ADD_V2_OPTIONS).getAsBoolean());
+
+		saveAs1x();
+		assertFalse(file().has(ProfileOptions.CUSTOM_RECIPES));
+		assertTrue(p.reloadIfChanged());
+
+		assertNotNull("kept here", p.raw(ProfileOptions.CUSTOM_RECIPES));
+		assertEquals(java.awt.event.InputEvent.CTRL_DOWN_MASK, undercut7(p.options()).getModifiers());
+		JsonObject f = file();
+		assertTrue("and written back", f.has(ProfileOptions.CUSTOM_RECIPES));
+		assertFalse(f.get(ProfileOptions.ADD_V2_OPTIONS).getAsBoolean());
+		assertEquals(n, f.getAsJsonArray(ProfileOptions.OPTIONS).size());
+		assertEquals(java.awt.event.InputEvent.CTRL_DOWN_MASK, undercut7(ProfileOptions.load(root, GSON, null).options()).getModifiers());
+	}
+
+	@Test
+	public void a1xSaveBetweenTwoStartsDoesntDrop20sKeys() throws Exception
+	{
+		ProfileOptions p = ProfileOptions.load(root, GSON, null);
+		// the user removed a source the 2.0 migration added: it must not come back
+		List<Option> fewer = new ArrayList<>(withCtrlHotkey(p.options()));
+		fewer.removeIf(o -> Option.HELD.equals(o.getProperty()));
+		p.setOptions(fewer);
+		p.put(ProfileOptions.CUSTOM_RECIPES, GSON.fromJson("[{\"id\":\"c:x\"}]", com.google.gson.JsonArray.class));
+		p.put(ProfileOptions.INSTA_NOTICE, "seen");
+
+		// 2.0 closed, a 1.x client saved, 2.0 starts again
+		saveAs1x();
+		ProfileOptions back = ProfileOptions.load(root, GSON, null);
+		assertNotNull(back.raw(ProfileOptions.CUSTOM_RECIPES));
+		assertEquals("seen", back.raw(ProfileOptions.INSTA_NOTICE).getAsString());
+		assertEquals("the removed source stays removed", fewer.size(), back.options().size());
+		assertTrue(back.options().stream().noneMatch(o -> Option.HELD.equals(o.getProperty())));
+		assertEquals(java.awt.event.InputEvent.CTRL_DOWN_MASK, undercut7(back.options()).getModifiers());
+		JsonObject f = file();
+		assertTrue("written back", f.has(ProfileOptions.CUSTOM_RECIPES));
+		assertFalse(f.get(ProfileOptions.ADD_V2_OPTIONS).getAsBoolean());
+		assertTrue(Files.exists(dir.resolve(ProfileOptions.KEEP_FILE)));
+		assertFalse(com.flippingutilities.v2.storage.SpecialFiles.looksLikeAccount(ProfileOptions.KEEP_FILE));
+	}
+
+	@Test
+	public void aChangedOptionGetsItsHotkeyFromItsLegacyKey()
+	{
+		JsonObject ref = new JsonParser().parse("{\"options\":[{\"key\":\"u\",\"property\":\"undercut\",\"modifier\":\"+0\","
+			+ "\"isQuantityOption\":false,\"keyCode\":85,\"modifiers\":128}]}").getAsJsonObject();
+		JsonObject in = new JsonParser().parse("{\"options\":[{\"key\":\"u\",\"property\":\"undercut\",\"modifier\":\"+1\","
+			+ "\"isQuantityOption\":false}]}").getAsJsonObject();
+		assertTrue(ProfileOptions.keepDropped(in, ref).contains(ProfileOptions.OPTIONS));
+		JsonObject o = in.getAsJsonArray("options").get(0).getAsJsonObject();
+		assertEquals("plain U from the legacy key: the modifier changed, so it isn't the same option", 0,
+			o.get("modifiers").getAsInt());
+		assertEquals(java.awt.event.KeyEvent.VK_U, o.get("keyCode").getAsInt());
 	}
 }

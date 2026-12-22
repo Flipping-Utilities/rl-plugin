@@ -463,7 +463,9 @@ public class CustomRecipeManagerPanel extends JPanel {
         DataHandler dataHandler = plugin.getDataHandler();
         plugin.getRecipeHandler().storeCustomRecipes(dataHandler.getAccountWideData());
         dataHandler.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
-        dataHandler.storeData();
+        //EDT: merged into the profile options now, written on the plugin's IO thread (storeData would wait on the
+        //file locks here)
+        dataHandler.storeDataLater();
     }
 
     /** The v2 quantity (0.2, 1.075...) when the recipe has one, "?" marking a by-product. */
