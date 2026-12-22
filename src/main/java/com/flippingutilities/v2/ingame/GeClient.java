@@ -167,6 +167,7 @@ public final class GeClient
 	public static List<SnapshotBuilder.SlotInput> slots(Client client, ItemManager items, AccountData account)
 	{
 		GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
+		Map<Integer, FlippingItem> itemsInSlots = account == null ? Collections.emptyMap() : itemsOf(account, offers);
 		List<SnapshotBuilder.SlotInput> out = new ArrayList<>(8);
 		for (int i = 0; i < 8; i++)
 		{
@@ -190,7 +191,8 @@ public final class GeClient
 					Instant last = timers.get(i).getLastUpdate();
 					lastActivity = last == null || timers.get(i).offerOccurredAtUnknownTime ? null : last.toEpochMilli();
 				}
-				tradeId = tradeIdOf(account, o.getItemId(), i, buy);
+				tradeId = tradeIdOf(account, itemsInSlots.get(o.getItemId()), i, buy, active, o.getTotalQuantity(),
+					o.getQuantitySold(), o.getPrice());
 			}
 			out.add(SnapshotBuilder.SlotInput.builder()
 				.index(i)
@@ -209,11 +211,55 @@ public final class GeClient
 		return out;
 	}
 
-	/** Id of the slot's trade in the history (the newest offer of that slot and side), or null. */
-	static String tradeIdOf(AccountData account, int itemId, int slot, boolean buy)
+	/** The account's items for the items in the slots, found in one pass over its trades. */
+	static Map<Integer, FlippingItem> itemsOf(AccountData account, GrandExchangeOffer[] offers)
 	{
-		FlippingItem item = findItem(account, itemId);
-		if (item == null)
+		if (offers == null)
+		{
+			return Collections.emptyMap();
+		}
+		Map<Integer, FlippingItem> out = new HashMap<>();
+		for (GrandExchangeOffer o : offers)
+		{
+			if (o != null && o.getItemId() > 0)
+			{
+				out.put(o.getItemId(), null);
+			}
+		}
+		if (out.isEmpty())
+		{
+			return out;
+		}
+		int missing = out.size();
+		for (FlippingItem item : account.getTrades())
+		{
+			if (out.containsKey(item.getItemId()) && out.get(item.getItemId()) == null)
+			{
+				out.put(item.getItemId(), item);
+				if (--missing == 0)
+				{
+					break;
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Id of the GE order in a slot as the history knows it, or null when the history has no snapshot of that order.
+	 * The newest history offer of the slot and side is only that order's when the facts agree: 1.x stores nothing
+	 * for an order before its first fill, so after cancelling and re-listing in the same slot the newest offer there
+	 * is the earlier order's, which would show its profit and "missing buy" on the new one.
+	 *
+	 * @param item        the account's item for the slot's item id, or null
+	 * @param active      the slot is still buying/selling
+	 * @param listedPrice the slot's price per item
+	 */
+	static String tradeIdOf(AccountData account, FlippingItem item, int slot, boolean buy, boolean active,
+							long totalQty, long filledQty, long listedPrice)
+	{
+		// no fill yet: the history can't have this order (see above)
+		if (item == null || filledQty <= 0)
 		{
 			return null;
 		}
@@ -223,22 +269,42 @@ public final class GeClient
 			OfferEvent o = offers.get(i);
 			if (o.getSlot() == slot && o.isBuy() == buy)
 			{
-				return o.getUuid();
+				OfferEvent lastInSlot = account.getLastOffers() == null ? null : account.getLastOffers().get(slot);
+				return sameOrder(o, lastInSlot, active, totalQty, filledQty, listedPrice) ? o.getUuid() : null;
 			}
 		}
 		return null;
 	}
 
-	static FlippingItem findItem(AccountData account, int itemId)
+	/**
+	 * Whether a stored offer can be a snapshot of the order now in the slot (same rule as the 1.x history uses to
+	 * keep an order's id across fills, plus what the live slot adds).
+	 *
+	 * @param lastInSlot the slot's last screened GE event ({@code AccountData.lastOffers}), or null
+	 */
+	static boolean sameOrder(OfferEvent stored, OfferEvent lastInSlot, boolean active, long totalQty, long filledQty,
+							 long listedPrice)
 	{
-		for (FlippingItem item : account.getTrades())
+		// an order's size never changes and its fills never go backwards
+		if (stored.getTotalQuantityInTrade() != totalQty || stored.getCurrentQuantityInTrade() > filledQty)
 		{
-			if (item.getItemId() == itemId)
-			{
-				return item;
-			}
+			return false;
 		}
-		return null;
+		// a finished order is final: it can't be the one still running, nor one that has filled more since
+		if (stored.isComplete() && (active || stored.getCurrentQuantityInTrade() != filledQty))
+		{
+			return false;
+		}
+		// the listed price is only kept in memory (0 for offers loaded from disk)
+		if (stored.getListedPrice() > 0 && listedPrice > 0 && stored.getListedPrice() != listedPrice)
+		{
+			return false;
+		}
+		// the slot's last event carries when its order was placed (when the plugin saw it being placed): a stored
+		// offer of an order placed at another time is an earlier order
+		return lastInSlot == null || lastInSlot.getItemId() != stored.getItemId() || lastInSlot.isBuy() != stored.isBuy()
+			|| lastInSlot.getTradeStartedAt() == null || stored.getTradeStartedAt() == null
+			|| lastInSlot.getTradeStartedAt().equals(stored.getTradeStartedAt());
 	}
 
 	/** GE limit usage of every item the account bought in its current limit window. */
