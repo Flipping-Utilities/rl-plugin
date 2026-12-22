@@ -492,7 +492,7 @@ public class BatchEquivalenceTest
 		List<String> txs = new ArrayList<>();
 		for (TransactionRecord t : l.transactions())
 		{
-			txs.add(Ledger.signature(t));
+			txs.add(RecordCodec.encode(Ledger.signature(t)));
 		}
 		txs.sort(null);
 		txs.forEach(x -> sb.append("tx ").append(x).append('\n'));

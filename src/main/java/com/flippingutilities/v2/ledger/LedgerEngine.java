@@ -576,7 +576,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			ensureWritable();
-			return doAppend(account, records, arrivals, null);
+			return doAppend(account, records, arrivals);
 		});
 	}
 
@@ -608,7 +608,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			ensureWritable();
-			return doAppend(account, records, null, null);
+			return doAppend(account, records, null);
 		});
 	}
 
@@ -1386,7 +1386,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** What a choice would do, without journaling it. {@code items}: items the choice concerns (UI knows them). */
 	public CompletableFuture<Preview> preview(String account, LedgerRecord choice, int... items)
 	{
-		return run(() -> doCommand(account, choice, now(), false, items, null));
+		return run(() -> doCommand(account, choice, now(), false, items));
 	}
 
 	/** Applies and journals a choice; the returned preview is what it did. Fails with {@link LedgerException}. */
@@ -1394,7 +1394,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			ensureWritable();
-			Preview p = doCommand(account, choice, now(), true, items, null);
+			Preview p = doCommand(account, choice, now(), true, items);
 			publish();
 			return p;
 		});
@@ -1646,6 +1646,9 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(c);
 	}
+
+	/** Message of the asserts on methods that only the ledger thread (the single writer) may run. */
+	private static final String LEDGER_THREAD_ONLY = "ledger thread only";
 
 	/** True on the ledger thread (or always, for an inline engine). */
 	public boolean onLedgerThread()
@@ -2369,9 +2372,10 @@ public final class LedgerEngine implements AutoCloseable
 
 	// ================================================================== append
 
-	private List<StoredRecord> doAppend(String account, List<? extends LedgerRecord> records, List<Long> arrivals,
-		Map<String, String> remote) throws IOException
+	private List<StoredRecord> doAppend(String account, List<? extends LedgerRecord> records, List<Long> arrivals)
+		throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		settled(account);
 		if (!accounts.contains(account))
 		{
@@ -2439,10 +2443,6 @@ public final class LedgerEngine implements AutoCloseable
 					List<LedgerRecord> out = hot.apply(account, r, at);
 					stats.hotCommands++;
 					IndexMath.addLastCommand(index, hot);
-					if (remote != null)
-					{
-						out = adoptRemote(hot, out, remote);
-					}
 					int[] tags = itemsOf(r, hot, null);
 					pending.add(StoredRecord.of(at, tags, r));
 					noteTie(r, tags);
@@ -2466,7 +2466,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 			}
 			journaled.addAll(flushPending(account, pending));
-			doCommand(account, r, at, true, null, remote);
+			doCommand(account, r, at, true, null);
 			journaled.addAll(lastJournaled);
 		}
 		journaled.addAll(flushPending(account, pending));
@@ -2615,25 +2615,6 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			hotItemRemove(id);
 		}
-	}
-
-	private static List<LedgerRecord> adoptRemote(Ledger l, List<LedgerRecord> out, Map<String, String> remote)
-	{
-		List<LedgerRecord> res = new ArrayList<>(out.size());
-		for (LedgerRecord r : out)
-		{
-			if (r instanceof TransactionRecord)
-			{
-				TransactionRecord x = (TransactionRecord) r;
-				String id = remote.remove(Ledger.signature(x));
-				if (id != null && !id.equals(x.getId()) && l.renameTx(x.getId(), id))
-				{
-					r = x.toBuilder().id(id).build();
-				}
-			}
-			res.add(r);
-		}
-		return res;
 	}
 
 	// ================================================================== component path
@@ -3099,11 +3080,10 @@ public final class LedgerEngine implements AutoCloseable
 	 * Runs one command on component ledgers. Facts and item-scoped choices run on one component; choices that concern
 	 * no item (account-wide policies and rules) run on every component of the cluster.
 	 */
-	private Preview doCommand(String account, LedgerRecord r, long at, boolean commit, int[] hint, Map<String, String> remote)
-		throws IOException
+	private Preview doCommand(String account, LedgerRecord r, long at, boolean commit, int[] hint) throws IOException
 	{
 		settled(account);
-		return doCommands(account, Collections.singletonList(r), at, commit, hint, remote);
+		return doCommands(account, Collections.singletonList(r), at, commit, hint);
 	}
 
 	/**
@@ -3115,7 +3095,7 @@ public final class LedgerEngine implements AutoCloseable
 		throws IOException
 	{
 		settled(account);
-		return doCommands(account, rs, at, commit, hint, null);
+		return doCommands(account, rs, at, commit, hint);
 	}
 
 	// ================================================================== choices made during a rebuild (W4 upgrade answer)
@@ -3956,9 +3936,10 @@ public final class LedgerEngine implements AutoCloseable
 	 *   of the batch stays in force (review B3).</li>
 	 * </ul>
 	 */
-	private Preview doCommands(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint,
-		Map<String, String> remote) throws IOException
+	private Preview doCommands(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint)
+		throws IOException
 	{
+		assert onLedgerThread() : LEDGER_THREAD_ONLY;
 		Set<String> accts = cluster(Collections.singleton(account));
 		Set<Integer> items = new TreeSet<>();
 		List<int[]> recItems = new ArrayList<>(rs.size());
@@ -4057,10 +4038,6 @@ public final class LedgerEngine implements AutoCloseable
 				// items of every transaction the batch voided, including one an earlier record of the same batch created: a
 				// void journaled without its items is invisible to per-item loads
 				Map<String, int[]> voided = voidedItems(c.l);
-				if (remote != null)
-				{
-					out = adoptRemote(c.l, out, remote);
-				}
 				for (int k = 0; k < rs.size(); k++)
 				{
 					LedgerRecord x = rs.get(k);

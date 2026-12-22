@@ -783,7 +783,7 @@ public final class Ledger
 				made.put("decision:" + d.getId(), d);
 			}
 		}
-		Map<String, List<Tx>> gone = new HashMap<>();
+		Map<TransactionRecord, List<Tx>> gone = new HashMap<>();
 		for (Tx t : cmdDeactivated)
 		{
 			if (t.id != null && !t.active)
@@ -797,7 +797,7 @@ public final class Ledger
 			{
 				continue;
 			}
-			List<Tx> same = gone.get(signature(t));
+			List<Tx> same = gone.isEmpty() ? null : gone.get(signature(t));
 			if (same != null && !same.isEmpty())
 			{
 				if (!t.produces.isEmpty())
@@ -1075,7 +1075,7 @@ public final class Ledger
 			return; // derived: the engine re-creates it from its producer
 		}
 		MovementRecord old = movements.get(m.getId());
-		if (old != null && RecordCodec.encode(old).equals(RecordCodec.encode(m)))
+		if (old != null && sameEncoding(old, m))
 		{
 			return;
 		}
@@ -3648,7 +3648,17 @@ public final class Ledger
 
 	private static boolean same(DecisionRecord a, DecisionRecord b)
 	{
-		return a != null && RecordCodec.encode(a).equals(RecordCodec.encode(b));
+		return a != null && sameEncoding(a, b);
+	}
+
+	/**
+	 * Whether two records journal the same line. Equal records always do (the encoding is a function of the fields), so
+	 * that common case skips the encoding; unequal ones still compare encoded, because a few unequal records encode the
+	 * same (an {@code extra} key the record also has, a null that decodes to a default).
+	 */
+	private static boolean sameEncoding(LedgerRecord a, LedgerRecord b)
+	{
+		return a.equals(b) || RecordCodec.encode(a).equals(RecordCodec.encode(b));
 	}
 
 	/**
@@ -4105,7 +4115,7 @@ public final class Ledger
 	private List<LedgerRecord> commit()
 	{
 		List<LedgerRecord> out = new ArrayList<>();
-		Map<String, List<Tx>> removedBySig = new HashMap<>();
+		Map<TransactionRecord, List<Tx>> removedBySig = new HashMap<>();
 		List<Tx> removed = new ArrayList<>();
 		for (Tx t : cmdDeactivated)
 		{
@@ -4127,7 +4137,8 @@ public final class Ledger
 		List<Tx> fresh = new ArrayList<>();
 		for (Tx t : added)
 		{
-			List<Tx> same = removedBySig.get(signature(t));
+			// nothing released (the usual in-order fill): no signature to build
+			List<Tx> same = removedBySig.isEmpty() ? null : removedBySig.get(signature(t));
 			if (same != null && !same.isEmpty())
 			{
 				Tx old = same.remove(0);
@@ -4199,7 +4210,7 @@ public final class Ledger
 		for (Map.Entry<String, MovementRecord> e : nowEngine.entrySet())
 		{
 			MovementRecord last = engineMovements.get(e.getKey());
-			if (last == null || !RecordCodec.encode(last).equals(RecordCodec.encode(e.getValue())))
+			if (last == null || !sameEncoding(last, e.getValue()))
 			{
 				engineMovements.put(e.getKey(), e.getValue());
 				out.add(e.getValue());
@@ -4240,11 +4251,9 @@ public final class Ledger
 	}
 
 	/** Content of a transaction without identity/bookkeeping fields: equal signature = the same locked result. */
-	private static String signature(Tx t)
+	private static TransactionRecord signature(Tx t)
 	{
-		TransactionRecord r = t.toRecord().toBuilder().id("x").createdAt(null).supersedes(null).provenance(null)
-			.note(null).extra(null).build();
-		return RecordCodec.encode(r);
+		return signature(t.toRecord());
 	}
 
 	// ================================================================== queries
@@ -5469,7 +5478,7 @@ public final class Ledger
 				rest.add(t);
 			}
 		}
-		Map<String, List<TransactionRecord>> bySig = new HashMap<>();
+		Map<TransactionRecord, List<TransactionRecord>> bySig = new HashMap<>();
 		for (List<TransactionRecord> left : byContent.values())
 		{
 			for (TransactionRecord x : left)
@@ -5520,10 +5529,18 @@ public final class Ledger
 		return x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null).extra(null).build();
 	}
 
-	static String signature(TransactionRecord x)
+	/**
+	 * The content key two transactions share exactly when their encoded lines are equal once the identity and
+	 * bookkeeping fields are cleared (what used to be compared as JSON strings, without encoding). With {@code extra}
+	 * cleared, the codec writes every other field injectively (RecordCodecCompletenessTest checks it drops none), except
+	 * a null state or pool, which it writes like closed or flip: those are normalized here.
+	 */
+	static TransactionRecord signature(TransactionRecord x)
 	{
-		return RecordCodec.encode(x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null)
-			.extra(null).build());
+		return x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null).extra(null)
+			.state(x.getState() == null ? TxState.CLOSED : x.getState())
+			.pool(x.getPool() == null ? Pool.FLIP : x.getPool())
+			.build();
 	}
 
 	// ------------------------------------------------------------------ derived state out
@@ -5770,26 +5787,4 @@ public final class Ledger
 		return accounts;
 	}
 
-	/** Renames an active transaction (adopting the id another device journaled for the same content). */
-	boolean renameTx(String from, String to)
-	{
-		Tx t = active.get(from);
-		if (t == null || active.containsKey(to))
-		{
-			return false;
-		}
-		Map<String, Tx> copy = new LinkedHashMap<>(active);
-		active.clear();
-		for (Map.Entry<String, Tx> e : copy.entrySet())
-		{
-			active.put(e.getKey().equals(from) ? to : e.getKey(), e.getValue());
-		}
-		t.id = to;
-		return true;
-	}
-
-	static List<String> listOf(String... s)
-	{
-		return Arrays.asList(s);
-	}
 }
