@@ -627,10 +627,13 @@ public final class FillCoalescer
 				return out;
 			}
 			if (known.getId().equals(s.getId()) && known.getCreatedAt() > 0 && known.getCreatedAt() == s.getCreatedAt()
-				&& s.getFilledQty() <= known.getFilledQty() && s.getSpent() <= known.getSpent())
+				&& s.getFilledQty() <= known.getFilledQty() && s.getSpent() <= known.getSpent()
+				&& s.getUpdatedAt() > 0 && s.getUpdatedAt() <= known.getUpdatedAt())
 			{
 				// an earlier snapshot of this finished order, seen again (offers recorded while the account wasn't open,
-				// folded a second time after a crash): the same order, nothing new
+				// folded a second time after a crash): the same order, nothing new. A later snapshot is a new order:
+				// 1.x reads its frozen file at each start, so a slot's last offer there can be one 2.0 finished since,
+				// and 1.x gives the next order in that slot its id and start time
 				log.debug("trade {} is finished; an earlier snapshot of it is ignored", known.getId());
 				out.drop = true;
 				return out;
