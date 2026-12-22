@@ -3,6 +3,7 @@ package com.flippingutilities.v2.ingame;
 import com.flippingutilities.FlippingConfig;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.model.Option;
 import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.ui.widgets.OfferGraphChartOverlay;
@@ -24,12 +25,16 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
-import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
+import net.runelite.api.ScriptID;
+import net.runelite.api.events.ScriptPostFired;
+import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 import net.runelite.api.events.VarClientIntChanged;
+import net.runelite.api.gameval.VarPlayerID;
+import net.runelite.api.gameval.VarbitID;
 import net.runelite.client.Notifier;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatMessageManager;
@@ -155,7 +160,8 @@ public class LiveLoop
 	private OfferGraphChartOverlay chartOverlay;
 
 	private Host host;
-	private V1LiveSnapshotAdapter adapter;
+	/** Read by the refresh task, the wiki fetcher's callback and the overlays: published by a volatile write. */
+	private volatile V1LiveSnapshotAdapter adapter;
 	private String adapterGame;
 	/** The ledger over the 1.x replay for upgraded accounts (W3); kept across adapter rebuilds. */
 	private volatile V1LiveSnapshotAdapter.Overlay overlay;
@@ -179,12 +185,14 @@ public class LiveLoop
 	private volatile Pending pendingQuantity;
 	private volatile Reprice reprice;
 	private volatile ChipResolver.Settings chipSettings = ChipResolver.Settings.builder().build();
+	/** The chatbox colours, read on the client thread each tick for the [Flip] lines built on the adapter thread. */
+	private volatile Palette chatPalette = Palette.LIGHT;
 
 	// client thread only
 	private List<SnapshotBuilder.SlotInput> lastSlots = Collections.emptyList();
 	private final SlotView.State[] lastStates = new SlotView.State[8];
 	private int tick;
-	private String lastCompletion;
+	private final SlotRefresh slotRefresh = new SlotRefresh();
 
 	// ------------------------------------------------------------------ lifecycle
 
@@ -198,7 +206,7 @@ public class LiveLoop
 		averages.start();
 		applySettings();
 
-		stripOverlay = new OfferSetupStripOverlay(this, client, itemManager, tooltipManager);
+		stripOverlay = new OfferSetupStripOverlay(this, client, tooltipManager);
 		slotOverlay = new SlotStatusOverlay(this, client, tooltipManager);
 		hudOverlay = new SessionHudOverlay(this, client);
 		floatingOverlay = new FloatingProfitOverlay(client);
@@ -254,6 +262,7 @@ public class LiveLoop
 			adapter = null;
 		}
 		slotWatcher.reset();
+		slotRefresh.reset();
 		context = null;
 		prompt = GeClient.Prompt.NONE;
 		pendingPrice = null;
@@ -264,17 +273,20 @@ public class LiveLoop
 
 	private void createAdapter(String game)
 	{
-		if (adapter != null)
+		V1LiveSnapshotAdapter old = adapter;
+		if (old != null)
 		{
-			adapter.shutdown();
+			// a game switch runs on the client thread: don't wait for the old replay thread
+			old.shutdown(false);
 		}
-		adapter = new V1LiveSnapshotAdapter(game);
+		V1LiveSnapshotAdapter a = new V1LiveSnapshotAdapter(game);
 		adapterGame = game;
-		adapter.addListener(feedback);
+		a.addListener(feedback);
 		if (overlay != null)
 		{
-			adapter.setOverlay(overlay);
+			a.setOverlay(overlay);
 		}
+		adapter = a;
 	}
 
 	private V1LiveSnapshotAdapter adapter()
@@ -350,8 +362,12 @@ public class LiveLoop
 		slotWatcher.reset();
 	}
 
-	/** An offer event updated one item of the logged-in account. */
-	public void onTradeUpdated(String accountName, FlippingItem item)
+	/**
+	 * An offer event updated one item of the logged-in account.
+	 *
+	 * @param screened the GE event as the 1.x pipeline screened it (duplicates and replays already dropped)
+	 */
+	public void onTradeUpdated(String accountName, FlippingItem item, OfferEvent screened)
 	{
 		if (adapter == null || host == null || item == null)
 		{
@@ -361,6 +377,22 @@ public class LiveLoop
 		Map<String, PartialOffer> partials = account == null ? null : host.partialsFor(account).apply(item.getItemId());
 		adapter.updateItem(GeClient.history(accountName, item, partials), true);
 		pushSlotsAndLimits(true);
+		if (config.notifyOfferCompleted() && announcesCompletion(screened))
+		{
+			notifier.notify((screened.getState() == GrandExchangeOfferState.BOUGHT ? "Bought " : "Sold ")
+				+ LiveFormat.exact(screened.getCurrentQuantityInTrade()) + " " + itemManager.getItemComposition(screened.getItemId()).getName());
+		}
+	}
+
+	/**
+	 * A finished buy or sell seen live. The 1.x screening already drops the duplicate events and the slots the game
+	 * replays on login and world hop that it has seen before; an offer that finished while logged out arrives at
+	 * login ({@code beforeLogin}) and is not news.
+	 */
+	static boolean announcesCompletion(OfferEvent screened)
+	{
+		return screened != null && !screened.isBeforeLogin()
+			&& (screened.getState() == GrandExchangeOfferState.BOUGHT || screened.getState() == GrandExchangeOfferState.SOLD);
 	}
 
 	public void onWikiLatest(Map<Integer, WikiItemMargins> latest)
@@ -431,6 +463,7 @@ public class LiveLoop
 		{
 			return;
 		}
+		slotRefresh.rebuilt();
 		List<SnapshotBuilder.SlotInput> slots = GeClient.slots(client, itemManager, account);
 		if (force || !slots.equals(lastSlots))
 		{
@@ -448,11 +481,21 @@ public class LiveLoop
 	@Subscribe
 	public void onGameTick(GameTick tick)
 	{
-		if (host == null || host.loggedInAccount() == null)
+		if (host == null)
 		{
 			return;
 		}
-		pushSlotsAndLimits(false);
+		chatPalette = Palette.chatbox(client);
+		refreshSetup();
+		if (host.loggedInAccount() == null)
+		{
+			return;
+		}
+		// the slots only change with GE events (and the pipeline's updates after them), not every tick
+		if (slotRefresh.due())
+		{
+			pushSlotsAndLimits(false);
+		}
 		if (++this.tick % 2 != 0)
 		{
 			return;
@@ -514,28 +557,54 @@ public class LiveLoop
 	@Subscribe
 	public void onGrandExchangeOfferChanged(GrandExchangeOfferChanged event)
 	{
-		if (!config.notifyOfferCompleted() || client.getGameState() != GameState.LOGGED_IN || host == null
-			|| host.loggedInAccount() == null)
+		// read on the next tick, once every handler (the 1.x pipeline, slot timers) has seen the event
+		slotRefresh.markDirty();
+	}
+
+	/** The offer setup's varps/varbits: item, price, quantity, slot. */
+	@Subscribe
+	public void onVarbitChanged(VarbitChanged event)
+	{
+		int varbit = event.getVarbitId();
+		int varp = event.getVarpId();
+		if (varbit == VarbitID.GE_NEWOFFER_QUANTITY || varbit == VarbitID.GE_SELECTEDSLOT
+			|| (varbit == -1 && (varp == VarPlayerID.TRADINGPOST_SEARCH || varp == VarPlayerID.GE_NEWOFFER_PRICE)))
+		{
+			refreshSetup();
+		}
+	}
+
+	/** The setup panel was (re)built: buy or sell, opened or switched. */
+	@Subscribe
+	public void onScriptPostFired(ScriptPostFired event)
+	{
+		if (event.getScriptId() == ScriptID.GE_OFFERS_SETUP_BUILD)
+		{
+			refreshSetup();
+		}
+	}
+
+	/**
+	 * Tracks the offer being set up for the strip and the option hotkeys (which work with the strip hidden), on the
+	 * events that change it and each tick (coins, time). Client thread.
+	 */
+	private void refreshSetup()
+	{
+		if (host == null)
 		{
 			return;
 		}
-		GrandExchangeOffer o = event.getOffer();
-		GrandExchangeOfferState s = o.getState();
-		if (s != GrandExchangeOfferState.BOUGHT && s != GrandExchangeOfferState.SOLD)
+		if (client.getGameState() != GameState.LOGGED_IN || !GeClient.setupOpen(client))
 		{
+			onSetupClosed();
 			return;
 		}
-		// each completion arrives twice, and every slot replays on login: only announce new ones
-		String key = event.getSlot() + ":" + s + ":" + o.getItemId() + ":" + o.getQuantitySold() + ":" + o.getSpent();
-		if (key.equals(lastCompletion) || client.getTickCount() <= 5)
+		GeClient.Prompt p = GeClient.prompt(client);
+		OfferContext ctx = GeClient.offerContext(client, itemManager, -1, System.currentTimeMillis());
+		if (ctx != null)
 		{
-			lastCompletion = key;
-			return;
+			onSetupFrame(ctx, p);
 		}
-		lastCompletion = key;
-		String name = itemManager.getItemComposition(o.getItemId()).getName();
-		notifier.notify((s == GrandExchangeOfferState.BOUGHT ? "Bought " : "Sold ") + LiveFormat.exact(o.getQuantitySold())
-			+ " " + name);
 	}
 
 	@Subscribe
@@ -638,8 +707,8 @@ public class LiveLoop
 		return h == null ? Collections.emptyList() : h.options();
 	}
 
-	/** Called by the strip overlay each frame the offer setup shows (client thread). */
-	void onSetupFrame(OfferContext ctx, GeClient.Prompt p)
+	/** The offer setup shows (client thread, from {@link #refreshSetup}). */
+	private void onSetupFrame(OfferContext ctx, GeClient.Prompt p)
 	{
 		OfferContext before = context;
 		if (before != null && (before.getItemId() != ctx.getItemId() || before.isBuy() != ctx.isBuy()))
@@ -651,8 +720,8 @@ public class LiveLoop
 		prompt = p;
 	}
 
-	/** Called by the strip overlay when the offer setup is not showing (client thread). */
-	void onSetupClosed()
+	/** The offer setup is not showing (client thread, from {@link #refreshSetup}). */
+	private void onSetupClosed()
 	{
 		if (context != null)
 		{
@@ -661,6 +730,18 @@ public class LiveLoop
 			pendingQuantity = null;
 		}
 		prompt = GeClient.Prompt.NONE;
+	}
+
+	/** The offer being set up, or null (any thread). */
+	OfferContext context()
+	{
+		return context;
+	}
+
+	/** The GE prompt open over the offer setup (any thread). */
+	GeClient.Prompt prompt()
+	{
+		return prompt;
 	}
 
 	Pending pending(boolean quantity)
@@ -878,7 +959,7 @@ public class LiveLoop
 				if (config.chatFlipLines())
 				{
 					String hint = sale.getUnmatchedQty() > 0 ? safeHint(sale) : null;
-					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint, Palette.chatbox(client)));
+					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint, chatPalette));
 				}
 				FloatingProfitOverlay f = floatingOverlay;
 				if (config.floatingProfitEnabled() && f != null && sale.getMatchedQty() > 0)
