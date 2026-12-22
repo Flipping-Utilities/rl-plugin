@@ -626,6 +626,15 @@ public final class FillCoalescer
 				out.drop = true;
 				return out;
 			}
+			if (known.getId().equals(s.getId()) && known.getCreatedAt() > 0 && known.getCreatedAt() == s.getCreatedAt()
+				&& s.getFilledQty() <= known.getFilledQty() && s.getSpent() <= known.getSpent())
+			{
+				// an earlier snapshot of this finished order, seen again (offers recorded while the account wasn't open,
+				// folded a second time after a crash): the same order, nothing new
+				log.debug("trade {} is finished; an earlier snapshot of it is ignored", known.getId());
+				out.drop = true;
+				return out;
+			}
 		}
 		if (!used)
 		{

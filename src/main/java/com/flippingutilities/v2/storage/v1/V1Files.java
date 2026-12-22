@@ -25,8 +25,9 @@ import net.runelite.client.util.Filepath;
 /**
  * The v1 account files at a profile's game root ({@code <rsn>.json}, listed exactly as 1.x lists them) and which
  * account each one is linked to. Unlinked files can be attached to an account: converted when the account has no
- * journal yet, otherwise imported into it (nothing deleted). Attaching never modifies the v1 file itself; while the
- * account still dual-writes another file, the attached one is imported once and left unlinked.
+ * journal yet, otherwise imported into it (nothing deleted). Attaching never modifies the v1 file itself. The runtime
+ * attaches a file 1.x saved under another name (a rename while 2.0 wasn't running): at the writer's file scan when the
+ * file records the account id, at the account's login otherwise ({@code V2Runtime.attachUnclaimed}).
  */
 @Slf4j
 public final class V1Files
@@ -98,8 +99,8 @@ public final class V1Files
 	}
 
 	/**
-	 * The unclaimed file that belongs to an account: by recorded account id first, then by name. Planned (offer an
-	 * attach at login), not wired into the runtime yet; see storage.md, "Unclaimed files".
+	 * The unclaimed file that belongs to an account: by recorded account id first, then by name. Looked up at the
+	 * login of an upgraded account (storage.md, "Unclaimed files").
 	 */
 	public static Candidate unclaimedFor(ProfileStore profile, String accountHash, String displayName)
 		throws IOException
@@ -156,10 +157,9 @@ public final class V1Files
 
 	/**
 	 * Attaches a v1 file to an account: converts it when the account has no journal, otherwise imports it (new
-	 * trades, extra fills, closes and edits; no deletions). The file is linked to the account afterwards, so dual-write
-	 * keeps it current until the account confirms.
-	 *
-	 * <p>Planned, not wired into the runtime or UI yet (storage.md, "Unclaimed files").</p>
+	 * trades, extra fills, closes and edits; no deletions). The file is linked to the account afterwards (frozen: 1.x
+	 * changes to it are imported, 2.0 never writes it). The runtime calls it when the linked file is gone (1.x renamed
+	 * it); while the linked file exists it imports the other one once ({@link V1Sync#importOnce}).
 	 *
 	 * @throws IOException if the file is linked to another account or records another account id
 	 */
@@ -200,7 +200,7 @@ public final class V1Files
 		boolean confirmed = store.state().isMigrationConfirmed();
 		if (current != null && current.has("file") && !current.get("file").getAsString().equals(file) && !confirmed)
 		{
-			// the account dual-writes another file: import this one once, the link stays (its trades reach that file)
+			// an older beta still dual-writes another file: import this one once, the link stays
 			return new V1Sync(store, profile.gameRoot(), gson).importOnce(file);
 		}
 		JsonObject root = store.state().json();
@@ -217,7 +217,7 @@ public final class V1Files
 		link.addProperty("mtime", -1L);
 		link.addProperty("sha256", "");
 		link.addProperty("linkedAt", profile.options().now());
-		// mirror point 0: no deletion is inferred from this file, and every journal trade is dual-written to it
+		// mirror point 0: no deletion is inferred from this file (and the escape hatch writes every journal trade to it)
 		link.addProperty("mirroredPos", 0L);
 		root.add("v1", link);
 		store.saveState();

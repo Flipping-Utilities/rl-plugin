@@ -22,14 +22,12 @@ import net.runelite.client.util.Filepath;
 
 /**
  * Runs 2.0 (W3) inside the plugin: one {@link V2Runtime} over the loaded history folder (regular or hardcore), fed
- * by the 1.x offer pipeline, logins and logouts. Off with the classic sidebar: then nothing of 2.0 runs and 1.x
- * owns every file, as in 1.x.
+ * by the 1.x offer pipeline, logins and logouts. Always on: the classic sidebar is a view only.
  * <p>
- * <b>Files.</b> Once an account is upgraded, 2.0 writes its v1 file and 1.x stops saving it ({@link DataHandler#handOver}).
- * 1.x keeps its loaded copy up to date from the same offers (the classic panels and the live overlays read it), and
- * that copy is what gives offers their stable trade ids. Turning 2.0 off mid-session (classic sidebar) pauses the
- * offer pipeline, lets 2.0 write everything, reloads the files it wrote, then replays the paused offers, so 1.x
- * saves nothing older than what 2.0 wrote.
+ * <b>Files.</b> 2.0 records every account; the 1.x files are frozen at the upgrade and 1.x never writes one
+ * ({@link DataHandler}). 1.x keeps its loaded copy changing in memory from the same offers (the classic panels and
+ * the live overlays read it), and that copy is what gives offers their stable trade ids. 2.0 writes a 1.x file only
+ * on request (the escape hatch, {@link V2Runtime#writeV1Copy}).
  * <p>
  * Threading: hooks run on the client thread and return at once (the runtime copies and queues).
  */
@@ -46,11 +44,6 @@ final class V2Integration
 	private SyncV2Wiring sync;
 	/** Account hash of the logged-in account (client thread). */
 	private String loggedInId;
-	/** Shutdown or a history switch: files go back without a reload (the loaded copies are discarded). */
-	private volatile boolean discarding;
-	/** Offers held while 2.0 hands files back mid-session (stop, redo); replayed once 1.x reloaded them. */
-	private final Object pauseLock = new Object();
-	private List<OfferEvent> paused;
 	/** The last stop, running on its own thread; a start waits for it (the old runtime still holds the files). */
 	private volatile java.util.concurrent.CompletableFuture<Void> stopping = java.util.concurrent.CompletableFuture.completedFuture(null);
 
@@ -77,27 +70,21 @@ final class V2Integration
 		listeners.add(l);
 	}
 
-	boolean enabled()
-	{
-		return !plugin.getConfig().classicSidebar();
-	}
-
 	/** After the 1.x data of {@code gameRoot} is loaded (client thread). */
 	void start(Filepath gameRoot, String game)
 	{
-		if (!enabled() || runtime != null)
+		if (runtime != null)
 		{
 			return;
 		}
 		if (!stopping.isDone())
 		{
-			// the previous runtime is still saving (classic sidebar toggled back quickly): start once it let go
+			// the previous runtime is still saving (a history switch): start once it let go
 			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game)));
 			return;
 		}
 		try
 		{
-			discarding = false;
 			V2Runtime r = new V2Runtime(new Host(gameRoot, game), plugin.getExecutor(), StoreOptions.defaults());
 			runtime = r;
 			boolean syncV2 = com.flippingutilities.v2.sync.LatentFeatures.syncV2(plugin.getConfig().syncV2()) && plugin.getOsrsCloud() != null;
@@ -107,7 +94,7 @@ final class V2Integration
 				r.enableSyncFollow();
 			}
 			r.start();
-			// closing the client without the plugin's shutdown still saves fills and v1 files (review M9)
+			// closing the client without the plugin's shutdown still saves fills (review M9)
 			r.installExitHook();
 			fire(r);
 			if (syncV2)
@@ -133,34 +120,21 @@ final class V2Integration
 		return s;
 	}
 
-	/**
-	 * The last push and lease release, before the runtime closes (blocking: call it on a stop thread). The v1 files are
-	 * written first: the network (a slow push, releases timing out) never delays or skips the 1.x mirror at exit.
-	 */
-	private static void stopSync(SyncV2Wiring s, V2Runtime r, long timeoutMs)
+	/** The last push and lease release, before the runtime closes (blocking: call it on a stop thread). */
+	private static void stopSync(SyncV2Wiring s)
 	{
 		if (s != null)
 		{
-			Safely.run("saving the v1 files before the sync stop", () -> r.saveV1BeforeStop(timeoutMs));
 			Safely.run("stopping sync v2", s::close);
 		}
 	}
 
 	/**
 	 * Shutdown or a switch of history folder, without blocking the caller: 2.0 saves and stops on its own thread
-	 * (bounded by {@code timeoutMs}), then the files go back to 1.x without a reload. The client's exit waits for the
-	 * returned future ({@code ClientShutdown.waitFor}; review M9). Calling it again returns the stop in progress.
+	 * (bounded by {@code timeoutMs}). The client's exit waits for the returned future ({@code ClientShutdown.waitFor};
+	 * review M9). Calling it again returns the stop in progress.
 	 */
 	java.util.concurrent.CompletableFuture<Void> stopAsync(long timeoutMs)
-	{
-		return stopAsync(timeoutMs, true);
-	}
-
-	/**
-	 * {@code giveBackAfter}: the files go back to 1.x once 2.0 stopped. A history switch passes false and gives them
-	 * back itself at once, before loading the other folder (a give-back after that would drop its unsaved marks).
-	 */
-	java.util.concurrent.CompletableFuture<Void> stopAsync(long timeoutMs, boolean giveBackAfter)
 	{
 		V2Runtime r = runtime;
 		if (r == null)
@@ -168,23 +142,16 @@ final class V2Integration
 			return stopping;
 		}
 		SyncV2Wiring s = takeSync();
-		discarding = true;
 		runtime = null;
 		fire(null);
-		// the files go back to this session's 1.x data, even if the plugin restarted meanwhile (a new DataHandler)
-		DataHandler data = plugin.getDataHandler();
 		java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
 		stopping = f;
 		startStopThread(() ->
 		{
 			try
 			{
-				stopSync(s, r, timeoutMs);
+				stopSync(s);
 				Safely.run("stopping 2.0", () -> r.close(timeoutMs));
-				if (giveBackAfter && data != null)
-				{
-					Safely.run("giving the files back to 1.x", data::giveBackAll);
-				}
 			}
 			finally
 			{
@@ -203,130 +170,6 @@ final class V2Integration
 		Thread t = new Thread(stop, "flipping-v2-stop");
 		t.setDaemon(true);
 		t.start();
-	}
-
-	/**
-	 * The classic sidebar was turned on mid-session: offers pause, 2.0 writes and stops (off the client thread), the
-	 * files it wrote are read back (on the stop thread) and put in place on the client thread, then the paused offers
-	 * go through 1.x. A start waiting for this stop runs after all of it.
-	 */
-	void stopKeepingSession()
-	{
-		V2Runtime r = runtime;
-		if (r == null)
-		{
-			return;
-		}
-		SyncV2Wiring s = takeSync();
-		pause();
-		discarding = true;
-		runtime = null;
-		fire(null);
-		DataHandler data = plugin.getDataHandler();
-		com.flippingutilities.db.TradePersister persister = plugin.tradePersister;
-		java.util.concurrent.CompletableFuture<Void> f = new java.util.concurrent.CompletableFuture<>();
-		stopping = f;
-		startStopThread(() ->
-		{
-			java.util.Map<String, AccountData> read = new java.util.LinkedHashMap<>();
-			try
-			{
-				stopSync(s, r, 2 * 60_000);
-				Safely.run("stopping 2.0", r::close);
-				// parsed here, not on the client thread: a big history takes seconds
-				for (String name : data.ownedBy2())
-				{
-					Safely.run("reading " + name + " after 2.0 stopped", () -> read.put(name, data.readAccount(persister, name)));
-				}
-			}
-			finally
-			{
-				plugin.getClientThread().invokeLater(() ->
-				{
-					try
-					{
-						if (plugin.tradePersister == persister)
-						{
-							read.forEach((name, account) ->
-								Safely.run("reloading " + name + " after 2.0 stopped", () -> data.installAccount(name, account)));
-						}
-						data.giveBackAll();
-						Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
-						Safely.run("rebuilding the classic panels", plugin::rebuildClassicPanelsLater);
-						resume();
-					}
-					finally
-					{
-						f.complete(null);
-					}
-				});
-			}
-		});
-	}
-
-	/**
-	 * "Redo setup" (Data screen): offers pause while the account's file goes back to 1.x and is reloaded (an offer
-	 * recorded by 1.x in between would be dropped by the reload).
-	 */
-	java.util.concurrent.CompletableFuture<Boolean> redo(String hash)
-	{
-		V2Runtime r = runtime;
-		if (r == null)
-		{
-			return java.util.concurrent.CompletableFuture.completedFuture(false);
-		}
-		pause();
-		return r.redo(hash).whenComplete((done, e) ->
-		{
-			if (e != null || !Boolean.TRUE.equals(done))
-			{
-				plugin.getClientThread().invokeLater(this::resume);
-			}
-		});
-	}
-
-	private void pause()
-	{
-		synchronized (pauseLock)
-		{
-			if (paused == null)
-			{
-				paused = new ArrayList<>();
-			}
-		}
-	}
-
-	/** Client thread: the held offers go through the 1.x pipeline, oldest first. */
-	private void resume()
-	{
-		List<OfferEvent> held;
-		synchronized (pauseLock)
-		{
-			held = paused;
-			paused = null;
-		}
-		if (held == null)
-		{
-			return;
-		}
-		for (OfferEvent o : held)
-		{
-			Safely.run("replaying an offer held while 2.0 handed a file back", () -> plugin.replayOfferEvent(o));
-		}
-	}
-
-	/** True when the offer was held (2.0 is handing files back). Client thread. */
-	boolean holdOffer(OfferEvent o)
-	{
-		synchronized (pauseLock)
-		{
-			if (paused == null)
-			{
-				return false;
-			}
-			paused.add(o);
-			return true;
-		}
 	}
 
 	// ------------------------------------------------------------------ live hooks (client thread)
@@ -386,21 +229,15 @@ final class V2Integration
 	}
 
 	/**
-	 * The logged-in account changed its name: 1.x moves the history, and 2.0 its file when it owns it.
-	 *
-	 * @return true when handled here (2.0 owns the file); false: 1.x renames as before
+	 * The logged-in account changed its name: 2.0 moves its (frozen) v1 file to the new name when it holds one (1.x
+	 * only moves its loaded copy, {@link DataHandler#renameAccount}).
 	 */
-	boolean onRename(String accountId, String oldName, String newName)
+	void onRename(String accountId, String oldName, String newName)
 	{
 		V2Runtime r = runtime;
-		DataHandler data = plugin.getDataHandler();
-		if (r == null || !data.isOwnedBy2(oldName))
+		if (r == null)
 		{
-			return false;
-		}
-		if (!data.renameOwnedAccount(oldName, newName))
-		{
-			return true;
+			return;
 		}
 		r.renamed(accountId, oldName, newName).whenComplete((moved, e) ->
 		{
@@ -408,9 +245,7 @@ final class V2Integration
 			{
 				log.warn("2.0 couldn't move {}.json to {}.json", oldName, newName, e);
 			}
-			data.renameDone(oldName, newName, e == null && Boolean.TRUE.equals(moved));
 		});
-		return true;
 	}
 
 	private void fire(V2Runtime r)
@@ -431,7 +266,7 @@ final class V2Integration
 		}
 	}
 
-	/** The plugin side of the runtime: files handed over to 2.0 and back, metrics, Gson. */
+	/** The plugin side of the runtime: 1.x fields for the escape hatch, recipes, metrics, Gson. */
 	private final class Host implements V2Runtime.Host
 	{
 		private final Filepath gameRoot;
@@ -468,73 +303,6 @@ final class V2Integration
 		}
 
 		@Override
-		public void handOver(String displayName)
-		{
-			plugin.getDataHandler().handOver(displayName);
-		}
-
-		@Override
-		public void giveBack(String displayName, boolean reload)
-		{
-			DataHandler data = plugin.getDataHandler();
-			if (!reload)
-			{
-				// a failed upgrade: 1.x's copy is the newest
-				data.giveBack(displayName, true);
-				return;
-			}
-			if (discarding)
-			{
-				// stopping: the caller reloads or discards the loaded copies
-				return;
-			}
-			// redo: 2.0 wrote the newest file; 1.x reads it back before it may save again. Parsed on the IO thread (a big
-			// history takes seconds), prepared and put in place on the client thread
-			com.flippingutilities.db.TradePersister persister = plugin.tradePersister;
-			Runnable readBack = () ->
-			{
-				AccountData read = data.readAccount(persister, displayName);
-				plugin.getClientThread().invokeLater(() ->
-				{
-					if (plugin.tradePersister == persister)
-					{
-						Safely.run("reloading " + displayName + " for 1.x", () -> data.installAccount(displayName, read));
-					}
-					data.giveBack(displayName, false);
-					Safely.run("feeding the live loop", plugin.getLiveLoop()::reloadAll);
-					resume();
-				});
-			};
-			PluginIo io = plugin.io();
-			if (io == null || io.isClosed())
-			{
-				readBack.run();
-			}
-			else
-			{
-				io.submit("reading " + displayName + " back for 1.x", readBack);
-			}
-		}
-
-		@Override
-		public void beforeV1Write(String displayName)
-		{
-			plugin.getDataHandler().expectWriteBy2(displayName);
-		}
-
-		@Override
-		public void pauseOffers()
-		{
-			pause();
-		}
-
-		@Override
-		public void resumeOffers()
-		{
-			plugin.getClientThread().invokeLater(V2Integration.this::resume);
-		}
-
-		@Override
 		public void v1Fields(String displayName, AccountData target)
 		{
 			AccountData live = plugin.getDataHandler().viewAccountData(displayName);
@@ -546,7 +314,7 @@ final class V2Integration
 			target.setAccumulatedSessionTimeMillis(live.getAccumulatedSessionTimeMillis());
 			target.setLastSessionTimeUpdate(live.getLastSessionTimeUpdate());
 			// copies: 2.0 serializes the target on its own thread later, while the client thread keeps changing the live
-			// objects (a set or list changed mid-write fails the write, and three failures hand the account back to 1.x)
+			// objects (a set or list changed mid-write fails the write)
 			if (live.getSlotTimers() != null)
 			{
 				target.setSlotTimers(copyOf(live.getSlotTimers()));

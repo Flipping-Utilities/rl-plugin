@@ -8,8 +8,8 @@ import net.runelite.client.util.Filepath;
 /**
  * Everything the Data screen shows and does, per account. The seams other streams implement:
  * <ul>
- *     <li>{@link #migration} — W3 (migration state, Redo setup…);</li>
- *     <li>{@link #v1File} — W1 (v1 dual-write until the account confirms);</li>
+ *     <li>{@link #migration} — W3 (migration state, Looks right / Review…);</li>
+ *     <li>{@link #v1File} — W1 (the frozen v1 file and its escape hatch);</li>
  *     <li>{@link #groups}, {@link #previewGroupChange} — W2 (account groups, previewed recalculation);</li>
  *     <li>{@link #rules}, {@link #turnOffRule} — W2 (standing rules from decisions/policies);</li>
  *     <li>{@link #backup}, {@link #restore} — W1 (JSONL backup/restore);</li>
@@ -54,13 +54,16 @@ public interface DataModel
 			NOT_AVAILABLE,
 			/** The ledger is being built in the background (or waits for the account's login). */
 			IN_PROGRESS,
-			/** A large history waits for the user's choice in the setup window. */
+			/** The review's numbers are ready: the setup window lets the user rebuild the account in another mode. */
 			NEEDS_SETUP,
-			/** "Couldn't finish": the account stays on 1.x, nothing is lost. */
+			/**
+			 * "Couldn't finish": the account records in 2.0 from an empty history meanwhile, its 1.x file is kept; Retry
+			 * rebuilds from it.
+			 */
 			FAILED,
-			/** Upgraded in the background, waiting for "Looks right" (the 1.x file is still written). */
+			/** Upgraded in the recommended mode, not reviewed yet: "Looks right" or "Review…". */
 			WAITING_FOR_CONFIRMATION,
-			/** The user confirmed a choice. */
+			/** The user confirmed it (or reviewed it). */
 			CONFIRMED
 		}
 
@@ -69,33 +72,39 @@ public interface DataModel
 		public final String choice;
 		/** One line, e.g. "All time 20.5B → 24.3B". */
 		public final String detail;
-		public final boolean canRedo;
+		/** "Review…" is available: the account was upgraded from a 1.x file still there. */
+		public final boolean canReview;
 
-		public Migration(State state, String choice, String detail, boolean canRedo)
+		public Migration(State state, String choice, String detail, boolean canReview)
 		{
 			this.state = state;
 			this.choice = choice;
 			this.detail = detail;
-			this.canRedo = canRedo;
+			this.canReview = canReview;
 		}
 	}
 
-	/** The 1.x file of the account (W1 dual-write). */
+	/** The 1.x file of the account (frozen at the upgrade; written by 2.0 only on request). */
 	final class V1File
 	{
 		public enum State
 		{
 			/** The 1.x file is the only store (no 2.0 storage in this build yet). */
 			ONLY_STORE,
-			/** 2.0 keeps the 1.x file up to date until the account confirms its upgrade. */
-			DUAL_WRITE,
-			/** Confirmed: the 1.x file is no longer written. */
-			STOPPED
+			/**
+			 * Upgraded: the file stays as it was at the upgrade. A 1.x client's later saves are imported; 2.0 writes it
+			 * only through "Write my 2.0 trades into it".
+			 */
+			FROZEN,
+			/** The account has no 1.x file (new in 2.0); "Write my 2.0 trades" creates one. */
+			NONE
 		}
 
 		public final State state;
 		public final String fileName;
+		/** When 2.0 last wrote it on request (null = never). */
 		public final Instant lastWritten;
+		/** When it was frozen (the upgrade), or null. */
 		public final Instant stoppedAt;
 
 		public V1File(State state, String fileName, Instant lastWritten, Instant stoppedAt)
@@ -171,8 +180,12 @@ public interface DataModel
 
 	Migration migration(Account account);
 
-	/** Opens the migration wizard again (W3). Only called when {@link Migration#canRedo}. */
-	void redoSetup(Account account);
+	/**
+	 * "Review…": recomputes the setup window's numbers from the account's 1.x file (in the background) and opens it;
+	 * applying a choice there rebuilds the account (what 2.0 recorded since is kept). Only called when
+	 * {@link Migration#canReview}. Off the EDT.
+	 */
+	void reviewUpgrade(Account account);
 
 	V1File v1File(Account account);
 
@@ -185,23 +198,26 @@ public interface DataModel
 		return "Comes with the 2.0 storage";
 	}
 
-	/** "Looks right": confirms the account's upgrade; the 1.x file is no longer written. Off the EDT. */
+	/** "Looks right": records that the user reviewed the account's upgrade (the banner goes away). Off the EDT. */
 	default void confirmUpgrade(Account account)
 	{
 		throw new UnsupportedOperationException("Comes with the 2.0 storage");
 	}
 
 	/**
-	 * Null when "Keep the 1.x file updated" can be turned back on for this confirmed account (before going back to
-	 * 1.x), otherwise why not.
+	 * Null when "Write my 2.0 trades into the 1.x file" can run for this account (before going back to 1.x), otherwise
+	 * why not.
 	 */
-	default String keepV1UpdatedUnavailableReason(Account account)
+	default String writeV1CopyUnavailableReason(Account account)
 	{
 		return "Comes with the 2.0 storage";
 	}
 
-	/** 2.0 writes the 1.x file again (until the next confirmation). Off the EDT. */
-	default void keepV1Updated(Account account)
+	/**
+	 * The escape hatch: 2.0 writes its trades into the account's 1.x file once (creating it when there is none), so a
+	 * 1.x client shows them. Old-version clients must be closed first. Returns a one-line result. Off the EDT.
+	 */
+	default String writeV1Copy(Account account)
 	{
 		throw new UnsupportedOperationException("Comes with the 2.0 storage");
 	}

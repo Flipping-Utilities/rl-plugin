@@ -19,7 +19,7 @@ import net.runelite.client.util.Filepath;
 
 /**
  * Automatic backups taken before anything that replaces history (review M14): the upgrade of a v1 file (a copy of
- * the file 1.x just saved), "Redo setup", a restore, applying deletions 1.x made. They go to
+ * the file 1.x just saved), a rebuild, a restore, applying deletions 1.x made. They go to
  * {@code accounts/.backups/} (a dot folder: never mistaken for an account), gzip-compressed, the last {@link #KEEP}
  * per account and kind; a backup is restorable from the Data screen like a manual one.
  * <p>

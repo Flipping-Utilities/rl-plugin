@@ -35,7 +35,7 @@ import net.runelite.client.util.Filepath;
  * {@link JournalBuilder} (arrival = the offer's last update, so months load lazily as for live data).</li>
  * </ol>
  * The file's SHA-256 must be the same in both passes (1.x could be writing it); the result is swapped in only
- * when everything is written. {@code account.json} records the link to the v1 file (for dual-write and re-import)
+ * when everything is written. {@code account.json} records the link to the v1 file (for re-import and the escape hatch)
  * and the conversion report.
  */
 @Slf4j

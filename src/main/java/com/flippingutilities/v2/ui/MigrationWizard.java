@@ -139,7 +139,7 @@ public final class MigrationWizard extends JPanel
 		Map<String, MigrationStatus> all = model.statuses();
 		if (file == null || !all.containsKey(file))
 		{
-			file = all.values().stream().filter(s -> s.getState() == MigrationStatus.State.WIZARD).map(MigrationStatus::getV1File)
+			file = all.values().stream().filter(MigrationWizard::choosing).map(MigrationStatus::getV1File)
 				.findFirst().orElse(all.isEmpty() ? null : all.keySet().iterator().next());
 		}
 		body.removeAll();
@@ -150,7 +150,7 @@ public final class MigrationWizard extends JPanel
 		{
 			body.add(WrapText.small("No 1.x history to upgrade.", Theme.MUTED));
 		}
-		else if (s.getState() == MigrationStatus.State.WIZARD)
+		else if (choosing(s))
 		{
 			wizard(s);
 		}
@@ -172,6 +172,13 @@ public final class MigrationWizard extends JPanel
 		body.repaint();
 		bottom.revalidate();
 		bottom.repaint();
+	}
+
+	/** The setup window's choice is open: a file's numbers, or an upgraded account's review. */
+	static boolean choosing(MigrationStatus s)
+	{
+		return s.getPreview() != null
+			&& (s.getState() == MigrationStatus.State.WIZARD || s.getState() == MigrationStatus.State.REVIEW);
 	}
 
 	/** Puts the step's buttons in the pinned bottom bar. */
@@ -198,6 +205,8 @@ public final class MigrationWizard extends JPanel
 				return name + UiFormat.DOT + "building…";
 			case WIZARD:
 				return name + UiFormat.DOT + "set up needed";
+			case REVIEW:
+				return name + UiFormat.DOT + "review ready";
 			case MIGRATED:
 				return name + UiFormat.DOT + "ready";
 			case CONFIRMED:
@@ -233,7 +242,7 @@ public final class MigrationWizard extends JPanel
 				Stack card = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 6, 6);
 				card.add(new Txt(Theme.bold(), Theme.TEXT).text(name));
 				card.add(WrapText.small("Its 1.x file doesn't say which account it belongs to. The ledger is built the next time "
-					+ name + " logs in" + (s.getMode() != null ? " (" + s.getMode().label() + ")" : "") + ". Until then its stats stay on 1.x.", Theme.LIGHT));
+					+ name + " logs in" + (s.getMode() != null ? " (" + s.getMode().label() + ")" : "") + ".", Theme.LIGHT));
 				body.add(card);
 				break;
 			}
@@ -254,10 +263,9 @@ public final class MigrationWizard extends JPanel
 					.align(javax.swing.SwingConstants.CENTER));
 				total.add(Txt.small(UiFormat.gp(s.getV1AllTime()) + " in 1.x", Theme.MUTED).align(javax.swing.SwingConstants.CENTER));
 				body.add(total);
-				body.add(WrapText.small(s.getState() == MigrationStatus.State.CONFIRMED
-					? "Your 1.x file is no longer written. Settings › Data can keep it updated again before going back to 1.x."
-					: "Until you confirm (\"Looks right\" in the sidebar), your 1.x file keeps being updated, so going back to 1.x loses nothing.",
-					Theme.MUTED));
+				body.add(WrapText.small("Your 1.x file is kept as it was at the upgrade. Before going back to 1.x, Settings › Data"
+					+ " can write your 2.0 trades into it." + (s.getState() == MigrationStatus.State.CONFIRMED ? ""
+					: " \"Review…\" there shows the other ways to count this history."), Theme.MUTED));
 				break;
 			}
 			case FAILED:
@@ -265,7 +273,9 @@ public final class MigrationWizard extends JPanel
 			{
 				Stack card = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 6, 6);
 				card.add(new Txt(Theme.bold(), Theme.WARN).text("Couldn't finish"));
-				card.add(WrapText.small("Your stats stay on 1.x and nothing is lost.", Theme.TEXT));
+				card.add(WrapText.small(s.isOpen()
+					? "2.0 records this account from an empty history meanwhile, and your 1.x file is kept: Retry rebuilds from it."
+					: "Nothing is lost: your 1.x file is kept.", Theme.TEXT));
 				if (s.getError() != null)
 				{
 					card.add(WrapText.small(s.getError(), Theme.MUTED));
@@ -295,7 +305,9 @@ public final class MigrationWizard extends JPanel
 		{
 			body.add(stepper(1, carry));
 			body.add(header("How should 2.0 treat your past?"));
-			body.add(WrapText.small("Your profit stays on 1.x until you apply. You'll see the new numbers before anything changes.", Theme.MUTED));
+			body.add(WrapText.small(s.getState() == MigrationStatus.State.REVIEW
+				? "Nothing changes until you apply. Applying rebuilds this history from the 1.x file; trades made in 2.0 since are kept."
+				: "You'll see the new numbers before anything changes.", Theme.MUTED));
 			// the recommended choice first, with a "Recommended" chip on its title line
 			JComponent hybrid = choice(MigrationMode.HYBRID, "Keep past, new from now",
 				"Profit before today stays exactly as 1.x shows it (marked \"1.x\"). New rules from today on.", !p.recommendRecalc());
@@ -306,7 +318,7 @@ public final class MigrationWizard extends JPanel
 			body.add(choice(MigrationMode.FRESH, "Start fresh",
 				"Empty ledger from today. You pick which items you still own. History stays viewable as an archive.", false));
 			Stack note = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
-			note.add(WrapText.small("Your 1.x file is never changed by this. You can redo this choice later (Settings › Data).", Theme.TEXT));
+			note.add(WrapText.small("Your 1.x file is never changed by this. You can review this choice later (Settings › Data).", Theme.TEXT));
 			body.add(note);
 			footer(FlatButton.ghost("Later", () ->
 			{

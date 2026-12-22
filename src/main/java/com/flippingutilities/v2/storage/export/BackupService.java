@@ -45,7 +45,8 @@ import net.runelite.client.util.Filepath;
  * <p>Restore checks the whole stream first (the end line and every month's count must match: a truncated backup is
  * refused), then rebuilds each account with {@link JournalBuilder} (lines in their original order, older months sealed)
  * and swaps it in. A folder it replaces is kept aside as {@code accounts/<hash>.before-restore-<ms>}. The restored
- * account re-links its v1 file from scratch (re-import, no deletions inferred, then a full dual-write).</p>
+ * account re-links its v1 file from scratch (what 1.x saved is re-imported, no deletions inferred; the file stays
+ * frozen).</p>
  */
 @Slf4j
 public final class BackupService

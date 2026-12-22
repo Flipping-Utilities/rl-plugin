@@ -120,8 +120,8 @@ public class FlippingPlugin extends Plugin {
 
     /**
      * How often the 1.x files are saved while playing (only accounts with changes are written). 1.x made this an
-     * opt-in "Auto-Save" setting; 2.0 journals append on every event, so there is no setting any more. Until the W1
-     * journal store and its v1 dual-write take over the 1.x file, this keeps the crash protection on for everyone.
+     * opt-in "Auto-Save" setting; 2.0 journals append on every event, so there is no setting any more. Since WP1 the
+     * 1.x layer saves only accountwide.json (DataHandler writes no account file).
      */
     static final long V1_SAVE_INTERVAL_MINUTES = 5;
     /**
@@ -508,7 +508,7 @@ public class FlippingPlugin extends Plugin {
         //all of it (previousStop) before loading the files again
         CompletableFuture<Void> v2Stopped = CompletableFuture.completedFuture(null);
         if (v2 != null) {
-            //2.0 writes the files of upgraded accounts one last time on its own thread; 1.x saves the others below
+            //2.0 saves its buffered fills on its own thread; 1.x saves the accountwide file below
             v2Stopped = v2.stopAsync(2 * 60_000);
         }
         CompletableFuture<Void> v1Saved = CompletableFuture.completedFuture(null);
@@ -606,15 +606,6 @@ public class FlippingPlugin extends Plugin {
         }
     }
 
-    /** An offer held while 2.0 handed files back, now going through the 1.x pipeline (client thread). */
-    void replayOfferEvent(OfferEvent offerEvent) {
-        if (currentlyLoggedInAccount == null) {
-            eventsReceivedBeforeFullLogin.add(offerEvent);
-            return;
-        }
-        newOfferEventPipelineHandler.onNewOfferEvent(offerEvent);
-    }
-
     //called when the X button on the client is pressed
     @Subscribe(priority = 101)
     public void onClientShutdown(ClientShutdown clientShutdownEvent) {
@@ -626,8 +617,8 @@ public class FlippingPlugin extends Plugin {
             slotTimersTask = null;
         }
         if (v2 != null) {
-            //2.0 saves buffered fills and the v1 files of upgraded accounts on its own thread; the client waits for
-            //it (bounded). 1.x saves the other accounts below: it never writes a file 2.0 still owns
+            //2.0 saves buffered fills on its own thread; the client waits for it (bounded). 1.x saves only the
+            //accountwide file below (account files are frozen: DataHandler never writes one)
             clientShutdownEvent.waitFor(v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS));
         }
         if (dataHandler != null) {
@@ -712,14 +703,12 @@ public class FlippingPlugin extends Plugin {
     private void switchTradeHistory(boolean hardcore, Runnable then) throws IOException {
         log.info("switching to the {} trade history", hardcore ? "hardcore" : "regular");
         TradePersister newPersister = createTradePersister(hardcore);
-        //2.0 runs over one folder: it writes the files it owns there on its own thread (review M13: never on the
-        //client thread); 1.x copies the rest now, the io thread writes them, skipping the files 2.0 still owns. The new
-        //2.0 starts once the old one let go (V2Integration.start waits for it)
-        v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS * 3, false);
+        //2.0 runs over one folder: it saves its buffered fills there on its own thread (review M13: never on the
+        //client thread). 1.x saves the accountwide file only. The new 2.0 starts once the old one let go
+        //(V2Integration.start waits for it); the hardcore folder upgrades at that start (its first hardcore login)
+        v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS * 3);
         DataHandler data = dataHandler;
         data.storeDataLater();
-        //the old folder's files owned by 2.0 are its to write one last time; 1.x's copies are replaced below
-        data.giveBackAll();
         data.holdSaves();
 
         boolean watchingDirectory = cacheUpdaterJob != null;
@@ -844,10 +833,9 @@ public class FlippingPlugin extends Plugin {
         String accountId = accountIdOf(client.getAccountHash());
         String previousName = dataHandler.findAccountNameById(accountId);
         if (previousName != null && !previousName.equals(displayName) && !dataHandler.getCurrentAccounts().contains(displayName)) {
-            //same account (same account hash) under a new rsn: keep its history under the new name
-            if (!v2.onRename(accountId, previousName, displayName)) {
-                dataHandler.renameAccount(previousName, displayName);
-            }
+            //same account (same account hash) under a new rsn: 2.0 moves its (frozen) file, 1.x its loaded copy
+            v2.onRename(accountId, previousName, displayName);
+            dataHandler.renameAccount(previousName, displayName);
             SwingUtilities.invokeLater(() -> {
                 masterPanel.getAccountSelector().removeItem(previousName);
                 masterPanel.getAccountSelector().addItem(displayName);
@@ -1159,10 +1147,8 @@ public class FlippingPlugin extends Plugin {
         }
         String displayNameOfChangedAcc = fileName.substring(0, fileName.length() - ".json".length());
 
-        if (dataHandler.wasWrittenBy2(displayNameOfChangedAcc)) {
-            log.debug("not reloading data for {}: 2.0 just wrote it", displayNameOfChangedAcc);
-            return;
-        }
+        //a file 2.0 wrote on request (the escape hatch) or another client's 1.x saved is read back: the classic panels
+        //show it (read-only copies, never saved here)
         if (dataHandler.wasWrittenByThisClient(displayNameOfChangedAcc)) {
             log.debug("not reloading data for {} into the cache as this client was the last one to store it", displayNameOfChangedAcc);
             return;
@@ -1843,20 +1829,7 @@ public class FlippingPlugin extends Plugin {
             osrsCloud.onConfigChanged(event);
         }
         liveLoop.onConfigChanged();
-        if ("classicSidebar".equals(event.getKey()) && v2 != null) {
-            if (config.classicSidebar()) {
-                //1.x writes every file again, from the files 2.0 wrote last (offers pause meanwhile)
-                v2.stopKeepingSession();
-            }
-            else {
-                clientThread.invokeLater(() -> {
-                    Safely.run("starting 2.0", () -> v2.start(currentDataDirectory(), currentGame()));
-                    if (currentlyLoggedInAccount != null) {
-                        v2.onLogin(accountIdOf(client.getAccountHash()), currentlyLoggedInAccount);
-                    }
-                });
-            }
-        }
+        //the classic sidebar is a view only: 2.0 keeps recording every account either way (1.x never writes a file)
         if ("classicSidebar".equals(event.getKey()) && navButton != null) {
             SwingUtilities.invokeLater(() -> {
                 clientToolbar.removeNavigation(navButton);

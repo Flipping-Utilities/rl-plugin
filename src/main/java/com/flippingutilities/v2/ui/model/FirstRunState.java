@@ -46,21 +46,26 @@ public class FirstRunState
 	{
 		public enum Kind
 		{
-			/** Another RuneLite client writes this account; this one's trades go through the 1.x file meanwhile. */
+			/** Another RuneLite client plays this account; this one's trades wait (on disk too) until it lets go. */
 			OTHER_CLIENT,
-			/** Saving failed: kept in memory and retried ({@code count} failures in a row; 1.x saves it after a few). */
+			/** Saving failed: kept in memory and retried ({@code count} failures in a row). */
 			SAVE_FAILING,
 			/** {@code count} trades were removed from the 1.x file outside 2.0: "Keep them", or "Review..." trade by trade. */
 			DELETIONS_PENDING,
-			/** A newer plugin version (another client on the profile) wrote the account: shown only, 1.x records it. */
-			NEWER_VERSION
+			/** A newer plugin version (another client on the profile) wrote the account: shown only; its trades wait for it. */
+			NEWER_VERSION,
+			/**
+			 * Once: a 1.x client saved the account's 1.x file and 2.0 imported it ({@code detail}: the file). Offers to
+			 * write 2.0's trades into the file (the user may be going back to 1.x), or dismiss.
+			 */
+			ONE_X_SAVED
 		}
 
 		Kind kind;
 		String accountId;
 		String displayName;
 		long count;
-		/** SAVE_FAILING: the error; DELETIONS_PENDING: the file name. */
+		/** SAVE_FAILING: the error; DELETIONS_PENDING and ONE_X_SAVED: the file name. */
 		String detail;
 	}
 

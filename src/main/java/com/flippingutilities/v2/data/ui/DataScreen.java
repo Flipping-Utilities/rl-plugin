@@ -39,7 +39,7 @@ import net.runelite.client.util.Filepath;
 import net.runelite.client.util.LinkBrowser;
 
 /**
- * The in-plugin Data screen (W9 A2/A6), per account: upgrade state with Redo setup…, the 1.x file's status, account
+ * The in-plugin Data screen (W9 A2/A6), per account: upgrade state with Review…, the 1.x file's status, account
  * groups, standing rules, export/import, delete account, and About (the community links that used to sit in the
  * header). It replaces the 1.x SettingsPanel; the W5 sidebar hosts it from its menu, the classic sidebar from the
  * header's gear.
@@ -264,17 +264,17 @@ public class DataScreen extends JPanel
 				break;
 			case IN_PROGRESS:
 				card.add(DataLayout.label("Building the ledger…", Theme.regular(), Theme.TEXT));
-				card.add(DataLayout.text("Your stats stay on 1.x until it is done.", Theme.LIGHT, INNER));
+				card.add(DataLayout.text("Trades you make meanwhile are kept and added once it is done.", Theme.LIGHT, INNER));
 				break;
 			case NEEDS_SETUP:
-				card.add(DataLayout.label("Ready to set up", Theme.regular(), Theme.TEXT));
-				card.add(DataLayout.text("This history is large, so you pick how 2.0 counts it: open \"Set up\" on the"
-					+ " sidebar card. Until then your stats stay on 1.x.", Theme.LIGHT, INNER));
+				card.add(DataLayout.label("Ready to review", Theme.regular(), Theme.TEXT));
+				card.add(DataLayout.text("Pick how 2.0 counts this history in the setup window. Applying another choice"
+					+ " rebuilds it from the 1.x file; trades made in 2.0 since are kept.", Theme.LIGHT, INNER));
 				break;
 			case FAILED:
 				card.add(DataLayout.label("Couldn't finish", Theme.regular(), Theme.LOSS));
-				card.add(DataLayout.text("Your stats stay on 1.x and nothing is lost. Retry from the sidebar card.", Theme.LIGHT,
-					INNER));
+				card.add(DataLayout.text("2.0 records this account from an empty history meanwhile, and the 1.x file is kept."
+					+ " Retry from the sidebar card.", Theme.LIGHT, INNER));
 				break;
 			default:
 				card.add(DataLayout.label("Not upgraded yet", Theme.regular(), Theme.TEXT));
@@ -288,23 +288,23 @@ public class DataScreen extends JPanel
 		if (m.state == Migration.State.WAITING_FOR_CONFIRMATION)
 		{
 			card.add(DataLayout.gap(6));
-			card.add(DataLayout.fill(DataLayout.button("Looks right, switch to 2.0", FlatButton.Style.PRIMARY)
+			card.add(DataLayout.fill(DataLayout.button("Looks right", FlatButton.Style.PRIMARY)
 				.disabled(model.confirmUpgradeUnavailableReason(selected))
-				.onClick(() -> run(() -> model.confirmUpgrade(selected), "Switched to 2.0. The 1.x file is no longer updated", true))));
+				.onClick(() -> run(() -> model.confirmUpgrade(selected), "Upgrade confirmed", true))));
 			card.add(DataLayout.gap(2));
-			card.add(DataLayout.text("Until then 1.x stays updated. To go back later, turn it on again under 1.x file.",
-				Theme.DIM, INNER));
+			card.add(DataLayout.text("2.0 picked the recommended way to count this history. \"Review…\" shows the other"
+				+ " choices.", Theme.DIM, INNER));
 		}
 		card.add(DataLayout.gap(4));
-		card.add(DataLayout.button("Redo setup…", FlatButton.Style.OUTLINE)
-			.disabled(m.canRedo ? null : "Available once this account has been upgraded")
-			.onClick(() -> run(() -> model.redoSetup(selected), null)));
+		card.add(DataLayout.button("Review…", FlatButton.Style.OUTLINE)
+			.disabled(m.canReview ? null : "Available for an account upgraded from a 1.x file")
+			.onClick(() -> run(() -> model.reviewUpgrade(selected), null)));
 		String status;
 		Color color;
 		switch (m.state)
 		{
 			case WAITING_FOR_CONFIRMATION:
-				status = "review and confirm";
+				status = "upgraded";
 				color = Theme.WARN;
 				break;
 			case CONFIRMED:
@@ -316,7 +316,7 @@ public class DataScreen extends JPanel
 				color = Theme.INFO;
 				break;
 			case NEEDS_SETUP:
-				status = "ready to set up";
+				status = "ready to review";
 				color = Theme.WARN;
 				break;
 			case FAILED:
@@ -417,28 +417,28 @@ public class DataScreen extends JPanel
 		switch (f.state)
 		{
 			// the status is in the section header; the card says what it means
-			case DUAL_WRITE:
-				card.add(DataLayout.text("Kept up to date until you switch to 2.0 (above), so 1.x still works on this account.", Theme.LIGHT, INNER));
-				break;
-			case STOPPED:
-				if (f.stoppedAt != null)
-				{
-					card.add(DataLayout.text("Since " + day(f.stoppedAt) + ", when you confirmed the upgrade. 1.x would show"
-						+ " the history up to that day.", Theme.LIGHT, INNER));
-				}
+			case FROZEN:
+			case NONE:
+				card.add(DataLayout.text(f.state == V1File.State.NONE ? "This account has no 1.x file: 2.0 started it."
+					: "Kept as it was " + (f.stoppedAt != null ? "on " + day(f.stoppedAt) + ", " : "") + "when 2.0 took over."
+					+ " A 1.x client would show the history up to then; what it saves later is added to 2.0.",
+					Theme.LIGHT, INNER));
 				card.add(DataLayout.gap(4));
-				card.add(DataLayout.button("Keep it updated again", FlatButton.Style.OUTLINE)
-					.disabled(model.keepV1UpdatedUnavailableReason(selected))
-					.onClick(() -> run(() -> model.keepV1Updated(selected), "The 1.x file is kept up to date again")));
+				card.add(DataLayout.button("Write my 2.0 trades into it", FlatButton.Style.OUTLINE)
+					.disabled(model.writeV1CopyUnavailableReason(selected))
+					.onClick(() -> run(() -> model.writeV1Copy(selected), "Your 2.0 trades are in the 1.x file")));
+				card.add(DataLayout.gap(2));
+				card.add(DataLayout.text("Only before going back to 1.x. Close every RuneLite client running an older version"
+					+ " of the plugin first: one still open keeps its own copy and overwrites the file.", Theme.DIM, INNER));
 				break;
 			default:
 				card.add(DataLayout.text("The only copy of this account's history in this build.", Theme.LIGHT, INNER));
 		}
 		if (f.lastWritten != null && f.lastWritten.getEpochSecond() > 0)
 		{
-			card.add(DataLayout.kv("Last saved", day(f.lastWritten), Theme.LIGHT));
+			card.add(DataLayout.kv("Last written by 2.0", day(f.lastWritten), Theme.LIGHT));
 		}
-		String status = f.state == V1File.State.DUAL_WRITE ? "kept up to date" : f.state == V1File.State.STOPPED ? "no longer written" : "in use";
+		String status = f.state == V1File.State.FROZEN ? "frozen" : f.state == V1File.State.NONE ? "none" : "in use";
 		return block("1.x file", status, Theme.LIGHT, false, card);
 	}
 

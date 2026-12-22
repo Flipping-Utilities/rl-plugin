@@ -14,7 +14,8 @@ import java.util.List;
 
 /**
  * First 2.0 launch (B4, UX 3.6): the What's new card leads with the loop features; the migration is one line under
- * it ("Looks right" confirms and ends the v1 dual-write), plus the reassurance that 1.x keeps working until then.
+ * it ("Looks right" records that the user saw the new numbers; "Review…" offers the other ways to count a large
+ * history). The 1.x file is kept as it was at the upgrade either way.
  * One card at a time: the profit confirmation waits until What's new is dismissed, so the slots stay near the top.
  */
 final class FirstRunCards
@@ -36,7 +37,8 @@ final class FirstRunCards
 	private final WrapText setupText = WrapText.small("", Theme.TEXT);
 	private final JPanelHolder setupButtons = new JPanelHolder();
 	private FirstRunState.Setup currentSetup;
-	final WrapText bannerNote = WrapText.small("Until you confirm, your 1.x file keeps being updated, so going back to 1.x loses nothing.", Theme.DIM);
+	final WrapText bannerNote = WrapText.small("Your 1.x file is kept as it was. Before going back to 1.x, Settings › Data can"
+		+ " write your 2.0 trades into it.", Theme.DIM);
 	private final Txt delta = Txt.small("", Theme.TEXT);
 	private final WrapText why = WrapText.small("Each sale's profit is fixed when it happens, using the buys before it. "
 		+ "1.x re-matched buys and sells for every period you picked, so the same flip could show different profit. "
@@ -80,7 +82,7 @@ final class FirstRunCards
 		banner.add(Ui.row(delta, whyHolder, null, 0));
 		why.setVisible(false);
 		banner.add(why);
-		banner.add(WrapText.small("Until you confirm, the 1.x file stays up to date.", Theme.LIGHT));
+		banner.add(WrapText.small("Your 1.x file is kept as it was at the upgrade.", Theme.LIGHT));
 		banner.add(Ui.buttons(
 			FlatButton.primary("Looks right", () -> ctl.act(() -> ctl.sources().getMigration().confirm(ctl.scope()))),
 			FlatButton.ghost("Review…", this::review)));
@@ -113,7 +115,7 @@ final class FirstRunCards
 			if (x.isFailed())
 			{
 				setupTitle.text("Couldn't finish", Theme.WARN);
-				setupText.rich("Your stats stay on 1.x and nothing is lost.");
+				setupText.rich("2.0 records this account from an empty history meanwhile; your 1.x file is kept.");
 				setupButtons.panel.add(FlatButton.link("Retry", () -> ctl.act(() -> ctl.sources().getMigration().retry(ctl.scope()))));
 				setupButtons.panel.add(FlatButton.link("Copy details", () -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
 					.setContents(new java.awt.datatransfer.StringSelection(x.getDetails() == null ? String.valueOf(x.getError()) : x.getDetails()), null)));
@@ -122,7 +124,7 @@ final class FirstRunCards
 			{
 				setupTitle.text("New ledger ready", Theme.WARN);
 				setupText.rich(x.getDisplayName() + ": " + UiFormat.qty(x.getOrders()) + " offers"
-					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ". Stats below are still 1.x.");
+					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ".");
 				setupButtons.panel.add(FlatButton.link("Set up", nav::openMigration));
 				setupButtons.panel.add(FlatButton.link("Later", () ->
 				{
@@ -177,6 +179,23 @@ final class FirstRunCards
 					})));
 				notices.add(b.panel);
 			}
+			else if (n.getKind() == FirstRunState.Notice.Kind.ONE_X_SAVED)
+			{
+				JPanelHolder b = new JPanelHolder();
+				String id = n.getAccountId();
+				b.panel.add(FlatButton.link("Write my 2.0 trades into it", () ->
+				{
+					if (javax.swing.JOptionPane.showConfirmDialog(notices, "Close every RuneLite client running an older version"
+							+ " of Flipping Utilities first: one still open keeps its own copy and overwrites the file.\n\n"
+							+ "Write " + n.getDisplayName() + "'s 2.0 trades into " + n.getDetail() + " now?",
+						"Write the 1.x file", javax.swing.JOptionPane.OK_CANCEL_OPTION) == javax.swing.JOptionPane.OK_OPTION)
+					{
+						ctl.act(() -> ctl.sources().getMigration().writeV1Copy(id));
+					}
+				}));
+				b.panel.add(FlatButton.link("Dismiss", () -> ctl.act(() -> ctl.sources().getMigration().dismissV1Notice(id))));
+				notices.add(b.panel);
+			}
 		}
 		notices.setVisible(!list.isEmpty());
 		notices.revalidate();
@@ -192,6 +211,8 @@ final class FirstRunCards
 				return "Couldn't save";
 			case NEWER_VERSION:
 				return "Written by a newer version";
+			case ONE_X_SAVED:
+				return "Going back to 1.x?";
 			default:
 				return "Trades removed outside 2.0";
 		}
@@ -208,12 +229,14 @@ final class FirstRunCards
 					+ " and recorded as soon as it lets go.";
 			case SAVE_FAILING:
 				return who + "'s history couldn't be saved" + (n.getDetail() == null ? "" : " (" + n.getDetail() + ")")
-					+ ". Nothing is lost: it stays in memory and saving is retried"
-					+ (n.getCount() >= 3 ? "; the 1.x file keeps every trade meanwhile." : ".");
+					+ ". Nothing is lost: it stays in memory and saving is retried.";
 			case NEWER_VERSION:
 				return who + " was saved by a newer version of Flipping Utilities, running in another RuneLite client on"
-					+ " this profile. This version only shows it: trades made here are recorded the 1.x way and the newer"
-					+ " version picks them up. Update the plugin in this client to record it in 2.0 again.";
+					+ " this profile. This version only shows it: trades made here are kept for the newer version, which"
+					+ " records them. Update the plugin in this client to record it here again.";
+			case ONE_X_SAVED:
+				return "A 1.x client saved " + who + " (" + n.getDetail() + "); its trades are in 2.0 now. The 1.x file"
+					+ " doesn't have the trades made in 2.0: write them into it if you go back to 1.x.";
 			default:
 				return UiFormat.qty(n.getCount()) + " trade" + (n.getCount() == 1 ? " was" : "s were") + " removed from "
 					+ (n.getDetail() == null ? who + "'s 1.x file" : n.getDetail()) + " outside 2.0 (1.x, or the file"

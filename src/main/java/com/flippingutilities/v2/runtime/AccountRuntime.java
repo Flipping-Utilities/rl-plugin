@@ -34,15 +34,15 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
- * One upgraded account in this client (ledger thread only). Two independent roles (docs/v2/multi-client.md):
+ * One account in this client (ledger thread only). Two independent roles (docs/v2/multi-client.md):
  * <ul>
- * <li><b>Writer side</b>, while this client is the profile's writer ({@link V2Runtime}): the v1 dual-write and
- * re-import ({@link V1Sync}), journaling the account's inbox, sealing. The store writes through the engine
+ * <li><b>Writer side</b>, while this client is the profile's writer ({@link V2Runtime}): the re-import of 1.x saves of
+ * the frozen v1 file ({@link V1Sync}), journaling the account's inbox, sealing. The store writes through the engine
  * ({@link AccountStore.Appender}), so what the v1 re-import journals is matched at once.</li>
  * <li><b>Player side</b>, while the account is logged in here ({@link Player}): the fill coalescer, recording into the
  * account's inbox under the account's player lease, and {@code session.json} (last logout, last seen).</li>
  * </ul>
- * Every client's 1.x stops saving an upgraded account's v1 file ({@link #handedOver}): the writer dual-writes it.
+ * 2.0 owns every account: no 1.x layer saves its v1 file, and 2.0 only writes it on request ({@link #writeV1Copy}).
  */
 @Slf4j
 final class AccountRuntime
@@ -55,7 +55,7 @@ final class AccountRuntime
 	static final String SESSION_FILE = "session.json";
 	/** Snapshots a client recorded while it waited for the player lease ({@code pending-<client>.json}). */
 	static final String PENDING_PREFIX = "pending-";
-	/** Consecutive failed writes after which the account falls back to 1.x (review M5). */
+	/** Consecutive failed writes after which the sidebar says so (the offers keep waiting and are retried). */
 	static final int MAX_WRITE_FAILURES = 3;
 
 	final String hash;
@@ -64,46 +64,30 @@ final class AccountRuntime
 	final V1Sync v1;
 	/** Display name of the linked v1 file ({@code <rsn>.json} without the extension), or null. Ledger thread. */
 	String v1Name;
-	/** This client's 1.x stopped saving the account's v1 file ({@code Host.handOver}). */
-	boolean handedOver;
-	/** Writes that failed in a row, the last error, and when the account fell back to 1.x because of them. */
+	/** Writes that failed in a row and the last error. */
 	int writeFailures;
 	String lastWriteError;
-	long degradedAt;
 	/** Writes failed since the start of the session (self-check). */
 	long writeFailuresTotal;
 
 	// ------------------------------------------------------------------ writer side
 
-	/** A finished trade since the last v1 write: write it at the next tick, not in five minutes (review M9). */
-	boolean v1Due;
 	/** Tests only: recording a snapshot it accepts fails, as a write the file system refuses. */
 	static volatile java.util.function.Predicate<TradeRecord> failObserveForTest;
 
-	/** Inbox lines were journaled since the last v1 write: written as soon as the player lets the account go. */
-	boolean v1AfterPlayer;
-	/**
-	 * The v1 file may lack journal lines a write had to skip (its 2.0 player left too long ago, see
-	 * {@link #v1WriteSafe}): written at the next moment no 1.x client can be playing the account. True when the
-	 * runtime opens (a writer before this one may have skipped one), and when this client takes the writer role while
-	 * the file lacks journal lines (the previous writer let go or crashed before writing them); a write clears it.
-	 */
-	boolean v1Owed = true;
-	/**
-	 * A newer build wrote the account (read-only here) and this client gave it back to its 1.x: noticed once, when it
-	 * opened that way or the newer client stamped it meanwhile.
-	 */
+	/** A newer build wrote the account (read-only here): noticed once, when it opened that way or was stamped meanwhile. */
 	boolean newerHandled;
 	/** How far this client journaled the inbox (writer only; null = read inbox.ack first). */
 	Inbox.Pos inboxPos;
 	/** An inbox batch that failed with an IO error: retried, and counted once. */
 	boolean inboxFailing;
-	private long lastV1Write;
 
 	// ------------------------------------------------------------------ player side
 
 	/** Non-null while the account is logged in here. */
 	Player player;
+	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
+	PreAccountStore preAccount;
 
 	private final Filepath gameRoot;
 
@@ -121,6 +105,17 @@ final class AccountRuntime
 	{
 		String file = v1.fileName();
 		this.v1Name = file == null ? null : file.substring(0, file.length() - ".json".length());
+	}
+
+	/** The account's display name: its v1 file's, else the account record's (an account 1.x never had). */
+	String displayName()
+	{
+		if (v1Name != null)
+		{
+			return v1Name;
+		}
+		com.flippingutilities.v2.model.AccountRecord r = store.state().account();
+		return r == null ? null : r.currentName();
 	}
 
 	// ================================================================== writer side
@@ -149,58 +144,29 @@ final class AccountRuntime
 	}
 
 	/**
-	 * Start of writing (start, or this client became the writer): 1.x changes to the v1 file first (another client in
-	 * Classic mode, an older plugin, or a rollback; also after confirmation, when the file moved since 2.0 stopped
-	 * writing it). Runs before the engine writes through this store, so the engine's open replays what this journals.
+	 * Start of writing (start, this client became the writer, every 2 s): what a 1.x client saved into the v1 file
+	 * since 2.0 last read it is imported. Runs before the engine writes through this store, so the engine's open replays
+	 * what this journals. Returns the import's report, or null when the file didn't change.
 	 */
 	ConversionReport catchUp() throws IOException
 	{
-		if (!store.holdsLease() || store.isReadOnly())
+		if (!store.holdsLease() || store.isReadOnly() || !v1.isLinked() || failed())
 		{
-			return null;
+			return null; // a failed upgrade's file is read again by its Retry (a rebuild), not imported line by line
 		}
-		if (v1.isActive())
-		{
-			return v1.checkForExternalChanges();
-		}
-		if (v1.fileName() != null && changedSinceConfirm())
-		{
-			log.info("{} changed after the upgrade was confirmed (1.x ran on it): importing what is new", v1.fileName());
-			return v1.importNow();
-		}
-		return null;
-	}
-
-	boolean changedSinceConfirm()
-	{
-		JsonObject s = store.state().v1();
-		Filepath f = gameRoot.joinSegment(v1.fileName());
-		try
-		{
-			return s != null && s.has("size") && s.has("mtime") && f.exists()
-				&& (f.size() != s.get("size").getAsLong() || f.getLastModifiedTime().toMillis() != s.get("mtime").getAsLong());
-		}
-		catch (IOException e)
-		{
-			return false;
-		}
+		return v1.checkForExternalChanges();
 	}
 
 	/**
 	 * The v1 file is as the writer last wrote or imported it: nothing 1.x saved waits for a re-import. A player waits
-	 * for this before recording (an account just upgraded while this client's 1.x still had unsaved offers of it), so
-	 * the same offers can't reach the journal twice, once from the v1 file and once from the coalescer.
+	 * for this before recording (a 1.x client of the profile saved offers of this account a moment ago), so the same
+	 * offers can't reach the journal twice, once from the v1 file and once from the coalescer.
 	 */
 	boolean v1Settled()
 	{
-		if (v1.fileName() == null)
+		if (v1.fileName() == null || failed())
 		{
 			return true;
-		}
-		if (!v1.isActive())
-		{
-			// confirmed: 2.0 no longer writes it, but a Classic or 1.x client may still save it
-			return !changedSinceConfirm();
 		}
 		JsonObject s = store.state().v1();
 		Filepath f = gameRoot.joinSegment(v1.fileName());
@@ -236,41 +202,16 @@ final class AccountRuntime
 		store.setAppender(null);
 	}
 
-	/**
-	 * Dual-write (debounced like 1.x saves: every {@link V2Runtime#V1_WRITE_MS}; at the next tick after a trade
-	 * finished; forced at logout and shutdown). Writer only.
-	 */
-	boolean writeV1(long now, Runnable beforeV1Write, boolean force) throws IOException
+	/** The escape hatch: 2.0's trades into the v1 file, on request (writer, ledger thread). See {@link V1Sync#writeNow}. */
+	boolean writeV1Copy(boolean createIfMissing) throws IOException
 	{
-		if (!store.holdsLease() || !v1.isActive() || store.isReadOnly())
+		if (!store.holdsLease() || store.isReadOnly())
 		{
-			return false;
+			throw new IOException("another RuneLite client writes this account");
 		}
-		if (!force && !v1Due && now - lastV1Write < V2Runtime.V1_WRITE_MS)
-		{
-			return false;
-		}
-		lastV1Write = now;
-		v1Due = false;
-		v1AfterPlayer = false;
-		if (beforeV1Write != null)
-		{
-			beforeV1Write.run();
-		}
-		boolean wrote = v1.flush();
-		v1Owed = false;
+		boolean wrote = v1.writeNow(createIfMissing);
+		relinkName();
 		return wrote;
-	}
-
-	/**
-	 * True when writing the v1 file now can't make a 1.x client drop offers it hasn't saved (1.x reloads a file another
-	 * client wrote and drops them): a 2.0 player holds the account (the game allows one session per account, so no
-	 * 1.x client plays it), or its 2.0 player left at most {@link V2Runtime#V1_AFTER_PLAYER_MS} ago (no client can
-	 * have logged it in and recorded an offer yet). Otherwise a 1.x client may be playing it: the write waits.
-	 */
-	boolean v1WriteSafe(long now)
-	{
-		return !store.playerFree() || now - offlineSince() <= V2Runtime.V1_AFTER_PLAYER_MS;
 	}
 
 	/** Seals the months due for about {@code budgetNanos}; false when some are left for the next tick. */
@@ -284,9 +225,16 @@ final class AccountRuntime
 		return true;
 	}
 
+	/** The user confirmed the upgrade ("Looks right"). */
 	boolean confirmed()
 	{
-		return store.state().isMigrationConfirmed();
+		return v1.isConfirmedByUser();
+	}
+
+	/** The upgrade failed: the account records from an empty history; its v1 file waits for a Retry. */
+	boolean failed()
+	{
+		return V2Runtime.MIGRATION_FAILED.equals(store.state().migrationState());
 	}
 
 	/** A write succeeded: the failure streak ends. */
@@ -394,6 +342,7 @@ final class AccountRuntime
 			{
 				coalescer.recover();
 				foldPending();
+				foldPreAccount();
 				for (Object[] q : new ArrayList<>(queued))
 				{
 					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
@@ -580,26 +529,34 @@ final class AccountRuntime
 			IOException failed = null;
 			try
 			{
-				coalescer.flushAll();
-			}
-			catch (IOException e)
-			{
-				// slots.json keeps what didn't reach the inbox: the next player recovers it
-				failed = e;
-			}
-			try
-			{
-				writeSession(LAST_LOGOUT, now, true);
-			}
-			catch (IOException e)
-			{
-				if (failed == null)
+				try
 				{
+					coalescer.flushAll();
+				}
+				catch (IOException e)
+				{
+					// slots.json keeps what didn't reach the inbox: the next player recovers it
 					failed = e;
 				}
+				try
+				{
+					writeSession(LAST_LOGOUT, now, true);
+				}
+				catch (IOException e)
+				{
+					if (failed == null)
+					{
+						failed = e;
+					}
+				}
 			}
-			store.releasePlayer();
-			leased = false;
+			finally
+			{
+				// always let the lease go (a store a newer build wrote refuses writes: the next player, there, folds
+				// what is left)
+				store.releasePlayer();
+				leased = false;
+			}
 			if (failed != null)
 			{
 				throw failed;
@@ -628,7 +585,46 @@ final class AccountRuntime
 			return PENDING_PREFIX + clientId + ".json";
 		}
 
-		private void persistQueued()
+		/**
+		 * Offers this client saw before the account opened here ({@link PreAccountStore#take}) come first; they are saved
+		 * in this account's pending file before the pre-account copy goes, so a crash in between keeps them (recorded
+		 * once anyway: the coalescer's identity rules).
+		 */
+		void adopt(PreAccountStore.Waiting w)
+		{
+			if (w == null)
+			{
+				return;
+			}
+			queued.addAll(0, w.snapshots);
+			if (loginSlots == null && w.slots != null)
+			{
+				loginSlots = w.slots;
+				loginSlotsAt = w.slotsAt;
+			}
+			persistQueued();
+		}
+
+		/** Other clients' offers seen before the account opened there (they exited, or haven't opened it yet). */
+		private void foldPreAccount() throws IOException
+		{
+			if (preAccount == null)
+			{
+				return;
+			}
+			for (PreAccountStore.Claimed c : preAccount.claimOthers(hash))
+			{
+				for (Object[] q : c.waiting.snapshots)
+				{
+					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
+				}
+				log.info("account {}: recorded {} offers another client saw before the account opened there", hash,
+					c.waiting.snapshots.size());
+				preAccount.done(hash, c);
+			}
+		}
+
+		void persistQueued()
 		{
 			try
 			{

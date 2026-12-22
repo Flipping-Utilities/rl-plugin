@@ -34,20 +34,19 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
- * Keeps an account's v1 file and its journal in step until the account confirms its migration (PLAN decision 9).
+ * An account's link to its v1 file ({@code <rsn>.json}) once 2.0 owns the account. The file is <b>frozen</b> at the
+ * upgrade: 2.0 never writes it on its own (docs/v2/storage.md, "The v1 file after the upgrade").
  * <ul>
- * <li><b>Dual-write</b> ({@link #flush}): trades whose journal lines come after {@code v1.mirroredPos} are written
- * into {@code <rsn>.json} in the 1.x format, through the same {@link TradePersister#writeToFile} 1.x uses (same
- * rewrite cost; call it off the client thread, debounced, like 1.x saves). The mirror point is persisted, so a crash
- * loses nothing: the next flush picks the same lines up again. Nothing new means no write, so the file stays
- * byte-identical. The file is never written when it can't be read completely, and never recreated once deleted.</li>
- * <li><b>Re-import</b> ({@link #checkForExternalChanges}, also run first by every flush): when the file's
- * size/mtime/SHA-256 moved since 2.0 last read or wrote it, 1.x ran on it (a rollback). Its new orders, extra fills,
- * cancels, notes/exclusions and deletions are journaled, so 2.0 → 1.x → 2.0 loses nothing. Fields an older 1.x
- * doesn't know (note, excluded, exact average) are never cleared by their absence; trades deleted in 2.0 stay deleted.
- * Trades missing from the file are never deleted by the re-import: they are held ({@link #pendingDeletions}, persisted)
- * until the user applies or keeps them; kept ones are written back into the file.</li>
- * <li><b>Confirmation</b> ({@link #confirm}) ends both for good.</li>
+ * <li><b>Re-import</b> ({@link #checkForExternalChanges}): when the file's size/mtime/SHA-256 moved since 2.0 last read
+ * or wrote it, a 1.x client (the Plugin Hub release, Classic mode of an older build) saved it. Its new orders, extra
+ * fills, cancels, notes and exclusions are journaled, so 2.0 → 1.x → 2.0 loses nothing. Fields an older 1.x doesn't
+ * know are never cleared by their absence; trades deleted in 2.0 stay deleted. Trades missing from the file are never
+ * deleted by the re-import: they are held ({@link #pendingDeletions}, persisted) until the user applies or keeps them.
+ * Nothing is written back automatically.</li>
+ * <li><b>Escape hatch</b> ({@link #writeNow}): on demand only, the trades 2.0 journaled since the last write (and those
+ * the user kept, or an older 1.x copy lacked) are written into the file, through the same {@link TradePersister} 1.x
+ * uses. It imports what 1.x changed first, can create the file of an account 1.x never had, and is never called while
+ * a 1.x client may be playing the account (the runtime checks).</li>
  * </ul>
  * State lives in the {@code v1} and {@code migration} sections of account.json. Lease holder only.
  */
@@ -76,8 +75,8 @@ public final class V1Sync
 	}
 
 	/**
-	 * While 2.0 writes the file, 1.x doesn't: what 1.x alone keeps up to date (slot timers, session time, its
-	 * osrs.cloud sync marks) is copied in before each write so it isn't frozen at the upgrade.
+	 * Copies what only the running 1.x holds (slot timers, session time, sync marks) into the file the escape hatch
+	 * writes, so it isn't frozen at the upgrade.
 	 */
 	public void setOverlay(java.util.function.Consumer<AccountData> overlay)
 	{
@@ -92,11 +91,11 @@ public final class V1Sync
 		store.saveState();
 	}
 
-	/** True while a v1 file is linked and the migration isn't confirmed. */
-	public boolean isActive()
+	/** True while a v1 file is linked (it is re-imported when 1.x saves it). */
+	public boolean isLinked()
 	{
 		JsonObject v1 = store.state().v1();
-		return v1 != null && v1.has("file") && !store.state().isMigrationConfirmed();
+		return v1 != null && v1.has("file");
 	}
 
 	/** The linked v1 file name ({@code <rsn>.json}), or null. */
@@ -106,13 +105,51 @@ public final class V1Sync
 		return v1 == null || !v1.has("file") ? null : v1.get("file").getAsString();
 	}
 
-	/** Ends dual-write and re-import for this account (the user confirmed the migration). */
+	/** When the account was frozen ({@link #freeze}), when the user confirmed it ("Looks right"); 0 = not yet. */
+	public static final String FROZEN_AT = "frozenAt";
+	public static final String CONFIRMED_AT = "confirmedAt";
+
+	/**
+	 * "Looks right": the user saw the new numbers. Only recorded (the file is frozen anyway). The state is
+	 * {@code confirmed} too, which every older 2.0 build reads as "don't write the v1 file".
+	 */
 	public void confirm() throws IOException
 	{
 		JsonObject m = store.state().section("migration");
 		m.addProperty("state", AccountState.MIGRATION_CONFIRMED);
-		m.addProperty("confirmedAt", store.options().now());
+		if (!m.has(CONFIRMED_AT))
+		{
+			m.addProperty(CONFIRMED_AT, store.options().now());
+		}
 		store.saveState();
+	}
+
+	/**
+	 * The v1 file is frozen from now on: the migration state becomes {@code confirmed} (no confirmation time, so the
+	 * banner still asks), which older 2.0 betas on the same profile read as "stop dual-writing". Returns true when the
+	 * state changed (saved).
+	 */
+	public boolean freeze() throws IOException
+	{
+		JsonObject m = store.state().section("migration");
+		if (store.state().isMigrationConfirmed() && m.has(FROZEN_AT))
+		{
+			return false;
+		}
+		if (!store.state().isMigrationConfirmed())
+		{
+			m.addProperty("state", AccountState.MIGRATION_CONFIRMED);
+		}
+		m.addProperty(FROZEN_AT, store.options().now());
+		store.saveState();
+		return true;
+	}
+
+	/** True once the user confirmed the upgrade ("Looks right"). */
+	public boolean isConfirmedByUser()
+	{
+		JsonObject m = store.state().section("migration");
+		return m.has(CONFIRMED_AT);
 	}
 
 	/** Key of the per-month mirror cursor in the {@code v1} section: month → stream offset mirrored up to. */
@@ -212,12 +249,11 @@ public final class V1Sync
 		return end != null && JournalLines.offsetOf(position) < end;
 	}
 
-	// ------------------------------------------------------------------ dual-write
+	// ------------------------------------------------------------------ the escape hatch
 
 	/**
 	 * True when the v1 file holds everything the journal has: it exists, every month is mirrored to its end, nothing
-	 * waits to be written back and no deletion waits for the user. "Redo setup" rebuilds from the file, so it refuses
-	 * otherwise (review M11).
+	 * waits to be written back and no deletion waits for the user (tests, and the escape hatch's checks).
 	 */
 	public boolean isCurrent() throws IOException
 	{
@@ -243,18 +279,45 @@ public final class V1Sync
 	}
 
 	/**
-	 * Re-imports 1.x changes if any, then writes the trades changed in 2.0 since the last flush into the v1 file.
+	 * "Write my 2.0 trades into the 1.x file" (Data screen; never automatic): imports what 1.x changed first, then writes
+	 * the trades journaled since the last write (and those kept or written back) into the file. An account without a
+	 * file (2.0 only, or the user deleted it) gets one when {@code createIfMissing}: every trade of its journal, under its
+	 * current name. The caller makes sure no 1.x client plays the account (it would reload the file and drop what it
+	 * hasn't saved).
 	 *
-	 * @return true if the file was written
+	 * @return true if the file was written (false: nothing new, or no file and not creating one)
+	 * @throws IOException when the file can't be read completely (it is never written over then), or a file of that
+	 *                     name belongs to something else
 	 */
-	public boolean flush() throws IOException
+	public boolean writeNow(boolean createIfMissing) throws IOException
 	{
-		if (!isActive())
+		boolean created = false;
+		if (fileName() == null)
 		{
-			return false;
+			if (!createIfMissing)
+			{
+				return false;
+			}
+			linkNew();
+			created = true;
 		}
-		checkForExternalChanges();
-		Map<YearMonth, Long> ends = cursor();
+		Filepath file = gameRoot.joinSegment(fileName());
+		if (!file.exists())
+		{
+			if (!createIfMissing)
+			{
+				log.info("v1 file {} is gone; not recreating it", fileName());
+				return false;
+			}
+			created = true;
+		}
+		else
+		{
+			checkForExternalChanges();
+		}
+		// a new file gets the whole journal; an existing one what was journaled past the mirror cursor
+		boolean whole = created;
+		Map<YearMonth, Long> ends = whole ? new java.util.TreeMap<>() : cursor();
 		Map<YearMonth, Long> next = new java.util.TreeMap<>(ends);
 		Map<String, TradeRecord> changed = new LinkedHashMap<>();
 		for (YearMonth m : store.months())
@@ -270,7 +333,7 @@ public final class V1Sync
 			store.scanMonthFrom(m, from, e ->
 			{
 				reached[0] = Math.max(reached[0], JournalLines.offsetOf(e.getPosition()) + 1);
-				if (e.getRecord() instanceof TradeRecord && !fromFile.contains(e.getPosition()))
+				if (e.getRecord() instanceof TradeRecord && (whole || !fromFile.contains(e.getPosition())))
 				{
 					TradeRecord t = (TradeRecord) e.getRecord();
 					changed.remove(t.getId());
@@ -283,14 +346,13 @@ public final class V1Sync
 		Set<String> remirror = idSet(v1, REMIRROR);
 		if (!remirror.isEmpty())
 		{
-			Map<String, TradeRecord> latest = latestTrades(remirror);
-			for (TradeRecord t : latest.values())
+			for (TradeRecord t : latestTrades(remirror).values())
 			{
 				changed.remove(t.getId());
 				changed.put(t.getId(), t);
 			}
 		}
-		if (changed.isEmpty())
+		if (changed.isEmpty() && !created)
 		{
 			if (!next.equals(ends) || !v1.has(MIRRORED))
 			{
@@ -300,18 +362,19 @@ public final class V1Sync
 			fromFile.clear();
 			return false;
 		}
-		Filepath file = gameRoot.joinSegment(fileName());
-		if (!file.exists())
+		AccountData data;
+		if (created)
 		{
-			// the user removed it: never recreate it behind their back (the journal keeps everything)
-			log.warn("v1 file {} is gone; dual-write skipped ({} changed trades stay in the journal)", fileName(),
-				changed.size());
-			return false;
+			data = new AccountData();
+			data.setAccountId(store.accountHash());
 		}
-		AccountData data = readComplete(file);
-		if (data == null)
+		else
 		{
-			return false;
+			data = readComplete(file);
+			if (data == null)
+			{
+				throw new IOException(fileName() + " can't be read completely; it isn't written over");
+			}
 		}
 		renameAliases(data, aliasTargets(v1));
 		apply(data, new ArrayList<>(changed.values()), displayName());
@@ -337,7 +400,28 @@ public final class V1Sync
 		v1.remove(REMIRROR);
 		v1.addProperty("writtenAt", store.options().now());
 		store.saveState();
+		log.info("wrote {} trades into {} on request{}", changed.size(), fileName(), created ? " (a new file)" : "");
 		return true;
+	}
+
+	/** Links an account that has no v1 file to a new one under its current name (the escape hatch creates it). */
+	private void linkNew() throws IOException
+	{
+		AccountRecord a = store.state().account();
+		String name = a == null ? null : a.currentName();
+		if (name == null || name.isEmpty())
+		{
+			throw new IOException("the account's name isn't known yet: log in on it once first");
+		}
+		String file = name + ".json";
+		if (gameRoot.joinSegment(file).exists())
+		{
+			throw new IOException(file + " already exists and belongs to another history; rename it first");
+		}
+		JsonObject link = new JsonObject();
+		link.addProperty("file", file);
+		link.addProperty("linkedAt", store.options().now());
+		store.state().json().add("v1", link);
 	}
 
 	private static Set<String> idSet(JsonObject section, String key)
@@ -535,10 +619,10 @@ public final class V1Sync
 		}
 	}
 
-	/** Trades wait to be written back into the file (kept by the user, or missing from an older 1.x copy). */
-	public boolean writeBackDue()
+	/** Trades the escape hatch writes back besides the new ones (kept by the user, or missing from an older 1.x copy). */
+	public int writeBackCount()
 	{
-		return !idSet(store.state().v1(), REMIRROR).isEmpty();
+		return idSet(store.state().v1(), REMIRROR).size();
 	}
 
 	// ------------------------------------------------------------------ deletions held for the user
@@ -562,8 +646,8 @@ public final class V1Sync
 	}
 
 	/**
-	 * The user decided trade by trade: those in {@code delete} are deleted in the journal too, the others are kept and
-	 * written back into the v1 file. Returns {deleted, kept}.
+	 * The user decided trade by trade: those in {@code delete} are deleted in the journal too, the others are kept (the
+	 * escape hatch writes them back). Returns {deleted, kept}.
 	 */
 	public int[] resolvePendingDeletions(Set<String> delete) throws IOException
 	{
@@ -582,7 +666,8 @@ public final class V1Sync
 		}
 		v1.remove(PENDING_DELETIONS);
 		store.saveState();
-		log.info("{}: of the trades 1.x removed, {} deleted in 2.0 too, {} kept (written back)", fileName(), deleted, keep.size());
+		log.info("{}: of the trades 1.x removed, {} deleted in 2.0 too, {} kept (the escape hatch writes them back)", fileName(),
+			deleted, keep.size());
 		return new int[]{deleted, keep.size()};
 	}
 
@@ -624,8 +709,8 @@ public final class V1Sync
 	}
 
 	/**
-	 * The user kept the trades: nothing is deleted, and they are written back into the v1 file at the next flush, so
-	 * the file and the journal agree again. Returns how many were kept.
+	 * The user kept the trades: nothing is deleted. The file stays frozen; a later "write my 2.0 trades into the 1.x
+	 * file" writes them back too. Returns how many were kept.
 	 */
 	public int keepPendingDeletions() throws IOException
 	{
@@ -640,7 +725,7 @@ public final class V1Sync
 		putIdSet(v1, REMIRROR, remirror);
 		v1.remove(PENDING_DELETIONS);
 		store.saveState();
-		log.info("{}: kept {} trades 1.x had removed; they go back into the file", fileName(), ids.size());
+		log.info("{}: kept {} trades 1.x had removed", fileName(), ids.size());
 		return ids.size();
 	}
 
@@ -789,7 +874,7 @@ public final class V1Sync
 	 */
 	public ConversionReport checkForExternalChanges() throws IOException
 	{
-		if (!isActive())
+		if (!isLinked())
 		{
 			return null;
 		}
@@ -801,12 +886,12 @@ public final class V1Sync
 		JsonObject v1 = store.state().v1();
 		long size = file.size();
 		long mtime = file.getLastModifiedTime().toMillis();
-		if (size == v1.get("size").getAsLong() && mtime == v1.get("mtime").getAsLong())
+		if (size == num(v1, "size") && mtime == num(v1, "mtime"))
 		{
 			return null;
 		}
 		String sha = V1Converter.sha256(file);
-		if (sha.equals(v1.get("sha256").getAsString()))
+		if (v1.has("sha256") && sha.equals(v1.get("sha256").getAsString()))
 		{
 			v1.addProperty("size", size);
 			v1.addProperty("mtime", mtime);
@@ -816,6 +901,11 @@ public final class V1Sync
 		// the re-import records this hash rather than hashing the file a second time; taken before the import reads
 		// the file, it can only be older than what was imported, and an older one only makes the next check import again
 		return reimport(file, cursor(), true, new Seen(size, mtime, sha));
+	}
+
+	private static long num(JsonObject o, String key)
+	{
+		return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsLong() : -1;
 	}
 
 	/** Size, mtime and SHA-256 of the v1 file, as recorded in {@code v1}. */
@@ -849,8 +939,8 @@ public final class V1Sync
 
 	/**
 	 * Imports another v1 file of this account once, without linking it (a file left under an old name): new trades,
-	 * extra fills, closes and edits; never deletions (nothing of the journal was mirrored to it). Only
-	 * {@link V1Files#attach} calls it, which isn't wired yet.
+	 * extra fills, closes and edits; never deletions (nothing of the journal was mirrored to it). {@link V1Files#attach}
+	 * calls it for a file 1.x saved under another name of a linked account.
 	 */
 	public ConversionReport importOnce(String otherFile) throws IOException
 	{

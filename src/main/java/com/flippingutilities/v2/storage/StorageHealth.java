@@ -34,7 +34,7 @@ public final class StorageHealth
 		STALE_TMP_REMOVED,
 		/** A file written by a newer schema: the account is read-only for this build. */
 		NEWER_SCHEMA,
-		/** The v1 file couldn't be read safely, so the dual-write was skipped (never written over). */
+		/** The v1 file couldn't be read safely, so the import or escape hatch was skipped (never written over). */
 		V1_UNREADABLE,
 		/** Pending fills (slots.json) were recovered after a crash. Not corruption; a recovery count. */
 		FILLS_RECOVERED,

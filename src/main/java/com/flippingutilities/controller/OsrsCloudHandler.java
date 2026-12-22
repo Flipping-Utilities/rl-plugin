@@ -365,7 +365,9 @@ public class OsrsCloudHandler
 		@Override
 		public boolean ownedBy2(String accountName)
 		{
-			return plugin.getDataHandler().isOwnedBy2(accountName);
+			// 1.x never saves an account's file any more (2.0 records every account, the files are frozen): trades
+			// pulled into a 1.x copy would be lost, so the 1.x pull holds them back (sync v2 carries them into 2.0)
+			return true;
 		}
 
 		@Override

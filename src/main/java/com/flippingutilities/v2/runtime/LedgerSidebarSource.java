@@ -935,6 +935,9 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 				case NEWER_VERSION:
 					kind = FirstRunState.Notice.Kind.NEWER_VERSION;
 					break;
+				case ONE_X_SAVED:
+					kind = FirstRunState.Notice.Kind.ONE_X_SAVED;
+					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
 					break;
@@ -957,7 +960,33 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			return ActionResult.failed("Nothing to decide");
 		}
 		return ActionResult.done(apply ? "Deleted " + n + " trade" + (n == 1 ? "" : "s") + " (a backup was saved first)"
-			: "Kept " + n + " trade" + (n == 1 ? "" : "s") + "; they go back into the 1.x file", null);
+			: "Kept " + n + " trade" + (n == 1 ? "" : "s") + " in 2.0", null);
+	}
+
+	@Override
+	public ActionResult writeV1Copy(String accountId)
+	{
+		if (runtimes.get() == null || accountId == null)
+		{
+			return ActionResult.failed("Not available");
+		}
+		V2Runtime.V1CopyResult r = runtime().writeV1Copy(accountId).join();
+		if (r.getWritten() == 0)
+		{
+			return ActionResult.failed(r.getSkipped().isEmpty() ? "Nothing was written" : r.getSkipped().get(0));
+		}
+		return ActionResult.done("Your 2.0 trades are in the 1.x file", null);
+	}
+
+	@Override
+	public ActionResult dismissV1Notice(String accountId)
+	{
+		if (runtimes.get() == null || accountId == null)
+		{
+			return ActionResult.failed("Not available");
+		}
+		runtime().dismissV1Notice(accountId).join();
+		return ActionResult.done("OK. Settings › Data can still write them later", null);
 	}
 
 	@Override
@@ -1003,7 +1032,7 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			return ActionResult.failed("Nothing to decide");
 		}
 		String del = n[0] == 0 ? "" : "Deleted " + n[0] + " trade" + (n[0] == 1 ? "" : "s") + " (a backup was saved first)";
-		String kept = n[1] == 0 ? "" : (n[0] == 0 ? "Kept " : "; kept ") + n[1] + "; they go back into the 1.x file";
+		String kept = n[1] == 0 ? "" : (n[0] == 0 ? "Kept " : "; kept ") + n[1] + " in 2.0";
 		return ActionResult.done(del + kept, null);
 	}
 
@@ -1030,7 +1059,8 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 			}
 			return new FirstRunState(whatsNew, anyUnconfirmed ? new FirstRunState.Banner(v1, v2, large) : null);
 		}
-		if (s != null && (s.getState() == MigrationStatus.State.WIZARD || s.getState() == MigrationStatus.State.FAILED))
+		if (s != null && ((s.getState() == MigrationStatus.State.WIZARD && s.getPreview() != null)
+			|| s.getState() == MigrationStatus.State.FAILED))
 		{
 			boolean failed = s.getState() == MigrationStatus.State.FAILED;
 			int orders = s.getPreview() == null ? 0 : s.getPreview().getOrders();
@@ -1089,7 +1119,6 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 		{
 			return ActionResult.failed("Nothing to confirm");
 		}
-		return ActionResult.done(n == 1 ? "Thanks. 2.0 no longer writes the 1.x file" : "Thanks. 2.0 no longer writes the 1.x files of "
-			+ n + " accounts", null);
+		return ActionResult.done(n == 1 ? "Thanks" : "Thanks: " + n + " accounts confirmed", null);
 	}
 }
