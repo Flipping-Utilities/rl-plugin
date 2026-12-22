@@ -403,9 +403,11 @@ final class SidebarV2
 		{
 			if (dataModal == null)
 			{
+				// backup, restore, confirm and redo wait on the ledger (join): they run on the sidebar's own worker,
+				// never on RuneLite's scheduler, which every plugin shares
 				dataScreen = new DataScreen(new LedgerDataModel(new V1DataModel(plugin), SidebarV2.this::runtime,
 					hash -> plugin.v2() == null ? java.util.concurrent.CompletableFuture.completedFuture(false) : plugin.v2().redo(hash),
-					hash -> SwingUtilities.invokeLater(() -> openMigration(hash))), plugin.getExecutor(), null);
+					hash -> SwingUtilities.invokeLater(() -> openMigration(hash))), worker, null);
 				dataScreen.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 17, 640));
 				dataModal = UIUtilities.createModalFromPanel(panel, dataScreen);
 				dataModal.setTitle("Flipping Utilities: data");
