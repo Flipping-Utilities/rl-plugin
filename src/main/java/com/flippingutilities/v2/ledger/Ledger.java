@@ -1,7 +1,6 @@
 package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.AccountRecord;
-import com.flippingutilities.v2.model.ApplyTo;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
@@ -13,7 +12,6 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Pool;
-import com.flippingutilities.v2.model.Rule;
 import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -72,6 +70,7 @@ public final class Ledger
 	private final Matcher matcher;
 	private final RecipeMatcher recipes;
 	private final Rematcher rematcher;
+	private final Choices choices;
 	public final Stats stats;
 
 	public static final class Stats
@@ -111,6 +110,7 @@ public final class Ledger
 		matcher = new Matcher(state, lots, sources, decisionIndex, policies, txs);
 		recipes = matcher.recipes;
 		rematcher = new Rematcher(state, lots, sources, decisionIndex, policies, txs, matcher, recipes, legacy);
+		choices = new Choices(state, sources, decisionIndex, policies, txs, rematcher);
 	}
 
 	// ================================================================== commands
@@ -216,10 +216,10 @@ public final class Ledger
 				b.alone(d);
 				continue;
 			}
-			Change c;
+			Choices.Change c;
 			try
 			{
-				c = prepare(d);
+				c = choices.prepare(d);
 			}
 			catch (LedgerException e)
 			{
@@ -307,7 +307,7 @@ public final class Ledger
 		final List<DecisionRecord[]> lines = new ArrayList<>();
 		/** Ids of {@link #lines}' decisions. */
 		final Set<String> ids = new HashSet<>();
-		final List<Change> changes = new ArrayList<>();
+		final List<Choices.Change> changes = new ArrayList<>();
 		/** Event runs: target units by source ref. */
 		final Map<String, List<long[]>> units = new HashMap<>();
 		/** Where the run's one recalculation starts: the earliest key of its lines. */
@@ -331,9 +331,9 @@ public final class Ledger
 			OKey[] k = {null};
 			if (prev != null && decisionIndex.effective(prev))
 			{
-				scope(prev, bs, k);
+				choices.scope(prev, bs, k);
 			}
-			scope(d, bs, k);
+			choices.scope(d, bs, k);
 			if (k[0] == null || from == null)
 			{
 				return true;
@@ -357,7 +357,7 @@ public final class Ledger
 			return true;
 		}
 
-		void note(Change c)
+		void note(Choices.Change c)
 		{
 			from = from == null ? c.from : OKey.min(from, c.from);
 			for (Book b : c.bs)
@@ -401,7 +401,7 @@ public final class Ledger
 			this.refused = refused;
 		}
 
-		void add(Mode m, DecisionRecord prev, DecisionRecord d, Change c)
+		void add(Mode m, DecisionRecord prev, DecisionRecord d, Choices.Change c)
 		{
 			if (run == null)
 			{
@@ -473,7 +473,7 @@ public final class Ledger
 			Set<Book> bs = new LinkedHashSet<>();
 			OKey from = null;
 			boolean allReverts = true;
-			for (Change c : x.changes)
+			for (Choices.Change c : x.changes)
 			{
 				bs.addAll(c.bs);
 				from = from == null ? c.from : OKey.min(from, c.from);
@@ -705,11 +705,11 @@ public final class Ledger
 		}
 		else if (r instanceof DecisionRecord)
 		{
-			onDecision(withAccount((DecisionRecord) r, journalAccount));
+			choices.onDecision(withAccount((DecisionRecord) r, journalAccount));
 		}
 		else if (r instanceof PolicyRecord)
 		{
-			onPolicy(withAccount((PolicyRecord) r, journalAccount));
+			choices.onPolicy(withAccount((PolicyRecord) r, journalAccount));
 		}
 		else if (r instanceof AccountRecord)
 		{
@@ -975,373 +975,6 @@ public final class Ledger
 	// ------------------------------------------------------------------ regroup
 
 	// ------------------------------------------------------------------ choices
-
-	private void onPolicy(PolicyRecord p)
-	{
-		PolicyRecord old = state.policies.remove(p.getId());
-		if (!p.isDeleted())
-		{
-			state.policies.put(p.getId(), p);
-		}
-		state.cmdWhy = "decision";
-		state.cmdBy = p.getId();
-		OKey from = OKey.MIN;
-		boolean past = p.getApplyTo() == ApplyTo.FUTURE_AND_PAST || (old != null && old.getApplyTo() == ApplyTo.FUTURE_AND_PAST);
-		if (!past)
-		{
-			long sn = p.getSince();
-			if (old != null)
-			{
-				sn = Math.min(sn, old.getSince());
-			}
-			from = timeKey(sn);
-		}
-		Set<Book> bs = booksFor(p.getAccount(), p.getItemId() == null ? null : Collections.singletonList(p.getItemId()));
-		if (old != null && old.getItemId() != null && !Objects.equals(old.getItemId(), p.getItemId()))
-		{
-			bs.addAll(booksFor(old.getAccount(), Collections.singletonList(old.getItemId())));
-		}
-		if (!bs.isEmpty())
-		{
-			rematcher.rematch(bs, from);
-		}
-	}
-
-	private static OKey timeKey(long t)
-	{
-		return new OKey(t, OKey.INFLOW, Long.MIN_VALUE, "", 0);
-	}
-
-	/** Books of an account (null = every account) and items (null = every item). */
-	private Set<Book> booksFor(String account, List<Integer> items)
-	{
-		Set<Book> out = new LinkedHashSet<>();
-		String scope = account == null ? null : state.scopeOf(account);
-		for (Book b : state.books.values())
-		{
-			if ((scope == null || b.scope.equals(scope)) && (items == null || items.isEmpty() || items.contains(b.item)))
-			{
-				out.add(b);
-			}
-		}
-		return out;
-	}
-
-	private void onDecision(DecisionRecord d)
-	{
-		Change c = prepare(d);
-		if (c == null)
-		{
-			return;
-		}
-		state.strictRecipe = d.isActive() && !c.revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
-		try
-		{
-			rematcher.rematch(c.bs, c.from);
-		}
-		catch (LedgerException e)
-		{
-			state.strictRecipe = null;
-			restore(c.prev, d, c.bs, c.from);
-			throw e;
-		}
-		finally
-		{
-			state.strictRecipe = null;
-		}
-	}
-
-	/** A stored decision whose recalculation is still to run: the books and the order key it starts at. */
-	private static final class Change
-	{
-		final DecisionRecord prev;
-		final DecisionRecord d;
-		final boolean revert;
-		final Set<Book> bs;
-		final OKey from;
-
-		Change(DecisionRecord prev, DecisionRecord d, boolean revert, Set<Book> bs, OKey from)
-		{
-			this.prev = prev;
-			this.d = d;
-			this.revert = revert;
-			this.bs = bs;
-			this.from = from;
-		}
-	}
-
-	/**
-	 * Everything {@link #onDecision} does before its recalculation: validates, stores and returns what to recalculate,
-	 * or null when nothing is (an unchanged line, a dismissal, a choice without books). Throws {@link LedgerException}
-	 * before anything changed.
-	 */
-	private Change prepare(DecisionRecord d)
-	{
-		DecisionRecord prev = state.decisions.get(d.getId());
-		if (Reconciler.same(prev, d))
-		{
-			return null;
-		}
-		if (d.getType() == DecisionType.DISMISS || d.getOp() == DecisionOp.NONE)
-		{
-			store(d);
-			return null;
-		}
-		boolean revert = prev != null && prev.isActive() && !d.isActive();
-		if (d.isActive() && !revert)
-		{
-			validate(d);
-		}
-		state.cmdWhy = revert ? "revert" : d.getOp() == DecisionOp.REMATCH ? "rematch" : "decision";
-		state.cmdBy = d.getId();
-		Set<Book> bs = new LinkedHashSet<>();
-		OKey[] from = {null};
-		if (prev != null && decisionIndex.effective(prev))
-		{
-			scope(prev, bs, from);
-		}
-		store(d);
-		if (d.getOp() == DecisionOp.REMATCH && d.isActive())
-		{
-			// unpinned decisions in its scope are dropped and their suggestions re-evaluated
-			List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
-			Set<String> mine = new HashSet<>();
-			for (DecisionRecord x : state.decisions.values())
-			{
-				if (x != d && !x.isPinned() && x.isActive() && x.getRef() != null && x.getOp() != DecisionOp.REMATCH)
-				{
-					Src s = sources.src(x.getRef());
-					if (s != null && (d.getAccount() == null || s.book.scope.equals(state.scopeOf(d.getAccount())))
-						&& (items == null || items.contains(s.item)) && (d.getSince() == null || s.orderTime >= d.getSince()))
-					{
-						mine.add(x.getId());
-					}
-				}
-			}
-			state.droppedBy.put(d.getId(), mine);
-			recomputeDropped();
-		}
-		else if (d.getOp() == DecisionOp.REMATCH && state.droppedBy.remove(d.getId()) != null)
-		{
-			// the rematch is undone: what it dropped applies again
-			recomputeDropped();
-		}
-		if (d.isActive() || revert)
-		{
-			scope(d, bs, from);
-		}
-		if (d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE)
-		{
-			for (Src s : sources.fillsOf(d.getTradeId()))
-			{
-				s.usable = policies.tradeUsable(d.getTradeId()) && !state.frozen(s);
-			}
-		}
-		return bs.isEmpty() || from[0] == null ? null : new Change(prev, d, revert, bs, from[0]);
-	}
-
-	/**
-	 * Undoes a decision refused in the middle of its recalculation: the previous version comes back and the same
-	 * books are recalculated again, so "refused, then nothing changed" holds (review B3). Released transactions
-	 * re-made identically keep their ids.
-	 */
-	private void restore(DecisionRecord prev, DecisionRecord d, Set<Book> bs, OKey from)
-	{
-		rematcher.clearReservations();
-		state.replaying = false;
-		state.lateLots.clear();
-		decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
-		rematcher.rematch(bs, from);
-		List<LedgerRecord> diverged = txs.commit();
-		if (!diverged.isEmpty())
-		{
-			// the books were not a time-ordered replay before (stub or late-locked data): what the restore re-derived
-			// is kept, the caller's journal doesn't list it
-			stats.restoreDivergences += diverged.size();
-		}
-	}
-
-	private void recomputeDropped()
-	{
-		state.dropped.clear();
-		for (Set<String> ids : state.droppedBy.values())
-		{
-			state.dropped.addAll(ids);
-		}
-		decisionIndex.decisionsChanged();
-	}
-
-	private void store(DecisionRecord d)
-	{
-		state.decisionOrder.putIfAbsent(d.getId(), state.decisionOrder.size());
-		decisionIndex.decisionChanged(state.decisions.put(d.getId(), d), d);
-	}
-
-	/** The books a decision touches and the order key its effect starts at. */
-	private void scope(DecisionRecord d, Set<Book> bs, OKey[] from)
-	{
-		switch (d.getOp())
-		{
-			case REMATCH:
-			{
-				List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
-				bs.addAll(booksFor(d.getAccount(), items));
-				lower(from, d.getSince() == null ? OKey.MIN : timeKey(d.getSince()));
-				return;
-			}
-			case POLICY:
-			{
-				Rule r = d.getRule();
-				List<Integer> items = r == null || r.getWhen() == null ? null : r.getWhen().getItems();
-				bs.addAll(booksFor(d.getAccount(), items));
-				boolean past = d.getApplyTo() == ApplyTo.FUTURE_AND_PAST;
-				lower(from, past ? OKey.MIN : timeKey(d.getSince() != null ? d.getSince() : d.getMadeAt()));
-				return;
-			}
-			case POOL_TRADE:
-			case DELETE_TRADE:
-			case INCLUDE_TRADE:
-			{
-				for (Src s : sources.fillsOf(d.getTradeId()))
-				{
-					bs.add(s.book);
-					lower(from, s.key);
-				}
-				return;
-			}
-			default:
-				break;
-		}
-		Src s = d.getRef() == null ? null : sources.src(d.getRef());
-		if (s == null)
-		{
-			return;
-		}
-		bs.addAll(rematcher.decisionBooks(d));
-		lower(from, DecisionIndex.isEventOp(d.getOp()) ? DecisionIndex.decisionKey(d) : s.key);
-		if (!DecisionIndex.isEventOp(d.getOp()))
-		{
-			for (String r : d.getRefs())
-			{
-				Src x = sources.src(r);
-				if (x != null)
-				{
-					lower(from, x.key);
-				}
-			}
-		}
-	}
-
-	private static void lower(OKey[] from, OKey k)
-	{
-		from[0] = from[0] == null ? k : OKey.min(from[0], k);
-	}
-
-	/** A decision must apply cleanly before it is journaled (docs/v2/records.md §10.1). */
-	private void validate(DecisionRecord d)
-	{
-		DecisionOp op = d.getOp();
-		if (op == DecisionOp.REMATCH || op == DecisionOp.POLICY)
-		{
-			return;
-		}
-		if (op == DecisionOp.POOL_TRADE || op == DecisionOp.DELETE_TRADE || op == DecisionOp.INCLUDE_TRADE)
-		{
-			if (!state.trades.containsKey(d.getTradeId()) && sources.fillsOf(d.getTradeId()).isEmpty())
-			{
-				throw new LedgerException("unknown trade " + d.getTradeId());
-			}
-			return;
-		}
-		Src s = sources.src(d.getRef());
-		if (s == null)
-		{
-			throw new LedgerException("unknown source " + d.getRef());
-		}
-		if (d.getFrom() < 0 || d.getTo() > s.qty || d.getFrom() >= d.getTo())
-		{
-			throw new LedgerException("units [" + d.getFrom() + "," + d.getTo() + ") out of range for " + d.getRef());
-		}
-		if (!s.usable)
-		{
-			throw new LedgerException(d.getRef() + " belongs to an excluded or deleted trade");
-		}
-		switch (op)
-		{
-			case MOVE:
-			case WRITEOFF:
-			case TRANSFER:
-				if (!s.inflow)
-				{
-					throw new LedgerException(op.wire() + " needs inflow units: " + d.getRef());
-				}
-				for (Seg g : s.segs)
-				{
-					if (g.to > d.getFrom() && g.from < d.getTo() && !g.free())
-					{
-						throw new LedgerException("units of " + d.getRef() + " are not open");
-					}
-				}
-				if (op == DecisionOp.TRANSFER && (d.getToAccount() == null || d.getToAccount().equals(s.account)))
-				{
-					throw new LedgerException("transfer needs another account");
-				}
-				break;
-			case SWAP_REVERSE:
-			case SWAP_REGULAR:
-			case RECIPE:
-			case PRODUCED:
-				if (s.inflow)
-				{
-					throw new LedgerException(op.wire() + " needs outflow units: " + d.getRef());
-				}
-				for (String r : d.getRefs())
-				{
-					Src x = sources.src(r);
-					if (x == null || !x.inflow || !x.usable)
-					{
-						throw new LedgerException("ref " + r + " is not a usable inflow");
-					}
-					if (op == DecisionOp.SWAP_REVERSE && x.key.compareTo(s.key) <= 0)
-					{
-						throw new LedgerException("a re-buy must come after the sale: " + r);
-					}
-				}
-				if (op == DecisionOp.SWAP_REVERSE && !d.isCascade() && !d.getRefs().isEmpty())
-				{
-					long free = 0;
-					for (String r : d.getRefs())
-					{
-						for (Seg g : sources.src(r).segs)
-						{
-							if (g.owner == null || coversTarget(g.owner, d))
-							{
-								free += g.qty();
-							}
-						}
-					}
-					if (free < d.getTo() - d.getFrom())
-					{
-						throw new LedgerException("the re-buys are already used by other sales (needs cascade)");
-					}
-				}
-				break;
-			default:
-				break;
-		}
-	}
-
-	private static boolean coversTarget(Tx t, DecisionRecord d)
-	{
-		for (Tx.L l : t.out)
-		{
-			if (l.src.ref.equals(d.getRef()) && l.from < d.getTo() && l.to > d.getFrom())
-			{
-				return true;
-			}
-		}
-		return false;
-	}
 
 	// ------------------------------------------------------------------ pools and policies
 
@@ -1820,7 +1453,7 @@ public final class Ledger
 	{
 		if (r instanceof DecisionRecord)
 		{
-			store((DecisionRecord) r);
+			choices.store((DecisionRecord) r);
 		}
 		else if (r instanceof PolicyRecord)
 		{
