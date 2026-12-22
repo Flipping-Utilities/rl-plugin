@@ -217,19 +217,20 @@ final class RowGroup
 		{
 			int kind = kinds.raw();
 			int length = lengths.size();
+			boolean reached = offset >= filter.from;
 			JournalLines.Decoded d = null;
 			try
 			{
 				switch (kind)
 				{
 					case RowKind.TRADE:
-						d = trades.next(filter);
+						d = trades.next(filter, reached);
 						break;
 					case RowKind.FILL:
-						d = fills.next(filter);
+						d = fills.next(filter, reached);
 						break;
 					case RowKind.TX:
-						d = transactions.next(filter);
+						d = transactions.next(filter, reached);
 						break;
 					default:
 						text(texts, kind, offset, length, filter, sink);
@@ -244,7 +245,7 @@ final class RowGroup
 				}
 				sink.row(offset, length, null, UNREADABLE, new int[0]);
 			}
-			if (d != null && offset >= filter.from)
+			if (d != null)
 			{
 				byte[] line = filter.text ? JournalLines.encode(d.record, d.arrivedAt, d.untagged ? null : d.items, d.remote)
 					.getBytes(StandardCharsets.UTF_8) : null;

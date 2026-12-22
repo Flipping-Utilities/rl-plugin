@@ -287,8 +287,8 @@ final class TransactionColumns
 			this.arrivals = new LateColumn(g, Column.TX_ARRIVAL);
 		}
 
-		/** The next row; null when the filter wants none of its items. */
-		JournalLines.Decoded next(RowFilter filter)
+		/** The next row; null when the filter wants none of its items, or nothing here ({@code reached} false). */
+		JournalLines.Decoded next(RowFilter filter, boolean reached)
 		{
 			int f = flags.size();
 			int id = g.ids().use(ids);
@@ -302,7 +302,7 @@ final class TransactionColumns
 			{
 				lastCreated += createdAts.num();
 			}
-			if (!filter.wantsAny(items))
+			if (!reached || !filter.wantsAny(items))
 			{
 				pass(f);
 				return null;

@@ -140,8 +140,8 @@ final class TradeColumns
 			this.texts = new LateColumn(g, Column.TRADE_TEXT);
 		}
 
-		/** The next row; null when the filter doesn't want its item. */
-		JournalLines.Decoded next(RowFilter filter)
+		/** The next row; null when the filter doesn't want its item, or anything here ({@code reached} false). */
+		JournalLines.Decoded next(RowFilter filter, boolean reached)
 		{
 			int f = flags.size();
 			int id = g.ids().use(ids);
@@ -165,7 +165,7 @@ final class TradeColumns
 			{
 				return null;
 			}
-			if (!filter.wants(item))
+			if (!reached || !filter.wants(item))
 			{
 				totals.pass(1);
 				prices.pass(f / PRICE & 1);

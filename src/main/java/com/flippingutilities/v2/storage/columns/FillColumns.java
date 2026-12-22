@@ -83,8 +83,8 @@ final class FillColumns
 			this.texts = new LateColumn(g, Column.FILL_TEXT);
 		}
 
-		/** The next row; null when the filter doesn't want its item. */
-		JournalLines.Decoded next(RowFilter filter)
+		/** The next row; null when the filter doesn't want its item, or anything here ({@code reached} false). */
+		JournalLines.Decoded next(RowFilter filter, boolean reached)
 		{
 			int f = flags.size();
 			int id = g.ids().use(ids);
@@ -101,7 +101,7 @@ final class FillColumns
 			{
 				return null;
 			}
-			if (!filter.wants(item))
+			if (!reached || !filter.wants(item))
 			{
 				texts.pass(1 + (f / EXTRA & 1) + (f / ACCOUNT & 1));
 				return null;
