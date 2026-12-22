@@ -223,8 +223,8 @@ public class SidebarControllerTest
 		java.util.concurrent.CompletableFuture<String> first = new java.util.concurrent.CompletableFuture<>();
 		java.util.concurrent.CompletableFuture<String> second = new java.util.concurrent.CompletableFuture<>();
 		List<String> applied = new ArrayList<>();
-		ctl.loadAsync("chart", () -> first, applied::add, null);
-		ctl.loadAsync("chart", () -> second, applied::add, null);
+		ctl.loadAsync("chart", "1d", () -> first, applied::add, null);
+		ctl.loadAsync("chart", "1w", () -> second, applied::add, null);
 		second.complete("1w");
 		first.complete("1d"); // the range the user already left answers late
 		edt.runAll();
@@ -237,11 +237,40 @@ public class SidebarControllerTest
 		java.util.concurrent.CompletableFuture<String> f = new java.util.concurrent.CompletableFuture<>();
 		List<String> applied = new ArrayList<>();
 		List<Throwable> failed = new ArrayList<>();
-		ctl.loadAsync("quote", () -> f, applied::add, failed::add);
+		ctl.loadAsync("quote", 4151, () -> f, applied::add, failed::add);
 		f.completeExceptionally(new IllegalStateException("offline"));
 		assertTrue(failed.isEmpty());
 		edt.runAll();
 		assertTrue(applied.isEmpty());
 		assertEquals("offline", failed.get(0).getMessage());
+	}
+
+	/** Refreshes ask for the same quote every second: a slow answer is applied instead of being replaced forever. */
+	@Test
+	public void loadAsyncCoalescesTheSameRequestWhileItIsOnItsWay()
+	{
+		java.util.concurrent.CompletableFuture<String> slow = new java.util.concurrent.CompletableFuture<>();
+		AtomicInteger started = new AtomicInteger();
+		List<String> applied = new ArrayList<>();
+		for (int i = 0; i < 3; i++)
+		{
+			ctl.loadAsync("quote", 4151, () ->
+			{
+				started.incrementAndGet();
+				return slow;
+			}, applied::add, null);
+		}
+		assertEquals(1, started.get());
+		slow.complete("q");
+		edt.runAll();
+		assertEquals(Collections.singletonList("q"), applied);
+		ctl.loadAsync("quote", 4151, () ->
+		{
+			started.incrementAndGet();
+			return java.util.concurrent.CompletableFuture.completedFuture("q2");
+		}, applied::add, null);
+		edt.runAll();
+		assertEquals(2, started.get());
+		assertEquals(Arrays.asList("q", "q2"), applied);
 	}
 }

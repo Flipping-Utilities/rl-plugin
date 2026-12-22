@@ -51,7 +51,7 @@ public class SidebarController
 	/** The scope captured when the task running on this worker thread was started (null: not a sidebar task). */
 	private final ThreadLocal<AccountScope> pinned = new ThreadLocal<>();
 	/** Latest {@link #loadAsync} request per key: an older answer arriving late is dropped. */
-	private final Map<String, Long> asyncLatest = new ConcurrentHashMap<>();
+	private final Map<String, AsyncRequest> asyncLatest = new ConcurrentHashMap<>();
 	private final AtomicLong asyncRequests = new AtomicLong();
 	private volatile List<AccountRef> accounts = Collections.emptyList();
 	private Consumer<ActionResult> toaster = r -> { };
@@ -223,18 +223,45 @@ public class SidebarController
 		});
 	}
 
+	/** One {@link #loadAsync} request: what was asked, and whether its answer came. */
+	private static final class AsyncRequest
+	{
+		final long token;
+		final Object what;
+		volatile boolean answered;
+
+		AsyncRequest(long token, Object what)
+		{
+			this.token = token;
+			this.what = what;
+		}
+	}
+
 	/**
 	 * Start a request that is already asynchronous (market prices, the chart) and apply its answer on the EDT, timed
 	 * like {@link #load}. Only the latest request per key is applied: an answer for an item or range the user has
-	 * already left is dropped. Market data isn't account data, so the scope and {@link #invalidate()} don't apply.
-	 * Call on the EDT; {@code work} must not block (it only starts the request).
+	 * already left is dropped. Asking again for the same {@code what} while it is still on its way starts nothing (its
+	 * answer is applied), so frequent refreshes never starve a slow request. Market data isn't account data, so the
+	 * scope and {@link #invalidate()} don't apply. Call on the EDT; {@code work} must not block (it only starts the
+	 * request).
 	 *
+	 * @param what identifies the request (item id, chart range); equal values ask the same thing
 	 * @param failed called on the EDT when the request fails; may be null
 	 */
-	public <T> void loadAsync(String key, Supplier<CompletableFuture<T>> work, Consumer<T> apply, Consumer<Throwable> failed)
+	public <T> void loadAsync(String key, Object what, Supplier<CompletableFuture<T>> work, Consumer<T> apply,
+		Consumer<Throwable> failed)
 	{
-		long token = asyncRequests.incrementAndGet();
-		asyncLatest.put(key, token);
+		AsyncRequest req;
+		synchronized (asyncLatest)
+		{
+			AsyncRequest current = asyncLatest.get(key);
+			if (current != null && !current.answered && Objects.equals(current.what, what))
+			{
+				return;
+			}
+			req = new AsyncRequest(asyncRequests.incrementAndGet(), what);
+			asyncLatest.put(key, req);
+		}
 		CompletableFuture<T> f;
 		try
 		{
@@ -251,7 +278,8 @@ public class SidebarController
 		}
 		f.whenComplete((r, e) -> edt.execute(() ->
 		{
-			if (!Objects.equals(asyncLatest.get(key), token))
+			req.answered = true;
+			if (asyncLatest.get(key) != req)
 			{
 				return;
 			}
