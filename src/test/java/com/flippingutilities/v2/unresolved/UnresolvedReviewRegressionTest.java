@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.unresolved;
 
+import com.flippingutilities.v2.ui.unresolved.UnresolvedSidebar;
 import com.flippingutilities.v2.ledger.InMemoryLedgerStore;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;

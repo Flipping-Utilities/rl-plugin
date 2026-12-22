@@ -3,8 +3,9 @@
 W4 finds sales whose profit can't be known yet, plus likely mistakes. For each one it proposes a fix that takes one
 click to accept. It runs over the W2 engine (`LedgerEngine`) and fills the W5 sidebar seams.
 
-Code: `com.flippingutilities.v2.unresolved`. Tests: `UnresolvedServiceTest` and `UnresolvedSidebarTest` (on the real
-engine, in memory). Real-data harness: `RealDataUnresolvedTest` (`./gradlew unresolvedData`, see Measurements).
+Code: `com.flippingutilities.v2.unresolved`, and its sidebar adapter in `v2.ui.unresolved`. Tests:
+`UnresolvedServiceTest` and `UnresolvedSidebarTest` (on the real engine, in memory). Real-data harness:
+`RealDataUnresolvedTest` (`./gradlew unresolvedData`, see Measurements).
 Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
 
 ## Pieces
@@ -24,7 +25,7 @@ Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
 | `AnswerService` | One answer: `plan`, `preview`, `ruleEffect`, `accept`, `undo`, `undoResolved`; the all-or-nothing `runAll` (taken back, last first, on a failure) |
 | `BulkAnswers` | Many answers: sure batches (`checkSure`, `sureBatch` ahead of the click, `acceptSure`), `bulk`/`checkBulk`/`bulkAsync`, grouping by engine component, background progress |
 | `ResolvedHistory` | "Resolved this month": answers of the calendar month by key, described in words |
-| `UnresolvedSidebar` | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
+| `UnresolvedSidebar` (`v2.ui.unresolved`) | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
 
 ### Threading
 

@@ -593,7 +593,7 @@ public final class Suggestion
 	}
 
 	/** The guess's profit change (the engine-checked one once checked), or null; no allocation in the lean form. */
-	Long guessDelta()
+	public Long guessDelta()
 	{
 		if (guessChoice == null)
 		{
@@ -609,34 +609,34 @@ public final class Suggestion
 	}
 
 	/** True when this has a choice with that id (no allocation in the lean form). */
-	boolean hasChoice(String id)
+	public boolean hasChoice(String id)
 	{
 		return full == null ? id != null && spec.indexOf(id) >= 0 : choice(id) != null;
 	}
 
 	/** True when there is a guess (its choice exists). */
-	boolean hasGuess()
+	public boolean hasGuess()
 	{
 		return guessChoice != null && hasChoice(guessChoice);
 	}
 
 	/** Number of choices; with {@link #choiceId}, {@link #choiceInput} and {@link #choiceDelta}, reads them without allocating. */
-	int choiceCount()
+	public int choiceCount()
 	{
 		return full == null ? spec.ids.length : full.choices.size();
 	}
 
-	String choiceId(int i)
+	public String choiceId(int i)
 	{
 		return full == null ? spec.ids[i] : full.choices.get(i).getId();
 	}
 
-	Choice.Input choiceInput(int i)
+	public Choice.Input choiceInput(int i)
 	{
 		return full == null ? spec.inputs[i] : full.choices.get(i).getInput();
 	}
 
-	Long choiceDelta(int i)
+	public Long choiceDelta(int i)
 	{
 		return full == null ? (deltas[i] == NONE ? null : deltas[i]) : full.choices.get(i).getProfitDelta();
 	}

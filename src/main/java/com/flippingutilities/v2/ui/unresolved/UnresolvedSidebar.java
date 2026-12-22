@@ -1,4 +1,4 @@
-package com.flippingutilities.v2.unresolved;
+package com.flippingutilities.v2.ui.unresolved;
 
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.Preview;
@@ -33,6 +33,11 @@ import com.flippingutilities.v2.ui.model.UnresolvedKind;
 import com.flippingutilities.v2.ui.model.UnresolvedRow;
 import com.flippingutilities.v2.ui.model.UnresolvedSnapshot;
 import com.flippingutilities.v2.ui.model.UnresolvedSource;
+import com.flippingutilities.v2.unresolved.AnswerId;
+import com.flippingutilities.v2.unresolved.Choice;
+import com.flippingutilities.v2.unresolved.Det;
+import com.flippingutilities.v2.unresolved.Suggestion;
+import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.flippingutilities.v2.model.WriteoffMode;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -197,7 +202,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		return out;
 	}
 
-	UnresolvedRow row(Suggestion s)
+	public UnresolvedRow row(Suggestion s)
 	{
 		Long effect = s.getGuessResult() == null && s.hasGuess() ? s.guessDelta() : null;
 		String headline = s.getKind() == UnresolvedKind.LONG_HELD
@@ -479,7 +484,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			.progress(statusLine(service.getBulkProgress())).build();
 	}
 
-	static String groupKey(Suggestion s, long now)
+	public static String groupKey(Suggestion s, long now)
 	{
 		long age = now - s.getAtMs();
 		int bucket = age < 90 * DAY ? 0 : age < 365 * DAY ? 1 : 2;
@@ -590,10 +595,10 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : "")).note(note).build();
 	}
 
-	static final String GUESS = "guess";
-	static final String SURE = "sure";
+	public static final String GUESS = "guess";
+	public static final String SURE = "sure";
 	/** What each row of a backlog group answers for a group answer (null: the row is skipped). */
-	static Function<Suggestion, String> pick(String answerId)
+	public static Function<Suggestion, String> pick(String answerId)
 	{
 		if (GUESS.equals(answerId))
 		{
@@ -644,13 +649,13 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	 * M25, N5). Recipe and decant guesses go through "Use each sure guess" only, with its stricter batch check; the
 	 * unconfirmed ones use old stock or change other sales, so they are answered one by one.
 	 */
-	static boolean bulkGuess(Suggestion s)
+	public static boolean bulkGuess(Suggestion s)
 	{
 		return !Det.BROKEN.equals(s.getDetector()) && !Det.bulkSure(s.getDetector());
 	}
 
 	/** The sure recipe and decant guesses of a backlog group ("Use each sure guess"). */
-	static List<Suggestion> sureOf(List<Suggestion> list)
+	public static List<Suggestion> sureOf(List<Suggestion> list)
 	{
 		List<Suggestion> out = new ArrayList<>();
 		for (Suggestion s : list)
@@ -686,7 +691,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 	}
 
-	List<Suggestion> olderGroup(AccountScope scope, String groupKey)
+	public List<Suggestion> olderGroup(AccountScope scope, String groupKey)
 	{
 		long now = opt.getClock().getAsLong();
 		return service.suggestions(scope, false).stream().filter(s -> groupKey(s, now).equals(groupKey)).collect(Collectors.toList());
