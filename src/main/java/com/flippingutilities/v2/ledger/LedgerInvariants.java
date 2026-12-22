@@ -94,6 +94,11 @@ final class LedgerInvariants
 		int compactRows = 0;
 		for (Book b : ledger.books.values())
 		{
+			String txIndex = b.txIndexProblem();
+			if (txIndex != null)
+			{
+				p.add(b + ": " + txIndex);
+			}
 			if (b.stubs != null)
 			{
 				compactRows += b.stubs.rows();

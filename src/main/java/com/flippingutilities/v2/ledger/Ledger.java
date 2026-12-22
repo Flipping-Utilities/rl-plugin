@@ -597,12 +597,9 @@ public final class Ledger
 		{
 			return false;
 		}
-		for (Tx t : b.txs)
+		if (b.anyTxIn(from, to))
 		{
-			if (t.eventKey.compareTo(from) >= 0 && t.eventKey.compareTo(to) < 0)
-			{
-				return false;
-			}
+			return false;
 		}
 		for (Book.PoolEvent e : b.poolEvents)
 		{
@@ -718,8 +715,7 @@ public final class Ledger
 				Object[] st = e.getValue();
 				b.srcs.clear();
 				b.srcs.addAll((List<Src>) st[0]);
-				b.txs.clear();
-				b.txs.addAll((List<Tx>) st[1]);
+				b.setTxs((List<Tx>) st[1]);
 				b.poolEvents.clear();
 				b.poolEvents.addAll((List<Book.PoolEvent>) st[2]);
 				b.lastOutflow = (OKey) st[3];
@@ -1435,17 +1431,30 @@ public final class Ledger
 	private void closeShorts(Src buy)
 	{
 		Book b = buy.book;
+		if (!b.mayHaveShorts)
+		{
+			return; // no open short in the book: no pass over its transactions for every buy
+		}
 		List<Tx> shorts = null;
+		boolean anyOpen = false;
 		for (Tx t : b.txs)
 		{
-			if (t.isOpen() && t.eventKey.compareTo(buy.key) < 0 && t.out.get(0).src.book == b)
+			if (t.isOpen())
 			{
-				if (shorts == null)
+				anyOpen = true;
+				if (t.eventKey.compareTo(buy.key) < 0 && t.out.get(0).src.book == b)
 				{
-					shorts = new ArrayList<>();
+					if (shorts == null)
+					{
+						shorts = new ArrayList<>();
+					}
+					shorts.add(t);
 				}
-				shorts.add(t);
 			}
+		}
+		if (!anyOpen)
+		{
+			b.mayHaveShorts = false;
 		}
 		if (shorts == null)
 		{
@@ -2706,7 +2715,7 @@ public final class Ledger
 				g.owner = t;
 				g.reservedBy = null;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		for (Tx.L l : t.out)
 		{
@@ -2714,7 +2723,7 @@ public final class Ledger
 			{
 				g.owner = t;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		if (t.id != null)
 		{
@@ -2756,7 +2765,7 @@ public final class Ledger
 				}
 			}
 			merge(l.src);
-			l.src.book.txs.remove(t);
+			l.src.book.removeTx(t);
 		}
 		for (Tx.L l : t.out)
 		{
@@ -2768,7 +2777,7 @@ public final class Ledger
 				}
 			}
 			merge(l.src);
-			l.src.book.txs.remove(t);
+			l.src.book.removeTx(t);
 		}
 		for (Src p : t.produces)
 		{
@@ -4734,7 +4743,7 @@ public final class Ledger
 				g.owner = t;
 				g.reservedBy = null;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		for (Tx.L l : out)
 		{
@@ -4742,7 +4751,7 @@ public final class Ledger
 			{
 				g.owner = t;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		active.put(t.id, t);
 		lastLegacy.add(t);
@@ -5104,7 +5113,7 @@ public final class Ledger
 		}
 		t.active = true;
 		active.put(t.id, t);
-		sale.book.txs.add(t);
+		sale.book.addTx(t);
 	}
 
 	/** Book watermarks restored from derived state (late-data detection without the old outflows loaded). */
@@ -5489,7 +5498,7 @@ public final class Ledger
 				t.active = false;
 				for (Tx.L l : legs(t))
 				{
-					l.src.book.txs.remove(t);
+					l.src.book.removeTx(t);
 				}
 			}
 			for (Src s : b.srcs)
