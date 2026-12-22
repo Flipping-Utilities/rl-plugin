@@ -1809,18 +1809,12 @@ public class FlippingPlugin extends Plugin {
     @Subscribe
     public void onGrandExchangeSearched(GrandExchangeSearched event) {
         final String input = client.getVarcStrValue(VarClientID.MESLAYERINPUT);
-        //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account or trade
-        //history, so there are no favorites to look up and the regular GE search should run
-        AccountData accountData = currentlyLoggedInAccount == null ? null : dataHandler.viewAccountData(currentlyLoggedInAccount);
-        if (input == null || accountData == null) {
+        //accounts the plugin does not track (ironmen, seasonal worlds) have no logged in account, so the regular GE
+        //search runs there; elsewhere the stars (every account) typed by their code are listed
+        if (input == null || currentlyLoggedInAccount == null || sidebarV2 == null) {
             return;
         }
-        Set<Integer> ids = accountData.
-                getTrades()
-                .stream()
-                .filter(item -> item.isFavorite() && input.equals(item.getFavoriteCode()))
-                .map(FlippingItem::getItemId)
-                .collect(Collectors.toSet());
+        Set<Integer> ids = sidebarV2.starredWithCode(input);
 
         if (ids.isEmpty()) {
             return;
