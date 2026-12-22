@@ -118,6 +118,21 @@ public class SyncV2EngineTest
 		int resends;
 		final List<List<SyncResult>> acks = new ArrayList<>();
 		int unsent;
+		/** Follow mode: off when sync was off at the start. */
+		boolean following = true;
+
+		@Override
+		public boolean follows()
+		{
+			return following;
+		}
+
+		@Override
+		public void startFollowing()
+		{
+			calls.add("follow");
+			following = true;
+		}
 
 		@Override
 		public boolean playedHere(String account)
@@ -402,6 +417,119 @@ public class SyncV2EngineTest
 		assertEquals(SyncV2Status.State.IDLE, engine.tick().getState());
 		assertTrue(engine.isLocal());
 		assertEquals(Collections.singletonList("all true"), ledger.calls);
+	}
+
+	@Test
+	public void signedOutFromTheStartLeavesTheLedgerAsWithoutSyncUntilASignIn()
+	{
+		Host host = new Host();
+		host.enabled = false;
+		Ledger ledger = new Ledger();
+		ledger.following = false;
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		for (int i = 0; i < 3; i++)
+		{
+			assertEquals(SyncV2Status.State.IDLE, engine.tick().getState());
+			clock.addAndGet(5_000);
+		}
+		assertTrue("nothing to switch: every account writes as without sync", ledger.calls.isEmpty());
+		assertFalse(engine.isLocal());
+		assertEquals(0, stub.calls);
+
+		// signed in: local mode, follow mode from now on, then the round makes the accounts follow their leases. No spread:
+		// a sign-in is the user's own act
+		host.enabled = true;
+		assertEquals(SyncV2Status.State.SYNCED, engine.tick().getState());
+		assertEquals(java.util.Arrays.asList("all true", "follow", "all false"), ledger.calls);
+		assertTrue(ledger.following);
+		assertTrue(stub.calls > 0);
+
+		// signed out again: local mode (the ledger follows now)
+		host.enabled = false;
+		engine.tick();
+		assertTrue(engine.isLocal());
+		assertEquals("all true", ledger.calls.get(ledger.calls.size() - 1));
+	}
+
+	@Test
+	public void theFirstSyncOfAnInstallWaitsItsSpreadInLocalMode()
+	{
+		Host host = new Host(); // cursor 0: this install never synced
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		ledger.outbox.add(trade("t1", "1"));
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		SyncV2Status s = engine.tick();
+		assertEquals(SyncV2Status.State.IDLE, s.getState());
+		assertTrue(s.getDetail(), s.getDetail().startsWith("first sync in "));
+		long at = s.getNextAttemptAt();
+		assertTrue(at > clock.get() && at <= clock.get() + SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		assertTrue("meanwhile this PC writes the accounts it plays", engine.isLocal());
+		engine.requestSync(); // an offer recorded meanwhile: it waits too
+		clock.set(at - 1);
+		engine.tick();
+		assertEquals("nothing sent before the spread ends", 0, stub.calls);
+		clock.set(at);
+		assertEquals(SyncV2Status.State.SYNCED, engine.tick().getState());
+		assertTrue("the first upload went", ledger.outbox.isEmpty());
+		assertFalse(engine.isLocal());
+	}
+
+	@Test
+	public void syncNowSkipsTheSpreadAndOnlyANeverSyncedInstallAtStartHasOne()
+	{
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1));
+		engine.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		assertEquals(SyncV2Status.State.IDLE, engine.tick().getState());
+		engine.syncNow();
+		assertEquals("Sync now", SyncV2Status.State.SYNCED, engine.tick().getState());
+
+		Host synced = new Host();
+		synced.cursor = 42;
+		Stub site = new Stub();
+		site.serverCursor = 42;
+		SyncV2Engine again = new SyncV2Engine(site, new Ledger(), synced, clock::get, new Random(1));
+		again.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		assertEquals("synced here before: no spread", SyncV2Status.State.SYNCED, again.tick().getState());
+
+		Host late = new Host();
+		late.enabled = false;
+		SyncV2Engine signIn = new SyncV2Engine(new Stub(), new Ledger(), late, clock::get, new Random(1));
+		signIn.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		signIn.tick();
+		late.enabled = true;
+		assertEquals("signed in after the start: at once", SyncV2Status.State.SYNCED, signIn.tick().getState());
+	}
+
+	@Test
+	public void signingOutPushesAndReleasesThenGoesLocalUntilTheNextSignIn()
+	{
+		Host host = new Host();
+		host.accounts.add("1");
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("1");
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.tick();
+		assertTrue(engine.isWriter("1"));
+		ledger.outbox.add(trade("late", "1"));
+
+		engine.logout(); // SyncV2Wiring.signingOut: the session is still valid
+		assertTrue("the last push went", ledger.outbox.isEmpty());
+		assertEquals("the lease is released: another PC writes at once", 1, stub.releases);
+		host.enabled = false; // then the session is dropped
+		engine.tick();
+		assertTrue("signed out: this PC writes its accounts on its own", engine.isLocal());
+
+		host.enabled = true; // signed in again
+		clock.addAndGet(5_000);
+		engine.tick();
+		assertFalse(engine.isLocal());
+		assertTrue(engine.isWriter("1"));
 	}
 
 	@Test

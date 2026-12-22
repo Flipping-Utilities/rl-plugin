@@ -49,13 +49,9 @@ public class ReleaseReviewTest
 	}
 
 	@Test
-	public void syncFollowsItsSettingAndGroupsStayOff()
+	public void groupsStayOff()
 	{
-		// sync v2's blockers (review L2, L3, M4) are fixed: it runs when the hidden setting asks for it, never otherwise
-		assertTrue(com.flippingutilities.v2.sync.LatentFeatures.SYNC_V2_READY);
-		assertTrue(com.flippingutilities.v2.sync.LatentFeatures.syncV2(true));
-		assertFalse(com.flippingutilities.v2.sync.LatentFeatures.syncV2(false));
-		// review L1: the hidden groups don't ship
+		// review L1: the hidden groups don't ship (sync v2 has no switch of its own: "Sync trades" and the sign-in)
 		assertFalse(com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY);
 	}
 

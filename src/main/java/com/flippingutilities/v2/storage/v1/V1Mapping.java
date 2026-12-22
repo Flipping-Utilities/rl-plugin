@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.LongIntMap;
 import com.google.gson.JsonObject;
+import net.runelite.api.GrandExchangeOfferState;
 
 /**
  * v1 offer → v2 trade and fill (records.md §4, §7 "legacy" quality). Shared by the converter and the re-import.
@@ -65,6 +66,40 @@ public final class V1Mapping
 			default:
 				return null;
 		}
+	}
+
+	/** v2 state of a live GE offer state: complete and cancelled as such, anything else (null included) active. */
+	public static TradeState stateOf(GrandExchangeOfferState state)
+	{
+		if (state == null)
+		{
+			return TradeState.ACTIVE;
+		}
+		switch (state)
+		{
+			case BOUGHT:
+			case SOLD:
+				return TradeState.COMPLETE;
+			case CANCELLED_BUY:
+			case CANCELLED_SELL:
+				return TradeState.CANCELLED;
+			default:
+				return TradeState.ACTIVE;
+		}
+	}
+
+	/** The GE offer state 1.x stores for a v2 trade state and side (the escape hatch writes it into v1 files). */
+	public static GrandExchangeOfferState gameStateOf(TradeState state, boolean buy)
+	{
+		if (state == TradeState.COMPLETE)
+		{
+			return buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD;
+		}
+		if (state == TradeState.CANCELLED)
+		{
+			return buy ? GrandExchangeOfferState.CANCELLED_BUY : GrandExchangeOfferState.CANCELLED_SELL;
+		}
+		return buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING;
 	}
 
 	/**

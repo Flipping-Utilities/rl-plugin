@@ -4,9 +4,9 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * A trade (one GE order) in the wire format of the osrs.cloud player sync contract
- * (prices.osrs.cloud docs/player-sync.md, "Trade record"). Field names are the contract's json names.
- * It is also the input of the flip algorithms, so that the plugin and the site compute flips from the same facts.
+ * A trade (one GE order) in the shape of the osrs.cloud sync v1 contract (prices.osrs.cloud docs/player-sync.md, "Trade
+ * record"): the input of the 1.x flip algorithms, so that the plugin and the site compute 1.x flips from the same facts.
+ * Sync v1 itself is gone (2.0 syncs its ledger over v2); this goes with the 1.x flip code.
  */
 @Data
 @NoArgsConstructor

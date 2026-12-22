@@ -1,7 +1,9 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.sync.SiteApiException;
-import com.flippingutilities.sync.SiteAuth;
+import com.flippingutilities.osrscloud.OsrsCloudSession;
+import com.flippingutilities.osrscloud.SiteApiException;
+import com.flippingutilities.osrscloud.SiteAuth;
+import com.flippingutilities.osrscloud.SyncControl;
 import com.flippingutilities.v2.runtime.LedgerSync;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.settings.BuildInfo;
@@ -20,22 +22,28 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.concurrent.ScheduledFuture;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 import okhttp3.OkHttpClient;
 
 /**
- * W7 sync v2 over the running ledger (off unless the hidden "syncV2" setting is on): {@link SyncV2Engine} ticks on the
- * osrs.cloud sync thread, its token is the site JWT ({@link SiteAuth#getJwt}; dropped after a 401 so the next tick
- * exchanges it again), and the pull cursor lives next to the journals (device-specific, so not in the RuneLite config,
- * which a RuneLite account carries to other computers).
+ * Sync v2 over the running ledger, on whenever "Sync trades" is on and the user is signed in to osrs.cloud
+ * ({@link #enabled}); the site's {@code minClient} is the kill switch (an incompatible site leaves this PC in local mode).
+ * {@link SyncV2Engine} ticks on the osrs.cloud thread, its token is the site JWT ({@link SiteAuth#getJwt}; dropped after
+ * a 401 so the next tick exchanges it again), and the pull cursor lives next to the journals (device-specific, so not in
+ * the RuneLite config, which a RuneLite account carries to other computers).
+ *
+ * <p>Off (signed out, or "Sync trades" off), the engine idles and the ledger writes every account itself. It is attached
+ * to the {@link OsrsCloudSession} while it runs ({@link SyncControl}): the UI reads its status there, "Sync now" and a
+ * sign-in sync at once, and a sign-out first pushes and releases the leases ({@link #signingOut}).</p>
  *
  * <p>Its HTTP client is the injected one with explicit timeouts ({@link #ROUND_CALL_TIMEOUT_S} a call), and a stop
- * client with short ones for the last push and the releases at stop ({@link #STOP_CALL_TIMEOUT_S}). The status of the
- * last round ({@link #status()}, {@link #addStatusListener}) is for the Data / Privacy & sync screen.</p>
+ * client with short ones for the last push and the releases at stop ({@link #STOP_CALL_TIMEOUT_S}).</p>
  */
 @Slf4j
-final class SyncV2Wiring implements AutoCloseable
+final class SyncV2Wiring implements AutoCloseable, SyncControl
 {
 	static final long TICK_MS = 5_000;
 	static final String CURSOR_FILE = "sync-v2.json";
@@ -47,7 +55,8 @@ final class SyncV2Wiring implements AutoCloseable
 	static final long STOP_CONNECT_TIMEOUT_S = 3;
 	static final long STOP_CALL_TIMEOUT_S = 8;
 
-	private final FlippingPlugin plugin;
+	private final OsrsCloudSession cloud;
+	private final BooleanSupplier syncTrades;
 	private final V2Runtime runtime;
 	private final LedgerSync ledger;
 	private final SyncV2Engine engine;
@@ -57,16 +66,21 @@ final class SyncV2Wiring implements AutoCloseable
 	private volatile SyncV2Status lastStatus;
 	private ScheduledFuture<?> task;
 
-	SyncV2Wiring(FlippingPlugin plugin, V2Runtime runtime, String game, java.util.function.Supplier<String> loggedIn)
+	/**
+	 * @param base       the injected client (its pool and dispatcher are shared)
+	 * @param syncTrades the "Sync trades" setting
+	 * @param loggedIn   the account logged in to the game, or null
+	 */
+	SyncV2Wiring(OsrsCloudSession cloud, OkHttpClient base, Supplier<String> siteUrl, BooleanSupplier syncTrades,
+		V2Runtime runtime, String game, Supplier<String> loggedIn)
 	{
-		this.plugin = plugin;
+		this.cloud = cloud;
+		this.syncTrades = syncTrades;
 		this.runtime = runtime;
 		this.ledger = new LedgerSync(runtime);
 		this.cursorFile = runtime.profile().accountsDir().joinSegment(CURSOR_FILE);
-		SiteAuth auth = plugin.getOsrsCloud().getAuth();
-		OkHttpClient base = plugin.getHttpClient();
-		this.http = new HttpSyncTransport(roundClient(base), stopClient(base),
-			() -> com.flippingutilities.v2.settings.OsrsCloudHosts.site(plugin.getConfig().siteUrl()), () ->
+		SiteAuth auth = cloud.getAuth();
+		this.http = new HttpSyncTransport(roundClient(base), stopClient(base), siteUrl, () ->
 		{
 			try
 			{
@@ -83,6 +97,13 @@ final class SyncV2Wiring implements AutoCloseable
 		}, BuildInfo.get().version());
 		this.engine = new SyncV2Engine(new InvalidatingTransport(http, auth), ledger, new Host(game, loggedIn, auth),
 			System::currentTimeMillis);
+		engine.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+	}
+
+	/** The gate: "Sync trades" on and signed in to osrs.cloud. */
+	static boolean enabled(OsrsCloudSession cloud, BooleanSupplier syncTrades)
+	{
+		return cloud != null && syncTrades.getAsBoolean() && cloud.isLoggedIn();
 	}
 
 	/** The injected client (shared pool and dispatcher) with timeouts for a sync round: no call hangs the sync thread. */
@@ -109,7 +130,8 @@ final class SyncV2Wiring implements AutoCloseable
 
 	void start()
 	{
-		task = plugin.getOsrsCloud().scheduleOnSyncThread(() ->
+		cloud.attachSync(this);
+		task = cloud.scheduleOnSyncThread(() ->
 		{
 			try
 			{
@@ -129,9 +151,26 @@ final class SyncV2Wiring implements AutoCloseable
 	}
 
 	/** The last round's status (never blocks; IDLE before the first round). */
-	SyncV2Status status()
+	@Override
+	public SyncV2Status status()
 	{
 		return engine.status();
+	}
+
+	@Override
+	public void syncNow()
+	{
+		engine.syncNow();
+	}
+
+	/**
+	 * The user signs out (osrs.cloud thread, between ticks): the last push and every lease released while the session is
+	 * still valid. The next tick finds sync off and goes local.
+	 */
+	@Override
+	public void signingOut()
+	{
+		engine.logout();
 	}
 
 	/** Called on the sync thread with each new status (state, counts or accounts changed). */
@@ -147,6 +186,7 @@ final class SyncV2Wiring implements AutoCloseable
 			return;
 		}
 		lastStatus = status;
+		cloud.notifyStatus();
 		for (Consumer<SyncV2Status> l : statusListeners)
 		{
 			try
@@ -174,6 +214,7 @@ final class SyncV2Wiring implements AutoCloseable
 	@Override
 	public void close()
 	{
+		cloud.detachSync(this);
 		if (task != null)
 		{
 			task.cancel(false);
@@ -357,8 +398,7 @@ final class SyncV2Wiring implements AutoCloseable
 		@Override
 		public boolean enabled()
 		{
-			return com.flippingutilities.v2.sync.LatentFeatures.syncV2(plugin.getConfig().syncV2()) && plugin.getConfig().syncTrades()
-				&& auth.isLoggedIn();
+			return SyncV2Wiring.enabled(cloud, syncTrades);
 		}
 
 		@Override

@@ -160,6 +160,102 @@ public class MultiPcSyncTest
 
 	// ================================================================== scenarios
 
+	/**
+	 * A PC that starts signed out records as without sync (no follow mode: it writes its own results), while another PC
+	 * writes the same account through sync. Then the user signs in on the first one: it goes local, follows from then on,
+	 * uploads its facts, and the other PC keeps the lease. Every PC and the site end equal; the late PC's own results
+	 * give way to the writer's (dropped, never pushed).
+	 */
+	@Test
+	public void signedOutAtStartThenSignsIn() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(61, 30, h("6001"));
+		b.seedEmpty(x, h("6001"));
+		a.signedIn = false;
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		b.login(h("6001"), x);
+		settle();
+		assertTrue(b.engine.isWriter(h("6001")));
+
+		// A plays signed out: nothing is sent, its ledger writes its results as without sync
+		a.login(h("6001"), x);
+		for (int round = 0; round < 3; round++)
+		{
+			a.flip(h("6001"), 4151, 2, 1_500_000 + round * 1000, 1_550_000 + round * 1000);
+			b.flip(h("6001"), 561, 500, 120 + round, 131 + round);
+			settle();
+		}
+		assertFalse("signed out: no follow mode", a.rt.engine().isSyncFollow());
+		assertEquals("signed out: no request", 0, a.engine.counters()[0]);
+		assertTrue("A journals its own results", a.localState(Collections.singleton(h("6001"))).live.size() > 0);
+
+		// signs in: follow mode from now on, its facts go up, B (the lease holder) writes the results
+		a.signedIn = true;
+		settle();
+		assertTrue(a.rt.engine().isSyncFollow());
+		assertFalse("never two writers", a.engine.isWriter(h("6001")) && b.engine.isWriter(h("6001")));
+		check("signed in after the start");
+
+		// and plays on as a follower; then B leaves and A takes over
+		a.flip(h("6001"), 4151, 1, 1_490_000, 1_530_000);
+		settle();
+		check("a trade on A after the sign-in");
+		b.logout(h("6001"));
+		b.stop();
+		site.advance(130_000);
+		settle();
+		assertTrue("A writes once B released the lease", a.engine.isWriter(h("6001")));
+		a.flip(h("6001"), 561, 100, 125, 133);
+		settle();
+		check("A writes");
+	}
+
+	/**
+	 * A PC still on a build with sync v1 (2.0 betas only: no Plugin Hub release had it) pushes a trade over
+	 * {@code /api/sync/v1/push}. The site stores it in the trades table the v2 pull reads, in the same rev sequence, with
+	 * its v1 uuid as id: a 2.0 PC pulls it and holds the same facts. It comes without a fill (the site makes legacy fills
+	 * only for site-only accounts), so on an account a 2.0 client writes it adds no transaction: the site, the writer and
+	 * every other PC agree on that. Fake site only: the test server serves /api/sync/v2 alone.
+	 */
+	@Test
+	public void aTradePushedBy1xReachesA2xPcThroughTheV2Pull() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(71, 20, h("7101"));
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		a.login(h("7101"), x);
+		settle();
+		check("uploaded");
+
+		String id = UUID.randomUUID().toString();
+		long at = site.now();
+		TradeRecord v1 = TradeRecord.builder().id(id).account(h("7101")).itemId(4151).buy(true).slot(5).offerPrice(1_500_000L)
+			.totalQty(2).filledQty(2).spent(3_000_000).state(TradeState.COMPLETE).createdAt(at - 60_000).updatedAt(at)
+			.source("plugin").build();
+		Assume.assumeTrue("this site can't take a sync v1 push (the test server serves /api/sync/v2 only)",
+			site.v1Push(user, v1));
+		settle();
+		for (Pc p : Arrays.asList(a, b))
+		{
+			TradeRecord pulled = p.trade(h("7101"), id);
+			assertTrue(p + " holds the trade 1.x pushed", pulled != null);
+			assertEquals(p + ": the same facts", v1.getFilledQty(), pulled.getFilledQty());
+			assertEquals(v1.getSpent(), pulled.getSpent());
+			assertEquals(v1.getState(), pulled.getState());
+			assertEquals(v1.getUpdatedAt(), pulled.getUpdatedAt());
+			assertFalse(p + ": no fill came with it", p.localState(Collections.singleton(h("7101"))).fills.containsKey(id));
+		}
+		check("after the 1.x push");
+	}
+
 	/** Two PCs, each playing its own account at the same time: each writes its account and follows the other's. */
 	@Test
 	public void twoPcsDifferentAccountsAtOnce() throws Exception
@@ -1432,6 +1528,8 @@ public class MultiPcSyncTest
 		long cursor;
 		Map<String, Long> held = new TreeMap<>();
 		boolean down = true;
+		/** Signed in to osrs.cloud with "Sync trades" on (SyncV2Wiring.enabled). Off at the start: no follow mode. */
+		boolean signedIn = true;
 		String lastTrade;
 		private int slot;
 
@@ -1526,7 +1624,11 @@ public class MultiPcSyncTest
 				}
 			};
 			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(site::now).build());
-			rt.enableSyncFollow();
+			if (signedIn)
+			{
+				// as V2Integration: follow mode from the start only when sync is on then
+				rt.enableSyncFollow();
+			}
 			rt.start().join();
 			ledger = new LedgerSync(rt);
 			engine = new SyncV2Engine(net, ledger, new SyncV2Host()
@@ -1552,7 +1654,7 @@ public class MultiPcSyncTest
 				@Override
 				public boolean enabled()
 				{
-					return true;
+					return signedIn;
 				}
 
 				@Override
@@ -1753,6 +1855,26 @@ public class MultiPcSyncTest
 					}
 				});
 				return s;
+			}).join();
+		}
+
+		/** The journal's trade record {@code id} of {@code account}, or null. */
+		TradeRecord trade(String account, String id)
+		{
+			return rt.read(() ->
+			{
+				TradeRecord[] out = new TradeRecord[1];
+				if (rt.ledgerStore().accounts().contains(account))
+				{
+					rt.ledgerStore().loadAll(account, (StoredRecord r) ->
+					{
+						if (r.getRecord() instanceof TradeRecord && id.equals(((TradeRecord) r.getRecord()).getId()))
+						{
+							out[0] = (TradeRecord) r.getRecord();
+						}
+					});
+				}
+				return out[0];
 			}).join();
 		}
 
@@ -2026,6 +2148,12 @@ public class MultiPcSyncTest
 
 		/** The site's all-time profit summary, or null when it has none (fake). */
 		Long summaryProfit(String user) throws IOException;
+
+		/** Stores {@code t} as a sync v1 push would; false when this site can't. */
+		default boolean v1Push(String user, TradeRecord t) throws IOException
+		{
+			return false;
+		}
 	}
 
 	private static final class Fake implements Site
@@ -2061,6 +2189,13 @@ public class MultiPcSyncTest
 		public Long summaryProfit(String user)
 		{
 			return server.activeTransactions(user).values().stream().mapToLong(x -> x.getProfit() == null ? 0 : x.getProfit()).sum();
+		}
+
+		@Override
+		public boolean v1Push(String user, TradeRecord t)
+		{
+			server.v1Push(user, t);
+			return true;
 		}
 	}
 

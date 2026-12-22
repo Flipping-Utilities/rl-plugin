@@ -711,18 +711,6 @@ public interface FlippingConfig extends Config
 		return "";
 	}
 
-	@ConfigItem(
-		keyName = "syncV2",
-		name = "Sync the 2.0 ledger",
-		description = "Sync the 2.0 ledger with osrs.cloud (/api/sync/v2) instead of only the 1.x trades: every PC"
-			+ " shares the history; the PC playing an account writes its results",
-		hidden = true
-	)
-	default boolean syncV2()
-	{
-		return false;
-	}
-
 	/** FlippingConfig key of "Prices from osrs.cloud" (papi consent, read by the item page's price source selector). */
 	String PRICES_FROM_OSRS_CLOUD_KEY = "pricesFromOsrsCloud";
 	/** FlippingConfig key of "Self-check report". */

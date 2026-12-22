@@ -81,6 +81,21 @@ public final class FakeSyncServer
 		};
 	}
 
+	/**
+	 * A trade as sync v1 stores it (a 1.x build of the 2.0 betas, the site's trade editor): a row of the trades table the
+	 * v2 pull reads (prices.osrs.cloud reads.ts pullPage), with the user's next rev, under its own id, and no fill: the
+	 * site makes legacy fills only for accounts no 2.0 client ever leased (its site pass, site.ts). The v1 push registers
+	 * the account like an acct record does (the same player_accounts row).
+	 */
+	public synchronized void v1Push(String user, TradeRecord t)
+	{
+		UserData d = data(user);
+		d.accounts.add(t.getAccount());
+		owners.putIfAbsent(t.getAccount(), user);
+		d.trades.put(t.getId(), t);
+		store(d, "t:" + t.getId(), t);
+	}
+
 	/** Every live (not voided) transaction of the user, by id. */
 	public synchronized Map<String, TransactionRecord> activeTransactions(String user)
 	{

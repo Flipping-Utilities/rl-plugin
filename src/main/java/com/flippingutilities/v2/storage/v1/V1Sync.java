@@ -4,7 +4,6 @@ import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
-import com.flippingutilities.sync.TradeMapper;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -844,7 +843,7 @@ public final class V1Sync
 		o.setExactPreTaxPrice(OfferEvent.exactAveragePrice(t.getSpent(), filled));
 		o.setTime(Instant.ofEpochMilli(t.getUpdatedAt()));
 		o.setSlot(t.getSlot() == null ? -1 : t.getSlot());
-		o.setState(TradeMapper.gameStateOf(t.getState().wire(), t.isBuy()));
+		o.setState(V1Mapping.gameStateOf(t.getState(), t.isBuy()));
 		if (o.getTradeStartedAt() == null && o.getFirstSeenAt() == null && t.getCreatedAt() != t.getUpdatedAt())
 		{
 			o.setFirstSeenAt(t.getCreatedAt());

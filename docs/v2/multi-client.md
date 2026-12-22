@@ -128,8 +128,8 @@ If the move fails, the writer reopens the account as it was and the rebuild is r
 this account open"). When the marker goes, the other clients reopen the account (Restore, or once the rebuild
 finished) and their waiting offers are recorded.
 
-**osrs.cloud sync (review m4).** A 1.x-protocol pull holds back the trades of accounts 2.0 writes (since WP1: every
-account), and remembers where to pull them again from (`SyncCursor.heldFrom`).
+**osrs.cloud sync.** Sync v2 only (`docs/v2/sync.md`): only the client that writes the profile syncs it
+(`SyncV2Host.standby`). The 1.x protocol (sync v1) and its held-back pulls are gone.
 
 ## Other plugin versions on the profile
 

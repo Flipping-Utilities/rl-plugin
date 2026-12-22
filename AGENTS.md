@@ -21,13 +21,15 @@ cover each 2.0 area in depth.
 
 | Package | What | Docs |
 |---|---|---|
-| `controller` | Plugin entry (`FlippingPlugin`), 1.x data (`DataHandler`), the offer pipeline, and the wiring for 2.0 (`V2Integration`, `SidebarV2`, `SyncV2Wiring`, `UnresolvedWiring`, `OsrsCloudHandler`) | README "General Structure" |
+| `controller` | Plugin entry (`FlippingPlugin`), 1.x data (`DataHandler`), the offer pipeline, and the wiring for 2.0 (`V2Integration`, `SidebarV2`, `SyncV2Wiring`, `UnresolvedWiring`) | README "General Structure" |
 | `model`, `db`, `flips`, `ui`, `jobs`, `utilities` | 1.x: `AccountData`/`OfferEvent` model, JSON persistence, flip math, the classic sidebar, background jobs | README |
 | `v2/model` | Record types and `RecordCodec` (the journal and wire format) | `docs/v2/records.md` |
 | `v2/ledger` | The ledger engine: matching, recipes, decisions, snapshots (single writer) | `docs/v2/w2-engine.md` |
 | `v2/storage` | Journal storage per account, v1 converter, import and escape hatch (`v1/`), fills, export | `docs/v2/storage.md` |
 | `v2/runtime` | `V2Runtime` (lifecycle, writer role, multi-client), `LedgerSync`, sidebar sources | `docs/v2/multi-client.md` |
-| `v2/sync`, `sync` | Sync v2 engine and transport; `sync/` is sync v1 plus the osrs.cloud auth both use | `docs/v2/sync.md` |
+| `v2/sync` | Sync v2 engine and transport, the plugin's only trade sync (on with "Sync trades" and a sign-in) | `docs/v2/sync.md` |
+| `osrscloud` | osrs.cloud sign-in (`SiteAuth`, `SiteApi`, `SessionFile`), `OsrsCloudSession` (sign-in state and listener, the osrs.cloud thread, the Convex slot push, the `SyncControl` sync v2 attaches to), `RetryBackoff` | `docs/v2/sync.md` |
+| `sync` | Only `Trade`/`TradeMapper`, the 1.x flip calculator's input (sync v1 is gone); deleted with `flips/` | |
 | `v2/migration` | Upgrading 1.x histories (preview, recalc, hybrid) | `docs/v2/w3-migration.md` |
 | `v2/unresolved`, `v2/recipes` | Review queue (detectors, suggestions, answers) and the recipe catalog | `docs/v2/w4-unresolved.md`, `recipes.md` |
 | `v2/ui`, `v2/data/ui` | The 2.0 sidebar (screens bind immutable `@Value` snapshots via `SidebarController`) | `docs/v2/sidebar.md` |
@@ -74,8 +76,7 @@ Mark any new test that takes over ~5 s, or measures wall-clock time or heap, wit
 |---|---|
 | `ledgerData` / `unresolvedData` | `LEDGER_DATA_DIR`, `LEDGER_CACHE_DIR`, `LEDGER_OUT` (real v1 files, aggregates only) |
 | `betaSyncCheck` | `SYNC_V2_BETA_URL`, `SYNC_V2_BETA_SESSION_FILE` (writes only to accounts it creates) |
-| `e2eTest` | `OSRSCLOUD_E2E_SITE`, `OSRSCLOUD_E2E_SESSION` (+ optional `_ACCOUNT`, `_CONVEX`) |
-| `exportHistory` | see `LocalHistoryExport` |
+| `e2eTest` (sign-in and slot push) | `OSRSCLOUD_E2E_SITE`, `OSRSCLOUD_E2E_SESSION` (+ optional `_ACCOUNT`, `_CONVEX`) |
 | fixture regeneration | `REGEN_V2_FIXTURES=1`, `REGENERATE_FLIP_FIXTURES=1` |
 
 ## Invariants that are easy to break

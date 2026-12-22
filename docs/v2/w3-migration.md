@@ -53,7 +53,7 @@ retired" below).
 | setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
 | Data screen | `v2.runtime.LedgerDataModel` | Data screen worker → ledger thread |
 | recipes for the engine | `v2.runtime.CatalogRecipes` (catalog + custom, `rid`/`cv` in the decision's extra keys) | any |
-| sync v2 seam | `v2.runtime.LedgerSync` + `controller.SyncV2Wiring` (**off**: hidden `syncV2`) | osrs.cloud sync thread → ledger thread |
+| sync v2 seam | `v2.runtime.LedgerSync` + `controller.SyncV2Wiring` (on with "Sync trades" and a sign-in, `docs/v2/sync.md`) | osrs.cloud sync thread → ledger thread |
 
 Lifecycle: start after the 1.x data loads (and again on a history-folder switch, once the previous runtime stopped);
 `onLogin(hash, name)` opens or upgrades the account; the GE slots are read 3 s later for `reconcileLogin` (skipped when
@@ -265,9 +265,7 @@ taken; the frozen v1 file isn't imported again, so trades made after the backup 
 Automatic backups (`accounts/.backups/`, last 5 per reason): the v1 file before its upgrade, before a rebuild, a
 restore, and applying deletions. "Export first…" before a delete saves a full backup.
 
-**osrs.cloud trade sync (1.x protocol)**: pulls stop before trades of every account (`OsrsCloudHandler.ownedBy2` is
-always true: 1.x's copy is never saved, so they'd be lost; review M12), without moving the cursor. They arrive when
-sync v2 takes pulled trades.
+**osrs.cloud trade sync**: sync v2 only (`docs/v2/sync.md`); the 1.x protocol (sync v1) is gone from the plugin.
 
 2.1 auto-switch: `Host.autoSwitch()` upgrades every account in hybrid without the window. Off.
 
@@ -362,7 +360,6 @@ Wired (2.0 always runs; the Classic sidebar switch only changes the panel):
 
 Stubbed or off:
 
-- **Sync v2** is behind the hidden `syncV2` setting, off by default. The seam and the outbox are tested.
 - **2.1 auto-switch** (`Host.autoSwitch`) is off.
 - **W4 prices** use `PriceSource.NONE`, so the backlog "value now" is empty. Buy limits come from the live snapshot, because the
   item manager needs the client thread. W4's last-seen time is stored in config (`unresolvedLastSeen`).
@@ -375,8 +372,6 @@ Each change is minimal and has a test:
   - `DataHandler`: writes no account file (WP1; was `handOver` / `giveBack`). Renames and deletes are in memory.
   - `FlippingPlugin`: lifecycle hooks; self-check storage counters.
   - `NewOfferEventPipelineHandler`: screened offers go to 2.0 with their 1.x trade id.
-  - `OsrsCloudHandler`: every account is 2.0's (`ownedBy2`), so 1.x sync pulls never land in a file.
-  - `FlippingConfig`: hidden `syncV2`.
 - **Sidebar and live (`SidebarV2`, `LiveLoop`, `V1Sync`):** runtime sources, the Unresolved wiring, the missing-buy hint, the V1Sync overlay and relink.
 - **W5 1.x adapter (`V1SidebarSource`):** a watchlist item without a known limit shows no limit, not 0.
 - **W1 storage (`AccountStore`):** a per-file item index of the plain month (`PlainIdx`), so recalculations don't decode

@@ -1,4 +1,4 @@
-package com.flippingutilities.sync;
+package com.flippingutilities.osrscloud;
 
 import lombok.Data;
 
@@ -19,10 +19,8 @@ public class SiteSession
 	private String userId;
 	/** Display name of the site user, for the login panel. */
 	private String userName;
-	/** Identifies this install in pushes. */
+	/** Identifies this install: sync v2's lease identity is derived from it ({@code DeviceIdentity}). */
 	private String deviceId = UUID.randomUUID().toString();
-	/** The flip calculation preference was changed locally and still has to be sent to the site. */
-	private boolean prefsDirty;
 
 	public boolean isLoggedIn()
 	{
