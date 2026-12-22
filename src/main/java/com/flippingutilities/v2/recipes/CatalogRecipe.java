@@ -73,6 +73,22 @@ public final class CatalogRecipe
 		this.legacy = legacy == null || legacy.isEmpty() ? null : new ArrayList<>(legacy);
 	}
 
+	/** A recipe on lists made for it (not copied): a big catalog makes these all the time. */
+	static CatalogRecipe packed(String id, String name, String family, List<RecipeComponent> inputs, List<RecipeComponent> outputs,
+		boolean flexible, String note, List<String> legacy)
+	{
+		CatalogRecipe r = new CatalogRecipe();
+		r.id = id;
+		r.name = name;
+		r.family = family;
+		r.inputs = inputs;
+		r.outputs = outputs;
+		r.flexible = flexible ? Boolean.TRUE : null;
+		r.note = note;
+		r.legacy = legacy;
+		return r;
+	}
+
 	/** The catalog id the builder would give these item sets. */
 	public static String catalogId(List<RecipeComponent> inputs, List<RecipeComponent> outputs)
 	{

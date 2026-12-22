@@ -41,13 +41,9 @@ import net.runelite.api.gameval.ItemID;
 public class RecipeHandler {
 
     private volatile RecipeCatalog catalog;
-    /** v1 views of the catalog recipes, decants first. */
-    private volatile List<Recipe> catalogRecipes = new ArrayList<>();
     /** The user's custom recipes (v2), the source of truth for {@link #getLocalRecipes()}. */
     private List<CatalogRecipe> customRecipes = new ArrayList<>();
     private List<Recipe> localRecipes = new ArrayList<>();
-    private volatile Map<Integer, List<Recipe>> idToRecipes = new HashMap<>();
-    private volatile Map<String, Recipe> keyToRecipe = new HashMap<>();
 
     public RecipeHandler(RecipeCatalog catalog) {
         setCatalog(catalog);
@@ -56,17 +52,6 @@ public class RecipeHandler {
     /** Swaps the catalog (a newer remote one, or back to the compiled-in one). */
     public synchronized void setCatalog(RecipeCatalog catalog) {
         this.catalog = catalog;
-        List<Recipe> views = new ArrayList<>();
-        for (CatalogRecipe r : catalog.getRecipes()) {
-            Recipe v = V1Recipes.toV1(r);
-            if (v != null) {
-                views.add(v);
-            }
-        }
-        // decants were listed before the other recipes in 1.x
-        views.sort(Comparator.comparing((Recipe r) -> !"decant".equals(r.getSource().getFamily())));
-        this.catalogRecipes = views;
-        refreshRecipeMappings();
     }
 
     public RecipeCatalog getCatalog() {
@@ -157,7 +142,7 @@ public class RecipeHandler {
      */
     public List<Recipe> getApplicableRecipes(int itemId, boolean isBuy) {
         List<Recipe> applicable = new ArrayList<>();
-        for (Recipe recipe : idToRecipes.getOrDefault(itemId, Collections.emptyList())) {
+        for (Recipe recipe : recipesWith(itemId)) {
             boolean isItemInInputs = recipe.isInput(itemId);
             if (isBuy == isItemInInputs) {
                 applicable.add(recipe);
@@ -182,19 +167,26 @@ public class RecipeHandler {
         return RecipeConsumption.fits(source, consumed);
     }
 
-    private synchronized void refreshRecipeMappings() {
-        Map<Integer, List<Recipe>> byItem = new HashMap<>();
-        Map<String, Recipe> byKey = new HashMap<>();
-        List<Recipe> all = new ArrayList<>(catalogRecipes);
-        all.addAll(localRecipes);
-        for (Recipe r : all) {
-            byKey.putIfAbsent(createRecipeKey(r), r);
-            for (Integer id : r.getIds()) {
-                byItem.computeIfAbsent(id, k -> new ArrayList<>()).add(r);
+    /**
+     * v1 views of the catalog's recipes with this item (decants first, as in 1.x), then the custom ones. Made for each
+     * question: keeping a view of every catalog recipe took several MB for screens few people open.
+     */
+    private List<Recipe> recipesWith(int itemId) {
+        List<Recipe> views = new ArrayList<>();
+        List<Recipe> others = new ArrayList<>();
+        for (CatalogRecipe r : catalog.recipesWith(itemId)) {
+            Recipe view = V1Recipes.toV1(r);
+            if (view != null) {
+                ("decant".equals(r.getFamily()) ? views : others).add(view);
             }
         }
-        this.idToRecipes = byItem;
-        this.keyToRecipe = byKey;
+        views.addAll(others);
+        for (Recipe r : getLocalRecipes()) {
+            if (r.isInRecipe(itemId)) {
+                views.add(r);
+            }
+        }
+        return views;
     }
 
     /**
@@ -211,9 +203,13 @@ public class RecipeHandler {
      * so old recipe flips keep their counts.
      */
     public Optional<Recipe> findRecipeByKey(String key) {
-        Recipe r = keyToRecipe.get(key);
-        if (r != null) {
-            return Optional.of(r);
+        Integer item = firstItem(key);
+        if (item != null) {
+            for (Recipe r : recipesWith(item)) {
+                if (createRecipeKey(r).equals(key)) {
+                    return Optional.of(r);
+                }
+            }
         }
         Optional<CatalogRecipe> fixed = catalog.byLegacyKey(key);
         if (fixed.isPresent()) {
@@ -223,6 +219,16 @@ public class RecipeHandler {
             }
         }
         return Optional.empty();
+    }
+
+    /** The first item of a recipe key ("id:qty,...|..."), or null. */
+    private static Integer firstItem(String key) {
+        int colon = key == null ? -1 : key.indexOf(':');
+        try {
+            return colon <= 0 ? null : (Integer) Integer.parseInt(key.substring(0, colon));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**
@@ -533,7 +539,6 @@ public class RecipeHandler {
             }
         }
         this.localRecipes = views;
-        refreshRecipeMappings();
     }
 
     /** Adds a custom recipe, or replaces the one with the same id (an edit keeps the id). */

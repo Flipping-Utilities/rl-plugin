@@ -71,13 +71,13 @@ public final class RecipeIndex
 	public boolean isProduct(int itemId)
 	{
 		RecipeCatalog c = catalog.get();
-		return c != null && (!c.producersOf(itemId).isEmpty() || c.potionOf(itemId).isPresent());
+		return c != null && (c.isProduct(itemId) || c.potionOf(itemId).isPresent());
 	}
 
 	public boolean isRecipeItem(int itemId)
 	{
 		RecipeCatalog c = catalog.get();
-		return c != null && (!c.producersOf(itemId).isEmpty() || !c.consumersOf(itemId).isEmpty() || c.potionOf(itemId).isPresent());
+		return c != null && (c.isProduct(itemId) || c.isIngredient(itemId) || c.potionOf(itemId).isPresent());
 	}
 
 	/** Items any recipe making {@code itemId} uses (other doses included), coins excluded. */
