@@ -168,10 +168,21 @@ downloaded catalog replaces the compiled-in one only when it is newer.
 
 ## 6. Custom recipes
 
-- Stored in v2 form in `AccountWideData.customRecipes`, with a **v1 mirror** in `localRecipes` (integer view) so a
-  rollback to 1.x keeps them.
+- Owned by `v2.recipes.RecipeService`, stored in the profile options (`accountwide.json`, edited as a JSON tree by
+  `v2.settings.ProfileOptions`, so fields it doesn't know survive): v2 form in `customRecipes`, with a **v1 mirror** in
+  `localRecipes` (integer view) so a rollback to 1.x keeps them. A save that changes nothing doesn't rewrite the file;
+  another client's recipes are picked up when the file changes (`reloadIfChanged`).
+- `RecipeService` also holds the catalog (`catalog()`, updated by `RecipeCatalogService` listeners); the ledger's
+  recipe lookups (`CatalogRecipes` in `V2Integration`), Unresolved and the 1.x `RecipeHandler` all read it.
 - Migration (`V1Recipes.migrate`) runs on load: every 1.x local recipe not already represented (same key + name) gets a
   `c:` id derived from its key and name, family `custom`.
-- Editor: item search covers **every item** (#69: exact name, prefix, word prefix, then contains; tradeable first; ids
-  with `4151` / `id:4151`; noted and untradeable items on request), fractional amounts, by-product outputs and the
-  *Amounts vary* (flexible) flag.
+- 2.0 editor: About › "Custom recipes…" (`v2.ui.recipes.CustomRecipesScreen`, source `RecipeEditor`). A name,
+  inputs and outputs with amounts as text (whole, decimal or a fraction: `3`, `0.2`, `2/3`), the *Amounts vary*
+  (flexible) flag, and an item search (the sidebar's `ItemCatalog`: tradeable items) adding a line as an input or an
+  output. An edited recipe keeps its id, so transactions made with it still point at it. Save and Remove show a toast
+  with Undo. `RecipeEditor.problem` gives one short reason a draft can't be saved (no name, no input or output, a bad
+  amount, the same item on both sides, or the recipe's own `problems()`).
+- Classic editor (until WP5 removes it): item search covers **every item** (#69: exact name, prefix, word prefix, then
+  contains; tradeable first; ids with `4151` / `id:4151`; noted and untradeable items on request), fractional amounts,
+  by-product outputs and the *Amounts vary* (flexible) flag. The 2.0 editor has no by-product toggle and searches
+  tradeable items only.
