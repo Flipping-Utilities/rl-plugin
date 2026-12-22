@@ -98,6 +98,7 @@ public final class LedgerDataModel implements DataModel
 		openSetup.accept(s.getAccountHash());
 	}
 
+	/** Blocks on the runtime for an upgraded account (its 1.x write times): call off the EDT. */
 	@Override
 	public V1File v1File(Account account)
 	{

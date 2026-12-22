@@ -141,6 +141,18 @@ public class FlatButton extends JComponent
 		return this;
 	}
 
+	/**
+	 * Enabled when {@code reason} is null; otherwise disabled with the reason as its tooltip, so a disabled button
+	 * always says why.
+	 */
+	public FlatButton disabled(String reason)
+	{
+		setEnabled(reason == null);
+		setToolTipText(reason);
+		setCursor(Cursor.getPredefinedCursor(reason == null ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
+		return this;
+	}
+
 	public FlatButton alignLeft()
 	{
 		align = SwingConstants.LEFT;
