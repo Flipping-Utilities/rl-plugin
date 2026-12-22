@@ -151,7 +151,8 @@ row group         row count · rows that are facts · choices · results
   columns hold the difference to what `Facts` and `Legs` expect, nearly always 0. **These expectations are part of the
   format**, the 2025 GE tax rule in them included: changing one makes every closed month read wrong.
 - **What a read skips.** Months by the index; groups by their item list, their kinds and their offsets; columns that no
-  wanted row needs aren't decompressed (`LateColumn`). Choices are read without touching the trades.
+  wanted row needs aren't decompressed (`LateColumn`). Choices are read without touching the trades. A value this build
+  doesn't know (a state a newer build added) makes its own line unreadable, not the group.
 
 `MonthFileFormatTest` reads a file made when version 1 was made. If it fails, the reader changed. To change the format,
 bump `MonthFile.VERSION` and add a reader for the old version, with its own file in that test.
@@ -197,7 +198,7 @@ groups of 2,048 lines cost 4% more):
 | TakinaInoue | 1.05 → 0.58 MB | 0.58 → 0.11 MB |
 | A big flip | 0.16 → 0.09 MB | 0.15 → 0.03 MB |
 
-Uuids are 4.6 of Novitas's 7.2 MB. Reading an item with 13,800 lines takes 150 ms of CPU (it was 320), every line 0.75 s
+Uuids are 4.5 of Novitas's 7.2 MB. Reading an item with 13,800 lines takes 150 ms of CPU (it was 320), every line 0.75 s
 (1.5 s). An item with few lines on a very large history is slower, 10 to 20 ms instead of 5 to 13, because its whole row
 groups are decoded. Closing a month costs about 27 µs a line, most of it checking: 0.8 to 1.3 s for 35,000 lines.
 
