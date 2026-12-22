@@ -15,7 +15,6 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
-import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
@@ -76,7 +75,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Bump when derived state written by an older engine must be rebuilt. */
 	public static final int ENGINE_VERSION = 1;
 
-	private static final String STUB_RECALC = "recalculation on a book seeded";
+	static final String STUB_RECALC = "recalculation on a book seeded";
 
 	@Value
 	@Builder
@@ -126,6 +125,7 @@ public final class LedgerEngine implements AutoCloseable
 	private final RebuildAnswers answers;
 	private final Rebuilds rebuilds;
 	private final RemoteSettler settler;
+	private final EngineCommands commands;
 	public final Stats stats;
 	/**
 	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
@@ -149,6 +149,7 @@ public final class LedgerEngine implements AutoCloseable
 		answers = new RebuildAnswers(state, builder, publisher, journal);
 		rebuilds = new Rebuilds(state, graph, builder, journal, publisher, answers);
 		settler = new RemoteSettler(state, sync, graph, publisher, journal, builder, answers, rebuilds);
+		commands = new EngineCommands(state, graph, builder, journal, publisher, rebuilds, settler);
 	}
 
 	// ================================================================== public API
@@ -404,7 +405,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			state.ensureWritable();
-			return doAppend(account, records, arrivals);
+			return commands.doAppend(account, records, arrivals);
 		});
 	}
 
@@ -436,7 +437,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			state.ensureWritable();
-			return doAppend(account, records, null);
+			return commands.doAppend(account, records, null);
 		});
 	}
 
@@ -622,7 +623,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** What a choice would do, without journaling it. {@code items}: items the choice concerns (UI knows them). */
 	public CompletableFuture<Preview> preview(String account, LedgerRecord choice, int... items)
 	{
-		return run(() -> doCommand(account, choice, state.now(), false, items));
+		return run(() -> commands.doCommand(account, choice, state.now(), false, items));
 	}
 
 	/** Applies and journals a choice; the returned preview is what it did. Fails with {@link LedgerException}. */
@@ -630,7 +631,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			state.ensureWritable();
-			Preview p = doCommand(account, choice, state.now(), true, items);
+			Preview p = commands.doCommand(account, choice, state.now(), true, items);
 			publisher.publish();
 			return p;
 		});
@@ -642,7 +643,7 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	public CompletableFuture<Preview> previewAll(String account, List<? extends LedgerRecord> choices, int... items)
 	{
-		return run(() -> doBatch(account, choices, state.now(), false, items));
+		return run(() -> commands.doBatch(account, choices, state.now(), false, items));
 	}
 
 	/**
@@ -653,7 +654,7 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			state.ensureWritable();
-			Preview p = doBatch(account, choices, state.now(), true, items);
+			Preview p = commands.doBatch(account, choices, state.now(), true, items);
 			publisher.publish();
 			return p;
 		});
@@ -1224,131 +1225,7 @@ public final class LedgerEngine implements AutoCloseable
 	// ------------------------------------------------------------------ legacy results (hybrid migration)
 	// ================================================================== append
 
-	private List<StoredRecord> doAppend(String account, List<? extends LedgerRecord> records, List<Long> arrivals)
-		throws IOException
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		settler.settled(account);
-		if (!state.accounts.contains(account))
-		{
-			state.accounts.add(account);
-		}
-		List<StoredRecord> journaled = new ArrayList<>();
-		List<StoredRecord> pending = new ArrayList<>();
-		for (int i = 0; i < records.size(); i++)
-		{
-			LedgerRecord r = records.get(i);
-			long at = arrivals == null ? state.now() : arrivals.get(i);
-			if (ItemTags.isLegacy(r) && ItemTags.legless((TransactionRecord) r))
-			{
-				// a numbers-only v1 result: reports only, no lot is touched
-				pending.add(StoredRecord.of(at, new int[0], r));
-				state.index.add((TransactionRecord) r, 0, +1);
-				continue;
-			}
-			if ((r instanceof TransactionRecord && !ItemTags.isLegacy(r)) || r instanceof VoidRecord)
-			{
-				throw new IllegalArgumentException("transactions and voids are the engine's output (except legacy results)");
-			}
-			if (r instanceof UnknownRecord || r instanceof HeaderRecord)
-			{
-				continue;
-			}
-			if (r instanceof SuggestionRecord)
-			{
-				pending.add(StoredRecord.of(at, new int[]{((SuggestionRecord) r).getItemId()}, r));
-				continue;
-			}
-			if (r instanceof GroupRecord)
-			{
-				journaled.addAll(journal.flushPending(account, pending));
-				journaled.addAll(state.store.appendProfile(Collections.singletonList(StoredRecord.of(at, new int[0], r))));
-				Set<String> affected = graph.cluster(Collections.singleton(account));
-				affected.addAll(((GroupRecord) r).getMembers());
-				Set<String> before = graph.cluster(affected);
-				graph.noteGroup((GroupRecord) r);
-				state.hot.restoreChoice(r);
-				before.addAll(graph.cluster(affected));
-				rebuilds.rebuildCluster(before);
-				continue;
-			}
-			if (r instanceof AccountRecord)
-			{
-				AccountRecord old = state.hot.accounts().get(((AccountRecord) r).getId());
-				Long before = old == null ? null : old.getFrozenBefore();
-				state.hot.restoreChoice(r);
-				pending.add(StoredRecord.of(at, new int[0], r));
-				AccountRecord now = state.hot.accounts().get(((AccountRecord) r).getId());
-				if (!java.util.Objects.equals(before, now == null ? null : now.getFrozenBefore()))
-				{
-					// a new freeze cutover changes which outflows the engine matches: recalculate the accounts
-					journaled.addAll(journal.flushPending(account, pending));
-					rebuilds.rebuildCluster(graph.cluster(Collections.singleton(account)));
-				}
-				continue;
-			}
-			boolean recalc = r instanceof DecisionRecord || r instanceof PolicyRecord || state.hot.needsRecalculation(account, r);
-			if (!recalc)
-			{
-				try
-				{
-					List<LedgerRecord> out = state.hot.apply(account, r, at);
-					stats.hotCommands++;
-					IndexMath.addLastCommand(state.index, state.hot);
-					int[] tags = ItemTags.itemsOf(r, state.hot, null);
-					pending.add(StoredRecord.of(at, tags, r));
-					graph.noteTie(r, tags);
-					publisher.touched(tags);
-					Map<String, int[]> voided = ItemTags.voidedItems(state.hot);
-					for (LedgerRecord o : out)
-					{
-						int[] oi = ItemTags.itemsOf(o, state.hot, voided);
-						publisher.touched(oi);
-						pending.add(StoredRecord.of(at, oi, o));
-					}
-					continue;
-				}
-				catch (IllegalStateException e)
-				{
-					if (e.getMessage() == null || !e.getMessage().startsWith(STUB_RECALC))
-					{
-						throw e;
-					}
-					// the hot path needed a recalculation after all: the component path re-seeds the touched books
-				}
-			}
-			journaled.addAll(journal.flushPending(account, pending));
-			doCommand(account, r, at, true, null);
-			journaled.addAll(journal.lastJournaled);
-		}
-		journaled.addAll(journal.flushPending(account, pending));
-		publisher.publish();
-		return journaled;
-	}
-
 	// ================================================================== component path
-
-	/**
-	 * Runs one command on component ledgers. Facts and item-scoped choices run on one component; choices that concern
-	 * no item (account-wide policies and rules) run on every component of the cluster.
-	 */
-	private Preview doCommand(String account, LedgerRecord r, long at, boolean commit, int[] hint) throws IOException
-	{
-		settler.settled(account);
-		return doCommands(account, Collections.singletonList(r), at, commit, hint);
-	}
-
-	/**
-	 * Several choices of one account applied together, in order, on each component ledger they concern: one load and
-	 * replay per component, so a preview of the batch is exactly what applying it does (review M17). All or nothing
-	 * (see {@link #doCommands}).
-	 */
-	private Preview doBatch(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint)
-		throws IOException
-	{
-		settler.settled(account);
-		return doCommands(account, rs, at, commit, hint);
-	}
 
 	// ================================================================== choices made during a rebuild (W4 upgrade answer)
 
@@ -1552,7 +1429,7 @@ public final class LedgerEngine implements AutoCloseable
 					// a choice on no item: the account-wide path (every component of the cluster), on the ledger thread
 					try
 					{
-						g.preview = join(run(() -> doBatch(g.account, g.records, state.now(), false, g.hint)));
+						g.preview = join(run(() -> commands.doBatch(g.account, g.records, state.now(), false, g.hint)));
 						g.recalculations++;
 					}
 					catch (RuntimeException e)
@@ -1693,7 +1570,7 @@ public final class LedgerEngine implements AutoCloseable
 		return out;
 	}
 
-	/** Ledger thread: a group's accounts, component and arrival, found as {@link #doCommands} does. False when wide. */
+	/** Ledger thread: a group's accounts, component and arrival, found as {@link EngineCommands#doCommands} does. False when wide. */
 	private boolean setUp(Group g)
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
@@ -1747,7 +1624,7 @@ public final class LedgerEngine implements AutoCloseable
 		return accts;
 	}
 
-	/** Any thread: replays a group's component, applies its choices and sums the preview, as {@link #doCommands} does. */
+	/** Any thread: replays a group's component, applies its choices and sums the preview, as {@link EngineCommands#doCommands} does. */
 	private void prepareOne(Group g, Gathered ga, boolean keep)
 	{
 		long[] skipped = {0};
@@ -1894,7 +1771,7 @@ public final class LedgerEngine implements AutoCloseable
 		return k - from;
 	}
 
-	/** Ledger thread: journals a prepared group and takes its component in (the commit half of {@link #doCommands}). */
+	/** Ledger thread: journals a prepared group and takes its component in (the commit half of {@link EngineCommands#doCommands}). */
 	private void commitPrepared(Group g) throws IOException
 	{
 		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
@@ -1933,7 +1810,7 @@ public final class LedgerEngine implements AutoCloseable
 			state.ensureWritable();
 			if (expected != null)
 			{
-				Preview now = doBatch(g.account, g.records, state.now(), false, g.hint);
+				Preview now = commands.doBatch(g.account, g.records, state.now(), false, g.hint);
 				g.recalculations++;
 				if (!expected.sameEffect(now))
 				{
@@ -1941,7 +1818,7 @@ public final class LedgerEngine implements AutoCloseable
 					return;
 				}
 			}
-			g.preview = doBatch(g.account, g.records, state.now(), true, g.hint);
+			g.preview = commands.doBatch(g.account, g.records, state.now(), true, g.hint);
 			g.recalculations++;
 			g.committed = true;
 		}
@@ -1966,244 +1843,6 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			throw e;
 		}
-	}
-
-	/**
-	 * Runs choices (or one fact) on component ledgers.
-	 * <ul>
-	 *   <li>Facts and item-scoped choices: one component ledger holding all their items; the choices and what they derive
-	 *   are journaled in one batch after every choice applied.</li>
-	 *   <li>Choices that concern no item (account-wide policies and rules): every component of the cluster, each choice
-	 *   applied to every component (an item-scoped choice of the same batch to its own component only). What each
-	 *   component derives is journaled as it goes and the choices themselves last, once every component applied; if one
-	 *   fails, the components already done are rebuilt without the choices (their journal gets the repair) and nothing
-	 *   of the batch stays in force (review B3).</li>
-	 * </ul>
-	 */
-	private Preview doCommands(String account, List<? extends LedgerRecord> rs, long at, boolean commit, int[] hint)
-		throws IOException
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		Set<String> accts = graph.cluster(Collections.singleton(account));
-		Set<Integer> items = new TreeSet<>();
-		List<int[]> recItems = new ArrayList<>(rs.size());
-		boolean anyWide = false;
-		for (LedgerRecord x : rs)
-		{
-			if (x instanceof DecisionRecord && ((DecisionRecord) x).getToAccount() != null)
-			{
-				accts.add(((DecisionRecord) x).getToAccount());
-				accts = graph.cluster(accts);
-			}
-			int[] its = ItemTags.itemsOf(x, state.hot, null);
-			recItems.add(its);
-			anyWide |= its.length == 0;
-			for (int i : its)
-			{
-				items.add(i);
-			}
-		}
-		boolean hinted = hint != null && hint.length > 0;
-		if (hinted)
-		{
-			for (int i : hint)
-			{
-				items.add(i);
-			}
-		}
-		// wide: no item known up front (or account-wide choices mixed with item choices, without a hint)
-		boolean wide = items.isEmpty() || (anyWide && !hinted && rs.size() > 1);
-		List<Set<Integer>> comps;
-		if (wide)
-		{
-			// every component may change: the next snapshot rebuilds every open lot (an item command re-seeds only its own)
-			publisher.invalidatePositions();
-			stats.wideCommands++;
-			Set<Integer> all = graph.scanItems(accts);
-			all.addAll(items);
-			comps = graph.components(accts, all);
-			// an item-scoped choice of the batch may tie components together
-			for (int[] its : recItems)
-			{
-				if (its.length > 1)
-				{
-					comps = mergeTouching(comps, its);
-				}
-			}
-		}
-		else
-		{
-			// one ledger: the choice itself may tie items that were separate so far
-			Set<Integer> u = new TreeSet<>();
-			for (Set<Integer> c : graph.components(accts, items))
-			{
-				u.addAll(c);
-			}
-			comps = Collections.singletonList(u);
-		}
-		int[] tag = wide ? new int[0] : items.stream().mapToInt(Integer::intValue).toArray();
-		List<StoredRecord> journaled = new ArrayList<>();
-		List<LedgerRecord> records = new ArrayList<>();
-		List<TransactionRecord> added = new ArrayList<>();
-		List<TransactionRecord> removed = new ArrayList<>();
-		Map<String, Preview.LotDelta> lots = new TreeMap<>();
-		long profit = 0, uq = 0, uv = 0, load = 0, replay = 0, apply = 0;
-		Set<Integer> allItems = new TreeSet<>();
-		// wide commit: the choice lines (tags known once a component resolved them), journaled after every component
-		StoredRecord[] choiceLines = new StoredRecord[rs.size()];
-		List<Set<Integer>> done = new ArrayList<>();
-		Map<String, Long> merchStart = commit && wide ? new HashMap<>(state.hot.merchProgress()) : null;
-		boolean[] listed = new boolean[rs.size()];
-		try
-		{
-			for (Set<Integer> comp : comps)
-			{
-				allItems.addAll(comp);
-				Comp c = builder.buildComponent(accts, comp);
-				load += c.loadMicros;
-				replay += c.replayMicros;
-				if (commit)
-				{
-					builder.repair(c);
-				}
-				long t0 = System.nanoTime();
-				State before = State.of(c.l);
-				List<LedgerRecord> mine = new ArrayList<>(rs.size());
-				for (int k = 0; k < rs.size(); k++)
-				{
-					if (wide && recItems.get(k).length > 0 && !intersects(comp, recItems.get(k)))
-					{
-						continue; // an item choice of a wide batch: its own component only
-					}
-					mine.add(rs.get(k));
-				}
-				// the batch's choices in order, as one command: decisions that can share a recalculation share it
-				List<LedgerRecord> out = c.l.applyAll(account, mine, at, null);
-				// items of every transaction the batch voided, including one an earlier record of the same batch created: a
-				// void journaled without its items is invisible to per-item loads
-				Map<String, int[]> voided = ItemTags.voidedItems(c.l);
-				for (int k = 0; k < rs.size(); k++)
-				{
-					LedgerRecord x = rs.get(k);
-					if (listed[k] || (wide && recItems.get(k).length > 0 && !intersects(comp, recItems.get(k))))
-					{
-						continue;
-					}
-					records.add(x);
-					listed[k] = true;
-					if (commit && wide)
-					{
-						choiceLines[k] = StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0] : ItemTags.itemsOf(x, c.l, null), x);
-					}
-				}
-				State after = State.of(c.l);
-				apply += (System.nanoTime() - t0) / 1000;
-				records.addAll(out);
-				long[] sums = {profit, uq, uv};
-				ComponentBuilder.sumEffect(before, after, out, added, removed, lots, sums);
-				profit = sums[0];
-				uq = sums[1];
-				uv = sums[2];
-				if (commit)
-				{
-					journaled.addAll(journal.journal(account, ComponentBuilder.runLines(c, before, out, voided, wide ? null : rs, tag, at)));
-					builder.adopt(c, before, after);
-					done.add(comp);
-				}
-			}
-			if (commit && wide)
-			{
-				List<StoredRecord> lines = new ArrayList<>();
-				for (int k = 0; k < rs.size(); k++)
-				{
-					lines.add(choiceLines[k] != null ? choiceLines[k]
-						: StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0] : recItems.get(k), rs.get(k)));
-				}
-				journaled.addAll(journal.journal(account, lines));
-			}
-		}
-		catch (RuntimeException | IOException e)
-		{
-			if (commit && wide && !done.isEmpty())
-			{
-				rollback(accts, done, merchStart);
-			}
-			throw e;
-		}
-		if (commit)
-		{
-			builder.restoreChoices(rs);
-			journal.lastJournaled = journaled;
-		}
-		return new Preview(records, added, removed, profit, uq, uv, new ArrayList<>(lots.values()),
-			new ArrayList<>(allItems), new ArrayList<>(new TreeSet<>(accts)), load, replay, apply);
-	}
-
-	/**
-	 * Undoes the components a failed wide command already journaled: the choices aren't journaled, so rebuilding those
-	 * components from the journal re-derives what was in force before (the difference is journaled as a repair).
-	 */
-	private void rollback(Set<String> accts, List<Set<Integer>> done, Map<String, Long> merchStart)
-	{
-		for (Set<Integer> comp : done)
-		{
-			try
-			{
-				Comp c = builder.buildComponent(accts, comp);
-				builder.repair(c);
-				builder.reseed(c);
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.warn("rolling back a failed account-wide choice failed for items {}; rebuild the account", comp, e);
-			}
-		}
-		if (merchStart != null)
-		{
-			for (Map.Entry<String, Long> e : merchStart.entrySet())
-			{
-				state.hot.seedMerchProgress(e.getKey(), e.getValue());
-			}
-		}
-	}
-
-	private static boolean intersects(Set<Integer> comp, int[] its)
-	{
-		for (int i : its)
-		{
-			if (comp.contains(i))
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/** Components with the ones holding any of {@code its} merged into one. */
-	private static List<Set<Integer>> mergeTouching(List<Set<Integer>> comps, int[] its)
-	{
-		List<Set<Integer>> out = new ArrayList<>();
-		Set<Integer> merged = null;
-		for (Set<Integer> c : comps)
-		{
-			if (intersects(c, its))
-			{
-				if (merged == null)
-				{
-					merged = new TreeSet<>(c);
-					out.add(merged);
-				}
-				else
-				{
-					merged.addAll(c);
-				}
-			}
-			else
-			{
-				out.add(c);
-			}
-		}
-		return out;
 	}
 
 	// ================================================================== components
