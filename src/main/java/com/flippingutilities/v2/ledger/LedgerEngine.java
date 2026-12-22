@@ -1,8 +1,6 @@
 package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.ledger.ComponentBuilder.Comp;
-import com.flippingutilities.v2.ledger.ComponentBuilder.Gathered;
-import com.flippingutilities.v2.ledger.ComponentBuilder.JournalLine;
 import com.flippingutilities.v2.ledger.ComponentBuilder.State;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionOp;
@@ -35,7 +33,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -126,6 +123,7 @@ public final class LedgerEngine implements AutoCloseable
 	private final Rebuilds rebuilds;
 	private final RemoteSettler settler;
 	private final EngineCommands commands;
+	private final PreparedGroups prepared;
 	public final Stats stats;
 	/**
 	 * Asked on the ledger thread before a command journals while the engine is read-only: returns once this client may
@@ -150,6 +148,7 @@ public final class LedgerEngine implements AutoCloseable
 		rebuilds = new Rebuilds(state, graph, builder, journal, publisher, answers);
 		settler = new RemoteSettler(state, sync, graph, publisher, journal, builder, answers, rebuilds);
 		commands = new EngineCommands(state, graph, builder, journal, publisher, rebuilds, settler);
+		prepared = new PreparedGroups(state, graph, builder, journal, publisher, commands);
 	}
 
 	// ================================================================== public API
@@ -1280,12 +1279,6 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	// ================================================================== prepared groups (W4 bulk answers)
-
-	/** Longest a prepare or commit holds the ledger thread at a time before letting queued work (a trade) run. */
-	static final long SLICE_NANOS = 40_000_000L;
-	/** Snapshots published while a long commit runs, at least this far apart (it always publishes at its end). */
-	static final long PUBLISH_EVERY_NANOS = 500_000_000L;
-
 	/**
 	 * Choices of one account on some items, previewed by {@link #prepare} and written by {@link #commit}. One bulk answer
 	 * is many groups, one per engine component (items recalculated together), so groups never change each other's
@@ -1295,34 +1288,34 @@ public final class LedgerEngine implements AutoCloseable
 	public static final class Group
 	{
 		@lombok.Getter
-		private final String account;
+		final String account;
 		@lombok.Getter
-		private final List<LedgerRecord> records;
-		private final int[] hint;
+		final List<LedgerRecord> records;
+		final int[] hint;
 		/** What the group does (null until prepared, or when the ledger refused it). */
 		@lombok.Getter
-		private Preview preview;
+		Preview preview;
 		/** Why the group can't be written (the ledger refused a choice, or it changed since it was checked). */
 		@lombok.Getter
-		private RuntimeException error;
+		RuntimeException error;
 		@lombok.Getter
-		private boolean committed;
+		boolean committed;
 		/** How many times the group was recalculated (a commit that adopts the prepared result adds none). */
 		@lombok.Getter
-		private int recalculations;
+		int recalculations;
 		// prepared state: what a commit writes while the component is unchanged since seqAt
-		private long at;
-		private long seqAt;
-		private Set<String> accts;
-		private Set<Integer> comp;
-		private int[] tag;
-		private boolean wide;
-		private Comp c;
-		private State before;
-		private State after;
-		private List<LedgerRecord> out;
-		private Map<String, int[]> voided;
-		private long skipped;
+		long at;
+		long seqAt;
+		Set<String> accts;
+		Set<Integer> comp;
+		int[] tag;
+		boolean wide;
+		Comp c;
+		State before;
+		State after;
+		List<LedgerRecord> out;
+		Map<String, int[]> voided;
+		long skipped;
 
 		public Group(String account, List<? extends LedgerRecord> records, int... items)
 		{
@@ -1369,7 +1362,7 @@ public final class LedgerEngine implements AutoCloseable
 			return lines;
 		}
 
-		private int lines;
+		int lines;
 
 		/** Drops the prepared component (memory); a commit then recalculates it and checks it first. */
 		public void release()
@@ -1384,7 +1377,7 @@ public final class LedgerEngine implements AutoCloseable
 
 	/**
 	 * Previews groups of choices (W4 bulk answers) without journaling them, each exactly as {@link #previewAll} would.
-	 * The ledger thread only reads each group's journal lines, a slice of groups at a time ({@link #SLICE_NANOS}), so
+	 * The ledger thread only reads each group's journal lines, a slice of groups at a time ({@link PreparedGroups#SLICE_NANOS}), so
 	 * live trades keep their pace; the replay and the choices run on the caller's thread (inline for an inline engine).
 	 * {@code keepLines}: groups keep their recalculated component for {@link #commit} (which then adopts it instead of
 	 * recalculating) while the components kept hold at most that many journal lines in all (memory); 0 keeps none.
@@ -1413,15 +1406,15 @@ public final class LedgerEngine implements AutoCloseable
 		while (i < groups.size())
 		{
 			int from = i;
-			List<GroupLines> slice = join(run(() -> gatherSlice(groups, from)));
+			List<PreparedGroups.GroupLines> slice = join(run(() -> prepared.gatherSlice(groups, from)));
 			i += slice.size();
-			for (GroupLines o : slice)
+			for (PreparedGroups.GroupLines o : slice)
 			{
 				Group g = o.group;
 				if (o.lines != null)
 				{
 					boolean keep = kept + g.lines <= keepLines;
-					prepareOne(g, o.lines, keep);
+					prepared.prepareOne(g, o.lines, keep);
 					kept += keep && g.isKept() ? g.lines : 0;
 				}
 				else if (g.wide && g.error == null)
@@ -1438,230 +1431,6 @@ public final class LedgerEngine implements AutoCloseable
 					}
 				}
 			}
-		}
-	}
-
-	/** A group and its gathered lines (null when it has none to replay: wide, or failed). */
-	private static final class GroupLines
-	{
-		final Group group;
-		final Gathered lines;
-
-		GroupLines(Group group, Gathered lines)
-		{
-			this.group = group;
-			this.lines = lines;
-		}
-	}
-
-	/** Ledger thread: reads the journal lines of the next groups, for about {@link #SLICE_NANOS} (at least one group). */
-	private List<GroupLines> gatherSlice(List<Group> groups, int from)
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		long t0 = System.nanoTime();
-		List<GroupLines> out = new ArrayList<>();
-		int k = from;
-		while (k < groups.size() && (out.isEmpty() || System.nanoTime() - t0 < SLICE_NANOS))
-		{
-			List<Group> batch = new ArrayList<>();
-			for (; k < groups.size() && batch.size() < GATHER_BATCH; k++)
-			{
-				Group g = groups.get(k);
-				g.release();
-				g.preview = null;
-				g.error = null;
-				batch.add(g);
-			}
-			Map<Group, List<JournalLine>> read = readTogether(batch);
-			for (Group g : batch)
-			{
-				try
-				{
-					Gathered ga = g.error == null && (read.containsKey(g) || setUp(g)) ? builder.gather(g.accts, g.comp, read.get(g)) : null;
-					g.lines = ga == null ? 0 : ga.lines.size();
-					out.add(new GroupLines(g, ga));
-				}
-				catch (IOException | RuntimeException e)
-				{
-					g.error = e instanceof RuntimeException ? (RuntimeException) e : new UncheckedIOException((IOException) e);
-					out.add(new GroupLines(g, null));
-				}
-			}
-		}
-		return out;
-	}
-
-	/** Groups whose journal lines are read in one pass over the months ({@link #readTogether}). */
-	static final int GATHER_BATCH = 16;
-
-	/**
-	 * Ledger thread: the journal lines of several groups' items read together, one pass over each account's months for
-	 * the whole batch (as a rebuild reads them, {@link Rebuilds#rebuildBatch}) instead of one per item: a month without an item
-	 * index (the current ones) is scanned once per batch, not once per item. The groups set up here (not wide, on the
-	 * same accounts as the first) map to their lines, exactly what {@link ComponentBuilder#gather} would read for each; the others are
-	 * left to read their own.
-	 */
-	private Map<Group, List<JournalLine>> readTogether(List<Group> batch)
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		Map<Group, List<JournalLine>> out = new LinkedHashMap<>();
-		Set<String> accts = null;
-		Map<Integer, List<Group>> byItem = new HashMap<>();
-		for (Group g : batch)
-		{
-			try
-			{
-				if (!setUp(g) || (accts != null && !accts.equals(g.accts)))
-				{
-					continue;
-				}
-			}
-			catch (RuntimeException e)
-			{
-				g.error = e;
-				continue;
-			}
-			accts = g.accts;
-			out.put(g, new ArrayList<>());
-			for (int i : g.comp)
-			{
-				byItem.computeIfAbsent(i, x -> new ArrayList<>()).add(g);
-			}
-		}
-		if (out.size() < 2)
-		{
-			// one group: nothing to share; it reads its own lines
-			return Collections.emptyMap();
-		}
-		List<String> order = new ArrayList<>(new TreeSet<>(accts));
-		try
-		{
-			for (int ai = 0; ai < order.size(); ai++)
-			{
-				String a = order.get(ai);
-				int idx = ai;
-				state.store.loadItems(a, byItem.keySet(), s -> {
-					if (s.getRecord() instanceof HeaderRecord)
-					{
-						return;
-					}
-					Group last = null;
-					for (int i : s.getItems())
-					{
-						for (Group g : byItem.getOrDefault(i, Collections.emptyList()))
-						{
-							List<JournalLine> mine = out.get(g);
-							// a line of several of a group's items once (a group dedups by position anyway)
-							if (g != last && (mine.isEmpty() || mine.get(mine.size() - 1).line != s))
-							{
-								mine.add(new JournalLine(a, idx, s));
-							}
-							last = g;
-						}
-					}
-				});
-			}
-		}
-		catch (IOException | RuntimeException e)
-		{
-			// each group reads its own lines (and reports its own error)
-			return Collections.emptyMap();
-		}
-		return out;
-	}
-
-	/** Ledger thread: a group's accounts, component and arrival, found as {@link EngineCommands#doCommands} does. False when wide. */
-	private boolean setUp(Group g)
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		Set<String> accts = accountsOf(g);
-		Set<Integer> items = new TreeSet<>();
-		boolean anyWide = false;
-		for (LedgerRecord x : g.records)
-		{
-			int[] its = ItemTags.itemsOf(x, state.hot, null);
-			anyWide |= its.length == 0;
-			for (int i : its)
-			{
-				items.add(i);
-			}
-		}
-		for (int i : g.hint)
-		{
-			items.add(i);
-		}
-		g.accts = accts;
-		g.wide = items.isEmpty() || (anyWide && g.hint.length == 0 && g.records.size() > 1);
-		if (g.wide)
-		{
-			return false;
-		}
-		Set<Integer> u = new TreeSet<>();
-		for (Set<Integer> c : graph.components(accts, items))
-		{
-			u.addAll(c);
-		}
-		g.comp = u;
-		g.tag = items.stream().mapToInt(Integer::intValue).toArray();
-		g.at = state.now();
-		g.seqAt = state.seq;
-		return true;
-	}
-
-	/** Ledger thread: the accounts a group's component spans (its account's cluster, and where it transfers to). */
-	private Set<String> accountsOf(Group g)
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		Set<String> accts = graph.cluster(Collections.singleton(g.account));
-		for (LedgerRecord x : g.records)
-		{
-			if (x instanceof DecisionRecord && ((DecisionRecord) x).getToAccount() != null)
-			{
-				accts.add(((DecisionRecord) x).getToAccount());
-				accts = graph.cluster(accts);
-			}
-		}
-		return accts;
-	}
-
-	/** Any thread: replays a group's component, applies its choices and sums the preview, as {@link EngineCommands#doCommands} does. */
-	private void prepareOne(Group g, Gathered ga, boolean keep)
-	{
-		long[] skipped = {0};
-		Comp c = ComponentBuilder.replay(ga, state.opt, skipped);
-		g.recalculations++;
-		long t0 = System.nanoTime();
-		State before = State.of(c.l);
-		List<LedgerRecord> out;
-		try
-		{
-			out = c.l.applyAll(g.account, g.records, g.at, null);
-		}
-		catch (RuntimeException e)
-		{
-			g.error = e;
-			return;
-		}
-		Map<String, int[]> voided = ItemTags.voidedItems(c.l);
-		State after = State.of(c.l);
-		List<LedgerRecord> records = new ArrayList<>(g.records);
-		records.addAll(out);
-		List<TransactionRecord> added = new ArrayList<>();
-		List<TransactionRecord> removed = new ArrayList<>();
-		Map<String, Preview.LotDelta> lots = new TreeMap<>();
-		long[] sums = new long[3];
-		ComponentBuilder.sumEffect(before, after, out, added, removed, lots, sums);
-		g.preview = new Preview(records, added, removed, sums[0], sums[1], sums[2], new ArrayList<>(lots.values()),
-			new ArrayList<>(g.comp), new ArrayList<>(new TreeSet<>(g.accts)), c.loadMicros, c.replayMicros,
-			(System.nanoTime() - t0) / 1000);
-		g.skipped = skipped[0];
-		if (keep)
-		{
-			g.c = c;
-			g.before = before;
-			g.after = after;
-			g.out = out;
-			g.voided = voided;
 		}
 	}
 
@@ -1692,7 +1461,7 @@ public final class LedgerEngine implements AutoCloseable
 				for (Group g : todo)
 				{
 					join(run(() -> {
-						commitNow(g, verify ? checked.getOrDefault(g, g.preview) : null);
+						prepared.commitNow(g, verify ? checked.getOrDefault(g, g.preview) : null);
 						publisher.publish();
 						return null;
 					}));
@@ -1706,7 +1475,7 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				int from = i;
 				List<Group> list = todo;
-				i += join(run(() -> commitSlice(list, from, stale, published)));
+				i += join(run(() -> prepared.commitSlice(list, from, stale, published)));
 			}
 			for (Group g : stale)
 			{
@@ -1729,102 +1498,6 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				todo.add(g);
 			}
-		}
-	}
-
-	/** Ledger thread: commits the next groups for about {@link #SLICE_NANOS}; returns how many it went through. */
-	private int commitSlice(List<Group> todo, int from, List<Group> stale, long[] published) throws IOException
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		long t0 = System.nanoTime();
-		int k = from;
-		boolean any = false;
-		while (k < todo.size() && (k == from || System.nanoTime() - t0 < SLICE_NANOS))
-		{
-			Group g = todo.get(k++);
-			if (g.neutral())
-			{
-				state.ensureWritable();
-				commitNeutral(g);
-				any = true;
-				continue;
-			}
-			// stale: its items changed, or an earlier group (a transfer) linked its account to another one
-			if (g.c == null || g.wide || !publisher.unchangedSince(g.seqAt, g.comp) || !accountsOf(g).equals(g.accts))
-			{
-				g.release();
-				stale.add(g);
-				continue;
-			}
-			state.ensureWritable();
-			commitPrepared(g);
-			any = true;
-		}
-		// a snapshot costs the size of the profile: spaced so that it stays a small part of the commit
-		long now = System.nanoTime();
-		if (any && (k == todo.size() || now - published[0] >= Math.max(PUBLISH_EVERY_NANOS, 4 * published[1])))
-		{
-			publisher.publish();
-			published[0] = System.nanoTime();
-			published[1] = published[0] - now;
-		}
-		return k - from;
-	}
-
-	/** Ledger thread: journals a prepared group and takes its component in (the commit half of {@link EngineCommands#doCommands}). */
-	private void commitPrepared(Group g) throws IOException
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		Comp c = g.c;
-		builder.repair(c);
-		journal.journal(g.account, ComponentBuilder.runLines(c, g.before, g.out, g.voided, g.records, g.tag, g.at));
-		builder.adopt(c, g.before, g.after);
-		builder.restoreChoices(g.records);
-		stats.skippedChoices += g.skipped;
-		g.committed = true;
-		g.release();
-	}
-
-	/** Ledger thread: journals a group of dismissals (no ledger state changes: nothing to recalculate or reseed). */
-	private void commitNeutral(Group g) throws IOException
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		long at = state.now();
-		List<StoredRecord> lines = new ArrayList<>();
-		for (LedgerRecord r : g.records)
-		{
-			int[] its = ItemTags.itemsOf(r, state.hot, null);
-			lines.add(StoredRecord.of(at, its.length > 0 ? its : g.hint, r));
-		}
-		journal.journal(g.account, lines);
-		builder.restoreChoices(g.records);
-		g.committed = true;
-	}
-
-	/** Ledger thread: the last resort of {@link #commit}, a group checked and written in one task. */
-	private void commitNow(Group g, Preview expected) throws IOException
-	{
-		assert onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
-		try
-		{
-			state.ensureWritable();
-			if (expected != null)
-			{
-				Preview now = commands.doBatch(g.account, g.records, state.now(), false, g.hint);
-				g.recalculations++;
-				if (!expected.sameEffect(now))
-				{
-					g.error = new LedgerException("changed since it was checked");
-					return;
-				}
-			}
-			g.preview = commands.doBatch(g.account, g.records, state.now(), true, g.hint);
-			g.recalculations++;
-			g.committed = true;
-		}
-		catch (RuntimeException e)
-		{
-			g.error = e;
 		}
 	}
 
