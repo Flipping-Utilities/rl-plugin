@@ -8,6 +8,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -24,6 +27,10 @@ import lombok.extern.slf4j.Slf4j;
  * has at most one load in flight. A result is only shown when the account scope it was read for is still the scope
  * on screen and no {@link #invalidate()} happened since it started; otherwise it is dropped and read again, so a
  * slow query for the previous account never lands under the new account's label.
+ * <p>
+ * The view state and the account list are the EDT's. A load, edit or undo captures the scope on the thread that starts
+ * it (the EDT) and {@link #scope()} returns that copy on the worker while the task runs, so workers never read state the
+ * EDT is writing.
  */
 @Slf4j
 public class SidebarController
@@ -41,6 +48,11 @@ public class SidebarController
 	private final AtomicLong generation = new AtomicLong();
 	private final Map<String, Boolean> running = new HashMap<>();
 	private final Map<String, Runnable> pending = new HashMap<>();
+	/** The scope captured when the task running on this worker thread was started (null: not a sidebar task). */
+	private final ThreadLocal<AccountScope> pinned = new ThreadLocal<>();
+	/** Latest {@link #loadAsync} request per key: an older answer arriving late is dropped. */
+	private final Map<String, Long> asyncLatest = new ConcurrentHashMap<>();
+	private final AtomicLong asyncRequests = new AtomicLong();
 	private volatile List<AccountRef> accounts = Collections.emptyList();
 	private Consumer<ActionResult> toaster = r -> { };
 	private Runnable afterEdit = () -> { };
@@ -111,9 +123,15 @@ public class SidebarController
 
 	/**
 	 * The account(s) the views show: the selected one, all of them, or (by default) the logged-in account, falling
-	 * back to the only/first known account.
+	 * back to the only/first known account. Inside a load, edit or undo this is the scope captured when it started.
 	 */
 	public AccountScope scope()
+	{
+		AccountScope p = pinned.get();
+		return p != null ? p : currentScope();
+	}
+
+	private AccountScope currentScope()
 	{
 		if (state.isAllAccounts())
 		{
@@ -137,7 +155,7 @@ public class SidebarController
 
 	/**
 	 * Run {@code work} on the worker and {@code apply} its result on the EDT. Requests for a key that is already
-	 * loading collapse into one rerun after it finishes.
+	 * loading collapse into one rerun after it finishes. Call on the EDT: the scope is captured here.
 	 */
 	public <T> void load(String key, Supplier<T> work, Consumer<T> apply)
 	{
@@ -151,12 +169,13 @@ public class SidebarController
 			}
 			running.put(key, true);
 		}
+		long gen = generation.get();
+		AccountScope asked = currentScope();
 		loads.execute(() ->
 		{
-			long gen = generation.get();
-			AccountScope asked = scope();
 			T result = null;
 			Throwable error = null;
+			pinned.set(asked);
 			try
 			{
 				result = work.get();
@@ -166,12 +185,16 @@ public class SidebarController
 				error = e;
 				log.warn("sidebar load {} failed", key, e);
 			}
+			finally
+			{
+				pinned.remove();
+			}
 			T r = result;
 			boolean ok = error == null;
 			edt.execute(() ->
 			{
 				// the scope or the data owner changed while this was read: never show it under the new label
-				boolean stale = gen != generation.get() || !Objects.equals(asked, scope());
+				boolean stale = gen != generation.get() || !Objects.equals(asked, currentScope());
 				try
 				{
 					if (ok && !stale)
@@ -200,12 +223,60 @@ public class SidebarController
 		});
 	}
 
+	/**
+	 * Start a request that is already asynchronous (market prices, the chart) and apply its answer on the EDT, timed
+	 * like {@link #load}. Only the latest request per key is applied: an answer for an item or range the user has
+	 * already left is dropped. Market data isn't account data, so the scope and {@link #invalidate()} don't apply.
+	 * Call on the EDT; {@code work} must not block (it only starts the request).
+	 *
+	 * @param failed called on the EDT when the request fails; may be null
+	 */
+	public <T> void loadAsync(String key, Supplier<CompletableFuture<T>> work, Consumer<T> apply, Consumer<Throwable> failed)
+	{
+		long token = asyncRequests.incrementAndGet();
+		asyncLatest.put(key, token);
+		CompletableFuture<T> f;
+		try
+		{
+			f = work.get();
+		}
+		catch (RuntimeException e)
+		{
+			f = new CompletableFuture<>();
+			f.completeExceptionally(e);
+		}
+		if (f == null)
+		{
+			f = CompletableFuture.completedFuture(null);
+		}
+		f.whenComplete((r, e) -> edt.execute(() ->
+		{
+			if (!Objects.equals(asyncLatest.get(key), token))
+			{
+				return;
+			}
+			if (e == null)
+			{
+				timed(key, () -> apply.accept(r));
+				return;
+			}
+			Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+			log.debug("sidebar request {} failed: {}", key, cause.toString());
+			if (failed != null)
+			{
+				timed(key, () -> failed.accept(cause));
+			}
+		}));
+	}
+
 	/** Run an edit on the worker; its toast (with Undo) shows on the EDT, then the views refresh. */
 	public void act(Supplier<ActionResult> action)
 	{
+		AccountScope asked = currentScope();
 		worker.execute(() ->
 		{
 			ActionResult result;
+			pinned.set(asked);
 			try
 			{
 				result = action.get();
@@ -214,6 +285,10 @@ public class SidebarController
 			{
 				log.warn("sidebar action failed", e);
 				result = ActionResult.failed("That didn't work. Nothing was changed");
+			}
+			finally
+			{
+				pinned.remove();
 			}
 			ActionResult r = result;
 			edt.execute(() ->
@@ -227,9 +302,11 @@ public class SidebarController
 	/** Undo from a toast: runs on the worker, then refreshes. */
 	public void undo(Runnable undo)
 	{
+		AccountScope asked = currentScope();
 		worker.execute(() ->
 		{
 			ActionResult r;
+			pinned.set(asked);
 			try
 			{
 				undo.run();
@@ -241,6 +318,10 @@ public class SidebarController
 				log.warn("sidebar undo failed", e);
 				String m = e.getMessage();
 				r = ActionResult.failed(m == null || m.isEmpty() ? "Couldn't undo that" : "Couldn't undo: " + m);
+			}
+			finally
+			{
+				pinned.remove();
 			}
 			ActionResult shown = r;
 			edt.execute(() ->

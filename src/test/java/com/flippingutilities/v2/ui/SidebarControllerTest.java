@@ -188,4 +188,60 @@ public class SidebarControllerTest
 		assertEquals(2, reads.tasks.size());
 		assertEquals(1, edits.tasks.size());
 	}
+
+	/** A load reads the scope that was on screen when it started, even if the EDT changes the state meanwhile. */
+	@Test
+	public void aLoadReadsTheScopeCapturedWhenItStarted()
+	{
+		ctl.setAccounts(Arrays.asList(account("A", true), account("B", false)));
+		List<String> read = new ArrayList<>();
+		ctl.load("profit", () -> read.add(ctl.scope().getAccountId()), v -> { });
+		ctl.state().setAccountId("B"); // the user picks B before the read thread gets to it
+		worker.runAll();
+		assertEquals(Collections.singletonList("A"), read);
+		assertEquals(AccountScope.of("B"), ctl.scope());
+	}
+
+	@Test
+	public void anEditUsesTheScopeOfWhenItWasClicked()
+	{
+		ctl.setAccounts(Arrays.asList(account("A", true), account("B", false)));
+		List<String> edited = new ArrayList<>();
+		ctl.act(() ->
+		{
+			edited.add(ctl.scope().getAccountId());
+			return ActionResult.done("ok", null);
+		});
+		ctl.state().setAccountId("B");
+		worker.runAll();
+		assertEquals(Collections.singletonList("A"), edited);
+	}
+
+	@Test
+	public void loadAsyncAppliesOnlyTheLatestAnswerPerKey()
+	{
+		java.util.concurrent.CompletableFuture<String> first = new java.util.concurrent.CompletableFuture<>();
+		java.util.concurrent.CompletableFuture<String> second = new java.util.concurrent.CompletableFuture<>();
+		List<String> applied = new ArrayList<>();
+		ctl.loadAsync("chart", () -> first, applied::add, null);
+		ctl.loadAsync("chart", () -> second, applied::add, null);
+		second.complete("1w");
+		first.complete("1d"); // the range the user already left answers late
+		edt.runAll();
+		assertEquals(Collections.singletonList("1w"), applied);
+	}
+
+	@Test
+	public void loadAsyncReportsFailuresOnTheEdt()
+	{
+		java.util.concurrent.CompletableFuture<String> f = new java.util.concurrent.CompletableFuture<>();
+		List<String> applied = new ArrayList<>();
+		List<Throwable> failed = new ArrayList<>();
+		ctl.loadAsync("quote", () -> f, applied::add, failed::add);
+		f.completeExceptionally(new IllegalStateException("offline"));
+		assertTrue(failed.isEmpty());
+		edt.runAll();
+		assertTrue(applied.isEmpty());
+		assertEquals("offline", failed.get(0).getMessage());
+	}
 }
