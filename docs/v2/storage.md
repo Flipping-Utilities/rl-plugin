@@ -84,6 +84,25 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
 Threading: the ledger thread is the only caller (records.md §15), except `poll()` from the same thread and appends
 from other processes. Calls do their IO inline.
 
+### Inside AccountStore
+
+`AccountStore` is a façade: it keeps the public API, the leases and the whole-file methods, and hands the rest to one
+package-private part per concern. Each file starts with who owns it and from which threads it runs.
+
+| Class | Responsibility |
+|---|---|
+| `StoreContext` | What every part shares: folder, options, lock and lease owner, `StorageHealth`, `ItemResolver`, the read-only flag, line decoding (`decode`, counted once per line), file stamps |
+| `StateFile` | `account.json` and `.bak`: load (falls back to the backup, keeps unreadable copies), save with backup rotation, change detection |
+| `JournalCaches` | Owns the in-memory views the parts share and every invalidation of them, named for the event: `journalFilesChanged`, `plainRewritten`, `followIndex` (another writer sealed), `leaseTaken`, `reloaded`. Holds the plain journals' item indexes and the follow positions |
+| `SealedIndex` | `index.json` in memory (held by `JournalCaches`): load, save, extra sections, `check` against the sealed files, crash-left entries (`dropUnreplacedSeals`), stream base and merged prefix |
+| `MonthListing` | The folder's journal files as last listed (held by `JournalCaches`) |
+| `JournalWriter` | `appendBatch`/`appendLines` under the exclusive guard, headers, torn-tail repair |
+| `MonthScanner` | The line reads the others build on: a month's stream, lines at sealed offsets, the plain part of a sealed month, a month's stream end |
+| `JournalReader` | The `load*`/`scan*` reads, item reads through the index offsets and plain item indexes, `monthEnd`, `indexOf` |
+| `Follower` | `poll`, `skipToEnd`, `relist`, and the positions of this store's own appends |
+| `Sealer` | `seal`/`sealDue`, `finishInterruptedSeals`, the `sealStepHook` crash-test hook |
+| `Housekeeping` | What taking the lease does: stale temps, interrupted seals, torn tails, index check |
+
 ## v1 migration and rollback (W3)
 
 - **Convert** (`V1Converter`): both `Instant` encodings (epoch millis and `{seconds,nanos}`); one trade + one `legacy`
