@@ -220,7 +220,7 @@ public class LiveLoop
 		mouseManager.registerMouseListener(slotOverlay);
 		keyManager.registerKeyListener(hotkeys);
 		eventBus.register(this);
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? itemId -> ChartLines.of(snapshot(), itemId) : null);
+		chartOverlay.setLiveLines(config.chartLinesEnabled() ? ChartLines.source(this::snapshot) : null);
 		// keeps "logged in" time and valuations current between offer events and wiki ticks
 		refreshTask = executor.scheduleAtFixedRate(() -> {
 			V1LiveSnapshotAdapter a = adapter;
@@ -406,7 +406,7 @@ public class LiveLoop
 	public void onConfigChanged()
 	{
 		applySettings();
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? itemId -> ChartLines.of(snapshot(), itemId) : null);
+		chartOverlay.setLiveLines(config.chartLinesEnabled() ? ChartLines.source(this::snapshot) : null);
 		if (host != null)
 		{
 			host.refreshSlotSprites();
