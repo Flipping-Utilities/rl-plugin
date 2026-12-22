@@ -409,7 +409,7 @@ final class LedgerBatch
 		{
 			DecisionRecord prev = x.lines.get(i)[0];
 			DecisionRecord d = x.lines.get(i)[1];
-			decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.decisions.put(d.getId(), prev), prev);
+			decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.putDecision(prev), prev);
 		}
 	}
 

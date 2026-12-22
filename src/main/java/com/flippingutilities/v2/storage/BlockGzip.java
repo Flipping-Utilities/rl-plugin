@@ -26,6 +26,8 @@ import net.runelite.client.util.Filepath;
 public final class BlockGzip
 {
 	public static final int BLOCK_SIZE = 64 * 1024;
+	/** Blocks up to this long are read into an array of their length: growing one took a quarter of an upgrade's memory. */
+	private static final int MAX_IN_PLACE = 1 << 24;
 
 	private BlockGzip()
 	{
@@ -241,16 +243,18 @@ public final class BlockGzip
 				return null;
 			}
 		}
+		boolean last = bi + 1 == blocks.size();
+		long length = last ? -1 : blocks.get(bi + 1)[0] - blocks.get(bi)[0];
 		byte[] data;
 		try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(buf.array())))
 		{
-			data = AtomicFiles.readAll(in);
+			data = length >= 0 && length <= MAX_IN_PLACE ? readExactly(in, (int) length) : AtomicFiles.readAll(in);
 		}
 		catch (IOException e)
 		{
 			return null;
 		}
-		if (bi + 1 < blocks.size() && data.length != blocks.get(bi + 1)[0] - blocks.get(bi)[0])
+		if (data == null || (!last && data.length != length))
 		{
 			return null;
 		}
@@ -259,5 +263,12 @@ public final class BlockGzip
 			return null;
 		}
 		return data;
+	}
+
+	/** The stream's bytes, or null when they aren't {@code length}; reading past the last one checks the CRC. */
+	private static byte[] readExactly(InputStream in, int length) throws IOException
+	{
+		byte[] data = new byte[length];
+		return in.readNBytes(data, 0, length) == length && in.read() < 0 ? data : null;
 	}
 }

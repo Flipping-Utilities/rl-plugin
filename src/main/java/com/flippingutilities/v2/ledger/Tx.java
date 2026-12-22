@@ -80,6 +80,27 @@ final class Tx
 		}
 	}
 
+	/** The latest of its event and the sources of its legs: a recalculation from that key or earlier re-makes it. */
+	private OKey latest;
+
+	/** {@link #latest}; only once its legs are complete (it is in a book). */
+	OKey latest()
+	{
+		if (latest == null)
+		{
+			OKey k = eventKey;
+			for (List<L> legs : java.util.Arrays.asList(in, out, mk))
+			{
+				for (L l : legs)
+				{
+					k = OKey.max(k, l.src.key);
+				}
+			}
+			latest = k;
+		}
+		return latest;
+	}
+
 	boolean isLegacy()
 	{
 		return method == Method.LEGACY;
