@@ -298,4 +298,53 @@ public class SidebarPanelTest
 			assertFalse(profit.showMoreButton().isVisible());
 		});
 	}
+
+	@Test
+	public void resolvedRowsAreKeyedAndKeptAcrossRefreshes() throws Exception
+	{
+		edt(() ->
+		{
+			UnresolvedResolvedScreen screen = new UnresolvedResolvedScreen(ctl, panel);
+			com.flippingutilities.v2.ui.model.ResolvedRow a = new com.flippingutilities.v2.ui.model.ResolvedRow("a", 4151, "Abyssal whip", "Made from parts", now, null);
+			com.flippingutilities.v2.ui.model.ResolvedRow b = new com.flippingutilities.v2.ui.model.ResolvedRow("b", 11802, "Armadyl godsword", "Used Kept stock", now, null);
+			screen.bind(Arrays.asList(a, b));
+			java.awt.Container rows = (java.awt.Container) screen.body.getComponent(0);
+			java.awt.Component first = rows.getComponent(0);
+			screen.bind(Arrays.asList(a, b));
+			screen.bind(Arrays.asList(a));
+			assertSame(first, rows.getComponent(0));
+			assertEquals(1, rows.getComponentCount());
+		});
+	}
+
+	@Test
+	public void olderGroupsAreKeyedAndKeepAnOpenedWhy() throws Exception
+	{
+		edt(() ->
+		{
+			UnresolvedOlderScreen screen = new UnresolvedOlderScreen(ctl, panel);
+			com.flippingutilities.v2.ui.model.OlderGroup g = com.flippingutilities.v2.ui.model.OlderGroup.builder().key("MISSING_BUY|old")
+				.kind(com.flippingutilities.v2.ui.model.UnresolvedKind.values()[0]).age("Over 1 year").count(3).atCost(1_000_000)
+				.note("Why this group").build();
+			screen.bind(com.flippingutilities.v2.ui.model.OlderSnapshot.builder().count(3).atCost(1_000_000).groups(Arrays.asList(g)).build());
+			java.awt.Container groups = (java.awt.Container) screen.body.getComponent(2);
+			assertEquals(2, groups.getComponentCount()); // the kind heading, then the group card
+			java.awt.Container card = (java.awt.Container) groups.getComponent(1);
+			com.flippingutilities.v2.ui.components.Disclosure why = null;
+			for (java.awt.Component c : card.getComponents())
+			{
+				if (c instanceof com.flippingutilities.v2.ui.components.Disclosure)
+				{
+					why = (com.flippingutilities.v2.ui.components.Disclosure) c;
+				}
+			}
+			assertNotNull(why);
+			why.setOpen(true);
+			screen.bind(com.flippingutilities.v2.ui.model.OlderSnapshot.builder().count(4).atCost(2_000_000)
+				.groups(Arrays.asList(com.flippingutilities.v2.ui.model.OlderGroup.builder().key("MISSING_BUY|old").kind(g.getKind())
+					.age("Over 1 year").count(4).atCost(2_000_000).note("Why this group").build())).build());
+			assertSame(card, groups.getComponent(1));
+			assertTrue(why.isOpen());
+		});
+	}
 }

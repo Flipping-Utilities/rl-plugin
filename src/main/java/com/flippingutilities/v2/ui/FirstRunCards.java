@@ -101,11 +101,14 @@ final class FirstRunCards
 		bindNotices(s.getNotices());
 		boolean showNew = s.isShowWhatsNew() && !SidebarViewState.WHATS_NEW_VERSION.equals(ctl.state().getWhatsNewSeen());
 		whatsNew.setVisible(showNew);
-		currentSetup = s.getSetup();
-		setup.setVisible(currentSetup != null);
-		if (currentSetup != null)
+		FirstRunState.Setup x = s.getSetup();
+		setup.setVisible(x != null);
+		// this binds every second while the Trade tab shows: the buttons are only rebuilt when the setup changed,
+		// so the pointer and focus on them survive
+		boolean changed = !java.util.Objects.equals(x, currentSetup);
+		currentSetup = x;
+		if (x != null && changed)
 		{
-			FirstRunState.Setup x = currentSetup;
 			setupButtons.panel.removeAll();
 			if (x.isFailed())
 			{
