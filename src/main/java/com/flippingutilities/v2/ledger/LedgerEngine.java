@@ -13,6 +13,8 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.Leg;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
@@ -821,6 +823,83 @@ public final class LedgerEngine implements AutoCloseable
 				return reports.totals(clamped, use);
 			}
 			return reports.totals(clamped, accts);
+		});
+	}
+
+	/**
+	 * The account's sales closed from {@code fromMs} up to the hot window. Reads the month {@code fromMs} falls in from disk:
+	 * keep the answer while its version is the snapshot's. Null while the account is being settled.
+	 */
+	public CompletableFuture<OldSales> oldSales(String account, long fromMs)
+	{
+		return run(() -> {
+			if (state.settle != null && state.settling.contains(account))
+			{
+				return null;
+			}
+			long version = state.index.version(account, IndexMath.epochMonth(state.hotStart));
+			long from = Math.max(0, fromMs);
+			if (from >= state.hotStart)
+			{
+				return new OldSales(0, 0, 0, version);
+			}
+			PeriodTotals.Row t = reports.totals(Collections.singletonList(new TimeSpan(from, state.hotStart)),
+				Collections.singleton(account)).get(0).getTotal();
+			return new OldSales(t.getCount(), t.getProfit(), t.getUnknownCount(), version);
+		});
+	}
+
+	/** {@link #salesMissingBuys}: some, all or part of them from before the hot window, where only their items are known. */
+	public static final int SOME = -1;
+
+	/**
+	 * How many of the account's sales since {@code fromMs} sold units without a known buy: they have no transaction for those,
+	 * so no profit counts them. {@link #SOME} when there are any from before the hot window. From memory.
+	 */
+	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs)
+	{
+		return run(() -> {
+			int first = IndexMath.epochMonth(Math.max(0, fromMs));
+			int hot = IndexMath.epochMonth(state.hotStart);
+			Set<Integer> items = new HashSet<>();
+			for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
+			{
+				int month = IndexMath.Acc.monthOf(e.getKey());
+				if (month < first || e.getValue()[IndexMath.MISSING_QTY] <= 0 || !account.equals(state.index.accountOf(e.getKey())))
+				{
+					continue;
+				}
+				if (month > first && month < hot)
+				{
+					return SOME;
+				}
+				items.add(IndexMath.Acc.itemOf(e.getKey()));
+			}
+			if (items.isEmpty())
+			{
+				return 0;
+			}
+			Map<String, Long> matched = new HashMap<>();
+			for (TransactionRecord x : state.hotTx.values())
+			{
+				for (Leg out : x.getOutputs())
+				{
+					if (Refs.isFill(out.getRef()))
+					{
+						matched.merge(Refs.id(out.getRef()), out.qty(), Long::sum);
+					}
+				}
+			}
+			int n = 0;
+			for (TradeRecord t : state.hot.trades().values())
+			{
+				if (!t.isBuy() && t.getUpdatedAt() >= fromMs && account.equals(t.getAccount()) && items.contains(t.getItemId())
+					&& LastPrices.counts(t) && matched.getOrDefault(t.getId(), 0L) < t.getFilledQty())
+				{
+					n++;
+				}
+			}
+			return n;
 		});
 	}
 

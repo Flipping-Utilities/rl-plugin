@@ -128,6 +128,40 @@ public class SurfacesRuntimeTest extends MultiClientFixture
 		assertTrue(c.rt.statuses().isEmpty());
 	}
 
+	/** Names change hands: a name means the account that has it now, and the export asks for the account itself. */
+	@Test
+	public void aNameTakenByAnotherAccountIsThatAccounts() throws Exception
+	{
+		String name = seed(392, 3, "9101");
+		Client c = client();
+		awaitUpgraded(c, name);
+		c.rt.onLogin("9101", name, now.get());
+		c.rt.onLogout("9101");
+		assertEquals(Boolean.TRUE, c.rt.renamed("9101", name, "AAA").join());
+		c.rt.onLogin("7777", name, now.get());
+		c.rt.read(() -> null).join();
+		assertEquals(1, (int) c.rt.importTrades("7777", Collections.singletonList(imported("imp-new", 4151, true, 1, 1_500_000))).join());
+		c.rt.onLogout("7777");
+		c.rt.read(() -> null).join();
+		AccountDirectory d = new AccountDirectory(() -> c.rt);
+		d.accounts();
+		c.rt.read(() -> null).join();
+		assertTrue("it had the name", d.accounts().stream().anyMatch(a -> a.getId().equals("9101") && a.getFormerNames().contains(name)));
+		assertEquals("7777", d.hashOf(name));
+		assertEquals("9101", d.hashOf("aaa"));
+		assertEquals("9101", d.hashOf("9101"));
+
+		LedgerDataModel model = new LedgerDataModel(() -> c.rt, d, h -> null, h -> { });
+		for (com.flippingutilities.v2.data.DataModel.Account a : model.accounts())
+		{
+			assertEquals("the export asks by the account", a.key, model.csvAccount(a));
+		}
+		java.io.StringWriter csv = new java.io.StringWriter();
+		model.csv().write(com.flippingutilities.v2.data.HistoryCsv.Kind.TRADES, name, null, csv);
+		assertTrue(csv.toString(), csv.toString().contains("imp-new"));
+		assertEquals("only its own trade", 2, csv.toString().trim().split("\r?\n").length);
+	}
+
 	@Test
 	public void theDirectoryListsRecordedAccountsAndFilesWaitingForTheirLogin() throws Exception
 	{

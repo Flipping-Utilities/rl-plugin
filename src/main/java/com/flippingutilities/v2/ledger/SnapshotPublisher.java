@@ -197,10 +197,16 @@ final class SnapshotPublisher
 		}
 		Map<String, long[]> unresolved = new TreeMap<>();
 		Map<String, Map<Integer, long[]>> activity = new TreeMap<>();
+		Map<String, Long> oldVersions = new TreeMap<>();
+		int hotMonth = IndexMath.epochMonth(state.hotStart);
 		for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
 		{
 			long[] v = e.getValue();
 			String acct = state.index.accountOf(e.getKey());
+			if (IndexMath.Acc.monthOf(e.getKey()) < hotMonth)
+			{
+				oldVersions.merge(acct, IndexMath.Acc.version(e.getKey(), v), Long::sum);
+			}
 			if (v[IndexMath.MISSING_QTY] != 0)
 			{
 				long[] u = unresolved.computeIfAbsent(acct, k -> new long[2]);
@@ -227,7 +233,7 @@ final class SnapshotPublisher
 			Collections.unmodifiableMap(holdingsView), Collections.unmodifiableList(session), CopyOnReadMap.of(sessionTotals),
 			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(state.hot.suggestions()),
 			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers(),
-			lastPrices(priceItems, lastByItem, lastFlipByItem));
+			lastPrices(priceItems, lastByItem, lastFlipByItem), state.hotStart, Collections.unmodifiableMap(oldVersions));
 		state.snapshot = s;
 		for (Consumer<LedgerSnapshot> l : state.listeners)
 		{

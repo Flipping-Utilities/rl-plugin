@@ -185,6 +185,10 @@ downloaded catalog replaces the compiled-in one only when it is newer.
   back from `profile-options.special.json` (2.0's copy of its keys and the options, written with every save; 1.x
   never touches a `.special.json`). Recipes a 1.x client added to `localRecipes` are taken in; a recipe it deleted or
   renamed there is not mirrored back (the 2.0 list is the source of truth).
+- **A recipe removed or edited in 2.0 stays that way** while a 1.x client that read the old one is still open: its next save
+  has the old recipe again. `removedRecipes` (also only 2.0's, the last 200) holds the 1.x keys of what was removed or
+  edited away; those entries aren't taken in and the mirror is written again without them. Making the same recipe again in
+  2.0 clears its key. Making it again in 1.x, with the same name, doesn't: 2.0 can't tell that from the stale save.
 - An unreadable accountwide.json is copied to `accountwide.corrupt-<ms>.backup.json` before 2.0 first writes it.
 - `RecipeService` also holds the catalog (`catalog()`, updated by `RecipeCatalogService` listeners); the ledger's
   recipe lookups (`CatalogRecipes` in `V2Integration`), Unresolved and the 1.x `RecipeHandler` all read it.

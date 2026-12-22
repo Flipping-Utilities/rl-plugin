@@ -64,12 +64,14 @@ public final class ProfileOptions implements LiveOptions
 	static final String INSTA_NOTICE = "instaMigrationNotice";
 	/** The custom recipes (owned by {@code v2.recipes.RecipeService}). */
 	public static final String CUSTOM_RECIPES = "customRecipes";
+	/** The recipes removed here, by their 1.x key (owned by {@code v2.recipes.RecipeService}). */
+	public static final String REMOVED_RECIPES = "removedRecipes";
 	/**
 	 * Keys only 2.0 writes. A released 1.x client saves accountwide.json whole, from its own fields, so its save drops
 	 * them: they are kept from this client's copy (and from {@link #KEEP_FILE} at the next start) instead.
 	 */
 	static final Set<String> V2_ONLY = Collections.unmodifiableSet(new LinkedHashSet<>(java.util.Arrays.asList(
-		CUSTOM_RECIPES, ADD_V2_OPTIONS, INSTA_PENDING, INSTA_NOTICE)));
+		CUSTOM_RECIPES, REMOVED_RECIPES, ADD_V2_OPTIONS, INSTA_PENDING, INSTA_NOTICE)));
 	/**
 	 * 2.0's copy of its own keys and of the options with their hotkeys (1.x drops {@code keyCode} and
 	 * {@code modifiers}), written with every save; what a 1.x save dropped comes back from it at the next start. A

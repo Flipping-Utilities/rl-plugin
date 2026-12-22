@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ledger.LastPrices;
 import com.flippingutilities.v2.ledger.Ledger;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
+import com.flippingutilities.v2.ledger.OldSales;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Refs;
@@ -41,7 +42,8 @@ import lombok.extern.slf4j.Slf4j;
  * The live snapshot from the ledger (replaces {@code V1LiveSnapshotAdapter}, {@code LedgerLiveOverlay} and
  * {@code OpenLotReplay}): positions are the ledger's open lots in the flip pool (Investments and Kept left out, as the
  * sidebar counts them), the trade-level fields (last buy/sell, chart dots, last flip) come from
- * {@link LedgerSnapshot#getLastPrices}, the session's profit from the ledger's transactions, GE limits from the account's
+ * {@link LedgerSnapshot#getLastPrices}, the session's profit from the ledger's transactions (those of a session older than
+ * its hot window are summed once, {@link #setOldSales}), GE limits from the account's
  * recent buys ({@link BuyWindow}), and the slots and session time from {@link GeOfferTracker} (pushed by the live loop).
  * Every account is keyed by its account hash.
  * <p>
@@ -101,6 +103,12 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	private final Set<Integer> wanted = ConcurrentHashMap.newKeySet();
 	private String accountId;
 	private long sessionStartMs;
+	private BiFunction<String, Long, CompletableFuture<OldSales>> oldSales;
+	/** The session's sales from before the hot window, as last read; null: not yet. */
+	private OldSales old;
+	/** The version {@link #old} was last asked for, null when a read is due; and that read (an earlier one's answer is dropped). */
+	private Long oldAskedFor;
+	private Object oldRead;
 	private LongSupplier loggedInMs = () -> 0;
 	private SnapshotBuilder.Settings settings = SnapshotBuilder.Settings.builder().build();
 	private final List<FinishedSale> waitingSales = new ArrayList<>();
@@ -221,6 +229,63 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	}
 
 	/**
+	 * Where the part of a session from before the ledger's hot window comes from: (account hash, session start) → its sales
+	 * up to the hot window, or null when they can't be read now. Sessions last until they are reset, for months if need be.
+	 */
+	public void setOldSales(BiFunction<String, Long, CompletableFuture<OldSales>> oldSales)
+	{
+		post(() ->
+		{
+			this.oldSales = oldSales;
+			forgetOldSales();
+			schedulePublish();
+		});
+	}
+
+	private void forgetOldSales()
+	{
+		old = null;
+		oldAskedFor = null;
+		oldRead = null;
+	}
+
+	/** The session's sales from before the snapshot's hot window; those last read while newer ones are being read. */
+	private OldSales oldSales(LedgerSnapshot l)
+	{
+		Long version = l.getOldVersions().get(accountId);
+		if (oldSales == null || version == null || sessionStartMs >= l.getHotStart())
+		{
+			return OldSales.NONE;
+		}
+		if (old != null && old.getVersion() == version)
+		{
+			oldAskedFor = null; // whatever comes next is new, a version seen before included (an undo)
+		}
+		else if (!version.equals(oldAskedFor))
+		{
+			Object read = new Object();
+			oldRead = read;
+			oldAskedFor = version;
+			oldSales.apply(accountId, sessionStartMs).whenComplete((o, e) -> post(() ->
+			{
+				if (oldRead != read)
+				{
+					return;
+				}
+				if (o == null)
+				{
+					log.debug("the session's old sales", e);
+					oldAskedFor = null; // the next refresh asks again
+					return;
+				}
+				old = o;
+				schedulePublish();
+			}));
+		}
+		return old == null ? OldSales.NONE : old;
+	}
+
+	/**
 	 * A surface shows this item (the offer setup, the chart, a search result): its last prices are looked up when the
 	 * snapshot lacks some of them. Any thread, every frame: a map lookup unless something is missing.
 	 */
@@ -283,6 +348,10 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 				waitingSales.clear();
 				waitingSince.clear();
 				forgetOlder();
+			}
+			if (accountHash == null || !accountHash.equals(this.accountId) || sessionStartMs != this.sessionStartMs)
+			{
+				forgetOldSales();
 			}
 			this.accountId = accountHash;
 			this.sessionStartMs = sessionStartMs;
@@ -479,6 +548,10 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		List<SaleResult> sessionSales = new ArrayList<>();
 		if (accountId != null)
 		{
+			OldSales before = oldSales(l);
+			profit = before.getProfit();
+			flips = (int) (before.getCount() - before.getUnknownCount());
+			missing = (int) before.getUnknownCount();
 			Map<String, List<TransactionRecord>> session = new LinkedHashMap<>();
 			for (TransactionRecord x : l.getRecent())
 			{
