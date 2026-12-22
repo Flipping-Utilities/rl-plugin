@@ -450,7 +450,8 @@ public class V1SidebarSource implements LiveSource, LedgerSource, SidebarActions
 				.limitResetAt(limit == null ? null : limit.getResetAt())
 				.wikiBuy(m == null || !m.hasLow() ? null : m.getLow())
 				.wikiSell(m == null || !m.hasHigh() ? null : m.getHigh())
-				.pricesAt(m == null || !m.hasLow() || !m.hasHigh() ? null : Math.min(m.getLowTime(), m.getHighTime()) * 1000)
+				.pricesAt(m == null || !m.hasLow() || !m.hasHigh() || Math.min(m.getLowTime(), m.getHighTime()) <= 0 ? null
+					: Long.valueOf(Math.min(m.getLowTime(), m.getHighTime()) * 1000))
 				.avgCost(p == null ? null : p.avgCost())
 				.breakEven(p == null ? null : p.getBreakEven())
 				.ifSoldNow(p == null ? null : p.getProfitIfSoldNow())
