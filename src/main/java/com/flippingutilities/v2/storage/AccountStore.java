@@ -635,8 +635,9 @@ public final class AccountStore implements AutoCloseable
 	}
 
 	/**
-	 * A section of index.json besides the storage part (the engine's per-month totals: "totals"), parsed from its
-	 * saved text, or null. Written back with the storage part; {@link #setIndexExtra} then {@link #saveIndexExtra}.
+	 * A section of index.json besides the storage part, parsed from its saved text, or null. Older builds kept the
+	 * engine's per-month totals there ("totals", now {@code totals.json}): index.json was rewritten on every engine
+	 * flush. Sections are kept as they are when the index is written, unless removed.
 	 */
 	@SuppressWarnings("deprecation")
 	public JsonElement indexExtra(String key)
@@ -645,16 +646,10 @@ public final class AccountStore implements AutoCloseable
 		return raw == null ? null : new JsonParser().parse(raw);
 	}
 
-	/** Replaces a section of index.json (lease holder; {@link #saveIndexExtra} persists). */
-	public void setIndexExtra(String key, JsonElement value)
+	/** Drops a section of index.json at its next write (a seal); index.json isn't rewritten for it. */
+	public void removeIndexExtra(String key)
 	{
-		indexExtra.put(key, value.toString());
-	}
-
-	public void saveIndexExtra() throws IOException
-	{
-		requireLease();
-		saveIndex();
+		indexExtra.remove(key);
 	}
 
 	/** The persisted index of a sealed month (null for unsealed months). */

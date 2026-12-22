@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.StorageHealth;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -47,6 +48,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class FillCoalescer
 {
 	public static final String FILE = "slots.json";
+	/** Format version of slots.json (a missing {@code v} is this one: every build wrote it). */
+	static final int SLOTS_VERSION = 1;
 	public static final long HOUR = 3600_000L;
 	/** Extra key on a trade closed because the login snapshot showed its slot holding something else. */
 	public static final String UNOBSERVED = "unobs";
@@ -340,7 +343,7 @@ public final class FillCoalescer
 	private void persist() throws IOException
 	{
 		JsonObject o = new JsonObject();
-		o.addProperty("v", 1);
+		o.addProperty("v", SLOTS_VERSION);
 		JsonArray arr = new JsonArray();
 		for (Pending p : pending.values())
 		{
@@ -384,24 +387,35 @@ public final class FillCoalescer
 			try
 			{
 				JsonObject o = new JsonParser().parse(new String(data, StandardCharsets.UTF_8)).getAsJsonObject();
-				for (JsonElement e : o.getAsJsonArray("trades"))
+				if (JournalLedgerStore.newerFormat(o, SLOTS_VERSION))
 				{
-					JsonObject j = e.getAsJsonObject();
-					Pending p = new Pending();
-					p.trade = (TradeRecord) RecordCodec.fromJson(j.getAsJsonObject("t"));
-					p.journaledQty = j.get("jq").getAsLong();
-					p.journaledSpent = j.get("js").getAsLong();
-					p.nextSeq = j.get("seq").getAsInt();
-					if (j.has("a0"))
-					{
-						p.bufMin = j.get("a0").getAsLong();
-						p.bufMax = j.get("a1").getAsLong();
-						p.bufQuality = Quality.fromWire(j.get("ql").getAsString());
-						p.firstBufferedAt = j.get("fb").getAsLong();
-					}
-					pending.put(p.trade.getId(), p);
+					// a format this build doesn't know: the journal is the truth (as after a power loss); the file is
+					// kept aside before persist() replaces it, so a newer build's buffered fills aren't destroyed
+					log.info("slots.json of account {} was written in a newer format; rebuilding from the journal",
+						store.accountHash());
+					store.writeFile(FILE + ".newer", data, true);
 				}
-				fromFile = true;
+				else
+				{
+					for (JsonElement e : o.getAsJsonArray("trades"))
+					{
+						JsonObject j = e.getAsJsonObject();
+						Pending p = new Pending();
+						p.trade = (TradeRecord) RecordCodec.fromJson(j.getAsJsonObject("t"));
+						p.journaledQty = j.get("jq").getAsLong();
+						p.journaledSpent = j.get("js").getAsLong();
+						p.nextSeq = j.get("seq").getAsInt();
+						if (j.has("a0"))
+						{
+							p.bufMin = j.get("a0").getAsLong();
+							p.bufMax = j.get("a1").getAsLong();
+							p.bufQuality = Quality.fromWire(j.get("ql").getAsString());
+							p.firstBufferedAt = j.get("fb").getAsLong();
+						}
+						pending.put(p.trade.getId(), p);
+					}
+					fromFile = true;
+				}
 			}
 			catch (RuntimeException e)
 			{

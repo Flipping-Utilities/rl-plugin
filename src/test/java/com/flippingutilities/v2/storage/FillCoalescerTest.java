@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -230,6 +231,30 @@ public class FillCoalescerTest
 			c.observe(snap("a", 1, 10, 1000, TradeState.COMPLETE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
 			assertEquals(6, fills(s).get(1).getQty());
 			assertTiles(s);
+		}
+	}
+
+	/** slots.json always had v 1; a newer one isn't trusted (the journal is), and is kept aside before it's replaced. */
+	@Test
+	public void aNewerSlotsJsonIsKeptAsideAndTheJournalRecovers() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("a", 1, 2, 200, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.flushAll();
+		}
+		byte[] newer = "{\"v\":2,\"slots\":{\"a\":{}}}".getBytes(StandardCharsets.UTF_8);
+		try (AccountStore s = open(root))
+		{
+			s.writeFile(FillCoalescer.FILE, newer);
+			FillCoalescer c = new FillCoalescer(s);
+			assertTrue(c.recover().isEmpty());
+			assertEquals("a newer format isn't corruption", 0, s.health().get(StorageHealth.Event.STATE_UNREADABLE));
+			assertArrayEquals(newer, s.readFile(FillCoalescer.FILE + ".newer"));
+			assertEquals(Collections.singletonList("a"), Arrays.asList(c.activeTrades().get(0).getId()));
+			assertTrue(new String(s.readFile(FillCoalescer.FILE), StandardCharsets.UTF_8).startsWith("{\"v\":1,"));
 		}
 	}
 

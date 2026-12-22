@@ -13,13 +13,13 @@ every file access, Gson tree API only (no `new Gson()`).
     profile.jsonl, profile.lock    profile journal: account groups (grp)
     primary.lock, primary-request, journal.seq, folder-op, .clients/   several clients (multi-client.md)
     <accountHash>/
-      account.json, account.json.bak  account state: account record, migration, v1 link, health counters
+      account.json, account.json.bak  account state: account record, migration, v1 link, health counters (.bak: the previous version)
       account.lock                 byte 0: writer lease, byte 1: read/append guard, byte 2: player lease
       inbox-<n>.jsonl, inbox.ack   what the player recorded, and how far the writer journaled it (multi-client.md)
       journal-2026-12.jsonl        current month (append-only, plain)
       journal-2026-11.jsonl.gz     sealed month (block gzip, independent ~64 KiB members)
-      index.json                   per sealed month: block table, per-item line offsets and fill totals; W2 totals
-      lots.json                    W2 derived state (open lots + engine state), checked against index.json totals
+      index.json                   per sealed month: block table, per-item line offsets and fill totals (changes on seal)
+      lots.json, totals.json       W2 derived state (open lots + engine state; per-month totals), same position or rebuilt
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
@@ -62,18 +62,20 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   seal checks. Line events count once per line per session; totals persist in `account.json` (`health`).
   `corruptionEvents()` is the number for the W10 self-check.
 - **A newer schema is never written over**: a header, index or state with a newer version makes the store read-only.
+  `account.json` without `v` counts as the oldest schema. Derived files (`lots.json`, `totals.json`) in a newer format
+  are ignored and rebuilt; a newer `slots.json` is kept as `slots.json.newer` and its fills recovered from the journal.
 
 ## API
 
 | Class | Use |
 |---|---|
 | `ProfileStore(gameRoot, StoreOptions)` | `accounts()`, `account(hash)` (cached `AccountStore`), `closeAccount`, profile journal (`appendProfile`, `loadProfile`, raw `readProfileLines`/`mergeProfileLines`) |
-| `AccountStore` | `tryAcquireLease()` (runs housekeeping), `append(records)` / `appendBatch(Append(record, arrivedAt, items))` (validated, all or nothing, returns positions), `loadHot(fromMonth)`, `loadRecent(n)`, `loadMonths(from, to)`, `loadItem(itemId)`, `loadAll`, `poll()`, `sealDue()` / `seal(m)`, `state()` + `saveState()`, `writeFile`/`readFile` (whole-file caches), `health()` |
-| `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + index.json totals, refused when their positions disagree), profile records |
+| `AccountStore` | `tryAcquireLease()` (runs housekeeping), `append(records)` / `appendBatch(Append(record, arrivedAt, items))` (validated, all or nothing, returns positions), `loadHot(fromMonth)`, `loadRecent(n)` (tests only so far), `loadMonths(from, to)`, `loadItem(itemId)`, `loadAll`, `poll()`, `sealDue()` / `seal(m)`, `state()` + `saveState()`, `writeFile`/`readFile` (whole-file caches), `health()` |
+| `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + totals.json, refused when their positions disagree or their `v` is newer; totals in an older build's index.json are still read), profile records |
 | `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `reconcileLogin(slots, lastLogout, login)` |
 | `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
-| `V1Sync(store, gameRoot, gson)` | `flush()` (re-import 1.x changes, then dual-write 2.0's), `checkForExternalChanges()`, `importNow()`, `importOnce(file)`, `confirm()` |
-| `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` |
+| `V1Sync(store, gameRoot, gson)` | `flush()` (re-import 1.x changes, then dual-write 2.0's), `checkForExternalChanges()`, `importNow()`, `importOnce(file)` (not wired yet, see Unclaimed files), `confirm()` |
+| `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (both not wired yet, see Unclaimed files) |
 | `BackupService` | `backup(profile, accounts, out)`, `inspect(source)` (the whole stream checked, nothing changed: restore preview), `restore(profile, source, only)` |
 | `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, last 5 per account and reason): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `list`, `open` (gzip or plain) |
 | `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |

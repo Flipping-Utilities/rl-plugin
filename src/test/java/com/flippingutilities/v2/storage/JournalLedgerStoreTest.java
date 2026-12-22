@@ -97,6 +97,77 @@ public class JournalLedgerStoreTest
 		}
 	}
 
+	/**
+	 * The totals live in totals.json: an engine flush no longer rewrites (and fsyncs) index.json, which changes only on
+	 * a seal. An older build's index.json totals are still read until the first save, which drops them at the next index
+	 * write (that build then rebuilds rather than trusting stale totals).
+	 */
+	@Test
+	public void totalsHaveTheirOwnFileAndOldIndexTotalsAreStillRead() throws Exception
+	{
+		Filepath root = tempRoot("jls-totals");
+		java.nio.file.Path dir = path(root).resolve("accounts").resolve(ACC);
+		long pos;
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			pos = s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null, trade("a", 4151, true, 1, 10, T0))))
+				.get(0).getPosition();
+			assertTrue(p.account(ACC).tryAcquireLease());
+			byte[] index = Files.exists(dir.resolve(AccountStore.INDEX_FILE))
+				? Files.readAllBytes(dir.resolve(AccountStore.INDEX_FILE)) : null;
+			s.saveDerived(ACC, full(pos));
+			assertTrue(Files.exists(dir.resolve(JournalLedgerStore.TOTALS_FILE)));
+			assertArrayEquals("index.json untouched by an engine flush", index,
+				Files.exists(dir.resolve(AccountStore.INDEX_FILE)) ? Files.readAllBytes(dir.resolve(AccountStore.INDEX_FILE)) : null);
+		}
+
+		// an older build's layout: no totals.json, the totals in index.json
+		String totals = new String(Files.readAllBytes(dir.resolve(JournalLedgerStore.TOTALS_FILE)), "UTF-8");
+		Files.delete(dir.resolve(JournalLedgerStore.TOTALS_FILE));
+		Files.write(dir.resolve(AccountStore.INDEX_FILE), ("{\"v\":1,\"ac\":\"" + ACC + "\",\"months\":{},\"totals\":"
+			+ totals.replace("\"v\":1,", "") + "}").getBytes("UTF-8"));
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			assertEquals(Optional.of(full(pos)), s.loadDerived(ACC));
+			assertTrue(p.account(ACC).tryAcquireLease());
+			s.saveDerived(ACC, full(pos));
+			assertNull("no longer carried in memory", p.account(ACC).indexExtra(JournalLedgerStore.LEGACY_TOTALS));
+			assertEquals(Optional.of(full(pos)), s.loadDerived(ACC));
+		}
+	}
+
+	@Test
+	public void derivedFilesOfANewerFormatAreRebuilt() throws Exception
+	{
+		Filepath root = tempRoot("jls-newer");
+		java.nio.file.Path dir = path(root).resolve("accounts").resolve(ACC);
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			long pos = s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null, trade("a", 4151, true, 1, 10, T0))))
+				.get(0).getPosition();
+			s.saveDerived(ACC, full(pos));
+			assertTrue(s.loadDerived(ACC).isPresent());
+			byte[] lots = Files.readAllBytes(dir.resolve(JournalLedgerStore.LOTS_FILE));
+			Files.write(dir.resolve(JournalLedgerStore.LOTS_FILE), new String(lots, "UTF-8").replace("\"v\":1", "\"v\":2")
+				.getBytes("UTF-8"));
+			assertEquals(Optional.empty(), s.loadDerived(ACC));
+			Files.write(dir.resolve(JournalLedgerStore.LOTS_FILE), lots);
+			assertTrue(s.loadDerived(ACC).isPresent());
+			byte[] totals = Files.readAllBytes(dir.resolve(JournalLedgerStore.TOTALS_FILE));
+			Files.write(dir.resolve(JournalLedgerStore.TOTALS_FILE), new String(totals, "UTF-8")
+				.replace("\"v\":1", "\"v\":\"x\"").getBytes("UTF-8"));
+			assertEquals(Optional.empty(), s.loadDerived(ACC));
+			assertEquals("a newer format isn't corruption", 0, p.account(ACC).health().get(StorageHealth.Event.LOTS_UNREADABLE));
+			// a missing v is the first format
+			Files.write(dir.resolve(JournalLedgerStore.TOTALS_FILE), new String(totals, "UTF-8").replace("\"v\":1,", "")
+				.getBytes("UTF-8"));
+			assertTrue(s.loadDerived(ACC).isPresent());
+		}
+	}
+
 	@Test
 	public void derivedStateIsOnlySavedByTheLeaseHolder() throws Exception
 	{
