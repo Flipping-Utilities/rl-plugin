@@ -1,0 +1,137 @@
+package com.flippingutilities.v2.storage.v1;
+
+import com.flippingutilities.v2.storage.LongIntMap;
+import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.export.RollingBackups;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.function.BooleanSupplier;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.client.util.Filepath;
+
+/**
+ * 1.x's own backup, {@code <name>.backup.json}: a second uncompressed copy of the v1 file, as of some earlier start of
+ * 1.x (37 MB on the largest history). Once an account is upgraded and 2.0 keeps its v1 file compressed, it is a third
+ * copy, and it goes.
+ * <p>
+ * It isn't always one: 1.x keeps the last backup that held trades, so when its file was damaged or emptied, the backup
+ * is the only copy of the older trades. Trades the v1 file lacks are kept, compressed.
+ */
+@Slf4j
+public final class V1BackupFile
+{
+	/**
+	 * A 1.x client on the profile writes the backup again. It is left alone this long, so 2.0 and a 1.x client in use
+	 * don't take turns writing and deleting it.
+	 */
+	static final long RECREATED_GRACE_MS = 30L * 24 * 3600_000L;
+
+	private V1BackupFile()
+	{
+	}
+
+	/**
+	 * Removes an upgraded account's 1.x backup, once a compressed copy of the v1 file as it is now reads back the same.
+	 * Reads both files in full, so not on the ledger thread. Only in the client that writes the profile.
+	 *
+	 * @param v1File    the account's v1 file name
+	 * @param readSha   SHA-256 of the v1 file as 2.0 last read it in full (the upgrade, or an import since)
+	 * @param removedAt when 2.0 last removed this account's backup, 0 if never
+	 * @param mayDelete asked right before the deletion
+	 * @return true when the backup was removed
+	 */
+	public static boolean remove(ProfileStore profile, String hash, String v1File, String readSha, long removedAt,
+		BooleanSupplier mayDelete) throws IOException
+	{
+		String name = v1File.substring(0, v1File.length() - ".json".length());
+		Filepath file = profile.gameRoot().joinSegment(v1File);
+		Filepath backup = profile.gameRoot().joinSegment(name + ".backup.json");
+		if (!backup.exists() || !file.exists()
+			|| removedAt > 0 && profile.options().now() - backup.getLastModifiedTime().toMillis() < RECREATED_GRACE_MS)
+		{
+			return false;
+		}
+		String sha = V1Converter.sha256(file);
+		if (!sha.equals(readSha))
+		{
+			return false; // 1.x saved it since: imported first, then looked at again
+		}
+		if (!hasCopy(profile, hash, file, sha, "frozen"))
+		{
+			log.warn("{} stays: the compressed copy of {} doesn't read back the same", backup.getFileName(), v1File);
+			return false;
+		}
+		if (holdsMore(backup, file))
+		{
+			log.info("{} holds trades {} doesn't: a compressed copy of it is kept", backup.getFileName(), v1File);
+			if (!hasCopy(profile, hash, backup, V1Converter.sha256(backup), RollingBackups.V1_BACKUP))
+			{
+				return false;
+			}
+		}
+		if (!mayDelete.getAsBoolean())
+		{
+			return false;
+		}
+		backup.delete();
+		log.info("removed {}: {} is upgraded and kept compressed", backup.getFileName(), v1File);
+		return true;
+	}
+
+	/** A compressed copy with this content exists and reads back in full; one is made when there is none. */
+	private static boolean hasCopy(ProfileStore profile, String hash, Filepath file, String sha, String reason)
+		throws IOException
+	{
+		if (RollingBackups.v1Copy(profile, hash, sha) != null)
+		{
+			return true;
+		}
+		RollingBackups.v1File(profile, hash, file, reason);
+		return RollingBackups.v1Copy(profile, hash, sha) != null;
+	}
+
+	/**
+	 * True when 1.x's backup holds a finished order, or more recipe flips, than the v1 file, or can't be read. Open
+	 * orders don't count: the released 1.x gives each snapshot of one a new id.
+	 */
+	private static boolean holdsMore(Filepath backup, Filepath file) throws IOException
+	{
+		LongIntMap known = new LongIntMap(1 << 12);
+		V1Reader.Summary f;
+		try (InputStream in = file.openInputStream())
+		{
+			f = V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				for (V1Offer o : offers)
+				{
+					known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
+					known.put(content(o, itemId), 1);
+				}
+			});
+		}
+		boolean[] more = {false};
+		try (InputStream in = backup.openInputStream())
+		{
+			V1Reader.Summary b = V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				for (V1Offer o : offers)
+				{
+					more[0] |= o.isComplete() && o.filled > 0 && known.get(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 0) == 0
+						&& known.get(content(o, itemId), 0) == 0;
+				}
+			});
+			return more[0] || b.recipeFlipGroups > f.recipeFlipGroups;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("{} can't be read", backup.getFileName(), e);
+			return true;
+		}
+	}
+
+	/** The same order under another id: versions from before ids gave one at each load. */
+	private static long content(V1Offer o, int itemId)
+	{
+		return LongIntMap.hash("order|" + itemId + "|" + o.buy + "|" + o.time + "|" + o.filled + "|" + o.price);
+	}
+}

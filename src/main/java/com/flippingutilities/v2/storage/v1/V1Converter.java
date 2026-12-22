@@ -364,15 +364,22 @@ public final class V1Converter
 
 	public static String sha256(Filepath file) throws IOException
 	{
-		try (InputStream in = digest(file.openInputStream()))
+		try (InputStream in = file.openInputStream())
 		{
-			byte[] buf = new byte[1 << 16];
-			while (in.read(buf) > 0)
-			{
-				// digesting
-			}
-			return hex(((DigestInputStream) in).getMessageDigest().digest());
+			return sha256(in);
 		}
+	}
+
+	/** SHA-256 of a stream, read to its end (not closed). */
+	public static String sha256(InputStream stream) throws IOException
+	{
+		InputStream in = digest(stream);
+		byte[] buf = new byte[1 << 16];
+		while (in.read(buf) > 0)
+		{
+			// digesting
+		}
+		return hex(((DigestInputStream) in).getMessageDigest().digest());
 	}
 
 	/** Pass-1 facts per offer (file order), in primitive arrays. */

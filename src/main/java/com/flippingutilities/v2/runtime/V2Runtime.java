@@ -167,6 +167,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Sealing per tick (at least one month); what is left waits for the next tick. */
 	static final long SEAL_BUDGET_NANOS = 50_000_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
+	static final long CLEANUP_MS = 24 * 3600_000L;
 	static final String PREVIEW_DIR = ".preview";
 	static final String MERGE_DIR = ".merge";
 	/**
@@ -180,6 +181,8 @@ public final class V2Runtime implements AutoCloseable
 	/** {@code v1} keys of the one-time notice "1.x used this file" (when a 1.x save was imported; when dismissed). */
 	static final String ONE_X_SAVED = "oneXSavedAt";
 	static final String ONE_X_NOTICE_DONE = "oneXNoticeDone";
+	/** {@code v1} key: when 2.0 last removed 1.x's {@code <name>.backup.json} ({@link ProfileCleanup}). */
+	static final String V1_BACKUP_REMOVED = "backupRemovedAt";
 	/** Status key of an account without a v1 file (2.0 only): statuses are keyed by v1 file name otherwise. */
 	static final String NO_FILE = "#";
 	/** Self-check names (W10): observe latency on the ledger thread, v1 baseline, conversion, upgrade outcome. */
@@ -295,6 +298,10 @@ public final class V2Runtime implements AutoCloseable
 	}
 	private long lastSeal;
 	private long lastEngineFlush;
+	private volatile long lastCleanup;
+	private final ProfileCleanup cleanup;
+	/** A cleanup waits on the migration thread (several upgrades in a row need one). */
+	private final java.util.concurrent.atomic.AtomicBoolean cleanupQueued = new java.util.concurrent.atomic.AtomicBoolean();
 
 	public V2Runtime(Host host, ScheduledExecutorService scheduler, StoreOptions options) throws IOException
 	{
@@ -319,6 +326,7 @@ public final class V2Runtime implements AutoCloseable
 		this.clientId = Long.toString(System.currentTimeMillis(), 36) + "-"
 			+ Integer.toString(java.util.concurrent.ThreadLocalRandom.current().nextInt(1 << 30), 36);
 		this.pre = new PreAccountStore(profile.accountsDir(), clientId, options);
+		this.cleanup = new ProfileCleanup(profile, new CleanupOwner());
 		engine.setWriteGate(this::acquirePrimary);
 		engine.addListener(s ->
 		{
@@ -411,6 +419,7 @@ public final class V2Runtime implements AutoCloseable
 				consumeInboxes();
 				scanFiles();
 				bumpSeq();
+				cleanUpLater();
 			}
 			else
 			{
@@ -2164,6 +2173,7 @@ public final class V2Runtime implements AutoCloseable
 				// written here (review N2: no other client can take it meanwhile, only the writer holds account leases)
 				reopenWriter(a, wasPlaying);
 			}
+			cleanUpLater();
 			return s[0];
 		});
 	}
@@ -2448,6 +2458,10 @@ public final class V2Runtime implements AutoCloseable
 			{
 				lastEngineFlush = now;
 				engine.flush().join();
+			}
+			if (now - lastCleanup >= CLEANUP_MS)
+			{
+				cleanUpLater();
 			}
 			return null;
 		});
@@ -3319,6 +3333,7 @@ public final class V2Runtime implements AutoCloseable
 			// review; a later 1.x save of it is imported
 			JsonObject v1 = a.store.state().section("v1");
 			v1.addProperty("file", file);
+			v1.addProperty("sha256", b.getSha()); // read in full above (the conversion checks it didn't change)
 			JsonObject m = a.store.state().section("migration");
 			m.addProperty(Migrator.MODE, mode.wire());
 			m.addProperty(Migrator.V1_ALL_TIME, b.getResult().getAllTime());
@@ -3457,6 +3472,7 @@ public final class V2Runtime implements AutoCloseable
 			host.metrics().timing(M_CONVERT, o.millis);
 			host.metrics().invariant(M_UPGRADED, true);
 			log.info("upgraded {} ({}) as {}: v1 {} in {} ms", file, hash, mode.wire(), b.getResult().getAllTime(), o.millis);
+			cleanUpLater();
 		}
 		catch (Exception e)
 		{
@@ -3867,6 +3883,7 @@ public final class V2Runtime implements AutoCloseable
 			stopPlaying(a, options.now());
 			catchUpLogged(a); // a 1.x save not imported yet: the rebuild reads the file, the facts must match it
 			backup(a, "before-rebuild");
+			String backedUp = journalEnds(a);
 			engine.flush().join();
 			Set<Long> dead = ledgerStore().dead(hash);
 			folderOperation(a, () ->
@@ -3893,6 +3910,11 @@ public final class V2Runtime implements AutoCloseable
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 				});
+				if (!backedUp.equals(journalEnds(a)))
+				{
+					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
+					backup(a, "before-rebuild");
+				}
 				a.close();
 				profile.closeAccount(hash);
 				movePendingOut(r.dir, hash);
@@ -3922,6 +3944,17 @@ public final class V2Runtime implements AutoCloseable
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
 			r.aside.getFileName(), r.facts.size(), r.choices.size());
 		return r;
+	}
+
+	/** How far each journal month reaches: a change means something was journaled since. */
+	private static String journalEnds(AccountRuntime a) throws IOException
+	{
+		StringBuilder b = new StringBuilder();
+		for (YearMonth m : a.store.months())
+		{
+			b.append(m).append('=').append(a.store.monthEnd(m)).append(' ');
+		}
+		return b.toString();
 	}
 
 	/**
@@ -3992,6 +4025,7 @@ public final class V2Runtime implements AutoCloseable
 			});
 			host.metrics().timing(M_CONVERT, o.millis);
 			done.complete(true);
+			cleanUpLater();
 		}
 		catch (Throwable e)
 		{
@@ -4072,7 +4106,6 @@ public final class V2Runtime implements AutoCloseable
 		engine.flush().join();
 		a.store.state().section("migration").remove(Migrator.PENDING);
 		a.store.saveState();
-		dropOlderAsides(r);
 		converting.remove(r.hash);
 		failures.remove(r.file);
 		engine.flush().join();
@@ -4101,38 +4134,116 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * Folders a rebuild moves an account's history to while it runs ({@code <hash>.rebuild-<ms>[-n]}). The last one
-	 * stays after the rebuild (with the {@code before-rebuild} backup); earlier ones are deleted then.
+	 * Folders a rebuild moves an account's history to while it runs ({@code <hash>.rebuild-<ms>[-n]}). It goes once the
+	 * rebuild finished and its {@code before-rebuild} backup was read back in full ({@link ProfileCleanup}).
 	 */
 	static final String REBUILD_ASIDE = ".rebuild-";
 
 	private static final java.util.regex.Pattern ASIDE = java.util.regex.Pattern.compile(
 		"([A-Za-z0-9_-]{1,64})\\.rebuild-(\\d+)(?:-(\\d+))?");
 
-	/** After a finished rebuild: the account's earlier rebuilds' folders (full copies of its history) go. */
-	private void dropOlderAsides(Rebuild r)
+	// ------------------------------------------------------------------ copies nothing needs any more
+
+	/**
+	 * Queues a {@link ProfileCleanup} behind the upgrades and rebuilds that wait (any thread): at the writer's start,
+	 * after an upgrade, a rebuild or a restore, and daily.
+	 */
+	private void cleanUpLater()
 	{
-		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
+		lastCleanup = options.now();
+		if (closed || !cleanupQueued.compareAndSet(false, true))
 		{
-			java.util.Iterator<Filepath> it = files.iterator();
-			List<Filepath> old = new ArrayList<>();
-			while (it.hasNext())
-			{
-				Filepath f = it.next();
-				java.util.regex.Matcher mt = ASIDE.matcher(f.getFileName());
-				if (f.isDirectory() && mt.matches() && mt.group(1).equals(r.hash) && !f.getFileName().equals(r.aside.getFileName()))
-				{
-					old.add(f);
-				}
-			}
-			for (Filepath f : old)
-			{
-				f.deleteRecursively();
-			}
+			return;
 		}
-		catch (IOException | RuntimeException e)
+		try
 		{
-			log.debug("account {}: earlier rebuild folders stay", r.hash, e);
+			migrationThread.execute(() ->
+			{
+				cleanupQueued.set(false);
+				cleanup.run();
+			});
+		}
+		catch (java.util.concurrent.RejectedExecutionException e)
+		{
+			cleanupQueued.set(false); // stopping: the next start does it
+		}
+	}
+
+	ProfileCleanup cleanupForTest()
+	{
+		return cleanup;
+	}
+
+	/** One cleanup now, behind what waits on the migration thread (tests). */
+	CompletableFuture<Void> cleanUpNow()
+	{
+		return CompletableFuture.runAsync(cleanup::run, migrationThread);
+	}
+
+	private final class CleanupOwner implements ProfileCleanup.Owner
+	{
+		@Override
+		public boolean writing()
+		{
+			return primary && !demoting && !closed;
+		}
+
+		@Override
+		public List<ProfileCleanup.Account> accounts() throws Exception
+		{
+			return onLedger(() ->
+			{
+				List<ProfileCleanup.Account> out = new ArrayList<>();
+				for (AccountRuntime a : accounts.values())
+				{
+					if (!settled(a))
+					{
+						continue;
+					}
+					JsonObject v1 = a.store.state().v1();
+					out.add(new ProfileCleanup.Account(a.hash, a.v1.fileName(),
+						v1 != null && v1.has("sha256") ? v1.get("sha256").getAsString() : null,
+						v1 != null && v1.has(V1_BACKUP_REMOVED) ? v1.get(V1_BACKUP_REMOVED).getAsLong() : 0));
+				}
+				return out;
+			});
+		}
+
+		/** Open and written here, upgraded in full, and not being rebuilt. Ledger thread. */
+		private boolean settled(AccountRuntime a)
+		{
+			return a != null && a.store.holdsLease() && !a.store.isReadOnly() && !a.failed() && !converting.contains(a.hash)
+				&& !a.store.state().section("migration").has(Migrator.PENDING);
+		}
+
+		@Override
+		public boolean move(String hash, ProfileCleanup.Move move) throws Exception
+		{
+			return onLedger(() ->
+			{
+				if (!writing() || !settled(accounts.get(hash)))
+				{
+					return false;
+				}
+				move.run();
+				return true;
+			});
+		}
+
+		@Override
+		public void v1BackupRemoved(String hash) throws Exception
+		{
+			onLedger(() ->
+			{
+				AccountRuntime a = accounts.get(hash);
+				JsonObject v1 = a == null ? null : a.store.state().v1();
+				if (v1 != null && a.store.holdsLease())
+				{
+					v1.addProperty(V1_BACKUP_REMOVED, options.now());
+					a.store.saveState();
+				}
+				return null;
+			});
 		}
 	}
 

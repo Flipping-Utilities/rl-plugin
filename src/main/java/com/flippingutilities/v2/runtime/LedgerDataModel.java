@@ -256,8 +256,8 @@ public final class LedgerDataModel implements DataModel
 			.format(Instant.ofEpochMilli(s.backedUpAt).atZone(java.time.ZoneId.systemDefault())) : "an unknown date";
 		return "This backup of " + account.name + " was made on " + when + ": " + lines + " records over " + months
 			+ " month" + (months == 1 ? "" : "s") + ".\n\nRestoring replaces " + account.name + "'s current 2.0 history with it."
-			+ "\nThe current history isn't deleted: it is kept aside in the accounts folder, and a backup of it is"
-			+ " saved first.\nTrades recorded since the backup aren't in it (the history kept aside still has them).";
+			+ "\nThe current history isn't deleted: a backup of it is saved first, and it is kept aside in the accounts"
+			+ " folder for 30 days.\nTrades recorded since the backup aren't in it (the history kept aside still has them).";
 	}
 
 	@Override

@@ -348,8 +348,8 @@ public class V2RuntimeTest extends RuntimeFixture
 		MigrationStatus s = await("Pak hem.json", x -> x.getState() == MigrationStatus.State.CONFIRMED
 			&& x.getMode() == MigrationMode.HYBRID);
 		assertTrue(s.isUpgraded());
-		assertTrue("the old journal is moved aside, never deleted", Files.list(root.resolve("accounts"))
-			.anyMatch(p -> p.getFileName().toString().startsWith("555.rebuild-")));
+		assertTrue("the old journal is in a backup", com.flippingutilities.v2.storage.export.RollingBackups
+			.list(rt.profile(), "555").stream().anyMatch(f -> f.getFileName().startsWith("555-before-rebuild-")));
 	}
 
 	@Test

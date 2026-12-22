@@ -29,7 +29,6 @@ package com.flippingutilities.controller;
 import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.AccountWideData;
-import com.flippingutilities.model.BackupCheckpoints;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import lombok.extern.slf4j.Slf4j;
 
@@ -61,7 +60,6 @@ public class DataHandler {
 
     FlippingPlugin plugin;
     private volatile AccountWideData accountWideData;
-    private BackupCheckpoints backupCheckpoints;
     /** Copy-on-write: replaced, never changed in place (see {@link #putAccount}). */
     private volatile Map<String, AccountData> accountSpecificData = Collections.emptyMap();
     private final Object accountsLock = new Object();
@@ -317,14 +315,11 @@ public class DataHandler {
     /** Every file of a history folder as read from disk, before {@link #install} prepares it. */
     static final class Loaded {
         final TradePersister persister;
-        final BackupCheckpoints checkpoints;
         final AccountWideRead accountWide;
         final Map<String, AccountData> accounts;
 
-        Loaded(TradePersister persister, BackupCheckpoints checkpoints, AccountWideRead accountWide,
-               Map<String, AccountData> accounts) {
+        Loaded(TradePersister persister, AccountWideRead accountWide, Map<String, AccountData> accounts) {
             this.persister = persister;
-            this.checkpoints = checkpoints;
             this.accountWide = accountWide;
             this.accounts = accounts;
         }
@@ -342,21 +337,18 @@ public class DataHandler {
     }
 
     /**
-     * Reads every file of a history folder and backs up the accounts that are due for it. Any thread: big histories
-     * take seconds to parse, so callers that can run it off the client thread do.
+     * Reads every file of a history folder. Any thread: big histories take seconds to parse, so callers that can run it
+     * off the client thread do. 1.x's {@code <name>.backup.json} isn't written any more: the account files are frozen,
+     * and 2.0 keeps its own compressed copy of each ({@code RollingBackups}).
      */
     Loaded read(TradePersister persister) {
-        BackupCheckpoints checkpoints = persister.fetchBackupCheckpoints();
         AccountWideRead accountWide = readAccountWideData(persister);
-        Map<String, AccountData> accounts = fetchAllAccountData(persister);
-        backupAllAccountData(persister, checkpoints, accounts);
-        return new Loaded(persister, checkpoints, accountWide, accounts);
+        return new Loaded(persister, accountWide, fetchAllAccountData(persister));
     }
 
     /** Client thread: prepares what {@link #read} returned and puts it in place of the loaded data. */
     void install(Loaded loaded) {
         try {
-            backupCheckpoints = loaded.checkpoints;
             try {
                 installAccountWideData(loaded.accountWide);
             }
@@ -370,45 +362,6 @@ public class DataHandler {
             //would mix the two histories) and saves resume
             savesHeld = false;
             publishAccounts(loaded.accounts);
-        }
-    }
-
-    /**
-     * Backups are taken from the files as read, before anything changed them (the copies aren't shared with any other
-     * thread yet), so this can run off the client thread.
-     */
-    private void backupAllAccountData(TradePersister persister, BackupCheckpoints checkpoints,
-                                      Map<String, AccountData> accounts) {
-        log.debug("backing up account data");
-        boolean backupCheckpointsChanged = false;
-        for (String displayName : accounts.keySet()) {
-            AccountData accountData = accounts.get(displayName);
-            //the data could be empty because there was an exception when loading it (such as in fetchAccountData)
-            //or perhaps there are legitimately no trades because it is a new file or the user reset their history. In
-            //any of these cases, we shouldn't back it up as its useless to backup an empty AccountData and, even worse,
-            //we may overwrite a previous backup with nothing.
-
-            if (!accountData.getTrades().isEmpty() && checkpoints.shouldBackup(displayName, accountData.getLastStoredAt())) {
-                try {
-                    persister.writeToFile(displayName + ".backup", accountData);
-                    checkpoints.getAccountToBackupTime().put(displayName, accountData.getLastStoredAt());
-                    backupCheckpointsChanged = true;
-                }
-                catch (Exception e) {
-                    log.warn("Couldn't backup account data for {}", displayName, e);
-                }
-            }
-            else {
-                log.debug("Not backing up data for {} as it's empty or it hasn't changed since last backup", displayName);
-            }
-        }
-        if (backupCheckpointsChanged) {
-            try {
-                persister.writeToFile("backupCheckpoints.special", checkpoints);
-            }
-            catch (Exception e) {
-                log.warn("couldn't store the backup checkpoints", e);
-            }
         }
     }
 

@@ -268,25 +268,6 @@ public class TradePersister
 		}
 	}
 
-	public BackupCheckpoints fetchBackupCheckpoints() {
-		try {
-			log.debug("Fetching backup checkpoints");
-			Filepath backupCheckpointsFile = directory.joinSegment("backupcheckpoints.special.json");
-			if (backupCheckpointsFile.exists()){
-				Type type = new TypeToken<BackupCheckpoints>(){}.getType();
-				try (BufferedReader reader = backupCheckpointsFile.openBufferedReader()) {
-					return gson.fromJson(reader, type);
-				}
-			}
-			else {
-				return new BackupCheckpoints();
-			}
-		}
-		catch (Exception e) {
-			return new BackupCheckpoints();
-		}
-	}
-
 	/**
 	 * Stores trades in the plugin data directory as {account's display name}.json: a temporary file, flushed to disk, then
 	 * an atomic replace, so a crash or a power loss leaves the old file or the new one. The temporary file never stays

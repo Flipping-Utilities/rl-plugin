@@ -109,7 +109,8 @@ stale and refused their choices.
   are never accounts.
 - **Review and rebuild.** The banner's "Review…" (or the Data screen's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
-  1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, the last one kept), the file converted again
+  1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
+  read back in full: storage.md, "Copies 2.0 removes"), the file converted again
   with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; an order the file
   has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
   sync section is kept, to be reconciled again. A rebuild interrupted by a crash is put back at the next start
@@ -269,7 +270,7 @@ offer "Sold or used elsewhere: just close it" (bulk: "All sold or used elsewhere
 **Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
 first and shows what it holds before replacing the account (the old folder is kept aside and an automatic backup is
 taken; the frozen v1 file isn't imported again, so trades made after the backup stay in the folder kept aside).
-Automatic backups (`accounts/.backups/`, last 5 per reason): the v1 file before its upgrade, before a rebuild, a
+Automatic backups (`accounts/.backups/`, last 2 per reason): the v1 file before its upgrade, before a rebuild, a
 restore, and applying deletions. "Export first…" before a delete saves a full backup.
 
 **osrs.cloud trade sync**: sync v2 only (`docs/v2/sync.md`); the 1.x protocol (sync v1) is gone from the plugin.

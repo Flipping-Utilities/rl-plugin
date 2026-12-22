@@ -23,7 +23,7 @@ every file access, Gson tree API only (no `new Gson()`).
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
-    <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside (the last one per account is kept)
+    <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
     .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
     .backups/                      automatic backups (RollingBackups)
 ```
@@ -80,7 +80,8 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
 | `V1Sync(store, gameRoot, gson)` | `checkForExternalChanges()` (re-import 1.x changes), `importNow()`, `importOnce(file)`, `freeze()`, `confirm()` / `isConfirmedByUser()`, `writeNow(createIfMissing)` (the escape hatch: re-import first, then write 2.0's trades), pending deletions |
 | `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (see Unclaimed files) |
 | `BackupService` | `backup(profile, accounts, out)`, `inspect(source)` (the whole stream checked, nothing changed: restore preview), `restore(profile, source, only)` |
-| `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, last 5 per account and reason): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `list`, `open` (gzip or plain) |
+| `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, fsync'd): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `v1Copy(profile, hash, sha256)`, `list`, `open` (gzip or plain), `prune` (the newest 2 readable ones per account and reason stay) |
+| `V1BackupFile` | removes 1.x's own `<name>.backup.json` of an upgraded account (Copies 2.0 removes) |
 | `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |
 | `StoreOptions` | clock, app version, fsync (on), seal grace (1 day), validate on read |
 
@@ -148,6 +149,24 @@ package-private part per concern. Each file starts with who owns it and from whi
   which merges it into the open account at that login). `attachNow` imports it into the account's journal
   (`importOnce`, never deleting) while the linked file exists, and relinks the account to it (`attach`) when the linked
   file is gone. `RenamedWhileAwayTest`.
+
+## Copies 2.0 removes
+
+`ProfileCleanup` (`v2.runtime`) runs in the writer on the migration thread, behind the upgrades that wait: at start, after
+an upgrade, a rebuild or a restore, and daily. A copy goes only after another one was read back in full. A step that
+fails is logged and tried again; a crash between two steps leaves both copies, or a folder already renamed to
+`<hash>.deleting-…` that the next run finishes. Accounts that aren't open, failed to upgrade or are being rebuilt are left
+alone.
+
+| Copy | Goes when |
+|---|---|
+| `<name>.backup.json` (1.x's own backup; 2.0 never writes it) | the account is upgraded, the v1 file is as 2.0 last read it (SHA-256), and a compressed copy of it in `.backups` reads back the same (one is made when 1.x saved the file since the upgrade). A backup holding a finished order or recipe flips the v1 file lacks (1.x never backs an emptied file up) is kept compressed first, as `<hash>-v1-1x-backup-<ms>.json.gz`, which nothing prunes. A 1.x client that writes the backup again is left alone for 30 days |
+| `<hash>.rebuild-<ms>` | the rebuild finished and an automatic backup holds every journal line of the folder (compared month by month). It stays while it holds bytes 2.0 couldn't read (`.torn-`, `.damaged-`, `.unreadable-`), up to 30 days |
+| `<hash>.before-restore-<ms>` | 30 days, and an automatic backup holds all of it, or two newer ones took that backup's place |
+| `<hash>.failed-<ms>`, `.stale-<ms>`, `.replaced-<ms>` | 30 days (made from the v1 file, which stays) |
+| automatic backups | the newest 2 per account and reason that read back in full stay |
+
+A folder with offers in its inbox that were never journaled always stays.
 
 ## Notes for W2, W3, W7
 

@@ -124,9 +124,9 @@ public class V1FilesTest
 			com.flippingutilities.v2.recipes.RecipeCatalogService.META_FILE,
 			com.flippingutilities.osrscloud.SessionFile.NAME,
 			"sync-state.special.json", // sync v1's pull cursor, left by older builds
-			"backupcheckpoints.special.json", // TradePersister
+			"backupcheckpoints.special.json", // 1.x
 			"accountwide.json", // TradePersister.writeAccountWideData
-			"Zezima.backup.json"); // DataHandler's pre-change backups
+			"Zezima.backup.json"); // 1.x's backups
 		for (String name : written)
 		{
 			Files.write(path(root).resolve(name), "{}".getBytes());
