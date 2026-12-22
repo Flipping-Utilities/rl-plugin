@@ -16,8 +16,8 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 /**
- * Review M10 (probe ReviewRenameTest): a capitalisation-only RSN change used to write {@code Main Man.json} and then
- * delete {@code main man.json}, which on Windows/macOS is the same file. The data must survive on every file system.
+ * A capitalisation-only RSN change used to write {@code Main Man.json} and then delete {@code main man.json}, which on
+ * Windows/macOS is the same file. The data must survive on every file system.
  */
 public class CaseOnlyRenameTest
 {
@@ -39,9 +39,11 @@ public class CaseOnlyRenameTest
 
 		data.renameAccount("main man", "Main Man");
 
-		Path renamed = dir.resolve("Main Man.json");
-		assertTrue("the history file survives a case-only rename", Files.exists(renamed));
-		String json = new String(Files.readAllBytes(renamed), StandardCharsets.UTF_8);
+		// 2.0 owns the account files and the v1 file is frozen: a rename only changes 1.x's in-memory copy, so the
+		// file keeps its old name and its data on every file system (case-sensitive or not)
+		Path original = dir.resolve("main man.json");
+		assertTrue("the history file survives a case-only rename", Files.exists(original));
+		String json = new String(Files.readAllBytes(original), StandardCharsets.UTF_8);
 		assertTrue("with its data", json.contains("4151"));
 	}
 
