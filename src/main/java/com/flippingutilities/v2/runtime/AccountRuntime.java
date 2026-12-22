@@ -269,9 +269,14 @@ final class AccountRuntime
 		FillCoalescer coalescer;
 		/** Observations waiting for the lease: {TradeRecord, atMin, atMax, Quality}. */
 		final List<Object[]> queued = new ArrayList<>();
-		/** Login slots waiting for the lease, and when they were read. */
+		/**
+		 * Login slots waiting for the lease, when they were read, and how many of {@link #queued} came before: they are
+		 * applied at that point, in event order. Applied after everything queued, they closed (cancelled, unobserved)
+		 * offers placed or filled after they were read, and the next live snapshot recorded those again.
+		 */
 		List<SlotSnapshot> loginSlots;
 		long loginSlotsAt;
+		int loginSlotsIndex;
 
 		Player(String clientId, long loginAt)
 		{
@@ -343,18 +348,25 @@ final class AccountRuntime
 				coalescer.recover();
 				foldPending();
 				foldPreAccount();
-				for (Object[] q : new ArrayList<>(queued))
+				List<Object[]> batch = new ArrayList<>(queued);
+				for (int i = 0; ; i++)
 				{
+					if (loginSlots != null && (loginSlotsIndex <= 0 || i == batch.size()))
+					{
+						List<SlotSnapshot> s = loginSlots;
+						loginSlots = null;
+						reconcile(s, loginSlotsAt);
+					}
+					if (i == batch.size())
+					{
+						break;
+					}
+					Object[] q = batch.get(i);
 					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
 					queued.remove(q);
+					loginSlotsIndex--;
 				}
 				deleteOwnPending();
-				if (loginSlots != null)
-				{
-					List<SlotSnapshot> s = loginSlots;
-					loginSlots = null;
-					reconcile(s, loginSlotsAt);
-				}
 			}
 			catch (IOException | RuntimeException e)
 			{
@@ -439,6 +451,7 @@ final class AccountRuntime
 			{
 				loginSlots = slots;
 				loginSlotsAt = loginAt;
+				loginSlotsIndex = queued.size();
 				return;
 			}
 			reconcile(slots, loginAt);
@@ -597,10 +610,15 @@ final class AccountRuntime
 				return;
 			}
 			queued.addAll(0, w.snapshots);
-			if (loginSlots == null && w.slots != null)
+			if (loginSlots != null)
+			{
+				loginSlotsIndex += w.snapshots.size();
+			}
+			else if (w.slots != null)
 			{
 				loginSlots = w.slots;
 				loginSlotsAt = w.slotsAt;
+				loginSlotsIndex = w.slotsIndex;
 			}
 			persistQueued();
 		}

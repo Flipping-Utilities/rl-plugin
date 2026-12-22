@@ -49,6 +49,8 @@ final class PreAccountStore
 		/** The GE slots read after the login (null: none), and when. */
 		List<SlotSnapshot> slots;
 		long slotsAt;
+		/** How many of {@link #snapshots} came before the slots were read: they are reconciled at that point. */
+		int slotsIndex;
 
 		boolean isEmpty()
 		{
@@ -113,6 +115,7 @@ final class PreAccountStore
 		Waiting w = mine.computeIfAbsent(hash, k -> new Waiting());
 		w.slots = new ArrayList<>(slots);
 		w.slotsAt = at;
+		w.slotsIndex = w.snapshots.size();
 		save(hash);
 	}
 
@@ -380,6 +383,7 @@ final class PreAccountStore
 			}
 			root.add("slots", slots);
 			root.addProperty("slotsAt", w.slotsAt);
+			root.addProperty("slotsIndex", w.slotsIndex);
 		}
 		return root;
 	}
@@ -407,6 +411,8 @@ final class PreAccountStore
 			}
 			w.slots = slots;
 			w.slotsAt = root.has("slotsAt") ? root.get("slotsAt").getAsLong() : 0;
+			w.slotsIndex = root.has("slotsIndex") ? Math.min(root.get("slotsIndex").getAsInt(), w.snapshots.size())
+				: w.snapshots.size();
 		}
 		return w;
 	}

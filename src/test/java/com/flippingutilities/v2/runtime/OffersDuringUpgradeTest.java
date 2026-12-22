@@ -102,6 +102,49 @@ public class OffersDuringUpgradeTest extends MultiClientFixture
 		assertEquals("once after a restart", Long.valueOf(10), filled(again.rt, A).get("u1"));
 	}
 
+	/**
+	 * The login slots wait with the offers, in event order: an order placed after they were read isn't closed by them
+	 * (cancelled, unobserved) when the account opens, and its next snapshots aren't recorded a second time.
+	 */
+	@Test
+	public void anOrderPlacedAfterTheLoginSlotsDuringTheUpgradeIsRecordedOnce() throws Exception
+	{
+		STARTED.put("late", 1_797_000_020_000L);
+		String name = seed(204, 10, A);
+		CompletableFuture<Void> gate = new CompletableFuture<>();
+		Client w = clientWith(r -> r.holdMigrationForTest(gate));
+		w.rt.onLogin(A, name, now.get());
+		java.util.List<com.flippingutilities.v2.storage.fills.SlotSnapshot> slots = new java.util.ArrayList<>();
+		for (int i = 0; i < 8; i++)
+		{
+			// slot 5 holds an older offer 2.0 never saw (the GE is loaded); slot 1 is empty
+			slots.add(i == 5 ? new com.flippingutilities.v2.storage.fills.SlotSnapshot(5, 4151, false, 1, 0, 0, false, false)
+				: new com.flippingutilities.v2.storage.fills.SlotSnapshot(i, 0, false, 0, 0, 0, false, false));
+		}
+		w.rt.onLoginSlots(A, slots, now.get());
+		now.addAndGet(10_000);
+		w.rt.observe(A, partial("late", 10, 3, now.get()), now.get(), now.get(), Quality.LIVE);
+		w.rt.read(() -> null).join();
+		assertFalse(w.rt.upgraded(A));
+
+		gate.complete(null);
+		awaitUpgraded(w, name);
+		// recorded (still open: its fills wait in the coalescer) and the .pending file deleted
+		await("folded", () ->
+		{
+			settle();
+			return pendingFiles(A) == 0;
+		});
+		now.addAndGet(10_000);
+		w.rt.observe(A, partial("late", 10, 7, now.get()), now.get(), now.get(), Quality.LIVE);
+		now.addAndGet(10_000);
+		w.rt.observe(A, partial("late", 10, 10, now.get()), now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout(A);
+		w.rt.read(() -> null).join();
+		settle();
+		assertEquals("the order's 10 units, once", Long.valueOf(10), filled(w.rt, A).get("late"));
+	}
+
 	@Test
 	public void aFollowersOffersWhileTheWriterUpgradesAreRecordedOnce() throws Exception
 	{
