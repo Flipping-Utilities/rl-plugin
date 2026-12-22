@@ -450,14 +450,8 @@ public class MultiPcSyncTest
 		Pc a = pc("A");
 		a.copyCorpus(name);
 		a.start();
-		MigrationStatus st = a.await(name + ".json", x -> x.getState() == MigrationStatus.State.WAITING
-			|| x.getState() == MigrationStatus.State.WIZARD);
-		if (st.getState() == MigrationStatus.State.WIZARD)
-		{
-			// a large gap with 1.x: recalculate everything (the wizard's recommendation)
-			a.rt.apply(name + ".json", MigrationMode.RECALC, Collections.emptyMap());
-			a.awaitWaiting(name);
-		}
+		// WP1: upgraded without asking in the recommended mode; the file waits for its account's login
+		a.awaitWaiting(name);
 		a.login(h("6001"), name);
 		a.awaitUpgraded(name);
 		HoldProbe upHold = new HoldProbe(a);
@@ -497,17 +491,16 @@ public class MultiPcSyncTest
 		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
 		Pc a = pc("A");
 		a.copyCorpus("TakinaInoue");
-		// a sale 1.x pairs with a later, cheaper buy: a large gap, so the wizard asks (V2RuntimeTest)
+		// a sale 1.x pairs with a later, cheaper buy: a large gap, so the upgrade keeps the past (WP1, V2RuntimeTest)
 		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), run + "-gap-s", 0, false, 1000, 1_000_000, 1_500_000_000_000L);
 		RuntimeFixture.addV1Offer(a.root.resolve("TakinaInoue.json"), run + "-gap-b", 0, true, 1000, 500_000, 1_500_000_100_000L);
 		a.start();
-		MigrationStatus s = a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
-		long v1 = s.getPreview().getV1AllTime();
-		a.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, Collections.emptyMap());
-		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		MigrationStatus s = a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		assertEquals("the recommended mode for a large gap", MigrationMode.HYBRID, s.getMode());
 		a.login(h("7001"), "TakinaInoue");
 		s = a.awaitUpgraded("TakinaInoue");
 		assertEquals(MigrationMode.HYBRID, s.getMode());
+		long v1 = s.getV1AllTime();
 		assertEquals(v1, s.getV2AllTime());
 
 		// B upgrades its empty 1.x file later: its account record is newer and has no cutover
@@ -893,17 +886,15 @@ public class MultiPcSyncTest
 		}
 		divergedOffers(a, b, "TakinaInoue");
 		a.start();
-		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
-		a.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, Collections.emptyMap());
-		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		a.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING
+			&& st.getMode() == MigrationMode.HYBRID);
 		a.login(h("7201"), "TakinaInoue");
 		a.awaitUpgraded("TakinaInoue");
 		settle();
 		site.advance(60_000);
 		b.start();
-		b.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
-		b.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, Collections.emptyMap());
-		b.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		b.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING
+			&& st.getMode() == MigrationMode.HYBRID);
 		b.login(h("7201"), "TakinaInoue");
 		b.awaitUpgraded("TakinaInoue");
 		settle();
@@ -996,11 +987,18 @@ public class MultiPcSyncTest
 	private void hybrid(Pc p) throws Exception
 	{
 		p.start();
-		p.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WIZARD);
-		p.rt.apply("TakinaInoue.json", MigrationMode.HYBRID, carryProbe ? Collections.singletonMap(PROBE_ITEM, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(10, null)) : Collections.emptyMap());
-		p.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING);
+		// WP1: a large gap upgrades in hybrid without asking; the file waits for its account's login
+		p.await("TakinaInoue.json", st -> st.getState() == MigrationStatus.State.WAITING
+			&& st.getMode() == MigrationMode.HYBRID);
 		p.login(h("9911"), "TakinaInoue");
 		p.awaitUpgraded("TakinaInoue");
+		if (carryProbe)
+		{
+			// the review's carry-in: a rebuild in hybrid with the probe item carried in
+			assertTrue(p.rt.rebuild(h("9911"), MigrationMode.HYBRID, Collections.singletonMap(PROBE_ITEM,
+				new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(10, null)), null).join());
+			p.awaitUpgraded("TakinaInoue");
+		}
 	}
 
 	private String probeTxns() throws Exception

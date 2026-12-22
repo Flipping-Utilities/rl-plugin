@@ -23,6 +23,8 @@ Machine: Windows desktop, JDK 11, OS file cache warm. Other builds were running 
 
 `./gradlew test --tests '*IntegratedMemoryTest'` runs it for both modes (needs `scratch/v2-poc/data`). By hand:
 `java -Xmx384m -cp <test runtime classpath> com.flippingutilities.v2.runtime.IntegratedProbe <corpus dir> Novitas RECALC timings`.
+Since WP1 (1.x retired) Novitas upgrades in keep past without asking; RECALC is that upgrade followed by a rebuild,
+as the review's Apply does.
 
 Flags: `timings`, `layout` (lines per month and kind), `histo` (class histogram), `sizes` (index and resolver sizes),
 `noW4`.

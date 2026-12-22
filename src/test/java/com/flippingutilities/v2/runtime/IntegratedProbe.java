@@ -97,23 +97,15 @@ public final class IntegratedProbe
 		}, scheduler, StoreOptions.defaults());
 		long t0 = System.currentTimeMillis();
 		rt.start().join();
-		// the 1.x baseline / dry run, then the setup window's choice
-		while (!state(rt, file, MigrationStatus.State.WIZARD) && !state(rt, file, MigrationStatus.State.WAITING)
-			&& !state(rt, file, MigrationStatus.State.FAILED) && !rt.upgraded(HASH))
+		// the 1.x baseline / dry run; WP1: upgraded in the recommended mode without asking (the file waits for its login)
+		while (!state(rt, file, MigrationStatus.State.WAITING) && !state(rt, file, MigrationStatus.State.FAILED)
+			&& !rt.upgraded(HASH))
 		{
 			Thread.sleep(50);
 		}
 		if (state(rt, file, MigrationStatus.State.FAILED))
 		{
 			throw new IllegalStateException("upgrade failed: " + rt.statuses().get(file).getError());
-		}
-		if (state(rt, file, MigrationStatus.State.WIZARD))
-		{
-			rt.apply(file, mode, Collections.<Integer, MigrationBuild.CarryIn>emptyMap());
-		}
-		while (!state(rt, file, MigrationStatus.State.WAITING) && !rt.upgraded(HASH))
-		{
-			Thread.sleep(50);
 		}
 		rt.onLogin(HASH, name, System.currentTimeMillis());
 		while (!rt.upgraded(HASH))
@@ -123,6 +115,14 @@ public final class IntegratedProbe
 				throw new IllegalStateException("upgrade failed: " + rt.statuses().get(file).getError());
 			}
 			Thread.sleep(50);
+		}
+		if (rt.statuses().get(file).getMode() != mode)
+		{
+			// another mode than the recommended one: the review's Apply, a rebuild
+			if (!rt.rebuild(HASH, mode, Collections.<Integer, MigrationBuild.CarryIn>emptyMap(), null).join())
+			{
+				throw new IllegalStateException("rebuild in " + mode + " refused");
+			}
 		}
 		List<SlotSnapshot> slots = new ArrayList<>();
 		for (int i = 0; i < 8; i++)

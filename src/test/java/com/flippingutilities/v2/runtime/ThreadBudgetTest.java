@@ -129,15 +129,36 @@ public class ThreadBudgetTest
 		}, scheduler, StoreOptions.builder().fsync(false).build());
 		time("client: start", () -> rt.start());
 
-		// the dry run of a 179k-order history runs while the client keeps calling in
+		// WP1: the dry run of a 179k-order history runs while the client keeps calling in, then the file (no account id)
+		// waits for its login, upgraded in the recommended mode without asking
 		int round = 0;
-		while (!state(MigrationStatus.State.WIZARD) && !state(MigrationStatus.State.FAILED))
+		while (!state(MigrationStatus.State.WAITING) && !state(MigrationStatus.State.FAILED))
 		{
 			clientThreadCalls(round++);
 			Thread.sleep(20);
 		}
 		MigrationStatus s = rt.statuses().get("Novitas.json");
-		assertTrue("Novitas waits for the setup: " + s.getState() + " " + s.getError(), s.getState() == MigrationStatus.State.WIZARD);
+		assertTrue("Novitas waits for its login: " + s.getState() + " " + s.getError(), s.getState() == MigrationStatus.State.WAITING);
+		time("client: login", () ->
+		{
+			rt.onLogin(HASH, "Novitas", System.currentTimeMillis());
+			return null;
+		});
+		// conversion and the engine's load of the account (offers wait in .pending meanwhile)
+		while (!rt.upgraded(HASH))
+		{
+			clientThreadCalls(round++);
+			Thread.sleep(20);
+		}
+
+		// "Review…": the numbers are recomputed from the frozen file while the account records
+		rt.review(HASH).join();
+		while (!state(MigrationStatus.State.REVIEW) || rt.statuses().get("Novitas.json").getPreview() == null)
+		{
+			clientThreadCalls(round++);
+			Thread.sleep(20);
+		}
+		s = rt.statuses().get("Novitas.json");
 
 		// the setup window on the EDT, every step with Novitas' numbers and its carry-in list
 		MigrationWizardProbe wizard = SwingCall.get(() -> new MigrationWizardProbe(rt));
@@ -180,24 +201,18 @@ public class ThreadBudgetTest
 		});
 		edt("edt: poll", wizard::poll);
 
+		// Apply rebuilds the account in that mode (offers wait in .pending meanwhile)
 		time("ui: apply", () ->
 		{
 			rt.apply("Novitas.json", MigrationMode.HYBRID, Collections.<Integer, MigrationBuild.CarryIn>emptyMap());
 			return null;
 		});
-		while (!state(MigrationStatus.State.WAITING) && !rt.upgraded(HASH))
+		while (!state(MigrationStatus.State.CONFIRMED))
 		{
-			clientThreadCalls(round++);
-			Thread.sleep(20);
-		}
-		time("client: login", () ->
-		{
-			rt.onLogin(HASH, "Novitas", System.currentTimeMillis());
-			return null;
-		});
-		// conversion and the engine's rebuild of the account (offers are held meanwhile)
-		while (!rt.upgraded(HASH))
-		{
+			if (state(MigrationStatus.State.FAILED))
+			{
+				throw new AssertionError("rebuild failed: " + rt.statuses().get("Novitas.json").getError());
+			}
 			clientThreadCalls(round++);
 			edt("edt: poll", wizard::poll);
 			Thread.sleep(20);
