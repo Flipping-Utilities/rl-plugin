@@ -28,6 +28,8 @@ every file access, Gson tree API only (no `new Gson()`).
     stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
     .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
     .backups/                      automatic backups (RollingBackups)
+    .1x/<hash>.json.gz             the account's 1.x file, compressed once nothing uses it (V1Archive, below)
+    .1x/<hash>-<ms>.json.gz        copies that don't stand in for the file: it was put back, or 1.x started another one
 ```
 
 Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
@@ -118,6 +120,7 @@ v1 file's last offers are not carried over: their ids are not the history's.
 | `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (see Unclaimed files) |
 | `BackupService` | `backup(profile, accounts, out)`, `inspect(source)` (the whole stream checked, nothing changed: restore preview), `restore(profile, source, only)` |
 | `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, fsync'd): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `v1Copy(profile, hash, sha256)`, `list`, `open` (gzip or plain), `prune` (the newest 2 readable ones per account and reason stay) |
+| `V1Archive` | the v1 file kept compressed after 90 days: `prepare` / `replace`, `standsIn`, `source` (the file or the copy, for whatever reads it), `moveAll` (The 1.x file, compressed) |
 | `V1BackupFile` | removes 1.x's own `<name>.backup.json` of an upgraded account (Copies 2.0 removes) |
 | `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |
 | `StoreOptions` | clock, app version, fsync (on), seal grace (1 day), validate on read |
@@ -254,6 +257,34 @@ alone.
 | automatic backups | the newest 2 per account and reason that read back in full stay |
 
 A folder with offers in its inbox that were never journaled always stays.
+
+### The 1.x file, compressed
+
+90 days after its upgrade (`V1Archive.AFTER_MS`), a confirmed account's `<name>.json` is replaced by
+`accounts/.1x/<hash>.json.gz` (37 MB become a few on the largest history). It isn't in `.backups`, where older copies are pruned.
+The cleanup writes the copy, compares it with the file byte for byte, then on the ledger thread puts it in place and deletes
+the file, if that has the same size and time as when it was compared.
+
+It stays a file while: the user hasn't confirmed ("Looks right"); it changed in the last 90 days (1.x still saves it, or it was
+put back); 1.x's `<name>.backup.json` is there; 2.0 hasn't read its last save; deletions wait for the user; a review is open;
+another client plays the account; the upgrade failed or a rebuild runs.
+
+**`.1x/<hash>.json.gz` being there is the state.** Nothing in the account's folder says so: a rebuild or a restore replaces that
+folder. While it is there:
+
+| | |
+|---|---|
+| "Review…", rebuild, a rebuild tried again, the stars, the anonymised export | read the copy (`V1Archive.source`). Nothing is written at the game root |
+| A rename | the link takes the new name; the copy has the account's hash |
+| A 1.x client starts an empty file under the name | what it saves is imported. The older trades it lacks aren't deletions, and it is never compressed over the copy. A rebuild reads the copy; what 1.x recorded since is carried over like 2.0's own trades |
+| "Restore the 1.x file" | written again from the copy and checked before it takes its name; a file 1.x started since is imported, then kept as `.1x/<hash>-<ms>.json.gz`. The copy gets such a name too. 90 days later the file goes again |
+| "Write my 2.0 trades into it" | restores it first. If 1.x started another file meanwhile, every trade is written (`mirroredPos` 0): what was mirrored was said of that one |
+| The account is deleted | its copies go to `.deleted` with it |
+
+A stop between two steps leaves the file and the copy, equal: the next cleanup finishes. A stop while it is put back leaves
+both too: the copy still stands in, so nothing looks deleted, and restoring again finishes.
+
+**Going back to 1.x after that:** an older version of the plugin finds no file and starts an empty history. Restore it first.
 
 ## Notes for W2, W3, W7
 
