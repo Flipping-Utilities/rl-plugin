@@ -283,11 +283,6 @@ public final class V2Runtime implements AutoCloseable
 			 */
 			NEWER_VERSION,
 			/**
-			 * The account's files couldn't be read (another program locked one, a disk error), so it isn't open here: its
-			 * offers wait in {@code accounts/.pending}, and it is tried again until it opens.
-			 */
-			UNREADABLE,
-			/**
 			 * Once: a 1.x client saved the account's v1 file and 2.0 imported it. "Write 2.0's trades into it?" (the
 			 * escape hatch), or dismiss.
 			 */
@@ -383,31 +378,33 @@ public final class V2Runtime implements AutoCloseable
 					// another client is upgrading it: followed once that's done
 					continue; // its v1 file is upgraded again (scanFiles)
 				}
+				AccountRuntime a;
 				try
 				{
-					AccountRuntime a = open(hash);
-					accounts.put(hash, a);
-					if (primary)
-					{
-						a.takeWriterLease();
-						freeze(a);
-						catchUpLogged(a);
-					}
-					else
-					{
-						a.store.setFollowing(true);
-					}
-					// where following starts, before the engine reads the journal (lines after it are followed once more)
-					a.store.poll();
-					notice(a);
+					a = LockedReads.retry(() -> open(hash));
 				}
 				catch (IOException | RuntimeException e)
 				{
 					log.warn("couldn't open account {}: its journal stays as it is", hash, e);
-					leaveOut(hash);
+					failedOpens.incrementAndGet();
+					continue;
 				}
+				accounts.put(hash, a);
+				if (primary)
+				{
+					LockedReads.retry(a::takeWriterLease);
+					freeze(a);
+					catchUpLogged(a);
+				}
+				else
+				{
+					a.store.setFollowing(true);
+				}
+				// where following starts, before the engine reads the journal (lines after it are followed once more)
+				LockedReads.retry(a.store::poll);
+				notice(a);
 			}
-			openEngine();
+			LockedReads.retry(() -> engine.open().join());
 			for (AccountRuntime a : accounts.values())
 			{
 				if (primary)
@@ -822,14 +819,6 @@ public final class V2Runtime implements AutoCloseable
 				}
 			}
 		}
-		try
-		{
-			retryUnreadable();
-		}
-		catch (IOException | RuntimeException e)
-		{
-			log.warn("couldn't open the accounts left out; retried", e);
-		}
 		if (wall - lastClientsScan >= 2_000)
 		{
 			lastClientsScan = wall;
@@ -1119,19 +1108,11 @@ public final class V2Runtime implements AutoCloseable
 				}
 			}
 		}
-		for (AccountRuntime a : new ArrayList<>(accounts.values()))
+		for (AccountRuntime a : accounts.values())
 		{
-			try
+			if (!a.takeWriterLease())
 			{
-				if (!a.takeWriterLease())
-				{
-					log.warn("account {}: its writer lease is held by another process (an older plugin version?)", a.hash);
-				}
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.warn("couldn't prepare account {} for writing: its journal stays as it is", a.hash, e);
-				leaveOut(a.hash);
+				log.warn("account {}: its writer lease is held by another process (an older plugin version?)", a.hash);
 			}
 		}
 		engine.setReadOnly(false);
@@ -1151,7 +1132,7 @@ public final class V2Runtime implements AutoCloseable
 				freeze(a);
 				catchUpLogged(a);
 			}
-			openEngine();
+			engine.open().join();
 		}
 		catch (RuntimeException e)
 		{
@@ -1473,12 +1454,11 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (vanished)
 		{
-			openEngine();
+			engine.open().join();
 		}
-		boolean retry = wall >= retryAt;
 		for (String hash : onDisk)
 		{
-			if (!accounts.containsKey(hash) && (retry || !leftOut.contains(hash)) && !Migrator.unfinished(profile, hash))
+			if (!accounts.containsKey(hash) && !Migrator.unfinished(profile, hash))
 			{
 				openFollowed(hash);
 			}
@@ -1532,12 +1512,6 @@ public final class V2Runtime implements AutoCloseable
 	/** An account the writer created (an upgrade) while this client follows. */
 	private void openFollowed(String hash)
 	{
-		boolean again = leftOut.contains(hash);
-		if (again && !readable(hash))
-		{
-			leaveOut(hash);
-			return;
-		}
 		try
 		{
 			AccountRuntime a = open(hash);
@@ -1551,14 +1525,12 @@ public final class V2Runtime implements AutoCloseable
 				startPlaying(a, options.now());
 			}
 			notice(a);
-			broughtBack();
-			log.info(again ? "account {} can be read again; following it"
-				: "account {} was upgraded by another RuneLite client; following it", hash);
+			log.info("account {} was upgraded by another RuneLite client; following it", hash);
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("couldn't open account {}: retried", hash, e);
-			leaveOut(hash);
+			accounts.remove(hash);
 		}
 	}
 
@@ -1718,7 +1690,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		endSuspensions(onDisk);
-		openEngine();
+		engine.open().join();
 		for (AccountRuntime a : accounts.values())
 		{
 			if (primary)
@@ -2336,163 +2308,6 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/**
-	 * Opens the engine over the profile. An account whose history can't be read is closed here with the ones sharing its books
-	 * (their offers wait in {@code .pending}, their files stay as they are, a notice says so); the others go on. They come back
-	 * by themselves ({@link #retryUnreadable}, {@link #followWork}).
-	 */
-	private void openEngine()
-	{
-		engine.open().join();
-		for (String hash : engine.unreadable())
-		{
-			leaveOut(hash);
-		}
-		broughtBack();
-	}
-
-	private static final long FIRST_RETRY_MS = 1_000;
-	/** Trying reads the whole journal: each wait is twice the last one, up to this. */
-	private static final long UNREADABLE_RETRY_MS = 300_000;
-	/** Accounts that couldn't be read, with the ones sharing their books, and when they are tried again. Ledger thread. */
-	private final Set<String> leftOut = new HashSet<>();
-	private long retryAt;
-	private long retryWait = FIRST_RETRY_MS / 2;
-	/** The ones whose own files were at fault at the last attempt. */
-	private Set<String> stillBroken = Collections.emptySet();
-
-	private void leaveOut(String hash)
-	{
-		AccountRuntime a = accounts.get(hash);
-		String name = a == null ? nameOf(hash) : a.displayName();
-		if (a != null)
-		{
-			stopPlaying(a, options.now());
-			accounts.remove(hash);
-			a.close();
-		}
-		profile.closeAccount(hash);
-		if (leftOut.add(hash))
-		{
-			failedOpens.incrementAndGet();
-			notices.put(hash, new Notice(hash, name, Notice.Kind.UNREADABLE, 0, null));
-			changed();
-		}
-		long wall = System.currentTimeMillis();
-		if (wall >= retryAt) // once per attempt
-		{
-			retryWait = Math.min(UNREADABLE_RETRY_MS, 2 * retryWait);
-			retryAt = wall + retryWait;
-		}
-	}
-
-	private void broughtBack()
-	{
-		if (leftOut.removeAll(accounts.keySet()) && leftOut.isEmpty())
-		{
-			retryWait = FIRST_RETRY_MS / 2;
-			stillBroken = Collections.emptySet();
-		}
-	}
-
-	private String nameOf(String hash)
-	{
-		for (MigrationStatus s : statuses.values())
-		{
-			if (hash.equals(s.getAccountHash()) && s.getDisplayName() != null)
-			{
-				return s.getDisplayName();
-			}
-		}
-		return "An account";
-	}
-
-	/** Tests: the next tick tries again at once. */
-	void retryUnreadableSoon()
-	{
-		retryAt = 0;
-	}
-
-	/** Whether every line of the account can be read now. */
-	private boolean readable(String hash)
-	{
-		try
-		{
-			profile.account(hash).loadAll(e -> { });
-			return true;
-		}
-		catch (IOException | RuntimeException e)
-		{
-			log.debug("account {} still can't be read", hash, e);
-			profile.closeAccount(hash);
-			return false;
-		}
-	}
-
-	/**
-	 * Writer, every fast tick: an account that was left out opens as soon as its files can be read again (a lock mostly lasts
-	 * seconds), and its offers seen meanwhile are recorded. The engine reads the profile afresh for it, so only when
-	 * something changed.
-	 */
-	private void retryUnreadable() throws IOException
-	{
-		if (leftOut.isEmpty() || System.currentTimeMillis() < retryAt || !converting.isEmpty() || !suspended.isEmpty())
-		{
-			return;
-		}
-		List<String> onDisk = profile.accounts();
-		for (String hash : new ArrayList<>(leftOut))
-		{
-			if (!onDisk.contains(hash))
-			{
-				leftOut.remove(hash);
-				notices.remove(hash);
-			}
-		}
-		Set<String> broken = new HashSet<>(leftOut);
-		broken.removeIf(this::readable);
-		Set<String> back = new HashSet<>(leftOut);
-		back.removeAll(broken);
-		boolean asBefore = broken.equals(stillBroken) && !broken.isEmpty();
-		stillBroken = broken;
-		if (back.isEmpty() || asBefore)
-		{
-			new ArrayList<>(leftOut).forEach(this::leaveOut); // the next attempt, later
-			return;
-		}
-		back.forEach(this::openForWriting);
-		openEngine();
-		for (String hash : back)
-		{
-			AccountRuntime a = accounts.get(hash);
-			if (a != null)
-			{
-				log.info("account {} can be read again: open", hash);
-				opened(a);
-			}
-		}
-	}
-
-	/** Opens an account as the profile's writer; one that fails is left out. The engine reads it next. */
-	private void openForWriting(String hash)
-	{
-		try
-		{
-			AccountRuntime a = open(hash);
-			accounts.put(hash, a);
-			a.takeWriterLease();
-			freeze(a);
-			catchUpLogged(a);
-			// where following starts, before the engine reads the journal (lines after it are followed once more)
-			a.store.poll();
-		}
-		catch (IOException | RuntimeException e)
-		{
-			log.warn("couldn't open account {}: its journal stays as it is", hash, e);
-			leaveOut(hash);
-		}
-	}
-
 	private AccountRuntime open(String hash) throws IOException
 	{
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
@@ -2540,9 +2355,9 @@ public final class V2Runtime implements AutoCloseable
 				}
 				continue;
 			}
-			if (statuses.containsKey(file) || leftOut.contains(c.getAccountId()))
+			if (statuses.containsKey(file))
 			{
-				continue; // the latter has a history that can't be read right now
+				continue;
 			}
 			MigrationStatus s = MigrationStatus.queued(c.getAccountId(), c.getDisplayName(), file);
 			statuses.put(file, s);
@@ -3027,8 +2842,7 @@ public final class V2Runtime implements AutoCloseable
 		synchronized (roleLock)
 		{
 			if (!primary || demoting || closed || hash == null || !hash.matches("[A-Za-z0-9_-]{1,64}")
-				|| accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash)
-				|| leftOut.contains(hash)) // it has a history: it opens with it or not at all
+				|| accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash))
 			{
 				return null;
 			}
@@ -4124,7 +3938,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		accounts.remove(hash);
 		// the engine forgets the account (a rebuild would create an empty folder, in the way of the conversion's swap)
-		openEngine();
+		engine.open().join();
 		MigrationStatus s = statuses.get(r.file);
 		publish(r.file, (s == null ? MigrationStatus.queued(hash, r.name, r.file).opened(true) : s).running(0, 0, 0));
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
@@ -4925,7 +4739,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		synchronized (roleLock)
 		{
-			if (!primary || demoting || closed || converting.contains(hash) || leftOut.contains(hash) || hash == null
+			if (!primary || demoting || closed || converting.contains(hash) || hash == null
 				|| !hash.matches("[A-Za-z0-9_-]{1,64}") || Migrator.unfinished(profile, hash))
 			{
 				return null;

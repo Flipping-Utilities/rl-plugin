@@ -54,8 +54,6 @@ public class FirstRunState
 			DELETIONS_PENDING,
 			/** A newer plugin version (another client on the profile) wrote the account: shown only; its trades wait for it. */
 			NEWER_VERSION,
-			/** The account's files couldn't be read, so it isn't open: its trades wait, and it is tried again until it opens. */
-			UNREADABLE,
 			/**
 			 * Once: a 1.x client saved the account's 1.x file and 2.0 imported it ({@code detail}: the file). Offers to
 			 * write 2.0's trades into the file (the user may be going back to 1.x), or dismiss.

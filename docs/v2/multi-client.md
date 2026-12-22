@@ -115,8 +115,8 @@ them, held when 1.x removed them. Held trades are never deleted: "Keep them" kee
 with the transactions they count in, to delete trade by trade (review m3). `MultiClientFixture` checks after every
 multi-client test that no v1 file's mtime or content moved except through the escape hatch or a simulated 1.x save.
 
-**Accounts not open in a client** (WP1): an account being upgraded or rebuilt, one a follower doesn't know yet, one
-whose files can't be read right now, or one a newer build wrote. Its offers wait in `accounts/.pending/<hash>/<client id>.json` and are recorded exactly once by the
+**Accounts not open in a client** (WP1): an account being upgraded or rebuilt, one a follower doesn't know yet, or one
+a newer build wrote. Its offers wait in `accounts/.pending/<hash>/<client id>.json` and are recorded exactly once by the
 account's next player (its own file adopted, other clients' claimed by a rename, folded, deleted), or by the writer
 for an account nobody plays. A crash between folding and deleting folds again; the coalescer records nothing twice.
 

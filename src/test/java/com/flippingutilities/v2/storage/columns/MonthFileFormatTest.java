@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import org.junit.Test;
@@ -66,6 +67,11 @@ public class MonthFileFormatTest
 		f.read(RowFilter.LINES, (offset, length, d, text, items) ->
 		{
 			assertEquals(out.size(), offset);
+			if (d != null)
+			{
+				// the text comes from the record: it must be the right one as well
+				assertEquals(MonthFileTest.decodeLine(text).record, d.record);
+			}
 			out.write(text);
 			out.write('\n');
 		}, (offset, lines) -> fail("damaged at " + offset));
@@ -136,6 +142,23 @@ public class MonthFileFormatTest
 		}
 	}
 
+	/** Only column rows depend on how records are encoded and what they are expected to hold: each field and value needs one. */
+	@Test
+	public void theFileHoldsEveryFieldAndValueInColumns() throws Exception
+	{
+		List<String> rows = new ArrayList<>();
+		MonthFile.of(resource(COLUMNS)).read(RowFilter.LINES, (offset, length, d, text, items) ->
+		{
+			if (d != null)
+			{
+				rows.add(new String(text, StandardCharsets.UTF_8));
+			}
+		}, (offset, lines) -> fail("damaged at " + offset));
+		Set<String> missing = new TreeSet<>(GoldenRows.EVERYTHING);
+		missing.removeAll(GoldenRows.covered(rows));
+		assertEquals(new TreeSet<>(), missing);
+	}
+
 	/** Every kind twice with all its fields, then with spaces no build writes: kept as text. */
 	private static List<String> everyKind()
 	{
@@ -156,7 +179,9 @@ public class MonthFileFormatTest
 	{
 		ByteArrayOutputStream lines = new ByteArrayOutputStream();
 		lines.write(MonthFileTest.journal(new Random(1), false, 900));
-		for (String l : everyKind())
+		List<String> more = everyKind();
+		more.addAll(GoldenRows.lines());
+		for (String l : more)
 		{
 			lines.write(l.getBytes(StandardCharsets.UTF_8));
 			lines.write('\n');
@@ -168,17 +193,7 @@ public class MonthFileFormatTest
 			z.write(text);
 		}
 		Files.write(DIR.resolve(LINES), gz.toByteArray());
-		byte[] file = new MonthFile.Builder((offset, line) ->
-		{
-			try
-			{
-				return JournalLines.decode(line, 0);
-			}
-			catch (RuntimeException e)
-			{
-				return null;
-			}
-		}, false).add(text, 0, text.length).build();
+		byte[] file = new MonthFile.Builder((offset, line) -> GoldenRows.decode(line), false).add(text, 0, text.length).build();
 		Files.write(DIR.resolve(COLUMNS), file);
 		System.out.println("wrote " + file.length + " bytes, " + new String(text, StandardCharsets.UTF_8).split("\n").length + " lines");
 	}

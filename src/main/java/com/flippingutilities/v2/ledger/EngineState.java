@@ -85,8 +85,6 @@ final class EngineState
 	final Set<String> dirty = new HashSet<>();
 	final List<String> accounts = new ArrayList<>();
 	long hotStart;
-	/** Accounts the last open left out ({@link LedgerEngine#unreadable}); any thread may read it. */
-	volatile Set<String> unreadable = java.util.Collections.emptySet();
 	long sessionStart;
 	long generation;
 	/**

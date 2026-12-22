@@ -460,6 +460,8 @@ Produced sales (any mode) are never suggestions.
   so it must not write into these accounts.
 - **Additive changes keep the version**: new optional keys, new record kinds, new enum values (older readers skip a
   line with an unknown enum value and count it). Unknown keys are written back; unknown kinds are kept verbatim.
+  Exception: bump the version when a player can record something new, because an older writer acknowledges inbox lines it
+  doesn't understand.
 - **Breaking changes bump the version.** A newer reader upgrades older lines on read (a pure `upgrade(v, json)`);
   files are rewritten only when a sealed month is compacted. A reader **never appends to a file, nor writes
   `account.json`, whose version is higher than its own** (`Schema.canWrite`): it shows "updated by a newer version"

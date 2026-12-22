@@ -219,8 +219,6 @@ final class FirstRunCards
 				return "Couldn't save";
 			case NEWER_VERSION:
 				return "Written by a newer version";
-			case UNREADABLE:
-				return "Couldn't open an account";
 			case ONE_X_SAVED:
 				return "Going back to 1.x?";
 			default:
@@ -244,9 +242,6 @@ final class FirstRunCards
 				return who + " was saved by a newer version of Flipping Utilities, running in another RuneLite client on"
 					+ " this profile. This version only shows it: trades made here are kept for the newer version, which"
 					+ " records them. Update the plugin in this client to record it here again.";
-			case UNREADABLE:
-				return who + "'s history can't be read right now, probably because another program is using one of its files."
-					+ " Nothing is lost: trades made here wait, and it opens by itself as soon as it can be read.";
 			case ONE_X_SAVED:
 				return "A 1.x client saved " + who + " (" + n.getDetail() + "); its trades are in 2.0 now. The 1.x file"
 					+ " doesn't have the trades made in 2.0: write them into it if you go back to 1.x.";

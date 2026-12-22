@@ -167,11 +167,16 @@ public final class AccountStore implements AutoCloseable
 		{
 			return false;
 		}
-		refreshIfChanged();
-		caches.journalFilesChanged();
 		try
 		{
+			refreshIfChanged();
+			caches.journalFilesChanged();
 			housekeeping.run();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			ctx.lock.releaseLease(this); // not half taken: the next try does all of it
+			throw e;
 		}
 		finally
 		{

@@ -69,7 +69,7 @@ final class EngineLoader
 		}
 		try
 		{
-			return openReadable();
+			return doOpenAccounts();
 		}
 		finally
 		{
@@ -80,59 +80,7 @@ final class EngineLoader
 		}
 	}
 
-	/**
-	 * Opens every account whose journal can be read. One that can't (a file another program locked, a damaged disk) is left
-	 * out with the accounts it shares books with, and the others open: {@link LedgerEngine#unreadable} names them. Nothing
-	 * may be derived or journaled for an account that was only read in part.
-	 */
-	private LedgerSnapshot openReadable() throws IOException
-	{
-		Set<String> left = new TreeSet<>();
-		while (true)
-		{
-			try
-			{
-				LedgerSnapshot s = doOpenAccounts(left);
-				state.unreadable = Collections.unmodifiableSet(left);
-				return s;
-			}
-			catch (IOException | RuntimeException e)
-			{
-				Set<String> more = unreadableAccounts();
-				more.removeAll(left);
-				if (more.isEmpty())
-				{
-					throw e; // every journal reads: the failure is something else
-				}
-				log.error("the history of {} can't be read; the other accounts open without it", more, e);
-				Set<String> shared = graph.cluster(more);
-				left.addAll(more);
-				left.addAll(shared);
-			}
-		}
-	}
-
-	/** The accounts whose journal doesn't read from start to end (only asked after an open failed). */
-	private Set<String> unreadableAccounts() throws IOException
-	{
-		Set<String> out = new TreeSet<>();
-		for (String a : state.store.accounts())
-		{
-			try
-			{
-				state.store.loadDerived(a);
-				state.store.loadAll(a, s -> { });
-			}
-			catch (IOException | RuntimeException e)
-			{
-				out.add(a);
-			}
-		}
-		return out;
-	}
-
-	/** @param left accounts that aren't opened */
-	private LedgerSnapshot doOpenAccounts(Set<String> left) throws IOException
+	private LedgerSnapshot doOpenAccounts() throws IOException
 	{
 		publisher.invalidatePositions();
 		state.hot = state.newLedger();
@@ -162,7 +110,6 @@ final class EngineLoader
 			}
 		});
 		state.accounts.addAll(state.store.accounts());
-		state.accounts.removeAll(left);
 		Set<String> rebuild = new LinkedHashSet<>();
 		Map<String, Set<Integer>> refresh = new LinkedHashMap<>();
 		Set<String> opened = new LinkedHashSet<>();
@@ -179,7 +126,6 @@ final class EngineLoader
 			// accounts without a journal of their own (a transfer's target, a group member) still have derived state
 			todo = new ArrayList<>(graph.cluster(opened));
 			todo.removeAll(opened);
-			todo.removeAll(left);
 			for (String a : todo)
 			{
 				if (!state.accounts.contains(a))
@@ -335,15 +281,7 @@ final class EngineLoader
 		{
 			// an account the writer just created (an upgrade): read it whole
 			state.accounts.add(a);
-			try
-			{
-				rebuilds.rebuildCluster(graph.cluster(Collections.singleton(a)));
-			}
-			catch (IOException | RuntimeException e)
-			{
-				state.accounts.remove(a); // still unknown: the next try reads it whole too, instead of showing it empty
-				throw e;
-			}
+			rebuilds.rebuildCluster(graph.cluster(Collections.singleton(a)));
 			return;
 		}
 		Set<Integer> tail = new TreeSet<>();

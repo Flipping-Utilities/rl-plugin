@@ -169,8 +169,8 @@ row group         row count · rows that are facts · choices · results · not 
   written when it is set: then old lines still encode as they did, and a line with the field is stored as text until a version
   has a column for it.
 
-`MonthFileFormatTest` reads a file made when version 1 was made: every record kind with every field, as columns and as
-text, and lines nobody understands. If it fails, the reader (or one of the classes above) changed. To change the format,
+`MonthFileFormatTest` reads a file made when version 1 was made: a column row for every field and value columns may hold
+(`GoldenRows.EVERYTHING`), every record kind as text, and lines nobody understands. If it fails, the reader (or one of the classes above) changed. To change the format,
 bump `MonthFile.VERSION` and add a reader for the old version, with its own file in that test.
 
 ### Sealing, step by step
@@ -206,8 +206,8 @@ Under the writer lease and the exclusive guard, so nobody appends or reads meanw
   directories are damaged nothing can be found: the file is copied to `.damaged-<ms>` before the next seal, and the index
   says where late lines start. The same copy is made of a file that was cut short. No damage to a month's content keeps the
   account from opening.
-- **A file that can't be read at all** (locked, a disk error) isn't damage: the lines are there. The engine opens without
-  that account and the ones that share its books, and with every other one ([w2-engine.md](w2-engine.md)).
+- **A file that can't be read at all** (locked, a disk error) isn't damage: the lines are there. The start reads it again for
+  about 2 s (`LockedReads`), then fails as a whole and writes nothing.
 
 Followers read under the shared guard, so never during a seal. `poll()` goes on from its offset in the new file.
 

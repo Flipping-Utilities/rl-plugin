@@ -942,9 +942,6 @@ public final class LedgerSidebarSource implements LedgerSource, SidebarActions, 
 				case NEWER_VERSION:
 					kind = FirstRunState.Notice.Kind.NEWER_VERSION;
 					break;
-				case UNREADABLE:
-					kind = FirstRunState.Notice.Kind.UNREADABLE;
-					break;
 				case ONE_X_SAVED:
 					kind = FirstRunState.Notice.Kind.ONE_X_SAVED;
 					break;
