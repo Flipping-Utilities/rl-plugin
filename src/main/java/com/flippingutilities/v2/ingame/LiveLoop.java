@@ -63,6 +63,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -260,7 +261,7 @@ public class LiveLoop
 		mouseManager.registerMouseListener(slotOverlay);
 		keyManager.registerKeyListener(hotkeys);
 		eventBus.register(this);
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? this::chartLines : null);
+		chartOverlay.setLiveLines(chartLines());
 		// keeps session time and valuations current between offer events and wiki ticks
 		refreshTask = executor.scheduleAtFixedRate(() -> {
 			LedgerLiveProvider p = provider;
@@ -374,11 +375,19 @@ public class LiveLoop
 		}
 	}
 
-	/** The chart's live lines and dots of an item. */
-	private ChartLines chartLines(int itemId)
+	/** The chart's live lines and dots by item, or null when they are turned off. */
+	private IntFunction<ChartLines> chartLines()
 	{
-		want(itemId);
-		return ChartLines.of(snapshot(), itemId);
+		if (!config.chartLinesEnabled())
+		{
+			return null;
+		}
+		IntFunction<ChartLines> lines = ChartLines.source(this::snapshot);
+		return itemId ->
+		{
+			want(itemId);
+			return lines.apply(itemId);
+		};
 	}
 
 	/** The ledger moved: republish the snapshot. Any thread. */
@@ -491,7 +500,7 @@ public class LiveLoop
 	public void onConfigChanged()
 	{
 		applySettings();
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? this::chartLines : null);
+		chartOverlay.setLiveLines(chartLines());
 		if (host != null)
 		{
 			host.refreshSlotSprites();

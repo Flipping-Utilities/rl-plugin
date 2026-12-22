@@ -53,6 +53,7 @@ import java.awt.Rectangle;
 import java.awt.Shape;
 import java.awt.event.MouseEvent;
 import java.util.Arrays;
+import java.util.function.Consumer;
 
 /**
  * Overlay that renders a price history graph over the chatbox area.
@@ -130,6 +131,8 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     private GraphLoadState graphLoadState = GraphLoadState.LOADING;
     private final GraphStatusRenderer graphStatusRenderer = new GraphStatusRenderer();
     private TimeSeriesChart chart;
+    /** The panel and the chart as last drawn (client thread). */
+    private final ChartLayer layer = new ChartLayer();
 
     /**
      * Duration options for the graph.
@@ -415,6 +418,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             graphDataLoader.clear();
             this.currentItemId = -1;
             clearGraphData();
+            layer.clear();
             updateVisibility();
         });
     }
@@ -463,6 +467,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
             if (!shown.inputModeOpen && !shown.offerCreation) {
                 priceToSet = -1;
             }
+            layer.clear();
             return null;
         }
 
@@ -495,29 +500,23 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         // Store bounds for click detection
         graphBounds = new Rectangle(graphX, graphY, graphWidth, totalHeight);
 
-        // Draw semi-transparent background
-        graphics.setColor(CustomColors.CHART_PANEL_BG);
-        graphics.fillRect(graphX, graphY, graphWidth, totalHeight);
-
-        // Draw border
-        graphics.setColor(CustomColors.CHART_PANEL_BORDER);
-        graphics.drawRect(graphX, graphY, graphWidth, totalHeight);
-
-        drawDurationButtons(graphics, graphX, graphY);
+        layoutButtons(graphX);
 
         if (graphLoadState == GraphLoadState.READY && !chart.hasData()) {
             graphLoadState = GraphLoadState.EMPTY;
             priceToSet = -1;
             clearPriceInfo();
         }
-        drawPriceInfo(graphics, graphX, graphY, graphWidth);
 
         int chartY = graphY + BUTTON_ROW_HEIGHT + 2;
         int chartWidth = graphWidth - PADDING * 2;
         chartBounds = new Rectangle(graphX + PADDING, chartY, chartWidth, chartHeight);
 
-        Shape originalClip = graphics.getClip();
-        graphics.setClip(chartBounds);
+        // room for the panel's border, which is drawn just past its right and bottom edges
+        Rectangle panel = new Rectangle(graphX - 1, graphY - 1, graphWidth + 3, totalHeight + 3);
+        GraphDuration duration = selectedDuration;
+        boolean fit = chart.isFitToData();
+        Consumer<Graphics2D> paintPanel = g -> drawPanel(g, graphX, graphY, graphWidth, totalHeight, duration, fit);
         if (graphLoadState == GraphLoadState.READY) {
             chart.setPreferredLocation(new Point(chartBounds.x, chartBounds.y));
             chart.setPreferredSize(new Dimension(chartBounds.width, chartBounds.height));
@@ -530,12 +529,15 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
 
             updateHoverStateAndPriceInfo(chart, chartBounds);
 
-            chart.render(graphics);
+            chart.renderCached(graphics, layer, panel, Arrays.asList(duration, fit), paintPanel);
         } else {
+            layer.draw(graphics, panel, Arrays.asList(duration, fit), 0, 1, paintPanel);
+            Shape originalClip = graphics.getClip();
+            graphics.setClip(chartBounds);
             graphStatusRenderer.render(graphics, chartBounds, graphLoadState, true);
+            graphics.setClip(originalClip);
         }
-
-        graphics.setClip(originalClip);
+        drawPriceInfo(graphics, graphX, graphY, graphWidth);
 
         if (priceToSet != -1 && shown.offerCreation) {
             drawChangePriceHighlight(graphics);
@@ -578,41 +580,31 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         graphics.drawRect(bounds.x, bounds.y, bounds.width, bounds.height);
     }
 
-    private void drawDurationButtons(Graphics2D graphics, int graphX, int graphY) {
+    /** The see-through background, its border and the buttons. */
+    private void drawPanel(Graphics2D graphics, int x, int y, int width, int height, GraphDuration duration, boolean fit) {
+        graphics.setColor(CustomColors.CHART_PANEL_BG);
+        graphics.fillRect(x, y, width, height);
+
+        graphics.setColor(CustomColors.CHART_PANEL_BORDER);
+        graphics.drawRect(x, y, width, height);
+
         graphics.setFont(FontManager.getRunescapeSmallFont());
-        GraphDuration[] durations = GraphDuration.values();
-
-        int buttonX = graphX + PADDING;
-
-        for (int i = 0; i < durations.length; i++) {
-            GraphDuration duration = durations[i];
-            boolean selected = duration == this.selectedDuration;
-
-            intervalButtonStartPosition[i] = buttonX;
-
-            // Button background
-            graphics.setColor(
-                    selected ? CustomColors.CHART_BUTTON_SELECTED_BG : CustomColors.CHART_BUTTON_UNSELECTED_BG);
-            graphics.fillRect(buttonX, graphY + 2, BUTTON_WIDTH, BUTTON_ROW_HEIGHT - 4);
-
-            // Button border
-            graphics.setColor(
-                    selected ? CustomColors.CHART_BUTTON_SELECTED_BORDER : CustomColors.CHART_BUTTON_UNSELECTED_BORDER);
-            graphics.drawRect(buttonX, graphY + 2, BUTTON_WIDTH, BUTTON_ROW_HEIGHT - 4);
-
-            // Button text
-            graphics.setColor(
-                    selected ? CustomColors.CHART_BUTTON_SELECTED_TEXT : CustomColors.CHART_BUTTON_UNSELECTED_TEXT);
-            FontMetrics fm = graphics.getFontMetrics();
-            int textWidth = fm.stringWidth(duration.getLabel());
-            graphics.drawString(duration.getLabel(), buttonX + (BUTTON_WIDTH - textWidth) / 2,
-                    graphY + BUTTON_ROW_HEIGHT / 2 + 6);
-
+        int buttonX = x + PADDING;
+        for (GraphDuration d : GraphDuration.values()) {
+            drawButton(graphics, buttonX, y, d.getLabel(), d == duration);
             buttonX += BUTTON_WIDTH + BUTTON_GAP;
         }
+        drawButton(graphics, buttonX - BUTTON_GAP + FIT_BUTTON_GAP, y, FIT_BUTTON_LABEL, fit);
+    }
 
+    /** Where the buttons are, for the mouse listener. */
+    private void layoutButtons(int graphX) {
+        int buttonX = graphX + PADDING;
+        for (int i = 0; i < intervalButtonStartPosition.length; i++) {
+            intervalButtonStartPosition[i] = buttonX;
+            buttonX += BUTTON_WIDTH + BUTTON_GAP;
+        }
         fitButtonStartPosition = buttonX - BUTTON_GAP + FIT_BUTTON_GAP;
-        drawButton(graphics, fitButtonStartPosition, graphY, FIT_BUTTON_LABEL, chart != null && chart.isFitToData());
     }
 
     private void drawButton(Graphics2D graphics, int buttonX, int graphY, String label, boolean selected) {

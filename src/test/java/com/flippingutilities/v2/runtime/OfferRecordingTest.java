@@ -506,20 +506,24 @@ public class OfferRecordingTest extends MultiClientFixture
 
 	// ------------------------------------------------------------------ everything at once
 
+	/** Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. */
 	@Test
 	public void randomPlayRecordsEveryUnitSeenOnce() throws Exception
 	{
-		random(1, 40);
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 1, 23, 31))
+		{
+			random((Long) seed[0], Integer.getInteger("v2.recording.steps", 60));
+		}
 	}
 
-	/** {@code -Dv2.recording.seed=N} replays one. */
+	/** {@code -Dv2.recording.seed=N} (or {@code seeds=a,b,c}, {@code steps=N}) replays; a failure names its seed. */
 	@Test
 	@Category(SlowTests.class)
 	public void longRandomPlayRecordsEveryUnitSeenOnce() throws Exception
 	{
-		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9))
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9, 23, 41, 42, 43))
 		{
-			random((Long) seed[0], 150);
+			random((Long) seed[0], Integer.getInteger("v2.recording.steps", 150));
 		}
 	}
 

@@ -1,8 +1,13 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.model.Option;
+import com.flippingutilities.v2.ingame.ChipResolver;
+import com.flippingutilities.v2.ingame.HudRenderer;
+import com.flippingutilities.v2.ingame.OfferContext;
 import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.LedgerLiveProvider;
+import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
 import com.flippingutilities.v2.live.TrackedSlot;
@@ -227,6 +232,47 @@ public class TradeTabTest extends MultiClientFixture
 		assertEquals(HASH, accounts.get(0).getId());
 		assertEquals("New Name", accounts.get(0).getDisplayName());
 		assertTrue(accounts.get(0).isLoggedIn());
+	}
+
+	/** The offer chips, the slot overlay and the session HUD read the same snapshot, by the account's id. */
+	@Test
+	public void theInGameSurfacesShowTheLoggedInAccount() throws Exception
+	{
+		String name = seed(313, 0, HASH);
+		Client c = client();
+		awaitUpgraded(c, name);
+		Surfaces s = new Surfaces(c);
+		s.login(name);
+		now.addAndGet(HOUR);
+		s.event(0, WHIP, GrandExchangeOfferState.BUYING, 0, 5, 1_000);
+		s.event(0, WHIP, GrandExchangeOfferState.BOUGHT, 5, 5, 1_000);
+		s.event(0, 0, GrandExchangeOfferState.EMPTY, 0, 0, 0);
+		now.addAndGet(HOUR);
+		s.event(0, WHIP, GrandExchangeOfferState.SELLING, 0, 3, 1_500);
+		s.event(0, WHIP, GrandExchangeOfferState.SELLING, 2, 3, 1_500);
+		// a partial fill is journaled within the hour, or at logout: as after a relog
+		c.rt.saveSession(HASH, s.tracker.takeState());
+		c.rt.onLogout(HASH);
+		c.rt.read(() -> null).join();
+		settle();
+		s.login(name);
+		LiveSnapshot snap = s.live.current();
+
+		OfferContext setup = OfferContext.builder().itemId(WHIP).itemName("Whip").buy(false).geLimit(70).nowMs(now.get()).slot(3).build();
+		ChipResolver.Settings settings = ChipResolver.Settings.builder().build();
+		assertEquals("held chip", 3, ChipResolver.value(snap, setup, settings, Option.HELD, "+0", true));
+		assertEquals("last buy chip", 1_000, ChipResolver.value(snap, setup, settings, Option.LAST_BUY, "+0", false));
+		assertEquals("last sell chip", 1_500, ChipResolver.value(snap, setup, settings, Option.LAST_SELL, "+0", false));
+		assertEquals("limit chip", 65, ChipResolver.value(snap, setup, settings, Option.REMAINING_LIMIT, "+0", true));
+		assertTrue("break-even chip", ChipResolver.value(snap, setup, settings, Option.BREAK_EVEN, "+0", false) > 1_000);
+
+		SlotView slot = snap.slot(0);
+		assertEquals(WHIP, slot.getItemId());
+		assertEquals(2, slot.getFilledQty());
+		assertNotNull("the slot overlay's profit needs the account's lots and sales", slot.getProfitIfFilled());
+
+		assertEquals(1, HudRenderer.counts(snap, now.get(), HOUR).values().stream().mapToInt(Integer::intValue).sum());
+		assertTrue("the HUD's session profit: " + snap.getSession().getProfit(), snap.getSession().getProfit() > 900);
 	}
 
 	// ------------------------------------------------------------------ after a restart
