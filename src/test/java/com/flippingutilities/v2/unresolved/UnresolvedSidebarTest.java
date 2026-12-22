@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.unresolved;
 
+import com.flippingutilities.v2.ui.unresolved.UnresolvedSidebar;
 import com.flippingutilities.v2.live.SaleResult;
 import com.flippingutilities.v2.model.Confidence;
 import com.flippingutilities.v2.model.Pool;

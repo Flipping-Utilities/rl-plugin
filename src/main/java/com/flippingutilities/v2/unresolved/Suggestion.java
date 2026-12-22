@@ -24,7 +24,7 @@ import lombok.Value;
  *   bulk-answered (a large history has thousands: W3 measured ~1.5 KB each in the full form). It keeps the numbers,
  *   the short guess text and the choice ids with their profit changes; the record is rebuilt from the key, and the
  *   detail texts ({@link #getSaleLine}, {@link #getWhatWeSaw}: they throw), labels, effects and rules are null. The detail page,
- *   a preview or an answer rescans the item for the full form ({@link UnresolvedService#full}).</li>
+ *   a preview or an answer rescans the item for the full form ({@link ScanCoordinator#full}).</li>
  * </ul>
  */
 public final class Suggestion
@@ -251,7 +251,7 @@ public final class Suggestion
 		return out;
 	}
 
-	/** True for the lean form (no texts, no records: {@link UnresolvedService#full} rebuilds the full one). */
+	/** True for the lean form (no texts, no records: {@link ScanCoordinator#full} rebuilds the full one). */
 	public boolean isLean()
 	{
 		return full == null;
@@ -413,7 +413,7 @@ public final class Suggestion
 
 	/**
 	 * Under the name on the detail page: "sold 1 · 1.48B · Mon 14 Dec". Full form only: a lean row has no texts, so asking
-	 * it is a bug (rescan it with {@link UnresolvedService#full} or {@link UnresolvedService#checked} first).
+	 * it is a bug (rescan it with {@link ScanCoordinator#full} or {@link UnresolvedService#checked} first).
 	 */
 	public String getSaleLine()
 	{
@@ -593,7 +593,7 @@ public final class Suggestion
 	}
 
 	/** The guess's profit change (the engine-checked one once checked), or null; no allocation in the lean form. */
-	Long guessDelta()
+	public Long guessDelta()
 	{
 		if (guessChoice == null)
 		{
@@ -609,34 +609,34 @@ public final class Suggestion
 	}
 
 	/** True when this has a choice with that id (no allocation in the lean form). */
-	boolean hasChoice(String id)
+	public boolean hasChoice(String id)
 	{
 		return full == null ? id != null && spec.indexOf(id) >= 0 : choice(id) != null;
 	}
 
 	/** True when there is a guess (its choice exists). */
-	boolean hasGuess()
+	public boolean hasGuess()
 	{
 		return guessChoice != null && hasChoice(guessChoice);
 	}
 
 	/** Number of choices; with {@link #choiceId}, {@link #choiceInput} and {@link #choiceDelta}, reads them without allocating. */
-	int choiceCount()
+	public int choiceCount()
 	{
 		return full == null ? spec.ids.length : full.choices.size();
 	}
 
-	String choiceId(int i)
+	public String choiceId(int i)
 	{
 		return full == null ? spec.ids[i] : full.choices.get(i).getId();
 	}
 
-	Choice.Input choiceInput(int i)
+	public Choice.Input choiceInput(int i)
 	{
 		return full == null ? spec.inputs[i] : full.choices.get(i).getInput();
 	}
 
-	Long choiceDelta(int i)
+	public Long choiceDelta(int i)
 	{
 		return full == null ? (deltas[i] == NONE ? null : deltas[i]) : full.choices.get(i).getProfitDelta();
 	}

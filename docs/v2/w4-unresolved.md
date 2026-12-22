@@ -3,8 +3,9 @@
 W4 finds sales whose profit can't be known yet, plus likely mistakes. For each one it proposes a fix that takes one
 click to accept. It runs over the W2 engine (`LedgerEngine`) and fills the W5 sidebar seams.
 
-Code: `com.flippingutilities.v2.unresolved`. Tests: `UnresolvedServiceTest` and `UnresolvedSidebarTest` (on the real
-engine, in memory). Real-data harness: `RealDataUnresolvedTest` (`./gradlew unresolvedData`, see Measurements).
+Code: `com.flippingutilities.v2.unresolved`, and its sidebar adapter in `v2.ui.unresolved`. Tests:
+`UnresolvedServiceTest` and `UnresolvedSidebarTest` (on the real engine, in memory). Real-data harness:
+`RealDataUnresolvedTest` (`./gradlew unresolvedData`, see Measurements).
 Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
 
 ## Pieces
@@ -17,11 +18,19 @@ Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
 | `Detectors` | The detectors, for one snapshot. `scanItem(account, item)` (phase 1) and `stale(claims)` (phase 2, from snapshot positions only) |
 | `Guesses` | Builds the records an answer writes (decision, movement, dismissal, rule) and finishes them (ids, key, `madeAt`, origin, pinned) |
 | `Suggestion`, `Choice` | A finding: stable `SuggestionRecord`, what we saw, the guess and the other answers, each with its records and rule |
-| `UnresolvedService` | Owns the scan thread, the view, the answers (accept/dismiss/bulk/undo), "Resolved this month" and the chat hook |
-| `UnresolvedSidebar` | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
+| `UnresolvedService` | The facade the plugin and the sidebar use: owns the three executors, wires the pieces below, keeps the public API and value types (`View`, `Applied`, `SureBatch`, `Plan`, ...) and the chat hook (`forSale`) |
+| `ScanCoordinator` | Phase 1 and 2 on the `flipping-unresolved` thread: the full pass with the pass cache (`CacheRun`), incremental passes, rescans after an answer, lean rows' full forms (`full`, `rescanned`), the `Detectors` factory and the per account+item signatures |
+| `GuessVerifier` | Engine checks of sure guesses (`Checked`, cached by check id and fingerprint), the lazy backlog checker, broken-order removal previews (`removalCache`), the preview judgements (`problem`, `losesPairs`, `clean`) |
+| `SuggestionStore` | The published `View` (`publish`, `hide`, the dismissal `Filter`), suggestion lists by scope, the "new" badge |
+| `AnswerService` | One answer: `plan`, `preview`, `ruleEffect`, `accept`, `undo`, `undoResolved`; the all-or-nothing `runAll` (taken back, last first, on a failure) |
+| `BulkAnswers` | Many answers: sure batches (`checkSure`, `sureBatch` ahead of the click, `acceptSure`), `bulk`/`checkBulk`/`bulkAsync`, grouping by engine component, background progress |
+| `ResolvedHistory` | "Resolved this month": answers of the calendar month by key, described in words |
+| `UnresolvedSidebar` (`v2.ui.unresolved`) | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
 
 ### Threading
 
+- Each piece's class comment says which thread owns its fields. `UnresolvedService` creates and shuts down the three
+  executors (`flipping-unresolved`, `-bulk`, `-check`) and hands them to the pieces.
 - Scans run on the `flipping-unresolved` thread (min priority). They read the published `LedgerSnapshot` and load item
   histories through `engine.itemHistory`, so every load is one small task on the ledger thread. They never hold the
   ledger thread for a whole pass.
@@ -181,7 +190,7 @@ backlog has 831 recipe/decant guesses the detectors rate sure. Checking them all
 over 6× slower. Pre-2.0 guesses are listed and answered in bulk, rarely one by one, so they are checked only when
 needed.
 
-- **During the scan**, only live (2.0-era) sure guesses are checked (`UnresolvedService.verify`). Pre-2.0 ones keep the
+- **During the scan**, only live (2.0-era) sure guesses are checked (`GuessVerifier.verify`). Pre-2.0 ones keep the
   detector's output. `publish` applies the cached checks (`withCheck`). A guess without one is shown as **"not checked
   yet"**: confidence likely, `Suggestion.unchecked`, `UnresolvedRow.checking`. It is never sure, so it is in no sure
   count and no sure button, and "Use each guess" never includes it.
