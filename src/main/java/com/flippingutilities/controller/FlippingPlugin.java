@@ -88,6 +88,8 @@ import net.runelite.client.util.Filepath;
 import com.flippingutilities.v2.privacy.OsrsCloudAccess;
 import com.flippingutilities.v2.recipes.RecipeCatalog;
 import com.flippingutilities.v2.recipes.RecipeCatalogService;
+import com.flippingutilities.v2.recipes.RecipeService;
+import com.flippingutilities.v2.settings.ProfileOptions;
 import net.runelite.client.game.ItemStats;
 import okhttp3.*;
 
@@ -291,6 +293,9 @@ public class FlippingPlugin extends Plugin {
     private volatile WikiDataSource currentWikiDataSource = WikiDataSource.REGULAR;
     @Getter
     private RecipeHandler recipeHandler;
+    /** 2.0's recipes: the catalog in use and the custom recipes (saved in the profile options). */
+    @Getter
+    private RecipeService recipeService;
     /** The recipe catalog in use: compiled-in, or a newer one downloaded from GitHub (Flipping-Utilities/osrs-datasets). */
     @Getter
     private RecipeCatalogService recipeCatalogService;
@@ -335,9 +340,10 @@ public class FlippingPlugin extends Plugin {
             recipeCatalogService = null;
             catalog = RecipeCatalog.empty();
         }
-        recipeHandler = new RecipeHandler(catalog);
+        recipeService = new RecipeService(catalog, gson);
+        recipeHandler = new RecipeHandler(recipeService);
         if (recipeCatalogService != null) {
-            recipeCatalogService.addListener(recipeHandler::setCatalog);
+            recipeCatalogService.addListener(recipeService::setCatalog);
         }
         flippingItemHandler = new FlippingItemHandler(this);
 
@@ -1164,14 +1170,9 @@ public class FlippingPlugin extends Plugin {
         int updateSession = session;
 
         if (fileName.equals("accountwide.json")) {
-            current.scheduler().schedule(Safely.safely("reloading accountwide data after a directory update", () -> {
-                DataHandler.AccountWideRead read = data.readAccountWideData(persister);
-                clientThread.invokeLater(() -> {
-                    if (session == updateSession && dataHandler == data && tradePersister == persister) {
-                        Safely.run("reloading accountwide data", () -> data.installAccountWideData(read));
-                    }
-                });
-            }), 1000, TimeUnit.MILLISECONDS);
+            //another client saved the profile options: taken in (this client's own saves change nothing)
+            current.scheduler().schedule(Safely.safely("reloading the profile options after a directory update",
+                data::reloadAccountWideData), 1000, TimeUnit.MILLISECONDS);
             return;
         }
 
@@ -1784,6 +1785,19 @@ public class FlippingPlugin extends Plugin {
         }
         else {
             getClientThread().invokeLater(() -> slotStateDrawer.resetAllSlots());
+        }
+    }
+
+    /** The profile options (accountwide.json) of the loaded history folder, or null before it is loaded. */
+    public ProfileOptions getProfileOptions() {
+        DataHandler data = dataHandler;
+        return data == null ? null : data.profileOptions();
+    }
+
+    /** A history folder's profile options were loaded (startup or a switch): 2.0's recipes read theirs. Client thread. */
+    void onProfileOptionsLoaded(ProfileOptions options) {
+        if (recipeService != null) {
+            recipeService.load(options);
         }
     }
 

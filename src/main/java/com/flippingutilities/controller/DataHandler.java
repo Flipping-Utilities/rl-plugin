@@ -31,6 +31,8 @@ import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.AccountWideData;
 import com.flippingutilities.model.BackupCheckpoints;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.settings.ProfileOptions;
+import com.google.gson.JsonObject;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -45,38 +47,41 @@ import java.util.concurrent.ConcurrentHashMap;
  * ({@code <name>.json}) are frozen at the upgrade: 1.x never writes, renames or deletes one (only 2.0's "write my 2.0
  * trades into the 1.x file" escape hatch does). The copies loaded here still feed the classic panels and the live
  * overlays, and keep changing in memory from the offer pipeline, but they are never saved: what they show can be
- * older than 2.0's history (a stale view is acceptable for the classic UI). Only the accountwide file (settings,
- * recipes) is saved.
+ * older than 2.0's history (a stale view is acceptable for the classic UI).
+ * <p>
+ * <b>accountwide.json belongs to 2.0's {@link ProfileOptions}</b>, which edits it as a JSON tree. The
+ * {@link AccountWideData} here is the classic UI's view of it, decoded from that tree; what the classic UI changes in it
+ * is merged back into the tree ({@link ProfileOptions#absorb}) at each save, and the view is decoded again when 2.0 or
+ * another client changed the file. Nothing here writes a file.
  * <p>
  * Threads: the loaded accounts are changed on the client thread. Every other thread (sidebar readers, sync, the EDT)
  * reads them through an immutable map that is replaced on each change ({@link #accountsForSync}), so iterating it never
- * races an account being added or reloaded. The accountwide save copies the data on the client thread and writes the
- * copy on the plugin's IO thread ({@link #storeDataLater}).
+ * races an account being added or reloaded. {@link ProfileOptions} writes accountwide.json on the plugin's IO thread.
  */
 @Slf4j
 public class DataHandler {
     /** Write markers older than this are stale: the write's directory event came and went. */
     private static final long WRITE_MARKER_MS = 30_000;
-    private static final String ACCOUNT_WIDE_FILE = "accountwide";
 
     FlippingPlugin plugin;
     private volatile AccountWideData accountWideData;
+    /** The owner of accountwide.json (2.0); {@link #accountWideData} is the classic UI's view of it. */
+    private volatile ProfileOptions profileOptions;
+    /** The tree {@link #accountWideData} was decoded from (what the classic UI changed is the difference). Guarded by legacyLock. */
+    private JsonObject legacyBase;
+    private final Object legacyLock = new Object();
+    /** Decodes the classic view again after 2.0 or another client changed the options. */
+    private final Runnable optionsChanged = this::refreshLegacyViewLater;
     private BackupCheckpoints backupCheckpoints;
     /** Copy-on-write: replaced, never changed in place (see {@link #putAccount}). */
     private volatile Map<String, AccountData> accountSpecificData = Collections.emptyMap();
     private final Object accountsLock = new Object();
     private volatile boolean accountWideDataChanged = false;
     /**
-     * Files this client just wrote (name → until when): the directory watcher doesn't reload its own writes (the
-     * accountwide file; account files are never written here).
+     * Files this client just wrote (name → until when): the directory watcher doesn't reload its own writes. Nothing
+     * here writes a file any more (account files are frozen, accountwide.json is {@link ProfileOptions}'s).
      */
     private final Map<String, Long> ownWrites = new ConcurrentHashMap<>();
-    /** Serializes the accountwide writes. Held while writing. */
-    private final Object saveLock = new Object();
-    /** Guards {@link #pendingWrites}. Never held while writing or serializing. */
-    private final Object stateLock = new Object();
-    /** Copies taken on the client thread that the IO thread hasn't written yet. Guarded by stateLock. */
-    private final Map<FileKey, Object> pendingWrites = new HashMap<>();
     /** Set while another history folder is being read: nothing of the folder being left is saved meanwhile. */
     private volatile boolean savesHeld;
 
@@ -91,6 +96,11 @@ public class DataHandler {
     public AccountWideData getAccountWideData() {
         accountWideDataChanged = true;
         return accountWideData;
+    }
+
+    /** The profile options (accountwide.json) of the loaded folder, or null before the first load. */
+    public ProfileOptions profileOptions() {
+        return profileOptions;
     }
 
     public void addAccount(String displayName) {
@@ -194,108 +204,59 @@ public class DataHandler {
     // ------------------------------------------------------------------ saving
 
     /**
-     * The regular save (client thread): the accountwide data, when it changed, is copied now and written on the
-     * plugin's IO thread. A failed write marks it changed again, so the next save retries it. Without the IO thread
-     * (stopped, or in tests) it saves at once instead. Account files are never written.
+     * The regular save (client thread): what the classic UI changed in the account-wide data is merged into the profile
+     * options, which write the file on the plugin's IO thread. Account files are never written.
      */
     public void storeDataLater() {
-        PluginIo io = plugin.io();
-        if (io == null || io.isClosed()) {
-            storeData();
-            return;
-        }
         if (savesHeld) {
             log.debug("not saving: another history folder is being loaded");
             return;
         }
-        TradePersister persister = plugin.tradePersister;
-        if (accountWideDataChanged) {
-            accountWideDataChanged = false;
-            FileKey key = new FileKey(persister, ACCOUNT_WIDE_FILE, true);
-            try {
-                AccountWideData copy = persister.copyViaJson(accountWideData, AccountWideData.class);
-                synchronized (stateLock) {
-                    pendingWrites.put(key, copy);
-                }
-                io.submit("saving the accountwide data", () -> writePending(key));
-            }
-            catch (RuntimeException e) {
-                log.warn("couldn't copy the accountwide data for saving; trying again at the next save", e);
-                accountWideDataChanged = true;
-            }
-        }
+        absorbLegacy();
     }
 
-    /**
-     * Saves the accountwide data now, on the calling thread (shutdown, an explicit save). A copy queued by
-     * {@link #storeDataLater} and not written yet is written first.
-     */
+    /** Saves the account-wide data now, on the calling thread (shutdown, an explicit save). */
     public void storeData() {
         log.debug("storing data");
         if (savesHeld) {
             log.debug("not saving: another history folder is being loaded");
             return;
         }
-        synchronized (saveLock) {
-            Map<FileKey, Object> queued;
-            synchronized (stateLock) {
-                queued = new LinkedHashMap<>(pendingWrites);
-                pendingWrites.clear();
+        absorbLegacy();
+        ProfileOptions options = profileOptions;
+        if (options != null) {
+            try {
+                options.save();
             }
-            queued.forEach(this::write);
+            catch (IOException | RuntimeException e) {
+                log.warn("couldn't save the profile options; trying again at the next save", e);
+            }
         }
+    }
 
-        if (accountWideDataChanged) {
-            log.debug("accountwide data changed, saving it.");
+    /** Merges what the classic UI changed in its view since it was decoded into the profile options (any thread). */
+    private void absorbLegacy() {
+        ProfileOptions options = profileOptions;
+        if (options == null) {
+            return;
+        }
+        synchronized (legacyLock) {
+            AccountWideData data = accountWideData;
+            if (data == null || !accountWideDataChanged) {
+                return;
+            }
             accountWideDataChanged = false;
-            synchronized (saveLock) {
-                try {
-                    write(new FileKey(plugin.tradePersister, ACCOUNT_WIDE_FILE, true), accountWideData);
-                }
-                catch (RuntimeException e) {
-                    log.warn("couldn't save the accountwide data; trying again at the next save", e);
-                    accountWideDataChanged = true;
-                }
+            try {
+                JsonObject now = plugin.gson.toJsonTree(data, AccountWideData.class).getAsJsonObject();
+                options.absorb(now, legacyBase == null ? new JsonObject() : legacyBase);
+                legacyBase = now;
             }
-        }
-    }
-
-    /** IO thread: writes a copy queued by {@link #storeDataLater}, unless a synchronous save did. */
-    private void writePending(FileKey key) {
-        synchronized (saveLock) {
-            Object copy;
-            synchronized (stateLock) {
-                copy = pendingWrites.remove(key);
-            }
-            if (copy != null) {
-                write(key, copy);
-            }
-        }
-    }
-
-    /** Under saveLock. A failure is logged and marks the data changed again (if it is still this folder's). */
-    private void write(FileKey key, Object data) {
-        if (!key.accountWide) {
-            throw new IllegalStateException("1.x never writes an account file (" + key.name + ".json)");
-        }
-        boolean current = key.persister == plugin.tradePersister;
-        if (current) {
-            markOwnWrite(key.name);
-        }
-        try {
-            key.persister.writeToFile(key.name, data);
-        }
-        catch (IOException | RuntimeException e) {
-            log.warn("couldn't save {}.json; it is saved again at the next save", key.name, e);
-            if (current) {
-                ownWrites.remove(key.name);
+            catch (RuntimeException e) {
+                // the client thread changed a list while it was serialized: next save
+                log.warn("couldn't read the account-wide data for saving; trying again at the next save", e);
                 accountWideDataChanged = true;
             }
         }
-    }
-
-    private void markOwnWrite(String fileName) {
-        ownWrites.put(fileName, System.currentTimeMillis() + WRITE_MARKER_MS);
     }
 
     // ------------------------------------------------------------------ loading
@@ -330,13 +291,20 @@ public class DataHandler {
         }
     }
 
-    /** The accountwide file as read, and whether defaults had to be filled in (then it is saved again). */
+    /**
+     * The profile options of a folder as read, the classic view decoded from them, the tree it was decoded from, and
+     * whether the classic defaults had to be filled in (then they are merged into the options).
+     */
     static final class AccountWideRead {
+        final ProfileOptions options;
         final AccountWideData data;
+        final JsonObject base;
         final boolean defaultsSet;
 
-        AccountWideRead(AccountWideData data, boolean defaultsSet) {
+        AccountWideRead(ProfileOptions options, AccountWideData data, JsonObject base, boolean defaultsSet) {
+            this.options = options;
             this.data = data;
+            this.base = base;
             this.defaultsSet = defaultsSet;
         }
     }
@@ -412,28 +380,85 @@ public class DataHandler {
         }
     }
 
-    /** Any thread: the accountwide file as on disk, for {@link #installAccountWideData}. */
+    /** Any thread but the EDT and client thread: the folder's profile options, for {@link #installAccountWideData}. */
     AccountWideRead readAccountWideData(TradePersister persister) {
+        ProfileOptions options = ProfileOptions.load(persister.getDirectory(), plugin.gson, this::saveOnIo);
+        return legacyView(options);
+    }
+
+    /** The classic UI's view decoded from the options as they are now. */
+    private AccountWideRead legacyView(ProfileOptions options) {
+        AccountWideData data;
         try {
-            log.debug("Fetching accountwide data");
-            AccountWideData accountWideData = persister.loadAccountWideData();
-            boolean didActuallySetDefaults = accountWideData.setDefaults();
-            return new AccountWideRead(accountWideData, didActuallySetDefaults);
+            data = plugin.gson.fromJson(options.tree(), AccountWideData.class);
         }
-        catch (Exception e) {
-            log.warn("couldn't load accountwide data, setting defaults", e);
-            AccountWideData accountWideData = new AccountWideData();
-            accountWideData.setDefaults();
-            return new AccountWideRead(accountWideData, true);
+        catch (RuntimeException e) {
+            log.warn("the classic view of the account-wide data doesn't decode; using defaults", e);
+            data = null;
         }
+        if (data == null) {
+            data = new AccountWideData();
+        }
+        JsonObject base = plugin.gson.toJsonTree(data, AccountWideData.class).getAsJsonObject();
+        boolean defaultsSet = data.setDefaults();
+        return new AccountWideRead(options, data, base, defaultsSet);
+    }
+
+    /** Where the profile options write: the plugin's IO thread (refused when it is closed: they save inline then). */
+    private void saveOnIo(Runnable save) {
+        PluginIo io = plugin.io();
+        if (io == null || io.isClosed()) {
+            throw new java.util.concurrent.RejectedExecutionException("the plugin's IO thread is closed");
+        }
+        io.scheduler().execute(save);
     }
 
     /** Client thread: puts what {@link #readAccountWideData} returned in place. */
     void installAccountWideData(AccountWideRead read) {
-        accountWideData = read.data;
-        accountWideDataChanged = read.defaultsSet;
-        if (plugin.getRecipeHandler().loadCustomRecipes(accountWideData)) {
-            accountWideDataChanged = true;
+        ProfileOptions old = profileOptions;
+        if (old != null && old != read.options) {
+            old.removeListener(optionsChanged);
+        }
+        synchronized (legacyLock) {
+            accountWideData = read.data;
+            legacyBase = read.base;
+            accountWideDataChanged = read.defaultsSet;
+        }
+        profileOptions = read.options;
+        if (old != read.options) {
+            read.options.addListener(optionsChanged);
+        }
+        plugin.onProfileOptionsLoaded(read.options);
+        absorbLegacy();
+    }
+
+    /**
+     * 2.0 or another client changed the profile options: the classic view is decoded again on the client thread (after
+     * what the classic UI changed meanwhile is merged in).
+     */
+    private void refreshLegacyViewLater() {
+        if (plugin.getClientThread() == null) {
+            return;
+        }
+        plugin.getClientThread().invokeLater(() -> {
+            ProfileOptions options = profileOptions;
+            if (options == null) {
+                return;
+            }
+            absorbLegacy();
+            AccountWideRead read = legacyView(options);
+            synchronized (legacyLock) {
+                accountWideData = read.data;
+                legacyBase = read.base;
+            }
+        });
+    }
+
+    /** Takes in another client's save of accountwide.json (IO thread; nothing happens for this client's own saves). */
+    public void reloadAccountWideData() {
+        ProfileOptions options = profileOptions;
+        if (options != null) {
+            options.reloadIfChanged();
         }
     }
 
@@ -481,11 +506,6 @@ public class DataHandler {
             log.warn("error propagated from tradePersister.loadAllAccounts() when fetching all account data, returning empty hashmap", e);
             return new HashMap<>();
         }
-    }
-
-    // Used by other components to set accountWideData on DataHandler
-    public void loadAccountWideData() {
-        installAccountWideData(readAccountWideData(plugin.tradePersister));
     }
 
     // Used by other components to set account data on DataHandler
@@ -556,34 +576,6 @@ public class DataHandler {
     private void publishAccounts(Map<String, AccountData> accounts) {
         synchronized (accountsLock) {
             accountSpecificData = Collections.unmodifiableMap(new HashMap<>(accounts));
-        }
-    }
-
-    /** One file a save writes. The folder (its persister) is part of it: after a history switch the IO thread may still
-     * write the folder that was left. */
-    private static final class FileKey {
-        final TradePersister persister;
-        final String name;
-        final boolean accountWide;
-
-        FileKey(TradePersister persister, String name, boolean accountWide) {
-            this.persister = persister;
-            this.name = name;
-            this.accountWide = accountWide;
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            if (!(o instanceof FileKey)) {
-                return false;
-            }
-            FileKey other = (FileKey) o;
-            return persister == other.persister && accountWide == other.accountWide && name.equals(other.name);
-        }
-
-        @Override
-        public int hashCode() {
-            return (System.identityHashCode(persister) * 31 + name.hashCode()) * 2 + (accountWide ? 1 : 0);
         }
     }
 }

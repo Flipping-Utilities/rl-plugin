@@ -2,6 +2,10 @@ package com.flippingutilities.v2.recipes;
 
 import com.flippingutilities.utilities.Recipe;
 import com.flippingutilities.utilities.RecipeItem;
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
+import com.google.gson.reflect.TypeToken;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -149,6 +153,37 @@ public final class V1Recipes
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * {@link #migrate} over the v1 list as stored in {@code accountwide.json} ({@code localRecipes}; null or a list that
+	 * doesn't parse counts as empty). For {@link RecipeService}, which never handles the 1.x types itself.
+	 */
+	public static List<CatalogRecipe> migrate(JsonElement v1, List<CatalogRecipe> v2, Gson gson)
+	{
+		List<Recipe> list = null;
+		if (v1 != null && !v1.isJsonNull())
+		{
+			try
+			{
+				list = gson.fromJson(v1, new TypeToken<List<Recipe>>()
+				{
+				}.getType());
+			}
+			catch (JsonParseException | IllegalStateException e)
+			{
+				list = null;
+			}
+		}
+		return migrate(list, v2);
+	}
+
+	/** {@link #v1Mirror} as the JSON 1.x reads from {@code accountwide.json}'s {@code localRecipes}. */
+	public static JsonElement v1MirrorJson(List<CatalogRecipe> v2, Gson gson)
+	{
+		return gson.toJsonTree(v1Mirror(v2), new TypeToken<List<Recipe>>()
+		{
+		}.getType());
 	}
 
 	public static String newCustomId()

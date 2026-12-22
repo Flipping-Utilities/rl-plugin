@@ -1,0 +1,151 @@
+package com.flippingutilities.v2.recipes;
+
+import com.flippingutilities.model.AccountWideData;
+import com.flippingutilities.utilities.Recipe;
+import com.flippingutilities.utilities.RecipeItem;
+import com.flippingutilities.v2.settings.ProfileOptions;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+import net.runelite.client.util.Filepath;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+
+import static org.junit.Assert.*;
+
+/** Custom recipes saved in the profile options, in the v2 list and the 1.x mirror. */
+public class RecipeServiceTest
+{
+	private static final Gson GSON = new Gson();
+	private Path dir;
+	private Filepath root;
+
+	@Before
+	public void setUp() throws Exception
+	{
+		dir = Files.createTempDirectory("recipes-");
+		root = Filepath.Unchecked.getRooted(dir);
+	}
+
+	@After
+	public void tearDown() throws Exception
+	{
+		try (Stream<Path> files = Files.walk(dir))
+		{
+			files.sorted((a, b) -> b.getNameCount() - a.getNameCount()).forEach(p -> p.toFile().delete());
+		}
+	}
+
+	private String file() throws Exception
+	{
+		return new String(Files.readAllBytes(dir.resolve("accountwide.json")), StandardCharsets.UTF_8);
+	}
+
+	private static CatalogRecipe flexible(String id, String name)
+	{
+		return new CatalogRecipe(id, name, "custom",
+			Arrays.asList(RecipeComponent.of(7936, 1), RecipeComponent.of(566, 1)),
+			Arrays.asList(RecipeComponent.of(30843, Qty.parse("1.5")), RecipeComponent.byproduct(995, Qty.of(1, 3))), true, null, null);
+	}
+
+	private RecipeService load()
+	{
+		RecipeService s = new RecipeService(RecipeCatalogTest.CATALOG, GSON);
+		s.load(ProfileOptions.load(root, GSON, null));
+		return s;
+	}
+
+	@Test
+	public void recipesA1xInstallSavedAreTakenInAndBothListsWritten() throws Exception
+	{
+		// a 1.x install's file: localRecipes only, in its format
+		AccountWideData v1 = new AccountWideData();
+		v1.getLocalRecipes().add(new Recipe(Collections.singletonList(new RecipeItem(1, 1)),
+			Collections.singletonList(new RecipeItem(2, 3)), "Old"));
+		Files.write(dir.resolve("accountwide.json"), GSON.toJson(v1).replace("{", "{\"jwt\":\"keep\",").getBytes(StandardCharsets.UTF_8));
+
+		RecipeService s = load();
+		assertEquals(1, s.customRecipes().size());
+		assertEquals("Old", s.customRecipes().get(0).getName());
+		assertTrue(s.customRecipes().get(0).isCustom());
+
+		assertTrue(s.save(flexible(V1Recipes.newCustomId(), "Runes")));
+		String json = file();
+		assertTrue("the rest of the file stays", json.contains("\"jwt\":\"keep\""));
+		assertTrue(json, json.contains("\"q\":1.5"));
+		assertTrue(json, json.contains("\"q\":\"1/3\""));
+		assertFalse("v1 views never serialize their source", json.contains("\"source\""));
+
+		// 1.x reads its list from the same file: both recipes, as whole numbers
+		AccountWideData as1x = GSON.fromJson(json, AccountWideData.class);
+		assertEquals(2, as1x.getLocalRecipes().size());
+		assertEquals(2, as1x.getCustomRecipes().size());
+
+		RecipeService back = load();
+		assertEquals(s.customRecipes(), back.customRecipes());
+	}
+
+	@Test
+	public void aFileWithNothingToTakeInIsNotRewritten() throws Exception
+	{
+		load().save(flexible("c:aaaaaaaaaa", "A"));
+		String before = file();
+		long modified = Files.getLastModifiedTime(dir.resolve("accountwide.json")).toMillis();
+		Thread.sleep(20);
+		RecipeService again = load();
+		assertEquals(1, again.customRecipes().size());
+		assertEquals(before, file());
+		assertEquals(modified, Files.getLastModifiedTime(dir.resolve("accountwide.json")).toMillis());
+	}
+
+	@Test
+	public void editKeepsTheIdRemoveAndInvalidRecipes() throws Exception
+	{
+		RecipeService s = load();
+		AtomicInteger fired = new AtomicInteger();
+		s.addListener(fired::incrementAndGet);
+		assertTrue(s.save(flexible("c:aaaaaaaaaa", "A")));
+		assertTrue(s.save(flexible("c:aaaaaaaaaa", "A2")));
+		assertEquals(1, s.customRecipes().size());
+		assertEquals("A2", s.custom("c:aaaaaaaaaa").get().getName());
+
+		CatalogRecipe noInputs = new CatalogRecipe("c:bbbbbbbbbb", "Bad", "custom", Collections.emptyList(),
+			Collections.singletonList(RecipeComponent.of(2, 1)), false, null, null);
+		assertFalse("invalid", s.save(noInputs));
+		assertFalse("not a custom recipe", s.save(RecipeCatalogTest.CATALOG.getRecipes().get(0)));
+
+		assertTrue(s.remove("c:aaaaaaaaaa"));
+		assertFalse(s.remove("c:aaaaaaaaaa"));
+		assertTrue(s.customRecipes().isEmpty());
+		assertEquals(3, fired.get());
+		JsonObject f = new JsonParser().parse(file()).getAsJsonObject();
+		assertEquals(0, f.getAsJsonArray(RecipeService.CUSTOM).size());
+		assertEquals(0, f.getAsJsonArray(RecipeService.LOCAL).size());
+	}
+
+	@Test
+	public void anotherClientsRecipesAreSeen() throws Exception
+	{
+		RecipeService a = load();
+		RecipeService b = load();
+		b.save(flexible("c:cccccccccc", "From B"));
+		ProfileOptions options = (ProfileOptions) getOptions(a);
+		assertTrue(options.reloadIfChanged());
+		assertEquals("From B", a.customRecipes().get(0).getName());
+	}
+
+	private static Object getOptions(RecipeService s) throws Exception
+	{
+		java.lang.reflect.Field f = RecipeService.class.getDeclaredField("options");
+		f.setAccessible(true);
+		return f.get(s);
+	}
+}

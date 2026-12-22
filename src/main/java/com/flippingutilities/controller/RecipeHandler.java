@@ -26,6 +26,7 @@ import com.flippingutilities.utilities.SORT;
 import com.flippingutilities.utilities.TimeRange;
 import com.flippingutilities.v2.recipes.CatalogRecipe;
 import com.flippingutilities.v2.recipes.RecipeCatalog;
+import com.flippingutilities.v2.recipes.RecipeService;
 import com.flippingutilities.v2.recipes.RecipeConsumption;
 import com.flippingutilities.v2.recipes.V1Recipes;
 
@@ -33,28 +34,51 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.gameval.ItemID;
 
 /**
- * Recipes for the recipe flip screens: the v2 recipe catalog (compiled-in, or a newer one from GitHub, see
- * {@link com.flippingutilities.v2.recipes.RecipeCatalogService}) plus the user's custom recipes, all exposed as v1
- * {@link Recipe} views (integer quantities) whose {@link Recipe#getSource()} is the v2 recipe.
+ * Recipes for the 1.x recipe flip screens: the v2 recipe catalog and the user's custom recipes, both owned by 2.0's
+ * {@link RecipeService}, exposed as v1 {@link Recipe} views (integer quantities) whose {@link Recipe#getSource()} is the
+ * v2 recipe. Only the recipe-flip parts are 1.x's (deleted with 1.x).
  */
 @Slf4j
 public class RecipeHandler {
 
-    private volatile RecipeCatalog catalog;
+    private final RecipeService service;
+    /** The catalog the views below were built from. */
+    private RecipeCatalog catalog;
     /** v1 views of the catalog recipes, decants first. */
     private volatile List<Recipe> catalogRecipes = new ArrayList<>();
-    /** The user's custom recipes (v2), the source of truth for {@link #getLocalRecipes()}. */
+    /** The custom recipes the views below were built from (the service's list). */
     private List<CatalogRecipe> customRecipes = new ArrayList<>();
     private List<Recipe> localRecipes = new ArrayList<>();
     private volatile Map<Integer, List<Recipe>> idToRecipes = new HashMap<>();
     private volatile Map<String, Recipe> keyToRecipe = new HashMap<>();
 
+    /** A handler over its own service, without a profile to save to (tests). */
     public RecipeHandler(RecipeCatalog catalog) {
-        setCatalog(catalog);
+        this(new RecipeService(catalog, null));
+    }
+
+    public RecipeHandler(RecipeService service) {
+        this.service = service;
+        refresh();
+        service.addListener(this::refresh);
+    }
+
+    /** Rebuilds the views when the service's catalog or custom recipes changed. */
+    private synchronized void refresh() {
+        if (service.catalog() != catalog) {
+            buildCatalogViews(service.catalog());
+        }
+        if (!service.customRecipes().equals(customRecipes)) {
+            buildCustomViews(service.customRecipes());
+        }
     }
 
     /** Swaps the catalog (a newer remote one, or back to the compiled-in one). */
-    public synchronized void setCatalog(RecipeCatalog catalog) {
+    public void setCatalog(RecipeCatalog catalog) {
+        service.setCatalog(catalog);
+    }
+
+    private void buildCatalogViews(RecipeCatalog catalog) {
         this.catalog = catalog;
         List<Recipe> views = new ArrayList<>();
         for (CatalogRecipe r : catalog.getRecipes()) {
@@ -70,7 +94,7 @@ public class RecipeHandler {
     }
 
     public RecipeCatalog getCatalog() {
-        return catalog;
+        return service.catalog();
     }
 
     public Optional<RecipeFlipGroup> findRecipeFlipGroup(List<RecipeFlipGroup> recipeFlipGroups, Recipe recipe) {
@@ -215,7 +239,7 @@ public class RecipeHandler {
         if (r != null) {
             return Optional.of(r);
         }
-        Optional<CatalogRecipe> fixed = catalog.byLegacyKey(key);
+        Optional<CatalogRecipe> fixed = service.catalog().byLegacyKey(key);
         if (fixed.isPresent()) {
             Recipe old = createRecipeFromKey(key);
             if (old != null) {
@@ -504,7 +528,7 @@ public class RecipeHandler {
     public boolean loadCustomRecipes(AccountWideData data) {
         List<CatalogRecipe> before = data.getCustomRecipes() == null ? new ArrayList<>() : data.getCustomRecipes();
         List<CatalogRecipe> merged = V1Recipes.migrate(data.getLocalRecipes(), before);
-        setCustomRecipes(merged);
+        service.replaceInMemory(merged);
         boolean changed = !merged.equals(before);
         if (changed) {
             log.info("migrated {} custom recipes to the v2 recipe model", merged.size() - before.size());
@@ -514,17 +538,18 @@ public class RecipeHandler {
     }
 
     /** Writes the custom recipes (v2) and their v1 mirror, so a 1.x install still sees them. */
-    public synchronized void storeCustomRecipes(AccountWideData data) {
-        data.setCustomRecipes(new ArrayList<>(customRecipes));
-        data.setLocalRecipes(V1Recipes.v1Mirror(customRecipes));
+    public void storeCustomRecipes(AccountWideData data) {
+        List<CatalogRecipe> list = service.customRecipes();
+        data.setCustomRecipes(new ArrayList<>(list));
+        data.setLocalRecipes(V1Recipes.v1Mirror(list));
     }
 
-    public synchronized List<CatalogRecipe> getCustomRecipes() {
-        return new ArrayList<>(customRecipes);
+    public List<CatalogRecipe> getCustomRecipes() {
+        return new ArrayList<>(service.customRecipes());
     }
 
-    public synchronized void setCustomRecipes(List<CatalogRecipe> recipes) {
-        this.customRecipes = recipes != null ? new ArrayList<>(recipes) : new ArrayList<>();
+    private void buildCustomViews(List<CatalogRecipe> recipes) {
+        this.customRecipes = recipes;
         List<Recipe> views = new ArrayList<>();
         for (CatalogRecipe r : customRecipes) {
             Recipe v = V1Recipes.toV1(r);
@@ -536,33 +561,16 @@ public class RecipeHandler {
         refreshRecipeMappings();
     }
 
-    /** Adds a custom recipe, or replaces the one with the same id (an edit keeps the id). */
-    public synchronized void addCustomRecipe(CatalogRecipe recipe) {
+    /** Adds a custom recipe, or replaces the one with the same id (an edit keeps the id). Saved by the service. */
+    public void addCustomRecipe(CatalogRecipe recipe) {
         if (recipe == null || !recipe.problems().isEmpty()) {
             return;
         }
-        List<CatalogRecipe> l = new ArrayList<>(customRecipes);
-        int at = -1;
-        for (int i = 0; i < l.size(); i++) {
-            if (l.get(i).getId().equals(recipe.getId())) {
-                at = i;
-            }
-        }
-        if (at >= 0) {
-            l.set(at, recipe);
-        } else {
-            l.add(recipe);
-        }
-        setCustomRecipes(l);
+        service.save(recipe);
     }
 
-    public synchronized boolean removeCustomRecipe(String id) {
-        List<CatalogRecipe> l = new ArrayList<>(customRecipes);
-        boolean removed = l.removeIf(r -> r.getId().equals(id));
-        if (removed) {
-            setCustomRecipes(l);
-        }
-        return removed;
+    public boolean removeCustomRecipe(String id) {
+        return service.remove(id);
     }
 
     /** v1 views of the custom recipes (each with its v2 {@link Recipe#getSource()}). */

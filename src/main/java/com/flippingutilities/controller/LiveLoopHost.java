@@ -1,13 +1,14 @@
 package com.flippingutilities.controller;
 
 import com.flippingutilities.model.AccountData;
-import com.flippingutilities.model.AccountWideData;
 import com.flippingutilities.model.Option;
 import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.ui.offereditor.OfferEditorContainerPanel;
 import com.flippingutilities.ui.widgets.SlotStateDrawer;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.v2.ingame.LiveLoop;
+import com.flippingutilities.v2.settings.LiveOptions;
+import com.flippingutilities.v2.settings.ProfileOptions;
 
 import javax.swing.SwingUtilities;
 import java.util.Collections;
@@ -51,9 +52,14 @@ class LiveLoopHost implements LiveLoop.Host
 	@Override
 	public List<Option> options()
 	{
-		DataHandler data = plugin.getDataHandler();
-		AccountWideData wide = data == null ? null : data.viewAccountWideData();
-		return wide == null ? Collections.emptyList() : wide.getOptions();
+		return liveOptions().options();
+	}
+
+	/** The profile options (2.0's owner of accountwide.json), or none before they are loaded. */
+	private LiveOptions liveOptions()
+	{
+		ProfileOptions p = plugin.getProfileOptions();
+		return p == null ? LiveOptions.NONE : p;
 	}
 
 	@Override
@@ -106,14 +112,6 @@ class LiveLoopHost implements LiveLoop.Host
 	@Override
 	public String takeInstaMigrationNotice()
 	{
-		DataHandler data = plugin.getDataHandler();
-		AccountWideData wide = data == null ? null : data.viewAccountWideData();
-		if (wide == null || !wide.isPendingInstaMigrationNotice())
-		{
-			return null;
-		}
-		wide.setPendingInstaMigrationNotice(false);
-		data.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
-		return wide.getInstaMigrationNotice();
+		return liveOptions().takeInstaMigrationNotice();
 	}
 }

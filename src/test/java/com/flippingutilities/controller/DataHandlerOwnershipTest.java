@@ -31,6 +31,7 @@ public class DataHandlerOwnershipTest
 	{
 		dir = Files.createTempDirectory("w3-owned-");
 		FlippingPlugin plugin = new FlippingPlugin();
+		plugin.gson = RuneLiteAPI.GSON;
 		plugin.tradePersister = new TradePersister(RuneLiteAPI.GSON, Filepath.Unchecked.getRooted(dir));
 		data = new DataHandler(plugin);
 		Map<String, AccountData> accounts = new HashMap<>();
@@ -38,7 +39,8 @@ public class DataHandlerOwnershipTest
 		main.getTrades().add(new FlippingItem(4151, "Abyssal whip", 70, "Main"));
 		accounts.put("Main", main);
 		set(data, "accountSpecificData", accounts);
-		set(data, "accountWideData", new com.flippingutilities.model.AccountWideData());
+		// the profile options own accountwide.json; no IO thread here, so they save inline
+		data.installAccountWideData(data.readAccountWideData(plugin.tradePersister));
 	}
 
 	private byte[] file(String name) throws Exception
@@ -63,7 +65,7 @@ public class DataHandlerOwnershipTest
 		data.markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
 		data.storeData();
 		assertTrue(file("accountwide").length > 0);
-		assertTrue("its own write isn't reloaded", data.wasWrittenByThisClient("accountwide"));
+		assertFalse("its own save isn't taken in again", data.profileOptions().reloadIfChanged());
 	}
 
 	@Test

@@ -66,8 +66,7 @@ final class V2Integration
 	/** Recipes for the engine (catalog in use + the user's own), decisions tagged with recipe id and catalog version. */
 	CatalogRecipes recipes()
 	{
-		return new CatalogRecipes(() -> plugin.getRecipeHandler().getCatalog(), id ->
-			plugin.getRecipeHandler().getCustomRecipes().stream().filter(r -> id.equals(r.getId())).findFirst());
+		return new CatalogRecipes(() -> plugin.getRecipeService().catalog(), id -> plugin.getRecipeService().custom(id));
 	}
 
 	/** Called with the new runtime (or null) whenever it starts or stops. */
@@ -352,7 +351,7 @@ final class V2Integration
 		@Override
 		public com.flippingutilities.v2.recipes.RecipeCatalog recipeCatalog()
 		{
-			return plugin.getRecipeHandler() == null ? null : plugin.getRecipeHandler().getCatalog();
+			return plugin.getRecipeService() == null ? null : plugin.getRecipeService().catalog();
 		}
 
 		@Override
