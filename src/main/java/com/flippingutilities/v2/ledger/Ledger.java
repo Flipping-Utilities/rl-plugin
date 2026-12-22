@@ -82,12 +82,12 @@ public final class Ledger
 	// ------------------------------------------------------------------ state
 
 	private final Map<String, TradeRecord> trades = new HashMap<>();
-	private final Map<String, Src> srcs = new HashMap<>();
+	final Map<String, Src> srcs = new HashMap<>();
 	/** One instance per account id: every source keeps its account, ~25k open lots on a large history (perf follow-up). */
 	private final Map<String, String> accountIds = new HashMap<>();
-	private final Map<String, Book> books = new HashMap<>();
+	final Map<String, Book> books = new HashMap<>();
 	/** Active transactions by id. */
-	private final Map<String, Tx> active = new LinkedHashMap<>();
+	final Map<String, Tx> active = new LinkedHashMap<>();
 	private final Map<String, AccountRecord> accounts = new LinkedHashMap<>();
 	private final Map<String, GroupRecord> groups = new LinkedHashMap<>();
 	private final Map<String, String> scopeOfAccount = new HashMap<>();
@@ -597,12 +597,9 @@ public final class Ledger
 		{
 			return false;
 		}
-		for (Tx t : b.txs)
+		if (b.anyTxIn(from, to))
 		{
-			if (t.eventKey.compareTo(from) >= 0 && t.eventKey.compareTo(to) < 0)
-			{
-				return false;
-			}
+			return false;
 		}
 		for (Book.PoolEvent e : b.poolEvents)
 		{
@@ -622,6 +619,51 @@ public final class Ledger
 		return true;
 	}
 
+	/** A book as {@link Snapshot#save} found it. */
+	private static final class BookState
+	{
+		final List<Src> srcs;
+		final List<Tx> txs;
+		final List<Book.PoolEvent> poolEvents;
+		final OKey lastOutflow;
+		final OKey consumedTo;
+		final OKey floor;
+		final OKey lateFrom;
+		final List<String> lateAnchors;
+
+		BookState(Book b)
+		{
+			srcs = new ArrayList<>(b.srcs);
+			txs = new ArrayList<>(b.txs);
+			poolEvents = new ArrayList<>(b.poolEvents);
+			lastOutflow = b.lastOutflow;
+			consumedTo = b.consumedTo;
+			floor = b.floor;
+			lateFrom = b.lateFrom;
+			lateAnchors = new ArrayList<>(b.lateAnchors);
+		}
+	}
+
+	/** A source's units (copies) and links as {@link Snapshot#save} found them. */
+	private static final class SrcState
+	{
+		final Seg[] segs;
+		/** Whether each of {@link #segs} was in the lot index. */
+		final boolean[] indexed;
+		final Pool basePool;
+		final Book book;
+		final Tx producer;
+
+		SrcState(Seg[] segs, boolean[] indexed, Pool basePool, Book book, Tx producer)
+		{
+			this.segs = segs;
+			this.indexed = indexed;
+			this.basePool = basePool;
+			this.book = book;
+			this.producer = producer;
+		}
+	}
+
 	/**
 	 * What a run's recalculation changes, saved so the ledger can be put back exactly when the run can't stand for one
 	 * by one (a second recalculation would not always re-derive the state before the run). The source and book maps are
@@ -633,8 +675,8 @@ public final class Ledger
 		final Map<String, Src> srcs = new HashMap<>(Ledger.this.srcs);
 		final Map<String, Book> books = new HashMap<>(Ledger.this.books);
 		final Map<String, Long> merch = new HashMap<>(merchProgress);
-		final Map<Book, Object[]> bookState = new IdentityHashMap<>();
-		final Map<Src, Object[]> srcState = new IdentityHashMap<>();
+		final Map<Book, BookState> bookState = new IdentityHashMap<>();
+		final Map<Src, SrcState> srcState = new IdentityHashMap<>();
 
 		void save(Collection<Book> bs)
 		{
@@ -644,8 +686,7 @@ public final class Ledger
 				{
 					continue;
 				}
-				bookState.put(b, new Object[]{new ArrayList<>(b.srcs), new ArrayList<>(b.txs), new ArrayList<>(b.poolEvents),
-					b.lastOutflow, b.consumedTo, b.floor, b.lateFrom, new ArrayList<>(b.lateAnchors)});
+				bookState.put(b, new BookState(b));
 				for (Src s : b.srcs)
 				{
 					save(s);
@@ -669,10 +710,9 @@ public final class Ledger
 				copy[i].reservedBy = g.reservedBy;
 				indexed[i] = g.indexed;
 			}
-			srcState.put(s, new Object[]{copy, indexed, s.basePool, s.book, s.producer});
+			srcState.put(s, new SrcState(copy, indexed, s.basePool, s.book, s.producer));
 		}
 
-		@SuppressWarnings("unchecked")
 		void restore()
 		{
 			reservations.clear();
@@ -695,12 +735,12 @@ public final class Ledger
 			Ledger.this.books.putAll(books);
 			merchProgress.clear();
 			merchProgress.putAll(merch);
-			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
+			for (Map.Entry<Src, SrcState> e : srcState.entrySet())
 			{
 				Src s = e.getKey();
-				Object[] st = e.getValue();
+				SrcState st = e.getValue();
 				s.segs.clear();
-				for (Seg g : (Seg[]) st[0])
+				for (Seg g : st.segs)
 				{
 					// fresh copies: the saved ones stay untouched if the same snapshot were restored again
 					Seg c = new Seg(s, g.from, g.to, g.pool, g.avail);
@@ -708,35 +748,34 @@ public final class Ledger
 					c.reservedBy = g.reservedBy;
 					s.segs.add(c);
 				}
-				s.basePool = (Pool) st[2];
-				s.book = (Book) st[3];
-				s.producer = (Tx) st[4];
+				s.basePool = st.basePool;
+				s.book = st.book;
+				s.producer = st.producer;
 			}
-			for (Map.Entry<Book, Object[]> e : bookState.entrySet())
+			for (Map.Entry<Book, BookState> e : bookState.entrySet())
 			{
 				Book b = e.getKey();
-				Object[] st = e.getValue();
+				BookState st = e.getValue();
 				b.srcs.clear();
-				b.srcs.addAll((List<Src>) st[0]);
-				b.txs.clear();
-				b.txs.addAll((List<Tx>) st[1]);
+				b.srcs.addAll(st.srcs);
+				b.setTxs(st.txs);
 				b.poolEvents.clear();
-				b.poolEvents.addAll((List<Book.PoolEvent>) st[2]);
-				b.lastOutflow = (OKey) st[3];
-				b.consumedTo = (OKey) st[4];
-				b.floor = (OKey) st[5];
-				b.lateFrom = (OKey) st[6];
+				b.poolEvents.addAll(st.poolEvents);
+				b.lastOutflow = st.lastOutflow;
+				b.consumedTo = st.consumedTo;
+				b.floor = st.floor;
+				b.lateFrom = st.lateFrom;
 				b.lateAnchors.clear();
-				b.lateAnchors.addAll((List<String>) st[7]);
+				b.lateAnchors.addAll(st.lateAnchors);
 				for (TreeSet<Seg> open : b.open.values())
 				{
 					open.clear();
 				}
 			}
-			for (Map.Entry<Src, Object[]> e : srcState.entrySet())
+			for (Map.Entry<Src, SrcState> e : srcState.entrySet())
 			{
 				Src s = e.getKey();
-				boolean[] indexed = (boolean[]) e.getValue()[1];
+				boolean[] indexed = e.getValue().indexed;
 				for (int i = 0; i < indexed.length; i++)
 				{
 					if (indexed[i])
@@ -783,7 +822,7 @@ public final class Ledger
 				made.put("decision:" + d.getId(), d);
 			}
 		}
-		Map<String, List<Tx>> gone = new HashMap<>();
+		Map<TransactionRecord, List<Tx>> gone = new HashMap<>();
 		for (Tx t : cmdDeactivated)
 		{
 			if (t.id != null && !t.active)
@@ -797,7 +836,7 @@ public final class Ledger
 			{
 				continue;
 			}
-			List<Tx> same = gone.get(signature(t));
+			List<Tx> same = gone.isEmpty() ? null : gone.get(signature(t));
 			if (same != null && !same.isEmpty())
 			{
 				if (!t.produces.isEmpty())
@@ -849,10 +888,9 @@ public final class Ledger
 		{
 			own.add(l[1].getId());
 		}
-		for (Map.Entry<Book, Object[]> e : before.bookState.entrySet())
+		for (Map.Entry<Book, BookState> e : before.bookState.entrySet())
 		{
-			@SuppressWarnings("unchecked")
-			List<Book.PoolEvent> was = (List<Book.PoolEvent>) e.getValue()[2];
+			List<Book.PoolEvent> was = e.getValue().poolEvents;
 			List<Book.PoolEvent> is = e.getKey().poolEvents;
 			if (was.size() == is.size() && was.equals(is))
 			{
@@ -1075,7 +1113,7 @@ public final class Ledger
 			return; // derived: the engine re-creates it from its producer
 		}
 		MovementRecord old = movements.get(m.getId());
-		if (old != null && RecordCodec.encode(old).equals(RecordCodec.encode(m)))
+		if (old != null && sameEncoding(old, m))
 		{
 			return;
 		}
@@ -1243,7 +1281,7 @@ public final class Ledger
 		}
 	}
 
-	private static final String CLAIM = "legacy:";
+	static final String CLAIM = "legacy:";
 
 	private void applyClaims(Src s)
 	{
@@ -1435,17 +1473,30 @@ public final class Ledger
 	private void closeShorts(Src buy)
 	{
 		Book b = buy.book;
+		if (!b.mayHaveShorts)
+		{
+			return; // no open short in the book: no pass over its transactions for every buy
+		}
 		List<Tx> shorts = null;
+		boolean anyOpen = false;
 		for (Tx t : b.txs)
 		{
-			if (t.isOpen() && t.eventKey.compareTo(buy.key) < 0 && t.out.get(0).src.book == b)
+			if (t.isOpen())
 			{
-				if (shorts == null)
+				anyOpen = true;
+				if (t.eventKey.compareTo(buy.key) < 0 && t.out.get(0).src.book == b)
 				{
-					shorts = new ArrayList<>();
+					if (shorts == null)
+					{
+						shorts = new ArrayList<>();
+					}
+					shorts.add(t);
 				}
-				shorts.add(t);
 			}
+		}
+		if (!anyOpen)
+		{
+			b.mayHaveShorts = false;
 		}
 		if (shorts == null)
 		{
@@ -1599,7 +1650,7 @@ public final class Ledger
 	 * The per-source lookups (pool, rules, trade flags) used to scan every decision: a recalculation cost lots ×
 	 * decisions, so a batch of decisions on one item grew quadratically with the decisions of the profile.
 	 */
-	private static final class DecisionIndex
+	static final class DecisionIndex
 	{
 		final Map<String, List<DecisionRecord>> byTarget = new HashMap<>();
 		/** Source ref → decisions naming it as a ref (re-buys, recipe lots). */
@@ -1616,9 +1667,9 @@ public final class Ledger
 		final TreeMap<OKey, DecisionRecord> eventKeys = new TreeMap<>();
 	}
 
-	private DecisionIndex decisionIndex;
+	DecisionIndex decisionIndex;
 
-	private DecisionIndex index()
+	DecisionIndex index()
 	{
 		if (decisionIndex == null)
 		{
@@ -1745,47 +1796,6 @@ public final class Ledger
 		{
 			m.put(d.getTradeId(), best);
 		}
-	}
-
-	private static boolean sameIndex(DecisionIndex a, DecisionIndex b)
-	{
-		return nonEmpty(a.byTarget).equals(nonEmpty(b.byTarget)) && nonEmpty(a.byRef).equals(nonEmpty(b.byRef))
-			&& a.rules.equals(b.rules) && a.poolTags.equals(b.poolTags) && a.tradeToggles.equals(b.tradeToggles)
-			&& a.events.equals(b.events) && new ArrayList<>(a.eventKeys.values()).equals(new ArrayList<>(b.eventKeys.values()));
-	}
-
-	private static Map<String, List<DecisionRecord>> nonEmpty(Map<String, List<DecisionRecord>> m)
-	{
-		Map<String, List<DecisionRecord>> out = new HashMap<>();
-		m.forEach((k, v) -> {
-			if (!v.isEmpty())
-			{
-				out.put(k, v);
-			}
-		});
-		return out;
-	}
-
-	private static String abbreviate(String s)
-	{
-		return s.length() <= 20_000 ? s : s.substring(0, 20_000) + "… (" + s.length() + " chars)";
-	}
-
-	private static String describe(DecisionIndex x)
-	{
-		java.util.function.Function<Collection<DecisionRecord>, String> ids = c -> {
-			StringBuilder b = new StringBuilder("[");
-			c.forEach(d -> b.append(RecordCodec.encode(d)).append(','));
-			return b.append(']').toString();
-		};
-		StringBuilder b = new StringBuilder();
-		new TreeMap<>(x.byTarget).forEach((k, v) -> { if (!v.isEmpty()) b.append("t ").append(k).append(ids.apply(v)); });
-		new TreeMap<>(x.byRef).forEach((k, v) -> { if (!v.isEmpty()) b.append("r ").append(k).append(ids.apply(v)); });
-		b.append("rules").append(ids.apply(x.rules));
-		new TreeMap<>(x.poolTags).forEach((k, v) -> b.append("p ").append(k).append(RecordCodec.encode(v)));
-		new TreeMap<>(x.tradeToggles).forEach((k, v) -> b.append("g ").append(k).append(RecordCodec.encode(v)));
-		b.append("events").append(ids.apply(x.events)).append(ids.apply(x.eventKeys.values()));
-		return b.toString();
 	}
 
 	/** One decision replaced {@code old} (null: new) by {@code now} (null: removed): the index follows. */
@@ -2747,7 +2757,7 @@ public final class Ledger
 				g.owner = t;
 				g.reservedBy = null;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		for (Tx.L l : t.out)
 		{
@@ -2755,7 +2765,7 @@ public final class Ledger
 			{
 				g.owner = t;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		if (t.id != null)
 		{
@@ -2797,7 +2807,7 @@ public final class Ledger
 				}
 			}
 			merge(l.src);
-			l.src.book.txs.remove(t);
+			l.src.book.removeTx(t);
 		}
 		for (Tx.L l : t.out)
 		{
@@ -2809,7 +2819,7 @@ public final class Ledger
 				}
 			}
 			merge(l.src);
-			l.src.book.txs.remove(t);
+			l.src.book.removeTx(t);
 		}
 		for (Src p : t.produces)
 		{
@@ -2951,7 +2961,7 @@ public final class Ledger
 		}
 	}
 
-	private static List<Tx.L> legs(Tx t)
+	static List<Tx.L> legs(Tx t)
 	{
 		List<Tx.L> all = new ArrayList<>(t.in.size() + t.out.size() + t.mk.size());
 		all.addAll(t.in);
@@ -3648,7 +3658,17 @@ public final class Ledger
 
 	private static boolean same(DecisionRecord a, DecisionRecord b)
 	{
-		return a != null && RecordCodec.encode(a).equals(RecordCodec.encode(b));
+		return a != null && sameEncoding(a, b);
+	}
+
+	/**
+	 * Whether two records journal the same line. Equal records always do (the encoding is a function of the fields), so
+	 * that common case skips the encoding; unequal ones still compare encoded, because a few unequal records encode the
+	 * same (an {@code extra} key the record also has, a null that decodes to a default).
+	 */
+	private static boolean sameEncoding(LedgerRecord a, LedgerRecord b)
+	{
+		return a.equals(b) || RecordCodec.encode(a).equals(RecordCodec.encode(b));
 	}
 
 	/**
@@ -4105,7 +4125,7 @@ public final class Ledger
 	private List<LedgerRecord> commit()
 	{
 		List<LedgerRecord> out = new ArrayList<>();
-		Map<String, List<Tx>> removedBySig = new HashMap<>();
+		Map<TransactionRecord, List<Tx>> removedBySig = new HashMap<>();
 		List<Tx> removed = new ArrayList<>();
 		for (Tx t : cmdDeactivated)
 		{
@@ -4127,7 +4147,8 @@ public final class Ledger
 		List<Tx> fresh = new ArrayList<>();
 		for (Tx t : added)
 		{
-			List<Tx> same = removedBySig.get(signature(t));
+			// nothing released (the usual in-order fill): no signature to build
+			List<Tx> same = removedBySig.isEmpty() ? null : removedBySig.get(signature(t));
 			if (same != null && !same.isEmpty())
 			{
 				Tx old = same.remove(0);
@@ -4154,17 +4175,7 @@ public final class Ledger
 				out.add(VoidRecord.builder().transactionId(t.id).at(now).reason(cmdWhy).by(cmdBy).build());
 			}
 		}
-		for (Tx t : fresh)
-		{
-			for (Tx r : removed)
-			{
-				if (!kept.contains(r) && sharesOutput(r, t))
-				{
-					t.supersedes = r.id;
-					break;
-				}
-			}
-		}
+		supersede(fresh, removed, kept);
 		// engine movements: write new / changed, tombstone retracted
 		Map<String, MovementRecord> nowEngine = new HashMap<>();
 		for (Tx t : added)
@@ -4199,7 +4210,7 @@ public final class Ledger
 		for (Map.Entry<String, MovementRecord> e : nowEngine.entrySet())
 		{
 			MovementRecord last = engineMovements.get(e.getKey());
-			if (last == null || !RecordCodec.encode(last).equals(RecordCodec.encode(e.getValue())))
+			if (last == null || !sameEncoding(last, e.getValue()))
 			{
 				engineMovements.put(e.getKey(), e.getValue());
 				out.add(e.getValue());
@@ -4224,6 +4235,64 @@ public final class Ledger
 		return out;
 	}
 
+	/**
+	 * Each fresh transaction supersedes the first released one (in release order) whose output units it shares. The
+	 * released ones are indexed by output source, so a rematch releasing and making many transactions doesn't compare
+	 * every pair.
+	 */
+	private static void supersede(List<Tx> fresh, List<Tx> removed, Set<Tx> kept)
+	{
+		if (fresh.isEmpty() || removed.isEmpty())
+		{
+			return;
+		}
+		Map<Src, List<Integer>> byOutput = new IdentityHashMap<>();
+		for (int i = 0; i < removed.size(); i++)
+		{
+			Tx r = removed.get(i);
+			if (kept.contains(r))
+			{
+				continue;
+			}
+			for (Tx.L x : r.out)
+			{
+				List<Integer> l = byOutput.computeIfAbsent(x.src, k -> new ArrayList<>());
+				if (l.isEmpty() || l.get(l.size() - 1) != i)
+				{
+					l.add(i);
+				}
+			}
+		}
+		for (Tx t : fresh)
+		{
+			int first = Integer.MAX_VALUE;
+			for (Tx.L y : t.out)
+			{
+				List<Integer> candidates = byOutput.get(y.src);
+				if (candidates == null)
+				{
+					continue;
+				}
+				for (int i : candidates)
+				{
+					if (i >= first)
+					{
+						break;
+					}
+					if (sharesOutput(removed.get(i), t))
+					{
+						first = i;
+						break;
+					}
+				}
+			}
+			if (first != Integer.MAX_VALUE)
+			{
+				t.supersedes = removed.get(first).id;
+			}
+		}
+	}
+
 	private static boolean sharesOutput(Tx a, Tx b)
 	{
 		for (Tx.L x : a.out)
@@ -4240,11 +4309,9 @@ public final class Ledger
 	}
 
 	/** Content of a transaction without identity/bookkeeping fields: equal signature = the same locked result. */
-	private static String signature(Tx t)
+	private static TransactionRecord signature(Tx t)
 	{
-		TransactionRecord r = t.toRecord().toBuilder().id("x").createdAt(null).supersedes(null).provenance(null)
-			.note(null).extra(null).build();
-		return RecordCodec.encode(r);
+		return signature(t.toRecord());
 	}
 
 	// ================================================================== queries
@@ -4372,6 +4439,13 @@ public final class Ledger
 		/** Merged runs: first run of each entry, or null when no adjacent runs merge (one entry per run). */
 		private final int[] starts;
 		private final int size;
+		/**
+		 * Entries made by {@link #get}, kept softly: the sidebar reads every position's lots after each publish, and
+		 * each entry costs an object and its ref string (a UUID formatted). Softly, so the memory a compact book saves
+		 * comes back under pressure. Racy on purpose: {@link OpenUnits} is immutable (final fields), so a reader sees a
+		 * whole entry or null and makes it again.
+		 */
+		private volatile java.lang.ref.SoftReference<OpenUnits[]> made;
 
 		StubLots(Stubs st, int item)
 		{
@@ -4434,6 +4508,25 @@ public final class Ledger
 			{
 				throw new IndexOutOfBoundsException(String.valueOf(index));
 			}
+			java.lang.ref.SoftReference<OpenUnits[]> r = made;
+			OpenUnits[] c = r == null ? null : r.get();
+			if (c == null)
+			{
+				c = new OpenUnits[size];
+				made = new java.lang.ref.SoftReference<>(c);
+			}
+			OpenUnits u = c[index];
+			if (u == null)
+			{
+				u = make(index);
+				c[index] = u;
+			}
+			return u;
+		}
+
+		/** Entry {@code index}, made now (not kept): the engine's one pass over every compact book when it publishes. */
+		OpenUnits make(int index)
+		{
 			int k = starts == null ? index : starts[index];
 			int row = Arrays.binarySearch(st.runStart, k);
 			if (row < 0)
@@ -4597,168 +4690,7 @@ public final class Ledger
 	 */
 	public List<String> checkInvariants()
 	{
-		List<String> p = new ArrayList<>();
-		if (decisionIndex != null)
-		{
-			DecisionIndex kept = decisionIndex;
-			decisionIndex = null;
-			DecisionIndex rebuilt = index();
-			// compared as data first: describing a long history's index takes more memory than the check needs
-			if (!sameIndex(kept, rebuilt))
-			{
-				String fresh = describe(rebuilt);
-				String was = describe(kept);
-				if (!fresh.equals(was))
-				{
-					p.add("decision index kept up to date differs from a rebuild: " + abbreviate(was) + " vs " + abbreviate(fresh));
-				}
-			}
-			decisionIndex = kept;
-		}
-		Map<Tx, Long> owned = new IdentityHashMap<>();
-		for (Src s : srcs.values())
-		{
-			long u = 0;
-			for (Seg g : s.segs)
-			{
-				if (g.from != u || g.to <= g.from)
-				{
-					p.add(s.ref + ": segments don't tile at " + u + " (" + s.segs + ")");
-					break;
-				}
-				u = g.to;
-				if (g.owner != null)
-				{
-					if (!g.owner.active)
-					{
-						p.add(s.ref + ": units owned by void transaction " + g.owner.id);
-					}
-					owned.merge(g.owner, g.qty(), Long::sum);
-				}
-				if (g.reservedBy != null && !(g.owner == null && g.reservedBy.startsWith(CLAIM)))
-				{
-					p.add(s.ref + ": reservation left after a command");
-				}
-				boolean shouldIndex = g.free() && s.inflow && s.usable && g.pool != null;
-				if (shouldIndex != g.indexed || (g.indexed && !s.book.open.get(g.pool).contains(g)))
-				{
-					p.add(s.ref + ": lot index out of sync at " + g);
-				}
-			}
-			if (u != s.qty)
-			{
-				p.add(s.ref + ": segments cover " + u + " of " + s.qty);
-			}
-			if (!s.usable)
-			{
-				for (Seg g : s.segs)
-				{
-					if (g.owner != null && !g.owner.isLegacy())
-					{
-						p.add(s.ref + ": unusable source used by " + g.owner.id);
-					}
-				}
-			}
-		}
-		int compactRows = 0;
-		for (Book b : books.values())
-		{
-			if (b.stubs != null)
-			{
-				compactRows += b.stubs.rows();
-				if (!b.srcs.isEmpty() || !b.txs.isEmpty() || b.hydrated)
-				{
-					p.add(b + ": compact stubs next to sources or transactions");
-				}
-				for (int i = 0; i < b.stubs.rows(); i++)
-				{
-					String ref = b.stubs.ref(i);
-					if (srcs.containsKey(ref) || stubBook(ref) != b)
-					{
-						p.add(b + ": compact stub " + ref + " not found by its ref");
-					}
-				}
-			}
-			for (Map.Entry<Pool, TreeSet<Seg>> e : b.open.entrySet())
-			{
-				for (Seg g : e.getValue())
-				{
-					if (!g.indexed || g.pool != e.getKey() || !g.free() || srcs.get(g.src.ref) != g.src)
-					{
-						p.add(b + ": stale lot index entry " + g);
-					}
-				}
-			}
-		}
-		if (compactRows != stubRows)
-		{
-			p.add("compact stub count " + stubRows + " != " + compactRows);
-		}
-		for (Tx t : active.values())
-		{
-			long legsQty = t.inQty() + t.outQty();
-			if (!Objects.equals(owned.get(t), legsQty == 0 ? null : legsQty))
-			{
-				p.add(t.id + ": owns " + owned.get(t) + " units, legs say " + legsQty);
-			}
-			TransactionRecord r = t.toRecord();
-			List<String> single = com.flippingutilities.v2.model.RecordValidator.problems(r);
-			if (!single.isEmpty())
-			{
-				p.add(t.id + ": " + single + " " + RecordCodec.encode(r));
-			}
-			long tax = 0;
-			Long proceeds = 0L;
-			for (Tx.L l : t.out)
-			{
-				tax += l.src.taxShare(l.from, l.to);
-				Long v = l.src.value(l.from, l.to);
-				proceeds = proceeds == null || v == null ? null : proceeds + v;
-			}
-			if (t.isLegacy())
-			{
-				continue; // frozen v1 numbers: totals need not match the legs' shares
-			}
-			if (t.kind != TxKind.WRITEOFF && t.kind != TxKind.TRANSFER && tax != t.tax)
-			{
-				p.add(t.id + ": tax " + t.tax + " != legs " + tax);
-			}
-			if (t.kind != TxKind.WRITEOFF && t.kind != TxKind.TRANSFER && !Objects.equals(proceeds, t.proceeds))
-			{
-				p.add(t.id + ": proceeds " + t.proceeds + " != legs " + proceeds);
-			}
-			if (t.method == Method.V2 && (t.kind == TxKind.FLIP || t.kind == TxKind.RECIPE))
-			{
-				for (Tx.L o : t.out)
-				{
-					for (Tx.L i : t.in)
-					{
-						if (i.src.orderTime > o.src.orderTime)
-						{
-							p.add(t.id + ": input " + i.src.ref + " after output " + o.src.ref);
-						}
-					}
-				}
-			}
-			if (t.kind == TxKind.REVERSE && !t.isOpen() && t.method == Method.V2)
-			{
-				for (Tx.L i : t.in)
-				{
-					if (i.src.key.compareTo(t.out.get(0).src.key) <= 0)
-					{
-						p.add(t.id + ": reverse re-buy before the sale");
-					}
-				}
-			}
-			for (Tx.L l : legs(t))
-			{
-				if (srcs.get(l.src.ref) != l.src)
-				{
-					p.add(t.id + ": leg on a missing source " + l.src.ref);
-				}
-			}
-		}
-		return p;
+		return LedgerInvariants.check(this);
 	}
 
 	// ================================================================== hybrid: frozen v1 results
@@ -4927,7 +4859,7 @@ public final class Ledger
 				g.owner = t;
 				g.reservedBy = null;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		for (Tx.L l : out)
 		{
@@ -4935,7 +4867,7 @@ public final class Ledger
 			{
 				g.owner = t;
 			}
-			l.src.book.txs.add(t);
+			l.src.book.addTx(t);
 		}
 		active.put(t.id, t);
 		lastLegacy.add(t);
@@ -5037,7 +4969,7 @@ public final class Ledger
 	}
 
 	/** Compact stub rows (all books). */
-	private int stubRows;
+	int stubRows;
 	/**
 	 * Ref lookup over the compact stubs: {@code (ref hash << 32) | entry}, sorted; entries numbered book by book in
 	 * {@link #stubBooks} order. Null = rebuild on next use. Entries of a book hydrated since are skipped
@@ -5108,7 +5040,7 @@ public final class Ledger
 	}
 
 	/** The book whose compact stubs hold {@code ref}, or null. */
-	private Book stubBook(String ref)
+	Book stubBook(String ref)
 	{
 		if (stubRows == 0)
 		{
@@ -5297,7 +5229,7 @@ public final class Ledger
 		}
 		t.active = true;
 		active.put(t.id, t);
-		sale.book.txs.add(t);
+		sale.book.addTx(t);
 	}
 
 	/** Book watermarks restored from derived state (late-data detection without the old outflows loaded). */
@@ -5469,7 +5401,7 @@ public final class Ledger
 				rest.add(t);
 			}
 		}
-		Map<String, List<TransactionRecord>> bySig = new HashMap<>();
+		Map<TransactionRecord, List<TransactionRecord>> bySig = new HashMap<>();
 		for (List<TransactionRecord> left : byContent.values())
 		{
 			for (TransactionRecord x : left)
@@ -5520,10 +5452,18 @@ public final class Ledger
 		return x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null).extra(null).build();
 	}
 
-	static String signature(TransactionRecord x)
+	/**
+	 * The content key two transactions share exactly when their encoded lines are equal once the identity and
+	 * bookkeeping fields are cleared (what used to be compared as JSON strings, without encoding). With {@code extra}
+	 * cleared, the codec writes every other field injectively (RecordCodecCompletenessTest checks it drops none), except
+	 * a null state or pool, which it writes like closed or flip: those are normalized here.
+	 */
+	static TransactionRecord signature(TransactionRecord x)
 	{
-		return RecordCodec.encode(x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null)
-			.extra(null).build());
+		return x.toBuilder().id("x").createdAt(null).supersedes(null).provenance(null).note(null).extra(null)
+			.state(x.getState() == null ? TxState.CLOSED : x.getState())
+			.pool(x.getPool() == null ? Pool.FLIP : x.getPool())
+			.build();
 	}
 
 	// ------------------------------------------------------------------ derived state out
@@ -5674,7 +5614,7 @@ public final class Ledger
 				t.active = false;
 				for (Tx.L l : legs(t))
 				{
-					l.src.book.txs.remove(t);
+					l.src.book.removeTx(t);
 				}
 			}
 			for (Src s : b.srcs)
@@ -5770,26 +5710,4 @@ public final class Ledger
 		return accounts;
 	}
 
-	/** Renames an active transaction (adopting the id another device journaled for the same content). */
-	boolean renameTx(String from, String to)
-	{
-		Tx t = active.get(from);
-		if (t == null || active.containsKey(to))
-		{
-			return false;
-		}
-		Map<String, Tx> copy = new LinkedHashMap<>(active);
-		active.clear();
-		for (Map.Entry<String, Tx> e : copy.entrySet())
-		{
-			active.put(e.getKey().equals(from) ? to : e.getKey(), e.getValue());
-		}
-		t.id = to;
-		return true;
-	}
-
-	static List<String> listOf(String... s)
-	{
-		return Arrays.asList(s);
-	}
 }

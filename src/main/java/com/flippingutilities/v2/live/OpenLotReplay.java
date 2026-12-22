@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.live;
 
+import com.flippingutilities.flips.FifoMatcher;
 import com.flippingutilities.flips.FlipCalculator;
 import com.flippingutilities.flips.GeTaxPolicy;
 import com.flippingutilities.sync.Trade;
@@ -8,7 +9,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,15 +18,13 @@ import java.util.Map;
  * 2.0, see PLAN.md). A sell is funded by the oldest buys that came before it; what is left of the buys are the open
  * lots (your holding). Pure and deterministic; runs on the provider thread.
  * <p>
- * Equivalent to {@link FlipCalculator} fifo_v2 on histories without 1-unit margin-check pairs (tested).
+ * Equivalent to {@link FlipCalculator} fifo_v2 on histories without 1-unit margin-check pairs (tested): both run the
+ * same {@link FifoMatcher}.
  */
 public final class OpenLotReplay
 {
 	/** fifo_v2 replay order: updatedAt, buys before sells at the same instant, then createdAt, then id. */
-	static final Comparator<Trade> REPLAY_ORDER = Comparator.comparingLong(Trade::getUpdatedAt)
-		.thenComparing(t -> t.isBuy() ? 0 : 1)
-		.thenComparingLong(Trade::getCreatedAt)
-		.thenComparing(t -> t.getId() == null ? "" : t.getId());
+	static final Comparator<Trade> REPLAY_ORDER = FifoMatcher.REPLAY_ORDER;
 
 	static final int MAX_RECENT_FILLS = 60;
 
@@ -109,17 +107,6 @@ public final class OpenLotReplay
 		}
 	}
 
-	private static final class MutableLot
-	{
-		final Trade trade;
-		long used;
-
-		MutableLot(Trade trade)
-		{
-			this.trade = trade;
-		}
-	}
-
 	private OpenLotReplay()
 	{
 	}
@@ -139,53 +126,53 @@ public final class OpenLotReplay
 		}
 		pool.sort(REPLAY_ORDER);
 
-		Deque<MutableLot> lots = new ArrayDeque<>();
-		Map<String, SaleResult> sales = new LinkedHashMap<>();
-		ArrayDeque<Fill> fills = new ArrayDeque<>();
-		Long lastBuyPrice = null;
-		Long lastBuyAt = null;
-		Long lastSellPrice = null;
-		Long lastSellAt = null;
+		Sales r = new Sales();
+		List<FifoMatcher.OpenLot> left = FifoMatcher.replay(pool, r);
 
-		for (Trade t : pool)
+		List<Lot> open = new ArrayList<>(left.size());
+		for (FifoMatcher.OpenLot l : left)
 		{
-			long q = t.getFilledQty();
-			long unit = t.getSpent() / q;
-			fills.addLast(new Fill(t.getUpdatedAt(), unit, q, t.isBuy()));
+			open.add(new Lot(l.trade.getId(), l.trade.getUpdatedAt(), l.trade.getFilledQty(), l.remainingQty(),
+				l.remainingCost()));
+		}
+		return new Result(Collections.unmodifiableList(open), Collections.unmodifiableMap(r.sales),
+			Collections.unmodifiableList(new ArrayList<>(r.fills)), r.lastBuyPrice, r.lastBuyAt, r.lastSellPrice, r.lastSellAt);
+	}
+
+	/** Collects the sales, the recent fills and the last prices as the FIFO replays the trades. */
+	private static final class Sales implements FifoMatcher.Sink
+	{
+		final Map<String, SaleResult> sales = new LinkedHashMap<>();
+		final ArrayDeque<Fill> fills = new ArrayDeque<>();
+		Long lastBuyPrice;
+		Long lastBuyAt;
+		Long lastSellPrice;
+		Long lastSellAt;
+
+		private long fill(Trade t)
+		{
+			long unit = t.getSpent() / t.getFilledQty();
+			fills.addLast(new Fill(t.getUpdatedAt(), unit, t.getFilledQty(), t.isBuy()));
 			if (fills.size() > MAX_RECENT_FILLS)
 			{
 				fills.pollFirst();
 			}
-			if (t.isBuy())
-			{
-				lots.addLast(new MutableLot(t));
-				lastBuyPrice = unit;
-				lastBuyAt = t.getUpdatedAt();
-				continue;
-			}
-			lastSellPrice = unit;
-			lastSellAt = t.getUpdatedAt();
+			return unit;
+		}
 
-			long matched = 0;
-			long buyTotal = 0;
-			Long openedAt = null;
-			while (matched < q && !lots.isEmpty())
-			{
-				MutableLot lot = lots.peekFirst();
-				long lotQty = lot.trade.getFilledQty();
-				long take = Math.min(lotQty - lot.used, q - matched);
-				buyTotal += FlipCalculator.share(lot.trade.getSpent(), lot.used, lot.used + take, lotQty);
-				lot.used += take;
-				matched += take;
-				if (openedAt == null)
-				{
-					openedAt = lot.trade.getUpdatedAt();
-				}
-				if (lot.used == lotQty)
-				{
-					lots.pollFirst();
-				}
-			}
+		@Override
+		public void buy(Trade t)
+		{
+			lastBuyPrice = fill(t);
+			lastBuyAt = t.getUpdatedAt();
+		}
+
+		@Override
+		public void sale(Trade t, long matched, long buyTotal, Long openedAt)
+		{
+			lastSellPrice = fill(t);
+			lastSellAt = t.getUpdatedAt();
+			long q = t.getFilledQty();
 			long tradeTax = GeTaxPolicy.tradeTax(t);
 			long sellTotal = FlipCalculator.share(t.getSpent(), 0, matched, q);
 			long tax = FlipCalculator.share(tradeTax, 0, matched, q);
@@ -194,15 +181,5 @@ public final class OpenLotReplay
 				sellTotal, tax, sellTotal - tax - buyTotal, q - matched, unmatchedRevenue, openedAt, t.getUpdatedAt(),
 				t.isTerminal()));
 		}
-
-		List<Lot> open = new ArrayList<>(lots.size());
-		for (MutableLot l : lots)
-		{
-			long qty = l.trade.getFilledQty();
-			long remainingCost = FlipCalculator.share(l.trade.getSpent(), l.used, qty, qty);
-			open.add(new Lot(l.trade.getId(), l.trade.getUpdatedAt(), qty, qty - l.used, remainingCost));
-		}
-		return new Result(Collections.unmodifiableList(open), Collections.unmodifiableMap(sales),
-			Collections.unmodifiableList(new ArrayList<>(fills)), lastBuyPrice, lastBuyAt, lastSellPrice, lastSellAt);
 	}
 }

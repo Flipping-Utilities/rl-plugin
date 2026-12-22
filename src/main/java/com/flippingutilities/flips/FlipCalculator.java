@@ -5,13 +5,11 @@ import com.flippingutilities.model.HistoryManager;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.sync.Trade;
 import com.flippingutilities.sync.TradeMapper;
+import com.flippingutilities.v2.model.Shares;
 
-import java.math.BigInteger;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -35,10 +33,11 @@ public final class FlipCalculator
 		.thenComparingLong(Trade::getCreatedAt)
 		.thenComparing(Trade::getId);
 
-	/** fifo_v2 replay order: updatedAt, buys before sells at the same instant, then the canonical order. */
-	static final Comparator<Trade> REPLAY_ORDER = Comparator.comparingLong(Trade::getUpdatedAt)
-		.thenComparing(t -> t.isBuy() ? 0 : 1)
-		.thenComparing(BY_TIME);
+	/**
+	 * fifo_v2 replay order: updatedAt, buys before sells at the same instant, then the canonical order (createdAt, id;
+	 * the shared one also orders a missing id first instead of throwing).
+	 */
+	static final Comparator<Trade> REPLAY_ORDER = FifoMatcher.REPLAY_ORDER;
 
 	/** Output order of flips: closedAt, accountId, itemId, openedAt, qty, buyTotal, sellTotal (then tax, margin). */
 	public static final Comparator<ComputedFlip> FLIP_ORDER = Comparator.comparingLong(ComputedFlip::getClosedAt)
@@ -169,17 +168,6 @@ public final class FlipCalculator
 
 	// ---------------------------------------------------------------- fifo_v2
 
-	private static final class Lot
-	{
-		final Trade trade;
-		long used;
-
-		Lot(Trade trade)
-		{
-			this.trade = trade;
-		}
-	}
-
 	/**
 	 * margin_then_fifo_v2 on one account + item.
 	 */
@@ -240,35 +228,9 @@ public final class FlipCalculator
 
 		//2. chronological fifo: a sell can only be funded by buys that came before it
 		pool.sort(REPLAY_ORDER);
-		Deque<Lot> lots = new ArrayDeque<>();
-		for (Trade t : pool)
+		FifoMatcher.replay(pool, (t, matched, buyTotal, openedAt) ->
 		{
-			if (t.isBuy())
-			{
-				lots.addLast(new Lot(t));
-				continue;
-			}
 			long q = t.getFilledQty();
-			long matched = 0;
-			long buyTotal = 0;
-			Long openedAt = null;
-			while (matched < q && !lots.isEmpty())
-			{
-				Lot lot = lots.peekFirst();
-				long lotQty = lot.trade.getFilledQty();
-				long take = Math.min(lotQty - lot.used, q - matched);
-				buyTotal += share(lot.trade.getSpent(), lot.used, lot.used + take, lotQty);
-				lot.used += take;
-				matched += take;
-				if (openedAt == null)
-				{
-					openedAt = lot.trade.getUpdatedAt();
-				}
-				if (lot.used == lotQty)
-				{
-					lots.pollFirst();
-				}
-			}
 			long tradeTax = GeTaxPolicy.tradeTax(t);
 			if (matched > 0)
 			{
@@ -282,7 +244,7 @@ public final class FlipCalculator
 				report.getUnmatched().add(new UnmatchedSale(t.getAccountId(), t.getItemId(), q - matched,
 					share(t.getSpent(), matched, q, q), t.getUpdatedAt()));
 			}
-		}
+		});
 		return report;
 	}
 
@@ -292,25 +254,7 @@ public final class FlipCalculator
 	 */
 	public static long share(long total, long a, long b, long q)
 	{
-		return floorMulDiv(total, b, q) - floorMulDiv(total, a, q);
-	}
-
-	static long floorMulDiv(long x, long y, long d)
-	{
-		try
-		{
-			return Math.floorDiv(Math.multiplyExact(x, y), d);
-		}
-		catch (ArithmeticException overflow)
-		{
-			BigInteger[] qr = BigInteger.valueOf(x).multiply(BigInteger.valueOf(y)).divideAndRemainder(BigInteger.valueOf(d));
-			BigInteger q = qr[0];
-			if (qr[1].signum() != 0 && (qr[1].signum() < 0) != (d < 0))
-			{
-				q = q.subtract(BigInteger.ONE);
-			}
-			return q.longValueExact();
-		}
+		return Shares.share(total, a, b, q);
 	}
 
 	// ---------------------------------------------------------------- hybrid

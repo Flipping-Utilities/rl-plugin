@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
 import java.io.IOException;
@@ -85,7 +86,7 @@ final class EngineKit
 	static List<String> signatures(Iterable<TransactionRecord> txs)
 	{
 		List<String> out = new ArrayList<>();
-		txs.forEach(x -> out.add(Ledger.signature(x)));
+		txs.forEach(x -> out.add(RecordCodec.encode(Ledger.signature(x))));
 		out.sort(null);
 		return out;
 	}

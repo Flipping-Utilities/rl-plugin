@@ -14,6 +14,9 @@ import lombok.Value;
  * surfaces and the sidebar read in O(1): positions per account and item, holdings by pool, the session's sales and
  * totals, unresolved totals and pending suggestions. Reports over older periods go through
  * {@link LedgerEngine#totals}.
+ * <p>
+ * The {@code long[]} counters (holdings, session totals, unresolved, activity) are copied on every read: change the
+ * copy at will, the snapshot stays as published.
  */
 @Value
 public class LedgerSnapshot

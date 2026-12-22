@@ -36,7 +36,7 @@ final class Src
 	boolean usable = true;
 	/** Pool the units land in, from the precedence rules (inflows). */
 	Pool basePool = Pool.FLIP;
-	/** Provenance when the pool comes from a rule or policy (unused for flip). */
+	/** The units' segments, in unit order (cut at every boundary a transaction or lot uses). */
 	final List<Seg> segs = new ArrayList<>(1);
 
 	Src(String ref, String id, boolean fill, String account, int item, boolean inflow, long qty, Long total, long tax,
