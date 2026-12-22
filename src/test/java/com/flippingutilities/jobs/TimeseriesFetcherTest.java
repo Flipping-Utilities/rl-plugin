@@ -2,6 +2,7 @@ package com.flippingutilities.jobs;
 
 import com.flippingutilities.FlippingConfig;
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.itemview.HttpStatusException;
 import com.flippingutilities.model.CachedTimeseries;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.model.TimeseriesResponse;
@@ -18,7 +19,10 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -350,9 +354,68 @@ public class TimeseriesFetcherTest {
         return new CachedTimeseries(response, fetched, Timestep.FIVE_MINUTES);
     }
 
+    /**
+     * The tests above retry right after a failure: their clock moves past the remembered failure on every read
+     * (failure memory has its own tests below).
+     */
     private TimeseriesFetcher fetcher(ManualClient client) {
+        long[] reads = {0};
+        Clock ticking = new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() {
+                return Instant.ofEpochSecond(1_800_000_000L).plus(HttpStatusException.RATE_LIMIT_MAX.multipliedBy(++reads[0]));
+            }
+        };
+        return fetcher(client, ticking);
+    }
+
+    private TimeseriesFetcher fetcher(ManualClient client, Clock clock) {
         FlippingPlugin plugin = new FlippingPlugin();
         plugin.gson = new Gson();
-        return new TimeseriesFetcher(client, plugin);
+        return new TimeseriesFetcher(client, plugin, clock);
+    }
+
+    private static final class MovableClock extends Clock {
+        Instant now = Instant.ofEpochSecond(1_800_000_000L);
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return now; }
+    }
+
+    @Test
+    public void aFailureIsRememberedForAWhileSoAnOutageCostsOneRequestPerChart() throws Exception {
+        ManualClient client = new ManualClient();
+        MovableClock clock = new MovableClock();
+        TimeseriesFetcher fetcher = fetcher(client, clock);
+        assertFalse(fetcher.fetch(4151, Timestep.ONE_HOUR).isDone());
+        client.calls.get(0).respond(503, "down");
+        assertTrue(fetcher.fetch(4151, Timestep.ONE_HOUR).isCompletedExceptionally());
+        assertEquals("no request while the failure is remembered", 1, client.calls.size());
+        fetcher.fetch(4152, Timestep.ONE_HOUR);
+        assertEquals("another chart still asks", 2, client.calls.size());
+        clock.now = clock.now.plus(HttpStatusException.FAILURE_TTL);
+        CompletableFuture<TimeseriesResponse> retry = fetcher.fetch(4151, Timestep.ONE_HOUR);
+        assertEquals(3, client.calls.size());
+        client.calls.get(2).respond(200, HISTORY);
+        assertEquals(Long.valueOf(42L), retry.join().getData().get(0).getAvgHighPrice());
+    }
+
+    @Test
+    public void aRateLimitStopsEveryChartForItsRetryAfterAndTheRequestsSayWhoAsks() throws Exception {
+        ManualClient client = new ManualClient();
+        MovableClock clock = new MovableClock();
+        TimeseriesFetcher fetcher = fetcher(client, clock);
+        fetcher.fetch(4151, Timestep.ONE_HOUR);
+        assertEquals(com.flippingutilities.utilities.HttpHeaders.userAgent(),
+            client.calls.get(0).request().header("User-Agent"));
+        client.calls.get(0).respond(429, "slow down", "Retry-After", "90");
+        assertTrue(fetcher.fetch(2, Timestep.SIX_HOURS).isCompletedExceptionally());
+        clock.now = clock.now.plusSeconds(89);
+        assertTrue(fetcher.fetch(4151, Timestep.ONE_HOUR).isCompletedExceptionally());
+        assertEquals(1, client.calls.size());
+        clock.now = clock.now.plusSeconds(1);
+        fetcher.fetch(4151, Timestep.ONE_HOUR);
+        assertEquals(2, client.calls.size());
     }
 }

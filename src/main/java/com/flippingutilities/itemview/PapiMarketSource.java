@@ -3,6 +3,7 @@ package com.flippingutilities.itemview;
 import com.flippingutilities.model.TimeseriesPoint;
 import com.flippingutilities.model.TimeseriesResponse;
 import com.flippingutilities.model.Timestep;
+import com.flippingutilities.utilities.HttpHeaders;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -40,8 +41,6 @@ import java.util.function.Function;
  * Only built by MarketSourceSelector for logged-in users who consented to papi requests.
  */
 public final class PapiMarketSource implements MarketDataSource {
-    public static final String USER_AGENT = "FlippingUtilities - discord.gg/flipping";
-
     private final OkHttpClient http;
     private final Gson gson;
     private final String baseUrl;
@@ -186,7 +185,7 @@ public final class PapiMarketSource implements MarketDataSource {
         CompletableFuture<String> result = new CompletableFuture<>();
         Request request = new Request.Builder()
             .url(baseUrl + path)
-            .header("User-Agent", USER_AGENT)
+            .header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent())
             .build();
         try {
             http.newCall(request).enqueue(new Callback() {
@@ -199,7 +198,9 @@ public final class PapiMarketSource implements MarketDataSource {
                 public void onResponse(Call call, Response response) {
                     try (ResponseBody body = response.body()) {
                         if (!response.isSuccessful() || body == null) {
-                            throw new IOException("papi HTTP " + response.code() + " " + path);
+                            // typed: the caches wait a 429 out (Retry-After) for every key
+                            throw new HttpStatusException("papi HTTP " + response.code() + " " + path, response.code(),
+                                response.header("Retry-After"));
                         }
                         result.complete(body.string());
                     } catch (IOException | RuntimeException e) {

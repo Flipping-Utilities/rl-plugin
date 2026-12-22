@@ -36,6 +36,12 @@ public class ManualClient extends OkHttpClient {
             respond(status, (ResponseBody) body);
             return body;
         }
+        public TrackingBody respond(int status, String text, String header, String value) throws IOException {
+            TrackingBody body = new TrackingBody(text);
+            callback.onResponse(this, new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(status).message("test response").header(header, value).body(body).build());
+            return body;
+        }
         public void respond(int status, ResponseBody body) throws IOException {
             callback.onResponse(this, new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(status).message("test response").body(body).build());
