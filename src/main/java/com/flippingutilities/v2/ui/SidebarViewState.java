@@ -39,6 +39,11 @@ public class SidebarViewState
 
 	/** Watchlist rows expanded in place. */
 	private Set<Integer> expandedWatch = new LinkedHashSet<>();
+	private String watchSort = WatchOrder.Sort.RECENT.name();
+	/** The two parts of the watchlist, folded. */
+	private boolean starredFolded;
+	private boolean recentFolded;
+
 	private String holdingsType;
 	private boolean longHeldOnly;
 	private String historyFilter;
@@ -87,6 +92,11 @@ public class SidebarViewState
 	public ProfitSort profitSort()
 	{
 		return parse(ProfitSort.class, profitSort, ProfitSort.PROFIT);
+	}
+
+	WatchOrder.Sort watchSort()
+	{
+		return parse(WatchOrder.Sort.class, watchSort, WatchOrder.Sort.RECENT);
 	}
 
 	public MoveTarget holdingsType()

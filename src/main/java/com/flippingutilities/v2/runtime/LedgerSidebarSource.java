@@ -331,7 +331,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			today = join(r.engine().totals(todayRange.getFromMs(), todayRange.getToMs(), accts)).getTotal().getProfit();
 		}
 		SessionStrip strip = isLive
-			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs())
+			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs(),
+				snap.getSession().getFlips(), snap.getSession().getMissingBuys(), snap.getSession().getLoggedInMs())
 			: new SessionStrip(0, null, today, sessionStartMs(scope));
 		return new TradeSnapshot(strip, slots, watchlist(r, accts, snap, nowMs), isLive);
 	}
@@ -363,7 +364,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		return SlotRow.builder().index(v.getIndex()).state(state).buy(v.isBuy()).itemId(v.getItemId()).itemName(v.getItemName())
 			.filledQty(v.getFilledQty()).totalQty(v.getTotalQty()).listedPrice(v.getListedPrice()).outbidBy(v.getOutbidBy())
-			.profitIfFilled(v.getProfitIfFilled()).lastActivityAt(v.getLastActivityAt()).build();
+			.marketPrice(v.getMarketPrice() > 0 ? Long.valueOf(v.getMarketPrice()) : null)
+			.marketPriceAt(v.getMarketPrice() > 0 && v.getMarketPriceTime() > 0 ? Long.valueOf(v.getMarketPriceTime() * 1000) : null)
+			.profitIfFilled(v.getProfitIfFilled()).profitUnknownReason(v.getProfitUnknownReason()).lastActivityAt(v.getLastActivityAt()).build();
 	}
 
 	/**
@@ -439,6 +442,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 				.limitResetAt(limit == null ? null : limit.getResetAt())
 				.wikiBuy(m == null || !m.hasLow() ? null : m.getLow())
 				.wikiSell(m == null || !m.hasHigh() ? null : m.getHigh())
+				.pricesAt(m == null || !m.hasLow() || !m.hasHigh() || Math.min(m.getLowTime(), m.getHighTime()) <= 0 ? null
+					: Long.valueOf(Math.min(m.getLowTime(), m.getHighTime()) * 1000))
+				.avgCost(p != null ? p.avgCost() : ledgerQty > 0 ? Long.valueOf(ledgerCost / ledgerQty) : null)
 				.breakEven(breakEven)
 				.ifSoldNow(ifSold)
 				.lastFlipProfit(last == null ? null : last.getProfit())

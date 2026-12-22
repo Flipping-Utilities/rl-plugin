@@ -89,9 +89,13 @@ public class KeyedList<K, V, C extends JComponent>
 				{
 					if (c.getParent() == container)
 					{
-						container.remove(c);
+						// moved, not removed and added again: a row keeps the keyboard focus when it changes place
+						container.setComponentZOrder(c, Math.min(at, container.getComponentCount() - 1));
 					}
-					container.add(c, Math.min(at, container.getComponentCount()));
+					else
+					{
+						container.add(c, Math.min(at, container.getComponentCount()));
+					}
 				}
 			}
 			container.revalidate();

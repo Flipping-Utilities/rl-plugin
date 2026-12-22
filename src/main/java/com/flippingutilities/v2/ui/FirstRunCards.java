@@ -21,10 +21,10 @@ import java.util.List;
 final class FirstRunCards
 {
 	static final String[] WHATS_NEW = {
-		"Price buttons on the GE offer screen, with what you'd make",
-		"Slots show when you're {outbid}, idle or done",
-		"A chat message for every finished flip",
-		"Search any item for its chart and your history",
+		"Open the Grand Exchange: the offer screen has price buttons now",
+		"{Outbid} and idle offers come first",
+		"A chat message for each finished flip",
+		"Charts and your history for any item",
 	};
 
 	final Stack whatsNew = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 6, 6);
@@ -52,23 +52,31 @@ final class FirstRunCards
 		this.nav = nav;
 		Txt title = new Txt(Theme.bold(), java.awt.Color.WHITE).text("What's new in 2.0");
 		whatsNew.add(title);
+		// folded until "Show me": the offers under the card stay in sight, also in the small fixed-mode window
+		WrapText summary = WrapText.small("Price buttons, outbid offers, charts", Theme.LIGHT);
+		Stack news = new Stack(2);
+		news.setVisible(false);
 		for (String line : WHATS_NEW)
 		{
 			List<Seg> segs = new ArrayList<>();
 			for (Seg s : Seg.rich(line, Theme.TEXT))
 			{
-				segs.add(s.getText().equals("outbid") ? Seg.of("outbid", Theme.WARN) : s);
+				segs.add(s.getText().equals("Outbid") ? Seg.of("Outbid", Theme.WARN) : s);
 			}
-			whatsNew.add(new WrapText(Theme.small(), Theme.TEXT).bullet(true).segs(segs));
+			news.add(new WrapText(Theme.small(), Theme.TEXT).bullet(true).segs(segs));
 		}
-		whatsNew.add(Ui.spacer(2));
-		whatsNew.add(Ui.buttons(
-			FlatButton.primary("Show me", () ->
-			{
-				dismissWhatsNew();
-				nav.say("Open the Grand Exchange: price buttons appear on the offer screen");
-			}),
-			FlatButton.ghost("Got it", this::dismissWhatsNew)));
+		whatsNew.add(summary);
+		whatsNew.add(news);
+		FlatButton show = FlatButton.primary("Show me", null);
+		javax.swing.JPanel buttons = Ui.buttons(show, FlatButton.ghost("Got it", this::dismissWhatsNew));
+		show.onClick(() ->
+		{
+			summary.setVisible(false);
+			news.setVisible(true);
+			buttons.remove(show);
+			whatsNew.revalidate();
+		});
+		whatsNew.add(buttons);
 
 		banner.add(WrapText.small("Profit is now locked per sale, so it no longer changes with the period.", Theme.TEXT));
 		FlatButton whyLink = FlatButton.link("Why?", () ->

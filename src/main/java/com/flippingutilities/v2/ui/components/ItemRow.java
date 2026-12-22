@@ -67,7 +67,7 @@ public class ItemRow extends JComponent
 		this.icons = icons;
 		setLayout(null);
 		add(icon);
-		icon.setHorizontalAlignment(SwingConstants.CENTER);
+		icon.setHorizontalAlignment(SwingConstants.LEFT);
 		setFont(Theme.regular());
 		MouseAdapter mouse = new MouseAdapter()
 		{
@@ -336,7 +336,8 @@ public class ItemRow extends JComponent
 	public void doLayout()
 	{
 		int x = (glyph != null ? GLYPH_W : 0) + (stripe != null ? 3 : 0);
-		icon.setBounds(x, (getHeight() - 26) / 2, ICON_W - 2, 26);
+		// the picture is the first 32 of the image's 36 px: aligned left, no side of it is cut
+		icon.setBounds(x, 0, ItemIconBox.WIDTH, getHeight());
 	}
 
 	@Override

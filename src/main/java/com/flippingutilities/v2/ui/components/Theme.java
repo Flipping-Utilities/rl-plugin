@@ -33,6 +33,10 @@ public final class Theme
 	/** Secondary text (sub-lines, labels, captions): about 7:1 on BG and CARD, so the small font stays legible. */
 	public static final Color MUTED = new Color(0xb8, 0xb8, 0xb8);
 	public static final Color DIM = MUTED;
+	/** Small print the player reads at a glance next to the game (offers, watchlist, session): a step above MUTED. */
+	public static final Color DETAIL = new Color(0xc8, 0xc8, 0xc8);
+	/** A number that doesn't count right now (the margin of an item you can't buy): stands back, still 6:1 on a card. */
+	public static final Color QUIET = new Color(0x9c, 0x9c, 0x9c);
 	/** Placeholders and disabled controls only (exempt from contrast rules), never for information. */
 	public static final Color FAINT = new Color(0x55, 0x55, 0x55);
 	public static final Color GREEN = ColorScheme.GRAND_EXCHANGE_PRICE;    // #6ee16e
@@ -46,6 +50,8 @@ public final class Theme
 	public static final Color GOLD = ORANGE;
 	/** The watchlist star: neutral (a star is a shape, not a state). */
 	public static final Color STAR = TEXT;
+	/** The outline of a star you can press. */
+	public static final Color STAR_OFF = new Color(0xa0, 0xa0, 0xa0);
 	public static final Color ALCH = new Color(0xca, 0xb9, 0x99);
 	public static final Color MERCH = new Color(0xc3, 0x9b, 0xff);
 	public static final Color PERSONAL = BLUE;

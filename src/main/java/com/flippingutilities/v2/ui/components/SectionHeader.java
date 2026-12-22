@@ -15,7 +15,6 @@ public class SectionHeader extends JComponent
 	private String title;
 	private String note;
 	private String right;
-	private Glyph noteGlyph;
 
 	public SectionHeader(String title)
 	{
@@ -35,13 +34,6 @@ public class SectionHeader extends JComponent
 	{
 		this.note = note;
 		repaint();
-		return this;
-	}
-
-	/** A glyph after the note ("recent + ★"). */
-	public SectionHeader noteGlyph(Glyph glyph)
-	{
-		this.noteGlyph = glyph;
 		return this;
 	}
 
@@ -80,11 +72,6 @@ public class SectionHeader extends JComponent
 			}
 			int x = Txt.width(g, segs, getFont());
 			Txt.paintSegs(g, segs, getFont(), SwingConstants.LEFT, 0, 2, x + 1, h - 2);
-			if (noteGlyph != null)
-			{
-				noteGlyph.paint(g, x + 3, (h - 9) / 2 + 1, 10, Theme.STAR);
-				x += 14;
-			}
 			int end = getWidth();
 			if (right != null)
 			{
