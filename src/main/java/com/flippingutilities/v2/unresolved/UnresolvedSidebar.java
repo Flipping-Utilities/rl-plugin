@@ -582,7 +582,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 					continue;
 				}
 			}
-			String effect = Choice.LEAVE.equals(e.getKey()) ? (kind == UnresolvedKind.LONG_HELD ? "no change" : "stays out of profit")
+			String effect = AnswerId.LEAVE.equals(e.getKey()) ? (kind == UnresolvedKind.LONG_HELD ? "no change" : "stays out of profit")
 				: d == 0 ? "no profit change" : "profit " + UiFormat.signedGp(d);
 			answers.add(new OlderGroup.Answer(e.getKey(), label, effect));
 		}
@@ -667,19 +667,19 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	{
 		switch (choiceId)
 		{
-			case Choice.LEAVE:
+			case AnswerId.LEAVE:
 				return kind == UnresolvedKind.LONG_HELD ? "Keep all as Flip stock" : "Leave all unresolved";
-			case "invest":
+			case AnswerId.INVEST:
 				return "Move all to Investments";
-			case "kept-pool":
+			case AnswerId.KEPT_POOL:
 				return "Move all to Kept";
-			case "used":
+			case AnswerId.USED:
 				return "All used up (expense)";
-			case Det.OUTSIDE:
+			case AnswerId.OUTSIDE:
 				return "All sold or used elsewhere: just close";
-			case "gone-close":
+			case AnswerId.GONE_CLOSE:
 				return "Mark all as gone: just close";
-			case "gone-loss":
+			case AnswerId.GONE_LOSS:
 				return "Mark all as gone: count as a loss";
 			default:
 				return null;
@@ -928,7 +928,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			{
 				return ActionResult.failed("That sale was sorted out meanwhile");
 			}
-			return answer(s, Choice.LEAVE, null, false, false);
+			return answer(s, AnswerId.LEAVE, null, false, false);
 		}
 
 		@Override

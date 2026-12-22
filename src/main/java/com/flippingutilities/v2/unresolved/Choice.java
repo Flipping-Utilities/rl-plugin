@@ -25,10 +25,6 @@ public class Choice
 		ACCOUNT
 	}
 
-	public static final String LEAVE = "leave";
-	public static final String COST = "cost";
-	public static final String ACCOUNT = "account";
-
 	String id;
 	String label;
 	/** "profit +73M · {Kept}: 1 -> 0"; null when it needs input first. */
@@ -62,6 +58,6 @@ public class Choice
 
 	public boolean isLeave()
 	{
-		return LEAVE.equals(id);
+		return AnswerId.LEAVE.equals(id);
 	}
 }

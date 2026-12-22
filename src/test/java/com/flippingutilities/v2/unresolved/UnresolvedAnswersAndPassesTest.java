@@ -80,7 +80,7 @@ public class UnresolvedAnswersAndPassesTest
 		k.sell(A, 11802, 1, 15_300_000L, T + D);
 		k.scan();
 		Suggestion s = k.service.view().getSuggestions().get(0);
-		k.service.accept(s.getKey(), Choice.COST, "14.2m", false, false);
+		k.service.accept(s.getKey(), AnswerId.COST, "14.2m", false, false);
 		k.scan();
 		assertNull(k.service.view().get(s.getKey()));
 		String answered = state(k);

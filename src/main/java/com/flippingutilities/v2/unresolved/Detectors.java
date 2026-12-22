@@ -243,7 +243,7 @@ public final class Detectors
 		String key = SuggestionRecord.key(Det.BROKEN, item, java.util.Arrays.asList(dup.getId(), original.getId()));
 		long stake = dup.getSpent();
 		DecisionRecord del = Guesses.deleteTrade(account, item, dup.getId());
-		Choice remove = Choice.builder().id("delete").label("Remove the extra order").effect("counted once instead of twice")
+		Choice remove = Choice.builder().id(AnswerId.DELETE).label("Remove the extra order").effect("counted once instead of twice")
 			.account(account).records(Collections.singletonList(del)).items(new int[]{item}).build();
 		boolean legacy = legacyTrade(f, dup.getId());
 		return base(Det.BROKEN, item, dup.getUpdatedAt())
@@ -251,7 +251,7 @@ public final class Detectors
 			.saleLine((dup.isBuy() ? "bought " : "sold ") + UiFormat.qty(dup.getFilledQty()) + UiFormat.DOT + UiFormat.gp(dup.getSpent())
 				+ UiFormat.DOT + day(dup.getUpdatedAt()))
 			.guessText("counted twice").guessResult("remove").whatWeSaw(saw).group("Double-counted orders")
-			.guessChoice("delete").choice(remove).choice(leave(account, item, Det.BROKEN))
+			.guessChoice(AnswerId.DELETE).choice(remove).choice(leave(account, item, Det.BROKEN))
 			.record(record(Det.BROKEN, key, account, item, dup.getId(), original.getId(), null, Det.baseConfidence(Det.BROKEN),
 				legacy, dup.getUpdatedAt(), del))
 			.build();
@@ -558,13 +558,13 @@ public final class Detectors
 			if (used > 0)
 			{
 				long effect = proceeds * used / qty - tax * used / qty - cost;
-				choices.add(Choice.builder().id("kept").label("It was my Kept " + shortName(item))
+				choices.add(Choice.builder().id(AnswerId.KEPT).label("It was my Kept " + shortName(item))
 					.effect(effectText(effect, "{Kept}: " + UiFormat.qty(keptQty) + " -> " + UiFormat.qty(keptQty - used)))
 					.profitDelta(effect).account(account).records(moves).items(new int[]{item})
 					.rule(Rule.builder().when(Rule.Predicate.builder().item(item).buy(false).account(account).build())
 						.policy(PolicyType.SELL).addPool(Pool.FLIP).addPool(Pool.PERSONAL).build())
 					.ruleText("Sales of " + name + " also use your Kept ones").build());
-				guessChoice = "kept";
+				guessChoice = AnswerId.KEPT;
 				conf = Confidence.LIKELY;
 				guessText = "from {Kept}";
 				guessEffect = effect;
@@ -607,7 +607,7 @@ public final class Detectors
 		{
 			saw.append(f.buys.isEmpty() ? " It was never bought on this account." : " Earlier buys were all used by other sales.");
 		}
-		choices.add(Choice.builder().id(Choice.ACCOUNT).label("From another account…").account(account).input(Choice.Input.ACCOUNT)
+		choices.add(Choice.builder().id(AnswerId.ACCOUNT).label("From another account…").account(account).input(Choice.Input.ACCOUNT)
 			.items(new int[]{item}).build());
 		choices.add(costChoice(account, item, runs));
 		choices.add(leave(account, item, Det.MISSING_BUY));
@@ -734,7 +734,7 @@ public final class Detectors
 		Choice accept = Choice.builder().id(Det.REVERSE).label("Reverse flip: I sold first, then rebought")
 			.effect(effectText(effect, "the old buy goes to {Kept}")).profitDelta(effect).account(account).records(swaps)
 			.items(new int[]{item}).build();
-		Choice keep = Choice.builder().id(Choice.LEAVE).label("It was a regular flip").effect("keeps the pairing; won't ask again")
+		Choice keep = Choice.builder().id(AnswerId.LEAVE).label("It was a regular flip").effect("keeps the pairing; won't ask again")
 			.account(account).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(Det.REVERSE).build()).dismiss(true).build())
 			.ruleText("Don't ask about reverse flips of " + names.apply(item)).build();
@@ -918,8 +918,8 @@ public final class Detectors
 		String key = SuggestionRecord.key(Det.STALE, item, Collections.singletonList(anchor));
 		Long value = valueNow(item, qty);
 		List<Choice> choices = new ArrayList<>();
-		choices.add(moveChoice("invest", "Investments", "hold long term", account, item, lots, ranges, Pool.MERCH, qty, name));
-		choices.add(moveChoice("kept-pool", "Kept", "I use it", account, item, lots, ranges, Pool.PERSONAL, qty, name));
+		choices.add(moveChoice(AnswerId.INVEST, "Investments", "hold long term", account, item, lots, ranges, Pool.MERCH, qty, name));
+		choices.add(moveChoice(AnswerId.KEPT_POOL, "Kept", "I use it", account, item, lots, ranges, Pool.PERSONAL, qty, name));
 		// old stock from before 2.0 used up: the loss dated at the item's last 1.x trade, as the upgrade's answer does
 		long[] usedAt = new long[lots.size()];
 		for (int i = 0; i < lots.size(); i++)
@@ -931,22 +931,22 @@ public final class Detectors
 		{
 			dated |= t > 0;
 		}
-		choices.add(writeoffChoice("used", "Used up", dated ? "an expense at its last 1.x trade" : "counts as an expense", account, item, lots,
+		choices.add(writeoffChoice(AnswerId.USED, "Used up", dated ? "an expense at its last 1.x trade" : "counts as an expense", account, item, lots,
 			ranges, WriteoffMode.LOSS, "consumed", usedAt, costKnown ? -cost : null, Rule.builder().when(Rule.Predicate.builder().item(item).buy(true).account(account).build())
 				.policy(PolicyType.CONSUMED).build(), "Future " + name + " buys are used up"));
-		choices.add(writeoffChoice("gone-loss", "Mark as gone: count as a loss", "dropped, died, lost to a scam", account, item, lots,
+		choices.add(writeoffChoice(AnswerId.GONE_LOSS, "Mark as gone: count as a loss", "dropped, died, lost to a scam", account, item, lots,
 			ranges, WriteoffMode.LOSS, "gone", costKnown ? -cost : null, null, null));
 		// bought before 2.0 and sold or used where the plugin didn't see it (a recipe it never recorded, another client):
 		// closed with no profit change, dated like used up
-		choices.add(writeoffChoice(Det.OUTSIDE, "Sold or used elsewhere", "closed, no profit change", account, item, lots,
+		choices.add(writeoffChoice(AnswerId.OUTSIDE, "Sold or used elsewhere", "closed, no profit change", account, item, lots,
 			ranges, WriteoffMode.CLOSE, Det.OUTSIDE, dated ? usedAt : null, 0L, null, null));
-		choices.add(writeoffChoice("gone-close", "Mark as gone: no loss", "dropped or lost; no profit change", account, item, lots, ranges,
+		choices.add(writeoffChoice(AnswerId.GONE_CLOSE, "Mark as gone: no loss", "dropped or lost; no profit change", account, item, lots, ranges,
 			WriteoffMode.CLOSE, "gone", 0L, null, null));
-		choices.add(Choice.builder().id(Choice.LEAVE).label("Keep it as Flip stock").effect("won't ask again for these")
+		choices.add(Choice.builder().id(AnswerId.LEAVE).label("Keep it as Flip stock").effect("won't ask again for these")
 			.account(account).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(Det.STALE).build()).dismiss(true).build())
 			.ruleText("Don't flag long-held " + name).build());
-		String guess = big ? "invest" : "kept-pool";
+		String guess = big ? AnswerId.INVEST : AnswerId.KEPT_POOL;
 		boolean legacy = legacyLot(account, lots.get(0));
 		String held = UiFormat.duration(now - oldest);
 		return base(Det.STALE, item, oldest)
@@ -1025,13 +1025,13 @@ public final class Detectors
 
 	private Choice costChoice(String account, int item, List<ItemFacts.Run> runs)
 	{
-		return Choice.builder().id(Choice.COST).label("Enter what it cost…").account(account).input(Choice.Input.COST)
+		return Choice.builder().id(AnswerId.COST).label("Enter what it cost…").account(account).input(Choice.Input.COST)
 			.items(new int[]{item}).build();
 	}
 
 	private Choice leave(String account, int item, String det)
 	{
-		return Choice.builder().id(Choice.LEAVE).label("Don't count it").effect("stays out of profit; no more questions")
+		return Choice.builder().id(AnswerId.LEAVE).label("Don't count it").effect("stays out of profit; no more questions")
 			.account(account).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(det).build()).dismiss(true).build())
 			.ruleText("Leave " + names.apply(item) + " sales like this unresolved").build();

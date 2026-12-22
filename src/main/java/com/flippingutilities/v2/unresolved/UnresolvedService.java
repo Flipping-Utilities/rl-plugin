@@ -2305,7 +2305,7 @@ public final class UnresolvedService implements AutoCloseable
 	/** "Leave unresolved" / the cross on a row: a dismissal under the suggestion's key. */
 	public Applied dismiss(String key)
 	{
-		return accept(key, Choice.LEAVE, null, false, false);
+		return accept(key, AnswerId.LEAVE, null, false, false);
 	}
 
 	/** Keeps the movements an answer wrote (undo from "Resolved this month" deletes them without reloading). */
