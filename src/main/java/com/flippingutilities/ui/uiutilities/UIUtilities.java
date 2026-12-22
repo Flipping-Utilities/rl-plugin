@@ -49,11 +49,13 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JToggleButton;
+import javax.swing.SwingUtilities;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Point;
+import java.awt.Window;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -194,9 +196,46 @@ public class UIUtilities
 		return Math.round(value * scale) / (double) scale + 0.0;
 	}
 
+	/**
+	 * A dialog showing the panel. A Swing component has only one parent, and some panels are shown from more than one
+	 * dialog (the profile/login panel opens from both the classic and the 2.0 sidebar), so the dialog takes the panel
+	 * back each time it is packed or shown, closing the other dialog if that one still shows it.
+	 */
 	public static JDialog createModalFromPanel(Component parent, JComponent panel)
 	{
-		JDialog modal = new JDialog();
+		JDialog modal = new JDialog()
+		{
+			@Override
+			public void pack()
+			{
+				adoptPanel();
+				super.pack();
+			}
+
+			@Override
+			public void setVisible(boolean visible)
+			{
+				if (visible)
+				{
+					adoptPanel();
+				}
+				super.setVisible(visible);
+			}
+
+			private void adoptPanel()
+			{
+				if (panel.getParent() == getContentPane())
+				{
+					return;
+				}
+				Window previous = SwingUtilities.getWindowAncestor(panel);
+				getContentPane().add(panel);
+				if (previous != null && previous != this && previous.isVisible())
+				{
+					previous.setVisible(false);
+				}
+			}
+		};
 		modal.add(panel);
 		modal.setLocationRelativeTo(parent);
 		return modal;
