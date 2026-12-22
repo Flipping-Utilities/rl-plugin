@@ -82,6 +82,8 @@ public class RandomPlayTest extends RecordingFixture
 		tearDownClients();
 		clients.clear();
 		v1Seen.clear();
+		// a long range would fill the disk
+		com.google.common.io.MoreFiles.deleteRecursively(root, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
 		setUpClients();
 		begin(100 + seed);
 		rnd = new Random(seed);
