@@ -159,7 +159,7 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		java.util.concurrent.atomic.AtomicInteger looks = new java.util.concurrent.atomic.AtomicInteger();
 		return new LedgerSidebarSource(() ->
 		{
-			shown.rt.publish(file, shown.rt.statuses().get(file).running(0.5, looks.incrementAndGet(), 1_000));
+			shown.rt.publish(file, shown.rt.statuses().get(file).opened(false).running(0.5, looks.incrementAndGet(), 1_000));
 			return shown.rt;
 		}, this, (LiveSnapshotProvider) null, directory, this::name);
 	}
