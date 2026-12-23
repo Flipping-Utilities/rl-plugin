@@ -282,15 +282,15 @@ The upgrade used to journal the account's whole past in the upgrade month (27 MB
 filed under the months of their facts right after the conversion (`Repartition`, perf-followup.md §2). The engine sums
 whole months from its index and partial months in its 2-month hot window from memory. A partial month older than that
 reads the arrival months from that month up to today, skipping those whose index shows they can't settle it: ~1 s on a
-recalculated Novitas, several seconds on keep past. So the Profit tab still only asks for those:
+recalculated Novitas, several seconds on keep past. Since the journal keeps columns a cut old month takes about 0.1 s.
 
-- **Ranges over 62 days get one bar per UTC month** (`LedgerSidebarSource.monthlyBars`, with "December 2026" in the
-  tooltip). Daily bars over a year meant hundreds of partial-month reads. Profit "All" takes 50 ms on Novitas.
-- **A range starting within a time zone's offset of an old UTC month start begins at that UTC month start**
-  (`LedgerSidebarSource.indexAligned`). This covers "This year" from local 1 January. On Novitas it went from
-  1.7 to 2.1 s down to 7 ms.
-  - The cost: up to 14 hours around that midnight may be counted or skipped.
-  - Exact: the current and previous months, mid-month starts, and the item page.
+- **Every period starts and ends exactly** ("This year" at the player's midnight, not UTC's). The part before the hot window is
+  kept until an old month changes (`OldTotals`, by `LedgerSnapshot.getOldVersions`), so a refresh doesn't read it again.
+- **The chart's steps add up to the period** (`ProfitBars`): minutes up to 8 hours, hours up to 2 days, days up to 62, months up
+  to 5 years, then years. Months before the hot window meet at midnight UTC, as the index has them: a sale made in the hours
+  between that and the player's midnight counts under the month next to its own. The total is exact.
+- Measured on Novitas (`ProfitSpeedTest`, ~180,000 offers): 130 ms at most the first time, 90 ms at a refresh. A trade being
+  recorded waits as long at most; the game's own thread never does.
 
 ## 5. Acceptance
 
