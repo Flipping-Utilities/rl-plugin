@@ -28,7 +28,7 @@ import java.util.function.Supplier;
 /**
  * Implementations of the sidebar interfaces that forward every call to whatever {@code current} returns at that
  * moment. The sidebar's sources are built once, while what backs them (2.0's runtime and its Unresolved service)
- * starts and stops with the classic switch and the history folder. Written out by hand (no reflection proxies: Plugin
+ * starts and stops with the history folder. Written out by hand (no reflection proxies: Plugin
  * Hub review, review M30); a method added to one of these interfaces fails to compile here until it is forwarded.
  */
 final class Delegates

@@ -8,6 +8,7 @@ import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.live.OpenLotReplay;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
+import com.flippingutilities.v2.live.TestSnapshots;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -88,9 +89,9 @@ public final class W11Fixtures
 		names.put(NATURE, "Nature rune");
 		names.put(SCALES, "Zulrah's scales");
 
-		Map<Integer, SnapshotBuilder.ItemState> items = new HashMap<>();
-		trades.forEach((id, list) -> items.put(id, new SnapshotBuilder.ItemState(ACC, id, names.get(id), OpenLotReplay.replay(list))));
-		Map<String, Map<Integer, SnapshotBuilder.ItemState>> byAcc = new HashMap<>();
+		Map<Integer, TestSnapshots.ItemState> items = new HashMap<>();
+		trades.forEach((id, list) -> items.put(id, new TestSnapshots.ItemState(ACC, id, names.get(id), OpenLotReplay.replay(list))));
+		Map<String, Map<Integer, TestSnapshots.ItemState>> byAcc = new HashMap<>();
 		byAcc.put(ACC, items);
 
 		Map<Integer, MarketPrices> market = new HashMap<>();
@@ -114,7 +115,7 @@ public final class W11Fixtures
 			slot(5, SCALES, names, true, 160, 20_000, 20_000, NOW - 2 * MIN, SlotView.Phase.DONE, "sc-b1"),
 			null, null);
 
-		return SnapshotBuilder.build(7, NOW, SnapshotBuilder.Inputs.builder()
+		return TestSnapshots.build(7, NOW, TestSnapshots.Inputs.builder()
 			.accountId(ACC)
 			.sessionStartMs(NOW - 3 * HOUR)
 			.loggedInMs(2 * HOUR + 59 * MIN)

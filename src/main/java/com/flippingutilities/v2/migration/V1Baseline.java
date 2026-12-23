@@ -129,7 +129,7 @@ public final class V1Baseline
 	{
 	}
 
-	/** Reads a v1 file through the client's Gson and hydrates it the way 1.x's prepareForUse does for these numbers. */
+	/** Reads a v1 file through the client's Gson and completes it the way 1.x does for these numbers. */
 	public static AccountData load(Filepath file, Gson gson) throws IOException
 	{
 		AccountData data;
@@ -150,7 +150,7 @@ public final class V1Baseline
 		Map<String, OfferEvent> byUuid = new HashMap<>();
 		for (FlippingItem item : data.getTrades())
 		{
-			item.hydrate(0);
+			item.addMissingIds();
 			for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
 			{
 				byUuid.put(o.getUuid(), o);
@@ -168,6 +168,7 @@ public final class V1Baseline
 	public static Result compute(AccountData data)
 	{
 		List<RecipeFlipGroup> groups = data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+		Map<Integer, Map<String, Integer>> byRecipes = usedByRecipes(groups);
 		Map<String, Long> consumed = new HashMap<>();
 		long items = 0;
 		int orders = 0;
@@ -178,7 +179,7 @@ public final class V1Baseline
 		{
 			List<OfferEvent> history = item.getHistory().getCompressedOfferEvents();
 			orders += history.size();
-			Map<String, PartialOffer> partials = partials(groups, item.getItemId());
+			Map<String, Integer> partials = byRecipes.getOrDefault(item.getItemId(), Collections.emptyMap());
 			List<OfferEvent> offers = new ArrayList<>();
 			for (OfferEvent o : history)
 			{
@@ -213,6 +214,7 @@ public final class V1Baseline
 	public static long periodTotal(AccountData data, long fromMs)
 	{
 		List<RecipeFlipGroup> groups = data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+		Map<Integer, Map<String, Integer>> byRecipes = usedByRecipes(groups);
 		long total = 0;
 		for (FlippingItem item : data.getTrades())
 		{
@@ -226,7 +228,7 @@ public final class V1Baseline
 			}
 			if (!offers.isEmpty())
 			{
-				total += walk(item.getItemId(), offers, partials(groups, item.getItemId()), new ArrayList<>(), new HashMap<>(),
+				total += walk(item.getItemId(), offers, byRecipes.getOrDefault(item.getItemId(), Collections.emptyMap()), new ArrayList<>(), new HashMap<>(),
 					new HashMap<>());
 			}
 		}
@@ -244,7 +246,7 @@ public final class V1Baseline
 	}
 
 	/** The header's per-item number, recording the slices; partial offers reduce an offer's units (first units). */
-	private static long walk(int itemId, List<OfferEvent> offers, Map<String, PartialOffer> partials, List<Slice> slices,
+	private static long walk(int itemId, List<OfferEvent> offers, Map<String, Integer> partials, List<Slice> slices,
 		Map<String, Long> consumed, Map<Integer, List<Part>> unsold)
 	{
 		List<Part> buys = new ArrayList<>();
@@ -255,10 +257,10 @@ public final class V1Baseline
 		{
 			long qty = o.getCurrentQuantityInTrade();
 			long used = 0;
-			PartialOffer po = partials.get(o.getUuid());
-			if (po != null)
+			Integer inRecipes = partials.get(o.getUuid());
+			if (inRecipes != null)
 			{
-				used = po.amountConsumed;
+				used = inRecipes;
 				consumed.merge(o.getUuid(), used, Long::sum);
 			}
 			long remaining = qty - used;
@@ -354,32 +356,28 @@ public final class V1Baseline
 		return money;
 	}
 
-	/** {@code RecipeHandler.getOfferIdToPartialOffer} as released: consumption summed over the item's groups. */
-	static Map<String, PartialOffer> partials(List<RecipeFlipGroup> groups, int itemId)
+	/** Item to offer to the units the recipe flips use of it (1.x: summed over an item's recipe flips). */
+	static Map<Integer, Map<String, Integer>> usedByRecipes(List<RecipeFlipGroup> groups)
 	{
-		Map<String, PartialOffer> out = new HashMap<>();
+		Map<Integer, Map<String, Integer>> out = new HashMap<>();
 		for (RecipeFlipGroup g : groups)
 		{
-			if (!g.isInGroup(itemId))
+			for (RecipeFlip f : g.getRecipeFlips())
 			{
-				continue;
+				addUsed(f.getOutputs(), out);
+				addUsed(f.getInputs(), out);
 			}
-			g.getOfferIdToPartialOffer(itemId).forEach((id, po) ->
-			{
-				PartialOffer prev = out.get(id);
-				if (prev != null)
-				{
-					PartialOffer c = prev.clone();
-					c.amountConsumed += po.amountConsumed;
-					out.put(id, c);
-				}
-				else
-				{
-					out.put(id, po);
-				}
-			});
 		}
 		return out;
+	}
+
+	private static void addUsed(Map<Integer, Map<String, PartialOffer>> side, Map<Integer, Map<String, Integer>> out)
+	{
+		side.forEach((item, offers) ->
+		{
+			Map<String, Integer> byOffer = out.computeIfAbsent(item, k -> new HashMap<>());
+			offers.values().forEach(po -> byOffer.merge(po.getOfferUuid(), po.amountConsumed, Integer::sum));
+		});
 	}
 
 	private static RecipeSlice recipeSlice(RecipeFlip f)

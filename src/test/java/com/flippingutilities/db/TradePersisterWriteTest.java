@@ -2,6 +2,8 @@ package com.flippingutilities.db;
 
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.In1x;
+import com.flippingutilities.v2.storage.v1.V1Files;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,7 +28,7 @@ public class TradePersisterWriteTest
 		persister.writeToFile("Main", data);
 		persister.writeToFile("Main", data);
 
-		assertEquals(1, persister.loadAccount("Main").getTrades().size());
+		assertEquals(1, In1x.load(dir, "Main", RuneLiteAPI.GSON).getTrades().size());
 		try (Stream<Path> files = Files.list(dir))
 		{
 			assertFalse(files.anyMatch(p -> p.getFileName().toString().endsWith(".tmp")));
@@ -67,7 +69,7 @@ public class TradePersisterWriteTest
 	}
 
 	@Test
-	public void aCrashedWritesTemporaryFileIsRemovedOnStartup() throws Exception
+	public void aCrashedWritesTemporaryFileIsRemovedLater() throws Exception
 	{
 		Path dir = Files.createTempDirectory("persister-stale-");
 		Path stale = dir.resolve("Main.json.abc.tmp");
@@ -75,9 +77,27 @@ public class TradePersisterWriteTest
 		Files.write(stale, new byte[]{1});
 		Files.write(fresh, new byte[]{1});
 		Files.setLastModifiedTime(stale, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 2 * 60 * 60_000));
-		new TradePersister(RuneLiteAPI.GSON, Filepath.Unchecked.getRooted(dir)).setupFlippingFolder();
+		TradePersister.removeStaleTmp(Filepath.Unchecked.getRooted(dir));
 		assertFalse(Files.exists(stale));
 		assertTrue("another client may be writing it right now", Files.exists(fresh));
+	}
+
+	@Test
+	public void sameFileTellsCaseInsensitiveNamesApart() throws Exception
+	{
+		Path dir = Files.createTempDirectory("rename-same-");
+		Filepath root = Filepath.Unchecked.getRooted(dir);
+		Files.write(dir.resolve("abc.json"), new byte[]{1});
+		assertTrue(V1Files.sameFile(root, "abc.json", "abc.json"));
+		assertFalse(V1Files.sameFile(root, "abc.json", "abd.json"));
+		boolean caseInsensitive = Files.exists(dir.resolve("ABC.json"));
+		assertEquals("one file under both names only where the file system ignores case", caseInsensitive,
+			V1Files.sameFile(root, "abc.json", "ABC.json"));
+		if (!caseInsensitive)
+		{
+			Files.write(dir.resolve("ABC.json"), new byte[]{2});
+			assertFalse("two real files", V1Files.sameFile(root, "abc.json", "ABC.json"));
+		}
 	}
 
 	@SuppressWarnings("unused")

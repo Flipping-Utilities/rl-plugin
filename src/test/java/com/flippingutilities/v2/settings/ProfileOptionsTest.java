@@ -177,22 +177,6 @@ public class ProfileOptionsTest
 	}
 
 	@Test
-	public void aStaleClassicViewDoesntUndo20sChanges()
-	{
-		ProfileOptions p = ProfileOptions.load(root, GSON, null);
-		p.put("x", 1);
-		p.put("y", 1);
-		JsonObject base = p.tree();
-		p.put("y", 2); // 2.0 changed y after the classic view was decoded
-		JsonObject legacy = base.deepCopy();
-		legacy.addProperty("x", 3); // the classic UI changed x
-		assertTrue(p.absorb(legacy, base));
-		assertEquals(3, p.raw("x").getAsInt());
-		assertEquals("unchanged in the classic view: 2.0's value stays", 2, p.raw("y").getAsInt());
-		assertFalse("nothing new the second time", p.absorb(legacy, legacy));
-	}
-
-	@Test
 	public void theInstaNoticeIsShownOnce() throws Exception
 	{
 		write("{\"options\":[{\"key\":\"o\",\"property\":\"undercut\",\"modifier\":\"+0\",\"isQuantityOption\":false}],"

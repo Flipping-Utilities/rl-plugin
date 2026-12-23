@@ -281,7 +281,7 @@ public class V2RuntimeTest extends RuntimeFixture
 	}
 
 	@Test
-	public void aRenamedAccountTakesItsFileAlongAndKeepsTheSessionFields() throws Exception
+	public void aLoginUnderANewNameTakesTheFileAlong() throws Exception
 	{
 		seed("Pak hem");
 		start();
@@ -289,7 +289,10 @@ public class V2RuntimeTest extends RuntimeFixture
 		rt.onLogin("444", "Pak hem", now);
 		await("Pak hem.json", MigrationStatus::isUpgraded);
 		byte[] before = sha(root.resolve("Pak hem.json"));
-		assertTrue(rt.renamed("444", "Pak hem", "Pak hem 2").join());
+		long session = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem.json")), GSON).getAccumulatedSessionTimeMillis();
+		rt.onLogout("444");
+		rt.onLogin("444", "Pak hem 2", now);
+		await("Pak hem 2.json", MigrationStatus::isUpgraded);
 		assertFalse(Files.exists(root.resolve("Pak hem.json")));
 		assertTrue("moved byte for byte", MessageDigest.isEqual(before, sha(root.resolve("Pak hem 2.json"))));
 		assertFalse("only the file it holds", rt.renamed("444", "Pak hem", "Other").join());
@@ -302,7 +305,7 @@ public class V2RuntimeTest extends RuntimeFixture
 		assertEquals(1, rt.writeV1Copy("444").join().getWritten());
 		AccountData v1 = V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Pak hem 2.json")), GSON);
 		assertTrue("the escape hatch follows the new name", hasOffer(v1, "w3-renamed-buy"));
-		assertEquals("1.x's session fields copied in", 4242, v1.getAccumulatedSessionTimeMillis());
+		assertEquals("what only 1.x uses stays", session, v1.getAccumulatedSessionTimeMillis());
 		assertTrue(rt.upgraded("444"));
 	}
 

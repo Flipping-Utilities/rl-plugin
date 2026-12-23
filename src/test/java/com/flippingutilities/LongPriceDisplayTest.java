@@ -1,6 +1,6 @@
 package com.flippingutilities;
 
-import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.model.TimeseriesPoint;
 import com.flippingutilities.model.TimeseriesResponse;
@@ -14,7 +14,6 @@ import com.flippingutilities.utilities.GeHistoryTabExtractor;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.google.gson.Gson;
 import net.runelite.api.widgets.Widget;
-import net.runelite.client.util.QuantityFormatter;
 import org.junit.Test;
 
 import java.awt.Font;
@@ -39,25 +38,15 @@ public class LongPriceDisplayTest {
     }
 
     @Test
-    public void statsPanelAveragesRoundAndQuantitiesGroupDigits() {
-        //a profit of 47,031,100 gp over 24,999,927 flipped items is 1.88 gp/ea; per-item values
-        //under 10 gp keep their decimals instead of truncating half of the profit away
-        assertEquals("1.88 gp/ea", UIUtilities.formatPerItemStack(
-            (double) 47_031_100L / 24_999_927L, true) + " gp/ea");
-        assertEquals("2,352,971,263", QuantityFormatter.formatNumber(2_352_971_263L));
-        assertEquals("1,044,505,776", QuantityFormatter.formatNumber(1_044_505_776L));
-    }
-
-    @Test
     public void historyImportParsesLongUnitPricesAndTaxedTotals() {
-        assertEquals(3_000_000_001L, historyOffer("<col=ffffff>3,000,000,001 coins", 1).getPreTaxPrice());
+        assertEquals(3_000_000_001L, historyOffer("<col=ffffff>3,000,000,001 coins", 1).getPriceEach());
         assertEquals(3_000_000_001L,
-            historyOffer("<col=ffffff>(9,000,000,003 - 15,000,000)</col>", 3).getPreTaxPrice());
+            historyOffer("<col=ffffff>(9,000,000,003 - 15,000,000)</col>", 3).getPriceEach());
 
-        //a taxed total that doesn't divide evenly keeps its exact average
-        OfferEvent uneven = historyOffer("<col=ffffff>(201 - 4)</col>", 2);
-        assertEquals(100L, uneven.getPreTaxPrice());
-        assertEquals(100.5, uneven.getExactPreTaxPrice(), 1e-9);
+        //a taxed total that doesn't divide evenly keeps the exact total
+        GeHistoryImporter.Entry uneven = historyOffer("<col=ffffff>(201 - 4)</col>", 2);
+        assertEquals(100L, uneven.getPriceEach());
+        assertEquals(201L, uneven.getTotal());
     }
 
     @Test
@@ -92,11 +81,11 @@ public class LongPriceDisplayTest {
         assertEquals(Long.valueOf(5_000_000_001L), point.getAvgHighPrice());
     }
 
-    private OfferEvent historyOffer(String price, int quantity) {
+    private GeHistoryImporter.Entry historyOffer(String price, int quantity) {
         Widget action = widget("Bought", quantity);
         Widget item = widget("", quantity);
         Widget money = widget(price, quantity);
-        return GeHistoryTabExtractor.createOfferEventFromWidgetGroup(Arrays.asList(null, null, action, null, item, money));
+        return GeHistoryTabExtractor.entry(Arrays.asList(null, null, action, null, item, money));
     }
 
     private Widget widget(String text, int quantity) {

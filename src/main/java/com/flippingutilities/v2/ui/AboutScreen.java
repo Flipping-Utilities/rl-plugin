@@ -16,8 +16,7 @@ import javax.swing.border.EmptyBorder;
 import net.runelite.client.util.LinkBrowser;
 
 /**
- * About (B5): the community links that used to sit in the header, settings shortcuts, the switch back to the classic
- * sidebar, and a legend of the slot state shapes.
+ * About (B5): the community links that used to sit in the header, settings shortcuts, and a legend of the slot state shapes.
  */
 public class AboutScreen extends Screen
 {
@@ -58,8 +57,6 @@ public class AboutScreen extends Screen
 		recipes = FlatButton.outline("Custom recipes…", nav::openCustomRecipes);
 		recipes.setToolTipText("Your own recipes, for what the catalog lacks");
 		body.add(recipes);
-		body.add(FlatButton.ghost("Use the classic sidebar", host::useClassicSidebar));
-		body.add(WrapText.small("The classic sidebar is the 1.x layout, with the same data. You can come back from its settings.", Theme.DIM));
 
 		body.add(new SectionHeader("What the colours mean"));
 		body.add(swatch(Theme.GAIN, "green / red: money gained or lost"));

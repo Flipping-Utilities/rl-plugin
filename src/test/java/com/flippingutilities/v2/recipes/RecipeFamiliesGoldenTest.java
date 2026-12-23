@@ -255,8 +255,7 @@ public class RecipeFamiliesGoldenTest
 		Map<Integer, Map<String, PartialOffer>> picked = new HashMap<>();
 		picked.put(RUNE_PLATEBODY, Collections.singletonMap("b", new PartialOffer(body, 10)));
 		picked.put(NATURE, Collections.singletonMap("n", new PartialOffer(nats, 10)));
-		Recipe v1 = V1Recipes.toV1(alch);
-		RecipeFlip flip = new RecipeFlip(v1, picked, RecipeConsumption.netCoins(alch, used));
+		RecipeFlip flip = new RecipeFlip(Instant.EPOCH, Collections.emptyMap(), picked, RecipeConsumption.netCoins(alch, used));
 		assertEquals(371_000, flip.getExpense());
 		assertEquals(390_000, flip.getRevenue());
 		assertEquals(19_000, flip.getProfit());

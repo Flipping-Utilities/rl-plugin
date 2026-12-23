@@ -237,11 +237,6 @@ abstract class MultiClientFixture
 			}
 
 			@Override
-			public void v1Fields(String displayName, AccountData target)
-			{
-			}
-
-			@Override
 			public SelfCheckMetrics metrics()
 			{
 				return metrics;

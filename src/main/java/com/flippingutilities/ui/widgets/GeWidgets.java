@@ -1,5 +1,6 @@
 package com.flippingutilities.ui.widgets;
 
+import com.flippingutilities.utilities.Constants;
 import net.runelite.api.Client;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
@@ -17,13 +18,9 @@ public final class GeWidgets
 	public static final int SCRIPT_GE_OFFERS_SWITCHPANEL = 804;
 	/** Runs on most redraws {@link #SCRIPT_GE_OFFERS_SWITCHPANEL} does, and also when Collect is pressed. */
 	public static final int SCRIPT_GE_OFFERS_REDRAW = 782;
-	/** Runs when the GE history interface closes. */
-	public static final int SCRIPT_GE_HISTORY_CLOSED = 29;
 	/** Runs when a chatbox input prompt opens (the price prompt before the 2026-09-30 update). */
 	public static final int SCRIPT_CHATBOX_PROMPT_OPENED = 108;
 
-	/** Child of a GE slot widget with the slot's state text ("Buy", "Sell", "Empty"). */
-	public static final int SLOT_STATE_TEXT_CHILD = 16;
 
 	private GeWidgets()
 	{
@@ -34,4 +31,9 @@ public final class GeWidgets
 	{
 		return client.getWidget(InterfaceID.GeOffers.INDEX_0 + slot);
 	}
+
+    /** The chatbox asks for a number (a quantity, or a price: those can be long). */
+    public static boolean isNumericInputMode(int inputMode) {
+        return inputMode == Constants.MESLAYER_MODE_INT_INPUT || inputMode == Constants.MESLAYER_MODE_LONG_INPUT;
+    }
 }

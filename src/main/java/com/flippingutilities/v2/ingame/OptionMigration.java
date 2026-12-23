@@ -6,7 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Migrates saved offer options to 2.0. Pure, so it is tested on its own; {@code AccountWideData.setDefaults} calls
+ * Migrates saved offer options to 2.0. Pure, so it is tested on its own; {@code ProfileOptions} calls
  * it on every load (it is idempotent).
  * <ul>
  *     <li>1.x "insta buy" / "insta sell" options came from margin checks, which 2.0 removes: they become "wiki buy" /

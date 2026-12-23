@@ -41,8 +41,7 @@ import net.runelite.client.util.LinkBrowser;
 /**
  * The in-plugin Data screen (W9 A2/A6), per account: upgrade state with Review…, the 1.x file's status, account
  * groups, standing rules, export/import, delete account, and About (the community links that used to sit in the
- * header). It replaces the 1.x SettingsPanel; the W5 sidebar hosts it from its menu, the classic sidebar from the
- * header's gear.
+ * header). It replaces the 1.x SettingsPanel; the sidebar opens it from its menu.
  *
  * <p>Interaction rules from the UX direction: no confirm dialog except account deletion (which offers an export
  * first); results show in the sidebar's toast, pinned to the bottom; long work runs on {@code background}, never the EDT.

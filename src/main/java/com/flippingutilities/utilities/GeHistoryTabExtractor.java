@@ -1,66 +1,45 @@
 package com.flippingutilities.utilities;
 
-import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.google.common.collect.Lists;
-import lombok.extern.slf4j.Slf4j;
-import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.widgets.Widget;
 
-import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
-import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Extracts data from the widgets in the trade history tab so that the TradeHistoryTabPanel can display them. I wanted
- * the TradeHistoryTabPanel, and all UI components, to pretty much only draw stuff and not do much else, hence the separation.
+ * Reads the in-game GE history: its list is made of groups of 6 widgets, one per finished offer.
  */
-@Slf4j
-public class GeHistoryTabExtractor {
-    private static Pattern MULTI_ITEM_PATTERN = Pattern.compile(">= (.*) each");
-    private static Pattern SINGLE_ITEM_PATTERN = Pattern.compile(">(.*) coin");
-    private static Pattern ORIGINAL_PRICE_PATTERN = Pattern.compile("\\((.*) -");
+public final class GeHistoryTabExtractor {
+    private static final Pattern MULTI_ITEM_PATTERN = Pattern.compile(">= (.*) each");
+    private static final Pattern SINGLE_ITEM_PATTERN = Pattern.compile(">(.*) coin");
+    private static final Pattern ORIGINAL_PRICE_PATTERN = Pattern.compile("\\((.*) -");
 
-    public static List<OfferEvent> convertWidgetsToOfferEvents(Widget[] widgets) {
-        //a group of 6 widgets makes up an offer in the trade history tab
-        List<List<Widget>> groupsOfWidgets = Lists.partition(Arrays.asList(widgets), 6);
-        return groupsOfWidgets.stream().map(w -> createOfferEventFromWidgetGroup(w)).collect(Collectors.toList());
+    private GeHistoryTabExtractor() {
     }
 
-    public static OfferEvent createOfferEventFromWidgetGroup(List<Widget> widgets) {
-        //set slot to -1 so we can handle it appropriately in the history manager when the offer is added.
-        int slot = -1;
-        GrandExchangeOfferState offerState = getState(widgets.get(2));
-        int quantity = widgets.get(4).getItemQuantity();
-        int itemId = widgets.get(4).getItemId();
-        String priceText = widgets.get(5).getText();
-        long parsedPrice = parsePrice(priceText);
-        //taxed offers show the pre-tax total rather than the price of each item
-        boolean isTotalPrice = isTaxedTotal(priceText);
-        long price = isTotalPrice ? parsedPrice / quantity : parsedPrice;
-        Double exactPrice = isTotalPrice ? OfferEvent.exactAveragePrice(parsedPrice, quantity) : null;
-        boolean isBuy = offerState == GrandExchangeOfferState.BOUGHT;
-        Instant time = Instant.now();
-        int totalQuantity = quantity;
-        int tickArrivedAt = -1;
-        //just making ticksSinceFirst offer something > 2 so it doesn't count as a margin check
-        int ticksSinceFirstOffer = 10;
+    public static List<GeHistoryImporter.Entry> entries(Widget[] widgets) {
+        return Lists.partition(Arrays.asList(widgets), 6).stream().map(GeHistoryTabExtractor::entry).collect(Collectors.toList());
+    }
 
-        OfferEvent offerEvent = new OfferEvent(UUID.randomUUID().toString(), isBuy, itemId, quantity, price, time, slot, offerState, tickArrivedAt, ticksSinceFirstOffer, totalQuantity, null, false, null, null,0,0, exactPrice);
-        return offerEvent;
+    public static GeHistoryImporter.Entry entry(List<Widget> group) {
+        boolean buy = group.get(2).getText().startsWith("Bought");
+        long quantity = group.get(4).getItemQuantity();
+        String priceText = group.get(5).getText();
+        long price = parsePrice(priceText);
+        //taxed offers show the pre-tax total rather than the price of each item
+        boolean total = isTaxedTotal(priceText);
+        return new GeHistoryImporter.Entry(group.get(4).getItemId(), buy, quantity, total ? price / quantity : price,
+            total ? price : price * quantity);
     }
 
     /**
-     * Gets original price of each item (price before ge tax) from the ge history. We want
-     * to get the price before ge tax bc the the price after ge tax is always calculated by the
-     * OfferEvent class wherever we need to display it. That means that if we get the price after tax
-     * here and then construct an OfferEvent with that price, and then try to display the OfferEvent's price
-     * using OfferEvent.getPrice(), we will effectively be applying the ge tax twice.
-     * @return the original price of each item in the offer, or the original total price if
-     * {@link #isTaxedTotal(String)} is true
+     * The price before the GE tax: 2.0 takes the tax off itself.
+     *
+     * @return the price of each item, or the total when {@link #isTaxedTotal(String)}
      */
     private static long parsePrice(String text) {
         String numString;
@@ -97,14 +76,5 @@ public class GeHistoryTabExtractor {
 
     private static boolean isTaxedTotal(String text) {
         return text.contains(")</col>");
-    }
-
-    private static GrandExchangeOfferState getState(Widget w) {
-        String text = w.getText();
-        if (text.startsWith("Bought")) {
-            return GrandExchangeOfferState.BOUGHT;
-        } else {
-            return GrandExchangeOfferState.SOLD;
-        }
     }
 }

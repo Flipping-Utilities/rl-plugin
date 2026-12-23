@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.recipes;
 
-import com.flippingutilities.model.AccountWideData;
 import com.flippingutilities.utilities.Recipe;
 import com.flippingutilities.utilities.RecipeItem;
 import com.flippingutilities.v2.settings.ProfileOptions;
@@ -12,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import net.runelite.client.util.Filepath;
@@ -56,6 +56,13 @@ public class RecipeServiceTest
 			Arrays.asList(RecipeComponent.of(30843, Qty.parse("1.5")), RecipeComponent.byproduct(995, Qty.of(1, 3))), true, null, null);
 	}
 
+	/** The recipe lists of accountwide.json, as 1.x reads them ({@code customRecipes}: a 2.0 beta's 1.x). */
+	private static final class In1x
+	{
+		List<Recipe> localRecipes = new java.util.ArrayList<>();
+		List<CatalogRecipe> customRecipes = new java.util.ArrayList<>();
+	}
+
 	private RecipeService load()
 	{
 		RecipeService s = new RecipeService(RecipeCatalogTest.CATALOG, GSON);
@@ -67,8 +74,8 @@ public class RecipeServiceTest
 	public void recipesA1xInstallSavedAreTakenInAndBothListsWritten() throws Exception
 	{
 		// a 1.x install's file: localRecipes only, in its format
-		AccountWideData v1 = new AccountWideData();
-		v1.getLocalRecipes().add(new Recipe(Collections.singletonList(new RecipeItem(1, 1)),
+		In1x v1 = new In1x();
+		v1.localRecipes.add(new Recipe(Collections.singletonList(new RecipeItem(1, 1)),
 			Collections.singletonList(new RecipeItem(2, 3)), "Old"));
 		Files.write(dir.resolve("accountwide.json"), GSON.toJson(v1).replace("{", "{\"jwt\":\"keep\",").getBytes(StandardCharsets.UTF_8));
 
@@ -85,9 +92,9 @@ public class RecipeServiceTest
 		assertFalse("v1 views never serialize their source", json.contains("\"source\""));
 
 		// 1.x reads its list from the same file: both recipes, as whole numbers
-		AccountWideData as1x = GSON.fromJson(json, AccountWideData.class);
-		assertEquals(2, as1x.getLocalRecipes().size());
-		assertEquals(2, as1x.getCustomRecipes().size());
+		In1x as1x = GSON.fromJson(json, In1x.class);
+		assertEquals(2, as1x.localRecipes.size());
+		assertEquals(2, as1x.customRecipes.size());
 
 		RecipeService back = load();
 		assertEquals(s.customRecipes(), back.customRecipes());
@@ -126,9 +133,9 @@ public class RecipeServiceTest
 		// an edit afterwards persists every recipe, not just the edited one
 		assertTrue(s.remove("c:bbbbbbbbbb"));
 		String json = file();
-		AccountWideData as1x = GSON.fromJson(json, AccountWideData.class);
-		assertEquals(2, as1x.getCustomRecipes().size());
-		assertEquals(2, as1x.getLocalRecipes().size());
+		In1x as1x = GSON.fromJson(json, In1x.class);
+		assertEquals(2, as1x.customRecipes.size());
+		assertEquals(2, as1x.localRecipes.size());
 
 		// and the next start has the same recipes, with their ids
 		RecipeService back = load();
@@ -163,11 +170,11 @@ public class RecipeServiceTest
 		assertTrue(options.reloadIfChanged());
 		assertEquals("2.0 open", mine, s.customRecipes());
 		assertEquals("the 1.x list follows, for its next start", 2,
-			GSON.fromJson(file(), AccountWideData.class).getLocalRecipes().size());
+			GSON.fromJson(file(), In1x.class).localRecipes.size());
 
 		saveAsStale1x(read1x);
 		assertEquals("2.0 closed", mine, load().customRecipes());
-		assertEquals(2, GSON.fromJson(file(), AccountWideData.class).getLocalRecipes().size());
+		assertEquals(2, GSON.fromJson(file(), In1x.class).localRecipes.size());
 
 		// made again here: it is wanted again
 		RecipeService again = load();

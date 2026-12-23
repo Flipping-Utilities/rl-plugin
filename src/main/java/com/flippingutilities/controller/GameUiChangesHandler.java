@@ -1,11 +1,6 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.model.FlippingItem;
-import com.flippingutilities.ui.flipping.FlippingPanel;
-import com.flippingutilities.ui.offereditor.AbstractOfferEditorPanel;
-import com.flippingutilities.ui.offereditor.OfferEditorContainerPanel;
 import com.flippingutilities.ui.widgets.GeWidgets;
-import com.flippingutilities.ui.widgets.OfferEditor;
 import com.flippingutilities.utilities.Constants;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
@@ -25,10 +20,7 @@ import net.runelite.api.widgets.WidgetTextAlignment;
 import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
-import net.runelite.client.game.ItemStats;
 
-import javax.swing.SwingUtilities;
-import java.util.Optional;
 
 /**
  * This class is responsible for handling all the logic that should trigger when the main game ui changes. For example,
@@ -37,11 +29,10 @@ import java.util.Optional;
  */
 @Slf4j
 public class GameUiChangesHandler {
-    private FlippingPlugin plugin;
+    private final FlippingPlugin plugin;
     private final EventBus eventBus;
-    boolean quantityOrPriceChatboxOpen;
-    Optional<FlippingItem> highlightedItem = Optional.empty();
-    int highlightedItemId;
+    /** The item looked at in the GE (an offer being set up, or a slot's), shown in the sidebar; 0 without one. */
+    private int shownItem;
 
     GameUiChangesHandler(FlippingPlugin plugin, EventBus eventBus) {
         this.plugin = plugin;
@@ -81,56 +72,6 @@ public class GameUiChangesHandler {
                 child.revalidate();
             });
         }
-
-        if (quantityOrPriceChatboxOpen
-                && event.getIndex() == VarClientID.MESLAYERMODE
-                && client.getVarcIntValue(VarClientID.MESLAYERMODE) == Constants.MESLAYER_MODE_NONE
-        ) {
-            quantityOrPriceChatboxOpen = false;
-        }
-
-        //Check that it was the chat input that got enabled.
-        int inputMode = client.getVarcIntValue(VarClientID.MESLAYERMODE);
-        if (event.getIndex() != VarClientID.MESLAYERMODE
-                || client.getWidget(InterfaceID.Chatbox.MES_TEXT) == null
-                || !OfferEditor.isNumericInputMode(inputMode)
-                || client.getWidget(InterfaceID.GeOffers.SETUP_DESC) == null) {
-            return;
-        }
-        quantityOrPriceChatboxOpen = true;
-
-        // 2.0: the price/quantity chips and the outcome line are drawn by the offer setup strip (v2.ingame); this
-        // only switches the sidebar's offer editor to the matching tab. The 1.x red "set to your insta buy/sell"
-        // lines are gone with margin checks.
-        plugin.getClientThread().invokeLater(() ->
-        {
-            Widget text = client.getWidget(InterfaceID.Chatbox.MES_TEXT);
-            String chatInputText = text == null ? "" : text.getText();
-            if (chatInputText.equals("How many do you wish to buy?") || chatInputText.equals("How many do you wish to sell?")) {
-                selectOfferEditor(true);
-            } else if (chatInputText.equals("Set a price for each item:")) {
-                selectOfferEditor(false);
-            }
-        });
-    }
-
-    /**
-     * Selects the quantity or price tab of the offer editor. The editor only exists once an item has been
-     * highlighted in the flipping panel (it is created by an EDT rebuild that can still be pending when the
-     * chatbox prompt opens), and it is a swing component, so this runs on the EDT and skips a missing editor.
-     */
-    private void selectOfferEditor(boolean quantity) {
-        SwingUtilities.invokeLater(() -> {
-            OfferEditorContainerPanel editor = plugin.getFlippingPanel().getOfferEditorContainerPanel();
-            if (editor == null) {
-                return;
-            }
-            if (quantity) {
-                editor.selectQuantityEditor();
-            } else {
-                editor.selectPriceEditor();
-            }
-        });
     }
 
     @Subscribe
@@ -144,21 +85,12 @@ public class GameUiChangesHandler {
             return;
         }
 
-        FlippingPanel flippingPanel = plugin.getFlippingPanel();
-        OfferEditorContainerPanel offerEditorContainerPanel = flippingPanel.getOfferEditorContainerPanel();
-        if (varpId == VarPlayerID.GE_NEWOFFER_PRICE && offerEditorContainerPanel != null) {
-            AbstractOfferEditorPanel quantityEditorPanel = offerEditorContainerPanel.quantityEditorPanel;
-            quantityEditorPanel.rebuild(quantityEditorPanel.getOptions());
-        }
-
         if (varpId == VarPlayerID.TRADINGPOST_SEARCH) {
             int varpValue = client.getVarpValue(VarPlayerID.TRADINGPOST_SEARCH);
             if (varpValue != -1 && varpValue != 0) {
-                highlightOffer(varpValue);
-            } else if (highlightedItem.isPresent()) {
-                //need to check if panel is highlighted in this case because curr ge item is changed if you come back to ge interface after exiting out
-                //and curr ge item would be -1 or 0 in that case and would trigger a dehighlight erroneously.
-                deHighlightOffer();
+                showItem(varpValue);
+            } else {
+                hideItem();
             }
         }
     }
@@ -169,16 +101,16 @@ public class GameUiChangesHandler {
     private void handleClickOrLeaveOffer() {
         Client client = plugin.getClient();
         int slot = client.getVarbitValue(VarbitID.GE_SELECTEDSLOT) - 1;
-        if (slot == -1 && highlightedItem.isPresent()) {
-            deHighlightOffer();
+        if (slot == -1) {
+            hideItem();
             return;
         }
-        if (slot != -1 && !highlightedItem.isPresent()) {
+        if (shownItem == 0) {
             int itemId = plugin.getClient().getGrandExchangeOffers()[slot].getItemId();
             if (itemId == 0) {
                 return;
             }
-            highlightOffer(itemId);
+            showItem(itemId);
         }
     }
 
@@ -194,25 +126,17 @@ public class GameUiChangesHandler {
                 //ge history widget loaded
                 //GE_HISTORY_TAB_WIDGET_ID does not load when history tab is opened from the banker right click. It only
                 // loads when the "history" button is clicked for the ge interface. However, 383 loads in both situations.
-                plugin.showGeHistoryTabPanel();
-                break;
-            case InterfaceID.GE_OFFERS:
-            case InterfaceID.BANKPIN_KEYPAD:
-                //if either ge interface or bank pin interface is loaded, hide the ge history tab panel again
-                plugin.getMasterPanel().selectPreviouslySelectedTab();
+                plugin.showGeHistory();
                 break;
             // This is the last widget loaded when opening an offer
-            // Needs to be called as when updating an offer, the inventory widget is loaded, calling dehighlight
-            // So we need to reset the highlighted item
+            // Needs to be called as when updating an offer, the inventory widget is loaded, which hides the item
+            // So we need to show it again
             case InterfaceID.INVENTORY: //this is the same as what GE_HISTORY_TAB_WIDGET_ID was, probably a repurposed config name
-                //remove highlighted item
                 //The player opens the trade history tab from the ge interface. Necessary since the back button isn't
                 // considered hidden here.
                 //this (id 149 and not id 383) will also trigger when the player just exits out of the ge interface
-                // offer window screen, which is good as then the highlight won't linger in that case.
-                if (highlightedItem.isPresent()) {
-                    deHighlightOffer();
-                }
+                // offer window screen, which is good as then the item won't linger in that case.
+                hideItem();
                 break;
             case InterfaceID.GE_OFFERS_SIDE:
                 handleClickOrLeaveOffer();
@@ -232,43 +156,24 @@ public class GameUiChangesHandler {
      */
     @Subscribe
     public void onScriptPostFired(ScriptPostFired event) {
-        //ge history interface closed, so the geHistoryTabPanel should no longer show
-        if (event.getScriptId() == GeWidgets.SCRIPT_GE_HISTORY_CLOSED) {
-            plugin.getMasterPanel().selectPreviouslySelectedTab();
-        }
-
         if (event.getScriptId() == GeWidgets.SCRIPT_GE_OFFERS_REDRAW || event.getScriptId() == GeWidgets.SCRIPT_GE_OFFERS_SWITCHPANEL) {
             plugin.setWidgetsOnSlotStateDrawer();
         }
-
-        if (event.getScriptId() == GeWidgets.SCRIPT_GE_OFFERS_SWITCHPANEL && plugin.getConfig().slotTimersEnabled()) {
-            plugin.setWidgetsOnSlotTimers();
-        }
     }
 
-    private void highlightOffer(int itemId) {
-        highlightedItemId = itemId;
-        Optional<FlippingItem> itemInHistory = plugin.viewItemsForCurrentView().stream().filter(item -> item.getItemId() == highlightedItemId).findFirst();
-        if (itemInHistory.isPresent()) {
-            highlightedItem = itemInHistory;
-        } else {
-            String itemName = plugin.getItemManager().getItemComposition(highlightedItemId).getName();
-            ItemStats itemStats = plugin.getItemManager().getItemStats(highlightedItemId);
-            int geLimit = itemStats != null ? itemStats.getGeLimit() : 0;
-            FlippingItem dummyFlippingItem = new FlippingItem(highlightedItemId, itemName, geLimit, Constants.DUMMY_ITEM);
-            dummyFlippingItem.setValidFlippingPanelItem(true);
-            highlightedItem = Optional.of(dummyFlippingItem);
-        }
-
-        plugin.getFlippingPanel().highlightItem(highlightedItem.get());
+    private void showItem(int itemId) {
+        shownItem = itemId;
         if (plugin.sidebarV2() != null) {
-            plugin.sidebarV2().focusGeItem(highlightedItemId, highlightedItem.get().getItemName());
+            plugin.sidebarV2().focusGeItem(itemId, plugin.getItemManager().getItemComposition(itemId).getName());
         }
     }
 
-    private void deHighlightOffer() {
-        highlightedItem = Optional.empty();
-        plugin.getFlippingPanel().dehighlightItem();
+    /** Only when one is shown: the current ge item is -1 or 0 too when the ge interface is opened again. */
+    private void hideItem() {
+        if (shownItem == 0) {
+            return;
+        }
+        shownItem = 0;
         if (plugin.sidebarV2() != null) {
             plugin.sidebarV2().clearGeItem();
         }

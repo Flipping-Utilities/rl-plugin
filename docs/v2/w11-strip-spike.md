@@ -117,7 +117,7 @@ GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOf
   48 hours, then every line written or followed, plus the fills the coalescer still buffers) gives the buys, and
   `v2.live.BuyWindow` the running 4 h window. **Session**: start and active time (counted while an offer is active and logged in, as 1.x did), kept
   across restarts until "Reset session" (`GeRecorder.resetSession`).
-- **`v2.live.LedgerLiveProvider`** (replaces `V1LiveSnapshotAdapter`, `LedgerLiveOverlay`, `OpenLotReplay`):
+- **`v2.live.LedgerLiveProvider`**:
   positions are the ledger's flip-pool open lots (Investments and Kept left out), last buy/sell, chart dots and the
   last flip come from `LedgerSnapshot.lastPrices` (hot window: the last 2 months), the session's profit from the
   ledger's transactions closed since the session start. The snapshot is keyed by **account hash**. [Flip] lines: the
@@ -127,8 +127,6 @@ GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOf
   `v2.settings.ProfileOptions` (accountwide.json as a JSON tree, set with `LiveLoop.setOptions`).
 - A login during a hardcore/regular history switch waits for the new runtime (`GeRecorder.resume`): the
   tracker starts from the account's `session.json` and the runtime gets its login, instead of an empty tracker.
-- The 1.x pipeline (`NewOfferEventPipelineHandler`) still runs for its in-memory copy (classic panels, the sidebar's
-  1.x source, sync v1); nothing live reads it.
 
 ## To confirm in the W6 live smoke test
 

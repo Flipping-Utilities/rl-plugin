@@ -33,19 +33,13 @@ import com.google.gson.annotations.SerializedName;
 import lombok.Data;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
 
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
-import java.util.Optional;
-import java.util.UUID;
 
 /**
- * This class stores information from a {@link GrandExchangeOfferChanged} event and is populated with
- * extra information such as ticksSinceFirstOffer and quantitySinceLastOffer based on previous offers
- * belonging to the same trade as it.
+ * A GE order in a 1.x file, as its last snapshot left it. 1.x made one of each {@code GrandExchangeOfferChanged}.
  */
 @Data
 @NoArgsConstructor
@@ -244,50 +238,6 @@ public class OfferEvent
 	}
 
 	/**
-	 * Makes this snapshot continue the trade (GE order) of an earlier snapshot it replaces: it keeps the
-	 * earlier snapshot's id, so the trade id is stable across fills, along with when the order started and the
-	 * user edits made to it.
-	 */
-	public void inheritTradeIdentity(OfferEvent predecessor)
-	{
-		uuid = predecessor.getUuid();
-		if (tradeStartedAt == null)
-		{
-			if (predecessor.getTradeStartedAt() != null)
-			{
-				tradeStartedAt = predecessor.getTradeStartedAt();
-			}
-			else
-			{
-				firstSeenAt = predecessor.getCreatedAt() == null ? null : predecessor.getCreatedAt().toEpochMilli();
-			}
-		}
-		if (predecessor.getCurrentQuantityInTrade() > 0)
-		{
-			int first = predecessor.getTicksToFirstFill();
-			//only elided when this snapshot's own ticks give the same answer, which they don't when it arrived at login
-			ticksToFirstFillOverride = first == ticksSinceFirstOffer && !beforeLogin ? null : first;
-		}
-		note = predecessor.getNote();
-		excluded = predecessor.excluded;
-		modifiedAt = predecessor.getModifiedAt();
-		source = predecessor.getSource();
-		rev = predecessor.getRev();
-	}
-
-	/**
-	 * Whether this snapshot can be a later snapshot of the same GE order as the given earlier one: fills never
-	 * go backwards and the order's item, side and size don't change.
-	 */
-	public boolean canContinueTradeOf(OfferEvent earlier)
-	{
-		return earlier.getItemId() == itemId
-			&& earlier.isBuy() == buy
-			&& earlier.getTotalQuantityInTrade() == totalQuantityInTrade
-			&& earlier.getCurrentQuantityInTrade() <= currentQuantityInTrade;
-	}
-
-	/**
 	 * @return the exact average price per item if the average isn't a whole number of gp, otherwise null.
 	 */
 	public static Double exactAveragePrice(long total, long quantity)
@@ -329,14 +279,6 @@ public class OfferEvent
 	}
 
 	/**
-	 * @return post-tax gp value of all the items traded in this offer
-	 */
-	public long getTotalValue()
-	{
-		return getValueOf(currentQuantityInTrade);
-	}
-
-	/**
 	 * @return post tax values
 	 */
 	public long getPrice() {
@@ -354,10 +296,6 @@ public class OfferEvent
 
 	public long getPreTaxPrice() {
 		return price;
-	}
-
-	public long getTaxPaid() {
-		return (getPreTaxPrice() - getPrice()) * currentQuantityInTrade;
 	}
 
 	public long getTaxPaidPerItem() {
@@ -387,232 +325,6 @@ public class OfferEvent
 				state == GrandExchangeOfferState.SOLD ||
 				state == GrandExchangeOfferState.CANCELLED_BUY ||
 				state == GrandExchangeOfferState.CANCELLED_SELL;
-	}
-
-	public static boolean isBuy(GrandExchangeOfferState state) {
-		return state == GrandExchangeOfferState.BOUGHT
-			|| state == GrandExchangeOfferState.CANCELLED_BUY
-			|| state == GrandExchangeOfferState.BUYING;
-	}
-
-	/**
-	 * when an offer is complete, two events are generated: a buying/selling event and a bought/sold event.
-	 * this method identifies the redundant buying/selling event before the bought/sold event.
-	 */
-	public boolean isRedundantEventBeforeOfferCompletion()
-	{
-		return (state == GrandExchangeOfferState.BUYING || state == GrandExchangeOfferState.SELLING) && currentQuantityInTrade == totalQuantityInTrade;
-	}
-
-	/**
-	 * A margin check is defined as an offer that is either a BOUGHT or SOLD offer and has a currentQuantityInTrade of 1. This
-	 * resembles the typical margin check process wherein you buy an item (currentQuantityInTrade of 1) for a high press, and then
-	 * sell that item (currentQuantityInTrade of 1), to figure out the optimal buying and selling prices.
-	 *
-	 * @return boolean value representing whether the offer is a margin check or not
-	 */
-	public boolean isMarginCheck()
-	{
-		return (state == GrandExchangeOfferState.BOUGHT || state == GrandExchangeOfferState.SOLD) && totalQuantityInTrade == 1
-			&& ticksSinceFirstOffer <= 2;
-	}
-
-	/**
-	 * We get an event for every empty slot on login and when a slot is cleared
-	 *
-	 * @return whether this OfferEvent was caused by an empty slot
-	 */
-	public boolean isCausedByEmptySlot()
-	{
-		return (itemId == 0 || state == GrandExchangeOfferState.EMPTY);
-	}
-
-	/**
-	 * When we first place an offer for a slot we get an offer event that has a quantity traded of 0. This offer marks
-	 * the tick the offer was placed. The reason we need to also check if it wasn't a complete offer is because you can
-	 * cancel a buy or a sell, and provided you didn't buy or sell anything, the quantity in the offer can be 0, but its
-	 * not the start of the offer.
-	 *
-	 * @return boolean value representing whether the offer is a start of a trade.
-	 */
-	public boolean isStartOfOffer()
-	{
-		return currentQuantityInTrade == 0 && !isComplete() && !isCausedByEmptySlot();
-	}
-
-	public OfferEvent clone()
-	{
-		OfferEvent copy = new OfferEvent(
-				uuid,
-				buy,
-				itemId,
-				currentQuantityInTrade,
-				price,
-				time,
-				slot,
-				state,
-				tickArrivedAt,
-				ticksSinceFirstOffer,
-				totalQuantityInTrade,
-				tradeStartedAt,
-				beforeLogin,
-				madeBy,
-				itemName,
-				listedPrice,
-				spent,
-				exactPreTaxPrice
-		);
-		copy.firstSeenAt = firstSeenAt;
-		copy.ticksToFirstFillOverride = ticksToFirstFillOverride;
-		copy.note = note;
-		copy.excluded = excluded;
-		copy.deleted = deleted;
-		copy.modifiedAt = modifiedAt;
-		copy.source = source;
-		copy.rev = rev;
-		return copy;
-	}
-
-	/**
-	 * Same GE event: {@link #isDuplicate} plus the same arrival tick, ticks since the first offer and time. Lombok's
-	 * {@code @Data} generates neither equals nor hashCode when one is hand-written, so {@link #hashCode} below must
-	 * hash exactly these fields.
-	 */
-	@Override
-	public boolean equals(Object other)
-	{
-		if (other == this)
-		{
-			return true;
-		}
-
-		if (!(other instanceof OfferEvent))
-		{
-			return false;
-		}
-
-		OfferEvent otherOffer = (OfferEvent) other;
-
-		return state == otherOffer.state
-			&& currentQuantityInTrade == otherOffer.currentQuantityInTrade
-			&& slot == otherOffer.slot
-			&& totalQuantityInTrade == otherOffer.totalQuantityInTrade
-			&& itemId == otherOffer.itemId
-			&& tickArrivedAt == otherOffer.tickArrivedAt
-			&& ticksSinceFirstOffer == otherOffer.ticksSinceFirstOffer
-			&& java.util.Objects.equals(time, otherOffer.time)
-			&& comparedPrice() == otherOffer.comparedPrice();
-	}
-
-	@Override
-	public int hashCode()
-	{
-		return java.util.Objects.hash(state, currentQuantityInTrade, slot, totalQuantityInTrade, itemId, tickArrivedAt,
-			ticksSinceFirstOffer, time, comparedPrice());
-	}
-
-	/** The post-tax price equality compares; the raw price when the time (which decides the tax) is unknown. */
-	private long comparedPrice()
-	{
-		return time == null ? price : getPrice();
-	}
-
-	/**
-	 * This checks whether the given OfferEvent is a "duplicate" of this OfferEvent. Some fields such as
-	 * tickArrivedAt are omitted because even if they are different, the given offer is still redundant due to all
-	 * the other information being the same and should be screened out by screenOfferEvent in FlippingPlugin, where
-	 * this method is used.
-	 *
-	 * @param other the OfferEvent being compared.
-	 * @return whether or not the given offer event is redundant
-	 */
-	public boolean isDuplicate(OfferEvent other)
-	{
-		return state == other.getState()
-			&& currentQuantityInTrade == other.getCurrentQuantityInTrade()
-			&& slot == other.getSlot()
-			&& totalQuantityInTrade == other.getTotalQuantityInTrade() && itemId == other.getItemId()
-			&& getPrice() == other.getPrice();
-	}
-
-	public boolean isUpdateForCancelled(OfferEvent other) {
-		return ((state == GrandExchangeOfferState.SELLING
-				&& other.getState() == GrandExchangeOfferState.CANCELLED_SELL)
-				|| (state == GrandExchangeOfferState.BUYING
-				&& other.getState() == GrandExchangeOfferState.CANCELLED_BUY))
-				&& slot == other.getSlot()
-				&& totalQuantityInTrade == other.getTotalQuantityInTrade()
-				&& itemId == other.getItemId()
-				&& getPrice() == other.getPrice()
-				&& currentQuantityInTrade != other.getCurrentQuantityInTrade()
-				&& tickArrivedAt == (other.tickArrivedAt + 1);
-	}
-
-	public static OfferEvent fromGrandExchangeEvent(GrandExchangeOfferChanged event)
-	{
-		GrandExchangeOffer offer = event.getOffer();
-
-		boolean isBuy = offer.getState() == GrandExchangeOfferState.BOUGHT
-			|| offer.getState() == GrandExchangeOfferState.CANCELLED_BUY
-			|| offer.getState() == GrandExchangeOfferState.BUYING;
-
-		return new OfferEvent(
-			UUID.randomUUID().toString(),
-			isBuy,
-			offer.getItemId(),
-			offer.getQuantitySold(),
-			offer.getQuantitySold() == 0 ? 0 : offer.getSpent() / offer.getQuantitySold(),
-			Instant.now().truncatedTo(ChronoUnit.SECONDS),
-			event.getSlot(),
-			offer.getState(),
-			0,
-			0,
-			offer.getTotalQuantity(),
-			null,
-			false,
-			null,
-			null,
-			offer.getPrice(),
-			offer.getSpent(),
-			exactAveragePrice(offer.getSpent(), offer.getQuantitySold()));
-	}
-
-	/**
-	 * Sets the ticks since the first offer event of the trade that this offer event belongs to. The ticks since first
-	 * offer event is used to determine whether an offer event is a margin check or not.
-	 *
-	 * @param lastOfferForSlot the last offer event for the slot this offer event belongs to
-	 */
-	public void setTicksSinceFirstOffer(OfferEvent lastOfferForSlot)
-	{
-		int tickDiffFromLastOffer = Math.abs(tickArrivedAt - lastOfferForSlot.getTickArrivedAt());
-		ticksSinceFirstOffer = tickDiffFromLastOffer + lastOfferForSlot.getTicksSinceFirstOffer();
-	}
-
-	public String prettyRepr() {
-		return String.format("slot=%d, buy=%b, itemId=%d, state=%s, tq=%d",slot, buy, itemId, state, totalQuantityInTrade);
-	}
-
-	public static OfferEvent dummyOffer(boolean buyState, boolean marginCheck, long price, int id, String itemName) {
-		return new OfferEvent(
-				UUID.randomUUID().toString(),
-				buyState,
-				id,
-				0,
-				price,
-				Instant.now(),
-				-1,
-				buyState ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD,
-				1,
-				marginCheck? 1 : 10,
-				1,
-				null,
-				false,
-				"",
-				itemName,
-				0,
-				0,
-				null);
 	}
 }
 

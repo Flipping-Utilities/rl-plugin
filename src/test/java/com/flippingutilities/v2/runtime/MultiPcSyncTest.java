@@ -1048,7 +1048,7 @@ public class MultiPcSyncTest
 			it = new com.flippingutilities.model.FlippingItem(PROBE_ITEM, "Probe item", 100_000, src.getFlippedBy());
 			d.getTrades().add(it);
 		}
-		com.flippingutilities.model.OfferEvent o = src.getHistory().getCompressedOfferEvents().get(0).clone();
+		com.flippingutilities.model.OfferEvent o = com.flippingutilities.model.In1x.copy(src.getHistory().getCompressedOfferEvents().get(0));
 		o.setItemId(PROBE_ITEM);
 		o.setUuid(uuid);
 		o.setBuy(buy);
@@ -1712,11 +1712,6 @@ public class MultiPcSyncTest
 				public Filepath gameRoot()
 				{
 					return Filepath.Unchecked.getRooted(root);
-				}
-
-				@Override
-				public void v1Fields(String displayName, AccountData target)
-				{
 				}
 
 				@Override

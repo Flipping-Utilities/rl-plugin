@@ -1,6 +1,5 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.model.AccountData;
 import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.runtime.CatalogRecipes;
 import com.flippingutilities.v2.runtime.GeRecorder;
@@ -10,7 +9,6 @@ import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.google.gson.Gson;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -21,12 +19,10 @@ import net.runelite.client.util.Filepath;
 
 /**
  * Runs 2.0 (W3) inside the plugin: one {@link V2Runtime} over the loaded history folder (regular or hardcore), fed
- * by the logged-in account's {@link GeRecorder} (GE events, logins and logouts). Always on: the classic sidebar is a view only.
+ * by the logged-in account's {@link GeRecorder} (GE events, logins and logouts). Always on.
  * <p>
- * <b>Files.</b> 2.0 records every account; the 1.x files are frozen at the upgrade and 1.x never writes one
- * ({@link DataHandler}). 1.x keeps its loaded copy changing in memory from the same GE events for what still reads it
- * (the classic panels, the sidebar's 1.x source, sync v1, the escape hatch's session fields); the live surfaces and
- * the ledger don't. 2.0 writes a 1.x file only on request (the escape hatch, {@link V2Runtime#writeV1Copy}).
+ * <b>Files.</b> 2.0 records every account; the 1.x files are frozen at the upgrade, and 2.0 writes one only on request
+ * (the escape hatch, {@link V2Runtime#writeV1Copy}).
  * <p>
  * Threading: hooks run on the client thread and return at once (the runtime copies and queues).
  */
@@ -44,8 +40,10 @@ final class V2Integration
 	private volatile PendingRecorder pendingOnly;
 	/** Sync v2 over the runtime (it idles while signed out or "Sync trades" is off). */
 	private SyncV2Wiring sync;
-	/** A start waits for the previous runtime to let go (a history switch). Client thread. */
+	/** 2.0 will start: its folder is being read, or the previous runtime has to let go first. Client thread. */
 	private boolean startPending;
+	/** Bumped when another start is wanted, or none: one that waited for the previous runtime is dropped. */
+	private volatile int starts;
 	/** The folder that start is for: where the offers of logins that wait for it go if the client closes first. */
 	private Filepath pendingRoot;
 	/** The logged-in account's GE events, tracked and recorded. */
@@ -87,19 +85,30 @@ final class V2Integration
 		listeners.add(l);
 	}
 
-	/** After the 1.x data of {@code gameRoot} is loaded (client thread). */
+	/** A history folder is being opened: a login (and its offers) from here on waits for {@link #start}. Client thread. */
+	void expectStart(Filepath gameRoot)
+	{
+		startPending = true;
+		pendingRoot = gameRoot;
+	}
+
+	/** Starts 2.0 over {@code gameRoot} once the previous runtime let go (client thread). */
 	void start(Filepath gameRoot, String game)
 	{
-		if (runtime != null)
+		start(gameRoot, game, ++starts);
+	}
+
+	private void start(Filepath gameRoot, String game, int start)
+	{
+		if (runtime != null || start != starts)
 		{
 			return;
 		}
 		if (!stopping.isDone())
 		{
-			// the previous runtime is still saving (a history switch): start once it let go
 			startPending = true;
 			pendingRoot = gameRoot;
-			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game)));
+			stopping.whenComplete((v, e) -> plugin.getClientThread().invokeLater(() -> start(gameRoot, game, start)));
 			return;
 		}
 		startPending = false;
@@ -181,6 +190,7 @@ final class V2Integration
 	 */
 	java.util.concurrent.CompletableFuture<Void> stopAsync(long timeoutMs)
 	{
+		starts++;
 		V2Runtime r = runtime;
 		if (r == null)
 		{
@@ -266,7 +276,7 @@ final class V2Integration
 		recorder.loginScreen();
 	}
 
-	/** Every GE event, before the 1.x pipeline sees it. */
+	/** Every GE event. */
 	void onOfferChanged(GrandExchangeOfferChanged event)
 	{
 		if (event != null)
@@ -379,26 +389,6 @@ final class V2Integration
 		}
 	}
 
-	/**
-	 * The logged-in account changed its name: 2.0 moves its (frozen) v1 file to the new name when it holds one (1.x
-	 * only moves its loaded copy, {@link DataHandler#renameAccount}).
-	 */
-	void onRename(String accountId, String oldName, String newName)
-	{
-		V2Runtime r = runtime;
-		if (r == null)
-		{
-			return;
-		}
-		r.renamed(accountId, oldName, newName).whenComplete((moved, e) ->
-		{
-			if (e != null)
-			{
-				log.warn("2.0 couldn't move {}.json to {}.json", oldName, newName, e);
-			}
-		});
-	}
-
 	private void fire(V2Runtime r)
 	{
 		// the live surfaces (slot overlay, chips, HUD, Trade tab) read the ledger's published snapshot
@@ -425,7 +415,7 @@ final class V2Integration
 		}
 	}
 
-	/** The plugin side of the runtime: 1.x fields for the escape hatch, recipes, metrics, Gson. */
+	/** The plugin side of the runtime: recipes, metrics, Gson. */
 	private final class Host implements V2Runtime.Host
 	{
 		private final Filepath gameRoot;
@@ -459,46 +449,6 @@ final class V2Integration
 		public Filepath gameRoot()
 		{
 			return gameRoot;
-		}
-
-		@Override
-		public void v1Fields(String displayName, AccountData target)
-		{
-			AccountData live = plugin.getDataHandler().viewAccountData(displayName);
-			if (live == null)
-			{
-				return;
-			}
-			target.setSessionStartTime(live.getSessionStartTime());
-			target.setAccumulatedSessionTimeMillis(live.getAccumulatedSessionTimeMillis());
-			target.setLastSessionTimeUpdate(live.getLastSessionTimeUpdate());
-			// copies: 2.0 serializes the target on its own thread later, while the client thread keeps changing the live
-			// objects (a set or list changed mid-write fails the write)
-			if (live.getSlotTimers() != null)
-			{
-				target.setSlotTimers(copyOf(live.getSlotTimers()));
-			}
-			if (live.getSync() != null)
-			{
-				target.setSync(live.getSync().snapshot());
-			}
-			if (live.getAccountId() != null)
-			{
-				target.setAccountId(live.getAccountId());
-			}
-		}
-
-		private List<com.flippingutilities.ui.widgets.SlotActivityTimer> copyOf(List<com.flippingutilities.ui.widgets.SlotActivityTimer> timers)
-		{
-			Gson gson = plugin.gson;
-			List<com.flippingutilities.ui.widgets.SlotActivityTimer> copy = new ArrayList<>(timers.size());
-			for (com.flippingutilities.ui.widgets.SlotActivityTimer timer : new ArrayList<>(timers))
-			{
-				// the persisted fields only (the widget and plugin references are transient), as the file has them
-				copy.add(timer == null || gson == null ? timer
-					: gson.fromJson(gson.toJsonTree(timer), com.flippingutilities.ui.widgets.SlotActivityTimer.class));
-			}
-			return copy;
 		}
 
 		@Override

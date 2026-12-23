@@ -10,15 +10,12 @@ W9 (A2, A6, B5) and W10; rework detail in `REWORK.md` A2/A6.
 
 | Section | Settings (key) |
 |---|---|
-| Slots | Idle after (`tradeStagnationTime`), Slot timers (`slotTimersEnabled`), Coloured slot borders (`slotBordersEnabled`), timer colours (`slotTimerBuyTextColor`, `slotTimerSellTextColor`) |
-| Trade tab | Classic sidebar (`classicSidebar`, W5; hidden `sidebarState`), Detailed item rows (`verboseView`), Potential profit from remaining limit (`remainingGELimitProfit`), ROI colour range (`roiGradientMax`) |
-| Profit | 12 hour times (`twelveHourFormat`), Flip calculation (`flipAlgorithm`; hidden `hybridCutoverAt`) |
+| Slots | Idle after (`tradeStagnationTime`), Coloured slot borders (`slotBordersEnabled`); hidden: `sidebarState` |
 | Charts | `quickLookupEnabled`, `offerPageChartEnabled`, `priceGraphTimestep`, `priceGraphFitToData` |
 | Hotkeys & offer setup | W11: `offerStripEnabled`, `undercutGp`, `undercutPercent`, `targetMarginPercent` |
 | In-game | W11: `slotStatusEnabled`, `slotFooterEnabled`, `repriceEnabled`, `sessionHudEnabled`, `floatingProfitEnabled`, `geSearchLineEnabled`, `chartLinesEnabled` |
 | Notifications | W11: `chatFlipLines`, `chatIdleLines`, `chatLimitResetLines`, `notifyOfferCompleted`, `notifySlotIdle`, `notifyOutbid` |
-| Recipes | `includeNotedItems`, `includeUntradeableItems`, `defaultRecipeSort`, `defaultRecipeSortDirection` |
-| **Privacy & sync** | Sync trades with osrs.cloud (`syncTrades`), Prices from osrs.cloud (`pricesFromOsrsCloud`), Allow osrs.cloud requests without login (`allowOsrsCloudWithoutLogin`), Self-check report (`selfCheckReport`), Donate anonymised history (`donateHistory`), Share live GE slots with osrs.cloud (`shareLiveSlots`, on by default: it gates the existing slot push) |
+| **Privacy & sync** | Sync trades with osrs.cloud (`syncTrades`), Prices from osrs.cloud (`pricesFromOsrsCloud`), Allow osrs.cloud requests without login (`allowOsrsCloudWithoutLogin`), Self-check report (`selfCheckReport`), Share live GE slots with osrs.cloud (`shareLiveSlots`, on by default: it gates the existing slot push) |
 | osrs.cloud (advanced), closed | `siteUrl`, `convexUrl` |
 
 Privacy & sync is **all off by default**:
@@ -31,25 +28,22 @@ Privacy & sync is **all off by default**:
 - `selfCheckReport` is `Beta builds only` (default) / `On` / `Off`. Not a checkbox, because RuneLite writes defaults
   to the profile on first run: a boolean defaulting to "on in beta" would stay on when a tester moves to the Hub
   build. `Beta builds only` keeps meaning "only while this is a beta build".
-- `donateHistory` uploads nothing yet: the setting records consent, and testers send the file from
-  Data > Export my history. See open questions.
+- `donateHistory` is gone (nothing read it): testers send the file from Data, Export my history.
 
 ### Removed
 
-- Auto-Save section: `autoSaveEnabled`, `autoSaveInterval`, `showAutoSaveDisplay`, and the countdown in the Stats
-  tab. 2.0 journals append on every event. Until the W1 journal takes over the 1.x file, the 1.x files are saved
-  every 5 minutes for everyone (`FlippingPlugin.V1_SAVE_INTERVAL_MINUTES`, only accounts with changes, off the client
-  thread), so the crash protection 1.x made opt-in is now always on.
+- Auto-Save section: `autoSaveEnabled`, `autoSaveInterval`, `showAutoSaveDisplay`. 2.0 journals append on every event.
+- The 1.x screens' settings: `verboseView`, `remainingGELimitProfit`, `roiGradientMax`, `twelveHourFormat`,
+  `slotTimersEnabled`, `slotTimerBuyTextColor`, `slotTimerSellTextColor`, `includeNotedItems`, `includeUntradeableItems`,
+  `defaultRecipeSort`, `defaultRecipeSortDirection`. Their saved values stay: the Plugin Hub release reads them.
+- The betas' `classicSidebar`, `flipAlgorithm` and `hybridCutoverAt` (never in a Hub release: unset).
 - `marginCheckLoss` (already gone from the interface; its saved value is now cleaned up).
-- Margin-check card sections: "price check buy/sell price" and "margin check profit each" (`Section.RETIRED_LABELS`),
-  and the insta-buy/sell tracking behind them in `FlippingItem`. Saved card layouts drop those labels on load
-  (`AccountWideData.setDefaults`).
 
 ### Migration (`v2/settings/ConfigMigration`)
 
-Runs first in `startUp`, once per profile (hidden `configVersion`, now 1), through `ConfigManager`:
+Runs first in `startUp`, once per profile (hidden `configVersion`), through `ConfigManager`:
 
-- **Unsets** the 2.0 removals above and the leftovers older releases never cleaned up (found in the `FlippingConfig`
+- **Unsets** the betas' keys and the leftovers older releases never cleaned up (found in the `FlippingConfig`
   history on master): `autoFreezeMargin`, `outOfDateWarning`, `storeTradeHistory`, `favoriteSearchCode`,
   `multiAccTracking`, `showTax`, `subInfoFont`, `test`, `wikiAutoRefresh`, `dataSource`, `storageType`,
   `sqliteMaintenance`.
@@ -63,8 +57,7 @@ the planned sections. Rule for later changes: never rename or remove a key witho
 ## Data screen (A2 / A6 / B5)
 
 `v2/data/ui/DataScreen`, a 225 px panel per account. It replaces the 1.x `SettingsPanel` (deleted; it was no longer
-reachable). The classic sidebar opens it from the gear in the header, which is now one row: profile button, account
-selector, gear. The GitHub / Twitter / Discord row moved to Data > About. The 2.0 sidebar opens the same panel in a window from
+reachable). The sidebar opens it in a window from
 About > "Data, export and backup…" (`SidebarHost.openData`). W5's About screen keeps the community links there.
 
 Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
@@ -77,8 +70,8 @@ Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
 | Old file | 1.x file name, in use / kept up to date until you confirm / no longer written since… | "in use, the only copy" + last save | W1: `DataModel.v1File` (dual-write state) |
 | Account group | one group per account; changing it shows a previewed recalculation with Apply / Cancel | disabled: "Groups come with the 2.0 storage" | W2: `groups`, `previewGroupChange`, `applyGroupChange` |
 | Standing rules | list with Turn off; reverting past changes happens in Changes | empty state | W2: `rules`, `turnOffRule` |
-| Export & backup | CSV (trades / fills / transactions × period), Back up… / Restore…, a pointer to the GE History tab, Export my history… | CSV over the 1.x files (`V1HistoryCsv`: trades and flips; fills disabled), backup disabled | W1: `DataModel.csv()` over records, `backup`, `restore` |
-| Delete account | the only confirm dialog: Export first… / Delete / Cancel; blocked for the logged-in account | `FlippingPlugin.deleteAccount` | W1: delete the journal folder too |
+| Export & backup | CSV (trades / fills / transactions × period), Back up… / Restore…, a pointer to the GE History tab, Export my history… | CSV over the records, backups | W1: `DataModel.csv()` over records, `backup`, `restore` |
+| Delete account | the only confirm dialog: Export first… / Delete / Cancel; blocked for the logged-in account | `V2Runtime.deleteAccount` (the 1.x file stays unless ticked) | |
 | About | version + channel, Discord, GitHub, Twitter, website | — | — |
 
 Each section is a folding card whose header shows its status ("Upgrade to 2.0 · review and confirm", "Account group ·
@@ -131,7 +124,6 @@ can, and the user can't force it. Acceptable for a 20-entry tab; revisit if test
     `ledger.preview` via `timing()` / `time()`.
   - W1: timings `ledger.load`, `store.save`; `StorageCounters` (mapping from `StorageHealth.Event` in its javadoc) via
     `SelfCheckReporter.setStorage`, and `onCorruption()` on each corruption event.
-  - Recorded today: `v1.load` (startup load) and `v1.save` (each account file save).
 - Tests check the payload against a Java mirror of the site's zod schema (`SelfCheckSchema`, stricter: unknown fields
   fail), the daily cadence, the hourly corruption cap, delta bookkeeping and that names never leak.
 

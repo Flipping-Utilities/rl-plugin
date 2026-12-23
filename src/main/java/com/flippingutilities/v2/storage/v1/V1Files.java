@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.v1;
 
+import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.ProfileStore;
@@ -223,5 +224,38 @@ public final class V1Files
 		ConversionReport report = new V1Sync(store, profile.gameRoot(), gson).importNow();
 		log.info("attached v1 file {} to account {}: {}", file, accountHash, report);
 		return report;
+	}
+
+	/**
+	 * True when two file names in {@code dir} name the same file: equal, or equal ignoring case on a case-insensitive
+	 * file system (Windows, macOS), where {@code main man.json} and {@code Main Man.json} are one file (review M10). The
+	 * directory listing tells the two cases apart: a case-sensitive file system lists both names.
+	 */
+	public static boolean sameFile(Filepath dir, String a, String b) throws IOException
+	{
+		if (a.equals(b))
+		{
+			return true;
+		}
+		if (!a.equalsIgnoreCase(b) || !dir.joinSegment(a).exists() || !dir.joinSegment(b).exists())
+		{
+			return false;
+		}
+		boolean[] listed = new boolean[2];
+		try (Stream<Filepath> files = Dirs.listing(dir))
+		{
+			files.forEach(f ->
+			{
+				listed[0] |= f.getFileName().equals(a);
+				listed[1] |= f.getFileName().equals(b);
+			});
+		}
+		return !(listed[0] && listed[1]);
+	}
+
+	/** Removes what a crash left of a write of a 1.x file. */
+	public static void removeStaleTmp(Filepath dir) throws IOException
+	{
+		TradePersister.removeStaleTmp(dir);
 	}
 }

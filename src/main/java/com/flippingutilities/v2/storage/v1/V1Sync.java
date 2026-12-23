@@ -4,6 +4,8 @@ import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.model.PartialOffer;
+import com.flippingutilities.model.RecipeFlipGroup;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -12,6 +14,7 @@ import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountState;
+import com.flippingutilities.v2.recipes.V1Recipes;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
@@ -24,6 +27,7 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -60,8 +64,6 @@ public final class V1Sync
 	private final Gson gson;
 	/** Positions appended by the last re-import: they came from the file, so they aren't written back to it. */
 	private final Set<Long> fromFile = new HashSet<>();
-	/** Copies what only the running 1.x holds (slot timers, session time, sync marks) into the file being written. */
-	private java.util.function.Consumer<AccountData> overlay;
 
 	/**
 	 * @param gameRoot folder holding the v1 file (the plugin directory, or its hardcore folder)
@@ -72,15 +74,6 @@ public final class V1Sync
 		this.store = store;
 		this.gameRoot = gameRoot;
 		this.gson = gson;
-	}
-
-	/**
-	 * Copies what only the running 1.x holds (slot timers, session time, sync marks) into the file the escape hatch
-	 * writes, so it isn't frozen at the upgrade.
-	 */
-	public void setOverlay(java.util.function.Consumer<AccountData> overlay)
-	{
-		this.overlay = overlay;
 	}
 
 	/** Points the link at a renamed file ({@code <rsn>.json}, the same content under the account's new name). */
@@ -376,19 +369,12 @@ public final class V1Sync
 				throw new IOException(fileName() + " can't be read completely; it isn't written over");
 			}
 		}
+		if (data.getAccountId() == null)
+		{
+			data.setAccountId(store.accountHash()); // the released 1.x doesn't know it, and drops it at each save
+		}
 		renameAliases(data, aliasTargets(v1));
 		apply(data, new ArrayList<>(changed.values()), displayName());
-		if (overlay != null)
-		{
-			try
-			{
-				overlay.accept(data);
-			}
-			catch (RuntimeException e)
-			{
-				log.warn("couldn't copy 1.x session fields into {}", fileName(), e);
-			}
-		}
 		data.setLastStoredAt(Instant.now());
 		long stamp = nextStamp(v1);
 		data.setLastModifiedAt(Instant.ofEpochMilli(stamp));
@@ -730,7 +716,7 @@ public final class V1Sync
 	}
 
 	/** The whole v1 file through the client's Gson, or null (counted) when it isn't completely readable. */
-	private AccountData readComplete(Filepath file) throws IOException
+	AccountData readComplete(Filepath file) throws IOException
 	{
 		AccountData data;
 		try (BufferedReader r = file.openBufferedReader())
@@ -748,6 +734,23 @@ public final class V1Sync
 			store.health().count(StorageHealth.Event.V1_UNREADABLE);
 			log.warn("v1 file {} read as empty; not writing it", fileName());
 			return null;
+		}
+		for (RecipeFlipGroup g : data.getRecipeFlipGroups())
+		{
+			// an older 1.x wrote the whole recipe, which is not written any more: its key takes its place, as 1.x does
+			if (g.getRecipeKey() == null && g.getRecipe() != null)
+			{
+				g.setRecipeKey(V1Recipes.key(g.getRecipe()));
+			}
+			for (PartialOffer part : g.getPartialOffers())
+			{
+				// nor is the whole offer it kept in each part: only its id is
+				part.hydrateOffer(Collections.emptyMap());
+				if (part.getOfferUuid() == null)
+				{
+					throw new IOException("a recipe flip in " + fileName() + " names no offer: it would be lost. The file isn't written");
+				}
+			}
 		}
 		return data;
 	}

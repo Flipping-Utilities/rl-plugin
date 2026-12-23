@@ -1,9 +1,15 @@
 package com.flippingutilities.v2.storage;
 
+import java.nio.charset.StandardCharsets;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonObject;
 import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.v2.migration.V1Baseline;
+import com.flippingutilities.v2.migration.Migrator;
+import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -206,6 +212,89 @@ public class V1SyncTest
 			assertEquals(sha, f.sha());
 			assertEquals(mtime, Files.getLastModifiedTime(f.file).toMillis());
 		}
+	}
+
+	/** An older 1.x wrote the whole recipe, which no version writes any more: the flips keep knowing theirs by its key. */
+	@Test
+	public void theRecipeFlipsOfAnOldFileKeepTheirRecipe() throws Exception
+	{
+		try (Fixture f = new Fixture(v1Account()))
+		{
+			JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f.file), StandardCharsets.UTF_8)).getAsJsonObject();
+			file.add("recipeFlipGroups", new JsonParser().parse("[{\"recipe\":{\"inputs\":[{\"id\":200,\"quantity\":3}],"
+				+ "\"outputs\":[{\"id\":100,\"quantity\":1}],\"name\":\"Make\"},\"recipeFlips\":[]}]"));
+			Files.write(f.file, file.toString().getBytes(StandardCharsets.UTF_8));
+			f.sync.checkForExternalChanges();
+			long now = f.clock.get();
+			f.store.append(Arrays.asList(trade("new1", 200, false, 3, 3 * 1001, now), fill("new1", 0, 200, false, 3, 3 * 1001, now)));
+			assertTrue(f.sync.writeNow(false));
+			assertEquals("200:3|100:1", readV1(f.root).getRecipeFlipGroups().get(0).getRecipeKey());
+		}
+	}
+
+	/**
+	 * Before February 2026 a part of a recipe flip held its whole offer and not the offer's id. The offer isn't written any more:
+	 * the part gets the id, and the flips keep their profit, in 1.x and in a history rebuilt from the file.
+	 */
+	@Test
+	public void theRecipeFlipsOfAnOldFileKeepTheirOffers() throws Exception
+	{
+		AccountData account = v1Account();
+		try (Fixture f = new Fixture(account))
+		{
+			JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f.file), StandardCharsets.UTF_8)).getAsJsonObject();
+			file.remove("accountId");
+			JsonObject flip = new JsonObject();
+			flip.addProperty("coinCost", 0);
+			flip.add("timeOfCreation", RuneLiteAPI.GSON.toJsonTree(Instant.ofEpochMilli(T0 + 13 * DAY)));
+			flip.add("inputs", oldPart(find(account, "b1"), 5));
+			flip.add("outputs", oldPart(find(account, "s0"), 5));
+			com.google.gson.JsonArray flips = new com.google.gson.JsonArray();
+			flips.add(flip);
+			JsonObject group = new JsonParser().parse("{\"recipe\":{\"inputs\":[{\"id\":101,\"quantity\":1}],"
+				+ "\"outputs\":[{\"id\":100,\"quantity\":1}],\"name\":\"Make\"}}").getAsJsonObject();
+			group.add("recipeFlips", flips);
+			com.google.gson.JsonArray groups = new com.google.gson.JsonArray();
+			groups.add(group);
+			file.add("recipeFlipGroups", groups);
+			Files.write(f.file, file.toString().getBytes(StandardCharsets.UTF_8));
+			Filepath path = f.root.joinSegment(NAME + ".json");
+			V1Baseline.Result before = V1Baseline.compute(V1Baseline.load(path, RuneLiteAPI.GSON));
+			assertTrue("the flip has a profit", before.getRecipeProfit() > 0);
+
+			f.sync.checkForExternalChanges();
+			long now = f.clock.get();
+			f.store.append(Arrays.asList(trade("new1", 300, true, 3, 3 * 1001, now), fill("new1", 0, 300, true, 3, 3 * 1001, now)));
+			assertTrue(f.sync.writeNow(false));
+
+			assertFalse("the whole offer isn't written", new String(Files.readAllBytes(f.file), StandardCharsets.UTF_8).contains("\"offer\":"));
+			V1Baseline.Result after = V1Baseline.compute(V1Baseline.load(path, RuneLiteAPI.GSON));
+			assertEquals(before.getRecipeProfit(), after.getRecipeProfit());
+			assertEquals(before.getAllTime(), after.getAllTime());
+			assertEquals("whose file it is", HASH, readV1(f.root).getAccountId());
+
+			Filepath other = tempRoot("v1sync-again");
+			Files.copy(f.file, path(other).resolve(NAME + ".json"));
+			try (ProfileStore p = new ProfileStore(other, options(f.clock)))
+			{
+				Migrator.Outcome o = Migrator.migrate(p, NAME + ".json", HASH, NAME, "osrs", MigrationMode.RECALC,
+					java.util.Collections.emptyMap(), now, RuneLiteAPI.GSON, null, false);
+				assertEquals("a rebuild has the recipe", 1, o.build.recipeDecisions);
+			}
+		}
+	}
+
+	/** {@code {"<item>": {"<offer id>": {"offer": {...}, "amountConsumed": n}}}}, as 1.x wrote it then. */
+	private static JsonObject oldPart(OfferEvent offer, int amount)
+	{
+		JsonObject part = new JsonObject();
+		part.add("offer", RuneLiteAPI.GSON.toJsonTree(offer));
+		part.addProperty("amountConsumed", amount);
+		JsonObject byOffer = new JsonObject();
+		byOffer.add(offer.getUuid(), part);
+		JsonObject byItem = new JsonObject();
+		byItem.add(String.valueOf(offer.getItemId()), byOffer);
+		return byItem;
 	}
 
 	@Test

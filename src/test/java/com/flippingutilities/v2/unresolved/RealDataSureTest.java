@@ -1,8 +1,8 @@
 package com.flippingutilities.v2.unresolved;
 
-import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
+import com.flippingutilities.model.In1x;
 import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.sync.Trade;
 import com.flippingutilities.sync.TradeMapper;
@@ -32,7 +32,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
-import net.runelite.client.util.Filepath;
 import net.runelite.http.api.RuneLiteAPI;
 import org.junit.Assume;
 import org.junit.Test;
@@ -111,8 +110,7 @@ public class RealDataSureTest
 	/** The corpus's 1.x files, largest first. */
 	static List<AccountData> filesLargestFirst(String dir) throws java.io.IOException
 	{
-		TradePersister persister = new TradePersister(RuneLiteAPI.GSON, Filepath.Unchecked.getRooted(Paths.get(dir)));
-		Map<String, AccountData> accounts = persister.loadAllAccounts();
+		Map<String, AccountData> accounts = In1x.loadAll(Paths.get(dir), RuneLiteAPI.GSON);
 		List<String> order = new ArrayList<>(accounts.keySet());
 		Map<String, Integer> sizes = new HashMap<>();
 		for (String a : order)
@@ -142,7 +140,6 @@ public class RealDataSureTest
 			Map<String, Integer> slots = new HashMap<>();
 			for (FlippingItem item : data.getTrades())
 			{
-				item.hydrate(0);
 				for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
 				{
 					if (o.getUuid() == null || o.getTime() == null || !seen.add(o.getUuid()))

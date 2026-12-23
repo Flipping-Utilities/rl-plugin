@@ -27,7 +27,6 @@
 package com.flippingutilities;
 
 import com.flippingutilities.controller.FlippingPlugin;
-import com.flippingutilities.flips.FlipAlgorithm;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.v2.privacy.OsrsCloudAccess;
 import com.flippingutilities.v2.selfcheck.SelfCheckMode;
@@ -38,13 +37,10 @@ import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.ConfigSection;
 import net.runelite.client.config.Range;
 import net.runelite.client.config.Units;
-import net.runelite.client.ui.ColorScheme;
-
-import java.awt.*;
 
 /**
- * The RuneLite config panel, grouped as Slots, Trade tab, Profit, Charts, Hotkeys &amp; offer setup, In-game,
- * Notifications, Recipes and Privacy &amp; sync (2.0, W9 A2). Per-account things (migration, the 1.x file, groups,
+ * The RuneLite config panel, grouped as Slots, Charts, Hotkeys &amp; offer setup, In-game,
+ * Notifications and Privacy &amp; sync (2.0, W9 A2). Per-account things (migration, the 1.x file, groups,
  * standing rules, export/import, delete) live in the sidebar's Data screen instead.
  *
  * <p>Keys are never renamed or removed without an entry in {@link ConfigMigration}, so no saved setting silently stops
@@ -57,7 +53,7 @@ public interface FlippingConfig extends Config
 
 	@ConfigSection(
 		name = "Slots",
-		description = "The Slots tab and the timers and borders on the GE slots",
+		description = "The borders of the GE slots and when an offer counts as idle",
 		position = 10
 	)
 	String slotsSection = "slotsSection";
@@ -65,7 +61,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "tradeStagnationTime",
 		name = "Idle after",
-		description = "How long an offer can go without a fill before its slot counts as idle (slot timer, idle chat line and notification)",
+		description = "How long an offer can go without a fill before its slot counts as idle (slot status, idle chat line and notification)",
 		section = slotsSection,
 		position = 1
 	)
@@ -73,18 +69,6 @@ public interface FlippingConfig extends Config
 	default int tradeStagnationTime()
 	{
 		return 15;
-	}
-
-	@ConfigItem(
-		keyName = "slotTimersEnabled",
-		name = "Slot timers",
-		description = "A timer on active GE slots showing the time since the offer's last fill, useful to know when to change the price",
-		section = slotsSection,
-		position = 2
-	)
-	default boolean slotTimersEnabled()
-	{
-		return true;
 	}
 
 	@ConfigItem(
@@ -99,50 +83,7 @@ public interface FlippingConfig extends Config
 		return true;
 	}
 
-	@ConfigItem(
-		keyName = "slotTimerBuyTextColor",
-		name = "Slot timer buy colour",
-		description = "Colour of the buy text on the slot timers",
-		section = slotsSection,
-		position = 4
-	)
-	default Color slotTimerBuyColor()
-	{
-		return ColorScheme.GRAND_EXCHANGE_LIMIT;
-	}
-
-	@ConfigItem(
-		keyName = "slotTimerSellTextColor",
-		name = "Slot timer sell colour",
-		description = "Colour of the sell text on the slot timers",
-		section = slotsSection,
-		position = 5
-	)
-	default Color slotTimerSellColor()
-	{
-		return ColorScheme.GRAND_EXCHANGE_ALCH;
-	}
-
-	// ------------------------------------------------------------------ Trade tab
-
-	@ConfigSection(
-		name = "Trade tab",
-		description = "The live trading view: item rows and their numbers",
-		position = 20
-	)
-	String tradeTabSection = "tradeTabSection";
-
-	@ConfigItem(
-		keyName = "classicSidebar",
-		name = "Classic sidebar",
-		description = "Show the 1.x sidebar instead of the 2.0 one (Trade and Profit tabs)",
-		section = tradeTabSection,
-		position = 0
-	)
-	default boolean classicSidebar()
-	{
-		return false;
-	}
+	// ------------------------------------------------------------------ Sidebar
 
 	@ConfigItem(
 		keyName = "sidebarState",
@@ -153,89 +94,6 @@ public interface FlippingConfig extends Config
 	default String sidebarState()
 	{
 		return "";
-	}
-
-	@ConfigItem(
-		keyName = "verboseView",
-		name = "Detailed item rows",
-		description = "Show items with all their tracked info: buy/sell price, ROI, potential profit...",
-		section = tradeTabSection,
-		position = 1
-	)
-	default boolean verboseViewEnabled()
-	{
-		return true;
-	}
-
-	@ConfigItem(
-		keyName = "remainingGELimitProfit",
-		name = "Potential profit from remaining limit",
-		description = "Calculate the potential profit from the GE limit you have left; off uses the whole GE limit",
-		section = tradeTabSection,
-		position = 2
-	)
-	default boolean geLimitProfit()
-	{
-		return false;
-	}
-
-	@ConfigItem(
-		keyName = "roiGradientMax",
-		name = "ROI colour range",
-		description = "The ROI at which the ROI colour reaches full green",
-		section = tradeTabSection,
-		position = 3
-	)
-	@Units(Units.PERCENT)
-	default int roiGradientMax()
-	{
-		return 2;
-	}
-
-	// ------------------------------------------------------------------ Profit
-
-	@ConfigSection(
-		name = "Profit",
-		description = "Profit, history and how flips are calculated",
-		position = 30
-	)
-	String profitSection = "profitSection";
-
-	@ConfigItem(
-		keyName = "twelveHourFormat",
-		name = "12 hour times",
-		description = "Show times in a 12 hour format (AM/PM)",
-		section = profitSection,
-		position = 1
-	)
-	default boolean twelveHourFormat()
-	{
-		return true;
-	}
-
-	@ConfigItem(
-		keyName = "flipAlgorithm",
-		name = "Flip calculation",
-		description = "Keep current: the original calculation. Recalculate all history: sells are only matched with earlier buys."
-			+ " Old until now, new from now on: the original calculation for flips before you updated, the new one after."
-			+ " Synced with osrs.cloud when you are logged in",
-		section = profitSection,
-		position = 2
-	)
-	default FlipAlgorithm flipAlgorithm()
-	{
-		return FlipAlgorithm.HYBRID;
-	}
-
-	@ConfigItem(
-		keyName = "hybridCutoverAt",
-		name = "",
-		description = "Epoch ms from which the hybrid flip calculation uses the new algorithm (set the first time this version runs)",
-		hidden = true
-	)
-	default long hybridCutoverAt()
-	{
-		return 0;
 	}
 
 	// ------------------------------------------------------------------ Charts
@@ -527,63 +385,6 @@ public interface FlippingConfig extends Config
 		return false;
 	}
 
-	// ------------------------------------------------------------------ Recipes
-
-	@ConfigSection(
-		name = "Recipes",
-		description = "Custom recipes and the recipe search",
-		position = 80
-	)
-	String recipesSection = "customRecipesSection";
-
-	@ConfigItem(
-		keyName = "includeNotedItems",
-		name = "Include noted items",
-		description = "Show noted versions of items when searching for recipe ingredients",
-		section = recipesSection,
-		position = 1
-	)
-	default boolean includeNotedItems()
-	{
-		return false;
-	}
-
-	@ConfigItem(
-		keyName = "includeUntradeableItems",
-		name = "Include untradeable items",
-		description = "Show items that cannot be traded on the Grand Exchange",
-		section = recipesSection,
-		position = 2
-	)
-	default boolean includeUntradeableItems()
-	{
-		return false;
-	}
-
-	@ConfigItem(
-		keyName = "defaultRecipeSort",
-		name = "Default sort option",
-		description = "How your custom recipes are sorted when you open the manager",
-		section = recipesSection,
-		position = 3
-	)
-	default RecipeSortOption defaultRecipeSort()
-	{
-		return RecipeSortOption.INPUT_COUNT;
-	}
-
-	@ConfigItem(
-		keyName = "defaultRecipeSortDirection",
-		name = "Default sort direction",
-		description = "Sort order for custom recipes (ascending or descending)",
-		section = recipesSection,
-		position = 4
-	)
-	default SortDirection defaultRecipeSortDirection()
-	{
-		return SortDirection.ASCENDING;
-	}
-
 	// ------------------------------------------------------------------ Privacy & sync
 
 	@ConfigSection(
@@ -645,19 +446,6 @@ public interface FlippingConfig extends Config
 	default SelfCheckMode selfCheckReport()
 	{
 		return SelfCheckMode.BETA_ONLY;
-	}
-
-	@ConfigItem(
-		keyName = "donateHistory",
-		name = "Donate anonymised history",
-		description = "Allow sharing an anonymised copy of your history (no names, a random id instead of your account) to"
-			+ " test new versions against. Nothing is uploaded automatically: use Data > Export my history and send the file",
-		section = privacySection,
-		position = 5
-	)
-	default boolean donateHistory()
-	{
-		return false;
 	}
 
 	@ConfigItem(

@@ -16,7 +16,7 @@ import java.util.Set;
  *
  * <ul>
  *     <li><b>Removed keys</b> are unset, so nobody keeps stray values: leftovers of older releases that were never
- *     cleaned up. The 2.0 removals (margin checks, Auto-Save) stay while the Plugin Hub release, which reads them, may
+ *     cleaned up. The 2.0 removals (margin checks, Auto-Save, the 1.x screens) stay while the Plugin Hub release, which reads them, may
  *     share the profile.</li>
  *     <li><b>Renamed keys</b> carry their value to the new key, so no saved setting silently stops working. RuneLite
  *     writes every default to the profile on first run, so a new key holding its default counts as never chosen and
@@ -29,7 +29,7 @@ public final class ConfigMigration
 {
 	/** Hidden FlippingConfig key holding the version of the saved settings. */
 	public static final String VERSION_KEY = "configVersion";
-	public static final int CURRENT_VERSION = 3;
+	public static final int CURRENT_VERSION = 4;
 
 	/** Where the settings live: RuneLite's ConfigManager in the plugin, a map in tests. */
 	public interface Store
@@ -59,23 +59,40 @@ public final class ConfigMigration
 	}
 
 	/**
-	 * Keys 2.0 no longer reads (W9 A2: margin checks are gone, journals save on every event) and leaves in place: the
-	 * Plugin Hub release (1.4.x) reads them from the same profile, and unsetting them would reset its Auto-Save
+	 * Keys 2.0 no longer reads (W9 A2: margin checks are gone, journals save on every event; the 1.x screens are gone) and
+	 * leaves in place: the Plugin Hub release (1.4.x) reads them from the same profile, and unsetting them would reset it
 	 * (docs/v2/multi-client.md, "Other plugin versions on the profile"). Removed once 2.0 is the release.
 	 */
 	public static final List<String> REMOVED_IN_2_0 = Collections.unmodifiableList(Arrays.asList(
 		"marginCheckLoss",
 		"autoSaveEnabled",
 		"autoSaveInterval",
-		"showAutoSaveDisplay"
+		"showAutoSaveDisplay",
+		// 1.x's sidebar, slot timers and recipe screens
+		"verboseView",
+		"remainingGELimitProfit",
+		"roiGradientMax",
+		"twelveHourFormat",
+		"slotTimersEnabled",
+		"slotTimerBuyTextColor",
+		"slotTimerSellTextColor",
+		"includeNotedItems",
+		"includeUntradeableItems",
+		"defaultRecipeSort",
+		"defaultRecipeSortDirection"
 	));
 
 	/**
-	 * Version 3: keys of the 2.0 betas that the release no longer has. None was ever in a Plugin Hub release, so they are
-	 * unset. {@code syncV2}: sync v2 runs whenever "Sync trades" is on and the user is signed in.
+	 * Versions 3 and 4: keys of the 2.0 betas that the release no longer has. None was ever in a Plugin Hub release, so they are
+	 * unset. {@code syncV2}: sync v2 runs whenever "Sync trades" is on and the user is signed in. {@code classicSidebar},
+	 * {@code flipAlgorithm} and {@code hybridCutoverAt}: the 1.x sidebar and its flip calculations are gone; an account's
+	 * own cutover is in its history.
 	 */
-	public static final List<String> REMOVED_IN_2_0_BETAS = Collections.unmodifiableList(Collections.singletonList(
-		"syncV2"
+	public static final List<String> REMOVED_IN_2_0_BETAS = Collections.unmodifiableList(Arrays.asList(
+		"syncV2",
+		"classicSidebar",
+		"flipAlgorithm",
+		"hybridCutoverAt"
 	));
 
 	/** Keys removed by earlier releases without a cleanup (from the FlippingConfig history on master). */

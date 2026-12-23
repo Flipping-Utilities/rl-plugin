@@ -463,7 +463,7 @@ the recipe parts left to Unresolved.
 
 ## Measurements (4 corpus files)
 
-`RealDataUnresolvedTest` loads the four real 1.x files into one profile through W2's loading (`TradePersister` →
+`RealDataUnresolvedTest` loads the four real 1.x files into one profile through W2's loading (`In1x` →
 `TradeMapper`). It uses anonymous account ids, largest first; lines older than the last 30 days get legacy quality, so the
 last 30 days count as "live". Nothing from the files is committed; the harness prints aggregates only.
 

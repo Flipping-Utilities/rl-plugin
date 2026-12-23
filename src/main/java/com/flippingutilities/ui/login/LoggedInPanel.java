@@ -111,9 +111,7 @@ public class LoggedInPanel extends JPanel {
                     "No"
             );
             if (result == JOptionPane.YES_OPTION) {
-                plugin.getDataHandler().getAccountWideData().setJwt(null);
-                plugin.getDataHandler().markDataAsHavingChanged(FlippingPlugin.ACCOUNT_WIDE);
-                plugin.getApiAuthHandler().setHasValidJWT(false);
+                plugin.getApiAuthHandler().signOut();
                 showLoggedOutPanel.run();
             }
         });

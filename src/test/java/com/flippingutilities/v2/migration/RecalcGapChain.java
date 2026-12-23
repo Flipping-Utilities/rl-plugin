@@ -3,7 +3,6 @@ package com.flippingutilities.v2.migration;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
-import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.model.RecipeFlipGroup;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Leg;
@@ -62,10 +61,11 @@ final class RecalcGapChain
 	static Map<Integer, long[]> v1Steps(AccountData data)
 	{
 		List<RecipeFlipGroup> groups = data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+		Map<Integer, Map<String, Integer>> byRecipes = V1Baseline.usedByRecipes(groups);
 		Map<Integer, long[]> out = new TreeMap<>();
 		for (FlippingItem item : data.getTrades())
 		{
-			Map<String, PartialOffer> partials = V1Baseline.partials(groups, item.getItemId());
+			Map<String, Integer> partials = byRecipes.getOrDefault(item.getItemId(), Collections.emptyMap());
 			List<P> buys = new ArrayList<>();
 			List<P> sells = new ArrayList<>();
 			for (OfferEvent o : item.getHistory().getCompressedOfferEvents())
@@ -74,8 +74,7 @@ final class RecalcGapChain
 				{
 					continue;
 				}
-				PartialOffer po = partials.get(o.getUuid());
-				long q = o.getCurrentQuantityInTrade() - (po == null ? 0 : po.amountConsumed);
+				long q = o.getCurrentQuantityInTrade() - partials.getOrDefault(o.getUuid(), 0);
 				long t = o.getTime().toEpochMilli();
 				Instant st = o.getTradeStartedAt();
 				long avail = st == null ? t : Math.min(t, st.toEpochMilli());

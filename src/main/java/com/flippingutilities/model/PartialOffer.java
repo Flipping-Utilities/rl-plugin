@@ -39,13 +39,6 @@ public class PartialOffer {
         this.amountConsumed = amountConsumed;
     }
 
-    public PartialOffer clone() {
-        return new PartialOffer(
-                offer != null ? offer.clone() : null,
-                amountConsumed
-        );
-    }
-
     public void hydrateOffer(Map<String, OfferEvent> offersByUuid) {
         if (offerUuid != null && offer == null) {
             offer = offersByUuid.get(offerUuid);
@@ -54,22 +47,6 @@ public class PartialOffer {
         }
     }
     
-    public void hydrateUnderlyingOfferEvent(String madeBy, String itemName) {
-        if (offer != null) {
-            offer.setMadeBy(madeBy);
-            offer.setItemName(itemName);
-        }
-    }
-
-    public OfferEvent toRemainingOfferEvent() {
-        if (offer == null) {
-            return null;
-        }
-        int remainingAmount = offer.getCurrentQuantityInTrade() - amountConsumed;
-        OfferEvent adjustedOfferEvent = offer.clone();
-        adjustedOfferEvent.setCurrentQuantityInTrade(remainingAmount);
-        return adjustedOfferEvent;
-    }
 }
 
 

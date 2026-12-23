@@ -6,7 +6,6 @@ import net.runelite.api.gameval.ItemID;
 
 public class Constants {
     // Chatbox input modes (VarClientID.MESLAYERMODE). RuneLite has no constants for the values.
-    public static final int MESLAYER_MODE_NONE = 0;
     // The GE item search.
     public static final int MESLAYER_MODE_GE_SEARCH = 14;
     // Numeric chatbox prompts use int input for quantities and long input for prices.
@@ -25,7 +24,6 @@ public class Constants {
 	// Tax rate prior to 29 May 2025
 	public static double OLD_GE_TAX = 0.01; // 1%
     public static double GE_TAX = 0.02; // 2%
-    public static String DUMMY_ITEM = "dummy";
 
 	public static final Set<Integer> TAX_EXEMPT_ITEMS = ImmutableSet.of(
 		ItemID.CHISEL,

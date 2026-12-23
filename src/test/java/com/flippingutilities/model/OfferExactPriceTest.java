@@ -4,8 +4,6 @@ import com.google.gson.Gson;
 import org.junit.Test;
 
 import java.time.Instant;
-import java.util.Arrays;
-import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -33,7 +31,7 @@ public class OfferExactPriceTest
 
 		assertEquals(4L, buy.getPrice());
 		assertEquals(4.4, buy.getExactPrice(), 1e-9);
-		assertEquals(22L, buy.getTotalValue());
+		assertEquals(22L, buy.getValueOf(buy.getCurrentQuantityInTrade()));
 		assertEquals(9L, buy.getValueOf(2));
 	}
 
@@ -44,33 +42,7 @@ public class OfferExactPriceTest
 		legacy.setExactPreTaxPrice(null);
 
 		assertEquals(4.0, legacy.getExactPrice(), 0);
-		assertEquals(20L, legacy.getTotalValue());
-	}
-
-	@Test
-	public void profitAndFlipsUseTheExactSpend()
-	{
-		List<OfferEvent> offers = Arrays.asList(
-			offer(true, 5, 22),
-			offer(false, 5, 33));
-
-		//33gp received - 22gp spent; the truncated prices (6 and 4) would give 10gp
-		assertEquals(11L, FlippingItem.getProfit(offers));
-		assertEquals(22L, FlippingItem.getValueOfMatchedOffers(offers, true));
-
-		Flip flip = FlippingItem.getFlips(offers).get(0);
-		assertEquals(4.4, flip.getBuyPrice(), 1e-9);
-		assertEquals(6.6, flip.getSellPrice(), 1e-9);
-	}
-
-	@Test
-	public void partiallyConsumedOffersKeepTheExactAveragePerItem()
-	{
-		OfferEvent buy = offer(true, 5, 22);
-		OfferEvent remaining = new PartialOffer(buy, 2).toRemainingOfferEvent();
-
-		assertEquals(3, remaining.getCurrentQuantityInTrade());
-		assertEquals(13L, remaining.getTotalValue());
+		assertEquals(20L, legacy.getValueOf(legacy.getCurrentQuantityInTrade()));
 	}
 
 	@Test
@@ -82,7 +54,7 @@ public class OfferExactPriceTest
 		sell.setItemId(4151);
 
 		assertEquals(98.5, sell.getExactPrice(), 1e-9);
-		assertEquals(197L, sell.getTotalValue());
+		assertEquals(197L, sell.getValueOf(sell.getCurrentQuantityInTrade()));
 	}
 
 	@Test
@@ -100,12 +72,6 @@ public class OfferExactPriceTest
 		assertFalse(gson.toJson(whole).contains("pE"));
 		assertEquals(4.4, gson.fromJson(exactJson, OfferEvent.class).getExactPreTaxPrice(), 1e-9);
 		assertEquals(4.0, gson.fromJson("{\"p\":4}", OfferEvent.class).getExactPreTaxPrice(), 0);
-	}
-
-	@Test
-	public void cloneKeepsTheExactPrice()
-	{
-		assertEquals(4.4, offer(true, 5, 22).clone().getExactPreTaxPrice(), 1e-9);
 	}
 
 	private OfferEvent offer(boolean buy, int quantity, long spent)

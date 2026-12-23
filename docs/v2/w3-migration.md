@@ -39,9 +39,7 @@ on a copy of each file, then `StatsPanel.updateCumulativeDisplays`'s loop with t
 
 ## 2. How 2.0 runs inside the plugin
 
-2.0 always runs and records every account. The **Classic sidebar** switch (Settings › Trade tab) only changes the
-panel: it shows the 1.x files read-only, as of their last save (the 1.x code writes no account file, see "1.x
-retired" below).
+2.0 always runs and records every account. The 1.x sidebar and everything only it used are gone (see "1.x retired" below).
 
 | piece | class | thread |
 |---|---|---|
@@ -122,13 +120,17 @@ stale and refused their choices.
   still buffers; `BuyWindow` finds the running 4-hour window, and `LedgerLiveProvider` puts it in the live snapshot.
   Buys of unknown time (offline, 1.x) count as used. After a restart one fill record can span the reset (it covers up
   to an hour): it counts wholly in the new window.
-- **1.x side.** `DataHandler` writes no account file (accountwide settings only); deletes and renames are in memory.
-  The Classic sidebar reads the files as 1.x last saved them (read-only, stale for upgraded accounts). The hand-back
-  paths (`giveBack`, `stopKeepingSession`, the Classic switch stopping 2.0) are gone.
+- **What is left of 1.x** is a file format: `model/` (the account file) and `db.TradePersister` (writes one). Only what
+  reads or writes 1.x files may use them (`v2.storage.v1`, `v2.migration`, `AnonymisedHistoryExport`, `V1Recipes`;
+  `No1xDependencyTest`), so starting the plugin loads no 1.x account. What 2.0 has no use for (slot timers, the sync v1
+  outbox, the GE limit window) is kept as the file has it when the escape hatch writes it.
+- **Start.** `FolderOpener` reads the profile options and the recipe catalog on the plugin's IO thread, then 2.0 starts on
+  the client thread: the first upgrade needs the catalog (it keeps the parts of recipes it knows). A login and its offers
+  that come before that wait in `GeRecorder`.
 - **Renamed account** (same hash, new RSN): 2.0 moves the frozen file byte for byte and relinks
-  (`V2Runtime.renamed`). A rename 1.x made while 2.0 wasn't running is attached at start (the file records the account
+  (`V2Runtime.renamed`, at the login: the linked file has another name). A rename 1.x made while 2.0 wasn't running is attached at start (the file records the account
   id) or at login (`attachUnclaimed`, by name). A capitalisation-only change names one file on Windows/macOS: nothing
-  moves, the link follows the new name (`TradePersister.sameFile`).
+  moves, the link follows the new name (`V1Files.sameFile`).
 - **Other plugin versions on the profile**: [multi-client.md](multi-client.md#other-plugin-versions-on-the-profile).
 - **Trades 1.x removed** from the file (or an empty/older file): held, never deleted by the re-import; the sidebar
   offers "Keep them" or "Review...": the held trades with the transactions they count in, deleted trade by trade after
@@ -309,7 +311,7 @@ the checkout, which is the case in CI.
 | WP1 a 2.0 client next to the Plugin Hub release; renames 1.x made while 2.0 was away | `OneClientIsOneXTest`, `RenamedWhileAwayTest` | pass |
 | No v1 file write outside the escape hatch (every multi-client test) | `MultiClientFixture.assertV1FilesUntouched` | pass |
 | Broken file: nothing touched, Retry works | `brokenFileFailsWithoutTouchingAnythingAndRetryWorks`, client | pass |
-| 1.x writes no account file; rename and delete in memory | `DataHandlerOwnershipTest`, `DataHandlerSaveTest` | pass |
+| Nothing but the 1.x file readers uses the 1.x model; 2.0 starts after the options and the catalog are read | `No1xDependencyTest`, `FolderOpenerTest` | pass |
 | Restart: an open order under a new id isn't counted twice | `anOpenOrderSeenUnderANewIdAfterARestartIsNotCountedTwice` | pass |
 | Unresolved: an upgrade puts its backlog in "Older than 2.0" (Pak hem: inbox 0, older 8); no suggestions or chat hint once 2.0 stops | `UnresolvedWiringTest` | pass |
 | Memory: Novitas under `-Xmx384m`, retained after open | `MigrationMemoryTest` | 29.4 MB recalc, 15.6 MB hybrid |
@@ -347,7 +349,7 @@ reopened the journals without converting again. Screenshots are in [`renders/w3/
 
 ## 6. Wired vs stubbed
 
-Wired (2.0 always runs; the Classic sidebar switch only changes the panel):
+Wired:
 
 - the ledger lifecycle and the GE pipeline (observe, login reconcile, flushes, sealing);
 - `CatalogRecipes` for the engine;
@@ -371,12 +373,8 @@ Stubbed or off:
 
 Each change is minimal and has a test:
 
-- **1.x core:**
-  - `DataHandler`: writes no account file (WP1; was `handOver` / `giveBack`). Renames and deletes are in memory.
-  - `FlippingPlugin`: lifecycle hooks; self-check storage counters.
-  - `NewOfferEventPipelineHandler`: screened offers go to 2.0 with their 1.x trade id.
-- **Sidebar and live (`SidebarV2`, `LiveLoop`, `V1Sync`):** runtime sources, the Unresolved wiring, the missing-buy hint, the V1Sync overlay and relink.
-- **W5 1.x adapter (`V1SidebarSource`):** a watchlist item without a known limit shows no limit, not 0.
+- **`FlippingPlugin`:** lifecycle hooks; self-check storage counters.
+- **Sidebar and live (`SidebarV2`, `LiveLoop`, `V1Sync`):** runtime sources, the Unresolved wiring, the missing-buy hint, the V1Sync relink.
 - **W1 storage (`AccountStore`):** a per-file item index of the plain month (`PlainIdx`), so recalculations don't decode
   that month again for every item.
 - **W2 engine (`LedgerEngine`):**
@@ -425,7 +423,5 @@ Each change is minimal and has a test:
 
 - A rename while the file is locked by another client. Several clients are tested in one JVM (`TwoClientsTest`,
   `TenClientsTest`), not across machines.
-- Slot timers persist only when they change.
-- Deleting an account from the Classic panel only drops 1.x's in-memory copy; 2.0's history stays.
 - `build.lock` files are left in `accounts/`.
 

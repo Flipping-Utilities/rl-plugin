@@ -43,7 +43,7 @@ public class Position
 
 	/** The open lots behind {@link #heldQty}, oldest first (FIFO order). */
 	@Builder.Default
-	List<OpenLotReplay.Lot> openLots = Collections.emptyList();
+	List<OpenLot> openLots = Collections.emptyList();
 
 	/** Your recent trades of the item (newest last, capped), for chart dots. */
 	@Builder.Default

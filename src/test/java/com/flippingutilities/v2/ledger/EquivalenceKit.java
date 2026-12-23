@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.ledger;
 
-import com.flippingutilities.flips.FlipAlgorithm;
 import com.flippingutilities.flips.FlipCalculator;
 import com.flippingutilities.flips.FlipReport;
 import com.flippingutilities.flips.GeTaxPolicy;
@@ -203,7 +202,7 @@ final class EquivalenceKit
 	/** fifo_v2 as shipped (margin checks paired first). */
 	static FlipReport fifoV2(List<Trade> trades)
 	{
-		return FlipCalculator.compute(FlipAlgorithm.FIFO_V2, null, trades);
+		return FlipCalculator.compute(trades);
 	}
 
 	/** fifo_v2 without margin pairing: chronological causal FIFO per account + item (the 2.0 rule). */
