@@ -5366,6 +5366,16 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private final Map<String, String> away = new ConcurrentHashMap<>();
 
+	/** The folders rebuilds and restores of an account left beside it. */
+	private List<String> asides(String hash) throws IOException
+	{
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
+		{
+			return files.map(f -> ASIDE.matcher(f.getFileName())).filter(m -> m.matches() && m.group(1).equals(hash))
+				.map(java.util.regex.MatchResult::group).collect(java.util.stream.Collectors.toList());
+		}
+	}
+
 	/** Neither the new folder nor the old one is in the account's place. */
 	private boolean asideOnly(String hash)
 	{
@@ -5373,9 +5383,9 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return false;
 		}
-		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
+		try
 		{
-			return files.map(f -> ASIDE.matcher(f.getFileName())).anyMatch(m -> m.matches() && m.group(1).equals(hash));
+			return !asides(hash).isEmpty();
 		}
 		catch (IOException e)
 		{
@@ -5655,14 +5665,14 @@ public final class V2Runtime implements AutoCloseable
 			Filepath dir = profile.accountsDir().joinSegment(hash);
 			try
 			{
-				if (!dir.exists() && DeletedAccounts.isDeletedSince(profile, hash, latestAt.get(hash)[0]))
-				{
-					continue; // its folder is away because the user deleted it
-				}
 				boolean restored = !e.getValue().getFileName().contains(REBUILD_ASIDE);
 				if ((Dirs.isThere(dir, e.getValue()) || restored && Dirs.hasState(dir)) && !Migrator.unfinished(profile, hash))
 				{
 					continue; // it finished: what is aside is its backup (and what was restored can be an empty history)
+				}
+				if (DeletedAccounts.wasDeletedWith(profile, hash, e.getValue().getFileName()))
+				{
+					continue; // of an account the user deleted since: whatever is in its place now, it isn't this one's
 				}
 				Filepath failed = dir.exists() ? Migrator.setAside(profile, hash, "failed") : null;
 				Dirs.move(e.getValue(), dir);
@@ -6588,6 +6598,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					a.close();
 					profile.closeAccount(id);
+					DeletedAccounts.noteAside(profile, id, asides(id), options.isFsync());
 					deleted.createDirectories();
 					Dirs.move(dir, to);
 				});

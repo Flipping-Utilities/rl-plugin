@@ -87,10 +87,35 @@ public final class DeletedAccounts
 		return list(profile).stream().anyMatch(d -> hash.equals(d.getHash()));
 	}
 
-	/** Whether it was deleted at {@code time} or later. One deleted before that had come back, or was started anew. */
-	static boolean isDeletedSince(ProfileStore profile, String hash, long time) throws IOException
+	/** In a deleted account's folder: the folders that stood beside it then, one per line. */
+	private static final String BESIDE = "beside-at-delete";
+
+	/** Before the account goes: what rebuilds and restores left beside it is no history to put back in its place any more. */
+	static void noteAside(ProfileStore profile, String hash, List<String> beside, boolean fsync) throws IOException
 	{
-		return list(profile).stream().anyMatch(d -> hash.equals(d.getHash()) && d.getAt() >= time);
+		Filepath dir = profile.accountsDir().joinSegment(hash);
+		if (dir.exists())
+		{
+			AtomicFiles.write(dir, BESIDE, String.join("\n", beside).getBytes(java.nio.charset.StandardCharsets.UTF_8), fsync);
+		}
+	}
+
+	/**
+	 * Whether a folder stood beside the account when it was deleted. (Told by the folder's name, not by when: clocks are set back.) Not
+	 * once the account came back.
+	 */
+	static boolean wasDeletedWith(ProfileStore profile, String hash, String folder) throws IOException
+	{
+		for (Deleted d : list(profile))
+		{
+			Filepath f = dir(profile).joinSegment(d.getKey()).joinSegment(BESIDE);
+			if (hash.equals(d.getHash()) && f.exists()
+				&& java.util.Arrays.asList(new String(AtomicFiles.read(f), java.nio.charset.StandardCharsets.UTF_8).split("\n")).contains(folder))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static Deleted ofFolder(Filepath f, String hash, long at)
@@ -144,6 +169,7 @@ public final class DeletedAccounts
 	{
 		Filepath from = profile.accountsDir().joinSegment(hash);
 		V1Archive.moveAllBack(profile.gameRoot(), from);
+		from.joinSegment(BESIDE).deleteIfExists();
 		for (Filepath f : listing(from))
 		{
 			String name = f.getFileName();
