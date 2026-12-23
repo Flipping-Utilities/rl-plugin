@@ -92,6 +92,8 @@ public final class Migrator
 		long last30;
 		/** The v1 file's session, for the live tracker ({@link LiveSeed}). */
 		com.flippingutilities.v2.live.SessionState liveSeed;
+		/** When the file's first offer was, epoch ms; 0 when it has none. */
+		long since;
 	}
 
 	public static final long DAY_MS = 86_400_000L;
@@ -109,7 +111,7 @@ public final class Migrator
 		AccountData data = V1Baseline.load(source, gson);
 		long now = profile.options().now();
 		return new Baseline(V1Baseline.compute(data), sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
-			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data));
+			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data));
 	}
 
 	/**

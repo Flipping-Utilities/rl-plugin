@@ -1,43 +1,91 @@
 package com.flippingutilities.v2.ui.model;
 
+import java.util.Collections;
+import java.util.List;
+import lombok.Builder;
 import lombok.Value;
+import lombok.With;
 
-/** What the first 2.0 launch shows: the What's new card, then the one-line migration banner (W3). */
+/**
+ * What the first start of 2.0 has to say: where the upgrade of each 1.x history is, and whether What's new was seen. All of
+ * it comes from the upgrade's own state, so nothing here can say a history is safe that isn't.
+ */
 @Value
 public class FirstRunState
 {
-	public static final FirstRunState NONE = new FirstRunState(false, null);
+	/** Nothing is known (2.0 isn't running yet): shows nothing. */
+	public static final FirstRunState NONE = new FirstRunState(false, false, Collections.emptyList(), Collections.emptyList(), null, Collections.emptyList());
 
-	boolean showWhatsNew;
-	/** Null when there is nothing to confirm (fresh install, already confirmed). */
-	Banner banner;
-	/** The scoped account still needs the user before its upgrade (large history, or it failed); null otherwise. */
-	Setup setup;
+	/** The accounts were looked up: without a 1.x history in either list, this is somebody new. */
+	boolean known;
+	/** What's new wasn't dismissed yet. */
+	boolean whatsNew;
+	/** The 1.x histories of the accounts in view. */
+	List<Upgrade> mine;
+	/** Those of the other accounts that wait for a login. */
+	List<Upgrade> waiting;
+	/** What goes to osrs.cloud now, null when nothing does. */
+	Sends sends;
 	/** What the user should know about storage (another client writes, saving fails, deletions wait); never null. */
-	java.util.List<Notice> notices;
+	@With
+	List<Notice> notices;
 
-	public FirstRunState(boolean showWhatsNew, Banner banner)
+	/** Everything that has a 1.x history here is one this profile knew in 1.x. */
+	public boolean isNewUser()
 	{
-		this(showWhatsNew, banner, null);
+		return known && mine.isEmpty() && waiting.isEmpty();
 	}
 
-	public FirstRunState(boolean showWhatsNew, Banner banner, Setup setup)
+	/** The upgrade of one account's 1.x file. */
+	@Value
+	@Builder(toBuilder = true)
+	public static class Upgrade
 	{
-		this(showWhatsNew, banner, setup, java.util.Collections.emptyList());
+		public enum State
+		{
+			/** The file is there; it is read into 2.0 when its account logs in (1.x never wrote whose it is). */
+			WAITING,
+			LOADING,
+			LOADED,
+			/** It couldn't be read; the file is untouched. */
+			FAILED
+		}
+
+		State state;
+		String accountId;
+		String displayName;
+		/** What the file holds; 0 while unknown. */
+		int offers;
+		int sinceYear;
+		/** The all-time profit 1.x showed, and what 2.0 counted when it was loaded. */
+		long v1AllTime;
+		long v2AllTime;
+		/** The past counts as 1.x showed it (the 2.0 rules made too big a difference). */
+		boolean kept;
+		/** The user saw the figures ("Got it"). */
+		boolean confirmed;
+		/** Loading: 0..1, or -1 when unknown. */
+		double progress;
+		/** Loading: every offer is in, the totals are being made (on a big history that takes longer than reading it). */
+		boolean addingUp;
+		String error;
+		/** Text for "Copy details" (failure only). */
+		String details;
+
+		/** The upgrade stopped because nothing more fits on the disk. */
+		public boolean isDiskFull()
+		{
+			String e = error == null ? "" : error.toLowerCase(java.util.Locale.ROOT);
+			return e.contains("no space left") || e.contains("not enough space");
+		}
 	}
 
-	public FirstRunState(boolean showWhatsNew, Banner banner, Setup setup, java.util.List<Notice> notices)
+	/** What the user agreed to send to osrs.cloud. */
+	@Value
+	public static class Sends
 	{
-		this.showWhatsNew = showWhatsNew;
-		this.banner = banner;
-		this.setup = setup;
-		this.notices = notices == null ? java.util.Collections.emptyList()
-			: java.util.Collections.unmodifiableList(new java.util.ArrayList<>(notices));
-	}
-
-	public FirstRunState withNotices(java.util.List<Notice> n)
-	{
-		return new FirstRunState(showWhatsNew, banner, setup, n);
+		boolean trades;
+		boolean offers;
 	}
 
 	/** A storage notice (review B1, M2/M3, M5), shown until it clears. */
@@ -69,29 +117,5 @@ public class FirstRunState
 		long count;
 		/** SAVE_FAILING: the error; DELETIONS_PENDING and the 1.x ones: the file name. */
 		String detail;
-	}
-
-	@Value
-	public static class Banner
-	{
-		/** The all-time profit the v1 header showed, and the recalculated one. */
-		long v1AllTime;
-		long v2AllTime;
-		/** Large history: "Review…" opens the wizard (W3) instead of the item list. */
-		boolean large;
-	}
-
-	/** Mockup 05-A ("New ledger ready… Set up · Later") or 05-D's "Couldn't finish" in the sidebar. */
-	@Value
-	public static class Setup
-	{
-		String displayName;
-		int orders;
-		/** Year of the oldest trade, or 0 when unknown. */
-		int sinceYear;
-		boolean failed;
-		String error;
-		/** Text for "Copy details" (failure only). */
-		String details;
 	}
 }

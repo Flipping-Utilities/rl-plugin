@@ -1,8 +1,7 @@
 package com.flippingutilities.v2.ui.model;
 
 /**
- * First 2.0 launch: the What's new card and the one-line migration banner. Seam for W3 (migration state per account,
- * the v1 header number vs the recalculated one, confirm, the 1.x file escape hatch).
+ * The first start of 2.0: the state of each account's upgrade, "Got it", and the 1.x file escape hatch.
  * <p>
  * Threading: called on the sidebar worker thread.
  */
@@ -10,11 +9,11 @@ public interface MigrationSource
 {
 	FirstRunState firstRun(AccountScope scope);
 
-	/** "Looks right": the user saw the scoped account(s)' new numbers (the banner goes away). */
+	/** "Got it": the user saw the scoped account(s)' figures (the card goes away). */
 	ActionResult confirm(AccountScope scope);
 
-	/** "Retry" of a failed upgrade of the scoped account. */
-	default ActionResult retry(AccountScope scope)
+	/** "Try again" of an account's failed upgrade. */
+	default ActionResult retry(String accountId)
 	{
 		return ActionResult.failed("Nothing to retry");
 	}
