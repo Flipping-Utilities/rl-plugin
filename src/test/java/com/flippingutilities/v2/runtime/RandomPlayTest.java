@@ -54,6 +54,8 @@ public class RandomPlayTest extends RecordingFixture
 		void comeIn() throws Exception;
 	}
 
+	/** The buy and the sale that are placed again at once are of one item: units of a running buy are sold while it goes on. */
+	private boolean oneItem;
 	/** The order that was last in each slot. */
 	private Order[] last;
 	/**
@@ -112,12 +114,25 @@ public class RandomPlayTest extends RecordingFixture
 	{
 		if (Long.getLong("v2.recording.from") != null)
 		{
+			oneItem = Boolean.getBoolean("v2.recording.oneItem");
 			range(Long.getLong("v2.recording.from"), Integer.getInteger("v2.recording.count", 100));
 			return;
 		}
 		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9, 23, 27, 41, 42, 43, 527, 641, 709))
 		{
 			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 150), false);
+		}
+	}
+
+	/** The buys of an item go into the journal when it is offered, wherever they are then. */
+	@Test
+	@Category(SlowTests.class)
+	public void everyUnitSeenIsRecordedOnceWhenAnItemIsBoughtAndSoldAtOnce() throws Exception
+	{
+		oneItem = true;
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 1, 2, 3, 4, 23, 31))
+		{
+			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 100), ((Long) seed[0]) % 2 == 0);
 		}
 	}
 
@@ -605,7 +620,7 @@ public class RandomPlayTest extends RecordingFixture
 			// three offers are placed over and over; only while watched, or nobody can tell them apart
 			boolean again = in && rnd.nextInt(10) < 6;
 			int kind = rnd.nextInt(3);
-			Order placed = again ? game.place(slot, 2000 + kind, kind != 1, 10, 50)
+			Order placed = again ? game.place(slot, oneItem ? 2000 : 2000 + kind, kind != 1, 10, 50)
 				: game.place(slot, item++, rnd.nextBoolean(), 1 + rnd.nextInt(30), 1 + rnd.nextInt(90));
 			placed.known |= in;
 			log.append("place ").append(slot).append(" ").append(placed);

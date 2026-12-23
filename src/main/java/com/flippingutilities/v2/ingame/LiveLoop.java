@@ -7,6 +7,7 @@ import com.flippingutilities.utilities.InvalidOptionException;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.flippingutilities.v2.live.BuyWindow;
+import com.flippingutilities.v2.live.BuysOnTheWay;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.SlotRow;
 import com.flippingutilities.v2.live.LiveSnapshot;
@@ -167,6 +168,7 @@ public class LiveLoop
 	private Host host;
 	/** Read by the refresh task, the wiki fetcher's callback and the overlays: published by a volatile write. */
 	private volatile LedgerLiveProvider provider;
+	private volatile Function<String, BuysOnTheWay> buysOnTheWay;
 	private String providerGame;
 	/** The ledger's published snapshot while 2.0 runs (null: stopped); kept across provider rebuilds. */
 	private volatile Supplier<LedgerSnapshot> ledger;
@@ -337,6 +339,7 @@ public class LiveLoop
 		p.addListener(feedback);
 		outside.forEach(p::addListener);
 		p.setLimits(recentBuys, limitSize);
+		p.setBuysOnTheWay(buysOnTheWay);
 		p.setLastPrices(lastPrices, lastPricesChanges);
 		p.setOldSales(oldSales);
 		p.setLedger(ledger);
@@ -363,6 +366,17 @@ public class LiveLoop
 		{
 			p.setLimits(recentBuys, limitSize);
 			p.setLedger(ledger);
+		}
+	}
+
+	/** The buys of an account that 2.0 has still to record (see {@link LedgerLiveProvider#setBuysOnTheWay}), or null. Any thread. */
+	public void setBuysOnTheWay(Function<String, BuysOnTheWay> buysOnTheWay)
+	{
+		this.buysOnTheWay = buysOnTheWay;
+		LedgerLiveProvider p = provider;
+		if (p != null)
+		{
+			p.setBuysOnTheWay(buysOnTheWay);
 		}
 	}
 

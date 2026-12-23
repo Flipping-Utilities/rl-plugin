@@ -24,7 +24,7 @@ public class SlotFiguresTest
 
 	private static SlotView slot(SnapshotBuilder.SlotInput in, MarketPrices m, SaleResult soFar, List<OpenLot> lots)
 	{
-		return SnapshotBuilder.slot(in, m, soFar, lots, SnapshotBuilder.Settings.builder().build(), NOW);
+		return SnapshotBuilder.slot(in, m, soFar, lots, false, SnapshotBuilder.Settings.builder().build(), NOW);
 	}
 
 	private static OpenLot lot(long qty, Long cost)

@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.selfcheck;
 
 import com.flippingutilities.utilities.HttpHeaders;
+import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.settings.BuildInfo;
 import com.google.gson.JsonObject;
 import java.io.IOException;
@@ -126,13 +127,13 @@ public class SelfCheckReporter
 			return;
 		}
 		corruptionPending = true;
-		executor.schedule(() -> {
+		executor.schedule(Safely.safely("sending a self-check", () -> {
 			corruptionPending = false;
 			if (enabled() && now.getAsLong() - state.lastCorruptionSentAt() >= CORRUPTION_GAP_MS)
 			{
 				send(true);
 			}
-		}, CORRUPTION_DELAY_SECONDS, TimeUnit.SECONDS);
+		}), CORRUPTION_DELAY_SECONDS, TimeUnit.SECONDS);
 	}
 
 	private void safeTick()
@@ -141,9 +142,9 @@ public class SelfCheckReporter
 		{
 			tick();
 		}
-		catch (RuntimeException e)
+		catch (Throwable e)
 		{
-			log.debug("self-check tick failed", e);
+			log.warn("self-check tick failed", e);
 		}
 	}
 

@@ -54,6 +54,8 @@ abstract class MultiClientFixture
 	ScheduledExecutorService scheduler;
 	final AtomicLong now = new AtomicLong(1_797_000_000_000L);
 	final List<Client> clients = new ArrayList<>();
+	/** The game's name, asked for by each upgrade: a test makes one fail. */
+	volatile java.util.function.Supplier<String> gameName = () -> "osrs";
 
 	final class Client
 	{
@@ -263,7 +265,7 @@ abstract class MultiClientFixture
 			@Override
 			public String game()
 			{
-				return "osrs";
+				return gameName.get();
 			}
 
 			@Override

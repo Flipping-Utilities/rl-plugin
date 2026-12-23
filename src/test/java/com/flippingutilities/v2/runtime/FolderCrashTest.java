@@ -557,6 +557,8 @@ public class FolderCrashTest extends MultiClientFixture
 				{
 					assertEquals(V2Runtime.AWAY, e.getCause().getMessage());
 				}
+				readsNothing(w);
+				assertFalse(what, Files.exists(accounts().resolve(A)));
 				close(w);
 				for (int start = 0; start < 2; start++)
 				{
@@ -570,6 +572,7 @@ public class FolderCrashTest extends MultiClientFixture
 					}
 					n.rt.tickNow().join();
 					settle();
+					readsNothing(n);
 					Thread.sleep(200);
 					assertFalse(what + ", start " + start, Files.exists(accounts().resolve(A)));
 					MigrationStatus s = n.rt.statuses().get(in1x ? name + ".json" : V2Runtime.NO_FILE + A);
@@ -587,6 +590,15 @@ public class FolderCrashTest extends MultiClientFixture
 			assertEquals(what, all, filled(n.rt, A));
 			again(name);
 		}
+	}
+
+	/** A page can still ask for the account: it is empty then, and no folder is made for it in the history's place. */
+	private void readsNothing(Client c)
+	{
+		assertTrue(c.rt.folderAway(A));
+		assertTrue(c.rt.engine().itemHistory(A, 1333).join().getTransactions().isEmpty());
+		assertTrue(c.rt.engine().itemHistories(A, java.util.Arrays.asList(1333, 4151)).get(1333).getFacts().isEmpty());
+		c.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(A)).join();
 	}
 
 	/** The files are free again while the client that started without them runs. */
