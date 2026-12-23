@@ -3811,6 +3811,13 @@ public final class V2Runtime implements AutoCloseable
 		return preview(V1Source.file(profile, file), base);
 	}
 
+	/** Progress of a preview, unless it isn't waited for any more (its review was closed: the status is as before it). */
+	private void previewed(String file, long n, long orders)
+	{
+		statuses.computeIfPresent(file, (f, s) -> s.getState() == MigrationStatus.State.RUNNING ? s.running(-1, n, orders) : s);
+		changed();
+	}
+
 	private MigrationPreview preview(V1Source source, Migrator.Baseline base) throws IOException
 	{
 		String file = source.getName();
@@ -3823,8 +3830,7 @@ public final class V2Runtime implements AutoCloseable
 		try (ProfileStore p = new ProfileStore(profile.gameRoot(), dir, options.toBuilder().fsync(false).build()))
 		{
 			Migrator.migrate(p, source, scratch, scratch, host.game(), MigrationMode.RECALC, Collections.emptyMap(),
-				options.now(), host.gson(), base, true, n -> publish(file, statuses.get(file).running(-1, n,
-					base.getResult().getOrders())), false, OldStock.Plan.of(OldStock.Answer.LATER));
+				options.now(), host.gson(), base, true, n -> previewed(file, n, base.getResult().getOrders()), false, OldStock.Plan.of(OldStock.Answer.LATER));
 			LedgerEngine e = new LedgerEngine(new JournalLedgerStore(p), LedgerEngine.Options.builder().inline(true)
 				.clock(options::now).build());
 			try
@@ -4332,8 +4338,8 @@ public final class V2Runtime implements AutoCloseable
 
 	/** An upgraded account's review numbers (the wizard), by hash, until applied or cancelled. */
 	private final Map<String, MigrationPreview> reviews = new ConcurrentHashMap<>();
-	/** Accounts whose review numbers are being computed and still asked for. Ledger thread. */
-	private final java.util.Set<String> reviewing = new HashSet<>();
+	/** The review each account waits for, by hash: one closed meanwhile isn't it any more, and its numbers are dropped. */
+	private final Map<String, Object> reviewing = new ConcurrentHashMap<>();
 
 	/**
 	 * "Review…" (banner or Data screen): the wizard's numbers are recomputed from the account's frozen v1 file in the
@@ -4356,9 +4362,14 @@ public final class V2Runtime implements AutoCloseable
 				return true;
 			}
 			publish(file, (cur == null ? MigrationStatus.queued(hash, a.displayName(), file).opened(true) : cur).running(-1, 0, 0));
-			reviewing.add(hash);
+			Object asked = new Object();
+			reviewing.put(hash, asked);
 			migrationThread.execute(() ->
 			{
+				if (reviewing.get(hash) != asked)
+				{
+					return; // closed before it began
+				}
 				try
 				{
 					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file);
@@ -4367,12 +4378,9 @@ public final class V2Runtime implements AutoCloseable
 					onLedger(() ->
 					{
 						AccountRuntime b = accounts.get(hash);
-						if (b != null && !converting.contains(hash))
+						if (reviewing.remove(hash, asked) && b != null && !converting.contains(hash))
 						{
-							if (reviewing.remove(hash))
-							{
-								reviews.put(hash, p);
-							}
+							reviews.put(hash, p);
 							publishUpgraded(b);
 						}
 						return null;
@@ -4386,7 +4394,7 @@ public final class V2Runtime implements AutoCloseable
 						onLedger(() ->
 						{
 							AccountRuntime b = accounts.get(hash);
-							if (b != null)
+							if (reviewing.remove(hash, asked) && b != null)
 							{
 								publishUpgraded(b);
 							}

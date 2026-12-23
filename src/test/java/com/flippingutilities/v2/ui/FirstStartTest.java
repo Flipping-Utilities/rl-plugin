@@ -412,13 +412,34 @@ public class FirstStartTest
 		load(ME, HASH);
 		assertTrue(scenes.runtime().review(HASH).join());
 		scenes.runtime().cancelReview(HASH).join();
-		assertEquals(State.MIGRATED, scenes.runtime().statusOf(HASH).getState());
-		// the next one waits behind it: once that is here, the first has ended too
+		has(open(), "Your 1.x history is here", "[Got it]");
+		// what is still being computed doesn't show any more
+		for (long until = System.currentTimeMillis() + 1_500; System.currentTimeMillis() < until; Thread.sleep(1))
+		{
+			assertEquals(State.MIGRATED, scenes.runtime().statusOf(HASH).getState());
+		}
 		assertTrue(scenes.runtime().review(HASH).join());
 		scenes.until(ME, State.REVIEW);
 		scenes.runtime().cancelReview(HASH).join();
 		assertEquals(State.MIGRATED, scenes.runtime().statusOf(HASH).getState());
 		has(open(), "Your 1.x history is here", "[Got it]");
+	}
+
+	/** Closed and opened again at once: the second one gets its figures, whatever became of the first. */
+	@Test
+	public void theComparisonOpenedAgainAtOnceHasItsFigures() throws Exception
+	{
+		scenes.file(ME, 4_000, 3, 0).start();
+		scenes.until(ME, State.WAITING);
+		load(ME, HASH);
+		for (int i = 0; i < 3; i++)
+		{
+			assertTrue(scenes.runtime().review(HASH).join());
+			scenes.runtime().cancelReview(HASH).join();
+		}
+		assertTrue(scenes.runtime().review(HASH).join());
+		scenes.until(ME, State.REVIEW);
+		assertNotNull(scenes.runtime().statusOf(HASH).getPreview());
 	}
 
 	private void change(MigrationMode m) throws Exception
