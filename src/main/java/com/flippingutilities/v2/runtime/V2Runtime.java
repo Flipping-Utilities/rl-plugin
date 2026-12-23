@@ -2855,6 +2855,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.preAccount = pre;
 		a.slotTrades = () -> engine.slotTrades(hash);
+		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
 		a.v1.setNames(new V1Sync.Names()
 		{

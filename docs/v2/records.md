@@ -307,10 +307,26 @@ fills observed since the last flush in memory and writes **one fill record per t
 
 - when the offer completes or is cancelled;
 - on logout (and plugin shutdown);
-- **at most hourly** while the offer is active and something changed;
-- the running buys of an item, **once per sell order** of it, when that order is first seen
-  (`FillCoalescer.sellSeen`): units of a running buy can be collected and sold long before it ends, and until its line
-  the sale would have no buy. A buy that filled while logged out counts too when the login showed the sell order first.
+- while the offer is active, **10 s after a fill, if the order's last record is long enough ago**: 1 minute after its
+  first, 5 after its second, 20 after its third, then an hour (`FillCoalescer.flushDue`). What the player sees is made
+  from the records (holdings, profit, the item's page), so a fill shows within seconds, or a few minutes when many follow
+  each other. An order that fills in one go is one record as before, and one that runs for months has at most four more
+  than once an hour. The records are counted by their seq, so a restart or another PC doesn't start over;
+- the running buys of an item, and of the parts it is made from, **once per sell order** of it, when that order is first
+  seen (`FillCoalescer.sellSeen`): units of a running buy can be collected and sold long before it ends, and until its
+  line the sale would have no buy. A buy that filled while logged out counts too when the login showed the sell order
+  first.
+
+What the early records cost (`FillCostProbe`; three orders in five run from 2 minutes to 10 hours):
+
+| | orders | open month, an order | closed month, an order | results |
+|---|---:|---:|---:|---:|
+| small day, hourly only | 12 | 1.6 KB | 144 B | 9 |
+| small day, now | 12 | 3.2 KB | 212 B | 22 |
+| busy day, hourly only | 66 | 1.6 KB | 106 B | 75 |
+| busy day, now | 66 | 2.8 KB | 163 B | 136 |
+
+Each record of a sale makes a result of its own, about as long as before; the pages still show the order as one flip.
 
 The record covers every fill since the previous flush: `q`/`sp` are the deltas, `a0`/`a1` the time range, `s` the next
 seq. A flush mixing qualities takes the worst one (`legacy` > `offline` > `live`). The trade line (with cumulative

@@ -230,6 +230,7 @@ public class FillCoalescerTest
 			FillCoalescer c = new FillCoalescer(s);
 			TradeRecord sell = snap("s", 2, 0, 0, TradeState.ACTIVE, T0 + 2 * SEC).toBuilder().buy(false).build();
 			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.setPartsOf(item -> item == 502 ? Arrays.asList(500, 503) : Collections.<Integer>emptyList());
 			c.sellSeen(sell.toBuilder().id("other").itemId(501).build());
 			assertTrue("another item", fills(s).isEmpty());
 			c.sellSeen(sell);
@@ -239,6 +240,9 @@ public class FillCoalescerTest
 			assertEquals("once per order", 1, fills(s).size());
 			c.sellSeen(sell.toBuilder().id("s2").build());
 			assertEquals(2, fills(s).size());
+			c.observe(snap("a", 1, 6, 600, TradeState.ACTIVE, T0 + 5 * SEC), T0 + 5 * SEC, T0 + 5 * SEC, Quality.LIVE);
+			c.sellSeen(sell.toBuilder().id("set").itemId(502).build());
+			assertEquals("one made from it", 3, fills(s).size());
 			assertTiles(s);
 		}
 	}

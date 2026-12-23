@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 
@@ -33,7 +34,8 @@ import lombok.extern.slf4j.Slf4j;
  * worst quality) is journaled together with the trade line:
  * <ul>
  * <li>when the offer completes or is cancelled;</li>
- * <li>a buy, when a sell order of its item is first seen: what is offered was bought before, and collected ({@link #sellSeen});</li>
+ * <li>a buy, when a sell order of its item, or of one made from it, is first seen: what is offered was bought before, and collected
+ * ({@link #sellSeen});</li>
  * <li>a buy that filled while logged out, when a sell order of its item was seen first: it can be of those units;</li>
  * <li>on logout and plugin shutdown ({@link #flushAll});</li>
  * <li>while the offer is active, {@link #SOON} after a fill if its last record is long enough ago ({@link #flushDue}): its
@@ -74,8 +76,10 @@ public final class FillCoalescer
 	private FillListener listener;
 	/** Orders seen in this session: their slots are watched, so their ids are right. */
 	private final Set<String> watched = new HashSet<>();
-	/** Sell orders seen in this session, with their item: its buys were journaled when they came ({@link #sellSeen}). */
-	private final Map<String, Integer> sells = new HashMap<>();
+	/** Sell orders seen in this session ({@link #sellSeen}), and the items they needed bought. */
+	private final Set<String> sells = new HashSet<>();
+	private final Set<Integer> sold = new HashSet<>();
+	private IntFunction<? extends java.util.Collection<Integer>> partsOf = item -> Collections.emptyList();
 	/** What {@link #knows} read of an id, for the {@link #observe} that follows. */
 	private String lookedUpId;
 	private Map<String, Journaled> lookedUp;
@@ -95,6 +99,12 @@ public final class FillCoalescer
 	public void setListener(FillListener listener)
 	{
 		this.listener = listener;
+	}
+
+	/** The items an item is made from, by any recipe. */
+	public void setPartsOf(IntFunction<? extends java.util.Collection<Integer>> partsOf)
+	{
+		this.partsOf = partsOf;
 	}
 
 	/** One active trade. */
@@ -261,7 +271,7 @@ public final class FillCoalescer
 		p.trade = snapshot;
 		watched.add(snapshot.getId());
 		List<LedgerRecord> out = Collections.emptyList();
-		if (snapshot.getState() != TradeState.ACTIVE || snapshot.isBuy() && quality == Quality.OFFLINE && sells.containsValue(snapshot.getItemId()))
+		if (snapshot.getState() != TradeState.ACTIVE || snapshot.isBuy() && quality == Quality.OFFLINE && sold.contains(snapshot.getItemId()))
 		{
 			out = flush(snapshot.getId());
 		}
@@ -270,22 +280,24 @@ public final class FillCoalescer
 	}
 
 	/**
-	 * A sell order is there. The first time, every buy of the item still buffered is journaled: units of a running buy can be
-	 * collected and sold long before it ends, and their sale would find no buy until then. Later buys can't be in this order, so
-	 * this is once per sell order, whatever fills.
+	 * A sell order is there. The first time, every buy still buffered of the item, and of what it is made from, is journaled:
+	 * units of a running buy can be collected and sold long before it ends, and their sale would find no buy until then. Later buys
+	 * can't be in this order, so this is once per sell order, whatever fills.
 	 *
 	 * @param sell under the id the tracker gives it
 	 */
 	public void sellSeen(TradeRecord sell) throws IOException
 	{
-		if (sell.isBuy() || sells.containsKey(sell.getId()))
+		if (sell.isBuy() || sells.contains(sell.getId()))
 		{
 			return;
 		}
+		Set<Integer> needed = new HashSet<>(partsOf.apply(sell.getItemId()));
+		needed.add(sell.getItemId());
 		boolean any = false;
 		for (Pending p : new ArrayList<>(pending.values()))
 		{
-			if (p.trade.isBuy() && p.trade.getItemId() == sell.getItemId() && p.hasBufferedFill())
+			if (p.trade.isBuy() && needed.contains(p.trade.getItemId()) && p.hasBufferedFill())
 			{
 				flush(p.trade.getId());
 				any = true;
@@ -295,7 +307,8 @@ public final class FillCoalescer
 		{
 			persist();
 		}
-		sells.put(sell.getId(), sell.getItemId());
+		sells.add(sell.getId());
+		sold.addAll(needed);
 	}
 
 	/** When the fills buffered of a trade are recorded: soon, but its records keep their distance. */
