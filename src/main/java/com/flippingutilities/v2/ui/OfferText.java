@@ -2,8 +2,8 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.live.SnapshotBuilder;
-import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.SlotLook;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.SlotRow;
 import com.flippingutilities.v2.ui.model.SlotState;
@@ -25,10 +25,10 @@ public final class OfferText
 	private static final String MISSING_BUY = SnapshotBuilder.MISSING_BUY;
 	private static final String LAST_FILL = "last fill ";
 
-	Glyph glyph;
+	SlotLook look;
 	/** What is going on: "Outbid by 12.0K" ("Undercut by" for a sell), "Idle 22m, not outbid", "Idle 22m, wiki 41m old". */
 	String state;
-	/** Side, fill and price or state: "Sell 2/5 at 1.742M, wiki 1.730M", "Buy 8.4K/18K, best price", "Sold 1". */
+	/** Side, fill and price or state: "Sell 2/5 at 1.742M, wiki 1.730M", "Buy 8.4K/18K, in range", "Sold 1". */
 	String facts;
 	/** "last fill 4m", or "placed 5m" while nothing filled; "2m ago" once finished. Empty when unknown or already said. */
 	String ago;
@@ -63,7 +63,7 @@ public final class OfferText
 		String state = state(s, since, now);
 		String facts = facts(s, now);
 		String ago = ago(s, since, now);
-		return new OfferText(glyph(s.getState()), state, facts, ago, ago.startsWith(LAST_FILL) ? ago.substring(LAST_FILL.length()) + " ago" : ago,
+		return new OfferText(SlotLook.of(s.getState()), state, facts, ago, ago.startsWith(LAST_FILL) ? UiFormat.ago(since) : ago,
 			figure, figure.isEmpty() || s.isBuy() ? figure : figure.subList(figure.size() - 1, figure.size()),
 			offer, wiki, activity, basis, tip(s, offer, wiki, activity, basis), spoken(s, since, state, facts, basis));
 	}
@@ -102,23 +102,6 @@ public final class OfferText
 		return buy ? "outbid" : "undercut";
 	}
 
-	private static Glyph glyph(SlotState state)
-	{
-		switch (state)
-		{
-			case OUTBID:
-				return Glyph.OUTBID;
-			case IDLE:
-				return Glyph.PAUSE;
-			case DONE:
-				return Glyph.DONE;
-			case COMPETITIVE:
-				return Glyph.BEST;
-			default:
-				return Glyph.UNKNOWN;
-		}
-	}
-
 	/** "wiki 41m old" when the price is too old to judge the offer by, else null. */
 	public static String oldPrice(SlotRow s, long now)
 	{
@@ -140,7 +123,9 @@ public final class OfferText
 			case DONE:
 				return done(s);
 			case COMPETITIVE:
-				return "Best price";
+				return "In range" + (old != null ? ", " + old : "");
+			case OVERCUT:
+				return "Overcut" + (old != null ? ", " + old : s.isBuy() ? ": above both wiki prices" : ": below both wiki prices");
 			default:
 				return "No wiki price";
 		}
@@ -163,10 +148,10 @@ public final class OfferText
 			return done(s);
 		}
 		String fill = (s.isBuy() ? "Buy " : "Sell ") + UiFormat.compactQty(s.getFilledQty()) + "/" + UiFormat.compactQty(s.getTotalQty());
-		if (s.getState() == SlotState.COMPETITIVE)
+		if (s.getState() == SlotState.COMPETITIVE || s.getState() == SlotState.OVERCUT)
 		{
 			String old = oldPrice(s, now);
-			return fill + ", " + (old != null ? old : "best price");
+			return fill + ", " + (old != null ? old : s.getState() == SlotState.OVERCUT ? "overcut" : "in range");
 		}
 		return fill + " at " + UiFormat.price(s.getListedPrice())
 			+ (s.getMarketPrice() == null ? "" : ", wiki " + UiFormat.price(s.getMarketPrice()));
@@ -209,6 +194,7 @@ public final class OfferText
 	private static String tip(SlotRow s, String offer, String wiki, String activity, String basis)
 	{
 		String state = s.getState() == SlotState.OUTBID ? "It moved past your offer by " + UiFormat.exact(s.getOutbidBy()) + " gp"
+			: s.getState() == SlotState.OVERCUT ? "Overcut: it is " + (s.isBuy() ? "above" : "below") + " both wiki prices"
 			: s.getState() == SlotState.DONE ? "Finished: collect it from the Grand Exchange" : null;
 		return Stream.of(s.getItemName() + ", GE slot " + (s.getIndex() + 1), offer, wiki, activity, state, basis).filter(Objects::nonNull)
 			.collect(Collectors.joining("<br>", "<html>", "</html>"));

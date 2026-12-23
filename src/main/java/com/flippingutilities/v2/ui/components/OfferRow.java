@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ui.components;
 
 import com.flippingutilities.ui.itemview.ItemIcons;
+import com.flippingutilities.ui.uiutilities.Letters;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
@@ -11,17 +12,12 @@ import lombok.Value;
 
 /**
  * One GE offer: its slot number, picture and name, what it makes at the top right, and the time since its last fill
- * under that, always in the same place. An offer that needs the player is taller, with an amber edge, the reason on its
- * own line and the two prices that explain it; a finished one has a white edge; the rest are plain.
+ * under that, always in the same place. The edge and the shape are those of the offer's state ({@link SlotLook}), as on its
+ * slot in the game. An offer that needs the player is taller, with the reason on its own line and the two prices that
+ * explain it.
  */
 public class OfferRow extends PressRow
 {
-	/** What the edge says. */
-	public enum Edge
-	{
-		NONE, LOOK, COLLECT
-	}
-
 	/** The room a row has in the list. */
 	public enum Form
 	{
@@ -53,13 +49,12 @@ public class OfferRow extends PressRow
 	private static final int THIRD = 42;
 	/** The fill, across the row so two offers can be compared. Under the words: only their tails reach into it. */
 	private static final int BAR = 2;
-	/** The alert's words, after its shape. */
-	private static final int ALERT_X = 15;
+	/** The words after the state's shape. */
+	private static final int WORDS_X = SlotLook.SIZE + 3;
 	private static final Color TRACK = new Color(0x3c, 0x3c, 0x3c);
 	private static final Color FILL = new Color(0xb8, 0xb8, 0xb8);
-	/** "Needs a look" from the corner of the eye, dark enough to read on. */
-	private static final Color ALERT_BG = new Color(0x2e, 0x29, 0x1f);
-	private static final Color COLLECT_BG = new Color(0x2b, 0x2b, 0x2b);
+	/** How much of the state's colour is behind an offer that wants the player: seen from the corner of the eye, dark enough to read on. */
+	private static final double TINT = 0.13;
 
 	/** What is shown, already in words. */
 	@Value
@@ -69,9 +64,8 @@ public class OfferRow extends PressRow
 		int slot;
 		int itemId;
 		String name;
-		Glyph glyph;
-		Edge edge;
-		/** Why it needs the player; only with {@link Edge#LOOK}. */
+		SlotLook look;
+		/** Why it needs the player, or null when it doesn't. */
 		String alert;
 		/** Side, fill and price or state: never shortened. */
 		String facts;
@@ -169,16 +163,19 @@ public class OfferRow extends PressRow
 		{
 			return;
 		}
-		g.setColor(isHover() ? Theme.HOVER : model.edge == Edge.LOOK ? ALERT_BG : model.edge == Edge.COLLECT ? COLLECT_BG : Theme.CARD);
+		boolean done = model.look == SlotLook.DONE;
+		boolean alert = model.alert != null;
+		g.setColor(isHover() ? Theme.HOVER : alert || done ? SlotLook.mix(Theme.CARD, model.look.getColor(), TINT) : Theme.CARD);
 		g.fillRect(0, 0, w, h);
-		if (model.edge != Edge.NONE)
+		boolean edge = model.look != SlotLook.UNKNOWN;
+		if (edge)
 		{
-			g.setColor(model.edge == Edge.LOOK ? Theme.WARN : Theme.TEXT);
+			g.setColor(model.look.getColor());
 			g.fillRect(0, 0, STRIPE, h);
 		}
 		if (model.progress != null)
 		{
-			int from = model.edge == Edge.NONE ? 0 : STRIPE;
+			int from = edge ? STRIPE : 0;
 			g.setColor(TRACK);
 			g.fillRect(from, h - BAR, w - from, BAR);
 			g.setColor(FILL);
@@ -202,9 +199,8 @@ public class OfferRow extends PressRow
 		}
 		ItemName.paint(g, model.name, TEXT_X, FIRST, right - TEXT_X - (figureW == 0 ? 0 : figureW + GAP));
 
-		boolean alert = model.alert != null;
 		int second = alert ? SECOND_ALERT : SECOND;
-		int words = right - TEXT_X - (alert ? ALERT_X : 0);
+		int words = right - TEXT_X - WORDS_X;
 		java.awt.FontMetrics state = g.getFontMetrics(alert ? Theme.regular() : Theme.small());
 		int room = words - GAP - state.stringWidth(alert ? model.alert : model.facts);
 		String ago = small(g, model.ago) <= room ? model.ago : model.agoShort;
@@ -218,25 +214,25 @@ public class OfferRow extends PressRow
 			words -= small(g, ago) + GAP;
 			Seg.of(ago, Theme.DETAIL).paint(g, Theme.small(), right - small(g, ago), second);
 		}
+		boolean big = alert && g.getFontMetrics(Theme.regular()).stringWidth(model.alert) <= words;
+		model.look.paint(g, TEXT_X, Letters.beside(big ? Theme.regular() : Theme.small(), second, SlotLook.SIZE));
 		if (alert)
 		{
-			model.glyph.paint(g, TEXT_X, second - 12, 11, Theme.WARN);
-			boolean fits = g.getFontMetrics(Theme.regular()).stringWidth(model.alert) <= words;
-			Seg.of(model.alert, Theme.WARN).paint(g, fits ? Theme.regular() : Theme.small(), TEXT_X + ALERT_X, second);
+			Seg.of(model.alert, model.look.getText()).paint(g, big ? Theme.regular() : Theme.small(), TEXT_X + WORDS_X, second);
 			if (form == Form.LOOK)
 			{
-				paintFacts(g, THIRD);
+				paintFacts(g, TEXT_X, THIRD);
 			}
 		}
 		else
 		{
-			paintFacts(g, SECOND);
+			paintFacts(g, TEXT_X + WORDS_X, SECOND);
 		}
 	}
 
-	private void paintFacts(Graphics2D g, int baseline)
+	private void paintFacts(Graphics2D g, int x, int baseline)
 	{
-		Seg.of(model.facts, model.edge == Edge.COLLECT ? Theme.TEXT : Theme.DETAIL).paint(g, Theme.small(), TEXT_X, baseline);
+		Seg.of(model.facts, model.look == SlotLook.DONE ? Theme.TEXT : Theme.DETAIL).paint(g, Theme.small(), x, baseline);
 	}
 
 	private static int small(Graphics2D g, String s)

@@ -88,7 +88,8 @@ public final class SnapshotBuilder
 			{
 				threshold = Math.min(m.getLow(), m.getHigh());
 				thresholdTime = threshold == m.getLow() ? m.getLowTime() : m.getHighTime();
-				competition = si.getListedPrice() >= threshold ? SlotView.Competition.COMPETITIVE : SlotView.Competition.OUTBID;
+				competition = si.getListedPrice() < threshold ? SlotView.Competition.OUTBID
+					: si.getListedPrice() > Math.max(m.getLow(), m.getHigh()) ? SlotView.Competition.OVERCUT : SlotView.Competition.COMPETITIVE;
 				outbidBy = Math.max(0, threshold - si.getListedPrice());
 				reprice = threshold + undercut(threshold, settings);
 			}
@@ -96,7 +97,8 @@ public final class SnapshotBuilder
 			{
 				threshold = Math.max(m.getLow(), m.getHigh());
 				thresholdTime = threshold == m.getHigh() ? m.getHighTime() : m.getLowTime();
-				competition = si.getListedPrice() <= threshold ? SlotView.Competition.COMPETITIVE : SlotView.Competition.OUTBID;
+				competition = si.getListedPrice() > threshold ? SlotView.Competition.OUTBID
+					: si.getListedPrice() < Math.min(m.getLow(), m.getHigh()) ? SlotView.Competition.OVERCUT : SlotView.Competition.COMPETITIVE;
 				outbidBy = Math.max(0, si.getListedPrice() - threshold);
 				reprice = Math.max(1, threshold - undercut(threshold, settings));
 			}

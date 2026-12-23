@@ -60,7 +60,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "slotStatusEnabled",
 		name = "Status icon",
-		description = "A shape on each slot: best price, outbid or undercut, idle, finished. Point at it for the details",
+		description = "A shape on each slot: outbid or undercut, in range, overcut, idle, finished. Point at it for the details",
 		section = slotsSection,
 		position = 1
 	)
@@ -84,7 +84,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "slotBordersEnabled",
 		name = "Coloured borders",
-		description = "Bright yellow: outbid or undercut. Dull yellow: idle. White: finished",
+		description = "Red: outbid or undercut. Blue: in range. Green: overcut, past both wiki prices. Lilac: idle. Gold: finished",
 		section = slotsSection,
 		position = 3
 	)

@@ -11,7 +11,6 @@ import com.flippingutilities.v2.ui.OfferText;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.SlotRow;
-import com.flippingutilities.v2.ui.model.SlotState;
 
 import java.awt.Color;
 import java.awt.Dimension;
@@ -62,8 +61,7 @@ public class QuickLookTooltip implements LayoutableRenderableEntity {
         textRows.clear();
         if (offer != null && !offer.isEmpty()) {
             OfferText t = OfferText.of(offer, now);
-            boolean look = offer.getState() == SlotState.OUTBID || offer.getState() == SlotState.IDLE;
-            textRows.add(new TextRow(t.getState(), null, look ? Theme.WARN : Color.WHITE, true));
+            textRows.add(new TextRow(t.getState(), null, t.getLook().getText(), true));
             textRows.add(new TextRow(t.getOffer(), null, Theme.TEXT, false));
             if (t.getBasis() != null) {
                 textRows.add(new TextRow(t.getBasis(), null, Theme.TEXT, false));

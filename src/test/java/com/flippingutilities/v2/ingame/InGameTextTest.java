@@ -5,8 +5,8 @@ import com.flippingutilities.model.Option;
 import com.flippingutilities.ui.uiutilities.GeSpriteLoader;
 import com.flippingutilities.ui.uiutilities.Letters;
 import com.flippingutilities.v2.live.SlotView;
-import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.SlotLook;
 import com.flippingutilities.v2.ui.components.Theme;
 import java.awt.Color;
 import java.awt.Font;
@@ -134,7 +134,7 @@ public class InGameTextTest
 		Rectangle slot = new Rectangle(20, 20, 115, 110);
 		for (boolean reprice : new boolean[]{false, true})
 		{
-			SlotFace f = new SlotFace(Glyph.DONE, Color.CYAN, Seg.of("47", Color.WHITE), Collections.singletonList(Seg.of("525", Color.WHITE)), reprice);
+			SlotFace f = new SlotFace(SlotLook.OVERCUT, Seg.of("47", Color.WHITE), Collections.singletonList(Seg.of("525", Color.WHITE)), reprice);
 			SlotRenderer.head(g, slot, f, false, false);
 			SlotRenderer.bar(g, slot, f, false, false);
 			Rectangle bar = SlotRenderer.bar(slot);
@@ -144,7 +144,7 @@ public class InGameTextTest
 			{
 				Rectangle b = SlotRenderer.reprice(slot);
 				b.grow(-2, -1);
-				int[] label = rows(new Rectangle(b.x, b.y, 8, b.height), Theme.WARN);
+				int[] label = rows(new Rectangle(b.x, b.y, 8, b.height), Stone.LABEL);
 				assertEquals("Re-price is level with the figure", figure[0], label[0]);
 				assertEquals(figure[1], label[1]);
 				centred("Re-price", b, label);
@@ -152,7 +152,7 @@ public class InGameTextTest
 			// the game's "Buy" and "Sell" stand 6 to 15 px below the slot's top
 			Rectangle title = new Rectangle(slot.x, slot.y + 6, slot.width, 10);
 			centred("the time", title, rows(new Rectangle(slot.x + 60, slot.y, 55, 25), Color.WHITE));
-			int[] glyph = rows(new Rectangle(slot.x, slot.y, 30, 25), Color.CYAN);
+			int[] glyph = rows(image, new Rectangle(slot.x, slot.y, 30, 25), p -> p != 0);
 			assertEquals("the shape", title.y + title.y + 9, glyph[0] + glyph[1], 2);
 		}
 	}
@@ -166,8 +166,8 @@ public class InGameTextTest
 		// "Offers" and "Session" are white and nothing of them hangs lower than an f
 		int[] left = rows(new Rectangle(0, 0, 14, h), Color.WHITE);
 		assertEquals("as much room above Session as below Offers", left[0], h - 1 - left[1]);
-		int[] digit = rows(new Rectangle(140, h / 2 + 5, 9, h / 2 - 6), Theme.DETAIL);
-		int[] shape = rows(new Rectangle(124, h / 2 + 5, 13, h / 2 - 6), Theme.DETAIL);
+		int[] digit = rows(new Rectangle(167, h / 2 + 5, 9, h / 2 - 6), SlotLook.COMPETITIVE.getText());
+		int[] shape = rows(image, new Rectangle(153, h / 2 + 5, 13, h / 2 - 6), p -> (p & 0xFF) > (p >> 16 & 0xFF) + 20);
 		assertEquals("a shape is level with its number", digit[0] + digit[1], shape[0] + shape[1], 1);
 	}
 
@@ -236,7 +236,7 @@ public class InGameTextTest
 				assertEquals(border + " bottom, column " + x, 3, run(im, x, slot.height - 1, 0, -1));
 			}
 		}
-		assertEquals(3, GeSpriteLoader.Border.values().length);
+		assertEquals(5, GeSpriteLoader.Border.values().length);
 	}
 
 	private static int run(BufferedImage im, int x, int y, int dx, int dy)

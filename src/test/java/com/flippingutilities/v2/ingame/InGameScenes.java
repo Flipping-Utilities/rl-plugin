@@ -212,6 +212,36 @@ final class InGameScenes
 		return s.build();
 	}
 
+	/** An offer in each state. */
+	static LiveSnapshot states(long now)
+	{
+		InGameScenes s = new InGameScenes(now);
+		s.item(WHIP, "Abyssal whip", 1_700_000, 1_730_000, 24_000, 2 * MIN);
+		s.item(AGS, "Armadyl godsword", 14_810_000, 15_210_000, 1_200, 2 * MIN);
+		s.item(NATURE, "Nature rune", 112, 118, 4_100_000, 2 * MIN);
+		s.item(RAPIER, "Ghrazi rapier", 26_400_000, 27_090_000, 410, 2 * MIN);
+		s.item(TBOW, "Twisted bow", 1_482_400_000L, 1_502_000_000L, 40, 2 * MIN);
+		s.item(SCALES, "Zulrah's scales", 158, 166, 9_000_000, 2 * MIN);
+		s.item(BCP, "Bandos chestplate", 17_960_000, 19_400_000, 880, 2 * MIN);
+		s.item(BONES, "Bones", 0, 0, 0, 0);
+		s.trade(WHIP, true, 5, 8_200_000, 6 * H, true);
+		String whip = s.trade(WHIP, false, 2, 2 * 1_742_000, 47 * MIN, false);
+		s.trade(AGS, true, 3, 43_716_000, 6 * H, true);
+		String ags = s.trade(AGS, false, 1, 15_200_000, 4 * MIN, false);
+		s.trade(RAPIER, true, 1, 25_400_000, 9 * H, true);
+		String rapier = s.trade(RAPIER, false, 1, 26_950_000, 2 * MIN, true);
+		String nature = s.trade(NATURE, true, 8_400, 8_400 * 125, MIN / 2, false);
+		s.offer(WHIP, false, 2, 5, 1_742_000, 47 * MIN, false, whip);
+		s.offer(AGS, false, 1, 3, 15_200_000, 4 * MIN, false, ags);
+		s.offer(NATURE, true, 8_400, 18_000, 125, MIN / 2, false, nature);
+		s.offer(RAPIER, false, 1, 1, 26_950_000, 2 * MIN, true, rapier);
+		s.offer(TBOW, true, 0, 1, 1_476_000_000L, 5 * MIN, false, null);
+		s.offer(SCALES, true, 0, 20_000, 160, 22 * MIN, false, null);
+		s.offer(BCP, true, 0, 1, 17_958_880, 8 * MIN, false, null);
+		s.offer(BONES, false, 0, 900, 95, 3 * MIN, false, null);
+		return s.build();
+	}
+
 	/** Logged in for the first time: nothing traded. */
 	static LiveSnapshot fresh(long now)
 	{

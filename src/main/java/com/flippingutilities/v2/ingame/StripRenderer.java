@@ -17,12 +17,6 @@ import net.runelite.client.ui.FontManager;
 public final class StripRenderer
 {
 	private static final Color PLATE = new Color(0x3E, 0x35, 0x29, 240);
-	static final Color CHIP_BG = new Color(0x2B, 0x25, 0x1E);
-	static final Color CHIP_BG_HOVER = new Color(0x4A, 0x40, 0x34);
-	private static final Color CHIP_BORDER = new Color(0x5A, 0x4E, 0x40);
-	/** The chosen chip's frame and the offer's own value, in the colour the game has for its own values. */
-	private static final Color CHOSEN = new Color(0xFF, 0xB8, 0x3F);
-	private static final Color LABEL = new Color(0xFF, 0x98, 0x1F);
 	private static final Color KEY_BG = new Color(0xD8, 0xD0, 0xC0);
 
 	private StripRenderer()
@@ -51,10 +45,11 @@ public final class StripRenderer
 	static void chip(Graphics2D g, Rectangle r, Chip chip, boolean hover, boolean current)
 	{
 		boolean row = r.height < StripLayout.CHIP_H;
-		g.setColor(hover ? CHIP_BG_HOVER : CHIP_BG);
-		g.fillRect(r.x, r.y, r.width, r.height);
-		g.setColor(chip.isPreselected() ? CHOSEN : CHIP_BORDER);
-		g.drawRect(r.x, r.y, r.width - 1, r.height - 1);
+		(hover ? Stone.HOVER : chip.isPreselected() ? Stone.PRESSED : Stone.ROW).paint(g, r);
+		if (chip.isPreselected())
+		{
+			Stone.frame(g, r);
+		}
 		Font f = FontManager.getRunescapeSmallFont();
 		g.setFont(f);
 		FontMetrics fm = g.getFontMetrics();
@@ -65,7 +60,7 @@ public final class StripRenderer
 		int baseline = row ? Letters.centred(f, r) : Letters.under(f, r.y + 1 + 2 * air + letters);
 		int first = row ? baseline : Letters.under(f, r.y + 1 + air);
 		int end = r.x + r.width - 4;
-		Color valueColor = current ? CHOSEN : Color.WHITE;
+		Color valueColor = current ? Stone.CHOSEN : Color.WHITE;
 		if (chip.getHotkey() != null)
 		{
 			String key = chip.getHotkey().label();
@@ -80,7 +75,7 @@ public final class StripRenderer
 		int room = nameEnd - r.x - 4;
 		boolean longAge = fm.stringWidth(chip.getLabel() + age(chip, true)) <= room;
 		String name = fit(fm, chip.getLabel(), room - fm.stringWidth(age(chip, longAge)));
-		int x = Palette.DARK.text(g, name, r.x + 4, first, LABEL);
+		int x = Palette.DARK.text(g, name, r.x + 4, first, hover ? Stone.LABEL_HOVER : Stone.LABEL);
 		Palette.DARK.text(g, age(chip, longAge), x, first, Theme.WARN);
 		if (row)
 		{

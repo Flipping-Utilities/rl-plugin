@@ -15,18 +15,12 @@ import javax.swing.Icon;
 
 /**
  * Small vector shapes drawn in code: the RuneScape fonts have no check mark, triangle, dot, star or arrow glyphs.
- * Slot states use distinct shapes (check, down triangle, pause bars, filled dot, hollow dot) so colour is never the
- * only cue.
+ * The states of an offer have their own pictures, {@link SlotLook}.
  */
 public enum Glyph
 {
 	CHECK,
-	/** Best price (at or better than the wiki price): a diamond, so it never reads as the done check. */
-	BEST,
-	OUTBID,
-	PAUSE,
 	DONE,
-	UNKNOWN,
 	STAR,
 	STAR_OUTLINE,
 	CHEVRON_RIGHT,
@@ -77,32 +71,10 @@ public enum Glyph
 					g.setStroke(new BasicStroke(2.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 					g.draw(path(2.5, 8.5, 6, 12, 13.5, 4));
 					break;
-				case BEST:
-				{
-					Path2D p = path(8, 2.5, 13.5, 8, 8, 13.5, 2.5, 8);
-					p.closePath();
-					g.fill(p);
-					break;
-				}
-				case OUTBID:
-				{
-					Path2D p = path(2, 4, 14, 4, 8, 13);
-					p.closePath();
-					g.fill(p);
-					break;
-				}
-				case PAUSE:
-					g.fillRect(3, 3, 4, 10);
-					g.fillRect(9, 3, 4, 10);
-					break;
 				case DONE:
 					g.fill(new Ellipse2D.Double(2, 2, 12, 12));
 					g.setColor(new Color(0x11, 0x11, 0x11));
 					g.draw(path(5, 8.2, 7, 10.2, 11, 5.8));
-					break;
-				case UNKNOWN:
-					g.setStroke(new BasicStroke(1.6f));
-					g.draw(new Ellipse2D.Double(3, 3, 10, 10));
 					break;
 				case STAR:
 				case STAR_OUTLINE:

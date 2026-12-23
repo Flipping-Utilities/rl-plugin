@@ -155,6 +155,7 @@ public final class TradeTabRenders
 		Shot signedIn = Shot.of(TradeScenes::working).sizes(fixed);
 		signedIn.signedIn = true;
 		m.put("18-signed-in", signedIn);
+		m.put("20-states", Shot.of(TradeScenes::states).sizes(full, narrow));
 		m.put("19-sorted", Shot.of(TradeScenes::busy).sizes(full).before(f -> f.state.setWatchSort(WatchOrder.Sort.MARGIN.name())));
 		return m;
 	}

@@ -4,8 +4,9 @@ import com.flippingutilities.ui.uiutilities.Letters;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.ui.SessionText;
-import com.flippingutilities.v2.ui.components.Glyph;
+import com.flippingutilities.v2.ui.components.SlotLook;
 import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.model.SlotState;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
@@ -24,15 +25,16 @@ public final class HudRenderer
 {
 	private static final Color BG = new Color(70, 61, 50, 156);
 	private static final Color BORDER = new Color(56, 48, 35);
-	private static final int WIDTH = 150;
+	/** Room for every state at once. */
+	private static final int WIDTH = 180;
 	/** From the edge to the letters, on every side. */
 	private static final int PAD = 6;
 	/** Between the letters of two lines. */
 	private static final int GAP = 5;
 	/** The fonts keep a pixel free beside each letter. */
 	private static final int TEXT_X = PAD - 1;
-	private static final int GLYPH = 12;
-	private static final SlotView.State[] ORDER = {SlotView.State.OUTBID, SlotView.State.IDLE, SlotView.State.DONE, SlotView.State.COMPETITIVE};
+	private static final SlotView.State[] ORDER = {SlotView.State.OUTBID, SlotView.State.IDLE, SlotView.State.DONE, SlotView.State.OVERCUT,
+		SlotView.State.COMPETITIVE};
 
 	/** What the box says; the same value draws the same box. */
 	@Value
@@ -96,7 +98,7 @@ public final class HudRenderer
 			return;
 		}
 		int y = Letters.under(regular, top);
-		int glyphY = Letters.beside(regular, y, GLYPH);
+		int glyphY = Letters.beside(regular, y, SlotLook.SIZE);
 		Palette.DARK.text(g, "Offers", TEXT_X, y, Color.WHITE);
 		FontMetrics fm = g.getFontMetrics();
 		int x = WIDTH - TEXT_X;
@@ -107,19 +109,14 @@ public final class HudRenderer
 			{
 				continue;
 			}
-			Color c = i < 2 ? Theme.WARN : i == 2 ? Color.WHITE : Theme.DETAIL;
+			SlotLook look = SlotLook.of(SlotState.of(ORDER[i]));
 			String t = String.valueOf(n);
 			x -= fm.stringWidth(t);
-			Palette.DARK.text(g, t, x, y, c);
-			x -= GLYPH + 1;
-			glyph(ORDER[i]).paint(g, x, glyphY, GLYPH, c);
-			x -= 4;
+			Palette.DARK.text(g, t, x, y, look.getText());
+			x -= SlotLook.SIZE + 1;
+			look.paint(g, x, glyphY);
+			x -= 6;
 		}
-	}
-
-	private static Glyph glyph(SlotView.State s)
-	{
-		return s == SlotView.State.OUTBID ? Glyph.OUTBID : s == SlotView.State.IDLE ? Glyph.PAUSE : s == SlotView.State.DONE ? Glyph.DONE : Glyph.BEST;
 	}
 
 	private static void row(Graphics2D g, String left, String right, Color lc, Color rc, int y)
