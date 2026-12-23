@@ -264,7 +264,7 @@ public class FlippingPlugin extends Plugin {
         apiAuthHandler = new ApiAuthHandler(this);
         apiRequestHandler = new ApiRequestHandler(this);
         osrsCloud = new OsrsCloudSession(httpClient, gson, () -> OsrsCloudHosts.site(config.siteUrl()),
-            () -> OsrsCloudHosts.convex(config.convexUrl()), this::currentGame, new SessionFile(gson, getPluginDirectory()));
+            this::currentGame, new SessionFile(gson, getPluginDirectory()));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         slotStateDrawer.setOffers(liveLoop::slotRow);

@@ -896,7 +896,7 @@ public class SyncV2Engine
 		SyncWire.Lease l;
 		try
 		{
-			l = transport.lease(game, account, host.deviceId(), false);
+			l = transport.lease(game, account, host.deviceId(), false, host.accounts().contains(account));
 		}
 		catch (SyncException e)
 		{
@@ -954,7 +954,7 @@ public class SyncV2Engine
 		{
 			try
 			{
-				transport.lease(game, account, host.deviceId(), true);
+				transport.lease(game, account, host.deviceId(), true, false);
 			}
 			catch (Stopped e)
 			{
@@ -1392,11 +1392,11 @@ public class SyncV2Engine
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
 			throws IOException, SyncException
 		{
 			check();
-			return inner.lease(game, accountId, deviceId, release);
+			return inner.lease(game, accountId, deviceId, release, playing);
 		}
 
 		@Override

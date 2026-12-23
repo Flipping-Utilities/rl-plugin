@@ -19,17 +19,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * An in-memory osrs.cloud for tests, plugged into OkHttp as an interceptor so no socket is ever opened: the device login,
- * the convex token exchange, and Convex mutations (recorded). Sync v2 has its own fake ({@code FakeSyncServer}).
+ * the token exchange, and the live slot pushes (recorded). Sync v2 has its own fake ({@code FakeSyncServer}).
  */
 public class FakeSiteServer implements Interceptor
 {
 	public static final String SITE = "https://site.test";
-	public static final String CONVEX = "https://convex.test";
 	private static final MediaType JSON = MediaType.parse("application/json");
 
 	private final Gson gson = new Gson();
 	public final List<String> requests = new CopyOnWriteArrayList<>();
-	public final List<JsonObject> convexMutations = new CopyOnWriteArrayList<>();
+	public final List<JsonObject> slotPushes = new CopyOnWriteArrayList<>();
 
 	public String userId = "user-1";
 	public String validSession = "session-1";
@@ -43,6 +42,7 @@ public class FakeSiteServer implements Interceptor
 	/** What the sign-in page answers instead of "not yet"; null: normally. */
 	public String deviceError;
 	public int codeSeconds = 600;
+	public boolean slotsFail;
 
 	public OkHttpClient client()
 	{
@@ -62,7 +62,6 @@ public class FakeSiteServer implements Interceptor
 	public synchronized Response intercept(Chain chain) throws IOException
 	{
 		Request request = chain.request();
-		String url = request.url().toString();
 		String path = request.url().encodedPath();
 		String body = bodyOf(request);
 		requests.add(request.method() + " " + path);
@@ -74,15 +73,6 @@ public class FakeSiteServer implements Interceptor
 		if (broken != 0)
 		{
 			return respond(request, broken, "{}");
-		}
-		if (url.startsWith(CONVEX))
-		{
-			if (!authorized(request))
-			{
-				return respond(request, 401, "{\"code\":\"Unauthenticated\"}");
-			}
-			convexMutations.add(gson.fromJson(body, JsonObject.class));
-			return respond(request, 200, "{\"status\":\"success\",\"value\":8,\"logLines\":[]}");
 		}
 		switch (request.method() + " " + path)
 		{
@@ -107,6 +97,17 @@ public class FakeSiteServer implements Interceptor
 				}
 				tokenExchanges++;
 				return respond(request, 200, "{\"token\":\"" + jwt(userId, now / 1000 + 900) + "\"}");
+			case "POST /api/sync/v1/slots":
+				if (!authorized(request))
+				{
+					return respond(request, 401, "{\"error\":{\"code\":\"UNAUTHORIZED\",\"message\":\"no token\"}}");
+				}
+				if (slotsFail)
+				{
+					return respond(request, 500, "{\"error\":{\"code\":\"INTERNAL\",\"message\":\"down\"}}");
+				}
+				slotPushes.add(gson.fromJson(body, JsonObject.class));
+				return respond(request, 200, "{\"accountUuid\":\"a\",\"changed\":8}");
 			default:
 				break;
 		}

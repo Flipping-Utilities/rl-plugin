@@ -1,6 +1,7 @@
 package com.flippingutilities.jobs;
 
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.osrscloud.OsrsCloudSession;
 import com.flippingutilities.utilities.AccountSlotsUpdate;
 import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.utilities.SlotState;
@@ -41,17 +42,16 @@ public class SlotSenderJob {
     List<Consumer<Integer>> subscribers = new CopyOnWriteArrayList<>();
     public static int PERIOD = 10; //seconds
     public volatile boolean justLoggedIn = false;
-    private AccountSlotsUpdate previouslySentOsrsCloudUpdate;
-    private volatile boolean justLoggedInOsrsCloud = false;
     private final Backoff legacyBackoff = new Backoff(PERIOD * 1000L, MAX_BACKOFF_MS);
-    private final Backoff osrsCloudBackoff = new Backoff(PERIOD * 1000L, MAX_BACKOFF_MS);
+    private final OsrsCloudSlots osrsCloudSlots = new OsrsCloudSlots(this::pushToOsrsCloud, System::currentTimeMillis,
+            new Backoff(PERIOD * 1000L, MAX_BACKOFF_MS));
     //a legacy request still waiting for its response: don't stack another one on top while the api is slow
     private final AtomicBoolean legacyRequestInFlight = new AtomicBoolean();
 
     /** Makes the next run send the slots to every destination even if they look unchanged. */
     public void onAccountLogin() {
         justLoggedIn = true;
-        justLoggedInOsrsCloud = true;
+        osrsCloudSlots.onAccountLogin();
     }
 
     public SlotSenderJob(FlippingPlugin plugin, OkHttpClient httpClient) {
@@ -88,15 +88,16 @@ public class SlotSenderJob {
 
     private void sendSlots() {
         String rsn = plugin.getCurrentlyLoggedInAccount();
+        OsrsCloudSession cloud = plugin.getOsrsCloud();
+        boolean shares = plugin.getConfig().shareLiveSlots() && cloud != null && cloud.takesSlots();
         if (rsn == null) {
+            osrsCloudSlots.loggedOut(shares);
             return;
         }
         long now = System.currentTimeMillis();
         boolean legacy = plugin.getApiAuthHandler().canCommunicateWithApi(rsn)
                 && legacyBackoff.ready(now) && !legacyRequestInFlight.get();
-        boolean osrsCloud = plugin.getConfig().shareLiveSlots()
-                && plugin.getOsrsCloud() != null && plugin.getOsrsCloud().isLoggedIn()
-                && osrsCloudBackoff.ready(now);
+        boolean osrsCloud = shares && osrsCloudSlots.ready();
         if (!legacy && !osrsCloud) {
             return;
         }
@@ -106,9 +107,10 @@ public class SlotSenderJob {
             return;
         }
         AccountSlotsUpdate accountSlotsUpdate = new AccountSlotsUpdate(rsn, capture.slots);
-        //both destinations get the same 10s cadence and only receive the slots when they changed
+        //both destinations get the same 10s cadence and only receive the slots when they changed (osrs.cloud also
+        //hears every few minutes that the game is still open, unless trades sync tells it)
         if (osrsCloud) {
-            sendSlotsToOsrsCloud(accountSlotsUpdate, capture.accountId);
+            osrsCloudSlots.send(accountSlotsUpdate, capture.accountId, cloud.syncsTrades());
         }
         if (!legacy) {
             return;
@@ -140,24 +142,9 @@ public class SlotSenderJob {
         });
     }
 
-    /**
-     * Sends the slots to osrs.cloud (Convex {@code slots:pushFromPlugin}), keyed by the account hash. Runs on this
-     * job's own thread, so the blocking call is fine here.
-     */
-    private void sendSlotsToOsrsCloud(AccountSlotsUpdate update, String accountId) {
-        if (accountId == null) {
-            return;
-        }
-        if (update.equals(previouslySentOsrsCloudUpdate) && !justLoggedInOsrsCloud) {
-            return;
-        }
-        if (plugin.getOsrsCloud().pushSlots(update.getRsn(), accountId, update.getSlots())) {
-            osrsCloudBackoff.success();
-            previouslySentOsrsCloudUpdate = update;
-            justLoggedInOsrsCloud = false;
-        } else {
-            osrsCloudBackoff.failure(System.currentTimeMillis());
-        }
+    /** Runs on this job's own thread, so the blocking call is fine here. */
+    private boolean pushToOsrsCloud(AccountSlotsUpdate update, String accountId, Boolean playing) {
+        return plugin.getOsrsCloud().pushSlots(update.getRsn(), accountId, update.getSlots(), playing);
     }
 
     /** What a run sends, read on the client thread. */

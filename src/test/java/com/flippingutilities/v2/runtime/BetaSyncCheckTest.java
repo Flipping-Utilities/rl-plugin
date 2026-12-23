@@ -145,7 +145,7 @@ public class BetaSyncCheckTest
 		limiter = new Limiter(60, 1.5);
 		http = new OkHttpClient.Builder().addInterceptor(limiter).readTimeout(3, TimeUnit.MINUTES)
 			.writeTimeout(3, TimeUnit.MINUTES).build();
-		SiteApi api = new SiteApi(http, GSON, () -> URL, () -> null);
+		SiteApi api = new SiteApi(http, GSON, () -> URL);
 		SiteSession s = new SiteSession();
 		s.setSessionToken(session);
 		auth = new SiteAuth(api, new SiteAuth.SessionStore()
@@ -1259,14 +1259,14 @@ public class BetaSyncCheckTest
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws IOException, SyncException
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws IOException, SyncException
 		{
 			if (accountId == null || !allowed.contains(accountId))
 			{
 				violations.add(pc + " lease " + (release ? "release" : "acquire") + " of a non-test account");
 				return SyncWire.Lease.builder().accountId(accountId).held(false).heldByOther(true).build();
 			}
-			return inner.lease(game, accountId, deviceId, release);
+			return inner.lease(game, accountId, deviceId, release, playing);
 		}
 
 		@Override

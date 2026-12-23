@@ -459,17 +459,6 @@ public interface FlippingConfig extends Config
 	}
 
 	@ConfigItem(
-		keyName = "convexUrl",
-		name = "",
-		description = "For development: the osrs.cloud Convex deployment that gets the live GE slots. Empty: the plugin's own address",
-		hidden = true
-	)
-	default String convexUrl()
-	{
-		return "";
-	}
-
-	@ConfigItem(
 		keyName = "sidebarState",
 		name = "",
 		description = "2.0 sidebar view state: tab, period, expanded rows, hidden history",

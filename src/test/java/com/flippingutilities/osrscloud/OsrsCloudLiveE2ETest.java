@@ -21,12 +21,12 @@ import static org.junit.Assert.assertNotNull;
  * <pre>
  * OSRSCLOUD_E2E_SITE=https://beta.osrs.cloud OSRSCLOUD_E2E_SESSION=&lt;better-auth session token&gt; ./gradlew e2eTest
  * </pre>
- * Optional: OSRSCLOUD_E2E_ACCOUNT (synthetic account id, default 999000000000000001), OSRSCLOUD_E2E_CONVEX (default
- * https://c.osrs.cloud). OSRSCLOUD_E2E_SITE=fake OSRSCLOUD_E2E_SESSION=session-1 runs it against the in-memory
+ * Optional: OSRSCLOUD_E2E_ACCOUNT (synthetic account id, default 999000000000000001).
+ * OSRSCLOUD_E2E_SITE=fake OSRSCLOUD_E2E_SESSION=session-1 runs it against the in-memory
  * {@link FakeSiteServer} instead (checks the test itself, no network).
  * <p>
- * It uses the plugin's own classes: {@link SiteAuth} (session token to Convex JWT), {@link SiteApi}, and
- * {@link OsrsCloudSession#slotArgs} + {@code slots:pushFromPlugin} (the body of the live slot push). The ledger sync (v2)
+ * It uses the plugin's own classes: {@link SiteAuth} (session token to JWT), {@link SiteApi}, and
+ * {@link OsrsCloudSession#slotArgs} (the body of the live slot push). The ledger sync (v2)
  * has its own live check, {@code BetaSyncCheckTest} ({@code ./gradlew betaSyncCheck}).
  */
 public class OsrsCloudLiveE2ETest
@@ -35,7 +35,6 @@ public class OsrsCloudLiveE2ETest
 	private static final String GAME = "osrs";
 
 	private String site;
-	private String convex;
 	private String accountId;
 	private SiteApi api;
 	private SiteAuth auth;
@@ -48,7 +47,6 @@ public class OsrsCloudLiveE2ETest
 		String token = System.getenv("OSRSCLOUD_E2E_SESSION");
 		Assume.assumeTrue("set OSRSCLOUD_E2E_SITE and OSRSCLOUD_E2E_SESSION to run the live e2e test",
 			site != null && !site.isEmpty() && token != null && !token.isEmpty());
-		convex = envOr("OSRSCLOUD_E2E_CONVEX", "https://c.osrs.cloud");
 		accountId = envOr("OSRSCLOUD_E2E_ACCOUNT", "999000000000000001");
 
 		OkHttpClient http = new OkHttpClient.Builder()
@@ -61,9 +59,8 @@ public class OsrsCloudLiveE2ETest
 			fake.now = System.currentTimeMillis();
 			http = fake.client();
 			site = FakeSiteServer.SITE;
-			convex = FakeSiteServer.CONVEX;
 		}
-		api = new SiteApi(http, new Gson(), () -> site, () -> convex);
+		api = new SiteApi(http, new Gson(), () -> site);
 		session = new SiteSession();
 		session.setSessionToken(token);
 		auth = new SiteAuth(api, new SiteAuth.SessionStore()
@@ -91,12 +88,12 @@ public class OsrsCloudLiveE2ETest
 	@Test
 	public void signInAndLiveSlots() throws Exception
 	{
-		// session -> convex jwt
+		// session -> jwt
 		String userId = auth.getUserId();
 		assertNotNull(userId);
 		log("logged in as site user " + userId);
 
-		// live slots to convex
+		// live slots
 		List<SlotState> slots = new ArrayList<>();
 		slots.add(new SlotState(true, 4151, 40, new Date(), 0, "ACTIVE", 100, 1000L, 40_000L, new Date()));
 		for (int i = 1; i < 8; i++)
@@ -104,8 +101,11 @@ public class OsrsCloudLiveE2ETest
 			slots.add(SlotState.createEmptySlot(i));
 		}
 		Map<String, Object> args = OsrsCloudSession.slotArgs(RSN, accountId, GAME, slots);
-		auth.withJwt(jwt -> api.convexMutation(jwt, "slots:pushFromPlugin", args));
-		log("slots:pushFromPlugin succeeded");
+		auth.withJwt(jwt -> {
+			api.pushSlots(jwt, args);
+			return null;
+		});
+		log("the slots were taken");
 	}
 
 	private static void log(String message)

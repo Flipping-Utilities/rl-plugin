@@ -23,9 +23,7 @@ public class ReleaseReviewTest
 		{
 		};
 		assertEquals("RuneLite persists defaults: an empty one can't freeze a host", "", c.siteUrl());
-		assertEquals("", c.convexUrl());
 		assertEquals(OsrsCloudHosts.SITE, OsrsCloudHosts.site(c.siteUrl()));
-		assertEquals(OsrsCloudHosts.CONVEX, OsrsCloudHosts.convex(c.convexUrl()));
 		assertEquals("a typed value wins", "http://localhost:3000", OsrsCloudHosts.site(" http://localhost:3000 "));
 	}
 
@@ -35,10 +33,8 @@ public class ReleaseReviewTest
 		ConfigMigrationTest.MapStore beta = new ConfigMigrationTest.MapStore();
 		beta.values.put(ConfigMigration.VERSION_KEY, "1");
 		beta.values.put("siteUrl", "https://beta.osrs.cloud");
-		beta.values.put("convexUrl", "https://c.osrs.cloud/");
 		assertTrue(ConfigMigration.migrate(beta).ran);
 		assertNull(beta.get("siteUrl"));
-		assertNull(beta.get("convexUrl"));
 
 		ConfigMigrationTest.MapStore dev = new ConfigMigrationTest.MapStore();
 		dev.values.put(ConfigMigration.VERSION_KEY, "1");

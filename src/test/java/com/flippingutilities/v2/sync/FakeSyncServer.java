@@ -62,7 +62,7 @@ public final class FakeSyncServer
 			}
 
 			@Override
-			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws SyncException
+			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws SyncException
 			{
 				return FakeSyncServer.this.lease(user, accountId, deviceId, release);
 			}
@@ -587,11 +587,11 @@ public final class FakeSyncServer
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
 			throws IOException, SyncException
 		{
 			check();
-			return inner.lease(game, accountId, deviceId, release);
+			return inner.lease(game, accountId, deviceId, release, playing);
 		}
 
 		@Override

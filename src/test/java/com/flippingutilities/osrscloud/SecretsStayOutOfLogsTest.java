@@ -56,7 +56,7 @@ public class SecretsStayOutOfLogsTest
 		System.setErr(new PrintStream(log, true, "UTF-8"));
 		FakeSiteServer server = new FakeSiteServer();
 		server.validSession = SECRET;
-		OsrsCloudSession cloud = new OsrsCloudSession(server.client(), new Gson(), () -> FakeSiteServer.SITE, () -> FakeSiteServer.CONVEX,
+		OsrsCloudSession cloud = new OsrsCloudSession(server.client(), new Gson(), () -> FakeSiteServer.SITE,
 			() -> "osrs", new SessionFile(new Gson(), Filepath.Unchecked.getRooted(Files.createTempDirectory("secrets"))));
 		String jwt;
 		try
@@ -64,14 +64,14 @@ public class SecretsStayOutOfLogsTest
 			cloud.startDeviceLogin(url -> { }).get(20, TimeUnit.SECONDS);
 			jwt = cloud.getAuth().getJwt();
 			server.offline = true;
-			cloud.pushSlots("Zezima", "1", Collections.emptyList());
+			cloud.pushSlots("Zezima", "1", Collections.emptyList(), null);
 			server.offline = false;
 			server.broken = 500;
-			cloud.pushSlots("Zezima", "1", Collections.emptyList());
+			cloud.pushSlots("Zezima", "1", Collections.emptyList(), null);
 			server.broken = 0;
 			server.validSession = "another";
 			server.userId = "another";
-			cloud.pushSlots("Zezima", "1", Collections.emptyList());
+			cloud.pushSlots("Zezima", "1", Collections.emptyList(), null);
 			assertFalse("the site refused it", cloud.isLoggedIn());
 		}
 		finally

@@ -42,7 +42,7 @@ Runs first in `startUp`, once per profile (hidden `configVersion`), through `Con
 - **Leaves** the 1.x settings 2.0 doesn't read (`REMOVED_IN_2_0`): the Plugin Hub release reads them from the same profile.
 - **Renames** `priceGraphEnabled` → `quickLookupEnabled`. The old value wins when the new key is unset or holds its default.
 - **Splits** (`splitSlotSwitch`, once) 1.x's switch for the enhanced GE slots, which was in its login window and is kept with the
-  profile's options: whoever had it off keeps the borders and the chart on hover off. The switch itself stays for a 1.x client.
+  profile's options: whoever had it off keeps the borders and the chart on hover off (the regular history folder decides). The switch itself stays for a 1.x client.
 
 A test fails if a retired key is still declared, if a rename target is missing, or if a visible setting is outside
 the planned sections. Rule for later changes: never rename or remove a key without an entry here and a version bump.
@@ -52,7 +52,8 @@ the planned sections. Rule for later changes: never rename or remove a key witho
 `controller.CloudAccount` makes the page's snapshot (`CloudSnapshot`) from `OsrsCloudSession`, the sync and the Flopper login.
 
 - **What is sent stands next to the button that sends it**, with the Plugin Hub's words about third parties, so no dialog asks
-  again. Nothing is sent before a sign-in, apart from the health report if it is on. Signing in turns "Sync trades" on.
+  again. Nothing is sent before a sign-in, apart from the health report if it is on. Signing in turns "Sync trades" on,
+  unless the player switched it off before (`syncTradesTurnedOff`): then the page says that it stays off.
 - **States**: signed out (and why: the code ran out, refused on the site, no connection, the sign-in ran out, signed out in another
   window), asking for a code, the code to approve, then how the sync does: first sync later, syncing, synced, synced by the
   other RuneLite window, no connection, the site has a problem, the plugin is too old, off. `CloudWords` has one word for the header,
@@ -68,9 +69,9 @@ sidebar's worker and the ledger thread, never on the Swing or client thread; the
 | Action | Before | After |
 |---|---|---|
 | Back up | - | one file, one or all accounts |
-| Restore | the file is read first; a card says whose it is, of when, and how many newer offers aren't in it | what was there is an automatic backup; undo |
+| Restore | the file is read first; a card says whose it is, of when, and how many newer offers aren't in it | what was there, with what other windows still held, is an automatic backup, kept for 30 days; undo |
 | Save spreadsheet | - | CSV of flips, offers or fills, of a period |
-| Delete | a card names the account; blocked while it is logged in | moved to `accounts/.deleted`; undo, and "Bring back" later |
+| Delete | a card names the account; blocked while it is logged in | moved to `accounts/.deleted`; undo, and "Bring back" later. A 1.x file that stays, or is held by another program, is never upgraded again |
 | 1.x file | - | put back, or written with the 2.0 trades, for a player who goes back to 1.x |
 
 - A backup of all accounts restores the picked one. A backup of an account that isn't open here is refused with the reason.
