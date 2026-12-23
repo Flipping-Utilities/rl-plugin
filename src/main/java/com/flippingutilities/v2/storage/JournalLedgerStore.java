@@ -164,6 +164,10 @@ public final class JournalLedgerStore implements LedgerStore
 	public void loadSettling(String account, YearMonth from, YearMonth to, List<TimeSpan> closedIn, RecordSink sink)
 		throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).loadSettling(from, to, closedIn, live(account, sink));
 	}
 
@@ -186,6 +190,10 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void indexMonth(String account, YearMonth month) throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).indexMonth(month);
 	}
 
@@ -292,6 +300,10 @@ public final class JournalLedgerStore implements LedgerStore
 	@SuppressWarnings("deprecation")
 	public Optional<DerivedState> loadDerived(String account) throws IOException
 	{
+		if (away.test(account))
+		{
+			return Optional.empty();
+		}
 		AccountStore store = profile.account(account);
 		byte[] lots = store.readFile(LOTS_FILE);
 		byte[] rows = store.readFile(TOTALS_FILE);

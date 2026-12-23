@@ -87,6 +87,12 @@ public final class DeletedAccounts
 		return list(profile).stream().anyMatch(d -> hash.equals(d.getHash()));
 	}
 
+	/** Whether it was deleted at {@code time} or later. One deleted before that had come back, or was started anew. */
+	static boolean isDeletedSince(ProfileStore profile, String hash, long time) throws IOException
+	{
+		return list(profile).stream().anyMatch(d -> hash.equals(d.getHash()) && d.getAt() >= time);
+	}
+
 	private static Deleted ofFolder(Filepath f, String hash, long at)
 	{
 		String name = null;

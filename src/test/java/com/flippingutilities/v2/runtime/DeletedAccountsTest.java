@@ -442,4 +442,42 @@ public class DeletedAccountsTest extends MultiClientFixture
 		w.rt.bringBack(key).join();
 		assertTrue(Files.exists(copy));
 	}
+
+	/** A client that crashed while it was logged in left its login record: that doesn't start the account anew once it is deleted. */
+	@Test
+	public void aCrashedClientsLoginDoesntBringItBack() throws Exception
+	{
+		String a = seed(421, 8, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		Client crashed = client();
+		crashed.rt.onLogin(A, a, now.get());
+		crashed.rt.read(() -> null).join();
+		crash(crashed);
+		// one that runs is logged in to another account
+		String b = seed(422, 8, B);
+		awaitUpgraded(w, b);
+		Client runs = client();
+		runs.rt.onLogin(B, b, now.get());
+		runs.rt.read(() -> null).join();
+		settle();
+		java.util.Map<String, Long> all = filled(w.rt, A);
+		String key = w.rt.deleteAccount(A, false).join();
+		Thread.sleep(2_100); // the login records are read every 2 s
+		settle();
+		w.rt.tickNow().join();
+		settle();
+		assertFalse("not there again", Files.exists(root.resolve("accounts").resolve(A)));
+		assertEquals("the running client's record stays", 1, records());
+		w.rt.bringBack(key).join();
+		assertEquals(all, filled(w.rt, A));
+	}
+
+	private long records() throws Exception
+	{
+		try (java.util.stream.Stream<Path> s = Files.list(root.resolve("accounts").resolve(V2Runtime.CLIENTS_DIR)))
+		{
+			return s.filter(p -> p.getFileName().toString().endsWith(".json")).count();
+		}
+	}
 }
