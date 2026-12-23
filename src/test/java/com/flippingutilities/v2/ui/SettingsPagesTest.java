@@ -232,7 +232,7 @@ public class SettingsPagesTest
 			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
 			s.restoreRow().press();
 			button(s.restoreCard(), "From a backup file…").doClick();
-			assertTrue(text(s.restoreCard()), text(s.restoreCard()).contains("osrs.cloud and your other computers keep them"));
+			assertTrue(text(s.restoreCard()), text(s.restoreCard()).contains("osrs.cloud adds them again. To go back without them, turn sync off first."));
 			button(s.restoreCard(), "Replace").doClick();
 			assertEquals("restore " + SampleSidebarData.NOVITAS + " Novitas-backup-2026-11-02.jsonl", r.data.calls.get(2));
 			assertFalse(s.restoreCard().isVisible());
@@ -286,6 +286,14 @@ public class SettingsPagesTest
 			button(s.deletedList(), "Bring back").doClick();
 			assertEquals("bringBack k-" + SampleSidebarData.PAK_HEM, r.data.calls.get(2));
 			assertFalse(s.deletedList().isVisible());
+
+			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
+			s.deleteRow().press();
+			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("osrs.cloud also brings it back at the next login"));
+			button(s.deleteCard(), "Cancel").doClick();
+			r.cloud.signedIn(CloudSnapshot.Sync.OFF);
+			s.deleteRow().press();
+			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("Your copy on osrs.cloud stays"));
 		});
 	}
 
