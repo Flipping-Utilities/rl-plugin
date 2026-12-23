@@ -808,29 +808,43 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settler.settled(account);
-			List<StoredRecord> lines = new ArrayList<>();
-			Map<String, TransactionRecord> tx = new LinkedHashMap<>();
-			for (String a : graph.cluster(Collections.singleton(account)))
-			{
-				state.store.loadItem(a, itemId, line -> {
-					StoredRecord s = withAccount(line, a);
-					LedgerRecord r = s.getRecord();
-					if (r instanceof TransactionRecord)
-					{
-						tx.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
-					}
-					else if (r instanceof VoidRecord)
-					{
-						tx.remove(((VoidRecord) r).getTransactionId());
-					}
-					else
-					{
-						lines.add(s);
-					}
-				});
-			}
-			return new ItemHistory(lines, new ArrayList<>(tx.values()));
+			return ItemHistories.read(state.store, graph.cluster(Collections.singleton(account)), itemId);
 		});
+	}
+
+	/**
+	 * The histories of several items, each what {@link #itemHistory} gives, reading every month once for all of them: for
+	 * whoever goes through a whole account. It takes the first items that fit in memory together (at least one), and a month
+	 * per step of the ledger thread, so live trades wait for one month at most. Waits for the result: never call it on the
+	 * ledger thread's behalf or from the client thread.
+	 *
+	 * @return nothing when the ledger changed meanwhile, or the items turned out too large: read them one by one then
+	 */
+	public Map<Integer, ItemHistory> itemHistories(String account, Collection<Integer> items)
+	{
+		LedgerSnapshot[] at = new LedgerSnapshot[1];
+		List<ItemHistories.Step> steps = new ArrayList<>();
+		ItemHistories read = run(() -> {
+			settler.settled(account);
+			at[0] = snapshot();
+			Set<String> accounts = graph.cluster(Collections.singleton(account));
+			ItemHistories h = ItemHistories.together(state.store, accounts, items);
+			steps.addAll(h.steps(accounts));
+			return h;
+		}).join();
+		for (ItemHistories.Step s : steps)
+		{
+			// every change publishes a new snapshot: the months read so far and the next ones are of the same ledger
+			boolean went = run(() -> {
+				settler.settled(account);
+				return snapshot() == at[0] && read.read(s);
+			}).join();
+			if (!went)
+			{
+				return Collections.emptyMap();
+			}
+		}
+		return read.all();
 	}
 
 	/**
