@@ -21,7 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
- * The v1 file of an account that no longer needs it, compressed ({@code accounts/.1x/<hash>.json.gz}): 37 MB become a few
+ * The v1 file of an account that no longer needs it, compressed ({@code accounts/.1x/<hash>.json.gz}): 47 MB become 9
  * on the largest history. Not in {@code .backups}, where older copies are pruned: this one is the original.
  * <p>
  * <b>That file being there is the state</b>: it stands in for the v1 file until it is put back. Nothing in the account's

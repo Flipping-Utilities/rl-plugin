@@ -394,7 +394,7 @@ A folder with offers in its inbox that were never journaled always stays.
 ### The 1.x file, compressed
 
 90 days after its upgrade (`V1Archive.AFTER_MS`), a confirmed account's `<name>.json` is replaced by
-`accounts/.1x/<hash>.json.gz` (37 MB become a few on the largest history). It isn't in `.backups`, where older copies are pruned.
+`accounts/.1x/<hash>.json.gz` (47 MB become 9 on the largest history, 3.2 MB become 0.7 on a normal one). It isn't in `.backups`, where older copies are pruned.
 The cleanup writes the copy, compares it with the file byte for byte, then on the ledger thread puts it in place and deletes
 the file, if that has the same size and time as when it was compared.
 
