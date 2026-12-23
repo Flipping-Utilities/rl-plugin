@@ -11,7 +11,6 @@ import java.util.Date;
 @AllArgsConstructor
 @NoArgsConstructor
 public class SlotState {
-    public static final transient String DATE_FORMAT = "YYYY-MM-dd'T'HH:mm:ss.sssZ";
     private Boolean isBuyOffer;
     private Integer itemId;
     private Integer filledQty;

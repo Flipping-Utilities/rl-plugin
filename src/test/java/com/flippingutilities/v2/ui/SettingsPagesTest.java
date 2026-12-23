@@ -179,34 +179,6 @@ public class SettingsPagesTest
 		});
 	}
 
-	@Test
-	public void theBotsTokenLeavesTheScreenAsItIsSent() throws Exception
-	{
-		edt(() ->
-		{
-			SettingsRenders.Run r = opened();
-			CloudScreen s = r.cloud();
-			s.botHeader().press();
-			assertTrue(text(s), text(s).contains("Signing in submits your GE transactions and IP address to Flipping Utilities, a 3rd party"));
-			button(s, "Sign in to the bot").doClick();
-			assertTrue("nothing typed: nothing sent", r.cloud.calls.isEmpty());
-			s.tokenField().setText("one-time-token");
-			button(s, "Sign in to the bot").doClick();
-			assertEquals(Collections.singletonList("signInBot"), r.cloud.calls);
-			assertEquals(0, s.tokenField().getPassword().length);
-			assertFalse(text(s).contains("one-time-token"));
-			assertFalse("not twice", button(s, "Sign in to the bot").isEnabled());
-
-			// a refused token opens the section by itself, and the player can close it
-			r.cloud.set(b -> b.bot(CloudSnapshot.Bot.FAILED));
-			s.refresh();
-			assertTrue(text(s).contains("That token didn't work"));
-			s.botHeader().press();
-			s.refresh();
-			assertFalse(text(s).contains("That token didn't work"));
-		});
-	}
-
 	// ------------------------------------------------------------------ backup and data
 
 	@Test

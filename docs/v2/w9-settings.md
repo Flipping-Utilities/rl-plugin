@@ -8,7 +8,7 @@ Every option has **one** place:
 |---|---|
 | Settings (the gear in the sidebar's header), `SettingsScreen` | the list of the places below, links, what the colours mean, the version |
 | RuneLite's settings of the plugin ("In-game options"), `FlippingConfig` | what the plugin shows in the game, chat and notifications, the charts, the clock |
-| osrs.cloud (the cloud button in the header), `CloudScreen` | the sign-in, how the sync does, a switch for each thing that is sent, the Flopper bot |
+| osrs.cloud (the cloud button in the header), `CloudScreen` | the sign-in, how the sync does, a switch for each thing that is sent |
 | Backup and data, `DataScreen` | per account: backup, restore, spreadsheet, delete, bring back, the 1.x file |
 | Offer hotkeys, Custom recipes | their own pages, saved with the profile's options (`accountwide.json`) |
 
@@ -49,7 +49,7 @@ the planned sections. Rule for later changes: never rename or remove a key witho
 
 ## osrs.cloud
 
-`controller.CloudAccount` makes the page's snapshot (`CloudSnapshot`) from `OsrsCloudSession`, the sync and the Flopper login.
+`controller.CloudAccount` makes the page's snapshot (`CloudSnapshot`) from `OsrsCloudSession`, the sync and the settings.
 
 - **What is sent stands next to the button that sends it**, with the Plugin Hub's words about third parties, so no dialog asks
   again. Nothing is sent before a sign-in, apart from the health report if it is on. Signing in turns "Sync trades" on,
@@ -58,8 +58,9 @@ the planned sections. Rule for later changes: never rename or remove a key witho
   window), asking for a code, the code to approve, then how the sync does: first sync later, syncing, synced, synced by the
   other RuneLite window, no connection, the site has a problem, the plugin is too old, off. `CloudWords` has one word for the header,
   one line for the page, and says that trades are safe on this computer when the sync isn't working.
-- **No token is ever shown or logged** (`SecretsStayOutOfLogsTest`): not in an exception, not in a `toString`. The Flopper token
-  is typed into a password field and forgotten once it is used.
+- **No token is ever shown or logged** (`SecretsStayOutOfLogsTest`): not in an exception, not in a `toString`.
+- **It is the only sign-in.** 1.x's token login for the Flopper bot is gone, and with it every call to `api.osrs.cloud`. The token
+  1.x saved (`jwt` in `accountwide.json`) goes back into the file as it was read, for a player who returns to 1.x; nothing reads it.
 
 ## Backup and data
 

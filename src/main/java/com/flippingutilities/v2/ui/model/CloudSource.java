@@ -49,15 +49,6 @@ public interface CloudSource
 	{
 	}
 
-	/** Signs in the Flopper Discord bot with its one-time token. */
-	default void signInBot(String token)
-	{
-	}
-
-	default void signOutBot()
-	{
-	}
-
 	CloudSource NONE = new CloudSource()
 	{
 	};
