@@ -6,9 +6,11 @@ import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,10 +34,16 @@ import lombok.extern.slf4j.Slf4j;
  * The view state and the account list are the EDT's. A load, edit or undo captures the scope on the thread that starts
  * it (the EDT) and {@link #scope()} returns that copy on the worker while the task runs, so workers never read state the
  * EDT is writing.
+ * <p>
+ * Nothing a load, edit or undo throws gets past here, an {@link Error} neither (the client's "must be called on client
+ * thread" is one): its key is free again, the log has the cause and the user a message.
  */
 @Slf4j
 public class SidebarController
 {
+	/** Shown where something couldn't be read. */
+	static final String NOT_READ = "This couldn't be loaded. RuneLite's log says why";
+
 	/** EDT tasks slower than this are logged (plan DoD: no EDT task over 16 ms). */
 	static final long EDT_BUDGET_NANOS = 16_000_000L;
 
@@ -49,6 +57,8 @@ public class SidebarController
 	private final AtomicLong generation = new AtomicLong();
 	private final Map<String, Boolean> running = new HashMap<>();
 	private final Map<String, Runnable> pending = new HashMap<>();
+	/** The keys whose last load failed: what refreshes every second is logged and told once. EDT. */
+	private final Set<String> failing = new HashSet<>();
 	/** The scope captured when the task running on this worker thread was started (null: not a sidebar task). */
 	private final ThreadLocal<AccountScope> pinned = new ThreadLocal<>();
 	/** Latest {@link #loadAsync} request per key: an older answer arriving late is dropped. */
@@ -109,6 +119,12 @@ public class SidebarController
 		this.toaster = toaster;
 	}
 
+	/** Shows a toast. EDT. */
+	void say(ActionResult r)
+	{
+		toaster.accept(r);
+	}
+
 	/** Called after every edit and undo (refreshes the visible screen). */
 	void onAfterEdit(Runnable afterEdit)
 	{
@@ -157,13 +173,22 @@ public class SidebarController
 		return scope.isAll() ? null : accounts.stream().filter(a -> a.getId().equals(scope.getAccountId())).findFirst().orElse(null);
 	}
 
+	/** {@link #load(String, Supplier, Consumer, Runnable)} for what has no place of its own for a message: a toast says it. */
+	public <T> void load(String key, Supplier<T> work, Consumer<T> apply)
+	{
+		load(key, work, apply, null);
+	}
+
 	/**
 	 * Run {@code work} on the worker and {@code apply} its result on the EDT. Requests for a key that is already
 	 * loading collapse into one rerun after it finishes. Call on the EDT: the scope is captured here.
+	 *
+	 * @param failed called on the EDT each time {@code work} or {@code apply} threw (the log has the cause); null: a toast
+	 *     says it, the first time
 	 */
-	public <T> void load(String key, Supplier<T> work, Consumer<T> apply)
+	public <T> void load(String key, Supplier<T> work, Consumer<T> apply, Runnable failed)
 	{
-		Runnable task = () -> load(key, work, apply);
+		Runnable task = () -> load(key, work, apply, failed);
 		synchronized (running)
 		{
 			if (Boolean.TRUE.equals(running.get(key)))
@@ -184,27 +209,35 @@ public class SidebarController
 			{
 				result = work.get();
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
 				error = e;
-				log.warn("sidebar load {} failed", key, e);
 			}
 			finally
 			{
 				pinned.remove();
 			}
 			T r = result;
-			boolean ok = error == null;
+			Throwable thrown = error;
 			edt.execute(() ->
 			{
 				// the scope or the data owner changed while this was read: never show it under the new label
 				boolean stale = gen != generation.get() || !Objects.equals(asked, currentScope());
 				try
 				{
-					if (ok && !stale)
+					if (thrown != null)
+					{
+						failed(key, thrown, failed);
+					}
+					else if (!stale)
 					{
 						timed(key, () -> apply.accept(r));
+						failing.remove(key);
 					}
+				}
+				catch (Throwable e)
+				{
+					failed(key, e, failed);
 				}
 				finally
 				{
@@ -225,6 +258,27 @@ public class SidebarController
 				}
 			});
 		});
+	}
+
+	private void failed(String key, Throwable e, Runnable tell)
+	{
+		boolean first = failing.add(key);
+		if (first)
+		{
+			log.warn("sidebar load {} failed", key, e);
+		}
+		else
+		{
+			log.debug("sidebar load {} failed again: {}", key, e.toString());
+		}
+		if (tell != null)
+		{
+			tell.run();
+		}
+		else if (first)
+		{
+			toaster.accept(ActionResult.failed(NOT_READ));
+		}
 	}
 
 	/** One {@link #loadAsync} request: what was asked, and whether its answer came. */
@@ -271,7 +325,7 @@ public class SidebarController
 		{
 			f = work.get();
 		}
-		catch (RuntimeException e)
+		catch (Throwable e)
 		{
 			f = new CompletableFuture<>();
 			f.completeExceptionally(e);
@@ -380,7 +434,7 @@ public class SidebarController
 			{
 				// never say "Undone" when it wasn't (review B6)
 				log.warn("sidebar undo failed", e);
-				String m = e.getMessage();
+				String m = e instanceof Error ? null : e.getMessage(); // an exception's words are ours, an error's aren't
 				return ActionResult.failed(m == null || m.isEmpty() ? "Couldn't undo that" : "Couldn't undo: " + m);
 			}
 		}, r ->

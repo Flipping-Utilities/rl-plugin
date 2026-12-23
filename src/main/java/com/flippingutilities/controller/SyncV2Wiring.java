@@ -143,7 +143,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		try
 		{
 			published(engine.tick());
-			pulled.write(engine.pulledAllAt());
+			pulled.write(engine.pulledAllAt(), engine.roundAt());
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -182,10 +182,10 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		}
 	}
 
-	/** New local work (an offer recorded) or a login: sync on the next tick. Never blocks (client thread). */
-	void requestSync()
+	/** An offer was recorded: it goes up on the next tick. Never blocks (client thread). */
+	void recorded()
 	{
-		engine.requestSync();
+		engine.recorded();
 	}
 
 	/** The last round's status (never blocks; IDLE before the first round). */
@@ -512,11 +512,12 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws IOException, SyncException
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle)
+			throws IOException, SyncException
 		{
 			try
 			{
-				return inner.lease(game, accountId, deviceId, release, playing);
+				return inner.lease(game, accountId, deviceId, release, playing, idle);
 			}
 			catch (SyncException e)
 			{
@@ -525,12 +526,12 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		}
 
 		@Override
-		public SyncWire.PushResponse push(String game, String deviceId, long since,
+		public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen,
 			List<com.flippingutilities.v2.sync.SyncLedger.Outgoing> records) throws IOException, SyncException
 		{
 			try
 			{
-				return inner.push(game, deviceId, since, records);
+				return inner.push(game, deviceId, since, seen, records);
 			}
 			catch (SyncException e)
 			{

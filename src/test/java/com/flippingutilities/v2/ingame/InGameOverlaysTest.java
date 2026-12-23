@@ -136,17 +136,18 @@ public class InGameOverlaysTest
 		assertFalse(figure.isReprice());
 	}
 
-	/** Beaten, idle and finished offers have their own border; the rest keeps the game's. */
+	/** Every state has its own border, except an offer without a wiki price: that keeps the game's. */
 	@Test
 	public void bordersFollowTheSidebarsStates()
 	{
-		assertEquals(GeSpriteLoader.Border.BEATEN, SlotStateDrawer.border(SlotState.OUTBID));
+		assertEquals(GeSpriteLoader.Border.OUTBID, SlotStateDrawer.border(SlotState.OUTBID));
 		assertEquals(GeSpriteLoader.Border.IDLE, SlotStateDrawer.border(SlotState.IDLE));
 		assertEquals(GeSpriteLoader.Border.DONE, SlotStateDrawer.border(SlotState.DONE));
-		assertNull(SlotStateDrawer.border(SlotState.COMPETITIVE));
+		assertEquals(GeSpriteLoader.Border.COMPETITIVE, SlotStateDrawer.border(SlotState.COMPETITIVE));
+		assertEquals(GeSpriteLoader.Border.OVERCUT, SlotStateDrawer.border(SlotState.OVERCUT));
 		assertNull(SlotStateDrawer.border(SlotState.UNKNOWN));
-		assertEquals("no two share a sprite", 36, Arrays.stream(GeSpriteLoader.Border.values()).flatMap(b -> b.childToSpriteId.values().stream()).distinct().count());
+		assertEquals("no two share a sprite", 60, Arrays.stream(GeSpriteLoader.Border.values()).flatMap(b -> b.childToSpriteId.values().stream()).distinct().count());
 		String box = "selected_item_box.png";
-		assertNotEquals(GeSpriteLoader.Border.BEATEN.image(box).getRGB(20, 18), GeSpriteLoader.Border.DONE.image(box).getRGB(20, 18));
+		assertNotEquals(GeSpriteLoader.Border.OUTBID.image(box).getRGB(20, 18), GeSpriteLoader.Border.DONE.image(box).getRGB(20, 18));
 	}
 }

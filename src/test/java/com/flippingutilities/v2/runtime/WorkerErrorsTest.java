@@ -69,7 +69,10 @@ public class WorkerErrorsTest extends RecordingFixture
 		{
 			AccountRuntime.failObserveForTest = t ->
 			{
-				once(failed, "write boom");
+				if (t.getFilledQty() == 10) // the last one: no later one says the same again
+				{
+					once(failed, "write boom");
+				}
 				return false;
 			};
 			game.fill(0, 4);

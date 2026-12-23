@@ -1259,18 +1259,18 @@ public class BetaSyncCheckTest
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws IOException, SyncException
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle) throws IOException, SyncException
 		{
 			if (accountId == null || !allowed.contains(accountId))
 			{
 				violations.add(pc + " lease " + (release ? "release" : "acquire") + " of a non-test account");
 				return SyncWire.Lease.builder().accountId(accountId).held(false).heldByOther(true).build();
 			}
-			return inner.lease(game, accountId, deviceId, release, playing);
+			return inner.lease(game, accountId, deviceId, release, playing, idle);
 		}
 
 		@Override
-		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+		public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 			throws IOException, SyncException
 		{
 			for (SyncLedger.Outgoing o : records)
@@ -1287,7 +1287,7 @@ public class BetaSyncCheckTest
 					throw new IOException("blocked by the test guard");
 				}
 			}
-			SyncWire.PushResponse r = inner.push(game, deviceId, since, records);
+			SyncWire.PushResponse r = inner.push(game, deviceId, since, seen, records);
 			for (int i = 0; i < r.getResults().size(); i++)
 			{
 				SyncResult x = r.getResults().get(i);

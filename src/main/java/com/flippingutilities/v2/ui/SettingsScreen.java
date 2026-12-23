@@ -4,6 +4,7 @@ import com.flippingutilities.v2.ui.components.BackHeader;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.SectionHeader;
 import com.flippingutilities.v2.ui.components.SettingRow;
+import com.flippingutilities.v2.ui.components.SlotLook;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
@@ -68,9 +69,21 @@ public class SettingsScreen extends Screen
 		colours.add(swatch(24, Theme.SELECT, null, "Selected"));
 		colours.add(swatch(14, Theme.INFO, null, "Link"));
 		body.add(colours);
+
+		body.add(new SectionHeader("Your offers"));
+		JPanel looks = new JPanel(new GridLayout(2, 2, 4, 2));
+		looks.setOpaque(false);
+		looks.add(look(SlotLook.COMPETITIVE, "In range", "Your price is between the two wiki prices"));
+		looks.add(look(SlotLook.OVERCUT, "Overcut", "You pay more than both wiki prices, or ask less than both"));
+		looks.add(look(SlotLook.IDLE, "Idle", "Nothing filled for a while"));
+		looks.add(look(SlotLook.DONE, "Finished", "Ready to collect"));
+		Stack offers = new Stack(2).with(look(SlotLook.OUTBID, "Outbid or undercut", "The wiki price moved past your offer"), looks,
+			look(SlotLook.UNKNOWN, "No wiki price", "Nothing to compare your price with"));
+		offers.setBorder(new EmptyBorder(0, 4, 4, 0));
+		body.add(offers);
 	}
 
-	private void unfold()
+	void unfold()
 	{
 		guide.setVisible(!guide.isVisible());
 		where.open(guide.isVisible());
@@ -82,6 +95,15 @@ public class SettingsScreen extends Screen
 		FlatButton b = FlatButton.link(text, () -> LinkBrowser.browse(url));
 		b.setToolTipText(url);
 		return b;
+	}
+
+	private static JComponent look(SlotLook look, String text, String tip)
+	{
+		Txt words = Txt.small(text, Theme.LIGHT);
+		JLabel shape = new JLabel(look.icon());
+		shape.setToolTipText(tip);
+		words.setToolTipText(tip);
+		return Ui.row(shape, words, null, 4);
 	}
 
 	private static JComponent swatch(int width, Color color, Color second, String text)

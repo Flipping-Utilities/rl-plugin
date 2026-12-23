@@ -494,7 +494,9 @@ public final class FillCoalescer
 	public boolean knows(OfferSeen seen, Supplier<List<TradeRecord>> elsewhere, boolean waited) throws IOException
 	{
 		TradeRecord t = seen.getTrade();
-		if (seen.getUnfilledAt() != null && !watched.contains(t.getId()))
+		// (not the first look after a login: what an earlier session left in a file was recorded in this one too)
+		boolean here = watched.contains(t.getId()) && seen.getQuality() != Quality.OFFLINE;
+		if (seen.getUnfilledAt() != null && !here)
 		{
 			// a 1.x client went on with the order the tracker saw start, and the import recorded that under its id; then the same
 			// offer was placed again, and the tracker, which saw both with nothing filled, took it for the first
@@ -507,7 +509,7 @@ public final class FillCoalescer
 		Pending p = pending.get(t.getId());
 		if (p != null && isOpenOrder(p, t))
 		{
-			return watched.contains(t.getId()) || after(p.trade, seen, elsewhere.get(), waited) == null;
+			return here || after(p.trade, seen, elsewhere.get(), waited) == null;
 		}
 		if (activeContinuation(t) != null)
 		{

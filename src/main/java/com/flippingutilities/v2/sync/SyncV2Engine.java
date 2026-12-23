@@ -22,8 +22,9 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Sync v2 client: keeps the local ledger and the site in step, with any number of PCs on one site account.
  *
- * <p>Each {@link #tick} (every few seconds from the sync thread; the work itself only runs every
- * {@link #SYNC_INTERVAL_MS} unless {@link #requestSync()} asks for it sooner, or a lease is due):</p>
+ * <p>Each {@link #tick} (every few seconds from the sync thread) runs a round every {@link #SYNC_INTERVAL_MS}, sooner when
+ * {@link #recorded()} or {@link #requestSync()} asks for it or a lease is due. A round looks at the local ledger; it calls the
+ * site only for what there is to send, for a lease due, and to pull what somebody else wrote:</p>
  * <ol>
  *   <li>{@code hello} once per session: protocol check; on {@code resync} (the site lost data) the cursor goes back to
  *   0 and every local record is queued again.</li>
@@ -32,14 +33,22 @@ import lombok.extern.slf4j.Slf4j;
  *   ({@link SyncLedger#needsWriter}: results computed offline), if this PC plays them ({@link SyncLedger#playedHere}).
  *   An account this PC never played (its history came from the site or other devices) is never leased nor has derived
  *   lines pushed from here, whatever the ledger says waits: its writer, or the site, writes its results (counted in
- *   the status). Held ones are renewed every {@code renewMs}; one no longer needed is released.</li>
- *   <li>Pull until {@code hasMore} is false and apply what other devices wrote. Records of accounts this PC can't take
+ *   the status). Held ones are renewed as often as the site's lease answer says ({@code renewMs}); one no longer needed is
+ *   released.</li>
+ *   <li>Pull until {@code hasMore} is false and apply what other devices wrote, unless an answer of this round says there is
+ *   nothing ({@link #known}). Records of accounts this PC can't take
  *   yet (not upgraded here) are held: pulled again from where they started once it can.</li>
  *   <li><b>Pull before match</b>: an account whose lease this PC holds becomes a writer once the cursor has reached the
  *   lease's {@code acquiredRev}; the ledger then derives what waited, and the round pushes the derived lines.</li>
  * </ol>
- * <b>Local mode</b>: with sync off (signed out) or the site unreachable for one lease TTL (the hello's
- * {@code lease.ttlMs}, {@link #LOCAL_AFTER_MS} until a hello said), this PC writes the results of every account it plays
+ * <b>Few requests</b>: every answer of the site names the user's latest rev. A client that has seen that rev has nothing to
+ * pull, so a renewed lease is also the check for other devices' work, and an account that already writes sends its derived
+ * lines together with the facts they come from. It says up to where it has seen everything ({@code seen}); the site refuses
+ * the derived lines when another device wrote since ({@code PULL_REQUIRED}), and the round pulls before it sends them again.
+ * An older site doesn't answer revs: every round pulls, facts and derived lines go separately.
+ *
+ * <b>Local mode</b>: with sync off (signed out) or the site unreachable for one lease TTL since the first call
+ * that failed (the hello's {@code lease.ttlMs}, {@link #LOCAL_AFTER_MS} until a hello said), this PC writes the results of every account it plays
  * on its own, as without sync (one only pulled here stays a follower). Back online, the accounts follow again until
  * their leases are settled; derived lines another device's lease refuses are dropped, the holder's results replace them.
  *
@@ -54,7 +63,23 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class SyncV2Engine
 {
+	/** A round looks at the ledger this often (choices journaled, refused lines due again); it calls the site only when it must. */
 	public static final long SYNC_INTERVAL_MS = 30_000;
+	/** Bounds of the interval the site asks for ({@code renewMs}) and of a lease's length. */
+	static final long MIN_RENEW_MS = 15_000;
+	static final long MAX_RENEW_MS = 600_000;
+	static final long MIN_TTL_MS = 60_000;
+	static final long MAX_TTL_MS = 900_000;
+	/** No account logged in: the site is asked for news this many times less often than a lease is renewed. */
+	static final int LOGGED_OUT_FACTOR = 4;
+	/** Nothing sent and nothing new from elsewhere for this long: the site may let this PC come back later. */
+	static final long IDLE_AFTER_MS = 600_000;
+	/** Recorded offers go up at once, then at most this often: a busy minute is a few pushes. */
+	static final long PUSH_GAP_MS = 15_000;
+	/** What this PC pushed is pulled back at most this often (it only moves the cursor). */
+	static final long ECHO_MS = 600_000;
+	/** Another device holds the lease: asked again after this long, then after twice as long, up to the renewal interval. */
+	static final long FOLLOWER_FIRST_MS = 15_000;
 	static final long MIN_BACKOFF_MS = 5_000;
 	static final long MAX_BACKOFF_MS = 300_000;
 	/**
@@ -62,6 +87,7 @@ public class SyncV2Engine
 	 * The default until a hello gives the site's TTL.
 	 */
 	public static final long LOCAL_AFTER_MS = 120_000;
+	static final long UNAUTHORIZED_RETRY_MS = 60_000;
 	/** How long an incompatible site (protocol, plugin too old) is left alone: the plugin updates only at a restart. */
 	static final long INCOMPATIBLE_RETRY_MS = 3_600_000;
 	/** Bounds one tick's work so a huge first upload doesn't hog the sync thread. */
@@ -85,15 +111,43 @@ public class SyncV2Engine
 	private final Map<String, LeaseState> leases = new TreeMap<>();
 	private long cursor = -1;
 	private Map<String, Long> held;
-	private long nextSyncAt;
 	/**
-	 * A round is wanted at the next tick: new local work or a login ({@link #requestSync()}, without the lock), or a
-	 * round that left work (more pages, lease trouble, repairs). Rounds used to ask with {@code nextSyncAt = 0}, which
-	 * the end of the same round overwrote with the 30 s interval.
+	 * Every rev up to this one was pulled, or is this PC's own push ({@link #answered}). At or past {@link #cursor}: the
+	 * cursor only moves with a pull, which is what a restart goes on from.
+	 */
+	private long known = -1;
+	/** The user's latest rev as an answer of this round gave it, null when none did. */
+	private Long latest;
+	/** An answer named a rev this PC is past: the site lost data, everything goes up again after the next hello. */
+	private boolean siteWentBack;
+	/** An answer of this round doesn't fit the session's hello: another one, at the next tick. */
+	private boolean helloAgain;
+	/** The site changed or added something in answer to a push (merged, side voids): it comes with a pull. */
+	private boolean pullAnyway;
+	/** Last time the cursor was at {@link #known}. */
+	private long echoAt;
+	private long nextSyncAt;
+	/** Ask the site for news at this time, if no other answer says there is none. */
+	private long nextCheckAt;
+	/** Last time a push or another device's records changed something ({@link #IDLE_AFTER_MS}). */
+	private long changedAt;
+	private long lastPushAt = Long.MIN_VALUE / 2;
+	/** The accounts logged in here at the last round, null before the first. */
+	private Set<String> lastAccounts;
+	/** {@link SyncLedger#unreconciled} at the end of the last round that knew the site's latest rev. */
+	private Set<String> stillUnreconciled = Collections.emptySet();
+	/**
+	 * A round that asks the site for news is wanted at the next tick: a login, "Sync now" ({@link #requestSync()}, without the
+	 * lock), or a round that left pages or lost a lease. Rounds used to ask with {@code nextSyncAt = 0}, which the end of the
+	 * same round overwrote with the 30 s interval.
 	 */
 	private final AtomicBoolean requested = new AtomicBoolean();
 	/** Somebody asked for the round that runs. */
 	private boolean asked;
+	/** An offer was recorded ({@link #recorded()}). */
+	private final AtomicBoolean recorded = new AtomicBoolean();
+	/** The last round left work for the next tick. */
+	private boolean again;
 	private int failures;
 	private long backoffUntil;
 	/** Who waits for a pull that starts after they asked ({@link #nextPull}). */
@@ -101,6 +155,7 @@ public class SyncV2Engine
 	/** Of those, the ones this tick's round answers. */
 	private final List<CompletableFuture<Void>> answered = new ArrayList<>();
 	private long pulledAllAt;
+	private long roundAt;
 	/** The last round stopped before the site's latest rev ({@link #MAX_PAGES_PER_TICK}). */
 	private boolean morePages;
 	/** The profile's pull started at rev 0 in this session and isn't at its end yet. */
@@ -115,10 +170,10 @@ public class SyncV2Engine
 	private volatile Thread stopper;
 	/** Where pulled records this version couldn't read start (saved with the cursor), or null. */
 	private SyncV2Host.Unreadable unreadable;
-	/** Last time a round got through (or the session started). */
-	private long lastOkAt = -1;
-	/** Last time a round got through, 0 if none did in this session. */
+	/** Last time a round asked the site something and got through, 0 if none did in this session. */
 	private long syncedAt;
+	/** The first of the calls that failed since a round got through, 0 when the last one did. */
+	private long failingSince;
 	/** The last round failed for the network (the stop then doesn't wait on HTTP timeouts). */
 	private boolean lastFailureOffline;
 	private long lastFailureAt;
@@ -154,7 +209,12 @@ public class SyncV2Engine
 	private static final class LeaseState
 	{
 		SyncWire.Lease lease;
-		long checkedAt;
+		/** Asked for again at this time. */
+		long nextAt;
+		/** Answers in a row that another device holds it, or that the site doesn't know the account yet. */
+		int refusals;
+		/** What the last call said about the account being logged in here. */
+		boolean playing;
 		boolean dirty;
 		boolean writer;
 	}
@@ -174,12 +234,21 @@ public class SyncV2Engine
 	}
 
 	/**
-	 * Sync on the next tick (new local work, login), unless backing off. Takes no lock and never waits: callable from the
+	 * Sync on the next tick, unless backing off, and ask the site for news. Takes no lock and never waits: callable from the
 	 * client thread while a round runs (the next tick then runs another).
 	 */
 	public void requestSync()
 	{
 		requested.set(true);
+	}
+
+	/**
+	 * An offer was recorded: it goes up on the next tick, or {@link #PUSH_GAP_MS} after the last push. Takes no lock and never
+	 * waits (client thread).
+	 */
+	public void recorded()
+	{
+		recorded.set(true);
 	}
 
 	/**
@@ -215,6 +284,12 @@ public class SyncV2Engine
 	public synchronized long pulledAllAt()
 	{
 		return pulledAllAt;
+	}
+
+	/** When the last round that didn't fail began (it may have had nothing to ask the site), 0 if none did in this session. */
+	public synchronized long roundAt()
+	{
+		return roundAt;
 	}
 
 	/** The round is over for those who wait for its pull. */
@@ -346,10 +421,6 @@ public class SyncV2Engine
 	private SyncV2Status tickNow()
 	{
 		long now = clock.getAsLong();
-		if (lastOkAt < 0)
-		{
-			lastOkAt = now;
-		}
 		if (host.standby())
 		{
 			resetSession();
@@ -407,28 +478,52 @@ public class SyncV2Engine
 		}
 		if (now < backoffUntil)
 		{
-			if (!local && now - lastOkAt >= localAfterMs)
-			{
-				goLocal(true);
-			}
+			goLocalAfterFailures(now);
 			followLocalPlayers();
 			return status;
 		}
+		String g = host.game();
+		if (!g.equals(game))
+		{
+			resetSession();
+			game = g;
+		}
+		Set<String> players = host.accounts();
+		boolean accounts = !players.equals(lastAccounts);
 		// (who waits for a pull asks for one, also when this tick came between its question and its request)
-		if (now < nextSyncAt && answered.isEmpty() && !requested.get() && !leaseDue(now) && !accountsChanged())
+		boolean news = !answered.isEmpty() || requested.get() || accounts || now >= nextCheckAt;
+		if (now < nextSyncAt && !news && !again && !(recorded.get() && now - lastPushAt >= PUSH_GAP_MS) && !leaseDue(now, players))
 		{
 			return status;
 		}
 		// a request from now on asks for the next round (this one may already have passed the new work)
 		asked = requested.getAndSet(false) || !answered.isEmpty();
+		recorded.set(false);
+		again = false;
+		if (accounts || changedAt == 0)
+		{
+			lastAccounts = new TreeSet<>(players);
+			changedAt = now;
+		}
 		Counts counts = new Counts();
 		try
 		{
-			syncRound(now, counts);
+			helloAgain = false;
+			long before = requests;
+			syncRound(now, news, counts);
+			if (helloAgain || siteWentBack)
+			{
+				hello = null;
+				again = true;
+			}
+			roundAt = now;
 			incompatible = false;
 			failures = 0;
-			lastOkAt = now;
-			syncedAt = now;
+			failingSince = 0;
+			if (requests > before)
+			{
+				syncedAt = now;
+			}
 			lastFailureOffline = false;
 			if (nextSyncAt <= now)
 			{
@@ -443,7 +538,7 @@ public class SyncV2Engine
 			SyncV2Status.State state = !anyAccount ? SyncV2Status.State.SYNCED
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			publish(SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
-				.rejected(counts.rejected).nextAttemptAt(nextSyncAt).refusedForGood(ledger.refusedForGood())
+				.rejected(counts.rejected).nextAttemptAt(nextContactAt()).refusedForGood(ledger.refusedForGood())
 				.orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)));
 		}
 		catch (Incompatible e)
@@ -458,12 +553,13 @@ public class SyncV2Engine
 			}
 			else if (e.isUnauthorized())
 			{
-				backoffUntil = now + 60_000;
+				backoffUntil = now + UNAUTHORIZED_RETRY_MS + (long) (jitter.nextDouble() * UNAUTHORIZED_RETRY_MS / 2);
 				hello = null;
-				if (now - lastOkAt >= localAfterMs)
+				if (failingSince == 0)
 				{
-					goLocal(true);
+					failingSince = now;
 				}
+				goLocalAfterFailures(now);
 				publish(SyncV2Status.builder().state(SyncV2Status.State.UNAUTHORIZED).reason(SyncV2Status.Reason.SIGNED_OUT)
 					.detail(e.getMessage()).cursor(cursor).nextAttemptAt(backoffUntil));
 			}
@@ -609,8 +705,16 @@ public class SyncV2Engine
 		boolean offline = false;
 		try
 		{
-			pushPhase(null, new Counts(), STOP_PAGES);
-			pushPhase(writerAccounts(), new Counts(), STOP_PAGES);
+			if (together())
+			{
+				// (results the site refuses, made without what another device wrote since: they wait here for the next start)
+				push(true, writerAccounts(), true, new Counts(), STOP_PAGES);
+			}
+			else
+			{
+				push(true, Collections.emptySet(), false, new Counts(), STOP_PAGES);
+				push(false, writerAccounts(), false, new Counts(), STOP_PAGES);
+			}
 		}
 		catch (IOException e)
 		{
@@ -638,17 +742,24 @@ public class SyncV2Engine
 
 	// ------------------------------------------------------------------ one round
 
-	private void syncRound(long now, Counts counts) throws IOException, SyncException, Incompatible
+	/**
+	 * Facts and derived lines in one push: the site checks {@code seen}, and the last round got through (a derived line it can't
+	 * take must not hold the facts back).
+	 */
+	private boolean together()
 	{
-		String g = host.game();
-		if (!g.equals(game))
-		{
-			resetSession();
-			game = g;
-		}
+		return hello != null && hello.isSeen() && failures == 0;
+	}
+
+	/** @param news ask the site for other devices' work, unless another answer of the round says there is none */
+	private void syncRound(long now, boolean news, Counts counts) throws IOException, SyncException, Incompatible
+	{
+		latest = null;
 		if (cursor < 0)
 		{
 			cursor = host.loadCursor(game);
+			known = cursor;
+			echoAt = now;
 			held = new TreeMap<>(host.loadHeld(game));
 			unreadable = host.loadUnreadable(game);
 			if (unreadable != null && !java.util.Objects.equals(unreadable.getVersion(), host.clientVersion()))
@@ -667,7 +778,7 @@ public class SyncV2Engine
 		}
 		if (hello == null)
 		{
-			SyncWire.Hello h = transport.hello(cursor);
+			SyncWire.Hello h = transport.hello(known);
 			if (!h.speaks(SyncWire.PROTOCOLS))
 			{
 				throw new Incompatible("the site speaks sync protocol "
@@ -679,11 +790,13 @@ public class SyncV2Engine
 				throw new Incompatible("the site needs plugin " + h.getMinClient() + " or newer (this is "
 					+ host.clientVersion() + "): update the plugin");
 			}
-			if (h.isResync())
+			if (h.isResync() || siteWentBack)
 			{
-				log.info("sync v2: the site has less than this client saw (cursor {} > {}), sending everything again",
-					cursor, h.getCursor());
+				log.info("sync v2: the site had less than this client saw (rev {}, now {}), sending everything again",
+					known, h.getCursor());
+				siteWentBack = false;
 				saveCursor(0);
+				known = 0;
 				held.clear();
 				host.saveHeld(game, held);
 				if (unreadable != null)
@@ -695,6 +808,10 @@ public class SyncV2Engine
 				ledger.resendAll();
 			}
 			hello = h;
+			if (h.isSeen() && h.getCursor() != null)
+			{
+				learned(h.getCursor());
+			}
 			if (h.getMaxPushRecords() > 0)
 			{
 				maxPushRecords = h.getMaxPushRecords();
@@ -702,7 +819,7 @@ public class SyncV2Engine
 			if (h.getLeaseTtlMs() > 0)
 			{
 				// offline for one lease TTL: another PC may have taken over by then
-				localAfterMs = h.getLeaseTtlMs();
+				localAfterMs = clamp(h.getLeaseTtlMs(), MIN_TTL_MS, MAX_TTL_MS);
 			}
 		}
 		// back online: the accounts follow until their leases say who writes
@@ -714,8 +831,9 @@ public class SyncV2Engine
 		}
 		pullNewFoldersAgain();
 
-		// facts and choices first: an acct record registers the account, which the lease needs
-		pushPhase(null, counts);
+		// facts and choices first: an acct record registers the account, which the lease needs. The derived lines of accounts
+		// that write already go along, on condition that nobody else wrote since this PC last pulled
+		push(true, together() ? writerAccounts() : Collections.emptySet(), true, counts, MAX_PAGES_PER_TICK);
 
 		Set<String> wanted = new TreeSet<>();
 		for (String a : host.accounts())
@@ -778,13 +896,38 @@ public class SyncV2Engine
 		for (String a : wanted)
 		{
 			LeaseState s = leases.get(a);
-			if (s == null || s.lease == null || !s.lease.isHeld() || s.dirty || now - s.checkedAt >= renewMs())
+			// (one the site didn't know may be registered by the push above; one another PC held may be free by now, and a round
+			// that asks for news has a call to make anyway)
+			if (s == null || leaseDue(s, now, players.contains(a)) || (s.lease == null && counts.pushed > 0)
+				|| (news && s.lease != null && !s.lease.isHeld()))
 			{
 				refreshLease(a, now);
 			}
 		}
 
-		boolean complete = pullAll(counts);
+		Set<String> unreconciled = ledger.unreconciled();
+		boolean ask = news || !hello.isSeen() || !unreconciled.equals(stillUnreconciled);
+		boolean complete;
+		if (mustPull(now, ask))
+		{
+			int before = counts.pulled;
+			boolean elsewhere = latest == null || latest > known;
+			complete = pullAll(counts);
+			if (elsewhere && counts.pulled > before)
+			{
+				changedAt = now;
+			}
+			if (complete)
+			{
+				latest = known;
+				pullAnyway = false;
+			}
+		}
+		else
+		{
+			// an answer of this round says so, or nobody asked
+			complete = latest != null;
+		}
 		if (complete && fromTheStart)
 		{
 			fromTheStart = false;
@@ -797,18 +940,27 @@ public class SyncV2Engine
 		if (complete && caughtUp)
 		{
 			pulledAllAt = now;
+			nextCheckAt = nextCheck(now);
 			answerPullWaiters();
 		}
-		else
+		else if (!caughtUp)
 		{
 			morePages = true; // who waits for the site's lines waits for all of them
 		}
 		if ((complete && ledger.pulledAll()) || held.size() < behind)
 		{
-			requested.set(true); // these accounts have the site's history now: their lines may go
+			again = true; // these accounts have the site's history now: their lines may go
+			if (!complete)
+			{
+				requested.set(true); // merged with it only in a round that knows the site's latest rev
+			}
 		}
 
-		Set<String> unreconciled = ledger.unreconciled();
+		unreconciled = ledger.unreconciled();
+		if (complete)
+		{
+			stillUnreconciled = unreconciled;
+		}
 		for (Map.Entry<String, LeaseState> e : leases.entrySet())
 		{
 			LeaseState s = e.getValue();
@@ -827,10 +979,22 @@ public class SyncV2Engine
 		Set<String> writers = writerAccounts();
 		if (!writers.isEmpty())
 		{
-			// what was recorded since the first push (offers that waited for this pull): the site refuses a result before its fills
-			pushPhase(null, counts);
+			// (facts again: what was recorded since the first push, offers that waited for this pull; the site refuses a result
+			// before its fills. A round that didn't reach the site's latest rev just now has the site check)
+			if (together())
+			{
+				push(true, writers, !complete, counts, MAX_PAGES_PER_TICK);
+			}
+			else
+			{
+				push(true, Collections.emptySet(), false, counts, MAX_PAGES_PER_TICK);
+				push(false, writers, false, counts, MAX_PAGES_PER_TICK);
+			}
 		}
-		pushPhase(writers, counts);
+		if (latest != null && latest > known)
+		{
+			requested.set(true); // somebody wrote during this round: pulled at the next tick
+		}
 		if (!ledger.newFolders(held.keySet()).isEmpty())
 		{
 			requested.set(true); // replaced, or created, during this round
@@ -849,7 +1013,7 @@ public class SyncV2Engine
 				}
 			}
 			host.saveHeld(game, held);
-			requested.set(true);
+			again = true;
 		}
 		if (complete)
 		{
@@ -934,11 +1098,36 @@ public class SyncV2Engine
 		ledger.pullsAgain(fresh, byCursor);
 	}
 
-	private boolean leaseDue(long now)
+	/** The round must pull: see {@link #known} for what the answers of this round say. */
+	private boolean mustPull(long now, boolean ask)
 	{
+		if (pullAnyway || (latest != null && latest > known) || (latest == null && ask))
+		{
+			return true;
+		}
+		if (cursor >= known)
+		{
+			echoAt = now;
+		}
+		else if (now - echoAt >= ECHO_MS)
+		{
+			return true;
+		}
 		for (LeaseState s : leases.values())
 		{
-			if (s.dirty || (s.lease != null && s.lease.isHeld() && now - s.checkedAt >= renewMs()))
+			if (s.lease != null && s.lease.isHeld() && cursor < s.lease.getAcquiredRev())
+			{
+				return true; // pull before match, and the site wants to see this cursor with the derived lines
+			}
+		}
+		return false;
+	}
+
+	private boolean leaseDue(long now, Set<String> players)
+	{
+		for (Map.Entry<String, LeaseState> e : leases.entrySet())
+		{
+			if (leaseDue(e.getValue(), now, players.contains(e.getKey())))
 			{
 				return true;
 			}
@@ -946,26 +1135,61 @@ public class SyncV2Engine
 		return false;
 	}
 
-	private boolean accountsChanged()
+	/** Also when the account logged in or out here: the site shows when its game was last open. */
+	private static boolean leaseDue(LeaseState s, long now, boolean playing)
 	{
-		for (String a : host.accounts())
+		return s.dirty || now >= s.nextAt || s.playing != playing;
+	}
+
+	/** When the site is called next, if nothing happens until then (status). */
+	private long nextContactAt()
+	{
+		long at = nextCheckAt;
+		for (LeaseState s : leases.values())
 		{
-			LeaseState s = leases.get(a);
-			if (s == null)
+			at = Math.min(at, s.nextAt);
+		}
+		return at;
+	}
+
+	/** When the site is asked for news unless a lease answer, which brings them, comes first. */
+	private long nextCheck(long now)
+	{
+		if (!hello.isSeen())
+		{
+			return now + SYNC_INTERVAL_MS;
+		}
+		long renew = clamp(hello.getLeaseRenewMs(), MIN_RENEW_MS, MAX_RENEW_MS);
+		long at = now + spread(leases.isEmpty() && host.accounts().isEmpty() ? Math.min(MAX_RENEW_MS, renew * LOGGED_OUT_FACTOR) : renew);
+		for (LeaseState s : leases.values())
+		{
+			if (s.lease != null)
 			{
-				return true;
+				at = Math.max(at, s.nextAt + MIN_RENEW_MS);
 			}
 		}
-		return false;
+		return at;
+	}
+
+	/** Clients that started together don't stay together: 85 to 100 % of the interval. */
+	private long spread(long ms)
+	{
+		return (long) (ms * (0.85 + 0.15 * jitter.nextDouble()));
+	}
+
+	private static long clamp(long v, long min, long max)
+	{
+		return Math.max(min, Math.min(max, v));
 	}
 
 	private void refreshLease(String account, long now) throws IOException, SyncException
 	{
 		LeaseState s = leases.computeIfAbsent(account, k -> new LeaseState());
+		s.playing = host.accounts().contains(account);
 		SyncWire.Lease l;
 		try
 		{
-			l = transport.lease(game, account, host.deviceId(), false, host.accounts().contains(account));
+			l = transport.lease(game, account, host.deviceId(), false, s.playing, now - changedAt >= IDLE_AFTER_MS);
 		}
 		catch (SyncException e)
 		{
@@ -986,12 +1210,25 @@ public class SyncV2Engine
 			// the ledger has not pushed the account record yet: follower until it has
 			log.debug("sync v2: {} is not registered on the site yet", account);
 			setWriter(account, s, false);
+			helloAgain |= s.lease != null; // it knew the account
 			s.lease = null;
-			s.checkedAt = now;
+			s.dirty = false;
+			s.nextAt = now + refusedMs(s);
 			return;
 		}
-		s.checkedAt = now;
 		s.dirty = false;
+		schedule(s, l, now);
+		if (l.getRev() != null)
+		{
+			if (hello.isSeen())
+			{
+				learned(l.getRev());
+			}
+			else
+			{
+				helloAgain = true; // the site was updated since
+			}
+		}
 		if (foreignWriters.remove(account) && !local)
 		{
 			// the site lets this user have it now: synced like any other account
@@ -1010,6 +1247,28 @@ public class SyncV2Engine
 		s.lease = l;
 	}
 
+	/** When the lease is asked for again: as the answer says, within this plugin's bounds, and well before it runs out. */
+	private void schedule(LeaseState s, SyncWire.Lease l, long now)
+	{
+		long renew = l.getRenewMs() > 0 ? l.getRenewMs() : hello.getLeaseRenewMs();
+		renew = clamp(renew, MIN_RENEW_MS, MAX_RENEW_MS);
+		if (l.isHeld())
+		{
+			s.refusals = 0;
+			long ttl = l.getTtlMs() > 0 ? l.getTtlMs() : hello.getLeaseTtlMs();
+			s.nextAt = now + spread(ttl > 0 ? Math.max(MIN_RENEW_MS, Math.min(renew, ttl * 85 / 100)) : renew);
+			return;
+		}
+		// soon at first (the other PC is often on its way out), then as often as a renewal; the moment it runs out in any case
+		long wait = Math.min(renew, refusedMs(s));
+		s.nextAt = now + (l.getExpiresInMs() > 0 ? Math.min(wait, l.getExpiresInMs() + 1000 + (long) (jitter.nextDouble() * 4000)) : wait);
+	}
+
+	private long refusedMs(LeaseState s)
+	{
+		return spread(Math.min(MAX_RENEW_MS, FOLLOWER_FIRST_MS << Math.min(s.refusals++, 6)));
+	}
+
 	/** Releases a lease; false when the site couldn't be reached. */
 	private boolean release(String account)
 	{
@@ -1023,7 +1282,7 @@ public class SyncV2Engine
 		{
 			try
 			{
-				transport.lease(game, account, host.deviceId(), true, false);
+				transport.lease(game, account, host.deviceId(), true, false, false);
 			}
 			catch (Stopped e)
 			{
@@ -1056,6 +1315,15 @@ public class SyncV2Engine
 		}
 	}
 
+	/** Local mode once the site is out of reach for a lease's length, from the first call that failed (calls are minutes apart). */
+	private void goLocalAfterFailures(long now)
+	{
+		if (failingSince > 0 && now - failingSince >= localAfterMs)
+		{
+			goLocal(true);
+		}
+	}
+
 	private void goLocal(boolean on)
 	{
 		if (local == on)
@@ -1082,22 +1350,26 @@ public class SyncV2Engine
 		}
 	}
 
-	private void pushPhase(Set<String> derivedOf, Counts counts) throws IOException, SyncException
+	/**
+	 * Sends what waits, up to {@code maxPages} pushes.
+	 *
+	 * @param facts     facts and choices of every account
+	 * @param derivedOf the derived lines of these accounts
+	 * @param guarded   the derived lines go on condition that nobody else wrote since this PC last pulled: the site refuses
+	 *                  them otherwise, and the round pulls before it sends them again
+	 */
+	private void push(boolean facts, Set<String> derivedOf, boolean guarded, Counts counts, int maxPages)
+		throws IOException, SyncException
 	{
-		pushPhase(derivedOf, counts, MAX_PAGES_PER_TICK);
-	}
-
-	private void pushPhase(Set<String> derivedOf, Counts counts, int maxPages) throws IOException, SyncException
-	{
-		if (derivedOf != null && derivedOf.isEmpty())
+		if (!facts && derivedOf.isEmpty())
 		{
 			return;
 		}
 		int chunk = Math.max(1, Math.min(hello == null ? maxPushRecords : hello.getMaxPushRecords(), 5000));
-		Set<Long> seen = new HashSet<>();
+		Set<Long> sent = new HashSet<>();
 		for (int page = 0; page < maxPages; page++)
 		{
-			List<SyncLedger.Outgoing> batch = ledger.pending(chunk, derivedOf);
+			List<SyncLedger.Outgoing> batch = batch(facts, derivedOf, chunk);
 			if (batch.isEmpty())
 			{
 				return;
@@ -1105,17 +1377,22 @@ public class SyncV2Engine
 			boolean progress = false;
 			for (SyncLedger.Outgoing o : batch)
 			{
-				progress |= seen.add(o.getToken());
+				progress |= sent.add(o.getToken());
 			}
 			if (!progress)
 			{
 				// lines answered by a retryable rejection come back at once: the next round sends them again
+				ledger.unsent(batch);
 				return;
 			}
+			long before = known;
+			SyncWire.PushResponse answer;
 			List<SyncResult> results;
 			try
 			{
-				results = matchResults(batch, transport.push(game, host.deviceId(), Math.max(cursor, 0), batch).getResults());
+				answer = transport.push(game, host.deviceId(), Math.max(cursor, 0),
+					guarded && !derivedOf.isEmpty() ? Long.valueOf(before) : null, batch);
+				results = matchResults(batch, answer.getResults());
 			}
 			catch (IOException | SyncException | RuntimeException e)
 			{
@@ -1124,13 +1401,17 @@ public class SyncV2Engine
 				ledger.unsent(batch);
 				throw e;
 			}
+			boolean behind = pushed(answer);
 			Set<String> leaseTrouble = new TreeSet<>();
 			for (int i = 0; i < batch.size(); i++)
 			{
 				SyncResult r = results.get(i);
 				if (r.isLeaseProblem())
 				{
-					leaseTrouble.add(batch.get(i).getAccount());
+					if (!(guarded && behind && SyncResult.PULL_REQUIRED.equals(r.code())))
+					{
+						leaseTrouble.add(batch.get(i).getAccount());
+					}
 				}
 				else if (!r.isAccepted())
 				{
@@ -1140,6 +1421,7 @@ public class SyncV2Engine
 				else
 				{
 					counts.pushed++;
+					pullAnyway |= SyncResult.MERGED.equals(r.getStatus());
 				}
 			}
 			ledger.acknowledged(batch, results);
@@ -1156,8 +1438,68 @@ public class SyncV2Engine
 				}
 				requested.set(true);
 			}
+			if (behind && guarded && !derivedOf.isEmpty())
+			{
+				return; // pull first
+			}
 		}
-		requested.set(true); // more to push: come back right away
+		again = true; // more to push: come back right away
+	}
+
+	/**
+	 * Up to {@code chunk} lines (a few more at most). The facts are read again after the derived lines: one recorded in
+	 * between goes along with what was derived from it.
+	 */
+	private List<SyncLedger.Outgoing> batch(boolean facts, Set<String> derivedOf, int chunk)
+	{
+		List<SyncLedger.Outgoing> out = new ArrayList<>(facts ? ledger.pending(chunk, null) : Collections.emptyList());
+		if (derivedOf.isEmpty() || out.size() >= chunk)
+		{
+			return out;
+		}
+		try
+		{
+			List<SyncLedger.Outgoing> derived = ledger.pending(chunk - out.size(), derivedOf);
+			if (facts && !derived.isEmpty())
+			{
+				out.addAll(ledger.pending(chunk, null));
+			}
+			out.addAll(derived);
+			return out;
+		}
+		catch (RuntimeException e)
+		{
+			ledger.unsent(out);
+			throw e;
+		}
+	}
+
+	/** An answer named the user's latest rev. One from before what this PC saw: the site lost data. */
+	private void learned(long rev)
+	{
+		latest = rev;
+		siteWentBack |= rev < known;
+	}
+
+	/** What a push's answer says about the user's revs: true when somebody else wrote since this PC last pulled. */
+	private boolean pushed(SyncWire.PushResponse answer)
+	{
+		long now = clock.getAsLong();
+		lastPushAt = now;
+		changedAt = now;
+		pullAnyway |= answer.getSideVoids() > 0;
+		if (hello == null || !hello.isSeen() || answer.getBase() == null || answer.getCursor() == null)
+		{
+			return false; // an older site: every round pulls
+		}
+		learned(answer.getCursor());
+		siteWentBack |= answer.getBase() < known; // (this push may have moved its rev past what this PC saw)
+		if (answer.getBase() > known)
+		{
+			return true;
+		}
+		known = Math.max(known, answer.getCursor());
+		return false;
 	}
 
 	/**
@@ -1311,7 +1653,7 @@ public class SyncV2Engine
 		{
 			for (int page = 0; page < MAX_PAGES_PER_TICK && !done; page++)
 			{
-				if (at >= cursor)
+				if (at >= known) // (past the cursor: what this PC pushed since it moved is missing in a new folder too)
 				{
 					done = true;
 					break;
@@ -1327,7 +1669,7 @@ public class SyncV2Engine
 				done = p.getCursor() <= at || !p.isHasMore();
 				at = Math.max(at, p.getCursor());
 			}
-			done |= at >= cursor;
+			done |= at >= known;
 		}
 		finally
 		{
@@ -1344,7 +1686,7 @@ public class SyncV2Engine
 		}
 		if (!done)
 		{
-			requested.set(true);
+			again = true;
 			return false;
 		}
 		ledger.pulledAgain(ready);
@@ -1372,10 +1714,11 @@ public class SyncV2Engine
 		{
 			requested.set(true); // still wanted, or an account misses lines: once the wait is over, not at the next idle round
 		}
-		if (!local && now - lastOkAt >= localAfterMs)
+		if (failingSince == 0)
 		{
-			goLocal(true);
+			failingSince = now;
 		}
+		goLocalAfterFailures(now);
 		log.debug("sync v2: {} (retry in {} ms)", detail, backoff);
 		publish(SyncV2Status.builder().state(SyncV2Status.State.OFFLINE).reason(reason).detail(detail).cursor(cursor)
 			.pushed(counts.pushed).pulled(counts.pulled).rejected(counts.rejected).nextAttemptAt(backoffUntil));
@@ -1406,19 +1749,26 @@ public class SyncV2Engine
 		leases.clear();
 		hello = null;
 		cursor = -1;
+		known = -1;
+		latest = null;
+		pullAnyway = false;
+		siteWentBack = false;
+		roundAt = 0;
+		changedAt = 0;
+		stillUnreconciled = Collections.emptySet();
+		lastAccounts = null;
+		failingSince = 0;
 		fromTheStart = false;
 		nextSyncAt = 0;
+		nextCheckAt = 0;
 	}
 
 	private void saveCursor(long value)
 	{
+		// (back: the site or this plugin starts over from there)
+		known = value < cursor ? value : Math.max(known, value);
 		cursor = value;
 		host.saveCursor(game, value);
-	}
-
-	private long renewMs()
-	{
-		return hello == null || hello.getLeaseRenewMs() <= 0 ? 30_000 : hello.getLeaseRenewMs();
 	}
 
 	private static final class Counts
@@ -1473,19 +1823,19 @@ public class SyncV2Engine
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle)
 			throws IOException, SyncException
 		{
 			check();
-			return inner.lease(game, accountId, deviceId, release, playing);
+			return inner.lease(game, accountId, deviceId, release, playing, idle);
 		}
 
 		@Override
-		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+		public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 			throws IOException, SyncException
 		{
 			check();
-			return inner.push(game, deviceId, since, records);
+			return inner.push(game, deviceId, since, seen, records);
 		}
 
 		@Override

@@ -23,7 +23,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Made from parts (an opened sale) | `MakeFromScreen` | - |
 | Search results | `SearchScreen` | 07 (#54) |
 | Settings (the gear): every place with settings, links, what the colours mean | `SettingsScreen` | w9 |
-| osrs.cloud: sign-in, sync state, what is sent, the Flopper bot | `CloudScreen` with `CloudWords` | w9 |
+| osrs.cloud: sign-in, sync state, what is sent | `CloudScreen` with `CloudWords` | w9 |
 | Backup and data | `DataScreen` | w9 |
 | Offer hotkeys (Settings › Offer hotkeys) | `offer.OfferSetupScreen` | 1.x offer editor |
 | Custom recipes (Settings › Custom recipes) | `recipes.CustomRecipesScreen` | 1.x recipe editor |
@@ -168,6 +168,11 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Stale results.** Each load records the account scope and a generation. The EDT drops a result whose scope changed
   while it was read, or one read before a ledger snapshot (`invalidate()`), then reads again. After a restart, a slow
   read for the previous account can't show under the new account's label.
+- **Failures.** Whatever a load, edit or undo throws, an `Error` too, frees its key and is logged. The page says so at its
+  top (`Screen.load`) until that load works again; what has no page says it in a toast, once.
+- **The client.** These threads never touch the client: of `ItemManager` only `search("")` and `getImage` work here. Ask
+  on the client thread for the rest, as `BuyLimitSizes` and `ItemNames` do. `SearchThreadTest` runs the search over the real
+  item manager with a client that throws off its thread.
 - **Edits.** Edits run on the worker. The toast and the refresh then happen on the EDT.
 - **Polling.** A 1 s Swing timer runs only while the panel is showing. It compares `sources.version` and refreshes the
   visible screen when the data changed, and also once a minute so relative times stay current.
@@ -235,9 +240,9 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   each with its count; the free slots stand in the Running heading, as bright as its title (a heading of their own only while nothing
   runs). The GE slot's number stays at the left of the row, the fill is a bar along its bottom, under the words. At the right, always in
   the same place: what it makes, and under it a time that says what it measures ("last fill 47m", "47m ago" without the room, "placed 38m"
-  while nothing filled, "2m ago" once finished). An offer that needs a look has an amber edge and three lines: the reason
+  while nothing filled, "2m ago" once finished). Every row has the edge and the shape of its state. An offer that needs a look has three lines: the reason
   ("Outbid by 12.0K" on a buy, "Undercut by 12.0K" on a sell, "Idle 22m, not outbid"), then side, fill and the two prices ("Sell 2/5 at 1.742M, wiki 1.730M").
-  From 30 minutes on, the age of the wiki price takes the verdict's place ("Idle 22m, wiki 41m old"). A finished one has a white edge ("Sold 1"), and its heading says what
+  From 30 minutes on, the age of the wiki price takes the verdict's place ("Idle 22m, wiki 41m old"). A running one says how its price stands ("in range", "overcut"), a finished one what it did ("Sold 1"), and its heading says what
   collecting brings ("frees 2 slots"). Real profit reads "made", a projection always "est", an unknown one says why; a
   long name gives way in the middle, never its variant ("Scythe o… (uncharged)"). The tooltip and the accessible name say what
   an estimate rests on. The game's own slots say the same, from the same `SlotRow` and `OfferText` (w11-strip-spike.md).
@@ -325,16 +330,29 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 
   | Role | Colour | Used for | Never used for |
   |---|---|---|---|
-  | `GAIN` / `LOSS` | green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
+  | `GAIN` / `LOSS` | bright green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
   | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
-  | `WARN` | amber | needs a look: outbid, undercut, idle, stale price, long-held, missing buy, sales to review and the Profit tab badge, "review and confirm" | errors, selection |
+  | `WARN` | amber | needs a look: the heading of those offers, stale price, long-held, missing buy, sales to review and the Profit tab badge, "review and confirm" | errors, selection |
   | `INFO` | blue | information and links: "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings, states |
-  | `NEUTRAL` | grey / white | best price (grey diamond), done: collect (white disc with a check; the only check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
+  | `NEUTRAL` | grey / white | confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
+
+  **The states of an offer** have hues of their own, muted ones, in one place: `SlotLook` (shape, colour and the colour of
+  the words). Slots, session box, tooltips, sidebar rows and the list in Settings all draw from it, so changing a colour there
+  changes it everywhere. An amount never takes a state's colour: a loss on an overcut offer is red, an estimate grey.
+  `SlotLookTest` holds the shapes apart, the colours apart for red-green colour blindness, and the words readable.
+
+  | State | Shape | Colour | When |
+  |---|---|---|---|
+  | outbid, undercut | arrow down | red | the wiki price moved past the offer |
+  | in range | two bars | blue | between the two wiki prices |
+  | overcut | arrow up | green | a buy above both wiki prices, a sell below both; idle wins over it |
+  | idle | moon | lilac | nothing filled for the time set in the settings |
+  | finished | tick | gold | waiting to be collected |
+  | no wiki price | question mark | grey (the game's own border) | nothing to compare with |
 
   Consequences: a card is never tinted by its money (the item page's Holding card is neutral, only its P/L number is
   coloured); before → after previews are plain text with the changed value bold; the profit bars are green above the line and red below it,
-  and today's label is brighter (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
-  blue. Changed after the iteration-2 and iteration-3 reviews (gold, blue, green and red each carried 3-5 meanings).
+  and today's label is brighter (not the selection orange); toasts are neutral; the watchlist star is neutral. Changed after the iteration-2 and iteration-3 reviews (gold, blue, green and red each carried 3-5 meanings).
 
   **Chart series** (item chart, in-game offer chart; `CustomColors.CHART_*`): chart-only hues
   that never borrow a role.

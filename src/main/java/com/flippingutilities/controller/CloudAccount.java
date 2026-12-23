@@ -6,16 +6,15 @@ import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.CloudSource;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /**
- * The sidebar's osrs.cloud page over the sign-in ({@link OsrsCloudSession}), sync v2's status, the settings, and the
- * Flopper Discord bot's older login. {@link #cloud} is put together from what those keep in memory each time it is asked
- * for, so it never lags and never blocks.
+ * The sidebar's osrs.cloud page over the sign-in ({@link OsrsCloudSession}), sync v2's status, and the settings.
+ * {@link #cloud} is put together from what those keep in memory each time it is asked for, so it never lags and never
+ * blocks.
  */
 final class CloudAccount implements CloudSource
 {
@@ -33,49 +32,21 @@ final class CloudAccount implements CloudSource
 		boolean tradesTurnedOff();
 	}
 
-	/** The Flopper Discord bot's login. */
-	interface BotLogin
-	{
-		boolean signedIn();
-
-		/** Its login ran out. */
-		boolean expired();
-
-		/** It doesn't work at the moment. */
-		boolean troubled();
-
-		/** An account is logged in to the game. */
-		boolean playing();
-
-		CompletableFuture<?> signIn(String token);
-
-		void signOut();
-
-		/** Offers were sent: it isn't troubled any more. */
-		void worked();
-	}
-
 	private final OsrsCloudSession session;
 	private final Settings settings;
-	private final BotLogin bot;
 	private final Function<String, String> accountNames;
 	private final Consumer<String> browser;
 	private final LongSupplier clock;
 
 	private volatile long syncAskedAt;
-	private volatile boolean botSigningIn;
-	private volatile boolean botRefused;
-	/** The last offers for the bot couldn't be sent. */
-	private volatile boolean botSendFailed;
 	private CloudSnapshot counted;
 	private long version;
 
-	CloudAccount(OsrsCloudSession session, Settings settings, BotLogin bot, Function<String, String> accountNames,
+	CloudAccount(OsrsCloudSession session, Settings settings, Function<String, String> accountNames,
 		Consumer<String> browser, LongSupplier clock)
 	{
 		this.session = session;
 		this.settings = settings;
-		this.bot = bot;
 		this.accountNames = accountNames;
 		this.browser = browser;
 		this.clock = clock;
@@ -88,7 +59,7 @@ final class CloudAccount implements CloudSource
 	{
 		CloudSnapshot.CloudSnapshotBuilder b = CloudSnapshot.builder().syncTrades(settings.get(Option.SYNC_TRADES))
 			.shareOffers(settings.get(Option.SHARE_OFFERS)).cloudPrices(settings.get(Option.CLOUD_PRICES))
-			.healthReport(settings.get(Option.HEALTH_REPORT)).tradesTurnedOff(settings.tradesTurnedOff()).bot(botState());
+			.healthReport(settings.get(Option.HEALTH_REPORT)).tradesTurnedOff(settings.tradesTurnedOff());
 		OsrsCloudSession.SignIn s = session.signIn();
 		if (session.isLoggedIn())
 		{
@@ -167,28 +138,6 @@ final class CloudAccount implements CloudSource
 		}
 	}
 
-	private CloudSnapshot.Bot botState()
-	{
-		if (botSigningIn)
-		{
-			return CloudSnapshot.Bot.SIGNING_IN;
-		}
-		if (botRefused)
-		{
-			return CloudSnapshot.Bot.FAILED;
-		}
-		if (bot.expired())
-		{
-			return CloudSnapshot.Bot.EXPIRED;
-		}
-		if (bot.troubled())
-		{
-			return CloudSnapshot.Bot.TROUBLE;
-		}
-		return !bot.signedIn() ? CloudSnapshot.Bot.SIGNED_OUT : !bot.playing() ? CloudSnapshot.Bot.WAITING
-			: botSendFailed ? CloudSnapshot.Bot.TROUBLE : CloudSnapshot.Bot.SENDING;
-	}
-
 	/** The times move with every sync round: they don't count as a change. */
 	@Override
 	public synchronized long version()
@@ -254,39 +203,6 @@ final class CloudAccount implements CloudSource
 		if (option == Option.SYNC_TRADES && on)
 		{
 			session.syncNow();
-		}
-	}
-
-	@Override
-	public void signInBot(String token)
-	{
-		botRefused = false;
-		botSendFailed = false;
-		botSigningIn = true;
-		bot.signIn(token).whenComplete((ok, e) ->
-		{
-			botRefused = e != null;
-			botSigningIn = false;
-		});
-	}
-
-	@Override
-	public void signOutBot()
-	{
-		botRefused = false;
-		bot.signOut();
-	}
-
-	/** Every run of the slot sender for the bot. 0: nothing changed, 1: sent, 2: failed. Any thread. */
-	void botSent(int result)
-	{
-		if (result != 0)
-		{
-			botSendFailed = result == 2;
-		}
-		if (result == 1)
-		{
-			bot.worked();
 		}
 	}
 }

@@ -190,10 +190,6 @@ public class FlippingPlugin extends Plugin {
 
     private GameUiChangesHandler gameUiChangesHandler;
     @Getter
-    private ApiAuthHandler apiAuthHandler;
-    @Getter
-    private ApiRequestHandler apiRequestHandler;
-    @Getter
     private OsrsCloudSession osrsCloud;
 
     @Getter
@@ -215,7 +211,6 @@ public class FlippingPlugin extends Plugin {
     private volatile ProfileOptions profileOptions;
     //once per session (from the plugin turning on to it turning off)
     private boolean pollsOptions;
-    private boolean checkedJwt;
     static final String HARDCORE_DATA_FOLDER = "hc";
     /** The wiki market whose prices apply to the world the player is on (or was last on). */
     @Getter
@@ -261,15 +256,13 @@ public class FlippingPlugin extends Plugin {
             () -> v2 != null && v2.runtime() != null ? v2.runtime().storageCounters() : StorageCounters.NONE.snapshot(),
             SelfCheckState.load(getPluginDirectory()), BuildInfo.get(), System::currentTimeMillis);
         gameUiChangesHandler = new GameUiChangesHandler(this, eventBus);
-        apiAuthHandler = new ApiAuthHandler(this);
-        apiRequestHandler = new ApiRequestHandler(this);
         osrsCloud = new OsrsCloudSession(httpClient, gson, () -> OsrsCloudHosts.site(config.siteUrl()),
             this::currentGame, new SessionFile(gson, getPluginDirectory()));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         slotStateDrawer.setOffers(liveLoop::slotRow);
         v2 = new V2Integration(this);
-        cloudAccount = new CloudAccount(osrsCloud, new CloudSettings(), new FlopperLogin(), id -> sidebarV2.accountName(id),
+        cloudAccount = new CloudAccount(osrsCloud, new CloudSettings(), id -> sidebarV2.accountName(id),
             LinkBrowser::browse, System::currentTimeMillis);
         sidebarV2 = new SidebarV2(this, configManager, cloudAccount);
         navButton = buildNavButton();
@@ -418,7 +411,6 @@ public class FlippingPlugin extends Plugin {
         hardcoreFolder = false;
         profileOptions = null;
         pollsOptions = false;
-        checkedJwt = false;
         lastWikiRequestWrapper = null;
     }
 
@@ -571,17 +563,6 @@ public class FlippingPlugin extends Plugin {
             io.scheduler().scheduleWithFixedDelay(Safely.safely("looking for changed profile options", this::pollOptions),
                 OPTIONS_POLL_S, OPTIONS_POLL_S, TimeUnit.SECONDS);
         }
-        if (options != null && !checkedJwt) {
-            checkedJwt = true;
-            Safely.run("checking the existing jwt", () -> apiAuthHandler.checkExistingJwt().thenRun(() -> {
-                apiAuthHandler.checkApiSession();
-                String name = currentlyLoggedInAccount;
-                if (name != null) {
-                    //logged in before the token was read
-                    apiAuthHandler.checkRsn(name);
-                }
-            }));
-        }
     }
 
     /** Another client's save of the options is taken in, and one of ours that failed tried again. Io thread. */
@@ -661,7 +642,6 @@ public class FlippingPlugin extends Plugin {
         onSeasonalWorld = client.getWorldType().contains(WorldType.SEASONAL);
         currentlyLoggedInAccount = displayName;
         v2.onLogin(accountIdOf(client.getAccountHash()), displayName);
-        apiAuthHandler.checkRsn(displayName);
         slotStateSenderJob.onAccountLogin();
         liveLoop.onLogin();
     }
@@ -723,8 +703,7 @@ public class FlippingPlugin extends Plugin {
         wikiDataFetcherJob.subscribe(this::onWikiFetch);
         wikiDataFetcherJob.start();
 
-        slotStateSenderJob = new SlotSenderJob(this, httpClient);
-        slotStateSenderJob.subscribe(cloudAccount::botSent);
+        slotStateSenderJob = new SlotSenderJob(this);
         slotStateSenderJob.start();
     }
 
@@ -869,44 +848,6 @@ public class FlippingPlugin extends Plugin {
                     configManager.setConfiguration(CONFIG_GROUP, "selfCheckReport", on ? SelfCheckMode.ON : SelfCheckMode.OFF);
                     break;
             }
-        }
-    }
-
-    /** The Flopper Discord bot's login, for the osrs.cloud page. */
-    private class FlopperLogin implements CloudAccount.BotLogin {
-        @Override
-        public boolean signedIn() {
-            return apiAuthHandler.isHasValidJWT();
-        }
-
-        @Override
-        public boolean expired() {
-            return apiAuthHandler.isExpired();
-        }
-
-        @Override
-        public boolean troubled() {
-            return apiAuthHandler.isTroubled();
-        }
-
-        @Override
-        public boolean playing() {
-            return currentlyLoggedInAccount != null;
-        }
-
-        @Override
-        public CompletableFuture<?> signIn(String token) {
-            return apiAuthHandler.loginWithToken(token);
-        }
-
-        @Override
-        public void signOut() {
-            apiAuthHandler.signOut();
-        }
-
-        @Override
-        public void worked() {
-            apiAuthHandler.worked();
         }
     }
 

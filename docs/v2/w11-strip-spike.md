@@ -37,8 +37,12 @@ it stay out of this repository.
 
 Everything above y≈193 is taken by the game (offer type, icon, description, quantity and price rows with their
 buttons, total bar). Below it, beside Confirm, the panel is empty: ≈110×62 left of Confirm (after the Back arrow) and
-≈150×62 right of it. Four 13 px lines fit, wide enough for "1,598,000,001" beside its name. The panel chips don't show keys:
+≈150×62 right of it. Four 14 px lines fit, 1 px apart, wide enough for "1,598,000,001" beside its name. The panel chips don't show keys:
 hotkeys only work while the prompt is open.
+
+**Text.** The RuneScape fonts draw their letters 2 px above the baseline, so a baseline guessed from the box or from
+`FontMetrics` is off. `Letters` centres by the height of a capital (8 px small, 10 px regular and bold); every in-game text gets its
+baseline there, and `InGameTextTest` counts the pixels.
 
 ## Options considered
 
@@ -76,8 +80,9 @@ than covering a button. The chatbox placement doesn't depend on the panel at all
 - **A slot** has a shape and the time since the last fill in its title, and on its progress bar one figure: how far the wiki price moved
   past it ("by 12.0K"), else what it makes ("+972K if sold", "est +21.0M", "made +1.01M") or why that is unknown ("missing buy", "no wiki
   price"). The bar's fill goes on in a thin line below; the game's price, the item and the name stay clear.
-- **Borders:** amber = outbid or undercut, a duller yellow = idle, white = finished, the game's own for the rest. Green and red are for money
-  only. One set of images (`ge-sprites/yellow`), coloured by `GeSpriteLoader.Border`.
+- **Borders:** the colour of the offer's state, the game's own without a wiki price. One set of images (`ge-sprites/yellow`), coloured by
+  `GeSpriteLoader.Border` from `SlotLook`, which also has the shapes (see "The states of an offer" in sidebar.md).
+- **Buttons and price rows** are slabs of the interface's stone (`Stone`): raised, lighter under the mouse, pressed in once chosen.
 - **Nothing made up.** An old wiki price shows its age and no exact distance; a sale of more than is held says "1 missing buy" instead of a
   part of the profit; a buy at an unknown price makes the profit unknown, not higher; "est" for a buy, "if sold" for a sell.
 - **"buy on its way"** stands where "missing buy" would as long as the buy can still be recorded (`BuysOnTheWay`, below), and nothing has

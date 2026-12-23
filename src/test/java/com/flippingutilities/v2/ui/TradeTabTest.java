@@ -147,6 +147,7 @@ public class TradeTabTest
 		assertEquals("Sell 2/5 at 1.742M, wiki 1.730M", t.getFacts());
 		assertEquals("last fill 47m", t.getAgo());
 		assertEquals("47m ago", t.getAgoShort());
+		assertEquals("just now", OfferText.of(s.toBuilder().lastActivityAt(NOW - 20_000).build(), NOW).getAgoShort());
 		assertEquals("+335K", figure(t));
 		assertEquals("no fill yet, so none is claimed", "placed 47m", OfferText.of(s.toBuilder().filledQty(0).build(), NOW).getAgo());
 
@@ -172,6 +173,22 @@ public class TradeTabTest
 
 		OfferText unknownTime = OfferText.of(s.toBuilder().lastActivityAt(null).build(), NOW);
 		assertTrue(unknownTime.getAgo().isEmpty());
+	}
+
+	@Test
+	public void inRangeAndPastTheMarket()
+	{
+		SlotRow s = SlotRow.builder().index(3).state(SlotState.COMPETITIVE).buy(true).itemId(561).itemName("Nature rune").filledQty(8_400).totalQty(18_000)
+			.listedPrice(118).marketPrice(112L).profitIfFilled(-162_000L).lastActivityAt(NOW - 60_000L).build();
+		assertEquals("In range", OfferText.of(s, NOW).getState());
+		assertEquals("Buy 8.4K/18K, in range", OfferText.of(s, NOW).getFacts());
+		SlotRow past = s.toBuilder().state(SlotState.OVERCUT).build();
+		assertEquals("Overcut: above both wiki prices", OfferText.of(past, NOW).getState());
+		assertEquals("Overcut: below both wiki prices", OfferText.of(past.toBuilder().buy(false).build(), NOW).getState());
+		assertEquals("Buy 8.4K/18K, overcut", OfferText.of(past, NOW).getFacts());
+		SlotRow old = past.toBuilder().marketPriceAt(NOW - 41 * 60_000L).build();
+		assertEquals("Overcut, wiki 41m old", OfferText.of(old, NOW).getState());
+		assertEquals("Buy 8.4K/18K, wiki 41m old", OfferText.of(old, NOW).getFacts());
 	}
 
 	/** An old wiki price can't say that an offer is outbid by so much, or that it isn't. */

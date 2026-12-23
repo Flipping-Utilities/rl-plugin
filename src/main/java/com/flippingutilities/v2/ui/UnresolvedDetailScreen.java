@@ -150,7 +150,7 @@ public class UnresolvedDetailScreen extends Screen
 		String k = key;
 		if (k != null)
 		{
-			ctl.load("unresolvedDetail", () -> ctl.sources().getUnresolved().detail(ctl.scope(), k), d ->
+			load("unresolvedDetail", () -> ctl.sources().getUnresolved().detail(ctl.scope(), k), d ->
 			{
 				if (k.equals(key))
 				{
@@ -280,7 +280,7 @@ public class UnresolvedDetailScreen extends Screen
 		String k = key;
 		if (c != null)
 		{
-			ctl.load("unresolvedRule", () -> ctl.sources().getUnresolved().rule(ctl.scope(), k, c.getId()), r ->
+			load("unresolvedRule", () -> ctl.sources().getUnresolved().rule(ctl.scope(), k, c.getId()), r ->
 			{
 				if (k.equals(key) && c == selected)
 				{
@@ -308,7 +308,7 @@ public class UnresolvedDetailScreen extends Screen
 		{
 			apply.disabled("Working it out…");
 		}
-		ctl.load("unresolvedPreview", () -> ctl.sources().getUnresolved().preview(ctl.scope(), k, c.getId(), typed), p ->
+		load("unresolvedPreview", () -> ctl.sources().getUnresolved().preview(ctl.scope(), k, c.getId(), typed), p ->
 		{
 			if (!k.equals(key) || c != selected || typed != null && !typed.equals(price.getText().trim()))
 			{

@@ -213,6 +213,13 @@ final class PreAccountStore
 	@SuppressWarnings("deprecation")
 	List<Claimed> claimOthers(String hash) throws IOException
 	{
+		return claimOthers(hash, Long.MAX_VALUE);
+	}
+
+	/** @param until only files written by then */
+	@SuppressWarnings("deprecation")
+	List<Claimed> claimOthers(String hash, long until) throws IOException
+	{
 		Filepath dir = root.joinSegment(hash);
 		if (!validHash(hash) || !dir.exists())
 		{
@@ -226,7 +233,7 @@ final class PreAccountStore
 			{
 				Filepath f = it.next();
 				String n = f.getFileName();
-				if (claimable(n))
+				if (claimable(n) && writtenBy(f, until))
 				{
 					files.add(f);
 				}
@@ -349,6 +356,13 @@ final class PreAccountStore
 	@SuppressWarnings("deprecation")
 	boolean othersWaiting(String hash)
 	{
+		return othersWaiting(hash, Long.MAX_VALUE);
+	}
+
+	/** Any written by {@code until}. */
+	@SuppressWarnings("deprecation")
+	boolean othersWaiting(String hash, long until)
+	{
 		Filepath dir = root.joinSegment(hash);
 		if (!validHash(hash) || !dir.exists())
 		{
@@ -356,7 +370,20 @@ final class PreAccountStore
 		}
 		try (Stream<Filepath> s = Dirs.listing(dir))
 		{
-			return s.anyMatch(f -> claimable(f.getFileName()));
+			return s.anyMatch(f -> claimable(f.getFileName()) && writtenBy(f, until));
+		}
+		catch (IOException e)
+		{
+			return false;
+		}
+	}
+
+	/** Its last write is from then or before; one that went meanwhile isn't. */
+	static boolean writtenBy(Filepath f, long until)
+	{
+		try
+		{
+			return until == Long.MAX_VALUE || f.getLastModifiedTime().toMillis() <= until;
 		}
 		catch (IOException e)
 		{

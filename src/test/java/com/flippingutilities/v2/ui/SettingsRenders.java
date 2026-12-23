@@ -125,6 +125,11 @@ public final class SettingsRenders
 		m.put("01-settings", new Shot(none, settings, FOLD, TALL, NARROW_FOLD));
 		m.put("02-settings-synced", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED), settings));
 		m.put("03-settings-offline", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.OFFLINE), settings));
+		m.put("04-settings-coming-from-1x", new Shot(none, r ->
+		{
+			r.panel.openSettings();
+			r.panel.<SettingsScreen>screen(SidebarPanel.SETTINGS).unfold();
+		}, FOLD, TALL, NARROW_FOLD));
 		m.put("10-signed-out", new Shot(none, cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("11-starting", new Shot(r -> r.cloud.signIn(), cloud));
 		m.put("12-code", new Shot(r -> r.cloud.withCode(), cloud, FOLD, NARROW_FOLD));
@@ -138,17 +143,6 @@ public final class SettingsRenders
 				? new int[][]{FOLD, TALL, NARROW} : new int[][]{FOLD}));
 		}
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
-		for (CloudSnapshot.Bot b : CloudSnapshot.Bot.values())
-		{
-			m.put("16-bot-" + b.name().toLowerCase().replace('_', '-'), new Shot(r -> r.cloud.set(c -> c.bot(b)), r ->
-			{
-				CloudScreen s = r.cloud();
-				if (!s.botOpen())
-				{
-					s.botHeader().press();
-				}
-			}, ALL));
-		}
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
 		m.put("21-data-all", new Shot(r -> r.state.setAllAccounts(true), data));
 		m.put("22-data-logged-out", new Shot(Run::pakHem, data));

@@ -329,7 +329,7 @@ public class SyncV2EngineTest
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle)
 			throws SyncException, IOException
 		{
 			calls++;
@@ -351,7 +351,7 @@ public class SyncV2EngineTest
 		}
 
 		@Override
-		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+		public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 		{
 			calls++;
 			List<SyncResult> results = new ArrayList<>();
@@ -736,20 +736,20 @@ public class SyncV2EngineTest
 			}
 
 			@Override
-			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle)
 				throws IOException, SyncException
 			{
 				if (!release)
 				{
 					asked.add(accountId);
 				}
-				return stub.lease(game, accountId, deviceId, release, playing);
+				return stub.lease(game, accountId, deviceId, release, playing, idle);
 			}
 
 			@Override
-			public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+			public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 			{
-				return stub.push(game, deviceId, since, records);
+				return stub.push(game, deviceId, since, seen, records);
 			}
 
 			@Override
@@ -795,11 +795,11 @@ public class SyncV2EngineTest
 		Stub stub = new Stub()
 		{
 			@Override
-			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle)
 				throws SyncException, IOException
 			{
 				asked.add(accountId + (release ? " release" : playing ? " playing" : " waiting"));
-				return super.lease(game, accountId, deviceId, release, playing);
+				return super.lease(game, accountId, deviceId, release, playing, idle);
 			}
 		};
 		Ledger ledger = new Ledger();
@@ -1119,7 +1119,7 @@ public class SyncV2EngineTest
 	public void localModeComesAfterTheSitesLeaseTtl()
 	{
 		Stub stub = new Stub();
-		stub.ttl = 30_000;
+		stub.ttl = 90_000;
 		Ledger ledger = new Ledger();
 		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
 		assertEquals(SyncV2Status.State.SYNCED, engine.tick().getState());
@@ -1129,7 +1129,7 @@ public class SyncV2EngineTest
 			clock.addAndGet(5_000);
 			engine.requestSync();
 			engine.tick();
-			assertTrue("local within the site's TTL plus a backoff", i < 10);
+			assertEquals("the site's TTL after the first failure", i >= 18, engine.isLocal());
 		}
 		assertTrue(engine.isLocal());
 	}

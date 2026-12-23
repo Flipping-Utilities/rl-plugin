@@ -365,11 +365,11 @@ final class V2Integration
 		@Override
 		public void recorded()
 		{
-			// new work: sync on the next tick instead of up to 30 s later (sets a flag, never blocks this thread)
+			// sync on the next tick instead of up to 30 s later (sets a flag, never blocks this thread)
 			SyncV2Wiring s = sync;
 			if (s != null)
 			{
-				s.requestSync();
+				s.recorded();
 			}
 		}
 	}

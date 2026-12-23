@@ -50,8 +50,8 @@ public class SlotStateDrawer {
     private final TooltipManager tooltipManager;
     private final GraphDataLoader graphDataLoader;
 
-    private WikiRequest wikiRequest;
-    private Widget[] slotWidgets;
+    private volatile WikiRequest wikiRequest;
+    private volatile Widget[] slotWidgets;
     private List<Optional<SlotInfo>> slotInfos = new ArrayList<>();
     private final Map<Integer, Widget> slotIdxToQuickLookWidget = new HashMap<>();
 
@@ -126,7 +126,8 @@ public class SlotStateDrawer {
     }
 
     /**
-     * Gatekeeper method to ensure all necessary conditions are met before drawing.
+     * Reads the offers and draws, on the client thread. Any thread may ask (new prices come in on the network's, a
+     * changed setting on the settings panel's).
      */
     public void refreshSlotVisuals() {
         if (
@@ -135,8 +136,10 @@ public class SlotStateDrawer {
         ) {
             return;
         }
-        this.slotInfos = createSlotRepresentation();
-        plugin.getClientThread().invokeLater(() -> draw(slotInfos));
+        plugin.getClientThread().invokeLater(() -> {
+            this.slotInfos = createSlotRepresentation();
+            draw(slotInfos);
+        });
     }
 
     /**
@@ -220,9 +223,8 @@ public class SlotStateDrawer {
     }
 
     /**
-     * The border of a slot, in the sidebar's colours: amber when the offer is outbid or undercut, a duller one when nothing
-     * fills, white when it is finished, the game's own otherwise. Green and red are for money only. The overlay adds a shape
-     * per state, so colour is never the only cue.
+     * The border of a slot, in the colour of the offer's state; the game's own while there is no wiki price to judge it by.
+     * The overlay adds a shape per state, so colour is never the only cue.
      */
     static Map<Integer, Integer> bordersOf(SlotRow offer) {
         GeSpriteLoader.Border border = border(offer == null ? SlotState.UNKNOWN : offer.getState());
@@ -231,9 +233,20 @@ public class SlotStateDrawer {
 
     /** Null for the game's own border. */
     public static GeSpriteLoader.Border border(SlotState state) {
-        return state == SlotState.OUTBID ? GeSpriteLoader.Border.BEATEN
-            : state == SlotState.IDLE ? GeSpriteLoader.Border.IDLE
-            : state == SlotState.DONE ? GeSpriteLoader.Border.DONE : null;
+        switch (state) {
+            case OUTBID:
+                return GeSpriteLoader.Border.OUTBID;
+            case COMPETITIVE:
+                return GeSpriteLoader.Border.COMPETITIVE;
+            case OVERCUT:
+                return GeSpriteLoader.Border.OVERCUT;
+            case IDLE:
+                return GeSpriteLoader.Border.IDLE;
+            case DONE:
+                return GeSpriteLoader.Border.DONE;
+            default:
+                return null;
+        }
     }
 
     /** True while the quick-look (magnifier) tooltip is showing. */

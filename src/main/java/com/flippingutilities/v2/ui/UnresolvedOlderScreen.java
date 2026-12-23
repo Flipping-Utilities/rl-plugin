@@ -50,7 +50,7 @@ public class UnresolvedOlderScreen extends Screen
 	@Override
 	public void refresh()
 	{
-		ctl.load("unresolvedOlder", () -> ctl.sources().getUnresolved().older(ctl.scope()), this::bind);
+		load("unresolvedOlder", () -> ctl.sources().getUnresolved().older(ctl.scope()), this::bind);
 	}
 
 	void bind(OlderSnapshot s)
