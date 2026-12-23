@@ -161,6 +161,8 @@ public final class JournalLedgerStore implements LedgerStore
 	 */
 	public static final String SYNC_SECTION = "sync";
 	public static final String DEAD = "dead";
+	/** In {@link #LOTS_FILE}: how far each month was when the state was saved ({@link #sameLines}). */
+	private static final String ENDS = "ends";
 	/**
 	 * How far sync has the site's history of this folder ({@code LedgerSync}): missing for a folder it hasn't seen. It goes
 	 * with the folder's lines, so whoever puts other lines in a folder, or sets one aside, removes it ({@link #forgetPull}).
@@ -277,6 +279,11 @@ public final class JournalLedgerStore implements LedgerStore
 			{
 				return Optional.empty();
 			}
+			if (!sameLines(account, store, position, o))
+			{
+				log.info("account {} got older lines after its derived state was saved; the engine rebuilds it", account);
+				return Optional.empty();
+			}
 			DerivedState.DerivedStateBuilder b = DerivedState.builder()
 				.engineVersion(o.get("engine").getAsInt())
 				.position(position)
@@ -298,6 +305,29 @@ public final class JournalLedgerStore implements LedgerStore
 			log.warn("derived state of account {} is unreadable; the engine rebuilds it", account, e);
 			return Optional.empty();
 		}
+	}
+
+	/**
+	 * Whether the lines behind {@code position} are still those the state was made from. Another PC's lines go to the months they
+	 * were recorded in, so a pull adds some to months before the position, where the engine doesn't look for new ones; and a line
+	 * can die. A crash (or a client that only reads) then finds a state that never heard of them.
+	 */
+	private boolean sameLines(String account, AccountStore store, long position, JsonObject o) throws IOException
+	{
+		if (!o.has(ENDS) || !o.has(DEAD) || o.get(DEAD).getAsInt() != deadIn(store.state()).size())
+		{
+			return false;
+		}
+		JsonObject ends = o.getAsJsonObject(ENDS);
+		YearMonth last = JournalLines.monthOf(position);
+		for (YearMonth m : store.months())
+		{
+			if (m.isBefore(last) && (!ends.has(m.toString()) || ends.get(m.toString()).getAsLong() != store.monthEnd(m)))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	@SuppressWarnings("deprecation")
@@ -342,6 +372,13 @@ public final class JournalLedgerStore implements LedgerStore
 		o.addProperty("engine", state.getEngineVersion());
 		o.addProperty("pos", state.getPosition());
 		o.addProperty("at", state.getSavedAt());
+		JsonObject ends = new JsonObject();
+		for (YearMonth m : store.months())
+		{
+			ends.addProperty(m.toString(), store.monthEnd(m));
+		}
+		o.add(ENDS, ends);
+		o.addProperty(DEAD, dead(account).size());
 		if (state.getEngineState() != null)
 		{
 			o.addProperty("state", state.getEngineState());

@@ -246,9 +246,9 @@ final class EngineLoader
 		}
 		for (String a : new ArrayList<>(state.dirty))
 		{
-			if (state.settle != null && state.settling.contains(a))
+			if (settler.isWaiting(a) || (state.settle != null && state.settling.contains(a)))
 			{
-				continue; // half rebuilt: saved once its settle ends
+				continue; // not taken in yet, or half rebuilt: saved once its settle ends
 			}
 			String scope = state.hot.scopeFor(a);
 			Set<String> keys = new HashSet<>();
