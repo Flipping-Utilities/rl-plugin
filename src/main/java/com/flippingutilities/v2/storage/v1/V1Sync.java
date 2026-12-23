@@ -2013,7 +2013,7 @@ public final class V1Sync
 		return k.filledAt > 0 && SameOrder.placedAfter(o.tradeStartedAt, k.filledAt) || (o.time != null && o.time < k.createdAt);
 	}
 
-	private static SameOrder.Seen seen(V1Offer o)
+	static SameOrder.Seen seen(V1Offer o)
 	{
 		return SameOrder.Seen.builder().slot(o.slot).itemId(o.itemId).buy(o.buy).total(Math.max(o.total, o.filled)).filled(o.filled)
 			.spent(o.spent()).spentMax(o.spentIsEstimate() ? o.spent() + o.filled - 1 : o.spent()).build();

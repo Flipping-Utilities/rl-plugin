@@ -317,6 +317,142 @@ public class ClaimTest extends MultiClientFixture
 		assertEquals(Collections.singletonMap("running", 100L), filled(w.rt, A));
 	}
 
+	/** An offer that was open when 1.x closed, and that 2.0 went on with before it knew of the file: one order, counted once. */
+	@Test
+	public void anOrderThatWasOpenIn1x() throws Exception
+	{
+		for (boolean over : new boolean[]{false, true})
+		{
+			for (int another = 0; another < 2; another++)
+			{
+				Path f = file(9010);
+				expected();
+				V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+				x.login(old);
+				V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 40, now.addAndGet(60_000));
+				x.logout();
+				Client w = waiting();
+				w.rt.onLogin(A, NEW, now.addAndGet(3600_000));
+				await("open", () -> w.rt.upgraded(A));
+				long seen = now.get();
+				// 2.0 finds it further along; or an offer that looks the same, but had less then: another one
+				long first = another == 0 ? 55 : 10;
+				w.rt.observe(A, in(o.slot, first, TradeState.ACTIVE, seen), seen - 1000, seen, Quality.OFFLINE).join();
+				w.rt.onLogout(A);
+				settle();
+				w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+				if (over)
+				{
+					w.rt.observe(A, in(o.slot, 100, TradeState.COMPLETE, seen), now.get(), now.get(), Quality.LIVE).join();
+				}
+				w.rt.claim(f.getFileName().toString(), A).join();
+				if (!over)
+				{
+					now.addAndGet(60_000);
+					w.rt.observe(A, in(o.slot, 100, TradeState.COMPLETE, seen), now.get(), now.get(), Quality.LIVE).join();
+				}
+				w.rt.onLogout(A);
+				settle();
+				String what = (over ? "over" : "running") + (another == 0 ? "" : ", another one");
+				long file = fromFile.values().stream().mapToLong(q -> q).sum();
+				for (int round = 0; round < 2; round++)
+				{
+					Map<String, Long> all = filled(w.rt, A);
+					assertEquals(what, Long.valueOf(100), all.get("running"));
+					assertEquals(what, file + 100 + another * 40, all.values().stream().mapToLong(q -> q).sum());
+					assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+					settle();
+				}
+				w.rt.unclaim(A).join();
+				settle();
+				assertEquals(what, Collections.singletonMap("running", 100L), filled(w.rt, A));
+				close(w);
+				again(f);
+			}
+		}
+	}
+
+	private TradeRecord in(int slot, long filled, TradeState state, long placed)
+	{
+		return running(filled, state, placed).toBuilder().slot(slot).build();
+	}
+
+	private void again(Path f) throws Exception
+	{
+		com.google.common.io.MoreFiles.deleteRecursively(root.resolve("accounts"), com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+		Files.deleteIfExists(f);
+		Files.deleteIfExists(root.resolve(NEW + ".json"));
+		now.addAndGet(60_000);
+	}
+
+	/** Months later the file is kept compressed: it is written again for whoever it belongs to. */
+	@Test
+	public void afterTheFileWasCompressed() throws Exception
+	{
+		Path f = file(9011);
+		expected();
+		byte[] was = Files.readAllBytes(f);
+		Client w = waiting();
+		trade2(w, "before", NEW);
+		w.rt.claim(old + ".json", A).join();
+		w.rt.confirm(A).join();
+		now.addAndGet(V1ArchiveTest.LATER);
+		w.rt.cleanUpNow().join();
+		assertFalse(Files.exists(root.resolve(NEW + ".json")));
+		trade2(w, "since", NEW);
+		Map<String, Long> all = plus(fromFile, "before", "since");
+		assertEquals(all, filled(w.rt, A));
+		List<Path> copies = new ArrayList<>();
+		try (DirFaults d = DirFaults.refuse((from, to) ->
+		{
+			copies.add(copyProfile());
+			return false;
+		}))
+		{
+			w.rt.unclaim(A).join();
+		}
+		settle();
+		Map<String, Long> own = plus(Collections.emptyMap(), "before", "since");
+		assertEquals(own, filled(w.rt, A));
+		assertArrayEquals(was, Files.readAllBytes(f));
+		await("waits again", () -> offered(w).contains(old + ".json"));
+		close(w);
+		assertTrue(copies.size() >= 3);
+		Path here = root;
+		for (int i = 0; i < copies.size(); i++)
+		{
+			root = copies.get(i);
+			String wrong = afterACrash(old + ".json", own, all);
+			com.google.common.io.MoreFiles.deleteRecursively(root, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+			root = here;
+			assertEquals("stopped before rename " + i, null, wrong);
+		}
+		v1Seen.clear();
+	}
+
+	/** A restore changes the history, not whose file it is. */
+	@Test
+	public void afterARestore() throws Exception
+	{
+		Path f = file(9012);
+		expected();
+		byte[] was = Files.readAllBytes(f);
+		Client w = waiting();
+		trade2(w, "before", NEW);
+		Path b = root.resolve("b.jsonl");
+		w.rt.backupTo(A, net.runelite.client.util.Filepath.Unchecked.getRooted(b)).join();
+		w.rt.claim(old + ".json", A).join();
+		w.rt.restoreFrom(A, net.runelite.client.util.Filepath.Unchecked.getRooted(b)).join();
+		trade2(w, "since", NEW);
+		assertEquals(old + ".json", w.rt.claimedFile(A).join());
+		assertEquals(Collections.emptyList(), offered(w));
+		w.rt.unclaim(A).join();
+		settle();
+		assertEquals(plus(Collections.emptyMap(), "before", "since"), filled(w.rt, A));
+		assertArrayEquals(was, Files.readAllBytes(f));
+		await("waits again", () -> offered(w).contains(old + ".json"));
+	}
+
 	private TradeRecord running(long filled, TradeState state, long placed)
 	{
 		return trade("running", true, 100, 100 * 9_000, now.get()).toBuilder().slot(3).filledQty(filled).spent(filled * 9_000).createdAt(placed)

@@ -5142,6 +5142,10 @@ public final class V2Runtime implements AutoCloseable
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 				});
+				if (claims != null)
+				{
+					oneOrderEach(r);
+				}
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -5179,6 +5183,29 @@ public final class V2Runtime implements AutoCloseable
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
 			r.aside.getFileName(), r.facts.size(), r.choices.size());
 		return r;
+	}
+
+	/** Offers that were open in the file an account takes over, and that 2.0 went on with: the file's part goes to 2.0's trade. */
+	private void oneOrderEach(Rebuild r) throws IOException
+	{
+		Map<String, String> same = com.flippingutilities.v2.storage.v1.V1OpenOrders.continued(V1Source.file(profile, r.claims),
+			r.facts.stream().map(StoredRecord::getRecord).collect(java.util.stream.Collectors.toList()));
+		if (same.isEmpty())
+		{
+			return;
+		}
+		JsonObject ids = r.orderIds == null || !r.orderIds.isJsonObject() ? new JsonObject() : r.orderIds.getAsJsonObject().deepCopy();
+		r.orderIdsByFile = new HashMap<>(r.orderIdsByFile);
+		same.forEach((in1x, trade) ->
+		{
+			com.google.gson.JsonArray to = new com.google.gson.JsonArray();
+			to.add(trade);
+			to.add(options.now());
+			ids.add(in1x, to);
+			r.orderIdsByFile.put(in1x, trade);
+		});
+		r.orderIds = ids;
+		log.info("account {}: {} orders were open in {} and went on in 2.0", r.hash, same.size(), r.claims);
 	}
 
 	/** How far each journal month reaches: a change means something was journaled since. */
@@ -5329,7 +5356,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			a.store.state().v1().add(V1LastOffers.KEY, r.lastOffers);
 		}
-		else
+		else if (r.claims == null)
 		{
 			a.store.state().v1().remove(V1LastOffers.KEY);
 		}
@@ -5355,7 +5382,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		freeze(a);
-		if (reviewed || r.wasConfirmed)
+		if (reviewed || r.wasConfirmed && r.claims == null) // nobody has looked at what a file it took over became
 		{
 			if (!reviewed)
 			{
