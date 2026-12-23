@@ -629,9 +629,7 @@ public class LiveLoop
 			case OUTBID:
 				if (config.notifyOutbid())
 				{
-					SlotView s = e.getSlot();
-					notifier.notify(e.getItemName() + " was outbid: wiki " + (s.isBuy() ? "buy " : "sell ")
-						+ LiveFormat.gp(s.getMarketPrice()) + (s.isBuy() ? ", you bid " : ", you list ") + LiveFormat.gp(s.getListedPrice()));
+					notifier.notify(FlipChatFormatter.beatenText(e.getSlot()));
 				}
 				break;
 			case LIMIT_RESET:

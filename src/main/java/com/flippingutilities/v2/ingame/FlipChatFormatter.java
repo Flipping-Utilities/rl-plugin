@@ -54,6 +54,13 @@ public final class FlipChatFormatter
 		return sb.toString();
 	}
 
+	/** The notification for an offer the wiki price moved past. */
+	static String beatenText(SlotView slot)
+	{
+		return slot.getItemName() + " was " + SlotTooltipText.beaten(slot.isBuy()) + ": wiki " + (slot.isBuy() ? "buy " : "sell ")
+			+ LiveFormat.gp(slot.getMarketPrice()) + (slot.isBuy() ? ", you bid " : ", you list ") + LiveFormat.gp(slot.getListedPrice());
+	}
+
 	public static String idleText(SlotView slot, long nowMs)
 	{
 		Long since = slot.sinceLastActivity(nowMs);

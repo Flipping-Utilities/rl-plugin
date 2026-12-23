@@ -225,7 +225,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "slotStatusEnabled",
 		name = "Slot status",
-		description = "Shape and colour per GE slot: competitive, outbid, idle, done (colour-blind safe), with a tooltip",
+		description = "Shape and colour per GE slot: competitive, outbid or undercut, idle, done (colour-blind safe), with a tooltip",
 		section = inGameSection,
 		position = 1
 	)
@@ -249,7 +249,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "repriceEnabled",
 		name = "Re-price tag",
-		description = "A Re-price tag on outbid slots: click it, then Modify the offer and the undercut price is ready",
+		description = "A Re-price tag on slots that are outbid or undercut: click it, then Modify the offer and the new price is ready",
 		section = inGameSection,
 		position = 3
 	)
@@ -375,7 +375,7 @@ public interface FlippingConfig extends Config
 
 	@ConfigItem(
 		keyName = "notifyOutbid",
-		name = "Notify: outbid",
+		name = "Notify: outbid or undercut",
 		description = "RuneLite notification when the wiki price moves past your offer",
 		section = notificationsSection,
 		position = 6

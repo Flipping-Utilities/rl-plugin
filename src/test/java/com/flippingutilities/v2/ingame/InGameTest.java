@@ -346,7 +346,11 @@ public class InGameTest
 		LiveSnapshot snap = W11Fixtures.snapshot();
 		List<SlotTooltipText.Line> outbid = SlotTooltipText.lines(snap.slot(3), null, NOW, InGamePreview.IDLE, false);
 		assertEquals(4, outbid.size());
-		assertEquals("Abyssal whip · outbid", outbid.get(0).getText());
+		assertEquals("Abyssal whip · undercut", outbid.get(0).getText());
+		SlotView bow = snap.slot(1).toBuilder().competition(SlotView.Competition.OUTBID).marketPrice(1_477_200_000L).outbidBy(1_200_000).build();
+		assertEquals("Twisted bow · outbid", SlotTooltipText.lines(bow, null, NOW, InGamePreview.IDLE, false).get(0).getText());
+		assertEquals("Abyssal whip was undercut: wiki sell 1.73M, you list 1.74M", FlipChatFormatter.beatenText(snap.slot(3)));
+		assertTrue(FlipChatFormatter.beatenText(bow), FlipChatFormatter.beatenText(bow).startsWith("Twisted bow was outbid: wiki buy "));
 		assertTrue(outbid.get(1).getText(), outbid.get(1).getText().startsWith("Wiki sell is 1.73M, 12.0K below you"));
 
 		List<SlotTooltipText.Line> idle = SlotTooltipText.lines(snap.slot(1), null, NOW, InGamePreview.IDLE, false);

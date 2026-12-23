@@ -17,6 +17,7 @@ import java.util.List;
  * 0/1 filled · est +9.1M if it fills and resells now
  * Re-price to 1,477,200,001: click Re-price, then Modify offer
  * </pre>
+ * A sell offer reads "undercut" ({@link #beaten}).
  * Replaces 1.x's "Wiki Insta Buy Age 00:01:00 / buy offer is ultra competitive: 100 >= 100".
  */
 public final class SlotTooltipText
@@ -36,7 +37,7 @@ public final class SlotTooltipText
 	{
 		List<Line> out = new ArrayList<>(4);
 		SlotView.State state = v.state(nowMs, idleMs);
-		out.add(new Line(v.getItemName() + " · " + stateWord(state), SlotRenderer.colorOf(state)));
+		out.add(new Line(v.getItemName() + " · " + stateWord(state, v.isBuy()), SlotRenderer.colorOf(state)));
 
 		String side = v.isBuy() ? "Wiki buy" : "Wiki sell";
 		String age = v.getMarketPriceTime() > 0 ? " (" + ago(nowMs - v.getMarketPriceTime() * 1000) + ")" : "";
@@ -156,14 +157,20 @@ public final class SlotTooltipText
 		return sign + whole + "." + String.format(java.util.Locale.ROOT, "%0" + digits + "d", frac) + suffix;
 	}
 
-	static String stateWord(SlotView.State state)
+	/** The word for an offer whose price the market passed: someone bids more than a buy, or asks less than a sell. */
+	public static String beaten(boolean buy)
+	{
+		return buy ? "outbid" : "undercut";
+	}
+
+	static String stateWord(SlotView.State state, boolean buy)
 	{
 		switch (state)
 		{
 			case COMPETITIVE:
 				return "competitive";
 			case OUTBID:
-				return "outbid";
+				return beaten(buy);
 			case IDLE:
 				return "idle";
 			case DONE:
