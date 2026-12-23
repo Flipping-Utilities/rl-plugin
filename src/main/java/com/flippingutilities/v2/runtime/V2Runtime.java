@@ -6049,7 +6049,7 @@ public final class V2Runtime implements AutoCloseable
 		changed();
 	}
 
-	private void publish(String file, MigrationStatus s)
+	void publish(String file, MigrationStatus s)
 	{
 		if (s != null)
 		{
@@ -6260,12 +6260,18 @@ public final class V2Runtime implements AutoCloseable
 
 	public MigrationStatus statusOf(String id)
 	{
+		return statusOf(id, statuses().values());
+	}
+
+	/** The same in a list taken before: an upgrade that runs has another status at every look. */
+	static MigrationStatus statusOf(String id, java.util.Collection<MigrationStatus> of)
+	{
 		if (id == null)
 		{
 			return null;
 		}
 		MigrationStatus byName = null;
-		for (MigrationStatus s : statuses().values())
+		for (MigrationStatus s : of)
 		{
 			if (id.equals(s.getAccountHash()))
 			{

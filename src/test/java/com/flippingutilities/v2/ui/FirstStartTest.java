@@ -343,6 +343,19 @@ public class FirstStartTest
 		has(shown(), "Your 1.x history is here");
 	}
 
+	/** The progress moves between two looks at it: the account's card is there each time. */
+	@Test
+	public void theCardStaysWhileTheProgressMoves() throws Exception
+	{
+		found(200);
+		open();
+		load(ME, HASH);
+		for (int i = 0; i < 20; i++)
+		{
+			assertEquals(1, scenes.sourceWhileItMoves(ME + ".json").firstRun(AccountScope.of(HASH)).getMine().size());
+		}
+	}
+
 	// ---- two clients -------------------------------------------------------------------------------------------
 
 	/** The client that doesn't write used to look like a new user's until the other one had upgraded the account. */

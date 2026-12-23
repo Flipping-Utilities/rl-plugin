@@ -153,6 +153,17 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		return this;
 	}
 
+	/** A sidebar over an upgrade that moves on at every look. */
+	public LedgerSidebarSource sourceWhileItMoves(String file)
+	{
+		java.util.concurrent.atomic.AtomicInteger looks = new java.util.concurrent.atomic.AtomicInteger();
+		return new LedgerSidebarSource(() ->
+		{
+			shown.rt.publish(file, shown.rt.statuses().get(file).running(0.5, looks.incrementAndGet(), 1_000));
+			return shown.rt;
+		}, this, (LiveSnapshotProvider) null, directory, this::name);
+	}
+
 	public V2Runtime runtime()
 	{
 		return client.rt;
