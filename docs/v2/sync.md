@@ -60,16 +60,23 @@ here until that PC's lines come, and then count twice. So:
   `accounts/.pending` until that round has everything the site has, or failed, at most 15 s (`V2Runtime.OTHER_PCS_MS`). Then it is
   recorded in the order it was seen, with the times it was seen. All of it waits, not only orders this PC doesn't know: one it knows
   may have gone on there (the same fill would be recorded twice) or ended there (it would be closed as "ended unseen").
-- **No wait** when there is nothing to wait for: signed out, sync off, backing off after a failure, before an install's first sync.
-- One client of a PC syncs. The others wait for its round: it sees their login within seconds, and `accounts/sync-v2.pulled` says when
+- **No wait** when there is nothing to wait for: signed out, sync off, backing off after a failure.
+- **Before an install's first sync** (its random delay): a login asks the site once whether it has anything of this user (`hello`, one
+  small request). If it has, another PC synced before: the first sync starts at once and the login waits for it. If not, the upload
+  keeps its delay. A logout ends the delay too, so that another PC finds what was done here.
+- One client of a PC syncs. It sends another client's last fills as soon as that one let the account go. The others wait for its round: it sees their login within seconds, and `accounts/sync-v2.pulled` says when
   the last round that pulled everything began (`PulledFile`).
 - Meanwhile the slots show what the GE shows (the tracker doesn't wait). Profit, limits and holdings change once, when the
   offers are recorded.
-- A client that stops or crashes during the wait keeps the offers in `.pending`: they are recorded at its next start or by the next
-  client that plays the account.
+- A client that stops or crashes during the wait keeps the offers in `.pending`. The next start waits for a pull of its own before it
+  records them (`V2Runtime.expectOtherPcs`, the same 15 s).
+- The GE history can't be added from meanwhile ("Still syncing"): what waits looks untracked there.
 
-**What remains:** a PC that was offline or crashed before it pushed, and a site that takes longer than the 15 s. The lines come later;
-an order placed there that this PC recorded meanwhile then counts twice.
+**What remains**, where an order placed on another PC and recorded here before its lines come counts twice:
+
+- the other PC was offline, crashed or was signed out before it pushed;
+- this PC is signed out, has sync off, or waits to retry after a failure (5 s to 5 minutes);
+- the site takes longer than the 15 s.
 
 ## Who writes an account
 

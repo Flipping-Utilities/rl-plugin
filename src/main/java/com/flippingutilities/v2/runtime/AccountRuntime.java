@@ -104,6 +104,8 @@ final class AccountRuntime
 	 * its end, or the order that followed it in the slot.
 	 */
 	java.util.function.Supplier<List<TradeRecord>> slotTrades = Collections::emptyList;
+	/** Offers other clients, or an earlier session, left waiting may be recorded now ({@link Player#foldEarlier} later, else). */
+	java.util.function.BooleanSupplier mayFold = () -> true;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
 	PreAccountStore preAccount;
 
@@ -422,8 +424,11 @@ final class AccountRuntime
 			try
 			{
 				coalescer.recover();
-				foldPending();
-				foldPreAccount();
+				if (mayFold.getAsBoolean())
+				{
+					foldPending();
+					foldPreAccount();
+				}
 				List<OfferSeen> batch = new ArrayList<>(queued);
 				for (int i = 0; ; i++)
 				{
@@ -886,6 +891,14 @@ final class AccountRuntime
 				loginSlotsIndex = w.slotsIndex;
 			}
 			persistQueued();
+		}
+
+		/** What {@link #tryLease} left for later: the other PCs' lines it waited for are here. */
+		void foldEarlier() throws IOException
+		{
+			coalescer.catchUp();
+			foldPending();
+			foldPreAccount();
 		}
 
 		/** Other clients' offers seen before the account opened there (they exited, or haven't opened it yet). */
