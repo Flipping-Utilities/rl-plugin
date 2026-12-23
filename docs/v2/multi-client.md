@@ -298,7 +298,8 @@ second client in the same JVM is refused a lock exactly like a second process.
 ## Limits
 
 - Upgrades, the setup window and the recovery of what an interrupted upgrade or folder swap left (`Dirs`,
-  `Migrator.unfinished`) run in the writer only. Other clients skip an account folder still being upgraded (its
+  `Migrator.unfinished`) run in the writer only. Other clients skip an account folder still being upgraded, or away for a moment
+  (`Migrator.unfinishedOrAway`: opening it would create an empty one in the way) (its
   offers wait in `.pending`) until the writer is done; then they follow it. A writer busy upgrading refuses to let go
   until it's done. Backups, Restore, rebuilds, the escape hatch, confirmations and held deletions move the writer role
   to the client where they're made first.

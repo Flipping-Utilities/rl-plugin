@@ -134,11 +134,11 @@ public final class Repartition
 			{
 				// the folder was moved aside but the new one couldn't take its place: put it back (review recheck N3);
 				// if that fails too, the next start does it (Dirs.recoverLeftovers)
-				if (!target.exists() && aside.exists())
+				if (aside.exists())
 				{
 					try
 					{
-						Dirs.move(aside, target);
+						Dirs.putBack(aside, target);
 					}
 					catch (IOException again)
 					{
@@ -154,6 +154,8 @@ public final class Repartition
 		Filepath aside = profile.accountsDir().joinSegment(accountHash + ".repartitioned-" + now);
 		try
 		{
+			// somebody may have recorded into the folder just before it was moved
+			Replaced.carry(aside, profile.accountsDir().joinSegment(accountHash));
 			aside.deleteRecursively();
 		}
 		catch (IOException e)
