@@ -35,7 +35,7 @@ public class SidebarViewState
 	private String customFrom;
 	private String customTo;
 	private Integer lastHours;
-	private String profitSort = ProfitSort.PROFIT.name();
+	private String profitSort = ProfitSort.BIGGEST.name();
 	private boolean byRecipe;
 
 	/** Watchlist rows expanded in place. */
@@ -97,7 +97,7 @@ public class SidebarViewState
 
 	public ProfitSort profitSort()
 	{
-		return parse(ProfitSort.class, profitSort, ProfitSort.PROFIT);
+		return parse(ProfitSort.class, profitSort, ProfitSort.BIGGEST);
 	}
 
 	WatchOrder.Sort watchSort()
