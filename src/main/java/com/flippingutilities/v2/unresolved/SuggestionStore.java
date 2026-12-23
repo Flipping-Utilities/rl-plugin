@@ -127,12 +127,20 @@ final class SuggestionStore
 		final Set<String> hidden = new HashSet<>();
 		/** Sales left as they are ({@link Det#saleOfKey}): no detector asks about them again. */
 		final Set<String> sales = new HashSet<>();
+		/** Sales the player said where they came from: whether they were sold first and bought back isn't asked after that. */
+		final Set<String> explained = new HashSet<>();
 		final List<DecisionRecord> rules = new ArrayList<>();
 
 		Filter(List<DecisionRecord> answers)
 		{
 			for (DecisionRecord d : answers)
 			{
+				String of = d.getType() == DecisionType.ANSWER && d.getKey() != null ? Det.saleOfKey(d.getKey()) : null;
+				if (of != null)
+				{
+					// not by account: the answer "bought on Alt" is a record of Alt's
+					explained.add(of);
+				}
 				if (d.getType() == DecisionType.DISMISS && d.getKey() != null)
 				{
 					hidden.add(d.getKey());
@@ -161,6 +169,11 @@ final class SuggestionStore
 			}
 			String sale = sales.isEmpty() ? null : Det.saleOfKey(s.getKey());
 			if (sale != null && sales.contains(s.getAccount() + "|" + sale))
+			{
+				return true;
+			}
+			if (!explained.isEmpty() && Det.REVERSE.equals(s.getDetector())
+				&& s.getAnchors().stream().anyMatch(a -> explained.contains(s.getItemId() + ":" + a)))
 			{
 				return true;
 			}

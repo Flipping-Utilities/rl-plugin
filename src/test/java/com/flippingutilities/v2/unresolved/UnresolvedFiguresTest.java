@@ -143,6 +143,25 @@ public class UnresolvedFiguresTest
 		assertEquals(UnresolvedKind.OTHER_ACCOUNT, only(s).getKind());
 	}
 
+	/** "It was one I kept" leaves a sale before a cheaper buy: that isn't another question about the same sale. */
+	@Test
+	public void anAnsweredSaleIsNotAskedAboutAsBoughtBack()
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		String b = k.buy(A, BOW, 1, 1_400_000_000L, T);
+		k.move(A, BOW, b, 1, Pool.PERSONAL, T + D);
+		k.sell(A, BOW, 1, 1_480_000_000L, T + 200 * D);
+		k.buy(A, BOW, 1, 1_455_000_000L, T + 200 * D + 8 * H);
+		UnresolvedSidebar s = sidebar(at(k, T + 201 * D));
+		UnresolvedRow q = only(s);
+		assertEquals("One you kept", q.getGuess());
+		ActionResult a = s.actions(null).acceptGuess(AccountScope.ALL, q.getKey());
+		assertTrue(a.isOk());
+		assertEquals(Collections.emptyList(), s.unresolved(AccountScope.ALL).getRows());
+		a.getUndo().run();
+		assertEquals(q, only(s));
+	}
+
 	/** An answer taken back from the list also turns off the rule made with it. */
 	@Test
 	public void takingAnAnswerBackTurnsItsRuleOff()
