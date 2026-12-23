@@ -40,7 +40,7 @@ import net.runelite.client.util.Filepath;
  * &lt;every line of accounts/profile.jsonl, verbatim&gt;
  * {"@backup":"end","lines":&lt;journal lines&gt;,"months":{"&lt;hash&gt;/2026-01":n,…}}
  * </pre>
- * Derived files (index.json, lots.json, slots.json) aren't backed up: they are rebuilt. Compress the stream if wanted.
+ * Derived files (the index, lots, totals, slots.json) aren't backed up: they are rebuilt. Compress the stream if wanted.
  *
  * <p>Restore checks the whole stream first (the end line and every month's count must match: a truncated backup is
  * refused), then rebuilds each account with {@link JournalBuilder} (lines in their original order, older months sealed)

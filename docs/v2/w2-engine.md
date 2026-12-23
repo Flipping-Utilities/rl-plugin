@@ -58,7 +58,7 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 - **Needs a recalculation.** This covers late data, a decision, a policy, a trade's flags changing, a movement edit, and a legacy result on a stub book. The engine loads the affected items' full history with `loadItem`. That history spans the accounts of the group and transfer cluster, and the items tied together by decisions and multi-item legacy results. It replays the history on a fresh `Ledger` and maps the rebuilt transactions to the stored ids by content (`adoptStoredIds`; any divergence is journaled as a repair). Then it applies the command, journals the output, and re-seeds the hot ledger's books for those items from the component ledger.
 - **Preview.** Same path, but the component ledger is thrown away, so a preview is exactly what an apply would journal (`LedgerEngineTest.previewIsWhatApplyJournals`).
 - **Account-wide choices** (policies or rules without an item) run on every component of the cluster, one at a time.
-- **Open.** Derived state (`lots.json` open lots, the index, and the engine state) plus the hot window (2 arrival months) plus every choice. Lines journaled after the derived state was saved (after a crash, or lines from another device) refresh only their items. Missing or stale derived state means a rebuild, one component at a time.
+- **Open.** Derived state (`lots.json.gz` open lots, the index, and the engine state) plus the hot window (2 arrival months) plus every choice. Lines journaled after the derived state was saved (after a crash, or lines from another device) refresh only their items. Missing or stale derived state means a rebuild, one component at a time.
 
 ### Guarantees tested
 
@@ -132,7 +132,7 @@ For comparison, one `Ledger` holding the whole real Novitas file takes 137.8 MB.
 | replay | ~140 ms |
 | apply and diff (deleting its first buy re-matches the whole item) | ~80–115 ms |
 
-The apply of the same decision takes the same time, plus the journal write. W1's store decides the load part: reading an item's lines from one contiguous gzip run would cut it a lot. Small items take a few ms.
+The apply of the same decision takes the same time, plus the journal write. W1's store decides the load part. Small items take a few ms.
 
 **Hot path:** 358,786 in-order commands while writing the synthetic account (no component builds). The fill rate is the one measured in w2-equivalence.md (about 20 µs per fill in one ledger).
 

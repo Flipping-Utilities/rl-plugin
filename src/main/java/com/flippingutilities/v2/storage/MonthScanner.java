@@ -1,39 +1,28 @@
 package com.flippingutilities.v2.storage;
 
 import com.flippingutilities.v2.model.HeaderRecord;
-import java.io.ByteArrayInputStream;
-import java.io.EOFException;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.storage.columns.MonthFile;
+import com.flippingutilities.v2.storage.columns.RowFilter;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardOpenOption;
 import java.time.YearMonth;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Predicate;
-import java.util.zip.GZIPInputStream;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
- * The line reads every other read builds on: one month's stream (its sealed bytes, block by block when the index
- * describes the file, then the plain journal past the part already sealed), the lines of a sealed month at given
- * offsets, the plain part of a sealed month, and where a month's stream ends.
+ * The line reads every other read builds on: one month's stream (its closed file, then the plain journal past the part
+ * already in it), either part alone, and where a month's stream ends.
  *
- * <p>Ownership: stateless beyond {@link JournalCaches}; one per store, used from the store's caller thread. The
- * {@code scanMonthUnlocked} methods expect the caller to hold the guard (shared or exclusive); the other methods take
- * it shared themselves.
+ * <p>Ownership: stateless beyond {@link JournalCaches}; one per store, used from the store's caller thread. The caller
+ * holds the guard (shared or exclusive).
  */
 @Slf4j
 final class MonthScanner
 {
-	/** Which decoded entries a read keeps. */
-	interface Filter
-	{
-		boolean test(JournalEntry e);
-	}
-
 	private final StoreContext ctx;
 	private final JournalCaches caches;
 
@@ -43,82 +32,74 @@ final class MonthScanner
 		this.caches = caches;
 	}
 
-	/** @return stream offset just past the month's last whole line */
-	long scanMonthUnlocked(YearMonth m, AccountStore.RawSink sink) throws IOException
+	/**
+	 * Reads the month's lines the filter wants, in order. The sink gets a line's text only when the filter asks for it.
+	 *
+	 * @return stream offset just past the month's last whole line
+	 */
+	long scan(YearMonth m, RowFilter filter, AccountStore.RawSink sink) throws IOException
 	{
-		return scanMonthUnlocked(m, null, sink);
-	}
-
-	/** @param keep raw lines to decode and deliver (null = all) */
-	long scanMonthUnlocked(YearMonth m, Predicate<String> keep, AccountStore.RawSink sink) throws IOException
-	{
-		return scanMonthUnlocked(m, keep, sink, 0);
-	}
-
-	/** Reads the month's lines from stream offset {@code from} on (earlier lines are skipped before decoding). */
-	long scanMonthUnlocked(YearMonth m, Predicate<String> keep, AccountStore.RawSink sink, long from)
-		throws IOException
-	{
-		SealedIndex index = caches.index();
-		Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
-		long sealedBytes = 0;
-		MonthIndex sidx = index.get(m);
-		if (sealed.exists() && SealedIndex.describes(sidx, sealed))
-		{
-			String name = sealed.getFileName();
-			// blocks that end before the offset asked for aren't even decompressed
-			int firstBlock = 0;
-			while (from > 0 && firstBlock + 1 < sidx.blocks.size() && sidx.blocks.get(firstBlock + 1)[0] <= from)
-			{
-				firstBlock++;
-			}
-			BlockGzip.forEachBlock(sealed, sidx.blocks, firstBlock, (uStart, data) ->
-			{
-				if (data == null)
-				{
-					ctx.countOnce(StorageHealth.Event.GZIP_DAMAGED, name, uStart);
-					return;
-				}
-				LineScanner.scan(new ByteArrayInputStream(data), uStart, (off, len, text) ->
-				{
-					if (off >= from && (keep == null || keep.test(text)))
-					{
-						deliver(m, name, off, true, text, sink);
-					}
-				});
-			});
-			sealedBytes = sidx.bytes;
-		}
-		else if (sealed.exists())
-		{
-			String name = sealed.getFileName();
-			long[] end = {0};
-			try (InputStream in = new GZIPInputStream(sealed.openInputStream(), 1 << 16))
-			{
-				LineScanner.scan(in, 0, (off, len, text) ->
-				{
-					end[0] = off + len;
-					if (off >= from && (keep == null || keep.test(text)))
-					{
-						deliver(m, name, off, true, text, sink);
-					}
-				});
-			}
-			catch (EOFException | java.util.zip.ZipException e)
-			{
-				ctx.countOnce(StorageHealth.Event.GZIP_DAMAGED, name, -1);
-				log.warn("sealed month {} of account {} is damaged; read what precedes the damage", m, ctx.accountHash, e);
-			}
-			sealedBytes = end[0];
-		}
+		long sealedBytes = scanSealed(m, filter, sink);
 		Filepath plain = ctx.dir.joinSegment(Months.plainName(m));
 		if (!plain.exists())
 		{
 			return sealedBytes;
 		}
-		long skip = sealed.exists() ? index.mergedPrefix(m, plain) : 0;
-		long base = sealedBytes - skip;
+		long skip = caches.index().mergedPrefix(m, plain);
+		return scanPlain(m, plain, skip, sealedBytes - skip, filter, sink);
+	}
+
+	/**
+	 * The lines of the month's closed file; nothing when it has none.
+	 *
+	 * @return the bytes of its lines: where the plain part's lines start
+	 */
+	long scanSealed(YearMonth m, RowFilter filter, AccountStore.RawSink sink) throws IOException
+	{
+		Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
+		String name = sealed.getFileName();
+		MonthFile f;
+		try
+		{
+			f = MonthFile.read(sealed);
+		}
+		catch (NoSuchFileException e)
+		{
+			return 0;
+		}
+		if (f.isNewer())
+		{
+			ctx.markNewer();
+			return bytesOf(m, f);
+		}
+		f.read(filter, (offset, length, d, text, items) ->
+			ctx.sealedLine(m, name, offset, d, text, items, filter, (e, line) -> deliver(e, line, sink)),
+			(offset, lines) -> damaged(m, name, offset, lines));
+		return bytesOf(m, f);
+	}
+
+	/** A damaged file doesn't know how long its lines were; the index does, and the plain part's offsets depend on it. */
+	private long bytesOf(YearMonth m, MonthFile f)
+	{
+		MonthIndex idx = caches.index().get(m);
+		return (f.isDamaged() || f.isNewer()) && idx != null ? idx.bytes : f.bytes();
+	}
+
+	private void damaged(YearMonth m, String name, long offset, long lines)
+	{
+		if (ctx.countOnce(StorageHealth.Event.MONTH_DAMAGED, name, offset))
+		{
+			log.warn("closed month {} of account {} is damaged: {}", m, ctx.accountHash,
+				offset < 0 ? "none of it can be read" : lines + " lines from offset " + offset + " can't be read");
+		}
+	}
+
+	/** The plain journal's lines past its first {@code skip} bytes; file offset + {@code base} = stream offset. */
+	private long scanPlain(YearMonth m, Filepath plain, long skip, long base, RowFilter filter, AccountStore.RawSink sink)
+		throws IOException
+	{
 		String name = plain.getFileName();
+		long from = filter.from();
 		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
 		{
 			// a scan from an offset starts there (sliced readers resume at an offset every few ms: reading the month from
@@ -129,92 +110,33 @@ final class MonthScanner
 			LineScanner.scan(Channels.newInputStream(ch), start, (off, len, text) ->
 			{
 				end[0] = off + len;
-				if (base + off >= from && (keep == null || keep.test(text)))
+				if (base + off < from || !filter.mayWant(text))
 				{
-					deliver(m, name, base + off, false, text, sink);
+					return;
+				}
+				JournalEntry e = ctx.decode(m, name, base + off, text);
+				LedgerRecord r = e == null ? null : e.getRecord();
+				if (filter.wants(r, base + off, e == null ? new int[0] : e.getItems()))
+				{
+					deliver(e, text, sink);
 				}
 			});
 			return base + end[0];
 		}
 	}
 
-	private void deliver(YearMonth m, String file, long off, boolean sealed, String text, AccountStore.RawSink sink)
-		throws IOException
+	private void deliver(JournalEntry e, String text, AccountStore.RawSink sink) throws IOException
 	{
-		JournalEntry e = ctx.decode(m, file, off, sealed, text);
-		if (e != null && e.getRecord() instanceof HeaderRecord && !ctx.options.canWrite(
-			((HeaderRecord) e.getRecord()).getVersion()))
+		if (e != null && e.getRecord() instanceof HeaderRecord && !ctx.options.canWrite(((HeaderRecord) e.getRecord()).getVersion()))
 		{
 			ctx.markNewer();
 		}
 		sink.accept(e, text);
 	}
 
-	/** The lines of a sealed month at the given stream offsets, through its block table (guard taken shared). */
-	void readSealedOffsets(YearMonth m, MonthIndex idx, long[] offsets, Filter filter, AccountStore.Sink sink)
-		throws IOException
-	{
-		if (offsets.length == 0)
-		{
-			return;
-		}
-		Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
-		List<String> lines;
-		try (AccountLock.Held ignored = ctx.lock.shared())
-		{
-			lines = BlockGzip.readLinesAt(sealed, idx.blocks, offsets);
-		}
-		for (int i = 0; i < lines.size(); i++)
-		{
-			if (lines.get(i) == null)
-			{
-				ctx.countOnce(StorageHealth.Event.GZIP_DAMAGED, sealed.getFileName(), offsets[i]);
-				continue;
-			}
-			JournalEntry e = ctx.decode(m, sealed.getFileName(), offsets[i], true, lines.get(i));
-			if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
-			{
-				sink.accept(e);
-			}
-		}
-	}
-
-	/** Plain lines of a sealed month (appended after sealing; guard taken shared). */
-	void scanPlainPart(YearMonth m, Filter filter, AccountStore.Sink sink) throws IOException
-	{
-		Filepath plain = ctx.dir.joinSegment(Months.plainName(m));
-		if (!plain.exists())
-		{
-			return;
-		}
-		List<JournalEntry> buffer = new ArrayList<>();
-		try (AccountLock.Held ignored = ctx.lock.shared())
-		{
-			SealedIndex index = caches.index();
-			long skip = index.mergedPrefix(m, plain);
-			long base = index.streamBase(m, plain);
-			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
-			{
-				ch.position(skip);
-				LineScanner.scan(Channels.newInputStream(ch), skip, (off, len, text) ->
-				{
-					JournalEntry e = ctx.decode(m, plain.getFileName(), base + off, false, text);
-					if (e != null && !(e.getRecord() instanceof HeaderRecord) && filter.test(e))
-					{
-						buffer.add(e);
-					}
-				});
-			}
-		}
-		for (JournalEntry e : buffer)
-		{
-			sink.accept(e);
-		}
-	}
-
 	/**
-	 * Stream offset past a month's last whole line, without decoding it: a sealed-only month's length is in its index
-	 * (scanning it would decode, and teach the resolver, the whole month). The caller holds the guard.
+	 * Stream offset past a month's last whole line, without decoding it: a closed month's length is in its index
+	 * (reading it would teach the resolver the whole month).
 	 */
 	long streamEnd(YearMonth m, Filepath plain) throws IOException
 	{
@@ -223,13 +145,11 @@ final class MonthScanner
 			return caches.index().streamBase(m, plain) + JournalFile.wholeLinesSize(plain);
 		}
 		Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
-		MonthIndex idx = caches.index().get(m);
-		if (sealed.exists() && SealedIndex.describes(idx, sealed))
+		if (!sealed.exists())
 		{
-			return idx.bytes;
+			return 0;
 		}
-		return scanMonthUnlocked(m, (e, l) ->
-		{
-		});
+		MonthIndex idx = caches.index().get(m);
+		return SealedIndex.describes(idx, sealed) ? idx.bytes : bytesOf(m, MonthFile.read(sealed));
 	}
 }

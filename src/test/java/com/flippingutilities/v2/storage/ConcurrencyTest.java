@@ -208,7 +208,7 @@ public class ConcurrencyTest
 
 	/**
 	 * The race behind the flaky test above, step by step: another instance appends to a month the holder sealed again
-	 * since that instance last read index.json. It used to measure the merged prefix against its stale index (its
+	 * since that instance last read the index. It used to measure the merged prefix against its stale index (its
 	 * line landed at a position another line already had, or past lines the holder never followed).
 	 */
 	@Test

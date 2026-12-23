@@ -115,7 +115,7 @@ public interface LedgerStore
 	/** The whole journal (full replay, migration, rematch of the whole account), in position order. */
 	void loadAll(String account, RecordSink sink) throws IOException;
 
-	/** Derived state last saved for the account ({@code lots.json} + {@code index.json}), empty if none/corrupt. */
+	/** Derived state last saved for the account ({@code lots.json.gz} + {@code totals.json.gz}), empty if none/corrupt. */
 	Optional<DerivedState> loadDerived(String account) throws IOException;
 
 	/** Replaces the account's derived state (atomic: write temp + rename). */

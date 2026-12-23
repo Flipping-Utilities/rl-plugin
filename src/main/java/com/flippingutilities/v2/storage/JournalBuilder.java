@@ -10,16 +10,18 @@ import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.channels.Channels;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
@@ -28,8 +30,8 @@ import net.runelite.client.util.Filepath;
 /**
  * Builds a whole account folder off to the side ({@code accounts/<hash>.building-<ms>/}) and swaps it in at the end,
  * for bulk writers: the v1 converter and backup restore. Records are bucketed by arrival month into staging files
- * (bounded memory: one month at a time is sorted), then each month is written as a sealed block-gzip file (months
- * before {@code sealBefore}) or a plain journal, with index.json and account.json. A crash leaves only the side
+ * (bounded memory: one month at a time is sorted), then each month is written as a closed month file (months
+ * before {@code sealBefore}, checked: {@link MonthBuild}) or a plain journal, with the index and account.json. A crash leaves only the side
  * folder, which is ignored and can be deleted; the live account is untouched until the final rename.
  */
 @Slf4j
@@ -43,7 +45,9 @@ public final class JournalBuilder implements AutoCloseable
 	private final boolean writeHeaders;
 	private final AccountLock buildLock;
 	private long seq;
-	private long invalid;
+	/** Lines that didn't decode, by position (a line is decoded more than once). */
+	private final Set<Long> unreadable = new HashSet<>();
+	private final ItemResolver resolver = new ItemResolver(4096, 1 << 16);
 	private boolean finished;
 	private boolean mirrorAtEnd = true;
 
@@ -124,7 +128,7 @@ public final class JournalBuilder implements AutoCloseable
 	}
 
 	/**
-	 * Writes the journals, index.json and account.json, then moves the folder to {@code accounts/<hash>}. The target
+	 * Writes the journals, the index and account.json, then moves the folder to {@code accounts/<hash>}. The target
 	 * must not hold journals (a fresh, empty store folder is replaced).
 	 *
 	 * @param sealBefore months before this one are written sealed
@@ -151,7 +155,7 @@ public final class JournalBuilder implements AutoCloseable
 			w.close();
 		}
 		Result res = new Result();
-		Map<YearMonth, MonthIndex> index = new TreeMap<>();
+		TreeMap<YearMonth, MonthIndex> index = new TreeMap<>();
 		for (YearMonth m : writers.keySet())
 		{
 			Filepath st = staging.joinSegment("staging-" + m + ".txt");
@@ -187,77 +191,32 @@ public final class JournalBuilder implements AutoCloseable
 			res.months++;
 			res.uncompressedBytes += bytes.length;
 			res.endPosition = JournalLines.position(m, bytes.length);
-			MonthIndex idx = new MonthIndex(m);
-			long[] lines = {0};
-			LineScanner.scan(new ByteArrayInputStream(bytes), 0, (off, len, text) ->
-			{
-				lines[0]++;
-				LedgerRecord rec = null;
-				int[] items = new int[0];
-				try
-				{
-					JournalLines.Decoded d = JournalLines.decode(text, Months.startMs(m));
-					rec = d.record; // a header counts nowhere (not as an unreadable line either)
-					items = d.items;
-				}
-				catch (RecordFormatException | IllegalArgumentException e)
-				{
-					invalid++;
-				}
-				idx.add(items, off, rec);
-			});
-			res.lines += lines[0];
 			if (m.isBefore(sealBefore))
 			{
-				Filepath out = staging.joinSegment(Months.sealedName(m));
-				BlockGzip.Writer w;
-				try (FileChannel ch = out.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-					StandardOpenOption.TRUNCATE_EXISTING))
-				{
-					w = new BlockGzip.Writer(Channels.newOutputStream(ch));
-					w.raw(bytes, 0, bytes.length);
-					w.finish();
-					ch.force(true);
-				}
-				idx.file = out.getFileName();
-				idx.lines = w.lines();
-				idx.bytes = w.uncompressedBytes();
-				idx.gzBytes = w.compressedBytes();
-				idx.crc = w.crc();
-				idx.blocks = new ArrayList<>(w.blocks());
-				index.put(m, idx);
+				MonthBuild built = MonthBuild.of(m, null, 0, bytes, 0, (offset, line) -> decode(m, offset, line));
+				writeNew(staging.joinSegment(Months.sealedName(m)), built.file);
+				index.put(m, built.index);
+				res.lines += built.index.lines;
 				res.sealedMonths++;
-				res.sealedBytes += w.compressedBytes();
+				res.sealedBytes += built.file.length;
 			}
 			else
 			{
-				Filepath out = staging.joinSegment(Months.plainName(m));
-				try (FileChannel ch = out.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-					StandardOpenOption.TRUNCATE_EXISTING))
+				LineScanner.scan(new ByteArrayInputStream(bytes), 0, (off, len, text) ->
 				{
-					AtomicFiles.writeFully(ch, java.nio.ByteBuffer.wrap(bytes));
-					ch.force(true);
-				}
+					res.lines++;
+					decode(m, off, text);
+				});
+				writeNew(staging.joinSegment(Months.plainName(m)), bytes);
 				res.plainBytes += bytes.length;
 			}
 			st.delete();
 		}
-		res.invalidLines = invalid;
-		com.google.gson.JsonObject io = new com.google.gson.JsonObject();
-		io.addProperty("v", options.getSchema());
-		io.addProperty("ac", accountHash);
-		com.google.gson.JsonObject months = new com.google.gson.JsonObject();
-		YearMonth lastSealed = null;
-		for (MonthIndex idx : index.values())
+		res.invalidLines = unreadable.size();
+		AtomicFiles.write(staging, AccountStore.INDEX_FILE, SealedIndex.encode(options.getSchema(), accountHash, index.values()));
+		if (!index.isEmpty())
 		{
-			months.add(idx.month().toString(), idx.toJson());
-			lastSealed = idx.month();
-		}
-		io.add("months", months);
-		AtomicFiles.writeString(staging, AccountStore.INDEX_FILE, io.toString());
-		if (lastSealed != null)
-		{
-			state.setSealedThrough(lastSealed.toString());
+			state.setSealedThrough(index.lastKey().toString());
 		}
 		if (mirrorAtEnd && state.v1() != null)
 		{
@@ -277,6 +236,32 @@ public final class JournalBuilder implements AutoCloseable
 		swapIn();
 		finished = true;
 		return res;
+	}
+
+	/** Decodes a line for the index, counting the ones that don't (they are written all the same). */
+	private JournalLines.Decoded decode(YearMonth m, long offset, String line)
+	{
+		try
+		{
+			JournalLines.Decoded d = JournalLines.decode(line, Months.startMs(m));
+			int[] items = StoreContext.fallbackItems(resolver, d.record, d.items);
+			return items == d.items ? d : new JournalLines.Decoded(d.record, d.arrivedAt, items, d.remote, true);
+		}
+		catch (RecordFormatException | IllegalArgumentException e)
+		{
+			unreadable.add(JournalLines.position(m, offset));
+			return null;
+		}
+	}
+
+	private static void writeNew(Filepath f, byte[] data) throws IOException
+	{
+		try (FileChannel ch = f.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+			StandardOpenOption.TRUNCATE_EXISTING))
+		{
+			AtomicFiles.writeFully(ch, ByteBuffer.wrap(data));
+			ch.force(true);
+		}
 	}
 
 	private void swapIn() throws IOException
@@ -307,7 +292,7 @@ public final class JournalBuilder implements AutoCloseable
 	/** Lines that didn't decode while indexing (always 0 for the converter). */
 	public long invalidLines()
 	{
-		return invalid;
+		return unreadable.size();
 	}
 
 	@Override

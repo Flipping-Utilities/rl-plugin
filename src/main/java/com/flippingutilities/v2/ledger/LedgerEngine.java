@@ -50,7 +50,7 @@ import lombok.extern.slf4j.Slf4j;
  * <h3>Memory: hot ledger + component ledgers</h3>
  * <ul>
  *   <li>The <b>hot ledger</b> holds only what continuing in order needs: open lots and open shorts (seeded from
- *   {@code lots.json}), book watermarks, running trades, every choice, and the hot window's transactions as records.
+ *   {@code lots.json.gz}), book watermarks, running trades, every choice, and the hot window's transactions as records.
  *   In-order facts (the normal live case) take its fast path and are journaled with their transactions.</li>
  *   <li>Anything that needs a recalculation (late data, a decision, a policy, a trade's flags, a movement edit) runs
  *   on a <b>component ledger</b>: a fresh {@link Ledger} replaying the full history of the affected items (closed under

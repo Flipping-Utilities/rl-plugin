@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage;
 
+import java.io.IOException;
 import java.time.YearMonth;
 import java.util.HashMap;
 import java.util.Map;
@@ -78,10 +79,18 @@ final class JournalCaches
 
 	// ------------------------------------------------------------------ events
 
-	/** The store opened: reads index.json. */
+	/** The store opened: reads the index, and lists the folder so that a month in an unknown format shows at once. */
 	void opened()
 	{
 		index.load();
+		try
+		{
+			listing.get();
+		}
+		catch (IOException e)
+		{
+			listing.invalidate(); // listed again by the first read, which reports it
+		}
 	}
 
 	/** A journal file was created or removed (an append's new month, a seal, a cut prefix, a lease change, close). */
@@ -104,7 +113,7 @@ final class JournalCaches
 	}
 
 	/**
-	 * A store that doesn't hold the writer lease reads index.json again when the writer changed it (a seal): stream
+	 * A store that doesn't hold the writer lease reads the index file again when the writer changed it (a seal): stream
 	 * offsets of a month's plain journal start where the writer's latest seal ended, and a stale index put them where
 	 * an older one did (a follower read mid-line, an appender returned wrong positions or read a deleted plain file:
 	 * the flaky {@code ConcurrencyTest}). Call it under the guard, so no seal runs between the check and the read.
@@ -125,7 +134,7 @@ final class JournalCaches
 	}
 
 	/**
-	 * The lease was just taken: if another client wrote index.json since this store read it, it is read again and
+	 * The lease was just taken: if another client wrote the index file since this store read it, it is read again and
 	 * the follow positions and plain item indexes go with the old one (the caller re-lists the folder).
 	 */
 	void leaseTaken()
@@ -138,7 +147,7 @@ final class JournalCaches
 		}
 	}
 
-	/** A bulk writer replaced the folder's files under the lease: index.json is read again, following restarts. */
+	/** A bulk writer replaced the folder's files under the lease: the index file is read again, following restarts. */
 	void reloaded()
 	{
 		index.load();

@@ -31,7 +31,7 @@ import net.runelite.client.util.Filepath;
  * transaction recognized in a month in that month or later (arrival is never before {@code closedAt}).
  * <p>
  * Only for an account that nothing reads yet (between the conversion and the engine taking it in): positions change.
- * The v1 mirror point is set to the new end, derived state ({@code lots.json}, index totals) is dropped and rebuilt
+ * The v1 mirror point is set to the new end, derived state ({@code lots.json.gz}, {@code totals.json.gz}) is dropped and rebuilt
  * by the engine. The old folder is moved aside and deleted once the new one is in place.
  */
 @Slf4j

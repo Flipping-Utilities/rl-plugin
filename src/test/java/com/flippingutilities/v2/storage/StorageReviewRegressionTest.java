@@ -71,8 +71,8 @@ public class StorageReviewRegressionTest
 			assertTrue(s.seal(JAN));
 			s.appendBatch(Collections.singletonList(new AccountStore.Append(trade("late", 100, true, 1, 100, T0 + DAY),
 				T0 + DAY, null)));
-			Path gz = path(s.directory().joinSegment(Months.sealedName(JAN)));
-			try (RandomAccessFile held = new RandomAccessFile(gz.toFile(), "r"))
+			Path month = path(s.directory().joinSegment(Months.sealedName(JAN)));
+			try (RandomAccessFile held = new RandomAccessFile(month.toFile(), "r"))
 			{
 				try
 				{
