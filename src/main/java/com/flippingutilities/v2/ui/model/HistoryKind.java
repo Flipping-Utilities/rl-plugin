@@ -16,7 +16,9 @@ public enum HistoryKind
 	KEPT("kept", "Kept"),
 	USED("used", "Used up"),
 	GONE("gone", "Marked as gone"),
-	ALCH("alch", "Alchs");
+	ALCH("alch", "Alchs"),
+	/** A trade the user deleted: listed, counted nowhere, and it can be brought back. */
+	DELETED("deleted", "Deleted trades");
 
 	public final String tag;
 	public final String plural;

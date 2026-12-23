@@ -8,8 +8,12 @@ import static org.junit.Assert.assertTrue;
 
 import com.flippingutilities.v2.ui.components.KeyedList;
 import com.flippingutilities.v2.ui.model.AccountScope;
+import com.flippingutilities.v2.ui.model.HistoryEntry;
+import com.flippingutilities.v2.ui.model.HistoryKind;
 import com.flippingutilities.v2.ui.model.HoldingRow;
+import com.flippingutilities.v2.ui.model.ItemQuery;
 import com.flippingutilities.v2.ui.model.MoveTarget;
+import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.SearchHit;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
 import java.time.Clock;
@@ -75,6 +79,46 @@ public class SidebarPanelTest
 			assertEquals(SidebarPanel.TRADE, panel.currentCard());
 			assertEquals(0, panel.depth());
 		});
+	}
+
+	/** "Delete this trade…": the user picks which one, sees what changes, and finds it in the history to bring it back. */
+	@Test
+	public void aTradeIsDeletedAndBroughtBackFromTheItemPage() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openItem(11802, "Armadyl godsword");
+			ItemScreen item = panel.screen(SidebarPanel.ITEM);
+			HistoryEntry flip = row("ags-1");
+			assertEquals(Arrays.asList("Change pairing…", "Delete this trade…"), texts(item.rowMenu(flip)));
+			item.rowMenu(flip).get(1).doClick();
+			assertEquals(SidebarPanel.TAKE_BACK, panel.currentCard());
+			TakeBackScreen s = panel.screen(SidebarPanel.TAKE_BACK);
+			assertFalse("nothing is picked for the user", s.canApply());
+			s.choose("sale");
+			assertTrue(s.canApply());
+			s.apply();
+			assertEquals("back on the item", SidebarPanel.ITEM, panel.currentCard());
+			HistoryEntry deleted = row("x:ags-1");
+			assertEquals(HistoryKind.DELETED, deleted.getKind());
+			assertEquals(Arrays.asList("Bring it back"), texts(item.rowMenu(deleted)));
+			item.rowMenu(deleted).get(0).doClick();
+			assertEquals(HistoryKind.FLIP, row("ags-1").getKind());
+			HistoryEntry kept = flip.toBuilder().swappable(false).editable(false).locked("Kept as 1.x had it").build();
+			assertEquals(Arrays.asList("Kept as 1.x had it"), texts(item.rowMenu(kept)));
+			assertFalse(item.rowMenu(kept).get(0).isEnabled());
+		});
+	}
+
+	private HistoryEntry row(String key)
+	{
+		return data.item(AccountScope.ALL, 11802, new ItemQuery(Period.of(Period.Kind.ALL), null, 1), now).getHistory().stream()
+			.filter(e -> e.getKey().equals(key)).findFirst().orElseThrow(() -> new AssertionError(key));
+	}
+
+	private static List<String> texts(List<javax.swing.JMenuItem> items)
+	{
+		return items.stream().map(javax.swing.JMenuItem::getText).collect(java.util.stream.Collectors.toList());
 	}
 
 	@Test

@@ -111,6 +111,27 @@ public final class Stars
 		return out;
 	}
 
+	/** The GE search code of an item on the first of these accounts that starred it, or null. */
+	public String codeOf(Collection<String> accounts, int itemId)
+	{
+		StarStore s = store;
+		for (String a : accounts)
+		{
+			Map<Integer, Star> own = s == null ? null : s.of(a);
+			if (own != null && own.containsKey(itemId))
+			{
+				return own.get(itemId).getCode();
+			}
+		}
+		return null;
+	}
+
+	/** Gives a starred item another code on these accounts, written before it returns; the undo puts each one's back. */
+	public Runnable setCode(Collection<String> accounts, int itemId, String name, String code)
+	{
+		return set(accounts, itemId, before -> before == null ? null : new Star(before.getName() == null ? name : before.getName(), code));
+	}
+
 	/** The account's items starred under this GE search code. */
 	public Set<Integer> withCode(String account, String code)
 	{
@@ -137,6 +158,11 @@ public final class Stars
 	 */
 	public Runnable set(Collection<String> accounts, int itemId, String name, boolean on)
 	{
+		return set(accounts, itemId, before -> !on ? null : before != null ? before : new Star(name, StarStore.DEFAULT_CODE));
+	}
+
+	private Runnable set(Collection<String> accounts, int itemId, java.util.function.UnaryOperator<Star> change)
+	{
 		StarStore s = store;
 		V2Runtime r = of;
 		if (s == null || r == null)
@@ -150,7 +176,7 @@ public final class Stars
 			before.put(a, own == null ? null : own.get(itemId));
 		}
 		Map<String, String> v1Files = r.v1FilesByAccount();
-		write(s, accounts, itemId, r, v1Files, a -> !on ? null : before.get(a) != null ? before.get(a) : new Star(name, StarStore.DEFAULT_CODE));
+		write(s, accounts, itemId, r, v1Files, a -> change.apply(before.get(a)));
 		return () -> write(s, accounts, itemId, r, v1Files, before::get);
 	}
 

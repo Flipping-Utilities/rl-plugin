@@ -839,7 +839,7 @@ public class ItemScreen extends Screen
 			line.add(Seg.of(compactDetail(e.getDetail()) + account, Theme.LIGHT));
 			r.set(null, Theme.kind(e.getKind()), line, amount, Collections.emptyList());
 			r.setRowBackground(Theme.BG);
-			r.setToolTipText((e.getKind() == HistoryKind.REVERSE ? "Reverse flip: " : "Flip: ") + e.getQtyText() + ", " + e.getDetail());
+			r.setToolTipText((e.getKind() == HistoryKind.REVERSE ? "Reverse flip: " : "Flip: ") + e.getQtyText() + ", " + e.getDetail() + ". Click for more");
 		}
 		else
 		{
@@ -848,23 +848,48 @@ public class ItemScreen extends Screen
 			r.setRowBackground(Theme.CARD);
 			r.setToolTipText(null);
 		}
-		if (e.isSwappable() && ctl.sources().getActions().supports(SidebarActions.Kind.SWAP))
+		List<JMenuItem> menu = rowMenu(e);
+		r.onClick(menu.isEmpty() ? null : () ->
 		{
-			r.setToolTipText("Click for more: change pairing (regular / reverse flip)");
-			r.onClick(() ->
-			{
-				JPopupMenu menu = new JPopupMenu();
-				JMenuItem swap = new JMenuItem("Change pairing…");
-				swap.setFont(Theme.small());
-				swap.addActionListener(a -> nav.openSwap(itemId, itemName, e.getKey()));
-				menu.add(swap);
-				menu.show(r, 20, r.getHeight());
-			});
-		}
-		else
+			JPopupMenu m = new JPopupMenu();
+			rowMenu(e).forEach(m::add);
+			m.show(r, 20, r.getHeight());
+		});
+		if (!menu.isEmpty() && r.getToolTipText() == null)
 		{
-			r.onClick(null);
+			r.setToolTipText("Click for more");
 		}
+	}
+
+	/** What can be done with a history row. */
+	List<JMenuItem> rowMenu(HistoryEntry e)
+	{
+		SidebarActions actions = ctl.sources().getActions();
+		List<JMenuItem> out = new ArrayList<>();
+		if (e.isSwappable() && actions.supports(SidebarActions.Kind.SWAP))
+		{
+			out.add(item("Change pairing…", () -> nav.openSwap(itemId, itemName, e.getKey())));
+		}
+		if (!actions.supports(SidebarActions.Kind.EDIT_TRADES))
+		{
+			return out;
+		}
+		if (e.getKind() == HistoryKind.DELETED)
+		{
+			out.add(item("Bring it back", () -> ctl.act(() -> actions.bringBack(itemId, e.getKey()))));
+		}
+		else if (e.isEditable())
+		{
+			out.add(item(e.getKind() == HistoryKind.RECIPE ? "Undo the recipe or delete a trade…" : "Delete this trade…",
+				() -> nav.openTakeBack(itemId, itemName, e.getKey())));
+		}
+		else if (e.getLocked() != null)
+		{
+			JMenuItem locked = item(e.getLocked(), () -> { });
+			locked.setEnabled(false);
+			out.add(locked);
+		}
+		return out;
 	}
 
 	/** "14.42M -> 15.20M ea · 2d held" -> "14.42M -> 15.20M · 2d" (the compact row's words). */
@@ -927,6 +952,10 @@ public class ItemScreen extends Screen
 		{
 			menu.add(item("Star / unstar", () -> ctl.act(() -> ctl.sources().getActions().setStarred(ctl.scope(), itemId, itemName,
 				!ctl.sources().getActions().starred(ctl.scope(), itemId)))));
+		}
+		if (ctl.sources().getActions().supports(SidebarActions.Kind.STAR) && ctl.sources().getActions().searchCode(ctl.scope(), itemId) != null)
+		{
+			menu.add(item("GE search code…", () -> SearchCode.ask(this, ctl, itemId, itemName)));
 		}
 		menu.add(item("Open OSRS Wiki prices", () -> LinkBrowser.browse(UIUtilities.buildWikiLink(itemId))));
 		menu.add(item("Open on prices.osrs.cloud", () -> LinkBrowser.browse(UIUtilities.buildOurWebsiteLink(itemId))));

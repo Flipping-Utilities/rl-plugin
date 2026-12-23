@@ -293,6 +293,18 @@ final class SidebarV2
 		}
 
 		@Override
+		public String searchCode(java.util.Set<String> accounts, int itemId)
+		{
+			return stars.codeOf(accounts, itemId);
+		}
+
+		@Override
+		public Runnable setSearchCode(java.util.Set<String> accounts, int itemId, String name, String code)
+		{
+			return stars.setCode(accounts, itemId, name, code);
+		}
+
+		@Override
 		public long starsVersion()
 		{
 			return stars.version();

@@ -21,6 +21,12 @@ public interface Nav
 
 	void openSwap(int itemId, String itemName, String historyKey);
 
+	/** "Delete this trade…" of a history row. */
+	default void openTakeBack(int itemId, String itemName, String historyKey)
+	{
+		say("Not available");
+	}
+
 	void openAbout();
 
 	void back();

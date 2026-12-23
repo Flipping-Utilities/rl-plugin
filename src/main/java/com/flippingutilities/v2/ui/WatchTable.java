@@ -244,7 +244,13 @@ final class WatchTable extends Stack
 		private final JPanel heldRow = Ui.kv(label("You hold"), held);
 		private final JPanel breakEvenRow = Ui.kv(label("Break-even sell"), breakEven);
 		private final JPanel ifSoldRow = Ui.kv(label("If sold at wiki now"), ifSold);
+		private final FlatButton code = FlatButton.ghost("GE search code…", this::code);
 		private WatchRow row;
+
+		private void code()
+		{
+			SearchCode.ask(code, ctl, row.getItemId(), row.getItemName());
+		}
 
 		Row()
 		{
@@ -262,6 +268,7 @@ final class WatchTable extends Stack
 			detail.add(Ui.kv(limitLabel, limit));
 			detail.add(Ui.spacer(4));
 			detail.add(FlatButton.outline("Open item page", () -> nav.openItem(row.getItemId(), row.getItemName())));
+			detail.add(code);
 			detail.setVisible(false);
 			head.onPress(() ->
 			{
@@ -291,6 +298,7 @@ final class WatchTable extends Stack
 		private void bind(WatchRow w)
 		{
 			row = w;
+			code.setVisible(w.isStarred() && ctl.sources().getActions().supports(SidebarActions.Kind.STAR));
 			Long age = w.getPricesAt() == null ? null : Long.valueOf(Math.max(0, now - w.getPricesAt()));
 			boolean stale = old(w, now);
 			Long left = left(w);

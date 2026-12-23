@@ -25,4 +25,8 @@ public class HistoryEntry
 	String accountName;
 	/** True when "Change pairing…" (regular/reverse swap) applies to this sale. */
 	boolean swappable;
+	/** One of its trades can be deleted, or its recipe undone ({@link SidebarActions#tradesOf}). */
+	boolean editable;
+	/** Why not, when that isn't plain from the row; null otherwise. */
+	String locked;
 }

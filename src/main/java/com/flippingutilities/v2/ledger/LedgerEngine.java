@@ -893,6 +893,15 @@ public final class LedgerEngine implements AutoCloseable
 	/** {@link #salesMissingBuys}: some, all or part of them from before the hot window, where only their items are known. */
 	public static final int SOME = -1;
 
+	/** Until when the account's sales are kept as 1.x had them, never matched and never asked about; null: it was recalculated. */
+	public CompletableFuture<Long> frozenBefore(String account)
+	{
+		return run(() -> {
+			AccountRecord a = state.hot.accounts().get(account);
+			return a == null ? null : a.getFrozenBefore();
+		});
+	}
+
 	/**
 	 * How many of the account's sales since {@code fromMs} sold units without a known buy: they have no transaction for those,
 	 * so no profit counts them. {@link #SOME} when there are any from before the hot window, where only the month is known: in

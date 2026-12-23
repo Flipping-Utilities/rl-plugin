@@ -2,6 +2,8 @@ package com.flippingutilities.v2.ui.model;
 
 import com.flippingutilities.v2.model.WriteoffMode;
 import java.time.LocalDate;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Edits the sidebar can make. Each one is a decision (W2 writes a decision record), returns a toast message and an
@@ -20,7 +22,9 @@ public interface SidebarActions
 		MOVE,
 		MARK_GONE,
 		RESOLVE,
-		SWAP
+		SWAP,
+		/** Delete a trade, bring it back, undo a recipe. */
+		EDIT_TRADES
 	}
 
 	boolean supports(Kind kind);
@@ -34,6 +38,42 @@ public interface SidebarActions
 
 	/** Whether the item is starred on an account of the scope. */
 	boolean starred(AccountScope scope, int itemId);
+
+	/** What typing in the GE search lists the starred item (its first account's), or null when it isn't starred. */
+	default String searchCode(AccountScope scope, int itemId)
+	{
+		return null;
+	}
+
+	/** Changes that code on every account of the scope that starred the item. */
+	default ActionResult setSearchCode(AccountScope scope, int itemId, String itemName, String code)
+	{
+		return ActionResult.failed("Not available yet");
+	}
+
+	/** What a history row is made of that can be taken back; empty when nothing can (any more). */
+	default List<TradeChoice> tradesOf(AccountScope scope, int itemId, String historyKey)
+	{
+		return Collections.emptyList();
+	}
+
+	/** What {@link #takeBack} changes, or null when it can't be done any more. */
+	default ChangePreview previewTakeBack(int itemId, String choiceKey)
+	{
+		return null;
+	}
+
+	/** Deletes the trade (it counts nowhere, and stays in the item's history as deleted), or undoes the recipe. */
+	default ActionResult takeBack(int itemId, String choiceKey)
+	{
+		return ActionResult.failed("Not available yet");
+	}
+
+	/** @param historyKey a {@link HistoryKind#DELETED} row */
+	default ActionResult bringBack(int itemId, String historyKey)
+	{
+		return ActionResult.failed("Not available yet");
+	}
 
 	ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty);
 
