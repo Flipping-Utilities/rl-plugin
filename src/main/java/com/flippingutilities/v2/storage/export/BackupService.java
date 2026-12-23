@@ -390,6 +390,7 @@ public final class BackupService
 				String hash = b.getKey();
 				Section sec = sections.get(hash);
 				AccountState state = AccountState.parse(sec.state.toString().getBytes(StandardCharsets.UTF_8));
+				state.keepClaim(profile.accountsDir().joinSegment(hash).exists() ? profile.account(hash).state() : null);
 				relinkV1(state, currentLink(profile, hash));
 				com.flippingutilities.v2.storage.JournalLedgerStore.forgetPull(state); // these are older lines
 				String[] aside = {null};

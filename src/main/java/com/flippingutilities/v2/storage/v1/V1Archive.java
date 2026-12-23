@@ -493,6 +493,87 @@ public final class V1Archive
 		log.info("a file a 1.x client started since is kept as {}", kept.getFileName());
 	}
 
+	/**
+	 * Another file becomes the account's 1.x original: its compressed copy stands in, so the account's own file counts as started
+	 * since ({@code V2Runtime.claim}). The file itself stays where it is.
+	 */
+	public static void standFor(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		if (hasCopies(gameRoot, hash))
+		{
+			throw new IOException("account " + hash + " has a copy of its own 1.x file");
+		}
+		Filepath copy = RollingBackups.compress(file, dir(gameRoot), hash + GZ, options.isFsync());
+		if (!same(file, copy))
+		{
+			copy.deleteIfExists();
+			throw new IOException(file.getFileName() + " changed while it was copied");
+		}
+	}
+
+	/** The 1.x file the copy that stands in was made of, or null: gone, or changed since. */
+	public static Filepath copiedFrom(Filepath gameRoot, String hash) throws IOException
+	{
+		if (!standsIn(gameRoot, hash))
+		{
+			return null;
+		}
+		List<Filepath> files = new ArrayList<>();
+		try (Stream<Filepath> s = Dirs.listing(gameRoot))
+		{
+			s.filter(f -> f.getFileName().endsWith(".json")).forEach(files::add);
+		}
+		for (Filepath f : files)
+		{
+			if (isCopied(gameRoot, hash, f))
+			{
+				return f;
+			}
+		}
+		return null;
+	}
+
+	/** The copy that stands in is this very file's. */
+	public static boolean isCopied(Filepath gameRoot, String hash, Filepath file)
+	{
+		return standsIn(gameRoot, hash) && file.exists() && same(file, copy(gameRoot, hash));
+	}
+
+	/** The account's 1.x file is written again, as a file that isn't the account's any more: no copy stays. Never over another file. */
+	public static void writeOut(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		Filepath tmp = dir(gameRoot).joinSegment(hash + ".back" + AtomicFiles.TMP_SUFFIX);
+		try
+		{
+			unpack(copy(gameRoot, hash), tmp, options.isFsync());
+			if (!same(tmp, copy(gameRoot, hash)))
+			{
+				throw new IOException("the 1.x file written from its compressed copy isn't the same");
+			}
+			Dirs.move(tmp, file);
+		}
+		finally
+		{
+			tmp.deleteIfExists();
+		}
+		copy(gameRoot, hash).delete();
+	}
+
+	/** Undoes {@link #standFor}. The copy goes only while the file is there and the same, else it stays and stands in for nothing. */
+	public static void standNoMore(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		if (!standsIn(gameRoot, hash))
+		{
+			return;
+		}
+		if (file != null && isCopied(gameRoot, hash, file))
+		{
+			copy(gameRoot, hash).delete();
+			return;
+		}
+		retire(gameRoot, hash, options);
+	}
+
 	/** The file is back: the copy stays, but no longer stands in for it. */
 	static void retire(Filepath gameRoot, String hash, StoreOptions options) throws IOException
 	{

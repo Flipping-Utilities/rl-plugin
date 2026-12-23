@@ -8,9 +8,7 @@ import com.flippingutilities.v2.storage.DirFaults;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,41 +41,10 @@ public class FolderCrashTest extends MultiClientFixture
 		return root.resolve("accounts");
 	}
 
-	/** Copies the profile as it is now (lock files apart: a dead client holds none). */
 	private void copy(String when)
 	{
-		try
-		{
-			Path to = Files.createTempDirectory("r8-crash-");
-			try (Stream<Path> s = Files.walk(root))
-			{
-				for (Path p : (Iterable<Path>) s::iterator)
-				{
-					Path t = to.resolve(root.relativize(p).toString());
-					if (Files.isDirectory(p))
-					{
-						Files.createDirectories(t);
-					}
-					else if (!p.getFileName().toString().contains("lock"))
-					{
-						try
-						{
-							Files.copy(p, t, StandardCopyOption.COPY_ATTRIBUTES);
-						}
-						catch (NoSuchFileException e)
-						{
-							// a temporary file that went meanwhile
-						}
-					}
-				}
-			}
-			copies.add(to);
-			at.add(when);
-		}
-		catch (IOException e)
-		{
-			throw new AssertionError(e);
-		}
+		copies.add(copyProfile());
+		at.add(when);
 	}
 
 	private static String plain(String n)
