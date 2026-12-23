@@ -10,6 +10,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -179,6 +180,83 @@ final class PreparedGroups
 		return out;
 	}
 
+	/** One month of one account to read for a component (every month at once when the store doesn't list them). */
+	static final class ReadStep
+	{
+		private final String account;
+		private final int order;
+		private final YearMonth month;
+
+		private ReadStep(String account, int order, YearMonth month)
+		{
+			this.account = account;
+			this.order = order;
+			this.month = month;
+		}
+	}
+
+	/**
+	 * Ledger thread: how to read a group's component in steps ({@link #read}, then {@link #gathered}) that give the lines
+	 * {@link ComponentBuilder#gather} reads at once. Null for a wide group.
+	 */
+	List<ReadStep> readSteps(LedgerEngine.Group g) throws IOException
+	{
+		if (!setUp(g))
+		{
+			return null;
+		}
+		List<ReadStep> out = new ArrayList<>();
+		int order = 0;
+		for (String a : new TreeSet<>(g.accts))
+		{
+			List<YearMonth> months = state.store.months(a);
+			if (months == null)
+			{
+				out.add(new ReadStep(a, order, null));
+			}
+			else
+			{
+				for (YearMonth m : months)
+				{
+					out.add(new ReadStep(a, order, m));
+				}
+			}
+			order++;
+		}
+		return out;
+	}
+
+	/** Ledger thread: reads one step; false when the component changed since {@link #readSteps}. */
+	boolean read(LedgerEngine.Group g, ReadStep s, List<JournalLine> into) throws IOException
+	{
+		if (stale(g))
+		{
+			return false;
+		}
+		LedgerStore.RecordSink sink = line -> into.add(new JournalLine(s.account, s.order, line));
+		if (s.month == null)
+		{
+			state.store.loadItems(s.account, g.comp, sink);
+		}
+		else
+		{
+			state.store.loadItemsMonth(s.account, s.month, g.comp, sink);
+		}
+		return true;
+	}
+
+	/** Ledger thread: the component from the lines of every step; null when it changed since {@link #readSteps}. */
+	Gathered gathered(LedgerEngine.Group g, List<JournalLine> lines) throws IOException
+	{
+		return stale(g) ? null : builder.gather(g.accts, g.comp, lines);
+	}
+
+	/** Its items changed, or its account was linked to another one, since it was set up. */
+	private boolean stale(LedgerEngine.Group g)
+	{
+		return !publisher.unchangedSince(g.seqAt, g.comp) || !accountsOf(g).equals(g.accts);
+	}
+
 	/** Ledger thread: a group's accounts, component and arrival, found as {@link EngineCommands#doCommands} does. False when wide. */
 	private boolean setUp(LedgerEngine.Group g)
 	{
@@ -292,7 +370,7 @@ final class PreparedGroups
 				continue;
 			}
 			// stale: its items changed, or an earlier group (a transfer) linked its account to another one
-			if (g.c == null || g.wide || !publisher.unchangedSince(g.seqAt, g.comp) || !accountsOf(g).equals(g.accts))
+			if (g.c == null || g.wide || stale(g))
 			{
 				g.release();
 				stale.add(g);
