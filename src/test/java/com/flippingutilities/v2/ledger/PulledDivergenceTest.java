@@ -81,4 +81,27 @@ public class PulledDivergenceTest
 		assertEquals("both flips journaled by the writer", 2, transactions(out));
 		assertEquals(Collections.emptySet(), e.waitingForWriter());
 	}
+
+	/** Whoever hears of a settle's end can fail: the sync that waits for it, and the account's offers, go on. */
+	@Test
+	public void anErrorAfterASettleDoesntLeaveItOpen()
+	{
+		LedgerEngine e = follower(new InMemoryLedgerStore());
+		e.onSettled(() ->
+		{
+			throw new AssertionError("settled boom");
+		});
+		e.addListener(s ->
+		{
+			throw new AssertionError("snapshot boom");
+		});
+		int[] told = {0};
+		e.onSettled(() -> told[0]++);
+		e.appendRemote(A, pulledFlip("p")).join();
+		e.settleRemote().join();
+		org.junit.Assert.assertFalse(e.isSettling(A));
+		assertEquals(1, told[0]);
+		e.append(A, trade("lb", WHIP, true, 5, 5_000_000, T + 3 * H)).join();
+		assertEquals(5, e.snapshot().position(A, WHIP).getHeldQty());
+	}
 }

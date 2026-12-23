@@ -74,6 +74,7 @@ public final class OfferText
 		if (s.getProfitIfFilled() == null)
 		{
 			return MISSING_BUY.equals(s.getProfitUnknownReason()) ? "Profit unknown: the plugin didn't see the buy"
+				: SnapshotBuilder.ON_ITS_WAY.equals(s.getProfitUnknownReason()) ? "Its buy isn't recorded yet"
 				: SnapshotBuilder.COST_UNKNOWN.equals(s.getProfitUnknownReason()) ? "Profit unknown: a buy has no price" : null;
 		}
 		String amount = UiFormat.signedGp(s.getProfitIfFilled());

@@ -74,7 +74,8 @@ final class PreAccountStore
 	private final Filepath root;
 	private final String clientId;
 	private final StoreOptions options;
-	private final Map<String, Waiting> mine = new HashMap<>();
+	/** Concurrent for {@link #has}, which any thread asks. */
+	private final Map<String, Waiting> mine = new java.util.concurrent.ConcurrentHashMap<>();
 	private int claims;
 
 	PreAccountStore(Filepath accountsDir, String clientId, StoreOptions options)
@@ -128,6 +129,7 @@ final class PreAccountStore
 		return new LinkedHashSet<>(mine.keySet());
 	}
 
+	/** Any thread. */
 	boolean has(String hash)
 	{
 		return mine.containsKey(hash);

@@ -345,4 +345,25 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		java.nio.file.Files.write(inbox, "{\"r\":[{\"k\":\"t\",\"id\":\"ha".getBytes(java.nio.charset.StandardCharsets.UTF_8),
 			java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
 	}
+
+	/** The review's detectors and the page that shows go on reading while the account's folder is set aside. */
+	@Test
+	public void readingTheAccountMeanwhileDoesntStopARebuild() throws Exception
+	{
+		String name = seed(302, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		String before = view(w.rt);
+		java.util.concurrent.CompletableFuture<Void> gate = new java.util.concurrent.CompletableFuture<>();
+		w.rt.holdMigrationForTest(gate);
+		java.util.concurrent.CompletableFuture<Boolean> rebuilt = w.rt.rebuild(A, MigrationMode.RECALC, null, null);
+		w.rt.read(() -> null).join(); // set aside; the conversion comes next
+		assertTrue(w.rt.engine().itemHistory(A, 1333).join().getTransactions().isEmpty());
+		assertTrue(w.rt.engine().itemHistories(A, java.util.Arrays.asList(1333, 4151)).get(1333).getFacts().isEmpty());
+		w.rt.engine().totals(0, Long.MAX_VALUE, java.util.Collections.singleton(A)).join();
+		assertFalse("not there again", java.nio.file.Files.exists(root.resolve("accounts").resolve(A)));
+		gate.complete(null);
+		assertTrue(rebuilt.join());
+		assertEquals(before, view(w.rt));
+	}
 }

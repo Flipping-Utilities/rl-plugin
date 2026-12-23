@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
@@ -336,7 +337,7 @@ public class SidebarController
 			{
 				return action.get();
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
 				log.warn("sidebar action failed", e);
 				return ActionResult.failed("That didn't work. Nothing was changed");
@@ -357,7 +358,7 @@ public class SidebarController
 			{
 				return question.get();
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
 				log.warn("sidebar question failed", e);
 				return null;
@@ -375,7 +376,7 @@ public class SidebarController
 				undo.run();
 				return ActionResult.done("Undone", null);
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
 				// never say "Undone" when it wasn't (review B6)
 				log.warn("sidebar undo failed", e);
@@ -423,7 +424,7 @@ public class SidebarController
 	/** Run on the worker without a result (e.g. saving state). */
 	public void background(Runnable r)
 	{
-		worker.execute(r);
+		worker.execute(Safely.safely("saving what the sidebar shows", r));
 	}
 
 	private void timed(String key, Runnable r)

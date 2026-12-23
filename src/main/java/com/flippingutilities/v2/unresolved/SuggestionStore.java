@@ -202,13 +202,17 @@ final class SuggestionStore
 		}
 	}
 
-	/** Open suggestions in scope; {@code live}: 2.0-era only (inbox), {@code false}: pre-2.0 only (backlog). */
+	/**
+	 * Open suggestions in scope; {@code live}: 2.0-era only (inbox), {@code false}: pre-2.0 only (backlog). A sale whose buy can
+	 * still come isn't among them: every list and count reads this.
+	 */
 	public List<Suggestion> suggestions(AccountScope scope, Boolean live)
 	{
 		List<Suggestion> out = new ArrayList<>();
 		for (Suggestion s : view.getSuggestions())
 		{
-			if (scope.covers(s.getAccount()) && (live == null || s.isLive() == live))
+			if (scope.covers(s.getAccount()) && (live == null || s.isLive() == live)
+				&& !(s.isLive() && s.getUncovered() > 0 && opt.getBuyMayCome().test(s.getAccount(), s.getItemId(), s.getAtMs())))
 			{
 				out.add(s);
 			}

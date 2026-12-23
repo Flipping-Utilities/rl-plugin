@@ -1,5 +1,6 @@
 package com.flippingutilities.jobs;
 
+import com.flippingutilities.Logged;
 import com.flippingutilities.controller.FlippingPlugin;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.utilities.WikiRequestWrapper;
@@ -123,5 +124,41 @@ public class WikiDataFetcherJobTest {
 
     private String prices(long high) {
         return "{\"data\":{\"4151\":{\"high\":" + high + "}}}";
+    }
+
+    /** A request that never left was "on its way" for the rest of the session: no more prices. */
+    @Test
+    public void aRequestThatCantLeaveIsntOnItsWay() {
+        ManualClient client = new ManualClient();
+        client.rejectEnqueue = true;
+        WikiDataFetcherJob job = job(client);
+        try {
+            job.attemptToFetchWikiData(true);
+            fail("it left");
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            assertFalse(job.inFlightRequest);
+        } finally {
+            job.executor.shutdownNow();
+        }
+    }
+
+    /** The plugin's own listener is one of several. */
+    @Test
+    public void aSubscriberThatFailsDoesntKeepThePricesFromTheOthers() throws Exception {
+        ManualClient client = new ManualClient();
+        WikiDataFetcherJob job = job(client);
+        try (Logged log = new Logged()) {
+            List<WikiRequestWrapper> received = new ArrayList<>();
+            job.subscribe((prices, time) -> {
+                throw new AssertionError("prices boom");
+            });
+            job.subscribe((prices, time) -> received.add(prices));
+            job.attemptToFetchWikiData(true);
+            client.calls.get(0).respond(200, prices(100));
+            assertEquals(1, received.size());
+            assertEquals(1, log.count("prices boom"));
+        } finally {
+            job.executor.shutdownNow();
+        }
     }
 }

@@ -618,7 +618,7 @@ public final class ProfileOptions implements LiveOptions
 		{
 			save();
 		}
-		catch (IOException | RuntimeException e)
+		catch (Throwable e)
 		{
 			log.warn("couldn't save {}; trying again at the next change", FILE, e);
 		}

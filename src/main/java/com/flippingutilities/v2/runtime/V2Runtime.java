@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
@@ -209,7 +210,7 @@ public final class V2Runtime implements AutoCloseable
 	private final JournalLedgerStore store;
 	private final LedgerEngine engine;
 	/** Ledger thread only. */
-	private final Map<String, AccountRuntime> accounts = new LinkedHashMap<>();
+	private final Map<String, AccountRuntime> accounts = Collections.synchronizedMap(new LinkedHashMap<>());
 	/** Upgrade state per v1 file name (read by the UI from any thread). */
 	private final Map<String, MigrationStatus> statuses = new ConcurrentHashMap<>();
 	/** How often a client that doesn't write looks which 1.x files its writer hasn't upgraded yet. */
@@ -230,6 +231,8 @@ public final class V2Runtime implements AutoCloseable
 	 * offers wait in {@link #pre}.
 	 */
 	private final java.util.Set<String> converting = ConcurrentHashMap.newKeySet();
+	/** Accounts whose folder a rebuild has set aside, until one is opened again. */
+	private final java.util.Set<String> away = ConcurrentHashMap.newKeySet();
 	/** Files without an account id, waiting for a login: display name (lower case) → file. */
 	private final Map<String, String> waiting = new ConcurrentHashMap<>();
 	private final Map<String, Migrator.Baseline> baselines = new ConcurrentHashMap<>();
@@ -275,12 +278,13 @@ public final class V2Runtime implements AutoCloseable
 	private final AtomicLong promotions = new AtomicLong();
 	private final AtomicLong demotions = new AtomicLong();
 	/** Accounts closed here while the writer moves their folder (value: the closed runtime). Ledger thread. */
-	private final Map<String, AccountRuntime> suspended = new HashMap<>();
+	private final Map<String, AccountRuntime> suspended = Collections.synchronizedMap(new HashMap<>());
 	/** What the user should know about each account's storage (ledger thread writes, any thread reads). */
 	private final Map<String, Notice> notices = new ConcurrentHashMap<>();
 	/** {@link #recentBuys(String)} by account hash. */
 	private final Map<String, Map<Integer, List<com.flippingutilities.v2.live.BuyWindow.Buy>>> recentBuys = new ConcurrentHashMap<>();
 	private final OlderPrices olderPrices;
+	final BuyWaits buyWaits;
 
 	/** Something about an account's storage the sidebar shows until it clears (review B1, M2/M3, M5). */
 	@lombok.Value
@@ -341,6 +345,8 @@ public final class V2Runtime implements AutoCloseable
 		this.olderPrices = new OlderPrices(engine::snapshot, (account, item) -> engine.itemHistory(account, item)
 			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
 		this.store.onJournaled(this::noteBuys);
+		this.store.setAway(away::contains);
+		this.buyWaits = new BuyWaits(scheduler, this::changed);
 		this.migrationThread = Executors.newSingleThreadExecutor(r ->
 		{
 			Thread t = new Thread(r, "flipping-migration");
@@ -361,6 +367,7 @@ public final class V2Runtime implements AutoCloseable
 				// command, each on the ledger thread right after a trade was journaled (perf follow-up 2)
 				seqDirty = true;
 			}
+			publishWaits();
 			changed();
 		});
 	}
@@ -2127,6 +2134,64 @@ public final class V2Runtime implements AutoCloseable
 		return a.recentBuys != null && recentBuys.put(a.hash, a.recentBuys.view()) != a.recentBuys.view();
 	}
 
+	/** What of the account logged in here isn't in the ledger's last snapshot; true when that is news. Ledger thread. */
+	private boolean publishWaits()
+	{
+		AccountRuntime a = loggedIn == null ? null : accounts.get(loggedIn);
+		if (a == null || a.recentBuys == null)
+		{
+			return false;
+		}
+		Map<Integer, Long> onTheWay = a.recentBuys.handedOn();
+		if (a.player != null)
+		{
+			// (they wait for the player lease, or for a write that failed)
+			a.player.queued.stream().map(OfferSeen::getTrade).filter(t -> t.isBuy() && t.getFilledQty() > 0)
+				.forEach(t -> onTheWay.merge(t.getItemId(), t.getUpdatedAt(), Math::max));
+		}
+		return buyWaits.recorded(a.hash, onTheWay, a.player != null && a.player.leased ? a.player.coalescer.bufferedBuys()
+			: Collections.<Integer>emptySet());
+	}
+
+	/**
+	 * Which buys of the account can still reach the ledger. Read before {@link #snapshot()}: a buy that lands in between then
+	 * shows as both, never as neither. Any thread, cheap.
+	 */
+	public com.flippingutilities.v2.live.BuysOnTheWay buysOnTheWay(String hash)
+	{
+		return hash == null ? com.flippingutilities.v2.live.BuysOnTheWay.NONE : buyWaits.of(hash, waits(hash), options.now());
+	}
+
+	/** Whether a sale without a buy is young enough, and its buy can still come. Any thread. */
+	public boolean buyMayCome(String hash, int itemId, long saleAt)
+	{
+		return hash != null && buyWaits.sinceLogin(hash, saleAt) && buysOnTheWay(hash).ofSale(itemId);
+	}
+
+	/** The account's offers wait and will be recorded, all of them: nothing it trades is in the ledger until then. */
+	private boolean waits(String hash)
+	{
+		if (holdsOffers(hash) || converting.contains(hash) || suspended.containsKey(hash))
+		{
+			return true;
+		}
+		if (accounts.containsKey(hash))
+		{
+			// what waited is recorded next (an account a newer build wrote records nothing here: never)
+			Notice n = notices.get(hash);
+			return pre.has(hash) && (n == null || n.getKind() != Notice.Kind.NEWER_VERSION);
+		}
+		for (MigrationStatus s : statuses.values())
+		{
+			if (hash.equals(s.getAccountHash()) && !s.isOpen()
+				&& (s.getState() == MigrationStatus.State.QUEUED || s.getState() == MigrationStatus.State.RUNNING))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * An item's last buy, sell and flip on an account, over its whole history: at once when it was traded in the last two
 	 * months (or never), else its history is read once ({@link OlderPrices}). Any thread.
@@ -2282,6 +2347,10 @@ public final class V2Runtime implements AutoCloseable
 			{
 				writeFailed(a, "recording", e, true);
 			}
+		}
+		if (publishWaits())
+		{
+			changed();
 		}
 	}
 
@@ -2690,6 +2759,7 @@ public final class V2Runtime implements AutoCloseable
 
 	private AccountRuntime open(String hash) throws IOException
 	{
+		away.remove(hash);
 		olderPrices.forget(hash);
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.preAccount = pre;
@@ -2810,7 +2880,23 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		tickWork();
+		try
+		{
+			tickWork().whenComplete((v, e) -> logged("the minute's saves", e));
+		}
+		catch (RuntimeException stopped)
+		{
+			log.debug("stopping: no more ticks", stopped);
+		}
+	}
+
+	/** Work nobody waits for: without this its failure would be known to nobody. */
+	private static void logged(String what, Throwable e)
+	{
+		if (e != null)
+		{
+			log.warn("{} failed", what, e);
+		}
 	}
 
 	/** One minute tick now (tests call it instead of waiting for the timer). */
@@ -3079,6 +3165,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		loggedIn = hash;
 		loggedInName = displayName;
+		buyWaits.login(hash, loginAt);
 		OtherPcs others = otherPcs;
 		CompletableFuture<?> pull = others == null ? null : others.pull();
 		engine.submit(() ->
@@ -3603,6 +3690,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		long t0 = System.nanoTime();
 		CompletableFuture<RecordedAs> recorded = engine.submit(() -> record(hash, offer, t0));
+		if (offer.getTrade().isBuy() && offer.getTrade().getFilledQty() > 0)
+		{
+			buyWaits.given(hash, offer.getTrade().getItemId(), recorded);
+		}
 		recorded.whenComplete((v, e) -> failed(hash, "offer " + offer.getTrade().getId(), e));
 		return recorded;
 	}
@@ -3702,6 +3793,7 @@ public final class V2Runtime implements AutoCloseable
 		// also when it is over already: a client that doesn't write the journal still has to read what the writer pulled
 		Object login = new Object();
 		waitingForOtherPcs.put(hash, login);
+		buyWaits.pulling(hash, pull);
 		awaitPull(pull, why -> otherPcsAnswered(hash, login, why));
 	}
 
@@ -3783,7 +3875,7 @@ public final class V2Runtime implements AutoCloseable
 					{
 						then.now(why);
 						return null;
-					});
+					}).whenComplete((v, e) -> logged("what waited for the other PCs", e));
 				}
 				catch (RuntimeException stopped)
 				{
@@ -3870,7 +3962,7 @@ public final class V2Runtime implements AutoCloseable
 		a.player.observe(offer);
 		lastObserveNanos = System.nanoTime() - s0;
 		writeOk(a);
-		if (publishBuys(a))
+		if (publishBuys(a) | publishWaits())
 		{
 			changed(); // units still buffered: no engine snapshot follows
 		}
@@ -4384,9 +4476,9 @@ public final class V2Runtime implements AutoCloseable
 			log.info("upgraded {} ({}) as {}: v1 {} in {} ms", file, hash, mode.wire(), b.getResult().getAllTime(), o.millis);
 			cleanUpLater();
 		}
-		catch (Exception e)
+		catch (Throwable e)
 		{
-			converting.remove(hash);
+			converting.remove(hash); // else its offers would wait for good
 			throw e;
 		}
 	}
@@ -4477,7 +4569,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					failOpen(file, hash, name);
 					return null;
-				});
+				}).whenComplete((v, x) -> logged("opening the account of " + file, x));
 			}
 			catch (RuntimeException stopped)
 			{
@@ -4909,6 +5001,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		accounts.remove(hash);
+		away.add(hash); // the review or a page can still ask for it
 		// the engine forgets the account (a rebuild would create an empty folder, in the way of the conversion's swap)
 		engine.open().join();
 		MigrationStatus s = statuses.get(r.file);
@@ -5187,7 +5280,7 @@ public final class V2Runtime implements AutoCloseable
 			migrationThread.execute(() ->
 			{
 				cleanupQueued.set(false);
-				cleanup.run();
+				Safely.run("removing copies nothing needs any more", cleanup::run);
 			});
 		}
 		catch (java.util.concurrent.RejectedExecutionException e)
@@ -5688,7 +5781,8 @@ public final class V2Runtime implements AutoCloseable
 		version.incrementAndGet();
 		for (Consumer<V2Runtime> l : listeners)
 		{
-			l.accept(this);
+			// on the ledger thread mostly: what a surface can't draw must not stop an offer from being recorded
+			Safely.run("telling what 2.0 changed", () -> l.accept(this));
 		}
 	}
 

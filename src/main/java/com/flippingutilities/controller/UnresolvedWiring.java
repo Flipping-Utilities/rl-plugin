@@ -213,6 +213,7 @@ final class UnresolvedWiring
 			{
 				UnresolvedService service = new UnresolvedService(r.engine(), options(deps, itemNames, accountNames)
 					.passCache(passCache(r))
+					.buyMayCome(r::buyMayCome)
 					.build());
 				UnresolvedSidebar sidebar = new UnresolvedSidebar(service, r.engine(), UnresolvedSidebar.Options.builder()
 					.accountNames(accountNames::apply)

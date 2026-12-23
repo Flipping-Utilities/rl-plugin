@@ -7,6 +7,7 @@ import com.flippingutilities.itemview.RuneLiteItemCatalog;
 import com.flippingutilities.itemview.WikiMarketSource;
 import com.flippingutilities.ui.itemview.ItemIcons;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
+import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
 import com.flippingutilities.v2.runtime.AccountDirectory;
 import com.flippingutilities.v2.runtime.ItemNames;
@@ -150,7 +151,7 @@ final class SidebarV2
 			}
 		});
 		stars.runtimeChanged();
-		starsPoll = plugin.getExecutor().scheduleWithFixedDelay(stars::refresh, STARS_POLL_S, STARS_POLL_S, java.util.concurrent.TimeUnit.SECONDS);
+		starsPoll = plugin.getExecutor().scheduleWithFixedDelay(Safely.safely("reading the stars", stars::refresh), STARS_POLL_S, STARS_POLL_S, java.util.concurrent.TimeUnit.SECONDS);
 		plugin.getRecipeCatalogService().addListener(c -> unresolved.recipesChanged());
 		SidebarController ctl = new SidebarController(sources, state, this::save, worker, loads, SwingUtilities::invokeLater);
 		// another history folder (or 2.0 switched on/off): results read from the old runtime are dropped

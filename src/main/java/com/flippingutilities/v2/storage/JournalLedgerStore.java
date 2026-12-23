@@ -44,6 +44,17 @@ public final class JournalLedgerStore implements LedgerStore
 		this.journaled = listener;
 	}
 
+	private java.util.function.Predicate<String> away = account -> false;
+
+	/**
+	 * Accounts whose folder is out of the way, for another one to take its place: they read as empty. Opening one would create the
+	 * folder again and hold its files, and the new one couldn't be put there.
+	 */
+	public void setAway(java.util.function.Predicate<String> away)
+	{
+		this.away = away;
+	}
+
 	public JournalLedgerStore(ProfileStore profile)
 	{
 		this.profile = profile;
@@ -95,18 +106,30 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadHot(String account, YearMonth fromMonth, RecordSink sink) throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).loadHot(fromMonth, live(account, sink));
 	}
 
 	@Override
 	public void loadItem(String account, int itemId, RecordSink sink) throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).loadItem(itemId, live(account, sink));
 	}
 
 	@Override
 	public void loadItems(String account, java.util.Set<Integer> itemIds, RecordSink sink) throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).loadItems(itemIds, live(account, sink));
 	}
 
@@ -114,18 +137,26 @@ public final class JournalLedgerStore implements LedgerStore
 	public void loadItemsMonth(String account, YearMonth month, java.util.Set<Integer> itemIds, RecordSink sink)
 		throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).loadItemsMonth(month, itemIds, live(account, sink));
 	}
 
 	@Override
 	public long countLines(String account, int itemId) throws IOException
 	{
-		return profile.account(account).countLines(itemId);
+		return away.test(account) ? 0 : profile.account(account).countLines(itemId);
 	}
 
 	@Override
 	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).loadMonths(from, to, live(account, sink));
 	}
 
@@ -139,13 +170,17 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadAll(String account, RecordSink sink) throws IOException
 	{
+		if (away.test(account))
+		{
+			return;
+		}
 		profile.account(account).loadAll(live(account, sink));
 	}
 
 	@Override
 	public java.util.List<YearMonth> months(String account) throws IOException
 	{
-		return new java.util.ArrayList<>(profile.account(account).months());
+		return away.test(account) ? java.util.Collections.<YearMonth>emptyList() : new java.util.ArrayList<>(profile.account(account).months());
 	}
 
 	@Override

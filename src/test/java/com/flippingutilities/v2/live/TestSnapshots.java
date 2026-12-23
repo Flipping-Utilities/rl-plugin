@@ -144,6 +144,6 @@ public final class TestSnapshots
 	static SlotView slot(SnapshotBuilder.SlotInput si, MarketPrices m, ItemState item, SnapshotBuilder.Settings settings, long nowMs)
 	{
 		SaleResult soFar = item == null || si.getTradeId() == null ? null : item.getReplay().sales.get(si.getTradeId());
-		return SnapshotBuilder.slot(si, m, soFar, item == null ? null : item.getReplay().openLots, settings, nowMs);
+		return SnapshotBuilder.slot(si, m, soFar, item == null ? null : item.getReplay().openLots, false, settings, nowMs);
 	}
 }

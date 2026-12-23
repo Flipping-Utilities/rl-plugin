@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.Logged;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -272,5 +273,47 @@ public class SidebarControllerTest
 		edt.runAll();
 		assertEquals(2, started.get());
 		assertEquals(Arrays.asList("q", "q2"), applied);
+	}
+
+	/** "Backing up…" ends and the toast comes, or the sidebar would show it until the next start. */
+	@Test
+	public void anErrorInAnActionEndsIt()
+	{
+		List<ActionResult> toasts = new ArrayList<>();
+		ctl.onToast(toasts::add);
+		List<String> answers = new ArrayList<>();
+		try (Logged log = new Logged())
+		{
+			ctl.act("Backing up…", () ->
+			{
+				throw new NoClassDefFoundError("sidebar action boom");
+			});
+			ctl.<String>ask("Reading…", () ->
+			{
+				throw new AssertionError("sidebar question boom");
+			}, answers::add);
+			ctl.undo(() ->
+			{
+				throw new AssertionError("sidebar undo boom");
+			});
+			ctl.background(() ->
+			{
+				throw new AssertionError("sidebar save boom");
+			});
+			worker.runAll();
+			edt.runAll();
+			for (String what : new String[]{"action", "question", "undo", "save"})
+			{
+				assertEquals(what, 1, log.count("sidebar " + what + " boom"));
+			}
+		}
+		assertEquals(null, ctl.busy());
+		assertFalse(toasts.get(0).isOk());
+		assertFalse(toasts.get(1).isOk());
+		assertEquals(Collections.singletonList((String) null), answers);
+		ctl.act(() -> ActionResult.done("Moved", null));
+		worker.runAll();
+		edt.runAll();
+		assertTrue(toasts.get(2).isOk());
 	}
 }
