@@ -21,25 +21,18 @@ import lombok.extern.slf4j.Slf4j;
  * W2's {@link LedgerStore} on the journal store. Positions are {@link JournalEntry#getPosition()} (month ordinal and
  * byte offset), so they are stable across restarts and sealing.
  *
- * <p>Derived state: open lots and the engine state go to {@code lots.json}; the per-month totals to
- * {@code totals.json}. Both carry the state's position; if they disagree (a crash between the two writes), don't parse
- * or were written in a format version this build doesn't know, {@link #loadDerived} returns empty and the engine
- * rebuilds. Saving needs the account's writer lease (the client where the account is logged in); without it the save
- * is skipped.</p>
- *
- * <p>Builds before totals.json kept the totals in a {@code totals} section of {@code index.json}, rewritten (and
- * fsync'd, several MB on a large account) on every engine flush. They are still read from there when totals.json is
- * missing; the first save moves them out (index.json drops the section at its next write, a seal). An older build
- * then finds no totals in index.json and rebuilds its derived state, which is always safe.</p>
+ * <p>Derived state: open lots and the engine state go to {@link #LOTS_FILE}; the per-month totals to
+ * {@link #TOTALS_FILE}, both compressed (they are rewritten every few minutes while someone trades). Both carry the
+ * state's position; if they disagree (a crash between the two writes), don't parse or were written in a format version
+ * this build doesn't know, {@link #loadDerived} returns empty and the engine rebuilds. Saving needs the account's writer
+ * lease (the client where the account is logged in); without it the save is skipped.</p>
  */
 @Slf4j
 public final class JournalLedgerStore implements LedgerStore
 {
-	public static final String LOTS_FILE = "lots.json";
-	public static final String TOTALS_FILE = "totals.json";
-	/** The index.json section older builds kept the totals in. */
-	static final String LEGACY_TOTALS = "totals";
-	/** Format version of lots.json and totals.json. */
+	public static final String LOTS_FILE = "lots.json.gz";
+	public static final String TOTALS_FILE = "totals.json.gz";
+	/** Format version of both. */
 	static final int DERIVED_VERSION = 1;
 
 	private final ProfileStore profile;
@@ -122,6 +115,12 @@ public final class JournalLedgerStore implements LedgerStore
 		throws IOException
 	{
 		profile.account(account).loadItemsMonth(month, itemIds, live(account, sink));
+	}
+
+	@Override
+	public long countLines(String account, int itemId) throws IOException
+	{
+		return profile.account(account).countLines(itemId);
 	}
 
 	@Override
@@ -236,22 +235,23 @@ public final class JournalLedgerStore implements LedgerStore
 	{
 		AccountStore store = profile.account(account);
 		byte[] lots = store.readFile(LOTS_FILE);
-		if (lots == null)
+		byte[] rows = store.readFile(TOTALS_FILE);
+		if (lots == null || rows == null)
 		{
 			return Optional.empty();
 		}
 		try
 		{
-			JsonObject o = new JsonParser().parse(new String(lots, StandardCharsets.UTF_8)).getAsJsonObject();
-			JsonObject totals = totals(store);
-			if (newer(o) || (totals != null && newer(totals)))
+			JsonObject o = parse(lots);
+			JsonObject totals = parse(rows);
+			if (newer(o) || newer(totals))
 			{
 				// derived files are rebuilt, never trusted in a format this build doesn't know
 				log.info("derived state of account {} was written in a newer format; the engine rebuilds it", account);
 				return Optional.empty();
 			}
 			long position = o.get("pos").getAsLong();
-			if (totals == null || totals.get("pos").getAsLong() != position)
+			if (totals.get("pos").getAsLong() != position)
 			{
 				return Optional.empty();
 			}
@@ -270,7 +270,7 @@ public final class JournalLedgerStore implements LedgerStore
 			}
 			return Optional.of(b.build());
 		}
-		catch (RuntimeException e)
+		catch (IOException | RuntimeException e)
 		{
 			store.health().count(StorageHealth.Event.LOTS_UNREADABLE);
 			log.warn("derived state of account {} is unreadable; the engine rebuilds it", account, e);
@@ -278,14 +278,15 @@ public final class JournalLedgerStore implements LedgerStore
 		}
 	}
 
-	/** totals.json, or the totals section of an older build's index.json; null when neither is there. */
 	@SuppressWarnings("deprecation")
-	private static JsonObject totals(AccountStore store) throws IOException
+	private static JsonObject parse(byte[] file) throws IOException
 	{
-		byte[] data = store.readFile(TOTALS_FILE);
-		JsonElement saved = data != null ? new JsonParser().parse(new String(data, StandardCharsets.UTF_8))
-			: store.indexExtra(LEGACY_TOTALS);
-		return saved != null && saved.isJsonObject() ? saved.getAsJsonObject() : null;
+		return new JsonParser().parse(new String(AtomicFiles.gunzip(file), StandardCharsets.UTF_8)).getAsJsonObject();
+	}
+
+	private static byte[] encode(JsonObject o)
+	{
+		return AtomicFiles.gzip(o.toString().getBytes(StandardCharsets.UTF_8));
 	}
 
 	/** A derived file in a format version above this build's (a missing {@code v}: the first format). */
@@ -329,7 +330,7 @@ public final class JournalLedgerStore implements LedgerStore
 			lots.add(lotToJson(l));
 		}
 		o.add("lots", lots);
-		store.writeFile(LOTS_FILE, o.toString().getBytes(StandardCharsets.UTF_8));
+		store.writeFile(LOTS_FILE, encode(o));
 
 		JsonObject totals = new JsonObject();
 		totals.addProperty("v", DERIVED_VERSION);
@@ -340,9 +341,7 @@ public final class JournalLedgerStore implements LedgerStore
 			rows.add(totalsToJson(t));
 		}
 		totals.add("rows", rows);
-		store.writeFile(TOTALS_FILE, totals.toString().getBytes(StandardCharsets.UTF_8));
-		// index.json keeps an older build's totals until its next write; this build no longer reads them
-		store.removeIndexExtra(LEGACY_TOTALS);
+		store.writeFile(TOTALS_FILE, encode(totals));
 	}
 
 	private static JsonObject lotToJson(DerivedState.OpenLot l)

@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Per-month per-item totals ({@code index.json}) from stored transaction totals only: periods never re-match.
+ * Per-month per-item totals ({@code totals.json.gz}) from stored transaction totals only: periods never re-match.
  * A transaction counts in the UTC month of its recognition time ({@code a}), under its root item for recipes, else the
  * item it sold (or wrote off). Missing buys count in the month of the sale, on a row with {@code kind == null}.
  */

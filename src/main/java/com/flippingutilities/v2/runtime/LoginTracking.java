@@ -104,7 +104,7 @@ final class LoginTracking
 		{
 			String id = r.getTrade().getId();
 			RecordedAs as = ledger.record(r.seen());
-			if (as != null && !as.getId().equals(id))
+			if (as != null && !as.isAsSeen(id))
 			{
 				tracker.recordedAs(id, as);
 			}

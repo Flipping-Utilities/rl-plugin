@@ -38,6 +38,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -52,7 +53,7 @@ import lombok.extern.slf4j.Slf4j;
  * <h3>Memory: hot ledger + component ledgers</h3>
  * <ul>
  *   <li>The <b>hot ledger</b> holds only what continuing in order needs: open lots and open shorts (seeded from
- *   {@code lots.json}), book watermarks, running trades, every choice, and the hot window's transactions as records.
+ *   {@code lots.json.gz}), book watermarks, running trades, every choice, and the hot window's transactions as records.
  *   In-order facts (the normal live case) take its fast path and are journaled with their transactions.</li>
  *   <li>Anything that needs a recalculation (late data, a decision, a policy, a trade's flags, a movement edit) runs
  *   on a <b>component ledger</b>: a fresh {@link Ledger} replaying the full history of the affected items (closed under
@@ -682,6 +683,47 @@ public final class LedgerEngine implements AutoCloseable
 	}
 
 	/**
+	 * {@link #previewAll} for a caller that can wait: the journal is read a month per step of the ledger thread, and the
+	 * recalculation, seconds for an item with a very long history, runs on the caller's thread. So live trades go first. When
+	 * one changes the same items meanwhile it starts over, and after three times it is done in one step.
+	 * Blocking: call it from a worker thread, not the ledger thread, the client thread or Swing's.
+	 */
+	public Preview previewInSteps(String account, List<? extends LedgerRecord> choices, int... items)
+	{
+		for (int round = 0; round < 3; round++)
+		{
+			Group g = new Group(account, choices, items);
+			List<PreparedGroups.ReadStep> steps = run(() -> {
+				settler.settled(account);
+				return prepared.readSteps(g);
+			}).join();
+			if (steps == null)
+			{
+				break; // on no item: every component of the account
+			}
+			List<ComponentBuilder.JournalLine> lines = new ArrayList<>();
+			boolean same = true;
+			for (int i = 0; same && i < steps.size(); i++)
+			{
+				PreparedGroups.ReadStep s = steps.get(i);
+				same = run(() -> prepared.read(g, s, lines)).join();
+			}
+			ComponentBuilder.Gathered all = same ? run(() -> prepared.gathered(g, lines)).join() : null;
+			if (all == null)
+			{
+				continue;
+			}
+			prepared.prepareOne(g, all, false);
+			if (g.error != null)
+			{
+				throw new CompletionException(g.error);
+			}
+			return g.preview;
+		}
+		return previewAll(account, choices, items).join();
+	}
+
+	/**
 	 * Applies several choices of one account in one recalculation and one journal batch (all or nothing for choices
 	 * on known items). Keep batches to items that belong together: the component ledger holds all of their history.
 	 */
@@ -908,29 +950,43 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settler.settled(account);
-			List<StoredRecord> lines = new ArrayList<>();
-			Map<String, TransactionRecord> tx = new LinkedHashMap<>();
-			for (String a : graph.cluster(Collections.singleton(account)))
-			{
-				state.store.loadItem(a, itemId, line -> {
-					StoredRecord s = withAccount(line, a);
-					LedgerRecord r = s.getRecord();
-					if (r instanceof TransactionRecord)
-					{
-						tx.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
-					}
-					else if (r instanceof VoidRecord)
-					{
-						tx.remove(((VoidRecord) r).getTransactionId());
-					}
-					else
-					{
-						lines.add(s);
-					}
-				});
-			}
-			return new ItemHistory(lines, new ArrayList<>(tx.values()));
+			return ItemHistories.read(state.store, graph.cluster(Collections.singleton(account)), itemId);
 		});
+	}
+
+	/**
+	 * The histories of several items, each what {@link #itemHistory} gives, reading every month once for all of them: for
+	 * whoever goes through a whole account. It takes the first items that fit in memory together (at least one), and a month
+	 * per step of the ledger thread, so live trades wait for one month at most. Waits for the result: never call it on the
+	 * ledger thread's behalf or from the client thread.
+	 *
+	 * @return nothing when the ledger changed meanwhile, or the items turned out too large: read them one by one then
+	 */
+	public Map<Integer, ItemHistory> itemHistories(String account, Collection<Integer> items)
+	{
+		LedgerSnapshot[] at = new LedgerSnapshot[1];
+		List<ItemHistories.Step> steps = new ArrayList<>();
+		ItemHistories read = run(() -> {
+			settler.settled(account);
+			at[0] = snapshot();
+			Set<String> accounts = graph.cluster(Collections.singleton(account));
+			ItemHistories h = ItemHistories.together(state.store, accounts, items);
+			steps.addAll(h.steps(accounts));
+			return h;
+		}).join();
+		for (ItemHistories.Step s : steps)
+		{
+			// every change publishes a new snapshot: the months read so far and the next ones are of the same ledger
+			boolean went = run(() -> {
+				settler.settled(account);
+				return snapshot() == at[0] && read.read(s);
+			}).join();
+			if (!went)
+			{
+				return Collections.emptyMap();
+			}
+		}
+		return read.all();
 	}
 
 	/**

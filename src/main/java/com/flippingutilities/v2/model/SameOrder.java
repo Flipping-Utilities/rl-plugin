@@ -12,7 +12,8 @@ import lombok.Value;
  * another id is remembered as such. But an order ends once: when the journal says the id's order ended, a later sight under
  * that id shows its end again, or is another order that the tracker, which didn't watch, took for it
  * ({@link #underItsId}).</li>
- * <li>An order seen being placed is another one than any known before that ({@link #placedAfter}).</li>
+ * <li>An order seen being placed, or with nothing filled, is another one than any recorded before that ({@link #placedAfter}):
+ * nothing is recorded of an order before its first fill.</li>
  * <li>Any other is the slot's open order if it {@link #fits}, else a new one.</li>
  * <li>When a slot shows another order, or nothing, the order that was open there ended unseen.</li>
  * <li>A cancelled order that still grows, its slot never emptied, is the same order (a fill raced the cancel).</li>

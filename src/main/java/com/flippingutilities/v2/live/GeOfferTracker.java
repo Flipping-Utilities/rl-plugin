@@ -66,7 +66,7 @@ public final class GeOfferTracker
 		/** What to record, or null. */
 		public OfferSeen seen()
 		{
-			return trade == null ? null : new OfferSeen(trade, atMin, atMax, quality, start);
+			return trade == null ? null : new OfferSeen(trade, atMin, atMax, quality, start, slot == null ? null : slot.getUnfilledAt());
 		}
 
 		private static Result nothing(TrackedSlot slot)
@@ -165,6 +165,13 @@ public final class GeOfferTracker
 				return Result.nothing(slots[i]);
 			}
 		}
+		if (t != null && t.isRestored() && !beforeLogin && e.isStart())
+		{
+			// the login would have shown the slot's order: it was empty, and this one starts (the GE isn't read yet). It can look
+			// just like the last session's, which had nothing filled either. (A GE that loads late shows that one here: with
+			// nothing recorded of it, a new id costs nothing)
+			t = null;
+		}
 		// the first look at the slot since the last session: whatever it shows happened while nobody watched
 		beforeLogin |= t != null && t.isRestored();
 		if (t != null && t.sameAs(e))
@@ -173,10 +180,12 @@ public final class GeOfferTracker
 			{
 				// nothing changed, if it is the same order: the journal can know better (it ended elsewhere, and the same
 				// offer was placed again)
-				TrackedSlot next = t.toBuilder().tick(e.getTick()).restored(false).build();
+				TrackedSlot next = t.toBuilder().tick(e.getTick()).restored(false).unfilledAt(e.getFilledQty() == 0 ? Long.valueOf(now)
+					: t.getUnfilledAt()).build();
 				slots[i] = next;
+				dirty = true;
 				return next.getFilledQty() == 0 ? Result.nothing(next)
-					: seen(next, true, now, next.isDone() ? OfferSeen.Start.OVER : OfferSeen.Start.RUNNING);
+					: seen(next, true, now, next.isDone() ? OfferSeen.Start.OVER : startOf(next, OfferSeen.Start.RUNNING));
 			}
 			if (t.getTick() < 0 || e.getTick() > t.getTick())
 			{
@@ -197,14 +206,15 @@ public final class GeOfferTracker
 		int startTick;
 		if (continues)
 		{
-			b.id(t.getId()).createdAt(t.getCreatedAt()).firstSeenAt(t.getFirstSeenAt());
+			b.id(t.getId()).createdAt(t.getCreatedAt()).firstSeenAt(t.getFirstSeenAt()).unfilledAt(t.getUnfilledAt());
 			ticks = t.getTicksToFirstFill();
 			startTick = t.getStartTick();
 		}
 		else
 		{
-			// a start seen live is when the order was placed; otherwise the order was placed while nobody watched
-			b.id(ids.get()).createdAt(e.isStart() && !beforeLogin ? now : null).firstSeenAt(now);
+			// a start seen live is when the order was placed. At a login it was placed shortly before; with nothing filled it is
+			// as good as seen: no order known so far can be it (nothing is recorded before the first fill)
+			b.id(ids.get()).createdAt(e.isStart() ? now : null).firstSeenAt(now);
 			ticks = null;
 			startTick = e.isStart() && !beforeLogin ? e.getTick() : -1;
 		}
@@ -223,10 +233,16 @@ public final class GeOfferTracker
 		{
 			return Result.nothing(next);
 		}
-		return seen(next, beforeLogin, now, continues || !beforeLogin || !e.isFinished() ? OfferSeen.Start.RUNNING : OfferSeen.Start.OVER);
+		return seen(next, beforeLogin, now,
+			startOf(next, continues || !beforeLogin || !e.isFinished() ? OfferSeen.Start.RUNNING : OfferSeen.Start.OVER));
 	}
 
-	/** What the slot shows now, to record. {@code start}: when it wasn't seen being placed. */
+	private static OfferSeen.Start startOf(TrackedSlot t, OfferSeen.Start notPlaced)
+	{
+		return t.getCreatedAt() != null ? OfferSeen.Start.PLACED : notPlaced;
+	}
+
+	/** What the slot shows now, to record. */
 	private Result seen(TrackedSlot next, boolean offline, long now, OfferSeen.Start start)
 	{
 		TradeRecord trade = TradeRecord.builder()
@@ -247,8 +263,7 @@ public final class GeOfferTracker
 			.build();
 		boolean completed = !offline
 			&& (next.getState() == GrandExchangeOfferState.BOUGHT || next.getState() == GrandExchangeOfferState.SOLD);
-		return new Result(trade, offline ? Quality.OFFLINE : Quality.LIVE, offline ? 0 : now, now, next, completed,
-			next.getCreatedAt() != null ? OfferSeen.Start.PLACED : start);
+		return new Result(trade, offline ? Quality.OFFLINE : Quality.LIVE, offline ? 0 : now, now, next, completed, start);
 	}
 
 	static TradeState tradeState(GrandExchangeOfferState s)
@@ -280,7 +295,7 @@ public final class GeOfferTracker
 				TrackedSlot.TrackedSlotBuilder b = slots[i].toBuilder().id(as.getId());
 				if (as.getAnotherSince() != null)
 				{
-					b.createdAt(null).firstSeenAt(as.getAnotherSince()).ticksToFirstFill(null).startTick(-1);
+					b.createdAt(null).unfilledAt(null).firstSeenAt(as.getAnotherSince()).ticksToFirstFill(null).startTick(-1);
 				}
 				slots[i] = b.build();
 				dirty = true;
@@ -446,7 +461,11 @@ public final class GeOfferTracker
 	public SessionState state(long nowMs)
 	{
 		List<TrackedSlot> s = new ArrayList<>(8);
-		Collections.addAll(s, slots);
+		for (TrackedSlot t : slots)
+		{
+			// watched until now: still nothing filled
+			s.add(t != null && t.getFilledQty() == 0 && t.isActive() && !t.isRestored() ? t.toBuilder().unfilledAt(nowMs).build() : t);
+		}
 		return SessionState.builder()
 			.slots(Collections.unmodifiableList(s))
 			.sessionStart(sessionStart)

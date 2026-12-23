@@ -44,12 +44,18 @@ public class RandomPlayTest extends RecordingFixture
 	/** Logged in. */
 	private boolean in;
 	private int item;
+	/** The order that was last in each slot. */
+	private Order[] last;
 
-	/** Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. */
+	/**
+	 * Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. Seed 3 (long play) took an
+	 * order that was over for one placed before it, which had gone on and ended elsewhere; seed 27 an order that started right
+	 * after the login for the last session's.
+	 */
 	@Test
 	public void everyUnitSeenIsRecordedOnce() throws Exception
 	{
-		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 1, 23, 31))
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 1, 3, 23, 31))
 		{
 			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 60));
 		}
@@ -64,7 +70,7 @@ public class RandomPlayTest extends RecordingFixture
 			range(Long.getLong("v2.recording.from"), Integer.getInteger("v2.recording.count", 100));
 			return;
 		}
-		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9, 23, 41, 42, 43, 527, 641, 709))
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9, 23, 27, 41, 42, 43, 527, 641, 709))
 		{
 			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 150));
 		}
@@ -101,6 +107,7 @@ public class RandomPlayTest extends RecordingFixture
 		rnd = new Random(seed);
 		log = new StringBuilder("seed " + seed);
 		item = 1000;
+		last = new Order[SLOTS];
 		in = false;
 		busy = null;
 		if (rnd.nextBoolean())
@@ -179,6 +186,10 @@ public class RandomPlayTest extends RecordingFixture
 
 	private void step(int slot, int what) throws Exception
 	{
+		for (int i = 0; i < SLOTS; i++)
+		{
+			last[i] = game.slots[i] == null ? last[i] : game.slots[i];
+		}
 		Order o = game.slots[slot];
 		if (what < 45)
 		{
@@ -323,6 +334,18 @@ public class RandomPlayTest extends RecordingFixture
 			{
 				log.append(", collect ").append(i).append(" at once");
 				game.collect(i);
+			}
+			else if (game.slots[i] == null && last[i] != null && rnd.nextBoolean())
+			{
+				// the same offer as was in the slot before, seen from its start: the GE isn't read yet
+				Order o = last[i];
+				game.ticks(1); // nobody is that fast: the login's own tick shows what was there
+				game.place(i, o.item, o.buy, o.total, o.price).known = true;
+				if (rnd.nextBoolean())
+				{
+					fill(i, 1 + rnd.nextInt(o.total));
+				}
+				log.append(", again at once ").append(i).append(' ').append(game.slots[i]);
 			}
 		}
 	}

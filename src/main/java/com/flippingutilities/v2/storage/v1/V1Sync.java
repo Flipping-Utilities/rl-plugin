@@ -1389,11 +1389,22 @@ public final class V1Sync
 	 */
 	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, ConversionReport report)
 	{
+		// a slot holds one order at a time: one that another was recorded in its slot after isn't there any more
+		Known[] newest = new Known[8];
+		for (Known k : known.values())
+		{
+			if (k.state != null && !k.deleted && k.slot != null && k.slot >= 0 && k.slot < 8
+				&& (newest[k.slot] == null || k.createdAt > newest[k.slot].createdAt))
+			{
+				newest[k.slot] = k;
+			}
+		}
 		List<String> open = new ArrayList<>();
 		for (Map.Entry<String, Known> e : known.entrySet())
 		{
 			Known k = e.getValue();
-			if (k.state == TradeState.ACTIVE && !k.deleted && k.slot != null && !offers.containsKey(e.getKey()))
+			if (k.state == TradeState.ACTIVE && !k.deleted && k.slot != null && k.slot >= 0 && k.slot < 8
+				&& !offers.containsKey(e.getKey()) && newest[k.slot].createdAt <= Math.max(k.createdAt, k.updatedAt))
 			{
 				open.add(e.getKey());
 			}

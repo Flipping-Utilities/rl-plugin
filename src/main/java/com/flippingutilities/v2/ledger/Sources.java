@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Finds sources and books by key, and holds the open lots seeded from derived state ({@code lots.json}, open shorts,
+ * Finds sources and books by key, and holds the open lots seeded from derived state ({@code lots.json.gz}, open shorts,
  * book watermarks) that are not loaded as objects yet.
  *
  * <p>A seeded book with no sources keeps its lots in compact form ({@link Stubs}, one row per source) until something
@@ -118,7 +118,7 @@ final class Sources
 	}
 
 	/**
-	 * Seeds open lots from derived state ({@code lots.json}) as stub sources: their open ranges are free in their pool,
+	 * Seeds open lots from derived state ({@code lots.json.gz}) as stub sources: their open ranges are free in their pool,
 	 * the rest of each source is used elsewhere. Their books are not hydrated: in-order facts match against them, and
 	 * anything needing a recalculation must run on a ledger built from the item's full history.
 	 *

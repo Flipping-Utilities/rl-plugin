@@ -17,15 +17,16 @@ every file access, Gson tree API only (no `new Gson()`).
       account.lock                 byte 0: writer lease, byte 1: read/append guard, byte 2: player lease
       inbox-<n>.jsonl, inbox.ack   what the player recorded, and how far the writer journaled it (multi-client.md)
       journal-2026-12.jsonl        current month (append-only, plain)
-      journal-2026-11.jsonl.gz     sealed month (block gzip, independent ~64 KiB members)
-      index.json                   per sealed month: block table, per-item line offsets and fill totals (changes on seal)
-      lots.json, totals.json       W2 derived state (open lots + engine state; per-month totals), same position or rebuilt
+      journal-2026-11.col          closed ("sealed") month: the same lines as columns, see "Closed months"
+      index.json.gz                per closed month: size, items with their totals, what it can settle (changes on seal)
+      lots.json.gz, totals.json.gz   W2 derived state (open lots + engine state; per-month totals), same position or rebuilt
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
       session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
     stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
+    <hash>.old-format-<ms>/        a history of a 2.0 test build whose closed months nothing reads any more (never deleted)
     .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
     .backups/                      automatic backups (RollingBackups)
     .1x/<hash>.json.gz             the account's 1.x file, compressed once nothing uses it (V1Archive, below)
@@ -42,34 +43,34 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   (or the lease holder on start) repairs it: a last line that is a whole JSON object only missing its newline gets the
   newline; anything else is copied in full (streamed, any size) to `<file>.torn-<ms>`, then cut. Every whole line stays.
   Journals, inboxes and `profile.jsonl` share this policy (`JournalFile`).
-- **Nothing is ever dropped**: sealing copies a month's bytes verbatim into the gzip, unknown kinds and unreadable
-  lines included; there is no other compaction. Positions (`monthOrdinal << 40 | offset in the month's stream`)
+- **Nothing is ever dropped**: a closed month gives every line back byte for byte, unknown kinds and unreadable lines
+  included; there is no other compaction. Positions (`monthOrdinal << 40 | offset in the month's stream`)
   never change, with one exception: right after a v1 conversion, before the engine reads the account, `Repartition`
   rewrites the folder once so transactions sit in the months of their facts (see W3 below). It keeps every line's
   bytes except the arrival of the transaction lines it moves.
-- **Sealing is crash safe at every step** (tested by crashing between each one): write `.gz.tmp`, fsync, read it back
-  and check its CRC, record the new CRC and the merged plain size + CRC in index.json, replace, delete the plain file.
-  On start, an index that describes a file never put in place is replaced by what is really on disk (every reader does
-  this in memory; the lease holder saves it); a plain file whose prefix is already sealed has that prefix skipped,
-  then cut.
-- **Damage costs only what is damaged**: sealed months are read block by block, so a corrupt block hides its own lines
-  only; a damaged sealed file is copied to `.damaged-<ms>` before a re-seal; an unreadable `account.json` falls back to
-  `.bak`, and an unreadable copy is kept as `<name>.unreadable-<crc>` before anything overwrites it; `index.json`,
-  `lots.json` and `slots.json` are rebuilt from the journal.
+- **Sealing is crash safe at every step** ([Closed months](#closed-months), tested by crashing between each one, with and
+  without the index).
+- **Damage costs only what is damaged**: a closed month is made of row groups of up to 4,096 lines, each with its own
+  CRC, so a damaged spot hides its own group only, and the other lines keep their positions; an unreadable `account.json` falls back to
+  `.bak`, and an unreadable copy is kept as `<name>.unreadable-<crc>` before anything overwrites it;
+  `index.json.gz`, `lots.json.gz`, `totals.json.gz` and `slots.json` are rebuilt from the journal.
 - **Several clients** ([multi-client.md](multi-client.md)): the profile's writer holds every account's writer
   lease and is the only process that appends to journals and writes derived state. The client where an account is
   logged in holds its player lease and records into its `Inbox` (whole fsync'd batches, one writer per file). Other
   stores follow: `poll()` returns lines appended elsewhere once each, even when a seal races it (following is by
   stream offset), and marks where following starts from the month index, without decoding sealed months. A store
-  that doesn't hold the lease re-reads `index.json` when the writer changed it (a seal), so its offsets and appends
-  never use a stale merged prefix. Taking a lease re-reads `account.json`/`index.json` when another client wrote them
+  that doesn't hold the lease re-reads `index.json.gz` when the writer changed it (a seal), so its offsets and appends
+  never use a stale merged prefix. Taking a lease re-reads `account.json`/`index.json.gz` when another client wrote them
   meanwhile. A store marked `setFollowing(true)` never takes the lease quietly (the engine's derived-state save).
 - **Corruption is counted** (`StorageHealth`): malformed lines, unknown kinds, invalid records, torn tails, damaged
-  gzip, rebuilt indexes, unreadable state/lots, stale temps, newer schema, unreadable v1 files, recovered fills, failed
+  months, rebuilt indexes, unreadable state/lots, stale temps, newer schema, unreadable v1 files, recovered fills, failed
   seal checks. Line events count once per line per session; totals persist in `account.json` (`health`).
   `corruptionEvents()` is the number for the W10 self-check.
-- **A newer schema is never written over**: a header, index or state with a newer version makes the store read-only.
-  `account.json` without `v` counts as the oldest schema. Derived files (`lots.json`, `totals.json`) in a newer format
+- **A newer schema is never written over**: a header, index or state with a newer version makes the store read-only. So
+  does a month in a format this build doesn't know (a newer `.col` version, a month file with another extension): the
+  account says "Written by a newer version" instead of showing a history with a hole. Copies people and tools leave
+  (`.bak`, `.old`, `.partial`, `.damaged-<ms>`, `Months.COPY_SUFFIXES`) are ignored.
+  `account.json` without `v` counts as the oldest schema. Derived files (`lots.json.gz`, `totals.json.gz`) in a newer format
   are ignored and rebuilt; a newer `slots.json` is kept as `slots.json.newer` and its fills recovered from the journal.
 
 ## session.json (player-owned, live tracker)
@@ -86,7 +87,7 @@ root, so 1.x (which lists every `*.json` there as an account) never sees it, and
 |---|---|---|
 | `lastLogoutAt`, `lastSeenAt` | `AccountRuntime.Player` (logout, minute heartbeat) | the bound for offline fills (multi-client.md) |
 | `lv` | `SessionState.writeTo` | version of the keys below (1) |
-| `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last activity (`at`, absent when it happened while logged out), ticks to first fill |
+| `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, zero?, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last seen with nothing filled (`zero`), last activity (`at`, absent when it happened while logged out), ticks to first fill |
 | `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
 | `aliases` | `AccountRuntime.Player` | `{"<tracker's id>": "<trade id>"}`: orders recorded under the id their first part has (a 1.x client's, another PC's); the newest 64 |
 | `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
@@ -115,6 +116,8 @@ v1 file's last offers are not carried over: their ids are not the history's.
 | `AccountStore` | `tryAcquireLease()` (runs housekeeping), `append(records)` / `appendBatch(Append(record, arrivedAt, items))` (validated, all or nothing, returns positions), `loadHot(fromMonth)`, `loadRecent(n)` (tests only so far), `loadMonths(from, to)`, `loadItem(itemId)`, `loadAll`, `poll()`, `sealDue()` / `seal(m)`, `state()` + `saveState()`, `writeFile`/`readFile` (whole-file caches), `health()` |
 | `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + totals.json, refused when their positions disagree or their `v` is newer; totals in an older build's index.json are still read), profile records |
 | `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `openOrder` / `endOthers` / `reconcileLogin(slots, elsewhere, lastLogout, login)` ("The same order?") |
+| `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (`lots.json.gz` + `totals.json.gz`, refused when their positions disagree or their `v` is newer), profile records |
+| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `reconcileLogin(slots, lastLogout, login)` |
 | `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
 | `V1Sync(store, gameRoot, gson)` | `checkForExternalChanges()` (re-import 1.x changes), `importNow()`, `importOnce(file)`, `freeze()`, `confirm()` / `isConfirmedByUser()`, `writeNow(createIfMissing)` (the escape hatch: re-import first, then write 2.0's trades), pending deletions |
 | `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (see Unclaimed files) |
@@ -146,11 +149,13 @@ only grow; it ends once; a slot holds one order at a time.
    `SameOrder.underItsId` compares it with the recorded order: it is that order, or something known of it (an older sight that
    waited in a file, its end shown again until it is collected), or another order. Another one is first seen now: rules 3
    and 4, and the tracker gets its id and forgets the first one's start (`RecordedAs`).
-2. **An order seen being placed is another one than any known before that** (`SameOrder.placedAfter`).
+2. **An order seen being placed, or with nothing filled, is another one than any recorded before that** (the last time counts)
+   (`SameOrder.placedAfter`): 2.0 records nothing of an order before its first fill. A 1.x file can hold one with nothing filled;
+   it has no units, so whatever fits goes on with it.
 3. **Any other is the slot's open order if it fits** (`SameOrder.fits`), else a new one. "Open" is what the journal says now, read
    again before it is used: the engine of a client that doesn't write can be behind.
 4. **A slot holds one order.** Of the recorded orders, a slot can only still show the newest one, open or finished: an older one
-   isn't continued, whatever its id. When another order is recorded in the slot, or a login shows another one or nothing, what was
+   isn't continued, whatever its id, nor is one the tracker saw before that and nothing was recorded of. When another order is recorded in the slot, or a login shows another one or nothing, what was
    open there ended unseen: closed as cancelled with what is known, flagged `unobs`. If it shows again after all, it opens again.
 5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
    raced the cancel. (Not known to happen; counting it twice would be the harm.) Growing later than that, it is another order.
@@ -163,15 +168,20 @@ only grow; it ends once; a slot holds one order at a time.
 | Same slot and item, listed at another price while logged out | two (3) |
 | An order placed in 2.0 goes on in a 1.x client, or the other way round | one (3). 1.x knows when an order was placed only if it saw that; a later start than ours makes two (2) |
 | The order known here ended on another PC or in 1.x, and the same offer was placed again there, recorded there or not | two (1, 4), also when the second one shows exactly what was known of the first |
+| An order seen placed here got its fills and its end elsewhere, and the same offer placed again there was over by the login | the first one as recorded there; the second one isn't recorded (6): nobody saw it run, and the other PC's lines can still bring it |
+| An order with nothing filled in a 1.x file or among another PC's lines goes on here | one (2) |
 | Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
 | It ended elsewhere and waits to be collected | one (1) |
+| The same offer starts right after the login, before the GE is read (3 s) | two (2, 4): for the read's reconciliation a slot an order started in since the login is empty |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
 | An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
 | The same on another PC, whose journal lines come here only after this login's offers were recorded | not known at that login: one. What sync brings later isn't looked at again |
 
-`SameOrderTest` has a test for each case, and `RandomPlayTest` plays all of them at random against a simulated game.
+`SameOrderTest` has a test for each case, `FirstLookTest` checks every combination of what decides the first look at a slot after a
+login, and of an import from 1.x (what the tracker knew, what the journal says happened since and what it doesn't, what the slot
+shows, what follows), and `RandomPlayTest` plays all of them at random against a simulated game.
 
 **Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
 (`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`), also while sync recalculates
@@ -188,14 +198,137 @@ package-private part per concern. Each file starts with who owns it and from whi
 | `StoreContext` | What every part shares: folder, options, lock and lease owner, `StorageHealth`, `ItemResolver`, the read-only flag, line decoding (`decode`, counted once per line), file stamps |
 | `StateFile` | `account.json` and `.bak`: load (falls back to the backup, keeps unreadable copies), save with backup rotation, change detection |
 | `JournalCaches` | Owns the in-memory views the parts share and every invalidation of them, named for the event: `journalFilesChanged`, `plainRewritten`, `followIndex` (another writer sealed), `leaseTaken`, `reloaded`. Holds the plain journals' item indexes and the follow positions |
-| `SealedIndex` | `index.json` in memory (held by `JournalCaches`): load, save, extra sections, `check` against the sealed files, crash-left entries (`dropUnreplacedSeals`), stream base and merged prefix |
+| `SealedIndex` | `index.json.gz` in memory (held by `JournalCaches`): load, save, `check` against the closed files, crash-left entries (`dropUnreplacedSeals`), stream base and merged prefix |
 | `MonthListing` | The folder's journal files as last listed (held by `JournalCaches`) |
 | `JournalWriter` | `appendBatch`/`appendLines` under the exclusive guard, headers, torn-tail repair |
-| `MonthScanner` | The line reads the others build on: a month's stream, lines at sealed offsets, the plain part of a sealed month, a month's stream end |
-| `JournalReader` | The `load*`/`scan*` reads, item reads through the index offsets and plain item indexes, `monthEnd`, `indexOf` |
+| `MonthScanner` | The line reads the others build on: a month's stream or its closed part alone, filtered (`RowFilter`), and a month's stream end |
+| `JournalReader` | The `load*`/`scan*` reads, item reads through the closed months that hold the item and the plain item indexes, `monthEnd`, `indexOf` |
 | `Follower` | `poll`, `skipToEnd`, `relist`, and the positions of this store's own appends |
+| `MonthBuild` | Builds a closed month and its index and checks it gives every line back (`Sealer`, `JournalBuilder`) |
 | `Sealer` | `seal`/`sealDue`, `finishInterruptedSeals`, the `sealStepHook` crash-test hook |
 | `Housekeeping` | What taking the lease does: stale temps, interrupted seals, torn tails, index check |
+
+## Closed months
+
+Package `v2.storage.columns`. A month is closed a day after it ends (`sealDue`), and by the upgrade and a restore for past
+months. Its plain journal is replaced by `journal-YYYY-MM.col`, which holds the same lines as columns, about 2.5x smaller
+than zipped text and faster to read. The current month stays an append-only text file.
+
+**What must stay true: positions are bytes of the text.** Sync cursors, the 1.x mirror, followers and open lots remember
+`monthOrdinal << 40 | offset`, where the offset counts the bytes of the month's lines as text. The file stores each
+line's length in bytes, so every line comes back at its offset whatever its language, and late lines go on from
+`bytes`.
+
+### File layout, version 1
+
+Numbers are varints: 7 bits per byte, low bits first; a *num* also carries its sign in the lowest bit (zigzag). CRCs are
+CRC-32. Fixed-size numbers are little-endian.
+
+```
+"FUMC", version (1 byte)
+directory      body size (4 bytes), body, CRC of the body (4 bytes)
+row groups     one after the other, up to 4,096 lines each
+directory      the same bytes again
+directory size with its 8 bytes around the body (4 bytes), version (1 byte), "FUMC"
+
+directory body    line count · bytes of the lines · size and CRC of the plain journal the last seal took in · group count
+                  per group: lines · bytes of its lines · its bytes in this file (0: lines that were lost) · its CRC
+
+row group         row count · rows that are facts · choices · results · not understood
+                  item count, then the items its lines concern (sorted, each as a num from the previous one)
+                  text count, then each text: size, UTF-8 (account ids, states, reasons, id prefixes)
+                  id count
+                  per column: size · size as stored (left out when the size is 0; the same: not deflated)
+                  the columns, in the order of `Column`, each deflated on its own (raw deflate)
+```
+
+- **Rows.** `KIND` says how a line is stored: trade, fill and transaction rows have columns; every other line (choices,
+  voids, movements, headers, recipe transactions, a record with a rare field, an unknown kind, anything unreadable) is
+  text with its uuids taken out. A record takes the columns only when encoding it gives the line back byte for byte.
+- **Lines the closing build didn't understand** (an unknown kind, a line that doesn't decode) are counted apart. A newer
+  build may know them, so every read gets them whatever it asked for, decodes them, and decides then. The index counts them
+  too, and never says of such a month that an item or a choice isn't in it.
+- **Named values are frozen** (`ColumnValues`): columns hold only the states, types and methods that existed when version 1
+  was made. A record with any other value is stored as text. Never add a value there: an older build with version 1 couldn't
+  give the line back, and so couldn't back the month up or close it again. The same goes for a field the build doesn't know:
+  its line is kept as text, where a newer build finds it (`est`, which 2.0 writes itself, is the exception).
+- **Ids** are most of the size and don't compress. Each uuid is stored once per group (14 bytes, plus the 2 that hold
+  its version bits in columns of their own); a use of an id is 0 for a new one or how many ids back it is.
+- **Expected values.** A fill mostly repeats its trade, and a transaction's money and times follow from its fills, so these
+  columns hold the difference to what `Facts` and `Legs` expect, nearly always 0. **These expectations are part of the
+  format**, the 2025 GE tax rule in them included: changing one makes every closed month read wrong.
+- **What a read skips.** Months by the index; groups by their item list, their kinds and their offsets; columns that no
+  wanted row needs aren't decompressed (`LateColumn`). Choices are read without touching the trades.
+- **What a reader doesn't trust.** Both directories must parse and add up to their own totals: an empty one (a file of
+  zeros) or one that doesn't is damage, never an error, and the other is tried. Counts and sizes are bounded by the file's
+  size before anything is allocated. A record whose text isn't as long as `LENGTH` says is reported as damage instead of being
+  given back. A value columns shouldn't hold costs its own line only, and a group holding one is carried over as it is.
+- **What else is part of the format.** Column rows are given back by encoding the record again, so **`RecordCodec`'s and
+  `JournalLines.encode`'s output, and how `Shares.share` splits an amount, are part of version 1**. A new field is only
+  written when it is set: then old lines still encode as they did, and a line with the field is stored as text until a version
+  has a column for it.
+
+`MonthFileFormatTest` reads a file made when version 1 was made: a column row for every field and value columns may hold
+(`GoldenRows.EVERYTHING`), every record kind as text, and lines nobody understands. If it fails, the reader (or one of the classes above) changed. To change the format,
+bump `MonthFile.VERSION` and add a reader for the old version, with its own file in that test.
+
+### Sealing, step by step
+
+Under the writer lease and the exclusive guard, so nobody appends or reads meanwhile (`Sealer.sealLocked`):
+
+| | Step | What a crash after it leaves | Who puts it right |
+|---|---|---|---|
+| 1 | Repair a torn last line of the plain journal; read it and the current `.col`, if any | nothing new | - |
+| 2 | Build the new file in memory: the current file's row groups as they are, then the plain lines. Read it back and compare every new line and its offset (text rows by their bytes, column rows by their record, which encodes to the line exactly) | nothing new | - |
+| 3 | Write `journal-M.col.tmp`, fsync, read it back, compare | a `.tmp` file | removed when the lease is taken |
+| 4 | Save `index.json.gz` (fsync, atomic replace, fsync of the folder): the month's new entry, with the size and CRC of the plain journal it takes in (`mergedBytes`, `mergedCrc`) and how long the closed lines were before (`closingOver`) | an entry about a file that isn't there | every open compares the entry with the file (size, CRC of its directory) and indexes what is there instead; `closingOver` says where late lines start when that file is damaged |
+| 5 | Replace `journal-M.col` (atomic), fsync of the folder | the plain lines are in both files | `mergedBytes` and CRC match the start of the plain journal: readers skip that part, the lease holder deletes it |
+| 6 | Delete the plain journal | an entry that still says "being closed" | cleared when the lease is taken |
+| 7 | Save the index without `closingOver`, then `account.json` (`sealedThrough`) | - | - |
+
+- **The file always says which plain journal it took in last** (its directory), and every read checks a plain journal next to
+  it against that. So the lines don't come back twice when the index is lost after step 5, nor when a sync tool or an undelete
+  puts the plain journal back months later.
+- The folder is fsync'd on Linux and macOS, where a rename may otherwise reach the disk before the one it depends on. Windows
+  can't, and NTFS journals renames in order.
+- If step 2 finds a difference (a bug), the month is stored as text rows. If that differs too, or step 3 does, nothing changes:
+  the month stays a plain journal, which everything reads, and `SEAL_VERIFY_FAILED` is counted.
+- If step 5 fails (Windows: the file is held open), the old index entry is put back and the `.tmp` is deleted, as it is when
+  step 3 fails (a full disk).
+- If the plain journal can't be deleted in step 6 (an antivirus reads it), it is tried a few times, then left: reads skip what
+  it repeats, and the next start or seal tries again. The account opens and records meanwhile.
+- **Late lines** (a sync pull, a correction) go to a new plain journal next to the closed file. Its first byte is at
+  `bytes`. Sealing again adds them as another group; a last group under 2,048 lines is written again with them, so they
+  don't pile up.
+- **Damage.** A group whose CRC is wrong is reported (`MONTH_DAMAGED`) and its lines are missing; the directory says how
+  long they were, so later lines keep their offsets. Sealing again carries the damaged group over as it is. When both
+  directories are damaged nothing can be found: the file is copied to `.damaged-<ms>` before the next seal, and the index
+  says where late lines start. The same copy is made of a file that was cut short. No damage to a month's content keeps the
+  account from opening.
+- **A file that can't be read at all** (locked, a disk error) isn't damage: the lines are there. The start reads it again for
+  about 2 s (`LockedReads`), then fails as a whole and writes nothing.
+
+Followers read under the shared guard, so never during a seal. `poll()` goes on from its offset in the new file.
+
+### Size and speed
+
+Closed months and side files of the four real histories, against zipped text (whole-month groups would save another 7%;
+groups of 2,048 lines cost 4% more):
+
+| | Closed months | Index, lots, totals |
+|---|---|---|
+| Novitas, keep past | 17.6 → 7.2 MB | 3.1 → 0.25 MB |
+| Novitas, recalculated | 17.7 → 7.3 MB | 7.1 → 1.3 MB |
+| TakinaInoue | 1.05 → 0.58 MB | 0.58 → 0.11 MB |
+| A big flip | 0.16 → 0.09 MB | 0.15 → 0.03 MB |
+
+Uuids are 4.5 of Novitas's 7.2 MB. Reading an item with 13,800 lines takes 150 ms of CPU (it was 320), every line 0.75 s
+(1.5 s). An item with few lines on a very large history is slower, 10 to 20 ms instead of 5 to 13, because its whole row
+groups are decoded. Closing a month costs about 27 µs a line, most of it checking: 0.8 to 1.3 s for 35,000 lines.
+
+**Before the release** 2.0 closed months as `.jsonl.gz`. No build reads those any more. An account that has one is moved to
+`<hash>.old-format-<ms>` when the writer starts (`Dirs.recoverLeftovers`), with a log line, and is upgraded again from its
+1.x file. If the folder can't be moved, the account stays read-only.
 
 ## v1 migration and rollback (W3)
 
@@ -307,12 +440,10 @@ both too: the copy still stands in, so nothing looks deleted, and restoring agai
 - **`slots.json` is not fsync'd.** What makes a fill saved is its journal line (appended and fsync'd). The file only
   carries fills still buffered. A process crash keeps it (OS cache); after a power loss `recover()` falls back to the
   journal and the login reconcile records the buffered units as an offline fill.
-- **Sealed indexes stay in memory compactly**: per-item offsets are exact-size `int[]` once a month is complete
-  (`MonthIndex.compact`), 1.7 MB instead of 4.9 MB on Novitas.
 - **Period totals skip months**: each month index records the earliest `closedAt` of its transactions, the months those
-  `closedAt` fall in, its voids and unreadable lines (`settled` in `index.json`). `loadSettling` skips sealed months
-  that can't hold a transaction closed in the partial range (no void, no unreadable line). An index saved without the
-  stats is always read. A month's header line doesn't count as unreadable.
+  `closedAt` fall in, its voids and unreadable lines. `loadSettling` skips closed months that can't hold a
+  transaction closed in the partial range (no void, no unreadable line). A month's header line doesn't count as
+  unreadable. In the same way item reads skip months without the item, and `loadHot` skips months without a choice.
 - **Lines decode without a JSON tree** (`FastLines`): trades, fills, transactions and decisions exactly as the codec
   writes them are read straight from the text, about 5x faster. Anything else (an escape, an unknown key, damage) goes to
   the general decoder, so a line never means something else. `FastLinesTest` compares both on every fixture, on random
@@ -321,6 +452,8 @@ both too: the copy still stands in, so nothing looks deleted, and restoring agai
   places old lines that don't; past the bound it forgets and those lines go to item 0, which every item read includes.
 
 ## Measured (corpus, Windows desktop, JDK 11, other load on the machine)
+
+The table is from before months were stored as columns ([Size and speed](#size-and-speed) has the current sizes).
 
 | Account | v1 file | Journal on disk | Convert | Cold open | Cold last 3 data months | Cold top item history | Cold full load |
 |---|---|---|---|---|---|---|---|

@@ -31,7 +31,7 @@ public final class TimingProbe
 			s.tryAcquireLease();
 			out.addProperty("openMs", ms(t0));
 
-			// sealed months answer from index.json; the plain current month is scanned
+			// sealed months answer from the index; the plain current month is scanned
 			List<YearMonth> months = s.months();
 			Map<Integer, Integer> perItem = new HashMap<>();
 			List<YearMonth> data = new ArrayList<>();

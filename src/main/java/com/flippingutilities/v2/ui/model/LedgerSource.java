@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * History-side data: accounts, period totals, holdings by type, an item's History. Seam for the W2 ledger snapshots
- * (period totals from {@code index.json}, holdings from {@code lots.json}, per-item transactions).
+ * (period totals from {@code totals.json.gz}, holdings from {@code lots.json.gz}, per-item transactions).
  * <p>
  * Threading: called on the sidebar worker thread, never on the EDT. May read journals; must not re-match trades
  * (reads locked transactions only), so repeated calls are cheap and stable.

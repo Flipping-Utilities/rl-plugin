@@ -34,6 +34,11 @@ Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
 - Scans run on the `flipping-unresolved` thread (min priority). They read the published `LedgerSnapshot` and load item
   histories through `engine.itemHistory`, so every load is one small task on the ledger thread. They never hold the
   ledger thread for a whole pass.
+- **A full pass reads items together** (`ItemLoads`): a closed month costs nearly the same to read for one item as for
+  sixty. The pass says which items it scans next, and `engine.itemHistories` reads up to 64 of them, 4,000 lines at most
+  (2 to 3 MB; counted in the month index before reading), one month per task on the ledger thread. When the ledger
+  changes between two of those tasks, the batch is dropped, the item is read alone, and the next batch is smaller. Nothing
+  depends on the batches: an item that isn't in one is read when it is asked for.
 - `start()` runs a full pass. After that, each snapshot triggers an **incremental** pass. It compares a per account+item
   signature (index rows of the item plus its open lots) and rescans the items that changed, on every account (another
   account's lots change cross-account guesses), plus the items whose last scan **loaded** a changed item (a recipe

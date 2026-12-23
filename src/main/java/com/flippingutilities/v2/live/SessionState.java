@@ -122,6 +122,7 @@ public class SessionState
 				.totalQty(o.get("total").getAsLong())
 				.listedPrice(o.has("price") ? o.get("price").getAsLong() : 0)
 				.createdAt(o.has("createdAt") ? o.get("createdAt").getAsLong() : null)
+				.unfilledAt(o.has("zero") ? o.get("zero").getAsLong() : null)
 				.firstSeenAt(o.has("seen") ? o.get("seen").getAsLong() : 0)
 				.filledQty(o.has("filled") ? o.get("filled").getAsLong() : 0)
 				.spent(o.has("spent") ? o.get("spent").getAsLong() : 0)
@@ -160,6 +161,10 @@ public class SessionState
 			if (t.getCreatedAt() != null)
 			{
 				o.addProperty("createdAt", t.getCreatedAt());
+			}
+			if (t.getUnfilledAt() != null)
+			{
+				o.addProperty("zero", t.getUnfilledAt());
 			}
 			o.addProperty("seen", t.getFirstSeenAt());
 			o.addProperty("filled", t.getFilledQty());

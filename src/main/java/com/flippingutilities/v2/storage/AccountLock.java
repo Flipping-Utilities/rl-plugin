@@ -16,8 +16,8 @@ import net.runelite.client.util.Filepath;
  * mandatory and would block readers). Two byte regions:
  * <ul>
  * <li><b>lease</b> (byte 0, exclusive, {@code tryLock}, held for a session): the client where the account is logged
- * in. Only the holder seals months, compacts, repairs tails and writes {@code account.json}, {@code index.json},
- * {@code lots.json} and {@code slots.json}. The OS releases it when the process dies, even on a hard kill.</li>
+ * in. Only the holder seals months, compacts, repairs tails and writes {@code account.json}, {@code index.json.gz},
+ * {@code lots.json.gz} and {@code slots.json}. The OS releases it when the process dies, even on a hard kill.</li>
  * <li><b>guard</b> (byte 1): every append holds it shared for the duration of one write; sealing, compaction and tail
  * repair hold it exclusive. So a compaction can never race an append (the PoC lost 42% of appends without it).</li>
  * <li><b>player</b> (byte 2, exclusive, {@code tryLock}): the client where the account is logged in now. Only it

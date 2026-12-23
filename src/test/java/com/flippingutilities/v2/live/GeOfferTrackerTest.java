@@ -212,6 +212,51 @@ public class GeOfferTrackerTest
 		assertTrue(r.isCompletedLive());
 	}
 
+	/** Not collected yet at the next login: it was recorded, and announced, when it finished. */
+	@Test
+	public void aFinishedOrderShownAgainAtTheNextLoginIsNoNews()
+	{
+		live(ev(6, SELLING, AGS, 0, 3, 15_100_000, 0, ++tick));
+		assertEquals(OfferSeen.Start.PLACED, live(ev(6, SOLD, AGS, 3, 3, 15_100_000, 45_300_000, ++tick)).getStart());
+		GeOfferTracker after = tracker(roundTrip(tracker.takeState()));
+		GeOfferTracker.Result again = after.observe(ev(6, SOLD, AGS, 3, 3, 15_100_000, 45_300_000, 1), true);
+		assertEquals(OfferSeen.Start.OVER, again.getStart());
+
+		// one that finished while logged out is
+		live(ev(6, SELLING, AGS, 0, 3, 15_100_000, 0, ++tick));
+		live(ev(6, SELLING, AGS, 1, 3, 15_100_000, 15_100_000, ++tick));
+		after = tracker(roundTrip(tracker.takeState()));
+		GeOfferTracker.Result sold = after.observe(ev(6, SOLD, AGS, 3, 3, 15_100_000, 45_300_000, 1), true);
+		assertEquals(OfferSeen.Start.PLACED, sold.getStart());
+	}
+
+	/** The slot was empty at the login, and an order starts in it before the GE is read: it was seen being placed. */
+	@Test
+	public void anOrderThatStartsInARestoredSlotIsSeenLive()
+	{
+		live(buy(0, BUYING, 0, 10, 50));
+		live(buy(0, BUYING, 5, 10, 50));
+		String first = tracker.slot(0).getId();
+		GeOfferTracker after = tracker(roundTrip(tracker.takeState()));
+		after.observe(ev(0, EMPTY, 0, 0, 0, 0, 0, 1), true);
+		after.observe(buy(0, BUYING, 0, 10, 50), false);
+		GeOfferTracker.Result r = after.observe(buy(0, BUYING, 6, 10, 50), false);
+		assertFalse(first.equals(r.getTrade().getId()));
+		assertEquals(OfferSeen.Start.PLACED, r.getStart());
+		assertEquals(Quality.LIVE, r.getQuality());
+
+		// also when the last session's had nothing filled either
+		live(buy(1, BUYING, 0, 10, 50));
+		first = tracker.slot(1).getId();
+		after = tracker(roundTrip(tracker.takeState()));
+		after.observe(buy(1, BUYING, 0, 10, 50), false);
+		assertFalse(first.equals(after.slot(1).getId()));
+		// a login that shows it again is another thing
+		after = tracker(roundTrip(tracker.takeState()));
+		after.observe(buy(1, BUYING, 0, 10, 50), true);
+		assertEquals(first, after.slot(1).getId());
+	}
+
 	@Test
 	public void aCollectClearsTheSlot()
 	{
@@ -364,13 +409,14 @@ public class GeOfferTrackerTest
 
 	/**
 	 * Review: a slot emptied while logged out (collected on mobile) sends no event at login. The login read drops its
-	 * order, so the session stops counting; read before the GE loaded, the order gets its id back when it comes.
+	 * order, so the session stops counting; read before the GE loaded, an order with fills gets its id back when it comes (one
+	 * without is as good as new: nothing is recorded of it).
 	 */
 	@Test
 	public void theLoginReadDropsSlotsEmptiedWhileLoggedOut()
 	{
 		String id0 = live(buy(0, BUYING, 0, 10, 100)).getSlot().getId();
-		String id3 = live(ev(3, SELLING, AGS, 0, 1, 15_000_000, 0, ++tick)).getSlot().getId();
+		String id3 = live(ev(3, SELLING, AGS, 1, 2, 15_000_000, 15_000_000, ++tick)).getSlot().getId();
 		tracker.stop(now.get());
 		tracker = tracker(roundTrip(tracker.takeState()));
 		now.addAndGet(3_600_000);
@@ -394,9 +440,9 @@ public class GeOfferTrackerTest
 		assertEquals("no live offer: no session time", counted, tracker.sessionMs(login + 60_000));
 
 		// the GE wasn't loaded yet: the order comes later and takes its id back
-		GeOfferTracker.Result back = tracker.observe(ev(3, SELLING, AGS, 0, 1, 15_000_000, 0, ++tick), false);
+		GeOfferTracker.Result back = tracker.observe(ev(3, SELLING, AGS, 1, 2, 15_000_000, 15_000_000, ++tick), false);
 		assertEquals(id3, back.getSlot().getId());
-		assertNull(back.getTrade());
+		assertEquals("it moved while nobody watched, if at all", Quality.OFFLINE, back.getQuality());
 		assertNull(tracker.observe(buy(0, BUYING, 0, 10, 101), false).getTrade());
 		assertNotEquals("another order in a slot emptied for real gets a new id", id0, tracker.slot(0).getId());
 		assertFalse("no read, nothing dropped", tracker.loginSlots(null));

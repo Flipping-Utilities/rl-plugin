@@ -25,7 +25,7 @@ import static com.flippingutilities.v2.storage.TestRecords.*;
 import static org.junit.Assert.*;
 
 /**
- * Crash and corruption fuzzing: a crash at every step of a seal, torn tails at random offsets, damaged gzip, index and
+ * Crash and corruption fuzzing: a crash at every step of a seal, torn tails at random offsets, damaged closed months, index and
  * state files. Nothing that reached the journal whole may be lost, nothing may be invented, and the store keeps
  * working.
  */
@@ -100,12 +100,14 @@ public class RobustnessTest
 		{
 			for (String step : Arrays.asList("verified", "indexed", "replaced", "deleted"))
 			{
-				crashDuringSeal(step, reseal);
+				crashDuringSeal(step, reseal, false);
+				crashDuringSeal(step, reseal, true);
 			}
 		}
 	}
 
-	private void crashDuringSeal(String step, boolean reseal) throws Exception
+	/** @param indexLost the index is damaged too: the closed file itself tells what of the plain journal it holds */
+	private void crashDuringSeal(String step, boolean reseal, boolean indexLost) throws Exception
 	{
 		Filepath root = tempRoot("crash");
 		Filepath dir = root.joinSegment(ACC);
@@ -144,7 +146,11 @@ public class RobustnessTest
 			}
 			Sealer.sealStepHook = null;
 		}
-		String what = step + (reseal ? " (re-seal)" : "");
+		String what = step + (reseal ? " (re-seal)" : "") + (indexLost ? " without the index" : "");
+		if (indexLost)
+		{
+			Files.write(path(dir).resolve(AccountStore.INDEX_FILE), new byte[]{1, 2, 3});
+		}
 		// a reader that doesn't take the lease (no housekeeping) already sees every line exactly once
 		try (AccountStore reader = AccountStore.open(root, ACC, options(clock)))
 		{
@@ -288,7 +294,7 @@ public class RobustnessTest
 	// ------------------------------------------------------------------ damaged files
 
 	@Test
-	public void damagedGzipNeverThrowsOrInventsRecords() throws Exception
+	public void aDamagedClosedMonthNeverThrowsOrInventsRecords() throws Exception
 	{
 		Random rnd = new Random(7);
 		Set<String> all = new HashSet<>();
@@ -298,7 +304,7 @@ public class RobustnessTest
 		}
 		for (int iter = 0; iter < 60; iter++)
 		{
-			Filepath root = tempRoot("gz");
+			Filepath root = tempRoot("damaged");
 			clock.set(T0);
 			try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
 			{
@@ -307,8 +313,8 @@ public class RobustnessTest
 				clock.set(T0 + 40 * DAY);
 				assertTrue(s.seal(JAN));
 			}
-			Path gz = path(root).resolve(ACC).resolve(Months.sealedName(JAN));
-			byte[] b = Files.readAllBytes(gz);
+			Path month = path(root).resolve(ACC).resolve(Months.sealedName(JAN));
+			byte[] b = Files.readAllBytes(month);
 			int flips = 1 + rnd.nextInt(4);
 			for (int f = 0; f < flips; f++)
 			{
@@ -319,7 +325,7 @@ public class RobustnessTest
 			{
 				b = Arrays.copyOf(b, rnd.nextInt(b.length)); // truncated too
 			}
-			Files.write(gz, b);
+			Files.write(month, b);
 			try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
 			{
 				assertTrue(s.tryAcquireLease());
@@ -334,11 +340,13 @@ public class RobustnessTest
 				{
 					assertTrue("iter " + iter, s.health().corruptionEvents() > 0);
 				}
-				// still writable, and a late line re-seals around the damage (the damaged copy is kept aside)
+				// still writable, and a late line re-seals around the damage
 				s.appendBatch(Collections.singletonList(new AccountStore.Append(trade("late", 100, true, 1, 9, T0 + DAY),
 					T0 + 2 * DAY, null)));
-				s.seal(JAN);
-				assertTrue(tradeIds(s).contains("late"));
+				assertTrue(s.seal(JAN));
+				List<String> now = new ArrayList<>(ids);
+				now.add("late");
+				assertEquals("iter " + iter + ": a re-seal costs nothing more", now, tradeIds(s));
 			}
 		}
 	}
