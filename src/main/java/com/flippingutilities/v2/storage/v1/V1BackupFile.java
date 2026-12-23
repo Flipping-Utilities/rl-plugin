@@ -108,13 +108,13 @@ public final class V1BackupFile
 	}
 
 	/** What a v1 file holds, to look trades up in. */
-	static final class Content
+	public static final class Content
 	{
 		private final LongIntMap known = new LongIntMap(1 << 12);
 		private final V1Reader.Summary summary;
 
 		/** An unreadable file throws. */
-		Content(V1Source file) throws IOException
+		public Content(V1Source file) throws IOException
 		{
 			try (InputStream in = file.open())
 			{
@@ -122,11 +122,17 @@ public final class V1BackupFile
 				{
 					for (V1Offer o : offers)
 					{
+						file.rename(o);
 						known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
 						known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
 					}
 				});
 			}
+		}
+
+		public boolean has(String tradeId)
+		{
+			return known.get(LongIntMap.hash(tradeId), 0) != 0;
 		}
 
 		boolean has(String tradeId, int itemId, boolean buy, Long time, long filled, long price)

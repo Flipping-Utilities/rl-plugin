@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.SessionState;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.fills.RecordedAs;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import java.util.ArrayList;
@@ -291,9 +292,9 @@ public final class GeRecorder
 			for (Early e : v.events)
 			{
 				GeOfferTracker.Result res = t.observe(e.event, e.offline, e.at);
-				if (res != null && res.getTrade() != null)
+				if (res != null && (res.getTrade() != null || res.getPlaced() != null))
 				{
-					kept.observe(v.account, res.seen());
+					kept.observe(v.account, res.getTrade() == null ? res.getPlaced() : res.seen());
 				}
 			}
 		}
@@ -525,6 +526,10 @@ public final class GeRecorder
 		{
 			record(t.account(), res);
 		}
+		else if (res.getPlaced() != null)
+		{
+			placed(t.account(), res.getPlaced());
+		}
 		saveSoon();
 		show(res);
 		return true;
@@ -539,6 +544,20 @@ public final class GeRecorder
 		catch (RuntimeException x)
 		{
 			log.warn("the live surfaces failed on an offer", x); // it is recorded already
+		}
+	}
+
+	private void placed(String of, OfferSeen offer)
+	{
+		V2Runtime r = records.runtime();
+		PendingRecorder kept = records.kept();
+		if (r != null)
+		{
+			r.observe(of, offer);
+		}
+		else if (kept != null)
+		{
+			kept.observe(of, offer);
 		}
 	}
 

@@ -75,6 +75,12 @@ public final class V1Archive
 		return copy(gameRoot, hash).exists();
 	}
 
+	/** The account has a copy of its v1 file, standing in for it or not. */
+	static boolean hasCopies(Filepath gameRoot, String hash) throws IOException
+	{
+		return standsIn(gameRoot, hash) || !others(gameRoot, hash).isEmpty();
+	}
+
 	/** The account's 1.x history is here, as a file or compressed. */
 	public static boolean has(Filepath gameRoot, String hash, String name)
 	{
