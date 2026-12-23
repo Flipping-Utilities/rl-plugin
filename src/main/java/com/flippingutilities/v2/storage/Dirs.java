@@ -97,8 +97,8 @@ public final class Dirs
 	 * Puts back or removes what an interrupted folder swap left in {@code accounts/}:
 	 * <ul>
 	 *   <li>{@code <hash>.repartitioned-<t>}: the account folder before its transactions were filed by month. When the
-	 *   account folder is missing (the swap stopped between its two renames) it is the account: moved back. Otherwise
-	 *   the swap finished and only its deletion failed: removed.</li>
+	 *   account folder is missing (the swap stopped between its two renames), or isn't the account ({@link #putBack}), it is
+	 *   moved back. Otherwise the swap finished and only its deletion failed: removed.</li>
 	 *   <li>{@code <hash>.building-<t>}: an unfinished build, removed when no client is building that account.</li>
 	 * </ul>
 	 * and moves aside an account whose closed months are in the format of a 2.0 build before the release ({@link
@@ -148,13 +148,13 @@ public final class Dirs
 				if ("repartitioned".equals(m.group(2)))
 				{
 					Filepath account = accountsDir.joinSegment(hash);
-					if (!account.exists())
+					if (putBack(f, account))
 					{
-						move(f, account);
 						log.info("account {}: put back the folder an interrupted repartition left aside ({})", hash, f.getFileName());
 					}
 					else
 					{
+						Replaced.carry(f, account);
 						f.deleteRecursively();
 						log.info("account {}: removed {} (left by a finished repartition)", hash, f.getFileName());
 					}
@@ -170,7 +170,76 @@ public final class Dirs
 				log.warn("couldn't recover {}; it stays for the next start", f, e);
 			}
 		}
+		carryOverReplaced(accountsDir, only);
 		return handled;
+	}
+
+	private static final Pattern REPLACED = Pattern.compile("([A-Za-z0-9_-]{1,64})\\.replaced-[0-9-]+");
+
+	/** The crash came between a swap and carrying over what had been recorded in the account's place ({@link Replaced}). */
+	private static void carryOverReplaced(Filepath accountsDir, String only)
+	{
+		java.util.Set<String> hashes = new java.util.TreeSet<>();
+		try (Stream<Filepath> files = Dirs.listing(accountsDir))
+		{
+			files.forEach(f ->
+			{
+				Matcher m = REPLACED.matcher(f.getFileName());
+				if (m.matches() && (only == null || only.equals(m.group(1))))
+				{
+					hashes.add(m.group(1));
+				}
+			});
+		}
+		catch (IOException e)
+		{
+			log.warn("couldn't list {} for folders set aside", accountsDir, e);
+		}
+		for (String hash : hashes)
+		{
+			Filepath account = accountsDir.joinSegment(hash);
+			if (account.exists())
+			{
+				Replaced.carryOver(account);
+			}
+		}
+	}
+
+	/**
+	 * Moves an account's folder back from where a swap put it, unless the account is there. A folder without any month, next to one
+	 * that has some, isn't the account: somebody saved a file of it (its session) while it was away. It goes to {@code
+	 * <name>.replaced-<t>}, as in a swap ({@link JournalBuilder}), and what was recorded in it is carried over ({@link Replaced}).
+	 *
+	 * @return false when the account is there
+	 */
+	public static boolean putBack(Filepath aside, Filepath account) throws IOException
+	{
+		if (isThere(account, aside))
+		{
+			return false;
+		}
+		if (account.exists())
+		{
+			move(account, Replaced.asideFor(account, System.currentTimeMillis()));
+		}
+		move(aside, account);
+		Replaced.carryOver(account);
+		return true;
+	}
+
+	/** {@code account} is the account, and {@code aside} what a swap left of it. */
+	public static boolean isThere(Filepath account, Filepath aside) throws IOException
+	{
+		return account.exists() && (hasMonth(account) || !hasMonth(aside));
+	}
+
+	/** The folder holds at least one month of a journal. */
+	public static boolean hasMonth(Filepath account) throws IOException
+	{
+		try (Stream<Filepath> files = Dirs.listing(account))
+		{
+			return files.anyMatch(f -> Months.parseFileName(f.getFileName()) != null);
+		}
 	}
 
 	/** An account's folder, or what a rebuild or repartition moved aside and a start may put back in its place. */

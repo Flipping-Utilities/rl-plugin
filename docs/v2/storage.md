@@ -23,7 +23,7 @@ every file access, Gson tree API only (no `new Gson()`).
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
       session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
-    <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
+    <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ what stood in the account's place during a swap
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
     stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
     <hash>.old-format-<ms>/        a history of a 2.0 test build whose closed months nothing reads any more (never deleted)
@@ -50,6 +50,12 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   bytes except the arrival of the transaction lines it moves.
 - **Sealing is crash safe at every step** ([Closed months](#closed-months), tested by crashing between each one, with and
   without the index).
+- **A history is never replaced by an empty folder.** A folder is replaced in two renames, and a client can create it again in between
+  by saving a file of the account. A folder without a month next to one that has some isn't the account (`Dirs.isThere`): it goes to
+  `<hash>.replaced-<ms>` and the swap is tried again (up to 5 times; each rename also waits up to 2 s for a program that holds a
+  file). If it still fails, the old folder goes back, at the latest at the next start, and an upgrade whose history isn't in place
+  has failed (`Migrator.fileByMonth`), and the next start tries it again (`V2Runtime.retryNotInPlace`). What was recorded in such a folder reaches the history, once (`Replaced`): its orders wait as
+  offers in `.pending/<hash>`, its `session.json` counts when it is newer.
 - **Damage costs only what is damaged**: a closed month is made of row groups of up to 4,096 lines, each with its own
   CRC, so a damaged spot hides its own group only, and the other lines keep their positions; an unreadable `account.json` falls back to
   `.bak`, and an unreadable copy is kept as `<name>.unreadable-<crc>` before anything overwrites it;

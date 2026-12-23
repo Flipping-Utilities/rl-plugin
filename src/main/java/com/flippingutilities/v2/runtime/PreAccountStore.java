@@ -37,7 +37,7 @@ import net.runelite.client.util.Filepath;
 @Slf4j
 final class PreAccountStore
 {
-	static final String DIR = ".pending";
+	static final String DIR = com.flippingutilities.v2.storage.Replaced.WAITING;
 
 	/** What one client saw for one account. */
 	static final class Waiting

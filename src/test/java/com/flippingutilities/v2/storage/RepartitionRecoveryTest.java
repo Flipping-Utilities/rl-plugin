@@ -132,6 +132,68 @@ public class RepartitionRecoveryTest
 		}
 	}
 
+	/** Somebody created the account's folder again between the two renames (a file it saved at that moment): the history isn't that. */
+	@Test
+	public void aFolderCreatedInBetweenIsntTheAccount() throws Exception
+	{
+		try (ProfileStore p = new ProfileStore(tempRoot("rr-between"), options(clock)))
+		{
+			Filepath accounts = converted(p);
+			long before = lines(p);
+			Path account = TestRecords.path(accounts).resolve(ACC);
+			try (DirFaults f = DirFaults.refuse((from, to) ->
+			{
+				if (!from.startsWith(ACC + ".building-"))
+				{
+					return false;
+				}
+				try
+				{
+					Files.createDirectories(account);
+					Files.write(account.resolve("session.json"), new byte[]{'{', '}'});
+				}
+				catch (java.io.IOException e)
+				{
+					throw new AssertionError(e);
+				}
+				return true;
+			}))
+			{
+				Repartition.run(p, ACC);
+				fail("the refused move fails the repartition");
+			}
+			catch (java.io.IOException expected)
+			{
+				// the journal as converted stays
+			}
+			Dirs.recoverLeftovers(accounts, null);
+			assertEquals(before, lines(p));
+			assertTrue(p.account(ACC).tryAcquireLease());
+		}
+	}
+
+	/** The same, found at the next start. */
+	@Test
+	public void aLeftoverAsideNextToAnEmptyFolderIsTheAccount() throws Exception
+	{
+		Filepath root = tempRoot("rr-empty");
+		long before;
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			converted(p);
+			before = lines(p);
+		}
+		Path accounts = TestRecords.path(root).resolve("accounts");
+		Files.move(accounts.resolve(ACC), accounts.resolve(ACC + ".repartitioned-123"));
+		Files.createDirectories(accounts.resolve(ACC));
+		Files.write(accounts.resolve(ACC).resolve("session.json"), new byte[]{'{', '}'});
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			Dirs.recoverLeftovers(p.accountsDir(), null);
+			assertEquals(before, lines(p));
+		}
+	}
+
 	/** A crash between the two renames: the account folder is missing and the old one is aside. */
 	@Test
 	public void aLeftoverAsideIsTheAccountWhenItsFolderIsMissing() throws Exception

@@ -401,10 +401,10 @@ public final class BackupService
 				}
 				catch (IOException | RuntimeException e)
 				{
-					Filepath dir = profile.accountsDir().joinSegment(hash);
-					if (aside[0] != null && !dir.exists())
+					if (aside[0] != null)
 					{
-						com.flippingutilities.v2.storage.Dirs.move(profile.accountsDir().joinSegment(aside[0]), dir);
+						com.flippingutilities.v2.storage.Dirs.putBack(profile.accountsDir().joinSegment(aside[0]),
+							profile.accountsDir().joinSegment(hash));
 					}
 					throw e;
 				}
