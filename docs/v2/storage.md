@@ -433,6 +433,7 @@ alone.
 | `<hash>.rebuild-<ms>` | the rebuild finished and an automatic backup holds every journal line of the folder (compared month by month). It stays while it holds bytes 2.0 couldn't read (`.torn-`, `.damaged-`, `.unreadable-`), up to 30 days |
 | `<hash>.before-restore-<ms>` | 30 days, and an automatic backup holds all of it, or two newer ones took that backup's place |
 | `<hash>.failed-<ms>`, `.stale-<ms>`, `.replaced-<ms>` | 30 days (made from the v1 file, which stays) |
+| `<hash>.before-claim-<ms>` | never: undoing the claim needs it ([w3-migration.md](w3-migration.md), "A file under an old name") |
 | automatic backups | the newest 2 per account and reason that read back in full stay |
 
 A folder with offers in its inbox that were never journaled always stays. What a `.replaced-` folder has was carried over; it goes

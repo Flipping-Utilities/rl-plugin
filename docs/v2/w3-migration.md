@@ -281,6 +281,28 @@ restore, and applying deletions. "Export first…" before a delete saves a full 
 
 2.1 auto-switch: `Host.autoSwitch()` upgrades every account in hybrid without the window. Off.
 
+### A file under an old name
+
+1.x names a file after the player and doesn't write whose it is. After a rename nobody logs in under that name again, so the
+file waits. `V2Runtime.claimable()` lists such files (name, offers, first year and 1.x's all-time profit, each null until it is
+read). Files that belong to another account, `accountwide.json`, backups and "(earlier)" files are never in it.
+
+- **`claim(file, hash[, name])`** gives the file to an account. It needn't be logged in, nor known on this computer. The file
+  becomes its original and the normal rebuild runs, in the recommended mode. Everything the account has stays: 2.0's trades,
+  those of a file 1.x started under the new name, those the site sent. An account that has a history from 1.x already and
+  took one over refuses a second one.
+- **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
+  with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
+  and the claimed file stays where it is.
+- **`unclaim(hash)`** takes it back, whoever gave it: the user or the automatic match. The account gets the folder it had before
+  (`<hash>.before-claim-<ms>`, never cleaned up), with everything recorded since the claim. The file gets its old name back and
+  waits again; it is written from its copy when it was compressed meanwhile. A trade the file has is the file's: 1.x's trades
+  since the claim are in it. With sync on, the trades that came from the file are deleted on the site.
+  `Claimable.getNotOf()` names the accounts a file was taken from, so a match doesn't choose them again.
+- **A stop in between** leaves the account as before the claim, or claimed. `unclaim` keeps `being-unclaimed.json` in the
+  folder it takes away until it is done; a start that finds it puts the claim back whole.
+- **A restore** changes the history, not whose file it is: the claim stays, and can be undone.
+
 ## 4. Keeping the sidebar fast on a converted account
 
 The upgrade used to journal the account's whole past in the upgrade month (27 MB plain on Novitas). Transactions are now
