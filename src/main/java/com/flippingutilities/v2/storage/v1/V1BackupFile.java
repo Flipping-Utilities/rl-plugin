@@ -6,6 +6,7 @@ import com.flippingutilities.v2.storage.export.RollingBackups;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
@@ -61,7 +62,7 @@ public final class V1BackupFile
 			log.warn("{} stays: the compressed copy of {} doesn't read back the same", backup.getFileName(), v1File);
 			return false;
 		}
-		if (holdsMore(backup, file))
+		if (holdsMore(backup, file, id -> false, true))
 		{
 			log.info("{} holds trades {} doesn't: a compressed copy of it is kept", backup.getFileName(), v1File);
 			if (!hasCopy(profile, hash, backup, V1Converter.sha256(backup), RollingBackups.V1_BACKUP))
@@ -91,14 +92,17 @@ public final class V1BackupFile
 	}
 
 	/**
-	 * True when 1.x's backup holds a finished order, or more recipe flips, than the v1 file, or can't be read. Open
-	 * orders don't count: the released 1.x gives each snapshot of one a new id.
+	 * True when an older copy ({@code backup}, compressed or not) holds a finished order, or more recipe flips, than the v1 file.
+	 * Open orders don't count: the released 1.x gives each snapshot of one a new id.
+	 *
+	 * @param deleted    trade ids that don't count either
+	 * @param unreadable what an older copy that can't be read is taken for
 	 */
-	private static boolean holdsMore(Filepath backup, Filepath file) throws IOException
+	static boolean holdsMore(Filepath backup, Filepath file, Predicate<String> deleted, boolean unreadable) throws IOException
 	{
 		LongIntMap known = new LongIntMap(1 << 12);
 		V1Reader.Summary f;
-		try (InputStream in = file.openInputStream())
+		try (InputStream in = RollingBackups.open(file))
 		{
 			f = V1Reader.read(in, (itemId, name, by, offers) ->
 			{
@@ -110,14 +114,14 @@ public final class V1BackupFile
 			});
 		}
 		boolean[] more = {false};
-		try (InputStream in = backup.openInputStream())
+		try (InputStream in = RollingBackups.open(backup))
 		{
 			V1Reader.Summary b = V1Reader.read(in, (itemId, name, by, offers) ->
 			{
 				for (V1Offer o : offers)
 				{
 					more[0] |= o.isComplete() && o.filled > 0 && known.get(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 0) == 0
-						&& known.get(content(o, itemId), 0) == 0;
+						&& known.get(content(o, itemId), 0) == 0 && !deleted.test(V1Mapping.tradeId(o, itemId));
 				}
 			});
 			return more[0] || b.recipeFlipGroups > f.recipeFlipGroups;
@@ -125,7 +129,7 @@ public final class V1BackupFile
 		catch (IOException | RuntimeException e)
 		{
 			log.debug("{} can't be read", backup.getFileName(), e);
-			return true;
+			return unreadable;
 		}
 	}
 

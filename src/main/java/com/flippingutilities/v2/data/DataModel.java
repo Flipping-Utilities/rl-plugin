@@ -108,9 +108,20 @@ public interface DataModel
 		public final Instant lastWritten;
 		/** When it was frozen (the upgrade), or null. */
 		public final Instant stoppedAt;
+		/** COMPRESSED: a 1.x client has a file under the name all the same, one it started since. */
+		public final boolean startedSince;
+		/** ... which it saved over the file after it was restored. */
+		public final boolean savedOver;
 
 		public V1File(State state, String fileName, Instant lastWritten, Instant stoppedAt)
 		{
+			this(state, fileName, lastWritten, stoppedAt, false, false);
+		}
+
+		public V1File(State state, String fileName, Instant lastWritten, Instant stoppedAt, boolean startedSince, boolean savedOver)
+		{
+			this.startedSince = startedSince;
+			this.savedOver = savedOver;
 			this.state = state;
 			this.fileName = fileName;
 			this.lastWritten = lastWritten;
@@ -300,6 +311,12 @@ public interface DataModel
 	default String deletableV1File(Account account)
 	{
 		return null;
+	}
+
+	/** 2.0 keeps the account's 1.x file compressed: that copy goes with the account. EDT: published state only. */
+	default boolean compressedV1GoesAlong(Account account)
+	{
+		return false;
 	}
 
 	/** {@link #delete(Account)}, also deleting the account's 1.x file when {@code alsoV1File}. Off the EDT. */

@@ -148,7 +148,8 @@ public final class LedgerDataModel implements DataModel
 		{
 			return new V1File(V1File.State.NONE, account.name + ".json", written, null);
 		}
-		return new V1File(t != null && t[2] != 0 ? V1File.State.COMPRESSED : V1File.State.FROZEN, s.getV1File(), written, frozen);
+		return new V1File(t != null && t[2] != 0 ? V1File.State.COMPRESSED : V1File.State.FROZEN, s.getV1File(), written, frozen,
+			t != null && t[3] != 0, t != null && t[4] != 0);
 	}
 
 	@Override
@@ -394,6 +395,13 @@ public final class LedgerDataModel implements DataModel
 		// with the account
 		return s != null && s.isUpgraded() && s.getV1File() != null
 			&& running().profile().gameRoot().joinSegment(s.getV1File()).exists() ? s.getV1File() : null;
+	}
+
+	@Override
+	public boolean compressedV1GoesAlong(Account account)
+	{
+		MigrationStatus s = status(account);
+		return s != null && s.getAccountHash() != null && V1Archive.standsIn(running().profile().gameRoot(), s.getAccountHash());
 	}
 
 	@Override

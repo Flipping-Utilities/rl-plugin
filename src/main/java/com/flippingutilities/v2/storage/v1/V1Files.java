@@ -37,6 +37,9 @@ public final class V1Files
 	private static final int TAIL = 256 * 1024;
 	private static final Pattern ACCOUNT_ID = Pattern.compile("\"accountId\"\\s*:\\s*\"(\\d{1,20})\"");
 
+	/** {@code account.json} key: the name the account had at its last login on this profile, whatever its 1.x file is called. */
+	private static final String LAST_NAME = "lastName";
+
 	private V1Files()
 	{
 	}
@@ -90,6 +93,71 @@ public final class V1Files
 		}
 		out.sort((a, b) -> a.getFile().compareToIgnoreCase(b.getFile()));
 		return out;
+	}
+
+	/** The other account that is linked to this file name (its file may be kept compressed), or null. */
+	public static String linkedToAnother(ProfileStore profile, String hash, String file) throws IOException
+	{
+		for (String other : profile.accounts())
+		{
+			JsonObject v1 = other.equals(hash) ? null : profile.account(other).state().v1();
+			if (v1 != null && v1.has("file") && file.equalsIgnoreCase(v1.get("file").getAsString()))
+			{
+				return other;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Whether the file at the game root under this name is another account's: that one is linked to it, has the name now, or the
+	 * file says so. A name that changed hands: 1.x names its files after the account's name of the moment.
+	 */
+	public static boolean isAnothers(ProfileStore profile, String hash, String file) throws IOException
+	{
+		if (linkedToAnother(profile, hash, file) != null)
+		{
+			return true;
+		}
+		for (String other : profile.accounts())
+		{
+			if (!other.equals(hash) && file.equalsIgnoreCase(nameOf(profile.account(other)) + ".json"))
+			{
+				return true;
+			}
+		}
+		Filepath f = profile.gameRoot().joinSegment(file);
+		String id = f.exists() ? accountIdOf(f) : null;
+		return id != null && !id.equals(hash);
+	}
+
+	private static String nameOf(AccountStore a)
+	{
+		JsonObject state = a.state().json();
+		if (state.has(LAST_NAME))
+		{
+			return state.get(LAST_NAME).getAsString();
+		}
+		com.flippingutilities.v2.model.AccountRecord r = a.state().account();
+		return r == null ? null : r.currentName();
+	}
+
+	/** The account logged in under this name: it is nobody else's any more. Writer. */
+	public static void loggedInAs(ProfileStore profile, String hash, String name) throws IOException
+	{
+		for (String h : profile.accounts())
+		{
+			AccountStore a = profile.account(h);
+			JsonObject state = a.state().json();
+			boolean has = state.has(LAST_NAME) && name.equalsIgnoreCase(state.get(LAST_NAME).getAsString());
+			if (h.equals(hash) == has || !a.holdsLease() || a.isReadOnly())
+			{
+				continue;
+			}
+			// (an empty one: that account's name isn't known now, and its record has the old one)
+			state.addProperty(LAST_NAME, h.equals(hash) ? name : "");
+			a.saveState();
+		}
 	}
 
 	/** Same rule as 1.x's {@code TradePersister.loadAllAccounts}. */

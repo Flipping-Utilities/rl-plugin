@@ -130,6 +130,7 @@ public class V1ArchiveTest extends MultiClientFixture
 		w.rt.cleanUpNow().join();
 		assertTrue("not confirmed", Files.exists(file));
 		w.rt.confirm(A).join();
+		now.addAndGet(LATER);
 		String before = view(w.rt);
 		w.rt.cleanUpNow().join();
 		assertFalse(Files.exists(file));
@@ -586,5 +587,472 @@ public class V1ArchiveTest extends MultiClientFixture
 		now.addAndGet(LATER);
 		w.rt.cleanUpNow().join();
 		assertEquals(Collections.emptyList(), copies());
+	}
+
+	// ------------------------------------------------------------------ a 1.x client that saves over a restored file
+
+	private V1ClientSim openWithShortHistory(String name) throws Exception
+	{
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.startEmpty(name);
+		now.addAndGet(10_000);
+		hub.place(1333, true, 4, 9_000, 4, now.get());
+		hub.save();
+		return hub;
+	}
+
+	/** It never loaded the restored file: what it saves lacks nearly everything, and nobody deleted that. */
+	@Test
+	public void aClientLeftOpenSavesItsShortCopyOverTheRestoredFile() throws Exception
+	{
+		for (boolean savedBefore : new boolean[]{true, false})
+		{
+			String name = seed(savedBefore ? 860 : 861, 40, A);
+			Path file = root.resolve(name + ".json");
+			Client w = upgraded(name);
+			byte[] was = compress(w, name);
+			V1ClientSim hub;
+			if (savedBefore)
+			{
+				hub = openWithShortHistory(name);
+				import1x(w);
+			}
+			else
+			{
+				hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+				hub.startEmpty(name);
+			}
+			w.rt.putV1Back(A).join();
+			touch(file);
+			assertArrayEquals(was, Files.readAllBytes(file));
+			Map<String, Long> before = filled(w.rt, A);
+
+			now.addAndGet(10_000);
+			V1ClientSim.Order o = hub.place(1333, true, 3, 9_100, 3, now.get());
+			hub.save();
+			assertTrue("the short copy", Files.size(file) < was.length / 2);
+			import1x(w);
+			Map<String, Long> after = filled(w.rt, A);
+			assertEquals(3, OtherVersionsTest.units(after, o));
+			assertEquals("nothing else moved", before.size() + 1, after.size());
+			assertFalse("nobody deleted the others", OtherVersionsTest.held(w.rt));
+			assertTrue("the copy stands in again: Restore is offered", Files.exists(copy()));
+			assertArrayEquals(was, unpack(copy()));
+			assertEquals("and the user hears of it", V2Runtime.Notice.Kind.ONE_X_FILE_SHRANK, w.rt.notices().get(0).getKind());
+
+			// a review and a rebuild see the whole history
+			assertTrue(w.rt.review(A).join());
+			await("the review's numbers", () -> status(w, name).getState() == MigrationStatus.State.REVIEW);
+			assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			import1x(w);
+			assertEquals(after, filled(w.rt, A));
+			assertFalse(OtherVersionsTest.held(w.rt));
+
+			// the short file never takes the copy's place
+			now.addAndGet(LATER);
+			w.rt.cleanUpNow().join();
+			assertTrue(Files.exists(file));
+			assertArrayEquals(was, unpack(copy()));
+
+			// closed, and restored again
+			hub.logout();
+			import1x(w);
+			w.rt.putV1Back(A).join();
+			touch(file);
+			assertArrayEquals(was, Files.readAllBytes(file));
+			assertTrue(w.rt.notices().stream().noneMatch(n -> n.getKind() == V2Runtime.Notice.Kind.ONE_X_FILE_SHRANK));
+			assertEquals(after, filled(w.rt, A));
+			close(w);
+			com.google.common.io.MoreFiles.deleteRecursively(root.resolve("accounts"),
+				com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+			Files.delete(file);
+			now.addAndGet(60_000);
+		}
+	}
+
+	/** Saved over between the review and Apply, not imported yet: the rebuild reads the fuller one too. */
+	@Test
+	public void aRebuildRightAfterAShortSaveReadsTheCopy() throws Exception
+	{
+		String name = seed(862, 40, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		compress(w, name);
+		V1ClientSim hub = openWithShortHistory(name);
+		w.rt.putV1Back(A).join();
+		touch(file);
+		Map<String, Long> before = filled(w.rt, A);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = hub.place(1333, true, 3, 9_100, 3, now.get());
+		hub.save();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		import1x(w);
+		Map<String, Long> after = filled(w.rt, A);
+		assertEquals(3, OtherVersionsTest.units(after, o));
+		assertEquals(before.size() + 1, after.size());
+	}
+
+	/** A 1.x client that did load the restored file goes on with it as before, and a trade it deletes is asked about. */
+	@Test
+	public void aClientThatLoadedTheRestoredFileGoesOnWithIt() throws Exception
+	{
+		String name = seed(863, 40, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		compress(w, name);
+		w.rt.putV1Back(A).join();
+		touch(file);
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = hub.place(1333, true, 3, 9_100, 3, now.get());
+		hub.logout();
+		import1x(w);
+		assertEquals(3, OtherVersionsTest.units(filled(w.rt, A), o));
+		assertFalse("the file has everything: it counts", Files.exists(copy()));
+		assertFalse(OtherVersionsTest.held(w.rt));
+
+		String gone = v1Offers(file).stream().filter(id -> filled(w.rt, A).containsKey(id) && !o.uuids.contains(id)).findFirst().get();
+		HeldDeletionsTest.removeFromV1(file, Collections.singleton(gone));
+		import1x(w);
+		assertEquals("asked about", 1, w.rt.pendingDeletions(A).join().getTrades().size());
+		w.rt.resolvePendingDeletions(A, Collections.singleton(gone)).join();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		import1x(w);
+		com.flippingutilities.v2.model.TradeRecord t = w.rt.recentTrades(A, 0).join().stream().filter(x -> x.getId().equals(gone))
+			.findFirst().orElse(null);
+		assertTrue("deleted for good", t == null || t.isDeleted());
+	}
+
+	// ------------------------------------------------------------------ another account takes the name
+
+	private static final String B = "9602";
+
+	@Test
+	public void anotherAccountThatTakesTheNameKeepsItsOwnHistory() throws Exception
+	{
+		String a = seed(870, 20, A);
+		String b = seed(871, 20, B);
+		Path fileA = root.resolve(a + ".json");
+		Path fileB = root.resolve(b + ".json");
+		Client w = upgraded(a);
+		awaitUpgraded(w, b);
+		byte[] wasA = compress(w, a);
+		byte[] wasB = Files.readAllBytes(fileB);
+		Map<String, Long> ofA = filled(w.rt, A);
+		Map<String, Long> ofB = filled(w.rt, B);
+
+		// A gave its name up long ago and never logged in here again; B has it now
+		w.rt.onLogin(B, a, now.get());
+		w.rt.read(() -> null).join();
+		w.rt.renamed(B, b, a).join();
+		w.rt.onLogout(B);
+		import1x(w);
+		assertEquals(ofA, filled(w.rt, A));
+		assertEquals(ofB, filled(w.rt, B));
+		assertFalse("the name is A's here", Files.exists(fileA));
+		assertArrayEquals(wasB, Files.readAllBytes(fileB));
+
+		// a 1.x client starts B's file under that name: it isn't A's, and Restore never writes over it
+		V1ClientSim hub = openWithShortHistory(a);
+		byte[] startedByB = Files.readAllBytes(fileA);
+		import1x(w);
+		assertEquals("B's trades aren't A's", ofA, filled(w.rt, A));
+		for (java.util.concurrent.Callable<?> restore : java.util.Arrays.<java.util.concurrent.Callable<?>>asList(
+			() -> w.rt.putV1Back(A).join(), () -> w.rt.writeV1Copy(A).join().getWritten() == 0 ? fail() : null))
+		{
+			try
+			{
+				restore.call();
+				throw new AssertionError("should refuse");
+			}
+			catch (java.util.concurrent.CompletionException | IllegalStateException expected)
+			{
+				// says why
+			}
+		}
+		assertArrayEquals(startedByB, Files.readAllBytes(fileA));
+		assertArrayEquals(wasA, unpack(copy()));
+		hub.logout();
+
+		// A logs in under its new name: from here on it has a name of its own
+		w.rt.onLogin(A, "Another Name", now.get());
+		await("the link follows", () -> w.rt.statuses().containsKey("Another Name.json"));
+		w.rt.onLogout(A);
+		settle();
+		assertTrue("B's file isn't moved along", Files.exists(fileA));
+		w.rt.putV1Back(A).join();
+		Path renamed = root.resolve("Another Name.json");
+		touch(renamed);
+		assertArrayEquals(wasA, Files.readAllBytes(renamed));
+		assertEquals(ofA, filled(w.rt, A));
+	}
+
+	private static Object fail()
+	{
+		throw new IllegalStateException("nothing written");
+	}
+
+	/** An account 2.0 started has no 1.x file: "Write my 2.0 trades" doesn't make one under a name that is another's. */
+	@Test
+	public void aNewAccountDoesntWriteUnderAnothersName() throws Exception
+	{
+		String a = seed(872, 20, A);
+		Client w = upgraded(a);
+		byte[] was = compress(w, a);
+		w.rt.onLogin("9603", a, now.get());
+		await("opened", () -> w.rt.upgraded("9603"));
+		now.addAndGet(10_000);
+		w.rt.observe("9603", trade("new-1", true, 5, 50_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout("9603");
+		settle();
+		V2Runtime.V1CopyResult r = w.rt.writeV1Copy("9603").join();
+		assertEquals(0, r.getWritten());
+		assertFalse(Files.exists(root.resolve(a + ".json")));
+		assertArrayEquals(was, unpack(copy()));
+	}
+
+	/** A file that records whose it is (an earlier beta's) is never taken for another account's. */
+	@Test
+	public void aFileOfAnotherAccountIsNeverImported() throws Exception
+	{
+		String a = seed(873, 20, A);
+		Client w = upgraded(a);
+		compress(w, a);
+		Map<String, Long> before = filled(w.rt, A);
+		String b = seed(874, 20, "9604");
+		Files.move(root.resolve(b + ".json"), root.resolve(a + ".json"));
+		touch(root.resolve(a + ".json"));
+		byte[] theirs = Files.readAllBytes(root.resolve(a + ".json"));
+		import1x(w);
+		assertEquals(before, filled(w.rt, A));
+		now.addAndGet(LATER);
+		w.rt.cleanUpNow().join();
+		assertArrayEquals(theirs, Files.readAllBytes(root.resolve(a + ".json")));
+	}
+
+	// ------------------------------------------------------------------ 1.x saves in the middle
+
+	@Test
+	public void aSaveBetweenTheCheckAndTheDeletionStays() throws Exception
+	{
+		String name = seed(880, 20, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		Map<String, Long> before = filled(w.rt, A);
+		now.addAndGet(LATER);
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		V1ClientSim.Order[] o = {null};
+		w.rt.cleanupForTest().stepHook = s ->
+		{
+			if (s.startsWith("in place"))
+			{
+				o[0] = hub.place(1333, true, 7, 9_000, 7, now.get());
+				hub.logout();
+			}
+		};
+		w.rt.cleanUpNow().join();
+		assertNotNull(o[0]);
+		assertTrue("1.x's save is there", Files.exists(file));
+		assertFalse("and the copy doesn't stand in for it", Files.exists(copy()));
+		w.rt.cleanupForTest().stepHook = null;
+		import1x(w);
+		assertEquals(7, OtherVersionsTest.units(filled(w.rt, A), o[0]));
+		assertEquals(before.size() + 1, filled(w.rt, A).size());
+		assertFalse(OtherVersionsTest.held(w.rt));
+	}
+
+	/** Stopped after the file was taken aside: it comes back, or goes when it is what was compressed. */
+	@Test
+	public void aStopWithTheFileAsideLosesNothing() throws Exception
+	{
+		int seed = 881;
+		for (boolean saved : new boolean[]{false, true})
+		{
+			String name = seed(seed++, 20, A);
+			Path file = root.resolve(name + ".json");
+			byte[] was = Files.readAllBytes(file);
+			Client w = upgraded(name);
+			Map<String, Long> before = filled(w.rt, A);
+			now.addAndGet(LATER);
+			V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+			hub.login(name);
+			V1ClientSim.Order[] o = {null};
+			w.rt.cleanupForTest().stepHook = s ->
+			{
+				if (saved && s.startsWith("in place"))
+				{
+					o[0] = hub.place(1333, true, 7, 9_000, 7, now.get());
+					hub.logout();
+				}
+				if (s.startsWith("aside"))
+				{
+					throw new IllegalStateException("crash after " + s);
+				}
+			};
+			w.rt.cleanUpNow().join();
+			assertFalse("taken aside", Files.exists(file));
+			crash(w);
+			now.addAndGet(60_000);
+			Client next = client();
+			settle();
+			next.rt.cleanUpNow().join();
+			assertEquals(saved, Files.exists(file));
+			if (saved)
+			{
+				import1x(next);
+				assertEquals(7, OtherVersionsTest.units(filled(next.rt, A), o[0]));
+			}
+			else
+			{
+				assertArrayEquals(was, unpack(copy()));
+				assertEquals(before, filled(next.rt, A));
+			}
+			assertTrue("nothing left aside", copies().stream().allMatch(p -> p.toString().endsWith(".json.gz")));
+			close(next);
+			com.google.common.io.MoreFiles.deleteRecursively(root.resolve("accounts"),
+				com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+			Files.deleteIfExists(file);
+			now.addAndGet(60_000);
+		}
+	}
+
+	@Test
+	public void aSaveWhileTheFileIsPutBackIsImported() throws Exception
+	{
+		String name = seed(884, 20, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		byte[] was = compress(w, name);
+		V1ClientSim hub = openWithShortHistory(name);
+		import1x(w);
+		V1ClientSim.Order[] o = {null};
+		V1Archive.stepForTest = s ->
+		{
+			if (o[0] == null && s.startsWith("unpacked"))
+			{
+				o[0] = hub.place(1333, true, 7, 9_000, 7, now.get());
+				hub.save();
+			}
+		};
+		try
+		{
+			w.rt.putV1Back(A).join();
+		}
+		finally
+		{
+			V1Archive.stepForTest = null;
+		}
+		touch(file);
+		assertNotNull(o[0]);
+		assertArrayEquals(was, Files.readAllBytes(file));
+		assertEquals(7, OtherVersionsTest.units(filled(w.rt, A), o[0]));
+	}
+
+	// ------------------------------------------------------------------ the smaller ones
+
+	/** Offers without an id (from old versions) are the trades 2.0 has under an id made from them, not new ones. */
+	@Test
+	public void writingAfter1xStartedAFileAddsNothingTwice() throws Exception
+	{
+		String name = seed(885, 60, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		int offers = offers(file);
+		compress(w, name);
+		V1ClientSim hub = openWithShortHistory(name);
+		hub.logout();
+		import1x(w);
+		assertTrue(w.rt.writeV1Copy(A).join().getWritten() > 0);
+		touch(file);
+		assertEquals("the older ones, in-2 and the one of the started file", offers + 2, offers(file));
+	}
+
+	private static int offers(Path file) throws Exception
+	{
+		int n = 0;
+		for (com.flippingutilities.model.FlippingItem i : com.flippingutilities.v2.migration.V1Baseline.load(
+			Filepath.Unchecked.getRooted(file), GSON).getTrades())
+		{
+			n += i.getHistory().getCompressedOfferEvents().size();
+		}
+		return n;
+	}
+
+	@Test
+	public void theNinetyDaysStartWhenTheUserConfirms() throws Exception
+	{
+		String name = seed(886, 10, A);
+		Path file = root.resolve(name + ".json");
+		Client w = client();
+		awaitUpgraded(w, name);
+		now.addAndGet(LATER);
+		w.rt.confirm(A).join();
+		w.rt.cleanUpNow().join();
+		assertTrue("confirmed today", Files.exists(file));
+		now.addAndGet(V1Archive.AFTER_MS + DAY);
+		w.rt.cleanUpNow().join();
+		assertFalse(Files.exists(file));
+	}
+
+	/** Merged with the history from osrs.cloud: 2.0 noted that as confirmed itself. */
+	@Test
+	public void anAutomaticConfirmationDoesntCount() throws Exception
+	{
+		String name = seed(887, 10, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		w.rt.read(() ->
+		{
+			com.google.gson.JsonObject m = w.rt.profile().account(A).state().section("migration");
+			m.addProperty(com.flippingutilities.v2.storage.v1.V1Sync.CONFIRMED_BY_2, true);
+			w.rt.profile().account(A).saveState();
+			return null;
+		}).join();
+		now.addAndGet(LATER);
+		w.rt.cleanUpNow().join();
+		assertTrue(Files.exists(file));
+		assertEquals(0, copies().size());
+	}
+
+	/** Whoever made the file read-only wants it to stay. */
+	@Test
+	public void aReadOnlyFileStays() throws Exception
+	{
+		String name = seed(888, 10, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		now.addAndGet(LATER);
+		assertTrue(file.toFile().setReadOnly());
+		try
+		{
+			w.rt.cleanUpNow().join();
+			w.rt.cleanUpNow().join();
+			assertTrue(Files.exists(file));
+			assertEquals("not even a copy", 0, copies().size());
+		}
+		finally
+		{
+			assertTrue(file.toFile().setWritable(true));
+		}
+		w.rt.cleanUpNow().join();
+		assertFalse(Files.exists(file));
+	}
+
+	@Test
+	public void whatAStoppedCompressionLeftIsRemoved() throws Exception
+	{
+		String name = seed(889, 10, A);
+		Client w = upgraded(name);
+		compress(w, name);
+		Path left = archive().resolve(A + "-1.json.gz.tmp");
+		Files.write(left, new byte[]{1, 2, 3});
+		Files.setLastModifiedTime(left, FileTime.fromMillis(now.get() - 60_000));
+		w.rt.cleanUpNow().join();
+		assertTrue("somebody may be writing it", Files.exists(left));
+		now.addAndGet(2 * DAY);
+		w.rt.cleanUpNow().join();
+		assertFalse(Files.exists(left));
 	}
 }

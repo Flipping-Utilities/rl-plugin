@@ -49,6 +49,12 @@ public interface MigrationSource
 		return ActionResult.failed("Not available");
 	}
 
+	/** "Restore it again" ({@link FirstRunState.Notice.Kind#ONE_X_FILE_SHRANK}). */
+	default ActionResult restoreV1File(String accountId)
+	{
+		return ActionResult.failed("Not available");
+	}
+
 	/** The one-time "a 1.x client saved this account" notice, dismissed. */
 	default ActionResult dismissV1Notice(String accountId)
 	{

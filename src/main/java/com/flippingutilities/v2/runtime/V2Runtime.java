@@ -288,7 +288,9 @@ public final class V2Runtime implements AutoCloseable
 			 * Once: a 1.x client saved the account's v1 file and 2.0 imported it. "Write 2.0's trades into it?" (the
 			 * escape hatch), or dismiss.
 			 */
-			ONE_X_SAVED
+			ONE_X_SAVED,
+			/** A 1.x client that was open when the 1.x file was restored saved its shorter copy over it. */
+			ONE_X_FILE_SHRANK
 		}
 
 		String accountHash;
@@ -296,7 +298,7 @@ public final class V2Runtime implements AutoCloseable
 		Kind kind;
 		/** FOLLOWER: offers waiting; WRITE_FAILING: failures in a row; DELETIONS_PENDING: trades. */
 		long count;
-		/** WRITE_FAILING: the last error; DELETIONS_PENDING and ONE_X_SAVED: the file name. */
+		/** WRITE_FAILING: the last error; DELETIONS_PENDING and the 1.x ones: the file name. */
 		String detail;
 	}
 	private long lastSeal;
@@ -2185,6 +2187,10 @@ public final class V2Runtime implements AutoCloseable
 			{
 				n = new Notice(a.hash, name, Notice.Kind.DELETIONS_PENDING, pending, a.v1.fileName());
 			}
+			else if (v1 != null && v1.has(V1Sync.SHRANK_AT))
+			{
+				n = new Notice(a.hash, name, Notice.Kind.ONE_X_FILE_SHRANK, 0, a.v1.fileName());
+			}
 			else if (v1 != null && v1.has(ONE_X_SAVED) && !v1.has(ONE_X_NOTICE_DONE))
 			{
 				n = new Notice(a.hash, name, Notice.Kind.ONE_X_SAVED, 0, a.v1.fileName());
@@ -2471,6 +2477,20 @@ public final class V2Runtime implements AutoCloseable
 		a.preAccount = pre;
 		a.slotTrades = () -> engine.slotTrades(hash);
 		a.mayFold = () -> mayFold(hash);
+		a.v1.setNames(new V1Sync.Names()
+		{
+			@Override
+			public boolean taken(String file) throws IOException
+			{
+				return V1Files.linkedToAnother(profile, hash, file) != null;
+			}
+
+			@Override
+			public boolean anothers(String file) throws IOException
+			{
+				return V1Files.isAnothers(profile, hash, file);
+			}
+		});
 		return a;
 	}
 
@@ -2850,6 +2870,17 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
+		if (displayName != null)
+		{
+			try
+			{
+				V1Files.loggedInAs(profile, hash, displayName);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.debug("account {}: couldn't note its name", hash, e);
+			}
+		}
 		String file = displayName == null ? null : waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
 		if (file != null)
 		{
@@ -2950,6 +2981,7 @@ public final class V2Runtime implements AutoCloseable
 			m.addProperty("from", "new");
 			m.addProperty(Migrator.CUTOVER, now);
 			m.addProperty(V1Sync.CONFIRMED_AT, now);
+			m.addProperty(V1Sync.CONFIRMED_BY_2, true);
 			a.store.saveState();
 		}
 		catch (IOException | RuntimeException e)
@@ -3523,10 +3555,16 @@ public final class V2Runtime implements AutoCloseable
 			String newFile = newName + ".json";
 			Filepath from = profile.gameRoot().joinSegment(oldFile);
 			Filepath to = profile.gameRoot().joinSegment(newFile);
+			if (V1Files.linkedToAnother(profile, hash, newFile) != null)
+			{
+				// that account's file may be kept compressed, or it hasn't logged in since it gave the name up
+				log.info("not moving {} to {}: that is another account's file; keeping the old name", oldFile, newFile);
+				return false;
+			}
 			boolean sameFile = from.exists()
 				&& V1Files.sameFile(profile.gameRoot(), oldFile, newFile);
 			// kept compressed (under the account's hash): only the link has the name
-			boolean nothingToMove = !from.exists() && a.v1.archived();
+			boolean nothingToMove = a.v1.archived() && (!from.exists() || V1Files.isAnothers(profile, hash, oldFile));
 			if (!sameFile && ((!from.exists() && !nothingToMove) || to.exists()))
 			{
 				log.info("not moving {} to {}: keeping the old name", oldFile, newFile);
@@ -3866,6 +3904,7 @@ public final class V2Runtime implements AutoCloseable
 			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
 			m.addProperty(V1Sync.FROZEN_AT, options.now());
 			m.addProperty(V1Sync.CONFIRMED_AT, options.now());
+			m.addProperty(V1Sync.CONFIRMED_BY_2, true);
 			m.remove(Migrator.PENDING);
 			a.store.saveState();
 			a.v1.markSeen();
@@ -4242,7 +4281,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				try
 				{
-					V1Source source = V1Archive.source(profile.gameRoot(), hash, file);
+					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file);
 					Migrator.Baseline base = load(source);
 					MigrationPreview p = preview(source, base);
 					onLedger(() ->
@@ -4305,6 +4344,8 @@ public final class V2Runtime implements AutoCloseable
 		long cutover;
 		boolean wasPlaying;
 		boolean wasConfirmed;
+		/** When the user did, 0: only 2.0 noted it. */
+		long confirmedByUserAt;
 		Filepath dir;
 		Filepath aside;
 		JsonObject sync;
@@ -4383,6 +4424,7 @@ public final class V2Runtime implements AutoCloseable
 		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
 		r.wasConfirmed = a.confirmed();
+		r.confirmedByUserAt = a.v1.confirmedByUserAt();
 		r.preview = reviews.remove(hash);
 		JsonObject state = a.store.state().json();
 		r.sync = state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
@@ -4519,7 +4561,7 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
-			V1Source source = V1Archive.source(profile.gameRoot(), r.hash, r.file);
+			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file);
 			Migrator.Baseline base = Migrator.baseline(profile, source, host.gson());
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
@@ -4617,6 +4659,15 @@ public final class V2Runtime implements AutoCloseable
 		freeze(a);
 		if (reviewed || r.wasConfirmed)
 		{
+			if (!reviewed)
+			{
+				// a rebuild nobody reviewed confirms nothing by itself
+				m.addProperty(V1Sync.CONFIRMED_AT, r.confirmedByUserAt > 0 ? r.confirmedByUserAt : options.now());
+				if (r.confirmedByUserAt == 0)
+				{
+					m.addProperty(V1Sync.CONFIRMED_BY_2, true);
+				}
+			}
 			a.v1.confirm();
 		}
 		java.util.function.Consumer<String> hook = beforeRebuildDoneForTest;
@@ -4745,7 +4796,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			JsonObject m = a.store.state().section("migration");
 			long upgraded = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong() : Long.MAX_VALUE;
-			return options.now() - V1Archive.AFTER_MS >= upgraded && a.confirmed() && a.v1Settled()
+			long confirmed = a.v1.confirmedByUserAt();
+			return confirmed > 0 && options.now() - V1Archive.AFTER_MS >= Math.max(upgraded, confirmed) && a.v1Settled()
 				&& a.v1.pendingDeletions().isEmpty() && !reviews.containsKey(a.hash) && (a.player != null || a.store.playerFree());
 		}
 
@@ -5084,7 +5136,10 @@ public final class V2Runtime implements AutoCloseable
 			if (v1 != null && !a.store.isReadOnly())
 			{
 				acquirePrimary();
-				v1.addProperty(ONE_X_NOTICE_DONE, options.now());
+				if (v1.remove(V1Sync.SHRANK_AT) == null)
+				{
+					v1.addProperty(ONE_X_NOTICE_DONE, options.now());
+				}
 				a.store.saveState();
 				bumpSeq();
 			}
@@ -5192,7 +5247,8 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	/**
 	 * When 2.0 last wrote the account's v1 file (the escape hatch, or an older build's dual-write) and when the file
-	 * was frozen (0 = never), for the Data screen. Null when the account isn't open here.
+	 * was frozen (0 = never), for the Data screen; then whether it is kept compressed, whether a 1.x client has a file under its
+	 * name since, and whether that one is a short copy saved over the restored file. Null when the account isn't open here.
 	 */
 	public CompletableFuture<long[]> v1Times(String hash)
 	{
@@ -5208,7 +5264,9 @@ public final class V2Runtime implements AutoCloseable
 			long written = v1 != null && v1.has("writtenAt") ? v1.get("writtenAt").getAsLong() : 0;
 			long frozen = m.has(V1Sync.FROZEN_AT) ? m.get(V1Sync.FROZEN_AT).getAsLong()
 				: m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong() : 0;
-			return new long[]{written, frozen, a.v1.archived() ? 1 : 0};
+			boolean archived = a.v1.archived();
+			boolean started = archived && profile.gameRoot().joinSegment(a.v1.fileName()).exists();
+			return new long[]{written, frozen, archived ? 1 : 0, started ? 1 : 0, v1 != null && v1.has(V1Sync.SHRANK_AT) ? 1 : 0};
 		});
 	}
 
@@ -5692,6 +5750,7 @@ public final class V2Runtime implements AutoCloseable
 				throw new IllegalStateException("This account is being rebuilt; try again in a moment");
 			}
 			String v1File = a.v1.fileName();
+			boolean anothers = v1File != null && a.v1.archived() && V1Files.isAnothers(profile, id, v1File);
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
 			backup(a, "before-delete");
@@ -5725,7 +5784,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			accounts.remove(id);
 			engine.open().join();
-			if (v1File != null && profile.gameRoot().joinSegment(v1File).exists())
+			if (v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists())
 			{
 				if (alsoV1File)
 				{
