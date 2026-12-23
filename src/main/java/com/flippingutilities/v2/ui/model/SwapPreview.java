@@ -3,21 +3,27 @@ package com.flippingutilities.v2.ui.model;
 import java.util.List;
 import lombok.Value;
 
-/** "Change pairing…" on a sale: pair it with an earlier buy (flip) or a later one (reverse flip). */
+/** What "Change pairing" shows: a sale, which buy it is paired with now, and what the other one gives. */
 @Value
 public class SwapPreview
 {
+	/** What a sale is paired with, in words, and what it makes then. */
+	@Value
+	public static class Side
+	{
+		/** "Bought before it, at 14.65M" */
+		String pairedWith;
+		/** Null = not known (yet). */
+		Long profit;
+	}
+
 	String saleKey;
-	/** "Sale 1 @ 15,400,000 (Thu 10 Dec)" */
+	/** "2 sold at 15.20M, Mon 14 Dec" */
 	String saleText;
-	/** Currently a reverse flip. */
+	/** Paired with a buy after it now (a reverse flip). */
 	boolean reverseNow;
-	/** "Oct 2 @ 14,100,000" */
-	String earlierBuyText;
-	/** Later buys a reverse flip could pair with; empty means it waits for the rebuy. */
-	List<String> laterBuys;
-	/** Where the displaced earlier buy goes when made a reverse flip (owner: Kept). */
-	MoveTarget displacedTo;
-	/** Before/after of switching to the other pairing. */
-	ChangePreview preview;
+	Side now;
+	Side then;
+	/** What else changes, a sentence each. */
+	List<String> effects;
 }

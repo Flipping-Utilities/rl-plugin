@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.ui;
 
-import com.flippingutilities.v2.ui.model.HistoryKind;
 import com.flippingutilities.v2.ui.model.MoveTarget;
 import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.ProfitSort;
@@ -46,8 +45,7 @@ public class SidebarViewState
 
 	private String holdingsType;
 	private boolean longHeldOnly;
-	private String historyFilter;
-	private String itemPeriod = Period.Kind.LAST_30D.name();
+	private String itemPeriod = Period.Kind.ALL.name();
 
 	private String whatsNewSeen;
 	/** The slot-shape legend above Slots was dismissed (it explains the glyphs until then). */
@@ -85,8 +83,8 @@ public class SidebarViewState
 
 	public Period itemPeriod()
 	{
-		Period.Kind kind = parse(Period.Kind.class, itemPeriod, Period.Kind.LAST_30D);
-		return kind == Period.Kind.CUSTOM ? Period.LAST_30D : Period.of(kind);
+		Period.Kind kind = parse(Period.Kind.class, itemPeriod, Period.Kind.ALL);
+		return kind == Period.Kind.CUSTOM ? Period.ALL : Period.of(kind);
 	}
 
 	public ProfitSort profitSort()
@@ -102,11 +100,6 @@ public class SidebarViewState
 	public MoveTarget holdingsType()
 	{
 		return parse(MoveTarget.class, holdingsType, null);
-	}
-
-	public HistoryKind historyFilter()
-	{
-		return parse(HistoryKind.class, historyFilter, null);
 	}
 
 	public void setHiddenBefore(Map<String, Long> hiddenBefore)

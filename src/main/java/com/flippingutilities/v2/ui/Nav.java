@@ -27,6 +27,12 @@ public interface Nav
 		say("Not available");
 	}
 
+	/** "Made from parts…" of a sale. */
+	default void openMakeFrom(int itemId, String itemName, String historyKey)
+	{
+		say("Not available");
+	}
+
 	void openAbout();
 
 	void back();

@@ -285,7 +285,7 @@ public class TradeTabTest extends MultiClientFixture
 			WatchRow whip = s.row(scope, WHIP);
 			assertEquals(3, whip.getHeld());
 			assertEquals(Integer.valueOf(5), whip.getLimitUsed());
-			assertEquals(3, s.source.item(scope, WHIP, new ItemQuery(Period.ALL, null, 1), now.get()).getHeld());
+			assertEquals(3, s.source.item(scope, WHIP, ItemQuery.all(Period.ALL), now.get()).getHeld());
 
 			long session = s.source.profit(scope, Period.of(Period.Kind.SESSION), now.get()).getProfit();
 			assertTrue("2 whips flipped: " + session, session > 900);

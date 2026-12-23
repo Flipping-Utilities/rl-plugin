@@ -94,6 +94,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     @lombok.Value
     public static class ReferenceLine {
         long price;
+        /** Written over the line with its price; empty = only the line. */
         String label;
         java.awt.Color color;
     }
@@ -635,6 +636,11 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     private void drawHorizontalGridLines(Graphics2D g2d, ChartBounds bounds,
             PriceRange priceRange, FontMetrics fm) {
         long tickInterval = tickCalculator.calculate(priceRange.getRange());
+        // a finer step than the labels have room for would show the same or wrong prices
+        while (tickInterval < priceRange.getRange()
+                && fm.stringWidth(axisLabel(priceRange.max / tickInterval * tickInterval, tickInterval)) > DEFAULT_LEFT_PADDING - LABEL_PADDING) {
+            tickInterval *= 2;
+        }
         long startPrice = (priceRange.min / tickInterval) * tickInterval;
         int rightEdge = bounds.getRightEdge();
         String previousText = null;
@@ -645,7 +651,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
                 g2d.setColor(config.getGridColor());
                 g2d.drawLine(bounds.x, lineY, rightEdge, lineY);
 
-                String priceText = UIUtilities.quantityToRSDecimalStack(price, false);
+                String priceText = axisLabel(price, tickInterval);
                 // Narrow ranges on big prices round to the same label ("200K" x10): draw it once.
                 if (priceText.equals(previousText)) {
                     if (priceRange.max - price < tickInterval) {
@@ -665,6 +671,17 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             }
             price += tickInterval;
         }
+    }
+
+    /** A price of the axis with the decimals its steps need: "1.75M" between "1.70M" and "1.80M", not "1.8M" twice. */
+    static String axisLabel(long price, long step) {
+        long unit = price >= 1_000_000_000L ? 1_000_000_000L : price >= 1_000_000 ? 1_000_000 : price >= 10_000 ? 1_000 : 1;
+        int decimals = 0;
+        for (long left = step % unit; left != 0 && decimals < 3; left = left * 10 % unit) {
+            decimals++;
+        }
+        String suffix = unit == 1 ? "" : unit == 1_000 ? "K" : unit == 1_000_000 ? "M" : "B";
+        return String.format(java.util.Locale.ENGLISH, unit == 1 ? "%,.0f" : "%." + decimals + "f", (double) price / unit) + suffix;
     }
 
     private void drawVerticalGridLines(Graphics2D g2d, ChartBounds bounds) {
@@ -1136,6 +1153,9 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             g2d.setColor(line.getColor());
             g2d.setStroke(referenceStroke);
             g2d.drawLine(bounds.x, y, bounds.getRightEdge(), y);
+            if (line.getLabel().isEmpty()) {
+                continue;
+            }
             String label = line.getLabel() + " " + UIUtilities.quantityToRSDecimalStack(line.getPrice(), false);
             g2d.drawString(label, bounds.getRightEdge() - fm.stringWidth(label) - LABEL_PADDING, y - OFFER_LABEL_OFFSET);
         }
