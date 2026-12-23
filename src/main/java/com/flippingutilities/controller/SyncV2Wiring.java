@@ -46,11 +46,6 @@ import okhttp3.OkHttpClient;
 @Slf4j
 final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherPcs
 {
-	/** When the last round that pulled everything began: for the clients of this PC that don't sync ({@link #pull}). */
-	static final String PULLED_FILE = "sync-v2.pulled";
-	/** One older than this: the client that syncs has stopped, or can't. */
-	static final long PULLED_RECENTLY_MS = 3 * SyncV2Engine.SYNC_INTERVAL_MS;
-	private static final long PULLED_LOOK_MS = 500;
 	static final long TICK_MS = 5_000;
 	static final String CURSOR_FILE = "sync-v2.json";
 	static final long CONNECT_TIMEOUT_S = 15;
@@ -68,6 +63,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 	private final SyncV2Engine engine;
 	private final HttpSyncTransport http;
 	private final Filepath cursorFile;
+	private final PulledFile pulled;
 	private final List<Consumer<SyncV2Status>> statusListeners = new CopyOnWriteArrayList<>();
 	private volatile SyncV2Status lastStatus;
 	private ScheduledFuture<?> task;
@@ -85,6 +81,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		this.runtime = runtime;
 		this.ledger = new LedgerSync(runtime);
 		this.cursorFile = runtime.profile().accountsDir().joinSegment(CURSOR_FILE);
+		this.pulled = new PulledFile(runtime.profile().accountsDir(), System::currentTimeMillis);
 		SiteAuth auth = cloud.getAuth();
 		this.http = new HttpSyncTransport(roundClient(base), stopClient(base), siteUrl, () ->
 		{
@@ -146,22 +143,13 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		try
 		{
 			published(engine.tick());
-			long pulled = engine.pulledAllAt();
-			if (pulled > 0 && pulled != markedPull)
-			{
-				markedPull = pulled;
-				com.flippingutilities.v2.storage.AtomicFiles.write(runtime.profile().accountsDir(), PULLED_FILE,
-					String.valueOf(pulled).getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
-			}
+			pulled.write(engine.pulledAllAt());
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("sync v2 tick failed", e);
 		}
 	}
-
-	/** Sync thread. */
-	private long markedPull;
 
 	@Override
 	public CompletableFuture<?> pull()
@@ -172,7 +160,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		}
 		if (!runtime.isWriter())
 		{
-			return pullOfTheWriter();
+			return pulled.next(cloud::scheduleOnSyncThread); // that one syncs for every client of this PC
 		}
 		CompletableFuture<Void> f = engine.nextPull();
 		if (f != null)
@@ -180,47 +168,6 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 			cloud.scheduleOnSyncThread(this::tick, 0);
 		}
 		return f;
-	}
-
-	/**
-	 * Another client of this PC syncs for all of them. It sees this login within its 2 s look at the logins and syncs at its next
-	 * tick; its {@link #PULLED_FILE} says when it pulled.
-	 */
-	private CompletableFuture<?> pullOfTheWriter()
-	{
-		long asked = System.currentTimeMillis();
-		if (asked - pulledAt() > PULLED_RECENTLY_MS)
-		{
-			return null;
-		}
-		CompletableFuture<Void> f = new CompletableFuture<>();
-		ScheduledFuture<?> look = cloud.scheduleOnSyncThread(() ->
-		{
-			if (pulledAt() >= asked || System.currentTimeMillis() - asked > PULLED_RECENTLY_MS)
-			{
-				f.complete(null);
-			}
-		}, PULLED_LOOK_MS);
-		if (look == null)
-		{
-			return null;
-		}
-		f.whenComplete((v, e) -> look.cancel(false));
-		return f;
-	}
-
-	private long pulledAt()
-	{
-		try
-		{
-			Filepath f = runtime.profile().accountsDir().joinSegment(PULLED_FILE);
-			return !f.exists() ? 0 : Long.parseLong(new String(com.flippingutilities.v2.storage.AtomicFiles.read(f),
-				java.nio.charset.StandardCharsets.UTF_8).trim());
-		}
-		catch (IOException | RuntimeException e)
-		{
-			return 0;
-		}
 	}
 
 	@Override

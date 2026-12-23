@@ -31,6 +31,14 @@ public class OtherPcsTest extends RecordingFixture
 
 	private void sync(Client on)
 	{
+		on.rt.addListener(x ->
+		{
+			// as V2Integration
+			if (game.plugin != null && c == on)
+			{
+				game.plugin.runtimeChanged();
+			}
+		});
 		on.rt.setOtherPcs(new V2Runtime.OtherPcs()
 		{
 			@Override

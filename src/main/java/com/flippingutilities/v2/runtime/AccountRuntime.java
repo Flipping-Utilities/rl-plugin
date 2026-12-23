@@ -712,7 +712,8 @@ final class AccountRuntime
 		OfferSeen watchedSince(OfferSeen o)
 		{
 			long since = o.getQuality() == Quality.OFFLINE && o.getAtMin() <= 0 ? offlineSince() : 0;
-			return since <= 0 ? o : new OfferSeen(o.getTrade(), Math.min(since, o.getAtMax()), o.getAtMax(), o.getQuality(), o.getStart());
+			return since <= 0 ? o : new OfferSeen(o.getTrade(), Math.min(since, o.getAtMax()), o.getAtMax(), o.getQuality(), o.getStart(),
+				o.getUnfilledAt());
 		}
 
 		/** Every id of the tracker's that is recorded as something else in this session. */
