@@ -109,7 +109,11 @@ final class LoginTracking
 				tracker.recordedAs(id, as);
 			}
 		}
-		ledger.save(tracker.takeState());
+		else if (r.getPlaced() != null)
+		{
+			ledger.record(r.getPlaced());
+		}
+		ledger.save(tracker.takeState(at));
 		results.add(r);
 	}
 
@@ -119,7 +123,7 @@ final class LoginTracking
 		ledger.run(() ->
 		{
 			tracker.stop(at);
-			ledger.save(tracker.takeState());
+			ledger.save(tracker.takeState(at));
 		});
 	}
 

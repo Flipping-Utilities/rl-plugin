@@ -62,6 +62,8 @@ public final class GeOfferTracker
 		boolean completedLive;
 		/** What was seen of the order's start. */
 		OfferSeen.Start start;
+		/** An order that was just seen starting, with nothing filled: what was in the slot before it is over. Else null. */
+		OfferSeen placed;
 
 		/** What to record, or null. */
 		public OfferSeen seen()
@@ -71,7 +73,7 @@ public final class GeOfferTracker
 
 		private static Result nothing(TrackedSlot slot)
 		{
-			return new Result(null, null, 0, 0, slot, false, null);
+			return new Result(null, null, 0, 0, slot, false, null, null);
 		}
 	}
 
@@ -231,7 +233,8 @@ public final class GeOfferTracker
 
 		if (e.getFilledQty() == 0)
 		{
-			return Result.nothing(next);
+			return continues || beforeLogin || !e.isStart() ? Result.nothing(next)
+				: new Result(null, null, 0, 0, next, false, null, seen(next, false, now, OfferSeen.Start.PLACED).seen());
 		}
 		return seen(next, beforeLogin, now,
 			startOf(next, continues || !beforeLogin || !e.isFinished() ? OfferSeen.Start.RUNNING : OfferSeen.Start.OVER));
@@ -263,7 +266,7 @@ public final class GeOfferTracker
 			.build();
 		boolean completed = !offline
 			&& (next.getState() == GrandExchangeOfferState.BOUGHT || next.getState() == GrandExchangeOfferState.SOLD);
-		return new Result(trade, offline ? Quality.OFFLINE : Quality.LIVE, offline ? 0 : now, now, next, completed, start);
+		return new Result(trade, offline ? Quality.OFFLINE : Quality.LIVE, offline ? 0 : now, now, next, completed, start, null);
 	}
 
 	static TradeState tradeState(GrandExchangeOfferState s)
@@ -454,8 +457,14 @@ public final class GeOfferTracker
 	/** What {@code session.json} keeps, as of now; clears the dirty mark. */
 	public SessionState takeState()
 	{
+		return takeState(clock.getAsLong());
+	}
+
+	/** {@link #takeState()} of a tracker that watched until {@code at}: it is asked later, when the ledger thread gets to it. */
+	public SessionState takeState(long at)
+	{
 		dirty = false;
-		return state(clock.getAsLong());
+		return state(at);
 	}
 
 	public SessionState state(long nowMs)

@@ -186,9 +186,23 @@ public class FirstLookTest extends RecordingFixture
 		{
 			play(all.subList(i, Math.min(all.size(), i + 7)));
 		}
+		int[] n = {0, 0};
+		wrong(all, "", wrong, n);
+		// the same facts and the 1.x file again, put together anew: nothing more, nothing less
+		assertTrue(c.rt.rebuild(A, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
+		settle();
+		wrong(all, "after a rebuild, ", wrong, new int[2]);
+		int checked = n[0];
+		int unknowable = n[1];
+		System.out.println("FIRST LOOK " + checked + " cases, and " + unknowable + " nobody can tell; wrong " + wrong.size());
+		wrong.forEach(w -> System.out.println("FIRST LOOK WRONG " + w));
+		assertTrue(checked + " cases", checked >= atLeast);
+		assertEquals(new ArrayList<String>(), wrong);
+	}
+
+	private void wrong(List<Case> all, String when, List<String> wrong, int[] n) throws Exception
+	{
 		Map<Integer, Long> got = recorded(c);
-		int checked = 0;
-		int unknowable = 0;
 		for (Case x : all)
 		{
 			long units = got.getOrDefault(x.item, 0L);
@@ -196,26 +210,229 @@ public class FirstLookTest extends RecordingFixture
 			long want = x.a.seen + (x.b == null ? 0 : x.b.seen);
 			if (unknowable(x))
 			{
-				unknowable++;
+				n[1]++;
 				// never more than there was, and all of what the slot showed
 				long truth = x.a.filled + x.b.filled;
 				if (units > truth || units < Math.max(x.a.seen, x.b.seen) || trades > 2)
 				{
-					wrong.add(x + ": " + units + " units of " + truth + ", " + trades + " trades" + lines(c, x.item));
+					wrong.add(when + x + ": " + units + " units of " + truth + ", " + trades + " trades" + lines(c, x.item));
 				}
 				continue;
 			}
-			checked++;
+			n[0]++;
 			int orders = (x.a.seen > 0 ? 1 : 0) + (x.b != null && x.b.seen > 0 ? 1 : 0);
 			if (units != want || trades > orders)
 			{
-				wrong.add(x + ": " + units + " units, seen " + want + "; " + trades + " trades, " + orders + " orders" + lines(c, x.item));
+				wrong.add(when + x + ": " + units + " units, seen " + want + "; " + trades + " trades, " + orders + " orders" + lines(c, x.item));
 			}
 		}
-		System.out.println("FIRST LOOK " + checked + " cases, and " + unknowable + " nobody can tell; wrong " + wrong.size());
-		wrong.forEach(w -> System.out.println("FIRST LOOK WRONG " + w));
-		assertTrue(checked + " cases", checked >= atLeast);
+	}
+
+	/** The same offer placed right after a login, whose slot showed empty: the order before it ended while nobody watched. */
+	private static final class Again
+	{
+		int item;
+		int here;
+		int there;
+		/** Placed before the plugin read the GE (3 s after a login), or after. */
+		boolean beforeTheRead;
+		/** The client closes right away, or a while later. */
+		boolean closedAtOnce;
+		int watched;
+		After after;
+		Order a;
+		Order b;
+
+		@Override
+		public String toString()
+		{
+			return "first " + here + " here, " + there + " there, again " + (beforeTheRead ? "before" : "after") + " the read, " + watched
+				+ " watched, closed " + (closedAtOnce ? "at once" : "later") + ", then " + after;
+		}
+	}
+
+	private static List<Again> agains()
+	{
+		List<Again> out = new ArrayList<>();
+		for (int how = 0; how < 4; how++)
+		{
+			for (int here : new int[]{0, 4})
+			{
+				for (int there : new int[]{here, 7, TOTAL})
+				{
+					for (int watched : new int[]{0, 2, 5})
+					{
+						for (After after : After.values())
+						{
+							Again x = new Again();
+							x.beforeTheRead = (how & 1) != 0;
+							x.closedAtOnce = (how & 2) != 0;
+							x.here = here;
+							x.there = there;
+							x.watched = watched;
+							x.after = after;
+							x.item = 5000 + out.size();
+							out.add(x);
+						}
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Everything can be told here: the second order was seen starting. (Seed 1961: none of it had filled when the client closed.) */
+	@Test
+	@Category(SlowTests.class)
+	public void theSameOfferRightAfterALogin() throws Exception
+	{
+		playAgain(agains());
+	}
+
+	@Test
+	public void theSameOfferRightAfterALoginInShort() throws Exception
+	{
+		List<Again> some = agains();
+		some.removeIf(x -> !(x.beforeTheRead && x.closedAtOnce && x.here == 4 && x.there == TOTAL));
+		playAgain(some);
+	}
+
+	private void playAgain(List<Again> all) throws Exception
+	{
+		begin(90);
+		for (int from = 0; from < all.size(); )
+		{
+			int to = from;
+			while (to < all.size() && to < from + 7 && all.get(to).beforeTheRead == all.get(from).beforeTheRead
+				&& all.get(to).closedAtOnce == all.get(from).closedAtOnce)
+			{
+				to++;
+			}
+			playAgainTogether(all.subList(from, to));
+			from = to;
+		}
+		List<String> wrong = new ArrayList<>();
+		for (String when : new String[]{"", "after a rebuild, "})
+		{
+			if (!when.isEmpty())
+			{
+				assertTrue(c.rt.rebuild(A, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
+				settle();
+			}
+			Map<Integer, Long> got = recorded(c);
+			for (Again x : all)
+			{
+				long units = got.getOrDefault(x.item, 0L);
+				long want = x.a.seen + x.b.seen;
+				int trades = trades(c, x.item).size();
+				if (units != want || trades > (x.a.seen > 0 ? 1 : 0) + (x.b.seen > 0 ? 1 : 0))
+				{
+					wrong.add(when + x + ": " + units + " units, seen " + want + "; " + trades + " trades" + lines(c, x.item));
+				}
+			}
+		}
+		System.out.println("AGAIN " + all.size() + " cases, wrong " + wrong.size());
+		wrong.forEach(w -> System.out.println("AGAIN WRONG " + w));
 		assertEquals(new ArrayList<String>(), wrong);
+	}
+
+	private void playAgainTogether(List<Again> cases) throws Exception
+	{
+		login();
+		if (game.slots[7] == null)
+		{
+			game.place(7, 9999, true, 1_000_000, 5);
+			game.fill(7, 10);
+		}
+		for (int i = 0; i < cases.size(); i++)
+		{
+			Again x = cases.get(i);
+			x.a = game.place(i, x.item, true, TOTAL, PRICE);
+			if (x.here > 0)
+			{
+				game.fill(i, x.here);
+			}
+		}
+		rest();
+		logout();
+		now.addAndGet(600_000);
+		for (int i = 0; i < cases.size(); i++)
+		{
+			// it went on and ended on mobile, and was collected there
+			Again x = cases.get(i);
+			x.a.filled = x.there;
+			game.slots[i] = null;
+		}
+		now.addAndGet(600_000);
+		if (cases.get(0).beforeTheRead)
+		{
+			game.login(name, true, false);
+			game.ticks(1);
+		}
+		else
+		{
+			login();
+		}
+		for (int i = 0; i < cases.size(); i++)
+		{
+			Again x = cases.get(i);
+			x.b = game.place(i, x.item, true, TOTAL, PRICE);
+			x.b.known = true;
+			if (x.watched > 0)
+			{
+				game.fill(i, x.watched);
+			}
+		}
+		if (!cases.get(0).closedAtOnce)
+		{
+			rest();
+		}
+		game.close();
+		close(c);
+		c = client();
+		plugIn(c);
+		now.addAndGet(600_000);
+		V1ClientSim x = oneX();
+		for (int i = 0; i < cases.size(); i++)
+		{
+			if (cases.get(i).after == After.IN_1X)
+			{
+				Order o = game.slots[i];
+				V1ClientSim.Order p = x.found(i, o.item, true, TOTAL, PRICE, o.filled);
+				o.filled += 2;
+				o.spent += 2 * PRICE;
+				o.seen = o.filled;
+				x.snapshot(p, 2, false, now.addAndGet(1_000));
+			}
+		}
+		saved(x);
+		now.addAndGet(600_000);
+		login();
+		for (int i = 0; i < cases.size(); i++)
+		{
+			if (cases.get(i).after == After.LIVE)
+			{
+				game.fill(i, TOTAL);
+			}
+		}
+		rest();
+		logout();
+		now.addAndGet(600_000);
+		for (int i = 0; i < cases.size(); i++)
+		{
+			if (cases.get(i).after == After.AWAY)
+			{
+				game.fill(i, TOTAL);
+			}
+		}
+		login();
+		for (int i = 0; i < cases.size(); i++)
+		{
+			game.collect(i);
+		}
+		rest();
+		logout();
+		now.addAndGet(600_000);
 	}
 
 	/** Up to seven histories at once, a slot each; the eighth slot holds an order all the time (the GE is never empty). */

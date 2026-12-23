@@ -403,6 +403,16 @@ public final class FillCoalescer
 	public boolean knows(OfferSeen seen, Supplier<List<TradeRecord>> elsewhere, boolean waited) throws IOException
 	{
 		TradeRecord t = seen.getTrade();
+		if (seen.getUnfilledAt() != null && !watched.contains(t.getId()))
+		{
+			// a 1.x client went on with the order the tracker saw start, and the import recorded that under its id; then the same
+			// offer was placed again, and the tracker, which saw both with nothing filled, took it for the first
+			long filled = journaled(t.getId(), t.getItemId()).filledAt;
+			if (filled > 0 && SameOrder.placedAfter(seen.getUnfilledAt(), filled))
+			{
+				return false;
+			}
+		}
 		Pending p = pending.get(t.getId());
 		if (p != null && isOpenOrder(p, t))
 		{
@@ -440,6 +450,18 @@ public final class FillCoalescer
 		return newest(seen.getTrade().getSlot(), known.getId(), since, slots, waited ? seen.getAtMax() : Long.MAX_VALUE);
 	}
 
+	/** When the first fill of an order was known at the latest; when it was created, if nothing says. */
+	private long filledAt(TradeRecord t) throws IOException
+	{
+		long at = journaled(t.getId(), t.getItemId()).filledAt;
+		Pending p = pending.get(t.getId());
+		if (at == 0 && p != null && p.hasBufferedFill())
+		{
+			at = p.bufMax;
+		}
+		return at == 0 ? t.getCreatedAt() : at;
+	}
+
 	private static TradeRecord newest(Integer slot, String except, long since, List<TradeRecord> slots, long until)
 	{
 		TradeRecord out = null;
@@ -461,7 +483,7 @@ public final class FillCoalescer
 	public TradeRecord finishedAlready(OfferSeen seen, List<TradeRecord> slots, boolean waited) throws IOException
 	{
 		TradeRecord t = newest(seen.getTrade().getSlot(), null, 0, slots, waited ? seen.getAtMax() : Long.MAX_VALUE);
-		if (t == null || SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt()))
+		if (t == null || SameOrder.placedAfter(seen.placedAt(), filledAt(t)))
 		{
 			return null;
 		}
@@ -470,12 +492,51 @@ public final class FillCoalescer
 			&& is(now, seen.getTrade(), seen.getAtMax(), seen.getQuality(), waited) == SameOrder.Is.KNOWN ? now : null;
 	}
 
+	/**
+	 * A sight that waited in a file while somebody went on with the order: the one that was in the slot then, as far as is recorded,
+	 * or the next one after it, when nobody saw that one start (it had fills when it was first seen); and it can be it further along.
+	 * Else null.
+	 */
+	public TradeRecord recordedSince(OfferSeen seen, List<TradeRecord> slots) throws IOException
+	{
+		TradeRecord s = seen.getTrade();
+		TradeRecord next = null;
+		for (TradeRecord t : slots)
+		{
+			if (!s.getSlot().equals(t.getSlot()) || t.isDeleted())
+			{
+				continue;
+			}
+			if (t.getCreatedAt() <= seen.getAtMax() && t.getUpdatedAt() > seen.getAtMax() && SameOrder.fits(SameOrder.of(s), SameOrder.of(t)))
+			{
+				return t;
+			}
+			if (t.getCreatedAt() > seen.getAtMax() && (next == null || t.getCreatedAt() < next.getCreatedAt()))
+			{
+				next = t;
+			}
+		}
+		if (next == null)
+		{
+			return null;
+		}
+		Journaled j = journaled(next.getId(), next.getItemId());
+		return j.trade != null && j.filledAt == next.getCreatedAt() && SameOrder.fits(SameOrder.of(s), SameOrder.of(j.trade)) ? j.trade : null;
+	}
+
 	/** The open order of this id shows nothing new. */
 	public boolean unchanged(TradeRecord t)
 	{
 		Pending p = pending.get(t.getId());
 		return p != null && p.trade.getFilledQty() == t.getFilledQty() && p.trade.getSpent() == t.getSpent()
 			&& p.trade.getState() == t.getState();
+	}
+
+	/** When the last order recorded under this id, or under one made from it, was last seen. */
+	public long lastSeen(TradeRecord t) throws IOException
+	{
+		Map<String, Journaled> family = t.getId().equals(lookedUpId) ? lookedUp : journaledFamily(t.getId(), t.getItemId(), true);
+		return family.values().stream().filter(j -> j.trade != null).mapToLong(j -> j.trade.getUpdatedAt()).max().orElse(0);
 	}
 
 	/** Something is recorded under this id, or under one made from it. */
@@ -549,7 +610,7 @@ public final class FillCoalescer
 		{
 			// (one recorded before its first fill, from a 1.x file, holds no units: whatever fits goes on with it)
 			if (SameOrder.fits(SameOrder.of(t), now)
-				&& (t.getFilledQty() == 0 || !SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt()))
+				&& (t.getFilledQty() == 0 || !SameOrder.placedAfter(seen.placedAt(), filledAt(t)))
 				&& !(waited && t.getCreatedAt() > seen.getAtMax()) && after(t, seen, elsewhere, waited) == null
 				&& (match == null || t.getUpdatedAt() > match.getUpdatedAt()))
 			{
@@ -788,6 +849,8 @@ public final class FillCoalescer
 		long qty;
 		long spent;
 		int nextSeq;
+		/** When the first fill was known at the latest, 0: none. */
+		long filledAt;
 		String tradeLine;
 		/** The last trade line under this id. */
 		TradeRecord trade;
@@ -835,6 +898,7 @@ public final class FillCoalescer
 					j.qty += f.getQty();
 					j.spent += f.getSpent();
 					j.nextSeq = Math.max(j.nextSeq, f.getSeq() + 1);
+					j.filledAt = j.filledAt == 0 ? f.getAtMax() : Math.min(j.filledAt, f.getAtMax());
 				}
 			}
 		});

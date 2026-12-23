@@ -6,6 +6,8 @@ import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
+import java.util.Map;
 import java.util.zip.ZipException;
 import lombok.Value;
 import net.runelite.client.util.Filepath;
@@ -17,6 +19,34 @@ public class V1Source
 	/** The v1 file name the account is linked to ({@code <rsn>.json}), whichever of the two is read. */
 	String name;
 	Filepath file;
+	/** 1.x's ids of orders that 2.0 has under another one ({@link V1Sync#orderIds}): read as that. */
+	Map<String, String> orderIds;
+
+	public V1Source(String name, Filepath file)
+	{
+		this(name, file, Collections.emptyMap());
+	}
+
+	private V1Source(String name, Filepath file, Map<String, String> orderIds)
+	{
+		this.name = name;
+		this.file = file;
+		this.orderIds = orderIds;
+	}
+
+	public V1Source withOrderIds(Map<String, String> ids)
+	{
+		return new V1Source(name, file, ids);
+	}
+
+	void rename(V1Offer o)
+	{
+		String id = o.uuid == null ? null : orderIds.get(o.uuid);
+		if (id != null)
+		{
+			o.uuid = id;
+		}
+	}
 
 	/** The file as it is at the game root. */
 	public static V1Source file(ProfileStore profile, String name)

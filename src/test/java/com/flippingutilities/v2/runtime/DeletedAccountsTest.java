@@ -303,6 +303,18 @@ public class DeletedAccountsTest extends MultiClientFixture
 	@Test
 	public void theWayBackHasWhatTheOtherClientStillHeld() throws Exception
 	{
+		theWayBackHas60(false);
+	}
+
+	/** It crashed with them: nobody but the client that restores can record them. */
+	@Test
+	public void theWayBackHasWhatACrashedClientStillHeld() throws Exception
+	{
+		theWayBackHas60(true);
+	}
+
+	private void theWayBackHas60(boolean crashes) throws Exception
+	{
 		String a = seed(423, 10, A);
 		Client w = client();
 		awaitUpgraded(w, a);
@@ -320,14 +332,21 @@ public class DeletedAccountsTest extends MultiClientFixture
 		other.rt.observe(A, t.toBuilder().filledQty(60).spent(6000).updatedAt(now.get()).build(), now.get(), now.get(),
 			com.flippingutilities.v2.model.Quality.LIVE);
 		other.rt.read(() -> null).join();
+		if (crashes)
+		{
+			crash(other);
+		}
 		BackupService.Summary s = w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(out)).join();
 		assertEquals("one for each restore", 1,
 			w.rt.automaticBackups(A).stream().filter(b -> b.getReason().equals("before-restore")).count());
 		now.addAndGet(5_000);
 		w.rt.restoreFrom(A, s.before).join();
 		settle();
-		other.rt.onLogout(A);
-		settle();
+		if (!crashes)
+		{
+			other.rt.onLogout(A);
+			settle();
+		}
 		assertEquals(Long.valueOf(60), filled(w.rt, A).get("part"));
 	}
 

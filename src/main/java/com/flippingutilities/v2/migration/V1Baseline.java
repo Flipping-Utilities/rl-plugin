@@ -7,6 +7,7 @@ import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.model.RecipeFlip;
 import com.flippingutilities.model.RecipeFlipGroup;
 import com.flippingutilities.v2.storage.v1.V1Source;
+import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -150,6 +151,7 @@ public final class V1Baseline
 		{
 			throw new IOException("v1 file " + source.getName() + " is empty");
 		}
+		V1Sync.renameAliases(data, source.getOrderIds());
 		hydrate(data);
 		return data;
 	}

@@ -117,6 +117,61 @@ public class OtherPcsTest extends RecordingFixture
 		assertEquals(1, trades(c, ITEM).size());
 	}
 
+	/**
+	 * A second client here closes while its login still waits for the other PC. The first client records what it left, and has asked for
+	 * the other PC's lines long ago: it asks again first (seed 3101).
+	 */
+	@Test
+	public void whatAClosedClientLeftWaitsForTheOtherPcToo() throws Exception
+	{
+		start(69);
+		runs(0, 300);
+		Client second = client();
+		sync(second);
+		plugIn(second);
+		login();
+		game.close();
+		close(second);
+		int asked = pulls.size();
+		c.rt.foldOthersNowForTest().join();
+		c.rt.read(() -> null).join();
+		assertUnits("waits", 0, ITEM);
+		assertEquals("asked again", asked + 1, pulls.size());
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		assertUnits("one order", 300, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+		// without an answer they are recorded all the same
+		online = false;
+		runs(1, 20);
+		Client third = client();
+		plugIn(third);
+		third.rt.setOtherPcs(neverAnswers());
+		login();
+		game.close();
+		close(third);
+		c.rt.foldOthersNowForTest().join();
+		rest();
+		assertUnits("both", 320, ITEM);
+	}
+
+	private static V2Runtime.OtherPcs neverAnswers()
+	{
+		return new V2Runtime.OtherPcs()
+		{
+			@Override
+			public CompletableFuture<?> pull()
+			{
+				return new CompletableFuture<>();
+			}
+
+			@Override
+			public void push()
+			{
+			}
+		};
+	}
+
 	/** It was known here already, went on there, and shows more now: its fills are the other PC's to tell. */
 	@Test
 	public void anOrderPlacedHereThatWentOnThereCountsOnce() throws Exception
@@ -453,5 +508,78 @@ public class OtherPcsTest extends RecordingFixture
 		assertEquals(2, trades(c, 101).size());
 		assertUnits("nothing twice", 300, ITEM);
 		assertTrue("each logout asks to push", pushes >= 2);
+	}
+
+	/** The client stops while its offers wait, and 1.x goes on with the order before they are recorded: still one order. */
+	@Test
+	public void anOlderSightRecordedAfter1xWentOnIsTheSameOrder() throws Exception
+	{
+		start(93);
+		login();
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 300);
+		c.rt.read(() -> null).join();
+		assertUnits("it waits", 0, ITEM);
+		game.close();
+		close(c);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		x.shows(game.slots, now.addAndGet(60_000));
+		game.fill(0, 200);
+		assertTrue(x.changed(0, game.slots[0], now.addAndGet(60_000), false));
+		x.logout();
+		c = client();
+		plugIn(c);
+		sync(c);
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("1.x's", 500, ITEM);
+		now.addAndGet(60_000);
+		login();
+		answer();
+		game.fill(0, 500);
+		rest();
+		logout();
+		assertUnits("one order", 1000, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** The pull was over before the login was handled: a client that doesn't write the journal reads what the writer pulled first. */
+	@Test
+	public void aFollowerReadsWhatWasPulledBeforeItsLogin() throws Exception
+	{
+		start(90);
+		Client writer = c;
+		Client follower = client();
+		settle();
+		assertTrue(writer.rt.isWriter() && !follower.rt.isWriter());
+		c = follower;
+		plugIn(follower);
+		follower.rt.setOtherPcs(new V2Runtime.OtherPcs()
+		{
+			@Override
+			public CompletableFuture<?> pull()
+			{
+				return CompletableFuture.completedFuture(null);
+			}
+
+			@Override
+			public void push()
+			{
+			}
+		});
+		runs(0, 300);
+		long at = now.get() - 60_000;
+		writer.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id("pc-b-9").account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(1000).filledQty(300L)
+				.spent(15_000L).state(TradeState.ACTIVE).createdAt(at - 1000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId("pc-b-9").seq(0).account(A).itemId(ITEM).buy(true).qty(300).spent(15_000L).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		game.login(name, true, false);
+		follower.rt.read(() -> null).join();
+		rest();
+		logout();
+		assertEquals(1, trades(writer, ITEM).size());
+		assertEquals(Long.valueOf(300), recorded(writer).get(ITEM));
 	}
 }
