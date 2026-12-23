@@ -420,13 +420,21 @@ public class SiteAuth
 			{
 				synchronized (this)
 				{
+					if (future.isDone())
+					{
+						return; // cancelled while the site was asked
+					}
+					if (pendingLogin == future)
+					{
+						pendingLogin = null; // too late to cancel: whoever waits for it hears that it worked
+					}
 					session.setSessionToken(token.getAccess_token());
 					session.setUserId(null);
 					session.setUserName(null);
 					invalidateJwt();
 					store.save(session);
+					signedOut = null;
 				}
-				signedOut = null;
 				try
 				{
 					getJwt();

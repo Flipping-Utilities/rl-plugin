@@ -557,8 +557,11 @@ public class FlippingPlugin extends Plugin {
     private void useOptions(ProfileOptions options) {
         profileOptions = options;
         if (options != null) {
-            Safely.run("splitting the old slot switch", () -> ConfigMigration.splitSlotSwitch(settings(),
-                options.get(ProfileOptions.ENHANCED_SLOTS, Boolean.class)));
+            Boolean enhanced = options.get(ProfileOptions.ENHANCED_SLOTS, Boolean.class);
+            //each folder has its own: the hardcore one, opened first, mustn't stand in for the regular one
+            if (!hardcoreFolder || Boolean.FALSE.equals(enhanced)) {
+                Safely.run("splitting the old slot switch", () -> ConfigMigration.splitSlotSwitch(settings(), enhanced));
+            }
         }
         recipeService.load(options);
         //the offer setup options (hotkeys, chips) are the profile's
@@ -823,6 +826,13 @@ public class FlippingPlugin extends Plugin {
 
     /** The osrs.cloud page's switches, in the settings. */
     private class CloudSettings implements CloudAccount.Settings {
+        private static final String TRADES_TURNED_OFF = "syncTradesTurnedOff";
+
+        @Override
+        public boolean tradesTurnedOff() {
+            return !config.syncTrades() && "true".equals(configManager.getConfiguration(CONFIG_GROUP, TRADES_TURNED_OFF));
+        }
+
         @Override
         public boolean get(CloudSource.Option option) {
             switch (option) {
@@ -842,6 +852,12 @@ public class FlippingPlugin extends Plugin {
             switch (option) {
                 case SYNC_TRADES:
                     configManager.setConfiguration(CONFIG_GROUP, "syncTrades", on);
+                    //its default is off too: only this tells that the player chose it
+                    if (on) {
+                        configManager.unsetConfiguration(CONFIG_GROUP, TRADES_TURNED_OFF);
+                    } else {
+                        configManager.setConfiguration(CONFIG_GROUP, TRADES_TURNED_OFF, true);
+                    }
                     break;
                 case SHARE_OFFERS:
                     configManager.setConfiguration(CONFIG_GROUP, "shareLiveSlots", on);

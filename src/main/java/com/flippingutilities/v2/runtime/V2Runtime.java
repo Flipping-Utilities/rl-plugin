@@ -2277,6 +2277,18 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	private static final String BEFORE_RESTORE = com.flippingutilities.v2.storage.export.RollingBackups.BEFORE_RESTORE;
+
+	private Filepath backupOrRefuse(AccountRuntime a, String reason)
+	{
+		Filepath f = backup(a, reason);
+		if (f == null)
+		{
+			throw new IllegalStateException("What you have now couldn't be backed up, so nothing changed. Is the disk full?");
+		}
+		return f;
+	}
+
 	/** Data page "Back up…" of one account. */
 	public CompletableFuture<com.flippingutilities.v2.storage.export.BackupService.Summary> backupTo(String hash, Filepath file)
 	{
@@ -2370,13 +2382,25 @@ public final class V2Runtime implements AutoCloseable
 			}
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
-			Filepath before = backup(a, "before-restore");
-			engine.flush().join();
+			Filepath[] before = {null};
 			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
 			try
 			{
+				before[0] = backupOrRefuse(a, BEFORE_RESTORE);
+				String backedUp = journalEnds(a);
+				engine.flush().join();
 				folderOperation(a, () ->
 				{
+					if (!backedUp.equals(journalEnds(a)))
+					{
+						// another client handed over its last fills meanwhile: the way back has them too
+						Filepath again = backupOrRefuse(a, BEFORE_RESTORE);
+						if (!again.getFileName().equals(before[0].getFileName()))
+						{
+							before[0].deleteIfExists();
+						}
+						before[0] = again;
+					}
 					a.close();
 					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
 				});
@@ -2388,7 +2412,7 @@ public final class V2Runtime implements AutoCloseable
 				reopenWriter(a, wasPlaying);
 			}
 			cleanUpLater();
-			s[0].before = before;
+			s[0].before = before[0];
 			return s[0];
 		});
 	}
@@ -5862,9 +5886,15 @@ public final class V2Runtime implements AutoCloseable
 			engine.flush().join();
 			Filepath dir = profile.accountsDir().joinSegment(id);
 			Filepath to = deleted.joinSegment(id + "-" + stamp);
+			boolean hasV1 = v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists();
 			boolean moved = false;
 			try
 			{
+				if (hasV1)
+				{
+					// before the folder goes: whatever happens next, the account is never upgraded from this file again
+					skipV1(v1File);
+				}
 				folderOperation(a, () ->
 				{
 					a.close();
@@ -5885,22 +5915,28 @@ public final class V2Runtime implements AutoCloseable
 				if (!moved)
 				{
 					reopenWriter(a, wasPlaying);
+					if (hasV1)
+					{
+						unskipV1(v1File);
+					}
 				}
 			}
 			accounts.remove(id);
 			engine.open().join();
-			if (v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists())
+			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
+			try
 			{
-				if (alsoV1File)
+				if (hasV1 && alsoV1File)
 				{
 					moveV1Aside(v1File, to, "");
+					unskipV1(v1File);
 				}
-				else
-				{
-					skipV1(v1File);
-				}
+				V1Archive.moveAll(profile.gameRoot(), id, to);
 			}
-			V1Archive.moveAll(profile.gameRoot(), id, to);
+			catch (IOException e)
+			{
+				log.warn("delete of {}: its 1.x file or a copy of it couldn't go along and stays", id, e);
+			}
 			dropStatuses(id, v1File);
 			log.info("account {} deleted: kept in {}", id, to.getFileName());
 			changed();
@@ -6034,7 +6070,7 @@ public final class V2Runtime implements AutoCloseable
 		dir.createDirectories();
 		String base = v1File.endsWith(".json") ? v1File.substring(0, v1File.length() - 5) : v1File;
 		String name = base + (stamp.isEmpty() ? "" : "-" + stamp) + DeletedAccounts.V1_SUFFIX;
-		from.moveTo(dir.joinSegment(name));
+		Dirs.move(from, dir.joinSegment(name));
 		return name;
 	}
 

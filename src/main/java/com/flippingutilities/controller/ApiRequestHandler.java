@@ -183,7 +183,8 @@ public class ApiRequestHandler {
                         }
                         response.close();
                     }
-                    catch (IOException e) {
+                    catch (IOException | RuntimeException e) {
+                        //an answer that isn't the json expected too: whoever waits must hear of it
                         future.completeExceptionally(new ResponseBodyReadingException(request, response, e));
                         response.close();
                     }
@@ -223,8 +224,9 @@ class ResponseBodyReadingException extends RuntimeException {
     Request request;
     Response response;
 
-    public ResponseBodyReadingException(Request request, Response response, IOException e) {
-        super(String.format("%s %s: couldn't read the answer: %s", request.method(), request.url().encodedPath(), e));
+    /** Only the kind of error: a parser's message can quote the answer. */
+    public ResponseBodyReadingException(Request request, Response response, Exception e) {
+        super(String.format("%s %s: couldn't read the answer: %s", request.method(), request.url().encodedPath(), e.getClass().getSimpleName()));
         this.request = request;
         this.response = response;
     }

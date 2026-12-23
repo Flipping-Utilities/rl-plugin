@@ -42,6 +42,8 @@ public class CloudAccountTest
 	private OsrsCloudSession session;
 	private CloudAccount cloud;
 
+	private volatile boolean turnedOff;
+
 	@Before
 	public void setUp() throws Exception
 	{
@@ -78,7 +80,7 @@ public class CloudAccountTest
 	/** A RuneLite window of this computer. */
 	private OsrsCloudSession client()
 	{
-		OsrsCloudSession s = new OsrsCloudSession(server.client(), new Gson(), () -> FakeSiteServer.SITE, () -> FakeSiteServer.CONVEX,
+		OsrsCloudSession s = new OsrsCloudSession(server.client(), new Gson(), () -> FakeSiteServer.SITE,
 			() -> "osrs", new SessionFile(new Gson(), Filepath.Unchecked.getRooted(dir)));
 		sessions.add(s);
 		return s;
@@ -98,6 +100,13 @@ public class CloudAccountTest
 			public void set(Option option, boolean on)
 			{
 				settings.put(option, on);
+				turnedOff = option == Option.SYNC_TRADES ? !on : turnedOff;
+			}
+
+			@Override
+			public boolean tradesTurnedOff()
+			{
+				return turnedOff;
 			}
 		}, bot, id -> "7".equals(id) ? "Pak hem" : id, opened::add, () -> now);
 	}
@@ -149,6 +158,21 @@ public class CloudAccountTest
 	}
 
 	@Test
+	public void signingInAgainLeavesTradesOffForWhoSwitchedThemOff() throws Exception
+	{
+		signIn();
+		cloud.set(Option.SYNC_TRADES, false);
+		cloud.signOut();
+		until("the sign-out", () -> !cloud.cloud().signedIn());
+		assertTrue(cloud.cloud().isTradesTurnedOff());
+		int before = syncs;
+		cloud.signIn();
+		until("the sign-in", () -> cloud.cloud().signedIn() && syncs > before);
+		assertFalse(settings.get(Option.SYNC_TRADES));
+		assertEquals(CloudSnapshot.Sync.OFF, cloud.cloud().getSync());
+	}
+
+	@Test
 	public void aFailedSignInSaysWhy() throws Exception
 	{
 		server.offline = true;
@@ -190,7 +214,7 @@ public class CloudAccountTest
 		signIn();
 		server.validSession = "session-2";
 		session.getAuth().invalidateJwt();
-		assertFalse(session.pushSlots("Zezima", "123", Collections.emptyList()));
+		assertFalse(session.pushSlots("Zezima", "123", Collections.emptyList(), null));
 		assertFalse(cloud.cloud().signedIn());
 		assertEquals(CloudSnapshot.Problem.SESSION_EXPIRED, cloud.cloud().getProblem());
 

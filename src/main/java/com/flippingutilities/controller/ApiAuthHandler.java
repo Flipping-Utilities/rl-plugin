@@ -122,16 +122,20 @@ public class ApiAuthHandler {
         log.debug("refresh jwt");
         hasValidJWT = true; //so it passes the check in refreshJwt
         CompletableFuture<String> newJwtFuture = plugin.getApiRequestHandler().refreshJwt(jwtString);
-        return newJwtFuture.whenComplete((newJwt, exception) -> {
-            if (exception != null) {
-                log.warn("failed to refresh jwt, error: ", exception);
-                hasValidJWT = false;
-                troubled = true;
-            } else {
-                setJwt(newJwt);
-                hasValidJWT = true;
-                log.debug("successfully refreshed jwt");
+        return newJwtFuture.handle((newJwt, exception) -> {
+            if (!jwtString.equals(jwt())) {
+                log.debug("signed out, or in again, while the jwt was refreshed: that one counts");
+                return "replaced";
             }
+            if (exception != null) {
+                //the one there works until it runs out: it goes on being used, and is refreshed at the next start
+                log.warn("failed to refresh jwt, error: ", exception);
+                troubled = true;
+                return "not refreshed";
+            }
+            setJwt(newJwt);
+            log.debug("successfully refreshed jwt");
+            return "refreshed";
         });
     }
 

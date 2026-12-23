@@ -28,6 +28,9 @@ final class CloudAccount implements CloudSource
 		boolean get(Option option);
 
 		void set(Option option, boolean on);
+
+		/** The player switched "Trades" off: signing in leaves it off. */
+		boolean tradesTurnedOff();
 	}
 
 	/** The Flopper Discord bot's login. */
@@ -85,7 +88,7 @@ final class CloudAccount implements CloudSource
 	{
 		CloudSnapshot.CloudSnapshotBuilder b = CloudSnapshot.builder().syncTrades(settings.get(Option.SYNC_TRADES))
 			.shareOffers(settings.get(Option.SHARE_OFFERS)).cloudPrices(settings.get(Option.CLOUD_PRICES))
-			.healthReport(settings.get(Option.HEALTH_REPORT)).bot(botState());
+			.healthReport(settings.get(Option.HEALTH_REPORT)).tradesTurnedOff(settings.tradesTurnedOff()).bot(botState());
 		OsrsCloudSession.SignIn s = session.signIn();
 		if (session.isLoggedIn())
 		{
@@ -207,7 +210,10 @@ final class CloudAccount implements CloudSource
 		// what is sent stands next to the button: signing in is the consent, once the site approved it
 		session.startDeviceLogin(browser).thenRun(() ->
 		{
-			settings.set(Option.SYNC_TRADES, true);
+			if (!settings.tradesTurnedOff())
+			{
+				settings.set(Option.SYNC_TRADES, true);
+			}
 			session.syncNow();
 		});
 	}

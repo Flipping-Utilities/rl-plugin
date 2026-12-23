@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.DirFaults;
 import com.flippingutilities.v2.storage.export.BackupService;
 import java.nio.file.Files;
@@ -184,5 +185,149 @@ public class DeletedAccountsTest extends MultiClientFixture
 		now.addAndGet(5_000);
 		w.rt.restoreFrom(A, s.before).join();
 		assertEquals(later, view(w.rt));
+	}
+
+	private com.flippingutilities.v2.model.TradeRecord bought(String id)
+	{
+		now.addAndGet(60_000);
+		return trade(id, true, 5, 500, now.get()).toBuilder().state(TradeState.COMPLETE).filledQty(5).build();
+	}
+
+	/** Deleted, with a 1.x file that is still here: it is never upgraded from that file again, and comes back as it was. */
+	private void staysDeletedAndComesBack(String v1, String before) throws Exception
+	{
+		assertTrue(Files.exists(file(v1)));
+		Client next = client();
+		settle();
+		assertFalse(next.rt.upgraded(A));
+		assertFalse(String.valueOf(next.rt.statuses()), next.rt.statuses().values().stream().anyMatch(s -> (v1 + ".json").equals(s.getV1File())));
+		next.rt.bringBack(next.rt.deletedAccounts().get(0).getKey()).join();
+		assertEquals(before, view(next.rt));
+		assertTrue(Files.exists(file(v1)));
+	}
+
+	@Test
+	public void itsOneXFileHeldByAnotherProgramDoesntUndoTheDelete() throws Exception
+	{
+		String a = seed(419, 12, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		w.rt.importTrades(A, Arrays.asList(bought("only-in-2.0"))).join();
+		String before = view(w.rt);
+		try (DirFaults held = DirFaults.refuse((from, to) -> from.equals(a + ".json")))
+		{
+			assertNotNull(w.rt.deleteAccount(A, true).join());
+		}
+		assertFalse(w.rt.upgraded(A));
+		close(w);
+		staysDeletedAndComesBack(a, before);
+	}
+
+	/** Nothing after the folder's move runs: the client died there. */
+	@Test
+	public void aCrashInTheMiddleOfADeleteDoesntUndoIt() throws Exception
+	{
+		String a = seed(420, 12, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		w.rt.importTrades(A, Arrays.asList(bought("only-in-2.0"))).join();
+		String before = view(w.rt);
+		try (DirFaults dies = DirFaults.refuse((from, to) ->
+		{
+			if (from.equals(a + ".json"))
+			{
+				throw new AssertionError("dies here");
+			}
+			return false;
+		}))
+		{
+			w.rt.deleteAccount(A, true).join();
+			fail("still alive");
+		}
+		catch (CompletionException dead)
+		{
+			assertEquals("dies here", dead.getCause().getMessage());
+		}
+		crash(w);
+		staysDeletedAndComesBack(a, before);
+	}
+
+	/** A delete that changed nothing leaves no trace: what 1.x saves later is still imported. */
+	@Test
+	public void aRefusedDeleteForgetsAboutTheOneXFile() throws Exception
+	{
+		String a = seed(421, 5, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		try (DirFaults held = DirFaults.refuse((from, to) -> from.equals(A)))
+		{
+			assertTrue(refused(() -> w.rt.deleteAccount(A, true).join()).contains("nothing changed"));
+		}
+		assertTrue(w.rt.upgraded(A));
+		assertFalse(new String(Files.readAllBytes(root.resolve("accounts").resolve(V2Runtime.DELETED_DIR).resolve(V2Runtime.V1_SKIP_FILE)))
+			.contains(a));
+	}
+
+	/** Three backups tried, looking for the right one: the history the player started from is still in the list. */
+	@Test
+	public void afterManyRestoresTheFirstWayBackIsStillThere() throws Exception
+	{
+		String a = seed(422, 10, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		Path out = root.resolve("old.jsonl");
+		w.rt.backupTo(A, Filepath.Unchecked.getRooted(out)).join();
+		w.rt.importTrades(A, Arrays.asList(bought("newest"))).join();
+		String start = view(w.rt);
+		for (int i = 0; i < 4; i++)
+		{
+			now.addAndGet(5_000);
+			w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(out)).join();
+			w.rt.cleanUpNow().join();
+		}
+		assertNotEquals(start, view(w.rt));
+		List<V2Runtime.AutomaticBackup> backups = w.rt.automaticBackups(A);
+		V2Runtime.AutomaticBackup first = backups.stream().filter(b -> b.getReason().equals("before-restore"))
+			.min(java.util.Comparator.comparingLong(V2Runtime.AutomaticBackup::getAt)).get();
+		now.addAndGet(5_000);
+		w.rt.restoreFrom(A, first.getFile()).join();
+		assertEquals(start, view(w.rt));
+
+		now.addAndGet(31L * 24 * 3600_000);
+		w.rt.cleanUpNow().join();
+		assertEquals("a month later", com.flippingutilities.v2.storage.export.RollingBackups.KEEP,
+			w.rt.automaticBackups(A).stream().filter(b -> b.getReason().equals("before-restore")).count());
+	}
+
+	/** Another client plays the account and holds fills it hasn't handed over yet: undoing the restore brings them back too. */
+	@Test
+	public void theWayBackHasWhatTheOtherClientStillHeld() throws Exception
+	{
+		String a = seed(423, 10, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		Path out = root.resolve("old.jsonl");
+		w.rt.backupTo(A, Filepath.Unchecked.getRooted(out)).join();
+		Client other = client();
+		await("follows", () -> other.rt.upgraded(A));
+		other.rt.onLogin(A, a, now.get());
+		other.rt.read(() -> null).join();
+		settle();
+		com.flippingutilities.v2.model.TradeRecord t = trade("part", true, 100, 1000, now.get()).toBuilder().state(TradeState.ACTIVE).filledQty(10)
+			.spent(1000).createdAt(now.get()).build();
+		other.rt.observe(A, t, now.get(), now.get(), com.flippingutilities.v2.model.Quality.LIVE);
+		now.addAndGet(60_000);
+		other.rt.observe(A, t.toBuilder().filledQty(60).spent(6000).updatedAt(now.get()).build(), now.get(), now.get(),
+			com.flippingutilities.v2.model.Quality.LIVE);
+		other.rt.read(() -> null).join();
+		BackupService.Summary s = w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(out)).join();
+		assertEquals("one for each restore", 1,
+			w.rt.automaticBackups(A).stream().filter(b -> b.getReason().equals("before-restore")).count());
+		now.addAndGet(5_000);
+		w.rt.restoreFrom(A, s.before).join();
+		settle();
+		other.rt.onLogout(A);
+		settle();
+		assertEquals(Long.valueOf(60), filled(w.rt, A).get("part"));
 	}
 }

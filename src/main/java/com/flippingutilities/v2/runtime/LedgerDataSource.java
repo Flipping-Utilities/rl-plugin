@@ -251,7 +251,9 @@ public final class LedgerDataSource implements DataSource
 			// not upgraded yet: it only has its 1.x file, and goes by that name
 			String id = r.upgraded(accountId) || s == null ? accountId : s.getV1File();
 			String key = r.deleteAccount(id, alsoV1File).join();
-			return ActionResult.done(a.getDisplayName() + " deleted from this computer",
+			boolean stays = alsoV1File && s != null && s.getV1File() != null && r.profile().gameRoot().joinSegment(s.getV1File()).exists();
+			return ActionResult.done(a.getDisplayName() + " deleted from this computer"
+				+ (stays ? ". " + s.getV1File() + " stays: another program uses it" : ""),
 				key == null ? null : () -> undoing(() -> running().bringBack(key).join()));
 		});
 	}

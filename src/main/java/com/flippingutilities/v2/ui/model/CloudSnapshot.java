@@ -98,6 +98,8 @@ public class CloudSnapshot
 	@Builder.Default
 	List<String> othersAccounts = Collections.emptyList();
 	boolean syncTrades;
+	/** The player switched it off: signing in leaves it off. */
+	boolean tradesTurnedOff;
 	boolean shareOffers;
 	boolean cloudPrices;
 	/** The anonymous health report is sent by this build. */

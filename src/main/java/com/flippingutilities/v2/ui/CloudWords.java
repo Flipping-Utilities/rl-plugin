@@ -84,6 +84,10 @@ final class CloudWords
 	{
 		if (!c.signedIn())
 		{
+			if (c.isTradesTurnedOff())
+			{
+				return "You switched off syncing your trades: it stays off.";
+			}
 			return c.getProblem() == null ? null : c.getProblem() == CloudSnapshot.Problem.SESSION_EXPIRED
 				|| c.getProblem() == CloudSnapshot.Problem.SIGNED_OUT_ELSEWHERE ? "Your trades stay on this computer until you sign in again."
 				: "You aren't signed in. Try again.";
