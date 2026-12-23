@@ -266,6 +266,31 @@ public final class JournalBuilder implements AutoCloseable
 
 	private void swapIn() throws IOException
 	{
+		for (int attempt = 1; ; attempt++)
+		{
+			try
+			{
+				swapInOnce();
+				Replaced.carryOver(accountsDir.joinSegment(accountHash));
+				return;
+			}
+			catch (IOException e)
+			{
+				// (Dirs.move has waited already for a program that holds a file.) The folder was there again: a client saved a file
+				// of the account since it was moved aside
+				if (attempt == SWAP_ATTEMPTS || !staging.exists() || !accountsDir.joinSegment(accountHash).exists())
+				{
+					throw e;
+				}
+				log.info("account {}: its folder was created again during the swap; once more", accountHash);
+			}
+		}
+	}
+
+	private static final int SWAP_ATTEMPTS = 5;
+
+	private void swapInOnce() throws IOException
+	{
 		Filepath target = accountsDir.joinSegment(accountHash);
 		if (target.exists())
 		{
@@ -281,9 +306,8 @@ public final class JournalBuilder implements AutoCloseable
 					}
 				}
 			}
-			// only state/lock files of a fresh store: keep them aside rather than deleting
-			Filepath aside = accountsDir.joinSegment(accountHash + ".replaced-" + options.now());
-			Dirs.move(target, aside);
+			// no journal: a fresh store, or what a client recorded while the folder was away (Replaced)
+			Dirs.move(target, Replaced.asideFor(target, options.now()));
 		}
 		// retried: on Windows a file of the fresh folder held open for a moment (antivirus) refuses the rename
 		Dirs.move(staging, target, StandardCopyOption.ATOMIC_MOVE);

@@ -364,6 +364,11 @@ public final class Migrator
 		{
 			throw new IOException("another client took account " + hash + " during its upgrade");
 		}
+		if (!store.hasJournal())
+		{
+			// the converted history couldn't be put back in its place: never finish with an empty one (the next start puts it back)
+			throw new IOException("the converted history of account " + hash + " couldn't be put in place");
+		}
 		if (r != null && one.saved != null)
 		{
 			adoptDerived(profile, hash, one.saved);
@@ -431,10 +436,31 @@ public final class Migrator
 	}
 
 	/**
+	 * What another client asks before it opens an account the writer may be building: true when that isn't finished, or when there is
+	 * nothing in its place, as between the two renames of a swap. Opening it then would create an empty folder in the way.
+	 */
+	public static boolean unfinishedOrAway(ProfileStore profile, String hash)
+	{
+		Filepath dir = profile.accountsDir().joinSegment(hash);
+		try
+		{
+			if (!dir.joinSegment(AccountStore.STATE_FILE).exists() && !Dirs.hasMonth(dir))
+			{
+				return true;
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return true; // moved while it was looked at
+		}
+		return unfinished(profile, hash);
+	}
+
+	/**
 	 * Moves an unfinished upgrade's account folder to {@code <hash>.<why>-<time>} (kept, never deleted: the v1 file
 	 * stays the source and is upgraded again). Refused while another client holds the account.
 	 */
-	public static void setAside(ProfileStore profile, String hash, String why) throws IOException
+	public static Filepath setAside(ProfileStore profile, String hash, String why) throws IOException
 	{
 		profile.closeAccount(hash);
 		Filepath dir = profile.accountsDir().joinSegment(hash);
@@ -466,6 +492,7 @@ public final class Migrator
 				Filepath aside = profile.accountsDir().joinSegment(hash + "." + why + "-" + profile.options().now());
 				Dirs.move(dir, aside);
 				log.warn("account {}: the journal of an upgrade that didn't finish was moved to {}", hash, aside.getFileName());
+				return aside;
 			}
 			finally
 			{

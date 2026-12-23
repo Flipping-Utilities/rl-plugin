@@ -35,6 +35,7 @@ import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.Replaced;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.V1Archive;
@@ -1621,7 +1622,7 @@ public final class V2Runtime implements AutoCloseable
 		int known = accounts.size();
 		for (String hash : onDisk)
 		{
-			if (!accounts.containsKey(hash) && !Migrator.unfinished(profile, hash))
+			if (!accounts.containsKey(hash) && !Migrator.unfinishedOrAway(profile, hash))
 			{
 				openFollowed(hash);
 			}
@@ -1682,6 +1683,13 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			AccountRuntime a = open(hash);
+			if (Migrator.unfinishedOrAway(profile, hash))
+			{
+				// the writer moved the folder since it was looked at: let go of it at once, the next round looks again
+				a.close();
+				profile.closeAccount(hash);
+				return;
+			}
 			accounts.put(hash, a);
 			a.store.setFollowing(true);
 			a.store.poll();
@@ -1822,7 +1830,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : suspended.keySet())
 		{
-			if (!accounts.containsKey(hash) && (!onDisk.contains(hash) || Migrator.unfinished(profile, hash)))
+			if (!accounts.containsKey(hash) && (!onDisk.contains(hash) || Migrator.unfinishedOrAway(profile, hash)))
 			{
 				// a rebuild converts the account's folder again: everything waits until the writer is done with it (the
 				// engine's reopen below reads every account folder on disk, and held the one being built open: its
@@ -1839,6 +1847,12 @@ public final class V2Runtime implements AutoCloseable
 			try
 			{
 				AccountRuntime a = open(hash);
+				if (Migrator.unfinishedOrAway(profile, hash))
+				{
+					a.close(); // as in openFollowed
+					profile.closeAccount(hash);
+					return;
+				}
 				accounts.put(hash, a);
 				if (primary)
 				{
@@ -4914,22 +4928,24 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void carrySession(Filepath from, Filepath to) throws IOException
 	{
-		Filepath f = from.joinSegment(AccountRuntime.SESSION_FILE);
-		if (f.exists())
-		{
-			AtomicFiles.write(to, AccountRuntime.SESSION_FILE, AtomicFiles.read(f), options.isFsync());
-		}
+		Replaced.session(from, to);
 	}
 
 	/** Ledger thread: a failed rebuild puts the account's folder back and reopens it. */
 	private void rebuildUndo(Rebuild r) throws IOException
 	{
 		profile.closeAccount(r.hash);
-		if (r.dir.exists())
+		Filepath failed = null;
+		if (r.dir.exists() && Dirs.hasMonth(r.dir))
 		{
-			Dirs.move(r.dir, profile.accountsDir().joinSegment(r.hash + ".failed-" + options.now()));
+			failed = profile.accountsDir().joinSegment(r.hash + ".failed-" + options.now());
+			Dirs.move(r.dir, failed);
 		}
-		Dirs.move(r.aside, r.dir);
+		Dirs.putBack(r.aside, r.dir);
+		if (failed != null)
+		{
+			Replaced.carry(failed, r.dir);
+		}
 		converting.remove(r.hash);
 		reopen(r.hash, r.wasPlaying);
 	}
@@ -5119,15 +5135,16 @@ public final class V2Runtime implements AutoCloseable
 			Filepath dir = profile.accountsDir().joinSegment(hash);
 			try
 			{
-				if (dir.exists() && !Migrator.unfinished(profile, hash))
+				if (Dirs.isThere(dir, e.getValue()) && !Migrator.unfinished(profile, hash))
 				{
 					continue; // a finished rebuild: what is aside is its backup
 				}
-				if (dir.exists())
-				{
-					Migrator.setAside(profile, hash, "failed");
-				}
+				Filepath failed = dir.exists() ? Migrator.setAside(profile, hash, "failed") : null;
 				Dirs.move(e.getValue(), dir);
+				if (failed != null)
+				{
+					Replaced.carry(failed, dir); // what a client recorded in it meanwhile
+				}
 				log.info("account {}: put back the history an interrupted rebuild left aside ({})", hash,
 					e.getValue().getFileName());
 			}
