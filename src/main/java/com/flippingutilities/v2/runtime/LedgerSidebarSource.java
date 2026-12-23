@@ -1372,6 +1372,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 				case ONE_X_SAVED:
 					kind = FirstRunState.Notice.Kind.ONE_X_SAVED;
 					break;
+				case ONE_X_FILE_SHRANK:
+					kind = FirstRunState.Notice.Kind.ONE_X_FILE_SHRANK;
+					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
 					break;
@@ -1410,6 +1413,25 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			return ActionResult.failed(r.getSkipped().isEmpty() ? "Nothing was written" : r.getSkipped().get(0));
 		}
 		return ActionResult.done("Your 2.0 trades are in the 1.x file", null);
+	}
+
+	@Override
+	public ActionResult restoreV1File(String accountId)
+	{
+		if (runtimes.get() == null || accountId == null)
+		{
+			return ActionResult.failed("Not available");
+		}
+		try
+		{
+			runtime().putV1Back(accountId).join();
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			return ActionResult.failed(e.getCause() == null || e.getCause().getMessage() == null ? "Couldn't restore it"
+				: e.getCause().getMessage());
+		}
+		return ActionResult.done("The 1.x file is back", null);
 	}
 
 	@Override

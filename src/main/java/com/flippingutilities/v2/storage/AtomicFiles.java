@@ -102,7 +102,7 @@ public final class AtomicFiles
 	 * Makes sure on disk what was just renamed or created in the folder: on Linux and macOS a file's own fsync doesn't cover
 	 * its name. Windows has no such call and keeps the order itself.
 	 */
-	static void syncFolder(Filepath dir)
+	public static void syncFolder(Filepath dir)
 	{
 		if (WINDOWS)
 		{

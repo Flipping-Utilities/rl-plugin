@@ -13,8 +13,10 @@ import java.nio.channels.FileChannel;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
@@ -31,7 +33,11 @@ import net.runelite.client.util.Filepath;
  * <li>a file with the account's name at the game root was started by a 1.x client since. What it holds is imported, but
  * what it lacks was never deleted ({@link V1Sync}), and it is never compressed over the copy.</li>
  * </ul>
- * Copies that no longer stand in (put back, or a file started since) are {@code <hash>-….json.gz}. Nothing deletes them.
+ * Copies that no longer stand in are {@code <hash>-<ms>.json.gz} (it was put back) and {@code <hash>-<ms>-since.json.gz} (a file
+ * 1.x started since, whose place the first one took). Nothing deletes them.
+ * <p>
+ * <b>A file that lacks trades of a copy that was put back never counts for it</b> ({@link #fuller}): a 1.x client that was open
+ * then saved its own short copy over the file. The copy stands in again, as if 1.x had started another file.
  */
 @Slf4j
 public final class V1Archive
@@ -40,6 +46,14 @@ public final class V1Archive
 	/** How long after the upgrade, and after the file's last change, it stays as it is. */
 	public static final long AFTER_MS = 90L * 24 * 3600_000L;
 	private static final String GZ = ".json.gz";
+	private static final String SINCE = "-since";
+	/** The v1 file, taken out of 1.x's reach to be deleted / while the copy takes its name again. A stop leaves it: {@link #settle}. */
+	private static final String LEAVING = ".leaving", REPLACED = ".replaced";
+	/** What a stop left of a copy being written. */
+	private static final long STALE_TMP_MS = 24 * 3600_000L;
+
+	/** Tests only: told between the steps of putting a file back. */
+	public static volatile Consumer<String> stepForTest;
 
 	private V1Archive()
 	{
@@ -71,6 +85,47 @@ public final class V1Archive
 	public static V1Source source(Filepath gameRoot, String hash, String name)
 	{
 		return new V1Source(name, standsIn(gameRoot, hash) ? copy(gameRoot, hash) : gameRoot.joinSegment(name));
+	}
+
+	/** Where a review or a rebuild reads the account's 1.x history: the {@link #source}, or a copy that has more. Reads both in full. */
+	public static V1Source fullSource(Filepath gameRoot, String hash, String name) throws IOException
+	{
+		Filepath fuller = standsIn(gameRoot, hash) ? null : fuller(gameRoot, hash, gameRoot.joinSegment(name), id -> false);
+		return fuller == null ? source(gameRoot, hash, name) : new V1Source(name, fuller);
+	}
+
+	/**
+	 * A copy that was put back and holds trades the file lacks now, or null. Reads both in full.
+	 *
+	 * @param deleted trade ids nobody misses: deleted in 2.0
+	 */
+	private static Filepath fuller(Filepath gameRoot, String hash, Filepath file, Predicate<String> deleted) throws IOException
+	{
+		List<Filepath> originals = others(gameRoot, hash);
+		originals.removeIf(f -> f.getFileName().endsWith(SINCE + GZ));
+		// the latest one first: it has what the earlier ones had
+		originals.sort(Comparator.comparing((Filepath f) -> f.getFileName().length()).thenComparing(Filepath::getFileName).reversed());
+		for (Filepath f : originals)
+		{
+			if (V1BackupFile.holdsMore(f, file, deleted, false))
+			{
+				return f;
+			}
+		}
+		return null;
+	}
+
+	/** {@link #fuller}'s copy stands in for the file again. False when the file has everything. */
+	static boolean standInAgain(Filepath gameRoot, String hash, Filepath file, Predicate<String> deleted) throws IOException
+	{
+		Filepath fuller = fuller(gameRoot, hash, file, deleted);
+		if (fuller == null)
+		{
+			return false;
+		}
+		Dirs.move(fuller, copy(gameRoot, hash));
+		log.warn("{} lacks trades its copy has: the copy stands in again", file.getFileName());
+		return true;
 	}
 
 	// ------------------------------------------------------------------ compressing it
@@ -108,6 +163,10 @@ public final class V1Archive
 		{
 			return null; // 1.x still saves it, or the user put it back
 		}
+		if (!writable(file))
+		{
+			return null; // it couldn't be deleted; whoever made it read-only wants it there
+		}
 		if (standsIn(root, hash))
 		{
 			// left by a stop between the last two steps; any other file was started by 1.x since, and stays
@@ -120,10 +179,14 @@ public final class V1Archive
 		}
 		for (Filepath f : others(root, hash))
 		{
-			if (same(file, f))
+			if (!f.getFileName().endsWith(SINCE + GZ) && same(file, f))
 			{
 				return new Ready(hash, file, f, size, mtime); // it was put back once, or an earlier try stopped here
 			}
+		}
+		if (fuller(root, hash, file, id -> false) != null)
+		{
+			return null;
 		}
 		Filepath copy = RollingBackups.compress(file, dir(root), free(root, hash, options.now()), options.isFsync());
 		if (!same(file, copy))
@@ -136,15 +199,16 @@ public final class V1Archive
 	}
 
 	/**
-	 * The copy takes the file's place. A stop between the two steps leaves both: the copy stands in, and the next
-	 * {@link #prepare} finds the file equal to it. Ledger thread, once nothing there needs the file any more.
+	 * The copy takes the file's place. A stop between the steps leaves both: the copy stands in, and the next {@link #prepare}
+	 * finds the file equal to it, or {@link #settle} what was taken aside. Ledger thread, once nothing there needs the file any more.
 	 *
-	 * @param step told between the two (tests stop there)
-	 * @return false when the file changed since {@link #prepare}: nothing happened
+	 * @param step told between the steps (tests stop there)
+	 * @return false when the file changed since {@link #prepare}, or can't be taken away: it stays
 	 */
-	public static boolean replace(Filepath gameRoot, Ready r, Consumer<String> step) throws IOException
+	public static boolean replace(Filepath gameRoot, Ready r, StoreOptions options, Consumer<String> step) throws IOException
 	{
-		if (!r.file.exists() || r.file.size() != r.size || r.file.getLastModifiedTime().toMillis() != r.mtime)
+		Filepath aside = dir(gameRoot).joinSegment(r.hash + LEAVING);
+		if (!unchanged(r.file, r.size, r.mtime) || aside.exists())
 		{
 			return false;
 		}
@@ -157,24 +221,149 @@ public final class V1Archive
 			}
 			Dirs.move(r.copy, to);
 		}
+		if (options.isFsync())
+		{
+			AtomicFiles.syncFolder(dir(gameRoot));
+		}
 		step.accept("in place " + r.file.getFileName());
-		r.file.delete();
-		return true;
+		try
+		{
+			// out of 1.x's reach first: a save between a look at the file and its deletion would go with it
+			Dirs.move(r.file, aside);
+		}
+		catch (IOException e)
+		{
+			log.debug("{} is in use: it stays", r.file.getFileName(), e);
+			retire(gameRoot, r.hash, options);
+			return false;
+		}
+		step.accept("aside " + r.file.getFileName());
+		if (unchanged(aside, r.size, r.mtime))
+		{
+			try
+			{
+				aside.delete();
+				return true;
+			}
+			catch (IOException e)
+			{
+				log.debug("{} can't be deleted: it stays", r.file.getFileName(), e);
+			}
+		}
+		giveBack(gameRoot, r.hash, aside, r.file, options);
+		retire(gameRoot, r.hash, options);
+		return false;
+	}
+
+	private static boolean unchanged(Filepath f, long size, long mtime) throws IOException
+	{
+		return f.exists() && f.size() == size && f.getLastModifiedTime().toMillis() == mtime;
+	}
+
+	private static boolean writable(Filepath f)
+	{
+		try (FileChannel ch = f.openFileChannel(StandardOpenOption.WRITE))
+		{
+			return true;
+		}
+		catch (IOException e)
+		{
+			return false;
+		}
+	}
+
+	/** A file taken aside gets its name again; when a 1.x client saved another one there meanwhile, it is kept compressed. */
+	private static void giveBack(Filepath gameRoot, String hash, Filepath aside, Filepath file, StoreOptions options) throws IOException
+	{
+		if (!file.exists())
+		{
+			try
+			{
+				Dirs.move(aside, file);
+				return;
+			}
+			catch (IOException e)
+			{
+				if (!file.exists())
+				{
+					throw e;
+				}
+			}
+		}
+		keep(gameRoot, hash, aside, options);
+		aside.delete();
+	}
+
+	/** Something was left aside by a stop: {@link #settle} it. */
+	public static boolean leftAside(Filepath gameRoot, String hash)
+	{
+		return dir(gameRoot).joinSegment(hash + LEAVING).exists() || dir(gameRoot).joinSegment(hash + REPLACED).exists();
+	}
+
+	/** Finishes what a stop left between two steps of {@link #replace} or {@link #putBack}. Ledger thread. */
+	public static void settle(Filepath gameRoot, String hash, String name, StoreOptions options) throws IOException
+	{
+		Filepath file = gameRoot.joinSegment(name);
+		Filepath leaving = dir(gameRoot).joinSegment(hash + LEAVING);
+		if (leaving.exists())
+		{
+			if (standsIn(gameRoot, hash) && same(leaving, copy(gameRoot, hash)))
+			{
+				leaving.delete();
+			}
+			else
+			{
+				// 1.x saved it at the last moment: it is the account's file again
+				giveBack(gameRoot, hash, leaving, file, options);
+				if (standsIn(gameRoot, hash))
+				{
+					retire(gameRoot, hash, options);
+				}
+			}
+		}
+		Filepath replaced = dir(gameRoot).joinSegment(hash + REPLACED);
+		if (replaced.exists())
+		{
+			giveBack(gameRoot, hash, replaced, file, options);
+		}
+	}
+
+	/** Removes what a stop left of copies being written. */
+	public static void removeStaleTmp(ProfileStore profile) throws IOException
+	{
+		Filepath dir = dir(profile.gameRoot());
+		if (!dir.exists())
+		{
+			return;
+		}
+		List<Filepath> left = new ArrayList<>();
+		try (Stream<Filepath> s = Dirs.listing(dir))
+		{
+			s.filter(f -> f.getFileName().endsWith(AtomicFiles.TMP_SUFFIX)).forEach(left::add);
+		}
+		for (Filepath f : left)
+		{
+			if (profile.options().now() - f.getLastModifiedTime().toMillis() >= STALE_TMP_MS)
+			{
+				f.deleteIfExists();
+			}
+		}
 	}
 
 	// ------------------------------------------------------------------ putting it back
 
 	/**
 	 * Writes the v1 file again from its copy, checked before it takes its name. A file 1.x started under that name since
-	 * is kept compressed first (the caller imported it). The copy still stands in: {@link #retire} it once the link says
-	 * what the file is now.
+	 * is kept compressed first. The copy still stands in: {@link #retire} it once the link says what the file is now.
 	 *
-	 * @return SHA-256 of the file
+	 * @param size  and {@code mtime}: the file 1.x started, as it was imported (-1 without one)
+	 * @return SHA-256 of the file, or null when 1.x saved its own meanwhile: import that, and try again
 	 */
-	static String putBack(Filepath gameRoot, String hash, String name, StoreOptions options) throws IOException
+	static String putBack(Filepath gameRoot, String hash, String name, long size, long mtime, StoreOptions options) throws IOException
 	{
 		Filepath copy = copy(gameRoot, hash);
 		Filepath file = gameRoot.joinSegment(name);
+		Filepath aside = dir(gameRoot).joinSegment(hash + REPLACED);
 		String sha = new V1Source(name, copy).sha256();
 		Filepath tmp = dir(gameRoot).joinSegment(hash + ".back" + AtomicFiles.TMP_SUFFIX);
 		try
@@ -184,12 +373,35 @@ public final class V1Archive
 			{
 				throw new IOException("the 1.x file written from its compressed copy isn't the same; nothing changed");
 			}
-			if (file.exists() && !same(file, copy))
+			step("unpacked " + name);
+			settle(gameRoot, hash, name, options);
+			if (file.exists())
 			{
-				keep(gameRoot, hash, file, options);
+				Dirs.move(file, aside);
+				if (!unchanged(aside, size, mtime))
+				{
+					giveBack(gameRoot, hash, aside, file, options);
+					return null;
+				}
+				if (!same(aside, copy))
+				{
+					keep(gameRoot, hash, aside, options);
+				}
+				aside.delete();
 			}
-			// written again also when it is there already: it stays AFTER_MS from now
-			AtomicFiles.replace(tmp, file);
+			step("free " + name);
+			try
+			{
+				Dirs.move(tmp, file); // never over another one
+			}
+			catch (IOException e)
+			{
+				if (file.exists())
+				{
+					return null;
+				}
+				throw e;
+			}
 		}
 		finally
 		{
@@ -198,16 +410,27 @@ public final class V1Archive
 		return sha;
 	}
 
+	private static void step(String what)
+	{
+		Consumer<String> h = stepForTest;
+		if (h != null)
+		{
+			h.accept(what);
+		}
+	}
+
 	/** Keeps a file 1.x started since, before another one takes its name. */
 	private static void keep(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
 	{
-		Filepath kept = RollingBackups.compress(file, dir(gameRoot), free(gameRoot, hash, options.now()), options.isFsync());
+		String free = free(gameRoot, hash, options.now());
+		Filepath kept = RollingBackups.compress(file, dir(gameRoot), free.substring(0, free.length() - GZ.length()) + SINCE + GZ,
+			options.isFsync());
 		if (!same(file, kept))
 		{
 			kept.deleteIfExists();
-			throw new IOException("a 1.x client is saving " + file.getFileName() + " right now: close it and try again");
+			throw new IOException("the 1.x file a 1.x client started couldn't be kept; nothing changed");
 		}
-		log.info("{} was started by a 1.x client since: kept as {}", file.getFileName(), kept.getFileName());
+		log.info("a file a 1.x client started since is kept as {}", kept.getFileName());
 	}
 
 	/** The file is back: the copy stays, but no longer stands in for it. */
@@ -219,10 +442,13 @@ public final class V1Archive
 	/** The account leaves this computer: every copy of its 1.x file goes to {@code to} with it. Returns how many. */
 	public static int moveAll(Filepath gameRoot, String hash, Filepath to) throws IOException
 	{
-		List<Filepath> all = others(gameRoot, hash);
-		if (standsIn(gameRoot, hash))
+		List<Filepath> all = new ArrayList<>();
+		if (dir(gameRoot).exists())
 		{
-			all.add(copy(gameRoot, hash));
+			try (Stream<Filepath> s = Dirs.listing(dir(gameRoot)))
+			{
+				s.filter(f -> f.getFileName().startsWith(hash + "-") || f.getFileName().startsWith(hash + ".")).forEach(all::add);
+			}
 		}
 		for (Filepath f : all)
 		{
@@ -251,7 +477,8 @@ public final class V1Archive
 	private static String free(Filepath gameRoot, String hash, long now)
 	{
 		long n = now;
-		while (dir(gameRoot).joinSegment(hash + "-" + n + GZ).exists())
+		while (dir(gameRoot).joinSegment(hash + "-" + n + GZ).exists()
+			|| dir(gameRoot).joinSegment(hash + "-" + n + SINCE + GZ).exists())
 		{
 			n++;
 		}

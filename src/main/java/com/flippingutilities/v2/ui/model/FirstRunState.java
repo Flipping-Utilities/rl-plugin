@@ -58,14 +58,16 @@ public class FirstRunState
 			 * Once: a 1.x client saved the account's 1.x file and 2.0 imported it ({@code detail}: the file). Offers to
 			 * write 2.0's trades into the file (the user may be going back to 1.x), or dismiss.
 			 */
-			ONE_X_SAVED
+			ONE_X_SAVED,
+			/** A 1.x client that was open when the 1.x file was restored saved its shorter copy over it. "Restore it again". */
+			ONE_X_FILE_SHRANK
 		}
 
 		Kind kind;
 		String accountId;
 		String displayName;
 		long count;
-		/** SAVE_FAILING: the error; DELETIONS_PENDING and ONE_X_SAVED: the file name. */
+		/** SAVE_FAILING: the error; DELETIONS_PENDING and the 1.x ones: the file name. */
 		String detail;
 	}
 

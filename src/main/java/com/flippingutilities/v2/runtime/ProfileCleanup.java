@@ -115,6 +115,7 @@ final class ProfileCleanup
 			step("1.x backup of " + a.hash, () -> v1Backup(a));
 			step("1.x file of " + a.hash, () -> v1File(a));
 		}
+		step("temporary files of 1.x copies", () -> V1Archive.removeStaleTmp(profile));
 		step("temporary files of 1.x writes", () -> V1Files.removeStaleTmp(profile.gameRoot()));
 		step("folders set aside", () -> foldersSetAside(accounts));
 		step("older automatic backups", () -> RollingBackups.prune(profile, owner::writing));
@@ -162,6 +163,11 @@ final class ProfileCleanup
 	/** The v1 file of an account that no longer needs it is replaced by a compressed copy. */
 	private void v1File(Account a) throws Exception
 	{
+		if (a.v1File != null && V1Archive.leftAside(profile.gameRoot(), a.hash))
+		{
+			owner.move(a.hash, () -> V1Archive.settle(profile.gameRoot(), a.hash, a.v1File, profile.options()));
+			return; // what 1.x saved is imported first
+		}
 		if (!a.v1Unused || a.v1File == null || a.v1Sha == null)
 		{
 			return;
@@ -173,7 +179,8 @@ final class ProfileCleanup
 		}
 		hook("compressed " + a.v1File);
 		boolean[] replaced = {false};
-		owner.replaceV1(a.hash, a.v1File, () -> replaced[0] = V1Archive.replace(profile.gameRoot(), ready, this::hook));
+		owner.replaceV1(a.hash, a.v1File, () -> replaced[0] = V1Archive.replace(profile.gameRoot(), ready,
+			profile.options(), this::hook));
 		if (replaced[0])
 		{
 			log.info("account {}: {} is kept compressed now ({} bytes before)", a.hash, a.v1File, ready.getSize());
