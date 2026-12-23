@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -44,6 +45,15 @@ public class RandomPlayTest extends RecordingFixture
 	/** Logged in. */
 	private boolean in;
 	private int item;
+	/** Another PC's lines that sync hasn't brought yet: they come after the next login, which waits for them. */
+	private final List<Late> late = new ArrayList<>();
+	private final List<CompletableFuture<Void>> pulls = new ArrayList<>();
+
+	private interface Late
+	{
+		void comeIn() throws Exception;
+	}
+
 	/** The order that was last in each slot. */
 	private Order[] last;
 
@@ -110,6 +120,8 @@ public class RandomPlayTest extends RecordingFixture
 		last = new Order[SLOTS];
 		in = false;
 		busy = null;
+		late.clear();
+		pulls.clear();
 		if (rnd.nextBoolean())
 		{
 			// one order open all the time: the GE is never empty at a login
@@ -135,6 +147,8 @@ public class RandomPlayTest extends RecordingFixture
 			// what a crashed client still buffered is journaled when the account is played again
 			login();
 		}
+		pulled();
+		rest();
 		logout();
 		check();
 	}
@@ -161,6 +175,42 @@ public class RandomPlayTest extends RecordingFixture
 		c = client();
 		c.rt.ready().join();
 		plugIn(c);
+	}
+
+	/** Sync is on in this client: a login waits for the other PCs' lines, when there are any on their way. */
+	@Override
+	void plugIn(Client on)
+	{
+		super.plugIn(on);
+		on.rt.setOtherPcs(new V2Runtime.OtherPcs()
+		{
+			@Override
+			public CompletableFuture<?> pull()
+			{
+				CompletableFuture<Void> f = new CompletableFuture<>();
+				pulls.add(f);
+				return f;
+			}
+
+			@Override
+			public void push()
+			{
+			}
+		});
+	}
+
+	private void pulled() throws Exception
+	{
+		for (Late l : late)
+		{
+			l.comeIn();
+		}
+		late.clear();
+		for (CompletableFuture<Void> f : pulls)
+		{
+			f.complete(null);
+		}
+		pulls.clear();
 	}
 
 	private static void copy(Path from, Path to) throws IOException
@@ -195,12 +245,13 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			trade(slot, o);
 		}
-		else if (what < 49 && !in && o != null && o.active() && o.price > 1)
+		else if (what < 49 && !in && o != null && o.active() && (!o.buy || o.price > 7))
 		{
 			log.append("cancelled and listed again at another price ").append(slot);
 			game.slots[slot] = null;
-			// what an order from a 1.x client paid shows this isn't it (1.x doesn't keep the listed price)
-			game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 5 > 0 ? o.price - 5 : 1 : o.price + 5);
+			// what an order from a 1.x client paid shows this isn't it (1.x doesn't keep the listed price): fills are up to 2 gp
+			// better than listed, so 5 gp away can't be the same one. A buy at a few gp can't go 5 gp down: nobody could tell
+			game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 5 : o.price + 5);
 			fill(slot, rnd.nextInt(o.total));
 		}
 		else if (what < 53 && !in)
@@ -387,6 +438,7 @@ public class RandomPlayTest extends RecordingFixture
 	private void in1x(int slot, Order o) throws Exception
 	{
 		pause();
+		pulled();
 		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.values()[rnd.nextInt(2)], root, GSON);
 		if (o == null)
 		{
@@ -442,14 +494,17 @@ public class RandomPlayTest extends RecordingFixture
 			return;
 		}
 		pause();
+		pulled(); // that PC has all of this
 		TradeRecord t = null;
 		for (TradeRecord x : trades(writer(), o.item))
 		{
 			t = x.getState() == TradeState.ACTIVE && x.getSlot() != null && x.getSlot() == slot ? x : t;
 		}
-		if (t == null)
+		if (t == null || t.getCreatedAt() < o.placedAt)
 		{
-			return; // 2.0 hasn't recorded any of it: nothing to go on with there
+			// 2.0 hasn't recorded any of it: nothing to go on with there. An older one open in the slot (it ended on mobile, and a
+			// crash lost the start of this one): the other PC would go on with that, and nobody could tell
+			return;
 		}
 		// the release: Classic mode of an earlier beta gives the second order the first one's id, so its file has only one
 		V1ClientSim x = rnd.nextBoolean() ? new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON) : null;
@@ -471,8 +526,15 @@ public class RandomPlayTest extends RecordingFixture
 			o.seen = o.filled;
 			if (x == null)
 			{
-				synced(t.toBuilder().filledQty(o.filled).spent(o.spent).state(full ? TradeState.COMPLETE : TradeState.CANCELLED)
-					.updatedAt(now.get()).build(), o.filled - t.getFilledQty(), o.spent - t.getSpent());
+				TradeRecord ended = t.toBuilder().filledQty(o.filled).spent(o.spent)
+					.state(full ? TradeState.COMPLETE : TradeState.CANCELLED).updatedAt(now.get()).build();
+				long units = o.filled - t.getFilledQty();
+				long spent = o.spent - t.getSpent();
+				comeIn(() -> synced(ended, units, spent));
+				if (!late.isEmpty())
+				{
+					log.append(" (its lines come after the next login)");
+				}
 			}
 			else
 			{
@@ -521,10 +583,11 @@ public class RandomPlayTest extends RecordingFixture
 		second.known = true;
 		if (x == null)
 		{
-			synced(TradeRecord.builder().id("pc" + game.orders.size()).account(A).itemId(o.item).buy(o.buy).slot(slot)
+			TradeRecord placed = TradeRecord.builder().id("pc" + game.orders.size()).account(A).itemId(o.item).buy(o.buy).slot(slot)
 				.offerPrice((long) o.price).totalQty(o.total).filledQty(filled).spent(second.spent)
 				.state(filled == o.total ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(now.get() - 1000)
-				.updatedAt(now.get()).source("plugin").build(), filled, second.spent);
+				.updatedAt(now.get()).source("plugin").build();
+			comeIn(() -> synced(placed, filled, second.spent));
 			return;
 		}
 		List<V1ClientSim.Order> taken = new ArrayList<>();
@@ -575,7 +638,22 @@ public class RandomPlayTest extends RecordingFixture
 	private void pause() throws Exception
 	{
 		free();
+		if (in || late.isEmpty())
+		{
+			pulled();
+		}
 		rest();
+	}
+
+	/** Lines another PC journaled: here now, or only after the next login. */
+	private void comeIn(Late l) throws Exception
+	{
+		if (late.isEmpty() && rnd.nextBoolean())
+		{
+			l.comeIn();
+			return;
+		}
+		late.add(l);
 	}
 
 	private void check() throws Exception

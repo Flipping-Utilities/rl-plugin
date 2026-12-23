@@ -15,11 +15,13 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Test;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** The sync client's loop over stubs: protocol, backoff, local mode, held records, pull-before-match. */
@@ -476,6 +478,62 @@ public class SyncV2EngineTest
 		assertEquals(SyncV2Status.State.SYNCED, engine.tick().getState());
 		assertTrue("the first upload went", ledger.outbox.isEmpty());
 		assertFalse(engine.isLocal());
+	}
+
+	/** Who asks for the next pull gets a round that began after, whole or failed, and nothing when none will run. */
+	@Test
+	public void theNextPullIsOverOnceItHasEverything()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), host, clock::get);
+		engine.tick();
+		int before = stub.pulls;
+		for (int i = 0; i < 2 * SyncV2Engine.MAX_PAGES_PER_TICK + 1; i++)
+		{
+			stub.remote.add(trade("r" + i, "1")); // two a page: a page more than one tick pulls
+		}
+		stub.serverCursor = stub.remote.size();
+		CompletableFuture<Void> f = engine.nextPull();
+		assertFalse(f.isDone());
+		engine.tick();
+		assertTrue("asked for a round", stub.pulls > before);
+		assertFalse("the site has more", f.isDone());
+		engine.tick();
+		assertTrue(f.isDone());
+		assertEquals(clock.get(), engine.pulledAllAt());
+
+		// a round under way when it is asked for doesn't count
+		CompletableFuture<?>[] during = {null};
+		stub.onPull = () -> during[0] = during[0] == null ? engine.nextPull() : during[0];
+		engine.requestSync();
+		engine.tick();
+		assertFalse(during[0].isDone());
+		engine.tick();
+		assertTrue(during[0].isDone());
+	}
+
+	@Test
+	public void theNextPullOfASyncThatCantRunIsNone()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), host, clock::get);
+		stub.failure = new IOException("offline (test)");
+		CompletableFuture<Void> f = engine.nextPull();
+		engine.tick();
+		assertTrue("failed: over", f.isDone());
+		assertNull("backing off", engine.nextPull());
+		clock.addAndGet(SyncV2Engine.MAX_BACKOFF_MS);
+		assertFalse("tried again", engine.nextPull().isDone());
+
+		host.enabled = false;
+		assertNull("signed out", engine.nextPull());
+
+		SyncV2Engine spread = new SyncV2Engine(new Stub(), new Ledger(), new Host(), clock::get, new Random(1));
+		spread.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		spread.tick();
+		assertNull("its first sync is minutes away", spread.nextPull());
 	}
 
 	@Test

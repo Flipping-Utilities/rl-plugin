@@ -18,6 +18,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -43,7 +44,7 @@ import okhttp3.OkHttpClient;
  * client with short ones for the last push and the releases at stop ({@link #STOP_CALL_TIMEOUT_S}).</p>
  */
 @Slf4j
-final class SyncV2Wiring implements AutoCloseable, SyncControl
+final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherPcs
 {
 	static final long TICK_MS = 5_000;
 	static final String CURSOR_FILE = "sync-v2.json";
@@ -62,6 +63,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl
 	private final SyncV2Engine engine;
 	private final HttpSyncTransport http;
 	private final Filepath cursorFile;
+	private final PulledFile pulled;
 	private final List<Consumer<SyncV2Status>> statusListeners = new CopyOnWriteArrayList<>();
 	private volatile SyncV2Status lastStatus;
 	private ScheduledFuture<?> task;
@@ -79,6 +81,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl
 		this.runtime = runtime;
 		this.ledger = new LedgerSync(runtime);
 		this.cursorFile = runtime.profile().accountsDir().joinSegment(CURSOR_FILE);
+		this.pulled = new PulledFile(runtime.profile().accountsDir(), System::currentTimeMillis);
 		SiteAuth auth = cloud.getAuth();
 		this.http = new HttpSyncTransport(roundClient(base), stopClient(base), siteUrl, () ->
 		{
@@ -131,17 +134,50 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl
 	void start()
 	{
 		cloud.attachSync(this);
-		task = cloud.scheduleOnSyncThread(() ->
+		task = cloud.scheduleOnSyncThread(this::tick, TICK_MS);
+		runtime.setOtherPcs(this);
+	}
+
+	private void tick()
+	{
+		try
 		{
-			try
-			{
-				published(engine.tick());
-			}
-			catch (RuntimeException e)
-			{
-				log.warn("sync v2 tick failed", e);
-			}
-		}, TICK_MS);
+			published(engine.tick());
+			pulled.write(engine.pulledAllAt());
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("sync v2 tick failed", e);
+		}
+	}
+
+	@Override
+	public CompletableFuture<?> pull()
+	{
+		if (!enabled(cloud, syncTrades))
+		{
+			return null;
+		}
+		if (!runtime.isWriter())
+		{
+			return pulled.next(cloud::scheduleOnSyncThread); // that one syncs for every client of this PC
+		}
+		CompletableFuture<Void> f = engine.nextPull();
+		if (f != null)
+		{
+			cloud.scheduleOnSyncThread(this::tick, 0);
+		}
+		return f;
+	}
+
+	@Override
+	public void push()
+	{
+		if (enabled(cloud, syncTrades) && runtime.isWriter())
+		{
+			engine.requestSync();
+			cloud.scheduleOnSyncThread(this::tick, 0);
+		}
 	}
 
 	/** New local work (an offer recorded) or a login: sync on the next tick. Never blocks (client thread). */
@@ -215,6 +251,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl
 	public void close()
 	{
 		cloud.detachSync(this);
+		runtime.setOtherPcs(null);
 		if (task != null)
 		{
 			task.cancel(false);

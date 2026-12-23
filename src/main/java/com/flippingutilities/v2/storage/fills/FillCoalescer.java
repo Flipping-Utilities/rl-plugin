@@ -724,6 +724,17 @@ public final class FillCoalescer
 		{
 			rebuildFromJournal();
 		}
+		return catchUp();
+	}
+
+	/**
+	 * The open orders as the journal has them now: at the start of a session, and when lines of the same orders came from
+	 * elsewhere since (another PC's, by sync). What is buffered beyond that is journaled.
+	 *
+	 * @return the records journaled
+	 */
+	public List<LedgerRecord> catchUp() throws IOException
+	{
 		// the journal is the truth for what is covered: a crash between the append and slots.json can't double-count
 		List<LedgerRecord> out = new ArrayList<>();
 		Failures failures = new Failures();

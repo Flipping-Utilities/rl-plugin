@@ -81,6 +81,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -1416,6 +1417,104 @@ public class MultiPcSyncTest
 		return s;
 	}
 
+	// ================================================================== switching PCs
+
+	/** What the GE shows of an order: at a login it changed while logged out. */
+	private void shows(Pc p, String hash, String id, long filled, boolean atLogin)
+	{
+		long at = site.now();
+		TradeRecord t = TradeRecord.builder().id(id).account(hash).itemId(560).buy(true).slot(3).offerPrice(100L).totalQty(1000)
+			.filledQty(filled).spent(filled * 100).state(filled == 1000 ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(at)
+			.updatedAt(at).source("plugin").build();
+		p.rt.observe(hash, t, atLogin ? 0 : at, at, atLogin ? Quality.OFFLINE : Quality.LIVE);
+		p.rt.read(() -> null).join();
+		site.advanceQuietly(1_000);
+	}
+
+	private static long units(Pc p, String hash)
+	{
+		return p.localState(Collections.singleton(hash)).fills.values().stream().mapToLong(Long::longValue).sum();
+	}
+
+	/**
+	 * One order over five logins, each time on the other PC a few seconds after the last one logged out, before that one's lines
+	 * came. Each PC's tracker gives it an id of its own. Its 1,000 units count once on both PCs and the site.
+	 */
+	@Test
+	public void anOrderThatMovesBetweenPcsCountsOnce() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("6101");
+		for (Pc p : new Pc[]{a, b})
+		{
+			p.waitsForOthers = true;
+			p.seedEmpty("Mover", x);
+			p.start();
+			p.awaitUpgraded("Mover");
+		}
+		settle();
+		long filled = 100;
+		for (int i = 0; i < 5; i++)
+		{
+			Pc p = i % 2 == 0 ? a : b;
+			p.login(x, "Mover");
+			// the GE as the last PC left it, then 100 more here
+			if (i > 0)
+			{
+				shows(p, x, "seen-" + i, filled, true);
+			}
+			filled += i > 0 ? 100 : 0;
+			shows(p, x, "seen-" + i, filled, false);
+			long before = units(p, x);
+			p.tick(); // the login's own pull
+			p.logout(x);
+			assertEquals("nothing of it was recorded before the pull", i == 0 ? 0 : before, before);
+			assertEquals("login " + i, filled, units(p, x));
+			assertTrue("the logout asked for a round", p.pushed > 0);
+			p.tick(); // up
+			site.advance(5_000);
+		}
+		a.login(x, "Mover");
+		shows(a, x, "seen-last", 1000, true);
+		a.tick();
+		a.logout(x);
+		settle();
+		for (Pc p : new Pc[]{a, b})
+		{
+			assertEquals(p + p.dumpItem(x, 560), 1000, units(p, x));
+			assertEquals(p + " holds one trade", 1, p.localState(Collections.singleton(x)).fills.size());
+		}
+		assertEquals(a.view(Collections.singleton(x)), b.view(Collections.singleton(x)));
+	}
+
+	/** The site doesn't answer: the login's offers are recorded when the round gives up, and later logins don't wait at all. */
+	@Test
+	public void aFailedPullEndsTheWait() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("6102");
+		a.waitsForOthers = true;
+		a.seedEmpty("Mover", x);
+		a.start();
+		a.awaitUpgraded("Mover");
+		settle();
+		a.net.offline = true;
+		a.login(x, "Mover");
+		shows(a, x, "seen-0", 300, false);
+		a.rt.engine().flush().join();
+		assertEquals("waits", 0, units(a, x));
+		a.engine.tick();
+		a.rt.read(() -> null).join();
+		a.logout(x);
+		assertEquals(300, units(a, x));
+		assertNull("backing off: nothing to wait for", a.engine.nextPull());
+		a.login(x, "Mover");
+		shows(a, x, "seen-0", 400, false);
+		a.logout(x);
+		assertEquals(400, units(a, x));
+	}
+
 	// ================================================================== settling
 
 	/** Every live PC syncs until a whole pass moves nothing. */
@@ -1528,6 +1627,9 @@ public class MultiPcSyncTest
 		long cursor;
 		Map<String, Long> held = new TreeMap<>();
 		boolean down = true;
+		/** A login's offers wait for the pull, as SyncV2Wiring has it (off: the other tests sync by hand). */
+		boolean waitsForOthers;
+		int pushed;
 		/** Signed in to osrs.cloud with "Sync trades" on (SyncV2Wiring.enabled). Off at the start: no follow mode. */
 		boolean signedIn = true;
 		String lastTrade;
@@ -1682,6 +1784,24 @@ public class MultiPcSyncTest
 					held = new TreeMap<>(h);
 				}
 			}, site::now);
+			if (waitsForOthers)
+			{
+				rt.setOtherPcs(new V2Runtime.OtherPcs()
+				{
+					@Override
+					public java.util.concurrent.CompletableFuture<?> pull()
+					{
+						return engine.nextPull();
+					}
+
+					@Override
+					public void push()
+					{
+						pushed++;
+						engine.requestSync();
+					}
+				});
+			}
 			down = false;
 		}
 
