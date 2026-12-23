@@ -79,7 +79,7 @@ public class CustomRecipesScreen extends Screen
 	@Override
 	public void refresh()
 	{
-		ctl.load("customRecipes", () -> source().recipes(), this::bind);
+		load("customRecipes", () -> source().recipes(), this::bind);
 	}
 
 	void bind(List<RecipeDraft> recipes)
@@ -195,7 +195,7 @@ public class CustomRecipesScreen extends Screen
 		editor.add(new SectionHeader("Add an item"));
 		Stack results = new Stack(2);
 		SearchField search = new SearchField("Search an item…");
-		search.onChange(q -> ctl.load("recipeItemSearch", () -> q.trim().length() < 2 ? Collections.<ItemRef>emptyList()
+		search.onChange(q -> load("recipeItemSearch", () -> q.trim().length() < 2 ? Collections.<ItemRef>emptyList()
 			: ctl.sources().getCatalog().search(q, RESULTS), refs -> showResults(results, refs)));
 		editor.add(search);
 		editor.add(results);

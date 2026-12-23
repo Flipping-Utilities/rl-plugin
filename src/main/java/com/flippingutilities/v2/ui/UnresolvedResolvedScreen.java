@@ -73,7 +73,7 @@ public class UnresolvedResolvedScreen extends Screen
 	@Override
 	public void refresh()
 	{
-		ctl.load("unresolvedResolved", () -> ctl.sources().getUnresolved().resolved(ctl.scope()), this::bind);
+		load("unresolvedResolved", () -> ctl.sources().getUnresolved().resolved(ctl.scope()), this::bind);
 	}
 
 	void bind(List<ResolvedRow> answers)

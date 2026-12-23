@@ -205,7 +205,7 @@ public class HoldingsScreenTest
 	private static List<String> ranked(String q, Map<Integer, SearchHit> mine, String... found)
 	{
 		int[] id = {1};
-		return SearchScreen.rank(q, Arrays.stream(found).map(n -> new ItemRef(id[0]++, n, null, 0)).collect(Collectors.toList()), mine).stream()
+		return SearchScreen.rank(q, Arrays.stream(found).map(n -> new ItemRef(id[0]++, n)).collect(Collectors.toList()), mine).stream()
 			.map(SearchHit::getName).collect(Collectors.toList());
 	}
 

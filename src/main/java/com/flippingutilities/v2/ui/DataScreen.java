@@ -254,7 +254,7 @@ public class DataScreen extends Screen
 			scope = now;
 			closeCards();
 		}
-		ctl.load("data", () -> source().data(ctl.scope()), this::bind);
+		load("data", () -> source().data(ctl.scope()), this::bind);
 	}
 
 	@Override

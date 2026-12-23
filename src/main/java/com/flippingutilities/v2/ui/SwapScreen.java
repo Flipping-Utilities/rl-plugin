@@ -73,7 +73,7 @@ public class SwapScreen extends Screen
 		}
 		int id = itemId;
 		String k = historyKey;
-		ctl.load("swap", () -> ctl.sources().getActions().previewSwap(ctl.scope(), id, k), p ->
+		load("swap", () -> ctl.sources().getActions().previewSwap(ctl.scope(), id, k), p ->
 		{
 			if (k.equals(historyKey))
 			{

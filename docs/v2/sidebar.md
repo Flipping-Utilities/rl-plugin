@@ -167,6 +167,11 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Stale results.** Each load records the account scope and a generation. The EDT drops a result whose scope changed
   while it was read, or one read before a ledger snapshot (`invalidate()`), then reads again. After a restart, a slow
   read for the previous account can't show under the new account's label.
+- **Failures.** Whatever a load, edit or undo throws, an `Error` too, frees its key and is logged. The page says so at its
+  top (`Screen.load`) until that load works again; what has no page says it in a toast, once.
+- **The client.** These threads never touch the client: of `ItemManager` only `search("")` and `getImage` work here. Ask
+  on the client thread for the rest, as `BuyLimitSizes` and `ItemNames` do. `SearchThreadTest` runs the search over the real
+  item manager with a client that throws off its thread.
 - **Edits.** Edits run on the worker. The toast and the refresh then happen on the EDT.
 - **Polling.** A 1 s Swing timer runs only while the panel is showing. It compares `sources.version` and refreshes the
   visible screen when the data changed, and also once a minute so relative times stay current.
