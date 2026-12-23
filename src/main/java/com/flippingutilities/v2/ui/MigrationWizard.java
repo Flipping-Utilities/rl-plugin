@@ -381,7 +381,7 @@ public final class MigrationWizard extends JPanel
 		body.add(stepper(3, true));
 		body.add(header("Which of these do you still own?"));
 		body.add(WrapText.small("Items 1.x thinks you never sold. Tick what you still have; it becomes your starting stock. "
-			+ "The rest goes to Review later (Unresolved › Older than 2.0).", Theme.MUTED));
+			+ "The rest waits in To review › Older than 2.0.", Theme.MUTED));
 		long carriedCost = 0;
 		int carriedItems = 0;
 		for (MigrationPreview.Unsold u : p.getUnsold())
@@ -398,7 +398,7 @@ public final class MigrationWizard extends JPanel
 			boolean on = ticked.containsKey(u.getItemId());
 			JCheckBox box = Ui.check(new JCheckBox());
 			box.setSelected(on);
-			box.setToolTipText(on ? "Untick: it waits in Unresolved instead" : "Tick if you still have it");
+			box.setToolTipText(on ? "Untick: it waits in To review instead" : "Tick if you still have it");
 			box.addActionListener(e ->
 			{
 				if (box.isSelected())
@@ -441,7 +441,7 @@ public final class MigrationWizard extends JPanel
 		}
 		body.add(Ui.row(Txt.small("Carry in", Theme.LABEL), null,
 			Txt.small(carriedItems + (carriedItems == 1 ? " item" : " items") + UiFormat.DOT + UiFormat.gp(carriedCost), Theme.TEXT), 4));
-		body.add(Ui.row(Txt.small("Not ticked", Theme.LABEL), null, Txt.small("wait in Unresolved › Older than 2.0", Theme.TEXT), 4));
+		body.add(Ui.row(Txt.small("Not ticked", Theme.LABEL), null, Txt.small("wait in To review › Older than 2.0", Theme.TEXT), 4));
 		footer(FlatButton.ghost("Back", () -> go(STEP_PREVIEW)), FlatButton.primary("Apply", this::apply));
 	}
 
@@ -506,12 +506,12 @@ public final class MigrationWizard extends JPanel
 			disabled.setEnabled(false);
 			c.add(disabled);
 		}
-		c.add(oldStockChoice(OldStock.Answer.LATER, "Decide later", "They wait in Unresolved › Older than 2.0."));
+		c.add(oldStockChoice(OldStock.Answer.LATER, "Decide later", "They wait in To review › Older than 2.0."));
 		if (o.getPartsItems() > 0)
 		{
 			c.add(WrapText.small("Not in it: " + UiFormat.qty(o.getPartsQty()) + " recipe parts (" + UiFormat.qty(o.getPartsItems())
 				+ (o.getPartsItems() == 1 ? " item" : " items") + ", cost " + UiFormat.gp(o.getPartsCost())
-				+ "). Unresolved matches them to their sales.", Theme.MUTED));
+				+ "). To review matches them to their sales.", Theme.MUTED));
 		}
 		return c;
 	}

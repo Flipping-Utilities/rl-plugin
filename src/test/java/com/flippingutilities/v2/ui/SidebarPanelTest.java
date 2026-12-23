@@ -385,8 +385,8 @@ public class SidebarPanelTest
 		edt(() ->
 		{
 			UnresolvedResolvedScreen screen = new UnresolvedResolvedScreen(ctl, panel);
-			com.flippingutilities.v2.ui.model.ResolvedRow a = new com.flippingutilities.v2.ui.model.ResolvedRow("a", 4151, "Abyssal whip", "Made from parts", now, null);
-			com.flippingutilities.v2.ui.model.ResolvedRow b = new com.flippingutilities.v2.ui.model.ResolvedRow("b", 11802, "Armadyl godsword", "Used Kept stock", now, null);
+			com.flippingutilities.v2.ui.model.ResolvedRow a = new com.flippingutilities.v2.ui.model.ResolvedRow("a", 4151, "Abyssal whip", "Made from parts", now, null, java.util.Collections.emptyList());
+			com.flippingutilities.v2.ui.model.ResolvedRow b = new com.flippingutilities.v2.ui.model.ResolvedRow("b", 11802, "Armadyl godsword", "Used Kept stock", now, null, java.util.Collections.emptyList());
 			screen.bind(Arrays.asList(a, b));
 			java.awt.Container rows = (java.awt.Container) screen.body.getComponent(0);
 			java.awt.Component first = rows.getComponent(0);
@@ -403,7 +403,7 @@ public class SidebarPanelTest
 		edt(() ->
 		{
 			UnresolvedOlderScreen screen = new UnresolvedOlderScreen(ctl, panel);
-			com.flippingutilities.v2.ui.model.OlderGroup g = com.flippingutilities.v2.ui.model.OlderGroup.builder().key("MISSING_BUY|old")
+			com.flippingutilities.v2.ui.model.UnresolvedGroup g = com.flippingutilities.v2.ui.model.UnresolvedGroup.builder().key("MISSING_BUY|old")
 				.kind(com.flippingutilities.v2.ui.model.UnresolvedKind.values()[0]).age("Over 1 year").count(3).atCost(1_000_000)
 				.note("Why this group").build();
 			screen.bind(com.flippingutilities.v2.ui.model.OlderSnapshot.builder().count(3).atCost(1_000_000).groups(Arrays.asList(g)).build());
@@ -421,7 +421,7 @@ public class SidebarPanelTest
 			assertNotNull(why);
 			why.setOpen(true);
 			screen.bind(com.flippingutilities.v2.ui.model.OlderSnapshot.builder().count(4).atCost(2_000_000)
-				.groups(Arrays.asList(com.flippingutilities.v2.ui.model.OlderGroup.builder().key("MISSING_BUY|old").kind(g.getKind())
+				.groups(Arrays.asList(com.flippingutilities.v2.ui.model.UnresolvedGroup.builder().key("MISSING_BUY|old").kind(g.getKind())
 					.age("Over 1 year").count(4).atCost(2_000_000).note("Why this group").build())).build());
 			assertSame(card, groups.getComponent(1));
 			assertTrue(why.isOpen());

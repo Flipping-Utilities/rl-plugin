@@ -29,7 +29,7 @@ import static org.junit.Assert.assertTrue;
 public class DetVersionTest
 {
 	/** Det.VERSION → hash of the fixture's phase-1 rows. */
-	private static final Map<Integer, String> GOLDEN = Collections.singletonMap(3, "abe34bb6125e5bb0");
+	private static final Map<Integer, String> GOLDEN = Collections.singletonMap(4, "4c5d93ab16ad22d0");
 
 	/** One of each phase-1 row: recipe, decant, cross-account, missing buy (kept and rebought), broken order, a dismantle split by value. */
 	static UnresolvedKit fixture()

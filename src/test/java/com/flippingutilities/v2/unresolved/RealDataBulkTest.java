@@ -6,7 +6,7 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.PeriodTotals;
 import com.flippingutilities.v2.ledger.PriceSource;
 import com.flippingutilities.v2.ui.model.AccountScope;
-import com.flippingutilities.v2.ui.model.OlderGroup;
+import com.flippingutilities.v2.ui.model.UnresolvedGroup;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -100,7 +100,7 @@ public class RealDataBulkTest
 		}
 		// every Older group's every answer, as the screen lists them (each applied, checked, then undone)
 		Map<String, List<String>> buttons = new LinkedHashMap<>();
-		for (OlderGroup g : sidebar.older(AccountScope.ALL).getGroups())
+		for (UnresolvedGroup g : sidebar.older(AccountScope.ALL).getGroups())
 		{
 			List<String> ids = new ArrayList<>();
 			g.getAnswers().forEach(a -> ids.add(a.getId()));
@@ -114,7 +114,7 @@ public class RealDataBulkTest
 				{
 					continue;
 				}
-				List<Suggestion> group = sidebar.olderGroup(AccountScope.ALL, e.getKey());
+				List<Suggestion> group = sidebar.inGroup(AccountScope.ALL, e.getKey());
 				if (group.isEmpty())
 				{
 					continue;

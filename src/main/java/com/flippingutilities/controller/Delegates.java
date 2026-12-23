@@ -20,6 +20,7 @@ import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.SwapPreview;
 import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.UnresolvedDetail;
+import com.flippingutilities.v2.ui.model.UnresolvedGroup;
 import com.flippingutilities.v2.ui.model.UnresolvedSnapshot;
 import com.flippingutilities.v2.ui.model.UnresolvedSource;
 import java.time.LocalDate;
@@ -164,9 +165,9 @@ final class Delegates
 			}
 
 			@Override
-			public ActionResult answerOlder(AccountScope scope, String groupKey, String answerId)
+			public ActionResult answerGroup(AccountScope scope, String groupKey, String answerId)
 			{
-				return current.get().answerOlder(scope, groupKey, answerId);
+				return current.get().answerGroup(scope, groupKey, answerId);
 			}
 
 			@Override
@@ -266,9 +267,21 @@ final class Delegates
 			}
 
 			@Override
-			public ChangePreview preview(AccountScope scope, String key, String choiceId, Period period, long nowMs)
+			public ChangePreview preview(AccountScope scope, String key, String choiceId, String input)
 			{
-				return current.get().preview(scope, key, choiceId, period, nowMs);
+				return current.get().preview(scope, key, choiceId, input);
+			}
+
+			@Override
+			public UnresolvedGroup group(AccountScope scope, String groupKey)
+			{
+				return current.get().group(scope, groupKey);
+			}
+
+			@Override
+			public ChangePreview previewGroup(AccountScope scope, String groupKey, String answerId)
+			{
+				return current.get().previewGroup(scope, groupKey, answerId);
 			}
 
 			@Override

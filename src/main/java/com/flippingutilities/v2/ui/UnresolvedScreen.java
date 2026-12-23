@@ -60,7 +60,7 @@ public class UnresolvedScreen extends Screen
 	public UnresolvedScreen(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
-		header = new BackHeader("Unresolved", nav::back);
+		header = new BackHeader("To review", nav::back);
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
 		add(header, BorderLayout.NORTH);
 
@@ -69,7 +69,7 @@ public class UnresolvedScreen extends Screen
 		body.add(status);
 		acceptSure.onClick(() -> ctl.act(() -> ctl.sources().getActions().acceptAllSure(ctl.scope())));
 		body.add(acceptSure);
-		JPanel ok = Ui.row(new JLabel(Glyph.CHECK.icon(14, Theme.TEXT)), WrapText.small("All caught up. Every sale this month has a known cost.", Theme.TEXT), null, 6);
+		JPanel ok = Ui.row(new JLabel(Glyph.CHECK.icon(14, Theme.TEXT)), WrapText.small("All caught up: nothing to review.", Theme.TEXT), null, 6);
 		caughtUp.add(ok);
 		body.add(caughtUp);
 		for (UnresolvedKind k : UnresolvedKind.values())
@@ -95,11 +95,11 @@ public class UnresolvedScreen extends Screen
 		body.add(older);
 		Stack done = new Stack(Theme.GAP);
 		done.add(Txt.regular("Done", Theme.LIGHT));
-		JPanel resolved = Ui.row(Txt.small("Resolved this month", Theme.TEXT), null, resolvedCount, 4);
+		JPanel resolved = Ui.row(Txt.small("Your answers", Theme.TEXT), null, resolvedCount, 4);
 		resolved.setOpaque(true);
 		resolved.setBackground(Theme.CARD);
 		resolved.setBorder(new EmptyBorder(5, 6, 5, 6));
-		resolved.setToolTipText("Answers you gave this month; undo any of them");
+		resolved.setToolTipText("Answers of the last 30 days; undo any of them");
 		Ui.clickable(resolved, Theme.CARD, nav::openUnresolvedResolved);
 		done.add(resolved);
 		body.add(done);
@@ -135,8 +135,8 @@ public class UnresolvedScreen extends Screen
 	{
 		snapshot = s;
 		header.setRight(s.getNewCount() > 0 ? s.getNewCount() + " new" : null);
-		boolean clear = s.allCaughtUp();
-		info.setVisible(!clear);
+		boolean clear = s.allCaughtUp() && !s.isScanning();
+		info.setVisible(!s.getRows().isEmpty());
 		infoText.segs(java.util.Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.TEXT, Theme.bold()),
 			Seg.of(" of sales not counted in profit: answer these to count them.", Theme.TEXT)));
 		if (markSeen)
@@ -182,7 +182,7 @@ public class UnresolvedScreen extends Screen
 		}
 		older.setVisible(s.getOlderCount() > 0);
 		olderCount.text(UiFormat.exact(s.getOlderCount()));
-		resolvedCount.text(UiFormat.exact(s.getResolvedThisMonth()));
+		resolvedCount.text(UiFormat.exact(s.getAnswered()));
 		body.revalidate();
 	}
 
@@ -236,6 +236,7 @@ public class UnresolvedScreen extends Screen
 	{
 		final UnresolvedKind kind;
 		final Txt total = Txt.small("", Theme.DIM);
+		final FlatButton all = FlatButton.link("Answer all", null);
 		final Stack rows = new Stack(Theme.GAP);
 		final KeyedList<String, UnresolvedRow, RowView> list;
 		/** "+2 more (1.60M)": a group shows its {@link #GROUP_TOP} biggest sales until opened. */
@@ -246,7 +247,8 @@ public class UnresolvedScreen extends Screen
 		{
 			super(Theme.GAP);
 			this.kind = kind;
-			JPanel head = Ui.row(Txt.regular(kind.label, Theme.LIGHT), total, null, 6);
+			all.onClick(() -> nav.openUnresolvedGroup(kind.name() + "|now"));
+			JPanel head = Ui.row(Txt.regular(kind.label, Theme.LIGHT), total, all, 6);
 			head.setBorder(new EmptyBorder(3, 0, 0, 0));
 			add(head);
 			add(rows);
@@ -263,6 +265,7 @@ public class UnresolvedScreen extends Screen
 		void bind(List<UnresolvedRow> items)
 		{
 			setVisible(!items.isEmpty());
+			all.setVisible(items.size() > 1);
 			total.text(items.size() + UiFormat.DOT + UiFormat.gp(items.stream().mapToLong(UnresolvedRow::getGp).sum()));
 			boolean all = expanded || showAll || items.size() <= GROUP_TOP + 1;
 			List<UnresolvedRow> shown = all ? items : items.subList(0, GROUP_TOP);
@@ -410,10 +413,6 @@ public class UnresolvedScreen extends Screen
 				g.add(Seg.of(UiFormat.DOT + "profit" + WrapText.NBSP, Theme.LABEL));
 				g.add(Seg.of(UiFormat.signedGp(r.getGuessEffect()), Theme.profit(r.getGuessEffect())));
 			}
-			else if (hasGuess && r.getGuessResult() != null)
-			{
-				g.add(Seg.of(UiFormat.DOT + r.getGuessResult(), Theme.LIGHT));
-			}
 			guess.segs(g);
 			guess.setVisible(hasGuess);
 			chip.setVisible(hasGuess);
@@ -425,11 +424,10 @@ public class UnresolvedScreen extends Screen
 			}
 			else
 			{
-				effect.text(r.getGuessResult() == null ? "" : r.getGuessResult(), Theme.LIGHT);
+				effect.text("", Theme.LIGHT);
 			}
 			String full = n + (r.getHeadline() == null ? "" : ", " + r.getHeadline()) + ". "
-				+ (hasGuess ? "Guess: " + Seg.plain(r.getGuess()) + (r.getGuessEffect() != null ? " (profit " + UiFormat.signedGp(r.getGuessEffect()) + ")"
-				: r.getGuessResult() != null ? " (" + r.getGuessResult() + ")" : "") + ", " + chip.word() + ". Click to pick another answer"
+				+ (hasGuess ? "Guess: " + Seg.plain(r.getGuess()) + (r.getGuessEffect() != null ? " (profit " + UiFormat.signedGp(r.getGuessEffect()) + ")" : "") + ", " + chip.word() + ". Click to pick another answer"
 				: "No guess yet: click to say where the buy came from");
 			setToolTipText(full);
 			guess.setToolTipText(full);

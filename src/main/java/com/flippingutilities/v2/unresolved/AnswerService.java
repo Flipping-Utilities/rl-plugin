@@ -1,9 +1,6 @@
 package com.flippingutilities.v2.unresolved;
 
-import com.flippingutilities.v2.ledger.Ledger;
 import com.flippingutilities.v2.ledger.LedgerEngine;
-import com.flippingutilities.v2.ledger.LedgerPosition;
-import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.Preview;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.ApplyTo;
@@ -23,7 +20,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,6 +38,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 final class AnswerService
 {
+	/** The dearest an item can trade for: no price above it is meant. */
+	static final long MAX_PRICE = 2_147_483_647L;
+
 	private final LedgerEngine engine;
 	private final Options opt;
 	private final ScanCoordinator scan;
@@ -78,11 +77,17 @@ final class AnswerService
 		return plan(s, choiceId, input, origin, pinned, opt.getIds());
 	}
 
+	Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned, Supplier<String> ids)
+	{
+		return plan(s, choiceId, input, origin, pinned, ids, opt.getClock().getAsLong());
+	}
+
 	/**
 	 * A plan needs the records of the choice: a slimmed backlog suggestion is found again first
-	 * ({@link ScanCoordinator#full}).
+	 * ({@link ScanCoordinator#full}). {@code now}: when it is answered; a bulk answer gives all of its answers the same
+	 * time, which is how {@link ResolvedHistory} knows them again.
 	 */
-	Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned, Supplier<String> ids)
+	Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned, Supplier<String> ids, long now)
 	{
 		s = scan.full(s);
 		if (s == null)
@@ -95,7 +100,6 @@ final class AnswerService
 		{
 			return new Plan(null, null, null, "That answer isn't available any more", null);
 		}
-		long now = opt.getClock().getAsLong();
 		List<LedgerRecord> templates;
 		String account = c.getAccount();
 		if (c.isLeave())
@@ -106,22 +110,12 @@ final class AnswerService
 		else if (c.getInput() == Choice.Input.COST)
 		{
 			Long each = UiFormat.parseGp(input);
-			if (each == null || each < 0)
+			if (each == null || each < 0 || each > MAX_PRICE)
 			{
 				return new Plan(null, null, null, "Enter a gp amount, like 1.4b or 12,000", c);
 			}
 			templates = Collections.singletonList(Guesses.opening(s.getAccount(), s.getItemId(), s.getQty(), each * s.getQty(), s.getAtMs() - 1));
 			account = s.getAccount();
-		}
-		else if (c.getInput() == Choice.Input.ACCOUNT)
-		{
-			Plan p = fromAccount(s, input);
-			if (p.getError() != null)
-			{
-				return p;
-			}
-			templates = p.getRecords();
-			account = p.getAccount();
 		}
 		else
 		{
@@ -132,49 +126,6 @@ final class AnswerService
 			return new Plan(null, null, null, "Nothing to apply", c);
 		}
 		return new Plan(account, Guesses.finish(templates, key, ids, now, origin, pinned), c.getItems(), null, c);
-	}
-
-	private Plan fromAccount(Suggestion s, String input)
-	{
-		if (input == null || input.trim().isEmpty())
-		{
-			return new Plan(null, null, null, "Enter the other account's name", null);
-		}
-		String want = input.trim().toLowerCase(Locale.ROOT);
-		LedgerSnapshot snap = engine.snapshot();
-		for (String a : snap.getPositions().keySet())
-		{
-			String name = opt.getAccountNames().apply(a);
-			if (a.equals(s.getAccount()) || name == null || !name.toLowerCase(Locale.ROOT).equals(want))
-			{
-				continue;
-			}
-			LedgerPosition p = snap.position(a, s.getItemId());
-			List<LedgerRecord> out = new ArrayList<>();
-			long need = s.getQty();
-			if (p != null)
-			{
-				for (Ledger.OpenUnits u : p.getOpenLots())
-				{
-					if (need <= 0)
-					{
-						break;
-					}
-					if (u.availableAt < s.getAtMs())
-					{
-						long n = Math.min(need, u.qty());
-						out.add(Guesses.transfer(a, s.getAccount(), s.getItemId(), u.ref, u.from, u.from + n, s.getAtMs() - 1));
-						need -= n;
-					}
-				}
-			}
-			if (out.isEmpty())
-			{
-				return new Plan(null, null, null, name + " holds no " + s.getItemName() + " bought before the sale", null);
-			}
-			return new Plan(a, out, new int[]{s.getItemId()}, null, null);
-		}
-		return new Plan(null, null, null, "No account named " + input.trim(), null);
 	}
 
 	/** What a choice would do (engine preview: exact, on a copy). */
@@ -265,6 +216,8 @@ final class AnswerService
 			remember(batches.get(k).getRecords());
 		}
 		suggestions.hide(Collections.singleton(key));
+		// an answer can pay for part of a sale only: the rest comes back as a question
+		scan.rescanAfter(batches);
 		return new Applied(batches, delta, 1);
 	}
 
@@ -417,39 +370,61 @@ final class AnswerService
 		return c.getMessage() == null ? c.getClass().getSimpleName() : c.getMessage();
 	}
 
+	/** What one listed answer wrote on one account, for {@link #undoResolved}. */
+	private static final class Part
+	{
+		final String account;
+		final int item;
+		final List<LedgerRecord> records = new ArrayList<>();
+
+		Part(String account, int item)
+		{
+			this.account = account;
+			this.item = item;
+		}
+	}
+
 	/**
-	 * Undoes an answer listed in "Resolved this month": its decisions are reverted and its movements deleted, one engine
-	 * group per account. All or nothing, as {@link #undo}: when an account's part can't be written, the parts already
-	 * written are put back and an {@link AnswerException} says so. The answer's item is scanned again either way.
+	 * Takes back answers listed by {@link ResolvedHistory} (one, or a whole bulk answer): their decisions are reverted (a
+	 * standing rule made with one is turned off) and their movements deleted, one engine group per account and items
+	 * recalculated together. All or nothing, as {@link #undo}: when a part can't be written, the parts already written are
+	 * put back and an {@link AnswerException} says so. The answers' items are scanned again either way.
 	 */
-	public void undoResolved(Resolved r)
+	public void undoResolved(List<Resolved> answers)
 	{
 		long now = opt.getClock().getAsLong();
-		// per account, what the answer wrote (as it is now) and the item it concerns
-		Map<String, List<LedgerRecord>> byAccount = new LinkedHashMap<>();
-		for (DecisionRecord d : r.getDecisions())
+		List<Part> parts = new ArrayList<>();
+		for (Resolved r : answers)
 		{
-			List<LedgerRecord> recs = byAccount.computeIfAbsent(d.getAccount(), k -> new ArrayList<>());
-			for (String ref : d.getRefs())
+			// per account, what the answer wrote (as it is now) and the item it concerns
+			Map<String, Part> byAccount = new LinkedHashMap<>();
+			for (DecisionRecord d : r.getDecisions())
 			{
-				if (Refs.isMovement(ref))
+				List<LedgerRecord> recs = byAccount.computeIfAbsent(d.getAccount(), k -> new Part(k, r.getItemId())).records;
+				for (String ref : d.getRefs())
 				{
-					MovementRecord m = movement(d.getAccount(), r.getItemId(), Refs.id(ref));
-					if (m != null)
+					if (Refs.isMovement(ref))
 					{
-						recs.add(0, m);
+						MovementRecord m = movement(d.getAccount(), r.getItemId(), Refs.id(ref));
+						if (m != null)
+						{
+							recs.add(0, m);
+						}
 					}
 				}
+				recs.add(d);
 			}
-			recs.add(d);
+			parts.addAll(byAccount.values());
 		}
 		List<Applied.Batch> batches = new ArrayList<>();
 		List<LedgerEngine.Group> groups = new ArrayList<>();
-		for (Map.Entry<String, List<LedgerRecord>> e : byAccount.entrySet())
+		for (List<Part> g : BulkAnswers.groups(engine, parts, p -> p.account, p -> new int[]{p.item}))
 		{
-			int[] its = {r.getItemId()};
-			batches.add(new Applied.Batch(e.getKey(), e.getValue(), its));
-			groups.add(new LedgerEngine.Group(e.getKey(), Guesses.revert(e.getValue(), now), its));
+			List<LedgerRecord> recs = new ArrayList<>();
+			g.forEach(p -> recs.addAll(p.records));
+			int[] its = g.stream().mapToInt(p -> p.item).distinct().toArray();
+			batches.add(new Applied.Batch(g.get(0).account, recs, its));
+			groups.add(new LedgerEngine.Group(g.get(0).account, Guesses.revert(recs, now), its));
 		}
 		try
 		{

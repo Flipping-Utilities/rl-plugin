@@ -8,9 +8,11 @@ public class UnresolvedChoice
 {
 	String id;
 	String label;
-	/** "profit +73M · {Kept}: 1 -> 0". Null when it needs more input first. */
-	String effect;
-	/** True for "From another account…" / "Enter what it cost…": needs input before applying. */
+	/** What it does to profit; null when it isn't known before it is chosen, 0 when it leaves profit as it is. */
+	Long profit;
+	/** What else there is to know: "covers 30 of 100", "stays out of profit"; or null. */
+	String note;
+	/** True for "I know what it cost": needs an amount before applying. */
 	boolean needsInput;
 	/** Pre-selected (the best guess). */
 	boolean recommended;

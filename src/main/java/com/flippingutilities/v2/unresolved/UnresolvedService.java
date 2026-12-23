@@ -543,7 +543,7 @@ public final class UnresolvedService implements AutoCloseable
 		}
 
 		/** Drops the recalculated components the check kept (memory): the apply then checks each group again. */
-		void release()
+		public void release()
 		{
 			prepared.forEach(LedgerEngine.Group::release);
 		}
@@ -602,19 +602,28 @@ public final class UnresolvedService implements AutoCloseable
 		String itemName;
 		String what;
 		long at;
+		/** Given with others in one bulk answer (those have the same {@link #at}). */
+		boolean bulk;
+		/** What it wrote, and the standing rule made with it. */
 		List<DecisionRecord> decisions;
 	}
 
-	/** Answers (and "leave unresolved") given this calendar month, newest first. */
-	public List<Resolved> resolvedThisMonth(AccountScope scope)
+	/** The answers given in the last {@link ResolvedHistory#RECENT} (30 days), newest first. */
+	public List<Resolved> recentAnswers(AccountScope scope)
 	{
-		return history.resolvedThisMonth(scope);
+		return history.recentAnswers(scope);
 	}
 
-	/** Undoes an answer listed in "Resolved this month", all or nothing ({@link AnswerService#undoResolved}). */
-	public void undoResolved(Resolved r)
+	/** What an answer just written did, in the words of {@link #recentAnswers}. */
+	public String describe(Applied a)
 	{
-		answers.undoResolved(r);
+		return history.describe(a);
+	}
+
+	/** Takes listed answers back, all or nothing ({@link AnswerService#undoResolved}). */
+	public void undoResolved(List<Resolved> rs)
+	{
+		answers.undoResolved(rs);
 	}
 
 	// ================================================================== hooks

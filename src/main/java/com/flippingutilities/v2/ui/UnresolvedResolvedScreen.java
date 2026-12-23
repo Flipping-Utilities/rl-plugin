@@ -15,7 +15,7 @@ import java.util.List;
 import javax.swing.border.EmptyBorder;
 
 /**
- * "Resolved this month": the answers given this month, newest first, each with an undo. Rows are keyed and updated in
+ * "Your answers": the answers given this month, newest first, each with an undo. Rows are keyed and updated in
  * place; an unchanged list binds nothing.
  */
 public class UnresolvedResolvedScreen extends Screen
@@ -23,19 +23,19 @@ public class UnresolvedResolvedScreen extends Screen
 	private final BackHeader header;
 	private final Stack rows = new Stack(Theme.GAP);
 	private final KeyedList<String, ResolvedRow, RowView> list;
-	private final WrapText empty = WrapText.small("Nothing resolved yet this month.", Theme.DIM);
+	private final WrapText empty = WrapText.small("No answers in the last 30 days.", Theme.DIM);
 	private List<ResolvedRow> shown = Collections.emptyList();
 	private boolean bound;
 
 	public UnresolvedResolvedScreen(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
-		header = new BackHeader("Resolved this month", nav::back);
+		header = new BackHeader("Your answers", nav::back);
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
 		add(header, BorderLayout.NORTH);
 		body.add(rows);
 		body.add(empty);
-		body.add(WrapText.small("Undo puts the sale back in Unresolved and takes its profit out again.", Theme.DIM));
+		body.add(WrapText.small("Kept here for 30 days. Undo puts the sale back to review and takes its profit out again.", Theme.DIM));
 		list = new KeyedList<>(rows, ResolvedRow::getKey, r -> new RowView(), RowView::bind);
 	}
 
@@ -83,7 +83,7 @@ public class UnresolvedResolvedScreen extends Screen
 			row = r;
 			item.text(r.getItemName());
 			String when = UiFormat.shortDay(r.getAtMs(), ctl.sources().zone());
-			what.text(r.getWhat() + UiFormat.DOT + when + (r.getAccountName() == null ? "" : UiFormat.DOT + r.getAccountName()));
+			what.text((r.getWhat() == null ? "" : r.getWhat() + UiFormat.DOT) + when + (r.getAccountName() == null ? "" : UiFormat.DOT + r.getAccountName()));
 		}
 
 		private void undo()

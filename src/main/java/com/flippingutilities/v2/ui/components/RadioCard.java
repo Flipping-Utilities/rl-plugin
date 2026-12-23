@@ -5,11 +5,18 @@ import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.function.BooleanSupplier;
+import javax.accessibility.AccessibleContext;
+import javax.accessibility.AccessibleRole;
+import javax.accessibility.AccessibleState;
+import javax.accessibility.AccessibleStateSet;
 import javax.swing.JComponent;
 import javax.swing.border.EmptyBorder;
 
@@ -43,6 +50,22 @@ public class RadioCard extends JComponent
 				}
 			}
 		});
+		FocusAdapter focus = new FocusAdapter()
+		{
+			@Override
+			public void focusGained(FocusEvent e)
+			{
+				scrollRectToVisible(new Rectangle(0, 0, getWidth(), getHeight()));
+				repaint();
+			}
+
+			@Override
+			public void focusLost(FocusEvent e)
+			{
+				repaint();
+			}
+		};
+		addFocusListener(focus);
 		addKeyListener(new KeyAdapter()
 		{
 			@Override
@@ -51,6 +74,7 @@ public class RadioCard extends JComponent
 				if (isEnabled() && (e.getKeyCode() == KeyEvent.VK_SPACE || e.getKeyCode() == KeyEvent.VK_ENTER))
 				{
 					onSelect.run();
+					e.consume();
 				}
 			}
 		});
@@ -72,6 +96,35 @@ public class RadioCard extends JComponent
 	}
 
 	@Override
+	public AccessibleContext getAccessibleContext()
+	{
+		// a bare JComponent has no accessible context of its own
+		if (accessibleContext == null)
+		{
+			accessibleContext = new AccessibleJComponent()
+			{
+				@Override
+				public AccessibleRole getAccessibleRole()
+				{
+					return AccessibleRole.RADIO_BUTTON;
+				}
+
+				@Override
+				public AccessibleStateSet getAccessibleStateSet()
+				{
+					AccessibleStateSet s = super.getAccessibleStateSet();
+					if (isSelected())
+					{
+						s.add(AccessibleState.CHECKED);
+					}
+					return s;
+				}
+			};
+		}
+		return accessibleContext;
+	}
+
+	@Override
 	protected void paintComponent(Graphics g0)
 	{
 		Graphics2D g = (Graphics2D) g0.create();
@@ -85,6 +138,10 @@ public class RadioCard extends JComponent
 			{
 				g.setColor(on ? Theme.SELECT : Theme.FOCUS);
 				g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
+				if (on && isFocusOwner())
+				{
+					g.drawRect(1, 1, getWidth() - 3, getHeight() - 3);
+				}
 			}
 			g.setColor(DOT_BG);
 			g.fillOval(6, 6, 11, 11);

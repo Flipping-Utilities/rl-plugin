@@ -40,8 +40,8 @@ final class ItemFacts
 	/** Usable sell fills, by order time. */
 	final List<Fill> sells = new ArrayList<>();
 	final Map<String, Fill> fills = new HashMap<>();
-	/** Accounts seen in the cluster's lines (the account and its group members). */
-	final Set<String> accounts = new HashSet<>();
+	/** The accounts that share their lots with the one loaded (its group). */
+	Set<String> group = java.util.Collections.emptySet();
 	/** Inflow movements that aren't the engine's (opening stock, produced, gifts...). */
 	int userInflows;
 	/** Active transactions covering units of a source of this item: ref -> [from, to, tx index]. */
@@ -166,10 +166,6 @@ final class ItemFacts
 				if (t.getItemId() == itemId)
 				{
 					trades.put(t.getId(), t);
-					if (t.getAccount() != null)
-					{
-						accounts.add(t.getAccount());
-					}
 				}
 			}
 			else if (r instanceof FillRecord)
@@ -213,10 +209,6 @@ final class ItemFacts
 			Fill x = new Fill(f, t);
 			fills.put(x.ref(), x);
 			(f.isBuy() ? buys : sells).add(x);
-			if (f.getAccount() != null)
-			{
-				accounts.add(f.getAccount());
-			}
 		}
 		Comparator<Fill> order = Comparator.comparingLong((Fill x) -> x.orderTime).thenComparing(Fill::ref);
 		buys.sort(order);

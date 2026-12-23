@@ -1,6 +1,8 @@
 package com.flippingutilities.v2.ui.unresolved;
 
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.ledger.LedgerPosition;
+import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.Preview;
 import com.flippingutilities.v2.model.Confidence;
 import com.flippingutilities.v2.model.Pool;
@@ -19,7 +21,7 @@ import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
 import com.flippingutilities.v2.ui.model.ItemQuery;
 import com.flippingutilities.v2.ui.model.LedgerSource;
 import com.flippingutilities.v2.ui.model.MoveTarget;
-import com.flippingutilities.v2.ui.model.OlderGroup;
+import com.flippingutilities.v2.ui.model.UnresolvedGroup;
 import com.flippingutilities.v2.ui.model.OlderSnapshot;
 import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.ProfitSnapshot;
@@ -46,7 +48,6 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,22 +56,18 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
-import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 import lombok.Builder;
 import lombok.Value;
 
 /**
  * The W5 sidebar seams over the Unresolved service: {@link UnresolvedSource} (list, detail, engine-exact previews,
- * the pre-2.0 backlog, "Resolved this month"), the resolve actions ({@link #actions}) and the Profit tile and History
+ * the groups answered in bulk, the answers given lately), the resolve actions ({@link #actions}) and the Profit tile and History
  * inline fixes ({@link #ledger}). Called on the sidebar worker thread; every answer goes through the engine and comes
  * back with an undo.
  */
 public final class UnresolvedSidebar implements UnresolvedSource
 {
-	/** Kinds whose sale value is not counted in profit until answered. */
-	static final Set<UnresolvedKind> NOT_COUNTED = EnumSet.of(UnresolvedKind.MISSING_BUY, UnresolvedKind.MADE_FROM_PARTS,
-		UnresolvedKind.OTHER_ACCOUNT);
 	static final long DAY = Det.DAY;
 	static final String[] AGES = {"Under 90 days", "90 days to 1 year", "Over 1 year"};
 
@@ -84,13 +81,14 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		ZoneId zone = ZoneId.systemDefault();
 		@Builder.Default
 		LongSupplier clock = System::currentTimeMillis;
-		/** Session start for the scoped account (the period of a preview). */
 		@Builder.Default
-		ToLongFunction<AccountScope> sessionStart = s -> 0L;
-		/** "Hide history before…" cut-off, or null. */
-		@Builder.Default
-		Function<AccountScope, Long> hiddenBefore = s -> null;
+		java.util.function.IntFunction<String> itemNames = i -> "Item " + i;
 	}
+
+	/** Bulk answers up to this many are checked for their preview; a larger one shows the detectors' estimate. */
+	static final int PREVIEW_MAX = 200;
+	/** Rows of a group its page lists. */
+	static final int GROUP_ROWS = 50;
 
 	private final UnresolvedService service;
 	private final LedgerEngine engine;
@@ -126,11 +124,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		long notCounted = 0;
 		for (Suggestion s : live)
 		{
-			rows.add(row(s));
-			if (NOT_COUNTED.contains(s.getKind()))
-			{
-				notCounted += Math.abs(s.getStake());
-			}
+			rows.add(row(scope, s));
+			notCounted += notCounted(s);
 		}
 		// the button shows what the click writes: the batch check's numbers, once it is done (review m1)
 		List<Suggestion> sureGuesses = service.sure(scope, true);
@@ -146,7 +141,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			.rows(rows)
 			.newCount(service.newCount(scope))
 			.olderCount(service.suggestions(scope, false).size())
-			.resolvedThisMonth(service.resolvedThisMonth(scope).size())
+			.answered(service.recentAnswers(scope).size())
 			.sureWhat(sure.isEmpty() ? null : String.join(" and ", sure))
 			.sureGuesses(batch == null ? 0 : batch.getAccepted().size())
 			.sureProfit(batch == null || batch.getAccepted().isEmpty() ? null : batch.getProfitDelta())
@@ -204,23 +199,35 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		return out;
 	}
 
-	public UnresolvedRow row(Suggestion s)
+	/** Sale value of a suggestion that isn't in profit until it is answered: its units have no buy. */
+	private static long notCounted(Suggestion s)
 	{
-		Long effect = s.getGuessResult() == null && s.hasGuess() ? s.guessDelta() : null;
-		String headline = s.getKind() == UnresolvedKind.LONG_HELD
-			? "held " + UiFormat.duration(opt.getClock().getAsLong() - s.getAtMs())
+		return s.getUncovered() > 0 ? Math.abs(s.getStake()) : 0;
+	}
+
+	public UnresolvedRow row(AccountScope scope, Suggestion s)
+	{
+		Long effect = s.hasGuess() ? s.guessDelta() : null;
+		if (effect != null && effect == 0)
+		{
+			effect = null;
+		}
+		String ago = UiFormat.duration(opt.getClock().getAsLong() - s.getAtMs());
+		// a pairing's stake is what its answer changes, not what the sale brought in
+		String headline = s.getKind() == UnresolvedKind.LONG_HELD ? "held " + ago
+			: s.getKind() == UnresolvedKind.REVERSE ? "sold " + ago + " ago"
 			: s.getKind() == UnresolvedKind.MISTAKE ? UiFormat.gp(Math.abs(s.getStake())) : "sold " + UiFormat.gp(Math.abs(s.getStake()));
 		return UnresolvedRow.builder()
 			.key(s.getKey())
 			.kind(s.getKind())
 			.accountId(s.getAccount())
+			.accountName(scope.isAll() ? opt.getAccountNames().apply(s.getAccount()) : null)
 			.itemId(s.getItemId())
 			.itemName(s.getItemName())
 			.qty(s.getQty())
 			.headline(headline)
-			.guess(s.getGuessText() == null ? "no guess" : s.getGuessText())
+			.guess(s.getGuessText())
 			.guessEffect(effect)
-			.guessResult(effect == null ? s.getGuessResult() : null)
 			.confidence(s.getConfidence())
 			.checking(s.isUnchecked())
 			.gp(Math.abs(s.getStake()))
@@ -238,7 +245,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		{
 			return null;
 		}
-		List<Suggestion> list = sorted(service.suggestions(scope, s.isLive()));
+		List<Suggestion> list = sorted(s.isLive() ? service.suggestions(scope, true) : inGroup(scope, groupKey(s, opt.getClock().getAsLong())));
 		int index = 1;
 		for (int i = 0; i < list.size(); i++)
 		{
@@ -258,12 +265,13 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				refused = why;
 				continue;
 			}
-			choices.add(new UnresolvedChoice(c.getId(), c.getLabel(), c.getEffect(), c.getInput() != Choice.Input.NONE,
+			choices.add(new UnresolvedChoice(c.getId(), c.getLabel(), c.getProfitDelta(), c.getEffect(), c.getInput() != Choice.Input.NONE,
 				c.getId().equals(s.getGuessChoice())));
 		}
 		String sale = s.getSaleLine() + (scope.isAll() ? UiFormat.DOT + opt.getAccountNames().apply(s.getAccount()) : "");
 		String saw = s.getWhatWeSaw() + (s.isLive() ? "" : " (before 2.0)") + (refused == null ? "" : " " + refused);
-		return new UnresolvedDetail(row(s), index, list.size(), sale, saw, choices);
+		return new UnresolvedDetail(row(scope, s), index, list.size(), sale, saw, choices, index > 1 ? list.get(index - 2).getKey() : null,
+			index < list.size() ? list.get(index).getKey() : null);
 	}
 
 	/**
@@ -284,39 +292,32 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	}
 
 	@Override
-	public ChangePreview preview(AccountScope scope, String key, String choiceId, Period period, long nowMs)
+	public ChangePreview preview(AccountScope scope, String key, String choiceId, String input)
 	{
 		Suggestion s = checked(key);
 		Choice c = s == null ? null : s.choice(choiceId);
 		if (c == null)
 		{
-			return ChangePreview.NONE;
+			return null;
 		}
 		List<ChangePreview.Line> lines = new ArrayList<>();
-		Period.Range range = period.resolve(nowMs, opt.getZone(), opt.getSessionStart().applyAsLong(scope), opt.getHiddenBefore().apply(scope));
-		String label = period.getKind() == Period.Kind.ALL ? "All-time profit"
-			: "Profit " + period.phrase();
-		int open = service.suggestions(scope, s.isLive()).size();
-		if (c.getInput() != Choice.Input.NONE)
-		{
-			lines.add(new ChangePreview.Line(label, null, "depends on what you enter", 0));
-			lines.add(new ChangePreview.Line("Unresolved", UiFormat.exact(open), UiFormat.exact(open - 1), 1));
-			return new ChangePreview(lines);
-		}
 		if (c.isLeave())
 		{
-			lines.add(new ChangePreview.Line(label, null, "unchanged", 0));
-			lines.add(new ChangePreview.Line("Unresolved", UiFormat.exact(open), UiFormat.exact(open - 1), 1));
-			if (NOT_COUNTED.contains(s.getKind()))
+			lines.add(new ChangePreview.Line("Profit", null, "no change", 0));
+			if (s.isLive() && notCounted(s) > 0)
 			{
-				lines.add(new ChangePreview.Line("Not counted", null, UiFormat.gp(Math.abs(s.getStake())) + " stays out", 0));
+				lines.add(new ChangePreview.Line("Not counted", null, UiFormat.gp(notCounted(s)) + " stays out", 0));
 			}
 			return new ChangePreview(lines);
+		}
+		if (c.getInput() != Choice.Input.NONE && UiFormat.parseGp(input) == null)
+		{
+			return ChangePreview.NONE;
 		}
 		Preview p;
 		try
 		{
-			p = service.preview(key, choiceId, null);
+			p = service.preview(key, choiceId, input);
 		}
 		catch (RuntimeException e)
 		{
@@ -324,54 +325,111 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 		if (p == null)
 		{
-			lines.add(new ChangePreview.Line("Can't apply", null, "the sale changed meanwhile", -1));
-			return new ChangePreview(lines);
+			return null;
 		}
-		long inPeriod = 0;
-		for (TransactionRecord t : p.getAdded())
+		lines.add(new ChangePreview.Line(profitLabel(p), null, p.getProfitDelta() == 0 ? "no change" : UiFormat.signedGp(p.getProfitDelta()),
+			Long.signum(p.getProfitDelta())));
+		After after = after(scope, s, p);
+		if (after.missing > 0)
 		{
-			inPeriod += range.contains(t.getClosedAt()) && t.getProfit() != null ? t.getProfit() : 0;
+			lines.add(new ChangePreview.Line("Still without a buy", null, UiFormat.qty(after.missing) + " of " + UiFormat.qty(s.getQty()), -1));
 		}
-		for (TransactionRecord t : p.getRemoved())
+		if (after.others > 0)
 		{
-			inPeriod -= range.contains(t.getClosedAt()) && t.getProfit() != null ? t.getProfit() : 0;
+			lines.add(new ChangePreview.Line("Also answers", null, after.others + (after.others == 1 ? " other sale" : " other sales"), 1));
 		}
-		long before = engine.totals(range.getFromMs(), range.getToMs(), accounts(scope)).join().getTotal().getProfit();
-		lines.add(new ChangePreview.Line(label, UiFormat.gp(before), UiFormat.gp(before + inPeriod), Long.signum(inPeriod)));
-		if (p.getProfitDelta() != inPeriod)
+		if (after.opened > 0)
 		{
-			lines.add(new ChangePreview.Line("Earlier profit", null, UiFormat.signedGp(p.getProfitDelta() - inPeriod),
-				Long.signum(p.getProfitDelta() - inPeriod)));
+			lines.add(new ChangePreview.Line("Sales losing their buy", null, UiFormat.exact(after.opened), -1));
 		}
-		int after = unresolvedAfter(scope, s, p);
-		lines.add(new ChangePreview.Line("Unresolved", UiFormat.exact(open), UiFormat.exact(after), Integer.signum(open - after)));
-		if (p.getUnresolvedValueDelta() != 0)
-		{
-			lines.add(new ChangePreview.Line("Not counted", null, UiFormat.signedGp(p.getUnresolvedValueDelta()), -Long.signum(p.getUnresolvedValueDelta())));
-		}
-		Map<Pool, long[]> pools = new TreeMap<>();
-		for (Preview.LotDelta d : p.getLots())
-		{
-			long[] v = pools.computeIfAbsent(d.getPool() == null ? Pool.FLIP : d.getPool(), k -> new long[2]);
-			v[0] += d.getQtyBefore();
-			v[1] += d.getQtyAfter();
-		}
-		for (Map.Entry<Pool, long[]> e : pools.entrySet())
-		{
-			if (e.getValue()[0] != e.getValue()[1])
-			{
-				lines.add(new ChangePreview.Line(e.getKey().label(), UiFormat.qty(e.getValue()[0]), UiFormat.qty(e.getValue()[1]), 0));
-			}
-		}
+		lines.addAll(stock(s, p));
 		return new ChangePreview(lines);
 	}
 
-	/**
-	 * The open count of the suggestion's list (inbox or backlog) once a previewed choice is applied: this one goes, and so
-	 * does every other open sale the preview pays in full (a batch that also covers another missing buy); every sale the
-	 * preview leaves with fewer paired units that isn't open yet becomes a new one.
-	 */
+	/** "Profit on Mon 14 Dec" when the whole change lands on one day, as the Profit tab counts it; else "Profit". */
+	private String profitLabel(Preview p)
+	{
+		Map<LocalDate, Long> days = new HashMap<>();
+		p.getAdded().stream().filter(t -> t.getProfit() != null).forEach(t -> days.merge(day(t.getClosedAt()), t.getProfit(), Long::sum));
+		p.getRemoved().stream().filter(t -> t.getProfit() != null).forEach(t -> days.merge(day(t.getClosedAt()), -t.getProfit(), Long::sum));
+		days.values().removeIf(v -> v == 0);
+		if (days.size() != 1)
+		{
+			return "Profit";
+		}
+		LocalDate day = days.keySet().iterator().next();
+		return day.equals(day(opt.getClock().getAsLong())) ? "Profit today" : "Profit on " + UiFormat.day(day);
+	}
+
+	private LocalDate day(long ms)
+	{
+		return java.time.Instant.ofEpochMilli(ms).atZone(opt.getZone()).toLocalDate();
+	}
+
+	/** What the answer leaves in each kind of stock, for every item and account it touches. */
+	private List<ChangePreview.Line> stock(Suggestion s, Preview p)
+	{
+		LedgerSnapshot snap = engine.snapshot();
+		// each open lot's owner, and how many units of its kind they hold
+		Map<String, String> owners = new HashMap<>();
+		Map<String, Long> held = new HashMap<>();
+		for (Map.Entry<String, Map<Integer, LedgerPosition>> a : snap.getPositions().entrySet())
+		{
+			for (int item : p.getItems())
+			{
+				LedgerPosition pos = a.getValue().get(item);
+				for (com.flippingutilities.v2.ledger.Ledger.OpenUnits u : pos == null
+					? Collections.<com.flippingutilities.v2.ledger.Ledger.OpenUnits>emptyList() : pos.getOpenLots())
+				{
+					String owner = a.getKey() + "|" + item;
+					owners.put(u.ref, owner);
+					held.merge(owner + "|" + (u.pool == null ? Pool.FLIP : u.pool).name(), u.qty(), Long::sum);
+				}
+			}
+		}
+		Map<String, Long> moved = new java.util.TreeMap<>();
+		for (Preview.LotDelta d : p.getLots())
+		{
+			String owner = owners.getOrDefault(d.getRef(), s.getAccount() + "|" + s.getItemId());
+			moved.merge(owner + "|" + (d.getPool() == null ? Pool.FLIP : d.getPool()).name(), d.getQtyAfter() - d.getQtyBefore(), Long::sum);
+		}
+		List<ChangePreview.Line> out = new ArrayList<>();
+		moved.forEach((k, n) ->
+		{
+			if (n == 0)
+			{
+				return;
+			}
+			String[] of = k.split("\\|");
+			int item = Integer.parseInt(of[1]);
+			String pool = Pool.valueOf(of[2]).label();
+			String label = item == s.getItemId() ? pool : opt.getItemNames().apply(item);
+			long before = held.getOrDefault(k, 0L);
+			out.add(new ChangePreview.Line((of[0].equals(s.getAccount()) ? "" : opt.getAccountNames().apply(of[0]) + "'s ") + label,
+				UiFormat.qty(before), UiFormat.qty(before + n), 0));
+		});
+		return out;
+	}
+
+	/** What a previewed choice leaves to answer. */
+	static final class After
+	{
+		/** Units of the answered sale that still have no buy. */
+		long missing;
+		/** Other open sales it pays in full. */
+		int others;
+		/** Sales it takes a buy from, that become open. */
+		int opened;
+	}
+
+	/** The open count of the suggestion's list once a previewed choice is applied. */
 	int unresolvedAfter(AccountScope scope, Suggestion s, Preview p)
+	{
+		After a = after(scope, s, p);
+		return service.suggestions(scope, s.isLive()).size() - (a.missing > 0 ? 0 : 1) - a.others + a.opened;
+	}
+
+	private After after(AccountScope scope, Suggestion s, Preview p)
 	{
 		// sold units the preview pairs (negative: units that lose their buy), by trade
 		Map<String, Long> net = new HashMap<>();
@@ -383,42 +441,34 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		{
 			t.getOutputs().stream().filter(l -> Refs.isFill(l.getRef())).forEach(l -> net.merge(Refs.id(l.getRef()), -l.qty(), Long::sum));
 		}
-		List<Suggestion> list = service.suggestions(scope, s.isLive());
-		int after = list.size() - 1;
-		for (Suggestion o : list)
+		After out = new After();
+		Set<String> open = new java.util.HashSet<>();
+		for (Suggestion o : service.suggestions(scope, null))
 		{
-			if (o.getKey().equals(s.getKey()) || !NOT_COUNTED.contains(o.getKind()) || o.getUncovered() <= 0)
+			open.addAll(o.getAnchors());
+			if (o.getUncovered() <= 0 || o.isLive() != s.isLive())
 			{
 				continue;
 			}
 			long paired = 0;
-			for (String a : o.getRecord().getAnchors())
+			for (String a : o.getAnchors())
 			{
 				paired += net.getOrDefault(a, 0L);
 			}
-			if (paired >= o.getUncovered())
+			if (o.getKey().equals(s.getKey()))
 			{
-				after--;
+				out.missing = Math.max(0, o.getUncovered() - paired);
 			}
-		}
-		Set<String> open = new java.util.HashSet<>();
-		for (Suggestion o : service.suggestions(scope, null))
-		{
-			open.addAll(o.getRecord().getAnchors());
+			else if (paired >= o.getUncovered())
+			{
+				out.others++;
+			}
 		}
 		for (Map.Entry<String, Long> e : net.entrySet())
 		{
-			if (e.getValue() < 0 && !open.contains(e.getKey()))
-			{
-				after++;
-			}
+			out.opened += e.getValue() < 0 && !open.contains(e.getKey()) ? 1 : 0;
 		}
-		return Math.max(0, after);
-	}
-
-	private Set<String> accounts(AccountScope scope)
-	{
-		return scope.isAll() ? null : Collections.singleton(scope.getAccountId());
+		return out;
 	}
 
 	@Override
@@ -465,13 +515,13 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		{
 			groups.computeIfAbsent(groupKey(s, now), k -> new ArrayList<>()).add(s);
 		}
-		List<OlderGroup> out = new ArrayList<>();
+		List<UnresolvedGroup> out = new ArrayList<>();
 		long cost = 0;
 		Long worth = null;
 		int count = 0, checking = 0;
 		for (Map.Entry<String, List<Suggestion>> e : groups.entrySet())
 		{
-			OlderGroup g = group(e.getKey(), e.getValue());
+			UnresolvedGroup g = group(e.getKey(), e.getValue()).build();
 			out.add(g);
 			count += g.getCount();
 			checking += g.getChecking();
@@ -481,22 +531,120 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				worth = (worth == null ? 0 : worth) + g.getWorthNow();
 			}
 		}
-		out.sort(Comparator.comparing((OlderGroup g) -> g.getKind().ordinal()).thenComparing(OlderGroup::getKey));
+		out.sort(Comparator.comparing((UnresolvedGroup g) -> g.getKind().ordinal()).thenComparing(UnresolvedGroup::getKey));
 		return OlderSnapshot.builder().count(count).atCost(cost).worthNow(worth).groups(out).checking(checking)
 			.progress(statusLine(service.getBulkProgress())).build();
 	}
 
 	public static String groupKey(Suggestion s, long now)
 	{
+		if (s.isLive())
+		{
+			return s.getKind().name() + "|" + NOW;
+		}
 		long age = now - s.getAtMs();
 		int bucket = age < 90 * DAY ? 0 : age < 365 * DAY ? 1 : 2;
 		return s.getKind().name() + "|" + bucket;
 	}
 
-	private OlderGroup group(String key, List<Suggestion> list)
+	/** The group key's age for the list's own suggestions. */
+	static final String NOW = "now";
+
+	@Override
+	public UnresolvedGroup group(AccountScope scope, String groupKey)
+	{
+		List<Suggestion> list = sorted(inGroup(scope, groupKey));
+		if (list.isEmpty())
+		{
+			return null;
+		}
+		service.requestChecks(scope, list.get(0).isLive());
+		return group(groupKey, list).rows(list.stream().limit(GROUP_ROWS).map(s -> row(scope, s)).collect(Collectors.toList())).build();
+	}
+
+	@Override
+	public ChangePreview previewGroup(AccountScope scope, String groupKey, String answerId)
+	{
+		List<Suggestion> list = inGroup(scope, groupKey);
+		if (list.isEmpty())
+		{
+			return null;
+		}
+		List<ChangePreview.Line> lines = new ArrayList<>();
+		String refused = lossRefused(list, answerId);
+		if (refused != null)
+		{
+			return null;
+		}
+		boolean sure = SURE.equals(answerId);
+		List<Suggestion> targets = sure ? sureOf(list) : list;
+		Function<Suggestion, String> pick = sure ? Suggestion::getGuessChoice : pick(answerId);
+		int asked = 0;
+		long estimate = 0;
+		for (Suggestion s : targets)
+		{
+			String choice = pick.apply(s);
+			if (choice != null)
+			{
+				asked++;
+				Long d = delta(s, choice);
+				estimate += d == null ? 0 : d;
+			}
+		}
+		if (AnswerId.LEAVE.equals(answerId))
+		{
+			lines.add(answers(asked, list.size()));
+			lines.add(profitLine(0, ""));
+			return new ChangePreview(lines);
+		}
+		if (targets.size() > PREVIEW_MAX)
+		{
+			lines.add(answers(asked, list.size()));
+			lines.add(profitLine(estimate, "about "));
+			return new ChangePreview(lines);
+		}
+		UnresolvedService.SureBatch b = sure ? service.sureBatch(targets) : null;
+		if (b == null)
+		{
+			b = sure ? service.checkSure(targets) : service.checkBulk(targets, pick);
+			b.release();
+		}
+		lines.add(answers(b.getAccepted().size(), list.size()));
+		lines.add(profitLine(b.getProfitDelta(), ""));
+		if (!b.getNeedsLook().isEmpty())
+		{
+			lines.add(new ChangePreview.Line("Left to answer alone", null, UiFormat.exact(b.getNeedsLook().size()), 0));
+		}
+		return new ChangePreview(lines);
+	}
+
+	private static Long delta(Suggestion s, String choice)
+	{
+		for (int i = 0; i < s.choiceCount(); i++)
+		{
+			if (s.choiceId(i).equals(choice))
+			{
+				return s.choiceDelta(i);
+			}
+		}
+		return null;
+	}
+
+	private static ChangePreview.Line answers(int n, int of)
+	{
+		return new ChangePreview.Line("Answers", null, n == of ? "all " + UiFormat.exact(of) : UiFormat.exact(n) + " of " + UiFormat.exact(of), 0);
+	}
+
+	private static ChangePreview.Line profitLine(long delta, String about)
+	{
+		return new ChangePreview.Line("Profit", null, delta == 0 ? "no change" : about + UiFormat.signedGp(delta), Long.signum(delta));
+	}
+
+	private UnresolvedGroup.UnresolvedGroupBuilder group(String key, List<Suggestion> list)
 	{
 		UnresolvedKind kind = list.get(0).getKind();
-		int bucket = Integer.parseInt(key.substring(key.indexOf('|') + 1));
+		String bucket = key.substring(key.indexOf('|') + 1);
+		String age = NOW.equals(bucket) ? null : AGES[Integer.parseInt(bucket)];
 		long cost = 0;
 		Long worth = null;
 		int sure = 0;
@@ -542,7 +690,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				names.add(s.getItemName());
 			}
 		}
-		List<OlderGroup.Answer> answers = new ArrayList<>();
+		List<UnresolvedGroup.Answer> answers = new ArrayList<>();
 		List<Suggestion> sureList = sureOf(list);
 		if (!sureList.isEmpty())
 		{
@@ -558,17 +706,15 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				sure -= sureList.size() - b.getAccepted().size();
 				if (!b.getAccepted().isEmpty())
 				{
-					answers.add(new OlderGroup.Answer(SURE, "Use each sure guess (" + b.getAccepted().size() + " of " + list.size() + ")",
-						"profit " + UiFormat.signedGp(b.getProfitDelta()) + (b.getNeedsLook().isEmpty() ? ""
-							: UiFormat.DOT + UiFormat.exact(b.getNeedsLook().size()) + " left to answer one by one")));
+					answers.add(new UnresolvedGroup.Answer(SURE, b.getAccepted().size() == list.size() ? "Use each guess" : "Use the " + b.getAccepted().size() + (b.getAccepted().size() == 1 ? " sure guess" : " sure guesses"),
+						b.getProfitDelta(), false));
 				}
 			}
 		}
 		if (guesses > 0)
 		{
 			// the other guesses' effects are the detectors' estimates; the click checks them as a batch (review M21, N5)
-			answers.add(new OlderGroup.Answer(GUESS, guesses == list.size() ? "Use each guess" : "Use each guess (" + guesses + " of "
-				+ list.size() + ")", "est. profit " + UiFormat.signedGp(guessDelta)));
+			answers.add(new UnresolvedGroup.Answer(GUESS, guesses == list.size() ? "Use each guess" : "Use the " + guesses + (guesses == 1 ? " guess" : " guesses"), guessDelta, true));
 		}
 		String note = null;
 		for (Map.Entry<String, Integer> e : common.entrySet())
@@ -589,12 +735,10 @@ public final class UnresolvedSidebar implements UnresolvedSource
 					continue;
 				}
 			}
-			String effect = AnswerId.LEAVE.equals(e.getKey()) ? (kind == UnresolvedKind.LONG_HELD ? "no change" : "stays out of profit")
-				: d == 0 ? "no profit change" : "profit " + UiFormat.signedGp(d);
-			answers.add(new OlderGroup.Answer(e.getKey(), label, effect));
+			answers.add(new UnresolvedGroup.Answer(e.getKey(), label, d, d != 0));
 		}
-		return OlderGroup.builder().key(key).kind(kind).age(AGES[bucket]).count(list.size()).atCost(cost).worthNow(worth).sure(sure).checking(checking)
-			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : "")).note(note).build();
+		return UnresolvedGroup.builder().key(key).kind(kind).age(age).count(list.size()).atCost(cost).worthNow(worth).sure(sure).checking(checking)
+			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : "")).note(note);
 	}
 
 	public static final String GUESS = "guess";
@@ -675,28 +819,24 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		switch (choiceId)
 		{
 			case AnswerId.LEAVE:
-				return kind == UnresolvedKind.LONG_HELD ? "Keep all as Flip stock" : "Leave all unresolved";
+				return kind == UnresolvedKind.LONG_HELD ? "Still flipping them all" : "Leave them all as they are";
 			case AnswerId.INVEST:
 				return "Move all to Investments";
 			case AnswerId.KEPT_POOL:
 				return "Move all to Kept";
 			case AnswerId.USED:
-				return "All used up (expense)";
+				return "All used up or lost";
 			case AnswerId.OUTSIDE:
-				return "All sold or used elsewhere: just close";
-			case AnswerId.GONE_CLOSE:
-				return "Mark all as gone: just close";
-			case AnswerId.GONE_LOSS:
-				return "Mark all as gone: count as a loss";
+				return "All gone, don't count them";
 			default:
 				return null;
 		}
 	}
 
-	public List<Suggestion> olderGroup(AccountScope scope, String groupKey)
+	public List<Suggestion> inGroup(AccountScope scope, String groupKey)
 	{
 		long now = opt.getClock().getAsLong();
-		return service.suggestions(scope, false).stream().filter(s -> groupKey(s, now).equals(groupKey)).collect(Collectors.toList());
+		return service.suggestions(scope, groupKey.endsWith("|" + NOW)).stream().filter(s -> groupKey(s, now).equals(groupKey)).collect(Collectors.toList());
 	}
 
 	// ================================================================== resolved this month
@@ -705,12 +845,33 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	public List<ResolvedRow> resolved(AccountScope scope)
 	{
 		List<ResolvedRow> out = new ArrayList<>();
-		for (UnresolvedService.Resolved r : service.resolvedThisMonth(scope))
+		for (List<UnresolvedService.Resolved> l : together(service.recentAnswers(scope)))
 		{
-			out.add(new ResolvedRow(r.getKey(), r.getItemId(), r.getItemName(), r.getWhat(), r.getAt(),
-				scope.isAll() ? opt.getAccountNames().apply(r.getAccount()) : null));
+			List<ResolvedRow> rows = new ArrayList<>();
+			for (UnresolvedService.Resolved r : l)
+			{
+				rows.add(new ResolvedRow(r.getKey(), r.getItemId(), r.getItemName(), r.getWhat(), r.getAt(),
+					scope.isAll() ? opt.getAccountNames().apply(r.getAccount()) : null, Collections.emptyList()));
+			}
+			ResolvedRow first = rows.get(0);
+			out.add(rows.size() == 1 ? first : new ResolvedRow(BULK + first.getAtMs(), first.getItemId(),
+				UiFormat.exact(rows.size()) + " answers at once", null, first.getAtMs(), null, rows));
 		}
 		return out;
+	}
+
+	/** Prefix of a bulk answer's key in the list of answers; its time follows. */
+	private static final String BULK = "bulk:";
+
+	/** The answers as they were given: a bulk answer's together, the others alone. */
+	private static java.util.Collection<List<UnresolvedService.Resolved>> together(List<UnresolvedService.Resolved> in)
+	{
+		Map<String, List<UnresolvedService.Resolved>> out = new LinkedHashMap<>();
+		for (UnresolvedService.Resolved r : in)
+		{
+			out.computeIfAbsent(r.isBulk() ? BULK + r.getAt() : r.getKey(), k -> new ArrayList<>()).add(r);
+		}
+		return out.values();
 	}
 
 	// ================================================================== hooks
@@ -725,7 +886,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 		Long gd = s.guessDelta();
 		String effect = gd != null && gd != 0 ? " " + UiFormat.signedGp(gd) : "";
-		return "guess: " + com.flippingutilities.v2.ui.components.Seg.plain(s.getGuessText()) + effect;
+		return "guess: " + Character.toLowerCase(s.getGuessText().charAt(0)) + s.getGuessText().substring(1) + effect;
 	}
 
 	/** {@link #chatHint} as W11's hook ({@code LiveLoop.setMissingBuyHint}). */
@@ -776,9 +937,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				return null;
 			}
 			List<Suggestion> live = service.suggestions(scope, true);
-			long notCounted = live.stream().filter(s -> NOT_COUNTED.contains(s.getKind())).mapToLong(s -> Math.abs(s.getStake())).sum();
+			long notCounted = live.stream().mapToLong(UnresolvedSidebar::notCounted).sum();
 			int newCount = service.newCount(scope);
-			boolean show = !live.isEmpty() || !service.resolvedThisMonth(scope).isEmpty() || !service.suggestions(scope, false).isEmpty();
+			boolean show = !live.isEmpty() || !service.recentAnswers(scope).isEmpty() || !service.suggestions(scope, false).isEmpty();
 			return p.toBuilder().showUnresolved(show || p.isShowUnresolved()).unresolvedCount(live.size()).unresolvedNotCounted(notCounted)
 				.unresolvedNew(newCount > 0).build();
 		}
@@ -800,7 +961,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			List<Suggestion> sales = new ArrayList<>();
 			for (Suggestion s : service.suggestions(scope, null))
 			{
-				if (s.getItemId() == itemId && NOT_COUNTED.contains(s.getKind()) && s.hasGuess())
+				if (s.getItemId() == itemId && s.getUncovered() > 0)
 				{
 					sales.add(s);
 				}
@@ -816,7 +977,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				for (HistoryEntry e : g.getEntries())
 				{
 					Suggestion s = e.getKind() == HistoryKind.MISSING_BUY && e.getFix() == null ? match(scope, sales, e) : null;
-					rows.add(s == null ? e : e.toBuilder().fix(new InlineFix(s.getKey(), s.getGuessText(), s.guessDelta(), "Use guess", "Other answers…")).build());
+					rows.add(s == null ? e : e.toBuilder().fix(new InlineFix(s.getKey(), s.hasGuess() ? s.getGuessText() : null,
+						s.hasGuess() ? s.guessDelta() : null, s.hasGuess() ? "Yes" : null, s.hasGuess() ? "Something else…" : "Where did it come from?")).build());
 				}
 				groups.add(rows.equals(g.getEntries()) ? g : g.toBuilder().entries(rows).build());
 			}
@@ -1019,11 +1181,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			try
 			{
 				UnresolvedService.Applied a = service.accept(s.getKey(), choiceId, input, always, alsoPast);
-				String what = c == null ? "Answered" : UnresolvedDetailText.toast(c.getLabel());
 				String profit = a.getProfitDelta() == 0 ? "" : UiFormat.DOT + "profit " + UiFormat.signedGp(a.getProfitDelta());
-				String rule = always && c != null && c.getRule() != null ? UiFormat.DOT + "rule saved" : "";
-				String subject = what.contains(s.getItemName()) ? what : what + ": " + s.getItemName();
-				return ActionResult.done(subject + profit + rule, () -> {
+				String rule = always && c != null && c.getRule() != null ? UiFormat.DOT + "and from now on" : "";
+				return ActionResult.done(service.describe(a) + ": " + s.getItemName() + profit + rule, () -> {
 					service.undo(a);
 				});
 			}
@@ -1081,9 +1241,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 
 		@Override
-		public ActionResult answerOlder(AccountScope scope, String groupKey, String answerId)
+		public ActionResult answerGroup(AccountScope scope, String groupKey, String answerId)
 		{
-			List<Suggestion> group = olderGroup(scope, groupKey);
+			List<Suggestion> group = inGroup(scope, groupKey);
 			if (group.isEmpty())
 			{
 				return ActionResult.failed("That group was sorted out meanwhile");
@@ -1098,12 +1258,12 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				return ActionResult.failed(refused);
 			}
 			Function<Suggestion, String> pick = pick(answerId);
-			String label = UiFormat.exact(group.size()) + " older " + (group.size() == 1 ? "sale" : "sales");
+			String label = things(group, group.size());
 			if (service.runsInBackground(group.size()))
 			{
 				// the answer runs in the background; its undo works once it is done (review M24), and a failure shows on
 				// the status line (the toast is already gone by then)
-				String running = "Sorting out " + label;
+				String running = "Answering " + label;
 				java.util.concurrent.atomic.AtomicReference<UnresolvedService.Applied> ref = new java.util.concurrent.atomic.AtomicReference<>();
 				java.util.concurrent.atomic.AtomicReference<RuntimeException> failed = new java.util.concurrent.atomic.AtomicReference<>();
 				service.bulkAsync(group, pick, running, (a, e) -> {
@@ -1121,19 +1281,23 @@ public final class UnresolvedSidebar implements UnresolvedSource
 					service.undo(a);
 				});
 			}
-			return bulk(group, pick, "Sorted out " + label);
+			return bulk(group, pick, "Answered " + label);
 		}
 
-		private ActionResult bulk(List<Suggestion> targets, Function<Suggestion, String> pick, String message)
+		/** "9 sales", "1 holding": as many of a group. */
+		private String things(List<Suggestion> group, int n)
+		{
+			boolean held = group.get(0).getKind() == UnresolvedKind.LONG_HELD;
+			return UiFormat.exact(n) + (held ? n == 1 ? " holding" : " holdings" : n == 1 ? " sale" : " sales");
+		}
+
+		private ActionResult bulk(List<Suggestion> group, Function<Suggestion, String> pick, String message)
 		{
 			try
 			{
-				UnresolvedService.Applied a = service.bulk(targets, pick, message);
-				String of = a.getSuggestions() == a.getAsked() ? "" : " (" + UiFormat.exact(a.getSuggestions()) + " of "
-					+ UiFormat.exact(a.getAsked()) + ")";
-				String look = a.getNeedsLook() == 0 ? "" : UiFormat.DOT + UiFormat.exact(a.getNeedsLook()) + " left to answer one by one (they"
-					+ " would change other sales or add an unknown cost)";
-				return done(a, message + of, look);
+				UnresolvedService.Applied a = service.bulk(group, pick, message);
+				String look = a.getNeedsLook() == 0 ? "" : UiFormat.DOT + UiFormat.exact(a.getNeedsLook()) + " left to answer alone";
+				return done(a, "Answered " + things(group, a.getSuggestions()), look);
 			}
 			catch (UnresolvedService.AnswerException e)
 			{
@@ -1144,41 +1308,22 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		@Override
 		public ActionResult undoResolved(AccountScope scope, String resolvedKey)
 		{
-			for (UnresolvedService.Resolved r : service.resolvedThisMonth(scope))
+			List<UnresolvedService.Resolved> undo = service.recentAnswers(scope).stream()
+				.filter(r -> r.getKey().equals(resolvedKey) || r.isBulk() && resolvedKey.equals(BULK + r.getAt())).collect(Collectors.toList());
+			if (undo.isEmpty())
 			{
-				if (r.getKey().equals(resolvedKey))
-				{
-					try
-					{
-						service.undoResolved(r);
-					}
-					catch (UnresolvedService.AnswerException e)
-					{
-						return ActionResult.failed(e.getMessage());
-					}
-					return ActionResult.done("Undone: " + r.getItemName() + " is back in Unresolved", null);
-				}
+				return ActionResult.failed("That answer is gone");
 			}
-			return ActionResult.failed("That answer is gone");
-		}
-	}
-
-	/** Toast wording from a choice label. */
-	static final class UnresolvedDetailText
-	{
-		static String toast(String label)
-		{
-			String l = label.replace("…", "");
-			if (l.startsWith("It was my "))
+			try
 			{
-				return "Used " + l.substring("It was my ".length());
+				service.undoResolved(undo);
 			}
-			if (l.startsWith("Don't count it") || l.startsWith("Leave unresolved") || l.startsWith("It was a regular flip") || l.startsWith("Keep it as Flip stock"))
+			catch (UnresolvedService.AnswerException e)
 			{
-				return "Won't ask again";
+				return ActionResult.failed(e.getMessage());
 			}
-			int colon = l.indexOf(':');
-			return colon > 0 ? l.substring(0, colon) : l;
+			return ActionResult.done("Undone: " + (undo.size() == 1 ? undo.get(0).getItemName() + " is" : UiFormat.exact(undo.size()) + " answers are")
+				+ " back to review", null);
 		}
 	}
 }

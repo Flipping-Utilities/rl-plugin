@@ -16,7 +16,7 @@ public class OlderSnapshot
 	long atCost;
 	Long worthNow;
 	@Builder.Default
-	List<OlderGroup> groups = Collections.emptyList();
+	List<UnresolvedGroup> groups = Collections.emptyList();
 	/** Guesses still waiting for their engine check before they can count as sure. */
 	int checking;
 	/** A background bulk answer in progress, or null. */

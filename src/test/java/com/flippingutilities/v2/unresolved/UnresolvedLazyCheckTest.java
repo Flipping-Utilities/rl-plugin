@@ -5,7 +5,7 @@ import com.flippingutilities.v2.ledger.Preview;
 import com.flippingutilities.v2.model.Confidence;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ChangePreview;
-import com.flippingutilities.v2.ui.model.OlderGroup;
+import com.flippingutilities.v2.ui.model.UnresolvedGroup;
 import com.flippingutilities.v2.ui.model.OlderSnapshot;
 import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.UnresolvedDetail;
@@ -66,12 +66,12 @@ public class UnresolvedLazyCheckTest
 		assertTrue(k.service.sure(AccountScope.ALL, false).isEmpty());
 		assertEquals(1, k.service.uncheckedCount(AccountScope.ALL, false));
 		assertEquals(0, k.service.uncheckedCount(AccountScope.ALL, true));
-		assertTrue(sidebar(k).row(s).isChecking());
+		assertTrue(sidebar(k).row(AccountScope.ALL, s).isChecking());
 
 		// opening the backlog checks it (inline: right away; in the plugin, in the background in chunks)
 		OlderSnapshot o = sidebar(k).older(AccountScope.ALL);
 		assertEquals(0, o.getChecking());
-		OlderGroup g = o.getGroups().get(0);
+		UnresolvedGroup g = o.getGroups().get(0);
 		assertEquals(1, g.getSure());
 		assertEquals(0, g.getChecking());
 		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals(UnresolvedSidebar.SURE)));
@@ -95,7 +95,7 @@ public class UnresolvedLazyCheckTest
 		assertEquals(0, k.service.sure(AccountScope.ALL, false).size());
 		assertFalse(UnresolvedSidebar.bulkGuess(group.get(0)));
 		// answering "Use each sure guess" now applies nothing: nothing is checked
-		assertFalse(s.actions(null).answerOlder(AccountScope.ALL, UnresolvedSidebar.groupKey(group.get(0), k.clock.get()),
+		assertFalse(s.actions(null).answerGroup(AccountScope.ALL, UnresolvedSidebar.groupKey(group.get(0), k.clock.get()),
 			UnresolvedSidebar.SURE).isOk());
 	}
 
@@ -113,7 +113,7 @@ public class UnresolvedLazyCheckTest
 		assertEquals(1, k.service.verifiedSure.get());
 		// cached: opening it again checks nothing
 		sidebar(k).detail(AccountScope.ALL, key);
-		sidebar(k).preview(AccountScope.ALL, key, k.service.view().get(key).getGuessChoice(), Period.ALL, k.clock.get());
+		sidebar(k).preview(AccountScope.ALL, key, k.service.view().get(key).getGuessChoice(), null);
 		assertEquals(1, k.service.verifiedSure.get());
 	}
 
@@ -158,7 +158,7 @@ public class UnresolvedLazyCheckTest
 		assertEquals(1, sidebar(k).unresolved(AccountScope.ALL).sureCount());
 	}
 
-	/** The preview's "Unresolved" row is computed: a set break that pays every piece's sale clears all four. */
+	/** A set break pays every piece's sale: the preview says it answers the three others too. */
 	@Test
 	public void unresolvedRowCountsEverySaleTheAnswerPays()
 	{
@@ -172,14 +172,12 @@ public class UnresolvedLazyCheckTest
 		Suggestion helm = k.service.suggestions(AccountScope.ALL, true).stream()
 			.filter(s -> s.getItemId() == RecipeReviewRegressionTest.HELM).findFirst().orElse(null);
 		assertNotNull(helm);
-		ChangePreview p = sidebar(k).preview(AccountScope.ALL, helm.getKey(), helm.getGuessChoice(), Period.ALL, k.clock.get());
-		ChangePreview.Line row = p.getLines().stream().filter(l -> l.getLabel().equals("Unresolved")).findFirst().orElse(null);
+		ChangePreview p = sidebar(k).preview(AccountScope.ALL, helm.getKey(), helm.getGuessChoice(), null);
+		ChangePreview.Line row = p.getLines().stream().filter(l -> l.getLabel().equals("Also answers")).findFirst().orElse(null);
 		assertNotNull(p.getLines().toString(), row);
-		assertEquals("4", row.getBefore());
-		assertEquals("every piece's sale is paired", "0", row.getAfter());
-		// leaving it unresolved only hides this one
-		ChangePreview leave = sidebar(k).preview(AccountScope.ALL, helm.getKey(), AnswerId.LEAVE, Period.ALL, k.clock.get());
-		ChangePreview.Line l = leave.getLines().stream().filter(x -> x.getLabel().equals("Unresolved")).findFirst().orElse(null);
-		assertEquals("3", l.getAfter());
+		assertEquals("every piece's sale is paired", "3 other sales", row.getAfter());
+		// leaving it alone only hides this one
+		ChangePreview leave = sidebar(k).preview(AccountScope.ALL, helm.getKey(), AnswerId.LEAVE, null);
+		assertTrue(leave.getLines().stream().noneMatch(x -> x.getLabel().equals("Also answers")));
 	}
 }

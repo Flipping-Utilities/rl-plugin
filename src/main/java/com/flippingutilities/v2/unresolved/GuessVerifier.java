@@ -334,8 +334,7 @@ final class GuessVerifier
 	private static Suggestion applyCheck(Suggestion s, Checked c)
 	{
 		Choice g = s.guess();
-		Choice ng = c.previewDelta == null ? g : g.toBuilder().profitDelta(c.previewDelta)
-			.effect(Detectors.effectText(c.previewDelta, null)).build();
+		Choice ng = c.previewDelta == null ? g : g.toBuilder().profitDelta(c.previewDelta).build();
 		List<Choice> choices = new ArrayList<>(s.getChoices());
 		choices.set(choices.indexOf(g), ng);
 		Suggestion.SuggestionBuilder b = s.toBuilder().unchecked(false).clearChoices().choices(choices);
@@ -400,8 +399,7 @@ final class GuessVerifier
 	private static Suggestion removed(Suggestion s, long profitDelta, long unresolvedQtyDelta)
 	{
 		Choice g = s.guess();
-		String extra = "counted once instead of twice";
-		Choice ng = g.toBuilder().profitDelta(profitDelta).effect(Detectors.effectText(profitDelta, extra)).build();
+		Choice ng = g.toBuilder().profitDelta(profitDelta).build();
 		List<Choice> choices = new ArrayList<>(s.getChoices());
 		choices.set(choices.indexOf(g), ng);
 		Suggestion.SuggestionBuilder b = s.toBuilder().clearChoices().choices(choices);
@@ -431,7 +429,13 @@ final class GuessVerifier
 
 	Check check(Suggestion s, Supplier<String> ids)
 	{
-		Plan p = answers.plan(s, s.getGuessChoice(), null, Origin.BULK, false, ids);
+		return check(s, ids, opt.getClock().getAsLong());
+	}
+
+	/** @param now when the answer is given, if this check's plan is what gets written */
+	Check check(Suggestion s, Supplier<String> ids, long now)
+	{
+		Plan p = answers.plan(s, s.getGuessChoice(), null, Origin.BULK, false, ids, now);
 		if (p.getError() != null)
 		{
 			return new Check(p, null, p.getError().toLowerCase(Locale.ROOT));

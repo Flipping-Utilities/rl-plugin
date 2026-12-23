@@ -3,25 +3,33 @@ package com.flippingutilities.v2.unresolved;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.WriteoffMode;
 import com.flippingutilities.v2.ui.model.AccountScope;
+import com.flippingutilities.v2.unresolved.UnresolvedService.Applied;
 import com.flippingutilities.v2.unresolved.UnresolvedService.Options;
 import com.flippingutilities.v2.unresolved.UnresolvedService.Resolved;
-import java.time.Instant;
-import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * "Resolved this month": the answers given this calendar month, read back by key from the snapshot's answers. Undoing
- * one is an answer like the others ({@link AnswerService#undoResolved}).
+ * The answers given lately, read back by key from the snapshot's answers. Undoing one is an answer like the others
+ * ({@link AnswerService#undoResolved}).
  * <p>
  * Threads: the caller's (the sidebar worker). It reads the published snapshot only and keeps no state.
  */
 final class ResolvedHistory
 {
+	/** How long an answer can be taken back from the list. */
+	static final long RECENT = 30 * Det.DAY;
+
 	private final LedgerEngine engine;
 	private final Options opt;
 
@@ -31,35 +39,53 @@ final class ResolvedHistory
 		this.opt = opt;
 	}
 
-	/** Answers (and "leave unresolved") given this calendar month, newest first. */
-	public List<Resolved> resolvedThisMonth(AccountScope scope)
+	/** Answers (and "leave it as it is") given in the last {@link #RECENT}, newest first. */
+	public List<Resolved> recentAnswers(AccountScope scope)
 	{
-		long now = opt.getClock().getAsLong();
-		YearMonth month = YearMonth.from(Instant.ofEpochMilli(now).atZone(opt.getZone()));
+		long since = opt.getClock().getAsLong() - RECENT;
 		Map<String, List<DecisionRecord>> byKey = new LinkedHashMap<>();
+		Map<String, List<DecisionRecord>> rules = new HashMap<>();
 		for (DecisionRecord d : engine.snapshot().getAnswers())
 		{
-			if (d.getKey() == null || d.getType() == DecisionType.RULE || !scope.covers(d.getAccount()) && !anyCovered(scope, d))
+			if (d.getKey() == null || at(d) < since || !scope.covers(d.getAccount()) && !anyCovered(scope, d))
 			{
 				continue;
 			}
-			long at = d.getModifiedAt() != null ? d.getModifiedAt() : d.getMadeAt();
-			if (!YearMonth.from(Instant.ofEpochMilli(at).atZone(opt.getZone())).equals(month))
-			{
-				continue;
-			}
-			byKey.computeIfAbsent(d.getKey(), k -> new ArrayList<>()).add(d);
+			(d.getType() == DecisionType.RULE ? rules : byKey).computeIfAbsent(d.getKey(), k -> new ArrayList<>()).add(d);
 		}
 		List<Resolved> out = new ArrayList<>();
 		for (Map.Entry<String, List<DecisionRecord>> e : byKey.entrySet())
 		{
 			DecisionRecord d = e.getValue().get(0);
 			int item = Det.itemOfKey(e.getKey());
-			long at = d.getModifiedAt() != null ? d.getModifiedAt() : d.getMadeAt();
-			out.add(new Resolved(e.getKey(), d.getAccount(), item, opt.getItemNames().apply(item), describe(d), at, e.getValue()));
+			List<DecisionRecord> all = new ArrayList<>(e.getValue());
+			all.addAll(rules.getOrDefault(e.getKey(), Collections.emptyList()));
+			out.add(new Resolved(e.getKey(), d.getAccount(), item, opt.getItemNames().apply(item), describe(d), at(d),
+				d.getOrigin() == Origin.BULK, all));
 		}
 		out.sort(Comparator.comparingLong(Resolved::getAt).reversed().thenComparing(Resolved::getKey));
 		return out;
+	}
+
+	private static long at(DecisionRecord d)
+	{
+		return d.getModifiedAt() != null ? d.getModifiedAt() : d.getMadeAt();
+	}
+
+	/** What an answer just written did. */
+	String describe(Applied a)
+	{
+		for (Applied.Batch b : a.getBatches())
+		{
+			for (LedgerRecord r : b.getRecords())
+			{
+				if (r instanceof DecisionRecord && ((DecisionRecord) r).getType() != DecisionType.RULE)
+				{
+					return describe((DecisionRecord) r);
+				}
+			}
+		}
+		return "Answered";
 	}
 
 	private static boolean anyCovered(AccountScope scope, DecisionRecord d)
@@ -71,26 +97,26 @@ final class ResolvedHistory
 	{
 		if (d.getType() == DecisionType.DISMISS)
 		{
-			return "Left unresolved";
+			return "Left as it is";
 		}
 		switch (d.getOp())
 		{
 			case RECIPE:
-				return "Made from parts";
+				return d.getKey() != null && d.getKey().startsWith(Det.DECANT + ":") ? "Decanted" : "Made from parts";
 			case MOVE:
-				return d.getPool() == com.flippingutilities.v2.model.Pool.FLIP ? "Used Kept stock" : "Moved to " + d.getPool().label();
+				return d.getPool() == Pool.FLIP ? "Used ones you kept" : "Moved to " + d.getPool().label();
 			case TRANSFER:
 				return "Bought on " + opt.getAccountNames().apply(d.getAccount());
 			case SWAP_REVERSE:
-				return "Reverse flip";
+				return "Sold first, bought back";
 			case WRITEOFF:
-				return "consumed".equals(d.getReason()) ? "Used up" : Det.OUTSIDE.equals(d.getReason()) ? "Sold or used elsewhere" : "Marked as gone";
+				return d.getWriteoffMode() == WriteoffMode.LOSS ? "Used up or lost" : "Gone, not counted";
 			case DELETE_TRADE:
 				return "Removed a double count";
 			case REMATCH:
 				return "Recalculated";
 			case NONE:
-				return d.getRefs().isEmpty() ? "Left unresolved" : "Entered what it cost";
+				return d.getRefs().isEmpty() ? "Left as it is" : "Cost entered";
 			default:
 				return "Answered";
 		}

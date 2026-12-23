@@ -130,8 +130,7 @@ final class SidebarV2
 			base -> new PapiMarketSource(plugin.getHttpClient(), plugin.gson, base, Clock.systemUTC(), liveQuotes));
 
 		LedgerSidebarSource ledger = new LedgerSidebarSource(this::runtime, new LedgerHost(), live, directory, names);
-		unresolved = new UnresolvedWiring(UnresolvedWiring.Deps.of(plugin, configManager), names::apply, directory::displayName,
-			ledger::sessionStartMs, s -> s.isAll() ? null : state.getHiddenBefore().get(s.getAccountId()));
+		unresolved = new UnresolvedWiring(UnresolvedWiring.Deps.of(plugin, configManager), names::apply, directory::displayName);
 		SidebarSources sources = SidebarSources.builder()
 			.live(ledger).ledger(unresolved.ledger(ledger)).actions(unresolved.actions(ledger)).migration(ledger)
 			.unresolved(unresolved.source())

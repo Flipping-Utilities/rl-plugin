@@ -607,9 +607,18 @@ final class ComponentBuilder
 	static void sumEffect(State before, State after, List<LedgerRecord> out, List<TransactionRecord> added,
 		List<TransactionRecord> removed, Map<String, Preview.LotDelta> lots, long[] sums)
 	{
+		// a transaction one record of the batch wrote and a later one replaced isn't there afterwards
+		Set<String> voided = new HashSet<>();
 		for (LedgerRecord o : out)
 		{
-			if (o instanceof TransactionRecord)
+			if (o instanceof VoidRecord)
+			{
+				voided.add(((VoidRecord) o).getTransactionId());
+			}
+		}
+		for (LedgerRecord o : out)
+		{
+			if (o instanceof TransactionRecord && !voided.contains(((TransactionRecord) o).getId()))
 			{
 				added.add((TransactionRecord) o);
 			}

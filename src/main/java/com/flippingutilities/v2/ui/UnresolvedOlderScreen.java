@@ -3,14 +3,14 @@ package com.flippingutilities.v2.ui;
 import com.flippingutilities.v2.ui.components.BackHeader;
 import com.flippingutilities.v2.ui.components.Disclosure;
 import com.flippingutilities.v2.ui.components.KeyedList;
-import com.flippingutilities.v2.ui.components.MenuButton;
+import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
-import com.flippingutilities.v2.ui.model.OlderGroup;
+import com.flippingutilities.v2.ui.model.UnresolvedGroup;
 import com.flippingutilities.v2.ui.model.OlderSnapshot;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.UnresolvedKind;
@@ -55,7 +55,6 @@ public class UnresolvedOlderScreen extends Screen
 		body.add(progress);
 		body.add(groups);
 		body.add(empty);
-		body.add(WrapText.small("A bulk answer applies to the whole group and can be undone in one go. Open a sale from the list to answer it alone.", Theme.DIM));
 		lines = new KeyedList<>(groups, Line::getKey, l -> l.getGroup() == null ? new KindHeading() : new GroupCard(), this::bindLine);
 	}
 
@@ -87,19 +86,19 @@ public class UnresolvedOlderScreen extends Screen
 			+ (s.getChecking() == 1 ? " guess" : " guesses") + " against your ledger; sure ones are added as they pass." : null;
 		progress.setVisible(status != null);
 		progress.rich(status == null ? "" : status);
-		Map<UnresolvedKind, List<OlderGroup>> byKind = new EnumMap<>(UnresolvedKind.class);
-		for (OlderGroup g : s.getGroups())
+		Map<UnresolvedKind, List<UnresolvedGroup>> byKind = new EnumMap<>(UnresolvedKind.class);
+		for (UnresolvedGroup g : s.getGroups())
 		{
 			byKind.computeIfAbsent(g.getKind(), k -> new ArrayList<>()).add(g);
 		}
 		boolean canAct = ctl.sources().getActions().supports(SidebarActions.Kind.RESOLVE);
 		List<Line> next = new ArrayList<>();
-		for (Map.Entry<UnresolvedKind, List<OlderGroup>> e : byKind.entrySet())
+		for (Map.Entry<UnresolvedKind, List<UnresolvedGroup>> e : byKind.entrySet())
 		{
-			int n = e.getValue().stream().mapToInt(OlderGroup::getCount).sum();
-			long gp = e.getValue().stream().mapToLong(OlderGroup::getAtCost).sum();
+			int n = e.getValue().stream().mapToInt(UnresolvedGroup::getCount).sum();
+			long gp = e.getValue().stream().mapToLong(UnresolvedGroup::getAtCost).sum();
 			next.add(new Line("k:" + e.getKey().name(), e.getKey(), n, gp, null, false));
-			for (OlderGroup g : e.getValue())
+			for (UnresolvedGroup g : e.getValue())
 			{
 				next.add(new Line("g:" + g.getKey(), null, 0, 0, g, canAct));
 			}
@@ -118,7 +117,7 @@ public class UnresolvedOlderScreen extends Screen
 		UnresolvedKind kind;
 		int count;
 		long atCost;
-		OlderGroup group;
+		UnresolvedGroup group;
 		boolean canAct;
 	}
 
@@ -164,8 +163,8 @@ public class UnresolvedOlderScreen extends Screen
 		private final WrapText note = WrapText.small("", Theme.LIGHT);
 		/** The explanation is one click away, so the cards stay scannable. */
 		private final Disclosure why = new Disclosure("Why?", note);
-		private final MenuButton answer = new MenuButton("Answer all…");
-		private OlderGroup shown;
+		private final FlatButton answer = FlatButton.outline("Answer all…", null);
+		private UnresolvedGroup shown;
 
 		GroupCard()
 		{
@@ -178,7 +177,7 @@ public class UnresolvedOlderScreen extends Screen
 			add(answer);
 		}
 
-		void bind(OlderGroup g, boolean canAct)
+		void bind(UnresolvedGroup g, boolean canAct)
 		{
 			if (g.equals(shown) && answer.isVisible() == (canAct && !g.getAnswers().isEmpty()))
 			{
@@ -205,12 +204,7 @@ public class UnresolvedOlderScreen extends Screen
 			note.rich(g.getNote() == null ? "" : g.getNote());
 			answer.setVisible(canAct && !g.getAnswers().isEmpty());
 			answer.setText("Answer all " + UiFormat.exact(g.getCount()) + "…");
-			answer.clearOptions();
-			for (OlderGroup.Answer a : g.getAnswers())
-			{
-				answer.option(a.getLabel() + UiFormat.DOT + a.getEffect(),
-					() -> ctl.act(() -> ctl.sources().getActions().answerOlder(ctl.scope(), g.getKey(), a.getId())));
-			}
+			answer.onClick(() -> nav.openUnresolvedGroup(g.getKey()));
 			revalidate();
 		}
 	}
