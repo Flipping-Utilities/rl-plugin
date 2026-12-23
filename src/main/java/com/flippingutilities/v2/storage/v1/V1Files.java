@@ -37,9 +37,6 @@ public final class V1Files
 	private static final int TAIL = 256 * 1024;
 	private static final Pattern ACCOUNT_ID = Pattern.compile("\"accountId\"\\s*:\\s*\"(\\d{1,20})\"");
 
-	/** {@code account.json} key: the name the account had at its last login on this profile, whatever its 1.x file is called. */
-	private static final String LAST_NAME = "lastName";
-
 	private V1Files()
 	{
 	}
@@ -109,55 +106,42 @@ public final class V1Files
 		return null;
 	}
 
-	/**
-	 * Whether the file at the game root under this name is another account's: that one is linked to it, has the name now, or the
-	 * file says so. A name that changed hands: 1.x names its files after the account's name of the moment.
-	 */
+	/** Whether the file at the game root under this name is another account's: that one is linked to it, or the file says so. */
 	public static boolean isAnothers(ProfileStore profile, String hash, String file) throws IOException
 	{
 		if (linkedToAnother(profile, hash, file) != null)
 		{
 			return true;
 		}
-		for (String other : profile.accounts())
-		{
-			if (!other.equals(hash) && file.equalsIgnoreCase(nameOf(profile.account(other)) + ".json"))
-			{
-				return true;
-			}
-		}
 		Filepath f = profile.gameRoot().joinSegment(file);
 		String id = f.exists() ? accountIdOf(f) : null;
 		return id != null && !id.equals(hash);
 	}
 
-	private static String nameOf(AccountStore a)
+	private static final String EARLIER = " (earlier";
+
+	/**
+	 * A file name for an account whose name is another one's now, until its next login tells its new name. No player has such a
+	 * name, so nothing 1.x writes gets in its way.
+	 */
+	public static String earlierName(ProfileStore profile, String hash, String file) throws IOException
 	{
-		JsonObject state = a.state().json();
-		if (state.has(LAST_NAME))
+		String name = withoutEarlier(file.substring(0, file.length() - ".json".length()));
+		for (int i = 1; ; i++)
 		{
-			return state.get(LAST_NAME).getAsString();
+			String f = name + EARLIER + (i == 1 ? "" : " " + i) + ").json";
+			if (!profile.gameRoot().joinSegment(f).exists() && linkedToAnother(profile, hash, f) == null)
+			{
+				return f;
+			}
 		}
-		com.flippingutilities.v2.model.AccountRecord r = a.state().account();
-		return r == null ? null : r.currentName();
 	}
 
-	/** The account logged in under this name: it is nobody else's any more. Writer. */
-	public static void loggedInAs(ProfileStore profile, String hash, String name) throws IOException
+	/** The name an account had, without what {@link #earlierName} added. */
+	public static String withoutEarlier(String name)
 	{
-		for (String h : profile.accounts())
-		{
-			AccountStore a = profile.account(h);
-			JsonObject state = a.state().json();
-			boolean has = state.has(LAST_NAME) && name.equalsIgnoreCase(state.get(LAST_NAME).getAsString());
-			if (h.equals(hash) == has || !a.holdsLease() || a.isReadOnly())
-			{
-				continue;
-			}
-			// (an empty one: that account's name isn't known now, and its record has the old one)
-			state.addProperty(LAST_NAME, h.equals(hash) ? name : "");
-			a.saveState();
-		}
+		int i = name == null ? -1 : name.indexOf(EARLIER);
+		return i < 0 ? name : name.substring(0, i);
 	}
 
 	/** Same rule as 1.x's {@code TradePersister.loadAllAccounts}. */

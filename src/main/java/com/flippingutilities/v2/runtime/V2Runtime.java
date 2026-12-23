@@ -2874,11 +2874,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			try
 			{
-				V1Files.loggedInAs(profile, hash, displayName);
+				settleName(hash, displayName);
 			}
 			catch (IOException | RuntimeException e)
 			{
-				log.debug("account {}: couldn't note its name", hash, e);
+				log.warn("account {}: couldn't settle whose its name is", hash, e);
 			}
 		}
 		String file = displayName == null ? null : waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
@@ -2938,6 +2938,39 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		openNew(hash, displayName);
+	}
+
+	/**
+	 * A login says whose a name is: the name and the 1.x file under it are this account's. Another account that had the name
+	 * before, and whose file is kept compressed (under its id), gives it up until its own next login. One whose file isn't
+	 * compressed keeps it: that file is its own. Writer, ledger thread.
+	 */
+	private void settleName(String hash, String name) throws IOException
+	{
+		String file = name + ".json";
+		for (AccountRuntime o : accounts.values())
+		{
+			if (!o.hash.equals(hash) && file.equalsIgnoreCase(o.v1.fileName()) && o.v1.archived() && !converting.contains(o.hash)
+				&& o.store.holdsLease() && !o.store.isReadOnly())
+			{
+				relink(o, V1Files.earlierName(profile, o.hash, o.v1.fileName()));
+				log.info("account {}: {} is account {}'s now; its own copy is kept as {}", o.hash, file, hash, o.v1.fileName());
+			}
+		}
+	}
+
+	/** The account's 1.x file has another name now. */
+	private void relink(AccountRuntime a, String newFile) throws IOException
+	{
+		String was = a.v1.fileName();
+		a.v1.relink(newFile);
+		a.relinkName();
+		MigrationStatus s = statuses.remove(was);
+		if (s != null)
+		{
+			statuses.put(newFile, s.withIds(a.hash, a.v1Name));
+		}
+		changed();
 	}
 
 	/**
@@ -3555,17 +3588,22 @@ public final class V2Runtime implements AutoCloseable
 			String newFile = newName + ".json";
 			Filepath from = profile.gameRoot().joinSegment(oldFile);
 			Filepath to = profile.gameRoot().joinSegment(newFile);
+			boolean archived = a.v1.archived();
+			if (archived || V1Files.linkedToAnother(profile, hash, newFile) != null)
+			{
+				acquirePrimary();
+				settleName(hash, newName);
+			}
 			if (V1Files.linkedToAnother(profile, hash, newFile) != null)
 			{
-				// that account's file may be kept compressed, or it hasn't logged in since it gave the name up
 				log.info("not moving {} to {}: that is another account's file; keeping the old name", oldFile, newFile);
 				return false;
 			}
 			boolean sameFile = from.exists()
 				&& V1Files.sameFile(profile.gameRoot(), oldFile, newFile);
-			// kept compressed (under the account's hash): only the link has the name
-			boolean nothingToMove = a.v1.archived() && (!from.exists() || V1Files.isAnothers(profile, hash, oldFile));
-			if (!sameFile && ((!from.exists() && !nothingToMove) || to.exists()))
+			// kept compressed (under the account's hash): only the link has the name, and a file under the new one is its own
+			boolean nothingToMove = archived && (!from.exists() || to.exists() || V1Files.isAnothers(profile, hash, oldFile));
+			if (!sameFile && !nothingToMove && (!from.exists() || to.exists()))
 			{
 				log.info("not moving {} to {}: keeping the old name", oldFile, newFile);
 				return false;
@@ -3576,14 +3614,7 @@ public final class V2Runtime implements AutoCloseable
 				from.moveTo(to);
 			}
 			// a capitalisation-only change on Windows/macOS: one file under both names, nothing moves
-			a.v1.relink(newFile);
-			a.v1Name = newName;
-			MigrationStatus s = statuses.remove(oldFile);
-			if (s != null)
-			{
-				statuses.put(newFile, s.withIds(hash, newName));
-			}
-			changed();
+			relink(a, newFile);
 			return true;
 		});
 	}
@@ -4415,7 +4446,7 @@ public final class V2Runtime implements AutoCloseable
 		Rebuild r = new Rebuild();
 		r.hash = hash;
 		r.file = a.v1.fileName();
-		r.name = a.displayName();
+		r.name = V1Files.withoutEarlier(a.displayName());
 		if (!V1Archive.has(profile.gameRoot(), hash, r.file))
 		{
 			throw new IllegalStateException(r.file + " is gone: there is nothing to rebuild from");
@@ -4429,6 +4460,17 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject state = a.store.state().json();
 		r.sync = state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
 			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
+		// a history the site has too comes back from there (and holds trades that never were in this file)
+		if (!m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
+		{
+			catchUp(a);
+			int missing = a.v1.missingFrom(V1Archive.fullSource(profile.gameRoot(), hash, r.file), r.cutover);
+			if (missing > 0)
+			{
+				throw new IllegalStateException(r.file + " lacks " + missing + " trades 2.0 has from it, and there is no readable copy"
+					+ " with them; nothing changed. \"Write my 2.0 trades into it\" (Settings, Data) puts them back");
+			}
+		}
 		r.wasPlaying = a.player != null;
 		r.dir = profile.accountsDir().joinSegment(hash);
 		r.aside = profile.accountsDir().joinSegment(hash + REBUILD_ASIDE + options.now());
@@ -4680,6 +4722,10 @@ public final class V2Runtime implements AutoCloseable
 		a.store.saveState();
 		converting.remove(r.hash);
 		failures.remove(r.file);
+		if (loggedIn != null && loggedInName != null)
+		{
+			settleName(loggedIn, loggedInName); // its name can have changed hands meanwhile
+		}
 		engine.flush().join();
 		publishUpgraded(a);
 		notice(a);
@@ -4821,6 +4867,12 @@ public final class V2Runtime implements AutoCloseable
 		{
 			move.run();
 			return true;
+		}
+
+		@Override
+		public V1Archive.Importer importer(String hash)
+		{
+			return f -> accounts.get(hash).v1.importAside(f);
 		}
 
 		@Override
