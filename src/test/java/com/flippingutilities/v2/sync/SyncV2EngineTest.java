@@ -123,6 +123,43 @@ public class SyncV2EngineTest
 		int unsent;
 		/** Follow mode: off when sync was off at the start. */
 		boolean following = true;
+		/** Accounts whose folder is new, and those pulled again since ({@code true}: by the profile's own pull). */
+		final Set<String> fresh = new TreeSet<>();
+		final Map<String, Boolean> pulling = new HashMap<>();
+
+		@Override
+		public Set<String> newFolders(Set<String> stillHeld)
+		{
+			Set<String> out = new TreeSet<>(fresh);
+			pulling.forEach((a, byCursor) ->
+			{
+				if (!byCursor && !stillHeld.contains(a))
+				{
+					out.add(a);
+				}
+			});
+			return out;
+		}
+
+		@Override
+		public void pullsAgain(Set<String> accounts, boolean byCursor)
+		{
+			fresh.removeAll(accounts);
+			accounts.forEach(a -> pulling.put(a, byCursor));
+		}
+
+		@Override
+		public void pulledAgain(Set<String> accounts)
+		{
+			pulling.keySet().removeAll(accounts);
+			calls.add("whole " + accounts);
+		}
+
+		@Override
+		public boolean pulledAll()
+		{
+			return pulling.values().removeIf(byCursor -> byCursor);
+		}
 
 		@Override
 		public boolean follows()
@@ -146,7 +183,10 @@ public class SyncV2EngineTest
 		@Override
 		public Set<String> unreconciled()
 		{
-			return new TreeSet<>(unreconciled);
+			Set<String> out = new TreeSet<>(unreconciled);
+			out.addAll(fresh);
+			out.addAll(pulling.keySet());
+			return out;
 		}
 
 		@Override
@@ -1188,6 +1228,169 @@ public class SyncV2EngineTest
 		assertEquals(java.util.Arrays.asList("r2", "r3", "r4", "r5"), ledger.applied);
 		assertEquals(6, host.cursor);
 		assertEquals(null, host.unreadable);
+	}
+
+	// ------------------------------------------------------------------ a new folder
+
+	/** A PC in step with the site, whose account 1 has a new folder; the site has {@code n} lines of it. */
+	private SyncV2Engine withANewFolder(Host host, Stub stub, Ledger ledger, int n)
+	{
+		host.accounts.add("1");
+		ledger.canApply.add("1");
+		for (int i = 0; i < n; i++)
+		{
+			stub.remote.add(trade("r" + i, "1"));
+		}
+		stub.serverCursor = n;
+		host.cursor = n;
+		ledger.fresh.add("1");
+		return new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+	}
+
+	@Test
+	public void anAccountWithANewFolderIsPulledFromTheStartBeforeItWrites()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = withANewFolder(host, stub, ledger, 5);
+		stub.onPull = () -> assertFalse("not before it has everything", ledger.calls.contains("writer 1 true"));
+		java.util.concurrent.CompletableFuture<Void> pull = engine.nextPull();
+		engine.tick();
+		stub.onPull = () -> { };
+		assertEquals(5, ledger.applied.size());
+		assertTrue(pull.isDone());
+		assertTrue("then it writes", ledger.calls.indexOf("writer 1 true") > ledger.calls.indexOf("whole [1]"));
+		assertTrue(host.held.isEmpty());
+		int pulls = stub.pulls;
+		engine.requestSync();
+		engine.tick();
+		assertEquals("once", pulls + 1, stub.pulls);
+		assertEquals(5, ledger.applied.size());
+
+		// another folder, while it writes
+		ledger.fresh.add("1");
+		engine.requestSync();
+		engine.tick();
+		assertEquals(10, ledger.applied.size());
+		assertTrue("it stops writing meanwhile", ledger.calls.lastIndexOf("writer 1 false") > ledger.calls.indexOf("writer 1 true"));
+		assertTrue(engine.isWriter("1"));
+	}
+
+	/** An install's first pull has everything already. */
+	@Test
+	public void theFirstPullIsNotDoneTwice()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = withANewFolder(host, stub, ledger, 5);
+		host.cursor = 0;
+		engine.tick();
+		assertEquals(5, ledger.applied.size());
+		assertEquals(3, stub.pulls);
+		assertTrue(engine.isWriter("1"));
+	}
+
+	/** What the file of the pull positions lost (a crash, a disk) is noticed: the account says it isn't done. */
+	@Test
+	public void aLostPositionStartsOver()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = withANewFolder(host, stub, ledger, 5);
+		ledger.fresh.clear();
+		ledger.pulling.put("1", false);
+		engine.tick();
+		assertEquals(5, ledger.applied.size());
+		assertTrue(ledger.pulling.isEmpty());
+	}
+
+	/** A long history over a bad line: each try goes on where the last one stopped, waits longer, and asks for the next itself. */
+	@Test
+	public void aFailingPullGoesOnWhereItStopped()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		int n = 60; // 30 pages
+		SyncV2Engine engine = withANewFolder(host, stub, ledger, n);
+		int[] left = {0};
+		boolean[] down = {false};
+		stub.onPull = () ->
+		{
+			if (left[0]-- == 0)
+			{
+				down[0] = true;
+				throw new java.io.UncheckedIOException(new IOException("reset (test)"));
+			}
+		};
+		java.util.concurrent.CompletableFuture<Void> pull = null;
+		int tries = 0;
+		while (ledger.pulling.containsKey("1") || ledger.fresh.contains("1"))
+		{
+			assertTrue("ends: " + host.held, ++tries < 20);
+			left[0] = 5; // the pull at the cursor, then four pages
+			long before = host.held.getOrDefault("1", 0L);
+			pull = engine.nextPull();
+			SyncV2Status s = engine.tick();
+			if (pull != null)
+			{
+				assertTrue("a failure isn't waited for", pull.isDone());
+			}
+			if (down[0])
+			{
+				down[0] = false;
+				assertEquals("what was applied stays", before + 8, (long) host.held.get("1"));
+				int calls = stub.calls;
+				engine.tick();
+				assertEquals("no call before the backoff is over", calls, stub.calls);
+				assertEquals("and whoever asks then doesn't wait", null, engine.nextPull());
+				clock.addAndGet(s.getNextAttemptAt() - clock.get());
+			}
+		}
+		assertEquals("no line twice", n, ledger.applied.size());
+		assertTrue(engine.isWriter("1"));
+	}
+
+	/** Who waits for the site's lines waits for all of them, over as many rounds as it takes. */
+	@Test
+	public void theWaitIsForTheWholeHistory()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		int n = 250; // 125 pages, more than one round pulls
+		SyncV2Engine engine = withANewFolder(host, stub, ledger, n);
+		java.util.concurrent.CompletableFuture<Void> pull = engine.nextPull();
+		engine.tick();
+		assertFalse("not all of it yet", pull.isDone());
+		assertEquals(0, engine.pulledAllAt());
+		engine.tick(); // comes back at once
+		assertTrue(pull.isDone());
+		assertEquals(n, ledger.applied.size());
+	}
+
+	/** The idle interval doesn't hold up an account that misses lines. */
+	@Test
+	public void afterAFailureItDoesntWaitForAnIdleRound()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = withANewFolder(host, stub, ledger, 5);
+		ledger.fresh.clear();
+		engine.tick(); // in step: the next idle round is an interval away
+		ledger.fresh.add("1");
+		stub.failure = new IOException("down");
+		engine.requestSync();
+		SyncV2Status s = engine.tick();
+		stub.failure = null;
+		clock.set(s.getNextAttemptAt());
+		assertTrue(s.getNextAttemptAt() < clock.get() + SyncV2Engine.SYNC_INTERVAL_MS);
+		engine.tick();
+		assertEquals(5, ledger.applied.size());
 	}
 
 	// ------------------------------------------------------------------ threads and bounds

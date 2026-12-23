@@ -133,6 +133,12 @@ final class RemoteSettler
 		}
 	}
 
+	/** Whether lines of the account are journaled that its books don't know yet. Ledger thread. */
+	boolean isWaiting(String account)
+	{
+		return sync.remoteWide.contains(account) || sync.remoteTail.containsKey(account);
+	}
+
 	/** Takes the pulled lines waiting to be settled into a new job, or null when there are none. Ledger thread. */
 	SettleJob startSettle()
 	{

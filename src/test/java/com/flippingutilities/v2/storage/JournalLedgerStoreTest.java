@@ -101,6 +101,37 @@ public class JournalLedgerStoreTest
 		}
 	}
 
+	/** Another PC's lines go to the months they were recorded in: a state saved before them doesn't know them, wherever they are. */
+	@Test
+	public void derivedStateIsRefusedWhenOlderMonthsGotLines() throws Exception
+	{
+		Filepath root = tempRoot("jls-older");
+		long month = 40L * 24 * 3600 * 1000;
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			s.append(ACC, Collections.singletonList(StoredRecord.of(T0 - month, null, trade("old", 2, true, 1, 10, T0 - month))));
+			long pos = s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null, trade("a", 4151, true, 1, 10, T0))))
+				.get(0).getPosition();
+			s.saveDerived(ACC, full(pos));
+			s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null, trade("b", 4151, true, 1, 10, T0))));
+			assertTrue("the engine reads on from the position", s.loadDerived(ACC).isPresent());
+			long late = s.append(ACC, Collections.singletonList(StoredRecord.of(T0 - month, null,
+				trade("late", 2, true, 1, 10, T0 - month)))).get(0).getPosition();
+			assertTrue(late < pos);
+			assertEquals(Optional.empty(), s.loadDerived(ACC));
+			s.saveDerived(ACC, full(pos));
+			assertTrue(s.loadDerived(ACC).isPresent());
+			s.markDead(ACC, Collections.singleton(late));
+			assertEquals("a line of it is gone", Optional.empty(), s.loadDerived(ACC));
+			s.saveDerived(ACC, full(pos));
+		}
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			assertTrue(new JournalLedgerStore(p).loadDerived(ACC).isPresent());
+		}
+	}
+
 	/** An engine flush doesn't rewrite (and fsync) the index, which changes only on a seal; both its files are compressed. */
 	@Test
 	public void derivedStateHasItsOwnCompressedFiles() throws Exception
