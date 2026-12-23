@@ -15,7 +15,7 @@ public final class Shares
 
 	/**
 	 * The part of a batch total T of Q units that belongs to units [a, b): floor(T*b/Q) - floor(T*a/Q). The parts of
-	 * consecutive ranges always add up to T.
+	 * consecutive ranges always add up to T. Closed months store the difference to it: it must never change.
 	 */
 	public static long share(long total, long a, long b, long q)
 	{

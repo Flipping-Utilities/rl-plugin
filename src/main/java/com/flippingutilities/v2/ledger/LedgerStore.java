@@ -84,6 +84,15 @@ public interface LedgerStore
 		});
 	}
 
+	/**
+	 * How many lines concern the item, as far as the store knows without reading (0 when it doesn't): to decide what fits in
+	 * memory together.
+	 */
+	default long countLines(String account, int itemId) throws IOException
+	{
+		return 0;
+	}
+
 	/** Every line of the arrival months {@code [from, to]} (inclusive), in position order. */
 	void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException;
 
@@ -115,7 +124,7 @@ public interface LedgerStore
 	/** The whole journal (full replay, migration, rematch of the whole account), in position order. */
 	void loadAll(String account, RecordSink sink) throws IOException;
 
-	/** Derived state last saved for the account ({@code lots.json} + {@code index.json}), empty if none/corrupt. */
+	/** Derived state last saved for the account ({@code lots.json.gz} + {@code totals.json.gz}), empty if none/corrupt. */
 	Optional<DerivedState> loadDerived(String account) throws IOException;
 
 	/** Replaces the account's derived state (atomic: write temp + rename). */

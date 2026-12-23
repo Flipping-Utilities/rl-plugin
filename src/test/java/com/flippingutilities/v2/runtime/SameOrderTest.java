@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
 import com.flippingutilities.v2.ledger.Settling;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
@@ -15,6 +16,7 @@ import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -38,6 +40,8 @@ public class SameOrderTest extends RecordingFixture
 		WITH_ANOTHER_OFFER_OPEN,
 		/** Before the GE is read, 3 s after the login. */
 		AT_ONCE,
+		/** And filled before that. */
+		AND_FILLED_AT_ONCE,
 		/** The game loads an area (or hops) when the GE is due to be read. */
 		AFTER_A_LOADING_SCREEN
 	}
@@ -57,7 +61,13 @@ public class SameOrderTest extends RecordingFixture
 		logout();
 		now.addAndGet(3_600_000);
 		game.slots[0] = null; // cancelled (or filled) and collected on mobile
-		if (placed == Placed.AT_ONCE || placed == Placed.AFTER_A_LOADING_SCREEN)
+		if (placed == Placed.AND_FILLED_AT_ONCE)
+		{
+			game.login(name, true);
+			c.rt.read(() -> null).join();
+			game.pump();
+		}
+		else if (placed == Placed.AT_ONCE || placed == Placed.AFTER_A_LOADING_SCREEN)
 		{
 			game.login(name, true);
 			c.rt.read(() -> null).join();
@@ -78,7 +88,7 @@ public class SameOrderTest extends RecordingFixture
 			login();
 		}
 		game.place(0, ITEM, true, 10, 50);
-		game.ticks(2);
+		game.ticks(placed == Placed.AND_FILLED_AT_ONCE ? 0 : 2);
 		game.fill(0, 10);
 		rest();
 		game.collect(0);
@@ -103,6 +113,76 @@ public class SameOrderTest extends RecordingFixture
 	public void placedAgainBeforeTheGeIsRead() throws Exception
 	{
 		anOfferEndsAwayAndIsPlacedAgain(Placed.AT_ONCE);
+	}
+
+	@Test
+	public void placedAgainAndFilledBeforeTheGeIsRead() throws Exception
+	{
+		anOfferEndsAwayAndIsPlacedAgain(Placed.AND_FILLED_AT_ONCE);
+	}
+
+	/**
+	 * The same at every moment around the GE read (3 s after the login): the read can fall before the order starts, between its
+	 * start and its fills, between its last fill and "sold", or after. The first order ended on mobile.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void placedAgainAndFilledAtAnyMomentAroundTheGeRead() throws Exception
+	{
+		placedAgainAround(7, 0, 3, 2);
+	}
+
+	@Test
+	public void placedAgainAndFilledWhileTheGeIsRead() throws Exception
+	{
+		placedAgainAround(3, 1, 1, 1);
+	}
+
+	private void placedAgainAround(int maxBefore, int minBetween, int maxBetween, int maxFills) throws Exception
+	{
+		begin(63);
+		int item = 4000;
+		for (int before = 1; before <= maxBefore; before++)
+		{
+			for (int between = minBetween; between <= maxBetween; between++)
+			{
+				for (int fills = 1; fills <= maxFills; fills++)
+				{
+					item++;
+					login();
+					if (game.slots[5] == null)
+					{
+						game.place(5, 555, true, 1_000_000, 50);
+						game.fill(5, 1);
+					}
+					game.place(0, item, true, 10, 50);
+					game.fill(0, 5);
+					rest();
+					logout();
+					now.addAndGet(3_600_000);
+					game.slots[0] = null;
+					game.login(name, true);
+					c.rt.read(() -> null).join();
+					game.pump();
+					game.ticks(before);
+					game.place(0, item, true, 10, 50);
+					for (int i = 0; i < fills; i++)
+					{
+						game.ticks(between);
+						game.fill(0, 10 / fills);
+						c.rt.read(() -> null).join();
+						game.pump();
+					}
+					rest();
+					game.collect(0);
+					logout();
+					now.addAndGet(3_600_000);
+					String when = before + " ticks after the login, " + between + " between, in " + fills;
+					assertUnits(when + ": 5 of the first, 10 of the second", 15, item);
+					assertEquals(when, 2, trades(c, item).size());
+				}
+			}
+		}
 	}
 
 	@Test
@@ -352,6 +432,95 @@ public class SameOrderTest extends RecordingFixture
 		game.fill(0, 5);
 		isFilledHere();
 		assertUnits("it finished while logged out", 20, ITEM);
+	}
+
+	/**
+	 * Seen placed here with nothing filled, so nothing is recorded of it. It is filled and cancelled on another PC, and the same
+	 * offer placed again there is over by the next login: nobody saw that one run.
+	 */
+	private void placedHereEndedThereAndPlacedAgain(boolean over) throws Exception
+	{
+		begin(57);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		rest();
+		logout();
+		long at = now.addAndGet(600_000);
+		c.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id("other-pc-1").account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(10).filledQty(8)
+				.spent(400).state(TradeState.CANCELLED).createdAt(at - 60_000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId("other-pc-1").seq(0).account(A).itemId(ITEM).buy(true).qty(8).spent(400).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		runsNow(over ? 0 : 7);
+		if (over)
+		{
+			game.fill(0, 10);
+			isFilledHere();
+			assertUnits("only what somebody saw", 8, ITEM);
+		}
+		else
+		{
+			isFilledHere(3);
+			assertUnits("8 of the first, 10 of the second", 18, ITEM);
+			assertTrue("its start isn't the first one's", trades(c, ITEM).get(1).getCreatedAt() > at);
+		}
+	}
+
+	@Test
+	public void placedHereEndedThereAndTheNextOneIsOverToo() throws Exception
+	{
+		placedHereEndedThereAndPlacedAgain(true);
+	}
+
+	@Test
+	public void placedHereEndedThereAndTheNextOneRuns() throws Exception
+	{
+		placedHereEndedThereAndPlacedAgain(false);
+	}
+
+	/** A 1.x file holds an order before its first fill (2.0 doesn't): it goes on here as that one trade. */
+	@Test
+	public void a1xOrderWithNothingFilledGoesOnHere() throws Exception
+	{
+		begin(58);
+		login();
+		logout();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = x.place(V1_ITEM, true, 10, 90, 0, now.get());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertEquals("imported", 1, trades(c, V1_ITEM).size());
+		now.addAndGet(600_000);
+		game.slots[o.slot] = new Order(V1_ITEM, true, 10, 90);
+		login();
+		game.fill(o.slot, 4);
+		rest();
+		logout();
+		login();
+		game.fill(o.slot, 6);
+		rest();
+		logout();
+		assertUnits("once", 10, V1_ITEM);
+		assertEquals(1, trades(c, V1_ITEM).size());
+	}
+
+	/** The same from another PC's lines (a 1.x file upgraded there). */
+	@Test
+	public void anOrderWithNothingFilledFromAnotherPcGoesOnHere() throws Exception
+	{
+		begin(59);
+		login();
+		logout();
+		long at = now.addAndGet(600_000);
+		c.rt.engine().append(A, Arrays.asList(TradeRecord.builder().id("other-pc-0").account(A).itemId(ITEM).buy(true).slot(0)
+			.totalQty(10).filledQty(0).spent(0).state(TradeState.ACTIVE).createdAt(at).updatedAt(at).source("plugin").build())).join();
+		runsNow(0);
+		isFilledHere(4, 6);
+		assertUnits("once", 10, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
 	}
 
 	/** It waits to be collected: shown again, not a second order. */

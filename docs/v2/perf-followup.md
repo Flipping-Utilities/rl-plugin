@@ -89,7 +89,7 @@ The median account (TakinaInoue size and below) is far under 5 MB (`MigrationMem
    never later than where they were.
 
 Everything else keeps its bytes, month and order. Seal and index invariants are W1's own: the builder writes the same
-gzip and index format, months before the previous one are sealed, and the old folder is moved aside, then deleted.
+closed month and index format, months before the previous one are sealed, and the old folder is moved aside, then deleted.
 
 Novitas, recalculated: 429,361 lines, 68,324 transactions moved, 41 months (40 sealed). Plain bytes go from 27,770,395
 to 199. The rewrite takes ~10 s, after a ~37 s first derivation.
@@ -109,7 +109,7 @@ Period totals for a partial month older than the hot window still read arrival m
 read now skips most of them:
 
 - Each month index records the earliest `closedAt`, the months the `closedAt` values fall in, its voids and its
-  unreadable lines (`settled` in `index.json`).
+  unreadable lines (in `index.json.gz`).
 - `loadSettling` skips sealed months that can't hold a transaction closed in the range.
 - In the months it does read, trades, fills and movements aren't decoded.
 
@@ -160,9 +160,6 @@ Tests are in `SidebarControllerTest`:
 ## Not fixed / open
 
 - **A recalculated Novitas stays over the memory budget** (48 MB; see §1).
-- **Item pages of very active items** take ~300–400 ms. Item 566 has 11.6k lines across 40 gzip months, read block by
-  block.
-- **Custom ranges on keep past** take seconds when they start in a partial month far back (§2).
 - **The upgrade takes longer by the throwaway derivation**: the first open then rebuilds again from the journal. Saving
   the throwaway engine's derived state under the new positions would remove the second derivation.
 - **`ConcurrencyTest.twoClientProcessesAppendWhileTheLeaseHolderSealsAndFollows` failed once** under load. A follower's
@@ -264,7 +261,7 @@ The first-parent merges since `b8078958` were probed one by one, twice, in oppos
 
 **Compact seeded lots** (`Stubs`, `Ledger.hydrate`):
 
-- A book seeded from `lots.json` with no sources of its own keeps its lots as flat arrays: per source a ref, account,
+- A book seeded from `lots.json.gz` with no sources of its own keeps its lots as flat arrays: per source a ref, account,
   quantity, total, times, and its open runs. Fill refs of UUID trade ids are stored as two longs and a seq (a ref
   string was ~90 B).
 - The first time anything touches the book (a fact, a recipe, a lookup by ref), it is turned into exactly the `Src` and
@@ -272,7 +269,7 @@ The first-parent merges since `b8078958` were probed one by one, twice, in oppos
   new fill's check, never hydrates.
 - The snapshot holds each untouched single-account book's lots as a lazy list (`Ledger.StubLots`): entries are made on
   read. `LedgerPosition.openLots` is no longer copied by its builder.
-- `lots.json` is written sorted (account, item, order time, ref, unit), so it is the same whether books were hydrated or
+- `lots.json.gz` is written sorted (account, item, order time, ref, unit), so it is the same whether books were hydrated or
   not.
 - `CompactStubsTest` seeds the same derived state both ways (25 random histories, half with UUID ids), applies every
   in-order line to both and compares journaled records, open lots, snapshot lists, exported lots and invariants.

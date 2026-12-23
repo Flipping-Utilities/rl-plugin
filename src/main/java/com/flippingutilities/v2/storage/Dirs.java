@@ -101,6 +101,8 @@ public final class Dirs
 	 *   the swap finished and only its deletion failed: removed.</li>
 	 *   <li>{@code <hash>.building-<t>}: an unfinished build, removed when no client is building that account.</li>
 	 * </ul>
+	 * and moves aside an account whose closed months are in the format of a 2.0 build before the release ({@link
+	 * #setAsideOldFormat}).
 	 * Each entry is handled on its own; a failure is logged and the entry left for the next start.
 	 *
 	 * @param only one account hash, or null for every account
@@ -113,6 +115,7 @@ public final class Dirs
 		{
 			return 0;
 		}
+		setAsideOldFormat(accountsDir, only);
 		java.util.List<Filepath> found = new java.util.ArrayList<>();
 		try (Stream<Filepath> files = Dirs.listing(accountsDir))
 		{
@@ -168,6 +171,57 @@ public final class Dirs
 			}
 		}
 		return handled;
+	}
+
+	/** An account's folder, or what a rebuild or repartition moved aside and a start may put back in its place. */
+	private static final Pattern ACCOUNT_FOLDER = Pattern.compile("([A-Za-z0-9_-]{1,64})(\\.(rebuild|repartitioned)-[0-9-]+)?");
+
+	/**
+	 * Account folders with closed months as {@code .jsonl.gz} (2.0 builds before the release) are moved to {@code
+	 * <name>.old-format-<t>}, whole and for good: no build reads them, and showing the account without those months would
+	 * look like lost history. The account then starts again from its 1.x file, like any upgrade.
+	 */
+	private static void setAsideOldFormat(Filepath accountsDir, String only)
+	{
+		try (Stream<Filepath> files = Dirs.listing(accountsDir))
+		{
+			Iterator<Filepath> it = files.iterator();
+			while (it.hasNext())
+			{
+				Filepath f = it.next();
+				Matcher m = ACCOUNT_FOLDER.matcher(f.getFileName());
+				if (f.equals(accountsDir) || !f.isDirectory() || !m.matches() || (only != null && !only.equals(m.group(1)))
+					|| !hasOldMonth(f))
+				{
+					continue;
+				}
+				String hash = m.group(1);
+				Filepath aside = accountsDir.joinSegment(f.getFileName() + ".old-format-" + System.currentTimeMillis());
+				try
+				{
+					move(f, aside);
+					log.warn("account {}: its history was written by a 2.0 test build in a format that is no longer read. It was moved to"
+						+ " {}, and the account is upgraded again from its 1.x file", hash, aside.getFileName());
+				}
+				catch (IOException e)
+				{
+					// stays read-only (MonthListing) until a start can move it
+					log.warn("account {}: couldn't move its history in the old format aside", hash, e);
+				}
+			}
+		}
+		catch (IOException e)
+		{
+			log.warn("couldn't list {} for histories in the old format", accountsDir, e);
+		}
+	}
+
+	private static boolean hasOldMonth(Filepath account) throws IOException
+	{
+		try (Stream<Filepath> files = Dirs.listing(account))
+		{
+			return files.anyMatch(f -> Months.isOldSealed(f.getFileName()));
+		}
 	}
 
 	private static boolean removeUnfinishedBuild(Filepath accountsDir, String hash, Filepath staging) throws IOException

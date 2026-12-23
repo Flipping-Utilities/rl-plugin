@@ -4,6 +4,7 @@ import com.flippingutilities.v2.live.GeEvent;
 import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.storage.fills.RecordedAs;
+import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -197,6 +198,7 @@ public final class GeRecorder
 		}
 		account = accountId;
 		loginTick = tick;
+		java.util.Arrays.fill(started, false);
 		long at = clock.getAsLong();
 		if (records.runtime() == null && records.kept() == null && records.starting())
 		{
@@ -365,6 +367,23 @@ public final class GeRecorder
 		}
 	}
 
+	/**
+	 * The slots as they are, but empty where an order started since the login: what was there when it came is gone, and the new
+	 * one is recorded by its events.
+	 */
+	private List<SlotSnapshot> atLogin(GrandExchangeOffer[] offers)
+	{
+		List<SlotSnapshot> out = new ArrayList<>(LiveTrades.slots(offers));
+		for (int i = 0; i < out.size(); i++)
+		{
+			if (started[out.get(i).getSlot()])
+			{
+				out.set(i, SlotSnapshot.empty(out.get(i).getSlot()));
+			}
+		}
+		return out;
+	}
+
 	/** The GE a few seconds after login. */
 	private void readGe(int gen, long at)
 	{
@@ -393,11 +412,11 @@ public final class GeRecorder
 		PendingRecorder kept = records.kept();
 		if (r != null)
 		{
-			r.onLoginSlots(account, LiveTrades.slots(offers), at);
+			r.onLoginSlots(account, atLogin(offers), at);
 		}
 		else if (kept != null)
 		{
-			kept.loginSlots(account, LiveTrades.slots(offers), at);
+			kept.loginSlots(account, atLogin(offers), at);
 		}
 	}
 
@@ -442,6 +461,9 @@ public final class GeRecorder
 
 	// ------------------------------------------------------------------ events
 
+	/** Slots an order was seen starting in since the login. */
+	private final boolean[] started = new boolean[8];
+
 	/** Every {@code GrandExchangeOfferChanged}. */
 	public void offerChanged(int slot, GrandExchangeOffer offer)
 	{
@@ -452,6 +474,7 @@ public final class GeRecorder
 		GeEvent e = GeEvent.of(slot, offer, game.tick());
 		boolean offline = offline(e, account != null, loginTick, game.state());
 		long at = clock.getAsLong();
+		started[slot] |= !offline && e.isStart();
 		if (tracker != null)
 		{
 			track(tracker, e, offline, at);
@@ -528,7 +551,7 @@ public final class GeRecorder
 			String id = res.getTrade().getId();
 			r.observe(of, res.seen()).thenAccept(as ->
 			{
-				if (as != null && !as.getId().equals(id))
+				if (as != null && !as.isAsSeen(id))
 				{
 					game.later(() -> renamed(of, id, as));
 				}

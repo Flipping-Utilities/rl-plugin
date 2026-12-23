@@ -145,7 +145,7 @@ the site and every PC lost them.
 
 Slices: `pending`, the hash refresh of a pull, `dropDerived` and a reconcile read the journal on the ledger thread in
 slices of 40 ms (`SLICE_NS`), resuming where the last one stopped, so a live trade waits at most one slice. Months are
-skipped by their gzip block index (`AccountStore.scanMonthFrom`). The first upload of a large history is linear:
+skipped by their size, and row groups by their offsets (`AccountStore.scanMonthFrom`). The first upload of a large history is linear:
 Novitas (429k lines) against the real handler on one machine: first upload 246 s → 90 s (182 requests); a fresh PC's
 full pull 98 s → 55 s (89 requests) with prices.osrs.cloud PR #64 (the pull query used no index: every page scanned
 and sorted all rows past the cursor). What is left of the pull is mostly the one derivation of the whole account at
