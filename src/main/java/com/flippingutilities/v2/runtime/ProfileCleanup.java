@@ -58,6 +58,9 @@ final class ProfileCleanup
 		/** The same for the account's v1 file, if nothing needs it as it is ({@link Account#isV1Unused}) still. */
 		boolean replaceV1(String hash, String v1File, Move move) throws Exception;
 
+		/** Imports a file 1.x saved for the account (inside a {@link Move}). */
+		V1Archive.Importer importer(String hash);
+
 		/** 1.x's backup of this account was removed now. */
 		void v1BackupRemoved(String hash) throws Exception;
 	}
@@ -165,7 +168,7 @@ final class ProfileCleanup
 	{
 		if (a.v1File != null && V1Archive.leftAside(profile.gameRoot(), a.hash))
 		{
-			owner.move(a.hash, () -> V1Archive.settle(profile.gameRoot(), a.hash, a.v1File, profile.options()));
+			owner.move(a.hash, () -> V1Archive.settle(profile.gameRoot(), a.hash, a.v1File, profile.options(), owner.importer(a.hash)));
 			return; // what 1.x saved is imported first
 		}
 		if (!a.v1Unused || a.v1File == null || a.v1Sha == null)
@@ -180,7 +183,7 @@ final class ProfileCleanup
 		hook("compressed " + a.v1File);
 		boolean[] replaced = {false};
 		owner.replaceV1(a.hash, a.v1File, () -> replaced[0] = V1Archive.replace(profile.gameRoot(), ready,
-			profile.options(), this::hook));
+			profile.options(), owner.importer(a.hash), this::hook));
 		if (replaced[0])
 		{
 			log.info("account {}: {} is kept compressed now ({} bytes before)", a.hash, a.v1File, ready.getSize());
