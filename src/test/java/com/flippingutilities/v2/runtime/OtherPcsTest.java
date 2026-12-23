@@ -205,6 +205,73 @@ public class OtherPcsTest extends RecordingFixture
 		assertEquals(2, trades(c, ITEM).size());
 	}
 
+	/**
+	 * The end of an order nobody saw, the same offer placed again right after a login, a client that closes during the wait, then 1.x:
+	 * what it saved is imported after what the closed client left, which says that a second order started (seeds 3216 and 527).
+	 */
+	@Test
+	public void whatWasLeftDuringTheWaitGoesBeforeA1xSave() throws Exception
+	{
+		for (boolean loginFirst : new boolean[]{true, false})
+		{
+			start(loginFirst ? 65 : 66);
+			// an earlier offer of the slot in 1.x: it records what a login shows only then
+			V1ClientSim before = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			before.login(name);
+			before.changed(0, new Order(2_000, true, 5, 20), now.addAndGet(600), false);
+			before.logout();
+			c.rt.checkV1Soon();
+			settle();
+			now.addAndGet(600_000);
+			login();
+			game.place(0, ITEM, true, 1000, 50);
+			game.fill(0, 210);
+			answer();
+			logout();
+			game.fill(0, 90);
+			game.slots[0] = null;
+			now.addAndGet(600_000);
+			game.login(name, true);
+			game.ticks(1);
+			game.place(0, ITEM, true, 1000, 50);
+			game.fill(0, 250);
+			c.rt.read(() -> null).join();
+			game.close();
+			close(c);
+			now.addAndGet(600_000);
+			c = clientWith(V2Runtime::expectOtherPcs);
+			sync(c);
+			plugIn(c);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			assertEquals(java.util.Collections.singletonList(0), x.shows(game.slots, now.addAndGet(600)));
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			if (loginFirst)
+			{
+				login();
+			}
+			answer();
+			c.rt.foldOthersNowForTest().join();
+			answer();
+			c.rt.checkV1Soon();
+			settle();
+			if (!loginFirst)
+			{
+				login();
+				answer();
+			}
+			logout();
+			assertUnits("both, " + (loginFirst ? "a login comes first" : "nobody logs in"), 460, ITEM);
+			assertEquals(2, trades(c, ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+			pulls.clear();
+		}
+	}
+
 	private static V2Runtime.OtherPcs neverAnswers()
 	{
 		return new V2Runtime.OtherPcs()

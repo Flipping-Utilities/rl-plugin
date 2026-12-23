@@ -236,6 +236,14 @@ public class RandomPlayTest extends RecordingFixture
 		pulled();
 		rest();
 		logout();
+		for (int i = 0; i < 3; i++)
+		{
+			// what a closed client left, and a 1.x save that waits for it, ask for the other PCs' lines first
+			writer().rt.checkV1Soon();
+			settle();
+			pulled();
+			rest();
+		}
 		count();
 		check();
 	}
