@@ -62,7 +62,7 @@ public final class Det
 	 * Version of what the phase-1 detectors produce. The persisted pass cache ({@link PassCache}) is only used under the
 	 * same version: bump it whenever a detector, a threshold above or a text of a backlog row changes.
 	 */
-	static final int VERSION = 3;
+	static final int VERSION = 4;
 
 	/**
 	 * A loss under this is never out of scale ({@link #lossOutOfScale}): a small group on an account that made little (or
@@ -70,8 +70,7 @@ public final class Det
 	 */
 	public static final long LOSS_FLOOR = 10_000_000L;
 	/** Long-held answers that book what the units cost as a loss. */
-	public static final java.util.Set<String> LOSS_ANSWERS = java.util.Collections.unmodifiableSet(
-		new java.util.HashSet<>(java.util.Arrays.asList(AnswerId.USED, AnswerId.GONE_LOSS)));
+	public static final java.util.Set<String> LOSS_ANSWERS = java.util.Collections.singleton(AnswerId.USED);
 
 	/**
 	 * Whether booking {@code loss} as a loss is absurd for accounts whose all-time profit is {@code allTime}: more than
@@ -83,12 +82,11 @@ public final class Det
 		return loss > LOSS_FLOOR && loss > Math.max(0, allTime);
 	}
 
-	/** The one line shown instead of the loss answers when {@link #lossOutOfScale}. */
+	/** Why a loss answer is refused when {@link #lossOutOfScale}. */
 	public static String outOfScaleReason(long loss, long allTime, String what)
 	{
-		return "Used up isn't offered: " + what + " cost " + UiFormat.gp(loss) + ", more than "
-			+ (allTime > 0 ? "the all-time profit (" + UiFormat.gp(allTime) + ")" : "this account ever made")
-			+ ". Most were likely sold or used without the plugin seeing it.";
+		return "\"Used up\" isn't offered: " + what + " cost " + UiFormat.gp(loss) + ", more than you ever made"
+			+ (allTime > 0 ? " (" + UiFormat.gp(allTime) + ")." : ".");
 	}
 
 	private Det()
@@ -137,6 +135,18 @@ public final class Det
 			default:
 				return UnresolvedKind.MISSING_BUY;
 		}
+	}
+
+	/**
+	 * The sale a suggestion about a missing buy is for ("4151:s2"), whichever detector asks: when an answer or a trade
+	 * makes another detector ask about the same sale, it is still the same question. Null for the other detectors.
+	 */
+	static String saleOfKey(String key)
+	{
+		int c = key.indexOf(':');
+		String det = c < 0 ? key : key.substring(0, c);
+		return c > 0 && (MISSING_BUY.equals(det) || CROSS_ACCOUNT.equals(det) || RECIPE.equals(det) || DECANT.equals(det))
+			? key.substring(c + 1) : null;
 	}
 
 	/** The constant instance of a detector name (lean rows share it), or the name itself when unknown. */

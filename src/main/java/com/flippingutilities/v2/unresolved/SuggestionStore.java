@@ -112,13 +112,12 @@ final class SuggestionStore
 	private Suggestion rematch(SuggestionRecord r)
 	{
 		String name = opt.getItemNames().apply(r.getItemId());
-		Choice c = Choice.builder().id(Det.REMATCH).label("Recalculate " + name).effect("pairs the late trades in time order")
+		Choice c = Choice.builder().id(Det.REMATCH).label("Recalculate").effect("late trades in time order")
 			.account(r.getAccount()).records(Collections.singletonList(r.getGuess().toBuilder().id(Guesses.PLACEHOLDER).build()))
 			.items(new int[]{r.getItemId()}).build();
 		return Suggestion.builder().record(r).kind(Det.kind(Det.REMATCH)).itemName(name).qty(0).atMs(r.getCreatedAt())
-			.stake(0).saleLine("late trades").guessText("recalculate").guessResult("recalculate")
-			.whatWeSaw("Some trades of " + name + " arrived more than a day late, after later sales were already counted. "
-				+ "Recalculating pairs them in time order.")
+			.stake(0).saleLine("late trades").guessText("Recalculate with the late trades")
+			.whatWeSaw("Some trades arrived more than a day late, after later sales were already counted.")
 			.group("Late trades").guessChoice(Det.REMATCH).choice(c).build();
 	}
 
@@ -126,15 +125,30 @@ final class SuggestionStore
 	private static final class Filter
 	{
 		final Set<String> hidden = new HashSet<>();
+		/** Sales left as they are ({@link Det#saleOfKey}): no detector asks about them again. */
+		final Set<String> sales = new HashSet<>();
+		/** Sales the player said where they came from: whether they were sold first and bought back isn't asked after that. */
+		final Set<String> explained = new HashSet<>();
 		final List<DecisionRecord> rules = new ArrayList<>();
 
 		Filter(List<DecisionRecord> answers)
 		{
 			for (DecisionRecord d : answers)
 			{
+				String of = d.getType() == DecisionType.ANSWER && d.getKey() != null ? Det.saleOfKey(d.getKey()) : null;
+				if (of != null)
+				{
+					// not by account: the answer "bought on Alt" is a record of Alt's
+					explained.add(of);
+				}
 				if (d.getType() == DecisionType.DISMISS && d.getKey() != null)
 				{
 					hidden.add(d.getKey());
+					String sale = Det.saleOfKey(d.getKey());
+					if (sale != null)
+					{
+						sales.add(d.getAccount() + "|" + sale);
+					}
 				}
 				else if (d.getType() == DecisionType.ANSWER && d.getKey() != null && d.getOp() == DecisionOp.NONE)
 				{
@@ -150,6 +164,16 @@ final class SuggestionStore
 		boolean hides(Suggestion s)
 		{
 			if (hidden.contains(s.getKey()))
+			{
+				return true;
+			}
+			String sale = sales.isEmpty() ? null : Det.saleOfKey(s.getKey());
+			if (sale != null && sales.contains(s.getAccount() + "|" + sale))
+			{
+				return true;
+			}
+			if (!explained.isEmpty() && Det.REVERSE.equals(s.getDetector())
+				&& s.getAnchors().stream().anyMatch(a -> explained.contains(s.getItemId() + ":" + a)))
 			{
 				return true;
 			}

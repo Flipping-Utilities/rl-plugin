@@ -90,8 +90,8 @@ public interface SidebarActions
 	ActionResult acceptAllSure(AccountScope scope);
 
 	/**
-	 * @param input  what the user typed for choices that need it ("Enter what it cost…": a gp amount such as "1.4b";
-	 *               "From another account…": an account name), else null
+	 * @param input  what the user typed for choices that need it ("I know what it cost": gp for each, such as "1.4b"),
+	 *               else null
 	 * @param always "Always do this…": also a rule for future trades
 	 */
 	ActionResult applyChoice(AccountScope scope, String suggestionKey, String choiceId, String input, boolean always);
@@ -103,13 +103,13 @@ public interface SidebarActions
 		return applyChoice(scope, suggestionKey, choiceId, input, always);
 	}
 
-	/** One bulk answer for a group of the pre-2.0 backlog ({@link OlderGroup}). */
-	default ActionResult answerOlder(AccountScope scope, String groupKey, String answerId)
+	/** One bulk answer for a group ({@link UnresolvedGroup}). */
+	default ActionResult answerGroup(AccountScope scope, String groupKey, String answerId)
 	{
 		return ActionResult.failed("Not available yet");
 	}
 
-	/** Undo an answer listed in "Resolved this month". */
+	/** Undo an answer listed by {@link UnresolvedSource#resolved} (one, or a whole bulk answer). */
 	default ActionResult undoResolved(AccountScope scope, String resolvedKey)
 	{
 		return ActionResult.failed("Not available yet");

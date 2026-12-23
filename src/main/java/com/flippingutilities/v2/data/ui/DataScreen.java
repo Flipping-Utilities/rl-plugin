@@ -600,7 +600,7 @@ public class DataScreen extends JPanel
 		JPanel card = DataLayout.card();
 		if (rules.isEmpty())
 		{
-			card.add(DataLayout.text("No standing rules. When you fix something in Unresolved and pick \"from now on\","
+			card.add(DataLayout.text("No standing rules. When you answer something in To review and tick \"Always do this\","
 				+ " the rule shows up here.", Theme.LIGHT, INNER));
 		}
 		for (Rule r : rules)

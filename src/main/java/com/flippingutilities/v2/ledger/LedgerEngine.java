@@ -978,6 +978,12 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
+	/** The accounts that share their lots with this one (its group), itself included. */
+	public CompletableFuture<Set<String>> sharing(String account)
+	{
+		return run(() -> graph.group(account));
+	}
+
 	/**
 	 * The histories of several items, each what {@link #itemHistory} gives, reading every month once for all of them: for
 	 * whoever goes through a whole account. It takes the first items that fit in memory together (at least one), and a month

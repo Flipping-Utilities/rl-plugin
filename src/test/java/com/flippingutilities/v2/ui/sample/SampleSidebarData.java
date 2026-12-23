@@ -206,19 +206,19 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	private void seedUnresolved()
 	{
 		unresolved.add(UnresolvedRow.builder().key("u-tbow").kind(UnresolvedKind.MISSING_BUY).accountId(NOVITAS)
-			.itemId(TBOW).itemName("Twisted bow").qty(1).headline("sold 1.48B").guess("from {Kept}")
+			.itemId(TBOW).itemName("Twisted bow").qty(1).headline("sold 1.48B").guess("One you kept")
 			.guessEffect(73_000_000L).confidence(Confidence.LIKELY).gp(1_480_000_000L).atMs(baseNow - 20 * H).build());
 		unresolved.add(UnresolvedRow.builder().key("u-ags").kind(UnresolvedKind.MISSING_BUY).accountId(NOVITAS)
-			.itemId(AGS).itemName("Armadyl godsword").qty(1).headline("sold 15.3M").guess("rebought 9h later")
-			.guessResult("reverse").confidence(Confidence.MAYBE).gp(15_310_000L).atMs(baseNow - 6 * D).build());
+			.itemId(AGS).itemName("Armadyl godsword").qty(1).headline("sold 15.3M").guess("Sold first, bought back 9h later")
+			.confidence(Confidence.MAYBE).gp(15_310_000L).atMs(baseNow - 6 * D).build());
 		unresolved.add(UnresolvedRow.builder().key("u-blowpipe").kind(UnresolvedKind.MADE_FROM_PARTS).accountId(NOVITAS)
-			.itemId(BLOWPIPE).itemName("Toxic blowpipe").qty(2).headline("x2").guess("blowpipe + 20K scales")
+			.itemId(BLOWPIPE).itemName("Toxic blowpipe").qty(2).headline("x2").guess("Made from blowpipe + 20K scales")
 			.guessEffect(410_000L).confidence(Confidence.SURE).gp(9_000_000L).atMs(baseNow - 2 * D).build());
 		unresolved.add(UnresolvedRow.builder().key("u-brew").kind(UnresolvedKind.MADE_FROM_PARTS).accountId(NOVITAS)
-			.itemId(BREW).itemName("Saradomin brew(4)").qty(400).headline("").guess("decanted from (3)")
+			.itemId(BREW).itemName("Saradomin brew(4)").qty(400).headline("").guess("Decanted from (3)")
 			.guessEffect(96_000L).confidence(Confidence.SURE).gp(400_000L).atMs(baseNow - 3 * D).build());
 		unresolved.add(UnresolvedRow.builder().key("u-whip").kind(UnresolvedKind.OTHER_ACCOUNT).accountId(NOVITAS)
-			.itemId(WHIP).itemName("Abyssal whip").qty(2).headline("x2").guess("bought on Pak hem 2d ago")
+			.itemId(WHIP).itemName("Abyssal whip").qty(2).headline("x2").guess("Bought on Pak hem")
 			.guessEffect(null).confidence(Confidence.LIKELY).gp(3_600_000L).atMs(baseNow - D).build());
 	}
 
@@ -465,7 +465,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 			.atMs(baseNow - 6 * D).qtyText(fixed ? "1" : "1 sold")
 			.detail(fixed ? "14.10M -> 15.31M" : "15.31M")
 			.profit(fixed ? 1_210_000L : null)
-			.fix(fixed ? null : new InlineFix("u-ags", "Probably your {Kept} AGS (bought 74d ago, 14.1M) ->", 1_210_000L,
+			.fix(fixed ? null : new InlineFix("u-ags", "One you kept", 1_210_000L,
 				"Yes, use it", "Other…"))
 			.build());
 		out.add(HistoryEntry.builder().key("ags-4").kind(HistoryKind.FLIP).atMs(baseNow - 6 * D - 3 * H).qtyText("3")
@@ -629,7 +629,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 			.rows(new ArrayList<>(unresolved))
 			.newCount(unresolved.size())
 			.olderCount(2_056)
-			.resolvedThisMonth(resolvedThisMonth)
+			.answered(resolvedThisMonth)
 			.sureWhat("recipes")
 			.build();
 	}
@@ -651,46 +651,44 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 			if (r.getKind() == UnresolvedKind.MISSING_BUY)
 			{
 				saw = r.getItemId() == TBOW
-					? "No buy for this sale in your Flip stock. You have 1 Twisted bow in {Kept} (bought 210d ago at 1.402B), and you bought 1 again 9h later."
-					: "No buy for this sale in your Flip stock. You bought 1 again 9h later, and you have 1 in {Kept} (bought 74d ago).";
-				choices.add(new UnresolvedChoice("kept", r.getItemId() == TBOW ? "It was my Kept bow" : "It was my Kept AGS",
-					r.getItemId() == TBOW ? "profit +73M · {Kept}: 1 -> 0" : "profit +1.21M · {Kept}: 1 -> 0", false, r.getConfidence() == Confidence.LIKELY));
-				choices.add(new UnresolvedChoice("reverse", "Reverse flip: I rebought it",
-					r.getItemId() == TBOW ? "profit +3.2M · rebuy goes back to {Kept}" : "profit +292K · rebuy goes back to {Kept}", false,
+					? "No buy recorded for this sale. You have 1 in Kept (bought 210d ago at 1.402B), and you bought 1 again 9h later."
+					: "No buy recorded for this sale. You bought 1 again 9h later, and you have 1 in Kept (bought 74d ago).";
+				choices.add(new UnresolvedChoice("kept", "It was one I kept",
+					r.getItemId() == TBOW ? 73_000_000L : 1_210_000L, null, false, r.getConfidence() == Confidence.LIKELY));
+				choices.add(new UnresolvedChoice("reverse", "I sold first, then bought it back",
+					r.getItemId() == TBOW ? 3_200_000L : 292_000L, null, false,
 					r.getConfidence() == Confidence.MAYBE));
-				choices.add(new UnresolvedChoice("account", "From another account…", null, true, false));
-				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
+				choices.add(new UnresolvedChoice("cost", "I know what it cost", null, null, true, false));
+				choices.add(new UnresolvedChoice("leave", "Not a flip, or not sure", null, "stays out of profit", false, false));
 			}
 			else if (r.getKind() == UnresolvedKind.MADE_FROM_PARTS)
 			{
-				saw = "You sold " + r.getQty() + " " + r.getItemName() + " you never bought. You bought the parts ("
-					+ r.getGuess() + ") the same day.";
-				choices.add(new UnresolvedChoice("recipe", "Made from " + r.getGuess(), "profit " + UiFormat.signedGp(r.getGuessEffect()), false, true));
-				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
+				saw = "No buy recorded for this sale. You bought the parts the same day.";
+				choices.add(new UnresolvedChoice("recipe", r.getGuess(), r.getGuessEffect(), null, false, true));
+				choices.add(new UnresolvedChoice("cost", "I know what it cost", null, null, true, false));
+				choices.add(new UnresolvedChoice("leave", "Not a flip, or not sure", null, "stays out of profit", false, false));
 			}
 			else
 			{
 				saw = "No buy on this account. Pak hem bought 2 Abyssal whip 2d ago and hasn't sold them.";
-				choices.add(new UnresolvedChoice("account", "Bought on Pak hem", "profit +40K · Pak hem's whips: 2 -> 0", false, true));
-				choices.add(new UnresolvedChoice("cost", "Enter what it cost…", null, true, false));
-				choices.add(new UnresolvedChoice("leave", "Don't count it", "stays out of profit; no more questions", false, false));
+				choices.add(new UnresolvedChoice("account", "Bought on Pak hem", 40_000L, null, false, true));
+				choices.add(new UnresolvedChoice("cost", "I know what it cost", null, null, true, false));
+				choices.add(new UnresolvedChoice("leave", "Not a flip, or not sure", null, "stays out of profit", false, false));
 			}
-			return new UnresolvedDetail(r, i + 1, unresolved.size(), sale, saw, choices);
+			return new UnresolvedDetail(r, i + 1, unresolved.size(), sale, saw, choices,
+				i > 0 ? unresolved.get(i - 1).getKey() : null, i + 1 < unresolved.size() ? unresolved.get(i + 1).getKey() : null);
 		}
 		return null;
 	}
 
 	@Override
-	public synchronized ChangePreview preview(AccountScope scope, String key, String choiceId, Period period, long nowMs)
+	public synchronized ChangePreview preview(AccountScope scope, String key, String choiceId, String input)
 	{
 		UnresolvedRow r = unresolved.stream().filter(u -> u.getKey().equals(key)).findFirst().orElse(null);
 		if (r == null)
 		{
-			return ChangePreview.NONE;
+			return null;
 		}
-		long profit = Math.round(WEEK_PROFIT * scale(period.getKind()));
 		long gain;
 		switch (choiceId)
 		{
@@ -707,17 +705,17 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 			default:
 				gain = 0;
 		}
-		long open = unresolved.stream().mapToLong(UnresolvedRow::getGp).sum();
-		long after = "leave".equals(choiceId) ? open - r.getGp() : open - r.getGp();
-		List<ChangePreview.Line> lines = new ArrayList<>();
-		String label = "Profit " + period.phrase();
-		if (period.getKind() == Period.Kind.ALL)
+		if ("cost".equals(choiceId))
 		{
-			label = "All-time profit";
+			Long each = UiFormat.parseGp(input);
+			if (each == null)
+			{
+				return ChangePreview.NONE;
+			}
+			gain = r.getGp() - each * r.getQty();
 		}
-		lines.add(new ChangePreview.Line(label, UiFormat.gp(profit), UiFormat.gp(profit + gain), gain > 0 ? 1 : 0));
-		lines.add(new ChangePreview.Line("Unresolved", UiFormat.gp(open), UiFormat.gp(Math.max(0, after)), 1));
-		return new ChangePreview(lines);
+		return new ChangePreview(Collections.singletonList(new ChangePreview.Line("Profit today", null,
+			gain == 0 ? "no change" : UiFormat.signedGp(gain), Long.signum(gain))));
 	}
 
 	// ---- MigrationSource ---------------------------------------------------------------------------------------

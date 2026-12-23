@@ -19,15 +19,13 @@ public class Choice
 	public enum Input
 	{
 		NONE,
-		/** "Enter what it cost…": a gp amount. */
-		COST,
-		/** "From another account…": an account name. */
-		ACCOUNT
+		/** "I know what it cost": a gp amount for each unit. */
+		COST
 	}
 
 	String id;
 	String label;
-	/** "profit +73M · {Kept}: 1 -> 0"; null when it needs input first. */
+	/** What it does besides its profit ("covers 30 of 100", "stays out of profit"), or null. */
 	String effect;
 	/** Estimated profit change (the engine preview gives the exact one). Null when unknown. */
 	Long profitDelta;

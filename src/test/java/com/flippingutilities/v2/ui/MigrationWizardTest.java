@@ -122,7 +122,7 @@ public class MigrationWizardTest
 		String step3 = all(w.texts());
 		assertTrue(step3, step3.contains("Still own?"));
 		assertTrue("nothing ticked by default: " + step3, step3.contains("0 items"));
-		assertTrue(step3, step3.contains("Unresolved › Older than 2.0"));
+		assertTrue(step3, step3.contains("To review › Older than 2.0"));
 		w.applyNow();
 		assertEquals(MigrationMode.HYBRID, m.appliedMode);
 		assertTrue("untouched items aren't carried in", m.appliedCarry.isEmpty());
@@ -184,7 +184,7 @@ public class MigrationWizardTest
 		String later = all(w.texts());
 		assertTrue(later, later.contains("Bought over a year ago, never sold"));
 		assertTrue(later, later.contains("1,062 items"));
-		assertTrue("decide later by default: " + later, later.contains("They wait in Unresolved › Older than 2.0."));
+		assertTrue("decide later by default: " + later, later.contains("They wait in To review › Older than 2.0."));
 		assertTrue(later, later.contains(UiFormat.gp(1_400_000_000L)));
 
 		w.answerOldStock(OldStock.Answer.USED);
@@ -229,14 +229,14 @@ public class MigrationWizardTest
 		String later = all(w.texts());
 		// one quiet line, the reason folded under "Why?"
 		assertTrue(later, later.contains("Used up (not offered)") && later.contains("Why?"));
-		assertFalse(later, later.contains("Used up isn't offered"));
+		assertFalse(later, later.contains("\"Used up\" isn't offered"));
 		w.openUsedUpWhy();
-		assertTrue(all(w.texts()), all(w.texts()).contains("Used up isn't offered: they cost " + UiFormat.gp(9_000_000_000L)));
+		assertTrue(all(w.texts()), all(w.texts()).contains("\"Used up\" isn't offered: they cost " + UiFormat.gp(9_000_000_000L)));
 		assertTrue(later, later.contains("120 recipe parts (3 items, cost " + UiFormat.gp(40_000_000L) + ")"));
 
 		w.answerOldStock(OldStock.Answer.USED);
 		String used = all(w.texts());
-		assertTrue("not offered: decide later instead: " + used, used.contains("They wait in Unresolved › Older than 2.0."));
+		assertTrue("not offered: decide later instead: " + used, used.contains("They wait in To review › Older than 2.0."));
 		assertTrue(used, used.contains(UiFormat.gp(1_400_000_000L)));
 
 		w.answerOldStock(OldStock.Answer.CLOSE);

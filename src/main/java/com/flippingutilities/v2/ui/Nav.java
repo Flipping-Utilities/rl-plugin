@@ -19,10 +19,22 @@ public interface Nav
 
 	void openUnresolvedDetail(String key);
 
+	/** The page of one sale moves on to another: back still goes where it came from. */
+	default void showUnresolvedDetail(String key)
+	{
+		openUnresolvedDetail(key);
+	}
+
+	/** Many alike, answered at once ({@link com.flippingutilities.v2.ui.model.UnresolvedGroup}). */
+	default void openUnresolvedGroup(String groupKey)
+	{
+		say("Not available");
+	}
+
 	/** The pre-2.0 backlog, answered in bulk. */
 	void openUnresolvedOlder();
 
-	/** Answers given this month, with undo. */
+	/** Answers given lately, with undo. */
 	void openUnresolvedResolved();
 
 	void openSwap(int itemId, String itemName, String historyKey);

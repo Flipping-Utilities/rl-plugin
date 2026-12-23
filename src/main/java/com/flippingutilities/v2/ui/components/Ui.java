@@ -160,7 +160,7 @@ public final class Ui
 				boolean enabled = c.isEnabled();
 				g.setColor(Theme.DEEP);
 				g.fillRect(x, y, 12, 12);
-				g.setColor(!enabled ? Theme.FAINT : on ? Theme.SELECT : EDGE);
+				g.setColor(!enabled ? Theme.FAINT : on || c.isFocusOwner() ? Theme.SELECT : EDGE);
 				g.drawRect(x, y, 11, 11);
 				if (on)
 				{

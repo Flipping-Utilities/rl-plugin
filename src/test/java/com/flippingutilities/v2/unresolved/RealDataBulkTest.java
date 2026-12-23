@@ -6,7 +6,7 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.PeriodTotals;
 import com.flippingutilities.v2.ledger.PriceSource;
 import com.flippingutilities.v2.ui.model.AccountScope;
-import com.flippingutilities.v2.ui.model.OlderGroup;
+import com.flippingutilities.v2.ui.model.UnresolvedGroup;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -25,7 +25,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Review N5 on the real v1 files (read-only, never committed), each file as its own profile: every bulk button the
  * sidebar offers, on every group, is check-then-apply. "Accept N sure guesses" (inbox) and, for each "Older than 2.0"
- * group, "Use each sure guess", "Use each guess" and every shared answer (leave, Investments, Kept, Used up, Mark as
+ * group, "Yes to the sure guesses", "Yes to each guess" and every shared answer (leave, Investments, Kept, Used up, Mark as
  * gone…). Each one, applied then undone, must:
  * <ul>
  *   <li>write exactly what its check previewed (and the ledger moves by that much);</li>
@@ -100,7 +100,7 @@ public class RealDataBulkTest
 		}
 		// every Older group's every answer, as the screen lists them (each applied, checked, then undone)
 		Map<String, List<String>> buttons = new LinkedHashMap<>();
-		for (OlderGroup g : sidebar.older(AccountScope.ALL).getGroups())
+		for (UnresolvedGroup g : sidebar.older(AccountScope.ALL).getGroups())
 		{
 			List<String> ids = new ArrayList<>();
 			g.getAnswers().forEach(a -> ids.add(a.getId()));
@@ -114,7 +114,7 @@ public class RealDataBulkTest
 				{
 					continue;
 				}
-				List<Suggestion> group = sidebar.olderGroup(AccountScope.ALL, e.getKey());
+				List<Suggestion> group = sidebar.inGroup(AccountScope.ALL, e.getKey());
 				if (group.isEmpty())
 				{
 					continue;

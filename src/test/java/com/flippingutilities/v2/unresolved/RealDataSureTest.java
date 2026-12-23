@@ -40,7 +40,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Review B5/B6 on the real v1 files (read-only, never committed), each file as its own profile: "Accept N sure guesses"
- * (live) and "Use each sure guess" over the whole backlog move profit by exactly the batch preview, pair at least the
+ * (live) and "Yes to the sure guesses" over the whole backlog move profit by exactly the batch preview, pair at least the
  * sales they answer, add no missing buy and no unknown profit, journal exactly what a rebuild derives, and undo restores
  * every position, lot and total.
  * Opt-in:

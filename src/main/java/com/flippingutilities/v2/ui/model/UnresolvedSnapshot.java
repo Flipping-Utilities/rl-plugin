@@ -22,7 +22,8 @@ public class UnresolvedSnapshot
 	int newCount;
 	/** Pre-2.0 backlog, handled in bulk. */
 	int olderCount;
-	int resolvedThisMonth;
+	/** Answers given in the last 30 days. */
+	int answered;
 	/** What the sure guesses are ("recipes"), for the bulk button. */
 	String sureWhat;
 	/** True until the first full detector pass is done (the list may still grow). */

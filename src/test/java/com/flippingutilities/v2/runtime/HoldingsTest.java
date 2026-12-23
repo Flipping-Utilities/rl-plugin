@@ -221,7 +221,8 @@ public class HoldingsTest
 		assertEquals(Long.valueOf(110_000), row(WHIP, MoveTarget.FLIP).getCostTotal());
 		assertEquals(110_000, held(ONE).atCost());
 		assertEquals(Long.valueOf(0), made());
-		// and on, from where it is now
+		// and on, from where it is now, a second later: of two moves at the same moment either could be the last
+		scenes.now.addAndGet(1000);
 		ActionResult on = source.move(ONE, row(WHIP, MoveTarget.KEPT).getKey(), MoveTarget.INVEST, 1, false);
 		assertTrue(on.isOk());
 		assertEquals(Long.valueOf(100_000), row(WHIP, MoveTarget.INVEST).getCostTotal());

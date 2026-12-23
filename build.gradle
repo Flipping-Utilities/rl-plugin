@@ -185,10 +185,11 @@ tasks.register('renderMigration', JavaExec) {
     args project.findProperty('out') ?: "docs/v2/renders/w4"
 }
 
+// Sales to review in every state, at 2x, over a real ledger and the real detectors: ./gradlew renderUnresolved [-Pout=dir] [-Ponly=01-list]
 tasks.register('renderUnresolved', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'
-    args project.findProperty('out') ?: "docs/v2/renders/w4"
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
 // Tests split in two (see AGENTS.md):
 //   ./gradlew test       fast tests, a few minutes, parallel forks. Skips @Category(SlowTests.class) and the opt-in tools.

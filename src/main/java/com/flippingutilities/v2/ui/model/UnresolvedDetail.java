@@ -13,7 +13,10 @@ public class UnresolvedDetail
 	int total;
 	/** Sale line under the name: "sold 1 · 1.48B · Mon 14 Dec". */
 	String saleLine;
-	/** What we saw, plain words; may use {Kept} markers. */
+	/** What we saw, plain words. */
 	String whatWeSaw;
 	List<UnresolvedChoice> choices;
+	/** The sales before and after it in the list's order (an older one: in its group), or null. */
+	String previous;
+	String next;
 }

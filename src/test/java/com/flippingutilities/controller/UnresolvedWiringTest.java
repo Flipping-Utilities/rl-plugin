@@ -114,7 +114,7 @@ public class UnresolvedWiringTest
 			{
 				seen.set(at);
 			}
-		}, id -> "Item " + id, id -> HASH.equals(id) ? "Pak hem" : id, s -> 0L, s -> null);
+		}, id -> "Item " + id, id -> HASH.equals(id) ? "Pak hem" : id);
 		w.ledger(nothing(LedgerSource.class));
 		w.actions(nothing(SidebarActions.class));
 		UnresolvedSource source = w.source();

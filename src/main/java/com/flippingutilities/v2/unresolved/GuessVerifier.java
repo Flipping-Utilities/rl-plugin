@@ -334,8 +334,7 @@ final class GuessVerifier
 	private static Suggestion applyCheck(Suggestion s, Checked c)
 	{
 		Choice g = s.guess();
-		Choice ng = c.previewDelta == null ? g : g.toBuilder().profitDelta(c.previewDelta)
-			.effect(Detectors.effectText(c.previewDelta, null)).build();
+		Choice ng = c.previewDelta == null ? g : g.toBuilder().profitDelta(c.previewDelta).build();
 		List<Choice> choices = new ArrayList<>(s.getChoices());
 		choices.set(choices.indexOf(g), ng);
 		Suggestion.SuggestionBuilder b = s.toBuilder().unchecked(false).clearChoices().choices(choices);
@@ -400,8 +399,7 @@ final class GuessVerifier
 	private static Suggestion removed(Suggestion s, long profitDelta, long unresolvedQtyDelta)
 	{
 		Choice g = s.guess();
-		String extra = "counted once instead of twice";
-		Choice ng = g.toBuilder().profitDelta(profitDelta).effect(Detectors.effectText(profitDelta, extra)).build();
+		Choice ng = g.toBuilder().profitDelta(profitDelta).build();
 		List<Choice> choices = new ArrayList<>(s.getChoices());
 		choices.set(choices.indexOf(g), ng);
 		Suggestion.SuggestionBuilder b = s.toBuilder().clearChoices().choices(choices);
@@ -431,7 +429,13 @@ final class GuessVerifier
 
 	Check check(Suggestion s, Supplier<String> ids)
 	{
-		Plan p = answers.plan(s, s.getGuessChoice(), null, Origin.BULK, false, ids);
+		return check(s, ids, opt.getClock().getAsLong());
+	}
+
+	/** @param now when the answer is given, if this check's plan is what gets written */
+	Check check(Suggestion s, Supplier<String> ids, long now)
+	{
+		Plan p = answers.plan(s, s.getGuessChoice(), null, Origin.BULK, false, ids, now);
 		if (p.getError() != null)
 		{
 			return new Check(p, null, p.getError().toLowerCase(Locale.ROOT));
@@ -506,6 +510,33 @@ final class GuessVerifier
 	 */
 	static boolean losesPairs(Preview pv)
 	{
+		for (Map.Entry<String, Long> e : outputs(pv).entrySet())
+		{
+			if (e.getValue() < 0 && Refs.isFill(e.getKey()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Sold units a preview gives a buy (negative: takes it from), by trade. */
+	static Map<String, Long> pairedUnits(Preview pv)
+	{
+		Map<String, Long> out = new HashMap<>();
+		outputs(pv).forEach((ref, n) ->
+		{
+			if (Refs.isFill(ref))
+			{
+				out.merge(Refs.id(ref), n, Long::sum);
+			}
+		});
+		return out;
+	}
+
+	/** Units a preview adds to (or takes from) what transactions sold or made, by ref. */
+	private static Map<String, Long> outputs(Preview pv)
+	{
 		Map<String, Long> net = new HashMap<>();
 		for (TransactionRecord t : pv.getAdded())
 		{
@@ -521,14 +552,7 @@ final class GuessVerifier
 				net.merge(l.getRef(), -l.qty(), Long::sum);
 			}
 		}
-		for (Map.Entry<String, Long> e : net.entrySet())
-		{
-			if (e.getValue() < 0 && Refs.isFill(e.getKey()))
-			{
-				return true;
-			}
-		}
-		return false;
+		return net;
 	}
 
 	/** A preview a bulk may write as is: it adds no unknown profit and takes no paired units from any sale. */
@@ -556,7 +580,7 @@ final class GuessVerifier
 	/**
 	 * A screen shows these suggestions ("Older than 2.0": {@code live} false): engine-check their unchecked guesses in
 	 * the background, {@link #CHECK_CHUNK} at a time on the detector thread, publishing the view after each chunk so
-	 * the counts and "Use each sure guess" grow as checks finish. Each check is its own engine command (live fills run
+	 * the counts and "Yes to the sure guesses" grow as checks finish. Each check is its own engine command (live fills run
 	 * in between), and each chunk queues behind the passes, so a new snapshot is scanned before the next chunk. The
 	 * screen calls this on every refresh; checking stops {@link #WATCH_NS} after the last call. Inline (tests,
 	 * measurements): checks everything now.

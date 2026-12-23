@@ -115,8 +115,6 @@ final class UnresolvedWiring
 	private final Deps deps;
 	private final IntFunction<String> itemNames;
 	private final Function<String, String> accountNames;
-	private final ToLongFunction<AccountScope> sessionStart;
-	private final Function<AccountScope, Long> hiddenBefore;
 	private final Object lock = new Object();
 	private V2Runtime runtime;
 	private volatile Bound bound;
@@ -144,13 +142,11 @@ final class UnresolvedWiring
 	private SidebarActions baseActions;
 
 	UnresolvedWiring(Deps deps, IntFunction<String> itemNames,
-		Function<String, String> accountNames, ToLongFunction<AccountScope> sessionStart, Function<AccountScope, Long> hiddenBefore)
+		Function<String, String> accountNames)
 	{
 		this.deps = deps;
 		this.itemNames = itemNames;
 		this.accountNames = accountNames;
-		this.sessionStart = sessionStart;
-		this.hiddenBefore = hiddenBefore;
 	}
 
 	/** The ledger source with the Unresolved data (Profit tile counts, History inline fixes) on top of {@code base}. */
@@ -220,8 +216,7 @@ final class UnresolvedWiring
 					.build());
 				UnresolvedSidebar sidebar = new UnresolvedSidebar(service, r.engine(), UnresolvedSidebar.Options.builder()
 					.accountNames(accountNames::apply)
-					.sessionStart(sessionStart)
-					.hiddenBefore(hiddenBefore)
+					.itemNames(itemNames)
 					.build());
 				bound = new Bound(r, service, sidebar, sidebar.ledger(baseLedger), sidebar.actions(baseActions));
 				// W11's [Flip] chat line is keyed by display name; the engine by account hash

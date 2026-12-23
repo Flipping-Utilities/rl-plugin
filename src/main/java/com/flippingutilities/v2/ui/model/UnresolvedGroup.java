@@ -6,18 +6,18 @@ import lombok.Builder;
 import lombok.Value;
 
 /**
- * One group of the pre-2.0 backlog ("Older than 2.0"): suggestions of one kind and age bucket, answered together.
+ * Suggestions of one kind answered together: all of the list's, or one age bucket of the pre-2.0 backlog.
  * Totals are at cost (what the sales or held units cost) and worth now (today's price), so a bulk answer can be
  * weighed before it is given.
  */
 @Value
 @Builder
-public class OlderGroup
+public class UnresolvedGroup
 {
-	/** Stable id for the bulk answer: "kind|bucket". */
+	/** Stable id for the bulk answer: "kind|bucket", "kind|now" for the list's. */
 	String key;
 	UnresolvedKind kind;
-	/** "Under 90 days", "90 days to 1 year", "Over 1 year". */
+	/** "Under 90 days", "90 days to 1 year", "Over 1 year"; null for the list's. */
 	String age;
 	int count;
 	/** Sale value (sales) or cost (held units) of the group. */
@@ -31,8 +31,9 @@ public class OlderGroup
 	/** Bulk answers, best first; the first is the group's usual guess. */
 	@Builder.Default
 	List<Answer> answers = Collections.emptyList();
-	/** One line on an answer the group doesn't offer and why (a loss out of scale), or null. */
-	String note;
+	/** The biggest ones, each of which can be answered alone (only in {@link UnresolvedSource#group}). */
+	@Builder.Default
+	List<UnresolvedRow> rows = Collections.emptyList();
 	/** Up to a few examples, for the row's tooltip: "Torva platebody, Saradomin brew(4), …". */
 	String examples;
 
@@ -41,7 +42,9 @@ public class OlderGroup
 	{
 		String id;
 		String label;
-		/** "profit +12.4M" or "stays out of profit", estimated from the detectors' guesses. */
-		String effect;
+		/** What it does to profit in all. */
+		long profit;
+		/** {@link #profit} is a sum of guesses that change each other's result: {@link UnresolvedSource#previewGroup} has the exact one. */
+		boolean estimate;
 	}
 }
