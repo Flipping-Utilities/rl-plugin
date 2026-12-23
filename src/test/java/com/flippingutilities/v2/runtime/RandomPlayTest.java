@@ -328,6 +328,8 @@ public class RandomPlayTest extends RecordingFixture
 			// the review's Apply: the 1.x file as it is now, and what 2.0 recorded since the upgrade
 			log.append("rebuild");
 			pause();
+			// it waits for the other clients to let go of the folder
+			writer().rt.folderOpWaitMs = live().size() > 1 ? V2Runtime.FOLDER_OP_WAIT_MS : 0;
 			assertTrue(writer().rt.rebuild(A, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
 			settle();
 		}

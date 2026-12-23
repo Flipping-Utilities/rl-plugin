@@ -160,6 +160,8 @@ public final class V2Runtime implements AutoCloseable
 	static final long FOLDER_OP_TTL_MS = 60_000;
 	/** How long the writer gives the other clients to close the account before it moves the folder. */
 	static final long FOLDER_OP_WAIT_MS = 1_500;
+	/** Tests: another wait. */
+	volatile long folderOpWaitMs = FOLDER_OP_WAIT_MS;
 	/** How often the writer lists the game root for v1 files a 1.x client created or renamed meanwhile. */
 	static final long FILE_SCAN_MS = 60_000;
 	public static final long SEAL_MS = 24 * 3600_000L;
@@ -1873,7 +1875,7 @@ public final class V2Runtime implements AutoCloseable
 			AtomicFiles.write(profile.accountsDir(), FOLDER_OP, (a.hash + " " + clientId + " " + System.currentTimeMillis())
 				.getBytes(StandardCharsets.UTF_8), false);
 			bumpSeq();
-			long until = System.nanoTime() + FOLDER_OP_WAIT_MS * 1_000_000;
+			long until = System.nanoTime() + folderOpWaitMs * 1_000_000;
 			while (System.nanoTime() < until)
 			{
 				consumeInbox(a);
