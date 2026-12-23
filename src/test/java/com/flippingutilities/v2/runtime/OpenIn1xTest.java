@@ -400,6 +400,36 @@ public class OpenIn1xTest extends RecordingFixture
 	}
 
 	/**
+	 * Part-filled at the upgrade, a unit more in 1.x at a lower price, then 2.0 again. 1.x keeps the average rounded down (10 for 130 / 12),
+	 * and the import put the total at 131: more than the GE says, so 2.0 counted it as another order (seed 3169).
+	 */
+	@Test
+	public void theAverageFallsBetweenTwoVisitsTo1x() throws Exception
+	{
+		in1x(true, 103, x ->
+		{
+			Order o = new Order(ITEM, true, 14, 11);
+			game.slots[0] = o;
+			x.changed(0, o, now.addAndGet(600), false);
+			o.filled = 11;
+			o.spent = 121;
+			x.changed(0, o, now.addAndGet(600), false);
+		});
+		login();
+		logout();
+		assertUnits("from the file", 11, ITEM);
+		visit(x ->
+		{
+			game.slots[0].filled = 12;
+			game.slots[0].spent = 130;
+			assertTrue(x.changed(0, game.slots[0], now.addAndGet(600), false));
+		});
+		assertUnits("one more in 1.x", 12, ITEM);
+		login();
+		assertStays("the same order", 12, 1);
+	}
+
+	/**
 	 * An earlier beta's Classic mode gives the next offer of a slot the id of the one before: that id was one order's, and is another's
 	 * since. A rebuild took the second for the first, and counted it twice (seed 3061).
 	 */

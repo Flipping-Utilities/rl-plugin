@@ -1668,7 +1668,9 @@ public final class V1Sync
 				long dq = o.filled - k.filled;
 				boolean exact = o.exactPrice != null;
 				long ds = o.spent() - k.spent;
-				if (!exact && (ds < 0 || ds > (o.price + 1) * dq))
+				// (below zero is the average rounded down: no more than what is known. An estimate on top made the total higher than what
+				// the GE says, and 2.0 took the order for another one)
+				if (!exact && ds > (o.price + 1) * dq)
 				{
 					// a floored average can't be differenced reliably: the delta at the average is the best estimate
 					ds = o.price * dq;
