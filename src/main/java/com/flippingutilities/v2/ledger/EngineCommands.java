@@ -4,6 +4,7 @@ import com.flippingutilities.v2.ledger.ComponentBuilder.Comp;
 import com.flippingutilities.v2.ledger.ComponentBuilder.State;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -16,6 +17,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -177,6 +179,55 @@ final class EngineCommands
 	}
 
 	/**
+	 * Moves, write-offs and transfers are replayed by the time they were made ({@link DecisionIndex#decisionKey}), on every PC. A
+	 * new one on units an earlier one has comes after that one, also within the same millisecond and when the PC's clock was set
+	 * back meanwhile: its time is moved behind it. A changed one (undone, redone) keeps its time. Only the user's own edits, which
+	 * mean "from now on": an answer about a sale is dated before that sale on purpose.
+	 */
+	private List<LedgerRecord> afterWhatTheySaw(List<? extends LedgerRecord> rs)
+	{
+		List<LedgerRecord> out = new ArrayList<>(rs.size());
+		for (LedgerRecord r : rs)
+		{
+			if (!(r instanceof DecisionRecord) || ((DecisionRecord) r).getType() != DecisionType.EDIT || !onUnits((DecisionRecord) r))
+			{
+				out.add(r);
+				continue;
+			}
+			DecisionRecord d = (DecisionRecord) r;
+			Map<String, DecisionRecord> known = new LinkedHashMap<>();
+			for (int item : ItemTags.itemsOf(d, state.hot, null))
+			{
+				for (EngineState.Held h : state.choicesByItem.getOrDefault(item, Collections.emptyList()))
+				{
+					noteOnSameUnits(known, h.line.getRecord(), d);
+				}
+			}
+			out.forEach(x -> noteOnSameUnits(known, x, d));
+			DecisionRecord same = known.remove(d.getId());
+			long at = same != null ? same.getMadeAt() : known.values().stream().filter(DecisionRecord::isActive)
+				.mapToLong(DecisionRecord::getMadeAt).filter(t -> t >= d.getMadeAt()).max().orElse(d.getMadeAt() - 1) + 1;
+			out.add(at == d.getMadeAt() ? d : d.toBuilder().madeAt(at).build());
+		}
+		return out;
+	}
+
+	private static boolean onUnits(DecisionRecord d)
+	{
+		return DecisionIndex.isEventOp(d.getOp()) && d.getRef() != null && d.getFrom() != null && d.getTo() != null;
+	}
+
+	/** The latest version of each choice on units of {@code d}. */
+	private static void noteOnSameUnits(Map<String, DecisionRecord> known, LedgerRecord r, DecisionRecord d)
+	{
+		if (r instanceof DecisionRecord && onUnits((DecisionRecord) r) && ((DecisionRecord) r).getRef().equals(d.getRef())
+			&& ((DecisionRecord) r).getFrom() < d.getTo() && d.getFrom() < ((DecisionRecord) r).getTo())
+		{
+			known.put(((DecisionRecord) r).getId(), (DecisionRecord) r);
+		}
+	}
+
+	/**
 	 * Runs choices (or one fact) on component ledgers.
 	 * <ul>
 	 *   <li>Facts and item-scoped choices: one component ledger holding all their items; the choices and what they derive
@@ -192,6 +243,7 @@ final class EngineCommands
 		throws IOException
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		rs = afterWhatTheySaw(rs);
 		Set<String> accts = graph.cluster(Collections.singleton(account));
 		Set<Integer> items = new TreeSet<>();
 		List<int[]> recItems = new ArrayList<>(rs.size());
