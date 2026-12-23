@@ -655,6 +655,7 @@ public class MultiPcSyncTest
 		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().startsWith(sale))));
 
 		// A undoes it
+		site.advance(1_000);
 		a.rt.engine().apply(h("8001"), del.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), 4151).join();
 		settle();
 		check("A undid it");
@@ -1516,6 +1517,8 @@ public class MultiPcSyncTest
 	private Pc one;
 	private Pc other;
 	private String player;
+	/** What the account holds of the item these tests trade before they do. */
+	private long heldBefore;
 
 	/** Two PCs with one account, as SyncV2Wiring has them: {@link #one} plays it. */
 	private void onePlaysTwoHaveIt(long seed) throws Exception
@@ -1532,6 +1535,7 @@ public class MultiPcSyncTest
 		other.awaitUpgraded(player);
 		one.login(h(NEW_FOLDER), player);
 		settle();
+		heldBefore = holdsAll(one, 12934);
 	}
 
 	private Filepath backup(Pc p) throws Exception
@@ -1541,10 +1545,15 @@ public class MultiPcSyncTest
 		return file;
 	}
 
-	private long holds(Pc p, int item)
+	private long holdsAll(Pc p, int item)
 	{
 		LedgerPosition q = p.rt.snapshot().position(h(NEW_FOLDER), item);
 		return q == null ? 0 : q.getHeldQty();
+	}
+
+	private long holds(Pc p, int item)
+	{
+		return holdsAll(p, item) - heldBefore;
 	}
 
 	private Long unitsOf(Pc p, String id)
