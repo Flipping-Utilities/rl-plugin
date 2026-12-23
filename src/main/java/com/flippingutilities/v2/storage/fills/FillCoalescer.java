@@ -403,6 +403,16 @@ public final class FillCoalescer
 	public boolean knows(OfferSeen seen, Supplier<List<TradeRecord>> elsewhere, boolean waited) throws IOException
 	{
 		TradeRecord t = seen.getTrade();
+		if (seen.getUnfilledAt() != null && !watched.contains(t.getId()))
+		{
+			// a 1.x client went on with the order the tracker saw start, and the import recorded that under its id; then the same
+			// offer was placed again, and the tracker, which saw both with nothing filled, took it for the first
+			long filled = journaled(t.getId(), t.getItemId()).filledAt;
+			if (filled > 0 && SameOrder.placedAfter(seen.getUnfilledAt(), filled))
+			{
+				return false;
+			}
+		}
 		Pending p = pending.get(t.getId());
 		if (p != null && isOpenOrder(p, t))
 		{
@@ -488,6 +498,13 @@ public final class FillCoalescer
 		Pending p = pending.get(t.getId());
 		return p != null && p.trade.getFilledQty() == t.getFilledQty() && p.trade.getSpent() == t.getSpent()
 			&& p.trade.getState() == t.getState();
+	}
+
+	/** When the last order recorded under this id, or under one made from it, was last seen. */
+	public long lastSeen(TradeRecord t) throws IOException
+	{
+		Map<String, Journaled> family = t.getId().equals(lookedUpId) ? lookedUp : journaledFamily(t.getId(), t.getItemId(), true);
+		return family.values().stream().filter(j -> j.trade != null).mapToLong(j -> j.trade.getUpdatedAt()).max().orElse(0);
 	}
 
 	/** Something is recorded under this id, or under one made from it. */

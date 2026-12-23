@@ -617,7 +617,7 @@ final class AccountRuntime
 			boolean ended = coalescer.hasRecorded(offer.getTrade());
 			if (ended)
 			{
-				offer = offer.firstSeen();
+				offer = offer.another(coalescer.lastSeen(offer.getTrade()));
 			}
 			int slot = offer.getTrade().getSlot();
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
