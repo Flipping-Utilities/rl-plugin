@@ -227,10 +227,13 @@ public final class Dirs
 		return true;
 	}
 
-	/** {@code account} is the account, and {@code aside} what a swap left of it. */
+	/**
+	 * {@code account} is the account, and {@code aside} what a swap left of it. When neither has a month, the state tells: an upgrade
+	 * that failed before has one, and a folder that only came to be in between doesn't.
+	 */
 	public static boolean isThere(Filepath account, Filepath aside) throws IOException
 	{
-		return account.exists() && (hasMonth(account) || !hasMonth(aside));
+		return account.exists() && (hasMonth(account) || !hasMonth(aside) && (hasState(account) || !hasState(aside)));
 	}
 
 	/** The folder holds an account's state: it was made as an account, not by a client that saved some file of it. */

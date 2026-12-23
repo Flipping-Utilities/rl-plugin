@@ -4,6 +4,7 @@ import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.Replaced;
 import com.flippingutilities.v2.storage.export.BackupService;
 import com.flippingutilities.v2.storage.export.RollingBackups;
 import com.flippingutilities.v2.storage.v1.V1Archive;
@@ -260,7 +261,7 @@ final class ProfileCleanup
 	{
 		try (AccountStore s = AccountStore.open(profile.accountsDir(), folder.getFileName(), profile.options()))
 		{
-			if (!new Inbox(s).pending().isEmpty())
+			if (!new Inbox(s).pending().isEmpty() && !Replaced.isRecorded(folder))
 			{
 				log.info("account {}: {} stays: it holds offers that were never journaled", hash, folder.getFileName());
 				return false;
