@@ -128,7 +128,7 @@ Implement `UnresolvedSource` (`unresolved`, `detail`, `preview`) and the RESOLVE
 dot on the Profit tab.
 
 Done in W4 (`v2.ui.unresolved.UnresolvedSidebar`, see [w4-unresolved.md](w4-unresolved.md)). It also added default
-methods: `UnresolvedSource.older/resolved/rule/markSeen` and `SidebarActions.applyChoice(…, alsoPast)`, `answerOlder`,
+methods: `UnresolvedSource.older/resolved/rule/markSeen` and `SidebarActions.applyChoice(…, alsoPast)`, `answerGroup`,
 `undoResolved`, with two screens (`UnresolvedOlderScreen`, `UnresolvedResolvedScreen`). Wrap the ledger source and the
 actions with `sidebar.ledger(…)` / `sidebar.actions(…)` to get the Profit tile counts and History inline fixes.
 
@@ -202,11 +202,12 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   match": a pairing chosen by hand is a decision, and every decision is kept by re-matches.
 - **Sales to review.** The list asks and is answered in it. A row (`ReviewRow`, 34 px) has the item and what it sold for;
   under it our guess as a question ("One you kept?"), what a yes does to profit, and one small "Yes", always in the same
-  place. The question has a long and a short form; the profit is never cut. The row itself opens the question's page. A
-  row without a guess, or whose change isn't known, has an arrow instead of the button. "same profit" is a change that is
-  known to be none. How sure we are is in the row's full text (tooltip, screen readers), not in dots.
+  place. The question has a long and a short form; the profit is never cut. The row itself opens the question's page, for
+  another answer: its arrow says so. A row without a guess, or whose change isn't known, has no button. "same profit" is a
+  change that is known to be none. How sure we are is in the row's full text (tooltip, screen readers), not in dots.
   - Each kind shows its 5 biggest. Its heading ("Answer all 75 ›") and "See 70 smaller, 373M" both open the page of that
-    kind (`UnresolvedGroupScreen`): the answers they all have, then every row, 50 at a time.
+    kind (`UnresolvedGroupScreen`): the answers they all have, then every row, 50 at a time, those with a guess first. The
+    guesses are picked beforehand, so what they do is on screen at once.
   - "Yes to N sure recipes" shows from two sure guesses on: one is its own row's Yes. After an answer nothing can be
     answered for half a second (`ClickGuard`): the next row moves up under the pointer.
   - What was sold before 2.0 (optional) and the answers given (undo any) are pinned under the list (`ReviewBar`); a toast

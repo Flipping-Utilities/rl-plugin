@@ -7,6 +7,8 @@ import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +45,15 @@ public final class AnswerRow extends PressRow
 
 	public AnswerRow()
 	{
+		// a picked answer has the keyboard too, as a radio button does: the arrows go on from it
+		addMouseListener(new MouseAdapter()
+		{
+			@Override
+			public void mousePressed(MouseEvent e)
+			{
+				requestFocusInWindow();
+			}
+		});
 		addKeyListener(new KeyAdapter()
 		{
 			@Override

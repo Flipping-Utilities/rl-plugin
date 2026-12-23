@@ -69,7 +69,8 @@ Use JDK 11 (`JAVA_HOME` or a local, ignored `gradle.properties` with `org.gradle
 | `./gradlew renderProfit -Pout=<dir> [-Ponly=01-week]` | The Profit tab in every state, over real ledgers (`ProfitLedger`: trades go through the engine) |
 | `./gradlew renderItem -Pout=<dir> [-Ponly=01-holding]` | The item page and what opens from it (pairing, delete, made from parts) over a real ledger, 2x |
 | `./gradlew renderHoldings -Pout=<dir> [-Ponly=01-all]` | Holdings and the search in every state over a real ledger, at real heights, 2x |
-| `./gradlew renderSidebar` / `renderItemView` / `renderMigration` / `renderUnresolved` | Render UI screens to PNG for review |
+| `./gradlew renderUnresolved -Pout=<dir> [-Ponly=01-list]` | "To review" in every state, over a real ledger with the real detectors (`UnresolvedDemo`), 2x |
+| `./gradlew renderSidebar` / `renderItemView` / `renderMigration` | Render UI screens to PNG for review |
 | `./gradlew refreshRecipeCatalog` | Release step only: update the compiled-in recipe catalog |
 
 Mark any new test that takes over ~5 s, or measures wall-clock time or heap, with `@Category(SlowTests.class)`.

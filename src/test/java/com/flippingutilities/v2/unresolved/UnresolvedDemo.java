@@ -103,17 +103,17 @@ public final class UnresolvedDemo
 		NO_PRICES
 	}
 
-	private UnresolvedDemo(long now, ZoneId zone, boolean priced)
+	private UnresolvedDemo(long now, ZoneId zone, boolean priced, boolean threaded)
 	{
 		clock = new AtomicLong(now - 500 * D);
 		PriceSource ps = (item, at) -> priced ? PRICES.get(item) : null;
-		engine = new LedgerEngine(new InMemoryLedgerStore(), LedgerEngine.Options.builder().inline(true).clock(clock::get)
+		engine = new LedgerEngine(new InMemoryLedgerStore(), LedgerEngine.Options.builder().inline(!threaded).clock(clock::get)
 			.ids(IdSource.sequential("demo")).prices(ps).build());
 		engine.open().join();
 		AtomicInteger ids = new AtomicInteger();
 		service = new UnresolvedService(engine, UnresolvedService.Options.builder().recipes(RecipeIndex.of(UnresolvedKit.CATALOG))
 			.itemNames(i -> NAMES.getOrDefault(i, "Item " + i)).accountNames(UnresolvedDemo::accountName).prices(ps).zone(zone)
-			.clock(clock::get).ids(() -> "a" + ids.incrementAndGet()).inline(true).build());
+			.clock(clock::get).ids(() -> "a" + ids.incrementAndGet()).inline(!threaded).build());
 		sidebar = new UnresolvedSidebar(service, engine, UnresolvedSidebar.Options.builder().zone(zone).clock(clock::get)
 			.itemNames(i -> NAMES.getOrDefault(i, "Item " + i)).accountNames(UnresolvedDemo::accountName).build());
 	}
@@ -140,7 +140,13 @@ public final class UnresolvedDemo
 
 	public static UnresolvedDemo build(long now, ZoneId zone, Scene scene, Long weekProfit)
 	{
-		UnresolvedDemo d = new UnresolvedDemo(now, zone, scene != Scene.NO_PRICES);
+		return build(now, zone, scene, weekProfit, false);
+	}
+
+	/** {@code threaded}: the engine and the service on their own threads, as in the plugin; the first scan may still run. */
+	public static UnresolvedDemo build(long now, ZoneId zone, Scene scene, Long weekProfit, boolean threaded)
+	{
+		UnresolvedDemo d = new UnresolvedDemo(now, zone, scene != Scene.NO_PRICES, threaded);
 		if (scene == Scene.CLEAN)
 		{
 			d.trade(MAIN, 4151, true, 4, 1_700_000L, now - 2 * D, false);
@@ -161,6 +167,29 @@ public final class UnresolvedDemo
 		d.clock.set(now);
 		d.service.start();
 		return d;
+	}
+
+	/** Waits until nothing changes any more (a threaded demo: scans, checks and answers in the background). */
+	public void settle() throws InterruptedException
+	{
+		long version = -1;
+		for (int same = 0, i = 0; same < 6; i++)
+		{
+			if (i > 1_200)
+			{
+				throw new IllegalStateException("it keeps changing");
+			}
+			long v = service.version();
+			same = v == version && service.view().isComplete() && service.getBulkProgress() == null ? same + 1 : 0;
+			version = v;
+			Thread.sleep(50);
+		}
+	}
+
+	public void close()
+	{
+		service.close();
+		engine.close();
 	}
 
 	private long weekProfit(long now, ZoneId zone)

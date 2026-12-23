@@ -6,7 +6,7 @@ click to accept. It runs over the W2 engine (`LedgerEngine`) and fills the W5 si
 Code: `com.flippingutilities.v2.unresolved`, and its sidebar adapter in `v2.ui.unresolved`. Tests:
 `UnresolvedServiceTest` and `UnresolvedSidebarTest` (on the real engine, in memory). Real-data harness:
 `RealDataUnresolvedTest` (`./gradlew unresolvedData`, see Measurements).
-Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
+Renders: `./gradlew renderUnresolved -Pout=<dir>` (see Renders).
 
 ## Pieces
 
@@ -24,7 +24,7 @@ Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
 | `SuggestionStore` | The published `View` (`publish`, `hide`, the dismissal `Filter`), suggestion lists by scope, the "new" badge |
 | `AnswerService` | One answer: `plan`, `preview`, `ruleEffect`, `accept`, `undo`, `undoResolved`; the all-or-nothing `runAll` (taken back, last first, on a failure) |
 | `BulkAnswers` | Many answers: sure batches (`checkSure`, `sureBatch` ahead of the click, `acceptSure`), `bulk`/`checkBulk`/`bulkAsync`, grouping by engine component, background progress |
-| `ResolvedHistory` | "Resolved this month": answers of the calendar month by key, described in words |
+| `ResolvedHistory` | "Your answers": the answers of the last 30 days by key, described in words |
 | `UnresolvedSidebar` (`v2.ui.unresolved`) | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
 
 ### Threading
@@ -55,7 +55,7 @@ Renders: `docs/v2/renders/w4/` (`./gradlew renderUnresolved`).
   sidebar shows it for a minute instead of the toast.
 - Engine checks of pre-2.0 backlog guesses run lazily (see "Lazy checks of backlog guesses"): in chunks of 8 on
   `flipping-unresolved`, queued behind the passes, while the Older screen is showing. Batch checks for the "Accept N sure
-  guesses" and "Use each sure guess" labels run on `flipping-unresolved-check` (min priority).
+  guesses" and "Yes to the N sure guesses" labels run on `flipping-unresolved-check` (min priority).
 
 ### Detectors, in order
 
@@ -79,26 +79,28 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    also pays other sales without a buy (a set's other pieces) is judged by the preview, not the estimate. Live guesses
    are checked during the scan; pre-2.0 backlog guesses are checked lazily and show "not checked yet" (likely) until then.
 3. **cross-account** (`OTHER_ACCOUNT`): the selling account has no buy, but another account has free units bought in the 14
-   days before, covering at least half the sale. Guess: a `transfer` from that account, backdated to the sale (likely). The
-   selling account claims the profit.
+   days before, covering at least half the sale. Guess: a `transfer` of every lot it has free, oldest first, backdated to
+   the sale (likely). The selling account claims the profit. Up to 3 other accounts with units are offered as "Bought on X".
 4. **missing-buy** (`MISSING_BUY`), for everything still missing:
    - **Produced** (decision 4): if the item was never bought on any account and nothing is held, the sale is skipped and never
      shown (`produced sales skipped` below).
    - **Kept / Investments copy held**: move it to Flip for the sale (likely). Its rule is a SELL policy over `[FLIP, PERSONAL]`,
      "Sales of X also use your Kept ones".
    - **Rebought later** (within 7 days): `swap_reverse` (likely when the rebuy is still open and the item trades rarely, otherwise maybe).
-   - Always offered: **From another account…** (transfer), **Enter what it cost…** (an opening movement at sale−1 plus a marker
-     answer under the key), and **Leave unresolved** (a dismissal, with a dismiss rule for "always").
+   - **Bought on X** for each other account that has units (choice id `account:<id>`, a transfer).
+   - Always offered: **I know what it cost** (an opening movement at sale−1 plus a marker answer under the key; the amount is
+     for each one, at most `AnswerService.MAX_PRICE`), and **Not a flip, or not sure** (a dismissal, with a dismiss rule for "always").
 5. **stale** (`LONG_HELD`): Flip-pool lots at least 30 days old, minus units other guesses already claim. One suggestion per
-   account+item, anchored on the oldest lot. Choices: Investments, Kept, Used up (expense, CONSUMED rule), Mark as gone
-   (loss or just close), Sold or used elsewhere (close, reason `outside`, dated like used up), and Keep as Flip stock
-   (dismiss rule). The loss answers (Used up, gone as a loss) aren't offered on a row or a group whose cost is more than
-   its accounts' all-time profit (`Det.lossOutOfScale`, one-line reason instead; see w3-migration.md "Old stock at
+   account+item, anchored on the oldest lot. Choices: Investments, Kept, Used up (expense, CONSUMED rule), Sold or used elsewhere
+   (close, reason `outside`, dated like used up), and Still flipping it
+   (dismiss rule). The loss answer (Used up) isn't offered on a row or a group whose cost is more than
+   its accounts' all-time profit (`Det.lossOutOfScale`; see w3-migration.md "Old stock at
    upgrade time"). The guess is Investments when cost ≥ 10M or the qty ≥ 2 GE
    limits, else Kept. Confidence: maybe.
 6. **reverse** (`REVERSE`): a regular v2 flip paired with a buy at least 30 days older, with a rebuy 1h to 7d after the sale,
    on an item with at most 20 trades. Guess: `swap_reverse` (likely). The other answer is "It was a regular flip", which
-   writes a dismiss rule.
+   writes a dismiss rule. A sale the player already said the origin of ("It was one I kept") isn't asked about this way
+   (`SuggestionStore.Filter`); taking that answer back lets the question return.
 
 W2's own `rematch` suggestions (engine-raised, sure) are wrapped into the same view as `MISTAKE` rows.
 
@@ -110,80 +112,81 @@ Every suggestion has:
 - a confidence (sure / likely / maybe);
 - `createdBy` (`origin`): `MIGRATION` when the anchor fill is `Quality.LEGACY` (lots: order time ≤ the account's last legacy
   fill), else `LIVE`;
-- "what we saw" in plain words with `{Kept}` markers.
+- "what we saw" in plain words, and a guess text that reads as a question with a "?" behind it ("One you kept").
 
 ### Answers
 
 | Choice | Writes |
 |---|---|
 | guess / any choice | its records, pinned, origin `SUGGESTION`, key set; event decisions backdated to sale−1 |
-| Enter what it cost… | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref |
-| From another account… | transfers from the named account (by name) |
-| Leave unresolved | `DISMISS/NONE` with the key |
-| Always do this… | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
+| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref |
+| Bought on X | transfers of that account's lots, oldest first, as many units as the sale needs |
+| Not a flip, or not sure / It was a regular flip / Both orders are real / Still flipping it | `DISMISS/NONE` with the key |
+| Always do this | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
 | Accept N sure guesses / Older bulk | unpinned, origin `BULK`, grouped by engine component (`LedgerEngine.components`: items tied by FIFO or choices) |
+
+An answer that has a buy for only a part of a sale (3 of 5) books that part; the rest stays a question of its own.
 
 Every bulk answer is check-then-apply (review B5, N5):
 
-- **Sure guesses** ("Accept N sure guesses", "Use each sure guess"): `checkSure`, then `acceptSure`. Each engine
+- **Sure guesses** ("Yes to N sure recipes" on the list, "Yes to the N sure guesses" on the page of many): `checkSure`, then `acceptSure`. Each engine
   component's guesses are previewed together; a guess that changes another's effect (two products drawing on the same
   inputs) is left for "a look", greedily. A guess's own check is reused from the lazy-check cache while its items are
   unchanged.
-- **Every other bulk** ("Use each guess", leave, Investments, Kept, Used up, Mark as gone, and any `bulk` call):
+- **Every other bulk** ("Yes to our guesses", leave, Investments, Kept, Used up, Sold or used elsewhere, and any `bulk` call):
   `checkBulk` plans every answer, groups them by engine component and previews each group. A group is written whole when
   its preview is clean: no new unknown profit, and no sale loses paired units (a new or bigger missing buy, per fill).
   Otherwise its answers are added one at a time in sale order and each one that would make it dirty is left for a look.
-  "Use each guess" no longer includes recipe and decant guesses: they have their own, stricter button.
+  "Yes to our guesses" doesn't include recipe and decant guesses: they have their own, stricter answer.
 - Each kept group is applied as one engine command, exactly the batch that was previewed. A group the ledger refuses at
   apply time (it changed in between) is not written at all, never half-written, and stays in the view. The toast reports
-  what was written, what was left for a look and what was refused; `Applied.previewed` is what the check previewed.
+  what was written ("Answered 8 sales, 1 in part · profit +90.5M · 67 left") and what was refused; `Applied.previewed` is what
+  the check previewed, `inPart` the sales that stay open for the rest of their units.
 
 Undo reverts the decisions (`revertedAt`) and deletes the movements (`del`). One undo covers a whole bulk answer and is
 atomic: if a write fails part way, what was undone is put back (`Guesses.restore`) and the toast says so. A single
-answer with "always do this" (the answer, then its rule) and "Resolved this month"'s undo work the same way: the groups
+answer with "always do this" (the answer, then its rule) and the undo in "Your answers" work the same way: the groups
 written before a failure are taken back, last first, so a failed click leaves the ledger as it was. After a bulk
-answer or an undo the affected items are scanned again. "Resolved
-this month" lists answers by key from `LedgerSnapshot.answers` and can undo each one.
+answer or an undo the affected items are scanned again. "Your answers" lists the answers of the last 30 days from
+`LedgerSnapshot.answers`, a bulk answer as one row with its parts. Undo there also turns off the rule given with the answer.
 
-Dismissals, "leave unresolved" markers and dismiss rules are filtered out of the view from the snapshot, so they persist
+Dismissals, "not a flip" markers and dismiss rules are filtered out of the view from the snapshot, so they persist
 as decisions and survive restarts and sync.
 
 ### Sidebar (W5 seams)
 
 - `UnresolvedSource.unresolved` gives the inbox: live suggestions only, kind order, then gp. `notCounted` is the sale value
   of missing-buy kinds. It also carries `newCount` (live suggestions newer than the last time the view was opened, persisted
-  through `Options.lastSeen/saveLastSeen`), `olderCount`, `resolvedThisMonth`, `sureWhat` ("recipes and decants"), `scanning`
+  through `Options.lastSeen/saveLastSeen`), `olderCount`, `answered`, `sureWhat` ("recipes and decants"), `scanning`
   and `bulkProgress`.
-- **"Accept N sure guesses" shows the batch check** (review m1): `sureGuesses`, `sureProfit` and `sureNeedsLook` come from
+- **"Yes to N sure recipes" shows the batch check** (review m1): `sureGuesses`, `sureProfit` and `sureNeedsLook` come from
   `UnresolvedService.sureBatch`, the same `checkSure` result the click applies, computed in the background and reused
   while every guess keeps its check on unchanged items. While it runs, the button is hidden and the status line says
   "Checking N sure guesses together…" (`sureChecking`); it never shows the count of sure rows.
 - **High impact first**: the list shows the 5 biggest of each kind; the page of the kind has them all (`group`, up to
   1,000 rows). `Det.INBOX_*` is for the corpus reports only.
 - `detail` gives the choices with the recommended one preselected; input choices are flagged.
-- `preview` is engine-exact (`previewAll` on a copy). It shows this period's profit before→after (`engine.totals` plus the
-  added/removed transactions closing in the period), earlier profit when it differs, Unresolved count before→after, not
-  counted gp, and per-pool unit changes. The Unresolved row is computed from the preview (`unresolvedAfter`): this
-  suggestion leaves, so does every other open sale of the list whose missing units the preview pays (a set break pays all
-  its pieces: 4 → 0), and every sale that loses paired units and isn't open yet is added. "Leave unresolved" and input
-  choices are N → N−1.
+- `preview` is engine-exact (`previewAll` on a copy). It has the profit and the day it lands on ("Profit on Fri 18 Dec +55.0M",
+  as the Profit tab counts it), the units that stay without a buy, other sales it answers or takes a buy from, and what
+  each kind of stock goes from and to. `UnresolvedFiguresTest.everyPreviewIsWhatTheLedgerDoes` applies every answer and
+  compares.
 - `detail` and `preview` check an unchecked backlog guess first (`UnresolvedService.checked`), so its page shows the
   engine's confidence and profit.
 - `rule` returns the rule text, how many past sales it matches and the profit delta if they were changed too (a
-  `FUTURE_AND_PAST` preview). For dismiss rules it's the other open suggestions it would hide. The detail page shows it
-  under "Always do this…" with an opt-in "Also change the earlier ones" checkbox. Pinned rows are never touched by rules
-  (engine).
+  `FUTURE_AND_PAST` preview). For dismiss rules it's the other open suggestions it would hide. The page shows the text under
+  "Always do this", and once ticked a second box for the earlier ones. Pinned rows are never touched by rules (engine).
+- `group(key)` and `previewGroup` are the page of many alike: all of a kind in the list (`KIND|now`) or one age of the pre-2.0
+  backlog (`KIND|0..2`), up to 1,000 rows, those with a guess first. Up to 200 the preview is the batch check of what the
+  click writes; a larger group shows the detectors' estimate ("about").
 - `older` gives the pre-2.0 backlog grouped by kind × age (under 90 days, 90 days to 1 year, over 1 year), with count, at
-  cost, worth now, sure count, examples, and bulk answers: "Use each sure guess", "Use each guess" plus the answers every
-  row in the group shares (leave, Investments, Kept, Used up, Mark as gone). New screen: `UnresolvedOlderScreen`.
-  Opening it starts the lazy checks; a group shows "checking N" until its guesses are checked, and its sure count and
-  "Use each sure guess (A of M) · profit X" are the batch check's numbers (what the click writes).
-- `resolved` gives "Resolved this month" with undo. New screen: `UnresolvedResolvedScreen`.
+  cost, worth now, sure count and examples. Opening it starts the lazy checks; a group shows "checking N" until its guesses
+  are checked, and its sure count and "Yes to the N sure guesses" are the batch check's numbers (what the click writes).
+- `resolved` gives "Your answers" with undo.
 - `actions(delegate)` supports `RESOLVE`: `acceptGuess`, `dismiss`, `acceptAllSure`, `applyChoice(…, always, alsoPast)`,
-  `answerOlder`, `undoResolved`. Each returns a toast with undo. All other actions go to the delegate.
+  `answerGroup`, `undoResolved`. Each returns a toast with undo. All other actions go to the delegate.
 - `ledger(delegate)` fills the Profit tile (`showUnresolved`, count, not counted, new) and adds an **inline fix** to History
-  rows of kind `MISSING_BUY` that match a suggestion (same item, account, sale time ±2 min, with a guess): "Missing buy.
-  Guess: from {Kept}", Use guess / Other answers….
+  rows of kind `MISSING_BUY` that match a suggestion (same item, account, sale time ±2 min): "One you kept? +73.0M" with
+  "Yes" and "Something else…", or "Where did it come from?" without a guess.
 - **Chat**: `missingBuyHint()` is a `MissingBuyHint` for `LiveLoop.setMissingBuyHint`. The `[Flip]` line of a sale with a
   missing buy becomes "… missing buy, guess: from Kept +73M, fix it in the sidebar" once the detectors have seen the sale.
   The first line after a sale usually has no hint yet, because the detectors run after the ledger.
@@ -198,7 +201,7 @@ needed.
 - **During the scan**, only live (2.0-era) sure guesses are checked (`GuessVerifier.verify`). Pre-2.0 ones keep the
   detector's output. `publish` applies the cached checks (`withCheck`). A guess without one is shown as **"not checked
   yet"**: confidence likely, `Suggestion.unchecked`, `UnresolvedRow.checking`. It is never sure, so it is in no sure
-  count and no sure button, and "Use each guess" never includes it.
+  count and no sure button, and "Yes to our guesses" never includes it.
 - **When a screen needs them:**
   - **Older than 2.0 open** (`older()` calls `requestChecks(scope, false)` on every refresh): a background checker
     checks the backlog in chunks of 8 (`CHECK_CHUNK`), most at stake first, taking the other guesses of the same item
@@ -211,7 +214,7 @@ needed.
   - **A bulk accept**: `checkSure` checks again before writing, as before (it reuses a cached check while its items
     are unchanged).
 - **Counts while checks run.** A group shows "checking N" (cyan) and the screen says "Checking N guesses against your
-  ledger; sure ones are added as they pass." Its sure count and "Use each sure guess (A of M) · profit X" appear once
+  ledger; sure ones are added as they pass." Its sure count and "Yes to the N sure guesses" appear once
   every guess of the group has its own check and the group's batch check (`sureBatch`, the same `checkSure` the click
   applies) is done. So the button always shows what the click writes (review m1), and it grows as checks finish.
 - **Cache.** One entry per guess, keyed by key + estimate + unpaired units (one sale can get two suggestions under one
@@ -236,7 +239,7 @@ them pre-2.0:
 | Engine checks in the pass | 855 (300 sure, 555 likely) | 15 live (12 sure, 3 likely) |
 | First backlog page (20 guesses, most at stake) | in the pass | 8.0 s |
 | Rest of the backlog (811 guesses) | in the pass | 105 s, in chunks of 8 while the screen is open |
-| "Use each sure guess", whole backlog: batch check | 62.6 s | 22.8 s (one-guess checks reused) |
+| "Yes to the sure guesses", whole backlog: batch check | 62.6 s | 22.8 s (one-guess checks reused) |
 | … what it writes | 121 of 279, +6.02M | 120 of 278, +33.2M |
 | … apply / undo | 72.7 s / 80.1 s | 17.2 s / 17.5 s, exact, rebuild 0 repairs |
 | Inbox "Accept N sure guesses": batch check | 25.2 s | 10.2 s: 2 of 11, +26.5M (same) |
@@ -256,7 +259,7 @@ column above is the same run as the after column.
 
 `RealDataBulkTest` loads each corpus file as its own profile, checks the whole backlog, then clicks every bulk button
 the sidebar offers: the inbox's "Accept N sure guesses" and, for each "Older than 2.0" group, every answer it lists
-("Use each sure guess", "Use each guess", leave, Investments, Kept, Used up, Mark as gone…). It undoes each one before
+("Yes to the sure guesses", "Yes to our guesses", leave, Investments, Kept, Used up, Sold or used elsewhere…). It undoes each one before
 the next. For each click it asserts that nothing was refused, that what was written equals the check's preview and the
 ledger's profit change, that there are no new missing units and no new unknown profit, and that undo restores the exact
 ledger state.
@@ -268,21 +271,21 @@ run before batching, except the long-held rows):
 | | rows | written | left for a look | written = preview | check + apply | undo |
 |---|---:|---:|---:|---|---:|---:|
 | acc1 inbox "Accept N sure guesses" | 11 | 2 | 9 | +26.5M | 18.5 s | 2.2 s |
-| acc1 missing buy > 1 year, "Use each guess" | 1,404 (128 with a guess) | 14 | 114 | +9.38M | 32.0 s | 1.5 s |
-| acc1 made from parts > 1 year, "Use each sure guess" | 7,937 (263 sure) | 113 | 150 | +27.2M | 24.5 s | 23.3 s |
+| acc1 missing buy > 1 year, "Yes to our guesses" | 1,404 (128 with a guess) | 14 | 114 | +9.38M | 32.0 s | 1.5 s |
+| acc1 made from parts > 1 year, "Yes to the sure guesses" | 7,937 (263 sure) | 113 | 150 | +27.2M | 24.5 s | 23.3 s |
 | acc1 made from parts > 1 year, leave | 7,937 | 7,937 | 0 | 0 | 69.0 s (835 s on 7,532 rows before the per-item rescan) | 48.3 s |
 | acc1 long-held 90 d–1 y, each answer | 201 | 201 | 0 | 0 / −28.0B (used up, gone) | 47–59 s (55–228 s before) | 41–51 s (55–247 s before) |
 | acc1 long-held > 1 year, each answer | 1,062 | 1,062 | 0 | 0 / −2,180B (used up, gone) | 12–24 s (169–381 s before the fast bulk answers below) | 11–24 s (159–347 s) |
 | acc3 long-held > 1 year, each answer | 95 | 95 | 0 | 0 / −1.93B (used up, gone) | 0.8–1.1 s | 0.8–1.0 s |
-| acc2 made from parts, "Use each sure guess" | 1,648 (230 sure) | 35 | 195 | +6.96M | 0.7 s | 0.7 s |
-| acc3 made from parts > 1 year, "Use each sure guess" | 44 (29 sure) | 22 | 7 | −914K | 85 ms | 105 ms |
+| acc2 made from parts, "Yes to the sure guesses" | 1,648 (230 sure) | 35 | 195 | +6.96M | 0.7 s | 0.7 s |
+| acc3 made from parts > 1 year, "Yes to the sure guesses" | 44 (29 sure) | 22 | 7 | −914K | 85 ms | 105 ms |
 
-"Use each guess" now holds back a guess whose group preview would unpair a sale or add unknown profit. Before, the
+"Yes to our guesses" now holds back a guess whose group preview would unpair a sale or add unknown profit. Before, the
 same button wrote the sure recipe guesses through the unchecked path: +43.6M against +4.45M shown, plus 10
 unknown-profit sales.
 
 **Batched decisions (the largest long-held group used to not finish).** acc1's "long-held over 1 year" group (1,062
-rows): before, "Use each guess" got through check and apply, but its undo was still running when the run was stopped
+rows): before, "Yes to our guesses" got through check and apply, but its undo was still running when the run was stopped
 after 2 h 10 min. `Ledger.onDecision` recalculated the item for every decision of a batch, and each recalculation looked
 up every decision of the profile per lot (pool tags, rules, trade flags): decisions × lots × decisions per batch, and
 every later batch on that component replayed them all. Now:
@@ -315,7 +318,7 @@ the real-data run clicks them, each one undone before the next:
 
 | answer | before: check + apply | before: undo | now: check + apply | now: undo |
 |---|---:|---:|---:|---:|
-| Use each guess | 2 min 49 s | 2 min 39 s | 14.9 s | 14.9 s |
+| Yes to our guesses | 2 min 49 s | 2 min 39 s | 14.9 s | 14.9 s |
 | Investments | 2 min 58 s | 2 min 49 s | 16.2 s | 15.3 s |
 | Kept | 3 min 29 s | 3 min 30 s | 17.2 s | 15.8 s |
 | Used up | 4 min 2 s | 5 min 47 s | 19.7 s | 18.5 s |
@@ -365,7 +368,7 @@ Where the time went, and what changed:
 - **Smaller costs that grew with the profile.** Account clustering and item components now look only at the choices that
   tie accounts or items, and gathering a component reads its items' choices through an index. A rebuilt component no
   longer forces the whole stub-lot index to be rebuilt. A replay matches identical stored transactions directly, encoding
-  only the rest. Groups of dismissals only ("Keep it as Flip stock", "Leave unresolved") change nothing a ledger derives,
+  only the rest. Groups of dismissals only ("Still flipping it", "Not a flip, or not sure") change nothing a ledger derives,
   so they are journaled without a recalculation.
 
 Equality: `PreparedGroupsTest` (random histories, 30 seeds) checks that prepared groups equal one command per group and
@@ -449,11 +452,9 @@ Every next start and every start after new trades shows exactly what a fresh sca
 
 ## Renders
 
-`./gradlew renderUnresolved` renders 13 states at 225 and 242 px to `docs/v2/renders/w4/` (plus `sheet-*.png`). They
-use a scripted demo profile (`UnresolvedDemo`: made-up trades on the sample accounts) run through the real engine,
-detectors and `UnresolvedSidebar`; the rest of the sidebar comes from the W5 sample data. States: Profit tile, list
-(high impact, then all), detail for a Kept missing buy (with "Always do this…" open), recipe, other account, long-held
-and reverse, Older than 2.0, the accept-sure toast, Resolved this month, and the History inline fix.
+`./gradlew renderUnresolved -Pout=<dir> [-Ponly=01-list]` renders every state of the pages at 242 and 225 px, 2x, at the real
+heights (`-fold` is the small client). They use a scripted demo profile (`UnresolvedDemo`: made-up trades on the sample
+accounts) run through the real engine, detectors and `UnresolvedSidebar`; the rest of the sidebar comes from the W5 sample data.
 
 `./gradlew renderMigration` renders the upgrade window's preview step with the old-stock row (285 px, synthetic numbers):
 `w4-14` decide later (the default), `w4-15` used up (only All time moves: each item's loss is dated at its last 1.x
@@ -479,7 +480,7 @@ LEDGER_DATA_DIR=…/scratch/v2-poc/data LEDGER_CACHE_DIR=…/scratch/v2-poc/anal
 | Incremental pass after one day of the largest account (50 lines) | **0.9–1.7 s** |
 | Engine check of sure guesses (review B5, `RealDataSureTest`) | live guesses in the pass, backlog lazily (see "Lazy checks of backlog guesses"): largest account full pass 23.4 s with 15 checks (was 147.3 s with 855); first backlog page 8.0 s, the other 811 in 105 s; others 0.74 s, 0.18 s, 25 ms |
 | Accept the sure guesses, largest account's inbox (11) | batch check 10.2 s: 2 accepted, 9 need a look; written +26.5M = preview; rebuild 0 repairs; undo exact |
-| "Use each sure guess" over each backlog | largest: 120 of 278, +33.2M = preview, 8,314 fewer missing units, check 22.8 s, apply 17.2 s, undo 17.5 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
+| "Yes to the sure guesses" over each backlog | largest: 120 of 278, +33.2M = preview, 8,314 fewer missing units, check 22.8 s, apply 17.2 s, undo 17.5 s exact; acc2: 37 of 232, +7.06M; acc3: 22 of 29, −914K. No new unknown profit, 0 repairs |
 
 Loading dominates. On the plugin's real store the loads are memory-mapped segment reads. The pass runs once per start,
 off the ledger thread at min priority. After that, only changed items are rescanned.
@@ -599,10 +600,10 @@ with only the signed change coloured. Older-than-2.0 cards keep their explanatio
   ```
   `lastSeen` / `saveLastSeen` should be persisted in the profile settings (W9).
 - **Multi-lot answers write several decisions that share one key** (one move per lot for long-held, one recipe per missing
-  run). `SuggestionRecord.guess` holds the first. Undo and "Resolved this month" group them by key.
+  run). `SuggestionRecord.guess` holds the first. Undo and "Your answers" group them by key.
 - **"Always do this…" for recipes, cross-account and reverse.** The rule model has no policy for "always make X from Y",
   "always transfer from Z" or "always reverse", and the validator needs a policy or `dismiss`. So these choices offer only
-  the "leave unresolved" variant (a dismiss rule). Owner: W2/W8, if wanted.
+  the "not a flip" variant (a dismiss rule). Owner: W2/W8, if wanted.
 - **Suggestion records (`sug`) are not persisted.** The view is recomputed at start, mostly from the disposable
   pass cache (see "Lean backlog rows and the pass cache"). Only answers persist. `SuggestionRecord` stays the wire shape for sync if needed later.
 - **Produced items**: the rule is "never bought on any account and nothing held" → skipped. A user-set PRODUCED policy (W2
