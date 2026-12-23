@@ -15,11 +15,13 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Test;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** The sync client's loop over stubs: protocol, backoff, local mode, held records, pull-before-match. */
@@ -476,6 +478,115 @@ public class SyncV2EngineTest
 		assertEquals(SyncV2Status.State.SYNCED, engine.tick().getState());
 		assertTrue("the first upload went", ledger.outbox.isEmpty());
 		assertFalse(engine.isLocal());
+	}
+
+	/** Who asks for the next pull gets a round that began after, whole or failed, and nothing when none will run. */
+	@Test
+	public void theNextPullIsOverOnceItHasEverything()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), host, clock::get);
+		engine.tick();
+		int before = stub.pulls;
+		for (int i = 0; i < 2 * SyncV2Engine.MAX_PAGES_PER_TICK + 1; i++)
+		{
+			stub.remote.add(trade("r" + i, "1")); // two a page: a page more than one tick pulls
+		}
+		stub.serverCursor = stub.remote.size();
+		CompletableFuture<Void> f = engine.nextPull();
+		assertFalse(f.isDone());
+		engine.tick();
+		assertTrue("asked for a round", stub.pulls > before);
+		assertFalse("the site has more", f.isDone());
+		engine.tick();
+		assertTrue(f.isDone());
+		assertEquals(clock.get(), engine.pulledAllAt());
+
+		// a round under way when it is asked for doesn't count
+		CompletableFuture<?>[] during = {null};
+		stub.onPull = () -> during[0] = during[0] == null ? engine.nextPull() : during[0];
+		engine.requestSync();
+		engine.tick();
+		assertFalse(during[0].isDone());
+		engine.tick();
+		assertTrue(during[0].isDone());
+	}
+
+	@Test
+	public void theNextPullOfASyncThatCantRunIsNone()
+	{
+		Host host = new Host();
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), host, clock::get);
+		stub.failure = new IOException("offline (test)");
+		CompletableFuture<Void> f = engine.nextPull();
+		engine.tick();
+		assertTrue("failed: over", f.isDone());
+		assertNull("backing off", engine.nextPull());
+		clock.addAndGet(SyncV2Engine.MAX_BACKOFF_MS);
+		assertFalse("tried again", engine.nextPull().isDone());
+
+		host.enabled = false;
+		assertNull("signed out", engine.nextPull());
+
+	}
+
+	/** An install that never synced, in the random delay before its first round: a login asks the site, and only that. */
+	@Test
+	public void aLoginBeforeTheFirstSyncWaitsOnlyWhenAnotherPcSynced()
+	{
+		Stub nothing = new Stub();
+		Ledger ledger = new Ledger();
+		ledger.outbox.add(trade("t1", "1"));
+		SyncV2Engine engine = new SyncV2Engine(nothing, ledger, new Host(), clock::get, new Random(1));
+		engine.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		engine.tick();
+		assertEquals(0, nothing.calls);
+		CompletableFuture<Void> f = engine.nextPull();
+		engine.tick();
+		assertTrue("the site has nothing to wait for", f.isDone());
+		assertEquals("one hello", 1, nothing.calls);
+		assertEquals("the upload keeps its delay", 1, ledger.outbox.size());
+
+		Stub used = new Stub();
+		used.remote.add(trade("r1", "1"));
+		used.serverCursor = 1;
+		Ledger second = new Ledger();
+		second.outbox.add(trade("t2", "1"));
+		SyncV2Engine late = new SyncV2Engine(used, second, new Host(), clock::get, new Random(1));
+		late.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		late.tick();
+		f = late.nextPull();
+		late.tick();
+		assertTrue(f.isDone());
+		assertTrue("pulled before the login went on", used.pulls > 0);
+		assertTrue(late.pulledAllAt() > 0);
+
+		Stub down = new Stub();
+		down.failure = new IOException("offline (test)");
+		SyncV2Engine offline = new SyncV2Engine(down, new Ledger(), new Host(), clock::get, new Random(1));
+		offline.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		f = offline.nextPull();
+		offline.tick();
+		assertTrue("no answer: no wait", f.isDone());
+	}
+
+	/** A round due only later: who waits gets one anyway, never an answer without a pull. */
+	@Test
+	public void aWaiterIsNeverAnsweredWithoutAPull()
+	{
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), new Host(), clock::get);
+		engine.tick();
+		clock.addAndGet(1_000);
+		engine.tick();
+		int before = stub.pulls;
+		CompletableFuture<Void> f = engine.nextPull();
+		engine.unrequestForTest(); // as a tick that comes between the question and the request sees it
+		engine.tick();
+		assertTrue(f.isDone());
+		assertEquals(before + 1, stub.pulls);
 	}
 
 	@Test

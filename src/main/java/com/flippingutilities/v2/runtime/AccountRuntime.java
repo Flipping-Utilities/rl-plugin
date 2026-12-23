@@ -104,6 +104,8 @@ final class AccountRuntime
 	 * its end, or the order that followed it in the slot.
 	 */
 	java.util.function.Supplier<List<TradeRecord>> slotTrades = Collections::emptyList;
+	/** Offers other clients, or an earlier session, left waiting may be recorded now ({@link Player#foldEarlier} later, else). */
+	java.util.function.BooleanSupplier mayFold = () -> true;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
 	PreAccountStore preAccount;
 
@@ -422,8 +424,11 @@ final class AccountRuntime
 			try
 			{
 				coalescer.recover();
-				foldPending();
-				foldPreAccount();
+				if (mayFold.getAsBoolean())
+				{
+					foldPending();
+					foldPreAccount();
+				}
 				List<OfferSeen> batch = new ArrayList<>(queued);
 				for (int i = 0; ; i++)
 				{
@@ -669,6 +674,61 @@ final class AccountRuntime
 			}, false);
 		}
 
+		/**
+		 * Offers that waited while the account was open here, in the order seen: everything journaled is from before them. What
+		 * can't be recorded now is queued like any offer.
+		 */
+		void record(PreAccountStore.Waiting w) throws IOException
+		{
+			Exception failed = null;
+			try
+			{
+				coalescer.catchUp(); // the lines they waited for can be of orders this player has open
+			}
+			catch (IOException | RuntimeException e)
+			{
+				failed = e;
+			}
+			for (int i = 0; i <= w.snapshots.size(); i++)
+			{
+				try
+				{
+					if (w.slots != null && i == w.slotsIndex)
+					{
+						loginSlots(w.slots, w.slotsAt);
+					}
+					if (i < w.snapshots.size())
+					{
+						observe(w.snapshots.get(i));
+					}
+				}
+				catch (IOException | RuntimeException e)
+				{
+					failed = failed == null ? e : failed;
+				}
+			}
+			if (failed != null)
+			{
+				throw failed instanceof IOException ? (IOException) failed : new IOException(failed);
+			}
+		}
+
+		/** An offer that will wait: what moved while logged out did since the account was last watched, as of now. */
+		OfferSeen watchedSince(OfferSeen o)
+		{
+			long since = o.getQuality() == Quality.OFFLINE && o.getAtMin() <= 0 ? offlineSince() : 0;
+			return since <= 0 ? o : new OfferSeen(o.getTrade(), Math.min(since, o.getAtMax()), o.getAtMax(), o.getQuality(), o.getStart(),
+				o.getUnfilledAt());
+		}
+
+		/** Every id of the tracker's that is recorded as something else in this session. */
+		Map<String, RecordedAs> renamed()
+		{
+			Map<String, RecordedAs> out = new HashMap<>(replaced);
+			aliases().keySet().forEach(id -> out.put(id, recordedAs(id)));
+			return out;
+		}
+
 		/** What a snapshot of the tracker's is recorded as. */
 		RecordedAs recordedAs(String id)
 		{
@@ -831,6 +891,14 @@ final class AccountRuntime
 				loginSlotsIndex = w.slotsIndex;
 			}
 			persistQueued();
+		}
+
+		/** What {@link #tryLease} left for later: the other PCs' lines it waited for are here. */
+		void foldEarlier() throws IOException
+		{
+			coalescer.catchUp();
+			foldPending();
+			foldPreAccount();
 		}
 
 		/** Other clients' offers seen before the account opened there (they exited, or haven't opened it yet). */

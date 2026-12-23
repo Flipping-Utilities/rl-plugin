@@ -758,7 +758,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			AccountRuntime a = accounts.get(hash);
 			if (a == null || converting.contains(hash) || suspended.containsKey(hash) || a.store.isReadOnly()
-				|| engine.isSettling(hash))
+				|| holdsOffers(hash))
 			{
 				continue;
 			}
@@ -790,16 +790,52 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** What the offers that waited were recorded as, by their tracker's ids, until the recorder asks. */
+	private final Map<String, Map<String, RecordedAs>> renamed = new ConcurrentHashMap<>();
+
+	/** Orders of the account that the live tracker has under another id, once: they waited when they were seen. Any thread. */
+	Map<String, RecordedAs> takeRenamed(String hash)
+	{
+		Map<String, RecordedAs> out = hash == null ? null : renamed.remove(hash);
+		return out == null ? Collections.emptyMap() : out;
+	}
+
 	/** This client's offers kept before the account opened go to its player (saved there first, then dropped here). */
 	private void adoptWaiting(AccountRuntime a)
 	{
-		PreAccountStore.Waiting w = a.player == null ? null : pre.take(a.hash);
-		if (w != null)
+		if (a.player == null || holdsOffers(a.hash) || !pre.has(a.hash))
 		{
-			a.player.adopt(w);
-			pre.forget(a.hash);
-			log.info("account {}: {} offers seen before it opened here are recorded now", a.hash, w.snapshots.size());
+			return;
 		}
+		boolean open = heldOpen.remove(a.hash);
+		if (open && !a.player.leased)
+		{
+			tryLeasePlayer(a);
+		}
+		PreAccountStore.Waiting w = pre.take(a.hash);
+		if (open && a.player.leased && a.player.queued.isEmpty())
+		{
+			try
+			{
+				a.player.record(w);
+				writeOk(a);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				writeFailed(a, "offers that waited", e, true); // they are queued in the account's own pending file
+			}
+			pre.forget(a.hash);
+			renamed.put(a.hash, a.player.renamed());
+			if (publishBuys(a))
+			{
+				changed();
+			}
+			log.debug("account {}: {} offers that waited are recorded", a.hash, w.snapshots.size());
+			return;
+		}
+		a.player.adopt(w);
+		pre.forget(a.hash);
+		log.info("account {}: {} offers seen before it opened here are recorded now", a.hash, w.snapshots.size());
 	}
 
 	/**
@@ -879,6 +915,10 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void foldOthersWaiting()
 	{
+		if (!mayFold(null))
+		{
+			return;
+		}
 		for (String hash : pre.waitingAccounts())
 		{
 			AccountRuntime a = accounts.get(hash);
@@ -892,6 +932,16 @@ public final class V2Runtime implements AutoCloseable
 			tryLeasePlayer(a);
 			stopPlaying(a, now);
 		}
+	}
+
+	/** What every few seconds does (tests). */
+	CompletableFuture<Void> foldOthersNowForTest()
+	{
+		return engine.submit(() ->
+		{
+			foldOthersWaiting();
+			return null;
+		});
 	}
 
 	/** Before letting the writer role go: following resumes from the journals' current end (all applied here). */
@@ -915,6 +965,30 @@ public final class V2Runtime implements AutoCloseable
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
 			consumeInbox(a);
+		}
+		sendLetGo();
+	}
+
+	/** Accounts another client of this PC recorded lines of since they were last sent. Ledger thread. */
+	private final java.util.Set<String> playedInAnother = new HashSet<>();
+
+	/** Another client let an account go, and its last lines are journaled here: this one syncs, so it sends them now. */
+	private void sendLetGo()
+	{
+		OtherPcs others = otherPcs;
+		boolean gone = false;
+		for (java.util.Iterator<String> it = playedInAnother.iterator(); it.hasNext(); )
+		{
+			AccountRuntime a = accounts.get(it.next());
+			if (a == null || (a.player == null && a.store.playerFree()))
+			{
+				it.remove();
+				gone = true;
+			}
+		}
+		if (gone && others != null)
+		{
+			others.push();
 		}
 	}
 
@@ -955,6 +1029,10 @@ public final class V2Runtime implements AutoCloseable
 					if (!b.getRecords().isEmpty())
 					{
 						journalBatch(a, b.getRecords());
+						if (a.player == null)
+						{
+							playedInAnother.add(a.hash);
+						}
 					}
 					a.inboxPos = b.getEnd();
 				}
@@ -1778,6 +1856,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		foldWaiting();
 		playerWork();
+		changed();
 	}
 
 	interface FolderMove
@@ -2398,6 +2477,7 @@ public final class V2Runtime implements AutoCloseable
 		a.v1.setOverlay(d -> host.v1Fields(a.v1Name, d));
 		a.preAccount = pre;
 		a.slotTrades = () -> engine.slotTrades(hash);
+		a.mayFold = () -> mayFold(hash);
 		return a;
 	}
 
@@ -2738,8 +2818,11 @@ public final class V2Runtime implements AutoCloseable
 		}
 		loggedIn = hash;
 		loggedInName = displayName;
+		OtherPcs others = otherPcs;
+		CompletableFuture<?> pull = others == null ? null : others.pull();
 		engine.submit(() ->
 		{
+			waitForOtherPcs(hash, pull);
 			writeClientLogin(hash, displayName);
 			// the account logged in here records here (into its inbox, once its player lease is free)
 			AccountRuntime a = accounts.get(hash);
@@ -2999,6 +3082,12 @@ public final class V2Runtime implements AutoCloseable
 				pre.slots(hash, slots, loginAt);
 				return null;
 			}
+			if (holdsOffers(hash))
+			{
+				heldOpen.add(hash);
+				pre.slots(hash, slots, loginAt);
+				return null;
+			}
 			a.player.loginSlots(slots, loginAt);
 			writeOk(a);
 			if (publishBuys(a))
@@ -3203,6 +3292,173 @@ public final class V2Runtime implements AutoCloseable
 		return recorded;
 	}
 
+	/** Sync, as far as recording needs it: the same account played on another PC a moment ago ({@code docs/v2/sync.md}). */
+	public interface OtherPcs
+	{
+		/**
+		 * Completes once a pull that starts from now on is over, whatever came of it. Null when there is none to wait for:
+		 * signed out, sync off, the site not reachable. Never waits. Any thread.
+		 */
+		CompletableFuture<?> pull();
+
+		/** The last fills of an account that logged out are journaled: they go up now. Never waits. */
+		void push();
+	}
+
+	/** How long a login's offers wait for the other PCs' lines at most. */
+	static final long OTHER_PCS_MS = 15_000;
+	private volatile OtherPcs otherPcs;
+	/** Tests: another limit. */
+	volatile long otherPcsMs = OTHER_PCS_MS;
+	/** Accounts whose offers wait since their login here, each with that login's own mark. Ledger thread. */
+	private final Map<String, Object> waitingForOtherPcs = new ConcurrentHashMap<>();
+	/**
+	 * Accounts with offers in {@link #pre} that this client saw while it had them open: nothing of them is journaled since
+	 * but what the other PCs did before. Ledger thread.
+	 */
+	private final java.util.Set<String> heldOpen = new HashSet<>();
+
+	public void setOtherPcs(OtherPcs o)
+	{
+		otherPcs = o;
+		if (o != null && firstPullPending)
+		{
+			awaitPull(o.pull(), why -> firstPullOver());
+		}
+	}
+
+	/**
+	 * Before {@link #start}, when sync is on: offers an earlier session left in {@code .pending} (it stopped while they waited)
+	 * wait again until this one has the other PCs' lines, for {@link #OTHER_PCS_MS} at most.
+	 */
+	public void expectOtherPcs()
+	{
+		firstPullPending = true;
+		awaitPull(new CompletableFuture<>(), why -> firstPullOver());
+	}
+
+	private volatile boolean firstPullPending;
+
+	private void firstPullOver()
+	{
+		if (firstPullPending)
+		{
+			firstPullPending = false;
+			foldEarlier();
+		}
+	}
+
+	/** What an earlier session or another client left waiting may be recorded now. {@code hash}: for this account, null: any. */
+	private boolean mayFold(String hash)
+	{
+		return !firstPullPending && (hash == null || !holdsOffers(hash));
+	}
+
+	/** The account played here has what was left waiting for it recorded, in front of what it holds itself. Ledger thread. */
+	private void foldEarlier()
+	{
+		AccountRuntime a = loggedIn == null ? null : accounts.get(loggedIn);
+		if (a == null || a.player == null || !a.player.leased || !mayFold(a.hash))
+		{
+			return;
+		}
+		try
+		{
+			a.player.foldEarlier();
+			writeOk(a);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			writeFailed(a, "offers an earlier session left", e, true);
+		}
+	}
+
+	/**
+	 * A login: what the GE shows can come from another PC, whose lines are still on their way. Recorded before they come, an
+	 * order placed there would be a new one here, and count twice. Ledger thread, before anything of the login is recorded.
+	 */
+	private void waitForOtherPcs(String hash, CompletableFuture<?> pull)
+	{
+		if (pull == null || pull.isDone())
+		{
+			waitingForOtherPcs.remove(hash);
+			return;
+		}
+		Object login = new Object();
+		waitingForOtherPcs.put(hash, login);
+		awaitPull(pull, why -> otherPcsAnswered(hash, login, why));
+	}
+
+	private interface Answered
+	{
+		void now(String why) throws IOException;
+	}
+
+	/** Runs {@code then} once on the ledger thread: when the pull is over, or after {@link #OTHER_PCS_MS}. */
+	private void awaitPull(CompletableFuture<?> pull, Answered then)
+	{
+		java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
+		Consumer<String> end = why ->
+		{
+			if (over.compareAndSet(false, true))
+			{
+				try
+				{
+					engine.submit(() ->
+					{
+						then.now(why);
+						return null;
+					});
+				}
+				catch (RuntimeException stopped)
+				{
+					log.debug("stopping: what waits for the other PCs does until the next start", stopped);
+				}
+			}
+		};
+		if (pull == null)
+		{
+			end.accept("nothing to wait for");
+			return;
+		}
+		pull.whenComplete((v, e) -> end.accept("pulled"));
+		try
+		{
+			scheduler.schedule(() -> end.accept("no answer in time"), otherPcsMs, TimeUnit.MILLISECONDS);
+		}
+		catch (RuntimeException stopped)
+		{
+			end.accept("stopping");
+		}
+	}
+
+	private void otherPcsAnswered(String hash, Object login, String why) throws IOException
+	{
+		if (!waitingForOtherPcs.remove(hash, login))
+		{
+			return; // another login since, with its own wait
+		}
+		log.debug("account {}: its offers are recorded now ({})", hash, why);
+		if (!primary && !closed)
+		{
+			followWork(true); // the writer pulled: its journal lines are read first
+		}
+		firstPullOver();
+		foldEarlier();
+		recordHeld();
+		OtherPcs others = otherPcs;
+		if (!hash.equals(loggedIn) && others != null)
+		{
+			others.push(); // it logged out while they waited: that push went without them
+		}
+	}
+
+	/** The offers of this account wait in {@link #pre} though it is open here: what it traded isn't all recorded. Any thread. */
+	boolean holdsOffers(String hash)
+	{
+		return engine.isSettling(hash) || waitingForOtherPcs.containsKey(hash);
+	}
+
 	/** An offer whose start nobody is known to have seen. */
 	public CompletableFuture<RecordedAs> observe(String hash, TradeRecord t, long atMin, long atMax, Quality quality)
 	{
@@ -3213,11 +3469,12 @@ public final class V2Runtime implements AutoCloseable
 	private RecordedAs record(String hash, OfferSeen offer, long t0) throws IOException
 	{
 		AccountRuntime a = accounts.get(hash);
-		if (a != null && engine.isSettling(hash))
+		if (a != null && holdsOffers(hash))
 		{
-			// sync v2 is recalculating this account between other work (a large pull): the offer waits for the end
-			// of it (LedgerEngine.onSettled records it), in a file: this client can stop before
-			pre.add(hash, offer);
+			// another PC's lines are on their way, or sync recalculates the account between other work (a large pull): the
+			// offer waits for the end of it (otherPcsAnswered, LedgerEngine.onSettled), in a file: this client can stop before
+			heldOpen.add(hash);
+			pre.add(hash, a.player == null ? offer : a.player.watchedSince(offer));
 			return null;
 		}
 		if (a != null && a.player == null && !converting.contains(hash))
@@ -3313,6 +3570,11 @@ public final class V2Runtime implements AutoCloseable
 				stopPlaying(a, at > 0 ? at : options.now());
 			}
 			engine.flush().join();
+			OtherPcs others = otherPcs;
+			if (a != null && others != null)
+			{
+				others.push(); // the next login can be on another PC, in a moment
+			}
 			return null;
 		}).whenComplete((v, e) -> failed(hash, "logout save", e));
 		changed();
@@ -5107,6 +5369,8 @@ public final class V2Runtime implements AutoCloseable
 	public static final String DELETED_DIR = ".deleted";
 	/** 1.x files whose account was deleted but which the user kept: never upgraded again while unchanged. */
 	static final String V1_SKIP_FILE = "v1-skip.json";
+	/** Its last offers wait for the other PCs' lines: they look untracked until they are recorded. */
+	static final String STILL_SYNCING = "Still syncing, try again in a moment";
 	/** Source of trades written from the GE history tab. */
 	public static final String SOURCE_IMPORT = "import";
 
@@ -5230,6 +5494,10 @@ public final class V2Runtime implements AutoCloseable
 			if (converting.contains(hash))
 			{
 				throw new IllegalStateException("This account is being rebuilt; try again in a moment");
+			}
+			if (holdsOffers(hash))
+			{
+				throw new IllegalStateException(STILL_SYNCING);
 			}
 			acquirePrimary();
 			List<LedgerRecord> records = new ArrayList<>();
