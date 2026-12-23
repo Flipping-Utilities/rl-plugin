@@ -172,6 +172,13 @@ tasks.register('renderItem', JavaExec) {
     args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
 
+// Holdings and the search, over a real ledger: ./gradlew renderHoldings [-Pout=dir] [-Ponly=01-all,20-search]
+tasks.register('renderHoldings', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.HoldingsRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
+
 tasks.register('renderMigration', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.MigrationWizardRenders'

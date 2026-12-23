@@ -249,7 +249,7 @@ final class ItemWords
 	}
 
 	/** A price that, cut to the digits {@link UiFormat#price} shows, isn't below the real one: selling at it must not lose. */
-	private static long shownUp(long price)
+	static long shownUp(long price)
 	{
 		long step = 1;
 		if (price >= 100_000)

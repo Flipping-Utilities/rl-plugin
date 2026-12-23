@@ -101,7 +101,7 @@ public class ItemScreen extends Screen
 		add(header, BorderLayout.NORTH);
 		chart = new ItemChart(ctl);
 		list = new ItemList(ctl, nav, this::refresh);
-		holding.onPress(nav::openHoldings);
+		holding.onPress(() -> nav.openHolding(itemId));
 		holding.setToolTipText("Open Holdings. The estimate is what selling them at the wiki price makes, after tax");
 		plan.setBorder(new EmptyBorder(0, 6, 4, 6));
 		plan.setToolTipText("At the wiki prices now, after tax");

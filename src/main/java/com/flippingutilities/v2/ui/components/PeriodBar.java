@@ -24,7 +24,8 @@ import javax.swing.SwingConstants;
 
 /**
  * The period choice: one strip with the everyday periods, and a last part that opens a menu with the rest. A period picked
- * there gives that part its name ("18 Dec"), so what is selected can always be seen. The parts stay where they are.
+ * there gives that part its name ("18 Dec"), so what is selected can always be seen. The parts stay where they are. Without
+ * a menu it is a strip of choices like any other.
  */
 public class PeriodBar extends JComponent
 {
@@ -35,6 +36,8 @@ public class PeriodBar extends JComponent
 
 	private final List<String> keys = new ArrayList<>();
 	private final List<String> labels = new ArrayList<>();
+	private final String what;
+	/** Null: there is no menu. */
 	private final String more;
 	private final Consumer<String> onPick;
 	private final Runnable onMore;
@@ -47,9 +50,21 @@ public class PeriodBar extends JComponent
 	private boolean focused;
 	private boolean known;
 
+	/** @param what what is chosen here, for screen readers */
+	public PeriodBar(String what, Consumer<String> onPick)
+	{
+		this(what, null, onPick, () -> { });
+	}
+
 	/** @param more what the last part says while none of its periods is selected */
 	public PeriodBar(String more, Consumer<String> onPick, Runnable onMore)
 	{
+		this("Period", more, onPick, onMore);
+	}
+
+	private PeriodBar(String what, String more, Consumer<String> onPick, Runnable onMore)
+	{
+		this.what = what;
 		this.more = more;
 		this.moreLabel = more;
 		this.onPick = onPick;
@@ -117,12 +132,20 @@ public class PeriodBar extends JComponent
 		return this;
 	}
 
+	public void relabel(String key, String label)
+	{
+		if (!label.equals(labels.set(keys.indexOf(key), label)))
+		{
+			repaint();
+		}
+	}
+
 	/** Shows what is selected, without firing: one of the parts, or with a {@code menuLabel} a period of the menu. */
 	public void show(String key, String menuLabel)
 	{
 		String label = menuLabel == null ? more : menuLabel;
 		String part = menuLabel == null ? key : null;
-		if (!known || !Objects.equals(part, selected) || !label.equals(moreLabel))
+		if (!known || !Objects.equals(part, selected) || !Objects.equals(label, moreLabel))
 		{
 			known = true;
 			selected = part;
@@ -154,7 +177,7 @@ public class PeriodBar extends JComponent
 	private int selected()
 	{
 		int i = keys.indexOf(selected);
-		return i < 0 ? keys.size() : i;
+		return i >= 0 ? i : more == null ? 0 : keys.size();
 	}
 
 	private void press()
@@ -181,7 +204,7 @@ public class PeriodBar extends JComponent
 					return;
 				}
 				int to = cursor + (e.getKeyCode() == KeyEvent.VK_LEFT ? -1 : 1);
-				if (to >= 0 && to <= keys.size())
+				if (to >= 0 && to <= keys.size() - (more == null ? 1 : 0))
 				{
 					cursor = to;
 					if (to < keys.size())
@@ -192,6 +215,10 @@ public class PeriodBar extends JComponent
 				}
 				break;
 			case KeyEvent.VK_DOWN:
+				if (more == null)
+				{
+					return;
+				}
 				onMore.run();
 				break;
 			case KeyEvent.VK_ENTER:
@@ -222,8 +249,8 @@ public class PeriodBar extends JComponent
 		{
 			text += fm.stringWidth(l);
 		}
-		int n = labels.size() + 1;
-		int last = Math.max(fm.stringWidth(ROOM), fm.stringWidth(moreLabel)) + MARK;
+		int n = labels.size() + (more == null ? 0 : 1);
+		int last = more == null ? 0 : Math.max(fm.stringWidth(ROOM), fm.stringWidth(moreLabel)) + MARK;
 		int each = Math.max(0, getWidth() - text - last) / n;
 		int[] x = new int[n + 1];
 		for (int i = 0; i < n - 1; i++)
@@ -238,7 +265,7 @@ public class PeriodBar extends JComponent
 	{
 		int[] x = edges();
 		int i = 0;
-		while (i < labels.size() && at >= x[i + 1])
+		while (i < x.length - 2 && at >= x[i + 1])
 		{
 			i++;
 		}
@@ -262,7 +289,7 @@ public class PeriodBar extends JComponent
 				@Override
 				public String getAccessibleName()
 				{
-					return "Period: " + selectedLabel();
+					return what + ": " + selectedLabel();
 				}
 
 				@Override
@@ -286,7 +313,7 @@ public class PeriodBar extends JComponent
 			g.fillRect(0, 0, getWidth(), H);
 			int[] x = edges();
 			int on = known ? selected() : -1;
-			for (int i = 0; i <= labels.size(); i++)
+			for (int i = 0; i < x.length - 1; i++)
 			{
 				int w = x[i + 1] - x[i];
 				boolean menu = i == labels.size();

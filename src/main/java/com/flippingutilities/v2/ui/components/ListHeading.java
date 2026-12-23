@@ -8,6 +8,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import javax.swing.JComponent;
@@ -118,6 +119,11 @@ public class ListHeading extends JComponent
 	private final Sum sum = new Sum();
 	private final Order orderMenu = new Order();
 
+	public ListHeading()
+	{
+		this("", null, null);
+	}
+
 	/** @param part a part of the list that can be shown alone ("Recipes") */
 	public ListHeading(String part, Runnable onPart, Runnable onAll)
 	{
@@ -169,6 +175,16 @@ public class ListHeading extends JComponent
 			orderMenu.repaint();
 		}
 		revalidate();
+	}
+
+	/** A list without such a part; {@code of} says what it lists when there are more under it ("Flip stock 10"), or null. */
+	public void show(String order, String of, long count)
+	{
+		show(order, (int) count, 0, 0, false, false);
+		if (of != null)
+		{
+			sum.show(Arrays.asList(Seg.of(of, Theme.TEXT), Seg.of(" " + count, Theme.TEXT)), of + ", " + count, null, null);
+		}
 	}
 
 	private void showAll()

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import lombok.Value;
 
 /**
@@ -39,6 +40,46 @@ final class OldTotals
 			return size() > KEPT;
 		}
 	};
+
+	/** The accounts by their "hide history before" cut-off (0: none): each is counted from its own. */
+	static Map<Long, Set<String>> byCutOff(LedgerSidebarSource.Host host, Set<String> accounts)
+	{
+		Map<Long, Set<String>> out = new TreeMap<>();
+		for (String a : accounts)
+		{
+			Long cutOff = host.hiddenBefore(a);
+			out.computeIfAbsent(cutOff == null ? 0 : cutOff, k -> new TreeSet<>()).add(a);
+		}
+		return out;
+	}
+
+	/** {@link #of}, every account from its own cut-off on, added up. */
+	List<PeriodTotals> since(LedgerEngine engine, List<TimeSpan> spans, Map<Long, Set<String>> byCutOff)
+	{
+		List<PeriodTotals> out = null;
+		for (Map.Entry<Long, Set<String>> e : byCutOff.entrySet())
+		{
+			List<TimeSpan> own = new ArrayList<>(spans.size());
+			for (TimeSpan s : spans)
+			{
+				long from = Math.max(s.getFromMs(), e.getKey());
+				own.add(new TimeSpan(from, Math.max(from, s.getToMs())));
+			}
+			List<PeriodTotals> part = of(engine, own, e.getValue());
+			if (out == null)
+			{
+				out = part;
+				continue;
+			}
+			List<PeriodTotals> sum = new ArrayList<>(spans.size());
+			for (int i = 0; i < spans.size(); i++)
+			{
+				sum.add(out.get(i).plus(part.get(i)));
+			}
+			out = sum;
+		}
+		return out;
+	}
 
 	/** One result per span, in their order. Blocks: not for the EDT or the client thread. */
 	List<PeriodTotals> of(LedgerEngine engine, List<TimeSpan> spans, Set<String> accounts)

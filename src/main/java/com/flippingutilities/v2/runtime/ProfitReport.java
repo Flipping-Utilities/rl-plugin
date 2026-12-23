@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.runtime;
 
-import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.PeriodTotals;
 import com.flippingutilities.v2.ledger.TimeSpan;
@@ -18,7 +17,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.function.IntFunction;
 
 /** The Profit tab's figures for one period, from the ledger's totals. Runs on the sidebar's read threads. */
@@ -30,7 +28,7 @@ final class ProfitReport
 	private final AccountScope scope;
 	private final Set<String> accounts;
 	/** The accounts by their "hide history before" cut-off (0: none): each is counted from its own. */
-	private final Map<Long, Set<String>> byCutOff = new TreeMap<>();
+	private final Map<Long, Set<String>> byCutOff;
 
 	ProfitReport(V2Runtime runtime, OldTotals oldTotals, LedgerSidebarSource.Host host, AccountScope scope, Set<String> accounts)
 	{
@@ -39,11 +37,7 @@ final class ProfitReport
 		this.zone = host.zone();
 		this.scope = scope;
 		this.accounts = accounts;
-		for (String a : accounts)
-		{
-			Long cutOff = host.hiddenBefore(a);
-			byCutOff.computeIfAbsent(cutOff == null ? 0 : cutOff, k -> new TreeSet<>()).add(a);
-		}
+		this.byCutOff = OldTotals.byCutOff(host, accounts);
 	}
 
 	ProfitSnapshot of(Period period, long nowMs, long sessionStartMs, LiveSnapshot live, HoldingsSnapshot holdings,
@@ -131,33 +125,9 @@ final class ProfitReport
 		return runtime.snapshot().getHotStart();
 	}
 
-	/** Every account from its own cut-off on, added up. */
 	private List<PeriodTotals> totals(List<TimeSpan> spans)
 	{
-		LedgerEngine engine = runtime.engine();
-		List<PeriodTotals> out = null;
-		for (Map.Entry<Long, Set<String>> e : byCutOff.entrySet())
-		{
-			List<TimeSpan> own = new ArrayList<>(spans.size());
-			for (TimeSpan s : spans)
-			{
-				long from = Math.max(s.getFromMs(), e.getKey());
-				own.add(new TimeSpan(from, Math.max(from, s.getToMs())));
-			}
-			List<PeriodTotals> part = oldTotals.of(engine, own, e.getValue());
-			if (out == null)
-			{
-				out = part;
-				continue;
-			}
-			List<PeriodTotals> sum = new ArrayList<>(spans.size());
-			for (int i = 0; i < spans.size(); i++)
-			{
-				sum.add(out.get(i).plus(part.get(i)));
-			}
-			out = sum;
-		}
-		return out;
+		return oldTotals.since(runtime.engine(), spans, byCutOff);
 	}
 
 	/** Sales without a buy have no transaction: the totals don't have them. */

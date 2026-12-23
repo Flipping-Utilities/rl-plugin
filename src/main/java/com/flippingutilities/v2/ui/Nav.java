@@ -9,6 +9,12 @@ public interface Nav
 
 	void openHoldings();
 
+	/** Holdings, with the row of this item open. */
+	default void openHolding(int itemId)
+	{
+		openHoldings();
+	}
+
 	void openUnresolved();
 
 	void openUnresolvedDetail(String key);

@@ -268,7 +268,7 @@ public class SurfacesRuntimeTest extends MultiClientFixture
 		star.getUndo().run();
 		assertFalse(stars.contains(4151));
 		assertEquals(src.accounts(), new AccountDirectory(() -> c.rt).accounts());
-		assertTrue(src.searchMine(scope, "item 41", 10).stream().anyMatch(h -> h.getItemId() == 4151));
+		assertTrue(src.traded(scope).stream().anyMatch(h -> h.getItemId() == 4151));
 	}
 
 	/** A live provider publishing one fixed snapshot. */

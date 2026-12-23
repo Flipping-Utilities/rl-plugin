@@ -73,9 +73,9 @@ final class Delegates
 			}
 
 			@Override
-			public List<SearchHit> searchMine(AccountScope scope, String query, int max)
+			public List<SearchHit> traded(AccountScope scope)
 			{
-				return current.get().searchMine(scope, query, max);
+				return current.get().traded(scope);
 			}
 
 			@Override
@@ -118,12 +118,6 @@ final class Delegates
 			public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 			{
 				return current.get().setStarred(scope, itemId, itemName, starred);
-			}
-
-			@Override
-			public ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
-			{
-				return current.get().previewMove(scope, holdingKey, target, qty);
 			}
 
 			@Override

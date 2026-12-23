@@ -11,6 +11,7 @@ import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -20,7 +21,7 @@ import javax.swing.event.DocumentListener;
 
 /**
  * "Search any item…": a flat text field with a painted magnifier, placeholder and a clear cross. Fires
- * {@code onChange} on every edit, {@code onEnter} on Enter; Escape clears.
+ * {@code onChange} on every edit, {@code onEnter} on Enter, {@code onMove} on up (-1) and down (1); Escape clears.
  */
 public class SearchField extends JPanel
 {
@@ -53,6 +54,7 @@ public class SearchField extends JPanel
 	private final JLabel clear = new JLabel(Glyph.CROSS.icon(10, Theme.LIGHT));
 	private Consumer<String> onChange = s -> { };
 	private Runnable onEnter = () -> { };
+	private IntConsumer onMove = by -> { };
 	private boolean muted;
 
 	/** @param hints the placeholder, then shorter forms of it for a narrow field */
@@ -112,6 +114,11 @@ public class SearchField extends JPanel
 				{
 					onEnter.run();
 				}
+				else if (e.getKeyCode() == KeyEvent.VK_UP || e.getKeyCode() == KeyEvent.VK_DOWN)
+				{
+					onMove.accept(e.getKeyCode() == KeyEvent.VK_UP ? -1 : 1);
+					e.consume();
+				}
 				else if (e.getKeyCode() == KeyEvent.VK_ESCAPE && !field.getText().isEmpty())
 				{
 					setText("");
@@ -152,6 +159,12 @@ public class SearchField extends JPanel
 	public SearchField onEnter(Runnable onEnter)
 	{
 		this.onEnter = onEnter;
+		return this;
+	}
+
+	public SearchField onMove(IntConsumer onMove)
+	{
+		this.onMove = onMove;
 		return this;
 	}
 

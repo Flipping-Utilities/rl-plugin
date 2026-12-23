@@ -23,6 +23,6 @@ public interface LedgerSource
 
 	ItemPageSnapshot item(AccountScope scope, int itemId, ItemQuery query, long nowMs);
 
-	/** Your items matching the query (name contains), best first. */
-	List<SearchHit> searchMine(AccountScope scope, String query, int max);
+	/** Every item these accounts traded or hold, in no order: what the search puts first. Cheap to ask again. */
+	List<SearchHit> traded(AccountScope scope);
 }

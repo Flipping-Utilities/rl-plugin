@@ -1,11 +1,10 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.ledger.Ledger;
-import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.PeriodTotals;
-import com.flippingutilities.v2.ledger.Preview;
+import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
@@ -18,18 +17,9 @@ import com.flippingutilities.v2.ui.model.SlotState;
 import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.TradeSnapshot;
 import com.flippingutilities.v2.ui.model.WatchRow;
-import com.flippingutilities.v2.live.LiveTax;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.migration.MigrationStatus;
-import com.flippingutilities.v2.model.DecisionOp;
-import com.flippingutilities.v2.model.DecisionRecord;
-import com.flippingutilities.v2.model.DecisionType;
-import com.flippingutilities.v2.model.FillRecord;
-import com.flippingutilities.v2.model.Origin;
-import com.flippingutilities.v2.model.Pool;
-import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TransactionRecord;
-import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.WriteoffMode;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.AccountRef;
@@ -37,10 +27,6 @@ import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
 import com.flippingutilities.v2.ui.model.FirstRunState;
-import com.flippingutilities.v2.ui.model.HistoryEntry;
-import com.flippingutilities.v2.ui.model.HistoryKind;
-import com.flippingutilities.v2.ui.model.HoldingBuy;
-import com.flippingutilities.v2.ui.model.HoldingRow;
 import com.flippingutilities.v2.ui.model.HoldingsSnapshot;
 import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
 import com.flippingutilities.v2.ui.model.ItemQuery;
@@ -52,7 +38,6 @@ import com.flippingutilities.v2.ui.model.ProfitSnapshot;
 import com.flippingutilities.v2.ui.model.SearchHit;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.SwapPreview;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -64,10 +49,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -187,6 +172,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		this.edits = new TradeEdits(runtimes, host::zone);
 		this.names = names;
 		this.sales = new SaleEdits(runtimes, host::zone, edits, this::name, host::recipesFor);
+		this.holdings = new Holdings(runtimes, this::name);
 		this.pages = new ItemPages(runtimes, host::zone, edits, this::name, id -> !host.recipesFor(id).isEmpty());
 	}
 
@@ -437,19 +423,11 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		List<WatchRow> out = new ArrayList<>();
 		for (int id : show)
 		{
-			com.flippingutilities.v2.live.Position p = livePosition(accts, snap, id);
-			long ledgerQty = 0;
-			long ledgerCost = 0;
+			Stock held = Stock.toFlip(ledger, accts, id);
 			long lastAt = 0;
 			TransactionRecord last = null;
 			for (String a : accts)
 			{
-				LedgerPosition lp = ledger.position(a, id);
-				if (lp != null)
-				{
-					ledgerQty += flipQty(lp);
-					ledgerCost += flipCost(lp);
-				}
 				com.flippingutilities.v2.ledger.LastPrices t = join(r.lastPrices(a, id));
 				lastAt = Math.max(lastAt, t.lastAt());
 				TransactionRecord flip = t.getLastFlip();
@@ -457,17 +435,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			}
 			MarketPrices m = snap.market(id);
 			LimitInfo limit = snap.limit(id);
-			Long breakEven = p != null ? p.getBreakEven()
-				: ledgerQty > 0 ? LiveTax.breakEvenSell(id, ledgerCost, ledgerQty, nowMs) : null;
-			Long ifSold = p != null ? p.getProfitIfSoldNow() : null;
-			if (p == null && ledgerQty > 0)
-			{
-				Long worth = worth(snap, id, ledgerQty, nowMs);
-				ifSold = worth == null ? null : worth - ledgerCost;
-			}
 			out.add(WatchRow.builder().itemId(id).itemName(name(id)).starred(starred.contains(id))
 				.margin(m == null ? null : m.marginAfterTax(nowMs))
-				.held(p != null ? p.getHeldQty() : ledgerQty)
+				.held(held.getQty())
 				.limitUsed(limitUsed(limit, nowMs))
 				.limit(limitSize(limit, id))
 				.limitResetAt(limit == null ? null : limit.getResetAt())
@@ -475,9 +445,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 				.wikiSell(m == null || !m.hasHigh() ? null : m.getHigh())
 				.pricesAt(m == null || !m.hasLow() || !m.hasHigh() || Math.min(m.getLowTime(), m.getHighTime()) <= 0 ? null
 					: Long.valueOf(Math.min(m.getLowTime(), m.getHighTime()) * 1000))
-				.avgCost(p != null ? p.avgCost() : ledgerQty > 0 ? Long.valueOf(ledgerCost / ledgerQty) : null)
-				.breakEven(breakEven)
-				.ifSoldNow(ifSold)
+				.avgCost(held.average())
+				.breakEven(held.breakEven(id, nowMs))
+				.ifSoldNow(held.gain(snap, id, nowMs))
 				.lastFlipProfit(last == null ? null : last.getProfit())
 				.lastFlipAt(last == null ? null : last.getClosedAt())
 				.volume24h(m == null ? null : m.volume24h())
@@ -500,20 +470,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return remaining == null ? null : limit.getLimit() - remaining;
 	}
 
-	private static com.flippingutilities.v2.live.Position livePosition(Set<String> accts, LiveSnapshot snap, int itemId)
-	{
-		com.flippingutilities.v2.live.Position best = null;
-		for (String a : accts)
-		{
-			com.flippingutilities.v2.live.Position p = snap.position(a, itemId);
-			if (p != null && p.holds() && (best == null || p.getHeldQty() > best.getHeldQty()))
-			{
-				best = p;
-			}
-		}
-		return best;
-	}
-
 	@Override
 	public ProfitSnapshot profit(AccountScope scope, Period period, long nowMs)
 	{
@@ -529,101 +485,11 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	/** What was read of old months for the Profit tab, while it holds. */
 	private final OldTotals oldTotals = new OldTotals();
 
-	private static long flipQty(LedgerPosition p)
-	{
-		return p.getOpenLots().stream().filter(u -> u.pool == null || u.pool == Pool.FLIP).mapToLong(Ledger.OpenUnits::qty).sum();
-	}
-
-	private static long flipCost(LedgerPosition p)
-	{
-		return p.getOpenLots().stream().filter(u -> u.pool == null || u.pool == Pool.FLIP)
-			.mapToLong(u -> u.value() == null ? 0 : u.value()).sum();
-	}
-
-	/** Worth of {@code qty} units at the wiki sell price after tax, or null without a price. */
-	private static Long worth(LiveSnapshot live, int itemId, long qty, long nowMs)
-	{
-		MarketPrices m = live == null ? null : live.market(itemId);
-		MarketPrices.Valuation v = m == null ? null : m.sellValuation(1);
-		return v == null ? null : LiveTax.profitIfSold(itemId, v.getPrice(), qty, 0, nowMs);
-	}
-
-	static MoveTarget typeOf(Pool pool)
-	{
-		if (pool == Pool.MERCH)
-		{
-			return MoveTarget.INVEST;
-		}
-		return pool == Pool.PERSONAL ? MoveTarget.KEPT : MoveTarget.FLIP;
-	}
-
-	private static Pool poolOf(MoveTarget t)
-	{
-		switch (t)
-		{
-			case INVEST:
-				return Pool.MERCH;
-			case KEPT:
-				return Pool.PERSONAL;
-			default:
-				return Pool.FLIP;
-		}
-	}
-
 	@Override
 	public HoldingsSnapshot holdings(AccountScope scope, long nowMs)
 	{
-		if (!onLedger(scope))
-		{
-			return new HoldingsSnapshot(Collections.emptyList());
-		}
-		LedgerSnapshot snap = runtime().snapshot();
-		LiveSnapshot live = this.live.current();
-		Map<String, String> accountNames = accountNames();
-		List<HoldingRow> rows = new ArrayList<>();
-		for (String a : accounts(scope))
-		{
-			for (LedgerPosition p : snap.getPositions().getOrDefault(a, Collections.emptyMap()).values())
-			{
-				Map<Pool, List<Ledger.OpenUnits>> byPool = new EnumMap<>(Pool.class);
-				for (Ledger.OpenUnits u : p.getOpenLots())
-				{
-					byPool.computeIfAbsent(u.pool == null ? Pool.FLIP : u.pool, k -> new ArrayList<>()).add(u);
-				}
-				for (Map.Entry<Pool, List<Ledger.OpenUnits>> e : byPool.entrySet())
-				{
-					long qty = 0;
-					long cost = 0;
-					long since = Long.MAX_VALUE;
-					boolean costKnown = true;
-					List<HoldingBuy> buys = new ArrayList<>();
-					for (Ledger.OpenUnits u : e.getValue())
-					{
-						long c = u.value() == null ? 0 : u.value();
-						qty += u.qty();
-						cost += c;
-						costKnown &= u.value() != null;
-						since = Math.min(since, u.orderTime);
-						buys.add(new HoldingBuy(HistoryKind.FLIP, u.qty(), u.orderTime, u.qty() > 0 ? c / u.qty() : 0));
-					}
-					if (qty <= 0)
-					{
-						continue;
-					}
-					// units of an unknown cost: their worth is no gain
-					Long worth = costKnown ? worth(live, p.getItemId(), qty, nowMs) : null;
-					MarketPrices m = live == null ? null : live.market(p.getItemId());
-					MarketPrices.Valuation v = m == null ? null : m.sellValuation(1);
-					rows.add(HoldingRow.builder().key(a + ":" + p.getItemId() + ":" + e.getKey().wire()).accountId(a)
-						.accountName(accountNames.get(a)).itemId(p.getItemId()).itemName(name(p.getItemId()))
-						.type(typeOf(e.getKey())).qty(qty).costTotal(cost).worthNow(worth)
-						.heldSinceMs(since == Long.MAX_VALUE ? nowMs : since).longHeld(nowMs - since > 30 * DAY)
-						.buys(buys).breakEven(LiveTax.breakEvenSell(p.getItemId(), cost, qty, nowMs))
-						.wikiSell(v == null ? null : v.getPrice()).build());
-				}
-			}
-		}
-		return new HoldingsSnapshot(rows);
+		Set<String> accts = accounts(scope);
+		return accts.isEmpty() ? HoldingsSnapshot.NOT_READY : holdings.of(accts, accountNames(), live.current(), nowMs);
 	}
 
 	@Override
@@ -660,113 +526,68 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		Long first = hidden.size() < shown.size() || hidden.isEmpty() ? null : Collections.min(hidden.values());
 		pages.fill(out, shown, itemId, hidden, query, query.getPeriod().resolve(nowMs, host.zone(), sessionStartMs(scope), first), nowMs);
 		LedgerSnapshot snap = runtime().snapshot();
-		long held = 0;
-		long cost = 0;
-		boolean known = true;
 		Map<MoveTarget, Long> byType = new EnumMap<>(MoveTarget.class);
 		for (String a : shown.keySet())
 		{
 			LedgerPosition p = snap.position(a, itemId);
 			for (Ledger.OpenUnits u : p == null ? Collections.<Ledger.OpenUnits>emptyList() : p.getOpenLots())
 			{
-				MoveTarget type = typeOf(u.pool);
-				byType.merge(type, u.qty(), Long::sum);
-				if (type == MoveTarget.FLIP)
-				{
-					held += u.qty();
-					cost += u.value() == null ? 0 : u.value();
-					known &= u.value() != null;
-				}
+				byType.merge(Holdings.typeOf(u.pool), u.qty(), Long::sum);
 			}
 		}
-		out.held(held).heldByType(byType);
-		if (held > 0 && known)
-		{
-			Long worth = worth(live, itemId, held, nowMs);
-			out.avgCost(cost / held).breakEven(LiveTax.breakEvenSell(itemId, cost, held, nowMs)).ifSoldNow(worth == null ? null : worth - cost);
-		}
+		Stock held = Stock.toFlip(snap, shown.keySet(), itemId);
+		out.held(held.getQty()).heldByType(byType).avgCost(held.average()).breakEven(held.breakEven(itemId, nowMs))
+			.ifSoldNow(held.gain(live, itemId, nowMs));
 		return out.build();
 	}
 
-	/** All-time profit per item of a set of accounts, at a ledger generation (the search runs per keystroke). */
-	private volatile Object[] allTime;
-
-	private Map<Integer, Long> allTimeProfit(V2Runtime r, Set<String> accts)
+	/** {@link #traded} at a ledger generation: the search asks per keystroke. */
+	@Value
+	private static class Traded
 	{
-		long gen = r.snapshot().getGeneration();
-		Object[] c = allTime;
-		if (c != null && c[0].equals(accts) && (long) c[1] == gen)
-		{
-			@SuppressWarnings("unchecked")
-			Map<Integer, Long> m = (Map<Integer, Long>) c[2];
-			return m;
-		}
-		Map<Integer, Long> out = new HashMap<>();
-		for (Map.Entry<Integer, PeriodTotals.Row> e : join(r.engine().totals(0, Long.MAX_VALUE, accts)).getByItem().entrySet())
-		{
-			out.put(e.getKey(), e.getValue().getProfit());
-		}
-		allTime = new Object[]{new java.util.HashSet<>(accts), gen, out};
-		return out;
+		long generation;
+		Map<Long, Set<String>> accounts;
+		List<SearchHit> items;
 	}
 
-	/** Items the accounts of {@code scope} traded (whole history, from the index) whose name matches. */
+	private volatile Traded traded;
+
 	@Override
-	public List<SearchHit> searchMine(AccountScope scope, String query, int max)
+	public List<SearchHit> traded(AccountScope scope)
 	{
-		String q = query == null ? "" : query.trim().toLowerCase(java.util.Locale.ROOT);
-		V2Runtime r = ready();
-		if (q.isEmpty() || r == null)
-		{
-			return Collections.emptyList();
-		}
 		Set<String> accts = accounts(scope);
 		if (accts.isEmpty())
 		{
 			return Collections.emptyList();
 		}
+		V2Runtime r = runtime();
 		LedgerSnapshot snap = r.snapshot();
-		Set<Integer> items = new java.util.LinkedHashSet<>();
+		Map<Long, Set<String>> shown = OldTotals.byCutOff(host, accts);
+		Traded known = traded;
+		if (known != null && known.generation == snap.getGeneration() && known.accounts.equals(shown))
+		{
+			return known.items;
+		}
+		Map<Integer, Long> held = new HashMap<>();
 		for (String a : accts)
 		{
 			snap.getActivity().getOrDefault(a, Collections.emptyMap()).forEach((item, act) ->
 			{
 				if (act[LedgerSnapshot.ACT_COUNT] > 0)
 				{
-					items.add(item);
+					held.merge(item, 0L, Long::sum);
 				}
 			});
-			items.addAll(snap.getPositions().getOrDefault(a, Collections.emptyMap()).keySet());
+			snap.getPositions().getOrDefault(a, Collections.emptyMap()).forEach((item, p) ->
+				held.merge(item, p.getOpenLots().stream().mapToLong(Ledger.OpenUnits::qty).sum(), Long::sum));
 		}
-		Map<Integer, Long> profit = null;
-		List<SearchHit> hits = new ArrayList<>();
-		for (int item : items)
-		{
-			String n = names.apply(item);
-			if (n == null || !n.toLowerCase(java.util.Locale.ROOT).contains(q))
-			{
-				continue;
-			}
-			if (profit == null)
-			{
-				profit = allTimeProfit(r, accts);
-			}
-			long held = 0;
-			for (String a : accts)
-			{
-				LedgerPosition p = snap.position(a, item);
-				if (p != null)
-				{
-					held += p.getOpenLots().stream().mapToLong(Ledger.OpenUnits::qty).sum();
-				}
-			}
-			hits.add(new SearchHit(item, n, true, held, profit.get(item)));
-		}
-		return hits.stream()
-			.sorted(Comparator.comparing((SearchHit h) -> !h.getName().toLowerCase(java.util.Locale.ROOT).startsWith(q))
-				.thenComparing(h -> h.getHeld() == 0)
-				.thenComparing(h -> h.getName().length()))
-			.limit(max).collect(Collectors.toList());
+		Map<Integer, PeriodTotals.Row> made = oldTotals.since(r.engine(), Collections.singletonList(new TimeSpan(0, Long.MAX_VALUE)), shown)
+			.get(0).getByItem();
+		List<SearchHit> items = new ArrayList<>();
+		held.forEach((item, qty) -> items.add(new SearchHit(item, name(item), true, qty,
+			made.containsKey(item) ? Long.valueOf(made.get(item).getProfit()) : null)));
+		traded = new Traded(snap.getGeneration(), shown, Collections.unmodifiableList(items));
+		return items;
 	}
 
 	// ================================================================== SidebarActions
@@ -876,6 +697,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	private final TradeEdits edits;
 	private final SaleEdits sales;
 	private final ItemPages pages;
+	private final Holdings holdings;
 
 	@Override
 	public List<TradeChoice> tradesOf(AccountScope scope, int itemId, String historyKey)
@@ -901,160 +723,16 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return edits.bringBack(itemId, historyKey);
 	}
 
-	/** {@code account:item:pool} → the open units, FIFO. */
-	private List<Ledger.OpenUnits> lots(String holdingKey)
-	{
-		String[] k = holdingKey.split(":");
-		if (k.length < 2)
-		{
-			return Collections.emptyList();
-		}
-		LedgerPosition p = runtime().snapshot().position(k[0], Integer.parseInt(k[1]));
-		if (p == null)
-		{
-			return Collections.emptyList();
-		}
-		Pool pool = k.length > 2 ? Pool.fromWire(k[2]) : Pool.FLIP;
-		return p.getOpenLots().stream().filter(u -> (u.pool == null ? Pool.FLIP : u.pool) == pool).collect(Collectors.toList());
-	}
-
-	/** One decision per lot, oldest units first, until {@code qty} units are covered. */
-	private List<DecisionRecord> perLot(String holdingKey, long qty, java.util.function.Function<DecisionRecord.DecisionRecordBuilder,
-		DecisionRecord.DecisionRecordBuilder> op)
-	{
-		String account = holdingKey.split(":")[0];
-		List<DecisionRecord> out = new ArrayList<>();
-		long left = qty;
-		for (Ledger.OpenUnits u : lots(holdingKey))
-		{
-			if (left <= 0)
-			{
-				break;
-			}
-			long n = Math.min(left, u.qty());
-			out.add(op.apply(DecisionRecord.builder().id(UUID.randomUUID().toString()).account(account)
-				.type(DecisionType.EDIT).ref(u.ref).from(u.from).to(u.from + n).madeAt(runtime().options().now())
-				.origin(Origin.USER)).build());
-			left -= n;
-		}
-		return out;
-	}
-
-	@Override
-	public ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
-	{
-		List<Ledger.OpenUnits> lots = lots(holdingKey);
-		long have = lots.stream().mapToLong(Ledger.OpenUnits::qty).sum();
-		long n = Math.min(qty, have);
-		String[] k = holdingKey.split(":");
-		MoveTarget from = typeOf(k.length > 2 ? Pool.fromWire(k[2]) : Pool.FLIP);
-		List<ChangePreview.Line> lines = new ArrayList<>();
-		lines.add(new ChangePreview.Line(from.label, UiFormat.qty(have), UiFormat.qty(have - n), 0));
-		if (target == MoveTarget.USED)
-		{
-			long cost = costOfFirst(lots, n);
-			lines.add(new ChangePreview.Line("Profit", null, "-" + UiFormat.gp(cost), -1));
-		}
-		else
-		{
-			lines.add(new ChangePreview.Line(target.label, null, "+" + UiFormat.qty(n), 0));
-		}
-		return new ChangePreview(lines);
-	}
-
-	private static long costOfFirst(List<Ledger.OpenUnits> lots, long n)
-	{
-		long left = n;
-		long cost = 0;
-		for (Ledger.OpenUnits u : lots)
-		{
-			if (left <= 0)
-			{
-				break;
-			}
-			long q = Math.min(left, u.qty());
-			if (u.value() != null && u.qty() > 0)
-			{
-				cost += u.value() * q / u.qty();
-			}
-			left -= q;
-		}
-		return cost;
-	}
-
 	@Override
 	public ActionResult move(AccountScope scope, String holdingKey, MoveTarget target, long qty, boolean future)
 	{
-		if (target == MoveTarget.USED)
-		{
-			return markGone(scope, holdingKey, qty, WriteoffMode.LOSS);
-		}
-		List<DecisionRecord> ds = perLot(holdingKey, qty, b -> b.op(DecisionOp.MOVE).pool(poolOf(target)));
-		return applyAll(holdingKey, ds, "Moved " + UiFormat.qty(qty) + " to " + target.label);
+		return holdings.move(holdingKey, target, qty, future);
 	}
 
 	@Override
 	public ActionResult markGone(AccountScope scope, String holdingKey, long qty, WriteoffMode mode)
 	{
-		List<DecisionRecord> ds = perLot(holdingKey, qty, b -> b.op(DecisionOp.WRITEOFF).writeoffMode(mode));
-		return applyAll(holdingKey, ds, "Marked " + UiFormat.qty(qty) + " as gone"
-			+ (mode == WriteoffMode.LOSS ? " (counted as a loss)" : ""));
-	}
-
-	/** Applies the decisions in order; any failure reverts those already applied. Undo reverts them all. */
-	private ActionResult applyAll(String holdingKey, List<DecisionRecord> ds, String message)
-	{
-		if (ds.isEmpty())
-		{
-			return ActionResult.failed("Nothing left to change");
-		}
-		String account = holdingKey.split(":")[0];
-		int item = Integer.parseInt(holdingKey.split(":")[1]);
-		List<DecisionRecord> applied = new ArrayList<>();
-		long delta = 0;
-		try
-		{
-			for (DecisionRecord d : ds)
-			{
-				Preview p = runtime().engine().apply(account, d, item).join();
-				delta += p.getProfitDelta();
-				applied.add(d);
-			}
-		}
-		catch (RuntimeException e)
-		{
-			revert(account, item, applied);
-			log.warn("edit failed", e);
-			return ActionResult.failed("Couldn't apply that: " + rootMessage(e));
-		}
-		String m = message + (delta != 0 ? UiFormat.DOT + (delta > 0 ? "+" : "") + UiFormat.gp(delta) : "");
-		return ActionResult.done(m, () -> revert(account, item, applied));
-	}
-
-	private void revert(String account, int item, List<DecisionRecord> applied)
-	{
-		for (int i = applied.size() - 1; i >= 0; i--)
-		{
-			DecisionRecord d = applied.get(i);
-			try
-			{
-				runtime().engine().apply(account, d.toBuilder().revertedAt(runtime().options().now())
-					.modifiedAt(runtime().options().now()).build(), item).join();
-			}
-			catch (RuntimeException e)
-			{
-				log.warn("undo of {} failed", d.getId(), e);
-			}
-		}
-	}
-
-	private static String rootMessage(Throwable e)
-	{
-		while (e.getCause() != null)
-		{
-			e = e.getCause();
-		}
-		return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+		return holdings.gone(holdingKey, qty, mode);
 	}
 
 	@Override
