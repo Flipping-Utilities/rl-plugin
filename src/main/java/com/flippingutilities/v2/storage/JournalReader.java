@@ -1,11 +1,8 @@
 package com.flippingutilities.v2.storage;
 
 import com.flippingutilities.v2.ledger.TimeSpan;
-import com.flippingutilities.v2.model.AccountRecord;
-import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
-import com.flippingutilities.v2.model.LedgerRecord;
-import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.storage.columns.RowFilter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
@@ -18,12 +15,11 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
-import java.util.TreeSet;
 import net.runelite.client.util.Filepath;
 
 /**
  * The store's reads (the public {@code load*}/{@code scan*} methods of {@link AccountStore}, which documents them):
- * whole months, the hot window, items (through the sealed months' index offsets and the plain journals' in-memory item
+ * whole months, the hot window, items (the closed months that hold them, and the plain journals through their in-memory item
  * indexes), settling reads, and a month's end and index.
  *
  * <p>Ownership: no state of its own beyond {@link JournalCaches}; one per store, used from the store's caller thread
@@ -62,17 +58,7 @@ final class JournalReader
 				return index.streamBase(m, plain) + JournalFile.wholeLinesSize(plain);
 			}
 			Filepath sealed = ctx.dir.joinSegment(Months.sealedName(m));
-			if (!sealed.exists())
-			{
-				return 0;
-			}
-			MonthIndex idx = index.get(m);
-			if (idx == null)
-			{
-				idx = index.rebuild(m, sealed);
-				index.put(m, idx);
-			}
-			return idx.bytes;
+			return sealed.exists() ? index.of(m, sealed).bytes : 0;
 		}
 	}
 
@@ -85,72 +71,53 @@ final class JournalReader
 			return sealed;
 		}
 		MonthIndex idx = new MonthIndex(m);
-		scanMonth(m, e -> idx.add(e.getItems(), e.offset(), e.getRecord()));
+		scanMonth(m, e -> idx.add(e.getItems(), e.getRecord()));
 		return idx;
 	}
 
-	void scanMonth(YearMonth m, AccountStore.Sink sink) throws IOException
+	/** The filtered lines of a month that hold a record, headers left out. */
+	private void scan(YearMonth m, RowFilter filter, AccountStore.Sink sink) throws IOException
 	{
-		scanMonthRaw(m, (e, line) ->
+		try (AccountLock.Held ignored = ctx.lock.shared())
+		{
+			scanner.scan(m, filter, records(sink));
+		}
+	}
+
+	private static AccountStore.RawSink records(AccountStore.Sink sink)
+	{
+		return (e, line) ->
 		{
 			if (e != null && !(e.getRecord() instanceof HeaderRecord))
 			{
 				sink.accept(e);
 			}
-		});
+		};
+	}
+
+	void scanMonth(YearMonth m, AccountStore.Sink sink) throws IOException
+	{
+		scan(m, RowFilter.ALL, sink);
 	}
 
 	void scanMonthRaw(YearMonth m, AccountStore.RawSink sink) throws IOException
 	{
 		try (AccountLock.Held ignored = ctx.lock.shared())
 		{
-			scanner.scanMonthUnlocked(m, null, sink);
+			scanner.scan(m, RowFilter.LINES, sink);
 		}
 	}
 
 	void scanMonthFrom(YearMonth m, long from, AccountStore.Sink sink) throws IOException
 	{
-		try (AccountLock.Held ignored = ctx.lock.shared())
+		try
 		{
-			scanner.scanMonthUnlocked(m, null, (e, line) ->
-			{
-				if (e != null && !(e.getRecord() instanceof HeaderRecord))
-				{
-					sink.accept(e);
-				}
-			}, from);
+			scan(m, RowFilter.from(from), sink);
 		}
 		catch (AccountStore.StopScan stop)
 		{
 			// the sink has what it needs
 		}
-	}
-
-	/**
-	 * Lines a settling read never needs: trades, fills and movements (the codec writes {@code k} first). Skipping them
-	 * before decoding makes a keep-past month read ~3× cheaper; anything else (transactions, voids, unknown or damaged
-	 * lines) is decoded as usual.
-	 */
-	static boolean mayConcernTotals(String line)
-	{
-		return !(line.startsWith("{\"k\":\"t\",") || line.startsWith("{\"k\":\"f\",") || line.startsWith("{\"k\":\"m\","));
-	}
-
-	static boolean isChoice(LedgerRecord r)
-	{
-		return r instanceof AccountRecord || r instanceof PolicyRecord || r instanceof DecisionRecord;
-	}
-
-	static boolean contains(int[] items, int itemId)
-	{
-		for (int i : items)
-		{
-			if (i == itemId)
-			{
-				return true;
-			}
-		}
-		return false;
 	}
 
 	static boolean containsAny(int[] items, Set<Integer> itemIds)
@@ -181,13 +148,7 @@ final class JournalReader
 		List<JournalEntry> buffer = new ArrayList<>();
 		try (AccountLock.Held ignored = ctx.lock.shared())
 		{
-			end = scanner.scanMonthUnlocked(m, (e, line) ->
-			{
-				if (e != null && !(e.getRecord() instanceof HeaderRecord))
-				{
-					buffer.add(e);
-				}
-			});
+			end = scanner.scan(m, RowFilter.ALL, records(buffer::add));
 		}
 		caches.readTo(m, end);
 		for (JournalEntry e : buffer)
@@ -209,21 +170,11 @@ final class JournalReader
 				continue;
 			}
 			MonthIndex idx = caches.index().get(m);
-			if (idx != null && listing.isSealed(m))
+			if (idx != null && listing.isSealed(m) && !listing.hasPlain(m) && !idx.mayHoldChoices())
 			{
-				scanner.readSealedOffsets(m, idx, idx.choiceOffsets(), e -> true, sink);
-				scanner.scanPlainPart(m, e -> isChoice(e.getRecord()), sink);
+				continue;
 			}
-			else
-			{
-				scanMonth(m, e ->
-				{
-					if (isChoice(e.getRecord()))
-					{
-						sink.accept(e);
-					}
-				});
-			}
+			scan(m, RowFilter.CHOICES, sink);
 		}
 	}
 
@@ -282,16 +233,7 @@ final class JournalReader
 			{
 				continue;
 			}
-			try (AccountLock.Held ignored = ctx.lock.shared())
-			{
-				scanner.scanMonthUnlocked(m, JournalReader::mayConcernTotals, (e, line) ->
-				{
-					if (e != null && !(e.getRecord() instanceof HeaderRecord))
-					{
-						sink.accept(e);
-					}
-				});
-			}
+			scan(m, RowFilter.RESULTS, sink);
 		}
 	}
 
@@ -309,40 +251,12 @@ final class JournalReader
 	void loadItem(int itemId, YearMonth from, AccountStore.Sink sink) throws IOException
 	{
 		caches.followIndex();
-		MonthListing listing = caches.listing();
+		Set<Integer> items = Collections.singleton(itemId);
 		for (YearMonth m : months())
 		{
-			if (from != null && m.isBefore(from))
+			if (from == null || !m.isBefore(from))
 			{
-				continue;
-			}
-			MonthIndex idx = caches.index().get(m);
-			boolean sealed = listing.isSealed(m);
-			if (idx != null && sealed)
-			{
-				MonthIndex.ItemEntry ie = idx.item(itemId);
-				if (ie != null)
-				{
-					scanner.readSealedOffsets(m, idx, ie.offsets(), e -> contains(e.getItems(), itemId), sink);
-				}
-				if (listing.hasPlain(m))
-				{
-					plainItem(m, itemId, sink);
-				}
-			}
-			else if (!sealed)
-			{
-				plainItem(m, itemId, sink);
-			}
-			else
-			{
-				scanMonth(m, e ->
-				{
-					if (contains(e.getItems(), itemId))
-					{
-						sink.accept(e);
-					}
-				});
+				loadItemsOf(m, items, sink);
 			}
 		}
 	}
@@ -365,126 +279,101 @@ final class JournalReader
 	void indexMonth(YearMonth m) throws IOException
 	{
 		caches.followIndex();
-		plainItems(m, Collections.emptySet(), e -> { });
+		try (AccountLock.Held ignored = ctx.lock.shared())
+		{
+			plainItems(m, Collections.emptySet(), new ArrayList<>());
+		}
 	}
 
+	/**
+	 * The lines of a month concerning any of the items, once each, in order: its closed file's, then the plain journal's. One
+	 * guard for both, with the index and the file list of that moment: another client may close the month at any time while
+	 * a follower goes from month to month.
+	 */
 	private void loadItemsOf(YearMonth m, Set<Integer> itemIds, AccountStore.Sink sink) throws IOException
 	{
-		MonthIndex idx = caches.index().get(m);
-		if (idx != null && caches.listing().isSealed(m))
+		List<JournalEntry> buffer = new ArrayList<>();
+		try (AccountLock.Held ignored = ctx.lock.shared())
 		{
-			TreeSet<Long> offs = new TreeSet<>();
-			for (int item : itemIds)
+			caches.followIndex();
+			MonthListing listing = caches.listing();
+			MonthIndex idx = caches.index().get(m);
+			if (listing.isSealed(m) && (idx == null || idx.mayConcern(itemIds)))
 			{
-				MonthIndex.ItemEntry ie = idx.item(item);
-				if (ie != null)
-				{
-					for (long o : ie.offsets())
-					{
-						offs.add(o);
-					}
-				}
+				scanner.scanSealed(m, RowFilter.items(itemIds), records(buffer::add));
 			}
-			long[] offsets = new long[offs.size()];
-			int k = 0;
-			for (long o : offs)
+			if (!ctx.holdsLease() || listing.hasPlain(m))
 			{
-				offsets[k++] = o;
+				plainItems(m, itemIds, buffer);
 			}
-			scanner.readSealedOffsets(m, idx, offsets, e -> containsAny(e.getItems(), itemIds), sink);
-			plainItems(m, itemIds, sink);
 		}
-		else if (!ctx.dir.joinSegment(Months.sealedName(m)).exists())
+		for (JournalEntry e : buffer)
 		{
-			plainItems(m, itemIds, sink);
-		}
-		else
-		{
-			scanMonth(m, e ->
-			{
-				if (containsAny(e.getItems(), itemIds))
-				{
-					sink.accept(e);
-				}
-			});
+			sink.accept(e);
 		}
 	}
 
-	/** The item's lines of a month's plain file (after the part already sealed), through the in-memory item index. */
-	private void plainItem(YearMonth m, int itemId, AccountStore.Sink sink) throws IOException
-	{
-		plainItems(m, Collections.singleton(itemId), sink);
-	}
-
-	/** Lines of a month's plain file concerning any of the items, once each, in file order. */
-	private void plainItems(YearMonth m, Set<Integer> itemIds, AccountStore.Sink sink) throws IOException
+	/** Lines of a month's plain file concerning any of the items, once each, in file order. The caller holds the guard. */
+	private void plainItems(YearMonth m, Set<Integer> itemIds, List<JournalEntry> buffer) throws IOException
 	{
 		Filepath plain = ctx.dir.joinSegment(Months.plainName(m));
 		if (!plain.exists())
 		{
 			return;
 		}
-		List<JournalEntry> buffer = new ArrayList<>();
-		try (AccountLock.Held ignored = ctx.lock.shared())
+		long skip = caches.index().mergedPrefix(m, plain);
+		long base = caches.index().streamBase(m, plain);
+		String name = plain.getFileName();
+		long size = plain.size();
+		JournalCaches.PlainItems idx = caches.plainItems(name, skip, size);
+		try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
 		{
-			long skip = caches.index().mergedPrefix(m, plain);
-			long base = caches.index().streamBase(m, plain);
-			String name = plain.getFileName();
-			long size = plain.size();
-			JournalCaches.PlainItems idx = caches.plainItems(name, skip, size);
-			try (FileChannel ch = plain.openFileChannel(StandardOpenOption.READ))
+			synchronized (idx)
 			{
-				synchronized (idx)
+				if (size > idx.scanned)
 				{
-					if (size > idx.scanned)
+					JournalCaches.PlainItems into = idx;
+					long[] end = {idx.scanned};
+					ch.position(idx.scanned);
+					LineScanner.scan(Channels.newInputStream(ch), idx.scanned, (off, len, text) ->
 					{
-						JournalCaches.PlainItems into = idx;
-						long[] end = {idx.scanned};
-						ch.position(idx.scanned);
-						LineScanner.scan(Channels.newInputStream(ch), idx.scanned, (off, len, text) ->
+						end[0] = off + len;
+						JournalEntry e = ctx.decode(m, name, base + off, text);
+						if (e == null || e.getRecord() instanceof HeaderRecord || len >= (1 << 24))
 						{
-							end[0] = off + len;
-							JournalEntry e = ctx.decode(m, name, base + off, false, text);
-							if (e == null || e.getRecord() instanceof HeaderRecord || len >= (1 << 24))
-							{
-								return;
-							}
-							for (int it : e.getItems())
-							{
-								into.add(it, off << 24 | len);
-							}
-						});
-						// a torn tail (no newline yet) is read again next time
-						idx.scanned = end[0];
+							return;
+						}
+						for (int it : e.getItems())
+						{
+							into.add(it, off << 24 | len);
+						}
+					});
+					// a torn tail (no newline yet) is read again next time
+					idx.scanned = end[0];
+				}
+				long[] wanted = packedOf(idx, itemIds);
+				for (long packed : wanted)
+				{
+					long off = packed >>> 24;
+					int len = (int) (packed & 0xFFFFFF);
+					ByteBuffer bb = ByteBuffer.allocate(len);
+					while (bb.hasRemaining() && ch.read(bb, off + bb.position()) > 0)
+					{
+						// positional reads until the line is in
 					}
-					long[] wanted = packedOf(idx, itemIds);
-					for (long packed : wanted)
+					int l = bb.position();
+					while (l > 0 && (bb.get(l - 1) == 10 || bb.get(l - 1) == 13))
 					{
-						long off = packed >>> 24;
-						int len = (int) (packed & 0xFFFFFF);
-						ByteBuffer bb = ByteBuffer.allocate(len);
-						while (bb.hasRemaining() && ch.read(bb, off + bb.position()) > 0)
-						{
-							// positional reads until the line is in
-						}
-						int l = bb.position();
-						while (l > 0 && (bb.get(l - 1) == 10 || bb.get(l - 1) == 13))
-						{
-							l--;
-						}
-						String text = new String(bb.array(), 0, l, StandardCharsets.UTF_8);
-						JournalEntry e = ctx.decode(m, name, base + off, false, text);
-						if (e != null && containsAny(e.getItems(), itemIds))
-						{
-							buffer.add(e);
-						}
+						l--;
+					}
+					String text = new String(bb.array(), 0, l, StandardCharsets.UTF_8);
+					JournalEntry e = ctx.decode(m, name, base + off, text);
+					if (e != null && containsAny(e.getItems(), itemIds))
+					{
+						buffer.add(e);
 					}
 				}
 			}
-		}
-		for (JournalEntry e : buffer)
-		{
-			sink.accept(e);
 		}
 	}
 

@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.storage;
 
 import com.flippingutilities.v2.model.HeaderRecord;
+import com.flippingutilities.v2.storage.columns.RowFilter;
 import java.io.IOException;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
@@ -90,7 +91,7 @@ final class Follower
 						LineScanner.scan(Channels.newInputStream(ch), fileStart, (off, len, text) ->
 						{
 							e[0] = base + off + len;
-							follow(m, name, base + off, false, text, buffer);
+							follow(m, name, base + off, text, buffer);
 						});
 						end = e[0];
 					}
@@ -102,12 +103,10 @@ final class Follower
 						// a sealed month nothing was added to: its length is in the index, no need to read it
 						continue;
 					}
-					// sealed since the last poll: the lines past `from` now start in the sealed file
-					long fromPos = JournalLines.position(m, from);
-					end = scanner.scanMonthUnlocked(m, (e, text) ->
+					// sealed since the last poll: the lines past `from` now start in the closed file
+					end = scanner.scan(m, RowFilter.from(from), (e, text) ->
 					{
-						if (e != null && e.getPosition() >= fromPos && !(e.getRecord() instanceof HeaderRecord)
-							&& !isOwn(e.getPosition()))
+						if (e != null && !(e.getRecord() instanceof HeaderRecord) && !isOwn(e.getPosition()))
 						{
 							buffer.add(e);
 						}
@@ -180,13 +179,13 @@ final class Follower
 		}
 	}
 
-	private void follow(YearMonth m, String file, long offset, boolean sealed, String text, List<JournalEntry> buffer)
+	private void follow(YearMonth m, String file, long offset, String text, List<JournalEntry> buffer)
 	{
 		if (isOwn(JournalLines.position(m, offset)))
 		{
 			return;
 		}
-		JournalEntry e = ctx.decode(m, file, offset, sealed, text);
+		JournalEntry e = ctx.decode(m, file, offset, text);
 		if (e != null && !(e.getRecord() instanceof HeaderRecord))
 		{
 			buffer.add(e);

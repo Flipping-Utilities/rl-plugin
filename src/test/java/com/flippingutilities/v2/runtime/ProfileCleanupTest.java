@@ -242,6 +242,26 @@ public class ProfileCleanupTest extends MultiClientFixture
 		assertEquals("still the only copy a month later", 1, folders(".rebuild-").size());
 	}
 
+	/** Lines that couldn't be read are in no backup: the folder holding the damaged closed month stays. */
+	@Test
+	public void aRebuildsOldFolderWithADamagedMonthStays() throws Exception
+	{
+		String name = seed(714, 40, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		Path month;
+		try (Stream<Path> s = Files.list(root.resolve("accounts").resolve(A)))
+		{
+			month = s.filter(p -> p.getFileName().toString().endsWith(".col")).sorted().findFirst().orElseThrow(AssertionError::new);
+		}
+		byte[] b = Files.readAllBytes(month);
+		b[b.length / 2] ^= 1;
+		Files.write(month, b);
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		w.rt.cleanUpNow().join();
+		assertEquals(1, folders(".rebuild-").size());
+	}
+
 	/** A crash at any step of the deletion leaves the account's history whole, and the next start finishes. */
 	@Test
 	public void aCrashWhileARebuildsFolderGoesLosesNothing() throws Exception

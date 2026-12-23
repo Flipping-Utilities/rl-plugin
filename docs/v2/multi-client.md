@@ -15,7 +15,7 @@ old process, or one account briefly in two clients during a switch. 2.0 has to k
 ## The design in one paragraph
 
 One client, the **writer**, holds `accounts/primary.lock` and is the only process that writes journals, derived
-state (`lots.json`, `index.json`, `account.json`) and, through the escape hatch only, v1 files. Every client records
+state (`lots.json.gz`, `index.json.gz`, `account.json`) and, through the escape hatch only, v1 files. Every client records
 the account logged in there
 into that account's **inbox** (`inbox-<n>.jsonl`), under that account's **player lease**. The writer journals every
 inbox within half a second, then bumps `accounts/journal.seq`. The other clients are **followers**: their engines are
@@ -141,7 +141,7 @@ there. (This build's own Classic sidebar writes nothing: it shows the files read
 
 | | v1 `<rsn>.json` | `accounts/` | `accountwide.json`, RuneLite config |
 |---|---|---|---|
-| **2.0 writer** | Reads a file within 2 s of a change (import), at start and when it takes the role. Writes one only through the escape hatch, on request | journals, `account.json`, `index.json`, `lots.json`, `inbox.ack`, `journal.seq`, backups, `.pending` folds | its 1.x layer, as below |
+| **2.0 writer** | Reads a file within 2 s of a change (import), at start and when it takes the role. Writes one only through the escape hatch, on request | journals, `account.json`, `index.json.gz`, `lots.json.gz`, `totals.json.gz`, `inbox.ack`, `journal.seq`, backups, `.pending` folds | its 1.x layer, as below |
 | **2.0 follower** | Never | Reads journals and `journal.seq` (each tick), states (10 s). Writes its inbox under the player lease, `pending-<id>.json`, `.pending/<hash>/<id>.json`, `slots.json`, `session.json`, `.clients/<id>.json`, `primary-request` | its 1.x layer, as below |
 | **Earlier 2.0 beta, Classic mode** | Loads every file at start, reloads one another client wrote (directory watcher), saves the accounts it marked changed (login, offers, the sidebar showing them) from its loaded copy, whole: at logout, at its periodic save and at exit. Keeps trade ids across snapshots, and the 2.0 fields (`accountId`, `sync`, notes...) | nothing | loads both at start, saves `accountwide.json` whole when it changed |
 | **Plugin Hub release (1.4.x)** | As Classic mode, but every snapshot of an order gets a fresh uuid (the earlier one is dropped from the file), the fields it doesn't know are dropped on save, and Auto-Save is off by default | nothing | as Classic mode |
@@ -186,7 +186,7 @@ upgraded file's own stamp). 1.x never changes the stamp, so a saved file says wh
 ### Older 2.0 builds
 
 An account's files carry the schema of the newest build that wrote it (`account.json` `v`, journal headers,
-`index.json`). A build of a lower schema opens it read-only (`AccountStore.markNewer`), because it would drop keys it
+`index.json.gz`). A build of a lower schema opens it read-only (`AccountStore.markNewer`), because it would drop keys it
 doesn't know. In that build:
 
 - 2.0 doesn't record it (no player, no inbox line): a WP1 build keeps its offers in `.pending`, which the newer
@@ -279,7 +279,7 @@ bump. That is the safety net for a lost bump (the write is best effort).
   and late, group members joining and leaving) with a follower polling random accounts at random points; the writer,
   the follower and an open from saved state all equal an open with no derived state (200 seeds per build,
   `-Dv2.follow.seeds=` / `-Dv2.follow.seed=`). `FollowDeterminismTest` holds one case per bug it found: a group
-  member's sale left the other member's `lots.json` stale; a void carrying a late fact's earlier arrival didn't end its
+  member's sale left the other member's `lots.json.gz` stale; a void carrying a late fact's earlier arrival didn't end its
   transaction in a component; a former group member's journal held voids (and transactions) a rebuild of the group
   no longer read; a transaction read again after a rebuild came back although its void had been read.
 - `HeldDeletionsTest` (m3), `SyncEngineTest.pullsHoldBackOnlyTheAccounts2Writes` (m4), `EngineFollowTest` (a

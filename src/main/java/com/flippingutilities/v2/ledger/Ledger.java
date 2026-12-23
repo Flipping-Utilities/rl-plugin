@@ -655,7 +655,7 @@ public final class Ledger
 
 	// ------------------------------------------------------------------ derived state out
 
-	/** Open lots of the given books (all when null), for {@code lots.json}: by account, item, source and unit. */
+	/** Open lots of the given books (all when null), for {@code lots.json.gz}: by account, item, source and unit. */
 	List<DerivedState.OpenLot> exportLots(Set<String> bookKeys)
 	{
 		List<DerivedState.OpenLot> out = new ArrayList<>();

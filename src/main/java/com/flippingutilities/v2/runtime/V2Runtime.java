@@ -391,7 +391,7 @@ public final class V2Runtime implements AutoCloseable
 				AccountRuntime a;
 				try
 				{
-					a = open(hash);
+					a = LockedReads.retry(() -> open(hash));
 				}
 				catch (IOException | RuntimeException e)
 				{
@@ -402,7 +402,7 @@ public final class V2Runtime implements AutoCloseable
 				accounts.put(hash, a);
 				if (primary)
 				{
-					a.takeWriterLease();
+					LockedReads.retry(a::takeWriterLease);
 					freeze(a);
 					catchUpBeforeOpen(a);
 				}
@@ -411,10 +411,10 @@ public final class V2Runtime implements AutoCloseable
 					a.store.setFollowing(true);
 				}
 				// where following starts, before the engine reads the journal (lines after it are followed once more)
-				a.store.poll();
+				LockedReads.retry(a.store::poll);
 				notice(a);
 			}
-			engine.open().join();
+			LockedReads.retry(() -> engine.open().join());
 			for (AccountRuntime a : accounts.values())
 			{
 				if (primary)
@@ -4909,7 +4909,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					corrupt += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.MALFORMED_LINE)
 						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.INVALID_RECORD)
-						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.GZIP_DAMAGED);
+						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.MONTH_DAMAGED);
 					repaired += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.TORN_TAIL_REPAIRED);
 					failed += h.get(com.flippingutilities.v2.storage.StorageHealth.Event.STATE_UNREADABLE)
 						+ h.get(com.flippingutilities.v2.storage.StorageHealth.Event.LOTS_UNREADABLE);
