@@ -2,168 +2,193 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.model.WriteoffMode;
 import com.flippingutilities.v2.ui.components.BackHeader;
-import com.flippingutilities.v2.ui.components.ChipBar;
 import com.flippingutilities.v2.ui.components.FlatButton;
-import com.flippingutilities.v2.ui.components.ItemRow;
+import com.flippingutilities.v2.ui.components.GroupHeader;
+import com.flippingutilities.v2.ui.components.HoldingTotal;
+import com.flippingutilities.v2.ui.components.ItemLine;
 import com.flippingutilities.v2.ui.components.KeyedList;
-import com.flippingutilities.v2.ui.components.MenuButton;
+import com.flippingutilities.v2.ui.components.ListHeading;
+import com.flippingutilities.v2.ui.components.PeriodBar;
+import com.flippingutilities.v2.ui.components.ProfitSkeleton;
 import com.flippingutilities.v2.ui.components.Seg;
-import com.flippingutilities.v2.ui.components.RadioCard;
 import com.flippingutilities.v2.ui.components.Stack;
-import com.flippingutilities.v2.ui.components.TagRow;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
+import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.ChangePreview;
-import com.flippingutilities.v2.ui.model.HoldingBuy;
 import com.flippingutilities.v2.ui.model.HoldingRow;
+import com.flippingutilities.v2.ui.model.HoldingSort;
 import com.flippingutilities.v2.ui.model.HoldingsSnapshot;
 import com.flippingutilities.v2.ui.model.MoveTarget;
-import com.flippingutilities.v2.ui.model.SidebarActions;
 import java.awt.BorderLayout;
+import java.awt.Component;
 import java.awt.Dimension;
-import java.awt.GridLayout;
+import java.awt.KeyboardFocusManager;
+import java.awt.Rectangle;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Comparator;
-import java.util.EnumMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import javax.swing.JCheckBox;
-import javax.swing.JPanel;
-import javax.swing.border.CompoundBorder;
+import javax.swing.AbstractAction;
+import javax.swing.KeyStroke;
+import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
-import javax.swing.border.MatteBorder;
 
 /**
- * Holdings view (mockup 09-B/C): totals at cost / worth now after tax / if sold now, type chips, groups by type with
- * a long-held flag. An opened holding shows its buys, break-even, wiki sell and the usual holding time, with Sell… /
- * Open item / Move to… / Mark as gone. Every action shows its effect first and ends with an Undo toast.
+ * What is held: what it cost, what selling it now would make, and each item with both. A row opens in place to the price that
+ * covers it and to what can be done with it ({@link HoldingDetail}).
  */
 public class HoldingsScreen extends Screen
 {
-	static final String ALL = "ALL";
-	static final String LONG = "LONG";
+	/** What is listed; the totals are of the same rows. */
+	enum Part
+	{
+		ALL("All", "Nothing in stock.", true, r -> true),
+		FLIP("Flip", "Nothing to flip.", false, r -> r.getType() == MoveTarget.FLIP),
+		INVEST("Invest", "No investments. Open a holding and press Move… to put it here.", false, r -> r.getType() == MoveTarget.INVEST),
+		KEPT("Kept", "Nothing kept to use. Open a holding and press Move… to put it here.", false, r -> r.getType() == MoveTarget.KEPT),
+		LONG("Over 30d", "Nothing is held over 30 days.", true, HoldingRow::isLongHeld);
 
-	private final BackHeader header;
-	private final Txt atCost = Txt.small("", Theme.TEXT).right();
-	private final Txt worth = Txt.small("", Theme.TEXT).right();
-	private final Txt ifSold = Txt.small("", Theme.TEXT).right();
-	private final ChipBar<String> types = new ChipBar<>();
-	private final MenuButton sort = new MenuButton("Sort: value");
-	/** The Move to… sub-view (replaces the list while open, with a back arrow), and the holding it moves. */
-	private final Stack moveHost = new Stack(Theme.GAP);
-	private HoldingView moving;
-	private final Map<MoveTarget, Group> groups = new EnumMap<>(MoveTarget.class);
-	private final WrapText keptNote = WrapText.small("Kept = items you use. They're not flip stock and only change profit if you sell them.", Theme.DIM);
-	private final WrapText empty = WrapText.small("Nothing held right now. What you buy and haven't sold yet shows up here, "
-		+ "as Flip stock, Investments (held long term) or Kept (items you use).", Theme.DIM);
-	private final Set<String> expanded = new HashSet<>();
-	private String sortBy = "value";
-	private HoldingsSnapshot snapshot = HoldingsSnapshot.EMPTY;
+		final String label;
+		final String none;
+		final Predicate<HoldingRow> has;
+		/** Lists more than one type, each under its heading. */
+		final boolean several;
+
+		Part(String label, String none, boolean several, Predicate<HoldingRow> has)
+		{
+			this.label = label;
+			this.none = none;
+			this.has = has;
+			this.several = several;
+		}
+	}
+
+	/** Rows shown at first and added per "Show more": some hold hundreds of items. */
+	static final int ROWS = 50;
+	private final HoldingTotal total = new HoldingTotal();
+	private final PeriodBar parts = new PeriodBar("Show", this::showPart);
+	private final ListHeading heading = new ListHeading();
+	private final List<Group> groups = new ArrayList<>();
+	private final WrapText nothing = WrapText.small("", Theme.DETAIL);
+	private final ProfitSkeleton skeleton = ProfitSkeleton.plain("Reading your trades…", 12);
+	private final Stack missing = Ui.card(Theme.CARD, null, 6, 6);
+	private final Txt missingTitle = Txt.regular("", Theme.TEXT);
+	private final WrapText missingNote = WrapText.small("", Theme.DETAIL);
+	private final Stack found = new Stack(Theme.GAP);
+	private final HoldingDetail detail;
+
+	private HoldingsSnapshot snapshot = HoldingsSnapshot.NOT_READY;
+	private Part part = Part.ALL;
+	private HoldingSort sort = HoldingSort.BIGGEST;
+	/** The key of the opened row, or null. */
+	private String opened;
+	/** Where the keyboard goes with the next figures: what was moved, in its new place. */
+	private HoldingRow follow;
+	/** Open the row of this item with the next figures (it was pressed on the item's page), or 0. */
+	private int find;
 
 	public HoldingsScreen(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
-		header = new BackHeader("Holdings", () ->
-		{
-			if (moving != null)
-			{
-				closeMove();
-			}
-			else
-			{
-				nav.back();
-			}
-		});
+		BackHeader header = new BackHeader("Holdings", nav::back);
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
 		add(header, BorderLayout.NORTH);
-
-		Stack totals = Ui.card(Theme.CARD, null, 5, 6);
-		totals.add(Ui.kv(Txt.small("At cost", Theme.LABEL), atCost));
-		totals.add(Ui.kv(Txt.small("Worth now (after tax)", Theme.LABEL), worth));
-		totals.add(Ui.kv(Txt.small("If sold now", Theme.LABEL), ifSold));
-		totals.setToolTipText("Flip stock and Investments, valued at the wiki price after tax. Kept isn't counted");
-		body.add(totals);
-
-		// every filter in one chip row (Long-held is a filter too); the dropdown below only sorts
-		types.add(ALL, "All").add(MoveTarget.FLIP.name(), "Flip").add(MoveTarget.INVEST.name(), "Invest").add(MoveTarget.KEPT.name(), "Kept")
-			.add(LONG, "Long");
-		types.fill(true);
-		types.setToolTipText("Long: held much longer than you usually hold that item");
-		types.onSelect(k ->
+		detail = new HoldingDetail(ctl, new HoldingDetail.Edits()
 		{
-			boolean longOnly = LONG.equals(k);
-			ctl.state().setHoldingsType(ALL.equals(k) || longOnly ? null : k);
-			ctl.state().setLongHeldOnly(longOnly);
-			ctl.save();
-			bind(snapshot);
-		});
-		body.add(types);
-
-		for (String s : Arrays.asList("value", "gain", "age", "name"))
-		{
-			sort.option("Sort: " + s, () ->
+			@Override
+			public void open(HoldingRow r)
 			{
-				sortBy = s;
-				sort.setText("Sort: " + s);
-				bind(snapshot);
+				nav.openItem(r.getItemId(), r.getItemName());
+			}
+
+			@Override
+			public void move(HoldingRow r, MoveTarget to, long qty, boolean future)
+			{
+				leave(r.toBuilder().type(to).build());
+				ctl.act(() -> ctl.sources().getActions().move(ctl.scope(), r.getKey(), to, qty, future));
+			}
+
+			@Override
+			public void gone(HoldingRow r, long qty, WriteoffMode mode)
+			{
+				leave(r);
+				ctl.act(() -> ctl.sources().getActions().markGone(ctl.scope(), r.getKey(), qty, mode));
+			}
+		});
+		for (Part p : Part.values())
+		{
+			parts.add(p.name(), p.label);
+		}
+		for (HoldingSort s : HoldingSort.values())
+		{
+			heading.order(s.label, () ->
+			{
+				sort = s;
+				rebind();
 			});
 		}
-		body.add(sort);
-
 		for (MoveTarget t : Arrays.asList(MoveTarget.FLIP, MoveTarget.INVEST, MoveTarget.KEPT))
 		{
-			Group g = new Group(t);
-			groups.put(t, g);
-			body.add(g);
+			groups.add(new Group(t));
 		}
-		body.add(keptNote);
-		body.add(empty);
-		empty.setVisible(false);
-		body.add(moveHost);
-		moveHost.setVisible(false);
+		missing.add(missingTitle);
+		missing.add(missingNote);
+		found.with(parts, total);
+		Stack list = new Stack(0).with(heading);
+		groups.forEach(list::add);
+		found.add(list.with(nothing));
+		body.with(skeleton, missing, found);
+		show(skeleton);
+		bindEscape();
 	}
 
-	/** Shows the Move to… sub-view for one holding: the list hides, the header's back arrow returns to it. */
-	private void openMoveView(HoldingView v, javax.swing.JComponent panel)
+	/** Escape closes what was opened last; with nothing open it is the panel's. */
+	private void bindEscape()
 	{
-		moving = v;
-		moveHost.removeAll();
-		moveHost.add(panel);
-		for (java.awt.Component c : body.getComponents())
+		getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "holding-close");
+		getActionMap().put("holding-close", new AbstractAction()
 		{
-			c.setVisible(c == moveHost);
+			@Override
+			public boolean isEnabled()
+			{
+				return opened != null;
+			}
+
+			@Override
+			public void actionPerformed(ActionEvent e)
+			{
+				if (!detail.cancel())
+				{
+					toggle(opened);
+				}
+			}
+		});
+	}
+
+	private void show(Component shown)
+	{
+		for (Component c : body.getComponents())
+		{
+			c.setVisible(c == shown);
 		}
-		moveHost.setVisible(true);
-		header.setTitle("Move " + v.row.getItemName());
-		header.setRight(null);
+	}
+
+	/** Coming here from another page: everything is listed, with the row of an item open when it was asked for. */
+	void opened(int itemId)
+	{
+		part = Part.ALL;
+		opened = null;
+		find = itemId;
+		groups.forEach(g -> g.shown = ROWS);
 		scrollTop();
-		body.revalidate();
-		body.repaint();
-	}
-
-	void closeMove()
-	{
-		moving = null;
-		moveHost.removeAll();
-		moveHost.setVisible(false);
-		header.setTitle("Holdings");
-		for (java.awt.Component c : body.getComponents())
-		{
-			c.setVisible(c != moveHost);
-		}
-		bind(snapshot);
-	}
-
-	boolean isMoving()
-	{
-		return moving != null;
 	}
 
 	@Override
@@ -173,416 +198,262 @@ public class HoldingsScreen extends Screen
 		ctl.load("holdings", () -> ctl.sources().getLedger().holdings(ctl.scope(), now), this::bind);
 	}
 
+	private void rebind()
+	{
+		groups.forEach(g -> g.shown = ROWS);
+		bind(snapshot);
+	}
+
 	void bind(HoldingsSnapshot s)
 	{
 		snapshot = s;
-		if (moving != null)
+		if (!s.isReady())
 		{
-			if (s.getRows().stream().noneMatch(r -> r.getKey().equals(moving.row.getKey())))
-			{
-				closeMove();
-			}
+			AccountRef a = ctl.scopedAccount();
+			missingTitle.text(a == null ? "No figures yet" : "No figures for " + a.getDisplayName() + " yet");
+			missingNote.rich(a == null || a.getNote() == null ? "Your history is being set up." : a.getNote() + ".");
+			show(missing);
 			return;
 		}
-		header.setRight(UiFormat.plural(s.count(null), "item", "items"));
-		atCost.text(UiFormat.price(s.atCost()));
-		worth.text(UiFormat.price(s.worthNow()));
-		ifSold.text(UiFormat.signedGp(s.ifSoldNow()), Theme.profit(s.ifSoldNow()));
-		types.relabel(ALL, "All " + s.count(null));
-		types.relabel(MoveTarget.FLIP.name(), "Flip " + s.count(MoveTarget.FLIP));
-		types.relabel(MoveTarget.INVEST.name(), "Invest " + s.count(MoveTarget.INVEST));
-		types.relabel(MoveTarget.KEPT.name(), "Kept " + s.count(MoveTarget.KEPT));
-		types.relabel(LONG, "Long " + s.longHeldCount());
-		boolean longOnly = ctl.state().isLongHeldOnly();
-		MoveTarget only = longOnly ? null : ctl.state().holdingsType();
-		types.setSelected(longOnly ? LONG : only == null ? ALL : only.name());
-		Comparator<HoldingRow> order = order();
-		boolean any = false;
-		for (Map.Entry<MoveTarget, Group> e : groups.entrySet())
-		{
-			List<HoldingRow> rows = s.getRows().stream()
-				.filter(r -> r.getType() == e.getKey())
-				.filter(r -> !longOnly || r.isLongHeld())
-				.sorted(order)
-				.collect(Collectors.toList());
-			boolean show = (only == null || only == e.getKey()) && !rows.isEmpty();
-			e.getValue().bind(rows, s, show);
-			any |= show;
-		}
-		keptNote.setVisible(groups.get(MoveTarget.KEPT).isVisible());
-		empty.setVisible(!any);
-		empty.rich(s.getRows().isEmpty() ? empty.plainText() : "Nothing matches these filters.");
 		if (s.getRows().isEmpty())
 		{
-			empty.rich("Nothing held right now. What you buy and haven't sold yet shows up here, "
-				+ "as Flip stock, Investments (held long term) or Kept (items you use).");
+			missingTitle.text("Nothing in stock");
+			missingNote.rich("What you buy shows here until you sell it.");
+			show(missing);
+			return;
 		}
+		if (find != 0)
+		{
+			opened = s.getRows().stream().filter(r -> r.getItemId() == find)
+				.min(Comparator.comparing(HoldingRow::getType)).map(HoldingRow::getKey).orElse(null);
+		}
+		if (s.getRows().stream().noneMatch(r -> r.getKey().equals(opened)))
+		{
+			opened = null;
+		}
+		long now = ctl.sources().now();
+		HoldingsSnapshot shown = HoldingsSnapshot.of(s.getRows().stream().filter(part.has).collect(Collectors.toList()));
+		total.set(HoldingText.total(shown, part == Part.KEPT ? MoveTarget.KEPT : null, now));
+		parts.show(part.name(), null);
+		boolean first = true;
+		for (Group g : groups)
+		{
+			// the first group's heading is the line with the order
+			boolean any = g.bind(shown, now, part.several && !first);
+			if (any && first)
+			{
+				heading.show(sort.label, part.several ? g.of.label : null, part.several ? shown.count(g.of) : shown.getRows().size());
+			}
+			first &= !any;
+		}
+		heading.setVisible(!first);
+		nothing.setVisible(first);
+		nothing.rich(part.none);
+		show(found);
 		body.revalidate();
+		reveal();
 	}
 
-	private Comparator<HoldingRow> order()
+	/** Goes to the row that was asked for or moved. */
+	private void reveal()
 	{
-		Comparator<HoldingRow> c;
-		switch (sortBy)
+		String key = find != 0 ? opened : follow == null ? null : snapshot.getRows().stream()
+			.filter(r -> r.getItemId() == follow.getItemId() && r.getType() == follow.getType() && r.getAccountId().equals(follow.getAccountId()))
+			.map(HoldingRow::getKey).findFirst().orElse(null);
+		boolean focus = follow != null;
+		find = 0;
+		follow = null;
+		Held h = key == null ? null : view(key);
+		if (h != null)
 		{
-			case "gain":
-				c = Comparator.comparingLong((HoldingRow r) -> r.gain() == null ? Long.MIN_VALUE : r.gain()).reversed();
-				break;
-			case "age":
-				c = Comparator.comparingLong(HoldingRow::getHeldSinceMs);
-				break;
-			case "name":
-				c = Comparator.comparing(HoldingRow::getItemName);
-				break;
-			default:
-				c = Comparator.comparingLong((HoldingRow r) -> r.getWorthNow() == null ? r.getCostTotal() : r.getWorthNow()).reversed();
-		}
-		return c.thenComparing(HoldingRow::getKey);
-	}
-
-	Group group(MoveTarget t)
-	{
-		return groups.get(t);
-	}
-
-	ChipBar<String> typeChips()
-	{
-		return types;
-	}
-
-	String totalsText()
-	{
-		return atCost.plainText() + " | " + worth.plainText() + " | " + ifSold.plainText();
-	}
-
-	/** Open a holding in place, as a click on its row does (tests, renders). */
-	void expand(String key)
-	{
-		expanded.add(key);
-		HoldingView v = view(key);
-		if (v != null)
-		{
-			v.detail.setVisible(true);
-			v.revalidate();
-		}
-	}
-
-	boolean isExpanded(String key)
-	{
-		return expanded.contains(key);
-	}
-
-	/** Open the Move to… panel of an expanded holding (renders). */
-	void showMove(String key)
-	{
-		expand(key);
-		HoldingView v = view(key);
-		if (v != null)
-		{
-			v.openMove();
-		}
-	}
-
-	HoldingView view(String key)
-	{
-		for (Group g : groups.values())
-		{
-			HoldingView v = g.list.get(key);
-			if (v != null)
+			// the rows have no place yet
+			SwingUtilities.invokeLater(() -> h.scrollRectToVisible(new Rectangle(0, 0, h.getWidth(), h.getHeight())));
+			if (focus)
 			{
-				return v;
+				h.line.requestFocusInWindow();
 			}
 		}
-		return null;
-	}
-
-	/** One type's group: a header line and its rows. */
-	final class Group extends Stack
-	{
-		final MoveTarget type;
-		final Txt title = Txt.regular("", Theme.LIGHT);
-		final Txt total = Txt.small("", Theme.DIM);
-		final Stack rows = new Stack(Theme.GAP);
-		final KeyedList<String, HoldingRow, HoldingView> list;
-
-		Group(MoveTarget type)
+		else if (focus)
 		{
-			super(Theme.GAP);
-			this.type = type;
-			title.text(type.label);
-			JPanel head = Ui.row(title, total, null, 6);
-			head.setBorder(new EmptyBorder(4, 0, 0, 0));
-			add(head);
-			add(rows);
-			list = new KeyedList<>(rows, HoldingRow::getKey, r -> new HoldingView(), HoldingView::bind);
-		}
-
-		void bind(List<HoldingRow> items, HoldingsSnapshot s, boolean show)
-		{
-			setVisible(show);
-			if (type == MoveTarget.KEPT)
-			{
-				total.text("not counted in totals");
-			}
-			else
-			{
-				Long gain = s.ifSoldNow(type);
-				total.segs(Seg.of(UiFormat.gp(s.atCost(type)), Theme.DIM), Seg.of(UiFormat.DOT, Theme.DIM),
-					Seg.of(UiFormat.signedGp(gain), Theme.profit(gain)));
-			}
-			list.update(items);
+			heading.order().requestFocusInWindow();
 		}
 	}
 
-	/** A holding row that opens in place to its buys and actions. */
-	final class HoldingView extends Stack
+	/** An edit was sent: its row closes, and the keyboard follows what was changed if it was here. */
+	private void leave(HoldingRow to)
 	{
-		final ItemRow head = new ItemRow(ctl.sources().getIcons()).rightWidth(52);
-		final Stack detail = new Stack(2, Theme.CARD_EXPANDED);
-		private final Stack buys = new Stack(2);
-		private final Txt breakEven = Txt.small("", Theme.TEXT).right();
-		private final Txt wikiSell = Txt.small("", Theme.TEXT).right();
-		private final Txt usualLabel = Txt.small("", Theme.LABEL);
-		private final Txt usual = Txt.small("", Theme.TEXT).right();
-		private final Stack sellPanel = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
-		private final WrapText sellText = WrapText.small("", Theme.LIGHT);
-		private final Stack movePanel = new Stack(Theme.GAP);
-		private final WrapText moveFrom = WrapText.small("", Theme.LIGHT);
-		private final Stack moveOptions = new Stack(2);
-		private final Txt qtyText = Txt.small("", Theme.LIGHT);
-		private final JCheckBox future = new JCheckBox();
-		private final Stack movePreview = new Stack(1);
-		private final Stack gonePanel = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 4, 6);
-		private final WrapText goneText = WrapText.small("", Theme.TEXT);
-		private final FlatButton goneLoss = new FlatButton("Count as a loss", FlatButton.Style.WARN);
-		private final JPanel actionButtons;
-		/** Disabled (outlined, faint) until a destination is picked: a primary is never live before a valid choice. */
-		private final FlatButton moveApply = FlatButton.primary("Apply", this::applyMove);
-		private HoldingRow row;
-		private MoveTarget moveTo;
-		private long moveQty;
+		Component c = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+		follow = c != null && SwingUtilities.isDescendingFrom(c, this) ? to : null;
+		opened = null;
+		bind(snapshot, follow);
+	}
 
-		HoldingView()
+	/** Shows the figures at hand again; the ones after the edit are on their way. */
+	private void bind(HoldingsSnapshot s, HoldingRow keep)
+	{
+		follow = null;
+		bind(s);
+		follow = keep;
+	}
+
+	private void showPart(String key)
+	{
+		part = Part.valueOf(key);
+		rebind();
+		scrollTop();
+	}
+
+	void toggle(String key)
+	{
+		Held h = view(key);
+		Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+		if (h != null && focus != null && SwingUtilities.isDescendingFrom(focus, detail))
+		{
+			// the detail goes away with it
+			h.line.requestFocusInWindow();
+		}
+		opened = key.equals(opened) ? null : key;
+		bind(snapshot);
+		if (h != null && opened != null)
+		{
+			SwingUtilities.invokeLater(() -> h.scrollRectToVisible(new Rectangle(0, 0, h.getWidth(), h.getHeight())));
+		}
+	}
+
+	/** A row, with the detail under it while it is the opened one. */
+	private final class Held extends Stack
+	{
+		private final ItemLine line = new ItemLine(ctl.sources().getIcons());
+		private String key;
+
+		Held()
 		{
 			super(0);
-			add(head);
-			add(detail);
-			detail.setBorder(new CompoundBorder(new MatteBorder(0, 2, 0, 0, Theme.SELECT), new EmptyBorder(4, 6, 6, 6)));
-			detail.add(Txt.small("Bought in", Theme.LABEL));
-			detail.add(buys);
-			detail.add(Ui.kv(Txt.small("Break-even sell", Theme.LABEL), breakEven));
-			detail.add(Ui.kv(Txt.small("Wiki sell now", Theme.LABEL), wikiSell));
-			detail.add(Ui.kv(usualLabel, usual));
-			detail.add(Ui.spacer(2));
-			JPanel grid = new JPanel(new GridLayout(2, 2, 4, 4));
-			grid.setOpaque(false);
-			grid.add(FlatButton.normal("Sell…", () -> toggle(sellPanel)));
-			grid.add(FlatButton.normal("Open item", () -> nav.openItem(row.getItemId(), row.getItemName())));
-			grid.add(FlatButton.normal("Move to…", this::openMove));
-			grid.add(FlatButton.normal("Mark as gone", () -> toggle(gonePanel)));
-			actionButtons = grid;
-			detail.add(grid);
+			add(line);
+			line.onPress(() -> toggle(key));
+		}
 
-			sellPanel.add(sellText);
-			detail.add(sellPanel);
-
-			movePanel.add(moveFrom);
-			movePanel.add(new com.flippingutilities.v2.ui.components.SectionHeader("Move to"));
-			movePanel.add(moveOptions);
-			JPanel qty = Ui.row(Txt.small("Quantity:", Theme.LIGHT), qtyText, null, 4);
-			FlatButton minus = FlatButton.normal("-", () -> setQty(moveQty - 1));
-			FlatButton plus = FlatButton.normal("+", () -> setQty(moveQty + 1));
-			minus.setPreferredSize(new Dimension(22, 20));
-			plus.setPreferredSize(new Dimension(22, 20));
-			JPanel steppers = new JPanel(new GridLayout(1, 2, 2, 0));
-			steppers.setOpaque(false);
-			steppers.add(minus);
-			steppers.add(plus);
-			qty.add(steppers, BorderLayout.EAST);
-			movePanel.add(qty);
-			Ui.check(future);
-			future.setForeground(Theme.LIGHT);
-			movePanel.add(future);
-			movePanel.add(new com.flippingutilities.v2.ui.components.SectionHeader("What changes"));
-			movePanel.add(movePreview);
-			moveApply.setToolTipText("Pick where it belongs first");
-			movePanel.add(Ui.buttons(moveApply, FlatButton.ghost("Cancel", HoldingsScreen.this::closeMove)));
-
-			gonePanel.add(goneText);
-			goneLoss.onClick(() -> gone(WriteoffMode.LOSS));
-			gonePanel.add(Ui.buttons(goneLoss, FlatButton.normal("Just close it", () -> gone(WriteoffMode.CLOSE))));
-			detail.add(gonePanel);
-
-			head.onClick(() ->
+		void bind(HoldingRow r, long now)
+		{
+			key = r.getKey();
+			boolean open = key.equals(opened);
+			line.set(HoldingText.line(r, now, ctl.scope().isAll(), open));
+			if (open)
 			{
-				if (!expanded.remove(row.getKey()))
+				detail.bind(r);
+				if (detail.getParent() != this)
 				{
-					expanded.add(row.getKey());
+					add(detail);
 				}
-				detail.setVisible(expanded.contains(row.getKey()));
-				revalidate();
-			});
-			detail.setVisible(false);
-			toggle(null);
+			}
+			else if (detail.getParent() == this)
+			{
+				remove(detail);
+			}
 		}
+	}
 
-		void bind(HoldingRow r)
+	/** The rows of one type. */
+	private final class Group extends Stack
+	{
+		private final MoveTarget of;
+		private final GroupHeader head;
+		private final Stack named = new Stack(0);
+		private final Stack list = new Stack(1);
+		private final KeyedList<String, HoldingRow, Held> rows;
+		private final FlatButton more = FlatButton.link("", this::showMore);
+		private int shown = ROWS;
+		private long now;
+
+		Group(MoveTarget of)
 		{
-			this.row = r;
-			long now = ctl.sources().now();
-			head.setItem(r.getItemId());
-			head.setStripe(Theme.type(r.getType()));
-			head.setName(Collections.singletonList(Seg.of(r.getItemName(), Theme.TEXT)));
-			List<Seg> sub = new ArrayList<>();
-			sub.add(Seg.of(UiFormat.qty(r.getQty()) + " @ " + UiFormat.price(r.avgCost()) + UiFormat.DOT + UiFormat.duration(now - r.getHeldSinceMs()), Theme.DIM));
-			if (r.isLongHeld())
-			{
-				sub.add(Seg.of(UiFormat.DOT + "long-held", Theme.WARN));
-			}
-			if (ctl.scope().isAll() && r.getAccountName() != null)
-			{
-				sub.add(Seg.of(UiFormat.DOT + r.getAccountName(), Theme.DIM));
-			}
-			head.setSub(sub);
-			Long gain = r.gain();
-			head.setRight(Collections.singletonList(Seg.of(UiFormat.gp(r.getWorthNow() == null ? r.getCostTotal() : r.getWorthNow()), Theme.TEXT)),
-				Collections.singletonList(Seg.of(UiFormat.signedGp(gain), Theme.profit(gain))));
-			head.setEdge(expanded.contains(r.getKey()) ? Theme.SELECT : null);
-			head.setToolTipText(r.isLongHeld() ? "Held much longer than you usually hold this item" : null);
-
-			List<HoldingBuy> list = r.getBuys();
-			while (buys.getComponentCount() > list.size())
-			{
-				buys.remove(buys.getComponentCount() - 1);
-			}
-			for (int i = 0; i < list.size(); i++)
-			{
-				if (i >= buys.getComponentCount())
-				{
-					buys.add(new TagRow());
-				}
-				HoldingBuy b = list.get(i);
-				TagRow t = (TagRow) buys.getComponent(i);
-				t.setRowBackground(Theme.CARD_EXPANDED);
-				t.set(b.getKind().tag, Theme.kind(b.getKind()),
-					Collections.singletonList(Seg.of(UiFormat.qty(b.getQty()) + UiFormat.DOT + UiFormat.shortDay(b.getAtMs(), ctl.sources().zone()), Theme.TEXT)),
-					Collections.singletonList(Seg.of(UiFormat.price(b.getUnitCost()) + " ea", Theme.TEXT)), Collections.emptyList());
-			}
-			breakEven.text(UiFormat.price(r.getBreakEven()));
-			wikiSell.text(UiFormat.price(r.getWikiSell()));
-			usualLabel.text("Your usual hold time");
-			usual.text(UiFormat.approxDuration(r.getUsualHoldMs()));
-			sellText.rich("Sell at break-even " + UiFormat.price(r.getBreakEven()) + " or the wiki price " + UiFormat.price(r.getWikiSell())
-				+ ". On the GE offer screen, the Break-even and Wiki buttons set these prices.");
-			goneText.segs(goneSegs(r));
-			goneLoss.setText("Count as a loss (" + UiFormat.signedGp(-r.getCostTotal()) + ")");
-			future.setText("Same for future ones");
-			future.setToolTipText("Future " + pluralName(r) + " you buy go here too");
-			SidebarActions a = ctl.sources().getActions();
-			actionButtons.getComponent(2).setVisible(a.supports(SidebarActions.Kind.MOVE));
-			actionButtons.getComponent(3).setVisible(a.supports(SidebarActions.Kind.MARK_GONE));
-			boolean open = expanded.contains(r.getKey());
-			if (detail.isVisible() != open)
-			{
-				detail.setVisible(open);
-				revalidate();
-			}
+			super(3);
+			this.of = of;
+			rows = new KeyedList<>(list, HoldingRow::getKey, r -> new Held(), (h, r) -> h.bind(r, now));
+			head = new GroupHeader(null, of.label, Theme.TEXT).air(8);
+			// in line with the first heading
+			named.setBorder(new EmptyBorder(0, 2, 0, 0));
+			named.add(head);
+			more.setFont(Theme.small());
+			more.setPreferredSize(new Dimension(0, 24));
+			with(named, list, more);
 		}
 
-		private List<Seg> goneSegs(HoldingRow r)
+		private void showMore()
 		{
-			return Arrays.asList(Seg.of("Mark as gone", java.awt.Color.WHITE, Theme.regular()), Seg.of(" asks: ", Theme.TEXT),
-				Seg.of("count as a loss", java.awt.Color.WHITE), Seg.of(" (" + UiFormat.signedGp(-r.getCostTotal()) + ") or ", Theme.TEXT),
-				Seg.of("just close it", java.awt.Color.WHITE), Seg.of(" (no profit change). Dropped, died, lost to a scam…", Theme.TEXT));
+			shown += ROWS;
+			HoldingsScreen.this.bind(snapshot);
 		}
 
-		private void toggle(Stack panel)
+		/** @return whether there is anything of it */
+		boolean bind(HoldingsSnapshot s, long now, boolean named)
 		{
-			for (Stack p : Arrays.asList(sellPanel, gonePanel))
+			this.now = now;
+			List<HoldingRow> all = s.getRows().stream().filter(r -> r.getType() == of).sorted(sort.order).collect(Collectors.toList());
+			int at = 0;
+			while (at < all.size() && !all.get(at).getKey().equals(opened))
 			{
-				p.setVisible(p == panel && !p.isVisible());
+				at++;
 			}
-			revalidate();
-		}
-
-		private void openMove()
-		{
-			moveOptions.removeAll();
-			moveTo = null;
-			moveApply.setEnabled(false);
-			moveApply.setToolTipText("Pick where it belongs first");
-			for (MoveTarget t : MoveTarget.values())
+			while (find != 0 && at < all.size() && at >= shown)
 			{
-				if (t == row.getType())
-				{
-					continue;
-				}
-				// a radio row per target (dot + outline when chosen), like the Unresolved choices and the wizard
-				Stack text = new Stack(1);
-				text.add(Txt.regular(t.label, Theme.TEXT));
-				text.add(WrapText.small(t.hint, Theme.LIGHT));
-				RadioCard option = new RadioCard(text, () -> moveTo == t, () ->
-				{
-					moveTo = t;
-					moveApply.setEnabled(true);
-					moveApply.setToolTipText(null);
-					moveOptions.repaint();
-					loadPreview();
-				});
-				option.setToolTipText("Move to " + t.label);
-				moveOptions.add(option);
+				shown += ROWS;
 			}
-			moveFrom.rich("Now in " + row.getType().label + ": " + UiFormat.qty(row.getQty()) + " @ " + UiFormat.price(row.avgCost())
-				+ ". Undo takes a move back.");
-			setQty(row.getQty());
-			movePreview.removeAll();
-			movePreview.add(WrapText.small("Pick a place above to see what changes.", Theme.DIM));
-			toggle(null);
-			movePanel.setVisible(true);
-			openMoveView(this, movePanel);
+			int n = Math.min(shown, all.size());
+			rows.update(all.subList(0, n));
+			more.setVisible(all.size() > n);
+			more.setText("Show " + UiFormat.exact(Math.min(ROWS, all.size() - n)) + " more (" + UiFormat.exact(all.size() - n) + " left)");
+			head.count(all.size()).caption(of == MoveTarget.KEPT ? "not counted" : null, 0);
+			this.named.setVisible(named);
+			setVisible(!all.isEmpty());
+			return !all.isEmpty();
 		}
+	}
 
-		private void setQty(long q)
-		{
-			moveQty = Math.max(1, Math.min(row.getQty(), q));
-			qtyText.text(UiFormat.qty(moveQty) + " of " + UiFormat.qty(row.getQty()));
-			loadPreview();
-		}
+	private Held view(String key)
+	{
+		return groups.stream().map(g -> g.rows.get(key)).filter(Objects::nonNull).findFirst().orElse(null);
+	}
 
-		private void loadPreview()
-		{
-			if (moveTo == null)
-			{
-				return;
-			}
-			HoldingRow r = row;
-			MoveTarget t = moveTo;
-			long q = moveQty;
-			ctl.load("movePreview", () -> ctl.sources().getActions().previewMove(ctl.scope(), r.getKey(), t, q), p -> showPreview(movePreview, p));
-		}
+	// ---- test hooks ---------------------------------------------------------------------------------------------------
 
-		private void applyMove()
-		{
-			if (moveTo == null)
-			{
-				nav.say("Pick where to move it first");
-				return;
-			}
-			HoldingRow r = row;
-			MoveTarget t = moveTo;
-			long q = moveQty;
-			boolean f = future.isSelected();
-			expanded.remove(r.getKey());
-			closeMove();
-			ctl.act(() -> ctl.sources().getActions().move(ctl.scope(), r.getKey(), t, q, f));
-		}
+	HoldingTotal total()
+	{
+		return total;
+	}
 
-		private void gone(WriteoffMode mode)
-		{
-			HoldingRow r = row;
-			expanded.remove(r.getKey());
-			ctl.act(() -> ctl.sources().getActions().markGone(ctl.scope(), r.getKey(), r.getQty(), mode));
-		}
+	PeriodBar parts()
+	{
+		return parts;
+	}
+
+	ListHeading heading()
+	{
+		return heading;
+	}
+
+	HoldingDetail detail()
+	{
+		return detail;
+	}
+
+	String openedKey()
+	{
+		return opened;
+	}
+
+	/** The rows on screen, top to bottom. */
+	List<ItemLine> lines()
+	{
+		List<ItemLine> out = new ArrayList<>();
+		groups.forEach(g -> g.rows.components().forEach(h -> out.add(h.line)));
+		return out;
+	}
+
+	ItemLine line(String key)
+	{
+		Held h = view(key);
+		return h == null ? null : h.line;
 	}
 
 	/** Before -> after lines of a preview, shared with the Unresolved detail and the swap page. */
@@ -604,18 +475,5 @@ public class HoldingsScreen extends Screen
 		}
 		target.revalidate();
 		target.repaint();
-	}
-
-	/** "Armadyl godswords": the item's own casing (names are proper nouns in the UI). */
-	static String pluralName(HoldingRow r)
-	{
-		String n = r.getItemName();
-		return n.endsWith("s") || n.endsWith(")") ? n : n + "s";
-	}
-
-	static String plural(HoldingRow r)
-	{
-		String n = r.getItemName().toLowerCase(java.util.Locale.ROOT);
-		return n.endsWith("s") || n.endsWith(")") ? n : n + "s";
 	}
 }

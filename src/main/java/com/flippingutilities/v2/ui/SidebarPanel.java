@@ -145,7 +145,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 		HeaderButton more = new HeaderButton(this::openAbout).set(Glyph.INFO, null, "About: community links, settings and the colour key");
 		header.add(Ui.row(null, account, Ui.row(null, profile, more, Theme.GAP), Theme.GAP));
 
-		searchField.onChange(this::onSearch).onEnter(() -> this.<SearchScreen>screen(SEARCH).openFirst());
+		searchField.onChange(this::onSearch).onEnter(() -> this.<SearchScreen>screen(SEARCH).openFirst())
+			.onMove(by -> this.<SearchScreen>screen(SEARCH).move(by));
+		searchField.setToolTipText("Ctrl+F");
 		tabs.add(TRADE, "Trade", false).add(PROFIT, "Profit", true);
 		tabs.onSelect(this::showTab);
 		// in the search's place, next to the tabs; blue, because the item came from the game
@@ -233,6 +235,15 @@ public class SidebarPanel extends PluginPanel implements Nav
 				{
 					back();
 				}
+			}
+		});
+		bind(KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK), "v2-search");
+		getActionMap().put("v2-search", new AbstractAction()
+		{
+			@Override
+			public void actionPerformed(ActionEvent e)
+			{
+				searchField.field().requestFocusInWindow();
 			}
 		});
 	}
@@ -450,6 +461,13 @@ public class SidebarPanel extends PluginPanel implements Nav
 	@Override
 	public void openHoldings()
 	{
+		openHolding(0);
+	}
+
+	@Override
+	public void openHolding(int itemId)
+	{
+		this.<HoldingsScreen>screen(HOLDINGS).opened(itemId);
 		push(new Entry(HOLDINGS, 0, null, null));
 	}
 

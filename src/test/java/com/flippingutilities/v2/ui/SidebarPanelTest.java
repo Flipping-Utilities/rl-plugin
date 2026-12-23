@@ -209,13 +209,13 @@ public class SidebarPanelTest
 		{
 			panel.openHoldings();
 			HoldingsScreen h = panel.screen(SidebarPanel.HOLDINGS);
-			h.expand("h-whip");
-			Object view = h.view("h-whip");
+			h.toggle("h-whip");
+			Object line = h.line("h-whip");
 			panel.refreshAll();
 			panel.refreshAll();
-			assertTrue(h.isExpanded("h-whip"));
-			assertSame(view, h.view("h-whip"));
-			assertTrue(h.view("h-whip").detail.isVisible());
+			assertEquals("h-whip", h.openedKey());
+			assertSame(line, h.line("h-whip"));
+			assertTrue(h.line("h-whip").getParent().isAncestorOf(h.detail()));
 		});
 	}
 

@@ -26,7 +26,7 @@ import java.util.function.Supplier;
 /**
  * Fetches the wiki's bulk 1h / 6h / 24h average endpoints, used to value holdings ("if sold now") and for the 24h
  * volume. These are one request each for every item, and the windows move slowly, so they are refreshed rarely:
- * 1h every 10 minutes, 6h every 30, 24h every hour, and only while {@code shouldFetch} holds (logged in).
+ * 1h every 10 minutes, 6h every 30, 24h every hour, and only while {@code shouldFetch} holds (someone may look).
  */
 @Slf4j
 public class WikiAveragesFetcher

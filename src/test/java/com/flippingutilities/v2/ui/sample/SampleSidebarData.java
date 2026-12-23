@@ -50,7 +50,6 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -168,41 +167,40 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	private void seedHoldings()
 	{
 		holdings.add(holding("h-rapier", RAPIER, "Ghrazi rapier", MoveTarget.FLIP, 4, 104_480_000, 107_400_000L, D, false,
-			buys(HistoryKind.FLIP, 4, D, 26_120_000), 26_640_000L, 27_090_000L, 20 * H));
+			buys(4, D, 26_120_000), 26_640_000L, 27_090_000L));
 		holdings.add(holding("h-ags", AGS, "Armadyl godsword", MoveTarget.FLIP, 2, 29_300_000, 29_780_000L, 2 * D, false,
-			buys(HistoryKind.FLIP, 2, 2 * D, 14_650_000), 14_980_000L, 15_210_000L, 30 * H));
+			buys(2, 2 * D, 14_650_000), 14_980_000L, 15_210_000L));
 		List<HoldingBuy> whipBuys = new ArrayList<>();
-		whipBuys.add(new HoldingBuy(HistoryKind.FLIP, 2, baseNow - 41 * D, 1_830_000));
-		whipBuys.add(new HoldingBuy(HistoryKind.FLIP, 1, baseNow - 39 * D, 1_770_000));
+		whipBuys.add(new HoldingBuy(1, baseNow - 39 * D, 1_770_000L));
+		whipBuys.add(new HoldingBuy(2, baseNow - 41 * D, 1_830_000L));
 		holdings.add(holding("h-whip", WHIP, "Abyssal whip", MoveTarget.FLIP, 3, 5_430_000, 5_220_000L, 41 * D, true,
-			whipBuys, 1_850_000L, 1_730_000L, 6 * H));
+			whipBuys, 1_850_000L, 1_730_000L));
 		holdings.add(holding("h-nature", NATURE, "Nature rune", MoveTarget.FLIP, 9_600, 1_123_200, 1_132_800L, 3 * H, false,
-			buys(HistoryKind.FLIP, 9_600, 3 * H, 117), 120L, 121L, 5 * H));
+			buys(9_600, 3 * H, 117), 120L, 121L));
 		holdings.add(holding("h-scales", SCALES, "Zulrah's scales", MoveTarget.INVEST, 400_000, 59_200_000, 63_800_000L, 61 * D, false,
-			buys(HistoryKind.FLIP, 400_000, 61 * D, 148), 151L, 162L, null));
+			buys(400_000, 61 * D, 148), 151L, 162L));
 		holdings.add(holding("h-bond", BOND, "Old school bond", MoveTarget.INVEST, 5, 44_500_000, 46_000_000L, 94 * D, false,
-			buys(HistoryKind.FLIP, 5, 94 * D, 8_900_000), 9_080_000L, 9_380_000L, null));
+			buys(5, 94 * D, 8_900_000), 9_080_000L, 9_380_000L));
 		holdings.add(holding("h-bcp", BCP, "Bandos chestplate", MoveTarget.INVEST, 3, 52_800_000, 57_000_000L, 20 * D, false,
-			buys(HistoryKind.FLIP, 3, 20 * D, 17_600_000), 17_960_000L, 19_400_000L, null));
-		holdings.add(holding("h-tbow", TBOW, "Twisted bow", MoveTarget.KEPT, 1, 1_402_000_000, null, 210 * D, false,
-			buys(HistoryKind.FLIP, 1, 210 * D, 1_402_000_000), 1_430_600_000L, 1_480_000_000L, null));
+			buys(3, 20 * D, 17_600_000), 17_960_000L, 19_400_000L));
+		holdings.add(holding("h-tbow", TBOW, "Twisted bow", MoveTarget.KEPT, 1, 1_402_000_000, 1_475_000_000L, 210 * D, false,
+			buys(1, 210 * D, 1_402_000_000), 1_430_600_000L, 1_480_000_000L));
 		holdings.add(holding("h-whip-p", WHIP, "Abyssal whip", MoveTarget.FLIP, 2, 3_520_000, 3_480_000L, 2 * D, false,
-			buys(HistoryKind.FLIP, 2, 2 * D, 1_760_000), 1_800_000L, 1_730_000L, 6 * H).toBuilder()
+			buys(2, 2 * D, 1_760_000), 1_800_000L, 1_730_000L).toBuilder()
 			.key("h-whip-p").accountId(PAK_HEM).accountName("Pak hem").build());
 	}
 
-	private List<HoldingBuy> buys(HistoryKind kind, long qty, long ago, long unit)
+	private List<HoldingBuy> buys(long qty, long ago, long unit)
 	{
-		return Collections.singletonList(new HoldingBuy(kind, qty, baseNow - ago, unit));
+		return Collections.singletonList(new HoldingBuy(qty, baseNow - ago, unit));
 	}
 
 	private HoldingRow holding(String key, int itemId, String name, MoveTarget type, long qty, long cost, Long worth,
-		long heldFor, boolean longHeld, List<HoldingBuy> buys, Long breakEven, Long wikiSell, Long usual)
+		long heldFor, boolean longHeld, List<HoldingBuy> buys, Long breakEven, Long wikiSell)
 	{
 		return HoldingRow.builder().key(key).accountId(NOVITAS).accountName("Novitas").itemId(itemId).itemName(name)
-			.type(type).qty(qty).costTotal(cost).worthNow(type == MoveTarget.KEPT ? null : worth)
-			.heldSinceMs(baseNow - heldFor).longHeld(longHeld).buys(buys).breakEven(breakEven).wikiSell(wikiSell)
-			.usualHoldMs(usual).build();
+			.type(type).qty(qty).costTotal(cost).worthNow(worth).priceAt(baseNow - 120_000)
+			.heldSinceMs(baseNow - heldFor).longHeld(longHeld).buys(buys).breakEven(breakEven).wikiSell(wikiSell).build();
 	}
 
 	private void seedUnresolved()
@@ -367,7 +365,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	@Override
 	public synchronized HoldingsSnapshot holdings(AccountScope scope, long nowMs)
 	{
-		return new HoldingsSnapshot(holdings.stream().filter(h -> scope.covers(h.getAccountId()))
+		return HoldingsSnapshot.of(holdings.stream().filter(h -> scope.covers(h.getAccountId()))
 			.collect(Collectors.toList()));
 	}
 
@@ -497,24 +495,15 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	}
 
 	@Override
-	public synchronized List<SearchHit> searchMine(AccountScope scope, String query, int max)
+	public synchronized List<SearchHit> traded(AccountScope scope)
 	{
-		if (fresh)
-		{
-			return Collections.emptyList();
-		}
-		String q = query.toLowerCase(Locale.ROOT);
 		List<SearchHit> out = new ArrayList<>();
-		for (int id : new int[]{AGS, RAPIER, WHIP, NATURE, SCALES, BLOWPIPE, BREW, BOND, TBOW, BCP})
+		for (int id : fresh ? new int[0] : new int[]{AGS, RAPIER, WHIP, NATURE, SCALES, BLOWPIPE, BREW, BOND, TBOW, BCP})
 		{
-			String name = nameOf(id);
-			if (name.toLowerCase(Locale.ROOT).contains(q))
-			{
-				long held = holdings.stream().filter(h -> h.getItemId() == id && scope.covers(h.getAccountId())).mapToLong(HoldingRow::getQty).sum();
-				out.add(new SearchHit(id, name, true, held, id == WHIP ? -184_000L : id == TBOW ? null : 1_000_000L + id * 100L));
-			}
+			long held = holdings.stream().filter(h -> h.getItemId() == id && scope.covers(h.getAccountId())).mapToLong(HoldingRow::getQty).sum();
+			out.add(new SearchHit(id, nameOf(id), true, held, id == TBOW ? null : Long.valueOf(id == WHIP ? -184_000L : 1_000_000L + id * 100L)));
 		}
-		return out.size() > max ? out.subList(0, max) : out;
+		return out;
 	}
 
 	static String nameOf(int id)
@@ -811,24 +800,6 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	}
 
 	@Override
-	public synchronized ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
-	{
-		HoldingRow h = find(holdingKey);
-		if (h == null)
-		{
-			return ChangePreview.NONE;
-		}
-		List<ChangePreview.Line> lines = new ArrayList<>();
-		lines.add(new ChangePreview.Line(h.getType().label, UiFormat.qty(h.getQty()), UiFormat.qty(h.getQty() - qty), 0));
-		lines.add(new ChangePreview.Line(target.label, "0", UiFormat.qty(qty), 0));
-		if (target == MoveTarget.USED)
-		{
-			lines.add(new ChangePreview.Line("Profit", null, UiFormat.signedGp(-h.avgCost() * qty) + " (expense)", -1));
-		}
-		return new ChangePreview(lines);
-	}
-
-	@Override
 	public synchronized ActionResult move(AccountScope scope, String holdingKey, MoveTarget target, long qty, boolean future)
 	{
 		HoldingRow h = find(holdingKey);
@@ -851,7 +822,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		if (target != MoveTarget.USED)
 		{
 			holdings.add(h.toBuilder().key(holdingKey + "-" + target.tag + "-" + version.get()).type(target).qty(qty)
-				.costTotal(unit * qty).worthNow(target == MoveTarget.KEPT || h.getWorthNow() == null ? null : h.getWorthNow() * qty / h.getQty())
+				.costTotal(unit * qty).worthNow(h.getWorthNow() == null ? null : h.getWorthNow() * qty / h.getQty())
 				.longHeld(false).build());
 		}
 		bump();

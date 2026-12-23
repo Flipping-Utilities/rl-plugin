@@ -10,6 +10,8 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.MovementKind;
+import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
@@ -74,13 +76,23 @@ public final class ItemScenes extends MultiClientFixture implements LedgerSideba
 	private final Map<Integer, LimitInfo> limits = new HashMap<>();
 	private final Map<Integer, String> names = new HashMap<>();
 	private final Set<Integer> stars = new HashSet<>(Collections.singleton(AGS));
-	private Client client;
+	/** "Hide history before" per account. */
+	public final Map<String, Long> hidden = new HashMap<>();
+	Client client;
 	private LedgerSidebarSource source;
 	private int ids;
 	/** The account playing, or null. */
 	public String playing = NOVITAS;
 
 	public static ItemScenes open() throws Exception
+	{
+		ItemScenes s = bare();
+		s.trades();
+		return s;
+	}
+
+	/** The two accounts, upgraded, without a trade. */
+	public static ItemScenes bare() throws Exception
 	{
 		ItemScenes s = new ItemScenes();
 		s.setUpClients();
@@ -117,7 +129,8 @@ public final class ItemScenes extends MultiClientFixture implements LedgerSideba
 		v1MayChange(to);
 	}
 
-	private void item(int id, String name, int limit, int used, long resetIn, long low, long high, long age)
+	/** @param age how old the wiki's prices are, {@code low} 0 without any */
+	public void item(int id, String name, int limit, int used, long resetIn, long low, long high, long age)
 	{
 		names.put(id, name);
 		limits.put(id, new LimitInfo(id, limit, used, resetIn == 0 ? null : NOW + resetIn));
@@ -155,6 +168,10 @@ public final class ItemScenes extends MultiClientFixture implements LedgerSideba
 			}
 		};
 		source = new LedgerSidebarSource(() -> client.rt, this, live, new AccountDirectory(() -> client.rt), this::name);
+	}
+
+	private void trades()
+	{
 		item(AGS, "Armadyl godsword", 8, 3, 2 * HOUR + 14 * MIN, 14_580_000, 15_210_000, 2 * MIN);
 		item(WHIP, "Abyssal whip", 70, 0, 0, 1_700_000, 1_752_000, MIN);
 		item(NATURE, "Nature rune", 18_000, 8_400, 2 * HOUR + 30 * MIN, 112, 118, MIN);
@@ -243,7 +260,20 @@ public final class ItemScenes extends MultiClientFixture implements LedgerSideba
 		return id;
 	}
 
-	private void decide(String account, int item, UnaryOperator<DecisionRecord.DecisionRecordBuilder> what)
+	/** Stock that was there before the plugin, of a cost nobody typed. */
+	public void unknown(String account, int item, long qty, long ago)
+	{
+		client.rt.engine().apply(account, MovementRecord.builder().id("m" + ids++).account(account).itemId(item).qty(qty)
+			.type(MovementKind.OPENING).at(NOW - ago).build(), item).join();
+	}
+
+	/** Puts all of a trade that filled at once in a pool. */
+	public void pool(String account, int item, String trade, long qty, Pool pool)
+	{
+		decide(account, item, d -> d.op(DecisionOp.MOVE).ref("f:" + trade + ":0").from(0L).to(qty).pool(pool));
+	}
+
+	void decide(String account, int item, UnaryOperator<DecisionRecord.DecisionRecordBuilder> what)
 	{
 		client.rt.engine().apply(account, what.apply(DecisionRecord.builder().id("d" + ids++).account(account).type(DecisionType.EDIT)
 			.madeAt(NOW).origin(Origin.USER)).build(), item).join();
@@ -269,7 +299,7 @@ public final class ItemScenes extends MultiClientFixture implements LedgerSideba
 	@Override
 	public Long hiddenBefore(String accountId)
 	{
-		return null;
+		return hidden.get(accountId);
 	}
 
 	@Override

@@ -75,9 +75,7 @@ public interface SidebarActions
 		return ActionResult.failed("Not available yet");
 	}
 
-	ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty);
-
-	/** @param future "future whips too": a standing rule for later buys of the item */
+	/** @param future also a standing rule: what is bought of the item from now on goes there too */
 	ActionResult move(AccountScope scope, String holdingKey, MoveTarget target, long qty, boolean future);
 
 	/** Mark as gone asks each time: count as a loss, or just close it (no profit change). */

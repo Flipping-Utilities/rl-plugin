@@ -2,7 +2,7 @@ package com.flippingutilities.v2.ui.model;
 
 import lombok.Value;
 
-/** A search result: your items first (with what you hold / made), then any GE item. */
+/** An item of the search: one you traded or hold, with what it made and what is left, or any other. */
 @Value
 public class SearchHit
 {
@@ -10,6 +10,6 @@ public class SearchHit
 	String name;
 	boolean mine;
 	long held;
-	/** All-time profit on the item, or null when never sold. */
+	/** What selling it made since the start (or since where the history is shown), or null when none was sold. */
 	Long profit;
 }

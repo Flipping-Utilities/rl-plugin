@@ -24,17 +24,30 @@ public class ProfitSkeleton extends JComponent
 
 	private final String says;
 	private final int rows;
+	private final int card;
 
 	public ProfitSkeleton(String says, int rows)
 	{
+		this(says, rows, rows == 0 ? CARD - 30 : CARD);
+	}
+
+	private ProfitSkeleton(String says, int rows, int card)
+	{
 		this.says = says;
 		this.rows = rows;
+		this.card = card;
+	}
+
+	/** For a page of figures and rows, without a chart. */
+	public static ProfitSkeleton plain(String says, int rows)
+	{
+		return new ProfitSkeleton(says, rows, 42);
 	}
 
 	@Override
 	public Dimension getPreferredSize()
 	{
-		return new Dimension(0, rows == 0 ? CARD - 30 : CARD + HEADING + rows * (ROW + 1));
+		return new Dimension(0, card + (rows == 0 ? 0 : HEADING + rows * (ROW + 1)));
 	}
 
 	@Override
@@ -68,22 +81,14 @@ public class ProfitSkeleton extends JComponent
 		{
 			Theme.hints(g);
 			int w = getWidth();
-			int card = rows == 0 ? getHeight() : CARD;
 			g.setColor(Theme.CARD);
 			g.fillRect(0, 0, w, card);
 			Seg.of(says, Theme.TEXT).paint(g, Theme.regular(), 6, 18);
-			int zero = card - 14;
-			int most = zero - 34;
-			for (int i = 0; i < BARS.length; i++)
+			if (card > 100)
 			{
-				int x = 6 + i * (w - 12) / BARS.length;
-				int h = most * BARS[i] / 100;
-				g.setColor(GREY);
-				g.fillRect(x + 2, zero - h, (w - 12) / BARS.length - 4, h);
+				paintChart(g, w);
 			}
-			g.setColor(Theme.MID);
-			g.fillRect(6, zero, w - 12, 1);
-			for (int i = 0, y = CARD + HEADING; i < rows; i++, y += ROW + 1)
+			for (int i = 0, y = card + HEADING; i < rows; i++, y += ROW + 1)
 			{
 				g.setColor(Theme.CARD);
 				g.fillRect(0, y, w, ROW);
@@ -99,5 +104,20 @@ public class ProfitSkeleton extends JComponent
 		{
 			g.dispose();
 		}
+	}
+
+	private void paintChart(Graphics2D g, int w)
+	{
+		int zero = card - 14;
+		int most = zero - 34;
+		g.setColor(GREY);
+		for (int i = 0; i < BARS.length; i++)
+		{
+			int x = 6 + i * (w - 12) / BARS.length;
+			int h = most * BARS[i] / 100;
+			g.fillRect(x + 2, zero - h, (w - 12) / BARS.length - 4, h);
+		}
+		g.setColor(Theme.MID);
+		g.fillRect(6, zero, w - 12, 1);
 	}
 }

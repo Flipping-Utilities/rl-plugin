@@ -177,7 +177,7 @@ final class SaleEdits
 		List<String> out = new ArrayList<>();
 		moved(s, p).forEach((pool, n) ->
 		{
-			String type = "{" + LedgerSidebarSource.typeOf(pool).label + "}";
+			String type = "{" + Holdings.typeOf(pool).label + "}";
 			if (n > 0 && !s.reverse())
 			{
 				out.add((n == 1 ? "The one" : "The " + UiFormat.qty(n)) + " you had bought" + (now.known() ? " at " + now.price() : "")
@@ -236,7 +236,7 @@ final class SaleEdits
 		{
 			if (n != 0)
 			{
-				lines.add(new ChangePreview.Line(LedgerSidebarSource.typeOf(pool).label, null, (n > 0 ? "+" : "-") + UiFormat.qty(Math.abs(n)), 0));
+				lines.add(new ChangePreview.Line(Holdings.typeOf(pool).label, null, (n > 0 ? "+" : "-") + UiFormat.qty(Math.abs(n)), 0));
 			}
 		});
 	}

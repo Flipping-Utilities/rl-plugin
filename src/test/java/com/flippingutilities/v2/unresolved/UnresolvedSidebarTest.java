@@ -236,7 +236,7 @@ public class UnresolvedSidebarTest
 			}
 
 			@Override
-			public List<SearchHit> searchMine(AccountScope scope, String query, int max)
+			public List<SearchHit> traded(AccountScope scope)
 			{
 				return Collections.emptyList();
 			}

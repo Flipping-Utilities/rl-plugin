@@ -391,7 +391,7 @@ public class ProfitFiguresTest extends MultiClientFixture
 		for (Period p : Arrays.asList(Period.SESSION, Period.TODAY, Period.ALL))
 		{
 			ProfitSnapshot none = r.of(p, now.get(), now.get() - 1000, com.flippingutilities.v2.live.LiveSnapshot.EMPTY,
-				com.flippingutilities.v2.ui.model.HoldingsSnapshot.EMPTY, new HashMap<>(), id -> "Item " + id);
+				com.flippingutilities.v2.ui.model.HoldingsSnapshot.of(new java.util.ArrayList<>()), new HashMap<>(), id -> "Item " + id);
 			assertTrue(none.isReady());
 			assertFalse("another account's trades aren't this one's", none.isHasHistory());
 			assertTrue(none.getBars().isEmpty());

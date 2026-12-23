@@ -2,12 +2,12 @@ package com.flippingutilities.v2.ui.model;
 
 import lombok.Value;
 
-/** One buy behind a holding ("flip 2 · 4 Nov · 1.83M ea"). */
+/** What is left of one buy: "11 Nov, 4 at 26.1M". */
 @Value
 public class HoldingBuy
 {
-	HistoryKind kind;
 	long qty;
 	long atMs;
-	long unitCost;
+	/** Null when it isn't known. */
+	Long unitCost;
 }

@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.ui;
 
-import com.flippingutilities.v2.ui.model.MoveTarget;
 import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.ProfitSort;
 import com.google.gson.Gson;
@@ -44,8 +43,6 @@ public class SidebarViewState
 	private boolean starredFolded;
 	private boolean recentFolded;
 
-	private String holdingsType;
-	private boolean longHeldOnly;
 	private String itemPeriod = Period.Kind.ALL.name();
 
 	private String whatsNewSeen;
@@ -106,11 +103,6 @@ public class SidebarViewState
 	WatchOrder.Sort watchSort()
 	{
 		return parse(WatchOrder.Sort.class, watchSort, WatchOrder.Sort.RECENT);
-	}
-
-	public MoveTarget holdingsType()
-	{
-		return parse(MoveTarget.class, holdingsType, null);
 	}
 
 	public void setHiddenBefore(Map<String, Long> hiddenBefore)

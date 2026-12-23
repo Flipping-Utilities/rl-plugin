@@ -844,9 +844,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 
 		@Override
-		public List<SearchHit> searchMine(AccountScope scope, String query, int max)
+		public List<SearchHit> traded(AccountScope scope)
 		{
-			return d.searchMine(scope, query, max);
+			return d.traded(scope);
 		}
 	}
 
@@ -923,12 +923,6 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		public ActionResult bringBack(int itemId, String historyKey)
 		{
 			return d.bringBack(itemId, historyKey);
-		}
-
-		@Override
-		public ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
-		{
-			return d.previewMove(scope, holdingKey, target, qty);
 		}
 
 		@Override
