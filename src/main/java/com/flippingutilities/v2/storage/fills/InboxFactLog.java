@@ -4,6 +4,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.JournalEntry;
+import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.StorageHealth;
 import java.io.IOException;
@@ -98,7 +99,7 @@ public final class InboxFactLog implements FactLog
 	{
 		List<JournalEntry> pending = pending();
 		store.relist();
-		store.loadItem(itemId, sink);
+		store.loadItem(itemId, live(sink));
 		for (JournalEntry e : pending)
 		{
 			for (int i : e.getItems())
@@ -117,11 +118,25 @@ public final class InboxFactLog implements FactLog
 	{
 		List<JournalEntry> pending = pending();
 		store.relist();
-		store.loadAll(sink);
+		store.loadAll(live(sink));
 		for (JournalEntry e : pending)
 		{
 			sink.accept(e);
 		}
+	}
+
+	/** Without the lines sync replaced with the site's: the units of a fill would count twice. */
+	private AccountStore.Sink live(AccountStore.Sink sink)
+	{
+		store.refreshState(); // another client can be the one that syncs
+		java.util.Set<Long> dead = JournalLedgerStore.deadIn(store.state());
+		return dead.isEmpty() ? sink : e ->
+		{
+			if (!dead.contains(e.getPosition()))
+			{
+				sink.accept(e);
+			}
+		};
 	}
 
 	private List<JournalEntry> pending() throws IOException

@@ -436,7 +436,7 @@ public class DataScreen extends Screen
 		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
 		if (c.getSince() > 0 && cloud.signedIn() && cloud.isSyncTrades())
 		{
-			card.add(WrapText.small("osrs.cloud and your other computers keep them.", Theme.LIGHT));
+			card.add(WrapText.small("osrs.cloud adds them again. To go back without them, turn sync off first.", Theme.LIGHT));
 		}
 		card.add(WrapText.small("What you have now is kept as an automatic backup, so you can go back to it.", Theme.LIGHT));
 		card.add(Ui.buttons(FlatButton.primary("Replace", () ->
@@ -483,8 +483,9 @@ public class DataScreen extends Screen
 		{
 			card.add(alsoV1);
 		}
-		card.add(WrapText.small("You can bring all of it back later, on this page." + (ctl.sources().getCloud().cloud().signedIn()
-			? " Your copy on osrs.cloud stays." : ""), Theme.LIGHT));
+		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
+		card.add(WrapText.small("You can bring all of it back later, on this page." + (!cloud.signedIn() ? "" : cloud.isSyncTrades()
+			? " With sync on, osrs.cloud also brings it back at the next login." : " Your copy on osrs.cloud stays."), Theme.LIGHT));
 		card.add(Ui.buttons(new FlatButton("Delete", FlatButton.Style.WARN).onClick(() ->
 		{
 			closeAll();

@@ -95,6 +95,35 @@ here until that PC's lines come, and then count twice. So:
 - this PC is signed out, has sync off, or waits to retry after a failure (5 s to 5 minutes);
 - the site takes longer than the 15 s.
 
+## An account with a new folder
+
+The pull position is the profile's: every line the site had up to a rev was applied here. An account that gets another folder
+(deleted and opened again, restored, rebuilt, upgraded again, first seen) doesn't have those lines. So its history is pulled again
+from rev 0, as a repair does (`held`), and until it has all of it nothing of it goes up and this PC doesn't write its results.
+
+- **The mark is in the folder**: `account.json`, section `sync`, `pull`. Missing: a folder sync hasn't seen. `held`: pulled again as a
+  held account. `cursor`: the profile's own pull, which is at 0, covers it. `whole`: it has everything. A new folder has no mark by
+  itself, so a crash between the folder and the pull forgets nothing. A folder that is set aside loses its mark first
+  (`V2Runtime.folderOperation`), so it is pulled again if it ever comes back. A restore takes the mark out of the backup's state
+  (`BackupService`).
+- `SyncV2Engine.pullNewFoldersAgain` puts such accounts at 0 at the start of a round, and again after the pull (another PC's lines
+  can have created one). An install's first pull isn't done twice.
+- **Offers wait** as after a login, at most 15 s, and results until the pull is complete (`V2Runtime.pullAgain`). With sync off or the
+  site not reachable nothing waits: the account goes on with what it has.
+- **What was recorded without the site's lines is put right after the pull.** Missing purchases: the results are recalculated. An
+  order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
+  under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
+  300 on the site since, 1,000 seen here: a fill of 600). The same holds for two PCs that recorded one order without
+  knowing of each other's fills, when it has one id on both.
+- **A failure keeps what was pulled**: `held` moves with every page, so a long history over a bad line, or into the site's rate
+  limit, goes on where it stopped, after the usual backoff. The account asks for its next round itself.
+- What the site has can't be rolled back by a restore: the trades since the backup come back with the pull.
+
+Cost: one pull of everything the user has on the site, 5,000 lines a request (the site can't send one account's lines only).
+Measured on a busy PC with the largest history (428,142 lines) against the real handler on one machine: 90 requests, 12 to 24 s
+after a restore (its lines are here already), 24 to 48 s after a delete (everything is journaled again). Nothing is uploaded again. A trade
+waits for the ledger thread 25 to 70 ms (p99) meanwhile. A normal history (22,204 lines): 8 requests, 1 to 4 s on the fake site.
+
 ## Who writes an account
 
 Facts (trades, fills) and choices (decisions, policies, user movements, account records) are written by every PC.
@@ -142,10 +171,11 @@ of the account's site lease (`POST lease`, TTL 120 s, renewed every 30 s) once i
    pulled again (`only` = those accounts, at most `MAX_PAGES_PER_TICK` pages a round) once they can be applied, so
    nothing is skipped for good. An account this PC
    has no history of (played on another PC, or a brand-new install) gets its journal opened here
-   (`V2Runtime.openSynced`).
+   (`V2Runtime.openSynced`). How far a held account got is saved with each round, also when it failed.
 5. `pullDone` settles what was pulled. Accounts whose lease is held and whose cursor reached `acquiredRev` become
    writers.
-6. Push the derived lines of writer accounts. Accounts whose lease is held by another device drop the derived lines
+6. Push facts again (offers that waited for the pull are recorded during the round: the site refuses a result before its fills), then
+   the derived lines of writer accounts. Accounts whose lease is held by another device drop the derived lines
    they have not pushed.
 
 Push results:
@@ -178,6 +208,11 @@ Saved with the offsets:
   under `keep` the site had refused (retry or refused then): not kept, so they can be dropped (m-new-3). All three are
   forgotten once the derived offset passes them again.
 - `registered`, `reconciled`, `merge` (counts of what a reconcile replaced, below).
+- `pull` and `overtaken` (above).
+
+In a folder made anew (a rebuild) the lines are others, at other places: the offsets, `acked`, `retry`, `refused`, the kept and
+replaced positions, `overtaken` and `pull` stay behind, everything else goes along (`LedgerSync.forNewFolder`). The lines the pull
+shows to be on the site already aren't sent again (`Acct.onSite`).
 
 **A pull acknowledges.** A pulled line equal to one of this PC's own unacknowledged derived lines (same content: the
 push went through, its answer was lost) acknowledges it, and that is saved (`acked`). A pulled transaction or void with
@@ -226,7 +261,10 @@ A page went to the month of its first line before, and item reads that start at 
 - `ACCOUNT_OWNED_BY_OTHER_USER`: the account belongs to another site user (below).
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
-- `OVER_ALLOCATED` on a derived line, or a derived line refused three times: the line is marked dead and the account
+- A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
+- `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
+  that goes up together with its void is there for one more round.
+- Other `OVER_ALLOCATED` on a derived line, or a derived line refused three times: the line is marked dead and the account
   **repaired**: held from rev 0, pulled again, and its components recalculated before it may write again (M4). Repairs
   are 30 s, 2 min, 8 min, 32 min, about 2 h and 8.5 h apart (saved in `account.json`, `repairs`), and stop after six:
   a refusal that survives that many is a rule mismatch, so its line is refused for good and the account shows
@@ -359,13 +397,19 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
+  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`,
+  `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
+  failing, capped and lost pulls.
   WP4: `signedOutAtStartThenSignsIn` (no follow mode until a sign-in, then the lease holder's results stand) and
   `aTradePushedBy1xReachesA2xPcThroughTheV2Pull` (fake site only).
   `SYNC_V2_PULL_CORPUS=<name>` picks the large pull's corpus; `-PtestHeap=10g` raises the test heap for Novitas.
   Every check: the same live transactions, voids and fills on every PC as on the site, the same positions and totals
   everywhere, the site summary's profit equal to the PCs', no duplicate fill, no rejection other than a lease one, and
   nothing waiting for a retry.
-  - Default: `FakeSyncServer`, an in-process model of the site's rules (CI). It uses TakinaInoue for the large pull.
+  - Default: `FakeSyncServer`, an in-process model of the site's rules (CI). It uses TakinaInoue for the large pull. It follows
+    `prices.osrs.cloud` `src/server/ledger/push.ts` and `merge.ts` for trades, fills, choices, movements, voids and leases; it
+    checks only flips among the transactions, and has no rate limit nor request deadline.
   - Real site: start prices.osrs.cloud `scripts/sync-v2-test-server.ts` (the real handler on a disposable Postgres,
     test auth `user:<id>`, test clock), then
     `SYNC_V2_TEST_URL=http://127.0.0.1:4310 ./gradlew test --tests '*MultiPcSyncTest'`. The large pull is Novitas.
@@ -383,7 +427,9 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - Signing in as another site user on the same PC: the pull cursor and the pushed offsets aren't per site user. The new
   user's accounts are refused as `ACCOUNT_OWNED_BY_OTHER_USER` until the first user releases them on the site, and lines
-  pushed to the first user aren't sent again.
+  pushed to the first user aren't sent again. The same for `pull`: signing in as someone else between a restore or delete
+  and the pull marks the folder as complete, and back under the first user its older history stays missing until the account is
+  restored or deleted again. The site's hello doesn't say who is signed in, so the plugin can't tell.
 - A trade pushed by a sync v1 build (2.0 betas only) to an account a 2.0 client writes has no fill on the site, so it
   doesn't count in 2.0 (above).
 - A follower's derived numbers come from its own replay of the same journal. They equal the writer's because the

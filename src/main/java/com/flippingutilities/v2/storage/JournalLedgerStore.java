@@ -161,12 +161,43 @@ public final class JournalLedgerStore implements LedgerStore
 	 */
 	public static final String SYNC_SECTION = "sync";
 	public static final String DEAD = "dead";
+	/** In {@link #LOTS_FILE}: how far each month was when the state was saved ({@link #sameLines}). */
+	private static final String ENDS = "ends";
+	/**
+	 * How far sync has the site's history of this folder ({@code LedgerSync}): missing for a folder it hasn't seen. It goes
+	 * with the folder's lines, so whoever puts other lines in a folder, or sets one aside, removes it ({@link #forgetPull}).
+	 */
+	public static final String PULL = "pull";
 
 	/**
 	 * Per account: dead positions, read from the account state once per opened store (a Redo or Restore opens a new
 	 * one), then kept up to date by {@link #markDead}.
 	 */
 	private final java.util.Map<String, Object[]> dead = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** The account's folder doesn't hold what sync gave it, or won't for long: its history is pulled again from the start. */
+	public static void forgetPull(AccountState state)
+	{
+		if (state.json().has(SYNC_SECTION) && state.json().get(SYNC_SECTION).isJsonObject())
+		{
+			state.json().getAsJsonObject(SYNC_SECTION).remove(PULL);
+		}
+	}
+
+	/** {@link #DEAD} as an account's state has it. */
+	public static java.util.Set<Long> deadIn(AccountState state)
+	{
+		java.util.Set<Long> out = new java.util.HashSet<>();
+		if (state.json().has(SYNC_SECTION) && state.json().get(SYNC_SECTION).isJsonObject())
+		{
+			JsonElement d = state.json().getAsJsonObject(SYNC_SECTION).get(DEAD);
+			if (d != null && d.isJsonArray())
+			{
+				d.getAsJsonArray().forEach(e -> out.add(e.getAsLong()));
+			}
+		}
+		return out;
+	}
 
 	/** Positions of the account's journal no read returns any more (see {@link #DEAD}). */
 	@SuppressWarnings("unchecked")
@@ -179,14 +210,7 @@ public final class JournalLedgerStore implements LedgerStore
 			return (java.util.Set<Long>) d[1];
 		}
 		java.util.Set<Long> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
-		JsonObject section = store.state().section(SYNC_SECTION);
-		if (section.has(DEAD) && section.get(DEAD).isJsonArray())
-		{
-			for (JsonElement e : section.getAsJsonArray(DEAD))
-			{
-				loaded.add(e.getAsLong());
-			}
-		}
+		loaded.addAll(deadIn(store.state()));
 		dead.put(account, new Object[]{store, loaded});
 		return loaded;
 	}
@@ -255,6 +279,11 @@ public final class JournalLedgerStore implements LedgerStore
 			{
 				return Optional.empty();
 			}
+			if (!sameLines(account, store, position, o))
+			{
+				log.info("account {} got older lines after its derived state was saved; the engine rebuilds it", account);
+				return Optional.empty();
+			}
 			DerivedState.DerivedStateBuilder b = DerivedState.builder()
 				.engineVersion(o.get("engine").getAsInt())
 				.position(position)
@@ -276,6 +305,29 @@ public final class JournalLedgerStore implements LedgerStore
 			log.warn("derived state of account {} is unreadable; the engine rebuilds it", account, e);
 			return Optional.empty();
 		}
+	}
+
+	/**
+	 * Whether the lines behind {@code position} are still those the state was made from. Another PC's lines go to the months they
+	 * were recorded in, so a pull adds some to months before the position, where the engine doesn't look for new ones; and a line
+	 * can die. A crash (or a client that only reads) then finds a state that never heard of them.
+	 */
+	private boolean sameLines(String account, AccountStore store, long position, JsonObject o) throws IOException
+	{
+		if (!o.has(ENDS) || !o.has(DEAD) || o.get(DEAD).getAsInt() != deadIn(store.state()).size())
+		{
+			return false;
+		}
+		JsonObject ends = o.getAsJsonObject(ENDS);
+		YearMonth last = JournalLines.monthOf(position);
+		for (YearMonth m : store.months())
+		{
+			if (m.isBefore(last) && (!ends.has(m.toString()) || ends.get(m.toString()).getAsLong() != store.monthEnd(m)))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	@SuppressWarnings("deprecation")
@@ -320,6 +372,13 @@ public final class JournalLedgerStore implements LedgerStore
 		o.addProperty("engine", state.getEngineVersion());
 		o.addProperty("pos", state.getPosition());
 		o.addProperty("at", state.getSavedAt());
+		JsonObject ends = new JsonObject();
+		for (YearMonth m : store.months())
+		{
+			ends.addProperty(m.toString(), store.monthEnd(m));
+		}
+		o.add(ENDS, ends);
+		o.addProperty(DEAD, dead(account).size());
 		if (state.getEngineState() != null)
 		{
 			o.addProperty("state", state.getEngineState());
