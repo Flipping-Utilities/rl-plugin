@@ -281,6 +281,21 @@ final class SidebarV2
 		}
 
 		@Override
+		public List<com.flippingutilities.v2.recipes.CatalogRecipe> recipesFor(int itemId)
+		{
+			List<com.flippingutilities.v2.recipes.CatalogRecipe> out = new java.util.ArrayList<>();
+			for (com.flippingutilities.v2.recipes.CatalogRecipe r : plugin.getRecipeService().customRecipes())
+			{
+				if (r.getOutputs().stream().anyMatch(o -> o.getItemId() == itemId && !o.isByproduct()))
+				{
+					out.add(r);
+				}
+			}
+			out.addAll(plugin.getRecipeService().catalog().producersOf(itemId));
+			return out;
+		}
+
+		@Override
 		public java.util.Set<Integer> starred(java.util.Set<String> accounts)
 		{
 			return stars.starred(accounts);

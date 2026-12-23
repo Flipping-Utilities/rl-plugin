@@ -114,18 +114,18 @@ public class TradeEditsTest extends MultiClientFixture
 
 	private ItemPageSnapshot page(LedgerSidebarSource s, AccountScope scope, int item)
 	{
-		return s.item(scope, item, new ItemQuery(Period.of(Period.Kind.ALL), null, 1), now.get());
+		return s.item(scope, item, ItemQuery.all(Period.ALL), now.get());
 	}
 
 	private List<HistoryEntry> rows(LedgerSidebarSource s, int item, HistoryKind kind)
 	{
-		return page(s, SCOPE, item).getHistory().stream().filter(e -> e.getKind() == kind).collect(Collectors.toList());
+		return page(s, SCOPE, item).entries().stream().filter(e -> e.getKind() == kind).collect(Collectors.toList());
 	}
 
 	private HistoryEntry only(LedgerSidebarSource s, int item, HistoryKind kind)
 	{
 		List<HistoryEntry> r = rows(s, item, kind);
-		assertEquals(kind + " of " + page(s, SCOPE, item).getHistory(), 1, r.size());
+		assertEquals(kind + " of " + page(s, SCOPE, item).entries(), 1, r.size());
 		return r.get(0);
 	}
 
@@ -165,7 +165,7 @@ public class TradeEditsTest extends MultiClientFixture
 		HistoryEntry flip = only(s, HELM, HistoryKind.FLIP);
 		assertTrue(flip.isEditable());
 		List<TradeChoice> of = s.tradesOf(SCOPE, HELM, flip.getKey());
-		assertEquals("the sale first: " + of, Arrays.asList("Sold 10 @ 150", "Bought 10 @ 100"),
+		assertEquals("the sale first: " + of, Arrays.asList("Sold 10 at 150", "Bought 10 at 100"),
 			of.stream().map(TradeChoice::getText).collect(Collectors.toList()));
 
 		String sale = pick(of, "Sold").getKey();
@@ -258,7 +258,7 @@ public class TradeEditsTest extends MultiClientFixture
 		for (int item : items)
 		{
 			ItemPageSnapshot page = page(s, SCOPE, item);
-			for (HistoryEntry e : page.getHistory())
+			for (HistoryEntry e : page.entries())
 			{
 				if (!e.isEditable())
 				{
@@ -368,7 +368,7 @@ public class TradeEditsTest extends MultiClientFixture
 		int locked = 0;
 		for (int item : new TreeSet<>(c.rt.snapshot().getActivity().get(A).keySet()))
 		{
-			for (HistoryEntry e : page(s, SCOPE, item).getHistory())
+			for (HistoryEntry e : page(s, SCOPE, item).entries())
 			{
 				if (e.getLocked() != null)
 				{
@@ -402,15 +402,35 @@ public class TradeEditsTest extends MultiClientFixture
 			add(c, account, "b-" + account, HELM, true, 10, 100);
 			add(c, account, "s-" + account, HELM, false, 10, 150);
 		}
-		HistoryEntry ofB = page(s, AccountScope.ALL, HELM).getHistory().stream().filter(e -> b.equals(e.getAccountName())).findFirst().get();
+		HistoryEntry ofB = page(s, AccountScope.ALL, HELM).entries().stream().filter(e -> b.equals(e.getAccountName())).findFirst().get();
 		List<TradeChoice> of = s.tradesOf(AccountScope.ALL, HELM, ofB.getKey());
 		assertEquals(2, of.size());
 		assertTrue(s.takeBack(HELM, pick(of, "Sold").getKey()).isOk());
 		assertEquals(0, held(c, A, HELM));
 		assertEquals(10, held(c, B, HELM));
-		List<HistoryEntry> deleted = new ArrayList<>(page(s, AccountScope.ALL, HELM).getHistory());
+		List<HistoryEntry> deleted = new ArrayList<>(page(s, AccountScope.ALL, HELM).entries());
 		deleted.removeIf(e -> e.getKind() != HistoryKind.DELETED);
 		assertEquals("listed once", 1, deleted.size());
+	}
+
+	/** The page's star says what it is, and pressing it again takes it away, also with All accounts shown. */
+	@Test
+	public void theStarComesAndGoes() throws Exception
+	{
+		Client c = upgraded(711, 3);
+		LedgerSidebarSource s = source(c);
+		for (AccountScope scope : Arrays.asList(SCOPE, AccountScope.ALL))
+		{
+			assertFalse(page(s, scope, HELM).isStarred());
+			assertTrue(s.setStarred(scope, HELM, "Helm", true).isOk());
+			assertTrue(page(s, scope, HELM).isStarred());
+			ActionResult off = s.setStarred(scope, HELM, "Helm", false);
+			assertTrue(off.getMessage(), off.isOk());
+			assertFalse(page(s, scope, HELM).isStarred());
+			off.getUndo().run();
+			assertTrue(page(s, scope, HELM).isStarred());
+			assertTrue(s.setStarred(scope, HELM, "Helm", false).isOk());
+		}
 	}
 
 	@Test

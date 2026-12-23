@@ -65,6 +65,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 	static final String UNRESOLVED_RESOLVED = "unresolvedResolved";
 	static final String SWAP = "swap";
 	static final String TAKE_BACK = "takeBack";
+	static final String MAKE_FROM = "makeFrom";
 	static final String ABOUT = "about";
 	static final String SEARCH = "search";
 	static final String OFFER_SETUP = "offerSetup";
@@ -131,6 +132,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 		pages.put(UNRESOLVED_RESOLVED, () -> new UnresolvedResolvedScreen(ctl, this));
 		pages.put(SWAP, () -> new SwapScreen(ctl, this));
 		pages.put(TAKE_BACK, () -> new TakeBackScreen(ctl, this));
+		pages.put(MAKE_FROM, () -> new MakeFromScreen(ctl, this));
 		pages.put(ABOUT, () -> new AboutScreen(ctl, this, this.host));
 		pages.put(SEARCH, () -> new SearchScreen(ctl, this));
 		pages.put(OFFER_SETUP, () -> new OfferSetupScreen(ctl, this));
@@ -497,6 +499,12 @@ public class SidebarPanel extends PluginPanel implements Nav
 	}
 
 	@Override
+	public void openMakeFrom(int itemId, String itemName, String historyKey)
+	{
+		push(new Entry(MAKE_FROM, itemId, itemName, historyKey));
+	}
+
+	@Override
 	public void openAbout()
 	{
 		push(new Entry(ABOUT, 0, null, null));
@@ -593,10 +601,13 @@ public class SidebarPanel extends PluginPanel implements Nav
 				this.<UnresolvedScreen>show(UNRESOLVED).opened();
 				break;
 			case SWAP:
-				this.<SwapScreen>show(SWAP).show(e.itemId, e.key);
+				this.<SwapScreen>show(SWAP).show(e.itemId, e.itemName, e.key);
 				break;
 			case TAKE_BACK:
 				this.<TakeBackScreen>show(TAKE_BACK).show(e.itemId, e.key);
+				break;
+			case MAKE_FROM:
+				this.<MakeFromScreen>show(MAKE_FROM).show(e.itemId, e.key);
 				break;
 			default:
 				show(e.card).refresh();

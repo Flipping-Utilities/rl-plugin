@@ -20,6 +20,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -90,8 +91,9 @@ public class SidebarPanelTest
 			panel.openItem(11802, "Armadyl godsword");
 			ItemScreen item = panel.screen(SidebarPanel.ITEM);
 			HistoryEntry flip = row("ags-1");
-			assertEquals(Arrays.asList("Change pairing…", "Delete this trade…"), texts(item.rowMenu(flip)));
-			item.rowMenu(flip).get(1).doClick();
+			item.choose("results");
+			assertEquals(Arrays.asList("Change pairing…", "Delete a trade…"), texts(item.results().buttons(flip)));
+			item.results().buttons(flip).get(1).doClick();
 			assertEquals(SidebarPanel.TAKE_BACK, panel.currentCard());
 			TakeBackScreen s = panel.screen(SidebarPanel.TAKE_BACK);
 			assertFalse("nothing is picked for the user", s.canApply());
@@ -101,24 +103,23 @@ public class SidebarPanelTest
 			assertEquals("back on the item", SidebarPanel.ITEM, panel.currentCard());
 			HistoryEntry deleted = row("x:ags-1");
 			assertEquals(HistoryKind.DELETED, deleted.getKind());
-			assertEquals(Arrays.asList("Bring it back"), texts(item.rowMenu(deleted)));
-			item.rowMenu(deleted).get(0).doClick();
+			assertEquals(Arrays.asList("Bring it back"), texts(item.results().buttons(deleted)));
+			item.results().buttons(deleted).get(0).doClick();
 			assertEquals(HistoryKind.FLIP, row("ags-1").getKind());
 			HistoryEntry kept = flip.toBuilder().swappable(false).editable(false).locked("Kept as 1.x had it").build();
-			assertEquals(Arrays.asList("Kept as 1.x had it"), texts(item.rowMenu(kept)));
-			assertFalse(item.rowMenu(kept).get(0).isEnabled());
+			assertEquals(Collections.emptyList(), item.results().buttons(kept));
 		});
 	}
 
 	private HistoryEntry row(String key)
 	{
-		return data.item(AccountScope.ALL, 11802, new ItemQuery(Period.of(Period.Kind.ALL), null, 1), now).getHistory().stream()
+		return data.item(AccountScope.ALL, 11802, ItemQuery.all(Period.ALL), now).entries().stream()
 			.filter(e -> e.getKey().equals(key)).findFirst().orElseThrow(() -> new AssertionError(key));
 	}
 
-	private static List<String> texts(List<javax.swing.JMenuItem> items)
+	private static List<String> texts(List<com.flippingutilities.v2.ui.components.FlatButton> items)
 	{
-		return items.stream().map(javax.swing.JMenuItem::getText).collect(java.util.stream.Collectors.toList());
+		return items.stream().map(com.flippingutilities.v2.ui.components.FlatButton::getText).collect(java.util.stream.Collectors.toList());
 	}
 
 	@Test
@@ -296,6 +297,40 @@ public class SidebarPanelTest
 		});
 	}
 
+	@Test
+	public void theStarOfTheItemPageIsATwoWayButton() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openItem(4151, "Abyssal whip");
+			ItemScreen item = panel.screen(SidebarPanel.ITEM);
+			boolean was = data.starred(AccountScope.ALL, 4151);
+			String before = item.star().accessibleText();
+			item.star().press();
+			assertEquals(!was, data.starred(AccountScope.ALL, 4151));
+			assertFalse(before.equals(item.star().accessibleText()));
+			item.star().press();
+			assertEquals(was, data.starred(AccountScope.ALL, 4151));
+			assertEquals(before, item.star().accessibleText());
+		});
+	}
+
+	/** Nothing the player set up for one item applies to the next one. */
+	@Test
+	public void anotherItemStartsUnfiltered() throws Exception
+	{
+		edt(() ->
+		{
+			panel.openItem(11802, "Armadyl godsword");
+			ItemScreen item = panel.screen(SidebarPanel.ITEM);
+			item.choose("results");
+			item.filter().pick("Kept (1)");
+			assertEquals("Kept", item.filter().getText());
+			panel.openItem(4151, "Abyssal whip");
+			assertEquals("All results", item.filter().getText());
+		});
+	}
+
 	/** A price tick or a new period keeps the item page's history components: hover and focus stay on them. */
 	@Test
 	public void itemHistoryIsUpdatedInPlace() throws Exception
@@ -304,13 +339,14 @@ public class SidebarPanelTest
 		{
 			panel.openItem(11802, "Armadyl godsword");
 			ItemScreen item = panel.screen(SidebarPanel.ITEM);
-			java.awt.Component[] before = item.historyList().getComponents();
+			item.choose("results");
+			java.awt.Component[] before = item.results().getComponents();
 			assertTrue(before.length > 1);
 			panel.refreshAll();
-			org.junit.Assert.assertArrayEquals(before, item.historyList().getComponents());
+			org.junit.Assert.assertArrayEquals(before, item.results().getComponents());
 			state.setItemPeriod(com.flippingutilities.v2.ui.model.Period.Kind.ALL.name());
 			item.refresh();
-			org.junit.Assert.assertArrayEquals(before, item.historyList().getComponents());
+			org.junit.Assert.assertArrayEquals(before, item.results().getComponents());
 		});
 	}
 
