@@ -493,8 +493,9 @@ public final class FillCoalescer
 	}
 
 	/**
-	 * A sight that waited in a file while somebody went on with the order: the next one recorded in the slot after it, when that one
-	 * can be it further along and nobody saw that one start (it had fills when it was first seen). Else null.
+	 * A sight that waited in a file while somebody went on with the order: the one that was in the slot then, as far as is recorded,
+	 * or the next one after it, when nobody saw that one start (it had fills when it was first seen); and it can be it further along.
+	 * Else null.
 	 */
 	public TradeRecord recordedSince(OfferSeen seen, List<TradeRecord> slots) throws IOException
 	{
@@ -502,8 +503,15 @@ public final class FillCoalescer
 		TradeRecord next = null;
 		for (TradeRecord t : slots)
 		{
-			if (s.getSlot().equals(t.getSlot()) && !t.isDeleted() && t.getCreatedAt() > seen.getAtMax()
-				&& (next == null || t.getCreatedAt() < next.getCreatedAt()))
+			if (!s.getSlot().equals(t.getSlot()) || t.isDeleted())
+			{
+				continue;
+			}
+			if (t.getCreatedAt() <= seen.getAtMax() && t.getUpdatedAt() > seen.getAtMax() && SameOrder.fits(SameOrder.of(s), SameOrder.of(t)))
+			{
+				return t;
+			}
+			if (t.getCreatedAt() > seen.getAtMax() && (next == null || t.getCreatedAt() < next.getCreatedAt()))
 			{
 				next = t;
 			}

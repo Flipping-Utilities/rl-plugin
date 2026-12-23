@@ -209,7 +209,7 @@ public class RandomPlayTest extends RecordingFixture
 		name = upgradedName;
 		v1MayChange(root.resolve(name + ".json"));
 		game = new GameSim(A, now);
-		c = client();
+		c = started();
 		c.rt.ready().join();
 		plugIn(c);
 	}
@@ -234,6 +234,12 @@ public class RandomPlayTest extends RecordingFixture
 			{
 			}
 		});
+	}
+
+	/** A client of a player who syncs, as V2Integration starts it: what an earlier session left waits for this one's pull. */
+	private Client started()
+	{
+		return clientWith(V2Runtime::expectOtherPcs);
 	}
 
 	private void pulled() throws Exception
@@ -350,7 +356,7 @@ public class RandomPlayTest extends RecordingFixture
 			pause();
 			if (live().size() < 2)
 			{
-				client();
+				started();
 			}
 			c = live().get(0) == c ? live().get(1) : live().get(0);
 			plugIn(c);
@@ -483,7 +489,7 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			close(c);
 		}
-		c = client();
+		c = started();
 		plugIn(c);
 	}
 

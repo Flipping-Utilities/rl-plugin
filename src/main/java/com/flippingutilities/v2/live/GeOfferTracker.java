@@ -457,8 +457,14 @@ public final class GeOfferTracker
 	/** What {@code session.json} keeps, as of now; clears the dirty mark. */
 	public SessionState takeState()
 	{
+		return takeState(clock.getAsLong());
+	}
+
+	/** {@link #takeState()} of a tracker that watched until {@code at}: it is asked later, when the ledger thread gets to it. */
+	public SessionState takeState(long at)
+	{
 		dirty = false;
-		return state(clock.getAsLong());
+		return state(at);
 	}
 
 	public SessionState state(long nowMs)
