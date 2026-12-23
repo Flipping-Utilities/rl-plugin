@@ -31,8 +31,6 @@ public class UnresolvedGroup
 	/** Bulk answers, best first; the first is the group's usual guess. */
 	@Builder.Default
 	List<Answer> answers = Collections.emptyList();
-	/** One line on an answer the group doesn't offer and why (a loss out of scale), or null. */
-	String note;
 	/** The biggest ones, each of which can be answered alone (only in {@link UnresolvedSource#group}). */
 	@Builder.Default
 	List<UnresolvedRow> rows = Collections.emptyList();

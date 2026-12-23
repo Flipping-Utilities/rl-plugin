@@ -360,12 +360,18 @@ public class UnresolvedScreensTest
 	{
 		on(Scene.QUEUE, () ->
 		{
+			hold = true;
 			panel.openUnresolvedGroup("MISSING_BUY|now");
 			UnresolvedGroupScreen g = group();
+			while (g.group() == null)
+			{
+				reads.poll().run();
+			}
 			AnswerRow yes = g.answer(UnresolvedSidebar.GUESS);
 			assertTrue(yes.effect(), yes.effect().startsWith("about "));
-			assertFalse("nothing is picked for the player", g.applyButton().isEnabled());
-			g.choose(UnresolvedSidebar.GUESS);
+			assertTrue("our guesses are picked beforehand", yes.isSelected());
+			assertFalse("but what they do isn't on screen yet", g.applyButton().isEnabled());
+			letReadsLand();
 			assertTrue(g.applyButton().isEnabled());
 			assertFalse(yes.effect(), yes.effect().startsWith("about "));
 			assertTrue(g.change().text(), g.change().text().contains(yes.effect()));
@@ -460,7 +466,7 @@ public class UnresolvedScreensTest
 	{
 		assertEquals(Arrays.asList("Decanted from Saradomin brew(3)?", "Decanted from (3)?", "Decanted?"),
 			UnresolvedWords.asks(guess(UnresolvedKind.MADE_FROM_PARTS, "Decanted from Saradomin brew(3)", 1L).build()));
-		assertEquals(Arrays.asList("3 of 5 bought on Pak hem?", "3 of 5 on Pak hem?", "3 of 5 elsewhere?"),
+		assertEquals(Arrays.asList("3 of 5 bought on Pak hem?", "3 of 5 on Pak hem?", "On Pak hem?"),
 			UnresolvedWords.asks(guess(UnresolvedKind.OTHER_ACCOUNT, "Bought on Pak hem", 1L).qty(5).guessNote("covers 3 of 5").build()));
 	}
 
@@ -469,7 +475,8 @@ public class UnresolvedScreensTest
 	public void anUnknownChangeIsNotCalledNone()
 	{
 		ReviewRow.Model same = words(guess(UnresolvedKind.LONG_HELD, "An investment", 0L).build());
-		assertEquals("same profit", same.getEffect());
+		assertEquals("Move to Investments?", same.getAsks().get(0));
+		assertTrue(same.getFull(), same.getFull().contains("Profit stays the same"));
 		assertEquals("Yes", same.getButton());
 		ReviewRow.Model unknown = words(guess(UnresolvedKind.MISTAKE, "Recalculate with the late trades", null).headline(null).build());
 		assertEquals("3h ago", unknown.getEffect());

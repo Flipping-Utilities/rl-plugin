@@ -82,7 +82,7 @@ public final class Det
 		return loss > LOSS_FLOOR && loss > Math.max(0, allTime);
 	}
 
-	/** The one line shown instead of the loss answers when {@link #lossOutOfScale}. */
+	/** Why a loss answer is refused when {@link #lossOutOfScale}. */
 	public static String outOfScaleReason(long loss, long allTime, String what)
 	{
 		return "\"Used up\" isn't offered: " + what + " cost " + UiFormat.gp(loss) + ", more than you ever made"

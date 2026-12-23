@@ -284,6 +284,27 @@ final class BulkAnswers
 			&& unknownProfit(all.getAdded()) <= unknownProfit(all.getRemoved()) && !losesPairs(all);
 	}
 
+	/** How many of a group's sales its preview leaves with units that have no buy. */
+	static int inPart(List<Planned> g, Preview pv)
+	{
+		if (pv == null)
+		{
+			return 0;
+		}
+		Map<String, Long> paired = GuessVerifier.pairedUnits(pv);
+		int n = 0;
+		for (Planned p : g)
+		{
+			long units = 0;
+			for (String a : p.s.getAnchors())
+			{
+				units += paired.getOrDefault(a, 0L);
+			}
+			n += p.s.getUncovered() > units ? 1 : 0;
+		}
+		return n;
+	}
+
 	/** Each group's answers as one engine group (one batch on its component). */
 	private static List<LedgerEngine.Group> engineGroups(List<List<Planned>> groups)
 	{
@@ -469,7 +490,7 @@ final class BulkAnswers
 			List<Suggestion> needsLook = new ArrayList<>(p.needsLook);
 			long[] sums = new long[2]; // written profit, groups refused
 			long previewed = 0;
-			int done = 0;
+			int done = 0, inPart = 0;
 			progress.set(new BulkProgress(label, 0, p.planned.size()));
 			for (int i = 0; i < all.size(); i += BULK_CHUNK)
 			{
@@ -479,6 +500,7 @@ final class BulkAnswers
 					SureBatch b = checkGroups(chunk, needsLook, KEEP_LINES);
 					previewed += b.profitDelta;
 					write(b, batches, written, sums);
+					inPart += b.inPart;
 				}
 				catch (RuntimeException e)
 				{
@@ -496,7 +518,7 @@ final class BulkAnswers
 				}
 				progress.set(new BulkProgress(label, done, p.planned.size()));
 			}
-			return new Applied(batches, sums[0], written.size(), p.asked, (int) sums[1], needsLook.size(), previewed);
+			return new Applied(batches, sums[0], written.size(), p.asked, (int) sums[1], needsLook.size(), previewed, inPart);
 		}
 		finally
 		{
@@ -650,7 +672,7 @@ final class BulkAnswers
 			suggestions.hide(written);
 			scan.rescanAfter(batches);
 		}
-		return new Applied(batches, sums[0], written.size(), asked, (int) sums[1], b.needsLook.size(), b.profitDelta);
+		return new Applied(batches, sums[0], written.size(), asked, (int) sums[1], b.needsLook.size(), b.profitDelta, b.inPart);
 	}
 
 	/**

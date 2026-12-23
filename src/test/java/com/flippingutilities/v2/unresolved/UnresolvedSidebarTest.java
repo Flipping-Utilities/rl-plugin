@@ -106,7 +106,7 @@ public class UnresolvedSidebarTest
 		assertEquals("1", p.getLines().get(1).getBefore());
 		assertEquals("0", p.getLines().get(1).getAfter());
 		ChangePreview leave = s.preview(AccountScope.ALL, key, "leave", null);
-		assertEquals("no change", leave.getLines().get(0).getAfter());
+		assertEquals("stays the same", leave.getLines().get(0).getAfter());
 		RuleSummary r = s.rule(AccountScope.ALL, key, "kept");
 		assertNotNull(r);
 		assertFalse(r.isDismiss());
@@ -133,7 +133,7 @@ public class UnresolvedSidebarTest
 		ActionResult x = a.dismiss(AccountScope.ALL, bow);
 		assertTrue(x.isOk());
 		assertEquals(1, s.unresolved(AccountScope.ALL).getRows().size());
-		assertEquals("Left as it is", s.resolved(AccountScope.ALL).get(0).getWhat());
+		assertEquals("Not counted", s.resolved(AccountScope.ALL).get(0).getWhat());
 		ActionResult undo = a.undoResolved(AccountScope.ALL, bow);
 		assertTrue(undo.getMessage(), undo.isOk());
 		assertEquals(2, s.unresolved(AccountScope.ALL).getRows().size());
@@ -303,8 +303,6 @@ public class UnresolvedSidebarTest
 		assertEquals(12, g.getCount());
 		assertTrue(g.getAnswers().stream().noneMatch(a -> Det.LOSS_ANSWERS.contains(a.getId())));
 		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals(Det.OUTSIDE)));
-		assertNotNull(g.getNote());
-		assertTrue(g.getNote(), g.getNote().startsWith("\"Used up\" isn't offered"));
 		ActionResult refused = s.actions(null).answerGroup(AccountScope.ALL, g.getKey(), "used");
 		assertFalse(refused.isOk());
 		String key = s.inGroup(AccountScope.ALL, g.getKey()).get(0).getKey();
@@ -330,7 +328,6 @@ public class UnresolvedSidebarTest
 		UnresolvedSidebar s = sidebar(k);
 		UnresolvedGroup g = longHeld(s);
 		assertNotNull(g);
-		assertNull(g.getNote());
 		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals("used")));
 		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals(Det.OUTSIDE)));
 	}

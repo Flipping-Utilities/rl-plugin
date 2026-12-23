@@ -268,13 +268,10 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			}
 		}
 		List<UnresolvedChoice> choices = new ArrayList<>();
-		String refused = null;
 		for (Choice c : s.getChoices())
 		{
-			String why = lossRefused(Collections.singletonList(s), c.getId());
-			if (why != null)
+			if (lossRefused(Collections.singletonList(s), c.getId()) != null)
 			{
-				refused = why;
 				continue;
 			}
 			choices.add(new UnresolvedChoice(c.getId(), label(s, c), c.getProfitDelta(), note(s, c), c.getInput() != Choice.Input.NONE,
@@ -282,7 +279,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 		String sale = s.getSaleLine() + (scope.isAll() ? UiFormat.DOT + opt.getAccountNames().apply(s.getAccount()) : "");
 		String saw = s.getWhatWeSaw() + (s.isLive() ? "" : " (before 2.0)");
-		return new UnresolvedDetail(row(scope, s), index, list.size(), sale, saw, choices, refused,
+		return new UnresolvedDetail(row(scope, s), index, list.size(), sale, saw, choices,
 			index > 1 ? list.get(index - 2).getKey() : null, index < list.size() ? list.get(index).getKey() : null);
 	}
 
@@ -294,11 +291,11 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			switch (c.getId())
 			{
 				case AnswerId.INVEST:
-					return "An investment: I'm holding it";
+					return "An investment";
 				case AnswerId.KEPT_POOL:
-					return "Mine to keep: I use it";
+					return "Mine to keep";
 				case AnswerId.OUTSIDE:
-					return "Gone: sold or used elsewhere";
+					return "Sold or used elsewhere";
 				default:
 			}
 		}
@@ -315,12 +312,15 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	{
 		if (c.isLeave())
 		{
-			return s.getUncovered() > 0 ? "not counted" : s.getKind() == UnresolvedKind.REVERSE ? "no change" : null;
+			return s.getUncovered() > 0 ? "not counted" : SAME;
 		}
 		boolean said = AnswerId.INVEST.equals(c.getId()) || AnswerId.KEPT_POOL.equals(c.getId()) || AnswerId.OUTSIDE.equals(c.getId())
 			|| AnswerId.DELETE.equals(c.getId());
-		return said ? null : c.getEffect();
+		return said ? c.getProfitDelta() != null && c.getProfitDelta() == 0 ? SAME : null : c.getEffect();
 	}
+
+	/** An answer that leaves profit as it is. */
+	private static final String SAME = "same profit";
 
 	/**
 	 * A suggestion of the view, its guess engine-checked first if it wasn't yet (opening it is when a backlog guess is
@@ -351,7 +351,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		List<ChangePreview.Line> lines = new ArrayList<>();
 		if (c.isLeave())
 		{
-			lines.add(new ChangePreview.Line("Profit", null, "no change", 0));
+			lines.add(new ChangePreview.Line("Profit", null, "stays the same", 0));
 			if (s.isLive() && notCounted(s) > 0)
 			{
 				lines.add(new ChangePreview.Line("Not counted", null, UiFormat.gp(notCounted(s)) + " stays out", 0));
@@ -375,7 +375,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		{
 			return null;
 		}
-		lines.add(new ChangePreview.Line(profitLabel(p), null, p.getProfitDelta() == 0 ? "no change" : UiFormat.signedGp(p.getProfitDelta()),
+		lines.add(new ChangePreview.Line(profitLabel(p), null, p.getProfitDelta() == 0 ? "stays the same" : UiFormat.signedGp(p.getProfitDelta()),
 			Long.signum(p.getProfitDelta())));
 		After after = after(scope, s, p);
 		if (after.missing > 0)
@@ -607,7 +607,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			return null;
 		}
 		service.requestChecks(scope, list.get(0).isLive());
-		return group(groupKey, list).rows(list.stream().limit(GROUP_ROWS).map(s -> row(scope, s)).collect(Collectors.toList())).build();
+		// the ones we have a guess for first: they are a click each, and they are what "our guesses" are
+		return group(groupKey, list).rows(list.stream().sorted(Comparator.comparing((Suggestion s) -> !s.hasGuess())).limit(GROUP_ROWS).map(s -> row(scope, s)).collect(Collectors.toList())).build();
 	}
 
 	@Override
@@ -641,13 +642,13 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 		if (AnswerId.LEAVE.equals(answerId))
 		{
-			lines.add(answers(asked, list.size()));
+			lines.add(answers(asked, 0, list.size()));
 			lines.add(profitLine(0, ""));
 			return new ChangePreview(lines);
 		}
 		if (targets.size() > PREVIEW_MAX)
 		{
-			lines.add(answers(asked, list.size()));
+			lines.add(answers(asked, 0, list.size()));
 			lines.add(profitLine(estimate, "about "));
 			return new ChangePreview(lines);
 		}
@@ -657,11 +658,16 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			b = sure ? service.checkSure(targets) : service.checkBulk(targets, pick);
 			b.release();
 		}
-		lines.add(answers(b.getAccepted().size(), list.size()));
-		lines.add(profitLine(b.getProfitDelta(), ""));
-		if (!b.getNeedsLook().isEmpty())
+		if (b.getAccepted().isEmpty())
 		{
-			lines.add(new ChangePreview.Line("Left to answer alone", null, UiFormat.exact(b.getNeedsLook().size()), 0));
+			return ChangePreview.NONE; // each of them changes another: they are answered one by one
+		}
+		lines.add(answers(b.getAccepted().size(), b.getInPart(), list.size()));
+		lines.add(profitLine(b.getProfitDelta(), ""));
+		int left = list.size() - b.getAccepted().size() + b.getInPart();
+		if (left > 0)
+		{
+			lines.add(new ChangePreview.Line("Still to answer", null, UiFormat.exact(left), 0));
 		}
 		return new ChangePreview(lines);
 	}
@@ -678,14 +684,16 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		return null;
 	}
 
-	private static ChangePreview.Line answers(int n, int of)
+	/** @param part how many of the {@code n} it answers for a part of their units only: they count as still to answer */
+	private static ChangePreview.Line answers(int n, int part, int of)
 	{
-		return new ChangePreview.Line("Answers", null, n == of ? "all " + UiFormat.exact(of) : UiFormat.exact(n) + " of " + UiFormat.exact(of), 0);
+		return new ChangePreview.Line("Answers", null, (n - part == of ? "all " + UiFormat.exact(of) : UiFormat.exact(n - part) + " of " + UiFormat.exact(of))
+			+ (part == 0 ? "" : ", " + UiFormat.exact(part) + " in part"), 0);
 	}
 
 	private static ChangePreview.Line profitLine(long delta, String about)
 	{
-		return new ChangePreview.Line("Profit", null, delta == 0 ? "no change" : about + UiFormat.signedGp(delta), Long.signum(delta));
+		return new ChangePreview.Line("Profit", null, delta == 0 ? "stays the same" : about + UiFormat.signedGp(delta), Long.signum(delta));
 	}
 
 	private UnresolvedGroup.UnresolvedGroupBuilder group(String key, List<Suggestion> list)
@@ -763,9 +771,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		if (guesses > 0)
 		{
 			// the other guesses' effects are the detectors' estimates; the click checks them as a batch (review M21, N5)
-			answers.add(new UnresolvedGroup.Answer(GUESS, guesses == list.size() ? "Yes to each guess" : "Yes to the " + guesses + (guesses == 1 ? " guess" : " guesses"), guessDelta, true));
+			answers.add(new UnresolvedGroup.Answer(GUESS, guesses == list.size() ? "Yes to each guess" : guesses == 1 ? "Yes to our guess" : "Yes to our guesses", guessDelta, true));
 		}
-		String note = null;
 		for (Map.Entry<String, Integer> e : common.entrySet())
 		{
 			String label = bulkLabel(kind, e.getKey());
@@ -776,18 +783,16 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			long d = deltas.getOrDefault(e.getKey(), 0L);
 			if (Det.LOSS_ANSWERS.contains(e.getKey()) && d < 0)
 			{
-				long allTime = allTimeOf(list);
-				if (Det.lossOutOfScale(-d, allTime))
+				// more than the accounts ever made: not a loss the user had, so not one to click (sold or used elsewhere)
+				if (Det.lossOutOfScale(-d, allTimeOf(list)))
 				{
-					// more than the accounts ever made: not a loss the user had, so not one to click (sold or used elsewhere)
-					note = Det.outOfScaleReason(-d, allTime, "these");
 					continue;
 				}
 			}
 			answers.add(new UnresolvedGroup.Answer(e.getKey(), label, d, d != 0));
 		}
 		return UnresolvedGroup.builder().key(key).kind(kind).age(age).count(list.size()).atCost(cost).worthNow(worth).sure(sure).checking(checking)
-			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : "")).note(note);
+			.answers(answers).examples(String.join(", ", names) + (list.size() > names.size() ? ", …" : ""));
 	}
 
 	public static final String GUESS = "guess";
@@ -871,13 +876,13 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				return kind == UnresolvedKind.LONG_HELD ? "Still flipping them all" : kind == UnresolvedKind.REVERSE ? "All regular flips"
 					: kind == UnresolvedKind.MISTAKE ? "Every order is real" : "Not flips, or not sure";
 			case AnswerId.INVEST:
-				return "All investments: I'm holding them";
+				return "All investments";
 			case AnswerId.KEPT_POOL:
-				return "All mine to keep: I use them";
+				return "All mine to keep";
 			case AnswerId.USED:
 				return "All used up or lost";
 			case AnswerId.OUTSIDE:
-				return "All gone: sold or used elsewhere";
+				return "All sold or used elsewhere";
 			default:
 				return null;
 		}
@@ -1346,8 +1351,11 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			try
 			{
 				UnresolvedService.Applied a = service.bulk(group, pick, message);
-				String look = a.getNeedsLook() == 0 ? "" : UiFormat.DOT + UiFormat.exact(a.getNeedsLook()) + " left to answer alone";
-				return done(a, "Answered " + things(group, a.getSuggestions()), look);
+				int left = group.size() - a.getSuggestions() + a.getInPart();
+				int whole = a.getSuggestions() - a.getInPart();
+				String what = whole == 0 && a.getInPart() > 0 ? things(group, a.getInPart()) + " in part"
+					: things(group, whole) + (a.getInPart() == 0 ? "" : ", " + UiFormat.exact(a.getInPart()) + " in part");
+				return done(a, "Answered " + what, left == 0 ? "" : UiFormat.DOT + UiFormat.exact(left) + " left");
 			}
 			catch (UnresolvedService.AnswerException e)
 			{

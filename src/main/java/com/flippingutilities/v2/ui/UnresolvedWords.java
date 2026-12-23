@@ -38,7 +38,7 @@ final class UnresolvedWords
 		boolean known = guess && !r.isChecking() && r.getGuessEffect() != null;
 		boolean yes = known && canAnswer;
 		List<String> asks = asks(r);
-		String effect = r.isChecking() && guess ? "checking…" : !known ? ago(r.getAtMs(), now) : r.getGuessEffect() == 0 ? "same profit"
+		String effect = r.isChecking() && guess ? "checking…" : !known ? ago(r.getAtMs(), now) : r.getGuessEffect() == 0 ? moves(r) ? "" : "same profit"
 			: UiFormat.signedGp(r.getGuessEffect());
 		String sure = r.isChecking() || !guess ? "" : r.getConfidence() == Confidence.SURE ? " (sure)" : r.getConfidence() == Confidence.MAYBE ? " (not sure)" : "";
 		String full = r.getItemName() + (r.getQty() > 1 ? " x" + UiFormat.exact(r.getQty()) : "") + (sold.isEmpty() ? "" : ", " + sold) + (who.isEmpty() ? "" : " on " + r.getAccountName()) + ". "
@@ -49,6 +49,7 @@ final class UnresolvedWords
 			.qty(r.getQty() > 1 ? "x" + UiFormat.qty(r.getQty()) : "")
 			// whose it is takes the place of "sold": there is no room for both beside a long name
 			.value(who.isEmpty() ? sold : who + sold.substring(sold.indexOf(' ') + 1))
+			.shortValue(who.isEmpty() ? sold.substring(sold.indexOf(' ') + 1) : r.getAccountName())
 			.asks(asks)
 			.effect(effect)
 			.effectColor(known && r.getGuessEffect() != 0 ? Theme.profit(r.getGuessEffect()) : guess && r.isChecking() ? Theme.INFO : Theme.DETAIL)
@@ -60,6 +61,12 @@ final class UnresolvedWords
 	private static boolean guessed(UnresolvedRow r)
 	{
 		return r.getGuess() != null && (r.getConfidence() != null || r.isChecking());
+	}
+
+	/** Its answer changes what is held: that profit stays as it is needs no words. */
+	private static boolean moves(UnresolvedRow r)
+	{
+		return r.getKind() == UnresolvedKind.LONG_HELD || r.getKind() == UnresolvedKind.MISTAKE;
 	}
 
 	private static String ago(long at, long now)
@@ -108,7 +115,7 @@ final class UnresolvedWords
 			String part = r.getGuessNote().substring("covers ".length());
 			out.add(part + " " + Character.toLowerCase(guess.charAt(0)) + guess.substring(1) + "?");
 			out.add(part + " " + guess.substring(guess.indexOf(' ') + 1) + "?");
-			out.add(part + " elsewhere?");
+			out.add(guess.substring(guess.indexOf(' ') + 1, guess.indexOf(' ') + 2).toUpperCase(java.util.Locale.ROOT) + guess.substring(guess.indexOf(' ') + 2) + "?");
 		}
 		else if (guess.startsWith("Bought on "))
 		{
@@ -122,14 +129,19 @@ final class UnresolvedWords
 		}
 		else
 		{
-			out.add(guess + "?");
+			// these change what is held, not how a sale is counted: say what a yes does
 			if (r.getKind() == UnresolvedKind.MISTAKE)
 			{
-				out.add("Double order?");
+				out.add("Remove the extra order?");
+				out.add("Remove the extra?");
 			}
-			else if (guess.startsWith("An "))
+			else if (r.getKind() == UnresolvedKind.LONG_HELD)
 			{
-				out.add(Character.toUpperCase(guess.charAt(3)) + guess.substring(4) + "?");
+				out.add(guess.startsWith("An ") ? "Move to Investments?" : "Move to Kept?");
+			}
+			else
+			{
+				out.add(guess + "?");
 			}
 		}
 		return out;
@@ -167,7 +179,7 @@ final class UnresolvedWords
 		switch (r.getKind())
 		{
 			case REVERSE:
-				return "How did this flip go?";
+				return "Which buy goes with this sale?";
 			case LONG_HELD:
 				return r.getQty() == 1 ? "Still flipping it?" : "Still flipping them?";
 			case MISTAKE:
@@ -175,6 +187,13 @@ final class UnresolvedWords
 			default:
 				return where(r.getQty());
 		}
+	}
+
+	/** How much our guess is worth, or empty without one. */
+	static String sureness(UnresolvedRow r)
+	{
+		return !guessed(r) || r.isChecking() ? "" : r.getConfidence() == Confidence.SURE ? "sure guess"
+			: r.getConfidence() == Confidence.LIKELY ? "likely guess" : "just a guess";
 	}
 
 	// ---- many at once ------------------------------------------------------------------------------------------
@@ -195,15 +214,15 @@ final class UnresolvedWords
 		return (kind == UnresolvedKind.LONG_HELD ? "cost " : "sold for ") + UiFormat.gp(gp);
 	}
 
-	/** What an answer to all does to profit; without a change what becomes of them. */
-	static String effect(UnresolvedKind kind, UnresolvedGroup.Answer a)
+	/** What an answer to all does to profit; without a change what becomes of them. {@code estimate}: its sum can be shown. */
+	static String effect(UnresolvedKind kind, UnresolvedGroup.Answer a, boolean estimate)
 	{
-		if (a.getProfit() != 0)
+		if (a.getProfit() != 0 && estimate)
 		{
 			return (a.isEstimate() ? "about " : "") + UiFormat.signedGp(a.getProfit());
 		}
 		boolean sale = kind == UnresolvedKind.MISSING_BUY || kind == UnresolvedKind.MADE_FROM_PARTS || kind == UnresolvedKind.OTHER_ACCOUNT;
-		return sale && LEAVE.equals(a.getId()) ? "not counted" : "";
+		return sale && LEAVE.equals(a.getId()) ? "not counted" : "same profit";
 	}
 
 	// ---- given answers -----------------------------------------------------------------------------------------

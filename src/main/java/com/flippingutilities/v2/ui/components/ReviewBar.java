@@ -11,10 +11,10 @@ import javax.swing.JComponent;
  */
 public final class ReviewBar extends JComponent
 {
-	private static final int HEIGHT = SessionBar.HEIGHT;
+	private static final int HEIGHT = 24;
 	private static final int PAD = 8;
 
-	/** One half: a title with an arrow, over small words. */
+	/** One half: a title with an arrow; {@code note} stands after it when there is room. */
 	private static final class Half extends PressRow
 	{
 		private final String note;
@@ -46,9 +46,13 @@ public final class ReviewBar extends JComponent
 				g.setColor(Theme.HOVER);
 				g.fillRect(0, 0, w, h);
 			}
-			int x = Seg.of(title, Theme.TEXT).paint(g, Theme.small(), PAD, 12);
-			Glyph.CHEVRON_RIGHT.paint(g, x + 4, 4, 8, Theme.TEXT);
-			Seg.of(note, Theme.QUIET).paint(g, Theme.small(), PAD, 24);
+			int x = Seg.of(title, Theme.TEXT).paint(g, Theme.small(), PAD, 16);
+			String more = ", " + note;
+			if (x + g.getFontMetrics(Theme.small()).stringWidth(more) + 16 <= w)
+			{
+				x = Seg.of(more, Theme.DETAIL).paint(g, Theme.small(), x, 16);
+			}
+			Glyph.CHEVRON_RIGHT.paint(g, x + 4, 7, 9, Theme.TEXT);
 		}
 	}
 
@@ -67,7 +71,7 @@ public final class ReviewBar extends JComponent
 		setVisible(false);
 	}
 
-	/** @param fromBefore "256 from before 2.0", or null for none; the same for {@code answered} ("4 answered") */
+	/** @param fromBefore "256 from before 2.0", or null for none; the same for {@code answered} ("Your 4 answers") */
 	public void set(String fromBefore, String answered)
 	{
 		older.title(fromBefore == null ? "" : fromBefore);

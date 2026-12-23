@@ -134,7 +134,7 @@ public class UnresolvedScreen extends Screen
 		groups.forEach((kind, g) -> g.bind(s.getRows().stream().filter(r -> r.getKind() == kind)
 			.sorted(Comparator.comparingLong(UnresolvedRow::getGp).reversed().thenComparing(UnresolvedRow::getKey)).collect(Collectors.toList())));
 		bar.set(s.getOlderCount() == 0 ? null : UiFormat.exact(s.getOlderCount()) + " from before 2.0",
-			s.getAnswered() == 0 ? null : UiFormat.exact(s.getAnswered()) + " answered");
+			s.getAnswered() == 0 ? null : s.getAnswered() == 1 ? "Your answer" : "Your " + UiFormat.exact(s.getAnswered()) + " answers");
 		body.revalidate();
 		body.repaint();
 	}

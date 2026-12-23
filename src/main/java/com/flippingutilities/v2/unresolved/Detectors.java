@@ -211,8 +211,8 @@ public final class Detectors
 			if (first != null)
 			{
 				flagged.add(t.getId());
-				add(out, brokenSuggestion(account, f, t, first, "Two identical orders: same amount, price and times. One of them is "
-					+ "probably a double import."));
+				add(out, brokenSuggestion(account, f, t, first, "Two identical orders: same amount, price and times. "
+					+ "Probably one order, read twice."));
 			}
 		}
 		for (TradeRecord t : f.trades.values())
@@ -475,8 +475,7 @@ public final class Detectors
 			.qty(qty).uncovered(qty).stake(proceeds)
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
 			.guessText("Bought on " + other)
-			.whatWeSaw(noBuy(f, tradeId, qty) + " " + other + " bought " + UiFormat.qty(best.have) + " " + before
-				+ " before and still has " + (best.have == 1 ? "it." : "them."))
+			.whatWeSaw(noBuy(f, tradeId, qty) + " " + other + " still has " + UiFormat.qty(best.have) + ", bought " + before + " earlier.")
 			.group(other).guessChoice(Det.CROSS_ACCOUNT).choice(accept).choices(others).choice(costChoice(account, item, runs))
 			.choice(leave(account, item, Det.CROSS_ACCOUNT))
 			.claims(claims)
@@ -1013,7 +1012,7 @@ public final class Detectors
 		choices.add(Choice.builder().id(AnswerId.LEAVE).label("Still flipping it").effect("stays in Flip stock")
 			.account(account).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(Det.STALE).build()).dismiss(true).build())
-			.ruleText("Don't flag long-held " + name).build());
+			.ruleText("Don't ask about " + name + " you hold").build());
 		String guess = big ? AnswerId.INVEST : AnswerId.KEPT_POOL;
 		boolean legacy = legacyLot(account, lots.get(0));
 		String held = UiFormat.duration(now - oldest);

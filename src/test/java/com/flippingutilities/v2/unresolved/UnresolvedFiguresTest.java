@@ -199,7 +199,7 @@ public class UnresolvedFiguresTest
 		assertEquals("Yes to each guess", g.getAnswers().get(0).getLabel());
 		// each 1.48B - 5M tax - 1B = 475M; 1.425B, and figures are cut, not rounded up
 		assertEquals("Answers all 3, Profit +1.42B", text(s.previewGroup(AccountScope.ALL, group, UnresolvedSidebar.GUESS)));
-		assertEquals("Answers all 3, Profit no change", text(s.previewGroup(AccountScope.ALL, group, AnswerId.LEAVE)));
+		assertEquals("Answers all 3, Profit stays the same", text(s.previewGroup(AccountScope.ALL, group, AnswerId.LEAVE)));
 		assertTrue(s.actions(null).answerGroup(AccountScope.ALL, group, UnresolvedSidebar.GUESS).isOk());
 		assertEquals(3 * 475_000_000L, profit(k, AccountScope.ALL));
 		List<ResolvedRow> done = s.resolved(AccountScope.ALL);
@@ -225,8 +225,25 @@ public class UnresolvedFiguresTest
 		UnresolvedSidebar s = sidebar(k);
 		String text = text(s.previewGroup(AccountScope.ALL, "MISSING_BUY|now", UnresolvedSidebar.GUESS));
 		assertTrue(s.actions(null).answerGroup(AccountScope.ALL, "MISSING_BUY|now", UnresolvedSidebar.GUESS).isOk());
-		assertEquals("Answers 1 of 2, Profit " + UiFormat.signedGp(profit(k, AccountScope.ALL)) + ", Left to answer alone 1", text);
+		assertEquals("Answers 1 of 2, Profit " + UiFormat.signedGp(profit(k, AccountScope.ALL)) + ", Still to answer 1", text);
 		assertEquals(1, s.unresolved(AccountScope.ALL).getRows().size());
+	}
+
+	/** Two sales of kept items, one of more than was kept: both are answered, and what is left of the second stays open. */
+	@Test
+	public void aBulkAnswerSaysWhatItLeavesOpen()
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		k.move(A, BOW, k.buy(A, BOW, 1, 1_000_000_000L, T), 1, Pool.PERSONAL, T + D);
+		k.sell(A, BOW, 1, 1_480_000_000L, T + 2 * D);
+		k.move(A, WHIP, k.buy(A, WHIP, 3, 1_000_000L, T), 3, Pool.PERSONAL, T + D);
+		k.sell(A, WHIP, 5, 1_800_000L, T + 2 * D);
+		UnresolvedSidebar s = sidebar(at(k, T + 3 * D));
+		// 475M and 3 x (1,764,000 - 1,000,000)
+		assertEquals("Answers 1 of 2, 1 in part, Profit +477M, Still to answer 1", text(s.previewGroup(AccountScope.ALL, "MISSING_BUY|now", UnresolvedSidebar.GUESS)));
+		ActionResult a = s.actions(null).answerGroup(AccountScope.ALL, "MISSING_BUY|now", UnresolvedSidebar.GUESS);
+		assertTrue(a.getMessage(), a.getMessage().startsWith("Answered 1 sale, 1 in part · profit +477M"));
+		assertEquals(2, only(s).getQty());
 	}
 
 	/** Answers stay in the list for 30 days, over the end of a month. */
@@ -308,7 +325,7 @@ public class UnresolvedFiguresTest
 		assertTrue(what + ": " + a.getMessage(), a.isOk());
 		long delta = profit(k, scope) - profit;
 		assertTrue(what, p.getLines().get(0).getLabel().startsWith("Profit"));
-		assertEquals(what, delta == 0 ? "no change" : UiFormat.signedGp(delta), p.getLines().get(0).getAfter());
+		assertEquals(what, delta == 0 ? "stays the same" : UiFormat.signedGp(delta), p.getLines().get(0).getAfter());
 		if (c.getProfit() != null)
 		{
 			assertEquals(what + ", as listed", delta, (long) c.getProfit());

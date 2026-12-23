@@ -10,7 +10,7 @@ public class ResolvedRow
 	String key;
 	int itemId;
 	String itemName;
-	/** Null for a bulk answer. "Made from parts", "Cost entered", "Left as it is". */
+	/** Null for a bulk answer. "Made from parts", "Cost entered", "Not counted". */
 	String what;
 	long atMs;
 	/** All accounts view: whose answer it was. */

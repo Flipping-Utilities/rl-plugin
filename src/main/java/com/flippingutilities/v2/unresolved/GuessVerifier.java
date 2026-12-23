@@ -510,6 +510,33 @@ final class GuessVerifier
 	 */
 	static boolean losesPairs(Preview pv)
 	{
+		for (Map.Entry<String, Long> e : outputs(pv).entrySet())
+		{
+			if (e.getValue() < 0 && Refs.isFill(e.getKey()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Sold units a preview gives a buy (negative: takes it from), by trade. */
+	static Map<String, Long> pairedUnits(Preview pv)
+	{
+		Map<String, Long> out = new HashMap<>();
+		outputs(pv).forEach((ref, n) ->
+		{
+			if (Refs.isFill(ref))
+			{
+				out.merge(Refs.id(ref), n, Long::sum);
+			}
+		});
+		return out;
+	}
+
+	/** Units a preview adds to (or takes from) what transactions sold or made, by ref. */
+	private static Map<String, Long> outputs(Preview pv)
+	{
 		Map<String, Long> net = new HashMap<>();
 		for (TransactionRecord t : pv.getAdded())
 		{
@@ -525,14 +552,7 @@ final class GuessVerifier
 				net.merge(l.getRef(), -l.qty(), Long::sum);
 			}
 		}
-		for (Map.Entry<String, Long> e : net.entrySet())
-		{
-			if (e.getValue() < 0 && Refs.isFill(e.getKey()))
-			{
-				return true;
-			}
-		}
-		return false;
+		return net;
 	}
 
 	/** A preview a bulk may write as is: it adds no unknown profit and takes no paired units from any sale. */

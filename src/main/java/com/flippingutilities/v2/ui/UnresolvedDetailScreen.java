@@ -44,6 +44,8 @@ public class UnresolvedDetailScreen extends Screen
 	private final WrapText name = new WrapText(Theme.regular(), Theme.TEXT).lineGap(1);
 	private final WrapText sale = WrapText.small("", Theme.DETAIL).lineGap(1);
 	private final Txt question = Txt.regular("", Theme.TEXT);
+	/** How much the answer picked beforehand is worth. */
+	private final Txt sureness = Txt.small("", Theme.DETAIL);
 	private final WrapText saw = WrapText.small("", Theme.DETAIL).lineGap(2);
 	private final Stack answers = new Stack(1);
 	private final KeyedList<String, UnresolvedChoice, AnswerRow> list;
@@ -54,7 +56,6 @@ public class UnresolvedDetailScreen extends Screen
 	private final JCheckBox past = new JCheckBox();
 	private final Stack rule = new Stack(2);
 	private final FlatButton apply = FlatButton.primary("Apply", this::apply);
-	private final WrapText notOffered = WrapText.small("", Theme.DETAIL);
 	private final WrapText gone = WrapText.small("Already answered.", Theme.DETAIL);
 	private final JComponent[] page;
 	private String key;
@@ -110,7 +111,7 @@ public class UnresolvedDetailScreen extends Screen
 		}
 		always.addActionListener(e -> showRule());
 		rule.with(always, ruleText, past);
-		page = new JComponent[]{Ui.row(icon, item, null, 4), question, saw, answers, change, rule, apply, notOffered};
+		page = new JComponent[]{Ui.row(icon, item, null, 4), Ui.row(null, question, sureness, 4), saw, answers, change, rule, apply};
 		body.with(page).with(gone);
 		bind(null);
 	}
@@ -227,9 +228,8 @@ public class UnresolvedDetailScreen extends Screen
 			// breaks after a dot only: "18 Dec" and an account's name stay whole
 			sale.rich(d.getSaleLine().replace(' ', WrapText.NBSP).replace("·" + WrapText.NBSP, "· "));
 			question.text(UnresolvedWords.question(d.getRow()));
+			sureness.text(UnresolvedWords.sureness(d.getRow()));
 			saw.rich(d.getWhatWeSaw());
-			notOffered.setVisible(d.getNotOffered() != null);
-			notOffered.rich(d.getNotOffered() == null ? "" : d.getNotOffered());
 			String had = selected == null ? null : selected.getId();
 			UnresolvedChoice keep = d.getChoices().stream().filter(c -> c.getId().equals(had)).findFirst().orElse(null);
 			select(keep != null ? keep : d.getChoices().stream().filter(UnresolvedChoice::isRecommended).findFirst().orElse(null));
@@ -243,9 +243,10 @@ public class UnresolvedDetailScreen extends Screen
 	{
 		boolean figure = c.getProfit() != null && c.getProfit() != 0;
 		boolean plain = !figure && !c.isNeedsInput();
+		String without = c.isNeedsInput() ? "type a price" : c.getNote() != null ? c.getNote() : c.getProfit() != null ? "same profit" : "";
 		row.field(c.isNeedsInput() ? price : null, PRICE_W, detail.getRow().getQty() == 1 ? "gp" : "each");
 		// without a figure what happens to the profit stands in its place, so the right edge always answers "what does it do?"
-		row.set(c.getLabel(), plain ? null : c.getNote(), figure ? UiFormat.signedGp(c.getProfit()) : plain && c.getNote() != null ? c.getNote() : "",
+		row.set(c.getLabel(), plain ? null : c.getNote(), figure ? UiFormat.signedGp(c.getProfit()) : without,
 			figure ? Theme.profit(c.getProfit()) : Theme.DETAIL);
 		row.setSelected(selected != null && selected.getId().equals(c.getId()));
 		row.onPress(() -> pick(c));
@@ -343,7 +344,6 @@ public class UnresolvedDetailScreen extends Screen
 		RuleSummary r = ruleSummary;
 		rule.setVisible(r != null);
 		boolean on = r != null && always.isSelected();
-		ruleText.setVisible(on);
 		past.setVisible(on && r.getPastMatches() > 0);
 		if (r != null)
 		{

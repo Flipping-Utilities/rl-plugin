@@ -13,8 +13,8 @@ import lombok.Value;
 
 /**
  * One thing to answer, in two lines: the item and what it sold for; under it a question with what a yes does to profit,
- * and one small button, always in the same place. A press beside the button opens the row; without a button an arrow
- * stands there. The list of given answers uses it too, with "Undo".
+ * and one small button, always in the same place. A press beside the button opens the row, as the arrow at the end says.
+ * The list of given answers uses it too, with "Undo".
  */
 public final class ReviewRow extends PressRow
 {
@@ -28,6 +28,8 @@ public final class ReviewRow extends PressRow
 	private static final int SECOND = 28;
 	private static final int GAP = 6;
 	private static final int INDENT = 8;
+	/** The arrow of a row that opens. */
+	private static final int ARROW = 10;
 
 	/** What is shown, already in words. */
 	@Value
@@ -43,6 +45,9 @@ public final class ReviewRow extends PressRow
 		/** Right of the name: "sold 1.48B". */
 		@Builder.Default
 		String value = "";
+		/** What stands there when the name needs the room; or empty. */
+		@Builder.Default
+		String shortValue = "";
 		/** The question, the longest wording first: the first that fits is shown. */
 		List<String> asks;
 		/** After the question: "+73.0M", "6h ago"; or empty. */
@@ -96,7 +101,11 @@ public final class ReviewRow extends PressRow
 	public void onPress(Runnable action)
 	{
 		super.onPress(action);
-		opens = action != null;
+		if (opens != (action != null))
+		{
+			opens = action != null;
+			revalidate();
+		}
 	}
 
 	public Model model()
@@ -126,7 +135,13 @@ public final class ReviewRow extends PressRow
 	{
 		icon.setBounds(1 + indent(), 1, ItemIconBox.WIDTH, HEIGHT - 2);
 		int w = model == null || model.button == null ? BUTTON_W : buttonWidth();
-		button.setBounds(getWidth() - w - 3, HEIGHT - BUTTON_H - 1, w, BUTTON_H);
+		button.setBounds(getWidth() - w - 3 - arrowWidth(), HEIGHT - BUTTON_H - 1, w, BUTTON_H);
+	}
+
+	/** Room for the arrow beside a button; a row that folds has its arrow in front. */
+	private int arrowWidth()
+	{
+		return opens && model != null && model.open == null ? ARROW + 1 : 0;
 	}
 
 	private int buttonWidth()
@@ -161,7 +176,7 @@ public final class ReviewRow extends PressRow
 
 	private int secondEnd(int width)
 	{
-		return width - (model.button != null ? buttonWidth() + 6 : 18);
+		return width - (model.button != null ? buttonWidth() + arrowWidth() + 6 : 18);
 	}
 
 	private int effectWidth(FontMetrics small)
@@ -195,9 +210,9 @@ public final class ReviewRow extends PressRow
 		{
 			Seg.of(model.effect, model.effectColor).paint(g, Theme.small(), textX + askW + GAP, SECOND);
 		}
-		if (model.button == null && opens)
+		if (arrowWidth() > 0)
 		{
-			Glyph.CHEVRON_RIGHT.paint(g, w - 15, SECOND - 10, 10, Theme.TEXT);
+			Glyph.CHEVRON_RIGHT.paint(g, w - ARROW - 2, SECOND - 10, ARROW, Theme.TEXT);
 		}
 	}
 
@@ -205,12 +220,18 @@ public final class ReviewRow extends PressRow
 	{
 		FontMetrics small = g.getFontMetrics(Theme.small());
 		int qtyW = model.qty.isEmpty() ? 0 : small.stringWidth(model.qty) + 4;
-		int valueX = w - END - small.stringWidth(model.value);
-		int end = ItemName.paint(g, model.name, textX(), FIRST, valueX - (model.value.isEmpty() ? 0 : ItemName.GAP) - textX() - qtyW);
+		int free = w - END - textX() - qtyW;
+		String value = model.value;
+		if (!model.shortValue.isEmpty() && !ItemName.fits(g, model.name, free - small.stringWidth(value) - ItemName.GAP))
+		{
+			value = model.shortValue;
+		}
+		int valueW = small.stringWidth(value);
+		int end = ItemName.paint(g, model.name, textX(), FIRST, free - (value.isEmpty() ? 0 : valueW + ItemName.GAP));
 		if (qtyW > 0)
 		{
 			Seg.of(model.qty, Theme.DETAIL).paint(g, Theme.small(), end + 4, FIRST);
 		}
-		Seg.of(model.value, Theme.DETAIL).paint(g, Theme.small(), valueX, FIRST);
+		Seg.of(value, Theme.DETAIL).paint(g, Theme.small(), w - END - valueW, FIRST);
 	}
 }

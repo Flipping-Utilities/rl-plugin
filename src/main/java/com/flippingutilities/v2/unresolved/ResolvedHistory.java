@@ -93,11 +93,22 @@ final class ResolvedHistory
 		return d.getToAccount() != null && scope.covers(d.getToAccount());
 	}
 
+	/** What leaving a question as it is says about it, as its answer was worded. */
+	private static String left(String key)
+	{
+		if (key == null)
+		{
+			return "Left as it is";
+		}
+		return Det.saleOfKey(key) != null ? "Not counted" : key.startsWith(Det.STALE + ":") ? "Still flipping"
+			: key.startsWith(Det.REVERSE + ":") ? "A regular flip" : key.startsWith(Det.BROKEN + ":") ? "Both orders are real" : "Left as it is";
+	}
+
 	private String describe(DecisionRecord d)
 	{
 		if (d.getType() == DecisionType.DISMISS)
 		{
-			return "Left as it is";
+			return left(d.getKey());
 		}
 		switch (d.getOp())
 		{
@@ -116,7 +127,7 @@ final class ResolvedHistory
 			case REMATCH:
 				return "Recalculated";
 			case NONE:
-				return d.getRefs().isEmpty() ? "Left as it is" : "Cost entered";
+				return d.getRefs().isEmpty() ? left(d.getKey()) : "Cost entered";
 			default:
 				return "Answered";
 		}

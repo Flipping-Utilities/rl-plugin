@@ -31,6 +31,8 @@ public class UnresolvedGroupScreen extends Screen
 {
 	/** Rows shown at first, and how many more each time. */
 	static final int ROWS = 50;
+	/** Answers that take our guesses. */
+	private static final String GUESS = "guess", SURE = "sure";
 
 	private final BackHeader header;
 	private final Txt all = Txt.regular("", Theme.TEXT);
@@ -38,7 +40,6 @@ public class UnresolvedGroupScreen extends Screen
 	private final KeyedList<String, UnresolvedGroup.Answer, AnswerRow> list;
 	private final ChangeCard change = new ChangeCard();
 	private final FlatButton apply = FlatButton.primary("Apply", this::apply);
-	private final WrapText note = WrapText.small("", Theme.DETAIL);
 	private final WrapText gone = WrapText.small("All answered.", Theme.DETAIL);
 	private final GroupHeader each = new GroupHeader(null, "One by one", Theme.LIGHT);
 	private final UnresolvedRows rows;
@@ -68,7 +69,7 @@ public class UnresolvedGroupScreen extends Screen
 			shown += ROWS;
 			showRows();
 		});
-		body.with(all, answers, change, apply, note, each.air(4), rows, more, gone);
+		body.with(all, answers, change, apply, each.air(4), rows, more, gone);
 		bind(null);
 	}
 
@@ -135,10 +136,10 @@ public class UnresolvedGroupScreen extends Screen
 			{
 				c.setVisible(!can.isEmpty());
 			}
-			note.setVisible(g.getNote() != null);
-			note.rich(g.getNote() == null ? "" : g.getNote());
 			showRows();
-			select(can.stream().anyMatch(a -> a.getId().equals(selected)) ? selected : null);
+			// our guesses are picked beforehand, as on the page of one: what they do is worked out at once
+			select(can.stream().anyMatch(a -> a.getId().equals(selected)) ? selected
+				: can.stream().map(UnresolvedGroup.Answer::getId).filter(a -> a.equals(GUESS) || a.equals(SURE)).findFirst().orElse(null));
 		}
 		body.revalidate();
 		body.repaint();
@@ -162,7 +163,8 @@ public class UnresolvedGroupScreen extends Screen
 	{
 		ChangePreview.Line known = exact.get(a.getId());
 		long sign = known != null ? known.getDirection() : a.getProfit();
-		row.set(a.getLabel(), null, known != null && known.getDirection() != 0 ? known.getAfter() : UnresolvedWords.effect(group.getKind(), a),
+		row.set(a.getLabel(), null, known != null && known.getDirection() != 0 ? known.getAfter()
+			: UnresolvedWords.effect(group.getKind(), a, known == null),
 			sign == 0 ? Theme.DETAIL : Theme.profit(sign));
 		row.setSelected(a.getId().equals(selected));
 		row.onPress(() -> select(a.getId()));
@@ -199,6 +201,11 @@ public class UnresolvedGroupScreen extends Screen
 			if (p == null)
 			{
 				say("This can't be done any more");
+				return;
+			}
+			if (p.getLines().isEmpty())
+			{
+				say("These have to be answered one by one");
 				return;
 			}
 			ready = true;
