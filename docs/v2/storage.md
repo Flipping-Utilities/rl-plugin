@@ -29,6 +29,8 @@ every file access, Gson tree API only (no `new Gson()`).
     <hash>.old-format-<ms>/        a history of a 2.0 test build whose closed months nothing reads any more (never deleted)
     .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
     .backups/                      automatic backups (RollingBackups)
+    .1x/<hash>.json.gz             the account's 1.x file, compressed once nothing uses it (V1Archive, below)
+    .1x/<hash>-<ms>.json.gz        a copy whose file was put back; <hash>-<ms>-since.json.gz: a file 1.x started meanwhile
 ```
 
 Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
@@ -121,6 +123,7 @@ v1 file's last offers are not carried over: their ids are not the history's.
 | `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (see Unclaimed files) |
 | `BackupService` | `backup(profile, accounts, out)`, `inspect(source)` (the whole stream checked, nothing changed: restore preview), `restore(profile, source, only)` |
 | `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, fsync'd): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `v1Copy(profile, hash, sha256)`, `list`, `open` (gzip or plain), `prune` (the newest 2 readable ones per account and reason stay) |
+| `V1Archive` | the v1 file kept compressed after 90 days: `prepare` / `replace`, `standsIn`, `source` (the file or the copy, for whatever reads it), `moveAll` (The 1.x file, compressed) |
 | `V1BackupFile` | removes 1.x's own `<name>.backup.json` of an upgraded account (Copies 2.0 removes) |
 | `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |
 | `StoreOptions` | clock, app version, fsync (on), seal grace (1 day), validate on read |
@@ -387,6 +390,39 @@ alone.
 | automatic backups | the newest 2 per account and reason that read back in full stay |
 
 A folder with offers in its inbox that were never journaled always stays.
+
+### The 1.x file, compressed
+
+90 days after the user confirmed its upgrade (`V1Archive.AFTER_MS`), an account's `<name>.json` is replaced by
+`accounts/.1x/<hash>.json.gz` (47 MB become 9 on the largest history, 3.2 MB become 0.7 on a normal one). It isn't in `.backups`, where older copies are pruned.
+The cleanup writes the copy, compares it with the file byte for byte, then on the ledger thread puts it in place (on disk, its
+folder too) and takes the file away: renamed first (`.1x/<hash>.leaving`), looked at again there, and only then deleted. A 1.x
+save in between is found that way, and the file gets its name back.
+
+It stays a file while: the user hasn't confirmed ("Looks right"; a merge with the history from osrs.cloud confirms nothing); it
+changed in the last 90 days (1.x still saves it, or it was put back); it is read-only; it lacks trades of a copy that was put back; 1.x's `<name>.backup.json` is there; 2.0 hasn't read its last save; deletions wait for the user; a review is open;
+another client plays the account; the upgrade failed or a rebuild runs.
+
+**`.1x/<hash>.json.gz` being there is the state.** Nothing in the account's folder says so: a rebuild or a restore replaces that
+folder. While it is there:
+
+| | |
+|---|---|
+| "Review…", rebuild, a rebuild tried again, the stars, the anonymised export | read the copy (`V1Archive.source`). Nothing is written at the game root |
+| A rename | the link takes the new name; the copy has the account's hash |
+| A 1.x client starts an empty file under the name | what it saves is imported. The older trades it lacks aren't deletions, and it is never compressed over the copy. A rebuild reads the copy; what 1.x recorded since is carried over like 2.0's own trades |
+| "Restore the 1.x file" | written again from the copy and checked before it takes its name; a file 1.x started since is imported, then kept as `<hash>-<ms>-since.json.gz`. The copy becomes `<hash>-<ms>.json.gz`. 90 days later the file goes again |
+| A 1.x client that was open during a restore saves its own, shorter copy over the file | the copy stands in again (`V1Archive.fuller`: it has finished orders or recipe flips the file lacks, those deleted in 2.0 aside), so the file is treated as one 1.x started since, and nothing it lacks was deleted. A notice says so and offers to restore again. A client that did load the restored file is known by the file's `lastModifiedAt` (kept as `stamp0`): what the copy has and its save lacks was removed there, and waits for the user as a deletion. Reviews and rebuilds compare the two themselves too (`fullSource`) |
+| Another account takes the name | the login settles it: an account that logs in under a name has it, and the 1.x file under it. The one that had it before gives it up when its file is kept compressed (the copy has its id, so it needs no name): its link becomes `<name> (earlier).json`, a name no player can have, until its own next login (`V2Runtime.settleName`). "Restore the 1.x file" works meanwhile, under that name. An account whose file isn't compressed keeps the name: that file is its own. A file that is linked to another account, or has another one's id in it, is never imported, moved or written over (`V1Files.isAnothers`). Rebuilds keep the link, and so does restoring a backup |
+| No copy can be read, and the file lacks trades 2.0 has from it | a rebuild is refused before anything moves (`V1Sync.missingFrom`): it would drop them. Accounts whose history osrs.cloud has too are not checked, it comes back from there |
+| "Write my 2.0 trades into it" | restores it first. If 1.x started another file meanwhile, every trade is written (`mirroredPos` 0): what was mirrored was said of that one |
+| The account is deleted | its copies go to `.deleted` with it |
+
+A stop between two steps leaves the file and the copy, equal: the next cleanup finishes. A stop while it is put back leaves
+both too: the copy still stands in, so nothing looks deleted, and restoring again finishes. What was taken aside (`.leaving`,
+`.replaced`) gets its name back at the next cleanup, unless it is what was compressed (`V1Archive.settle`). When 1.x saved another file under the name meanwhile, the one set aside is imported, then kept as a `-since` copy.
+
+**Going back to 1.x after that:** an older version of the plugin finds no file and starts an empty history. Restore it first.
 
 ## Notes for W2, W3, W7
 

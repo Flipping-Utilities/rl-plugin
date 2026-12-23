@@ -194,6 +194,13 @@ final class V1ClientSim
 		unsaved.add(account); // session time is updated every second
 	}
 
+	/** Logs in on an account 1.x finds no file of: it starts an empty history. */
+	void startEmpty(String account)
+	{
+		loaded.put(account, new AccountData());
+		login(account);
+	}
+
 	/** The sidebar shows another account: 1.x marks it changed and saves its loaded copy later. */
 	void view(String account)
 	{

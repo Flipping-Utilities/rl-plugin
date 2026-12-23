@@ -4,11 +4,13 @@ import com.flippingutilities.v2.storage.StarStore;
 import com.flippingutilities.v2.storage.StarStore.Star;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import net.runelite.client.util.Filepath;
 
 /**
  * The items 1.x marked as favourites (a star, and the code the GE search lists them under), read from a 1.x account
@@ -22,10 +24,10 @@ public final class V1Favourites
 	}
 
 	/** The favourites of one account file, by item id. */
-	public static Map<Integer, Star> read(Filepath v1File) throws IOException
+	public static Map<Integer, Star> read(V1Source source) throws IOException
 	{
 		Map<Integer, Star> out = new LinkedHashMap<>();
-		try (Reader r = v1File.openBufferedReader())
+		try (Reader r = new BufferedReader(new InputStreamReader(source.open(), StandardCharsets.UTF_8)))
 		{
 			read(r, out);
 		}

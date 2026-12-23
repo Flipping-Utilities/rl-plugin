@@ -430,6 +430,24 @@ public class DataScreen extends JPanel
 				card.add(DataLayout.text("Only before going back to 1.x. Close every RuneLite client running an older version"
 					+ " of the plugin first: one still open keeps its own copy and overwrites the file.", Theme.DIM, INNER));
 				break;
+			case COMPRESSED:
+				card.add(DataLayout.text(f.savedOver ? "An older version of the plugin that was open when it was restored saved its own"
+					+ " shorter copy over it. 2.0 has all the trades, and keeps the full file compressed. Close that client, then restore"
+					+ " it again." : f.startedSince ? "2.0 keeps it compressed. An older version of the plugin started a new file under"
+					+ " this name since: what it saves is added to 2.0. Restoring brings the full one back, and keeps the other."
+					: "2.0 keeps it compressed: nothing uses it any more. An older version of the plugin"
+					+ " doesn't find it, and would start with an empty history.", Theme.LIGHT, INNER));
+				card.add(DataLayout.gap(4));
+				card.add(DataLayout.button("Restore the 1.x file", FlatButton.Style.OUTLINE)
+					.onClick(() -> run(() -> model.restoreV1File(selected), "The 1.x file is back")));
+				card.add(DataLayout.gap(4));
+				card.add(DataLayout.button("Write my 2.0 trades into it", FlatButton.Style.OUTLINE)
+					.disabled(model.writeV1CopyUnavailableReason(selected))
+					.onClick(() -> run(() -> model.writeV1Copy(selected), "The 1.x file is back, with your 2.0 trades")));
+				card.add(DataLayout.gap(2));
+				card.add(DataLayout.text("Before going back to 1.x. Close every RuneLite client running an older version of the"
+					+ " plugin first: one still open keeps its own copy and overwrites the file.", Theme.DIM, INNER));
+				break;
 			default:
 				card.add(DataLayout.text("The only copy of this account's history in this build.", Theme.LIGHT, INNER));
 		}
@@ -437,7 +455,8 @@ public class DataScreen extends JPanel
 		{
 			card.add(DataLayout.kv("Last written by 2.0", day(f.lastWritten), Theme.LIGHT));
 		}
-		String status = f.state == V1File.State.FROZEN ? "frozen" : f.state == V1File.State.NONE ? "none" : "in use";
+		String status = f.state == V1File.State.FROZEN ? "frozen" : f.state == V1File.State.COMPRESSED ? "compressed"
+			: f.state == V1File.State.NONE ? "none" : "in use";
 		return block("1.x file", status, Theme.LIGHT, false, card);
 	}
 
@@ -800,7 +819,8 @@ public class DataScreen extends JPanel
 		String v1File = model.deletableV1File(account);
 		javax.swing.JCheckBox alsoV1 = v1File == null ? null
 			: new javax.swing.JCheckBox("Also delete its 1.x file (" + v1File + ")", false);
-		Object message = "Delete " + account.name + "'s history from this computer?\nThis can't be undone. Export it first to keep a copy.";
+		Object message = "Delete " + account.name + "'s history from this computer?\nThis can't be undone. Export it first to keep a copy."
+			+ (model.compressedV1GoesAlong(account) ? "\nThe compressed copy of its 1.x file goes along." : "");
 		if (alsoV1 != null)
 		{
 			alsoV1.setToolTipText("Unticked, the 1.x file stays for a 1.x client, and 2.0 doesn't set the account up from it again");

@@ -5,7 +5,10 @@ import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.export.RollingBackups;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.BooleanSupplier;
+import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
@@ -90,39 +93,82 @@ public final class V1BackupFile
 		return RollingBackups.v1Copy(profile, hash, sha) != null;
 	}
 
-	/**
-	 * True when 1.x's backup holds a finished order, or more recipe flips, than the v1 file, or can't be read. Open
-	 * orders don't count: the released 1.x gives each snapshot of one a new id.
-	 */
-	private static boolean holdsMore(Filepath backup, Filepath file) throws IOException
+	/** What an older copy has that the v1 file lacks. */
+	@Value
+	static class Missing
 	{
-		LongIntMap known = new LongIntMap(1 << 12);
-		V1Reader.Summary f;
-		try (InputStream in = file.openInputStream())
+		/** Finished orders, by trade id. Open ones don't count: the released 1.x gives each snapshot of one a new id. */
+		List<String> trades;
+		boolean recipeFlips;
+
+		boolean isEmpty()
 		{
-			f = V1Reader.read(in, (itemId, name, by, offers) ->
-			{
-				for (V1Offer o : offers)
-				{
-					known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
-					known.put(content(o, itemId), 1);
-				}
-			});
+			return trades.isEmpty() && !recipeFlips;
 		}
-		boolean[] more = {false};
-		try (InputStream in = backup.openInputStream())
+	}
+
+	/** What a v1 file holds, to look trades up in. */
+	static final class Content
+	{
+		private final LongIntMap known = new LongIntMap(1 << 12);
+		private final V1Reader.Summary summary;
+
+		/** An unreadable file throws. */
+		Content(V1Source file) throws IOException
+		{
+			try (InputStream in = file.open())
+			{
+				summary = V1Reader.read(in, (itemId, name, by, offers) ->
+				{
+					for (V1Offer o : offers)
+					{
+						known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
+						known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
+					}
+				});
+			}
+		}
+
+		boolean has(String tradeId, int itemId, boolean buy, Long time, long filled, long price)
+		{
+			return known.get(LongIntMap.hash(tradeId), 0) != 0 || known.get(content(itemId, buy, time, filled, price), 0) != 0;
+		}
+	}
+
+	/** @throws IOException when one of the two can't be read */
+	static Missing missing(V1Source older, V1Source file) throws IOException
+	{
+		Content now = new Content(file);
+		List<String> out = new ArrayList<>();
+		try (InputStream in = older.open())
 		{
 			V1Reader.Summary b = V1Reader.read(in, (itemId, name, by, offers) ->
 			{
 				for (V1Offer o : offers)
 				{
-					more[0] |= o.isComplete() && o.filled > 0 && known.get(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 0) == 0
-						&& known.get(content(o, itemId), 0) == 0;
+					String id = V1Mapping.tradeId(o, itemId);
+					if (o.isComplete() && o.filled > 0 && !now.has(id, itemId, o.buy, o.time, o.filled, o.price))
+					{
+						out.add(id);
+					}
 				}
 			});
-			return more[0] || b.recipeFlipGroups > f.recipeFlipGroups;
+			return new Missing(out, b.recipeFlipGroups > now.summary.recipeFlipGroups);
 		}
-		catch (IOException | RuntimeException e)
+		catch (RuntimeException e)
+		{
+			throw new IOException(older.getFile().getFileName() + " can't be read", e);
+		}
+	}
+
+	private static boolean holdsMore(Filepath backup, Filepath file) throws IOException
+	{
+		new Content(new V1Source(file.getFileName(), file)); // it has to be readable itself
+		try
+		{
+			return !missing(new V1Source(backup.getFileName(), backup), new V1Source(file.getFileName(), file)).isEmpty();
+		}
+		catch (IOException e)
 		{
 			log.debug("{} can't be read", backup.getFileName(), e);
 			return true;
@@ -130,8 +176,8 @@ public final class V1BackupFile
 	}
 
 	/** The same order under another id: versions from before ids gave one at each load. */
-	private static long content(V1Offer o, int itemId)
+	private static long content(int itemId, boolean buy, Long time, long filled, long price)
 	{
-		return LongIntMap.hash("order|" + itemId + "|" + o.buy + "|" + o.time + "|" + o.filled + "|" + o.price);
+		return LongIntMap.hash("order|" + itemId + "|" + buy + "|" + time + "|" + filled + "|" + price);
 	}
 }

@@ -6,6 +6,7 @@ import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.export.BackupService;
 import com.flippingutilities.v2.storage.export.RollingBackups;
+import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1BackupFile;
 import com.flippingutilities.v2.storage.v1.V1Files;
 import java.io.IOException;
@@ -22,7 +23,7 @@ import net.runelite.client.util.Filepath;
 /**
  * Removes the copies of an account's history that nothing needs any more (docs/v2/storage.md, "Copies 2.0 removes"):
  * 1.x's own {@code <name>.backup.json}, the folders a rebuild, a restore or a failed upgrade set aside, and older
- * automatic backups.
+ * automatic backups. The v1 file itself is replaced by a compressed copy once nothing needs it ({@link V1Archive}).
  * <p>
  * A copy goes only after another one was read back in full, or after {@link #ASIDE_MS} when newer copies took its
  * place. A step that fails is logged and tried again at the next run; a crash between two steps leaves both copies, or a
@@ -54,6 +55,12 @@ final class ProfileCleanup
 		/** Runs {@code move} on the ledger thread if the account is still open and no rebuild has started; else false. */
 		boolean move(String hash, Move move) throws Exception;
 
+		/** The same for the account's v1 file, if nothing needs it as it is ({@link Account#isV1Unused}) still. */
+		boolean replaceV1(String hash, String v1File, Move move) throws Exception;
+
+		/** Imports a file 1.x saved for the account (inside a {@link Move}). */
+		V1Archive.Importer importer(String hash);
+
 		/** 1.x's backup of this account was removed now. */
 		void v1BackupRemoved(String hash) throws Exception;
 	}
@@ -74,6 +81,8 @@ final class ProfileCleanup
 		String v1Sha;
 		/** When 2.0 last removed 1.x's backup of it, 0 if never. */
 		long v1BackupRemovedAt;
+		/** Confirmed long enough ago, and nothing of the v1 file waits: it can be kept compressed. */
+		boolean v1Unused;
 	}
 
 	private final ProfileStore profile;
@@ -107,7 +116,9 @@ final class ProfileCleanup
 		for (Account a : accounts)
 		{
 			step("1.x backup of " + a.hash, () -> v1Backup(a));
+			step("1.x file of " + a.hash, () -> v1File(a));
 		}
+		step("temporary files of 1.x copies", () -> V1Archive.removeStaleTmp(profile));
 		step("temporary files of 1.x writes", () -> V1Files.removeStaleTmp(profile.gameRoot()));
 		step("folders set aside", () -> foldersSetAside(accounts));
 		step("older automatic backups", () -> RollingBackups.prune(profile, owner::writing));
@@ -149,6 +160,33 @@ final class ProfileCleanup
 			&& V1BackupFile.remove(profile, a.hash, a.v1File, a.v1Sha, a.v1BackupRemovedAt, owner::writing))
 		{
 			owner.v1BackupRemoved(a.hash);
+		}
+	}
+
+	/** The v1 file of an account that no longer needs it is replaced by a compressed copy. */
+	private void v1File(Account a) throws Exception
+	{
+		if (a.v1File != null && V1Archive.leftAside(profile.gameRoot(), a.hash))
+		{
+			owner.move(a.hash, () -> V1Archive.settle(profile.gameRoot(), a.hash, a.v1File, profile.options(), owner.importer(a.hash)));
+			return; // what 1.x saved is imported first
+		}
+		if (!a.v1Unused || a.v1File == null || a.v1Sha == null)
+		{
+			return;
+		}
+		V1Archive.Ready ready = V1Archive.prepare(profile, a.hash, a.v1File, a.v1Sha);
+		if (ready == null)
+		{
+			return;
+		}
+		hook("compressed " + a.v1File);
+		boolean[] replaced = {false};
+		owner.replaceV1(a.hash, a.v1File, () -> replaced[0] = V1Archive.replace(profile.gameRoot(), ready,
+			profile.options(), owner.importer(a.hash), this::hook));
+		if (replaced[0])
+		{
+			log.info("account {}: {} is kept compressed now ({} bytes before)", a.hash, a.v1File, ready.getSize());
 		}
 	}
 

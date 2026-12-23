@@ -92,6 +92,8 @@ stale and refused their choices.
   (Plugin Hub release, an earlier beta's Classic mode) saves into the file is still imported within 2 s, and trades
   missing from such a save are held, never deleted (see below). The first such import shows a one-time notice
   (`Notice.Kind.ONE_X_SAVED`) offering the escape hatch.
+- **Compressed later.** 90 days after the user confirmed the upgrade the file is replaced by a compressed copy, which reviews and rebuilds
+  read; the 1.x file card then offers "Restore the 1.x file" ([storage.md](storage.md), "The 1.x file, compressed").
 - **Escape hatch.** "Write my 2.0 trades into it" (Data screen, 1.x file card; the one-time notice) →
   `V2Runtime.writeV1Copy(hash | null)` → `V1Sync.writeNow(createIfMissing)`: imports what 1.x saved first, then
   writes 2.0's trades (creating the file for an account 2.0 started). Refused while another 2.0 client plays the

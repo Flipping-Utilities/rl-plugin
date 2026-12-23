@@ -92,6 +92,58 @@ public final class V1Files
 		return out;
 	}
 
+	/** The other account that is linked to this file name (its file may be kept compressed), or null. */
+	public static String linkedToAnother(ProfileStore profile, String hash, String file) throws IOException
+	{
+		for (String other : profile.accounts())
+		{
+			JsonObject v1 = other.equals(hash) ? null : profile.account(other).state().v1();
+			if (v1 != null && v1.has("file") && file.equalsIgnoreCase(v1.get("file").getAsString()))
+			{
+				return other;
+			}
+		}
+		return null;
+	}
+
+	/** Whether the file at the game root under this name is another account's: that one is linked to it, or the file says so. */
+	public static boolean isAnothers(ProfileStore profile, String hash, String file) throws IOException
+	{
+		if (linkedToAnother(profile, hash, file) != null)
+		{
+			return true;
+		}
+		Filepath f = profile.gameRoot().joinSegment(file);
+		String id = f.exists() ? accountIdOf(f) : null;
+		return id != null && !id.equals(hash);
+	}
+
+	private static final String EARLIER = " (earlier";
+
+	/**
+	 * A file name for an account whose name is another one's now, until its next login tells its new name. No player has such a
+	 * name, so nothing 1.x writes gets in its way.
+	 */
+	public static String earlierName(ProfileStore profile, String hash, String file) throws IOException
+	{
+		String name = withoutEarlier(file.substring(0, file.length() - ".json".length()));
+		for (int i = 1; ; i++)
+		{
+			String f = name + EARLIER + (i == 1 ? "" : " " + i) + ").json";
+			if (!profile.gameRoot().joinSegment(f).exists() && linkedToAnother(profile, hash, f) == null)
+			{
+				return f;
+			}
+		}
+	}
+
+	/** The name an account had, without what {@link #earlierName} added. */
+	public static String withoutEarlier(String name)
+	{
+		int i = name == null ? -1 : name.indexOf(EARLIER);
+		return i < 0 ? name : name.substring(0, i);
+	}
+
 	/** Same rule as 1.x's {@code TradePersister.loadAllAccounts}. */
 	public static boolean isAccountFile(Filepath f, String name)
 	{

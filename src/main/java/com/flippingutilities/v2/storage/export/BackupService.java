@@ -388,7 +388,7 @@ public final class BackupService
 				String hash = b.getKey();
 				Section sec = sections.get(hash);
 				AccountState state = AccountState.parse(sec.state.toString().getBytes(StandardCharsets.UTF_8));
-				relinkV1(state);
+				relinkV1(state, currentLink(profile, hash));
 				String[] aside = {null};
 				try
 				{
@@ -432,17 +432,32 @@ public final class BackupService
 	}
 
 	/** The restored journal's positions may differ from the old one: the v1 link starts over (no deletions). */
-	private static void relinkV1(AccountState state)
+	private static void relinkV1(AccountState state, String file)
 	{
 		JsonObject v1 = state.v1();
 		if (v1 != null)
 		{
+			if (file != null)
+			{
+				v1.addProperty("file", file); // the account's name can have changed since the backup, and be another one's now
+			}
 			v1.addProperty("size", -1L);
 			v1.addProperty("mtime", -1L);
 			v1.addProperty("sha256", "");
 			v1.addProperty("mirroredPos", 0L);
 			v1.remove("mirrored");
 		}
+	}
+
+	/** The 1.x file the account is linked to now, or null. */
+	private static String currentLink(ProfileStore profile, String hash) throws IOException
+	{
+		if (!profile.accountsDir().joinSegment(hash).exists())
+		{
+			return null;
+		}
+		JsonObject v1 = profile.account(hash).state().v1();
+		return v1 == null || !v1.has("file") ? null : v1.get("file").getAsString();
 	}
 
 	/** Moves an existing account folder aside (closing it first). Refuses when another client holds it. */

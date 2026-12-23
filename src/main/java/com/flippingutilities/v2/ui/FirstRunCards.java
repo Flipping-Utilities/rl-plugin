@@ -204,6 +204,14 @@ final class FirstRunCards
 				b.panel.add(FlatButton.link("Dismiss", () -> ctl.act(() -> ctl.sources().getMigration().dismissV1Notice(id))));
 				notices.add(b.panel);
 			}
+			else if (n.getKind() == FirstRunState.Notice.Kind.ONE_X_FILE_SHRANK)
+			{
+				JPanelHolder b = new JPanelHolder();
+				String id = n.getAccountId();
+				b.panel.add(FlatButton.link("Restore it again", () -> ctl.act(() -> ctl.sources().getMigration().restoreV1File(id))));
+				b.panel.add(FlatButton.link("Dismiss", () -> ctl.act(() -> ctl.sources().getMigration().dismissV1Notice(id))));
+				notices.add(b.panel);
+			}
 		}
 		notices.setVisible(!list.isEmpty());
 		notices.revalidate();
@@ -221,6 +229,8 @@ final class FirstRunCards
 				return "Written by a newer version";
 			case ONE_X_SAVED:
 				return "Going back to 1.x?";
+			case ONE_X_FILE_SHRANK:
+				return "The 1.x file got shorter";
 			default:
 				return "Trades removed outside 2.0";
 		}
@@ -245,6 +255,10 @@ final class FirstRunCards
 			case ONE_X_SAVED:
 				return "A 1.x client saved " + who + " (" + n.getDetail() + "); its trades are in 2.0 now. The 1.x file"
 					+ " doesn't have the trades made in 2.0: write them into it if you go back to 1.x.";
+			case ONE_X_FILE_SHRANK:
+				return "A 1.x client that was open when you restored " + n.getDetail() + " saved its own shorter copy over it. Nothing"
+					+ " is lost: 2.0 has all of " + who + "'s trades, and a copy of the full file. Close every RuneLite client running"
+					+ " an older version of the plugin, then restore it again.";
 			default:
 				return UiFormat.qty(n.getCount()) + " trade" + (n.getCount() == 1 ? " was" : "s were") + " removed from "
 					+ (n.getDetail() == null ? who + "'s 1.x file" : n.getDetail()) + " outside 2.0 (1.x, or the file"

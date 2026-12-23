@@ -1,0 +1,92 @@
+package com.flippingutilities.v2.storage.v1;
+
+import com.flippingutilities.v2.storage.export.RollingBackups;
+import com.flippingutilities.v2.storage.ProfileStore;
+import java.io.EOFException;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.zip.ZipException;
+import lombok.Value;
+import net.runelite.client.util.Filepath;
+
+/** What an account's v1 history is read from: the file itself, or its compressed copy ({@link V1Archive}). */
+@Value
+public class V1Source
+{
+	/** The v1 file name the account is linked to ({@code <rsn>.json}), whichever of the two is read. */
+	String name;
+	Filepath file;
+
+	/** The file as it is at the game root. */
+	public static V1Source file(ProfileStore profile, String name)
+	{
+		return new V1Source(name, profile.gameRoot().joinSegment(name));
+	}
+
+	/** The 1.x bytes, uncompressed. */
+	public InputStream open() throws IOException
+	{
+		if (!file.getFileName().endsWith(".gz"))
+		{
+			return RollingBackups.open(file);
+		}
+		try
+		{
+			return new Unpacked(RollingBackups.open(file));
+		}
+		catch (ZipException | EOFException e)
+		{
+			throw damaged(e);
+		}
+	}
+
+	/** SHA-256 of the 1.x bytes. */
+	public String sha256() throws IOException
+	{
+		try (InputStream in = open())
+		{
+			return V1Converter.sha256(in);
+		}
+	}
+
+	private static IOException damaged(IOException e)
+	{
+		return new IOException("The compressed copy of the 1.x file is damaged", e);
+	}
+
+	/** Says what an unpacker's message means. */
+	private static final class Unpacked extends FilterInputStream
+	{
+		Unpacked(InputStream in)
+		{
+			super(in);
+		}
+
+		@Override
+		public int read() throws IOException
+		{
+			try
+			{
+				return super.read();
+			}
+			catch (ZipException | EOFException e)
+			{
+				throw damaged(e);
+			}
+		}
+
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException
+		{
+			try
+			{
+				return super.read(b, off, len);
+			}
+			catch (ZipException | EOFException e)
+			{
+				throw damaged(e);
+			}
+		}
+	}
+}

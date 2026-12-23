@@ -16,6 +16,7 @@ import com.flippingutilities.v2.storage.Repartition;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Converter;
+import com.flippingutilities.v2.storage.v1.V1Source;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -98,9 +99,14 @@ public final class Migrator
 	/** Loads and computes the v1 baseline of a file at the profile's game root, with the file's SHA-256 at that time. */
 	public static Baseline baseline(ProfileStore profile, String v1File, Gson gson) throws IOException
 	{
-		Filepath f = profile.gameRoot().joinSegment(v1File);
-		String sha = V1Converter.sha256(f);
-		AccountData data = V1Baseline.load(f, gson);
+		return baseline(profile, V1Source.file(profile, v1File), gson);
+	}
+
+	/** {@link #baseline(ProfileStore, String, Gson)} of a v1 file, or of the compressed copy that stands in for it. */
+	public static Baseline baseline(ProfileStore profile, V1Source source, Gson gson) throws IOException
+	{
+		String sha = source.sha256();
+		AccountData data = V1Baseline.load(source, gson);
 		long now = profile.options().now();
 		return new Baseline(V1Baseline.compute(data), sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
 			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data));
@@ -151,10 +157,19 @@ public final class Migrator
 		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
 		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Plan oldStock) throws IOException
 	{
+		return migrate(profile, V1Source.file(profile, v1File), hash, displayName, game, mode, carryIn, cutover, gson, baseline,
+			auto, progress, byMonth, oldStock);
+	}
+
+	/** @param source the v1 file, or the compressed copy that stands in for it */
+	public static Outcome migrate(ProfileStore profile, V1Source source, String hash, String displayName, String game,
+		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
+		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Plan oldStock) throws IOException
+	{
 		long started = System.currentTimeMillis();
 		if (baseline == null)
 		{
-			baseline = baseline(profile, v1File, gson);
+			baseline = baseline(profile, source, gson);
 		}
 		V1Baseline.Result b = baseline.getResult();
 		// what an earlier attempt left behind: an interrupted folder swap, or the journal of an upgrade that failed
@@ -166,10 +181,10 @@ public final class Migrator
 		}
 		MigrationBuild build = new MigrationBuild(mode, b, cutover, carryIn);
 		build.setProgress(progress);
-		ConversionReport report = V1Converter.convert(profile, v1File, hash, displayName, game, build);
+		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try
 		{
-			return finish(profile, v1File, hash, mode, cutover, baseline, auto, byMonth, build, report, started,
+			return finish(profile, source.getName(), hash, mode, cutover, baseline, auto, byMonth, build, report, started,
 				mode == MigrationMode.RECALC && oldStock != null ? oldStock : OldStock.Plan.of(OldStock.Answer.LATER));
 		}
 		catch (IOException | RuntimeException e)

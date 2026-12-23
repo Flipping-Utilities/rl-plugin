@@ -65,6 +65,36 @@ public final class V1Sync
 	/** Positions appended by the last re-import: they came from the file, so they aren't written back to it. */
 	private final Set<Long> fromFile = new HashSet<>();
 
+	/** Whose a file name is, as far as the profile's other accounts know. */
+	public interface Names
+	{
+		/** Another account is linked to it. */
+		boolean taken(String file) throws IOException;
+
+		/** The file there is another account's ({@link V1Files#isAnothers}). */
+		boolean anothers(String file) throws IOException;
+	}
+
+	private Names names = new Names()
+	{
+		@Override
+		public boolean taken(String file)
+		{
+			return false;
+		}
+
+		@Override
+		public boolean anothers(String file)
+		{
+			return false;
+		}
+	};
+
+	public void setNames(Names names)
+	{
+		this.names = names;
+	}
+
 	/**
 	 * @param gameRoot folder holding the v1 file (the plugin directory, or its hardcore folder)
 	 * @param gson the client's injected Gson (plugins may not create their own)
@@ -101,6 +131,10 @@ public final class V1Sync
 	/** When the account was frozen ({@link #freeze}), when the user confirmed it ("Looks right"); 0 = not yet. */
 	public static final String FROZEN_AT = "frozenAt";
 	public static final String CONFIRMED_AT = "confirmedAt";
+	/** {@code migration} key: 2.0 noted the confirmation itself, there was nothing to ask (a new account, a merged history). */
+	public static final String CONFIRMED_BY_2 = "confirmedBy2";
+	/** {@code v1} key: when a 1.x client saved a shorter copy over the file that was put back. */
+	public static final String SHRANK_AT = "shrankAt";
 
 	/**
 	 * "Looks right": the user saw the new numbers. Only recorded (the file is frozen anyway). The state is
@@ -143,6 +177,13 @@ public final class V1Sync
 	{
 		JsonObject m = store.state().section("migration");
 		return m.has(CONFIRMED_AT);
+	}
+
+	/** When the user confirmed the upgrade; 0 when only 2.0 did ({@link #CONFIRMED_BY_2}), or nobody. */
+	public long confirmedByUserAt()
+	{
+		JsonObject m = store.state().section("migration");
+		return !m.has(CONFIRMED_AT) || m.has(CONFIRMED_BY_2) ? 0 : m.get(CONFIRMED_AT).getAsLong();
 	}
 
 	/** Key of the per-month mirror cursor in the {@code v1} section: month → stream offset mirrored up to. */
@@ -294,6 +335,10 @@ public final class V1Sync
 			linkNew();
 			created = true;
 		}
+		if (archived())
+		{
+			throw new IOException(fileName() + " is kept compressed; put it back first");
+		}
 		Filepath file = gameRoot.joinSegment(fileName());
 		if (!file.exists())
 		{
@@ -373,6 +418,7 @@ public final class V1Sync
 		{
 			data.setAccountId(store.accountHash()); // the released 1.x doesn't know it, and drops it at each save
 		}
+		nameTheNameless(data, file);
 		renameAliases(data, aliasTargets(v1));
 		apply(data, new ArrayList<>(changed.values()), displayName());
 		data.setLastStoredAt(Instant.now());
@@ -390,6 +436,145 @@ public final class V1Sync
 		return true;
 	}
 
+	/**
+	 * An offer without an id (old versions wrote none) gets the one its trade has in the journal, made from what it holds:
+	 * otherwise the trade would be written next to it.
+	 */
+	private static void nameTheNameless(AccountData data, Filepath file) throws IOException
+	{
+		if (data.getTrades().stream().allMatch(i -> i.getHistory().getCompressedOfferEvents().stream().allMatch(o -> o.getUuid() != null)))
+		{
+			return;
+		}
+		// both read the file in its order
+		List<List<V1Offer>> read = new ArrayList<>();
+		List<Integer> items = new ArrayList<>();
+		try (InputStream in = file.openInputStream())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				read.add(offers);
+				items.add(itemId);
+			});
+		}
+		for (int i = 0; i < data.getTrades().size() && i < read.size(); i++)
+		{
+			List<OfferEvent> offers = data.getTrades().get(i).getHistory().getCompressedOfferEvents();
+			if (items.get(i) != data.getTrades().get(i).getItemId() || offers.size() != read.get(i).size())
+			{
+				throw new IOException(file.getFileName() + " reads differently twice; it isn't written over");
+			}
+			for (int k = 0; k < offers.size(); k++)
+			{
+				V1Offer o = read.get(i).get(k);
+				if (offers.get(k).getUuid() == null)
+				{
+					offers.get(k).setUuid(V1Mapping.tradeId(o, o.itemId == 0 ? items.get(i) : o.itemId));
+				}
+			}
+		}
+	}
+
+	/** The v1 file is kept compressed ({@link V1Archive}): one under its name was started by a 1.x client since. */
+	public boolean archived()
+	{
+		return isLinked() && V1Archive.standsIn(gameRoot, store.accountHash());
+	}
+
+	/**
+	 * Writes the v1 file again from its compressed copy ("Restore the 1.x file"). What a 1.x client saved under its name
+	 * since is imported first and kept compressed.
+	 */
+	public void putBack() throws IOException
+	{
+		if (!archived())
+		{
+			throw new IOException("the 1.x file isn't kept compressed");
+		}
+		if (names.anothers(fileName()))
+		{
+			throw new IOException(fileName() + " is another account's file. Log in on this account once, so 2.0 knows its name, then"
+				+ " restore its file");
+		}
+		String hash = store.accountHash();
+		JsonObject v1 = store.state().v1();
+		String sha = null;
+		for (int i = 0; sha == null; i++)
+		{
+			if (i == 3)
+			{
+				throw new IOException("a 1.x client keeps saving " + fileName() + ": close it and try again");
+			}
+			checkForExternalChanges();
+			boolean there = gameRoot.joinSegment(fileName()).exists();
+			sha = V1Archive.putBack(gameRoot, hash, fileName(), there ? num(v1, "size") : -1, there ? num(v1, "mtime") : -1, store.options(),
+				this::importAside);
+		}
+		if (!v1.has("sha256") || !sha.equals(v1.get("sha256").getAsString()))
+		{
+			// what was mirrored speaks of a file 1.x started since: nothing counts as in this one (V1Files.attach)
+			v1.remove(MIRRORED);
+			v1.remove(BASES);
+			v1.addProperty("mirroredPos", 0L);
+			// a 1.x client carries it along: a save with it is of one that loaded this file
+			Long stamp = stampOf(new V1Source(fileName(), gameRoot.joinSegment(fileName())));
+			v1.remove(STAMP0);
+			if (stamp != null)
+			{
+				v1.addProperty(STAMP0, stamp);
+			}
+			fromFile.clear();
+		}
+		Filepath file = gameRoot.joinSegment(fileName());
+		recordFile(v1, file, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
+		v1.remove(SHRANK_AT);
+		store.saveState();
+		// last: until then, what the file lacks doesn't look deleted
+		V1Archive.retire(gameRoot, hash, store.options());
+		log.info("{} is back from its compressed copy", fileName());
+	}
+
+	private static Long stampOf(V1Source file) throws IOException
+	{
+		try (InputStream in = file.open())
+		{
+			return V1Reader.read(in, (itemId, name, by, offers) -> { }).lastModifiedAt;
+		}
+	}
+
+	/** Takes in a file a 1.x client saved that lost its name to another save (nothing it lacks was deleted). */
+	public void importAside(Filepath file) throws IOException
+	{
+		reimport(file, null, true, null);
+	}
+
+	/**
+	 * How many finished trades that came from the 1.x file {@code source} lacks: a rebuild from it would drop them. Trades deleted
+	 * in 2.0 don't count, nor those of {@code after} the upgrade, which a rebuild carries over.
+	 */
+	public int missingFrom(V1Source source, long after) throws IOException
+	{
+		V1BackupFile.Content now = new V1BackupFile.Content(source);
+		Set<String> missing = new HashSet<>();
+		store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) e.getRecord();
+				if (t.isDeleted())
+				{
+					missing.remove(t.getId());
+				}
+				else if (e.getArrivedAt() <= after && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
+					&& !now.has(t.getId(), t.getItemId(), t.isBuy(), t.getUpdatedAt(), t.getFilledQty(), t.getSpent() / t.getFilledQty()))
+				{
+					missing.add(t.getId());
+				}
+			}
+		});
+		return missing.size();
+	}
+
 	/** Links an account that has no v1 file to a new one under its current name (the escape hatch creates it). */
 	private void linkNew() throws IOException
 	{
@@ -400,6 +585,10 @@ public final class V1Sync
 			throw new IOException("the account's name isn't known yet: log in on it once first");
 		}
 		String file = name + ".json";
+		if (names.taken(file))
+		{
+			throw new IOException(file + " is the 1.x file of another account that had this name; log in on that one once first");
+		}
 		if (gameRoot.joinSegment(file).exists())
 		{
 			throw new IOException(file + " already exists and belongs to another history; rename it first");
@@ -893,6 +1082,13 @@ public final class V1Sync
 		{
 			return null;
 		}
+		if (archived() && names.anothers(fileName()))
+		{
+			// the account's own file is the copy; whoever has the name now started this one
+			log.info("{} is another account's: it isn't imported into {}", fileName(), store.accountHash());
+			markSeen();
+			return null;
+		}
 		String sha = V1Converter.sha256(file);
 		if (v1.has("sha256") && sha.equals(v1.get("sha256").getAsString()))
 		{
@@ -903,7 +1099,8 @@ public final class V1Sync
 		}
 		// the re-import records this hash rather than hashing the file a second time; taken before the import reads
 		// the file, it can only be older than what was imported, and an older one only makes the next check import again
-		return reimport(file, cursor(), true, new Seen(size, mtime, sha));
+		// a file 1.x started after this one was compressed never held the older trades: they aren't deletions
+		return reimport(file, archived() ? null : cursor(), true, new Seen(size, mtime, sha));
 	}
 
 	private static long num(JsonObject o, String key)
@@ -1084,6 +1281,25 @@ public final class V1Sync
 			stamp[0] = s.lastModifiedAt;
 		}
 		Map<YearMonth, Long> base = linked ? baseFor(stamp[0]) : null;
+		Set<String> gone = new HashSet<>();
+		V1Archive.Fuller fuller = !linked || archived() ? null : V1Archive.fuller(gameRoot, store.accountHash(), file, id ->
+		{
+			Known k = known.get(id);
+			return k != null && k.deleted;
+		});
+		if (fuller != null && base == null)
+		{
+			// the client that saved it never loaded the file that was put back: nothing it lacks was deleted
+			V1Archive.standInAgain(gameRoot, store.accountHash(), fuller);
+			mirrored = null;
+			fromFile.clear();
+			store.state().v1().addProperty(SHRANK_AT, store.options().now());
+		}
+		else if (fuller != null)
+		{
+			// it did load it: those were removed in 1.x
+			fuller.getMissing().forEach(id -> gone.add(aliases.getOrDefault(id, id)));
+		}
 		if (linked)
 		{
 			continueOrders(offers, known, report);
@@ -1198,6 +1414,8 @@ public final class V1Sync
 				log.info("{}: {} open orders were replaced in their GE slot by 1.x; closed as cancelled", report.file,
 					superseded.size());
 			}
+			gone.removeIf(offers::containsKey);
+			pending.addAll(gone);
 			pending.removeIf(id -> !known.containsKey(id));
 			remirror.removeAll(pending);
 			report.deletionsHeld = pending.size();
