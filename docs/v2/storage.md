@@ -58,7 +58,9 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   offers in `.pending/<hash>`, its `session.json` counts when it is newer.
   A rebuild or a restore that stopped between its renames is put back at the next start, or by the client that takes over
   (`V2Runtime.recoverAside`), unless the account was deleted since. When neither the new folder nor the old one can take the place,
-  the account is closed: its offers wait, and its folder is tried again every minute (`bringBackAside`). Nothing opens an empty one.
+  the account is closed: its offers wait, and its folder is tried again every minute (`bringBackAside`). Nothing opens an empty one, or
+  upgrades its 1.x file again, also when the next start can't move it either (`closedForNow`). What stood beside an account when it was
+  deleted is never put back (`DeletedAccounts.wasDeletedWith`: told by name, not by time).
 - **Damage costs only what is damaged**: a closed month is made of row groups of up to 4,096 lines, each with its own
   CRC, so a damaged spot hides its own group only, and the other lines keep their positions; an unreadable `account.json` falls back to
   `.bak`, and an unreadable copy is kept as `<name>.unreadable-<crc>` before anything overwrites it;
@@ -456,6 +458,7 @@ folder. While it is there:
 |---|---|
 | "Review…", rebuild, a rebuild tried again, the stars, the anonymised export | read the copy (`V1Archive.source`). Nothing is written at the game root |
 | A rename | the link takes the new name; the copy has the account's hash |
+| The user copies the very same file back | it stays for another 90 days, like one 2.0 puts back (`V1Archive.putBackByHand`) |
 | A 1.x client starts an empty file under the name | what it saves is imported. The older trades it lacks aren't deletions, and it is never compressed over the copy. A rebuild reads the copy; what 1.x recorded since is carried over like 2.0's own trades |
 | "Restore the 1.x file" | written again from the copy and checked before it takes its name; a file 1.x started since is imported, then kept as `<hash>-<ms>-since.json.gz`. The copy becomes `<hash>-<ms>.json.gz`. 90 days later the file goes again |
 | A 1.x client that was open during a restore saves its own, shorter copy over the file | the copy stands in again (`V1Archive.fuller`: it has finished orders or recipe flips the file lacks, those deleted in 2.0 aside), so the file is treated as one 1.x started since, and nothing it lacks was deleted. A notice says so and offers to restore again. A client that did load the restored file is known by the file's `lastModifiedAt` (kept as `stamp0`): what the copy has and its save lacks was removed there, and waits for the user as a deletion. Reviews and rebuilds compare the two themselves too (`fullSource`) |
