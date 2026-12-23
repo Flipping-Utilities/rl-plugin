@@ -97,6 +97,36 @@ public interface SyncLedger
 		return java.util.Collections.emptySet();
 	}
 
+	/**
+	 * Accounts whose folder is new here (first seen, deleted and opened again, restored, rebuilt): the pull position is the
+	 * profile's and says nothing about what such a folder holds, so their history is pulled again from the start. Kept in
+	 * the folder itself, so a crash between its creation and the pull forgets nothing.
+	 *
+	 * @param stillHeld the accounts a pull from an earlier rev is saved for
+	 */
+	default Set<String> newFolders(Set<String> stillHeld)
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/**
+	 * These {@link #newFolders} are pulled from the start now. {@code byCursor}: by the profile's own pull, which is at 0;
+	 * else as held accounts.
+	 */
+	default void pullsAgain(Set<String> accounts, boolean byCursor)
+	{
+	}
+
+	/** The profile's own pull runs from rev 0: an account whose folder it creates misses nothing. */
+	default void pullsEverything(boolean on)
+	{
+	}
+
+	/** Every page of these held accounts is applied. */
+	default void pulledAgain(Set<String> accounts)
+	{
+	}
+
 	/** Accounts whose repairs stopped: the site kept refusing what this PC derives (status). */
 	default Set<String> repairsStopped()
 	{

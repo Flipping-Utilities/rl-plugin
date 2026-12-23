@@ -1827,6 +1827,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime played = loggedIn == null ? null : accounts.get(loggedIn);
 		if (played != null && played.player == null)
 		{
+			pullAgain(loggedIn); // the writer pulls: its folder can be a new one
 			startPlaying(played, options.now());
 		}
 		changed();
@@ -1918,6 +1919,9 @@ public final class V2Runtime implements AutoCloseable
 			{
 				throw new NotAllJournaled();
 			}
+			// it misses what sync gets from now on: if it ever comes back, its history is pulled again
+			com.flippingutilities.v2.storage.JournalLedgerStore.forgetPull(a.store.state());
+			a.store.saveState();
 			move.run();
 		}
 		finally
@@ -1950,6 +1954,7 @@ public final class V2Runtime implements AutoCloseable
 			engine.rebuild(hash).join();
 			b.attach(engine);
 			publishUpgraded(b);
+			pullAgain(hash);
 			if (wasPlaying && hash.equals(loggedIn))
 			{
 				startPlaying(b, options.now());
@@ -3157,6 +3162,7 @@ public final class V2Runtime implements AutoCloseable
 		publishUpgraded(a);
 		notice(a);
 		bumpSeq();
+		pullAgain(a.hash);
 		if (a.hash.equals(loggedIn))
 		{
 			startPlaying(a, options.now());
@@ -3485,6 +3491,48 @@ public final class V2Runtime implements AutoCloseable
 		Object login = new Object();
 		waitingForOtherPcs.put(hash, login);
 		awaitPull(pull, why -> otherPcsAnswered(hash, login, why));
+	}
+
+	/**
+	 * The account's folder is new here, and the site can have more of it (sync pulls it again from the start,
+	 * {@link LedgerSync#newFolders}). Its offers wait for that like a login's, and no results are written before: they would count
+	 * a sale whose purchase is still on its way. When no pull is coming (sync off, the site not reachable) everything goes on at
+	 * once, and what came out wrong is put right after the next one. Ledger thread, before it is played.
+	 */
+	private void pullAgain(String hash)
+	{
+		OtherPcs others = otherPcs;
+		CompletableFuture<?> pull = others == null ? null : others.pull();
+		if (pull == null)
+		{
+			return;
+		}
+		if (engine.isSyncFollow())
+		{
+			engine.setSyncWriter(hash, false).join();
+		}
+		if (hash.equals(loggedIn))
+		{
+			waitForOtherPcs(hash, pull);
+		}
+	}
+
+	/** Lines of orders the account's player has open came from sync, or replaced its own. Ledger thread. */
+	void openOrdersChanged(AccountRuntime a)
+	{
+		if (a.player == null || !a.player.leased)
+		{
+			return;
+		}
+		try
+		{
+			a.player.coalescer.catchUp();
+			writeOk(a);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			writeFailed(a, "open orders after a sync", e, true);
+		}
 	}
 
 	private interface Answered
@@ -4084,6 +4132,7 @@ public final class V2Runtime implements AutoCloseable
 				publishUpgraded(a);
 				notice(a);
 				bumpSeq();
+				pullAgain(hash);
 				if (hash.equals(loggedIn))
 				{
 					startPlaying(a, options.now()); // with the offers seen during the upgrade (.pending)
@@ -4724,7 +4773,7 @@ public final class V2Runtime implements AutoCloseable
 		if (r.sync != null)
 		{
 			// the rebuilt history waits for a complete pull to be reconciled with the site's before anything goes up
-			JsonObject s = r.sync.deepCopy();
+			JsonObject s = LedgerSync.forNewFolder(r.sync);
 			s.addProperty(LedgerSync.RECONCILED, false);
 			a.store.state().json().add(LedgerSync.SECTION, s);
 		}
@@ -4794,6 +4843,7 @@ public final class V2Runtime implements AutoCloseable
 		publishUpgraded(a);
 		notice(a);
 		bumpSeq();
+		pullAgain(r.hash);
 		if (r.hash.equals(loggedIn))
 		{
 			startPlaying(a, options.now());

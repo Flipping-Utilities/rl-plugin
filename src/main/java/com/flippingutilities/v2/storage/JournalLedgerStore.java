@@ -161,12 +161,41 @@ public final class JournalLedgerStore implements LedgerStore
 	 */
 	public static final String SYNC_SECTION = "sync";
 	public static final String DEAD = "dead";
+	/**
+	 * How far sync has the site's history of this folder ({@code LedgerSync}): missing for a folder it hasn't seen. It goes
+	 * with the folder's lines, so whoever puts other lines in a folder, or sets one aside, removes it ({@link #forgetPull}).
+	 */
+	public static final String PULL = "pull";
 
 	/**
 	 * Per account: dead positions, read from the account state once per opened store (a Redo or Restore opens a new
 	 * one), then kept up to date by {@link #markDead}.
 	 */
 	private final java.util.Map<String, Object[]> dead = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** The account's folder doesn't hold what sync gave it, or won't for long: its history is pulled again from the start. */
+	public static void forgetPull(AccountState state)
+	{
+		if (state.json().has(SYNC_SECTION) && state.json().get(SYNC_SECTION).isJsonObject())
+		{
+			state.json().getAsJsonObject(SYNC_SECTION).remove(PULL);
+		}
+	}
+
+	/** {@link #DEAD} as an account's state has it. */
+	public static java.util.Set<Long> deadIn(AccountState state)
+	{
+		java.util.Set<Long> out = new java.util.HashSet<>();
+		if (state.json().has(SYNC_SECTION) && state.json().get(SYNC_SECTION).isJsonObject())
+		{
+			JsonElement d = state.json().getAsJsonObject(SYNC_SECTION).get(DEAD);
+			if (d != null && d.isJsonArray())
+			{
+				d.getAsJsonArray().forEach(e -> out.add(e.getAsLong()));
+			}
+		}
+		return out;
+	}
 
 	/** Positions of the account's journal no read returns any more (see {@link #DEAD}). */
 	@SuppressWarnings("unchecked")
@@ -179,14 +208,7 @@ public final class JournalLedgerStore implements LedgerStore
 			return (java.util.Set<Long>) d[1];
 		}
 		java.util.Set<Long> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
-		JsonObject section = store.state().section(SYNC_SECTION);
-		if (section.has(DEAD) && section.get(DEAD).isJsonArray())
-		{
-			for (JsonElement e : section.getAsJsonArray(DEAD))
-			{
-				loaded.add(e.getAsLong());
-			}
-		}
+		loaded.addAll(deadIn(store.state()));
 		dead.put(account, new Object[]{store, loaded});
 		return loaded;
 	}
