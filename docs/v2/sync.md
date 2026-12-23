@@ -14,7 +14,23 @@ flip-preference channel) is gone from the plugin: 2.0's hybrid cutover travels a
 | `v2.runtime.LedgerSync` | `SyncLedger` over the running `V2Runtime`: the journal is the outbox. |
 | `controller.SyncV2Wiring` | Ticks the engine, the gate, the site JWT as token, cursor file `sync-v2.json` and `sync-v2.pulled` next to the journals, a synchronous last push at stop. Attached to the `OsrsCloudSession` as its `SyncControl` while it runs. |
 | `v2.sync.HttpSyncTransport` | `/api/sync/v2` over OkHttp. Each pushed line carries its arrival time `@a` and items `@i` (unknown keys: stored and returned by the site), so another PC replays it exactly where this one did. |
-| `osrscloud.OsrsCloudSession` | The sign-in (device login, `osrscloud.special.json`, the Convex JWT: `SiteAuth`), the osrs.cloud thread, the Convex live slot push, and what the UI reads: `isLoggedIn`, `syncStatus`, `syncNow`, a status listener. |
+| `osrscloud.OsrsCloudSession` | The sign-in (device login, `osrscloud.special.json`, the JWT: `SiteAuth`), the osrs.cloud thread, the live slot push, and what the UI reads: `isLoggedIn`, `syncStatus`, `syncNow`, a status listener. |
+
+## The site knows whether the game is open
+
+Offers and trades only go up when they change, so the site couldn't tell an offer that sits idle from a game closed two
+hours ago. It shows "from 2h ago, game closed" from these:
+
+- **While trades sync**, the lease tells: it is renewed every 30 s with `playing` = the account is logged in here, and
+  released at logout and at stop; after a crash it expires (120 s). An account leased only because its work waits for a
+  writer says `playing: false`. No request was added for this.
+- **For a user who shares only the live slots** (`jobs.OsrsCloudSlots`), a slot push says it: unchanged slots are repeated
+  every 5 minutes with `playing: true`, and sent once with `playing: false` at logout. RuneLite closed while logged in
+  says nothing: the site counts the game as open for 12 minutes after the last push. Nothing at all with "Share live GE
+  slots" off.
+
+Live slots go to `POST {site}/api/sync/v1/slots` with the sync JWT, for the regular game only: the site refuses hardcore
+ones, so they aren't sent.
 
 ## On, off, sign-in and sign-out
 

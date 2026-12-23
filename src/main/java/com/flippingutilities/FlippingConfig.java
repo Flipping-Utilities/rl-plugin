@@ -475,7 +475,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "siteUrl",
 		name = "Site URL",
-		description = "Base URL of the osrs.cloud site used for logging in, syncing trades and self-check reports."
+		description = "Base URL of the osrs.cloud site used for logging in, syncing trades, live GE slots and self-check reports."
 			+ " Empty = the plugin's built-in address",
 		section = osrsCloudAdvancedSection,
 		position = 1
@@ -483,19 +483,6 @@ public interface FlippingConfig extends Config
 	default String siteUrl()
 	{
 		// empty: RuneLite persists defaults, so the real host is resolved in code (OsrsCloudHosts, review M29)
-		return "";
-	}
-
-	@ConfigItem(
-		keyName = "convexUrl",
-		name = "Live data URL",
-		description = "Base URL of the osrs.cloud Convex deployment that receives your live GE slots."
-			+ " Empty = the plugin's built-in address",
-		section = osrsCloudAdvancedSection,
-		position = 2
-	)
-	default String convexUrl()
-	{
 		return "";
 	}
 

@@ -29,7 +29,7 @@ public final class ConfigMigration
 {
 	/** Hidden FlippingConfig key holding the version of the saved settings. */
 	public static final String VERSION_KEY = "configVersion";
-	public static final int CURRENT_VERSION = 4;
+	public static final int CURRENT_VERSION = 5;
 
 	/** Where the settings live: RuneLite's ConfigManager in the plugin, a map in tests. */
 	public interface Store
@@ -83,16 +83,18 @@ public final class ConfigMigration
 	));
 
 	/**
-	 * Versions 3 and 4: keys of the 2.0 betas that the release no longer has. None was ever in a Plugin Hub release, so they are
+	 * Versions 3 to 5: keys of the 2.0 betas that the release no longer has. None was ever in a Plugin Hub release, so they are
 	 * unset. {@code syncV2}: sync v2 runs whenever "Sync trades" is on and the user is signed in. {@code classicSidebar},
 	 * {@code flipAlgorithm} and {@code hybridCutoverAt}: the 1.x sidebar and its flip calculations are gone; an account's
-	 * own cutover is in its history.
+	 * own cutover is in its history. {@code convexUrl}: the live slots go to the site ({@code siteUrl}) like the trades; the
+	 * Convex host they went to is gone.
 	 */
 	public static final List<String> REMOVED_IN_2_0_BETAS = Collections.unmodifiableList(Arrays.asList(
 		"syncV2",
 		"classicSidebar",
 		"flipAlgorithm",
-		"hybridCutoverAt"
+		"hybridCutoverAt",
+		"convexUrl"
 	));
 
 	/** Keys removed by earlier releases without a cleanup (from the FlippingConfig history on master). */
@@ -120,7 +122,7 @@ public final class ConfigMigration
 	));
 
 	/**
-	 * Version 2: the osrs.cloud host settings default to empty (resolved by {@code OsrsCloudHosts}); a profile holding
+	 * Version 2: the osrs.cloud host setting defaults to empty (resolved by {@code OsrsCloudHosts}); a profile holding
 	 * exactly the old default (RuneLite wrote it on first run) is unset, so a later host change reaches it. A value the
 	 * user typed is kept.
 	 */
@@ -130,7 +132,6 @@ public final class ConfigMigration
 	{
 		Map<String, String> m = new LinkedHashMap<>();
 		m.put("siteUrl", "https://beta.osrs.cloud");
-		m.put("convexUrl", "https://c.osrs.cloud");
 		PERSISTED_HOST_DEFAULTS = Collections.unmodifiableMap(m);
 	}
 

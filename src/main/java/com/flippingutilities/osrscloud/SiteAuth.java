@@ -18,7 +18,7 @@ import java.util.function.LongSupplier;
 
 /**
  * osrs.cloud login state: the device login that yields a better-auth session token (stored account-wide), and the
- * short-lived Convex JWT exchanged from it. The JWT is cached and refreshed when it has less than two minutes left.
+ * short-lived JWT exchanged from it. The JWT is cached and refreshed when it has less than two minutes left.
  * A 401 on a call triggers one re-exchange; a 401 on the exchange itself means the session is gone and the user is
  * logged out. Ported from the WIP DiscordOauthHandler.
  */
@@ -112,7 +112,7 @@ public class SiteAuth
 	}
 
 	/**
-	 * @return a Convex JWT valid for at least two more minutes. Blocks on the network when it has to refresh.
+	 * @return a JWT valid for at least two more minutes. Blocks on the network when it has to refresh.
 	 */
 	public String getJwt() throws IOException, SiteApiException, NotLoggedInException
 	{
@@ -230,7 +230,7 @@ public class SiteAuth
 		{
 			if (session.getUserId() == null)
 			{
-				throw new SiteApiException(500, "NO_USER", "the convex token has no subject");
+				throw new SiteApiException(500, "NO_USER", "the token has no subject");
 			}
 			return session.getUserId();
 		}
@@ -346,7 +346,7 @@ public class SiteAuth
 				catch (Exception e)
 				{
 					//the session is stored; the exchange is retried by the next sync
-					log.warn("couldn't get a convex token right after logging in", e);
+					log.warn("couldn't get a token right after logging in", e);
 				}
 				notifyListeners();
 				future.complete(null);
@@ -407,7 +407,7 @@ public class SiteAuth
 		}
 		catch (RuntimeException e)
 		{
-			log.debug("unreadable exp/iat in the convex token", e);
+			log.debug("unreadable exp/iat in the token", e);
 		}
 		return askedAt + 10 * 60_000;
 	}
@@ -426,7 +426,7 @@ public class SiteAuth
 		}
 		catch (RuntimeException e)
 		{
-			log.debug("couldn't read the claims of the convex token", e);
+			log.debug("couldn't read the claims of the token", e);
 			return null;
 		}
 	}

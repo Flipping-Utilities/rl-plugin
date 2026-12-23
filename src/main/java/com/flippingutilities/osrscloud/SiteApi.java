@@ -2,7 +2,6 @@ package com.flippingutilities.osrscloud;
 
 import com.flippingutilities.utilities.HttpHeaders;
 import com.google.gson.Gson;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -18,8 +17,8 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * Blocking HTTP client for osrs.cloud: the better-auth device login, the Convex token exchange (the JWT sync v2 and
- * Convex take) and Convex mutations (the live slot push). Sync v2 has its own transport ({@code HttpSyncTransport}).
+ * Blocking HTTP client for osrs.cloud: the better-auth device login, the token exchange (the JWT sync v2 and the
+ * live slots take) and the live slot push. Sync v2 has its own transport ({@code HttpSyncTransport}).
  * Calls block, so they must only be made from the osrs.cloud thread (never the client thread or the EDT).
  */
 @Slf4j
@@ -32,14 +31,12 @@ public class SiteApi
 	private final OkHttpClient http;
 	private final Gson gson;
 	private final Supplier<String> siteUrl;
-	private final Supplier<String> convexUrl;
 
-	public SiteApi(OkHttpClient http, Gson gson, Supplier<String> siteUrl, Supplier<String> convexUrl)
+	public SiteApi(OkHttpClient http, Gson gson, Supplier<String> siteUrl)
 	{
 		this.http = http;
 		this.gson = gson;
 		this.siteUrl = siteUrl;
-		this.convexUrl = convexUrl;
 	}
 
 	// ------------------------------------------------------------------ device login (RFC 8628)
@@ -95,7 +92,7 @@ public class SiteApi
 	}
 
 	/**
-	 * Exchanges the better-auth session token for a short-lived Convex JWT.
+	 * Exchanges the better-auth session token for a short-lived JWT (the site kept the address it had with Convex).
 	 */
 	public String fetchConvexToken(String sessionToken) throws IOException, SiteApiException
 	{
@@ -103,31 +100,17 @@ public class SiteApi
 		JsonObject json = gson.fromJson(send(request, false), JsonObject.class);
 		if (!json.has("token") || json.get("token").isJsonNull())
 		{
-			throw new SiteApiException(500, "NO_TOKEN", "no token in the convex token response");
+			throw new SiteApiException(500, "NO_TOKEN", "no token in the token response");
 		}
 		return json.get("token").getAsString();
 	}
 
-	// ------------------------------------------------------------------ convex
+	// ------------------------------------------------------------------ live slots
 
-	/**
-	 * Calls a Convex mutation through the Convex HTTP API and returns its value.
-	 */
-	public JsonElement convexMutation(String jwt, String path, Map<String, Object> args) throws IOException, SiteApiException
+	/** Sends the live GE slots of an account ({@link OsrsCloudSession#slotArgs}). */
+	public void pushSlots(String jwt, Map<String, Object> args) throws IOException, SiteApiException
 	{
-		JsonObject body = new JsonObject();
-		body.addProperty("path", path);
-		body.add("args", gson.toJsonTree(args));
-		body.addProperty("format", "json");
-		Request request = base(trim(convexUrl.get()) + "/api/mutation", jwt)
-			.post(RequestBody.create(JSON, gson.toJson(body))).build();
-		JsonObject json = gson.fromJson(send(request, false), JsonObject.class);
-		if (json.has("status") && "error".equals(json.get("status").getAsString()))
-		{
-			String message = json.has("errorMessage") ? json.get("errorMessage").getAsString() : "convex error";
-			throw new SiteApiException(200, "CONVEX_ERROR", message);
-		}
-		return json.get("value");
+		send(base(site("/api/sync/v1/slots"), jwt).post(RequestBody.create(JSON, gson.toJson(args))).build(), false);
 	}
 
 	// ------------------------------------------------------------------ plumbing

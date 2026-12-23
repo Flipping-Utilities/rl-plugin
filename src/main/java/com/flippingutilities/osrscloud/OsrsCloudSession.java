@@ -21,8 +21,8 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * The plugin's osrs.cloud connection: the sign-in (device login, the stored session, the Convex JWT), the thread every
- * osrs.cloud call runs on (sync v2 ticks there too), and the live slot push to Convex. Sync v2 runs over the 2.0
+ * The plugin's osrs.cloud connection: the sign-in (device login, the stored session, the JWT), the thread every
+ * osrs.cloud call runs on (sync v2 ticks there too), and the live slot push. Sync v2 runs over the 2.0
  * runtime and registers here ({@link #attachSync}), so the UI reads its status and asks for a sync through one object.
  *
  * <p>Network work runs on this session's own thread, never on the client thread, the EDT or RuneLite's shared executor.
@@ -45,8 +45,8 @@ public class OsrsCloudSession
 	/**
 	 * @param game "osrs", "osrs-hc" or "rs3": the game of the loaded history (sent with the live slots)
 	 */
-	public OsrsCloudSession(OkHttpClient httpClient, Gson gson, Supplier<String> siteUrl, Supplier<String> convexUrl,
-		Supplier<String> game, SiteAuth.SessionStore store)
+	public OsrsCloudSession(OkHttpClient httpClient, Gson gson, Supplier<String> siteUrl, Supplier<String> game,
+		SiteAuth.SessionStore store)
 	{
 		this.game = game;
 		this.executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -59,7 +59,7 @@ public class OsrsCloudSession
 			.readTimeout(30, TimeUnit.SECONDS)
 			.writeTimeout(30, TimeUnit.SECONDS)
 			.build();
-		this.api = new SiteApi(client, gson, siteUrl, convexUrl);
+		this.api = new SiteApi(client, gson, siteUrl);
 		this.auth = new SiteAuth(api, store, System::currentTimeMillis);
 		auth.addListener(this::notifyStatus);
 	}
@@ -233,25 +233,50 @@ public class OsrsCloudSession
 
 	// ------------------------------------------------------------------ live slots
 
-	/**
-	 * Pushes the logged in account's slots to Convex ({@code slots:pushFromPlugin}). Blocking: called from the slot
-	 * sender's own thread.
-	 */
-	public boolean pushSlots(String rsn, String accountId, List<SlotState> slots)
+	/** Whether live slots can be sent now: signed in, on the game the site shows them for (it refuses any other). */
+	public boolean takesSlots()
 	{
-		if (!auth.isLoggedIn() || accountId == null)
+		return auth.isLoggedIn() && "osrs".equals(game.get());
+	}
+
+	/**
+	 * Whether trades sync is running for the account played here: its lease then tells the site that the game is open, and
+	 * that it closed. False while it is off, starting or failing.
+	 */
+	public boolean syncsTrades()
+	{
+		SyncV2Status s = syncStatus();
+		return s != null && (s.getState() == SyncV2Status.State.WRITER || s.getState() == SyncV2Status.State.FOLLOWER);
+	}
+
+	/**
+	 * Sends the account's slots to the site. Blocking: called from the slot sender's own thread.
+	 *
+	 * @param playing whether the account is logged in to the game, or null to say nothing about it (trades sync does)
+	 */
+	public boolean pushSlots(String rsn, String accountId, List<SlotState> slots, Boolean playing)
+	{
+		if (!takesSlots() || accountId == null)
 		{
 			return false;
 		}
 		Map<String, Object> args = slotArgs(rsn, accountId, game.get(), slots);
+		if (playing != null)
+		{
+			args.put("playing", playing);
+		}
 		try
 		{
-			auth.withJwt(jwt -> api.convexMutation(jwt, "slots:pushFromPlugin", args));
+			auth.withJwt(jwt -> {
+				api.pushSlots(jwt, args);
+				return null;
+			});
 			return true;
 		}
 		catch (SiteApiException e)
 		{
-			log.debug("couldn't push slots to osrs.cloud: {}", e.getMessage());
+			// the status and the code only: the message may be the body the server answered
+			log.debug("couldn't push slots to osrs.cloud: {} {}", e.getStatus(), e.getCode());
 			return false;
 		}
 		catch (Exception e)
@@ -262,8 +287,7 @@ public class OsrsCloudSession
 	}
 
 	/**
-	 * Arguments of {@code slots:pushFromPlugin}. Unknown optional values are omitted (Convex optional fields
-	 * reject null).
+	 * Body of {@code POST /api/sync/v1/slots}, without {@code playing}. Unknown optional values are omitted.
 	 */
 	public static Map<String, Object> slotArgs(String rsn, String accountId, String game, List<SlotState> slots)
 	{

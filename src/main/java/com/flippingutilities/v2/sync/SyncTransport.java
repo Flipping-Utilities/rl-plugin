@@ -11,7 +11,14 @@ public interface SyncTransport
 {
 	SyncWire.Hello hello(Long since) throws IOException, SyncException;
 
-	SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws IOException, SyncException;
+	/**
+	 * Takes, renews or releases the account's lease.
+	 *
+	 * @param playing whether the account is logged in here. The site shows when an account's game was last open from this,
+	 *                so a lease asked for only because work waits must not say it
+	 */
+	SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+		throws IOException, SyncException;
 
 	/** Account-scoped records without {@code ac} get the outgoing line's account. */
 	SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)

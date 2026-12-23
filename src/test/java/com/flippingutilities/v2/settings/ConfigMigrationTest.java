@@ -105,7 +105,20 @@ public class ConfigMigrationTest
 		assertNull(store.get("hybridCutoverAt"));
 		assertEquals("true", store.get("syncTrades"));
 		assertEquals("a host the user typed is kept", "http://localhost:3000", store.get("siteUrl"));
-		assertEquals("4", store.get(ConfigMigration.VERSION_KEY));
+		assertEquals(String.valueOf(ConfigMigration.CURRENT_VERSION), store.get(ConfigMigration.VERSION_KEY));
+	}
+
+	@Test
+	public void unsetsTheLiveDataUrlOfAVersion4Profile()
+	{
+		MapStore store = new MapStore();
+		store.values.put(ConfigMigration.VERSION_KEY, "4");
+		store.values.put("convexUrl", "https://c.example.test");
+		store.values.put("shareLiveSlots", "false");
+		assertTrue(ConfigMigration.migrate(store).ran);
+		assertNull("live slots go to the site now", store.get("convexUrl"));
+		assertEquals("false", store.get("shareLiveSlots"));
+		assertEquals("5", store.get(ConfigMigration.VERSION_KEY));
 	}
 
 	@Test

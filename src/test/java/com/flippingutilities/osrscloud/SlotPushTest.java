@@ -12,13 +12,13 @@ import java.util.Map;
 
 import static org.junit.Assert.*;
 
-public class ConvexSlotPushTest
+public class SlotPushTest
 {
 	@Test
-	public void slotsArePushedToConvexWithTheContractArgs() throws Exception
+	public void slotsGoToTheSiteWithTheContractBody() throws Exception
 	{
 		FakeSiteServer server = new FakeSiteServer();
-		SiteApi api = new SiteApi(server.client(), new Gson(), () -> FakeSiteServer.SITE, () -> FakeSiteServer.CONVEX);
+		SiteApi api = new SiteApi(server.client(), new Gson(), () -> FakeSiteServer.SITE);
 		SiteSession session = new SiteSession();
 		session.setSessionToken(server.validSession);
 		SiteAuth auth = new SiteAuth(api, new SiteAuth.SessionStore()
@@ -43,13 +43,14 @@ public class ConvexSlotPushTest
 			slots.add(SlotState.createEmptySlot(i));
 		}
 		Map<String, Object> args = OsrsCloudSession.slotArgs("Zezima", "18446744073709551615", "osrs", slots);
-		auth.withJwt(jwt -> api.convexMutation(jwt, "slots:pushFromPlugin", args));
+		auth.withJwt(jwt -> {
+			api.pushSlots(jwt, args);
+			return null;
+		});
 
-		assertEquals(1, server.convexMutations.size());
-		JsonObject call = server.convexMutations.get(0);
-		assertEquals("slots:pushFromPlugin", call.get("path").getAsString());
-		assertEquals("json", call.get("format").getAsString());
-		JsonObject a = call.getAsJsonObject("args");
+		assertEquals(1, server.slotPushes.size());
+		JsonObject a = server.slotPushes.get(0);
+		assertFalse("says nothing about the game being open", a.has("playing"));
 		assertEquals("18446744073709551615", a.get("runescapeId").getAsString());
 		assertEquals("Zezima", a.get("rsn").getAsString());
 		assertEquals("osrs", a.get("game").getAsString());
