@@ -169,6 +169,7 @@ only grow; it ends once; a slot holds one order at a time.
 | An order with nothing filled in a 1.x file or among another PC's lines goes on here | one (2) |
 | Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
 | It ended elsewhere and waits to be collected | one (1) |
+| The same offer starts right after the login, before the GE is read (3 s) | two (2, 4): for the read's reconciliation a slot an order started in since the login is empty |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |

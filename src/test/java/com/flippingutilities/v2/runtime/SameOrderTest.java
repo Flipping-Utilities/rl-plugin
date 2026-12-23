@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
 import com.flippingutilities.v2.ledger.Settling;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
@@ -15,6 +16,7 @@ import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -117,6 +119,70 @@ public class SameOrderTest extends RecordingFixture
 	public void placedAgainAndFilledBeforeTheGeIsRead() throws Exception
 	{
 		anOfferEndsAwayAndIsPlacedAgain(Placed.AND_FILLED_AT_ONCE);
+	}
+
+	/**
+	 * The same at every moment around the GE read (3 s after the login): the read can fall before the order starts, between its
+	 * start and its fills, between its last fill and "sold", or after. The first order ended on mobile.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void placedAgainAndFilledAtAnyMomentAroundTheGeRead() throws Exception
+	{
+		placedAgainAround(7, 0, 3, 2);
+	}
+
+	@Test
+	public void placedAgainAndFilledWhileTheGeIsRead() throws Exception
+	{
+		placedAgainAround(3, 1, 1, 1);
+	}
+
+	private void placedAgainAround(int maxBefore, int minBetween, int maxBetween, int maxFills) throws Exception
+	{
+		begin(63);
+		int item = 4000;
+		for (int before = 1; before <= maxBefore; before++)
+		{
+			for (int between = minBetween; between <= maxBetween; between++)
+			{
+				for (int fills = 1; fills <= maxFills; fills++)
+				{
+					item++;
+					login();
+					if (game.slots[5] == null)
+					{
+						game.place(5, 555, true, 1_000_000, 50);
+						game.fill(5, 1);
+					}
+					game.place(0, item, true, 10, 50);
+					game.fill(0, 5);
+					rest();
+					logout();
+					now.addAndGet(3_600_000);
+					game.slots[0] = null;
+					game.login(name, true);
+					c.rt.read(() -> null).join();
+					game.pump();
+					game.ticks(before);
+					game.place(0, item, true, 10, 50);
+					for (int i = 0; i < fills; i++)
+					{
+						game.ticks(between);
+						game.fill(0, 10 / fills);
+						c.rt.read(() -> null).join();
+						game.pump();
+					}
+					rest();
+					game.collect(0);
+					logout();
+					now.addAndGet(3_600_000);
+					String when = before + " ticks after the login, " + between + " between, in " + fills;
+					assertUnits(when + ": 5 of the first, 10 of the second", 15, item);
+					assertEquals(when, 2, trades(c, item).size());
+				}
+			}
+		}
 	}
 
 	@Test

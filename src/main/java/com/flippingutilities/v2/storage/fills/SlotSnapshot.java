@@ -30,6 +30,11 @@ public class SlotSnapshot
 		this(slot, itemId, buy, totalQty, filledQty, spent, finished, cancelled, 0);
 	}
 
+	public static SlotSnapshot empty(int slot)
+	{
+		return new SlotSnapshot(slot, 0, false, 0, 0, 0, false, false);
+	}
+
 	public boolean isEmpty()
 	{
 		return itemId <= 0;
