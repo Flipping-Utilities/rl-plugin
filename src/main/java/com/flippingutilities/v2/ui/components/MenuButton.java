@@ -32,6 +32,7 @@ public class MenuButton extends JComponent
 	private final List<Runnable> actions = new ArrayList<>();
 	private boolean hover;
 	private boolean compact;
+	private Color edge = Theme.EDGE;
 	/** Drawn before the text, or null. */
 	private Glyph glyph;
 	private Color glyphColor;
@@ -97,6 +98,13 @@ public class MenuButton extends JComponent
 	public MenuButton compact()
 	{
 		compact = true;
+		return this;
+	}
+
+	/** On a card the usual edge can't be seen. */
+	public MenuButton onCard()
+	{
+		edge = Theme.CHIP_EDGE;
 		return this;
 	}
 
@@ -217,7 +225,7 @@ public class MenuButton extends JComponent
 			int h = getHeight();
 			g.setColor(hover ? Theme.HOVER : Theme.CARD2);
 			g.fillRect(0, 0, w, h);
-			g.setColor(isFocusOwner() ? Theme.FOCUS : Theme.EDGE);
+			g.setColor(isFocusOwner() ? Theme.FOCUS : edge);
 			g.drawRect(0, 0, w - 1, h - 1);
 			int x = 6;
 			if (glyph != null)

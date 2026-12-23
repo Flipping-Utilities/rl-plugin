@@ -98,7 +98,7 @@ public class OsrsCloudSessionTest
 		assertEquals(Collections.singletonList("signingOut, signed in: true"), sync.calls);
 		assertFalse(cloud.isLoggedIn());
 		assertNull(cloud.userName());
-		assertEquals("Logged out", cloud.lastLogoutReason());
+		assertEquals(SiteAuth.SignedOut.BY_USER, cloud.signedOut());
 		assertFalse("the saved session is gone too", open().isLoggedIn());
 	}
 

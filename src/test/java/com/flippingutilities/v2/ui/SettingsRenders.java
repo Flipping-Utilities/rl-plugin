@@ -1,0 +1,263 @@
+package com.flippingutilities.v2.ui;
+
+import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.DataSnapshot;
+import com.flippingutilities.v2.ui.model.RestoreCheck;
+import com.flippingutilities.v2.ui.sample.SampleCloud;
+import com.flippingutilities.v2.ui.sample.SampleData;
+import com.flippingutilities.v2.ui.sample.SampleSidebarData;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import javax.imageio.ImageIO;
+import javax.swing.SwingUtilities;
+import net.runelite.client.ui.laf.RuneLiteLAF;
+
+/**
+ * Renders of the settings, osrs.cloud, and backup and data pages in every state, at 2x and in the heights the sidebar
+ * really gets. Usage: {@code ./gradlew renderSettings [-Pout=dir] [-Ponly=name,name]}. Names and sizes as in
+ * {@link TradeTabRenders}.
+ */
+public final class SettingsRenders
+{
+	private static final int FULL = 0;
+	private static final int[] FOLD = {TradeTabRenders.WIDE, TradeTabRenders.FIXED}, TALL = {TradeTabRenders.WIDE, TradeTabRenders.TALL},
+		ALL = {TradeTabRenders.WIDE, FULL}, NARROW = {TradeTabRenders.NARROW, FULL}, NARROW_FOLD = {TradeTabRenders.NARROW, TradeTabRenders.FIXED};
+
+	/** A set-up sidebar and its sources. */
+	static final class Run
+	{
+		final long now = SidebarV2Preview.NOW;
+		final SampleCloud cloud = new SampleCloud(now);
+		final SampleData data = new SampleData(now);
+		final SidebarViewState state = new SidebarViewState();
+		SidebarController ctl;
+		SidebarPanel panel;
+		/** Work asked for stays "busy" while set. */
+		boolean hold;
+
+		/** Novitas is logged in; Pak hem isn't. */
+		Run pakHem()
+		{
+			state.setAccountId(SampleSidebarData.PAK_HEM);
+			return this;
+		}
+
+		void open()
+		{
+			SampleSidebarData sample = SampleSidebarData.novitas(now, SidebarV2Preview.ZONE).whatsNew(false).migrationConfirmed(true);
+			SidebarSources sources = SidebarV2Preview.withSurfaces(SidebarSources.builder().live(sample).ledger(sample).unresolved(sample)
+				.migration(sample).actions(sample).catalog(SidebarV2Preview.catalog()).market(new SidebarV2Preview.SyntheticMarket(now))
+				.icons(SidebarV2Preview.icons()).version(() -> cloud.version()).cloud(cloud).data(data)
+				.clock(Clock.fixed(Instant.ofEpochMilli(now), SidebarV2Preview.ZONE)).build());
+			ctl = new SidebarController(sources, state, null, r ->
+			{
+				if (!hold)
+				{
+					r.run();
+				}
+			}, Runnable::run, Runnable::run);
+			panel = new SidebarPanel(ctl, () -> "2.0.0-beta.3");
+			panel.refreshAll();
+		}
+
+		DataScreen data()
+		{
+			panel.openData();
+			DataScreen s = panel.screen(SidebarPanel.DATA);
+			s.files(new DataScreen.Files()
+			{
+				@Override
+				public net.runelite.client.util.Filepath save(String name, String kind, String extension)
+				{
+					return SampleData.file(name);
+				}
+
+				@Override
+				public net.runelite.client.util.Filepath open(String kind, String... extensions)
+				{
+					return SampleData.file("Novitas-backup-2026-11-02.jsonl");
+				}
+			});
+			return s;
+		}
+
+		CloudScreen cloud()
+		{
+			panel.openCloud();
+			return panel.screen(SidebarPanel.CLOUD);
+		}
+	}
+
+	private static final class Shot
+	{
+		final int[][] sizes;
+		final Consumer<Run> before;
+		final Consumer<Run> after;
+
+		Shot(Consumer<Run> before, Consumer<Run> after, int[]... sizes)
+		{
+			this.before = before;
+			this.after = after;
+			this.sizes = sizes.length > 0 ? sizes : new int[][]{FOLD};
+		}
+	}
+
+	private SettingsRenders()
+	{
+	}
+
+	private static Map<String, Shot> shots()
+	{
+		Consumer<Run> none = r -> { };
+		Consumer<Run> settings = r -> r.panel.openSettings();
+		Consumer<Run> cloud = Run::cloud;
+		Consumer<Run> data = Run::data;
+		Map<String, Shot> m = new LinkedHashMap<>();
+		m.put("01-settings", new Shot(none, settings, FOLD, TALL, NARROW_FOLD));
+		m.put("02-settings-synced", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED), settings));
+		m.put("03-settings-offline", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.OFFLINE), settings));
+		m.put("10-signed-out", new Shot(none, cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("11-starting", new Shot(r -> r.cloud.signIn(), cloud));
+		m.put("12-code", new Shot(r -> r.cloud.withCode(), cloud, FOLD, NARROW_FOLD));
+		for (CloudSnapshot.Problem p : CloudSnapshot.Problem.values())
+		{
+			m.put("13-" + p.name().toLowerCase().replace('_', '-'), new Shot(r -> r.cloud.set(b -> b.problem(p)), cloud));
+		}
+		for (CloudSnapshot.Sync s : CloudSnapshot.Sync.values())
+		{
+			m.put("14-" + s.name().toLowerCase().replace('_', '-'), new Shot(r -> r.cloud.signedIn(s), cloud, s == CloudSnapshot.Sync.SYNCED
+				? new int[][]{FOLD, TALL, NARROW} : new int[][]{FOLD}));
+		}
+		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
+		for (CloudSnapshot.Bot b : CloudSnapshot.Bot.values())
+		{
+			m.put("16-bot-" + b.name().toLowerCase().replace('_', '-'), new Shot(r -> r.cloud.set(c -> c.bot(b)), r ->
+			{
+				CloudScreen s = r.cloud();
+				if (!s.botOpen())
+				{
+					s.botHeader().press();
+				}
+			}, ALL));
+		}
+		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
+		m.put("21-data-all", new Shot(r -> r.state.setAllAccounts(true), data));
+		m.put("22-data-logged-out", new Shot(Run::pakHem, data));
+		m.put("23-restore", new Shot(none, r -> r.data().restoreRow().press(), FOLD, NARROW));
+		m.put("24-restore-ask", new Shot(r -> { r.data.backups = false; r.cloud.signedIn(CloudSnapshot.Sync.SYNCED); }, r -> r.data().restoreRow().press(), FOLD, NARROW));
+		m.put("25-restore-refused", new Shot(r ->
+		{
+			r.data.backups = false;
+			r.data.check = RestoreCheck.refused("This backup is of Pak hem, not Novitas");
+		}, r -> r.data().restoreRow().press()));
+		m.put("26-delete-ask", new Shot(r -> r.pakHem().cloud.signedIn(CloudSnapshot.Sync.SYNCED), r -> r.data().deleteRow().press(), FOLD, ALL));
+		m.put("27-deleted", new Shot(Run::pakHem, r ->
+		{
+			DataScreen s = r.data();
+			r.ctl.act(() -> r.data.delete(SampleSidebarData.PAK_HEM, false));
+			s.refresh();
+		}, FOLD));
+		m.put("28-busy", new Shot(none, r ->
+		{
+			DataScreen s = r.data();
+			r.hold = true;
+			s.backupRow().press();
+		}));
+		m.put("29-done", new Shot(none, r ->
+		{
+			DataScreen s = r.data();
+			s.csvRow().press();
+			s.csvButton().doClick();
+		}));
+		m.put("30-v1", new Shot(none, r -> r.data().v1Row().press(), ALL));
+		m.put("31-v1-away", new Shot(r -> r.data.v1 = DataSnapshot.V1.PACKED, r -> r.data().v1Row().press(), ALL));
+		m.put("32-no-account", new Shot(r -> r.data.withoutAccounts(), data));
+		m.put("33-not-set-up", new Shot(r -> r.data.recorded = false, data));
+		m.put("34-loading", new Shot(r -> r.data.running = false, data));
+		return m;
+	}
+
+	public static void main(String[] args)
+	{
+		try
+		{
+			render(args);
+		}
+		catch (Exception e)
+		{
+			e.printStackTrace();
+			System.exit(1);
+		}
+		System.exit(0);
+	}
+
+	private static void render(String[] args) throws Exception
+	{
+		System.setProperty("java.awt.headless", "true");
+		File out = new File(args.length == 0 || args[0].isEmpty() ? "build/renders/settings" : args[0]);
+		List<String> only = args.length < 2 || args[1].isEmpty() ? null : Arrays.asList(args[1].split(","));
+		out.mkdirs();
+		SwingUtilities.invokeAndWait(RuneLiteLAF::setup);
+		for (Map.Entry<String, Shot> e : shots().entrySet())
+		{
+			if (only != null && only.stream().noneMatch(o -> e.getKey().startsWith(o)))
+			{
+				continue;
+			}
+			for (int[] size : e.getValue().sizes)
+			{
+				Run r = new Run();
+				SwingUtilities.invokeAndWait(() ->
+				{
+					e.getValue().before.accept(r);
+					r.open();
+					r.panel.setSize(size[0], TradeTabRenders.FIXED);
+					e.getValue().after.accept(r);
+				});
+				BufferedImage[] img = new BufferedImage[1];
+				for (int i = 0; i < 4; i++)
+				{
+					// wrapping text measures again after its first layout, through invokeLater
+					SwingUtilities.invokeAndWait(() -> img[0] = render(r.panel, size[0], size[1]));
+				}
+				String name = e.getKey() + (size[1] == FULL ? "" : size[1] == TradeTabRenders.FIXED ? "-fold" : "-tall") + "-" + size[0] + ".png";
+				ImageIO.write(TradeTabRenders.scaled(img[0]), "png", new File(out, name));
+				System.out.println(name + " " + img[0].getHeight() + "px");
+			}
+		}
+		System.out.println("wrote " + out.getAbsolutePath());
+	}
+
+	private static BufferedImage render(SidebarPanel panel, int width, int height)
+	{
+		int h = height == FULL ? 2_000 : height;
+		for (int pass = 0; pass < 3; pass++)
+		{
+			panel.setSize(width, h);
+			SidebarV2Preview.layout(panel);
+			if (height == FULL)
+			{
+				Screen s = panel.visible();
+				h = Math.max(TradeTabRenders.FIXED, h - s.scroll.getHeight() + s.body.getPreferredSize().height);
+			}
+		}
+		panel.setSize(width, h);
+		SidebarV2Preview.layout(panel);
+		BufferedImage img = new BufferedImage(width, h, BufferedImage.TYPE_INT_RGB);
+		Graphics2D g = img.createGraphics();
+		g.setColor(Theme.BG);
+		g.fillRect(0, 0, width, h);
+		panel.printAll(g);
+		g.dispose();
+		return img;
+	}
+}

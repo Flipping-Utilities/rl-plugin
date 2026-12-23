@@ -20,7 +20,7 @@ final class WhereGuide extends Stack
 			ctl.save();
 			nav.showTab(SidebarViewState.TAB_PROFIT);
 		});
-		row("CSV export", "Settings, Data", nav::openAbout);
+		row("CSV export", "Settings, Data", nav::openData);
 	}
 
 	private void row(String was, String is, Runnable go)

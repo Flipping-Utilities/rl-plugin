@@ -27,7 +27,7 @@ import javax.swing.JTextField;
 import javax.swing.border.EmptyBorder;
 
 /**
- * About › "Offer setup hotkeys…": the price and quantity options the offer setup shows as chips, each with a hotkey,
+ * Settings › Offer hotkeys: the price and quantity options the offer setup shows as chips, each with a hotkey,
  * a source and a modifier (2.0's port of the 1.x offer editor). Every edit is saved at once (with an undo toast); the
  * live loop picks the new list up from the profile options.
  * <p>

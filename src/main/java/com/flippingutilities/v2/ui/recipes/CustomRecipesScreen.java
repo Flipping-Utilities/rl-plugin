@@ -28,7 +28,7 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
 /**
- * About › "Custom recipes…": the user's own recipes (2.0's port of the 1.x recipe editor), listed with Edit and
+ * Settings › Custom recipes: the user's own recipes (2.0's port of the 1.x recipe editor), listed with Edit and
  * Remove, and an editor in place: a name, inputs and outputs with amounts (whole, decimal or a fraction), and an item
  * search to add components. Saved through {@code RecipeService} (both the 2.0 list and the 1.x mirror).
  */

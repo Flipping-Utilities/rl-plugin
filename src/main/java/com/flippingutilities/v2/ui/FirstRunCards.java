@@ -273,7 +273,7 @@ final class FirstRunCards
 		c.add(Ui.buttons(FlatButton.primary("Try again", () -> ctl.act(() -> ctl.sources().getMigration().retry(u.getAccountId()))), FlatButton.ghost("Get help", () ->
 		{
 			Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(u.getDetails() == null ? String.valueOf(u.getError()) : u.getDetails()), null);
-			LinkBrowser.browse(AboutScreen.DISCORD);
+			LinkBrowser.browse(SettingsScreen.DISCORD);
 			nav.say("Details copied: paste them in our Discord");
 		})));
 		return c;

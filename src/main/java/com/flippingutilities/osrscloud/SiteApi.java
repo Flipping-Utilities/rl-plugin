@@ -44,6 +44,8 @@ public class SiteApi
 	@Data
 	public static class DeviceCode
 	{
+		/** What the poll signs in with: as good as the token until the login is over. */
+		@lombok.ToString.Exclude
 		String device_code;
 		String user_code;
 		String verification_uri;
@@ -55,6 +57,7 @@ public class SiteApi
 	@Data
 	public static class DeviceToken
 	{
+		@lombok.ToString.Exclude
 		String access_token;
 		String error;
 		String error_description;
@@ -115,9 +118,15 @@ public class SiteApi
 
 	// ------------------------------------------------------------------ plumbing
 
+	/** The site's address, without a slash at its end. */
+	String siteUrl()
+	{
+		return trim(siteUrl.get());
+	}
+
 	private String site(String path)
 	{
-		return trim(siteUrl.get()) + path;
+		return siteUrl() + path;
 	}
 
 	private static String trim(String url)

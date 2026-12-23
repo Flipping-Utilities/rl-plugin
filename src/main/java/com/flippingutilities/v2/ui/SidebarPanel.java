@@ -15,6 +15,7 @@ import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.geimport.GeImportScreen;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.ActionResult;
+import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.offer.OfferSetupScreen;
 import com.flippingutilities.v2.ui.recipes.CustomRecipesScreen;
 import java.awt.BorderLayout;
@@ -67,7 +68,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 	static final String SWAP = "swap";
 	static final String TAKE_BACK = "takeBack";
 	static final String MAKE_FROM = "makeFrom";
-	static final String ABOUT = "about";
+	static final String SETTINGS = "settings";
+	static final String CLOUD = "cloud";
+	static final String DATA = "data";
 	static final String SEARCH = "search";
 	static final String OFFER_SETUP = "offerSetup";
 	static final String CUSTOM_RECIPES = "customRecipes";
@@ -82,7 +85,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 	private final Map<String, Supplier<Screen>> pages = new HashMap<>();
 	private final Map<String, Screen> screens = new HashMap<>();
 	private final MenuButton account = new MenuButton("Loading…");
-	private final HeaderButton profile = new HeaderButton(this::openProfile);
+	private final HeaderButton profile = new HeaderButton(this::openCloud);
 	private final SearchField searchField = new SearchField("Search any item…", "Search item…", "Search…");
 	private final JPanel geChip;
 	private final Txt geChipName = Txt.small("", Theme.TEXT);
@@ -135,7 +138,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 		pages.put(SWAP, () -> new SwapScreen(ctl, this));
 		pages.put(TAKE_BACK, () -> new TakeBackScreen(ctl, this));
 		pages.put(MAKE_FROM, () -> new MakeFromScreen(ctl, this));
-		pages.put(ABOUT, () -> new AboutScreen(ctl, this, this.host));
+		pages.put(SETTINGS, () -> new SettingsScreen(ctl, this, this.host));
+		pages.put(CLOUD, () -> new CloudScreen(ctl, this));
+		pages.put(DATA, () -> new DataScreen(ctl, this));
 		pages.put(SEARCH, () -> new SearchScreen(ctl, this));
 		pages.put(OFFER_SETUP, () -> new OfferSetupScreen(ctl, this));
 		pages.put(CUSTOM_RECIPES, () -> new CustomRecipesScreen(ctl, this));
@@ -144,7 +149,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 		// Header, two lines on every page so nothing below it moves: whose offers these are, then where to go.
 		Stack header = new Stack(3, Theme.BG);
 		header.setBorder(new EmptyBorder(3, Theme.PAD, 0, Theme.PAD));
-		HeaderButton more = new HeaderButton(this::openAbout).set(Glyph.INFO, null, "About: community links, settings and the colour key");
+		HeaderButton more = new HeaderButton(this::openSettings).set(Glyph.GEAR, null, "Settings, backup and help");
 		header.add(Ui.row(null, account, Ui.row(null, profile, more, Theme.GAP), Theme.GAP));
 
 		searchField.onChange(this::onSearch).onEnter(() -> this.<SearchScreen>screen(SEARCH).openFirst())
@@ -187,6 +192,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 
 		ctl.onToast(this::toast);
 		ctl.onAfterEdit(this::refreshVisible);
+		ctl.onBusy(() -> visible().busyChanged());
 		bindKeys();
 
 		timer = new Timer(1000, e -> tick());
@@ -354,15 +360,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 
 	private void updateProfile()
 	{
-		boolean in = host.signedIn();
-		profile.set(in ? Glyph.CLOUD_ON : Glyph.CLOUD, in ? "Signed in" : "Sign in",
-			in ? "Signed in to osrs.cloud: open your profile" : "Sign in to osrs.cloud (optional: sync and papi prices)");
-	}
-
-	private void openProfile()
-	{
-		host.openProfile();
-		updateProfile();
+		CloudSnapshot c = ctl.sources().getCloud().cloud();
+		profile.set(CloudWords.glyph(c), CloudWords.word(c), "osrs.cloud: " + CloudWords.state(c, ctl.sources().now()))
+			.color(CloudWords.attention(c) ? Theme.WARN : Theme.TEXT);
 	}
 
 	// ---- search and the GE chip ------------------------------------------------------------------------------
@@ -534,9 +534,21 @@ public class SidebarPanel extends PluginPanel implements Nav
 	}
 
 	@Override
-	public void openAbout()
+	public void openSettings()
 	{
-		push(new Entry(ABOUT, 0, null, null));
+		push(new Entry(SETTINGS, 0, null, null));
+	}
+
+	@Override
+	public void openCloud()
+	{
+		push(new Entry(CLOUD, 0, null, null));
+	}
+
+	@Override
+	public void openData()
+	{
+		push(new Entry(DATA, 0, null, null));
 	}
 
 	@Override
@@ -632,6 +644,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 			case UNRESOLVED:
 				this.<UnresolvedScreen>show(UNRESOLVED).opened();
 				break;
+			case DATA:
+				this.<DataScreen>show(DATA).opened();
+				break;
 			case SWAP:
 				this.<SwapScreen>show(SWAP).show(e.itemId, e.itemName, e.key);
 				break;
@@ -691,6 +706,11 @@ public class SidebarPanel extends PluginPanel implements Nav
 	MenuButton accountButton()
 	{
 		return account;
+	}
+
+	HeaderButton cloudButton()
+	{
+		return profile;
 	}
 
 	Component geChip()

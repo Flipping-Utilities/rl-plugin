@@ -22,9 +22,11 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Delete a trade, undo a recipe (an opened row) | `TakeBackScreen` | - |
 | Made from parts (an opened sale) | `MakeFromScreen` | - |
 | Search results | `SearchScreen` | 07 (#54) |
-| About: community links, slot shapes | `AboutScreen` | B5 |
-| Offer setup hotkeys (About › "Offer setup hotkeys…") | `offer.OfferSetupScreen` | 1.x offer editor |
-| Custom recipes (About › "Custom recipes…") | `recipes.CustomRecipesScreen` | 1.x recipe editor |
+| Settings (the gear): every place with settings, links, what the colours mean | `SettingsScreen` | w9 |
+| osrs.cloud: sign-in, sync state, what is sent, the Flopper bot | `CloudScreen` with `CloudWords` | w9 |
+| Backup and data | `DataScreen` | w9 |
+| Offer hotkeys (Settings › Offer hotkeys) | `offer.OfferSetupScreen` | 1.x offer editor |
+| Custom recipes (Settings › Custom recipes) | `recipes.CustomRecipesScreen` | 1.x recipe editor |
 | GE history: untracked trades (opens with the in-game GE history) | `geimport.GeImportScreen` | 1.x GE history panel |
 
 ## Seams
@@ -52,7 +54,7 @@ Two implementations exist:
 Pages are built the first time they show (`SidebarPanel.screen`), and none before the sidebar is first opened: building them
 all took most of a second on the EDT at start. A page must not need to exist to hear of something: it asks when it is built.
 
-A source left at its `NONE` default hides its About entry (`available()`).
+A source left at its `NONE` default hides its row in Settings (`available()`).
 
 **Sessions.** The sidebar and the in-game HUD show one session: the logged-in account's comes from the live snapshot
 (the GE tracker's `session.json` start, `SessionTotals.startMs`), and it is also the "Session" period of All while
@@ -68,8 +70,7 @@ of sales; what the session sold before them is read once (`LedgerEngine.oldSales
 
 - **`AccountDirectory`** (`v2.runtime`): the accounts 2.0 knows, from the runtime statuses (upgraded, converting,
   waiting for their login with the note "Its 1.x history is safe (N offers). Log in to load it"), the logged-in one first. It replaces the 1.x
-  `AccountData` lookups: account names in the sidebar, Unresolved and the Data screen (`LedgerDataModel`: CSV through
-  `V2Runtime.exportCsv`, delete through `V2Runtime.deleteAccount`, migration rows from the statuses). Look accounts up by
+  `AccountData` lookups: account names in the sidebar, Unresolved and the Data screen (`LedgerDataSource`). Look accounts up by
   hash: a name can have belonged to another account. `hashOf(name)` answers with the account that has the name now.
 - **`ItemNames`** (`v2.runtime`): item names from RuneLite's tradeable item list, then the client thread for the rest,
   cached; any thread.
@@ -180,8 +181,8 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 
 - **Undo instead of confirms.** `Toast` shows for 10 s; the timer pauses while the pointer is over it. Its message
   wraps instead of cutting off (the profit change it reports is the part that matters) and Undo keeps a fixed slot on
-  the right. The data screen uses the same toast, also pinned to the bottom. Only account deletion confirms (Data
-  screen: export first, and an "Also delete its 1.x file" checkbox).
+  the right. Only restoring a backup and deleting an account ask first, once, under the row that was pressed
+  (`DataScreen`), and both have an undo.
 - **Offers don't move under the pointer.** `OfferList` groups the offers by what they need. While the pointer moves over
   the list (and up to 3 s after it stops) a changed offer keeps its place and only its words change; the list
   rearranges when the pointer leaves. An offer that is placed or collected shows at once.
@@ -289,7 +290,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - **Still out** (`StillOutBar`): stock at cost over what selling it now would make, and the sales to review, of any day, over what they
     sold for "in all", pinned where the Trade tab has its session; a toast takes its place there too. Not profit, so not in the answer.
 - **Header.** Two lines on every page, so nothing below moves: the account (a ring, filled when logged in; "logged out"
-  in words where it fits), osrs.cloud (a cloud with "Sign in" or, filled, "Signed in") and About (ⓘ); then the tabs and
+  in words where it fits), osrs.cloud (a cloud with how it does in a word: "Sign in", "Synced", amber "Offline"...) and Settings (a gear); then the tabs and
   the search beside them. With all accounts, the first offers heading,
   the session bar and an opened item say whose they are ("on Novitas"). The item page has a star and a "…" menu (search code, prices on the web).
 - **One question.** "Question 1 of 12" with ‹ › to go through the list. Then the item, the question, what is known, and the
@@ -319,7 +320,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
     error and empty states.
 - **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
   same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotFace` /
-  `Palette`; About shows the key):
+  `Palette`; Settings shows the key):
 
   | Role | Colour | Used for | Never used for |
   |---|---|---|---|
@@ -362,5 +363,8 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   the top. "Got it" ends it.
 - **Tabs on drill-ins.** The tabs stay on drill-in pages, and beside a search, without the underline: a
   press goes back to that tab. The GE chip takes the search's place beside them.
-- **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to
-  find them instead.
+- **In-game options.** Settings opens RuneLite's own page of the plugin (`FlippingPlugin.openPluginSettings`); what it holds isn't
+  copied into the sidebar, so every option has one place (`w9-settings.md`).
+- **osrs.cloud, Backup and data.** The osrs.cloud page starts with a `StatusCard`: how it does, what to do about it; then a switch for each
+  thing sent. Backup and data has a `SettingRow` for each thing to do, which does it or unfolds what it needs, one at a time; the pressed row
+  says what is running. A row whose title ends with "…" opens a window and has no arrow.

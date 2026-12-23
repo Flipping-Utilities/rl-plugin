@@ -597,6 +597,6 @@ final class ItemPages
 	private static String when(long at, ZoneId z)
 	{
 		java.time.ZonedDateTime t = Instant.ofEpochMilli(at).atZone(z);
-		return UiFormat.day(t.toLocalDate()) + String.format(java.util.Locale.ROOT, " %02d:%02d", t.getHour(), t.getMinute());
+		return UiFormat.day(t.toLocalDate()) + " " + com.flippingutilities.utilities.ClockTime.of(t);
 	}
 }

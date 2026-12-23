@@ -1,0 +1,108 @@
+package com.flippingutilities.v2.ui.sample;
+
+import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.CloudSource;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.UnaryOperator;
+
+/** An osrs.cloud account in memory: the buttons change what shows as the plugin would. */
+public final class SampleCloud implements CloudSource
+{
+	public final List<String> calls = new ArrayList<>();
+	private final long now;
+	private CloudSnapshot shown = CloudSnapshot.builder().shareOffers(true).build();
+	private long version;
+
+	public SampleCloud(long now)
+	{
+		this.now = now;
+	}
+
+	public SampleCloud set(UnaryOperator<CloudSnapshot.CloudSnapshotBuilder> change)
+	{
+		shown = change.apply(shown.toBuilder()).build();
+		version++;
+		return this;
+	}
+
+	/** Signed in, and the sync in this state. */
+	public SampleCloud signedIn(CloudSnapshot.Sync sync)
+	{
+		return set(b -> b.signIn(CloudSnapshot.SignIn.SIGNED_IN).problem(null).userName("Novi").syncTrades(sync != CloudSnapshot.Sync.OFF)
+			.sync(sync).syncedAt(sync == CloudSnapshot.Sync.SYNCED ? now - 2 * 60_000 : 0).nextAt(now + 6 * 60_000));
+	}
+
+	public SampleCloud withCode()
+	{
+		return set(b -> b.signIn(CloudSnapshot.SignIn.CODE).code("WXYZ-2345").codeExpiresAt(now + 10 * 60_000).problem(null));
+	}
+
+	@Override
+	public CloudSnapshot cloud()
+	{
+		return shown;
+	}
+
+	@Override
+	public long version()
+	{
+		return version;
+	}
+
+	@Override
+	public void signIn()
+	{
+		calls.add("signIn");
+		set(b -> b.signIn(CloudSnapshot.SignIn.STARTING).problem(null));
+	}
+
+	@Override
+	public void openSignInPage()
+	{
+		calls.add("openSignInPage");
+	}
+
+	@Override
+	public void cancelSignIn()
+	{
+		calls.add("cancelSignIn");
+		set(b -> b.signIn(CloudSnapshot.SignIn.SIGNED_OUT));
+	}
+
+	@Override
+	public void signOut()
+	{
+		calls.add("signOut");
+		set(b -> b.signIn(CloudSnapshot.SignIn.SIGNED_OUT));
+	}
+
+	@Override
+	public void syncNow()
+	{
+		calls.add("syncNow");
+	}
+
+	@Override
+	public void set(Option option, boolean on)
+	{
+		calls.add(option + "=" + on);
+		set(b -> option == Option.SYNC_TRADES ? b.syncTrades(on).sync(on ? CloudSnapshot.Sync.STARTING : CloudSnapshot.Sync.OFF)
+			: option == Option.SHARE_OFFERS ? b.shareOffers(on) : option == Option.CLOUD_PRICES ? b.cloudPrices(on) : b.healthReport(on));
+	}
+
+	@Override
+	public void signInBot(String token)
+	{
+		// the token itself is nobody's business
+		calls.add("signInBot");
+		set(b -> b.bot(CloudSnapshot.Bot.SIGNING_IN));
+	}
+
+	@Override
+	public void signOutBot()
+	{
+		calls.add("signOutBot");
+		set(b -> b.bot(CloudSnapshot.Bot.SIGNED_OUT));
+	}
+}

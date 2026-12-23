@@ -38,6 +38,11 @@ public abstract class Screen extends JPanel
 	{
 	}
 
+	/** A long action started or ended ({@link SidebarController#busy}). */
+	void busyChanged()
+	{
+	}
+
 	/** Scroll back to the top (when opening a different item, not on refresh). */
 	protected void scrollTop()
 	{

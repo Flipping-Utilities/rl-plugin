@@ -247,7 +247,7 @@ public final class SidebarV2Preview
 			f.data = SampleSidebarData.fresh(f.now, ZONE).whatsNew(false);
 			f.state.setTab(SidebarViewState.TAB_PROFIT);
 		});
-		s.put("21-about", f -> f.after = SidebarPanel::openAbout);
+		s.put("21-settings", f -> f.after = SidebarPanel::openSettings);
 		s.put("22-first-launch-confirm", f ->
 		{
 			// What's new dismissed: the profit confirmation takes its place, one card at a time
@@ -256,11 +256,6 @@ public final class SidebarV2Preview
 			f.state.setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
 		});
 		s.put("23-trade-legend-dismissed", f -> f.state.setSlotLegendSeen(true));
-		s.put("24-about-with-setup", f ->
-		{
-			f.extend = SidebarV2Preview::withSurfaces;
-			f.after = SidebarPanel::openAbout;
-		});
 		s.put("25-offer-setup", f ->
 		{
 			f.extend = SidebarV2Preview::withSurfaces;

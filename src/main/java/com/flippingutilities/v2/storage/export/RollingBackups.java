@@ -45,6 +45,13 @@ public final class RollingBackups
 	public static final String DIR = ".backups";
 	/** Readable backups kept per account and kind. */
 	public static final int KEEP = 2;
+	/** Reason of the backup a restore takes first. */
+	public static final String BEFORE_RESTORE = "before-restore";
+	/**
+	 * A player who tries one backup after another goes back to where they started with the first of these: none goes for
+	 * this long, however many there are.
+	 */
+	public static final long KEEP_BEFORE_RESTORE_MS = 30L * 24 * 3600_000L;
 	/**
 	 * Reason of the copy of 1.x's own {@code <name>.backup.json} when that file holds trades the v1 file lacks: the only
 	 * copy of those trades, so {@link #prune} never touches it.
@@ -162,7 +169,8 @@ public final class RollingBackups
 	}
 
 	/**
-	 * Keeps the newest {@link #KEEP} readable backups per account and kind and deletes the older ones. The ones that
+	 * Keeps the newest {@link #KEEP} readable backups per account and kind and deletes the older ones (those of a restore
+	 * once they are {@link #KEEP_BEFORE_RESTORE_MS} old). The ones that
 	 * stay are read back in full first; one that can't be read doesn't count, so an older good one stays instead. Files
 	 * are read only when there is something to delete. Any thread, in the client that writes the profile.
 	 *
@@ -190,7 +198,7 @@ public final class RollingBackups
 				{
 					good += readable(f) ? 1 : 0;
 				}
-				else if (mayDelete.getAsBoolean())
+				else if (!recentRestore(f, profile.options().now()) && mayDelete.getAsBoolean())
 				{
 					f.deleteIfExists();
 					deleted++;
@@ -198,6 +206,12 @@ public final class RollingBackups
 			}
 		}
 		return deleted;
+	}
+
+	private static boolean recentRestore(Filepath f, long now)
+	{
+		String name = f.getFileName();
+		return name.contains("-" + BEFORE_RESTORE + "-") && now - stamp(name) < KEEP_BEFORE_RESTORE_MS;
 	}
 
 	/** The backups that may be pruned, by {@code <hash>-<reason>}; temporary files a crash left are removed. */

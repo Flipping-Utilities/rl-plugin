@@ -51,7 +51,20 @@ public interface Nav
 		say("Not available");
 	}
 
-	void openAbout();
+	/** The settings: osrs.cloud, backup and data, the in-game options, and help. */
+	void openSettings();
+
+	/** The osrs.cloud sign-in and sync. */
+	default void openCloud()
+	{
+		say("Not available");
+	}
+
+	/** Backup, restore, spreadsheet, delete, the 1.x file. */
+	default void openData()
+	{
+		say("Not available");
+	}
 
 	void back();
 
@@ -64,13 +77,13 @@ public interface Nav
 		say("The full review opens in the migration window");
 	}
 
-	/** About > "Offer setup hotkeys...". */
+	/** Settings > "Offer setup hotkeys...". */
 	default void openOfferSetup()
 	{
 		say("Not available");
 	}
 
-	/** About > "Custom recipes...". */
+	/** Settings > "Custom recipes...". */
 	default void openCustomRecipes()
 	{
 		say("Not available");

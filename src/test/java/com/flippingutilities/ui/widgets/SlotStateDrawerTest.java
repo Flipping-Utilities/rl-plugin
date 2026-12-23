@@ -99,7 +99,6 @@ public class SlotStateDrawerTest {
                 @Override public ClientThread getClientThread() { return thread; }
                 @Override public FlippingConfig getConfig() { return config; }
                 @Override public String getCurrentlyLoggedInAccount() { return "test"; }
-                @Override public boolean shouldEnhanceSlots() { return true; }
             };
             plugin.gson = new Gson();
             GrandExchangeOffer offer = proxy(GrandExchangeOffer.class, (proxy, method, args) -> {
