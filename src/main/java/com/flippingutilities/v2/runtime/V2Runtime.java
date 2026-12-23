@@ -911,22 +911,50 @@ public final class V2Runtime implements AutoCloseable
 	/**
 	 * Writer: offers other clients kept in {@code .pending} for an account nobody plays now (the client exited, or it
 	 * runs a build too old to record the account) are recorded under the player lease for a moment. The owner folding
-	 * them again later records nothing twice (the coalescer's identity rules).
+	 * them again later records nothing twice (the coalescer's identity rules). They can have waited for the other PCs' lines when that
+	 * client closed, and this one may have asked for those long ago: it asks again first, like a login.
 	 */
 	private void foldOthersWaiting()
 	{
-		if (!mayFold(null))
+		if (!mayFold(null) || pullsToFold)
 		{
 			return;
 		}
+		OtherPcs others = otherPcs;
+		if (others == null)
+		{
+			foldOthersNow();
+		}
+		else if (pre.waitingAccounts().stream().anyMatch(this::foldable))
+		{
+			pullsToFold = true;
+			awaitPull(others.pull(), why ->
+			{
+				pullsToFold = false;
+				foldOthersNow();
+			});
+		}
+	}
+
+	private boolean pullsToFold;
+
+	/** Another client left offers of the account here, and nobody plays it. */
+	private boolean foldable(String hash)
+	{
+		AccountRuntime a = accounts.get(hash);
+		return !(a == null || a.player != null || converting.contains(hash) || suspended.containsKey(hash)
+			|| a.store.isReadOnly() || !a.store.holdsLease() || !a.store.playerFree() || !pre.othersWaiting(hash));
+	}
+
+	private void foldOthersNow()
+	{
 		for (String hash : pre.waitingAccounts())
 		{
-			AccountRuntime a = accounts.get(hash);
-			if (a == null || a.player != null || converting.contains(hash) || suspended.containsKey(hash)
-				|| a.store.isReadOnly() || !a.store.holdsLease() || !a.store.playerFree() || !pre.othersWaiting(hash))
+			if (!foldable(hash))
 			{
 				continue;
 			}
+			AccountRuntime a = accounts.get(hash);
 			long now = options.now();
 			a.play(clientId, now).foldOnly = true;
 			tryLeasePlayer(a);

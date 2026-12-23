@@ -117,6 +117,61 @@ public class OtherPcsTest extends RecordingFixture
 		assertEquals(1, trades(c, ITEM).size());
 	}
 
+	/**
+	 * A second client here closes while its login still waits for the other PC. The first client records what it left, and has asked for
+	 * the other PC's lines long ago: it asks again first (seed 3101).
+	 */
+	@Test
+	public void whatAClosedClientLeftWaitsForTheOtherPcToo() throws Exception
+	{
+		start(69);
+		runs(0, 300);
+		Client second = client();
+		sync(second);
+		plugIn(second);
+		login();
+		game.close();
+		close(second);
+		int asked = pulls.size();
+		c.rt.foldOthersNowForTest().join();
+		c.rt.read(() -> null).join();
+		assertUnits("waits", 0, ITEM);
+		assertEquals("asked again", asked + 1, pulls.size());
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		assertUnits("one order", 300, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+		// without an answer they are recorded all the same
+		online = false;
+		runs(1, 20);
+		Client third = client();
+		plugIn(third);
+		third.rt.setOtherPcs(neverAnswers());
+		login();
+		game.close();
+		close(third);
+		c.rt.foldOthersNowForTest().join();
+		rest();
+		assertUnits("both", 320, ITEM);
+	}
+
+	private static V2Runtime.OtherPcs neverAnswers()
+	{
+		return new V2Runtime.OtherPcs()
+		{
+			@Override
+			public CompletableFuture<?> pull()
+			{
+				return new CompletableFuture<>();
+			}
+
+			@Override
+			public void push()
+			{
+			}
+		};
+	}
+
 	/** It was known here already, went on there, and shows more now: its fills are the other PC's to tell. */
 	@Test
 	public void anOrderPlacedHereThatWentOnThereCountsOnce() throws Exception
