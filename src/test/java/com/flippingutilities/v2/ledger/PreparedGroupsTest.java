@@ -350,12 +350,19 @@ public class PreparedGroupsTest
 	/** An engine over its own store. */
 	static final class Engine
 	{
-		final InMemoryLedgerStore store = new InMemoryLedgerStore();
+		final InMemoryLedgerStore store;
 		final AtomicLong clock = new AtomicLong(T0);
-		final LedgerEngine e = EngineKit.engine(store, clock, Ledger.DAY_MS);
+		final LedgerEngine e;
 
 		Engine()
 		{
+			this(new InMemoryLedgerStore());
+		}
+
+		Engine(InMemoryLedgerStore store)
+		{
+			this.store = store;
+			this.e = EngineKit.engine(store, clock, Ledger.DAY_MS);
 			e.open().join();
 		}
 
