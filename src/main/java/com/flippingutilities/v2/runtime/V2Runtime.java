@@ -1595,6 +1595,7 @@ public final class V2Runtime implements AutoCloseable
 			engine.followProfile(groups).join();
 		}
 		Map<String, List<com.flippingutilities.v2.ledger.StoredRecord>> round = new LinkedHashMap<>();
+		AccountRuntime openOrders = null;
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
 			try
@@ -1617,6 +1618,10 @@ public final class V2Runtime implements AutoCloseable
 					}
 					round.put(a.hash, stored);
 					noteBuys(a.hash, stored);
+					if (lines.stream().anyMatch(e -> e.isRemote() && isOfOpenOrder(a, e.getRecord())))
+					{
+						openOrders = a;
+					}
 				}
 			}
 			catch (IOException | RuntimeException e)
@@ -1628,6 +1633,10 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// one engine call: a void and its transaction may be in two accounts' lines
 			engine.followAll(round).join();
+		}
+		if (openOrders != null)
+		{
+			openOrdersChanged(openOrders); // the writer pulled fills of an order that is open here: the next one goes after them
 		}
 	}
 
@@ -3515,6 +3524,13 @@ public final class V2Runtime implements AutoCloseable
 		{
 			waitForOtherPcs(hash, pull);
 		}
+	}
+
+	/** A fill of an order the account's player has open here. Ledger thread. */
+	boolean isOfOpenOrder(AccountRuntime a, LedgerRecord r)
+	{
+		return a.player != null && a.player.leased && r instanceof FillRecord && a.player.coalescer.activeTrades().stream()
+			.anyMatch(t -> t.getId().equals(((FillRecord) r).getTradeId()));
 	}
 
 	/** Lines of orders the account's player has open came from sync, or replaced its own. Ledger thread. */

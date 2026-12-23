@@ -92,6 +92,8 @@ public class SyncV2Engine
 	 * the end of the same round overwrote with the 30 s interval.
 	 */
 	private final AtomicBoolean requested = new AtomicBoolean();
+	/** Somebody asked for the round that runs. */
+	private boolean asked;
 	private int failures;
 	private long backoffUntil;
 	/** Who waits for a pull that starts after they asked ({@link #nextPull}). */
@@ -415,7 +417,7 @@ public class SyncV2Engine
 			return status;
 		}
 		// a request from now on asks for the next round (this one may already have passed the new work)
-		requested.set(false);
+		asked = requested.getAndSet(false) || !answered.isEmpty();
 		Counts counts = new Counts();
 		try
 		{
@@ -825,6 +827,10 @@ public class SyncV2Engine
 			pushPhase(null, counts);
 		}
 		pushPhase(writers, counts);
+		if (!ledger.newFolders(held.keySet()).isEmpty())
+		{
+			requested.set(true); // replaced, or created, during this round
+		}
 		Set<String> repairs = ledger.takeRepairs();
 		if (!repairs.isEmpty())
 		{
@@ -1358,9 +1364,9 @@ public class SyncV2Engine
 		backoffUntil = now + backoff;
 		// a session needs a fresh hello and lease answers after a failure
 		hello = null;
-		if (held != null && !held.isEmpty())
+		if (asked || (held != null && !held.isEmpty()))
 		{
-			requested.set(true); // an account misses lines: once the wait is over, not at the next idle round
+			requested.set(true); // still wanted, or an account misses lines: once the wait is over, not at the next idle round
 		}
 		if (!local && now - lastOkAt >= localAfterMs)
 		{

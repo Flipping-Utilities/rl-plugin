@@ -157,6 +157,8 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> seen = new HashSet<>();
 	/** An account's pull became whole since {@link #pulledAll}. */
 	private boolean becameWhole;
+	/** Accounts that got fills of an order open here: the next one recorded goes after them. */
+	private final Set<String> openOrders = ConcurrentHashMap.newKeySet();
 	/** Accounts with {@link #OVERTAKEN} orders. */
 	private final Set<String> overtaken = ConcurrentHashMap.newKeySet();
 	private volatile long adopted;
@@ -1261,6 +1263,10 @@ public final class LedgerSync implements SyncLedger
 					if (!known(a, known, s, r.getRecord(), dead, gone))
 					{
 						lines.add(stored(r));
+						if (runtime.isOfOpenOrder(a, r.getRecord()))
+						{
+							openOrders.add(e.getKey());
+						}
 					}
 				}
 				out.put(e.getKey(), lines);
@@ -1475,7 +1481,7 @@ public final class LedgerSync implements SyncLedger
 			// after the lines: a stop in between finds nothing more to add
 			section.remove(OVERTAKEN);
 			mergeCount(a, "overtaken", 1);
-			runtime.openOrdersChanged(a);
+			openOrders.add(hash);
 			return !lines.isEmpty();
 		}).join();
 		if (any)
@@ -1594,6 +1600,19 @@ public final class LedgerSync implements SyncLedger
 			settleOvertaken(hash);
 			any = true;
 		}
+		runtime.read(() ->
+		{
+			for (String hash : openOrders)
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a != null)
+				{
+					runtime.openOrdersChanged(a);
+				}
+			}
+			openOrders.clear();
+			return null;
+		}).join();
 		for (String hash : new ArrayList<>(unreconciled))
 		{
 			any |= reconcile(hash);

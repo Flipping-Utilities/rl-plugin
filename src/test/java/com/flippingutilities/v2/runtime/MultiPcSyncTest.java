@@ -578,6 +578,77 @@ public class MultiPcSyncTest
 		check("the new PC has the history");
 	}
 
+	/** A large account restored, then deleted and opened again: each pulls the whole history once. Time, requests and memory. */
+	@Test
+	public void aLargeHistoryIsPulledAgain() throws Exception
+	{
+		String name = System.getenv("SYNC_V2_PULL_CORPUS") != null ? System.getenv("SYNC_V2_PULL_CORPUS") : "TakinaInoue";
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve(name + ".json")));
+		Pc a = pc("A");
+		a.waitsForOthers = true;
+		a.copyCorpus(name, String.format("%08x", random.nextInt()));
+		a.start();
+		a.awaitWaiting(name);
+		a.login(h("6201"), name);
+		a.awaitUpgraded(name);
+		settle();
+		Filepath file = Filepath.Unchecked.getRooted(a.root).joinSegment("mine.jsonl");
+		a.rt.backupTo(h("6201"), file).join();
+		a.flip(h("6201"), 12934, 100, 140, 150);
+		settle();
+		check("uploaded");
+		int pages = (int) (siteLines(a) / 5000) + 1;
+		for (String what : new String[]{"restored", "deleted, opened again"})
+		{
+			System.gc();
+			long base = heapUsed();
+			resetPeaks();
+			long[] before = a.engine.counters();
+			HoldProbe hold = new HoldProbe(a);
+			long t0 = System.nanoTime();
+			if (what.equals("restored"))
+			{
+				a.rt.restoreFrom(h("6201"), file).join();
+			}
+			else
+			{
+				a.logout(h("6201"));
+				a.rt.deleteAccount(h("6201"), true).join();
+				a.login(h("6201"), name);
+			}
+			long folder = (System.nanoTime() - t0) / 1_000_000;
+			t0 = System.nanoTime();
+			a.tick();
+			long round = (System.nanoTime() - t0) / 1_000_000;
+			settle();
+			long all = (System.nanoTime() - t0) / 1_000_000;
+			hold.close();
+			long[] after = a.engine.counters();
+			System.out.printf("[e2e %s] %s %s: folder %d ms, first round %d ms, in step after %d ms; %d requests, %d records, %d pushed,"
+					+ " heap peak %d MB over the baseline; a trade waits: %s%n", kind, name, what, folder, round, all, after[0] - before[0],
+				after[2] - before[2], after[1] - before[1], (heapPeak() - base) >> 20, hold);
+			check(what);
+			assertTrue("once: " + (after[2] - before[2]) + " records", after[2] - before[2] < siteLines(a) + 1000);
+			assertTrue("requests " + (after[0] - before[0]), after[0] - before[0] < pages + 40);
+		}
+	}
+
+	/** Lines the site has of the user's. */
+	private long siteLines(Pc a) throws Exception
+	{
+		long n = 0;
+		for (long at = 0; ; )
+		{
+			SyncWire.PullPage p = a.net.inner.pull("osrs", at, 5000);
+			n += p.getRecords().size();
+			at = p.getCursor();
+			if (!p.isHasMore())
+			{
+				return n;
+			}
+		}
+	}
+
 	/**
 	 * First upload from a 1.x user who kept 1.x's numbers (hybrid upgrade: results before the cutover are frozen v1
 	 * results), then another PC whose 1.x file is empty, and a brand-new one: all show the same numbers.
@@ -1643,6 +1714,38 @@ public class MultiPcSyncTest
 		assertEquals(Long.valueOf(1000), unitsOf(one, id));
 		one.login(h(NEW_FOLDER), player);
 		stays("an open offer over a restore");
+	}
+
+	/** The pull takes longer than the wait: what was recorded meanwhile is put right with the site's lines. */
+	@Test
+	public void restoredAndTheWaitRanOut() throws Exception
+	{
+		onePlaysTwoHaveIt(70);
+		String id = UUID.randomUUID().toString();
+		shows(one, h(NEW_FOLDER), id, 100, false);
+		one.logout(h(NEW_FOLDER));
+		one.login(h(NEW_FOLDER), player);
+		settle();
+		Filepath file = backup(one);
+		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		shows(one, h(NEW_FOLDER), id, 400, false);
+		one.logout(h(NEW_FOLDER));
+		one.login(h(NEW_FOLDER), player);
+		settle();
+		one.rt.otherPcsMs = 1;
+		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
+		awaitTrue("the wait is over", () -> !one.rt.holdsOffers(h(NEW_FOLDER)));
+		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		shows(one, h(NEW_FOLDER), id, 700, false);
+		one.rt.tickNow().join();
+		assertTrue("no result before the pull: " + one.ledger.isWriter(h(NEW_FOLDER)), !one.rt.engine().writes(h(NEW_FOLDER)));
+		settle();
+		check("pulled");
+		shows(one, h(NEW_FOLDER), id, 1000, false);
+		settle();
+		assertEquals(Long.valueOf(1000), siteState().fills.get(id));
+		assertEquals(0, holds(one, 12934));
+		stays("the wait ran out");
 	}
 
 	/** The site can't be reached: the restored account records at once, and what it recorded is put right after the pull. */
