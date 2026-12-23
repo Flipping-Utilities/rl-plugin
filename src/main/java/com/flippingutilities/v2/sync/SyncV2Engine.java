@@ -101,7 +101,7 @@ public class SyncV2Engine
 	private long pulledAllAt;
 	/** The last round stopped before the site's latest rev ({@link #MAX_PAGES_PER_TICK}). */
 	private boolean morePages;
-	/** No round runs before this (backoff, the first sync's spread), as of the last tick. */
+	/** No round runs before this (backoff), as of the last tick. */
 	private volatile long noRoundBefore;
 	/** Offline this long: local mode. The site's lease TTL once a hello said. */
 	private volatile long localAfterMs = LOCAL_AFTER_MS;
@@ -179,7 +179,9 @@ public class SyncV2Engine
 	/**
 	 * Asks for a round at the next tick. Completes when that one has pulled everything the site has, or ended without (a
 	 * failure isn't worth waiting for: the next try is seconds or minutes away). Null when no round will run now: sync is
-	 * off, another client syncs, the site can't be reached or isn't asked yet. Takes no lock and never waits.
+	 * off, another client syncs, or the last round failed a moment ago. While an install's first sync is spread
+	 * ({@link #spreadFirstSync}) the site is only asked whether it has anything ({@link #siteHasRecords}). Takes no lock and
+	 * never waits.
 	 */
 	public CompletableFuture<Void> nextPull()
 	{
@@ -191,6 +193,11 @@ public class SyncV2Engine
 		pullWaiters.add(f);
 		requested.set(true);
 		return f;
+	}
+
+	void unrequestForTest()
+	{
+		requested.set(false);
 	}
 
 	/** When the last round that pulled everything began, 0 if none did in this session. */
@@ -300,11 +307,28 @@ public class SyncV2Engine
 		}
 		finally
 		{
-			noRoundBefore = Math.max(backoffUntil, skipSpread ? 0 : firstSyncAt);
+			noRoundBefore = backoffUntil;
 			if (!morePages)
 			{
 				answerPullWaiters(); // else the next tick goes on pulling
 			}
+		}
+	}
+
+	/**
+	 * One small request (its hello): the user has records on the site, so another PC synced before. At a release nearly every
+	 * login of a new install asks this once, and nearly every answer is no.
+	 */
+	private boolean siteHasRecords()
+	{
+		try
+		{
+			return transport.hello(null).getCursor() > 0;
+		}
+		catch (IOException | SyncException | RuntimeException e)
+		{
+			log.debug("sync v2: couldn't ask the site before the first sync", e);
+			return false;
 		}
 	}
 
@@ -355,6 +379,12 @@ public class SyncV2Engine
 					(firstSyncAt - now) / 1000);
 			}
 		}
+		if (now < firstSyncAt && !skipSpread && !answered.isEmpty() && siteHasRecords())
+		{
+			// an account logged in here, and another PC of this user synced before: the login waits for its lines
+			log.info("sync v2: the site has records of another PC, the first sync of this install starts now");
+			skipSpread = true;
+		}
 		if (now < firstSyncAt && !skipSpread)
 		{
 			goLocal(true);
@@ -372,7 +402,8 @@ public class SyncV2Engine
 			followLocalPlayers();
 			return status;
 		}
-		if (now < nextSyncAt && !requested.get() && !leaseDue(now) && !accountsChanged())
+		// (who waits for a pull asks for one, also when this tick came between its question and its request)
+		if (now < nextSyncAt && answered.isEmpty() && !requested.get() && !leaseDue(now) && !accountsChanged())
 		{
 			return status;
 		}

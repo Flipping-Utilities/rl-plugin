@@ -244,6 +244,10 @@ public final class GeHistoryImporter implements GeImportSource
 		{
 			return "This account isn't recorded by 2.0 yet";
 		}
+		if (r.holdsOffers(hash))
+		{
+			return V2Runtime.STILL_SYNCING;
+		}
 		return null;
 	}
 

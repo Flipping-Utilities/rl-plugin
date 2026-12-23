@@ -65,6 +65,12 @@ public class OsrsCloudSessionTest
 		assertTrue(cloud.isLoggedIn());
 		assertEquals("Tester", cloud.userName());
 		assertTrue("listeners hear the sign-in", changes.get() > 0);
+		// asked for by the sign-in itself, on its thread: get() above can be a moment ahead of it
+		long end = System.currentTimeMillis() + 10_000;
+		while (sync.syncNow.get() == 0 && System.currentTimeMillis() < end)
+		{
+			Thread.sleep(5);
+		}
 		assertEquals("a sign-in syncs at once", 1, sync.syncNow.get());
 		assertTrue(Files.exists(dir.resolve(SessionFile.NAME)));
 		// the next start reads it

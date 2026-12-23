@@ -27,6 +27,7 @@ public class PulledFileTest
 	private PulledFile other;
 	/** The look the other client repeats: run by hand. */
 	private Runnable look;
+	private Runnable first;
 
 	@Before
 	public void setUp() throws IOException
@@ -44,17 +45,28 @@ public class PulledFileTest
 
 	private ScheduledFuture<?> repeat(Runnable r, long everyMs)
 	{
-		look = r;
+		if (everyMs == 0)
+		{
+			first = r;
+		}
+		else
+		{
+			look = r;
+		}
 		return timer.schedule(() -> { }, 1, TimeUnit.HOURS);
 	}
 
 	@Test
 	public void waitsForAPullThatBeganAfterTheLogin() throws Exception
 	{
-		assertNull("nobody ever synced here", other.next(this::repeat));
+		CompletableFuture<Void> never = other.next(this::repeat);
+		assertFalse("the caller's thread reads no file", never.isDone());
+		first.run();
+		assertTrue("nobody ever synced here", never.isDone());
 		syncs.write(clock.get());
 		clock.addAndGet(20_000);
 		CompletableFuture<Void> pull = other.next(this::repeat);
+		first.run();
 		look.run();
 		assertFalse("the last round began before", pull.isDone());
 		clock.addAndGet(3_000);
@@ -68,7 +80,10 @@ public class PulledFileTest
 	{
 		syncs.write(clock.get());
 		clock.addAndGet(PulledFile.RECENTLY_MS + 1);
-		assertNull(other.next(this::repeat));
+		CompletableFuture<Void> stopped = other.next(this::repeat);
+		first.run();
+		assertTrue(stopped.isDone());
+		assertNull("the thread is gone: nothing to wait for", other.next((r, ms) -> null));
 		syncs.write(clock.get());
 		CompletableFuture<Void> pull = other.next(this::repeat);
 		clock.addAndGet(PulledFile.RECENTLY_MS + 1);
