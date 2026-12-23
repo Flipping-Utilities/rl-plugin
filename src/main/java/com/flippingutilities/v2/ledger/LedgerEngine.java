@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -657,6 +658,47 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<Preview> previewAll(String account, List<? extends LedgerRecord> choices, int... items)
 	{
 		return run(() -> commands.doBatch(account, choices, state.now(), false, items));
+	}
+
+	/**
+	 * {@link #previewAll} for a caller that can wait: the journal is read a month per step of the ledger thread, and the
+	 * recalculation, seconds for an item with a very long history, runs on the caller's thread. So live trades go first. When
+	 * one changes the same items meanwhile it starts over, and after three times it is done in one step.
+	 * Blocking: call it from a worker thread, not the ledger thread, the client thread or Swing's.
+	 */
+	public Preview previewInSteps(String account, List<? extends LedgerRecord> choices, int... items)
+	{
+		for (int round = 0; round < 3; round++)
+		{
+			Group g = new Group(account, choices, items);
+			List<PreparedGroups.ReadStep> steps = run(() -> {
+				settler.settled(account);
+				return prepared.readSteps(g);
+			}).join();
+			if (steps == null)
+			{
+				break; // on no item: every component of the account
+			}
+			List<ComponentBuilder.JournalLine> lines = new ArrayList<>();
+			boolean same = true;
+			for (int i = 0; same && i < steps.size(); i++)
+			{
+				PreparedGroups.ReadStep s = steps.get(i);
+				same = run(() -> prepared.read(g, s, lines)).join();
+			}
+			ComponentBuilder.Gathered all = same ? run(() -> prepared.gathered(g, lines)).join() : null;
+			if (all == null)
+			{
+				continue;
+			}
+			prepared.prepareOne(g, all, false);
+			if (g.error != null)
+			{
+				throw new CompletionException(g.error);
+			}
+			return g.preview;
+		}
+		return previewAll(account, choices, items).join();
 	}
 
 	/**

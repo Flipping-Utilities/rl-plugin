@@ -42,8 +42,8 @@ import static com.flippingutilities.v2.unresolved.ScanCoordinator.signature;
  * Threads: {@link #verify} and the background checker ({@link #checkChunk}) run on the {@code flipping-unresolved}
  * detector thread; {@link #checked} on the caller's (the sidebar worker); {@link #check} also on the bulk and check
  * threads (batch checks). Shared state is concurrent ({@link #checks}, {@link #removalCache}, {@link #tried}), volatile
- * (the watch window) or atomic (the counters). Each check is its own engine preview, so none holds the ledger thread
- * for long.
+ * (the watch window) or atomic (the counters). A check reads and recalculates in steps ({@link LedgerEngine#previewInSteps}),
+ * so none holds the ledger thread for long.
  */
 @Slf4j
 final class GuessVerifier
@@ -373,7 +373,7 @@ final class GuessVerifier
 			Preview pv;
 			try
 			{
-				pv = engine.previewAll(p.getAccount(), p.getRecords(), p.getItems()).join();
+				pv = engine.previewInSteps(p.getAccount(), p.getRecords(), p.getItems());
 			}
 			catch (CompletionException | IllegalStateException e)
 			{
@@ -439,7 +439,7 @@ final class GuessVerifier
 		Preview pv;
 		try
 		{
-			pv = engine.previewAll(p.getAccount(), p.getRecords(), p.getItems()).join();
+			pv = engine.previewInSteps(p.getAccount(), p.getRecords(), p.getItems());
 		}
 		catch (CompletionException | IllegalStateException e)
 		{
