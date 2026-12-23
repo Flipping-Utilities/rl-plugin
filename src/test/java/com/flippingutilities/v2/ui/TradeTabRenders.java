@@ -129,7 +129,8 @@ public final class TradeTabRenders
 		m.put("06-logged-out", out);
 		m.put("07-all-accounts", Shot.of(TradeScenes::working).sizes(full).before(f -> f.state.setAllAccounts(true)));
 		Shot whatsNew = Shot.of(TradeScenes::working).sizes(full, fixed);
-		whatsNew.firstRun = new FirstRunState(true, new FirstRunState.Banner(20_500_000_000L, 24_300_000_000L, false));
+		whatsNew.firstRun = new FirstRunState(true, true, Collections.singletonList(SampleSidebarData.upgraded(false)), Collections.emptyList(), null,
+			Collections.emptyList());
 		m.put("08-whats-new", whatsNew);
 		Shot notice = Shot.of(TradeScenes::working).sizes(full);
 		notice.firstRun = FirstRunState.NONE.withNotices(Collections.singletonList(new FirstRunState.Notice(

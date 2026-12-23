@@ -329,7 +329,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 			account.clearOptions();
 			for (AccountRef a : accounts)
 			{
-				account.option(a.getDisplayName() + (a.isLoggedIn() ? "  (logged in)" : ""), () -> selectAccount(a.getId(), false));
+				account.option(a.getDisplayName() + (a.isLoggedIn() ? "  (logged in)" : a.getNote() != null ? "  (loads at login)" : ""), () -> selectAccount(a.getId(), false));
 			}
 			if (accounts.size() > 1)
 			{

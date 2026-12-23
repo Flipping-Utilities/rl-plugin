@@ -72,6 +72,7 @@ Use JDK 11 (`JAVA_HOME` or a local, ignored `gradle.properties` with `org.gradle
 | `./gradlew renderUnresolved -Pout=<dir> [-Ponly=01-list]` | "To review" in every state, over a real ledger with the real detectors (`UnresolvedDemo`), 2x |
 | `./gradlew renderInGame -Pout=<dir> [-Ponly=01-slots] [-Part=<sprites>]` | What the plugin draws in the game, over a rebuilt screen, 2x; `-Pbench` prints time and bytes per frame. Never commit game art |
 | `./gradlew renderSettings -Pout=<dir> [-Ponly=01-settings]` | Settings, osrs.cloud and Backup and data in every state, at real heights, 2x |
+| `./gradlew renderUpgrade -Pout=<dir> [-Ponly=01,04]` | The first start after 1.x (and for somebody new) in every state, over real upgrades of made-up 1.x files (`UpgradeScenes`), 2x |
 | `./gradlew renderSidebar` / `renderItemView` / `renderMigration` | Render UI screens to PNG for review |
 | `./gradlew refreshRecipeCatalog` | Release step only: update the compiled-in recipe catalog |
 

@@ -29,6 +29,7 @@ import com.flippingutilities.v2.settings.BuildInfo;
 import com.flippingutilities.v2.settings.ProfileOfferSetup;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.ui.MigrationWizard;
+import com.flippingutilities.v2.ui.model.FirstRunState;
 import java.awt.Dimension;
 import java.time.Clock;
 import java.time.ZoneId;
@@ -278,6 +279,15 @@ final class SidebarV2
 		}
 
 		@Override
+		public FirstRunState.Sends sends()
+		{
+			boolean in = plugin.getOsrsCloud() != null && plugin.getOsrsCloud().isLoggedIn();
+			boolean trades = in && plugin.getConfig().syncTrades();
+			boolean offers = in && plugin.getConfig().shareLiveSlots();
+			return trades || offers ? new FirstRunState.Sends(trades, offers) : null;
+		}
+
+		@Override
 		public long idleMs()
 		{
 			return plugin.getLiveLoop().idleMs();
@@ -467,6 +477,28 @@ final class SidebarV2
 		}
 
 		@Override
+		public void keep(String file)
+		{
+			V2Runtime r = runtime();
+			MigrationStatus s = r == null ? null : r.statuses().get(file);
+			if (s != null && s.getAccountHash() != null)
+			{
+				r.confirm(s.getAccountHash());
+			}
+		}
+
+		@Override
+		public void closed(String file)
+		{
+			V2Runtime r = runtime();
+			MigrationStatus s = r == null ? null : r.statuses().get(file);
+			if (s != null && s.isOpen() && (s.getState() == MigrationStatus.State.REVIEW || s.getState() == MigrationStatus.State.RUNNING))
+			{
+				r.cancelReview(s.getAccountHash());
+			}
+		}
+
+		@Override
 		public long version()
 		{
 			V2Runtime r = runtime();
@@ -509,7 +541,7 @@ final class SidebarV2
 				wizard = new MigrationWizard(new WizardModel(), SidebarV2.this::itemName);
 				wizard.setPreferredSize(new Dimension(420, 640));
 				migrationModal = UIUtilities.createModalFromPanel(panel, wizard);
-				migrationModal.setTitle("Flipping Utilities: set up 2.0");
+				migrationModal.setTitle("Flipping Utilities: 1.x and 2.0");
 			}
 			wizard.open(s == null ? null : s.getV1File());
 			migrationModal.pack();

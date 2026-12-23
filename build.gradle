@@ -190,7 +190,7 @@ tasks.register('renderHoldings', JavaExec) {
 tasks.register('renderMigration', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.MigrationWizardRenders'
-    args project.findProperty('out') ?: "docs/v2/renders/w4"
+    args project.findProperty('out') ?: "build/renders/migration"
 }
 
 // Sales to review in every state, at 2x, over a real ledger and the real detectors: ./gradlew renderUnresolved [-Pout=dir] [-Ponly=01-list]
@@ -205,6 +205,13 @@ tasks.register('renderSettings', JavaExec) {
     mainClass = 'com.flippingutilities.v2.ui.SettingsRenders'
     args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
+// The first start of 2.0 in every state, at 2x, over the real upgrade of 1.x files made for it: ./gradlew renderUpgrade [-Pout=dir] [-Ponly=01-found]
+tasks.register('renderUpgrade', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.UpgradeRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
+
 // Tests split in two (see AGENTS.md):
 //   ./gradlew test       fast tests, a few minutes, parallel forks. Skips @Category(SlowTests.class) and the opt-in tools.
 //   ./gradlew slowTest   corpus replays, multi-client runs, wall-clock and heap budgets (serial, one fork).

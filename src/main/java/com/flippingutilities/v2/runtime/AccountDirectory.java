@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,7 +29,12 @@ import java.util.stream.Stream;
 public final class AccountDirectory
 {
 	/** Note of an account whose 1.x file waits for its login to be upgraded. */
-	public static final String WAITS_FOR_LOGIN = "Sets up at its next login";
+	static String waits(MigrationStatus s)
+	{
+		MigrationStatus.Found f = s.getFound();
+		return "Its 1.x history is safe" + (f == null || f.getOffers() == 0 ? "" : " (" + UiFormat.plural(f.getOffers(), "offer", "offers") + ")")
+			+ ". Log in to load it";
+	}
 
 	private final Supplier<V2Runtime> runtimes;
 	private volatile Map<String, List<String>> history = Collections.emptyMap();
@@ -63,8 +69,8 @@ public final class AccountDirectory
 			List<String> all = hash == null ? null : names.get(hash);
 			String name = s.getDisplayName() != null ? s.getDisplayName()
 				: all != null && !all.isEmpty() ? all.get(all.size() - 1) : id;
-			byId.put(id, new AccountRef(id, name, former(all, name), hash != null && hash.equals(loggedIn),
-				hash == null ? WAITS_FOR_LOGIN : null));
+			byId.put(id, new AccountRef(id, name, former(all, name), hash != null ? hash.equals(loggedIn) : name.equalsIgnoreCase(r.loggedInName()),
+				hash == null ? waits(s) : null));
 		}
 		for (Map.Entry<String, List<String>> e : names.entrySet())
 		{

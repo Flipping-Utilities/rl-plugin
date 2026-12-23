@@ -413,6 +413,11 @@ public class SidebarPanelTest
 			panel.openSettings();
 			settings = panel.screen(SidebarPanel.SETTINGS);
 			assertTrue(row(settings, "Offer hotkeys").isVisible());
+			WhereGuide guide = (WhereGuide) java.util.Arrays.stream(row(settings, "Coming from 1.x").getParent().getComponents())
+				.filter(WhereGuide.class::isInstance).findFirst().get();
+			assertFalse(guide.isVisible());
+			row(settings, "Coming from 1.x").press();
+			assertTrue(guide.isVisible());
 			row(settings, "osrs.cloud").press();
 			assertEquals(SidebarPanel.CLOUD, panel.currentCard());
 			panel.back();

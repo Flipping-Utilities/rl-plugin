@@ -186,7 +186,7 @@ public class SurfacesRuntimeTest extends MultiClientFixture
 		assertEquals(recorded, rec.getDisplayName());
 		assertNull(rec.getNote());
 		AccountRef wait = all.stream().filter(x -> x.getId().equals(r.accountName)).findFirst().orElseThrow(AssertionError::new);
-		assertEquals(AccountDirectory.WAITS_FOR_LOGIN, wait.getNote());
+		assertTrue(wait.getNote(), wait.getNote().startsWith("Its 1.x history is safe") && wait.getNote().endsWith("Log in to load it"));
 
 		assertEquals("9321", dir.hashOf(recorded.toUpperCase()));
 		assertNull("no hash before its login", dir.hashOf(r.accountName));

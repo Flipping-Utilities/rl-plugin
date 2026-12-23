@@ -12,7 +12,8 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 |---|---|---|
 | Shell: account row with the osrs.cloud sign-in, tabs and search in one line (or the GE chip), toast | `SidebarPanel` | 07 |
 | Trade tab: offers by what they need, watchlist table, session bar at the bottom | `TradeTab`, `OfferList`, `WatchTable` | 07-A |
-| What's new card and migration banner | `FirstRunCards` | 07-D |
+| First start: 1.x history found, loading, loaded or not readable, where everything went, what's new, a new user's steps | `FirstRunCards` with `WhereGuide` | 07-D |
+| 1.x next to 2.0: how the past counts (a window) | `MigrationWizard` | |
 | Profit tab: period, answer (profit, small print, chart), items and recipes, what is still out | `ProfitTab`, `ProfitText` (its words), `PeriodMenu` | 07-B, 09-A |
 | Holdings | `HoldingsScreen` with `HoldingText` (its words and figures), `HoldingDetail` (an opened row) | 09-B/C |
 | To review: list, one question, one kind together, from before 2.0, your answers | `UnresolvedScreen`, `UnresolvedDetailScreen`, `UnresolvedGroupScreen`, `UnresolvedOlderScreen`, `UnresolvedResolvedScreen` (words: `UnresolvedWords`) | 09-D/E/F |
@@ -44,7 +45,7 @@ Two implementations exist:
 | `LiveSource.trade` | Session strip, slots, watchlist | `LedgerSidebarSource`: slots and session from the injected `LiveSnapshotProvider` (WP2's `LedgerLiveProvider`, keyed by account hash, through `LiveLoop.snapshots()` so a game switch's new provider is followed), today's profit from the ledger totals, watchlist = the 8 most recently traded items + stars |
 | `LedgerSource` | Accounts, period profit, holdings, item History, search | `LedgerSidebarSource` over the ledger snapshot and `AccountStore` scans |
 | `UnresolvedSource` | Unresolved groups, detail, preview | `UnresolvedWiring` (W4) |
-| `MigrationSource` | What's new, migration banner, confirm | `LedgerSidebarSource` (runtime statuses) |
+| `MigrationSource` | First start (`FirstRunState`), "Got it", try a failed upgrade again | `LedgerSidebarSource` (runtime statuses) |
 | `SidebarActions` | Edits: each returns a toast and an undo | `LedgerSidebarSource` (+ W4's resolve actions): hide history before…, star, reset session (the logged-in account's GE tracker, `V2Integration.resetSession`; undo restores the previous start and counted time while it is still logged in) |
 | `OfferSetupSource` | Offer setup hotkeys | `v2.settings.ProfileOfferSetup` over `ProfileOptions.options` (accountwide.json); undo restores the previous list |
 | `RecipeEditorSource` | Custom recipes | `v2.recipes.RecipeEditor` over `RecipeService` |
@@ -68,7 +69,7 @@ of sales; what the session sold before them is read once (`LedgerEngine.oldSales
 ### Data the sources share (WP3)
 
 - **`AccountDirectory`** (`v2.runtime`): the accounts 2.0 knows, from the runtime statuses (upgraded, converting,
-  waiting for their login with the note "Sets up at its next login"), the logged-in one first. It replaces the 1.x
+  waiting for their login with the note "Its 1.x history is safe (N offers). Log in to load it"), the logged-in one first. It replaces the 1.x
   `AccountData` lookups: account names in the sidebar, Unresolved and the Data screen (`LedgerDataSource`). Look accounts up by
   hash: a name can have belonged to another account. `hashOf(name)` answers with the account that has the name now.
 - **`ItemNames`** (`v2.runtime`): item names from RuneLite's tradeable item list, then the client thread for the rest,
@@ -118,9 +119,20 @@ Implement `LedgerSource` and `SidebarActions` over the journals:
 
 ### For W3 (migration)
 
-Implement `MigrationSource`. `firstRun` returns the What's new flag and the banner (`v1AllTime` and `v2AllTime`, and
-`large` when "Review…" should open the wizard instead of the item list). `confirm` ends dual-write for the scoped
-accounts. Until it's confirmed, the banner note says the old file keeps being updated.
+`MigrationSource.firstRun` says where every 1.x history in view is (`FirstRunState`: `mine`, `waiting`, `notices`, whether
+2.0's guide was seen, and what osrs.cloud gets when it is on). `confirm` is "Got it": it hides the card, nothing on disk
+changes. `retry` tries a failed upgrade again. The card (`FirstRunCards`):
+
+- **No released 1.x wrote the account id into its file**, so every upgrade starts with a file that waits for its account's
+  login. The card says so before anybody has logged in: what was found (offers, since when, the total 1.x showed) and
+  that logging in loads it. Until then no page may look like a new user's: Profit and Holdings say "X isn't loaded yet".
+- **Loading** shows the offers converted of all of them and only moves forward. **Loaded** shows 1.x's total next to
+  2.0's when they differ, and by how much; "Compare with 1.x" opens the window.
+- **A file that doesn't load** is named, with "Try again" and "Get help" (copies the details). New trades count meanwhile.
+- **Somebody new** (`FirstRunState.isNewUser`: no 1.x file at all) gets the first steps instead.
+
+`./gradlew renderUpgrade` renders every state over real upgrades (`UpgradeScenes`: made-up 1.x files in a temporary
+folder); `FirstStartTest` checks what they say.
 
 ### For W4 (Unresolved)
 
@@ -346,8 +358,9 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   the small font; metadata lines hold at most three items, the rest goes to the tooltip.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
-- **First launch.** What's new is folded to its title, one line and two buttons; "Show me" opens it. One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
-  inside it) replaces it once dismissed, so the slots stay near the top.
+- **First launch.** One card on top of the Trade tab, with one title that answers "is my history here?". The guide (where is it
+  now, new in 2.0) is open while there is nothing else to look at and folded above somebody's offers, so the slots stay near
+  the top. "Got it" ends it.
 - **Tabs on drill-ins.** The tabs stay on drill-in pages, and beside a search, without the underline: a
   press goes back to that tab. The GE chip takes the search's place beside them.
 - **In-game options.** Settings opens RuneLite's own page of the plugin (`FlippingPlugin.openPluginSettings`); what it holds isn't

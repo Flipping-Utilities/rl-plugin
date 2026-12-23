@@ -32,6 +32,8 @@ public class SettingsScreen extends Screen
 	private final SettingRow cloud;
 	private final SettingRow hotkeys;
 	private final SettingRow recipes;
+	private final SettingRow where;
+	private final WhereGuide guide;
 
 	public SettingsScreen(SidebarController ctl, Nav nav, SidebarHost host)
 	{
@@ -41,6 +43,9 @@ public class SettingsScreen extends Screen
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD + 2));
 		add(header, BorderLayout.NORTH);
 
+		guide = new WhereGuide(ctl, nav);
+		guide.setVisible(false);
+		where = new SettingRow("Coming from 1.x", "Where everything is now", this::unfold).open(false);
 		cloud = new SettingRow("osrs.cloud", "", nav::openCloud);
 		hotkeys = new SettingRow("Offer hotkeys", "Keys for prices and quantities", nav::openOfferSetup);
 		recipes = new SettingRow("Custom recipes", "Items you make that we don't know", nav::openCustomRecipes);
@@ -49,7 +54,7 @@ public class SettingsScreen extends Screen
 		body.add(Ui.spacer(2));
 		body.add(new Stack(2).with(cloud, new SettingRow("Backup and data", "Restore, spreadsheet, delete", nav::openData)));
 		body.add(Ui.spacer(2));
-		body.add(new SettingRow("Help, bugs and ideas", "On our Discord", () -> LinkBrowser.browse(DISCORD)).leaves());
+		body.add(new Stack(2).with(where, guide, new SettingRow("Help, bugs and ideas", "On our Discord", () -> LinkBrowser.browse(DISCORD)).leaves()));
 		JPanel links = Ui.row(link("prices.osrs.cloud", WEBSITE), link("GitHub", GITHUB), link("Twitter", TWITTER), 0);
 		links.setBorder(new EmptyBorder(4, 6, 4, 6));
 		body.add(links);
@@ -63,6 +68,13 @@ public class SettingsScreen extends Screen
 		colours.add(swatch(24, Theme.SELECT, null, "Selected"));
 		colours.add(swatch(14, Theme.INFO, null, "Link"));
 		body.add(colours);
+	}
+
+	private void unfold()
+	{
+		guide.setVisible(!guide.isVisible());
+		where.open(guide.isVisible());
+		body.revalidate();
 	}
 
 	private static JComponent link(String text, String url)

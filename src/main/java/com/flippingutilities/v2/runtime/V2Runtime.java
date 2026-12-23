@@ -204,6 +204,14 @@ public final class V2Runtime implements AutoCloseable
 	private final Map<String, AccountRuntime> accounts = new LinkedHashMap<>();
 	/** Upgrade state per v1 file name (read by the UI from any thread). */
 	private final Map<String, MigrationStatus> statuses = new ConcurrentHashMap<>();
+	/** How often a client that doesn't write looks which 1.x files its writer hasn't upgraded yet. */
+	private static final long FOLLOW_FILES_MS = 60_000;
+	/**
+	 * The 1.x files no account has yet, as a client that doesn't write sees them (the writer upgrades them): only shown. Kept
+	 * apart from {@link #statuses}, which would make this client skip them once it writes.
+	 */
+	private volatile Map<String, MigrationStatus> unclaimed = Collections.emptyMap();
+	private long lastUnclaimed;
 	/**
 	 * The live tracker's state of accounts not open here yet (their upgrade runs) or whose player had no lease when it
 	 * stopped: given to the account's player when it starts ({@link #saveSession}). Ledger thread.
@@ -435,6 +443,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				seenSeq = readSeq();
 				lastFullFollow = lastJournalFollow = System.currentTimeMillis();
+				listUnclaimed();
 			}
 			return null;
 		}).whenComplete((v, e) ->
@@ -1285,6 +1294,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		clearOwnPrimaryRequest();
 		promotions.incrementAndGet();
+		unclaimed = Collections.emptyMap();
 		recordHeld();
 		log.info("this client writes the profile's history now ({} ms)", (System.nanoTime() - t0) / 1_000_000);
 		consumeInboxes();
@@ -1588,12 +1598,17 @@ public final class V2Runtime implements AutoCloseable
 		{
 			engine.open().join();
 		}
+		int known = accounts.size();
 		for (String hash : onDisk)
 		{
 			if (!accounts.containsKey(hash) && !Migrator.unfinished(profile, hash))
 			{
 				openFollowed(hash);
 			}
+		}
+		if (vanished || accounts.size() != known || wall - lastUnclaimed >= FOLLOW_FILES_MS)
+		{
+			listUnclaimed();
 		}
 		// groups first: an account line journaled after a group change must be matched within the group
 		long size = profileJournalSize();
@@ -2650,6 +2665,36 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (any)
 		{
+			changed();
+		}
+	}
+
+	/** The 1.x files the writer hasn't upgraded, for {@link #statuses()} of a client that doesn't write. Ledger thread. */
+	private void listUnclaimed()
+	{
+		lastUnclaimed = System.currentTimeMillis();
+		Map<String, MigrationStatus> found = new LinkedHashMap<>();
+		try
+		{
+			for (V1Files.Candidate c : V1Files.scan(profile))
+			{
+				String name = c.getDisplayName();
+				// one whose account is here already is that account's, saved under another name
+				if (!c.isClaimed() && !deletedV1(c.getFile()) && name.equals(V1Files.withoutEarlier(name))
+					&& (c.getAccountId() == null || !accounts.containsKey(c.getAccountId())))
+				{
+					found.put(c.getFile(), MigrationStatus.queued(c.getAccountId(), name, c.getFile()).waiting().withElsewhere(true));
+				}
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("couldn't list the 1.x files", e);
+			return;
+		}
+		if (!found.equals(unclaimed))
+		{
+			unclaimed = found;
 			changed();
 		}
 	}
@@ -3815,7 +3860,8 @@ public final class V2Runtime implements AutoCloseable
 			publish(file, s.withIds(hash, name).running(0, 0, 0));
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
 			int orders = base.getResult().getOrders();
-			publish(file, statuses.get(file).running(0, 0, orders));
+			publish(file, statuses.get(file).running(0, 0, orders)
+				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getResult().getAllTime())));
 			MigrationPreview preview = MigrationPolicy.small(orders) ? null : preview(file, base);
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, preview);
 			OldStock.Plan old = OldStock.Plan.of(OldStock.Answer.LATER);
@@ -3867,6 +3913,13 @@ public final class V2Runtime implements AutoCloseable
 		return preview(V1Source.file(profile, file), base);
 	}
 
+	/** Progress of a preview, unless it isn't waited for any more (its review was closed: the status is as before it). */
+	private void previewed(String file, long n, long orders)
+	{
+		statuses.computeIfPresent(file, (f, s) -> s.getState() == MigrationStatus.State.RUNNING ? s.running(-1, n, orders) : s);
+		changed();
+	}
+
 	private MigrationPreview preview(V1Source source, Migrator.Baseline base) throws IOException
 	{
 		String file = source.getName();
@@ -3879,8 +3932,7 @@ public final class V2Runtime implements AutoCloseable
 		try (ProfileStore p = new ProfileStore(profile.gameRoot(), dir, options.toBuilder().fsync(false).build()))
 		{
 			Migrator.migrate(p, source, scratch, scratch, host.game(), MigrationMode.RECALC, Collections.emptyMap(),
-				options.now(), host.gson(), base, true, n -> publish(file, statuses.get(file).running(-1, n,
-					base.getResult().getOrders())), false, OldStock.Plan.of(OldStock.Answer.LATER));
+				options.now(), host.gson(), base, true, n -> previewed(file, n, base.getResult().getOrders()), false, OldStock.Plan.of(OldStock.Answer.LATER));
 			LedgerEngine e = new LedgerEngine(new JournalLedgerStore(p), LedgerEngine.Options.builder().inline(true)
 				.clock(options::now).build());
 			try
@@ -4388,6 +4440,8 @@ public final class V2Runtime implements AutoCloseable
 
 	/** An upgraded account's review numbers (the wizard), by hash, until applied or cancelled. */
 	private final Map<String, MigrationPreview> reviews = new ConcurrentHashMap<>();
+	/** The review each account waits for, by hash: one closed meanwhile isn't it any more, and its numbers are dropped. */
+	private final Map<String, Object> reviewing = new ConcurrentHashMap<>();
 
 	/**
 	 * "Review…" (banner or Data screen): the wizard's numbers are recomputed from the account's frozen v1 file in the
@@ -4410,8 +4464,14 @@ public final class V2Runtime implements AutoCloseable
 				return true;
 			}
 			publish(file, (cur == null ? MigrationStatus.queued(hash, a.displayName(), file).opened(true) : cur).running(-1, 0, 0));
+			Object asked = new Object();
+			reviewing.put(hash, asked);
 			migrationThread.execute(() ->
 			{
+				if (reviewing.get(hash) != asked)
+				{
+					return; // closed before it began
+				}
 				try
 				{
 					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file);
@@ -4420,7 +4480,7 @@ public final class V2Runtime implements AutoCloseable
 					onLedger(() ->
 					{
 						AccountRuntime b = accounts.get(hash);
-						if (b != null && !converting.contains(hash))
+						if (reviewing.remove(hash, asked) && b != null && !converting.contains(hash))
 						{
 							reviews.put(hash, p);
 							publishUpgraded(b);
@@ -4436,7 +4496,7 @@ public final class V2Runtime implements AutoCloseable
 						onLedger(() ->
 						{
 							AccountRuntime b = accounts.get(hash);
-							if (b != null)
+							if (reviewing.remove(hash, asked) && b != null)
 							{
 								publishUpgraded(b);
 							}
@@ -4458,9 +4518,10 @@ public final class V2Runtime implements AutoCloseable
 	{
 		return engine.submit(() ->
 		{
+			reviewing.remove(hash);
 			reviews.remove(hash);
 			AccountRuntime a = accounts.get(hash);
-			if (a != null)
+			if (a != null && !converting.contains(hash))
 			{
 				publishUpgraded(a);
 			}
@@ -5355,6 +5416,11 @@ public final class V2Runtime implements AutoCloseable
 				s = s.review(p);
 			}
 		}
+		MigrationStatus was = statuses.get(key);
+		if (was != null)
+		{
+			s = s.withFound(was.getFound());
+		}
 		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
 			&& e.getValue().isOpen());
 		statuses.put(key, s);
@@ -5390,9 +5456,12 @@ public final class V2Runtime implements AutoCloseable
 		return version.get() * 31 + engine.snapshot().getGeneration();
 	}
 
+	/** Every 1.x file's upgrade by file name, and the accounts 1.x never had here. */
 	public Map<String, MigrationStatus> statuses()
 	{
-		return Collections.unmodifiableMap(new LinkedHashMap<>(statuses));
+		Map<String, MigrationStatus> all = new LinkedHashMap<>(unclaimed);
+		all.putAll(statuses);
+		return Collections.unmodifiableMap(all);
 	}
 
 	/**
@@ -5574,7 +5643,7 @@ public final class V2Runtime implements AutoCloseable
 			return null;
 		}
 		MigrationStatus byName = null;
-		for (MigrationStatus s : statuses.values())
+		for (MigrationStatus s : statuses().values())
 		{
 			if (id.equals(s.getAccountHash()))
 			{
@@ -5598,6 +5667,12 @@ public final class V2Runtime implements AutoCloseable
 	public String loggedIn()
 	{
 		return loggedIn;
+	}
+
+	/** The name of the account logged in here, or null. */
+	public String loggedInName()
+	{
+		return loggedInName;
 	}
 
 	public LedgerEngine engine()

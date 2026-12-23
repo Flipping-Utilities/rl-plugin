@@ -1,11 +1,18 @@
 package com.flippingutilities.v2.ui;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.ui.components.FlatButton;
+import java.awt.Component;
+import java.awt.Container;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -13,11 +20,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-
-/** W3 acceptance: the setup window discloses step by step, recommends by gap, and carries nothing in unless ticked. */
+/** The window that shows a past next to 1.x: what it counts to in each way, what counts now, and nothing ticked or changed unasked. */
 public class MigrationWizardTest
 {
 	static final String FILE = "Big.json";
@@ -29,6 +32,7 @@ public class MigrationWizardTest
 		MigrationMode appliedMode;
 		Map<Integer, MigrationBuild.CarryIn> appliedCarry;
 		OldStock.Answer appliedOldStock;
+		String kept;
 		long version = 1;
 
 		@Override
@@ -58,6 +62,12 @@ public class MigrationWizardTest
 		}
 
 		@Override
+		public void keep(String file)
+		{
+			kept = file;
+		}
+
+		@Override
 		public long version()
 		{
 			return version;
@@ -66,13 +76,24 @@ public class MigrationWizardTest
 
 	static MigrationStatus wizard(long v1, long v2)
 	{
+		return wizard(MigrationMode.RECALC, v1, v2);
+	}
+
+	/** An upgraded account ({@code now}: how its past counts) whose figures are compared. */
+	static MigrationStatus review(MigrationMode now, MigrationPreview p)
+	{
+		return MigrationStatus.migrated("987", "Big", FILE, false, now, p.getV1AllTime(), p.getV2AllTime(), true, true, 0).review(p);
+	}
+
+	static MigrationStatus wizard(MigrationMode now, long v1, long v2)
+	{
 		MigrationPreview p = new MigrationPreview(0, 12_345, v1, v2,
 			Arrays.asList(new MigrationPreview.Row("All time", v1, v2), new MigrationPreview.Row("Last 90 days", 10, 12),
 				new MigrationPreview.Row("Last 30 days", 5, 6), new MigrationPreview.Row("Flips", 900, 880)),
 			Collections.singletonList(new MigrationPreview.ItemChange(4151, 1_000_000, 400_000)), 0, 3, 1,
 			Arrays.asList(new MigrationPreview.Unsold(4151, 2, 3_000_000, System.currentTimeMillis() - 400L * 86_400_000L), new MigrationPreview.Unsold(11802, 1, 9_000_000, System.currentTimeMillis() - 95L * 86_400_000L)),
 			"sha", null);
-		return MigrationStatus.queued("987", "Big", FILE).wizard(p);
+		return review(now, p);
 	}
 
 	static String all(List<String> texts)
@@ -80,60 +101,78 @@ public class MigrationWizardTest
 		return String.join("\n", texts);
 	}
 
+	/** The footer's Apply can be pressed. */
+	private static boolean canApply(MigrationWizard w)
+	{
+		return button(w, "Apply").isEnabled();
+	}
+
+	private static FlatButton button(Container c, String text)
+	{
+		for (Component k : c.getComponents())
+		{
+			FlatButton b = k instanceof FlatButton ? (text.equals(((FlatButton) k).getText()) ? (FlatButton) k : null) : k instanceof Container ? button((Container) k, text) : null;
+			if (b != null)
+			{
+				return b;
+			}
+		}
+		return null;
+	}
+
 	@Test
-	public void aLargeGapRecommendsRecalculateInTwoSteps()
+	public void showsWhatEachWayCountsToAndWhichOneCountsNow()
 	{
 		Model m = new Model();
 		m.statuses.put(FILE, wizard(1_000_000_000L, 1_400_000_000L));
 		MigrationWizard w = new MigrationWizard(m, id -> id == 4151 ? "Abyssal whip" : null);
 		w.open(FILE);
-		String step1 = all(w.texts());
-		assertTrue("always three steps, the third greyed when nothing carries in: " + step1, step1.contains("1 of 3"));
-		assertTrue(step1, step1.contains("Still own? (not needed)"));
-		assertTrue("the recommended choice comes first, chip on its title line: " + step1,
-			step1.indexOf("Recalculate everything") < step1.indexOf("Keep past") && step1.contains("Recalculate everything\n[Recommended]"));
-		assertFalse("the preview isn't shown before it is asked for", step1.contains("Biggest changes"));
-
-		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
-		String step2 = all(w.texts());
-		for (String period : Arrays.asList("All time", "Last 90 days", "Last 30 days", "Flips", "Biggest changes", "Abyssal whip"))
+		String t = all(w.texts());
+		assertTrue(t, t.contains("The 2.0 way   now\n+1.40B") && t.contains("As 1.x showed it\n+1.00B") && t.contains("Start at zero\n0"));
+		for (String s : Arrays.asList("All time", "Last 90 days", "Last 30 days", "Flips", "Biggest differences", "Abyssal whip"))
 		{
-			assertTrue(period, step2.contains(period));
+			assertTrue(s + " in " + t, t.contains(s));
 		}
-		assertTrue(step2, step2.contains("Apply"));
-		w.applyNow();
-		assertEquals(MigrationMode.RECALC, m.appliedMode);
-		assertTrue(m.appliedCarry.isEmpty());
-	}
+		assertFalse("nothing to apply: it counts like this now", canApply(w));
 
-	@Test
-	public void keepingThePastAddsTheCarryInStepWithNothingTicked()
-	{
-		Model m = new Model();
-		m.statuses.put(FILE, wizard(1_000_000_000L, 1_050_000_000L));
-		MigrationWizard w = new MigrationWizard(m, id -> null);
-		w.open(FILE);
-		String step1 = all(w.texts());
-		assertTrue("small gap: keep the past is recommended and has a carry-in step: " + step1, step1.contains("1 of 3"));
-		assertTrue(step1, step1.contains("Keep past, new from now\n[Recommended]"));
-		assertFalse(step1, step1.contains("not needed"));
-
-		w.goTo(MigrationWizard.TEST_STEP_CARRY);
-		String step3 = all(w.texts());
-		assertTrue(step3, step3.contains("Still own?"));
-		assertTrue("nothing ticked by default: " + step3, step3.contains("0 items"));
-		assertTrue(step3, step3.contains("To review › Older than 2.0"));
+		w.choose(MigrationMode.HYBRID);
+		assertTrue(canApply(w));
 		w.applyNow();
 		assertEquals(MigrationMode.HYBRID, m.appliedMode);
-		assertTrue("untouched items aren't carried in", m.appliedCarry.isEmpty());
+		assertTrue("nothing is taken into stock unasked", m.appliedCarry.isEmpty());
+	}
 
+	/** The upgrade kept what 1.x showed: the window says that is how it counts, it doesn't argue for something else. */
+	@Test
+	public void aKeptPastIsShownAsTheOneThatCounts()
+	{
+		Model m = new Model();
+		m.statuses.put(FILE, wizard(MigrationMode.HYBRID, 1_000_000_000L, 1_400_000_000L));
+		MigrationWizard w = new MigrationWizard(m, id -> null);
 		w.open(FILE);
-		w.goTo(MigrationWizard.TEST_STEP_CARRY);
+		String t = all(w.texts());
+		assertTrue(t, t.contains("As 1.x showed it   now"));
+		assertTrue(t, t.contains("Which of these do you still have?"));
+		assertFalse(canApply(w));
 		w.tick(11802, Pool.MERCH);
-		assertTrue(all(w.texts()).contains("1 item" + UiFormat.DOT));
+		assertTrue("a ticked item is something to apply", canApply(w));
+		assertTrue(all(w.texts()), all(w.texts()).contains("1 item, 9.00M"));
 		w.applyNow();
 		assertEquals(Collections.singleton(11802), m.appliedCarry.keySet());
 		assertEquals(1, m.appliedCarry.get(11802).qty);
+	}
+
+	@Test
+	public void leavingItAsItIsChangesNothing()
+	{
+		Model m = new Model();
+		m.statuses.put(FILE, wizard(1_000_000_000L, 1_400_000_000L));
+		MigrationWizard w = new MigrationWizard(m, id -> null);
+		w.open(FILE);
+		w.choose(MigrationMode.FRESH);
+		button(w, "Leave it as it is").doClick();
+		assertEquals(FILE, m.kept);
+		assertNull(m.appliedMode);
 	}
 
 	@Test
@@ -149,10 +188,10 @@ public class MigrationWizardTest
 		MigrationPreview p = new MigrationPreview(p0.getComputedAt(), p0.getOrders(), p0.getV1AllTime(), p0.getV2AllTime(),
 			p0.getPeriods(), p0.getBiggest(), p0.getMoreItems(), p0.getMissingBuyQty(), p0.getMissingBuyItems(), unsold, "sha", null);
 		Model m = new Model();
-		m.statuses.put(FILE, MigrationStatus.queued("987", "Big", FILE).wizard(p));
+		m.statuses.put(FILE, review(MigrationMode.RECALC, p));
 		MigrationWizard w = new MigrationWizard(m, id -> "Item " + id);
 		w.open(FILE);
-		w.goTo(MigrationWizard.TEST_STEP_CARRY);
+		w.choose(MigrationMode.HYBRID);
 		String page1 = all(w.texts());
 		assertTrue(page1, page1.contains("Item 1019"));
 		assertFalse("one page at a time: " + page1, page1.contains("Item 1020"));
@@ -177,14 +216,13 @@ public class MigrationWizardTest
 			p0.getPeriods(), p0.getBiggest(), p0.getMoreItems(), p0.getMissingBuyQty(), p0.getMissingBuyItems(), p0.getUnsold(),
 			"sha", new OldStock.Summary(1_062, 50_000, 300_000_000L));
 		Model m = new Model();
-		m.statuses.put(FILE, MigrationStatus.queued("987", "Big", FILE).wizard(p));
+		m.statuses.put(FILE, review(MigrationMode.RECALC, p));
 		MigrationWizard w = new MigrationWizard(m, id -> null);
 		w.open(FILE);
-		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
 		String later = all(w.texts());
 		assertTrue(later, later.contains("Bought over a year ago, never sold"));
 		assertTrue(later, later.contains("1,062 items"));
-		assertTrue("decide later by default: " + later, later.contains("They wait in To review › Older than 2.0."));
+		assertTrue("decide later by default: " + later, later.contains("They wait in Profit, To review."));
 		assertTrue(later, later.contains(UiFormat.gp(1_400_000_000L)));
 
 		w.answerOldStock(OldStock.Answer.USED);
@@ -199,10 +237,9 @@ public class MigrationWizardTest
 		assertEquals(MigrationMode.RECALC, m.appliedMode);
 		assertEquals(OldStock.Answer.KEEP, m.appliedOldStock);
 
-		// keep the past: the past isn't recalculated, the carry-in step covers old buys instead
+		// keep the past: the past isn't recalculated, the ticks cover old buys instead
 		w.open(FILE);
 		w.choose(MigrationMode.HYBRID);
-		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
 		assertFalse(all(w.texts()).contains("Bought over a year ago"));
 		w.applyNow();
 		assertEquals(OldStock.Answer.LATER, m.appliedOldStock);
@@ -222,10 +259,9 @@ public class MigrationWizardTest
 			"sha", new OldStock.Summary(1_062, 50_000, 9_000_000_000L, new long[0], new long[0], 3, 120, 40_000_000L,
 				java.util.Collections.emptyMap()));
 		Model m = new Model();
-		m.statuses.put(FILE, MigrationStatus.queued("987", "Big", FILE).wizard(p));
+		m.statuses.put(FILE, review(MigrationMode.RECALC, p));
 		MigrationWizard w = new MigrationWizard(m, id -> null);
 		w.open(FILE);
-		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
 		String later = all(w.texts());
 		// one quiet line, the reason folded under "Why?"
 		assertTrue(later, later.contains("Used up (not offered)") && later.contains("Why?"));
@@ -236,28 +272,26 @@ public class MigrationWizardTest
 
 		w.answerOldStock(OldStock.Answer.USED);
 		String used = all(w.texts());
-		assertTrue("not offered: decide later instead: " + used, used.contains("They wait in To review › Older than 2.0."));
+		assertTrue("not offered: decide later instead: " + used, used.contains("They wait in Profit, To review."));
 		assertTrue(used, used.contains(UiFormat.gp(1_400_000_000L)));
 
 		w.answerOldStock(OldStock.Answer.CLOSE);
 		String close = all(w.texts());
-		assertTrue(close, close.contains("Closed with no profit change"));
+		assertTrue(close, close.contains("No change to your profit"));
 		assertTrue("no profit change: " + close, close.contains(UiFormat.gp(1_400_000_000L)));
 		w.applyNow();
 		assertEquals(OldStock.Answer.CLOSE, m.appliedOldStock);
 	}
 
 	@Test
-	public void startFreshOffersTheCarryInToo()
+	public void countingNothingStillAsksWhatIsLeft()
 	{
 		Model m = new Model();
 		m.statuses.put(FILE, wizard(1_000_000_000L, 1_400_000_000L));
 		MigrationWizard w = new MigrationWizard(m, id -> null);
 		w.open(FILE);
 		w.choose(MigrationMode.FRESH);
-		assertTrue(all(w.texts()).contains("1 of 3"));
-		w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
-		assertTrue(all(w.texts()).contains("Profit starts at 0 today"));
+		assertTrue(all(w.texts()), all(w.texts()).contains("Which of these do you still have?"));
 	}
 
 	@Test
@@ -268,8 +302,8 @@ public class MigrationWizardTest
 		MigrationWizard w = new MigrationWizard(m, id -> null);
 		w.open(FILE);
 		String t = all(w.texts());
-		assertTrue(t, t.contains("Couldn't finish"));
-		assertTrue(t, t.contains("Nothing is lost: your 1.x file is kept"));
-		assertTrue(t, t.contains("Retry") && t.contains("Copy details"));
+		assertTrue(t, t.contains("Big's 1.x file didn't load"));
+		assertTrue(t, t.contains("The file is still there, unchanged."));
+		assertTrue(t, t.contains("Try again") && t.contains("Copy details"));
 	}
 }

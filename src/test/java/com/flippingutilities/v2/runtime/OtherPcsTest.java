@@ -278,12 +278,13 @@ public class OtherPcsTest extends RecordingFixture
 			{
 				close(c);
 			}
-			c = client();
+			c = clientWith(V2Runtime::expectOtherPcs); // as the plugin starts
 			sync(c);
 			plugIn(c);
 			linesComeIn("pc-b-1", 0, 300);
 			login();
-			answer();
+			pulls.forEach(f -> f.complete(null)); // the start's and the login's
+			rest();
 			logout();
 			assertUnits("kept in .pending", 1000, ITEM);
 			assertEquals(1, trades(c, ITEM).size());
