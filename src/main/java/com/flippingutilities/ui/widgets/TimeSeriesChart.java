@@ -5,6 +5,7 @@ import com.flippingutilities.model.Timestep;
 import com.flippingutilities.model.TimeseriesPoint;
 import com.flippingutilities.model.TimeseriesResponse;
 import com.flippingutilities.ui.uiutilities.CustomColors;
+import com.flippingutilities.ui.uiutilities.Letters;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
 import com.flippingutilities.ui.widgets.chart.ChartBounds;
 import com.flippingutilities.ui.widgets.chart.PriceRange;
@@ -529,13 +530,14 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         // The band has its own unit, so it never shares the price axis: "vol" in the axis column, and the busiest
         // bar's trades per bar time ("max 145 / 25m") inside the band, on a dark plate.
         g2d.setColor(config.getLabelColor());
-        g2d.drawString("vol", band.x - fm.stringWidth("vol") - LABEL_PADDING, band.y + band.height / 2 + fm.getAscent() / 2);
+        g2d.drawString("vol", band.x - fm.stringWidth("vol") - LABEL_PADDING, Letters.centred(fm.getFont(), band.y, band.height));
         String label = "max " + UIUtilities.quantityToRSDecimalStack(max, false) + " / " + duration(timeRange.range / buckets);
         int lw = fm.stringWidth(label);
+        int plate = Letters.height(fm.getFont()) + 4;
         g2d.setColor(VOLUME_LABEL_PLATE);
-        g2d.fillRect(band.x + 1, band.y + 1, lw + 4, fm.getAscent() + 2);
+        g2d.fillRect(band.x + 1, band.y + 1, lw + 4, plate);
         g2d.setColor(config.getLabelColor());
-        g2d.drawString(label, band.x + 3, band.y + 1 + fm.getAscent());
+        g2d.drawString(label, band.x + 3, Letters.centred(fm.getFont(), band.y + 1, plate));
     }
 
     /** "25m", "2h", "1d": the time one volume bar covers, rounded. */
@@ -605,11 +607,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         String text = "no data";
         if (fm.stringWidth(text) + 6 <= w) {
             int tx = x + (w - fm.stringWidth(text)) / 2;
-            int ty = y + 4 + fm.getAscent(); // top of the band: reference-line labels sit lower
+            int ty = y + 4; // top of the band: reference-line labels sit lower
+            int plate = Letters.height(fm.getFont()) + 4;
             g2d.setColor(NO_DATA_LABEL_PLATE);
-            g2d.fillRect(tx - 2, ty - fm.getAscent(), fm.stringWidth(text) + 4, fm.getAscent() + 3);
+            g2d.fillRect(tx - 2, ty, fm.stringWidth(text) + 4, plate);
             g2d.setColor(config.getLabelColor());
-            g2d.drawString(text, tx, ty);
+            g2d.drawString(text, tx, Letters.centred(fm.getFont(), ty, plate));
         }
     }
 
@@ -667,7 +670,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
                 g2d.setColor(config.getLabelColor());
                 int textWidth = fm.stringWidth(priceText);
                 g2d.drawString(priceText, bounds.x - textWidth - LABEL_PADDING,
-                        lineY + fm.getAscent() / 2);
+                        Letters.centred(fm.getFont(), lineY, 1));
             }
             if (priceRange.max - price < tickInterval) {
                 break;
