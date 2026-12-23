@@ -631,6 +631,76 @@ public class FolderCrashTest extends MultiClientFixture
 		assertEquals(MigrationStatus.State.MIGRATED, n.rt.statusOf(A).getState());
 	}
 
+	/**
+	 * RuneLite died in the middle of a rebuild, and at the next start a program holds the half-made folder that stands in the account's
+	 * place: that one is never taken for the history, however often it is tried.
+	 */
+	@Test
+	public void aHalfMadeFolderIsHeldInItsPlace() throws Exception
+	{
+		String name = seed(8069, 25, A);
+		Client w = upgradedWithMore(name);
+		Map<String, Long> all = filled(w.rt, A);
+		List<Path> cutOff = new ArrayList<>();
+		w.rt.beforeRebuildDoneForTest = h ->
+		{
+			try
+			{
+				cutOff.add(copyProfile());
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		};
+		w.rt.rebuild(A, MigrationMode.RECALC, null, null).join();
+		close(w);
+		root = cutOff.get(0);
+		now.addAndGet(60_000);
+		Client n;
+		// both folders are held, then only the half-made one
+		try (DirFaults f = DirFaults.refuse((from, to) -> from.equals(A) || to.equals(A)))
+		{
+			n = client();
+			n.rt.read(() -> null).join();
+			heldStill(n, name);
+		}
+		try (DirFaults f = DirFaults.refuse((from, to) -> from.equals(A)))
+		{
+			heldStill(n, name);
+			n.rt.retry(name + ".json");
+			heldStill(n, name);
+		}
+		now.addAndGet(60_000);
+		n.rt.tickNow().join();
+		settle();
+		assertTrue(folders().toString(), n.rt.upgraded(A));
+		assertEquals(all, filled(n.rt, A));
+		more(n, name, "after");
+		all.put("after", 5L);
+		close(n);
+		Client next = client();
+		next.rt.read(() -> null).join();
+		settle();
+		assertEquals(all, filled(next.rt, A));
+	}
+
+	private void heldStill(Client n, String name) throws Exception
+	{
+		for (int minute = 0; minute < 2; minute++)
+		{
+			now.addAndGet(60_000);
+			n.rt.tickNow().join();
+			settle();
+			assertTrue(com.flippingutilities.v2.migration.Migrator.unfinished(n.rt.profile(), A));
+			readsNothing(n);
+			assertFalse(n.rt.upgraded(A));
+			MigrationStatus s = n.rt.statuses().get(name + ".json");
+			assertEquals(MigrationStatus.State.FAILED, s.getState());
+			assertEquals(V2Runtime.AWAY, s.getError());
+		}
+	}
+
 	/** What a restore left beside an account that is deleted since stays there, whatever stands in the account's place, and whatever the clock says. */
 	@Test
 	public void whatWasBesideADeletedAccountStaysThere() throws Exception

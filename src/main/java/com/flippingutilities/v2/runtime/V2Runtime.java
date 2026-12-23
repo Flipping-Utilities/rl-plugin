@@ -5618,10 +5618,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		recoverAside(heldAside.keySet());
+		Set<String> held = recoverAside(new HashSet<>(heldAside.keySet()));
 		for (String hash : new ArrayList<>(heldAside.keySet()))
 		{
-			if (!profile.accountsDir().joinSegment(hash).exists())
+			// what stands there while its history is aside still can be a half-made one
+			if (held.contains(hash) || !profile.accountsDir().joinSegment(hash).exists() || Migrator.unfinished(profile, hash))
 			{
 				continue;
 			}
@@ -5857,9 +5858,13 @@ public final class V2Runtime implements AutoCloseable
 		recoverAside(null);
 	}
 
-	/** @param only these accounts, null: all (nothing else runs) */
-	private void recoverAside(Set<String> only)
+	/**
+	 * @param only these accounts, null: all (nothing else runs)
+	 * @return those whose history couldn't be put back now
+	 */
+	private Set<String> recoverAside(Set<String> only)
 	{
+		Set<String> held = new HashSet<>();
 		Map<String, Filepath> latest = new HashMap<>();
 		Map<String, long[]> latestAt = new HashMap<>();
 		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
@@ -5884,7 +5889,7 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException e)
 		{
 			log.debug("couldn't look for interrupted rebuilds and restores", e);
-			return;
+			return only == null ? held : only;
 		}
 		for (Map.Entry<String, Filepath> e : latest.entrySet())
 		{
@@ -5925,12 +5930,14 @@ public final class V2Runtime implements AutoCloseable
 			catch (IOException | RuntimeException x)
 			{
 				log.warn("account {}: couldn't put back {}", hash, e.getValue().getFileName(), x);
+				held.add(hash);
 				if (only == null)
 				{
 					closedForNow(hash, e.getValue());
 				}
 			}
 		}
+		return held;
 	}
 
 	/** At a start: nothing is upgraded or started anew in the place of a history that couldn't be moved back. */
