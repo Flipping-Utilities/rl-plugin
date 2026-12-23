@@ -155,6 +155,7 @@ The apply of the same decision takes the same time, plus the journal write. W1's
 **W4 / W5 (UI).**
 - Read `LedgerSnapshot` (volatile, O(1)) and listen with `addListener`; listeners run on the ledger thread.
 - `preview(account, choice, items…)` then `apply(...)`. Pass the items the choice concerns: without them, a choice whose refs are no longer in the hot ledger is treated as account-wide, which is slow but correct.
+- `previewInSteps(...)` is `previewAll` for a caller that can wait (never the client thread or Swing's). It reads the journal a month per step of the ledger thread and recalculates on the caller's thread, so live trades go first even when an item has 100,000 lines. When a trade changes the same items meanwhile it starts over; the third time it is done in one step.
 - `totals(from, to, accounts)` for periods; `totals(spans, accounts)` for a period and its chart bars (one read for all).
 - `itemHistory(account, item)` for the item view. `itemHistories(account, items)` gives the same for several items at once, for whoever goes through an account; it blocks its caller, so never on the client thread or Swing's.
 - Suggestions come from `snapshot().getSuggestions()`. Accepting one is `apply` of its `guess` (with `id`, `madeAt` and `origin` set).
