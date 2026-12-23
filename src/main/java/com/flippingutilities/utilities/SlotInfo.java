@@ -7,9 +7,6 @@ import lombok.Data;
 @AllArgsConstructor
 public class SlotInfo {
     int index;
-    SlotPredictedState predictedState;
     int itemId;
     long offerPrice;
-    boolean isBuyOffer;
-    boolean isCompleted;
 }

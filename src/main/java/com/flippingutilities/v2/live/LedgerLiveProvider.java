@@ -650,39 +650,36 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	private Position position(String account, int item, LedgerPosition p, LastPrices t, long now)
 	{
 		List<OpenLot> lots = new ArrayList<>();
-		long qty = 0;
-		long cost = 0;
 		Long since = null;
 		if (p != null)
 		{
 			for (Ledger.OpenUnits u : p.getOpenLots())
 			{
-				if (u.pool != null && u.pool != Pool.FLIP)
+				if (Stock.poolOf(u) != Pool.FLIP)
 				{
 					continue;
 				}
-				long c = u.value() == null ? 0 : u.value();
-				qty += u.qty();
-				cost += c;
 				since = since == null ? u.orderTime : Math.min(since, u.orderTime);
-				lots.add(new OpenLot(Refs.isFill(u.ref) ? Refs.id(u.ref) : u.ref, u.orderTime, u.qty(), u.qty(), c));
+				lots.add(new OpenLot(Refs.isFill(u.ref) ? Refs.id(u.ref) : u.ref, u.orderTime, u.qty(), u.qty(), u.value()));
 			}
 		}
 		MarketPrices m = market.get(item);
 		MarketPrices.Valuation valuation = m == null ? null : m.sellValuation(settings.getMinValuationVolume());
-		Long ifSold = qty > 0 && valuation != null ? LiveTax.profitIfSold(item, valuation.getPrice(), qty, cost, now) : null;
+		Stock held = p == null ? Stock.NONE : Stock.toFlip(p);
+		Long ifSold = held.getQty() > 0 && held.getCost() != null && valuation != null
+			? LiveTax.profitIfSold(item, valuation.getPrice(), held.getQty(), held.getCost(), now) : null;
 		Position.PositionBuilder b = Position.builder().accountId(account).itemId(item).itemName(names.get(item))
-			.heldQty(qty).costTotal(cost).heldSince(qty > 0 ? since : null)
-			.breakEven(qty > 0 ? LiveTax.breakEvenSell(item, cost, qty, now) : null)
+			.heldQty(held.getQty()).costTotal(held.getCost()).heldSince(since)
+			.breakEven(held.breakEven(item, now))
 			.valuation(valuation).profitIfSoldNow(ifSold).openLots(Collections.unmodifiableList(lots));
 		if (t != null)
 		{
 			b.lastBuyPrice(t.lastBuyPrice()).lastBuyAt(t.getLastBuy() == null ? null : t.getLastBuy().getUpdatedAt())
 				.lastSellPrice(t.lastSellPrice()).lastSellAt(t.getLastSell() == null ? null : t.getLastSell().getUpdatedAt());
-			if (t.getLastSale() != null)
+			if (t.getLastFlip() != null)
 			{
-				String trade = tradeOf(t.getLastSale());
-				b.lastSale(sale(account, item, trade, Collections.singletonList(t.getLastSale()), -1, -1, true));
+				String trade = tradeOf(t.getLastFlip());
+				b.lastFlip(sale(account, item, trade, Collections.singletonList(t.getLastFlip()), -1, -1, true));
 			}
 			List<Fill> fills = new ArrayList<>(t.getRecent().size());
 			for (TradeRecord r : t.getRecent())
@@ -766,7 +763,8 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	}
 
 	/**
-	 * One sale from its transactions: the matched part; units of the trade no transaction covers had no buy.
+	 * One sale from its transactions: the part with a profit; units of the trade no transaction covers had no buy, those of
+	 * one without a profit had a buy at an unknown price.
 	 *
 	 * @param filled the sell trade's filled units and proceeds, or -1 when only the transactions are known
 	 */
@@ -780,23 +778,31 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		long profit = 0;
 		Long openedAt = null;
 		long closedAt = 0;
+		long unknown = 0;
+		long unknownRevenue = 0;
 		for (TransactionRecord x : xs)
 		{
+			closedAt = Math.max(closedAt, x.getClosedAt());
+			if (x.getProfit() == null)
+			{
+				unknown += x.outputQty();
+				unknownRevenue += x.getProceeds() == null ? 0 : x.getProceeds();
+				continue;
+			}
 			matched += x.outputQty();
 			buyTotal += x.getCost() == null ? 0 : x.getCost();
 			sellTotal += x.getProceeds() == null ? 0 : x.getProceeds();
 			tax += x.getTax();
-			profit += x.getProfit() == null ? 0 : x.getProfit();
+			profit += x.getProfit();
 			if (x.getOpenedAt() != null)
 			{
 				openedAt = openedAt == null ? x.getOpenedAt() : Math.min(openedAt, x.getOpenedAt());
 			}
-			closedAt = Math.max(closedAt, x.getClosedAt());
 		}
-		long unmatched = filled < 0 ? 0 : Math.max(0, filled - matched);
-		long unmatchedRevenue = filled < 0 || unmatched == 0 ? 0 : Math.max(0, spent - sellTotal);
+		long unmatched = filled < 0 ? unknown : Math.max(0, filled - matched);
+		long unmatchedRevenue = filled < 0 ? unknownRevenue : unmatched == 0 ? 0 : Math.max(0, spent - sellTotal);
 		return new SaleResult(account, item, trade, matched, buyTotal, sellTotal, tax, profit, unmatched, unmatchedRevenue,
-			openedAt, closedAt, finished);
+			unknown > 0, openedAt, closedAt, finished);
 	}
 
 	/** Sales that finished live and that the ledger has recorded since the last publish, oldest first. */
@@ -823,7 +829,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 					.getOrDefault(trade, Collections.emptyList());
 				SaleResult r = sale(s.getAccount(), s.getItemId(), s.getTradeId(), xs, s.getFilledQty(), s.getSpent(), true);
 				out.add(xs.isEmpty() ? new SaleResult(r.getAccountId(), r.getItemId(), r.getTradeId(), 0, 0, 0, 0, 0,
-					r.getUnmatchedQty(), r.getUnmatchedRevenue(), null, s.getAt(), true) : r);
+					r.getUnmatchedQty(), r.getUnmatchedRevenue(), false, null, s.getAt(), true) : r);
 				reportedTrades.add(s.getTradeId());
 				if (reportedTrades.size() > 256)
 				{

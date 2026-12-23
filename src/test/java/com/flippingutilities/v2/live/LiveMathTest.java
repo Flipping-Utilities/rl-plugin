@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.live;
 
 import com.flippingutilities.utilities.Constants;
+import com.flippingutilities.v2.ui.UiFormat;
 import org.junit.Test;
 
 import java.util.Random;
@@ -54,30 +55,30 @@ public class LiveMathTest
 	@Test
 	public void compactFormat()
 	{
-		assertEquals("9,999", LiveFormat.gp(9_999));
-		assertEquals("15.2K", LiveFormat.gp(15_299));
-		assertEquals("952K", LiveFormat.gp(952_400));
-		assertEquals("4.10M", LiveFormat.gp(4_104_000));
-		assertEquals("1.18M", LiveFormat.gp(1_189_999));
-		assertEquals("1.48B", LiveFormat.gp(1_480_000_000L));
-		assertEquals("+612K", LiveFormat.signedGp(612_000));
-		assertEquals("-184K", LiveFormat.signedGp(-184_000));
-		assertEquals("0", LiveFormat.signedGp(0));
-		assertEquals(LiveFormat.UNKNOWN, LiveFormat.signedGp((Long) null));
-		assertEquals("+1,180,000", LiveFormat.signedExact(1_180_000));
-		assertEquals("4.6%", LiveFormat.percent(0.0461));
+		assertEquals("9,999", UiFormat.gp(9_999));
+		assertEquals("15.2K", UiFormat.gp(15_299));
+		assertEquals("952K", UiFormat.gp(952_400));
+		assertEquals("4.10M", UiFormat.gp(4_104_000));
+		assertEquals("1.18M", UiFormat.gp(1_189_999));
+		assertEquals("1.48B", UiFormat.gp(1_480_000_000L));
+		assertEquals("+612K", UiFormat.signedGp(612_000));
+		assertEquals("-184K", UiFormat.signedGp(-184_000));
+		assertEquals("0", UiFormat.signedGp(0));
+		assertEquals(UiFormat.UNKNOWN, UiFormat.signedGp((Long) null));
+		assertEquals("+1,180,000", UiFormat.signedExact(1_180_000));
+		assertEquals("4.6%", UiFormat.percent(0.0461));
 	}
 
 	@Test
 	public void durations()
 	{
-		assertEquals("now", LiveFormat.duration(30_000));
-		assertEquals("4m", LiveFormat.duration(4 * 60_000));
-		assertEquals("2h14", LiveFormat.duration((2 * 60 + 14) * 60_000L));
-		assertEquals("2h", LiveFormat.duration(2 * 3_600_000L));
-		assertEquals("9h05", LiveFormat.duration((9 * 60 + 5) * 60_000L));
-		assertEquals("30h", LiveFormat.duration(30 * 3_600_000L));
-		assertEquals("2d", LiveFormat.duration(50 * 3_600_000L));
+		assertEquals("now", UiFormat.duration(30_000L));
+		assertEquals("4m", UiFormat.duration(4 * 60_000L));
+		assertEquals("2h14", UiFormat.duration((2 * 60 + 14) * 60_000L));
+		assertEquals("2h", UiFormat.duration(2 * 3_600_000L));
+		assertEquals("9h05", UiFormat.duration((9 * 60 + 5) * 60_000L));
+		assertEquals("30h", UiFormat.duration(30 * 3_600_000L));
+		assertEquals("2d", UiFormat.duration(50 * 3_600_000L));
 	}
 
 	@Test

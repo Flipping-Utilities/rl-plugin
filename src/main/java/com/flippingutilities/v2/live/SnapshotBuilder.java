@@ -11,6 +11,11 @@ import java.util.List;
  */
 public final class SnapshotBuilder
 {
+	/** Why a profit isn't known, as every surface words it. */
+	public static final String MISSING_BUY = "missing buy";
+	public static final String COST_UNKNOWN = "cost unknown";
+	public static final String NO_PRICE = "no wiki price";
+
 	/** A slot as read from the client on the client thread (raw facts, no derived values). */
 	@Value
 	@Builder
@@ -68,7 +73,7 @@ public final class SnapshotBuilder
 			.totalQty(si.getTotalQty())
 			.lastActivityAt(si.getLastActivityAt());
 
-		// competition, with the same thresholds as the v1 slot borders (SlotPredictedState)
+		// competition, with the thresholds of 1.x
 		SlotView.Competition competition = SlotView.Competition.UNKNOWN;
 		long threshold = 0;
 		long thresholdTime = 0;
@@ -96,50 +101,48 @@ public final class SnapshotBuilder
 		b.competition(competition).marketPrice(threshold).marketPriceTime(thresholdTime).outbidBy(outbidBy)
 			.repricePrice(reprice);
 
-		// profit if the whole offer fills
+		// profit if the whole offer fills; a finished one won't fill any further
+		long total = si.getPhase() == SlotView.Phase.DONE ? si.getFilledQty() : si.getTotalQty();
+		long remaining = Math.max(0, total - si.getFilledQty());
+		if (total <= 0)
+		{
+			return b.build(); // cancelled before anything traded
+		}
 		if (si.isBuy())
 		{
 			MarketPrices.Valuation v = m == null ? null : m.sellValuation(settings.getMinValuationVolume());
 			if (v == null)
 			{
-				b.profitUnknownReason("no wiki price");
+				b.profitUnknownReason(NO_PRICE);
 			}
 			else
 			{
-				long remaining = Math.max(0, si.getTotalQty() - si.getFilledQty());
 				long cost = si.getSpent() + remaining * si.getListedPrice();
-				b.profitIfFilled(LiveTax.netUnit(si.getItemId(), v.getPrice(), nowMs) * si.getTotalQty() - cost);
+				b.resalePrice(v.getPrice()).profitIfFilled(LiveTax.netUnit(si.getItemId(), v.getPrice(), nowMs) * total - cost);
 			}
+			return b.build();
+		}
+		// a sale the history doesn't have (yet): its filled part is valued like the remaining part
+		long open = soFar == null ? total : remaining;
+		String unknown = soFar == null ? null : soFar.unknownReason();
+		Long openCost = open == 0 ? Long.valueOf(0) : lots == null ? null : costOfFirst(lots, open);
+		if (unknown == null && openCost == null)
+		{
+			unknown = lots == null || lots.stream().mapToLong(l -> l.remainingQty).sum() < open ? MISSING_BUY : COST_UNKNOWN;
+		}
+		if (unknown != null)
+		{
+			b.profitUnknownReason(unknown);
 		}
 		else
 		{
-			long remaining = Math.max(0, si.getTotalQty() - si.getFilledQty());
-			long soFarProfit = 0;
-			boolean missing = false;
-			if (soFar != null)
-			{
-				soFarProfit = soFar.getProfit();
-				missing = soFar.getUnmatchedQty() > 0;
-			}
-			else if (si.getFilledQty() > 0)
-			{
-				// the history doesn't have this trade (yet): value the filled part like the remaining part
-				remaining = si.getTotalQty();
-			}
-			Long remainingCost = lots == null ? null : costOfFirst(lots, remaining);
-			if (missing || remainingCost == null)
-			{
-				b.profitUnknownReason("missing buy");
-			}
-			else
-			{
-				b.profitIfFilled(soFarProfit + LiveTax.netUnit(si.getItemId(), si.getListedPrice(), nowMs) * remaining - remainingCost);
-			}
+			b.profitIfFilled((soFar == null ? 0 : soFar.getProfit())
+				+ LiveTax.netUnit(si.getItemId(), si.getListedPrice(), nowMs) * open - openCost);
 		}
 		return b.build();
 	}
 
-	/** FIFO cost of the first {@code qty} held units, or null when fewer are held. */
+	/** FIFO cost of the first {@code qty} held units, or null when fewer are held or the cost of some isn't known. */
 	static Long costOfFirst(List<OpenLot> lots, long qty)
 	{
 		if (qty <= 0)
@@ -150,6 +153,10 @@ public final class SnapshotBuilder
 		long cost = 0;
 		for (OpenLot lot : lots)
 		{
+			if (lot.remainingCost == null)
+			{
+				return null;
+			}
 			long take = Math.min(need, lot.remainingQty);
 			cost += Shares.share(lot.remainingCost, 0, take, lot.remainingQty);
 			need -= take;

@@ -8,9 +8,9 @@ import com.flippingutilities.model.TimeseriesResponse;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import com.flippingutilities.ui.uiutilities.GraphLoadState;
-import com.flippingutilities.utilities.SlotInfo;
-import com.flippingutilities.utilities.SlotPredictedState;
 import com.flippingutilities.utilities.WikiItemMargins;
+import com.flippingutilities.v2.ui.model.SlotRow;
+import com.flippingutilities.v2.ui.model.SlotState;
 import com.google.gson.Gson;
 import net.runelite.api.Client;
 import net.runelite.api.GrandExchangeOffer;
@@ -78,7 +78,9 @@ public final class ChartStateFixtures {
         margins.setLow(104_000L);
         margins.setHighTime(Instant.now().getEpochSecond() - 120);
         margins.setLowTime(Instant.now().getEpochSecond() - 180);
-        tooltip.update(new SlotInfo(0, SlotPredictedState.IN_RANGE, 4151, 104_500, true, false), margins);
+        SlotRow offer = SlotRow.builder().index(0).state(SlotState.COMPETITIVE).buy(true).itemId(4151).itemName("Abyssal whip").totalQty(10)
+            .listedPrice(104_500).marketPrice(104_000L).marketPriceAt(System.currentTimeMillis() - 180_000).profitIfFilled(-26_000L).resalePrice(105_500L).build();
+        tooltip.update(offer, margins, System.currentTimeMillis());
         if (state == GraphLoadState.FAILED) {
             tooltip.showGraphFailure();
         } else if (state != GraphLoadState.LOADING) {

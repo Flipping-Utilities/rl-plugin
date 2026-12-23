@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.model.Option;
 import com.flippingutilities.v2.live.LiveSnapshot;
+import com.flippingutilities.v2.ui.components.Seg;
 
 import java.util.List;
 import java.util.Objects;
@@ -25,7 +26,7 @@ final class ChipCache
 	private OfferContext outcomeCtx;
 	private Long outcomePrice;
 	private Long outcomeQuantity;
-	private ChipResolver.Outcome outcome;
+	private List<List<Seg>> outcome;
 
 	/** How many times the chips were resolved (tests). */
 	int resolved;
@@ -51,8 +52,8 @@ final class ChipCache
 		return set;
 	}
 
-	/** The outcome with the queued price and/or quantity in place of what the setup shows (null: the setup's). */
-	ChipResolver.Outcome outcome(LiveSnapshot snap, OfferContext ctx, Long price, Long quantity)
+	/** The outcome with the queued or typed price and/or quantity in place of what the setup shows (null: the setup's). */
+	List<List<Seg>> outcome(LiveSnapshot snap, OfferContext ctx, Long price, Long quantity)
 	{
 		if (outcome == null || snap != outcomeSnap || ctx != outcomeCtx || !Objects.equals(price, outcomePrice)
 			|| !Objects.equals(quantity, outcomeQuantity))

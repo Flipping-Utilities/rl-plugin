@@ -6,9 +6,10 @@ import com.flippingutilities.model.Timestep;
 import com.flippingutilities.ui.uiutilities.GeSpriteLoader;
 import com.flippingutilities.ui.uiutilities.GraphDataLoader;
 import com.flippingutilities.utilities.SlotInfo;
-import com.flippingutilities.utilities.SlotPredictedState;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.flippingutilities.utilities.WikiRequest;
+import com.flippingutilities.v2.ui.model.SlotRow;
+import com.flippingutilities.v2.ui.model.SlotState;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.FontID;
@@ -57,16 +58,13 @@ public class SlotStateDrawer {
     private Integer hoveredSlotIndex = null;
     private QuickLookTooltip currentTooltip = null;
     private Integer currentlyFetchedItemId = null;
-    /**
-     * 2.0 slot states (competitive, outbid, idle, done) from the live snapshot, by slot index and item id; null
-     * when the snapshot doesn't know the offer, then the 1.x wiki comparison below is used.
-     */
-    public interface LiveStates {
-        com.flippingutilities.v2.live.SlotView.State get(int slot, int itemId);
+    /** The offers from the live snapshot, by slot index and item id; null when it doesn't know the offer yet. */
+    public interface Offers {
+        SlotRow get(int slot, int itemId);
     }
 
     @lombok.Setter
-    private volatile LiveStates liveStates;
+    private volatile Offers offers = (slot, itemId) -> null;
     private Timestep currentlyFetchedTimestep = null;
 
     public SlotStateDrawer(
@@ -209,7 +207,7 @@ public class SlotStateDrawer {
         }
 
         final Map<Integer, Integer> spriteMap = plugin.getConfig().slotBordersEnabled()
-                ? spriteMapFor(slot)
+                ? bordersOf(offers.get(slot.getIndex(), slot.getItemId()))
                 : GeSpriteLoader.CHILDREN_IDX_TO_DEFAULT_SPRITE_ID;
 
         GeSpriteLoader.DYNAMIC_CHILDREN_IDXS.forEach(idx -> {
@@ -223,49 +221,25 @@ public class SlotStateDrawer {
     }
 
     /**
-     * The border colour of a slot: the 2.0 state when known (green competitive, red outbid, yellow idle, blue
-     * done; the overlay adds a shape per state so colour is never the only cue), else the 1.x wiki comparison.
+     * The border of a slot, in the sidebar's colours: amber when the offer is outbid or undercut, a duller one when nothing
+     * fills, white when it is finished, the game's own otherwise. Green and red are for money only. The overlay adds a shape
+     * per state, so colour is never the only cue.
      */
-    private Map<Integer, Integer> spriteMapFor(SlotInfo slot) {
-        LiveStates states = liveStates;
-        com.flippingutilities.v2.live.SlotView.State s = states == null ? null : states.get(slot.getIndex(), slot.getItemId());
-        if (s != null) {
-            switch (s) {
-                case COMPETITIVE:
-                    return GeSpriteLoader.CHILDREN_IDX_TO_GREEN_SPRITE_ID;
-                case OUTBID:
-                    return GeSpriteLoader.CHILDREN_IDX_TO_RED_SPRITE_ID;
-                case IDLE:
-                    return GeSpriteLoader.CHILDREN_IDX_TO_YELLOW_SPRITE_ID;
-                case DONE:
-                    return GeSpriteLoader.CHILDREN_IDX_TO_BLUE_SPRITE_ID;
-                default:
-                    break;
-            }
-        }
-        return getSpriteMapForState(slot.getPredictedState());
+    static Map<Integer, Integer> bordersOf(SlotRow offer) {
+        GeSpriteLoader.Border border = border(offer == null ? SlotState.UNKNOWN : offer.getState());
+        return border == null ? GeSpriteLoader.CHILDREN_IDX_TO_DEFAULT_SPRITE_ID : border.childToSpriteId;
+    }
+
+    /** Null for the game's own border. */
+    public static GeSpriteLoader.Border border(SlotState state) {
+        return state == SlotState.OUTBID ? GeSpriteLoader.Border.BEATEN
+            : state == SlotState.IDLE ? GeSpriteLoader.Border.IDLE
+            : state == SlotState.DONE ? GeSpriteLoader.Border.DONE : null;
     }
 
     /** True while the quick-look (magnifier) tooltip is showing. */
     public boolean isQuickLookHovered() {
         return hoveredSlotIndex != null;
-    }
-
-    /**
-     * Gets the appropriate color-coded sprite map for the slot's predicted state.
-     */
-    private Map<Integer, Integer> getSpriteMapForState(
-            SlotPredictedState state
-    ) {
-        switch (state) {
-            case IN_RANGE:
-                return GeSpriteLoader.CHILDREN_IDX_TO_BLUE_SPRITE_ID;
-            case BETTER_THAN_WIKI:
-                return GeSpriteLoader.CHILDREN_IDX_TO_GREEN_SPRITE_ID;
-            case OUT_OF_RANGE:
-            default:
-                return GeSpriteLoader.CHILDREN_IDX_TO_RED_SPRITE_ID;
-        }
     }
 
     /**
@@ -354,56 +328,16 @@ public class SlotStateDrawer {
         );
     }
 
-    /**
-     * Creates a list of SlotInfo objects, which represent the state of each GE slot.
-     * This abstracts the raw client and wiki data into a unified model for drawing.
-     */
+    /** The offer in each GE slot, as the drawing needs it. */
     private List<Optional<SlotInfo>> createSlotRepresentation() {
         List<Optional<SlotInfo>> slots = new ArrayList<>();
-        GrandExchangeOffer[] currentOffers = client.getGrandExchangeOffers();
-
-        for (int i = 0; i < currentOffers.length; i++) {
-            GrandExchangeOffer localSlot = currentOffers[i];
-            if (localSlot.getState() == GrandExchangeOfferState.EMPTY) {
-                slots.add(Optional.empty());
-            } else {
-                slots.add(clientGeOfferToSlotInfo(i, localSlot));
-            }
+        GrandExchangeOffer[] now = client.getGrandExchangeOffers();
+        for (int i = 0; i < now.length; i++) {
+            GrandExchangeOfferState state = now[i].getState();
+            slots.add(state == GrandExchangeOfferState.EMPTY ? Optional.empty()
+                : Optional.of(new SlotInfo(i, now[i].getItemId(), now[i].getPrice())));
         }
         return slots;
-    }
-
-    /**
-     * Converts a GrandExchangeOffer into a SlotInfo object using wiki margin data.
-     */
-    private Optional<SlotInfo> clientGeOfferToSlotInfo(
-            int index,
-            GrandExchangeOffer offer
-    ) {
-        if (wikiRequest == null || wikiRequest.getData() == null) {
-            return Optional.empty();
-        }
-
-        int itemId = offer.getItemId();
-        WikiItemMargins margins = this.wikiRequest.getData().get(itemId);
-        if (margins == null) {
-            return Optional.empty();
-        }
-
-        long listedPrice = offer.getPrice();
-        GrandExchangeOfferState offerState = offer.getState();
-        boolean isBuy = offerState == GrandExchangeOfferState.BUYING || offerState == GrandExchangeOfferState.BOUGHT;
-        boolean isCompleted = offerState == GrandExchangeOfferState.BOUGHT || offerState == GrandExchangeOfferState.SOLD;
-        SlotPredictedState predictedState = SlotPredictedState.getPredictedState(
-                isBuy,
-                listedPrice,
-                margins.getLow(),
-                margins.getHigh()
-        );
-
-        return Optional.of(
-                new SlotInfo(index, predictedState, itemId, listedPrice, isBuy, isCompleted)
-        );
     }
 
     private void clearHover() {
@@ -448,7 +382,7 @@ public class SlotStateDrawer {
                     .ifPresent(current -> tooltip.showGraphFailure()));
         }
         currentTooltip.setFitToData(plugin.getConfig().priceGraphFitToData());
-        currentTooltip.update(slotInfo, margins);
+        currentTooltip.update(offers.get(slotInfo.getIndex(), slotInfo.getItemId()), margins, System.currentTimeMillis());
         tooltipManager.add(new Tooltip(currentTooltip));
     }
 

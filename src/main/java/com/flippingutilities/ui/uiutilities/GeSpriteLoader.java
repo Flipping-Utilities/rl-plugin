@@ -1,14 +1,18 @@
 package com.flippingutilities.ui.uiutilities;
 
 import com.flippingutilities.controller.FlippingPlugin;
+import com.flippingutilities.v2.ui.components.Theme;
 import net.runelite.api.Client;
 import net.runelite.client.util.ImageUtil;
 
+import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Loads the sprite images into memory and then sets them in the
@@ -37,10 +41,55 @@ public class GeSpriteLoader {
         LEFT_CHILD_IDX, RIGHT_CHILD_IDX, TOP_CHILD_IDX, ITEM_BOX_CHILD_IDX);
 
     public static Map<Integer, Integer> CHILDREN_IDX_TO_DEFAULT_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.DEFAULT_SLOT_SPRITES);
-    public static Map<Integer, Integer> CHILDREN_IDX_TO_RED_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.RED_SLOT_SPRITES);
-    public static Map<Integer, Integer> CHILDREN_IDX_TO_BLUE_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.BLUE_SLOT_SPRITES);
-    public static Map<Integer, Integer> CHILDREN_IDX_TO_GREEN_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.GREEN_SLOT_SPRITES);
-    public static Map<Integer, Integer> CHILDREN_IDX_TO_YELLOW_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.YELLOW_SLOT_SPRITES);
+    /** The plugin's own slot borders, one per state that wants the player, made from one set of images. */
+    public enum Border {
+        /** Outbid or undercut: the brightest. */
+        BEATEN(189546176, Theme.WARN, 1.9),
+        /** Nothing filled for a while: the images as they are, a dull yellow. */
+        IDLE(189546188, null, 1),
+        /** Finished. */
+        DONE(189546200, Color.WHITE, 1.1);
+
+        private final int firstId;
+        private final Color tint;
+        private final double brightness;
+        /** The sprite of each child of the slot widget. */
+        public final Map<Integer, Integer> childToSpriteId;
+
+        Border(int firstId, Color tint, double brightness) {
+            this.firstId = firstId;
+            this.tint = tint;
+            this.brightness = brightness;
+            childToSpriteId = createChildIdxToSpriteIdMap(
+                IntStream.range(firstId, firstId + 12).boxed().collect(Collectors.toList()));
+        }
+
+        /** One of the border's images, e.g. "border_offer_top.png". */
+        public BufferedImage image(String filename) {
+            BufferedImage image = ImageUtil.loadImageResource(FlippingPlugin.class, "/ge-sprites/yellow/" + filename);
+            if (tint == null) {
+                return image;
+            }
+            // behind the item only a hint of the colour
+            double gain = filename.equals(ITEM_BOX) ? 1 : brightness;
+            BufferedImage out = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
+            for (int y = 0; y < image.getHeight(); y++) {
+                for (int x = 0; x < image.getWidth(); x++) {
+                    int p = image.getRGB(x, y);
+                    double v = (p >> 16 & 0xFF) / 255.0 * gain;
+                    out.setRGB(x, y, p & 0xFF000000 | channel(tint.getRed(), v) << 16 | channel(tint.getGreen(), v) << 8
+                        | channel(tint.getBlue(), v));
+                }
+            }
+            return out;
+        }
+
+        private static int channel(int c, double v) {
+            return Math.min(255, (int) Math.round(c * v));
+        }
+    }
+
+    private static final String ITEM_BOX = "selected_item_box.png";
 
     private static List<String> FILE_NAMES = Arrays.asList(
         "border_offer_bottom.png",
@@ -54,14 +103,16 @@ public class GeSpriteLoader {
         "border_offer_left.png",
         "border_offer_right.png",
         "border_offer_top.png",
-        "selected_item_box.png"
+        ITEM_BOX
     );
 
+    /** Gives the client the borders' images: a widget shows one once its sprite id is set to the border's. */
     public static void setClientSpriteOverrides(Client client) {
-        setClientSpriteOverrides(client, "red", CustomSpriteIds.RED_SLOT_SPRITES);
-        setClientSpriteOverrides(client, "green", CustomSpriteIds.GREEN_SLOT_SPRITES);
-        setClientSpriteOverrides(client, "blue", CustomSpriteIds.BLUE_SLOT_SPRITES);
-        setClientSpriteOverrides(client, "yellow", CustomSpriteIds.YELLOW_SLOT_SPRITES);
+        for (Border border : Border.values()) {
+            for (int i = 0; i < FILE_NAMES.size(); i++) {
+                client.getSpriteOverrides().put(border.firstId + i, ImageUtil.getImageSpritePixels(border.image(FILE_NAMES.get(i)), client));
+            }
+        }
     }
 
     /**
@@ -69,28 +120,8 @@ public class GeSpriteLoader {
      * disabled so no trace of the custom slot border sprites is left in the client.
      */
     public static void clearClientSpriteOverrides(Client client) {
-        List<List<Integer>> customSpriteGroups = Arrays.asList(
-            CustomSpriteIds.RED_SLOT_SPRITES,
-            CustomSpriteIds.BLUE_SLOT_SPRITES,
-            CustomSpriteIds.GREEN_SLOT_SPRITES,
-            CustomSpriteIds.YELLOW_SLOT_SPRITES);
-        for (List<Integer> spriteIds : customSpriteGroups) {
-            for (int spriteId : spriteIds) {
-                client.getSpriteOverrides().remove(spriteId);
-            }
-        }
-    }
-
-    /**
-     * Associates the custom sprite ids with the sprite image. To actually change a sprite on screen, we later make
-     * the widget with the sprite we want to change have its sprite id = to some custom sprite id here
-     */
-    private static void setClientSpriteOverrides(Client client, String color, List<Integer> spriteIds) {
-        for (int i = 0; i < spriteIds.size(); i++) {
-            int spriteId = spriteIds.get(i);
-            String filename = FILE_NAMES.get(i);
-            BufferedImage image = ImageUtil.loadImageResource(FlippingPlugin.class, "/ge-sprites/" + color +  "/" + filename);
-            client.getSpriteOverrides().put(spriteId, ImageUtil.getImageSpritePixels(image, client));
+        for (Border border : Border.values()) {
+            border.childToSpriteId.values().forEach(id -> client.getSpriteOverrides().remove(id));
         }
     }
 

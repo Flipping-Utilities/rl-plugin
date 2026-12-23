@@ -1,7 +1,11 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.Theme;
 import java.awt.Color;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.util.List;
 import net.runelite.api.Client;
 import net.runelite.api.gameval.VarbitID;
 
@@ -14,8 +18,8 @@ import net.runelite.api.gameval.VarbitID;
  */
 public enum Palette
 {
-	/** Dark surfaces: HUD, strip plates, transparent chatbox. Text gets a black drop shadow. */
-	DARK(new Color(0x2E, 0xD0, 0x3C), new Color(0xFF, 0x44, 0x44), Color.WHITE, new Color(0xB0, 0xA8, 0x98), new Color(0xF0, 0xC8, 0x40), true),
+	/** Dark surfaces: HUD, strip plates, transparent chatbox. The sidebar's colours; text gets a black drop shadow. */
+	DARK(Theme.GAIN, Theme.LOSS, Color.WHITE, Theme.DETAIL, Theme.WARN, true),
 	/** Beige surfaces: opaque chatbox, GE search results. OSRS chat colours, no shadow. */
 	LIGHT(new Color(0x00, 0x4E, 0x00), new Color(0x80, 0x00, 0x00), Color.BLACK, new Color(0x5A, 0x50, 0x40), new Color(0x6E, 0x40, 0x00), false);
 
@@ -71,11 +75,32 @@ public enum Palette
 	{
 		if (shadow)
 		{
-			return StripRenderer.shadowText(g, s, x, baseline, color);
+			g.setColor(Color.BLACK);
+			g.drawString(s, x + 1, baseline + 1);
 		}
 		g.setColor(color);
 		g.drawString(s, x, baseline);
 		return x + g.getFontMetrics().stringWidth(s);
+	}
+
+	/** Runs of text with their colours, one after the other; returns the x after them. */
+	public int text(Graphics2D g, List<Seg> segs, int x, int baseline)
+	{
+		for (Seg s : segs)
+		{
+			x = text(g, s.getText(), x, baseline, s.getColor());
+		}
+		return x;
+	}
+
+	static int width(FontMetrics fm, List<Seg> segs)
+	{
+		int w = 0;
+		for (Seg s : segs)
+		{
+			w += fm.stringWidth(s.getText());
+		}
+		return w;
 	}
 
 	static double luminance(Color c)

@@ -257,14 +257,14 @@ public class UnresolvedSidebarTest
 		UnresolvedSidebar s = sidebar(k);
 		String sale = k.service.view().getSuggestions().stream().filter(x -> x.getDetector().equals(Det.MISSING_BUY)).findFirst()
 			.get().getRecord().getAnchors().get(0);
-		SaleResult r = new SaleResult(A, 20997, sale, 0, 0, 0, 0, 0, 1, 1_480_000_000L, null, T + 2 * D, true);
+		SaleResult r = new SaleResult(A, 20997, sale, 0, 0, 0, 0, 0, 1, 1_480_000_000L, false, null, T + 2 * D, true);
 		String hint = s.missingBuyHint().hint(r);
 		assertNotNull(hint);
 		assertTrue(hint, hint.startsWith("guess: "));
 		assertTrue(hint, hint.contains("one you kept"));
 		assertFalse(hint, hint.contains("{"));
-		assertTrue(com.flippingutilities.v2.ingame.FlipChatFormatter.flipText("Twisted bow", r, 0, hint)
-			.endsWith("missing buy, " + hint + ", fix it in the sidebar"));
+		assertTrue(com.flippingutilities.v2.ingame.FlipChatFormatter.flipText("Twisted bow", r, hint)
+			.endsWith("missing buy (" + hint + "): fix it in the sidebar"));
 	}
 
 	/** Pre-2.0 stock held over a year: 12 items at {@code unit} each, and one legacy flip making {@code flipProfit}. */

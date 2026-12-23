@@ -205,8 +205,8 @@ public class LedgerLiveProviderTest
 			assertEquals(a.getLastSellAt(), b.getLastSellAt());
 			assertEquals(a.getOpenLots().size(), b.getOpenLots().size());
 			assertEquals(a.getRecentFills().size(), b.getRecentFills().size());
-			assertEquals(a.getLastSale().getProfit(), b.getLastSale().getProfit());
-			assertEquals(a.getLastSale().getMatchedQty(), b.getLastSale().getMatchedQty());
+			assertEquals(a.getLastFlip().getProfit(), b.getLastFlip().getProfit());
+			assertEquals(a.getLastFlip().getMatchedQty(), b.getLastFlip().getMatchedQty());
 		}
 		assertEquals("5 bought, 3 sold (one of them in the running sell)", 2, now.position(AGS).getHeldQty());
 		assertFalse("whip: traded, nothing held", now.position(WHIP).holds());

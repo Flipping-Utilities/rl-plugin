@@ -78,12 +78,12 @@ public final class OpenLotReplay
 			return openLots.isEmpty() ? null : openLots.get(0).openedAt;
 		}
 
-		public SaleResult lastSale()
+		public SaleResult lastFlip()
 		{
 			SaleResult last = null;
 			for (SaleResult s : sales.values())
 			{
-				last = s;
+				last = s.getMatchedQty() > 0 ? s : last;
 			}
 			return last;
 		}
@@ -160,7 +160,7 @@ public final class OpenLotReplay
 			long tax = Shares.share(tradeTax, 0, matched, q);
 			long unmatchedRevenue = Shares.share(t.getSpent(), matched, q, q);
 			sales.put(t.getId(), new SaleResult(t.getAccountId(), t.getItemId(), t.getId(), matched, buyTotal,
-				sellTotal, tax, sellTotal - tax - buyTotal, q - matched, unmatchedRevenue, openedAt, t.getUpdatedAt(),
+				sellTotal, tax, sellTotal - tax - buyTotal, q - matched, unmatchedRevenue, false, openedAt, t.getUpdatedAt(),
 				t.isTerminal()));
 		}
 	}

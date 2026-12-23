@@ -135,7 +135,7 @@ public final class TestSnapshots
 			.lastBuyAt(r.lastBuyAt)
 			.lastSellPrice(r.lastSellPrice)
 			.lastSellAt(r.lastSellAt)
-			.lastSale(r.lastSale())
+			.lastFlip(r.lastFlip())
 			.openLots(r.openLots)
 			.recentFills(r.recentFills)
 			.build();

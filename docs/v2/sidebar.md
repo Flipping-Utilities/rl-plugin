@@ -226,7 +226,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   From 30 minutes on, the age of the wiki price takes the verdict's place ("Idle 22m, wiki 41m old"). A finished one has a white edge ("Sold 1"), and its heading says what
   collecting brings ("frees 2 slots"). Real profit reads "made", a projection always "est", an unknown one says why; a
   long name gives way in the middle, never its variant ("Scythe o… (uncharged)"). The tooltip and the accessible name say what
-  an estimate rests on.
+  an estimate rests on. The game's own slots say the same, from the same `SlotRow` and `OfferText` (w11-strip-spike.md).
 - **Session bar.** Pinned at the bottom of the Trade tab, out of the offers' way: session profit over what it comes from
   ("3 flips in 2h59, +544K/h"), and today over "all sessions". A toast takes its place, so no row above is sliced. "2 not counted" opens the sales whose buy is missing.
 - **Watchlist.** Two parts that fold, starred always first, then recent. Under the name, in columns at fixed places at
@@ -306,7 +306,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - `./gradlew renderItem` renders it and the pages behind it over a real ledger (`ItemScenes`); `renderItemView` renders its loading,
     error and empty states.
 - **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
-  same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotRenderer` /
+  same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotFace` /
   `Palette`; About shows the key):
 
   | Role | Colour | Used for | Never used for |

@@ -1,122 +1,117 @@
 package com.flippingutilities.v2.ingame;
 
-import com.flippingutilities.v2.live.LiveFormat;
 import com.flippingutilities.v2.live.SaleResult;
 import com.flippingutilities.v2.live.SlotView;
+import com.flippingutilities.v2.live.SnapshotBuilder;
+import com.flippingutilities.v2.ui.OfferText;
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.model.SlotRow;
+import java.awt.Color;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import net.runelite.client.chat.ChatColorType;
 import net.runelite.client.chat.ChatMessageBuilder;
 
 /**
- * Builds the game-styled {@code [Flip]} chat lines. Plain-text forms ({@link #flipText} etc.) are what tests check;
- * {@link #flipMessage} wraps the same text with the game's chat colours (highlight = the user's chat colour scheme,
- * so it follows their settings and stays readable on transparent chat).
+ * The {@code [Flip]} chat lines, in the sidebar's words. The text around the figures follows the user's own chat colours.
  * <pre>
- * [Flip] Ghrazi rapier ×1 +1,180,000 (9h, ROI 4.6%) · session +4.10M
- * [Flip] Twisted bow ×1 sold 1.48B · missing buy, fix it in the sidebar
- * [Flip] Abyssal whip idle 30m · wiki sell 1.73M, you list 1.74M
- * [Flip] GE limit reset: Armadyl godsword (8 available)
+ * [Flip] Sold 1 Ghrazi rapier, made +1,011,000 (ROI 4.0%)
+ * [Flip] Sold 1 Twisted bow for 1.48B, missing buy: fix it in the sidebar
+ * [Flip] Abyssal whip: idle 47m, not undercut
+ * [Flip] Armadyl godsword: GE limit reset, 8 left to buy
  * </pre>
  */
 public final class FlipChatFormatter
 {
-	public static final String PREFIX = "[Flip] ";
+	private static final String PREFIX = "[Flip] ";
+
+	/** Part of a line; without a colour it is the chat's own. */
+	private static final class Part
+	{
+		private final String text;
+		private final Color color;
+
+		private Part(String text, Color color)
+		{
+			this.text = text;
+			this.color = color;
+		}
+	}
 
 	private FlipChatFormatter()
 	{
 	}
 
-	public static String flipText(String itemName, SaleResult sale, long sessionProfit)
+	/** @param hint what the plugin guesses about a missing buy ("guess: from Kept +73M"), or null */
+	private static List<Part> flip(String itemName, SaleResult sale, String hint, Palette pal)
 	{
-		return flipText(itemName, sale, sessionProfit, null);
-	}
-
-	/** @param hint W4's guess for a missing buy ("guess: from Kept +73M"), or null */
-	public static String flipText(String itemName, SaleResult sale, long sessionProfit, String hint)
-	{
-		StringBuilder sb = new StringBuilder(PREFIX).append(itemName).append(" ×").append(LiveFormat.exact(sale.totalQty())).append(' ');
+		List<Part> out = new ArrayList<>(6);
+		String why = sale.unknownReason();
+		boolean missing = SnapshotBuilder.MISSING_BUY.equals(why);
+		out.add(new Part("Sold " + UiFormat.exact(sale.totalQty()) + " " + itemName, null));
 		if (sale.getMatchedQty() == 0)
 		{
-			sb.append("sold ").append(LiveFormat.gp(sale.getUnmatchedRevenue())).append(" · missing buy, ")
-				.append(hint == null ? "" : hint + ", ").append("fix it in the sidebar");
-			return sb.toString();
+			out.add(new Part(" for " + UiFormat.gp(sale.getUnmatchedRevenue()) + ", ", null));
+			out.add(new Part(String.valueOf(why), missing ? pal.warn : null));
+			if (missing)
+			{
+				out.add(new Part((hint == null ? "" : " (" + hint + ")") + ": fix it in the sidebar", null));
+			}
+			return out;
 		}
-		sb.append(LiveFormat.signedExact(sale.getProfit())).append(" (");
-		if (sale.heldMillis() != null)
+		out.add(new Part(", made ", null));
+		out.add(new Part(UiFormat.signedExact(sale.getProfit()), pal.signed(sale.getProfit())));
+		out.add(new Part(" (ROI " + UiFormat.percent(sale.roi()) + ")", null));
+		if (why != null)
 		{
-			sb.append(LiveFormat.duration(sale.heldMillis())).append(", ");
+			out.add(new Part(", ", null));
+			out.add(new Part(UiFormat.exact(sale.getUnmatchedQty()) + " " + why, missing ? pal.warn : null));
 		}
-		sb.append("ROI ").append(LiveFormat.percent(sale.roi())).append(')');
-		if (sale.getUnmatchedQty() > 0)
-		{
-			sb.append(" · ").append(LiveFormat.exact(sale.getUnmatchedQty())).append(" missing buy");
-		}
-		sb.append(" · session ").append(LiveFormat.signedGp(sessionProfit));
+		return out;
+	}
+
+	/** The line of a finished sale as plain text. */
+	public static String flipText(String itemName, SaleResult sale, String hint)
+	{
+		StringBuilder sb = new StringBuilder(PREFIX);
+		flip(itemName, sale, hint, Palette.LIGHT).forEach(p -> sb.append(p.text));
 		return sb.toString();
 	}
 
-	/** The notification for an offer the wiki price moved past. */
-	static String beatenText(SlotView slot)
+	/** The same as a chat message; {@code pal} is the chatbox's ({@link Palette#chatbox}). */
+	static String flipMessage(String itemName, SaleResult sale, String hint, Palette pal)
 	{
-		return slot.getItemName() + " was " + SlotTooltipText.beaten(slot.isBuy()) + ": wiki " + (slot.isBuy() ? "buy " : "sell ")
-			+ LiveFormat.gp(slot.getMarketPrice()) + (slot.isBuy() ? ", you bid " : ", you list ") + LiveFormat.gp(slot.getListedPrice());
-	}
-
-	public static String idleText(SlotView slot, long nowMs)
-	{
-		Long since = slot.sinceLastActivity(nowMs);
-		StringBuilder sb = new StringBuilder(PREFIX).append(slot.getItemName()).append(" idle ")
-			.append(since == null ? "" : LiveFormat.duration(since));
-		if (slot.getMarketPrice() > 0)
+		ChatMessageBuilder b = new ChatMessageBuilder().append(ChatColorType.HIGHLIGHT).append(PREFIX);
+		for (Part p : flip(itemName, sale, hint, pal))
 		{
-			sb.append(" · ").append(slot.isBuy() ? "wiki buy " : "wiki sell ").append(LiveFormat.gp(slot.getMarketPrice()))
-				.append(slot.isBuy() ? ", you bid " : ", you list ").append(LiveFormat.gp(slot.getListedPrice()));
+			if (p.color == null)
+			{
+				b.append(ChatColorType.NORMAL).append(p.text);
+			}
+			else
+			{
+				b.append(p.color, p.text);
+			}
 		}
-		return sb.toString();
-	}
-
-	public static String limitResetText(String itemName, int available)
-	{
-		return PREFIX + "GE limit reset: " + itemName + " (" + LiveFormat.exact(available) + " available)";
-	}
-
-	/** The chat message with the game's colours: item name highlighted, profit green/red. */
-	public static String flipMessage(String itemName, SaleResult sale, long sessionProfit)
-	{
-		return flipMessage(itemName, sale, sessionProfit, null);
-	}
-
-	/** @param hint W4's guess for a missing buy, or null */
-	public static String flipMessage(String itemName, SaleResult sale, long sessionProfit, String hint)
-	{
-		return flipMessage(itemName, sale, sessionProfit, hint, Palette.LIGHT);
-	}
-
-	/** @param pal the chatbox's palette ({@link Palette#chatbox}): dark green / dark red on beige, bright on transparent */
-	public static String flipMessage(String itemName, SaleResult sale, long sessionProfit, String hint, Palette pal)
-	{
-		ChatMessageBuilder b = new ChatMessageBuilder()
-			.append(ChatColorType.HIGHLIGHT).append(PREFIX)
-			.append(ChatColorType.NORMAL).append(itemName + " ×" + LiveFormat.exact(sale.totalQty()) + " ");
-		if (sale.getMatchedQty() == 0)
-		{
-			b.append("sold " + LiveFormat.gp(sale.getUnmatchedRevenue()) + " · ")
-				.append(pal.warn, "missing buy")
-				.append(ChatColorType.NORMAL).append(", " + (hint == null ? "" : hint + ", ") + "fix it in the sidebar");
-			return b.build();
-		}
-		b.append(sale.getProfit() >= 0 ? pal.profit : pal.loss, LiveFormat.signedExact(sale.getProfit()))
-			.append(ChatColorType.NORMAL);
-		String rest = flipText(itemName, sale, sessionProfit);
-		int cut = rest.indexOf(LiveFormat.signedExact(sale.getProfit())) + LiveFormat.signedExact(sale.getProfit()).length();
-		b.append(rest.substring(cut));
 		return b.build();
 	}
 
-	public static String plainMessage(String text)
+	/** "Abyssal whip: undercut by 12.0K", "Abyssal whip: idle 47m, not undercut". */
+	static String stateText(SlotView slot, long nowMs, long idleMs)
 	{
-		return new ChatMessageBuilder()
-			.append(ChatColorType.HIGHLIGHT).append(PREFIX)
-			.append(ChatColorType.NORMAL).append(text.startsWith(PREFIX) ? text.substring(PREFIX.length()) : text)
-			.build();
+		String s = OfferText.of(SlotRow.of(slot, nowMs, idleMs), nowMs).getState();
+		return slot.getItemName() + ": " + s.substring(0, 1).toLowerCase(Locale.ROOT) + s.substring(1);
+	}
+
+	static String limitResetText(String itemName, int available)
+	{
+		return itemName + ": GE limit reset, " + UiFormat.exact(available) + " left to buy";
+	}
+
+	static String plainMessage(String text)
+	{
+		return new ChatMessageBuilder().append(ChatColorType.HIGHLIGHT).append(PREFIX).append(ChatColorType.NORMAL)
+			.append(text.startsWith(PREFIX) ? text.substring(PREFIX.length()) : text).build();
 	}
 }
