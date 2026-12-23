@@ -438,7 +438,7 @@ public class ProfitTabTest
 			assertEquals("2 flips", tab.rows().get("i1").model().getSold());
 			assertEquals("Dragon claws, -4.00M, 2 flips, ROI 2.0%, after 10.0K tax", tab.rows().get("i1").accessibleText());
 
-			assertEquals("gains +7.00M, losses -4.00M", tab.heading().sum().accessibleText());
+			assertEquals("3 items, gains +7.00M, losses -4.00M", tab.heading().sum().accessibleText());
 
 			sortBy(ProfitSort.LOSS.label);
 			assertEquals(ProfitSort.LOSS, state.profitSort());
@@ -455,7 +455,7 @@ public class ProfitTabTest
 
 			// without a loss there is no loss to name, and nothing to narrow the list to
 			tab.bind(week().items(Arrays.asList(row("i2", "Abyssal whip", 5_000_000, false))).recipes(new ArrayList<>()).build());
-			assertEquals("gains +5.00M", tab.heading().sum().accessibleText());
+			assertEquals("the gains would be the headline again", "1 item", tab.heading().sum().accessibleText());
 			tab.heading().order().press();
 			assertFalse(labels(tab.heading().lastMenu()).contains("Recipes only"));
 		});

@@ -228,7 +228,7 @@ public class ProfitTab extends Screen
 		sorted = s.getSorted();
 		long gains = sorted.stream().mapToLong(ProfitRow::getProfit).filter(p -> p > 0).sum();
 		long losses = sorted.stream().mapToLong(ProfitRow::getProfit).filter(p -> p < 0).sum();
-		heading.show(s.getOrder().label, gains, losses, s.isByRecipe(), !s.getSnapshot().getRecipes().isEmpty());
+		heading.show(s.getOrder().label, sorted.size(), gains, losses, s.isByRecipe(), !s.getSnapshot().getRecipes().isEmpty());
 		noRecipes.setVisible(sorted.isEmpty());
 		noRecipes.rich("Things you make from parts and sell (sets, blowpipes, decanted potions) are listed here.");
 		bindRows();

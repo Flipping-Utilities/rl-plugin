@@ -8,15 +8,16 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import javax.swing.JComponent;
 import javax.swing.JPopupMenu;
 
 /**
- * "+7.65M -3.89M ———— Biggest change": the heading of the Profit list. Left, what its rows add up to; right, their order, a
- * menu that can also narrow the list to a part. While it does, the left names the part, with a cross to see everything
- * again: "Recipes +3.06M x".
+ * "+7.65M -3.89M ———— Biggest change": the heading of the Profit list. Left, what its rows made and lost, or "19 items"
+ * when they did only one of the two; right, their order, a menu that can also narrow the list to a part. While it does, the
+ * left names the part, with a cross to see everything again: "Recipes +3.06M x".
  */
 public class ListHeading extends JComponent
 {
@@ -136,11 +137,12 @@ public class ListHeading extends JComponent
 	}
 
 	/**
+	 * @param count how many rows there are
 	 * @param gains what the rows made, and {@code losses} (below 0) what they lost
 	 * @param inPart only the part is listed
 	 * @param hasPart there is something in it
 	 */
-	public void show(String order, long gains, long losses, boolean inPart, boolean hasPart)
+	public void show(String order, int count, long gains, long losses, boolean inPart, boolean hasPart)
 	{
 		this.inPart = inPart;
 		this.hasPart = hasPart;
@@ -156,19 +158,17 @@ public class ListHeading extends JComponent
 		}
 		else
 		{
-			List<Seg> text = new ArrayList<>();
-			List<String> spoken = new ArrayList<>();
-			if (gains > 0)
+			String items = UiFormat.plural(count, "item", "items");
+			if (gains > 0 && losses < 0)
 			{
-				text.add(Seg.of(UiFormat.signedGp(gains), Theme.GAIN));
-				spoken.add("gains " + UiFormat.signedGp(gains));
+				sum.show(Arrays.asList(Seg.of(UiFormat.signedGp(gains), Theme.GAIN), Seg.of("  " + UiFormat.signedGp(losses), Theme.LOSS)),
+					items + ", gains " + UiFormat.signedGp(gains) + ", losses " + UiFormat.signedGp(losses), null);
 			}
-			if (losses < 0)
+			else
 			{
-				text.add(Seg.of((gains > 0 ? "  " : "") + UiFormat.signedGp(losses), Theme.LOSS));
-				spoken.add("losses " + UiFormat.signedGp(losses));
+				// all gains or all losses: that is the profit above the list
+				sum.show(Collections.singletonList(Seg.of(items, Theme.DETAIL)), items, null);
 			}
-			sum.show(text, String.join(", ", spoken), null);
 		}
 		if (!order.equals(this.order))
 		{

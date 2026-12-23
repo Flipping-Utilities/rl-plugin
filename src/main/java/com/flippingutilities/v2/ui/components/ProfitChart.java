@@ -417,6 +417,11 @@ public class ProfitChart extends JComponent
 	private List<Integer> named()
 	{
 		List<Integer> sold = IntStream.range(0, bars.size()).filter(i -> bars.get(i).total() != 0).boxed().collect(Collectors.toList());
+		if (sold.size() == 1)
+		{
+			// the profit above the chart
+			return Collections.emptyList();
+		}
 		if (sold.size() > FEW)
 		{
 			int best = extreme(true);
@@ -521,8 +526,8 @@ public class ProfitChart extends JComponent
 			}
 			String text = label(i, before);
 			int w = fm.stringWidth(text);
-			// where the steps are narrow a name begins with its step, else it stands under the middle
-			int x = wide() ? Math.max(0, (x(i) + x(i + 1) - w) / 2) : x(i);
+			// under the middle of its step; the name of a narrow day or month begins with it, as the next steps are part of it
+			int x = wide() || bars.get(i).isClock() ? Math.max(0, (x(i) + x(i + 1) - w) / 2) : x(i);
 			if (x < free)
 			{
 				// the first step can begin just before a round hour
