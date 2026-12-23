@@ -79,8 +79,7 @@ public final class InGameRenders
 	/** The slot borders as {@code SlotStateDrawer} sets them. */
 	static String border(SlotView.State s)
 	{
-		GeSpriteLoader.Border b = SlotStateDrawer.border(s == SlotView.State.OUTBID ? SlotState.OUTBID : s == SlotView.State.IDLE ? SlotState.IDLE
-			: s == SlotView.State.DONE ? SlotState.DONE : SlotState.UNKNOWN);
+		GeSpriteLoader.Border b = SlotStateDrawer.border(SlotState.of(s));
 		return b == null ? null : b.name();
 	}
 
@@ -100,7 +99,7 @@ public final class InGameRenders
 		m.put("08-tip-done", () -> slots(art, null, working(), 2));
 		m.put("09-reprice-armed", () -> reprice(art));
 		m.put("10-sell", () -> setup(art, null, sell()));
-		m.put("11-sell-queued", () -> queued(art));
+		m.put("11-sell-queued", () -> queued(art, 14_900_000, 215));
 		m.put("12-buy", () -> setup(art, null, InGameScenes.setup(working(), now(), AGS, "Armadyl godsword", true, 3, 14_810_001, 61_000_000, 8)));
 		m.put("13-sell-unknown", () -> setup(art, null, InGameScenes.setup(working(), now(), InGameScenes.TBOW, "Twisted bow", false, 1, 1_501_999_999L, 0, 8)));
 		m.put("14-buy-huge", () -> setup(art, null, InGameScenes.busy(now()), InGameScenes.setup(null, now(), InGameScenes.SCYTHE, "Scythe of vitur (uncharged)", true, 1, 1_598_000_001L, 2_147_000_000L, 8)));
@@ -116,6 +115,11 @@ public final class InGameRenders
 		m.put("24-hud-loss", () -> world(art, new Dimension(765, 503), InGameScenes.busy(now())));
 		m.put("25-hud-fresh", () -> world(art, new Dimension(765, 503), InGameScenes.fresh(now())));
 		m.put("26-menu-open", () -> menu(art));
+		m.put("27-slots-states", () -> slots(art, null, InGameScenes.states(now()), -1));
+		m.put("28-reprice-hover", () -> hover(art));
+		m.put("29-offer-hover", () -> queued(art, 15_210_000, 230));
+		m.put("30-tip-overcut", () -> slots(art, null, InGameScenes.states(now()), 2));
+		m.put("31-hud-states", () -> world(art, new Dimension(765, 503), InGameScenes.states(now())));
 		return m;
 	}
 
@@ -166,6 +170,16 @@ public final class InGameRenders
 		return s.draw(new SlotStatusOverlay(s.loop, s.client)).tooltips();
 	}
 
+	/** The mouse on Re-price; what it opens (the tooltip) is left out. */
+	private static GameScreen hover(GameArt art)
+	{
+		GameScreen s = new GameScreen(art, null, false, InGameScenes.states(now()), DEFAULTS);
+		s.slots(InGameRenders::border, InGameScenes.IDLE);
+		Rectangle b = SlotRenderer.reprice(s.slotBounds(0));
+		s.mouse = new Point(b.x + 20, b.y + 7);
+		return s.draw(new SlotStatusOverlay(s.loop, s.client));
+	}
+
 	private static GameScreen menu(GameArt art)
 	{
 		LiveSnapshot snap = working();
@@ -191,13 +205,13 @@ public final class InGameRenders
 		return s.draw(new OfferSetupStripOverlay(s.loop, s.client, s.tooltips)).tooltips();
 	}
 
-	/** A price chip was clicked and waits for the user to open the price box; the mouse is still on it. */
-	private static GameScreen queued(GameArt art)
+	/** A price chip was clicked and waits for the user to open the price box; the mouse is on it, or on the row at {@code y}. */
+	private static GameScreen queued(GameArt art, long price, int y)
 	{
 		LiveSnapshot snap = working();
 		GameScreen s = new GameScreen(art, null, false, snap, DEFAULTS);
 		s.chat(chat(snap, Palette.LIGHT));
-		OfferContext c = InGameScenes.setup(snap, now(), AGS, "Armadyl godsword", false, 2, 14_900_000, 61_000_000, 8);
+		OfferContext c = InGameScenes.setup(snap, now(), AGS, "Armadyl godsword", false, 2, price, 61_000_000, 8);
 		s.setup(c);
 		OfferSetupStripOverlay o = new OfferSetupStripOverlay(s.loop, s.client, s.tooltips);
 		for (Chip chip : ChipResolver.resolve(snap, c, s.loop.options(), s.loop.chipSettings(), null).getPrice())
@@ -208,7 +222,7 @@ public final class InGameRenders
 			}
 		}
 		Rectangle setup = new Rectangle(s.ge.x + 6, s.ge.y + 40, 472, 258);
-		s.mouse = new Point(setup.x + 420, setup.y + 215);
+		s.mouse = new Point(setup.x + 420, setup.y + y);
 		return s.draw(o).tooltips();
 	}
 

@@ -172,6 +172,31 @@ public class SnapshotTest
 		assertEquals(SlotView.State.OUTBID, s.slot(1).state(NOW + 3_600_000, idle));
 	}
 
+	/** Overcut: a buy above both wiki prices or a sell below both, whichever of the two is the higher. */
+	@Test
+	public void pastBothWikiPricesIsOvercut()
+	{
+		long idle = 15 * 60_000;
+		TestSnapshots.ItemState item = state(trade("b1", true, 2, 29_300_000L, 1_000));
+		for (MarketPrices m : new MarketPrices[]{market(14_810_000, 15_210_000), market(15_210_000, 14_810_000)})
+		{
+			LiveSnapshot s = TestSnapshots.build(1, NOW, inputs(item, m,
+				slot(0, true, 15_210_001, 0, 1).build(),
+				slot(1, true, 15_210_000, 0, 1).build(),
+				slot(2, false, 14_809_999, 0, 1).build(),
+				slot(3, false, 14_810_000, 0, 1).build(),
+				slot(4, true, 15_300_000, 0, 1).lastActivityAt(NOW - idle).build(),
+				slot(5, true, 15_300_000, 1, 1).phase(SlotView.Phase.DONE).build()).build());
+			assertEquals(SlotView.State.OVERCUT, s.slot(0).state(NOW, idle));
+			assertEquals("on a wiki price is still in range", SlotView.State.COMPETITIVE, s.slot(1).state(NOW, idle));
+			assertEquals(SlotView.State.OVERCUT, s.slot(2).state(NOW, idle));
+			assertEquals(SlotView.State.COMPETITIVE, s.slot(3).state(NOW, idle));
+			assertEquals("idle wins", SlotView.State.IDLE, s.slot(4).state(NOW, idle));
+			assertEquals(SlotView.State.DONE, s.slot(5).state(NOW, idle));
+			assertEquals("not beaten by anything", 0, s.slot(0).getOutbidBy());
+		}
+	}
+
 	@Test
 	public void percentUndercut()
 	{

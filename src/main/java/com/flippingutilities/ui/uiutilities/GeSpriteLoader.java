@@ -1,7 +1,7 @@
 package com.flippingutilities.ui.uiutilities;
 
 import com.flippingutilities.controller.FlippingPlugin;
-import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.components.SlotLook;
 import net.runelite.api.Client;
 import net.runelite.client.util.ImageUtil;
 
@@ -41,25 +41,27 @@ public class GeSpriteLoader {
         LEFT_CHILD_IDX, RIGHT_CHILD_IDX, TOP_CHILD_IDX, ITEM_BOX_CHILD_IDX);
 
     public static Map<Integer, Integer> CHILDREN_IDX_TO_DEFAULT_SPRITE_ID = createChildIdxToSpriteIdMap(CustomSpriteIds.DEFAULT_SLOT_SPRITES);
-    /** The plugin's own slot borders, one per state that wants the player, made from one set of images. */
+    /** The plugin's own slot borders, one per state, made from one set of images in the colours of {@link SlotLook}. */
     public enum Border {
-        /** Outbid or undercut: the brightest. */
-        BEATEN(189546176, Theme.WARN, 1.9),
-        /** Nothing filled for a while: the images as they are, a dull yellow. */
-        IDLE(189546188, null, 1),
-        /** Finished. */
-        DONE(189546200, Color.WHITE, 1.1);
+        OUTBID(189546176, SlotLook.OUTBID),
+        IDLE(189546188, SlotLook.IDLE),
+        DONE(189546200, SlotLook.DONE),
+        COMPETITIVE(189546212, SlotLook.COMPETITIVE),
+        OVERCUT(189546224, SlotLook.OVERCUT);
 
+        /** The images are grey stone, about half as bright as they can be. */
+        private static final double BRIGHTNESS = 1.9;
+        /** The box behind the item: the state's colour half way to the stone's, light enough for a dark item to stand out. */
+        private static final Color STONE = new Color(0x8C, 0x7C, 0x68);
+        private static final double BOX_BRIGHTNESS = 2;
         private final int firstId;
         private final Color tint;
-        private final double brightness;
         /** The sprite of each child of the slot widget. */
         public final Map<Integer, Integer> childToSpriteId;
 
-        Border(int firstId, Color tint, double brightness) {
+        Border(int firstId, SlotLook look) {
             this.firstId = firstId;
-            this.tint = tint;
-            this.brightness = brightness;
+            this.tint = look.getColor();
             childToSpriteId = createChildIdxToSpriteIdMap(
                 IntStream.range(firstId, firstId + 12).boxed().collect(Collectors.toList()));
         }
@@ -67,18 +69,16 @@ public class GeSpriteLoader {
         /** One of the border's images, e.g. "border_offer_top.png". */
         public BufferedImage image(String filename) {
             BufferedImage image = ImageUtil.loadImageResource(FlippingPlugin.class, "/ge-sprites/yellow/" + filename);
-            if (tint == null) {
-                return image;
-            }
-            // behind the item only a hint of the colour
-            double gain = filename.equals(ITEM_BOX) ? 1 : brightness;
+            boolean box = filename.equals(ITEM_BOX);
+            double gain = box ? BOX_BRIGHTNESS : BRIGHTNESS;
+            Color c = box ? SlotLook.mix(tint, STONE, 0.4) : tint;
             BufferedImage out = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
             for (int y = 0; y < image.getHeight(); y++) {
                 for (int x = 0; x < image.getWidth(); x++) {
                     int p = image.getRGB(x, y);
                     double v = (p >> 16 & 0xFF) / 255.0 * gain;
-                    out.setRGB(x, y, p & 0xFF000000 | channel(tint.getRed(), v) << 16 | channel(tint.getGreen(), v) << 8
-                        | channel(tint.getBlue(), v));
+                    out.setRGB(x, y, p & 0xFF000000 | channel(c.getRed(), v) << 16 | channel(c.getGreen(), v) << 8
+                        | channel(c.getBlue(), v));
                 }
             }
             return out;

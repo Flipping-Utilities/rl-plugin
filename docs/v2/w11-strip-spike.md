@@ -80,8 +80,9 @@ than covering a button. The chatbox placement doesn't depend on the panel at all
 - **A slot** has a shape and the time since the last fill in its title, and on its progress bar one figure: how far the wiki price moved
   past it ("by 12.0K"), else what it makes ("+972K if sold", "est +21.0M", "made +1.01M") or why that is unknown ("missing buy", "no wiki
   price"). The bar's fill goes on in a thin line below; the game's price, the item and the name stay clear.
-- **Borders:** amber = outbid or undercut, a duller yellow = idle, white = finished, the game's own for the rest. Green and red are for money
-  only. One set of images (`ge-sprites/yellow`), coloured by `GeSpriteLoader.Border`.
+- **Borders:** the colour of the offer's state, the game's own without a wiki price. One set of images (`ge-sprites/yellow`), coloured by
+  `GeSpriteLoader.Border` from `SlotLook`, which also has the shapes (see "The states of an offer" in sidebar.md).
+- **Buttons and price rows** are slabs of the interface's stone (`Stone`): raised, lighter under the mouse, pressed in once chosen.
 - **Nothing made up.** An old wiki price shows its age and no exact distance; a sale of more than is held says "1 missing buy" instead of a
   part of the profit; a buy at an unknown price makes the profit unknown, not higher; "est" for a buy, "if sold" for a sell.
 - **The tooltip** (`SlotTooltip`) stands under the slot (above it when there is no room), inside the canvas; the last line says what a

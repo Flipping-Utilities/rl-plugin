@@ -210,6 +210,21 @@ public final class TradeScenes implements LiveSource
 		return s;
 	}
 
+	/** An offer in each state. */
+	public static TradeScenes states(long now)
+	{
+		TradeScenes s = working(now);
+		s.slots.clear();
+		s.items.put(526, new Item(526, "Bones").limit(3_000).activity(3 * MIN));
+		s.offer(false, 4151, 2, 5, 1_742_000, 47 * MIN, false, 134_320L);
+		s.offer(false, 11802, 1, 3, 15_200_000, 4 * MIN, false, 480_000L);
+		s.offer(true, 561, 8_400, 18_000, 125, MIN / 2, false, null);
+		s.offer(false, 22324, 1, 1, 26_950_000, 2 * MIN, true, 1_011_000L);
+		s.offer(true, 12934, 0, 20_000, 160, 22 * MIN, false, null);
+		s.offer(true, 526, 0, 900, 95, 3 * MIN, false, null);
+		return s;
+	}
+
 	/** The selected account isn't the logged-in one (or nobody is logged in): no offers, no limits. */
 	public static TradeScenes loggedOut(long now)
 	{
@@ -247,7 +262,8 @@ public final class TradeScenes implements LiveSource
 		long market = buy ? i.low : i.high;
 		long outbid = !priced ? 0 : Math.max(0, buy ? market - price : price - market);
 		SlotState state = done ? SlotState.DONE : outbid > 0 ? SlotState.OUTBID : ago >= IDLE ? SlotState.IDLE
-			: priced ? SlotState.COMPETITIVE : SlotState.UNKNOWN;
+			: !priced ? SlotState.UNKNOWN : (buy ? price > Math.max(i.low, i.high) : price < Math.min(i.low, i.high)) ? SlotState.OVERCUT
+			: SlotState.COMPETITIVE;
 		Long profit = null;
 		String why = null;
 		if (buy)

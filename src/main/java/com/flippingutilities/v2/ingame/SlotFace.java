@@ -2,12 +2,11 @@ package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.v2.ui.OfferText;
 import com.flippingutilities.v2.ui.UiFormat;
-import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.SlotLook;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.SlotRow;
 import com.flippingutilities.v2.ui.model.SlotState;
-import java.awt.Color;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -21,8 +20,7 @@ import lombok.Value;
 @Value
 class SlotFace
 {
-	Glyph glyph;
-	Color glyphColor;
+	SlotLook look;
 	/** "4m" since the last fill, or empty. */
 	Seg corner;
 	/** "by 12.0K", "+972K if sold", "est +21.0M", "made +1.01M", "missing buy"; may be empty. */
@@ -35,13 +33,12 @@ class SlotFace
 	 */
 	static SlotFace of(SlotRow row, OfferText t, boolean canReprice, long now, boolean showFigure, boolean showReprice)
 	{
-		boolean look = row.getState() == SlotState.OUTBID || row.getState() == SlotState.IDLE;
 		boolean outbid = row.getState() == SlotState.OUTBID;
-		Color c = look ? Theme.WARN : row.getState() == SlotState.DONE ? Color.WHITE : Theme.DETAIL;
+		SlotLook look = t.getLook();
 		String time = !showFigure || row.getLastActivityAt() == null ? "" : UiFormat.duration(now - row.getLastActivityAt());
-		Seg corner = Seg.of(time, row.getState() == SlotState.IDLE ? Theme.WARN : Theme.DETAIL);
+		Seg corner = Seg.of(time, row.getState() == SlotState.IDLE ? look.getText() : Theme.DETAIL);
 		String old = OfferText.oldPrice(row, now);
-		Seg past = Seg.of(old == null ? "by " + UiFormat.gp(row.getOutbidBy()) : old, Theme.WARN);
+		Seg past = old == null ? Seg.of("by " + UiFormat.gp(row.getOutbidBy()), look.getText()) : Seg.of(old, Theme.WARN);
 		boolean reprice = outbid && showReprice && canReprice;
 		List<Seg> figure = !showFigure ? Collections.emptyList() : outbid ? Collections.singletonList(past) : t.getFigure();
 		if (showFigure && !outbid && !row.isBuy() && row.getState() != SlotState.DONE && row.getProfitIfFilled() != null)
@@ -50,6 +47,6 @@ class SlotFace
 			figure = new ArrayList<>(figure);
 			figure.add(Seg.of(" if sold", Theme.DETAIL));
 		}
-		return new SlotFace(t.getGlyph(), c, corner, figure, reprice);
+		return new SlotFace(look, corner, figure, reprice);
 	}
 }
