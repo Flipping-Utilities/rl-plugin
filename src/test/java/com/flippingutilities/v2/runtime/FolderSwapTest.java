@@ -283,16 +283,24 @@ public class FolderSwapTest extends MultiClientFixture
 	 */
 	private void recordInBetween(long at)
 	{
-		try (ProfileStore p = new ProfileStore(Filepath.Unchecked.getRooted(root), StoreOptions.builder().fsync(false).clock(now::get).build()))
+		record(root, A, at, java.util.Arrays.asList(running(60, at), trade("in-between", true, 5, 50_000, at)));
+	}
+
+	static void record(Path root, String hash, long at, List<TradeRecord> seen)
+	{
+		try (ProfileStore p = new ProfileStore(Filepath.Unchecked.getRooted(root), StoreOptions.builder().fsync(false).clock(() -> at).build()))
 		{
-			AccountStore s = p.account(A);
+			AccountStore s = p.account(hash);
 			assertTrue(s.tryAcquirePlayer());
 			FillCoalescer c = new FillCoalescer(new InboxFactLog(s, new Inbox(s), null));
 			c.recover();
-			c.observe(running(60, at), at, at, Quality.LIVE);
-			c.observe(trade("in-between", true, 5, 50_000, at), at, at, Quality.LIVE);
+			for (TradeRecord t : seen)
+			{
+				c.observe(t, at, at, Quality.LIVE);
+			}
 			c.flushAll();
-			s.writePlayerFile(AccountRuntime.SESSION_FILE, ("{\"lv\":1,\"seeded\":true,\"sessionStart\":1,\"sessionMs\":77,\"savedAt\":" + at + "}").getBytes(StandardCharsets.UTF_8), false);
+			s.writePlayerFile(AccountRuntime.SESSION_FILE, ("{\"lv\":1,\"seeded\":true,\"sessionStart\":1,\"sessionMs\":77,\"savedAt\":" + at + "}")
+				.getBytes(StandardCharsets.UTF_8), false);
 			s.releasePlayer();
 		}
 		catch (IOException e)
