@@ -2707,6 +2707,95 @@ public class MultiPcSyncTest
 		assertEquals(400, units(a, x));
 	}
 
+	// ================================================================== requests
+
+	/**
+	 * What one PC asks of the site in half an hour of play, by route: the plugin's own 5 s tick, and an offer that changes
+	 * every so often. Printed as requests an hour.
+	 */
+	@Test
+	public void requestsOfHalfAnHour() throws Exception
+	{
+		int n = 7100;
+		for (long every : new long[]{-1, 0, 60_000, 15_000})
+		{
+			Pc a = pc("R" + n);
+			String x = h(String.valueOf(n));
+			a.seedEmpty("Counter" + n, x);
+			n++;
+			a.start();
+			a.awaitUpgraded("Counter" + (n - 1));
+			if (every >= 0)
+			{
+				a.login(x, "Counter" + (n - 1));
+			}
+			settle(a);
+			a.engine.tick(); // (what settling still asked for)
+			a.net.routes.clear();
+			Life life = new Life(a, x);
+			for (long t = 0; t < 30 * 60_000; t += 5_000)
+			{
+				if (every > 0 && t % every == 0)
+				{
+					life.next();
+					a.engine.requestSync();
+				}
+				a.engine.tick();
+				site.advance(5_000);
+			}
+			String what = every < 0 ? "logged out" : every == 0 ? "idle" : "a change every " + every / 1000 + " s";
+			Map<String, Integer> hour = new TreeMap<>();
+			a.net.routes.forEach((r, c) -> hour.put(r, c * 2));
+			System.out.println("[requests] " + kind + ", " + what + ": " + hour.values().stream().mapToInt(i -> i).sum()
+				+ " an hour " + hour);
+			settle(a);
+			assertEquals("everything is on the site", life.done, a.localState(Collections.singleton(x)).fills.size());
+			a.stop();
+		}
+		check("counted");
+	}
+
+	/** One offer after another: placed, partly filled, complete; a buy, then its sale. */
+	private final class Life
+	{
+		private final Pc pc;
+		private final String account;
+		private TradeRecord now;
+		private int step;
+		/** Offers with a fill. */
+		int done;
+
+		Life(Pc pc, String account)
+		{
+			this.pc = pc;
+			this.account = account;
+		}
+
+		void next()
+		{
+			long at = site.now();
+			boolean buy = (step / 3) % 2 == 0;
+			long price = buy ? 1_500_000 : 1_560_000;
+			switch (step++ % 3)
+			{
+				case 0:
+					now = TradeRecord.builder().id(UUID.randomUUID().toString()).account(account).itemId(4151).buy(buy).slot(buy ? 0 : 1)
+						.offerPrice(price).totalQty(6).filledQty(0).spent(0L).state(TradeState.ACTIVE).createdAt(at).updatedAt(at)
+						.source("plugin").build();
+					break;
+				case 1:
+					done++;
+					now = now.toBuilder().filledQty(2).spent(2 * price).updatedAt(at).build();
+					break;
+				default:
+					now = now.toBuilder().filledQty(6).spent(6 * price).state(TradeState.COMPLETE).updatedAt(at).build();
+			}
+			pc.rt.observe(account, now, at, at, Quality.LIVE);
+			pc.rt.syncNow().join();
+			pc.rt.read(() -> null).join();
+		}
+	}
+
 	// ================================================================== settling
 
 	/** Every live PC syncs until a whole pass moves nothing. */
@@ -3346,6 +3435,8 @@ public class MultiPcSyncTest
 		/** Accounts some derived line of which this PC pushed (transactions, voids, engine movements). */
 		final Set<String> derivedPushed = ConcurrentHashMap.newKeySet();
 		private final Map<String, Integer> derivedCounts = new ConcurrentHashMap<>();
+		/** Calls by route. */
+		final Map<String, Integer> routes = new ConcurrentHashMap<>();
 
 		int derivedPushedCount(String account)
 		{
@@ -3370,6 +3461,7 @@ public class MultiPcSyncTest
 		public SyncWire.Hello hello(Long since) throws IOException, SyncException
 		{
 			check();
+			routes.merge("hello", 1, Integer::sum);
 			return inner.hello(since);
 		}
 
@@ -3377,6 +3469,7 @@ public class MultiPcSyncTest
 		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws IOException, SyncException
 		{
 			check();
+			routes.merge(release ? "release" : "lease", 1, Integer::sum);
 			if (!release)
 			{
 				leaseAsks.add(accountId);
@@ -3389,6 +3482,7 @@ public class MultiPcSyncTest
 			throws IOException, SyncException
 		{
 			check();
+			routes.merge("push", 1, Integer::sum);
 			if (failPushes || pushBudget-- <= 0)
 			{
 				throw new IOException("push failed (test)");
@@ -3438,6 +3532,7 @@ public class MultiPcSyncTest
 		public SyncWire.PullPage pull(String game, long since, int limit) throws IOException, SyncException
 		{
 			check();
+			routes.merge("pull", 1, Integer::sum);
 			if (pullBudget != Integer.MAX_VALUE && pullBudget-- <= 0)
 			{
 				throw new IOException("the line went down (test)");
