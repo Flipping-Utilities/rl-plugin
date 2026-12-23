@@ -78,6 +78,11 @@ public class SidebarViewState
 		{
 			return lastHours == null ? Period.THIS_WEEK : Period.lastHours(lastHours);
 		}
+		if (kind == Period.Kind.SPAN)
+		{
+			// an hour isn't worth coming back to
+			return Period.THIS_WEEK;
+		}
 		return Period.of(kind);
 	}
 
@@ -92,7 +97,7 @@ public class SidebarViewState
 	public Period itemPeriod()
 	{
 		Period.Kind kind = parse(Period.Kind.class, itemPeriod, Period.Kind.LAST_30D);
-		return kind == Period.Kind.CUSTOM || kind == Period.Kind.LAST_HOURS ? Period.LAST_30D : Period.of(kind);
+		return kind == Period.Kind.CUSTOM || kind == Period.Kind.LAST_HOURS || kind == Period.Kind.SPAN ? Period.LAST_30D : Period.of(kind);
 	}
 
 	public ProfitSort profitSort()

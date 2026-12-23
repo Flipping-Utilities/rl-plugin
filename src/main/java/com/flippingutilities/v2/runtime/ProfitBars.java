@@ -66,12 +66,24 @@ final class ProfitBars
 			ZonedDateTime next = plus(at, unit, size);
 			// the first step begins and the last one ends with the period, whatever the months in between do
 			long stop = Math.max(start, ms(next) >= to ? to : instant(next, unit, hotStart));
-			steps.add(new ProfitBar(at.toLocalDateTime(), unit, size, ms(at) > nowMs, 0, 0, 0));
+			steps.add(step(at, next, unit, size, period, range, nowMs));
 			spans.add(new TimeSpan(start, stop));
 			start = stop;
 			at = next;
 		}
 		return new ProfitBars(steps, spans);
+	}
+
+	private static ProfitBar step(ZonedDateTime at, ZonedDateTime next, ProfitBar.Unit unit, int size, Period period, Period.Range range, long nowMs)
+	{
+		// "All" begins with the first sale: nothing of that step is left out
+		boolean cut = ms(at) < range.getFromMs() && period.getKind() != Period.Kind.ALL;
+		ZonedDateTime from = cut ? Instant.ofEpochMilli(range.getFromMs()).atZone(at.getZone()) : at;
+		boolean clock = unit == ProfitBar.Unit.MINUTES || unit == ProfitBar.Unit.HOURS;
+		boolean days = !clock && from.equals(from.truncatedTo(ChronoUnit.DAYS));
+		// a period that ends now goes on in its last step
+		long to = range.getToMs() > nowMs ? ms(next) : Math.min(ms(next), range.getToMs());
+		return new ProfitBar(at.toLocalDateTime(), unit, size, from.toLocalDateTime(), days ? null : new Period.Range(ms(from), to), ms(at) > nowMs, 0, 0, 0);
 	}
 
 	/** When a calendar period that runs now is over; 0 for the others. */
@@ -159,7 +171,7 @@ final class ProfitBars
 			PeriodTotals t = totals.get(i);
 			PeriodTotals.Row recipes = t.getByKind().getOrDefault(TxKind.RECIPE, PeriodTotals.Row.NONE);
 			long investments = t.getInvestments().getProfit();
-			out.add(new ProfitBar(b.getStart(), b.getUnit(), b.getSize(), b.isFuture(), t.getTotal().getProfit() - recipes.getProfit() - investments,
+			out.add(new ProfitBar(b.getStart(), b.getUnit(), b.getSize(), b.getFrom(), b.getSpan(), b.isFuture(), t.getTotal().getProfit() - recipes.getProfit() - investments,
 				recipes.getProfit(), investments));
 		}
 		return out;

@@ -11,7 +11,7 @@ import java.awt.Graphics2D;
 final class NoteLink extends PressRow
 {
 	static final int H = 22;
-	private static final int BASELINE = 16;
+	static final int BASELINE = 16;
 	private static final int GLYPH = 12;
 
 	private Glyph glyph;

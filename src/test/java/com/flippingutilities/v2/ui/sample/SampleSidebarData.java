@@ -347,7 +347,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		for (int i = days - 1; i >= 0; i--)
 		{
 			long[] v = week[(int) ((today.toEpochDay() - i) % 7 + 7) % 7];
-			out.add(new ProfitBar(today.minusDays(i).atStartOfDay(), ProfitBar.Unit.DAYS, 1, false, v[0], v[1], v[2]));
+			out.add(ProfitBar.of(today.minusDays(i).atStartOfDay(), ProfitBar.Unit.DAYS, 1, false, v[0], v[1], v[2]));
 		}
 		return out;
 	}
@@ -358,7 +358,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		for (int i = weeks - 1; i >= 0; i--)
 		{
 			long f = 30_000_000 + (i * 7_919_000L % 21_000_000) - (i == 9 ? 38_000_000 : 0);
-			out.add(new ProfitBar(today.minusWeeks(i).atStartOfDay(), ProfitBar.Unit.DAYS, 7, false, f, (i % 3) * 2_100_000L, i % 4 == 0 ? 5_000_000 : 0));
+			out.add(ProfitBar.of(today.minusWeeks(i).atStartOfDay(), ProfitBar.Unit.DAYS, 7, false, f, (i % 3) * 2_100_000L, i % 4 == 0 ? 5_000_000 : 0));
 		}
 		return out;
 	}

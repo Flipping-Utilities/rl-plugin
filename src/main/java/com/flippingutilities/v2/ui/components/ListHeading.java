@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui.components;
 
+import com.flippingutilities.v2.ui.UiFormat;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
@@ -7,13 +8,15 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import javax.swing.JComponent;
 import javax.swing.JPopupMenu;
 
 /**
- * "Items 15 ———— Biggest first": the heading of a list. Both ends are menus: what is in the list, and its order. Without
- * anything else to choose an end is plain words.
+ * "+7.65M -3.89M ———— Biggest change": the heading of the Profit list. Left, what its rows add up to; right, their order, a
+ * menu that can also narrow the list to a part. While it does, the left names the part, with a cross to see everything
+ * again: "Recipes +3.06M x".
  */
 public class ListHeading extends JComponent
 {
@@ -21,126 +24,201 @@ public class ListHeading extends JComponent
 	private static final int BASELINE = 17;
 	private static final int MARK = 13;
 
-	/** One end: words that open a menu. */
-	public static final class Choice extends PressRow
+	/** Plain figures, or the part shown, which a press leaves. */
+	private static final class Sum extends PressRow
 	{
-		private final List<String> labels = new ArrayList<>();
-		private final List<Runnable> actions = new ArrayList<>();
-		private final Menus menus = new Menus();
-		private final String about;
-		private final boolean right;
-		private String chosen = "";
-		private String label = "";
-		private String count = "";
-		private boolean choice;
+		private List<Seg> text = Collections.emptyList();
+		private String spoken = "";
+		private boolean part;
 
-		/** @param about what is chosen here, for screen readers ("Order") */
-		private Choice(String about, boolean right)
+		void show(List<Seg> text, String spoken, Runnable leave)
 		{
-			this.about = about;
-			this.right = right;
-		}
-
-		public Choice option(String label, Runnable action)
-		{
-			labels.add(label);
-			actions.add(action);
-			return this;
-		}
-
-		public List<String> options()
-		{
-			return new ArrayList<>(labels);
-		}
-
-		/** Runs an option by its label, as the menu does. */
-		public void pick(String label)
-		{
-			actions.get(labels.indexOf(label)).run();
-		}
-
-		public String chosen()
-		{
-			return chosen;
-		}
-
-		/**
-		 * @param chosen the option that is on
-		 * @param label what stands in the heading for it
-		 * @param choice whether there is anything else to choose
-		 */
-		public void show(String chosen, String label, String count, boolean choice)
-		{
-			onPress(choice ? this::open : null);
-			if (!chosen.equals(this.chosen) || !label.equals(this.label) || !count.equals(this.count) || choice != this.choice)
+			onPress(leave);
+			part = leave != null;
+			setToolTipText(part ? "Show everything again" : null);
+			this.spoken = spoken;
+			if (!text.equals(this.text))
 			{
-				this.chosen = chosen;
-				this.label = label;
-				this.count = count;
-				this.choice = choice;
+				this.text = text;
 				revalidate();
 				repaint();
 			}
 		}
 
-		private void open()
-		{
-			JPopupMenu menu = new JPopupMenu();
-			for (int i = 0; i < labels.size(); i++)
-			{
-				menu.add(Menus.item(labels.get(i), labels.get(i).equals(chosen), actions.get(i)));
-			}
-			menus.open(menu, this, new Rectangle(getSize()), right);
-		}
-
-		private String text()
-		{
-			return count.isEmpty() ? label : label + " ";
-		}
-
 		@Override
 		public String accessibleText()
 		{
-			return about + ": " + text() + count;
+			return spoken;
 		}
 
 		@Override
 		public Dimension getPreferredSize()
 		{
 			FontMetrics fm = getFontMetrics(Theme.regular());
-			return new Dimension(2 + fm.stringWidth(text()) + fm.stringWidth(count) + (choice ? MARK : 0), H);
+			return new Dimension(4 + text.stream().mapToInt(s -> fm.stringWidth(s.getText())).sum() + (part ? MARK : 0), H);
+		}
+
+		@Override
+		protected void paintRow(Graphics2D g, int w, int h)
+		{
+			int x = 2;
+			for (Seg s : text)
+			{
+				x = s.paint(g, Theme.regular(), x, BASELINE);
+			}
+			if (part)
+			{
+				Glyph.CROSS.paint(g, x + 4, 8, 8, isHover() ? Color.WHITE : Theme.TEXT);
+			}
+		}
+	}
+
+	/** The order in force; opens the menu. */
+	private final class Order extends PressRow
+	{
+		Order()
+		{
+			onPress(this::open);
+		}
+
+		private void open()
+		{
+			menus.open(menu(), this, new Rectangle(getSize()), true);
+		}
+
+		@Override
+		public String accessibleText()
+		{
+			return "Order: " + order;
+		}
+
+		@Override
+		public Dimension getPreferredSize()
+		{
+			return new Dimension(2 + getFontMetrics(Theme.regular()).stringWidth(order) + MARK, H);
 		}
 
 		@Override
 		protected void paintRow(Graphics2D g, int w, int h)
 		{
 			Color c = isHover() ? Color.WHITE : Theme.TEXT;
-			int x = Seg.of(text(), c).paint(g, Theme.regular(), 2, BASELINE);
-			x = Seg.of(count, c).paint(g, Theme.regular(), x, BASELINE);
-			if (choice)
-			{
-				Glyph.CHEVRON_DOWN.paint(g, x + 3, 8, 8, c);
-			}
+			Glyph.CHEVRON_DOWN.paint(g, Seg.of(order, c).paint(g, Theme.regular(), 2, BASELINE) + 3, 8, 8, c);
 		}
 	}
 
-	private final Choice what = new Choice("Shown", false);
-	private final Choice order = new Choice("Order", true);
+	private final Menus menus = new Menus();
+	private final List<String> labels = new ArrayList<>();
+	private final List<Runnable> actions = new ArrayList<>();
+	private final String part;
+	private final Runnable onPart;
+	private final Runnable onAll;
+	private String order = "";
+	private boolean inPart;
+	private boolean hasPart;
+	private final Sum sum = new Sum();
+	private final Order orderMenu = new Order();
 
-	public ListHeading()
+	/** @param part a part of the list that can be shown alone ("Recipes") */
+	public ListHeading(String part, Runnable onPart, Runnable onAll)
 	{
-		add(what);
-		add(order);
+		this.part = part;
+		this.onPart = onPart;
+		this.onAll = onAll;
+		add(sum);
+		add(orderMenu);
 	}
 
-	public Choice what()
+	/** An order of the menu. */
+	public void order(String label, Runnable action)
 	{
-		return what;
+		labels.add(label);
+		actions.add(action);
 	}
 
-	public Choice order()
+	/**
+	 * @param gains what the rows made, and {@code losses} (below 0) what they lost
+	 * @param inPart only the part is listed
+	 * @param hasPart there is something in it
+	 */
+	public void show(String order, long gains, long losses, boolean inPart, boolean hasPart)
 	{
-		return order;
+		this.inPart = inPart;
+		this.hasPart = hasPart;
+		if (inPart)
+		{
+			long total = gains + losses;
+			List<Seg> text = new ArrayList<>(Collections.singletonList(Seg.of(part, Theme.TEXT)));
+			if (hasPart)
+			{
+				text.add(Seg.of(" " + UiFormat.signedGp(total), Theme.profit(total)));
+			}
+			sum.show(text, part + " only" + (hasPart ? ", " + UiFormat.signedGp(total) : "") + ", show everything again", this::showAll);
+		}
+		else
+		{
+			List<Seg> text = new ArrayList<>();
+			List<String> spoken = new ArrayList<>();
+			if (gains > 0)
+			{
+				text.add(Seg.of(UiFormat.signedGp(gains), Theme.GAIN));
+				spoken.add("gains " + UiFormat.signedGp(gains));
+			}
+			if (losses < 0)
+			{
+				text.add(Seg.of((gains > 0 ? "  " : "") + UiFormat.signedGp(losses), Theme.LOSS));
+				spoken.add("losses " + UiFormat.signedGp(losses));
+			}
+			sum.show(text, String.join(", ", spoken), null);
+		}
+		if (!order.equals(this.order))
+		{
+			this.order = order;
+			orderMenu.repaint();
+		}
+		revalidate();
+	}
+
+	private void showAll()
+	{
+		if (sum.isFocusOwner())
+		{
+			// its press goes away with the part
+			orderMenu.requestFocusInWindow();
+		}
+		onAll.run();
+	}
+
+	private JPopupMenu menu()
+	{
+		JPopupMenu menu = new JPopupMenu();
+		for (int i = 0; i < labels.size(); i++)
+		{
+			menu.add(Menus.item(labels.get(i), labels.get(i).equals(order), actions.get(i)));
+		}
+		if (hasPart || inPart)
+		{
+			menu.addSeparator();
+			menu.add(Menus.item(part + " only", inPart, inPart ? onAll : onPart));
+		}
+		return menu;
+	}
+
+	/** The menu the order opened last (tests). */
+	public JPopupMenu lastMenu()
+	{
+		return menus.last();
+	}
+
+	/** What the rows add up to (tests). */
+	public PressRow sum()
+	{
+		return sum;
+	}
+
+	/** Opens the menu (tests). */
+	public PressRow order()
+	{
+		return orderMenu;
 	}
 
 	@Override
@@ -152,16 +230,16 @@ public class ListHeading extends JComponent
 	@Override
 	public void doLayout()
 	{
-		what.setBounds(0, 0, what.getPreferredSize().width, H);
-		int w = order.getPreferredSize().width;
-		order.setBounds(getWidth() - w, 0, w, H);
+		sum.setBounds(0, 0, sum.getPreferredSize().width, H);
+		int w = orderMenu.getPreferredSize().width;
+		orderMenu.setBounds(getWidth() - w, 0, w, H);
 	}
 
 	@Override
 	protected void paintComponent(Graphics g)
 	{
-		int from = what.getX() + what.getWidth() + 6;
-		int to = order.getX() - 6;
+		int from = sum.getX() + sum.getWidth() + 6;
+		int to = orderMenu.getX() - 6;
 		if (to > from)
 		{
 			g.setColor(Theme.RULE);

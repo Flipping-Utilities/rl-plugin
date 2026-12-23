@@ -5,8 +5,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.flippingutilities.v2.ui.components.ListHeading;
 import com.flippingutilities.v2.ui.components.PressRow;
 import com.flippingutilities.v2.ui.components.ProfitAnswer;
+import com.flippingutilities.v2.ui.components.ProfitChart;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.ProfitBar;
@@ -19,12 +21,17 @@ import java.awt.event.KeyEvent;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import javax.swing.Action;
+import javax.swing.JComponent;
 import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
+import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import org.junit.Before;
 import org.junit.Test;
@@ -66,7 +73,7 @@ public class ProfitTabTest
 
 	private static ProfitBar day(LocalDate day, long flips, long recipes)
 	{
-		return new ProfitBar(day.atStartOfDay(), ProfitBar.Unit.DAYS, 1, day.isAfter(TODAY), flips, recipes, 0);
+		return ProfitBar.of(day.atStartOfDay(), ProfitBar.Unit.DAYS, 1, day.isAfter(TODAY), flips, recipes, 0);
 	}
 
 	private static ProfitSnapshot.ProfitSnapshotBuilder week()
@@ -103,7 +110,7 @@ public class ProfitTabTest
 		assertEquals("made this week", m.getPhrases().get(0));
 		assertEquals("4 flips · ROI 1.2%", m.getCounts());
 		assertEquals("after 850K tax", m.getTax());
-		assertEquals("2 sales not counted", m.getMissing());
+		assertEquals("2 sales not counted", m.getMissing().get(0));
 		assertTrue(m.isCanReview());
 	}
 
@@ -112,12 +119,13 @@ public class ProfitTabTest
 	public void salesNobodyCanReviewSayWhy()
 	{
 		ProfitAnswer.Model m = answer(week().notCounted(14).build());
-		assertEquals("14 sales not counted, no buy known", m.getMissing());
+		assertEquals("14 sales not counted: sold without a buy", m.getMissing().get(0));
+		assertEquals("14 sales not counted: no buy", m.getMissing().get(1));
 		assertFalse(m.isCanReview());
 		// more than the queue holds: a link would lead to a list of 2
 		assertFalse(answer(week().notCounted(219).unresolvedCount(2).build()).isCanReview());
-		assertEquals("Some sales not counted, no buy known", answer(week().notCounted(ProfitSnapshot.SOME).unresolvedCount(2).build()).getMissing());
-		assertEquals("1 sale not counted", answer(week().notCounted(1).unresolvedCount(2).build()).getMissing());
+		assertEquals("Some sales not counted: sold without a buy", answer(week().notCounted(ProfitSnapshot.SOME).unresolvedCount(2).build()).getMissing().get(0));
+		assertEquals("1 sale not counted", answer(week().notCounted(1).unresolvedCount(2).build()).getMissing().get(0));
 	}
 
 	@Test
@@ -134,38 +142,88 @@ public class ProfitTabTest
 		assertEquals("", answer(nothing).getCounts());
 		// a drop was sold: "nothing sold" would be wrong
 		assertEquals("No known profit today", answer(nothing.toBuilder().notCounted(3).build()).getPhrases().get(0));
+		// bought, never sold
+		assertEquals("Your 5.10M of stock counts here once sold.",
+			answer(nothing.toBuilder().period(Period.THIS_WEEK).showHolding(true).holdingAtCost(5_100_000).build()).getCounts());
 	}
 
 	@Test
 	public void periodsAreNamedInWords()
 	{
-		assertEquals("in the last 36 hours", ProfitText.when(Period.lastHours(36), TODAY));
-		assertEquals("in the last 30 days", ProfitText.when(Period.LAST_30D, TODAY));
-		assertEquals("on Fri 11 Dec", ProfitText.when(Period.custom(LocalDate.of(2026, 12, 11), LocalDate.of(2026, 12, 11)), TODAY));
-		assertEquals("in November", ProfitText.when(Period.custom(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30)), TODAY));
-		assertEquals("in February 2024", ProfitText.when(Period.custom(LocalDate.of(2024, 2, 1), LocalDate.of(2024, 2, 29)), TODAY));
-		assertEquals("in 2025", ProfitText.when(Period.custom(LocalDate.of(2025, 1, 1), LocalDate.of(2025, 12, 31)), TODAY));
-		assertEquals("15 Dec 2025 - 14 Jan 2026", ProfitText.when(Period.custom(LocalDate.of(2025, 12, 15), LocalDate.of(2026, 1, 14)), TODAY));
-		assertEquals("this week", ProfitText.shortWhen(Period.THIS_WEEK, TODAY));
-		assertEquals("last 36 hours", ProfitText.shortWhen(Period.lastHours(36), TODAY));
+		assertEquals("in the last 36 hours", when(Period.lastHours(36)));
+		assertEquals("in the last 30 days", when(Period.LAST_30D));
+		assertEquals("on Fri 11 Dec", when(days(2026, 12, 11, 2026, 12, 11)));
+		assertEquals("in November", when(days(2026, 11, 1, 2026, 11, 30)));
+		assertEquals("in February 2024", when(days(2024, 2, 1, 2024, 2, 29)));
+		assertEquals("in 2025", when(days(2025, 1, 1, 2025, 12, 31)));
+		assertEquals("15 Dec 2025 - 14 Jan 2026", when(days(2025, 12, 15, 2026, 1, 14)));
+		assertEquals("this week", ProfitText.shortWhen(Period.THIS_WEEK, TODAY, ZONE));
+		assertEquals("last 36 hours", ProfitText.shortWhen(Period.lastHours(36), TODAY, ZONE));
 	}
 
 	@Test
-	public void hiddenHistoryIsSaidWhereItMatters()
+	public void partsOfADayAreNamedInWords()
 	{
-		long first = LocalDate.of(2026, 12, 1).atStartOfDay(ZONE).toInstant().toEpochMilli();
-		ProfitSnapshot all = week().period(Period.ALL).hiddenBeforeMs(first).build();
-		assertEquals("made since 1 Dec", answer(all).getPhrases().get(0));
-		assertEquals("Older history is hidden", answer(all).getHidden());
-		// the accounts hide different days: there is no one day to name
-		ProfitAnswer.Model differs = answer(all.toBuilder().hiddenDiffers(true).build());
-		assertEquals("made all time", differs.getPhrases().get(0));
-		assertEquals("Some history is hidden", differs.getHidden());
-		// this week begins after it
-		assertEquals("", answer(week().hiddenBeforeMs(first).build()).getHidden());
+		Period hour = span("2026-12-15T14:00", "2026-12-15T15:00");
+		assertEquals("14:00 - 15:00 today", when(hour));
+		assertEquals("14:00", ProfitText.chip(hour, ZONE));
+		assertEquals("23:00 - 00:00, Fri 11 Dec", when(span("2026-12-11T23:00", "2026-12-12T00:00")));
+		Period evening = span("2026-11-20T18:00:41", "2026-11-21T00:00");
+		assertEquals("from 18:00, Fri 20 Nov", when(evening));
+		assertEquals("from 18:00", ProfitText.shortWhen(evening, TODAY, ZONE));
+		assertEquals("20 Nov", ProfitText.chip(evening, ZONE));
+		assertEquals("25 Aug 18:00 - 31 Aug", when(span("2026-08-25T18:00", "2026-09-01T00:00")));
 	}
 
-	// ---- the chart as a way to a day --------------------------------------------------------------------------------
+	private static String when(Period p)
+	{
+		return ProfitText.when(p, TODAY, ZONE);
+	}
+
+	private static Period days(int y, int m, int d, int y2, int m2, int d2)
+	{
+		return Period.custom(LocalDate.of(y, m, d), LocalDate.of(y2, m2, d2));
+	}
+
+	private static Period span(String from, String to)
+	{
+		return Period.span(ms(from), ms(to));
+	}
+
+	private static long ms(String at)
+	{
+		return LocalDateTime.parse(at).atZone(ZONE).toInstant().toEpochMilli();
+	}
+
+	@Test
+	public void theHeadlineIsTrueWithHistoryHidden()
+	{
+		ProfitSnapshot all = week().period(Period.ALL).hiddenBeforeMs(ms("2026-12-01T00:00")).build();
+		assertEquals("made since 1 Dec", answer(all).getPhrases().get(0));
+		assertTrue(answer(all).isHidden());
+		assertEquals("made 1 Dec - 10 Dec", answer(all.toBuilder().period(days(2026, 11, 20, 2026, 12, 10)).build()).getPhrases().get(0));
+		// the accounts hide different days: there is no one day to name
+		assertEquals("made all time, some hidden", answer(all.toBuilder().hiddenDiffers(true).build()).getPhrases().get(0));
+		// this week begins after it
+		assertFalse(answer(week().hiddenBeforeMs(ms("2026-12-01T00:00")).build()).isHidden());
+		ProfitAnswer.Model gone = answer(ProfitSnapshot.builder().hasHistory(true).period(days(2026, 11, 1, 2026, 11, 30)).hiddenBeforeMs(ms("2026-12-01T00:00")).build());
+		assertEquals("November is hidden", gone.getPhrases().get(0));
+		assertTrue(gone.isHidden());
+	}
+
+	/** The session's start isn't in the snapshot: its chart tells whether the cut-off is in it. */
+	@Test
+	public void aSessionIsCutOnlyWhenItBeganBefore()
+	{
+		ProfitSnapshot s = week().period(Period.SESSION).gpPerHour(544_000L).hiddenBeforeMs(ms("2026-12-01T00:00")).build();
+		assertFalse(answer(s).isHidden());
+		assertEquals("+544K/h", answer(s).getRate());
+		ProfitAnswer.Model cut = answer(s.toBuilder().hiddenBeforeMs(ms("2026-12-14T00:00")).build());
+		assertTrue(cut.isHidden());
+		assertEquals("a rate of more than is shown", "", cut.getRate());
+	}
+
+	// ---- the chart as a way into time -------------------------------------------------------------------------------
 
 	@Test
 	public void aBarOpensItsDayAndTheLinkGoesBack() throws Exception
@@ -174,25 +232,87 @@ public class ProfitTabTest
 		{
 			tab.bind(week().build());
 			tab.answer().chart().open(0);
-			assertEquals(Period.custom(LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 14)), state.period());
+			assertEquals(days(2026, 12, 14, 2026, 12, 14), tab.period());
 			assertEquals("14 Dec", tab.periods().selectedLabel());
+			assertEquals("the chosen period is kept, not the way into it", Period.THIS_WEEK, state.period());
 			PressRow back = tab.answer().back();
 			assertEquals("this week", back.accessibleText());
 			back.press();
-			assertEquals(Period.THIS_WEEK, state.period());
+			assertEquals(Period.THIS_WEEK, tab.period());
 			assertFalse(back.isVisible());
 
 			// today's bar is "Today", not a date, and a day to come opens nothing
 			tab.bind(week().build());
 			tab.answer().chart().open(2);
-			assertEquals(Period.THIS_WEEK, state.period());
+			assertEquals(Period.THIS_WEEK, tab.period());
 			tab.answer().chart().open(1);
-			assertEquals(Period.TODAY, state.period());
+			assertEquals(Period.TODAY, tab.period());
 			// choosing a period leaves the way back behind
 			tab.periods().pick(Period.Kind.ALL.name());
 			assertFalse(back.isVisible());
 		});
 	}
+
+	private static ProfitBar hour(int hour, long profit)
+	{
+		LocalDateTime at = TODAY.atTime(hour, 0);
+		return new ProfitBar(at, ProfitBar.Unit.HOURS, 1, at, new Period.Range(ms(at.toString()), ms(at.plusHours(1).toString())), false, profit, 0, 0);
+	}
+
+	@Test
+	public void anHourOpensAndEscapeGoesBackStepByStep() throws Exception
+	{
+		edt(() ->
+		{
+			assertFalse("nothing opened: Escape is the panel's", back().isEnabled());
+			tab.bind(week().build());
+			tab.answer().chart().open(1);
+			tab.bind(week().period(Period.TODAY).bars(Arrays.asList(hour(13, 0), hour(14, -2_000_000), hour(15, 0))).build());
+			tab.answer().chart().open(1);
+			assertEquals(span("2026-12-15T14:00", "2026-12-15T15:00"), tab.period());
+			assertEquals("14:00", tab.periods().selectedLabel());
+			assertEquals("today", tab.answer().back().accessibleText());
+			assertTrue(back().isEnabled());
+			back().actionPerformed(null);
+			assertEquals(Period.TODAY, tab.period());
+			assertEquals("this week", tab.answer().back().accessibleText());
+			back().actionPerformed(null);
+			assertEquals(Period.THIS_WEEK, tab.period());
+			assertFalse(back().isEnabled());
+		});
+	}
+
+	private Action back()
+	{
+		Object name = tab.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0));
+		return tab.getActionMap().get(name);
+	}
+
+	/** "30 days" begins in the evening of a day: its bar says so and opens as that evening. */
+	@Test
+	public void aCutBarOpensAsWhatItShows() throws Exception
+	{
+		edt(() ->
+		{
+			LocalDate first = LocalDate.of(2026, 11, 15);
+			Period evening = span("2026-11-15T18:00", "2026-11-16T00:00");
+			ProfitBar cut = new ProfitBar(first.atStartOfDay(), ProfitBar.Unit.DAYS, 1, first.atTime(18, 0), evening.getSpan(), false, 1_000_000, 0, 0);
+			assertEquals("Sun 15 Nov from 18:00", ProfitChart.when(cut));
+			tab.bind(week().period(Period.LAST_30D).bars(Arrays.asList(cut, day(first.plusDays(1), 2_000_000, 0))).build());
+			tab.answer().chart().open(0);
+			assertEquals(evening, tab.period());
+			assertEquals("15 Nov", tab.periods().selectedLabel());
+
+			// history hidden since a midnight: whole days again
+			ProfitBar month = new ProfitBar(LocalDateTime.parse("2026-12-01T00:00"), ProfitBar.Unit.MONTHS, 1, LocalDateTime.parse("2026-12-10T00:00"), null, false, 1, 0, 0);
+			assertEquals("December 2026 from 10 Dec", ProfitChart.when(month));
+			tab.bind(week().bars(Arrays.asList(month, month)).build());
+			tab.answer().chart().open(0);
+			assertEquals(days(2026, 12, 10, 2026, 12, 31), tab.period());
+		});
+	}
+
+	// ---- the keyboard -----------------------------------------------------------------------------------------------
 
 	@Test
 	public void theArrowKeysWalkTheBars() throws Exception
@@ -200,16 +320,103 @@ public class ProfitTabTest
 		edt(() ->
 		{
 			tab.bind(week().build());
-			Component chart = tab.answer().chart();
-			TradeTabRenders.focus(tab.answer().chart());
-			assertEquals("Tue 15 Dec -2.00M, recipes +2.00M", chart.getAccessibleContext().getAccessibleName());
+			JComponent chart = tab.answer().chart();
+			TradeTabRenders.focus(chart);
+			assertEquals("Tue 15 Dec -2.00M, recipes +2.00M", spoken(chart));
 			key(chart, KeyEvent.VK_RIGHT);
-			assertEquals("not into the days to come", "Tue 15 Dec -2.00M, recipes +2.00M", chart.getAccessibleContext().getAccessibleName());
+			assertEquals("not into the days to come", "Tue 15 Dec -2.00M, recipes +2.00M", spoken(chart));
 			key(chart, KeyEvent.VK_LEFT);
-			assertEquals("Mon 14 Dec +5.00M", chart.getAccessibleContext().getAccessibleName());
+			assertEquals("Mon 14 Dec +5.00M", spoken(chart));
 			key(chart, KeyEvent.VK_ENTER);
-			assertEquals(Period.Kind.CUSTOM, state.period().getKind());
+			assertEquals(days(2026, 12, 14, 2026, 12, 14), tab.period());
+			back().actionPerformed(null);
+			tab.bind(week().build());
+			assertEquals(Period.THIS_WEEK, tab.period());
 		});
+	}
+
+	/** Back from an opened bar the arrow keys are on that bar again, not at the end. */
+	@Test
+	public void backReturnsToTheBar() throws Exception
+	{
+		edt(() ->
+		{
+			// read by the tab itself, so that going back reads the same bars
+			JComponent chart = tab.answer().chart();
+			TradeTabRenders.focus(chart);
+			key(chart, KeyEvent.VK_HOME);
+			String first = spoken(chart);
+			key(chart, KeyEvent.VK_ENTER);
+			assertFalse(tab.period().equals(Period.THIS_WEEK));
+			back().actionPerformed(null);
+			assertEquals(first, spoken(chart));
+		});
+	}
+
+	@Test
+	public void theArrowKeysWalkTheStrip() throws Exception
+	{
+		edt(() ->
+		{
+			JComponent strip = tab.periods();
+			TradeTabRenders.focus(strip);
+			key(strip, KeyEvent.VK_LEFT);
+			assertEquals(Period.TODAY, state.period());
+			key(strip, KeyEvent.VK_LEFT);
+			assertEquals("nothing before it", Period.TODAY, state.period());
+			key(strip, KeyEvent.VK_RIGHT);
+			key(strip, KeyEvent.VK_RIGHT);
+			key(strip, KeyEvent.VK_RIGHT);
+			assertEquals(Period.ALL, state.period());
+			// onto the menu: that opens with Enter only
+			key(strip, KeyEvent.VK_RIGHT);
+			assertEquals(Period.ALL, state.period());
+			assertNull(tab.openedPeriodMenu());
+			key(strip, KeyEvent.VK_ENTER);
+			assertTrue(labels(tab.openedPeriodMenu()).contains("Session"));
+		});
+	}
+
+	@Test
+	public void theHeadingAndTheRowsWorkByKeyboard() throws Exception
+	{
+		edt(() ->
+		{
+			tab.bind(week().build());
+			ListHeading heading = tab.heading();
+			assertTrue(heading.order().isFocusable());
+			assertFalse("plain figures are no stop", heading.sum().isFocusable());
+			key(heading.order(), KeyEvent.VK_ENTER);
+			assertEquals(Arrays.asList("Biggest change", "Best first", "Worst first", "ROI", "Most flips", "Latest", "Recipes only"), labels(heading.lastMenu()));
+			item(heading.lastMenu(), "Recipes only").doClick();
+			assertTrue(state.isByRecipe());
+			tab.bind(week().build());
+			assertTrue(heading.sum().isFocusable());
+			key(heading.sum(), KeyEvent.VK_ENTER);
+			assertFalse(state.isByRecipe());
+
+			tab.bind(week().build());
+			PressRow row = tab.rows().get("i1");
+			assertTrue(row.isFocusable());
+			key(row, KeyEvent.VK_ENTER);
+			assertEquals(SidebarPanel.ITEM, panel.currentCard());
+		});
+	}
+
+	private static String spoken(Component c)
+	{
+		return c.getAccessibleContext().getAccessibleName();
+	}
+
+	private static List<String> labels(JPopupMenu menu)
+	{
+		return Arrays.stream(menu.getComponents()).filter(c -> c instanceof JMenuItem).map(c -> ((JMenuItem) c).getText()).collect(Collectors.toList());
+	}
+
+	private static JMenuItem item(JPopupMenu menu, String label)
+	{
+		return Arrays.stream(menu.getComponents()).filter(c -> c instanceof JMenuItem).map(c -> (JMenuItem) c).filter(i -> i.getText().equals(label))
+			.findFirst().get();
 	}
 
 	private static void key(Component c, int code)
@@ -231,15 +438,33 @@ public class ProfitTabTest
 			assertEquals("2 flips", tab.rows().get("i1").model().getSold());
 			assertEquals("Dragon claws, -4.00M, 2 flips, ROI 2.0%, after 10.0K tax", tab.rows().get("i1").accessibleText());
 
-			tab.heading().order().pick(ProfitSort.LOSS.label);
+			assertEquals("gains +7.00M, losses -4.00M", tab.heading().sum().accessibleText());
+
+			sortBy(ProfitSort.LOSS.label);
 			assertEquals(ProfitSort.LOSS, state.profitSort());
 			tab.bind(week().build());
 			assertEquals("Dragon claws", names().get(0));
 
-			tab.heading().what().pick("Recipes only");
+			sortBy("Recipes only");
 			tab.bind(week().build());
 			assertEquals(Arrays.asList("Armadyl godsword"), names());
+			assertEquals("the headline isn't about these rows alone", "Recipes only, +2.00M, show everything again", tab.heading().sum().accessibleText());
+			tab.heading().sum().press();
+			tab.bind(week().build());
+			assertEquals(3, names().size());
+
+			// without a loss there is no loss to name, and nothing to narrow the list to
+			tab.bind(week().items(Arrays.asList(row("i2", "Abyssal whip", 5_000_000, false))).recipes(new ArrayList<>()).build());
+			assertEquals("gains +5.00M", tab.heading().sum().accessibleText());
+			tab.heading().order().press();
+			assertFalse(labels(tab.heading().lastMenu()).contains("Recipes only"));
 		});
+	}
+
+	private void sortBy(String label)
+	{
+		tab.heading().order().press();
+		item(tab.heading().lastMenu(), label).doClick();
 	}
 
 	/** Lines that come and go take their room from the chart: the list stays where it is. */
@@ -250,8 +475,15 @@ public class ProfitTabTest
 		{
 			tab.bind(week().build());
 			int plain = tab.answer().getPreferredSize().height;
-			tab.bind(week().notCounted(2).unresolvedCount(2).hiddenBeforeMs(now).build());
+			tab.bind(week().notCounted(2).unresolvedCount(2).build());
 			assertEquals(plain, tab.answer().getPreferredSize().height);
+			// hidden history is said in the first line: it takes nothing from the chart
+			tab.answer().setSize(230, plain);
+			tab.answer().doLayout();
+			int chart = tab.answer().chart().getHeight();
+			tab.bind(week().notCounted(2).unresolvedCount(2).hiddenBeforeMs(now).build());
+			assertTrue(tab.answer().showAll().isVisible());
+			assertEquals(chart, tab.answer().chart().getHeight());
 			tab.bind(week().period(Period.LAST_30D).profit(-1).build());
 			assertEquals(plain, tab.answer().getPreferredSize().height);
 		});
@@ -266,8 +498,13 @@ public class ProfitTabTest
 		{
 			tab.bind(week().showHolding(true).holdingAtCost(52_100_000).holdingIfSold(836_000L).showUnresolved(true).unresolvedCount(2)
 				.unresolvedNotCounted(12_100_000).build());
-			assertEquals("Holding 52.1M, at cost, est +836K", tab.stillOut().holding().accessibleText());
-			assertEquals("2 to review, 12.1M not counted", tab.stillOut().review().accessibleText());
+			assertEquals("Holding 52.1M, +836K if sold", tab.stillOut().holding().accessibleText());
+			assertEquals("2 to review, sold for 12.1M", tab.stillOut().review().accessibleText());
+			// a toast takes its place, as on the Trade tab
+			panel.say("Done");
+			assertFalse(tab.stillOut().isVisible());
+			panel.toastView().hideToast();
+			assertTrue(tab.stillOut().isVisible());
 			tab.stillOut().review().press();
 			assertEquals(SidebarPanel.UNRESOLVED, panel.currentCard());
 			panel.back();

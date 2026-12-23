@@ -29,11 +29,11 @@ public class StillOutBar extends JComponent
 	{
 		/** "52.1M", or null when nothing is held. */
 		String holding;
-		/** "at cost, est +836K". */
+		/** "+836K if sold". */
 		String holdingNote;
 		/** "2 to review", or null when there never was a sale to review. */
 		String review;
-		/** "12.1M not counted", or empty. */
+		/** "sold for 12.1M", or empty. */
 		String reviewNote;
 		boolean waiting;
 	}
@@ -105,6 +105,7 @@ public class StillOutBar extends JComponent
 	private final Half holding;
 	private final Half review;
 	private Model model;
+	private boolean covered;
 
 	public StillOutBar(Runnable openHoldings, Runnable openReview)
 	{
@@ -134,9 +135,21 @@ public class StillOutBar extends JComponent
 		}
 		holding.setVisible(m.holding != null);
 		review.setVisible(m.review != null);
-		setVisible(m.holding != null || m.review != null);
+		setVisible(!covered && any());
 		revalidate();
 		repaint();
+	}
+
+	/** Something else stands in its place for now. */
+	public void setCovered(boolean covered)
+	{
+		this.covered = covered;
+		setVisible(!covered && any());
+	}
+
+	private boolean any()
+	{
+		return model != null && (model.holding != null || model.review != null);
 	}
 
 	public Model model()

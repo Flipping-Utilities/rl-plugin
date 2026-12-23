@@ -44,6 +44,7 @@ public final class Menus
 	};
 
 	private boolean closedByButton;
+	private JPopupMenu last;
 
 	public static JMenuItem item(String label, boolean chosen, Runnable action)
 	{
@@ -68,6 +69,11 @@ public final class Menus
 		if (closedByButton)
 		{
 			closedByButton = false;
+			return;
+		}
+		last = menu;
+		if (!owner.isShowing())
+		{
 			return;
 		}
 		menu.addPopupMenuListener(new PopupMenuListener()
@@ -96,5 +102,11 @@ public final class Menus
 			}
 		});
 		menu.show(owner, right ? button.x + button.width - menu.getPreferredSize().width : button.x, button.y + button.height);
+	}
+
+	/** The menu opened last (tests). */
+	public JPopupMenu last()
+	{
+		return last;
 	}
 }

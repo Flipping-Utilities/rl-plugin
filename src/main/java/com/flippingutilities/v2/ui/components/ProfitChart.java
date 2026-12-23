@@ -8,6 +8,7 @@ import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
 import java.awt.event.FocusEvent;
 import java.awt.event.FocusListener;
 import java.awt.event.KeyAdapter;
@@ -16,20 +17,27 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.time.LocalDate;
 import java.time.format.TextStyle;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import javax.accessibility.AccessibleContext;
 import javax.accessibility.AccessibleRole;
 import javax.swing.JComponent;
 import javax.swing.SwingConstants;
+import lombok.Value;
 
 /**
  * Profit per hour, day, month or year: one bar for what a step made in all, up or down from the zero line. The best and the
- * worst step carry their value, so there is no scale to read. The pointer or the arrow keys pick a step: its date, value
- * and parts (flips, recipes, investments) take the place of the axis. A click or Enter opens a day, a month or a year.
+ * worst step carry their value (each step does when they are few), so there is no scale to read. The pointer or the arrow
+ * keys pick a step: its date, value and parts (flips, recipes, investments) take the place of the axis. A click or Enter
+ * opens it.
  */
 public class ProfitChart extends JComponent
 {
@@ -38,6 +46,10 @@ public class ProfitChart extends JComponent
 	private static final int VALUE_H = 13;
 	/** Free pixels between two axis labels. */
 	private static final int LABEL_GAP = 6;
+	/** So many days are named by weekday; the last 7 days begin in an eighth. */
+	private static final int WEEK = 8;
+	/** So many steps with a sale carry their value each. */
+	private static final int FEW = 3;
 	private static final Color HOVER = new Color(0x30, 0x30, 0x30);
 
 	private List<ProfitBar> bars = Collections.emptyList();
@@ -99,7 +111,7 @@ public class ProfitChart extends JComponent
 		});
 	}
 
-	/** What a click on a day, a month or a year does. */
+	/** What a click on a step does. */
 	public void onOpen(Consumer<ProfitBar> onOpen)
 	{
 		this.onOpen = onOpen;
@@ -135,15 +147,19 @@ public class ProfitChart extends JComponent
 		}
 	}
 
-	/** An hour has no page of its own, and the only step of a period is that period. */
+	/** The only step of a period is that period. */
 	private boolean opens(int i)
 	{
-		if (i < 0 || i >= bars.size() || bars.size() < 2 || bars.get(i).isFuture())
+		return i >= 0 && i < bars.size() && bars.size() > 1 && !bars.get(i).isFuture();
+	}
+
+	/** Puts the arrow keys back on the step they came from; without the keyboard here it does nothing. */
+	public void returnTo(int i)
+	{
+		if (cursor >= 0 && opens(i))
 		{
-			return false;
+			moveTo(i);
 		}
-		ProfitBar.Unit unit = bars.get(i).getUnit();
-		return unit != ProfitBar.Unit.MINUTES && unit != ProfitBar.Unit.HOURS;
 	}
 
 	private void hover(int i)
@@ -237,21 +253,24 @@ public class ProfitChart extends JComponent
 
 	// ---- words ------------------------------------------------------------------------------------------------------
 
-	/** "Fri 11 Dec", "Fri 11 Dec 14:00", "December 2026", "2026". */
+	/** "Fri 11 Dec", "Fri 11 Dec from 18:00" when the period begins in it, "Fri 11 Dec 14:00", "December 2026", "2026". */
 	public static String when(ProfitBar b)
 	{
 		LocalDate day = b.getStart().toLocalDate();
+		LocalDate from = b.getFrom().toLocalDate();
+		String time = b.getFrom().toLocalTime().truncatedTo(ChronoUnit.MINUTES).toString();
+		String since = b.isCut() ? " from " + from.getDayOfMonth() + " " + month(from) : "";
 		switch (b.getUnit())
 		{
 			case MINUTES:
 			case HOURS:
-				return UiFormat.day(day) + " " + b.getStart().toLocalTime();
+				return UiFormat.day(day) + " " + time;
 			case DAYS:
-				return UiFormat.day(day);
+				return UiFormat.day(day) + (b.isCut() ? " from " + time : "");
 			case MONTHS:
-				return day.getMonth().getDisplayName(TextStyle.FULL, Locale.ENGLISH) + " " + day.getYear();
+				return day.getMonth().getDisplayName(TextStyle.FULL, Locale.ENGLISH) + " " + day.getYear() + since;
 			default:
-				return String.valueOf(day.getYear());
+				return day.getYear() + since;
 		}
 	}
 
@@ -344,17 +363,18 @@ public class ProfitChart extends JComponent
 
 	private void paintBars(Graphics2D g)
 	{
-		int best = extreme(true);
-		int worst = extreme(false);
-		// one bar alone is the period's profit, which stands above in big
-		boolean values = bars.stream().filter(b -> b.total() != 0).count() > 1;
+		List<Integer> named = named();
+		boolean up = named.stream().anyMatch(i -> bars.get(i).total() > 0);
+		boolean down = named.stream().anyMatch(i -> bars.get(i).total() < 0);
 		int end = getHeight() - AXIS_H;
-		int top = values && best >= 0 ? VALUE_H : 2;
-		int bottom = end - (values && worst >= 0 ? VALUE_H : 2);
-		double max = best < 0 ? 0 : bars.get(best).total();
-		double min = worst < 0 ? 0 : bars.get(worst).total();
+		int top = up ? VALUE_H : 2;
+		// the pixel more is the zero line: bars that go down begin under it
+		int bottom = end - (down ? VALUE_H + 1 : 2);
+		double max = Math.max(0, bars.stream().mapToLong(ProfitBar::total).max().orElse(0));
+		double min = Math.min(0, bars.stream().mapToLong(ProfitBar::total).min().orElse(0));
 		double scale = max == min ? 0 : (bottom - top) / (max - min);
 		int zero = max == min ? bottom : top + (int) Math.round(max * scale);
+		List<Rectangle> taken = new ArrayList<>();
 		for (int i = 0; i < bars.size(); i++)
 		{
 			int x = x(i);
@@ -365,23 +385,27 @@ public class ProfitChart extends JComponent
 				g.fillRect(x, 0, w, end);
 			}
 			long v = bars.get(i).total();
-			if (v != 0)
-			{
-				int gap = w > 14 ? 4 : w > 4 ? 2 : 1;
-				int h = Math.max(1, (int) Math.round(Math.abs(v) * scale));
-				g.setColor(v > 0 ? Theme.GAIN : Theme.LOSS);
-				g.fillRect(x + gap / 2, v > 0 ? zero - h : zero + 1, Math.max(2, w - gap), h);
-			}
+			int gap = w > 14 ? 4 : w > 4 ? 2 : 1;
+			int h = v == 0 ? 0 : Math.max(1, (int) Math.round(Math.abs(v) * scale));
+			Rectangle bar = new Rectangle(x + gap / 2, v > 0 ? zero - h : zero + 1, Math.max(2, w - gap), h);
+			taken.add(bar);
+			g.setColor(v > 0 ? Theme.GAIN : Theme.LOSS);
+			g.fillRect(bar.x, bar.y, bar.width, bar.height);
 		}
 		g.setColor(Theme.MID);
 		g.fillRect(0, zero, getWidth(), 1);
-		if (values && best >= 0)
+		FontMetrics fm = g.getFontMetrics(getFont());
+		for (int i : named)
 		{
-			value(g, best, zero - (int) Math.round(max * scale) - VALUE_H);
-		}
-		if (values && worst >= 0)
-		{
-			value(g, worst, zero + (int) Math.round(-min * scale) + 1);
+			String text = UiFormat.signedGp(bars.get(i).total());
+			Rectangle at = place(fm.stringWidth(text), taken.get(i), bars.get(i).total() > 0, zero, end, taken);
+			if (at != null)
+			{
+				Txt.paintSegs(g, Collections.singletonList(Seg.of(text, Theme.TEXT)), getFont(), SwingConstants.LEFT, at.x, at.y, at.width + 1, at.height);
+				// two values next to each other would read as one
+				at.grow(4, 0);
+				taken.add(at);
+			}
 		}
 		if (cursor >= 0)
 		{
@@ -389,18 +413,47 @@ public class ProfitChart extends JComponent
 		}
 	}
 
-	/** The value of a bar, centred on it as far as the edges allow. */
-	private void value(Graphics2D g, int i, int y)
+	/** The steps that carry their value, the biggest first: all of them when they are few, else the best and the worst. */
+	private List<Integer> named()
 	{
-		String text = UiFormat.signedGp(bars.get(i).total());
-		centred(g, Seg.of(text, Theme.TEXT), (x(i) + x(i + 1)) / 2, y, VALUE_H);
+		List<Integer> sold = IntStream.range(0, bars.size()).filter(i -> bars.get(i).total() != 0).boxed().collect(Collectors.toList());
+		if (sold.size() > FEW)
+		{
+			int best = extreme(true);
+			int worst = extreme(false);
+			sold.removeIf(i -> i != best && i != worst);
+		}
+		sold.sort(Comparator.comparingLong(i -> -Math.abs(bars.get(i).total())));
+		return sold;
 	}
 
-	private void centred(Graphics2D g, Seg s, int middle, int y, int h)
+	/**
+	 * Where the value of a bar goes: at the bar's end, or as near to it as there is room. Never over a bar or another value,
+	 * nor on the other side of the zero line, nor cut by an edge. Null without any room.
+	 */
+	Rectangle place(int w, Rectangle bar, boolean gain, int zero, int end, List<Rectangle> taken)
 	{
-		int w = g.getFontMetrics(getFont()).stringWidth(s.getText());
-		int x = Math.max(0, Math.min(getWidth() - w, middle - w / 2));
-		Txt.paintSegs(g, Collections.singletonList(s), getFont(), SwingConstants.LEFT, x, y, w + 1, h);
+		int wantX = Math.max(0, Math.min(getWidth() - w, bar.x + (bar.width - w) / 2));
+		int wantY = gain ? bar.y - VALUE_H : bar.y + bar.height;
+		Rectangle best = null;
+		int nearest = Integer.MAX_VALUE;
+		for (int y = gain ? 0 : zero + 1; y + VALUE_H <= (gain ? zero : end); y++)
+		{
+			int away = 2 * Math.abs(y - wantY);
+			for (int d = 0; d < getWidth() && d + away < nearest; d++)
+			{
+				for (int x : new int[]{wantX - d, wantX + d})
+				{
+					Rectangle r = new Rectangle(x, y, w, VALUE_H);
+					if (x >= 0 && x + w <= getWidth() && d + away < nearest && taken.stream().noneMatch(r::intersects))
+					{
+						best = r;
+						nearest = d + away;
+					}
+				}
+			}
+		}
+		return best;
 	}
 
 	/** The picked step in place of the axis; where that is too long the weekday goes first, then the parts. */
@@ -421,104 +474,131 @@ public class ProfitChart extends JComponent
 		Txt.paintSegs(g, line, getFont(), SwingConstants.CENTER, 0, getHeight() - AXIS_H + 1, getWidth(), AXIS_H);
 	}
 
+	/** A word under the bars. */
+	@Value
+	static class Label
+	{
+		String text;
+		int x;
+		int width;
+	}
+
 	private void paintAxis(Graphics2D g)
 	{
-		FontMetrics fm = g.getFontMetrics(getFont());
-		int every = every(fm);
-		int now = current();
-		// from the right: days count back from today, so today's label is the one that may never give way
-		int free = getWidth();
-		for (int i = bars.size() - 1; i >= 0; i--)
+		for (Label l : axis(g.getFontMetrics(getFont())))
 		{
-			if (!marks(i, every))
-			{
-				continue;
-			}
-			String label = label(i);
-			int w = fm.stringWidth(label);
-			boolean clock = clock(i);
-			// an hour begins at its bar's left edge and a date ends at its bar's right edge, so the ones at the chart's own
-			// edges stand like the others; a weekday or a month stands under the middle
-			boolean date = bars.get(i).getUnit() == ProfitBar.Unit.DAYS && bars.size() > 8;
-			int x = Math.max(0, Math.min(getWidth() - w, clock ? x(i) : date ? x(i + 1) - w : (x(i) + x(i + 1) - w) / 2));
-			// a date without room before its bar would crowd the next one
-			if (x + w <= free && !(date && x(i + 1) < w))
-			{
-				Color c = i == now && !clock ? Theme.TEXT : Theme.MUTED;
-				Txt.paintSegs(g, Collections.singletonList(Seg.of(label, c)), getFont(), SwingConstants.LEFT, x, getHeight() - AXIS_H + 1, w + 1, AXIS_H);
-				free = x - LABEL_GAP / 2;
-			}
+			Txt.paintSegs(g, Collections.singletonList(Seg.of(l.text, Theme.MUTED)), getFont(), SwingConstants.LEFT, l.x, getHeight() - AXIS_H + 1,
+				l.width + 1, AXIS_H);
 		}
 	}
 
-	private boolean clock(int i)
+	/** The first step is named, then every so many: as few steps between two as leave the names room. */
+	List<Label> axis(FontMetrics fm)
 	{
-		ProfitBar.Unit unit = bars.get(i).getUnit();
-		return unit == ProfitBar.Unit.HOURS || unit == ProfitBar.Unit.MINUTES;
+		int[] rounds = rounds();
+		for (int every : rounds)
+		{
+			List<Label> labels = axis(fm, every, false);
+			if (labels != null)
+			{
+				return labels;
+			}
+		}
+		return axis(fm, rounds[rounds.length - 1], true);
 	}
 
-	/** How many steps stand between two labels, so that they never touch: a round number of hours, days or months. */
-	private int every(FontMetrics fm)
+	/** @param drop leave out a name without room, else it makes this null */
+	private List<Label> axis(FontMetrics fm, int every, boolean drop)
 	{
-		int[] rounds;
-		String widest;
+		List<Label> out = new ArrayList<>();
+		int before = -1;
+		int free = 0;
+		for (int i = 0; i < bars.size(); i++)
+		{
+			if (i > 0 && !marks(i, every))
+			{
+				continue;
+			}
+			String text = label(i, before);
+			int w = fm.stringWidth(text);
+			// where the steps are narrow a name begins with its step, else it stands under the middle
+			int x = wide() ? Math.max(0, (x(i) + x(i + 1) - w) / 2) : x(i);
+			if (x < free)
+			{
+				// the first step can begin just before a round hour
+				if (drop || out.size() == 1 && bars.get(i).isClock())
+				{
+					continue;
+				}
+				return null;
+			}
+			if (x + w <= getWidth())
+			{
+				out.add(new Label(text, x, w));
+				before = i;
+				free = x + w + LABEL_GAP;
+			}
+		}
+		return out;
+	}
+
+	/** Few days or months: weekdays, or a year's months. */
+	private boolean wide()
+	{
+		ProfitBar.Unit unit = bars.get(0).getUnit();
+		return unit == ProfitBar.Unit.DAYS ? bars.size() <= WEEK : !bars.get(0).isClock() && bars.size() <= 12;
+	}
+
+	/** Round numbers of hours, days or months between two names. */
+	private int[] rounds()
+	{
 		ProfitBar b = bars.get(0);
 		switch (b.getUnit())
 		{
 			case MINUTES:
 			case HOURS:
-				int minutes = b.getUnit() == ProfitBar.Unit.HOURS ? 60 : b.getSize();
-				rounds = Arrays.stream(new int[]{5, 10, 15, 30, 60, 120, 180, 360, 720}).filter(m -> m % minutes == 0).map(m -> m / minutes).toArray();
-				widest = "20:00";
-				break;
+				int minutes = minutes(b);
+				return Arrays.stream(new int[]{15, 30, 60, 120, 180, 360, 720}).filter(m -> m % minutes == 0).map(m -> m / minutes).toArray();
 			case DAYS:
-				rounds = new int[]{1, 2, 3, 5, 7, 14};
-				widest = bars.size() <= 8 ? "Wed" : "20 Nov";
-				break;
+				// every second weekday says enough
+				return bars.size() <= 4 ? new int[]{1} : bars.size() <= WEEK ? new int[]{2} : bars.size() <= 16 ? new int[]{2, 3, 5, 7} : new int[]{7, 14, 28};
 			case MONTHS:
-				rounds = new int[]{1, 2, 3, 6, 12};
-				widest = "2026";
-				break;
+				return new int[]{1, 2, 3, 6, 12, 24};
 			default:
-				rounds = new int[]{1, 2, 5};
-				widest = "2026";
+				return new int[]{1, 2, 5, 10};
 		}
-		double slot = getWidth() / (double) bars.size();
-		int need = fm.stringWidth(widest) + LABEL_GAP;
-		return Arrays.stream(rounds).filter(r -> r * slot >= need).findFirst().orElse(rounds[rounds.length - 1]);
 	}
 
-	/** Hours and months stand on round ones; days and years count back from the one running now, so that one is named. */
+	/** Hours stand on round ones; days, months and years count from the first. */
 	private boolean marks(int i, int every)
 	{
 		ProfitBar b = bars.get(i);
-		switch (b.getUnit())
-		{
-			case MINUTES:
-				return b.getStart().toLocalTime().toSecondOfDay() / 60 / b.getSize() % every == 0;
-			case HOURS:
-				return b.getStart().getHour() % every == 0;
-			case MONTHS:
-				return bars.size() > 12 ? (b.getStart().getMonthValue() - 1) % every == 0 : Math.floorMod(current() - i, every) == 0;
-			default:
-				return Math.floorMod(current() - i, every) == 0;
-		}
+		return b.isClock() ? b.getStart().toLocalTime().toSecondOfDay() / 60 % (every * minutes(b)) == 0 : i % every == 0;
 	}
 
-	private String label(int i)
+	private static int minutes(ProfitBar b)
+	{
+		return b.getUnit() == ProfitBar.Unit.HOURS ? 60 : b.getSize();
+	}
+
+	/** What a step is called after the one named before it: "15 Dec", "22", "29", "5 Jan". */
+	private String label(int i, int before)
 	{
 		ProfitBar b = bars.get(i);
 		LocalDate day = b.getStart().toLocalDate();
+		LocalDate first = bars.get(0).getStart().toLocalDate();
+		LocalDate last = bars.get(bars.size() - 1).getStart().toLocalDate();
+		LocalDate named = before < 0 ? null : bars.get(before).getStart().toLocalDate();
 		switch (b.getUnit())
 		{
 			case MINUTES:
 			case HOURS:
-				boolean oneDay = bars.get(0).getStart().toLocalDate().equals(bars.get(bars.size() - 1).getStart().toLocalDate());
-				return b.getStart().getHour() == 0 && b.getStart().getMinute() == 0 && !oneDay ? weekday(day) : b.getStart().toLocalTime().toString();
+				return b.getStart().toLocalTime().toSecondOfDay() == 0 && !first.equals(last) ? weekday(day) : b.getStart().toLocalTime().toString();
 			case DAYS:
-				return bars.size() <= 8 ? weekday(day) : day.getDayOfMonth() + " " + month(day);
+				return bars.size() <= WEEK ? weekday(day)
+					: day.getDayOfMonth() + (named != null && named.getMonth() == day.getMonth() ? "" : " " + month(day));
 			case MONTHS:
-				return bars.size() > 12 && day.getMonthValue() == 1 ? String.valueOf(day.getYear()) : month(day);
+				return month(day) + (first.getYear() == last.getYear() || named != null && named.getYear() == day.getYear() ? "" : " " + day.getYear());
 			default:
 				return String.valueOf(day.getYear());
 		}

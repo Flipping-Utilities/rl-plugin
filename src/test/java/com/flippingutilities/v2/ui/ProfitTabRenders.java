@@ -125,6 +125,14 @@ public final class ProfitTabRenders
 		m.put("18-by-recipe", new Shot(WORKING, WIDE).before(f -> f.state.setByRecipe(true)));
 		m.put("19-old-range", new Shot(WORKING, WIDE).period(Period.custom(LocalDate.of(2025, 12, 15), LocalDate.of(2026, 1, 14))));
 		m.put("20-bar", new Shot(WORKING, WIDE).after(f -> TradeTabRenders.focus(f.panel.<ProfitTab>screen(SidebarPanel.PROFIT).answer().chart())));
+		// deeper: an hour of today, and the day the 30 days begin in
+		m.put("21-hour", new Shot(WORKING, WIDE, NARROW).period(Period.TODAY).after(f -> f.panel.<ProfitTab>screen(SidebarPanel.PROFIT).answer().chart().open(12)));
+		m.put("22-cut-day", new Shot(WORKING, WIDE, NARROW).period(Period.LAST_30D).after(f -> f.panel.<ProfitTab>screen(SidebarPanel.PROFIT).answer().chart().open(0)));
+		m.put("23-hidden-later", new Shot(WORKING, WIDE, NARROW).period(Period.ALL).after(f ->
+		{
+			f.ctl.act(() -> f.ctl.sources().getActions().hideHistoryBefore(AccountScope.of(ProfitLedger.NOVITAS), LocalDate.of(2026, 12, 1)));
+			f.panel.toastView().hideToast();
+		}));
 		return m;
 	}
 

@@ -23,6 +23,8 @@ import com.flippingutilities.v2.ui.model.ProfitSort;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayDeque;
@@ -32,8 +34,10 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
 import java.util.stream.Collectors;
+import javax.swing.AbstractAction;
 import javax.swing.JComponent;
 import javax.swing.JPopupMenu;
+import javax.swing.KeyStroke;
 import javax.swing.border.EmptyBorder;
 
 /**
@@ -46,13 +50,12 @@ public class ProfitTab extends Screen
 	private static final List<Period> STRIP = Arrays.asList(Period.TODAY, Period.THIS_WEEK, Period.LAST_30D, Period.ALL);
 	/** Item rows shown at first and added per "Show more": "All time" for a heavy flipper is thousands of items. */
 	static final int ROWS = 50;
-	private static final String ALL = "Items and recipes", RECIPES = "Recipes only";
 
 	private final Menus menus = new Menus();
 	private final PeriodMenu periodMenu;
 	private final PeriodBar periods;
 	private final ProfitAnswer answer;
-	private final ListHeading heading = new ListHeading();
+	private final ListHeading heading = new ListHeading("Recipes", () -> setByRecipe(true), () -> setByRecipe(false));
 	private final WrapText noRecipes = WrapText.small("", Theme.DETAIL);
 	private final Stack list = new Stack(1);
 	private final KeyedList<String, ProfitRow, ProfitLine> rows;
@@ -69,24 +72,37 @@ public class ProfitTab extends Screen
 	/** The rows in the order last bound (sorted off the EDT). */
 	private List<ProfitRow> sorted = Collections.emptyList();
 	private int shown = ROWS;
-	/** The periods left by clicking bars, the last one on top. */
-	private final Deque<Period> left = new ArrayDeque<>();
+	/** The period chosen in the strip or its menu, as the view state keeps it. */
+	private Period chosen;
+	/** The way from there into the chart, the bar opened last on top. Not kept: it would come back without its way back. */
+	private final Deque<Step> opened = new ArrayDeque<>();
+	/** The bar the arrow keys go back to with the next figures, or -1. */
+	private int returnTo = -1;
+
+	/** A bar that was opened. */
+	@lombok.Value
+	private static class Step
+	{
+		Period period;
+		/** Its place in the chart it was opened from. */
+		int bar;
+	}
 
 	public ProfitTab(SidebarController ctl, Nav nav)
 	{
 		super(ctl, nav);
+		chosen = ctl.state().period();
 		periodMenu = new PeriodMenu(ctl, this, this::setPeriod);
 		periods = new PeriodBar("More", k -> setPeriod(Period.of(Period.Kind.valueOf(k))), this::openPeriodMenu);
-		STRIP.forEach(p -> periods.add(p.getKind().name(), ProfitText.chip(p)));
-		showPeriod(ctl.state().period());
+		STRIP.forEach(p -> periods.add(p.getKind().name(), ProfitText.chip(p, ctl.sources().zone())));
+		showPeriod();
 		answer = new ProfitAnswer(nav::openUnresolved, this::back, () -> periodMenu.hideBefore(null), this::openBar);
 		stillOut = new StillOutBar(nav::openHoldings, nav::openUnresolved);
 
 		for (ProfitSort s : ProfitSort.values())
 		{
-			heading.order().option(s.label, () -> setSort(s));
+			heading.order(s.label, () -> setSort(s));
 		}
-		heading.what().option(ALL, () -> setByRecipe(false)).option(RECIPES, () -> setByRecipe(true));
 		rows = new KeyedList<>(list, ProfitRow::getKey, r -> new ProfitLine(ctl.sources().getIcons()), this::bindRow);
 		showMore.setFont(Theme.small());
 		showMore.setPreferredSize(new Dimension(0, 24));
@@ -106,6 +122,27 @@ public class ProfitTab extends Screen
 		add(stillOut, BorderLayout.SOUTH);
 		// until the first read lands nothing here is known to be empty
 		show(skeleton, periods);
+		bindEscape();
+	}
+
+	/** Escape leaves an opened bar; with nothing opened it is the panel's. */
+	private void bindEscape()
+	{
+		getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "profit-back");
+		getActionMap().put("profit-back", new AbstractAction()
+		{
+			@Override
+			public boolean isEnabled()
+			{
+				return !opened.isEmpty();
+			}
+
+			@Override
+			public void actionPerformed(ActionEvent e)
+			{
+				back();
+			}
+		});
 	}
 
 	/** Of the blocks that take each other's place, shows these. */
@@ -121,7 +158,12 @@ public class ProfitTab extends Screen
 	@Override
 	public void refresh()
 	{
-		Period period = ctl.state().period();
+		if (!ctl.state().period().equals(chosen))
+		{
+			chosen = ctl.state().period();
+			opened.clear();
+		}
+		Period period = period();
 		long now = ctl.sources().now();
 		ProfitSort order = ctl.state().profitSort();
 		boolean byRecipe = ctl.state().isByRecipe();
@@ -156,7 +198,7 @@ public class ProfitTab extends Screen
 	{
 		ProfitSnapshot s = shownView.getSnapshot();
 		snapshot = s;
-		showPeriod(ctl.state().period());
+		showPeriod();
 		stillOut.set(ProfitText.stillOut(s));
 		if (!s.isReady())
 		{
@@ -171,7 +213,9 @@ public class ProfitTab extends Screen
 		}
 		else
 		{
-			answer.set(ProfitText.answer(s, left.peek(), ctl.sources().now(), ctl.sources().zone()));
+			answer.set(ProfitText.answer(s, before(), ctl.sources().now(), ctl.sources().zone()));
+			answer.chart().returnTo(returnTo);
+			returnTo = -1;
 			bindList(shownView);
 			boolean rows = !s.getItems().isEmpty() || !s.getRecipes().isEmpty();
 			show(periods, answer, rows ? heading.getParent() : answer);
@@ -182,9 +226,9 @@ public class ProfitTab extends Screen
 	private void bindList(Shown s)
 	{
 		sorted = s.getSorted();
-		boolean recipes = !s.getSnapshot().getRecipes().isEmpty();
-		heading.what().show(s.isByRecipe() ? RECIPES : ALL, s.isByRecipe() ? "Recipes" : "Items", UiFormat.exact(sorted.size()), recipes || s.isByRecipe());
-		heading.order().show(s.getOrder().label, s.getOrder().label, "", true);
+		long gains = sorted.stream().mapToLong(ProfitRow::getProfit).filter(p -> p > 0).sum();
+		long losses = sorted.stream().mapToLong(ProfitRow::getProfit).filter(p -> p < 0).sum();
+		heading.show(s.getOrder().label, gains, losses, s.isByRecipe(), !s.getSnapshot().getRecipes().isEmpty());
 		noRecipes.setVisible(sorted.isEmpty());
 		noRecipes.rich("Things you make from parts and sell (sets, blowpipes, decanted potions) are listed here.");
 		bindRows();
@@ -242,41 +286,61 @@ public class ProfitTab extends Screen
 
 	// ---- period -----------------------------------------------------------------------------------------------------
 
-	private void showPeriod(Period p)
+	/** What is on screen: the bar opened last, else the chosen period. */
+	Period period()
 	{
-		periods.show(p.getKind().name(), STRIP.contains(p) ? null : ProfitText.chip(p));
+		return opened.isEmpty() ? chosen : opened.peek().getPeriod();
+	}
+
+	/** What an opened bar was a part of, or null. */
+	private Period before()
+	{
+		return opened.isEmpty() ? null : opened.size() == 1 ? chosen : opened.stream().skip(1).findFirst().get().getPeriod();
+	}
+
+	private void showPeriod()
+	{
+		Period p = period();
+		periods.show(p.getKind().name(), STRIP.contains(p) ? null : ProfitText.chip(p, ctl.sources().zone()));
 	}
 
 	/** A period the player chose: there is nothing to go back to. */
 	void setPeriod(Period p)
 	{
-		left.clear();
-		show(p);
-	}
-
-	private void show(Period p)
-	{
-		showPeriod(p);
+		opened.clear();
 		ctl.state().period(p);
+		chosen = ctl.state().period();
+		showPeriod();
 		resort();
 	}
 
-	/** A bar: its day, month or year becomes the period, with a way back. */
+	/** A bar: exactly what it counts becomes the period, with a way back. */
 	private void openBar(ProfitBar b)
 	{
 		LocalDate today = Instant.ofEpochMilli(ctl.sources().now()).atZone(ctl.sources().zone()).toLocalDate();
-		LocalDate from = b.getStart().toLocalDate();
+		LocalDate from = b.getFrom().toLocalDate();
 		LocalDate to = b.end().toLocalDate().minusDays(1);
-		left.push(snapshot.getPeriod());
-		show(from.equals(today) && to.equals(today) ? Period.TODAY : Period.custom(from, to));
+		Period p = b.getSpan() != null ? Period.span(b.getSpan().getFromMs(), b.getSpan().getToMs())
+			: from.equals(today) && to.equals(today) ? Period.TODAY : Period.custom(from, to);
+		opened.push(new Step(p, snapshot.getBars().indexOf(b)));
+		showPeriod();
+		resort();
 	}
 
 	private void back()
 	{
-		if (!left.isEmpty())
+		if (opened.isEmpty())
 		{
-			show(left.pop());
+			return;
 		}
+		if (answer.back().isFocusOwner())
+		{
+			// the link may go away, the chart stays
+			answer.chart().requestFocusInWindow();
+		}
+		returnTo = opened.pop().getBar();
+		showPeriod();
+		resort();
 	}
 
 	private void openPeriodMenu()
@@ -286,13 +350,25 @@ public class ProfitTab extends Screen
 
 	JPopupMenu periodMenu()
 	{
-		return periodMenu.build(ctl.state().period(), snapshot.getHiddenBeforeMs() != null);
+		return periodMenu.build(period(), snapshot.getHiddenBeforeMs() != null);
+	}
+
+	/** The period menu opened last, or null. */
+	JPopupMenu openedPeriodMenu()
+	{
+		return menus.last();
 	}
 
 	/** What the period menu opens under. */
 	Component periodMenuAnchor()
 	{
 		return periods;
+	}
+
+	@Override
+	void toastShown(boolean shown)
+	{
+		stillOut.setCovered(shown);
 	}
 
 	// ---- test hooks ---------------------------------------------------------------------------------------------------

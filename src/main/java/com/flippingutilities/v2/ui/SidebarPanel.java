@@ -172,15 +172,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 			}
 		};
 		toastHolder.setOpaque(false);
-		// with the toast's 26 px: exactly the session bar it stands in for on the Trade tab
+		// with the toast's 26 px: exactly the bar it stands in for on the Trade and the Profit tab
 		toastHolder.setBorder(new EmptyBorder(1, Theme.PAD, 2, Theme.PAD));
-		toast.onShown(shown ->
-		{
-			if (screens.containsKey(TRADE))
-			{
-				this.<TradeTab>screen(TRADE).toastShown(shown);
-			}
-		});
+		toast.onShown(shown -> screens.values().forEach(s -> s.toastShown(shown)));
 		toastHolder.add(toast, BorderLayout.CENTER);
 		center.add(toastHolder, BorderLayout.SOUTH);
 		add(center, BorderLayout.CENTER);
@@ -208,10 +202,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 			s = pages.get(card).get();
 			screens.put(card, s);
 			deck.add(s, card);
-			if (s instanceof TradeTab)
-			{
-				((TradeTab) s).toastShown(toast.isVisible());
-			}
+			s.toastShown(toast.isVisible());
 		}
 		return (S) s;
 	}

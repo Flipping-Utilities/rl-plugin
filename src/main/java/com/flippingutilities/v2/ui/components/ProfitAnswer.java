@@ -4,7 +4,6 @@ import com.flippingutilities.v2.ui.model.ProfitBar;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
-import java.awt.FontMetrics;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.geom.Rectangle2D;
@@ -29,7 +28,7 @@ public class ProfitAnswer extends JComponent
 	/** Baselines. */
 	private static final int FIRST = 18;
 	private static final int SECOND = 33;
-	/** Where the lines after the small print begin, and how far apart they are. */
+	/** Where the line after the small print begins, and how high it is. */
 	private static final int NOTES = 37;
 	private static final int NOTE_H = 15;
 
@@ -50,13 +49,13 @@ public class ProfitAnswer extends JComponent
 		String counts;
 		/** "after 8.59M tax", or empty. */
 		String tax;
-		/** "2 sales not counted", or empty; then a shorter form. */
-		String missing;
-		String missingShort;
+		/** "2 sales not counted", then shorter ways to say it; the first that fits shows. None when all are counted. */
+		@Singular("missingWords")
+		List<String> missing;
 		/** The sales left out wait for an answer; else there is nothing to be done about them. */
 		boolean canReview;
-		/** "Older history is hidden", or empty. */
-		String hidden;
+		/** Older history is hidden in this period: the phrase says since when, a link shows it again. */
+		boolean hidden;
 		/** The period to go back to ("this week"), or empty. */
 		String back;
 		@Builder.Default
@@ -66,7 +65,6 @@ public class ProfitAnswer extends JComponent
 	private final ProfitChart chart = new ProfitChart();
 	private final NoteLink missing = new NoteLink();
 	private final NoteLink back = new NoteLink();
-	private final NoteLink hidden = new NoteLink();
 	private final NoteLink showAll = new NoteLink();
 	private final Runnable onReview;
 	private final Runnable onBack;
@@ -79,7 +77,7 @@ public class ProfitAnswer extends JComponent
 		this.onBack = onBack;
 		this.onShowAll = onShowAll;
 		chart.onOpen(onBar);
-		for (JComponent c : new JComponent[]{back, missing, hidden, showAll, chart})
+		for (JComponent c : new JComponent[]{showAll, missing, back, chart})
 		{
 			add(c);
 		}
@@ -94,8 +92,8 @@ public class ProfitAnswer extends JComponent
 		boolean resized = model == null || height(model) != height(m);
 		model = m;
 		back.show(m.back.isEmpty() ? null : Glyph.BACK, m.back, Theme.LINK, onBack);
-		hidden.show(null, m.hidden, Theme.DETAIL, null);
-		showAll.show(null, m.hidden.isEmpty() ? "" : "Show all", Theme.LINK, onShowAll);
+		showAll.show(null, m.hidden ? "Show all" : "", Theme.LINK, onShowAll);
+		missing.setToolTipText(m.missing.isEmpty() ? null : "Without its buy, what a sale made can't be known");
 		chart.setBars(m.bars);
 		chart.setVisible(!m.bars.isEmpty());
 		doLayout();
@@ -128,16 +126,17 @@ public class ProfitAnswer extends JComponent
 		return missing;
 	}
 
-	private static int notes(Model m)
+	/** Shows the hidden history again (tests). */
+	public PressRow showAll()
 	{
-		return (m.missing.isEmpty() && m.back.isEmpty() ? 0 : 1) + (m.hidden.isEmpty() ? 0 : 1);
+		return showAll;
 	}
 
 	/** Without a sale there is no chart, and no list to keep in its place. */
 	private static int height(Model m)
 	{
 		return !m.bars.isEmpty() || m.profit != null ? HEIGHT
-			: (m.counts.isEmpty() ? FIRST : SECOND) + 9 + notes(m) * NOTE_H;
+			: (m.counts.isEmpty() ? FIRST : SECOND) + 9 + (m.missing.isEmpty() && m.back.isEmpty() ? 0 : NOTE_H);
 	}
 
 	@Override
@@ -154,28 +153,29 @@ public class ProfitAnswer extends JComponent
 			return;
 		}
 		int w = getWidth();
+		int allW = model.hidden ? showAll.getPreferredSize().width : 0;
+		showAll.setBounds(w - PAD - allW, FIRST - NoteLink.BASELINE, allW, NoteLink.H);
 		int y = model.counts.isEmpty() ? NOTES - (SECOND - FIRST) : NOTES;
 		if (!model.missing.isEmpty() || !model.back.isEmpty())
 		{
 			int backW = model.back.isEmpty() ? 0 : back.getPreferredSize().width;
 			back.setBounds(w - PAD - backW, y - 4, backW, NoteLink.H);
-			int room = w - 2 * PAD - backW - 6;
-			FontMetrics fm = getFontMetrics(Theme.small());
-			String text = fm.stringWidth(model.missing) + 16 > room ? model.missingShort : model.missing;
-			missing.show(model.canReview ? Glyph.ALERT : null, text, model.canReview ? Theme.WARN : Theme.DETAIL, model.canReview ? onReview : null);
+			int room = w - 2 * PAD - (backW == 0 ? 0 : backW + 6);
+			for (String text : model.missing)
+			{
+				missing.show(model.canReview ? Glyph.ALERT : null, text, model.canReview ? Theme.WARN : Theme.DETAIL, model.canReview ? onReview : null);
+				if (missing.getPreferredSize().width <= room)
+				{
+					break;
+				}
+			}
+			missing.setVisible(!model.missing.isEmpty());
 			missing.setBounds(PAD - 2, y - 4, Math.min(room, missing.getPreferredSize().width), NoteLink.H);
 			y += NOTE_H;
 		}
 		else
 		{
 			missing.show(null, "", Theme.DETAIL, null);
-		}
-		if (!model.hidden.isEmpty())
-		{
-			int allW = showAll.getPreferredSize().width;
-			showAll.setBounds(w - PAD - allW, y - 4, allW, NoteLink.H);
-			hidden.setBounds(PAD - 2, y - 4, w - 2 * PAD - allW, NoteLink.H);
-			y += NOTE_H;
 		}
 		chart.setBounds(PAD, y + 4, Math.max(1, w - 2 * PAD), Math.max(1, getHeight() - y - 6));
 	}
@@ -188,7 +188,7 @@ public class ProfitAnswer extends JComponent
 			return "";
 		}
 		StringBuilder sb = new StringBuilder(model.profit == null ? "" : model.profit + " ").append(model.phrases.get(0));
-		for (String s : new String[]{model.rate, model.counts, model.tax, model.missing, model.hidden})
+		for (String s : new String[]{model.rate, model.counts, model.tax, model.missing.isEmpty() ? "" : model.missing.get(0)})
 		{
 			sb.append(s.isEmpty() ? "" : ", " + s);
 		}
@@ -233,7 +233,7 @@ public class ProfitAnswer extends JComponent
 			{
 				return;
 			}
-			int end = w - PAD - paintEnd(g, model.rate, model.color, w - PAD, FIRST);
+			int end = model.hidden ? showAll.getX() - 4 : w - PAD - paintEnd(g, model.rate, model.color, w - PAD, FIRST);
 			int x = PAD;
 			if (model.profit != null)
 			{
@@ -267,12 +267,12 @@ public class ProfitAnswer extends JComponent
 		return x;
 	}
 
-	/** The longest way to say it that fits, in the bigger font if one does. */
+	/** The first way to say it that fits, in the bigger font if it can: smaller words say more than fewer. */
 	private void paintPhrase(Graphics2D g, int x, int room)
 	{
-		for (Font f : new Font[]{Theme.regular(), Theme.small()})
+		for (String p : model.phrases)
 		{
-			for (String p : model.phrases)
+			for (Font f : new Font[]{Theme.regular(), Theme.small()})
 			{
 				if (g.getFontMetrics(f).stringWidth(p) <= room)
 				{
