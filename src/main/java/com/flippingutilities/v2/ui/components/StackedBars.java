@@ -1,7 +1,7 @@
 package com.flippingutilities.v2.ui.components;
 
 import com.flippingutilities.v2.ui.UiFormat;
-import com.flippingutilities.v2.ui.model.DayBar;
+import com.flippingutilities.v2.ui.model.ProfitBar;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
@@ -71,7 +71,7 @@ public class StackedBars extends JComponent
 	private static final int LABEL_H = 14;
 	private static final int LEGEND_H = 14;
 
-	private List<DayBar> bars = Collections.emptyList();
+	private List<ProfitBar> bars = Collections.emptyList();
 	private int hover = -1;
 
 	public StackedBars()
@@ -102,7 +102,7 @@ public class StackedBars extends JComponent
 		addMouseMotionListener(mouse);
 	}
 
-	public void setBars(List<DayBar> bars)
+	public void setBars(List<ProfitBar> bars)
 	{
 		if (!bars.equals(this.bars))
 		{
@@ -111,7 +111,7 @@ public class StackedBars extends JComponent
 		}
 	}
 
-	public List<DayBar> getBars()
+	public List<ProfitBar> getBars()
 	{
 		return bars;
 	}
@@ -133,13 +133,57 @@ public class StackedBars extends JComponent
 		return i >= 0 && i < bars.size() ? i : -1;
 	}
 
-	static String tooltip(DayBar b)
+	static String tooltip(ProfitBar b)
 	{
-		String when = b.getDays() == 1 ? UiFormat.day(b.getDay()) : b.getDays() >= 28
-			? b.getDay().getMonth().getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + " " + b.getDay().getYear()
-			: "Week of " + UiFormat.day(b.getDay());
-		return when + ": " + UiFormat.signedGp(b.total()) + " (flips " + UiFormat.signedGp(b.getFlips())
+		return when(b) + ": " + UiFormat.signedGp(b.total()) + " (flips " + UiFormat.signedGp(b.getFlips())
 			+ ", recipes " + UiFormat.signedGp(b.getRecipes()) + ", investments " + UiFormat.signedGp(b.getInvestments()) + ")";
+	}
+
+	/** "Fri 11 Dec", "Fri 11 Dec, 14:00 to 15:00", "December 2026", "2026". */
+	public static String when(ProfitBar b)
+	{
+		LocalDate day = b.getStart().toLocalDate();
+		switch (b.getUnit())
+		{
+			case MINUTES:
+			case HOURS:
+				return UiFormat.day(day) + ", " + b.getStart().toLocalTime() + " to " + b.end().toLocalTime();
+			case DAYS:
+				return UiFormat.day(day);
+			case MONTHS:
+				return day.getMonth().getDisplayName(TextStyle.FULL, Locale.ENGLISH) + " " + day.getYear();
+			default:
+				return String.valueOf(day.getYear());
+		}
+	}
+
+	/** Under a bar: the hour, the weekday (up to 8 days) or the day, the month, the year. */
+	private String axisLabel(ProfitBar b)
+	{
+		LocalDate day = b.getStart().toLocalDate();
+		switch (b.getUnit())
+		{
+			case MINUTES:
+			case HOURS:
+				return b.getStart().toLocalTime().toString();
+			case DAYS:
+				return bars.size() <= 8 ? day.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH) : String.valueOf(day.getDayOfMonth());
+			case MONTHS:
+				return day.getMonth().getDisplayName(TextStyle.SHORT, Locale.ENGLISH);
+			default:
+				return String.valueOf(day.getYear());
+		}
+	}
+
+	/** The step running now, else the last one. */
+	private int current()
+	{
+		int i = bars.size() - 1;
+		while (i > 0 && bars.get(i).isFuture())
+		{
+			i--;
+		}
+		return i;
 	}
 
 	@Override
@@ -163,7 +207,7 @@ public class StackedBars extends JComponent
 			}
 			long max = 1;
 			long min = 0;
-			for (DayBar b : bars)
+			for (ProfitBar b : bars)
 			{
 				long pos = Math.max(0, b.getFlips()) + Math.max(0, b.getRecipes()) + Math.max(0, b.getInvestments());
 				long neg = Math.min(0, b.getFlips()) + Math.min(0, b.getRecipes()) + Math.min(0, b.getInvestments());
@@ -179,7 +223,7 @@ public class StackedBars extends JComponent
 			int barW = Math.max(2, (int) Math.floor(slot) - (bars.size() > 20 ? 1 : 3));
 			for (int i = 0; i < bars.size(); i++)
 			{
-				DayBar b = bars.get(i);
+				ProfitBar b = bars.get(i);
 				int x = 4 + (int) Math.round(i * slot) + (int) ((slot - barW) / 2);
 				int up = zero;
 				int down = zero;
@@ -199,7 +243,7 @@ public class StackedBars extends JComponent
 						down += Math.max(1, ph);
 					}
 				}
-				if (i == bars.size() - 1 || i == hover)
+				if (i == current() || i == hover)
 				{
 					// today and the hovered bar get a frame; it is grey-white, not the selection orange (nothing is selected)
 					g.setColor(i == hover ? Color.WHITE : Theme.LIGHT);
@@ -239,17 +283,14 @@ public class StackedBars extends JComponent
 	private void paintLabels(Graphics2D g, double slot)
 	{
 		FontMetrics fm = g.getFontMetrics(getFont());
-		int every = Math.max(1, (int) Math.ceil(fm.stringWidth("Wed") * 1.4 / slot));
+		int every = Math.max(1, (int) Math.ceil(fm.stringWidth(axisLabel(bars.get(0))) * 1.4 / slot));
 		for (int i = 0; i < bars.size(); i++)
 		{
-			if ((bars.size() - 1 - i) % every != 0)
+			if (i % every != 0)
 			{
 				continue;
 			}
-			LocalDate d = bars.get(i).getDay();
-			String label = bars.size() <= 8 && bars.get(i).getDays() == 1
-				? d.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
-				: String.valueOf(d.getDayOfMonth());
+			String label = axisLabel(bars.get(i));
 			int x = 4 + (int) Math.round(i * slot);
 			Txt.paintSegs(g, Collections.singletonList(Seg.of(label, Theme.DIM)), getFont(),
 				SwingConstants.CENTER, x - 6, CHART_H, (int) slot + 12, LABEL_H);

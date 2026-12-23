@@ -5,7 +5,6 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.PeriodTotals;
-import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.ledger.Preview;
 import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.LiveSnapshot;
@@ -36,7 +35,6 @@ import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
-import com.flippingutilities.v2.ui.model.DayBar;
 import com.flippingutilities.v2.ui.model.FirstRunState;
 import com.flippingutilities.v2.ui.model.HistoryEntry;
 import com.flippingutilities.v2.ui.model.HistoryKind;
@@ -49,7 +47,6 @@ import com.flippingutilities.v2.ui.model.LedgerSource;
 import com.flippingutilities.v2.ui.model.MigrationSource;
 import com.flippingutilities.v2.ui.model.MoveTarget;
 import com.flippingutilities.v2.ui.model.Period;
-import com.flippingutilities.v2.ui.model.ProfitRow;
 import com.flippingutilities.v2.ui.model.ProfitSnapshot;
 import com.flippingutilities.v2.ui.model.SearchHit;
 import com.flippingutilities.v2.ui.model.SidebarActions;
@@ -85,9 +82,6 @@ import lombok.extern.slf4j.Slf4j;
 public final class LedgerSidebarSource implements LiveSource, LedgerSource, SidebarActions, MigrationSource
 {
 	private static final long DAY = 86_400_000L;
-	private static final int MAX_BARS = 30;
-	/** Ranges longer than this get monthly bars ({@link #monthlyBars}). */
-	private static final int MONTHLY_AFTER_DAYS = 62;
 	/** Watchlist: this many recently traded items, plus every starred one. */
 	static final int WATCH_RECENT = 8;
 
@@ -270,11 +264,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			out.put(a.getId(), a.getDisplayName());
 		}
 		return out;
-	}
-
-	private Long hidden(AccountScope scope)
-	{
-		return scope.isAll() ? null : host.hiddenBefore(scope.getAccountId());
 	}
 
 	private static <T> T join(java.util.concurrent.CompletableFuture<T> f)
@@ -519,190 +508,17 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	@Override
 	public ProfitSnapshot profit(AccountScope scope, Period period, long nowMs)
 	{
-		if (!onLedger(scope))
-		{
-			return ProfitSnapshot.builder().period(period).build();
-		}
-		LedgerEngine engine = runtime().engine();
 		Set<String> accts = accounts(scope);
-		Long hidden = hidden(scope);
-		Period.Range range = indexAligned(period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden), nowMs);
-		// the range and every bar of its chart in one call: old months are read from disk once
-		List<Bar> bars = bars(range, nowMs);
-		List<TimeSpan> spans = new ArrayList<>(bars.size() + 1);
-		spans.add(new TimeSpan(range.getFromMs(), range.getToMs()));
-		bars.forEach(b -> spans.add(b.span));
-		List<PeriodTotals> totals = join(engine.totals(spans, accts));
-		PeriodTotals t = totals.get(0);
-		PeriodTotals.Row total = t.getTotal();
-		Map<String, String> accountNames = accountNames();
-		List<ProfitRow> items = new ArrayList<>();
-		for (Map.Entry<Integer, PeriodTotals.Row> e : t.getByItem().entrySet())
+		if (accts.isEmpty())
 		{
-			PeriodTotals.Row r = e.getValue();
-			if (r.getCount() == 0 && r.getProfit() == 0)
-			{
-				continue;
-			}
-			items.add(ProfitRow.builder().key(String.valueOf(e.getKey())).itemId(e.getKey()).name(name(e.getKey()))
-				.profit(r.getProfit()).flips((int) r.getCount()).roi(r.getCost() > 0 ? (double) r.getProfit() / r.getCost() : null)
-				.lastAt(range.getToMs() - 1).accountName(scope.isAll() && accts.size() == 1 ? accountNames.get(accts.iterator().next()) : null)
-				.build());
+			return ProfitSnapshot.builder().period(period).ready(false).build();
 		}
-		PeriodTotals.Row flips = t.getByKind().get(TxKind.FLIP);
-		LedgerSnapshot snap = runtime().snapshot();
-		long atCost = 0;
-		Long ifSold = 0L;
-		LiveSnapshot live = this.live.current();
-		long unresolvedUnits = 0;
-		long unresolvedValue = 0;
-		for (String a : accts)
-		{
-			for (LedgerPosition p : snap.getPositions().getOrDefault(a, Collections.emptyMap()).values())
-			{
-				long cost = flipCost(p);
-				long qty = flipQty(p);
-				if (qty <= 0)
-				{
-					continue;
-				}
-				atCost += cost;
-				Long worth = worth(live, p.getItemId(), qty, nowMs);
-				ifSold = ifSold == null || worth == null ? null : ifSold + worth - cost;
-			}
-			long[] u = snap.getUnresolved().get(a);
-			if (u != null)
-			{
-				unresolvedUnits += u[0];
-				unresolvedValue += u[1];
-			}
-		}
-		Long gpPerHour = null;
-		if (period.getKind() == Period.Kind.SESSION && live.getAccountId() != null && scope.covers(live.getAccountId()))
-		{
-			gpPerHour = live.getSession().gpPerHour();
-		}
-		boolean any = total.getCount() > 0 || !snap.getPositions().isEmpty()
-			|| join(engine.totals(0, Long.MAX_VALUE, accts)).getTotal().getCount() > 0;
-		return ProfitSnapshot.builder().period(period).profit(total.getProfit())
-			.flips((int) (flips == null ? 0 : flips.getCount()))
-			.roi(total.getCost() > 0 ? (double) total.getProfit() / total.getCost() : null).gpPerHour(gpPerHour)
-			.bars(dayBars(bars, totals.subList(1, totals.size()))).items(items)
-			.showHolding(atCost > 0).holdingAtCost(atCost).holdingIfSold(ifSold)
-			.showUnresolved(unresolvedUnits > 0).unresolvedCount((int) Math.min(Integer.MAX_VALUE, unresolvedUnits))
-			.unresolvedNotCounted(unresolvedValue)
-			.hiddenBeforeMs(hidden).hasHistory(any).build();
+		return new ProfitReport(runtime(), oldTotals, host, scope, accts).of(period, nowMs, sessionStartMs(scope), live.current(),
+			holdings(scope, nowMs), accountNames(), this::name);
 	}
 
-	/** How far a local calendar boundary can sit from the UTC one (UTC-12 to UTC+14). */
-	private static final long ZONE_SLACK_MS = 14 * 3_600_000L;
-
-	/**
-	 * A range starting within a time zone's offset of a UTC month start, in a month older than the engine's hot
-	 * window ("This year" from 1 January local time), starts at that UTC month start instead: totals of whole months
-	 * come from the engine's index, while a cut month that old is summed from the journal, from that month to today
-	 * (seconds on a converted account, whose whole past is journaled in its upgrade month). The approximation counts
-	 * (or skips) the few hours between local and UTC midnight of that first day.
-	 */
-	static Period.Range indexAligned(Period.Range range, long nowMs)
-	{
-		long from = range.getFromMs();
-		if (from <= 0)
-		{
-			return range;
-		}
-		java.time.ZonedDateTime at = Instant.ofEpochMilli(from + ZONE_SLACK_MS).atZone(java.time.ZoneOffset.UTC);
-		java.time.YearMonth m = java.time.YearMonth.from(at);
-		long start = m.atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
-		java.time.YearMonth hot = java.time.YearMonth.from(Instant.ofEpochMilli(nowMs).atZone(java.time.ZoneOffset.UTC)).minusMonths(1);
-		if (start == from || Math.abs(from - start) > ZONE_SLACK_MS || !m.isBefore(hot) || start >= range.getToMs())
-		{
-			return range;
-		}
-		return new Period.Range(start, range.getToMs());
-	}
-
-	/** A bar of the chart before its totals are known. */
-	private static final class Bar
-	{
-		final LocalDate day;
-		final int days;
-		/** What the bar counts (empty when the range holds none of its days). */
-		final TimeSpan span;
-
-		Bar(LocalDate day, int days, long fromMs, long toMs)
-		{
-			this.day = day;
-			this.days = days;
-			this.span = new TimeSpan(fromMs, Math.max(fromMs, toMs));
-		}
-	}
-
-	/** The bars with their totals; none when no transaction falls in any. */
-	private static List<DayBar> dayBars(List<Bar> bars, List<PeriodTotals> totals)
-	{
-		List<DayBar> out = new ArrayList<>(bars.size());
-		boolean any = false;
-		for (int i = 0; i < bars.size(); i++)
-		{
-			PeriodTotals t = totals.get(i);
-			PeriodTotals.Row recipes = t.getByKind().get(TxKind.RECIPE);
-			PeriodTotals.Row merch = t.getByPool().get(Pool.MERCH);
-			long r = recipes == null ? 0 : recipes.getProfit();
-			long m = merch == null ? 0 : merch.getProfit();
-			any |= t.getTotal().getCount() > 0;
-			out.add(new DayBar(bars.get(i).day, bars.get(i).days, t.getTotal().getProfit() - r - m, r, m));
-		}
-		return any ? out : Collections.emptyList();
-	}
-
-	private List<Bar> bars(Period.Range range, long nowMs)
-	{
-		ZoneId zone = host.zone();
-		long fromMs = range.getFromMs();
-		if (fromMs <= 0)
-		{
-			// "All": the last year
-			fromMs = Math.max(0, nowMs - 365 * DAY);
-		}
-		LocalDate from = Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate();
-		LocalDate to = Instant.ofEpochMilli(Math.min(range.getToMs(), nowMs)).atZone(zone).toLocalDate();
-		long days = Math.max(1, to.toEpochDay() - from.toEpochDay() + 1);
-		if (days > MONTHLY_AFTER_DAYS)
-		{
-			return monthlyBars(range, fromMs, nowMs);
-		}
-		int per = (int) Math.max(1, (days + MAX_BARS - 1) / MAX_BARS);
-		int n = (int) ((days + per - 1) / per);
-		List<Bar> out = new ArrayList<>(n);
-		for (int i = 0; i < n; i++)
-		{
-			LocalDate d = from.plusDays((long) i * per);
-			out.add(new Bar(d, per, Math.max(range.getFromMs(), d.atStartOfDay(zone).toInstant().toEpochMilli()),
-				Math.min(range.getToMs(), d.plusDays(per).atStartOfDay(zone).toInstant().toEpochMilli())));
-		}
-		return out;
-	}
-
-	/** Long ranges get one bar per calendar month (UTC, the engine's index months). */
-	private static List<Bar> monthlyBars(Period.Range range, long fromMs, long nowMs)
-	{
-		java.time.YearMonth first = java.time.YearMonth.from(Instant.ofEpochMilli(fromMs).atZone(java.time.ZoneOffset.UTC));
-		java.time.YearMonth last = java.time.YearMonth.from(Instant.ofEpochMilli(Math.min(range.getToMs(), nowMs) - 1)
-			.atZone(java.time.ZoneOffset.UTC));
-		if (range.getFromMs() <= 0)
-		{
-			fromMs = first.atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
-		}
-		List<Bar> out = new ArrayList<>();
-		for (java.time.YearMonth m = first; !m.isAfter(last); m = m.plusMonths(1))
-		{
-			long start = m.atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
-			long end = m.plusMonths(1).atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
-			out.add(new Bar(m.atDay(1), m.lengthOfMonth(), Math.max(fromMs, start), Math.min(range.getToMs(), end)));
-		}
-		return out;
-	}
+	/** What was read of old months for the Profit tab, while it holds. */
+	private final OldTotals oldTotals = new OldTotals();
 
 	private static long flipQty(LedgerPosition p)
 	{
@@ -770,12 +586,14 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 					long qty = 0;
 					long cost = 0;
 					long since = Long.MAX_VALUE;
+					boolean costKnown = true;
 					List<HoldingBuy> buys = new ArrayList<>();
 					for (Ledger.OpenUnits u : e.getValue())
 					{
 						long c = u.value() == null ? 0 : u.value();
 						qty += u.qty();
 						cost += c;
+						costKnown &= u.value() != null;
 						since = Math.min(since, u.orderTime);
 						buys.add(new HoldingBuy(HistoryKind.FLIP, u.qty(), u.orderTime, u.qty() > 0 ? c / u.qty() : 0));
 					}
@@ -783,7 +601,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 					{
 						continue;
 					}
-					Long worth = worth(live, p.getItemId(), qty, nowMs);
+					// units of an unknown cost: their worth is no gain
+					Long worth = costKnown ? worth(live, p.getItemId(), qty, nowMs) : null;
 					MarketPrices m = live == null ? null : live.market(p.getItemId());
 					MarketPrices.Valuation v = m == null ? null : m.sellValuation(1);
 					rows.add(HoldingRow.builder().key(a + ":" + p.getItemId() + ":" + e.getKey().wire()).accountId(a)
@@ -806,9 +625,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			return ItemPageSnapshot.builder().itemId(itemId).itemName(name(itemId)).build();
 		}
 		LedgerEngine engine = runtime().engine();
-		Long hidden = hidden(scope);
 		Period period = query.getPeriod();
-		Period.Range range = period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden);
 		Map<String, String> accountNames = accountNames();
 		List<HistoryEntry> all = new ArrayList<>();
 		List<ItemPageSnapshot.ChartFill> fills = new ArrayList<>();
@@ -819,6 +636,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		Map<MoveTarget, Long> byType = new EnumMap<>(MoveTarget.class);
 		for (String a : accounts(scope))
 		{
+			Long hidden = host.hiddenBefore(a);
+			Period.Range range = period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden);
 			LedgerEngine.ItemHistory h = join(engine.itemHistory(a, itemId));
 			TradeEdits.Item edit = edits.item(a, h);
 			for (TransactionRecord x : h.getTransactions())

@@ -1,8 +1,16 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import lombok.Value;
 
 /**
@@ -21,10 +29,22 @@ public class PeriodTotals
 	Map<String, Row> byAccount;
 	/** Whether some partial month was outside the hot window and had to be read from disk. */
 	boolean loadedFromDisk;
+	/** {@link #byItem} by what was done with the item. */
+	Map<Integer, Map<TxKind, Row>> kindsByItem;
+	/** The accounts that traded each item (moving it between them aside). */
+	Map<Integer, Set<String>> accountsByItem;
+	/** When each item last made or lost something: exact in the hot window and in cut months, else the start of the month. */
+	Map<Integer, Long> lastByItem;
+	/** The investments pool, without what recipes took from it. */
+	Row investments;
+	/** When the first month with a transaction began (or the period, when it began later); 0: there is none. */
+	long firstMs;
 
 	@Value
 	public static class Row
 	{
+		public static final Row NONE = of(new long[PeriodReports.WIDTH]);
+
 		long count;
 		long qty;
 		long proceeds;
@@ -34,11 +54,82 @@ public class PeriodTotals
 		long unknownCount;
 		long missingQty;
 		long missingProceeds;
+		/**
+		 * Transactions with a known profit that aren't a flip of their own: units moved to another account or written off, and
+		 * further parts of one sale (an offer that takes hours is recorded in parts, each a transaction). Parts are only told
+		 * apart in the hot window and in cut months.
+		 */
+		long notFlips;
 
 		static Row of(long[] v)
 		{
 			return new Row(v[IndexMath.COUNT], v[IndexMath.QTY], v[IndexMath.PROCEEDS], v[IndexMath.TAX], v[IndexMath.COST],
-				v[IndexMath.PROFIT], v[IndexMath.UNKNOWN], v[IndexMath.MISSING_QTY], v[IndexMath.MISSING_PROCEEDS]);
+				v[IndexMath.PROFIT], v[IndexMath.UNKNOWN], v[IndexMath.MISSING_QTY], v[IndexMath.MISSING_PROCEEDS], v[PeriodReports.NOT_FLIPS]);
 		}
+
+		/** Sales whose profit is known, each once. */
+		public long flips()
+		{
+			return count - unknownCount - notFlips;
+		}
+
+		public Row plus(Row o)
+		{
+			return new Row(count + o.count, qty + o.qty, proceeds + o.proceeds, tax + o.tax, cost + o.cost, profit + o.profit,
+				unknownCount + o.unknownCount, missingQty + o.missingQty, missingProceeds + o.missingProceeds, notFlips + o.notFlips);
+		}
+	}
+
+	/** Whether a transaction of this kind is a sale (or the like: alchemy, a player trade), not units moved or gone. */
+	public static boolean isSale(TxKind kind)
+	{
+		return kind != null && kind != TxKind.TRANSFER && kind != TxKind.WRITEOFF;
+	}
+
+	/** The sell offer a transaction is a part of, or null. */
+	public static String saleOf(TransactionRecord x)
+	{
+		for (Leg leg : x.getOutputs())
+		{
+			if (Refs.isFill(leg.getRef()))
+			{
+				return Refs.id(leg.getRef());
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Two reports added up: of different accounts, or of times that follow each other. A sale with parts in both counts
+	 * twice.
+	 */
+	public PeriodTotals plus(PeriodTotals o)
+	{
+		Map<Integer, Map<TxKind, Row>> kinds = new TreeMap<>(kindsByItem);
+		o.kindsByItem.forEach((item, m) -> kinds.merge(item, m, PeriodTotals::add));
+		Map<Integer, Set<String>> accounts = new HashMap<>(accountsByItem);
+		o.accountsByItem.forEach((item, s) -> accounts.merge(item, s, (a, b) ->
+		{
+			Set<String> both = new TreeSet<>(a);
+			both.addAll(b);
+			return both;
+		}));
+		Map<Integer, Long> last = new HashMap<>(lastByItem);
+		o.lastByItem.forEach((item, at) -> last.merge(item, at, Math::max));
+		return new PeriodTotals(Math.min(from, o.from), Math.max(to, o.to), total.plus(o.total), add(byItem, o.byItem),
+			add(byKind, o.byKind), add(byPool, o.byPool), add(byAccount, o.byAccount), loadedFromDisk || o.loadedFromDisk,
+			Collections.unmodifiableMap(kinds), accounts, last, investments.plus(o.investments),
+			firstMs == 0 ? o.firstMs : o.firstMs == 0 ? firstMs : Math.min(firstMs, o.firstMs));
+	}
+
+	private static <K> Map<K, Row> add(Map<K, Row> a, Map<K, Row> b)
+	{
+		if (a.isEmpty() || b.isEmpty())
+		{
+			return a.isEmpty() ? b : a;
+		}
+		Map<K, Row> out = new TreeMap<>(a);
+		b.forEach((k, r) -> out.merge(k, r, Row::plus));
+		return Collections.unmodifiableMap(out);
 	}
 }

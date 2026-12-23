@@ -350,7 +350,7 @@ public class ProfitTab extends Screen
 	{
 		r.setItem(p.getItemId());
 		r.setName(Collections.singletonList(Seg.of(p.getName(), Theme.TEXT)));
-		String count = p.isRecipe() ? "recipe · " + UiFormat.exact(p.getMade()) + " made" : UiFormat.plural(p.getFlips(), "flip", "flips");
+		String count = p.isRecipe() ? "recipe · " + UiFormat.exact(p.getQty()) + " made" : UiFormat.plural(p.getFlips(), "flip", "flips");
 		String sub = count + (p.getRoi() == null ? "" : UiFormat.DOT + UiFormat.percent(p.getRoi()))
 			+ (p.getAccountName() == null ? "" : UiFormat.DOT + p.getAccountName());
 		r.setSub(Collections.singletonList(Seg.of(sub, Theme.DIM)));

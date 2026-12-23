@@ -34,6 +34,7 @@ public class SidebarViewState
 	private String period = Period.Kind.THIS_WEEK.name();
 	private String customFrom;
 	private String customTo;
+	private Integer lastHours;
 	private String profitSort = ProfitSort.PROFIT.name();
 	private boolean byRecipe;
 
@@ -73,6 +74,10 @@ public class SidebarViewState
 				return Period.THIS_WEEK;
 			}
 		}
+		if (kind == Period.Kind.LAST_HOURS)
+		{
+			return lastHours == null ? Period.THIS_WEEK : Period.lastHours(lastHours);
+		}
 		return Period.of(kind);
 	}
 
@@ -81,12 +86,13 @@ public class SidebarViewState
 		period = p.getKind().name();
 		customFrom = p.getFrom() == null ? null : p.getFrom().toString();
 		customTo = p.getTo() == null ? null : p.getTo().toString();
+		lastHours = p.getHours();
 	}
 
 	public Period itemPeriod()
 	{
 		Period.Kind kind = parse(Period.Kind.class, itemPeriod, Period.Kind.LAST_30D);
-		return kind == Period.Kind.CUSTOM ? Period.LAST_30D : Period.of(kind);
+		return kind == Period.Kind.CUSTOM || kind == Period.Kind.LAST_HOURS ? Period.LAST_30D : Period.of(kind);
 	}
 
 	public ProfitSort profitSort()

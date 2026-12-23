@@ -131,7 +131,7 @@ public class LedgerLiveProviderTest
 			assertEquals(HASH, account);
 			long v = ledger[0].getOldVersions().get(HASH);
 			read.add(v);
-			return CompletableFuture.completedFuture(busy[0] ? null : new OldSales(3, 1_000 * v, 1, v));
+			return CompletableFuture.completedFuture(busy[0] ? null : new OldSales(2, 1_000 * v, 1, v));
 		});
 		provider.setAccount(HASH, T0 - 1_000, () -> 0L);
 		assertEquals("being settled: nothing yet", 0, provider.current().getSession().getProfit());

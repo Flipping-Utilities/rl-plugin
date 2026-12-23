@@ -11,11 +11,13 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * {@link LedgerEngine#totals}: totals of time spans from saved transactions only. Whole months come from the index,
@@ -58,6 +60,10 @@ final class PeriodReports
 				for (Closed c : loaded)
 				{
 					r.addCut(part, c.tx, c.item, accts);
+					if (part.contains(c.tx.getClosedAt()))
+					{
+						r.look(c.tx, c.item, accts);
+					}
 				}
 			}
 			for (TimeSpan part : r.hot)
@@ -66,6 +72,10 @@ final class PeriodReports
 				{
 					r.addCut(part, x, null, accts);
 				}
+			}
+			for (TransactionRecord x : state.hotTx.values())
+			{
+				r.look(x, null, accts);
 			}
 			out.add(r.build());
 		}
@@ -162,11 +172,18 @@ final class PeriodReports
 		final List<TimeSpan> hot = new ArrayList<>(2);
 		final List<TimeSpan> cold = new ArrayList<>(2);
 
-		private final long[] total = new long[IndexMath.WIDTH];
+		private final long[] total = new long[WIDTH];
 		private final Map<Integer, long[]> byItem = new TreeMap<>();
 		private final Map<TxKind, long[]> byKind = new EnumMap<>(TxKind.class);
 		private final Map<Pool, long[]> byPool = new EnumMap<>(Pool.class);
 		private final Map<String, long[]> byAccount = new TreeMap<>();
+		private final Map<Integer, Map<TxKind, long[]>> kindsByItem = new HashMap<>();
+		private final Map<Integer, Set<String>> accountsByItem = new HashMap<>();
+		private final Map<Integer, Long> lastByItem = new HashMap<>();
+		private final long[] investments = new long[WIDTH];
+		private int firstMonth = Integer.MAX_VALUE;
+		/** Sales with a part counted already. */
+		private final Set<String> sales = new HashSet<>();
 		/** Transactions of the cut months, in rows like the index's. */
 		private final IndexMath.Acc cut = new IndexMath.Acc();
 
@@ -208,21 +225,72 @@ final class PeriodReports
 			}
 		}
 
-		void add(long key, String account, long[] v)
+		/** What the counted rows don't say of a transaction: when it closed, and whether it is one more part of a counted sale. */
+		void look(TransactionRecord x, Integer known, Set<String> accts)
+		{
+			if (!span.contains(x.getClosedAt()) || (accts != null && !accts.contains(x.getAccount())))
+			{
+				return;
+			}
+			int item = known != null ? known : publisher.itemOfRecord(x);
+			if (countsForItem(x.getType()))
+			{
+				lastByItem.merge(item, x.getClosedAt(), Math::max);
+			}
+			String sale = x.getProfit() == null ? null : PeriodTotals.saleOf(x);
+			if (sale != null && PeriodTotals.isSale(x.getType()) && !sales.add(sale))
+			{
+				long[] v = new long[WIDTH];
+				v[NOT_FLIPS] = 1;
+				add(item, x.getType(), x.getPool() == null ? Pool.FLIP : x.getPool(), x.getAccount(), v);
+			}
+		}
+
+		void add(long key, String account, long[] row)
+		{
+			if (IndexMath.Acc.isEmpty(row))
+			{
+				return;
+			}
+			TxKind kind = IndexMath.Acc.kindOf(key);
+			int month = IndexMath.Acc.monthOf(key);
+			int item = IndexMath.Acc.itemOf(key);
+			long[] v = row;
+			if (row[IndexMath.COUNT] != 0)
+			{
+				firstMonth = Math.min(firstMonth, month);
+				if (countsForItem(kind))
+				{
+					accountsByItem.computeIfAbsent(item, x -> new TreeSet<>()).add(account);
+					lastByItem.merge(item, Math.max(span.getFromMs(), monthStart(month)), Math::max);
+				}
+				if (!PeriodTotals.isSale(kind))
+				{
+					v = java.util.Arrays.copyOf(row, WIDTH);
+					v[NOT_FLIPS] = row[IndexMath.COUNT] - row[IndexMath.UNKNOWN];
+				}
+			}
+			add(item, kind, IndexMath.Acc.poolOf(key), account, v);
+		}
+
+		private void add(int item, TxKind kind, Pool pool, String account, long[] v)
 		{
 			sum(total, v);
-			sum(byItem.computeIfAbsent(IndexMath.Acc.itemOf(key), x -> new long[IndexMath.WIDTH]), v);
-			TxKind kind = IndexMath.Acc.kindOf(key);
+			sum(byItem.computeIfAbsent(item, x -> new long[WIDTH]), v);
 			if (kind != null)
 			{
-				sum(byKind.computeIfAbsent(kind, x -> new long[IndexMath.WIDTH]), v);
+				sum(byKind.computeIfAbsent(kind, x -> new long[WIDTH]), v);
+				sum(kindsByItem.computeIfAbsent(item, x -> new EnumMap<>(TxKind.class)).computeIfAbsent(kind, x -> new long[WIDTH]), v);
 			}
-			Pool pool = IndexMath.Acc.poolOf(key);
 			if (pool != null)
 			{
-				sum(byPool.computeIfAbsent(pool, x -> new long[IndexMath.WIDTH]), v);
+				sum(byPool.computeIfAbsent(pool, x -> new long[WIDTH]), v);
+				if (pool == Pool.MERCH && kind != TxKind.RECIPE)
+				{
+					sum(investments, v);
+				}
 			}
-			sum(byAccount.computeIfAbsent(account, x -> new long[IndexMath.WIDTH]), v);
+			sum(byAccount.computeIfAbsent(account, x -> new long[WIDTH]), v);
 		}
 
 		PeriodTotals build()
@@ -232,13 +300,30 @@ final class PeriodReports
 				add(e.getKey(), cut.accountOf(e.getKey()), e.getValue());
 			}
 			return new PeriodTotals(span.getFromMs(), span.getToMs(), PeriodTotals.Row.of(total), rowsOf(byItem), rowsOf(byKind),
-				rowsOf(byPool), rowsOf(byAccount), !cold.isEmpty());
+				rowsOf(byPool), rowsOf(byAccount), !cold.isEmpty(), kinds(), accountsByItem, lastByItem, PeriodTotals.Row.of(investments),
+				firstMonth == Integer.MAX_VALUE ? 0 : Math.max(span.getFromMs(), monthStart(firstMonth)));
 		}
+
+		private Map<Integer, Map<TxKind, PeriodTotals.Row>> kinds()
+		{
+			Map<Integer, Map<TxKind, PeriodTotals.Row>> out = new TreeMap<>();
+			kindsByItem.forEach((item, m) -> out.put(item, rowsOf(m)));
+			return Collections.unmodifiableMap(out);
+		}
+	}
+
+	/** The index's columns, and {@link PeriodTotals.Row#getNotFlips}. */
+	static final int NOT_FLIPS = IndexMath.WIDTH, WIDTH = IndexMath.WIDTH + 1;
+
+	/** Moving units to another account of the player's is no trade of the item. */
+	private static boolean countsForItem(TxKind kind)
+	{
+		return kind != null && kind != TxKind.TRANSFER;
 	}
 
 	private static void sum(long[] into, long[] v)
 	{
-		for (int i = 0; i < into.length; i++)
+		for (int i = 0; i < v.length; i++)
 		{
 			into[i] += v[i];
 		}

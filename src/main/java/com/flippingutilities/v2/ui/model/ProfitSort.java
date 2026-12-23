@@ -8,7 +8,7 @@ public enum ProfitSort
 	PROFIT("Sort: profit", Comparator.comparingLong(ProfitRow::getProfit).reversed()),
 	LOSS("Sort: loss", Comparator.comparingLong(ProfitRow::getProfit)),
 	ROI("Sort: ROI", Comparator.comparingDouble((ProfitRow r) -> r.getRoi() == null ? Double.NEGATIVE_INFINITY : r.getRoi()).reversed()),
-	FLIPS("Sort: count", Comparator.comparingInt((ProfitRow r) -> r.isRecipe() ? r.getMade() : r.getFlips()).reversed()),
+	FLIPS("Sort: count", Comparator.comparingInt((ProfitRow r) -> r.getFlips()).reversed()),
 	RECENT("Sort: recent", Comparator.comparingLong(ProfitRow::getLastAt).reversed());
 
 	public final String label;
