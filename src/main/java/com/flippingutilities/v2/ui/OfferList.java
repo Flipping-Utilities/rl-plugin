@@ -19,7 +19,6 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
@@ -164,9 +163,8 @@ final class OfferList extends JPanel
 
 	/**
 	 * @param player named on the first heading, or null
-	 * @param wikiSell what an item sells for at the wiki now, or null when unknown
 	 */
-	void bind(List<SlotRow> next, long now, String player, IntFunction<Long> wikiSell)
+	void bind(List<SlotRow> next, long now, String player)
 	{
 		this.player = player;
 		boolean sameOffers = occupied(next).equals(occupied(slots));
@@ -179,7 +177,7 @@ final class OfferList extends JPanel
 				r.onPress(null);
 				continue;
 			}
-			OfferText t = OfferText.of(s, now, wikiSell.apply(s.getItemId()));
+			OfferText t = OfferText.of(s, now);
 			Group group = Group.of(s.getState());
 			boolean bar = s.getState() != SlotState.DONE && s.getTotalQty() > 0;
 			r.set(OfferRow.Model.builder().slot(s.getIndex() + 1).itemId(s.getItemId()).name(s.getItemName()).glyph(t.getGlyph())

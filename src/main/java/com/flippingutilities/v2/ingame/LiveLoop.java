@@ -7,7 +7,8 @@ import com.flippingutilities.utilities.InvalidOptionException;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.flippingutilities.v2.live.BuyWindow;
-import com.flippingutilities.v2.live.LiveFormat;
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.model.SlotRow;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
 import com.flippingutilities.v2.live.Position;
@@ -44,6 +45,7 @@ import net.runelite.client.chat.QueuedMessage;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.game.ItemManager;
+import net.runelite.client.game.ItemStats;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.KeyManager;
 import net.runelite.client.input.MouseManager;
@@ -116,6 +118,11 @@ public class LiveLoop
 		int itemId;
 		String property;
 		long value;
+
+		boolean is(Chip c)
+		{
+			return property.equals(c.getProperty()) && c.enabled() && value == c.getValue();
+		}
 	}
 
 	/** A Re-price tag click: preselects the undercut when that slot is modified. */
@@ -247,10 +254,10 @@ public class LiveLoop
 		applySettings();
 
 		stripOverlay = new OfferSetupStripOverlay(this, client, tooltipManager);
-		slotOverlay = new SlotStatusOverlay(this, client, tooltipManager);
+		slotOverlay = new SlotStatusOverlay(this, client);
 		hudOverlay = new SessionHudOverlay(this, client);
 		floatingOverlay = new FloatingProfitOverlay(client);
-		searchOverlay = new GeSearchOverlay(this, client, itemManager);
+		searchOverlay = new GeSearchOverlay(this, client, this::geLimit);
 		overlayManager.add(stripOverlay);
 		overlayManager.add(slotOverlay);
 		overlayManager.add(hudOverlay);
@@ -309,6 +316,12 @@ public class LiveLoop
 		pendingQuantity = null;
 		reprice = null;
 		host = null;
+	}
+
+	private int geLimit(int itemId)
+	{
+		ItemStats stats = itemManager.getItemStats(itemId);
+		return stats == null ? 0 : stats.getGeLimit();
 	}
 
 	private void createProvider(String game)
@@ -488,7 +501,7 @@ public class LiveLoop
 		}
 		if (t != null && config.notifyOfferCompleted() && announcesCompletion(r))
 		{
-			notifier.notify((t.isBuy() ? "Bought " : "Sold ") + LiveFormat.exact(t.getFilledQty()) + " "
+			notifier.notify((t.isBuy() ? "Bought " : "Sold ") + UiFormat.exact(t.getFilledQty()) + " "
 				+ itemManager.getItemComposition(t.getItemId()).getName());
 		}
 	}
@@ -622,17 +635,17 @@ public class LiveLoop
 			case IDLE:
 				if (config.chatIdleLines())
 				{
-					chat(FlipChatFormatter.plainMessage(FlipChatFormatter.idleText(e.getSlot(), now)));
+					chat(FlipChatFormatter.plainMessage(FlipChatFormatter.stateText(e.getSlot(), now, idleMs())));
 				}
 				if (config.notifySlotIdle())
 				{
-					notifier.notify(e.getItemName() + " has had no fill for " + config.tradeStagnationTime() + " minutes");
+					notifier.notify(FlipChatFormatter.stateText(e.getSlot(), now, idleMs()));
 				}
 				break;
 			case OUTBID:
 				if (config.notifyOutbid())
 				{
-					notifier.notify(FlipChatFormatter.beatenText(e.getSlot()));
+					notifier.notify(FlipChatFormatter.stateText(e.getSlot(), now, idleMs()));
 				}
 				break;
 			case LIMIT_RESET:
@@ -888,7 +901,15 @@ public class LiveLoop
 		return null;
 	}
 
-	/** A chip was clicked (AWT thread). In the prompt it types the value; on the panel it queues it. */
+	/** The chip's value waits for its box (any thread). */
+	boolean isChosen(Chip chip)
+	{
+		OfferContext ctx = context;
+		Pending p = pending(chip.isQuantity());
+		return ctx != null && p != null && p.getItemId() == ctx.getItemId() && p.is(chip);
+	}
+
+	/** A chip was clicked (AWT thread). In the prompt it types the value; on the panel it queues it, a second click drops it. */
 	void onChipClicked(Chip chip, boolean inPrompt)
 	{
 		OfferContext ctx = context;
@@ -902,7 +923,7 @@ public class LiveLoop
 			clientThread.invoke(() -> GeClient.setPromptValue(client, value));
 			return;
 		}
-		Pending p = new Pending(ctx.getItemId(), chip.getProperty(), chip.getValue());
+		Pending p = isChosen(chip) ? null : new Pending(ctx.getItemId(), chip.getProperty(), chip.getValue());
 		if (chip.isQuantity())
 		{
 			pendingQuantity = p;
@@ -926,20 +947,11 @@ public class LiveLoop
 		reprice = isArmed(slot, itemId) ? null : new Reprice(slot, itemId);
 	}
 
-	/** The v2 state of a slot for the border sprites, or null when the snapshot doesn't know that offer yet. */
-	public SlotView.State slotState(int slot, int itemId)
+	/** A slot's offer for its border and its price graph, or null when the snapshot doesn't know that offer yet. */
+	public SlotRow slotRow(int slot, int itemId)
 	{
-		if (!config.slotStatusEnabled())
-		{
-			return null;
-		}
 		SlotView v = snapshot().slot(slot);
-		if (v.getItemId() != itemId)
-		{
-			return null;
-		}
-		SlotView.State s = v.state(System.currentTimeMillis(), idleMs());
-		return s == SlotView.State.EMPTY || s == SlotView.State.UNKNOWN ? null : s;
+		return v.getItemId() != itemId ? null : SlotRow.of(v, System.currentTimeMillis(), idleMs());
 	}
 
 	public void chat(String formatted)
@@ -1053,12 +1065,12 @@ public class LiveLoop
 				if (config.chatFlipLines())
 				{
 					String hint = sale.getUnmatchedQty() > 0 ? safeHint(sale) : null;
-					chat(FlipChatFormatter.flipMessage(name, sale, snap.getSession().getProfit(), hint, chatPalette));
+					chat(FlipChatFormatter.flipMessage(name, sale, hint, chatPalette));
 				}
 				FloatingProfitOverlay f = floatingOverlay;
 				if (config.floatingProfitEnabled() && f != null && sale.getMatchedQty() > 0)
 				{
-					f.add(LiveFormat.signedGp(sale.getProfit()), sale.getProfit() >= 0 ? StripRenderer.PROFIT : StripRenderer.LOSS);
+					f.add(UiFormat.signedGp(sale.getProfit()), Palette.DARK.signed(sale.getProfit()));
 				}
 			}
 		}

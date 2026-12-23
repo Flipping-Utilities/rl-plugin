@@ -20,10 +20,12 @@ public class SaleResult
 	long tax;
 	/** sellTotal - tax - buyTotal, for the matched units only. */
 	long profit;
-	/** Units sold with no buy to match (missing buy). */
+	/** Units sold without a profit: no buy to match (missing buy), or one at an unknown price ({@link #costUnknown}). */
 	long unmatchedQty;
 	/** Pre-tax proceeds of the unmatched units. */
 	long unmatchedRevenue;
+	/** Some of the {@link #unmatchedQty} did have a buy, but what it cost isn't known. */
+	boolean costUnknown;
 	/** Epoch ms of the oldest buy used, or null when nothing matched. */
 	Long openedAt;
 	long closedAt;
@@ -33,6 +35,12 @@ public class SaleResult
 	public long totalQty()
 	{
 		return matchedQty + unmatchedQty;
+	}
+
+	/** Why part of the sale has no profit, in the sidebar's words, or null when all of it has. */
+	public String unknownReason()
+	{
+		return unmatchedQty <= 0 ? null : costUnknown ? SnapshotBuilder.COST_UNKNOWN : SnapshotBuilder.MISSING_BUY;
 	}
 
 	/** ROI of the matched part, or null without a cost. */

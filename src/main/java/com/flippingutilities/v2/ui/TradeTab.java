@@ -13,8 +13,6 @@ import com.flippingutilities.v2.ui.model.SessionStrip;
 import com.flippingutilities.v2.ui.model.TradeSnapshot;
 import com.flippingutilities.v2.ui.model.UnresolvedSource;
 import java.awt.BorderLayout;
-import java.util.HashMap;
-import java.util.Map;
 import javax.swing.border.EmptyBorder;
 
 /**
@@ -83,9 +81,7 @@ public class TradeTab extends Screen
 		session.set(sessionModel(s, player), canSort ? nav::openUnresolved : null);
 		boolean none = s.activeSlots() == 0;
 		boolean known = s.isLive() || !none;
-		Map<Integer, Long> wikiSell = new HashMap<>();
-		s.getWatchlist().forEach(w -> wikiSell.put(w.getItemId(), w.getWikiSell()));
-		offers.bind(s.getSlots(), now, player, wikiSell::get);
+		offers.bind(s.getSlots(), now, player);
 		offers.setVisible(known);
 		offersHeader.setVisible(!known);
 		offersNote.setVisible(none);
@@ -114,39 +110,16 @@ public class TradeTab extends Screen
 	static SessionBar.Model sessionModel(TradeSnapshot snapshot, String player)
 	{
 		SessionStrip s = snapshot.getSession();
-		long profit = s.getSessionProfit();
-		boolean started = snapshot.isLive() && (profit != 0 || s.getFlips() > 0 || s.getMissingBuys() != 0 || s.getLoggedInMs() > 0);
-		boolean traded = profit != 0 || s.getFlips() > 0;
+		SessionText t = SessionText.of(snapshot.isLive(), s.getSessionProfit(), s.getFlips(), s.getMissingBuys(), s.getGpPerHour(), s.getLoggedInMs());
 		return SessionBar.Model.builder().player(player).all(player == null ? "all sessions" : "all accounts")
-			.session(started ? UiFormat.signedGp(profit) : UiFormat.UNKNOWN).sessionColor(Theme.profit(profit))
-			.rate(started && traded && s.getGpPerHour() != null ? UiFormat.signedGp(s.getGpPerHour()) + "/h" : "")
-			.from(from(snapshot, started, traded))
+			.session(t.getProfit()).sessionColor(t.getColor()).rate(t.getRate()).from(t.getFrom())
 			.missing(s.getMissingBuys() == 0 ? null : (s.getMissingBuys() < 0 ? "some" : UiFormat.exact(s.getMissingBuys())) + " not counted")
-			.today(!started && s.getToday() == 0 ? UiFormat.UNKNOWN : UiFormat.signedGp(s.getToday())).todayColor(Theme.profit(s.getToday()))
+			.today(!t.isStarted() && s.getToday() == 0 ? UiFormat.UNKNOWN : UiFormat.signedGp(s.getToday())).todayColor(Theme.profit(s.getToday()))
 			.tip("<html>Session: profit since you logged in (or since Reset session), and per hour logged in<br>"
 				+ "Today: profit of every session today</html>")
 			.build();
 	}
 
-	private static String from(TradeSnapshot snapshot, boolean started, boolean traded)
-	{
-		SessionStrip s = snapshot.getSession();
-		if (!snapshot.isLive())
-		{
-			return "logged out";
-		}
-		if (!started)
-		{
-			return "starts with your first offer";
-		}
-		String time = s.getLoggedInMs() < 60_000 ? "" : " in " + UiFormat.duration(s.getLoggedInMs());
-		if (!traded)
-		{
-			return "no sales" + time;
-		}
-		// a source that doesn't count flips still knows the profit
-		return s.getFlips() == 0 ? "since you logged in" : UiFormat.plural(s.getFlips(), "flip", "flips") + time;
-	}
 
 	/**
 	 * A toast stands in the session bar's place while it shows, so the lists above keep their height: no row is sliced and

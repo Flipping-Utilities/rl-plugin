@@ -547,37 +547,10 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
     }
 
     private void drawChangePriceHighlight(Graphics2D graphics) {
-        Widget geContainer = client.getWidget(InterfaceID.GeOffers.SETUP);
-        if (geContainer == null) {
-            return;
+        Rectangle enterPrice = com.flippingutilities.v2.ingame.GeClient.setupButton(client, "Enter price");
+        if (enterPrice != null) {
+            com.flippingutilities.v2.ingame.StripRenderer.highlight(graphics, enterPrice);
         }
-        Widget[] children = geContainer.getDynamicChildren();
-        if (children == null) {
-            return;
-        }
-
-        Widget enterPriceButton = null;
-        for (Widget btn : children) {
-            String[] actions = btn == null ? null : btn.getActions();
-            if (actions != null && Arrays.asList(actions).contains("Enter price")) {
-                enterPriceButton = btn;
-                break;
-            }
-        }
-
-        if (enterPriceButton == null) {
-            return;
-        }
-
-        Rectangle bounds = enterPriceButton.getBounds();
-        if (bounds == null || bounds.isEmpty()) {
-            return;
-        }
-
-        graphics.setColor(CustomColors.BUTTON_HIGHLIGHT);
-        graphics.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
-        graphics.setColor(CustomColors.BUTTON_BORDER_HIGHLIGHT);
-        graphics.drawRect(bounds.x, bounds.y, bounds.width, bounds.height);
     }
 
     /** The see-through background, its border and the buttons. */

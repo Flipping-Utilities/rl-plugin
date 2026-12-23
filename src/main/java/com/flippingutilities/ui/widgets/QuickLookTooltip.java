@@ -2,46 +2,40 @@ package com.flippingutilities.ui.widgets;
 
 import com.flippingutilities.model.TimeseriesResponse;
 import com.flippingutilities.model.Timestep;
-import com.flippingutilities.ui.uiutilities.CustomColors;
 import com.flippingutilities.ui.uiutilities.GraphLoadState;
 import com.flippingutilities.ui.uiutilities.GraphStatusRenderer;
-import com.flippingutilities.ui.uiutilities.TimeFormatters;
-import com.flippingutilities.ui.uiutilities.UIUtilities;
-import com.flippingutilities.utilities.SlotInfo;
-import com.flippingutilities.utilities.SlotPredictedState;
 import com.flippingutilities.utilities.WikiItemMargins;
+import com.flippingutilities.v2.ingame.SlotTooltip;
+import com.flippingutilities.v2.live.MarketPrices;
+import com.flippingutilities.v2.ui.OfferText;
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.model.SlotRow;
+import com.flippingutilities.v2.ui.model.SlotState;
 
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
-import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
-import java.awt.RenderingHints;
 import java.awt.Shape;
-import java.awt.BasicStroke;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
 
-import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.components.LayoutableRenderableEntity;
-import net.runelite.client.util.QuantityFormatter;
 
 /**
- * A custom tooltip component that displays item price information and offer
- * competitiveness. This component is self-contained and responsible only for rendering.
+ * The price graph of a GE slot's item, under how its offer is doing: what the magnifier on the slot shows. This component
+ * is self-contained and responsible only for rendering.
  */
 public class QuickLookTooltip implements LayoutableRenderableEntity {
 
     private static final int PADDING = 5;
-    private static final int LINE_SPACING = 2;
-    private static final int COLUMN_GAP = 10;
-    private static final int TEXT_HORIZONTAL_PADDING_WITH_GRAPH = 60;
-    private static final Color BACKGROUND_COLOR = new Color(0, 0, 0, 180);
+    private static final int LINE_HEIGHT = 16;
+    private static final Color BACKGROUND_COLOR = new Color(0x10, 0x10, 0x10, 245);
 
     private final List<TextRow> textRows = new ArrayList<>();
     private final Point position = new Point();
@@ -59,165 +53,31 @@ public class QuickLookTooltip implements LayoutableRenderableEntity {
     }
 
     /**
-     * Clears all existing rows and rebuilds the tooltip content based on the
-     * provided slot and wiki margin information.
+     * The offer in the sidebar's words, the wiki's two prices and how old they are.
      *
-     * @param slot         The slot information containing the user's offer.
-     * @param wikiItemInfo The latest wiki margin data for the item.
+     * @param offer null while the live snapshot doesn't know it
+     * @param wiki  null for an item the wiki has no price of
      */
-    public void update(SlotInfo slot, WikiItemMargins wikiItemInfo) {
+    public void update(SlotRow offer, WikiItemMargins wiki, long now) {
         textRows.clear();
-
-        if (wikiItemInfo == null || slot == null) {
-            addCenteredRow("Missing data.", Color.GRAY,
-                    FontManager.getRunescapeBoldFont()
-                );
-            return;
-        }
-
-        // Default colors
-        Color buyPriceColor = Color.WHITE;
-        Color sellPriceColor = Color.WHITE;
-
-        String competitivenessText = "";
-        Color competitivenessColor = Color.WHITE;
-        String suggestionText = "";
-        Color suggestionColor = CustomColors.TOMATO;
-
-        long wikiHigh = wikiItemInfo.getHigh();
-        long wikiLow = wikiItemInfo.getLow();
-
-        // Check if offer is completed first
-        if (slot.isCompleted()) {
-            if (slot.isBuyOffer()) {
-                competitivenessText = "Buy offer is completed";
-            } else {
-                competitivenessText = "Sell offer is completed";
-            }
-            competitivenessColor = ColorScheme.GRAND_EXCHANGE_PRICE;
-        } else if (slot.isBuyOffer()) {
-            if (slot.getPredictedState() == SlotPredictedState.BETTER_THAN_WIKI) {
-                buyPriceColor = ColorScheme.GRAND_EXCHANGE_PRICE;
-                competitivenessText = "Buy offer is ultra competitive";
-                competitivenessColor = ColorScheme.GRAND_EXCHANGE_PRICE;
-            } else if (slot.getPredictedState() == SlotPredictedState.IN_RANGE) {
-                buyPriceColor = ColorScheme.GRAND_EXCHANGE_PRICE;
-                sellPriceColor = CustomColors.IN_RANGE;
-                competitivenessText = "Buy offer is competitive";
-                competitivenessColor = CustomColors.IN_RANGE;
-            } else if (slot.getPredictedState() == SlotPredictedState.OUT_OF_RANGE) {
-                sellPriceColor = CustomColors.TOMATO;
-                competitivenessText = "Buy offer is not competitive";
-                competitivenessColor = CustomColors.TOMATO;
-                suggestionText =
-                    "Set price to >= " +
-                        QuantityFormatter.formatNumber(wikiLow);
-            }
-        } else { // Is a sell offer
-            if (slot.getPredictedState() == SlotPredictedState.BETTER_THAN_WIKI) {
-                sellPriceColor = ColorScheme.GRAND_EXCHANGE_PRICE;
-                competitivenessText = "Sell offer is ultra competitive";
-                competitivenessColor = ColorScheme.GRAND_EXCHANGE_PRICE;
-            } else if (slot.getPredictedState() == SlotPredictedState.IN_RANGE) {
-                buyPriceColor = CustomColors.IN_RANGE;
-                sellPriceColor = ColorScheme.GRAND_EXCHANGE_PRICE;
-                competitivenessText = "Sell offer is competitive";
-                competitivenessColor = CustomColors.IN_RANGE;
-            } else if (slot.getPredictedState() == SlotPredictedState.OUT_OF_RANGE) {
-                buyPriceColor = CustomColors.TOMATO;
-                competitivenessText = "Sell offer is not competitive";
-                competitivenessColor = CustomColors.TOMATO;
-                suggestionText =
-                    "Set price to <= " +
-                        QuantityFormatter.formatNumber(wikiHigh);
+        if (offer != null && !offer.isEmpty()) {
+            OfferText t = OfferText.of(offer, now);
+            boolean look = offer.getState() == SlotState.OUTBID || offer.getState() == SlotState.IDLE;
+            textRows.add(new TextRow(t.getState(), null, look ? Theme.WARN : Color.WHITE, true));
+            textRows.add(new TextRow(t.getOffer(), null, Theme.TEXT, false));
+            if (t.getBasis() != null) {
+                textRows.add(new TextRow(t.getBasis(), null, Theme.TEXT, false));
             }
         }
-
-        // Add price and age rows
-        String buyPriceText =
-            !wikiItemInfo.hasHigh()
-                ? "No data"
-                : QuantityFormatter.formatNumber(wikiHigh) + " gp";
-        String sellPriceText =
-            !wikiItemInfo.hasLow()
-                ? "No data"
-                : QuantityFormatter.formatNumber(wikiLow) + " gp";
-        String buyAgeText =
-            wikiItemInfo.getHighTime() == null || wikiItemInfo.getHighTime() == 0
-                ? "No data"
-                : TimeFormatters.formatDuration(
-                        Instant.ofEpochSecond(wikiItemInfo.getHighTime())
-            );
-        String sellAgeText =
-            wikiItemInfo.getLowTime() == null || wikiItemInfo.getLowTime() == 0
-                ? "No data"
-                : TimeFormatters.formatDuration(
-                        Instant.ofEpochSecond(wikiItemInfo.getLowTime())
-                    );
-
-        // Add summary text
-        if (!competitivenessText.isEmpty()) {
-            addCenteredRow(
-                    competitivenessText,
-                    competitivenessColor,
-                    FontManager.getRunescapeBoldFont()
-            );
-            addCenteredRow(
-                    suggestionText,
-                    suggestionColor,
-                    FontManager.getRunescapeSmallFont()
-            );
-            addSpacerRow();
-        }
-
-        addRow(
-                "Offer Price:",
-                UIUtilities.quantityToRSDecimalStack(slot.getOfferPrice(), true),
-                Color.WHITE,
-                getColorForStack(slot.getOfferPrice())
-        );
-        addRow(
-                "State:",
-                slot.getPredictedState().toString(),
-                Color.WHITE,
-                Color.WHITE
-        );
-        addSpacerRow();
-
-        addRow("Wiki Insta Buy:", buyPriceText, Color.WHITE, buyPriceColor);
-        addRow("Wiki Insta Sell:", sellPriceText, Color.WHITE, sellPriceColor);
-        addRow("Buy Age:", buyAgeText, Color.WHITE, Color.WHITE);
-        addRow("Sell Age:", sellAgeText, Color.WHITE, Color.WHITE);
+        price("Wiki buy", wiki == null || !wiki.hasLow() ? null : wiki.getLow(), wiki == null ? null : wiki.getLowTime(), now);
+        price("Wiki sell", wiki == null || !wiki.hasHigh() ? null : wiki.getHigh(), wiki == null ? null : wiki.getHighTime(), now);
     }
 
-    /**
-     * Adds a two-column line of text to the tooltip.
-     *
-     * @param left       Text for the left column.
-     * @param right      Text for the right column (can be null).
-     * @param leftColor  Color for the left text.
-     * @param rightColor Color for the right text.
-     */
-    public void addRow(String left, String right, Color leftColor, Color rightColor) {
-        textRows.add(new TextRow(left, right, leftColor, rightColor, false, null));
-    }
-
-    /**
-     * Adds a single, centered line of text to the tooltip.
-     *
-     * @param text  Text to be centered.
-     * @param color Color of the text.
-     * @param font  Font to use for the text.
-     */
-    public void addCenteredRow(String text, Color color, Font font) {
-        if (text != null && !text.isEmpty()) {
-            textRows.add(new TextRow(text, null, color, null, true, font));
-        }
-    }
-
-    // Spacer row
-    public void addSpacerRow() {
-        addRow("", null, Color.WHITE, null);
+    private void price(String name, Long price, Long at, long now) {
+        boolean known = price != null;
+        long age = !known || at == null || at == 0 ? -1 : now - at * 1000;
+        textRows.add(new TextRow(name, (known ? UiFormat.exact(price) + " gp" : "no price") + (age < 0 ? "" : ", " + UiFormat.ago(age)),
+            age >= MarketPrices.OLD_MS ? Theme.WARN : Theme.TEXT, false));
     }
 
     public void setFitToData(boolean fitToData) {
@@ -247,91 +107,40 @@ public class QuickLookTooltip implements LayoutableRenderableEntity {
             return new Dimension();
         }
 
-        final Font defaultFont = graphics.getFont();
-
-        int maxLeftWidth = 0;
-        int maxRightWidth = 0;
-        int maxCenteredWidth = 0;
-
-        // Calculate maximum widths for layout
-        for (final TextRow textRow : textRows) {
-            Font font = textRow.font != null ? textRow.font : defaultFont;
-            FontMetrics metrics = graphics.getFontMetrics(font);
-            if (textRow.centered) {
-                maxCenteredWidth =
-                    Math.max(maxCenteredWidth, metrics.stringWidth(textRow.left));
-            } else {
-                maxLeftWidth =
-                    Math.max(maxLeftWidth, metrics.stringWidth(textRow.left));
-                if (textRow.right != null) {
-                    maxRightWidth =
-                        Math.max(
-                            maxRightWidth,
-                            metrics.stringWidth(textRow.right)
-                        );
-                }
-            }
-        }
-
-        int textHorizontalPadding = TEXT_HORIZONTAL_PADDING_WITH_GRAPH;
-
-        int twoColumnWidth =
-             maxLeftWidth + (maxRightWidth > 0 ? COLUMN_GAP + maxRightWidth : 0);
-        int contentWidth = Math.max(twoColumnWidth, maxCenteredWidth);
-        int panelWidth = contentWidth + PADDING * 2 + textHorizontalPadding * 2;
-
+        final Font before = graphics.getFont();
+        final Font regular = FontManager.getRunescapeFont();
+        final Font bold = FontManager.getRunescapeBoldFont();
         // Use fixed chart dimensions instead of chart.getBounds() to ensure consistent sizing
-        int fixedChartWidth = 320;
-        int fixedChartHeight = 200;
-        panelWidth = Math.max(panelWidth, fixedChartWidth);
-        int panelHeight = PADDING * 2;
-        for (int i = 0; i < textRows.size(); i++) {
-            TextRow textRow = textRows.get(i);
-            Font font = textRow.font != null ? textRow.font : defaultFont;
-            FontMetrics metrics = graphics.getFontMetrics(font);
-            panelHeight += metrics.getHeight();
-            if (i < textRows.size() - 1) {
-                panelHeight += LINE_SPACING;
+        final int fixedChartWidth = 320;
+        final int fixedChartHeight = 200;
+        final int panelWidth = fixedChartWidth;
+        List<TextRow> lines = new ArrayList<>();
+        for (TextRow row : textRows) {
+            if (row.right != null) {
+                lines.add(row);
+                continue;
+            }
+            for (String part : SlotTooltip.wrap(graphics.getFontMetrics(row.title ? bold : regular), row.left, panelWidth - 2 * PADDING)) {
+                lines.add(new TextRow(part, null, row.color, row.title));
             }
         }
-        panelHeight += PADDING + fixedChartHeight;
-
-        panelWidth = Math.max(panelWidth, fixedChartWidth);
+        final int panelHeight = PADDING * 3 + lines.size() * LINE_HEIGHT + fixedChartHeight;
 
         graphics.setColor(BACKGROUND_COLOR);
         graphics.fillRect(position.x, position.y, panelWidth, panelHeight);
 
-        // Draw text lines
-        int y = position.y + PADDING;
-        for (final TextRow textRow : textRows) {
-            Font font = textRow.font != null ? textRow.font : defaultFont;
-            FontMetrics metrics = graphics.getFontMetrics(font);
-            graphics.setFont(font);
-            y += metrics.getAscent();
-
-            if (textRow.centered) {
-                int textWidth = metrics.stringWidth(textRow.left);
-                int centeredX = position.x + (panelWidth - textWidth) / 2;
-                graphics.setColor(textRow.leftColor);
-                graphics.drawString(textRow.left, centeredX, y);
-            } else {
-                graphics.setColor(textRow.leftColor);
-                graphics.drawString(textRow.left, position.x + PADDING + textHorizontalPadding, y);
-
-                if (textRow.right != null) {
-                    int rightX = position.x +
-                            panelWidth -
-                            PADDING -
-                            textHorizontalPadding -
-                            metrics.stringWidth(textRow.right);
-                    graphics.setColor(textRow.rightColor);
-                    graphics.drawString(textRow.right, rightX, y);
-                }
+        int y = position.y + PADDING + LINE_HEIGHT - 3;
+        for (TextRow row : lines) {
+            graphics.setFont(row.title ? bold : regular);
+            graphics.setColor(row.right == null ? row.color : Theme.TEXT);
+            graphics.drawString(row.left, position.x + PADDING, y);
+            if (row.right != null) {
+                graphics.setColor(row.color);
+                graphics.drawString(row.right, position.x + panelWidth - PADDING - graphics.getFontMetrics().stringWidth(row.right), y);
             }
-            y += metrics.getDescent() + LINE_SPACING;
+            y += LINE_HEIGHT;
         }
-
-        graphics.setFont(defaultFont);
+        graphics.setFont(before);
 
         int chartX = position.x;
         int chartY = position.y + panelHeight - fixedChartHeight;
@@ -370,41 +179,18 @@ public class QuickLookTooltip implements LayoutableRenderableEntity {
         return new Rectangle(position, dimension);
     }
 
-    /**
-     * A simple data class to hold information for a single line in the tooltip.
-     */
+    /** One line; with a right half, that has the colour. */
     private static final class TextRow {
-
         private final String left;
         private final String right;
-        private final Color leftColor;
-        private final Color rightColor;
-        private final boolean centered;
-        private final Font font;
+        private final Color color;
+        private final boolean title;
 
-        TextRow(
-                String left,
-                String right,
-                Color leftColor,
-                Color rightColor,
-                boolean centered,
-                Font font
-        ) {
+        private TextRow(String left, String right, Color color, boolean title) {
             this.left = left;
             this.right = right;
-            this.leftColor = leftColor;
-            this.rightColor = rightColor;
-            this.centered = centered;
-            this.font = font;
+            this.color = color;
+            this.title = title;
         }
-    }
-
-    /**
-     * Determines the color for a gp value based on its magnitude.
-     */
-    private static Color getColorForStack(long quantity) {
-        if (quantity >= 10_000_000) return Color.GREEN;
-        if (quantity >= 100_000) return Color.WHITE;
-        return Color.YELLOW;
     }
 }

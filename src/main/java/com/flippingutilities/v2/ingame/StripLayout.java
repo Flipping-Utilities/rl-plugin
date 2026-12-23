@@ -1,53 +1,43 @@
 package com.flippingutilities.v2.ingame;
 
-import lombok.Value;
-
 import java.awt.FontMetrics;
 import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import lombok.Value;
 
 /**
- * Where the offer setup strip goes (result of the W11 placement spike, see docs/v2/w11-strip-spike.md). Pure
- * geometry, so it is unit tested with the real widget sizes from the game cache.
+ * Where the offer screen's chips go (docs/v2/w11-strip-spike.md). Pure geometry, tested with the game's own sizes.
  * <ul>
- *     <li><b>Panel</b> (offer setup open, no prompt): the GE "Set up offer" panel has free space only in the bottom
- *     band beside the Confirm button (left of it after the Back arrow, and right of it). Chips go there, one column
- *     on the left and two on the right; the outcome line goes in the free right part of the total-price bar.</li>
- *     <li><b>Chatbox</b> (price/quantity prompt open): a full row of chips above the prompt, where 1.x drew its red
- *     "set to..." lines, and the outcome line plus key hints below it.</li>
+ *     <li><b>Offer screen</b>: beside the Confirm button, quantities on its left and prices on its right, under the game's own
+ *     quantity and price boxes; what the offer makes stands on top of Confirm.</li>
+ *     <li><b>Price or quantity box</b> (chatbox): a row of chips above the game's question, and what the offer makes under the
+ *     number that is typed.</li>
  * </ul>
- * Every rectangle is checked against the widgets actually on screen, so if Jagex moves things the strip shrinks or
- * falls back to the chatbox instead of covering game buttons.
+ * It is worked out from the widgets on screen: when the game moves them, chips give way instead of covering a button.
  */
-public final class StripLayout
+final class StripLayout
 {
-	public static final int CHIP_HEIGHT = 27;
-	public static final int CHIP_GAP = 4;
-	static final int MIN_CHIP_WIDTH = 64;
+	static final int CHIP_H = 27;
+	static final int ROW_H = 13;
+	private static final int ROW_GAP = 2;
+	private static final int GAP = 4;
+	private static final int MIN_CHIP_W = 64;
+	private static final int MIN_ROW_W = 90;
 
 	@Value
-	public static class Placement
+	static class Placement
 	{
-		/** The chip rectangles, in the order of the chips they show (may be fewer than the chips). */
-		List<Rectangle> chips;
-		/** Where the outcome line goes (baseline area), or null when it doesn't fit. */
+		static final Placement NONE = new Placement(Collections.emptyList(), Collections.emptyList(), null, null);
+
+		/** Room for this many price and quantity chips; in the chatbox all of them are {@code prices}. */
+		List<Rectangle> prices;
+		List<Rectangle> quantities;
+		/** Where the line goes that says what the offer makes, or null when it doesn't fit. */
 		Rectangle outcome;
-		/** Where the market line / hints go, or null. */
+		/** The line with the wiki's prices, or null. */
 		Rectangle market;
-		/** Background panels to fill behind chips (one per region). */
-		List<Rectangle> backgrounds;
-
-		public static Placement none()
-		{
-			return new Placement(Collections.emptyList(), null, null, Collections.emptyList());
-		}
-
-		public boolean isEmpty()
-		{
-			return chips.isEmpty();
-		}
 	}
 
 	private StripLayout()
@@ -55,132 +45,83 @@ public final class StripLayout
 	}
 
 	/**
-	 * Panel placement.
-	 *
-	 * @param setup    bounds of the setup panel (GeOffers.SETUP)
-	 * @param confirm  bounds of the Confirm button (GeOffers.SETUP_CONFIRM)
-	 * @param occupied bounds of every other visible widget in the setup panel's bottom band (Back arrow, etc.)
-	 * @param totalBar bounds of the total-price text bar, or null
-	 * @param totalTextWidth width of the game's centred total text ("673 coins"), 0 if unknown
-	 * @param chipWidths preferred width of each chip
+	 * @param setup    the "Set up offer" panel
+	 * @param confirm  its Confirm button
+	 * @param occupied the other things to press on it (the Back arrow)
+	 * @param total    the line with the offer's total, or null
 	 */
-	public static Placement panel(Rectangle setup, Rectangle confirm, List<Rectangle> occupied, Rectangle totalBar,
-								  int totalTextWidth, int[] chipWidths)
+	static Placement panel(Rectangle setup, Rectangle confirm, List<Rectangle> occupied, Rectangle total)
 	{
-		if (setup == null || confirm == null || setup.isEmpty() || confirm.isEmpty())
+		if (setup.isEmpty() || confirm.isEmpty())
 		{
-			return Placement.none();
+			return Placement.NONE;
 		}
-		int bandTop = Math.max(setup.y + setup.height - 72, totalBar == null ? 0 : totalBar.y + totalBar.height + 4);
-		int bandBottom = setup.y + setup.height - 3;
-		int leftEdge = setup.x + 4;
+		int bottom = setup.y + setup.height - 2;
+		int top = Math.max(bottom - (4 * (ROW_H + ROW_GAP) - ROW_GAP), total == null ? 0 : total.y + total.height + 4);
+		int left = setup.x + 5;
+		int right = setup.x + setup.width - 5;
 		for (Rectangle r : occupied)
 		{
-			if (r.y < bandBottom && r.y + r.height > bandTop && r.x + r.width < confirm.x)
+			if (r.y < bottom && r.y + r.height > top)
 			{
-				leftEdge = Math.max(leftEdge, r.x + r.width + 4);
-			}
-		}
-		Rectangle left = new Rectangle(leftEdge, bandTop, confirm.x - 6 - leftEdge, bandBottom - bandTop);
-		int rightStart = confirm.x + confirm.width + 6;
-		int rightEdge = setup.x + setup.width - 4;
-		for (Rectangle r : occupied)
-		{
-			if (r.y < bandBottom && r.y + r.height > bandTop && r.x > confirm.x + confirm.width)
-			{
-				rightEdge = Math.min(rightEdge, r.x - 4);
-			}
-		}
-		Rectangle right = new Rectangle(rightStart, bandTop, rightEdge - rightStart, bandBottom - bandTop);
-
-		List<Rectangle> chips = new ArrayList<>();
-		List<Rectangle> backgrounds = new ArrayList<>();
-		int rows = Math.max(0, (bandBottom - bandTop + CHIP_GAP) / (CHIP_HEIGHT + CHIP_GAP));
-		int next = 0;
-		// the right region first: it is wider and closer to the price buttons
-		for (Rectangle region : new Rectangle[]{right, left})
-		{
-			int cols = Math.max(0, (region.width + CHIP_GAP) / (MIN_CHIP_WIDTH + CHIP_GAP));
-			cols = Math.min(cols, 2);
-			if (cols == 0 || rows == 0)
-			{
-				continue;
-			}
-			int w = (region.width - (cols - 1) * CHIP_GAP) / cols;
-			int used = 0;
-			for (int row = 0; row < rows && next < chipWidths.length; row++)
-			{
-				for (int col = 0; col < cols && next < chipWidths.length; col++)
+				if (r.x + r.width <= confirm.x)
 				{
-					chips.add(new Rectangle(region.x + col * (w + CHIP_GAP), region.y + row * (CHIP_HEIGHT + CHIP_GAP), w, CHIP_HEIGHT));
-					next++;
-					used++;
+					left = Math.max(left, r.x + r.width + GAP);
+				}
+				else if (r.x >= confirm.x + confirm.width)
+				{
+					right = Math.min(right, r.x - GAP);
 				}
 			}
-			if (used > 0)
-			{
-				backgrounds.add(region);
-			}
 		}
+		int outcomeTop = total == null ? top : total.y + total.height + 1;
+		Rectangle outcome = confirm.y - outcomeTop < 12 ? null : new Rectangle(confirm.x - 2, outcomeTop, confirm.width + 4, confirm.y - outcomeTop);
+		int from = confirm.x + confirm.width + 6;
+		return new Placement(cells(new Rectangle(from, top, right - from, bottom - top)),
+			cells(new Rectangle(left, top, confirm.x - 6 - left, bottom - top)), outcome, null);
+	}
 
-		Rectangle outcome = null;
-		if (totalBar != null && !totalBar.isEmpty())
+	/** As many one-line chips as an area has room for. */
+	private static List<Rectangle> cells(Rectangle area)
+	{
+		int rows = area.width < MIN_ROW_W ? 0 : Math.max(0, (area.height + ROW_GAP) / (ROW_H + ROW_GAP));
+		List<Rectangle> out = new ArrayList<>(rows);
+		for (int i = 0; i < rows; i++)
 		{
-			int textRight = totalBar.x + (totalBar.width + totalTextWidth) / 2 + 14;
-			int w = totalBar.x + totalBar.width - 6 - textRight;
-			if (w >= 120)
-			{
-				outcome = new Rectangle(textRight, totalBar.y, w, totalBar.height);
-			}
+			out.add(new Rectangle(area.x, area.y + i * (ROW_H + ROW_GAP), area.width, ROW_H));
 		}
-		return new Placement(chips, outcome, null, backgrounds);
+		return out;
 	}
 
 	/**
-	 * Chatbox placement while the price/quantity prompt is open: chips in one row along the top, outcome and hints
-	 * on the bottom line.
-	 *
-	 * @param messageLayer bounds of the chatbox message layer (Chatbox.MES_LAYER)
+	 * @param layer  the chatbox while it asks for a price or quantity
+	 * @param widths what each chip needs
 	 */
-	public static Placement chatbox(Rectangle messageLayer, int[] chipWidths)
+	static Placement chatbox(Rectangle layer, int[] widths)
 	{
-		if (messageLayer == null || messageLayer.isEmpty())
-		{
-			return Placement.none();
-		}
-		int x = messageLayer.x + 6;
-		int y = messageLayer.y + 4;
-		int maxX = messageLayer.x + messageLayer.width - 6;
+		int x = layer.x + 6;
+		int y = layer.y + 3;
+		int end = layer.x + layer.width - 6;
 		List<Rectangle> chips = new ArrayList<>();
-		for (int w : chipWidths)
+		for (int w : widths)
 		{
-			int width = Math.max(MIN_CHIP_WIDTH, w);
-			if (x + width > maxX)
+			int width = Math.max(MIN_CHIP_W, w);
+			if (x + width > end)
 			{
 				break;
 			}
-			chips.add(new Rectangle(x, y, width, CHIP_HEIGHT));
-			x += width + CHIP_GAP;
+			chips.add(new Rectangle(x, y, width, CHIP_H));
+			x += width + GAP;
 		}
-		Rectangle market = new Rectangle(messageLayer.x + 6, y + CHIP_HEIGHT + 2, messageLayer.width - 12, 14);
-		Rectangle outcome = new Rectangle(messageLayer.x + 6, messageLayer.y + messageLayer.height - 17,
-			messageLayer.width - 12, 15);
-		// dark plates behind the chip row and the outcome line, so the white text reads on the opaque (beige)
-		// chatbox as well as on the transparent one
-		List<Rectangle> bg = new ArrayList<>(2);
-		if (!chips.isEmpty())
-		{
-			bg.add(new Rectangle(messageLayer.x + 3, y - 2, messageLayer.width - 6, CHIP_HEIGHT + 18));
-		}
-		bg.add(new Rectangle(messageLayer.x + 3, outcome.y - 1, messageLayer.width - 6, outcome.height + 2));
-		return new Placement(chips, outcome, market, bg);
+		return new Placement(chips, Collections.emptyList(), new Rectangle(layer.x + 6, layer.y + layer.height - 17, layer.width - 12, 15),
+			new Rectangle(layer.x + 6, y + CHIP_H + 1, layer.width - 12, 12));
 	}
 
-	/** Preferred chip width: the wider of label and "value + key badge", plus padding. */
-	public static int chipWidth(FontMetrics fm, Chip chip, String valueText)
+	/** The wider of a chip's name (with its age) and its value (with its key), plus room around them. */
+	static int chipWidth(FontMetrics fm, Chip chip)
 	{
-		int label = fm.stringWidth(chip.getLabel());
-		int value = fm.stringWidth(valueText) + (chip.getHotkey() == null ? 0 : fm.stringWidth(chip.getHotkey().label()) + 8);
-		return Math.max(label, value) + 10;
+		String age = StripRenderer.age(chip, true);
+		int value = fm.stringWidth(StripRenderer.valueText(chip)) + (chip.getHotkey() == null ? 0 : fm.stringWidth(chip.getHotkey().label()) + 9);
+		return Math.max(fm.stringWidth(chip.getLabel()) + fm.stringWidth(age), value) + 10;
 	}
 }

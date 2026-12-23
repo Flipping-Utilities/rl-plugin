@@ -30,6 +30,8 @@ public final class W11Fixtures
 	static final long MIN = 60_000;
 	static final long HOUR = 60 * MIN;
 
+	static final long IDLE = 15 * MIN;
+
 	private W11Fixtures()
 	{
 	}
@@ -61,6 +63,13 @@ public final class W11Fixtures
 	public static List<Option> options()
 	{
 		return com.flippingutilities.v2.ingame.OptionMigration.defaults();
+	}
+
+	static OfferContext context(boolean buy)
+	{
+		OfferContext.OfferContextBuilder b = OfferContext.builder().itemId(AGS).itemName("Armadyl godsword").buy(buy).geLimit(8).nowMs(NOW);
+		return buy ? b.price(14_810_001).quantity(5).coins(80_000_000).slot(-1).build()
+			: b.price(15_209_999).quantity(2).coins(1_000_000).slot(0).build();
 	}
 
 	public static LiveSnapshot snapshot()

@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ui;
 
-import com.flippingutilities.v2.ingame.SlotTooltipText;
+import com.flippingutilities.v2.live.MarketPrices;
+import com.flippingutilities.v2.live.SnapshotBuilder;
 import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Theme;
@@ -9,16 +10,19 @@ import com.flippingutilities.v2.ui.model.SlotState;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.Value;
 
 /**
- * An offer in words. Lines that may not fit come as a list of forms, longest first; the row takes the first that fits,
+ * An offer in words, for the sidebar's list and for the game's slots alike: both say the same. Lines that may not fit come as a list of forms, longest first; the row takes the first that fits,
  * so what matters is shortened on purpose and never cut by an ellipsis.
  */
 @Value
-final class OfferText
+public final class OfferText
 {
-	private static final String MISSING_BUY = "missing buy";
+	private static final String MISSING_BUY = SnapshotBuilder.MISSING_BUY;
 	private static final String LAST_FILL = "last fill ";
 
 	Glyph glyph;
@@ -34,30 +38,43 @@ final class OfferText
 	List<Seg> figure;
 	/** The same without "made", for when the name needs the room. An estimate always says that it is one. */
 	List<Seg> bareFigure;
+	/** In full: "Selling 5 at 1,742,000 gp, 2 filled". */
+	String offer;
+	/** "Wiki price now: 1,730,000 gp, from 2m ago", or null without one. */
+	String wiki;
+	/** "Last fill 47m ago", "Placed 5m ago", or null when unknown or finished. */
+	String activity;
+	/** What the figure rests on, or why there is none; null when there is nothing to say. */
+	String basis;
 	String tip;
 	/** The offer in one sentence. */
 	String spoken;
 
-	/** @param wikiSell what the item sells for at the wiki now, or null: an estimate rests on it */
-	static OfferText of(SlotRow s, long now, Long wikiSell)
+	public static OfferText of(SlotRow s, long now)
 	{
 		Long since = s.getLastActivityAt() == null ? null : Long.valueOf(Math.max(0, now - s.getLastActivityAt()));
 		List<Seg> figure = figure(s);
-		String basis = basis(s, wikiSell);
+		String basis = basis(s);
+		String offer = (s.isBuy() ? "Buying " : "Selling ") + UiFormat.exact(s.getTotalQty()) + " at " + UiFormat.exact(s.getListedPrice())
+			+ " gp, " + UiFormat.exact(s.getFilledQty()) + " filled";
+		String wiki = s.getMarketPrice() == null ? null : "Wiki price now: " + UiFormat.exact(s.getMarketPrice()) + " gp"
+			+ (s.getMarketPriceAt() == null ? "" : ", from " + UiFormat.ago(now - s.getMarketPriceAt()));
+		String activity = since == null || s.getState() == SlotState.DONE ? null : (s.getFilledQty() > 0 ? "Last fill " : "Placed ") + UiFormat.ago(since);
 		String state = state(s, since, now);
 		String facts = facts(s, now);
 		String ago = ago(s, since, now);
 		return new OfferText(glyph(s.getState()), state, facts, ago, ago.startsWith(LAST_FILL) ? ago.substring(LAST_FILL.length()) + " ago" : ago,
 			figure, figure.isEmpty() || s.isBuy() ? figure : figure.subList(figure.size() - 1, figure.size()),
-			tip(s, since, now, basis), spoken(s, since, state, facts, basis));
+			offer, wiki, activity, basis, tip(s, offer, wiki, activity, basis), spoken(s, since, state, facts, basis));
 	}
 
 	/** What the figure means: "Estimate +21.0M if it fills and resells at wiki 1.502B, after tax", or null without one. */
-	private static String basis(SlotRow s, Long wikiSell)
+	private static String basis(SlotRow s)
 	{
 		if (s.getProfitIfFilled() == null)
 		{
-			return MISSING_BUY.equals(s.getProfitUnknownReason()) ? "Profit unknown: the plugin didn't see the buy" : null;
+			return MISSING_BUY.equals(s.getProfitUnknownReason()) ? "Profit unknown: the plugin didn't see the buy"
+				: SnapshotBuilder.COST_UNKNOWN.equals(s.getProfitUnknownReason()) ? "Profit unknown: a buy has no price" : null;
 		}
 		String amount = UiFormat.signedGp(s.getProfitIfFilled());
 		boolean done = s.getState() == SlotState.DONE;
@@ -66,7 +83,7 @@ final class OfferText
 			return done ? "Made " + amount + ", after tax" : amount + " if it fills, after tax";
 		}
 		return "Estimate " + amount + " if it " + (done ? "" : "fills and ") + "resells at "
-			+ (wikiSell == null ? "the wiki price" : "wiki " + UiFormat.price(wikiSell)) + ", after tax";
+			+ (s.getResalePrice() == null ? "the wiki price" : "wiki " + UiFormat.price(s.getResalePrice())) + ", after tax";
 	}
 
 	private static String spoken(SlotRow s, Long since, String state, String facts, String basis)
@@ -76,6 +93,12 @@ final class OfferText
 			+ (since == null || s.getState() == SlotState.IDLE ? "" : ". " + (s.getState() == SlotState.DONE ? "Finished " : s.getFilledQty() > 0 ? "Last fill " : "Placed ")
 				+ UiFormat.duration(since) + (since < 60_000 ? "" : " ago"))
 			+ (s.getState() == SlotState.DONE ? ", ready to collect" : "") + ". GE slot " + (s.getIndex() + 1);
+	}
+
+	/** The word for an offer whose price the market passed: someone bids more than a buy, or asks less than a sell. */
+	public static String beaten(boolean buy)
+	{
+		return buy ? "outbid" : "undercut";
 	}
 
 	private static Glyph glyph(SlotState state)
@@ -96,10 +119,10 @@ final class OfferText
 	}
 
 	/** "wiki 41m old" when the price is too old to judge the offer by, else null. */
-	private static String oldPrice(SlotRow s, long now)
+	public static String oldPrice(SlotRow s, long now)
 	{
 		Long at = s.getMarketPriceAt();
-		return s.getMarketPrice() == null || at == null || now - at < WatchTable.OLD_PRICE_MS ? null
+		return s.getMarketPrice() == null || at == null || now - at < MarketPrices.OLD_MS ? null
 			: "wiki " + UiFormat.duration(now - at) + " old";
 	}
 
@@ -112,7 +135,7 @@ final class OfferText
 				// the two prices are on the next line: from an old one no exact distance
 				return (s.isBuy() ? "Outbid" : "Undercut") + (old != null ? ", " + old : " by " + UiFormat.gp(s.getOutbidBy()));
 			case IDLE:
-				return "Idle " + UiFormat.duration(since) + (old != null ? ", " + old : s.getMarketPrice() == null ? "" : ", not " + SlotTooltipText.beaten(s.isBuy()));
+				return "Idle " + UiFormat.duration(since) + (old != null ? ", " + old : s.getMarketPrice() == null ? "" : ", not " + beaten(s.isBuy()));
 			case DONE:
 				return done(s);
 			case COMPETITIVE:
@@ -158,7 +181,7 @@ final class OfferText
 		String t = UiFormat.duration(since);
 		if (s.getState() == SlotState.DONE)
 		{
-			return since < 60_000 ? "just now" : t + " ago";
+			return UiFormat.ago(since);
 		}
 		return (s.getFilledQty() > 0 ? LAST_FILL : "placed ") + t;
 	}
@@ -182,35 +205,11 @@ final class OfferText
 			: Arrays.asList(Seg.of(done ? "made " : "", Theme.DETAIL), Seg.of(amount, Theme.profit(s.getProfitIfFilled())));
 	}
 
-	private static String tip(SlotRow s, Long since, long now, String basis)
+	private static String tip(SlotRow s, String offer, String wiki, String activity, String basis)
 	{
-		StringBuilder sb = new StringBuilder("<html>").append(s.getItemName()).append(", GE slot ").append(s.getIndex() + 1)
-			.append("<br>").append(s.isBuy() ? "Buying " : "Selling ").append(UiFormat.exact(s.getTotalQty())).append(" at ")
-			.append(UiFormat.exact(s.getListedPrice())).append(" gp, ").append(UiFormat.exact(s.getFilledQty())).append(" filled");
-		if (s.getMarketPrice() != null)
-		{
-			sb.append("<br>Wiki price now: ").append(UiFormat.exact(s.getMarketPrice())).append(" gp");
-			if (s.getMarketPriceAt() != null)
-			{
-				sb.append(", from ").append(UiFormat.duration(now - s.getMarketPriceAt())).append(" ago");
-			}
-		}
-		if (since != null && s.getState() != SlotState.DONE)
-		{
-			sb.append(s.getFilledQty() > 0 ? "<br>Last fill " : "<br>Placed ").append(UiFormat.duration(since)).append(" ago");
-		}
-		if (s.getState() == SlotState.OUTBID)
-		{
-			sb.append("<br>It moved past your offer by ").append(UiFormat.exact(s.getOutbidBy())).append(" gp");
-		}
-		else if (s.getState() == SlotState.DONE)
-		{
-			sb.append("<br>Finished: collect it from the Grand Exchange");
-		}
-		if (basis != null)
-		{
-			sb.append("<br>").append(basis);
-		}
-		return sb.append("</html>").toString();
+		String state = s.getState() == SlotState.OUTBID ? "It moved past your offer by " + UiFormat.exact(s.getOutbidBy()) + " gp"
+			: s.getState() == SlotState.DONE ? "Finished: collect it from the Grand Exchange" : null;
+		return Stream.of(s.getItemName() + ", GE slot " + (s.getIndex() + 1), offer, wiki, activity, state, basis).filter(Objects::nonNull)
+			.collect(Collectors.joining("<br>", "<html>", "</html>"));
 	}
 }

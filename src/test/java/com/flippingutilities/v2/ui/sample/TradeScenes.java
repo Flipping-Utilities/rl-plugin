@@ -277,7 +277,7 @@ public final class TradeScenes implements LiveSource
 		slots.add(SlotRow.builder().index(slots.size()).state(state).buy(buy).itemId(item).itemName(i.name).filledQty(filled)
 			.totalQty(total).listedPrice(price).outbidBy(outbid).marketPrice(priced ? market : null)
 			.marketPriceAt(priced ? now - i.priceAge : null).profitIfFilled(profit)
-			.profitUnknownReason(why).lastActivityAt(now - ago).build());
+			.resalePrice(buy && priced ? i.high : null).profitUnknownReason(why).lastActivityAt(now - ago).build());
 	}
 
 	private WatchRow watch(Item i)

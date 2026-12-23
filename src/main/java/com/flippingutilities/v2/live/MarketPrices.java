@@ -47,6 +47,9 @@ public class MarketPrices
 		Source source;
 	}
 
+	/** From this age a wiki price is shown with its age: too old to judge an offer by. */
+	public static final long OLD_MS = 30 * 60_000L;
+
 	int itemId;
 	/** Latest instant-buy price (what buyers paid), 0 when unknown. */
 	long high;

@@ -8,16 +8,15 @@ import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
-import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.recipes.CatalogRecipe;
 import com.flippingutilities.v2.ui.model.LiveSource;
 import com.flippingutilities.v2.ui.model.SessionStrip;
 import com.flippingutilities.v2.ui.model.SlotRow;
-import com.flippingutilities.v2.ui.model.SlotState;
 import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.TradeSnapshot;
 import com.flippingutilities.v2.ui.model.WatchRow;
 import com.flippingutilities.v2.live.MarketPrices;
+import com.flippingutilities.v2.live.Stock;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.WriteoffMode;
@@ -325,7 +324,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		List<SlotRow> slots = new ArrayList<>(8);
 		for (int i = 0; i < 8; i++)
 		{
-			slots.add(isLive ? slot(snap.slot(i), nowMs) : SlotRow.empty(i));
+			slots.add(isLive ? SlotRow.of(snap.slot(i), nowMs, host.idleMs()) : SlotRow.empty(i));
 		}
 		Set<String> accts = accounts(scope);
 		long today = 0;
@@ -352,38 +351,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		int missing = join(r.engine().salesMissingBuys(snap.getAccountId(), snap.getSession().getStartMs()));
 		return missing < 0 ? missing : missing + unknown;
-	}
-
-	private SlotRow slot(SlotView v, long nowMs)
-	{
-		if (v.getPhase() == SlotView.Phase.EMPTY)
-		{
-			return SlotRow.empty(v.getIndex());
-		}
-		SlotState state;
-		switch (v.state(nowMs, host.idleMs()))
-		{
-			case OUTBID:
-				state = SlotState.OUTBID;
-				break;
-			case IDLE:
-				state = SlotState.IDLE;
-				break;
-			case DONE:
-				state = SlotState.DONE;
-				break;
-			case COMPETITIVE:
-				state = SlotState.COMPETITIVE;
-				break;
-			default:
-				state = SlotState.UNKNOWN;
-				break;
-		}
-		return SlotRow.builder().index(v.getIndex()).state(state).buy(v.isBuy()).itemId(v.getItemId()).itemName(v.getItemName())
-			.filledQty(v.getFilledQty()).totalQty(v.getTotalQty()).listedPrice(v.getListedPrice()).outbidBy(v.getOutbidBy())
-			.marketPrice(v.getMarketPrice() > 0 ? Long.valueOf(v.getMarketPrice()) : null)
-			.marketPriceAt(v.getMarketPrice() > 0 && v.getMarketPriceTime() > 0 ? Long.valueOf(v.getMarketPriceTime() * 1000) : null)
-			.profitIfFilled(v.getProfitIfFilled()).profitUnknownReason(v.getProfitUnknownReason()).lastActivityAt(v.getLastActivityAt()).build();
 	}
 
 	/**

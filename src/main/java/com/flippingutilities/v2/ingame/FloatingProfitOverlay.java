@@ -80,7 +80,7 @@ class FloatingProfitOverlay extends Overlay
 			float t = (float) age / DURATION_MS;
 			int y = p.getY() - (int) (t * RISE_PX) - stack * 14;
 			g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, Math.max(0f, Math.min(1f, 1.5f - 1.5f * t))));
-			StripRenderer.shadowText(g, f.text, p.getX(), y, f.color);
+			Palette.DARK.text(g, f.text, p.getX(), y, f.color);
 			stack++;
 		}
 		g.setComposite(before);

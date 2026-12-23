@@ -1,302 +1,289 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.ui.widgets.ChartLayer;
 import com.flippingutilities.v2.live.LiveSnapshot;
-import net.runelite.api.Client;
-import net.runelite.api.GameState;
-import net.runelite.api.gameval.InterfaceID;
-import net.runelite.api.widgets.Widget;
-import net.runelite.api.widgets.WidgetType;
-import net.runelite.client.input.MouseListener;
-import net.runelite.client.ui.FontManager;
-import net.runelite.client.ui.overlay.Overlay;
-import net.runelite.client.ui.overlay.OverlayLayer;
-import net.runelite.client.ui.overlay.OverlayPosition;
-import net.runelite.client.ui.overlay.tooltip.Tooltip;
-import net.runelite.client.ui.overlay.tooltip.TooltipManager;
-
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.components.Seg;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Point;
 import java.awt.Rectangle;
-import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
-import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import net.runelite.api.Client;
+import net.runelite.api.GameState;
+import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.VarClientID;
+import net.runelite.api.widgets.Widget;
+import net.runelite.api.widgets.WidgetType;
+import net.runelite.client.ui.FontManager;
+import net.runelite.client.ui.overlay.tooltip.Tooltip;
+import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 
 /**
- * The offer setup strip: chips with every price/quantity source and the outcome line, on the GE "Set up offer" panel
- * and in the chatbox while its price/quantity prompt is open (placement: {@link StripLayout}, spike in
- * docs/v2/w11-strip-spike.md).
+ * Prices and quantities to choose from while an offer is set up, and what the offer makes: on the "Set up offer" panel, and
+ * in the chatbox while it asks for a price or quantity (places: {@link StripLayout}).
  * <p>
- * Clicks: in the prompt, a chip types its value into the prompt the user opened (they press Enter). On the panel, a
- * chip only queues its value; it is typed in when the user opens that prompt themselves (same as clicking the price
- * chart in 1.x). Nothing is ever confirmed for the user.
+ * In the price or quantity box, a chip types its value into the box the user opened (they press Enter). On the panel a chip
+ * only marks its value: it is typed in when the user opens that box themselves, and the game's button for it is highlighted.
+ * Nothing is ever confirmed for the user.
  */
-class OfferSetupStripOverlay extends Overlay implements MouseListener
+class OfferSetupStripOverlay extends ClickOverlay
 {
-	private static final Pattern TOTAL = Pattern.compile("^[\\d,]+ coins$");
-
-	private static final class Hit
+	/** What is drawn, until an input changes. */
+	private static final class View
 	{
-		final Rectangle bounds;
-		final Chip chip;
 		final boolean prompt;
+		final StripLayout.Placement place;
+		final List<Rectangle> boxes = new ArrayList<>(8);
+		final List<Chip> chips = new ArrayList<>(8);
+		final List<Seg> market;
+		final List<List<Seg>> outcome;
+		/** What the offer has now. */
+		final long price;
+		final long quantity;
 
-		Hit(Rectangle bounds, Chip chip, boolean prompt)
+		View(boolean prompt, StripLayout.Placement place, List<Chip> prices, List<Chip> quantities, List<Seg> market, List<List<Seg>> outcome, OfferContext ctx)
 		{
-			this.bounds = bounds;
-			this.chip = chip;
 			this.prompt = prompt;
+			this.place = place;
+			this.market = market;
+			this.outcome = outcome;
+			this.price = ctx.getPrice();
+			this.quantity = ctx.getQuantity();
+			add(prices, place.getPrices());
+			add(quantities, place.getQuantities());
+		}
+
+		private void add(List<Chip> c, List<Rectangle> r)
+		{
+			int n = Math.min(c.size(), r.size());
+			chips.addAll(c.subList(0, n));
+			boxes.addAll(r.subList(0, n));
 		}
 	}
 
-	private static final Hit[] NO_HITS = new Hit[0];
-
-	private final LiveLoop loop;
-	private final Client client;
 	private final TooltipManager tooltips;
-	/** Written by render (client thread), read by the mouse listener (AWT thread). */
-	private volatile Hit[] hits = NO_HITS;
-	/** Render thread only. */
-	private final ChipCache chips = new ChipCache();
+	private final ChipCache cache = new ChipCache();
+	private final ChartLayer chipLayer = new ChartLayer();
+	private final ChartLayer quantityLayer = new ChartLayer();
+	private final ChartLayer outcomeLayer = new ChartLayer();
+	private List<Object> key;
+	private View view;
+	/** The panel's widgets, looked through again when they change and once a second. */
+	private List<Object> panelKey;
+	private StripLayout.Placement panel = StripLayout.Placement.NONE;
 
 	OfferSetupStripOverlay(LiveLoop loop, Client client, TooltipManager tooltips)
 	{
-		this.loop = loop;
-		this.client = client;
+		super(loop, client);
 		this.tooltips = tooltips;
-		setPosition(OverlayPosition.DYNAMIC);
-		setLayer(OverlayLayer.ABOVE_WIDGETS);
 		setPriority(PRIORITY_HIGH);
 	}
 
 	@Override
 	public Dimension render(Graphics2D g)
 	{
-		// the setup itself (context, prompt) is tracked by the live loop on game events, so the option hotkeys work
-		// whether or not the strip is drawn; this only draws it
+		// the setup itself (context, prompt) is tracked by the live loop on game events, so the option hotkeys work whether or
+		// not the strip is drawn; this only draws it
 		OfferContext ctx = loop.context();
-		if (ctx == null || !loop.config().offerStripEnabled() || client.getGameState() != GameState.LOGGED_IN
-			|| !GeClient.setupOpen(client))
+		if (ctx == null || !loop.config().offerStripEnabled() || client.getGameState() != GameState.LOGGED_IN || !GeClient.setupOpen(client))
 		{
-			hits = NO_HITS;
+			noHits();
 			return null;
 		}
-		GeClient.Prompt prompt = loop.prompt();
-
-		// on the panel, the outcome shows what the queued values would give
-		LiveLoop.Pending pp = loop.pending(false);
-		LiveLoop.Pending pq = loop.pending(true);
-		LiveSnapshot snap = loop.snapshot();
-		ChipResolver.ChipSet set = chips.chipSet(snap, ctx, loop.options(), loop.chipSettings(), loop.preselectFor(ctx));
-		ChipResolver.Outcome outcome = prompt == GeClient.Prompt.NONE && (pp != null || pq != null)
-			? chips.outcome(snap, ctx, pp == null ? null : pp.getValue(), pq == null ? null : pq.getValue())
-			: set.getOutcome();
-
-		FontMetrics small = g.getFontMetrics(FontManager.getRunescapeSmallFont());
-		List<Chip> chips;
-		StripLayout.Placement placement;
-		boolean inPrompt = prompt != GeClient.Prompt.NONE;
-		if (inPrompt)
-		{
-			chips = OfferStripModel.promptChips(set, prompt == GeClient.Prompt.QUANTITY);
-			Widget layer = client.getWidget(InterfaceID.Chatbox.MES_LAYER);
-			placement = StripLayout.chatbox(layer == null || layer.isHidden() ? null : layer.getBounds(), widths(small, chips));
-		}
-		else
-		{
-			chips = markQueued(OfferStripModel.panelChips(set), pq);
-			placement = panelPlacement(g, widths(small, chips));
-		}
-		if (placement.isEmpty())
-		{
-			hits = NO_HITS;
-			return null;
-		}
-
+		View v = view(g, ctx);
 		Point mouse = mouse();
-		StripRenderer.render(g, placement, chips, outcome, inPrompt ? set.getMarketLine() : null,
-			inPrompt ? StripRenderer.hints(chips, placement.getChips().size()) : null, mouse);
-
-		List<Rectangle> rects = placement.getChips();
-		Hit[] next = new Hit[Math.min(rects.size(), chips.size())];
-		for (int i = 0; i < next.length; i++)
+		int hover = -1;
+		List<Hit> hits = list();
+		for (int i = 0; i < v.boxes.size(); i++)
 		{
-			next[i] = new Hit(rects.get(i), chips.get(i), inPrompt);
+			Chip c = v.chips.get(i);
+			hover = mouse != null && v.boxes.get(i).contains(mouse) ? i : hover;
+			if (mouse != null)
+			{
+				hits.add(new Hit(v.boxes.get(i), () -> loop.onChipClicked(c, v.prompt)));
+			}
 		}
-		hits = next;
-		tooltip(next, mouse);
+		hits(hits);
+		draw(g, v, hover);
+		if (!v.prompt)
+		{
+			highlight(g, loop.pending(false), "Enter price");
+			highlight(g, loop.pending(true), "Enter quantity");
+		}
+		if (hover >= 0)
+		{
+			tooltip(v.chips.get(hover), v.prompt);
+		}
 		return null;
 	}
 
-	/** Shows the queued quantity chip as selected too (the price one is preselected by the resolver). */
-	private static List<Chip> markQueued(List<Chip> chips, LiveLoop.Pending pq)
+	private View view(Graphics2D g, OfferContext ctx)
 	{
-		if (pq == null)
+		GeClient.Prompt prompt = loop.prompt();
+		boolean inPrompt = prompt != GeClient.Prompt.NONE;
+		boolean quantity = prompt == GeClient.Prompt.QUANTITY;
+		LiveLoop.Pending pp = loop.pending(false);
+		LiveLoop.Pending pq = loop.pending(true);
+		LiveSnapshot snap = loop.snapshot();
+		ChipResolver.ChipSet set = cache.chipSet(snap, ctx, loop.options(), loop.chipSettings(), loop.preselectFor(ctx));
+		// what the offer makes, with the number in the open box or the chosen one in place of the offer's
+		Long typed = inPrompt ? UiFormat.parseGp(client.getVarcStrValue(VarClientID.MESLAYERINPUT)) : null;
+		Long price = inPrompt ? quantity ? null : typed : pp == null ? null : Long.valueOf(pp.getValue());
+		Long amount = inPrompt ? quantity ? typed : null : pq == null ? null : Long.valueOf(pq.getValue());
+		List<List<Seg>> outcome = cache.outcome(snap, ctx, price, amount);
+		Widget layer = inPrompt ? client.getWidget(InterfaceID.Chatbox.MES_LAYER) : null;
+		Object place = inPrompt ? layer == null || layer.isHidden() ? null : layer.getBounds() : panel(ctx.getNowMs());
+		List<Object> next = Arrays.asList(prompt, place, pp, pq);
+		View v = view;
+		if (v == null || !next.equals(key) || lastSet != set || v.outcome != outcome || v.price != ctx.getPrice() || v.quantity != ctx.getQuantity())
 		{
-			return chips;
-		}
-		List<Chip> out = new ArrayList<>(chips.size());
-		for (Chip c : chips)
-		{
-			out.add(c.isQuantity() && c.getProperty().equals(pq.getProperty()) ? c.toBuilder().preselected(true).build() : c);
-		}
-		return out;
-	}
-
-	private void tooltip(Hit[] hits, Point mouse)
-	{
-		if (mouse == null)
-		{
-			return;
-		}
-		for (Hit h : hits)
-		{
-			if (!h.bounds.contains(mouse))
+			if (inPrompt)
 			{
-				continue;
+				List<Chip> chips = OfferStripModel.withValue(quantity ? set.getQuantity() : set.getPrice(), Integer.MAX_VALUE);
+				StripLayout.Placement p = place == null ? StripLayout.Placement.NONE : StripLayout.chatbox((Rectangle) place, widths(g, chips));
+				v = new View(true, p, chips, Collections.emptyList(), set.getMarket(), outcome, ctx);
 			}
-			Chip c = h.chip;
-			if (!c.enabled())
+			else
 			{
-				tooltips.add(new Tooltip(c.getLabel() + ": " + c.getReason()));
+				List<Chip> quantities = set.getQuantity().stream().filter(c -> ChipResolver.onPanel(c, ctx.isBuy())).collect(Collectors.toList());
+				v = new View(false, panel, OfferStripModel.onPanel(set.getPrice(), panel.getPrices().size(), pp),
+					OfferStripModel.onPanel(quantities, panel.getQuantities().size(), pq), Collections.emptyList(), outcome, ctx);
 			}
-			else if (!h.prompt)
-			{
-				String key = c.getHotkey() == null ? "" : " Or press " + c.getHotkey().label() + " to use " + c.getLabel().toLowerCase(java.util.Locale.ROOT) + ".";
-				tooltips.add(new Tooltip("Click, then open the " + (c.isQuantity() ? "quantity" : "price")
-					+ " box: " + StripRenderer.valueText(c) + " is typed in for you." + key));
-			}
-			return;
+			view = v;
+			key = next;
+			lastSet = set;
 		}
+		return v;
 	}
 
-	private Point mouse()
+	private ChipResolver.ChipSet lastSet;
+
+	private static int[] widths(Graphics2D g, List<Chip> chips)
 	{
-		net.runelite.api.Point p = client.getMouseCanvasPosition();
-		return p == null ? null : new Point(p.getX(), p.getY());
+		FontMetrics fm = g.getFontMetrics(FontManager.getRunescapeSmallFont());
+		return chips.stream().mapToInt(c -> StripLayout.chipWidth(fm, c)).toArray();
 	}
 
-	private static int[] widths(FontMetrics fm, List<Chip> chips)
+	private void draw(Graphics2D g, View v, int hover)
 	{
-		int[] w = new int[chips.size()];
-		for (int i = 0; i < w.length; i++)
+		StripLayout.Placement p = v.place;
+		List<Object> content = Arrays.asList(v, hover);
+		if (v.prompt)
 		{
-			w[i] = StripLayout.chipWidth(fm, chips.get(i), StripRenderer.valueText(chips.get(i)));
+			if (p.getMarket() == null)
+			{
+				return;
+			}
+			Rectangle top = p.getMarket().union(new Rectangle(p.getMarket().x, p.getMarket().y - StripLayout.CHIP_H - 1, 1, 1));
+			top.grow(3, 2);
+			chipLayer.draw(g, top, content, 0, 1, g2 ->
+			{
+				StripRenderer.plate(g2, top);
+				chips(g2, v, hover);
+				StripRenderer.line(g2, v.market, p.getMarket());
+			});
 		}
-		return w;
+		else
+		{
+			area(g, chipLayer, p.getPrices(), v, hover, content);
+			area(g, quantityLayer, p.getQuantities(), v, hover, content);
+		}
+		if (p.getOutcome() != null && !v.outcome.isEmpty())
+		{
+			outcomeLayer.draw(g, p.getOutcome(), v, 0, 1, g2 ->
+			{
+				if (v.prompt)
+				{
+					StripRenderer.plate(g2, p.getOutcome());
+				}
+				StripRenderer.centred(g2, v.outcome, p.getOutcome());
+			});
+		}
 	}
 
-	/** Panel placement from the widgets actually on screen. */
-	private StripLayout.Placement panelPlacement(Graphics2D g, int[] widths)
+	private static void area(Graphics2D g, ChartLayer layer, List<Rectangle> cells, View v, int hover, List<Object> content)
+	{
+		if (!cells.isEmpty() && !v.boxes.isEmpty())
+		{
+			layer.draw(g, cells.get(0).union(cells.get(cells.size() - 1)), content, 0, 1, g2 -> chips(g2, v, hover));
+		}
+	}
+
+	private static void chips(Graphics2D g, View v, int hover)
+	{
+		for (int i = 0; i < v.boxes.size(); i++)
+		{
+			Chip c = v.chips.get(i);
+			StripRenderer.chip(g, v.boxes.get(i), c, i == hover, c.getValue() == (c.isQuantity() ? v.quantity : v.price));
+		}
+	}
+
+	private void highlight(Graphics2D g, LiveLoop.Pending chosen, String action)
+	{
+		Rectangle b = chosen == null ? null : GeClient.setupButton(client, action);
+		if (b != null)
+		{
+			StripRenderer.highlight(g, b);
+		}
+	}
+
+	/** What a click does, and how old an old price is; in the box a click just fills it in, so nothing is said. */
+	private void tooltip(Chip c, boolean prompt)
+	{
+		String age = c.getAge() == null ? "" : "Wiki price from " + c.getAge() + " ago";
+		String box = c.isQuantity() ? "quantity" : "price";
+		String use = prompt ? "" : loop.isChosen(c) ? "Now open the " + box + " box" : "Fills the " + box + " box when you open it";
+		if (!age.isEmpty() || !use.isEmpty())
+		{
+			tooltips.add(new Tooltip(use + (use.isEmpty() || age.isEmpty() ? "" : "</br>") + age));
+		}
+	}
+
+	private StripLayout.Placement panel(long now)
 	{
 		Widget setup = client.getWidget(InterfaceID.GeOffers.SETUP);
 		Widget confirm = client.getWidget(InterfaceID.GeOffers.SETUP_CONFIRM);
 		if (setup == null || confirm == null || confirm.isHidden())
 		{
-			return StripLayout.Placement.none();
+			panelKey = null;
+			return panel = StripLayout.Placement.NONE;
 		}
-		List<Rectangle> occupied = new ArrayList<>();
-		Widget back = client.getWidget(InterfaceID.GeOffers.BACK);
-		if (back != null && !back.isHidden())
-		{
-			occupied.add(back.getBounds());
-		}
-		Rectangle totalBar = null;
-		String totalText = null;
 		Widget[] children = setup.getDynamicChildren();
-		if (children != null)
+		Widget back = client.getWidget(InterfaceID.GeOffers.BACK);
+		List<Object> k = Arrays.asList(setup.getBounds(), confirm.getBounds(), children == null ? 0 : children.length, back == null || back.isHidden(), now / 1000);
+		if (!k.equals(panelKey))
 		{
-			for (Widget c : children)
+			panelKey = k;
+			List<Rectangle> occupied = new ArrayList<>();
+			if (back != null && !back.isHidden())
+			{
+				occupied.add(back.getBounds());
+			}
+			Rectangle total = null;
+			for (Widget c : children == null ? new Widget[0] : children)
 			{
 				if (c == null || c.isHidden())
 				{
 					continue;
 				}
-				String[] actions = c.getActions();
-				if (actions != null && Arrays.stream(actions).anyMatch(a -> a != null && !a.isEmpty()))
+				if (GeClient.pressable(c))
 				{
 					occupied.add(c.getBounds());
 				}
-				if (c.getType() == WidgetType.TEXT && c.getText() != null && TOTAL.matcher(c.getText()).matches()
-					&& (totalBar == null || c.getBounds().y > totalBar.y))
+				// the lowest line about coins is the offer's total: "673 coins", with a sell's tax behind it
+				if (c.getType() == WidgetType.TEXT && c.getText() != null && c.getText().contains(" coin") && (total == null || c.getBounds().y > total.y))
 				{
-					totalBar = c.getBounds();
-					totalText = c.getText();
+					total = c.getBounds();
 				}
 			}
+			panel = StripLayout.panel(setup.getBounds(), confirm.getBounds(), occupied, total);
 		}
-		int totalWidth = totalText == null ? 0 : g.getFontMetrics(FontManager.getRunescapeFont()).stringWidth(totalText);
-		return StripLayout.panel(setup.getBounds(), confirm.getBounds(), occupied, totalBar, totalWidth, widths);
-	}
-
-	@Override
-	public MouseEvent mousePressed(MouseEvent e)
-	{
-		Hit h = hitAt(e.getPoint());
-		if (h != null)
-		{
-			e.consume();
-			loop.onChipClicked(h.chip, h.prompt);
-		}
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseReleased(MouseEvent e)
-	{
-		if (hitAt(e.getPoint()) != null)
-		{
-			e.consume();
-		}
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseClicked(MouseEvent e)
-	{
-		if (hitAt(e.getPoint()) != null)
-		{
-			e.consume();
-		}
-		return e;
-	}
-
-	private Hit hitAt(Point p)
-	{
-		for (Hit h : hits)
-		{
-			if (h.bounds.contains(p))
-			{
-				return h;
-			}
-		}
-		return null;
-	}
-
-	@Override
-	public MouseEvent mouseEntered(MouseEvent e)
-	{
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseExited(MouseEvent e)
-	{
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseDragged(MouseEvent e)
-	{
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseMoved(MouseEvent e)
-	{
-		return e;
+		return panel;
 	}
 }

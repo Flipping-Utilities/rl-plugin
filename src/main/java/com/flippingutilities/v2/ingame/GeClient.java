@@ -21,7 +21,9 @@ import net.runelite.api.widgets.Widget;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.ItemStats;
 
+import java.awt.Rectangle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -155,6 +157,42 @@ public final class GeClient
 			.nowMs(nowMs)
 			.slot(client.getVarbitValue(VarbitID.GE_SELECTEDSLOT) - 1)
 			.build();
+	}
+
+	static boolean pressable(Widget w)
+	{
+		String[] actions = w.getActions();
+		if (actions != null)
+		{
+			for (String a : actions)
+			{
+				if (a != null && !a.isEmpty())
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Where a button of the "Set up offer" panel is ("Enter price", "Enter quantity"), or null. */
+	public static Rectangle setupButton(Client client, String action)
+	{
+		Widget setup = client.getWidget(InterfaceID.GeOffers.SETUP);
+		Widget[] children = setup == null ? null : setup.getDynamicChildren();
+		if (children != null)
+		{
+			for (Widget w : children)
+			{
+				String[] actions = w == null ? null : w.getActions();
+				if (actions != null && Arrays.asList(actions).contains(action))
+				{
+					Rectangle b = w.getBounds();
+					return b == null || b.isEmpty() ? null : b;
+				}
+			}
+		}
+		return null;
 	}
 
 	public static long coins(Client client)
