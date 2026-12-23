@@ -204,7 +204,8 @@ public final class LedgerDataSource implements DataSource
 			BackupService.Summary s = r.restoreFrom(accountId, file).join();
 			Filepath before = s.before;
 			return ActionResult.done(directory.displayName(accountId) + " restored" + (s.backedUpAt > 0 ? " to "
-				+ ClockTime.dayAndTime(s.backedUpAt, ZoneId.systemDefault()) : ""), before == null ? null
+				+ ClockTime.dayAndTime(s.backedUpAt, ZoneId.systemDefault()) : "")
+				+ (before == null ? ". No undo this time: the history before it couldn't be read" : ""), before == null ? null
 				: () -> undoing(() -> running().restoreFrom(accountId, before).join()));
 		});
 	}

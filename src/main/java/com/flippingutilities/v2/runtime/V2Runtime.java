@@ -2277,16 +2277,34 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	private static final String BEFORE_RESTORE = com.flippingutilities.v2.storage.export.RollingBackups.BEFORE_RESTORE;
-
-	private Filepath backupOrRefuse(AccountRuntime a, String reason)
+	/**
+	 * The backup of what a restore replaces. Refused when it can't be written. Null when that history can't be read: the
+	 * restore is what helps then, and the folder it sets aside keeps every byte there is.
+	 */
+	private Filepath backupBeforeRestore(AccountRuntime a)
 	{
-		Filepath f = backup(a, reason);
-		if (f == null)
+		Filepath f = backup(a, com.flippingutilities.v2.storage.export.RollingBackups.BEFORE_RESTORE);
+		if (f == null && reads(a))
 		{
 			throw new IllegalStateException("What you have now couldn't be backed up, so nothing changed. Is the disk full?");
 		}
 		return f;
+	}
+
+	/** Whether an account's whole history can be read, told by a backup that is written nowhere. */
+	private boolean reads(AccountRuntime a)
+	{
+		try
+		{
+			com.flippingutilities.v2.storage.export.BackupService.backup(profile, Collections.singletonList(a.hash),
+				java.io.OutputStream.nullOutputStream());
+			return true;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: its history can't be read, it is restored without a backup of it", a.hash, e);
+			return false;
+		}
 	}
 
 	/** Data page "Back up…" of one account. */
@@ -2386,20 +2404,28 @@ public final class V2Runtime implements AutoCloseable
 			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
 			try
 			{
-				before[0] = backupOrRefuse(a, BEFORE_RESTORE);
-				String backedUp = journalEnds(a);
+				before[0] = backupBeforeRestore(a);
+				String backedUp = before[0] == null ? null : journalEnds(a);
 				engine.flush().join();
 				folderOperation(a, () ->
 				{
-					if (!backedUp.equals(journalEnds(a)))
+					Filepath first = before[0];
+					Filepath again = first == null || backedUp.equals(journalEnds(a)) ? null : backupBeforeRestore(a);
+					if (again != null)
 					{
 						// another client handed over its last fills meanwhile: the way back has them too
-						Filepath again = backupOrRefuse(a, BEFORE_RESTORE);
-						if (!again.getFileName().equals(before[0].getFileName()))
-						{
-							before[0].deleteIfExists();
-						}
 						before[0] = again;
+						if (!again.getFileName().equals(first.getFileName()))
+						{
+							try
+							{
+								first.deleteIfExists();
+							}
+							catch (IOException e)
+							{
+								log.info("the backup {} is in use and stays next to the one that replaces it", first.getFileName(), e);
+							}
+						}
 					}
 					a.close();
 					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
@@ -5924,18 +5950,25 @@ public final class V2Runtime implements AutoCloseable
 			accounts.remove(id);
 			engine.open().join();
 			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
-			try
+			if (hasV1 && alsoV1File)
 			{
-				if (hasV1 && alsoV1File)
+				try
 				{
 					moveV1Aside(v1File, to, "");
 					unskipV1(v1File);
 				}
+				catch (IOException e)
+				{
+					log.warn("delete of {}: its 1.x file couldn't go along and stays", id, e);
+				}
+			}
+			try
+			{
 				V1Archive.moveAll(profile.gameRoot(), id, to);
 			}
 			catch (IOException e)
 			{
-				log.warn("delete of {}: its 1.x file or a copy of it couldn't go along and stays", id, e);
+				log.warn("delete of {}: a copy of its 1.x file couldn't go along and stays", id, e);
 			}
 			dropStatuses(id, v1File);
 			log.info("account {} deleted: kept in {}", id, to.getFileName());
@@ -6107,12 +6140,21 @@ public final class V2Runtime implements AutoCloseable
 		AtomicFiles.write(dir, V1_SKIP_FILE, skips.toString().getBytes(StandardCharsets.UTF_8));
 	}
 
-	private void unskipV1(String v1File) throws IOException
+	/** One that can't be removed does no harm: the file of an account that is here is never looked up. */
+	private void unskipV1(String v1File)
 	{
 		JsonObject skips = v1Skips();
-		if (skips.remove(v1File) != null)
+		if (skips.remove(v1File) == null)
+		{
+			return;
+		}
+		try
 		{
 			AtomicFiles.write(profile.accountsDir().joinSegment(DELETED_DIR), V1_SKIP_FILE, skips.toString().getBytes(StandardCharsets.UTF_8));
+		}
+		catch (IOException e)
+		{
+			log.warn("couldn't write {}; {} stays in it", V1_SKIP_FILE, v1File, e);
 		}
 	}
 

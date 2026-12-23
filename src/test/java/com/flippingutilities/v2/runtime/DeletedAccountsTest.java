@@ -330,4 +330,97 @@ public class DeletedAccountsTest extends MultiClientFixture
 		settle();
 		assertEquals(Long.valueOf(60), filled(w.rt, A).get("part"));
 	}
+
+	private static void icacls(Path file, String... args) throws Exception
+	{
+		List<String> cmd = new java.util.ArrayList<>(Arrays.asList("icacls", file.toString()));
+		cmd.addAll(Arrays.asList(args));
+		Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+		p.getInputStream().readAllBytes();
+		assertEquals(0, p.waitFor());
+	}
+
+	/** Windows: a month of the history can't be read. That is when a player needs the backup: it is restored, without an undo. */
+	@Test
+	public void aHistoryThatCantBeReadIsReplacedByTheBackup() throws Exception
+	{
+		org.junit.Assume.assumeTrue(java.io.File.pathSeparator.equals(";"));
+		String a = seed(424, 20, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		String before = view(w.rt);
+		Path out = root.resolve("mine.jsonl");
+		w.rt.backupTo(A, Filepath.Unchecked.getRooted(out)).join();
+		Path accounts = root.resolve("accounts");
+		String month;
+		try (java.util.stream.Stream<Path> s = Files.list(accounts.resolve(A)))
+		{
+			month = s.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".col")).sorted().findFirst().get();
+		}
+		icacls(accounts.resolve(A).resolve(month), "/deny", System.getProperty("user.name") + ":(RD)");
+		try
+		{
+			now.addAndGet(5_000);
+			assertNull(w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(out)).join().before);
+			assertEquals(before, view(w.rt));
+		}
+		finally
+		{
+			try (java.util.stream.Stream<Path> s = Files.walk(accounts))
+			{
+				for (Path p : s.filter(p -> p.getFileName().toString().equals(month)).collect(java.util.stream.Collectors.toList()))
+				{
+					icacls(p, "/reset");
+				}
+			}
+		}
+	}
+
+	/** No room for the backup of what is there: the restore is refused, and the account goes on as it was. */
+	@Test
+	public void aRestoreWithoutRoomForItsBackupIsRefused() throws Exception
+	{
+		String a = seed(425, 10, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		Path out = root.resolve("mine.jsonl");
+		w.rt.backupTo(A, Filepath.Unchecked.getRooted(out)).join();
+		w.rt.importTrades(A, Arrays.asList(bought("newest"))).join();
+		String before = view(w.rt);
+		Path dir = root.resolve("accounts").resolve(".backups");
+		if (Files.exists(dir))
+		{
+			Files.move(dir, root.resolve("backups-away"));
+		}
+		Files.write(dir, new byte[]{1});
+		assertTrue(refused(() -> w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(out)).join()).contains("nothing changed"));
+		assertEquals(before, view(w.rt));
+		w.rt.importTrades(A, Arrays.asList(bought("after"))).join();
+		assertTrue("it still records", filled(w.rt, A).containsKey("after"));
+		Files.delete(dir);
+		now.addAndGet(5_000);
+		w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(out)).join();
+		assertFalse(filled(w.rt, A).containsKey("newest"));
+	}
+
+	/** The 1.x file is held: its packed copies go along with the account all the same. */
+	@Test
+	public void thePackedCopiesGoAlongWithoutTheOneXFile() throws Exception
+	{
+		String a = seed(426, 8, A);
+		Client w = client();
+		awaitUpgraded(w, a);
+		Path copies = Files.createDirectories(root.resolve("accounts").resolve(".1x"));
+		Path copy = copies.resolve(A + "-1.json.gz");
+		Files.write(copy, new byte[]{1});
+		String key;
+		try (DirFaults held = DirFaults.refuse((from, to) -> from.equals(a + ".json")))
+		{
+			key = w.rt.deleteAccount(A, true).join();
+		}
+		assertTrue(Files.exists(file(a)));
+		assertFalse(Files.exists(copy));
+		w.rt.bringBack(key).join();
+		assertTrue(Files.exists(copy));
+	}
 }
