@@ -111,7 +111,22 @@ public class RandomPlayTest extends RecordingFixture
 		clients.clear();
 		v1Seen.clear();
 		// a long range would fill the disk
-		com.google.common.io.MoreFiles.deleteRecursively(root, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+		for (int i = 0; ; i++)
+		{
+			try
+			{
+				com.google.common.io.MoreFiles.deleteRecursively(root, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+				break;
+			}
+			catch (IOException e)
+			{
+				if (i == 20)
+				{
+					throw e;
+				}
+				Thread.sleep(100); // a client that just closed is still removing what a rebuild left
+			}
+		}
 		setUpClients();
 		beginUpgraded();
 		rnd = new Random(seed);
