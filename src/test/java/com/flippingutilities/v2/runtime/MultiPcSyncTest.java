@@ -2511,6 +2511,119 @@ public class MultiPcSyncTest
 		assertEquals(live, after);
 	}
 
+	/**
+	 * The new folder's swap is tried again, or fails and the old folder is put back, while a second client records into the
+	 * short-lived folder in its place. Either way the account is pulled again, and what was recorded counts once, on both PCs.
+	 */
+	@Test
+	public void aSwapTriedAgainOrUndoneIsPulledAgain() throws Exception
+	{
+		String before = folderSuffix;
+		for (String what : new String[]{"restore", "failed restore", "rebuild", "failed rebuild"})
+		{
+			folderSuffix = String.valueOf(folderRun);
+			String hash = h(NEW_FOLDER);
+			onePlaysTwoHaveIt(110 + folderRun);
+			one.offer(hash, LOGS, true, 100, 140);
+			settle();
+			Filepath file = backup(one);
+			Offer o = new Offer();
+			o.item = 560;
+			o.buy = true;
+			o.slot = 3;
+			o.total = 100;
+			o.price = 200;
+			o.placedAt = site.now();
+			o.filled = 40;
+			shows(one, o, false);
+			one.offer(hash, LOGS, false, 30, 170);
+			one.logout(hash);
+			settle();
+			other.login(hash, player);
+			other.offer(hash, LOGS, false, 20, 171);
+			other.logout(hash);
+			settle();
+			check(what + ": before");
+			site.advance(5_000);
+			boolean fails = what.startsWith("failed");
+			java.util.concurrent.atomic.AtomicInteger swaps = new java.util.concurrent.atomic.AtomicInteger();
+			try (com.flippingutilities.v2.storage.DirFaults f = com.flippingutilities.v2.storage.DirFaults.refuse((from, to) ->
+			{
+				if (!from.startsWith(hash + ".building-") || !to.equals(hash))
+				{
+					return false;
+				}
+				if (swaps.incrementAndGet() == 1)
+				{
+					recordedInItsPlace(hash, o);
+				}
+				return fails;
+			}))
+			{
+				if (what.endsWith("restore"))
+				{
+					one.rt.restoreFrom(hash, file).join();
+				}
+				else
+				{
+					one.rt.rebuild(hash, MigrationMode.RECALC, null, null).join();
+				}
+				assertFalse(what, fails);
+			}
+			catch (java.util.concurrent.CompletionException e)
+			{
+				assertTrue(what + ": " + e, fails);
+			}
+			assertTrue(what + ": tried again", swaps.get() > 1);
+			assertFalse(what + ": not marked as complete", LedgerSync.isWhole(one.rt.profile().account(hash).state()));
+			long pulled = one.engine.counters()[2];
+			o.filled = 60;
+			one.login(hash, player);
+			shows(one, o, true);
+			settle();
+			assertTrue(what + ": all of it", one.engine.counters()[2] - pulled >= siteLines(one));
+			assertEquals(what, 50, holds(one, LOGS));
+			o.filled = 100;
+			shows(one, o, false);
+			settle();
+			assertEquals(what, Long.valueOf(100), siteState().fills.get(o.id));
+			assertEquals(what, Long.valueOf(100), unitsOf(one, o.id));
+			stays(what);
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+			folderRun++;
+		}
+		folderSuffix = before;
+	}
+
+	/** A client that plays the account sees 60 of the order while a folder stands in the account's place. */
+	private void recordedInItsPlace(String hash, Offer o)
+	{
+		try (com.flippingutilities.v2.storage.ProfileStore p = new com.flippingutilities.v2.storage.ProfileStore(
+			Filepath.Unchecked.getRooted(one.root), com.flippingutilities.v2.storage.StoreOptions.builder().fsync(false).clock(site::now).build()))
+		{
+			com.flippingutilities.v2.storage.AccountStore a = p.account(hash);
+			assertTrue(a.tryAcquirePlayer());
+			com.flippingutilities.v2.storage.fills.FillCoalescer c = new com.flippingutilities.v2.storage.fills.FillCoalescer(
+				new com.flippingutilities.v2.storage.fills.InboxFactLog(a, new com.flippingutilities.v2.storage.Inbox(a), null));
+			c.recover();
+			long at = site.now();
+			c.observe(TradeRecord.builder().id(o.id).account(hash).itemId(o.item).buy(o.buy).slot(o.slot).offerPrice(o.price).totalQty(o.total)
+				.filledQty(60L).spent(60 * o.price).state(TradeState.ACTIVE).createdAt(o.placedAt).updatedAt(at).source("plugin").build(), at, at,
+				Quality.LIVE);
+			c.flushAll();
+			a.releasePlayer();
+		}
+		catch (IOException e)
+		{
+			throw new AssertionError(e);
+		}
+	}
+
 	private void days(int n) throws Exception
 	{
 		for (int i = 0; i < n; i++)
