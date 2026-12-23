@@ -779,6 +779,17 @@ public final class V1Sync
 				out.put(e.getKey(), e.getValue().getAsJsonArray().get(0).getAsString());
 			}
 		}
+		// a snapshot whose id was that of one order can go on as another one (an earlier beta gives the next offer the same id): what
+		// it is now counts
+		for (Map.Entry<String, String> e : out.entrySet())
+		{
+			String to = e.getValue();
+			for (int i = 0; i < out.size() && out.containsKey(to) && !out.get(to).equals(e.getKey()); i++)
+			{
+				to = out.get(to);
+			}
+			e.setValue(to);
+		}
 		return out;
 	}
 

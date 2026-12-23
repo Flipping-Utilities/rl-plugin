@@ -60,7 +60,12 @@ public class OpenIn1xTest extends RecordingFixture
 
 	private void visit(Play p) throws Exception
 	{
-		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		visit(V1ClientSim.Flavour.RELEASED, p);
+	}
+
+	private void visit(V1ClientSim.Flavour flavour, Play p) throws Exception
+	{
+		V1ClientSim x = new V1ClientSim("1.x", flavour, root, GSON);
 		x.login(name);
 		x.shows(game.slots, now.addAndGet(600));
 		p.in(x);
@@ -392,6 +397,35 @@ public class OpenIn1xTest extends RecordingFixture
 		assertUnits("both", 8, ITEM);
 		login();
 		assertStays("both", 8, 2);
+	}
+
+	/**
+	 * An earlier beta's Classic mode gives the next offer of a slot the id of the one before: that id was one order's, and is another's
+	 * since. A rebuild took the second for the first, and counted it twice (seed 3061).
+	 */
+	@Test
+	public void anIdThatWentOnAsAnotherOrder() throws Exception
+	{
+		begin(102);
+		visit(x -> x.changed(0, new Order(2_000, true, 5, 20), now.addAndGet(600), false));
+		login();
+		game.place(0, ITEM, true, 22, 50);
+		game.fill(0, 7);
+		rest();
+		logout();
+		visit(x -> { });
+		game.slots[0] = null;
+		game.place(0, ITEM, true, 22, 45);
+		game.fill(0, 21);
+		login();
+		logout();
+		assertUnits("both", 28, ITEM);
+		visit(V1ClientSim.Flavour.CLASSIC, x -> { });
+		assertUnits("both, in 1.x too", 28, ITEM);
+		assertTrue(c.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertUnits("both, after a rebuild", 28, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
 	}
 
 	private static final class V1SyncFiles
