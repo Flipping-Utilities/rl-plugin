@@ -385,8 +385,7 @@ public final class SidebarV2Preview
 
 	private static String placeholderName(int id)
 	{
-		ItemRef r = catalog().get(id);
-		return r == null ? null : r.getName();
+		return ITEMS.stream().filter(i -> i.getId() == id).findFirst().map(ItemRef::getName).orElse(null);
 	}
 
 	private static ImageIcon loadIcon(int id)
@@ -405,37 +404,24 @@ public final class SidebarV2Preview
 		return com.flippingutilities.v2.ui.components.ItemPlaceholder.icon(placeholderName(id));
 	}
 
+	private static final List<ItemRef> ITEMS = Arrays.asList(
+		new ItemRef(4151, "Abyssal whip"),
+		new ItemRef(13265, "Abyssal dagger"),
+		new ItemRef(13263, "Abyssal bludgeon"),
+		new ItemRef(12004, "Kraken tentacle"),
+		new ItemRef(11802, "Armadyl godsword"),
+		new ItemRef(11832, "Bandos chestplate"),
+		new ItemRef(13190, "Old school bond"),
+		new ItemRef(21034, "Dexterous prayer scroll"),
+		new ItemRef(561, "Nature rune"));
+
 	static ItemCatalog catalog()
 	{
-		List<ItemRef> items = Arrays.asList(
-			new ItemRef(4151, "Abyssal whip", true, 70),
-			new ItemRef(13265, "Abyssal dagger", true, 8),
-			new ItemRef(13263, "Abyssal bludgeon", true, 8),
-			new ItemRef(12004, "Kraken tentacle", true, 70),
-			new ItemRef(11802, "Armadyl godsword", true, 8),
-			new ItemRef(11832, "Bandos chestplate", true, 8),
-			new ItemRef(13190, "Old school bond", false, 100),
-			new ItemRef(21034, "Dexterous prayer scroll", true, 8),
-			new ItemRef(561, "Nature rune", false, 18000));
-		return new ItemCatalog()
+		return (query, max) ->
 		{
-			@Override
-			public List<ItemRef> search(String query, int max)
-			{
-				String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-				if (q.length() < 2)
-				{
-					return new ArrayList<>();
-				}
-				return items.stream().filter(i -> i.getName().toLowerCase(Locale.ROOT).contains(q))
-					.limit(max).collect(Collectors.toList());
-			}
-
-			@Override
-			public ItemRef get(int itemId)
-			{
-				return items.stream().filter(i -> i.getId() == itemId).findFirst().orElse(null);
-			}
+			String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+			return q.length() < 2 ? new ArrayList<>()
+				: ITEMS.stream().filter(i -> i.getName().toLowerCase(Locale.ROOT).contains(q)).limit(max).collect(Collectors.toList());
 		};
 	}
 

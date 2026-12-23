@@ -21,7 +21,9 @@ import org.junit.Test;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.*;
@@ -76,7 +78,23 @@ public class SlotStateDrawerTest {
         assertEquals("An empty history must not retry on every frame", 2, fixture.http.calls.size());
     }
 
+    /** New prices arrive on the network's thread: the offers are read on the client's, when it gets to it. */
+    @Test
+    public void theOffersAreReadOnTheClientThread() {
+        Fixture fixture = new Fixture();
+        fixture.offersRead = 0;
+        fixture.queued = new ArrayList<>();
+        fixture.drawer.onWikiRequest(new WikiRequest());
+        assertEquals(0, fixture.offersRead);
+        assertEquals(1, fixture.queued.size());
+        fixture.queued.get(0).run();
+        assertEquals(1, fixture.offersRead);
+    }
+
     private static class Fixture {
+        /** Not null: what the client thread is asked to run waits here. */
+        List<Runnable> queued;
+        int offersRead;
         int itemId = 4151;
         Timestep timestep = Timestep.ONE_HOUR;
         final ManualClient http = new ManualClient();
@@ -86,7 +104,13 @@ public class SlotStateDrawerTest {
         final SlotStateDrawer drawer;
         Fixture() {
             ClientThread thread = new ClientThread() {
-                @Override public void invokeLater(Runnable runnable) { runnable.run(); }
+                @Override public void invokeLater(Runnable runnable) {
+                    if (queued != null) {
+                        queued.add(runnable);
+                    } else {
+                        runnable.run();
+                    }
+                }
             };
             FlippingConfig config = proxy(FlippingConfig.class, (proxy, method, args) -> {
                 switch (method.getName()) {
@@ -111,6 +135,7 @@ public class SlotStateDrawerTest {
             });
             Client client = proxy(Client.class, (proxy, method, args) -> {
                 if (method.getName().equals("getGrandExchangeOffers")) {
+                    offersRead++;
                     return new GrandExchangeOffer[]{offer};
                 }
                 if (method.getName().equals("getWidget") && (Integer) args[0] == InterfaceID.GeOffers.UNIVERSE) {

@@ -68,7 +68,7 @@ public class OfferSetupScreen extends Screen
 	@Override
 	public void refresh()
 	{
-		ctl.load("offerSetup", () -> source().options(), this::bind);
+		load("offerSetup", () -> source().options(), this::bind);
 	}
 
 	void bind(OfferSetupSource.Snapshot s)

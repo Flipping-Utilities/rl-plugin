@@ -4,7 +4,6 @@ import com.flippingutilities.v2.ui.components.BackHeader;
 import com.flippingutilities.v2.ui.components.CheckRow;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.Glyph;
-import com.flippingutilities.v2.ui.components.GroupHeader;
 import com.flippingutilities.v2.ui.components.Notice;
 import com.flippingutilities.v2.ui.components.SectionHeader;
 import com.flippingutilities.v2.ui.components.Stack;
@@ -17,31 +16,20 @@ import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.CloudSource;
 import com.flippingutilities.v2.ui.model.CloudSource.Option;
 import java.awt.BorderLayout;
-import java.awt.Color;
 import java.awt.Dimension;
-import java.awt.Rectangle;
-import java.awt.event.FocusAdapter;
-import java.awt.event.FocusEvent;
-import java.util.Arrays;
-import javax.swing.JPasswordField;
 import javax.swing.SwingConstants;
-import javax.swing.SwingUtilities;
-import javax.swing.border.Border;
 import javax.swing.border.EmptyBorder;
 
 /**
  * osrs.cloud: a card that says how it does and what to do about it (sign in with what is sent next to the button, approve
- * the code, sync), then a switch for each thing that is sent, and the older login of the Flopper Discord bot. Never shows
- * a token.
+ * the code, sync), then a switch for each thing that is sent. Never shows a token.
  */
 public class CloudScreen extends Screen
 {
 	/** The Plugin Hub asks for these words wherever a plugin sends something. */
 	static final String THIRD_PARTY = ", a 3rd party not controlled or verified by the RuneLite developers.";
 	private static final String WHAT = "GE trades, offers and IP address";
-	private static final String BOT_WHAT = "GE transactions and IP address";
 	static final String SENT = "Signing in submits your " + WHAT + " to osrs.cloud" + THIRD_PARTY;
-	static final String BOT_SENT = "Signing in submits your " + BOT_WHAT + " to Flipping Utilities" + THIRD_PARTY;
 
 	private final StatusCard signedOut = new StatusCard(null);
 	private final StatusCard signingIn = new StatusCard(null);
@@ -59,14 +47,6 @@ public class CloudScreen extends Screen
 	private final CheckRow health;
 	private final Stack received = new Stack(2);
 	private final CheckRow prices;
-	private final GroupHeader botHead = new GroupHeader(null, "Flopper Discord bot", Theme.TEXT);
-	private final Stack bot = new Stack(0);
-	private final StatusCard botOut = new StatusCard(null);
-	private final StatusCard botIn;
-	private final JPasswordField token = new JPasswordField();
-	private final WrapText botHow = WrapText.small("", Theme.TEXT);
-	private final FlatButton botSignIn;
-	private CloudSnapshot.Bot shownBot;
 
 	public CloudScreen(SidebarController ctl, Nav nav)
 	{
@@ -97,43 +77,6 @@ public class CloudScreen extends Screen
 		body.add(new Stack(2).with(sentHead, trades, offers, health));
 		prices = option("Prices", "For item pages, instead of the wiki's", Option.CLOUD_PRICES);
 		body.add(received.with(new SectionHeader("From osrs.cloud"), prices));
-
-		botHead.air(8).onPress(() ->
-		{
-			openBot(!bot.isVisible());
-			SwingUtilities.invokeLater(() -> bot.scrollRectToVisible(new Rectangle(0, 0, bot.getWidth(), bot.getHeight())));
-		});
-		botHead.open(false);
-		bot.setVisible(false);
-		token.getAccessibleContext().setAccessibleName("Token from the Flopper bot");
-		token.setPreferredSize(new Dimension(0, 26));
-		token.setBackground(Theme.DEEP);
-		token.setBorder(field(Theme.CHIP_EDGE));
-		token.addFocusListener(new FocusAdapter()
-		{
-			@Override
-			public void focusGained(FocusEvent e)
-			{
-				token.setBorder(field(Theme.FOCUS));
-			}
-
-			@Override
-			public void focusLost(FocusEvent e)
-			{
-				token.setBorder(field(Theme.CHIP_EDGE));
-			}
-		});
-		token.addActionListener(e -> signInBot());
-		botSignIn = FlatButton.outline("Sign in to the bot", this::signInBot);
-		botOut.with(sent(BOT_SENT, BOT_WHAT), botHow, Ui.row(null, token, botSignIn, 4));
-		botIn = new StatusCard(FlatButton.outline("Sign out", () -> act(() -> source().signOutBot())));
-		body.add(botHead);
-		body.add(bot.with(botOut, botIn));
-	}
-
-	private static Border field(Color edge)
-	{
-		return Theme.box(edge, 2, 5);
 	}
 
 	/** The words the Plugin Hub asks for, with what is sent standing out. */
@@ -172,36 +115,6 @@ public class CloudScreen extends Screen
 				source().syncNow();
 			}
 		});
-	}
-
-	private void openBot(boolean open)
-	{
-		bot.setVisible(open);
-		botHead.open(open);
-		noteBot();
-		revalidate();
-	}
-
-	/** How the bot does, while the card that says it is folded away. */
-	private void noteBot()
-	{
-		CloudSnapshot.Bot b = shownBot;
-		botHead.note(b == null || bot.isVisible() ? null : b == CloudSnapshot.Bot.TROUBLE ? "can't be reached" : b.signedIn() ? "signed in"
-			: b == CloudSnapshot.Bot.EXPIRED ? "sign in again" : "not signed in");
-	}
-
-	private void signInBot()
-	{
-		char[] typed = token.getPassword();
-		String value = new String(typed).trim();
-		Arrays.fill(typed, '\0');
-		if (value.isEmpty())
-		{
-			token.requestFocusInWindow();
-			return;
-		}
-		token.setText("");
-		act(() -> source().signInBot(value));
 	}
 
 	@Override
@@ -252,7 +165,6 @@ public class CloudScreen extends Screen
 		offers.set(c.isShareOffers());
 		prices.set(c.isCloudPrices());
 		health.set(c.isHealthReport());
-		bindBot(c.getBot());
 		if (focused)
 		{
 			// the card that had the keyboard went: on to the main button of the one that came
@@ -260,59 +172,6 @@ public class CloudScreen extends Screen
 		}
 		revalidate();
 		repaint();
-	}
-
-	private void bindBot(CloudSnapshot.Bot b)
-	{
-		if (b != shownBot && (b == CloudSnapshot.Bot.FAILED || b == CloudSnapshot.Bot.EXPIRED))
-		{
-			openBot(true);
-		}
-		shownBot = b;
-		noteBot();
-		botOut.setVisible(!b.signedIn());
-		botIn.setVisible(b.signedIn());
-		botHow.rich(b == CloudSnapshot.Bot.FAILED || b == CloudSnapshot.Bot.EXPIRED ? "Paste a new token (type /login to the bot):"
-			: "Type /login to the bot, paste its token:");
-		botSignIn.disabled(b == CloudSnapshot.Bot.SIGNING_IN ? "Checking your token" : null);
-		switch (b)
-		{
-			case SIGNING_IN:
-				botOut.set(null, "Checking your token…", null, false);
-				break;
-			case FAILED:
-				botOut.set(Glyph.ALERT, "That token didn't work", null, true);
-				break;
-			case EXPIRED:
-				botOut.set(Glyph.ALERT, "This sign-in ran out", null, true);
-				break;
-			case WAITING:
-				botIn.set(Glyph.CLOUD_ON, "Ready", "It gets your offers once you log in to the game.", false);
-				break;
-			case SENDING:
-				botIn.set(Glyph.CLOUD_ON, "Gets your offers", "It messages you when one completes or is undercut.", false);
-				break;
-			case TROUBLE:
-				botIn.set(Glyph.ALERT, "Can't be reached", "It is tried again by itself.", true);
-				break;
-			default:
-				botOut.set(null, "A Discord message when an offer completes or is undercut", null, false);
-		}
-	}
-
-	boolean botOpen()
-	{
-		return bot.isVisible();
-	}
-
-	GroupHeader botHeader()
-	{
-		return botHead;
-	}
-
-	JPasswordField tokenField()
-	{
-		return token;
 	}
 
 	CheckRow tradesRow()

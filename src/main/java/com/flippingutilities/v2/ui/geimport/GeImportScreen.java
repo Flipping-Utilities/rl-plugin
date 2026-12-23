@@ -68,7 +68,7 @@ public class GeImportScreen extends Screen
 	@Override
 	public void refresh()
 	{
-		ctl.load("geImport", () -> source().tab(), this::bind);
+		load("geImport", () -> source().tab(), this::bind);
 	}
 
 	void bind(Snapshot s)

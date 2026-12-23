@@ -23,7 +23,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Made from parts (an opened sale) | `MakeFromScreen` | - |
 | Search results | `SearchScreen` | 07 (#54) |
 | Settings (the gear): every place with settings, links, what the colours mean | `SettingsScreen` | w9 |
-| osrs.cloud: sign-in, sync state, what is sent, the Flopper bot | `CloudScreen` with `CloudWords` | w9 |
+| osrs.cloud: sign-in, sync state, what is sent | `CloudScreen` with `CloudWords` | w9 |
 | Backup and data | `DataScreen` | w9 |
 | Offer hotkeys (Settings › Offer hotkeys) | `offer.OfferSetupScreen` | 1.x offer editor |
 | Custom recipes (Settings › Custom recipes) | `recipes.CustomRecipesScreen` | 1.x recipe editor |
@@ -167,6 +167,11 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Stale results.** Each load records the account scope and a generation. The EDT drops a result whose scope changed
   while it was read, or one read before a ledger snapshot (`invalidate()`), then reads again. After a restart, a slow
   read for the previous account can't show under the new account's label.
+- **Failures.** Whatever a load, edit or undo throws, an `Error` too, frees its key and is logged. The page says so at its
+  top (`Screen.load`) until that load works again; what has no page says it in a toast, once.
+- **The client.** These threads never touch the client: of `ItemManager` only `search("")` and `getImage` work here. Ask
+  on the client thread for the rest, as `BuyLimitSizes` and `ItemNames` do. `SearchThreadTest` runs the search over the real
+  item manager with a client that throws off its thread.
 - **Edits.** Edits run on the worker. The toast and the refresh then happen on the EDT.
 - **Polling.** A 1 s Swing timer runs only while the panel is showing. It compares `sources.version` and refreshes the
   visible screen when the data changed, and also once a minute so relative times stay current.
