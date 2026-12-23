@@ -85,7 +85,7 @@ root, so 1.x (which lists every `*.json` there as an account) never sees it, and
 |---|---|---|
 | `lastLogoutAt`, `lastSeenAt` | `AccountRuntime.Player` (logout, minute heartbeat) | the bound for offline fills (multi-client.md) |
 | `lv` | `SessionState.writeTo` | version of the keys below (1) |
-| `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last activity (`at`, absent when it happened while logged out), ticks to first fill |
+| `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, zero?, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last seen with nothing filled (`zero`), last activity (`at`, absent when it happened while logged out), ticks to first fill |
 | `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
 | `aliases` | `AccountRuntime.Player` | `{"<tracker's id>": "<trade id>"}`: orders recorded under the id their first part has (a 1.x client's, another PC's); the newest 64 |
 | `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
@@ -146,7 +146,7 @@ only grow; it ends once; a slot holds one order at a time.
    `SameOrder.underItsId` compares it with the recorded order: it is that order, or something known of it (an older sight that
    waited in a file, its end shown again until it is collected), or another order. Another one is first seen now: rules 3
    and 4, and the tracker gets its id and forgets the first one's start (`RecordedAs`).
-2. **An order seen being placed, or first seen with nothing filled, is another one than any known before that**
+2. **An order seen being placed, or with nothing filled, is another one than any recorded before that** (the last time counts)
    (`SameOrder.placedAfter`): 2.0 records nothing of an order before its first fill. A 1.x file can hold one with nothing filled;
    it has no units, so whatever fits goes on with it.
 3. **Any other is the slot's open order if it fits** (`SameOrder.fits`), else a new one. "Open" is what the journal says now, read
@@ -175,7 +175,8 @@ only grow; it ends once; a slot holds one order at a time.
 | An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
 | The same on another PC, whose journal lines come here only after this login's offers were recorded | not known at that login: one. What sync brings later isn't looked at again |
 
-`SameOrderTest` has a test for each case, and `RandomPlayTest` plays all of them at random against a simulated game.
+`SameOrderTest` has a test for each case, `FirstLookTest` checks every combination of what decides the first look at a slot after a
+login (what the tracker knew, what the journal says happened since and what it doesn't, what the slot shows, what follows), and `RandomPlayTest` plays all of them at random against a simulated game.
 
 **Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
 (`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`), also while sync recalculates

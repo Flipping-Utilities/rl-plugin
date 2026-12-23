@@ -486,14 +486,15 @@ public final class FillCoalescer
 	}
 
 	/**
-	 * Nothing is recorded under this id, but the journal has an order that came into the slot after the tracker saw this one:
+	 * Nothing is recorded under this id, but the journal has an order that came into the slot after the tracker last saw this one:
 	 * that was this one, gone on elsewhere under another id, or what followed it. Either way the slot doesn't show it any more
 	 * once that one ended.
 	 */
 	public static boolean isPast(OfferSeen seen, List<TradeRecord> slots, boolean waited)
 	{
 		TradeRecord t = seen.getTrade();
-		return newest(t.getSlot(), t.getId(), t.getCreatedAt(), slots, waited ? seen.getAtMax() : Long.MAX_VALUE) != null;
+		long since = seen.placedAt() == null ? t.getCreatedAt() : seen.placedAt();
+		return newest(t.getSlot(), t.getId(), since, slots, waited ? seen.getAtMax() : Long.MAX_VALUE) != null;
 	}
 
 	/** An id of its own for another order that came under a recorded order's id. */
