@@ -413,7 +413,9 @@ Example "always treat nature rune buys as used up": `{"when":{"it":[561],"b":tru
 
 **Account `acct`**: `i` account hash (unsigned decimal of `getAccountHash()`), `gm` game (`osrs` default, `osrs-hc`,
 `rs3`), `names` = `[[displayName, firstSeenAt], …]` in the order seen (UI: latest name, older ones in a tooltip), `g`
-group, `fz` hybrid freeze cutover ([§20](#20-changes-after-m1)), `mt`.
+group, `fz` hybrid freeze cutover ([§20](#20-changes-after-m1)), `mt`. Every account has one: an upgrade from 1.x writes it, and
+an account 1.x never saved gets it once its name is known (`V2Runtime.named`). That one has `mt` 1, `NEVER_EDITED`: it only says
+the account is there, so it never replaces a record from another PC. A login under a new name adds the name, with the time as `mt`.
 
 **Group `grp`**: `i`, `nm` name, `mem` member account hashes, `del`, `mt`. **One group per account.** Members share lots:
 a buy on one account funds a sale on another; the transaction goes in the **seller's** journal with `g` set, `ac` = the
