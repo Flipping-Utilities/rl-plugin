@@ -190,6 +190,8 @@ as decisions and survive restarts and sync.
 - **Chat**: `missingBuyHint()` is a `MissingBuyHint` for `LiveLoop.setMissingBuyHint`. The `[Flip]` line of a sale with a
   missing buy becomes "… missing buy, guess: from Kept +73M, fix it in the sidebar" once the detectors have seen the sale.
   The first line after a sale usually has no hint yet, because the detectors run after the ledger.
+- **A sale whose buy can still come** (`Options.buyMayCome`, w11-strip-spike.md "`BuysOnTheWay`") isn't in any list or count
+  until it can't: `SuggestionStore.suggestions` leaves it out when it is read, so no scan has to run for it to come back.
 
 ## Lazy checks of backlog guesses
 

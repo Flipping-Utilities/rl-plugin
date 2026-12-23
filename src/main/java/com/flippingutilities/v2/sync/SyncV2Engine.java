@@ -583,7 +583,7 @@ public class SyncV2Engine
 			lastFailureOffline = true;
 			lastFailureAt = now;
 		}
-		catch (RuntimeException e)
+		catch (RuntimeException | Error e)
 		{
 			// a bug or a damaged line: back off like a failure instead of trying the same page every tick (m2)
 			log.warn("sync v2 round failed", e);
@@ -721,7 +721,7 @@ public class SyncV2Engine
 			offline = true;
 			log.debug("sync v2: last push failed: {}", e.getMessage());
 		}
-		catch (SyncException | RuntimeException e)
+		catch (SyncException | RuntimeException | Error e)
 		{
 			log.debug("sync v2: last push failed: {}", e.getMessage());
 		}

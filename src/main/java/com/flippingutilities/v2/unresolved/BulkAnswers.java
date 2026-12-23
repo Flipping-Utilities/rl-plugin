@@ -391,7 +391,7 @@ final class BulkAnswers
 						remember(keys, checkSure(copy));
 						scan.submit(scan::republish); // the screens refresh on the view's version
 					}
-					catch (RuntimeException e)
+					catch (Throwable e)
 					{
 						log.warn("unresolved: batch check of sure guesses failed", e);
 					}
@@ -759,10 +759,10 @@ final class BulkAnswers
 				{
 					a = bulk(targets, choiceOf, label, progress);
 				}
-				catch (RuntimeException e)
+				catch (Throwable e)
 				{
 					log.warn("bulk answer failed", e);
-					failure = e;
+					failure = e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e);
 				}
 				finally
 				{

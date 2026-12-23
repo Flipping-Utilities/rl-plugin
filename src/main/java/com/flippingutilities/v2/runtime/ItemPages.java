@@ -382,8 +382,9 @@ final class ItemPages
 		Row lastFlip = null;
 		Map<HistoryKind, Integer> counts = new EnumMap<>(HistoryKind.class);
 		List<Row> results = new ArrayList<>();
-		for (Row x : b.results)
+		for (Row r : b.results)
 		{
+			Row x = r.kind == HistoryKind.MISSING_BUY && runtimes.get().buyMayCome(r.account, itemId, r.at) ? coming(r) : r;
 			boolean sale = x.profit != null && x.cost != null && x.proceeds != null && x.kind != HistoryKind.GONE && x.kind != HistoryKind.MOVED;
 			lastFlip = lastFlip == null && sale ? x : lastFlip;
 			if (!range.contains(x.at))
@@ -424,6 +425,14 @@ final class ItemPages
 			.lastFlip(lastFlip == null ? null : Sales.NONE.plus(lastFlip.qty, lastFlip.cost, lastFlip.proceeds, lastFlip.profit))
 			.lastFlipAt(lastFlip == null ? null : lastFlip.at).bought(bought).sold(sold).kindCounts(counts).filter(filter)
 			.lastTradedAt(lastTraded == 0 ? null : lastTraded).fills(b.fills).groups(groups(b, shown, q, day(Math.max(0, range.getFromMs()), zone.get()), nowMs));
+	}
+
+	/** A sale without a buy, as long as that one can still come. Asked for each page: the book is kept until the ledger moves. */
+	private static Row coming(Row x)
+	{
+		Row out = tradeRow("", HistoryKind.BUY_COMING, x.account, x.trade, x.qty);
+		out.key = x.key;
+		return out;
 	}
 
 	private static LocalDate day(long at, ZoneId zone)

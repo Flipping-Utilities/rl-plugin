@@ -52,6 +52,10 @@ See `docs/v2/w3-migration.md` ("1.x retired") before touching any of this.
 | RuneLite's shared scheduler (`plugin.getExecutor()`) | One thread shared by **every** plugin | Only short, non-blocking tasks. |
 | Named daemon executors | sidebar worker/readers, osrs.cloud sync, unresolved detectors, migration, live provider | Created and shut down by their owner. |
 
+**A thread's outermost catch takes `Throwable`** (`utilities.Safely`, or a catch of its own when somebody waits for the
+work). An executor keeps an Error to itself: a repeating task never runs again, a flag stays set, a future is never
+completed, and nothing is logged.
+
 ## Commands
 
 Use JDK 11 (`JAVA_HOME` or a local, ignored `gradle.properties` with `org.gradle.java.home`).

@@ -10,6 +10,8 @@ public enum HistoryKind
 	REVERSE("reverse", "Reverse flips"),
 	RECIPE("recipe", "Recipes"),
 	MISSING_BUY("missing buy", "Missing buy"),
+	/** Sold just now, and its buy can still come ({@code v2.live.BuysOnTheWay}). */
+	BUY_COMING("buy on its way", "Buy on its way"),
 	/** A buy still held in Flip stock. */
 	HOLDING("holding", "Holding"),
 	INVEST("invest", "Investments"),

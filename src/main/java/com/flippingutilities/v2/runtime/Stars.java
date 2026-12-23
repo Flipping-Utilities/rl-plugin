@@ -220,7 +220,7 @@ public final class Stars
 				{
 					work.run();
 				}
-				catch (IOException | RuntimeException e)
+				catch (Throwable e)
 				{
 					log.warn("{} failed", what, e);
 				}

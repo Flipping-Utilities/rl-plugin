@@ -347,12 +347,10 @@ public class FirstStartTest
 	@Test
 	public void theCardStaysWhileTheProgressMoves() throws Exception
 	{
-		found(200);
-		open();
-		load(ME, HASH);
+		scenes.start();
 		for (int i = 0; i < 20; i++)
 		{
-			assertEquals(1, scenes.sourceWhileItMoves(ME + ".json").firstRun(AccountScope.of(HASH)).getMine().size());
+			assertEquals(1, scenes.sourceWhileItMoves(HASH, ME).firstRun(AccountScope.of(HASH)).getMine().size());
 		}
 	}
 

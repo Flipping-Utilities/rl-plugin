@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.live;
 
+import com.flippingutilities.Logged;
 import com.flippingutilities.sync.Trade;
 import com.flippingutilities.utilities.WikiItemMargins;
 import com.flippingutilities.v2.ledger.IdSource;
@@ -384,5 +385,60 @@ public class LedgerLiveProviderTest
 		assertEquals(15_210_000L, mp.getHigh());
 		assertEquals(Long.valueOf(15_100_000L), mp.getAvg1h().getAvgHigh());
 		assertEquals(15_100_000L, mp.sellValuation(1).getPrice());
+	}
+
+	/** One surface that fails must not keep the next ones from being told, now or later. */
+	@Test
+	public void theProvidersThreadSurvivesAnError() throws Exception
+	{
+		LedgerLiveProvider p = new LedgerLiveProvider();
+		java.util.concurrent.BlockingQueue<Long> told = new java.util.concurrent.LinkedBlockingQueue<>();
+		boolean[] failed = {false};
+		p.addListener(new LiveSnapshotProvider.Listener()
+		{
+			@Override
+			public void onSnapshot(LiveSnapshot snapshot)
+			{
+				if (!failed[0])
+				{
+					failed[0] = true;
+					throw new AssertionError("surface boom");
+				}
+			}
+		});
+		p.addListener(new LiveSnapshotProvider.Listener()
+		{
+			@Override
+			public void onSnapshot(LiveSnapshot snapshot)
+			{
+				told.add(snapshot.getGeneration());
+			}
+		});
+		try (Logged log = new Logged())
+		{
+			p.refresh();
+			assertEquals(Long.valueOf(1), told.poll(20, java.util.concurrent.TimeUnit.SECONDS));
+			p.refresh();
+			assertEquals(Long.valueOf(2), told.poll(20, java.util.concurrent.TimeUnit.SECONDS));
+			assertEquals(1, log.count("surface boom"));
+		}
+		finally
+		{
+			p.shutdown();
+		}
+	}
+
+	/** Units sold since the sale's last hourly line aren't a sale without a buy. */
+	@Test
+	public void aRunningSaleAheadOfItsLastLineKeepsItsResult()
+	{
+		provider.setAccount(HASH, T0, () -> 0);
+		trade("b", AGS, true, 10, 14_000_000, 1_000);
+		trade("s", AGS, false, 3, 10, 15_000_000, 2_000, TradeState.ACTIVE);
+		provider.updateSlots(Collections.singletonList(runningSell("s", 3, 10, 15_000_000)));
+		Long all = provider.current().slot(0).getProfitIfFilled();
+		assertNotNull(all);
+		provider.updateSlots(Collections.singletonList(runningSell("s", 5, 10, 15_000_000)));
+		assertEquals(all, provider.current().slot(0).getProfitIfFilled());
 	}
 }

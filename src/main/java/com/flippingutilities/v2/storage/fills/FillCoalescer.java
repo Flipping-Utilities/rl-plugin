@@ -33,6 +33,8 @@ import lombok.extern.slf4j.Slf4j;
  * worst quality) is journaled together with the trade line:
  * <ul>
  * <li>when the offer completes or is cancelled;</li>
+ * <li>a buy, when a sell order of its item is first seen: what is offered was bought before, and collected ({@link #sellSeen});</li>
+ * <li>a buy that filled while logged out, when a sell order of its item was seen first: it can be of those units;</li>
  * <li>on logout and plugin shutdown ({@link #flushAll});</li>
  * <li>at most hourly while the offer is active and something changed ({@link #flushDue}).</li>
  * </ul>
@@ -61,6 +63,8 @@ public final class FillCoalescer
 	private FillListener listener;
 	/** Orders seen in this session: their slots are watched, so their ids are right. */
 	private final Set<String> watched = new HashSet<>();
+	/** Sell orders seen in this session, with their item: its buys were journaled when they came ({@link #sellSeen}). */
+	private final Map<String, Integer> sells = new HashMap<>();
 	/** What {@link #knows} read of an id, for the {@link #observe} that follows. */
 	private String lookedUpId;
 	private Map<String, Journaled> lookedUp;
@@ -70,6 +74,11 @@ public final class FillCoalescer
 	{
 		/** {@code seq}: the fill record of {@code trade} that will hold these units. */
 		void filled(TradeRecord trade, int seq, long qty, long atMin, long atMax, Quality quality);
+
+		/** Units announced before go to the journal, or to the inbox of the client that writes it, now. */
+		default void handedOn(FillRecord fill)
+		{
+		}
 	}
 
 	public void setListener(FillListener listener)
@@ -231,12 +240,41 @@ public final class FillCoalescer
 		p.trade = snapshot;
 		watched.add(snapshot.getId());
 		List<LedgerRecord> out = Collections.emptyList();
-		if (snapshot.getState() != TradeState.ACTIVE)
+		if (snapshot.getState() != TradeState.ACTIVE || snapshot.isBuy() && quality == Quality.OFFLINE && sells.containsValue(snapshot.getItemId()))
 		{
 			out = flush(snapshot.getId());
 		}
 		persist();
 		return out;
+	}
+
+	/**
+	 * A sell order is there. The first time, every buy of the item still buffered is journaled: units of a running buy can be
+	 * collected and sold long before it ends, and their sale would find no buy until then. Later buys can't be in this order, so
+	 * this is once per sell order, whatever fills.
+	 *
+	 * @param sell under the id the tracker gives it
+	 */
+	public void sellSeen(TradeRecord sell) throws IOException
+	{
+		if (sell.isBuy() || sells.containsKey(sell.getId()))
+		{
+			return;
+		}
+		boolean any = false;
+		for (Pending p : new ArrayList<>(pending.values()))
+		{
+			if (p.trade.isBuy() && p.trade.getItemId() == sell.getItemId() && p.hasBufferedFill())
+			{
+				flush(p.trade.getId());
+				any = true;
+			}
+		}
+		if (any)
+		{
+			persist();
+		}
+		sells.put(sell.getId(), sell.getItemId());
 	}
 
 	/** Flushes trades whose oldest buffered fill is at least the flush interval old. */
@@ -329,6 +367,10 @@ public final class FillCoalescer
 		{
 			try
 			{
+				if (fill != null && listener != null)
+				{
+					listener.handedOn(fill);
+				}
 				store.append(batch);
 			}
 			catch (IOException | RuntimeException e)
@@ -336,6 +378,12 @@ public final class FillCoalescer
 				// nothing is dropped: the trade and its buffered fills stay in memory (and slots.json) for the next try
 				p.resync = true;
 				throw e;
+			}
+			catch (Error e)
+			{
+				// the same, and an ordinary failure for whoever tries again
+				p.resync = true;
+				throw new IOException("writing trade " + id, e);
 			}
 		}
 		if (fill != null)
@@ -382,6 +430,20 @@ public final class FillCoalescer
 			return false;
 		}
 		return data != null && new String(data, StandardCharsets.UTF_8).contains("\"a0\"");
+	}
+
+	/** Items with units of a running buy that aren't journaled yet. */
+	public Set<Integer> bufferedBuys()
+	{
+		Set<Integer> out = new HashSet<>();
+		for (Pending p : pending.values())
+		{
+			if (p.trade.isBuy() && p.hasBufferedFill())
+			{
+				out.add(p.trade.getItemId());
+			}
+		}
+		return out;
 	}
 
 	/** Active trades known to the coalescer (live snapshots read memory, not the journal). */

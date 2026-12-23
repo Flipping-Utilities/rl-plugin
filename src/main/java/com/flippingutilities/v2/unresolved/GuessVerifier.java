@@ -628,7 +628,7 @@ final class GuessVerifier
 				scan.republish();
 			}
 		}
-		catch (RuntimeException e)
+		catch (Throwable e)
 		{
 			log.warn("unresolved: background check failed", e);
 		}

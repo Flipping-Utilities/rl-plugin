@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
@@ -477,7 +478,7 @@ public class SidebarController
 	/** Run on the worker without a result (e.g. saving state). */
 	public void background(Runnable r)
 	{
-		worker.execute(r);
+		worker.execute(Safely.safely("saving what the sidebar shows", r));
 	}
 
 	private void timed(String key, Runnable r)
