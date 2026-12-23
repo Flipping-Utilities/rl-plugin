@@ -5,8 +5,11 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.fills.FactLog;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
+import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -14,12 +17,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
 
 import static com.flippingutilities.v2.storage.TestRecords.*;
 import static org.junit.Assert.*;
+import static org.junit.Assert.assertFalse;
 
 public class FillCoalescerTest
 {
@@ -200,6 +205,62 @@ public class FillCoalescerTest
 			int recovered = c.recover().size() / 2;
 			int units = (int) c.activeTrades().get(0).getFilledQty();
 			assertTrue(fillsOver(s, c, now, now + 59 * MIN, 5 * SEC, units) <= 1 - recovered);
+			assertTiles(s);
+		}
+	}
+
+	/** The PC's clock was a day ahead when the first ones were recorded: the next one doesn't wait for that day. */
+	@Test
+	public void aClockSetBackHoldsNothingBack() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			long ahead = T0 + 24 * 60 * MIN;
+			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, ahead), ahead, ahead, Quality.LIVE);
+			assertEquals(2, c.flushDue(ahead + 10 * SEC).size());
+			c.observe(snap("a", 1, 4, 400, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			assertTrue(c.flushDue(T0 + 59 * SEC).isEmpty());
+			assertEquals(2, c.flushDue(T0 + MIN).size());
+			assertTiles(s);
+		}
+	}
+
+	/** A full disk: the fills stay, are tried again once a minute, and that they wait is known until they are written. */
+	@Test
+	public void aRecordThatFailsIsTriedAgainAfterAMinute() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FactLog real = FactLog.of(s);
+			AtomicInteger tries = new AtomicInteger();
+			boolean[] full = {true};
+			FillCoalescer c = new FillCoalescer((FactLog) Proxy.newProxyInstance(FactLog.class.getClassLoader(), new Class<?>[]{FactLog.class}, (p, m, args) ->
+			{
+				if (m.getName().equals("append") && tries.incrementAndGet() > 0 && full[0])
+				{
+					throw new IOException("disk full");
+				}
+				return m.invoke(real, args);
+			}));
+			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			assertFalse(c.failing());
+			for (long t = T0; t < T0 + 2 * MIN; t += SEC)
+			{
+				try
+				{
+					c.flushDue(t);
+				}
+				catch (IOException e)
+				{
+					assertEquals("disk full", e.getMessage());
+				}
+			}
+			assertEquals("at 10 and 70 s", 2, tries.get());
+			assertTrue(c.failing());
+			full[0] = false;
+			assertEquals(2, c.flushDue(T0 + 130 * SEC).size());
+			assertFalse(c.failing());
 			assertTiles(s);
 		}
 	}

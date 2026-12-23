@@ -204,6 +204,7 @@ to which it has seen everything (`known`: pulled, or its own push when nobody wr
 | --- | --- |
 | logged in, nothing happens | the lease, every 2 minutes; every 4 after 10 quiet minutes (`idle`) |
 | an offer recorded | one push: facts and results together; at most one every 15 s (`PUSH_GAP_MS`) |
+| more of a running order recorded (records.md §8) | it goes up with the next round, no round of its own: at most four a long order, then one an hour |
 | another device wrote | seen with the next lease or push answer, then one pull |
 | nobody logged in | one pull every 8 minutes |
 | login, "Sync now" | the site is asked at the next tick |

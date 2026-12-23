@@ -147,7 +147,7 @@ GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOf
 - **`BuysOnTheWay`** (`V2Runtime.buysOnTheWay`, made by `BuyWaits`) says which buys the ledger can still get. All of the
   account's: it is being upgraded or rebuilt, its offers wait for another PC's lines, or a login's pull goes on after
   those 15 s. One item's: the buy is in the ledger thread's queue, waits for the player lease or a write, or is in the
-  inbox. For an offer being set up, also an item's running buy. Read it **before** the ledger's snapshot: a buy that
+  inbox. For an offer being set up, also an item's running buys, if they have the units that are missing. Read it **before** the ledger's snapshot: a buy that
   lands in between shows as both, never as neither. It always ends: a pull and a line in the inbox count for 2 minutes.
   The item page ("buy on its way" row) and the review (`Options.buyMayCome`) ask the same for sales since the login.
 - **Options** come through `v2.ingame.LiveOptions` (`LiveLoop.setOptions`); the default is

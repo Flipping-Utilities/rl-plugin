@@ -3111,7 +3111,10 @@ public final class V2Runtime implements AutoCloseable
 				{
 					// a hard exit (crash, killed) leaves no logout time: offline fills are bounded by this instead
 					played.player.heartbeat(now);
-					writeOk(played);
+					if (!played.player.coalescer.failing())
+					{
+						writeOk(played);
+					}
 				}
 				catch (IOException | RuntimeException e)
 				{

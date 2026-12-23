@@ -316,7 +316,15 @@ public final class FillCoalescer
 	{
 		// its records are counted by their seq: a restart, or another PC, doesn't start over
 		long gap = p.nextSeq == 0 ? 0 : p.nextSeq <= GAPS.length ? GAPS[p.nextSeq - 1] : flushIntervalMs;
-		return Math.max(Math.max(p.firstBufferedAt + SOON, p.recordedAt + gap), p.retryAt);
+		// (a record later than the fill after it: the clock was set back, or another PC's is ahead)
+		long recordedAt = Math.min(p.recordedAt, p.firstBufferedAt);
+		return Math.max(Math.max(p.firstBufferedAt + SOON, recordedAt + gap), p.retryAt);
+	}
+
+	/** Fills that were due couldn't be recorded, and are tried again. */
+	public boolean failing()
+	{
+		return pending.values().stream().anyMatch(p -> p.retryAt > 0);
 	}
 
 	/** Flushes trades whose buffered fills are due ({@link #dueAt}). Often: nothing is read or written while none is. */

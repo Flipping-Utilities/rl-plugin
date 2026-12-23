@@ -64,7 +64,8 @@ file is written by the client playing it); its undo fails with "Log in on that a
 A session lasts until it is reset, and an upgrade carries 1.x's over, so it can be years old. The snapshot has two months
 of sales; what the session sold before them is read once (`LedgerEngine.oldSales`) and read again when
 `LedgerSnapshot.oldVersions` says an old month changed. Sales without a buy have no transaction, so
-`LedgerEngine.salesMissingBuys` counts them for "2 not counted" ("some not counted" when they go back further than that).
+`LedgerEngine.salesMissingBuys` counts them for "2 not counted" ("some not counted" when they go back further than that),
+here and in the Profit tab without those whose buy can still come (`V2Runtime.salesMissingBuys`).
 
 ### Data the sources share (WP3)
 
