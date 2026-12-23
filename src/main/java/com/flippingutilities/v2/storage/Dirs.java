@@ -233,6 +233,12 @@ public final class Dirs
 		return account.exists() && (hasMonth(account) || !hasMonth(aside));
 	}
 
+	/** The folder holds an account's state: it was made as an account, not by a client that saved some file of it. */
+	public static boolean hasState(Filepath account)
+	{
+		return account.joinSegment(AccountStore.STATE_FILE).exists();
+	}
+
 	/** The folder holds at least one month of a journal. */
 	public static boolean hasMonth(Filepath account) throws IOException
 	{
