@@ -76,6 +76,17 @@ public final class V1Sync
 		boolean anothers(String file) throws IOException;
 	}
 
+	/**
+	 * The offers this profile's live tracker saw with nothing filled last (as trades without fills, created when that was): 2.0 has
+	 * nothing of them in the journal, and another order of the slot can't be older than them.
+	 */
+	private java.util.function.Supplier<List<TradeRecord>> unfilled = Collections::emptyList;
+
+	public void setUnfilled(java.util.function.Supplier<List<TradeRecord>> unfilled)
+	{
+		this.unfilled = unfilled;
+	}
+
 	private Names names = new Names()
 	{
 		@Override
@@ -1767,6 +1778,7 @@ public final class V1Sync
 			}
 		}
 		Map<String, String> found = new LinkedHashMap<>();
+		List<TradeRecord> starts = unfilled.get();
 		for (Map.Entry<String, V1Offer> en : offers.entrySet())
 		{
 			Known self = known.get(en.getKey());
@@ -1777,7 +1789,15 @@ public final class V1Sync
 			{
 				continue;
 			}
-			String best = null;
+			String best = recorded ? null : seenStarting(en.getKey(), o, starts, offers, known);
+			if (best != null)
+			{
+				if (!found.containsValue(best))
+				{
+					found.put(en.getKey(), best);
+				}
+				continue;
+			}
 			for (String id : open)
 			{
 				Known k = known.get(id);
@@ -1825,6 +1845,32 @@ public final class V1Sync
 			report.continued++;
 			log.info("{}: snapshot {} continues trade {} (a new id for the same order)", report.file, f.getKey(), f.getValue());
 		}
+	}
+
+	/**
+	 * 2.0 saw the order start, and nothing of it filled in front of it: only its tracker knows of it, and under which id. It is
+	 * recorded under that one, so the tracker finds it. Null: the slot's offer isn't one of those, or another came since.
+	 */
+	private static String seenStarting(String fileId, V1Offer o, List<TradeRecord> starts, Map<String, V1Offer> offers, Map<String, Known> known)
+	{
+		for (TradeRecord s : starts)
+		{
+			Known self = known.get(s.getId());
+			if (s.getSlot() == null || s.getSlot() != o.slot || o.time < s.getCreatedAt() || self != null && self.state != null
+				|| !SameOrder.fits(SameOrder.of(s), seen(o)))
+			{
+				continue;
+			}
+			boolean since = known.values().stream().anyMatch(k -> k.state != null && k.slot != null && k.slot == o.slot && k.createdAt > s.getCreatedAt()
+				&& k.createdAt < o.time) || offers.entrySet().stream().anyMatch(f -> !f.getKey().equals(fileId) && f.getValue().slot == o.slot
+				&& f.getValue().time > s.getCreatedAt() && f.getValue().time < o.time);
+			if (!since)
+			{
+				o.tradeStartedAt = s.getCreatedAt();
+				return s.getId();
+			}
+		}
+		return null;
 	}
 
 	/**

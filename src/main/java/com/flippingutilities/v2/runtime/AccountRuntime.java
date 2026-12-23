@@ -118,7 +118,24 @@ final class AccountRuntime
 		this.gameRoot = gameRoot;
 		this.inbox = new Inbox(store);
 		this.v1 = new V1Sync(store, gameRoot, gson);
+		this.v1.setUnfilled(this::unfilledSlots);
 		relinkName();
+	}
+
+	private List<TradeRecord> unfilledSlots()
+	{
+		List<TradeRecord> out = new ArrayList<>();
+		for (com.flippingutilities.v2.live.TrackedSlot t : SessionState.read(session()).getSlots())
+		{
+			if (t != null && t.getFilledQty() == 0 && t.isActive())
+			{
+				out.add(TradeRecord.builder().id(t.getId()).account(hash).itemId(t.getItemId()).buy(t.isBuy()).slot(t.getIndex())
+					.offerPrice(t.getListedPrice() > 0 ? t.getListedPrice() : null).totalQty(t.getTotalQty())
+					.state(com.flippingutilities.v2.model.TradeState.ACTIVE).createdAt(t.getUnfilledAt() != null ? t.getUnfilledAt() : t.createdOrSeenAt())
+					.updatedAt(t.createdOrSeenAt()).build());
+			}
+		}
+		return out;
 	}
 
 	void relinkName()

@@ -351,4 +351,39 @@ public class SwitchingClientsTest extends RecordingFixture
 		c.rt.checkV1Soon();
 		settle();
 	}
+
+	/** The same offer again, seen starting in 2.0 with nothing filled: it is over when 1.x shows it, just as the first one was. */
+	@Test
+	public void theSecondOfTwoAlikeIsKnownByItsStart() throws Exception
+	{
+		begin(91);
+		V1ClientSim old = oneX();
+		old.changed(0, new Order(2_000, true, 5, 20), now.addAndGet(600), false);
+		closed(old);
+		login();
+		game.place(0, 50_000, true, TOTAL, PRICE);
+		game.fill(0, TOTAL);
+		game.collect(0);
+		rest();
+		game.place(0, 50_000, true, TOTAL, PRICE);
+		rest();
+		logout();
+		now.addAndGet(600_000);
+		game.fill(0, TOTAL);
+		V1ClientSim x = oneX();
+		assertEquals(Collections.singletonList(0), x.shows(game.slots, now.addAndGet(600)));
+		closed(x);
+		assertUnits("both", 2 * TOTAL, 50_000);
+		assertEquals(2, trades(c, 50_000).size());
+		login();
+		rest();
+		game.collect(0);
+		rest();
+		logout();
+		assertUnits("still both", 2 * TOTAL, 50_000);
+		assertEquals(2, trades(c, 50_000).size());
+		rebuild();
+		assertUnits("after a rebuild", 2 * TOTAL, 50_000);
+		assertEquals(2, trades(c, 50_000).size());
+	}
 }
