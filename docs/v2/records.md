@@ -307,7 +307,10 @@ fills observed since the last flush in memory and writes **one fill record per t
 
 - when the offer completes or is cancelled;
 - on logout (and plugin shutdown);
-- **at most hourly** while the offer is active and something changed.
+- **at most hourly** while the offer is active and something changed;
+- the running buys of an item, **once per sell order** of it, when that order is first seen
+  (`FillCoalescer.sellSeen`): units of a running buy can be collected and sold long before it ends, and until its line
+  the sale would have no buy. A buy that filled while logged out counts too when the login showed the sell order first.
 
 The record covers every fill since the previous flush: `q`/`sp` are the deltas, `a0`/`a1` the time range, `s` the next
 seq. A flush mixing qualities takes the worst one (`legacy` > `offline` > `live`). The trade line (with cumulative

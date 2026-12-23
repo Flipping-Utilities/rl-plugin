@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.sync;
 
+import com.flippingutilities.Logged;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
@@ -1474,5 +1475,34 @@ public class SyncV2EngineTest
 		assertFalse(round.isAlive());
 		assertEquals("the round stopped after the page it was in", 1, stub.pulls);
 		assertEquals("the lease is released", 1, stub.releases);
+	}
+
+	/** Like any other failure: it backs off, a login doesn't wait for it, and the next round runs. */
+	@Test
+	public void anErrorInARoundIsAFailedRound()
+	{
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), new Host(), clock::get);
+		engine.tick();
+		stub.remote.add(trade("r1", "1"));
+		stub.serverCursor = 1;
+		stub.onPull = () ->
+		{
+			throw new NoClassDefFoundError("round boom");
+		};
+		try (Logged log = new Logged())
+		{
+			CompletableFuture<Void> f = engine.nextPull();
+			SyncV2Status status = engine.tick();
+			assertEquals(1, log.count("round boom"));
+			assertTrue(f.isDone());
+			assertEquals(SyncV2Status.Reason.SITE_ERROR, status.getReason());
+			assertNull("backing off", engine.nextPull());
+		}
+		stub.onPull = () -> { };
+		clock.addAndGet(SyncV2Engine.MAX_BACKOFF_MS);
+		CompletableFuture<Void> f = engine.nextPull();
+		assertNull(engine.tick().getReason());
+		assertTrue(f.isDone());
 	}
 }

@@ -111,14 +111,23 @@ public class WikiAveragesFetcher
 			{
 				if (!inFlight[w.ordinal()] && now - lastFetch[w.ordinal()] >= w.refreshMs)
 				{
-					fetch(src, w);
+					try
+					{
+						fetch(src, w);
+					}
+					catch (Throwable e)
+					{
+						inFlight[w.ordinal()] = false; // it never left
+						lastFetch[w.ordinal()] = now - w.refreshMs + 60_000; // retry in a minute
+						throw e;
+					}
 					return; // at most one request per tick
 				}
 			}
 		}
-		catch (RuntimeException e)
+		catch (Throwable e)
 		{
-			log.debug("wiki averages tick failed", e);
+			log.warn("wiki averages tick failed", e);
 		}
 	}
 
@@ -146,7 +155,7 @@ public class WikiAveragesFetcher
 						parsed = parse(gson, response.body().string());
 					}
 				}
-				catch (IOException | RuntimeException e)
+				catch (Throwable e)
 				{
 					log.debug("could not read wiki {} averages", w.path, e);
 				}

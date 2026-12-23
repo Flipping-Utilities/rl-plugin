@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.migration.LiveSeed;
 import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountStore;
@@ -524,11 +525,24 @@ final class AccountRuntime
 			leased = true;
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
-			coalescer.setListener((t, seq, qty, from, to, q) ->
+			coalescer.setListener(new FillCoalescer.FillListener()
 			{
-				if (recentBuys != null && t.isBuy())
+				@Override
+				public void filled(TradeRecord t, int seq, long qty, long from, long to, Quality q)
 				{
-					recentBuys.observed(t.getId(), seq, t.getItemId(), qty, from, to, q, store.options().now());
+					if (recentBuys != null && t.isBuy())
+					{
+						recentBuys.observed(t.getId(), seq, t.getItemId(), qty, from, to, q, store.options().now());
+					}
+				}
+
+				@Override
+				public void handedOn(FillRecord f)
+				{
+					if (recentBuys != null)
+					{
+						recentBuys.handedOn(f, store.options().now());
+					}
 				}
 			});
 		}
@@ -620,11 +634,25 @@ final class AccountRuntime
 		 */
 		private void observeLeased(OfferSeen offer, boolean waited) throws IOException
 		{
+			try
+			{
+				recordLeased(offer, waited);
+			}
+			catch (Error e)
+			{
+				// not recorded, like a write that failed: whoever called keeps the offer and tries again
+				throw new IllegalStateException("offer " + offer.getTrade().getId(), e);
+			}
+		}
+
+		private void recordLeased(OfferSeen offer, boolean waited) throws IOException
+		{
 			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
 			if (fail != null && fail.test(offer.getTrade()))
 			{
 				throw new IOException("injected write failure");
 			}
+			coalescer.sellSeen(offer.getTrade());
 			if (offer.getTrade().getFilledQty() == 0 && offer.getStart() == OfferSeen.Start.PLACED)
 			{
 				// an order is journaled with its first fill. What it says already: the one before it in the slot is over. Told now,

@@ -2,6 +2,7 @@ package com.flippingutilities.jobs;
 
 import com.flippingutilities.controller.FlippingPlugin;
 import com.flippingutilities.utilities.HttpHeaders;
+import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.utilities.WikiRequest;
 import com.flippingutilities.utilities.WikiRequestWrapper;
@@ -57,7 +58,7 @@ public class WikiDataFetcherJob {
     }
 
     public void start() {
-        wikiDataFetchTask = executor.scheduleAtFixedRate(() -> this.attemptToFetchWikiData(false), 5,1, TimeUnit.SECONDS);
+        wikiDataFetchTask = executor.scheduleAtFixedRate(Safely.safely("asking for the wiki prices", () -> this.attemptToFetchWikiData(false)), 5, 1, TimeUnit.SECONDS);
         log.debug("started wiki fetching job");
     }
 
@@ -95,6 +96,16 @@ public class WikiDataFetcherJob {
             return;
         }
         inFlightRequest = true;
+        try {
+            request();
+        } catch (Throwable e) {
+            inFlightRequest = false; // nothing left: asked again after the usual time
+            timeOfLastRequestCompletion = Instant.now();
+            throw e;
+        }
+    }
+
+    private void request() {
         long generation = ++requestGeneration;
         WikiDataSource source = this.source;
         Request request = new Request.Builder().header(HttpHeaders.USER_AGENT_HEADER, HttpHeaders.userAgent()).url(source.getLatestUrl()).build();
@@ -142,6 +153,6 @@ public class WikiDataFetcherJob {
             toNotify = new ArrayList<>(subscribers);
         }
         WikiRequestWrapper wrapper = new WikiRequestWrapper(result, source);
-        toNotify.forEach(subscriber -> subscriber.accept(wrapper, completedAt));
+        toNotify.forEach(subscriber -> Safely.run("showing the wiki prices", () -> subscriber.accept(wrapper, completedAt)));
     }
 }

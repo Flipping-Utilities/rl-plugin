@@ -230,7 +230,7 @@ final class V2Integration
 		{
 			try
 			{
-				stopSync(s);
+				Safely.run("stopping the sync", () -> stopSync(s));
 				Safely.run("stopping 2.0", () -> r.close(timeoutMs));
 			}
 			finally
@@ -395,6 +395,7 @@ final class V2Integration
 		if (r != null)
 		{
 			plugin.getLiveLoop().setLedger(r::snapshot, r::recentBuys, limitSizes::of);
+			plugin.getLiveLoop().setBuysOnTheWay(r::buysOnTheWay);
 			plugin.getLiveLoop().setLastPrices(r::lastPrices, r::lastPricesChanges);
 			plugin.getLiveLoop().setOldSales(r::oldSales);
 			r.addListener(x ->
@@ -406,6 +407,7 @@ final class V2Integration
 		else
 		{
 			plugin.getLiveLoop().setLedger(null, null, null);
+			plugin.getLiveLoop().setBuysOnTheWay(null);
 			plugin.getLiveLoop().setLastPrices(null, null);
 			plugin.getLiveLoop().setOldSales(null);
 		}

@@ -1,5 +1,6 @@
 package com.flippingutilities.osrscloud;
 
+import com.flippingutilities.Logged;
 import com.flippingutilities.utilities.SlotState;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.google.gson.Gson;
@@ -216,5 +217,48 @@ public class OsrsCloudSessionTest
 				throw new IllegalStateException("offline");
 			}
 		}
+	}
+
+	/** Sync, and following the sign-in, repeat on this thread: an Error ended them for the session, unseen. */
+	@Test
+	public void theThreadSurvivesAnError() throws Exception
+	{
+		java.util.concurrent.CountDownLatch runs = new java.util.concurrent.CountDownLatch(3);
+		try (Logged log = new Logged())
+		{
+			cloud.scheduleOnSyncThread(() ->
+			{
+				runs.countDown();
+				if (runs.getCount() == 2)
+				{
+					throw new AssertionError("sync thread boom");
+				}
+			}, 5);
+			assertTrue(runs.await(20, TimeUnit.SECONDS));
+			assertEquals(1, log.count("sync thread boom"));
+		}
+	}
+
+	/** The page says "waiting for you to approve" until it is told. */
+	@Test
+	public void aSignInThatFailsWithAnErrorIsOver() throws Exception
+	{
+		try (Logged log = new Logged())
+		{
+			server.failPolls = new AssertionError("sign-in boom");
+			try
+			{
+				cloud.startDeviceLogin(code -> {}).get(20, TimeUnit.SECONDS);
+				org.junit.Assert.fail("signed in");
+			}
+			catch (java.util.concurrent.ExecutionException e)
+			{
+				assertEquals("sign-in boom", e.getCause().getMessage());
+			}
+			assertEquals(1, log.count("sign-in boom"));
+		}
+		server.failPolls = null;
+		signIn();
+		assertTrue(cloud.isLoggedIn());
 	}
 }

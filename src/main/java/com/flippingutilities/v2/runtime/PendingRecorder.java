@@ -59,7 +59,7 @@ public final class PendingRecorder implements AutoCloseable
 				{
 					r.run();
 				}
-				catch (RuntimeException e)
+				catch (Throwable e)
 				{
 					log.warn("couldn't keep an offer for 2.0's next start", e);
 				}

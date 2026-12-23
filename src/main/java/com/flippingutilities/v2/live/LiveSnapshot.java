@@ -36,10 +36,19 @@ public final class LiveSnapshot
 	private final Map<Integer, MarketPrices> market;
 	/** Finished sales of the logged-in account closed during the session, oldest first. */
 	private final List<SaleResult> sessionSales;
+	/** Buys of the logged-in account the numbers above don't have yet. */
+	private final BuysOnTheWay buysOnTheWay;
 
 	public LiveSnapshot(long generation, long computedAtMs, String accountId, Map<String, Map<Integer, Position>> positions,
 						List<SlotView> slots, SessionTotals session, Map<Integer, LimitInfo> limits,
 						Map<Integer, MarketPrices> market, List<SaleResult> sessionSales)
+	{
+		this(generation, computedAtMs, accountId, positions, slots, session, limits, market, sessionSales, BuysOnTheWay.NONE);
+	}
+
+	public LiveSnapshot(long generation, long computedAtMs, String accountId, Map<String, Map<Integer, Position>> positions,
+						List<SlotView> slots, SessionTotals session, Map<Integer, LimitInfo> limits,
+						Map<Integer, MarketPrices> market, List<SaleResult> sessionSales, BuysOnTheWay buysOnTheWay)
 	{
 		this.generation = generation;
 		this.computedAtMs = computedAtMs;
@@ -50,6 +59,7 @@ public final class LiveSnapshot
 		this.limits = limits;
 		this.market = market;
 		this.sessionSales = sessionSales;
+		this.buysOnTheWay = buysOnTheWay;
 	}
 
 	/** The logged-in account's position in an item, or null when it never traded it. */

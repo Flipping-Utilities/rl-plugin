@@ -255,7 +255,7 @@ final class RemoteSettler
 		{
 			runSettle(j, Long.MAX_VALUE);
 		}
-		catch (IOException | RuntimeException e)
+		catch (IOException | RuntimeException | Error e)
 		{
 			endSettle(j, e);
 			throw e;
@@ -314,7 +314,7 @@ final class RemoteSettler
 		{
 			publisher.publish();
 		}
-		catch (RuntimeException pe)
+		catch (Throwable pe)
 		{
 			log.warn("publish after a settle failed", pe);
 		}
@@ -324,7 +324,7 @@ final class RemoteSettler
 			{
 				r.run();
 			}
-			catch (RuntimeException he)
+			catch (Throwable he)
 			{
 				log.warn("after a settle", he);
 			}

@@ -369,7 +369,7 @@ public class SiteAuth
 				int interval = code.getInterval() > 0 ? code.getInterval() : DEFAULT_POLL_SECONDS;
 				schedulePoll(executor, code.getDevice_code(), future, interval, deadline);
 			}
-			catch (Exception e)
+			catch (Throwable e)
 			{
 				future.completeExceptionally(e);
 			}
@@ -473,6 +473,12 @@ public class SiteAuth
 		catch (IOException | SiteApiException e)
 		{
 			log.debug("device login poll failed, retrying", e);
+		}
+		catch (RuntimeException | Error e)
+		{
+			log.warn("the login failed", e);
+			future.completeExceptionally(e); // nobody asks again: whoever waits for it is told
+			return;
 		}
 		schedulePoll(executor, deviceCode, future, next, deadline);
 	}

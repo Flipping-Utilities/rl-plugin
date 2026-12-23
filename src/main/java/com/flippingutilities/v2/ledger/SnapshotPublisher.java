@@ -241,8 +241,9 @@ final class SnapshotPublisher
 			{
 				l.accept(s);
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
+				// the command is journaled: a listener's failure must not make it look refused, or it is written twice
 				log.warn("ledger snapshot listener failed", e);
 			}
 		}

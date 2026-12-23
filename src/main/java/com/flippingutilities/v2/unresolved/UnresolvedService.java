@@ -82,6 +82,9 @@ public final class UnresolvedService implements AutoCloseable
 		LongSupplier lastSeen = null;
 		@Builder.Default
 		LongConsumer saveLastSeen = null;
+		/** Whether the buy of a live sale without one can still come: it isn't asked about until then. Any thread. */
+		@Builder.Default
+		BuyMayCome buyMayCome = (account, item, saleAt) -> false;
 		/** Run scans on the caller's thread (tests, measurements). */
 		@Builder.Default
 		boolean inline = false;
@@ -94,6 +97,12 @@ public final class UnresolvedService implements AutoCloseable
 		/** The detectors' version the pass cache is kept under ({@link Det#VERSION}; tests change it). */
 		@Builder.Default
 		int detectorVersion = Det.VERSION;
+	}
+
+	/** {@link Options#buyMayCome}. */
+	public interface BuyMayCome
+	{
+		boolean test(String account, int itemId, long saleAt);
 	}
 
 	/** What the views read: active suggestions (dismissed ones filtered out) and how the last pass went. */

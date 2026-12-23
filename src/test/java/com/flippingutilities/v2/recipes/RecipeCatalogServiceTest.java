@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.recipes;
 
+import com.flippingutilities.Logged;
 import com.google.gson.Gson;
 import net.runelite.client.util.Filepath;
 import okhttp3.MediaType;
@@ -226,5 +227,29 @@ public class RecipeCatalogServiceTest
 		// a corrupt cache file is ignored too
 		Files.write(dir.resolve(RecipeCatalogService.CACHE_FILE), "{broken".getBytes(StandardCharsets.UTF_8));
 		assertNull(s.readCache());
+	}
+
+	/** The wait for a refresh ends, and the next one is tried. */
+	@Test
+	public void anErrorInARefreshIsAFailedRefresh() throws Exception
+	{
+		boolean[] fail = {true};
+		RecipeCatalogService s = new RecipeCatalogService(GSON, new OkHttpClient.Builder().addInterceptor(chain ->
+			ok(catalog(bundledVersion + 1, "r"), "e").request(chain.request()).protocol(Protocol.HTTP_1_1).build()).build(),
+			Filepath.Unchecked.getRooted(dir), () ->
+			{
+				if (fail[0])
+				{
+					throw new NoClassDefFoundError("catalog boom");
+				}
+				return now.get();
+			}, URL);
+		try (Logged log = new Logged())
+		{
+			assertEquals(false, await(s, true));
+			assertEquals(1, log.count("catalog boom"));
+		}
+		fail[0] = false;
+		assertEquals(true, await(s, true));
 	}
 }
