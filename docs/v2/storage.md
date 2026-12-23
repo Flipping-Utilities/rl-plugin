@@ -157,6 +157,8 @@ only grow; it ends once; a slot holds one order at a time.
 4. **A slot holds one order.** Of the recorded orders, a slot can only still show the newest one, open or finished: an older one
    isn't continued, whatever its id, nor is one the tracker saw before that and nothing was recorded of. When another order is recorded in the slot, or a login shows another one or nothing, what was
    open there ended unseen: closed as cancelled with what is known, flagged `unobs`. If it shows again after all, it opens again.
+   An order seen starting says so before its first fill (`GeOfferTracker.Result.placed`): it isn't recorded yet, but what was open
+   in the slot is over from then on. Else a 1.x client that goes on with the new one would have its fills taken for the old one's.
 5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
    raced the cancel. (Not known to happen; counting it twice would be the harm.) Growing later than that, it is another order.
 6. **An order first seen when it was over** (at a login) is recorded only when rule 3 finds it. Else nobody saw any of it, or it is
@@ -173,6 +175,8 @@ only grow; it ends once; a slot holds one order at a time.
 | Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
 | It ended elsewhere and waits to be collected | one (1) |
 | The same offer starts right after the login, before the GE is read (3 s) | two (2, 4): for the read's reconciliation a slot an order started in since the login is empty |
+| The same, nothing of it fills, the client closes within those seconds, and a 1.x client goes on with it | two (4): the start alone ended the first one |
+| An order placed in 2.0 went on in a 1.x client, and the account is rebuilt from the 1.x file | one: the file's ids of 2.0's orders (`aliases`) are read as those orders' (`V1Source.orderIds`) and kept for the next import |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
@@ -181,7 +185,8 @@ only grow; it ends once; a slot holds one order at a time.
 
 `SameOrderTest` has a test for each case, `FirstLookTest` checks every combination of what decides the first look at a slot after a
 login, and of an import from 1.x (what the tracker knew, what the journal says happened since and what it doesn't, what the slot
-shows, what follows), and `RandomPlayTest` plays all of them at random against a simulated game.
+shows, what follows), every combination of the same offer placed right after a login (before or after the GE is read, how much of
+it was watched, how the client closed, what follows), and all of them again after a rebuild, and `RandomPlayTest` plays all of them at random against a simulated game.
 
 **Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
 (`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`), also while sync recalculates
@@ -413,7 +418,7 @@ folder. While it is there:
 | A 1.x client starts an empty file under the name | what it saves is imported. The older trades it lacks aren't deletions, and it is never compressed over the copy. A rebuild reads the copy; what 1.x recorded since is carried over like 2.0's own trades |
 | "Restore the 1.x file" | written again from the copy and checked before it takes its name; a file 1.x started since is imported, then kept as `<hash>-<ms>-since.json.gz`. The copy becomes `<hash>-<ms>.json.gz`. 90 days later the file goes again |
 | A 1.x client that was open during a restore saves its own, shorter copy over the file | the copy stands in again (`V1Archive.fuller`: it has finished orders or recipe flips the file lacks, those deleted in 2.0 aside), so the file is treated as one 1.x started since, and nothing it lacks was deleted. A notice says so and offers to restore again. A client that did load the restored file is known by the file's `lastModifiedAt` (kept as `stamp0`): what the copy has and its save lacks was removed there, and waits for the user as a deletion. Reviews and rebuilds compare the two themselves too (`fullSource`) |
-| Another account takes the name | the login settles it: an account that logs in under a name has it, and the 1.x file under it. The one that had it before gives it up when its file is kept compressed (the copy has its id, so it needs no name): its link becomes `<name> (earlier).json`, a name no player can have, until its own next login (`V2Runtime.settleName`). "Restore the 1.x file" works meanwhile, under that name. An account whose file isn't compressed keeps the name: that file is its own. A file that is linked to another account, or has another one's id in it, is never imported, moved or written over (`V1Files.isAnothers`). Rebuilds keep the link, and so does restoring a backup |
+| Another account takes the name | the login settles it: an account that logs in under a name has it, and the 1.x file under it. The one that had it before gives it up when its file is kept compressed (the copy has its id, so it needs no name): its link becomes `<name> (earlier).json`, a name no player can have, until its own next login (`V2Runtime.settleName`). "Restore the 1.x file" works meanwhile, under that name. An account whose file isn't compressed keeps the name: that file is its own. A file that is linked to another account, or has another one's id in it, is never imported, moved or written over (`V1Files.isAnothers`). Rebuilds keep the link, and so does restoring a backup. What 1.x saves for the new holder under the name before its first login here under it can't be told apart: the earlier account imports it, and the new one too at its login, so "All accounts" counts those trades twice |
 | No copy can be read, and the file lacks trades 2.0 has from it | a rebuild is refused before anything moves (`V1Sync.missingFrom`): it would drop them. Accounts whose history osrs.cloud has too are not checked, it comes back from there |
 | "Write my 2.0 trades into it" | restores it first. If 1.x started another file meanwhile, every trade is written (`mirroredPos` 0): what was mirrored was said of that one |
 | The account is deleted | its copies go to `.deleted` with it |

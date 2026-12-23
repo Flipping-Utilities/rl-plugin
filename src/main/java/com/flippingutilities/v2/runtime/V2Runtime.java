@@ -1887,7 +1887,13 @@ public final class V2Runtime implements AutoCloseable
 					throw new java.io.InterruptedIOException("interrupted while moving an account folder");
 				}
 			}
+			// what a crashed client still buffered is in the folder too: nobody reads it there once it is moved
+			a.flushBuffered();
 			consumeInbox(a);
+			if (a.factsWait())
+			{
+				throw new IOException("fills of account " + a.hash + " aren't journaled yet");
+			}
 			move.run();
 		}
 		finally
@@ -2328,6 +2334,11 @@ public final class V2Runtime implements AutoCloseable
 				{
 					a.close();
 					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
+					String aside = s[0].keptAside.get(hash);
+					if (aside != null)
+					{
+						carrySession(profile.accountsDir().joinSegment(aside), profile.accountsDir().joinSegment(hash));
+					}
 				});
 			}
 			finally
@@ -4384,6 +4395,8 @@ public final class V2Runtime implements AutoCloseable
 		/** The 1.x file's own ids of orders 2.0 recorded the start of ({@link V1Sync#ALIASES}). */
 		com.google.gson.JsonElement orderIds;
 		Map<String, String> orderIdsByFile = Collections.emptyMap();
+		/** What the user chose to keep though the 1.x file lacks it ({@link V1Sync#KEPT}). */
+		com.google.gson.JsonElement kept;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<LedgerRecord> choices = new ArrayList<>();
 	}
@@ -4471,7 +4484,9 @@ public final class V2Runtime implements AutoCloseable
 			if (missing > 0)
 			{
 				throw new IllegalStateException(r.file + " lacks " + missing + " trades 2.0 has from it, and there is no readable copy"
-					+ " with them; nothing changed. \"Write my 2.0 trades into it\" (Settings, Data) puts them back");
+					+ " with them; nothing changed. " + (a.v1.pendingDeletions().isEmpty()
+					? "\"Write my 2.0 trades into it\" (Settings, Data) puts them back"
+					: "First say whether to keep the trades that were removed outside 2.0 (the notice in the sidebar)"));
 			}
 		}
 		r.wasPlaying = a.player != null;
@@ -4498,6 +4513,7 @@ public final class V2Runtime implements AutoCloseable
 				r.choices.clear();
 				r.orderIds = a.store.state().v1().get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
+				r.kept = a.store.state().v1().get(V1Sync.KEPT);
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
@@ -4664,6 +4680,7 @@ public final class V2Runtime implements AutoCloseable
 	private void rebuildFinish(Rebuild r, MigrationMode mode, int orders, boolean reviewed) throws IOException
 	{
 		profile.closeAccount(r.hash);
+		carrySession(r.aside, r.dir);
 		AccountRuntime a = open(r.hash);
 		a.takeWriterLease();
 		a.store.poll();
@@ -4688,6 +4705,10 @@ public final class V2Runtime implements AutoCloseable
 		if (r.sync != null && engine.isSyncFollow())
 		{
 			engine.setSyncWriter(r.hash, false).join();
+		}
+		if (r.kept != null)
+		{
+			a.store.state().v1().add(V1Sync.KEPT, r.kept);
 		}
 		if (r.orderIds != null)
 		{
@@ -4748,6 +4769,19 @@ public final class V2Runtime implements AutoCloseable
 		}
 		log.info("rebuilt {} as {}: {} lines carried over, {} of {} choices applied again", r.hash, mode.wire(), facts,
 			applied, r.choices.size());
+	}
+
+	/**
+	 * The live tracker's state (slots, GE limits, session, last logout) isn't part of the history: another history of the account
+	 * goes on with it. Without the slots, an order that filled while logged out looks like one nobody ever saw.
+	 */
+	private void carrySession(Filepath from, Filepath to) throws IOException
+	{
+		Filepath f = from.joinSegment(AccountRuntime.SESSION_FILE);
+		if (f.exists())
+		{
+			AtomicFiles.write(to, AccountRuntime.SESSION_FILE, AtomicFiles.read(f), options.isFsync());
+		}
 	}
 
 	/** Ledger thread: a failed rebuild puts the account's folder back and reopens it. */

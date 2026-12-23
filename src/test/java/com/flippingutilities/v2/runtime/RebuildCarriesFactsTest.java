@@ -227,6 +227,7 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		}
 		w.rt.onLogout(A);
 		settle();
+		now.addAndGet(45L * 86_400_000); // the rebuild converts in a later month than the one those are filed in
 		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
 		{
 			assertTrue(w.rt.rebuild(A, mode, null, null).join());
@@ -248,5 +249,51 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		settle();
 		assertEquals(java.util.Collections.singletonList(gone), w.rt.pendingDeletions(A).join().getTrades().stream()
 			.map(com.flippingutilities.v2.model.TradeRecord::getId).collect(java.util.stream.Collectors.toList()));
+	}
+
+	/** A crashed client leaves fills it hadn't journaled in the account's folder, which a rebuild and a restore set aside. */
+	@Test
+	public void whatACrashedClientStillBufferedIsCarriedOverToo() throws Exception
+	{
+		String name = seed(73, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(60_000);
+		com.flippingutilities.v2.model.TradeRecord running = trade("running", true, 100, 100 * 9_000, now.get()).toBuilder().slot(3)
+			.filledQty(40).spent(40 * 9_000).state(com.flippingutilities.v2.model.TradeState.ACTIVE).build();
+		w.rt.observe(A, running, now.get(), now.get(), Quality.LIVE).join();
+		assertFalse("not journaled yet", filled(w.rt, A).containsKey("running"));
+		crash(w);
+		now.addAndGet(60_000);
+		Client next = client();
+		settle();
+		assertTrue(next.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(Long.valueOf(40), filled(next.rt, A).get("running"));
+	}
+
+	/** The live tracker's slots, GE limits and session aren't history: a rebuild and a restored backup leave them as they are. */
+	@Test
+	public void theSessionAndTheSlotsStay() throws Exception
+	{
+		String name = seed(74, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		w.rt.read(() -> null).join();
+		w.rt.onLogout(A, now.addAndGet(60_000));
+		settle();
+		java.nio.file.Path session = root.resolve("accounts").resolve(A).resolve(AccountRuntime.SESSION_FILE);
+		byte[] before = java.nio.file.Files.readAllBytes(session);
+		assertTrue(new String(before, java.nio.charset.StandardCharsets.UTF_8).contains(AccountRuntime.LAST_LOGOUT));
+		java.nio.file.Path backup = root.resolve("backup.jsonl");
+		w.rt.backupTo(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		org.junit.Assert.assertArrayEquals(before, java.nio.file.Files.readAllBytes(session));
+		w.rt.restoreFrom(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		settle();
+		org.junit.Assert.assertArrayEquals(before, java.nio.file.Files.readAllBytes(session));
 	}
 }

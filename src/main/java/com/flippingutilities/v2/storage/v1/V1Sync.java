@@ -192,6 +192,8 @@ public final class V1Sync
 	static final String PENDING_DELETIONS = "pendingDeletions";
 	/** Trade ids to write back into the file at the next flush (the user kept trades 1.x had dropped). */
 	static final String REMIRROR = "remirror";
+	/** Trade ids the file lacks that the user chose to keep: not asked about again until the file has had them again. */
+	public static final String KEPT = "kept";
 	/**
 	 * The stamps of 2.0's last writes, each with the mirror cursor it wrote ({@code [{"at": stamp, "m": {month: end}}]}).
 	 * 2.0 puts a unique {@code lastModifiedAt} in every file it writes, and 1.x carries it unchanged into its saves
@@ -445,6 +447,7 @@ public final class V1Sync
 		addBase(v1, stamp, ends, next);
 		saveCursor(next);
 		v1.remove(REMIRROR);
+		v1.remove(KEPT);
 		v1.addProperty("writtenAt", store.options().now());
 		store.saveState();
 		log.info("wrote {} trades into {} on request{}", changed.size(), fileName(), created ? " (a new file)" : "");
@@ -543,6 +546,7 @@ public final class V1Sync
 		Filepath file = gameRoot.joinSegment(fileName());
 		recordFile(v1, file, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
 		v1.remove(SHRANK_AT);
+		v1.remove(KEPT);
 		store.saveState();
 		// last: until then, what the file lacks doesn't look deleted
 		V1Archive.retire(gameRoot, hash, store.options());
@@ -870,6 +874,7 @@ public final class V1Sync
 			Set<String> remirror = idSet(v1, REMIRROR);
 			remirror.addAll(keep);
 			putIdSet(v1, REMIRROR, remirror);
+			rememberKept(v1, keep);
 		}
 		v1.remove(PENDING_DELETIONS);
 		store.saveState();
@@ -892,6 +897,13 @@ public final class V1Sync
 		store.saveState();
 		log.info("{}: {} trades removed by 1.x are now deleted in 2.0 too", fileName(), n);
 		return n;
+	}
+
+	private static void rememberKept(JsonObject v1, Set<String> ids)
+	{
+		Set<String> kept = idSet(v1, KEPT);
+		kept.addAll(ids);
+		putIdSet(v1, KEPT, kept);
 	}
 
 	private int deletePending(JsonObject v1, Set<String> ids) throws IOException
@@ -930,6 +942,7 @@ public final class V1Sync
 		Set<String> remirror = idSet(v1, REMIRROR);
 		remirror.addAll(ids);
 		putIdSet(v1, REMIRROR, remirror);
+		rememberKept(v1, ids);
 		v1.remove(PENDING_DELETIONS);
 		store.saveState();
 		log.info("{}: kept {} trades 1.x had removed", fileName(), ids.size());
@@ -1448,6 +1461,10 @@ public final class V1Sync
 			}
 			gone.removeIf(offers::containsKey);
 			pending.addAll(gone);
+			Set<String> kept = idSet(v1, KEPT);
+			kept.removeIf(id -> offers.containsKey(id) || !known.containsKey(id));
+			putIdSet(v1, KEPT, kept);
+			pending.removeAll(kept);
 			pending.removeIf(id -> !known.containsKey(id));
 			remirror.removeAll(pending);
 			report.deletionsHeld = pending.size();

@@ -116,6 +116,9 @@ stale and refused their choices.
   has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
   sync section is kept, to be reconciled again. A rebuild interrupted by a crash is put back at the next start
   (`recoverRebuilds`). Applying a review also confirms ("Looks right").
+  Before the folder moves, fills a crashed client still buffered are journaled. The live tracker's `session.json` (slots, GE
+  limits, session) comes along, as it does when a backup is restored. The 1.x file counts as holding what was converted from it,
+  not what is carried over, so the next 1.x save isn't taken to have removed 2.0's own trades.
 - **GE buy limits** of an upgraded account count what 2.0 recorded, never the 1.x copy (it starts from the frozen file,
   so after a restart it lacks every later buy). `RecentBuys` (ledger thread) reads the last two days from the
   journal at the account's first login here, then takes each line journaled or followed, and the fills the coalescer

@@ -109,4 +109,56 @@ public class HeldDeletionsTest extends MultiClientFixture
 		assertEquals("abc-1", V2Runtime.tradeOfRef("f:abc-1.2:3"));
 		assertEquals(null, V2Runtime.tradeOfRef("m:x:0"));
 	}
+
+	/** "Keep" is an answer: the same trades aren't asked about again until the file has had them again. */
+	@Test
+	public void whatTheUserKeptIsntAskedAboutAgain() throws Exception
+	{
+		String name = seed(98, 30, "8301");
+		java.nio.file.Path file = root.resolve(name + ".json");
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.confirm("8301").join();
+		java.util.List<String> two = v1Offers(file).stream().filter(filled(w.rt, "8301")::containsKey).sorted().limit(2)
+			.collect(java.util.stream.Collectors.toList());
+		removeFromV1(file, new java.util.HashSet<>(two));
+		v1MayChange(file);
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(2, w.rt.pendingDeletions("8301").join().getTrades().size());
+		w.rt.resolvePendingDeletions("8301", java.util.Collections.emptySet()).join();
+
+		for (int i = 0; i < 2; i++)
+		{
+			V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+			hub.login(name);
+			hub.place(1333, true, 7, 9_000, 7, now.addAndGet(60_000));
+			hub.logout();
+			w.rt.checkV1Soon();
+			settle();
+			assertEquals("save " + i, 0, w.rt.pendingDeletions("8301").join().getTrades().size());
+		}
+
+		// written into the file, then removed in 1.x again: a new question
+		assertEquals(1, w.rt.writeV1Copy("8301").join().getWritten());
+		v1MayChange(file);
+		assertTrue(v1Offers(file).containsAll(two));
+		removeFromV1(file, java.util.Collections.singleton(two.get(0)));
+		v1MayChange(file);
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(two.subList(0, 1), w.rt.pendingDeletions("8301").join().getTrades().stream()
+			.map(com.flippingutilities.v2.model.TradeRecord::getId).collect(java.util.stream.Collectors.toList()));
+
+		// a rebuild asks for the answer first
+		try
+		{
+			w.rt.rebuild("8301", com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join();
+			throw new AssertionError("should ask");
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("whether to keep"));
+		}
+	}
 }
