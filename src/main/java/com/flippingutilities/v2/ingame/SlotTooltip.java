@@ -55,7 +55,7 @@ public final class SlotTooltip
 	{
 		List<Seg> out = new ArrayList<>(6);
 		SlotState state = row.getState();
-		out.add(Seg.of(t.getState(), state == SlotState.OUTBID || state == SlotState.IDLE ? Theme.WARN : Color.WHITE));
+		out.add(Seg.of(t.getState(), t.getLook().getText()));
 		// idle says how long nothing filled
 		String activity = t.getActivity() == null || state == SlotState.IDLE ? ""
 			: ", " + t.getActivity().substring(0, 1).toLowerCase(Locale.ROOT) + t.getActivity().substring(1);

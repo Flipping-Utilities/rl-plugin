@@ -1,7 +1,7 @@
 package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.ui.uiutilities.Letters;
-import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.components.SlotLook;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
@@ -17,11 +17,10 @@ import net.runelite.client.ui.FontManager;
  */
 final class SlotRenderer
 {
-	private static final int GLYPH = 12;
 	/** What of the bar's height stays the game's own under the figure: how much is filled. */
 	private static final int FILL = 2;
 	private static final Color PLATE = new Color(0x20, 0x1B, 0x15);
-	static final int REPRICE_W = 46;
+	static final int REPRICE_W = 50;
 	static final String REPRICE = "Re-price";
 	static final String ARMED = "Ready";
 
@@ -69,18 +68,16 @@ final class SlotRenderer
 		FontMetrics fm = g.getFontMetrics();
 		// level with the game's own title
 		int baseline = Letters.centred(font, title(slot));
-		int y = Letters.beside(font, baseline, GLYPH);
-		f.getGlyph().paint(g, r.x + 4, y + 1, GLYPH, Color.BLACK);
-		f.getGlyph().paint(g, r.x + 3, y, GLYPH, f.getGlyphColor());
+		f.getLook().paint(g, r.x + 2, Letters.beside(font, baseline, SlotLook.SIZE));
 		String t = f.getCorner().getText();
 		Palette.DARK.text(g, t, r.x + r.width - 3 - fm.stringWidth(t), baseline, f.getCorner().getColor());
 		if (armed)
 		{
 			// the next Modify offer fills the price in: a dashed frame inside the slot's own border
 			Stroke s = g.getStroke();
-			g.setColor(Theme.WARN);
-			g.setStroke(new BasicStroke(2f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10f, new float[]{5f, 3f}, 0f));
-			g.drawRect(r.x + 1, r.y + 1, r.width - 3, r.height - 2);
+			g.setColor(Stone.CHOSEN);
+			g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10f, new float[]{5f, 3f}, 0f));
+			g.drawRect(r.x, r.y, r.width - 1, r.height - 2);
 			g.setStroke(s);
 		}
 	}
@@ -108,11 +105,8 @@ final class SlotRenderer
 
 	private static void button(Graphics2D g, Rectangle r, String label, boolean armed, boolean hover)
 	{
-		g.setColor(armed ? Theme.WARN : hover ? StripRenderer.CHIP_BG_HOVER : StripRenderer.CHIP_BG);
-		g.fillRect(r.x, r.y, r.width, r.height);
-		g.setColor(Theme.WARN);
-		g.drawRect(r.x, r.y, r.width - 1, r.height - 1);
-		g.setColor(armed ? Color.BLACK : Theme.WARN);
-		g.drawString(label, r.x + (r.width - g.getFontMetrics().stringWidth(label)) / 2, Letters.centred(g.getFont(), r));
+		(armed ? Stone.PRESSED : hover ? Stone.HOVER : Stone.BUTTON).paint(g, r);
+		Palette.DARK.text(g, label, r.x + (r.width - g.getFontMetrics().stringWidth(label)) / 2, Letters.centred(g.getFont(), r),
+			armed ? Stone.CHOSEN : hover ? Color.WHITE : Stone.LABEL);
 	}
 }

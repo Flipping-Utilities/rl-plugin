@@ -88,17 +88,17 @@ public final class Theme
 	public static final Color CHART_BG = new Color(0x0e, 0x0e, 0x0e);
 	public static final Color CHART_EDGE = new Color(0x33, 0x33, 0x33);
 	// ---- colour roles: each hue has exactly one meaning (docs/v2/sidebar.md, "Colour roles") ------------------
-	/** Money gained: a signed amount above zero, and nothing else. */
+	/** Money gained: a signed amount above zero, and nothing else. The states of an offer have muted hues of their own: {@link SlotLook}. */
 	public static final Color GAIN = GREEN;
 	/** Money lost: a signed amount below zero; also a failure message. Never a count or a state. */
 	public static final Color LOSS = RED;
 	/** Selected / focused: the brand orange, as an underline, outline, dot or edge only (never text). */
 	public static final Color SELECT = ORANGE;
-	/** Needs attention (outbid, idle, stale price, long-held, items to review): amber, and only for that. */
+	/** Needs attention (stale price, long-held, items to review): amber, and only for that. */
 	public static final Color WARN = YELLOW;
 	/** Information and links (done: collect, "checking…", info cards, text links, primary buttons): the one blue. */
 	public static final Color INFO = BLUE;
-	/** Neutral states (best price, kept, recipe, confidence…) and static labels: grey. */
+	/** Neutral states (kept, recipe, confidence…) and static labels: grey. */
 	public static final Color NEUTRAL = MUTED;
 	/** Static labels ("At cost", "Bought in"): grey, so the eye goes to the values. */
 	public static final Color LABEL = MUTED;

@@ -89,8 +89,8 @@ final class OfferList extends JPanel
 		setOpaque(false);
 		setLayout(new OrderLayout());
 		headers.put(Group.LOOK, new GroupHeader(Glyph.ALERT, "Needs a look", Theme.WARN).caption("if filled", CAPTION_RIGHT));
-		headers.put(Group.COLLECT, new GroupHeader(Glyph.DONE, "Collect", Theme.TEXT));
-		headers.put(Group.RUNNING, new GroupHeader(Glyph.BEST, "Running", Theme.TEXT).caption("if filled", CAPTION_RIGHT));
+		headers.put(Group.COLLECT, new GroupHeader(Glyph.CHECK, "Collect", Theme.TEXT));
+		headers.put(Group.RUNNING, new GroupHeader(Glyph.ARROW, "Running", Theme.TEXT).caption("if filled", CAPTION_RIGHT));
 		for (int i = 0; i < 8; i++)
 		{
 			rows.add(new OfferRow(icons));
@@ -180,8 +180,7 @@ final class OfferList extends JPanel
 			OfferText t = OfferText.of(s, now);
 			Group group = Group.of(s.getState());
 			boolean bar = s.getState() != SlotState.DONE && s.getTotalQty() > 0;
-			r.set(OfferRow.Model.builder().slot(s.getIndex() + 1).itemId(s.getItemId()).name(s.getItemName()).glyph(t.getGlyph())
-				.edge(group == Group.LOOK ? OfferRow.Edge.LOOK : group == Group.COLLECT ? OfferRow.Edge.COLLECT : OfferRow.Edge.NONE)
+			r.set(OfferRow.Model.builder().slot(s.getIndex() + 1).itemId(s.getItemId()).name(s.getItemName()).look(t.getLook())
 				.alert(group == Group.LOOK ? t.getState() : null).facts(t.getFacts()).ago(t.getAgo()).agoShort(t.getAgoShort()).figure(t.getFigure()).bareFigure(t.getBareFigure())
 				.spoken(t.getSpoken())
 				.progress(bar ? (double) s.getFilledQty() / s.getTotalQty() : null).tip(t.getTip()).build());

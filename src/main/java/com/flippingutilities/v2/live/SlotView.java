@@ -21,8 +21,10 @@ public class SlotView
 
 	public enum Competition
 	{
-		/** At or better than the wiki price on your side. */
+		/** Between the two wiki prices, or on one of them. */
 		COMPETITIVE,
+		/** Past both: a buy above them, a sell below them. */
+		OVERCUT,
 		/** The wiki price moved past your offer. */
 		OUTBID,
 		/** No wiki price to compare with. */
@@ -34,6 +36,7 @@ public class SlotView
 	{
 		EMPTY,
 		COMPETITIVE,
+		OVERCUT,
 		OUTBID,
 		IDLE,
 		DONE,
@@ -73,7 +76,7 @@ public class SlotView
 		return SlotView.builder().index(index).phase(Phase.EMPTY).competition(Competition.UNKNOWN).build();
 	}
 
-	/** The slot state at {@code nowMs}. Priority: done, outbid, idle, competitive. */
+	/** The slot state at {@code nowMs}. Priority: done, outbid, idle, then how the price stands. */
 	public State state(long nowMs, long idleAfterMs)
 	{
 		switch (phase)
@@ -93,7 +96,7 @@ public class SlotView
 		{
 			return State.IDLE;
 		}
-		return competition == Competition.COMPETITIVE ? State.COMPETITIVE : State.UNKNOWN;
+		return competition == Competition.COMPETITIVE ? State.COMPETITIVE : competition == Competition.OVERCUT ? State.OVERCUT : State.UNKNOWN;
 	}
 
 	public boolean isIdle(long nowMs, long idleAfterMs)

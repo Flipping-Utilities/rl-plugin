@@ -407,7 +407,7 @@ public class InGameTest
 			SlotRow row = SlotRow.of(v, NOW, W11Fixtures.IDLE);
 			OfferText t = OfferText.of(row, NOW);
 			SlotFace f = face(v, NOW);
-			assertEquals(t.getGlyph(), f.getGlyph());
+			assertEquals(t.getLook(), f.getLook());
 			assertEquals(row.getItemName(), row.getState() == SlotState.OUTBID ? "by 12.0K"
 				: text(t.getFigure()) + (!row.isBuy() && row.getState() != SlotState.DONE ? " if sold" : ""), text(f.getFigure()));
 			assertEquals(UiFormat.duration(NOW - v.getLastActivityAt()), f.getCorner().getText());

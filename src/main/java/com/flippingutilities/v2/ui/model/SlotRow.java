@@ -36,29 +36,12 @@ public class SlotRow
 	public static SlotRow of(SlotView v, long nowMs, long idleMs)
 	{
 		return v.getPhase() == SlotView.Phase.EMPTY ? empty(v.getIndex()) : SlotRow.builder()
-			.index(v.getIndex()).state(state(v.state(nowMs, idleMs))).buy(v.isBuy()).itemId(v.getItemId()).itemName(v.getItemName())
+			.index(v.getIndex()).state(SlotState.of(v.state(nowMs, idleMs))).buy(v.isBuy()).itemId(v.getItemId()).itemName(v.getItemName())
 			.filledQty(v.getFilledQty()).totalQty(v.getTotalQty()).listedPrice(v.getListedPrice()).outbidBy(v.getOutbidBy())
 			.marketPrice(v.getMarketPrice() > 0 ? Long.valueOf(v.getMarketPrice()) : null)
 			.marketPriceAt(v.getMarketPrice() > 0 && v.getMarketPriceTime() > 0 ? Long.valueOf(v.getMarketPriceTime() * 1000) : null)
 			.profitIfFilled(v.getProfitIfFilled()).resalePrice(v.getResalePrice()).profitUnknownReason(v.getProfitUnknownReason())
 			.lastActivityAt(v.getLastActivityAt()).build();
-	}
-
-	private static SlotState state(SlotView.State s)
-	{
-		switch (s)
-		{
-			case OUTBID:
-				return SlotState.OUTBID;
-			case IDLE:
-				return SlotState.IDLE;
-			case DONE:
-				return SlotState.DONE;
-			case COMPETITIVE:
-				return SlotState.COMPETITIVE;
-			default:
-				return SlotState.UNKNOWN;
-		}
 	}
 
 	public static SlotRow empty(int index)
