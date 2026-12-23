@@ -84,6 +84,8 @@ public class SearchField extends JPanel
 				setText("");
 			}
 		});
+		// easier to hit than the cross alone
+		clear.setPreferredSize(new Dimension(18, 0));
 		add(clear, BorderLayout.EAST);
 		field.getDocument().addDocumentListener(new DocumentListener()
 		{

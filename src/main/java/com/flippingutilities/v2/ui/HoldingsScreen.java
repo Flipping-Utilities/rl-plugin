@@ -305,9 +305,15 @@ public class HoldingsScreen extends Screen
 
 	void toggle(String key)
 	{
+		Held h = view(key);
+		Component focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+		if (h != null && focus != null && SwingUtilities.isDescendingFrom(focus, detail))
+		{
+			// the detail goes away with it
+			h.line.requestFocusInWindow();
+		}
 		opened = key.equals(opened) ? null : key;
 		bind(snapshot);
-		Held h = view(key);
 		if (h != null && opened != null)
 		{
 			SwingUtilities.invokeLater(() -> h.scrollRectToVisible(new Rectangle(0, 0, h.getWidth(), h.getHeight())));
