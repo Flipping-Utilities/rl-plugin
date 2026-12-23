@@ -125,27 +125,120 @@ public class FillCoalescerTest
 		}
 	}
 
+	private static final long SEC = 1000L;
+
+	/** Fills one unit of "a" every {@code every} ms until {@code until}, with the tick of a running client, and counts the fill lines. */
+	private int fillsOver(AccountStore s, FillCoalescer c, long from, long until, long every, int units) throws Exception
+	{
+		int before = fills(s).size();
+		for (long t = from; t <= until; t += SEC)
+		{
+			clock.set(t);
+			if ((t - from) % every == 0)
+			{
+				units++;
+				c.observe(snap("a", 1, units, units * 100, TradeState.ACTIVE, t).toBuilder().totalQty(100_000).build(), t, t, Quality.LIVE);
+			}
+			c.flushDue(t);
+		}
+		return fills(s).size() - before;
+	}
+
 	@Test
-	public void activeTradesFlushAtMostHourly() throws Exception
+	public void aFillIsRecordedWithinSeconds() throws Exception
 	{
 		try (AccountStore s = open(tempRoot("fc")))
 		{
 			FillCoalescer c = new FillCoalescer(s);
 			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
-			assertTrue(c.flushDue(T0 + 30 * MIN).isEmpty());
-			List<LedgerRecord> out = c.flushDue(T0 + 60 * MIN);
+			c.observe(snap("a", 1, 4, 400, TradeState.ACTIVE, T0 + 6 * SEC), T0 + 6 * SEC, T0 + 6 * SEC, Quality.LIVE);
+			assertTrue("it waits for the ones that follow", c.flushDue(T0 + 9 * SEC).isEmpty());
+			List<LedgerRecord> out = c.flushDue(T0 + 10 * SEC);
 			assertEquals(2, out.size());
-			assertEquals(3, ((FillRecord) out.get(1)).getQty());
+			assertEquals(4, ((FillRecord) out.get(1)).getQty());
 			assertTrue("nothing new", c.flushDue(T0 + 180 * MIN).isEmpty());
-			c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, T0 + 200 * MIN), T0 + 200 * MIN, T0 + 200 * MIN,
-				Quality.LIVE);
-			c.observe(snap("a", 1, 10, 1000, TradeState.COMPLETE, T0 + 210 * MIN), T0 + 210 * MIN, T0 + 210 * MIN,
-				Quality.LIVE);
-			List<FillRecord> fs = fills(s);
-			assertEquals(2, fs.size());
-			assertEquals(1, fs.get(1).getSeq());
-			assertEquals(7, fs.get(1).getQty());
-			assertEquals(T0 + 200 * MIN, fs.get(1).getAtMin());
+			// after a quiet while the next one doesn't wait either
+			long later = T0 + 200 * MIN;
+			c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, later), later, later, Quality.LIVE);
+			assertTrue(c.flushDue(later + 9 * SEC).isEmpty());
+			assertEquals(2, c.flushDue(later + 10 * SEC).size());
+			c.observe(snap("a", 1, 10, 1000, TradeState.COMPLETE, T0 + 210 * MIN), T0 + 210 * MIN, T0 + 210 * MIN, Quality.LIVE);
+			assertEquals(3, fills(s).size());
+			assertEquals(5, fills(s).get(2).getQty());
+			assertTiles(s);
+		}
+	}
+
+	/** An order that fills all the time: 10 s, 1, 5 and 20 minutes after each other, then once an hour. */
+	@Test
+	public void theLinesOfALongOrderKeepTheirDistance() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			fillsOver(s, c, T0, T0 + 9 * 60 * MIN, 5 * SEC, 0);
+			List<Long> at = new ArrayList<>();
+			for (FillRecord f : fills(s))
+			{
+				at.add((f.getAtMax() - T0) / SEC);
+			}
+			assertEquals(Arrays.asList(10L, 70L, 370L, 1570L), at.subList(0, 4));
+			assertEquals("four more than one an hour", 4 + 8, at.size());
+			for (int i = 4; i < at.size(); i++)
+			{
+				assertEquals(3600, at.get(i) - at.get(i - 1));
+			}
+			assertTiles(s);
+		}
+		// seen again after a restart it doesn't start over
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			long now = T0 + 9 * 60 * MIN + 30 * SEC;
+			clock.set(now);
+			int recovered = c.recover().size() / 2;
+			int units = (int) c.activeTrades().get(0).getFilledQty();
+			assertTrue(fillsOver(s, c, now, now + 59 * MIN, 5 * SEC, units) <= 1 - recovered);
+			assertTiles(s);
+		}
+	}
+
+	/** Fills in one go, however many: one trade line and one fill line, as before. */
+	@Test
+	public void anOrderThatFillsAtOnceIsOneLine() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			for (int i = 1; i <= 10; i++)
+			{
+				long t = T0 + (i - 1) * SEC;
+				c.observe(snap("a", 1, i, i * 100, i == 10 ? TradeState.COMPLETE : TradeState.ACTIVE, t), t, t, Quality.LIVE);
+				c.flushDue(t);
+			}
+			assertEquals(2, journal(s).size());
+		}
+	}
+
+	/** Units of a running buy are offered: its line is written once for the order, then its fills go on as before. */
+	@Test
+	public void aSellOrderHasTheBuysOfItsItemRecordedOnce() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			TradeRecord sell = snap("s", 2, 0, 0, TradeState.ACTIVE, T0 + 2 * SEC).toBuilder().buy(false).build();
+			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.sellSeen(sell.toBuilder().id("other").itemId(501).build());
+			assertTrue("another item", fills(s).isEmpty());
+			c.sellSeen(sell);
+			assertEquals(3, fills(s).get(0).getQty());
+			c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, T0 + 3 * SEC), T0 + 3 * SEC, T0 + 3 * SEC, Quality.LIVE);
+			c.sellSeen(sell.toBuilder().filledQty(1).spent(120).build());
+			assertEquals("once per order", 1, fills(s).size());
+			c.sellSeen(sell.toBuilder().id("s2").build());
+			assertEquals(2, fills(s).size());
 			assertTiles(s);
 		}
 	}

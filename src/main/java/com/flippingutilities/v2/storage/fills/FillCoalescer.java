@@ -29,14 +29,16 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Fill coalescing (records.md §8, owner decision): no journal line per partial fill. Per trade, the fills observed
- * since the last flush stay in memory, and one fill record (the deltas, {@code [a0, a1]} of the fills covered, the
+ * since the last flush stay in memory for a while, and one fill record (the deltas, {@code [a0, a1]} of the fills covered, the
  * worst quality) is journaled together with the trade line:
  * <ul>
  * <li>when the offer completes or is cancelled;</li>
  * <li>a buy, when a sell order of its item is first seen: what is offered was bought before, and collected ({@link #sellSeen});</li>
  * <li>a buy that filled while logged out, when a sell order of its item was seen first: it can be of those units;</li>
  * <li>on logout and plugin shutdown ({@link #flushAll});</li>
- * <li>at most hourly while the offer is active and something changed ({@link #flushDue}).</li>
+ * <li>while the offer is active, {@link #SOON} after a fill if its last record is long enough ago ({@link #flushDue}): its
+ * first four come soon after each other, the later ones once an hour. What the player sees comes from the records, so a fill shows
+ * within seconds, or minutes when many follow each other; an order that fills at once is one record all the same.</li>
  * </ul>
  * Crash safety (records.md §19 open item): every observation rewrites {@code slots.json} (a few hundred bytes, tmp +
  * atomic replace, not fsync'd: only journal appends are) with each active trade's cumulative state, what the journal already covers and the buffered time
@@ -54,6 +56,15 @@ public final class FillCoalescer
 	/** Format version of slots.json (a missing {@code v} is this one: every build wrote it). */
 	static final int SLOTS_VERSION = 1;
 	public static final long HOUR = 3600_000L;
+	/** How long a fill waits for the ones that follow it. */
+	static final long SOON = 10_000;
+	/**
+	 * How long after an order's 1st, 2nd and 3rd record its next one may come; after the others, {@link #HOUR}. So an order has
+	 * at most four more than one an hour, however long it runs and however often it is seen again.
+	 */
+	private static final long[] GAPS = {60_000, 5 * 60_000, 20 * 60_000};
+	/** A record that couldn't be written is tried again after this. */
+	static final long RETRY = 60_000;
 	/** Extra key on a trade closed because the login snapshot showed its slot holding something else. */
 	public static final String UNOBSERVED = "unobs";
 
@@ -99,6 +110,10 @@ public final class FillCoalescer
 		long bufMax = Long.MIN_VALUE;
 		Quality bufQuality;
 		long firstBufferedAt = Long.MAX_VALUE;
+		/** When its last fill record was written, 0: none was. */
+		long recordedAt;
+		/** The last try to write failed: not before then. */
+		long retryAt;
 		/**
 		 * The last append of this trade threw: it may have reached the journal or not, so what is covered (and the next
 		 * fill seq) is read back from the journal before the next flush (review M8: a retry reusing the seq lost the
@@ -109,6 +124,15 @@ public final class FillCoalescer
 		boolean hasBufferedFill()
 		{
 			return trade.getFilledQty() > journaledQty;
+		}
+
+		void covers(Journaled j)
+		{
+			journaledQty = j.qty;
+			journaledSpent = j.spent;
+			nextSeq = j.nextSeq;
+			recordedAt = j.recordedAt;
+			journaledLine = j.tradeLine;
 		}
 	}
 
@@ -193,10 +217,7 @@ public final class FillCoalescer
 				id.covered = new Journaled();
 			}
 			p = new Pending();
-			p.journaledQty = id.covered.qty;
-			p.journaledSpent = id.covered.spent;
-			p.nextSeq = id.covered.nextSeq;
-			p.journaledLine = id.covered.tradeLine;
+			p.covers(id.covered);
 			pending.put(snapshot.getId(), p);
 		}
 		if (p.trade != null)
@@ -277,7 +298,15 @@ public final class FillCoalescer
 		sells.put(sell.getId(), sell.getItemId());
 	}
 
-	/** Flushes trades whose oldest buffered fill is at least the flush interval old. */
+	/** When the fills buffered of a trade are recorded: soon, but its records keep their distance. */
+	private long dueAt(Pending p)
+	{
+		// its records are counted by their seq: a restart, or another PC, doesn't start over
+		long gap = p.nextSeq == 0 ? 0 : p.nextSeq <= GAPS.length ? GAPS[p.nextSeq - 1] : flushIntervalMs;
+		return Math.max(Math.max(p.firstBufferedAt + SOON, p.recordedAt + gap), p.retryAt);
+	}
+
+	/** Flushes trades whose buffered fills are due ({@link #dueAt}). Often: nothing is read or written while none is. */
 	public List<LedgerRecord> flushDue(long now) throws IOException
 	{
 		List<LedgerRecord> out = new ArrayList<>();
@@ -285,14 +314,16 @@ public final class FillCoalescer
 		for (String id : new ArrayList<>(pending.keySet()))
 		{
 			Pending p = pending.get(id);
-			if (p.hasBufferedFill() && now - p.firstBufferedAt >= flushIntervalMs)
+			if (p.hasBufferedFill() && now >= dueAt(p))
 			{
 				try
 				{
 					out.addAll(flush(id));
+					p.recordedAt = now;
 				}
 				catch (IOException | RuntimeException e)
 				{
+					p.retryAt = now + RETRY;
 					failures.add(id, e);
 				}
 			}
@@ -336,11 +367,7 @@ public final class FillCoalescer
 		TradeRecord t = p.trade;
 		if (p.resync)
 		{
-			Journaled covered = journaled(id, t.getItemId());
-			p.journaledQty = covered.qty;
-			p.journaledSpent = covered.spent;
-			p.nextSeq = covered.nextSeq;
-			p.journaledLine = covered.tradeLine;
+			p.covers(journaled(id, t.getItemId()));
 			p.resync = false;
 		}
 		FillRecord fill = null;
@@ -389,7 +416,9 @@ public final class FillCoalescer
 		if (fill != null)
 		{
 			p.nextSeq++;
+			p.recordedAt = Math.max(p.recordedAt, fill.getAtMax());
 		}
+		p.retryAt = 0;
 		p.journaledQty = t.getFilledQty();
 		p.journaledSpent = t.getSpent();
 		p.journaledLine = line;
@@ -709,13 +738,9 @@ public final class FillCoalescer
 
 	private void adopt(TradeRecord t) throws IOException
 	{
-		Journaled covered = journaled(t.getId(), t.getItemId());
 		Pending p = new Pending();
 		p.trade = t;
-		p.journaledQty = covered.qty;
-		p.journaledSpent = covered.spent;
-		p.nextSeq = covered.nextSeq;
-		p.journaledLine = covered.tradeLine;
+		p.covers(journaled(t.getId(), t.getItemId()));
 		pending.put(t.getId(), p);
 	}
 
@@ -878,11 +903,7 @@ public final class FillCoalescer
 					// it went on elsewhere since (a 1.x client's save was imported)
 					p.trade = covered.trade;
 				}
-				p.journaledQty = covered.qty;
-				p.journaledSpent = covered.spent;
-				p.nextSeq = covered.nextSeq;
-				// an unchanged trade isn't journaled again
-				p.journaledLine = covered.tradeLine;
+				p.covers(covered); // (an unchanged trade isn't journaled again)
 				if (p.hasBufferedFill())
 				{
 					store.health().count(StorageHealth.Event.FILLS_RECOVERED);
@@ -913,6 +934,8 @@ public final class FillCoalescer
 		int nextSeq;
 		/** When the first fill was known at the latest, 0: none. */
 		long filledAt;
+		/** When the last fill record came in, 0: none. */
+		long recordedAt;
 		String tradeLine;
 		/** The last trade line under this id. */
 		TradeRecord trade;
@@ -960,6 +983,7 @@ public final class FillCoalescer
 					j.qty += f.getQty();
 					j.spent += f.getSpent();
 					j.nextSeq = Math.max(j.nextSeq, f.getSeq() + 1);
+					j.recordedAt = Math.max(j.recordedAt, e.getArrivedAt());
 					j.filledAt = j.filledAt == 0 ? f.getAtMax() : Math.min(j.filledAt, f.getAtMax());
 				}
 			}

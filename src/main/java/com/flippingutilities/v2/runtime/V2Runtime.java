@@ -2348,6 +2348,17 @@ public final class V2Runtime implements AutoCloseable
 				writeFailed(a, "recording", e, true);
 			}
 		}
+		if (a.player != null)
+		{
+			try
+			{
+				a.player.flushDue(options.now());
+			}
+			catch (IOException | RuntimeException e)
+			{
+				writeFailed(a, "fills of a running order", e, true);
+			}
+		}
 		if (publishWaits())
 		{
 			changed();
@@ -2922,7 +2933,6 @@ public final class V2Runtime implements AutoCloseable
 			{
 				try
 				{
-					played.player.flushDue(now);
 					// a hard exit (crash, killed) leaves no logout time: offline fills are bounded by this instead
 					played.player.heartbeat(now);
 					writeOk(played);
