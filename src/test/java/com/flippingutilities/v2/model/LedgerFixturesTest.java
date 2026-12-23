@@ -363,7 +363,7 @@ public class LedgerFixturesTest
 		{
 			return;
 		}
-		if (x.getType() != TxKind.PRODUCED && !x.isOpen())
+		if (x.getType() != TxKind.PRODUCED && !x.isOpen() && !missesIngredient(x))
 		{
 			assertEquals(where + ": cost = input shares", cost, x.getCost());
 		}
@@ -415,7 +415,16 @@ public class LedgerFixturesTest
 		}
 	}
 
-	/** Recomputes a recipe tree's costs from its legs: leftovers and retained must match. */
+	/** A recipe with an ingredient no lot was found for: it isn't among the legs, so the cost is unknown. */
+	private static boolean missesIngredient(TransactionRecord x)
+	{
+		return x.getType() == TxKind.RECIPE && x.getMethod() == Method.USER && x.getCost() == null;
+	}
+
+	/**
+	 * Recomputes a recipe tree's costs from its legs: leftovers, co-products and retained must match. With a missing
+	 * ingredient, the lots whose value isn't known have none and nothing is retained.
+	 */
 	private static void checkTree(TransactionRecord x, Map<String, Source> sources, String where)
 	{
 		Map<String, Long> leftovers = new HashMap<>();
@@ -426,10 +435,14 @@ public class LedgerFixturesTest
 			Source s = sources.get(l.getRef());
 			Long left = leftovers.get(l.getRef());
 			long value = left != null ? left : rootUsed; // a make that isn't a leftover is the kept product
+			if (missesIngredient(x) && s.total == null)
+			{
+				continue;
+			}
 			assertEquals(where + ": crafted lot value " + l, Long.valueOf(value), s.total);
 			retained += value;
 		}
-		assertEquals(where + ": retained = crafted lots' cost", retained, x.getRetained());
+		assertEquals(where + ": retained = crafted lots' cost", missesIngredient(x) ? 0 : retained, x.getRetained());
 	}
 
 	private static long nodeCost(RecipeNode n, TransactionRecord x, Map<String, Source> sources,
@@ -448,10 +461,24 @@ public class LedgerFixturesTest
 		{
 			batch += nodeCost(c, x, sources, leftovers, false);
 		}
-		long used = Shares.share(batch, 0, n.getQty(), n.batch());
+		long total = n.getWeight();
+		for (RecipeNode.CoProduct p : n.getCoProducts())
+		{
+			total += p.getWeight();
+		}
+		long own = batch;
+		long from = n.getWeight();
+		for (RecipeNode.CoProduct p : n.getCoProducts())
+		{
+			long value = Shares.share(batch, from, from + p.getWeight(), total);
+			leftovers.put(p.getLot(), value);
+			from += p.getWeight();
+			own -= value;
+		}
+		long used = Shares.share(own, 0, n.getQty(), n.batch());
 		if (n.getLeftover() != null)
 		{
-			leftovers.put(n.getLeftover(), batch - used);
+			leftovers.put(n.getLeftover(), own - used);
 		}
 		return used;
 	}
