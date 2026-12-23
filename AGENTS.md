@@ -67,6 +67,7 @@ Use JDK 11 (`JAVA_HOME` or a local, ignored `gradle.properties` with `org.gradle
 | `./gradlew runPlugin -PrlHome=<tmp>` | Development client on a throwaway profile |
 | `./gradlew renderTrade -Pout=<dir> [-Ponly=01-working]` | The Trade tab and sidebar header in every state (stress data, logged out, loading, toast, focus...) at real heights, 2x |
 | `./gradlew renderProfit -Pout=<dir> [-Ponly=01-week]` | The Profit tab in every state, over real ledgers (`ProfitLedger`: trades go through the engine) |
+| `./gradlew renderItem -Pout=<dir> [-Ponly=01-holding]` | The item page and what opens from it (pairing, delete, made from parts) over a real ledger, 2x |
 | `./gradlew renderSidebar` / `renderItemView` / `renderMigration` / `renderUnresolved` | Render UI screens to PNG for review |
 | `./gradlew refreshRecipeCatalog` | Release step only: update the compiled-in recipe catalog |
 

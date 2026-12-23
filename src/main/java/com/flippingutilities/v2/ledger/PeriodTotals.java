@@ -6,7 +6,6 @@ import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -107,14 +106,14 @@ public class PeriodTotals
 	{
 		Map<Integer, Map<TxKind, Row>> kinds = new TreeMap<>(kindsByItem);
 		o.kindsByItem.forEach((item, m) -> kinds.merge(item, m, PeriodTotals::add));
-		Map<Integer, Set<String>> accounts = new HashMap<>(accountsByItem);
+		Map<Integer, Set<String>> accounts = new TreeMap<>(accountsByItem);
 		o.accountsByItem.forEach((item, s) -> accounts.merge(item, s, (a, b) ->
 		{
 			Set<String> both = new TreeSet<>(a);
 			both.addAll(b);
 			return both;
 		}));
-		Map<Integer, Long> last = new HashMap<>(lastByItem);
+		Map<Integer, Long> last = new TreeMap<>(lastByItem);
 		o.lastByItem.forEach((item, at) -> last.merge(item, at, Math::max));
 		return new PeriodTotals(Math.min(from, o.from), Math.max(to, o.to), total.plus(o.total), add(byItem, o.byItem),
 			add(byKind, o.byKind), add(byPool, o.byPool), add(byAccount, o.byAccount), loadedFromDisk || o.loadedFromDisk,

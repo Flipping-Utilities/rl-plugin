@@ -14,6 +14,7 @@ import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
@@ -50,7 +51,7 @@ final class TradeEdits
 {
 	/** Keys of a history row: {@code x:account:trade} deleted, {@code m:account:trade} without a buy, a holding's lot, a transaction's id. */
 	static final String DELETED = "x:";
-	private static final String NO_BUY = "m:";
+	static final String NO_BUY = "m:";
 	private static final String LOCKED = "Kept as 1.x had it. To change it, recalculate the account (Data, Review…)";
 	private static final String TRADE = "t:";
 	private static final String RECIPE = "r:";
@@ -74,11 +75,13 @@ final class TradeEdits
 		private final Map<String, Long> matched = new HashMap<>();
 		/** When the kept 1.x history ends, or null: what was sold before isn't asked about. */
 		private final Long frozenBefore;
+		private final List<StoredRecord> facts;
 
 		private Item(String account, LedgerEngine.ItemHistory h)
 		{
 			this.account = account;
 			this.transactions = h.getTransactions();
+			this.facts = h.getFacts();
 			this.frozenBefore = runtimes.get().engine().frozenBefore(account).join();
 			Map<String, DecisionRecord> latest = new LinkedHashMap<>();
 			for (StoredRecord s : h.getFacts())
@@ -136,8 +139,27 @@ final class TradeEdits
 			return d == null ? t.isDeleted() : d.getOp() == DecisionOp.DELETE_TRADE;
 		}
 
+		Collection<TradeRecord> trades()
+		{
+			return trades.values();
+		}
+
+		/** The account's own trade, or null. */
+		TradeRecord trade(String id)
+		{
+			return trades.get(id);
+		}
+
+		/** Whether a fill is part of what counts: not one of a deleted trade, nor of another one's double. */
+		boolean countsFill(String tradeId)
+		{
+			int alias = tradeId.indexOf(FillCoalescer.ALIAS_SEPARATOR);
+			TradeRecord t = trades.get(trades.containsKey(tradeId) || alias < 0 ? tradeId : tradeId.substring(0, alias));
+			return t == null || counts(t);
+		}
+
 		/** Neither deleted nor left out as another one's double. */
-		private boolean counts(TradeRecord t)
+		boolean counts(TradeRecord t)
 		{
 			return t.getFilledQty() > 0 && !deleted(t) && (toggles.containsKey(t.getId()) || !t.isExcluded());
 		}
@@ -169,69 +191,75 @@ final class TradeEdits
 			return null;
 		}
 
-		/** Says on a history row whether its trades can be taken back. */
-		HistoryEntry.HistoryEntryBuilder mark(HistoryEntry.HistoryEntryBuilder row, TransactionRecord x)
+		/**
+		 * Says on a history row whether its trades can be taken back.
+		 *
+		 * @param parts the transactions it stands for, if any
+		 * @param ids its trades
+		 */
+		void mark(HistoryEntry.HistoryEntryBuilder row, List<TransactionRecord> parts, Set<String> ids)
 		{
-			if (x.getMethod() == Method.LEGACY)
+			if (!parts.isEmpty() && parts.get(0).getMethod() == Method.LEGACY)
 			{
-				return row.locked(LOCKED);
+				row.locked(LOCKED);
+				return;
 			}
-			mark(row, tradesOf(x));
-			return recipeOf(x) != null ? row.editable(true).locked(null) : row;
-		}
-
-		/** The same for the row of a lot that is held. */
-		HistoryEntry.HistoryEntryBuilder mark(HistoryEntry.HistoryEntryBuilder row, String lotRef)
-		{
-			return mark(row, Refs.isFill(lotRef) ? Collections.singleton(Refs.id(lotRef)) : Collections.<String>emptySet());
-		}
-
-		private HistoryEntry.HistoryEntryBuilder mark(HistoryEntry.HistoryEntryBuilder row, Set<String> ids)
-		{
-			return row.editable(ids.stream().anyMatch(this::editable))
-				.locked(!ids.isEmpty() && kept.containsAll(ids) ? LOCKED : null);
+			boolean recipe = parts.stream().anyMatch(x -> account.equals(x.getAccount()) && recipeOf(x) != null);
+			row.editable(recipe || ids.stream().anyMatch(this::editable))
+				.locked(!recipe && !ids.isEmpty() && kept.containsAll(ids) ? LOCKED : null);
 		}
 
 		/** The trades no transaction stands for: sales (of units) without a known buy, and those the user deleted. */
-		List<HistoryEntry> rows(String accountName)
+		List<ItemPages.Row> rows()
 		{
-			List<HistoryEntry> out = new ArrayList<>();
+			List<ItemPages.Row> out = new ArrayList<>();
 			for (TradeRecord t : trades.values())
 			{
 				long open = t.getFilledQty() - matched.getOrDefault(t.getId(), 0L);
 				if (t.getFilledQty() > 0 && deleted(t))
 				{
-					out.add(row(DELETED, HistoryKind.DELETED, t, t.getFilledQty(), "counts nowhere", accountName).sideText("deleted").build());
+					out.add(ItemPages.tradeRow(DELETED, HistoryKind.DELETED, account, t, t.getFilledQty()));
 				}
 				else if (!t.isBuy() && open > 0 && counts(t) && (frozenBefore == null || t.getUpdatedAt() >= frozenBefore))
 				{
-					out.add(row(NO_BUY, HistoryKind.MISSING_BUY, t, open, "not counted in profit", accountName).editable(editable(t.getId()))
-						.build());
+					out.add(ItemPages.tradeRow(NO_BUY, HistoryKind.MISSING_BUY, account, t, open));
 				}
 			}
 			return out;
 		}
 
-		private HistoryEntry.HistoryEntryBuilder row(String key, HistoryKind kind, TradeRecord t, long qty, String says, String accountName)
-		{
-			return HistoryEntry.builder().key(key + account + ":" + t.getId()).kind(kind).atMs(t.getUpdatedAt())
-				.qtyText(UiFormat.qty(qty) + (t.isBuy() ? " bought" : " sold"))
-				.detail(UiFormat.price(t.getSpent() / t.getFilledQty()) + " ea" + UiFormat.DOT + says).accountName(accountName);
-		}
-
-		private long profit()
+		/** What it made so far, or null when that is only part of the story: some of it went into something else. */
+		private Long profit(int itemId)
 		{
 			long out = 0;
 			for (TransactionRecord x : transactions)
 			{
-				out += account.equals(x.getAccount()) && x.getProfit() != null ? x.getProfit() : 0;
+				if (account.equals(x.getAccount()) && x.getProfit() != null)
+				{
+					if (x.getTree() != null && x.getTree().getItemId() != itemId)
+					{
+						return null;
+					}
+					out += x.getProfit();
+				}
 			}
 			return out;
+		}
+
+		List<TransactionRecord> transactions()
+		{
+			return transactions;
+		}
+
+		/** The units of a sale nothing is counted for. */
+		List<Leg> open(String tradeId)
+		{
+			return editable(tradeId) ? SaleEdits.open(tradeId, facts, transactions) : Collections.<Leg>emptyList();
 		}
 	}
 
 	/** The trades a transaction is made of, what was sold first. */
-	private static Set<String> tradesOf(TransactionRecord x)
+	static Set<String> tradesOf(TransactionRecord x)
 	{
 		Set<String> out = new LinkedHashSet<>();
 		x.getOutputs().forEach(l -> addTrade(out, l.getRef()));
@@ -253,7 +281,7 @@ final class TradeEdits
 		return new Item(account, h);
 	}
 
-	private Item read(String account, int itemId)
+	Item read(String account, int itemId)
 	{
 		return new Item(account, runtimes.get().engine().itemHistory(account, itemId).join());
 	}
@@ -270,18 +298,23 @@ final class TradeEdits
 			{
 				trades.add(historyKey.substring(NO_BUY.length() + account.length() + 1));
 			}
+			else if (historyKey.startsWith(ItemPages.OFFER + account + ":"))
+			{
+				trades.add(historyKey.substring(ItemPages.OFFER.length() + account.length() + 1));
+			}
 			else if (historyKey.startsWith(account + ":h:"))
 			{
 				addTrade(trades, historyKey.substring(account.length() + 3, historyKey.lastIndexOf(':')));
 			}
-			for (TransactionRecord x : item.transactions)
+			Set<String> recipes = new HashSet<>();
+			for (TransactionRecord x : ItemPages.sale(item.transactions, account, historyKey, zone.get()))
 			{
-				if (!x.getId().equals(historyKey) || x.getMethod() == Method.LEGACY)
+				if (x.getMethod() == Method.LEGACY)
 				{
 					continue;
 				}
-				DecisionRecord recipe = account.equals(x.getAccount()) ? item.recipeOf(x) : null;
-				if (recipe != null)
+				DecisionRecord recipe = item.recipeOf(x);
+				if (recipe != null && recipes.add(recipe.getId()))
 				{
 					out.add(new TradeChoice(account + ":" + RECIPE + recipe.getId(), "Not a recipe",
 						"What was sold and what was used stand on their own again", "Take apart"));
@@ -293,7 +326,7 @@ final class TradeEdits
 				if (item.editable(id))
 				{
 					TradeRecord t = item.trades.get(id);
-					out.add(new TradeChoice(account + ":" + TRADE + id, (t.isBuy() ? "Bought " : "Sold ") + UiFormat.qty(t.getFilledQty()) + " @ "
+					out.add(new TradeChoice(account + ":" + TRADE + id, (t.isBuy() ? "Bought " : "Sold ") + UiFormat.qty(t.getFilledQty()) + " at "
 						+ UiFormat.price(t.getSpent() / t.getFilledQty()), UiFormat.day(Instant.ofEpochMilli(t.getUpdatedAt()).atZone(zone.get())
 						.toLocalDate()), "Delete"));
 				}
@@ -372,8 +405,8 @@ final class TradeEdits
 		}
 		List<ChangePreview.Line> lines = new ArrayList<>();
 		// taking a recipe apart changes the profit of the items it used too: only the difference is right for all of them
-		long profit = item.profit();
-		lines.add(d.getOp() == DecisionOp.RECIPE
+		Long profit = item.profit(itemId);
+		lines.add(d.getOp() == DecisionOp.RECIPE || profit == null
 			? new ChangePreview.Line("Profit", null, UiFormat.signedGp(p.getProfitDelta()), Long.signum(p.getProfitDelta()))
 			: new ChangePreview.Line("Profit, all time", UiFormat.gp(profit), UiFormat.gp(profit + p.getProfitDelta()),
 				Long.signum(p.getProfitDelta())));
@@ -409,20 +442,30 @@ final class TradeEdits
 
 	private ActionResult apply(String account, int itemId, DecisionRecord d, String message)
 	{
+		return applyAll(account, Collections.singletonList(d), message, itemId);
+	}
+
+	/** Applies choices together, all or none, with one undo for them all. */
+	ActionResult applyAll(String account, List<DecisionRecord> ds, String message, int... items)
+	{
 		try
 		{
 			LedgerEngine engine = runtimes.get().engine();
-			long delta = engine.apply(account, d, itemId).join().getProfitDelta();
-			DecisionRecord undo = d.isActive() ? reverted(d) : d.toBuilder().revertedAt(null).modifiedAt(now()).build();
+			long delta = engine.applyAll(account, ds, items).join().getProfitDelta();
 			return ActionResult.done(message + (delta == 0 ? "" : UiFormat.DOT + UiFormat.signedGp(delta)), () ->
 			{
 				try
 				{
-					engine.apply(account, undo.toBuilder().modifiedAt(now()).build(), itemId).join();
+					List<DecisionRecord> undo = new ArrayList<>();
+					for (DecisionRecord d : ds)
+					{
+						undo.add(0, d.isActive() ? reverted(d) : d.toBuilder().revertedAt(null).modifiedAt(now()).build());
+					}
+					engine.applyAll(account, undo, items).join();
 				}
 				catch (RuntimeException e)
 				{
-					log.warn("undo of {} failed", d.getId(), e);
+					log.warn("undo failed", e);
 				}
 			});
 		}

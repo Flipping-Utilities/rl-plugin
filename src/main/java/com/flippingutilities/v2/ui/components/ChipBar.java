@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import javax.accessibility.AccessibleContext;
 import javax.swing.JComponent;
 import javax.swing.SwingUtilities;
 
@@ -240,6 +241,29 @@ public class ChipBar<T> extends JComponent
 			x += w + GAP;
 		}
 		return r;
+	}
+
+	@Override
+	public AccessibleContext getAccessibleContext()
+	{
+		// a bare JComponent has no accessible context of its own
+		if (accessibleContext == null)
+		{
+			accessibleContext = new AccessibleJComponent()
+			{
+				@Override
+				public String getAccessibleName()
+				{
+					StringBuilder sb = new StringBuilder();
+					for (int i = 0; i < labels.size(); i++)
+					{
+						sb.append(i == 0 ? "" : ", ").append(labels.get(i)).append(values.get(i).equals(selected) ? " (chosen)" : "");
+					}
+					return sb.toString();
+				}
+			};
+		}
+		return accessibleContext;
 	}
 
 	@Override

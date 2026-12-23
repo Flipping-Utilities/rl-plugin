@@ -85,7 +85,7 @@ public final class UnresolvedRenders
 				ItemPageSnapshot s = (ItemPageSnapshot) r;
 				List<HistoryEntry> rows = new ArrayList<>();
 				boolean done = false;
-				for (HistoryEntry e : s.getHistory())
+				for (HistoryEntry e : s.entries())
 				{
 					if (!done && e.getKind() == HistoryKind.MISSING_BUY)
 					{
@@ -106,7 +106,10 @@ public final class UnresolvedRenders
 				Map<HistoryKind, Integer> counts = new java.util.EnumMap<>(HistoryKind.class);
 				counts.putAll(s.getKindCounts());
 				counts.merge(HistoryKind.MISSING_BUY, done ? 0 : 1, Integer::sum);
-				return s.toBuilder().history(rows).kindCounts(counts).historyTotal(Math.max(s.getHistoryTotal(), rows.size())).build();
+				java.time.LocalDate day = java.time.Instant.ofEpochMilli(saleAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+				return s.toBuilder().groups(java.util.Collections.singletonList(com.flippingutilities.v2.ui.model.HistoryGroup.builder().key("D:" + day)
+					.span(com.flippingutilities.v2.ui.model.HistoryGroup.Span.WEEK).from(day).to(day).count(rows.size()).notCounted(1).open(true)
+					.entries(rows).build())).kindCounts(counts).lastTradedAt(saleAt).build();
 			}
 			return r;
 		});

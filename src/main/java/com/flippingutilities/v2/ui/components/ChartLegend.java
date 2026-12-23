@@ -21,12 +21,16 @@ public class ChartLegend extends JComponent
 {
 	public enum Mark
 	{
-		LINE, DASH, DOT,
+		LINE, DASH,
 		/** The dashed buy price line (long dashes; {@link #DASH} is the dotted break-even). */
 		DASHED_LINE,
 		/** Your buys / sells: the chart's neutral triangles (the shape is the side). */
 		TRI_UP, TRI_DOWN
 	}
+
+	/** A mark with its gap, and the gap after a label. */
+	private static final int MARK = 14;
+	private static final int GAP = 9;
 
 	private static final class Entry
 	{
@@ -43,16 +47,18 @@ public class ChartLegend extends JComponent
 	}
 
 	private final List<List<Entry>> rows = new ArrayList<>();
+	private String right = "";
 
 	public ChartLegend()
 	{
 		setFont(Theme.small());
 	}
 
-	/** Replaces the legend: {@code rows} of entries added with {@link #row()} / {@link #add}. */
+	/** Replaces the legend: entries added with {@link #row()} / {@link #add}. */
 	public ChartLegend clear()
 	{
 		rows.clear();
+		right = "";
 		return this;
 	}
 
@@ -69,6 +75,13 @@ public class ChartLegend extends JComponent
 			row();
 		}
 		rows.get(rows.size() - 1).add(new Entry(mark, color, label));
+		return this;
+	}
+
+	/** Where the prices are from: at the end of the last row, or under it when that is full. */
+	public ChartLegend right(String text)
+	{
+		right = text;
 		return this;
 	}
 
@@ -90,7 +103,7 @@ public class ChartLegend extends JComponent
 				sb.append(sb.length() == 0 ? "" : " | ").append(e.label);
 			}
 		}
-		return sb.toString();
+		return sb.append(" | ").append(right).toString();
 	}
 
 	private int lineHeight()
@@ -99,10 +112,27 @@ public class ChartLegend extends JComponent
 		return fm.getAscent() + fm.getDescent() + 1;
 	}
 
+	private int width(FontMetrics fm, List<Entry> row)
+	{
+		int w = 1;
+		for (Entry e : row)
+		{
+			w += MARK + fm.stringWidth(e.label) + GAP;
+		}
+		return w;
+	}
+
+	/** Two rows of marks and a row for the source at most: the height never depends on the width, so nothing moves. */
+	private boolean ownRow(FontMetrics fm, int w)
+	{
+		return !rows.isEmpty() && width(fm, rows.get(rows.size() - 1)) + fm.stringWidth(right) > w;
+	}
+
 	@Override
 	public Dimension getPreferredSize()
 	{
-		return new Dimension(0, rows.size() * lineHeight() + 2);
+		int w = getWidth() > 0 ? getWidth() : 207;
+		return new Dimension(0, (rows.size() + (ownRow(getFontMetrics(getFont()), w) ? 1 : 0)) * lineHeight() + 1);
 	}
 
 	@Override
@@ -115,59 +145,51 @@ public class ChartLegend extends JComponent
 			FontMetrics fm = g.getFontMetrics(getFont());
 			int lh = lineHeight();
 			int y = 1;
-			// a fixed two-column grid: every entry starts at a column edge, so nothing wraps unevenly or touches the
-			// right edge at 225 px
-			int col = Math.max(1, (getWidth() - 2) / 2);
 			for (List<Entry> r : rows)
 			{
 				int x = 1;
-				int index = 0;
 				for (Entry e : r)
 				{
-					x = 1 + (index++ % 2) * col;
-					int mid = y + lh / 2;
-					g.setColor(e.color);
-					switch (e.mark)
-					{
-						case LINE:
-							g.setStroke(new BasicStroke(2));
-							g.drawLine(x, mid, x + 10, mid);
-							break;
-						case DASHED_LINE:
-							g.setStroke(new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10,
-								com.flippingutilities.ui.itemview.ItemChartComponent.BUY_LINE_DASH, 0));
-							g.drawLine(x, mid, x + 10, mid);
-							break;
-						case DASH:
-							g.setStroke(new BasicStroke(1.3f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10, new float[]{2, 3}, 0));
-							g.drawLine(x, mid, x + 10, mid);
-							break;
-						case TRI_UP:
-						case TRI_DOWN:
-						{
-							java.awt.Polygon tri = com.flippingutilities.ui.widgets.TimeSeriesChart.fillTriangle(x + 5, mid, e.mark == Mark.TRI_UP);
-							g.fillPolygon(tri);
-							g.setColor(Color.BLACK);
-							g.drawPolygon(tri);
-							break;
-						}
-						default:
-							g.setColor(Color.BLACK);
-							g.fillOval(x + 1, mid - 4, 8, 8);
-							g.setColor(e.color);
-							g.fillOval(x + 2, mid - 3, 6, 6);
-					}
-					g.setStroke(new BasicStroke(1));
-					x += 14;
+					mark(g, e, x, y + lh / 2);
+					x += MARK;
 					Txt.paintSegs(g, Collections.singletonList(Seg.of(e.label, Theme.LIGHT)), getFont(), SwingConstants.LEFT, x, y, fm.stringWidth(e.label) + 2, lh);
-					x += fm.stringWidth(e.label) + 10;
+					x += fm.stringWidth(e.label) + GAP;
 				}
 				y += lh;
 			}
+			int ry = ownRow(fm, getWidth()) || rows.isEmpty() ? y : y - lh;
+			Txt.paintSegs(g, Collections.singletonList(Seg.of(right, Theme.QUIET)), getFont(), SwingConstants.RIGHT, 0, ry, getWidth(), lh);
 		}
 		finally
 		{
 			g.dispose();
 		}
+	}
+
+	private static void mark(Graphics2D g, Entry e, int x, int mid)
+	{
+		g.setColor(e.color);
+		switch (e.mark)
+		{
+			case LINE:
+				g.setStroke(new BasicStroke(2));
+				g.drawLine(x, mid, x + 10, mid);
+				break;
+			case DASHED_LINE:
+				g.setStroke(new BasicStroke(2, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10,
+					com.flippingutilities.ui.itemview.ItemChartComponent.BUY_LINE_DASH, 0));
+				g.drawLine(x, mid, x + 10, mid);
+				break;
+			case DASH:
+				g.setStroke(new BasicStroke(1.3f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10, new float[]{2, 3}, 0));
+				g.drawLine(x, mid, x + 10, mid);
+				break;
+			default:
+				java.awt.Polygon tri = com.flippingutilities.ui.widgets.TimeSeriesChart.fillTriangle(x + 5, mid, e.mark == Mark.TRI_UP);
+				g.fillPolygon(tri);
+				g.setColor(Color.BLACK);
+				g.drawPolygon(tri);
+		}
+		g.setStroke(new BasicStroke(1));
 	}
 }

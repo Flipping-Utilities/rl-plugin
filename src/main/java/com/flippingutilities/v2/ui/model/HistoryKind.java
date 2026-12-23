@@ -18,7 +18,14 @@ public enum HistoryKind
 	GONE("gone", "Marked as gone"),
 	ALCH("alch", "Alchs"),
 	/** A trade the user deleted: listed, counted nowhere, and it can be brought back. */
-	DELETED("deleted", "Deleted trades");
+	DELETED("deleted", "Deleted trades"),
+	TRADED("traded", "Player trades"),
+	MOVED("moved", "Moved to another account"),
+	/** Sold without ever being bought: gathered, looted or made. */
+	MADE("made", "Made or found"),
+	/** A GE offer as it was, in the list of offers. */
+	BOUGHT("bought", "Bought"),
+	SOLD("sold", "Sold");
 
 	public final String tag;
 	public final String plural;

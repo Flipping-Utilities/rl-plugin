@@ -156,6 +156,11 @@ public class ProfitFiguresTest extends MultiClientFixture
 		assertEquals("the rows add up", p.getProfit(), rows(p).mapToLong(ProfitRow::getProfit).sum());
 		assertEquals("their flips too", p.getFlips(), rows(p).mapToInt(ProfitRow::getFlips).sum());
 		assertEquals("their tax too", p.getTax(), rows(p).mapToLong(ProfitRow::getTax).sum());
+		for (int item : rows(p).mapToInt(ProfitRow::getItemId).distinct().toArray())
+		{
+			assertEquals("the page of item " + item + " says the same", rows(p).filter(r -> r.getItemId() == item).mapToLong(ProfitRow::getProfit).sum(),
+				(long) s.item(scope, item, ItemQuery.all(period), now.get()).getMade());
+		}
 		return p;
 	}
 
@@ -246,7 +251,7 @@ public class ProfitFiguresTest extends MultiClientFixture
 	{
 		begin();
 		ProfitSnapshot before = of(MAIN, Period.TODAY);
-		String row = s.item(MAIN, BOW, new ItemQuery(Period.ALL, null, 1), now.get()).getHistory().stream()
+		String row = s.item(MAIN, BOW, ItemQuery.all(Period.ALL), now.get()).entries().stream()
 			.filter(e -> e.getKind() == HistoryKind.FLIP).findFirst().get().getKey();
 		String sale = s.tradesOf(MAIN, BOW, row).stream().filter(x -> x.getText().startsWith("Sold")).findFirst().get().getKey();
 		ActionResult r = s.takeBack(BOW, sale);

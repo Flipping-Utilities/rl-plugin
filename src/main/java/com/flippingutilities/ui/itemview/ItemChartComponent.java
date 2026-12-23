@@ -133,14 +133,14 @@ public final class ItemChartComponent extends JComponent {
     }
 
     /**
-     * A dashed "break-even" reference line (null or 0 = none). Applies to the current data right away.
+     * A dashed line at your break-even price (null or 0 = none), named by the legend. Applies to the current data right away.
      */
     public void setBreakEven(Long price) {
         long p = price == null ? 0 : price;
         if (p != breakEven) {
             breakEven = p;
             chart.setReferenceLines(p <= 0 ? java.util.Collections.emptyList()
-                : java.util.Collections.singletonList(new TimeSeriesChart.ReferenceLine(p, "break-even", BREAK_EVEN)));
+                : java.util.Collections.singletonList(new TimeSeriesChart.ReferenceLine(p, "", BREAK_EVEN)));
             repaint();
         }
     }
@@ -187,7 +187,7 @@ public final class ItemChartComponent extends JComponent {
     /** Time, buy, sell and volume of the hovered point, on the side away from the cursor. */
     private void paintTooltip(Graphics2D g, TimeseriesPoint p) {
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern(
-            timestep == Timestep.FIVE_MINUTES ? "HH:mm" : "MMM d HH:mm").withZone(ZoneId.systemDefault());
+            timestep == Timestep.FIVE_MINUTES ? "HH:mm" : "d MMM HH:mm", java.util.Locale.ENGLISH).withZone(ZoneId.systemDefault());
         long buyVol = p.getHighPriceVolume() == null ? 0 : p.getHighPriceVolume();
         long sellVol = p.getLowPriceVolume() == null ? 0 : p.getLowPriceVolume();
         // Same words as the Market grid: the high price is what you sell at, the low one what you buy at.

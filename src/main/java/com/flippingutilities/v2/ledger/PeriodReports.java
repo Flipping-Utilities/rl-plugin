@@ -178,8 +178,8 @@ final class PeriodReports
 		private final Map<Pool, long[]> byPool = new EnumMap<>(Pool.class);
 		private final Map<String, long[]> byAccount = new TreeMap<>();
 		private final Map<Integer, Map<TxKind, long[]>> kindsByItem = new HashMap<>();
-		private final Map<Integer, Set<String>> accountsByItem = new HashMap<>();
-		private final Map<Integer, Long> lastByItem = new HashMap<>();
+		private final Map<Integer, Set<String>> accountsByItem = new TreeMap<>();
+		private final Map<Integer, Long> lastByItem = new TreeMap<>();
 		private final long[] investments = new long[WIDTH];
 		private int firstMonth = Integer.MAX_VALUE;
 		/** Sales with a part counted already. */

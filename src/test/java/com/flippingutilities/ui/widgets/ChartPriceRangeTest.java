@@ -37,6 +37,18 @@ public class ChartPriceRangeTest {
         assertEquals(10_000_000 - adjusted.min, adjusted.max - 10_000_000);
     }
 
+    /** "1.8M" at both 1.75M and 1.80M, or 1.46B called "1.5B", put a price at the wrong height. */
+    @Test
+    public void axisLabelsHaveTheDecimalsOfTheirSteps() {
+        assertEquals("1.75M", TimeSeriesChart.axisLabel(1_750_000, 50_000));
+        assertEquals("1.80M", TimeSeriesChart.axisLabel(1_800_000, 50_000));
+        assertEquals("1.46B", TimeSeriesChart.axisLabel(1_460_000_000, 20_000_000));
+        assertEquals("15.0M", TimeSeriesChart.axisLabel(15_000_000, 500_000));
+        assertEquals("620K", TimeSeriesChart.axisLabel(620_000, 20_000));
+        assertEquals("112", TimeSeriesChart.axisLabel(112, 2));
+        assertEquals("9,500", TimeSeriesChart.axisLabel(9_500, 100));
+    }
+
     @Test
     public void tinyPricesNeverGoBelowZero() {
         PriceRange adjusted = chart.adjustPriceRange(new PriceRange(1, 3));

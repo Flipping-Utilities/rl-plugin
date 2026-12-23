@@ -18,6 +18,7 @@ import com.flippingutilities.v2.ui.model.RuleSummary;
 import com.flippingutilities.v2.ui.model.SearchHit;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.SwapPreview;
+import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.UnresolvedDetail;
 import com.flippingutilities.v2.ui.model.UnresolvedSnapshot;
 import com.flippingutilities.v2.ui.model.UnresolvedSource;
@@ -29,7 +30,7 @@ import java.util.function.Supplier;
  * Implementations of the sidebar interfaces that forward every call to whatever {@code current} returns at that
  * moment. The sidebar's sources are built once, while what backs them (2.0's runtime and its Unresolved service)
  * starts and stops with the history folder. Written out by hand (no reflection proxies: Plugin
- * Hub review, review M30); a method added to one of these interfaces fails to compile here until it is forwarded.
+ * Hub review, review M30); DelegatesTest checks that each method is forwarded, those with a default too.
  */
 final class Delegates
 {
@@ -187,9 +188,63 @@ final class Delegates
 			}
 
 			@Override
-			public ActionResult applySwap(AccountScope scope, int itemId, String historyKey, int laterBuyIndex)
+			public ActionResult applySwap(AccountScope scope, int itemId, String historyKey)
 			{
-				return current.get().applySwap(scope, itemId, historyKey, laterBuyIndex);
+				return current.get().applySwap(scope, itemId, historyKey);
+			}
+
+			@Override
+			public String searchCode(AccountScope scope, int itemId)
+			{
+				return current.get().searchCode(scope, itemId);
+			}
+
+			@Override
+			public ActionResult setSearchCode(AccountScope scope, int itemId, String itemName, String code)
+			{
+				return current.get().setSearchCode(scope, itemId, itemName, code);
+			}
+
+			@Override
+			public List<TradeChoice> tradesOf(AccountScope scope, int itemId, String historyKey)
+			{
+				return current.get().tradesOf(scope, itemId, historyKey);
+			}
+
+			@Override
+			public ChangePreview previewTakeBack(int itemId, String choiceKey)
+			{
+				return current.get().previewTakeBack(itemId, choiceKey);
+			}
+
+			@Override
+			public ActionResult takeBack(int itemId, String choiceKey)
+			{
+				return current.get().takeBack(itemId, choiceKey);
+			}
+
+			@Override
+			public ActionResult bringBack(int itemId, String historyKey)
+			{
+				return current.get().bringBack(itemId, historyKey);
+			}
+
+			@Override
+			public List<TradeChoice> recipesOf(AccountScope scope, int itemId, String historyKey)
+			{
+				return current.get().recipesOf(scope, itemId, historyKey);
+			}
+
+			@Override
+			public ChangePreview previewMakeFrom(int itemId, String choiceKey)
+			{
+				return current.get().previewMakeFrom(itemId, choiceKey);
+			}
+
+			@Override
+			public ActionResult makeFrom(int itemId, String choiceKey)
+			{
+				return current.get().makeFrom(itemId, choiceKey);
 			}
 
 			@Override

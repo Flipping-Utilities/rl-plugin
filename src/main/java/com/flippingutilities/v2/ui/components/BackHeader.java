@@ -20,19 +20,8 @@ public class BackHeader extends JPanel
 		super(new BorderLayout(4, 0));
 		setOpaque(false);
 		setBorder(new EmptyBorder(2, 0, 2, 0));
-		JLabel back = new JLabel(Glyph.BACK.icon(14, Theme.LIGHT));
-		back.setPreferredSize(new Dimension(18, 22));
-		back.setToolTipText("Back");
-		back.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		MouseAdapter goBack = new MouseAdapter()
-		{
-			@Override
-			public void mouseReleased(MouseEvent e)
-			{
-				onBack.run();
-			}
-		};
-		back.addMouseListener(goBack);
+		IconButton back = new IconButton(20, 22, 14).set(Glyph.BACK, Theme.LIGHT, "Back");
+		back.onPress(onBack);
 		title.text(text);
 		add(back, BorderLayout.WEST);
 		add(title, BorderLayout.CENTER);

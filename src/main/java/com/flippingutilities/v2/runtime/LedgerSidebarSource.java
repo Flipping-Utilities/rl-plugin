@@ -10,6 +10,7 @@ import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
 import com.flippingutilities.v2.live.SlotView;
+import com.flippingutilities.v2.recipes.CatalogRecipe;
 import com.flippingutilities.v2.ui.model.LiveSource;
 import com.flippingutilities.v2.ui.model.SessionStrip;
 import com.flippingutilities.v2.ui.model.SlotRow;
@@ -112,6 +113,12 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			return 0;
 		}
 
+		/** The recipes that make an item, the user's own first. */
+		default List<CatalogRecipe> recipesFor(int itemId)
+		{
+			return Collections.emptyList();
+		}
+
 		/** The items starred on these accounts. */
 		default Set<Integer> starred(Set<String> accounts)
 		{
@@ -179,6 +186,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		this.directory = directory;
 		this.edits = new TradeEdits(runtimes, host::zone);
 		this.names = names;
+		this.sales = new SaleEdits(runtimes, host::zone, edits, this::name, host::recipesFor);
+		this.pages = new ItemPages(runtimes, host::zone, edits, this::name, id -> !host.recipesFor(id).isEmpty());
 	}
 
 	/** No live data (tests, 2.0 without the live loop). */
@@ -539,7 +548,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return v == null ? null : LiveTax.profitIfSold(itemId, v.getPrice(), qty, 0, nowMs);
 	}
 
-	private static MoveTarget typeOf(Pool pool)
+	static MoveTarget typeOf(Pool pool)
 	{
 		if (pool == Pool.MERCH)
 		{
@@ -620,155 +629,63 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	@Override
 	public ItemPageSnapshot item(AccountScope scope, int itemId, ItemQuery query, long nowMs)
 	{
+		ItemPageSnapshot.ItemPageSnapshotBuilder out = ItemPageSnapshot.builder().itemId(itemId).itemName(name(itemId)).period(query.getPeriod())
+			.starred(starred(scope, itemId));
+		LiveSnapshot live = this.live.current();
+		LimitInfo limit = live == null ? null : live.limit(itemId);
+		out.limit(limitSize(limit, itemId));
+		if (live != null && live.getAccountId() != null && scope.covers(live.getAccountId()))
+		{
+			// what is used is the playing account's, whoever else is shown
+			out.limitUsed(limitUsed(limit, nowMs)).limitResetAt(limit == null ? null : limit.getResetAt())
+				.limitPlayer(scope.isAll() ? accountNames().get(live.getAccountId()) : null);
+		}
 		if (!onLedger(scope))
 		{
-			return ItemPageSnapshot.builder().itemId(itemId).itemName(name(itemId)).build();
+			return out.build();
 		}
-		LedgerEngine engine = runtime().engine();
-		Period period = query.getPeriod();
-		Map<String, String> accountNames = accountNames();
-		List<HistoryEntry> all = new ArrayList<>();
-		List<ItemPageSnapshot.ChartFill> fills = new ArrayList<>();
-		long periodProfit = 0;
+		Map<String, String> names = accountNames();
+		Map<String, String> shown = new LinkedHashMap<>();
+		Map<String, Long> hidden = new HashMap<>();
+		for (String a : accounts(scope))
+		{
+			shown.put(a, names.get(a));
+			Long before = host.hiddenBefore(a);
+			if (before != null)
+			{
+				hidden.put(a, before);
+			}
+		}
+		// each account hides its own; the page begins where the first of them does
+		Long first = hidden.size() < shown.size() || hidden.isEmpty() ? null : Collections.min(hidden.values());
+		pages.fill(out, shown, itemId, hidden, query, query.getPeriod().resolve(nowMs, host.zone(), sessionStartMs(scope), first), nowMs);
 		LedgerSnapshot snap = runtime().snapshot();
 		long held = 0;
 		long cost = 0;
+		boolean known = true;
 		Map<MoveTarget, Long> byType = new EnumMap<>(MoveTarget.class);
-		for (String a : accounts(scope))
+		for (String a : shown.keySet())
 		{
-			Long hidden = host.hiddenBefore(a);
-			Period.Range range = period.resolve(nowMs, host.zone(), sessionStartMs(scope), hidden);
-			LedgerEngine.ItemHistory h = join(engine.itemHistory(a, itemId));
-			TradeEdits.Item edit = edits.item(a, h);
-			for (TransactionRecord x : h.getTransactions())
-			{
-				if (!a.equals(x.getAccount()) || (hidden != null && x.getClosedAt() < hidden))
-				{
-					continue;
-				}
-				if (range.contains(x.getClosedAt()) && x.getProfit() != null)
-				{
-					periodProfit += x.getProfit();
-				}
-				all.add(edit.mark(entry(x, accountNames.get(a)), x).build());
-			}
-			for (com.flippingutilities.v2.ledger.StoredRecord s : h.getFacts())
-			{
-				if (s.getRecord() instanceof FillRecord)
-				{
-					FillRecord f = (FillRecord) s.getRecord();
-					if (f.getItemId() == itemId && f.getQty() > 0)
-					{
-						fills.add(new ItemPageSnapshot.ChartFill(f.getAtMax(), f.getSpent() / f.getQty(), f.isBuy()));
-					}
-				}
-			}
 			LedgerPosition p = snap.position(a, itemId);
-			if (p != null)
+			for (Ledger.OpenUnits u : p == null ? Collections.<Ledger.OpenUnits>emptyList() : p.getOpenLots())
 			{
-				for (Ledger.OpenUnits u : p.getOpenLots())
+				MoveTarget type = typeOf(u.pool);
+				byType.merge(type, u.qty(), Long::sum);
+				if (type == MoveTarget.FLIP)
 				{
-					long c = u.value() == null ? 0 : u.value();
-					MoveTarget type = typeOf(u.pool);
-					byType.merge(type, u.qty(), Long::sum);
 					held += u.qty();
-					cost += c;
-					all.add(edit.mark(HistoryEntry.builder().key(a + ":h:" + u.ref + ":" + u.from).kind(type == MoveTarget.INVEST
-							? HistoryKind.INVEST : type == MoveTarget.KEPT ? HistoryKind.KEPT : HistoryKind.HOLDING)
-						.atMs(u.orderTime).qtyText(UiFormat.qty(u.qty()) + " bought")
-						.detail(UiFormat.price(u.qty() > 0 ? c / u.qty() : 0) + " ea" + UiFormat.DOT + "in " + type.label)
-						.sideText(UiFormat.approxDuration(nowMs - u.orderTime)).accountName(accountNames.get(a)),
-						u.ref).build());
-				}
-			}
-			for (HistoryEntry e : edit.rows(accountNames.get(a)))
-			{
-				if (hidden == null || e.getAtMs() >= hidden)
-				{
-					all.add(e);
+					cost += u.value() == null ? 0 : u.value();
+					known &= u.value() != null;
 				}
 			}
 		}
-		all.sort(Comparator.comparingLong(HistoryEntry::getAtMs).reversed());
-		Map<HistoryKind, Integer> counts = new EnumMap<>(HistoryKind.class);
-		all.forEach(e -> counts.merge(e.getKind(), 1, Integer::sum));
-		List<HistoryEntry> filtered = query.getFilter() == null ? all
-			: all.stream().filter(e -> e.getKind() == query.getFilter()).collect(Collectors.toList());
-		int pages = Math.max(1, (filtered.size() + ItemQuery.PAGE_SIZE - 1) / ItemQuery.PAGE_SIZE);
-		int page = Math.max(1, Math.min(query.getPage(), pages));
-		List<HistoryEntry> pageRows = new ArrayList<>(filtered.subList((page - 1) * ItemQuery.PAGE_SIZE,
-			Math.min(filtered.size(), page * ItemQuery.PAGE_SIZE)));
-		fills.sort(Comparator.comparingLong(ItemPageSnapshot.ChartFill::getAtMs));
-		LiveSnapshot live = this.live.current();
-		LimitInfo limit = live == null ? null : live.limit(itemId);
-		Long ifSold = null;
-		Long worth = held > 0 ? worth(live, itemId, held, nowMs) : null;
-		if (worth != null)
+		out.held(held).heldByType(byType);
+		if (held > 0 && known)
 		{
-			ifSold = worth - cost;
+			Long worth = worth(live, itemId, held, nowMs);
+			out.avgCost(cost / held).breakEven(LiveTax.breakEvenSell(itemId, cost, held, nowMs)).ifSoldNow(worth == null ? null : worth - cost);
 		}
-		return ItemPageSnapshot.builder().itemId(itemId).itemName(name(itemId))
-			.limit(limitSize(limit, itemId))
-			.limitUsed(limit != null && limit.getLimit() > 0 ? Integer.valueOf(limit.getResetAt() == null || nowMs >= limit.getResetAt() ? 0 : limit.getUsed()) : null)
-			.limitResetAt(limit == null ? null : limit.getResetAt())
-			.held(held).avgCost(held > 0 ? cost / held : null).breakEven(held > 0 ? LiveTax.breakEvenSell(itemId, cost, held, nowMs) : null)
-			.ifSoldNow(ifSold).profitPeriod(period).periodProfit(periodProfit).history(pageRows).historyTotal(filtered.size())
-			.kindCounts(counts).page(page).pages(pages).heldByType(byType).fills(fills).build();
-	}
-
-	private static HistoryEntry.HistoryEntryBuilder entry(TransactionRecord x, String accountName)
-	{
-		HistoryKind kind;
-		switch (x.getType())
-		{
-			case REVERSE:
-				kind = HistoryKind.REVERSE;
-				break;
-			case RECIPE:
-				kind = HistoryKind.RECIPE;
-				break;
-			case ALCH:
-				kind = HistoryKind.ALCH;
-				break;
-			case WRITEOFF:
-				kind = HistoryKind.GONE;
-				break;
-			default:
-				kind = HistoryKind.FLIP;
-		}
-		long qty = 0;
-		for (com.flippingutilities.v2.model.Leg l : x.getOutputs())
-		{
-			qty += l.qty();
-		}
-		if (qty == 0)
-		{
-			for (com.flippingutilities.v2.model.Leg l : x.getInputs())
-			{
-				qty += l.qty();
-			}
-		}
-		long q = Math.max(1, qty);
-		String detail;
-		if (x.getType() == TxKind.WRITEOFF)
-		{
-			detail = (x.getWriteoffMode() == WriteoffMode.LOSS ? "counted as a loss" : "closed, no profit change")
-				+ (x.getReason() != null && x.getReason().startsWith("older") ? UiFormat.DOT + "before 2.0" : "");
-		}
-		else if (x.getProceeds() != null && x.getCost() != null && qty > 0)
-		{
-			detail = UiFormat.price(x.getCost() / q) + " -> " + UiFormat.price(x.getProceeds() / q) + " ea";
-		}
-		else
-		{
-			detail = x.getMethod() == com.flippingutilities.v2.model.Method.LEGACY ? "from 1.x" : "";
-		}
-		boolean legacy = x.getMethod() == com.flippingutilities.v2.model.Method.LEGACY;
-		return HistoryEntry.builder().key(x.getId()).kind(kind).atMs(x.getClosedAt())
-			.qtyText(qty > 0 ? UiFormat.qty(qty) : "")
-			.detail(detail + (legacy && x.getType() != TxKind.WRITEOFF ? UiFormat.DOT + "from 1.x" : ""))
-			.profit(x.getProfit()).accountName(accountName)
-			.swappable(!legacy && (x.getType() == TxKind.FLIP || x.getType() == TxKind.REVERSE));
+		return out.build();
 	}
 
 	/** All-time profit per item of a set of accounts, at a ledger generation (the search runs per keystroke). */
@@ -957,6 +874,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	}
 
 	private final TradeEdits edits;
+	private final SaleEdits sales;
+	private final ItemPages pages;
 
 	@Override
 	public List<TradeChoice> tradesOf(AccountScope scope, int itemId, String historyKey)
@@ -1162,78 +1081,34 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return ActionResult.failed("Not available yet");
 	}
 
-	/** The transaction a history key names (its id), among the item's saved transactions of the account. */
-	private TransactionRecord tx(String account, int itemId, String id)
-	{
-		for (TransactionRecord x : join(runtime().engine().itemHistory(account, itemId)).getTransactions())
-		{
-			if (x.getId().equals(id))
-			{
-				return x;
-			}
-		}
-		return null;
-	}
-
 	@Override
 	public SwapPreview previewSwap(AccountScope scope, int itemId, String historyKey)
 	{
-		if (scope.isAll() || !onLedger(scope))
-		{
-			return null;
-		}
-		String account = scope.getAccountId();
-		TransactionRecord x = tx(account, itemId, historyKey);
-		if (x == null || x.getOutputs().isEmpty() || (x.getType() != TxKind.FLIP && x.getType() != TxKind.REVERSE)
-			|| x.getMethod() == com.flippingutilities.v2.model.Method.LEGACY)
-		{
-			return null;
-		}
-		boolean reverse = x.getType() == TxKind.REVERSE;
-		DecisionRecord d = swapDecision(account, x, reverse);
-		Preview p;
-		try
-		{
-			p = runtime().engine().preview(account, d, itemId).join();
-		}
-		catch (RuntimeException e)
-		{
-			return null;
-		}
-		com.flippingutilities.v2.model.Leg out = x.getOutputs().get(0);
-		long q = Math.max(1, out.qty());
-		String sale = UiFormat.qty(out.qty()) + " sold @ " + UiFormat.price(x.getProceeds() == null ? 0 : x.getProceeds() / q);
-		String buy = x.getCost() == null ? "" : UiFormat.price(x.getCost() / q);
-		List<ChangePreview.Line> lines = new ArrayList<>();
-		long profitNow = x.getProfit() == null ? 0 : x.getProfit();
-		lines.add(new ChangePreview.Line("Profit of this sale", UiFormat.gp(profitNow), UiFormat.gp(profitNow + p.getProfitDelta()),
-			Long.signum(p.getProfitDelta())));
-		return new SwapPreview(historyKey, sale, reverse, buy, Collections.emptyList(), MoveTarget.KEPT, new ChangePreview(lines));
-	}
-
-	private DecisionRecord swapDecision(String account, TransactionRecord x, boolean reverseNow)
-	{
-		com.flippingutilities.v2.model.Leg out = x.getOutputs().get(0);
-		return DecisionRecord.builder().id(UUID.randomUUID().toString()).account(account).type(DecisionType.EDIT)
-			.op(reverseNow ? DecisionOp.SWAP_REGULAR : DecisionOp.SWAP_REVERSE).ref(out.getRef()).from(out.getFrom())
-			.to(out.getTo()).madeAt(runtime().options().now()).origin(Origin.USER).build();
+		return historyKey == null || !onLedger(scope) ? null : sales.previewSwap(accounts(scope), itemId, historyKey);
 	}
 
 	@Override
-	public ActionResult applySwap(AccountScope scope, int itemId, String historyKey, int laterBuyIndex)
+	public ActionResult applySwap(AccountScope scope, int itemId, String historyKey)
 	{
-		if (scope.isAll())
-		{
-			return ActionResult.failed("Pick one account first");
-		}
-		String account = scope.getAccountId();
-		TransactionRecord x = tx(account, itemId, historyKey);
-		if (x == null || x.getOutputs().isEmpty())
-		{
-			return ActionResult.failed("That sale changed meanwhile");
-		}
-		DecisionRecord d = swapDecision(account, x, x.getType() == TxKind.REVERSE);
-		return applyAll(account + ":" + itemId, Collections.singletonList(d), "Pairing changed");
+		return sales.swap(accounts(scope), itemId, historyKey);
+	}
+
+	@Override
+	public List<TradeChoice> recipesOf(AccountScope scope, int itemId, String historyKey)
+	{
+		return historyKey == null || !onLedger(scope) ? Collections.emptyList() : sales.recipes(accounts(scope), itemId, historyKey);
+	}
+
+	@Override
+	public ChangePreview previewMakeFrom(int itemId, String choiceKey)
+	{
+		return sales.previewRecipe(itemId, choiceKey);
+	}
+
+	@Override
+	public ActionResult makeFrom(int itemId, String choiceKey)
+	{
+		return sales.makeFrom(itemId, choiceKey);
 	}
 
 	// ================================================================== MigrationSource
