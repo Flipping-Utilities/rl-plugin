@@ -12,7 +12,7 @@ flip-preference channel) is gone from the plugin: 2.0's hybrid cutover travels a
 | `v2.sync.SyncV2Engine` | The client loop: hello/resync, push in two phases, leases per account, pull, pull-before-match, local mode, backoff, the first sync's spread. `tick()` on the osrs.cloud thread, `requestSync()` on new work, `syncNow()` when the user asks, `logout()` at stop and sign-out. |
 | `v2.sync.SyncLedger` | **The seam**: outbox per phase, acks, unsent lines, remote apply (and what was held), writer flags, follow mode, dropping derived lines, resend all. |
 | `v2.runtime.LedgerSync` | `SyncLedger` over the running `V2Runtime`: the journal is the outbox. |
-| `controller.SyncV2Wiring` | Ticks the engine, the gate, the site JWT as token, cursor file `sync-v2.json` next to the journals, a synchronous last push at stop. Attached to the `OsrsCloudSession` as its `SyncControl` while it runs. |
+| `controller.SyncV2Wiring` | Ticks the engine, the gate, the site JWT as token, cursor file `sync-v2.json` and `sync-v2.pulled` next to the journals, a synchronous last push at stop. Attached to the `OsrsCloudSession` as its `SyncControl` while it runs. |
 | `v2.sync.HttpSyncTransport` | `/api/sync/v2` over OkHttp. Each pushed line carries its arrival time `@a` and items `@i` (unknown keys: stored and returned by the site), so another PC replays it exactly where this one did. |
 | `osrscloud.OsrsCloudSession` | The sign-in (device login, `osrscloud.special.json`, the Convex JWT: `SiteAuth`), the osrs.cloud thread, the Convex live slot push, and what the UI reads: `isLoggedIn`, `syncStatus`, `syncNow`, a status listener. |
 
@@ -48,6 +48,28 @@ lands in the site's `trades` table, which the v2 pull reads (same rev sequence, 
 facts. It has no fill: the site makes legacy fills only for accounts no 2.0 client ever leased (its site pass), so on an
 account 2.0 writes the trade adds no transaction anywhere (`MultiPcSyncTest.aTradePushedBy1xReachesA2xPcThroughTheV2Pull`,
 fake site only).
+
+## Switching PCs
+
+The GE tells a login what is in the slots, not who put it there. An order placed on another PC a minute ago would be a new one
+here until that PC's lines come, and then count twice. So:
+
+- **A logout asks for a round** right after its last fills are journaled (`V2Runtime.OtherPcs.push`), at once, not at the next 5 s
+  tick.
+- **A login asks for a pull** (`OtherPcs.pull`, `SyncV2Engine.nextPull`), and what the account's GE shows waits in
+  `accounts/.pending` until that round has everything the site has, or failed, at most 15 s (`V2Runtime.OTHER_PCS_MS`). Then it is
+  recorded in the order it was seen, with the times it was seen. All of it waits, not only orders this PC doesn't know: one it knows
+  may have gone on there (the same fill would be recorded twice) or ended there (it would be closed as "ended unseen").
+- **No wait** when there is nothing to wait for: signed out, sync off, backing off after a failure, before an install's first sync.
+- One client of a PC syncs. The others wait for its round: it sees their login within seconds, and `accounts/sync-v2.pulled` says when
+  the last round that pulled everything began (`PulledFile`).
+- Meanwhile the slots show what the GE shows (the tracker doesn't wait). Profit, limits and holdings change once, when the
+  offers are recorded.
+- A client that stops or crashes during the wait keeps the offers in `.pending`: they are recorded at its next start or by the next
+  client that plays the account.
+
+**What remains:** a PC that was offline or crashed before it pushed, and a site that takes longer than the 15 s. The lines come later;
+an order placed there that this PC recorded meanwhile then counts twice.
 
 ## Who writes an account
 

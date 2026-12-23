@@ -177,7 +177,7 @@ only grow; it ends once; a slot holds one order at a time.
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
 | An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
-| The same on another PC, whose journal lines come here only after this login's offers were recorded | not known at that login: one. What sync brings later isn't looked at again |
+| An order placed on another PC that was offline or crashed before it could push its lines | not known: two, until it is merged by hand. After any other switch of PCs a login's offers wait for the other one's lines ([sync.md](sync.md), "Switching PCs") |
 
 `SameOrderTest` has a test for each case, `FirstLookTest` checks every combination of what decides the first look at a slot after a
 login, and of an import from 1.x (what the tracker knew, what the journal says happened since and what it doesn't, what the slot
@@ -185,7 +185,7 @@ shows, what follows), and `RandomPlayTest` plays all of them at random against a
 
 **Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
 (`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`), also while sync recalculates
-the account. The start of an order is saved in `session.json` at once: until its first fill nothing else has it. Before a 1.x
+the account, or fetches what another PC did ([sync.md](sync.md), "Switching PCs"). The start of an order is saved in `session.json` at once: until its first fill nothing else has it. Before a 1.x
 save is imported, fills a crashed player left in `slots.json` are journaled.
 
 ### Inside AccountStore

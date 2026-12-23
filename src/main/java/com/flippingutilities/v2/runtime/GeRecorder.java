@@ -621,12 +621,21 @@ public final class GeRecorder
 		}
 	}
 
-	/** The runtime changed: an account upgraded at this login may have its v1 session now. Any thread. */
+	/**
+	 * The runtime changed: an account upgraded at this login may have its v1 session now, and offers that waited their trade
+	 * ids. Any thread.
+	 */
 	public void runtimeChanged()
 	{
 		if (needSeed)
 		{
 			game.later(this::askSeed);
+		}
+		V2Runtime r = records.runtime();
+		String of = account;
+		if (r != null && of != null)
+		{
+			r.takeRenamed(of).forEach((id, as) -> game.later(() -> renamed(of, id, as)));
 		}
 	}
 

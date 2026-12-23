@@ -8,10 +8,13 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import lombok.extern.slf4j.Slf4j;
@@ -91,6 +94,15 @@ public class SyncV2Engine
 	private final AtomicBoolean requested = new AtomicBoolean();
 	private int failures;
 	private long backoffUntil;
+	/** Who waits for a pull that starts after they asked ({@link #nextPull}). */
+	private final Queue<CompletableFuture<Void>> pullWaiters = new ConcurrentLinkedQueue<>();
+	/** Of those, the ones this tick's round answers. */
+	private final List<CompletableFuture<Void>> answered = new ArrayList<>();
+	private long pulledAllAt;
+	/** The last round stopped before the site's latest rev ({@link #MAX_PAGES_PER_TICK}). */
+	private boolean morePages;
+	/** No round runs before this (backoff, the first sync's spread), as of the last tick. */
+	private volatile long noRoundBefore;
 	/** Offline this long: local mode. The site's lease TTL once a hello said. */
 	private volatile long localAfterMs = LOCAL_AFTER_MS;
 	/** Every account written here without leases (sync off, or offline for long). */
@@ -162,6 +174,36 @@ public class SyncV2Engine
 	public void requestSync()
 	{
 		requested.set(true);
+	}
+
+	/**
+	 * Asks for a round at the next tick. Completes when that one has pulled everything the site has, or ended without (a
+	 * failure isn't worth waiting for: the next try is seconds or minutes away). Null when no round will run now: sync is
+	 * off, another client syncs, the site can't be reached or isn't asked yet. Takes no lock and never waits.
+	 */
+	public CompletableFuture<Void> nextPull()
+	{
+		if (!host.enabled() || host.standby() || clock.getAsLong() < noRoundBefore)
+		{
+			return null;
+		}
+		CompletableFuture<Void> f = new CompletableFuture<>();
+		pullWaiters.add(f);
+		requested.set(true);
+		return f;
+	}
+
+	/** When the last round that pulled everything began, 0 if none did in this session. */
+	public synchronized long pulledAllAt()
+	{
+		return pulledAllAt;
+	}
+
+	/** The round is over for those who wait for its pull. */
+	private void answerPullWaiters()
+	{
+		answered.forEach(f -> f.complete(null));
+		answered.clear();
 	}
 
 	/**
@@ -246,6 +288,27 @@ public class SyncV2Engine
 
 	/** Runs one sync round if one is due. Returns the latest status. */
 	public synchronized SyncV2Status tick()
+	{
+		for (CompletableFuture<Void> f = pullWaiters.poll(); f != null; f = pullWaiters.poll())
+		{
+			answered.add(f);
+		}
+		try
+		{
+			morePages = false;
+			return tickNow();
+		}
+		finally
+		{
+			noRoundBefore = Math.max(backoffUntil, skipSpread ? 0 : firstSyncAt);
+			if (!morePages)
+			{
+				answerPullWaiters(); // else the next tick goes on pulling
+			}
+		}
+	}
+
+	private SyncV2Status tickNow()
 	{
 		long now = clock.getAsLong();
 		if (lastOkAt < 0)
@@ -674,6 +737,11 @@ public class SyncV2Engine
 		boolean complete = pullAll(counts);
 		catchUpHeld(counts);
 		ledger.pullDone();
+		if (complete)
+		{
+			pulledAllAt = now;
+			answerPullWaiters();
+		}
 		if (complete && ledger.pulledAll())
 		{
 			requested.set(true); // accounts reconciled with the site's history: their lines go next
@@ -1084,6 +1152,7 @@ public class SyncV2Engine
 		}
 		// more to pull: come back right away
 		requested.set(true);
+		morePages = true;
 		return false;
 	}
 
