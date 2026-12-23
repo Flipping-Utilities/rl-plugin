@@ -259,6 +259,285 @@ public class MultiPcSyncTest
 		check("after the 1.x push");
 	}
 
+	/** A new player, or a new account: 1.x never saved a file for it. It syncs like any other, from its first offer on. */
+	@Test
+	public void anAccountThat1xNeverSaved() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		a.start();
+		b.start();
+		String x = h("1003");
+		a.login(x, "Brand New");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		settle();
+		a.flip(x, 4151, 2, 1_500_000, 1_560_000);
+		settle();
+		site.advance(LEASE_OVER_MS); // the account was unknown to the site when the lease was asked for
+		settle();
+		check("played");
+		assertTrue("A writes it", a.engine.isWriter(x));
+		State s = siteState();
+		assertEquals(Collections.singleton(x), s.accounts);
+		assertEquals("the buy and the sale", 2, s.fills.size());
+		assertEquals("one flip", 1, s.live.size());
+		assertEquals(Collections.singletonList("Brand New"), names(x));
+		assertEquals(names(x), b.names(x));
+		// it goes on after a restart, and there is one account record still
+		a.logout(x);
+		a.stop();
+		a.restart();
+		a.login(x, "Brand New");
+		a.flip(x, 561, 100, 120, 130);
+		settle();
+		check("after a restart");
+		assertEquals(4, siteState().fills.size());
+		assertEquals("sent once", 1, a.net.accountRecords.get());
+		// renamed
+		a.logout(x);
+		a.login(x, "Other Name");
+		settle();
+		stops(a, b);
+		assertEquals(Arrays.asList("Brand New", "Other Name"), names(x));
+		for (Pc p : pcs)
+		{
+			assertEquals(names(x), p.names(x));
+		}
+		assertEquals("sent once more", 2, a.net.accountRecords.get() + b.net.accountRecords.get());
+	}
+
+	/** Months of rounds, a login on both, and a restart: nothing is sent or written again. */
+	private void stops(Pc... of) throws Exception
+	{
+		int sent = Arrays.stream(of).mapToInt(p -> p.net.accountRecords.get()).sum();
+		for (int i = 0; i < 5; i++)
+		{
+			site.advance(24 * 3_600_000L);
+			for (Pc p : of)
+			{
+				p.rt.tickNow().join();
+			}
+			settle();
+		}
+		assertEquals("no account record is sent again", sent, Arrays.stream(of).mapToInt(p -> p.net.accountRecords.get()).sum());
+	}
+
+	/** The account's names on the site. */
+	private List<String> names(String account) throws Exception
+	{
+		List<String> out = new ArrayList<>();
+		for (SyncWire.Remote r : site.transport(user).pull("osrs", 0, 10_000).getRecords())
+		{
+			if (r.getRecord() instanceof AccountRecord && ((AccountRecord) r.getRecord()).getId().equals(account))
+			{
+				((AccountRecord) r.getRecord()).getNames().forEach(n -> out.add(n.getName()));
+			}
+		}
+		return out;
+	}
+
+	/** Played on two PCs before either signed in: one account, one name, every trade; also when both send their record at once. */
+	@Test
+	public void anAccountThat1xNeverSavedOnTwoPcs() throws Exception
+	{
+		for (boolean atOnce : new boolean[]{false, true})
+		{
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = h(atOnce ? "1005" : "1004");
+			for (Pc p : Arrays.asList(a, b))
+			{
+				p.signedIn = false;
+				p.start();
+				p.login(x, "Brand New");
+				awaitTrue("opened", () -> p.rt.upgraded(x));
+				p.flip(x, p == a ? 4151 : 561, 2, 1_500, 1_560);
+				p.logout(x);
+				site.advance(60_000);
+			}
+			settle();
+			assertEquals("signed out: nothing is there", Collections.emptyList(), names(x));
+			a.signedIn = true;
+			b.signedIn = true;
+			if (atOnce)
+			{
+				// B asked, and got nothing, just before A's record came
+				b.net.beforePush = a::tick;
+			}
+			b.tick();
+			settle();
+			a.login(x, "Brand New");
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("both signed in");
+			assertEquals(4, siteState().fills.size());
+			assertEquals(Collections.singletonList("Brand New"), names(x));
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(names(x), p.names(x));
+			}
+			assertTrue("at most once each", a.net.accountRecords.get() <= 1 && b.net.accountRecords.get() <= 1);
+			stops(a, b);
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user += "-2";
+		}
+	}
+
+	/** The site has the account already, renamed on the other PC: this PC's record, made later, takes nothing from it. */
+	@Test
+	public void anotherPcKnowsMoreOfTheAccount() throws Exception
+	{
+		for (int how = 0; how < 3; how++)
+		{
+			boolean from1x = how == 0;
+			boolean atOnce = how == 2;
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = h("100" + (6 + how));
+			String first = from1x ? a.seedFuzz(63, 20, x) : "First Name";
+			b.signedIn = false;
+			a.start();
+			b.start();
+			if (from1x)
+			{
+				a.awaitUpgraded(first);
+			}
+			a.login(x, first);
+			awaitTrue("opened", () -> a.rt.upgraded(x));
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			site.advance(60_000);
+			a.logout(x);
+			a.login(x, "Second Name");
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			site.advance(60_000);
+			b.login(x, "Second Name");
+			awaitTrue("opened", () -> b.rt.upgraded(x));
+			b.flip(x, 561, 2, 1_500, 1_560);
+			site.advance(60_000);
+			if (!atOnce)
+			{
+				settle();
+				assertEquals(Arrays.asList(first, "Second Name"), names(x));
+			}
+			else
+			{
+				b.net.beforePush = a::tick;
+			}
+			b.signedIn = true;
+			b.tick();
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("B signed in");
+			for (int round = 0; round < 2; round++)
+			{
+				assertEquals("round " + round, Arrays.asList(first, "Second Name"), names(x));
+				for (Pc p : Arrays.asList(a, b))
+				{
+					assertEquals(p + ", round " + round, names(x), p.names(x));
+				}
+				stops(a, b);
+				b.logout(x);
+				b.stop();
+				b.restart();
+				b.login(x, "Second Name");
+				settle();
+			}
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user += "-2";
+		}
+	}
+
+	/** Its record doesn't bring an account back: not one the site removed, and not on a PC where it was deleted. */
+	@Test
+	public void aDeletedAccountStaysDeleted() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1009");
+		String y = h("1010");
+		a.start();
+		b.start();
+		b.net.removed.add(y);
+		for (String hash : Arrays.asList(x, y))
+		{
+			b.login(hash, "Name " + hash);
+			awaitTrue("opened", () -> b.rt.upgraded(hash));
+			b.flip(hash, 4151, 2, 1_500, 1_560);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			b.logout(hash);
+		}
+		for (int i = 0; i < 30; i++)
+		{
+			site.advance(3_600_000);
+			settle();
+		}
+		assertEquals("only the other one is there", Collections.singleton(x), siteState().accounts);
+		int sent = b.net.accountRecords.get();
+		assertTrue(sent + " tries", sent <= 1 + LedgerSync.GIVE_UP_AFTER);
+		stops(b);
+		// deleted on A, and played on here
+		a.rt.deleteAccount(x, false).join();
+		b.login(x, "Name " + x);
+		b.flip(x, 561, 2, 1_500, 1_560);
+		settle();
+		a.rt.tickNow().join();
+		settle();
+		assertFalse(a.rt.upgraded(x));
+		assertEquals(4, b.localState(Collections.singleton(x)).fills.size());
+	}
+
+	/** An earlier build of 2.0 made the account without a record: it gets one at the start, with the name it had then. */
+	@Test
+	public void anAccountAnEarlierBuildMade() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1011");
+		a.signedIn = false;
+		a.start();
+		a.login(x, "Beta Name");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.logout(x);
+		a.stop();
+		int removed = 0;
+		try (java.util.stream.Stream<Path> files = Files.walk(a.root.resolve("accounts").resolve(x)))
+		{
+			for (Path f : files.filter(p -> p.toString().endsWith(".jsonl")).collect(java.util.stream.Collectors.toList()))
+			{
+				List<String> lines = Files.readAllLines(f);
+				List<String> kept = new ArrayList<>(lines);
+				kept.removeIf(l -> l.contains("\"k\":\"acct\""));
+				removed += lines.size() - kept.size();
+				Files.write(f, (String.join("\n", kept) + "\n").getBytes(StandardCharsets.UTF_8));
+			}
+		}
+		assertEquals(1, removed);
+		site.advance(24 * 3_600_000L);
+		a.signedIn = true;
+		a.restart();
+		settle();
+		assertEquals(Collections.singletonList("Beta Name"), names(x));
+		assertEquals("its trades are up, without a login", 2, siteState().fills.size());
+		stops(a);
+		a.stop();
+		a.restart();
+		settle();
+		assertEquals(1, a.net.accountRecords.get());
+		assertEquals(Collections.singletonList("Beta Name"), a.names(x));
+	}
+
 	/** Two PCs, each playing its own account at the same time: each writes its account and follows the other's. */
 	@Test
 	public void twoPcsDifferentAccountsAtOnce() throws Exception
@@ -3567,6 +3846,18 @@ public class MultiPcSyncTest
 			}).join();
 		}
 
+		/** The account's names as its record says. */
+		List<String> names(String account)
+		{
+			AccountRecord r = rt.engine().account(account).join();
+			List<String> out = new ArrayList<>();
+			if (r != null)
+			{
+				r.getNames().forEach(n -> out.add(n.getName()));
+			}
+			return out;
+		}
+
 		/** The journal's trade record {@code id} of {@code account}, or null. */
 		TradeRecord trade(String account, String id)
 		{
@@ -3743,6 +4034,12 @@ public class MultiPcSyncTest
 		volatile int pullBudget = Integer.MAX_VALUE;
 		/** Pushes holding a derived line fail like the network (facts and choices go through). */
 		volatile boolean failDerivedPushes;
+		/** Runs once, before the next push. */
+		volatile Runnable beforePush;
+		/** Accounts the user removed on the site: it refuses everything of them (its {@code removed} feature). */
+		final Set<String> removed = ConcurrentHashMap.newKeySet();
+		/** How many account records this PC sent. */
+		final java.util.concurrent.atomic.AtomicInteger accountRecords = new java.util.concurrent.atomic.AtomicInteger();
 		/** Accounts whose lease this PC asked for (not releases). */
 		final Set<String> leaseAsks = ConcurrentHashMap.newKeySet();
 		/** Accounts some derived line of which this PC pushed (transactions, voids, engine movements). */
@@ -3813,6 +4110,19 @@ public class MultiPcSyncTest
 					derivedPushed.add(o.getAccount());
 					derivedCounts.merge(o.getAccount(), 1, Integer::sum);
 				}
+			}
+			Runnable first = beforePush;
+			beforePush = null;
+			if (first != null)
+			{
+				first.run();
+			}
+			accountRecords.addAndGet((int) records.stream().filter(o -> o.getRecord() instanceof AccountRecord).count());
+			if (records.stream().anyMatch(o -> removed.contains(o.getAccount())))
+			{
+				assertEquals("a removed account sends its record alone", 1, records.size());
+				return SyncWire.PushResponse.builder().results(Collections.singletonList(
+					SyncResult.rejected("acct", SyncWire.idOf(records.get(0).getRecord()), "ACCOUNT_REMOVED", null))).build();
 			}
 			SyncWire.PushResponse r = inner.push(game, deviceId, since, seen, records);
 			for (int i = 0; i < r.getResults().size(); i++)

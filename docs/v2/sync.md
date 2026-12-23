@@ -166,7 +166,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
    leaves it unsent. Pulled records this version can't read are skipped, and the first page that had one is kept with
    the plugin version: after an update the pull starts there again.
 2. Push facts and choices. An account's `acct` record goes first until the site accepted it: it registers the account,
-   which its other lines and the lease need.
+   which its other lines and the lease need. (An account without that record would never sync: `V2Runtime.named` sees to it.)
    The derived lines of accounts that already write go in the same push, with `seen` (below).
 3. Leases: acquire the wanted accounts, renew those due, release the others.
 4. Pull every page, unless an answer of this round says there is nothing new. Records of an account this PC can't apply now (another RuneLite client writes the profile, or the

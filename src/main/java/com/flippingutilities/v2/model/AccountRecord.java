@@ -13,6 +13,13 @@ import lombok.Value;
 @Builder(toBuilder = true)
 public class AccountRecord implements LedgerRecord
 {
+	/**
+	 * {@code mt} of a record nobody edited: it only says that the account is there. The latest one wins on the site and here, so this one
+	 * takes nothing from a record another PC wrote (its names, group, cutover), whichever arrives first. Not left out: some readers
+	 * take a record without a time for one made now.
+	 */
+	public static final long NEVER_EDITED = 1;
+
 	String id;
 	/** "osrs", "osrs-hc" or "rs3"; null = osrs. */
 	String game;

@@ -12,6 +12,7 @@ import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.migration.OldStock;
+import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
@@ -458,6 +459,7 @@ public final class V2Runtime implements AutoCloseable
 			lastProfileSize = profileJournalSize();
 			if (primary)
 			{
+				nameAccounts();
 				consumeInboxes();
 				catchUpUnsettled();
 				scanFiles();
@@ -3147,6 +3149,7 @@ public final class V2Runtime implements AutoCloseable
 				lastSeal = now;
 			}
 			bringBackAside();
+			nameAccounts();
 			if (now - lastEngineFlush >= ENGINE_FLUSH_MS)
 			{
 				lastEngineFlush = now;
@@ -3451,6 +3454,10 @@ public final class V2Runtime implements AutoCloseable
 		{
 			attachUnclaimed(open, displayName);
 		}
+		if (open != null)
+		{
+			named(open, displayName);
+		}
 		if (accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash))
 		{
 			return;
@@ -3648,6 +3655,64 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** Every open account has its record, and the one logged in here its name ({@link #named}). Ledger thread. */
+	private void nameAccounts()
+	{
+		for (AccountRuntime a : new ArrayList<>(accounts.values()))
+		{
+			named(a, a.hash.equals(loggedIn) ? loggedInName : null);
+		}
+	}
+
+	/**
+	 * The account's record says what it is called, and osrs.cloud takes nothing of an account before it has that. An upgrade from 1.x
+	 * writes it. An account 1.x never saved gets it here once its name is known, also one that an earlier build of 2.0 made without.
+	 * And when the account logs in under another name than the record's last, that name is added. Writer, ledger thread.
+	 */
+	private void named(AccountRuntime a, String name)
+	{
+		if (!primary || closed || converting.contains(a.hash) || suspended.containsKey(a.hash) || !a.store.holdsLease()
+			|| a.store.isReadOnly())
+		{
+			return;
+		}
+		try
+		{
+			AccountRecord was = engine.account(a.hash).join();
+			AccountRecord r = was;
+			long now = options.now();
+			if (r == null)
+			{
+				AccountRecord known = a.store.state().account();
+				AccountRecord.NameSince first = known != null && !known.getNames().isEmpty() ? known.getNames().get(0)
+					: name != null ? new AccountRecord.NameSince(name, now) : null;
+				if (first == null)
+				{
+					return; // osrs.cloud would call it by its number
+				}
+				r = AccountRecord.builder().id(a.hash).game(host.game()).name(first).modifiedAt(AccountRecord.NEVER_EDITED).build();
+			}
+			if (name != null && !name.equals(r.currentName()))
+			{
+				long after = r.getNames().isEmpty() ? now : Math.max(now, r.getNames().get(r.getNames().size() - 1).getSince());
+				r = r.toBuilder().name(new AccountRecord.NameSince(name, after))
+					.modifiedAt(Math.max(now, r.getModifiedAt() == null ? 0 : r.getModifiedAt() + 1)).build();
+			}
+			if (r == was)
+			{
+				return;
+			}
+			engine.append(a.hash, Collections.singletonList(r)).join();
+			a.store.state().setAccount(r);
+			a.store.saveState();
+			bumpSeq();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't write its name down; tried again every minute", a.hash, e);
+		}
+	}
+
 	/** An account opened by the writer: followed by the engine, shown, and played when it is logged in here. */
 	private void opened(AccountRuntime a)
 	{
@@ -3674,6 +3739,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			throw new java.io.UncheckedIOException(e);
 		}
+		named(a, a.hash.equals(loggedIn) ? loggedInName : null);
 		publishUpgraded(a);
 		notice(a);
 		bumpSeq();
