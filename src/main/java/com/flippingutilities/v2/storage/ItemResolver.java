@@ -14,13 +14,14 @@ import com.flippingutilities.v2.model.VoidRecord;
 /**
  * Finds the item a journal line belongs to, for the per-item index. Trades, fills, movements and most decisions
  * carry {@code it}; a transaction takes the item of its first output (else input) source and a void the item of its
- * transaction, as far as the sources were seen. Lines it can't place go to item {@link #UNKNOWN} (0), which every
- * item-history read includes.
+ * transaction, as far as the sources were seen. A line that names no item and that it can't place either is filed under
+ * {@link #UNKNOWN} (0): reads of a single item leave it out, reads of whole months have it.
  * <p>
  * Optionally bounded ({@link #ItemResolver(int, int)}): past that many known trades it forgets everything and learns
  * again from the next lines. Nearly every line carries its items ({@code @i}), so the resolver is a fallback; unbounded,
  * the account store's copy grew to every trade of the account (~7 MB on the largest corpus history, perf follow-up).
- * A line it can no longer place goes to {@link #UNKNOWN}, which every item read includes: slower, never wrong.
+ * Don't lower the bound to save memory: a void it can no longer place would be missing from its item's history, which
+ * would then show the voided transaction.
  */
 public final class ItemResolver
 {
