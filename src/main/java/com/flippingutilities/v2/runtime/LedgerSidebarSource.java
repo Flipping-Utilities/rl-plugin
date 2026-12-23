@@ -826,7 +826,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		MigrationStatus.Found f = m.getFound();
 		return FirstRunState.Upgrade.builder().state(state).accountId(m.getAccountHash() == null ? m.getDisplayName() : m.getAccountHash())
-			.displayName(m.getDisplayName() == null ? m.getV1File() : m.getDisplayName()).offers(f == null ? 0 : f.getOffers())
+			.displayName(m.getDisplayName() == null ? m.getV1File() : m.getDisplayName()).oldName(m.getTakenFrom()).offers(f == null ? 0 : f.getOffers())
 			.sinceYear(f == null || f.getSince() == 0 ? 0 : Instant.ofEpochMilli(f.getSince()).atZone(host.zone()).getYear())
 			.v1AllTime(m.getV1AllTime()).v2AllTime(m.getV2AllTime()).kept(m.getMode() == MigrationMode.HYBRID)
 			.confirmed(m.getState() == MigrationStatus.State.CONFIRMED).progress(progress(m))
@@ -1023,6 +1023,15 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		runtime().retry(s.getV1File());
 		return ActionResult.done("Trying again", null);
+	}
+
+	@Override
+	public void shown(String accountId)
+	{
+		if (runtimes.get() != null)
+		{
+			runtime().claimShown(accountId).join();
+		}
 	}
 
 	@Override

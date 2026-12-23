@@ -174,6 +174,18 @@ public final class SettingsRenders
 		}));
 		m.put("30-v1", new Shot(none, r -> r.data().v1Row().press(), ALL));
 		m.put("31-v1-away", new Shot(r -> r.data.v1 = DataSnapshot.V1.PACKED, r -> r.data().v1Row().press(), ALL));
+		Consumer<Run> waiting = r -> r.data.oldNames = Arrays.asList(new DataSnapshot.OldName("Zulrah alt.json", "Zulrah alt", 3_200, 2021, false),
+			new DataSnapshot.OldName("Iron no more.json", "Iron no more", 214, 2024, false), new DataSnapshot.OldName("Mule one.json", "Mule one", 96, 2023, true));
+		Consumer<Run> oldName = r ->
+		{
+			r.data();
+			r.panel.openOldName(SampleSidebarData.NOVITAS);
+		};
+		m.put("40-old-name-row", new Shot(waiting, data, FOLD, NARROW));
+		m.put("41-old-name", new Shot(waiting, oldName, ALL, NARROW));
+		m.put("42-old-name-ask", new Shot(waiting, oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Zulrah alt").doClick()), ALL, NARROW));
+		m.put("43-old-name-back", new Shot(r -> { r.data.oldName = "Zulrah alt"; r.cloud.signedIn(CloudSnapshot.Sync.SYNCED); }, oldName, ALL, NARROW));
 		m.put("32-no-account", new Shot(r -> r.data.withoutAccounts(), data));
 		m.put("33-not-set-up", new Shot(r -> r.data.recorded = false, data));
 		m.put("34-loading", new Shot(r -> r.data.running = false, data));

@@ -299,6 +299,12 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   waits again; it is written from its copy when it was compressed meanwhile. A trade the file has is the file's: 1.x's trades
   since the claim are in it. With sync on, the trades that came from the file are deleted on the site.
   `Claimable.getNotOf()` names the accounts a file was taken from, so a match doesn't choose them again.
+- **Whether the player knows.** `takenOver(hash)` says which old name an account's history came from, whether the player picked it
+  (`claimPicked`) or confirmed it since ("Got it"), and when the old name was first on their screen (`claimShown`: by the card, or
+  by any page that names it). The answers are part of the claim and go with it. A confirmation from before the claim doesn't
+  count: it was about another history.
+- **On the screen.** The player adds or takes out a history in one place, Backup and data > "1.x history of an old name"
+  (`Nav.openOldName(accountId)`). The first-start card of an account names the old name and links there.
 - **A stop in between** leaves the account as before the claim, or claimed. `unclaim` keeps `being-unclaimed.json` in the
   folder it takes away until it is done; a start that finds it puts the claim back whole.
 - **A restore** changes the history, not whose file it is: the claim stays, and can be undone.

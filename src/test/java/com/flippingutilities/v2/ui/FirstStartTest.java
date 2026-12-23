@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus.State;
+import com.flippingutilities.v2.runtime.Claims;
 import com.flippingutilities.v2.runtime.UpgradeScenes;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.GroupHeader;
@@ -48,6 +49,8 @@ public class FirstStartTest
 	private LiveSource live;
 	private SidebarViewState state;
 	private SidebarPanel panel;
+	/** The player has the sidebar open: a test has no screen. */
+	private boolean onScreen;
 
 	@Before
 	public void setUp() throws Exception
@@ -71,9 +74,13 @@ public class FirstStartTest
 			SampleSidebarData none = SampleSidebarData.fresh(scenes.at, SidebarV2Preview.ZONE);
 			SidebarSources sources = SidebarSources.builder().live(live == null ? scenes.source() : live).ledger(scenes.source()).unresolved(none)
 				.migration(scenes.source()).actions(scenes.source()).catalog(SidebarV2Preview.catalog())
-				.market(new SidebarV2Preview.SyntheticMarket(scenes.at)).icons(SidebarV2Preview.icons()).version(() -> 1)
+				.market(new SidebarV2Preview.SyntheticMarket(scenes.at)).icons(SidebarV2Preview.icons()).version(() -> 1).data(scenes.data())
 				.clock(Clock.fixed(Instant.ofEpochMilli(scenes.at), SidebarV2Preview.ZONE)).build();
 			panel = new SidebarPanel(new SidebarController(sources, state, s -> scenes.seen = s.getWhatsNewSeen() != null, Runnable::run, Runnable::run, Runnable::run), null);
+			if (panel.visible() instanceof TradeTab)
+			{
+				((TradeTab) panel.visible()).firstRun().onScreen = c -> onScreen;
+			}
 		});
 		return shown();
 	}
@@ -277,6 +284,109 @@ public class FirstStartTest
 		hasNot(t, "Your first flip");
 		press("Got it");
 		hasNot(shown(), "1.x");
+	}
+
+	private void renamed() throws Exception
+	{
+		scenes.file("Old name", 100, 2, 0).file("Pak hem", 60, 2, 0).start();
+		scenes.until("Old name", State.WAITING);
+		scenes.until("Pak hem", State.WAITING);
+		scenes.login(HASH, ME);
+		scenes.await(() -> scenes.runtime().upgraded(HASH));
+		live = TradeScenes.fresh(scenes.at);
+	}
+
+	private Claims.Taken taken()
+	{
+		return scenes.runtime().takenOver(HASH).join();
+	}
+
+	/** The player's name changed: the card leads to the question, and the history is there after two answers; undone, it waits again. */
+	@Test
+	public void aRenamedAccountGetsItsHistory() throws Exception
+	{
+		renamed();
+		open();
+		press("I was renamed");
+		String t = shown();
+		has(t, "Which of these was " + ME + " before?", "[Old name]", "100 offers since", "[Pak hem]");
+		press("Old name");
+		has(shown(), "Is Old name the old name of " + ME + "?", "You can take it out again here.");
+		assertNull("asked first", taken());
+		press("No");
+		has(shown(), "Which of these was");
+		press("Old name");
+		press("Yes, add it");
+		scenes.runtime().read(() -> null).join();
+		assertEquals("Old name", taken().getOldName());
+		assertTrue("the player chose it", taken().isPicked() && taken().isSettled());
+		assertEquals(100, scenes.trades(HASH));
+
+		// both places that name it lead to the one way back
+		has(open(), "Your 1.x history is here", "Old name: Old name", "Pak hem loads when it logs in.");
+		press("Not you?");
+		has(shown(), "The 1.x history here was saved as Old name. Not your account?", ME + " keeps its own trades.");
+		press("Take it out");
+		scenes.runtime().read(() -> null).join();
+		assertNull(taken());
+		assertEquals(0, scenes.trades(HASH));
+		scenes.until("Old name", State.WAITING);
+		open();
+		press("I was renamed");
+		t = shown();
+		assertTrue("the one taken out comes last:\n" + t, t.indexOf("[Pak hem]") < t.indexOf("[Old name]"));
+		has(t, "taken out before");
+	}
+
+	/** 2.0 matched it: the card says which name it came from, and only counts as shown once it is really on the screen. */
+	@Test
+	public void anAutomaticMatchIsShownBeforeItCounts() throws Exception
+	{
+		renamed();
+		scenes.runtime().confirm(HASH).join();
+		scenes.seen = true;
+		state.setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
+		scenes.match("Old name", HASH, ME);
+		assertEquals("what was confirmed before isn't this history", State.MIGRATED, scenes.runtime().statusOf(HASH).getState());
+		assertFalse(taken().isSettled());
+
+		has(open(), "Your 1.x history is here", "Old name: Old name", "[Not you?]", "[Got it]");
+		assertEquals("the sidebar is closed", 0, taken().getShownAt());
+		onScreen = true;
+		shown();
+		scenes.runtime().read(() -> null).join();
+		assertEquals(scenes.at, taken().getShownAt());
+		assertFalse("seen isn't confirmed", taken().isSettled());
+
+		press("Got it");
+		scenes.until(ME, State.CONFIRMED);
+		assertTrue(taken().isSettled() && !taken().isPicked());
+		hasNot(shown(), "Old name");
+
+		// a later match starts again
+		scenes.runtime().unclaim(HASH).join();
+		assertNull(taken());
+		scenes.until("Old name", State.WAITING);
+		scenes.match("Pak hem", HASH, ME);
+		assertEquals("Pak hem", taken().getOldName());
+		assertEquals(0, taken().getShownAt());
+		assertFalse(taken().isSettled());
+	}
+
+	/** Over all accounts each match is on the card by name, and its link goes to that account. */
+	@Test
+	public void aMatchedAltIsNamedOverAllAccounts() throws Exception
+	{
+		renamed();
+		scenes.match("Pak hem", "7709", "Alt");
+		state.setAllAccounts(true);
+		has(open(), "Alt", "Old name: Pak hem");
+		press("Not you?");
+		has(shown(), "saved as Pak hem");
+		assertEquals("7709", state.getAccountId());
+		assertFalse(state.isAllAccounts());
+		press("Take it out");
+		assertNull(scenes.runtime().takenOver("7709").join());
 	}
 
 	@Test

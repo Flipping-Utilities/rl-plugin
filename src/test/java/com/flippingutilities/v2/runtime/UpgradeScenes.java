@@ -181,6 +181,19 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		await("the scene", p);
 	}
 
+	/** The Backup and data page's. */
+	public LedgerDataSource data()
+	{
+		return new LedgerDataSource(() -> shown.rt, directory, this::name);
+	}
+
+	/** 2.0 matches the file to the account by itself. */
+	public void match(String oldName, String hash, String name)
+	{
+		client.rt.claim(oldName + ".json", hash, name).join();
+		client.rt.read(() -> null).join();
+	}
+
 	public LedgerSidebarSource source()
 	{
 		return source;

@@ -4,6 +4,7 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.v1.V1Files;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -30,7 +31,7 @@ import net.runelite.client.util.Filepath;
 @Slf4j
 public final class Claims
 {
-	/** {@code migration} key of an account that took a file over: {@code {file, at, was?, copy?}}. */
+	/** {@code migration} key of an account that took a file over: {@code {file, at, was?, copy?, picked?, shownAt?}}. */
 	static final String CLAIM = AccountState.CLAIM;
 	/** The folder a claim replaced: {@code <hash>.before-claim-<ms>}. */
 	static final String BEFORE = ".before-claim-";
@@ -56,6 +57,47 @@ public final class Claims
 		Long allTimeProfit;
 		/** Accounts it was given to and taken from again: never offered to those without asking. */
 		Set<String> notOf;
+	}
+
+	/** The history an account took over, and whether its player knows ({@link V2Runtime#takenOver}). */
+	@Value
+	public static class Taken
+	{
+		String file;
+		/** The name 1.x saved it under. */
+		String oldName;
+		/** The player picked it (false: 2.0 matched it by itself). */
+		boolean picked;
+		/** When the player first had the old name on the screen, 0: not yet. */
+		long shownAt;
+		/** The player pressed "Got it" since. */
+		boolean confirmed;
+
+		/** The player knows whose history it is: picked, or confirmed. */
+		public boolean isSettled()
+		{
+			return picked || confirmed;
+		}
+	}
+
+	/** Keys in {@link #CLAIM}, gone with it when the claim is undone. */
+	static final String PICKED = "picked";
+	static final String SHOWN_AT = "shownAt";
+
+	static Taken taken(AccountState state, boolean confirmed)
+	{
+		JsonObject c = claim(state);
+		if (c == null)
+		{
+			return null;
+		}
+		String file = c.get("file").getAsString();
+		return new Taken(file, nameOf(file), c.has(PICKED), c.has(SHOWN_AT) ? c.get(SHOWN_AT).getAsLong() : 0, confirmed);
+	}
+
+	static String nameOf(String file)
+	{
+		return V1Files.withoutEarlier(file.replaceFirst("\\.json$", ""));
 	}
 
 	private Claims()

@@ -138,12 +138,17 @@ public class DataScreen extends Screen
 	private final Part delete = new Part(new SettingRow("Delete history", "", this::askDelete));
 	private final Stack deleted = new Stack(2);
 
+	private final Part oldName = new Part(new SettingRow("1.x history of an old name", "", () -> toggle(this.oldName)));
+	private DataSnapshot.Account oldNameShown;
+	private String oldNameWait;
+	/** The account another page asked it for: it unfolds once that one is read. */
+	private String oldNameAsked;
 	private final Stack rare = new Stack(2);
 	private final Part v1 = new Part(new SettingRow("Go back to 1.x", GO_BACK, () -> toggle(this.v1)));
 	private final SettingRow review = new SettingRow("Compare with 1.x…", COMPARE, nav::openMigration);
 	private final Part dev = new Part(new SettingRow("Help the developers", HELP, () -> toggle(this.dev)));
 	private final FlatButton devSave = FlatButton.primary("Save anonymous copy…", this::anonymousCopy);
-	private final Part[] parts = {restore, csv, delete, v1, dev};
+	private final Part[] parts = {restore, csv, delete, oldName, v1, dev};
 
 	private DataSnapshot shown;
 	private AccountScope scope;
@@ -186,7 +191,7 @@ public class DataScreen extends Screen
 
 		dev.card.with(WrapText.small("All your accounts in one file, without names. It helps to find what 2.0 counts wrong.", Theme.LIGHT), devSave);
 		body.add(Ui.spacer(2));
-		body.add(rare.with(v1, review, dev));
+		body.add(rare.with(oldName, v1, review, dev));
 		bind(null);
 	}
 
@@ -198,9 +203,17 @@ public class DataScreen extends Screen
 	/** Shown from another page: questions left open are gone. */
 	void opened()
 	{
+		oldNameAsked = null;
 		closeCards();
 		refresh();
 		scrollTop();
+	}
+
+	/** Unfolds the history of the account's old name. */
+	void openOldName(String accountId)
+	{
+		oldNameAsked = accountId;
+		bind(shown);
 	}
 
 	private void closeCards()
@@ -290,6 +303,17 @@ public class DataScreen extends Screen
 			wait || blocked != null);
 		bindDeleted(loaded ? s.getDeleted() : new ArrayList<>(), wait ? WAIT : null);
 
+		boolean taken = ready && a.getOldName() != null;
+		row(oldName, oldName.row, taken || ready && !a.getOldNames().isEmpty(), taken ? "From " + a.getOldName() : "Did you change your name?", wait);
+		bindOldName(a, wait ? WAIT : null);
+		if (a != null && a.getRef().getId().equals(oldNameAsked) && !wait)
+		{
+			oldNameAsked = null;
+			if (oldName.isVisible() && !oldName.isOpen())
+			{
+				open(oldName);
+			}
+		}
 		row(v1, v1.row, ready && a.getV1() != DataSnapshot.V1.NONE, GO_BACK, wait);
 		bindV1(a, wait ? WAIT : null);
 		row(review, review, ready && a.isCanReview(), COMPARE, wait);
@@ -384,6 +408,10 @@ public class DataScreen extends Screen
 				return "the upgrade";
 			case "before-rebuild":
 				return "a new upgrade";
+			case "before-claim":
+				return "adding an old name";
+			case "before-unclaim":
+				return "taking an old name out";
 			case "before-deletions":
 				return "deleting trades";
 			default:
@@ -516,6 +544,82 @@ public class DataScreen extends Screen
 		}
 	}
 
+	// ------------------------------------------------------------------ the history of an old name
+
+	private void bindOldName(DataSnapshot.Account a, String wait)
+	{
+		if (!oldName.isVisible() || a.equals(oldNameShown) && Objects.equals(wait, oldNameWait))
+		{
+			return;
+		}
+		oldNameShown = a;
+		oldNameWait = wait;
+		if (a.getOldName() == null)
+		{
+			pickOldName(a, wait);
+		}
+		else
+		{
+			askGiveBack(a, wait);
+		}
+	}
+
+	private void pickOldName(DataSnapshot.Account a, String wait)
+	{
+		String name = a.getRef().getDisplayName();
+		oldName.clear();
+		oldName.card.add(WrapText.small("Which of these was " + name + " before?", Theme.TEXT));
+		Stack list = new Stack(0);
+		oldName.card.add(list);
+		for (DataSnapshot.OldName o : a.getOldNames())
+		{
+			FlatButton link = FlatButton.link(o.getName(), () -> askTakeOver(a, o)).alignLeft();
+			link.disabled(wait);
+			JPanel line = Ui.row(link, null, Txt.small(o.isWasTakenOut() ? "taken out before" : holds(o), Theme.LIGHT), 6);
+			line.setPreferredSize(new Dimension(0, 24));
+			list.add(line);
+		}
+		oldName.card.add(WrapText.small("Your other accounts don't need this: each loads when it logs in.", Theme.LIGHT));
+	}
+
+	private static String holds(DataSnapshot.OldName o)
+	{
+		return o.getOffers() == 0 ? "" : UiFormat.plural(o.getOffers(), "offer", "offers") + (o.getSinceYear() == 0 ? "" : " since " + o.getSinceYear());
+	}
+
+	private void askTakeOver(DataSnapshot.Account a, DataSnapshot.OldName o)
+	{
+		String name = a.getRef().getDisplayName();
+		oldName.clear();
+		oldName.card.add(WrapText.small("Is " + o.getName() + " the old name of " + name + "?", Theme.TEXT));
+		oldName.card.add(WrapText.small("Its 1.x history is added to " + name + ". You can take it out again here.", Theme.LIGHT));
+		oldName.card.add(Ui.buttons(FlatButton.primary("Yes, add it", () ->
+		{
+			closeAll();
+			act(oldName.row, "Adding the history…", () -> source().takeOver(a.getRef().getId(), o.getFile()));
+		}), FlatButton.outline("No", () ->
+		{
+			pickOldName(a, null);
+			revalidate();
+		})));
+		open(oldName);
+	}
+
+	private void askGiveBack(DataSnapshot.Account a, String wait)
+	{
+		String name = a.getRef().getDisplayName();
+		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
+		oldName.clear();
+		oldName.card.add(WrapText.small("The 1.x history here was saved as " + a.getOldName() + ". Not your account?", Theme.TEXT));
+		oldName.card.add(WrapText.small("Take it out, and it waits for " + a.getOldName() + " to log in. " + name + " keeps its own trades."
+			+ (cloud.signedIn() && cloud.isSyncTrades() ? " Its trades are also removed from osrs.cloud." : ""), Theme.LIGHT));
+		oldName.card.add(new FlatButton("Take it out", FlatButton.Style.WARN).onClick(() ->
+		{
+			closeAll();
+			act(oldName.row, "Taking it out…", () -> source().giveBack(a.getRef().getId()));
+		}).disabled(wait));
+	}
+
 	// ------------------------------------------------------------------ the 1.x file
 
 	private void bindV1(DataSnapshot.Account a, String wait)
@@ -616,6 +720,16 @@ public class DataScreen extends Screen
 	Stack deletedList()
 	{
 		return deleted;
+	}
+
+	SettingRow oldNameRow()
+	{
+		return oldName.row;
+	}
+
+	Stack oldNameCard()
+	{
+		return oldName.card;
 	}
 
 	SettingRow v1Row()

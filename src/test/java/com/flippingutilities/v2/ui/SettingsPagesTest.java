@@ -79,7 +79,7 @@ public class SettingsPagesTest
 	}
 
 	/** The button that shows with this text, or null. */
-	private static FlatButton button(Container in, String text)
+	static FlatButton button(Container in, String text)
 	{
 		for (Component k : in.getComponents())
 		{
@@ -266,6 +266,28 @@ public class SettingsPagesTest
 			r.cloud.signedIn(CloudSnapshot.Sync.OFF);
 			s.deleteRow().press();
 			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("Your copy on osrs.cloud stays"));
+		});
+	}
+
+	@Test
+	public void theWayBackSaysWhatHappensOnTheSite() throws Exception
+	{
+		edt(() ->
+		{
+			SettingsRenders.Run r = opened();
+			DataScreen s = r.data();
+			assertFalse("nothing waits: no question", s.oldNameRow().getParent().isVisible());
+			r.data.oldName = "Old name";
+			s.refresh();
+			assertEquals("From Old name", s.oldNameRow().state());
+			s.oldNameRow().press();
+			assertFalse("not signed in", text(s.oldNameCard()).contains("osrs.cloud"));
+			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
+			r.panel.openOldName(SampleSidebarData.PAK_HEM);
+			assertEquals("the page goes to that account", SampleSidebarData.PAK_HEM, r.state.getAccountId());
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Its trades are also removed from osrs.cloud."));
+			button(s.oldNameCard(), "Take it out").doClick();
+			assertEquals("giveBack " + SampleSidebarData.PAK_HEM, r.data.calls.get(0));
 		});
 	}
 

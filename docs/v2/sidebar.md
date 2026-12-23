@@ -24,7 +24,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Search results | `SearchScreen` | 07 (#54) |
 | Settings (the gear): every place with settings, links, what the colours mean | `SettingsScreen` | w9 |
 | osrs.cloud: sign-in, sync state, what is sent | `CloudScreen` with `CloudWords` | w9 |
-| Backup and data | `DataScreen` | w9 |
+| Backup and data, with the 1.x history of an old name | `DataScreen` | w9 |
 | Offer hotkeys (Settings › Offer hotkeys) | `offer.OfferSetupScreen` | 1.x offer editor |
 | Custom recipes (Settings › Custom recipes) | `recipes.CustomRecipesScreen` | 1.x recipe editor |
 | GE history: untracked trades (opens with the in-game GE history) | `geimport.GeImportScreen` | 1.x GE history panel |
@@ -45,7 +45,7 @@ Two implementations exist:
 | `LiveSource.trade` | Session strip, slots, watchlist | `LedgerSidebarSource`: slots and session from the injected `LiveSnapshotProvider` (WP2's `LedgerLiveProvider`, keyed by account hash, through `LiveLoop.snapshots()` so a game switch's new provider is followed), today's profit from the ledger totals, watchlist = the 8 most recently traded items + stars |
 | `LedgerSource` | Accounts, period profit, holdings, item History, search | `LedgerSidebarSource` over the ledger snapshot and `AccountStore` scans |
 | `UnresolvedSource` | Unresolved groups, detail, preview | `UnresolvedWiring` (W4) |
-| `MigrationSource` | First start (`FirstRunState`), "Got it", try a failed upgrade again | `LedgerSidebarSource` (runtime statuses) |
+| `MigrationSource` | First start (`FirstRunState`), "Got it", try a failed upgrade again, an old name was on the screen | `LedgerSidebarSource` (runtime statuses) |
 | `SidebarActions` | Edits: each returns a toast and an undo | `LedgerSidebarSource` (+ W4's resolve actions): hide history before…, star, reset session (the logged-in account's GE tracker, `V2Integration.resetSession`; undo restores the previous start and counted time while it is still logged in) |
 | `OfferSetupSource` | Offer setup hotkeys | `v2.settings.ProfileOfferSetup` over `ProfileOptions.options` (accountwide.json); undo restores the previous list |
 | `RecipeEditorSource` | Custom recipes | `v2.recipes.RecipeEditor` over `RecipeService` |

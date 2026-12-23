@@ -66,6 +66,12 @@ public interface Nav
 		say("Not available");
 	}
 
+	/** Backup and data, at the 1.x history of the account's old name: to add it, or to take it out again. The sidebar goes to the account. */
+	default void openOldName(String accountId)
+	{
+		openData();
+	}
+
 	void back();
 
 	/** A plain message toast (no undo). */

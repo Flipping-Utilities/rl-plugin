@@ -65,6 +65,18 @@ public interface DataSource
 		return NOT_AVAILABLE;
 	}
 
+	/** The account's name changed since 1.x: the history saved under the old one becomes its own ({@link DataSnapshot.OldName#getFile()}). */
+	default ActionResult takeOver(String accountId, String file)
+	{
+		return NOT_AVAILABLE;
+	}
+
+	/** That history wasn't this account's: it waits for its own login again. What the account traded stays. */
+	default ActionResult giveBack(String accountId)
+	{
+		return NOT_AVAILABLE;
+	}
+
 	/** Every account without names, for the developers. */
 	default ActionResult anonymousCopy(Filepath file)
 	{

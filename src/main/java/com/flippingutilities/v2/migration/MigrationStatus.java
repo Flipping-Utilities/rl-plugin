@@ -72,71 +72,74 @@ public class MigrationStatus
 	/** Another RuneLite client upgrades this file: this one only knows it is there ({@code State.WAITING}). */
 	@With
 	boolean elsewhere;
+	/** The name 1.x saved the history under that this account took over, or null: it is its own. */
+	@With
+	String takenFrom;
 
 	public static MigrationStatus queued(String hash, String name, String file)
 	{
 		return new MigrationStatus(hash, name, file, State.QUEUED, 0, 0, 0, null, 0, 0, false, false, 0, null, null, null,
-			false, null, false);
+			false, null, false, null);
 	}
 
 	public MigrationStatus running(double progress, long done, long total)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.RUNNING, progress, done, total, mode, v1AllTime,
-			v2AllTime, large, auto, cutover, preview, null, null, open, found, elsewhere);
+			v2AllTime, large, auto, cutover, preview, null, null, open, found, elsewhere, takenFrom);
 	}
 
 	public MigrationStatus wizard(MigrationPreview p)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.WIZARD, 1, 0, 0, null, p.getV1AllTime(),
-			p.getV2AllTime(), true, false, 0, p, null, null, false, found, elsewhere);
+			p.getV2AllTime(), true, false, 0, p, null, null, false, found, elsewhere, takenFrom);
 	}
 
 	/** An upgraded account's review: the wizard's numbers ({@code p}); the account stays open meanwhile. */
 	public MigrationStatus review(MigrationPreview p)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.REVIEW, 1, 0, 0, mode, p.getV1AllTime(),
-			p.getV2AllTime(), true, auto, cutover, p, null, null, true, found, elsewhere);
+			p.getV2AllTime(), true, auto, cutover, p, null, null, true, found, elsewhere, takenFrom);
 	}
 
 	/** The file waits for its account's login. */
 	public MigrationStatus waiting()
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.WAITING, 0, 0, 0, mode, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, null, null, false, found, elsewhere);
+			large, auto, cutover, preview, null, null, false, found, elsewhere, takenFrom);
 	}
 
 	/** Same status with the account learned at login (null arguments keep what is known). */
 	public MigrationStatus withIds(String hash, String name)
 	{
 		return new MigrationStatus(hash != null ? hash : accountHash, name != null ? name : displayName, v1File, state,
-			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details, open, found, elsewhere);
+			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom);
 	}
 
 	/** The wizard's choice, kept while it is applied. */
 	public MigrationStatus chose(MigrationMode m)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, state, progress, done, total, m, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, error, details, open, found, elsewhere);
+			large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom);
 	}
 
 	public MigrationStatus failed(String error, String details)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.FAILED, 0, 0, 0, mode, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, error, details, open, found, elsewhere);
+			large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom);
 	}
 
 	/** Same status, with the account's journal open in 2.0 or not. */
 	public MigrationStatus opened(boolean isOpen)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, state, progress, done, total, mode, v1AllTime,
-			v2AllTime, large, auto, cutover, preview, error, details, isOpen, found, elsewhere);
+			v2AllTime, large, auto, cutover, preview, error, details, isOpen, found, elsewhere, takenFrom);
 	}
 
 	public static MigrationStatus migrated(String hash, String name, String file, boolean confirmed, MigrationMode mode,
 		long v1, long v2, boolean large, boolean auto, long cutover)
 	{
 		return new MigrationStatus(hash, name, file, confirmed ? State.CONFIRMED : State.MIGRATED, 1, 0, 0, mode, v1, v2,
-			large, auto, cutover, null, null, null,true, null, false);
+			large, auto, cutover, null, null, null, true, null, false, null);
 	}
 
 	/** True when the account's stats come from 2.0's ledger. */

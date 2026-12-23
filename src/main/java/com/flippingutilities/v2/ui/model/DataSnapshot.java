@@ -42,6 +42,24 @@ public class DataSnapshot
 		String deleteBlocked;
 		/** Deleting can take the 1.x file along (else it stays for a 1.x client). */
 		boolean v1Deletable;
+		/** Its history from 1.x was saved under this earlier name of it, and can be taken out again; null: no. */
+		String oldName;
+		/** 1.x histories nobody logged in to: one of them can be this account's, from before its name changed. */
+		@Builder.Default
+		List<OldName> oldNames = Collections.emptyList();
+	}
+
+	/** A 1.x history that waits for its account. */
+	@Value
+	public static class OldName
+	{
+		String file;
+		String name;
+		/** 0 while it isn't read yet. */
+		int offers;
+		int sinceYear;
+		/** This account had it, and gave it back. */
+		boolean wasTakenOut;
 	}
 
 	/** The account's 1.x file. */
