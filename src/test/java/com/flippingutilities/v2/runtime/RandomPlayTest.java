@@ -63,6 +63,15 @@ public class RandomPlayTest extends RecordingFixture
 	 */
 	private boolean switching;
 	private Random more;
+	/**
+	 * The offers 1.x's file has with nothing filled, until 2.0 looks at the slots. One that is listed again at another price before that
+	 * looks like the first one going on: 1.x keeps no listed price.
+	 */
+	private Order[] unfilledIn1x;
+	/** Orders that took the place of such a one: 2.0 may record what they got though nobody saw them run, or not. */
+	private final java.util.Set<Order> maybe = new java.util.HashSet<>();
+	/** When the oldest pull nobody answered yet was asked for, 0: none. */
+	private long waitingSince;
 	/** Trades the user removed in 1.x: 2.0 asks about each, and about nothing else. */
 	private final java.util.Set<String> removed = new java.util.TreeSet<>();
 
@@ -130,7 +139,7 @@ public class RandomPlayTest extends RecordingFixture
 
 	private void count()
 	{
-		for (String what : new String[]{"upgraded from 1.x", "nothing filled in 1.x", "the same item again", "rebuild", "goes on in 1.x", "place in 1.x", "shown", ", removed", "half a line", "ends on another PC", "ends in 1.x",
+		for (String what : new String[]{"during the wait", "upgraded from 1.x", "nothing filled in 1.x", "the same item again", "rebuild", "goes on in 1.x", "place in 1.x", "shown", ", removed", "half a line", "ends on another PC", "ends in 1.x",
 			"again at once", "crash", "hop", "another client", "login at", "SOLD", "BOUGHT", "CANCELLED"})
 		{
 			int n = 0;
@@ -168,6 +177,10 @@ public class RandomPlayTest extends RecordingFixture
 		this.switching = switching;
 		more = new Random(~seed);
 		log = new StringBuilder("seed " + seed + (switching ? ", switching" : ""));
+		late.clear();
+		pulls.clear();
+		waitingSince = 0;
+		unfilledIn1x = new Order[SLOTS];
 		if (switching)
 		{
 			beginIn1x();
@@ -179,10 +192,11 @@ public class RandomPlayTest extends RecordingFixture
 		rnd = new Random(seed);
 		item = 1000;
 		last = new Order[SLOTS];
+		unfilledIn1x = new Order[SLOTS];
+		maybe.clear();
 		removed.clear();
 		in = false;
 		busy = null;
-		late.clear();
 		if (!switching && rnd.nextBoolean())
 		{
 			// one order open all the time: the GE is never empty at a login
@@ -194,8 +208,19 @@ public class RandomPlayTest extends RecordingFixture
 		}
 		for (int step = 0; step < steps; step++)
 		{
+			if (in && waitingSince > 0 && more.nextInt(6) == 0)
+			{
+				now.addAndGet(Math.max(0, waitingSince + more.nextInt((int) V2Runtime.OTHER_PCS_MS) - now.get()));
+				log.append("\n").append(step).append(" in  (during the wait for the other PCs) ");
+				closeSomehow(more.nextBoolean() ? 1 : 3);
+				continue;
+			}
 			now.addAndGet(1 + rnd.nextInt(120_000));
 			log.append("\n").append(step).append(in ? " in  " : " out ");
+			if (in && waitingSince > 0 && busy == null && now.get() - waitingSince >= V2Runtime.OTHER_PCS_MS)
+			{
+				pulled();
+			}
 			step(rnd.nextInt(SLOTS), rnd.nextInt(100));
 			if (busy != null && rnd.nextInt(4) == 0)
 			{
@@ -211,6 +236,14 @@ public class RandomPlayTest extends RecordingFixture
 		pulled();
 		rest();
 		logout();
+		for (int i = 0; i < 3; i++)
+		{
+			// what a closed client left, and a 1.x save that waits for it, ask for the other PCs' lines first
+			writer().rt.checkV1Soon();
+			settle();
+			pulled();
+			rest();
+		}
 		count();
 		check();
 	}
@@ -242,7 +275,6 @@ public class RandomPlayTest extends RecordingFixture
 	/** The account was played in 1.x until now, and its orders are open; some end before 2.0's first login, which upgrades it. */
 	private void beginIn1x() throws Exception
 	{
-		pulls.clear();
 		name = seed(100, 0, A);
 		game = new GameSim(A, now);
 		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
@@ -292,9 +324,12 @@ public class RandomPlayTest extends RecordingFixture
 	{
 		for (int i = 0; i < SLOTS; i++)
 		{
-			if (game.slots[i] != null && game.slots[i].active() && x.sawOpen(i))
+			Order o = game.slots[i];
+			unfilledIn1x[i] = null;
+			if (o != null && o.active() && x.sawOpen(i))
 			{
-				game.slots[i].known = true;
+				o.known = true;
+				unfilledIn1x[i] = o.filled == 0 ? o : null;
 			}
 		}
 		x.logout();
@@ -328,6 +363,7 @@ public class RandomPlayTest extends RecordingFixture
 			{
 				CompletableFuture<Void> f = new CompletableFuture<>();
 				pulls.add(f);
+				waitingSince = waitingSince == 0 ? now.get() : waitingSince;
 				return f;
 			}
 
@@ -356,6 +392,7 @@ public class RandomPlayTest extends RecordingFixture
 			f.complete(null);
 		}
 		pulls.clear();
+		waitingSince = 0;
 	}
 
 	private static void copy(Path from, Path to) throws IOException
@@ -404,7 +441,12 @@ public class RandomPlayTest extends RecordingFixture
 			game.slots[slot] = null;
 			// what an order from a 1.x client paid shows this isn't it (1.x doesn't keep the listed price): fills are up to 2 gp
 			// better than listed, so 5 gp away can't be the same one. A buy at a few gp can't go 5 gp down: nobody could tell
-			game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 5 : o.price + 5);
+			Order again = game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 5 : o.price + 5);
+			if (unfilledIn1x[slot] == o)
+			{
+				unfilledIn1x[slot] = again;
+				maybe.add(again);
+			}
 			fill(slot, rnd.nextInt(o.total));
 		}
 		else if (what < 53 && !in)
@@ -544,6 +586,7 @@ public class RandomPlayTest extends RecordingFixture
 		log.append("login at ").append(now.get());
 		game.login(name, first, late);
 		in = true;
+		unfilledIn1x = new Order[SLOTS];
 		if (rnd.nextInt(3) > 0)
 		{
 			pause();
@@ -580,7 +623,11 @@ public class RandomPlayTest extends RecordingFixture
 	/** The client closes, with or without a logout, or crashes; the player logs in again later. */
 	private void closeSomehow() throws Exception
 	{
-		int how = rnd.nextInt(4);
+		closeSomehow(rnd.nextInt(4));
+	}
+
+	private void closeSomehow(int how) throws Exception
+	{
 		log.append(new String[]{"restart", "closed while logged in", "crash", "crash at once"}[how]);
 		if (how == 3)
 		{
@@ -728,7 +775,7 @@ public class RandomPlayTest extends RecordingFixture
 			}
 			else
 			{
-				fill(slot, 1 + rnd.nextInt(Math.min(g.total, total) - 1));
+				fill(slot, 1 + rnd.nextInt(Math.max(1, Math.min(g.total, total) - 1)));
 				in1xNow(x, slot);
 			}
 			log.append(g);
@@ -938,6 +985,9 @@ public class RandomPlayTest extends RecordingFixture
 			long seen = e.getValue().stream().mapToLong(o -> o.seen).sum();
 			long units = got.getOrDefault(e.getKey(), 0L);
 			int trades = trades(w, e.getKey()).size();
+			// exactly what such an order got, or nothing of it
+			long perhaps = e.getValue().stream().filter(o -> maybe.contains(o) && o.seen == 0).mapToLong(o -> o.filled).sum();
+			seen += units == seen + perhaps ? perhaps : 0;
 			if (seen != units || trades > e.getValue().size())
 			{
 				log.append("\njournal:").append(lines(w, e.getKey()));

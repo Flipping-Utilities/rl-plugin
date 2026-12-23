@@ -542,9 +542,79 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (a.store.holdsLease() && !a.store.isReadOnly() && !a.v1Settled())
 			{
+				if (leftWaits(a) && !leftMayBeRecorded(a))
+				{
+					askThenFold(); // that comes first: the import goes on when it is done
+					continue;
+				}
 				catchUp(a);
 				notice(a);
 				bumpSeq(); // a player waiting for the import sees it now
+			}
+		}
+	}
+
+	/** The other PCs' lines are here: what waited for them, imports of 1.x saves and what closed clients left, in that order. */
+	private void foldPulled()
+	{
+		if (!primary || closed)
+		{
+			return;
+		}
+		pulledToFold = true;
+		try
+		{
+			catchUpUnsettled();
+			foldOthersNow();
+		}
+		finally
+		{
+			pulledToFold = false;
+		}
+	}
+
+	private boolean pulledToFold;
+
+	/** What another client left before 1.x saved the file that waits here goes into the journal in front of it. */
+	private boolean leftWaits(AccountRuntime a)
+	{
+		if (a.player != null && a.player.leased || a.player == null && !a.store.playerFree())
+		{
+			return false; // the client that plays the account records it
+		}
+		try
+		{
+			return a.leftBefore1xSaved(clientId);
+		}
+		catch (IOException e)
+		{
+			return false;
+		}
+	}
+
+	/** The other PCs' lines were asked for since, as for any offer that waited. Else that is done first. */
+	private boolean leftMayBeRecorded(AccountRuntime a)
+	{
+		return mayFold(a.hash) && (otherPcs == null || a.player != null || pulledToFold);
+	}
+
+	private void recordLeft(AccountRuntime a) throws IOException
+	{
+		AccountRuntime.Player p = a.player;
+		if (p == null)
+		{
+			p = a.play(clientId, options.now());
+			p.foldOnly = true;
+		}
+		try
+		{
+			p.recordLeft(() -> consumeInbox(a), null);
+		}
+		finally
+		{
+			if (p.foldOnly)
+			{
+				a.player = null;
 			}
 		}
 	}
@@ -557,6 +627,10 @@ public final class V2Runtime implements AutoCloseable
 			try
 			{
 				a.flushBuffered();
+				if (leftWaits(a))
+				{
+					recordLeft(a);
+				}
 			}
 			catch (IOException | RuntimeException e)
 			{
@@ -570,7 +644,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Before the engine reads the journal, so it reads the import with it; later when 2.0's own facts have to go first. */
 	private void catchUpBeforeOpen(AccountRuntime a)
 	{
-		if (a.v1Settled() || !a.factsWait())
+		if (a.v1Settled() || !a.factsWait() && !leftWaits(a))
 		{
 			catchUpLogged(a);
 		}
@@ -934,6 +1008,14 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void foldOthersWaiting()
 	{
+		if (pre.waitingAccounts().stream().anyMatch(this::foldable))
+		{
+			askThenFold();
+		}
+	}
+
+	private void askThenFold()
+	{
 		if (!mayFold(null) || pullsToFold)
 		{
 			return;
@@ -942,16 +1024,14 @@ public final class V2Runtime implements AutoCloseable
 		if (others == null)
 		{
 			foldOthersNow();
+			return;
 		}
-		else if (pre.waitingAccounts().stream().anyMatch(this::foldable))
+		pullsToFold = true;
+		awaitPull(others.pull(), why ->
 		{
-			pullsToFold = true;
-			awaitPull(others.pull(), why ->
-			{
-				pullsToFold = false;
-				foldOthersNow();
-			});
-		}
+			pullsToFold = false;
+			foldPulled();
+		});
 	}
 
 	private boolean pullsToFold;
@@ -3403,6 +3483,7 @@ public final class V2Runtime implements AutoCloseable
 				pre.slots(hash, slots, loginAt);
 				return null;
 			}
+			adoptWaiting(a); // what waits was seen before the GE was read
 			a.player.loginSlots(slots, loginAt);
 			writeOk(a);
 			if (publishBuys(a))
@@ -3659,6 +3740,7 @@ public final class V2Runtime implements AutoCloseable
 		if (firstPullPending)
 		{
 			firstPullPending = false;
+			foldPulled();
 			foldEarlier();
 		}
 	}
@@ -3819,6 +3901,7 @@ public final class V2Runtime implements AutoCloseable
 			followWork(true); // the writer pulled: its journal lines are read first
 		}
 		firstPullOver();
+		foldPulled();
 		foldEarlier();
 		recordHeld();
 		OtherPcs others = otherPcs;
