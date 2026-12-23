@@ -47,11 +47,15 @@ public class RandomPlayTest extends RecordingFixture
 	/** The order that was last in each slot. */
 	private Order[] last;
 
-	/** Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. */
+	/**
+	 * Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. Seed 3 (long play) took an
+	 * order that was over for one placed before it, which had gone on and ended elsewhere; seed 27 an order that started right
+	 * after the login for the last session's.
+	 */
 	@Test
 	public void everyUnitSeenIsRecordedOnce() throws Exception
 	{
-		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 1, 23, 31))
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 1, 3, 23, 31))
 		{
 			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 60));
 		}
@@ -66,7 +70,7 @@ public class RandomPlayTest extends RecordingFixture
 			range(Long.getLong("v2.recording.from"), Integer.getInteger("v2.recording.count", 100));
 			return;
 		}
-		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9, 23, 41, 42, 43, 527, 641, 709))
+		for (Object[] seed : seeds("v2.recording.seed", "v2.recording.seeds", 2, 3, 4, 5, 6, 7, 8, 9, 23, 27, 41, 42, 43, 527, 641, 709))
 		{
 			play((Long) seed[0], Integer.getInteger("v2.recording.steps", 150));
 		}
@@ -335,6 +339,7 @@ public class RandomPlayTest extends RecordingFixture
 			{
 				// the same offer as was in the slot before, seen from its start: the GE isn't read yet
 				Order o = last[i];
+				game.ticks(1); // nobody is that fast: the login's own tick shows what was there
 				game.place(i, o.item, o.buy, o.total, o.price).known = true;
 				if (rnd.nextBoolean())
 				{

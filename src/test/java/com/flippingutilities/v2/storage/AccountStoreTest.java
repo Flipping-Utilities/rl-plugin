@@ -4,6 +4,8 @@ import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.storage.columns.MonthFile;
+import com.flippingutilities.v2.storage.columns.RowFilter;
 import com.flippingutilities.v2.model.UnknownRecord;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -140,7 +142,7 @@ public class AccountStoreTest
 	}
 
 	@Test
-	public void sealedMonthsAreGzipAndServeOneItemThroughTheIndex() throws Exception
+	public void sealedMonthsServeOneItem() throws Exception
 	{
 		Filepath root = tempRoot("seal");
 		AtomicLong clock = new AtomicLong(T0);
@@ -156,7 +158,6 @@ public class AccountStoreTest
 			assertTrue(s.isSealed(YearMonth.of(2026, 1)));
 			assertFalse(Files.exists(path(s.directory()).resolve("journal-2026-01.jsonl")));
 			MonthIndex idx = s.sealedIndex(YearMonth.of(2026, 1));
-			assertTrue("block table", idx.blocks.size() > 3);
 			assertEquals(80, idx.item(100).buyQty);
 			assertEquals(40, idx.item(100).transactions);
 			assertEquals(4000, idx.item(100).profit);
@@ -234,13 +235,10 @@ public class AccountStoreTest
 			assertTrue(jan.get(0).getRecord() instanceof TransactionRecord);
 			assertEquals(YearMonth.of(2026, 1), jan.get(0).getMonth());
 		}
-		// persisted with the index; an index saved without the stats is read as unknown (always read)
+		// persisted with the index
 		try (AccountStore s = AccountStore.open(root, ACC, options(clock)))
 		{
 			assertFalse(s.sealedIndex(YearMonth.of(2026, 2)).maySettleBefore(Months.startMs(YearMonth.of(2026, 2))));
-			com.google.gson.JsonObject old = s.sealedIndex(YearMonth.of(2026, 2)).toJson();
-			old.remove("settled");
-			assertTrue(MonthIndex.fromJson(YearMonth.of(2026, 2), old).maySettleBefore(0));
 		}
 	}
 
@@ -408,8 +406,8 @@ public class AccountStoreTest
 		}
 	}
 	/**
-	 * Sealing builds the gzip and the index from the old sealed bytes and the plain bytes in sequence (no concatenated
-	 * copy of the month): a re-seal still holds exactly the old stream followed by the late lines.
+	 * A re-seal keeps the closed file's row groups and adds the late lines: the month's stream is still exactly the old one
+	 * followed by them.
 	 */
 	@Test
 	public void aReSealKeepsTheOldStreamThenTheLateLinesVerbatim() throws Exception
@@ -424,14 +422,14 @@ public class AccountStoreTest
 			clock.set(T0 + 40 * DAY);
 			assertTrue(s.seal(jan));
 			Path dir = path(s.directory());
-			byte[] sealedBefore = gunzip(dir.resolve(Months.sealedName(jan)));
+			byte[] sealedBefore = stream(dir.resolve(Months.sealedName(jan)));
 			s.appendBatch(Collections.singletonList(new AccountStore.Append(trade("late", 4151, true, 1, 10, T0 + DAY),
 				T0 + DAY, null)));
 			byte[] late = Files.readAllBytes(dir.resolve(Months.plainName(jan)));
 			assertTrue(s.seal(jan));
 			byte[] expected = Arrays.copyOf(sealedBefore, sealedBefore.length + late.length);
 			System.arraycopy(late, 0, expected, sealedBefore.length, late.length);
-			assertArrayEquals(expected, gunzip(dir.resolve(Months.sealedName(jan))));
+			assertArrayEquals(expected, stream(dir.resolve(Months.sealedName(jan))));
 			assertEquals(expected.length, s.sealedIndex(jan).bytes);
 			assertEquals(6, s.loadMonth(jan).size());
 			assertEquals(2, s.itemHistory(4151).stream().filter(e -> e.getRecord() instanceof TradeRecord
@@ -439,18 +437,16 @@ public class AccountStoreTest
 		}
 	}
 
-	private static byte[] gunzip(Path f) throws Exception
+	/** The lines of a closed month's file as the text they came from. */
+	private static byte[] stream(Path f) throws Exception
 	{
-		try (java.io.InputStream in = new java.util.zip.GZIPInputStream(Files.newInputStream(f)))
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+		MonthFile.of(Files.readAllBytes(f)).read(RowFilter.LINES, (offset, length, d, text, items) ->
 		{
-			java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-			byte[] buf = new byte[1 << 16];
-			int n;
-			while ((n = in.read(buf)) > 0)
-			{
-				out.write(buf, 0, n);
-			}
-			return out.toByteArray();
-		}
+			assertEquals(offset, out.size());
+			out.write(text);
+			out.write('\n');
+		}, (offset, lines) -> fail("damaged at " + offset));
+		return out.toByteArray();
 	}
 }

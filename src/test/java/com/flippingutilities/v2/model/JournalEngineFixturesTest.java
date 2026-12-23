@@ -28,7 +28,7 @@ import static org.junit.Assert.assertEquals;
 /**
  * {@link EngineFixturesTest} on the real disk store: every shared fixture through the engine over
  * {@link JournalLedgerStore}, in one session and closing everything (store and engine) after every line, so each
- * reopen goes through account.json, the journal and the derived state in lots.json/index.json. The journal must
+ * reopen goes through account.json, the journal and the derived state in lots.json.gz/totals.json.gz. The journal must
  * hold the same active transactions and the snapshot the same open lots as a plain {@link Ledger} fed the same lines.
  */
 public class JournalEngineFixturesTest

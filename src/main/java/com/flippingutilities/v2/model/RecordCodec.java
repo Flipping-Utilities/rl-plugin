@@ -23,6 +23,9 @@ import java.util.function.Function;
  * object whose first key is {@code k}. Nulls, false flags and zero defaults are omitted. Keys this version doesn't
  * know are kept in the record's {@code extra} and written back. Uses only Gson's tree API, so it works with the
  * Gson version RuneLite injects; {@link #TYPE_ADAPTER} plugs it into that Gson for sync payloads.
+ *
+ * <p>How it writes trades, fills and transactions is part of the closed-month format ({@code storage.columns}), which gives
+ * lines back by encoding their record again: what an existing record encodes to must never change.
  */
 public final class RecordCodec
 {

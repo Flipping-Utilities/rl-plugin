@@ -368,6 +368,95 @@ public class SameOrderTest extends RecordingFixture
 		assertUnits("it finished while logged out", 20, ITEM);
 	}
 
+	/**
+	 * Seen placed here with nothing filled, so nothing is recorded of it. It is filled and cancelled on another PC, and the same
+	 * offer placed again there is over by the next login: nobody saw that one run.
+	 */
+	private void placedHereEndedThereAndPlacedAgain(boolean over) throws Exception
+	{
+		begin(57);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		rest();
+		logout();
+		long at = now.addAndGet(600_000);
+		c.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id("other-pc-1").account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(10).filledQty(8)
+				.spent(400).state(TradeState.CANCELLED).createdAt(at - 60_000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId("other-pc-1").seq(0).account(A).itemId(ITEM).buy(true).qty(8).spent(400).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		runsNow(over ? 0 : 7);
+		if (over)
+		{
+			game.fill(0, 10);
+			isFilledHere();
+			assertUnits("only what somebody saw", 8, ITEM);
+		}
+		else
+		{
+			isFilledHere(3);
+			assertUnits("8 of the first, 10 of the second", 18, ITEM);
+			assertTrue("its start isn't the first one's", trades(c, ITEM).get(1).getCreatedAt() > at);
+		}
+	}
+
+	@Test
+	public void placedHereEndedThereAndTheNextOneIsOverToo() throws Exception
+	{
+		placedHereEndedThereAndPlacedAgain(true);
+	}
+
+	@Test
+	public void placedHereEndedThereAndTheNextOneRuns() throws Exception
+	{
+		placedHereEndedThereAndPlacedAgain(false);
+	}
+
+	/** A 1.x file holds an order before its first fill (2.0 doesn't): it goes on here as that one trade. */
+	@Test
+	public void a1xOrderWithNothingFilledGoesOnHere() throws Exception
+	{
+		begin(58);
+		login();
+		logout();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		now.addAndGet(10_000);
+		V1ClientSim.Order o = x.place(V1_ITEM, true, 10, 90, 0, now.get());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertEquals("imported", 1, trades(c, V1_ITEM).size());
+		now.addAndGet(600_000);
+		game.slots[o.slot] = new Order(V1_ITEM, true, 10, 90);
+		login();
+		game.fill(o.slot, 4);
+		rest();
+		logout();
+		login();
+		game.fill(o.slot, 6);
+		rest();
+		logout();
+		assertUnits("once", 10, V1_ITEM);
+		assertEquals(1, trades(c, V1_ITEM).size());
+	}
+
+	/** The same from another PC's lines (a 1.x file upgraded there). */
+	@Test
+	public void anOrderWithNothingFilledFromAnotherPcGoesOnHere() throws Exception
+	{
+		begin(59);
+		login();
+		logout();
+		long at = now.addAndGet(600_000);
+		c.rt.engine().append(A, Arrays.asList(TradeRecord.builder().id("other-pc-0").account(A).itemId(ITEM).buy(true).slot(0)
+			.totalQty(10).filledQty(0).spent(0).state(TradeState.ACTIVE).createdAt(at).updatedAt(at).source("plugin").build())).join();
+		runsNow(0);
+		isFilledHere(4, 6);
+		assertUnits("once", 10, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
 	/** It waits to be collected: shown again, not a second order. */
 	@Test
 	public void completedOnAnotherPcAndNotCollected() throws Exception

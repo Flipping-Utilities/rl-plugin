@@ -9,7 +9,7 @@ package com.flippingutilities.v2.selfcheck;
  * <ul>
  *     <li>{@code corruptLines} = MALFORMED_LINE + INVALID_RECORD;</li>
  *     <li>{@code repairedTails} = TORN_TAIL_REPAIRED;</li>
- *     <li>{@code failedLoads} = GZIP_DAMAGED + STATE_UNREADABLE + LOTS_UNREADABLE + SEAL_VERIFY_FAILED + V1_UNREADABLE;</li>
+ *     <li>{@code failedLoads} = MONTH_DAMAGED + STATE_UNREADABLE + LOTS_UNREADABLE + SEAL_VERIFY_FAILED + V1_UNREADABLE;</li>
  *     <li>{@code journalBytes} = sum of {@code AccountStore.bytesOnDisk()}.</li>
  * </ul>
  * W1 should also call {@code SelfCheckReporter.onCorruption()} when one of those events happens, so the report goes

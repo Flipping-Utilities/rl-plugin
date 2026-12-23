@@ -58,17 +58,37 @@ public class OfferSeen
 	long atMax;
 	Quality quality;
 	Start start;
+	/** When the order was last seen with nothing filled, or null. */
+	Long unfilledAt;
 
-	/** When the order was placed, or null when nobody saw that. */
+	public OfferSeen(TradeRecord trade, long atMin, long atMax, Quality quality, Start start)
+	{
+		this(trade, atMin, atMax, quality, start, null);
+	}
+
+	public OfferSeen(TradeRecord trade, long atMin, long atMax, Quality quality, Start start, Long unfilledAt)
+	{
+		this.trade = trade;
+		this.atMin = atMin;
+		this.atMax = atMax;
+		this.quality = quality;
+		this.start = start;
+		this.unfilledAt = unfilledAt;
+	}
+
+	/**
+	 * Every order recorded before this is another one: when it was last seen with nothing filled, or placed. Null when nobody
+	 * saw either.
+	 */
 	public Long placedAt()
 	{
-		return start == Start.PLACED ? (Long) trade.getCreatedAt() : null;
+		return unfilledAt != null ? unfilledAt : start == Start.PLACED ? (Long) trade.getCreatedAt() : null;
 	}
 
 	/** The same sight under another id. */
 	public OfferSeen withId(String id)
 	{
-		return new OfferSeen(trade.toBuilder().id(id).build(), atMin, atMax, quality, start);
+		return new OfferSeen(trade.toBuilder().id(id).build(), atMin, atMax, quality, start, unfilledAt);
 	}
 
 	/** The same sight of an order nobody saw before: the start the tracker knew of was another order's. */
@@ -92,6 +112,10 @@ public class OfferSeen
 			{
 				o.addProperty("st", s.start.wire);
 			}
+			if (s.unfilledAt != null)
+			{
+				o.addProperty("z", s.unfilledAt);
+			}
 			out.add(o);
 		}
 		return out;
@@ -104,7 +128,8 @@ public class OfferSeen
 		{
 			JsonObject o = e.getAsJsonObject();
 			out.add(new OfferSeen((TradeRecord) RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
-				o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString()), Start.of(o.get("st"))));
+				o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString()), Start.of(o.get("st")),
+				o.has("z") ? (Long) o.get("z").getAsLong() : null));
 		}
 		return out;
 	}

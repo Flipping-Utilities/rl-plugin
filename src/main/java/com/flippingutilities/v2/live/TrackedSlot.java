@@ -25,6 +25,8 @@ public class TrackedSlot
 	 * When the order was placed, or first seen with nothing filled; null when it had fills by then (another client, mobile).
 	 */
 	Long createdAt;
+	/** When the order was last seen with nothing filled, or null: every order recorded in the slot before that is another. */
+	Long unfilledAt;
 	/** When the tracker first saw the order (its creation time when {@link #createdAt} is unknown). */
 	long firstSeenAt;
 	long filledQty;

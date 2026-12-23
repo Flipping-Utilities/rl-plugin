@@ -528,7 +528,7 @@ public final class GeRecorder
 			String id = res.getTrade().getId();
 			r.observe(of, res.seen()).thenAccept(as ->
 			{
-				if (as != null && !as.getId().equals(id))
+				if (as != null && !as.isAsSeen(id))
 				{
 					game.later(() -> renamed(of, id, as));
 				}

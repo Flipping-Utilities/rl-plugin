@@ -12,4 +12,10 @@ public class RecordedAs
 	 * when this one was first seen.
 	 */
 	Long anotherSince;
+
+	/** The tracker goes on with what it has. */
+	public boolean isAsSeen(String seenAs)
+	{
+		return anotherSince == null && id.equals(seenAs);
+	}
 }
