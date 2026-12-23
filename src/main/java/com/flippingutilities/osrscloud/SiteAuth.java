@@ -30,6 +30,42 @@ public class SiteAuth
 		SiteSession load();
 
 		void save(SiteSession session);
+
+		/** Something else (another client of this computer) wrote the session since the last load or save. */
+		default boolean changedElsewhere()
+		{
+			return false;
+		}
+	}
+
+	/** Why nobody is signed in. */
+	public enum SignedOut
+	{
+		BY_USER,
+		/** The site ended the session, or refused it. */
+		EXPIRED,
+		/** In another client of this computer. */
+		ELSEWHERE,
+	}
+
+	/** Why a device login ended without a session. */
+	public static class LoginFailed extends Exception
+	{
+		public enum Why
+		{
+			CODE_EXPIRED,
+			DENIED,
+			SITE_ERROR,
+		}
+
+		@lombok.Getter
+		private final Why why;
+
+		LoginFailed(Why why, String message)
+		{
+			super(message);
+			this.why = why;
+		}
 	}
 
 	@FunctionalInterface
@@ -48,6 +84,7 @@ public class SiteAuth
 
 	static final long REFRESH_MARGIN_MS = 120_000;
 	private static final int DEFAULT_POLL_SECONDS = 5;
+	static final int DEFAULT_CODE_SECONDS = 1800;
 
 	private final SiteApi api;
 	private final SessionStore store;
@@ -58,7 +95,7 @@ public class SiteAuth
 	private final Object jwtLock = new Object();
 	private volatile String jwt;
 	private volatile long jwtExpiresAt;
-	private volatile String lastLogoutReason;
+	private volatile SignedOut signedOut;
 	private ScheduledFuture<?> pendingPoll;
 	private CompletableFuture<Void> pendingLogin;
 
@@ -106,9 +143,35 @@ public class SiteAuth
 		store.save(session);
 	}
 
-	public String getLastLogoutReason()
+	/** Why the last session ended, null while there is one or none ended since the start. */
+	public SignedOut signedOut()
 	{
-		return lastLogoutReason;
+		return signedOut;
+	}
+
+	/**
+	 * Takes over the session another client of this computer stored: a sign-in or a sign-out there counts here too. Reads a
+	 * file when there is something new: the osrs.cloud thread calls it.
+	 */
+	public void follow()
+	{
+		if (!store.changedElsewhere())
+		{
+			return;
+		}
+		synchronized (this)
+		{
+			SiteSession stored = store.load();
+			if (stored == null || java.util.Objects.equals(stored.getSessionToken(), session.getSessionToken()))
+			{
+				return;
+			}
+			log.info("signed {} osrs.cloud in another RuneLite client", stored.isLoggedIn() ? "in to" : "out of");
+			signedOut = stored.isLoggedIn() ? null : SignedOut.ELSEWHERE;
+			session = stored;
+			invalidateJwt();
+		}
+		notifyListeners();
 	}
 
 	/**
@@ -149,7 +212,7 @@ public class SiteAuth
 		{
 			if (e.isUnauthorized())
 			{
-				logout("Your osrs.cloud session expired, please log in again");
+				expired(sessionToken, "the session expired");
 				throw new NotLoggedInException();
 			}
 			throw e;
@@ -158,6 +221,7 @@ public class SiteAuth
 		String sub = claims != null && claims.has("sub") ? claims.get("sub").getAsString() : null;
 		String name = claims != null && claims.has("name") && !claims.get("name").isJsonNull() ? claims.get("name").getAsString() : null;
 		boolean changed = false;
+		follow(); // what is saved below must not bring back a session another client ended meanwhile
 		synchronized (this)
 		{
 			if (!sessionToken.equals(session.getSessionToken()))
@@ -208,6 +272,11 @@ public class SiteAuth
 			}
 			invalidateJwt();
 		}
+		String sessionToken;
+		synchronized (this)
+		{
+			sessionToken = session.getSessionToken();
+		}
 		try
 		{
 			return call.call(getJwt());
@@ -216,7 +285,7 @@ public class SiteAuth
 		{
 			if (e.isUnauthorized())
 			{
-				logout("osrs.cloud rejected the session, please log in again");
+				expired(sessionToken, "osrs.cloud rejected the session");
 				throw new NotLoggedInException();
 			}
 			throw e;
@@ -236,16 +305,31 @@ public class SiteAuth
 		}
 	}
 
-	public void logout(String reason)
+	/** The user signs out. */
+	public void logout()
+	{
+		follow();
+		end(null, SignedOut.BY_USER, "signed out");
+	}
+
+	/** The site refused {@code sessionToken}: it goes, unless another client signed in again meanwhile. */
+	private void expired(String sessionToken, String reason)
+	{
+		follow();
+		end(sessionToken, SignedOut.EXPIRED, reason);
+	}
+
+	/** @param sessionToken only this session, null for any */
+	private void end(String sessionToken, SignedOut why, String reason)
 	{
 		synchronized (this)
 		{
-			if (!session.isLoggedIn())
+			if (!session.isLoggedIn() || (sessionToken != null && !sessionToken.equals(session.getSessionToken())))
 			{
 				return;
 			}
 			log.info("logging out of osrs.cloud: {}", reason);
-			lastLogoutReason = reason;
+			signedOut = why;
 			session.setSessionToken(null);
 			session.setUserId(null);
 			session.setUserName(null);
@@ -273,11 +357,15 @@ public class SiteAuth
 				SiteApi.DeviceCode code = api.requestDeviceCode();
 				if (code == null || code.getDevice_code() == null || code.getUser_code() == null)
 				{
-					future.completeExceptionally(new IllegalStateException("osrs.cloud did not return a login code"));
+					future.completeExceptionally(new LoginFailed(LoginFailed.Why.SITE_ERROR, "no login code"));
 					return;
 				}
+				if (future.isDone())
+				{
+					return; // cancelled meanwhile: no page opens any more
+				}
 				onCode.accept(code);
-				long deadline = clock.getAsLong() + (code.getExpires_in() > 0 ? code.getExpires_in() : 1800) * 1000L;
+				long deadline = clock.getAsLong() + (code.getExpires_in() > 0 ? code.getExpires_in() : DEFAULT_CODE_SECONDS) * 1000L;
 				int interval = code.getInterval() > 0 ? code.getInterval() : DEFAULT_POLL_SECONDS;
 				schedulePoll(executor, code.getDevice_code(), future, interval, deadline);
 			}
@@ -321,7 +409,7 @@ public class SiteAuth
 		}
 		if (clock.getAsLong() > deadline)
 		{
-			future.completeExceptionally(new IllegalStateException("The login code expired, please try again"));
+			future.completeExceptionally(new LoginFailed(LoginFailed.Why.CODE_EXPIRED, "the login code expired"));
 			return;
 		}
 		int next = interval;
@@ -338,7 +426,7 @@ public class SiteAuth
 					invalidateJwt();
 					store.save(session);
 				}
-				lastLogoutReason = null;
+				signedOut = null;
 				try
 				{
 					getJwt();
@@ -359,18 +447,18 @@ public class SiteAuth
 			}
 			else if ("expired_token".equals(error))
 			{
-				future.completeExceptionally(new IllegalStateException("The login code expired, please try again"));
+				future.completeExceptionally(new LoginFailed(LoginFailed.Why.CODE_EXPIRED, "the login code expired"));
 				return;
 			}
 			else if ("access_denied".equals(error))
 			{
-				future.completeExceptionally(new IllegalStateException("The login was denied"));
+				future.completeExceptionally(new LoginFailed(LoginFailed.Why.DENIED, "the login was denied"));
 				return;
 			}
 			else if (!"authorization_pending".equals(error))
 			{
-				future.completeExceptionally(new IllegalStateException(
-					token.getError_description() != null ? token.getError_description() : error));
+				future.completeExceptionally(new LoginFailed(LoginFailed.Why.SITE_ERROR,
+					token.getError_description() != null ? token.getError_description() : String.valueOf(error)));
 				return;
 			}
 		}

@@ -206,6 +206,24 @@ public class ExportTest
 			assertEquals(7, withVoided.split("\r\n").length);
 			assertTrue(withVoided.contains(",f5-x,flip,v2,105,2,2,200,300,0,0,100,"));
 			assertTrue(withVoided.trim().endsWith(",1"));
+
+			// the sidebar's spreadsheet: names at the end, and a second account goes under the first without a header
+			for (CsvExporter.Kind kind : CsvExporter.Kind.values())
+			{
+				ByteArrayOutputStream both = new ByteArrayOutputStream();
+				int first = CsvExporter.export(s, kind, null, null, false, new CsvExporter.Extra(true, "Pak hem", id -> "Item " + id), both);
+				int second = CsvExporter.export(s, kind, null, null, false, new CsvExporter.Extra(false, null, id -> null), both);
+				String[] lines = both.toString("UTF-8").split("\r\n");
+				assertEquals(1 + first + second, lines.length);
+				assertTrue(lines[0], lines[0].endsWith(",item,account_name"));
+				int cells = lines[0].split(",", -1).length;
+				for (String line : lines)
+				{
+					assertEquals(line, cells, line.split(",", -1).length);
+				}
+				assertTrue(lines[1], lines[1].endsWith(",Item 100,Pak hem"));
+				assertTrue("nothing known: empty", lines[first + 1].endsWith(",,"));
+			}
 		}
 	}
 

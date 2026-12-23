@@ -856,6 +856,52 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A backup restored while the account syncs changes this PC only, as the question on the page says: the site and the other PC
+	 * keep the newer offers, later ones sync as before, and the undo puts everything in step again.
+	 */
+	@Test
+	public void aRestoredBackupMeetsTheSite() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(53, 30, h("9801"));
+		b.seedEmpty(x, h("9801"));
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login(h("9801"), x);
+		a.flip(h("9801"), 4151, 3, 1_500_000, 1_550_000);
+		settle();
+		net.runelite.client.util.Filepath file = net.runelite.client.util.Filepath.Unchecked.getRooted(a.root).joinSegment("mine.jsonl");
+		a.rt.backupTo(h("9801"), file).join();
+		long was = profit(a);
+		a.flip(h("9801"), 12934, 100, 140, 170);
+		settle();
+		long newer = profit(a);
+		assertTrue(newer > was);
+
+		net.runelite.client.util.Filepath before = a.rt.restoreFrom(h("9801"), file).join().before;
+		settle();
+		assertEquals("this PC is back at the backup", was, profit(a));
+		assertEquals("the other PC keeps the newer offers", newer, profit(b));
+		site.advance(3_600_000);
+		settle();
+		assertEquals(was, profit(a));
+		assertEquals(newer, profit(b));
+
+		a.rt.restoreFrom(h("9801"), before).join();
+		a.flip(h("9801"), 4151, 1, 1_500_100, 1_560_100);
+		settle();
+		check("after the undo");
+	}
+
+	private long profit(Pc p)
+	{
+		return p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(h("9801"))).join().getTotal().getProfit();
+	}
+
+	/**
 	 * B2: the plugin folder copied to another PC (the usual way to bring a 1.x history along): the same install id on two
 	 * machines. Each machine has its own lease identity, so only one of them writes the account.
 	 */

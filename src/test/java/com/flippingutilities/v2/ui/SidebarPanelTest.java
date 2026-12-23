@@ -398,25 +398,31 @@ public class SidebarPanelTest
 	}
 
 	@Test
-	public void portedScreensOpenFromAboutAndGoBack() throws Exception
+	public void theSettingsLeadToEveryPageAndBack() throws Exception
 	{
 		edt(() ->
 		{
-			panel.openAbout();
-			AboutScreen about = panel.screen(SidebarPanel.ABOUT);
-			assertFalse("hidden without a source", button(about, "Offer setup hotkeys…").isVisible());
+			panel.openSettings();
+			SettingsScreen settings = panel.screen(SidebarPanel.SETTINGS);
+			assertFalse("hidden without a source", row(settings, "Offer hotkeys").isVisible());
 
 			ctl = new SidebarController(SidebarV2Preview.withSurfaces(ctl.sources()), state, null, Runnable::run, Runnable::run);
 			panel = new SidebarPanel(ctl, null);
 			panel.setSize(242, 900);
 			panel.refreshAll();
-			panel.openAbout();
-			about = panel.screen(SidebarPanel.ABOUT);
-			assertTrue(button(about, "Offer setup hotkeys…").isVisible());
-			button(about, "Custom recipes…").doClick();
+			panel.openSettings();
+			settings = panel.screen(SidebarPanel.SETTINGS);
+			assertTrue(row(settings, "Offer hotkeys").isVisible());
+			row(settings, "osrs.cloud").press();
+			assertEquals(SidebarPanel.CLOUD, panel.currentCard());
+			panel.back();
+			row(settings, "Backup and data").press();
+			assertEquals(SidebarPanel.DATA, panel.currentCard());
+			panel.back();
+			row(settings, "Custom recipes").press();
 			assertEquals(SidebarPanel.CUSTOM_RECIPES, panel.currentCard());
 			panel.back();
-			button(about, "Offer setup hotkeys…").doClick();
+			row(settings, "Offer hotkeys").press();
 			assertEquals(SidebarPanel.OFFER_SETUP, panel.currentCard());
 			assertEquals(2, panel.depth());
 			panel.back();
@@ -427,6 +433,24 @@ public class SidebarPanelTest
 			assertEquals(SidebarPanel.GE_IMPORT, panel.currentCard());
 			assertEquals(1, panel.depth());
 		});
+	}
+
+	private static com.flippingutilities.v2.ui.components.SettingRow row(java.awt.Container c, String title)
+	{
+		for (java.awt.Component k : c.getComponents())
+		{
+			if (k instanceof com.flippingutilities.v2.ui.components.SettingRow
+				&& ((com.flippingutilities.v2.ui.components.SettingRow) k).accessibleText().startsWith(title))
+			{
+				return (com.flippingutilities.v2.ui.components.SettingRow) k;
+			}
+			com.flippingutilities.v2.ui.components.SettingRow found = k instanceof java.awt.Container ? row((java.awt.Container) k, title) : null;
+			if (found != null)
+			{
+				return found;
+			}
+		}
+		return null;
 	}
 
 	private static com.flippingutilities.v2.ui.components.FlatButton button(java.awt.Container c, String text)

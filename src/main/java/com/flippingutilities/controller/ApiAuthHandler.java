@@ -7,40 +7,33 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
  * This class handles all of the extra logic associated with performing logins.
  * ALL attempts to login with the api MUST go through this class.
- * Its main responsibility is ensuring that there is a central place where  components can subscribe to successful
- * logins and fire off some action whenever a login happens.
+ * Its main responsibility is ensuring that there is a central place that knows how that login does.
  */
 @Slf4j
 public class ApiAuthHandler {
     FlippingPlugin plugin;
     @Getter
     @Setter
-    private boolean hasValidJWT;
-    private Set<String> successfullyRegisteredRsns = new HashSet<>();
-    List<Runnable> validJwtSubscriberActions = new ArrayList<>();
-    List<Consumer<Boolean>> errorsSubscribers = new ArrayList<>();
+    private volatile boolean hasValidJWT;
+    /** The stored login ran out: only a new token helps. */
+    @Getter
+    private volatile boolean expired;
+    /** The login is there, but the api didn't take it, or couldn't be asked. */
+    @Getter
+    private volatile boolean troubled;
+    private final Set<String> successfullyRegisteredRsns = ConcurrentHashMap.newKeySet();
 
     public ApiAuthHandler(FlippingPlugin plugin) {
         this.plugin = plugin;
-    }
-
-    public void subscribeToLogin(Runnable r) {
-        this.validJwtSubscriberActions.add(r);
-    }
-
-    public void subscribeToError(Consumer<Boolean> consumer) {
-        this.errorsSubscribers.add(consumer);
     }
 
     /** The stored token, or null (signed out, or the profile options aren't read yet). */
@@ -59,6 +52,13 @@ public class ApiAuthHandler {
     public void signOut() {
         setJwt(null);
         hasValidJWT = false;
+        expired = false;
+        troubled = false;
+    }
+
+    /** The api took something of this login. */
+    void worked() {
+        troubled = false;
     }
 
     /**
@@ -70,7 +70,7 @@ public class ApiAuthHandler {
     }
 
     /**
-     * Validates the stored session against the api so that problems with it surface in the login panel.
+     * Validates the stored session against the api so that problems with it surface on the osrs.cloud page.
      */
     public void checkApiSession() {
         if (!hasValidJWT) {
@@ -79,7 +79,7 @@ public class ApiAuthHandler {
         plugin.getApiRequestHandler().getUser().whenComplete((user, exception) -> {
             if (exception != null) {
                 log.warn("failed to validate session, error: ", exception);
-                errorsSubscribers.forEach(c -> c.accept(true));
+                troubled = true;
             }
         });
     }
@@ -99,16 +99,15 @@ public class ApiAuthHandler {
         try {
             Jwt jwt = Jwt.fromString(jwtString, plugin.gson);
             if (jwt.isExpired()) {
-                //TODO display a message about having to relog using a new token from flopper
                 log.debug("jwt is expired, prompting user to re log");
                 hasValidJWT = false;
+                expired = true;
                 return CompletableFuture.completedFuture("expired");
             } else if (jwt.shouldRefresh()) {
                 return refreshJwt(jwtString);
             } else {
                 log.debug("jwt is valid");
                 hasValidJWT = true;
-                validJwtSubscriberActions.forEach(Runnable::run);
                 return CompletableFuture.completedFuture("valid jwt");
             }
         }
@@ -126,12 +125,12 @@ public class ApiAuthHandler {
         return newJwtFuture.whenComplete((newJwt, exception) -> {
             if (exception != null) {
                 log.warn("failed to refresh jwt, error: ", exception);
-                hasValidJWT = false; //validJwt is false by default, just setting it here for clarity
+                hasValidJWT = false;
+                troubled = true;
             } else {
                 setJwt(newJwt);
                 hasValidJWT = true;
                 log.debug("successfully refreshed jwt");
-                validJwtSubscriberActions.forEach(Runnable::run);
             }
         });
     }
@@ -176,7 +175,8 @@ public class ApiAuthHandler {
             } else {
                 setJwt(jwt);
                 hasValidJWT = true;
-                validJwtSubscriberActions.forEach(Runnable::run);
+                expired = false;
+                troubled = false;
                 log.debug("successfully logged in with token!");
                 if (plugin.getCurrentlyLoggedInAccount() != null) {
                     checkRsn(plugin.getCurrentlyLoggedInAccount());

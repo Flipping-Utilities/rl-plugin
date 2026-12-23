@@ -1,5 +1,6 @@
 package com.flippingutilities.ui.widgets;
 
+import com.flippingutilities.utilities.ClockTime;
 import com.flippingutilities.model.Timestep;
 import com.flippingutilities.model.TimeseriesPoint;
 import com.flippingutilities.model.TimeseriesResponse;
@@ -912,7 +913,7 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
         long range = maxTimeRangeSeconds > 0 ? maxTimeRangeSeconds : timestep.getMaxTimeRangeSeconds();
         long start = now - range;
         java.time.ZoneId zone = java.time.ZoneId.systemDefault();
-        int labelW = fm.stringWidth("00:00") + 8;
+        int labelW = fm.stringWidth(ClockTime.onAxis(java.time.LocalTime.of(22, 0))) + 8;
         long step = 3600;
         for (long h : new long[]{1, 2, 3, 4, 6, 12}) {
             step = h * 3600;
@@ -921,13 +922,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
             }
         }
         java.time.ZonedDateTime t = java.time.Instant.ofEpochSecond(start).atZone(zone).truncatedTo(java.time.temporal.ChronoUnit.HOURS);
-        java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("HH:mm");
         int stepHours = (int) (step / 3600);
         while (t.toEpochSecond() <= now) {
             long ts = t.toEpochSecond();
             if (ts >= start && t.getHour() % stepHours == 0) {
                 int x = bounds.x + (int) Math.round(bounds.width * (ts - start) / (double) range);
-                String label = f.format(t);
+                String label = ClockTime.onAxis(t.toLocalTime());
                 int w = fm.stringWidth(label);
                 if (x - w / 2 >= bounds.x - 2 && x + w / 2 <= bounds.x + bounds.width + 2) {
                     g2d.drawString(label, x - w / 2, bottomY);

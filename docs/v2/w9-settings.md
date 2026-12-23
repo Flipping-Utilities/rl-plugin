@@ -1,97 +1,88 @@
-# W9 settings, Data screen and W10 self-check (plugin side)
+# Settings, osrs.cloud, Backup and data; the self-check
 
-What this stream changed, the seams other streams fill in, and how to build a beta. Plan: `scratch/v2-poc/PLAN.md`
-W9 (A2, A6, B5) and W10; rework detail in `REWORK.md` A2/A6.
+Where everything a player can set is, and what each page promises. Render the pages with `./gradlew renderSettings -Pout=<dir>`.
 
-## RuneLite config (A2)
+Every option has **one** place:
 
-`FlippingConfig`, in this order. Keys did not change (sections are display only), except where listed under
-"Migration".
+| Where | What |
+|---|---|
+| Settings (the gear in the sidebar's header), `SettingsScreen` | the list of the places below, links, what the colours mean, the version |
+| RuneLite's settings of the plugin ("In-game options"), `FlippingConfig` | what the plugin shows in the game, chat and notifications, the charts, the clock |
+| osrs.cloud (the cloud button in the header), `CloudScreen` | the sign-in, how the sync does, a switch for each thing that is sent, the Flopper bot |
+| Backup and data, `DataScreen` | per account: backup, restore, spreadsheet, delete, bring back, the 1.x file |
+| Offer hotkeys, Custom recipes | their own pages, saved with the profile's options (`accountwide.json`) |
+
+## RuneLite config
+
+Keys never change; sections and names may. Hidden keys are set on a sidebar page or are state.
 
 | Section | Settings (key) |
 |---|---|
-| Slots | Idle after (`tradeStagnationTime`), Coloured slot borders (`slotBordersEnabled`); hidden: `sidebarState` |
-| Charts | `quickLookupEnabled`, `offerPageChartEnabled`, `priceGraphTimestep`, `priceGraphFitToData` |
-| Hotkeys & offer setup | W11: `offerStripEnabled`, `undercutGp`, `undercutPercent`, `targetMarginPercent` |
-| In-game | W11: `slotStatusEnabled`, `slotFooterEnabled`, `repriceEnabled`, `sessionHudEnabled`, `floatingProfitEnabled`, `geSearchLineEnabled`, `chartLinesEnabled` |
-| Notifications | W11: `chatFlipLines`, `chatIdleLines`, `chatLimitResetLines`, `notifyOfferCompleted`, `notifySlotIdle`, `notifyOutbid` |
-| **Privacy & sync** | Sync trades with osrs.cloud (`syncTrades`), Prices from osrs.cloud (`pricesFromOsrsCloud`), Allow osrs.cloud requests without login (`allowOsrsCloudWithoutLogin`), Self-check report (`selfCheckReport`), Share live GE slots with osrs.cloud (`shareLiveSlots`, on by default: it gates the existing slot push) |
-| osrs.cloud (advanced), closed | `siteUrl`, `convexUrl` |
+| GE slots | Status icon (`slotStatusEnabled`), Profit and time (`slotFooterEnabled`), Coloured borders (`slotBordersEnabled`), Idle after (`tradeStagnationTime`), Re-price button (`repriceEnabled`), Price chart on hover (`quickLookupEnabled`) |
+| Offer screen | Price and quantity chips (`offerStripEnabled`), Undercut by gp / % (`undercutGp`, `undercutPercent`), Profit target (`targetMarginPercent`), Price chart (`offerPageChartEnabled`) |
+| Charts and clock | Time range (`priceGraphTimestep`), Fit to prices (`priceGraphFitToData`), Your prices on the chart (`chartLinesEnabled`), 12-hour clock (`twelveHourFormat`) |
+| Also in the game | Session box (`sessionHudEnabled`), GE search results (`geSearchLineEnabled`), Floating profit (`floatingProfitEnabled`) |
+| Chat messages | Each flip (`chatFlipLines`), GE limit resets (`chatLimitResetLines`), Offer goes idle (`chatIdleLines`) |
+| Notifications | Offer completed (`notifyOfferCompleted`), Outbid or undercut (`notifyOutbid`), Offer goes idle (`notifySlotIdle`) |
+| hidden, on the osrs.cloud page | `syncTrades`, `shareLiveSlots`, `pricesFromOsrsCloud`, `selfCheckReport` |
+| hidden, development and state | the site's address, `sidebarState`, `configVersion` |
 
-Privacy & sync is **all off by default**:
-
-- `syncTrades` now defaults to off. Agreeing to the osrs.cloud login dialog ("Logging in will submit your GE trades…")
-  turns it on, so logging in still syncs, and nothing is sent before that agreement. (The key was never in a Hub release.)
-- `pricesFromOsrsCloud` is the papi consent: the item page's `MarketSourceSelector` (W5, wired in `SidebarV2`) uses papi
-  only when logged in **and** this is on. W5 first used `OsrsCloudAccess.isAllowed()` as consent, which is true for
-  anyone logged in.
-- `selfCheckReport` is `Beta builds only` (default) / `On` / `Off`. Not a checkbox, because RuneLite writes defaults
-  to the profile on first run: a boolean defaulting to "on in beta" would stay on when a tester moves to the Hub
-  build. `Beta builds only` keeps meaning "only while this is a beta build".
-- `donateHistory` is gone (nothing read it): testers send the file from Data, Export my history.
-
-### Removed
-
-- Auto-Save section: `autoSaveEnabled`, `autoSaveInterval`, `showAutoSaveDisplay`. 2.0 journals append on every event.
-- The 1.x screens' settings: `verboseView`, `remainingGELimitProfit`, `roiGradientMax`, `twelveHourFormat`,
-  `slotTimersEnabled`, `slotTimerBuyTextColor`, `slotTimerSellTextColor`, `includeNotedItems`, `includeUntradeableItems`,
-  `defaultRecipeSort`, `defaultRecipeSortDirection`. Their saved values stay: the Plugin Hub release reads them.
-- The betas' `classicSidebar`, `flipAlgorithm` and `hybridCutoverAt` (never in a Hub release: unset).
-- `marginCheckLoss` (already gone from the interface; its saved value is now cleaned up).
+- **12-hour clock** is 1.x's setting, on by default as it was there. Every time of day goes through `utilities.ClockTime`: charts
+  in the game and in the sidebar, the sidebar's lists, the sign-in code. Lengths of time ("2h14") don't change.
+- **"In-game options" opens RuneLite's page** by posting the event of an overlay's "Configure" menu entry
+  (`FlippingPlugin.openPluginSettings`): plugins have no other way to it.
+- `selfCheckReport` is `Beta builds only` (default) / `On` / `Off` in the profile and one switch on the page. RuneLite writes
+  defaults to the profile on first run: a boolean that is on in a beta would stay on when a tester moves to the Hub build.
 
 ### Migration (`v2/settings/ConfigMigration`)
 
 Runs first in `startUp`, once per profile (hidden `configVersion`), through `ConfigManager`:
 
-- **Unsets** the betas' keys and the leftovers older releases never cleaned up (found in the `FlippingConfig`
-  history on master): `autoFreezeMargin`, `outOfDateWarning`, `storeTradeHistory`, `favoriteSearchCode`,
-  `multiAccTracking`, `showTax`, `subInfoFont`, `test`, `wikiAutoRefresh`, `dataSource`, `storageType`,
-  `sqliteMaintenance`.
-- **Renames** `priceGraphEnabled` → `quickLookupEnabled`. That rename happened in a004b289 without a migration, so
-  people who had turned the quick-look chart off got it back. The old value wins when the new key is unset or holds
-  its default (RuneLite stored the default on first run); a value chosen under the new name is kept.
+- **Unsets** the betas' own keys and the leftovers older releases never cleaned up.
+- **Leaves** the 1.x settings 2.0 doesn't read (`REMOVED_IN_2_0`): the Plugin Hub release reads them from the same profile.
+- **Renames** `priceGraphEnabled` → `quickLookupEnabled`. The old value wins when the new key is unset or holds its default.
+- **Splits** (`splitSlotSwitch`, once) 1.x's switch for the enhanced GE slots, which was in its login window and is kept with the
+  profile's options: whoever had it off keeps the borders and the chart on hover off. The switch itself stays for a 1.x client.
 
 A test fails if a retired key is still declared, if a rename target is missing, or if a visible setting is outside
 the planned sections. Rule for later changes: never rename or remove a key without an entry here and a version bump.
 
-## Data screen (A2 / A6 / B5)
+## osrs.cloud
 
-`v2/data/ui/DataScreen`, a 225 px panel per account. It replaces the 1.x `SettingsPanel` (deleted; it was no longer
-reachable). The sidebar opens it in a window from
-About > "Data, export and backup…" (`SidebarHost.openData`). W5's About screen keeps the community links there.
+`controller.CloudAccount` makes the page's snapshot (`CloudSnapshot`) from `OsrsCloudSession`, the sync and the Flopper login.
 
-Renders (offscreen, `DataScreenRenderTest` / `DataScreenPreview`):
-[this build](renders/w9/01-data-today.png), [with W1–W3](renders/w9/02-data-v2.png),
-[group preview + toast](renders/w9/03-data-group-preview-and-toast.png).
+- **What is sent stands next to the button that sends it**, with the Plugin Hub's words about third parties, so no dialog asks
+  again. Nothing is sent before a sign-in, apart from the health report if it is on. Signing in turns "Sync trades" on.
+- **States**: signed out (and why: the code ran out, refused on the site, no connection, the sign-in ran out, signed out in another
+  window), asking for a code, the code to approve, then how the sync does: first sync later, syncing, synced, synced by the
+  other RuneLite window, no connection, the site has a problem, the plugin is too old, off. `CloudWords` has one word for the header,
+  one line for the page, and says that trades are safe on this computer when the sync isn't working.
+- **No token is ever shown or logged** (`SecretsStayOutOfLogsTest`): not in an exception, not in a `toString`. The Flopper token
+  is typed into a password field and forgotten once it is used.
 
-| Section | What | Backed by today | Seam |
-|---|---|---|---|
-| Upgrade to 2.0 | state, one-line detail, "Looks right, switch to 2.0" while the upgrade waits (the sidebar card's same action), Redo setup… | "Not upgraded yet", button disabled | W3: `DataModel.migration`, `confirmUpgrade` (`V2Runtime.confirm`), `redoSetup` |
-| Old file | 1.x file name, in use / kept up to date until you confirm / no longer written since… | "in use, the only copy" + last save | W1: `DataModel.v1File` (dual-write state) |
-| Account group | one group per account; changing it shows a previewed recalculation with Apply / Cancel | disabled: "Groups come with the 2.0 storage" | W2: `groups`, `previewGroupChange`, `applyGroupChange` |
-| Standing rules | list with Turn off; reverting past changes happens in Changes | empty state | W2: `rules`, `turnOffRule` |
-| Export & backup | CSV (trades / fills / transactions × period), Back up… / Restore…, a pointer to the GE History tab, Export my history… | CSV over the records, backups | W1: `DataModel.csv()` over records, `backup`, `restore` |
-| Delete account | the only confirm dialog: Export first… / Delete / Cancel; blocked for the logged-in account | `V2Runtime.deleteAccount` (the 1.x file stays unless ticked) | |
-| About | version + channel, Discord, GitHub, Twitter, website | — | — |
+## Backup and data
 
-Each section is a folding card whose header shows its status ("Upgrade to 2.0 · review and confirm", "Account group ·
-Mains (2)"). Only sections that need attention (an upgrade to confirm or set up, a failed one, a pending group change)
-start open, so the screen reads as a summary first. A pending group change shows the chosen group in the combo with a
-"Not applied yet" preview. A disabled delete button is grey like any disabled button (the reason is its tooltip and
-the line under it), not red. Card sub-headings are near-white and key labels grey; links are light underlined text.
+`DataScreen` over `DataSource` (`v2.runtime.LedgerDataSource`), of the account picked at the top or of all of them. All of it runs on the
+sidebar's worker and the ledger thread, never on the Swing or client thread; the page says what it is doing, and one thing runs at a time.
 
-Rules followed: no confirm dialogs except delete; results show in the sidebar's toast, pinned to the bottom; all file
-work runs on the plugin executor; accounts are keyed by account hash when known (`Account.key`), with the RSN shown.
-Vocabulary: no lot / pool / rematch in the copy.
+| Action | Before | After |
+|---|---|---|
+| Back up | - | one file, one or all accounts |
+| Restore | the file is read first; a card says whose it is, of when, and how many newer offers aren't in it | what was there is an automatic backup; undo |
+| Save spreadsheet | - | CSV of flips, offers or fills, of a period |
+| Delete | a card names the account; blocked while it is logged in | moved to `accounts/.deleted`; undo, and "Bring back" later |
+| 1.x file | - | put back, or written with the 2.0 trades, for a player who goes back to 1.x |
+
+- A backup of all accounts restores the picked one. A backup of an account that isn't open here is refused with the reason.
+- A restore changes this computer only: with sync on, the site and the other computers keep the newer offers (the question says so) and
+  this one doesn't get them back by itself; the undo puts all in step again (`MultiPcSyncTest.aRestoredBackupMeetsTheSite`).
+- An account with a new history isn't replaced by "Bring back": the page says so, and the old history can still be restored.
+- `DeletedAccountsTest` has a crash halfway, a file held open and a second client for these.
 
 Periods (`DataPeriod`): All time, Today, This week (Monday start), This month, This year, Last year, Last 7 days,
-Last 30 days, in the user's time zone.
+Last 30 days, in the user's time zone. CSV: RFC 4180 quoting; text a spreadsheet would run as a formula is prefixed with `'`.
 
-CSV columns. Trades: `time_utc, account, item_id, item, side, state, quantity, price_each, total_gp, trade_id`.
-Transactions (1.x flips until W2): `time_utc, account, item_id, item, quantity, buy_each, sell_each_after_tax,
-tax_each, profit_gp, open`. RFC 4180 quoting; text a spreadsheet would run as a formula is prefixed with `'`.
-
-### GE history tab: add untracked trades
+## GE history tab: add untracked trades
 
 `GeHistoryDedup` + `GeHistoryImport`. The tab shows the last completed offers without times, so an entry is matched on
 item, side, quantity filled and pre-tax price each, as a **multiset** against the account's 40 most recent finished
@@ -147,9 +138,9 @@ runelite-plugin.properties.
 `-Pchannel` wins over the suffix. A placeholder that somehow survived still reads as `dev`, which keeps the self-check
 off by default.
 
-## Export my history (W10)
+## Anonymous copy (W10)
 
-Data > Export my history… writes every account's 1.x file as anonymised JSONL (`AnonymisedHistoryExport`): a header
+"Copy for the developers" on the Backup and data page writes every account's 1.x file as anonymised JSONL (`AnonymisedHistoryExport`): a header
 line, one line per item (`{"kind":"item","account":"account-1","item":{…}}`), one line per account with the other
 top-level fields. The file is streamed and kept as written (both time encodings, old field names, duplicates: what
 the converter must survive). Removed: account names (file name → `account-N`; `fB`, sync outbox, slot timers), free
@@ -162,13 +153,3 @@ count of each quirk injected: both `Instant` encodings, missing uuids, duplicate
 two snapshots of one trade, stuck orders, 2020 field names (`qSLQ`, `vSQ`, `vFO`, `mCBP`…, `sH`), missing
 `tradeStartedAt` / `fB`, offline fills and floored prices. Every file loads with the 1.x model (tested), so W1/W3 can
 assert their converter on the same input 1.x reads.
-
-## Open questions
-
-1. History donation: the setting exists, but there is no upload endpoint. Upload the anonymised export to
-   prices.osrs.cloud when `donateHistory` is on, or keep it manual (testers send the file)?
-2. The self-check cadence differs from the site doc (daily vs hourly + shutdown). Fine as is, or update the doc?
-3. `syncTrades` default off + turned on by the login consent: OK, or should the login dialog offer sync and papi as
-   two separate choices (B4 "offered together once")?
-4. Groups setup creates no groups yet (the combo lists existing ones). Should creating a group live in Data, or in
-   the W5 account selector?

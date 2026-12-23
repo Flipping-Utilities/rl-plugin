@@ -6,9 +6,7 @@ import com.flippingutilities.itemview.PapiMarketSource;
 import com.flippingutilities.itemview.RuneLiteItemCatalog;
 import com.flippingutilities.itemview.WikiMarketSource;
 import com.flippingutilities.ui.itemview.ItemIcons;
-import com.flippingutilities.ui.login.LoginPanel;
 import com.flippingutilities.ui.uiutilities.UIUtilities;
-import com.flippingutilities.v2.data.ui.DataScreen;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
 import com.flippingutilities.v2.runtime.AccountDirectory;
 import com.flippingutilities.v2.runtime.ItemNames;
@@ -21,12 +19,13 @@ import com.flippingutilities.v2.ui.SidebarViewState;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
-import com.flippingutilities.v2.runtime.LedgerDataModel;
+import com.flippingutilities.v2.runtime.LedgerDataSource;
 import com.flippingutilities.v2.recipes.RecipeEditor;
 import com.flippingutilities.v2.runtime.GeHistoryImporter;
 import com.flippingutilities.v2.runtime.GeRecorder;
 import com.flippingutilities.v2.runtime.LedgerSidebarSource;
 import com.flippingutilities.v2.runtime.Stars;
+import com.flippingutilities.v2.settings.BuildInfo;
 import com.flippingutilities.v2.settings.ProfileOfferSetup;
 import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.ui.MigrationWizard;
@@ -63,9 +62,6 @@ final class SidebarV2
 	private final SidebarViewState state;
 	/** W4 over the running ledger (suggestions, resolve actions, the [Flip] chat hint). */
 	private final UnresolvedWiring unresolved;
-	private JDialog loginModal;
-	private JDialog dataModal;
-	private DataScreen dataScreen;
 	private JDialog migrationModal;
 	private MigrationWizard wizard;
 	/** Item names: the tradeable items list, and the client thread for the rest. */
@@ -83,7 +79,7 @@ final class SidebarV2
 	/** The GE history tab's entries, for the untracked trades screen. */
 	private final GeHistoryImporter geImport;
 
-	SidebarV2(FlippingPlugin plugin, ConfigManager configManager, LoginPanel loginPanel)
+	SidebarV2(FlippingPlugin plugin, ConfigManager configManager, CloudAccount cloud)
 	{
 		this.plugin = plugin;
 		this.configManager = configManager;
@@ -122,10 +118,8 @@ final class SidebarV2
 		WikiMarketSource wiki = new WikiMarketSource(plugin.getTimeseriesFetcher(), liveQuotes);
 		MarketSourceSelector market = new MarketSourceSelector(
 			() -> plugin.getOsrsCloud() != null && plugin.getOsrsCloud().isLoggedIn(),
-			// papi consent is its own setting (Privacy & sync > Prices from osrs.cloud, off by default); being logged in
-			// alone makes OsrsCloudAccess.isAllowed() true, so it is not consent
-			() -> plugin.getConfig().pricesFromOsrsCloud()
-				&& plugin.getOsrsCloudAccess() != null && plugin.getOsrsCloudAccess().isAllowed(),
+			// its own switch on the osrs.cloud page, off by default: being signed in is not consent to it
+			() -> plugin.getConfig().pricesFromOsrsCloud(),
 			plugin::getCurrentWikiDataSource, wiki,
 			base -> new PapiMarketSource(plugin.getHttpClient(), plugin.gson, base, Clock.systemUTC(), liveQuotes));
 
@@ -137,10 +131,12 @@ final class SidebarV2
 			.offerSetup(new ProfileOfferSetup(plugin::getProfileOptions))
 			.recipes(new RecipeEditor(plugin.getRecipeService(), names))
 			.geImport(geImport)
+			.cloud(cloud)
+			.data(new LedgerDataSource(this::runtime, directory, names))
 			.catalog(new RuneLiteItemCatalog(plugin.getItemManager(), this::tradedADay))
 			.market(market)
 			.icons(ItemIcons.of(plugin.getItemManager()))
-			.version(() -> ledger.version() * 31 + unresolved.version())
+			.version(() -> (ledger.version() * 31 + unresolved.version()) * 31 + cloud.version())
 			.build();
 		plugin.v2().addListener(unresolved::runtimeChanged);
 		// each account's 1.x favourites become stars once; other clients' stars are looked for every few seconds
@@ -158,13 +154,19 @@ final class SidebarV2
 		SidebarController ctl = new SidebarController(sources, state, this::save, worker, loads, SwingUtilities::invokeLater);
 		// another history folder (or 2.0 switched on/off): results read from the old runtime are dropped
 		plugin.v2().addListener(r -> ctl.invalidate());
-		panel = new SidebarPanel(ctl, new Host(loginPanel));
+		panel = new SidebarPanel(ctl, new Host());
 	}
 
 	private V2Runtime runtime()
 	{
 		V2Integration v2 = plugin.v2();
 		return v2 == null ? null : v2.runtime();
+	}
+
+	/** An account's display name, for its hash. */
+	String accountName(String accountId)
+	{
+		return directory.displayName(accountId);
 	}
 
 	private String itemName(int itemId)
@@ -472,62 +474,19 @@ final class SidebarV2
 		}
 	}
 
-	/** The profile button and the windows around the sidebar. */
+	/** What opens around the sidebar. */
 	private final class Host implements SidebarHost
 	{
-		private final LoginPanel loginPanel;
-
-		Host(LoginPanel loginPanel)
-		{
-			this.loginPanel = loginPanel;
-		}
-
 		@Override
 		public String version()
 		{
-			return "2.0";
+			return BuildInfo.get().toString();
 		}
 
 		@Override
-		public boolean signedIn()
+		public void openPluginSettings()
 		{
-			return plugin.getApiAuthHandler() != null && plugin.getApiAuthHandler().isHasValidJWT();
-		}
-
-		@Override
-		public void openProfile()
-		{
-			if (loginPanel == null)
-			{
-				return;
-			}
-			if (loginModal == null)
-			{
-				loginModal = UIUtilities.createModalFromPanel(panel, loginPanel);
-			}
-			loginModal.pack();
-			loginModal.setLocationRelativeTo(panel);
-			loginModal.setVisible(true);
-		}
-
-		@Override
-		public void openData()
-		{
-			if (dataModal == null)
-			{
-				// backup, restore, confirm, review and the 1.x copy wait on the ledger (join): they run on the sidebar's own worker,
-				// never on RuneLite's scheduler, which every plugin shares
-				dataScreen = new DataScreen(new LedgerDataModel(SidebarV2.this::runtime, directory,
-					hash -> runtime() == null ? java.util.concurrent.CompletableFuture.completedFuture(false) : runtime().review(hash),
-					hash -> SwingUtilities.invokeLater(() -> openMigration(hash))), worker, null);
-				dataScreen.setPreferredSize(new Dimension(PluginPanel.PANEL_WIDTH + 17, 640));
-				dataModal = UIUtilities.createModalFromPanel(panel, dataScreen);
-				dataModal.setTitle("Flipping Utilities: data");
-			}
-			dataScreen.rebuild();
-			dataModal.pack();
-			dataModal.setLocationRelativeTo(panel);
-			dataModal.setVisible(true);
+			plugin.openPluginSettings();
 		}
 
 		@Override

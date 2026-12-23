@@ -199,6 +199,12 @@ tasks.register('renderUnresolved', JavaExec) {
     mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'
     args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
+// The settings, osrs.cloud, and backup and data pages in every state, at 2x: ./gradlew renderSettings [-Pout=dir] [-Ponly=01-settings]
+tasks.register('renderSettings', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.SettingsRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
 // Tests split in two (see AGENTS.md):
 //   ./gradlew test       fast tests, a few minutes, parallel forks. Skips @Category(SlowTests.class) and the opt-in tools.
 //   ./gradlew slowTest   corpus replays, multi-client runs, wall-clock and heap budgets (serial, one fork).

@@ -53,7 +53,11 @@ public enum Glyph
 	CLOUD,
 	/** osrs.cloud, signed in: filled, with a check. */
 	CLOUD_ON,
-	INFO;
+	INFO,
+	/** Settings. */
+	GEAR,
+	/** Opens the browser. */
+	LEAVES;
 
 	/** Paint the glyph centred in a size x size box at (x, y). */
 	public void paint(Graphics2D g0, int x, int y, int size, Color color)
@@ -193,6 +197,20 @@ public enum Glyph
 					g.draw(new Ellipse2D.Double(1.5, 1.5, 13, 13));
 					g.fill(new Rectangle2D.Double(7, 4, 2, 2));
 					g.fill(new Rectangle2D.Double(7, 7, 2, 5));
+					break;
+				case GEAR:
+					g.setStroke(new BasicStroke(2.6f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
+					for (int i = 0; i < 8; i++)
+					{
+						double a = i * Math.PI / 4;
+						g.draw(path(8 + 4.5 * Math.cos(a), 8 + 4.5 * Math.sin(a), 8 + 7 * Math.cos(a), 8 + 7 * Math.sin(a)));
+					}
+					g.setStroke(new BasicStroke(2.4f));
+					g.draw(new Ellipse2D.Double(4, 4, 8, 8));
+					break;
+				case LEAVES:
+					g.draw(path(3, 13, 13, 3));
+					g.draw(path(5, 3, 13, 3, 13, 11));
 					break;
 			}
 		}

@@ -56,6 +56,9 @@ public class SidebarController
 	private volatile List<AccountRef> accounts = Collections.emptyList();
 	private Consumer<ActionResult> toaster = r -> { };
 	private Runnable afterEdit = () -> { };
+	private Runnable onBusy = () -> { };
+	/** What a long action is doing, null when none runs. EDT. */
+	private String busy;
 	private long slowestEdtNanos;
 
 	public SidebarController(SidebarSources sources, SidebarViewState state, Consumer<SidebarViewState> saver,
@@ -297,65 +300,122 @@ public class SidebarController
 		}));
 	}
 
+	/** Told on the EDT when {@link #busy} changes. */
+	void onBusy(Runnable onBusy)
+	{
+		this.onBusy = onBusy;
+	}
+
+	/** "Backing up…" while a long action runs, whatever page shows; else null. Call on the EDT. */
+	public String busy()
+	{
+		return busy;
+	}
+
+	private void setBusy(String busy)
+	{
+		if (!Objects.equals(busy, this.busy))
+		{
+			this.busy = busy;
+			onBusy.run();
+		}
+	}
+
 	/** Run an edit on the worker; its toast (with Undo) shows on the EDT, then the views refresh. */
 	public void act(Supplier<ActionResult> action)
 	{
-		AccountScope asked = currentScope();
-		worker.execute(() ->
+		act(null, action);
+	}
+
+	/** An action that can take seconds: {@code doing} says what it does ({@link #busy}) until its toast shows. */
+	public void act(String doing, Supplier<ActionResult> action)
+	{
+		onWorker(doing, () ->
 		{
-			ActionResult result;
-			pinned.set(asked);
 			try
 			{
-				result = action.get();
+				return action.get();
 			}
 			catch (RuntimeException e)
 			{
 				log.warn("sidebar action failed", e);
-				result = ActionResult.failed("That didn't work. Nothing was changed");
+				return ActionResult.failed("That didn't work. Nothing was changed");
 			}
-			finally
-			{
-				pinned.remove();
-			}
-			ActionResult r = result;
-			edt.execute(() ->
-			{
-				toaster.accept(r);
-				afterEdit.run();
-			});
+		}, r ->
+		{
+			toaster.accept(r);
+			afterEdit.run();
 		});
+	}
+
+	/** Looks something up on the worker for the page that asked; {@code then} gets it on the EDT, null when it failed. */
+	public <T> void ask(String doing, Supplier<T> question, Consumer<T> then)
+	{
+		onWorker(doing, () ->
+		{
+			try
+			{
+				return question.get();
+			}
+			catch (RuntimeException e)
+			{
+				log.warn("sidebar question failed", e);
+				return null;
+			}
+		}, then);
 	}
 
 	/** Undo from a toast: runs on the worker, then refreshes. */
 	public void undo(Runnable undo)
 	{
-		AccountScope asked = currentScope();
-		worker.execute(() ->
+		onWorker("Undoing…", () ->
 		{
-			ActionResult r;
-			pinned.set(asked);
 			try
 			{
 				undo.run();
-				r = ActionResult.done("Undone", null);
+				return ActionResult.done("Undone", null);
 			}
 			catch (RuntimeException e)
 			{
 				// never say "Undone" when it wasn't (review B6)
 				log.warn("sidebar undo failed", e);
 				String m = e.getMessage();
-				r = ActionResult.failed(m == null || m.isEmpty() ? "Couldn't undo that" : "Couldn't undo: " + m);
+				return ActionResult.failed(m == null || m.isEmpty() ? "Couldn't undo that" : "Couldn't undo: " + m);
+			}
+		}, r ->
+		{
+			toaster.accept(r);
+			afterEdit.run();
+		});
+	}
+
+	/** {@code work} may not throw. */
+	private <T> void onWorker(String doing, Supplier<T> work, Consumer<T> done)
+	{
+		AccountScope asked = currentScope();
+		if (doing != null)
+		{
+			setBusy(doing);
+		}
+		worker.execute(() ->
+		{
+			pinned.set(asked);
+			T result;
+			try
+			{
+				result = work.get();
 			}
 			finally
 			{
 				pinned.remove();
 			}
-			ActionResult shown = r;
 			edt.execute(() ->
 			{
-				toaster.accept(shown);
-				afterEdit.run();
+				if (doing != null)
+				{
+					setBusy(null);
+				}
+				done.accept(result);
 			});
 		});
 	}

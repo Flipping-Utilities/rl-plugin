@@ -12,7 +12,6 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.TextStyle;
-import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -97,7 +96,7 @@ final class ProfitText
 
 		private static String time(ZonedDateTime t)
 		{
-			return t.toLocalTime().truncatedTo(ChronoUnit.MINUTES).toString();
+			return com.flippingutilities.utilities.ClockTime.of(t);
 		}
 	}
 

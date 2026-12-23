@@ -164,7 +164,8 @@ public class ApiRequestHandler {
             @Override
             public void onResponse(Call call, Response response) {
                 if (!response.isSuccessful()) {
-                    future.completeExceptionally(new BadStatusCodeException(request, response, getResponseBody(response)));
+                    response.close();
+                    future.completeExceptionally(new BadStatusCodeException(request, response));
                 }
                 else {
                     try {
@@ -175,7 +176,7 @@ public class ApiRequestHandler {
                         }
                         else if (apiResponse.errors.size() > 0) {
                             //TODO better exception here
-                            future.completeExceptionally(new BadStatusCodeException(request, response, body));
+                            future.completeExceptionally(new BadStatusCodeException(request, response));
                         }
                         else {
                             future.complete(apiResponse);
@@ -192,14 +193,6 @@ public class ApiRequestHandler {
         return future;
     }
 
-    public static String getResponseBody(Response response) {
-        try {
-            return response.body().string();
-        }
-        catch (Exception e) {
-            return "Could not fetch response body";
-        }
-    }
 }
 
 
@@ -207,8 +200,9 @@ class BadStatusCodeException extends Exception {
     Request request;
     Response response;
 
-    public BadStatusCodeException(Request request, Response response, String body) {
-        super(String.format("Request: %s resulted in bad status code in response: %s, body %s", request, response, body));
+    /** Without the body: the answers of the token endpoints would end up in the log. */
+    public BadStatusCodeException(Request request, Response response) {
+        super(String.format("%s %s: %d", request.method(), request.url().encodedPath(), response.code()));
         this.request = request;
         this.response = response;
     }
@@ -219,7 +213,7 @@ class NullDtoException extends RuntimeException {
     Response response;
 
     public NullDtoException(Request request, Response response, String dtoName) {
-        super(String.format("%s from response: %s is null. Request: %s", dtoName, response, request));
+        super(String.format("%s %s: %s is null", request.method(), request.url().encodedPath(), dtoName));
         this.request = request;
         this.response = response;
     }
@@ -230,7 +224,7 @@ class ResponseBodyReadingException extends RuntimeException {
     Response response;
 
     public ResponseBodyReadingException(Request request, Response response, IOException e) {
-        super(String.format("Could not read response body for response: %s from request: %s, exception: %s", response, request, e));
+        super(String.format("%s %s: couldn't read the answer: %s", request.method(), request.url().encodedPath(), e));
         this.request = request;
         this.response = response;
     }
@@ -240,8 +234,7 @@ class RequestFailureException extends Exception {
     Request request;
 
     public RequestFailureException(Request request, IOException e) {
-        super(String.format("Request failure for request: %s, either the request failed to send or no response was received. Resulting" +
-                "IOException: %s", request.toString(), e.toString()));
+        super(String.format("%s %s: no answer: %s", request.method(), request.url().encodedPath(), e));
         this.request = request;
     }
 }

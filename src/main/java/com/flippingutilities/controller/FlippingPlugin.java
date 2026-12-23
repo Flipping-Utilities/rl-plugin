@@ -30,7 +30,6 @@ import com.flippingutilities.FlippingConfig;
 import com.flippingutilities.jobs.SlotSenderJob;
 import com.flippingutilities.v2.ingame.LiveLoop;
 import com.flippingutilities.jobs.TimeseriesFetcher;
-import com.flippingutilities.ui.login.LoginPanel;
 import com.flippingutilities.ui.uiutilities.GeSpriteLoader;
 import com.flippingutilities.ui.widgets.SlotStateDrawer;
 import com.flippingutilities.ui.widgets.OfferGraphChartOverlay;
@@ -64,21 +63,27 @@ import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ClientShutdown;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.OverlayMenuClicked;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.ui.overlay.Overlay;
+import net.runelite.client.ui.overlay.OverlayMenuEntry;
 import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import net.runelite.client.util.ImageUtil;
+import net.runelite.client.util.LinkBrowser;
 import net.runelite.client.util.Filepath;
-import com.flippingutilities.v2.privacy.OsrsCloudAccess;
 import com.flippingutilities.v2.recipes.RecipeCatalogService;
 import com.flippingutilities.v2.recipes.RecipeService;
 import com.flippingutilities.v2.settings.ProfileOptions;
+import com.flippingutilities.v2.ui.model.CloudSource;
 import okhttp3.*;
 
 import javax.inject.Inject;
+import java.awt.Dimension;
+import java.awt.Graphics2D;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.*;
@@ -154,7 +159,8 @@ public class FlippingPlugin extends Plugin {
     private SidebarV2 sidebarV2;
     /** 2.0's ledger, the upgrade of the 1.x files, and the GE recorder (W3). */
     private V2Integration v2;
-    private LoginPanel loginPanel;
+    /** osrs.cloud and the Discord bot's login, for the sidebar. */
+    private CloudAccount cloudAccount;
 
     //this flag is to know that when we see the login screen an account has actually logged out and its not just that the
     //client has started.
@@ -220,9 +226,6 @@ public class FlippingPlugin extends Plugin {
     /** The recipe catalog in use: compiled-in, or a newer one downloaded from GitHub (Flipping-Utilities/osrs-datasets). */
     @Getter
     private RecipeCatalogService recipeCatalogService;
-    /** The gate for optional osrs.cloud requests (logged in, or allowed without login in Privacy &amp; sync). */
-    @Getter
-    private OsrsCloudAccess osrsCloudAccess;
     @Getter
     private SlotStateDrawer slotStateDrawer;
     @Inject
@@ -230,7 +233,7 @@ public class FlippingPlugin extends Plugin {
     /** Invariant counts and timings for the anonymous self-check report (W10); recorded whether or not it's on. */
     @Getter
     private final SelfCheckMetrics selfCheckMetrics = new SelfCheckMetrics();
-    /** Sends the self-check report when Privacy &amp; sync allows it (on by default only in beta builds). */
+    /** Sends the self-check report when the osrs.cloud page allows it (on by default only in beta builds). */
     @Getter
     private SelfCheckReporter selfCheckReporter;
 
@@ -244,8 +247,7 @@ public class FlippingPlugin extends Plugin {
         io = new PluginIo();
 
         currentWikiDataSource = WikiDataSource.REGULAR;
-        osrsCloudAccess = new OsrsCloudAccess(() -> osrsCloud != null && osrsCloud.isLoggedIn(),
-            () -> config.allowOsrsCloudWithoutLogin());
+        ClockTime.setTwelveHour(config.twelveHourFormat());
         //the catalog is parsed on the io thread, before 2.0 starts (openFolder)
         recipeCatalogService = new RecipeCatalogService(gson, httpClient, getPluginDirectory(),
             System::currentTimeMillis, RecipeCatalogService.DEFAULT_URL);
@@ -266,9 +268,10 @@ public class FlippingPlugin extends Plugin {
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
         slotStateDrawer.setOffers(liveLoop::slotRow);
-        loginPanel = new LoginPanel(this);
         v2 = new V2Integration(this);
-        sidebarV2 = new SidebarV2(this, configManager, loginPanel);
+        cloudAccount = new CloudAccount(osrsCloud, new CloudSettings(), new FlopperLogin(), id -> sidebarV2.accountName(id),
+            LinkBrowser::browse, System::currentTimeMillis);
+        sidebarV2 = new SidebarV2(this, configManager, cloudAccount);
         navButton = buildNavButton();
         clientToolbar.addNavigation(navButton);
         //the chart overlay is a singleton, so it is registered here (and unregistered in
@@ -366,10 +369,6 @@ public class FlippingPlugin extends Plugin {
             v2Stopped = v2.stopAsync(2 * 60_000);
         }
         previousStop = CompletableFuture.allOf(v2Stopped, saveOptionsAndCloseIo());
-        if (loginPanel != null) {
-            loginPanel.dispose();
-        }
-
         if (navButton != null) {
             clientToolbar.removeNavigation(navButton);
             navButton = null;
@@ -557,6 +556,10 @@ public class FlippingPlugin extends Plugin {
      */
     private void useOptions(ProfileOptions options) {
         profileOptions = options;
+        if (options != null) {
+            Safely.run("splitting the old slot switch", () -> ConfigMigration.splitSlotSwitch(settings(),
+                options.get(ProfileOptions.ENHANCED_SLOTS, Boolean.class)));
+        }
         recipeService.load(options);
         //the offer setup options (hotkeys, chips) are the profile's
         liveLoop.setOptions(options);
@@ -718,7 +721,7 @@ public class FlippingPlugin extends Plugin {
         wikiDataFetcherJob.start();
 
         slotStateSenderJob = new SlotSenderJob(this, httpClient);
-        slotStateSenderJob.subscribe((success) -> loginPanel.onSlotRequest(success));
+        slotStateSenderJob.subscribe(cloudAccount::botSent);
         slotStateSenderJob.start();
     }
 
@@ -752,7 +755,14 @@ public class FlippingPlugin extends Plugin {
 
     /** Drops removed settings and carries renamed ones over (see ConfigMigration), once per profile. */
     private void migrateConfig() {
-        ConfigMigration.Result result = ConfigMigration.migrate(new ConfigMigration.Store() {
+        ConfigMigration.Result result = ConfigMigration.migrate(settings());
+        if (result.ran) {
+            log.info("settings migrated to version {}: {}", ConfigMigration.CURRENT_VERSION, result);
+        }
+    }
+
+    private ConfigMigration.Store settings() {
+        return new ConfigMigration.Store() {
             @Override
             public String get(String key) {
                 return configManager.getConfiguration(CONFIG_GROUP, key);
@@ -767,10 +777,7 @@ public class FlippingPlugin extends Plugin {
             public void unset(String key) {
                 configManager.unsetConfiguration(CONFIG_GROUP, key);
             }
-        });
-        if (result.ran) {
-            log.info("settings migrated to version {}: {}", ConfigMigration.CURRENT_VERSION, result);
-        }
+        };
     }
 
     /** What the self-check reporter reads from the plugin: counts and versions only, never names. */
@@ -802,22 +809,89 @@ public class FlippingPlugin extends Plugin {
         }
     }
 
-    public void toggleEnhancedSlots(boolean shouldEnhance) {
-        ProfileOptions options = profileOptions;
-        if (options != null) {
-            options.put(ProfileOptions.ENHANCED_SLOTS, shouldEnhance);
+    /** RuneLite's own settings page of this plugin, as "Configure" in the menu of one of its overlays opens it. */
+    void openPluginSettings() {
+        Overlay ours = new Overlay(this) {
+            @Override
+            public Dimension render(Graphics2D graphics) {
+                return null;
+            }
+        };
+        clientThread.invokeLater(() ->
+            eventBus.post(new OverlayMenuClicked(new OverlayMenuEntry(MenuAction.RUNELITE_OVERLAY_CONFIG, "", ""), ours)));
+    }
+
+    /** The osrs.cloud page's switches, in the settings. */
+    private class CloudSettings implements CloudAccount.Settings {
+        @Override
+        public boolean get(CloudSource.Option option) {
+            switch (option) {
+                case SYNC_TRADES:
+                    return config.syncTrades();
+                case SHARE_OFFERS:
+                    return config.shareLiveSlots();
+                case CLOUD_PRICES:
+                    return config.pricesFromOsrsCloud();
+                default:
+                    return config.selfCheckReport().enabled(BuildInfo.get());
+            }
         }
-        if (shouldEnhance) {
-            slotStateDrawer.refreshSlotVisuals();
-        }
-        else {
-            getClientThread().invokeLater(() -> slotStateDrawer.resetAllSlots());
+
+        @Override
+        public void set(CloudSource.Option option, boolean on) {
+            switch (option) {
+                case SYNC_TRADES:
+                    configManager.setConfiguration(CONFIG_GROUP, "syncTrades", on);
+                    break;
+                case SHARE_OFFERS:
+                    configManager.setConfiguration(CONFIG_GROUP, "shareLiveSlots", on);
+                    break;
+                case CLOUD_PRICES:
+                    configManager.setConfiguration(CONFIG_GROUP, "pricesFromOsrsCloud", on);
+                    break;
+                default:
+                    configManager.setConfiguration(CONFIG_GROUP, "selfCheckReport", on ? SelfCheckMode.ON : SelfCheckMode.OFF);
+                    break;
+            }
         }
     }
 
-    public boolean shouldEnhanceSlots() {
-        ProfileOptions options = profileOptions;
-        return options != null && options.enhancedSlots();
+    /** The Flopper Discord bot's login, for the osrs.cloud page. */
+    private class FlopperLogin implements CloudAccount.BotLogin {
+        @Override
+        public boolean signedIn() {
+            return apiAuthHandler.isHasValidJWT();
+        }
+
+        @Override
+        public boolean expired() {
+            return apiAuthHandler.isExpired();
+        }
+
+        @Override
+        public boolean troubled() {
+            return apiAuthHandler.isTroubled();
+        }
+
+        @Override
+        public boolean playing() {
+            return currentlyLoggedInAccount != null;
+        }
+
+        @Override
+        public CompletableFuture<?> signIn(String token) {
+            return apiAuthHandler.loginWithToken(token);
+        }
+
+        @Override
+        public void signOut() {
+            apiAuthHandler.signOut();
+        }
+
+        @Override
+        public void worked() {
+            apiAuthHandler.worked();
+        }
     }
 
     /** Someone may look at prices: an account is logged in, or the sidebar shows. */
@@ -854,6 +928,9 @@ public class FlippingPlugin extends Plugin {
             return;
         }
 
+        if (event.getKey().equals("twelveHourFormat")) {
+            ClockTime.setTwelveHour(config.twelveHourFormat());
+        }
         handleSlotBordersConfigChange(event);
         liveLoop.onConfigChanged();
     }

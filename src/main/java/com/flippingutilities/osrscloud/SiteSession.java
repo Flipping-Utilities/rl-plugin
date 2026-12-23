@@ -14,6 +14,7 @@ public class SiteSession
 	public static final String FILE_NAME = "osrscloud.special";
 
 	/** better-auth session token from the device login; null when logged out. */
+	@lombok.ToString.Exclude
 	private String sessionToken;
 	/** Site user id (the Convex JWT sub) of the session, once known. */
 	private String userId;

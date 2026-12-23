@@ -98,7 +98,6 @@ public final class ProfileOptions implements LiveOptions
 	/** Keys changed here since the last save. Guarded by this. */
 	private final Set<String> dirty = new LinkedHashSet<>();
 	private volatile List<Option> options = Collections.emptyList();
-	private volatile boolean enhancedSlots = true;
 	/** Size and modification time of the file as last read or written here (to skip reloading our own save). */
 	private volatile long seenSize = -1;
 	private volatile long seenModified = -1;
@@ -424,7 +423,6 @@ public final class ProfileOptions implements LiveOptions
 			copy.add(copy(o));
 		}
 		options = Collections.unmodifiableList(copy);
-		enhancedSlots = bool(ENHANCED_SLOTS, true);
 	}
 
 	private static Option copy(Option o)
@@ -477,12 +475,6 @@ public final class ProfileOptions implements LiveOptions
 		}
 		saveLater();
 		return notice;
-	}
-
-	/** {@link #ENHANCED_SLOTS}; asked every frame. */
-	public boolean enhancedSlots()
-	{
-		return enhancedSlots;
 	}
 
 	/** The value of {@code key} decoded as {@code type}, or null when missing or of another shape. A fresh copy. */

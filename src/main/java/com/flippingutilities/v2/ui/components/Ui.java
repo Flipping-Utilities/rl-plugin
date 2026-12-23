@@ -6,11 +6,13 @@ import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.GridLayout;
+import java.awt.KeyboardFocusManager;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import javax.swing.BorderFactory;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import javax.swing.JScrollPane;
 import javax.swing.ScrollPaneConstants;
 import javax.swing.border.EmptyBorder;
@@ -40,6 +42,13 @@ public final class Ui
 			p.add(east, BorderLayout.EAST);
 		}
 		return p;
+	}
+
+	/** Whether the keyboard is somewhere in this. What holds it may be about to go: then it needs a new place. */
+	public static boolean hasFocus(Component c)
+	{
+		Component owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+		return owner != null && SwingUtilities.isDescendingFrom(owner, c);
 	}
 
 	/** Equal-width buttons side by side. */

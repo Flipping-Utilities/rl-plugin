@@ -43,6 +43,8 @@ import net.runelite.client.util.Filepath;
 public final class V1Archive
 {
 	static final String DIR = ".1x";
+	/** Before the name of a copy that went along with its deleted account. */
+	private static final String WITH_ACCOUNT = "1x-";
 	/** How long after the upgrade, and after the file's last change, it stays as it is. */
 	public static final long AFTER_MS = 90L * 24 * 3600_000L;
 	private static final String GZ = ".json.gz";
@@ -486,9 +488,28 @@ public final class V1Archive
 		}
 		for (Filepath f : all)
 		{
-			Dirs.move(f, to.joinSegment("1x-" + f.getFileName()));
+			Dirs.move(f, to.joinSegment(WITH_ACCOUNT + f.getFileName()));
 		}
 		return all.size();
+	}
+
+	/** {@link #moveAll}'s copies in {@code from} go back. One there already stays, and so does the one that would replace it. */
+	public static void moveAllBack(Filepath gameRoot, Filepath from) throws IOException
+	{
+		List<Filepath> all = new ArrayList<>();
+		try (Stream<Filepath> s = Dirs.listing(from))
+		{
+			s.filter(f -> f.getFileName().startsWith(WITH_ACCOUNT)).forEach(all::add);
+		}
+		for (Filepath f : all)
+		{
+			Filepath to = dir(gameRoot).joinSegment(f.getFileName().substring(WITH_ACCOUNT.length()));
+			if (!to.exists())
+			{
+				dir(gameRoot).createDirectories();
+				Dirs.move(f, to);
+			}
+		}
 	}
 
 	// ------------------------------------------------------------------ files

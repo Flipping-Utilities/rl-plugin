@@ -153,8 +153,7 @@ it, [§5](#5-loading-and-publishing)). For the next plugin release, refresh the 
 1. **Compiled-in** (first run, offline): `RecipeCatalogService.loadBundled`, resource
    `src/main/resources/com/flippingutilities/v2/recipes/catalog.json`, a byte-for-byte copy of the published file.
 2. **Remote**: `https://raw.githubusercontent.com/Flipping-Utilities/osrs-datasets/master/catalog.json` (GitHub raw,
-   `Cache-Control: max-age=300`). Public data in a public repository: no osrs.cloud account, no consent gate
-   (`OsrsCloudAccess` stays for real osrs.cloud requests). Disclosed in the README (Plugin Hub third-party rule).
+   `Cache-Control: max-age=300`). Public data in a public repository: no osrs.cloud account, no consent gate. Disclosed in the README (Plugin Hub third-party rule).
    - Checked at startup, at most once per 6 h (counted from the last fetch, persisted), with the plugin's OkHttp client
      and User-Agent (`FlippingUtilities - discord.gg/flipping`).
    - Conditional with `If-None-Match`. GitHub raw answers gzip requests (OkHttp always asks for gzip) with a weak ETag
