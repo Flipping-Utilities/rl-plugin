@@ -101,7 +101,7 @@ public class TradeTabTest
 			mouse(ags, MouseEvent.MOUSE_ENTERED, 5);
 			tab.bind(with(0, SlotState.OUTBID), NOW);
 			assertEquals("Needs a look 2 | 4 | 2 | Collect 2 | 3 | 6 | Running 2, 2 free slots | 1 | 5", shown());
-			assertEquals("the words don't wait", "Outbid by 5,000", ags.model().getAlert());
+			assertEquals("the words don't wait", "Undercut by 5,000", ags.model().getAlert());
 			mouse(ags, MouseEvent.MOUSE_EXITED, -5);
 			assertEquals("Needs a look 3 | 1 | 4 | 2 | Collect 2 | 3 | 6 | Running 1, 2 free slots | 5", shown());
 			assertSame("moved, not replaced", ags, tab.offers().shown().get(1));
@@ -142,7 +142,8 @@ public class TradeTabTest
 		SlotRow s = SlotRow.builder().index(3).state(SlotState.OUTBID).itemId(4151).itemName("Abyssal whip").filledQty(2).totalQty(5)
 			.listedPrice(1_742_000).outbidBy(12_000).marketPrice(1_730_000L).profitIfFilled(335_000L).lastActivityAt(NOW - 47 * 60_000L).build();
 		OfferText t = OfferText.of(s, NOW, null);
-		assertEquals("Outbid by 12.0K", t.getState());
+		assertEquals("Undercut by 12.0K", t.getState());
+		assertEquals("Outbid by 12.0K", OfferText.of(s.toBuilder().buy(true).build(), NOW, null).getState());
 		assertEquals("Sell 2/5 at 1.742M, wiki 1.730M", t.getFacts());
 		assertEquals("last fill 47m", t.getAgo());
 		assertEquals("47m ago", t.getAgoShort());
@@ -150,7 +151,7 @@ public class TradeTabTest
 		assertEquals("no fill yet, so none is claimed", "placed 47m", OfferText.of(s.toBuilder().filledQty(0).build(), NOW, null).getAgo());
 
 		OfferText idle = OfferText.of(s.toBuilder().state(SlotState.IDLE).outbidBy(0).build(), NOW, null);
-		assertEquals("Idle 47m, not outbid", idle.getState());
+		assertEquals("Idle 47m, not undercut", idle.getState());
 		assertEquals("already said", "", idle.getAgo());
 
 		OfferText sold = OfferText.of(s.toBuilder().state(SlotState.DONE).filledQty(5).build(), NOW, null);
@@ -181,6 +182,7 @@ public class TradeTabTest
 			.listedPrice(1_476_000_000L).marketPrice(1_470_000_000L).marketPriceAt(NOW - 41 * 60_000L).lastActivityAt(NOW - 22 * 60_000L).build();
 		assertEquals("Idle 22m, wiki 41m old", OfferText.of(s, NOW, null).getState());
 		assertEquals("Outbid, wiki 41m old", OfferText.of(s.toBuilder().state(SlotState.OUTBID).outbidBy(5).build(), NOW, null).getState());
+		assertEquals("Undercut, wiki 41m old", OfferText.of(s.toBuilder().buy(false).state(SlotState.OUTBID).outbidBy(5).build(), NOW, null).getState());
 		assertEquals("Buy 0/1, wiki 41m old", OfferText.of(s.toBuilder().state(SlotState.COMPETITIVE).build(), NOW, null).getFacts());
 		assertEquals("fresh enough", "Idle 22m, not outbid", OfferText.of(s.toBuilder().marketPriceAt(NOW - 29 * 60_000L).build(), NOW, null).getState());
 		assertEquals("age unknown", "Idle 22m, not outbid", OfferText.of(s.toBuilder().marketPriceAt(null).build(), NOW, null).getState());

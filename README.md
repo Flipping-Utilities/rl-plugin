@@ -33,7 +33,7 @@ two tabs and on the Grand Exchange itself.
 
 ### Trade tab
 What you need while trading:
-- your GE offers, with what each would make after tax, and whether you are outbid or the offer went idle
+- your GE offers, with what each would make after tax, and whether you are outbid, undercut or the offer went idle
 - a watchlist of the items you traded lately or starred: margin after tax, volume, how much of the GE limit is left, what you hold
 - the session's profit, gp per hour and today's profit
 

@@ -208,12 +208,12 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Projections are not money.** A buy's slot figure is "est -3.80M" in neutral grey (sidebar and in game: it is what
   the buy would make if it filled and resold at the wiki price now), and a negative watchlist margin is grey. Green
   and red stay for realised profit and a sell's own result.
-- **Offers.** Grouped, not in slot order: "Needs a look" (outbid first, then idle), "Collect" (finished) and "Running",
+- **Offers.** Grouped, not in slot order: "Needs a look" (outbid or undercut first, then idle), "Collect" (finished) and "Running",
   each with its count; the free slots stand in the Running heading, as bright as its title (a heading of their own only while nothing
   runs). The GE slot's number stays at the left of the row, the fill is a bar along its bottom, under the words. At the right, always in
   the same place: what it makes, and under it a time that says what it measures ("last fill 47m", "47m ago" without the room, "placed 38m"
   while nothing filled, "2m ago" once finished). An offer that needs a look has an amber edge and three lines: the reason
-  ("Outbid by 12.0K", "Idle 22m, not outbid"), then side, fill and the two prices ("Sell 2/5 at 1.742M, wiki 1.730M").
+  ("Outbid by 12.0K" on a buy, "Undercut by 12.0K" on a sell, "Idle 22m, not outbid"), then side, fill and the two prices ("Sell 2/5 at 1.742M, wiki 1.730M").
   From 30 minutes on, the age of the wiki price takes the verdict's place ("Idle 22m, wiki 41m old"). A finished one has a white edge ("Sold 1"), and its heading says what
   collecting brings ("frees 2 slots"). Real profit reads "made", a projection always "est", an unknown one says why; a
   long name gives way in the middle, never its variant ("Scythe o… (uncharged)"). The tooltip and the accessible name say what
@@ -268,7 +268,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   |---|---|---|---|
   | `GAIN` / `LOSS` | green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
   | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
-  | `WARN` | amber | needs a look: outbid, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
+  | `WARN` | amber | needs a look: outbid, undercut, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
   | `INFO` | blue | information and links: "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings, states |
   | `NEUTRAL` | grey / white | best price (grey diamond), done: collect (white disc with a check; the only check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
 

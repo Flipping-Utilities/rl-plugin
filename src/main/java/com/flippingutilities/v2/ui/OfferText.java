@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.v2.ingame.SlotTooltipText;
 import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Theme;
@@ -21,7 +22,7 @@ final class OfferText
 	private static final String LAST_FILL = "last fill ";
 
 	Glyph glyph;
-	/** What is going on: "Outbid by 12.0K", "Idle 22m, not outbid", "Idle 22m, wiki 41m old". */
+	/** What is going on: "Outbid by 12.0K" ("Undercut by" for a sell), "Idle 22m, not outbid", "Idle 22m, wiki 41m old". */
 	String state;
 	/** Side, fill and price or state: "Sell 2/5 at 1.742M, wiki 1.730M", "Buy 8.4K/18K, best price", "Sold 1". */
 	String facts;
@@ -109,9 +110,9 @@ final class OfferText
 		{
 			case OUTBID:
 				// the two prices are on the next line: from an old one no exact distance
-				return old != null ? "Outbid, " + old : "Outbid by " + UiFormat.gp(s.getOutbidBy());
+				return (s.isBuy() ? "Outbid" : "Undercut") + (old != null ? ", " + old : " by " + UiFormat.gp(s.getOutbidBy()));
 			case IDLE:
-				return "Idle " + UiFormat.duration(since) + (old != null ? ", " + old : s.getMarketPrice() == null ? "" : ", not outbid");
+				return "Idle " + UiFormat.duration(since) + (old != null ? ", " + old : s.getMarketPrice() == null ? "" : ", not " + SlotTooltipText.beaten(s.isBuy()));
 			case DONE:
 				return done(s);
 			case COMPETITIVE:
