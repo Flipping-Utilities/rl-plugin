@@ -50,7 +50,7 @@ on a copy of each file, then `StatsPanel.updateCumulativeDisplays`'s loop with t
 | GE events of the logged-in account | `v2.live.GeOfferTracker` (screening, trade ids, slots, session; `session.json`) | client thread |
 | live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.live.LedgerLiveProvider` (ledger + tracker, keyed by account hash) | live provider thread |
 | setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
-| Data screen | `v2.runtime.LedgerDataModel` | Data screen worker → ledger thread |
+| Backup and data page | `v2.runtime.LedgerDataSource` | sidebar worker → ledger thread |
 | recipes for the engine | `v2.runtime.CatalogRecipes` (catalog + custom, `rid`/`cv` in the decision's extra keys) | any |
 | sync v2 seam | `v2.runtime.LedgerSync` + `controller.SyncV2Wiring` (on with "Sync trades" and a sign-in, `docs/v2/sync.md`) | osrs.cloud sync thread → ledger thread |
 
@@ -94,7 +94,7 @@ stale and refused their choices.
   (`Notice.Kind.ONE_X_SAVED`) offering the escape hatch.
 - **Compressed later.** 90 days after the user confirmed the upgrade the file is replaced by a compressed copy, which reviews and rebuilds
   read; the 1.x file card then offers "Restore the 1.x file" ([storage.md](storage.md), "The 1.x file, compressed").
-- **Escape hatch.** "Write my 2.0 trades into it" (Data screen, 1.x file card; the one-time notice) →
+- **Escape hatch.** "Write my 2.0 trades into it" (Backup and data, the 1.x file; the one-time notice) →
   `V2Runtime.writeV1Copy(hash | null)` → `V1Sync.writeNow(createIfMissing)`: imports what 1.x saved first, then
   writes 2.0's trades (creating the file for an account 2.0 started). Refused while another 2.0 client plays the
   account, or a newer build writes it. The warning says to close old-version clients first: one still running keeps
@@ -108,7 +108,7 @@ stale and refused their choices.
   writer folds files a client left for an account nobody plays (`foldOthersWaiting`, every 2 s). A crash between
   folding and deleting folds again: the coalescer's identity rules record nothing twice. Folders starting with `.`
   are never accounts.
-- **Review and rebuild.** "Compare with 1.x" (or the Data screen's "Review…") recomputes the wizard's numbers from the
+- **Review and rebuild.** "Compare with 1.x" (or the Backup and data page's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
@@ -271,7 +271,7 @@ refuse them (`UnresolvedSidebar.lossRefused`). On Novitas that removes both loss
 year" group (2.28T) and from every big row (the damaged Torva platebody row alone is 893B). The group and each row also
 offer "Sold or used elsewhere: just close it" (bulk: "All sold or used elsewhere: just close").
 
-**Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
+**Backups** (Backup and data page): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
 first and shows what it holds before replacing the account (the old folder is kept aside and an automatic backup is
 taken; the frozen v1 file isn't imported again, so trades made after the backup stay in the folder kept aside).
 Automatic backups (`accounts/.backups/`, last 2 per reason): the v1 file before its upgrade, before a rebuild, a
@@ -364,7 +364,7 @@ Wired:
 - `CatalogRecipes` for the engine;
 - `LedgerSidebarSource` (history, profit, item page, edits);
 - `LedgerLiveProvider` and the GE tracker for the W11 snapshot (w11-strip-spike.md, "Live pipeline");
-- the W9 Data screen (`LedgerDataModel`);
+- the Backup and data page (`LedgerDataSource`);
 - W10 counters, through the self-check storage counters and `failedOpens`;
 - W4 Unresolved, through `controller.UnresolvedWiring`:
   - per-runtime service;
@@ -390,8 +390,6 @@ Each change is minimal and has a test:
   - `submit` / `onLedgerThread`, merged with W4's `answers()`;
   - a converted journal's first derivation is logged at debug, not as a repair;
   - `itemHistory` stamps the account on converted lines that have none (`withAccount`), so W4 sees them as legacy.
-- **W9 (`DataModel` / `DataScreen`):** upgrade row with "Looks right" / "Review…"; the 1.x file card (frozen, escape
-  hatch).
 - **Wizard UI (`MigrationWizard`):** test hooks; carry-in paged 20 at a time.
 - **Profit chart (now `ProfitChart`):** month tooltip for monthly bars.
 - **Build (`build.gradle`):** `-PrlHome` for a throwaway client home.

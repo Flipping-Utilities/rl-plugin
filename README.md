@@ -49,11 +49,11 @@ Click an item, or search for one, for its own page: current prices and margin, a
 - the state of every slot, its time since the last fill, and a price chart on hover
 - a chat line with the profit of each finished flip, and optional notifications
 
-Each of these can be turned off in the plugin's settings.
+Each of these can be turned off: Settings (the gear in the sidebar), In-game options.
 
 ### Recipes
 Making an item from others (sets, potions, herbs...) counts as one trade: what you used is the cost of what you sold. The plugin
-knows the common recipes; add your own under About, Custom recipes.
+knows the common recipes; add your own under Settings (the gear), Custom recipes.
 
 ### Trades it didn't see
 Traded on mobile? Open the GE history in the game and add the missing trades from the sidebar.
@@ -63,7 +63,8 @@ All your accounts are in one sidebar, one at a time or together. Sign in to osrs
 between computers.
 
 ### Your data
-Under Data: a backup, a CSV export, and going back to an older version of the plugin.
+Under Settings, Backup and data: back up and restore, a spreadsheet of your flips, delete an account (and bring it back), and going
+back to an older version of the plugin.
 
 # Development
 

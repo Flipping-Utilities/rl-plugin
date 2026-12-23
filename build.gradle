@@ -199,6 +199,12 @@ tasks.register('renderUnresolved', JavaExec) {
     mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'
     args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
+// The settings, osrs.cloud, and backup and data pages in every state, at 2x: ./gradlew renderSettings [-Pout=dir] [-Ponly=01-settings]
+tasks.register('renderSettings', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.SettingsRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
 // The first start of 2.0 in every state, at 2x, over the real upgrade of 1.x files made for it: ./gradlew renderUpgrade [-Pout=dir] [-Ponly=01-found]
 tasks.register('renderUpgrade', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath

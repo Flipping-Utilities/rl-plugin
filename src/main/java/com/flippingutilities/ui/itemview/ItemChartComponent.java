@@ -1,5 +1,6 @@
 package com.flippingutilities.ui.itemview;
 
+import com.flippingutilities.utilities.ClockTime;
 import com.flippingutilities.model.TimeseriesPoint;
 import com.flippingutilities.model.TimeseriesResponse;
 import com.flippingutilities.model.Timestep;
@@ -23,6 +24,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 
 /**
@@ -31,6 +33,7 @@ import java.time.format.DateTimeFormatter;
  * (shared GraphStatusRenderer): nothing repaints while a request is pending.
  */
 public final class ItemChartComponent extends JComponent {
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH);
     private static final Color TOOLTIP_BG = new Color(20, 20, 20, 230);
 
     private final TimeSeriesChart chart;
@@ -186,13 +189,12 @@ public final class ItemChartComponent extends JComponent {
 
     /** Time, buy, sell and volume of the hovered point, on the side away from the cursor. */
     private void paintTooltip(Graphics2D g, TimeseriesPoint p) {
-        DateTimeFormatter fmt = DateTimeFormatter.ofPattern(
-            timestep == Timestep.FIVE_MINUTES ? "HH:mm" : "d MMM HH:mm", java.util.Locale.ENGLISH).withZone(ZoneId.systemDefault());
+        ZonedDateTime at = Instant.ofEpochSecond(p.getTimestamp()).atZone(ZoneId.systemDefault());
         long buyVol = p.getHighPriceVolume() == null ? 0 : p.getHighPriceVolume();
         long sellVol = p.getLowPriceVolume() == null ? 0 : p.getLowPriceVolume();
         // Same words as the Market grid: the high price is what you sell at, the low one what you buy at.
         String[] lines = {
-            fmt.format(Instant.ofEpochSecond(p.getTimestamp())),
+            (timestep == Timestep.FIVE_MINUTES ? "" : DAY.format(at) + " ") + ClockTime.of(at),
             "Sell " + price(p.getAvgHighPrice()),
             "Buy " + price(p.getAvgLowPrice()),
             "Vol " + qty(buyVol + sellVol) + " (" + qty(buyVol) + " high, " + qty(sellVol) + " low)",

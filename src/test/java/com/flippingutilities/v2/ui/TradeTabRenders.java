@@ -4,12 +4,15 @@ import com.flippingutilities.itemview.MarketDataSource;
 import com.flippingutilities.itemview.MarketQuote;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.AccountRef;
+import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.CloudSource;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.FirstRunState;
 import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
 import com.flippingutilities.v2.ui.model.LedgerSource;
 import com.flippingutilities.v2.ui.model.MigrationSource;
 import com.flippingutilities.v2.ui.model.WatchRow;
+import com.flippingutilities.v2.ui.sample.SampleCloud;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
 import com.flippingutilities.v2.ui.sample.TradeScenes;
 import java.awt.Component;
@@ -202,10 +205,11 @@ public final class TradeTabRenders
 			.live(r.scene).ledger(ledger(f, r.scene, shot.accounts)).unresolved(f.data).migration(migration(f.data, shot.firstRun))
 			.actions(r.scene.actions(f.data)).catalog(SidebarV2Preview.catalog()).market(market(f, r.scene))
 			.icons(SidebarV2Preview.icons()).version(f.data::version)
+			.cloud(shot.signedIn ? new SampleCloud(f.now).signedIn(CloudSnapshot.Sync.SYNCED) : CloudSource.NONE)
 			.clock(Clock.fixed(Instant.ofEpochMilli(f.now), SidebarV2Preview.ZONE)).build();
 		Executor worker = shot.loading ? c -> { } : Runnable::run;
 		f.ctl = new SidebarController(sources, f.state, null, worker, Runnable::run);
-		f.panel = new SidebarPanel(f.ctl, shot.signedIn ? host() : null);
+		f.panel = new SidebarPanel(f.ctl, null);
 		f.panel.refreshAll();
 		shot.after.accept(r);
 		return r;
@@ -245,12 +249,6 @@ public final class TradeTabRenders
 	private static WatchRow watched(TradeScenes scene, long now, int itemId)
 	{
 		return scene.trade(null, now).getWatchlist().stream().filter(w -> w.getItemId() == itemId).findFirst().orElse(null);
-	}
-
-	private static SidebarHost host()
-	{
-		return (SidebarHost) Proxy.newProxyInstance(TradeTabRenders.class.getClassLoader(), new Class<?>[]{SidebarHost.class},
-			(p, m, a) -> "signedIn".equals(m.getName()) ? Boolean.TRUE : m.invoke(SidebarHost.NONE, a));
 	}
 
 	private static MigrationSource migration(SampleSidebarData data, FirstRunState firstRun)

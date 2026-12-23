@@ -5,7 +5,7 @@ import java.util.List;
 import lombok.Value;
 
 /**
- * The offer setup's price and quantity options (About › "Offer setup hotkeys…"): a hotkey, a source and a modifier
+ * The offer setup's price and quantity options (Settings › Offer hotkeys): a hotkey, a source and a modifier
  * each. Implemented over the profile options ({@code v2.settings.ProfileOptions}); the live loop reads the same list.
  * <p>
  * Threading: called on the sidebar worker, never on the EDT.

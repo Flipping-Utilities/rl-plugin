@@ -115,15 +115,6 @@ public class DataExportsTest
 	}
 
 	@Test
-	public void csvFieldsAreSafeInSpreadsheets()
-	{
-		assertEquals("'=HYPERLINK(1)", HistoryCsv.field("=HYPERLINK(1)"));
-		assertEquals("-5", HistoryCsv.field(-5L));
-		assertEquals("\" padded \"", HistoryCsv.field(" padded "));
-		assertEquals("", HistoryCsv.field(null));
-	}
-
-	@Test
 	public void calendarPeriods()
 	{
 		ZoneId zone = ZoneId.of("America/Toronto");

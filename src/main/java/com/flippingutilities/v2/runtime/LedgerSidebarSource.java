@@ -1037,6 +1037,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			return ActionResult.failed("Nothing to confirm");
 		}
-		return ActionResult.done("Compare with 1.x any time: Settings, Data", null);
+		return ActionResult.done("Compare with 1.x any time: Settings, Backup and data", null);
 	}
 }

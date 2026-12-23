@@ -71,6 +71,8 @@ public final class BackupService
 		public long backedUpAt;
 		/** Accounts replaced by a restore → the folder their previous data was moved to. */
 		public final Map<String, String> keptAside = new LinkedHashMap<>();
+		/** The backup taken of what a restore replaced; null without one. */
+		public Filepath before;
 	}
 
 	/**

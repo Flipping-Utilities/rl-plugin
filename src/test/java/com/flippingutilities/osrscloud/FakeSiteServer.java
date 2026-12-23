@@ -35,6 +35,13 @@ public class FakeSiteServer implements Interceptor
 	public int pendingPolls = 1;
 	public long now = 1_767_225_600_000L;
 	public int tokenExchanges;
+	/** No request gets through. */
+	public boolean offline;
+	/** Every request is answered with this status; 0: normally. */
+	public int broken;
+	/** What the sign-in page answers instead of "not yet"; null: normally. */
+	public String deviceError;
+	public int codeSeconds = 600;
 	public boolean slotsFail;
 
 	public OkHttpClient client()
@@ -59,13 +66,25 @@ public class FakeSiteServer implements Interceptor
 		String body = bodyOf(request);
 		requests.add(request.method() + " " + path);
 
+		if (offline)
+		{
+			throw new IOException("no connection");
+		}
+		if (broken != 0)
+		{
+			return respond(request, broken, "{}");
+		}
 		switch (request.method() + " " + path)
 		{
 			case "POST /api/auth/device/code":
 				return respond(request, 200, "{\"device_code\":\"dev-1\",\"user_code\":\"ABCD-1234\",\"verification_uri\":\""
 					+ SITE + "/plugin-login\",\"verification_uri_complete\":\"" + SITE + "/plugin-login?code=ABCD-1234\","
-					+ "\"expires_in\":600,\"interval\":1}");
+					+ "\"expires_in\":" + codeSeconds + ",\"interval\":1}");
 			case "POST /api/auth/device/token":
+				if (deviceError != null)
+				{
+					return respond(request, 400, "{\"error\":\"" + deviceError + "\"}");
+				}
 				if (pendingPolls-- > 0)
 				{
 					return respond(request, 400, "{\"error\":\"authorization_pending\",\"error_description\":\"pending\"}");

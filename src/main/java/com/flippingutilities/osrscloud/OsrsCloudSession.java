@@ -32,6 +32,8 @@ import java.util.function.Supplier;
 public class OsrsCloudSession
 {
 	static final String THREAD_NAME = "flipping-utilities-osrscloud";
+	/** How often a sign-in or sign-out in another client of this computer is looked for. */
+	static final long FOLLOW_MS = 3_000;
 
 	private final ScheduledExecutorService executor;
 	@Getter
@@ -41,6 +43,31 @@ public class OsrsCloudSession
 	private final Supplier<String> game;
 	private final List<Runnable> statusListeners = new CopyOnWriteArrayList<>();
 	private volatile SyncControl sync;
+	private volatile SignIn signIn = SignIn.NONE;
+
+	/** A sign-in on its way, or how the last one failed. */
+	@lombok.Value
+	public static class SignIn
+	{
+		static final SignIn NONE = new SignIn(false, null, null, 0, null);
+
+		public enum Problem
+		{
+			CODE_EXPIRED,
+			DENIED,
+			NO_CONNECTION,
+			SITE_ERROR,
+		}
+
+		boolean pending;
+		/** What the user approves on the site; null until the site gave one. */
+		String code;
+		/** The page where they do. */
+		String url;
+		long expiresAt;
+		/** Null: none tried, on its way, or it worked. */
+		Problem problem;
+	}
 
 	/**
 	 * @param game "osrs", "osrs-hc" or "rs3": the game of the loaded history (sent with the live slots)
@@ -62,6 +89,7 @@ public class OsrsCloudSession
 		this.api = new SiteApi(client, gson, siteUrl);
 		this.auth = new SiteAuth(api, store, System::currentTimeMillis);
 		auth.addListener(this::notifyStatus);
+		scheduleOnSyncThread(auth::follow, FOLLOW_MS);
 	}
 
 	/**
@@ -131,26 +159,76 @@ public class OsrsCloudSession
 		return s == null || !s.isLoggedIn() ? null : s.getUserName();
 	}
 
-	/** Why the last sign-out happened (an expired session...), or null. */
-	public String lastLogoutReason()
+	/** Why the last session ended, or null. */
+	public SiteAuth.SignedOut signedOut()
 	{
-		return auth.getLastLogoutReason();
+		return auth.signedOut();
+	}
+
+	/** The sign-in on its way, or how the last one failed. Any thread. */
+	public SignIn signIn()
+	{
+		return signIn;
 	}
 
 	/**
-	 * Starts the device login: {@code onCode} gets the code to show (on the osrs.cloud thread); the future completes once
-	 * the user approved it on the site. Sync v2 then runs at its next tick.
+	 * Starts the device login: {@code onCode} gets the page to open (on the osrs.cloud thread) and {@link #signIn} has the code
+	 * to show; the future completes once the user approved it on the site. Sync v2 then runs at its next tick.
 	 */
-	public CompletableFuture<Void> startDeviceLogin(Consumer<SiteApi.DeviceCode> onCode)
+	public CompletableFuture<Void> startDeviceLogin(Consumer<String> onCode)
 	{
-		CompletableFuture<Void> login = auth.startDeviceLogin(executor, onCode);
+		// before it starts: its code can be here at once
+		signIn = new SignIn(true, null, null, 0, null);
+		CompletableFuture<Void> login = auth.startDeviceLogin(executor, code ->
+		{
+			String url = code.getVerification_uri_complete() != null ? code.getVerification_uri_complete()
+				: api.siteUrl() + "/plugin-login?code=" + code.getUser_code();
+			signIn = new SignIn(true, code.getUser_code(), url, System.currentTimeMillis()
+				+ (code.getExpires_in() > 0 ? code.getExpires_in() : SiteAuth.DEFAULT_CODE_SECONDS) * 1000L, null);
+			notifyStatus();
+			onCode.accept(url);
+		});
+		notifyStatus();
+		login.whenComplete((ok, e) ->
+		{
+			Throwable cause = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;
+			if (cause instanceof java.util.concurrent.CancellationException)
+			{
+				return; // cancelled, or replaced by another one: whoever did it says what shows now
+			}
+			signIn = cause == null ? SignIn.NONE : new SignIn(false, null, null, 0, problem(cause));
+			if (cause != null)
+			{
+				log.debug("the osrs.cloud sign-in failed", cause);
+			}
+			notifyStatus();
+		});
 		login.thenRun(this::syncNow);
 		return login;
+	}
+
+	private static SignIn.Problem problem(Throwable e)
+	{
+		if (e instanceof SiteAuth.LoginFailed)
+		{
+			switch (((SiteAuth.LoginFailed) e).getWhy())
+			{
+				case CODE_EXPIRED:
+					return SignIn.Problem.CODE_EXPIRED;
+				case DENIED:
+					return SignIn.Problem.DENIED;
+				default:
+					return SignIn.Problem.SITE_ERROR;
+			}
+		}
+		return e instanceof java.io.IOException ? SignIn.Problem.NO_CONNECTION : SignIn.Problem.SITE_ERROR;
 	}
 
 	public void cancelDeviceLogin()
 	{
 		auth.cancelDeviceLogin();
+		signIn = SignIn.NONE;
+		notifyStatus();
 	}
 
 	/**
@@ -176,7 +254,7 @@ public class OsrsCloudSession
 						log.debug("sync v2: the last push before signing out failed", e);
 					}
 				}
-				auth.logout("Logged out");
+				auth.logout();
 			}
 			finally
 			{
@@ -189,7 +267,7 @@ public class OsrsCloudSession
 		}
 		catch (RuntimeException alreadyShutDown)
 		{
-			auth.logout("Logged out");
+			auth.logout();
 			done.complete(null);
 		}
 		return done;

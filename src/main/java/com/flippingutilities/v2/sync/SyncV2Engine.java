@@ -113,6 +113,8 @@ public class SyncV2Engine
 	private SyncV2Host.Unreadable unreadable;
 	/** Last time a round got through (or the session started). */
 	private long lastOkAt = -1;
+	/** Last time a round got through, 0 if none did in this session. */
+	private long syncedAt;
 	/** The last round failed for the network (the stop then doesn't wait on HTTP timeouts). */
 	private boolean lastFailureOffline;
 	private long lastFailureAt;
@@ -342,7 +344,8 @@ public class SyncV2Engine
 		if (host.standby())
 		{
 			resetSession();
-			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).detail("another client syncs").build();
+			return publish(SyncV2Status.builder().state(SyncV2Status.State.IDLE).reason(SyncV2Status.Reason.OTHER_CLIENT)
+				.detail("another client syncs"));
 		}
 		if (!host.enabled())
 		{
@@ -358,7 +361,7 @@ public class SyncV2Engine
 				followLocalPlayers();
 			}
 			// else: sync was off from the start, the ledger writes every account as without sync (nothing to switch)
-			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).notPlayedHere(notPlayed.size()).build();
+			return publish(SyncV2Status.builder().state(SyncV2Status.State.IDLE).notPlayedHere(notPlayed.size()));
 		}
 		if (!ledger.follows())
 		{
@@ -389,9 +392,9 @@ public class SyncV2Engine
 		{
 			goLocal(true);
 			followLocalPlayers();
-			return status = SyncV2Status.builder().state(SyncV2Status.State.IDLE)
+			return publish(SyncV2Status.builder().state(SyncV2Status.State.IDLE).reason(SyncV2Status.Reason.FIRST_SYNC_LATER)
 				.detail("first sync in " + Math.max(1, (firstSyncAt - now + 59_999) / 60_000) + " min")
-				.nextAttemptAt(firstSyncAt).build();
+				.nextAttemptAt(firstSyncAt));
 		}
 		if (now < backoffUntil)
 		{
@@ -416,6 +419,7 @@ public class SyncV2Engine
 			incompatible = false;
 			failures = 0;
 			lastOkAt = now;
+			syncedAt = now;
 			lastFailureOffline = false;
 			if (nextSyncAt <= now)
 			{
@@ -429,9 +433,9 @@ public class SyncV2Engine
 			}
 			SyncV2Status.State state = !anyAccount ? SyncV2Status.State.SYNCED
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
-			status = SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
+			publish(SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
 				.rejected(counts.rejected).nextAttemptAt(nextSyncAt).refusedForGood(ledger.refusedForGood())
-				.orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)).build();
+				.orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)));
 		}
 		catch (Incompatible e)
 		{
@@ -451,13 +455,13 @@ public class SyncV2Engine
 				{
 					goLocal(true);
 				}
-				status = SyncV2Status.builder().state(SyncV2Status.State.UNAUTHORIZED).detail(e.getMessage())
-					.cursor(cursor).nextAttemptAt(backoffUntil).build();
+				publish(SyncV2Status.builder().state(SyncV2Status.State.UNAUTHORIZED).reason(SyncV2Status.Reason.SIGNED_OUT)
+					.detail(e.getMessage()).cursor(cursor).nextAttemptAt(backoffUntil));
 			}
 			else
 			{
 				failed(now, e.getRetryAfterSeconds() * 1000, e.isRetryable() ? e.getMessage() : "site refused: " + e.getMessage(),
-					counts, !e.isRetryable());
+					counts, !e.isRetryable(), SyncV2Status.Reason.SITE_ERROR);
 			}
 		}
 		catch (IOException e)
@@ -470,7 +474,7 @@ public class SyncV2Engine
 				hello = null;
 				return status;
 			}
-			failed(now, 0, "offline: " + e.getMessage(), counts, false);
+			failed(now, 0, "offline: " + e.getMessage(), counts, false, SyncV2Status.Reason.NO_CONNECTION);
 			lastFailureOffline = true;
 			lastFailureAt = now;
 		}
@@ -478,7 +482,7 @@ public class SyncV2Engine
 		{
 			// a bug or a damaged line: back off like a failure instead of trying the same page every tick (m2)
 			log.warn("sync v2 round failed", e);
-			failed(now, 0, "error: " + e, counts, false);
+			failed(now, 0, "error: " + e, counts, false, SyncV2Status.Reason.SITE_ERROR);
 		}
 		followLocalPlayers();
 		return status;
@@ -495,8 +499,8 @@ public class SyncV2Engine
 		hello = null;
 		backoffUntil = now + INCOMPATIBLE_RETRY_MS;
 		goLocal(true);
-		status = SyncV2Status.builder().state(SyncV2Status.State.INCOMPATIBLE).detail(detail)
-			.cursor(cursor).nextAttemptAt(backoffUntil).build();
+		publish(SyncV2Status.builder().state(SyncV2Status.State.INCOMPATIBLE).reason(SyncV2Status.Reason.PLUGIN_TOO_OLD).detail(detail)
+			.cursor(cursor).nextAttemptAt(backoffUntil));
 	}
 
 	/** 426, or the codes a site uses to refuse an old plugin. */
@@ -1280,7 +1284,7 @@ public class SyncV2Engine
 
 	// ------------------------------------------------------------------ helpers
 
-	private void failed(long now, long retryAfterMs, String detail, Counts counts, boolean permanent)
+	private void failed(long now, long retryAfterMs, String detail, Counts counts, boolean permanent, SyncV2Status.Reason reason)
 	{
 		failures++;
 		long backoff = com.flippingutilities.osrscloud.RetryBackoff.delayMs(MIN_BACKOFF_MS, MAX_BACKOFF_MS, failures, retryAfterMs,
@@ -1293,8 +1297,13 @@ public class SyncV2Engine
 			goLocal(true);
 		}
 		log.debug("sync v2: {} (retry in {} ms)", detail, backoff);
-		status = SyncV2Status.builder().state(SyncV2Status.State.OFFLINE).detail(detail).cursor(cursor)
-			.pushed(counts.pushed).pulled(counts.pulled).rejected(counts.rejected).nextAttemptAt(backoffUntil).build();
+		publish(SyncV2Status.builder().state(SyncV2Status.State.OFFLINE).reason(reason).detail(detail).cursor(cursor)
+			.pushed(counts.pushed).pulled(counts.pulled).rejected(counts.rejected).nextAttemptAt(backoffUntil));
+	}
+
+	private SyncV2Status publish(SyncV2Status.SyncV2StatusBuilder s)
+	{
+		return status = s.syncedAt(syncedAt).build();
 	}
 
 	private void resetSession()

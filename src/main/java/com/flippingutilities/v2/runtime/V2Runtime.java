@@ -390,6 +390,8 @@ public final class V2Runtime implements AutoCloseable
 				// could be the writer's own swap in progress
 				com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
 				recoverRebuilds();
+				// accounts a client brought back, and died before the rest of their files were back too
+				profile.accounts().forEach(this::finishReturn);
 			}
 			for (String hash : profile.accounts())
 			{
@@ -1248,6 +1250,7 @@ public final class V2Runtime implements AutoCloseable
 		// what a writer that crashed mid-swap or mid-upgrade left (recheck N3)
 		com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
 		recoverRebuilds();
+		profile.accounts().forEach(this::finishReturn);
 		for (String hash : profile.accounts())
 		{
 			if (Migrator.unfinished(profile, hash))
@@ -1619,6 +1622,15 @@ public final class V2Runtime implements AutoCloseable
 				a.close();
 				profile.closeAccount(a.hash);
 				vanished = true;
+			}
+		}
+		// here, not where the folder is found gone: a folder operation seen in time let go of the account already
+		for (MigrationStatus m : new ArrayList<>(statuses.values()))
+		{
+			String gone = m.getAccountHash();
+			if (m.isUpgraded() && gone != null && !onDisk.contains(gone) && !accounts.containsKey(gone) && DeletedAccounts.isDeleted(profile, gone))
+			{
+				dropStatuses(gone, null);
 			}
 		}
 		if (vanished)
@@ -2345,43 +2357,112 @@ public final class V2Runtime implements AutoCloseable
 
 	// ================================================================== backups (review M14)
 
-	/** An automatic backup of an account before something replaces its history (ledger thread; never blocks it). */
-	private void backup(AccountRuntime a, String reason)
+	/** An automatic backup of an account before something replaces its history (ledger thread; never blocks it). Null: it failed. */
+	private Filepath backup(AccountRuntime a, String reason)
 	{
 		try
 		{
-			com.flippingutilities.v2.storage.export.RollingBackups.journal(profile, a.hash, reason);
+			return com.flippingutilities.v2.storage.export.RollingBackups.journal(profile, a.hash, reason);
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("automatic backup of {} ({}) failed", a.hash, reason, e);
 			host.metrics().invariant(M_WRITE, false);
+			return null;
 		}
 	}
 
-	/** Data screen "Back up…": every buffered fill is journaled first, then the account is written to {@code file}. */
+	/**
+	 * The backup of what a restore replaces. Refused when it can't be written. Null when that history can't be read: the
+	 * restore is what helps then, and the folder it sets aside keeps every byte there is.
+	 */
+	private Filepath backupBeforeRestore(AccountRuntime a)
+	{
+		Filepath f = backup(a, com.flippingutilities.v2.storage.export.RollingBackups.BEFORE_RESTORE);
+		if (f == null && reads(a))
+		{
+			throw new IllegalStateException("What you have now couldn't be backed up, so nothing changed. Is the disk full?");
+		}
+		return f;
+	}
+
+	/** Whether an account's whole history can be read, told by a backup that is written nowhere. */
+	private boolean reads(AccountRuntime a)
+	{
+		try
+		{
+			com.flippingutilities.v2.storage.export.BackupService.backup(profile, Collections.singletonList(a.hash),
+				java.io.OutputStream.nullOutputStream());
+			return true;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: its history can't be read, it is restored without a backup of it", a.hash, e);
+			return false;
+		}
+	}
+
+	/** Data page "Back up…" of one account. */
 	public CompletableFuture<com.flippingutilities.v2.storage.export.BackupService.Summary> backupTo(String hash, Filepath file)
 	{
+		return backupTo(Collections.singletonList(hash), file);
+	}
+
+	/** Every buffered fill is journaled first, then the accounts are written to one {@code file}. */
+	public CompletableFuture<com.flippingutilities.v2.storage.export.BackupService.Summary> backupTo(List<String> hashes, Filepath file)
+	{
+		List<String> all = new ArrayList<>(hashes);
 		return engine.submit(() ->
 		{
-			AccountRuntime a = accounts.get(hash);
-			if (a == null)
-			{
-				throw new IllegalStateException("This account isn't open in 2.0");
-			}
 			acquirePrimary();
-			if (a.player != null && a.player.leased)
+			for (String hash : all)
 			{
-				a.player.coalescer.flushAll();
+				AccountRuntime a = accounts.get(hash);
+				if (a == null)
+				{
+					throw new IllegalStateException("This account isn't open in 2.0");
+				}
+				if (a.player != null && a.player.leased)
+				{
+					a.player.coalescer.flushAll();
+				}
+				consumeInbox(a);
 			}
-			consumeInbox(a);
 			// written in place (a chosen file may sit at the root of what the chooser grants); an interrupted backup
 			// has no end line, and the restore refuses it
 			try (java.io.OutputStream out = file.openOutputStream())
 			{
-				return com.flippingutilities.v2.storage.export.BackupService.backup(profile, Collections.singletonList(hash), out);
+				return com.flippingutilities.v2.storage.export.BackupService.backup(profile, all, out);
 			}
 		});
+	}
+
+	/** A backup 2.0 took by itself before it replaced or removed an account's history. */
+	@lombok.Value
+	public static class AutomaticBackup
+	{
+		Filepath file;
+		/** Why: "before-restore", "before-delete"... */
+		String reason;
+		long at;
+	}
+
+	/** Those of an account that can be restored, newest first. Reads the backups folder: any thread but the EDT. */
+	public List<AutomaticBackup> automaticBackups(String hash) throws IOException
+	{
+		List<AutomaticBackup> out = new ArrayList<>();
+		for (Filepath f : com.flippingutilities.v2.storage.export.RollingBackups.list(profile, hash))
+		{
+			String name = f.getFileName();
+			int dash = name.lastIndexOf('-');
+			// the copies of the 1.x file (.json.gz) aren't journals
+			if (name.endsWith(".jsonl.gz") && dash > hash.length())
+			{
+				out.add(new AutomaticBackup(f, name.substring(hash.length() + 1, dash),
+					com.flippingutilities.v2.storage.export.RollingBackups.stamp(name)));
+			}
+		}
+		return out;
 	}
 
 	/** Reads and checks a backup without changing anything (restore preview; any thread but the EDT). */
@@ -2414,13 +2495,33 @@ public final class V2Runtime implements AutoCloseable
 			}
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
-			backup(a, "before-restore");
-			engine.flush().join();
+			Filepath[] before = {null};
 			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
 			try
 			{
+				before[0] = backupBeforeRestore(a);
+				String backedUp = before[0] == null ? null : journalEnds(a);
+				engine.flush().join();
 				folderOperation(a, () ->
 				{
+					Filepath first = before[0];
+					Filepath again = first == null || backedUp.equals(journalEnds(a)) ? null : backupBeforeRestore(a);
+					if (again != null)
+					{
+						// another client handed over its last fills meanwhile: the way back has them too
+						before[0] = again;
+						if (!again.getFileName().equals(first.getFileName()))
+						{
+							try
+							{
+								first.deleteIfExists();
+							}
+							catch (IOException e)
+							{
+								log.info("the backup {} is in use and stays next to the one that replaces it", first.getFileName(), e);
+							}
+						}
+					}
 					a.close();
 					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
 					String aside = s[0].keptAside.get(hash);
@@ -2437,6 +2538,7 @@ public final class V2Runtime implements AutoCloseable
 				reopenWriter(a, wasPlaying);
 			}
 			cleanUpLater();
+			s[0].before = before[0];
 			return s[0];
 		});
 	}
@@ -4650,7 +4752,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				throw new IllegalStateException(r.file + " lacks " + missing + " trades 2.0 has from it, and there is no readable copy"
 					+ " with them; nothing changed. " + (a.v1.pendingDeletions().isEmpty()
-					? "\"Write my 2.0 trades into it\" (Settings, Data) puts them back"
+					? "\"Add my 2.0 trades to it\" (Settings, Backup and data, Go back to 1.x) puts them back"
 					: "First say whether to keep the trades that were removed outside 2.0 (the notice in the sidebar)"));
 			}
 		}
@@ -6008,8 +6110,9 @@ public final class V2Runtime implements AutoCloseable
 	 * yet only has its 1.x file: it is moved. Refused while the account is played here or in another client.
 	 *
 	 * @param id the account hash, or the 1.x file name of an account not upgraded yet
+	 * @return what {@link #bringBack} takes it back by
 	 */
-	public CompletableFuture<Void> deleteAccount(String id, boolean alsoV1File)
+	public CompletableFuture<String> deleteAccount(String id, boolean alsoV1File)
 	{
 		return engine.submit(() ->
 		{
@@ -6032,10 +6135,10 @@ public final class V2Runtime implements AutoCloseable
 				{
 					throw new IllegalStateException("This account is being set up; try again once it is done");
 				}
-				moveV1Aside(s.getV1File(), deleted, stamp);
+				String key = moveV1Aside(s.getV1File(), deleted, stamp);
 				dropStatuses(s.getAccountHash(), s.getV1File());
 				changed();
-				return null;
+				return key;
 			}
 			if (id.equals(loggedIn) || (a.player == null && !a.store.playerFree()))
 			{
@@ -6053,9 +6156,15 @@ public final class V2Runtime implements AutoCloseable
 			engine.flush().join();
 			Filepath dir = profile.accountsDir().joinSegment(id);
 			Filepath to = deleted.joinSegment(id + "-" + stamp);
+			boolean hasV1 = v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists();
 			boolean moved = false;
 			try
 			{
+				if (hasV1)
+				{
+					// before the folder goes: whatever happens next, the account is never upgraded from this file again
+					skipV1(v1File);
+				}
 				folderOperation(a, () ->
 				{
 					a.close();
@@ -6076,27 +6185,142 @@ public final class V2Runtime implements AutoCloseable
 				if (!moved)
 				{
 					reopenWriter(a, wasPlaying);
+					if (hasV1)
+					{
+						unskipV1(v1File);
+					}
 				}
 			}
 			accounts.remove(id);
 			engine.open().join();
-			if (v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists())
+			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
+			if (hasV1 && alsoV1File)
 			{
-				if (alsoV1File)
+				try
 				{
 					moveV1Aside(v1File, to, "");
+					unskipV1(v1File);
 				}
-				else
+				catch (IOException e)
 				{
-					skipV1(v1File);
+					log.warn("delete of {}: its 1.x file couldn't go along and stays", id, e);
 				}
 			}
-			V1Archive.moveAll(profile.gameRoot(), id, to);
+			try
+			{
+				V1Archive.moveAll(profile.gameRoot(), id, to);
+			}
+			catch (IOException e)
+			{
+				log.warn("delete of {}: a copy of its 1.x file couldn't go along and stays", id, e);
+			}
 			dropStatuses(id, v1File);
 			log.info("account {} deleted: kept in {}", id, to.getFileName());
 			changed();
+			return to.getFileName();
+		});
+	}
+
+	/** The accounts deleted on this computer that can come back, newest first. Any thread but the EDT. */
+	public List<DeletedAccounts.Deleted> deletedAccounts() throws IOException
+	{
+		return DeletedAccounts.list(profile);
+	}
+
+	/**
+	 * Takes a deleted account back as it was ({@code key}: {@link #deleteAccount}'s answer). Its folder moves back first,
+	 * then what went along with it; a crash in between is finished at the next start ({@link DeletedAccounts#finish}).
+	 * Refused when the account has a history here again: nothing is merged, and nothing is overwritten.
+	 */
+	public CompletableFuture<Void> bringBack(String key)
+	{
+		return engine.submit(() ->
+		{
+			acquirePrimary();
+			DeletedAccounts.Deleted d = DeletedAccounts.list(profile).stream().filter(x -> x.getKey().equals(key)).findFirst()
+				.orElseThrow(() -> new IllegalStateException("It isn't kept here any more"));
+			if (d.getHash() == null)
+			{
+				DeletedAccounts.v1Back(profile, d);
+				scanFiles();
+				changed();
+				return null;
+			}
+			String hash = d.getHash();
+			if (accounts.containsKey(hash) || profile.accountsDir().joinSegment(hash).exists() || suspended.containsKey(hash)
+				|| converting.contains(hash))
+			{
+				throw new IllegalStateException(d.getName() + " has a new history here. To replace it with the old one, restore its"
+					+ " backup from before the delete");
+			}
+			if (d.getV1File() != null && converting(d.getV1File()))
+			{
+				throw new IllegalStateException(d.getName() + " is being set up; try again once it is done");
+			}
+			try
+			{
+				DeletedAccounts.folderBack(profile, d);
+			}
+			catch (IOException e)
+			{
+				log.warn("{} couldn't be brought back; nothing changed", d.getKey(), e);
+				throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
+					+ "Try again in a moment.", e);
+			}
+			finishReturn(hash);
+			if (d.getV1File() != null && V1Files.linkedToAnother(profile, hash, d.getV1File()) == null)
+			{
+				unskipV1(d.getV1File());
+				dropStatuses(null, d.getV1File());
+			}
+			openAgain(hash);
+			log.info("account {} is back from {}", hash, d.getKey());
 			return null;
 		});
+	}
+
+	/** What went along with a deleted account goes back where it was. Its folder is back already: that part never waits for it. */
+	private void finishReturn(String hash)
+	{
+		try
+		{
+			DeletedAccounts.finish(profile, hash);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: its 1.x file couldn't be put back yet; tried again at the next start", hash, e);
+		}
+	}
+
+	/** An account whose folder came back: opened as {@link #start} opens it. */
+	private void openAgain(String hash) throws IOException
+	{
+		profile.closeAccount(hash);
+		AccountRuntime a = open(hash);
+		accounts.put(hash, a);
+		a.takeWriterLease();
+		freeze(a);
+		catchUpBeforeOpen(a);
+		a.store.poll();
+		// the whole ledger: groups and transfers name the other accounts too
+		engine.open().join();
+		a.attach(engine);
+		publishUpgraded(a);
+		if (hash.equals(loggedIn))
+		{
+			startPlaying(a, options.now());
+		}
+		notice(a);
+		bumpSeq();
+		changed();
+	}
+
+	/** Whether a 1.x file is being upgraded now. */
+	private boolean converting(String v1File)
+	{
+		MigrationStatus s = statuses.get(v1File);
+		return s != null && (s.getState() == MigrationStatus.State.RUNNING
+			|| (s.getAccountHash() != null && converting.contains(s.getAccountHash())));
 	}
 
 	private void dropStatuses(String hash, String v1File)
@@ -6109,17 +6333,22 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** Moves a 1.x file into {@code dir} (created) as {@code <name>[-stamp].json.deleted}: never loaded as an account. */
-	private void moveV1Aside(String v1File, Filepath dir, String stamp) throws IOException
+	/**
+	 * Moves a 1.x file into {@code dir} (created) as {@code <name>[-stamp].json.deleted}: never loaded as an account.
+	 * Returns its new name, null without a file.
+	 */
+	private String moveV1Aside(String v1File, Filepath dir, String stamp) throws IOException
 	{
 		Filepath from = profile.gameRoot().joinSegment(v1File);
 		if (!from.exists())
 		{
-			return;
+			return null;
 		}
 		dir.createDirectories();
 		String base = v1File.endsWith(".json") ? v1File.substring(0, v1File.length() - 5) : v1File;
-		from.moveTo(dir.joinSegment(base + (stamp.isEmpty() ? "" : "-" + stamp) + ".json.deleted"));
+		String name = base + (stamp.isEmpty() ? "" : "-" + stamp) + DeletedAccounts.V1_SUFFIX;
+		Dirs.move(from, dir.joinSegment(name));
+		return name;
 	}
 
 	/** The 1.x files kept after their account was deleted: name → [size, mtime] when deleted. */
@@ -6155,6 +6384,24 @@ public final class V2Runtime implements AutoCloseable
 		AtomicFiles.write(dir, V1_SKIP_FILE, skips.toString().getBytes(StandardCharsets.UTF_8));
 	}
 
+	/** One that can't be removed does no harm: the file of an account that is here is never looked up. */
+	private void unskipV1(String v1File)
+	{
+		JsonObject skips = v1Skips();
+		if (skips.remove(v1File) == null)
+		{
+			return;
+		}
+		try
+		{
+			AtomicFiles.write(profile.accountsDir().joinSegment(DELETED_DIR), V1_SKIP_FILE, skips.toString().getBytes(StandardCharsets.UTF_8));
+		}
+		catch (IOException e)
+		{
+			log.warn("couldn't write {}; {} stays in it", V1_SKIP_FILE, v1File, e);
+		}
+	}
+
 	/** Whether {@code v1File} belongs to a deleted account and is unchanged since (scanFiles leaves it alone). */
 	private boolean deletedV1(String v1File)
 	{
@@ -6180,7 +6427,7 @@ public final class V2Runtime implements AutoCloseable
 	 * {@code out} on the ledger thread after the buffered fills are journaled.
 	 */
 	public CompletableFuture<Integer> exportCsv(String hash, com.flippingutilities.v2.storage.export.CsvExporter.Kind kind,
-		Long fromMs, Long toMs, java.io.OutputStream out)
+		Long fromMs, Long toMs, com.flippingutilities.v2.storage.export.CsvExporter.Extra extra, java.io.OutputStream out)
 	{
 		return engine.submit(() ->
 		{
@@ -6193,7 +6440,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				a.player.coalescer.flushAll();
 			}
-			return com.flippingutilities.v2.storage.export.CsvExporter.export(a.store, kind, fromMs, toMs, false, out);
+			return com.flippingutilities.v2.storage.export.CsvExporter.export(a.store, kind, fromMs, toMs, false, extra, out);
 		});
 	}
 
