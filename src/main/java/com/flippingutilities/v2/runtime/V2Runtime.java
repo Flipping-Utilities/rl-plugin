@@ -5548,6 +5548,10 @@ public final class V2Runtime implements AutoCloseable
 			Filepath dir = profile.accountsDir().joinSegment(hash);
 			try
 			{
+				if (!dir.exists() && DeletedAccounts.isDeletedSince(profile, hash, latestAt.get(hash)[0]))
+				{
+					continue; // its folder is away because the user deleted it
+				}
 				boolean restored = !e.getValue().getFileName().contains(REBUILD_ASIDE);
 				if ((Dirs.isThere(dir, e.getValue()) || restored && Dirs.hasState(dir)) && !Migrator.unfinished(profile, hash))
 				{
