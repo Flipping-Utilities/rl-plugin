@@ -19,6 +19,7 @@ import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.StorageHealth;
+import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import java.io.BufferedReader;
@@ -191,8 +192,20 @@ public final class V1Sync
 	/** Trade ids a re-import found missing from the file, waiting for the user (apply or keep). */
 	static final String PENDING_DELETIONS = "pendingDeletions";
 	/** Trade ids to write back into the file at the next flush (the user kept trades 1.x had dropped). */
-	static final String REMIRROR = "remirror";
-	/** Trade ids the file lacks that the user chose to keep: not asked about again until the file has had them again. */
+	public static final String REMIRROR = "remirror";
+	/**
+	 * Trade ids the file held at its last import though the mirror cursor doesn't say so: what 1.x recorded while 2.0 had trades of
+	 * its own the file doesn't have (the cursor can't move past them), and orders of 2.0's that 1.x was shown too. The newest
+	 * {@link #MAX_IMPORTED}.
+	 */
+	public static final String IMPORTED = "imported";
+	static final int MAX_IMPORTED = 2_000;
+	/** {@code {"<trade id>": <time>}}: the offers the file held unfinished at its last import, and as of when. */
+	static final String OPEN_THERE = "openThere";
+	/**
+	 * Trade ids the file lacks that the user chose to keep, or that 1.x dropped by itself: not asked about again until the file has
+	 * had them again.
+	 */
 	public static final String KEPT = "kept";
 	/**
 	 * The stamps of 2.0's last writes, each with the mirror cursor it wrote ({@code [{"at": stamp, "m": {month: end}}]}).
@@ -448,6 +461,8 @@ public final class V1Sync
 		saveCursor(next);
 		v1.remove(REMIRROR);
 		v1.remove(KEPT);
+		v1.remove(IMPORTED);
+		v1.remove(OPEN_THERE);
 		v1.addProperty("writtenAt", store.options().now());
 		store.saveState();
 		log.info("wrote {} trades into {} on request{}", changed.size(), fileName(), created ? " (a new file)" : "");
@@ -547,6 +562,8 @@ public final class V1Sync
 		recordFile(v1, file, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
 		v1.remove(SHRANK_AT);
 		v1.remove(KEPT);
+		v1.remove(IMPORTED);
+		v1.remove(OPEN_THERE);
 		store.saveState();
 		// last: until then, what the file lacks doesn't look deleted
 		V1Archive.retire(gameRoot, hash, store.options());
@@ -1197,6 +1214,37 @@ public final class V1Sync
 		return reimport(file, null, false, null);
 	}
 
+	/** What the file holds that the mirror cursor doesn't say it does ({@link #IMPORTED}). */
+	private void rememberHeld(Map<String, V1Offer> offers, Map<String, Known> known) throws IOException
+	{
+		Map<YearMonth, Long> ends = cursor();
+		List<String> held = new ArrayList<>();
+		for (String id : offers.keySet())
+		{
+			Known k = known.get(id);
+			if (k == null || k.first < 0 || !mirrored(ends, k.first))
+			{
+				held.add(id);
+			}
+		}
+		held.sort(java.util.Comparator.comparingLong(id -> offers.get(id).time));
+		putIdSet(store.state().v1(), IMPORTED, new java.util.LinkedHashSet<>(held.subList(Math.max(0, held.size() - MAX_IMPORTED), held.size())));
+		JsonObject open = new JsonObject();
+		offers.forEach((id, o) ->
+		{
+			if (o.isActive())
+			{
+				open.addProperty(id, o.time);
+			}
+		});
+		store.state().v1().add(OPEN_THERE, open);
+	}
+
+	private static boolean flagged(TradeRecord t, String flag)
+	{
+		return t.getExtra() != null && t.getExtra().contains("\"" + flag + "\"");
+	}
+
 	/** Compact latest state of one journaled trade. */
 	private static final class Known
 	{
@@ -1213,12 +1261,17 @@ public final class V1Sync
 		long spent;
 		Long price;
 		TradeState state;
-		/** The v1 file has, or had, it as an open order. */
+		/** The v1 file has, or had, it as an open order; and as of when. */
 		boolean openInFile;
+		long inFileAt;
+		/** Its end is a guess: its slot showed something else once. */
+		boolean guessed;
 		boolean excluded;
 		boolean deleted;
 		String note;
 		long updatedAt;
+		/** When its first fill was known at the latest, 0: it has none. */
+		long filledAt;
 		int nextSeq;
 
 		SameOrder.Seen seen()
@@ -1226,6 +1279,12 @@ public final class V1Sync
 			boolean exact = price != null && price > 0; // a trade without a listed price came from 1.x: a rounded average
 			return SameOrder.Seen.builder().slot(slot == null ? -1 : slot).itemId(itemId).buy(buy).total(total).filled(filled)
 				.spent(spent).spentMax(exact ? spent : spent + Math.max(0, filled - 1)).price(exact ? price : 0).build();
+		}
+
+		TradeRecord trade(String id)
+		{
+			return TradeRecord.builder().id(id).itemId(itemId).buy(buy).slot(slot).offerPrice(price).totalQty(total).filledQty(filled)
+				.spent(spent).state(state).createdAt(createdAt).updatedAt(updatedAt).deleted(deleted).build();
 		}
 	}
 
@@ -1268,8 +1327,10 @@ public final class V1Sync
 				k.state = t.getState();
 				if (mirrored(held, e.getPosition()) || fromFile.contains(e.getPosition()))
 				{
-					k.openInFile = t.getState() == TradeState.ACTIVE || t.getExtra() != null && t.getExtra().contains("\"" + V1Mapping.STUCK + "\"");
+					k.openInFile = t.getState() == TradeState.ACTIVE || flagged(t, V1Mapping.STUCK);
+					k.inFileAt = t.getUpdatedAt();
 				}
+				k.guessed = t.getState() == TradeState.CANCELLED && flagged(t, FillCoalescer.UNOBSERVED);
 				k.excluded = t.isExcluded();
 				k.deleted = t.isDeleted();
 				k.note = t.getNote();
@@ -1280,8 +1341,19 @@ public final class V1Sync
 				FillRecord f = (FillRecord) r;
 				Known k = known.computeIfAbsent(f.getTradeId(), x -> new Known());
 				k.nextSeq = Math.max(k.nextSeq, f.getSeq() + 1);
+				k.filledAt = k.filledAt == 0 ? f.getAtMax() : Math.min(k.filledAt, f.getAtMax());
 			}
 		});
+
+		JsonObject openThere = linked && store.state().v1().has(OPEN_THERE) ? store.state().v1().getAsJsonObject(OPEN_THERE) : null;
+		if (openThere != null)
+		{
+			known.forEach((id, k) ->
+			{
+				k.openInFile = openThere.has(id);
+				k.inFileAt = k.openInFile ? openThere.get(id).getAsLong() : 0;
+			});
+		}
 
 		// best snapshot per id, as the converter keeps it; explicit tombstones (deleted: true) noted apart. A snapshot
 		// known to continue a trade under another id counts under that trade's id
@@ -1352,9 +1424,19 @@ public final class V1Sync
 			// it did load it: those were removed in 1.x
 			fuller.getMissing().forEach(id -> gone.add(aliases.getOrDefault(id, id)));
 		}
+		Set<String> news = new HashSet<>();
 		if (linked)
 		{
-			continueOrders(offers, known, report);
+			forgetForeignStarts(offers.values(), known.values());
+			for (Map.Entry<String, V1Offer> en : offers.entrySet())
+			{
+				Known k = known.get(en.getKey());
+				if (k == null || k.state == null || en.getValue().filled > k.filled || en.getValue().time > k.updatedAt)
+				{
+					news.add(en.getKey());
+				}
+			}
+			continueOrders(offers, known, report, news);
 		}
 
 		List<LedgerRecord> out = new ArrayList<>();
@@ -1392,7 +1474,7 @@ public final class V1Sync
 			{
 				editable.add(id);
 			}
-			boolean closed = k.state == TradeState.ACTIVE && V1Mapping.state(o.state) != TradeState.ACTIVE;
+			boolean closed = otherState(k, o);
 			if (more || noteEdited || exclusionEdited || closed)
 			{
 				changed.put(id, o);
@@ -1407,6 +1489,8 @@ public final class V1Sync
 			Set<String> pending = idSet(v1, PENDING_DELETIONS);
 			Set<String> remirror = idSet(v1, REMIRROR);
 			List<String> superseded = new ArrayList<>();
+			Set<String> dropped = new HashSet<>();
+			Set<String> imported = idSet(v1, IMPORTED);
 			for (Map.Entry<String, Known> en : known.entrySet())
 			{
 				Known k = en.getValue();
@@ -1417,23 +1501,30 @@ public final class V1Sync
 					continue;
 				}
 				// in the file before this save: written there by 2.0, or imported from an earlier save
-				boolean wasInFile = (mirrored != null && mirrored(mirrored, k.position)) || fromFile.contains(k.position);
+				boolean loadedWithIt = base != null && (mirrored(base, k.first) || imported.contains(id));
+				boolean wasInFile = (mirrored != null && mirrored(mirrored, k.position)) || fromFile.contains(k.position)
+					|| imported.contains(id);
 				if (tombstones.contains(id))
 				{
 					pending.add(id);
 				}
-				else if ((wasInFile || (base != null && mirrored(base, k.first))) && supersededInFile(k, slotNewest))
+				else if ((wasInFile || loadedWithIt) && droppedBy1x(k, offers, news))
 				{
-					// a newer order holds its GE slot in the file: it ended (whichever copy saved this file)
+					// nobody removed it: 1.x did, when the next order of the item came (whichever copy saved this file)
 					superseded.add(id);
+					dropped.add(id);
 				}
 				else if (base != null)
 				{
 					// the copy that saved this file was loaded from a known 2.0 write: what that write held and the
 					// file lacks was removed in 1.x; what 2.0 wrote after it is only missing from an older copy
-					if (mirrored(base, k.first))
+					if (loadedWithIt)
 					{
 						pending.add(id);
+						if (endedInFile(k, slotNewest))
+						{
+							superseded.add(id);
+						}
 					}
 					else if (wasInFile)
 					{
@@ -1443,9 +1534,13 @@ public final class V1Sync
 						}
 					}
 				}
-				else if (mirrored != null && mirrored(mirrored, k.position))
+				else if (mirrored != null && (mirrored(mirrored, k.position) || imported.contains(id)))
 				{
 					pending.add(id);
+					if (endedInFile(k, slotNewest))
+					{
+						superseded.add(id);
+					}
 				}
 			}
 			if (!superseded.isEmpty())
@@ -1455,8 +1550,11 @@ public final class V1Sync
 				// converter's stuck orders, and written back; never a deletion
 				for (TradeRecord t : latestTrades(new HashSet<>(superseded)).values())
 				{
-					pending.remove(t.getId());
-					remirror.add(t.getId());
+					if (dropped.contains(t.getId()))
+					{
+						pending.remove(t.getId());
+						remirror.add(t.getId());
+					}
 					if (t.getState() != TradeState.ACTIVE)
 					{
 						continue; // 2.0 saw how it ended
@@ -1467,7 +1565,8 @@ public final class V1Sync
 					out.add(t.toBuilder().state(TradeState.CANCELLED).extra(extra.toString()).build());
 					report.stateChanges++;
 				}
-				log.info("{}: {} open orders were replaced in their GE slot by 1.x; they ended", report.file,
+				rememberKept(v1, dropped);
+				log.info("{}: {} orders open there were replaced in their GE slot by 1.x; they ended", report.file,
 					superseded.size());
 			}
 			gone.removeIf(offers::containsKey);
@@ -1525,10 +1624,13 @@ public final class V1Sync
 				b.modifiedAt(o.modifiedAt != null ? o.modifiedAt : mtime);
 				report.userEdits++;
 			}
-			TradeState st = V1Mapping.state(o.state);
-			if (k.state == TradeState.ACTIVE && st != TradeState.ACTIVE)
+			if (otherState(k, o))
 			{
-				b.state(st);
+				b.state(V1Mapping.state(o.state));
+				if (k.guessed)
+				{
+					b.extra(without(prev.getExtra(), FillCoalescer.UNOBSERVED));
+				}
 				report.stateChanges++;
 			}
 			if (o.filled > k.filled)
@@ -1608,6 +1710,10 @@ public final class V1Sync
 		}
 		if (linked)
 		{
+			rememberHeld(offers, known);
+		}
+		if (linked)
+		{
 			JsonObject v1 = store.state().v1();
 			recordFile(v1, file, seen);
 			v1.addProperty("importedAt", store.options().now());
@@ -1638,7 +1744,7 @@ public final class V1Sync
 	 * So does one under the id of an order that had ended when another was placed after it in the slot: a slot holds one order,
 	 * and a client that found the same offer there again took it for the first.
 	 */
-	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, ConversionReport report)
+	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, ConversionReport report, Set<String> news)
 	{
 		// a slot holds one order at a time: one that another was recorded in its slot after isn't there any more
 		Known[] newest = new Known[8];
@@ -1659,10 +1765,6 @@ public final class V1Sync
 			{
 				open.add(e.getKey());
 			}
-		}
-		if (open.isEmpty())
-		{
-			return;
 		}
 		Map<String, String> found = new LinkedHashMap<>();
 		for (Map.Entry<String, V1Offer> en : offers.entrySet())
@@ -1692,6 +1794,10 @@ public final class V1Sync
 					best = id;
 				}
 			}
+			if (best == null && !recorded)
+			{
+				best = endedBefore(en.getKey(), o, offers, known);
+			}
 			if (best != null)
 			{
 				found.put(en.getKey(), best);
@@ -1701,7 +1807,15 @@ public final class V1Sync
 		for (Map.Entry<String, String> f : found.entrySet())
 		{
 			V1Offer o = offers.remove(f.getKey());
-			offers.put(f.getValue(), o);
+			V1Offer other = offers.get(f.getValue());
+			if (other == null || o.filled > other.filled || o.filled == other.filled && o.time > other.time)
+			{
+				offers.put(f.getValue(), o); // an end shown twice is there twice
+			}
+			if (news.remove(f.getKey()))
+			{
+				news.add(f.getValue());
+			}
 			JsonObject a = v1.has(ALIASES) && v1.get(ALIASES).isJsonObject() ? v1.getAsJsonObject(ALIASES) : new JsonObject();
 			com.google.gson.JsonArray to = new com.google.gson.JsonArray();
 			to.add(f.getValue());
@@ -1714,13 +1828,75 @@ public final class V1Sync
 	}
 
 	/**
-	 * The 1.x client saw the order being placed after 2.0 knew the open one: another order, however alike. It sets
-	 * {@code tradeStartedAt} when an order starts in an empty slot and carries it over the order's snapshots; of an order it
-	 * found in the slot it has none, or the start of what was there before.
+	 * 2.0 knows the end of the order already, and the 1.x client was shown it too: an offer stays in its slot until it is
+	 * collected, and 1.x records whatever a login shows that isn't the last thing it saw there. So the last order of the slot is
+	 * asked whether it is this one ({@link SameOrder#underItsId}, as for a login in 2.0). Null: another order.
+	 */
+	private static String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Map<String, Known> known)
+	{
+		String last = null;
+		Known l = null;
+		for (Map.Entry<String, Known> e : known.entrySet())
+		{
+			Known k = e.getValue();
+			if (k.state != null && k.state != TradeState.ACTIVE && k.slot != null && k.slot == o.slot && k.createdAt <= o.time
+				&& (l == null || k.updatedAt > l.updatedAt || k.updatedAt == l.updatedAt && k.createdAt > l.createdAt))
+			{
+				last = e.getKey();
+				l = k;
+			}
+		}
+		if (l == null || startedLater(o, l))
+		{
+			return null;
+		}
+		V1Offer own = offers.get(last);
+		if (own != null && own.isComplete())
+		{
+			return null; // 1.x has its end under its own id, and wouldn't record that twice
+		}
+		for (Map.Entry<String, V1Offer> en : offers.entrySet())
+		{
+			V1Offer f = en.getValue();
+			if (f.slot == o.slot && !en.getKey().equals(fileId) && !en.getKey().equals(last) && f.time > l.updatedAt && f.time < o.time)
+			{
+				return null; // another order was there in between
+			}
+		}
+		SameOrder.Is is = SameOrder.underItsId(l.trade(last), l.guessed, V1Mapping.trade(o, fileId, o.itemId, false, null), o.time,
+			o.time > l.updatedAt, !o.beforeLogin);
+		return is == SameOrder.Is.ANOTHER ? null : last;
+	}
+
+	/**
+	 * 1.x gives an offer that a login shows in a slot the start of the offer it last saw there, whichever order that was. Another
+	 * order seen in the slot since that start, in the file or by 2.0 (the user can have removed it from the file), shows it: such a
+	 * start says nothing about this order.
+	 */
+	private static void forgetForeignStarts(java.util.Collection<V1Offer> offers, java.util.Collection<Known> known)
+	{
+		List<V1Offer> foreign = new ArrayList<>();
+		for (V1Offer o : offers)
+		{
+			if (o.tradeStartedAt != null
+				&& (offers.stream().anyMatch(f -> f != o && f.slot == o.slot && f.time >= o.tradeStartedAt && f.time < o.time)
+				|| known.stream().anyMatch(k -> k.state != null && k.slot != null && k.slot == o.slot && k.updatedAt >= o.tradeStartedAt
+				&& k.updatedAt < o.time && !SameOrder.fits(k.seen(), seen(o)))))
+			{
+				foreign.add(o);
+			}
+		}
+		foreign.forEach(o -> o.tradeStartedAt = null);
+	}
+
+	/**
+	 * The 1.x client saw the order with nothing filled after 2.0 knew of fills of the other: two orders, however alike. It sets
+	 * {@code tradeStartedAt} when it first sees an offer with nothing filled in a slot it knows no offer of (placed in front of it, or
+	 * waiting there at its login), and carries it over the order's snapshots.
 	 */
 	private static boolean startedLater(V1Offer o, Known k)
 	{
-		return SameOrder.placedAfter(o.tradeStartedAt, k.createdAt) || (o.time != null && o.time < k.createdAt);
+		return k.filledAt > 0 && SameOrder.placedAfter(o.tradeStartedAt, k.filledAt) || (o.time != null && o.time < k.createdAt);
 	}
 
 	private static SameOrder.Seen seen(V1Offer o)
@@ -1729,22 +1905,62 @@ public final class V1Sync
 			.spent(o.spent()).spentMax(o.spentIsEstimate() ? o.spent() + o.filled - 1 : o.spent()).build();
 	}
 
-	/**
-	 * An order that was open in the file, whose GE slot holds a newer snapshot there: 1.x drops the earlier one then. It ended, and
-	 * 2.0 can know that already.
-	 */
-	private static boolean supersededInFile(Known k, long[] slotNewest)
+	/** An open order whose GE slot holds a snapshot newer than its last update in the file: it ended. */
+	private static boolean endedInFile(Known k, long[] slotNewest)
 	{
-		return (k.state == TradeState.ACTIVE || k.openInFile) && k.slot != null && k.slot >= 0 && k.slot < 8
-			&& slotNewest[k.slot] > (k.state == TradeState.ACTIVE ? k.updatedAt : k.createdAt);
+		return k.state == TradeState.ACTIVE && k.slot != null && k.slot >= 0 && k.slot < 8 && slotNewest[k.slot] > k.updatedAt;
+	}
+
+	/**
+	 * 1.x took the order out of the file itself. When an offer of the same item, slot and side comes, it goes back over the item's
+	 * offers and removes those that were unfinished, up to the last finished one ({@code HistoryManager
+	 * .deletePreviousOffersForTrade}). So one that was open in the file is gone with the next such offer, and only with that: when
+	 * the next one was there already, somebody removed it.
+	 */
+	private static boolean droppedBy1x(Known k, Map<String, V1Offer> offers, Set<String> news)
+	{
+		if (k.state != TradeState.ACTIVE && !k.openInFile || k.slot == null)
+		{
+			return false;
+		}
+		long since = k.openInFile ? k.inFileAt : k.updatedAt;
+		String next = null;
+		for (Map.Entry<String, V1Offer> en : offers.entrySet())
+		{
+			V1Offer o = en.getValue();
+			if (o.slot == k.slot && o.itemId == k.itemId && o.buy == k.buy && o.time > since
+				&& (next == null || o.time < offers.get(next).time))
+			{
+				next = en.getKey();
+			}
+		}
+		return next != null && news.contains(next);
+	}
+
+	/** The file knows better how it stands: an order open here ended there, or one whose end was a guess shows again. */
+	private static boolean otherState(Known k, V1Offer o)
+	{
+		TradeState there = V1Mapping.state(o.state);
+		return k.state != there && (k.state == TradeState.ACTIVE || k.guessed && o.time > k.updatedAt);
+	}
+
+	private static String without(String extra, String flag)
+	{
+		JsonObject o = new com.google.gson.JsonParser().parse(extra).getAsJsonObject();
+		o.remove(flag);
+		return o.size() == 0 ? null : o.toString();
 	}
 
 	/** Aliases of snapshots still in the file stay; the others are forgotten after {@link #ALIAS_TTL_MS}. */
-	private void saveAliases(JsonObject v1, Set<String> fileIds)
+	private void saveAliases(JsonObject v1, Set<String> fileIds) throws IOException
 	{
 		if (!v1.has(ALIASES) || !v1.get(ALIASES).isJsonObject())
 		{
 			return;
+		}
+		if (V1Archive.hasCopies(gameRoot, store.accountHash()))
+		{
+			return; // a copy has snapshots this file doesn't, and is what a rebuild reads
 		}
 		long now = store.options().now();
 		JsonObject a = v1.getAsJsonObject(ALIASES);

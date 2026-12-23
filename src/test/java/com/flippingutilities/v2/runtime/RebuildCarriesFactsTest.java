@@ -296,4 +296,39 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		settle();
 		org.junit.Assert.assertArrayEquals(before, java.nio.file.Files.readAllBytes(session));
 	}
+
+	/** A crash cut the last write short: nobody reads that half, and it mustn't keep anything from working. */
+	@Test
+	public void halfALineBlocksNothing() throws Exception
+	{
+		String name = seed(75, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		w.rt.observe(A, trade("before", true, 5, 45_000, now.addAndGet(60_000)), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		settle();
+		java.nio.file.Path backup = root.resolve("backup.jsonl");
+		w.rt.backupTo(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		tear();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		assertEquals(Long.valueOf(5), filled(w.rt, A).get("before"));
+		tear();
+		w.rt.restoreFrom(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		assertEquals(Long.valueOf(5), filled(w.rt, A).get("before"));
+		tear();
+		w.rt.deleteAccount(A, false).join();
+		assertFalse(w.rt.upgraded(A));
+	}
+
+	private void tear() throws Exception
+	{
+		java.nio.file.Path inbox = root.resolve("accounts").resolve(A).resolve("inbox-0.jsonl");
+		try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.list(root.resolve("accounts").resolve(A)))
+		{
+			inbox = s.filter(f -> f.getFileName().toString().startsWith("inbox-")).max(java.util.Comparator.naturalOrder()).orElse(inbox);
+		}
+		java.nio.file.Files.write(inbox, "{\"r\":[{\"k\":\"t\",\"id\":\"ha".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+			java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+	}
 }

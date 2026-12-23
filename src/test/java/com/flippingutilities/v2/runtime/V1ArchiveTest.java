@@ -1234,4 +1234,63 @@ public class V1ArchiveTest extends MultiClientFixture
 		assertTrue(said, said.contains("is damaged"));
 		assertEquals(before, filled(w.rt, A));
 	}
+
+	/** Removed in 1.x from the restored file, and kept: a rebuild from the copy still knows that the file lacks it. */
+	@Test
+	public void whatWasKeptIsStillWrittenBackAfterARebuildFromTheCopy() throws Exception
+	{
+		String name = seed(894, 40, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		compress(w, name);
+		w.rt.putV1Back(A).join();
+		touch(file);
+		String gone = v1Offers(file).stream().filter(filled(w.rt, A)::containsKey).sorted().findFirst().get();
+		HeldDeletionsTest.removeFromV1(file, Collections.singleton(gone));
+		import1x(w);
+		assertEquals(1, w.rt.pendingDeletions(A).join().getTrades().size());
+		w.rt.resolvePendingDeletions(A, Collections.emptySet()).join();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(1, w.rt.writeV1Copy(A).join().getWritten());
+		touch(file);
+		assertTrue("written back", v1Offers(file).contains(gone));
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		hub.place(1333, true, 3, 9_100, 3, now.addAndGet(10_000));
+		hub.logout();
+		import1x(w);
+		assertFalse(OtherVersionsTest.held(w.rt));
+	}
+
+	/** An order placed in 2.0 and finished in 1.x, whose two ids are only told apart by the pair: kept as long as a copy has it. */
+	@Test
+	public void theIdsOfAnOrderOutliveTheFile() throws Exception
+	{
+		String name = seed(895, 20, A);
+		Client w = upgraded(name);
+		w.rt.onLogin(A, name, now.get());
+		com.flippingutilities.v2.model.TradeRecord placed = trade("placed-in-2", true, 100, 100 * 9_000, now.addAndGet(60_000)).toBuilder().slot(3)
+			.filledQty(40).spent(40 * 9_000).state(com.flippingutilities.v2.model.TradeState.ACTIVE).build();
+		w.rt.observe(A, placed, now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		settle();
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		hub.snapshot(hub.found(3, 1333, true, 100, 9_000, 40), 60, now.addAndGet(60_000));
+		hub.logout();
+		import1x(w);
+		compress(w, name);
+		V1ClientSim started = openWithShortHistory(name);
+		import1x(w);
+		now.addAndGet(40 * DAY);
+		started.place(1333, true, 2, 9_000, 2, now.get());
+		started.logout();
+		import1x(w);
+		Map<String, Long> before = filled(w.rt, A);
+		assertEquals(Long.valueOf(100), before.get("placed-in-2"));
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		import1x(w);
+		assertEquals(before, filled(w.rt, A));
+	}
 }

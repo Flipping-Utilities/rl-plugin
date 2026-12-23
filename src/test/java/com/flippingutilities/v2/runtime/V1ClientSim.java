@@ -194,6 +194,140 @@ final class V1ClientSim
 		unsaved.add(account); // session time is updated every second
 	}
 
+	/** What the GE holds at a login ({@link #changed}). Returns the slots it recorded something of. */
+	List<Integer> shows(GameSim.Order[] slots, long now)
+	{
+		List<Integer> out = new ArrayList<>();
+		for (int i = 0; i < slots.length; i++)
+		{
+			if (changed(i, slots[i], now, true))
+			{
+				out.add(i);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * An offer event as the release records it ({@code NewOfferEventPipelineHandler.screenOfferEvent}). The last offer of each
+	 * slot is in the file. Without one, an offer only becomes that. One that is exactly that is dropped. Anything else is
+	 * recorded, whoever placed it and also when it is over, with the start of the offer that was in the slot before. An empty slot
+	 * tells it nothing at a login: that last offer stays.
+	 *
+	 * @param g     what the slot shows, null: nothing
+	 * @param login the login's own event
+	 * @return whether it recorded something
+	 */
+	boolean changed(int slot, GameSim.Order g, long now, boolean login)
+	{
+		AccountData d = loaded.get(loggedIn);
+		unsaved.add(loggedIn);
+		if (g == null)
+		{
+			if (!login)
+			{
+				d.getLastOffers().remove(slot);
+			}
+			return false;
+		}
+		OfferEvent last = d.getLastOffers().get(slot);
+		OfferEvent e = event(slot, g.item, g.buy, g.filled, g.total, g.filled == 0 ? 0 : g.spent / g.filled, g.state, now);
+		e.setBeforeLogin(login);
+		if (last == null)
+		{
+			e.setTradeStartedAt(g.active() && g.filled == 0 ? Instant.ofEpochMilli(now) : null);
+			d.getLastOffers().put(slot, e);
+			return false;
+		}
+		if (last.getState() == e.getState() && last.getCurrentQuantityInTrade() == e.getCurrentQuantityInTrade()
+			&& last.getTotalQuantityInTrade() == e.getTotalQuantityInTrade() && last.getItemId() == e.getItemId()
+			&& last.getPreTaxPrice() == e.getPreTaxPrice() || g.active() && g.filled == g.total)
+		{
+			return false;
+		}
+		e.setTradeStartedAt(last.getTradeStartedAt());
+		d.getLastOffers().put(slot, e);
+		if (g.filled == 0)
+		{
+			return false;
+		}
+		record(e);
+		return true;
+	}
+
+	private OfferEvent event(int slot, int itemId, boolean buy, int filled, int total, long price, GrandExchangeOfferState state, long now)
+	{
+		OfferEvent e = new OfferEvent();
+		e.setUuid(new UUID(0x1A00_0000_0000_0000L, UUIDS.incrementAndGet()).toString());
+		e.setBuy(buy);
+		e.setItemId(itemId);
+		e.setCurrentQuantityInTrade(filled);
+		e.setTotalQuantityInTrade(total);
+		e.setPrice(price);
+		e.setSpent(price * filled);
+		e.setTime(Instant.ofEpochMilli(now));
+		e.setSlot(slot);
+		e.setTickArrivedAt(1);
+		e.setMadeBy(loggedIn);
+		e.setState(state);
+		return e;
+	}
+
+	/** Into the item's history. */
+	private void record(OfferEvent e)
+	{
+		AccountData d = loaded.get(loggedIn);
+		FlippingItem item = d.getTrades().stream().filter(i -> i.getItemId() == e.getItemId()).findFirst().orElse(null);
+		if (item == null)
+		{
+			item = new FlippingItem(e.getItemId(), "item " + e.getItemId(), 100, loggedIn);
+			item.setValidFlippingPanelItem(true);
+			d.getTrades().add(0, item);
+		}
+		if (flavour == Flavour.CLASSIC)
+		{
+			// this tree's 1.x: the snapshot inherits the id of the one it replaces
+			In1x.record(item.getHistory().getCompressedOfferEvents(), e);
+			return;
+		}
+		// the release: the earlier incomplete snapshots of the slot go, the new one keeps its fresh uuid
+		List<OfferEvent> h = item.getHistory().getCompressedOfferEvents();
+		for (int i = h.size() - 1; i >= 0; i--)
+		{
+			OfferEvent prev = h.get(i);
+			if (prev.getSlot() == e.getSlot() && prev.isBuy() == e.isBuy())
+			{
+				if (prev.isComplete())
+				{
+					break;
+				}
+				h.remove(i);
+			}
+		}
+		h.add(e);
+	}
+
+	/** Ids of the finished offers in the history. */
+	List<String> finished()
+	{
+		List<String> out = new ArrayList<>();
+		for (FlippingItem i : loaded.get(loggedIn).getTrades())
+		{
+			i.getHistory().getCompressedOfferEvents().stream().filter(o -> o.isComplete() && o.getUuid() != null).forEach(o -> out.add(o.getUuid()));
+		}
+		return out;
+	}
+
+	/** The user deletes an offer from the history in 1.x. */
+	void delete(String uuid)
+	{
+		for (FlippingItem i : loaded.get(loggedIn).getTrades())
+		{
+			i.getHistory().getCompressedOfferEvents().removeIf(o -> uuid.equals(o.getUuid()));
+		}
+		unsaved.add(loggedIn);
+	}
+
 	/** Logs in on an account 1.x finds no file of: it starts an empty history. */
 	void startEmpty(String account)
 	{
@@ -272,54 +406,13 @@ final class V1ClientSim
 		}
 		o.filled = Math.min(o.total, o.filled + add);
 		o.complete = close || o.filled == o.total;
-		OfferEvent e = new OfferEvent();
-		e.setUuid(new UUID(0x1A00_0000_0000_0000L, UUIDS.incrementAndGet()).toString());
-		e.setBuy(o.buy);
-		e.setItemId(o.itemId);
-		e.setCurrentQuantityInTrade(o.filled);
-		e.setTotalQuantityInTrade(o.total);
-		e.setPrice(o.priceEach);
-		e.setSpent(o.priceEach * o.filled);
-		e.setTime(Instant.ofEpochMilli(now));
-		e.setSlot(o.slot);
-		e.setTradeStartedAt(o.started);
-		e.setTickArrivedAt(1);
-		e.setMadeBy(loggedIn);
-		e.setState(o.complete
+		OfferEvent e = event(o.slot, o.itemId, o.buy, o.filled, o.total, o.priceEach, o.complete
 			? (o.filled == o.total ? (o.buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD)
 			: (o.buy ? GrandExchangeOfferState.CANCELLED_BUY : GrandExchangeOfferState.CANCELLED_SELL))
-			: (o.buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING));
+			: (o.buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING), now);
+		e.setTradeStartedAt(o.started);
 		AccountData d = loaded.get(loggedIn);
-		FlippingItem item = d.getTrades().stream().filter(i -> i.getItemId() == o.itemId).findFirst().orElse(null);
-		if (item == null)
-		{
-			item = new FlippingItem(o.itemId, "item " + o.itemId, 100, loggedIn);
-			item.setValidFlippingPanelItem(true);
-			d.getTrades().add(0, item);
-		}
-		if (flavour == Flavour.CLASSIC)
-		{
-			// this tree's 1.x: the snapshot inherits the id of the one it replaces
-			In1x.record(item.getHistory().getCompressedOfferEvents(), e);
-		}
-		else
-		{
-			// the release: the earlier incomplete snapshots of the slot go, the new one keeps its fresh uuid
-			List<OfferEvent> h = item.getHistory().getCompressedOfferEvents();
-			for (int i = h.size() - 1; i >= 0; i--)
-			{
-				OfferEvent prev = h.get(i);
-				if (prev.getSlot() == e.getSlot() && prev.isBuy() == e.isBuy())
-				{
-					if (prev.isComplete())
-					{
-						break;
-					}
-					h.remove(i);
-				}
-			}
-			h.add(e);
-		}
+		record(e);
 		o.uuids.add(e.getUuid());
 		d.getLastOffers().put(o.slot, e);
 		unsaved.add(loggedIn);

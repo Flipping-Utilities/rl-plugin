@@ -56,6 +56,8 @@ public class RandomPlayTest extends RecordingFixture
 
 	/** The order that was last in each slot. */
 	private Order[] last;
+	/** Trades the user removed in 1.x: 2.0 asks about each, and about nothing else. */
+	private final java.util.Set<String> removed = new java.util.TreeSet<>();
 
 	/**
 	 * Seed 23 once recorded an order twice: its slot was empty at a login whose events still waited. Seed 3 (long play) took an
@@ -102,7 +104,25 @@ public class RandomPlayTest extends RecordingFixture
 			}
 		}
 		System.out.println("RANDOM PLAY " + count + " seeds from " + from + ", failed " + failed);
+		System.out.println("RANDOM PLAY did " + did);
 		assertEquals(new ArrayList<String>(), failed);
+	}
+
+	/** How often what was played, over all seeds: a game that skips what it is for passes too. */
+	private final Map<String, Integer> did = new java.util.TreeMap<>();
+
+	private void count()
+	{
+		for (String what : new String[]{"rebuild", "goes on in 1.x", "place in 1.x", "shown", ", removed", "half a line", "ends on another PC", "ends in 1.x",
+			"again at once", "crash", "hop", "another client", "login at", "SOLD", "BOUGHT", "CANCELLED"})
+		{
+			int n = 0;
+			for (int i = log.indexOf(what); i >= 0; i = log.indexOf(what, i + 1))
+			{
+				n++;
+			}
+			did.merge(what, n, Integer::sum);
+		}
 	}
 
 	private void play(long seed, int steps) throws Exception
@@ -133,6 +153,7 @@ public class RandomPlayTest extends RecordingFixture
 		log = new StringBuilder("seed " + seed);
 		item = 1000;
 		last = new Order[SLOTS];
+		removed.clear();
 		in = false;
 		busy = null;
 		late.clear();
@@ -165,6 +186,7 @@ public class RandomPlayTest extends RecordingFixture
 		pulled();
 		rest();
 		logout();
+		count();
 		check();
 	}
 
@@ -338,9 +360,10 @@ public class RandomPlayTest extends RecordingFixture
 			log.append("rest");
 			pause();
 		}
-		else
+		else if (removed.isEmpty())
 		{
-			// the review's Apply: the 1.x file as it is now, and what 2.0 recorded since the upgrade
+			// the review's Apply: the 1.x file as it is now, and what 2.0 recorded since the upgrade (it waits for the answers
+			// about what was removed in 1.x)
 			log.append("rebuild");
 			pause();
 			// it waits for the other clients to let go of the folder
@@ -450,6 +473,11 @@ public class RandomPlayTest extends RecordingFixture
 		if (how >= 2)
 		{
 			crash(c);
+			if (rnd.nextInt(3) == 0)
+			{
+				log.append(", half a line written");
+				tear();
+			}
 		}
 		else
 		{
@@ -457,6 +485,90 @@ public class RandomPlayTest extends RecordingFixture
 		}
 		c = client();
 		plugIn(c);
+	}
+
+	/** The crash cut the last write into the account's inbox short. */
+	private void tear() throws IOException
+	{
+		Path dir = root.resolve("accounts").resolve(A);
+		if (!Files.isDirectory(dir))
+		{
+			return;
+		}
+		try (Stream<Path> s = Files.list(dir))
+		{
+			Path inbox = s.filter(f -> f.getFileName().toString().matches("inbox-\\d+\\.jsonl")).max(java.util.Comparator.comparing(Path::toString))
+				.orElse(null);
+			if (inbox != null)
+			{
+				Files.write(inbox, "{\"r\":[{\"k\":\"t\",\"id\":\"ha".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+					java.nio.file.StandardOpenOption.APPEND);
+			}
+		}
+	}
+
+	/** A 1.x client opens and logs in: it records what it is shown. */
+	private V1ClientSim open1x(V1ClientSim.Flavour flavour)
+	{
+		V1ClientSim x = new V1ClientSim("1.x", flavour, root, GSON);
+		x.login(name);
+		for (int i : x.shows(game.slots, now.addAndGet(600)))
+		{
+			Order o = game.slots[i];
+			o.seen = o.filled;
+			o.known = true;
+			log.append(" shown ").append(i).append(' ').append(o);
+		}
+		return x;
+	}
+
+	/** An order in a slot changes in front of the 1.x client. */
+	private void in1xNow(V1ClientSim x, int slot)
+	{
+		Order o = game.slots[slot];
+		if (x.changed(slot, o, now.addAndGet(600), false))
+		{
+			o.seen = o.filled;
+			o.known = true;
+		}
+	}
+
+	/**
+	 * Nobody saw the same offer placed again in a slot (at another price, or elsewhere): when 1.x is the first to show it, nobody
+	 * can tell the two apart (1.x keeps no listed price, and no start when it wasn't there).
+	 */
+	private boolean unclear()
+	{
+		for (Order o : game.slots)
+		{
+			if (o != null && !o.known && game.orders.stream().anyMatch(p -> p != o && p.item == o.item && p.buy == o.buy && p.total == o.total))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The user removes a finished offer from the history in 1.x. */
+	private void remove(V1ClientSim x) throws Exception
+	{
+		Map<String, String> ids = writer().rt.read(() -> writer().rt.accountRuntime(A).v1.orderIds()).join();
+		Map<String, String> there = new LinkedHashMap<>();
+		x.finished().forEach(id -> there.put(id, ids.getOrDefault(id, id)));
+		java.util.Set<String> known = recordedIds(writer());
+		there.values().removeIf(id -> !known.contains(id));
+		if (!there.isEmpty())
+		{
+			String uuid = new ArrayList<>(there.keySet()).get(rnd.nextInt(there.size()));
+			x.delete(uuid);
+			removed.add(there.get(uuid));
+			log.append(", removed ").append(there.get(uuid));
+		}
+	}
+
+	private java.util.Set<String> recordedIds(Client w)
+	{
+		return filled(w.rt, A).keySet();
 	}
 
 	/** A 1.x client of the profile (the Plugin Hub release, or a beta's Classic mode): it places an order, or one goes on in it. */
@@ -467,46 +579,33 @@ public class RandomPlayTest extends RecordingFixture
 		V1ClientSim.Flavour flavour = V1ClientSim.Flavour.values()[rnd.nextInt(2)];
 		// Classic mode of an earlier beta takes an order it finds for the last one its file has in that slot, when that can be:
 		// the file then has one order, and nobody can tell. The release gives each snapshot an id of its own
-		V1ClientSim x = new V1ClientSim("1.x", o == null ? flavour : V1ClientSim.Flavour.RELEASED, root, GSON);
-		log.append(x.flavour).append(": ");
-		if (o == null)
-		{
-			log.append("place in 1.x, item ").append(item);
-			x.login(name);
-			List<V1ClientSim.Order> taken = new ArrayList<>();
-			for (int i = 0; i < 8; i++)
-			{
-				if (game.slots[i] != null)
-				{
-					taken.add(new V1ClientSim.Order(name, i, 1, true, 1, 1, java.time.Instant.ofEpochMilli(1)));
-				}
-			}
-			int total = 2 + rnd.nextInt(20);
-			int filled = 1 + rnd.nextInt(total - 1);
-			V1ClientSim.Order p = x.place(item, rnd.nextBoolean(), total, 6 + rnd.nextInt(90), filled, now.get(), taken);
-			x.logout();
-			Order g = new Order(item++, p.buy, total, (int) p.priceEach);
-			g.filled = g.seen = filled;
-			g.spent = filled * p.priceEach;
-			g.known = true;
-			game.slots[p.slot] = g;
-			game.orders.add(g);
-		}
-		else if (o.active() && o.known && o.total - o.filled > 1)
-		{
-			int more = 1 + rnd.nextInt(o.total - o.filled - 1);
-			fill(slot, more);
-			log.append("goes on in 1.x ").append(slot).append(" ").append(o);
-			x.login(name);
-			V1ClientSim.Order p = x.found(slot, o.item, o.buy, o.total, o.spent / o.filled, o.filled - more);
-			x.snapshot(p, more, now.get());
-			x.logout();
-			o.seen = o.filled;
-		}
-		else
+		if (unclear())
 		{
 			return;
 		}
+		log.append(o == null ? flavour : V1ClientSim.Flavour.RELEASED).append(": ");
+		V1ClientSim x = open1x(o == null ? flavour : V1ClientSim.Flavour.RELEASED);
+		if (o == null)
+		{
+			int total = 2 + rnd.nextInt(20);
+			Order g = game.place(slot, item++, rnd.nextBoolean(), total, 6 + rnd.nextInt(90));
+			log.append("place in 1.x ").append(slot).append(' ');
+			in1xNow(x, slot);
+			fill(slot, 1 + rnd.nextInt(total - 1));
+			in1xNow(x, slot);
+			log.append(g);
+		}
+		else if (o.active() && o.total - o.filled > 1)
+		{
+			fill(slot, 1 + rnd.nextInt(o.total - o.filled));
+			in1xNow(x, slot);
+			log.append(" goes on in 1.x ").append(slot).append(" ").append(o);
+		}
+		else if (rnd.nextInt(4) == 0)
+		{
+			remove(x);
+		}
+		x.logout();
 		writer().rt.checkV1Soon();
 		settle();
 	}
@@ -535,20 +634,21 @@ public class RandomPlayTest extends RecordingFixture
 			// crash lost the start of this one): the other PC would go on with that, and nobody could tell
 			return;
 		}
+		if (unclear())
+		{
+			return;
+		}
 		// the release: Classic mode of an earlier beta gives the second order the first one's id, so its file has only one
-		V1ClientSim x = rnd.nextBoolean() ? new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON) : null;
+		V1ClientSim x = rnd.nextBoolean() ? open1x(V1ClientSim.Flavour.RELEASED) : null;
 		log.append("ends ").append(x == null ? "on another PC " : "in 1.x ").append(slot).append(' ').append(o);
 		int next = rnd.nextInt(6);
-		boolean unseen = next > 1 && rnd.nextInt(4) == 0; // nobody recorded how it ended, only what came next
+		// nobody recorded how it ended, only what came next (a 1.x client that is open sees it)
+		boolean unseen = next > 1 && rnd.nextInt(4) == 0 && x == null;
 		int more = rnd.nextInt(o.total - o.filled + 1);
 		o.filled += more;
 		o.spent += (long) more * o.price;
 		boolean full = o.filled == o.total;
 		o.state = GrandExchangeOfferState.valueOf(full ? o.buy ? "BOUGHT" : "SOLD" : o.buy ? "CANCELLED_BUY" : "CANCELLED_SELL");
-		if (x != null)
-		{
-			x.login(name);
-		}
 		now.addAndGet(60_000);
 		if (!unseen)
 		{
@@ -567,14 +667,17 @@ public class RandomPlayTest extends RecordingFixture
 			}
 			else
 			{
-				V1ClientSim.Order p = x.found(slot, o.item, o.buy, o.total, o.spent / o.filled, o.filled - more);
-				x.snapshot(p, more, !full, now.get());
+				in1xNow(x, slot);
 			}
 		}
 		log.append(" -> ").append(o).append(unseen ? " (unseen)" : "");
 		if (next > 0)
 		{
 			game.slots[slot] = null; // else it waits to be collected
+			if (x != null)
+			{
+				x.changed(slot, null, now.addAndGet(600), false);
+			}
 		}
 		if (next > 1)
 		{
@@ -619,15 +722,14 @@ public class RandomPlayTest extends RecordingFixture
 			comeIn(() -> synced(placed, filled, second.spent));
 			return;
 		}
-		List<V1ClientSim.Order> taken = new ArrayList<>();
-		for (int i = 0; i < 8; i++)
-		{
-			if (i != slot)
-			{
-				taken.add(new V1ClientSim.Order(name, i, 1, true, 1, 1, java.time.Instant.ofEpochMilli(1)));
-			}
-		}
-		x.place(o.item, o.buy, o.total, o.price, filled, now.get(), taken);
+		second.filled = 0;
+		second.spent = 0;
+		second.state = o.buy ? GrandExchangeOfferState.BUYING : GrandExchangeOfferState.SELLING;
+		in1xNow(x, slot);
+		second.filled = filled;
+		second.spent = (long) filled * o.price;
+		second.state = filled < o.total ? second.state : o.buy ? GrandExchangeOfferState.BOUGHT : GrandExchangeOfferState.SOLD;
+		in1xNow(x, slot);
 	}
 
 	/** Lines another PC journaled, as sync brings them. */
@@ -688,8 +790,8 @@ public class RandomPlayTest extends RecordingFixture
 	private void check() throws Exception
 	{
 		Client w = writer();
-		// nobody deletes anything in 1.x here
-		assertEquals("asked about, " + log, new ArrayList<Object>(), w.rt.pendingDeletions(A).join().getTrades());
+		assertEquals("asked about, " + log, removed, w.rt.pendingDeletions(A).join().getTrades().stream().map(TradeRecord::getId)
+			.collect(Collectors.toCollection(java.util.TreeSet::new)));
 		Map<Integer, Long> got = recorded(w);
 		Map<Integer, List<Order>> byItem = new LinkedHashMap<>();
 		game.orders.forEach(o -> byItem.computeIfAbsent(o.item, k -> new ArrayList<>()).add(o));

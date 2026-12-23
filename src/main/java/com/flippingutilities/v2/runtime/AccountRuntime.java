@@ -177,12 +177,12 @@ final class AccountRuntime
 		return v1.checkForExternalChanges();
 	}
 
-	/** Facts wait to be journaled: in the inbox, or still buffered by a player that crashed. */
+	/** Facts wait to be journaled: in the inbox (half a line holds none), or still buffered by a player that crashed. */
 	boolean factsWait()
 	{
 		try
 		{
-			return inbox.hasMore(inboxPos == null ? inbox.readAck() : inboxPos)
+			return !inbox.read(inboxPos == null ? inbox.readAck() : inboxPos, 1).isEmpty()
 				|| FillCoalescer.leftBuffered(new InboxFactLog(store, inbox, null));
 		}
 		catch (IOException e)
@@ -206,12 +206,17 @@ final class AccountRuntime
 			return;
 		}
 		InboxFactLog log = new InboxFactLog(store, inbox, null);
-		if (FillCoalescer.leftBuffered(log) && store.tryAcquirePlayer())
+		boolean buffered = FillCoalescer.leftBuffered(log);
+		if ((buffered || inbox.endsTorn()) && store.tryAcquirePlayer())
 		{
 			try
 			{
 				inbox.forgetWriteSegment();
-				new FillCoalescer(log).recover();
+				inbox.repairEnd();
+				if (buffered)
+				{
+					new FillCoalescer(log).recover();
+				}
 			}
 			finally
 			{

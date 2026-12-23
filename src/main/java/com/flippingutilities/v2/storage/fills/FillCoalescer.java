@@ -440,6 +440,18 @@ public final class FillCoalescer
 		return newest(seen.getTrade().getSlot(), known.getId(), since, slots, waited ? seen.getAtMax() : Long.MAX_VALUE);
 	}
 
+	/** When the first fill of an order was known at the latest; when it was created, if nothing says. */
+	private long filledAt(TradeRecord t) throws IOException
+	{
+		long at = journaled(t.getId(), t.getItemId()).filledAt;
+		Pending p = pending.get(t.getId());
+		if (at == 0 && p != null && p.hasBufferedFill())
+		{
+			at = p.bufMax;
+		}
+		return at == 0 ? t.getCreatedAt() : at;
+	}
+
 	private static TradeRecord newest(Integer slot, String except, long since, List<TradeRecord> slots, long until)
 	{
 		TradeRecord out = null;
@@ -461,7 +473,7 @@ public final class FillCoalescer
 	public TradeRecord finishedAlready(OfferSeen seen, List<TradeRecord> slots, boolean waited) throws IOException
 	{
 		TradeRecord t = newest(seen.getTrade().getSlot(), null, 0, slots, waited ? seen.getAtMax() : Long.MAX_VALUE);
-		if (t == null || SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt()))
+		if (t == null || SameOrder.placedAfter(seen.placedAt(), filledAt(t)))
 		{
 			return null;
 		}
@@ -549,7 +561,7 @@ public final class FillCoalescer
 		{
 			// (one recorded before its first fill, from a 1.x file, holds no units: whatever fits goes on with it)
 			if (SameOrder.fits(SameOrder.of(t), now)
-				&& (t.getFilledQty() == 0 || !SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt()))
+				&& (t.getFilledQty() == 0 || !SameOrder.placedAfter(seen.placedAt(), filledAt(t)))
 				&& !(waited && t.getCreatedAt() > seen.getAtMax()) && after(t, seen, elsewhere, waited) == null
 				&& (match == null || t.getUpdatedAt() > match.getUpdatedAt()))
 			{
@@ -788,6 +800,8 @@ public final class FillCoalescer
 		long qty;
 		long spent;
 		int nextSeq;
+		/** When the first fill was known at the latest, 0: none. */
+		long filledAt;
 		String tradeLine;
 		/** The last trade line under this id. */
 		TradeRecord trade;
@@ -835,6 +849,7 @@ public final class FillCoalescer
 					j.qty += f.getQty();
 					j.spent += f.getSpent();
 					j.nextSeq = Math.max(j.nextSeq, f.getSeq() + 1);
+					j.filledAt = j.filledAt == 0 ? f.getAtMax() : Math.min(j.filledAt, f.getAtMax());
 				}
 			}
 		});

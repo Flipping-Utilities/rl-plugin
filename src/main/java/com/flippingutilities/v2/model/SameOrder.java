@@ -74,9 +74,9 @@ public final class SameOrder
 	 * The start of the order was seen, at {@code placedAt} (null: it wasn't), after the other was known: two orders, however
 	 * alike. One first seen later than that can still be it: in another client, which found it running.
 	 */
-	public static boolean placedAfter(Long placedAt, long otherCreatedAt)
+	public static boolean placedAfter(Long placedAt, long otherFilledAt)
 	{
-		return placedAt != null && placedAt > otherCreatedAt;
+		return placedAt != null && placedAt > otherFilledAt;
 	}
 
 	/** What a sight under the id of a recorded order is. */

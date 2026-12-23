@@ -453,4 +453,43 @@ public class OtherPcsTest extends RecordingFixture
 		assertUnits("nothing twice", 300, ITEM);
 		assertTrue("each logout asks to push", pushes >= 2);
 	}
+
+	/** The pull was over before the login was handled: a client that doesn't write the journal reads what the writer pulled first. */
+	@Test
+	public void aFollowerReadsWhatWasPulledBeforeItsLogin() throws Exception
+	{
+		start(90);
+		Client writer = c;
+		Client follower = client();
+		settle();
+		assertTrue(writer.rt.isWriter() && !follower.rt.isWriter());
+		c = follower;
+		plugIn(follower);
+		follower.rt.setOtherPcs(new V2Runtime.OtherPcs()
+		{
+			@Override
+			public CompletableFuture<?> pull()
+			{
+				return CompletableFuture.completedFuture(null);
+			}
+
+			@Override
+			public void push()
+			{
+			}
+		});
+		runs(0, 300);
+		long at = now.get() - 60_000;
+		writer.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id("pc-b-9").account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(1000).filledQty(300L)
+				.spent(15_000L).state(TradeState.ACTIVE).createdAt(at - 1000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId("pc-b-9").seq(0).account(A).itemId(ITEM).buy(true).qty(300).spent(15_000L).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		game.login(name, true, false);
+		follower.rt.read(() -> null).join();
+		rest();
+		logout();
+		assertEquals(1, trades(writer, ITEM).size());
+		assertEquals(Long.valueOf(300), recorded(writer).get(ITEM));
+	}
 }

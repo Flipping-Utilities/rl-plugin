@@ -195,6 +195,23 @@ public final class Inbox
 		return writeSeg;
 	}
 
+	/** The last append was cut short (a crash): half a line at the end, which nobody reads. */
+	public boolean endsTorn() throws IOException
+	{
+		TreeSet<Integer> segs = segments();
+		return !segs.isEmpty() && JournalFile.endsTorn(dir.joinSegment(name(segs.last())));
+	}
+
+	/** Repairs that end ({@link #repairTail}). Player lease holder. */
+	public void repairEnd() throws IOException
+	{
+		TreeSet<Integer> segs = segments();
+		if (!segs.isEmpty())
+		{
+			repairTail(dir.joinSegment(name(segs.last())));
+		}
+	}
+
 	/** The player lease changed hands: the next append looks at the files again. */
 	public void forgetWriteSegment()
 	{

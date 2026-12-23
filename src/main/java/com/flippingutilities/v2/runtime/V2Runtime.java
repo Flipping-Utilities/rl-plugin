@@ -1857,6 +1857,22 @@ public final class V2Runtime implements AutoCloseable
 		changed();
 	}
 
+	/** Something of the account isn't in its journal yet, and the operation would lose it. */
+	private static final class NotAllJournaled extends IOException
+	{
+		NotAllJournaled()
+		{
+			super("Some fills of this account aren't saved yet: another RuneLite client may still be recording it; nothing changed."
+				+ " Try again in a moment.");
+		}
+	}
+
+	private static String folderOperationFailed(IOException e)
+	{
+		return e instanceof NotAllJournaled ? e.getMessage()
+			: "Another program has a file of this account open; nothing changed. Try again in a moment.";
+	}
+
 	interface FolderMove
 	{
 		void run() throws IOException;
@@ -1869,6 +1885,12 @@ public final class V2Runtime implements AutoCloseable
 	 * {@code move} fails ({@link #reopenWriter}).
 	 */
 	private void folderOperation(AccountRuntime a, FolderMove move) throws IOException
+	{
+		folderOperation(a, false, move);
+	}
+
+	/** @param needsAll the folder is replaced by one made from its journal: what isn't journaled yet would be lost */
+	private void folderOperation(AccountRuntime a, boolean needsAll, FolderMove move) throws IOException
 	{
 		try
 		{
@@ -1892,9 +1914,9 @@ public final class V2Runtime implements AutoCloseable
 			// what a crashed client still buffered is in the folder too: nobody reads it there once it is moved
 			a.flushBuffered();
 			consumeInbox(a);
-			if (a.factsWait())
+			if (needsAll && a.factsWait())
 			{
-				throw new IOException("fills of account " + a.hash + " aren't journaled yet");
+				throw new NotAllJournaled();
 			}
 			move.run();
 		}
@@ -3454,11 +3476,12 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void waitForOtherPcs(String hash, CompletableFuture<?> pull)
 	{
-		if (pull == null || pull.isDone())
+		if (pull == null)
 		{
 			waitingForOtherPcs.remove(hash);
 			return;
 		}
+		// also when it is over already: a client that doesn't write the journal still has to read what the writer pulled
 		Object login = new Object();
 		waitingForOtherPcs.put(hash, login);
 		awaitPull(pull, why -> otherPcsAnswered(hash, login, why));
@@ -4399,6 +4422,8 @@ public final class V2Runtime implements AutoCloseable
 		Map<String, String> orderIdsByFile = Collections.emptyMap();
 		/** What the user chose to keep though the 1.x file lacks it ({@link V1Sync#KEPT}). */
 		com.google.gson.JsonElement kept;
+		/** Those of them, and others, to write into the file when the user asks ({@link V1Sync#REMIRROR}). */
+		com.google.gson.JsonElement remirror;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<LedgerRecord> choices = new ArrayList<>();
 	}
@@ -4509,13 +4534,14 @@ public final class V2Runtime implements AutoCloseable
 			String backedUp = journalEnds(a);
 			engine.flush().join();
 			Set<Long> dead = ledgerStore().dead(hash);
-			folderOperation(a, () ->
+			folderOperation(a, true, () ->
 			{
 				r.facts.clear();
 				r.choices.clear();
 				r.orderIds = a.store.state().v1().get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
 				r.kept = a.store.state().v1().get(V1Sync.KEPT);
+				r.remirror = a.store.state().v1().get(V1Sync.REMIRROR);
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
@@ -4551,8 +4577,7 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException e)
 		{
 			log.warn("rebuild of {}: its folder couldn't be moved aside; nothing changed", hash, e);
-			throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
-				+ "Try again in a moment.", e);
+			throw new IllegalStateException(folderOperationFailed(e), e);
 		}
 		finally
 		{
@@ -4711,6 +4736,10 @@ public final class V2Runtime implements AutoCloseable
 		if (r.kept != null)
 		{
 			a.store.state().v1().add(V1Sync.KEPT, r.kept);
+		}
+		if (r.remirror != null)
+		{
+			a.store.state().v1().add(V1Sync.REMIRROR, r.remirror);
 		}
 		if (r.orderIds != null)
 		{
