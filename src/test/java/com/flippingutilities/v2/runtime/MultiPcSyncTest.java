@@ -2895,14 +2895,15 @@ public class MultiPcSyncTest
 		oldName(a, seed);
 		a.start();
 		readsTheFile(a);
-		a.login(wrong, "Wrong");
+		plays(a, wrong);
 		a.flip(wrong, LOGS, 10, 100, 130);
 		a.offer(wrong, LOGS, true, 5, 100);
-		a.logout(wrong);
-		a.login(right, "Right");
+		leaves(a, wrong);
+		plays(a, right);
 		a.flip(right, LOGS, 20, 100, 130);
-		a.logout(right);
-		settle();
+		leaves(a, right);
+		check("both played");
+		assertEquals("their results are on the site", 2, siteState().live.size());
 		wrongHad = counted(a.rt, wrong);
 		rightHad = counted(a.rt, right);
 		wrongView = a.view(Collections.singleton(wrong));
@@ -2948,6 +2949,25 @@ public class MultiPcSyncTest
 		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
 	}
 
+	private void plays(Pc p, String hash) throws Exception
+	{
+		p.login(hash, hash.equals(wrong) ? "Wrong" : "Right");
+		awaitTrue("opened", () -> p.rt.upgraded(hash));
+		settle();
+	}
+
+	/** Not before the account's results are up: this PC writes them once the site knows it. */
+	private void leaves(Pc p, String hash) throws Exception
+	{
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertTrue(p + " writes " + hash + " " + p.engine.status() + p.net.routes + p.dumpItem(hash, LOGS)
+			+ p.dump(Collections.singleton(hash), Collections.emptySet()), p.engine.isWriter(hash));
+		p.logout(hash);
+		settle();
+	}
+
 	private void readsTheFile(Pc p) throws Exception
 	{
 		awaitTrue("read", () -> p.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
@@ -2985,7 +3005,8 @@ public class MultiPcSyncTest
 			assertEquals(who, plus(rightHad, right.equals(owner)), counted(p.rt, right));
 			State l = p.localState(both);
 			assertEquals(who + " transactions" + NL + diff(s.liveJson, l.liveJson), s.liveJson, l.liveJson);
-			assertEquals(who, s.profit, p.rt.engine().totals(0, Long.MAX_VALUE, both).join().getTotal().getProfit());
+			assertEquals(who + NL + p.dumpItem(wrong, LOGS) + p.dumpItem(right, LOGS), s.profit,
+				p.rt.engine().totals(0, Long.MAX_VALUE, both).join().getTotal().getProfit());
 			view = view == null ? p.view(both) : view;
 			assertEquals(who, "", lineDiff(view, p.view(both)));
 			assertEquals(who, 0, p.ledger.rejectedWaiting());
@@ -3024,14 +3045,13 @@ public class MultiPcSyncTest
 	{
 		for (String hash : new String[]{wrong, right})
 		{
-			p.login(hash, hash.equals(wrong) ? "Wrong" : "Right");
+			plays(p, hash);
 			Map<String, Long> had = hash.equals(wrong) ? wrongHad : rightHad;
 			p.offer(hash, LOGS, true, 4, 100);
 			had.put(p.lastTrade, 4L);
 			p.offer(hash, LOGS, false, 4, 120);
 			had.put(p.lastTrade, 4L);
-			p.logout(hash);
-			settle();
+			leaves(p, hash);
 		}
 	}
 
