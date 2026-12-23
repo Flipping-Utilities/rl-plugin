@@ -92,6 +92,8 @@ public class SyncV2Engine
 	 * the end of the same round overwrote with the 30 s interval.
 	 */
 	private final AtomicBoolean requested = new AtomicBoolean();
+	/** Somebody asked for the round that runs. */
+	private boolean asked;
 	private int failures;
 	private long backoffUntil;
 	/** Who waits for a pull that starts after they asked ({@link #nextPull}). */
@@ -101,6 +103,8 @@ public class SyncV2Engine
 	private long pulledAllAt;
 	/** The last round stopped before the site's latest rev ({@link #MAX_PAGES_PER_TICK}). */
 	private boolean morePages;
+	/** The profile's pull started at rev 0 in this session and isn't at its end yet. */
+	private boolean fromTheStart;
 	/** No round runs before this (backoff), as of the last tick. */
 	private volatile long noRoundBefore;
 	/** Offline this long: local mode. The site's lease TTL once a hello said. */
@@ -187,8 +191,13 @@ public class SyncV2Engine
 	 */
 	public CompletableFuture<Void> nextPull()
 	{
-		if (!host.enabled() || host.standby() || clock.getAsLong() < noRoundBefore)
+		if (!host.enabled() || host.standby())
 		{
+			return null;
+		}
+		if (clock.getAsLong() < noRoundBefore)
+		{
+			requested.set(true);
 			return null;
 		}
 		CompletableFuture<Void> f = new CompletableFuture<>();
@@ -411,7 +420,7 @@ public class SyncV2Engine
 			return status;
 		}
 		// a request from now on asks for the next round (this one may already have passed the new work)
-		requested.set(false);
+		asked = requested.getAndSet(false) || !answered.isEmpty();
 		Counts counts = new Counts();
 		try
 		{
@@ -541,9 +550,9 @@ public class SyncV2Engine
 			LeaseState s = leases.get(a);
 			out.put(a, foreign.contains(a) ? SyncV2Status.AccountState.OTHER_USER
 				: stopped.contains(a) ? SyncV2Status.AccountState.REPAIRS_STOPPED
+				: held != null && held.containsKey(a) ? SyncV2Status.AccountState.CATCHING_UP
 				: merging.contains(a) ? SyncV2Status.AccountState.MERGING
 				: isWriter(a) ? SyncV2Status.AccountState.WRITER
-				: held != null && held.containsKey(a) ? SyncV2Status.AccountState.CATCHING_UP
 				: s != null && s.lease == null ? SyncV2Status.AccountState.REGISTERING
 				: SyncV2Status.AccountState.FOLLOWER);
 		}
@@ -698,6 +707,12 @@ public class SyncV2Engine
 		}
 		// back online: the accounts follow until their leases say who writes
 		goLocal(false);
+		if (cursor == 0 && !fromTheStart)
+		{
+			fromTheStart = true;
+			ledger.pullsEverything(true);
+		}
+		pullNewFoldersAgain();
 
 		// facts and choices first: an acct record registers the account, which the lease needs
 		pushPhase(null, counts);
@@ -770,16 +785,27 @@ public class SyncV2Engine
 		}
 
 		boolean complete = pullAll(counts);
-		catchUpHeld(counts);
+		if (complete && fromTheStart)
+		{
+			fromTheStart = false;
+			ledger.pullsEverything(false);
+		}
+		pullNewFoldersAgain(); // those the pull created, for another PC's lines
+		int behind = held.size();
+		boolean caughtUp = catchUpHeld(counts);
 		ledger.pullDone();
-		if (complete)
+		if (complete && caughtUp)
 		{
 			pulledAllAt = now;
 			answerPullWaiters();
 		}
-		if (complete && ledger.pulledAll())
+		else
 		{
-			requested.set(true); // accounts reconciled with the site's history: their lines go next
+			morePages = true; // who waits for the site's lines waits for all of them
+		}
+		if ((complete && ledger.pulledAll()) || held.size() < behind)
+		{
+			requested.set(true); // these accounts have the site's history now: their lines may go
 		}
 
 		Set<String> unreconciled = ledger.unreconciled();
@@ -798,7 +824,17 @@ public class SyncV2Engine
 				ledger.setWriter(e.getKey(), true);
 			}
 		}
-		pushPhase(writerAccounts(), counts);
+		Set<String> writers = writerAccounts();
+		if (!writers.isEmpty())
+		{
+			// what was recorded since the first push (offers that waited for this pull): the site refuses a result before its fills
+			pushPhase(null, counts);
+		}
+		pushPhase(writers, counts);
+		if (!ledger.newFolders(held.keySet()).isEmpty())
+		{
+			requested.set(true); // replaced, or created, during this round
+		}
 		Set<String> repairs = ledger.takeRepairs();
 		if (!repairs.isEmpty())
 		{
@@ -863,6 +899,39 @@ public class SyncV2Engine
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * An account with a new folder here ({@link SyncLedger#newFolders}): its history from rev 0, as a repair does. It writes
+	 * nothing before it has all of it.
+	 */
+	private void pullNewFoldersAgain()
+	{
+		Set<String> fresh = ledger.newFolders(held.keySet());
+		if (fresh.isEmpty())
+		{
+			return;
+		}
+		boolean byCursor = cursor == 0;
+		for (String a : fresh)
+		{
+			if (byCursor)
+			{
+				held.remove(a);
+			}
+			else
+			{
+				held.put(a, 0L);
+			}
+			LeaseState s = leases.get(a);
+			if (s != null)
+			{
+				setWriter(a, s, false);
+			}
+			foreignWriters.remove(a);
+		}
+		host.saveHeld(game, held);
+		ledger.pullsAgain(fresh, byCursor);
 	}
 
 	private boolean leaseDue(long now)
@@ -1211,12 +1280,14 @@ public class SyncV2Engine
 	 * Records held for accounts this PC can take now (just upgraded here): pulled again from where they started, up to
 	 * {@link #MAX_PAGES_PER_TICK} pages a round (a long history goes on in the next rounds; those accounts stay held, so
 	 * they don't write before they caught up).
+	 *
+	 * @return false when some of them still miss pages
 	 */
-	private void catchUpHeld(Counts counts) throws IOException, SyncException
+	private boolean catchUpHeld(Counts counts) throws IOException, SyncException
 	{
 		if (held.isEmpty())
 		{
-			return;
+			return true;
 		}
 		Set<String> ready = new TreeSet<>();
 		long from = Long.MAX_VALUE;
@@ -1230,51 +1301,56 @@ public class SyncV2Engine
 		}
 		if (ready.isEmpty())
 		{
-			return;
+			return true;
 		}
 		log.info("sync v2: pulling the history of {} again from rev {}", ready, from);
 		int limit = pullLimit();
 		long at = from;
 		boolean done = false;
-		for (int page = 0; page < MAX_PAGES_PER_TICK; page++)
+		try
 		{
-			if (at >= cursor)
+			for (int page = 0; page < MAX_PAGES_PER_TICK && !done; page++)
 			{
-				done = true;
-				break;
+				if (at >= cursor)
+				{
+					done = true;
+					break;
+				}
+				SyncWire.PullPage p = transport.pull(game, at, limit);
+				markUnreadable(p, at);
+				if (!p.getRecords().isEmpty())
+				{
+					ledger.applyRemote(p.getRecords(), ready);
+					counts.pulled += p.getRecords().size();
+					pulledTotal += p.getRecords().size();
+				}
+				done = p.getCursor() <= at || !p.isHasMore();
+				at = Math.max(at, p.getCursor());
 			}
-			SyncWire.PullPage p = transport.pull(game, at, limit);
-			markUnreadable(p, at);
-			if (!p.getRecords().isEmpty())
-			{
-				ledger.applyRemote(p.getRecords(), ready);
-				counts.pulled += p.getRecords().size();
-				pulledTotal += p.getRecords().size();
-			}
-			if (p.getCursor() <= at || !p.isHasMore())
-			{
-				done = true;
-				break;
-			}
-			at = p.getCursor();
+			done |= at >= cursor;
 		}
-		if (done || at >= cursor)
+		finally
 		{
-			for (String a : ready)
+			if (!done)
 			{
-				held.remove(a);
+				// the page cap, or a failure: what was pulled up to here is applied, the rest goes on from there. A long history
+				// over a bad line (or into the site's rate limit) would start over each time otherwise
+				for (String a : ready)
+				{
+					held.merge(a, at, Math::max);
+				}
+				host.saveHeld(game, held);
 			}
 		}
-		else
+		if (!done)
 		{
-			// the page cap: what was pulled up to here is applied, the rest goes on from there next round
-			for (String a : ready)
-			{
-				held.merge(a, at, Math::max);
-			}
 			requested.set(true);
+			return false;
 		}
+		ledger.pulledAgain(ready);
+		held.keySet().removeAll(ready);
 		host.saveHeld(game, held);
+		return true;
 	}
 
 	private int pullLimit()
@@ -1292,6 +1368,10 @@ public class SyncV2Engine
 		backoffUntil = now + backoff;
 		// a session needs a fresh hello and lease answers after a failure
 		hello = null;
+		if (asked || (held != null && !held.isEmpty()))
+		{
+			requested.set(true); // still wanted, or an account misses lines: once the wait is over, not at the next idle round
+		}
 		if (!local && now - lastOkAt >= localAfterMs)
 		{
 			goLocal(true);
@@ -1326,6 +1406,7 @@ public class SyncV2Engine
 		leases.clear();
 		hello = null;
 		cursor = -1;
+		fromTheStart = false;
 		nextSyncAt = 0;
 	}
 

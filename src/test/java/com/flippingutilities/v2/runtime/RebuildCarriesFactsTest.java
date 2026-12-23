@@ -79,7 +79,16 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 			AccountRuntime a = w.rt.accountRuntime(A);
 			JsonObject s = a.store.state().section(LedgerSync.SECTION);
 			s.addProperty("marker", "kept");
+			s.addProperty(LedgerSync.PLAYED, true);
 			s.addProperty(LedgerSync.RECONCILED, true);
+			if (!s.has(LedgerSync.PULL))
+			{
+				// what was sent, by its place in this journal
+				s.addProperty(LedgerSync.PULL, "whole");
+				s.add(LedgerSync.PUSHED, new com.google.gson.JsonParser().parse("{\"2026-12\":123}"));
+				s.add(LedgerSync.REPAIRS, new com.google.gson.JsonParser().parse("{\"n\":6}"));
+				s.add(LedgerSync.REFUSED, new com.google.gson.JsonParser().parse("[5]"));
+			}
 			a.store.saveState();
 			return null;
 		}).join();
@@ -96,6 +105,11 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 			assertEquals(mode + ": the choice applied again", 1, policies(w.rt, A));
 			JsonObject s = w.rt.read(() -> w.rt.accountRuntime(A).store.state().section(LedgerSync.SECTION).deepCopy()).join();
 			assertEquals("kept", s.get("marker").getAsString());
+			assertTrue(s.get(LedgerSync.PLAYED).getAsBoolean());
+			for (String place : new String[]{LedgerSync.PULL, LedgerSync.PUSHED, LedgerSync.REFUSED, LedgerSync.REPAIRS, "dead"})
+			{
+				assertFalse(mode + ": the lines are others now: " + s, s.has(place));
+			}
 			assertFalse("reconciled again before anything goes up", s.get(LedgerSync.RECONCILED).getAsBoolean());
 			assertEquals(MigrationStatus.State.CONFIRMED, w.rt.statusOf(A).getState());
 			assertEquals(mode, w.rt.statusOf(A).getMode());

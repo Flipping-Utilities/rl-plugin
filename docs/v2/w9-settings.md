@@ -76,8 +76,8 @@ sidebar's worker and the ledger thread, never on the Swing or client thread; the
 | 1.x file | - | put back, or written with the 2.0 trades, for a player who goes back to 1.x |
 
 - A backup of all accounts restores the picked one. A backup of an account that isn't open here is refused with the reason.
-- A restore changes this computer only: with sync on, the site and the other computers keep the newer offers (the question says so) and
-  this one doesn't get them back by itself; the undo puts all in step again (`MultiPcSyncTest.aRestoredBackupMeetsTheSite`).
+- With sync on, a restore can't take back what the site has: it adds the newer offers again, and a deleted account comes back in full at
+  the next login. Both questions say so (sync.md, "An account with a new folder"; `MultiPcSyncTest.aRestoredBackupMeetsTheSite`).
 - An account with a new history isn't replaced by "Bring back": the page says so, and the old history can still be restored.
 - `DeletedAccountsTest` has a crash halfway, a file held open and a second client for these.
 
