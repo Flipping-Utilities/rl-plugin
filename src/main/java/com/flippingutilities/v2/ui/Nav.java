@@ -9,6 +9,12 @@ public interface Nav
 
 	void openHoldings();
 
+	/** Holdings, with the row of this item open. */
+	default void openHolding(int itemId)
+	{
+		openHoldings();
+	}
+
 	void openUnresolved();
 
 	void openUnresolvedDetail(String key);
@@ -23,6 +29,12 @@ public interface Nav
 
 	/** "Delete this trade…" of a history row. */
 	default void openTakeBack(int itemId, String itemName, String historyKey)
+	{
+		say("Not available");
+	}
+
+	/** "Made from parts…" of a sale. */
+	default void openMakeFrom(int itemId, String itemName, String historyKey)
 	{
 		say("Not available");
 	}

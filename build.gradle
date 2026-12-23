@@ -158,6 +158,27 @@ tasks.register('renderTrade', JavaExec) {
     args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
 
+// The Profit tab in every state, over real ledgers: ./gradlew renderProfit [-Pout=dir] [-Ponly=01-week,04-busy]
+tasks.register('renderProfit', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.ProfitTabRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
+
+// The item page and what opens from it, at 2x, over a real ledger: ./gradlew renderItem [-Pout=dir] [-Ponly=01-holding,02-loss]
+tasks.register('renderItem', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.ItemPageRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
+
+// Holdings and the search, over a real ledger: ./gradlew renderHoldings [-Pout=dir] [-Ponly=01-all,20-search]
+tasks.register('renderHoldings', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.HoldingsRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
+
 tasks.register('renderMigration', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.MigrationWizardRenders'

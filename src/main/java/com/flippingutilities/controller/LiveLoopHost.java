@@ -40,6 +40,12 @@ class LiveLoopHost implements LiveLoop.Host
 	}
 
 	@Override
+	public boolean pricesWanted()
+	{
+		return plugin.pricesWanted();
+	}
+
+	@Override
 	public String game()
 	{
 		return plugin.currentGame();

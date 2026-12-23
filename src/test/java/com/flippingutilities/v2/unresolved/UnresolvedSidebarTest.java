@@ -9,6 +9,7 @@ import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
 import com.flippingutilities.v2.ui.model.HistoryEntry;
+import com.flippingutilities.v2.ui.model.HistoryGroup;
 import com.flippingutilities.v2.ui.model.HistoryKind;
 import com.flippingutilities.v2.ui.model.HoldingsSnapshot;
 import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
@@ -229,21 +230,22 @@ public class UnresolvedSidebarTest
 			@Override
 			public ItemPageSnapshot item(AccountScope scope, int itemId, ItemQuery query, long nowMs)
 			{
-				return ItemPageSnapshot.builder().itemId(itemId).history(Collections.singletonList(HistoryEntry.builder().key("h1")
-					.kind(HistoryKind.MISSING_BUY).atMs(saleAt).qtyText("1 sold").accountName("Main").build())).build();
+				return ItemPageSnapshot.builder().itemId(itemId).groups(Collections.singletonList(HistoryGroup.builder().key("D").count(1).open(true)
+					.entries(Collections.singletonList(HistoryEntry.builder().key("h1").kind(HistoryKind.MISSING_BUY).atMs(saleAt).qtyText("1 sold")
+						.accountName("Main").build())).build())).build();
 			}
 
 			@Override
-			public List<SearchHit> searchMine(AccountScope scope, String query, int max)
+			public List<SearchHit> traded(AccountScope scope)
 			{
 				return Collections.emptyList();
 			}
 		};
 		LedgerSource l = s.ledger(base);
 		ItemPageSnapshot p = l.item(AccountScope.ALL, 20997, null, k.clock.get());
-		assertNotNull(p.getHistory().get(0).getFix());
-		assertEquals("Use guess", p.getHistory().get(0).getFix().getAcceptLabel());
-		assertTrue(p.getHistory().get(0).getFix().getPrompt().contains("{Kept}"));
+		assertNotNull(p.entries().get(0).getFix());
+		assertEquals("Use guess", p.entries().get(0).getFix().getAcceptLabel());
+		assertTrue(p.entries().get(0).getFix().getPrompt().contains("{Kept}"));
 		ProfitSnapshot t = l.profit(AccountScope.ALL, Period.ALL, k.clock.get());
 		assertTrue(t.isShowUnresolved());
 		assertEquals(2, t.getUnresolvedCount());

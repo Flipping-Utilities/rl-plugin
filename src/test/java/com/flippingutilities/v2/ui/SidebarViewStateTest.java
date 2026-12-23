@@ -63,4 +63,22 @@ public class SidebarViewStateTest
 		assertTrue(s.toggleExpanded(4151));
 		assertTrue(!s.toggleExpanded(4151));
 	}
+
+	@Test
+	public void anHourOfADayIsNotKept()
+	{
+		SidebarViewState s = new SidebarViewState();
+		s.period(Period.span(1_000, 2_000));
+		assertEquals(Period.THIS_WEEK, SidebarViewState.fromJson(gson, s.toJson(gson)).period());
+	}
+
+	@Test
+	public void typedHoursAreKept()
+	{
+		Gson gson = new Gson();
+		SidebarViewState s = new SidebarViewState();
+		s.period(Period.lastHours(36));
+		assertEquals(Period.lastHours(36), SidebarViewState.fromJson(gson, gson.toJson(s)).period());
+		assertEquals("without their number", Period.THIS_WEEK, SidebarViewState.fromJson(gson, "{\"period\":\"LAST_HOURS\"}").period());
+	}
 }

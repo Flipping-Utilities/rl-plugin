@@ -13,12 +13,13 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Shell: account row with the osrs.cloud sign-in, tabs and search in one line (or the GE chip), toast | `SidebarPanel` | 07 |
 | Trade tab: offers by what they need, watchlist table, session bar at the bottom | `TradeTab`, `OfferList`, `WatchTable` | 07-A |
 | What's new card and migration banner | `FirstRunCards` | 07-D |
-| Profit tab: tiles, periods, summary, bars, items / recipes | `ProfitTab` | 07-B, 09-A |
-| Holdings | `HoldingsScreen` | 09-B/C |
+| Profit tab: period, answer (profit, small print, chart), items and recipes, what is still out | `ProfitTab`, `ProfitText` (its words), `PeriodMenu` | 07-B, 09-A |
+| Holdings | `HoldingsScreen` with `HoldingText` (its words and figures), `HoldingDetail` (an opened row) | 09-B/C |
 | Unresolved list and detail | `UnresolvedScreen`, `UnresolvedDetailScreen` | 09-D/E/F |
-| Item page | `ItemScreen` | 07-C |
+| Item page | `ItemScreen` with `ItemWords` (its words and figures), `ItemChart`, `ItemList` | 07-C |
 | Change pairing | `SwapScreen` | 02-A |
-| Delete a trade, undo a recipe (a history row's menu) | `TakeBackScreen` | - |
+| Delete a trade, undo a recipe (an opened row) | `TakeBackScreen` | - |
+| Made from parts (an opened sale) | `MakeFromScreen` | - |
 | Search results | `SearchScreen` | 07 (#54) |
 | About: community links, slot shapes | `AboutScreen` | B5 |
 | Offer setup hotkeys (About › "Offer setup hotkeys…") | `offer.OfferSetupScreen` | 1.x offer editor |
@@ -77,13 +78,18 @@ of sales; what the session sold before them is read once (`LedgerEngine.oldSales
   file under a lock, so clients on one profile never write over each other's stars; others show within 10 seconds.
   Starring with All selected stars the item on every account. The code is changed from the item page's More menu or an
   opened watchlist row ("GE search code…", `SearchCode`).
-- **Taking a trade back** (`v2.runtime.TradeEdits`). A history row's menu has "Delete this trade…": one of the trades the row is
+- **Taking a trade back** (`v2.runtime.TradeEdits`). An opened row has "Delete a trade…": one of the trades the row is
   made of, the user picks which, sees profit, units held and units left without a buy before and after, and gets an Undo.
   It writes a `DELETE_TRADE` decision, nothing is erased, so it works from any client and for trades of any origin (recorded,
-  imported from 1.x, pulled from another PC). A deleted trade is a "deleted" row of the same history for good: its menu
-  brings it back (`INCLUDE_TRADE`). For a recipe the first choice takes the recipe itself apart (its decision is reverted).
-  Results kept as 1.x had them can't change: the menu says so. Sales without a known buy are rows too ("missing buy"), so
+  imported from 1.x, pulled from another PC). A deleted trade stays a "deleted" row of the same list: open it to
+  bring it back (`INCLUDE_TRADE`). For a recipe the first choice takes the recipe itself apart (its decision is reverted).
+  Results kept as 1.x had them can't change: the row says so. Sales without a known buy are rows too ("no buy"), so
   that a wrong one can go; deleting a flip's buy makes its sale one.
+- **What a sale is counted against** (`v2.runtime.SaleEdits`). An opened sale has "Change pairing…" (the buy after it instead of
+  the one before: `SWAP_REVERSE` / `SWAP_REGULAR`) and, when a recipe makes the item, "Made from parts…" (a `RECIPE` decision with the
+  recipe's id). A row can stand for several parts of one offer: they change together, in one undoable step. The preview is worked
+  out by the engine over all of them, so it also says what happens to the buy that is freed (it moves to Kept), to units that
+  now wait for a buy and to other flips.
 - **GE history import.** When the in-game GE history opens, its entries are captured on the
   client thread (`SidebarV2.showGeHistory`) and the screen opens. Each entry is matched against the account's recent
   finished trades as a multiset (`GeHistoryDedup`: item, side, quantity, price each); the ticked untracked ones are
@@ -101,8 +107,10 @@ Implement `LedgerSource` and `SidebarActions` over the journals:
 
 - `profit` reads period totals from the index; `holdings` reads lots grouped by pool (`Pool` FLIP / MERCH / PERSONAL
   map to `MoveTarget` FLIP / INVEST / KEPT; USED is "Used up").
-- `item` returns one page of the item's transactions, newest first (`ItemQuery.PAGE_SIZE` = 20). It sets
-  `HistoryEntry.swappable` on sales that can change pairing and attaches an `InlineFix` to missing-buy rows.
+- `item` answers an `ItemQuery` (period, kind, results or GE offers, what is open): totals over the whole period, and rows only for
+  the open groups (`ItemQuery.GROUP_ROWS` = 20 at a time). `v2.runtime.ItemPages` keeps an item's history between refreshes and
+  reads the journal again only when the item changed. It sets `HistoryEntry.swappable` on sales that can change pairing and
+  attaches an `InlineFix` to rows without a buy.
 - Every action writes one decision and returns `ActionResult.done(message, undo)`. The undo reverts that decision.
   `previewMove` and `previewSwap` must not write anything.
 - `version` (in `SidebarSources`) must be O(1): a journal generation counter is ideal.
@@ -180,7 +188,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   is cut, never in its brackets: they make it another item (`ItemName`: "Scythe of vi… (uncharged)"). A number and a
   state ("best price") are never cut; the time gives way first.
 - **One set of components.** `SectionHeader` for headings (regular, light grey: green means profit), `ItemHeader`,
-  `MetricGrid` (2x2), `ChipBar.fill` (segmented ranges and periods), `Disclosure` ("Market details ›", "Why? ›") and
+  `PriceRow` (the item page's price table), `ResultLine` (a heading or row of its list), `ChipBar.fill` (segmented ranges and periods), `Disclosure` ("Market details ›", "Why? ›") and
   `RadioCard` rows with a one-line consequence, shared by the sidebar, the decision screen and the setup wizard.
 - **Persisted view state.** `SidebarViewState` is saved to the hidden `sidebarState` config key: tab, account,
   periods, sort, expanded watchlist rows, folded watchlist parts and their order, filters, What's new seen, the slot legend dismissed, and hidden-history
@@ -189,10 +197,9 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 ## Deviations from the mockups
 
 - **Painted glyphs.** The RuneScape fonts have no ✓ ▼ ● ★ ‹ › ⋯ − → glyphs, so these are drawn in code.
-- **Change pairing (02-A).**
-  - There is no "Pin this match" checkbox. A pairing chosen by hand is a decision, and every decision is kept by
-    re-matches, so a separate pin adds nothing.
-  - The flip/reverse labels are coloured words rather than boxed tags, to fit 225 px.
+- **Change pairing (02-A).** There is only the other way to go, so the page has one button and no choice: "Now" and "After the change",
+  each with what the sale is paired with and its profit, then a sentence on what happens to the buy it was paired with. No "Pin this
+  match": a pairing chosen by hand is a decision, and every decision is kept by re-matches.
 - **Unresolved rows.** Three short lines: item icon, name and (grey, right) amount sold; the guess with its profit
   change; then the confidence as plain dots and a word (●●● sure, ●●○ likely, ●○○ maybe; no box, it is not a
   control) with one fixed-width outlined button on the right: "Use" with a guess, "Answer" without (the line then
@@ -208,12 +215,12 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Projections are not money.** A buy's slot figure is "est -3.80M" in neutral grey (sidebar and in game: it is what
   the buy would make if it filled and resold at the wiki price now), and a negative watchlist margin is grey. Green
   and red stay for realised profit and a sell's own result.
-- **Offers.** Grouped, not in slot order: "Needs a look" (outbid first, then idle), "Collect" (finished) and "Running",
+- **Offers.** Grouped, not in slot order: "Needs a look" (outbid or undercut first, then idle), "Collect" (finished) and "Running",
   each with its count; the free slots stand in the Running heading, as bright as its title (a heading of their own only while nothing
   runs). The GE slot's number stays at the left of the row, the fill is a bar along its bottom, under the words. At the right, always in
   the same place: what it makes, and under it a time that says what it measures ("last fill 47m", "47m ago" without the room, "placed 38m"
   while nothing filled, "2m ago" once finished). An offer that needs a look has an amber edge and three lines: the reason
-  ("Outbid by 12.0K", "Idle 22m, not outbid"), then side, fill and the two prices ("Sell 2/5 at 1.742M, wiki 1.730M").
+  ("Outbid by 12.0K" on a buy, "Undercut by 12.0K" on a sell, "Idle 22m, not outbid"), then side, fill and the two prices ("Sell 2/5 at 1.742M, wiki 1.730M").
   From 30 minutes on, the age of the wiki price takes the verdict's place ("Idle 22m, wiki 41m old"). A finished one has a white edge ("Sold 1"), and its heading says what
   collecting brings ("frees 2 slots"). Real profit reads "made", a projection always "est", an unknown one says why; a
   long name gives way in the middle, never its variant ("Scythe o… (uncharged)"). The tooltip and the accessible name say what
@@ -227,39 +234,74 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   pointer is over it (`WatchOrder`). The fold arrow
   stands by the part's name, the sort marks by the columns. Prices older than 30 minutes say so in amber and their margin loses
   its green. A margin is a quote, not a result: green when it is good and fresh, else neutral (below zero, old; the
-  item page's grid does the same), and dimmed with the volume when the limit is hit. For an account that isn't playing here only the plain
+  item page does the same), and dimmed with the volume when the limit is hit. For an account that isn't playing here only the plain
   GE limit shows: what is left of it isn't known.
 - **Height.** Fixed mode gives the sidebar 503 px. A normal evening (6 offers) shows four watched items there, eight
   offers show two. Rows are painted by baseline and counted in pixels; check the `-fold` renders of
   `./gradlew renderTrade` before making any of them taller.
-- **Holdings.** Filters are one chip row (All · Flip · Invest · Kept · Long-held); the dropdown only sorts. "Move
-  to…" is a sub-view that replaces the list (back arrow returns), not a panel nested in the opened row.
-- **Profit tab.** One menu: the "More" period chip holds the extra periods, custom range, Reset session and the
-  hide-history actions. Before the first sale, a greyed week of bars says "Your first sale fills this in" with the
-  three steps that fill it.
+- **Holdings.** What is held, what it cost, and what selling it now would make.
+  - **Strip:** All, Flip, Invest, Kept, Over 30d. The card under it (`HoldingTotal`) follows it: cost, "if sold now" after tax, ROI.
+    Kept items are in no profit, so "All" leaves them out and says so. What isn't in a figure stands under it: items
+    without a known buy, without a price, or with an old one.
+  - **Rows** (`ItemLine`): name and gain, then "4 for 104M, 2d" and the ROI. Gains are grey: green and red are for
+    money already made. An unknown buy shows "cost unknown" and what it is worth, never a cost of 0; without a price there is no
+    gain. Amber: held over 30 days to flip, no price, or a price older than 30 minutes.
+  - **Order:** the first heading is its menu. "Biggest first" is by cost, or by worth when the cost is unknown.
+  - **An opened row** has the breakeven, the price behind the figures and its last buys, and asks Move… and Gone… in place.
+    Escape goes back one step at a time: the question, the row, the page. Both take part of a stack and can be undone; "New buys
+    too" also files what is bought later.
+  - The same holding shows the same figures here, on the item page and in the Profit tab (`HoldingsTest`).
+- **Search.** A name typed in full comes first, then what the player holds or traded, then other names with a word that begins with it,
+  busiest first, then the rest. Short names work (`ItemMatch`: "bcp", "ags", "d claws"). A misspelled word gets the closest names, said
+  to be that. Up, Down and Enter do it all from the field. With one or two letters only names that begin with them go ahead
+  for being the player's: a letter begins a word of nearly everything.
+- **Profit tab.** Period, answer, list, and what is still out, in that order.
+  - **Period** (`PeriodBar`): Today, Week, 30d and All in one strip; its last part opens the only menu (session, last
+    hours, yesterday, last week, month, year, typed hours or days, dates, Reset session, hide history) and takes the name of what was picked there.
+  - **Answer** (`ProfitAnswer`): one card of one height. "+3.75M made this week", flips and ROI, "after 8.59M tax", then what
+    isn't in it. A line that comes or goes takes its room from the chart, so the list never moves. "2 sales not counted" is
+    amber and a link only when the Unresolved queue can hold them all; else it is grey and says why ("sold without a buy":
+    drops, bonds). With older history hidden, the first line says since when ("made since 1 Dec") and has "Show all".
+  - **Chart** (`ProfitChart`): one bar per step for what it made in all; the best and the worst carry their value, in place of
+    a scale, and up to three bars each do. Pointing at a step (or the arrow keys) shows its date, value and what of it came
+    from recipes and investments, in the axis row. Every step opens as the period, down to five minutes, with a link back;
+    Escape goes back too. A step cut by the period ("30d" begins in the middle of a day) says "from 18:00" and opens as
+    exactly that part (`Period.SPAN`). Opened steps aren't kept in the view state, the chosen period is. The axis names the
+    first step, then round ones (January by its year when there are several); every second weekday is enough.
+  - **List** (`ListHeading`, `ProfitLine`): items and recipes together, since only then the rows add up to the profit. The
+    heading has their number (gains and losses apart in its tooltip) and the order. "Biggest first" sorts by size, gain or loss: what
+    explains the total is on top and a big loss can't hide at the end. "Recipes only" is in the same menu; the heading then
+    says "Recipes +3.06M" with a cross. Under a profit stands its ROI; the tax of a row is in its tooltip.
+  - **Still out** (`StillOutBar`): stock at cost over what selling it now would make, and the sales to review, of any day, over what they
+    sold for "in all", pinned where the Trade tab has its session; a toast takes its place there too. Not profit, so not in the answer.
 - **Header.** Two lines on every page, so nothing below moves: the account (a ring, filled when logged in; "logged out"
   in words where it fits), osrs.cloud (a cloud with "Sign in" or, filled, "Signed in") and About (ⓘ); then the tabs and
   the search beside them. With all accounts, the first offers heading,
-  the session bar and an opened item say whose they are ("on Novitas"). The item page's menu is a labelled "More" button.
+  the session bar and an opened item say whose they are ("on Novitas"). The item page has a star and a "…" menu (search code, prices on the web).
 - **Decision detail.** The primary button says "Apply" and the summary above it says what was chosen ("You chose: It
   was my Kept bow", source casing kept). Skip fills the row alone or shares it with "Always do this…"; the footnote about
   rules only shows with that button, and the rule box has a real "Also apply to N earlier sales" checkbox (disabled
   when none match).
-- **Item page.** There is one item page, `ItemScreen`, reached from search, rows, slots, chat links and the GE chip.
-  The proof-of-concept lookup (`ui.itemview.ItemLookupPanel` / `ItemPagePanel`), which nothing in the plugin opened
-  any more, was removed; `./gradlew renderItemView` renders `ItemScreen`'s edge states instead (loading, error, no
-  history, long name, data that stops early). Layout: header ("Members · limit 8", or "limit 3/8 · resets 2h14"
-  while a window runs), "Market" with the 2×2 grid (Buy / Sell / Margin / Vol; Buy = what you pay) and "Market
-  details ›", the 1d / 1w / 1m / 1y range, the chart, its legend and the price source, then "Your history".
-  - The chart uses the chart series colours below, the same as the in-game chart. A fixed two-column legend names the lines (sell price / buy price, as in the Market grid), the break-even line and your buys /
-    sells (only the marks on screen). The volume band says "vol" in the axis column and its busiest bar's trades per
-    bar time ("max 161 / 3h"). Stretches with no price data are hatched and labelled "no data". The hover says
-    "no trade" instead of "-".
-  - History: profit for the period, the counts by kind and the holdings by kind first; then the last 7 days by day
-    and older entries by week, folded unless something in them needs an answer. A plain flip is one line
-    ("2 @ 14.42M → 15.20M · 2d   +952K"); other kinds keep the two-line card. A day header has no total over a
-    single entry, and says "1 not counted" (with a tooltip) instead of "?" when a sale is missing its buy.
-  - While the history loads it says "Loading your history…", never "you haven't traded this item".
+- **Item page.** There is one item page, `ItemScreen`, reached from search, rows, slots, chat links and the GE chip. It answers, in
+  this order and within 503 px: does it pay to flip now and at which prices, how did it go before, what do I hold.
+  - Header: name, star, "…" menu, and what is left of the GE limit ("5 of 8 left, resets 2h14") or "limit 8".
+  - One table with Buy, Sell and Profit in the same columns: "Wiki now" (bold; with the age and the volume), "Last flip" and "Average" of
+    the chosen period. The average leaves when it would only repeat the last flip. Under the first: what buying the rest of the
+    limit would make ("Flip the 5 left, est +1.62M"). A price of 30 minutes or older is amber, the row says "Wiki price" instead
+    of "now", and there is no such estimate.
+  - "Holding 2 at 14.65M" counts Flip stock only; what is kept or invested is named after it. The break-even price is rounded up,
+    never down: selling at the price shown must not lose.
+  - Tabs: Chart, Results (with the number of sales without a buy), GE offers. An item never traded has only the chart.
+  - Results: the last 7 days, then weeks, then months; every heading has its total and folds, one row opens at a time for its exact
+    figures and what can be done with it. Parts of one offer are one row. A part of a recipe shows where it went ("1 used for Armadyl
+    godsword") without money: the profit is on the page of what was made. GE offers has the total quantities and average prices.
+  - The chart uses the chart series colours below, the same as the in-game chart. The legend names only what is drawn. Your
+    trades close together on one side are one mark (`ItemChart.marks`). The price axis has as many decimals as its steps need
+    (`TimeSeriesChart.axisLabel`), also on the other charts. The volume band says "vol" in the axis column and its busiest bar's
+    trades per bar time ("max 161 / 3h"). Stretches with no price data are hatched and labelled "no data". The hover says "no
+    trade" instead of "-".
+  - `./gradlew renderItem` renders it and the pages behind it over a real ledger (`ItemScenes`); `renderItemView` renders its loading,
+    error and empty states.
 - **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
   same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotRenderer` /
   `Palette`; About shows the key):
@@ -268,14 +310,13 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   |---|---|---|---|
   | `GAIN` / `LOSS` | green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
   | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
-  | `WARN` | amber | needs a look: outbid, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
+  | `WARN` | amber | needs a look: outbid, undercut, idle, stale price, long-held, missing buy, sales to review and the Profit tab badge, "review and confirm" | errors, selection |
   | `INFO` | blue | information and links: "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings, states |
   | `NEUTRAL` | grey / white | best price (grey diamond), done: collect (white disc with a check; the only check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
 
   Consequences: a card is never tinted by its money (the item page's Holding card is neutral, only its P/L number is
-  coloured); before → after previews are plain text with the changed value bold; the profit bars are one gain green
-  told apart by pattern (flips solid, recipes hatched, investments outlined) with losses red, and today's bar has a
-  grey frame (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
+  coloured); before → after previews are plain text with the changed value bold; the profit bars are green above the line and red below it,
+  and today's label is brighter (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
   blue. Changed after the iteration-2 and iteration-3 reviews (gold, blue, green and red each carried 3-5 meanings).
 
   **Chart series** (item chart, in-game offer chart; `CustomColors.CHART_*`): chart-only hues
@@ -298,14 +339,11 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   that isn't offered stays in its radio list as a disabled radio with its reason ("Used up (not offered)").
 - **One name for the old system: "1.x".** The 1.x file, 1.x history, "marked 1.x".
 - **Secondary text.** `Theme.MUTED` / `DIM` / `LABEL` are #b0b0b0 (about 7:1 on `BG` and `CARD`). Row sub-lines use
-  the regular font when they fit (`ItemRow.setSub(full, shorter)` tries a shorter form first) and fall back to the
-  small font; metadata lines hold at most three items, the rest goes to the tooltip.
+  the small font; metadata lines hold at most three items, the rest goes to the tooltip.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
 - **First launch.** What's new is folded to its title, one line and two buttons; "Show me" opens it. One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
   inside it) replaces it once dismissed, so the slots stay near the top.
-- **Profit periods.** The period chips are one segmented row that shares the width, so "More" never wraps alone at
-  225 px.
 - **Tabs on drill-ins.** The tabs stay on drill-in pages, and beside a search, without the underline: a
   press goes back to that tab. The GE chip takes the search's place beside them.
 - **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to

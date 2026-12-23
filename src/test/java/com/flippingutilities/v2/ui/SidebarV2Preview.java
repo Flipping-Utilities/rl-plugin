@@ -196,13 +196,14 @@ public final class SidebarV2Preview
 		{
 			p.openHoldings();
 			HoldingsScreen h = p.screen(SidebarPanel.HOLDINGS);
-			h.expand("h-whip");
+			h.toggle("h-whip");
 		});
 		s.put("10-holding-move", f -> f.after = p ->
 		{
 			p.openHoldings();
 			HoldingsScreen h = p.screen(SidebarPanel.HOLDINGS);
-			h.showMove("h-ags");
+			h.toggle("h-ags");
+			h.detail().askMove();
 		});
 		s.put("11-unresolved", f -> f.after = SidebarPanel::openUnresolved);
 		s.put("12-unresolved-detail", f -> f.after = p -> p.openUnresolvedDetail(f.key(UnresolvedKind.MISSING_BUY, 20997)));

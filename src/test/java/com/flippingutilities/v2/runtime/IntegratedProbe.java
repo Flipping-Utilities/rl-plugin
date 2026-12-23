@@ -185,7 +185,7 @@ public final class IntegratedProbe
 		long now = System.currentTimeMillis();
 		ledger.profit(scope, Period.ALL, now);
 		int top = topItem(rt);
-		ledger.item(scope, top, new ItemQuery(Period.ALL, null, 1), now);
+		ledger.item(scope, top, ItemQuery.all(Period.ALL), now);
 		rt.read(() -> null).join();
 
 		Runtime jvm = Runtime.getRuntime();
@@ -405,10 +405,10 @@ public final class IntegratedProbe
 		for (int i = 0; i < runs; i++)
 		{
 			long s = System.nanoTime();
-			ledger.item(scope, top, new ItemQuery(Period.ALL, null, 1), now);
+			ledger.item(scope, top, ItemQuery.all(Period.ALL), now);
 			item[i] = System.nanoTime() - s;
 			s = System.nanoTime();
-			ledger.item(scope, top, new ItemQuery(Period.LAST_30D, null, 1), now);
+			ledger.item(scope, top, ItemQuery.all(Period.LAST_30D), now);
 			item30[i] = System.nanoTime() - s;
 			s = System.nanoTime();
 			// a custom range starting mid-month a year ago (partial month far outside the hot window)

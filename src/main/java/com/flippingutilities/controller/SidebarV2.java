@@ -138,7 +138,7 @@ final class SidebarV2
 			.offerSetup(new ProfileOfferSetup(plugin::getProfileOptions))
 			.recipes(new RecipeEditor(plugin.getRecipeService(), names))
 			.geImport(geImport)
-			.catalog(new RuneLiteItemCatalog(plugin.getItemManager()))
+			.catalog(new RuneLiteItemCatalog(plugin.getItemManager(), this::tradedADay))
 			.market(market)
 			.icons(ItemIcons.of(plugin.getItemManager()))
 			.version(() -> ledger.version() * 31 + unresolved.version())
@@ -234,6 +234,14 @@ final class SidebarV2
 	}
 
 	/** What the ledger-backed source needs from the plugin: the sidebar state (stars, hidden history) and sessions. */
+	/** Gp of an item traded on the Grand Exchange in 24 hours, 0 while unknown: which of two names people mean. */
+	private double tradedADay(int itemId)
+	{
+		MarketPrices m = live.current().market(itemId);
+		Long volume = m == null ? null : m.volume24h();
+		return volume == null ? 0 : (double) volume * Math.max(m.getHigh(), m.getLow());
+	}
+
 	private final class LedgerHost implements LedgerSidebarSource.Host
 	{
 		@Override
@@ -278,6 +286,21 @@ final class SidebarV2
 		public int buyLimit(int itemId)
 		{
 			return plugin.v2().buyLimit(itemId);
+		}
+
+		@Override
+		public List<com.flippingutilities.v2.recipes.CatalogRecipe> recipesFor(int itemId)
+		{
+			List<com.flippingutilities.v2.recipes.CatalogRecipe> out = new java.util.ArrayList<>();
+			for (com.flippingutilities.v2.recipes.CatalogRecipe r : plugin.getRecipeService().customRecipes())
+			{
+				if (r.getOutputs().stream().anyMatch(o -> o.getItemId() == itemId && !o.isByproduct()))
+				{
+					out.add(r);
+				}
+			}
+			out.addAll(plugin.getRecipeService().catalog().producersOf(itemId));
+			return out;
 		}
 
 		@Override

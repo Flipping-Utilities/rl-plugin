@@ -1,10 +1,8 @@
 package com.flippingutilities.v2.ui.components;
 
 import java.awt.BorderLayout;
-import java.awt.Cursor;
 import java.awt.Dimension;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
+import java.awt.FlowLayout;
 import java.util.Collections;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
@@ -12,38 +10,23 @@ import javax.swing.JPanel;
 import javax.swing.border.EmptyBorder;
 
 /**
- * The one item header (2.0 item page and the item lookup): painted back chevron, 36 x 32 sprite, the name in the
- * RuneScape font wrapping onto a second line instead of cutting off, and a dim subtitle ("limit 3/8 · resets 2h14").
- * An optional trailing control (the "more" menu) sits on the right.
+ * The header of the item page: back, the sprite, the name in the RuneScape font wrapping onto a second line instead of
+ * cutting off, a line under it ("5 of 8 left, resets 2h14"), and buttons at the right.
  */
 public class ItemHeader extends JPanel
 {
-	private final JLabel back = new JLabel(Glyph.BACK.icon(14, Theme.LIGHT));
 	private final JLabel icon = new JLabel();
 	private final WrapText name = new WrapText(Theme.regular(), Theme.TEXT).lineGap(1);
 	private final Txt subtitle = Txt.small("", Theme.DIM);
-	private final JPanel east = new JPanel(new BorderLayout());
+	private final JPanel east = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
 
 	public ItemHeader(Runnable onBack)
 	{
 		super(new BorderLayout(3, 0));
 		setOpaque(false);
-		setBorder(new EmptyBorder(4, Theme.PAD - 2, 2, Theme.PAD));
-		back.setToolTipText("Back");
-		back.setPreferredSize(new Dimension(16, 30));
-		back.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-		back.setVisible(onBack != null);
-		back.addMouseListener(new MouseAdapter()
-		{
-			@Override
-			public void mouseReleased(MouseEvent e)
-			{
-				if (onBack != null)
-				{
-					onBack.run();
-				}
-			}
-		});
+		setBorder(new EmptyBorder(4, Theme.PAD - 3, 2, Theme.PAD - 2));
+		IconButton back = new IconButton(18, 32, 14).set(Glyph.BACK, Theme.LIGHT, "Back");
+		back.onPress(onBack);
 		icon.setPreferredSize(new Dimension(36, 32));
 		icon.setHorizontalAlignment(JLabel.CENTER);
 		JPanel west = new JPanel(new BorderLayout(0, 0));
@@ -58,10 +41,12 @@ public class ItemHeader extends JPanel
 		add(east, BorderLayout.EAST);
 	}
 
-	public ItemHeader trailing(JComponent c)
+	public ItemHeader trailing(JComponent... buttons)
 	{
-		east.removeAll();
-		east.add(c, BorderLayout.NORTH);
+		for (JComponent b : buttons)
+		{
+			east.add(b);
+		}
 		return this;
 	}
 
@@ -75,8 +60,10 @@ public class ItemHeader extends JPanel
 		name.segs(Collections.singletonList(Seg.of(text == null ? "" : text, Theme.TEXT)));
 	}
 
-	public void setSubtitle(String text)
+	/** @param tip what isn't plain from it, or null */
+	public void setSubtitle(String text, String tip)
 	{
+		subtitle.setToolTipText(tip);
 		subtitle.text(text == null ? "" : text);
 	}
 

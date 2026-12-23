@@ -11,6 +11,7 @@ import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
 import com.flippingutilities.v2.ui.model.HistoryEntry;
+import com.flippingutilities.v2.ui.model.HistoryGroup;
 import com.flippingutilities.v2.ui.model.HistoryKind;
 import com.flippingutilities.v2.ui.model.HoldingsSnapshot;
 import com.flippingutilities.v2.ui.model.InlineFix;
@@ -792,7 +793,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		public ItemPageSnapshot item(AccountScope scope, int itemId, ItemQuery query, long nowMs)
 		{
 			ItemPageSnapshot p = d.item(scope, itemId, query, nowMs);
-			if (p == null || p.getHistory().isEmpty())
+			if (p == null || p.getGroups().isEmpty())
 			{
 				return p;
 			}
@@ -808,21 +809,18 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			{
 				return p;
 			}
-			List<HistoryEntry> rows = new ArrayList<>(p.getHistory().size());
-			boolean changed = false;
-			for (HistoryEntry e : p.getHistory())
+			List<HistoryGroup> groups = new ArrayList<>(p.getGroups().size());
+			for (HistoryGroup g : p.getGroups())
 			{
-				Suggestion s = e.getKind() == HistoryKind.MISSING_BUY && e.getFix() == null ? match(scope, sales, e) : null;
-				if (s == null)
+				List<HistoryEntry> rows = new ArrayList<>(g.getEntries().size());
+				for (HistoryEntry e : g.getEntries())
 				{
-					rows.add(e);
-					continue;
+					Suggestion s = e.getKind() == HistoryKind.MISSING_BUY && e.getFix() == null ? match(scope, sales, e) : null;
+					rows.add(s == null ? e : e.toBuilder().fix(new InlineFix(s.getKey(), s.getGuessText(), s.guessDelta(), "Use guess", "Other answers…")).build());
 				}
-				String prompt = "Missing buy. Guess: " + s.getGuessText();
-				rows.add(e.toBuilder().fix(new InlineFix(s.getKey(), prompt, s.guessDelta(), "Use guess", "Other answers…")).build());
-				changed = true;
+				groups.add(rows.equals(g.getEntries()) ? g : g.toBuilder().entries(rows).build());
 			}
-			return changed ? p.toBuilder().history(rows).build() : p;
+			return p.toBuilder().groups(groups).build();
 		}
 
 		private Suggestion match(AccountScope scope, List<Suggestion> sales, HistoryEntry e)
@@ -846,9 +844,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 
 		@Override
-		public List<SearchHit> searchMine(AccountScope scope, String query, int max)
+		public List<SearchHit> traded(AccountScope scope)
 		{
-			return d.searchMine(scope, query, max);
+			return d.traded(scope);
 		}
 	}
 
@@ -928,12 +926,6 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 
 		@Override
-		public ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty)
-		{
-			return d.previewMove(scope, holdingKey, target, qty);
-		}
-
-		@Override
 		public ActionResult move(AccountScope scope, String holdingKey, MoveTarget target, long qty, boolean future)
 		{
 			return d.move(scope, holdingKey, target, qty, future);
@@ -952,9 +944,27 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 
 		@Override
-		public ActionResult applySwap(AccountScope scope, int itemId, String historyKey, int laterBuyIndex)
+		public List<TradeChoice> recipesOf(AccountScope scope, int itemId, String historyKey)
 		{
-			return d.applySwap(scope, itemId, historyKey, laterBuyIndex);
+			return d.recipesOf(scope, itemId, historyKey);
+		}
+
+		@Override
+		public ChangePreview previewMakeFrom(int itemId, String choiceKey)
+		{
+			return d.previewMakeFrom(itemId, choiceKey);
+		}
+
+		@Override
+		public ActionResult makeFrom(int itemId, String choiceKey)
+		{
+			return d.makeFrom(itemId, choiceKey);
+		}
+
+		@Override
+		public ActionResult applySwap(AccountScope scope, int itemId, String historyKey)
+		{
+			return d.applySwap(scope, itemId, historyKey);
 		}
 
 		@Override

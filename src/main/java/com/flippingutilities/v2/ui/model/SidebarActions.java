@@ -75,9 +75,7 @@ public interface SidebarActions
 		return ActionResult.failed("Not available yet");
 	}
 
-	ChangePreview previewMove(AccountScope scope, String holdingKey, MoveTarget target, long qty);
-
-	/** @param future "future whips too": a standing rule for later buys of the item */
+	/** @param future also a standing rule: what is bought of the item from now on goes there too */
 	ActionResult move(AccountScope scope, String holdingKey, MoveTarget target, long qty, boolean future);
 
 	/** Mark as gone asks each time: count as a loss, or just close it (no profit change). */
@@ -117,8 +115,26 @@ public interface SidebarActions
 		return ActionResult.failed("Not available yet");
 	}
 
-	/** Null when the sale can't change pairing. */
+	/** What pairing a sale the other way gives; null when it can't change. */
 	SwapPreview previewSwap(AccountScope scope, int itemId, String historyKey);
 
-	ActionResult applySwap(AccountScope scope, int itemId, String historyKey, int laterBuyIndex);
+	ActionResult applySwap(AccountScope scope, int itemId, String historyKey);
+
+	/** The recipes a sale can be counted as made with. */
+	default List<TradeChoice> recipesOf(AccountScope scope, int itemId, String historyKey)
+	{
+		return Collections.emptyList();
+	}
+
+	/** What {@link #makeFrom} changes; null when none of the parts was bought before the sale. */
+	default ChangePreview previewMakeFrom(int itemId, String choiceKey)
+	{
+		return null;
+	}
+
+	/** Counts the sale as made from the recipe's parts, at what they cost. */
+	default ActionResult makeFrom(int itemId, String choiceKey)
+	{
+		return ActionResult.failed("Not available yet");
+	}
 }

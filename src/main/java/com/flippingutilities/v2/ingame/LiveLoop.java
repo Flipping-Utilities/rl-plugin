@@ -96,6 +96,9 @@ public class LiveLoop
 
 		WikiDataSource wikiSource();
 
+		/** Someone may look at prices: an account is logged in, or the sidebar shows. */
+		boolean pricesWanted();
+
 		/** "osrs" or "osrs-hc" (separate histories and markets). */
 		String game();
 
@@ -238,7 +241,7 @@ public class LiveLoop
 		this.host = host;
 		createProvider(host.game());
 		averages = new WikiAveragesFetcher(httpClient, gson, executor, host::wikiSource,
-			() -> client.getGameState() == GameState.LOGGED_IN,
+			host::pricesWanted,
 			(h1, h6, h24) -> provider().updateAverages(h1, h6, h24));
 		averages.start();
 		applySettings();
@@ -629,9 +632,7 @@ public class LiveLoop
 			case OUTBID:
 				if (config.notifyOutbid())
 				{
-					SlotView s = e.getSlot();
-					notifier.notify(e.getItemName() + " was outbid: wiki " + (s.isBuy() ? "buy " : "sell ")
-						+ LiveFormat.gp(s.getMarketPrice()) + (s.isBuy() ? ", you bid " : ", you list ") + LiveFormat.gp(s.getListedPrice()));
+					notifier.notify(FlipChatFormatter.beatenText(e.getSlot()));
 				}
 				break;
 			case LIMIT_RESET:

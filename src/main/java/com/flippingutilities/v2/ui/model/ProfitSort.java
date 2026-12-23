@@ -2,14 +2,16 @@ package com.flippingutilities.v2.ui.model;
 
 import java.util.Comparator;
 
-/** Sort orders of the Profit item list. */
+/** Orders of the Profit list; the label is both the menu item and the heading of the list. */
 public enum ProfitSort
 {
-	PROFIT("Sort: profit", Comparator.comparingLong(ProfitRow::getProfit).reversed()),
-	LOSS("Sort: loss", Comparator.comparingLong(ProfitRow::getProfit)),
-	ROI("Sort: ROI", Comparator.comparingDouble((ProfitRow r) -> r.getRoi() == null ? Double.NEGATIVE_INFINITY : r.getRoi()).reversed()),
-	FLIPS("Sort: count", Comparator.comparingInt((ProfitRow r) -> r.isRecipe() ? r.getMade() : r.getFlips()).reversed()),
-	RECENT("Sort: recent", Comparator.comparingLong(ProfitRow::getLastAt).reversed());
+	/** What weighs most on the total, gain or loss. */
+	BIGGEST("Biggest first", Comparator.comparingLong((ProfitRow r) -> Math.abs(r.getProfit())).reversed()),
+	PROFIT("Best first", Comparator.comparingLong(ProfitRow::getProfit).reversed()),
+	LOSS("Worst first", Comparator.comparingLong(ProfitRow::getProfit)),
+	ROI("ROI", Comparator.comparingDouble((ProfitRow r) -> r.getRoi() == null ? Double.NEGATIVE_INFINITY : r.getRoi()).reversed()),
+	FLIPS("Most flips", Comparator.comparingInt((ProfitRow r) -> r.getFlips()).reversed()),
+	RECENT("Latest", Comparator.comparingLong(ProfitRow::getLastAt).reversed());
 
 	public final String label;
 	public final Comparator<ProfitRow> order;
