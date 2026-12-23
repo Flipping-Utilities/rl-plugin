@@ -431,6 +431,9 @@ public class V1ArchiveTest extends MultiClientFixture
 		Path file = root.resolve(name + ".json");
 		Client w = upgraded(name);
 		Set<String> old = v1Offers(file);
+		int offers = old.size();
+		String text = new String(Files.readAllBytes(file), java.nio.charset.StandardCharsets.UTF_8);
+		old.removeIf(id -> !text.contains(id)); // an offer without an id gets a random one at each load
 		compress(w, name);
 		record(w, "later", false, 2);
 		V2Runtime.V1CopyResult r = w.rt.writeV1Copy(A).join();
@@ -439,7 +442,7 @@ public class V1ArchiveTest extends MultiClientFixture
 		Set<String> now1x = v1Offers(file);
 		assertTrue(now1x.containsAll(old));
 		assertTrue(now1x.contains("in-2") && now1x.contains("later"));
-		assertEquals(old.size() + 2, now1x.size());
+		assertEquals(offers + 2, now1x.size());
 
 		// and 1.x goes on with it
 		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
