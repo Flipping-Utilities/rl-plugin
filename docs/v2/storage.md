@@ -54,7 +54,7 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   by saving a file of the account. A folder without a month next to one that has some isn't the account (`Dirs.isThere`): it goes to
   `<hash>.replaced-<ms>` and the swap is tried again (up to 5 times; each rename also waits up to 2 s for a program that holds a
   file). If it still fails, the old folder goes back, at the latest at the next start, and an upgrade whose history isn't in place
-  has failed (`Migrator.fileByMonth`). What was recorded in such a folder reaches the history, once (`Replaced`): its orders wait as
+  has failed (`Migrator.fileByMonth`), and the next start tries it again (`V2Runtime.retryNotInPlace`). What was recorded in such a folder reaches the history, once (`Replaced`): its orders wait as
   offers in `.pending/<hash>`, its `session.json` counts when it is newer.
 - **Damage costs only what is damaged**: a closed month is made of row groups of up to 4,096 lines, each with its own
   CRC, so a damaged spot hides its own group only, and the other lines keep their positions; an unreadable `account.json` falls back to

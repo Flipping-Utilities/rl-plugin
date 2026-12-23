@@ -12,6 +12,7 @@ import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
+import com.flippingutilities.v2.storage.NotInPlaceException;
 import com.flippingutilities.v2.storage.Repartition;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
@@ -367,7 +368,7 @@ public final class Migrator
 		if (!store.hasJournal())
 		{
 			// the converted history couldn't be put back in its place: never finish with an empty one (the next start puts it back)
-			throw new IOException("the converted history of account " + hash + " couldn't be put in place");
+			throw new NotInPlaceException("The converted history of account " + hash + " couldn't be put in place", null);
 		}
 		if (r != null && one.saved != null)
 		{

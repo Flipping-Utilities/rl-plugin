@@ -280,7 +280,7 @@ public final class JournalBuilder implements AutoCloseable
 				// of the account since it was moved aside
 				if (attempt == SWAP_ATTEMPTS || !staging.exists() || !accountsDir.joinSegment(accountHash).exists())
 				{
-					throw e;
+					throw new NotInPlaceException("The new folder of account " + accountHash + " couldn't take its place", e);
 				}
 				log.info("account {}: its folder was created again during the swap; once more", accountHash);
 			}

@@ -143,17 +143,17 @@ public class FolderSwapTest extends MultiClientFixture
 			MigrationStatus s = w.rt.statuses().get(name + ".json");
 			assertEquals("never an empty history as a finished upgrade", MigrationStatus.State.FAILED, s.getState());
 			assertNotNull(s.getError());
+			// it records meanwhile
+			await("open", () -> w.rt.upgradedAccounts().contains(A));
+			w.rt.observe(A, trade("meanwhile", true, 5, 50_000, now.addAndGet(60_000)), now.get(), now.get(), Quality.LIVE).join();
+			settle();
 			close(w);
 		}
 		Client next = client();
-		await("known", () -> next.rt.statuses().containsKey(name + ".json"));
-		MigrationStatus s = next.rt.statuses().get(name + ".json");
-		if (s.getState() == MigrationStatus.State.FAILED)
-		{
-			next.rt.retry(name + ".json");
-		}
-		await("done", () -> next.rt.statuses().get(name + ".json").getState() == MigrationStatus.State.MIGRATED);
+		await("done by itself", () -> next.rt.statuses().get(name + ".json") != null
+			&& next.rt.statuses().get(name + ".json").getState() == MigrationStatus.State.MIGRATED);
 		next.rt.read(() -> null).join();
+		all.put("meanwhile", 5L);
 		assertEquals(all, filled(next.rt, A));
 	}
 
