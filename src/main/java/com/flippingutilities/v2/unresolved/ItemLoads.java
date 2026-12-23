@@ -35,6 +35,8 @@ final class ItemLoads implements Detectors.ItemSource
 			return size() > KEPT;
 		}
 	};
+	/** The accounts each account shares its lots with, read once: these loads serve one pass or one screen. */
+	private final Map<String, java.util.Set<String>> groups = new HashMap<>();
 	/** Read ahead, each until it is asked for. */
 	private final Map<AccountItem, LedgerEngine.ItemHistory> ahead = new HashMap<>();
 	/** Fewer after a read that came to nothing (someone trades meanwhile), more again after one that did. */
@@ -98,6 +100,7 @@ final class ItemLoads implements Detectors.ItemSource
 		if (f == null)
 		{
 			f = new ItemFacts(item, history(k));
+			f.group = groups.computeIfAbsent(account, a -> engine.sharing(a).join());
 			kept.put(k, f);
 		}
 		return f;

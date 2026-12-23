@@ -7,11 +7,12 @@
 
 | Mode | When | Chips | Outcome line |
 |---|---|---|---|
-| Panel | setup panel open, no prompt | up to 6: 2×2 right of Confirm, 1×2 left of it (after the Back arrow) | in the free right part of the total-price bar |
-| Chatbox | price/quantity prompt open | one row along the top of the chatbox (all chips of that prompt) | bottom line of the chatbox, with the market line under the chips |
+| Panel | setup panel open, no prompt | one per line, name left and exact value right: prices right of Confirm (4), quantities left of it, after the Back arrow | on top of Confirm |
+| Chatbox | price/quantity prompt open | one row along the top of the chatbox (all chips of that prompt), the market line under it | bottom line of the chatbox, for the number that is typed |
 
-Renders: [panel sell](renders/w11/03-offer-panel-sell.png), [panel buy](renders/w11/06-offer-panel-buy-repriced.png),
-[prompt sell](renders/w11/04-offer-prompt-sell.png), [prompt buy](renders/w11/05-offer-prompt-buy.png).
+`./gradlew renderInGame -Pout=<dir>` draws every surface over a rebuilt game screen (`GameScreen`: the widgets where the game's own
+scripts put them, the real overlays on top). With `-Part=<dir of decoded game sprites>` it uses the game's art; that art and renders with
+it stay out of this repository.
 
 ## Method (about half a day)
 
@@ -36,8 +37,8 @@ Renders: [panel sell](renders/w11/03-offer-panel-sell.png), [panel buy](renders/
 
 Everything above y≈193 is taken by the game (offer type, icon, description, quantity and price rows with their
 buttons, total bar). Below it, beside Confirm, the panel is empty: ≈110×62 left of Confirm (after the Back arrow) and
-≈150×62 right of it. Two rows of 27 px chips fit; chips are 64–73 px wide, enough for "15,209,999" in the small font
-once the key badge is dropped (hotkeys only work while the prompt is open, so the panel chips don't show keys).
+≈150×62 right of it. Four 13 px lines fit, wide enough for "1,598,000,001" beside its name. The panel chips don't show keys:
+hotkeys only work while the prompt is open.
 
 ## Options considered
 
@@ -53,8 +54,8 @@ once the key badge is dropped (hotkeys only work while the prompt is open, so th
 ## Interaction (and the automation boundary)
 
 - **Prompt open:** a chip click or hotkey types the value into the prompt the user opened. The user presses Enter.
-- **Panel:** a chip click only queues the value (the chip turns gold, and the outcome line shows what it would give).
-  It's typed in when the user opens that prompt themselves. This is how 1.x's price chart click already worked.
+- **Panel:** a chip click only queues the value (the chip and the game's own "..." button light up, and the outcome line shows
+  what it would give; a second click drops it). It's typed in when the user opens that prompt themselves. This is how 1.x's price chart click already worked.
 - **Re-price** (outbid slot): marks the slot. When the user opens it, picks Modify offer and opens the price box, the
   undercut price is typed in.
 - The plugin never clicks, opens menus or interfaces, presses Enter, or confirms an offer. `GeClient.setPromptValue`
@@ -67,22 +68,34 @@ geometry). The band starts below the lowest "N coins" text in the panel, and eve
 the band (the Back arrow, any new button) is avoided. If Jagex moves things, the strip gets fewer rows or none rather
 than covering a button. The chatbox placement doesn't depend on the panel at all.
 
-## Legibility rules (UI polish, after the iteration-0 review)
+## What the game shows, and the sidebar's words
 
-- **Colours by surface (`Palette`).** Text on the beige opaque chatbox and GE search uses OSRS's chat colours
-  (`#004E00` gain, `#800000` loss, black, `#5A5040` muted, no shadow). The HUD, the strip plates and the transparent
-  chatbox keep the bright set with a shadow. `Palette.chatbox(client)` picks by the "Transparent chatbox" setting, so
-  chat flip lines and the search line are 4.5:1 or better on either. Disabled chips use `#A09888`.
-- **Every number says what it is.** The search line reads `margin +95.8K · 5 left · last +1.01M`.
-- **Hotkeys.** Every key is the same badge on its chip (underlined letters read as stray underlines), and the
-  market row says once what they do ("Press O, P, E, T or U to fill"). A chip with no value for the item ("Last
-  sell" before any sale) is left out; its key stays bound. The default key set is unchanged (it is the user's data
-  and matches 1.x).
-- **Slot tooltip (`SlotTooltip`).** Drawn by the slot overlay, anchored under the hovered slot (above it when there is
-  no room), clamped to the canvas and wrapped at 320 px, so it never covers that slot's Re-price tag or runs off screen.
-- **Panel outcome.** The "Sell 2 @ … = +511,600" line sits in its own plate, right-aligned in the total bar, at least
-  14 px from the game's total.
-- **Chart markers.** Fill dots are inset by their radius + 2 px, so "your offer, just now" stays whole at the edge.
+- **One source.** A slot (`SlotFace`, `SlotTooltip`), its border (`SlotStateDrawer.border`), the quick-look tooltip, the idle/outbid chat
+  lines and the notifications take their words and figures from the sidebar's own `SlotRow` + `OfferText`; the session box from
+  `SessionText`; numbers from `UiFormat`. Change a word there, and it changes in both places.
+- **A slot** has a shape and the time since the last fill in its title, and on its progress bar one figure: how far the wiki price moved
+  past it ("by 12.0K"), else what it makes ("+972K if sold", "est +21.0M", "made +1.01M") or why that is unknown ("missing buy", "no wiki
+  price"). The bar's fill goes on in a thin line below; the game's price, the item and the name stay clear.
+- **Borders:** amber = outbid or undercut, a duller yellow = idle, white = finished, the game's own for the rest. Green and red are for money
+  only. One set of images (`ge-sprites/yellow`), coloured by `GeSpriteLoader.Border`.
+- **Nothing made up.** An old wiki price shows its age and no exact distance; a sale of more than is held says "1 missing buy" instead of a
+  part of the profit; a buy at an unknown price makes the profit unknown, not higher; "est" for a buy, "if sold" for a sell.
+- **The tooltip** (`SlotTooltip`) stands under the slot (above it when there is no room), inside the canvas; the last line says what a
+  re-price makes. Nothing is shown and nothing can be pressed under an open menu, and only the left button presses (`ClickOverlay`).
+- **The session box** isn't drawn while the GE window lies over its place (fixed mode).
+- **Search line:** margin, limit left, last flip, as many as fit. The margin is grey when the price is old or the limit is hit. A name on two
+  lines keeps the room; the margin goes beside its last word when it fits.
+- **Colours by surface (`Palette`).** Text on the beige opaque chatbox and GE search uses OSRS's chat colours (`#004E00` gain, `#800000` loss,
+  black, `#5A5040` muted, no shadow); the rest has the sidebar's colours with a shadow. `Palette.chatbox(client)` picks by the "Transparent
+  chatbox" setting, so both are 4.5:1 or better.
+- **Hotkeys.** Every key is a badge on its chip in the prompt. A chip with nothing to fill in ("Last sell" before any sale, no limit left)
+  is left out; its key stays bound.
+
+## Drawing costs
+
+Overlays run every frame, so each surface is kept as an image (`ChartLayer`) and drawn again only when what it says changes; words are worked
+out once a second at most, or when a new snapshot comes. `./gradlew renderInGame -Pbench` prints time and bytes per frame. No surface reads a
+file or the network while drawing.
 
 ## Live pipeline (2.0, no 1.x data)
 
@@ -133,7 +146,6 @@ GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOf
 - [ ] The total-price text is a dynamic child of `SETUP` matching `^[\d,]+ coins$`, and its bar ends above y≈193.
 - [ ] The chips don't cover anything in fixed, resizable, and stretched mode (mouse hit-testing in stretched mode).
 - [ ] The prompt modes are 30 (price, long input) and 7 (quantity), and Modify offer opens the same panel.
-- [ ] The slot footer (bottom 13 px of each 115×110 slot) doesn't hide the game's price text; otherwise turn the
-  footer off by default.
+- [ ] The figure sits on the slot's progress bar (75 px below the slot's top, 13 px high) in every mode.
 - [ ] GE search results are background, name, icon triples (the same layout RuneLite's GE plugin assumes), and the
   search line fits below the name.

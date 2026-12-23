@@ -158,6 +158,14 @@ tasks.register('renderTrade', JavaExec) {
     args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
 
+// What the plugin draws in the game, over a reconstructed screen, at 2x: ./gradlew renderInGame [-Pout=dir] [-Part=dir of game sprites]
+// [-Ponly=01-slots,10-sell]; with -Pbench it measures a frame of each overlay instead
+tasks.register('renderInGame', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ingame.InGameRenders'
+    args project.findProperty('out') ?: '', project.findProperty('art') ?: '', project.findProperty('only') ?: '', project.hasProperty('bench') ? 'bench' : ''
+}
+
 // The Profit tab in every state, over real ledgers: ./gradlew renderProfit [-Pout=dir] [-Ponly=01-week,04-busy]
 tasks.register('renderProfit', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
@@ -185,10 +193,11 @@ tasks.register('renderMigration', JavaExec) {
     args project.findProperty('out') ?: "docs/v2/renders/w4"
 }
 
+// Sales to review in every state, at 2x, over a real ledger and the real detectors: ./gradlew renderUnresolved [-Pout=dir] [-Ponly=01-list]
 tasks.register('renderUnresolved', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.UnresolvedRenders'
-    args project.findProperty('out') ?: "docs/v2/renders/w4"
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
 // Tests split in two (see AGENTS.md):
 //   ./gradlew test       fast tests, a few minutes, parallel forks. Skips @Category(SlowTests.class) and the opt-in tools.

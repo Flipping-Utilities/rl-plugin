@@ -1,192 +1,155 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.ui.widgets.ChartLayer;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.SlotView;
+import com.flippingutilities.v2.ui.OfferText;
+import com.flippingutilities.v2.ui.model.SlotRow;
+import java.awt.Dimension;
+import java.awt.Graphics2D;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.util.Arrays;
+import java.util.List;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
-import net.runelite.client.input.MouseListener;
-import net.runelite.client.ui.overlay.Overlay;
-import net.runelite.client.ui.overlay.OverlayLayer;
-import net.runelite.client.ui.overlay.OverlayPosition;
-import net.runelite.client.ui.overlay.tooltip.Tooltip;
-import net.runelite.client.ui.overlay.tooltip.TooltipManager;
-import net.runelite.client.util.ColorUtil;
-
-import java.awt.Dimension;
-import java.awt.Graphics2D;
-import java.awt.Point;
-import java.awt.Rectangle;
-import java.awt.event.MouseEvent;
-import java.util.List;
 
 /**
- * GE slot status on the offers overview: the state shape (✓ competitive, ▼ outbid, ❚❚ idle, ● done), the footer
- * (profit if filled, time since the last fill), the Re-price tag and a 3-line plain-language tooltip. The border
- * colour itself is the game's sprite, swapped by {@code SlotStateDrawer} from the same states.
+ * How each offer is doing, on the GE's overview: a {@link SlotFace} per slot, and a {@link SlotTooltip} under the slot the
+ * mouse is on. The borders are the game's sprites, swapped by {@code SlotStateDrawer} from the same states.
  * <p>
- * Re-price only marks the slot: the user opens the slot and Modify offer themselves, and the undercut price is then
- * one click or key away (see {@link OfferSetupStripOverlay}).
+ * Re-price only marks the slot: the user opens the slot and Modify offer themselves, and the new price is then filled into
+ * the price box they open (see {@link OfferSetupStripOverlay}).
  */
-class SlotStatusOverlay extends Overlay implements MouseListener
+class SlotStatusOverlay extends ClickOverlay
 {
-	private final LiveLoop loop;
-	private final Client client;
-	private final TooltipManager tooltips;
-	/** Re-price tags of the last frame: index = slot; written on the client thread, read on the AWT thread. */
-	private volatile Rectangle[] tags = new Rectangle[8];
-	private volatile int[] tagItems = new int[8];
-
-	SlotStatusOverlay(LiveLoop loop, Client client, TooltipManager tooltips)
+	/** One slot's words and pictures, kept between frames: they change with the offer, and once a second with the time. */
+	private final class Slot
 	{
-		this.loop = loop;
-		this.client = client;
-		this.tooltips = tooltips;
-		setPosition(OverlayPosition.DYNAMIC);
-		setLayer(OverlayLayer.ABOVE_WIDGETS);
+		private final int index;
+		private final ChartLayer head = new ChartLayer();
+		private final ChartLayer bar = new ChartLayer();
+		private SlotView view;
+		private long second;
+		private boolean figure;
+		private boolean reprice;
+		private SlotRow row;
+		private OfferText text;
+		private SlotFace face;
+
+		private Slot(int index)
+		{
+			this.index = index;
+		}
+
+		private void update(SlotView v, long now, boolean figure, boolean reprice)
+		{
+			if (v == view && now / 1000 == second && figure == this.figure && reprice == this.reprice)
+			{
+				return;
+			}
+			view = v;
+			second = now / 1000;
+			this.figure = figure;
+			this.reprice = reprice;
+			row = SlotRow.of(v, now, loop.idleMs());
+			text = OfferText.of(row, now);
+			face = SlotFace.of(row, text, v.getRepricePrice() != null, now, figure, reprice);
+		}
+
+		/** @return where Re-price is pressed, or null */
+		private Rectangle draw(Graphics2D g, Rectangle r, Point mouse, boolean armed)
+		{
+			Rectangle press = face.isReprice() ? SlotRenderer.reprice(r) : null;
+			boolean hover = press != null && mouse != null && press.contains(mouse);
+			List<Object> content = Arrays.asList(face, armed, hover);
+			head.draw(g, SlotRenderer.head(r), content, 0, 1, g2 -> SlotRenderer.head(g2, r, face, armed, hover));
+			Rectangle b = face.getFigure().isEmpty() && !face.isReprice() ? null : SlotRenderer.bar(r);
+			if (b != null)
+			{
+				bar.draw(g, b, content, 0, 1, g2 -> SlotRenderer.bar(g2, r, face, armed, hover));
+			}
+			return press;
+		}
+	}
+
+	private final Slot[] slots = new Slot[8];
+	private final ChartLayer tipLayer = new ChartLayer();
+	private SlotFace tipFace;
+	private List<Object> tipKey;
+	private SlotTooltip.Layout tip;
+
+	SlotStatusOverlay(LiveLoop loop, Client client)
+	{
+		super(loop, client);
+		Arrays.setAll(slots, Slot::new);
 	}
 
 	@Override
 	public Dimension render(Graphics2D g)
 	{
-		Rectangle[] nextTags = new Rectangle[8];
-		int[] nextItems = new int[8];
-		try
+		Widget index = loop.config().slotStatusEnabled() && client.getGameState() == GameState.LOGGED_IN
+			? client.getWidget(InterfaceID.GeOffers.INDEX) : null;
+		GrandExchangeOffer[] offers = index == null || index.isHidden() ? null : client.getGrandExchangeOffers();
+		if (offers == null)
 		{
-			if (!loop.config().slotStatusEnabled() || client.getGameState() != GameState.LOGGED_IN)
-			{
-				return null;
-			}
-			Widget index = client.getWidget(InterfaceID.GeOffers.INDEX);
-			if (index == null || index.isHidden())
-			{
-				return null;
-			}
-			LiveSnapshot snap = loop.snapshot();
-			GrandExchangeOffer[] offers = client.getGrandExchangeOffers();
-			long now = System.currentTimeMillis();
-			long idle = loop.idleMs();
-			boolean footer = loop.config().slotFooterEnabled();
-			boolean reprice = footer && loop.config().repriceEnabled();
-			net.runelite.api.Point mp = client.getMouseCanvasPosition();
-			Point mouse = mp == null ? null : new Point(mp.getX(), mp.getY());
-			LiveLoop.Host host = loop.host();
-			SlotTooltip.Layout tip = null;
-
-			for (int i = 0; i < 8; i++)
-			{
-				Widget w = client.getWidget(InterfaceID.GeOffers.INDEX_0 + i);
-				SlotView v = snap.slot(i);
-				if (w == null || w.isHidden() || v.getPhase() == SlotView.Phase.EMPTY || offers == null || i >= offers.length
-					|| offers[i].getItemId() != v.getItemId())
-				{
-					continue;
-				}
-				Rectangle r = w.getBounds();
-				Rectangle tag = reprice ? SlotRenderer.repriceBounds(r, v, now, idle) : null;
-				boolean armed = loop.isArmed(i, v.getItemId());
-				SlotRenderer.draw(g, r, v, now, idle, footer, reprice, armed, tag != null && mouse != null && tag.contains(mouse));
-				nextTags[i] = tag;
-				nextItems[i] = v.getItemId();
-				if (mouse != null && r.contains(mouse) && (host == null || !host.quickLookHovered()))
-				{
-					// anchored under the slot, not at the cursor, so it never covers the slot's own Re-price tag
-					tip = SlotTooltip.layout(g, SlotTooltipText.lines(v, snap.limit(v.getItemId()), now, idle, armed), r,
-						new Rectangle(0, 0, client.getCanvasWidth(), client.getCanvasHeight()));
-				}
-			}
-			if (tip != null)
-			{
-				SlotTooltip.paint(g, tip);
-			}
+			noHits();
 			return null;
 		}
-		finally
+		LiveSnapshot snap = loop.snapshot();
+		long now = System.currentTimeMillis();
+		boolean figure = loop.config().slotFooterEnabled();
+		boolean reprice = loop.config().repriceEnabled();
+		Point mouse = mouse();
+		LiveLoop.Host host = loop.host();
+		List<Hit> hits = list();
+		Slot hovered = null;
+		Rectangle at = null;
+		for (Slot s : slots)
 		{
-			tags = nextTags;
-			tagItems = nextItems;
-		}
-	}
-
-	static String tooltipText(List<SlotTooltipText.Line> lines)
-	{
-		StringBuilder sb = new StringBuilder();
-		for (SlotTooltipText.Line l : lines)
-		{
-			if (sb.length() > 0)
+			SlotView v = snap.slot(s.index);
+			Widget w = v.getPhase() == SlotView.Phase.EMPTY ? null : client.getWidget(InterfaceID.GeOffers.INDEX_0 + s.index);
+			// an offer placed a moment ago: the snapshot still has the slot's last one
+			if (w == null || w.isHidden() || s.index >= offers.length || offers[s.index].getItemId() != v.getItemId())
 			{
-				sb.append("</br>");
+				continue;
 			}
-			sb.append(ColorUtil.wrapWithColorTag(l.getText(), l.getColor()));
-		}
-		return sb.toString();
-	}
-
-	@Override
-	public MouseEvent mousePressed(MouseEvent e)
-	{
-		Rectangle[] t = tags;
-		int[] items = tagItems;
-		for (int i = 0; i < t.length; i++)
-		{
-			if (t[i] != null && t[i].contains(e.getPoint()))
+			Rectangle r = w.getBounds();
+			s.update(v, now, figure, reprice);
+			Rectangle press = s.draw(g, r, mouse, loop.isArmed(s.index, v.getItemId()));
+			if (press != null && mouse != null)
 			{
-				e.consume();
-				loop.toggleReprice(i, items[i]);
-				return e;
+				hits.add(new Hit(press, () -> loop.toggleReprice(v.getIndex(), v.getItemId())));
+			}
+			if (mouse != null && r.contains(mouse) && (host == null || !host.quickLookHovered()))
+			{
+				hovered = s;
+				at = r;
 			}
 		}
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseReleased(MouseEvent e)
-	{
-		return consumeOnTag(e);
-	}
-
-	@Override
-	public MouseEvent mouseClicked(MouseEvent e)
-	{
-		return consumeOnTag(e);
-	}
-
-	private MouseEvent consumeOnTag(MouseEvent e)
-	{
-		for (Rectangle r : tags)
+		hits(hits);
+		if (hovered != null)
 		{
-			if (r != null && r.contains(e.getPoint()))
-			{
-				e.consume();
-				break;
-			}
+			tooltip(g, hovered, at, snap, now);
 		}
-		return e;
+		return null;
 	}
 
-	@Override
-	public MouseEvent mouseEntered(MouseEvent e)
+	private void tooltip(Graphics2D g, Slot s, Rectangle at, LiveSnapshot snap, long now)
 	{
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseExited(MouseEvent e)
-	{
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseDragged(MouseEvent e)
-	{
-		return e;
-	}
-
-	@Override
-	public MouseEvent mouseMoved(MouseEvent e)
-	{
-		return e;
+		boolean armed = loop.isArmed(s.index, s.view.getItemId());
+		List<Object> key = Arrays.asList(at, armed, s.second, client.getCanvasWidth(), client.getCanvasHeight());
+		if (tipFace != s.face || !key.equals(tipKey))
+		{
+			tip = SlotTooltip.layout(g, SlotTooltip.lines(s.row, s.text, s.view, snap.limit(s.view.getItemId()), now, armed), at,
+				new Rectangle(0, 0, client.getCanvasWidth(), client.getCanvasHeight()));
+			tipFace = s.face;
+			tipKey = key;
+		}
+		SlotTooltip.Layout l = tip;
+		tipLayer.draw(g, l.getBox(), l, 0, 1, g2 -> SlotTooltip.paint(g2, l));
 	}
 }

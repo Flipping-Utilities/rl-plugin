@@ -171,6 +171,7 @@ final class BulkAnswers
 		Map<String, Checked> basis = new HashMap<>();
 		List<Planned> planned = new ArrayList<>();
 		LedgerSnapshot now = engine.snapshot();
+		long at = opt.getClock().getAsLong();
 		Detectors det = scan.detectors(now);
 		Map<String, Map<String, Suggestion>> memo = new HashMap<>();
 		for (Suggestion s : sorted)
@@ -183,7 +184,7 @@ final class BulkAnswers
 			Checked k = s.getCheckId() == null ? null : verifier.checks.get(s.getCheckId());
 			if (k != null && k.problem == null && k.previewDelta != null && k.holds(now))
 			{
-				Plan p = answers.plan(scan.full(s, det, memo), s.getGuessChoice(), null, Origin.BULK, false);
+				Plan p = answers.plan(scan.full(s, det, memo), s.getGuessChoice(), null, Origin.BULK, false, opt.getIds(), at);
 				if (p.getError() != null)
 				{
 					needsLook.add(s);
@@ -195,7 +196,7 @@ final class BulkAnswers
 				continue;
 			}
 			Suggestion fs = scan.full(s, det, memo);
-			Check c = fs == null ? null : verifier.check(fs, opt.getIds());
+			Check c = fs == null ? null : verifier.check(fs, opt.getIds(), at);
 			if (c == null || c.problem != null)
 			{
 				needsLook.add(s);
@@ -283,6 +284,27 @@ final class BulkAnswers
 			&& unknownProfit(all.getAdded()) <= unknownProfit(all.getRemoved()) && !losesPairs(all);
 	}
 
+	/** How many of a group's sales its preview leaves with units that have no buy. */
+	static int inPart(List<Planned> g, Preview pv)
+	{
+		if (pv == null)
+		{
+			return 0;
+		}
+		Map<String, Long> paired = GuessVerifier.pairedUnits(pv);
+		int n = 0;
+		for (Planned p : g)
+		{
+			long units = 0;
+			for (String a : p.s.getAnchors())
+			{
+				units += paired.getOrDefault(a, 0L);
+			}
+			n += p.s.getUncovered() > units ? 1 : 0;
+		}
+		return n;
+	}
+
 	/** Each group's answers as one engine group (one batch on its component). */
 	private static List<LedgerEngine.Group> engineGroups(List<List<Planned>> groups)
 	{
@@ -334,7 +356,7 @@ final class BulkAnswers
 	private final Set<Set<String>> batchQueued = ConcurrentHashMap.newKeySet();
 
 	/**
-	 * The batch check of these sure guesses (what "Accept N sure guesses" or "Use each sure guess" would write), when it is
+	 * The batch check of these sure guesses (what "Accept N sure guesses" or "Yes to the sure guesses" would write), when it is
 	 * done and still holds: same guesses, each with the same check, their items unchanged since. Otherwise null, and the
 	 * check is queued on the {@code flipping-unresolved-check} thread (inline: run now). The buttons show its numbers
 	 * only (review m1): never a count or a profit the click wouldn't write.
@@ -468,7 +490,7 @@ final class BulkAnswers
 			List<Suggestion> needsLook = new ArrayList<>(p.needsLook);
 			long[] sums = new long[2]; // written profit, groups refused
 			long previewed = 0;
-			int done = 0;
+			int done = 0, inPart = 0;
 			progress.set(new BulkProgress(label, 0, p.planned.size()));
 			for (int i = 0; i < all.size(); i += BULK_CHUNK)
 			{
@@ -478,6 +500,7 @@ final class BulkAnswers
 					SureBatch b = checkGroups(chunk, needsLook, KEEP_LINES);
 					previewed += b.profitDelta;
 					write(b, batches, written, sums);
+					inPart += b.inPart;
 				}
 				catch (RuntimeException e)
 				{
@@ -495,7 +518,7 @@ final class BulkAnswers
 				}
 				progress.set(new BulkProgress(label, done, p.planned.size()));
 			}
-			return new Applied(batches, sums[0], written.size(), p.asked, (int) sums[1], needsLook.size(), previewed);
+			return new Applied(batches, sums[0], written.size(), p.asked, (int) sums[1], needsLook.size(), previewed, inPart);
 		}
 		finally
 		{
@@ -529,6 +552,7 @@ final class BulkAnswers
 		List<Suggestion> sorted = new ArrayList<>(targets);
 		sorted.sort(Comparator.comparingLong(Suggestion::getAtMs).thenComparing(Suggestion::getKey));
 		Map<String, Long> leftover = new HashMap<>();
+		long at = opt.getClock().getAsLong();
 		Detectors det = null;
 		Map<String, Map<String, Suggestion>> memo = new HashMap<>();
 		for (Suggestion s : sorted)
@@ -562,7 +586,7 @@ final class BulkAnswers
 				long units = s.getQty() - have;
 				leftover.put(lk, makes > units ? makes - units : 0);
 			}
-			Plan p = answers.plan(fs, choice, null, Origin.BULK, false);
+			Plan p = answers.plan(fs, choice, null, Origin.BULK, false, opt.getIds(), at);
 			if (p.getError() != null)
 			{
 				out.needsLook.add(s);
@@ -648,7 +672,7 @@ final class BulkAnswers
 			suggestions.hide(written);
 			scan.rescanAfter(batches);
 		}
-		return new Applied(batches, sums[0], written.size(), asked, (int) sums[1], b.needsLook.size(), b.profitDelta);
+		return new Applied(batches, sums[0], written.size(), asked, (int) sums[1], b.needsLook.size(), b.profitDelta, b.inPart);
 	}
 
 	/**
@@ -762,19 +786,25 @@ final class BulkAnswers
 	 */
 	private List<List<Planned>> groups(List<Planned> plans)
 	{
-		Map<String, List<Planned>> byAccount = new LinkedHashMap<>();
-		for (Planned p : plans)
+		return groups(engine, plans, p -> p.plan.getAccount(), p -> items(p.plan.getItems()));
+	}
+
+	/** {@link #groups(List)} of anything that belongs to an account and concerns some items. */
+	static <P> List<List<P>> groups(LedgerEngine engine, List<P> plans, Function<P, String> accountOf, Function<P, int[]> itemsOf)
+	{
+		Map<String, List<P>> byAccount = new LinkedHashMap<>();
+		for (P p : plans)
 		{
-			byAccount.computeIfAbsent(p.plan.getAccount(), k -> new ArrayList<>()).add(p);
+			byAccount.computeIfAbsent(accountOf.apply(p), k -> new ArrayList<>()).add(p);
 		}
-		List<List<Planned>> out = new ArrayList<>();
-		for (Map.Entry<String, List<Planned>> e : byAccount.entrySet())
+		List<List<P>> out = new ArrayList<>();
+		for (Map.Entry<String, List<P>> e : byAccount.entrySet())
 		{
-			List<Planned> ps = e.getValue();
+			List<P> ps = e.getValue();
 			Set<Integer> its = new TreeSet<>();
-			for (Planned p : ps)
+			for (P p : ps)
 			{
-				for (int i : items(p.plan.getItems()))
+				for (int i : itemsOf.apply(p))
 				{
 					its.add(i);
 				}
@@ -797,7 +827,7 @@ final class BulkAnswers
 			Map<Integer, Integer> owner = new HashMap<>();
 			for (int i = 0; i < n; i++)
 			{
-				for (int item : items(ps.get(i).plan.getItems()))
+				for (int item : itemsOf.apply(ps.get(i)))
 				{
 					// an item outside every component (unknown to the ledger) groups by itself
 					int key = compOf.containsKey(item) ? compOf.get(item) : -1 - item;
@@ -808,7 +838,7 @@ final class BulkAnswers
 					}
 				}
 			}
-			Map<Integer, List<Planned>> groups = new LinkedHashMap<>();
+			Map<Integer, List<P>> groups = new LinkedHashMap<>();
 			for (int i = 0; i < n; i++)
 			{
 				groups.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(ps.get(i));

@@ -145,11 +145,8 @@ public final class Guesses
 					.madeAt(d.getMadeAt() > 0 ? d.getMadeAt() : now)
 					.pinned(pinned || d.getType() == DecisionType.RULE)
 					.tree(rekey(d.getTree(), id));
-				if (d.getType() != DecisionType.RULE)
-				{
-					b.key(key);
-				}
-				out.add(b.build());
+				// a standing rule carries it too: taking the answer back later turns off the rule made with it
+				out.add(b.key(key).build());
 			}
 			else if (r instanceof MovementRecord)
 			{

@@ -11,11 +11,12 @@ import java.util.function.Consumer;
 import lombok.Value;
 
 /**
- * Keeps a {@link TimeSeriesChart} and its panel as a see-through image, so a frame costs one image copy. The image has the
+ * Keeps a drawing (a {@link TimeSeriesChart} and its panel, what the plugin adds to a GE slot) as a see-through image, so
+ * a frame costs one image copy. The image has the
  * target's own pixels (its scale, and where the box starts within a pixel), so lines and text come out as if they
  * were drawn straight on the target; only the rounding of half-transparent pixels can differ by a shade or two.
  */
-final class ChartLayer
+public final class ChartLayer
 {
 	private static final AffineTransform NO_TRANSFORM = new AffineTransform();
 	/** The hints RuneLite or the user's system may set that change how lines and text are drawn. */
@@ -47,7 +48,7 @@ final class ChartLayer
 	 * @param now     seconds; a picture is drawn again after {@code maxAge} seconds, or when the clock went back
 	 * @return the time of the picture shown
 	 */
-	long draw(Graphics2D g, Rectangle box, Object content, long now, long maxAge, Consumer<Graphics2D> painter)
+	public long draw(Graphics2D g, Rectangle box, Object content, long now, long maxAge, Consumer<Graphics2D> painter)
 	{
 		AffineTransform t = g.getTransform();
 		if (t.getShearX() != 0 || t.getShearY() != 0 || t.getScaleX() <= 0 || t.getScaleY() <= 0
@@ -89,7 +90,7 @@ final class ChartLayer
 	}
 
 	/** Forgets the picture and its memory. */
-	void clear()
+	public void clear()
 	{
 		image = null;
 		content = null;

@@ -265,7 +265,7 @@ public class FlippingPlugin extends Plugin {
             () -> OsrsCloudHosts.convex(config.convexUrl()), this::currentGame, new SessionFile(gson, getPluginDirectory()));
         slotStateDrawer = new SlotStateDrawer(this, this.tooltipManager, client, timeseriesFetcher);
         eventBus.register(slotStateDrawer);
-        slotStateDrawer.setLiveStates(liveLoop::slotState);
+        slotStateDrawer.setOffers(liveLoop::slotRow);
         loginPanel = new LoginPanel(this);
         v2 = new V2Integration(this);
         sidebarV2 = new SidebarV2(this, configManager, loginPanel);

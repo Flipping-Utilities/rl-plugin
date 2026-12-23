@@ -133,13 +133,15 @@ public final class UnresolvedService implements AutoCloseable
 		int needsLook;
 		/** What the check previewed for what it kept (equals {@link #profitDelta} unless a group failed). */
 		long previewed;
+		/** Of {@link #suggestions}, sales that still have units without a buy: they stay open for the rest. */
+		int inPart;
 
 		public Applied(List<Batch> batches, long profitDelta, int suggestions)
 		{
-			this(batches, profitDelta, suggestions, suggestions, 0, 0, profitDelta);
+			this(batches, profitDelta, suggestions, suggestions, 0, 0, profitDelta, 0);
 		}
 
-		public Applied(List<Batch> batches, long profitDelta, int suggestions, int asked, int failed, int needsLook, long previewed)
+		public Applied(List<Batch> batches, long profitDelta, int suggestions, int asked, int failed, int needsLook, long previewed, int inPart)
 		{
 			this.batches = batches;
 			this.profitDelta = profitDelta;
@@ -148,6 +150,7 @@ public final class UnresolvedService implements AutoCloseable
 			this.failed = failed;
 			this.needsLook = needsLook;
 			this.previewed = previewed;
+			this.inPart = inPart;
 		}
 
 		@Value
@@ -521,6 +524,9 @@ public final class UnresolvedService implements AutoCloseable
 		/** Exact profit change of applying {@link #accepted} (the engine previews of its groups). */
 		@Getter
 		final long profitDelta;
+		/** Of {@link #accepted}, sales that still have units without a buy after it: they stay open for the rest. */
+		@Getter
+		final int inPart;
 		/** The checks each guess passed with, by key: the batch holds while they do ({@link #sureBatch}). */
 		final Map<String, GuessVerifier.Checked> basis;
 
@@ -540,10 +546,16 @@ public final class UnresolvedService implements AutoCloseable
 			this.needsLook = Collections.unmodifiableList(needsLook);
 			this.profitDelta = profitDelta;
 			this.basis = basis;
+			int part = 0;
+			for (int i = 0; i < groups.size(); i++)
+			{
+				part += BulkAnswers.inPart(groups.get(i), prepared.get(i).getPreview());
+			}
+			this.inPart = part;
 		}
 
 		/** Drops the recalculated components the check kept (memory): the apply then checks each group again. */
-		void release()
+		public void release()
 		{
 			prepared.forEach(LedgerEngine.Group::release);
 		}
@@ -602,19 +614,28 @@ public final class UnresolvedService implements AutoCloseable
 		String itemName;
 		String what;
 		long at;
+		/** Given with others in one bulk answer (those have the same {@link #at}). */
+		boolean bulk;
+		/** What it wrote, and the standing rule made with it. */
 		List<DecisionRecord> decisions;
 	}
 
-	/** Answers (and "leave unresolved") given this calendar month, newest first. */
-	public List<Resolved> resolvedThisMonth(AccountScope scope)
+	/** The answers given in the last {@link ResolvedHistory#RECENT} (30 days), newest first. */
+	public List<Resolved> recentAnswers(AccountScope scope)
 	{
-		return history.resolvedThisMonth(scope);
+		return history.recentAnswers(scope);
 	}
 
-	/** Undoes an answer listed in "Resolved this month", all or nothing ({@link AnswerService#undoResolved}). */
-	public void undoResolved(Resolved r)
+	/** What an answer just written did, in the words of {@link #recentAnswers}. */
+	public String describe(Applied a)
 	{
-		answers.undoResolved(r);
+		return history.describe(a);
+	}
+
+	/** Takes listed answers back, all or nothing ({@link AnswerService#undoResolved}). */
+	public void undoResolved(List<Resolved> rs)
+	{
+		answers.undoResolved(rs);
 	}
 
 	// ================================================================== hooks

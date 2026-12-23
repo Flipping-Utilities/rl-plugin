@@ -157,6 +157,25 @@ final class ComponentGraph
 		return out;
 	}
 
+	/** The accounts that share their lots with this one: its groups' members now, itself included. */
+	Set<String> group(String account)
+	{
+		Set<String> out = new LinkedHashSet<>(Collections.singleton(account));
+		boolean grew = true;
+		while (grew)
+		{
+			grew = false;
+			for (GroupRecord g : state.hot.groups().values())
+			{
+				if (!Collections.disjoint(out, g.getMembers()))
+				{
+					grew |= out.addAll(g.getMembers());
+				}
+			}
+		}
+		return out;
+	}
+
 	/** Splits items into components: items tied by a choice concerning several of them stay together. */
 	List<Set<Integer>> components(Set<String> accts, Set<Integer> items)
 	{

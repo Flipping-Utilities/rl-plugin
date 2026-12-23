@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.GroupHeader;
@@ -32,7 +33,7 @@ import javax.swing.border.MatteBorder;
 final class WatchTable extends Stack
 {
 	/** From this age a price is flagged and its margin no longer counts as good news. */
-	static final long OLD_PRICE_MS = 30 * 60_000L;
+	static final long OLD_PRICE_MS = MarketPrices.OLD_MS;
 	/** Above a heading, which makes its headings 20 px to press. */
 	private static final int AIR = 4;
 	/** Keys of the two headers among the item ids. */

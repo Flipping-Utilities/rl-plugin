@@ -1,91 +1,86 @@
 package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.v2.live.LimitInfo;
-import com.flippingutilities.v2.live.LiveFormat;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.live.Position;
 import com.flippingutilities.v2.live.SaleResult;
-import lombok.Value;
-
-import java.awt.Color;
+import com.flippingutilities.v2.live.SnapshotBuilder;
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.components.Seg;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
- * The line under a GE search result: margin after tax, GE limit left, your last flip of the item, e.g.
- * {@code margin +95.8K · 5 left · last +1.01M}; every number says what it is. Parts are dropped from the end when
- * the result is too narrow. Colours come from the surface's {@link Palette} (the search sits on the beige chatbox
- * unless it is transparent).
+ * What a GE search result says under its name, most useful first: the margin after tax, what is left of the GE limit, your
+ * last flip of it ("+95.8K margin, 5 left, last +1.01M"). Colours come from the surface's {@link Palette} (the search sits
+ * on the beige chatbox unless that is transparent).
  */
-public final class SearchLine
+final class SearchLine
 {
-	@Value
-	public static class Part
-	{
-		String text;
-		Color color;
-	}
-
 	private SearchLine()
 	{
 	}
 
-	/** The parts in priority order (empty when there is nothing to say about the item). */
-	public static List<Part> parts(LiveSnapshot snap, int itemId, int geLimit, long nowMs)
+	/** One entry per fact; empty when there is nothing to say about the item. */
+	static List<List<Seg>> parts(LiveSnapshot snap, int itemId, int geLimit, long nowMs, Palette pal)
 	{
-		return parts(snap, itemId, geLimit, nowMs, Palette.DARK);
-	}
-
-	public static List<Part> parts(LiveSnapshot snap, int itemId, int geLimit, long nowMs, Palette pal)
-	{
-		List<Part> out = new ArrayList<>(3);
-		MarketPrices m = snap.market(itemId);
-		Long margin = m == null ? null : m.marginAfterTax(nowMs);
-		if (margin != null)
-		{
-			out.add(new Part("margin " + LiveFormat.signedGp(margin), pal.signed(margin)));
-		}
+		List<List<Seg>> out = new ArrayList<>(3);
 		LimitInfo limit = snap.limit(itemId);
 		Integer left = limit != null ? limit.remaining(nowMs) : geLimit > 0 ? Integer.valueOf(geLimit) : null;
-		if (left != null)
+		boolean hit = left != null && left <= 0;
+		if (hit)
 		{
-			out.add(new Part(LiveFormat.exact(left) + " left", pal.text));
+			out.add(Collections.singletonList(Seg.of("limit hit", pal.warn)));
+		}
+		MarketPrices m = snap.market(itemId);
+		Long margin = m == null ? null : m.marginAfterTax(nowMs);
+		if (margin == null)
+		{
+			out.add(Collections.singletonList(Seg.of(SnapshotBuilder.NO_PRICE, pal.muted)));
+		}
+		else
+		{
+			List<Seg> p = new ArrayList<>(3);
+			String old = ChipResolver.old(Math.min(m.getLowTime(), m.getHighTime()), nowMs);
+			// no green or red from an old price or when none can be bought, as in the sidebar's lists
+			p.add(Seg.of(UiFormat.signedGp(margin), old == null && !hit ? pal.signed(margin) : pal.muted));
+			p.add(Seg.of(" margin", pal.text));
+			if (old != null)
+			{
+				p.add(Seg.of(" " + old + " old", pal.warn));
+			}
+			out.add(p);
+		}
+		if (left != null && !hit)
+		{
+			out.add(Collections.singletonList(Seg.of(UiFormat.compactQty(left) + " left", pal.text)));
 		}
 		Position p = snap.position(itemId);
-		SaleResult last = p == null ? null : p.getLastSale();
-		if (last != null && last.getMatchedQty() > 0)
+		SaleResult last = p == null ? null : p.getLastFlip();
+		if (last != null)
 		{
-			out.add(new Part("last " + LiveFormat.signedGp(last.getProfit()), last.getProfit() >= 0 ? pal.profit : pal.loss));
+			List<Seg> l = new ArrayList<>(2);
+			l.add(Seg.of("last ", pal.text));
+			l.add(Seg.of(UiFormat.signedGp(last.getProfit()), pal.signed(last.getProfit())));
+			out.add(l);
 		}
 		return out;
 	}
 
-	/** Draws the parts separated by " · " in the palette's style; returns the x after the line. */
-	public static int draw(java.awt.Graphics2D g, List<Part> parts, int x, int baseline, Palette pal)
+	/** The first {@code n} facts as one line. */
+	static List<Seg> line(List<List<Seg>> parts, int n, Palette pal)
 	{
-		for (int p = 0; p < parts.size(); p++)
+		List<Seg> out = new ArrayList<>();
+		for (List<Seg> p : parts.subList(0, n))
 		{
-			if (p > 0)
+			if (!out.isEmpty())
 			{
-				x = pal.text(g, " · ", x, baseline, pal.muted);
+				out.add(Seg.of(", ", pal.text));
 			}
-			x = pal.text(g, parts.get(p).getText(), x, baseline, parts.get(p).getColor());
+			out.addAll(p);
 		}
-		return x;
-	}
-
-	public static String text(List<Part> parts)
-	{
-		StringBuilder sb = new StringBuilder();
-		for (Part p : parts)
-		{
-			if (sb.length() > 0)
-			{
-				sb.append(" · ");
-			}
-			sb.append(p.getText());
-		}
-		return sb.toString();
+		return out;
 	}
 }

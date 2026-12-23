@@ -3,15 +3,18 @@ package com.flippingutilities.v2.ingame;
 import com.flippingutilities.model.Option;
 import com.flippingutilities.utilities.InvalidOptionException;
 import com.flippingutilities.v2.live.LimitInfo;
-import com.flippingutilities.v2.live.LiveFormat;
+import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveTax;
 import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.live.Position;
 import com.flippingutilities.v2.live.SnapshotBuilder;
+import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.Theme;
 import lombok.Builder;
 import lombok.Value;
 
+import java.awt.Color;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
@@ -21,7 +24,7 @@ import java.util.List;
 
 /**
  * Resolves every price/quantity option of the offer setup into a {@link Chip} (value or the reason there is none),
- * plus the market line and the outcome line. Hotkeys and chip clicks both go through {@link #value}, so what a key
+ * plus the market line and what the offer would make. Hotkeys and chip clicks both go through {@link #value}, so what a key
  * press sets is exactly what its chip shows. Pure: reads only the snapshot and the {@link OfferContext}.
  */
 public final class ChipResolver
@@ -42,29 +45,8 @@ public final class ChipResolver
 	{
 		List<Chip> price;
 		List<Chip> quantity;
-		/** "Wiki 14.81M ▸ 15.21M  margin +96K  vol 1.2K/24h", or null without wiki data. */
-		String marketLine;
-		Outcome outcome;
-	}
-
-	/** "Sell 2 @ 15,209,999 = +1,048,000 after tax (ROI 3.6%, held 2d)" split for colouring. */
-	@Value
-	public static class Outcome
-	{
-		/** "Sell 2 @ 15,209,999" */
-		String lead;
-		/** "+1,048,000" (or the pre-tax total when the profit can't be known), may be null. */
-		String amount;
-		/** Sign of the amount for colouring: 1 profit, -1 loss, 0 neutral. */
-		int sign;
-		/** " after tax (ROI 3.6%, held 2d)" */
-		String tail;
-		Long profit;
-
-		public String text()
-		{
-			return lead + (amount == null ? "" : " = " + amount) + (tail == null ? "" : tail);
-		}
+		/** "Wiki buy 14.81M, sell 15.21M, margin +95.8K, 1.2K a day", and how old that is when old; empty without a price. */
+		List<Seg> market;
 	}
 
 	private static final List<String> SELL_PRICE_CORE = Arrays.asList(Option.UNDERCUT, Option.WIKI_BUY, Option.BREAK_EVEN, Option.COST_PLUS, Option.LAST_SELL);
@@ -76,6 +58,12 @@ public final class ChipResolver
 	private static final List<String> BUY_QTY_CORE = Arrays.asList(Option.REMAINING_LIMIT, Option.MAX_AFFORDABLE);
 	private static final List<String> BUY_QTY_EXTRA = Arrays.asList(Option.GE_LIMIT, Option.CASHSTACK, Option.HELD);
 
+	/** Whether a quantity belongs on the offer screen: what you can buy, what you hold. The rest waits in the quantity box. */
+	static boolean onPanel(Chip quantity, boolean buy)
+	{
+		return (buy ? BUY_QTY_CORE : SELL_QTY_CORE).contains(quantity.getProperty());
+	}
+
 	private ChipResolver()
 	{
 	}
@@ -86,7 +74,7 @@ public final class ChipResolver
 			ctx.isBuy() ? BUY_PRICE_CORE : SELL_PRICE_CORE, ctx.isBuy() ? BUY_PRICE_EXTRA : SELL_PRICE_EXTRA, preselectProperty);
 		List<Chip> qty = chips(snap, ctx, options, settings, true,
 			ctx.isBuy() ? BUY_QTY_CORE : SELL_QTY_CORE, ctx.isBuy() ? BUY_QTY_EXTRA : SELL_QTY_EXTRA, null);
-		return new ChipSet(price, qty, marketLine(snap.market(ctx.getItemId()), ctx.getNowMs()), outcome(snap, ctx));
+		return new ChipSet(price, qty, market(snap.market(ctx.getItemId()), ctx.getNowMs()));
 	}
 
 	private static List<Chip> chips(LiveSnapshot snap, OfferContext ctx, List<Option> options, Settings settings,
@@ -124,7 +112,8 @@ public final class ChipResolver
 							 Hotkey hotkey, boolean quantity, boolean preselected)
 	{
 		Chip.ChipBuilder b = Chip.builder().property(property).modifier(modifier).hotkey(hotkey).quantity(quantity)
-			.preselected(preselected).label(label(property, modifier, ctx.isBuy(), settings));
+			.preselected(preselected).label(label(property, modifier, settings, ctx.isBuy()))
+			.age(age(snap.market(ctx.getItemId()), property, ctx));
 		try
 		{
 			b.value(value(snap, ctx, settings, property, modifier, quantity));
@@ -136,7 +125,7 @@ public final class ChipResolver
 		return b.build();
 	}
 
-	static String label(String property, String modifier, boolean buy, Settings settings)
+	static String label(String property, String modifier, Settings settings, boolean buy)
 	{
 		String base;
 		switch (property)
@@ -147,8 +136,11 @@ public final class ChipResolver
 			case Option.WIKI_SELL:
 				base = "Wiki buy";
 				break;
+			case Option.UNDERCUT:
+				base = buy ? "Outbid" : "Undercut";
+				break;
 			case Option.COST_PLUS:
-				base = trimPercent(settings.getTargetMarginPercent()) + "% over cost";
+				base = "Cost +" + trimPercent(settings.getTargetMarginPercent()) + "%";
 				break;
 			default:
 				base = Option.displayName(property);
@@ -199,13 +191,9 @@ public final class ChipResolver
 				{
 					throw new InvalidOptionException("no wiki price yet");
 				}
-				if (ctx.isBuy())
-				{
-					long low = m.hasLow() && m.hasHigh() ? Math.min(m.getLow(), m.getHigh()) : (m.hasLow() ? m.getLow() : m.getHigh());
-					return low + SnapshotBuilder.undercut(low, settings.getSnapshot());
-				}
-				long high = m.hasLow() && m.hasHigh() ? Math.max(m.getLow(), m.getHigh()) : (m.hasHigh() ? m.getHigh() : m.getLow());
-				return Math.max(1, high - SnapshotBuilder.undercut(high, settings.getSnapshot()));
+				long wiki = beside(m, ctx.isBuy()) ? m.getLow() : m.getHigh();
+				long by = SnapshotBuilder.undercut(wiki, settings.getSnapshot());
+				return ctx.isBuy() ? wiki + by : Math.max(1, wiki - by);
 			}
 			case Option.WIKI_BUY:
 				if (m == null || !m.hasHigh())
@@ -224,12 +212,20 @@ public final class ChipResolver
 				{
 					throw new InvalidOptionException("you hold none");
 				}
+				if (pos.getBreakEven() == null)
+				{
+					throw new InvalidOptionException(SnapshotBuilder.COST_UNKNOWN);
+				}
 				return pos.getBreakEven();
 			case Option.COST_PLUS:
 			{
 				if (pos == null || !pos.holds())
 				{
 					throw new InvalidOptionException("you hold none");
+				}
+				if (pos.getCostTotal() == null)
+				{
+					throw new InvalidOptionException(SnapshotBuilder.COST_UNKNOWN);
 				}
 				long target = BigDecimal.valueOf(pos.getCostTotal())
 					.multiply(BigDecimal.valueOf(1 + settings.getTargetMarginPercent() / 100d))
@@ -283,6 +279,44 @@ public final class ChipResolver
 			default:
 				throw new InvalidOptionException("removed in 2.0");
 		}
+	}
+
+	/** Whether an undercut goes past the wiki's buy price (the lower one for a buy, the higher one for a sell) rather than its sell price. */
+	private static boolean beside(MarketPrices m, boolean buy)
+	{
+		return !m.hasHigh() || m.hasLow() && (buy ? m.getLow() <= m.getHigh() : m.getLow() > m.getHigh());
+	}
+
+	/** See {@link Chip#getAge}. */
+	private static String age(MarketPrices m, String property, OfferContext ctx)
+	{
+		if (m == null || !m.hasHigh() && !m.hasLow())
+		{
+			return null;
+		}
+		boolean low;
+		switch (property)
+		{
+			case Option.UNDERCUT:
+				low = beside(m, ctx.isBuy());
+				break;
+			case Option.WIKI_BUY:
+				low = false;
+				break;
+			case Option.WIKI_SELL:
+				low = true;
+				break;
+			default:
+				return null;
+		}
+		return old(low ? m.getLowTime() : m.getHighTime(), ctx.getNowMs());
+	}
+
+	/** "41m" for a wiki price too old to trust, else null. */
+	static String old(long epochSeconds, long nowMs)
+	{
+		long age = nowMs - epochSeconds * 1000;
+		return epochSeconds <= 0 || age < MarketPrices.OLD_MS ? null : UiFormat.duration(age);
 	}
 
 	private static long coinsOverPrice(OfferContext ctx) throws InvalidOptionException
@@ -355,78 +389,114 @@ public final class ChipResolver
 		}
 	}
 
-	static String marketLine(MarketPrices m, long nowMs)
+	static List<Seg> market(MarketPrices m, long nowMs)
 	{
 		if (m == null || (!m.hasHigh() && !m.hasLow()))
 		{
-			return null;
+			return Collections.emptyList();
 		}
-		StringBuilder sb = new StringBuilder("Wiki ")
-			.append(m.hasLow() ? LiveFormat.gp(m.getLow()) : LiveFormat.UNKNOWN)
-			.append(" ▸ ")
-			.append(m.hasHigh() ? LiveFormat.gp(m.getHigh()) : LiveFormat.UNKNOWN);
+		List<Seg> out = new ArrayList<>(4);
+		out.add(Seg.of("Wiki" + (m.hasLow() ? " buy " + UiFormat.price(m.getLow()) : "") + (m.hasLow() && m.hasHigh() ? "," : "")
+			+ (m.hasHigh() ? " sell " + UiFormat.price(m.getHigh()) : ""), Theme.TEXT));
 		Long margin = m.marginAfterTax(nowMs);
 		if (margin != null)
 		{
-			sb.append("   margin ").append(LiveFormat.signedGp(margin));
+			out.add(Seg.of(", margin ", Theme.TEXT));
+			out.add(Seg.of(UiFormat.signedGp(margin), Theme.profit(margin)));
 		}
 		Long vol = m.volume24h();
 		if (vol != null)
 		{
-			sb.append("   vol ").append(LiveFormat.gp(vol)).append("/24h");
+			out.add(Seg.of(", " + UiFormat.compactQty(vol) + " a day", Theme.TEXT));
 		}
-		return sb.toString();
+		String old = old(m.hasLow() && m.hasHigh() ? Math.min(m.getLowTime(), m.getHighTime()) : m.getLowTime() + m.getHighTime(), nowMs);
+		if (old != null)
+		{
+			out.add(Seg.of(", " + old + " old", Theme.WARN));
+		}
+		return out;
 	}
 
-	static Outcome outcome(LiveSnapshot snap, OfferContext ctx)
+	/**
+	 * What the offer makes at this price and quantity, in the sidebar's words and by its rules ({@code SnapshotBuilder}): forms,
+	 * longest first ("Profit +511,600 (1.7%) if sold, after tax", "est +478,995 (1.1%), 1 over limit", "missing buy"). Empty without a price or
+	 * quantity.
+	 */
+	static List<List<Seg>> outcome(LiveSnapshot snap, OfferContext ctx)
 	{
 		long q = ctx.getQuantity();
 		long p = ctx.getPrice();
 		if (q <= 0 || p <= 0)
 		{
-			return null;
+			return Collections.emptyList();
 		}
 		int itemId = ctx.getItemId();
-		String lead = (ctx.isBuy() ? "Buy " : "Sell ") + LiveFormat.exact(q) + " @ " + LiveFormat.exact(p);
-		if (!ctx.isBuy())
+		long cost;
+		long profit;
+		List<Seg> over = Collections.emptyList();
+		if (ctx.isBuy())
+		{
+			MarketPrices m = snap.market(itemId);
+			MarketPrices.Valuation v = m == null ? null : m.sellValuation(1);
+			Integer left = remainingLimit(snap, ctx);
+			if (left != null && q > left)
+			{
+				over = Collections.singletonList(Seg.of(UiFormat.exact(q - left) + " over limit", Theme.WARN));
+			}
+			if (v == null)
+			{
+				return Collections.singletonList(over.isEmpty() ? Collections.singletonList(Seg.of(SnapshotBuilder.NO_PRICE, Theme.DETAIL)) : over);
+			}
+			cost = p * q;
+			profit = LiveTax.netUnit(itemId, v.getPrice(), ctx.getNowMs()) * q - cost;
+		}
+		else
 		{
 			Position pos = snap.position(itemId);
 			long held = pos == null ? 0 : pos.getHeldQty();
-			long net = LiveTax.netUnit(itemId, p, ctx.getNowMs());
-			if (held <= 0)
+			if (held < q)
 			{
-				return new Outcome(lead, LiveFormat.exact(net * q), 0, " after tax · no buy recorded", null);
+				return Collections.singletonList(Collections.singletonList(
+					Seg.of((held <= 0 ? "" : UiFormat.exact(q - held) + " ") + SnapshotBuilder.MISSING_BUY, Theme.WARN)));
 			}
-			long covered = Math.min(q, held);
-			long cost = pos.costOfFirst(covered);
-			long profit = net * covered - cost;
-			StringBuilder tail = new StringBuilder(" after tax (ROI ")
-				.append(LiveFormat.percent(cost > 0 ? (double) profit / cost : null));
-			if (pos.getHeldSince() != null)
+			Long paid = pos.costOfFirst(q);
+			if (paid == null)
 			{
-				tail.append(", held ").append(LiveFormat.duration(ctx.getNowMs() - pos.getHeldSince()));
+				return Collections.singletonList(Collections.singletonList(Seg.of(SnapshotBuilder.COST_UNKNOWN, Theme.DETAIL)));
 			}
-			tail.append(")");
-			if (covered < q)
-			{
-				tail.append(" · ").append(LiveFormat.exact(q - covered)).append(" missing buy");
-			}
-			return new Outcome(lead, LiveFormat.signedExact(profit), Long.signum(profit), tail.toString(), profit);
+			cost = paid;
+			profit = LiveTax.netUnit(itemId, p, ctx.getNowMs()) * q - cost;
 		}
-		MarketPrices m = snap.market(itemId);
-		MarketPrices.Valuation v = m == null ? null : m.sellValuation(1);
-		if (v == null)
+		// nothing is made before it sells: a sell says so as the sidebar does ("if filled"), a buy is an estimate
+		String word = ctx.isBuy() ? "est " : "";
+		String when = ctx.isBuy() ? "" : " if sold";
+		Color c = ctx.isBuy() ? Theme.DETAIL : Theme.profit(profit);
+		String percent = " (" + UiFormat.percent(cost > 0 ? (double) profit / cost : null) + ")" + when;
+		List<List<Seg>> forms = new ArrayList<>(4);
+		forms.add(form(ctx.isBuy() ? word : "Profit ", Seg.of(UiFormat.signedExact(profit), c), percent + ", after tax", over));
+		forms.add(form(word, Seg.of(UiFormat.signedExact(profit), c), percent, over));
+		forms.add(form(word, Seg.of(UiFormat.signedGp(profit), c), percent, over));
+		forms.add(form(word, Seg.of(UiFormat.signedGp(profit), c), when, over));
+		return forms;
+	}
+
+	private static List<Seg> form(String word, Seg amount, String rest, List<Seg> over)
+	{
+		List<Seg> out = new ArrayList<>(5);
+		if (!word.isEmpty())
 		{
-			return new Outcome(lead + " = " + LiveFormat.exact(p * q), null, 0, " · no wiki price yet", null);
+			out.add(Seg.of(word, Theme.DETAIL));
 		}
-		long profit = (LiveTax.netUnit(itemId, v.getPrice(), ctx.getNowMs()) - p) * q;
-		StringBuilder tail = new StringBuilder(" after tax at wiki ").append(LiveFormat.gp(v.getPrice()))
-			.append(" (ROI ").append(LiveFormat.percent((double) profit / (p * q))).append(")");
-		Integer remaining = remainingLimit(snap, ctx);
-		if (remaining != null && q > remaining)
+		out.add(amount);
+		if (!rest.isEmpty())
 		{
-			tail.append(" · over limit by ").append(LiveFormat.exact(q - remaining));
+			out.add(Seg.of(rest, Theme.DETAIL));
 		}
-		return new Outcome(lead, LiveFormat.signedExact(profit), Long.signum(profit), tail.toString(), profit);
+		if (!over.isEmpty())
+		{
+			out.add(Seg.of(", ", Theme.DETAIL));
+			out.addAll(over);
+		}
+		return out;
 	}
 }

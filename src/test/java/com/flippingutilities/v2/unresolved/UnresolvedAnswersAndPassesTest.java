@@ -4,6 +4,7 @@ import com.flippingutilities.v2.ledger.InMemoryLedgerStore;
 import com.flippingutilities.v2.model.Confidence;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.ui.model.AccountScope;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -84,11 +85,11 @@ public class UnresolvedAnswersAndPassesTest
 		k.scan();
 		assertNull(k.service.view().get(s.getKey()));
 		String answered = state(k);
-		UnresolvedService.Resolved r = k.service.resolvedThisMonth(AccountScope.of(A)).get(0);
+		UnresolvedService.Resolved r = k.service.recentAnswers(AccountScope.of(A)).get(0);
 		store.failAfter.set(0);
 		try
 		{
-			k.service.undoResolved(r);
+			k.service.undoResolved(Collections.singletonList(r));
 			fail("the undo can't be written");
 		}
 		catch (UnresolvedService.AnswerException expected)
@@ -97,7 +98,7 @@ public class UnresolvedAnswersAndPassesTest
 		}
 		assertEquals(answered, state(k));
 		assertNull(k.service.view().get(s.getKey()));
-		k.service.undoResolved(k.service.resolvedThisMonth(AccountScope.of(A)).get(0));
+		k.service.undoResolved(Collections.singletonList(k.service.recentAnswers(AccountScope.of(A)).get(0)));
 		assertNotNull("back in the list without waiting for another pass", k.service.view().get(s.getKey()));
 		assertTrue(k.unresolvedValue(A) > 0);
 	}

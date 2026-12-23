@@ -7,9 +7,10 @@ public final class OpenLot
 	public final long openedAt;
 	public final long qty;
 	public final long remainingQty;
-	public final long remainingCost;
+	/** Null when what was paid for it isn't known. */
+	public final Long remainingCost;
 
-	public OpenLot(String tradeId, long openedAt, long qty, long remainingQty, long remainingCost)
+	public OpenLot(String tradeId, long openedAt, long qty, long remainingQty, Long remainingCost)
 	{
 		this.tradeId = tradeId;
 		this.openedAt = openedAt;

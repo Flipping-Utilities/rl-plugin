@@ -15,7 +15,7 @@ import com.flippingutilities.v2.ui.model.HoldingsSnapshot;
 import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
 import com.flippingutilities.v2.ui.model.ItemQuery;
 import com.flippingutilities.v2.ui.model.LedgerSource;
-import com.flippingutilities.v2.ui.model.OlderGroup;
+import com.flippingutilities.v2.ui.model.UnresolvedGroup;
 import com.flippingutilities.v2.ui.model.OlderSnapshot;
 import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.ProfitSnapshot;
@@ -100,15 +100,13 @@ public class UnresolvedSidebarTest
 		assertNotNull(rec);
 		assertEquals("kept", rec.getId());
 		assertTrue(d.getChoices().stream().anyMatch(c -> c.isNeedsInput() && c.getId().equals("cost")));
-		ChangePreview p = s.preview(AccountScope.ALL, key, "kept", Period.ALL, k.clock.get());
-		assertEquals("All-time profit", p.getLines().get(0).getLabel());
-		assertEquals(com.flippingutilities.v2.ui.UiFormat.gp(0), p.getLines().get(0).getBefore());
-		assertEquals(com.flippingutilities.v2.ui.UiFormat.gp(73_000_000L), p.getLines().get(0).getAfter());
-		assertEquals("Unresolved", p.getLines().get(1).getLabel());
-		assertEquals("2", p.getLines().get(1).getBefore());
-		assertEquals("1", p.getLines().get(1).getAfter());
-		ChangePreview leave = s.preview(AccountScope.ALL, key, "leave", Period.ALL, k.clock.get());
-		assertEquals("unchanged", leave.getLines().get(0).getAfter());
+		ChangePreview p = s.preview(AccountScope.ALL, key, "kept", null);
+		assertEquals(com.flippingutilities.v2.ui.UiFormat.signedGp(73_000_000L), p.getLines().get(0).getAfter());
+		assertEquals("Kept", p.getLines().get(1).getLabel());
+		assertEquals("1", p.getLines().get(1).getBefore());
+		assertEquals("0", p.getLines().get(1).getAfter());
+		ChangePreview leave = s.preview(AccountScope.ALL, key, "leave", null);
+		assertEquals("stays the same", leave.getLines().get(0).getAfter());
 		RuleSummary r = s.rule(AccountScope.ALL, key, "kept");
 		assertNotNull(r);
 		assertFalse(r.isDismiss());
@@ -126,17 +124,16 @@ public class UnresolvedSidebarTest
 		String bow = s.unresolved(AccountScope.ALL).getRows().get(0).getKey();
 		ActionResult r = a.acceptGuess(AccountScope.ALL, bow);
 		assertTrue(r.getMessage(), r.isOk());
-		assertTrue(r.getMessage(), r.getMessage().startsWith("Used Kept"));
-		assertEquals("Used Kept Twisted bow" + com.flippingutilities.v2.ui.UiFormat.DOT + "profit "
+		assertEquals("Used ones you kept: Twisted bow" + com.flippingutilities.v2.ui.UiFormat.DOT + "profit "
 			+ com.flippingutilities.v2.ui.UiFormat.signedGp(73_000_000L), r.getMessage());
 		assertEquals(1, s.unresolved(AccountScope.ALL).getRows().size());
-		assertEquals(1, s.unresolved(AccountScope.ALL).getResolvedThisMonth());
+		assertEquals(1, s.unresolved(AccountScope.ALL).getAnswered());
 		r.getUndo().run();
 		assertEquals(2, s.unresolved(AccountScope.ALL).getRows().size());
 		ActionResult x = a.dismiss(AccountScope.ALL, bow);
 		assertTrue(x.isOk());
 		assertEquals(1, s.unresolved(AccountScope.ALL).getRows().size());
-		assertEquals("Left unresolved", s.resolved(AccountScope.ALL).get(0).getWhat());
+		assertEquals("Not counted", s.resolved(AccountScope.ALL).get(0).getWhat());
 		ActionResult undo = a.undoResolved(AccountScope.ALL, bow);
 		assertTrue(undo.getMessage(), undo.isOk());
 		assertEquals(2, s.unresolved(AccountScope.ALL).getRows().size());
@@ -183,12 +180,12 @@ public class UnresolvedSidebarTest
 		OlderSnapshot o = s.older(AccountScope.ALL);
 		assertEquals(4, o.getCount());
 		assertEquals(2, o.getGroups().size());
-		OlderGroup old = o.getGroups().stream().filter(g -> g.getAge().equals("Over 1 year")).findFirst().orElse(null);
+		UnresolvedGroup old = o.getGroups().stream().filter(g -> g.getAge().equals("Over 1 year")).findFirst().orElse(null);
 		assertNotNull(old);
 		assertEquals(3, old.getCount());
 		assertEquals(UnresolvedKind.MISSING_BUY, old.getKind());
 		assertTrue(old.getAnswers().stream().anyMatch(x -> x.getId().equals("leave")));
-		ActionResult r = s.actions(null).answerOlder(AccountScope.ALL, old.getKey(), "leave");
+		ActionResult r = s.actions(null).answerGroup(AccountScope.ALL, old.getKey(), "leave");
 		assertTrue(r.getMessage(), r.isOk());
 		assertEquals(1, s.older(AccountScope.ALL).getCount());
 		r.getUndo().run();
@@ -244,8 +241,8 @@ public class UnresolvedSidebarTest
 		LedgerSource l = s.ledger(base);
 		ItemPageSnapshot p = l.item(AccountScope.ALL, 20997, null, k.clock.get());
 		assertNotNull(p.entries().get(0).getFix());
-		assertEquals("Use guess", p.entries().get(0).getFix().getAcceptLabel());
-		assertTrue(p.entries().get(0).getFix().getPrompt().contains("{Kept}"));
+		assertEquals("Yes", p.entries().get(0).getFix().getAcceptLabel());
+		assertEquals("One you kept", p.entries().get(0).getFix().getPrompt());
 		ProfitSnapshot t = l.profit(AccountScope.ALL, Period.ALL, k.clock.get());
 		assertTrue(t.isShowUnresolved());
 		assertEquals(2, t.getUnresolvedCount());
@@ -260,14 +257,14 @@ public class UnresolvedSidebarTest
 		UnresolvedSidebar s = sidebar(k);
 		String sale = k.service.view().getSuggestions().stream().filter(x -> x.getDetector().equals(Det.MISSING_BUY)).findFirst()
 			.get().getRecord().getAnchors().get(0);
-		SaleResult r = new SaleResult(A, 20997, sale, 0, 0, 0, 0, 0, 1, 1_480_000_000L, null, T + 2 * D, true);
+		SaleResult r = new SaleResult(A, 20997, sale, 0, 0, 0, 0, 0, 1, 1_480_000_000L, false, null, T + 2 * D, true);
 		String hint = s.missingBuyHint().hint(r);
 		assertNotNull(hint);
 		assertTrue(hint, hint.startsWith("guess: "));
-		assertTrue(hint, hint.contains("Kept"));
+		assertTrue(hint, hint.contains("one you kept"));
 		assertFalse(hint, hint.contains("{"));
-		assertTrue(com.flippingutilities.v2.ingame.FlipChatFormatter.flipText("Twisted bow", r, 0, hint)
-			.endsWith("missing buy, " + hint + ", fix it in the sidebar"));
+		assertTrue(com.flippingutilities.v2.ingame.FlipChatFormatter.flipText("Twisted bow", r, hint)
+			.endsWith("missing buy (" + hint + "): fix it in the sidebar"));
 	}
 
 	/** Pre-2.0 stock held over a year: 12 items at {@code unit} each, and one legacy flip making {@code flipProfit}. */
@@ -285,7 +282,7 @@ public class UnresolvedSidebarTest
 		return k;
 	}
 
-	private static OlderGroup longHeld(UnresolvedSidebar s)
+	private static UnresolvedGroup longHeld(UnresolvedSidebar s)
 	{
 		return s.older(AccountScope.ALL).getGroups().stream().filter(g -> g.getKind() == UnresolvedKind.LONG_HELD)
 			.findFirst().orElse(null);
@@ -301,23 +298,21 @@ public class UnresolvedSidebarTest
 	{
 		UnresolvedKit k = oldStock(1_000_000_000L, 50_000_000L);
 		UnresolvedSidebar s = sidebar(k);
-		OlderGroup g = longHeld(s);
+		UnresolvedGroup g = longHeld(s);
 		assertNotNull(g);
 		assertEquals(12, g.getCount());
 		assertTrue(g.getAnswers().stream().noneMatch(a -> Det.LOSS_ANSWERS.contains(a.getId())));
 		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals(Det.OUTSIDE)));
-		assertNotNull(g.getNote());
-		assertTrue(g.getNote(), g.getNote().startsWith("Used up isn't offered"));
-		ActionResult refused = s.actions(null).answerOlder(AccountScope.ALL, g.getKey(), "used");
+		ActionResult refused = s.actions(null).answerGroup(AccountScope.ALL, g.getKey(), "used");
 		assertFalse(refused.isOk());
-		String key = s.olderGroup(AccountScope.ALL, g.getKey()).get(0).getKey();
+		String key = s.inGroup(AccountScope.ALL, g.getKey()).get(0).getKey();
 		UnresolvedDetail d = s.detail(AccountScope.ALL, key);
 		assertTrue(d.getChoices().stream().noneMatch(c -> Det.LOSS_ANSWERS.contains(c.getId())));
 		assertTrue(d.getChoices().stream().anyMatch(c -> c.getId().equals(Det.OUTSIDE)));
 		assertFalse(s.actions(null).applyChoice(AccountScope.ALL, key, "used", null, false).isOk());
 
 		long before = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit();
-		ActionResult r = s.actions(null).answerOlder(AccountScope.ALL, g.getKey(), Det.OUTSIDE);
+		ActionResult r = s.actions(null).answerGroup(AccountScope.ALL, g.getKey(), Det.OUTSIDE);
 		assertTrue(r.getMessage(), r.isOk());
 		assertEquals("closed, no profit change", before, k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit());
 		assertNull("nothing long-held left", longHeld(s));
@@ -331,9 +326,8 @@ public class UnresolvedSidebarTest
 	{
 		UnresolvedKit k = oldStock(1_000_000L, 500_000_000L);
 		UnresolvedSidebar s = sidebar(k);
-		OlderGroup g = longHeld(s);
+		UnresolvedGroup g = longHeld(s);
 		assertNotNull(g);
-		assertNull(g.getNote());
 		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals("used")));
 		assertTrue(g.getAnswers().stream().anyMatch(a -> a.getId().equals(Det.OUTSIDE)));
 	}

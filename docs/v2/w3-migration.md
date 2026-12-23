@@ -264,7 +264,7 @@ Sold or used elsewhere leaves each all time where it is (pinned by `MigrationCor
 
 The Unresolved long-held group uses the same rule. Its "All used up" and "Mark all as gone: count as a loss" answers
 are left out when the group's loss is more than its accounts' all-time profit, with the same one-line reason on the
-group (`OlderGroup.note`). A single row's detail drops them the same way (its "what we saw" says why), and the actions
+group (`UnresolvedGroup.note`). A single row's detail drops them the same way (its "what we saw" says why), and the actions
 refuse them (`UnresolvedSidebar.lossRefused`). On Novitas that removes both loss answers from the 1,339-row "over 1
 year" group (2.28T) and from every big row (the damaged Torva platebody row alone is 893B). The group and each row also
 offer "Sold or used elsewhere: just close it" (bulk: "All sold or used elsewhere: just close").

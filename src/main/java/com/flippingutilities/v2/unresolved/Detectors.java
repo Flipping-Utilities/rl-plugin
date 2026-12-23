@@ -211,8 +211,8 @@ public final class Detectors
 			if (first != null)
 			{
 				flagged.add(t.getId());
-				add(out, brokenSuggestion(account, f, t, first, "Two identical orders: same amount, price and times. One of them is "
-					+ "probably a double import."));
+				add(out, brokenSuggestion(account, f, t, first, "Two identical orders: same amount, price and times. "
+					+ "Probably one order, read twice."));
 			}
 		}
 		for (TradeRecord t : f.trades.values())
@@ -243,15 +243,15 @@ public final class Detectors
 		String key = SuggestionRecord.key(Det.BROKEN, item, java.util.Arrays.asList(dup.getId(), original.getId()));
 		long stake = dup.getSpent();
 		DecisionRecord del = Guesses.deleteTrade(account, item, dup.getId());
-		Choice remove = Choice.builder().id(AnswerId.DELETE).label("Remove the extra order").effect("counted once instead of twice")
+		Choice remove = Choice.builder().id(AnswerId.DELETE).label("Remove the extra order").effect("counts it once")
 			.account(account).records(Collections.singletonList(del)).items(new int[]{item}).build();
 		boolean legacy = legacyTrade(f, dup.getId());
 		return base(Det.BROKEN, item, dup.getUpdatedAt())
 			.qty(dup.getFilledQty()).stake(stake)
 			.saleLine((dup.isBuy() ? "bought " : "sold ") + UiFormat.qty(dup.getFilledQty()) + UiFormat.DOT + UiFormat.gp(dup.getSpent())
 				+ UiFormat.DOT + day(dup.getUpdatedAt()))
-			.guessText("counted twice").guessResult("remove").whatWeSaw(saw).group("Double-counted orders")
-			.guessChoice(AnswerId.DELETE).choice(remove).choice(leave(account, item, Det.BROKEN))
+			.guessText("The same order twice").whatWeSaw(saw).group("Double-counted orders")
+			.guessChoice(AnswerId.DELETE).choice(remove).choice(leave(account, item, Det.BROKEN, "Both orders are real", "keeps both"))
 			.record(record(Det.BROKEN, key, account, item, dup.getId(), original.getId(), null, Det.baseConfidence(Det.BROKEN),
 				legacy, dup.getUpdatedAt(), del))
 			.build();
@@ -338,8 +338,7 @@ public final class Detectors
 		Long effect = newProfit == null ? null : old ? (current == null ? null : newProfit - current) : newProfit;
 		String key = SuggestionRecord.key(det, item, Collections.singletonList(tradeId));
 		String recipeName = hit.getRecipe().getName();
-		String guess = hit.isDecant() ? "decanted from " + names.apply(t.getComponents().get(0).getItemId())
-			: (parts.size() == 1 ? "from " + parts.get(0) : String.join(" + ", parts));
+		String guess = (hit.isDecant() ? "Decanted from " : "Made from ") + String.join(" + ", parts);
 		StringBuilder saw = new StringBuilder();
 		if (old)
 		{
@@ -347,7 +346,7 @@ public final class Detectors
 		}
 		else
 		{
-			saw.append("No buy for this sale in your Flip stock. ");
+			saw.append(noBuy(f, tradeId, qty)).append(' ');
 		}
 		saw.append("In the 7 days before it you bought ").append(String.join(" and ", bought))
 			.append(hit.isDecant() ? ": the same potion in other doses." : ": what " + lowerFirst(recipeName) + " needs.");
@@ -365,8 +364,8 @@ public final class Detectors
 			saw.append(" But older ").append(names.apply(staleItem)).append(" (from ").append(UiFormat.duration(at - staleSince))
 				.append(" before) are still in Flip stock and would be used first; sort out what's held a long time first.");
 		}
-		Choice accept = Choice.builder().id(Det.RECIPE).label("Made from " + String.join(" + ", parts))
-			.effect(effectText(effect, null)).profitDelta(effect).account(account).records(recs)
+		Choice accept = Choice.builder().id(Det.RECIPE).label(guess)
+			.profitDelta(effect).account(account).records(recs)
 			.items(itemsOf(item, t)).build();
 		Suggestion.SuggestionBuilder b = base(det, item, at)
 			.qty(qty).uncovered(old ? 0 : qty).stake(proceeds)
@@ -377,7 +376,7 @@ public final class Detectors
 		{
 			b.choice(costChoice(account, item, runs));
 		}
-		b.choice(leave(account, item, det));
+		b.choice(old ? leave(account, item, det, "It was a regular flip", "keeps the profit as it is") : leave(account, item, det));
 		return b.record(record(det, key, account, item, tradeId, null, effect, confidence, runs.get(0).sale.legacy(), at,
 			(DecisionRecord) recs.get(0))).build();
 	}
@@ -440,66 +439,135 @@ public final class Detectors
 			tax += r.tax();
 			at = Math.max(at, r.sale.orderTime);
 		}
-		String bestAccount = null;
-		Ledger.OpenUnits best = null;
-		long bestHave = 0;
-		for (String other : accounts)
+		Elsewhere best = null;
+		for (Elsewhere e : elsewhere(account, f, at, at - Det.CROSS_WINDOW))
 		{
-			if (other.equals(account) || f.accounts.contains(other))
+			if (e.have >= qty * Det.CROSS_MIN_COVERAGE && (best == null || e.have > best.have))
 			{
-				continue; // the same group already shares its lots
-			}
-			LedgerPosition p = snap.position(other, item);
-			if (p == null)
-			{
-				continue;
-			}
-			long have = 0;
-			Ledger.OpenUnits pick = null;
-			for (Ledger.OpenUnits u : p.getOpenLots())
-			{
-				if (u.availableAt < at && at - u.orderTime <= Det.CROSS_WINDOW && u.pool != Pool.MERCH)
-				{
-					have += u.qty();
-					if (pick == null || u.qty() > pick.qty())
-					{
-						pick = u;
-					}
-				}
-			}
-			if (pick != null && have * 2 >= qty * 2 * Det.CROSS_MIN_COVERAGE && have > bestHave)
-			{
-				bestHave = have;
-				best = pick;
-				bestAccount = other;
+				best = e;
 			}
 		}
 		if (best == null)
 		{
 			return null;
 		}
-		long n = Math.min(best.qty(), qty);
-		DecisionRecord tr = Guesses.transfer(bestAccount, account, item, best.ref, best.from, best.from + n, at - 1);
-		Long lotCost = best.value() == null ? null : best.value() * n / best.qty();
-		Long effect = lotCost == null ? null : proceeds * n / qty - tax * n / qty - lotCost;
-		String other = accountNames.apply(bestAccount);
+		String other = accountNames.apply(best.account);
 		String key = SuggestionRecord.key(Det.CROSS_ACCOUNT, item, Collections.singletonList(tradeId));
-		Choice accept = Choice.builder().id(Det.CROSS_ACCOUNT).label("Bought on " + other)
-			.effect(effectText(effect, other + "'s " + UiFormat.qty(best.qty()) + " -> " + UiFormat.qty(best.qty() - n)))
-			.profitDelta(effect).account(bestAccount).records(Collections.singletonList(tr)).items(new int[]{item}).build();
+		Choice accept = boughtOn(Det.CROSS_ACCOUNT, best, account, item, qty, proceeds, tax, at);
+		Long effect = accept.getProfitDelta();
+		List<Suggestion.Claim> claims = new ArrayList<>();
+		for (LedgerRecord r : accept.getRecords())
+		{
+			DecisionRecord d = (DecisionRecord) r;
+			claims.add(new Suggestion.Claim(best.account, item, d.getTo() - d.getFrom(), d.getRef()));
+		}
+		List<Choice> others = new ArrayList<>();
+		for (Elsewhere e : elsewhere(account, f, at, Long.MIN_VALUE))
+		{
+			if (!e.account.equals(best.account) && others.size() < OTHER_ACCOUNTS)
+			{
+				others.add(boughtOn(AnswerId.ACCOUNT + ":" + e.account, e, account, item, qty, proceeds, tax, at));
+			}
+		}
+		String before = UiFormat.duration(at - best.lots.get(0).orderTime);
 		boolean legacy = runs.get(0).sale.legacy();
 		return base(Det.CROSS_ACCOUNT, item, at)
-			.qty(qty).stake(proceeds)
+			.qty(qty).uncovered(qty).stake(proceeds)
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
-			.guessText("bought on " + other + " " + UiFormat.duration(at - best.orderTime) + " before")
-			.whatWeSaw("No buy for this sale on this account. " + other + " bought " + UiFormat.qty(bestHave) + " "
-				+ names.apply(item) + " " + UiFormat.duration(at - best.orderTime) + " before it and still holds them.")
-			.group(other).guessChoice(Det.CROSS_ACCOUNT).choice(accept).choice(costChoice(account, item, runs))
+			.guessText("Bought on " + other)
+			.whatWeSaw(noBuy(f, tradeId, qty) + " " + other + " still has " + UiFormat.qty(best.have) + ", bought " + before + " earlier.")
+			.group(other).guessChoice(Det.CROSS_ACCOUNT).choice(accept).choices(others).choice(costChoice(account, item, runs))
 			.choice(leave(account, item, Det.CROSS_ACCOUNT))
-			.claims(Collections.singletonList(new Suggestion.Claim(bestAccount, item, n, best.ref)))
+			.claims(claims)
 			.record(record(Det.CROSS_ACCOUNT, key, account, item, tradeId, null, effect, Det.baseConfidence(Det.CROSS_ACCOUNT), legacy,
-				at, tr))
+				at, (DecisionRecord) accept.getRecords().get(0)))
 			.build();
+	}
+
+	/** Other accounts offered for one sale, at most. */
+	private static final int OTHER_ACCOUNTS = 4;
+
+	/** What another account holds of the item, bought before a sale. */
+	private static final class Elsewhere
+	{
+		final String account;
+		/** Oldest first. */
+		final List<Ledger.OpenUnits> lots = new ArrayList<>();
+		long have;
+
+		Elsewhere(String account)
+		{
+			this.account = account;
+		}
+	}
+
+	/** The accounts holding units bought before {@code at} (and since {@code since}), most first; Investments stay out. */
+	private List<Elsewhere> elsewhere(String account, ItemFacts f, long at, long since)
+	{
+		List<Elsewhere> out = new ArrayList<>();
+		for (String other : accounts)
+		{
+			// the same group already shares its lots
+			LedgerPosition p = other.equals(account) || f.group.contains(other) ? null : snap.position(other, f.itemId);
+			if (p == null)
+			{
+				continue;
+			}
+			Elsewhere e = new Elsewhere(other);
+			for (Ledger.OpenUnits u : p.getOpenLots())
+			{
+				if (u.availableAt < at && u.orderTime >= since && u.pool != Pool.MERCH)
+				{
+					e.lots.add(u);
+					e.have += u.qty();
+				}
+			}
+			if (e.have > 0)
+			{
+				e.lots.sort(java.util.Comparator.comparingLong((Ledger.OpenUnits u) -> u.orderTime).thenComparing(u -> u.ref));
+				out.add(e);
+			}
+		}
+		out.sort(java.util.Comparator.comparingLong((Elsewhere e) -> e.have).reversed().thenComparing(e -> e.account));
+		return out;
+	}
+
+	/** "Bought on Alt": moves that account's units to the seller just before the sale, oldest first, as many as it needs. */
+	private Choice boughtOn(String id, Elsewhere from, String account, int item, long qty, long proceeds, long tax, long at)
+	{
+		List<LedgerRecord> transfers = new ArrayList<>();
+		long used = 0, cost = 0;
+		boolean known = true;
+		for (Ledger.OpenUnits u : from.lots)
+		{
+			long n = Math.min(u.qty(), qty - used);
+			if (n <= 0)
+			{
+				break;
+			}
+			transfers.add(Guesses.transfer(from.account, account, item, u.ref, u.from, u.from + n, at - 1));
+			used += n;
+			known &= u.value() != null;
+			cost += u.value() == null ? 0 : u.value() * n / u.qty();
+		}
+		Long effect = known ? Long.valueOf(proceeds * used / qty - tax * used / qty - cost) : null;
+		return Choice.builder().id(id).label("Bought on " + accountNames.apply(from.account)).effect(part(used, qty))
+			.profitDelta(effect).account(from.account).records(transfers).items(new int[]{item}).build();
+	}
+
+	/** "covers 3 of 5" when an answer has a buy for only part of a sale, else null. */
+	private static String part(long used, long qty)
+	{
+		return used >= qty ? null : "covers " + UiFormat.qty(used) + " of " + UiFormat.qty(qty);
+	}
+
+	/** "No buy recorded for 60 of the 100 you sold." */
+	private static String noBuy(ItemFacts f, String tradeId, long missing)
+	{
+		TradeRecord t = f.trades.get(tradeId);
+		long sold = t == null ? missing : t.getFilledQty();
+		return sold > missing ? "No buy recorded for " + UiFormat.qty(missing) + " of the " + UiFormat.qty(sold) + " you sold."
+			: "No buy recorded for this sale.";
 	}
 
 	// ------------------------------------------------------------------ 4. remaining missing buys
@@ -526,9 +594,8 @@ public final class Detectors
 		String guessChoice = null;
 		Confidence conf = null;
 		String guessText = null;
-		String guessResult = null;
 		Long guessEffect = null;
-		StringBuilder saw = new StringBuilder("No buy for this sale in your Flip stock.");
+		StringBuilder saw = new StringBuilder(noBuy(f, tradeId, qty));
 		List<Suggestion.Claim> claims = new ArrayList<>();
 		// a) Kept units bought before the sale
 		if (pos != null)
@@ -558,18 +625,18 @@ public final class Detectors
 			if (used > 0)
 			{
 				long effect = proceeds * used / qty - tax * used / qty - cost;
-				choices.add(Choice.builder().id(AnswerId.KEPT).label("It was my Kept " + shortName(item))
-					.effect(effectText(effect, "{Kept}: " + UiFormat.qty(keptQty) + " -> " + UiFormat.qty(keptQty - used)))
+				choices.add(Choice.builder().id(AnswerId.KEPT).label(qty == 1 ? "It was one I kept" : "They were some I kept")
+					.effect(part(used, qty))
 					.profitDelta(effect).account(account).records(moves).items(new int[]{item})
 					.rule(Rule.builder().when(Rule.Predicate.builder().item(item).buy(false).account(account).build())
 						.policy(PolicyType.SELL).addPool(Pool.FLIP).addPool(Pool.PERSONAL).build())
 					.ruleText("Sales of " + name + " also use your Kept ones").build());
 				guessChoice = AnswerId.KEPT;
 				conf = Confidence.LIKELY;
-				guessText = "from {Kept}";
+				guessText = qty == 1 ? "One you kept" : "Some you kept";
 				guessEffect = effect;
-				saw.append(" You have ").append(UiFormat.qty(keptQty)).append(" ").append(name).append(" in {Kept} (bought ")
-					.append(UiFormat.duration(at - oldest)).append(" before at ").append(UiFormat.price(unit)).append(")");
+				saw.append(" You have ").append(UiFormat.qty(keptQty)).append(" in Kept (bought ")
+					.append(UiFormat.duration(at - oldest)).append(" before at ").append(UiFormat.price(unit)).append(keptQty == 1 ? ")" : " each)");
 			}
 		}
 		// b) a re-buy after the sale: a reverse flip
@@ -584,8 +651,8 @@ public final class Detectors
 			{
 				swaps.add(Guesses.swapReverse(account, item, r.sale.ref(), r.from, r.to, rebuy.ref(), !open));
 			}
-			choices.add(Choice.builder().id(Det.REVERSE).label("Reverse flip: I rebought it")
-				.effect(effectText(effect, open ? "the re-buy pays for this sale" : "re-matches the sale that used the re-buy"))
+			choices.add(Choice.builder().id(Det.REVERSE).label("I sold first, then bought it back")
+				.effect(open ? null : "changes the later sale too")
 				.profitDelta(effect).account(account).records(swaps).items(new int[]{item}).build());
 			String gap = UiFormat.duration(rebuy.orderTime - at);
 			saw.append(guessChoice == null ? " You" : ", and you").append(" bought ").append(UiFormat.qty(rebuy.f.getQty()))
@@ -594,8 +661,7 @@ public final class Detectors
 			{
 				guessChoice = Det.REVERSE;
 				conf = open && lowFreq ? Confidence.LIKELY : Confidence.MAYBE;
-				guessText = "rebought " + gap + " later";
-				guessResult = "reverse";
+				guessText = "Sold first, bought back " + gap + " later";
 				guessEffect = effect;
 			}
 		}
@@ -605,10 +671,16 @@ public final class Detectors
 		}
 		if (guessChoice == null)
 		{
-			saw.append(f.buys.isEmpty() ? " It was never bought on this account." : " Earlier buys were all used by other sales.");
+			saw.append(f.buys.isEmpty() ? " It was never bought on this account." : " Your earlier buys went to other sales.");
 		}
-		choices.add(Choice.builder().id(AnswerId.ACCOUNT).label("From another account…").account(account).input(Choice.Input.ACCOUNT)
-			.items(new int[]{item}).build());
+		int offered = 0;
+		for (Elsewhere e : elsewhere(account, f, at, Long.MIN_VALUE))
+		{
+			if (offered++ < OTHER_ACCOUNTS)
+			{
+				choices.add(boughtOn(AnswerId.ACCOUNT + ":" + e.account, e, account, item, qty, proceeds, tax, at));
+			}
+		}
 		choices.add(costChoice(account, item, runs));
 		choices.add(leave(account, item, Det.MISSING_BUY));
 		String key = SuggestionRecord.key(Det.MISSING_BUY, item, Collections.singletonList(tradeId));
@@ -622,9 +694,9 @@ public final class Detectors
 		}
 		boolean legacy = runs.get(0).sale.legacy();
 		Suggestion.SuggestionBuilder b = base(Det.MISSING_BUY, item, at)
-			.qty(qty).stake(proceeds)
+			.qty(qty).uncovered(qty).stake(proceeds)
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
-			.guessText(guessText == null ? "no guess" : guessText).guessResult(guessResult).whatWeSaw(saw.toString())
+			.guessText(guessText).whatWeSaw(saw.toString())
 			.group(name).guessChoice(guessChoice).choices(choices).claims(claims);
 		return b.record(record(Det.MISSING_BUY, key, account, item, tradeId, null, guessEffect,
 			conf == null ? Confidence.MAYBE : conf, legacy, at,
@@ -731,10 +803,10 @@ public final class Detectors
 		}
 		String gap = UiFormat.duration(b.orderTime - at);
 		String key = SuggestionRecord.key(Det.REVERSE, item, Arrays2.of(tradeId, b.f.getTradeId()));
-		Choice accept = Choice.builder().id(Det.REVERSE).label("Reverse flip: I sold first, then rebought")
-			.effect(effectText(effect, "the old buy goes to {Kept}")).profitDelta(effect).account(account).records(swaps)
+		Choice accept = Choice.builder().id(Det.REVERSE).label("I sold first, then bought it back")
+			.profitDelta(effect).account(account).records(swaps)
 			.items(new int[]{item}).build();
-		Choice keep = Choice.builder().id(AnswerId.LEAVE).label("It was a regular flip").effect("keeps the pairing; won't ask again")
+		Choice keep = Choice.builder().id(AnswerId.LEAVE).label("It was a regular flip").effect("keeps the profit as it is")
 			.account(account).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(Det.REVERSE).build()).dismiss(true).build())
 			.ruleText("Don't ask about reverse flips of " + names.apply(item)).build();
@@ -742,10 +814,9 @@ public final class Detectors
 		return base(Det.REVERSE, item, at)
 			.qty(qty).stake(effect == null ? proceeds : Math.abs(effect))
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
-			.guessText("rebought " + gap + " later").guessResult("reverse")
-			.whatWeSaw("This sale was paired with a buy from " + UiFormat.duration(at - oldestOf(f, runs)) + " before it. You bought "
-				+ UiFormat.qty(b.f.getQty()) + " back " + gap + " later for less" + (open ? " and still hold it." : " and held it a long time.")
-				+ " If you sold first and rebought, it was a reverse flip.")
+			.guessText("Sold first, bought back " + gap + " later")
+			.whatWeSaw("We counted this sale against a buy from " + UiFormat.duration(at - oldestOf(f, runs)) + " before. You bought "
+				+ UiFormat.qty(b.f.getQty()) + " back " + gap + " later for less.")
 			.group(names.apply(item)).guessChoice(Det.REVERSE).choice(accept).choice(keep)
 			.record(record(Det.REVERSE, key, account, item, tradeId, b.f.getTradeId(), effect, Confidence.LIKELY, legacy, at,
 				(DecisionRecord) swaps.get(0)))
@@ -918,8 +989,8 @@ public final class Detectors
 		String key = SuggestionRecord.key(Det.STALE, item, Collections.singletonList(anchor));
 		Long value = valueNow(item, qty);
 		List<Choice> choices = new ArrayList<>();
-		choices.add(moveChoice(AnswerId.INVEST, "Investments", "hold long term", account, item, lots, ranges, Pool.MERCH, qty, name));
-		choices.add(moveChoice(AnswerId.KEPT_POOL, "Kept", "I use it", account, item, lots, ranges, Pool.PERSONAL, qty, name));
+		choices.add(moveChoice(AnswerId.INVEST, "Move to Investments", "I'm holding it long term", account, item, lots, ranges, Pool.MERCH, qty, name));
+		choices.add(moveChoice(AnswerId.KEPT_POOL, "Move to Kept", "I use it", account, item, lots, ranges, Pool.PERSONAL, qty, name));
 		// old stock from before 2.0 used up: the loss dated at the item's last 1.x trade, as the upgrade's answer does
 		long[] usedAt = new long[lots.size()];
 		for (int i = 0; i < lots.size(); i++)
@@ -931,31 +1002,26 @@ public final class Detectors
 		{
 			dated |= t > 0;
 		}
-		choices.add(writeoffChoice(AnswerId.USED, "Used up", dated ? "an expense at its last 1.x trade" : "counts as an expense", account, item, lots,
+		choices.add(writeoffChoice(AnswerId.USED, "Used up or lost", dated ? "counts the cost, on its last 1.x trade" : "counts the cost", account, item, lots,
 			ranges, WriteoffMode.LOSS, "consumed", usedAt, costKnown ? -cost : null, Rule.builder().when(Rule.Predicate.builder().item(item).buy(true).account(account).build())
 				.policy(PolicyType.CONSUMED).build(), "Future " + name + " buys are used up"));
-		choices.add(writeoffChoice(AnswerId.GONE_LOSS, "Mark as gone: count as a loss", "dropped, died, lost to a scam", account, item, lots,
-			ranges, WriteoffMode.LOSS, "gone", costKnown ? -cost : null, null, null));
 		// bought before 2.0 and sold or used where the plugin didn't see it (a recipe it never recorded, another client):
 		// closed with no profit change, dated like used up
-		choices.add(writeoffChoice(AnswerId.OUTSIDE, "Sold or used elsewhere", "closed, no profit change", account, item, lots,
+		choices.add(writeoffChoice(AnswerId.OUTSIDE, "Gone, don't count it", "sold or used elsewhere", account, item, lots,
 			ranges, WriteoffMode.CLOSE, Det.OUTSIDE, dated ? usedAt : null, 0L, null, null));
-		choices.add(writeoffChoice(AnswerId.GONE_CLOSE, "Mark as gone: no loss", "dropped or lost; no profit change", account, item, lots, ranges,
-			WriteoffMode.CLOSE, "gone", 0L, null, null));
-		choices.add(Choice.builder().id(AnswerId.LEAVE).label("Keep it as Flip stock").effect("won't ask again for these")
+		choices.add(Choice.builder().id(AnswerId.LEAVE).label("Still flipping it").effect("stays in Flip stock")
 			.account(account).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(Det.STALE).build()).dismiss(true).build())
-			.ruleText("Don't flag long-held " + name).build());
+			.ruleText("Don't ask about " + name + " you hold").build());
 		String guess = big ? AnswerId.INVEST : AnswerId.KEPT_POOL;
 		boolean legacy = legacyLot(account, lots.get(0));
 		String held = UiFormat.duration(now - oldest);
 		return base(Det.STALE, item, oldest)
 			.qty(qty).stake(cost).valueNow(value)
 			.saleLine(UiFormat.qty(qty) + " held" + UiFormat.DOT + "cost " + UiFormat.gp(cost) + UiFormat.DOT + held)
-			.guessText(big ? "move to Investments" : "move to {Kept}")
-			.whatWeSaw(UiFormat.qty(qty) + " " + name + " have been in Flip stock for " + held + " (cost " + UiFormat.gp(cost)
-				+ (value == null ? "" : ", worth " + UiFormat.gp(value) + " now") + "). "
-				+ (big ? "That's a lot to hold for a flip: maybe an investment." : "Maybe you use it, or it's gone."))
+			.guessText(big ? "An investment" : "Yours to keep")
+			.whatWeSaw("Still in Flip stock" + (value == null ? "" : ", worth " + UiFormat.gp(value) + " now") + ". "
+				+ (big ? "That's a lot to hold for a flip." : "Maybe you use it, or it's gone."))
 			.group(name).guessChoice(guess).choices(choices)
 			.record(record(Det.STALE, key, account, item, anchor, null, 0L, Det.baseConfidence(Det.STALE), legacy, oldest,
 				(DecisionRecord) choices.get(big ? 0 : 1).getRecords().get(0)))
@@ -970,17 +1036,11 @@ public final class Detectors
 		{
 			recs.add(Guesses.move(account, item, lots.get(i).ref, ranges.get(i)[0], ranges.get(i)[1], pool, 0));
 		}
-		return Choice.builder().id(id).label(label).effect(note + UiFormat.DOT + UiFormat.qty(qty) + " -> {" + pool.label() + "}")
+		return Choice.builder().id(id).label(label).effect(note)
 			.profitDelta(0L).account(account).records(recs).items(new int[]{item})
 			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).buy(true).account(account).build()).policy(PolicyType.POOL)
 				.pool(pool).build())
 			.ruleText("Future " + name + " buys go to " + pool.label()).build();
-	}
-
-	private Choice writeoffChoice(String id, String label, String note, String account, int item, List<Ledger.OpenUnits> lots,
-		List<long[]> ranges, WriteoffMode mode, String why, Long effect, Rule rule, String ruleText)
-	{
-		return writeoffChoice(id, label, note, account, item, lots, ranges, mode, why, null, effect, rule, ruleText);
 	}
 
 	/** @param at each lot's write-off time (0 = when answered), or null */
@@ -993,8 +1053,7 @@ public final class Detectors
 			recs.add(Guesses.writeoff(account, item, lots.get(i).ref, ranges.get(i)[0], ranges.get(i)[1], mode, why,
 				at == null ? 0 : at[i]));
 		}
-		return Choice.builder().id(id).label(label).effect(note + (effect == null || effect == 0 ? "" : UiFormat.DOT + "profit "
-				+ UiFormat.signedGp(effect))).profitDelta(effect).account(account).records(recs).items(new int[]{item}).rule(rule)
+		return Choice.builder().id(id).label(label).effect(note).profitDelta(effect).account(account).records(recs).items(new int[]{item}).rule(rule)
 			.ruleText(ruleText).build();
 	}
 
@@ -1025,26 +1084,21 @@ public final class Detectors
 
 	private Choice costChoice(String account, int item, List<ItemFacts.Run> runs)
 	{
-		return Choice.builder().id(AnswerId.COST).label("Enter what it cost…").account(account).input(Choice.Input.COST)
+		return Choice.builder().id(AnswerId.COST).label("I know what it cost").account(account).input(Choice.Input.COST)
 			.items(new int[]{item}).build();
 	}
 
 	private Choice leave(String account, int item, String det)
 	{
-		return Choice.builder().id(AnswerId.LEAVE).label("Don't count it").effect("stays out of profit; no more questions")
-			.account(account).items(new int[]{item})
-			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(det).build()).dismiss(true).build())
-			.ruleText("Leave " + names.apply(item) + " sales like this unresolved").build();
+		return leave(account, item, det, "Not a flip, or not sure", "stays out of profit");
 	}
 
-	static String effectText(Long profit, String extra)
+	private Choice leave(String account, int item, String det, String label, String effect)
 	{
-		String p = profit == null ? null : "profit " + UiFormat.signedGp(profit);
-		if (p == null)
-		{
-			return extra;
-		}
-		return extra == null ? p : p + UiFormat.DOT + extra;
+		return Choice.builder().id(AnswerId.LEAVE).label(label).effect(effect)
+			.account(account).items(new int[]{item})
+			.rule(Rule.builder().when(Rule.Predicate.builder().item(item).account(account).detector(det).build()).dismiss(true).build())
+			.ruleText("Don't ask about " + names.apply(item) + " sales like this").build();
 	}
 
 	private Long valueNow(int item, long qty)

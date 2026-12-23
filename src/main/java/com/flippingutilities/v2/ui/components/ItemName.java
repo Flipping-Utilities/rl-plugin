@@ -21,12 +21,12 @@ final class ItemName
 	static final int GAP = 6;
 	private static final int GIVE = 3;
 
-	static void paint(Graphics2D g, String name, int x, int baseline, int width)
+	/** Returns the x after the name. */
+	static int paint(Graphics2D g, String name, int x, int baseline, int width)
 	{
 		if (width(g, name, Theme.regular()) <= width)
 		{
-			Seg.of(name, COLOR).paint(g, Theme.regular(), x, baseline);
-			return;
+			return Seg.of(name, COLOR).paint(g, Theme.regular(), x, baseline);
 		}
 		if (!fits(g, name, width) && fits(g, name, width + GIVE))
 		{
@@ -40,7 +40,7 @@ final class ItemName
 		{
 			shown = name.substring(0, end).trim() + "…" + tail;
 		}
-		Seg.of(shown, COLOR).paint(g, Theme.small(), x, baseline);
+		return Seg.of(shown, COLOR).paint(g, Theme.small(), x, baseline);
 	}
 
 	/** Whether the whole name fits, in the small font at worst. */

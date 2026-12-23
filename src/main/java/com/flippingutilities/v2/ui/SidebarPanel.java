@@ -61,6 +61,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 	static final String HOLDINGS = "holdings";
 	static final String UNRESOLVED = "unresolved";
 	static final String UNRESOLVED_DETAIL = "unresolvedDetail";
+	static final String UNRESOLVED_GROUP = "unresolvedGroup";
 	static final String UNRESOLVED_OLDER = "unresolvedOlder";
 	static final String UNRESOLVED_RESOLVED = "unresolvedResolved";
 	static final String SWAP = "swap";
@@ -128,6 +129,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 		pages.put(HOLDINGS, () -> new HoldingsScreen(ctl, this));
 		pages.put(UNRESOLVED, () -> new UnresolvedScreen(ctl, this));
 		pages.put(UNRESOLVED_DETAIL, () -> new UnresolvedDetailScreen(ctl, this));
+		pages.put(UNRESOLVED_GROUP, () -> new UnresolvedGroupScreen(ctl, this));
 		pages.put(UNRESOLVED_OLDER, () -> new UnresolvedOlderScreen(ctl, this));
 		pages.put(UNRESOLVED_RESOLVED, () -> new UnresolvedResolvedScreen(ctl, this));
 		pages.put(SWAP, () -> new SwapScreen(ctl, this));
@@ -303,7 +305,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 		visible().refresh();
 		ctl.load("badge", () -> ctl.sources().getUnresolved().unresolved(ctl.scope()), u ->
 			tabs.setBadge(PROFIT, u.getNewCount(), u.getNewCount() + " new " + (u.getNewCount() == 1 ? "sale" : "sales")
-				+ " to review in Profit › Unresolved"));
+				+ " to review in Profit"));
 		updateProfile();
 	}
 
@@ -484,6 +486,24 @@ public class SidebarPanel extends PluginPanel implements Nav
 	}
 
 	@Override
+	public void showUnresolvedDetail(String key)
+	{
+		if (!UNRESOLVED_DETAIL.equals(current.card))
+		{
+			openUnresolvedDetail(key);
+			return;
+		}
+		current = new Entry(UNRESOLVED_DETAIL, 0, null, key);
+		showCurrent();
+	}
+
+	@Override
+	public void openUnresolvedGroup(String groupKey)
+	{
+		push(new Entry(UNRESOLVED_GROUP, 0, null, groupKey));
+	}
+
+	@Override
 	public void openUnresolvedOlder()
 	{
 		push(new Entry(UNRESOLVED_OLDER, 0, null, null));
@@ -605,6 +625,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 				break;
 			case UNRESOLVED_DETAIL:
 				this.<UnresolvedDetailScreen>show(UNRESOLVED_DETAIL).show(e.key);
+				break;
+			case UNRESOLVED_GROUP:
+				this.<UnresolvedGroupScreen>show(UNRESOLVED_GROUP).show(e.key);
 				break;
 			case UNRESOLVED:
 				this.<UnresolvedScreen>show(UNRESOLVED).opened();

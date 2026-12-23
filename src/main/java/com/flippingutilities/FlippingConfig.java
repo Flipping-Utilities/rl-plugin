@@ -61,7 +61,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "tradeStagnationTime",
 		name = "Idle after",
-		description = "How long an offer can go without a fill before its slot counts as idle (slot status, idle chat line and notification)",
+		description = "How long an offer can go without a fill before its slot counts as idle (border, status, chat line and notification)",
 		section = slotsSection,
 		position = 1
 	)
@@ -74,7 +74,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "slotBordersEnabled",
 		name = "Coloured slot borders",
-		description = "Colour the border of GE offer slots based on how the offer compares with the wiki price",
+		description = "Bright yellow when the offer is outbid or undercut, dull yellow when it is idle, white when it is finished",
 		section = slotsSection,
 		position = 3
 	)
@@ -167,7 +167,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "offerStripEnabled",
 		name = "Show chips on the offer screen",
-		description = "Price and quantity chips (undercut, wiki, break-even, held...) with the result after tax. Click one or press its key to type the value; you still confirm the offer",
+		description = "Prices and quantities to pick (undercut, wiki, break-even, held...) and what the offer makes after tax. A pick is typed into the game's box for you; you still confirm the offer",
 		section = hotkeysSection,
 		position = 1
 	)
@@ -179,7 +179,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "undercutGp",
 		name = "Undercut by (gp)",
-		description = "How far the undercut chip and Re-price go past the wiki price, in gp (used when the percent is 0)",
+		description = "How far the Undercut or Outbid chip and Re-price go past the wiki price, in gp (used when the percent is 0)",
 		section = hotkeysSection,
 		position = 2
 	)
@@ -225,7 +225,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "slotStatusEnabled",
 		name = "Slot status",
-		description = "Shape and colour per GE slot: competitive, outbid or undercut, idle, done (colour-blind safe), with a tooltip",
+		description = "A shape on each GE slot for best price, outbid or undercut, idle and finished, and the details when you point at it",
 		section = inGameSection,
 		position = 1
 	)
@@ -236,8 +236,8 @@ public interface FlippingConfig extends Config
 
 	@ConfigItem(
 		keyName = "slotFooterEnabled",
-		name = "Slot footer",
-		description = "Profit if the offer fills and time since its last fill, under each GE slot",
+		name = "Slot profit and time",
+		description = "On each GE slot: what the offer makes, or how far it is outbid or undercut, and the time since its last fill",
 		section = inGameSection,
 		position = 2
 	)
@@ -248,8 +248,8 @@ public interface FlippingConfig extends Config
 
 	@ConfigItem(
 		keyName = "repriceEnabled",
-		name = "Re-price tag",
-		description = "A Re-price tag on slots that are outbid or undercut: click it, then Modify the offer and the new price is ready",
+		name = "Re-price button",
+		description = "On slots that are outbid or undercut: press it, then modify the offer yourself and the new price is ready in the price box",
 		section = inGameSection,
 		position = 3
 	)
@@ -260,8 +260,8 @@ public interface FlippingConfig extends Config
 
 	@ConfigItem(
 		keyName = "sessionHudEnabled",
-		name = "Session HUD",
-		description = "Session profit, gp/h and slot states, shown only while you're at the Grand Exchange",
+		name = "Session box",
+		description = "Session profit, gp/h and how your offers are doing, only while you're at the Grand Exchange",
 		section = inGameSection,
 		position = 4
 	)
@@ -328,13 +328,13 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "chatIdleLines",
 		name = "Chat line when a slot goes idle",
-		description = "A chat line when an offer has had no fill for the stagnation time",
+		description = "A chat line when an offer goes idle. The slots, the session box and the sidebar show it too",
 		section = notificationsSection,
 		position = 2
 	)
 	default boolean chatIdleLines()
 	{
-		return true;
+		return false;
 	}
 
 	@ConfigItem(

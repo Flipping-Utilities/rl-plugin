@@ -230,9 +230,9 @@ final class ItemList extends Stack
 			{
 				detail.add(Ui.kv(Txt.small("Account", Theme.DETAIL), Txt.small(e.getAccountName(), Theme.TEXT).right()));
 			}
-			if (e.getFix() != null)
+			if (e.getFix() != null && e.getFix().getPrompt() != null)
 			{
-				List<Seg> guess = new ArrayList<>(Seg.rich(e.getFix().getPrompt(), Theme.TEXT));
+				List<Seg> guess = new ArrayList<>(Seg.rich(e.getFix().getPrompt() == null ? "" : e.getFix().getPrompt() + "?", Theme.TEXT));
 				if (e.getFix().getEffect() != null)
 				{
 					guess.add(Seg.of(" " + UiFormat.signedGp(e.getFix().getEffect()), Theme.profit(e.getFix().getEffect())));
@@ -315,7 +315,10 @@ final class ItemList extends Stack
 		InlineFix fix = e.getFix();
 		if (fix != null)
 		{
-			out.add(FlatButton.primary(fix.getAcceptLabel(), () -> ctl.act(() -> actions.acceptGuess(ctl.scope(), fix.getSuggestionKey()))));
+			if (fix.getAcceptLabel() != null)
+			{
+				out.add(FlatButton.primary(fix.getAcceptLabel(), () -> ctl.act(() -> actions.acceptGuess(ctl.scope(), fix.getSuggestionKey()))));
+			}
 			out.add(FlatButton.outline(fix.getOtherLabel(), () -> nav.openUnresolvedDetail(fix.getSuggestionKey())));
 		}
 		if (e.isSwappable() && actions.supports(SidebarActions.Kind.SWAP))

@@ -61,9 +61,11 @@ public class SlotView
 	long outbidBy;
 	/** The undercut price a re-price would set (wiki price -/+ the undercut setting), or null. */
 	Long repricePrice;
-	/** Profit after tax if the offer fills completely (from your position), or null when it can't be known. */
+	/** Profit after tax if the offer fills completely, for a finished one of what it traded; null when it can't be known. */
 	Long profitIfFilled;
-	/** Short reason when {@link #profitIfFilled} is null ("missing buy", "no wiki price"). */
+	/** For a buy: the wiki price {@link #profitIfFilled} resells at, or null. */
+	Long resalePrice;
+	/** Short reason when {@link #profitIfFilled} is null ("missing buy", "cost unknown", "no wiki price"); null when nothing traded. */
 	String profitUnknownReason;
 
 	public static SlotView empty(int index)

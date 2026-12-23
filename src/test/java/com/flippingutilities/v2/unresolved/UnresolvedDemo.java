@@ -36,6 +36,16 @@ public final class UnresolvedDemo
 	static final Map<Integer, String> NAMES = new HashMap<>();
 	static final Map<Integer, Long> PRICES = new HashMap<>();
 
+	/** Traded in the long queue only. */
+	private static final int[] QUEUE = {1127, 1163, 1201, 4587, 6737, 11235, 12002, 11840, 19553, 13239, 13237, 13235, 2, 1515, 7936, 385, 2434, 3024, 4675, 6585,
+		6570, 10034, 11230, 21820};
+	private static final String[] QUEUE_NAMES = {"Rune platebody", "Rune full helm", "Rune kiteshield", "Dragon scimitar", "Berserker ring", "Dark bow",
+		"Occult necklace", "Dragon boots", "Amulet of torture", "Primordial boots", "Pegasian boots", "Eternal boots", "Cannonball", "Yew logs",
+		"Pure essence", "Shark", "Prayer potion(4)", "Super restore(4)", "Ancient staff", "Amulet of fury", "Fire cape", "Red chinchompa", "Dragon dart",
+		"Revenant ether"};
+	private static final long[] QUEUE_PRICES = {38_200, 20_900, 32_000, 59_000, 2_100_000, 890_000, 610_000, 142_000, 9_800_000, 29_500_000, 34_000_000,
+		4_900_000, 190, 260, 4, 610, 9_100, 11_200, 79_000, 2_600_000, 0, 1_450, 340, 160};
+
 	static
 	{
 		name(26378, "Torva platebody (damaged)", 290_000_000L);
@@ -58,6 +68,12 @@ public final class UnresolvedDemo
 		name(13652, "Dragon claws", 52_000_000L);
 		name(21003, "Elder maul", 31_000_000L);
 		name(27277, "Tumeken's shadow", 1_200_000_000L);
+		name(12924, "Toxic blowpipe (empty)", 4_900_000L);
+		name(26376, "Ancient ceremonial mask of the first age", 2_400_000L); // the longest names wrap
+		for (int i = 0; i < QUEUE.length; i++)
+		{
+			name(QUEUE[i], QUEUE_NAMES[i], QUEUE_PRICES[i]);
+		}
 	}
 
 	private static void name(int id, String name, long price)
@@ -74,19 +90,32 @@ public final class UnresolvedDemo
 	/** When the Twisted bow sale happened (the item page's inline fix render matches it). */
 	public long bowSaleAt;
 
-	private UnresolvedDemo(long now, ZoneId zone)
+	/** Which profile. */
+	public enum Scene
+	{
+		/** One or a few of every question, and a backlog. */
+		MIXED,
+		/** Right after the upgrade of a big history: hundreds. */
+		QUEUE,
+		/** Trades that all add up. */
+		CLEAN,
+		/** {@link #MIXED} when no price could be read. */
+		NO_PRICES
+	}
+
+	private UnresolvedDemo(long now, ZoneId zone, boolean priced, boolean threaded)
 	{
 		clock = new AtomicLong(now - 500 * D);
-		PriceSource ps = (item, at) -> PRICES.get(item);
-		engine = new LedgerEngine(new InMemoryLedgerStore(), LedgerEngine.Options.builder().inline(true).clock(clock::get)
+		PriceSource ps = (item, at) -> priced ? PRICES.get(item) : null;
+		engine = new LedgerEngine(new InMemoryLedgerStore(), LedgerEngine.Options.builder().inline(!threaded).clock(clock::get)
 			.ids(IdSource.sequential("demo")).prices(ps).build());
 		engine.open().join();
 		AtomicInteger ids = new AtomicInteger();
 		service = new UnresolvedService(engine, UnresolvedService.Options.builder().recipes(RecipeIndex.of(UnresolvedKit.CATALOG))
 			.itemNames(i -> NAMES.getOrDefault(i, "Item " + i)).accountNames(UnresolvedDemo::accountName).prices(ps).zone(zone)
-			.clock(clock::get).ids(() -> "a" + ids.incrementAndGet()).inline(true).build());
+			.clock(clock::get).ids(() -> "a" + ids.incrementAndGet()).inline(!threaded).build());
 		sidebar = new UnresolvedSidebar(service, engine, UnresolvedSidebar.Options.builder().zone(zone).clock(clock::get)
-			.accountNames(UnresolvedDemo::accountName).build());
+			.itemNames(i -> NAMES.getOrDefault(i, "Item " + i)).accountNames(UnresolvedDemo::accountName).build());
 	}
 
 	static String accountName(String id)
@@ -106,8 +135,31 @@ public final class UnresolvedDemo
 	 */
 	public static UnresolvedDemo build(long now, ZoneId zone, Long weekProfit)
 	{
-		UnresolvedDemo d = new UnresolvedDemo(now, zone);
-		d.script(now);
+		return build(now, zone, Scene.MIXED, weekProfit);
+	}
+
+	public static UnresolvedDemo build(long now, ZoneId zone, Scene scene, Long weekProfit)
+	{
+		return build(now, zone, scene, weekProfit, false);
+	}
+
+	/** {@code threaded}: the engine and the service on their own threads, as in the plugin; the first scan may still run. */
+	public static UnresolvedDemo build(long now, ZoneId zone, Scene scene, Long weekProfit, boolean threaded)
+	{
+		UnresolvedDemo d = new UnresolvedDemo(now, zone, scene != Scene.NO_PRICES, threaded);
+		if (scene == Scene.CLEAN)
+		{
+			d.trade(MAIN, 4151, true, 4, 1_700_000L, now - 2 * D, false);
+			d.trade(MAIN, 4151, false, 4, 1_800_000L, now - D, false);
+		}
+		else
+		{
+			d.script(now);
+		}
+		if (scene == Scene.QUEUE)
+		{
+			d.queue(now);
+		}
 		if (weekProfit != null)
 		{
 			d.topUpWeek(now, zone, weekProfit);
@@ -115,6 +167,29 @@ public final class UnresolvedDemo
 		d.clock.set(now);
 		d.service.start();
 		return d;
+	}
+
+	/** Waits until nothing changes any more (a threaded demo: scans, checks and answers in the background). */
+	public void settle() throws InterruptedException
+	{
+		long version = -1;
+		for (int same = 0, i = 0; same < 6; i++)
+		{
+			if (i > 1_200)
+			{
+				throw new IllegalStateException("it keeps changing");
+			}
+			long v = service.version();
+			same = v == version && service.view().isComplete() && service.getBulkProgress() == null ? same + 1 : 0;
+			version = v;
+			Thread.sleep(50);
+		}
+	}
+
+	public void close()
+	{
+		service.close();
+		engine.close();
 	}
 
 	private long weekProfit(long now, ZoneId zone)
@@ -141,6 +216,36 @@ public final class UnresolvedDemo
 		if (got != target)
 		{
 			throw new IllegalStateException("demo week profit " + got + ", wanted " + target);
+		}
+	}
+
+	/** 24 items sold again and again without a buy, some of them held, before 2.0 and since. */
+	private void queue(long now)
+	{
+		for (int i = 0; i < QUEUE.length; i++)
+		{
+			int item = QUEUE[i];
+			long unit = Math.max(4, QUEUE_PRICES[i]);
+			long qty = unit > 1_000_000 ? 1 : unit > 10_000 ? 12 : 4_000 + 350 * i;
+			trade(MAIN, item, true, qty, unit * 9 / 10, now - 900 * D, true);
+			trade(MAIN, item, false, qty, unit, now - 899 * D, true);
+			for (int n = 0; n < 11; n++)
+			{
+				trade(MAIN, item, false, qty + n * (qty / 7), unit * (90 + n * 3 % 17) / 100, now - (30 + i % 9 + n * (11 + i % 5) * 5L) * D + i * H, true);
+			}
+			if (i % 2 == 0)
+			{
+				trade(MAIN, item, true, qty * 2, unit * 8 / 10, now - (40 + i * 25) * D, true);
+			}
+			for (int n = 0; n < 2 + i % 3; n++)
+			{
+				if (n == 1 && i % 3 == 0)
+				{
+					String kept = trade(MAIN, item, true, qty, unit * 7 / 10, now - 6 * D - 12 * H + i * H, false);
+					move(MAIN, item, kept, qty, Pool.PERSONAL, now - 6 * D - 12 * H + i * H + 1);
+				}
+				trade(MAIN, item, false, qty + n * (qty / 5), unit, now - (7 - n) * D + i * H, false);
+			}
 		}
 	}
 
@@ -171,8 +276,13 @@ public final class UnresolvedDemo
 		bowSaleAt = now - 9 * H;
 		trade(MAIN, 20997, false, 1, 1_480_000_000L, bowSaleAt, false); // from Kept (likely), rebought later
 		trade(MAIN, 20997, true, 1, 1_455_000_000L, now - 20 * 60_000L, false);
-		trade(ALT, 4151, true, 2, 1_700_000L, now - 3 * D, false);
-		trade(MAIN, 4151, false, 2, 1_800_000L, now - D, false); // bought on Pak hem
+		trade(ALT, 4151, true, 3, 1_700_000L, now - 3 * D, false);
+		trade(MAIN, 4151, false, 5, 1_800_000L, now - D, false); // 3 of the 5 bought on Pak hem
+		trade(ALT, 26376, true, 1, 2_300_000L, now - 30 * D, false);
+		trade(ALT, 26376, false, 1, 2_450_000L, now - 29 * D, false);
+		trade(ALT, 26376, false, 1, 2_500_000L, now - 2 * D, false);
+		trade(MAIN, 13652, true, 1, 51_300_000L, now - 26 * H, false);
+		trade(MAIN, 13652, true, 1, 51_300_000L, now - 26 * H, false); // the same order twice
 		trade(MAIN, 6687, true, 400, 6_000, now - 2 * D, false);
 		trade(MAIN, 6685, false, 300, 8_200, now - D - 3 * H, false); // decant (sure)
 		trade(MAIN, 561, true, 20_000, 100, now - 45 * D, false); // held 45d

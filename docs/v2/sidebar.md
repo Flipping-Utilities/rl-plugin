@@ -15,7 +15,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | What's new card and migration banner | `FirstRunCards` | 07-D |
 | Profit tab: period, answer (profit, small print, chart), items and recipes, what is still out | `ProfitTab`, `ProfitText` (its words), `PeriodMenu` | 07-B, 09-A |
 | Holdings | `HoldingsScreen` with `HoldingText` (its words and figures), `HoldingDetail` (an opened row) | 09-B/C |
-| Unresolved list and detail | `UnresolvedScreen`, `UnresolvedDetailScreen` | 09-D/E/F |
+| To review: list, one question, one kind together, from before 2.0, your answers | `UnresolvedScreen`, `UnresolvedDetailScreen`, `UnresolvedGroupScreen`, `UnresolvedOlderScreen`, `UnresolvedResolvedScreen` (words: `UnresolvedWords`) | 09-D/E/F |
 | Item page | `ItemScreen` with `ItemWords` (its words and figures), `ItemChart`, `ItemList` | 07-C |
 | Change pairing | `SwapScreen` | 02-A |
 | Delete a trade, undo a recipe (an opened row) | `TakeBackScreen` | - |
@@ -128,7 +128,7 @@ Implement `UnresolvedSource` (`unresolved`, `detail`, `preview`) and the RESOLVE
 dot on the Profit tab.
 
 Done in W4 (`v2.ui.unresolved.UnresolvedSidebar`, see [w4-unresolved.md](w4-unresolved.md)). It also added default
-methods: `UnresolvedSource.older/resolved/rule/markSeen` and `SidebarActions.applyChoice(…, alsoPast)`, `answerOlder`,
+methods: `UnresolvedSource.older/resolved/rule/markSeen` and `SidebarActions.applyChoice(…, alsoPast)`, `answerGroup`,
 `undoResolved`, with two screens (`UnresolvedOlderScreen`, `UnresolvedResolvedScreen`). Wrap the ledger source and the
 actions with `sidebar.ledger(…)` / `sidebar.actions(…)` to get the Profit tile counts and History inline fixes.
 
@@ -200,16 +200,18 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Change pairing (02-A).** There is only the other way to go, so the page has one button and no choice: "Now" and "After the change",
   each with what the sale is paired with and its profit, then a sentence on what happens to the buy it was paired with. No "Pin this
   match": a pairing chosen by hand is a decision, and every decision is kept by re-matches.
-- **Unresolved rows.** Three short lines: item icon, name and (grey, right) amount sold; the guess with its profit
-  change; then the confidence as plain dots and a word (●●● sure, ●●○ likely, ●○○ maybe; no box, it is not a
-  control) with one fixed-width outlined button on the right: "Use" with a guess, "Answer" without (the line then
-  says "No guess yet"). The whole card is the one target that opens the sale (pick another answer, or don't count
-  it); there is no separate chevron. Only the bulk "Accept N sure guesses" is a filled primary.
-  A group shows its 3 biggest sales, then "Show N more (gp)" (a group of 4 shows all 4). The detail has ‹ › around
-  "3 of 11" to step through the list in its order without going back; "What we saw" leads with its first sentence and
-  folds the rest under "Why we ask". Changed after the iteration-3 review (a full-width primary per card made 10+
-  equal buttons and about 1,470 px of scroll for 11 sales), and after the iteration-4 review (a boxed chip that read
-  as a text field, buttons of two widths, a chevron next to them).
+- **Sales to review.** The list asks and is answered in it. A row (`ReviewRow`, 34 px) has the item and what it sold for;
+  under it our guess as a question ("One you kept?"), what a yes does to profit, and one small "Yes", always in the same
+  place. The question has a long and a short form; the profit is never cut. The row itself opens the question's page, for
+  another answer: its arrow says so. A row without a guess, or whose change isn't known, has no button. "same profit" is a
+  change that is known to be none. How sure we are is in the row's full text (tooltip, screen readers), not in dots.
+  - Each kind shows its 5 biggest. Its heading ("Answer all 75 ›") and "See 70 smaller, 373M" both open the page of that
+    kind (`UnresolvedGroupScreen`): the answers they all have, then every row, 50 at a time, those with a guess first. The
+    guesses are picked beforehand, so what they do is on screen at once.
+  - "Yes to N sure recipes" shows from two sure guesses on: one is its own row's Yes. After an answer nothing can be
+    answered for half a second (`ClickGuard`): the next row moves up under the pointer.
+  - What was sold before 2.0 (optional) and the answers given (undo any) are pinned under the list (`ReviewBar`); a toast
+    takes their place.
 - **One font per line.** A "{Kept}" marker in a sub-line is drawn in the line's own font, in the bright text colour
   (colour is the emphasis); only the "You chose" summary's after-column uses bold numerals.
 - **Projections are not money.** A buy's slot figure is "est -3.80M" in neutral grey (sidebar and in game: it is what
@@ -224,7 +226,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   From 30 minutes on, the age of the wiki price takes the verdict's place ("Idle 22m, wiki 41m old"). A finished one has a white edge ("Sold 1"), and its heading says what
   collecting brings ("frees 2 slots"). Real profit reads "made", a projection always "est", an unknown one says why; a
   long name gives way in the middle, never its variant ("Scythe o… (uncharged)"). The tooltip and the accessible name say what
-  an estimate rests on.
+  an estimate rests on. The game's own slots say the same, from the same `SlotRow` and `OfferText` (w11-strip-spike.md).
 - **Session bar.** Pinned at the bottom of the Trade tab, out of the offers' way: session profit over what it comes from
   ("3 flips in 2h59, +544K/h"), and today over "all sessions". A toast takes its place, so no row above is sliced. "2 not counted" opens the sales whose buy is missing.
 - **Watchlist.** Two parts that fold, starred always first, then recent. Under the name, in columns at fixed places at
@@ -278,10 +280,11 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   in words where it fits), osrs.cloud (a cloud with "Sign in" or, filled, "Signed in") and About (ⓘ); then the tabs and
   the search beside them. With all accounts, the first offers heading,
   the session bar and an opened item say whose they are ("on Novitas"). The item page has a star and a "…" menu (search code, prices on the web).
-- **Decision detail.** The primary button says "Apply" and the summary above it says what was chosen ("You chose: It
-  was my Kept bow", source casing kept). Skip fills the row alone or shares it with "Always do this…"; the footnote about
-  rules only shows with that button, and the rule box has a real "Also apply to N earlier sales" checkbox (disabled
-  when none match).
+- **One question.** "Question 1 of 12" with ‹ › to go through the list. Then the item, the question, what is known, and the
+  answers (`AnswerRow`, radio rows) with what each does to profit at the right. `ChangeCard` right under them has exactly
+  what the picked answer changes, or what is missing. "Apply" works only once that change is on screen, and goes on to
+  the next question. "Always do this" shows for answers that can be a rule; ticked, it says what the rule does.
+  On a kind's page the exact figure takes the place of the estimate ("about +107M") on the picked answer.
 - **Item page.** There is one item page, `ItemScreen`, reached from search, rows, slots, chat links and the GE chip. It answers, in
   this order and within 503 px: does it pay to flip now and at which prices, how did it go before, what do I hold.
   - Header: name, star, "…" menu, and what is left of the GE limit ("5 of 8 left, resets 2h14") or "limit 8".
@@ -303,7 +306,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   - `./gradlew renderItem` renders it and the pages behind it over a real ledger (`ItemScenes`); `renderItemView` renders its loading,
     error and empty states.
 - **Colour roles: each hue has exactly one meaning** (`Theme.GAIN / LOSS / SELECT / WARN / INFO / NEUTRAL`, the
-  same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotRenderer` /
+  same roles in the Data screen, which uses `Theme` and `FlatButton` too, and the in-game `SlotFace` /
   `Palette`; About shows the key):
 
   | Role | Colour | Used for | Never used for |

@@ -10,9 +10,9 @@ public final class AnswerId
 {
 	/** Leave it unresolved (a long-held lot: keep it as Flip stock). */
 	public static final String LEAVE = "leave";
-	/** "Enter what it cost…": takes a gp amount. */
+	/** "I know what it cost": takes a gp amount, for each unit. */
 	public static final String COST = "cost";
-	/** "From another account…": takes an account name. */
+	/** Bought on another account: this, a colon and that account's id. */
 	public static final String ACCOUNT = "account";
 	/** A broken order: remove the extra (double-counted) order. */
 	public static final String DELETE = "delete";
@@ -22,13 +22,9 @@ public final class AnswerId
 	public static final String INVEST = "invest";
 	/** A long-held lot moved to Kept. */
 	public static final String KEPT_POOL = "kept-pool";
-	/** A long-held lot used up: booked as an expense. */
+	/** A long-held lot used up or lost: its cost is booked as a loss. */
 	public static final String USED = "used";
-	/** A long-held lot gone: booked as a loss. */
-	public static final String GONE_LOSS = "gone-loss";
-	/** A long-held lot gone: closed with no profit change. */
-	public static final String GONE_CLOSE = "gone-close";
-	/** A long-held lot sold or used where the plugin didn't see it: closed with no profit change. */
+	/** A long-held lot gone (sold or used where the plugin didn't see it): closed with no profit change. */
 	public static final String OUTSIDE = "outside";
 
 	private AnswerId()

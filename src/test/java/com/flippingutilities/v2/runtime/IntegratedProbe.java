@@ -165,7 +165,7 @@ public final class IntegratedProbe
 			.limits(id -> null).lastSeen(() -> 0L).saveLastSeen(at -> { }).passCache(cache).build();
 		UnresolvedService service = new UnresolvedService(engine, w4);
 		UnresolvedSidebar unresolved = new UnresolvedSidebar(service, engine, UnresolvedSidebar.Options.builder()
-			.accountNames(a -> a).sessionStart(s -> 0L).hiddenBefore(s -> null).build());
+			.accountNames(a -> a).build());
 		long w0 = System.currentTimeMillis();
 		if (!flags.contains("noW4"))
 		{

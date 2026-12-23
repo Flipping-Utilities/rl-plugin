@@ -326,7 +326,7 @@ public final class ProfitLedger extends MultiClientFixture
 			service = new UnresolvedService(c.rt.engine(), UnresolvedService.Options.builder().recipes(new RecipeIndex(() -> null))
 				.itemNames(ProfitLedger::name).accountNames(a -> a).limits(id -> null).lastSeen(() -> 0L).saveLastSeen(x -> { }).build());
 			UnresolvedSidebar queue = new UnresolvedSidebar(service, c.rt.engine(), UnresolvedSidebar.Options.builder()
-				.accountNames(a -> a).sessionStart(x -> 0L).hiddenBefore(x -> null).build());
+				.accountNames(a -> a).build());
 			service.start();
 			await("the queue", () -> service.view().isComplete());
 			ledger = queue.ledger(s);

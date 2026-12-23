@@ -6,7 +6,6 @@ import com.google.gson.Gson;
 import net.runelite.client.ui.FontManager;
 import org.junit.Test;
 
-import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.util.Arrays;
@@ -39,7 +38,7 @@ public class QuickLookEmptyHistoryTest {
 
     private int[] render(String json, Timestep timestep) {
         QuickLookTooltip tooltip = new QuickLookTooltip();
-        tooltip.addCenteredRow("Price history", Color.WHITE, FontManager.getRunescapeSmallFont());
+        tooltip.update(null, null, 0);
         tooltip.setGraphData(new Gson().fromJson(json, TimeseriesResponse.class), timestep, 104_500);
         BufferedImage image = new BufferedImage(320, 240, BufferedImage.TYPE_INT_RGB);
         Graphics2D graphics = image.createGraphics();

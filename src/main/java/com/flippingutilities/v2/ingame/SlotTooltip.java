@@ -1,5 +1,14 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.v2.live.LimitInfo;
+import com.flippingutilities.v2.live.LiveTax;
+import com.flippingutilities.v2.live.SlotView;
+import com.flippingutilities.v2.ui.OfferText;
+import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.model.SlotRow;
+import com.flippingutilities.v2.ui.model.SlotState;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -7,30 +16,31 @@ import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.stream.Stream;
 import lombok.Value;
 import net.runelite.client.ui.FontManager;
 
 /**
- * The slot tooltip, anchored to the slot instead of the cursor: under the slot (above it when there is no room
- * below), clamped inside the canvas, lines wrapped at {@link #MAX_TEXT_W}. Anchoring under the slot keeps the slot's
- * own Re-price tag and progress visible while the tooltip explains them, and clamping keeps long lines on screen.
+ * What an offer's state and figure rest on, in the sidebar's words ({@link OfferText}), when the mouse is on its slot. Under
+ * the slot (above it without room below), so it covers neither the slot nor its Re-price button, and always on screen.
  */
 public final class SlotTooltip
 {
-	static final int MAX_TEXT_W = 320;
-	static final int PAD = 6;
-	static final int LINE_H = 16;
-	static final int GAP = 4;
-	static final Color BG = new Color(0x10, 0x10, 0x10, 245);
-	static final Color EDGE = new Color(0x5A, 0x4E, 0x40);
+	private static final int MAX_TEXT_W = 370;
+	private static final int PAD = 6;
+	private static final int LINE_H = 16;
+	private static final int GAP = 4;
+	private static final Color BG = new Color(0x10, 0x10, 0x10, 245);
+	private static final Color EDGE = new Color(0x5A, 0x4E, 0x40);
 
 	@Value
-	public static class Layout
+	static class Layout
 	{
 		Rectangle box;
-		/** Wrapped lines with their colour; the first one is the title (bold). */
-		List<SlotTooltipText.Line> lines;
-		/** How many of the wrapped lines belong to the title. */
+		/** Wrapped; the state's (the first ones) are bold. */
+		List<Seg> lines;
 		int titleLines;
 	}
 
@@ -38,15 +48,50 @@ public final class SlotTooltip
 	{
 	}
 
-	/**
-	 * @param slot   the slot's bounds
-	 * @param canvas the canvas bounds the tooltip must stay inside
-	 */
-	public static Layout layout(Graphics2D g, List<SlotTooltipText.Line> lines, Rectangle slot, Rectangle canvas)
+	/** @param armed Re-price was pressed for this offer and waits for the user to modify it */
+	static List<Seg> lines(SlotRow row, OfferText t, SlotView v, LimitInfo limit, long now, boolean armed)
+	{
+		List<Seg> out = new ArrayList<>(6);
+		SlotState state = row.getState();
+		out.add(Seg.of(t.getState(), state == SlotState.OUTBID || state == SlotState.IDLE ? Theme.WARN : Color.WHITE));
+		// idle says how long nothing filled
+		String activity = t.getActivity() == null || state == SlotState.IDLE ? ""
+			: ", " + t.getActivity().substring(0, 1).toLowerCase(Locale.ROOT) + t.getActivity().substring(1);
+		Stream.of(t.getOffer() + activity, t.getWiki(), t.getBasis()).filter(Objects::nonNull)
+			.forEach(l -> out.add(Seg.of(l, Theme.TEXT)));
+		if (state == SlotState.OUTBID && v.getRepricePrice() != null)
+		{
+			Long makes = repriced(v, now);
+			String price = UiFormat.exact(v.getRepricePrice());
+			out.add(Seg.of(armed ? "Now modify the offer: " + price + " goes in the price box"
+				: "Re-price to " + price + (makes == null ? "" : " for " + (v.isBuy() ? "est " : "") + UiFormat.signedGp(makes)) + ", then Modify offer", Theme.WARN));
+		}
+		else if (row.isBuy() && state != SlotState.DONE && limit != null && limit.getResetAt() != null && limit.getResetAt() > now)
+		{
+			out.add(Seg.of("GE limit: " + UiFormat.exact(limit.remaining(now)) + " of " + UiFormat.exact(limit.getLimit()) + " left, resets in "
+				+ UiFormat.duration(limit.getResetAt() - now), Theme.TEXT));
+		}
+		return out;
+	}
+
+	/** What the offer makes with its rest at the re-price, or null when unknown. */
+	static Long repriced(SlotView v, long now)
+	{
+		if (v.getProfitIfFilled() == null || v.getRepricePrice() == null)
+		{
+			return null;
+		}
+		long perItem = v.isBuy() ? v.getListedPrice() - v.getRepricePrice()
+			: LiveTax.netUnit(v.getItemId(), v.getRepricePrice(), now) - LiveTax.netUnit(v.getItemId(), v.getListedPrice(), now);
+		return v.getProfitIfFilled() + perItem * (v.getTotalQty() - v.getFilledQty());
+	}
+
+	/** @param canvas what the tooltip must stay inside */
+	static Layout layout(Graphics2D g, List<Seg> lines, Rectangle slot, Rectangle canvas)
 	{
 		Font bold = FontManager.getRunescapeBoldFont();
 		Font regular = FontManager.getRunescapeFont();
-		List<SlotTooltipText.Line> wrapped = new ArrayList<>();
+		List<Seg> wrapped = new ArrayList<>();
 		int w = 0;
 		int titleLines = 0;
 		for (int i = 0; i < lines.size(); i++)
@@ -54,29 +99,24 @@ public final class SlotTooltip
 			FontMetrics fm = g.getFontMetrics(i == 0 ? bold : regular);
 			for (String part : wrap(fm, lines.get(i).getText(), MAX_TEXT_W))
 			{
-				wrapped.add(new SlotTooltipText.Line(part, lines.get(i).getColor()));
+				wrapped.add(lines.get(i).withText(part));
 				w = Math.max(w, fm.stringWidth(part));
-				if (i == 0)
-				{
-					titleLines++;
-				}
+				titleLines += i == 0 ? 1 : 0;
 			}
 		}
 		int width = w + 2 * PAD;
 		int height = PAD + wrapped.size() * LINE_H + 2;
-		int x = slot.x;
 		int y = slot.y + slot.height + GAP;
 		if (y + height > canvas.y + canvas.height)
 		{
 			y = slot.y - GAP - height; // no room below: above the slot
 		}
-		x = Math.max(canvas.x + 2, Math.min(x, canvas.x + canvas.width - width - 2));
+		int x = Math.max(canvas.x + 2, Math.min(slot.x, canvas.x + canvas.width - width - 2));
 		y = Math.max(canvas.y + 2, Math.min(y, canvas.y + canvas.height - height - 2));
 		return new Layout(new Rectangle(x, y, width, height), wrapped, titleLines);
 	}
 
-	/** The first line in bold, the rest regular; every line keeps its colour (dark surface, shadowed). */
-	public static void paint(Graphics2D g, Layout l)
+	static void paint(Graphics2D g, Layout l)
 	{
 		Rectangle b = l.getBox();
 		g.setColor(BG);
@@ -84,36 +124,31 @@ public final class SlotTooltip
 		g.setColor(EDGE);
 		g.drawRect(b.x, b.y, b.width - 1, b.height - 1);
 		int baseline = b.y + LINE_H;
-		Font bold = FontManager.getRunescapeBoldFont();
-		Font regular = FontManager.getRunescapeFont();
 		for (int i = 0; i < l.getLines().size(); i++)
 		{
-			SlotTooltipText.Line line = l.getLines().get(i);
-			g.setFont(i < l.getTitleLines() ? bold : regular);
-			StripRenderer.shadowText(g, line.getText(), b.x + PAD, baseline, line.getColor());
+			Seg line = l.getLines().get(i);
+			g.setFont(i < l.getTitleLines() ? FontManager.getRunescapeBoldFont() : FontManager.getRunescapeFont());
+			Palette.DARK.text(g, line.getText(), b.x + PAD, baseline, line.getColor());
 			baseline += LINE_H;
 		}
 	}
 
-	/** Word wrap; a single word wider than the box is kept whole (item names are short). */
-	static List<String> wrap(FontMetrics fm, String text, int width)
+	/** Word wrap; a single word wider than the box is kept whole. */
+	public static List<String> wrap(FontMetrics fm, String text, int width)
 	{
 		List<String> out = new ArrayList<>();
-		StringBuilder line = new StringBuilder();
+		String line = "";
 		for (String word : text.split(" "))
 		{
-			String next = line.length() == 0 ? word : line + " " + word;
-			if (line.length() > 0 && fm.stringWidth(next) > width)
+			String next = line.isEmpty() ? word : line + " " + word;
+			if (!line.isEmpty() && fm.stringWidth(next) > width)
 			{
-				out.add(line.toString());
-				line = new StringBuilder(word);
+				out.add(line);
+				next = word;
 			}
-			else
-			{
-				line = new StringBuilder(next);
-			}
+			line = next;
 		}
-		out.add(line.toString());
+		out.add(line);
 		return out;
 	}
 }

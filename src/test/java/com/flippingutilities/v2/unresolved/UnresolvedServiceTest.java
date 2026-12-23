@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.UnresolvedKind;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 import static com.flippingutilities.v2.unresolved.UnresolvedKit.A;
@@ -59,8 +60,8 @@ public class UnresolvedServiceTest
 		assertEquals(0, k.unresolvedValue(A));
 		k.scan();
 		assertTrue(k.service.view().getSuggestions().isEmpty());
-		assertEquals(1, k.service.resolvedThisMonth(AccountScope.ALL).size());
-		assertEquals("Made from parts", k.service.resolvedThisMonth(AccountScope.ALL).get(0).getWhat());
+		assertEquals(1, k.service.recentAnswers(AccountScope.ALL).size());
+		assertEquals("Made from parts", k.service.recentAnswers(AccountScope.ALL).get(0).getWhat());
 		// the inputs are used up: no long-held flag for them later
 		k.clock.set(T + 60 * D);
 		k.scan();
@@ -96,7 +97,7 @@ public class UnresolvedServiceTest
 		assertEquals("missing-buy:20997:" + sale, s.getKey());
 		assertEquals("kept", s.getGuessChoice());
 		assertEquals(Confidence.LIKELY, s.getConfidence());
-		assertTrue(s.getWhatWeSaw(), s.getWhatWeSaw().contains("{Kept}"));
+		assertTrue(s.getWhatWeSaw(), s.getWhatWeSaw().contains("in Kept"));
 		Preview p = k.service.preview(s.getKey(), "kept", null);
 		assertEquals(1_480_000_000L - 5_000_000L - 1_402_000_000L, p.getProfitDelta());
 		k.service.accept(s.getKey(), "kept", null, false, false);
@@ -156,8 +157,8 @@ public class UnresolvedServiceTest
 		assertEquals(15_300_000L - 306_000L - 14_200_000L, a.getProfitDelta());
 		k.scan();
 		assertTrue(k.service.view().getSuggestions().isEmpty());
-		assertEquals("Entered what it cost", k.service.resolvedThisMonth(AccountScope.of(A)).get(0).getWhat());
-		k.service.undoResolved(k.service.resolvedThisMonth(AccountScope.of(A)).get(0));
+		assertEquals("Cost entered", k.service.recentAnswers(AccountScope.of(A)).get(0).getWhat());
+		k.service.undoResolved(Collections.singletonList(k.service.recentAnswers(AccountScope.of(A)).get(0)));
 		k.scan();
 		assertNotNull(k.service.view().get(s.getKey()));
 		assertTrue(k.unresolvedValue(A) > 0);

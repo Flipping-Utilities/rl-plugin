@@ -12,9 +12,9 @@ import com.flippingutilities.v2.live.MarketPrices;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
 import com.flippingutilities.v2.live.TestSnapshots;
+import com.flippingutilities.v2.ui.components.Seg;
 import org.junit.Test;
 
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -87,15 +87,21 @@ public class LiveLoopPartsTest
 		assertTrue(w.update(oneSlot(1_730_000, NOW, 1_700_000, 1_730_000, null), NOW + 3 * MIN, IDLE).isEmpty());
 	}
 
+	private static String search(LiveSnapshot snap, int item, int limit, long now)
+	{
+		List<List<Seg>> parts = SearchLine.parts(snap, item, limit, now, Palette.LIGHT);
+		return SearchLine.line(parts, parts.size(), Palette.LIGHT).stream().map(Seg::getText).collect(java.util.stream.Collectors.joining());
+	}
+
 	@Test
 	public void searchLineShowsMarginLimitAndLastFlip()
 	{
 		LiveSnapshot snap = W11Fixtures.snapshot();
-		List<SearchLine.Part> ags = SearchLine.parts(snap, W11Fixtures.AGS, 8, NOW);
-		assertEquals("15.21M - 304,200 tax - 14.81M", "margin +95.8K · 5 left", SearchLine.text(ags));
-		List<SearchLine.Part> rapier = SearchLine.parts(snap, W11Fixtures.RAPIER, 8, NOW);
-		assertTrue(SearchLine.text(rapier), SearchLine.text(rapier).endsWith("8 left · last +1.01M"));
-		assertTrue(SearchLine.parts(snap, 2, 0, NOW).isEmpty());
+		assertEquals("15.21M - 304,200 tax - 14.81M", "+95.8K margin, 5 left", search(snap, W11Fixtures.AGS, 8, NOW));
+		assertTrue(search(snap, W11Fixtures.RAPIER, 8, NOW), search(snap, W11Fixtures.RAPIER, 8, NOW).endsWith("8 left, last +1.01M"));
+		assertEquals("an old price says so", "+95.8K margin 41m old, 5 left", search(snap, W11Fixtures.AGS, 8, NOW + 39 * MIN));
+		assertEquals("no wiki price", search(snap, 2, 0, NOW));
+		assertEquals("no wiki price, 8 left", search(snap, 2, 8, NOW));
 	}
 
 	@Test
@@ -124,14 +130,6 @@ public class LiveLoopPartsTest
 	}
 
 	@Test
-	public void slotTooltipJoinsColouredLines()
-	{
-		String t = SlotStatusOverlay.tooltipText(Arrays.asList(
-			new SlotTooltipText.Line("A", java.awt.Color.RED), new SlotTooltipText.Line("B", java.awt.Color.WHITE)));
-		assertEquals("<col=ff0000>A</col></br><col=ffffff>B</col>", t);
-	}
-
-	@Test
 	public void slotsAreReadAfterAGeEventOrAsAFallback()
 	{
 		SlotRefresh r = new SlotRefresh();
@@ -154,7 +152,7 @@ public class LiveLoopPartsTest
 	{
 		ChipCache cache = new ChipCache();
 		LiveSnapshot snap = W11Fixtures.snapshot();
-		OfferContext ctx = InGamePreview.context(false);
+		OfferContext ctx = W11Fixtures.context(false);
 		List<com.flippingutilities.model.Option> options = new java.util.concurrent.CopyOnWriteArrayList<>(W11Fixtures.options());
 		ChipResolver.Settings settings = ChipResolver.Settings.builder().build();
 
@@ -172,7 +170,7 @@ public class LiveLoopPartsTest
 		cache.chipSet(W11Fixtures.snapshot(), ctx, options, settings, com.flippingutilities.model.Option.UNDERCUT);
 		assertEquals("a new snapshot", 5, cache.resolved);
 
-		ChipResolver.Outcome queued = cache.outcome(snap, ctx, 15_000_000L, null);
+		List<List<Seg>> queued = cache.outcome(snap, ctx, 15_000_000L, null);
 		assertSame(queued, cache.outcome(snap, ctx, 15_000_000L, null));
 		assertEquals(ChipResolver.outcome(snap, ctx.toBuilder().price(15_000_000L).build()), queued);
 	}

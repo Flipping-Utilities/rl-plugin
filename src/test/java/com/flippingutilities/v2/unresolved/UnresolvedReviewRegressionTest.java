@@ -313,7 +313,7 @@ public class UnresolvedReviewRegressionTest
 	}
 
 	/**
-	 * N5: "Use each guess" of a backlog group never applies recipe or decant guesses: they go through "Use each sure
+	 * N5: "Yes to each guess" of a backlog group never applies recipe or decant guesses: they go through "Use each sure
 	 * guess", whose label is the batch check (1 of 2 here) and whose click writes exactly that.
 	 */
 	@Test
@@ -324,20 +324,20 @@ public class UnresolvedReviewRegressionTest
 		k.scan();
 		UnresolvedSidebar s = new UnresolvedSidebar(k.service, k.engine, UnresolvedSidebar.Options.builder()
 			.zone(java.time.ZoneOffset.UTC).clock(k.clock::get).build());
-		com.flippingutilities.v2.ui.model.OlderGroup g = s.older(AccountScope.ALL).getGroups().stream()
+		com.flippingutilities.v2.ui.model.UnresolvedGroup g = s.older(AccountScope.ALL).getGroups().stream()
 			.filter(x -> x.getKind() == com.flippingutilities.v2.ui.model.UnresolvedKind.MADE_FROM_PARTS).findFirst().orElse(null);
 		assertNotNull(g);
 		assertTrue(g.getAnswers().stream().noneMatch(x -> x.getId().equals(UnresolvedSidebar.GUESS)));
-		com.flippingutilities.v2.ui.model.OlderGroup.Answer sure = g.getAnswers().stream()
+		com.flippingutilities.v2.ui.model.UnresolvedGroup.Answer sure = g.getAnswers().stream()
 			.filter(x -> x.getId().equals(UnresolvedSidebar.SURE)).findFirst().orElse(null);
 		assertNotNull(g.getAnswers().toString(), sure);
-		assertTrue(sure.getLabel(), sure.getLabel().contains("(1 of 2)"));
+		assertTrue(sure.getLabel(), sure.getLabel().contains("Yes to the 1 sure"));
 		assertEquals("the group's sure count is what the click writes", 1, g.getSure());
 		PeriodTotals.Row t0 = totals(k);
-		com.flippingutilities.v2.ui.model.ActionResult r = s.actions(null).answerOlder(AccountScope.ALL, g.getKey(), UnresolvedSidebar.SURE);
+		com.flippingutilities.v2.ui.model.ActionResult r = s.actions(null).answerGroup(AccountScope.ALL, g.getKey(), UnresolvedSidebar.SURE);
 		assertTrue(r.getMessage(), r.isOk());
 		long moved = totals(k).getProfit() - t0.getProfit();
-		assertTrue(sure.getEffect() + " vs " + moved, sure.getEffect().contains(com.flippingutilities.v2.ui.UiFormat.signedGp(moved)));
+		assertEquals(moved, sure.getProfit());
 	}
 
 	/** m1: "Accept N sure guesses" shows the batch check's count and profit, never the count of sure rows. */

@@ -10,9 +10,8 @@ import java.util.Locale;
 
 /**
  * The one number format of the 2.0 sidebar (#127, UX rule 3.5): K/M/B with the same precision everywhere, an
- * explicit + on gains and - on losses, and an em dash for unknown values (never 0). The rules match
- * {@code v2.live.LiveFormat} (W11) so the sidebar, slot overlay, chips and chat lines read the same; once W11 lands
- * on v2/main one of the two should delegate to the other.
+ * explicit + on gains and - on losses, and an em dash for unknown values (never 0). What is drawn in the game and
+ * written in the chat formats through here too, so one value reads the same everywhere.
  * <p>
  * Thread safe. The RuneScape fonts have no U+2212 minus sign, so negatives use '-'.
  */
@@ -34,6 +33,12 @@ public final class UiFormat
 	public static String exact(long value)
 	{
 		return GROUPED.get().format(value);
+	}
+
+	/** +1,180,000 / -46,000 / 0 */
+	public static String signedExact(long value)
+	{
+		return (value > 0 ? "+" : "") + exact(value);
 	}
 
 	/**
@@ -171,6 +176,12 @@ public final class UiFormat
 			return hours + "h";
 		}
 		return (hours / 24) + "d";
+	}
+
+	/** "4m ago", "just now". */
+	public static String ago(long millis)
+	{
+		return millis < 60_000 ? "just now" : duration(millis) + " ago";
 	}
 
 	/** "~6h" for typical durations, the dash when unknown. */

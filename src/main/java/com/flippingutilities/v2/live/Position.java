@@ -20,16 +20,16 @@ public class Position
 
 	/** Units bought and not yet matched to a sale. */
 	long heldQty;
-	/** Exact cost of the held units (the unused parts of their buy trades). */
-	long costTotal;
+	/** Exact cost of the held units (the unused parts of their buy trades), or null when it isn't known for all of them. */
+	Long costTotal;
 	/** Epoch ms of the oldest held unit's buy, or null when nothing is held. */
 	Long heldSince;
-	/** Lowest unit sell price that gets the cost back after tax, or null when nothing is held. */
+	/** Lowest unit sell price that gets the cost back after tax, or null when nothing is held or the cost isn't known. */
 	Long breakEven;
 
 	/** Valuation used for "if sold now"; null without wiki data. */
 	MarketPrices.Valuation valuation;
-	/** heldQty * (valuation - tax) - costTotal; null when nothing is held or there's no price. */
+	/** heldQty * (valuation - tax) - costTotal; null when nothing is held, or without a price or a cost. */
 	Long profitIfSoldNow;
 
 	/** Average unit price of the latest buy / sell trade (pre-tax), or null. */
@@ -38,8 +38,8 @@ public class Position
 	Long lastBuyAt;
 	Long lastSellAt;
 
-	/** The latest sale of this item (finished or not), for "your last flip". */
-	SaleResult lastSale;
+	/** The latest sale of this item with a profit, or null: "your last flip", the one the watchlist shows. */
+	SaleResult lastFlip;
 
 	/** The open lots behind {@link #heldQty}, oldest first (FIFO order). */
 	@Builder.Default
@@ -49,10 +49,10 @@ public class Position
 	@Builder.Default
 	List<Fill> recentFills = Collections.emptyList();
 
-	/** Average cost of one held unit (rounded down), or null when nothing is held. */
+	/** Average cost of one held unit (rounded down), or null when nothing is held or its cost isn't known. */
 	public Long avgCost()
 	{
-		return heldQty > 0 ? costTotal / heldQty : null;
+		return heldQty > 0 && costTotal != null ? Long.valueOf(costTotal / heldQty) : null;
 	}
 
 	public boolean holds()
@@ -60,7 +60,7 @@ public class Position
 		return heldQty > 0;
 	}
 
-	/** FIFO cost of selling the first {@code qty} held units, or null when fewer are held. */
+	/** FIFO cost of selling the first {@code qty} held units, or null when fewer are held or the cost of some isn't known. */
 	public Long costOfFirst(long qty)
 	{
 		return SnapshotBuilder.costOfFirst(openLots, qty);

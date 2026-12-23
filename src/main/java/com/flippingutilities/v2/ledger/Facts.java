@@ -173,8 +173,12 @@ final class Facts
 			return;
 		}
 		state.stats.lateLocked++;
-		b.lateFrom = b.lateFrom == null ? s.key : OKey.min(b.lateFrom, s.key);
-		b.lateAnchors.add(s.id);
+		// a cost the player enters for an old sale is backdated on purpose: it isn't a late trade to recalculate for
+		if (s.movement == null || s.movement.getOrigin() != Origin.USER)
+		{
+			b.lateFrom = b.lateFrom == null ? s.key : OKey.min(b.lateFrom, s.key);
+			b.lateAnchors.add(s.id);
+		}
 		if (s.inflow)
 		{
 			matcher.onInflow(s);

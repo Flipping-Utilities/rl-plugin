@@ -16,8 +16,25 @@ public interface UnresolvedSource
 	/** Null when the key is gone (resolved meanwhile). */
 	UnresolvedDetail detail(AccountScope scope, String key);
 
-	/** Profit of {@code period} and the Unresolved total before/after applying a choice. */
-	ChangePreview preview(AccountScope scope, String key, String choiceId, Period period, long nowMs);
+	/**
+	 * What a choice does to profit, stock and the sales left to answer, exactly as applying it would.
+	 *
+	 * @param input what the player typed for a choice that needs it, else null
+	 * @return {@link ChangePreview#NONE} when it needs an amount first, null when it can't be applied any more
+	 */
+	ChangePreview preview(AccountScope scope, String key, String choiceId, String input);
+
+	/** One group with its biggest sales, or null when nothing is left in it. */
+	default UnresolvedGroup group(AccountScope scope, String groupKey)
+	{
+		return null;
+	}
+
+	/** What a bulk answer does, checked as applying it would; null when nothing is left in the group. */
+	default ChangePreview previewGroup(AccountScope scope, String groupKey, String answerId)
+	{
+		return null;
+	}
 
 	/** The pre-2.0 backlog, grouped for bulk answers. */
 	default OlderSnapshot older(AccountScope scope)
@@ -25,7 +42,7 @@ public interface UnresolvedSource
 		return OlderSnapshot.EMPTY;
 	}
 
-	/** Answers given this month, newest first (each can be undone). */
+	/** Answers given in the last 30 days, newest first (each can be undone). */
 	default List<ResolvedRow> resolved(AccountScope scope)
 	{
 		return Collections.emptyList();
@@ -57,7 +74,7 @@ public interface UnresolvedSource
 		}
 
 		@Override
-		public ChangePreview preview(AccountScope scope, String key, String choiceId, Period period, long nowMs)
+		public ChangePreview preview(AccountScope scope, String key, String choiceId, String input)
 		{
 			return ChangePreview.NONE;
 		}
