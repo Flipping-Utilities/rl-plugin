@@ -184,6 +184,16 @@ public final class Theme
 		g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
 	}
 
+	/** The keyboard's focus around a part of a component, one crisp pixel wide: {@link #hints} would smooth a drawn one. */
+	static void outline(Graphics2D g, int x, int y, int w, int h)
+	{
+		g.setColor(FOCUS);
+		g.fillRect(x, y, w, 1);
+		g.fillRect(x, y + h - 1, w, 1);
+		g.fillRect(x, y, 1, h);
+		g.fillRect(x + w - 1, y, 1, h);
+	}
+
 	public static <T extends JComponent> T opaque(T c, Color bg)
 	{
 		c.setOpaque(true);

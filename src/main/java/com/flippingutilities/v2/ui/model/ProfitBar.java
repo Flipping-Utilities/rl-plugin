@@ -17,11 +17,33 @@ public class ProfitBar
 	Unit unit;
 	/** Units in a step (15 minutes, 1 day). */
 	int size;
+	/** Since when it counts: {@link #start}, or later when the period begins in the middle of the step. */
+	LocalDateTime from;
+	/** Exactly what it counts, where that isn't whole days: steps by the clock, and a day that is cut. Else null. */
+	Period.Range span;
 	/** The step hasn't begun: "today" and "this week" show their whole axis. */
 	boolean future;
 	long flips;
 	long recipes;
 	long investments;
+
+	/** A whole step. */
+	public static ProfitBar of(LocalDateTime start, Unit unit, int size, boolean future, long flips, long recipes, long investments)
+	{
+		return new ProfitBar(start, unit, size, start, null, future, flips, recipes, investments);
+	}
+
+	/** It counts only the end of its step. */
+	public boolean isCut()
+	{
+		return !from.equals(start);
+	}
+
+	/** A step by the clock, shorter than a day. */
+	public boolean isClock()
+	{
+		return unit == Unit.MINUTES || unit == Unit.HOURS;
+	}
 
 	public long total()
 	{

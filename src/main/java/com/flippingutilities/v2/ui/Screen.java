@@ -33,6 +33,11 @@ public abstract class Screen extends JPanel
 	/** Reload this view's data (off the EDT) and bind it. Must be called on the EDT. */
 	public abstract void refresh();
 
+	/** A toast takes the place of what a tab pins to its bottom, so the lists above keep their height. */
+	void toastShown(boolean shown)
+	{
+	}
+
 	/** Scroll back to the top (when opening a different item, not on refresh). */
 	protected void scrollTop()
 	{

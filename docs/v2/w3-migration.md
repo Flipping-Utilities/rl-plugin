@@ -386,7 +386,7 @@ Each change is minimal and has a test:
 - **W9 (`DataModel` / `DataScreen`):** upgrade row with "Looks right" / "Review…"; the 1.x file card (frozen, escape
   hatch).
 - **Wizard UI (`MigrationWizard`):** test hooks; carry-in paged 20 at a time.
-- **Shared UI (`StackedBars`):** month tooltip for monthly bars.
+- **Profit chart (now `ProfitChart`):** month tooltip for monthly bars.
 - **Build (`build.gradle`):** `-PrlHome` for a throwaway client home.
 
 ## 8. Open questions

@@ -65,6 +65,14 @@ public class SidebarViewStateTest
 	}
 
 	@Test
+	public void anHourOfADayIsNotKept()
+	{
+		SidebarViewState s = new SidebarViewState();
+		s.period(Period.span(1_000, 2_000));
+		assertEquals(Period.THIS_WEEK, SidebarViewState.fromJson(gson, s.toJson(gson)).period());
+	}
+
+	@Test
 	public void typedHoursAreKept()
 	{
 		Gson gson = new Gson();

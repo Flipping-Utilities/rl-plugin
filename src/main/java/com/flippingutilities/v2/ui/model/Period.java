@@ -12,7 +12,7 @@ import lombok.Value;
 
 /**
  * A profit period: calendar (Today, This week, This month, This year), rolling (7d, 30d, any number of hours), the session, all time, or
- * a custom day range (#126). Resolved against "now" each time, so "Today" rolls over at midnight by itself.
+ * a custom day range (#126), or a part of a day. Resolved against "now" each time, so "Today" rolls over at midnight by itself.
  */
 @Value
 public class Period
@@ -29,7 +29,9 @@ public class Period
 		ALL("All", "all time"),
 		CUSTOM("Custom", "in range"),
 		/** The last {@link Period#getHours} hours. */
-		LAST_HOURS("Hours", "last hours");
+		LAST_HOURS("Hours", "last hours"),
+		/** Part of a day: a bar of a chart by the hour. Only ever looked at, not kept in the view state. */
+		SPAN("Hour", "in this hour");
 
 		public final String chip;
 		/** Completes "Profit ..." */
@@ -70,18 +72,20 @@ public class Period
 	LocalDate to;
 	/** Last hours only. */
 	Integer hours;
+	/** Part of a day only. */
+	Range span;
 
 	/** The longest {@link #lastHours}: 10 years. */
 	static final int MAX_HOURS = 24 * 3650;
 
 	public static Period of(Kind kind)
 	{
-		return new Period(kind, null, null, null);
+		return new Period(kind, null, null, null, null);
 	}
 
 	public static Period lastHours(int hours)
 	{
-		return new Period(Kind.LAST_HOURS, null, null, Math.max(1, Math.min(MAX_HOURS, hours)));
+		return new Period(Kind.LAST_HOURS, null, null, Math.max(1, Math.min(MAX_HOURS, hours)), null);
 	}
 
 	private static final Pattern TYPED = Pattern.compile("[-+]?\\s*(\\d{1,5})\\s*(h|hrs?|hours?|d|days?|w|weeks?)?");
@@ -107,7 +111,12 @@ public class Period
 			from = to;
 			to = t;
 		}
-		return new Period(Kind.CUSTOM, from, to, null);
+		return new Period(Kind.CUSTOM, from, to, null, null);
+	}
+
+	public static Period span(long fromMs, long toMs)
+	{
+		return new Period(Kind.SPAN, null, null, null, new Range(fromMs, toMs));
 	}
 
 	/**
@@ -144,6 +153,10 @@ public class Period
 				break;
 			case LAST_HOURS:
 				start = nowMs - hours * 3_600_000L;
+				break;
+			case SPAN:
+				start = span.getFromMs();
+				end = span.getToMs();
 				break;
 			case CUSTOM:
 				start = startOf(from, zone);

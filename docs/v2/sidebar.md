@@ -13,7 +13,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Shell: account row with the osrs.cloud sign-in, tabs and search in one line (or the GE chip), toast | `SidebarPanel` | 07 |
 | Trade tab: offers by what they need, watchlist table, session bar at the bottom | `TradeTab`, `OfferList`, `WatchTable` | 07-A |
 | What's new card and migration banner | `FirstRunCards` | 07-D |
-| Profit tab: tiles, periods, summary, bars, items / recipes | `ProfitTab` | 07-B, 09-A |
+| Profit tab: period, answer (profit, small print, chart), items and recipes, what is still out | `ProfitTab`, `ProfitText` (its words), `PeriodMenu` | 07-B, 09-A |
 | Holdings | `HoldingsScreen` | 09-B/C |
 | Unresolved list and detail | `UnresolvedScreen`, `UnresolvedDetailScreen` | 09-D/E/F |
 | Item page | `ItemScreen` | 07-C |
@@ -234,9 +234,25 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   `./gradlew renderTrade` before making any of them taller.
 - **Holdings.** Filters are one chip row (All · Flip · Invest · Kept · Long-held); the dropdown only sorts. "Move
   to…" is a sub-view that replaces the list (back arrow returns), not a panel nested in the opened row.
-- **Profit tab.** One menu: the "More" period chip holds the extra periods, custom range, Reset session and the
-  hide-history actions. Before the first sale, a greyed week of bars says "Your first sale fills this in" with the
-  three steps that fill it.
+- **Profit tab.** Period, answer, list, and what is still out, in that order.
+  - **Period** (`PeriodBar`): Today, Week, 30d and All in one strip; its last part opens the only menu (session, last
+    hours, month, year, typed hours or days, dates, Reset session, hide history) and takes the name of what was picked there.
+  - **Answer** (`ProfitAnswer`): one card of one height. "+3.75M made this week", flips and ROI, "after 8.59M tax", then what
+    isn't in it. A line that comes or goes takes its room from the chart, so the list never moves. "2 sales not counted" is
+    amber and a link only when the Unresolved queue can hold them all; else it is grey and says why ("sold without a buy":
+    drops, bonds). With older history hidden, the first line says since when ("made since 1 Dec") and has "Show all".
+  - **Chart** (`ProfitChart`): one bar per step for what it made in all; the best and the worst carry their value, in place of
+    a scale, and up to three bars each do. Pointing at a step (or the arrow keys) shows its date, value and what of it came
+    from recipes and investments, in the axis row. Every step opens as the period, down to five minutes, with a link back;
+    Escape goes back too. A step cut by the period ("30d" begins in the middle of a day) says "from 18:00" and opens as
+    exactly that part (`Period.SPAN`). Opened steps aren't kept in the view state, the chosen period is. The axis names the
+    first step, then round ones; every second weekday is enough.
+  - **List** (`ListHeading`, `ProfitLine`): items and recipes together, since only then the rows add up to the profit. The
+    heading has their number (gains and losses apart in its tooltip) and the order. "Biggest first" sorts by size, gain or loss: what
+    explains the total is on top and a big loss can't hide at the end. "Recipes only" is in the same menu; the heading then
+    says "Recipes +3.06M" with a cross. Under a profit stands its ROI; the tax of a row is in its tooltip.
+  - **Still out** (`StillOutBar`): stock at cost over what selling it now would make, and the sales to review over what they
+    sold for, pinned where the Trade tab has its session; a toast takes its place there too. Not profit, so not in the answer.
 - **Header.** Two lines on every page, so nothing below moves: the account (a ring, filled when logged in; "logged out"
   in words where it fits), osrs.cloud (a cloud with "Sign in" or, filled, "Signed in") and About (ⓘ); then the tabs and
   the search beside them. With all accounts, the first offers heading,
@@ -268,14 +284,13 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   |---|---|---|---|
   | `GAIN` / `LOSS` | green / red | signed amounts only (+1.20M, -46.0K), and red for a failure message | states, counts, cards, buttons, categories |
   | `SELECT` | brand orange | what you selected or focused: tab underline, chosen chip, radio dot and outline, opened-row edge, stepper's current step | text, warnings |
-  | `WARN` | amber | needs a look: outbid, undercut, idle, stale price, long-held, missing buy, the Unresolved count and Profit tab badge, "review and confirm" | errors, selection |
+  | `WARN` | amber | needs a look: outbid, undercut, idle, stale price, long-held, missing buy, sales to review and the Profit tab badge, "review and confirm" | errors, selection |
   | `INFO` | blue | information and links: "checking…", info cards, text links, primary buttons, the "Recommended" tag | money, warnings, states |
   | `NEUTRAL` | grey / white | best price (grey diamond), done: collect (white disc with a check; the only check), confidence (dot meter), history kinds, holding buckets, labels and secondary text | — |
 
   Consequences: a card is never tinted by its money (the item page's Holding card is neutral, only its P/L number is
-  coloured); before → after previews are plain text with the changed value bold; the profit bars are one gain green
-  told apart by pattern (flips solid, recipes hatched, investments outlined) with losses red, and today's bar has a
-  grey frame (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
+  coloured); before → after previews are plain text with the changed value bold; the profit bars are green above the line and red below it,
+  and today's label is brighter (not the selection orange); toasts are neutral; the watchlist star is neutral; a done slot is white, not
   blue. Changed after the iteration-2 and iteration-3 reviews (gold, blue, green and red each carried 3-5 meanings).
 
   **Chart series** (item chart, in-game offer chart; `CustomColors.CHART_*`): chart-only hues
@@ -304,8 +319,6 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   down.
 - **First launch.** What's new is folded to its title, one line and two buttons; "Show me" opens it. One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
   inside it) replaces it once dismissed, so the slots stay near the top.
-- **Profit periods.** The period chips are one segmented row that shares the width, so "More" never wraps alone at
-  225 px.
 - **Tabs on drill-ins.** The tabs stay on drill-in pages, and beside a search, without the underline: a
   press goes back to that tab. The GE chip takes the search's place beside them.
 - **Plugin settings button.** About doesn't open RuneLite's settings: plugins have no API for that. It says where to

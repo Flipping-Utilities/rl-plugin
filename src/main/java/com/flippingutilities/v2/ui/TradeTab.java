@@ -152,6 +152,7 @@ public class TradeTab extends Screen
 	 * A toast stands in the session bar's place while it shows, so the lists above keep their height: no row is sliced and
 	 * nothing moves.
 	 */
+	@Override
 	void toastShown(boolean shown)
 	{
 		session.setVisible(!shown);

@@ -13,6 +13,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /** The chart's steps cover the period exactly, whatever the clocks do. */
@@ -71,6 +72,41 @@ public class ProfitBarsTest
 			assertEquals(31, shown(bars(Period.of(Period.Kind.THIS_MONTH), now, zone, 0)).size());
 			assertEquals(12, shown(bars(Period.of(Period.Kind.THIS_YEAR), now, zone, ms(zone, 2026, 11, 1, 0, 0))).size());
 		}
+	}
+
+	/** Opening a step must show what the step counts, no more. */
+	@Test
+	public void aStepKnowsWhatItCounts()
+	{
+		long now = ms(TORONTO, 2026, 12, 9, 18, 20);
+		List<ProfitBar> month = shown(bars(Period.LAST_30D, now, TORONTO, 0));
+		assertTrue(month.get(0).isCut());
+		assertEquals(LocalDateTime.of(2026, 11, 9, 18, 20), month.get(0).getFrom());
+		assertEquals(new Period.Range(ms(TORONTO, 2026, 11, 9, 18, 20), ms(TORONTO, 2026, 11, 10, 0, 0)), month.get(0).getSpan());
+		assertFalse(month.get(1).isCut());
+		assertNull("whole days", month.get(1).getSpan());
+		assertNull("today goes on", month.get(30).getSpan());
+
+		// both hours from one to two when the clocks go back
+		List<ProfitBar> day = shown(bars(Period.TODAY, ms(TORONTO, 2026, 11, 1, 12, 30), TORONTO, 0));
+		assertEquals(day.get(1).getStart(), day.get(2).getStart());
+		assertEquals(day.get(1).getSpan().getToMs(), day.get(2).getSpan().getFromMs());
+		// the hour running now isn't over
+		assertEquals(ms(TORONTO, 2026, 11, 1, 13, 0), day.get(13).getSpan().getToMs());
+
+		// "All" begins with the first sale, which cuts nothing off
+		Period.Range sales = new Period.Range(ms(TORONTO, 2026, 1, 20, 9, 0), now + 1);
+		assertFalse(shown(ProfitBars.of(Period.ALL, sales, now, TORONTO, 0)).get(0).isCut());
+	}
+
+	/** An hour opened from a day, and what is in it. */
+	@Test
+	public void aSpanHasFiveMinuteSteps()
+	{
+		long now = ms(TORONTO, 2026, 12, 9, 18, 20);
+		List<ProfitBar> hour = shown(bars(Period.span(ms(TORONTO, 2026, 12, 8, 14, 0), ms(TORONTO, 2026, 12, 8, 15, 0)), now, TORONTO, 0));
+		assertEquals(12, hour.size());
+		assertFalse(hour.get(11).isFuture());
 	}
 
 	@Test
