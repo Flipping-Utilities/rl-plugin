@@ -178,6 +178,33 @@ public class OtherPcsTest extends RecordingFixture
 		assertEquals(1, trades(c, ITEM).size());
 	}
 
+	/**
+	 * An order placed during the wait, then a crash. It ended on the other PC, which placed the same offer again. The next session
+	 * records both what was left and what the slot shows, and the second isn't the first one further along (seed 3120).
+	 */
+	@Test
+	public void theSameOfferAgainThereAfterACrashDuringTheWait() throws Exception
+	{
+		start(68);
+		login();
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 200);
+		c.rt.read(() -> null).join();
+		game.close();
+		crash(c);
+		now.addAndGet(600_000);
+		runs(0, 300);
+		c = client();
+		sync(c);
+		plugIn(c);
+		login();
+		linesComeIn("pc-b-2", 0, 300);
+		answer();
+		logout();
+		assertUnits("two orders", 500, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+	}
+
 	private static V2Runtime.OtherPcs neverAnswers()
 	{
 		return new V2Runtime.OtherPcs()
