@@ -245,12 +245,13 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			trade(slot, o);
 		}
-		else if (what < 49 && !in && o != null && o.active() && o.price > 1)
+		else if (what < 49 && !in && o != null && o.active() && (!o.buy || o.price > 7))
 		{
 			log.append("cancelled and listed again at another price ").append(slot);
 			game.slots[slot] = null;
-			// what an order from a 1.x client paid shows this isn't it (1.x doesn't keep the listed price)
-			game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 5 > 0 ? o.price - 5 : 1 : o.price + 5);
+			// what an order from a 1.x client paid shows this isn't it (1.x doesn't keep the listed price): fills are up to 2 gp
+			// better than listed, so 5 gp away can't be the same one. A buy at a few gp can't go 5 gp down: nobody could tell
+			game.place(slot, o.item, o.buy, o.total, o.buy ? o.price - 5 : o.price + 5);
 			fill(slot, rnd.nextInt(o.total));
 		}
 		else if (what < 53 && !in)
