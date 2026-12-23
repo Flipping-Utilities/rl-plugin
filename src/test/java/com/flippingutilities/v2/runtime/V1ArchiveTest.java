@@ -1002,6 +1002,39 @@ public class V1ArchiveTest extends MultiClientFixture
 		}
 	}
 
+	/** The user copies the very same file back, with its old date: it stays as long as one 2.0 puts back. */
+	@Test
+	public void theSameFilePutBackByHandStays() throws Exception
+	{
+		String name = seed(885, 20, A);
+		Path file = root.resolve(name + ".json");
+		Client w = upgraded(name);
+		byte[] was = compress(w, name);
+		Map<String, Long> before = filled(w.rt, A);
+		Files.write(file, was);
+		Files.setLastModifiedTime(file, FileTime.fromMillis(now.get() - 400 * DAY));
+		v1MayChange(file);
+		import1x(w); // (the clean-up only takes what was looked at)
+		for (int i = 0; i < 3; i++)
+		{
+			w.rt.cleanUpNow().join();
+			assertTrue("clean-up " + i, Files.exists(file));
+			if (i == 0)
+			{
+				touch(file); // (written just now, on this test's clock)
+			}
+			import1x(w);
+			assertTrue("clean-up " + i, Files.exists(file));
+			now.addAndGet(20 * DAY);
+		}
+		assertArrayEquals(was, Files.readAllBytes(file));
+		assertEquals(before, filled(w.rt, A));
+		now.addAndGet(LATER);
+		w.rt.cleanUpNow().join();
+		assertFalse("then it goes like any other", Files.exists(file));
+		assertArrayEquals(was, unpack(copy()));
+	}
+
 	@Test
 	public void aSaveWhileTheFileIsPutBackIsImported() throws Exception
 	{

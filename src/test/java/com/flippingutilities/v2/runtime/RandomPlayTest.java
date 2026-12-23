@@ -64,8 +64,8 @@ public class RandomPlayTest extends RecordingFixture
 	private boolean switching;
 	private Random more;
 	/**
-	 * The offers 1.x's file has with nothing filled, until 2.0 looks at the slots. One that is listed again at another price before that
-	 * looks like the first one going on: 1.x keeps no listed price.
+	 * The offers 1.x's file has with nothing filled. One that is listed again at another price before 2.0 looks at the slots looks like
+	 * the first one going on: 1.x keeps no listed price. (A login says nothing here: its client can crash before it is saved.)
 	 */
 	private Order[] unfilledIn1x;
 	/** Orders that took the place of such a one: 2.0 may record what they got though nobody saw them run, or not. */
@@ -641,7 +641,6 @@ public class RandomPlayTest extends RecordingFixture
 		log.append("login at ").append(now.get());
 		game.login(name, first, late);
 		in = true;
-		unfilledIn1x = new Order[SLOTS];
 		if (rnd.nextInt(3) > 0)
 		{
 			pause();

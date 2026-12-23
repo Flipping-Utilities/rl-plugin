@@ -190,6 +190,8 @@ public final class V2Runtime implements AutoCloseable
 	/** {@code v1} keys of the one-time notice "1.x used this file" (when a 1.x save was imported; when dismissed). */
 	static final String ONE_X_SAVED = "oneXSavedAt";
 	static final String ONE_X_NOTICE_DONE = "oneXNoticeDone";
+	/** {@code v1} key: when 2.0 last took the 1.x file away, once its compressed copy stood in. One that is there again was put back. */
+	static final String V1_COMPRESSED = "compressedAt";
 	/** {@code v1} key: when 2.0 last removed 1.x's {@code <name>.backup.json} ({@link ProfileCleanup}). */
 	static final String V1_BACKUP_REMOVED = "backupRemovedAt";
 	/** Status key of an account without a v1 file (2.0 only): statuses are keyed by v1 file name otherwise. */
@@ -397,7 +399,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			for (String hash : profile.accounts())
 			{
-				if (away.containsKey(hash))
+				if (heldAside.containsKey(hash))
 				{
 					continue; // what is there isn't its history
 				}
@@ -1339,7 +1341,7 @@ public final class V2Runtime implements AutoCloseable
 		profile.accounts().forEach(this::finishReturn);
 		for (String hash : profile.accounts())
 		{
-			if (away.containsKey(hash))
+			if (heldAside.containsKey(hash))
 			{
 				continue;
 			}
@@ -2907,7 +2909,7 @@ public final class V2Runtime implements AutoCloseable
 		for (V1Files.Candidate c : V1Files.scan(profile))
 		{
 			String file = c.getFile();
-			if (c.isClaimed() || deletedV1(file) || away.containsValue(file) || c.getAccountId() != null && away.containsKey(c.getAccountId()))
+			if (c.isClaimed() || deletedV1(file) || heldAside.containsValue(file) || c.getAccountId() != null && heldAside.containsKey(c.getAccountId()))
 			{
 				continue;
 			}
@@ -4704,7 +4706,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		if (s.getAccountHash() != null && away.containsKey(s.getAccountHash()))
+		if (s.getAccountHash() != null && heldAside.containsKey(s.getAccountHash()))
 		{
 			engine.submit(() ->
 			{
@@ -5354,7 +5356,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (c instanceof NotInPlaceException || c instanceof java.nio.file.FileSystemException)
 			{
-				return new IllegalStateException(away.containsKey(hash) ? AWAY : HELD, e);
+				return new IllegalStateException(heldAside.containsKey(hash) ? AWAY : HELD, e);
 			}
 		}
 		return e;
@@ -5364,7 +5366,7 @@ public final class V2Runtime implements AutoCloseable
 	 * Accounts whose folder a rebuild or a restore moved aside and couldn't move back, and their 1.x files ("": none): nothing opens
 	 * them, or upgrades the file again, until it is there again.
 	 */
-	private final Map<String, String> away = new ConcurrentHashMap<>();
+	private final Map<String, String> heldAside = new ConcurrentHashMap<>();
 
 	/** The folders rebuilds and restores of an account left beside it. */
 	private List<String> asides(String hash) throws IOException
@@ -5396,7 +5398,7 @@ public final class V2Runtime implements AutoCloseable
 	private void goneAside(String hash)
 	{
 		AccountRuntime a = accounts.get(hash);
-		away.put(hash, a == null || a.v1.fileName() == null ? "" : a.v1.fileName());
+		heldAside.put(hash, a == null || a.v1.fileName() == null ? "" : a.v1.fileName());
 		converting.add(hash); // its offers wait in .pending
 		accounts.remove(hash);
 		profile.closeAccount(hash);
@@ -5414,18 +5416,18 @@ public final class V2Runtime implements AutoCloseable
 	/** Writer, every minute: moves such a folder back, and opens the account. */
 	private void bringBackAside()
 	{
-		if (away.isEmpty() || !primary)
+		if (heldAside.isEmpty() || !primary)
 		{
 			return;
 		}
-		recoverAside(away.keySet());
-		for (String hash : new ArrayList<>(away.keySet()))
+		recoverAside(heldAside.keySet());
+		for (String hash : new ArrayList<>(heldAside.keySet()))
 		{
 			if (!profile.accountsDir().joinSegment(hash).exists())
 			{
 				continue;
 			}
-			away.remove(hash);
+			heldAside.remove(hash);
 			converting.remove(hash);
 			try
 			{
@@ -5544,7 +5546,8 @@ public final class V2Runtime implements AutoCloseable
 					JsonObject v1 = a.store.state().v1();
 					out.add(new ProfileCleanup.Account(a.hash, a.v1.fileName(),
 						v1 != null && v1.has("sha256") ? v1.get("sha256").getAsString() : null,
-						v1 != null && v1.has(V1_BACKUP_REMOVED) ? v1.get(V1_BACKUP_REMOVED).getAsLong() : 0, v1Unused(a)));
+						v1 != null && v1.has(V1_BACKUP_REMOVED) ? v1.get(V1_BACKUP_REMOVED).getAsLong() : 0, v1 != null && v1.has(V1_COMPRESSED),
+						v1Unused(a)));
 				}
 				return out;
 			});
@@ -5582,7 +5585,13 @@ public final class V2Runtime implements AutoCloseable
 			return onLedger(() ->
 			{
 				AccountRuntime a = accounts.get(hash);
-				return writing() && settled(a) && v1Unused(a) && v1File.equals(a.v1.fileName()) && run(move);
+				boolean done = writing() && settled(a) && v1Unused(a) && v1File.equals(a.v1.fileName()) && run(move);
+				if (done && !profile.gameRoot().joinSegment(v1File).exists())
+				{
+					a.store.state().v1().addProperty(V1_COMPRESSED, options.now());
+					a.store.saveState();
+				}
+				return done;
 			});
 		}
 
@@ -5596,6 +5605,21 @@ public final class V2Runtime implements AutoCloseable
 		public V1Archive.Importer importer(String hash)
 		{
 			return f -> accounts.get(hash).v1.importAside(f);
+		}
+
+		@Override
+		public void v1PutBack(String hash) throws Exception
+		{
+			onLedger(() ->
+			{
+				AccountRuntime a = accounts.get(hash);
+				if (a != null && a.store.holdsLease() && a.store.state().v1() != null)
+				{
+					a.store.state().v1().remove(V1_COMPRESSED);
+					a.store.saveState();
+				}
+				return null;
+			});
 		}
 
 		@Override
@@ -5710,7 +5734,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			log.debug("the state in {} can't be read", aside.getFileName(), e);
 		}
-		away.put(hash, file == null ? "" : file);
+		heldAside.put(hash, file == null ? "" : file);
 		converting.add(hash);
 		String of = name != null ? name : file != null ? file.replaceFirst("\\.json$", "") : "Account " + hash;
 		publish(file == null ? NO_FILE + hash : file, MigrationStatus.queued(hash, of, file).failed(AWAY, null));

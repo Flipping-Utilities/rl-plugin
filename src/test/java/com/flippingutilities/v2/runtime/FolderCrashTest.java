@@ -533,4 +533,210 @@ public class FolderCrashTest extends MultiClientFixture
 		n.rt.cleanUpNow().join();
 		assertFalse(folders().toString(), folders().toString().contains(".deleting-"));
 	}
+
+	private void more(Client w, String name, String id)
+	{
+		w.rt.onLogin(A, name, now.addAndGet(60_000));
+		w.rt.observe(A, trade(id, true, 5, 50_000, now.get()), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		settle();
+		now.addAndGet(60_000);
+	}
+
+	private void again(String name) throws Exception
+	{
+		for (Client c : live())
+		{
+			close(c);
+		}
+		com.google.common.io.MoreFiles.deleteRecursively(accounts(), com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+		Files.deleteIfExists(root.resolve(name + ".json"));
+		Files.deleteIfExists(root.resolve("b.jsonl"));
+		now.addAndGet(60_000);
+	}
+
+	/** The files are still held at the next start, or the next two: nothing is upgraded or started anew in the account's place. */
+	@Test
+	public void heldAtTheNextStartsToo() throws Exception
+	{
+		for (int how = 0; how < 4; how++)
+		{
+			boolean restore = how < 2;
+			boolean in1x = how != 1;
+			String name = in1x ? seed(8064, 25, A) : "Only In Two";
+			Client w = client();
+			if (in1x)
+			{
+				awaitUpgraded(w, name);
+			}
+			more(w, name, "first");
+			more(w, name, "second");
+			Map<String, Long> all = filled(w.rt, A);
+			Path b = root.resolve("b.jsonl");
+			w.rt.backupTo(A, Filepath.Unchecked.getRooted(b)).join();
+			String what = (restore ? "restore" : "rebuild") + (in1x ? "" : ", no 1.x file") + (how == 3 ? ", played" : "");
+			try (DirFaults f = DirFaults.refuse((from, to) -> to.equals(A)))
+			{
+				if (!in1x && !restore)
+				{
+					continue;
+				}
+				try
+				{
+					(restore ? w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(b)) : w.rt.rebuild(A, MigrationMode.RECALC, null, null)).join();
+					throw new AssertionError("should fail");
+				}
+				catch (CompletionException e)
+				{
+					assertEquals(V2Runtime.AWAY, e.getCause().getMessage());
+				}
+				close(w);
+				for (int start = 0; start < 2; start++)
+				{
+					now.addAndGet(60_000);
+					Client n = client();
+					n.rt.read(() -> null).join();
+					if (how == 3 && start == 1)
+					{
+						more(n, name, "meanwhile");
+						all.put("meanwhile", 5L);
+					}
+					n.rt.tickNow().join();
+					settle();
+					Thread.sleep(200);
+					assertFalse(what + ", start " + start, Files.exists(accounts().resolve(A)));
+					MigrationStatus s = n.rt.statuses().get(in1x ? name + ".json" : V2Runtime.NO_FILE + A);
+					assertEquals(what, MigrationStatus.State.FAILED, s.getState());
+					assertEquals(what, V2Runtime.AWAY, s.getError());
+					assertFalse(what, n.rt.upgraded(A));
+					close(n);
+				}
+			}
+			now.addAndGet(60_000);
+			Client n = client();
+			n.rt.read(() -> null).join();
+			settle();
+			assertTrue(what, n.rt.upgraded(A));
+			assertEquals(what, all, filled(n.rt, A));
+			again(name);
+		}
+	}
+
+	/** The files are free again while the client that started without them runs. */
+	@Test
+	public void freeAMinuteAfterTheStart() throws Exception
+	{
+		String name = seed(8065, 25, A);
+		Client w = upgradedWithMore(name);
+		Map<String, Long> all = filled(w.rt, A);
+		Client n;
+		try (DirFaults f = DirFaults.refuse((from, to) -> to.equals(A)))
+		{
+			try
+			{
+				w.rt.rebuild(A, MigrationMode.RECALC, null, null).join();
+				throw new AssertionError("should fail");
+			}
+			catch (CompletionException e)
+			{
+				assertEquals(V2Runtime.AWAY, e.getCause().getMessage());
+			}
+			close(w);
+			n = client();
+			n.rt.read(() -> null).join();
+			assertFalse(n.rt.upgraded(A));
+		}
+		n.rt.tickNow().join();
+		settle();
+		assertEquals(all, filled(n.rt, A));
+		assertEquals(MigrationStatus.State.MIGRATED, n.rt.statusOf(A).getState());
+	}
+
+	/** What a restore left beside an account that is deleted since stays there, whatever stands in the account's place, and whatever the clock says. */
+	@Test
+	public void whatWasBesideADeletedAccountStaysThere() throws Exception
+	{
+		for (String place : new String[]{"nothing", "account.lock", AccountRuntime.SESSION_FILE, "a cut-off upgrade"})
+		{
+			for (boolean clockBack : new boolean[]{false, true})
+			{
+				String name = seed(8066, 25, A);
+				Client w = upgradedWithMore(name);
+				Path b = root.resolve("b.jsonl");
+				w.rt.backupTo(A, Filepath.Unchecked.getRooted(b)).join();
+				w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(b)).join();
+				now.addAndGet(24 * 3600_000L);
+				more(w, name, "after-the-restore");
+				Map<String, Long> all = filled(w.rt, A);
+				assertTrue(folders().toString(), folders().toString().contains(".before-restore-"));
+				now.addAndGet(clockBack ? -3 * 24 * 3600_000L : 0);
+				w.rt.deleteAccount(A, false).join();
+				close(w);
+				Path dir = accounts().resolve(A);
+				if (place.equals("a cut-off upgrade"))
+				{
+					Files.createDirectories(dir);
+					Files.write(dir.resolve("account.json"), "{\"v\":1,\"migration\":{\"pending\":true}}".getBytes(StandardCharsets.UTF_8));
+				}
+				else if (!place.equals("nothing"))
+				{
+					Files.createDirectories(dir);
+					Files.write(dir.resolve(place), "{}".getBytes(StandardCharsets.UTF_8));
+				}
+				now.addAndGet(60_000);
+				Client n = client();
+				n.rt.read(() -> null).join();
+				settle();
+				String what = place + (clockBack ? ", clock set back" : "");
+				assertFalse(what, n.rt.upgraded(A));
+				assertTrue(what + " " + folders(), folders().toString().contains(".before-restore-"));
+				if (!Files.exists(dir))
+				{
+					n.rt.bringBack(n.rt.deletedAccounts().get(0).getKey()).join();
+					assertEquals(what, all, filled(n.rt, A));
+					assertFalse(what, Files.exists(dir.resolve("beside-at-delete")));
+				}
+				again(name);
+			}
+		}
+	}
+
+	/** While one account waits for its folder, another one is rebuilt: the minute's look for the first doesn't touch it. */
+	@Test
+	public void anotherAccountIsRebuiltMeanwhile() throws Exception
+	{
+		String name = seed(8067, 25, A);
+		String other = seed(8068, 20, "9822");
+		Client w = upgradedWithMore(name);
+		awaitUpgraded(w, other);
+		Map<String, Long> all = filled(w.rt, A);
+		Map<String, Long> others = filled(w.rt, "9822");
+		AtomicBoolean ticked = new AtomicBoolean();
+		try (DirFaults f = DirFaults.refuse((from, to) ->
+		{
+			if (from.startsWith("9822.building-") && to.equals("9822") && ticked.compareAndSet(false, true))
+			{
+				w.rt.tickNow().join();
+			}
+			return to.equals(A);
+		}))
+		{
+			try
+			{
+				w.rt.rebuild(A, MigrationMode.RECALC, null, null).join();
+				throw new AssertionError("should fail");
+			}
+			catch (CompletionException e)
+			{
+				assertEquals(V2Runtime.AWAY, e.getCause().getMessage());
+			}
+			assertTrue(w.rt.rebuild("9822", MigrationMode.RECALC, null, null).join());
+			assertTrue(ticked.get());
+			assertEquals(others, filled(w.rt, "9822"));
+		}
+		w.rt.tickNow().join();
+		settle();
+		assertEquals(all, filled(w.rt, A));
+		assertEquals(others, filled(w.rt, "9822"));
+	}
 }
