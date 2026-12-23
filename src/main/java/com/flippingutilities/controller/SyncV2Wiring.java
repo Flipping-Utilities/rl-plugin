@@ -18,6 +18,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -43,8 +44,13 @@ import okhttp3.OkHttpClient;
  * client with short ones for the last push and the releases at stop ({@link #STOP_CALL_TIMEOUT_S}).</p>
  */
 @Slf4j
-final class SyncV2Wiring implements AutoCloseable, SyncControl
+final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherPcs
 {
+	/** When the last round that pulled everything began: for the clients of this PC that don't sync ({@link #pull}). */
+	static final String PULLED_FILE = "sync-v2.pulled";
+	/** One older than this: the client that syncs has stopped, or can't. */
+	static final long PULLED_RECENTLY_MS = 3 * SyncV2Engine.SYNC_INTERVAL_MS;
+	private static final long PULLED_LOOK_MS = 500;
 	static final long TICK_MS = 5_000;
 	static final String CURSOR_FILE = "sync-v2.json";
 	static final long CONNECT_TIMEOUT_S = 15;
@@ -131,17 +137,100 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl
 	void start()
 	{
 		cloud.attachSync(this);
-		task = cloud.scheduleOnSyncThread(() ->
+		task = cloud.scheduleOnSyncThread(this::tick, TICK_MS);
+		runtime.setOtherPcs(this);
+	}
+
+	private void tick()
+	{
+		try
 		{
-			try
+			published(engine.tick());
+			long pulled = engine.pulledAllAt();
+			if (pulled > 0 && pulled != markedPull)
 			{
-				published(engine.tick());
+				markedPull = pulled;
+				com.flippingutilities.v2.storage.AtomicFiles.write(runtime.profile().accountsDir(), PULLED_FILE,
+					String.valueOf(pulled).getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
 			}
-			catch (RuntimeException e)
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("sync v2 tick failed", e);
+		}
+	}
+
+	/** Sync thread. */
+	private long markedPull;
+
+	@Override
+	public CompletableFuture<?> pull()
+	{
+		if (!enabled(cloud, syncTrades))
+		{
+			return null;
+		}
+		if (!runtime.isWriter())
+		{
+			return pullOfTheWriter();
+		}
+		CompletableFuture<Void> f = engine.nextPull();
+		if (f != null)
+		{
+			cloud.scheduleOnSyncThread(this::tick, 0);
+		}
+		return f;
+	}
+
+	/**
+	 * Another client of this PC syncs for all of them. It sees this login within its 2 s look at the logins and syncs at its next
+	 * tick; its {@link #PULLED_FILE} says when it pulled.
+	 */
+	private CompletableFuture<?> pullOfTheWriter()
+	{
+		long asked = System.currentTimeMillis();
+		if (asked - pulledAt() > PULLED_RECENTLY_MS)
+		{
+			return null;
+		}
+		CompletableFuture<Void> f = new CompletableFuture<>();
+		ScheduledFuture<?> look = cloud.scheduleOnSyncThread(() ->
+		{
+			if (pulledAt() >= asked || System.currentTimeMillis() - asked > PULLED_RECENTLY_MS)
 			{
-				log.warn("sync v2 tick failed", e);
+				f.complete(null);
 			}
-		}, TICK_MS);
+		}, PULLED_LOOK_MS);
+		if (look == null)
+		{
+			return null;
+		}
+		f.whenComplete((v, e) -> look.cancel(false));
+		return f;
+	}
+
+	private long pulledAt()
+	{
+		try
+		{
+			Filepath f = runtime.profile().accountsDir().joinSegment(PULLED_FILE);
+			return !f.exists() ? 0 : Long.parseLong(new String(com.flippingutilities.v2.storage.AtomicFiles.read(f),
+				java.nio.charset.StandardCharsets.UTF_8).trim());
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return 0;
+		}
+	}
+
+	@Override
+	public void push()
+	{
+		if (enabled(cloud, syncTrades) && runtime.isWriter())
+		{
+			engine.requestSync();
+			cloud.scheduleOnSyncThread(this::tick, 0);
+		}
 	}
 
 	/** New local work (an offer recorded) or a login: sync on the next tick. Never blocks (client thread). */
@@ -215,6 +304,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl
 	public void close()
 	{
 		cloud.detachSync(this);
+		runtime.setOtherPcs(null);
 		if (task != null)
 		{
 			task.cancel(false);

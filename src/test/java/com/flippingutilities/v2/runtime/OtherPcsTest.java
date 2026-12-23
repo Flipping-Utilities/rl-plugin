@@ -1,0 +1,349 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.runtime.GameSim.Order;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * The player changes PC, and the other PC's lines come here by sync just after the login: what the GE shows waits for them
+ * ({@link V2Runtime.OtherPcs}), or an order placed there would count twice. {@code MultiPcSyncTest} has the same with two PCs
+ * and a site.
+ */
+public class OtherPcsTest extends RecordingFixture
+{
+	private static final int ITEM = 100;
+
+	private final List<CompletableFuture<Void>> pulls = new ArrayList<>();
+	private int pushes;
+	/** Sync is on and the site answers. */
+	private boolean online = true;
+
+	private void sync(Client on)
+	{
+		on.rt.setOtherPcs(new V2Runtime.OtherPcs()
+		{
+			@Override
+			public CompletableFuture<?> pull()
+			{
+				if (!online)
+				{
+					return null;
+				}
+				CompletableFuture<Void> f = new CompletableFuture<>();
+				pulls.add(f);
+				return f;
+			}
+
+			@Override
+			public void push()
+			{
+				pushes++;
+			}
+		});
+	}
+
+	private void start(long seed) throws Exception
+	{
+		begin(seed);
+		sync(c);
+		login();
+		answer();
+		logout();
+		now.addAndGet(600_000);
+	}
+
+	/** The last pull asked for is over. */
+	private void answer() throws Exception
+	{
+		pulls.get(pulls.size() - 1).complete(null);
+		rest();
+	}
+
+	private void runs(int slot, int filled)
+	{
+		game.slots[slot] = new Order(ITEM, true, 1000, 50);
+		game.slots[slot].filled = filled;
+		game.slots[slot].spent = filled * 50;
+	}
+
+	/** The other PC placed the order and saw 300 of it. */
+	private void linesComeIn(String id, int slot, int filled) throws Exception
+	{
+		long at = now.get() - 60_000;
+		c.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id(id).account(A).itemId(ITEM).buy(true).slot(slot).offerPrice(50L).totalQty(1000).filledQty(filled)
+				.spent(filled * 50).state(TradeState.ACTIVE).createdAt(at - 1000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId(id).seq(0).account(A).itemId(ITEM).buy(true).qty(filled).spent(filled * 50).atMin(at)
+				.atMax(at).quality(Quality.LIVE).build())).join();
+	}
+
+	@Test
+	public void anOrderPlacedThereCountsOnce() throws Exception
+	{
+		start(70);
+		runs(0, 300);
+		login();
+		assertUnits("waits", 0, ITEM);
+		assertEquals("the slots show it at once", 300, game.plugin.tracker().slot(0).getFilledQty());
+		game.fill(0, 100);
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		assertEquals("the slot has the trade's id", "pc-b-1", game.plugin.tracker().slot(0).getId());
+		game.fill(0, 600);
+		game.collect(0);
+		rest();
+		logout();
+		assertUnits("one order", 1000, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** It was known here already, went on there, and shows more now: its fills are the other PC's to tell. */
+	@Test
+	public void anOrderPlacedHereThatWentOnThereCountsOnce() throws Exception
+	{
+		begin(71);
+		sync(c);
+		login();
+		answer();
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 200);
+		rest();
+		logout();
+		TradeRecord t = trades(c, ITEM).get(0);
+		now.addAndGet(600_000);
+		runs(0, 300);
+		login();
+		long at = now.get() - 60_000;
+		c.rt.engine().append(A, Arrays.asList(t.toBuilder().filledQty(300).spent(15_000).updatedAt(at).build(),
+			FillRecord.builder().tradeId(t.getId()).seq(1).account(A).itemId(ITEM).buy(true).qty(100).spent(5_000).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		answer();
+		game.fill(0, 700);
+		rest();
+		logout();
+		assertUnits("one order", 1000, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** It ended there, and this PC would have closed it as "ended unseen" before the lines came. */
+	@Test
+	public void anOrderThatEndedThereKeepsItsEnd() throws Exception
+	{
+		begin(72);
+		sync(c);
+		login();
+		answer();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 200);
+		rest();
+		logout();
+		TradeRecord t = trades(c, ITEM).get(0);
+		now.addAndGet(600_000);
+		game.slots[0] = null;
+		login();
+		long at = now.get() - 60_000;
+		c.rt.engine().append(A, Arrays.asList(
+			t.toBuilder().filledQty(1000).spent(50_000).state(TradeState.COMPLETE).updatedAt(at).build(),
+			FillRecord.builder().tradeId(t.getId()).seq(1).account(A).itemId(ITEM).buy(true).qty(800).spent(40_000).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		answer();
+		logout();
+		assertUnits("all of it", 1000, ITEM);
+		assertEquals(TradeState.COMPLETE, trades(c, ITEM).get(0).getState());
+		assertNull(trades(c, ITEM).get(0).getExtra());
+	}
+
+	/** Nothing is waited for without sync, or while the site can't be reached. */
+	@Test
+	public void withoutSyncOffersAreRecordedAtOnce() throws Exception
+	{
+		online = false;
+		begin(73);
+		sync(c);
+		login();
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 5);
+		c.rt.read(() -> null).join();
+		rest();
+		logout();
+		assertUnits("at once", 5, ITEM);
+		assertEquals("the logout still asks to push", 1, pushes);
+	}
+
+	@Test
+	public void noAnswerInTime() throws Exception
+	{
+		start(74);
+		c.rt.otherPcsMs = 200;
+		runs(0, 300);
+		login();
+		await("recorded without the other PC's lines", () ->
+		{
+			try
+			{
+				rest();
+				return units(ITEM) == 300;
+			}
+			catch (Exception e)
+			{
+				throw new RuntimeException(e);
+			}
+		});
+		answer(); // too late: nothing happens twice
+		game.fill(0, 100);
+		rest();
+		logout();
+		assertUnits("once", 400, ITEM);
+	}
+
+	/** What moved while logged out keeps the time range it has from the last logout, however long it waits. */
+	@Test
+	public void theWaitDoesntMoveTheFills() throws Exception
+	{
+		begin(75);
+		sync(c);
+		login();
+		answer();
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 200);
+		rest();
+		long left = now.get();
+		logout();
+		now.addAndGet(600_000);
+		runs(0, 500);
+		long back = now.get();
+		login();
+		logout(); // still waiting
+		answer();
+		assertUnits("both sessions", 500, ITEM);
+		List<FillRecord> fills = new ArrayList<>();
+		c.rt.read(() ->
+		{
+			c.rt.profile().account(A).loadItem(ITEM, e ->
+			{
+				if (e.getRecord() instanceof FillRecord)
+				{
+					fills.add((FillRecord) e.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		FillRecord away = fills.get(fills.size() - 1);
+		assertEquals(300, away.getQty());
+		assertTrue("from the logout on", away.getAtMin() >= left && away.getAtMin() < back);
+	}
+
+	@Test
+	public void theClientStopsDuringTheWait() throws Exception
+	{
+		for (boolean crash : new boolean[]{false, true})
+		{
+			start(crash ? 76 : 77);
+			runs(0, 300);
+			login();
+			game.fill(0, 700);
+			game.collect(0); // nothing in the GE shows it any more
+			c.rt.read(() -> null).join();
+			assertUnits("waits", 0, ITEM);
+			game.close();
+			if (crash)
+			{
+				crash(c);
+			}
+			else
+			{
+				close(c);
+			}
+			c = client();
+			sync(c);
+			plugIn(c);
+			linesComeIn("pc-b-1", 0, 300);
+			login();
+			answer();
+			logout();
+			assertUnits("kept in .pending", 1000, ITEM);
+			assertEquals(1, trades(c, ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+			pulls.clear();
+		}
+	}
+
+	/** Out and in again before the first answer: both logins' offers wait for the second one's. */
+	@Test
+	public void anotherLoginDuringTheWait() throws Exception
+	{
+		start(78);
+		runs(0, 300);
+		login();
+		CompletableFuture<Void> first = pulls.get(pulls.size() - 1);
+		game.fill(0, 100);
+		logout();
+		now.addAndGet(5_000);
+		login();
+		first.complete(null);
+		rest();
+		assertUnits("the second pull isn't over", 0, ITEM);
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		game.fill(0, 600);
+		rest();
+		logout();
+		assertUnits("one order", 1000, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** Another account logs in during the wait: each waits for its own login's pull. */
+	@Test
+	public void anotherAccountLogsInDuringTheWait() throws Exception
+	{
+		start(79);
+		runs(0, 300);
+		login();
+		logout();
+		c.rt.onLogin("9702", "Somebody Else", now.get());
+		c.rt.read(() -> null).join();
+		linesComeIn("pc-b-1", 0, 300);
+		pulls.get(pulls.size() - 2).complete(null);
+		c.rt.read(() -> null).join();
+		settle();
+		c.rt.onLogout("9702");
+		assertUnits("recorded though another account plays", 300, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** The other PC's order isn't the only one: an order placed here right after the login is recorded in its turn. */
+	@Test
+	public void ordersPlacedDuringTheWait() throws Exception
+	{
+		start(80);
+		runs(0, 300);
+		login();
+		game.place(1, 101, true, 10, 50);
+		game.fill(1, 10);
+		game.collect(1);
+		game.place(1, 101, true, 10, 50);
+		game.fill(1, 4);
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		logout();
+		assertUnits("both", 14, 101);
+		assertEquals(2, trades(c, 101).size());
+		assertUnits("nothing twice", 300, ITEM);
+		assertTrue("each logout asks to push", pushes >= 2);
+	}
+}
