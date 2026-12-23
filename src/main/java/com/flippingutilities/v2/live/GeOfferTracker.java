@@ -165,9 +165,15 @@ public final class GeOfferTracker
 				return Result.nothing(slots[i]);
 			}
 		}
-		// the first look at the slot since the last session: whatever it shows happened while nobody watched, except an order
-		// that starts (the slot was empty at the login, and the GE wasn't read yet)
-		beforeLogin |= t != null && t.isRestored() && (e.getFilledQty() > 0 || t.continuedBy(e, true));
+		if (t != null && t.isRestored() && !beforeLogin && e.isStart())
+		{
+			// the login would have shown the slot's order: it was empty, and this one starts (the GE isn't read yet). It can look
+			// just like the last session's, which had nothing filled either. (A GE that loads late shows that one here: with
+			// nothing recorded of it, a new id costs nothing)
+			t = null;
+		}
+		// the first look at the slot since the last session: whatever it shows happened while nobody watched
+		beforeLogin |= t != null && t.isRestored();
 		if (t != null && t.sameAs(e))
 		{
 			if (t.isRestored())

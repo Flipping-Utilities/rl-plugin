@@ -485,6 +485,17 @@ public final class FillCoalescer
 		return pending.containsKey(t.getId()) || family.values().stream().anyMatch(j -> j.trade != null);
 	}
 
+	/**
+	 * Nothing is recorded under this id, but the journal has an order that came into the slot after the tracker saw this one:
+	 * that was this one, gone on elsewhere under another id, or what followed it. Either way the slot doesn't show it any more
+	 * once that one ended.
+	 */
+	public static boolean isPast(OfferSeen seen, List<TradeRecord> slots, boolean waited)
+	{
+		TradeRecord t = seen.getTrade();
+		return newest(t.getSlot(), t.getId(), t.getCreatedAt(), slots, waited ? seen.getAtMax() : Long.MAX_VALUE) != null;
+	}
+
 	/** An id of its own for another order that came under a recorded order's id. */
 	public String anotherId(TradeRecord t) throws IOException
 	{
@@ -535,7 +546,9 @@ public final class FillCoalescer
 		TradeRecord match = null;
 		for (TradeRecord t : openIn(offer.getSlot(), elsewhere))
 		{
-			if (SameOrder.fits(SameOrder.of(t), now) && !SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt())
+			// (one recorded before its first fill, from a 1.x file, holds no units: whatever fits goes on with it)
+			if (SameOrder.fits(SameOrder.of(t), now)
+				&& (t.getFilledQty() == 0 || !SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt()))
 				&& !(waited && t.getCreatedAt() > seen.getAtMax()) && after(t, seen, elsewhere, waited) == null
 				&& (match == null || t.getUpdatedAt() > match.getUpdatedAt()))
 			{

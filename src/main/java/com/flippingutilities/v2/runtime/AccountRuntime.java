@@ -583,6 +583,11 @@ final class AccountRuntime
 				coalescer.endOthers(slot, open.getId(), elsewhere, offer.getAtMax(), waited);
 				return offer;
 			}
+			boolean past = !ended && FillCoalescer.isPast(offer, elsewhere, waited);
+			if (past)
+			{
+				offer = offer.firstSeen();
+			}
 			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
 			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
 			{
@@ -592,6 +597,9 @@ final class AccountRuntime
 			if (ended)
 			{
 				offer = offer.withId(coalescer.anotherId(offer.getTrade()));
+			}
+			if (ended || past)
+			{
 				replaced.put(was, new RecordedAs(offer.getTrade().getId(), offer.getTrade().getCreatedAt()));
 			}
 			coalescer.endOthers(slot, offer.getTrade().getId(), elsewhere, offer.getAtMax(), waited);
