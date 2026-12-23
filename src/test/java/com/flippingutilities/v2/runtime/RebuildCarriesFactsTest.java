@@ -211,4 +211,42 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		assertEquals(before.size(), filled(w.rt, A).size());
 		assertEquals(Long.valueOf(100), filled(w.rt, A).get("placed-in-2"));
 	}
+
+	/** What 2.0 recorded was never in the 1.x file: the next 1.x save doesn't "lack" it. */
+	@Test
+	public void after1xSavesAgainNobodyIsAskedAbout2Point0sTrades() throws Exception
+	{
+		String name = seed(72, 30, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		for (int i = 0; i < 5; i++)
+		{
+			now.addAndGet(60_000);
+			w.rt.observe(A, trade("made-in-2-" + i, i % 2 == 0, 5, 45_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		}
+		w.rt.onLogout(A);
+		settle();
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			assertTrue(w.rt.rebuild(A, mode, null, null).join());
+			settle();
+			V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+			hub.login(name);
+			hub.place(1333, true, 7, 9_000, 7, now.addAndGet(60_000));
+			hub.logout();
+			w.rt.checkV1Soon();
+			settle();
+			assertEquals(mode + "", java.util.Collections.emptyList(), w.rt.pendingDeletions(A).join().getTrades());
+			assertEquals(Long.valueOf(5), filled(w.rt, A).get("made-in-2-0"));
+		}
+		// one that 1.x does delete is asked about, still
+		String gone = v1Offers(root.resolve(name + ".json")).stream().filter(filled(w.rt, A)::containsKey).findFirst().get();
+		HeldDeletionsTest.removeFromV1(root.resolve(name + ".json"), java.util.Collections.singleton(gone));
+		v1MayChange(root.resolve(name + ".json"));
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(java.util.Collections.singletonList(gone), w.rt.pendingDeletions(A).join().getTrades().stream()
+			.map(com.flippingutilities.v2.model.TradeRecord::getId).collect(java.util.stream.Collectors.toList()));
+	}
 }

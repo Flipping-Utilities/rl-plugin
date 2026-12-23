@@ -671,6 +671,8 @@ public class RandomPlayTest extends RecordingFixture
 	private void check() throws Exception
 	{
 		Client w = writer();
+		// nobody deletes anything in 1.x here
+		assertEquals("asked about, " + log, new ArrayList<Object>(), w.rt.pendingDeletions(A).join().getTrades());
 		Map<Integer, Long> got = recorded(w);
 		Map<Integer, List<Order>> byItem = new LinkedHashMap<>();
 		game.orders.forEach(o -> byItem.computeIfAbsent(o.item, k -> new ArrayList<>()).add(o));

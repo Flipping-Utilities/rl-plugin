@@ -276,6 +276,21 @@ public final class V1Sync
 		store.state().v1().add(MIRRORED, o);
 	}
 
+	/**
+	 * Right after a conversion: the v1 file holds what is journaled so far, and nothing that comes from now on, however old it is
+	 * (what 2.0 recorded before a rebuild is journaled again in its own months).
+	 */
+	public void fileHoldsWhatIsHere() throws IOException
+	{
+		Map<YearMonth, Long> ends = new java.util.TreeMap<>();
+		for (YearMonth m : store.months())
+		{
+			ends.put(m, store.monthEnd(m));
+		}
+		saveCursor(ends);
+		store.saveState();
+	}
+
 	/** True when the line at {@code position} was already in the v1 file at the last write. */
 	private static boolean mirrored(Map<YearMonth, Long> ends, long position)
 	{
@@ -493,8 +508,8 @@ public final class V1Sync
 		}
 		if (names.anothers(fileName()))
 		{
-			throw new IOException(baseName() + " is another account's name now. Log in on this account once, so 2.0 knows its name,"
-				+ " then restore its file");
+			throw new IOException(fileName() + " is another account's file. Log in on this account once, so 2.0 knows its name, then"
+				+ " restore its file");
 		}
 		String hash = store.accountHash();
 		JsonObject v1 = store.state().v1();
@@ -507,15 +522,22 @@ public final class V1Sync
 			}
 			checkForExternalChanges();
 			boolean there = gameRoot.joinSegment(fileName()).exists();
-			sha = V1Archive.putBack(gameRoot, hash, fileName(), there ? num(v1, "size") : -1, there ? num(v1, "mtime") : -1, store.options());
+			sha = V1Archive.putBack(gameRoot, hash, fileName(), there ? num(v1, "size") : -1, there ? num(v1, "mtime") : -1, store.options(),
+				this::importAside);
 		}
 		if (!v1.has("sha256") || !sha.equals(v1.get("sha256").getAsString()))
 		{
 			// what was mirrored speaks of a file 1.x started since: nothing counts as in this one (V1Files.attach)
 			v1.remove(MIRRORED);
 			v1.remove(BASES);
-			v1.remove(STAMP0);
 			v1.addProperty("mirroredPos", 0L);
+			// a 1.x client carries it along: a save with it is of one that loaded this file
+			Long stamp = stampOf(new V1Source(fileName(), gameRoot.joinSegment(fileName())));
+			v1.remove(STAMP0);
+			if (stamp != null)
+			{
+				v1.addProperty(STAMP0, stamp);
+			}
 			fromFile.clear();
 		}
 		Filepath file = gameRoot.joinSegment(fileName());
@@ -525,6 +547,47 @@ public final class V1Sync
 		// last: until then, what the file lacks doesn't look deleted
 		V1Archive.retire(gameRoot, hash, store.options());
 		log.info("{} is back from its compressed copy", fileName());
+	}
+
+	private static Long stampOf(V1Source file) throws IOException
+	{
+		try (InputStream in = file.open())
+		{
+			return V1Reader.read(in, (itemId, name, by, offers) -> { }).lastModifiedAt;
+		}
+	}
+
+	/** Takes in a file a 1.x client saved that lost its name to another save (nothing it lacks was deleted). */
+	public void importAside(Filepath file) throws IOException
+	{
+		reimport(file, null, true, null);
+	}
+
+	/**
+	 * How many finished trades that came from the 1.x file {@code source} lacks: a rebuild from it would drop them. Trades deleted
+	 * in 2.0 don't count, nor those of {@code after} the upgrade, which a rebuild carries over.
+	 */
+	public int missingFrom(V1Source source, long after) throws IOException
+	{
+		V1BackupFile.Content now = new V1BackupFile.Content(source);
+		Set<String> missing = new HashSet<>();
+		store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) e.getRecord();
+				if (t.isDeleted())
+				{
+					missing.remove(t.getId());
+				}
+				else if (e.getArrivedAt() <= after && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
+					&& !now.has(t.getId(), t.getItemId(), t.isBuy(), t.getUpdatedAt(), t.getFilledQty(), t.getSpent() / t.getFilledQty()))
+				{
+					missing.add(t.getId());
+				}
+			}
+		});
+		return missing.size();
 	}
 
 	/** Links an account that has no v1 file to a new one under its current name (the escape hatch creates it). */
@@ -1250,16 +1313,24 @@ public final class V1Sync
 			stamp[0] = s.lastModifiedAt;
 		}
 		Map<YearMonth, Long> base = linked ? baseFor(stamp[0]) : null;
-		if (linked && base == null && !archived() && V1Archive.standInAgain(gameRoot, store.accountHash(), file, id ->
+		Set<String> gone = new HashSet<>();
+		V1Archive.Fuller fuller = !linked || archived() ? null : V1Archive.fuller(gameRoot, store.accountHash(), file, id ->
 		{
 			Known k = known.get(id);
 			return k != null && k.deleted;
-		}))
+		});
+		if (fuller != null && base == null)
 		{
 			// the client that saved it never loaded the file that was put back: nothing it lacks was deleted
+			V1Archive.standInAgain(gameRoot, store.accountHash(), fuller);
 			mirrored = null;
 			fromFile.clear();
 			store.state().v1().addProperty(SHRANK_AT, store.options().now());
+		}
+		else if (fuller != null)
+		{
+			// it did load it: those were removed in 1.x
+			fuller.getMissing().forEach(id -> gone.add(aliases.getOrDefault(id, id)));
 		}
 		if (linked)
 		{
@@ -1375,6 +1446,8 @@ public final class V1Sync
 				log.info("{}: {} open orders were replaced in their GE slot by 1.x; closed as cancelled", report.file,
 					superseded.size());
 			}
+			gone.removeIf(offers::containsKey);
+			pending.addAll(gone);
 			pending.removeIf(id -> !known.containsKey(id));
 			remirror.removeAll(pending);
 			report.deletionsHeld = pending.size();

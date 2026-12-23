@@ -90,16 +90,31 @@ public final class V1Archive
 	/** Where a review or a rebuild reads the account's 1.x history: the {@link #source}, or a copy that has more. Reads both in full. */
 	public static V1Source fullSource(Filepath gameRoot, String hash, String name) throws IOException
 	{
-		Filepath fuller = standsIn(gameRoot, hash) ? null : fuller(gameRoot, hash, gameRoot.joinSegment(name), id -> false);
-		return fuller == null ? source(gameRoot, hash, name) : new V1Source(name, fuller);
+		Fuller fuller = standsIn(gameRoot, hash) ? null : fuller(gameRoot, hash, gameRoot.joinSegment(name), id -> false);
+		V1Source out = fuller == null ? source(gameRoot, hash, name) : new V1Source(name, fuller.copy);
+		if (standsIn(gameRoot, hash))
+		{
+			out.sha256(); // to its end: damage in the middle would look like a 1.x file nobody can read
+		}
+		return out;
+	}
+
+	/** A copy that was put back, and what the file lacks of it now. */
+	@Value
+	static class Fuller
+	{
+		Filepath copy;
+		/** Finished orders, by trade id. */
+		List<String> missing;
 	}
 
 	/**
-	 * A copy that was put back and holds trades the file lacks now, or null. Reads both in full.
+	 * A copy that was put back and holds trades the file lacks now, or null. Reads both in full. A copy that can't be read says
+	 * nothing.
 	 *
 	 * @param deleted trade ids nobody misses: deleted in 2.0
 	 */
-	private static Filepath fuller(Filepath gameRoot, String hash, Filepath file, Predicate<String> deleted) throws IOException
+	static Fuller fuller(Filepath gameRoot, String hash, Filepath file, Predicate<String> deleted) throws IOException
 	{
 		List<Filepath> originals = others(gameRoot, hash);
 		originals.removeIf(f -> f.getFileName().endsWith(SINCE + GZ));
@@ -107,25 +122,37 @@ public final class V1Archive
 		originals.sort(Comparator.comparing((Filepath f) -> f.getFileName().length()).thenComparing(Filepath::getFileName).reversed());
 		for (Filepath f : originals)
 		{
-			if (V1BackupFile.holdsMore(f, file, deleted, false))
+			V1BackupFile.Missing m;
+			try
 			{
-				return f;
+				m = V1BackupFile.missing(new V1Source(f.getFileName(), f), new V1Source(file.getFileName(), file));
+			}
+			catch (IOException e)
+			{
+				log.warn("{} and {} can't be compared", file.getFileName(), f.getFileName(), e);
+				continue;
+			}
+			List<String> trades = new ArrayList<>(m.getTrades());
+			trades.removeIf(deleted);
+			if (!trades.isEmpty() || m.isRecipeFlips())
+			{
+				return new Fuller(f, trades);
 			}
 		}
 		return null;
 	}
 
-	/** {@link #fuller}'s copy stands in for the file again. False when the file has everything. */
-	static boolean standInAgain(Filepath gameRoot, String hash, Filepath file, Predicate<String> deleted) throws IOException
+	/** {@link #fuller}'s copy stands in for the file again. */
+	static void standInAgain(Filepath gameRoot, String hash, Fuller fuller) throws IOException
 	{
-		Filepath fuller = fuller(gameRoot, hash, file, deleted);
-		if (fuller == null)
-		{
-			return false;
-		}
-		Dirs.move(fuller, copy(gameRoot, hash));
-		log.warn("{} lacks trades its copy has: the copy stands in again", file.getFileName());
-		return true;
+		Dirs.move(fuller.copy, copy(gameRoot, hash));
+		log.warn("account {}: its 1.x file lacks {} trades its copy has: the copy stands in again", hash, fuller.missing.size());
+	}
+
+	/** Takes in what a 1.x client saved in a file that is about to lose its name. */
+	public interface Importer
+	{
+		void take(Filepath file) throws IOException;
 	}
 
 	// ------------------------------------------------------------------ compressing it
@@ -205,7 +232,8 @@ public final class V1Archive
 	 * @param step told between the steps (tests stop there)
 	 * @return false when the file changed since {@link #prepare}, or can't be taken away: it stays
 	 */
-	public static boolean replace(Filepath gameRoot, Ready r, StoreOptions options, Consumer<String> step) throws IOException
+	public static boolean replace(Filepath gameRoot, Ready r, StoreOptions options, Importer importer, Consumer<String> step)
+		throws IOException
 	{
 		Filepath aside = dir(gameRoot).joinSegment(r.hash + LEAVING);
 		if (!unchanged(r.file, r.size, r.mtime) || aside.exists())
@@ -250,7 +278,7 @@ public final class V1Archive
 				log.debug("{} can't be deleted: it stays", r.file.getFileName(), e);
 			}
 		}
-		giveBack(gameRoot, r.hash, aside, r.file, options);
+		giveBack(gameRoot, r.hash, aside, r.file, options, importer);
 		retire(gameRoot, r.hash, options);
 		return false;
 	}
@@ -272,8 +300,12 @@ public final class V1Archive
 		}
 	}
 
-	/** A file taken aside gets its name again; when a 1.x client saved another one there meanwhile, it is kept compressed. */
-	private static void giveBack(Filepath gameRoot, String hash, Filepath aside, Filepath file, StoreOptions options) throws IOException
+	/**
+	 * A file taken aside gets its name again. When a 1.x client saved another one there meanwhile, what it holds is imported, and
+	 * it is kept compressed.
+	 */
+	private static void giveBack(Filepath gameRoot, String hash, Filepath aside, Filepath file, StoreOptions options, Importer importer)
+		throws IOException
 	{
 		if (!file.exists())
 		{
@@ -290,6 +322,7 @@ public final class V1Archive
 				}
 			}
 		}
+		importer.take(aside);
 		keep(gameRoot, hash, aside, options);
 		aside.delete();
 	}
@@ -301,7 +334,7 @@ public final class V1Archive
 	}
 
 	/** Finishes what a stop left between two steps of {@link #replace} or {@link #putBack}. Ledger thread. */
-	public static void settle(Filepath gameRoot, String hash, String name, StoreOptions options) throws IOException
+	public static void settle(Filepath gameRoot, String hash, String name, StoreOptions options, Importer importer) throws IOException
 	{
 		Filepath file = gameRoot.joinSegment(name);
 		Filepath leaving = dir(gameRoot).joinSegment(hash + LEAVING);
@@ -314,7 +347,7 @@ public final class V1Archive
 			else
 			{
 				// 1.x saved it at the last moment: it is the account's file again
-				giveBack(gameRoot, hash, leaving, file, options);
+				giveBack(gameRoot, hash, leaving, file, options, importer);
 				if (standsIn(gameRoot, hash))
 				{
 					retire(gameRoot, hash, options);
@@ -324,7 +357,7 @@ public final class V1Archive
 		Filepath replaced = dir(gameRoot).joinSegment(hash + REPLACED);
 		if (replaced.exists())
 		{
-			giveBack(gameRoot, hash, replaced, file, options);
+			giveBack(gameRoot, hash, replaced, file, options, importer);
 		}
 	}
 
@@ -359,7 +392,8 @@ public final class V1Archive
 	 * @param size  and {@code mtime}: the file 1.x started, as it was imported (-1 without one)
 	 * @return SHA-256 of the file, or null when 1.x saved its own meanwhile: import that, and try again
 	 */
-	static String putBack(Filepath gameRoot, String hash, String name, long size, long mtime, StoreOptions options) throws IOException
+	static String putBack(Filepath gameRoot, String hash, String name, long size, long mtime, StoreOptions options, Importer importer)
+		throws IOException
 	{
 		Filepath copy = copy(gameRoot, hash);
 		Filepath file = gameRoot.joinSegment(name);
@@ -374,13 +408,13 @@ public final class V1Archive
 				throw new IOException("the 1.x file written from its compressed copy isn't the same; nothing changed");
 			}
 			step("unpacked " + name);
-			settle(gameRoot, hash, name, options);
+			settle(gameRoot, hash, name, options, importer);
 			if (file.exists())
 			{
 				Dirs.move(file, aside);
 				if (!unchanged(aside, size, mtime))
 				{
-					giveBack(gameRoot, hash, aside, file, options);
+					giveBack(gameRoot, hash, aside, file, options, importer);
 					return null;
 				}
 				if (!same(aside, copy))

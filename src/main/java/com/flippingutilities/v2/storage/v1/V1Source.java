@@ -2,10 +2,13 @@ package com.flippingutilities.v2.storage.v1;
 
 import com.flippingutilities.v2.storage.export.RollingBackups;
 import com.flippingutilities.v2.storage.ProfileStore;
+import java.io.EOFException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Collections;
 import java.util.Map;
+import java.util.zip.ZipException;
 import lombok.Value;
 import net.runelite.client.util.Filepath;
 
@@ -54,7 +57,18 @@ public class V1Source
 	/** The 1.x bytes, uncompressed. */
 	public InputStream open() throws IOException
 	{
-		return RollingBackups.open(file);
+		if (!file.getFileName().endsWith(".gz"))
+		{
+			return RollingBackups.open(file);
+		}
+		try
+		{
+			return new Unpacked(RollingBackups.open(file));
+		}
+		catch (ZipException | EOFException e)
+		{
+			throw damaged(e);
+		}
 	}
 
 	/** SHA-256 of the 1.x bytes. */
@@ -63,6 +77,46 @@ public class V1Source
 		try (InputStream in = open())
 		{
 			return V1Converter.sha256(in);
+		}
+	}
+
+	private static IOException damaged(IOException e)
+	{
+		return new IOException("The compressed copy of the 1.x file is damaged", e);
+	}
+
+	/** Says what an unpacker's message means. */
+	private static final class Unpacked extends FilterInputStream
+	{
+		Unpacked(InputStream in)
+		{
+			super(in);
+		}
+
+		@Override
+		public int read() throws IOException
+		{
+			try
+			{
+				return super.read();
+			}
+			catch (ZipException | EOFException e)
+			{
+				throw damaged(e);
+			}
+		}
+
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException
+		{
+			try
+			{
+				return super.read(b, off, len);
+			}
+			catch (ZipException | EOFException e)
+			{
+				throw damaged(e);
+			}
 		}
 	}
 }
