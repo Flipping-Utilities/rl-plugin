@@ -94,7 +94,9 @@ here until that PC's lines come, and then count twice. So:
 
 - the other PC was offline, crashed or was signed out before it pushed;
 - this PC is signed out, has sync off, or waits to retry after a failure (5 s to 5 minutes);
-- the site takes longer than the 15 s.
+- the site takes longer than the 15 s;
+- a rebuild, putting the 1.x file back or "Write my 2.0 trades" is asked for within the few seconds in which what a closed client
+  left waits for a pull: it is recorded at once then, because these need all of the history.
 
 ## An account with a new folder
 
