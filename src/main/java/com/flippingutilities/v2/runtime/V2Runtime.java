@@ -233,7 +233,7 @@ public final class V2Runtime implements AutoCloseable
 	 * offers wait in {@link #pre}.
 	 */
 	private final java.util.Set<String> converting = ConcurrentHashMap.newKeySet();
-	/** Accounts whose folder a rebuild has set aside, until one is opened again. */
+	/** Accounts whose folder a rebuild that runs has set aside, until one is opened again ({@link #heldAside}: one that couldn't). */
 	private final java.util.Set<String> away = ConcurrentHashMap.newKeySet();
 	/** Files without an account id, waiting for a login: display name (lower case) → file. */
 	private final Map<String, String> waiting = new ConcurrentHashMap<>();
@@ -347,7 +347,7 @@ public final class V2Runtime implements AutoCloseable
 		this.olderPrices = new OlderPrices(engine::snapshot, (account, item) -> engine.itemHistory(account, item)
 			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
 		this.store.onJournaled(this::noteBuys);
-		this.store.setAway(away::contains);
+		this.store.setAway(this::folderAway);
 		this.buyWaits = new BuyWaits(scheduler, this::changed);
 		this.migrationThread = Executors.newSingleThreadExecutor(r ->
 		{
@@ -2920,6 +2920,12 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
+	/** The account's folder isn't in its place, and opening it would make an empty one there. Any thread. */
+	public boolean folderAway(String hash)
+	{
+		return away.contains(hash) || heldAside.contains(hash);
+	}
+
 	private AccountRuntime open(String hash) throws IOException
 	{
 		away.remove(hash);
@@ -4788,7 +4794,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		if (s.getAccountHash() != null && away.contains(s.getAccountHash()))
+		if (s.getAccountHash() != null && heldAside.contains(s.getAccountHash()))
 		{
 			engine.submit(() ->
 			{
@@ -5439,14 +5445,14 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (c instanceof NotInPlaceException || c instanceof java.nio.file.FileSystemException)
 			{
-				return new IllegalStateException(away.contains(hash) ? AWAY : HELD, e);
+				return new IllegalStateException(heldAside.contains(hash) ? AWAY : HELD, e);
 			}
 		}
 		return e;
 	}
 
 	/** Accounts whose folder a rebuild or a restore moved aside and couldn't move back: nothing opens them until it is there again. */
-	private final Set<String> away = ConcurrentHashMap.newKeySet();
+	private final Set<String> heldAside = ConcurrentHashMap.newKeySet();
 
 	/** Neither the new folder nor the old one is in the account's place. */
 	private boolean asideOnly(String hash)
@@ -5467,7 +5473,7 @@ public final class V2Runtime implements AutoCloseable
 
 	private void goneAside(String hash)
 	{
-		away.add(hash);
+		heldAside.add(hash);
 		converting.add(hash); // its offers wait in .pending
 		accounts.remove(hash);
 		profile.closeAccount(hash);
@@ -5485,18 +5491,18 @@ public final class V2Runtime implements AutoCloseable
 	/** Writer, every minute: moves such a folder back, and opens the account. */
 	private void bringBackAside()
 	{
-		if (away.isEmpty() || !primary)
+		if (heldAside.isEmpty() || !primary)
 		{
 			return;
 		}
 		recoverAside();
-		for (String hash : new ArrayList<>(away))
+		for (String hash : new ArrayList<>(heldAside))
 		{
 			if (!profile.accountsDir().joinSegment(hash).exists())
 			{
 				continue;
 			}
-			away.remove(hash);
+			heldAside.remove(hash);
 			converting.remove(hash);
 			try
 			{

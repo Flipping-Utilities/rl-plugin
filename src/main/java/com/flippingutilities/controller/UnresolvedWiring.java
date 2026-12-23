@@ -277,17 +277,23 @@ final class UnresolvedWiring
 	static PassCache.Store passCache(V2Runtime r)
 	{
 		ProfileStore profile = r.profile();
-		return PassCache.store(new JournalLedgerStore(profile), new PassCache.Files()
+		JournalLedgerStore journal = new JournalLedgerStore(profile);
+		journal.setAway(r::folderAway);
+		return PassCache.store(journal, new PassCache.Files()
 		{
 			@Override
 			public byte[] read(String account) throws java.io.IOException
 			{
-				return profile.account(account).readFile(PassCache.FILE);
+				return r.folderAway(account) ? null : profile.account(account).readFile(PassCache.FILE);
 			}
 
 			@Override
 			public void write(String account, byte[] data) throws java.io.IOException
 			{
+				if (r.folderAway(account))
+				{
+					return;
+				}
 				// disposable: no fsync (a torn file fails its checks and the next start scans)
 				profile.account(account).writeFile(PassCache.FILE, data, false);
 			}

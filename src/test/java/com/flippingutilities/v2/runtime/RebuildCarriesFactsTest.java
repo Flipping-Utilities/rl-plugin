@@ -361,9 +361,44 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		assertTrue(w.rt.engine().itemHistory(A, 1333).join().getTransactions().isEmpty());
 		assertTrue(w.rt.engine().itemHistories(A, java.util.Arrays.asList(1333, 4151)).get(1333).getFacts().isEmpty());
 		w.rt.engine().totals(0, Long.MAX_VALUE, java.util.Collections.singleton(A)).join();
+		long day = 86_400_000L;
+		w.rt.engine().totals(java.util.Collections.singletonList(new com.flippingutilities.v2.ledger.TimeSpan(now.get() - 200 * day, now.get())),
+			java.util.Collections.singleton(A)).join(); // from within an old month
 		assertFalse("not there again", java.nio.file.Files.exists(root.resolve("accounts").resolve(A)));
 		gate.complete(null);
 		assertTrue(rebuilt.join());
 		assertEquals(before, view(w.rt));
+	}
+
+	/** The minute's tick moves a folder back that a rebuild left aside: not the one of a rebuild that still runs, whose trades it would lose. */
+	@Test
+	public void theMinutesTickLeavesARunningRebuildAlone() throws Exception
+	{
+		String name = seed(302, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(10_000);
+		w.rt.observe(A, trade("new-in-2", true, 7, 70_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout(A);
+		w.rt.read(() -> null).join();
+		settle();
+		String before = view(w.rt);
+		java.util.concurrent.CompletableFuture<Void> gate = new java.util.concurrent.CompletableFuture<>();
+		w.rt.holdMigrationForTest(gate);
+		java.util.concurrent.CompletableFuture<Boolean> rebuilt = w.rt.rebuild(A, MigrationMode.RECALC, null, null);
+		w.rt.read(() -> null).join(); // set aside; the conversion comes next
+		w.rt.tickNow().join();
+		assertFalse("still aside", java.nio.file.Files.exists(root.resolve("accounts").resolve(A)));
+		gate.complete(null);
+		assertTrue(rebuilt.join());
+		w.rt.read(() -> null).join();
+		settle();
+		assertEquals(Long.valueOf(7), filled(w.rt, A).get("new-in-2"));
+		assertEquals(before, view(w.rt));
+		close(w);
+		Client again = client();
+		again.rt.read(() -> null).join();
+		assertEquals("after a restart", before, view(again.rt));
 	}
 }
