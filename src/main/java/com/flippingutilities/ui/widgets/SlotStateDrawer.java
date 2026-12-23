@@ -84,7 +84,7 @@ public class SlotStateDrawer {
         if (hoveredSlotIndex == null) {
             return;
         }
-        if (!plugin.shouldEnhanceSlots() || !plugin.getConfig().quickLookupEnabled()) {
+        if (!plugin.getConfig().quickLookupEnabled()) {
             clearHover();
             return;
         }
@@ -131,8 +131,7 @@ public class SlotStateDrawer {
     public void refreshSlotVisuals() {
         if (
                 slotWidgets == null ||
-                        plugin.getCurrentlyLoggedInAccount() == null ||
-                        !plugin.shouldEnhanceSlots()
+                        plugin.getCurrentlyLoggedInAccount() == null
         ) {
             return;
         }

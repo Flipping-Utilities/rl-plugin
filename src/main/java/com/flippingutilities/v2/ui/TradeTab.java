@@ -1,6 +1,5 @@
 package com.flippingutilities.v2.ui;
 
-import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.GroupHeader;
 import com.flippingutilities.v2.ui.components.SessionBar;
 import com.flippingutilities.v2.ui.components.Stack;
@@ -23,6 +22,8 @@ import javax.swing.border.EmptyBorder;
 public class TradeTab extends Screen
 {
 	private final FirstRunCards firstRun;
+	private TradeSnapshot snapshot;
+	private FirstRunState upgrade;
 	private final SessionBar session = new SessionBar();
 	private final TradeSkeleton skeleton = new TradeSkeleton();
 	private final OfferList offers;
@@ -43,10 +44,9 @@ public class TradeTab extends Screen
 		watch = new WatchTable(ctl, nav);
 		body.setBorder(new EmptyBorder(1, Theme.PAD, 6, Theme.PAD));
 		body.add(firstRun.notices);
-		body.add(firstRun.whatsNew);
-		body.add(firstRun.setup);
-		body.add(firstRun.banner);
-		body.add(firstRun.bannerNote);
+		body.add(firstRun.failed);
+		body.add(firstRun.card);
+		firstRun.dismissed = this::arrange;
 		body.add(skeleton);
 		body.add(new Stack(1).with(offersHeader, offers, offersNote, watch, watchEmptyHeader, watchEmpty));
 		add(session, BorderLayout.SOUTH);
@@ -69,12 +69,33 @@ public class TradeTab extends Screen
 
 	private void bindFirstRun(FirstRunState s)
 	{
-		firstRun.bind(s);
+		upgrade = s;
+		arrange();
+	}
+
+	/** Where there is nothing to list yet, the first-start card says why and what to do: no second text under it. */
+	private void arrange()
+	{
+		if (snapshot == null || upgrade == null)
+		{
+			return;
+		}
+		boolean none = snapshot.activeSlots() == 0;
+		boolean watching = !snapshot.getWatchlist().isEmpty();
+		firstRun.bind(upgrade, !none || watching, snapshot.isLive());
+		boolean told = firstRun.isInPlaceOfEmpty();
+		boolean known = snapshot.isLive() || !none;
+		offersHeader.setVisible(!known && !told);
+		offers.setVisible(known && !(told && none));
+		offersNote.setVisible(none && !told);
+		watchEmptyHeader.setVisible(!watching && !told);
+		watchEmpty.setVisible(!watching && !told);
 		body.revalidate();
 	}
 
 	void bind(TradeSnapshot s, long now)
 	{
+		snapshot = s;
 		skeleton.setVisible(false);
 		boolean canSort = ctl.sources().getUnresolved() != UnresolvedSource.NONE;
 		String player = s.isLive() ? player() : null;
@@ -97,6 +118,7 @@ public class TradeTab extends Screen
 		watch.setVisible(watching);
 		watchEmptyHeader.setVisible(!watching);
 		watchEmpty.setVisible(!watching);
+		arrange();
 	}
 
 	/** Whose offers these are, when all accounts are shown together; else null, the account button says it. */

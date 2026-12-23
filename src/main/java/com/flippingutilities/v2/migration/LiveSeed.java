@@ -8,7 +8,8 @@ import com.google.gson.JsonObject;
  * What the live tracker carries over from a v1 file at the upgrade: the session (start and active
  * time). Written into {@code account.json} (section {@link #SECTION}) by the upgrade; the
  * account's player applies it once to its {@code session.json} ({@link SessionState#seededFrom}). The v1 file's last
- * offers are not carried over: their ids are not the history's, and the login burst re-reads every slot anyway.
+ * offers are not the tracker's: their ids are not the history's, and the login burst re-reads every slot anyway. Those its history
+ * lacks are kept apart ({@link com.flippingutilities.v2.storage.v1.V1LastOffers}).
  */
 public final class LiveSeed
 {

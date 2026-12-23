@@ -49,11 +49,30 @@ public final class CsvExporter
 	static final List<String> TRADE_COLUMNS = Arrays.asList("account", "trade_id", "item_id", "side", "state",
 		"created_at", "updated_at", "total_qty", "filled_qty", "spent", "avg_price", "offer_price", "slot", "source",
 		"note", "excluded", "deleted", "estimate");
+	/** With {@link Extra}. */
+	static final List<String> NAME_COLUMNS = Arrays.asList("item", "account_name");
 	static final List<String> FILL_COLUMNS = Arrays.asList("account", "trade_id", "seq", "item_id", "side", "qty",
 		"spent", "avg_price", "at_min", "at_max", "quality", "estimate");
 	static final List<String> TRANSACTION_COLUMNS = Arrays.asList("account", "transaction_id", "type", "method",
 		"item_ids", "qty_in", "qty_out", "cost", "proceeds", "tax", "other_cost", "profit", "opened_at", "closed_at",
 		"group", "note", "voided");
+
+	/** Names next to the ids, and several accounts one after the other in one file. */
+	@lombok.Value
+	public static class Extra
+	{
+		/** False for every account but the first. */
+		boolean header;
+		String accountName;
+		/** An item's name, null when unknown. */
+		java.util.function.IntFunction<String> itemNames;
+
+		private List<String> cells(java.util.Collection<Integer> items)
+		{
+			return Arrays.asList(items.stream().map(i -> nz(itemNames.apply(i))).collect(java.util.stream.Collectors.joining("; ")),
+				nz(accountName));
+		}
+	}
 
 	private CsvExporter()
 	{
@@ -66,6 +85,13 @@ public final class CsvExporter
 	 * @return rows written (without the header)
 	 */
 	public static int export(AccountStore store, Kind kind, Long fromMs, Long toMs, boolean includeRemoved,
+		OutputStream out) throws IOException
+	{
+		return export(store, kind, fromMs, toMs, includeRemoved, null, out);
+	}
+
+	/** @param extra adds the {@link #NAME_COLUMNS} at the end; null: without */
+	public static int export(AccountStore store, Kind kind, Long fromMs, Long toMs, boolean includeRemoved, Extra extra,
 		OutputStream out) throws IOException
 	{
 		long from = fromMs == null ? Long.MIN_VALUE : fromMs;
@@ -117,27 +143,29 @@ public final class CsvExporter
 		String account = store.accountHash();
 		Writer w = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), 1 << 16);
 		int rows = 0;
+		if (extra == null || extra.isHeader())
+		{
+			row(w, with(columns(kind), extra == null ? null : NAME_COLUMNS));
+		}
 		switch (kind)
 		{
 			case TRADES:
-				row(w, TRADE_COLUMNS);
 				for (TradeRecord t : trades.values())
 				{
 					if (t.getUpdatedAt() < from || t.getUpdatedAt() >= to || (t.isDeleted() && !includeRemoved))
 					{
 						continue;
 					}
-					row(w, Arrays.asList(account, t.getId(), str(t.getItemId()), t.isBuy() ? "buy" : "sell",
+					row(w, with(Arrays.asList(account, t.getId(), str(t.getItemId()), t.isBuy() ? "buy" : "sell",
 						t.getState().wire(), iso(t.getCreatedAt()), iso(t.getUpdatedAt()), str(t.getTotalQty()),
 						str(t.getFilledQty()), str(t.getSpent()), avg(t.getSpent(), t.getFilledQty()),
 						t.getOfferPrice() == null ? "" : str(t.getOfferPrice()), t.getSlot() == null ? "" : str(t.getSlot()),
 						nz(t.getSource()), nz(t.getNote()), flag(t.isExcluded()), flag(t.isDeleted()),
-						flag(V1Mapping.isEstimate(t.getExtra()))));
+						flag(V1Mapping.isEstimate(t.getExtra()))), names(extra, t.getItemId())));
 					rows++;
 				}
 				break;
 			case FILLS:
-				row(w, FILL_COLUMNS);
 				for (FillRecord f : fills.values())
 				{
 					TradeRecord t = trades.get(f.getTradeId());
@@ -146,15 +174,14 @@ public final class CsvExporter
 					{
 						continue;
 					}
-					row(w, Arrays.asList(account, f.getTradeId(), str(f.getSeq()), str(f.getItemId()),
+					row(w, with(Arrays.asList(account, f.getTradeId(), str(f.getSeq()), str(f.getItemId()),
 						f.isBuy() ? "buy" : "sell", str(f.getQty()), str(f.getSpent()), avg(f.getSpent(), f.getQty()),
 						iso(f.getAtMin()), iso(f.getAtMax()), f.getQuality().wire(),
-						flag(V1Mapping.isEstimate(f.getExtra()))));
+						flag(V1Mapping.isEstimate(f.getExtra()))), names(extra, f.getItemId())));
 					rows++;
 				}
 				break;
 			default:
-				row(w, TRANSACTION_COLUMNS);
 				for (TransactionRecord x : txs.values())
 				{
 					boolean isVoid = voided.contains(x.getId());
@@ -176,16 +203,32 @@ public final class CsvExporter
 					{
 						ids.append(ids.length() == 0 ? "" : ";").append(i);
 					}
-					row(w, Arrays.asList(account, x.getId(), x.getType().wire(), x.getMethod() == null ? ""
+					row(w, with(Arrays.asList(account, x.getId(), x.getType().wire(), x.getMethod() == null ? ""
 							: x.getMethod().wire(), ids.toString(), str(units(x.getInputs())), str(units(x.getOutputs())),
 						opt(x.getCost()), opt(x.getProceeds()), str(x.getTax()), str(x.getOtherCost()), opt(x.getProfit()),
 						x.getOpenedAt() == null ? "" : iso(x.getOpenedAt()), iso(x.getClosedAt()), nz(x.getGroup()),
-						nz(x.getNote()), flag(isVoid)));
+						nz(x.getNote()), flag(isVoid)), extra == null ? null : extra.cells(items)));
 					rows++;
 				}
 		}
 		w.flush();
 		return rows;
+	}
+
+	private static List<String> names(Extra extra, int itemId)
+	{
+		return extra == null ? null : extra.cells(java.util.Collections.singletonList(itemId));
+	}
+
+	private static List<String> with(List<String> cells, List<String> more)
+	{
+		if (more == null)
+		{
+			return cells;
+		}
+		List<String> all = new ArrayList<>(cells);
+		all.addAll(more);
+		return all;
 	}
 
 	private static long units(List<Leg> legs)

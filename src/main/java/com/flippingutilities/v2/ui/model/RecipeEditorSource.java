@@ -5,7 +5,7 @@ import java.util.List;
 import lombok.Value;
 
 /**
- * The user's own recipes (About › "Custom recipes…"), over {@code v2.recipes.RecipeService}. The catalog's recipes
+ * The user's own recipes (Settings › Custom recipes), over {@code v2.recipes.RecipeService}. The catalog's recipes
  * aren't edited here.
  * <p>
  * Threading: called on the sidebar worker, never on the EDT.

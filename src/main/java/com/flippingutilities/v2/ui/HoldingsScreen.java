@@ -210,8 +210,8 @@ public class HoldingsScreen extends Screen
 		if (!s.isReady())
 		{
 			AccountRef a = ctl.scopedAccount();
-			missingTitle.text(a == null ? "No figures yet" : "No figures for " + a.getDisplayName() + " yet");
-			missingNote.rich(a == null || a.getNote() == null ? "Your history is being set up." : a.getNote() + ".");
+			missingTitle.text(a == null ? "No figures yet" : a.getDisplayName() + " isn't loaded yet");
+			missingNote.rich(a == null || a.getNote() == null ? "Your history is loading." : a.getNote() + ".");
 			show(missing);
 			return;
 		}

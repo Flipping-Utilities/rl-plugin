@@ -151,15 +151,15 @@ public class SurfacesRuntimeTest extends MultiClientFixture
 		assertEquals("9101", d.hashOf("aaa"));
 		assertEquals("9101", d.hashOf("9101"));
 
-		LedgerDataModel model = new LedgerDataModel(() -> c.rt, d, h -> null, h -> { });
-		for (com.flippingutilities.v2.data.DataModel.Account a : model.accounts())
-		{
-			assertEquals("the export asks by the account", a.key, model.csvAccount(a));
-		}
-		java.io.StringWriter csv = new java.io.StringWriter();
-		model.csv().write(com.flippingutilities.v2.data.HistoryCsv.Kind.TRADES, name, null, csv);
-		assertTrue(csv.toString(), csv.toString().contains("imp-new"));
-		assertEquals("only its own trade", 2, csv.toString().trim().split("\r?\n").length);
+		LedgerDataSource data = new LedgerDataSource(() -> c.rt, d, id -> id == 4151 ? "Abyssal whip" : null);
+		Path folder = Files.createTempDirectory("csv");
+		net.runelite.client.util.Filepath csv = net.runelite.client.util.Filepath.Unchecked.getRooted(folder).joinSegment("out.csv");
+		com.flippingutilities.v2.ui.model.ActionResult r = data.spreadsheet(com.flippingutilities.v2.ui.model.AccountScope.of("7777"),
+			com.flippingutilities.v2.storage.export.CsvExporter.Kind.TRADES, com.flippingutilities.v2.data.DataPeriod.ALL_TIME, csv);
+		assertTrue(r.getMessage(), r.isOk());
+		String text = new String(Files.readAllBytes(folder.resolve("out.csv")), StandardCharsets.UTF_8);
+		assertTrue(text, text.contains("imp-new"));
+		assertEquals("only its own trade", 2, text.trim().split("\r?\n").length);
 	}
 
 	@Test
@@ -186,7 +186,7 @@ public class SurfacesRuntimeTest extends MultiClientFixture
 		assertEquals(recorded, rec.getDisplayName());
 		assertNull(rec.getNote());
 		AccountRef wait = all.stream().filter(x -> x.getId().equals(r.accountName)).findFirst().orElseThrow(AssertionError::new);
-		assertEquals(AccountDirectory.WAITS_FOR_LOGIN, wait.getNote());
+		assertTrue(wait.getNote(), wait.getNote().startsWith("Its 1.x history is safe") && wait.getNote().endsWith("Log in to load it"));
 
 		assertEquals("9321", dir.hashOf(recorded.toUpperCase()));
 		assertNull("no hash before its login", dir.hashOf(r.accountName));

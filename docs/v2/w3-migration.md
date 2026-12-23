@@ -50,7 +50,7 @@ on a copy of each file, then `StatsPanel.updateCumulativeDisplays`'s loop with t
 | GE events of the logged-in account | `v2.live.GeOfferTracker` (screening, trade ids, slots, session; `session.json`) | client thread |
 | live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.live.LedgerLiveProvider` (ledger + tracker, keyed by account hash) | live provider thread |
 | setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
-| Data screen | `v2.runtime.LedgerDataModel` | Data screen worker → ledger thread |
+| Backup and data page | `v2.runtime.LedgerDataSource` | sidebar worker → ledger thread |
 | recipes for the engine | `v2.runtime.CatalogRecipes` (catalog + custom, `rid`/`cv` in the decision's extra keys) | any |
 | sync v2 seam | `v2.runtime.LedgerSync` + `controller.SyncV2Wiring` (on with "Sync trades" and a sign-in, `docs/v2/sync.md`) | osrs.cloud sync thread → ledger thread |
 
@@ -94,7 +94,7 @@ stale and refused their choices.
   (`Notice.Kind.ONE_X_SAVED`) offering the escape hatch.
 - **Compressed later.** 90 days after the user confirmed the upgrade the file is replaced by a compressed copy, which reviews and rebuilds
   read; the 1.x file card then offers "Restore the 1.x file" ([storage.md](storage.md), "The 1.x file, compressed").
-- **Escape hatch.** "Write my 2.0 trades into it" (Data screen, 1.x file card; the one-time notice) →
+- **Escape hatch.** "Write my 2.0 trades into it" (Backup and data, the 1.x file; the one-time notice) →
   `V2Runtime.writeV1Copy(hash | null)` → `V1Sync.writeNow(createIfMissing)`: imports what 1.x saved first, then
   writes 2.0's trades (creating the file for an account 2.0 started). Refused while another 2.0 client plays the
   account, or a newer build writes it. The warning says to close old-version clients first: one still running keeps
@@ -108,7 +108,7 @@ stale and refused their choices.
   writer folds files a client left for an account nobody plays (`foldOthersWaiting`, every 2 s). A crash between
   folding and deleting folds again: the coalescer's identity rules record nothing twice. Folders starting with `.`
   are never accounts.
-- **Review and rebuild.** The banner's "Review…" (or the Data screen's) recomputes the wizard's numbers from the
+- **Review and rebuild.** "Compare with 1.x" (or the Backup and data page's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
@@ -150,20 +150,23 @@ All v1 files in the background, one at a time, with progress (offers converted /
 | history | path |
 |---|---|
 | file without an account id | waits for that account's login (journals are keyed by account hash) |
-| under 2,000 orders | recalculated silently → What's new → banner "Profit is now locked per sale… All time X → Y · Looks right / Review…" |
-| 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Review…" opens the setup window later |
-| broken file | "Couldn't finish. Nothing is lost: your 1.x file is kept" · Retry · Copy details; the account records from an empty history meanwhile |
+| under 2,000 orders | recalculated silently → the card "Your 1.x history is here", with 1.x's total next to 2.0's when they differ |
+| 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Compare with 1.x" opens the window later |
+| broken file | "X's 1.x file didn't load. The file is still there, unchanged." · Try again · Get help (copies the details); the account records from an empty history meanwhile |
 
-Setup window: keep past (hybrid) / recalculate / start fresh, recommendation by gap; preview (All time, Last 90 days,
-Last 30 days, Flips; biggest changes; sales without a buy); carry-in with nothing ticked (untouched items go to
-Unresolved › Older than 2.0). It opens from "Review…" on an upgraded account, and Apply rebuilds it (see "Review and
+The window ("Compare with 1.x", or the Data screen's "Review…") is one page: how the past counts (**The 2.0 way**
+recalculates, **As 1.x showed it** is the hybrid, **Start at zero** counts from the upgrade on), each with its all-time
+total and a mark on the one that counts now; 1.x next to 2.0 (All time, Last 90 days, Last 30 days, Flips, the
+difference); the biggest differences; and, when the past isn't recalculated, "Which of these do you still have?" with nothing
+ticked (untouched items go to To review, From before 2.0). "Leave it as it is" and closing the window change nothing
+(`V2Runtime.cancelReview`, also while the numbers are still being computed); Apply rebuilds the account (see "Review and
 rebuild" above). Offers that arrive during a conversion or rebuild wait in `.pending`.
 
-**Old stock at upgrade time** (W4, `OldStock`): with "Recalculate everything", the preview step has one optional row
+**Old stock at upgrade time** (W4, `OldStock`): with "The 2.0 way" chosen, the window has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
 ago, never sold" with **Keep as stock / Sold or used elsewhere / Used up / Decide later**, and Decide later is the
-default. Small histories never see the wizard, so they never see the row either. Keep the past and Start fresh don't
-show it, because their carry-in step covers old buys. The answer is the Unresolved sidebar's own answer for each item's
+default. A history that was recalculated at the upgrade shows it once the window is opened. The other two ways
+don't show it, because their list of what you still have covers old buys. The answer is the Unresolved sidebar's own answer for each item's
 long-held row: the same lots and the same suggestion key, with origin `migration`.
 
 - **Keep as stock** writes a dismissal per item.
@@ -214,8 +217,7 @@ upgrade went from 67 s to 37 s (Used up) and from 50 s to 31 s (Keep). TakinaIno
 about 1 s (Used up) and from 1.4 s to 0.5 s (Keep). The A/B run on Novitas gave the same result for both paths, for each answer: the same
 positions, the same 30-day totals over the whole history, and the same journal lines (ids and the upgrade time aside). `MigrationCorpusTest`
 caps the answer at 10 s on every corpus file (`OLD_STOCK_CAP_MS`), and `OldStockTest.aSmallGroupIsTakenBack` covers the
-take-back. A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`
-(`renders/w4/w4-14` to `w4-19`).
+take-back. A grouped account skips it (logged); groups are off in 2.0. Renders: `./gradlew renderMigration`.
 
 **The Novitas loss (Used up) was 2.78T** against a recalculated all time of 29.3B. It is not a valuation bug. All 23,342
 lots are real 1.x buys (fill refs of the file's own trades: no stub, movement, or engine-made lot, and every cost is
@@ -269,7 +271,7 @@ refuse them (`UnresolvedSidebar.lossRefused`). On Novitas that removes both loss
 year" group (2.28T) and from every big row (the damaged Torva platebody row alone is 893B). The group and each row also
 offer "Sold or used elsewhere: just close it" (bulk: "All sold or used elsewhere: just close").
 
-**Backups** (Data screen): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
+**Backups** (Backup and data page): "Back up…" writes the account's journal (`BackupService`); "Restore…" reads the whole file
 first and shows what it holds before replacing the account (the old folder is kept aside and an automatic backup is
 taken; the frozen v1 file isn't imported again, so trades made after the backup stay in the folder kept aside).
 Automatic backups (`accounts/.backups/`, last 2 per reason): the v1 file before its upgrade, before a rebuild, a
@@ -313,6 +315,7 @@ the checkout, which is the case in CI.
 | WP1 first start: every file, the logged-in one first; no-id files wait for login; failed → empty history, Retry rebuilds; earlier betas' accounts frozen; hardcore untouched; review rebuilds | `FirstStartUpgradeTest` | pass |
 | WP1 offers while an account isn't open (upgrade, follower, rebuild), folded once even twice over | `OffersDuringUpgradeTest` | pass |
 | WP1 rebuild carries 2.0's facts and choices, idempotent across rebuilds | `RebuildCarriesFactsTest` | pass |
+| Orders open in 1.x at the upgrade or after a visit there, with nothing filled or part-filled, that end before 2.0 looks or after; the same item again in the slot; 1.x opened once more; a rebuild | `OpenIn1xTest`, `SwitchingClientsTest`, `RandomPlayTest` | pass |
 | WP1 a 2.0 client next to the Plugin Hub release; renames 1.x made while 2.0 was away | `OneClientIsOneXTest`, `RenamedWhileAwayTest` | pass |
 | No v1 file write outside the escape hatch (every multi-client test) | `MultiClientFixture.assertV1FilesUntouched` | pass |
 | Broken file: nothing touched, Retry works | `brokenFileFailsWithoutTouchingAnythingAndRetryWorks`, client | pass |
@@ -341,7 +344,7 @@ the checkout, which is the case in CI.
 
 The client ran on a throwaway home (`-PrlHome`), seeded with copies of the corpus with account ids appended. It stayed
 logged out the whole time. The v1 files kept their original mtime through every session and shutdown, and a restart
-reopened the journals without converting again. Screenshots are in [`renders/w3/`](renders/w3/):
+reopened the journals without converting again. Screenshots of that run are in [`renders/w3/`](renders/w3/) (the first-start card and the window look different now: `./gradlew renderUpgrade`, `renderMigration`):
 
 | file | shows |
 |---|---|
@@ -360,7 +363,7 @@ Wired:
 - `CatalogRecipes` for the engine;
 - `LedgerSidebarSource` (history, profit, item page, edits);
 - `LedgerLiveProvider` and the GE tracker for the W11 snapshot (w11-strip-spike.md, "Live pipeline");
-- the W9 Data screen (`LedgerDataModel`);
+- the Backup and data page (`LedgerDataSource`);
 - W10 counters, through the self-check storage counters and `failedOpens`;
 - W4 Unresolved, through `controller.UnresolvedWiring`:
   - per-runtime service;
@@ -386,8 +389,6 @@ Each change is minimal and has a test:
   - `submit` / `onLedgerThread`, merged with W4's `answers()`;
   - a converted journal's first derivation is logged at debug, not as a repair;
   - `itemHistory` stamps the account on converted lines that have none (`withAccount`), so W4 sees them as legacy.
-- **W9 (`DataModel` / `DataScreen`):** upgrade row with "Looks right" / "Review…"; the 1.x file card (frozen, escape
-  hatch).
 - **Wizard UI (`MigrationWizard`):** test hooks; carry-in paged 20 at a time.
 - **Profit chart (now `ProfitChart`):** month tooltip for monthly bars.
 - **Build (`build.gradle`):** `-PrlHome` for a throwaway client home.

@@ -44,6 +44,25 @@ public class ConfigMigrationTest
 	}
 
 	@Test
+	public void theOldSlotSwitchBecomesTwoSettingsOnce()
+	{
+		MapStore off = new MapStore();
+		ConfigMigration.splitSlotSwitch(off, false);
+		assertEquals("false", off.get("slotBordersEnabled"));
+		assertEquals("false", off.get("quickLookupEnabled"));
+
+		off.values.put("slotBordersEnabled", "true"); // turned on again in 2.0: it stays on
+		ConfigMigration.splitSlotSwitch(off, false);
+		assertEquals("true", off.get("slotBordersEnabled"));
+
+		MapStore untouched = new MapStore();
+		untouched.values.put("quickLookupEnabled", "false");
+		ConfigMigration.splitSlotSwitch(untouched, null);
+		assertNull(untouched.get("slotBordersEnabled"));
+		assertEquals("false", untouched.get("quickLookupEnabled"));
+	}
+
+	@Test
 	public void keepsTheKeysThePluginHubReleaseReads()
 	{
 		MapStore store = new MapStore();
@@ -105,7 +124,20 @@ public class ConfigMigrationTest
 		assertNull(store.get("hybridCutoverAt"));
 		assertEquals("true", store.get("syncTrades"));
 		assertEquals("a host the user typed is kept", "http://localhost:3000", store.get("siteUrl"));
-		assertEquals("4", store.get(ConfigMigration.VERSION_KEY));
+		assertEquals(String.valueOf(ConfigMigration.CURRENT_VERSION), store.get(ConfigMigration.VERSION_KEY));
+	}
+
+	@Test
+	public void unsetsTheLiveDataUrlOfAVersion4Profile()
+	{
+		MapStore store = new MapStore();
+		store.values.put(ConfigMigration.VERSION_KEY, "4");
+		store.values.put("convexUrl", "https://c.example.test");
+		store.values.put("shareLiveSlots", "false");
+		assertTrue(ConfigMigration.migrate(store).ran);
+		assertNull("live slots go to the site now", store.get("convexUrl"));
+		assertEquals("false", store.get("shareLiveSlots"));
+		assertEquals(String.valueOf(ConfigMigration.CURRENT_VERSION), store.get(ConfigMigration.VERSION_KEY));
 	}
 
 	@Test
@@ -195,7 +227,7 @@ public class ConfigMigrationTest
 		assertEquals("no duplicates", ConfigMigration.retiredKeys().size(), unique.size());
 	}
 
-	/** The A2 grouping: every visible item sits in one of the planned sections. */
+	/** Every visible item sits in one of the planned sections. */
 	@Test
 	public void everyVisibleSettingIsInAPlannedSection() throws Exception
 	{
@@ -208,8 +240,8 @@ public class ConfigMigrationTest
 				sectionNames.put((String) f.get(null), s.name());
 			}
 		}
-		Set<String> planned = new HashSet<>(java.util.Arrays.asList("Slots", "Charts", "Hotkeys & offer setup",
-			"In-game", "Notifications", "Privacy & sync", "osrs.cloud (advanced)"));
+		Set<String> planned = new HashSet<>(java.util.Arrays.asList("GE slots", "Offer screen", "Charts and clock",
+			"Also in the game", "Chat messages", "Notifications"));
 		assertEquals(planned, new HashSet<>(sectionNames.values()));
 		for (Method m : configItems().values())
 		{

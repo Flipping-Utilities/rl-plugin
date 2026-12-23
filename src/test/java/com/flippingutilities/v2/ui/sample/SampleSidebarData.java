@@ -723,8 +723,14 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 	@Override
 	public synchronized FirstRunState firstRun(AccountScope scope)
 	{
-		FirstRunState.Banner banner = migrationConfirmed ? null : new FirstRunState.Banner(20_500_000_000L, 24_300_000_000L, false);
-		return new FirstRunState(showWhatsNew, banner);
+		return new FirstRunState(true, showWhatsNew, Collections.singletonList(upgraded(migrationConfirmed)), Collections.emptyList(), null, Collections.emptyList());
+	}
+
+	/** Novitas' history, just loaded. */
+	public static FirstRunState.Upgrade upgraded(boolean confirmed)
+	{
+		return FirstRunState.Upgrade.builder().state(FirstRunState.Upgrade.State.LOADED).accountId(NOVITAS).displayName("Novitas").offers(3_200).sinceYear(2022)
+			.v1AllTime(20_500_000_000L).v2AllTime(24_300_000_000L).confirmed(confirmed).build();
 	}
 
 	@Override

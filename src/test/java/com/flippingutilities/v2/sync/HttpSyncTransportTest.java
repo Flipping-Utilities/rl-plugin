@@ -145,7 +145,7 @@ public class HttpSyncTransportTest
 		round.join(10_000);
 		assertTrue(String.valueOf(roundFailure.get()), roundFailure.get() instanceof IOException);
 		// the stop's own calls go through the stop client
-		t.lease("osrs", "1", "pc", true);
+		t.lease("osrs", "1", "pc", true, false);
 		assertEquals(1, requests.size());
 		assertTrue(requests.get(0).url().encodedPath().endsWith("/api/sync/v2/lease"));
 	}

@@ -580,6 +580,13 @@ public class V1ArchiveTest extends MultiClientFixture
 		assertEquals("kept, not erased", 1, kept.size());
 		assertArrayEquals(was, unpack(kept.get(0)));
 
+		// and back with it
+		String key = w.rt.deletedAccounts().get(0).getKey();
+		w.rt.bringBack(key).join();
+		assertEquals(1, copies().size());
+		assertArrayEquals(was, unpack(copies().get(0)));
+		w.rt.deleteAccount(A, false).join();
+
 		// the account is new when it logs in again
 		w.rt.onLogin(A, name, now.get());
 		await("opened", () -> w.rt.upgraded(A));

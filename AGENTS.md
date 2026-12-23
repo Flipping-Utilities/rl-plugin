@@ -29,7 +29,7 @@ cover each 2.0 area in depth.
 | `v2/storage` | Journal storage per account, v1 converter, import and escape hatch (`v1/`), fills, export | `docs/v2/storage.md` |
 | `v2/runtime` | `V2Runtime` (lifecycle, writer role, multi-client), `LedgerSync`, sidebar sources | `docs/v2/multi-client.md` |
 | `v2/sync` | Sync v2 engine and transport, the plugin's only trade sync (on with "Sync trades" and a sign-in) | `docs/v2/sync.md` |
-| `osrscloud` | osrs.cloud sign-in (`SiteAuth`, `SiteApi`, `SessionFile`), `OsrsCloudSession` (sign-in state and listener, the osrs.cloud thread, the Convex slot push, the `SyncControl` sync v2 attaches to), `RetryBackoff` | `docs/v2/sync.md` |
+| `osrscloud` | osrs.cloud sign-in (`SiteAuth`, `SiteApi`, `SessionFile`), `OsrsCloudSession` (sign-in state and listener, the osrs.cloud thread, the live slot push, the `SyncControl` sync v2 attaches to), `RetryBackoff` | `docs/v2/sync.md` |
 | `v2/migration` | Upgrading 1.x histories (preview, recalc, hybrid) | `docs/v2/w3-migration.md` |
 | `v2/unresolved`, `v2/recipes` | Review queue (detectors, suggestions, answers) and the recipe catalog | `docs/v2/w4-unresolved.md`, `recipes.md` |
 | `v2/ui`, `v2/data/ui` | The 2.0 sidebar (screens bind immutable `@Value` snapshots via `SidebarController`) | `docs/v2/sidebar.md` |
@@ -71,6 +71,8 @@ Use JDK 11 (`JAVA_HOME` or a local, ignored `gradle.properties` with `org.gradle
 | `./gradlew renderHoldings -Pout=<dir> [-Ponly=01-all]` | Holdings and the search in every state over a real ledger, at real heights, 2x |
 | `./gradlew renderUnresolved -Pout=<dir> [-Ponly=01-list]` | "To review" in every state, over a real ledger with the real detectors (`UnresolvedDemo`), 2x |
 | `./gradlew renderInGame -Pout=<dir> [-Ponly=01-slots] [-Part=<sprites>]` | What the plugin draws in the game, over a rebuilt screen, 2x; `-Pbench` prints time and bytes per frame. Never commit game art |
+| `./gradlew renderSettings -Pout=<dir> [-Ponly=01-settings]` | Settings, osrs.cloud and Backup and data in every state, at real heights, 2x |
+| `./gradlew renderUpgrade -Pout=<dir> [-Ponly=01,04]` | The first start after 1.x (and for somebody new) in every state, over real upgrades of made-up 1.x files (`UpgradeScenes`), 2x |
 | `./gradlew renderSidebar` / `renderItemView` / `renderMigration` | Render UI screens to PNG for review |
 | `./gradlew refreshRecipeCatalog` | Release step only: update the compiled-in recipe catalog |
 
@@ -82,7 +84,7 @@ Mark any new test that takes over ~5 s, or measures wall-clock time or heap, wit
 |---|---|
 | `ledgerData` / `unresolvedData` | `LEDGER_DATA_DIR`, `LEDGER_CACHE_DIR`, `LEDGER_OUT` (real v1 files, aggregates only) |
 | `betaSyncCheck` | `SYNC_V2_BETA_URL`, `SYNC_V2_BETA_SESSION_FILE` (writes only to accounts it creates) |
-| `e2eTest` (sign-in and slot push) | `OSRSCLOUD_E2E_SITE`, `OSRSCLOUD_E2E_SESSION` (+ optional `_ACCOUNT`, `_CONVEX`) |
+| `e2eTest` (sign-in and slot push) | `OSRSCLOUD_E2E_SITE`, `OSRSCLOUD_E2E_SESSION` (+ optional `_ACCOUNT`) |
 | fixture regeneration | `REGEN_V2_FIXTURES=1` |
 
 ## Invariants that are easy to break

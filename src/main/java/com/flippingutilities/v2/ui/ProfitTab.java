@@ -203,8 +203,8 @@ public class ProfitTab extends Screen
 		if (!s.isReady())
 		{
 			AccountRef a = ctl.scopedAccount();
-			notReadyTitle.text(a == null ? "No figures yet" : "No figures for " + a.getDisplayName() + " yet");
-			notReadyNote.rich(a == null || a.getNote() == null ? "Your history is being set up." : a.getNote() + ".");
+			notReadyTitle.text(a == null ? "No figures yet" : a.getDisplayName() + " isn't loaded yet");
+			notReadyNote.rich(a == null || a.getNote() == null ? "Your history is loading." : a.getNote() + ".");
 			show(notReady);
 		}
 		else if (!s.isHasHistory())

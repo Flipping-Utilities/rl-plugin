@@ -26,6 +26,7 @@ public class OsrsCloudSessionTest
 	private final FakeSiteServer server = new FakeSiteServer();
 	private Path dir;
 	private OsrsCloudSession cloud;
+	private String game = "osrs";
 
 	@Before
 	public void setUp() throws Exception
@@ -42,8 +43,8 @@ public class OsrsCloudSessionTest
 
 	private OsrsCloudSession open()
 	{
-		return new OsrsCloudSession(server.client(), new Gson(), () -> FakeSiteServer.SITE, () -> FakeSiteServer.CONVEX,
-			() -> "osrs", new SessionFile(new Gson(), Filepath.Unchecked.getRooted(dir)));
+		return new OsrsCloudSession(server.client(), new Gson(), () -> FakeSiteServer.SITE,
+			() -> game, new SessionFile(new Gson(), Filepath.Unchecked.getRooted(dir)));
 	}
 
 	private void signIn() throws Exception
@@ -97,7 +98,7 @@ public class OsrsCloudSessionTest
 		assertEquals(Collections.singletonList("signingOut, signed in: true"), sync.calls);
 		assertFalse(cloud.isLoggedIn());
 		assertNull(cloud.userName());
-		assertEquals("Logged out", cloud.lastLogoutReason());
+		assertEquals(SiteAuth.SignedOut.BY_USER, cloud.signedOut());
 		assertFalse("the saved session is gone too", open().isLoggedIn());
 	}
 
@@ -143,20 +144,47 @@ public class OsrsCloudSessionTest
 		{
 			slots.add(SlotState.createEmptySlot(i));
 		}
-		assertFalse(cloud.pushSlots("Zezima", "123", slots));
-		assertTrue(server.convexMutations.isEmpty());
+		assertFalse(cloud.pushSlots("Zezima", "123", slots, true));
+		assertTrue(server.slotPushes.isEmpty());
 
 		signIn();
-		assertFalse("no account id, nothing to key the slots on", cloud.pushSlots("Zezima", null, slots));
-		assertTrue(cloud.pushSlots("Zezima", "123", slots));
-		assertEquals(1, server.convexMutations.size());
-		assertEquals("osrs", server.convexMutations.get(0).getAsJsonObject("args").get("game").getAsString());
+		assertFalse("no account id, nothing to key the slots on", cloud.pushSlots("Zezima", null, slots, true));
+		assertTrue(cloud.pushSlots("Zezima", "123", slots, true));
+		assertTrue(cloud.pushSlots("Zezima", "123", slots, false));
+		assertTrue(cloud.pushSlots("Zezima", "123", slots, null));
+		assertEquals(3, server.slotPushes.size());
+		assertEquals("osrs", server.slotPushes.get(0).get("game").getAsString());
+		assertTrue(server.slotPushes.get(0).get("playing").getAsBoolean());
+		assertFalse(server.slotPushes.get(1).get("playing").getAsBoolean());
+		assertFalse("left to trades sync", server.slotPushes.get(2).has("playing"));
+
+		server.slotsFail = true;
+		assertFalse(cloud.pushSlots("Zezima", "123", slots, true));
+		game = "osrs-hc";
+		int before = server.requests.size();
+		assertFalse("the site doesn't take hardcore slots", cloud.takesSlots());
+		assertFalse(cloud.pushSlots("Zezima", "123", slots, true));
+		assertEquals("so nothing is asked", before, server.requests.size());
+	}
+
+	@Test
+	public void tradesSyncOnlyWhileALeaseIsAskedFor() throws Exception
+	{
+		assertFalse(cloud.syncsTrades());
+		for (SyncV2Status.State state : SyncV2Status.State.values())
+		{
+			Sync sync = new Sync(cloud);
+			sync.status = SyncV2Status.builder().state(state).build();
+			cloud.attachSync(sync);
+			assertEquals(state.name(), state == SyncV2Status.State.WRITER || state == SyncV2Status.State.FOLLOWER,
+				cloud.syncsTrades());
+		}
 	}
 
 	private static final class Sync implements SyncControl
 	{
 		final OsrsCloudSession cloud;
-		final SyncV2Status status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).build();
+		SyncV2Status status = SyncV2Status.builder().state(SyncV2Status.State.IDLE).build();
 		final AtomicInteger syncNow = new AtomicInteger();
 		final List<String> calls = new CopyOnWriteArrayList<>();
 		boolean fail;

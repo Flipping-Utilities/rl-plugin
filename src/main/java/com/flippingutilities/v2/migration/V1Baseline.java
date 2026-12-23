@@ -156,6 +156,13 @@ public final class V1Baseline
 		return data;
 	}
 
+	/** When the first offer of the file was, epoch ms; 0 when it has none. */
+	static long since(AccountData data)
+	{
+		return data.getTrades().stream().flatMap(i -> i.getHistory().getCompressedOfferEvents().stream())
+			.filter(o -> o.getTime() != null).mapToLong(o -> o.getTime().toEpochMilli()).filter(t -> t > 0).min().orElse(0);
+	}
+
 	static void hydrate(AccountData data)
 	{
 		Map<String, OfferEvent> byUuid = new HashMap<>();

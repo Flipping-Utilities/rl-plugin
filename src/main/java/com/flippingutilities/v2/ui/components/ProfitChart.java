@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui.components;
 
+import com.flippingutilities.utilities.ClockTime;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.ProfitBar;
 import java.awt.Color;
@@ -17,7 +18,6 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.time.LocalDate;
 import java.time.format.TextStyle;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -258,7 +258,7 @@ public class ProfitChart extends JComponent
 	{
 		LocalDate day = b.getStart().toLocalDate();
 		LocalDate from = b.getFrom().toLocalDate();
-		String time = b.getFrom().toLocalTime().truncatedTo(ChronoUnit.MINUTES).toString();
+		String time = ClockTime.of(b.getFrom().toLocalTime());
 		String since = b.isCut() ? " from " + from.getDayOfMonth() + " " + month(from) : "";
 		switch (b.getUnit())
 		{
@@ -616,7 +616,8 @@ public class ProfitChart extends JComponent
 		{
 			case MINUTES:
 			case HOURS:
-				return b.getStart().toLocalTime().toSecondOfDay() == 0 && !first.equals(last) ? weekday(day) : b.getStart().toLocalTime().toString();
+				return b.getStart().toLocalTime().toSecondOfDay() == 0 && !first.equals(last) ? weekday(day)
+					: ClockTime.onAxis(b.getStart().toLocalTime());
 			case DAYS:
 				return bars.size() <= WEEK ? weekday(day)
 					: day.getDayOfMonth() + (named != null && named.getMonth() == day.getMonth() ? "" : " " + month(day));

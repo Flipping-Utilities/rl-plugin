@@ -29,7 +29,8 @@ public final class ConfigMigration
 {
 	/** Hidden FlippingConfig key holding the version of the saved settings. */
 	public static final String VERSION_KEY = "configVersion";
-	public static final int CURRENT_VERSION = 4;
+	public static final int CURRENT_VERSION = 6;
+	static final String SLOT_SWITCH_SPLIT = "slotSwitchSplit";
 
 	/** Where the settings live: RuneLite's ConfigManager in the plugin, a map in tests. */
 	public interface Store
@@ -72,7 +73,6 @@ public final class ConfigMigration
 		"verboseView",
 		"remainingGELimitProfit",
 		"roiGradientMax",
-		"twelveHourFormat",
 		"slotTimersEnabled",
 		"slotTimerBuyTextColor",
 		"slotTimerSellTextColor",
@@ -83,16 +83,19 @@ public final class ConfigMigration
 	));
 
 	/**
-	 * Versions 3 and 4: keys of the 2.0 betas that the release no longer has. None was ever in a Plugin Hub release, so they are
+	 * Versions 3 to 6: keys of the 2.0 betas that the release no longer has. None was ever in a Plugin Hub release, so they are
 	 * unset. {@code syncV2}: sync v2 runs whenever "Sync trades" is on and the user is signed in. {@code classicSidebar},
 	 * {@code flipAlgorithm} and {@code hybridCutoverAt}: the 1.x sidebar and its flip calculations are gone; an account's
-	 * own cutover is in its history.
+	 * own cutover is in its history. {@code convexUrl}: the live slots go to the site ({@code siteUrl}) like the trades; the
+	 * Convex host they went to is gone. {@code allowOsrsCloudWithoutLogin}: every request it was about needs a login anyway.
 	 */
 	public static final List<String> REMOVED_IN_2_0_BETAS = Collections.unmodifiableList(Arrays.asList(
 		"syncV2",
 		"classicSidebar",
 		"flipAlgorithm",
-		"hybridCutoverAt"
+		"hybridCutoverAt",
+		"convexUrl",
+		"allowOsrsCloudWithoutLogin"
 	));
 
 	/** Keys removed by earlier releases without a cleanup (from the FlippingConfig history on master). */
@@ -120,7 +123,7 @@ public final class ConfigMigration
 	));
 
 	/**
-	 * Version 2: the osrs.cloud host settings default to empty (resolved by {@code OsrsCloudHosts}); a profile holding
+	 * Version 2: the osrs.cloud host setting defaults to empty (resolved by {@code OsrsCloudHosts}); a profile holding
 	 * exactly the old default (RuneLite wrote it on first run) is unset, so a later host change reaches it. A value the
 	 * user typed is kept.
 	 */
@@ -130,7 +133,6 @@ public final class ConfigMigration
 	{
 		Map<String, String> m = new LinkedHashMap<>();
 		m.put("siteUrl", "https://beta.osrs.cloud");
-		m.put("convexUrl", "https://c.osrs.cloud");
 		PERSISTED_HOST_DEFAULTS = Collections.unmodifiableMap(m);
 	}
 
@@ -209,6 +211,27 @@ public final class ConfigMigration
 		}
 		store.set(VERSION_KEY, String.valueOf(CURRENT_VERSION));
 		return result;
+	}
+
+	/**
+	 * 1.x turned the borders and the chart of the GE slots off with one switch, kept with the profile's options instead of the
+	 * settings. They have a setting each now: whoever had them off keeps them off. Once per profile; the switch itself stays, a
+	 * 1.x client may read it.
+	 *
+	 * @param enhancedSlots the switch, null when it was never touched
+	 */
+	public static void splitSlotSwitch(Store store, Boolean enhancedSlots)
+	{
+		if (store.get(SLOT_SWITCH_SPLIT) != null)
+		{
+			return;
+		}
+		store.set(SLOT_SWITCH_SPLIT, "true");
+		if (Boolean.FALSE.equals(enhancedSlots))
+		{
+			store.set("slotBordersEnabled", "false");
+			store.set("quickLookupEnabled", "false");
+		}
 	}
 
 	private static String trimSlash(String s)

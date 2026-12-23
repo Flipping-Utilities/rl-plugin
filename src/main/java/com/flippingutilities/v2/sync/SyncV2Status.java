@@ -26,8 +26,27 @@ public class SyncV2Status
 		UNAUTHORIZED,
 	}
 
+	/** Why it isn't syncing, for the user ({@link #getDetail()} is for logs). */
+	public enum Reason
+	{
+		/** Another RuneLite client of this computer syncs for every client here. */
+		OTHER_CLIENT,
+		/** The first sync of this install is spread over some minutes, at {@link #getNextAttemptAt()}. */
+		FIRST_SYNC_LATER,
+		NO_CONNECTION,
+		/** The site answered with an error. */
+		SITE_ERROR,
+		/** The site needs a newer plugin. */
+		PLUGIN_TOO_OLD,
+		SIGNED_OUT,
+	}
+
 	State state;
+	/** Null while it syncs, or is off. */
+	Reason reason;
 	String detail;
+	/** When the last round got through, 0 if none did in this session. */
+	long syncedAt;
 	long cursor;
 	int pushed;
 	int pulled;

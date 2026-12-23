@@ -1,22 +1,13 @@
 package com.flippingutilities.v2.ui;
 
-/**
- * What the sidebar needs from the plugin around it: the profile/login button and the windows
- * around the sidebar. Keeps {@code FlippingPlugin} wiring to one small adapter.
- */
+/** What the sidebar needs from the plugin around it. Keeps {@code FlippingPlugin} wiring to one small adapter. */
 public interface SidebarHost
 {
-	/** Plugin version shown in About. */
+	/** The plugin's version, on the Settings page. */
 	String version();
 
-	/** Signed in to osrs.cloud (profile button state). */
-	boolean signedIn();
-
-	/** Opens the login / profile dialog. */
-	void openProfile();
-
-	/** Opens the per-account Data screen (W9: upgrade state, export, backup, delete). */
-	default void openData()
+	/** Opens RuneLite's own settings page of the plugin: every option about what shows in the game. */
+	default void openPluginSettings()
 	{
 	}
 
@@ -25,23 +16,5 @@ public interface SidebarHost
 	{
 	}
 
-	SidebarHost NONE = new SidebarHost()
-	{
-		@Override
-		public String version()
-		{
-			return "2.0";
-		}
-
-		@Override
-		public boolean signedIn()
-		{
-			return false;
-		}
-
-		@Override
-		public void openProfile()
-		{
-		}
-	};
+	SidebarHost NONE = () -> "2.0";
 }

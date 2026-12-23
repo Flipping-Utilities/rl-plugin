@@ -1,0 +1,624 @@
+package com.flippingutilities.v2.ui;
+
+import com.flippingutilities.utilities.ClockTime;
+import com.flippingutilities.v2.data.DataPeriod;
+import com.flippingutilities.v2.storage.export.CsvExporter;
+import com.flippingutilities.v2.ui.components.BackHeader;
+import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.Glyph;
+import com.flippingutilities.v2.ui.components.MenuButton;
+import com.flippingutilities.v2.ui.components.Notice;
+import com.flippingutilities.v2.ui.components.SectionHeader;
+import com.flippingutilities.v2.ui.components.SettingRow;
+import com.flippingutilities.v2.ui.components.Stack;
+import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.ui.components.Txt;
+import com.flippingutilities.v2.ui.components.Ui;
+import com.flippingutilities.v2.ui.components.WrapText;
+import com.flippingutilities.v2.ui.model.AccountRef;
+import com.flippingutilities.v2.ui.model.AccountScope;
+import com.flippingutilities.v2.ui.model.ActionResult;
+import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.DataSnapshot;
+import com.flippingutilities.v2.ui.model.DataSource;
+import com.flippingutilities.v2.ui.model.RestoreCheck;
+import java.awt.BorderLayout;
+import java.awt.Dimension;
+import java.awt.Rectangle;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Supplier;
+import javax.swing.JCheckBox;
+import javax.swing.JComponent;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.border.EmptyBorder;
+import lombok.Value;
+import net.runelite.client.util.Filepath;
+
+/**
+ * Backup and data, of the account picked at the top (or of all of them): a row for each thing a player comes to do, which
+ * says what it is about and does it, or unfolds what it needs first. One is open at a time. Nothing is replaced or removed
+ * without a question that says what goes and what stays, and after it there is an undo. Everything runs on the sidebar's
+ * worker; the row that was pressed says so ({@link SidebarController#busy}).
+ */
+public class DataScreen extends Screen
+{
+	/** Asks for a file on the EDT; null: cancelled. */
+	interface Files
+	{
+		Filepath save(String name, String kind, String extension);
+
+		Filepath open(String kind, String... extensions);
+	}
+
+	@Value
+	private static class Kind
+	{
+		CsvExporter.Kind kind;
+		String label;
+		String slug;
+		String what;
+	}
+
+	/** A row and what unfolds under it. */
+	private static final class Part extends Stack
+	{
+		final SettingRow row;
+		final Stack card = new Stack(6, Theme.CARD);
+
+		Part(SettingRow row)
+		{
+			super(0);
+			this.row = row;
+			card.setBorder(new EmptyBorder(2, 7, 8, 7));
+			with(row, card);
+			fold(true);
+		}
+
+		boolean isOpen()
+		{
+			return card.isVisible();
+		}
+
+		/** Empties the card. The keyboard goes to the row: Tab leads to what comes in the card. */
+		void clear()
+		{
+			keepFocus();
+			card.removeAll();
+		}
+
+		private void keepFocus()
+		{
+			if (Ui.hasFocus(card))
+			{
+				row.requestFocusInWindow();
+			}
+		}
+
+		void fold(boolean folded)
+		{
+			if (folded)
+			{
+				keepFocus();
+			}
+			card.setVisible(!folded);
+			row.open(!folded);
+		}
+	}
+
+	private static final Kind[] KINDS = {
+		new Kind(CsvExporter.Kind.TRANSACTIONS, "Flips", "flips", "A line for each flip, with its profit"),
+		new Kind(CsvExporter.Kind.TRADES, "Offers", "offers", "A line for each buy or sell offer"),
+		new Kind(CsvExporter.Kind.FILLS, "Partial fills", "fills", "A line each time a part of an offer filled")};
+
+	private static final String ONE_ACCOUNT = "Pick one account at the top";
+	private static final String CSV = "Your flips or offers, of any period";
+	private static final String GO_BACK = "Take your 2.0 trades along";
+	private static final String COMPARE = "What 2.0 counts differently";
+	private static final String HELP = "Save your history without names";
+	private static final String WAIT = "Wait until it's done";
+
+	private Files files = new Dialogs();
+	private final BackHeader header;
+	private final WrapText nothing = WrapText.small("", Theme.LIGHT);
+	private final FlatButton setUp = FlatButton.primary("Set it up…", nav::openMigration);
+
+	private final SettingRow backup = new SettingRow("Back up…", "", this::backup);
+	private final Part restore = new Part(new SettingRow("Restore", "", this::pickRestore));
+	private final Part csv = new Part(new SettingRow("Save a spreadsheet", CSV, () -> toggle(this.csv)));
+	private final MenuButton csvKind = new MenuButton(KINDS[0].getLabel()).onCard();
+	private final MenuButton csvPeriod = new MenuButton(DataPeriod.ALL_TIME.toString()).onCard();
+	private final WrapText csvWhat = WrapText.small(KINDS[0].getWhat(), Theme.LIGHT);
+	private final FlatButton csvSave = FlatButton.primary("Save spreadsheet…", this::saveCsv);
+	private Kind kind = KINDS[0];
+	private DataPeriod period = DataPeriod.ALL_TIME;
+	private final Part delete = new Part(new SettingRow("Delete history", "", this::askDelete));
+	private final Stack deleted = new Stack(2);
+
+	private final Stack rare = new Stack(2);
+	private final Part v1 = new Part(new SettingRow("Go back to 1.x", GO_BACK, () -> toggle(this.v1)));
+	private final SettingRow review = new SettingRow("Compare with 1.x…", COMPARE, nav::openMigration);
+	private final Part dev = new Part(new SettingRow("Help the developers", HELP, () -> toggle(this.dev)));
+	private final FlatButton devSave = FlatButton.primary("Save anonymous copy…", this::anonymousCopy);
+	private final Part[] parts = {restore, csv, delete, v1, dev};
+
+	private DataSnapshot shown;
+	private AccountScope scope;
+	/** The row whose action runs. */
+	private SettingRow doing;
+	private List<DataSnapshot.Deleted> deletedShown = new ArrayList<>();
+	private String deletedWait;
+	private DataSnapshot.Account v1Shown;
+	private String v1Wait;
+
+	public DataScreen(SidebarController ctl, Nav nav)
+	{
+		super(ctl, nav);
+		header = new BackHeader("Backup and data", nav::back);
+		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD + 2));
+		add(header, BorderLayout.NORTH);
+		body.add(nothing);
+		body.add(setUp);
+
+		for (Kind k : KINDS)
+		{
+			csvKind.option(k.getLabel(), () ->
+			{
+				kind = k;
+				csvKind.setText(k.getLabel());
+				csvWhat.rich(k.getWhat());
+			});
+		}
+		for (DataPeriod p : DataPeriod.values())
+		{
+			csvPeriod.option(p.toString(), () ->
+			{
+				period = p;
+				csvPeriod.setText(p.toString());
+			});
+		}
+		csv.card.with(Ui.buttons(csvKind, csvPeriod), csvWhat, csvSave);
+		body.add(new Stack(2).with(backup, restore, csv, delete));
+		body.add(deleted);
+
+		dev.card.with(WrapText.small("All your accounts in one file, without names. It helps to find what 2.0 counts wrong.", Theme.LIGHT), devSave);
+		body.add(Ui.spacer(2));
+		body.add(rare.with(v1, review, dev));
+		bind(null);
+	}
+
+	private DataSource source()
+	{
+		return ctl.sources().getData();
+	}
+
+	/** Shown from another page: questions left open are gone. */
+	void opened()
+	{
+		closeCards();
+		refresh();
+		scrollTop();
+	}
+
+	private void closeCards()
+	{
+		for (Part p : parts)
+		{
+			p.fold(true);
+		}
+	}
+
+	private void toggle(Part p)
+	{
+		if (p.isOpen())
+		{
+			closeAll();
+		}
+		else
+		{
+			open(p);
+		}
+	}
+
+	private void open(Part p)
+	{
+		closeCards();
+		p.fold(false);
+		revalidate();
+		repaint();
+		SwingUtilities.invokeLater(() -> p.scrollRectToVisible(new Rectangle(0, 0, p.getWidth(), p.getHeight())));
+	}
+
+	private void closeAll()
+	{
+		closeCards();
+		revalidate();
+	}
+
+	/** @param from the row that says it is running */
+	private void act(SettingRow from, String words, Supplier<ActionResult> action)
+	{
+		doing = from;
+		ctl.act(words, action);
+	}
+
+	@Override
+	public void refresh()
+	{
+		AccountScope now = ctl.scope();
+		if (!now.equals(scope))
+		{
+			scope = now;
+			closeCards();
+		}
+		ctl.load("data", () -> source().data(ctl.scope()), this::bind);
+	}
+
+	@Override
+	void busyChanged()
+	{
+		bind(shown);
+	}
+
+	private void bind(DataSnapshot s)
+	{
+		shown = s;
+		boolean loaded = s != null && s.isRunning();
+		boolean any = loaded && !s.getRecorded().isEmpty();
+		DataSnapshot.Account a = loaded ? s.getAccount() : null;
+		boolean ready = a != null && a.isRecorded();
+		boolean notSetUp = a != null && !ready;
+		nothing.setVisible(!loaded || notSetUp || (!any && s.getDeleted().isEmpty()));
+		nothing.rich(!loaded ? "Loading your history…" : notSetUp ? a.getRef().getDisplayName() + " isn't set up in 2.0 yet."
+			: "Log in to the game to back up your history here, or to restore a backup.");
+		setUp.setVisible(notSetUp);
+
+		String running = ctl.busy();
+		boolean wait = running != null;
+		String who = !any ? "" : s.getRecorded().size() == 1 ? "All of " + s.getRecorded().get(0).getDisplayName()
+			: "Your " + s.getRecorded().size() + " accounts";
+		row(backup, backup, any, who + " in one file", wait);
+		row(restore, restore.row, any, !ready ? ONE_ACCOUNT : a.getBackups().isEmpty() ? "From a backup file"
+			: "Last automatic backup " + ClockTime.day(a.getBackups().get(0).getAt(), ctl.sources().zone()), wait || !ready);
+		row(csv, csv.row, any, CSV, wait);
+		csvSave.disabled(wait ? WAIT : null);
+		String blocked = a == null ? ONE_ACCOUNT : a.getDeleteBlocked();
+		row(delete, delete.row, any || a != null, blocked != null ? blocked : "All of " + a.getRef().getDisplayName() + " on this computer",
+			wait || blocked != null);
+		bindDeleted(loaded ? s.getDeleted() : new ArrayList<>(), wait ? WAIT : null);
+
+		row(v1, v1.row, ready && a.getV1() != DataSnapshot.V1.NONE, GO_BACK, wait);
+		bindV1(a, wait ? WAIT : null);
+		row(review, review, ready && a.isCanReview(), COMPARE, wait);
+		row(dev, dev.row, any || a != null || !deletedShown.isEmpty(), HELP, wait);
+		devSave.disabled(wait ? WAIT : null);
+
+		if (!wait)
+		{
+			doing = null;
+		}
+		if (doing != null)
+		{
+			doing.state(Glyph.CLOCK, running, Theme.INFO);
+		}
+		// an undo, or an account that comes back, has no row
+		header.setRight(doing == null ? running : null);
+		revalidate();
+		repaint();
+	}
+
+	/** @param whole the row with what unfolds under it */
+	private static void row(JComponent whole, SettingRow row, boolean visible, String state, boolean off)
+	{
+		whole.setVisible(visible);
+		row.state(null, state, Theme.LIGHT).off(off);
+	}
+
+	// ------------------------------------------------------------------ backup and restore
+
+	private void backup()
+	{
+		List<AccountRef> of = shown.getRecorded();
+		String name = of.size() == 1 ? of.get(0).getDisplayName() : "all-accounts";
+		Filepath file = files.save(name + "-backup-" + today() + ".jsonl", "Backup", "jsonl");
+		if (file != null)
+		{
+			AccountScope asked = ctl.scope();
+			act(backup, "Backing up…", () -> source().backup(asked, file));
+		}
+	}
+
+	private String today()
+	{
+		return LocalDate.now(ctl.sources().getClock()).toString();
+	}
+
+	/** Where from: the automatic backups, or a file. */
+	private void pickRestore()
+	{
+		if (restore.isOpen())
+		{
+			closeAll();
+			return;
+		}
+		List<DataSnapshot.Backup> backups = shown.getAccount().getBackups();
+		if (backups.isEmpty())
+		{
+			openRestore();
+			return;
+		}
+		restore.clear();
+		restore.card.add(WrapText.small("Automatic backups, each made before", Theme.TEXT));
+		Stack list = new Stack(0);
+		restore.card.add(list);
+		for (DataSnapshot.Backup b : backups)
+		{
+			FlatButton link = FlatButton.link(when(b.getAt()), () -> checkRestore(b.getFile())).alignLeft();
+			link.setFont(Theme.small());
+			JPanel line = Ui.row(link, null, Txt.small(reason(b.getReason()), Theme.LIGHT), 6);
+			line.setPreferredSize(new Dimension(0, 24));
+			list.add(line);
+		}
+		restore.card.add(FlatButton.outline("From a backup file…", this::openRestore));
+		open(restore);
+	}
+
+	private String when(long at)
+	{
+		return ClockTime.dayAndTime(at, ctl.sources().zone());
+	}
+
+	/** After "made before". */
+	private static String reason(String reason)
+	{
+		switch (reason)
+		{
+			case "before-restore":
+				return "a restore";
+			case "before-delete":
+				return "the delete";
+			case "before-upgrade":
+				return "the upgrade";
+			case "before-rebuild":
+				return "a new upgrade";
+			case "before-deletions":
+				return "deleting trades";
+			default:
+				return reason.replaceFirst("^before-", "").replace('-', ' ');
+		}
+	}
+
+	private void openRestore()
+	{
+		Filepath file = files.open("Backup", "jsonl", "gz");
+		if (file != null)
+		{
+			checkRestore(file);
+		}
+	}
+
+	private void checkRestore(Filepath file)
+	{
+		String id = shown.getAccount().getRef().getId();
+		doing = restore.row;
+		ctl.ask("Reading the backup…", () -> source().check(id, file), c ->
+		{
+			if (shown == null || shown.getAccount() == null || !shown.getAccount().getRef().getId().equals(id))
+			{
+				return; // another account shows now
+			}
+			askRestore(c == null ? RestoreCheck.refused("The backup couldn't be read") : c);
+		});
+	}
+
+	private void askRestore(RestoreCheck c)
+	{
+		Stack card = restore.card;
+		restore.clear();
+		if (c.getRefused() != null)
+		{
+			card.add(new Notice().set(Glyph.ALERT, Theme.WARN, c.getRefused() + "."));
+			card.add(Ui.buttons(FlatButton.outline("Another file…", this::openRestore), FlatButton.outline("Close", this::closeAll)));
+			open(restore);
+			return;
+		}
+		boolean automatic = shown.getAccount().getBackups().stream().anyMatch(b -> b.getFile().equals(c.getFile()));
+		String backupOf = (automatic ? "the automatic backup" : "your backup file") + (c.getMadeAt() <= 0 ? "" : " of " + when(c.getMadeAt()));
+		card.add(WrapText.small("Replace the history of " + c.getName() + " with " + backupOf + "?", Theme.TEXT));
+		if (c.getSince() > 0)
+		{
+			card.add(new Notice().set(Glyph.ALERT, Theme.WARN, UiFormat.plural(c.getSince(), "newer offer", "newer offers")
+				+ (c.getSince() == 1 ? " isn't" : " aren't") + " in it."));
+		}
+		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
+		if (c.getSince() > 0 && cloud.signedIn() && cloud.isSyncTrades())
+		{
+			card.add(WrapText.small("osrs.cloud and your other computers keep them.", Theme.LIGHT));
+		}
+		card.add(WrapText.small("What you have now is kept as an automatic backup, so you can go back to it.", Theme.LIGHT));
+		card.add(Ui.buttons(FlatButton.primary("Replace", () ->
+		{
+			closeAll();
+			act(restore.row, "Restoring…", () -> source().restore(c.getAccountId(), c.getFile()));
+		}), FlatButton.outline("Cancel", this::closeAll)));
+		open(restore);
+	}
+
+	// ------------------------------------------------------------------ spreadsheet
+
+	private void saveCsv()
+	{
+		List<AccountRef> of = shown.getRecorded();
+		String name = (of.size() == 1 ? of.get(0).getDisplayName() : "all-accounts") + "-" + kind.getSlug()
+			+ (period == DataPeriod.ALL_TIME ? "" : "-" + period.slug());
+		Filepath file = files.save(name + ".csv", "Spreadsheet", "csv");
+		if (file != null)
+		{
+			AccountScope s = ctl.scope();
+			CsvExporter.Kind k = kind.getKind();
+			DataPeriod p = period;
+			act(csv.row, "Saving the spreadsheet…", () -> source().spreadsheet(s, k, p, file));
+		}
+	}
+
+	// ------------------------------------------------------------------ delete and bring back
+
+	private void askDelete()
+	{
+		if (delete.isOpen())
+		{
+			closeAll();
+			return;
+		}
+		DataSnapshot.Account a = shown.getAccount();
+		Stack card = delete.card;
+		delete.clear();
+		card.add(WrapText.small("Delete every trade of " + a.getRef().getDisplayName() + " from this computer?", Theme.TEXT));
+		JCheckBox alsoV1 = Ui.check(new JCheckBox("Also " + a.getV1File() + ", its 1.x file"));
+		alsoV1.setForeground(Theme.TEXT);
+		if (a.isV1Deletable())
+		{
+			card.add(alsoV1);
+		}
+		card.add(WrapText.small("You can bring all of it back later, on this page." + (ctl.sources().getCloud().cloud().signedIn()
+			? " Your copy on osrs.cloud stays." : ""), Theme.LIGHT));
+		card.add(Ui.buttons(new FlatButton("Delete", FlatButton.Style.WARN).onClick(() ->
+		{
+			closeAll();
+			boolean with = alsoV1.isSelected();
+			act(delete.row, "Deleting…", () -> source().delete(a.getRef().getId(), with));
+		}), FlatButton.outline("Cancel", this::closeAll)));
+		open(delete);
+	}
+
+	private void bindDeleted(List<DataSnapshot.Deleted> list, String wait)
+	{
+		deleted.setVisible(!list.isEmpty());
+		if (list.equals(deletedShown) && Objects.equals(wait, deletedWait))
+		{
+			return;
+		}
+		deletedShown = list;
+		deletedWait = wait;
+		deleted.removeAll();
+		deleted.add(new SectionHeader("Deleted accounts"));
+		for (DataSnapshot.Deleted d : list)
+		{
+			FlatButton back = FlatButton.outline("Bring back", () -> act(null, "Bringing back…", () -> source().bringBack(d.getKey())))
+				.disabled(wait);
+			JPanel line = Ui.row(new Stack(0).with(Txt.regular(d.getName(), Theme.TEXT), Txt.small(when(d.getAt()), Theme.LIGHT)), null, back, 6);
+			line.setBorder(new EmptyBorder(4, 7, 4, 6));
+			deleted.add(Theme.opaque(line, Theme.CARD));
+		}
+	}
+
+	// ------------------------------------------------------------------ the 1.x file
+
+	private void bindV1(DataSnapshot.Account a, String wait)
+	{
+		if (!v1.isVisible() || (a.equals(v1Shown) && Objects.equals(wait, v1Wait)))
+		{
+			return;
+		}
+		v1Shown = a;
+		v1Wait = wait;
+		String id = a.getRef().getId();
+		boolean kept = a.getV1() == DataSnapshot.V1.KEPT;
+		v1.card.removeAll();
+		v1.card.add(WrapText.small(kept ? a.getV1File() + " is as 1.x left it, without your 2.0 trades."
+			: "2.0 put " + a.getV1File() + " away. 1.x would start empty.", Theme.LIGHT));
+		v1.card.add(WrapText.small("First close every RuneLite that runs 1.x, or it writes over the file.", Theme.TEXT));
+		v1.card.add(FlatButton.primary(kept ? "Add my 2.0 trades to it" : "Put it back with my 2.0 trades",
+			() -> act(v1.row, "Writing the file…", () -> source().writeV1(id))).disabled(wait));
+		if (!kept)
+		{
+			v1.card.add(FlatButton.outline("Put it back as it was", () -> act(v1.row, "Putting it back…", () -> source().unpackV1(id)))
+				.disabled(wait));
+		}
+	}
+
+	private void anonymousCopy()
+	{
+		Filepath file = files.save("flipping-history-anonymous.jsonl", "Anonymous copy", "jsonl");
+		if (file != null)
+		{
+			act(dev.row, "Saving…", () -> source().anonymousCopy(file));
+		}
+	}
+
+	// ------------------------------------------------------------------ files, and hooks for tests
+
+	private final class Dialogs implements Files
+	{
+		@Override
+		public Filepath save(String name, String kind, String extension)
+		{
+			return first(new Filepath.Chooser().setIsSave().setAcceptsFiles().setFileName(name).addExtensionFilter(kind, extension)
+				.setDefaultExtension(extension).showDialog(DataScreen.this));
+		}
+
+		@Override
+		public Filepath open(String kind, String... extensions)
+		{
+			return first(new Filepath.Chooser().setIsOpen().setAcceptsFiles().addExtensionFilter(kind, extensions).showDialog(DataScreen.this));
+		}
+
+		private Filepath first(List<Filepath> chosen)
+		{
+			return chosen == null || chosen.isEmpty() ? null : chosen.get(0);
+		}
+	}
+
+	void files(Files files)
+	{
+		this.files = files;
+	}
+
+	SettingRow backupRow()
+	{
+		return backup;
+	}
+
+	SettingRow restoreRow()
+	{
+		return restore.row;
+	}
+
+	Stack restoreCard()
+	{
+		return restore.card;
+	}
+
+	SettingRow csvRow()
+	{
+		return csv.row;
+	}
+
+	FlatButton csvButton()
+	{
+		return csvSave;
+	}
+
+	SettingRow deleteRow()
+	{
+		return delete.row;
+	}
+
+	Stack deleteCard()
+	{
+		return delete.card;
+	}
+
+	Stack deletedList()
+	{
+		return deleted;
+	}
+
+	SettingRow v1Row()
+	{
+		return v1.row;
+	}
+}

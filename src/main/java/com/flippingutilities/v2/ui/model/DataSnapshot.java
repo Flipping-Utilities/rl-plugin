@@ -1,0 +1,79 @@
+package com.flippingutilities.v2.ui.model;
+
+import java.util.Collections;
+import java.util.List;
+import lombok.Builder;
+import lombok.Value;
+import net.runelite.client.util.Filepath;
+
+/** What the Data page shows of the account in scope (or of all of them). */
+@Value
+@Builder(toBuilder = true)
+public class DataSnapshot
+{
+	/** False: 2.0 isn't running (yet). */
+	boolean running;
+	/** The accounts 2.0 records, of the scope: what a backup or a spreadsheet of it holds. */
+	@Builder.Default
+	List<AccountRef> recorded = Collections.emptyList();
+	/** The one account of the scope; null for all accounts, or without any. */
+	Account account;
+	/** Accounts deleted on this computer, newest first (whatever the scope). */
+	@Builder.Default
+	List<Deleted> deleted = Collections.emptyList();
+
+	@Value
+	@Builder(toBuilder = true)
+	public static class Account
+	{
+		AccountRef ref;
+		/** 2.0 records it; false: its upgrade isn't done, it can only be deleted. */
+		boolean recorded;
+		/** Its automatic backups that can be restored, newest first. */
+		@Builder.Default
+		List<Backup> backups = Collections.emptyList();
+		@Builder.Default
+		V1 v1 = V1.NONE;
+		/** Its 1.x file's name, or the one 2.0 would write. */
+		String v1File;
+		/** It was upgraded from a 1.x file: the upgrade can be reviewed again. */
+		boolean canReview;
+		/** Why it can't be deleted now, or null. */
+		String deleteBlocked;
+		/** Deleting can take the 1.x file along (else it stays for a 1.x client). */
+		boolean v1Deletable;
+	}
+
+	/** The account's 1.x file. */
+	public enum V1
+	{
+		/** New in 2.0. */
+		NONE,
+		/** Not upgraded yet: it is all there is. */
+		ONLY,
+		/** Kept as it was at the upgrade. */
+		KEPT,
+		/** 2.0 keeps it packed: a 1.x client finds nothing until it is put back. */
+		PACKED,
+		/** The same, but a 1.x client started a new file under its name. */
+		PACKED_AND_STARTED_AGAIN,
+	}
+
+	/** An automatic backup: 2.0 takes one before it replaces or removes a history. */
+	@Value
+	public static class Backup
+	{
+		Filepath file;
+		/** What came after it, as in the file name: "before-restore", "before-delete"... */
+		String reason;
+		long at;
+	}
+
+	@Value
+	public static class Deleted
+	{
+		String key;
+		String name;
+		long at;
+	}
+}

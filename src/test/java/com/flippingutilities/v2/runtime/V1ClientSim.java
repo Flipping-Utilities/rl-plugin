@@ -255,6 +255,13 @@ final class V1ClientSim
 		return true;
 	}
 
+	/** The file has the slot's offer as an open one, recorded or only as the last it saw there: 2.0 knows that somebody saw it run. */
+	boolean sawOpen(int slot)
+	{
+		OfferEvent last = loaded.get(loggedIn).getLastOffers().get(slot);
+		return last != null && !last.isComplete();
+	}
+
 	private OfferEvent event(int slot, int itemId, boolean buy, int filled, int total, long price, GrandExchangeOfferState state, long now)
 	{
 		OfferEvent e = new OfferEvent();

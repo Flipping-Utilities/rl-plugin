@@ -19,7 +19,14 @@ public final class MigrationWizardProbe
 	public MigrationWizardProbe(V2Runtime rt)
 	{
 		this.rt = rt;
-		this.wizard = new MigrationWizard(new MigrationWizard.Model()
+		this.wizard = over(rt, id -> "Item " + id);
+		wizard.setSize(300, 640);
+	}
+
+	/** The window over a runtime; Apply does nothing. */
+	static MigrationWizard over(V2Runtime rt, java.util.function.IntFunction<String> names)
+	{
+		return new MigrationWizard(new MigrationWizard.Model()
 		{
 			@Override
 			public Map<String, MigrationStatus> statuses()
@@ -42,8 +49,7 @@ public final class MigrationWizardProbe
 			{
 				return rt.version();
 			}
-		}, id -> "Item " + id);
-		wizard.setSize(300, 640);
+		}, names);
 	}
 
 	public void open(String file)
@@ -59,12 +65,12 @@ public final class MigrationWizardProbe
 
 	public void preview()
 	{
-		wizard.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+		wizard.choose(MigrationMode.RECALC);
 	}
 
 	public void carry()
 	{
-		wizard.goTo(MigrationWizard.TEST_STEP_CARRY);
+		wizard.choose(MigrationMode.HYBRID);
 	}
 
 	public void tickFirst()

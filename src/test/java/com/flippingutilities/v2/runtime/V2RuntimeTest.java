@@ -310,34 +310,28 @@ public class V2RuntimeTest extends RuntimeFixture
 	}
 
 	@Test
-	public void theDataScreenFollowsTheUpgradeAndItsReview() throws Exception
+	public void theDataPageFollowsTheUpgradeAndItsReview() throws Exception
 	{
 		seed("Pak hem");
 		start();
 		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
 		rt.onLogin("555", "Pak hem", now);
 		await("Pak hem.json", MigrationStatus::isUpgraded);
-		List<String> opened = new java.util.ArrayList<>();
-		LedgerDataModel model = new LedgerDataModel(() -> rt, new AccountDirectory(() -> rt), rt::review, opened::add);
-		com.flippingutilities.v2.data.DataModel.Account acct = new com.flippingutilities.v2.data.DataModel.Account("555", "Pak hem",
-			null, true);
-
-		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.WAITING_FOR_CONFIRMATION, model.migration(acct).state);
-		assertTrue(model.migration(acct).canReview);
-		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.FROZEN, model.v1File(acct).state);
-		assertNotNull("frozen at the upgrade", model.v1File(acct).stoppedAt);
-		assertNotNull("the logged-in account isn't deleted", model.deleteBlockedReason(acct));
-		assertEquals(null, model.writeV1CopyUnavailableReason(acct));
+		LedgerDataSource data = new LedgerDataSource(() -> rt, new AccountDirectory(() -> rt), id -> null);
+		com.flippingutilities.v2.ui.model.AccountScope scope = com.flippingutilities.v2.ui.model.AccountScope.of("555");
+		com.flippingutilities.v2.ui.model.DataSnapshot.Account a = data.data(scope).getAccount();
+		assertTrue(a.isRecorded());
+		assertTrue(a.isCanReview());
+		assertEquals(com.flippingutilities.v2.ui.model.DataSnapshot.V1.KEPT, a.getV1());
+		assertEquals("Pak hem.json", a.getV1File());
+		assertEquals("the logged-in account isn't deleted", "Log out of Pak hem first", a.getDeleteBlocked());
 
 		rt.confirm("555").join();
-		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.CONFIRMED, model.migration(acct).state);
-		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.FROZEN, model.v1File(acct).state);
+		assertEquals(com.flippingutilities.v2.ui.model.DataSnapshot.V1.KEPT, data.data(scope).getAccount().getV1());
 
-		model.reviewUpgrade(acct);
-		assertEquals(Collections.singletonList("555"), opened);
+		rt.review("555").join();
 		assertTrue("still recorded by 2.0 during the review", rt.upgraded("555"));
 		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.REVIEW);
-		assertEquals(com.flippingutilities.v2.data.DataModel.Migration.State.NEEDS_SETUP, model.migration(acct).state);
 		rt.apply("Pak hem.json", MigrationMode.HYBRID, Collections.emptyMap());
 		MigrationStatus s = await("Pak hem.json", x -> x.getState() == MigrationStatus.State.CONFIRMED
 			&& x.getMode() == MigrationMode.HYBRID);

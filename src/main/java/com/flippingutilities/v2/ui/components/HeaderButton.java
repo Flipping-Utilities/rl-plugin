@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui.components;
 
+import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.util.Collections;
@@ -16,6 +17,7 @@ public final class HeaderButton extends PressRow
 	/** Null: only the shape. */
 	private String word;
 	private String name;
+	private Color color = Theme.TEXT;
 
 	public HeaderButton(Runnable action)
 	{
@@ -37,6 +39,22 @@ public final class HeaderButton extends PressRow
 		return this;
 	}
 
+	/** Amber when it needs a look. */
+	public HeaderButton color(Color color)
+	{
+		if (!color.equals(this.color))
+		{
+			this.color = color;
+			repaint();
+		}
+		return this;
+	}
+
+	public String word()
+	{
+		return word;
+	}
+
 	@Override
 	public String accessibleText()
 	{
@@ -56,10 +74,10 @@ public final class HeaderButton extends PressRow
 		g.fillRect(0, 0, w, h);
 		g.setColor(Theme.EDGE);
 		g.drawRect(0, 0, w - 1, h - 1);
-		glyph.paint(g, 5, (h - ICON) / 2, ICON, Theme.TEXT);
+		glyph.paint(g, 5, (h - ICON) / 2, ICON, color);
 		if (word != null)
 		{
-			Txt.paintSegs(g, Collections.singletonList(Seg.of(word, Theme.TEXT)), Theme.small(), SwingConstants.LEFT, ICON + 8, 0,
+			Txt.paintSegs(g, Collections.singletonList(Seg.of(word, color)), Theme.small(), SwingConstants.LEFT, ICON + 8, 0,
 				w - ICON - 9, h);
 		}
 	}

@@ -19,23 +19,30 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * An in-memory osrs.cloud for tests, plugged into OkHttp as an interceptor so no socket is ever opened: the device login,
- * the convex token exchange, and Convex mutations (recorded). Sync v2 has its own fake ({@code FakeSyncServer}).
+ * the token exchange, and the live slot pushes (recorded). Sync v2 has its own fake ({@code FakeSyncServer}).
  */
 public class FakeSiteServer implements Interceptor
 {
 	public static final String SITE = "https://site.test";
-	public static final String CONVEX = "https://convex.test";
 	private static final MediaType JSON = MediaType.parse("application/json");
 
 	private final Gson gson = new Gson();
 	public final List<String> requests = new CopyOnWriteArrayList<>();
-	public final List<JsonObject> convexMutations = new CopyOnWriteArrayList<>();
+	public final List<JsonObject> slotPushes = new CopyOnWriteArrayList<>();
 
 	public String userId = "user-1";
 	public String validSession = "session-1";
 	public int pendingPolls = 1;
 	public long now = 1_767_225_600_000L;
 	public int tokenExchanges;
+	/** No request gets through. */
+	public boolean offline;
+	/** Every request is answered with this status; 0: normally. */
+	public int broken;
+	/** What the sign-in page answers instead of "not yet"; null: normally. */
+	public String deviceError;
+	public int codeSeconds = 600;
+	public boolean slotsFail;
 
 	public OkHttpClient client()
 	{
@@ -55,27 +62,29 @@ public class FakeSiteServer implements Interceptor
 	public synchronized Response intercept(Chain chain) throws IOException
 	{
 		Request request = chain.request();
-		String url = request.url().toString();
 		String path = request.url().encodedPath();
 		String body = bodyOf(request);
 		requests.add(request.method() + " " + path);
 
-		if (url.startsWith(CONVEX))
+		if (offline)
 		{
-			if (!authorized(request))
-			{
-				return respond(request, 401, "{\"code\":\"Unauthenticated\"}");
-			}
-			convexMutations.add(gson.fromJson(body, JsonObject.class));
-			return respond(request, 200, "{\"status\":\"success\",\"value\":8,\"logLines\":[]}");
+			throw new IOException("no connection");
+		}
+		if (broken != 0)
+		{
+			return respond(request, broken, "{}");
 		}
 		switch (request.method() + " " + path)
 		{
 			case "POST /api/auth/device/code":
 				return respond(request, 200, "{\"device_code\":\"dev-1\",\"user_code\":\"ABCD-1234\",\"verification_uri\":\""
 					+ SITE + "/plugin-login\",\"verification_uri_complete\":\"" + SITE + "/plugin-login?code=ABCD-1234\","
-					+ "\"expires_in\":600,\"interval\":1}");
+					+ "\"expires_in\":" + codeSeconds + ",\"interval\":1}");
 			case "POST /api/auth/device/token":
+				if (deviceError != null)
+				{
+					return respond(request, 400, "{\"error\":\"" + deviceError + "\"}");
+				}
 				if (pendingPolls-- > 0)
 				{
 					return respond(request, 400, "{\"error\":\"authorization_pending\",\"error_description\":\"pending\"}");
@@ -88,6 +97,17 @@ public class FakeSiteServer implements Interceptor
 				}
 				tokenExchanges++;
 				return respond(request, 200, "{\"token\":\"" + jwt(userId, now / 1000 + 900) + "\"}");
+			case "POST /api/sync/v1/slots":
+				if (!authorized(request))
+				{
+					return respond(request, 401, "{\"error\":{\"code\":\"UNAUTHORIZED\",\"message\":\"no token\"}}");
+				}
+				if (slotsFail)
+				{
+					return respond(request, 500, "{\"error\":{\"code\":\"INTERNAL\",\"message\":\"down\"}}");
+				}
+				slotPushes.add(gson.fromJson(body, JsonObject.class));
+				return respond(request, 200, "{\"accountUuid\":\"a\",\"changed\":8}");
 			default:
 				break;
 		}
