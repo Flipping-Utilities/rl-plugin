@@ -3386,6 +3386,7 @@ public final class V2Runtime implements AutoCloseable
 				pre.slots(hash, slots, loginAt);
 				return null;
 			}
+			adoptWaiting(a); // what waits was seen before the GE was read
 			a.player.loginSlots(slots, loginAt);
 			writeOk(a);
 			if (publishBuys(a))

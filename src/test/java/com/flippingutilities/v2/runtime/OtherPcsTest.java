@@ -155,6 +155,29 @@ public class OtherPcsTest extends RecordingFixture
 		assertUnits("both", 320, ITEM);
 	}
 
+	/**
+	 * The ledger thread is busy from the end of the wait until the logout. The order filled up before the GE was read: that read isn't
+	 * recorded in front of what the login showed (seed 4047).
+	 */
+	@Test
+	public void theLoginComesBeforeTheReadOfTheGe() throws Exception
+	{
+		start(67);
+		runs(0, 180);
+		linesComeIn("pc-b-1", 0, 180);
+		game.login(name, true);
+		c.rt.read(() -> null).join();
+		java.util.concurrent.CountDownLatch busy = busy(c);
+		pulls.get(pulls.size() - 1).complete(null);
+		now.addAndGet(5_000);
+		game.fill(0, 820);
+		game.logout();
+		busy.countDown();
+		rest();
+		assertUnits("one order", 1000, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
 	private static V2Runtime.OtherPcs neverAnswers()
 	{
 		return new V2Runtime.OtherPcs()
