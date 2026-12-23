@@ -93,17 +93,4 @@ public class DetVersionTest
 		assertEquals("detector output changed: bump Det.VERSION and update this hash (Det.VERSION " + Det.VERSION + " -> " + hash + ")",
 			GOLDEN.get(Det.VERSION), hash);
 	}
-
-	/** The inbox screen keeps its own copy of the inbox numbers (the UI doesn't depend on this package). */
-	@Test
-	public void theInboxScreenUsesDetsNumbers() throws Exception
-	{
-		Class<?> screen = Class.forName("com.flippingutilities.v2.ui.UnresolvedScreen");
-		java.lang.reflect.Field gp = screen.getDeclaredField("INBOX_MIN_GP");
-		java.lang.reflect.Field top = screen.getDeclaredField("INBOX_TOP");
-		gp.setAccessible(true);
-		top.setAccessible(true);
-		assertEquals(Det.INBOX_MIN_GP, gp.getLong(null));
-		assertEquals(Det.INBOX_TOP, top.getInt(null));
-	}
 }

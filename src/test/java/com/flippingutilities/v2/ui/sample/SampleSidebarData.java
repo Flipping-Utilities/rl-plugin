@@ -675,7 +675,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 				choices.add(new UnresolvedChoice("cost", "I know what it cost", null, null, true, false));
 				choices.add(new UnresolvedChoice("leave", "Not a flip, or not sure", null, "stays out of profit", false, false));
 			}
-			return new UnresolvedDetail(r, i + 1, unresolved.size(), sale, saw, choices,
+			return new UnresolvedDetail(r, i + 1, unresolved.size(), sale, saw, choices, null,
 				i > 0 ? unresolved.get(i - 1).getKey() : null, i + 1 < unresolved.size() ? unresolved.get(i + 1).getKey() : null);
 		}
 		return null;

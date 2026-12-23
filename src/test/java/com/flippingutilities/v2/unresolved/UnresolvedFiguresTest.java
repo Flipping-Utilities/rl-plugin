@@ -177,7 +177,7 @@ public class UnresolvedFiguresTest
 		UnresolvedGroup g = s.group(AccountScope.ALL, group);
 		assertEquals(3, g.getRows().size());
 		assertNull(g.getAge());
-		assertEquals("Use each guess", g.getAnswers().get(0).getLabel());
+		assertEquals("Yes to each guess", g.getAnswers().get(0).getLabel());
 		// each 1.48B - 5M tax - 1B = 475M; 1.425B, and figures are cut, not rounded up
 		assertEquals("Answers all 3, Profit +1.42B", text(s.previewGroup(AccountScope.ALL, group, UnresolvedSidebar.GUESS)));
 		assertEquals("Answers all 3, Profit no change", text(s.previewGroup(AccountScope.ALL, group, AnswerId.LEAVE)));

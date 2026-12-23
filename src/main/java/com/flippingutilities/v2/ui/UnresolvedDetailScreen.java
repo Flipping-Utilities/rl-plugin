@@ -1,61 +1,72 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.v2.ui.components.AnswerRow;
 import com.flippingutilities.v2.ui.components.BackHeader;
+import com.flippingutilities.v2.ui.components.ChangeCard;
 import com.flippingutilities.v2.ui.components.FlatButton;
-import com.flippingutilities.v2.ui.components.RadioCard;
+import com.flippingutilities.v2.ui.components.KeyedList;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
-import com.flippingutilities.v2.ui.model.ChangePreview;
+import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.RuleSummary;
 import com.flippingutilities.v2.ui.model.UnresolvedChoice;
 import com.flippingutilities.v2.ui.model.UnresolvedDetail;
 import java.awt.BorderLayout;
-import java.awt.Component;
 import java.awt.Dimension;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import javax.swing.JCheckBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
 /**
- * One sale the plugin can't explain, or one long holding: what is known, the answers with what each does, the exact
- * change the chosen one makes, and the button that makes it. Then the next one comes up.
+ * One question: what is known, the answers with what each does to profit, exactly what the picked one changes, and the
+ * button that makes the change. Then the next one comes up.
  * <p>
- * A refresh keeps what the player chose, typed and ticked.
+ * A refresh keeps what the player picked, typed and ticked.
  */
 public class UnresolvedDetailScreen extends Screen
 {
+	private static final int PRICE_W = 58;
+
 	private final BackHeader header;
 	private final JLabel icon = new JLabel();
-	private final Txt name = Txt.regular("", Theme.TEXT);
-	private final Txt saleLine = Txt.small("", Theme.DIM);
-	private final WrapText saw = WrapText.small("", Theme.TEXT);
-	private final Stack choices = new Stack(Theme.GAP);
-	private final JTextField input = new JTextField();
-	private final Stack inputRow = new Stack(2);
-	private final Stack preview = Ui.card(Theme.CARD, null, 4, 6);
-	private final JCheckBox always = new JCheckBox();
-	private final WrapText ruleText = WrapText.small("", Theme.DIM);
+	private final WrapText name = new WrapText(Theme.regular(), Theme.TEXT).lineGap(1);
+	private final WrapText sale = WrapText.small("", Theme.DETAIL).lineGap(1);
+	private final Txt question = Txt.regular("", Theme.TEXT);
+	private final WrapText saw = WrapText.small("", Theme.DETAIL).lineGap(2);
+	private final Stack answers = new Stack(1);
+	private final KeyedList<String, UnresolvedChoice, AnswerRow> list;
+	private final JTextField price = new JTextField();
+	private final ChangeCard change = new ChangeCard();
+	private final JCheckBox always = new JCheckBox("Always do this");
+	private final WrapText ruleText = WrapText.small("", Theme.DETAIL);
 	private final JCheckBox past = new JCheckBox();
 	private final Stack rule = new Stack(2);
 	private final FlatButton apply = FlatButton.primary("Apply", this::apply);
-	private final WrapText gone = WrapText.small("Already answered.", Theme.DIM);
+	private final WrapText notOffered = WrapText.small("", Theme.DETAIL);
+	private final WrapText gone = WrapText.small("Already answered.", Theme.DETAIL);
+	private final JComponent[] page;
 	private String key;
 	private UnresolvedDetail detail;
 	private UnresolvedChoice selected;
 	private RuleSummary ruleSummary;
 	/** Set by Apply until the sale is gone: the one to go to then ("" = back to the list). */
 	private String next;
-	/** The chosen answer can be applied: its change is on screen. */
+	/** The picked answer can be applied: its change is on screen. */
 	private boolean ready;
+	/** Going from one question to the next: the old one stays on screen until the new one is read, so nothing blinks. */
+	private boolean turning;
 
 	public UnresolvedDetailScreen(SidebarController ctl, Nav nav)
 	{
@@ -64,13 +75,14 @@ public class UnresolvedDetailScreen extends Screen
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
 		add(header, BorderLayout.NORTH);
 		icon.setPreferredSize(new Dimension(36, 32));
-		body.add(Ui.row(icon, new Stack(0).with(name, saleLine), null, 4));
-		body.add(saw);
-		body.add(choices);
-		input.setFont(Theme.small());
-		input.getAccessibleContext().setAccessibleName("What each one cost, in gp");
-		input.addActionListener(e -> apply());
-		input.getDocument().addDocumentListener(new DocumentListener()
+		icon.setVerticalAlignment(JLabel.TOP);
+		Stack item = new Stack(0).with(name, sale);
+		item.setBorder(new EmptyBorder(2, 0, 0, 0));
+		price.setFont(Theme.small());
+		price.setBorder(Theme.box(Theme.CHIP_EDGE, 0, 4));
+		price.getAccessibleContext().setAccessibleName("What each one cost, in gp");
+		price.addActionListener(e -> apply());
+		price.getDocument().addDocumentListener(new DocumentListener()
 		{
 			@Override
 			public void insertUpdate(DocumentEvent e)
@@ -90,19 +102,16 @@ public class UnresolvedDetailScreen extends Screen
 				loadPreview();
 			}
 		});
-		inputRow.with(Txt.small("gp each, like 1.4b or 12,000", Theme.DIM), input);
-		body.add(inputRow);
-		body.add(preview);
-		Ui.check(always);
-		always.setForeground(Theme.TEXT);
-		always.setText("Always do this");
+		list = new KeyedList<>(answers, UnresolvedChoice::getId, c -> new AnswerRow(), this::bindAnswer);
+		for (JCheckBox box : new JCheckBox[]{always, past})
+		{
+			Ui.check(box);
+			box.setForeground(Theme.TEXT);
+		}
 		always.addActionListener(e -> showRule());
-		Ui.check(past);
-		past.setForeground(Theme.TEXT);
 		rule.with(always, ruleText, past);
-		body.add(rule);
-		body.add(apply);
-		body.add(gone);
+		page = new JComponent[]{Ui.row(icon, item, null, 4), question, saw, answers, change, rule, apply, notOffered};
+		body.with(page).with(gone);
 		bind(null);
 	}
 
@@ -113,16 +122,23 @@ public class UnresolvedDetailScreen extends Screen
 			refresh();
 			return;
 		}
+		boolean keep = turning;
+		turning = false;
 		this.key = key;
 		next = null;
+		detail = null;
 		selected = null;
 		ruleSummary = null;
+		ready = false;
 		always.setSelected(false);
 		past.setSelected(false);
-		input.setText("");
-		bind(null);
-		// not "answered": it is being read
-		gone.setVisible(false);
+		price.setText("");
+		if (!keep)
+		{
+			bind(null);
+			// not "answered": it is being read
+			gone.setVisible(false);
+		}
 		scrollTop();
 		refresh();
 	}
@@ -156,7 +172,7 @@ public class UnresolvedDetailScreen extends Screen
 			}
 			else
 			{
-				nav.showUnresolvedDetail(to);
+				turnTo(to);
 			}
 			return;
 		}
@@ -169,26 +185,37 @@ public class UnresolvedDetailScreen extends Screen
 		bind(d);
 	}
 
-	/** ‹ / ›: the sale before or after it in the list's order, without going back to the list. */
+	/** ‹ / ›: the one before or after it in the list's order, without going back to the list. */
 	private void step(boolean forward)
 	{
 		String to = detail == null ? null : forward ? detail.getNext() : detail.getPrevious();
 		if (to != null)
 		{
-			nav.showUnresolvedDetail(to);
+			turnTo(to);
 		}
+	}
+
+	private void turnTo(String to)
+	{
+		turning = true;
+		nav.showUnresolvedDetail(to);
 	}
 
 	void bind(UnresolvedDetail d)
 	{
 		detail = d;
-		for (Component c : body.getComponents())
+		gone.setVisible(d == null);
+		for (JComponent c : page)
 		{
-			c.setVisible((c == gone) == (d == null));
+			// the rule shows once it is known, see showRule
+			if (c != rule || d == null)
+			{
+				c.setVisible(d != null);
+			}
 		}
-		header.setPager(d != null && d.getTotal() > 1, d != null && d.getPrevious() != null, d != null && d.getNext() != null);
-		header.setRight(d == null || d.getTotal() < 2 ? null : UiFormat.exact(d.getIndex()) + " of " + UiFormat.exact(d.getTotal()));
-		header.setTitle(d == null ? "To review" : d.getRow().getKind().label);
+		boolean several = d != null && d.getTotal() > 1;
+		header.setPager(several, several && d.getPrevious() != null, several && d.getNext() != null);
+		header.setTitle(several ? "Question " + UiFormat.exact(d.getIndex()) + " of " + UiFormat.exact(d.getTotal()) : "To review");
 		if (d != null)
 		{
 			if (ctl.sources().getIcons() != null)
@@ -196,17 +223,47 @@ public class UnresolvedDetailScreen extends Screen
 				icon.setIcon(null);
 				ctl.sources().getIcons().apply(d.getRow().getItemId(), icon);
 			}
-			name.text(d.getRow().getItemName());
-			saleLine.text(d.getSaleLine());
+			name.segs(Collections.singletonList(Seg.of(d.getRow().getItemName(), Theme.TEXT)));
+			// breaks after a dot only: "18 Dec" and an account's name stay whole
+			sale.rich(d.getSaleLine().replace(' ', WrapText.NBSP).replace("·" + WrapText.NBSP, "· "));
+			question.text(UnresolvedWords.question(d.getRow()));
 			saw.rich(d.getWhatWeSaw());
-			choices.removeAll();
-			d.getChoices().forEach(c -> choices.add(choiceView(c)));
+			notOffered.setVisible(d.getNotOffered() != null);
+			notOffered.rich(d.getNotOffered() == null ? "" : d.getNotOffered());
 			String had = selected == null ? null : selected.getId();
 			UnresolvedChoice keep = d.getChoices().stream().filter(c -> c.getId().equals(had)).findFirst().orElse(null);
 			select(keep != null ? keep : d.getChoices().stream().filter(UnresolvedChoice::isRecommended).findFirst().orElse(null));
+			list.update(d.getChoices());
 		}
 		body.revalidate();
 		body.repaint();
+	}
+
+	private void bindAnswer(AnswerRow row, UnresolvedChoice c)
+	{
+		boolean figure = c.getProfit() != null && c.getProfit() != 0;
+		boolean plain = !figure && !c.isNeedsInput();
+		row.field(c.isNeedsInput() ? price : null, PRICE_W, detail.getRow().getQty() == 1 ? "gp" : "each");
+		// without a figure what happens to the profit stands in its place, so the right edge always answers "what does it do?"
+		row.set(c.getLabel(), plain ? null : c.getNote(), figure ? UiFormat.signedGp(c.getProfit()) : plain && c.getNote() != null ? c.getNote() : "",
+			figure ? Theme.profit(c.getProfit()) : Theme.DETAIL);
+		row.setSelected(selected != null && selected.getId().equals(c.getId()));
+		row.onPress(() -> pick(c));
+	}
+
+	/** The player picks an answer. */
+	private void pick(UnresolvedChoice c)
+	{
+		if (detail == null)
+		{
+			return;
+		}
+		select(c);
+		list.update(detail.getChoices());
+		if (c.isNeedsInput())
+		{
+			price.requestFocusInWindow();
+		}
 	}
 
 	private void select(UnresolvedChoice c)
@@ -215,15 +272,9 @@ public class UnresolvedDetailScreen extends Screen
 		{
 			always.setSelected(false);
 			past.setSelected(false);
+			ruleSummary = null;
 		}
 		selected = c;
-		choices.repaint();
-		inputRow.setVisible(c != null && c.isNeedsInput());
-		if (inputRow.isVisible() && input.getText().isEmpty())
-		{
-			input.requestFocusInWindow();
-		}
-		ruleSummary = null;
 		showRule();
 		String k = key;
 		if (c != null)
@@ -247,34 +298,43 @@ public class UnresolvedDetailScreen extends Screen
 		ready = false;
 		if (c == null || k == null)
 		{
-			say(detail == null ? "" : "Pick one to see what changes.");
+			say(detail == null ? "" : "Pick one to see what it changes");
 			return;
 		}
-		String typed = c.isNeedsInput() ? input.getText().trim() : null;
+		String typed = c.isNeedsInput() ? price.getText().trim() : null;
+		String of = k + "|" + c.getId() + "|" + typed;
+		if (!change.awaits(of))
+		{
+			apply.disabled("Working it out…");
+		}
 		ctl.load("unresolvedPreview", () -> ctl.sources().getUnresolved().preview(ctl.scope(), k, c.getId(), typed), p ->
 		{
-			if (!k.equals(key) || c != selected || typed != null && !typed.equals(input.getText().trim()))
+			if (!k.equals(key) || c != selected || typed != null && !typed.equals(price.getText().trim()))
 			{
 				return;
 			}
-			ready = p != null && !p.getLines().isEmpty();
-			if (ready)
+			if (p != null && !p.getLines().isEmpty())
 			{
-				HoldingsScreen.showPreview(preview, p);
+				ready = true;
+				change.show(p, of);
+				apply.disabled(null);
+			}
+			else if (typed == null)
+			{
+				say("This can't be done any more");
 			}
 			else
 			{
-				say(p != null ? "Type what each one cost." : typed != null ? "That is more than an item can cost." : "This can't be done any more.");
+				say(typed.isEmpty() ? "Type a price, like 1.4b or 12,000" : p == null ? "More than an item can cost" : "Not a price. Try 1.4b or 12,000");
 			}
 		});
 	}
 
+	/** Why nothing can be applied, where the change would be. */
 	private void say(String text)
 	{
-		preview.removeAll();
-		preview.add(WrapText.small(text, Theme.DIM));
-		preview.revalidate();
-		preview.repaint();
+		change.say(text);
+		apply.disabled(text);
 	}
 
 	/** What "always" would do, and the earlier sales it can change too. */
@@ -304,42 +364,19 @@ public class UnresolvedDetailScreen extends Screen
 			return;
 		}
 		String k = key;
-		String typed = c.isNeedsInput() ? input.getText().trim() : null;
-		boolean rule = always.isSelected() && ruleSummary != null;
-		boolean earlier = rule && past.isVisible() && past.isSelected();
+		String typed = c.isNeedsInput() ? price.getText().trim() : null;
+		boolean forLater = always.isSelected() && ruleSummary != null;
+		boolean earlier = forLater && past.isVisible() && past.isSelected();
 		next = detail.getNext() != null ? detail.getNext() : detail.getPrevious() != null ? detail.getPrevious() : "";
 		ctl.act(() ->
 		{
-			com.flippingutilities.v2.ui.model.ActionResult r = ctl.sources().getActions().applyChoice(ctl.scope(), k, c.getId(), typed, rule, earlier);
+			ActionResult r = ctl.sources().getActions().applyChoice(ctl.scope(), k, c.getId(), typed, forLater, earlier);
 			if (!r.isOk())
 			{
-				javax.swing.SwingUtilities.invokeLater(() -> next = null);
+				SwingUtilities.invokeLater(() -> next = null);
 			}
 			return r;
 		});
-	}
-
-	private RadioCard choiceView(UnresolvedChoice c)
-	{
-		Stack text = new Stack(0);
-		text.add(WrapText.small(c.getLabel(), Theme.TEXT));
-		List<Seg> does = new ArrayList<>();
-		if (c.getProfit() != null && c.getProfit() != 0)
-		{
-			does.add(Seg.of("profit ", Theme.DIM));
-			does.add(Seg.of(UiFormat.signedGp(c.getProfit()), Theme.profit(c.getProfit())));
-		}
-		if (c.getNote() != null)
-		{
-			does.add(Seg.of((does.isEmpty() ? "" : UiFormat.DOT) + c.getNote(), Theme.DIM));
-		}
-		if (!does.isEmpty())
-		{
-			text.add(new WrapText(Theme.small(), Theme.DIM).segs(does));
-		}
-		RadioCard card = new RadioCard(text, () -> selected != null && selected.getId().equals(c.getId()), () -> select(c));
-		card.getAccessibleContext().setAccessibleName(c.getLabel());
-		return card;
 	}
 
 	// ---- tests and renders -----------------------------------------------------------------------------------
@@ -354,15 +391,25 @@ public class UnresolvedDetailScreen extends Screen
 		return out;
 	}
 
+	List<AnswerRow> answers()
+	{
+		return list.components();
+	}
+
 	/** Picks an answer as a click on it does. */
 	void choose(String choiceId)
 	{
-		select(detail.getChoices().stream().filter(c -> c.getId().equals(choiceId)).findFirst().get());
+		list.get(choiceId).press();
 	}
 
 	JTextField input()
 	{
-		return input;
+		return price;
+	}
+
+	ChangeCard change()
+	{
+		return change;
 	}
 
 	/** Ticks "always". */
@@ -370,6 +417,11 @@ public class UnresolvedDetailScreen extends Screen
 	{
 		always.setSelected(true);
 		showRule();
+	}
+
+	boolean isAlways()
+	{
+		return rule.isVisible() && always.isSelected();
 	}
 
 	FlatButton applyButton()

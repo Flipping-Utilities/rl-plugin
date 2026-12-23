@@ -560,7 +560,7 @@ final class GuessVerifier
 	/**
 	 * A screen shows these suggestions ("Older than 2.0": {@code live} false): engine-check their unchecked guesses in
 	 * the background, {@link #CHECK_CHUNK} at a time on the detector thread, publishing the view after each chunk so
-	 * the counts and "Use each sure guess" grow as checks finish. Each check is its own engine command (live fills run
+	 * the counts and "Yes to the sure guesses" grow as checks finish. Each check is its own engine command (live fills run
 	 * in between), and each chunk queues behind the passes, so a new snapshot is scanned before the next chunk. The
 	 * screen calls this on every refresh; checking stops {@link #WATCH_NS} after the last call. Inline (tests,
 	 * measurements): checks everything now.

@@ -313,7 +313,7 @@ public class UnresolvedReviewRegressionTest
 	}
 
 	/**
-	 * N5: "Use each guess" of a backlog group never applies recipe or decant guesses: they go through "Use each sure
+	 * N5: "Yes to each guess" of a backlog group never applies recipe or decant guesses: they go through "Use each sure
 	 * guess", whose label is the batch check (1 of 2 here) and whose click writes exactly that.
 	 */
 	@Test
@@ -331,7 +331,7 @@ public class UnresolvedReviewRegressionTest
 		com.flippingutilities.v2.ui.model.UnresolvedGroup.Answer sure = g.getAnswers().stream()
 			.filter(x -> x.getId().equals(UnresolvedSidebar.SURE)).findFirst().orElse(null);
 		assertNotNull(g.getAnswers().toString(), sure);
-		assertTrue(sure.getLabel(), sure.getLabel().contains("Use the 1 sure"));
+		assertTrue(sure.getLabel(), sure.getLabel().contains("Yes to the 1 sure"));
 		assertEquals("the group's sure count is what the click writes", 1, g.getSure());
 		PeriodTotals.Row t0 = totals(k);
 		com.flippingutilities.v2.ui.model.ActionResult r = s.actions(null).answerGroup(AccountScope.ALL, g.getKey(), UnresolvedSidebar.SURE);

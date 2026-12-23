@@ -158,8 +158,8 @@ as decisions and survive restarts and sync.
   `UnresolvedService.sureBatch`, the same `checkSure` result the click applies, computed in the background and reused
   while every guess keeps its check on unchanged items. While it runs, the button is hidden and the status line says
   "Checking N sure guesses together…" (`sureChecking`); it never shows the count of sure rows.
-- **High impact first**: the list shows rows of at least 1M gp, or the top 10. "Show N smaller (X gp)" reveals the rest
-  (`UnresolvedScreen.inbox`).
+- **High impact first**: the list shows the 5 biggest of each kind; the page of the kind has them all (`group`, up to
+  1,000 rows). `Det.INBOX_*` is for the corpus reports only.
 - `detail` gives the choices with the recommended one preselected; input choices are flagged.
 - `preview` is engine-exact (`previewAll` on a copy). It shows this period's profit before→after (`engine.totals` plus the
   added/removed transactions closing in the period), earlier profit when it differs, Unresolved count before→after, not

@@ -25,7 +25,7 @@ public class BackHeader extends JPanel
 		add(east, BorderLayout.EAST);
 	}
 
-	private final JPanel east = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 2, 0));
+	private final JPanel east = new JPanel(new BorderLayout());
 	private IconButton prev;
 	private IconButton next;
 	private Runnable onPrev;
@@ -42,6 +42,7 @@ public class BackHeader extends JPanel
 		prev = new IconButton(20, 24, 10);
 		next = new IconButton(20, 24, 10);
 		east.removeAll();
+		east.setLayout(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 2, 0));
 		east.add(prev);
 		east.add(right);
 		east.add(next);

@@ -94,7 +94,7 @@ public class UnresolvedLazyCheckTest
 		assertEquals(1, group.size());
 		assertEquals(0, k.service.sure(AccountScope.ALL, false).size());
 		assertFalse(UnresolvedSidebar.bulkGuess(group.get(0)));
-		// answering "Use each sure guess" now applies nothing: nothing is checked
+		// answering "Yes to the sure guesses" now applies nothing: nothing is checked
 		assertFalse(s.actions(null).answerGroup(AccountScope.ALL, UnresolvedSidebar.groupKey(group.get(0), k.clock.get()),
 			UnresolvedSidebar.SURE).isOk());
 	}

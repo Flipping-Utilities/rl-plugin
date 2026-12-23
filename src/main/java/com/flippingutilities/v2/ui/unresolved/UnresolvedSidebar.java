@@ -87,8 +87,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 
 	/** Bulk answers up to this many are checked for their preview; a larger one shows the detectors' estimate. */
 	static final int PREVIEW_MAX = 200;
-	/** Rows of a group its page lists. */
-	static final int GROUP_ROWS = 50;
+	/** Rows of a group its page gets, the biggest first; it shows them a page at a time. */
+	static final int GROUP_ROWS = 1_000;
 
 	private final UnresolvedService service;
 	private final LedgerEngine engine;
@@ -208,15 +208,12 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	public UnresolvedRow row(AccountScope scope, Suggestion s)
 	{
 		Long effect = s.hasGuess() ? s.guessDelta() : null;
-		if (effect != null && effect == 0)
-		{
-			effect = null;
-		}
 		String ago = UiFormat.duration(opt.getClock().getAsLong() - s.getAtMs());
 		// a pairing's stake is what its answer changes, not what the sale brought in
 		String headline = s.getKind() == UnresolvedKind.LONG_HELD ? "held " + ago
 			: s.getKind() == UnresolvedKind.REVERSE ? "sold " + ago + " ago"
-			: s.getKind() == UnresolvedKind.MISTAKE ? UiFormat.gp(Math.abs(s.getStake())) : "sold " + UiFormat.gp(Math.abs(s.getStake()));
+			// late trades to recalculate have no amount
+			: s.getStake() == 0 ? null : s.getKind() == UnresolvedKind.MISTAKE ? order(s) + UiFormat.gp(Math.abs(s.getStake())) : "sold " + UiFormat.gp(Math.abs(s.getStake()));
 		return UnresolvedRow.builder()
 			.key(s.getKey())
 			.kind(s.getKind())
@@ -228,11 +225,26 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			.headline(headline)
 			.guess(s.getGuessText())
 			.guessEffect(effect)
+			.guessNote(covers(s))
 			.confidence(s.getConfidence())
 			.checking(s.isUnchecked())
 			.gp(Math.abs(s.getStake()))
 			.atMs(s.getAtMs())
 			.build();
+	}
+
+	/** "bought " or "sold " of an order the plugin has twice; empty for a lean row, which has no texts. */
+	private static String order(Suggestion s)
+	{
+		return s.isLean() || s.getSaleLine() == null ? "" : s.getSaleLine().startsWith("bought") ? "bought " : "sold ";
+	}
+
+	/** "covers 3 of 5" when the guess has a buy for only a part of the sale, else null (also for a lean row). */
+	private static String covers(Suggestion s)
+	{
+		Choice guess = s.isLean() || !s.hasGuess() || s.getUncovered() <= 0 ? null : s.guess();
+		String note = guess == null ? null : guess.getEffect();
+		return note != null && note.startsWith("covers ") ? note : null;
 	}
 
 	// ================================================================== detail
@@ -265,13 +277,49 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				refused = why;
 				continue;
 			}
-			choices.add(new UnresolvedChoice(c.getId(), c.getLabel(), c.getProfitDelta(), c.getEffect(), c.getInput() != Choice.Input.NONE,
+			choices.add(new UnresolvedChoice(c.getId(), label(s, c), c.getProfitDelta(), note(s, c), c.getInput() != Choice.Input.NONE,
 				c.getId().equals(s.getGuessChoice())));
 		}
 		String sale = s.getSaleLine() + (scope.isAll() ? UiFormat.DOT + opt.getAccountNames().apply(s.getAccount()) : "");
-		String saw = s.getWhatWeSaw() + (s.isLive() ? "" : " (before 2.0)") + (refused == null ? "" : " " + refused);
-		return new UnresolvedDetail(row(scope, s), index, list.size(), sale, saw, choices, index > 1 ? list.get(index - 2).getKey() : null,
-			index < list.size() ? list.get(index).getKey() : null);
+		String saw = s.getWhatWeSaw() + (s.isLive() ? "" : " (before 2.0)");
+		return new UnresolvedDetail(row(scope, s), index, list.size(), sale, saw, choices, refused,
+			index > 1 ? list.get(index - 2).getKey() : null, index < list.size() ? list.get(index).getKey() : null);
+	}
+
+	/** An answer in the player's words: what the item is to them, not where the plugin files it (the preview shows that). */
+	private static String label(Suggestion s, Choice c)
+	{
+		if (s.getKind() == UnresolvedKind.LONG_HELD)
+		{
+			switch (c.getId())
+			{
+				case AnswerId.INVEST:
+					return "An investment: I'm holding it";
+				case AnswerId.KEPT_POOL:
+					return "Mine to keep: I use it";
+				case AnswerId.OUTSIDE:
+					return "Gone: sold or used elsewhere";
+				default:
+			}
+		}
+		if (Det.REVERSE.equals(c.getId()))
+		{
+			return "Sold first, then bought back";
+		}
+		// the parts stand in what is known and in the change: the whole list of them doesn't fit beside the profit
+		return Det.RECIPE.equals(c.getId()) && c.getLabel().contains(" + ") ? "Made from those parts" : c.getLabel();
+	}
+
+	/** What an answer's label and profit don't say already, or null. */
+	private static String note(Suggestion s, Choice c)
+	{
+		if (c.isLeave())
+		{
+			return s.getUncovered() > 0 ? "not counted" : s.getKind() == UnresolvedKind.REVERSE ? "no change" : null;
+		}
+		boolean said = AnswerId.INVEST.equals(c.getId()) || AnswerId.KEPT_POOL.equals(c.getId()) || AnswerId.OUTSIDE.equals(c.getId())
+			|| AnswerId.DELETE.equals(c.getId());
+		return said ? null : c.getEffect();
 	}
 
 	/**
@@ -706,7 +754,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				sure -= sureList.size() - b.getAccepted().size();
 				if (!b.getAccepted().isEmpty())
 				{
-					answers.add(new UnresolvedGroup.Answer(SURE, b.getAccepted().size() == list.size() ? "Use each guess" : "Use the " + b.getAccepted().size() + (b.getAccepted().size() == 1 ? " sure guess" : " sure guesses"),
+					answers.add(new UnresolvedGroup.Answer(SURE, b.getAccepted().size() == list.size() ? "Yes to each guess"
+						: "Yes to the " + b.getAccepted().size() + (b.getAccepted().size() == 1 ? " sure guess" : " sure guesses"),
 						b.getProfitDelta(), false));
 				}
 			}
@@ -714,7 +763,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		if (guesses > 0)
 		{
 			// the other guesses' effects are the detectors' estimates; the click checks them as a batch (review M21, N5)
-			answers.add(new UnresolvedGroup.Answer(GUESS, guesses == list.size() ? "Use each guess" : "Use the " + guesses + (guesses == 1 ? " guess" : " guesses"), guessDelta, true));
+			answers.add(new UnresolvedGroup.Answer(GUESS, guesses == list.size() ? "Yes to each guess" : "Yes to the " + guesses + (guesses == 1 ? " guess" : " guesses"), guessDelta, true));
 		}
 		String note = null;
 		for (Map.Entry<String, Integer> e : common.entrySet())
@@ -791,8 +840,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	}
 
 	/**
-	 * Guesses "Use each guess" applies: everything but recipe and decant guesses and broken-record deletions (review M21,
-	 * M25, N5). Recipe and decant guesses go through "Use each sure guess" only, with its stricter batch check; the
+	 * Guesses "Yes to each guess" applies: everything but recipe and decant guesses and broken-record deletions (review M21,
+	 * M25, N5). Recipe and decant guesses go through "Yes to the sure guesses" only, with its stricter batch check; the
 	 * unconfirmed ones use old stock or change other sales, so they are answered one by one.
 	 */
 	public static boolean bulkGuess(Suggestion s)
@@ -800,7 +849,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		return !Det.BROKEN.equals(s.getDetector()) && !Det.bulkSure(s.getDetector());
 	}
 
-	/** The sure recipe and decant guesses of a backlog group ("Use each sure guess"). */
+	/** The sure recipe and decant guesses of a backlog group ("Yes to the sure guesses"). */
 	public static List<Suggestion> sureOf(List<Suggestion> list)
 	{
 		List<Suggestion> out = new ArrayList<>();
@@ -819,15 +868,16 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		switch (choiceId)
 		{
 			case AnswerId.LEAVE:
-				return kind == UnresolvedKind.LONG_HELD ? "Still flipping them all" : "Leave them all as they are";
+				return kind == UnresolvedKind.LONG_HELD ? "Still flipping them all" : kind == UnresolvedKind.REVERSE ? "All regular flips"
+					: kind == UnresolvedKind.MISTAKE ? "Every order is real" : "Not flips, or not sure";
 			case AnswerId.INVEST:
-				return "Move all to Investments";
+				return "All investments: I'm holding them";
 			case AnswerId.KEPT_POOL:
-				return "Move all to Kept";
+				return "All mine to keep: I use them";
 			case AnswerId.USED:
 				return "All used up or lost";
 			case AnswerId.OUTSIDE:
-				return "All gone, don't count them";
+				return "All gone: sold or used elsewhere";
 			default:
 				return null;
 		}

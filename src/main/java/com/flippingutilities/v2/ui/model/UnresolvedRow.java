@@ -22,8 +22,10 @@ public class UnresolvedRow
 	String headline;
 	/** What we think happened, to be asked: "One you kept", "Bought on Alt", "An investment"; null when nothing fits. */
 	String guess;
-	/** What the guess does to profit, or null when nothing. */
+	/** What the guess does to profit, 0 when nothing; null when that isn't known. */
 	Long guessEffect;
+	/** What the guess leaves open: "covers 3 of 5"; or null. */
+	String guessNote;
 	/** Null when there is no guess (only the detail page can resolve it). */
 	Confidence confidence;
 	/** The guess may be sure, but the engine hasn't checked it yet (pre-2.0 backlog): shown as "not checked yet". */

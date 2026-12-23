@@ -16,6 +16,8 @@ public class UnresolvedDetail
 	/** What we saw, plain words. */
 	String whatWeSaw;
 	List<UnresolvedChoice> choices;
+	/** Why an answer the player may look for isn't offered (a loss out of scale), or null. */
+	String notOffered;
 	/** The sales before and after it in the list's order (an older one: in its group), or null. */
 	String previous;
 	String next;

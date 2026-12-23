@@ -1,45 +1,54 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.v2.ui.components.AnswerRow;
 import com.flippingutilities.v2.ui.components.BackHeader;
+import com.flippingutilities.v2.ui.components.ChangeCard;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.GroupHeader;
 import com.flippingutilities.v2.ui.components.KeyedList;
-import com.flippingutilities.v2.ui.components.RadioCard;
-import com.flippingutilities.v2.ui.components.ResultLine;
-import com.flippingutilities.v2.ui.components.Seg;
+import com.flippingutilities.v2.ui.components.ReviewRow;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
-import com.flippingutilities.v2.ui.components.Ui;
+import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.WrapText;
+import com.flippingutilities.v2.ui.model.ChangePreview;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.UnresolvedGroup;
-import com.flippingutilities.v2.ui.model.UnresolvedRow;
 import java.awt.BorderLayout;
 import java.awt.Component;
-import java.util.ArrayList;
+import java.awt.Dimension;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import javax.swing.border.EmptyBorder;
 
 /**
- * Many alike answered at once: the answers they all have, what the chosen one changes, the button that gives it, and the
- * biggest ones, each of which opens alone.
+ * Many alike answered at once: the answers they all have, what the picked one changes, the button that gives it; under
+ * it all of them, to answer one by one.
  */
 public class UnresolvedGroupScreen extends Screen
 {
+	/** Rows shown at first, and how many more each time. */
+	static final int ROWS = 50;
+
 	private final BackHeader header;
-	private final Stack answers = new Stack(Theme.GAP);
-	private final Stack preview = Ui.card(Theme.CARD, null, 4, 6);
+	private final Txt all = Txt.regular("", Theme.TEXT);
+	private final Stack answers = new Stack(1);
+	private final KeyedList<String, UnresolvedGroup.Answer, AnswerRow> list;
+	private final ChangeCard change = new ChangeCard();
 	private final FlatButton apply = FlatButton.primary("Apply", this::apply);
-	private final WrapText note = WrapText.small("", Theme.DIM);
-	private final WrapText gone = WrapText.small("All answered.", Theme.DIM);
+	private final WrapText note = WrapText.small("", Theme.DETAIL);
+	private final WrapText gone = WrapText.small("All answered.", Theme.DETAIL);
 	private final GroupHeader each = new GroupHeader(null, "One by one", Theme.LIGHT);
-	private final Stack rows = new Stack(1);
-	private final KeyedList<String, UnresolvedRow, ResultLine> list = new KeyedList<>(rows, UnresolvedRow::getKey,
-		r -> new ResultLine(false), this::bindRow);
+	private final UnresolvedRows rows;
+	private final FlatButton more = FlatButton.link("", null);
+	/** What the answers were found to do, by their id: an exact figure takes the place of its estimate. */
+	private final Map<String, ChangePreview.Line> exact = new HashMap<>();
 	private String key;
 	private UnresolvedGroup group;
 	private String selected;
+	private int shown = ROWS;
 	private boolean ready;
 	/** An answer is being given: the page closes once nothing is left. */
 	private boolean answered;
@@ -50,13 +59,16 @@ public class UnresolvedGroupScreen extends Screen
 		header = new BackHeader("", nav::back);
 		header.setBorder(new EmptyBorder(4, Theme.PAD, 0, Theme.PAD));
 		add(header, BorderLayout.NORTH);
-		body.add(answers);
-		body.add(preview);
-		body.add(apply);
-		body.add(note);
-		body.add(each.air(4));
-		body.add(rows);
-		body.add(gone);
+		list = new KeyedList<>(answers, UnresolvedGroup.Answer::getId, a -> new AnswerRow(), this::bindAnswer);
+		rows = new UnresolvedRows(ctl, nav, new ClickGuard());
+		more.setFont(Theme.small());
+		more.setPreferredSize(new Dimension(0, 24));
+		more.onClick(() ->
+		{
+			shown += ROWS;
+			showRows();
+		});
+		body.with(all, answers, change, apply, note, each.air(4), rows, more, gone);
 		bind(null);
 	}
 
@@ -68,6 +80,7 @@ public class UnresolvedGroupScreen extends Screen
 			this.key = key;
 			selected = null;
 			answered = false;
+			shown = ROWS;
 			bind(null);
 			gone.setVisible(false);
 			scrollTop();
@@ -107,55 +120,58 @@ public class UnresolvedGroupScreen extends Screen
 	void bind(UnresolvedGroup g)
 	{
 		group = g;
+		exact.clear();
 		for (Component c : body.getComponents())
 		{
 			c.setVisible((c == gone) == (g == null));
 		}
 		header.setTitle(g == null ? "To review" : g.getKind().label);
-		header.setRight(g == null ? null : UiFormat.exact(g.getCount()));
+		header.setRight(g == null ? null : UnresolvedWords.of(g));
 		if (g != null)
 		{
-			List<UnresolvedGroup.Answer> can = ctl.sources().getActions().supports(SidebarActions.Kind.RESOLVE) ? g.getAnswers() : Collections.emptyList();
-			answers.removeAll();
-			can.forEach(a -> answers.add(answerView(a)));
-			answers.setVisible(!can.isEmpty());
-			preview.setVisible(!can.isEmpty());
-			apply.setVisible(!can.isEmpty());
+			List<UnresolvedGroup.Answer> can = can();
+			all.text("Answer all " + UiFormat.exact(g.getCount()));
+			for (Component c : new Component[]{all, answers, change, apply})
+			{
+				c.setVisible(!can.isEmpty());
+			}
 			note.setVisible(g.getNote() != null);
 			note.rich(g.getNote() == null ? "" : g.getNote());
-			list.update(g.getRows());
-			each.count(g.getCount()).note(g.getCount() > g.getRows().size() ? "the " + g.getRows().size() + " biggest" : null);
+			showRows();
 			select(can.stream().anyMatch(a -> a.getId().equals(selected)) ? selected : null);
 		}
 		body.revalidate();
 		body.repaint();
 	}
 
-	private RadioCard answerView(UnresolvedGroup.Answer a)
+	private List<UnresolvedGroup.Answer> can()
 	{
-		Stack text = new Stack(0).with(WrapText.small(a.getLabel(), Theme.TEXT));
-		if (a.getProfit() != 0)
-		{
-			text.add(new WrapText(Theme.small(), Theme.DIM).segs(java.util.Arrays.asList(Seg.of("profit " + (a.isEstimate() ? "about " : ""), Theme.DIM),
-				Seg.of(UiFormat.signedGp(a.getProfit()), Theme.profit(a.getProfit())))));
-		}
-		RadioCard card = new RadioCard(text, () -> a.getId().equals(selected), () -> select(a.getId()));
-		card.getAccessibleContext().setAccessibleName(a.getLabel());
-		return card;
+		return ctl.sources().getActions().supports(SidebarActions.Kind.RESOLVE) ? group.getAnswers() : Collections.emptyList();
 	}
 
-	private void bindRow(ResultLine line, UnresolvedRow r)
+	private void showRows()
 	{
-		List<Seg> left = new ArrayList<>(Collections.singletonList(Seg.of(r.getItemName(), Theme.TEXT)));
-		left.add(Seg.of(r.getAccountName() == null ? "" : UiFormat.DOT + r.getAccountName(), Theme.DIM));
-		line.set(null, left, Collections.singletonList(Seg.of(UiFormat.gp(r.getGp()), Theme.TEXT)), null);
-		line.onPress(() -> nav.openUnresolvedDetail(r.getKey()));
+		int n = Math.min(shown, group.getRows().size());
+		int left = group.getRows().size() - n;
+		rows.update(group.getRows().subList(0, n));
+		more.setVisible(left > 0);
+		more.setText("Show " + Math.min(ROWS, left) + " more" + (left > ROWS ? " (" + UiFormat.exact(left) + " left)" : ""));
+	}
+
+	private void bindAnswer(AnswerRow row, UnresolvedGroup.Answer a)
+	{
+		ChangePreview.Line known = exact.get(a.getId());
+		long sign = known != null ? known.getDirection() : a.getProfit();
+		row.set(a.getLabel(), null, known != null && known.getDirection() != 0 ? known.getAfter() : UnresolvedWords.effect(group.getKind(), a),
+			sign == 0 ? Theme.DETAIL : Theme.profit(sign));
+		row.setSelected(a.getId().equals(selected));
+		row.onPress(() -> select(a.getId()));
 	}
 
 	private void select(String answer)
 	{
 		selected = answer;
-		answers.repaint();
+		list.update(can());
 		loadPreview();
 	}
 
@@ -166,37 +182,38 @@ public class UnresolvedGroupScreen extends Screen
 		ready = false;
 		if (a == null)
 		{
-			say("Pick one to see what changes.");
+			say("Pick one to see what it changes");
 			return;
 		}
-		if (preview.getComponentCount() == 0 || preview.getComponent(0) instanceof WrapText)
+		String of = k + "|" + a;
+		if (!change.awaits(of))
 		{
-			say("Working it out…");
+			apply.disabled("Working it out…");
 		}
 		ctl.load("unresolvedGroupPreview", () -> ctl.sources().getUnresolved().previewGroup(ctl.scope(), k, a), p ->
 		{
-			if (!k.equals(key) || !a.equals(selected))
+			if (!k.equals(key) || !a.equals(selected) || group == null)
 			{
 				return;
 			}
-			ready = p != null;
-			if (ready)
+			if (p == null)
 			{
-				HoldingsScreen.showPreview(preview, p);
+				say("This can't be done any more");
+				return;
 			}
-			else
-			{
-				say("This can't be done any more.");
-			}
+			ready = true;
+			change.show(p, of);
+			apply.disabled(null);
+			p.getLines().stream().filter(l -> l.getLabel().equals("Profit")).findFirst().ifPresent(l -> exact.put(a, l));
+			list.update(can());
 		});
 	}
 
+	/** Why nothing can be applied, where the change would be. */
 	private void say(String text)
 	{
-		preview.removeAll();
-		preview.add(WrapText.small(text, Theme.DIM));
-		preview.revalidate();
-		preview.repaint();
+		change.say(text);
+		apply.disabled(text);
 	}
 
 	private void apply()
@@ -217,7 +234,27 @@ public class UnresolvedGroupScreen extends Screen
 	/** Picks an answer as a click on it does. */
 	void choose(String answerId)
 	{
-		select(answerId);
+		list.get(answerId).press();
+	}
+
+	AnswerRow answer(String answerId)
+	{
+		return list.get(answerId);
+	}
+
+	ChangeCard change()
+	{
+		return change;
+	}
+
+	List<ReviewRow> rows()
+	{
+		return rows.rows();
+	}
+
+	FlatButton moreButton()
+	{
+		return more;
 	}
 
 	FlatButton applyButton()

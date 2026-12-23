@@ -25,7 +25,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Review N5 on the real v1 files (read-only, never committed), each file as its own profile: every bulk button the
  * sidebar offers, on every group, is check-then-apply. "Accept N sure guesses" (inbox) and, for each "Older than 2.0"
- * group, "Use each sure guess", "Use each guess" and every shared answer (leave, Investments, Kept, Used up, Mark as
+ * group, "Yes to the sure guesses", "Yes to each guess" and every shared answer (leave, Investments, Kept, Used up, Mark as
  * gone…). Each one, applied then undone, must:
  * <ul>
  *   <li>write exactly what its check previewed (and the ledger moves by that much);</li>

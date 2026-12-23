@@ -335,7 +335,7 @@ final class BulkAnswers
 	private final Set<Set<String>> batchQueued = ConcurrentHashMap.newKeySet();
 
 	/**
-	 * The batch check of these sure guesses (what "Accept N sure guesses" or "Use each sure guess" would write), when it is
+	 * The batch check of these sure guesses (what "Accept N sure guesses" or "Yes to the sure guesses" would write), when it is
 	 * done and still holds: same guesses, each with the same check, their items unchanged since. Otherwise null, and the
 	 * check is queued on the {@code flipping-unresolved-check} thread (inline: run now). The buttons show its numbers
 	 * only (review m1): never a count or a profit the click wouldn't write.

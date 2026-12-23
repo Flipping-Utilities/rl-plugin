@@ -10,7 +10,7 @@ public class UnresolvedChoice
 	String label;
 	/** What it does to profit; null when it isn't known before it is chosen, 0 when it leaves profit as it is. */
 	Long profit;
-	/** What else there is to know: "covers 30 of 100", "stays out of profit"; or null. */
+	/** What else there is to know: "covers 30 of 100"; without a {@link #profit}, what happens to it: "not counted"; or null. */
 	String note;
 	/** True for "I know what it cost": needs an amount before applying. */
 	boolean needsInput;
