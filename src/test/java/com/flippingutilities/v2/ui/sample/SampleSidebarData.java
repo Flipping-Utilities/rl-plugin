@@ -30,6 +30,7 @@ import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.SlotRow;
 import com.flippingutilities.v2.ui.model.SlotState;
 import com.flippingutilities.v2.ui.model.SwapPreview;
+import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.TradeSnapshot;
 import com.flippingutilities.v2.ui.model.UnresolvedChoice;
 import com.flippingutilities.v2.ui.model.UnresolvedDetail;
@@ -437,7 +438,12 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		HistoryKind first = swapped.getOrDefault("ags-1", HistoryKind.FLIP);
 		out.add(HistoryEntry.builder().key("ags-1").kind(first).atMs(baseNow - 3 * D - 2 * H).qtyText("2")
 			.detail(first == HistoryKind.REVERSE ? "sold 15.20M -> rebought 14.80M" : "14.42M -> 15.20M ea · 2d held")
-			.profit(first == HistoryKind.REVERSE ? 292_000L : 952_000L).swappable(true).build());
+			.profit(first == HistoryKind.REVERSE ? 292_000L : 952_000L).swappable(true).editable(true).build());
+		if (deleted != null)
+		{
+			out.set(0, HistoryEntry.builder().key("x:ags-1").kind(HistoryKind.DELETED).atMs(baseNow - 3 * D - 2 * H).qtyText("2 sold")
+				.detail("15.20M ea · counts nowhere").sideText("deleted").build());
+		}
 		out.add(HistoryEntry.builder().key("ags-2").kind(HistoryKind.RECIPE).atMs(baseNow - 3 * D - 5 * H).qtyText("1 made")
 			.detail("blade + Armadyl hilt -> AGS").profit(310_000L).build());
 		boolean fixed = unresolved.stream().noneMatch(u -> u.getKey().equals("u-ags"));
@@ -946,6 +952,62 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 			return ActionResult.done(r.getMessage() + " (and from now on)", r.getUndo());
 		}
 		return r;
+	}
+
+	/** The trade of "ags-1" that was deleted, or null. */
+	private String deleted;
+	private final java.util.Map<Integer, String> codes = new java.util.HashMap<>();
+
+	@Override
+	public synchronized String searchCode(AccountScope scope, int itemId)
+	{
+		return starred.contains(itemId) ? codes.getOrDefault(itemId, "1") : null;
+	}
+
+	@Override
+	public synchronized ActionResult setSearchCode(AccountScope scope, int itemId, String itemName, String code)
+	{
+		String before = codes.put(itemId, code);
+		bump();
+		return ActionResult.done("Typing \"" + code + "\" in the GE search lists " + itemName, () -> codes.put(itemId, before));
+	}
+
+	@Override
+	public synchronized List<TradeChoice> tradesOf(AccountScope scope, int itemId, String historyKey)
+	{
+		return !"ags-1".equals(historyKey) || deleted != null ? java.util.Collections.emptyList()
+			: Arrays.asList(new TradeChoice("sale", "Sold 2 @ 15.20M", "Sat 12 Dec", "Delete"),
+				new TradeChoice("buy", "Bought 2 @ 14.42M", "Fri 2 Oct", "Delete"));
+	}
+
+	@Override
+	public ChangePreview previewTakeBack(int itemId, String choiceKey)
+	{
+		boolean sale = "sale".equals(choiceKey);
+		List<ChangePreview.Line> lines = new ArrayList<>();
+		lines.add(new ChangePreview.Line("Profit, all time", "14.8M", "13.9M", -1));
+		lines.add(new ChangePreview.Line("You hold", "2", sale ? "4" : "2", 0));
+		if (!sale)
+		{
+			lines.add(new ChangePreview.Line("Sold without a known buy", null, "+2", -1));
+		}
+		return new ChangePreview(lines);
+	}
+
+	@Override
+	public synchronized ActionResult takeBack(int itemId, String choiceKey)
+	{
+		deleted = choiceKey;
+		bump();
+		return ActionResult.done("Trade deleted. It stays in this item's history, where you can bring it back · -952K", () -> bringBack(itemId, null));
+	}
+
+	@Override
+	public synchronized ActionResult bringBack(int itemId, String historyKey)
+	{
+		deleted = null;
+		bump();
+		return ActionResult.done("The trade counts again", null);
 	}
 
 	@Override

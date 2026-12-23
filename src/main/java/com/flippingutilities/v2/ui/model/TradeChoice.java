@@ -11,4 +11,6 @@ public class TradeChoice
 	String text;
 	/** The day, or what it means. */
 	String sub;
+	/** The button's words: "Delete", "Take apart". */
+	String action;
 }

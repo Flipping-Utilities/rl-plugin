@@ -217,6 +217,12 @@ public final class SidebarV2Preview
 			p.openItem(11802, "Armadyl godsword");
 			p.openSwap(11802, "Armadyl godsword", "ags-1");
 		});
+		s.put("14b-delete-trade", f -> f.after = p ->
+		{
+			p.openItem(11802, "Armadyl godsword");
+			p.openTakeBack(11802, "Armadyl godsword", "ags-1");
+			((TakeBackScreen) p.screen(SidebarPanel.TAKE_BACK)).choose("sale");
+		});
 		s.put("15-search", f -> f.after = p -> p.searchField().setText("ab"));
 		s.put("16-ge-chip", f -> f.after = p -> p.focusGeItem(4151, "Abyssal whip"));
 		s.put("17-undo-toast", f -> f.after = p ->

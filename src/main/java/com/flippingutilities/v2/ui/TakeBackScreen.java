@@ -96,9 +96,10 @@ public class TakeBackScreen extends Screen
 		body.revalidate();
 	}
 
-	private void choose(String key)
+	void choose(String key)
 	{
 		chosen = key;
+		apply.setText(choices.stream().filter(c -> c.getKey().equals(key)).findFirst().map(TradeChoice::getAction).orElse("Delete"));
 		options.repaint();
 		showPreview(null);
 		loadPreview();
@@ -134,7 +135,7 @@ public class TakeBackScreen extends Screen
 		preview.repaint();
 	}
 
-	private void apply()
+	void apply()
 	{
 		String k = chosen;
 		int id = itemId;

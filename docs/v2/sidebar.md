@@ -18,6 +18,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Unresolved list and detail | `UnresolvedScreen`, `UnresolvedDetailScreen` | 09-D/E/F |
 | Item page | `ItemScreen` | 07-C |
 | Change pairing | `SwapScreen` | 02-A |
+| Delete a trade, undo a recipe (a history row's menu) | `TakeBackScreen` | - |
 | Search results | `SearchScreen` | 07 (#54) |
 | About: community links, slot shapes | `AboutScreen` | B5 |
 | Offer setup hotkeys (About › "Offer setup hotkeys…") | `offer.OfferSetupScreen` | 1.x offer editor |
@@ -74,7 +75,15 @@ of sales; what the session sold before them is read once (`LedgerEngine.oldSales
   name and its GE search code ("1" by default; typing it in the GE search lists the logged-in account's stars under it).
   An account's 1.x favourites are read from its 1.x file once (`V1Favourites`). Every edit reads, changes and replaces the
   file under a lock, so clients on one profile never write over each other's stars; others show within 10 seconds.
-  Starring with All selected stars the item on every account.
+  Starring with All selected stars the item on every account. The code is changed from the item page's More menu or an
+  opened watchlist row ("GE search code…", `SearchCode`).
+- **Taking a trade back** (`v2.runtime.TradeEdits`). A history row's menu has "Delete this trade…": one of the trades the row is
+  made of, the user picks which, sees profit, units held and units left without a buy before and after, and gets an Undo.
+  It writes a `DELETE_TRADE` decision, nothing is erased, so it works from any client and for trades of any origin (recorded,
+  imported from 1.x, pulled from another PC). A deleted trade is a "deleted" row of the same history for good: its menu
+  brings it back (`INCLUDE_TRADE`). For a recipe the first choice takes the recipe itself apart (its decision is reverted).
+  Results kept as 1.x had them can't change: the menu says so. Sales without a known buy are rows too ("missing buy"), so
+  that a wrong one can go; deleting a flip's buy makes its sale one.
 - **GE history import.** When the in-game GE history opens, its entries are captured on the
   client thread (`SidebarV2.showGeHistory`) and the screen opens. Each entry is matched against the account's recent
   finished trades as a multiset (`GeHistoryDedup`: item, side, quantity, price each); the ticked untracked ones are

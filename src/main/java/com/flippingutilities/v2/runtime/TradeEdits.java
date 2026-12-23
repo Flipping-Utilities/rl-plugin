@@ -284,7 +284,7 @@ final class TradeEdits
 				if (recipe != null)
 				{
 					out.add(new TradeChoice(account + ":" + RECIPE + recipe.getId(), "Not a recipe",
-						"What was sold and what was used stand on their own again"));
+						"What was sold and what was used stand on their own again", "Take apart"));
 				}
 				trades.addAll(tradesOf(x));
 			}
@@ -295,7 +295,7 @@ final class TradeEdits
 					TradeRecord t = item.trades.get(id);
 					out.add(new TradeChoice(account + ":" + TRADE + id, (t.isBuy() ? "Bought " : "Sold ") + UiFormat.qty(t.getFilledQty()) + " @ "
 						+ UiFormat.price(t.getSpent() / t.getFilledQty()), UiFormat.day(Instant.ofEpochMilli(t.getUpdatedAt()).atZone(zone.get())
-						.toLocalDate())));
+						.toLocalDate()), "Delete"));
 				}
 			}
 		}

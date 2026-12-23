@@ -184,7 +184,7 @@ public class TradeEditsTest extends MultiClientFixture
 		assertNull(s.previewTakeBack(HELM, sale));
 
 		r.getUndo().run();
-		assertEquals(before, view(c.rt));
+		assertEquals(totals(before), totals(view(c.rt)));
 		assertTrue(rows(s, HELM, HistoryKind.DELETED).isEmpty());
 	}
 

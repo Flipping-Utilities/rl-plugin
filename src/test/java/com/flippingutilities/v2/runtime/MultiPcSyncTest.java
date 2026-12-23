@@ -659,6 +659,27 @@ public class MultiPcSyncTest
 		settle();
 		check("A undid it");
 
+		// the same from the item page of B, and brought back later on A
+		TradeEdits onB = new TradeEdits(() -> b.rt, () -> java.time.ZoneOffset.UTC);
+		com.flippingutilities.v2.ui.model.TradeChoice pulled = null;
+		for (TransactionRecord t : b.rt.engine().itemHistory(h("8001"), 4151).join().getTransactions())
+		{
+			for (com.flippingutilities.v2.ui.model.TradeChoice c : onB.choices(Collections.singleton(h("8001")), 4151, t.getId()))
+			{
+				pulled = c.getKey().endsWith(sale) ? c : pulled;
+			}
+		}
+		assertTrue("B can delete A's trade", pulled != null && onB.preview(4151, pulled.getKey()) != null);
+		assertTrue(onB.apply(4151, pulled.getKey()).isOk());
+		settle();
+		check("B deleted it from the item page");
+		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().startsWith(sale))));
+		TradeEdits onA = new TradeEdits(() -> a.rt, () -> java.time.ZoneOffset.UTC);
+		assertTrue(onA.bringBack(4151, TradeEdits.DELETED + h("8001") + ":" + sale).isOk());
+		settle();
+		check("A brought it back");
+		assertTrue(siteState().live.values().stream().anyMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().contains(sale))));
+
 		// B answers Unresolved: the 500 bought are kept (moved to personal)
 		Ledger.OpenUnits lot = null;
 		LedgerPosition p = b.rt.snapshot().position(h("8001"), 12934);
