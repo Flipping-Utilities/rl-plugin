@@ -397,6 +397,10 @@ public final class V2Runtime implements AutoCloseable
 			}
 			for (String hash : profile.accounts())
 			{
+				if (away.containsKey(hash))
+				{
+					continue; // what is there isn't its history
+				}
 				if (Migrator.unfinished(profile, hash))
 				{
 					if (primary)
@@ -1335,6 +1339,10 @@ public final class V2Runtime implements AutoCloseable
 		profile.accounts().forEach(this::finishReturn);
 		for (String hash : profile.accounts())
 		{
+			if (away.containsKey(hash))
+			{
+				continue;
+			}
 			if (Migrator.unfinished(profile, hash))
 			{
 				AccountRuntime open = accounts.remove(hash);
@@ -2899,7 +2907,7 @@ public final class V2Runtime implements AutoCloseable
 		for (V1Files.Candidate c : V1Files.scan(profile))
 		{
 			String file = c.getFile();
-			if (c.isClaimed() || deletedV1(file))
+			if (c.isClaimed() || deletedV1(file) || away.containsValue(file) || c.getAccountId() != null && away.containsKey(c.getAccountId()))
 			{
 				continue;
 			}
@@ -4696,7 +4704,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		if (s.getAccountHash() != null && away.contains(s.getAccountHash()))
+		if (s.getAccountHash() != null && away.containsKey(s.getAccountHash()))
 		{
 			engine.submit(() ->
 			{
@@ -5346,14 +5354,17 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (c instanceof NotInPlaceException || c instanceof java.nio.file.FileSystemException)
 			{
-				return new IllegalStateException(away.contains(hash) ? AWAY : HELD, e);
+				return new IllegalStateException(away.containsKey(hash) ? AWAY : HELD, e);
 			}
 		}
 		return e;
 	}
 
-	/** Accounts whose folder a rebuild or a restore moved aside and couldn't move back: nothing opens them until it is there again. */
-	private final Set<String> away = ConcurrentHashMap.newKeySet();
+	/**
+	 * Accounts whose folder a rebuild or a restore moved aside and couldn't move back, and their 1.x files ("": none): nothing opens
+	 * them, or upgrades the file again, until it is there again.
+	 */
+	private final Map<String, String> away = new ConcurrentHashMap<>();
 
 	/** Neither the new folder nor the old one is in the account's place. */
 	private boolean asideOnly(String hash)
@@ -5374,7 +5385,8 @@ public final class V2Runtime implements AutoCloseable
 
 	private void goneAside(String hash)
 	{
-		away.add(hash);
+		AccountRuntime a = accounts.get(hash);
+		away.put(hash, a == null || a.v1.fileName() == null ? "" : a.v1.fileName());
 		converting.add(hash); // its offers wait in .pending
 		accounts.remove(hash);
 		profile.closeAccount(hash);
@@ -5396,8 +5408,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
-		recoverAside();
-		for (String hash : new ArrayList<>(away))
+		recoverAside(away.keySet());
+		for (String hash : new ArrayList<>(away.keySet()))
 		{
 			if (!profile.accountsDir().joinSegment(hash).exists())
 			{
@@ -5605,6 +5617,12 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void recoverAside()
 	{
+		recoverAside(null);
+	}
+
+	/** @param only these accounts, null: all (nothing else runs) */
+	private void recoverAside(Set<String> only)
+	{
 		Map<String, Filepath> latest = new HashMap<>();
 		Map<String, long[]> latestAt = new HashMap<>();
 		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
@@ -5614,7 +5632,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				Filepath f = it.next();
 				java.util.regex.Matcher mt = ASIDE.matcher(f.getFileName());
-				if (f.isDirectory() && mt.matches())
+				if (f.isDirectory() && mt.matches() && (only == null || only.contains(mt.group(1))))
 				{
 					long[] at = asideOrder(mt);
 					long[] prev = latestAt.get(mt.group(1));
@@ -5658,8 +5676,34 @@ public final class V2Runtime implements AutoCloseable
 			catch (IOException | RuntimeException x)
 			{
 				log.warn("account {}: couldn't put back {}", hash, e.getValue().getFileName(), x);
+				if (only == null)
+				{
+					closedForNow(hash, e.getValue());
+				}
 			}
 		}
+	}
+
+	/** At a start: nothing is upgraded or started anew in the place of a history that couldn't be moved back. */
+	private void closedForNow(String hash, Filepath aside)
+	{
+		String file = null;
+		String name = null;
+		try
+		{
+			com.flippingutilities.v2.storage.AccountState s = com.flippingutilities.v2.storage.AccountState.parse(
+				AtomicFiles.read(aside.joinSegment(AccountStore.STATE_FILE)));
+			file = s.v1() != null && s.v1().has("file") ? s.v1().get("file").getAsString() : null;
+			name = s.account() == null ? null : s.account().currentName();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("the state in {} can't be read", aside.getFileName(), e);
+		}
+		away.put(hash, file == null ? "" : file);
+		converting.add(hash);
+		String of = name != null ? name : file != null ? file.replaceFirst("\\.json$", "") : "Account " + hash;
+		publish(file == null ? NO_FILE + hash : file, MigrationStatus.queued(hash, of, file).failed(AWAY, null));
 	}
 
 	/**
