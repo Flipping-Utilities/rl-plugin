@@ -120,8 +120,8 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
 - What the site has can't be rolled back by a restore: the trades since the backup come back with the pull.
 
 Cost: one pull of everything the user has on the site, 5,000 lines a request (the site can't send one account's lines only).
-Measured on a busy PC with the largest history (428,142 lines) against the real handler on one machine: 90 requests, 12 s after a
-restore (its lines are here already), 24 s after a delete (everything is journaled again). Nothing is uploaded again. A trade
+Measured on a busy PC with the largest history (428,142 lines) against the real handler on one machine: 90 requests, 12 to 24 s
+after a restore (its lines are here already), 24 to 48 s after a delete (everything is journaled again). Nothing is uploaded again. A trade
 waits for the ledger thread 25 to 70 ms (p99) meanwhile. A normal history (22,204 lines): 8 requests, 1 to 4 s on the fake site.
 
 ## Who writes an account
@@ -397,7 +397,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
-  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`,
+  `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.
   WP4: `signedOutAtStartThenSignsIn` (no follow mode until a sign-in, then the lease holder's results stand) and
