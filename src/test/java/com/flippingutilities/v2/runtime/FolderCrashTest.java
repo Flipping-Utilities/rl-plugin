@@ -739,4 +739,36 @@ public class FolderCrashTest extends MultiClientFixture
 		assertEquals(all, filled(w.rt, A));
 		assertEquals(others, filled(w.rt, "9822"));
 	}
+
+	/** The minute's look while the account itself is rebuilt or restored, before a rename: it moves nothing. */
+	@Test
+	public void theMinutesLookDuringASwapMovesNothing() throws Exception
+	{
+		String name = seed(8069, 25, A);
+		Client w = upgradedWithMore(name);
+		Map<String, Long> all = filled(w.rt, A);
+		Path b = root.resolve("b.jsonl");
+		w.rt.backupTo(A, Filepath.Unchecked.getRooted(b)).join();
+		AtomicInteger looks = new AtomicInteger();
+		try (DirFaults f = DirFaults.refuse((from, to) ->
+		{
+			if (!Thread.currentThread().getName().equals("flipping-ledger")) // that thread looks itself, so never then
+			{
+				w.rt.tickNow().join();
+				looks.incrementAndGet();
+			}
+			return false;
+		}))
+		{
+			assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			assertEquals(all, filled(w.rt, A));
+			w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(b)).join();
+			assertEquals(all, filled(w.rt, A));
+		}
+		assertTrue(looks.get() + " looks", looks.get() >= 1);
+		close(w);
+		Client n = client();
+		n.rt.read(() -> null).join();
+		assertEquals(all, filled(n.rt, A));
+	}
 }
