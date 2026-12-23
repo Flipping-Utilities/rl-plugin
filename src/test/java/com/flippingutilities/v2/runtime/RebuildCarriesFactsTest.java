@@ -86,6 +86,7 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 				// what was sent, by its place in this journal
 				s.addProperty(LedgerSync.PULL, "whole");
 				s.add(LedgerSync.PUSHED, new com.google.gson.JsonParser().parse("{\"2026-12\":123}"));
+				s.add(LedgerSync.REPAIRS, new com.google.gson.JsonParser().parse("{\"n\":6}"));
 				s.add(LedgerSync.REFUSED, new com.google.gson.JsonParser().parse("[5]"));
 			}
 			a.store.saveState();
@@ -105,7 +106,7 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 			JsonObject s = w.rt.read(() -> w.rt.accountRuntime(A).store.state().section(LedgerSync.SECTION).deepCopy()).join();
 			assertEquals("kept", s.get("marker").getAsString());
 			assertTrue(s.get(LedgerSync.PLAYED).getAsBoolean());
-			for (String place : new String[]{LedgerSync.PULL, LedgerSync.PUSHED, LedgerSync.REFUSED, "dead"})
+			for (String place : new String[]{LedgerSync.PULL, LedgerSync.PUSHED, LedgerSync.REFUSED, LedgerSync.REPAIRS, "dead"})
 			{
 				assertFalse(mode + ": the lines are others now: " + s, s.has(place));
 			}

@@ -425,27 +425,37 @@ public final class FakeSyncServer
 		{
 			return new SyncResult(r.kind(), id, SyncResult.OK, null, null, Collections.emptyList()); // kept without a rev: never pulled
 		}
-		// decisions, policies, movements: last writer wins on mt (else a), at most an hour ahead of the site's clock
+		// decisions, policies, movements: last writer wins on mt (else a; a movement's mt only), at most an hour ahead of the site's clock
 		Stored old = d.records.get(r.kind() + ":" + id);
 		if (old != null && old.json.equals(pushing))
 		{
 			return new SyncResult(r.kind(), id, SyncResult.UNCHANGED, null, null, Collections.emptyList());
 		}
-		if (old != null && editedAt(pushing) <= editedAt(old.json))
+		boolean movement = r instanceof MovementRecord;
+		if (old != null && editedAt(pushing, movement) <= editedAt(old.json, movement))
 		{
 			return new SyncResult(r.kind(), id, SyncResult.MERGED, null, null, Collections.emptyList());
 		}
+		com.google.gson.JsonObject was = old == null ? null : old.json;
 		store(d, r.kind() + ":" + id, r, pushing);
-		if (old != null && r instanceof MovementRecord)
+		if (was != null && movement && MOVEMENT_FACTS.stream().anyMatch(k -> !java.util.Objects.equals(was.get(k), pushing.get(k))))
 		{
 			voidUsersOf(d, Collections.singleton("m:" + id), "cascade", sideVoids);
 		}
 		return SyncResult.ok(r.kind(), id, d.rev);
 	}
 
+	/** What results were made from: another note or time of edit changes none (push.ts). */
+	private static final List<String> MOVEMENT_FACTS = java.util.Arrays.asList("ac", "it", "q", "val", "ty", "a", "pl", "del");
+
 	private long editedAt(com.google.gson.JsonObject o)
 	{
-		long at = o.has("mt") ? o.get("mt").getAsLong() : o.has("a") ? o.get("a").getAsLong() : 0;
+		return editedAt(o, false);
+	}
+
+	private long editedAt(com.google.gson.JsonObject o, boolean mtOnly)
+	{
+		long at = o.has("mt") ? o.get("mt").getAsLong() : !mtOnly && o.has("a") ? o.get("a").getAsLong() : 0;
 		return Math.min(at, clock.getAsLong() + 3_600_000L);
 	}
 

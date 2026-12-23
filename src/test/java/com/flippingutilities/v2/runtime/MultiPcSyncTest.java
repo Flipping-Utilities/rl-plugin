@@ -929,8 +929,8 @@ public class MultiPcSyncTest
 	}
 
 	/**
-	 * A backup restored while the account syncs changes this PC only, as the question on the page says: the site and the other PC
-	 * keep the newer offers, later ones sync as before, and the undo puts everything in step again.
+	 * A backup restored while the account syncs: the site adds the newer offers again, as the question on the page says. The undo
+	 * changes nothing any more.
 	 */
 	@Test
 	public void aRestoredBackupMeetsTheSite() throws Exception
@@ -956,14 +956,14 @@ public class MultiPcSyncTest
 
 		net.runelite.client.util.Filepath before = a.rt.restoreFrom(h("9801"), file).join().before;
 		settle();
-		assertEquals("this PC is back at the backup", was, profit(a));
-		assertEquals("the other PC keeps the newer offers", newer, profit(b));
-		site.advance(3_600_000);
-		settle();
-		assertEquals(was, profit(a));
+		assertEquals("the newer offers are back", newer, profit(a));
 		assertEquals(newer, profit(b));
+		check("restored");
 
+		site.advance(5_000); // folders set aside are named by the time
 		a.rt.restoreFrom(h("9801"), before).join();
+		settle();
+		assertEquals(newer, profit(a));
 		a.flip(h("9801"), 4151, 1, 1_500_100, 1_560_100);
 		settle();
 		check("after the undo");
@@ -2196,6 +2196,36 @@ public class MultiPcSyncTest
 		stays("then played here");
 	}
 
+	/** Deleted here and undone at once, or after the other PC traded: the site adds what came since. */
+	@Test
+	public void deletedThenBroughtBack() throws Exception
+	{
+		onePlaysTwoHaveIt(76);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
+		one.logout(h(NEW_FOLDER));
+		String key = one.rt.deleteAccount(h(NEW_FOLDER), true).join(); // before its last lines went up
+		one.rt.bringBack(key).join();
+		settle();
+		assertEquals(100, holds(one, LOGS));
+		check("undone at once");
+
+		one.net.offline = true;
+		key = one.rt.deleteAccount(h(NEW_FOLDER), true).join();
+		other.login(h(NEW_FOLDER), player);
+		other.offer(h(NEW_FOLDER), LOGS, false, 60, 170);
+		other.logout(h(NEW_FOLDER));
+		other.tick();
+		one.rt.bringBack(key).join();
+		one.login(h(NEW_FOLDER), player);
+		one.net.offline = false;
+		settle();
+		assertEquals(40, holds(one, LOGS));
+		one.offer(h(NEW_FOLDER), LOGS, false, 40, 170);
+		settle();
+		assertEquals(0, holds(one, LOGS));
+		stays("brought back");
+	}
+
 	/** Deleted without its last lines sent, offline, played again: two PCs, one history. */
 	@Test
 	public void deletedOfflineThenPlayedAgain() throws Exception
@@ -2233,6 +2263,261 @@ public class MultiPcSyncTest
 			settle();
 		}
 		stays("stopped after the pull");
+	}
+
+	/** A few lines at a time, over a line that keeps failing, with stops in between and a sale meanwhile: it ends, complete. */
+	@Test
+	public void aPullThatFailsForDays() throws Exception
+	{
+		onePlaysTwoHaveIt(71);
+		Filepath file = backup(one);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
+		settle();
+		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
+		one.net.pageLimit = 3;
+		int rounds = 0;
+		Random r = new Random(5);
+		boolean played = false;
+		while (!one.held.isEmpty() || rounds == 0 || !LedgerSync.isWhole(one.rt.profile().account(h(NEW_FOLDER)).state()))
+		{
+			one.net.pullBudget = 1 + r.nextInt(6);
+			one.tick();
+			if (!played && rounds == 3)
+			{
+				one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
+				played = true;
+			}
+			if (rounds % 4 == 3)
+			{
+				one.crash();
+				one.restart();
+				one.login(h(NEW_FOLDER), player);
+			}
+			site.advance(rounds % 5 == 0 ? 8 * 3_600_000L : 60_000);
+			assertTrue("ends", ++rounds < 300);
+		}
+		one.net.pullBudget = Integer.MAX_VALUE;
+		one.net.pageLimit = Integer.MAX_VALUE;
+		settle();
+		check("halfway for days");
+		stays("halfway");
+	}
+
+	/** Sync off, restored and played on both PCs, on again after a restart. */
+	@Test
+	public void restoredWithSyncOffThenOnAgain() throws Exception
+	{
+		onePlaysTwoHaveIt(72);
+		Filepath file = backup(one);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
+		settle();
+		one.signedIn = false;
+		settle();
+		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
+		one.offer(h(NEW_FOLDER), LOGS, false, 60, 170);
+		one.flip(h(NEW_FOLDER), 561, 500, 120, 131);
+		other.login(h(NEW_FOLDER), player);
+		other.offer(h(NEW_FOLDER), LOGS, false, 40, 160);
+		days(3);
+		one.stop();
+		one.restart();
+		one.login(h(NEW_FOLDER), player);
+		one.flip(h(NEW_FOLDER), 561, 100, 120, 131);
+		days(1);
+		one.signedIn = true;
+		settle();
+		check("sync off, restored, on again");
+		assertEquals(0, holds(one, LOGS));
+		stays("sync off and on");
+	}
+
+	/** Both PCs trade the same item while the restored one still pulls. */
+	@Test
+	public void bothPlayWhileItPulls() throws Exception
+	{
+		onePlaysTwoHaveIt(73);
+		other.login(h(NEW_FOLDER), player);
+		settle();
+		Filepath file = backup(one);
+		one.offer(h(NEW_FOLDER), LOGS, true, 200, 140);
+		other.offer(h(NEW_FOLDER), 561, true, 300, 120);
+		settle();
+		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
+		one.net.pageLimit = 2;
+		for (int i = 0; i < 6; i++)
+		{
+			one.offer(h(NEW_FOLDER), LOGS, false, 20, 170 + i);
+			other.offer(h(NEW_FOLDER), 561, false, 30, 130 + i);
+			other.offer(h(NEW_FOLDER), LOGS, false, 10, 165 + i);
+			one.tick();
+			other.tick();
+			site.advance(20_000);
+		}
+		one.net.pageLimit = Integer.MAX_VALUE;
+		settle();
+		days(3);
+		refusals.clear();
+		check("both play while it pulls");
+		days(2);
+		check("both play, two days later");
+	}
+
+	/** Two accounts restored and two deleted before the next round. One of those is played, the other comes back with new lines. */
+	@Test
+	public void severalAccountsAtOnce() throws Exception
+	{
+		one = pc("A");
+		other = pc("B");
+		one.waitsForOthers = true;
+		other.waitsForOthers = true;
+		String[] ids = {"9811", "9812", "9813", "9814"};
+		String[] names = new String[4];
+		for (int i = 0; i < 4; i++)
+		{
+			names[i] = one.seedFuzz(80 + i, 15, h(ids[i]));
+			other.seedEmpty(names[i], h(ids[i]));
+		}
+		one.start();
+		other.start();
+		for (String n : names)
+		{
+			one.awaitUpgraded(n);
+			other.awaitUpgraded(n);
+		}
+		for (int i = 0; i < 4; i++)
+		{
+			one.login(h(ids[i]), names[i]);
+			one.offer(h(ids[i]), LOGS, true, 100, 140);
+			settle();
+			one.logout(h(ids[i]));
+		}
+		List<String> hashes = new ArrayList<>();
+		for (String i : ids)
+		{
+			hashes.add(h(i));
+		}
+		for (int i = 0; i < 2; i++)
+		{
+			one.rt.backupTo(h(ids[i]), Filepath.Unchecked.getRooted(one.root).joinSegment("b" + i + ".jsonl")).join();
+		}
+		for (int i = 0; i < 4; i++)
+		{
+			other.login(h(ids[i]), names[i]);
+			other.offer(h(ids[i]), LOGS, false, 30, 150);
+			other.logout(h(ids[i]));
+		}
+		settle();
+		check("before");
+		one.rt.restoreFrom(h(ids[0]), Filepath.Unchecked.getRooted(one.root).joinSegment("b0.jsonl")).join();
+		one.rt.restoreFrom(h(ids[1]), Filepath.Unchecked.getRooted(one.root).joinSegment("b1.jsonl")).join();
+		one.rt.deleteAccount(h(ids[2]), true).join();
+		one.rt.deleteAccount(h(ids[3]), true).join();
+		one.login(h(ids[3]), names[3]);
+		one.offer(h(ids[3]), LOGS, false, 70, 170);
+		settle();
+		// the deleted one stays deleted until something of it comes
+		other.login(h(ids[2]), names[2]);
+		other.offer(h(ids[2]), LOGS, false, 70, 175);
+		settle();
+		check("several at once");
+		days(2);
+		check("several at once, later");
+	}
+
+	/** Killed before, during and after the pull, and after a sale. */
+	@Test
+	public void killedAroundARestore() throws Exception
+	{
+		for (int at = 0; at < 4; at++)
+		{
+			folderSuffix = String.valueOf(at);
+			onePlaysTwoHaveIt(76 + at * 100);
+			Filepath file = backup(one);
+			one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
+			settle();
+			one.rt.restoreFrom(h(NEW_FOLDER), file).join();
+			if (at == 1)
+			{
+				one.net.pageLimit = 3;
+				one.net.pullBudget = 7;
+				one.tick();
+			}
+			else if (at == 2)
+			{
+				one.tick(); // pulled, nothing flushed yet
+			}
+			else if (at == 3)
+			{
+				one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
+				one.tick();
+			}
+			one.crash();
+			one.net.pullBudget = Integer.MAX_VALUE;
+			one.net.pageLimit = Integer.MAX_VALUE;
+			one.restart();
+			one.login(h(NEW_FOLDER), player);
+			settle();
+			check("killed at " + at);
+			if (at != 3)
+			{
+				one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
+			}
+			settle();
+			assertEquals(0, holds(one, LOGS));
+			days(1);
+			check("killed at " + at + ", sold, a day later");
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+		}
+	}
+
+	/** Another PC's lines for a month before the last save of the numbers, then a crash: the next start has them. */
+	@Test
+	public void olderLinesThenACrash() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = a.seedFuzz(91, 30, h("9901"));
+		b.seedEmpty(x, h("9901"));
+		a.start();
+		b.start();
+		a.awaitUpgraded(x);
+		b.awaitUpgraded(x);
+		a.login(h("9901"), x);
+		settle();
+		a.net.offline = true;
+		a.flip(h("9901"), 1515, 100, 140, 170);
+		a.offer(h("9901"), 1515, true, 50, 150);
+		a.logout(h("9901"));
+		site.advance(40 * 24 * 3_600_000L);
+		b.login(h("9901"), x);
+		b.flip(h("9901"), 561, 100, 120, 131);
+		b.tick();
+		b.logout(h("9901"));
+		b.rt.engine().flush().join();
+		a.net.offline = false;
+		a.tick();
+		a.tick();
+		b.tick();
+		b.tick();
+		String live = b.view(Collections.singleton(h("9901")));
+		b.crash();
+		b.restart();
+		String after = b.view(Collections.singleton(h("9901")));
+		assertEquals(live, after);
+	}
+
+	private void days(int n) throws Exception
+	{
+		for (int i = 0; i < n; i++)
+		{
+			site.advance(24 * 3_600_000L);
+			settle();
+		}
 	}
 
 	/** Rebuilt from its 1.x file with sync on, the other PC having traded: what the site has comes back. */
@@ -2938,6 +3223,9 @@ public class MultiPcSyncTest
 		volatile boolean failPushes;
 		volatile boolean loseDerivedAnswer;
 		volatile int pushBudget = Integer.MAX_VALUE;
+		/** Lines a pull asks for at most, and pulls before the line goes down. */
+		volatile int pageLimit = Integer.MAX_VALUE;
+		volatile int pullBudget = Integer.MAX_VALUE;
 		/** Pushes holding a derived line fail like the network (facts and choices go through). */
 		volatile boolean failDerivedPushes;
 		/** Accounts whose lease this PC asked for (not releases). */
@@ -3037,7 +3325,11 @@ public class MultiPcSyncTest
 		public SyncWire.PullPage pull(String game, long since, int limit) throws IOException, SyncException
 		{
 			check();
-			return inner.pull(game, since, limit);
+			if (pullBudget != Integer.MAX_VALUE && pullBudget-- <= 0)
+			{
+				throw new IOException("the line went down (test)");
+			}
+			return inner.pull(game, since, Math.min(limit, pageLimit));
 		}
 	}
 

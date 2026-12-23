@@ -987,7 +987,8 @@ public final class LedgerSync implements SyncLedger
 			settledVoids++;
 			return;
 		}
-		long voidedAt = rec instanceof TransactionRecord && derived(rec) ? ownVoid(hash, a, ((TransactionRecord) rec).getId()) : -1;
+		// (IMMUTABLE: the site has the result, so its void still has to go there)
+		long voidedAt = rec instanceof TransactionRecord && derived(rec) && !SyncResult.IMMUTABLE.equals(code) ? ownVoid(hash, a, ((TransactionRecord) rec).getId()) : -1;
 		if (voidedAt >= 0)
 		{
 			// made from a fill the site's version replaced since, and voided for it: the site doesn't have it and needn't. Sending
@@ -1363,9 +1364,12 @@ public final class LedgerSync implements SyncLedger
 	private boolean known(AccountRuntime a, Hashes h, Acct s, LedgerRecord r, Set<Long> dead, List<Long> replaced) throws IOException
 	{
 		long hash = hash(r);
-		JournalEntry mine = r instanceof FillRecord ? h.ownFills.remove(hash) : null;
-		if (mine != null && (dead.contains(mine.getPosition()) || replaced.contains(mine.getPosition())
-			|| !sameUnits((FillRecord) mine.getRecord(), (FillRecord) r)))
+		long mine = r instanceof FillRecord ? h.ownFills.get(hash) : LongLongMap.MISSING;
+		if (mine != LongLongMap.MISSING)
+		{
+			h.ownFills.put(hash, LongLongMap.MISSING); // once
+		}
+		if (mine != LongLongMap.MISSING && (dead.contains(mine) || replaced.contains(mine) || !h.ownUnits.contains(units((FillRecord) r))))
 		{
 			overtake(a, s, h, (FillRecord) r, dead, replaced);
 			return false;
@@ -1409,9 +1413,10 @@ public final class LedgerSync implements SyncLedger
 		return true;
 	}
 
-	private static boolean sameUnits(FillRecord a, FillRecord b)
+	/** A fill and what it says: another under its number, with other units or times, gives another value. */
+	private static long units(FillRecord f)
 	{
-		return a.getQty() == b.getQty() && a.getSpent() == b.getSpent() && a.getAtMin() == b.getAtMin() && a.getAtMax() == b.getAtMax();
+		return fnv(f.getTradeId() + "|" + f.getSeq() + "|" + f.getQty() + "|" + f.getSpent() + "|" + f.getAtMin() + "|" + f.getAtMax());
 	}
 
 	/**
@@ -1757,7 +1762,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
-			JournalLedgerStore.DEAD})
+			REPAIRS, JournalLedgerStore.DEAD})
 		{
 			out.remove(key);
 		}
@@ -2191,7 +2196,11 @@ public final class LedgerSync implements SyncLedger
 				if (r instanceof FillRecord && !en.isRemote() && ((FillRecord) r).getQuality() != com.flippingutilities.v2.model.Quality.LEGACY
 					&& (JournalLines.offsetOf(p) >= factCursor || s.retry.containsKey(p) || s.refused.contains(p)))
 				{
-					hh.ownFills.putIfAbsent(hash, en);
+					if (hh.ownFills.get(hash) == LongLongMap.MISSING)
+					{
+						hh.ownFills.put(hash, p);
+						hh.ownUnits.add(units((FillRecord) r));
+					}
 				}
 				if (r instanceof TransactionRecord)
 				{
@@ -2229,8 +2238,12 @@ public final class LedgerSync implements SyncLedger
 		final LongLongMap voidPos = new LongLongMap();
 		/** Content hash → position of this PC's derived lines not acknowledged when read. */
 		final LongLongMap ownDerived = new LongLongMap();
-		/** Content hash → a fill 2.0 recorded on this PC that the site hadn't accepted when read (few: they go up at once). */
-		final Map<Long, JournalEntry> ownFills = new HashMap<>();
+		/**
+		 * Content hash → position of a fill 2.0 recorded on this PC that the site hadn't accepted when read. Few: they go up at once.
+		 * But all of them after a rebuild, so only this and {@link #units} are kept.
+		 */
+		final LongLongMap ownFills = new LongLongMap();
+		final LongSet ownUnits = new LongSet();
 		boolean complete;
 
 		Hashes(AccountStore store)

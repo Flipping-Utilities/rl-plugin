@@ -6337,6 +6337,7 @@ public final class V2Runtime implements AutoCloseable
 		engine.open().join();
 		a.attach(engine);
 		publishUpgraded(a);
+		pullAgain(a); // what the site got since it was set aside
 		if (hash.equals(loggedIn))
 		{
 			startPlaying(a, options.now());

@@ -426,7 +426,9 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - Signing in as another site user on the same PC: the pull cursor and the pushed offsets aren't per site user. The new
   user's accounts are refused as `ACCOUNT_OWNED_BY_OTHER_USER` until the first user releases them on the site, and lines
-  pushed to the first user aren't sent again.
+  pushed to the first user aren't sent again. The same for `pull`: signing in as someone else between a restore or delete
+  and the pull marks the folder as complete, and back under the first user its older history stays missing until the account is
+  restored or deleted again. The site's hello doesn't say who is signed in, so the plugin can't tell.
 - A trade pushed by a sync v1 build (2.0 betas only) to an account a 2.0 client writes has no fill on the site, so it
   doesn't count in 2.0 (above).
 - A follower's derived numbers come from its own replay of the same journal. They equal the writer's because the
