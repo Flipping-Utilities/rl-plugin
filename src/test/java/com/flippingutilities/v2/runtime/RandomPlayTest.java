@@ -70,6 +70,13 @@ public class RandomPlayTest extends RecordingFixture
 	private Order[] unfilledIn1x;
 	/** Orders that took the place of such a one: 2.0 may record what they got though nobody saw them run, or not. */
 	private final java.util.Set<Order> maybe = new java.util.HashSet<>();
+	/** Orders the lines in {@link #late} are about. */
+	private final List<Order> lateOrders = new ArrayList<>();
+	/**
+	 * Orders of another PC that were recorded here before its lines came, because the site didn't answer in time: they can count twice
+	 * (docs/v2/sync.md, "What remains").
+	 */
+	private final java.util.Set<Order> twice = new java.util.HashSet<>();
 	/** When the oldest pull nobody answered yet was asked for, 0: none. */
 	private long waitingSince;
 	/** Trades the user removed in 1.x: 2.0 asks about each, and about nothing else. */
@@ -139,7 +146,7 @@ public class RandomPlayTest extends RecordingFixture
 
 	private void count()
 	{
-		for (String what : new String[]{"during the wait", "upgraded from 1.x", "nothing filled in 1.x", "the same item again", "rebuild", "goes on in 1.x", "place in 1.x", "shown", ", removed", "half a line", "ends on another PC", "ends in 1.x",
+		for (String what : new String[]{"doesn't answer", "brought back", "during the wait", "upgraded from 1.x", "nothing filled in 1.x", "the same item again", "rebuild", "goes on in 1.x", "place in 1.x", "shown", ", removed", "half a line", "ends on another PC", "ends in 1.x",
 			"again at once", "crash", "hop", "another client", "login at", "SOLD", "BOUGHT", "CANCELLED"})
 		{
 			int n = 0;
@@ -178,6 +185,7 @@ public class RandomPlayTest extends RecordingFixture
 		more = new Random(~seed);
 		log = new StringBuilder("seed " + seed + (switching ? ", switching" : ""));
 		late.clear();
+		lateOrders.clear();
 		pulls.clear();
 		waitingSince = 0;
 		unfilledIn1x = new Order[SLOTS];
@@ -194,6 +202,7 @@ public class RandomPlayTest extends RecordingFixture
 		last = new Order[SLOTS];
 		unfilledIn1x = new Order[SLOTS];
 		maybe.clear();
+		twice.clear();
 		removed.clear();
 		in = false;
 		busy = null;
@@ -219,7 +228,15 @@ public class RandomPlayTest extends RecordingFixture
 			log.append("\n").append(step).append(in ? " in  " : " out ");
 			if (in && waitingSince > 0 && busy == null && now.get() - waitingSince >= V2Runtime.OTHER_PCS_MS)
 			{
-				pulled();
+				if (more.nextInt(4) == 0)
+				{
+					log.append("(the site doesn't answer) ");
+					noAnswer();
+				}
+				else
+				{
+					pulled();
+				}
 			}
 			step(rnd.nextInt(SLOTS), rnd.nextInt(100));
 			if (busy != null && rnd.nextInt(4) == 0)
@@ -380,8 +397,21 @@ public class RandomPlayTest extends RecordingFixture
 		return clientWith(V2Runtime::expectOtherPcs);
 	}
 
+	/** The wait is over without the other PC's lines: they come with a later pull. */
+	private void noAnswer()
+	{
+		twice.addAll(lateOrders);
+		for (CompletableFuture<Void> f : pulls)
+		{
+			f.complete(null);
+		}
+		pulls.clear();
+		waitingSince = 0;
+	}
+
 	private void pulled() throws Exception
 	{
+		lateOrders.clear();
 		for (Late l : late)
 		{
 			l.comeIn();
@@ -426,6 +456,10 @@ public class RandomPlayTest extends RecordingFixture
 		if (switching && !in && more.nextInt(5) == 0)
 		{
 			in1x(slot, o);
+		}
+		else if (switching && !in && more.nextInt(40) == 0)
+		{
+			deletedAndBroughtBack();
 		}
 		else if (switching && removed.isEmpty() && more.nextInt(25) == 0)
 		{
@@ -522,6 +556,27 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			rebuild();
 		}
+	}
+
+	/** The account is deleted on the Data page, and brought back, sometimes after a restart or by another client. */
+	private void deletedAndBroughtBack() throws Exception
+	{
+		boolean fileToo = more.nextBoolean();
+		log.append("deleted ").append(fileToo ? "with its 1.x file " : "");
+		pause();
+		String key = writer().rt.deleteAccount(A, fileToo).join();
+		settle();
+		assertEquals(log.toString(), java.util.Collections.emptySet(), writer().rt.upgradedAccounts());
+		if (more.nextBoolean())
+		{
+			log.append("then ");
+			closeSomehow(more.nextInt(4));
+			c.rt.ready().join();
+			settle();
+		}
+		writer().rt.bringBack(key).join();
+		settle();
+		log.append(" and brought back");
 	}
 
 	private void rebuild() throws Exception
@@ -751,7 +806,9 @@ public class RandomPlayTest extends RecordingFixture
 	{
 		pause();
 		pulled();
+		// (a range plays what players have: Classic mode was only in betas of 2.0 that were never released)
 		V1ClientSim.Flavour flavour = V1ClientSim.Flavour.values()[rnd.nextInt(2)];
+		flavour = Long.getLong("v2.recording.from") != null ? V1ClientSim.Flavour.RELEASED : flavour;
 		// Classic mode of an earlier beta takes an order it finds for the last one its file has in that slot, when that can be:
 		// the file then has one order, and nobody can tell. The release gives each snapshot an id of its own
 		if (unclear())
@@ -844,7 +901,7 @@ public class RandomPlayTest extends RecordingFixture
 					.state(full ? TradeState.COMPLETE : TradeState.CANCELLED).updatedAt(now.get()).build();
 				long units = o.filled - t.getFilledQty();
 				long spent = o.spent - t.getSpent();
-				comeIn(() -> synced(ended, units, spent));
+				comeIn(() -> synced(ended, units, spent), o);
 				if (!late.isEmpty())
 				{
 					log.append(" (its lines come after the next login)");
@@ -904,7 +961,7 @@ public class RandomPlayTest extends RecordingFixture
 				.offerPrice((long) o.price).totalQty(o.total).filledQty(filled).spent(second.spent)
 				.state(filled == o.total ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(now.get() - 1000)
 				.updatedAt(now.get()).source("plugin").build();
-			comeIn(() -> synced(placed, filled, second.spent));
+			comeIn(() -> synced(placed, filled, second.spent), second);
 			return;
 		}
 		second.filled = 0;
@@ -962,7 +1019,7 @@ public class RandomPlayTest extends RecordingFixture
 	}
 
 	/** Lines another PC journaled: here now, or only after the next login. */
-	private void comeIn(Late l) throws Exception
+	private void comeIn(Late l, Order of) throws Exception
 	{
 		if (late.isEmpty() && rnd.nextBoolean())
 		{
@@ -970,6 +1027,7 @@ public class RandomPlayTest extends RecordingFixture
 			return;
 		}
 		late.add(l);
+		lateOrders.add(of);
 	}
 
 	private void check() throws Exception
@@ -988,6 +1046,11 @@ public class RandomPlayTest extends RecordingFixture
 			// exactly what such an order got, or nothing of it
 			long perhaps = e.getValue().stream().filter(o -> maybe.contains(o) && o.seen == 0).mapToLong(o -> o.filled).sum();
 			seen += units == seen + perhaps ? perhaps : 0;
+			// what was recorded here before the other PC's lines came, on top of those, and no more
+			long again = e.getValue().stream().filter(twice::contains).mapToLong(o -> o.filled).sum();
+			int more = (int) e.getValue().stream().filter(twice::contains).count();
+			trades -= Math.min(more, Math.max(0, trades - e.getValue().size()));
+			seen = units > seen && units <= seen + again ? units : seen;
 			if (seen != units || trades > e.getValue().size())
 			{
 				log.append("\njournal:").append(lines(w, e.getKey()));

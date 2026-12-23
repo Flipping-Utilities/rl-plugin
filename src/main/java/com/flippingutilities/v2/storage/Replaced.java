@@ -85,6 +85,14 @@ public final class Replaced
 		}
 	}
 
+	/** Everything recorded in this folder is in the history: it was carried over, and the account's player has recorded what waited. */
+	public static boolean isRecorded(Filepath replaced) throws IOException
+	{
+		String name = replaced.getFileName();
+		Filepath waiting = replaced.getParent().joinSegment(WAITING).joinSegment(name.substring(0, name.indexOf('.')));
+		return replaced.joinSegment(DONE).exists() && files(waiting, Pattern.compile(Pattern.quote(name) + "\\..*")).isEmpty();
+	}
+
 	/** Carries over what was recorded in {@code from}. Doing it again changes nothing. */
 	public static void carry(Filepath from, Filepath account) throws IOException
 	{

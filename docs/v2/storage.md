@@ -56,6 +56,9 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   file). If it still fails, the old folder goes back, at the latest at the next start, and an upgrade whose history isn't in place
   has failed (`Migrator.fileByMonth`), and the next start tries it again (`V2Runtime.retryNotInPlace`). What was recorded in such a folder reaches the history, once (`Replaced`): its orders wait as
   offers in `.pending/<hash>`, its `session.json` counts when it is newer.
+  A rebuild or a restore that stopped between its renames is put back at the next start, or by the client that takes over
+  (`V2Runtime.recoverAside`), unless the account was deleted since. When neither the new folder nor the old one can take the place,
+  the account is closed: its offers wait, and its folder is tried again every minute (`bringBackAside`). Nothing opens an empty one.
 - **Damage costs only what is damaged**: a closed month is made of row groups of up to 4,096 lines, each with its own
   CRC, so a damaged spot hides its own group only, and the other lines keep their positions; an unreadable `account.json` falls back to
   `.bak`, and an unreadable copy is kept as `<name>.unreadable-<crc>` before anything overwrites it;
@@ -430,7 +433,9 @@ alone.
 | `<hash>.failed-<ms>`, `.stale-<ms>`, `.replaced-<ms>` | 30 days (made from the v1 file, which stays) |
 | automatic backups | the newest 2 per account and reason that read back in full stay |
 
-A folder with offers in its inbox that were never journaled always stays.
+A folder with offers in its inbox that were never journaled always stays. What a `.replaced-` folder has was carried over; it goes
+once the account's player has recorded it (`Replaced.isRecorded`). A client that closes stops the clean-up between two files, and
+waits a second for that at most.
 
 ### The 1.x file, compressed
 

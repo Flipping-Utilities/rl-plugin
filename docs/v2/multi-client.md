@@ -31,7 +31,8 @@ accounts/
   primary-request       "<client id> <time>": a follower asks the writer to let go (valid 15 s, refreshed every 2 s)
   journal.seq           "<client id> <n> <schema>": bumped by the writer after it journals or changes account state
   folder-op             "<hash> <client id> <time>": the writer is about to move that account's folder (valid 60 s)
-  .clients/<id>.json    the account logged in at each client (upgrades waiting for a login)
+  .clients/<id>.json    the account logged in at each client (upgrades waiting for a login); <id>.lock is held while that client runs
+                        (deleting an account removes the records of clients that crashed: they would start it anew)
   <hash>/
     account.lock        byte 0: writer lease (only the profile's writer holds it), byte 1: read/append guard,
                         byte 2: player lease (the client where the account is logged in)

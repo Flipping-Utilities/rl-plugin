@@ -173,6 +173,8 @@ public final class V2Runtime implements AutoCloseable
 	static final long SEAL_BUDGET_NANOS = 50_000_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
 	static final long CLEANUP_MS = 24 * 3600_000L;
+	/** How long a client that closes waits for the background work to stop. */
+	static final long CLEANUP_STOPS_MS = 1_000;
 	static final String PREVIEW_DIR = ".preview";
 	static final String MERGE_DIR = ".merge";
 	/**
@@ -389,7 +391,7 @@ public final class V2Runtime implements AutoCloseable
 				// an interrupted folder swap is put back first (recheck N3); only the writer may: in another client it
 				// could be the writer's own swap in progress
 				com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
-				recoverRebuilds();
+				recoverAside();
 				// accounts a client brought back, and died before the rest of their files were back too
 				profile.accounts().forEach(this::finishReturn);
 			}
@@ -1329,7 +1331,7 @@ public final class V2Runtime implements AutoCloseable
 		endSuspensions(profile.accounts());
 		// what a writer that crashed mid-swap or mid-upgrade left (recheck N3)
 		com.flippingutilities.v2.storage.Dirs.recoverLeftovers(profile.accountsDir(), null);
-		recoverRebuilds();
+		recoverAside();
 		profile.accounts().forEach(this::finishReturn);
 		for (String hash : profile.accounts())
 		{
@@ -1594,6 +1596,12 @@ public final class V2Runtime implements AutoCloseable
 				o.addProperty("name", name);
 			}
 			o.addProperty("at", System.currentTimeMillis());
+			if (loginLock == null)
+			{
+				// held while this client runs: a record without its holder is one of a client that crashed
+				loginLock = AccountLock.acquire(dir, clientId + LOGIN_LOCK);
+				loginLock.tryLease(this);
+			}
 			AtomicFiles.write(dir, clientId + ".json", o.toString().getBytes(StandardCharsets.UTF_8), false);
 		}
 		catch (IOException e)
@@ -1604,13 +1612,76 @@ public final class V2Runtime implements AutoCloseable
 
 	private void deleteClientLogin()
 	{
+		Filepath dir = profile.accountsDir().joinSegment(CLIENTS_DIR);
 		try
 		{
-			profile.accountsDir().joinSegment(CLIENTS_DIR).joinSegment(clientId + ".json").deleteIfExists();
+			dir.joinSegment(clientId + ".json").deleteIfExists();
+			if (loginLock != null)
+			{
+				loginLock.releaseLease(this);
+				loginLock.close();
+				loginLock = null;
+				dir.joinSegment(clientId + LOGIN_LOCK).deleteIfExists();
+			}
 		}
 		catch (IOException e)
 		{
 			log.debug("couldn't remove the login record", e);
+		}
+	}
+
+	private static final String LOGIN_LOCK = ".lock";
+	private AccountLock loginLock;
+
+	/**
+	 * The records of clients that crashed while they were logged in to an account: once it is deleted, they would start it anew. A
+	 * client that still runs keeps its record, and so does one of an earlier build, which doesn't say whether it runs.
+	 */
+	private void forgetCrashedLogins(String hash)
+	{
+		Filepath dir = profile.accountsDir().joinSegment(CLIENTS_DIR);
+		if (!dir.exists())
+		{
+			return;
+		}
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(dir))
+		{
+			for (Filepath f : files.collect(java.util.stream.Collectors.toList()))
+			{
+				String n = f.getFileName();
+				String lock = n.replaceFirst("\\.json$", LOGIN_LOCK);
+				if (!n.endsWith(".json") || n.equals(clientId + ".json") || !dir.joinSegment(lock).exists()
+					|| !hash.equals(hashOf(f)) || runs(dir, lock))
+				{
+					continue;
+				}
+				f.deleteIfExists();
+				dir.joinSegment(lock).deleteIfExists();
+				log.info("account {}: removed the login record of a client that crashed", hash);
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("couldn't look for the login records of clients that crashed", e);
+		}
+	}
+
+	@SuppressWarnings("deprecation")
+	private static String hashOf(Filepath login) throws IOException
+	{
+		JsonObject o = new com.google.gson.JsonParser().parse(new String(AtomicFiles.read(login), StandardCharsets.UTF_8)).getAsJsonObject();
+		return o.has("hash") ? o.get("hash").getAsString() : null;
+	}
+
+	/** The client that made this lock file still holds it. */
+	private boolean runs(Filepath dir, String lock) throws IOException
+	{
+		Object me = new Object();
+		try (AccountLock l = AccountLock.acquire(dir, lock))
+		{
+			boolean free = l.tryLease(me);
+			l.releaseLease(me);
+			return !free;
 		}
 	}
 
@@ -2627,11 +2698,23 @@ public final class V2Runtime implements AutoCloseable
 					}
 				});
 			}
+			catch (IOException e)
+			{
+				log.warn("restore of {} failed", hash, e);
+				throw new IllegalStateException(asideOnly(hash) ? AWAY : HELD, e);
+			}
 			finally
 			{
-				// restored or not (a failed restore puts the old folder back), the account is opened again, still
-				// written here (review N2: no other client can take it meanwhile, only the writer holds account leases)
-				reopenWriter(a, wasPlaying);
+				if (asideOnly(hash))
+				{
+					goneAside(hash);
+				}
+				else
+				{
+					// restored or not (a failed restore puts the old folder back), the account is opened again, still
+					// written here (review N2: no other client can take it meanwhile, only the writer holds account leases)
+					reopenWriter(a, wasPlaying);
+				}
 			}
 			cleanUpLater();
 			s[0].before = before[0];
@@ -2961,6 +3044,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				lastSeal = now;
 			}
+			bringBackAside();
 			if (now - lastEngineFlush >= ENGINE_FLUSH_MS)
 			{
 				lastEngineFlush = now;
@@ -3074,6 +3158,18 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("2.0 shutdown didn't finish cleanly", e);
 			}
 			engine.close();
+			try
+			{
+				// a cleanup stops between two files: nothing moves here once this returns. What takes longer isn't waited for
+				if (!migrationThread.awaitTermination(CLEANUP_STOPS_MS, TimeUnit.MILLISECONDS))
+				{
+					log.debug("the background work is still stopping");
+				}
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
 			profile.close();
 		}
 		finally
@@ -3126,6 +3222,12 @@ public final class V2Runtime implements AutoCloseable
 					a.store.crashForTest();
 				}
 				accounts.clear();
+				if (loginLock != null)
+				{
+					loginLock.dropForTest(this);
+					loginLock.close();
+					loginLock = null;
+				}
 				if (primaryLock != null)
 				{
 					primaryLock.dropForTest(this);
@@ -4594,6 +4696,15 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
+		if (s.getAccountHash() != null && away.contains(s.getAccountHash()))
+		{
+			engine.submit(() ->
+			{
+				bringBackAside();
+				return null;
+			});
+			return;
+		}
 		baselines.remove(file);
 		if (s.isOpen() && s.getAccountHash() != null)
 		{
@@ -5097,10 +5208,10 @@ public final class V2Runtime implements AutoCloseable
 			}
 			catch (Exception x)
 			{
-				log.warn("rebuild of {}: couldn't put its history back ({} stays aside; the next start puts it back)",
+				log.warn("rebuild of {}: couldn't put its history back ({} stays aside; tried again every minute, and at the next start)",
 					r.hash, r.aside.getFileName(), x);
 			}
-			done.completeExceptionally(e);
+			done.completeExceptionally(plain(r.hash, e));
 		}
 	}
 
@@ -5224,8 +5335,105 @@ public final class V2Runtime implements AutoCloseable
 		Replaced.session(from, to);
 	}
 
+	static final String HELD = "Another program has a file of this account open; nothing changed. Try again in a moment.";
+	static final String AWAY = "Another program has files of this account open, so it is closed for now. Its history is safe and comes"
+		+ " back by itself once they are free, at the latest when RuneLite starts again.";
+
+	/** What a failed rebuild tells the player: a file that is held open comes as a path and a Java name. */
+	private Throwable plain(String hash, Throwable e)
+	{
+		for (Throwable c = e; c != null; c = c.getCause())
+		{
+			if (c instanceof NotInPlaceException || c instanceof java.nio.file.FileSystemException)
+			{
+				return new IllegalStateException(away.contains(hash) ? AWAY : HELD, e);
+			}
+		}
+		return e;
+	}
+
+	/** Accounts whose folder a rebuild or a restore moved aside and couldn't move back: nothing opens them until it is there again. */
+	private final Set<String> away = ConcurrentHashMap.newKeySet();
+
+	/** Neither the new folder nor the old one is in the account's place. */
+	private boolean asideOnly(String hash)
+	{
+		if (profile.accountsDir().joinSegment(hash).exists())
+		{
+			return false;
+		}
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
+		{
+			return files.map(f -> ASIDE.matcher(f.getFileName())).anyMatch(m -> m.matches() && m.group(1).equals(hash));
+		}
+		catch (IOException e)
+		{
+			return true; // nothing can be opened there now either
+		}
+	}
+
+	private void goneAside(String hash)
+	{
+		away.add(hash);
+		converting.add(hash); // its offers wait in .pending
+		accounts.remove(hash);
+		profile.closeAccount(hash);
+		engine.open().join();
+		for (Map.Entry<String, MigrationStatus> e : statuses.entrySet())
+		{
+			if (hash.equals(e.getValue().getAccountHash()))
+			{
+				publish(e.getKey(), e.getValue().failed(AWAY, null).opened(false));
+			}
+		}
+		changed();
+	}
+
+	/** Writer, every minute: moves such a folder back, and opens the account. */
+	private void bringBackAside()
+	{
+		if (away.isEmpty() || !primary)
+		{
+			return;
+		}
+		recoverAside();
+		for (String hash : new ArrayList<>(away))
+		{
+			if (!profile.accountsDir().joinSegment(hash).exists())
+			{
+				continue;
+			}
+			away.remove(hash);
+			converting.remove(hash);
+			try
+			{
+				openAgain(hash);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("account {} couldn't be opened again; it opens at the next start", hash, e);
+			}
+		}
+	}
+
 	/** Ledger thread: a failed rebuild puts the account's folder back and reopens it. */
 	private void rebuildUndo(Rebuild r) throws IOException
+	{
+		try
+		{
+			putBackAside(r);
+		}
+		catch (IOException e)
+		{
+			if (asideOnly(r.hash))
+			{
+				goneAside(r.hash);
+			}
+			throw e;
+		}
+	}
+
+	private void putBackAside(Rebuild r) throws IOException
 	{
 		profile.closeAccount(r.hash);
 		Filepath failed = null;
@@ -5249,8 +5457,9 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	static final String REBUILD_ASIDE = ".rebuild-";
 
+	/** The same, and what a restore set aside, which stays for a while ({@link ProfileCleanup}): time, suffix. */
 	private static final java.util.regex.Pattern ASIDE = java.util.regex.Pattern.compile(
-		"([A-Za-z0-9_-]{1,64})\\.rebuild-(\\d+)(?:-(\\d+))?");
+		"([A-Za-z0-9_-]{1,64})\\.(?:rebuild|before-restore)-(\\d+)(?:-(\\d+))?");
 
 	// ------------------------------------------------------------------ copies nothing needs any more
 
@@ -5391,10 +5600,10 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * Start (writer): a rebuild interrupted by a crash left the account's folder aside, and no (finished) folder in its
+	 * Start (writer): a rebuild or a restore interrupted by a crash left the account's folder aside, and no (finished) folder in its
 	 * place: it is put back, so the next start doesn't upgrade the v1 file again without what 2.0 recorded.
 	 */
-	private void recoverRebuilds()
+	private void recoverAside()
 	{
 		Map<String, Filepath> latest = new HashMap<>();
 		Map<String, long[]> latestAt = new HashMap<>();
@@ -5419,7 +5628,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		catch (IOException e)
 		{
-			log.debug("couldn't look for interrupted rebuilds", e);
+			log.debug("couldn't look for interrupted rebuilds and restores", e);
 			return;
 		}
 		for (Map.Entry<String, Filepath> e : latest.entrySet())
@@ -5428,9 +5637,14 @@ public final class V2Runtime implements AutoCloseable
 			Filepath dir = profile.accountsDir().joinSegment(hash);
 			try
 			{
-				if (Dirs.isThere(dir, e.getValue()) && !Migrator.unfinished(profile, hash))
+				if (!dir.exists() && DeletedAccounts.isDeletedSince(profile, hash, latestAt.get(hash)[0]))
 				{
-					continue; // a finished rebuild: what is aside is its backup
+					continue; // its folder is away because the user deleted it
+				}
+				boolean restored = !e.getValue().getFileName().contains(REBUILD_ASIDE);
+				if ((Dirs.isThere(dir, e.getValue()) || restored && Dirs.hasState(dir)) && !Migrator.unfinished(profile, hash))
+				{
+					continue; // it finished: what is aside is its backup (and what was restored can be an empty history)
 				}
 				Filepath failed = dir.exists() ? Migrator.setAside(profile, hash, "failed") : null;
 				Dirs.move(e.getValue(), dir);
@@ -5438,7 +5652,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					Replaced.carry(failed, dir); // what a client recorded in it meanwhile
 				}
-				log.info("account {}: put back the history an interrupted rebuild left aside ({})", hash,
+				log.info("account {}: put back the history an interrupted rebuild or restore left aside ({})", hash,
 					e.getValue().getFileName());
 			}
 			catch (IOException | RuntimeException x)
@@ -6353,6 +6567,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 			}
 			accounts.remove(id);
+			forgetCrashedLogins(id);
 			engine.open().join();
 			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
 			if (hasV1 && alsoV1File)

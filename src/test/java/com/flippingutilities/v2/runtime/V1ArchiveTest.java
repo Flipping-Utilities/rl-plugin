@@ -104,6 +104,18 @@ public class V1ArchiveTest extends MultiClientFixture
 		settle();
 	}
 
+	private void touchNow(Path file)
+	{
+		try
+		{
+			touch(file);
+		}
+		catch (Exception e)
+		{
+			throw new AssertionError(e);
+		}
+	}
+
 	/** A file written now, on the test's clock. */
 	void touch(Path file) throws Exception
 	{
@@ -951,6 +963,7 @@ public class V1ArchiveTest extends MultiClientFixture
 				{
 					o[0] = hub.place(1333, true, 7, 9_000, 7, now.get());
 					hub.logout();
+					touchNow(file);
 				}
 				if (s.startsWith("aside"))
 				{
@@ -963,6 +976,11 @@ public class V1ArchiveTest extends MultiClientFixture
 			now.addAndGet(60_000);
 			Client next = client();
 			settle();
+			next.rt.cleanUpNow().join();
+			assertEquals(saved, Files.exists(file));
+			// a cleanup once it is imported leaves it there: 1.x saved it a moment ago (its file time was the PC's here, months before
+			// this test's clock, so it went again when the import came between the two cleanups of a start)
+			import1x(next);
 			next.rt.cleanUpNow().join();
 			assertEquals(saved, Files.exists(file));
 			if (saved)

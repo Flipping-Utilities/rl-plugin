@@ -43,6 +43,8 @@ public class BulkWhileTradingTest
 	static final long M = 60_000L;
 	/** What the ledger thread may work before a trade is recorded during the answer (a slice is 40 ms; the per-trade budget is ~50 ms). */
 	static final long BUDGET_MS = 250;
+	/** What it may wait in all, on a busy machine too. */
+	static final long CLOCK_MS = 2_000;
 
 	@Test
 	public void tradesDuringALongBulkAnswerArePrompt() throws Exception
@@ -114,6 +116,8 @@ public class BulkWhileTradingTest
 		long bound = Math.max(BUDGET_MS, oneCommandMs / 2);
 		assertTrue("every trade during the answer within " + bound + " ms (one command " + oneCommandMs + " ms), worst " + worst,
 			worst <= bound);
+		// CPU time doesn't see a wait for a lock or for the disk
+		assertTrue("a trade waited " + waited + " ms on the clock", waited <= CLOCK_MS);
 		for (LedgerEngine.Group g : groups)
 		{
 			assertTrue("every group written: " + g.getError(), g.isCommitted());
