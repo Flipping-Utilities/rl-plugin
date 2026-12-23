@@ -212,7 +212,7 @@ final class ProfileCleanup
 		{
 			if (f.getFileName().contains(DELETING))
 			{
-				step(f.getFileName(), f::deleteRecursively); // a deletion that was interrupted
+				step(f.getFileName(), () -> delete(f)); // a deletion that was interrupted
 				continue;
 			}
 			Matcher m = ASIDE.matcher(f.getFileName());
@@ -245,9 +245,32 @@ final class ProfileCleanup
 			return;
 		}
 		hook("renamed " + folder.getFileName());
-		gone.deleteRecursively();
+		if (!delete(gone))
+		{
+			return;
+		}
 		log.info("account {}: removed {}, set aside by {}", hash, folder.getFileName(),
 			rebuild ? "a rebuild" : history ? "a restore" : "an upgrade that didn't finish");
+	}
+
+	/** File by file, and no further once the client closes: the next run goes on. False when something of it is left. */
+	private boolean delete(Filepath folder) throws IOException
+	{
+		List<Filepath> all;
+		try (Stream<Filepath> files = folder.walk(Integer.MAX_VALUE))
+		{
+			all = files.sorted(java.util.Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList());
+		}
+		for (Filepath f : all)
+		{
+			if (!owner.writing())
+			{
+				return false;
+			}
+			hook("deletes " + folder.getFileName());
+			f.deleteIfExists();
+		}
+		return true;
 	}
 
 	/**

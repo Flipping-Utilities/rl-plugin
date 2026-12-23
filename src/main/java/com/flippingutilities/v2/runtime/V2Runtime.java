@@ -173,6 +173,8 @@ public final class V2Runtime implements AutoCloseable
 	static final long SEAL_BUDGET_NANOS = 50_000_000L;
 	public static final long ENGINE_FLUSH_MS = 5 * 60_000;
 	static final long CLEANUP_MS = 24 * 3600_000L;
+	/** How long a client that closes waits for the background work to stop. */
+	static final long CLEANUP_STOPS_MS = 1_000;
 	static final String PREVIEW_DIR = ".preview";
 	static final String MERGE_DIR = ".merge";
 	/**
@@ -3156,6 +3158,18 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("2.0 shutdown didn't finish cleanly", e);
 			}
 			engine.close();
+			try
+			{
+				// a cleanup stops between two files: nothing moves here once this returns. What takes longer isn't waited for
+				if (!migrationThread.awaitTermination(CLEANUP_STOPS_MS, TimeUnit.MILLISECONDS))
+				{
+					log.debug("the background work is still stopping");
+				}
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
 			profile.close();
 		}
 		finally
