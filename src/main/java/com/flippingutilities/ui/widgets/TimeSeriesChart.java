@@ -636,10 +636,12 @@ public final class TimeSeriesChart implements LayoutableRenderableEntity {
     private void drawHorizontalGridLines(Graphics2D g2d, ChartBounds bounds,
             PriceRange priceRange, FontMetrics fm) {
         long tickInterval = tickCalculator.calculate(priceRange.getRange());
-        // a finer step than the labels have room for would show the same or wrong prices
-        while (tickInterval < priceRange.getRange()
-                && fm.stringWidth(axisLabel(priceRange.max / tickInterval * tickInterval, tickInterval)) > DEFAULT_LEFT_PADDING - LABEL_PADDING) {
-            tickInterval *= 2;
+        // Fewer decimals fit when the first step is too fine for the room at the axis; where nothing fits, it stays as it was.
+        for (long step = tickInterval, tries = 0; tries < 3 && step <= priceRange.getRange() / 2; step *= 2, tries++) {
+            if (fm.stringWidth(axisLabel(priceRange.max / step * step, step)) <= DEFAULT_LEFT_PADDING - LABEL_PADDING) {
+                tickInterval = step;
+                break;
+            }
         }
         long startPrice = (priceRange.min / tickInterval) * tickInterval;
         int rightEdge = bounds.getRightEdge();
