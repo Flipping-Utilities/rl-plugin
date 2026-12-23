@@ -497,7 +497,7 @@ public class ProfitChart extends JComponent
 		}
 	}
 
-	/** The first step is named, then every so many: as few steps between two as leave the names room. */
+	/** The first step is named (hours: the first with room), then every so many: as few steps between two as leave the names room. */
 	List<Label> axis(FontMetrics fm)
 	{
 		int[] rounds = rounds();
@@ -530,12 +530,19 @@ public class ProfitChart extends JComponent
 			int x = wide() || bars.get(i).isClock() ? Math.max(0, (x(i) + x(i + 1) - w) / 2) : x(i);
 			if (x < free)
 			{
-				// the first step can begin just before a round hour
-				if (drop || out.size() == 1 && bars.get(i).isClock())
+				if (before == 0 && bars.get(i).isClock())
+				{
+					// the first hour has no room under its middle, or is just before a round one: this one says more
+					out.clear();
+				}
+				else if (drop)
 				{
 					continue;
 				}
-				return null;
+				else
+				{
+					return null;
+				}
 			}
 			if (x + w <= getWidth())
 			{

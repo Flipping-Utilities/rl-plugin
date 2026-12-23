@@ -1,7 +1,6 @@
 package com.flippingutilities.v2.ui.components;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -50,10 +49,9 @@ public class ProfitChartTest
 			assertEquals(Arrays.asList("Jan", "Mar", "May", "Jul", "Sep", "Nov"), axis(w, 12, ProfitBar.Unit.MONTHS, jan::plusMonths));
 			assertEquals(Arrays.asList("Mon", "Wed", "Fri", "Sun"), axis(w, 7, ProfitBar.Unit.DAYS, monday::plusDays));
 			assertEquals(Arrays.asList("00:00", "06:00", "12:00", "18:00"), axis(w, 24, ProfitBar.Unit.HOURS, monday::plusHours));
-			// 11:00 and noon have no room next to each other
+			// 11:00 and noon have no room next to each other: the round hour stays
 			List<String> late = axis(w, 36, ProfitBar.Unit.HOURS, i -> monday.plusHours(11 + i));
-			assertEquals("11:00", late.get(0));
-			assertFalse("12:00".equals(late.get(1)));
+			assertEquals("12:00", late.get(0));
 			assertTrue(late.contains("Tue"));
 			assertEquals("Dec 2025", axis(w, 25, ProfitBar.Unit.MONTHS, i -> jan.minusMonths(1).plusMonths(i)).get(0));
 		}
