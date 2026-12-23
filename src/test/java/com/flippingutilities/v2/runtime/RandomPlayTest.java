@@ -147,6 +147,8 @@ public class RandomPlayTest extends RecordingFixture
 			// what a crashed client still buffered is journaled when the account is played again
 			login();
 		}
+		pulled();
+		rest();
 		logout();
 		check();
 	}
@@ -497,9 +499,11 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			t = x.getState() == TradeState.ACTIVE && x.getSlot() != null && x.getSlot() == slot ? x : t;
 		}
-		if (t == null)
+		if (t == null || t.getCreatedAt() < o.placedAt)
 		{
-			return; // 2.0 hasn't recorded any of it: nothing to go on with there
+			// 2.0 hasn't recorded any of it: nothing to go on with there. An older one open in the slot (it ended on mobile, and a
+			// crash lost the start of this one): the other PC would go on with that, and nobody could tell
+			return;
 		}
 		// the release: Classic mode of an earlier beta gives the second order the first one's id, so its file has only one
 		V1ClientSim x = rnd.nextBoolean() ? new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON) : null;

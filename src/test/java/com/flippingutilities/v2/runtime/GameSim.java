@@ -33,6 +33,7 @@ final class GameSim implements GeRecorder.Game
 		int seen;
 		/** The plugin has seen the order before. */
 		boolean known;
+		long placedAt;
 		/** A crash may have lost that the plugin saw it start: whether a fill nobody watched is recorded is open. */
 		boolean unsure;
 
@@ -301,6 +302,7 @@ final class GameSim implements GeRecorder.Game
 	Order place(int slot, int item, boolean buy, int total, int price)
 	{
 		Order o = new Order(item, buy, total, price);
+		o.placedAt = now.get();
 		slots[slot] = o;
 		orders.add(o);
 		if (state == GameState.LOGGED_IN)
