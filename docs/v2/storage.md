@@ -149,9 +149,9 @@ only grow; it ends once; a slot holds one order at a time.
    `SameOrder.underItsId` compares it with the recorded order: it is that order, or something known of it (an older sight that
    waited in a file, its end shown again until it is collected), or another order. Another one is first seen now: rules 3
    and 4, and the tracker gets its id and forgets the first one's start (`RecordedAs`).
-2. **An order seen being placed, or with nothing filled, is another one than any recorded before that** (the last time counts)
-   (`SameOrder.placedAfter`): 2.0 records nothing of an order before its first fill. A 1.x file can hold one with nothing filled;
-   it has no units, so whatever fits goes on with it.
+2. **An order seen being placed, or with nothing filled, is another one than any that had fills before that** (the last time
+   counts) (`SameOrder.placedAfter`). When the other was created doesn't matter: this order can have been seen starting earlier in
+   another client. A 1.x file can hold one with nothing filled; it has no units, so whatever fits goes on with it.
 3. **Any other is the slot's open order if it fits** (`SameOrder.fits`), else a new one. "Open" is what the journal says now, read
    again before it is used: the engine of a client that doesn't write can be behind.
 4. **A slot holds one order.** Of the recorded orders, a slot can only still show the newest one, open or finished: an older one
@@ -174,6 +174,7 @@ only grow; it ends once; a slot holds one order at a time.
 | An order with nothing filled in a 1.x file or among another PC's lines goes on here | one (2) |
 | Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
 | It ended elsewhere and waits to be collected | one (1) |
+| It ended in 2.0, waits to be collected, and a 1.x client shows it; or the other way round, once or several times | one (1) |
 | The same offer starts right after the login, before the GE is read (3 s) | two (2, 4): for the read's reconciliation a slot an order started in since the login is empty |
 | The same, nothing of it fills, the client closes within those seconds, and a 1.x client goes on with it | two (4): the start alone ended the first one |
 | An order placed in 2.0 went on in a 1.x client, and the account is rebuilt from the 1.x file | one: the file's ids of 2.0's orders (`aliases`) are read as those orders' (`V1Source.orderIds`) and kept for the next import |
@@ -182,6 +183,22 @@ only grow; it ends once; a slot holds one order at a time.
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
 | An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
 | An order placed on another PC that was offline or crashed before it could push its lines | not known: two, until it is merged by hand. After any other switch of PCs a login's offers wait for the other one's lines ([sync.md](sync.md), "Switching PCs") |
+
+**What a 1.x client records** (`NewOfferEventPipelineHandler.screenOfferEvent` of the release; `V1ClientSim.changed` plays it). It
+keeps the last offer of each slot in its file. An offer in a slot without one only becomes that. Whatever a login shows that isn't
+exactly that last offer is recorded, whoever placed it, also when it is over and waits to be collected: under a new id, and with the
+start of the offer that was last in the slot. So:
+
+- An unknown snapshot is asked against the slot's open order (rule 3), then against its last order, also when that one ended
+  (`V1Sync.endedBefore`, with `SameOrder.underItsId` as for a login in 2.0): the end of an order both clients see is one end.
+- A start that is from before another order seen in the slot isn't this order's (`V1Sync.forgetForeignStarts`).
+- When an offer comes, 1.x goes back over the item's offers of that slot and side and removes unfinished ones up to the last
+  finished one. An order that was open in the file and is gone with the next such offer was dropped by 1.x; any other the file held
+  at its last import and lacks now was removed by the user, who is asked (`V1Sync.droppedBy1x`; `imported` and `openThere` in the
+  link say what the file held).
+
+`SwitchingClientsTest` plays every sequence of four visits of 2.0 and a 1.x client while one order starts, ends and waits to be
+collected, then checks it again after a rebuild and from the compressed file.
 
 `SameOrderTest` has a test for each case, `FirstLookTest` checks every combination of what decides the first look at a slot after a
 login, and of an import from 1.x (what the tracker knew, what the journal says happened since and what it doesn't, what the slot
