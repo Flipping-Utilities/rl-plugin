@@ -497,7 +497,7 @@ public class ProfitChart extends JComponent
 		}
 	}
 
-	/** The first step is named (hours: the first with room), then every so many: as few steps between two as leave the names room. */
+	/** The first step is named (hours: the first with room; months of several years: the first round one), then every so many: as few steps between two as leave the names room. */
 	List<Label> axis(FontMetrics fm)
 	{
 		int[] rounds = rounds();
@@ -520,7 +520,7 @@ public class ProfitChart extends JComponent
 		int free = 0;
 		for (int i = 0; i < bars.size(); i++)
 		{
-			if (i > 0 && !marks(i, every))
+			if (!marks(i, every) && (i > 0 || years()))
 			{
 				continue;
 			}
@@ -581,10 +581,21 @@ public class ProfitChart extends JComponent
 		}
 	}
 
-	/** Hours stand on round ones; days, months and years count from the first. */
+	/** Months of several years: each January says its year. */
+	private boolean years()
+	{
+		return bars.get(0).getUnit() == ProfitBar.Unit.MONTHS && !wide();
+	}
+
+	/** Hours stand on round ones, and months of several years count from January; days, other months and years from the first. */
 	private boolean marks(int i, int every)
 	{
 		ProfitBar b = bars.get(i);
+		if (years())
+		{
+			LocalDate month = b.getStart().toLocalDate();
+			return (month.getYear() * 12 + month.getMonthValue() - 1) % every == 0;
+		}
 		return b.isClock() ? b.getStart().toLocalTime().toSecondOfDay() / 60 % (every * minutes(b)) == 0 : i % every == 0;
 	}
 
@@ -610,6 +621,10 @@ public class ProfitChart extends JComponent
 				return bars.size() <= WEEK ? weekday(day)
 					: day.getDayOfMonth() + (named != null && named.getMonth() == day.getMonth() ? "" : " " + month(day));
 			case MONTHS:
+				if (years())
+				{
+					return day.getMonthValue() == 1 ? String.valueOf(day.getYear()) : month(day);
+				}
 				return month(day) + (first.getYear() == last.getYear() || named != null && named.getYear() == day.getYear() ? "" : " " + day.getYear());
 			default:
 				return String.valueOf(day.getYear());

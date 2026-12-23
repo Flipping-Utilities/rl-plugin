@@ -248,7 +248,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
     exactly that part (`Period.SPAN`). Opened steps aren't kept in the view state, the chosen period is. The axis names the
     first step, then round ones; every second weekday is enough.
   - **List** (`ListHeading`, `ProfitLine`): items and recipes together, since only then the rows add up to the profit. The
-    heading has their gains and losses as plain totals, and the order. "Biggest change" sorts by size, gain or loss: what
+    heading has their number (gains and losses apart in its tooltip) and the order. "Biggest first" sorts by size, gain or loss: what
     explains the total is on top and a big loss can't hide at the end. "Recipes only" is in the same menu; the heading then
     says "Recipes +3.06M" with a cross. Under a profit stands its ROI; the tax of a row is in its tooltip.
   - **Still out** (`StillOutBar`): stock at cost over what selling it now would make, and the sales to review over what they

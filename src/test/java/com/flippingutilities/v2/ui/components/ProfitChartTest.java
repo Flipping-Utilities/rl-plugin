@@ -53,7 +53,7 @@ public class ProfitChartTest
 			List<String> late = axis(w, 36, ProfitBar.Unit.HOURS, i -> monday.plusHours(11 + i));
 			assertEquals("12:00", late.get(0));
 			assertTrue(late.contains("Tue"));
-			assertEquals("Dec 2025", axis(w, 25, ProfitBar.Unit.MONTHS, i -> jan.minusMonths(1).plusMonths(i)).get(0));
+			assertEquals(Arrays.asList("2026", "Jul", "2027", "Jul"), axis(w, 25, ProfitBar.Unit.MONTHS, i -> jan.minusMonths(1).plusMonths(i)));
 		}
 	}
 

@@ -33,7 +33,7 @@ public class StillOutBar extends JComponent
 		String holdingNote;
 		/** "2 to review", or null when there never was a sale to review. */
 		String review;
-		/** "sold for 12.1M", or empty. */
+		/** "sold for 12.1M in all" (of any day, not of the period), or empty. */
 		String reviewNote;
 		boolean waiting;
 	}

@@ -9,8 +9,8 @@ import java.awt.Component;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.temporal.TemporalAdjusters;
-import java.util.Arrays;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 import javax.swing.JMenu;
 import javax.swing.JOptionPane;
@@ -22,9 +22,6 @@ import javax.swing.JPopupMenu;
  */
 final class PeriodMenu
 {
-	private static final List<Period> PERIODS = Arrays.asList(Period.SESSION, Period.lastHours(1), Period.lastHours(4), Period.lastHours(12),
-		Period.of(Period.Kind.LAST_7D), Period.of(Period.Kind.THIS_MONTH), Period.of(Period.Kind.THIS_YEAR));
-
 	private final SidebarController ctl;
 	private final Component owner;
 	private final Consumer<Period> onPick;
@@ -40,15 +37,11 @@ final class PeriodMenu
 	JPopupMenu build(Period current, boolean historyHidden)
 	{
 		JPopupMenu menu = new JPopupMenu();
-		for (Period p : PERIODS)
-		{
-			String phrase = p.phrase();
-			String label = p.getKind() == Period.Kind.SESSION ? "Session" : Character.toUpperCase(phrase.charAt(0)) + phrase.substring(1);
-			menu.add(Menus.item(label, p.equals(current), () -> onPick.accept(p)));
-		}
-		boolean listed = PERIODS.contains(current);
+		Map<String, Period> periods = periods();
+		periods.forEach((label, p) -> menu.add(Menus.item(label, p.equals(current), () -> onPick.accept(p))));
+		boolean listed = periods.containsValue(current);
 		menu.add(Menus.item("Hours or days…", !listed && current.getKind() == Period.Kind.LAST_HOURS, this::typeHours));
-		menu.add(Menus.item("Dates…", current.getKind() == Period.Kind.CUSTOM, this::pickDates));
+		menu.add(Menus.item("Dates…", !listed && current.getKind() == Period.Kind.CUSTOM, this::pickDates));
 
 		SidebarActions actions = ctl.sources().getActions();
 		boolean reset = actions.supports(SidebarActions.Kind.RESET_SESSION);
@@ -72,14 +65,41 @@ final class PeriodMenu
 		return menu;
 	}
 
+	private Map<String, Period> periods()
+	{
+		LocalDate today = today();
+		LocalDate monday = monday(today);
+		Map<String, Period> m = new LinkedHashMap<>();
+		m.put("Session", Period.SESSION);
+		m.put("Last hour", Period.lastHours(1));
+		m.put("Last 4 hours", Period.lastHours(4));
+		m.put("Last 12 hours", Period.lastHours(12));
+		m.put("Yesterday", Period.custom(today.minusDays(1), today.minusDays(1)));
+		m.put("Last 7 days", Period.of(Period.Kind.LAST_7D));
+		m.put("Last week", Period.custom(monday.minusDays(7), monday.minusDays(1)));
+		m.put("This month", Period.of(Period.Kind.THIS_MONTH));
+		m.put("This year", Period.of(Period.Kind.THIS_YEAR));
+		return m;
+	}
+
+	private LocalDate today()
+	{
+		return LocalDate.now(ctl.sources().getClock());
+	}
+
+	private static LocalDate monday(LocalDate day)
+	{
+		return day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+	}
+
 	private JMenu hideMenu()
 	{
-		LocalDate today = LocalDate.now(ctl.sources().zone());
+		LocalDate today = today();
 		JMenu m = new JMenu("Hide history before");
 		m.setIcon(Menus.item("", false, () -> { }).getIcon());
 		m.setFont(Theme.small());
 		m.add(Menus.item("Today", false, () -> hideBefore(today)));
-		m.add(Menus.item("This week", false, () -> hideBefore(today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)))));
+		m.add(Menus.item("This week", false, () -> hideBefore(monday(today))));
 		m.add(Menus.item("This month", false, () -> hideBefore(today.withDayOfMonth(1))));
 		m.add(Menus.item("A day…", false, this::pickHideDay));
 		return m;
@@ -114,7 +134,7 @@ final class PeriodMenu
 
 	private void pickDates()
 	{
-		LocalDate today = LocalDate.now(ctl.sources().zone());
+		LocalDate today = today();
 		DateRangePicker picker = new DateRangePicker(today.minusDays(6), today);
 		if (ask(picker, "Dates") && picker.hasCompleteSelection())
 		{
@@ -124,7 +144,7 @@ final class PeriodMenu
 
 	private void pickHideDay()
 	{
-		LocalDate first = LocalDate.now(ctl.sources().zone()).withDayOfMonth(1);
+		LocalDate first = today().withDayOfMonth(1);
 		DateRangePicker picker = new DateRangePicker(first, first);
 		if (ask(picker, "Hide history before (first day picked)") && picker.getStartDate() != null)
 		{

@@ -387,7 +387,7 @@ public class ProfitTabTest
 			assertTrue(heading.order().isFocusable());
 			assertFalse("plain figures are no stop", heading.sum().isFocusable());
 			key(heading.order(), KeyEvent.VK_ENTER);
-			assertEquals(Arrays.asList("Biggest change", "Best first", "Worst first", "ROI", "Most flips", "Latest", "Recipes only"), labels(heading.lastMenu()));
+			assertEquals(Arrays.asList("Biggest first", "Best first", "Worst first", "ROI", "Most flips", "Latest", "Recipes only"), labels(heading.lastMenu()));
 			item(heading.lastMenu(), "Recipes only").doClick();
 			assertTrue(state.isByRecipe());
 			tab.bind(week().build());
@@ -499,7 +499,7 @@ public class ProfitTabTest
 			tab.bind(week().showHolding(true).holdingAtCost(52_100_000).holdingIfSold(836_000L).showUnresolved(true).unresolvedCount(2)
 				.unresolvedNotCounted(12_100_000).build());
 			assertEquals("Holding 52.1M, +836K if sold", tab.stillOut().holding().accessibleText());
-			assertEquals("2 to review, sold for 12.1M", tab.stillOut().review().accessibleText());
+			assertEquals("2 to review, sold for 12.1M in all", tab.stillOut().review().accessibleText());
 			// a toast takes its place, as on the Trade tab
 			panel.say("Done");
 			assertFalse(tab.stillOut().isVisible());
@@ -555,7 +555,7 @@ public class ProfitTabTest
 				}
 			}
 			assertEquals("Last 4 hours, chosen", chosen);
-			assertTrue(labels.toString(), labels.containsAll(Arrays.asList("Session", "Last hour", "Last 12 hours", "Last 7 days", "This month",
+			assertTrue(labels.toString(), labels.containsAll(Arrays.asList("Session", "Last hour", "Last 12 hours", "Yesterday", "Last 7 days", "Last week", "This month",
 				"This year", "Hours or days…", "Dates…", "Reset session", "Hide history before")));
 		});
 	}

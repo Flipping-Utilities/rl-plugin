@@ -276,7 +276,7 @@ final class ProfitText
 			.holding(s.isShowHolding() ? UiFormat.gp(s.getHoldingAtCost()) : null)
 			.holdingNote(s.getHoldingIfSold() == null ? "at cost" : UiFormat.signedGp(s.getHoldingIfSold()) + " if sold")
 			.review(s.isShowUnresolved() ? UiFormat.exact(waiting) + " to review" : null)
-			.reviewNote(waiting == 0 || s.getUnresolvedNotCounted() == 0 ? "" : "sold for " + UiFormat.gp(s.getUnresolvedNotCounted()))
+			.reviewNote(waiting == 0 || s.getUnresolvedNotCounted() == 0 ? "" : "sold for " + UiFormat.gp(s.getUnresolvedNotCounted()) + " in all")
 			.waiting(waiting > 0).build();
 	}
 

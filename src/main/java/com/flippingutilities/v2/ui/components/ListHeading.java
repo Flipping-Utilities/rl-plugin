@@ -8,16 +8,15 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import javax.swing.JComponent;
 import javax.swing.JPopupMenu;
 
 /**
- * "+7.65M -3.89M ———— Biggest change": the heading of the Profit list. Left, what its rows made and lost, or "19 items"
- * when they did only one of the two; right, their order, a menu that can also narrow the list to a part. While it does, the
- * left names the part, with a cross to see everything again: "Recipes +3.06M x".
+ * "15 items ———— Biggest first": the heading of the Profit list. Left, how many rows, with what they made and lost in the
+ * tooltip; right, their order, a menu that can also narrow the list to a part. While it does, the left names the part, with
+ * a cross to see everything again: "Recipes +3.06M x".
  */
 public class ListHeading extends JComponent
 {
@@ -25,18 +24,18 @@ public class ListHeading extends JComponent
 	private static final int BASELINE = 17;
 	private static final int MARK = 13;
 
-	/** Plain figures, or the part shown, which a press leaves. */
+	/** The number of rows, or the part shown, which a press leaves. */
 	private static final class Sum extends PressRow
 	{
 		private List<Seg> text = Collections.emptyList();
 		private String spoken = "";
 		private boolean part;
 
-		void show(List<Seg> text, String spoken, Runnable leave)
+		void show(List<Seg> text, String spoken, String tip, Runnable leave)
 		{
 			onPress(leave);
 			part = leave != null;
-			setToolTipText(part ? "Show everything again" : null);
+			setToolTipText(part ? "Show everything again" : tip);
 			this.spoken = spoken;
 			if (!text.equals(this.text))
 			{
@@ -154,21 +153,15 @@ public class ListHeading extends JComponent
 			{
 				text.add(Seg.of(" " + UiFormat.signedGp(total), Theme.profit(total)));
 			}
-			sum.show(text, part + " only" + (hasPart ? ", " + UiFormat.signedGp(total) : "") + ", show everything again", this::showAll);
+			sum.show(text, part + " only" + (hasPart ? ", " + UiFormat.signedGp(total) : "") + ", show everything again", null, this::showAll);
 		}
 		else
 		{
 			String items = UiFormat.plural(count, "item", "items");
-			if (gains > 0 && losses < 0)
-			{
-				sum.show(Arrays.asList(Seg.of(UiFormat.signedGp(gains), Theme.GAIN), Seg.of("  " + UiFormat.signedGp(losses), Theme.LOSS)),
-					items + ", gains " + UiFormat.signedGp(gains) + ", losses " + UiFormat.signedGp(losses), null);
-			}
-			else
-			{
-				// all gains or all losses: that is the profit above the list
-				sum.show(Collections.singletonList(Seg.of(items, Theme.DETAIL)), items, null);
-			}
+			// all gains or all losses: that is the profit above the list
+			String split = gains > 0 && losses < 0 ? "gains " + UiFormat.signedGp(gains) + ", losses " + UiFormat.signedGp(losses) : null;
+			sum.show(Collections.singletonList(Seg.of(items, Theme.DETAIL)), items + (split == null ? "" : ", " + split),
+				split == null ? null : "G" + split.substring(1), null);
 		}
 		if (!order.equals(this.order))
 		{
