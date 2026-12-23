@@ -439,7 +439,11 @@ public class RandomPlayTest extends RecordingFixture
 	{
 		pause();
 		pulled();
-		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.values()[rnd.nextInt(2)], root, GSON);
+		V1ClientSim.Flavour flavour = V1ClientSim.Flavour.values()[rnd.nextInt(2)];
+		// Classic mode of an earlier beta takes an order it finds for the last one its file has in that slot, when that can be:
+		// the file then has one order, and nobody can tell. The release gives each snapshot an id of its own
+		V1ClientSim x = new V1ClientSim("1.x", o == null ? flavour : V1ClientSim.Flavour.RELEASED, root, GSON);
+		log.append(x.flavour).append(": ");
 		if (o == null)
 		{
 			log.append("place in 1.x, item ").append(item);
