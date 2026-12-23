@@ -243,7 +243,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   to…" is a sub-view that replaces the list (back arrow returns), not a panel nested in the opened row.
 - **Profit tab.** Period, answer, list, and what is still out, in that order.
   - **Period** (`PeriodBar`): Today, Week, 30d and All in one strip; its last part opens the only menu (session, last
-    hours, month, year, typed hours or days, dates, Reset session, hide history) and takes the name of what was picked there.
+    hours, yesterday, last week, month, year, typed hours or days, dates, Reset session, hide history) and takes the name of what was picked there.
   - **Answer** (`ProfitAnswer`): one card of one height. "+3.75M made this week", flips and ROI, "after 8.59M tax", then what
     isn't in it. A line that comes or goes takes its room from the chart, so the list never moves. "2 sales not counted" is
     amber and a link only when the Unresolved queue can hold them all; else it is grey and says why ("sold without a buy":
@@ -253,13 +253,13 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
     from recipes and investments, in the axis row. Every step opens as the period, down to five minutes, with a link back;
     Escape goes back too. A step cut by the period ("30d" begins in the middle of a day) says "from 18:00" and opens as
     exactly that part (`Period.SPAN`). Opened steps aren't kept in the view state, the chosen period is. The axis names the
-    first step, then round ones; every second weekday is enough.
+    first step, then round ones (January by its year when there are several); every second weekday is enough.
   - **List** (`ListHeading`, `ProfitLine`): items and recipes together, since only then the rows add up to the profit. The
     heading has their number (gains and losses apart in its tooltip) and the order. "Biggest first" sorts by size, gain or loss: what
     explains the total is on top and a big loss can't hide at the end. "Recipes only" is in the same menu; the heading then
     says "Recipes +3.06M" with a cross. Under a profit stands its ROI; the tax of a row is in its tooltip.
-  - **Still out** (`StillOutBar`): stock at cost over what selling it now would make, and the sales to review over what they
-    sold for, pinned where the Trade tab has its session; a toast takes its place there too. Not profit, so not in the answer.
+  - **Still out** (`StillOutBar`): stock at cost over what selling it now would make, and the sales to review, of any day, over what they
+    sold for "in all", pinned where the Trade tab has its session; a toast takes its place there too. Not profit, so not in the answer.
 - **Header.** Two lines on every page, so nothing below moves: the account (a ring, filled when logged in; "logged out"
   in words where it fits), osrs.cloud (a cloud with "Sign in" or, filled, "Signed in") and About (ⓘ); then the tabs and
   the search beside them. With all accounts, the first offers heading,
