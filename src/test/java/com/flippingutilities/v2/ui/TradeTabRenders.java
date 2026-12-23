@@ -283,7 +283,7 @@ public final class TradeTabRenders
 		return img;
 	}
 
-	private static BufferedImage scaled(BufferedImage img)
+	static BufferedImage scaled(BufferedImage img)
 	{
 		BufferedImage out = new BufferedImage(img.getWidth() * SCALE, img.getHeight() * SCALE, BufferedImage.TYPE_INT_RGB);
 		Graphics2D g = out.createGraphics();

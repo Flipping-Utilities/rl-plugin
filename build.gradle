@@ -158,6 +158,13 @@ tasks.register('renderTrade', JavaExec) {
     args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
 }
 
+// The Profit tab in every state, over real ledgers: ./gradlew renderProfit [-Pout=dir] [-Ponly=01-week,04-busy]
+tasks.register('renderProfit', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.flippingutilities.v2.ui.ProfitTabRenders'
+    args project.findProperty('out') ?: '', project.findProperty('only') ?: ''
+}
+
 tasks.register('renderMigration', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.flippingutilities.v2.ui.MigrationWizardRenders'

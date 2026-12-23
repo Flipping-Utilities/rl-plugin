@@ -370,27 +370,39 @@ public class ProfitTab extends Screen
 	{
 		if (MORE.equals(key))
 		{
-			JPopupMenu menu = new JPopupMenu();
-			for (Period.Kind k : EXTRA)
-			{
-				menu.add(item(k == Period.Kind.LAST_7D ? "Last 7 days" : k.chip, () -> setPeriod(Period.of(k))));
-			}
-			menu.add(item("Custom range…", this::customRange));
-			// the session and hide-history actions live here too, so the Profit tab has one menu, not three
-			JPopupMenu history = historyMenu();
-			if (history.getComponentCount() > 0)
-			{
-				menu.addSeparator();
-				for (java.awt.Component c : history.getComponents())
-				{
-					menu.add(c instanceof JMenuItem ? (JMenuItem) c : new javax.swing.JPopupMenu.Separator());
-				}
-			}
+			JPopupMenu menu = periodMenu();
 			menu.show(chips, Math.max(0, chips.getWidth() - 100), chips.getHeight());
 			chips.setSelected(snapshot.getPeriod() == null ? null : snapshot.getPeriod().getKind().name());
 			return;
 		}
 		setPeriod(Period.of(Period.Kind.valueOf(key)));
+	}
+
+	JPopupMenu periodMenu()
+	{
+		JPopupMenu menu = new JPopupMenu();
+		for (Period.Kind k : EXTRA)
+		{
+			menu.add(item(k == Period.Kind.LAST_7D ? "Last 7 days" : k.chip, () -> setPeriod(Period.of(k))));
+		}
+		menu.add(item("Custom range…", this::customRange));
+		// the session and hide-history actions live here too, so the Profit tab has one menu, not three
+		JPopupMenu history = historyMenu();
+		if (history.getComponentCount() > 0)
+		{
+			menu.addSeparator();
+			for (java.awt.Component c : history.getComponents())
+			{
+				menu.add(c instanceof JMenuItem ? (JMenuItem) c : new javax.swing.JPopupMenu.Separator());
+			}
+		}
+		return menu;
+	}
+
+	/** What the period menu opens under. */
+	java.awt.Component periodMenuAnchor()
+	{
+		return chips;
 	}
 
 	void setPeriod(Period p)
