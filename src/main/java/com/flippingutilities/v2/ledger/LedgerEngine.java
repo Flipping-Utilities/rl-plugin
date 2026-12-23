@@ -948,11 +948,19 @@ public final class LedgerEngine implements AutoCloseable
 					}
 				}
 			}
+			// older sales can be in memory too, without the transactions that pay for them
+			long from = Math.max(fromMs, state.hotStart);
 			int n = 0;
 			for (TradeRecord t : state.hot.trades().values())
 			{
-				if (!t.isBuy() && t.getUpdatedAt() >= fromMs && t.getUpdatedAt() < toMs && account.equals(t.getAccount()) && items.contains(t.getItemId())
-					&& LastPrices.counts(t) && matched.getOrDefault(t.getId(), 0L) < t.getFilledQty())
+				if (t.isBuy() || t.getUpdatedAt() < from || t.getUpdatedAt() >= toMs || !account.equals(t.getAccount())
+					|| !items.contains(t.getItemId()) || !LastPrices.counts(t))
+				{
+					continue;
+				}
+				long paid = matched.getOrDefault(t.getId(), 0L);
+				// an offer that was open when the hot window began has its first part's transactions on disk
+				if (t.getCreatedAt() < state.hotStart ? paid == 0 : paid < t.getFilledQty())
 				{
 					n++;
 				}

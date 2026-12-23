@@ -301,6 +301,22 @@ public class ProfitFiguresTest extends MultiClientFixture
 		assertEquals("1,100 - 22 tax - 100", 978, of(MAIN, Period.of(Period.Kind.THIS_YEAR)).getProfit() - year.getProfit());
 	}
 
+	/** Old sales can be in memory without the transactions that pay for them: one missing buy doesn't make those missing too. */
+	@Test
+	public void onlySalesWithoutABuyAreNotCounted() throws Exception
+	{
+		begin();
+		trade(A, "o1", GEM, true, 1_000, at(3, 1, 10, 0), 5);
+		trade(A, "o2", GEM, false, 1_200, at(3, 2, 10, 0), 2, 3);
+		// one part in the last old month, the others in the first recent one (midnight UTC is 20:00 here)
+		trade(A, "o3", GEM, true, 1_000, at(10, 31, 10, 0), 4);
+		trade(A, "o4", GEM, false, 1_200, at(10, 31, 18, 30), 1, 1, 1, 1);
+		trade(A, "o5", GEM, false, 1_300, at(12, 11, 9, 0), 2);
+		assertEquals("5M, and the last of these", 2, of(MAIN, Period.of(Period.Kind.THIS_YEAR)).getNotCounted());
+		assertEquals(2, of(MAIN, Period.ALL).getNotCounted());
+		assertEquals(1, of(MAIN, Period.lastHours(1)).getNotCounted());
+	}
+
 	/** A sale from Investments, and what it is made of. */
 	@Test
 	public void investmentsAndWhatIsHeld() throws Exception
