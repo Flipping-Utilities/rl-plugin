@@ -16,7 +16,7 @@ public class AccountRef
 	String displayName;
 	List<String> formerNames;
 	boolean loggedIn;
-	/** A line about the account's state, e.g. "Sets up at its next login", or null. Shown in the tooltip. */
+	/** A line about the account's state, e.g. that its 1.x history loads when it logs in, or null. Shown in the tooltip. */
 	String note;
 
 	public AccountRef(String id, String displayName, List<String> formerNames, boolean loggedIn, String note)

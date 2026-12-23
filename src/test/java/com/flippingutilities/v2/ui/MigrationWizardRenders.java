@@ -17,13 +17,11 @@ import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import net.runelite.client.ui.laf.RuneLiteLAF;
 
-/**
- * The upgrade window's preview step with the old-stock answer (W4: answers at upgrade time), on a synthetic large
- * history: {@code ./gradlew renderMigration}.
- */
+/** The window that shows a past next to 1.x, on a synthetic large history: {@code ./gradlew renderMigration}. */
 public final class MigrationWizardRenders
 {
 	static final int WIDTH = 420;
+	static final int HEIGHT = 640;
 	static final long V1_ALL_TIME = 20_500_000_000L;
 	static final long V2_ALL_TIME = 24_300_000_000L;
 	static final java.util.Map<Integer, String> NAMES = new java.util.HashMap<>();
@@ -44,7 +42,7 @@ public final class MigrationWizardRenders
 
 	/**
 	 * The same account and numbers as the sidebar and Data screen renders: Novitas, all time 20.5B on 1.x and 24.3B
-	 * recalculated (the first-run banner and the Data screen's Upgrade card say the same).
+	 * recalculated (the first-start card and the Data screen's Upgrade card say the same).
 	 *
 	 * @param outOfScale the old stock cost more than the recalculated all time (24.3B): "Used up" isn't offered
 	 */
@@ -68,54 +66,35 @@ public final class MigrationWizardRenders
 				new MigrationPreview.ItemChange(561, 610_000_000L, 420_000_000L),
 				new MigrationPreview.ItemChange(4151, 880_000_000L, 1_040_000_000L)),
 			412, 1_250, 37, p0.getUnsold(), "sha", old);
-		return MigrationStatus.queued("987", "Novitas", MigrationWizardTest.FILE).wizard(p);
+		return MigrationStatus.migrated("987", "Novitas", MigrationWizardTest.FILE, false, MigrationMode.HYBRID, V1_ALL_TIME, V2_ALL_TIME, true, true, 0)
+			.review(p);
 	}
 
 	static Map<String, Consumer<MigrationWizard>> states()
 	{
 		Map<String, Consumer<MigrationWizard>> s = new LinkedHashMap<>();
-		s.put("w4-14-upgrade-old-stock-later", w -> w.goTo(MigrationWizard.TEST_STEP_PREVIEW));
-		s.put("w4-15-upgrade-old-stock-used-up", w ->
+		s.put("1-as-it-counts-now", w -> { });
+		s.put("2-counted-again", w -> w.choose(MigrationMode.RECALC));
+		s.put("3-old-stock-used-up", w ->
 		{
-			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
+			w.choose(MigrationMode.RECALC);
 			w.answerOldStock(OldStock.Answer.USED);
 		});
-		s.put("w4-16-upgrade-old-stock-keep", w ->
-		{
-			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
-			w.answerOldStock(OldStock.Answer.KEEP);
-		});
-		s.put("w4-17-upgrade-keep-past-no-row", w ->
-		{
-			w.choose(MigrationMode.HYBRID);
-			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
-		});
-		s.put("w4-18-upgrade-old-stock-sold-elsewhere", w ->
-		{
-			w.goTo(MigrationWizard.TEST_STEP_PREVIEW);
-			w.answerOldStock(OldStock.Answer.CLOSE);
-		});
-		s.put("w4-19-upgrade-old-stock-out-of-scale", w -> w.goTo(MigrationWizard.TEST_STEP_PREVIEW));
-		s.put("w4-20-upgrade-step1-choose", w -> { });
-		s.put("w4-21-upgrade-step1-keep-past", w -> w.choose(MigrationMode.HYBRID));
-		s.put("w4-22-upgrade-still-own", w ->
-		{
-			w.choose(MigrationMode.HYBRID);
-			w.goTo(MigrationWizard.TEST_STEP_CARRY);
-			w.tick(4151, com.flippingutilities.v2.model.Pool.FLIP);
-		});
+		s.put("4-old-stock-out-of-scale", w -> w.choose(MigrationMode.RECALC));
+		s.put("5-still-have", w -> w.tick(4151, com.flippingutilities.v2.model.Pool.FLIP));
+		s.put("6-not-at-all", w -> w.choose(MigrationMode.FRESH));
 		return s;
 	}
 
 	public static void main(String[] args) throws Exception
 	{
 		System.setProperty("java.awt.headless", "true");
-		File out = new File(args.length == 0 ? "docs/v2/renders/w4" : args[0]);
+		File out = new File(args.length == 0 ? "build/renders/migration" : args[0]);
 		out.mkdirs();
 		SwingUtilities.invokeAndWait(RuneLiteLAF::setup);
 		for (Map.Entry<String, Consumer<MigrationWizard>> state : states().entrySet())
 		{
-			BufferedImage[] img = new BufferedImage[1];
+			MigrationWizard[] shown = new MigrationWizard[1];
 			SwingUtilities.invokeAndWait(() ->
 			{
 				MigrationWizardTest.Model m = new MigrationWizardTest.Model();
@@ -124,15 +103,29 @@ public final class MigrationWizardRenders
 				MigrationWizard w = new MigrationWizard(m, NAMES::get);
 				w.open(MigrationWizardTest.FILE);
 				state.getValue().accept(w);
-				img[0] = render(w);
+				shown[0] = w;
 			});
-			ImageIO.write(img[0], "png", new File(out, state.getKey() + ".png"));
+			write(shown[0], new File(out, state.getKey()));
 		}
 		System.out.println("wrote " + out.getAbsolutePath());
 		System.exit(0);
 	}
 
-	private static BufferedImage render(MigrationWizard w)
+	/** As tall as its content, and at the height it opens with (-fold), at 2x. */
+	static void write(MigrationWizard w, File name) throws Exception
+	{
+		BufferedImage[] img = new BufferedImage[2];
+		SwingUtilities.invokeAndWait(() ->
+		{
+			img[0] = render(w, 0);
+			img[1] = render(w, HEIGHT);
+		});
+		ImageIO.write(TradeTabRenders.scaled(img[0]), "png", new File(name + ".png"));
+		ImageIO.write(TradeTabRenders.scaled(img[1]), "png", new File(name + "-fold.png"));
+	}
+
+	/** At {@code fixed} pixels high, or as tall as the content when 0. */
+	private static BufferedImage render(MigrationWizard w, int fixed)
 	{
 		int height = 400;
 		for (int pass = 0; pass < 3; pass++)
@@ -140,7 +133,7 @@ public final class MigrationWizardRenders
 			JScrollPane scroll = (JScrollPane) w.getComponent(0);
 			java.awt.Component bottom = w.getComponentCount() > 1 ? w.getComponent(1) : null;
 			int footer = bottom != null && bottom.isVisible() ? bottom.getPreferredSize().height : 0;
-			height = Math.max(400, scroll.getViewport().getView().getPreferredSize().height + footer + 4);
+			height = fixed > 0 ? fixed : Math.max(400, scroll.getViewport().getView().getPreferredSize().height + footer + 4);
 			w.setSize(WIDTH, height);
 			layout(w);
 		}

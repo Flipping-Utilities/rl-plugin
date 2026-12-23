@@ -456,11 +456,8 @@ Every next start and every start after new trades shows exactly what a fresh sca
 heights (`-fold` is the small client). They use a scripted demo profile (`UnresolvedDemo`: made-up trades on the sample
 accounts) run through the real engine, detectors and `UnresolvedSidebar`; the rest of the sidebar comes from the W5 sample data.
 
-`./gradlew renderMigration` renders the upgrade window's preview step with the old-stock row (285 px, synthetic numbers):
-`w4-14` decide later (the default), `w4-15` used up (only All time moves: each item's loss is dated at its last 1.x
-trade), `w4-16` keep as stock, `w4-17` keep the past (no row), `w4-18` sold or used elsewhere (no profit change),
-`w4-19` a group that cost more than the all time: Used up isn't offered and a line says why. Each recalculate render shows
-the recipe parts left to Unresolved.
+`./gradlew renderMigration` renders the window behind "Compare with 1.x" with each choice and each old-stock answer, on synthetic
+numbers, into `build/renders/migration`.
 
 ## Measurements (4 corpus files)
 
@@ -575,19 +572,12 @@ measured and not shipped: on acc1's 41-row "90 days to 1 year" recipe group it w
 (FIFO takes the oldest, most expensive parts), and the 6,929-row group would take hours. Details in w3-migration.md
 ("Why the recipe matching didn't link them"). It waits for the explicit-lots change above.
 
-## Upgrade window layout (UI polish)
+## Upgrade window layout
 
-The setup window (`MigrationWizard`) is 420 px wide and titled "Set up 2.0 for account Big", with "179K orders in its
-v1 history" under it. The step list always shows three steps (Choose · Preview · Still own?); when the choice carries
-nothing in, the third stays listed, greyed, as "Still own? (not needed)", so the count never changes under you. The
-recommended choice comes first with a "Recommended" tag on its title line. Back / Later sit on the left and the step's
-main action on the right, in a bar pinned to the window's bottom edge. The old-stock answers ("Keep as stock", "Sold or
-used elsewhere", "Used up", "Decide later") are radio rows with their consequence, the same pattern as the decision
-screen. When "Used up" isn't offered it stays visible, disabled, with the reason. "Still own?" uses the sidebar's names
-(Flip stock / Investments / Kept), checkboxes with a visible edge, "Unknown item #id" when the client has no name, and
-"Not ticked → wait in Unresolved › Older than 2.0". "Biggest changes in profit" shows old → new in neutral colours
-with only the signed change coloured. Older-than-2.0 cards keep their explanation behind "Why? ›".
-
+The window (`MigrationWizard`) opens at the sidebar's height and scrolls: one page, no steps (w3-migration.md, "The upgrade"). Its choices and
+the old-stock answers are radio rows with their consequence, the same pattern as the decision screen. When "Used up" isn't offered it stays
+visible, disabled, with the reason. What you still have uses the sidebar's names (Flip stock / Investments / Kept) and "Unknown item #id"
+when the client has no name. "Leave it as it is" and "Apply" are in a bar pinned to the bottom edge.
 ## Deviations and open questions
 
 - **Not wired into the plugin yet.** The plugin still builds the sidebar from `V1SidebarSource`, and nothing creates a

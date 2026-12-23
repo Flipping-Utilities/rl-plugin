@@ -16,6 +16,8 @@ import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.TradeSnapshot;
 import com.flippingutilities.v2.ui.model.WatchRow;
 import com.flippingutilities.v2.live.MarketPrices;
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationPolicy;
 import com.flippingutilities.v2.live.Stock;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -38,6 +40,7 @@ import com.flippingutilities.v2.ui.model.SearchHit;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.SwapPreview;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -84,6 +87,12 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 
 		/** Whether the What's new card was dismissed already (shown once per profile). */
 		boolean whatsNewSeen();
+
+		/** What goes to osrs.cloud now, or null when nothing does. */
+		default FirstRunState.Sends sends()
+		{
+			return null;
+		}
 
 		/** Idle threshold for slot states (the live loop's setting). */
 		default long idleMs()
@@ -765,7 +774,82 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			return FirstRunState.NONE;
 		}
-		FirstRunState s = firstRunNoNotices(scope);
+		MigrationStatus scoped = scope.isAll() ? null : statusFor(scope.getAccountId());
+		List<FirstRunState.Upgrade> mine = new ArrayList<>();
+		List<FirstRunState.Upgrade> waiting = new ArrayList<>();
+		for (MigrationStatus m : runtime().statuses().values())
+		{
+			// without a file there is nothing of 1.x to tell about
+			FirstRunState.Upgrade u = m.getV1File() == null ? null : upgrade(m);
+			if (u != null && (scope.isAll() || m.equals(scoped)))
+			{
+				mine.add(u);
+			}
+			else if (u != null && u.getState() == FirstRunState.Upgrade.State.WAITING)
+			{
+				waiting.add(u);
+			}
+		}
+		Comparator<FirstRunState.Upgrade> biggest = Comparator.comparingInt(FirstRunState.Upgrade::getOffers).reversed()
+			.thenComparing(FirstRunState.Upgrade::getDisplayName, String.CASE_INSENSITIVE_ORDER);
+		mine.sort(biggest);
+		waiting.sort(biggest);
+		return new FirstRunState(true, !host.whatsNewSeen(), mine, waiting, host.sends(), notices(scope));
+	}
+
+	/** One file's upgrade as the player sees it; null while its account's figures are compared or rebuilt. */
+	private FirstRunState.Upgrade upgrade(MigrationStatus m)
+	{
+		boolean loggedIn = m.getAccountHash() != null || m.getDisplayName() != null && m.getDisplayName().equalsIgnoreCase(runtime().loggedInName());
+		FirstRunState.Upgrade.State state;
+		switch (m.getState())
+		{
+			case QUEUED:
+			case WAITING:
+			case RUNNING:
+				if (m.isOpen())
+				{
+					return null;
+				}
+				// read before the login too, but what the player waits for is the login
+				state = loggedIn ? FirstRunState.Upgrade.State.LOADING : FirstRunState.Upgrade.State.WAITING;
+				break;
+			case MIGRATED:
+			case CONFIRMED:
+				state = FirstRunState.Upgrade.State.LOADED;
+				break;
+			case FAILED:
+				state = FirstRunState.Upgrade.State.FAILED;
+				break;
+			default:
+				return null;
+		}
+		MigrationStatus.Found f = m.getFound();
+		return FirstRunState.Upgrade.builder().state(state).accountId(m.getAccountHash() == null ? m.getDisplayName() : m.getAccountHash())
+			.displayName(m.getDisplayName() == null ? m.getV1File() : m.getDisplayName()).offers(f == null ? 0 : f.getOffers())
+			.sinceYear(f == null || f.getSince() == 0 ? 0 : Instant.ofEpochMilli(f.getSince()).atZone(host.zone()).getYear())
+			.v1AllTime(m.getV1AllTime()).v2AllTime(m.getV2AllTime()).kept(m.getMode() == MigrationMode.HYBRID)
+			.confirmed(m.getState() == MigrationStatus.State.CONFIRMED).progress(progress(m))
+			.addingUp(m.getState() == MigrationStatus.State.RUNNING && m.getProgress() > 0 && m.getTotal() > 0 && m.getDone() >= m.getTotal()).error(m.getError()).details(m.getDetails()).build();
+	}
+
+	/** A big history is counted first and then written: the count is the first half, unless it was done before the login. */
+	private static double progress(MigrationStatus m)
+	{
+		if (m.getState() != MigrationStatus.State.RUNNING || m.getTotal() == 0)
+		{
+			return -1;
+		}
+		if (m.getProgress() < 0)
+		{
+			return Math.min(1, (double) m.getDone() / m.getTotal()) / 2;
+		}
+		boolean once = m.getMode() != null || MigrationPolicy.small((int) m.getTotal());
+		return once || m.getProgress() == 0 ? m.getProgress() : (1 + m.getProgress()) / 2;
+	}
+
+	private List<FirstRunState.Notice> notices(AccountScope scope)
+	{
 		List<FirstRunState.Notice> notices = new ArrayList<>();
 		for (V2Runtime.Notice n : runtime().notices())
 		{
@@ -797,7 +881,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			}
 			notices.add(new FirstRunState.Notice(kind, n.getAccountHash(), n.getDisplayName(), n.getCount(), n.getDetail()));
 		}
-		return notices.isEmpty() ? s : s.withNotices(notices);
+		return notices;
 	}
 
 	@Override
@@ -908,44 +992,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return ActionResult.done(del + kept, null);
 	}
 
-	private FirstRunState firstRunNoNotices(AccountScope scope)
-	{
-		boolean whatsNew = !host.whatsNewSeen();
-		MigrationStatus s = scope.isAll() ? null : statusFor(scope.getAccountId());
-		if (scope.isAll())
-		{
-			// the banner of "All accounts" sums the upgraded, unconfirmed accounts
-			long v1 = 0;
-			long v2 = 0;
-			boolean anyUnconfirmed = false;
-			boolean large = false;
-			for (MigrationStatus m : runtime().statuses().values())
-			{
-				if (m.getState() == MigrationStatus.State.MIGRATED)
-				{
-					anyUnconfirmed = true;
-					v1 += m.getV1AllTime();
-					v2 += m.getV2AllTime();
-					large |= m.isLarge();
-				}
-			}
-			return new FirstRunState(whatsNew, anyUnconfirmed ? new FirstRunState.Banner(v1, v2, large) : null);
-		}
-		if (s != null && ((s.getState() == MigrationStatus.State.WIZARD && s.getPreview() != null)
-			|| s.getState() == MigrationStatus.State.FAILED))
-		{
-			boolean failed = s.getState() == MigrationStatus.State.FAILED;
-			int orders = s.getPreview() == null ? 0 : s.getPreview().getOrders();
-			return new FirstRunState(false, null, new FirstRunState.Setup(s.getDisplayName(), orders, 0, failed, s.getError(),
-				s.getDetails()));
-		}
-		if (s == null || s.getState() != MigrationStatus.State.MIGRATED)
-		{
-			return new FirstRunState(whatsNew && s != null && s.isUpgraded(), null);
-		}
-		return new FirstRunState(whatsNew, new FirstRunState.Banner(s.getV1AllTime(), s.getV2AllTime(), s.isLarge()));
-	}
-
 	/**
 	 * The upgrade status of an account in view: by hash, else by its display name (a v1 file whose account id 2.0
 	 * couldn't read waits under its name while 1.x already knows the hash).
@@ -968,15 +1014,15 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	}
 
 	@Override
-	public ActionResult retry(AccountScope scope)
+	public ActionResult retry(String accountId)
 	{
-		MigrationStatus s = scope.isAll() || runtimes.get() == null ? null : statusFor(scope.getAccountId());
+		MigrationStatus s = accountId == null || runtimes.get() == null ? null : statusFor(accountId);
 		if (s == null || s.getState() != MigrationStatus.State.FAILED)
 		{
 			return ActionResult.failed("Nothing to retry");
 		}
 		runtime().retry(s.getV1File());
-		return ActionResult.done("Building the ledger again", null);
+		return ActionResult.done("Trying again", null);
 	}
 
 	@Override
@@ -991,6 +1037,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			return ActionResult.failed("Nothing to confirm");
 		}
-		return ActionResult.done(n == 1 ? "Thanks" : "Thanks: " + n + " accounts confirmed", null);
+		return ActionResult.done("Compare with 1.x any time: Settings, Data", null);
 	}
 }

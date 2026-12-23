@@ -141,14 +141,19 @@ there.
 
 | | v1 `<rsn>.json` | `accounts/` | `accountwide.json`, RuneLite config |
 |---|---|---|---|
-| **2.0 writer** | Reads a file within 2 s of a change (import), at start and when it takes the role. Writes one only through the escape hatch, on request | journals, `account.json`, `index.json.gz`, `lots.json.gz`, `totals.json.gz`, `inbox.ack`, `journal.seq`, backups, `.pending` folds | its 1.x layer, as below |
-| **2.0 follower** | Never | Reads journals and `journal.seq` (each tick), states (10 s). Writes its inbox under the player lease, `pending-<id>.json`, `.pending/<hash>/<id>.json`, `slots.json`, `session.json`, `.clients/<id>.json`, `primary-request` | its 1.x layer, as below |
+| **2.0 writer** | Reads a file within 2 s of a change (import), at start and when it takes the role. Writes one only through the escape hatch, on request | journals, `account.json`, `index.json.gz`, `lots.json.gz`, `totals.json.gz`, `inbox.ack`, `journal.seq`, backups, `.pending` folds | `accountwide.json`: only the keys it changed, as below |
+| **2.0 follower** | Only while no account has taken it: a file that waits for its login is listed (at start, when the accounts change, every 60 s), so this client also says the history was found | Reads journals and `journal.seq` (each tick), states (10 s). Writes its inbox under the player lease, `pending-<id>.json`, `.pending/<hash>/<id>.json`, `slots.json`, `session.json`, `.clients/<id>.json`, `primary-request` | `accountwide.json`: only the keys it changed, as below |
 | **Earlier 2.0 beta, Classic mode** | Loads every file at start, reloads one another client wrote (directory watcher), saves the accounts it marked changed (login, offers, the sidebar showing them) from its loaded copy, whole: at logout, at its periodic save and at exit. Keeps trade ids across snapshots, and the 2.0 fields (`accountId`, `sync`, notes...) | nothing | loads both at start, saves `accountwide.json` whole when it changed |
 | **Plugin Hub release (1.4.x)** | As Classic mode, but every snapshot of an order gets a fresh uuid (the earlier one is dropped from the file), the fields it doesn't know are dropped on save, and Auto-Save is off by default | nothing | as Classic mode |
 | **Older 2.0 build** | As a 2.0 client for accounts of its own schema (an earlier beta dual-writes them until their state is `confirmed`, which WP1 sets at the upgrade). Accounts a newer schema wrote are read-only there; an earlier beta's 1.x keeps saving their files like Classic mode | Reads everything. Never appends to a read-only account (no journal line, no inbox line). A WP1 build keeps their offers in `.pending` for a newer client. As the writer it leaves their inboxes alone and lets a newer client take the role | as above |
 
-`accountwide.json` (1.x options and custom recipes) belongs to the 1.x layer in every version: loaded at start, saved
-whole when it changed. When two clients edit options at once, the last save wins, as in 1.x. 2.0 doesn't write it.
+`accountwide.json` holds the options (offer setup, slot colours) and the custom recipes, in every version. **2.0 writes
+it** (`v2.settings.ProfileOptions`): at the first start, when it adds its own option presets, and after a change to an
+option or a recipe. It re-reads the file under `accountwide.lock` and writes only the keys this client changed; every
+other key (1.x's panel sections, a token) goes back as it was read. So two 2.0 clients that change different things both
+keep their change. A 1.x client saves the file whole from its own fields: what only 2.0 knows is dropped from it and
+comes back from 2.0's own copy (`profile-options.special.json`) at the next start. An unreadable file is copied aside before 2.0 first
+writes it (recipes.md).
 The settings migration (`ConfigMigration`) leaves in place the keys the release still reads (`marginCheckLoss` and the
 three Auto-Save keys). Unsetting them on a shared profile would reset a Hub user's Auto-Save.
 

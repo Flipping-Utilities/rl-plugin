@@ -1,6 +1,8 @@
 package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.Glyph;
+import com.flippingutilities.v2.ui.components.GroupHeader;
 import com.flippingutilities.v2.ui.components.Seg;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
@@ -8,149 +10,468 @@ import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.model.FirstRunState;
-import com.flippingutilities.v2.ui.model.Period;
+import com.flippingutilities.v2.ui.model.FirstRunState.Upgrade;
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Graphics;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 import java.util.ArrayList;
 import java.util.List;
+import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.SwingConstants;
+import net.runelite.client.util.LinkBrowser;
 
 /**
- * First 2.0 launch (B4, UX 3.6): the What's new card leads with the loop features; the migration is one line under
- * it ("Looks right" records that the user saw the new numbers; "Review…" offers the other ways to count a large
- * history). The 1.x file is kept as it was at the upgrade either way.
- * One card at a time: the profit confirmation waits until What's new is dismissed, so the slots stay near the top.
+ * The first start of 2.0, on top of the Trade tab. Somebody who comes from 1.x sees that the history is there (found, loading,
+ * loaded, or why not), then where everything went; somebody new sees what to do first. One card at a time, and none once it
+ * was read. What it says of a history comes from the upgrade itself ({@link FirstRunState}).
  */
 final class FirstRunCards
 {
 	static final String[] WHATS_NEW = {
-		"Open the Grand Exchange: the offer screen has price buttons now",
-		"{Outbid} and idle offers come first",
-		"A chat message for each finished flip",
-		"Charts and your history for any item",
+		"Price buttons in the GE offer screen",
+		"Offers that need a look come first",
+		"A chat line with the profit of each flip",
+		"A chart and your history for any item",
 	};
+	private static final int SHOWN = 3;
 
-	final Stack whatsNew = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 6, 6);
-	final Stack banner = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
-	/** Mockup 05-A: a large history waits for its setup (stats stay on 1.x); or 05-D's "Couldn't finish". */
-	final Stack setup = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
 	/** Storage notices: another client writes the account, saving fails, deletions wait for a decision. */
 	final Stack notices = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 4, 6);
-	private final Txt setupTitle = new Txt(Theme.bold(), Theme.WARN);
-	private final WrapText setupText = WrapText.small("", Theme.TEXT);
-	private final JPanelHolder setupButtons = new JPanelHolder();
-	private FirstRunState.Setup currentSetup;
-	final WrapText bannerNote = WrapText.small("Your 1.x file is kept as it was. Before going back to 1.x, Settings › Data can"
-		+ " write your 2.0 trades into it.", Theme.DIM);
-	private final Txt delta = Txt.small("", Theme.TEXT);
-	private final WrapText why = WrapText.small("Each sale's profit is fixed when it happens, using the buys before it. "
-		+ "1.x re-matched buys and sells for every period you picked, so the same flip could show different profit. "
-		+ "The difference is mostly sales that 1.x couldn't match.", Theme.LIGHT);
+	/** Histories that couldn't be loaded. */
+	final Stack failed = new Stack(4);
+	/** The history, or the first steps of somebody new. */
+	final Stack card = new Stack(0);
 	private final SidebarController ctl;
 	private final Nav nav;
+	private FirstRunState shown;
+	private boolean where;
+	private boolean news;
+	private boolean all;
+	private Txt percent;
+	private Txt count;
+	private ProgressLine bar;
+	/** The bar never goes back: a big history is counted, then written. */
+	private double reached;
+	private boolean inPlaceOfEmpty;
 
 	FirstRunCards(SidebarController ctl, Nav nav)
 	{
 		this.ctl = ctl;
 		this.nav = nav;
-		Txt title = new Txt(Theme.bold(), java.awt.Color.WHITE).text("What's new in 2.0");
-		whatsNew.add(title);
-		// folded until "Show me": the offers under the card stay in sight, also in the small fixed-mode window
-		WrapText summary = WrapText.small("Price buttons, outbid offers, charts", Theme.LIGHT);
-		Stack news = new Stack(2);
-		news.setVisible(false);
-		for (String line : WHATS_NEW)
-		{
-			List<Seg> segs = new ArrayList<>();
-			for (Seg s : Seg.rich(line, Theme.TEXT))
-			{
-				segs.add(s.getText().equals("Outbid") ? Seg.of("Outbid", Theme.WARN) : s);
-			}
-			news.add(new WrapText(Theme.small(), Theme.TEXT).bullet(true).segs(segs));
-		}
-		whatsNew.add(summary);
-		whatsNew.add(news);
-		FlatButton show = FlatButton.primary("Show me", null);
-		javax.swing.JPanel buttons = Ui.buttons(show, FlatButton.ghost("Got it", this::dismissWhatsNew));
-		show.onClick(() ->
-		{
-			summary.setVisible(false);
-			news.setVisible(true);
-			buttons.remove(show);
-			whatsNew.revalidate();
-		});
-		whatsNew.add(buttons);
-
-		banner.add(WrapText.small("Profit is now locked per sale, so it no longer changes with the period.", Theme.TEXT));
-		FlatButton whyLink = FlatButton.link("Why?", () ->
-		{
-			why.setVisible(!why.isVisible());
-			banner.revalidate();
-		});
-		javax.swing.JPanel whyHolder = new javax.swing.JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
-		whyHolder.setOpaque(false);
-		whyHolder.add(whyLink);
-		banner.add(Ui.row(delta, whyHolder, null, 0));
-		why.setVisible(false);
-		banner.add(why);
-		banner.add(WrapText.small("Your 1.x file is kept as it was at the upgrade.", Theme.LIGHT));
-		banner.add(Ui.buttons(
-			FlatButton.primary("Looks right", () -> ctl.act(() -> ctl.sources().getMigration().confirm(ctl.scope()))),
-			FlatButton.ghost("Review…", this::review)));
-		setup.add(setupTitle);
-		setup.add(setupText);
-		setup.add(setupButtons.panel);
-		setup.setVisible(false);
 		notices.setVisible(false);
-		whatsNew.setVisible(false);
-		banner.setVisible(false);
-		bannerNote.setVisible(false);
+		failed.setVisible(false);
+		card.setVisible(false);
 	}
 
-	private FirstRunState.Banner current;
+	/** The card takes the place of the empty offers and watchlist (nothing is tracked yet). */
+	boolean isInPlaceOfEmpty()
+	{
+		return card.isVisible() && inPlaceOfEmpty;
+	}
 
-	void bind(FirstRunState s)
+	private Upgrade inView(Upgrade.State state)
+	{
+		return shown.getMine().stream().filter(u -> u.getState() == state).findFirst().orElse(null);
+	}
+
+	/** @param trading there are offers or watched items, so this isn't somebody's first look */
+	void bind(FirstRunState s, boolean trading, boolean live)
 	{
 		bindNotices(s.getNotices());
-		boolean showNew = s.isShowWhatsNew() && !SidebarViewState.WHATS_NEW_VERSION.equals(ctl.state().getWhatsNewSeen());
-		whatsNew.setVisible(showNew);
-		FirstRunState.Setup x = s.getSetup();
-		setup.setVisible(x != null);
-		// this binds every second while the Trade tab shows: the buttons are only rebuilt when the setup changed,
-		// so the pointer and focus on them survive
-		boolean changed = !java.util.Objects.equals(x, currentSetup);
-		currentSetup = x;
-		if (x != null && changed)
+		Upgrade loading = s.getMine().stream().filter(u -> u.getState() == Upgrade.State.LOADING).findFirst().orElse(null);
+		if (loading != null && bar != null && shown != null && without(shown).equals(without(s)))
 		{
-			setupButtons.panel.removeAll();
-			if (x.isFailed())
-			{
-				setupTitle.text("Couldn't finish", Theme.WARN);
-				setupText.rich("2.0 records this account from an empty history meanwhile; your 1.x file is kept.");
-				setupButtons.panel.add(FlatButton.link("Retry", () -> ctl.act(() -> ctl.sources().getMigration().retry(ctl.scope()))));
-				setupButtons.panel.add(FlatButton.link("Copy details", () -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
-					.setContents(new java.awt.datatransfer.StringSelection(x.getDetails() == null ? String.valueOf(x.getError()) : x.getDetails()), null)));
-			}
-			else
-			{
-				setupTitle.text("New ledger ready", Theme.WARN);
-				setupText.rich(x.getDisplayName() + ": " + UiFormat.qty(x.getOrders()) + " offers"
-					+ (x.getSinceYear() > 0 ? " since " + x.getSinceYear() : "") + ".");
-				setupButtons.panel.add(FlatButton.link("Set up", nav::openMigration));
-				setupButtons.panel.add(FlatButton.link("Later", () ->
-				{
-					setup.setVisible(false);
-					setup.getParent().revalidate();
-				}));
-			}
-			setupButtons.panel.revalidate();
+			// every second while it loads: only the figures change
+			shown = s;
+			progress(loading);
+			return;
 		}
-		current = s.getBanner();
-		banner.setVisible(current != null && !showNew);
-		bannerNote.setVisible(false);
-		if (current != null)
+		boolean steps = s.isNewUser() && !trading;
+		if (s.equals(shown) && steps == stepsShown && live == liveShown)
 		{
-			delta.segs(Seg.of("All time: ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV1AllTime()), Theme.DIM),
-				Seg.of(" -> ", Theme.TEXT), Seg.of(UiFormat.gp(current.getV2AllTime()), Theme.profit(current.getV2AllTime())));
+			return;
+		}
+		shown = s;
+		stepsShown = steps;
+		liveShown = live;
+		build();
+	}
+
+	private boolean stepsShown;
+	private boolean liveShown;
+
+	private static FirstRunState without(FirstRunState s)
+	{
+		List<Upgrade> mine = new ArrayList<>();
+		s.getMine().forEach(u -> mine.add(u.getState() == Upgrade.State.LOADING ? u.toBuilder().progress(0).offers(0).sinceYear(0).build() : u));
+		return new FirstRunState(s.isKnown(), s.isWhatsNew(), mine, s.getWaiting(), s.getSends(), s.getNotices());
+	}
+
+	private void build()
+	{
+		failed.removeAll();
+		card.removeAll();
+		bar = null;
+		inPlaceOfEmpty = false;
+		FirstRunState s = shown;
+		for (Upgrade u : s.getMine())
+		{
+			if (u.getState() == Upgrade.State.FAILED)
+			{
+				failed.add(failure(u));
+			}
+		}
+		failed.setVisible(failed.getComponentCount() > 0);
+		boolean unseen = s.isWhatsNew() && !SidebarViewState.WHATS_NEW_VERSION.equals(ctl.state().getWhatsNewSeen());
+		List<Upgrade> loaded = new ArrayList<>();
+		List<Upgrade> found = new ArrayList<>();
+		s.getMine().stream().filter(u -> u.getState() == Upgrade.State.LOADED && (unseen || !u.isConfirmed())).forEach(loaded::add);
+		s.getMine().stream().filter(u -> u.getState() == Upgrade.State.WAITING).forEach(found::add);
+		Upgrade loading = inView(Upgrade.State.LOADING);
+		if (loading != null)
+		{
+			loading(loading);
+		}
+		else if (!loaded.isEmpty())
+		{
+			loaded(loaded, unseen);
+		}
+		else if (!found.isEmpty() || unseen && !s.getWaiting().isEmpty())
+		{
+			found(found, unseen);
+		}
+		else if (stepsShown)
+		{
+			steps();
+		}
+		else
+		{
+			card.setVisible(false);
+			revalidate();
+			return;
+		}
+		card.setVisible(true);
+		revalidate();
+	}
+
+	private void revalidate()
+	{
+		if (card.getParent() != null)
+		{
+			card.getParent().revalidate();
+			card.getParent().repaint();
 		}
 	}
+
+	// ---- the history -------------------------------------------------------------------------------------------
+
+	private void found(List<Upgrade> mine, boolean unseen)
+	{
+		boolean others = mine.isEmpty();
+		inPlaceOfEmpty = !others;
+		List<Upgrade> list = new ArrayList<>(mine);
+		// an account 1.x never had here, or one whose name changed since: the others' histories are what it can look for
+		if (others || unseen)
+		{
+			list.addAll(shown.getWaiting());
+		}
+		Stack c = history();
+		c.add(title("Your 1.x history is safe"));
+		accounts(c, list);
+		c.add(WrapText.small(list.size() == 1 ? "Log in to " + list.get(0).getDisplayName() + " to load it." : "Each one loads when it logs in.", Theme.TEXT));
+		if (others)
+		{
+			c.add(Ui.buttons(FlatButton.ghost("Got it", () -> dismiss(false))));
+		}
+		card.add(c);
+		if (unseen || !liveShown && !others)
+		{
+			guide(card, !others, unseen);
+		}
+	}
+
+	private void loading(Upgrade u)
+	{
+		Stack c = history();
+		percent = Txt.small("", Theme.TEXT).right();
+		c.add(Ui.row(new Txt(Theme.bold(), Color.WHITE).text("Loading your 1.x history"), null, percent, 4));
+		bar = new ProgressLine();
+		c.add(bar);
+		count = Txt.small("", Theme.TEXT);
+		c.add(count);
+		c.add(WrapText.small("Keep playing, new offers count too.", Theme.DETAIL));
+		reached = 0;
+		progress(u);
+		card.add(c);
+	}
+
+	private void progress(Upgrade u)
+	{
+		reached = Math.max(reached, u.getProgress());
+		bar.set(u.getProgress() < 0 ? -1 : reached);
+		percent.text(u.getProgress() < 0 || u.isAddingUp() ? "" : (int) (100 * reached) + "%");
+		count.text(u.isAddingUp() ? u.getDisplayName() + ": adding up the profit" : u.getOffers() == 0 ? u.getDisplayName() : u.getDisplayName() + ": " + holds(u));
+	}
+
+	private void loaded(List<Upgrade> list, boolean unseen)
+	{
+		List<Upgrade> waiting = new ArrayList<>(shown.getWaiting());
+		shown.getMine().stream().filter(u -> u.getState() == Upgrade.State.WAITING).forEach(waiting::add);
+		Stack c = history();
+		c.add(title(!waiting.isEmpty() && ctl.scope().isAll() ? list.size() + " of " + (list.size() + waiting.size()) + " accounts loaded"
+			: unseen || list.size() > 1 ? "Your 1.x history is here" : list.get(0).getDisplayName() + " is loaded"));
+		for (Upgrade u : list.subList(0, all ? list.size() : Math.min(SHOWN, list.size())))
+		{
+			c.add(Ui.row(Txt.small(ctl.scope().isAll() ? u.getDisplayName() : "All time", Theme.TEXT), figures(u), null, 8));
+		}
+		more(c, list.size());
+		c.add(WrapText.small(moved(list) + "Your 1.x file is kept.", Theme.DETAIL));
+		if (!waiting.isEmpty())
+		{
+			int n = waiting.size();
+			c.add(WrapText.small(n == 1 ? waiting.get(0).getDisplayName() + " loads when it logs in." : n + " more accounts load when they log in.", Theme.DETAIL));
+		}
+		if (shown.getSends() != null && unseen)
+		{
+			c.add(sends(shown.getSends()));
+		}
+		if (unseen)
+		{
+			guide(c, true, true);
+		}
+		c.add(Ui.spacer(2));
+		boolean unconfirmed = list.stream().anyMatch(u -> !u.isConfirmed());
+		FlatButton ok = FlatButton.primary("Got it", () -> dismiss(unconfirmed));
+		c.add(!ctl.scope().isAll() ? Ui.buttons(ok, FlatButton.ghost("Compare with 1.x", nav::openMigration)) : Ui.buttons(ok));
+		card.add(c);
+		card.add(Ui.spacer(6));
+	}
+
+	/** Why the total isn't what 1.x showed, or nothing when it is. */
+	private static String moved(List<Upgrade> list)
+	{
+		if (list.stream().noneMatch(u -> !u.isKept() && u.getV1AllTime() != u.getV2AllTime()))
+		{
+			return "";
+		}
+		long by = list.get(0).getV2AllTime() - list.get(0).getV1AllTime();
+		return (list.size() > 1 ? "" : UiFormat.gp(Math.abs(by)) + (by < 0 ? " less: " : " more: ")) + "2.0 matches a sale only with buys made before it. ";
+	}
+
+	private Stack failure(Upgrade u)
+	{
+		Stack c = Ui.card(Theme.BANNER_BG, Theme.BANNER_EDGE, 5, 6);
+		c.add(Ui.row(new JLabel(Glyph.ALERT.icon(11, Theme.WARN)), new Txt(Theme.bold(), Theme.WARN).text(u.getDisplayName() + ": 1.x file didn't load"), null, 4));
+		c.add(WrapText.small(u.isDiskFull() ? "The disk is full. Free some space, then try again. The file is still there, unchanged."
+			: "The file is still there, unchanged. New trades count; the old ones do once it loads.", Theme.TEXT));
+		c.add(Ui.buttons(FlatButton.primary("Try again", () -> ctl.act(() -> ctl.sources().getMigration().retry(u.getAccountId()))), FlatButton.ghost("Get help", () ->
+		{
+			Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(u.getDetails() == null ? String.valueOf(u.getError()) : u.getDetails()), null);
+			LinkBrowser.browse(AboutScreen.DISCORD);
+			nav.say("Details copied: paste them in our Discord");
+		})));
+		return c;
+	}
+
+	private static Txt figures(Upgrade u)
+	{
+		Txt t = Txt.regular("", Theme.TEXT).right();
+		if (u.getV1AllTime() == u.getV2AllTime() || u.isKept())
+		{
+			return t.segs(Seg.of(UiFormat.signedGp(u.getV1AllTime()), Theme.profit(u.getV1AllTime())), Seg.of("  as in 1.x", Theme.DETAIL, Theme.small()));
+		}
+		return t.segs(Seg.of(UiFormat.signedGp(u.getV2AllTime()), Theme.profit(u.getV2AllTime())),
+			Seg.of("  1.x: " + UiFormat.signedGp(u.getV1AllTime()), Theme.DETAIL, Theme.small()));
+	}
+
+	private void accounts(Stack c, List<Upgrade> list)
+	{
+		for (Upgrade u : list.subList(0, all ? list.size() : Math.min(SHOWN, list.size())))
+		{
+			c.add(Ui.row(Txt.regular(u.getDisplayName(), Theme.TEXT), Txt.small(list.size() == 1 ? holds(u) : offers(u), Theme.DETAIL).right(), null, 6));
+		}
+		more(c, list.size());
+	}
+
+	private void more(Stack c, int n)
+	{
+		if (n > SHOWN && !all)
+		{
+			c.add(left(FlatButton.link((n - SHOWN) + " more", () ->
+			{
+				all = true;
+				build();
+			})));
+		}
+	}
+
+	private static String holds(Upgrade u)
+	{
+		return offers(u) + (u.getSinceYear() == 0 ? "" : " since " + u.getSinceYear());
+	}
+
+	private static String offers(Upgrade u)
+	{
+		return u.getOffers() == 0 ? "" : UiFormat.plural(u.getOffers(), "offer", "offers");
+	}
+
+	private void dismiss(boolean confirm)
+	{
+		ctl.state().setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
+		ctl.save();
+		card.setVisible(false);
+		shown = null;
+		if (confirm)
+		{
+			ctl.act(() -> ctl.sources().getMigration().confirm(ctl.scope()));
+		}
+		dismissed.run();
+		revalidate();
+	}
+
+	Runnable dismissed = () -> { };
+
+	// ---- where it is, what is new ------------------------------------------------------------------------------
+
+	/** Open where there is nothing else to look at yet, folded above somebody's offers. */
+	private void guide(Stack to, boolean withWhere, boolean withNews)
+	{
+		if (inPlaceOfEmpty)
+		{
+			if (withWhere)
+			{
+				to.add(new GroupHeader(null, "Where is it now?", Theme.TEXT).air(6));
+				to.add(new WhereGuide(ctl, nav));
+			}
+			if (withNews)
+			{
+				to.add(new GroupHeader(null, "New in 2.0", Theme.TEXT).air(6));
+				to.add(newsRows());
+			}
+			return;
+		}
+		if (withWhere)
+		{
+			fold(to, "Where is it now?", new WhereGuide(ctl, nav), where, () -> where = !where);
+		}
+		if (withNews)
+		{
+			fold(to, "New in 2.0", newsRows(), news, () -> news = !news);
+		}
+	}
+
+	private void fold(Stack to, String title, Stack rows, boolean open, Runnable toggle)
+	{
+		GroupHeader h = new GroupHeader(null, title, Theme.TEXT).air(5).open(open);
+		rows.setVisible(open);
+		h.onPress(() ->
+		{
+			toggle.run();
+			rows.setVisible(!rows.isVisible());
+			h.open(rows.isVisible());
+			revalidate();
+		});
+		to.add(h);
+		to.add(rows);
+	}
+
+	private static Stack newsRows()
+	{
+		Stack rows = new Stack(2);
+		for (String line : WHATS_NEW)
+		{
+			rows.add(WrapText.small(line, Theme.TEXT).bullet(true));
+		}
+		return rows;
+	}
+
+	// ---- somebody new ------------------------------------------------------------------------------------------
+
+	private void steps()
+	{
+		inPlaceOfEmpty = true;
+		Stack c = history();
+		c.add(new Txt(Theme.bold(), Color.WHITE).text("Your first flip"));
+		step(c, liveShown ? null : "1", liveShown ? "Logged in" : "Log in to the game");
+		step(c, "2", "Offer to buy an item at the Grand Exchange. Buttons there fill in a price");
+		step(c, "3", "Sell it for more. Profit shows what you made after tax");
+		card.add(c);
+	}
+
+	private static void step(Stack c, String n, String text)
+	{
+		JComponent mark = n == null ? new JLabel(Glyph.CHECK.icon(11, Theme.INFO)) : Txt.regular(n, Theme.INFO).align(SwingConstants.CENTER);
+		JPanel slot = new JPanel(new BorderLayout());
+		slot.setOpaque(false);
+		slot.setPreferredSize(new Dimension(14, 14));
+		slot.add(mark, BorderLayout.NORTH);
+		c.add(Ui.row(slot, WrapText.small(text, n == null ? Theme.DETAIL : Theme.TEXT), null, 3));
+	}
+
+	// ---- pieces ------------------------------------------------------------------------------------------------
+
+	private static Stack history()
+	{
+		Stack s = Ui.card(Theme.INFO_BG, Theme.INFO_EDGE, 6, 6);
+		return s;
+	}
+
+	private static JComponent title(String text)
+	{
+		return Ui.row(new JLabel(Glyph.DONE.icon(13, Theme.INFO)), new Txt(Theme.bold(), Color.WHITE).text(text), null, 5);
+	}
+
+	private static JComponent sends(FirstRunState.Sends s)
+	{
+		String what = s.isTrades() && s.isOffers() ? "your trades and GE offers" : s.isTrades() ? "your trades" : "your GE offers";
+		return Ui.row(new JLabel(Glyph.CLOUD_ON.icon(12, Theme.INFO)), WrapText.small("osrs.cloud is on: it gets " + what, Theme.DETAIL), null, 4);
+	}
+
+	private static JComponent left(JComponent c)
+	{
+		JPanel p = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+		p.setOpaque(false);
+		p.add(c);
+		return p;
+	}
+
+	/** Thin progress bar; empty while there is no estimate. */
+	private static final class ProgressLine extends JComponent
+	{
+		private double fraction = -1;
+
+		void set(double f)
+		{
+			if (f != fraction)
+			{
+				fraction = f;
+				repaint();
+			}
+		}
+
+		@Override
+		public Dimension getPreferredSize()
+		{
+			return new Dimension(0, 8);
+		}
+
+		@Override
+		protected void paintComponent(Graphics g)
+		{
+			g.setColor(Theme.CARD);
+			g.fillRect(0, 2, getWidth(), 4);
+			g.setColor(Theme.INFO);
+			g.fillRect(0, 2, (int) (getWidth() * Math.max(0, Math.min(1, fraction))), 4);
+		}
+	}
+
+	// ---- storage notices ---------------------------------------------------------------------------------------
 
 	private List<FirstRunState.Notice> shownNotices = java.util.Collections.emptyList();
 
@@ -275,26 +596,5 @@ final class FirstRunCards
 		{
 			panel.setOpaque(false);
 		}
-	}
-
-	private void dismissWhatsNew()
-	{
-		ctl.state().setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
-		ctl.save();
-		whatsNew.setVisible(false);
-		banner.setVisible(current != null);
-		whatsNew.getParent().revalidate();
-	}
-
-	private void review()
-	{
-		if (current != null && current.isLarge())
-		{
-			nav.openMigration();
-			return;
-		}
-		ctl.state().period(Period.ALL);
-		ctl.save();
-		nav.showTab(SidebarViewState.TAB_PROFIT);
 	}
 }
