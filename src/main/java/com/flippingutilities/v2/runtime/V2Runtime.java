@@ -1594,6 +1594,12 @@ public final class V2Runtime implements AutoCloseable
 				o.addProperty("name", name);
 			}
 			o.addProperty("at", System.currentTimeMillis());
+			if (loginLock == null)
+			{
+				// held while this client runs: a record without its holder is one of a client that crashed
+				loginLock = AccountLock.acquire(dir, clientId + LOGIN_LOCK);
+				loginLock.tryLease(this);
+			}
 			AtomicFiles.write(dir, clientId + ".json", o.toString().getBytes(StandardCharsets.UTF_8), false);
 		}
 		catch (IOException e)
@@ -1604,13 +1610,76 @@ public final class V2Runtime implements AutoCloseable
 
 	private void deleteClientLogin()
 	{
+		Filepath dir = profile.accountsDir().joinSegment(CLIENTS_DIR);
 		try
 		{
-			profile.accountsDir().joinSegment(CLIENTS_DIR).joinSegment(clientId + ".json").deleteIfExists();
+			dir.joinSegment(clientId + ".json").deleteIfExists();
+			if (loginLock != null)
+			{
+				loginLock.releaseLease(this);
+				loginLock.close();
+				loginLock = null;
+				dir.joinSegment(clientId + LOGIN_LOCK).deleteIfExists();
+			}
 		}
 		catch (IOException e)
 		{
 			log.debug("couldn't remove the login record", e);
+		}
+	}
+
+	private static final String LOGIN_LOCK = ".lock";
+	private AccountLock loginLock;
+
+	/**
+	 * The records of clients that crashed while they were logged in to an account: once it is deleted, they would start it anew. A
+	 * client that still runs keeps its record, and so does one of an earlier build, which doesn't say whether it runs.
+	 */
+	private void forgetCrashedLogins(String hash)
+	{
+		Filepath dir = profile.accountsDir().joinSegment(CLIENTS_DIR);
+		if (!dir.exists())
+		{
+			return;
+		}
+		try (java.util.stream.Stream<Filepath> files = Dirs.listing(dir))
+		{
+			for (Filepath f : files.collect(java.util.stream.Collectors.toList()))
+			{
+				String n = f.getFileName();
+				String lock = n.replaceFirst("\\.json$", LOGIN_LOCK);
+				if (!n.endsWith(".json") || n.equals(clientId + ".json") || !dir.joinSegment(lock).exists()
+					|| !hash.equals(hashOf(f)) || runs(dir, lock))
+				{
+					continue;
+				}
+				f.deleteIfExists();
+				dir.joinSegment(lock).deleteIfExists();
+				log.info("account {}: removed the login record of a client that crashed", hash);
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("couldn't look for the login records of clients that crashed", e);
+		}
+	}
+
+	@SuppressWarnings("deprecation")
+	private static String hashOf(Filepath login) throws IOException
+	{
+		JsonObject o = new com.google.gson.JsonParser().parse(new String(AtomicFiles.read(login), StandardCharsets.UTF_8)).getAsJsonObject();
+		return o.has("hash") ? o.get("hash").getAsString() : null;
+	}
+
+	/** The client that made this lock file still holds it. */
+	private boolean runs(Filepath dir, String lock) throws IOException
+	{
+		Object me = new Object();
+		try (AccountLock l = AccountLock.acquire(dir, lock))
+		{
+			boolean free = l.tryLease(me);
+			l.releaseLease(me);
+			return !free;
 		}
 	}
 
@@ -3139,6 +3208,12 @@ public final class V2Runtime implements AutoCloseable
 					a.store.crashForTest();
 				}
 				accounts.clear();
+				if (loginLock != null)
+				{
+					loginLock.dropForTest(this);
+					loginLock.close();
+					loginLock = null;
+				}
 				if (primaryLock != null)
 				{
 					primaryLock.dropForTest(this);
@@ -6478,6 +6553,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 			}
 			accounts.remove(id);
+			forgetCrashedLogins(id);
 			engine.open().join();
 			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
 			if (hasV1 && alsoV1File)
