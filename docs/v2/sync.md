@@ -68,8 +68,8 @@ here until that PC's lines come, and then count twice. So:
 - A client that stops or crashes during the wait keeps the offers in `.pending`: they are recorded at its next start or by the next
   client that plays the account.
 
-**What remains:** a PC that was offline or crashed before it pushed. Its lines come when it runs again; an order placed there that this
-PC recorded meanwhile then counts twice.
+**What remains:** a PC that was offline or crashed before it pushed, and a site that takes longer than the 15 s. The lines come later;
+an order placed there that this PC recorded meanwhile then counts twice.
 
 ## Who writes an account
 

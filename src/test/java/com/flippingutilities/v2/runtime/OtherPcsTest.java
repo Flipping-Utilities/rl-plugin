@@ -235,7 +235,9 @@ public class OtherPcsTest extends RecordingFixture
 		long back = now.get();
 		login();
 		logout(); // still waiting
+		int before = pushes;
 		answer();
+		assertEquals("what waited past the logout goes up too", before + 1, pushes);
 		assertUnits("both sessions", 500, ITEM);
 		List<FillRecord> fills = new ArrayList<>();
 		c.rt.read(() ->

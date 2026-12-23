@@ -3335,6 +3335,11 @@ public final class V2Runtime implements AutoCloseable
 			followWork(true); // the writer pulled: its journal lines are read first
 		}
 		recordHeld();
+		OtherPcs others = otherPcs;
+		if (!hash.equals(loggedIn) && others != null)
+		{
+			others.push(); // it logged out while they waited: that push went without them
+		}
 	}
 
 	/** The offers of this account wait in {@link #pre} though it is open here. Ledger thread. */
