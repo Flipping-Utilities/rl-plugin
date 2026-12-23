@@ -767,7 +767,7 @@ public class RandomPlayTest extends RecordingFixture
 			}
 			else
 			{
-				fill(slot, 1 + rnd.nextInt(Math.min(g.total, total) - 1));
+				fill(slot, 1 + rnd.nextInt(Math.max(1, Math.min(g.total, total) - 1)));
 				in1xNow(x, slot);
 			}
 			log.append(g);
