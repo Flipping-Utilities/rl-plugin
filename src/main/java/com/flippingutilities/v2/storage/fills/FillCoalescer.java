@@ -474,15 +474,15 @@ public final class FillCoalescer
 		return data != null && new String(data, StandardCharsets.UTF_8).contains("\"a0\"");
 	}
 
-	/** Items with units of a running buy that aren't journaled yet. */
-	public Set<Integer> bufferedBuys()
+	/** Units of running buys that aren't journaled yet, by item. */
+	public Map<Integer, Long> bufferedBuys()
 	{
-		Set<Integer> out = new HashSet<>();
+		Map<Integer, Long> out = new HashMap<>();
 		for (Pending p : pending.values())
 		{
 			if (p.trade.isBuy() && p.hasBufferedFill())
 			{
-				out.add(p.trade.getItemId());
+				out.merge(p.trade.getItemId(), p.trade.getFilledQty() - p.journaledQty, Long::sum);
 			}
 		}
 		return out;

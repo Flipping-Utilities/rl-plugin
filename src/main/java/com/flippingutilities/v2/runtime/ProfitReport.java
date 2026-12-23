@@ -138,7 +138,7 @@ final class ProfitReport
 		{
 			for (String a : e.getValue())
 			{
-				int missing = runtime.engine().salesMissingBuys(a, Math.max(e.getKey(), range.getFromMs()), range.getToMs()).join();
+				int missing = runtime.salesMissingBuys(a, Math.max(e.getKey(), range.getFromMs()), range.getToMs()).join();
 				if (missing < 0)
 				{
 					return ProfitSnapshot.SOME;

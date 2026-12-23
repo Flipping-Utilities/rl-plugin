@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import org.junit.After;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -168,12 +169,19 @@ public class WaitingBuyTest extends RecordingFixture
 		}
 	}
 
+	/** "1 not counted" of the session line and the Profit tab. */
+	private int notCounted()
+	{
+		return c.rt.salesMissingBuys(A, now.get() - 86_400_000, Long.MAX_VALUE).join();
+	}
+
 	private void assertWaits(String what, int slot)
 	{
 		assertEquals(what, SnapshotBuilder.ON_ITS_WAY, slot(slot));
 		assertEquals(what, Collections.emptyList(), chat);
 		assertEquals(what, 0, asked());
 		assertEquals(what, 0, (int) page().getOrDefault(HistoryKind.MISSING_BUY, 0));
+		assertEquals(what, 0, notCounted());
 	}
 
 	/** 10 bought at 100,000 and sold at 140,000 with 2,800 tax each. */
@@ -196,6 +204,7 @@ public class WaitingBuyTest extends RecordingFixture
 		assertEquals(Collections.singletonList(MISSING), chat);
 		assertEquals(1, asked());
 		assertEquals(1, (int) page().get(HistoryKind.MISSING_BUY));
+		assertEquals(1, notCounted());
 	}
 
 	/** The item was traded here before: the review only asks about a sale of what was ever bought. */
@@ -253,6 +262,8 @@ public class WaitingBuyTest extends RecordingFixture
 		game.fill(0, 6);
 		rest();
 		assertUnits("no line per fill", 0, ITEM);
+		assertTrue("the offer setup: these 10 can be offered", c.rt.buysOnTheWay(A).ofNextSale(ITEM, 10));
+		assertFalse("but not 11", c.rt.buysOnTheWay(A).ofNextSale(ITEM, 11));
 		game.place(1, ITEM, false, 10, SELL);
 		c.rt.read(() -> null).join();
 		assertUnits("once it is offered", 10, ITEM);

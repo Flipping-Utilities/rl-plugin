@@ -358,7 +358,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			return unknown;
 		}
-		int missing = join(r.engine().salesMissingBuys(snap.getAccountId(), snap.getSession().getStartMs()));
+		int missing = join(r.salesMissingBuys(snap.getAccountId(), snap.getSession().getStartMs(), Long.MAX_VALUE));
 		return missing < 0 ? missing : missing + unknown;
 	}
 

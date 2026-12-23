@@ -915,6 +915,12 @@ public final class LedgerEngine implements AutoCloseable
 	/** Those from {@code fromMs} up to {@code toMs}. */
 	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs, long toMs)
 	{
+		return salesMissingBuys(account, fromMs, toMs, (item, at) -> false);
+	}
+
+	/** @param except by item and time: sales that aren't counted */
+	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs, long toMs, java.util.function.BiPredicate<Integer, Long> except)
+	{
 		return run(() -> {
 			int first = IndexMath.epochMonth(Math.max(0, fromMs));
 			int last = IndexMath.epochMonth(Math.max(0, Math.min(toMs, MAX_TOTALS_MS) - 1));
@@ -960,7 +966,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				long paid = matched.getOrDefault(t.getId(), 0L);
 				// an offer that was open when the hot window began has its first part's transactions on disk
-				if (t.getCreatedAt() < state.hotStart ? paid == 0 : paid < t.getFilledQty())
+				if ((t.getCreatedAt() < state.hotStart ? paid == 0 : paid < t.getFilledQty()) && !except.test(t.getItemId(), t.getUpdatedAt()))
 				{
 					n++;
 				}

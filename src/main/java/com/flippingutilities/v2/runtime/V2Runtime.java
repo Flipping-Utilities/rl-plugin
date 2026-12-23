@@ -2301,7 +2301,7 @@ public final class V2Runtime implements AutoCloseable
 				.forEach(t -> onTheWay.merge(t.getItemId(), t.getUpdatedAt(), Math::max));
 		}
 		return buyWaits.recorded(a.hash, onTheWay, a.player != null && a.player.leased ? a.player.coalescer.bufferedBuys()
-			: Collections.<Integer>emptySet());
+			: Collections.<Integer, Long>emptyMap());
 	}
 
 	/**
@@ -2317,6 +2317,12 @@ public final class V2Runtime implements AutoCloseable
 	public boolean buyMayCome(String hash, int itemId, long saleAt)
 	{
 		return hash != null && buyWaits.sinceLogin(hash, saleAt) && buysOnTheWay(hash).ofSale(itemId);
+	}
+
+	/** {@link LedgerEngine#salesMissingBuys}, without those whose buy can still come: every place says that of them ({@link #buyMayCome}). */
+	CompletableFuture<Integer> salesMissingBuys(String hash, long fromMs, long toMs)
+	{
+		return engine.salesMissingBuys(hash, fromMs, toMs, (item, at) -> buyMayCome(hash, item, at));
 	}
 
 	/** The account's offers wait and will be recorded, all of them: nothing it trades is in the ledger until then. */
