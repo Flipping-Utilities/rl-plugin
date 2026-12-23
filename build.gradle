@@ -67,7 +67,7 @@ tasks.register('runPlugin', JavaExec) {
 }
 // Opt-in live check of the osrs.cloud sign-in and live slot push (skipped unless the env vars are set):
 //   OSRSCLOUD_E2E_SITE=https://beta.osrs.cloud OSRSCLOUD_E2E_SESSION=<session token> ./gradlew e2eTest
-// Optional: OSRSCLOUD_E2E_ACCOUNT, OSRSCLOUD_E2E_CONVEX. See OsrsCloudLiveE2ETest.
+// Optional: OSRSCLOUD_E2E_ACCOUNT. See OsrsCloudLiveE2ETest.
 tasks.register('e2eTest', Test) {
     description = 'Runs the live osrs.cloud sign-in and slot push check against a real site'
     group = 'verification'

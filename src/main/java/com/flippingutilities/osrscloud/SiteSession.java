@@ -15,7 +15,7 @@ public class SiteSession
 
 	/** better-auth session token from the device login; null when logged out. */
 	private String sessionToken;
-	/** Site user id (the Convex JWT sub) of the session, once known. */
+	/** Site user id (the JWT's sub) of the session, once known. */
 	private String userId;
 	/** Display name of the site user, for the login panel. */
 	private String userName;

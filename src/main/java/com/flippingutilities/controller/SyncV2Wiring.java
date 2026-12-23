@@ -512,11 +512,11 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws IOException, SyncException
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws IOException, SyncException
 		{
 			try
 			{
-				return inner.lease(game, accountId, deviceId, release);
+				return inner.lease(game, accountId, deviceId, release, playing);
 			}
 			catch (SyncException e)
 			{

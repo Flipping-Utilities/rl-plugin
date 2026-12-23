@@ -2200,14 +2200,14 @@ public class MultiPcSyncTest
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release) throws IOException, SyncException
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws IOException, SyncException
 		{
 			check();
 			if (!release)
 			{
 				leaseAsks.add(accountId);
 			}
-			return inner.lease(game, accountId, deviceId, release);
+			return inner.lease(game, accountId, deviceId, release, playing);
 		}
 
 		@Override

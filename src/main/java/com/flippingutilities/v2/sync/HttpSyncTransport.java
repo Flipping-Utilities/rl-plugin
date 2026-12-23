@@ -136,7 +136,7 @@ public class HttpSyncTransport implements SyncTransport
 	}
 
 	@Override
-	public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+	public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
 		throws IOException, SyncException
 	{
 		JsonObject body = new JsonObject();
@@ -144,6 +144,7 @@ public class HttpSyncTransport implements SyncTransport
 		body.addProperty("accountId", accountId);
 		body.addProperty("deviceId", deviceId);
 		body.addProperty("op", release ? "release" : "acquire");
+		body.addProperty("playing", playing);
 		JsonObject o = object(send(request(url("lease").build(), false).post(json(body.toString())).build()));
 		return SyncWire.Lease.builder()
 			.accountId(str(o, "accountId"))

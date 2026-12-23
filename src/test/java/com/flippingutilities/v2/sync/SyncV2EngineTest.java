@@ -8,6 +8,7 @@ import com.flippingutilities.v2.model.TradeState;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -287,7 +288,7 @@ public class SyncV2EngineTest
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
 			throws SyncException, IOException
 		{
 			calls++;
@@ -694,14 +695,14 @@ public class SyncV2EngineTest
 			}
 
 			@Override
-			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release)
+			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
 				throws IOException, SyncException
 			{
 				if (!release)
 				{
 					asked.add(accountId);
 				}
-				return stub.lease(game, accountId, deviceId, release);
+				return stub.lease(game, accountId, deviceId, release, playing);
 			}
 
 			@Override
@@ -741,6 +742,41 @@ public class SyncV2EngineTest
 		assertTrue(engine.isLocal());
 		assertTrue(engine.isWriter("1"));
 		assertFalse("local mode doesn't write an account this PC never played", engine.isWriter("site"));
+	}
+
+	/** The site shows when an account's game was last open: only the lease of an account logged in here says so. */
+	@Test
+	public void theLeaseSaysWhetherTheAccountIsPlayedHere()
+	{
+		Host host = new Host();
+		host.accounts.add("1");
+		List<String> asked = new ArrayList<>();
+		Stub stub = new Stub()
+		{
+			@Override
+			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+				throws SyncException, IOException
+			{
+				asked.add(accountId + (release ? " release" : playing ? " playing" : " waiting"));
+				return super.lease(game, accountId, deviceId, release, playing);
+			}
+		};
+		Ledger ledger = new Ledger();
+		ledger.canApply.add("1");
+		ledger.canApply.add("B");
+		ledger.needs.add("B"); // played here before, its derived lines wait for a writer
+		SyncV2Engine engine = new SyncV2Engine(stub, ledger, host, clock::get, new Random(1));
+		engine.tick();
+		assertEquals(new TreeSet<>(Arrays.asList("1 playing", "B waiting")), new TreeSet<>(asked));
+
+		// logged out: the next tick lets the lease go, which tells the site
+		asked.clear();
+		host.accounts.clear();
+		clock.addAndGet(60_000);
+		engine.requestSync();
+		engine.tick();
+		assertTrue(asked.toString(), asked.contains("1 release"));
+		assertFalse(asked.toString(), asked.contains("1 playing"));
 	}
 
 	/** M3: an account whose pulled records are held (not upgraded here yet) never becomes the writer. */
