@@ -81,7 +81,7 @@ abstract class ChoiceScreen extends Screen
 		}
 		int id = itemId;
 		String k = historyKey;
-		ctl.load(key, () -> choices(id, k), this::bind);
+		load(key, () -> choices(id, k), this::bind);
 	}
 
 	void bind(List<TradeChoice> c)
@@ -128,7 +128,7 @@ abstract class ChoiceScreen extends Screen
 		int id = itemId;
 		if (k != null)
 		{
-			ctl.load(key + "Preview", () -> preview(id, k), p ->
+			load(key + "Preview", () -> preview(id, k), p ->
 			{
 				if (!k.equals(chosen))
 				{

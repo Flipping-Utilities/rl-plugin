@@ -225,7 +225,7 @@ public class ItemScreen extends Screen
 		long at = ctl.sources().now();
 		String tab = tabs.getSelected();
 		ItemQuery q = list.ask(ItemQuery.builder().period(ctl.state().itemPeriod()).filter(kind).offers(OFFERS.equals(tab))).build();
-		ctl.load("item", () -> ctl.sources().getLedger().item(ctl.scope(), id, q, at), s ->
+		load("item", () -> ctl.sources().getLedger().item(ctl.scope(), id, q, at), s ->
 		{
 			if (s.getItemId() == itemId && tab.equals(tabs.getSelected()))
 			{

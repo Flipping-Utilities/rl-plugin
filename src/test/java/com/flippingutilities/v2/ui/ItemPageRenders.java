@@ -183,7 +183,7 @@ public final class ItemPageRenders
 		MigrationSource migration = (MigrationSource) Proxy.newProxyInstance(ItemPageRenders.class.getClassLoader(),
 			new Class<?>[]{MigrationSource.class}, (p, m, a) -> "firstRun".equals(m.getName()) ? FirstRunState.NONE : call(m, none, a));
 		SidebarSources sources = SidebarSources.builder().live(scenes.source()).ledger(ledger).unresolved(none).migration(migration)
-			.actions(scenes.source()).catalog(ItemViewRenders.catalog()).market(new Market(scenes, shot)).icons(SidebarV2Preview.icons())
+			.actions(scenes.source()).catalog(SidebarV2Preview.catalog()).market(new Market(scenes, shot)).icons(SidebarV2Preview.icons())
 			.version(() -> 1).clock(Clock.fixed(Instant.ofEpochMilli(ItemScenes.NOW), ItemScenes.ZONE)).build();
 		r.state.setAllAccounts(shot.allAccounts);
 		boolean[] hold = {false};

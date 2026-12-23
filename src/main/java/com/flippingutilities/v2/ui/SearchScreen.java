@@ -92,7 +92,18 @@ public class SearchScreen extends Screen
 			bind(q, Collections.emptyList());
 			return;
 		}
-		ctl.load("search", () -> search(q), r -> bind(q, r));
+		load("search", () -> search(q), r -> bind(q, r));
+	}
+
+	@Override
+	protected void loadFailed(String key)
+	{
+		// the rows are of what was typed before
+		openNext = false;
+		shown = "";
+		hits = Collections.emptyList();
+		rows.update(hits);
+		none.setVisible(false);
 	}
 
 	private List<SearchHit> search(String q)

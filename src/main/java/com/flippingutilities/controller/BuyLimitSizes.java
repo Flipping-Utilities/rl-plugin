@@ -33,14 +33,20 @@ final class BuyLimitSizes
 		{
 			clientThread.execute(() ->
 			{
-				int found = lookup.applyAsInt(itemId);
-				if (found > 0)
+				try
 				{
-					known.put(itemId, found);
-					learned.run();
+					int found = lookup.applyAsInt(itemId);
+					if (found > 0)
+					{
+						known.put(itemId, found);
+						learned.run();
+					}
 				}
-				// not found (the item stats still load): the next snapshot asks again
-				asked.remove(itemId);
+				finally
+				{
+					// not found (the item stats still load): the next snapshot asks again
+					asked.remove(itemId);
+				}
 			});
 		}
 		return limit == null ? 0 : limit;

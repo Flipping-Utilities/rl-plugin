@@ -419,7 +419,7 @@ final class SidebarV2
 			{
 				f.complete(work.get());
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
 				f.completeExceptionally(e);
 			}

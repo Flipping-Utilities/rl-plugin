@@ -50,8 +50,8 @@ public class SlotStateDrawer {
     private final TooltipManager tooltipManager;
     private final GraphDataLoader graphDataLoader;
 
-    private WikiRequest wikiRequest;
-    private Widget[] slotWidgets;
+    private volatile WikiRequest wikiRequest;
+    private volatile Widget[] slotWidgets;
     private List<Optional<SlotInfo>> slotInfos = new ArrayList<>();
     private final Map<Integer, Widget> slotIdxToQuickLookWidget = new HashMap<>();
 
@@ -126,7 +126,8 @@ public class SlotStateDrawer {
     }
 
     /**
-     * Gatekeeper method to ensure all necessary conditions are met before drawing.
+     * Reads the offers and draws, on the client thread. Any thread may ask (new prices come in on the network's, a
+     * changed setting on the settings panel's).
      */
     public void refreshSlotVisuals() {
         if (
@@ -135,8 +136,10 @@ public class SlotStateDrawer {
         ) {
             return;
         }
-        this.slotInfos = createSlotRepresentation();
-        plugin.getClientThread().invokeLater(() -> draw(slotInfos));
+        plugin.getClientThread().invokeLater(() -> {
+            this.slotInfos = createSlotRepresentation();
+            draw(slotInfos);
+        });
     }
 
     /**

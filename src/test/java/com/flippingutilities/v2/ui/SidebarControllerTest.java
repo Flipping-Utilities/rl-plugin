@@ -85,6 +85,83 @@ public class SidebarControllerTest
 		assertEquals(1, applied.get());
 	}
 
+	/** What the client throws at a call off its thread: an Error, not an exception. The search stayed blank for good. */
+	private static <T> T offTheClientThread()
+	{
+		throw new AssertionError("must be called on client thread");
+	}
+
+	private void runAll()
+	{
+		while (!worker.tasks.isEmpty() || !edt.tasks.isEmpty())
+		{
+			worker.runAll();
+			edt.runAll();
+		}
+	}
+
+	@Test
+	public void anErrorFreesTheKeyAndTellsTheUserOnce()
+	{
+		List<ActionResult> toasts = new ArrayList<>();
+		ctl.onToast(toasts::add);
+		List<Integer> applied = new ArrayList<>();
+		ctl.load("x", SidebarControllerTest::<Integer>offTheClientThread, applied::add);
+		ctl.load("x", SidebarControllerTest::<Integer>offTheClientThread, applied::add); // asked again meanwhile
+		runAll();
+		assertEquals(Collections.singletonList(ActionResult.failed(SidebarController.NOT_READ)), toasts);
+		ctl.load("x", () -> 1, applied::add);
+		runAll();
+		assertEquals(Collections.singletonList(1), applied);
+		ctl.load("x", SidebarControllerTest::<Integer>offTheClientThread, applied::add);
+		runAll();
+		assertEquals("it worked in between: said again", 2, toasts.size());
+	}
+
+	@Test
+	public void aPageThatHasItsOwnMessageGetsEveryFailureAndNoToast()
+	{
+		List<ActionResult> toasts = new ArrayList<>();
+		ctl.onToast(toasts::add);
+		AtomicInteger failed = new AtomicInteger();
+		ctl.load("x", SidebarControllerTest::<Integer>offTheClientThread, v -> { }, failed::incrementAndGet);
+		runAll();
+		// showing it can fail too
+		ctl.load("x", () -> 1, v -> SidebarControllerTest.<Integer>offTheClientThread(), failed::incrementAndGet);
+		runAll();
+		assertEquals(2, failed.get());
+		assertTrue(toasts.isEmpty());
+		List<Integer> applied = new ArrayList<>();
+		ctl.load("x", () -> 1, applied::add, failed::incrementAndGet);
+		runAll();
+		assertEquals(Collections.singletonList(1), applied);
+	}
+
+	@Test
+	public void anErrorEndsAnActionAnUndoAndAQuestion()
+	{
+		List<ActionResult> toasts = new ArrayList<>();
+		ctl.onToast(toasts::add);
+		ctl.act("Backing up…", SidebarControllerTest::<ActionResult>offTheClientThread);
+		assertEquals("Backing up…", ctl.busy());
+		runAll();
+		assertEquals(null, ctl.busy());
+		ctl.undo(SidebarControllerTest::<ActionResult>offTheClientThread);
+		runAll();
+		assertEquals(null, ctl.busy());
+		assertEquals(Arrays.asList("That didn't work. Nothing was changed", "Couldn't undo that"),
+			toasts.stream().map(ActionResult::getMessage).collect(java.util.stream.Collectors.toList()));
+		List<Integer> answers = new ArrayList<>();
+		ctl.ask("Reading…", SidebarControllerTest::<Integer>offTheClientThread, answers::add);
+		runAll();
+		assertEquals(Collections.singletonList(null), answers);
+		assertEquals(null, ctl.busy());
+		List<Throwable> failed = new ArrayList<>();
+		ctl.loadAsync("quote", 1, SidebarControllerTest::<java.util.concurrent.CompletableFuture<Integer>>offTheClientThread, answers::add, failed::add);
+		runAll();
+		assertEquals(1, failed.size());
+	}
+
 	@Test
 	public void actionsToastThenRefreshAndUndoRuns()
 	{

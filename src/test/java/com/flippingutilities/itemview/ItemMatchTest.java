@@ -170,12 +170,12 @@ public class ItemMatchTest
 	/** For the renders. */
 	public static ItemCatalog catalog()
 	{
-		return new RuneLiteItemCatalog(() -> ITEMS, null, TRADED::get);
+		return new RuneLiteItemCatalog(() -> ITEMS, TRADED::get);
 	}
 
 	private static List<String> search(String query, boolean prices)
 	{
-		return new RuneLiteItemCatalog(() -> ITEMS, null, id -> prices ? TRADED.get(id) : 0).search(query, 10).stream().map(ItemRef::getName)
+		return new RuneLiteItemCatalog(() -> ITEMS, id -> prices ? TRADED.get(id) : 0).search(query, 10).stream().map(ItemRef::getName)
 			.collect(Collectors.toList());
 	}
 
@@ -199,7 +199,7 @@ public class ItemMatchTest
 	public void oneItemOfAName()
 	{
 		assertEquals(1, search("whip", true).stream().filter("Abyssal whip"::equals).count());
-		assertEquals("[4151]", new RuneLiteItemCatalog(() -> ITEMS, null, TRADED::get).search("abyssal whip", 9).stream()
+		assertEquals("[4151]", new RuneLiteItemCatalog(() -> ITEMS, TRADED::get).search("abyssal whip", 9).stream()
 			.map(ItemRef::getId).collect(Collectors.toList()).toString());
 	}
 

@@ -95,7 +95,7 @@ public class UnresolvedGroupScreen extends Screen
 		String k = key;
 		if (k != null)
 		{
-			ctl.load("unresolvedGroup", () -> ctl.sources().getUnresolved().group(ctl.scope(), k), g ->
+			load("unresolvedGroup", () -> ctl.sources().getUnresolved().group(ctl.scope(), k), g ->
 			{
 				if (!k.equals(key))
 				{
@@ -192,7 +192,7 @@ public class UnresolvedGroupScreen extends Screen
 		{
 			apply.disabled("Working it out…");
 		}
-		ctl.load("unresolvedGroupPreview", () -> ctl.sources().getUnresolved().previewGroup(ctl.scope(), k, a), p ->
+		load("unresolvedGroupPreview", () -> ctl.sources().getUnresolved().previewGroup(ctl.scope(), k, a), p ->
 		{
 			if (!k.equals(key) || !a.equals(selected) || group == null)
 			{

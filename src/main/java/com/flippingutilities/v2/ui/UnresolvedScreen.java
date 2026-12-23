@@ -93,7 +93,7 @@ public class UnresolvedScreen extends Screen
 	@Override
 	public void refresh()
 	{
-		ctl.load("unresolved", () -> ctl.sources().getUnresolved().unresolved(ctl.scope()), this::bind);
+		load("unresolved", () -> ctl.sources().getUnresolved().unresolved(ctl.scope()), this::bind);
 	}
 
 	/** Opened from the tile or the badge: shows what's new this time, then counts "new" from now. */
@@ -109,7 +109,7 @@ public class UnresolvedScreen extends Screen
 		if (markSeen)
 		{
 			markSeen = false;
-			ctl.load("unresolvedSeen", () ->
+			load("unresolvedSeen", () ->
 			{
 				ctl.sources().getUnresolved().markSeen(ctl.scope());
 				return Boolean.TRUE;

@@ -167,7 +167,7 @@ public class ProfitTab extends Screen
 		long now = ctl.sources().now();
 		ProfitSort order = ctl.state().profitSort();
 		boolean byRecipe = ctl.state().isByRecipe();
-		ctl.load("profit", () -> Shown.of(ctl.sources().getLedger().profit(ctl.scope(), period, now), order, byRecipe), this::bind);
+		load("profit", () -> Shown.of(ctl.sources().getLedger().profit(ctl.scope(), period, now), order, byRecipe), this::bind);
 	}
 
 	/** A snapshot with its rows sorted, built off the EDT. */

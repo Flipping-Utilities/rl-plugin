@@ -102,7 +102,7 @@ public final class HoldingScenes
 		{
 			for (JsonElement e : new Gson().fromJson(in, JsonArray.class))
 			{
-				out.add(new ItemRef(e.getAsJsonArray().get(0).getAsInt(), e.getAsJsonArray().get(1).getAsString(), null, 0));
+				out.add(new ItemRef(e.getAsJsonArray().get(0).getAsInt(), e.getAsJsonArray().get(1).getAsString()));
 			}
 		}
 		catch (java.io.IOException e)
