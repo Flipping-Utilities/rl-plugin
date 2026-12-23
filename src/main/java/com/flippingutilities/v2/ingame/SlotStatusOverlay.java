@@ -67,7 +67,7 @@ class SlotStatusOverlay extends ClickOverlay
 			boolean hover = press != null && mouse != null && press.contains(mouse);
 			List<Object> content = Arrays.asList(face, armed, hover);
 			head.draw(g, SlotRenderer.head(r), content, 0, 1, g2 -> SlotRenderer.head(g2, r, face, armed, hover));
-			Rectangle b = face.getFigure().isEmpty() && !face.isReprice() ? null : SlotRenderer.bar(r);
+			Rectangle b = face.getFigure().isEmpty() && !face.isReprice() ? null : SlotRenderer.frame(r);
 			if (b != null)
 			{
 				bar.draw(g, b, content, 0, 1, g2 -> SlotRenderer.bar(g2, r, face, armed, hover));

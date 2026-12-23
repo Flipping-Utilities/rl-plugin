@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.ui.uiutilities.Letters;
 import com.flippingutilities.v2.live.LimitInfo;
 import com.flippingutilities.v2.live.LiveTax;
 import com.flippingutilities.v2.live.SlotView;
@@ -29,6 +30,7 @@ import net.runelite.client.ui.FontManager;
 public final class SlotTooltip
 {
 	private static final int MAX_TEXT_W = 370;
+	/** From the edge to the letters, above the first line and below the last. */
 	private static final int PAD = 6;
 	private static final int LINE_H = 16;
 	private static final int GAP = 4;
@@ -105,7 +107,7 @@ public final class SlotTooltip
 			}
 		}
 		int width = w + 2 * PAD;
-		int height = PAD + wrapped.size() * LINE_H + 2;
+		int height = 2 * PAD + (wrapped.size() - 1) * LINE_H + Letters.height(regular);
 		int y = slot.y + slot.height + GAP;
 		if (y + height > canvas.y + canvas.height)
 		{
@@ -123,13 +125,14 @@ public final class SlotTooltip
 		g.fillRect(b.x, b.y, b.width, b.height);
 		g.setColor(EDGE);
 		g.drawRect(b.x, b.y, b.width - 1, b.height - 1);
-		int baseline = b.y + LINE_H;
+		int top = b.y + PAD;
 		for (int i = 0; i < l.getLines().size(); i++)
 		{
 			Seg line = l.getLines().get(i);
-			g.setFont(i < l.getTitleLines() ? FontManager.getRunescapeBoldFont() : FontManager.getRunescapeFont());
-			Palette.DARK.text(g, line.getText(), b.x + PAD, baseline, line.getColor());
-			baseline += LINE_H;
+			Font f = i < l.getTitleLines() ? FontManager.getRunescapeBoldFont() : FontManager.getRunescapeFont();
+			g.setFont(f);
+			Palette.DARK.text(g, line.getText(), b.x + PAD, Letters.under(f, top), line.getColor());
+			top += LINE_H;
 		}
 	}
 

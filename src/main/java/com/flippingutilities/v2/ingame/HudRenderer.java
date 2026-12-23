@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.ui.uiutilities.Letters;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.ui.SessionText;
@@ -24,9 +25,13 @@ public final class HudRenderer
 	private static final Color BG = new Color(70, 61, 50, 156);
 	private static final Color BORDER = new Color(56, 48, 35);
 	private static final int WIDTH = 150;
-	private static final int PAD = 5;
-	private static final int LINE = 15;
-	private static final int GLYPH = 11;
+	/** From the edge to the letters, on every side. */
+	private static final int PAD = 6;
+	/** Between the letters of two lines. */
+	private static final int GAP = 5;
+	/** The fonts keep a pixel free beside each letter. */
+	private static final int TEXT_X = PAD - 1;
+	private static final int GLYPH = 12;
 	private static final SlotView.State[] ORDER = {SlotView.State.OUTBID, SlotView.State.IDLE, SlotView.State.DONE, SlotView.State.COMPETITIVE};
 
 	/** What the box says; the same value draws the same box. */
@@ -62,8 +67,9 @@ public final class HudRenderer
 
 	static Dimension size(Model m)
 	{
-		int lines = 1 + (m.counts.isEmpty() ? 0 : 1);
-		return new Dimension(WIDTH, PAD * 2 + LINE * lines + 11);
+		int regular = Letters.height(FontManager.getRunescapeFont());
+		int small = Letters.height(FontManager.getRunescapeSmallFont());
+		return new Dimension(WIDTH, PAD * 2 + regular + GAP + small + (m.counts.isEmpty() ? 0 : GAP + regular));
 	}
 
 	static void paint(Graphics2D g, Model m)
@@ -76,21 +82,24 @@ public final class HudRenderer
 
 		Font regular = FontManager.getRunescapeFont();
 		g.setFont(regular);
-		int y = PAD + g.getFontMetrics().getAscent() - 1;
+		int top = PAD;
 		SessionText s = m.session;
-		row(g, "Session", s.getProfit(), Color.WHITE, s.isStarted() ? s.getColor() : Theme.DETAIL, y);
-		y += 13;
-		g.setFont(FontManager.getRunescapeSmallFont());
-		row(g, s.getFrom(), s.getRate(), Theme.DETAIL, Theme.DETAIL, y);
+		row(g, "Session", s.getProfit(), Color.WHITE, s.isStarted() ? s.getColor() : Theme.DETAIL, Letters.under(regular, top));
+		top += Letters.height(regular) + GAP;
+		Font small = FontManager.getRunescapeSmallFont();
+		g.setFont(small);
+		row(g, s.getFrom(), s.getRate(), Theme.DETAIL, Theme.DETAIL, Letters.under(small, top));
+		top += Letters.height(small) + GAP;
 		g.setFont(regular);
-		y += LINE;
 		if (m.counts.isEmpty())
 		{
 			return;
 		}
-		Palette.DARK.text(g, "Offers", PAD, y, Color.WHITE);
+		int y = Letters.under(regular, top);
+		int glyphY = Letters.beside(regular, y, GLYPH);
+		Palette.DARK.text(g, "Offers", TEXT_X, y, Color.WHITE);
 		FontMetrics fm = g.getFontMetrics();
-		int x = WIDTH - PAD;
+		int x = WIDTH - TEXT_X;
 		for (int i = ORDER.length - 1; i >= 0; i--)
 		{
 			Integer n = m.counts.get(ORDER[i]);
@@ -102,9 +111,9 @@ public final class HudRenderer
 			String t = String.valueOf(n);
 			x -= fm.stringWidth(t);
 			Palette.DARK.text(g, t, x, y, c);
-			x -= GLYPH + 2;
-			glyph(ORDER[i]).paint(g, x, y - GLYPH + 1, GLYPH, c);
-			x -= 6;
+			x -= GLYPH + 1;
+			glyph(ORDER[i]).paint(g, x, glyphY, GLYPH, c);
+			x -= 4;
 		}
 	}
 
@@ -115,7 +124,7 @@ public final class HudRenderer
 
 	private static void row(Graphics2D g, String left, String right, Color lc, Color rc, int y)
 	{
-		Palette.DARK.text(g, left, PAD, y, lc);
-		Palette.DARK.text(g, right, WIDTH - PAD - g.getFontMetrics().stringWidth(right), y, rc);
+		Palette.DARK.text(g, left, TEXT_X, y, lc);
+		Palette.DARK.text(g, right, WIDTH - TEXT_X - g.getFontMetrics().stringWidth(right), y, rc);
 	}
 }

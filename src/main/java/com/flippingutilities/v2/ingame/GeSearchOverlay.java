@@ -1,9 +1,11 @@
 package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.ui.widgets.ChartLayer;
+import com.flippingutilities.ui.uiutilities.Letters;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.ui.components.Seg;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
@@ -137,8 +139,9 @@ class GeSearchOverlay extends Overlay
 			Rectangle box = r.box;
 			r.layer.draw(g, box, line, 0, 1, g2 ->
 			{
-				g2.setFont(FontManager.getRunescapeSmallFont());
-				pal.text(g2, line, box.x, box.y + box.height - 1);
+				Font f = FontManager.getRunescapeSmallFont();
+				g2.setFont(f);
+				pal.text(g2, line, box.x, Letters.centred(f, box));
 			});
 		}
 	}
