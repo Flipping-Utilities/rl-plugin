@@ -7,7 +7,7 @@ import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
-import com.flippingutilities.v2.ui.model.DayBar;
+import com.flippingutilities.v2.ui.model.ProfitBar;
 import com.flippingutilities.v2.ui.model.FirstRunState;
 import com.flippingutilities.v2.ui.model.HistoryEntry;
 import com.flippingutilities.v2.ui.model.HistoryGroup;
@@ -259,10 +259,10 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		items.add(row("i-brew", BREW, "Saradomin brew(4)", 412_000, 22, 0.011, 6 * D, null, scale));
 		List<ProfitRow> recipes = new ArrayList<>();
 		recipes.add(ProfitRow.builder().key("r-blowpipe").itemId(BLOWPIPE).name("Toxic blowpipe").recipe(true)
-			.made((int) Math.max(1, Math.round(4 * scale))).profit(Math.round(4_880_000 * scale)).roi(0.054)
+			.qty(Math.max(1, Math.round(4 * scale))).profit(Math.round(4_880_000 * scale)).roi(0.054)
 			.lastAt(baseNow - 2 * D).build());
 		recipes.add(ProfitRow.builder().key("r-ags").itemId(AGS).name("Armadyl godsword").recipe(true)
-			.made(1).profit(310_000).roi(0.021).lastAt(baseNow - 3 * D).build());
+			.qty(1).flips(1).profit(310_000).roi(0.021).lastAt(baseNow - 3 * D).build());
 		long profit = Math.round(WEEK_PROFIT * scale);
 		int flips = (int) Math.max(1, Math.round(212 * scale));
 		Long gph = period.getKind() == Period.Kind.ALL ? null : 1_100_000L;
@@ -321,7 +321,7 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 			.flips((int) Math.max(1, Math.round(flips * scale))).roi(roi).lastAt(baseNow - ago).accountName(account).build();
 	}
 
-	private List<DayBar> bars(Period period, long nowMs)
+	private List<ProfitBar> bars(Period period, long nowMs)
 	{
 		LocalDate today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate();
 		int days;
@@ -344,22 +344,22 @@ public final class SampleSidebarData implements LiveSource, LedgerSource, Unreso
 		long[][] week = {
 			{4_100_000, 900_000, 0}, {6_300_000, 600_000, 0}, {-900_000, 0, 0}, {5_200_000, 0, 1_900_000},
 			{7_400_000, 1_200_000, 0}, {5_600_000, 0, 0}, {3_400_000, 450_000, 0}};
-		List<DayBar> out = new ArrayList<>();
+		List<ProfitBar> out = new ArrayList<>();
 		for (int i = days - 1; i >= 0; i--)
 		{
 			long[] v = week[(int) ((today.toEpochDay() - i) % 7 + 7) % 7];
-			out.add(new DayBar(today.minusDays(i), 1, v[0], v[1], v[2]));
+			out.add(ProfitBar.of(today.minusDays(i).atStartOfDay(), ProfitBar.Unit.DAYS, 1, false, v[0], v[1], v[2]));
 		}
 		return out;
 	}
 
-	private List<DayBar> weekly(LocalDate today, int weeks)
+	private List<ProfitBar> weekly(LocalDate today, int weeks)
 	{
-		List<DayBar> out = new ArrayList<>();
+		List<ProfitBar> out = new ArrayList<>();
 		for (int i = weeks - 1; i >= 0; i--)
 		{
 			long f = 30_000_000 + (i * 7_919_000L % 21_000_000) - (i == 9 ? 38_000_000 : 0);
-			out.add(new DayBar(today.minusWeeks(i), 7, f, (i % 3) * 2_100_000L, i % 4 == 0 ? 5_000_000 : 0));
+			out.add(ProfitBar.of(today.minusWeeks(i).atStartOfDay(), ProfitBar.Unit.DAYS, 7, false, f, (i % 3) * 2_100_000L, i % 4 == 0 ? 5_000_000 : 0));
 		}
 		return out;
 	}

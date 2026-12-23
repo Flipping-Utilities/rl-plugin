@@ -12,7 +12,7 @@ import com.flippingutilities.v2.ui.model.ItemPageSnapshot.Sales;
 import com.flippingutilities.v2.ui.model.ItemQuery;
 import com.flippingutilities.v2.ui.model.MoveTarget;
 import com.flippingutilities.v2.ui.model.Period;
-import com.flippingutilities.v2.ui.model.ProfitRow;
+import com.flippingutilities.v2.ui.model.ProfitSnapshot;
 import com.flippingutilities.v2.ui.model.SwapPreview;
 import com.flippingutilities.v2.ui.model.TradeChoice;
 import java.util.Arrays;
@@ -222,10 +222,9 @@ public class ItemPageTest
 			for (Period p : Arrays.asList(Period.ALL, Period.LAST_30D, Period.THIS_WEEK, Period.TODAY))
 			{
 				Map<Integer, Long> tab = new HashMap<>();
-				for (ProfitRow r : source.profit(scope, p, ItemScenes.NOW).getItems())
-				{
-					tab.merge(r.getItemId(), r.getProfit(), Long::sum);
-				}
+				ProfitSnapshot profit = source.profit(scope, p, ItemScenes.NOW);
+				profit.getItems().forEach(r -> tab.merge(r.getItemId(), r.getProfit(), Long::sum));
+				profit.getRecipes().forEach(r -> tab.merge(r.getItemId(), r.getProfit(), Long::sum));
 				for (int item : new int[]{ItemScenes.AGS, ItemScenes.WHIP, ItemScenes.NATURE, ItemScenes.BOW, ItemScenes.HILT, ItemScenes.BLADE, ItemScenes.PAGE})
 				{
 					ItemPageSnapshot s = source.item(scope, item, ItemQuery.all(p), ItemScenes.NOW);

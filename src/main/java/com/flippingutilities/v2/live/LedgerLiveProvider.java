@@ -6,6 +6,7 @@ import com.flippingutilities.v2.ledger.Ledger;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.OldSales;
+import com.flippingutilities.v2.ledger.PeriodTotals;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Refs;
@@ -549,23 +550,25 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		{
 			OldSales before = oldSales(l);
 			profit = before.getProfit();
-			flips = (int) (before.getCount() - before.getUnknownCount());
+			flips = (int) before.getFlips();
 			missing = (int) before.getUnknownCount();
 			Map<String, List<TransactionRecord>> session = new LinkedHashMap<>();
+			Set<String> counted = new HashSet<>();
 			for (TransactionRecord x : l.getRecent())
 			{
 				if (accountId.equals(x.getAccount()) && x.getClosedAt() >= sessionStartMs)
 				{
+					String trade = tradeOf(x);
 					if (x.getProfit() != null)
 					{
 						profit += x.getProfit();
-						flips++;
+						// an offer that takes hours is recorded in parts: still one flip; and units gone or moved are none
+						flips += PeriodTotals.isSale(x.getType()) && (trade == null || counted.add(trade)) ? 1 : 0;
 					}
 					else
 					{
 						missing++;
 					}
-					String trade = tradeOf(x);
 					if (trade != null)
 					{
 						session.computeIfAbsent(trade, k -> new ArrayList<>()).add(x);
@@ -696,14 +699,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	/** The sell trade a transaction realizes (its first output fill), or null. */
 	static String tradeOf(TransactionRecord x)
 	{
-		for (Leg leg : x.getOutputs())
-		{
-			if (Refs.isFill(leg.getRef()))
-			{
-				return Refs.id(leg.getRef());
-			}
-		}
-		return null;
+		return PeriodTotals.saleOf(x);
 	}
 
 	/** A transaction of {@code trade}: its fills are that trade's, or a trade the fill coalescer split from it. */

@@ -43,7 +43,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
@@ -112,7 +111,8 @@ final class ItemPages
 	{
 		final Map<String, String> accounts;
 		final int itemId;
-		final Long hidden;
+		/** From when on each account shows its history; no entry: all of it. */
+		final Map<String, Long> hidden;
 		final long generation;
 		final Map<String, TradeEdits.Item> edit = new HashMap<>();
 		/** Newest first. */
@@ -120,7 +120,7 @@ final class ItemPages
 		final List<Row> offers = new ArrayList<>();
 		final List<ChartFill> fills = new ArrayList<>();
 
-		Book(Map<String, String> accounts, int itemId, Long hidden, long generation)
+		Book(Map<String, String> accounts, int itemId, Map<String, Long> hidden, long generation)
 		{
 			this.accounts = accounts;
 			this.itemId = itemId;
@@ -128,14 +128,19 @@ final class ItemPages
 			this.generation = generation;
 		}
 
-		boolean is(Map<String, String> accounts, int itemId, Long hidden, long generation)
+		boolean is(Map<String, String> accounts, int itemId, Map<String, Long> hidden, long generation)
 		{
-			return itemId == this.itemId && generation == this.generation && accounts.equals(this.accounts) && Objects.equals(hidden, this.hidden);
+			return itemId == this.itemId && generation == this.generation && accounts.equals(this.accounts) && hidden.equals(this.hidden);
+		}
+
+		boolean shows(String account, long at)
+		{
+			return at >= hidden.getOrDefault(account, 0L);
 		}
 	}
 
 	/** @param accounts the names of the accounts shown, by id */
-	private Book book(Map<String, String> accounts, int itemId, Long hidden)
+	private Book book(Map<String, String> accounts, int itemId, Map<String, Long> hidden)
 	{
 		V2Runtime r = runtimes.get();
 		long generation = r.snapshot().getGeneration();
@@ -183,7 +188,7 @@ final class ItemPages
 		Map<String, List<TransactionRecord>> sales = new LinkedHashMap<>();
 		for (TransactionRecord x : h.getTransactions())
 		{
-			if (account.equals(x.getAccount()) && (b.hidden == null || x.getClosedAt() >= b.hidden))
+			if (account.equals(x.getAccount()) && b.shows(account, x.getClosedAt()))
 			{
 				sales.computeIfAbsent(saleKey(x, zone.get()), k -> new ArrayList<>(1)).add(x);
 			}
@@ -208,7 +213,7 @@ final class ItemPages
 
 	private static void addIfShown(Book b, List<Row> to, Row x)
 	{
-		if (b.hidden == null || x.at >= b.hidden)
+		if (b.shows(x.account, x.at))
 		{
 			to.add(x);
 		}
@@ -337,7 +342,7 @@ final class ItemPages
 		Map<String, Row> rows = new LinkedHashMap<>();
 		for (Ledger.OpenUnits u : p.getOpenLots())
 		{
-			if (b.hidden != null && u.orderTime < b.hidden)
+			if (!b.shows(account, u.orderTime))
 			{
 				continue;
 			}
@@ -362,8 +367,12 @@ final class ItemPages
 
 	// ------------------------------------------------------------------ the page
 
-	/** Fills in what the item's past has to say. */
-	void fill(ItemPageSnapshot.ItemPageSnapshotBuilder out, Map<String, String> accounts, int itemId, Long hidden, ItemQuery q, Period.Range range,
+	/**
+	 * Fills in what the item's past has to say.
+	 *
+	 * @param hidden from when on each account shows its history, for those that hide some
+	 */
+	void fill(ItemPageSnapshot.ItemPageSnapshotBuilder out, Map<String, String> accounts, int itemId, Map<String, Long> hidden, ItemQuery q, Period.Range range,
 		long nowMs)
 	{
 		Book b = book(accounts, itemId, hidden);

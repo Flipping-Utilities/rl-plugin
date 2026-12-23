@@ -886,7 +886,7 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			PeriodTotals.Row t = reports.totals(Collections.singletonList(new TimeSpan(from, state.hotStart)),
 				Collections.singleton(account)).get(0).getTotal();
-			return new OldSales(t.getCount(), t.getProfit(), t.getUnknownCount(), version);
+			return new OldSales(t.flips(), t.getProfit(), t.getUnknownCount(), version);
 		});
 	}
 
@@ -909,14 +909,21 @@ public final class LedgerEngine implements AutoCloseable
 	 */
 	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs)
 	{
+		return salesMissingBuys(account, fromMs, Long.MAX_VALUE);
+	}
+
+	/** Those from {@code fromMs} up to {@code toMs}. */
+	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs, long toMs)
+	{
 		return run(() -> {
 			int first = IndexMath.epochMonth(Math.max(0, fromMs));
+			int last = IndexMath.epochMonth(Math.max(0, Math.min(toMs, MAX_TOTALS_MS) - 1));
 			int hot = IndexMath.epochMonth(state.hotStart);
 			Set<Integer> items = new HashSet<>();
 			for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
 			{
 				int month = IndexMath.Acc.monthOf(e.getKey());
-				if (month < first || e.getValue()[IndexMath.MISSING_QTY] <= 0 || !account.equals(state.index.accountOf(e.getKey())))
+				if (month < first || month > last || e.getValue()[IndexMath.MISSING_QTY] <= 0 || !account.equals(state.index.accountOf(e.getKey())))
 				{
 					continue;
 				}
@@ -941,11 +948,19 @@ public final class LedgerEngine implements AutoCloseable
 					}
 				}
 			}
+			// older sales can be in memory too, without the transactions that pay for them
+			long from = Math.max(fromMs, state.hotStart);
 			int n = 0;
 			for (TradeRecord t : state.hot.trades().values())
 			{
-				if (!t.isBuy() && t.getUpdatedAt() >= fromMs && account.equals(t.getAccount()) && items.contains(t.getItemId())
-					&& LastPrices.counts(t) && matched.getOrDefault(t.getId(), 0L) < t.getFilledQty())
+				if (t.isBuy() || t.getUpdatedAt() < from || t.getUpdatedAt() >= toMs || !account.equals(t.getAccount())
+					|| !items.contains(t.getItemId()) || !LastPrices.counts(t))
+				{
+					continue;
+				}
+				long paid = matched.getOrDefault(t.getId(), 0L);
+				// an offer that was open when the hot window began has its first part's transactions on disk
+				if (t.getCreatedAt() < state.hotStart ? paid == 0 : paid < t.getFilledQty())
 				{
 					n++;
 				}
