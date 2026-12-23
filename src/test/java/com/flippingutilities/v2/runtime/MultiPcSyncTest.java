@@ -592,6 +592,7 @@ public class MultiPcSyncTest
 		a.login(h("6201"), name);
 		a.awaitUpgraded(name);
 		settle();
+		Files.deleteIfExists(a.root.resolve(name + ".json")); // a restore imports it again: not what is measured here
 		Filepath file = Filepath.Unchecked.getRooted(a.root).joinSegment("mine.jsonl");
 		a.rt.backupTo(h("6201"), file).join();
 		a.flip(h("6201"), 12934, 100, 140, 150);
@@ -1584,12 +1585,15 @@ public class MultiPcSyncTest
 	// ------------------------------------------------------------------ an account whose folder is new here
 
 	private static final String NEW_FOLDER = "9801";
+	/** Set apart by run in the random test: account ids are global on the site. */
+	private String folderSuffix = "";
+
+	/** An item no generated 1.x history has: what is held of it is what the test traded. */
+	private static final int LOGS = 1515;
 
 	private Pc one;
 	private Pc other;
 	private String player;
-	/** What the account holds of the item these tests trade before they do. */
-	private long heldBefore;
 
 	/** Two PCs with one account, as SyncV2Wiring has them: {@link #one} plays it. */
 	private void onePlaysTwoHaveIt(long seed) throws Exception
@@ -1606,7 +1610,6 @@ public class MultiPcSyncTest
 		other.awaitUpgraded(player);
 		one.login(h(NEW_FOLDER), player);
 		settle();
-		heldBefore = holdsAll(one, 12934);
 	}
 
 	private Filepath backup(Pc p) throws Exception
@@ -1616,15 +1619,10 @@ public class MultiPcSyncTest
 		return file;
 	}
 
-	private long holdsAll(Pc p, int item)
+	private long holds(Pc p, int item)
 	{
 		LedgerPosition q = p.rt.snapshot().position(h(NEW_FOLDER), item);
 		return q == null ? 0 : q.getHeldQty();
-	}
-
-	private long holds(Pc p, int item)
-	{
-		return holdsAll(p, item) - heldBefore;
 	}
 
 	private Long unitsOf(Pc p, String id)
@@ -1651,22 +1649,22 @@ public class MultiPcSyncTest
 	public void restoredThenTraded() throws Exception
 	{
 		onePlaysTwoHaveIt(53);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		settle();
 		Filepath file = backup(one);
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
 		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
 		settle();
 		check("restored");
-		assertEquals("sold after the backup", 0, holds(one, 12934));
+		assertEquals("sold after the backup", 0, holds(one, LOGS));
 		for (int i = 0; i < 3; i++)
 		{
-			one.flip(h(NEW_FOLDER), 12934, 100, 150, 160 + i);
+			one.flip(h(NEW_FOLDER), LOGS, 100, 150, 160 + i);
 			settle();
 		}
-		one.offer(h(NEW_FOLDER), 12934, true, 50, 100);
-		one.offer(h(NEW_FOLDER), 12934, false, 50, 200);
+		one.offer(h(NEW_FOLDER), LOGS, true, 50, 100);
+		one.offer(h(NEW_FOLDER), LOGS, false, 50, 200);
 		settle();
 		stays("restored, then traded");
 	}
@@ -1677,12 +1675,12 @@ public class MultiPcSyncTest
 	{
 		onePlaysTwoHaveIt(59);
 		Filepath file = backup(one);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		settle();
 		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
-		assertEquals(0, holds(one, 12934));
+		assertEquals(0, holds(one, LOGS));
 		assertTrue("the flip", siteState().live.values().stream().anyMatch(t -> t.getProfit() != null && !t.getOutputs().isEmpty()
 			&& t.getOutputs().get(0).getRef().startsWith("f:" + one.lastTrade)));
 		stays("restored, then sold what was bought since");
@@ -1727,7 +1725,7 @@ public class MultiPcSyncTest
 		one.login(h(NEW_FOLDER), player);
 		settle();
 		Filepath file = backup(one);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		shows(one, h(NEW_FOLDER), id, 400, false);
 		one.logout(h(NEW_FOLDER));
 		one.login(h(NEW_FOLDER), player);
@@ -1735,7 +1733,7 @@ public class MultiPcSyncTest
 		one.rt.otherPcsMs = 1;
 		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
 		awaitTrue("the wait is over", () -> !one.rt.holdsOffers(h(NEW_FOLDER)));
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		shows(one, h(NEW_FOLDER), id, 700, false);
 		one.rt.tickNow().join();
 		assertTrue("no result before the pull: " + one.ledger.isWriter(h(NEW_FOLDER)), !one.rt.engine().writes(h(NEW_FOLDER)));
@@ -1744,8 +1742,258 @@ public class MultiPcSyncTest
 		shows(one, h(NEW_FOLDER), id, 1000, false);
 		settle();
 		assertEquals(Long.valueOf(1000), siteState().fills.get(id));
-		assertEquals(0, holds(one, 12934));
+		assertEquals(0, holds(one, LOGS));
 		stays("the wait ran out");
+	}
+
+	/** An order in the GE, as the player's screen has it. */
+	private static final class Offer
+	{
+		final String id = UUID.randomUUID().toString();
+		int item;
+		boolean buy;
+		int slot;
+		long total;
+		long filled;
+		long price;
+		long placedAt;
+	}
+
+	private void shows(Pc p, Offer o, boolean atLogin)
+	{
+		long at = site.now();
+		p.rt.observe(h(NEW_FOLDER), TradeRecord.builder().id(o.id).account(h(NEW_FOLDER)).itemId(o.item).buy(o.buy).slot(o.slot)
+			.offerPrice(o.price).totalQty(o.total).filledQty(o.filled).spent(o.filled * o.price)
+			.state(o.filled == o.total ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(o.placedAt).updatedAt(at).source("plugin").build(),
+			atLogin ? 0 : at, at, atLogin ? Quality.OFFLINE : Quality.LIVE);
+		p.rt.read(() -> null).join();
+		site.advanceQuietly(1_000);
+	}
+
+	/**
+	 * Random play on two PCs with restores, deletes, crashes and lost connections in between, at any moment of an order. What the
+	 * GE sold and bought is on both PCs and the site at the end, once. {@code -Dv2.folders.seeds=1,2} replays seeds,
+	 * {@code -Dv2.folders.runs=} runs that many.
+	 */
+	@Test
+	public void randomFoldersOnTwoPcs() throws Exception
+	{
+		String one = System.getProperty("v2.folders.seeds");
+		List<Long> seeds = new ArrayList<>();
+		for (int i = 1; one == null && i <= Integer.getInteger("v2.folders.runs", 8); i++)
+		{
+			seeds.add((long) i);
+		}
+		for (String x : one == null ? new String[0] : one.split(","))
+		{
+			seeds.add(Long.parseLong(x.trim()));
+		}
+		for (long seed : seeds)
+		{
+			StringBuilder story = new StringBuilder("seed " + seed);
+			try
+			{
+				randomFolders(seed, story);
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError(story + ": " + e.getMessage(), e);
+			}
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+			folderRun++;
+		}
+	}
+
+	private int folderRun;
+
+	private void randomFolders(long seed, StringBuilder story) throws Exception
+	{
+		Random rnd = new Random(seed);
+		String before = folderSuffix;
+		folderSuffix = String.valueOf(folderRun);
+		onePlaysTwoHaveIt(1000 + seed);
+		Pc p = one;
+		Map<String, Long> traded = new TreeMap<>();
+		Offer[] ge = new Offer[8];
+		Filepath[] backups = new Filepath[2];
+		int[] items = {LOGS, 560, 561};
+		for (int step = 0; step < 60; step++)
+		{
+			int op = rnd.nextInt(100);
+			if (op < 45)
+			{
+				int slot = rnd.nextInt(8);
+				Offer o = ge[slot];
+				if (o == null)
+				{
+					o = new Offer();
+					o.item = items[rnd.nextInt(items.length)];
+					o.buy = rnd.nextInt(5) < 3;
+					o.slot = slot;
+					o.total = 10 + rnd.nextInt(500);
+					o.price = 100 + rnd.nextInt(60);
+					o.placedAt = site.now();
+					ge[slot] = o;
+				}
+				o.filled = rnd.nextInt(3) == 0 ? o.total : Math.min(o.total, o.filled + 1 + rnd.nextInt((int) o.total));
+				shows(p, o, false);
+				story.append(" s").append(slot).append('=').append(o.filled).append('/').append(o.total);
+				if (o.filled == o.total)
+				{
+					traded.put(o.id, o.total);
+					ge[slot] = null;
+				}
+			}
+			else if (op < 60)
+			{
+				p.tick();
+				other(p).tick();
+				story.append(" tick");
+			}
+			else if (op < 68)
+			{
+				p.net.offline = !p.net.offline;
+				story.append(p.net.offline ? " offline" : " online");
+			}
+			else if (op < 73)
+			{
+				site.advance(rnd.nextInt(3) == 0 ? 3_700_000 : 40_000);
+				p.rt.tickNow().join();
+				story.append(" later");
+			}
+			else if (op < 78)
+			{
+				int i = p == one ? 0 : 1;
+				backups[i] = backup(p);
+				story.append(" backup");
+			}
+			else if (op < 83)
+			{
+				p.logout(h(NEW_FOLDER));
+				login(p, ge);
+				story.append(" relogin");
+			}
+			else if (op < 87)
+			{
+				p.crash();
+				p.restart();
+				login(p, ge);
+				story.append(" crash");
+			}
+			else
+			{
+				// everything finished is on the site first: what only this PC has is lost with its folder, that is what it is for
+				p.net.offline = false;
+				settle();
+				boolean cut = rnd.nextBoolean();
+				if (cut)
+				{
+					p.net.offline = true;
+					if (rnd.nextBoolean())
+					{
+						p.engine.requestSync();
+						p.engine.tick(); // it knows
+					}
+				}
+				site.advanceQuietly(1_000); // folders set aside are named by the time
+				Filepath from = backups[p == one ? 0 : 1];
+				p.rt.otherPcsMs = rnd.nextInt(3) == 0 ? 1 : V2Runtime.OTHER_PCS_MS;
+				if (op < 93 && from != null)
+				{
+					p.rt.restoreFrom(h(NEW_FOLDER), from).join();
+					story.append(cut ? " restore-offline" : " restore");
+				}
+				else if (op < 96)
+				{
+					p.logout(h(NEW_FOLDER));
+					p.rt.deleteAccount(h(NEW_FOLDER), true).join();
+					login(p, ge);
+					story.append(cut ? " delete-offline" : " delete");
+				}
+				else
+				{
+					// the other PC goes on, with nothing left in the GE
+					p.net.offline = false;
+					finish(p, ge, traded);
+					p.logout(h(NEW_FOLDER));
+					settle();
+					p = other(p);
+					login(p, ge);
+					story.append(" pc ").append(p.name);
+				}
+				if (rnd.nextInt(4) == 0)
+				{
+					p.crash();
+					p.restart();
+					login(p, ge);
+					story.append(" crash");
+				}
+			}
+		}
+		one.net.offline = false;
+		other.net.offline = false;
+		settle();
+		finish(p, ge, traded);
+		p.logout(h(NEW_FOLDER));
+		settle();
+		site.advance(3_700_000);
+		settle();
+		Map<String, Long> fills = siteState().fills;
+		for (Map.Entry<String, Long> e : traded.entrySet())
+		{
+			assertEquals("units of order " + e.getKey(), e.getValue(), fills.get(e.getKey()));
+		}
+		// refused once and no trouble: a result made from units the site had otherwise, and voided here (nobody has it at the
+		// end); one made while a result voided here was still on the site. Neither may cost a repair, a pull of everything
+		synchronized (refusals)
+		{
+			refusals.clear();
+		}
+		for (Pc x : pcs)
+		{
+			com.google.gson.JsonObject merge = x.rt.read(() -> x.rt.profile().account(h(NEW_FOLDER)).state().section("sync"))
+				.join().getAsJsonObject("merge");
+			assertFalse("repaired: " + x + " " + merge, merge != null && merge.has("repairs"));
+		}
+		check("in the end");
+		folderSuffix = before;
+	}
+
+	private Pc other(Pc p)
+	{
+		return p == one ? other : one;
+	}
+
+	/** Logged in: the tracker shows every order as the GE has it. */
+	private void login(Pc p, Offer[] ge)
+	{
+		p.login(h(NEW_FOLDER), player);
+		for (Offer o : ge)
+		{
+			if (o != null)
+			{
+				shows(p, o, true);
+			}
+		}
+	}
+
+	private void finish(Pc p, Offer[] ge, Map<String, Long> traded)
+	{
+		for (int i = 0; i < ge.length; i++)
+		{
+			if (ge[i] != null)
+			{
+				ge[i].filled = ge[i].total;
+				shows(p, ge[i], false);
+				traded.put(ge[i].id, ge[i].total);
+				ge[i] = null;
+			}
+		}
 	}
 
 	/** The site can't be reached: the restored account records at once, and what it recorded is put right after the pull. */
@@ -1759,7 +2007,7 @@ public class MultiPcSyncTest
 		one.login(h(NEW_FOLDER), player);
 		settle();
 		Filepath file = backup(one);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		shows(one, h(NEW_FOLDER), id, 400, false);
 		one.logout(h(NEW_FOLDER));
 		one.login(h(NEW_FOLDER), player);
@@ -1769,7 +2017,7 @@ public class MultiPcSyncTest
 		one.engine.requestSync();
 		one.engine.tick();
 		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		String sale = one.lastTrade;
 		shows(one, h(NEW_FOLDER), id, 700, false);
 		one.logout(h(NEW_FOLDER));
@@ -1787,7 +2035,7 @@ public class MultiPcSyncTest
 		one.login(h(NEW_FOLDER), player);
 		settle();
 		assertEquals(Long.valueOf(1000), siteState().fills.get(id));
-		assertEquals(0, holds(one, 12934));
+		assertEquals(0, holds(one, LOGS));
 		stays("restored offline");
 	}
 
@@ -1817,17 +2065,17 @@ public class MultiPcSyncTest
 	public void restoredWhileTheOtherPcPlays() throws Exception
 	{
 		onePlaysTwoHaveIt(65);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		settle();
 		Filepath file = backup(one);
 		one.logout(h(NEW_FOLDER));
 		settle();
 		other.login(h(NEW_FOLDER), player);
 		settle();
-		other.offer(h(NEW_FOLDER), 12934, false, 60, 170);
+		other.offer(h(NEW_FOLDER), LOGS, false, 60, 170);
 		other.tick();
 		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
-		other.offer(h(NEW_FOLDER), 12934, false, 40, 171);
+		other.offer(h(NEW_FOLDER), LOGS, false, 40, 171);
 		one.tick();
 		other.flip(h(NEW_FOLDER), 561, 500, 120, 131);
 		other.tick();
@@ -1836,7 +2084,7 @@ public class MultiPcSyncTest
 		check("restored while the other plays");
 		other.logout(h(NEW_FOLDER));
 		one.login(h(NEW_FOLDER), player);
-		one.flip(h(NEW_FOLDER), 12934, 30, 150, 160);
+		one.flip(h(NEW_FOLDER), LOGS, 30, 150, 160);
 		settle();
 		stays("then played here");
 	}
@@ -1847,7 +2095,7 @@ public class MultiPcSyncTest
 	{
 		onePlaysTwoHaveIt(66);
 		Filepath file = backup(one);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		settle();
 		one.net.offline = true;
 		one.rt.restoreFrom(h(NEW_FOLDER), file).join();
@@ -1855,9 +2103,9 @@ public class MultiPcSyncTest
 		one.net.offline = false;
 		one.restart();
 		one.login(h(NEW_FOLDER), player);
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
-		assertEquals(0, holds(one, 12934));
+		assertEquals(0, holds(one, LOGS));
 		stays("crashed after the restore");
 	}
 
@@ -1866,7 +2114,7 @@ public class MultiPcSyncTest
 	public void deletedThenPlayedAgain() throws Exception
 	{
 		onePlaysTwoHaveIt(57);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		one.logout(h(NEW_FOLDER));
 		settle();
 		check("before the delete");
@@ -1874,9 +2122,9 @@ public class MultiPcSyncTest
 		settle();
 		site.advance(130_000);
 		one.login(h(NEW_FOLDER), player);
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
-		assertEquals(0, holds(one, 12934));
+		assertEquals(0, holds(one, LOGS));
 		stays("deleted, then played again");
 	}
 
@@ -1885,19 +2133,19 @@ public class MultiPcSyncTest
 	public void deletedWhileTheOtherPcPlays() throws Exception
 	{
 		onePlaysTwoHaveIt(56);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		one.logout(h(NEW_FOLDER));
 		settle();
 		one.rt.deleteAccount(h(NEW_FOLDER), true).join();
 		settle();
 		other.login(h(NEW_FOLDER), player);
-		other.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		other.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
 		check("deleted, and back with the other PC's lines");
 		other.logout(h(NEW_FOLDER));
 		settle();
 		one.login(h(NEW_FOLDER), player);
-		one.flip(h(NEW_FOLDER), 12934, 10, 150, 160);
+		one.flip(h(NEW_FOLDER), LOGS, 10, 150, 160);
 		settle();
 		stays("then played here");
 	}
@@ -1907,7 +2155,7 @@ public class MultiPcSyncTest
 	public void deletedOfflineThenPlayedAgain() throws Exception
 	{
 		onePlaysTwoHaveIt(67);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		one.logout(h(NEW_FOLDER));
 		settle();
 		one.net.offline = true;
@@ -1915,14 +2163,30 @@ public class MultiPcSyncTest
 		one.engine.tick();
 		one.rt.deleteAccount(h(NEW_FOLDER), true).join();
 		one.login(h(NEW_FOLDER), player);
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
 		one.tick();
-		one.offer(h(NEW_FOLDER), 12934, true, 20, 150);
+		one.offer(h(NEW_FOLDER), LOGS, true, 20, 150);
 		one.net.offline = false;
 		settle();
-		assertEquals(20, holds(one, 12934));
+		assertEquals(20, holds(one, LOGS));
 		stays("deleted offline");
+	}
+
+	/** The other PC stops hard right after its pull: what it shows then has the older months too. */
+	@Test
+	public void crashRightAfterThePull() throws Exception
+	{
+		onePlaysTwoHaveIt(75);
+		for (int i = 0; i < 2; i++)
+		{
+			other.crash();
+			other.restart();
+			assertEquals(one.view(Collections.singleton(h(NEW_FOLDER))), other.view(Collections.singleton(h(NEW_FOLDER))));
+			one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
+			settle();
+		}
+		stays("stopped after the pull");
 	}
 
 	/** Rebuilt from its 1.x file with sync on, the other PC having traded: what the site has comes back. */
@@ -1930,12 +2194,12 @@ public class MultiPcSyncTest
 	public void rebuiltWithSyncOn() throws Exception
 	{
 		onePlaysTwoHaveIt(68);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		one.logout(h(NEW_FOLDER));
 		settle();
 		other.login(h(NEW_FOLDER), player);
 		settle();
-		other.offer(h(NEW_FOLDER), 12934, false, 60, 170);
+		other.offer(h(NEW_FOLDER), LOGS, false, 60, 170);
 		other.logout(h(NEW_FOLDER));
 		settle();
 		check("before the rebuild");
@@ -1943,7 +2207,7 @@ public class MultiPcSyncTest
 		settle();
 		check("rebuilt");
 		one.login(h(NEW_FOLDER), player);
-		one.offer(h(NEW_FOLDER), 12934, false, 40, 171);
+		one.offer(h(NEW_FOLDER), LOGS, false, 40, 171);
 		settle();
 		stays("rebuilt, then played");
 	}
@@ -1953,7 +2217,7 @@ public class MultiPcSyncTest
 	public void deletedThenUpgradedAgain() throws Exception
 	{
 		onePlaysTwoHaveIt(69);
-		one.offer(h(NEW_FOLDER), 12934, true, 100, 140);
+		one.offer(h(NEW_FOLDER), LOGS, true, 100, 140);
 		one.logout(h(NEW_FOLDER));
 		settle();
 		one.rt.deleteAccount(h(NEW_FOLDER), false).join();
@@ -1966,9 +2230,9 @@ public class MultiPcSyncTest
 		one.restart();
 		one.awaitUpgraded(player);
 		one.login(h(NEW_FOLDER), player);
-		one.offer(h(NEW_FOLDER), 12934, false, 100, 170);
+		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
-		assertEquals(0, holds(one, 12934));
+		assertEquals(0, holds(one, LOGS));
 		stays("upgraded again");
 	}
 
@@ -2576,7 +2840,7 @@ public class MultiPcSyncTest
 	/** The account id of this run for a scenario's account number. */
 	private String h(String n)
 	{
-		return run + n;
+		return run + n + (n.equals(NEW_FOLDER) ? folderSuffix : "");
 	}
 
 	private DecisionRecord.DecisionRecordBuilder decision(String account, DecisionOp op)

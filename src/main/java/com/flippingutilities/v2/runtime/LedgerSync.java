@@ -791,6 +791,12 @@ public final class LedgerSync implements SyncLedger
 		return section.has(PULL) && WHOLE.equals(section.get(PULL).getAsString());
 	}
 
+	/** Whether the folder of this state has everything the site has of its account, up to the pull position. */
+	static boolean isWhole(com.flippingutilities.v2.storage.AccountState state)
+	{
+		return state.json().has(SECTION) && state.json().get(SECTION).isJsonObject() && whole(state.json().getAsJsonObject(SECTION));
+	}
+
 	private void setRegistered(AccountRuntime a) throws IOException
 	{
 		JsonObject section = a.store.state().section(SECTION);
@@ -981,9 +987,24 @@ public final class LedgerSync implements SyncLedger
 			settledVoids++;
 			return;
 		}
+		long voidedAt = rec instanceof TransactionRecord && derived(rec) ? ownVoid(hash, a, ((TransactionRecord) rec).getId()) : -1;
+		if (voidedAt >= 0)
+		{
+			// made from a fill the site's version replaced since, and voided for it: the site doesn't have it and needn't. Sending
+			// it again would end in a repair, a pull of the whole history
+			runtime.ledgerStore().markDead(hash, java.util.Arrays.asList(p, voidedAt));
+			s.retry.remove(p);
+			s.retry.remove(voidedAt);
+			s.dirty = true;
+			dropped++;
+			return;
+		}
 		long[] prev = s.retry.get(p);
 		long attempts = prev == null ? 0 : prev[1];
-		if (derived(rec) && (SyncResult.OVER_ALLOCATED.equals(code) || attempts >= 2))
+		// results in the way that this PC voided go with their voids, in the next round (the site takes a push's voids first, so
+		// one that went up in the same push as its void is still there): no reason to pull the whole history
+		boolean inTheWay = SyncResult.OVER_ALLOCATED.equals(code) && !allVoidedHere(hash, a, r.getConflicts());
+		if (derived(rec) && (inTheWay || attempts >= 2))
 		{
 			if (s.repairCount > 0 && now - s.lastRepair >= REPAIR_FORGET_MS)
 			{
@@ -1086,6 +1107,25 @@ public final class LedgerSync implements SyncLedger
 			return true; // pulled: the site has it
 		}
 		return !runtime.ledgerStore().dead(hash).contains(p) && !s.refused.contains(p);
+	}
+
+	private boolean allVoidedHere(String hash, AccountRuntime a, List<String> txIds) throws IOException
+	{
+		for (String id : txIds)
+		{
+			if (ownVoid(hash, a, id) < 0)
+			{
+				return false;
+			}
+		}
+		return !txIds.isEmpty();
+	}
+
+	/** Where this PC voided the transaction itself, or -1. Ledger thread. */
+	private long ownVoid(String hash, AccountRuntime a, String txId) throws IOException
+	{
+		long p = hashesOf(hash, a, Long.MAX_VALUE).voidPos.get(voidHash(txId));
+		return p == LongLongMap.MISSING ? -1 : p;
 	}
 
 	private static void mergeCount(AccountRuntime a, String key, long n) throws IOException
@@ -1254,6 +1294,7 @@ public final class LedgerSync implements SyncLedger
 				Set<Long> dead = runtime.ledgerStore().dead(e.getKey());
 				List<Long> gone = replaced.computeIfAbsent(e.getKey(), k -> new ArrayList<>());
 				List<StoredRecord> lines = new ArrayList<>();
+				Set<String> open = runtime.openOrders(a);
 				for (SyncWire.Remote r : e.getValue())
 				{
 					if (r.getRecord() instanceof AccountRecord)
@@ -1263,7 +1304,7 @@ public final class LedgerSync implements SyncLedger
 					if (!known(a, known, s, r.getRecord(), dead, gone))
 					{
 						lines.add(stored(r));
-						if (runtime.isOfOpenOrder(a, r.getRecord()))
+						if (r.getRecord() instanceof FillRecord && open.contains(((FillRecord) r.getRecord()).getTradeId()))
 						{
 							openOrders.add(e.getKey());
 						}
@@ -1426,7 +1467,7 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/** Every fill the site has of the {@link #OVERTAKEN} orders is here: what this PC saw beyond them is a fill of its own. */
-	private void settleOvertaken(String hash)
+	private boolean settleOvertaken(String hash)
 	{
 		boolean any = runtime.read(() ->
 		{
@@ -1488,6 +1529,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			runtime.engine().settleRemote().join();
 		}
+		return any;
 	}
 
 	/**
@@ -1597,8 +1639,7 @@ public final class LedgerSync implements SyncLedger
 		}).join();
 		for (String hash : new ArrayList<>(overtaken))
 		{
-			settleOvertaken(hash);
-			any = true;
+			any |= settleOvertaken(hash);
 		}
 		runtime.read(() ->
 		{
@@ -1709,64 +1750,18 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/**
-	 * What of an account's sync state goes on in a folder made anew from its 1.x file and what 2.0 recorded: nothing that names
-	 * a place in the old journal.
+	 * An account's sync state in a folder made anew from its 1.x file and what 2.0 recorded: without what names a place in the old
+	 * journal. What was sent, refused or replaced there is found out again: the lines are others, at other places.
 	 */
 	static JsonObject forNewFolder(JsonObject section)
 	{
-		JsonObject out = new JsonObject();
-		for (String key : new String[]{REGISTERED, PLAYED, MERGE, REPAIRS})
+		JsonObject out = section.deepCopy();
+		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
+			JournalLedgerStore.DEAD})
 		{
-			if (section.has(key))
-			{
-				out.add(key, section.get(key));
-			}
+			out.remove(key);
 		}
 		return out;
-	}
-
-	@Override
-	public Set<String> takeRepairs()
-	{
-		Set<String> out = new TreeSet<>(repairs);
-		repairs.removeAll(out);
-		return out;
-	}
-
-	@Override
-	public Set<String> foreignAccounts()
-	{
-		return new TreeSet<>(foreign);
-	}
-
-	@Override
-	public Set<String> unreconciled()
-	{
-		return runtime.read(() ->
-		{
-			Set<String> out = new TreeSet<>(unreconciled);
-			for (String hash : runtime.upgradedAccounts())
-			{
-				AccountRuntime a = runtime.accountRuntime(hash);
-				if (a != null && !whole(a.store.state().section(SECTION)))
-				{
-					out.add(hash);
-				}
-			}
-			return out;
-		}).join();
-	}
-
-	@Override
-	public Set<String> repairsStopped()
-	{
-		return new TreeSet<>(repairsStopped);
-	}
-
-	@Override
-	public long orphanVoids()
-	{
-		return orphanVoids;
 	}
 
 	// ------------------------------------------------------------------ reconcile (M2)
