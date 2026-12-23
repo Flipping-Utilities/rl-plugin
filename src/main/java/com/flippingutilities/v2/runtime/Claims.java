@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.ProfileStore;
@@ -38,6 +39,11 @@ public final class Claims
 	static final String UNDONE = ".unclaimed-";
 	/** In that folder while it isn't: the claim ({@link #CLAIM}), and how the file was kept ({@code linked, compressed}). */
 	static final String UNDOING = "being-unclaimed.json";
+	/**
+	 * {@code extra} of a trade that was deleted because its 1.x file was taken from the account again: nobody deleted that trade
+	 * itself, so it is back when the account gets the file again.
+	 */
+	private static final String GIVEN_BACK = "gb";
 	/** {@code {"<file>": ["<hash>", ...]}}: accounts a file was taken from again. */
 	private static final String NOT_OF = "not-of.json";
 
@@ -95,6 +101,20 @@ public final class Claims
 	{
 		JsonElement e = state.section("migration").get(CLAIM);
 		return e != null && e.isJsonObject() ? e.getAsJsonObject() : null;
+	}
+
+	/** The deletion of a trade whose file went to another account. */
+	@SuppressWarnings("deprecation")
+	static TradeRecord givenBack(TradeRecord t, long now)
+	{
+		JsonObject extra = t.getExtra() == null ? new JsonObject() : new JsonParser().parse(t.getExtra()).getAsJsonObject();
+		extra.addProperty(GIVEN_BACK, now);
+		return t.toBuilder().deleted(true).modifiedAt(now).extra(extra.toString()).build();
+	}
+
+	static boolean isGivenBack(TradeRecord t)
+	{
+		return t.isDeleted() && t.getExtra() != null && t.getExtra().contains('"' + GIVEN_BACK + '"');
 	}
 
 	private static Set<String> notOf(JsonObject all, String file)

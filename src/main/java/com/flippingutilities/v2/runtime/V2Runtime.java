@@ -6491,8 +6491,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (!own.contains(t.getId()))
 			{
-				TradeRecord gone = t.toBuilder().deleted(true).modifiedAt(now).build();
-				out.add(StoredRecord.of(now, new int[]{t.getItemId()}, gone));
+				out.add(StoredRecord.of(now, new int[]{t.getItemId()}, Claims.givenBack(t, now)));
 			}
 		}
 		if (!out.isEmpty())
@@ -6578,6 +6577,12 @@ public final class V2Runtime implements AutoCloseable
 		for (TradeRecord c : lastCarried.values())
 		{
 			TradeRecord b = trades.get(c.getId());
+			if (Claims.isGivenBack(c))
+			{
+				// its file was taken from the account, and is its again: a later edit than that deletion, for the site too
+				out.add(StoredRecord.of(now, items.getOrDefault(c.getId(), new int[]{c.getItemId()}), b.toBuilder().modifiedAt(now).build()));
+				continue;
+			}
 			if (c.getFilledQty() < b.getFilledQty() || c.equals(b))
 			{
 				continue; // the file knows as much (1.x saved it there too)
