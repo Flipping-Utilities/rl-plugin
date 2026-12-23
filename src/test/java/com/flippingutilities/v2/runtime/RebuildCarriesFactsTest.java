@@ -168,4 +168,167 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 	{
 		return view.replaceAll("(?m)^ tx \\S+ ", " tx ");
 	}
+
+	/** An order placed in 2.0 and finished in 1.x has another id in the 1.x file: one order, after a rebuild too, and again. */
+	@Test
+	public void anOrderFinishedIn1xIsOneOrderAfterARebuild() throws Exception
+	{
+		String name = seed(71, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(60_000);
+		com.flippingutilities.v2.model.TradeRecord placed = trade("placed-in-2", true, 100, 100 * 9_000, now.get()).toBuilder().slot(3)
+			.filledQty(40).spent(40 * 9_000).state(com.flippingutilities.v2.model.TradeState.ACTIVE).build();
+		w.rt.observe(A, placed, now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout(A);
+		settle();
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		V1ClientSim.Order o = hub.found(3, 1333, true, 100, 9_000, 40);
+		hub.snapshot(o, 30, now.addAndGet(60_000));
+		hub.logout();
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(Long.valueOf(70), filled(w.rt, A).get("placed-in-2"));
+		java.util.Map<String, Long> before = filled(w.rt, A);
+		for (int i = 0; i < 2; i++)
+		{
+			assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			settle();
+			assertEquals(before, filled(w.rt, A));
+		}
+		// and 1.x goes on with it: still the same one
+		hub.login(name);
+		hub.snapshot(o, 30, now.addAndGet(60_000));
+		hub.logout();
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(before.size(), filled(w.rt, A).size());
+		assertEquals(Long.valueOf(100), filled(w.rt, A).get("placed-in-2"));
+		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+		settle();
+		assertEquals(before.size(), filled(w.rt, A).size());
+		assertEquals(Long.valueOf(100), filled(w.rt, A).get("placed-in-2"));
+	}
+
+	/** What 2.0 recorded was never in the 1.x file: the next 1.x save doesn't "lack" it. */
+	@Test
+	public void after1xSavesAgainNobodyIsAskedAbout2Point0sTrades() throws Exception
+	{
+		String name = seed(72, 30, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		for (int i = 0; i < 5; i++)
+		{
+			now.addAndGet(60_000);
+			w.rt.observe(A, trade("made-in-2-" + i, i % 2 == 0, 5, 45_000, now.get()), now.get(), now.get(), Quality.LIVE);
+		}
+		w.rt.onLogout(A);
+		settle();
+		now.addAndGet(45L * 86_400_000); // the rebuild converts in a later month than the one those are filed in
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			assertTrue(w.rt.rebuild(A, mode, null, null).join());
+			settle();
+			V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+			hub.login(name);
+			hub.place(1333, true, 7, 9_000, 7, now.addAndGet(60_000));
+			hub.logout();
+			w.rt.checkV1Soon();
+			settle();
+			assertEquals(mode + "", java.util.Collections.emptyList(), w.rt.pendingDeletions(A).join().getTrades());
+			assertEquals(Long.valueOf(5), filled(w.rt, A).get("made-in-2-0"));
+		}
+		// one that 1.x does delete is asked about, still
+		String gone = v1Offers(root.resolve(name + ".json")).stream().filter(filled(w.rt, A)::containsKey).findFirst().get();
+		HeldDeletionsTest.removeFromV1(root.resolve(name + ".json"), java.util.Collections.singleton(gone));
+		v1MayChange(root.resolve(name + ".json"));
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(java.util.Collections.singletonList(gone), w.rt.pendingDeletions(A).join().getTrades().stream()
+			.map(com.flippingutilities.v2.model.TradeRecord::getId).collect(java.util.stream.Collectors.toList()));
+	}
+
+	/** A crashed client leaves fills it hadn't journaled in the account's folder, which a rebuild and a restore set aside. */
+	@Test
+	public void whatACrashedClientStillBufferedIsCarriedOverToo() throws Exception
+	{
+		String name = seed(73, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(60_000);
+		com.flippingutilities.v2.model.TradeRecord running = trade("running", true, 100, 100 * 9_000, now.get()).toBuilder().slot(3)
+			.filledQty(40).spent(40 * 9_000).state(com.flippingutilities.v2.model.TradeState.ACTIVE).build();
+		w.rt.observe(A, running, now.get(), now.get(), Quality.LIVE).join();
+		assertFalse("not journaled yet", filled(w.rt, A).containsKey("running"));
+		crash(w);
+		now.addAndGet(60_000);
+		Client next = client();
+		settle();
+		assertTrue(next.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(Long.valueOf(40), filled(next.rt, A).get("running"));
+	}
+
+	/** The live tracker's slots, GE limits and session aren't history: a rebuild and a restored backup leave them as they are. */
+	@Test
+	public void theSessionAndTheSlotsStay() throws Exception
+	{
+		String name = seed(74, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		w.rt.read(() -> null).join();
+		w.rt.onLogout(A, now.addAndGet(60_000));
+		settle();
+		java.nio.file.Path session = root.resolve("accounts").resolve(A).resolve(AccountRuntime.SESSION_FILE);
+		byte[] before = java.nio.file.Files.readAllBytes(session);
+		assertTrue(new String(before, java.nio.charset.StandardCharsets.UTF_8).contains(AccountRuntime.LAST_LOGOUT));
+		java.nio.file.Path backup = root.resolve("backup.jsonl");
+		w.rt.backupTo(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		org.junit.Assert.assertArrayEquals(before, java.nio.file.Files.readAllBytes(session));
+		w.rt.restoreFrom(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		settle();
+		org.junit.Assert.assertArrayEquals(before, java.nio.file.Files.readAllBytes(session));
+	}
+
+	/** A crash cut the last write short: nobody reads that half, and it mustn't keep anything from working. */
+	@Test
+	public void halfALineBlocksNothing() throws Exception
+	{
+		String name = seed(75, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		w.rt.observe(A, trade("before", true, 5, 45_000, now.addAndGet(60_000)), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		settle();
+		java.nio.file.Path backup = root.resolve("backup.jsonl");
+		w.rt.backupTo(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		tear();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		assertEquals(Long.valueOf(5), filled(w.rt, A).get("before"));
+		tear();
+		w.rt.restoreFrom(A, net.runelite.client.util.Filepath.Unchecked.getRooted(backup)).join();
+		assertEquals(Long.valueOf(5), filled(w.rt, A).get("before"));
+		tear();
+		w.rt.deleteAccount(A, false).join();
+		assertFalse(w.rt.upgraded(A));
+	}
+
+	private void tear() throws Exception
+	{
+		java.nio.file.Path inbox = root.resolve("accounts").resolve(A).resolve("inbox-0.jsonl");
+		try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.list(root.resolve("accounts").resolve(A)))
+		{
+			inbox = s.filter(f -> f.getFileName().toString().startsWith("inbox-")).max(java.util.Comparator.naturalOrder()).orElse(inbox);
+		}
+		java.nio.file.Files.write(inbox, "{\"r\":[{\"k\":\"t\",\"id\":\"ha".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+			java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+	}
 }

@@ -98,6 +98,16 @@ public class OfferSeen
 			quality == Quality.OFFLINE && trade.getState() != TradeState.ACTIVE ? Start.OVER : Start.RUNNING);
 	}
 
+	/**
+	 * The same sight, where the order its id was given to ended at {@code end}. Seen with nothing filled after that, it is another
+	 * one whose start is known; else nobody saw it before ({@link #firstSeen}).
+	 */
+	public OfferSeen another(long end)
+	{
+		return unfilledAt == null || unfilledAt <= end ? firstSeen()
+			: new OfferSeen(trade.toBuilder().createdAt(unfilledAt).ticksToFirstFill(null).build(), atMin, atMax, quality, Start.PLACED, unfilledAt);
+	}
+
 	public static JsonArray toJson(List<OfferSeen> list)
 	{
 		JsonArray out = new JsonArray();

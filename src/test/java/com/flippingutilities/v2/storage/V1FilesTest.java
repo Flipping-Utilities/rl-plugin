@@ -191,7 +191,7 @@ public class V1FilesTest
 	{
 		Filepath root = tempRoot("v1files");
 		write(root, "Main", account("111", "m1"));
-		write(root, "Found", account("111", "f1", "f2"));
+		write(root, "Found", account("111", "same as m1", "f1", "f2"));
 		try (ProfileStore p = new ProfileStore(root, options(clock)))
 		{
 			V1Converter.convert(p, "Main.json", "111", "Main", "osrs", null);

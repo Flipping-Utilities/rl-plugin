@@ -18,6 +18,7 @@ import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.fills.RecordedAs;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
+import com.flippingutilities.v2.storage.v1.V1LastOffers;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -118,7 +119,24 @@ final class AccountRuntime
 		this.gameRoot = gameRoot;
 		this.inbox = new Inbox(store);
 		this.v1 = new V1Sync(store, gameRoot, gson);
+		this.v1.setUnfilled(this::unfilledSlots);
 		relinkName();
+	}
+
+	private List<TradeRecord> unfilledSlots()
+	{
+		List<TradeRecord> out = new ArrayList<>();
+		for (com.flippingutilities.v2.live.TrackedSlot t : SessionState.read(session()).getSlots())
+		{
+			if (t != null && t.getFilledQty() == 0 && t.isActive())
+			{
+				out.add(TradeRecord.builder().id(t.getId()).account(hash).itemId(t.getItemId()).buy(t.isBuy()).slot(t.getIndex())
+					.offerPrice(t.getListedPrice() > 0 ? t.getListedPrice() : null).totalQty(t.getTotalQty())
+					.state(com.flippingutilities.v2.model.TradeState.ACTIVE).createdAt(t.getUnfilledAt() != null ? t.getUnfilledAt() : t.createdOrSeenAt())
+					.updatedAt(t.createdOrSeenAt()).build());
+			}
+		}
+		return out;
 	}
 
 	void relinkName()
@@ -177,12 +195,12 @@ final class AccountRuntime
 		return v1.checkForExternalChanges();
 	}
 
-	/** Facts wait to be journaled: in the inbox, or still buffered by a player that crashed. */
+	/** Facts wait to be journaled: in the inbox (half a line holds none), or still buffered by a player that crashed. */
 	boolean factsWait()
 	{
 		try
 		{
-			return inbox.hasMore(inboxPos == null ? inbox.readAck() : inboxPos)
+			return !inbox.read(inboxPos == null ? inbox.readAck() : inboxPos, 1).isEmpty()
 				|| FillCoalescer.leftBuffered(new InboxFactLog(store, inbox, null));
 		}
 		catch (IOException e)
@@ -206,12 +224,17 @@ final class AccountRuntime
 			return;
 		}
 		InboxFactLog log = new InboxFactLog(store, inbox, null);
-		if (FillCoalescer.leftBuffered(log) && store.tryAcquirePlayer())
+		boolean buffered = FillCoalescer.leftBuffered(log);
+		if ((buffered || inbox.endsTorn()) && store.tryAcquirePlayer())
 		{
 			try
 			{
 				inbox.forgetWriteSegment();
-				new FillCoalescer(log).recover();
+				inbox.repairEnd();
+				if (buffered)
+				{
+					new FillCoalescer(log).recover();
+				}
 			}
 			finally
 			{
@@ -551,7 +574,19 @@ final class AccountRuntime
 			{
 				throw new IOException("injected write failure");
 			}
+			if (offer.getTrade().getFilledQty() == 0 && offer.getStart() == OfferSeen.Start.PLACED)
+			{
+				// an order is journaled with its first fill. What it says already: the one before it in the slot is over. Told now,
+				// or an import of what 1.x does with this one meanwhile would take it for that one
+				coalescer.endOthers(offer.getTrade().getSlot(), null, slotTrades.get(), offer.getAtMax(), waited);
+				return;
+			}
 			String seenAs = offer.getTrade().getId();
+			if (offer.getQuality() == Quality.OFFLINE && V1LastOffers.has(store.state().v1(), offer.getTrade().getSlot()))
+			{
+				offer = V1LastOffers.withStart(store.state().v1(), offer, offlineSince(),
+					!coalescer.hasRecorded(offer.getTrade()));
+			}
 			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
 			// snapshot can come again (a restart before the tracker's state was saved, another client)
 			offer = offer.withId(aliases().getOrDefault(seenAs, seenAs));
@@ -588,7 +623,7 @@ final class AccountRuntime
 			boolean ended = coalescer.hasRecorded(offer.getTrade());
 			if (ended)
 			{
-				offer = offer.firstSeen();
+				offer = offer.another(coalescer.lastSeen(offer.getTrade()));
 			}
 			int slot = offer.getTrade().getSlot();
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
@@ -606,6 +641,13 @@ final class AccountRuntime
 				}
 				coalescer.endOthers(slot, open.getId(), elsewhere, offer.getAtMax(), waited);
 				return offer;
+			}
+			TradeRecord since = waited && !ended ? coalescer.recordedSince(offer, elsewhere) : null;
+			if (since != null)
+			{
+				log.info("account {}: slot {}: trade {} is an earlier sight of {}", hash, slot, was, since.getId());
+				remember(seenAs, since.getId());
+				return null;
 			}
 			boolean past = !ended && FillCoalescer.isPast(offer, elsewhere, waited);
 			if (past)
