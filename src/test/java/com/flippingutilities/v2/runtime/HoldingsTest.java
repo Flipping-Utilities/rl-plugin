@@ -233,6 +233,34 @@ public class HoldingsTest
 		assertFalse("they aren't there", source.move(ONE, NOVITAS + ":" + BOW + ":flip", MoveTarget.KEPT, 1, false).isOk());
 	}
 
+	/** The clock stands still here: what was chosen second comes second, whatever its id. */
+	@Test
+	public void choicesOfOneMillisecondKeepTheirOrder()
+	{
+		for (int i = 0; i < 12; i++)
+		{
+			int item = 5_000 + i;
+			scenes.trade(NOVITAS, item, true, 2, 2, 100_000, 3 * DAY);
+			assertTrue(source.move(ONE, row(item, MoveTarget.FLIP).getKey(), MoveTarget.KEPT, 2, false).isOk());
+			ActionResult on = source.move(ONE, row(item, MoveTarget.KEPT).getKey(), MoveTarget.INVEST, 2, false);
+			assertEquals("item " + i, 2, row(item, MoveTarget.INVEST).getQty());
+			on.getUndo().run();
+			assertEquals("undone, item " + i, 2, row(item, MoveTarget.KEPT).getQty());
+		}
+	}
+
+	/** The PC's clock was set back between the two. */
+	@Test
+	public void aChoiceAfterTheClockWasSetBackIsStillLater()
+	{
+		String bought = scenes.trade(NOVITAS, WHIP, true, 2, 2, 100_000, 3 * DAY);
+		assertTrue(source.move(ONE, row(WHIP, MoveTarget.FLIP).getKey(), MoveTarget.KEPT, 2, false).isOk());
+		String lot = "f:" + bought + ":0";
+		scenes.decide(NOVITAS, WHIP, d -> d.op(DecisionOp.MOVE).ref(lot).from(0L).to(2L).pool(com.flippingutilities.v2.model.Pool.MERCH)
+			.madeAt(NOW - HOUR));
+		assertEquals(2, row(WHIP, MoveTarget.INVEST).getQty());
+	}
+
 	/** "New buys too": the next buy goes there as well, until it is undone. */
 	@Test
 	public void newBuysFollow()
