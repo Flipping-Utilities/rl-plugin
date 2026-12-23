@@ -24,7 +24,7 @@ final class PulledFile
 
 	interface Repeat
 	{
-		/** Runs it every {@code everyMs}; null when that can't be done any more. */
+		/** Runs it every {@code everyMs}, or once at once when 0; null when that can't be done any more. */
 		ScheduledFuture<?> every(Runnable r, long everyMs);
 	}
 
@@ -57,17 +57,23 @@ final class PulledFile
 	}
 
 	/**
-	 * Completes once a pull that began after now is over. Null when nobody syncs here just now. The client that does sees this
-	 * login within seconds (its look at the logins), and syncs because of it.
+	 * Completes once a pull that began after now is over, or at once when nobody syncs here just now. The client that does sees
+	 * this login within seconds (its look at the logins), and syncs because of it. Reads the file on {@code repeat}'s thread only.
 	 */
 	CompletableFuture<Void> next(Repeat repeat)
 	{
 		long asked = clock.getAsLong();
-		if (asked - read() > RECENTLY_MS)
+		CompletableFuture<Void> f = new CompletableFuture<>();
+		if (repeat.every(() ->
+		{
+			if (asked - read() > RECENTLY_MS)
+			{
+				f.complete(null);
+			}
+		}, 0) == null)
 		{
 			return null;
 		}
-		CompletableFuture<Void> f = new CompletableFuture<>();
 		ScheduledFuture<?> look = repeat.every(() ->
 		{
 			if (read() >= asked || clock.getAsLong() - asked > RECENTLY_MS)

@@ -141,6 +141,7 @@ final class V2Integration
 				// accounts follow until sync settles who writes them (docs/v2/sync.md); signed out, they write here, and
 				// follow from a sign-in on
 				r.enableSyncFollow();
+				r.expectOtherPcs();
 			}
 			r.start();
 			// closing the client without the plugin's shutdown still saves fills (review M9)

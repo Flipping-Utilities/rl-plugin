@@ -449,19 +449,6 @@ public interface FlippingConfig extends Config
 	}
 
 	@ConfigItem(
-		keyName = "donateHistory",
-		name = "Donate anonymised history",
-		description = "Allow sharing an anonymised copy of your history (no names, a random id instead of your account) to"
-			+ " test new versions against. Nothing is uploaded automatically: use Data > Export my history and send the file",
-		section = privacySection,
-		position = 5
-	)
-	default boolean donateHistory()
-	{
-		return false;
-	}
-
-	@ConfigItem(
 		keyName = "shareLiveSlots",
 		name = "Share live GE slots with osrs.cloud",
 		description = "While you are logged in to osrs.cloud, send your current Grand Exchange slots to osrs.cloud every few"

@@ -22,6 +22,8 @@ final class FolderOpener
 	private final Runnable readCatalog;
 	/** Bumped at each open and cancel. */
 	private volatile int opening;
+	/** The open folder, while its options couldn't be read. */
+	private volatile Filepath without;
 
 	FolderOpener(Consumer<Runnable> io, Consumer<Runnable> client, Function<Filepath, ProfileOptions> readOptions, Runnable readCatalog)
 	{
@@ -35,6 +37,7 @@ final class FolderOpener
 	void open(Filepath folder, BiConsumer<Filepath, ProfileOptions> opened)
 	{
 		int mine = ++opening;
+		without = null;
 		io.accept(() ->
 		{
 			ProfileOptions[] options = new ProfileOptions[1];
@@ -44,15 +47,41 @@ final class FolderOpener
 			{
 				if (opening == mine)
 				{
+					without = options[0] == null ? folder : null;
 					opened.accept(folder, options[0]);
 				}
 			});
 		});
 	}
 
-	/** The plugin was turned off: a folder being read is dropped. Any thread. */
+	/** The open folder's options couldn't be read: tried again. {@code read} runs on the client thread. Io thread. */
+	void retryOptions(Consumer<ProfileOptions> read)
+	{
+		Filepath folder = without;
+		int mine = opening;
+		if (folder == null)
+		{
+			return;
+		}
+		ProfileOptions[] options = new ProfileOptions[1];
+		Safely.run("reading the profile options again", () -> options[0] = readOptions.apply(folder));
+		if (options[0] != null)
+		{
+			client.accept(() ->
+			{
+				if (opening == mine && without == folder)
+				{
+					without = null;
+					read.accept(options[0]);
+				}
+			});
+		}
+	}
+
+	/** The plugin was turned off, or the client closes: a folder being read is dropped. Any thread. */
 	void cancel()
 	{
 		opening++;
+		without = null;
 	}
 }

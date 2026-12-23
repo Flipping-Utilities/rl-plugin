@@ -117,4 +117,47 @@ public class FolderOpenerTest
 		run(client);
 		assertEquals("2.0 regular", steps.get(steps.size() - 1));
 	}
+
+	/** A folder whose options couldn't be read gets them later, unless another one was opened meanwhile. */
+	@Test
+	public void theOptionsAreReadAgain() throws Exception
+	{
+		boolean[] readable = {false};
+		com.google.gson.Gson gson = net.runelite.http.api.RuneLiteAPI.GSON;
+		FolderOpener o = new FolderOpener(io::add, client::add, f ->
+		{
+			if (!readable[0])
+			{
+				throw new IllegalStateException("held by another program");
+			}
+			return com.flippingutilities.v2.settings.ProfileOptions.load(f, gson, null);
+		}, () -> { });
+		List<Object> used = new ArrayList<>();
+		o.open(regular, (f, options) -> used.add(options));
+		run(io);
+		run(client);
+		assertEquals("without options", Collections.singletonList(null), used);
+		o.retryOptions(used::add);
+		run(client);
+		assertEquals("still unreadable", 1, used.size());
+		readable[0] = true;
+		o.retryOptions(used::add);
+		o.open(hardcore, (f, options) -> used.add("hardcore " + (options != null)));
+		run(client);
+		run(io);
+		run(client);
+		assertEquals("the regular folder's aren't the hardcore one's", Arrays.asList(null, "hardcore true"), used);
+
+		readable[0] = false;
+		o.open(regular, (f, options) -> used.add(options));
+		run(io);
+		run(client);
+		readable[0] = true;
+		o.retryOptions(used::add);
+		run(client);
+		assertTrue(used.get(used.size() - 1) instanceof com.flippingutilities.v2.settings.ProfileOptions);
+		o.retryOptions(used::add);
+		run(client);
+		assertEquals("once", 4, used.size());
+	}
 }

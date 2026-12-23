@@ -4,6 +4,7 @@ import com.flippingutilities.db.TradePersister;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.model.FlippingItem;
 import com.flippingutilities.model.OfferEvent;
+import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.model.RecipeFlipGroup;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
@@ -26,6 +27,7 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -370,6 +372,10 @@ public final class V1Sync
 			{
 				throw new IOException(fileName() + " can't be read completely; it isn't written over");
 			}
+		}
+		if (data.getAccountId() == null)
+		{
+			data.setAccountId(store.accountHash()); // the released 1.x doesn't know it, and drops it at each save
 		}
 		renameAliases(data, aliasTargets(v1));
 		apply(data, new ArrayList<>(changed.values()), displayName());
@@ -751,7 +757,7 @@ public final class V1Sync
 	}
 
 	/** The whole v1 file through the client's Gson, or null (counted) when it isn't completely readable. */
-	private AccountData readComplete(Filepath file) throws IOException
+	AccountData readComplete(Filepath file) throws IOException
 	{
 		AccountData data;
 		try (BufferedReader r = file.openBufferedReader())
@@ -776,6 +782,15 @@ public final class V1Sync
 			if (g.getRecipeKey() == null && g.getRecipe() != null)
 			{
 				g.setRecipeKey(V1Recipes.key(g.getRecipe()));
+			}
+			for (PartialOffer part : g.getPartialOffers())
+			{
+				// nor is the whole offer it kept in each part: only its id is
+				part.hydrateOffer(Collections.emptyMap());
+				if (part.getOfferUuid() == null)
+				{
+					throw new IOException("a recipe flip in " + fileName() + " names no offer: it would be lost. The file isn't written");
+				}
 			}
 		}
 		return data;

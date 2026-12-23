@@ -530,10 +530,63 @@ public class SyncV2EngineTest
 		host.enabled = false;
 		assertNull("signed out", engine.nextPull());
 
-		SyncV2Engine spread = new SyncV2Engine(new Stub(), new Ledger(), new Host(), clock::get, new Random(1));
-		spread.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
-		spread.tick();
-		assertNull("its first sync is minutes away", spread.nextPull());
+	}
+
+	/** An install that never synced, in the random delay before its first round: a login asks the site, and only that. */
+	@Test
+	public void aLoginBeforeTheFirstSyncWaitsOnlyWhenAnotherPcSynced()
+	{
+		Stub nothing = new Stub();
+		Ledger ledger = new Ledger();
+		ledger.outbox.add(trade("t1", "1"));
+		SyncV2Engine engine = new SyncV2Engine(nothing, ledger, new Host(), clock::get, new Random(1));
+		engine.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		engine.tick();
+		assertEquals(0, nothing.calls);
+		CompletableFuture<Void> f = engine.nextPull();
+		engine.tick();
+		assertTrue("the site has nothing to wait for", f.isDone());
+		assertEquals("one hello", 1, nothing.calls);
+		assertEquals("the upload keeps its delay", 1, ledger.outbox.size());
+
+		Stub used = new Stub();
+		used.remote.add(trade("r1", "1"));
+		used.serverCursor = 1;
+		Ledger second = new Ledger();
+		second.outbox.add(trade("t2", "1"));
+		SyncV2Engine late = new SyncV2Engine(used, second, new Host(), clock::get, new Random(1));
+		late.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		late.tick();
+		f = late.nextPull();
+		late.tick();
+		assertTrue(f.isDone());
+		assertTrue("pulled before the login went on", used.pulls > 0);
+		assertTrue(late.pulledAllAt() > 0);
+
+		Stub down = new Stub();
+		down.failure = new IOException("offline (test)");
+		SyncV2Engine offline = new SyncV2Engine(down, new Ledger(), new Host(), clock::get, new Random(1));
+		offline.spreadFirstSync(SyncV2Engine.FIRST_SYNC_SPREAD_MS);
+		f = offline.nextPull();
+		offline.tick();
+		assertTrue("no answer: no wait", f.isDone());
+	}
+
+	/** A round due only later: who waits gets one anyway, never an answer without a pull. */
+	@Test
+	public void aWaiterIsNeverAnsweredWithoutAPull()
+	{
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), new Host(), clock::get);
+		engine.tick();
+		clock.addAndGet(1_000);
+		engine.tick();
+		int before = stub.pulls;
+		CompletableFuture<Void> f = engine.nextPull();
+		engine.unrequestForTest(); // as a tick that comes between the question and the request sees it
+		engine.tick();
+		assertTrue(f.isDone());
+		assertEquals(before + 1, stub.pulls);
 	}
 
 	@Test

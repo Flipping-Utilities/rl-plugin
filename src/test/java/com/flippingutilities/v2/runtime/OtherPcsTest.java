@@ -12,6 +12,7 @@ import java.util.concurrent.CompletableFuture;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -291,6 +292,102 @@ public class OtherPcsTest extends RecordingFixture
 			setUpClients();
 			pulls.clear();
 		}
+	}
+
+	/** The client stopped while they waited, and the lines come only after the next start's login. */
+	@Test
+	public void theNextStartWaitsForItsOwnPull() throws Exception
+	{
+		start(81);
+		runs(0, 300);
+		login();
+		game.close();
+		close(c);
+		c = client();
+		sync(c);
+		plugIn(c);
+		login();
+		c.rt.syncNow().join();
+		assertUnits("still waits", 0, ITEM);
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		game.fill(0, 700);
+		game.collect(0);
+		rest();
+		logout();
+		assertUnits("one order", 1000, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** And without a login: what was left is recorded once the start's own pull is over. */
+	@Test
+	public void theNextStartRecordsThemWithoutALogin() throws Exception
+	{
+		start(82);
+		runs(0, 300);
+		login();
+		game.close();
+		close(c);
+		c = clientWith(V2Runtime::expectOtherPcs);
+		sync(c);
+		settle();
+		c.rt.foldOthersNowForTest().join();
+		assertUnits("waits for the first pull", 0, ITEM);
+		linesComeIn("pc-b-1", 0, 300);
+		pulls.forEach(f -> f.complete(null));
+		c.rt.read(() -> null).join();
+		c.rt.foldOthersNowForTest().join();
+		assertUnits("the other PC's order", 300, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** Two clients here, and the one that plays isn't the one that syncs: that one sends the last fills when it logs out. */
+	@Test
+	public void theLogoutOfAClientThatDoesntSyncIsSentToo() throws Exception
+	{
+		begin(83);
+		sync(c);
+		c = client();
+		assertFalse(c.rt.isWriter());
+		plugIn(c);
+		login();
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 300);
+		rest();
+		int before = pushes;
+		logout();
+		settle();
+		assertUnits("journaled by the writer", 300, ITEM);
+		assertTrue("and sent", pushes > before);
+		int sent = pushes;
+		settle();
+		assertEquals("once", sent, pushes);
+	}
+
+	/** An order that finished while logged out waits: in the GE history it would look untracked. */
+	@Test
+	public void theGeHistoryWaitsToo() throws Exception
+	{
+		begin(84);
+		sync(c);
+		login();
+		answer();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 4);
+		rest();
+		logout();
+		now.addAndGet(600_000);
+		game.fill(0, 6);
+		login();
+		GeHistoryImporter imp = new GeHistoryImporter(() -> c.rt, i -> "item " + i, now::get);
+		imp.captured(A, name, java.util.Collections.singletonList(new GeHistoryImporter.Entry(ITEM, true, 10, 50)));
+		assertEquals("Still syncing, try again in a moment", imp.tab().getUnavailable());
+		assertFalse(imp.importRows(imp.tab().getTabId(), java.util.Collections.singleton(0)).isOk());
+		answer();
+		assertNull(imp.tab().getUnavailable());
+		assertTrue("recorded: tracked", imp.tab().getRows().get(0).isTracked());
+		logout();
+		assertUnits("once", 10, ITEM);
 	}
 
 	/** Out and in again before the first answer: both logins' offers wait for the second one's. */

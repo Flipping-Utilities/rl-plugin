@@ -175,7 +175,9 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 	{
 		if (enabled(cloud, syncTrades) && runtime.isWriter())
 		{
-			engine.requestSync();
+			// also in the random delay of an install's first sync: the next login can be on another PC, which waits only for
+			// what is on the site
+			engine.syncNow();
 			cloud.scheduleOnSyncThread(this::tick, 0);
 		}
 	}

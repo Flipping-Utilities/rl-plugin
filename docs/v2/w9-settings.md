@@ -15,7 +15,7 @@ W9 (A2, A6, B5) and W10; rework detail in `REWORK.md` A2/A6.
 | Hotkeys & offer setup | W11: `offerStripEnabled`, `undercutGp`, `undercutPercent`, `targetMarginPercent` |
 | In-game | W11: `slotStatusEnabled`, `slotFooterEnabled`, `repriceEnabled`, `sessionHudEnabled`, `floatingProfitEnabled`, `geSearchLineEnabled`, `chartLinesEnabled` |
 | Notifications | W11: `chatFlipLines`, `chatIdleLines`, `chatLimitResetLines`, `notifyOfferCompleted`, `notifySlotIdle`, `notifyOutbid` |
-| **Privacy & sync** | Sync trades with osrs.cloud (`syncTrades`), Prices from osrs.cloud (`pricesFromOsrsCloud`), Allow osrs.cloud requests without login (`allowOsrsCloudWithoutLogin`), Self-check report (`selfCheckReport`), Donate anonymised history (`donateHistory`), Share live GE slots with osrs.cloud (`shareLiveSlots`, on by default: it gates the existing slot push) |
+| **Privacy & sync** | Sync trades with osrs.cloud (`syncTrades`), Prices from osrs.cloud (`pricesFromOsrsCloud`), Allow osrs.cloud requests without login (`allowOsrsCloudWithoutLogin`), Self-check report (`selfCheckReport`), Share live GE slots with osrs.cloud (`shareLiveSlots`, on by default: it gates the existing slot push) |
 | osrs.cloud (advanced), closed | `siteUrl`, `convexUrl` |
 
 Privacy & sync is **all off by default**:
@@ -28,8 +28,7 @@ Privacy & sync is **all off by default**:
 - `selfCheckReport` is `Beta builds only` (default) / `On` / `Off`. Not a checkbox, because RuneLite writes defaults
   to the profile on first run: a boolean defaulting to "on in beta" would stay on when a tester moves to the Hub
   build. `Beta builds only` keeps meaning "only while this is a beta build".
-- `donateHistory` uploads nothing yet: the setting records consent, and testers send the file from
-  Data > Export my history. See open questions.
+- `donateHistory` is gone (nothing read it): testers send the file from Data, Export my history.
 
 ### Removed
 
