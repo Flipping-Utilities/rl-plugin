@@ -1213,6 +1213,8 @@ public final class V1Sync
 		long spent;
 		Long price;
 		TradeState state;
+		/** The v1 file has, or had, it as an open order. */
+		boolean openInFile;
 		boolean excluded;
 		boolean deleted;
 		String note;
@@ -1241,6 +1243,7 @@ public final class V1Sync
 		long mtime = file.getLastModifiedTime().toMillis();
 
 		Map<String, Known> known = new HashMap<>();
+		Map<YearMonth, Long> held = mirrored == null ? Collections.emptyMap() : mirrored;
 		store.loadAll(e ->
 		{
 			LedgerRecord r = e.getRecord();
@@ -1263,6 +1266,10 @@ public final class V1Sync
 				k.spent = t.getSpent();
 				k.price = t.getOfferPrice();
 				k.state = t.getState();
+				if (mirrored(held, e.getPosition()) || fromFile.contains(e.getPosition()))
+				{
+					k.openInFile = t.getState() == TradeState.ACTIVE || t.getExtra() != null && t.getExtra().contains("\"" + V1Mapping.STUCK + "\"");
+				}
 				k.excluded = t.isExcluded();
 				k.deleted = t.isDeleted();
 				k.note = t.getNote();
@@ -1448,15 +1455,19 @@ public final class V1Sync
 				// converter's stuck orders, and written back; never a deletion
 				for (TradeRecord t : latestTrades(new HashSet<>(superseded)).values())
 				{
+					pending.remove(t.getId());
+					remirror.add(t.getId());
+					if (t.getState() != TradeState.ACTIVE)
+					{
+						continue; // 2.0 saw how it ended
+					}
 					JsonObject extra = t.getExtra() == null ? new JsonObject()
 						: new com.google.gson.JsonParser().parse(t.getExtra()).getAsJsonObject();
 					extra.addProperty(V1Mapping.STUCK, 1);
 					out.add(t.toBuilder().state(TradeState.CANCELLED).extra(extra.toString()).build());
-					pending.remove(t.getId());
-					remirror.add(t.getId());
 					report.stateChanges++;
 				}
-				log.info("{}: {} open orders were replaced in their GE slot by 1.x; closed as cancelled", report.file,
+				log.info("{}: {} open orders were replaced in their GE slot by 1.x; they ended", report.file,
 					superseded.size());
 			}
 			gone.removeIf(offers::containsKey);
@@ -1718,10 +1729,14 @@ public final class V1Sync
 			.spent(o.spent()).spentMax(o.spentIsEstimate() ? o.spent() + o.filled - 1 : o.spent()).build();
 	}
 
-	/** An open order whose GE slot holds a snapshot newer than its last update in the file (it ended there). */
+	/**
+	 * An order that was open in the file, whose GE slot holds a newer snapshot there: 1.x drops the earlier one then. It ended, and
+	 * 2.0 can know that already.
+	 */
 	private static boolean supersededInFile(Known k, long[] slotNewest)
 	{
-		return k.state == TradeState.ACTIVE && k.slot != null && k.slot >= 0 && k.slot < 8 && slotNewest[k.slot] > k.updatedAt;
+		return (k.state == TradeState.ACTIVE || k.openInFile) && k.slot != null && k.slot >= 0 && k.slot < 8
+			&& slotNewest[k.slot] > (k.state == TradeState.ACTIVE ? k.updatedAt : k.createdAt);
 	}
 
 	/** Aliases of snapshots still in the file stay; the others are forgotten after {@link #ALIAS_TTL_MS}. */

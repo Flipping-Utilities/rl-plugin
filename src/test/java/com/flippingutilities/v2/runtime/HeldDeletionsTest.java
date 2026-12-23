@@ -161,4 +161,42 @@ public class HeldDeletionsTest extends MultiClientFixture
 			assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("whether to keep"));
 		}
 	}
+
+	/** 1.x drops the snapshot of an order it had open when another one takes the slot: nobody removed it, however 2.0 saw it end. */
+	@Test
+	public void anOrderThatWasOpenInTheFileAndEndedIn2Point0IsntMissed() throws Exception
+	{
+		String name = seed(99, 10, "8302");
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.confirm("8302").join();
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		V1ClientSim.Order o = hub.place(1333, true, 10, 9_000, 4, now.addAndGet(60_000));
+		hub.logout();
+		w.rt.checkV1Soon();
+		settle();
+		String id = filled(w.rt, "8302").keySet().stream().filter(o.uuids::contains).findFirst().get();
+
+		// it completes here
+		w.rt.onLogin("8302", name, now.addAndGet(60_000));
+		w.rt.observe("8302", trade(id, true, 10, 90_000, now.get()).toBuilder().slot(o.slot).build(), now.get(), now.get(),
+			com.flippingutilities.v2.model.Quality.LIVE).join();
+		w.rt.onLogout("8302");
+		settle();
+		assertEquals(Long.valueOf(10), filled(w.rt, "8302").get(id));
+
+		// the same slot's next order in 1.x, twice (each save looks at the file anew)
+		for (int i = 0; i < 2; i++)
+		{
+			hub.login(name);
+			V1ClientSim.Order next = hub.found(o.slot, 1333, true, 7, 8_000, 0);
+			hub.snapshot(next, 7, now.addAndGet(60_000));
+			hub.logout();
+			w.rt.checkV1Soon();
+			settle();
+			assertEquals("save " + i, java.util.Collections.emptyList(), w.rt.pendingDeletions("8302").join().getTrades());
+			assertEquals(Long.valueOf(10), filled(w.rt, "8302").get(id));
+		}
+	}
 }
