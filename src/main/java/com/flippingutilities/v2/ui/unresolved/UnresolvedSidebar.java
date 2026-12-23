@@ -879,6 +879,12 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		}
 
 		@Override
+		public boolean starred(AccountScope scope, int itemId)
+		{
+			return d.starred(scope, itemId);
+		}
+
+		@Override
 		public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 		{
 			return d.setStarred(scope, itemId, itemName, starred);

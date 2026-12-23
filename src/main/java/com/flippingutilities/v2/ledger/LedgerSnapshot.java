@@ -23,10 +23,16 @@ public class LedgerSnapshot
 {
 	public static final LedgerSnapshot EMPTY = new LedgerSnapshot(0, 0, 0, Collections.emptyMap(), Collections.emptyMap(),
 		Collections.emptyList(), Collections.emptyMap(), Collections.emptyMap(), Collections.emptyList(), Collections.emptyList(),
-		Collections.emptyMap(), Collections.emptyList());
+		Collections.emptyMap(), Collections.emptyList(), Collections.emptyMap(), 0, Collections.emptyMap());
 
 	/** Columns of {@link #activity}. */
 	public static final int ACT_COUNT = 0, ACT_MISSING_QTY = 1, ACT_MISSING_PROCEEDS = 2, ACT_LAST_MONTH = 3;
+
+	/** When the month in {@link #ACT_LAST_MONTH} began (epoch ms, UTC): months count from year 0. */
+	public static long monthStart(long activityMonth)
+	{
+		return IndexMath.yearMonth((int) activityMonth).atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
+	}
 
 	long generation;
 	long computedAt;
@@ -54,10 +60,28 @@ public class LedgerSnapshot
 	 * them to hide dismissed suggestions, apply dismiss rules and list what was resolved.
 	 */
 	List<DecisionRecord> answers;
+	/**
+	 * account → item → its latest trades and sale in the hot window (held or not), for the live surfaces: last buy/sell
+	 * prices, chart dots, the last flip. An item last traded before it isn't here ({@link LastPrices#of} reads it).
+	 */
+	Map<String, Map<Integer, LastPrices>> lastPrices;
+	/** When the hot window ({@link #recent}) begins. */
+	long hotStart;
+	/**
+	 * account → a number that changes when its months before {@link #hotStart} do (a synced, voided or recalculated old
+	 * sale): what was read of them holds while it stays. No entry: nothing that old.
+	 */
+	Map<String, Long> oldVersions;
 
 	public LedgerPosition position(String account, int itemId)
 	{
 		Map<Integer, LedgerPosition> m = positions.get(account);
+		return m == null ? null : m.get(itemId);
+	}
+
+	public LastPrices lastPrices(String account, int itemId)
+	{
+		Map<Integer, LastPrices> m = lastPrices.get(account);
 		return m == null ? null : m.get(itemId);
 	}
 }

@@ -1,15 +1,12 @@
 package com.flippingutilities.v2.ingame;
 
 import com.flippingutilities.FlippingConfig;
-import com.flippingutilities.model.AccountData;
-import com.flippingutilities.model.FlippingItem;
-import com.flippingutilities.model.OfferEvent;
 import com.flippingutilities.model.Option;
-import com.flippingutilities.model.PartialOffer;
 import com.flippingutilities.ui.widgets.OfferGraphChartOverlay;
 import com.flippingutilities.utilities.InvalidOptionException;
 import com.flippingutilities.utilities.WikiDataSource;
 import com.flippingutilities.utilities.WikiItemMargins;
+import com.flippingutilities.v2.live.BuyWindow;
 import com.flippingutilities.v2.live.LiveFormat;
 import com.flippingutilities.v2.live.LiveSnapshot;
 import com.flippingutilities.v2.live.LiveSnapshotProvider;
@@ -17,7 +14,13 @@ import com.flippingutilities.v2.live.Position;
 import com.flippingutilities.v2.live.SaleResult;
 import com.flippingutilities.v2.live.SlotView;
 import com.flippingutilities.v2.live.SnapshotBuilder;
-import com.flippingutilities.v2.live.V1LiveSnapshotAdapter;
+import com.flippingutilities.v2.ledger.LastPrices;
+import com.flippingutilities.v2.ledger.LedgerSnapshot;
+import com.flippingutilities.v2.ledger.OldSales;
+import com.flippingutilities.v2.live.GeOfferTracker;
+import com.flippingutilities.v2.live.LedgerLiveProvider;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.live.WikiAveragesFetcher;
 import com.google.gson.Gson;
 import lombok.Value;
@@ -25,7 +28,6 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
-import net.runelite.api.GrandExchangeOfferState;
 import net.runelite.api.ScriptID;
 import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.VarbitChanged;
@@ -56,19 +58,25 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.IntFunction;
+import java.util.function.IntUnaryOperator;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
- * The 2.0 live loop in the game: keeps the {@link LiveSnapshot} fed from the v1 data (through
- * {@link V1LiveSnapshotAdapter}; the W2 ledger replaces it behind {@link LiveSnapshotProvider}) and drives every
- * in-game surface from it: the offer setup strip and hotkeys, the GE slot status, the session HUD, the [Flip] chat
- * lines and notifications, the search line, the chart lines and the floating profit.
+ * The 2.0 live loop in the game: keeps the {@link LiveSnapshot} fed ({@link LedgerLiveProvider}: the ledger's
+ * positions, sales and limits, the {@link GeOfferTracker}'s slots and session) and drives every in-game surface from
+ * it: the offer setup strip and hotkeys, the GE slot status, the session HUD, the [Flip] chat lines and
+ * notifications, the search line, the chart lines and the floating profit.
  * <p>
- * Threading: hooks run on the client thread and only copy references into the adapter; the replay runs on the
- * adapter's own thread; overlays read the published snapshot (one volatile read, O(1) lookups). Mouse and key
+ * Threading: hooks run on the client thread and only copy references into the provider; the snapshot is built on the
+ * provider's own thread; overlays read the published snapshot (one volatile read, O(1) lookups). Mouse and key
  * listeners run on the AWT thread and only read volatile state, then hand writes to the client thread.
  * <p>
  * Automation boundary: see {@link GeClient}. Nothing here clicks, opens interfaces or submits offers.
@@ -80,15 +88,11 @@ public class LiveLoop
 	/** What the live loop needs from the plugin (kept small so the plugin wiring stays a few lines). */
 	public interface Host
 	{
-		String loggedInAccount();
+		/** The logged-in account's GE tracker (slots, session), or null while logged out or not tracked. */
+		GeOfferTracker tracker();
 
-		/** Every account's data by display name (the map may be live; only read on the client thread). */
-		Map<String, AccountData> accounts();
-
-		/** Recipe-consumed parts of an account's offers, per item. */
-		Function<Integer, Map<String, PartialOffer>> partialsFor(AccountData account);
-
-		List<Option> options();
+		/** The offer-setup options (chips, hotkeys). */
+		LiveOptions options();
 
 		/** An option was used by hotkey or chip: the sidebar editor highlights it. */
 		void onOptionUsed(Option option);
@@ -106,9 +110,6 @@ public class LiveLoop
 
 		/** True while the slot quick-look (magnifier) tooltip is showing, so ours stays out of its way. */
 		boolean quickLookHovered();
-
-		/** The one-time notice about migrated insta options, or null; clears it. */
-		String takeInstaMigrationNotice();
 	}
 
 	/** A value clicked on the panel, typed in when the user opens that prompt for that item. */
@@ -161,10 +162,15 @@ public class LiveLoop
 
 	private Host host;
 	/** Read by the refresh task, the wiki fetcher's callback and the overlays: published by a volatile write. */
-	private volatile V1LiveSnapshotAdapter adapter;
-	private String adapterGame;
-	/** The ledger over the 1.x replay for upgraded accounts (W3); kept across adapter rebuilds. */
-	private volatile V1LiveSnapshotAdapter.Overlay overlay;
+	private volatile LedgerLiveProvider provider;
+	private String providerGame;
+	/** The ledger's published snapshot while 2.0 runs (null: stopped); kept across provider rebuilds. */
+	private volatile Supplier<LedgerSnapshot> ledger;
+	private volatile Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys;
+	private volatile IntUnaryOperator limitSize;
+	private volatile BiFunction<String, Integer, CompletableFuture<LastPrices>> lastPrices;
+	private volatile LongSupplier lastPricesChanges;
+	private volatile BiFunction<String, Long, CompletableFuture<OldSales>> oldSales;
 	private WikiAveragesFetcher averages;
 	private ScheduledFuture<?> refreshTask;
 	private OfferSetupStripOverlay stripOverlay;
@@ -175,6 +181,39 @@ public class LiveLoop
 	private final SlotWatcher slotWatcher = new SlotWatcher();
 	private final KeyListener hotkeys = new Hotkeys();
 	private final LiveSnapshotProvider.Listener feedback = new Feedback();
+	/** Listeners added through {@link #snapshots()}: moved to each new provider (a game switch makes a new one). */
+	private final List<LiveSnapshotProvider.Listener> outside = new java.util.concurrent.CopyOnWriteArrayList<>();
+	/** The live snapshots for the surfaces (the 2.0 sidebar): whichever provider is current. */
+	private final LiveSnapshotProvider snapshots = new LiveSnapshotProvider()
+	{
+		@Override
+		public LiveSnapshot current()
+		{
+			return snapshot();
+		}
+
+		@Override
+		public void addListener(Listener listener)
+		{
+			outside.add(listener);
+			LedgerLiveProvider p = provider;
+			if (p != null)
+			{
+				p.addListener(listener);
+			}
+		}
+
+		@Override
+		public void removeListener(Listener listener)
+		{
+			outside.remove(listener);
+			LedgerLiveProvider p = provider;
+			if (p != null)
+			{
+				p.removeListener(listener);
+			}
+		}
+	};
 
 	// shared with the AWT thread (mouse/keys): written on the client thread
 	private volatile OfferContext context;
@@ -185,8 +224,12 @@ public class LiveLoop
 	private volatile Pending pendingQuantity;
 	private volatile Reprice reprice;
 	private volatile ChipResolver.Settings chipSettings = ChipResolver.Settings.builder().build();
-	/** The chatbox colours, read on the client thread each tick for the [Flip] lines built on the adapter thread. */
+	/** The chatbox colours, read on the client thread each tick for the [Flip] lines built on the provider thread. */
 	private volatile Palette chatPalette = Palette.LIGHT;
+	/** The tracker's session time, copied each tick for the provider's thread (the tracker is client-thread only). */
+	private volatile long sessionMs;
+	/** Options set by the profile (WP3), replacing the host's default; null: the host's. */
+	private volatile LiveOptions optionsOverride;
 
 	// client thread only
 	private List<SnapshotBuilder.SlotInput> lastSlots = Collections.emptyList();
@@ -199,10 +242,10 @@ public class LiveLoop
 	public void start(Host host)
 	{
 		this.host = host;
-		createAdapter(host.game());
+		createProvider(host.game());
 		averages = new WikiAveragesFetcher(httpClient, gson, executor, host::wikiSource,
 			() -> client.getGameState() == GameState.LOGGED_IN,
-			(h1, h6, h24) -> adapter().updateAverages(h1, h6, h24));
+			(h1, h6, h24) -> provider().updateAverages(h1, h6, h24));
 		averages.start();
 		applySettings();
 
@@ -220,13 +263,13 @@ public class LiveLoop
 		mouseManager.registerMouseListener(slotOverlay);
 		keyManager.registerKeyListener(hotkeys);
 		eventBus.register(this);
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? ChartLines.source(this::snapshot) : null);
-		// keeps "logged in" time and valuations current between offer events and wiki ticks
+		chartOverlay.setLiveLines(chartLines());
+		// keeps session time and valuations current between offer events and wiki ticks
 		refreshTask = executor.scheduleAtFixedRate(() -> {
-			V1LiveSnapshotAdapter a = adapter;
-			if (a != null)
+			LedgerLiveProvider p = provider;
+			if (p != null)
 			{
-				a.refresh();
+				p.refresh();
 			}
 		}, 60, 60, TimeUnit.SECONDS);
 	}
@@ -256,10 +299,10 @@ public class LiveLoop
 			averages.stop();
 			averages = null;
 		}
-		if (adapter != null)
+		if (provider != null)
 		{
-			adapter.shutdown();
-			adapter = null;
+			provider.shutdown();
+			provider = null;
 		}
 		slotWatcher.reset();
 		slotRefresh.reset();
@@ -271,67 +314,121 @@ public class LiveLoop
 		host = null;
 	}
 
-	private void createAdapter(String game)
+	private void createProvider(String game)
 	{
-		V1LiveSnapshotAdapter old = adapter;
+		LedgerLiveProvider old = provider;
 		if (old != null)
 		{
-			// a game switch runs on the client thread: don't wait for the old replay thread
+			// a game switch runs on the client thread: don't wait for the old provider's thread
 			old.shutdown(false);
 		}
-		V1LiveSnapshotAdapter a = new V1LiveSnapshotAdapter(game);
-		adapterGame = game;
-		a.addListener(feedback);
-		if (overlay != null)
-		{
-			a.setOverlay(overlay);
-		}
-		adapter = a;
+		LedgerLiveProvider p = new LedgerLiveProvider();
+		providerGame = game;
+		p.addListener(feedback);
+		outside.forEach(p::addListener);
+		p.setLimits(recentBuys, limitSize);
+		p.setLastPrices(lastPrices, lastPricesChanges);
+		p.setOldSales(oldSales);
+		p.setLedger(ledger);
+		provider = p;
 	}
 
-	private V1LiveSnapshotAdapter adapter()
+	private LedgerLiveProvider provider()
 	{
-		return adapter;
+		return provider;
 	}
 
-	/** 2.0 started (an overlay) or stopped (null). Any thread. */
-	public void setOverlay(V1LiveSnapshotAdapter.Overlay overlay)
+	/**
+	 * 2.0 started (its ledger's published snapshot, each account's recent buys and the items' buy limits, see
+	 * {@link LedgerLiveProvider#setLimits}) or stopped (nulls). Any thread.
+	 */
+	public void setLedger(Supplier<LedgerSnapshot> ledger, Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys,
+		IntUnaryOperator limitSize)
 	{
-		this.overlay = overlay;
-		V1LiveSnapshotAdapter a = adapter;
-		if (a != null)
+		this.ledger = ledger;
+		this.recentBuys = recentBuys;
+		this.limitSize = limitSize;
+		LedgerLiveProvider p = provider;
+		if (p != null)
 		{
-			a.setOverlay(overlay);
+			p.setLimits(recentBuys, limitSize);
+			p.setLedger(ledger);
 		}
+	}
+
+	/** 2.0's lookup of an item's older last prices (see {@link LedgerLiveProvider#setLastPrices}), or null. Any thread. */
+	public void setLastPrices(BiFunction<String, Integer, CompletableFuture<LastPrices>> lookup, LongSupplier changes)
+	{
+		this.lastPrices = lookup;
+		this.lastPricesChanges = changes;
+		LedgerLiveProvider p = provider;
+		if (p != null)
+		{
+			p.setLastPrices(lookup, changes);
+		}
+	}
+
+	/** 2.0's sums of a session's old sales (see {@link LedgerLiveProvider#setOldSales}), or null. Any thread. */
+	public void setOldSales(BiFunction<String, Long, CompletableFuture<OldSales>> oldSales)
+	{
+		this.oldSales = oldSales;
+		LedgerLiveProvider p = provider;
+		if (p != null)
+		{
+			p.setOldSales(oldSales);
+		}
+	}
+
+	/** An overlay shows this item: its last prices are looked up when they aren't known. Any thread. */
+	void want(int itemId)
+	{
+		LedgerLiveProvider p = provider;
+		if (p != null)
+		{
+			p.want(itemId);
+		}
+	}
+
+	/** The chart's live lines and dots by item, or null when they are turned off. */
+	private IntFunction<ChartLines> chartLines()
+	{
+		if (!config.chartLinesEnabled())
+		{
+			return null;
+		}
+		IntFunction<ChartLines> lines = ChartLines.source(this::snapshot);
+		return itemId ->
+		{
+			want(itemId);
+			return lines.apply(itemId);
+		};
 	}
 
 	/** The ledger moved: republish the snapshot. Any thread. */
 	public void ledgerChanged()
 	{
-		V1LiveSnapshotAdapter a = adapter;
-		if (a != null)
+		LedgerLiveProvider p = provider;
+		if (p != null)
 		{
-			a.refresh();
+			p.ledgerChanged();
 		}
 	}
 
 	// ------------------------------------------------------------------ hooks (client thread)
 
-	/** Every account's history changed (data loaded, another client saved, history switched). */
+	/** The history folder was (re)loaded or switched: the account and its slots are pushed again. */
 	public void reloadAll()
 	{
 		if (host == null)
 		{
 			return;
 		}
-		if (!Objects.equals(adapterGame, host.game()))
+		if (!Objects.equals(providerGame, host.game()))
 		{
-			createAdapter(host.game());
+			createProvider(host.game());
 			applySettings();
 		}
-		adapter.replaceAll(GeClient.histories(host.accounts(), host::partialsFor));
-		pushAccount();
-		pushSlotsAndLimits(true);
+		trackerChanged();
 	}
 
 	public void onLogin()
@@ -343,7 +440,7 @@ public class LiveLoop
 		slotWatcher.reset();
 		java.util.Arrays.fill(lastStates, null);
 		reloadAll();
-		String notice = host.takeInstaMigrationNotice();
+		String notice = liveOptions().takeInstaMigrationNotice();
 		if (notice != null)
 		{
 			chat(FlipChatFormatter.plainMessage(notice));
@@ -352,61 +449,74 @@ public class LiveLoop
 
 	public void onLogout()
 	{
-		if (adapter == null)
+		if (provider == null)
 		{
 			return;
 		}
-		adapter.setAccount(null, 0, null);
-		adapter.updateSlots(Collections.emptyList());
+		provider.setAccount(null, 0, null);
+		provider.updateSlots(Collections.emptyList());
 		lastSlots = Collections.emptyList();
 		slotWatcher.reset();
 	}
 
-	/**
-	 * An offer event updated one item of the logged-in account.
-	 *
-	 * @param screened the GE event as the 1.x pipeline screened it (duplicates and replays already dropped)
-	 */
-	public void onTradeUpdated(String accountName, FlippingItem item, OfferEvent screened)
+	/** The tracker came, went, or changed its session (restored, seeded, reset): pushed again. Client thread. */
+	public void trackerChanged()
 	{
-		if (adapter == null || host == null || item == null)
+		if (host == null || provider == null)
 		{
 			return;
 		}
-		AccountData account = host.accounts().get(accountName);
-		Map<String, PartialOffer> partials = account == null ? null : host.partialsFor(account).apply(item.getItemId());
-		adapter.updateItem(GeClient.history(accountName, item, partials), true);
-		pushSlotsAndLimits(true);
-		if (config.notifyOfferCompleted() && announcesCompletion(screened))
+		pushAccount();
+		pushSlots(true);
+	}
+
+	/**
+	 * The tracker took a GE event of the logged-in account (it screened duplicates, replays and empty slots): the slots
+	 * are pushed, a finished sell gets its [Flip] line once the ledger has it, and a buy or sell that
+	 * finished while watched is announced.
+	 */
+	public void onTracked(GeOfferTracker.Result r)
+	{
+		if (provider == null || host == null || r == null)
 		{
-			notifier.notify((screened.getState() == GrandExchangeOfferState.BOUGHT ? "Bought " : "Sold ")
-				+ LiveFormat.exact(screened.getCurrentQuantityInTrade()) + " " + itemManager.getItemComposition(screened.getItemId()).getName());
+			return;
+		}
+		pushSlots(true);
+		TradeRecord t = r.getTrade();
+		if (t != null && !t.isBuy() && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
+			&& r.getStart() != com.flippingutilities.v2.storage.fills.OfferSeen.Start.OVER)
+		{
+			// (an offer that was over at the first look after a login is mostly one announced before, not collected yet)
+			provider.saleFinished(t.getAccount(), t.getId(), t.getItemId(), t.getFilledQty(), t.getSpent(), t.getUpdatedAt());
+		}
+		if (t != null && config.notifyOfferCompleted() && announcesCompletion(r))
+		{
+			notifier.notify((t.isBuy() ? "Bought " : "Sold ") + LiveFormat.exact(t.getFilledQty()) + " "
+				+ itemManager.getItemComposition(t.getItemId()).getName());
 		}
 	}
 
 	/**
-	 * A finished buy or sell seen live. The 1.x screening already drops the duplicate events and the slots the game
-	 * replays on login and world hop that it has seen before; an offer that finished while logged out arrives at
-	 * login ({@code beforeLogin}) and is not news.
+	 * A buy or sell that completed while watched. The tracker drops duplicate events and the slots the game replays on
+	 * login and world hop; an offer that finished while logged out arrives at login and is not news.
 	 */
-	static boolean announcesCompletion(OfferEvent screened)
+	static boolean announcesCompletion(GeOfferTracker.Result r)
 	{
-		return screened != null && !screened.isBeforeLogin()
-			&& (screened.getState() == GrandExchangeOfferState.BOUGHT || screened.getState() == GrandExchangeOfferState.SOLD);
+		return r != null && r.isCompletedLive();
 	}
 
 	public void onWikiLatest(Map<Integer, WikiItemMargins> latest)
 	{
-		if (adapter != null)
+		if (provider != null)
 		{
-			adapter.updateLatest(latest);
+			provider.updateLatest(latest);
 		}
 	}
 
 	public void onConfigChanged()
 	{
 		applySettings();
-		chartOverlay.setLiveLines(config.chartLinesEnabled() ? ChartLines.source(this::snapshot) : null);
+		chartOverlay.setLiveLines(chartLines());
 		if (host != null)
 		{
 			host.refreshSlotSprites();
@@ -432,47 +542,41 @@ public class LiveLoop
 			.undercutPercent(Math.max(0, config.undercutPercent()))
 			.build();
 		chipSettings = ChipResolver.Settings.builder().snapshot(s).targetMarginPercent(config.targetMarginPercent()).build();
-		if (adapter != null)
+		if (provider != null)
 		{
-			adapter.updateSettings(s);
+			provider.updateSettings(s);
 		}
 	}
 
 	private void pushAccount()
 	{
-		String name = host.loggedInAccount();
-		AccountData account = name == null ? null : host.accounts().get(name);
-		if (account == null)
+		GeOfferTracker t = host.tracker();
+		if (t == null)
 		{
-			adapter.setAccount(null, 0, null);
+			provider.setAccount(null, 0, null);
 			return;
 		}
-		long sessionStart = account.getSessionStartTime() == null ? System.currentTimeMillis() : account.getSessionStartTime().toEpochMilli();
-		adapter.setAccount(name, sessionStart, account::getAccumulatedSessionTimeMillis);
+		sessionMs = t.sessionMs(System.currentTimeMillis());
+		provider.setAccount(t.account(), t.sessionStart(), () -> sessionMs);
 	}
 
-	private void pushSlotsAndLimits(boolean force)
+	private void pushSlots(boolean force)
 	{
-		if (host == null || adapter == null)
+		if (host == null || provider == null)
 		{
 			return;
 		}
-		String name = host.loggedInAccount();
-		AccountData account = name == null ? null : host.accounts().get(name);
-		if (account == null || client.getGameState() != GameState.LOGGED_IN)
+		GeOfferTracker t = host.tracker();
+		if (t == null || client.getGameState() != GameState.LOGGED_IN)
 		{
 			return;
 		}
 		slotRefresh.rebuilt();
-		List<SnapshotBuilder.SlotInput> slots = GeClient.slots(client, itemManager, account);
+		List<SnapshotBuilder.SlotInput> slots = GeClient.slots(client, itemManager, t);
 		if (force || !slots.equals(lastSlots))
 		{
 			lastSlots = slots;
-			adapter.updateSlots(slots);
-		}
-		if (force)
-		{
-			adapter.updateLimits(GeClient.limits(account, System.currentTimeMillis()));
+			provider.updateSlots(slots);
 		}
 	}
 
@@ -487,14 +591,16 @@ public class LiveLoop
 		}
 		chatPalette = Palette.chatbox(client);
 		refreshSetup();
-		if (host.loggedInAccount() == null)
+		GeOfferTracker tracked = host.tracker();
+		if (tracked == null)
 		{
 			return;
 		}
-		// the slots only change with GE events (and the pipeline's updates after them), not every tick
+		sessionMs = tracked.sessionMs(System.currentTimeMillis());
+		// the slots only change with GE events (and the tracker's updates after them), not every tick
 		if (slotRefresh.due())
 		{
-			pushSlotsAndLimits(false);
+			pushSlots(false);
 		}
 		if (++this.tick % 2 != 0)
 		{
@@ -677,9 +783,18 @@ public class LiveLoop
 
 	// ------------------------------------------------------------------ state for the overlays
 
+	/**
+	 * The live snapshots as a provider that stays valid across game switches (each makes a new
+	 * {@link LedgerLiveProvider}): {@code current()} is the current provider's, listeners move with it.
+	 */
+	public LiveSnapshotProvider snapshots()
+	{
+		return snapshots;
+	}
+
 	public LiveSnapshot snapshot()
 	{
-		V1LiveSnapshotAdapter a = adapter;
+		LedgerLiveProvider a = provider;
 		return a == null ? LiveSnapshot.EMPTY : a.current();
 	}
 
@@ -706,7 +821,20 @@ public class LiveLoop
 	List<Option> options()
 	{
 		Host h = host;
-		return h == null ? Collections.emptyList() : h.options();
+		return h == null ? Collections.emptyList() : liveOptions().options();
+	}
+
+	/** The options for chips and hotkeys from now on (the profile's); null goes back to the host's default. */
+	public void setOptions(LiveOptions options)
+	{
+		this.optionsOverride = options;
+	}
+
+	private LiveOptions liveOptions()
+	{
+		LiveOptions o = optionsOverride;
+		Host h = host;
+		return o != null ? o : h == null ? LiveOptions.NONE : h.options();
 	}
 
 	/** The offer setup shows (client thread, from {@link #refreshSetup}). */
@@ -720,6 +848,7 @@ public class LiveLoop
 		}
 		context = ctx;
 		prompt = p;
+		want(ctx.getItemId());
 	}
 
 	/** The offer setup is not showing (client thread, from {@link #refreshSetup}). */
@@ -808,7 +937,7 @@ public class LiveLoop
 		{
 			return;
 		}
-		for (Option o : h.options())
+		for (Option o : liveOptions().options())
 		{
 			if (o.isQuantityOption() == chip.isQuantity() && chip.getProperty().equals(o.getProperty())
 				&& Objects.equals(chip.getModifier(), o.getModifier()))
@@ -929,7 +1058,7 @@ public class LiveLoop
 		}
 	}
 
-	// ------------------------------------------------------------------ completion feedback (adapter thread)
+	// ------------------------------------------------------------------ completion feedback (provider thread)
 
 	/** W4 hook: adds the Unresolved guess to [Flip] lines of sales with a missing buy. */
 	public void setMissingBuyHint(MissingBuyHint hint)
@@ -957,7 +1086,7 @@ public class LiveLoop
 			for (SaleResult sale : sales)
 			{
 				Position p = snap.position(sale.getItemId());
-				String name = p == null ? String.valueOf(sale.getItemId()) : p.getItemName();
+				String name = p == null || p.getItemName() == null ? String.valueOf(sale.getItemId()) : p.getItemName();
 				if (config.chatFlipLines())
 				{
 					String hint = sale.getUnmatchedQty() > 0 ? safeHint(sale) : null;

@@ -2,6 +2,10 @@ package com.flippingutilities.v2.recipes;
 
 import com.flippingutilities.utilities.Recipe;
 import com.flippingutilities.utilities.RecipeItem;
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
+import com.google.gson.reflect.TypeToken;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -59,6 +63,19 @@ public final class V1Recipes
 		return part(r.getInputs()) + "|" + part(r.getOutputs());
 	}
 
+	/** What tells the recipes of the 1.x list apart: they have no id, so what they are made of and their name. */
+	private static String mirrorKey(Recipe r)
+	{
+		return key(r) + "#" + r.getName();
+	}
+
+	/** The key of a recipe's entry in the 1.x list, or null when that list can't hold it. */
+	static String mirrorKey(CatalogRecipe r)
+	{
+		Recipe view = toV1(r);
+		return view == null ? null : key(view) + "#" + r.getName();
+	}
+
 	private static String part(List<RecipeItem> items)
 	{
 		return items.stream()
@@ -110,10 +127,10 @@ public final class V1Recipes
 				if (r != null && r.problems().isEmpty() && ids.add(r.getId()))
 				{
 					out.add(r);
-					Recipe view = toV1(r);
-					if (view != null)
+					String key = mirrorKey(r);
+					if (key != null)
 					{
-						keys.add(key(view) + "#" + r.getName());
+						keys.add(key);
 					}
 				}
 			}
@@ -122,7 +139,7 @@ public final class V1Recipes
 		{
 			for (Recipe r : v1)
 			{
-				if (r == null || r.getInputs() == null || r.getOutputs() == null || keys.contains(key(r) + "#" + r.getName()))
+				if (r == null || r.getInputs() == null || r.getOutputs() == null || keys.contains(mirrorKey(r)))
 				{
 					continue;
 				}
@@ -149,6 +166,56 @@ public final class V1Recipes
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * {@link #migrate} over the v1 list as stored in {@code accountwide.json} ({@code localRecipes}; null or a list that
+	 * doesn't parse counts as empty). For {@link RecipeService}, which never handles the 1.x types itself.
+	 *
+	 * @param removed keys ({@link #mirrorKey}) of recipes that aren't taken in: a 1.x client that was open when they were
+	 *                removed here still writes them
+	 */
+	static List<CatalogRecipe> migrate(JsonElement v1, List<CatalogRecipe> v2, Set<String> removed, Gson gson)
+	{
+		List<Recipe> list = mirror(v1, gson);
+		list.removeIf(r -> removed.contains(mirrorKey(r)));
+		return migrate(list, v2);
+	}
+
+	/** The v1 list as stored holds one of these keys. */
+	static boolean mirrorHasAny(JsonElement v1, Set<String> keys, Gson gson)
+	{
+		return !keys.isEmpty() && mirror(v1, gson).stream().anyMatch(r -> keys.contains(mirrorKey(r)));
+	}
+
+	/** The whole recipes of the stored v1 list. */
+	private static List<Recipe> mirror(JsonElement v1, Gson gson)
+	{
+		List<Recipe> list = null;
+		if (v1 != null && !v1.isJsonNull())
+		{
+			try
+			{
+				list = gson.fromJson(v1, new TypeToken<List<Recipe>>()
+				{
+				}.getType());
+			}
+			catch (JsonParseException | IllegalStateException e)
+			{
+				list = null;
+			}
+		}
+		List<Recipe> out = list == null ? new ArrayList<>() : new ArrayList<>(list);
+		out.removeIf(r -> r == null || r.getInputs() == null || r.getOutputs() == null);
+		return out;
+	}
+
+	/** {@link #v1Mirror} as the JSON 1.x reads from {@code accountwide.json}'s {@code localRecipes}. */
+	public static JsonElement v1MirrorJson(List<CatalogRecipe> v2, Gson gson)
+	{
+		return gson.toJsonTree(v1Mirror(v2), new TypeToken<List<Recipe>>()
+		{
+		}.getType());
 	}
 
 	public static String newCustomId()

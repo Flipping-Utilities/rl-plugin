@@ -39,7 +39,6 @@ public class SidebarViewState
 
 	/** Watchlist rows expanded in place. */
 	private Set<Integer> expandedWatch = new LinkedHashSet<>();
-	private Set<Integer> starred = new LinkedHashSet<>();
 	private String watchSort = WatchOrder.Sort.RECENT.name();
 	/** The two parts of the watchlist, folded. */
 	private boolean starredFolded;
@@ -163,10 +162,6 @@ public class SidebarViewState
 			if (s.expandedWatch == null)
 			{
 				s.expandedWatch = new LinkedHashSet<>();
-			}
-			if (s.starred == null)
-			{
-				s.starred = new LinkedHashSet<>();
 			}
 			// Gson fills the field with its own map type
 			s.hiddenBefore = concurrent(s.hiddenBefore);

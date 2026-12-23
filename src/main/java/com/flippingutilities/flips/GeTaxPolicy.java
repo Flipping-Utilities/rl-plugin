@@ -13,8 +13,9 @@ import com.flippingutilities.v2.model.Tax;
  *     of 500,000,000 or more</li>
  *     <li>from then on: floor(2% of the unit price), 5,000,000 per unit for unit prices of 250,000,000 or more</li>
  * </ul>
- * The time used is the sell trade's updatedAt. The rules live in {@link Tax} (the 2.0 math core); this is the 1.x
- * entry point over {@link Trade}.
+ * The time used is the sell trade's updatedAt. The rules live in {@link Tax} (the 2.0 math core); this is a
+ * delegating shim kept for the 1.x flip math ({@code FlipCalculator}) and {@code OpenLotReplay}, both deleted with 1.x.
+ * 2.0 code calls {@link Tax} directly.
  */
 public final class GeTaxPolicy
 {

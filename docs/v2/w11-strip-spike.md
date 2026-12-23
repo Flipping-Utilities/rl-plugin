@@ -84,6 +84,52 @@ than covering a button. The chatbox placement doesn't depend on the panel at all
   14 px from the game's total.
 - **Chart markers.** Fill dots are inset by their radius + 2 px, so "your offer, just now" stays whole at the edge.
 
+## Live pipeline (2.0, no 1.x data)
+
+```
+GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOfferTracker (client thread, one per login)
+                                                               │ Result: trade snapshot, quality, slot, completedLive
+                     ┌─────────────────────────────────────────┼────────────────────────────┐
+                     ▼                                         ▼                            ▼
+   V2Runtime.observe (ledger thread: coalescer, inbox)   LiveLoop.onTracked          session.json (saveSession)
+                     │                                   slots, [Flip] wait,
+                     ▼                                   completion notification
+   LedgerSnapshot (positions, recent, lastPrices), recentBuys ─► LedgerLiveProvider (own thread) ─► LiveSnapshot ─► surfaces
+```
+
+- **`v2.live.GeOfferTracker`** screens what the game sends, as 1.x's pipeline did: seasonal worlds (in
+  `V2Integration`), empty slots before login, the duplicate of every event, the redundant event before a completion,
+  and an empty slot after login clears it (a collect). Empties while the game isn't logged in (a world hop, a loading
+  screen) aren't collects (`GeRecorder.offline`, as RuneLite's GrandExchangePlugin); should one get through,
+  the slot's order is remembered and the order the game sends again takes it back, so a finished uncollected order is
+  never journaled twice. A few seconds after login the tracker drops the orders of slots the GE shows empty
+  (collected while logged out), so session time stops counting. Events before the login completed, or at its tick, happened
+  while logged out (`Quality.OFFLINE`, fill range from the last logout).
+- **`v2.runtime.LoginTracking`** has the tracker of a login while the ledger thread reads its `session.json`: events are
+  tracked and recorded there, in order, and the client thread takes the tracker over once that is done with all of them.
+- **`v2.runtime.GeRecorder`** decides when an event counts and for whom: logins, logouts, hops, what waits for
+  2.0 to start, seasonal worlds (their GE is ignored), and the GE read 3 s after login, which also brings in the
+  slots when the plugin is turned on while logged in (no event is sent then). `OfferRecordingTest` runs it against a
+  simulated game, single situations and random play: every unit seen is journaled once.
+- **Trade ids.** Minted when an order is seen being placed, or first seen with fills; restored from `session.json` across
+  restarts. What continues which order: storage.md, "The same order?".
+- **Limits** are counted from what 2.0 recorded, not kept: `V2Runtime.recentBuys` (the account's journal of the last
+  48 hours, then every line written or followed, plus the fills the coalescer still buffers) gives the buys, and
+  `v2.live.BuyWindow` the running 4 h window. **Session**: start and active time (counted while an offer is active and logged in, as 1.x did), kept
+  across restarts until "Reset session" (`GeRecorder.resetSession`).
+- **`v2.live.LedgerLiveProvider`** (replaces `V1LiveSnapshotAdapter`, `LedgerLiveOverlay`, `OpenLotReplay`):
+  positions are the ledger's flip-pool open lots (Investments and Kept left out), last buy/sell, chart dots and the
+  last flip come from `LedgerSnapshot.lastPrices` (hot window: the last 2 months), the session's profit from the
+  ledger's transactions closed since the session start. The snapshot is keyed by **account hash**. [Flip] lines: the
+  live loop reports each finished sell; once the ledger has that trade, its transactions make the `SaleResult` (units
+  no transaction covers are the missing buy), reported once; one the ledger never records is dropped after 60 s.
+- **Options** come through `v2.ingame.LiveOptions` (`LiveLoop.setOptions`); the default is
+  `v2.settings.ProfileOptions` (accountwide.json as a JSON tree, set with `LiveLoop.setOptions`).
+- A login during a hardcore/regular history switch waits for the new runtime (`GeRecorder.resume`): the
+  tracker starts from the account's `session.json` and the runtime gets its login, instead of an empty tracker.
+- The 1.x pipeline (`NewOfferEventPipelineHandler`) still runs for its in-memory copy (classic panels, the sidebar's
+  1.x source, sync v1); nothing live reads it.
+
 ## To confirm in the W6 live smoke test
 
 - [ ] The total-price text is a dynamic child of `SETUP` matching `^[\d,]+ coins$`, and its bar ends above y≈193.

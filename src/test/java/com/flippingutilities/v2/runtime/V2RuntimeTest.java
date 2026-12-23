@@ -314,17 +314,8 @@ public class V2RuntimeTest extends RuntimeFixture
 		await("Pak hem.json", x -> x.getState() == MigrationStatus.State.WAITING);
 		rt.onLogin("555", "Pak hem", now);
 		await("Pak hem.json", MigrationStatus::isUpgraded);
-		com.flippingutilities.v2.data.DataModel v1 = (com.flippingutilities.v2.data.DataModel) java.lang.reflect.Proxy.newProxyInstance(
-			getClass().getClassLoader(), new Class[]{com.flippingutilities.v2.data.DataModel.class}, (p, m, a) ->
-			{
-				if (m.getName().equals("deleteBlockedReason"))
-				{
-					return null;
-				}
-				throw new UnsupportedOperationException(m.getName());
-			});
 		List<String> opened = new java.util.ArrayList<>();
-		LedgerDataModel model = new LedgerDataModel(v1, () -> rt, rt::review, opened::add);
+		LedgerDataModel model = new LedgerDataModel(() -> rt, new AccountDirectory(() -> rt), rt::review, opened::add);
 		com.flippingutilities.v2.data.DataModel.Account acct = new com.flippingutilities.v2.data.DataModel.Account("555", "Pak hem",
 			null, true);
 
@@ -332,7 +323,7 @@ public class V2RuntimeTest extends RuntimeFixture
 		assertTrue(model.migration(acct).canReview);
 		assertEquals(com.flippingutilities.v2.data.DataModel.V1File.State.FROZEN, model.v1File(acct).state);
 		assertNotNull("frozen at the upgrade", model.v1File(acct).stoppedAt);
-		assertNotNull("an upgraded account isn't deleted from 1.x's side", model.deleteBlockedReason(acct));
+		assertNotNull("the logged-in account isn't deleted", model.deleteBlockedReason(acct));
 		assertEquals(null, model.writeV1CopyUnavailableReason(acct));
 
 		rt.confirm("555").join();

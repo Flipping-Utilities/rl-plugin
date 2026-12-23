@@ -20,23 +20,65 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Change pairing | `SwapScreen` | 02-A |
 | Search results | `SearchScreen` | 07 (#54) |
 | About: community links, classic switch, slot shapes | `AboutScreen` | B5 |
+| Offer setup hotkeys (About › "Offer setup hotkeys…") | `offer.OfferSetupScreen` | 1.x offer editor |
+| Custom recipes (About › "Custom recipes…") | `recipes.CustomRecipesScreen` | 1.x recipe editor |
+| GE history: untracked trades (opens with the in-game GE history) | `geimport.GeImportScreen` | 1.x GE history panel |
 
 ## Seams
 
 Screens only see the view-model interfaces in `com.flippingutilities.v2.ui.model`, bundled in `SidebarSources`.
-Two implementations exist today:
+Two implementations exist:
 
 - `v2.ui.sample.SampleSidebarData` (test sources): the mockup data, with working edits and undo. It drives the renders
-  and tests.
-- `v2.ui.v1.V1SidebarSource`: the 1.x account files plus W11's `LiveSnapshot`. This is what the plugin uses.
+  and tests (`SampleSurfaces` adds the ported screens' sources).
+- `v2.runtime.LedgerSidebarSource` (2.0 only, since the 1.x retirement): the running ledger (`V2Runtime`) plus a
+  `LiveSnapshotProvider`. It is the plugin's `LiveSource`, `LedgerSource`, `SidebarActions` and `MigrationSource`;
+  W4's `UnresolvedWiring` wraps the ledger and the actions. Accounts not upgraded yet show empty numbers. The 1.x
+  adapter `v2.ui.v1.V1SidebarSource` is no longer wired (WP5 deletes it).
 
-| Interface | Owner | What it serves | Today (v1 adapter) |
-|---|---|---|---|
-| `LiveSource.trade` | W11 | Session strip, slots, watchlist | `LiveSnapshot` slots, session, positions, limits, market, plus the 1.x trades for recent and starred items |
-| `LedgerSource` | W2 | Accounts, period profit, holdings, item History, search | FIFO v2 (`FlipCalculator`) per account, cached per data change; holdings from `LiveSnapshot` positions; all "Flip stock" |
-| `UnresolvedSource` | W4 | Unresolved groups, detail, preview | `NONE`: the tile and list stay hidden |
-| `MigrationSource` | W3 | What's new, migration banner, confirm | `NONE` |
-| `SidebarActions` | W2 | Edits: each returns a toast and an undo | Reset session (1.x `startNewSession`), Hide history before… (view filter), Star (1.x favourite) |
+| Interface | What it serves | Plugin source |
+|---|---|---|
+| `LiveSource.trade` | Session strip, slots, watchlist | `LedgerSidebarSource`: slots and session from the injected `LiveSnapshotProvider` (WP2's `LedgerLiveProvider`, keyed by account hash, through `LiveLoop.snapshots()` so a game switch's new provider is followed), today's profit from the ledger totals, watchlist = the 8 most recently traded items + stars |
+| `LedgerSource` | Accounts, period profit, holdings, item History, search | `LedgerSidebarSource` over the ledger snapshot and `AccountStore` scans |
+| `UnresolvedSource` | Unresolved groups, detail, preview | `UnresolvedWiring` (W4) |
+| `MigrationSource` | What's new, migration banner, confirm | `LedgerSidebarSource` (runtime statuses) |
+| `SidebarActions` | Edits: each returns a toast and an undo | `LedgerSidebarSource` (+ W4's resolve actions): hide history before…, star, reset session (the logged-in account's GE tracker, `V2Integration.resetSession`; undo restores the previous start and counted time while it is still logged in) |
+| `OfferSetupSource` | Offer setup hotkeys | `v2.settings.ProfileOfferSetup` over `ProfileOptions.options` (accountwide.json); undo restores the previous list |
+| `RecipeEditorSource` | Custom recipes | `v2.recipes.RecipeEditor` over `RecipeService` |
+| `GeImportSource` | GE history untracked trades | `v2.runtime.GeHistoryImporter` |
+
+A source left at its `NONE` default hides its About entry (`available()`).
+
+**Sessions.** The sidebar and the in-game HUD show one session: the logged-in account's comes from the live snapshot
+(the GE tracker's `session.json` start, `SessionTotals.startMs`), and it is also the "Session" period of All while
+someone is logged in. Another account alone uses its saved `session.json` start; All with nobody logged in uses the
+latest saved start (the last session played). Only the logged-in account's session can be reset (another account's
+file is written by the client playing it); its undo fails with "Log in on that account to undo" after a logout.
+A session lasts until it is reset, and an upgrade carries 1.x's over, so it can be years old. The snapshot has two months
+of sales; what the session sold before them is read once (`LedgerEngine.oldSales`) and read again when
+`LedgerSnapshot.oldVersions` says an old month changed. Sales without a buy have no transaction, so
+`LedgerEngine.salesMissingBuys` counts them for "2 not counted" ("some not counted" when they go back further than that).
+
+### Data the sources share (WP3)
+
+- **`AccountDirectory`** (`v2.runtime`): the accounts 2.0 knows, from the runtime statuses (upgraded, converting,
+  waiting for their login with the note "Sets up at its next login"), the logged-in one first. It replaces the 1.x
+  `AccountData` lookups: account names in the sidebar, Unresolved and the Data screen (`LedgerDataModel`: CSV through
+  `V2Runtime.exportCsv`, delete through `V2Runtime.deleteAccount`, migration rows from the statuses). Look accounts up by
+  hash: a name can have belonged to another account. `hashOf(name)` answers with the account that has the name now.
+- **`ItemNames`** (`v2.runtime`): item names from RuneLite's tradeable item list, then the client thread for the rest,
+  cached; any thread.
+- **Stars** are per account, in `accounts/stars.json` (`v2.storage.StarStore`, wired by `v2.runtime.Stars`): item, its
+  name and its GE search code ("1" by default; typing it in the GE search lists the logged-in account's stars under it).
+  An account's 1.x favourites are read from its 1.x file once (`V1Favourites`). Every edit reads, changes and replaces the
+  file under a lock, so clients on one profile never write over each other's stars; others show within 10 seconds.
+  Starring with All selected stars the item on every account.
+- **GE history import.** When the in-game GE history opens with the 2.0 sidebar shown, its entries are captured on the
+  client thread (`SidebarV2.showGeHistory`) and the screen opens. Each entry is matched against the account's recent
+  finished trades as a multiset (`GeHistoryDedup`: item, side, quantity, price each); the ticked untracked ones are
+  written with `V2Runtime.importTrades(hash, trades)` (source `import`, a COMPLETE trade + one OFFLINE fill each,
+  journaled on the ledger thread, ids deduped). The match is run again right before writing, and a tab's entries keep
+  their ids, so a double click adds nothing. The classic sidebar keeps its 1.x panel.
 
 Actions the source doesn't support are hidden, not greyed out (`SidebarActions.supports`). Today that covers Move
 to…, Mark as gone, Unresolved ✓/✕ and choices, and Change pairing. They appear once W2/W4 supply a source that
@@ -96,8 +138,9 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Edits.** Edits run on the worker. The toast and the refresh then happen on the EDT.
 - **Polling.** A 1 s Swing timer runs only while the panel is showing. It compares `sources.version` and refreshes the
   visible screen when the data changed, and also once a minute so relative times stay current.
-- **1.x lists.** The 1.x lists are mutated on the client thread. The adapter copies them and retries once on a
-  concurrent modification. These are the same reads the 1.x panels already make.
+- **Ledger reads.** `LedgerSidebarSource` reads through the runtime (`engine.read`/`submit` on the ledger thread) from
+  the sidebar's workers, never from the EDT or the client thread; journal scans (recent trades, all-time totals) are
+  cached per ledger generation.
 - **EDT budget.** EDT binds slower than 16 ms are logged at debug level. `SidebarPanelTest` checks that warm refreshes
   of Trade, Profit and Holdings stay under 16 ms. The first build of a screen is slower: it creates its row
   components, and this happens once.
@@ -106,8 +149,8 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 
 - **Undo instead of confirms.** `Toast` shows for 10 s; the timer pauses while the pointer is over it. Its message
   wraps instead of cutting off (the profit change it reports is the part that matters) and Undo keeps a fixed slot on
-  the right. The data screen uses the same toast, also pinned to the bottom. Only account deletion would confirm, and
-  it stays in the classic panel for now.
+  the right. The data screen uses the same toast, also pinned to the bottom. Only account deletion confirms (Data
+  screen: export first, and an "Also delete its 1.x file" checkbox).
 - **Offers don't move under the pointer.** `OfferList` groups the offers by what they need. While the pointer moves over
   the list (and up to 3 s after it stops) a changed offer keeps its place and only its words change; the list
   rearranges when the pointer leaves. An offer that is placed or collected shows at once.

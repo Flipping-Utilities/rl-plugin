@@ -49,7 +49,8 @@ retired" below).
 | runtime per history folder (regular / `hc`) | `v2.runtime.V2Runtime` | ledger thread (engine + every storage call), `flipping-migration` thread (conversions, previews) |
 | one upgraded account | `v2.runtime.AccountRuntime` (fill coalescer, v1 import and escape hatch, writer lease) | ledger thread |
 | sidebar history + edits | `v2.runtime.LedgerSidebarSource` (ledger for upgraded accounts, the 1.x adapter for the rest) | sidebar worker → ledger thread |
-| live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.runtime.LedgerLiveOverlay` on the W11 snapshot | snapshot adapter thread |
+| GE events of the logged-in account | `v2.live.GeOfferTracker` (screening, trade ids, slots, session; `session.json`) | client thread |
+| live surfaces (slot overlay, chips, HUD, Trade tab) | `v2.live.LedgerLiveProvider` (ledger + tracker, keyed by account hash) | live provider thread |
 | setup window | `v2.ui.MigrationWizard` | EDT (reads the status map only) |
 | Data screen | `v2.runtime.LedgerDataModel` | Data screen worker → ledger thread |
 | recipes for the engine | `v2.runtime.CatalogRecipes` (catalog + custom, `rid`/`cv` in the decision's extra keys) | any |
@@ -57,10 +58,10 @@ retired" below).
 
 Lifecycle: start after the 1.x data loads (and again on a history-folder switch, once the previous runtime stopped);
 `onLogin(hash, name)` opens or upgrades the account; the GE slots are read 3 s later for `reconcileLogin` (skipped when
-every slot looks empty while trades are active); every screened 1.x offer goes to `observe` with the trade id 1.x gave
-it (offline offers span the last time the account was watched → login, and never start before the order was placed);
-fills are flushed every minute when due, months sealed daily; while logged in, `lastSeenAt` is saved every minute (the
-bound for offline fills after an exit without logout). The v1 file is never written on a timer (frozen).
+every slot looks empty while trades are active); every GE snapshot the tracker keeps goes to `observe` with the
+trade id it gave (offline offers span the last time the account was watched → login, and never start before the order
+was placed); fills are flushed every minute when due, months sealed daily; while logged in, `lastSeenAt` is saved
+every minute (the bound for offline fills after an exit without logout). The v1 file is never written on a timer (frozen).
 
 **Stopping** never blocks a UI thread: `V2Integration.stopAsync` saves on its own thread, bounded
 (`V2Runtime.close(timeout)`); the client's exit waits for it (`ClientShutdown.waitFor`); a JVM shutdown hook does the
@@ -118,10 +119,9 @@ stale and refused their choices.
 - **GE buy limits** of an upgraded account count what 2.0 recorded, never the 1.x copy (it starts from the frozen file,
   so after a restart it lacks every later buy). `RecentBuys` (ledger thread) reads the last two days from the
   journal at the account's first login here, then takes each line journaled or followed, and the fills the coalescer
-  still buffers; `BuyWindow` finds the running 4-hour window, and `LedgerLiveOverlay` puts it in the live snapshot.
+  still buffers; `BuyWindow` finds the running 4-hour window, and `LedgerLiveProvider` puts it in the live snapshot.
   Buys of unknown time (offline, 1.x) count as used. After a restart one fill record can span the reset (it covers up
-  to an hour): it counts wholly in the new window. The 1.x counts still show while 2.0 hasn't opened the account, or
-  when a newer build writes it.
+  to an hour): it counts wholly in the new window.
 - **1.x side.** `DataHandler` writes no account file (accountwide settings only); deletes and renames are in memory.
   The Classic sidebar reads the files as 1.x last saved them (read-only, stale for upgraded accounts). The hand-back
   paths (`giveBack`, `stopKeepingSession`, the Classic switch stopping 2.0) are gone.
@@ -133,13 +133,8 @@ stale and refused their choices.
 - **Trades 1.x removed** from the file (or an empty/older file): held, never deleted by the re-import; the sidebar
   offers "Keep them" or "Review...": the held trades with the transactions they count in, deleted trade by trade after
   a backup (review m3).
-- **Trade ids across restarts**: 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded
-  history holds it, which isn't true after a restart once the file stops being written. A snapshot with an unknown id
-  that matches the order open in its slot (item, side, size, never less filled) continues that order, so its fills
-  aren't counted twice (`AccountRuntime.continued`). The other way round, 1.x can give a **new** order the id of an
-  old one (its history still shows the old one incomplete in that slot): a snapshot whose fills are below the known
-  trade's (and whose creation time differs) is a new order, recorded as `<id>.<base36 time>` next to the old trade,
-  which stays unchanged (`FillCoalescer.identify`, review B4).
+- **1.x's ids.** The Plugin Hub release gives every snapshot of an order a new id, and an order it found in its slot has one of
+  its own. What is one order: storage.md, "The same order?".
 
 ## 3. The upgrade
 
@@ -357,7 +352,7 @@ Wired (2.0 always runs; the Classic sidebar switch only changes the panel):
 - the ledger lifecycle and the GE pipeline (observe, login reconcile, flushes, sealing);
 - `CatalogRecipes` for the engine;
 - `LedgerSidebarSource` (history, profit, item page, edits);
-- `LedgerLiveOverlay` over the W11 snapshot;
+- `LedgerLiveProvider` and the GE tracker for the W11 snapshot (w11-strip-spike.md, "Live pipeline");
 - the W9 Data screen (`LedgerDataModel`);
 - W10 counters, through the self-check storage counters and `failedOpens`;
 - W4 Unresolved, through `controller.UnresolvedWiring`:

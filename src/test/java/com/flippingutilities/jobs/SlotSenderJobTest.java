@@ -1,71 +1,89 @@
 package com.flippingutilities.jobs;
 
-import com.flippingutilities.model.OfferEvent;
-import com.flippingutilities.ui.widgets.SlotActivityTimer;
 import com.flippingutilities.utilities.SlotState;
+import com.flippingutilities.v2.live.TrackedSlot;
 import net.runelite.api.GrandExchangeOffer;
 import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
 
-import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.Assert.*;
 
 public class SlotSenderJobTest
 {
+	static final long PLACED = 1_797_000_000_000L;
+	static final long LAST_FILL = PLACED + 600_000L;
+
+	static TrackedSlot tracked(int slot, int itemId, boolean buy, long filled, long total, GrandExchangeOfferState state,
+		Long createdAt, Long lastFill)
+	{
+		return TrackedSlot.builder().index(slot).id("t" + slot).itemId(itemId).buy(buy).totalQty(total).listedPrice(1_400_000)
+			.createdAt(createdAt).firstSeenAt(PLACED).filledQty(filled).spent(filled * 1_300_000).state(state)
+			.lastActivityAt(lastFill).build();
+	}
+
 	/**
-	 * The tracked offers are saved with the account and belong to the client thread: building what is sent must fill
-	 * the live price, amount spent and timer info into a copy, never into the saved offer.
+	 * What client.getGrandExchangeOffers() shows is sent; the tracker adds when the order was placed and last filled,
+	 * only when its order is the one in the slot (an order collected on mobile, or one it hasn't caught up with, gets
+	 * no times).
 	 */
 	@Test
-	public void buildingTheSlotsNeverChangesTheTrackedOffers()
+	public void theTrackerAddsItsTimesOnlyForTheOrderInTheSlot()
 	{
-		OfferEvent tracked = new OfferEvent();
-		tracked.setSlot(0);
-		tracked.setItemId(4151);
-		tracked.setBuy(true);
-		tracked.setState(GrandExchangeOfferState.BUYING);
-		tracked.setCurrentQuantityInTrade(2);
-		tracked.setTotalQuantityInTrade(10);
-		tracked.setPrice(1_375_000);
-		//saved earlier; the slot has since spent more
-		tracked.setListedPrice(1_400_000);
-		tracked.setSpent(2_700_000);
-		tracked.setTime(Instant.parse("2026-12-20T10:00:00Z"));
-		OfferEvent before = tracked.clone();
-		Map<Integer, OfferEvent> lastOffers = new HashMap<>();
-		lastOffers.put(0, tracked);
-
-		SlotActivityTimer timer = new SlotActivityTimer(null, null, 0);
-		timer.offerOccurredAtUnknownTime = false;
-		timer.tradeStartTime = Instant.parse("2026-12-20T09:00:00Z");
-
 		GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
 		offers[0] = offer(GrandExchangeOfferState.BUYING, 4151, 2, 10, 1_400_000, 2_750_000);
-		for (int i = 1; i < offers.length; i++)
+		offers[1] = offer(GrandExchangeOfferState.SELLING, 11802, 1, 3, 15_000_000, 15_000_000);
+		offers[2] = offer(GrandExchangeOfferState.BUYING, 561, 5, 100, 100, 500);
+		for (int i = 3; i < offers.length; i++)
 		{
 			offers[i] = offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0, 0);
 		}
+		List<TrackedSlot> slots = Arrays.asList(
+			tracked(0, 4151, true, 2, 10, GrandExchangeOfferState.BUYING, PLACED, LAST_FILL),
+			// the tracker knew an earlier order in slot 1 (collected elsewhere since)
+			tracked(1, 4151, true, 10, 10, GrandExchangeOfferState.BOUGHT, PLACED, LAST_FILL),
+			// first seen at login: placed at an unknown time, last filled while logged out
+			tracked(2, 561, true, 5, 100, GrandExchangeOfferState.BUYING, null, null),
+			null, null, null, null, null);
 
-		List<SlotState> slots = SlotSenderJob.currentSlots(offers, lastOffers, Collections.singletonList(timer));
+		List<SlotState> sent = SlotSenderJob.currentSlots(offers, slots);
 
-		assertEquals(8, slots.size());
-		SlotState slot = slots.get(0);
-		assertEquals(Integer.valueOf(4151), slot.getItemId());
-		assertEquals("the live amount spent is sent", Long.valueOf(2_750_000L), slot.getFilledPrice());
-		assertEquals(Long.valueOf(1_400_000L), slot.getOfferPrice());
-		assertNotNull("the timer's start time is sent", slot.getOfferCreationTime());
-		assertNull(slots.get(1).getItemId());
+		assertEquals(8, sent.size());
+		SlotState s0 = sent.get(0);
+		assertEquals(Integer.valueOf(4151), s0.getItemId());
+		assertEquals("the live amount spent is sent", Long.valueOf(2_750_000L), s0.getFilledPrice());
+		assertEquals(Long.valueOf(1_400_000L), s0.getOfferPrice());
+		assertEquals("ACTIVE", s0.getState());
+		assertEquals(PLACED, s0.getOfferCreationTime().getTime());
+		assertEquals(LAST_FILL, s0.getLastFilledTime().getTime());
 
-		assertSame(tracked, lastOffers.get(0));
-		assertEquals("the saved offer's amount spent was changed", before.getSpent(), tracked.getSpent());
-		assertEquals(before.getListedPrice(), tracked.getListedPrice());
-		assertEquals(before.isBeforeLogin(), tracked.isBeforeLogin());
-		assertNull("the saved offer's trade start was changed", tracked.getTradeStartedAt());
+		SlotState s1 = sent.get(1);
+		assertEquals(Integer.valueOf(11802), s1.getItemId());
+		assertNull(s1.getOfferCreationTime());
+		assertNull(s1.getLastFilledTime());
+
+		assertNull(sent.get(2).getOfferCreationTime());
+		assertNull(sent.get(2).getLastFilledTime());
+		assertNull(sent.get(3).getItemId());
+	}
+
+	@Test
+	public void withoutATrackerTheClientsSlotsAreSent()
+	{
+		GrandExchangeOffer[] offers = new GrandExchangeOffer[8];
+		for (int i = 0; i < offers.length; i++)
+		{
+			offers[i] = offer(GrandExchangeOfferState.EMPTY, 0, 0, 0, 0, 0);
+		}
+		offers[4] = offer(GrandExchangeOfferState.SOLD, 11802, 3, 3, 15_000_000, 45_000_000);
+		List<SlotState> sent = SlotSenderJob.currentSlots(offers, Collections.emptyList());
+		assertEquals("FILLED", sent.get(4).getState());
+		assertEquals(Integer.valueOf(3), sent.get(4).getFilledQty());
+		assertEquals(Boolean.FALSE, sent.get(4).getIsBuyOffer());
+		assertNull(sent.get(4).getLastFilledTime());
 	}
 
 	@Test

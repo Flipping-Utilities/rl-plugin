@@ -190,6 +190,34 @@ final class IndexMath
 			}
 		}
 
+		/** A row's part of its account's version ({@link LedgerSnapshot#getOldVersions}): 0 when it holds nothing. */
+		static long version(long key, long[] row)
+		{
+			long h = key;
+			long any = 0;
+			for (long v : row)
+			{
+				h = (h ^ v) * 0x9E3779B97F4A7C15L;
+				h ^= h >>> 32;
+				any |= v;
+			}
+			return any == 0 ? 0 : h;
+		}
+
+		/** The account's {@link LedgerSnapshot#getOldVersions} as of now. */
+		long version(String account, int beforeMonth)
+		{
+			long out = 0;
+			for (Map.Entry<Long, long[]> e : rows.entrySet())
+			{
+				if (monthOf(e.getKey()) < beforeMonth && account.equals(accountOf(e.getKey())))
+				{
+					out += version(e.getKey(), e.getValue());
+				}
+			}
+			return out;
+		}
+
 		void missing(Src s, long qty, long proceeds, int sign)
 		{
 			long[] r = rows.computeIfAbsent(key(epochMonth(s.orderTime), s.account, s.item, null, null), k -> new long[WIDTH]);

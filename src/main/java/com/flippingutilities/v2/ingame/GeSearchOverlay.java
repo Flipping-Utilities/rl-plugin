@@ -102,6 +102,7 @@ class GeSearchOverlay extends Overlay
 			{
 				continue;
 			}
+			loop.want(itemId);
 			ItemStats stats = items.getItemStats(itemId);
 			List<SearchLine.Part> parts = SearchLine.parts(snap, itemId, stats == null ? 0 : stats.getGeLimit(), now, pal);
 			Rectangle nb = name.getBounds();

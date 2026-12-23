@@ -2,12 +2,11 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.live.SessionState;
+import com.flippingutilities.v2.migration.LiveSeed;
 import com.flippingutilities.v2.ledger.StoredRecord;
-import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
-import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
-import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
@@ -15,11 +14,12 @@ import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.storage.fills.InboxFactLog;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
+import com.flippingutilities.v2.storage.fills.RecordedAs;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -27,8 +27,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
@@ -40,7 +43,8 @@ import net.runelite.client.util.Filepath;
  * the frozen v1 file ({@link V1Sync}), journaling the account's inbox, sealing. The store writes through the engine
  * ({@link AccountStore.Appender}), so what the v1 re-import journals is matched at once.</li>
  * <li><b>Player side</b>, while the account is logged in here ({@link Player}): the fill coalescer, recording into the
- * account's inbox under the account's player lease, and {@code session.json} (last logout, last seen).</li>
+ * account's inbox under the account's player lease, and {@code session.json} (last logout, last seen, and the live
+ * tracker's slots, limit windows and session: {@link SessionState}).</li>
  * </ul>
  * 2.0 owns every account: no 1.x layer saves its v1 file, and 2.0 only writes it on request ({@link #writeV1Copy}).
  */
@@ -51,8 +55,14 @@ final class AccountRuntime
 	static final String LAST_LOGOUT = "lastLogoutAt";
 	/** Last minute this account was seen logged in (a lower bound for offline fills after a hard exit). */
 	static final String LAST_SEEN = "lastSeenAt";
-	/** Player-owned state of the account (last logout, last seen), beside the writer-owned account.json. */
+	/** Player-owned state of the account (last logout, last seen, the live tracker's), beside the writer-owned account.json. */
 	static final String SESSION_FILE = "session.json";
+	/**
+	 * {@code session.json} key: ids the tracker gave to orders recorded under another id ({@code {"<its id>": "<trade
+	 * id>"}}), the newest {@link #MAX_ALIASES}.
+	 */
+	static final String ALIASES = "aliases";
+	static final int MAX_ALIASES = 64;
 	/** Snapshots a client recorded while it waited for the player lease ({@code pending-<client>.json}). */
 	static final String PENDING_PREFIX = "pending-";
 	/** Consecutive failed writes after which the sidebar says so (the offers keep waiting and are retried). */
@@ -88,6 +98,12 @@ final class AccountRuntime
 	Player player;
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
+	/**
+	 * The journal's trades by GE slot, whoever recorded them, finished ones too. The fill coalescer only knows those this
+	 * profile's players recorded: a 1.x client on the profile, or another PC, can have recorded the first part of an order,
+	 * its end, or the order that followed it in the slot.
+	 */
+	java.util.function.Supplier<List<TradeRecord>> slotTrades = Collections::emptyList;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
 	PreAccountStore preAccount;
 
@@ -157,6 +173,49 @@ final class AccountRuntime
 			return null; // a failed upgrade's file is read again by its Retry (a rebuild), not imported line by line
 		}
 		return v1.checkForExternalChanges();
+	}
+
+	/** Facts wait to be journaled: in the inbox, or still buffered by a player that crashed. */
+	boolean factsWait()
+	{
+		try
+		{
+			return inbox.hasMore(inboxPos == null ? inbox.readAck() : inboxPos)
+				|| FillCoalescer.leftBuffered(new InboxFactLog(store, inbox, null));
+		}
+		catch (IOException e)
+		{
+			return true;
+		}
+	}
+
+	/**
+	 * Before a 1.x save is imported: fills still buffered go to the inbox, those of the player here, or of one that crashed.
+	 * 1.x can have gone on with the same orders; without their first part in the journal they would count as new ones.
+	 */
+	void flushBuffered() throws IOException
+	{
+		if (player != null)
+		{
+			if (player.leased)
+			{
+				player.coalescer.flushAll();
+			}
+			return;
+		}
+		InboxFactLog log = new InboxFactLog(store, inbox, null);
+		if (FillCoalescer.leftBuffered(log) && store.tryAcquirePlayer())
+		{
+			try
+			{
+				inbox.forgetWriteSegment();
+				new FillCoalescer(log).recover();
+			}
+			finally
+			{
+				store.releasePlayer();
+			}
+		}
 	}
 
 	/**
@@ -280,8 +339,8 @@ final class AccountRuntime
 		 */
 		boolean foldOnly;
 		FillCoalescer coalescer;
-		/** Observations waiting for the lease: {TradeRecord, atMin, atMax, Quality}. */
-		final List<Object[]> queued = new ArrayList<>();
+		/** Offers waiting for the lease. */
+		final List<OfferSeen> queued = new ArrayList<>();
 		/**
 		 * Login slots waiting for the lease, when they were read, and how many of {@link #queued} came before: they are
 		 * applied at that point, in event order. Applied after everything queued, they closed (cancelled, unobserved)
@@ -290,6 +349,8 @@ final class AccountRuntime
 		List<SlotSnapshot> loginSlots;
 		long loginSlotsAt;
 		int loginSlotsIndex;
+		/** The live tracker's latest state not written yet (no lease yet, or the last write failed), or null. */
+		SessionState live;
 
 		Player(String clientId, long loginAt)
 		{
@@ -314,12 +375,7 @@ final class AccountRuntime
 			try
 			{
 				JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8)).getAsJsonObject();
-				for (JsonElement e : root.getAsJsonArray("snapshots"))
-				{
-					JsonObject o = e.getAsJsonObject();
-					queued.add(new Object[]{RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
-						o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString())});
-				}
+				queued.addAll(OfferSeen.fromJson(root.getAsJsonArray("snapshots")));
 			}
 			catch (IOException | RuntimeException e)
 			{
@@ -368,7 +424,7 @@ final class AccountRuntime
 				coalescer.recover();
 				foldPending();
 				foldPreAccount();
-				List<Object[]> batch = new ArrayList<>(queued);
+				List<OfferSeen> batch = new ArrayList<>(queued);
 				for (int i = 0; ; i++)
 				{
 					if (loginSlots != null && (loginSlotsIndex <= 0 || i == batch.size()))
@@ -381,9 +437,8 @@ final class AccountRuntime
 					{
 						break;
 					}
-					Object[] q = batch.get(i);
-					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
-					queued.remove(q);
+					observeLeased(batch.get(i), true);
+					queued.remove(0);
 					loginSlotsIndex--;
 				}
 				deleteOwnPending();
@@ -394,14 +449,22 @@ final class AccountRuntime
 				persistQueued();
 				throw e;
 			}
+			try
+			{
+				writeLive(false);
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.debug("account {}: session.json not written yet (kept for the next save)", hash, e);
+			}
 			return true;
 		}
 
-		void observe(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		void observe(OfferSeen offer) throws IOException
 		{
 			if (!leased)
 			{
-				queued.add(new Object[]{t, atMin, atMax, q});
+				queued.add(offer);
 				persistQueued();
 				return;
 			}
@@ -409,19 +472,19 @@ final class AccountRuntime
 			{
 				try
 				{
-					observeLeased(t, atMin, atMax, q);
+					observeLeased(offer, false);
 					return;
 				}
 				catch (IOException | RuntimeException e)
 				{
 					// not recorded: it waits (in memory and in the pending file) and is tried again, never dropped
-					queued.add(new Object[]{t, atMin, atMax, q});
+					queued.add(offer);
 					persistQueued();
 					throw e;
 				}
 			}
 			// earlier snapshots wait after a failure: this one goes after them, in order
-			queued.add(new Object[]{t, atMin, atMax, q});
+			queued.add(offer);
 			retryQueued();
 		}
 
@@ -437,10 +500,10 @@ final class AccountRuntime
 			}
 			try
 			{
-				for (Object[] w : new ArrayList<>(queued))
+				while (!queued.isEmpty())
 				{
-					observeLeased((TradeRecord) w[0], (Long) w[1], (Long) w[2], (Quality) w[3]);
-					queued.remove(w);
+					observeLeased(queued.get(0), true);
+					queued.remove(0);
 				}
 				deleteOwnPending();
 			}
@@ -451,19 +514,103 @@ final class AccountRuntime
 			}
 		}
 
-		private List<LedgerRecord> observeLeased(TradeRecord t, long atMin, long atMax, Quality q) throws IOException
+		/**
+		 * Records an offer, as the order it is ({@link com.flippingutilities.v2.model.SameOrder}): the one of its id; else the one
+		 * open in its slot if it can be that; else a new one, which means that whatever was open in the slot ended.
+		 *
+		 * @param waited it was seen a while ago: what is journaled can be from after it
+		 */
+		private void observeLeased(OfferSeen offer, boolean waited) throws IOException
 		{
 			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
-			if (fail != null && fail.test(t))
+			if (fail != null && fail.test(offer.getTrade()))
 			{
 				throw new IOException("injected write failure");
+			}
+			String seenAs = offer.getTrade().getId();
+			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
+			// snapshot can come again (a restart before the tracker's state was saved, another client)
+			offer = offer.withId(aliases().getOrDefault(seenAs, seenAs));
+			RecordedAs other = replaced.get(offer.getTrade().getId());
+			if (other != null && offer.getAtMax() >= other.getAnotherSince())
+			{
+				offer = offer.withId(other.getId());
+				offer = new OfferSeen(offer.getTrade().toBuilder().createdAt(other.getAnotherSince()).ticksToFirstFill(null).build(),
+					offer.getAtMin(), offer.getAtMax(), offer.getQuality(), OfferSeen.Start.RUNNING);
+			}
+			if (offer.getTrade().getSlot() != null && !coalescer.knows(offer, slotTrades, waited))
+			{
+				offer = other(offer, seenAs, slotTrades.get(), waited);
+			}
+			if (offer == null || (offer.getQuality() == Quality.OFFLINE && coalescer.unchanged(offer.getTrade())))
+			{
+				return; // over, and never seen running; or a login shows an order as it was left
 			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
 			long since = offlineSince();
-			long from = q == Quality.OFFLINE && atMin <= 0 ? (since > 0 ? since : atMax) : atMin;
-			return coalescer.observe(continued(t), from, atMax, q);
+			long from = offer.getQuality() == Quality.OFFLINE && offer.getAtMin() <= 0 ? (since > 0 ? since : offer.getAtMax())
+				: offer.getAtMin();
+			coalescer.observe(offer.getTrade(), from, offer.getAtMax(), offer.getQuality(), waited);
 		}
+
+		/**
+		 * An order its id doesn't tell: nothing is recorded under it, or that order had ended when this one was seen. Null: it is
+		 * over, and nobody ever saw it run.
+		 */
+		private OfferSeen other(OfferSeen offer, String seenAs, List<TradeRecord> elsewhere, boolean waited) throws IOException
+		{
+			String was = offer.getTrade().getId();
+			boolean ended = coalescer.hasRecorded(offer.getTrade());
+			if (ended)
+			{
+				offer = offer.firstSeen();
+			}
+			int slot = offer.getTrade().getSlot();
+			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
+			if (open != null)
+			{
+				log.info("account {}: slot {} continues trade {} (seen as {})", hash, slot, open.getId(), was);
+				offer = offer.withId(open.getId());
+				if (ended)
+				{
+					replaced.put(was, new RecordedAs(open.getId(), open.getCreatedAt()));
+				}
+				else
+				{
+					remember(seenAs, open.getId());
+				}
+				coalescer.endOthers(slot, open.getId(), elsewhere, offer.getAtMax(), waited);
+				return offer;
+			}
+			boolean past = !ended && FillCoalescer.isPast(offer, elsewhere, waited);
+			if (past)
+			{
+				offer = offer.firstSeen();
+			}
+			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
+			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
+			{
+				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);
+				return null;
+			}
+			if (ended)
+			{
+				offer = offer.withId(coalescer.anotherId(offer.getTrade()));
+			}
+			if (ended || past)
+			{
+				replaced.put(was, new RecordedAs(offer.getTrade().getId(), offer.getTrade().getCreatedAt()));
+			}
+			coalescer.endOthers(slot, offer.getTrade().getId(), elsewhere, offer.getAtMax(), waited);
+			return offer;
+		}
+
+		/**
+		 * The orders this client's tracker takes for ones that had ended while nobody watched, by those ones' ids, until it has
+		 * their own ids. Not saved like {@link #aliases}: older sights of the ended order can still wait in a file.
+		 */
+		private final Map<String, RecordedAs> replaced = new HashMap<>();
 
 		void loginSlots(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
@@ -479,55 +626,54 @@ final class AccountRuntime
 
 		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
-			boolean allEmpty = slots.stream().allMatch(s -> s.getItemId() == 0);
-			if (allEmpty && !coalescer.activeTrades().isEmpty())
+			if (slots.stream().allMatch(SlotSnapshot::isEmpty) && !coalescer.activeTrades().isEmpty())
 			{
 				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the
-				// active trades open (the next offer event or login settles them)
+				// active trades open (the next order in their slot, or the next login, ends them)
 				log.info("GE slots look empty at login with {} active trades; not closing them", coalescer.activeTrades().size());
 				return;
 			}
 			long since = offlineSince();
-			coalescer.reconcileLogin(slots, since > 0 ? since : loginAt, loginAt);
+			coalescer.reconcileLogin(slots, slotTrades.get(), since > 0 ? since : loginAt, loginAt);
 		}
 
-		/**
-		 * 1.x gives a snapshot the id of the earlier snapshot of its order only when its loaded history holds that
-		 * snapshot. After a restart it may not (the v1 file isn't written once confirmed, and only every few minutes
-		 * before), and a new id for an order already open here would count its fills twice. A snapshot with an unknown
-		 * id that matches the order active in its slot (same item, side and size, never less filled) continues that
-		 * order.
-		 */
-		TradeRecord continued(TradeRecord t)
+		private Map<String, String> aliases;
+
+		private Map<String, String> aliases()
 		{
-			if (t.getSlot() == null)
+			if (aliases == null)
 			{
-				return t;
-			}
-			TradeRecord match = null;
-			for (TradeRecord a : coalescer.activeTrades())
-			{
-				if (a == null)
+				aliases = new LinkedHashMap<>();
+				JsonElement saved = session().get(ALIASES);
+				if (saved != null && saved.isJsonObject())
 				{
-					continue;
-				}
-				if (a.getId().equals(t.getId()) || a.getId().startsWith(t.getId() + FillCoalescer.ALIAS_SEPARATOR))
-				{
-					return t; // known id (or a new order minted from it): the coalescer decides
-				}
-				if (a.getState() == TradeState.ACTIVE && !a.isDeleted()
-					&& t.getSlot().equals(a.getSlot()) && a.getItemId() == t.getItemId() && a.isBuy() == t.isBuy()
-					&& a.getTotalQty() == t.getTotalQty() && a.getFilledQty() <= t.getFilledQty() && a.getSpent() <= t.getSpent())
-				{
-					match = a;
+					saved.getAsJsonObject().entrySet().forEach(e -> aliases.put(e.getKey(), e.getValue().getAsString()));
 				}
 			}
-			if (match == null)
+			return aliases;
+		}
+
+		/** Saved before the snapshot is recorded. */
+		private void remember(String id, String trade) throws IOException
+		{
+			aliases().put(id, trade);
+			while (aliases.size() > MAX_ALIASES)
 			{
-				return t;
+				aliases.remove(aliases.keySet().iterator().next());
 			}
-			log.info("snapshot {} continues the open trade {} in slot {}", t.getId(), match.getId(), t.getSlot());
-			return t.toBuilder().id(match.getId()).createdAt(Math.min(match.getCreatedAt(), t.getCreatedAt())).build();
+			writeSession(j ->
+			{
+				JsonObject o = new JsonObject();
+				aliases.forEach(o::addProperty);
+				j.add(ALIASES, o);
+			}, false);
+		}
+
+		/** What a snapshot of the tracker's is recorded as. */
+		RecordedAs recordedAs(String id)
+		{
+			String known = leased ? aliases().getOrDefault(id, id) : id;
+			return replaced.getOrDefault(known, new RecordedAs(known, null));
 		}
 
 		void flushDue(long now) throws IOException
@@ -535,6 +681,33 @@ final class AccountRuntime
 			if (leased)
 			{
 				coalescer.flushDue(now);
+			}
+		}
+
+		/**
+		 * The live tracker's state ({@link SessionState}) changed: written into {@code session.json} under the player
+		 * lease, else kept here until the lease comes (written at once then, or with the logout time at {@link #stop}).
+		 */
+		void saveLive(SessionState s) throws IOException
+		{
+			live = s;
+			if (leased)
+			{
+				writeLive(false);
+			}
+		}
+
+		private void writeLive(boolean durable) throws IOException
+		{
+			SessionState s = live;
+			if (s == null)
+			{
+				return;
+			}
+			writeSession(s::writeTo, durable);
+			if (live == s)
+			{
+				live = null;
 			}
 		}
 
@@ -575,7 +748,21 @@ final class AccountRuntime
 				{
 					if (!foldOnly)
 					{
-						writeSession(LAST_LOGOUT, now, true);
+						// the tracker's last state and the logout time in one write
+						SessionState s = live;
+						writeSession(j ->
+						{
+							if (s != null)
+							{
+								s.writeTo(j);
+							}
+							j.addProperty(LAST_LOGOUT, now);
+						}, true);
+						live = null;
+					}
+					else
+					{
+						writeLive(false);
 					}
 				}
 				catch (IOException e)
@@ -655,9 +842,17 @@ final class AccountRuntime
 			}
 			for (PreAccountStore.Claimed c : preAccount.claimOthers(hash))
 			{
-				for (Object[] q : c.waiting.snapshots)
+				PreAccountStore.Waiting w = c.waiting;
+				for (int i = 0; i <= w.snapshots.size(); i++)
 				{
-					observeLeased((TradeRecord) q[0], (Long) q[1], (Long) q[2], (Quality) q[3]);
+					if (w.slots != null && i == w.slotsIndex)
+					{
+						reconcile(w.slots, w.slotsAt);
+					}
+					if (i < w.snapshots.size())
+					{
+						observeLeased(w.snapshots.get(i), true);
+					}
 				}
 				log.info("account {}: recorded {} offers another client saw before the account opened there", hash,
 					c.waiting.snapshots.size());
@@ -674,19 +869,9 @@ final class AccountRuntime
 					deleteOwnPending();
 					return;
 				}
-				JsonArray arr = new JsonArray();
-				for (Object[] q : queued)
-				{
-					JsonObject o = new JsonObject();
-					o.add("t", RecordCodec.toJson((TradeRecord) q[0]));
-					o.addProperty("a0", (Long) q[1]);
-					o.addProperty("a1", (Long) q[2]);
-					o.addProperty("q", ((Quality) q[3]).wire());
-					arr.add(o);
-				}
 				JsonObject root = new JsonObject();
 				root.addProperty("v", 1);
-				root.add("snapshots", arr);
+				root.add("snapshots", OfferSeen.toJson(queued));
 				AtomicFiles.write(store.directory(), pendingName(), root.toString().getBytes(StandardCharsets.UTF_8), false);
 			}
 			catch (IOException e)
@@ -758,11 +943,9 @@ final class AccountRuntime
 				{
 					JsonObject root = new JsonParser().parse(new String(AtomicFiles.read(f), StandardCharsets.UTF_8))
 						.getAsJsonObject();
-					for (JsonElement e : root.getAsJsonArray("snapshots"))
+					for (OfferSeen offer : OfferSeen.fromJson(root.getAsJsonArray("snapshots")))
 					{
-						JsonObject o = e.getAsJsonObject();
-						observeLeased((TradeRecord) RecordCodec.fromJson(o.getAsJsonObject("t")), o.get("a0").getAsLong(),
-							o.get("a1").getAsLong(), Quality.fromWire(o.get("q").getAsString()));
+						observeLeased(offer, true);
 					}
 					log.info("account {}: recorded the snapshots {} left waiting", hash, name);
 				}
@@ -809,9 +992,38 @@ final class AccountRuntime
 
 	private void writeSession(String key, long value, boolean durable) throws IOException
 	{
+		writeSession(s -> s.addProperty(key, value), durable);
+	}
+
+	/** Read, change, write back (tmp + rename): keys other writers of the file own are kept. Player lease only. */
+	private void writeSession(java.util.function.Consumer<JsonObject> change, boolean durable) throws IOException
+	{
 		JsonObject s = session();
-		s.addProperty(key, value);
+		change.accept(s);
 		store.writePlayerFile(SESSION_FILE, s.toString().getBytes(StandardCharsets.UTF_8), durable);
+	}
+
+	/**
+	 * The live tracker's state as {@code session.json} has it (or as the player holds it, not written yet), with the
+	 * upgrade's seed applied once ({@link #liveSeed}). Ledger thread; reads without the lease (the file is replaced
+	 * whole, never seen half written).
+	 */
+	SessionState liveSession()
+	{
+		SessionState s = player != null && player.live != null ? player.live : SessionState.read(session());
+		return s.isSeeded() ? s : s.seededFrom(liveSeed());
+	}
+
+	/** The tracker's state as {@code session.json} holds it now (another client may have written it since). */
+	SessionState fileSession()
+	{
+		return SessionState.read(session());
+	}
+
+	/** The v1 file's limits and session the upgrade wrote, or null (no v1 file, or upgraded before seeds). */
+	SessionState liveSeed()
+	{
+		return LiveSeed.read(store.state().json());
 	}
 
 	private long sessionValue(String key)

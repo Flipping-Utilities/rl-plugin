@@ -4,6 +4,7 @@ import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
@@ -22,8 +23,8 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -58,6 +59,11 @@ public final class FillCoalescer
 	private final long flushIntervalMs;
 	private final Map<String, Pending> pending = new LinkedHashMap<>();
 	private FillListener listener;
+	/** Orders seen in this session: their slots are watched, so their ids are right. */
+	private final Set<String> watched = new HashSet<>();
+	/** What {@link #knows} read of an id, for the {@link #observe} that follows. */
+	private String lookedUpId;
+	private Map<String, Journaled> lookedUp;
 
 	/** Told about new units as they are seen, long before their fill record is journaled (buy limits). */
 	public interface FillListener
@@ -129,8 +135,23 @@ public final class FillCoalescer
 	public List<LedgerRecord> observe(TradeRecord snapshot, long fillAtMin, long fillAtMax, Quality quality)
 		throws IOException
 	{
+		return observe(snapshot, fillAtMin, fillAtMax, quality, true);
+	}
+
+	/**
+	 * @param waited the snapshot may be older than what is journaled (it waited in a file); else everything journaled is from
+	 *               before it, whatever another PC's clock says
+	 */
+	public List<LedgerRecord> observe(TradeRecord snapshot, long fillAtMin, long fillAtMax, Quality quality, boolean waited)
+		throws IOException
+	{
+		if (!snapshot.getId().equals(lookedUpId))
+		{
+			lookedUpId = null; // another order came in between
+			lookedUp = null;
+		}
 		Pending p = pending.get(snapshot.getId());
-		if (p != null && !sameOrder(p.trade, snapshot))
+		if (p != null && !isOpenOrder(p, snapshot))
 		{
 			p = null;
 		}
@@ -139,15 +160,14 @@ public final class FillCoalescer
 			p = activeContinuation(snapshot);
 			if (p != null)
 			{
-				snapshot = snapshot.toBuilder().id(p.trade.getId()).createdAt(Math.min(p.trade.getCreatedAt(),
-					snapshot.getCreatedAt())).build();
+				// the tracker still has the start of the order it takes this one for
+				snapshot = snapshot.toBuilder().id(p.trade.getId()).createdAt(p.trade.getCreatedAt()).build();
 			}
 		}
 		if (p == null)
 		{
-			// first seen: what the journal already holds under this id (an order placed before this session, or a
-			// trade id 1.x gave again to a new order, review B4)
-			Identity id = identify(snapshot);
+			// first seen: what the journal already holds under this id (an order placed before this session)
+			Identity id = identify(snapshot, fillAtMax, quality, waited);
 			if (id.drop)
 			{
 				return Collections.emptyList();
@@ -169,6 +189,10 @@ public final class FillCoalescer
 			p.nextSeq = id.covered.nextSeq;
 			p.journaledLine = id.covered.tradeLine;
 			pending.put(snapshot.getId(), p);
+		}
+		if (p.trade != null)
+		{
+			snapshot = createdNoLater(snapshot, p.trade);
 		}
 		if (quality == Quality.OFFLINE)
 		{
@@ -205,6 +229,7 @@ public final class FillCoalescer
 			}
 		}
 		p.trade = snapshot;
+		watched.add(snapshot.getId());
 		List<LedgerRecord> out = Collections.emptyList();
 		if (snapshot.getState() != TradeState.ACTIVE)
 		{
@@ -344,6 +369,21 @@ public final class FillCoalescer
 		return a.ordinal() >= b.ordinal() ? a : b;
 	}
 
+	/** {@code slots.json} holds fills that never reached the journal (its player crashed). */
+	public static boolean leftBuffered(FactLog log)
+	{
+		byte[] data;
+		try
+		{
+			data = log.readFile(FILE);
+		}
+		catch (IOException e)
+		{
+			return false;
+		}
+		return data != null && new String(data, StandardCharsets.UTF_8).contains("\"a0\"");
+	}
+
 	/** Active trades known to the coalescer (live snapshots read memory, not the journal). */
 	public List<TradeRecord> activeTrades()
 	{
@@ -353,6 +393,245 @@ public final class FillCoalescer
 			out.add(p.trade);
 		}
 		return out;
+	}
+
+	/**
+	 * What the offer shows is the order its id was given to ({@link SameOrder#underItsId}), or something known of it: open, or
+	 * recorded before. False for an id nothing was recorded under, and for one whose order had ended
+	 * ({@link #hasRecorded} tells them apart).
+	 */
+	public boolean knows(OfferSeen seen, Supplier<List<TradeRecord>> elsewhere, boolean waited) throws IOException
+	{
+		TradeRecord t = seen.getTrade();
+		Pending p = pending.get(t.getId());
+		if (p != null && isOpenOrder(p, t))
+		{
+			return watched.contains(t.getId()) || after(p.trade, seen, elsewhere.get(), waited) == null;
+		}
+		if (activeContinuation(t) != null)
+		{
+			return true;
+		}
+		lookedUp = journaledFamily(t.getId(), t.getItemId(), true);
+		lookedUpId = t.getId();
+		TradeRecord known = null;
+		for (Journaled j : lookedUp.values())
+		{
+			if (j.trade != null && is(j.trade, t, seen.getAtMax(), seen.getQuality(), waited) != SameOrder.Is.ANOTHER)
+			{
+				known = j.trade;
+			}
+		}
+		if (known == null)
+		{
+			return false;
+		}
+		return waited && seen.getAtMax() <= known.getUpdatedAt() || after(known, seen, elsewhere.get(), waited) == null;
+	}
+
+	/**
+	 * A slot holds one order at a time: the newest order recorded in it after {@code known} was there, or null. The slot can't
+	 * show {@code known} any more then. {@code slots}: the journal's orders by slot, finished ones too.
+	 */
+	private static TradeRecord after(TradeRecord known, OfferSeen seen, List<TradeRecord> slots, boolean waited)
+	{
+		// an open one was still there when it was last seen; when it ended the next one can have been there already
+		long since = known.getState() == TradeState.ACTIVE ? known.getUpdatedAt() : known.getCreatedAt();
+		return newest(seen.getTrade().getSlot(), known.getId(), since, slots, waited ? seen.getAtMax() : Long.MAX_VALUE);
+	}
+
+	private static TradeRecord newest(Integer slot, String except, long since, List<TradeRecord> slots, long until)
+	{
+		TradeRecord out = null;
+		for (TradeRecord t : slots)
+		{
+			if (slot != null && slot.equals(t.getSlot()) && !t.isDeleted() && !t.getId().equals(except) && t.getCreatedAt() > since
+				&& t.getCreatedAt() <= until && (out == null || t.getCreatedAt() > out.getCreatedAt()))
+			{
+				out = t;
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * The finished order that is recorded last in the slot, when the offer is its end shown again until it is collected; else
+	 * null. For an offer whose id tells nothing.
+	 */
+	public TradeRecord finishedAlready(OfferSeen seen, List<TradeRecord> slots, boolean waited) throws IOException
+	{
+		TradeRecord t = newest(seen.getTrade().getSlot(), null, 0, slots, waited ? seen.getAtMax() : Long.MAX_VALUE);
+		if (t == null || SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt()))
+		{
+			return null;
+		}
+		TradeRecord now = journaled(t.getId(), t.getItemId()).trade;
+		return now != null && now.getState() != TradeState.ACTIVE
+			&& is(now, seen.getTrade(), seen.getAtMax(), seen.getQuality(), waited) == SameOrder.Is.KNOWN ? now : null;
+	}
+
+	/** The open order of this id shows nothing new. */
+	public boolean unchanged(TradeRecord t)
+	{
+		Pending p = pending.get(t.getId());
+		return p != null && p.trade.getFilledQty() == t.getFilledQty() && p.trade.getSpent() == t.getSpent()
+			&& p.trade.getState() == t.getState();
+	}
+
+	/** Something is recorded under this id, or under one made from it. */
+	public boolean hasRecorded(TradeRecord t) throws IOException
+	{
+		Map<String, Journaled> family = t.getId().equals(lookedUpId) ? lookedUp : journaledFamily(t.getId(), t.getItemId(), true);
+		return pending.containsKey(t.getId()) || family.values().stream().anyMatch(j -> j.trade != null);
+	}
+
+	/**
+	 * Nothing is recorded under this id, but the journal has an order that came into the slot after the tracker last saw this one:
+	 * that was this one, gone on elsewhere under another id, or what followed it. Either way the slot doesn't show it any more
+	 * once that one ended.
+	 */
+	public static boolean isPast(OfferSeen seen, List<TradeRecord> slots, boolean waited)
+	{
+		TradeRecord t = seen.getTrade();
+		long since = seen.placedAt() == null ? t.getCreatedAt() : seen.placedAt();
+		return newest(t.getSlot(), t.getId(), since, slots, waited ? seen.getAtMax() : Long.MAX_VALUE) != null;
+	}
+
+	/** An id of its own for another order that came under a recorded order's id. */
+	public String anotherId(TradeRecord t) throws IOException
+	{
+		Set<String> taken = new HashSet<>(pending.keySet());
+		taken.addAll(journaledFamily(t.getId(), t.getItemId(), true).keySet());
+		String fresh = freshId(t, taken);
+		log.info("account {}: the order of id {} had ended; the one in slot {} now is recorded as {}", store.accountHash(),
+			t.getId(), t.getSlot(), fresh);
+		return fresh;
+	}
+
+	private static SameOrder.Is is(TradeRecord known, TradeRecord s, long at, Quality q, boolean waited)
+	{
+		boolean later = waited ? at > known.getUpdatedAt() : at != known.getUpdatedAt();
+		return SameOrder.underItsId(known, unobserved(known), s, at, later, q != Quality.OFFLINE);
+	}
+
+	/** An open order and a sight under its id: further along, or an older one that waited. */
+	private static boolean isOpenOrder(Pending p, TradeRecord s)
+	{
+		return SameOrder.fits(SameOrder.of(p.trade), SameOrder.of(s)) || SameOrder.fits(SameOrder.of(s), SameOrder.of(p.trade));
+	}
+
+	/**
+	 * The open order of the offer's slot that it can be ({@link SameOrder}), known from now on, or null. {@code elsewhere}:
+	 * what the journal has by slot, also what this player didn't record itself (a 1.x client's orders, saved into the v1 file
+	 * and imported, or another PC's, synced). It can be behind what is recorded, so the journal is read again: an order that
+	 * ended is never taken up.
+	 */
+	public TradeRecord openOrder(OfferSeen seen, List<TradeRecord> elsewhere, boolean waited) throws IOException
+	{
+		TradeRecord match = fitting(seen, elsewhere, waited);
+		if (match != null && !pending.containsKey(match.getId()))
+		{
+			adopt(match);
+		}
+		return match;
+	}
+
+	private TradeRecord fitting(OfferSeen seen, List<TradeRecord> elsewhere, boolean waited) throws IOException
+	{
+		TradeRecord offer = seen.getTrade();
+		if (offer.getSlot() == null)
+		{
+			return null;
+		}
+		SameOrder.Seen now = SameOrder.of(offer);
+		TradeRecord match = null;
+		for (TradeRecord t : openIn(offer.getSlot(), elsewhere))
+		{
+			// (one recorded before its first fill, from a 1.x file, holds no units: whatever fits goes on with it)
+			if (SameOrder.fits(SameOrder.of(t), now)
+				&& (t.getFilledQty() == 0 || !SameOrder.placedAfter(seen.placedAt(), t.getCreatedAt()))
+				&& !(waited && t.getCreatedAt() > seen.getAtMax()) && after(t, seen, elsewhere, waited) == null
+				&& (match == null || t.getUpdatedAt() > match.getUpdatedAt()))
+			{
+				match = t;
+			}
+		}
+		return match;
+	}
+
+	/** The orders open in a slot as far as is recorded: this player's, and the journal's others, as they are now. */
+	private List<TradeRecord> openIn(int slot, List<TradeRecord> elsewhere) throws IOException
+	{
+		List<TradeRecord> out = new ArrayList<>();
+		for (Pending p : pending.values())
+		{
+			if (p.trade.getSlot() != null && p.trade.getSlot() == slot && p.trade.getState() == TradeState.ACTIVE && !p.trade.isDeleted())
+			{
+				out.add(p.trade);
+			}
+		}
+		for (TradeRecord t : elsewhere)
+		{
+			if (t.getState() == TradeState.ACTIVE && t.getSlot() != null && t.getSlot() == slot && !pending.containsKey(t.getId()))
+			{
+				Journaled j = journaled(t.getId(), t.getItemId());
+				if (j.trade != null && j.trade.getState() == TradeState.ACTIVE && !j.trade.isDeleted())
+				{
+					out.add(j.trade);
+				}
+			}
+		}
+		return out;
+	}
+
+	private void adopt(TradeRecord t) throws IOException
+	{
+		Journaled covered = journaled(t.getId(), t.getItemId());
+		Pending p = new Pending();
+		p.trade = t;
+		p.journaledQty = covered.qty;
+		p.journaledSpent = covered.spent;
+		p.nextSeq = covered.nextSeq;
+		p.journaledLine = covered.tradeLine;
+		pending.put(t.getId(), p);
+	}
+
+	/**
+	 * Another order is in the slot now ({@code except}, null: none): what was open there ended while nobody watched. It is
+	 * closed with what is known of it, flagged {@value #UNOBSERVED} (it opens again if it shows after all).
+	 *
+	 * @param waited the other order was seen at {@code at} but waited since: what is known from after that came later in the slot
+	 */
+	public void endOthers(int slot, String except, List<TradeRecord> elsewhere, long at, boolean waited) throws IOException
+	{
+		for (TradeRecord t : openIn(slot, elsewhere))
+		{
+			if (!t.getId().equals(except) && !(waited && t.getUpdatedAt() > at))
+			{
+				endUnseen(t, at, at);
+			}
+		}
+	}
+
+	private List<LedgerRecord> endUnseen(TradeRecord t, long lastWatched, long at) throws IOException
+	{
+		Journaled j = journaled(t.getId(), t.getItemId());
+		if (j.trade != null && j.trade.getState() != TradeState.ACTIVE)
+		{
+			// it ended, and somebody saw how (another PC, whose lines came since): nothing to guess
+			pending.remove(t.getId());
+			return Collections.emptyList();
+		}
+		if (!pending.containsKey(t.getId()))
+		{
+			adopt(t);
+		}
+		log.info("account {}: the order open in slot {} (trade {}) ended unseen", store.accountHash(), t.getSlot(), t.getId());
+		com.google.gson.JsonObject extra = t.getExtra() == null ? new com.google.gson.JsonObject()
+			: new JsonParser().parse(t.getExtra()).getAsJsonObject();
+		extra.addProperty(UNOBSERVED, 1);
+		return observe(t.toBuilder().state(TradeState.CANCELLED).updatedAt(Math.max(t.getUpdatedAt(), at)).extra(extra.toString()).build(),
+			lastWatched, at, Quality.OFFLINE);
 	}
 
 	// ------------------------------------------------------------------ persistence and recovery
@@ -453,6 +732,18 @@ public final class FillCoalescer
 			try
 			{
 				Journaled covered = journaled(p.trade.getId(), p.trade.getItemId());
+				if (p.trade.getState() == TradeState.ACTIVE && covered.trade != null && covered.trade.getState() != TradeState.ACTIVE
+					&& covered.qty >= p.trade.getFilledQty())
+				{
+					// it ended since this file was written (another PC finished it): the file's older state isn't put back
+					pending.remove(p.trade.getId());
+					continue;
+				}
+				if (covered.trade != null && covered.trade.getFilledQty() > p.trade.getFilledQty())
+				{
+					// it went on elsewhere since (a 1.x client's save was imported)
+					p.trade = covered.trade;
+				}
 				p.journaledQty = covered.qty;
 				p.journaledSpent = covered.spent;
 				p.nextSeq = covered.nextSeq;
@@ -498,8 +789,8 @@ public final class FillCoalescer
 	}
 
 	/**
-	 * What the journal holds of a trade id, and (with {@code family}) of the ids minted for new orders that 1.x gave
-	 * this id ({@code <id>.<suffix>}, see {@link #identify}). Fills are counted once per seq, the first line winning,
+	 * What the journal holds of a trade id, and (with {@code family}) of the ids made from it
+	 * ({@code <id>.<suffix>}, see {@link #identify}). Fills are counted once per seq, the first line winning,
 	 * as the engine does (a retried append can't make them look larger, review M8). Reads the item's whole history:
 	 * an id can be given again to an order years after its first one.
 	 */
@@ -539,7 +830,7 @@ public final class FillCoalescer
 		return out;
 	}
 
-	/** Separates a 1.x trade id from the suffix minted when 1.x gave that id to a new order (review B4). */
+	/** Separates a trade id from the suffix of the ids made from it. */
 	public static final String ALIAS_SEPARATOR = ".";
 
 	/** How a snapshot seen for the first time maps onto the journal. */
@@ -547,40 +838,25 @@ public final class FillCoalescer
 	{
 		TradeRecord snapshot;
 		Journaled covered = new Journaled();
-		/** A finished trade observed again unchanged: nothing to record, and a finished trade is never rewritten. */
+		/** A finished trade observed again: nothing to record, and a finished trade is never rewritten. */
 		boolean drop;
 	}
 
-	/**
-	 * Same order as a trade known under this id: same item, side, slot and size, never less filled or spent. 1.x gives
-	 * a new order the id of the latest incomplete offer of its slot (HistoryManager), so an id alone doesn't identify an
-	 * order (review B4).
-	 */
-	static boolean sameOrder(TradeRecord known, TradeRecord s)
+	/** An order keeps when it was created: a later sight of it may only know when it was seen again. */
+	private static TradeRecord createdNoLater(TradeRecord s, TradeRecord known)
 	{
-		if (known == null)
-		{
-			return true;
-		}
-		if (known.getItemId() != s.getItemId() || known.isBuy() != s.isBuy() || known.getTotalQty() != s.getTotalQty()
-			|| !Objects.equals(known.getSlot(), s.getSlot()))
-		{
-			return false;
-		}
-		// an order's fills never go down: lower fills are a new order 1.x gave the old id, unless the snapshot carries
-		// the very same creation time (a glitched snapshot of this order: the larger fill is kept)
-		return (s.getFilledQty() >= known.getFilledQty() && s.getSpent() >= known.getSpent())
-			|| (known.getCreatedAt() > 0 && known.getCreatedAt() == s.getCreatedAt());
+		return known.getCreatedAt() > 0 && known.getCreatedAt() < s.getCreatedAt()
+			? s.toBuilder().createdAt(known.getCreatedAt()).build() : s;
 	}
 
-	/** An active trade minted for a new order that 1.x keeps calling by this id ({@code <id>....}), continued by it. */
+	/** An active trade recorded under an id made from this one ({@code <id>....}, see {@link #identify}), continued by it. */
 	private Pending activeContinuation(TradeRecord s)
 	{
 		String prefix = s.getId() + ALIAS_SEPARATOR;
 		Pending match = null;
 		for (Pending p : pending.values())
 		{
-			if (p.trade != null && p.trade.getId().startsWith(prefix) && sameOrder(p.trade, s))
+			if (p.trade != null && p.trade.getId().startsWith(prefix) && SameOrder.fits(SameOrder.of(p.trade), SameOrder.of(s)))
 			{
 				match = p;
 			}
@@ -589,25 +865,18 @@ public final class FillCoalescer
 	}
 
 	/**
-	 * First sight of a snapshot id: the journal's trades under this id (and the ids minted from it) decide.
-	 * <ul>
-	 * <li>none: a new order, recorded under its id;</li>
-	 * <li>an active trade the snapshot continues: that trade (its journaled fills count once);</li>
-	 * <li>a finished trade with exactly the snapshot's fills: the same order seen again, ignored (a finished trade is
-	 * never rewritten from a live snapshot);</li>
-	 * <li>otherwise the id belonged to another order: a new trade under a fresh id {@code <id>.<base36 time>}
-	 * (review B4: the new order used to be merged into the old finished one, and its fills were lost).</li>
-	 * </ul>
+	 * First sight of an id in this session: what the journal has under it (and the ids made from it) decides, by
+	 * {@link SameOrder#underItsId}. Nothing: a new order, recorded under its id. The order itself: what it has journaled
+	 * counts once. Something known of it: nothing new. Another order: a trade of its own, {@code <id>.<base36 time>}.
 	 */
-	private Identity identify(TradeRecord s) throws IOException
+	private Identity identify(TradeRecord s, long at, Quality quality, boolean waited) throws IOException
 	{
 		Identity out = new Identity();
 		out.snapshot = s;
-		Map<String, Journaled> family = journaledFamily(s.getId(), s.getItemId(), true);
-		if (family.isEmpty())
-		{
-			return out;
-		}
+		// asked just before (knows): the item's whole history is read once per new order
+		Map<String, Journaled> family = s.getId().equals(lookedUpId) ? lookedUp : journaledFamily(s.getId(), s.getItemId(), true);
+		lookedUpId = null;
+		lookedUp = null;
 		boolean used = false;
 		for (Journaled j : family.values())
 		{
@@ -617,44 +886,19 @@ public final class FillCoalescer
 				continue; // fills without a trade line: nothing to compare with
 			}
 			used = true;
-			if (!sameOrder(known, s))
+			SameOrder.Is is = is(known, s, at, quality, waited);
+			if (is == SameOrder.Is.IT)
 			{
-				continue;
-			}
-			if (known.isDeleted())
-			{
-				if (s.getFilledQty() == known.getFilledQty() && s.getSpent() == known.getSpent())
-				{
-					out.drop = true; // removed in 2.0, seen again unchanged: it stays removed
-					return out;
-				}
-				continue;
-			}
-			if (known.getState() == TradeState.ACTIVE)
-			{
-				out.snapshot = known.getId().equals(s.getId()) ? s
-					: s.toBuilder().id(known.getId()).createdAt(Math.min(known.getCreatedAt(), s.getCreatedAt())).build();
+				out.snapshot = createdNoLater(s.toBuilder().id(known.getId()).build(), known);
 				out.covered = j;
+				out.drop = false;
 				return out;
 			}
-			if (s.getFilledQty() == known.getFilledQty() && s.getSpent() == known.getSpent())
-			{
-				log.debug("trade {} is finished and unchanged; snapshot ignored", known.getId());
-				out.drop = true;
-				return out;
-			}
-			if (known.getId().equals(s.getId()) && known.getCreatedAt() > 0 && known.getCreatedAt() == s.getCreatedAt()
-				&& s.getFilledQty() <= known.getFilledQty() && s.getSpent() <= known.getSpent()
-				&& s.getUpdatedAt() > 0 && s.getUpdatedAt() <= known.getUpdatedAt())
-			{
-				// an earlier snapshot of this finished order, seen again (offers recorded while the account wasn't open,
-				// folded a second time after a crash): the same order, nothing new. A later snapshot is a new order:
-				// 1.x reads its frozen file at each start, so a slot's last offer there can be one 2.0 finished since,
-				// and 1.x gives the next order in that slot its id and start time
-				log.debug("trade {} is finished; an earlier snapshot of it is ignored", known.getId());
-				out.drop = true;
-				return out;
-			}
+			out.drop |= is == SameOrder.Is.KNOWN;
+		}
+		if (out.drop)
+		{
+			return out;
 		}
 		if (!used)
 		{
@@ -663,10 +907,14 @@ public final class FillCoalescer
 			return out;
 		}
 		String fresh = freshId(s, family.keySet());
-		log.info("trade id {} belongs to an earlier order; the new order in slot {} is recorded as {}", s.getId(),
-			s.getSlot(), fresh);
+		log.info("trade id {} can't be used for the order in slot {}: recorded as {}", s.getId(), s.getSlot(), fresh);
 		out.snapshot = s.toBuilder().id(fresh).build();
 		return out;
+	}
+
+	private static boolean unobserved(TradeRecord t)
+	{
+		return t.getExtra() != null && t.getExtra().contains("\"" + UNOBSERVED + "\"");
 	}
 
 	private static String freshId(TradeRecord s, Set<String> taken)
@@ -733,55 +981,70 @@ public final class FillCoalescer
 		}
 	}
 
+	public List<LedgerRecord> reconcileLogin(List<SlotSnapshot> slots, long lastLogoutAt, long loginAt) throws IOException
+	{
+		return reconcileLogin(slots, Collections.emptyList(), lastLogoutAt, loginAt);
+	}
+
 	/**
-	 * Applies the login slot snapshot to the active trades: more filled than known → an {@code offline} fill
-	 * {@code [lastLogoutAt, loginAt]} (finished offers flushed at once); a slot showing another offer or nothing →
-	 * the trade ended while logged out: closed as cancelled with what is known, flagged {@value #UNOBSERVED} for
-	 * review.
+	 * Applies what the GE shows after a login to the open orders (this player's, and {@code elsewhere}'s:
+	 * {@link #openOrder}). An order its slot still shows has what filled meanwhile as an {@code offline} fill
+	 * {@code [lastLogoutAt, loginAt]}, finished ones flushed at once; one whose slot shows another order, or nothing, ended
+	 * unseen ({@link #endOthers}).
 	 *
 	 * @return the records journaled
 	 */
-	public List<LedgerRecord> reconcileLogin(List<SlotSnapshot> slots, long lastLogoutAt, long loginAt)
+	public List<LedgerRecord> reconcileLogin(List<SlotSnapshot> slots, List<TradeRecord> elsewhere, long lastLogoutAt, long loginAt)
 		throws IOException
 	{
-		Map<Integer, SlotSnapshot> bySlot = new LinkedHashMap<>();
+		List<LedgerRecord> out = new ArrayList<>();
+		Set<Integer> read = new HashSet<>();
 		for (SlotSnapshot s : slots)
 		{
-			bySlot.put(s.getSlot(), s);
+			read.add(s.getSlot());
+			List<TradeRecord> open = openIn(s.getSlot(), elsewhere);
+			// recorded since that login: these slots are older than what is known (they waited for the player lease, or in
+			// another client's pending file) and would end a running order
+			open.removeIf(t -> t.getUpdatedAt() > loginAt);
+			TradeRecord shown = null;
+			for (TradeRecord t : open)
+			{
+				if (!s.isEmpty() && SameOrder.fits(SameOrder.of(t), s.seen())
+					&& newest(s.getSlot(), t.getId(), t.getUpdatedAt(), elsewhere, loginAt) == null
+					&& (shown == null || t.getUpdatedAt() > shown.getUpdatedAt()))
+				{
+					shown = t;
+				}
+			}
+			for (TradeRecord t : open)
+			{
+				if (t != shown)
+				{
+					out.addAll(endUnseen(t, lastLogoutAt, loginAt));
+				}
+			}
+			if (shown != null && (s.getFilledQty() > shown.getFilledQty() || s.isFinished()))
+			{
+				if (!pending.containsKey(shown.getId()))
+				{
+					adopt(shown);
+				}
+				TradeState st = !s.isFinished() ? TradeState.ACTIVE : s.isCancelled() ? TradeState.CANCELLED : TradeState.COMPLETE;
+				TradeRecord updated = shown.toBuilder().filledQty(s.getFilledQty()).spent(s.getSpent()).state(st)
+					.updatedAt(Math.max(shown.getUpdatedAt(), loginAt))
+					.ticksToFirstFill(shown.getFilledQty() == 0 ? null : shown.getTicksToFirstFill()).build();
+				out.addAll(observe(updated, Math.min(lastLogoutAt, loginAt), loginAt, Quality.OFFLINE));
+				// journal the offline part now, so live fills after login keep their own exact range and quality
+				out.addAll(flush(shown.getId()));
+			}
 		}
-		List<LedgerRecord> out = new ArrayList<>();
 		for (Pending p : new ArrayList<>(pending.values()))
 		{
-			TradeRecord t = p.trade;
-			if (t.getSlot() == null)
+			// a slot the GE didn't show at all
+			if (p.trade.getSlot() != null && !read.contains(p.trade.getSlot()) && p.trade.getUpdatedAt() <= loginAt)
 			{
-				continue;
+				out.addAll(endUnseen(p.trade, lastLogoutAt, loginAt));
 			}
-			SlotSnapshot s = bySlot.get(t.getSlot());
-			boolean same = s != null && !s.isEmpty() && s.getItemId() == t.getItemId() && s.isBuy() == t.isBuy()
-				&& s.getTotalQty() == t.getTotalQty() && s.getFilledQty() >= t.getFilledQty()
-				&& s.getSpent() >= t.getSpent();
-			if (same)
-			{
-				if (s.getFilledQty() > t.getFilledQty() || s.isFinished())
-				{
-					TradeState st = !s.isFinished() ? TradeState.ACTIVE
-						: s.isCancelled() ? TradeState.CANCELLED : TradeState.COMPLETE;
-					TradeRecord updated = t.toBuilder().filledQty(s.getFilledQty()).spent(s.getSpent()).state(st)
-						.updatedAt(Math.max(t.getUpdatedAt(), loginAt)).ticksToFirstFill(
-							t.getFilledQty() == 0 ? null : t.getTicksToFirstFill()).build();
-					out.addAll(observe(updated, Math.min(lastLogoutAt, loginAt), loginAt, Quality.OFFLINE));
-					// journal the offline part now, so live fills after login keep their own exact range and quality
-					out.addAll(flush(t.getId()));
-				}
-				continue;
-			}
-			com.google.gson.JsonObject extra = t.getExtra() == null ? new com.google.gson.JsonObject()
-				: new JsonParser().parse(t.getExtra()).getAsJsonObject();
-			extra.addProperty(UNOBSERVED, 1);
-			TradeRecord closed = t.toBuilder().state(TradeState.CANCELLED).updatedAt(Math.max(t.getUpdatedAt(), loginAt))
-				.extra(extra.toString()).build();
-			out.addAll(observe(closed, lastLogoutAt, loginAt, Quality.OFFLINE));
 		}
 		persist();
 		return out;

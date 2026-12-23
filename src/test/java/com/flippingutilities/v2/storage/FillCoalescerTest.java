@@ -334,6 +334,43 @@ public class FillCoalescerTest
 		}
 	}
 
+	/**
+	 * Review: logged out at 5 of 10 listed at 100; on mobile the order is cancelled and listed again at 110, which fills
+	 * 6. The login snapshot shows another order (another price): the old trade closes with its 5 units, it doesn't grow
+	 * into the new order's 6 (its own units would be lost).
+	 */
+	@Test
+	public void loginSnapshotListedAtAnotherPriceIsAnotherOrder() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		long logout = T0 + 10 * MIN;
+		long login = T0 + 300 * MIN;
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("old", 1, 5, 500, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.observe(snap("kept", 2, 1, 100, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+			c.flushAll();
+		}
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.recover();
+			c.reconcileLogin(Arrays.asList(
+				new SlotSnapshot(1, 500, true, 10, 6, 660, false, false, 110),
+				// listed price unknown (kept by an earlier build): still the same order
+				new SlotSnapshot(2, 500, true, 10, 3, 300, false, false)), logout, login);
+			Map<String, TradeRecord> t = trades(s);
+			assertEquals(TradeState.CANCELLED, t.get("old").getState());
+			assertEquals(5, t.get("old").getFilledQty());
+			assertTrue(t.get("old").getExtra().contains(FillCoalescer.UNOBSERVED));
+			assertEquals(TradeState.ACTIVE, t.get("kept").getState());
+			assertEquals(3, t.get("kept").getFilledQty());
+			c.flushAll();
+			assertTiles(s);
+		}
+	}
+
 	@Test
 	public void tradeFirstSeenAlreadyFilledCountsOnlyTheNewUnits() throws Exception
 	{

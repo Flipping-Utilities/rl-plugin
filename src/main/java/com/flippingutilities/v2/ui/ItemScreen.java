@@ -926,7 +926,7 @@ public class ItemScreen extends Screen
 		if (ctl.sources().getActions().supports(SidebarActions.Kind.STAR))
 		{
 			menu.add(item("Star / unstar", () -> ctl.act(() -> ctl.sources().getActions().setStarred(ctl.scope(), itemId, itemName,
-				!ctl.state().getStarred().contains(itemId)))));
+				!ctl.sources().getActions().starred(ctl.scope(), itemId)))));
 		}
 		menu.add(item("Open OSRS Wiki prices", () -> LinkBrowser.browse(UIUtilities.buildWikiLink(itemId))));
 		menu.add(item("Open on prices.osrs.cloud", () -> LinkBrowser.browse(UIUtilities.buildOurWebsiteLink(itemId))));

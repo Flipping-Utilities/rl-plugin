@@ -94,8 +94,7 @@ public final class V1Files
 	/** Same rule as 1.x's {@code TradePersister.loadAllAccounts}. */
 	public static boolean isAccountFile(Filepath f, String name)
 	{
-		return f.isFile() && name.endsWith(".json") && !name.equals("accountwide.json")
-			&& !name.endsWith(".backup.json") && !name.endsWith(".special.json");
+		return f.isFile() && com.flippingutilities.v2.storage.SpecialFiles.looksLikeAccount(name);
 	}
 
 	/**

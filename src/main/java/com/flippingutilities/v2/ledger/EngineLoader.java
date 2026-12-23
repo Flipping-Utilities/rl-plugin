@@ -184,7 +184,8 @@ final class EngineLoader
 		Set<Integer> tail = new HashSet<>();
 		boolean[] wide = {false};
 		state.store.loadHot(a, hotMonth, s -> {
-			LedgerRecord r = s.getRecord();
+			// converted and imported 1.x lines don't repeat the account: without it their trades would belong to nobody
+			LedgerRecord r = LedgerEngine.withAccount(s, a).getRecord();
 			boolean isTail = s.getPosition() > d.getPosition();
 			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 			{
@@ -319,7 +320,8 @@ final class EngineLoader
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 			{
-				state.hot.restoreChoice(r);
+				// a line of an imported 1.x order doesn't repeat its account
+				state.hot.restoreChoice(LedgerEngine.withAccount(s, a).getRecord());
 			}
 			graph.noteTie(r, s.getItems());
 			journal.noteJournaled(r, s.getItems());

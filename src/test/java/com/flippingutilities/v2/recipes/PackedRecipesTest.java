@@ -307,14 +307,15 @@ public class PackedRecipesTest
 	public void theRecipeScreensFindTheSameRecipes()
 	{
 		RecipeCatalog catalog = RecipeCatalogTest.CATALOG;
-		RecipeHandler handler = new RecipeHandler(catalog);
+		RecipeService service = new RecipeService(catalog, null);
+		RecipeHandler handler = new RecipeHandler(service);
 		CatalogRecipe known = catalog.producersOf(2434).get(0);
 		List<CatalogRecipe> custom = Arrays.asList(
 			new CatalogRecipe("c:1", "Mine", "custom", Arrays.asList(RecipeComponent.of(2436, 1), RecipeComponent.of(995, 5)),
 				Collections.singletonList(RecipeComponent.of(2434, 3)), false, null, null),
 			// the same key as a catalog recipe: the catalog's one is found
 			new CatalogRecipe("c:2", "Copy", "custom", known.getInputs(), known.getOutputs(), false, null, null));
-		handler.setCustomRecipes(custom);
+		service.replaceInMemory(custom);
 
 		List<Recipe> views = catalog.getRecipes().stream().map(V1Recipes::toV1).collect(Collectors.toList());
 		views.sort(Comparator.comparing((Recipe r) -> !"decant".equals(r.getSource().getFamily())));

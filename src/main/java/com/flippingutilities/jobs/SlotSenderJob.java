@@ -1,29 +1,29 @@
 package com.flippingutilities.jobs;
 
 import com.flippingutilities.controller.FlippingPlugin;
-import com.flippingutilities.model.AccountData;
-import com.flippingutilities.model.OfferEvent;
-import com.flippingutilities.ui.widgets.SlotActivityTimer;
 import com.flippingutilities.utilities.AccountSlotsUpdate;
 import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.utilities.SlotState;
+import com.flippingutilities.v2.live.GeEvent;
+import com.flippingutilities.v2.live.GeOfferTracker;
+import com.flippingutilities.v2.live.TrackedSlot;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.GrandExchangeOffer;
-import net.runelite.api.events.GrandExchangeOfferChanged;
 import okhttp3.*;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
  * Sends the logged in account's GE slots to the legacy Flipping Utilities api (Flopper token) and to osrs.cloud
- * ("Share live GE slots" setting). The slots are read on the client thread, from copies of the tracked offers; only the
- * http calls run on this job's own thread. After a failed send, a destination is retried with an exponential backoff.
+ * ("Share live GE slots" setting). The slots are read on the client thread, with the GE tracker's times of each
+ * order; only the http calls run on this job's own thread. After a failed send, a destination is retried with an
+ * exponential backoff.
  */
 @Slf4j
 public class SlotSenderJob {
@@ -201,94 +201,48 @@ public class SlotSenderJob {
         if (!rsn.equals(plugin.getCurrentlyLoggedInAccount())) {
             return null;
         }
-        AccountData accountData = plugin.getDataHandler().viewAccountData(rsn);
         GrandExchangeOffer[] offers = plugin.getClient().getGrandExchangeOffers();
-        if (accountData == null || offers == null) {
+        if (offers == null) {
             return null;
         }
-        Map<Integer, OfferEvent> lastOffers = accountData.getLastOffers();
-        List<SlotActivityTimer> timers = accountData.getSlotTimers();
-        return new Capture(currentSlots(offers, lastOffers == null ? Collections.emptyMap() : lastOffers,
-                timers == null ? Collections.emptyList() : timers), accountData.getAccountId());
+        GeOfferTracker tracker = plugin.geTracker();
+        String accountId = tracker != null ? tracker.account()
+                : FlippingPlugin.accountIdOf(plugin.getClient().getAccountHash());
+        return new Capture(currentSlots(offers, tracker == null ? Collections.emptyList() : tracker.slots()), accountId);
     }
 
     /**
-     * Gets the current slots by looking at both the history tracked by the plugin (lastOffers in the DataHandler) and
-     * the current slots returned by client.getGrandExchangeOffers(). client.getGrandExchangeOffers is always correct.
-     * The reason we don't solely rely on it is because it simply tells us the current offers in the ge and is missing
-     * additional info such as when the trade for that offer was created. And the reason we can't solely rely on the
-     * offers in lastOffers in DataHandler is because it may not always reflect the current state of the slot. For
-     * example, if someone collected an offer on mobile and then logged into runelite, the slot is empty, but lastOffers
-     * won't reflect that.
-     * <p>
-     * Whenever the offer in lastOffers reflects the offer actually in the slot, we prefer to use it over the
-     * offer in client.getGrandExchangeOffers(). This is because the offer in lastOffers is decorated with additional
-     * info such as the time the trade for the offer was created.
-     * <p>
-     * Whenever the offer in lastOffers does not reflect the offer actually in the slot, we use the offer from
-     * client.getGrandExchangeOffers(). However, in this case, the slotState object will have its createdAt field be null
-     * as the offer from client.getGrandExchangeOffers() is missing that information.
-     * <p>
-     * The tracked offers are saved with the account, so they are copied before the live price, amount spent and timer
-     * info are filled in: this only builds what is sent and never changes the account's data.
+     * The slots to send: what client.getGrandExchangeOffers() says is in each slot (always right), with the times the
+     * GE tracker knows of that order (when it was placed, its last fill) when the tracked order is the one in the slot.
+     * An order the tracker hasn't seen being placed (placed on mobile, or before a restart without its session), or
+     * whose last fill came while logged out, is sent without those times.
      */
-    static List<SlotState> currentSlots(GrandExchangeOffer[] offers, Map<Integer, OfferEvent> lastOfferEventForEachSlot,
-                                        List<SlotActivityTimer> slotActivityTimers) {
+    static List<SlotState> currentSlots(GrandExchangeOffer[] offers, List<TrackedSlot> tracked) {
         List<SlotState> slotStates = new ArrayList<>();
         for (int i = 0; i < 8 && i < offers.length; i++) {
-            GrandExchangeOffer grandExchangeOffer = offers[i];
-            //the offer event constructed from the true offer retrieved from client.getGrandExchangeOffers()
-            OfferEvent trueOfferInSlot = offerEventFromClient(i, grandExchangeOffer);
-            OfferEvent tracked = lastOfferEventForEachSlot.get(i);
-
-            if (tracked != null) {
-                OfferEvent lastOfferEventForSlotTrackedByPlugin = tracked.clone();
-                lastOfferEventForSlotTrackedByPlugin.setListedPrice(grandExchangeOffer.getPrice());
-                lastOfferEventForSlotTrackedByPlugin.setSpent(grandExchangeOffer.getSpent());
-                if (i < slotActivityTimers.size()) {
-                    lastOfferEventForSlotTrackedByPlugin.setBeforeLogin(slotActivityTimers.get(i).offerOccurredAtUnknownTime);
-                    lastOfferEventForSlotTrackedByPlugin.setTradeStartedAt(slotActivityTimers.get(i).tradeStartTime);
-                }
-                //when tracked offer is the same, prefer to use it as it has more info.
-                if (lastOfferEventForSlotTrackedByPlugin.isDuplicate(trueOfferInSlot)) {
-                    slotStates.add(SlotState.fromOfferEvent(lastOfferEventForSlotTrackedByPlugin));
-                }
-                //sometimes tracked offer can be incongruent with slot (collected an offer on mobile). In that case, use
-                //the true offer from the client object.
-                else {
-                    trueOfferInSlot.setBeforeLogin(true); //we don't know when this offer came in as it wasn't tracked
-                    if (trueOfferInSlot.isCausedByEmptySlot()) {
-                        slotStates.add(SlotState.createEmptySlot(i));
-                    }
-                    else {
-                        slotStates.add(SlotState.fromOfferEvent(trueOfferInSlot));
-                    }
-                }
+            GeEvent inSlot = GeEvent.of(i, offers[i], -1);
+            if (inSlot.isEmpty()) {
+                slotStates.add(SlotState.createEmptySlot(i));
+                continue;
             }
-            //in the case when there is no tracked offer for the slot
-            else {
-                //check if the slot is actually empty
-                if (trueOfferInSlot.isCausedByEmptySlot()) {
-                    slotStates.add(SlotState.createEmptySlot(i));
-                }
-                //if it is not actually empty, add the true offer we got from client.getGrandExchangeOffers()
-                else {
-                    slotStates.add(SlotState.fromOfferEvent(trueOfferInSlot));
-                }
-            }
+            TrackedSlot t = i < tracked.size() ? tracked.get(i) : null;
+            boolean same = t != null && t.fits(inSlot) && t.getFilledQty() == inSlot.getFilledQty()
+                    && t.getState() == inSlot.getState();
+            Long lastFill = same ? t.getLastActivityAt() : null;
+            Long created = same ? t.getCreatedAt() : null;
+            slotStates.add(new SlotState(
+                    inSlot.isBuy(),
+                    inSlot.getItemId(),
+                    (int) inSlot.getFilledQty(),
+                    lastFill == null ? null : new Date(lastFill),
+                    i,
+                    SlotState.convertStateEnum(inSlot.getState()),
+                    (int) inSlot.getTotalQty(),
+                    inSlot.getListedPrice(),
+                    inSlot.getSpent(),
+                    created == null ? null : new Date(created)));
         }
         return slotStates;
-    }
-
-    /**
-     * Converts a GrandExchangeOffer from client.getGrandExchangeOffers into an OfferEvent object which is our
-     * representation of offer events with extra methods that make it easier to deal with.
-     */
-    private static OfferEvent offerEventFromClient(int slot, GrandExchangeOffer clientOffer) {
-        GrandExchangeOfferChanged grandExchangeOfferChanged = new GrandExchangeOfferChanged();
-        grandExchangeOfferChanged.setSlot(slot);
-        grandExchangeOfferChanged.setOffer(clientOffer);
-        return OfferEvent.fromGrandExchangeEvent(grandExchangeOfferChanged);
     }
 
     /**

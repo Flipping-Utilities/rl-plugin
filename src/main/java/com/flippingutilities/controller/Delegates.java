@@ -108,6 +108,12 @@ final class Delegates
 			}
 
 			@Override
+			public boolean starred(AccountScope scope, int itemId)
+			{
+				return current.get().starred(scope, itemId);
+			}
+
+			@Override
 			public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 			{
 				return current.get().setStarred(scope, itemId, itemName, starred);

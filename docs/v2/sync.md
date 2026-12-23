@@ -158,7 +158,7 @@ step: a batch of items then reads only its own lines), then rebuilds the compone
 the batch's lines are read a month per step, replayed on a worker thread (`flipping-settle`: the replay is pure, it
 reads no engine state; the ledger thread runs other work meanwhile), and taken in one component per step (the repair
 journals there). Meanwhile its
-accounts are *settling*: their offers are parked and recorded at the end (as during an upgrade); any other command or
+accounts are *settling*: their offers wait in `.pending` and are recorded at the end (as during an upgrade); any other command or
 read of them finishes the settle first; no snapshot is published (the previous one stays, no half-built book shows),
 their derived state isn't saved, and totals leave them out. Other accounts' work runs between the slices.
 

@@ -15,6 +15,7 @@ import com.flippingutilities.v2.ui.model.MoveTarget;
 import com.flippingutilities.v2.ui.model.UnresolvedKind;
 import com.flippingutilities.v2.ui.model.UnresolvedRow;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
+import com.flippingutilities.v2.ui.sample.SampleSurfaces;
 import com.flippingutilities.v2.unresolved.UnresolvedDemo;
 import java.awt.Color;
 import java.awt.Component;
@@ -121,6 +122,8 @@ public final class SidebarV2Preview
 		SidebarController ctl;
 		SidebarPanel panel;
 		Consumer<SidebarPanel> after;
+		/** Extra sources on top of the sample's (the ported screens). */
+		java.util.function.UnaryOperator<SidebarSources> extend = s -> s;
 		/** False: the sample's own (empty or caught-up) queue. */
 		boolean demoQueue = true;
 		private UnresolvedDemo demo;
@@ -246,14 +249,41 @@ public final class SidebarV2Preview
 			f.state.setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
 		});
 		s.put("23-trade-legend-dismissed", f -> f.state.setSlotLegendSeen(true));
+		s.put("24-about-with-setup", f ->
+		{
+			f.extend = SidebarV2Preview::withSurfaces;
+			f.after = SidebarPanel::openAbout;
+		});
+		s.put("25-offer-setup", f ->
+		{
+			f.extend = SidebarV2Preview::withSurfaces;
+			f.after = SidebarPanel::openOfferSetup;
+		});
+		s.put("26-custom-recipes", f ->
+		{
+			f.extend = SidebarV2Preview::withSurfaces;
+			f.after = SidebarPanel::openCustomRecipes;
+		});
+		s.put("27-ge-import", f ->
+		{
+			f.extend = SidebarV2Preview::withSurfaces;
+			f.after = SidebarPanel::openGeImport;
+		});
 		return s;
+	}
+
+	/** The sample plus the ported screens' in-memory sources. */
+	static SidebarSources withSurfaces(SidebarSources s)
+	{
+		return s.toBuilder().offerSetup(SampleSurfaces.offerSetup()).recipes(SampleSurfaces.recipes())
+			.geImport(SampleSurfaces.geImport("Novitas")).build();
 	}
 
 	static void setUp(Fixture f, Consumer<Fixture> state)
 	{
 		f.data.whatsNew(false).migrationConfirmed(true);
 		state.accept(f);
-		f.ctl = new SidebarController(f.sources(), f.state, null, Runnable::run, Runnable::run);
+		f.ctl = new SidebarController(f.extend.apply(f.sources()), f.state, null, Runnable::run, Runnable::run);
 		f.panel = new SidebarPanel(f.ctl, null);
 		f.panel.refreshAll();
 		if (f.after != null)

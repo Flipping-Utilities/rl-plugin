@@ -1,15 +1,12 @@
 package com.flippingutilities.controller;
 
-import com.flippingutilities.model.AccountData;
-import com.flippingutilities.model.FlippingItem;
 import net.runelite.api.Client;
 import net.runelite.api.events.GrandExchangeSearched;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Collections;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
@@ -26,9 +23,9 @@ public class GrandExchangeSearchedTest {
     }
 
     @Test
-    public void accountWithoutDataKeepsTheRegularSearch() throws Exception {
-        FlippingPlugin plugin = plugin("1", new AtomicReference<>());
-        set(plugin, "currentlyLoggedInAccount", "Unknown account");
+    public void aCodeWithoutStarsKeepsTheRegularSearch() throws Exception {
+        FlippingPlugin plugin = plugin("2", new AtomicReference<>());
+        set(plugin, "currentlyLoggedInAccount", "Main");
         GrandExchangeSearched event = new GrandExchangeSearched();
         plugin.onGrandExchangeSearched(event);
         assertFalse(event.isConsumed());
@@ -60,16 +57,8 @@ public class GrandExchangeSearchedTest {
                 }
             });
         set(plugin, "client", client);
-        DataHandler dataHandler = new DataHandler(plugin);
-        AccountData main = new AccountData();
-        FlippingItem whip = new FlippingItem(4151, "Abyssal whip", 70, "Main");
-        whip.setFavorite(true);
-        whip.setFavoriteCode("1");
-        main.getTrades().add(whip);
-        Map<String, AccountData> accounts = new HashMap<>();
-        accounts.put("Main", main);
-        set(dataHandler, "accountSpecificData", accounts);
-        set(plugin, "dataHandler", dataHandler);
+        // the logged-in account's stars: the whip under the default code
+        plugin.starsByCode = code -> "1".equals(code) ? Collections.singleton(4151) : Collections.emptySet();
         return plugin;
     }
 

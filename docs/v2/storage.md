@@ -13,7 +13,7 @@ every file access, Gson tree API only (no `new Gson()`).
     profile.jsonl, profile.lock    profile journal: account groups (grp)
     primary.lock, primary-request, journal.seq, folder-op, .clients/   several clients (multi-client.md)
     <accountHash>/
-      account.json, account.json.bak  account state: account record, migration, v1 link, health counters (.bak: the previous version)
+      account.json, account.json.bak  account state: account record, migration, v1 link, live seed, health counters (.bak: the previous version)
       account.lock                 byte 0: writer lease, byte 1: read/append guard, byte 2: player lease
       inbox-<n>.jsonl, inbox.ack   what the player recorded, and how far the writer journaled it (multi-client.md)
       journal-2026-12.jsonl        current month (append-only, plain)
@@ -21,9 +21,11 @@ every file access, Gson tree API only (no `new Gson()`).
       index.json.gz                per closed month: size, items with their totals, what it can settle (changes on seal)
       lots.json.gz, totals.json.gz   W2 derived state (open lots + engine state; per-month totals), same position or rebuilt
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
+      session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ an empty store a conversion replaced
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
+    stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
     <hash>.old-format-<ms>/        a history of a 2.0 test build whose closed months nothing reads any more (never deleted)
     .pending/<hash>/<clientId>.json  offers of an account not open in that client yet (upgrading, rebuilding, read-only)
     .backups/                      automatic backups (RollingBackups)
@@ -69,12 +71,49 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   `account.json` without `v` counts as the oldest schema. Derived files (`lots.json.gz`, `totals.json.gz`) in a newer format
   are ignored and rebuilt; a newer `slots.json` is kept as `slots.json.newer` and its fills recovered from the journal.
 
+## session.json (player-owned, live tracker)
+
+`accounts/<hash>/session.json` belongs to the client where the account is logged in (the **player lease**, byte 2 of
+`account.lock`), like `slots.json` and the inbox: only `AccountStore.writePlayerFile` writes it, tmp + rename
+(`AtomicFiles`), so a crash leaves the old file or the new one, plus at worst a `session.json.<n>.tmp` that readers
+ignore and the writer's `Housekeeping` removes once it is stale (a player's temp may be a write in flight). Each
+write reads the file, sets its own keys and keeps the others. It lives inside the account folder, never at the game
+root, so 1.x (which lists every `*.json` there as an account) never sees it, and no v2 listing takes it for an account
+(accounts are folders named by hash).
+
+| key | written by | what |
+|---|---|---|
+| `lastLogoutAt`, `lastSeenAt` | `AccountRuntime.Player` (logout, minute heartbeat) | the bound for offline fills (multi-client.md) |
+| `lv` | `SessionState.writeTo` | version of the keys below (1) |
+| `slots` | the GE tracker | 8 entries, `null` or `{id, item, buy, total, price, createdAt?, seen, filled, spent, state, zero?, at?, ttff?}`: the order in the slot, its trade id, when it was placed (only when seen placed), first seen, last seen with nothing filled (`zero`), last activity (`at`, absent when it happened while logged out), ticks to first fill |
+| `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
+| `aliases` | `AccountRuntime.Player` | `{"<tracker's id>": "<trade id>"}`: orders recorded under the id their first part has (a 1.x client's, another PC's); the newest 64 |
+| `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
+| `savedAt` | the GE tracker | when the tracker took this state (epoch ms): of a copy kept in memory and the file, the newer wins |
+
+Writes: `V2Runtime.saveSession(hash, state)` on the ledger thread, about 2 s after the tracker changed and at least
+once a minute while logged in (not fsync'd), and with the logout time in one fsync'd write at logout. Without the
+lease (another client is still letting the account go) the state waits in memory and is written when the lease comes,
+or kept for the next login in this client, where it is written only if it is newer than the file (`savedAt`: another
+client may have played the account since; a stale copy is dropped). Reads: `V2Runtime.loadSession(hash)` at login, without the lease (the file
+is only ever replaced whole). Anything unreadable is skipped and logged: a damaged file costs the restored slots,
+never the login.
+
+**Seed.** The upgrade stores the v1 file's session (`sessionStartTime`,
+`accumulatedSessionTimeMillis`) in `account.json`, section `liveSeed` (`v2.migration.LiveSeed`, written by the
+writer in `Migrator.finish`). The first load of the account's session applies it once (`SessionState.seededFrom`:
+the tracker's own session wins) and sets `seeded`. When the account is upgraded at this very login, the
+tracker starts unseeded and asks `V2Runtime.liveSeed` again after each runtime change until the account opens. The
+v1 file's last offers are not carried over: their ids are not the history's.
+
 ## API
 
 | Class | Use |
 |---|---|
 | `ProfileStore(gameRoot, StoreOptions)` | `accounts()`, `account(hash)` (cached `AccountStore`), `closeAccount`, profile journal (`appendProfile`, `loadProfile`, raw `readProfileLines`/`mergeProfileLines`) |
 | `AccountStore` | `tryAcquireLease()` (runs housekeeping), `append(records)` / `appendBatch(Append(record, arrivedAt, items))` (validated, all or nothing, returns positions), `loadHot(fromMonth)`, `loadRecent(n)` (tests only so far), `loadMonths(from, to)`, `loadItem(itemId)`, `loadAll`, `poll()`, `sealDue()` / `seal(m)`, `state()` + `saveState()`, `writeFile`/`readFile` (whole-file caches), `health()` |
+| `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + totals.json, refused when their positions disagree or their `v` is newer; totals in an older build's index.json are still read), profile records |
+| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `openOrder` / `endOthers` / `reconcileLogin(slots, elsewhere, lastLogout, login)` ("The same order?") |
 | `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (`lots.json.gz` + `totals.json.gz`, refused when their positions disagree or their `v` is newer), profile records |
 | `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `reconcileLogin(slots, lastLogout, login)` |
 | `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
@@ -88,6 +127,63 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
 
 Threading: the ledger thread is the only caller (records.md §15), except `poll()` from the same thread and appends
 from other processes. Calls do their IO inline.
+
+### The same order?
+
+The GE gives orders no id. Two sights of an offer (an event, a login, a 1.x snapshot, another client's) are one order or two by
+**one rule**, `v2.model.SameOrder`, asked by everything that has to decide: the tracker (`TrackedSlot.continuedBy`), the player
+(`AccountRuntime.Player`, `FillCoalescer.openOrder`), the login reconciliation (`FillCoalescer.reconcileLogin`), the 1.x import
+(`V1Sync.continueOrders`), the overlay and the slot push. Two taken for one lose units; one taken for two counts them twice.
+
+It rests on what the GE guarantees: an order keeps its slot, item, side, size and listed price; its fills and what they cost
+only grow; it ends once; a slot holds one order at a time.
+
+1. **The same id is the same order**, while its slot is watched. The tracker gives each order its own id. When an order turns
+   out to be one recorded under another id, the pair is remembered (`session.json` `aliases`; `V1Sync` `aliases` for a 1.x
+   client's ids).
+   **An order ends once.** Across a logout the tracker keeps an id on what it saw last; the journal can know better. So the
+   first look at a slot after a login always goes to the ledger, also when nothing seems to have changed, and
+   `SameOrder.underItsId` compares it with the recorded order: it is that order, or something known of it (an older sight that
+   waited in a file, its end shown again until it is collected), or another order. Another one is first seen now: rules 3
+   and 4, and the tracker gets its id and forgets the first one's start (`RecordedAs`).
+2. **An order seen being placed, or with nothing filled, is another one than any recorded before that** (the last time counts)
+   (`SameOrder.placedAfter`): 2.0 records nothing of an order before its first fill. A 1.x file can hold one with nothing filled;
+   it has no units, so whatever fits goes on with it.
+3. **Any other is the slot's open order if it fits** (`SameOrder.fits`), else a new one. "Open" is what the journal says now, read
+   again before it is used: the engine of a client that doesn't write can be behind.
+4. **A slot holds one order.** Of the recorded orders, a slot can only still show the newest one, open or finished: an older one
+   isn't continued, whatever its id, nor is one the tracker saw before that and nothing was recorded of. When another order is recorded in the slot, or a login shows another one or nothing, what was
+   open there ended unseen: closed as cancelled with what is known, flagged `unobs`. If it shows again after all, it opens again.
+5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
+   raced the cancel. (Not known to happen; counting it twice would be the harm.) Growing later than that, it is another order.
+6. **An order first seen when it was over** (at a login) is recorded only when rule 3 finds it. Else nobody saw any of it, or it is
+   journaled already: the game repeats offers until they are collected. The GE history import is for those.
+
+| Case | Answer |
+|---|---|
+| The same offer placed again, the first ended on mobile, in 1.x or in the last session | two (2, 4) |
+| Same slot and item, listed at another price while logged out | two (3) |
+| An order placed in 2.0 goes on in a 1.x client, or the other way round | one (3). 1.x knows when an order was placed only if it saw that; a later start than ours makes two (2) |
+| The order known here ended on another PC or in 1.x, and the same offer was placed again there, recorded there or not | two (1, 4), also when the second one shows exactly what was known of the first |
+| An order seen placed here got its fills and its end elsewhere, and the same offer placed again there was over by the login | the first one as recorded there; the second one isn't recorded (6): nobody saw it run, and the other PC's lines can still bring it |
+| An order with nothing filled in a 1.x file or among another PC's lines goes on here | one (2) |
+| Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
+| It ended elsewhere and waits to be collected | one (1) |
+| The same offer starts right after the login, before the GE is read (3 s) | two (2, 4): for the read's reconciliation a slot an order started in since the login is empty |
+| An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
+| Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
+| 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
+| An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
+| The same on another PC, whose journal lines come here only after this login's offers were recorded | not known at that login: one. What sync brings later isn't looked at again |
+
+`SameOrderTest` has a test for each case, `FirstLookTest` checks every combination of what decides the first look at a slot after a
+login, and of an import from 1.x (what the tracker knew, what the journal says happened since and what it doesn't, what the slot
+shows, what follows), and `RandomPlayTest` plays all of them at random against a simulated game.
+
+**Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
+(`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`), also while sync recalculates
+the account. The start of an order is saved in `session.json` at once: until its first fill nothing else has it. Before a 1.x
+save is imported, fills a crashed player left in `slots.json` are journaled.
 
 ### Inside AccountStore
 
