@@ -194,7 +194,7 @@ public class ItemMatchTest
 		assertEquals(String.join("\n", wrong), 0, wrong.size());
 	}
 
-	/** The real one, not a minigame's copy; but both while nobody knows which is traded. */
+	/** The real one, not a minigame's copy of the same name. */
 	@Test
 	public void oneItemOfAName()
 	{

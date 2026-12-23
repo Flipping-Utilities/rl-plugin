@@ -14,7 +14,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Trade tab: offers by what they need, watchlist table, session bar at the bottom | `TradeTab`, `OfferList`, `WatchTable` | 07-A |
 | What's new card and migration banner | `FirstRunCards` | 07-D |
 | Profit tab: period, answer (profit, small print, chart), items and recipes, what is still out | `ProfitTab`, `ProfitText` (its words), `PeriodMenu` | 07-B, 09-A |
-| Holdings | `HoldingsScreen` | 09-B/C |
+| Holdings | `HoldingsScreen` with `HoldingText` (its words and figures), `HoldingDetail` (an opened row) | 09-B/C |
 | Unresolved list and detail | `UnresolvedScreen`, `UnresolvedDetailScreen` | 09-D/E/F |
 | Item page | `ItemScreen` with `ItemWords` (its words and figures), `ItemChart`, `ItemList` | 07-C |
 | Change pairing | `SwapScreen` | 02-A |
@@ -239,8 +239,22 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **Height.** Fixed mode gives the sidebar 503 px. A normal evening (6 offers) shows four watched items there, eight
   offers show two. Rows are painted by baseline and counted in pixels; check the `-fold` renders of
   `./gradlew renderTrade` before making any of them taller.
-- **Holdings.** Filters are one chip row (All · Flip · Invest · Kept · Long-held); the dropdown only sorts. "Move
-  to…" is a sub-view that replaces the list (back arrow returns), not a panel nested in the opened row.
+- **Holdings.** What is held, what it cost, and what selling it now would make.
+  - **Strip:** All, Flip, Invest, Kept, Over 30d. The card under it (`HoldingTotal`) follows it: cost, "if sold now" after tax, ROI.
+    Kept items are in no profit, so "All" leaves them out and says so. What isn't in a figure stands under it: items
+    without a known buy, without a price, or with an old one.
+  - **Rows** (`ItemLine`): name and gain, then "4 for 104M, 2d" and the ROI. Gains are grey: green and red are for
+    money already made. An unknown buy shows "cost unknown" and what it is worth, never a cost of 0; without a price there is no
+    gain. Amber: held over 30 days to flip, no price, or a price older than 30 minutes.
+  - **Order:** the first heading is its menu. "Biggest first" is by cost, or by worth when the cost is unknown.
+  - **An opened row** has the breakeven, the price behind the figures and its last buys, and asks Move… and Gone… in place.
+    Escape goes back one step at a time: the question, the row, the page. Both take part of a stack and can be undone; "New buys
+    too" also files what is bought later.
+  - The same holding shows the same figures here, on the item page and in the Profit tab (`HoldingsTest`).
+- **Search.** A name typed in full comes first, then what the player holds or traded, then other names with a word that begins with it,
+  busiest first, then the rest. Short names work (`ItemMatch`: "bcp", "ags", "d claws"). A misspelled word gets the closest names, said
+  to be that. Up, Down and Enter do it all from the field. With one or two letters only names that begin with them go ahead
+  for being the player's: a letter begins a word of nearly everything.
 - **Profit tab.** Period, answer, list, and what is still out, in that order.
   - **Period** (`PeriodBar`): Today, Week, 30d and All in one strip; its last part opens the only menu (session, last
     hours, yesterday, last week, month, year, typed hours or days, dates, Reset session, hide history) and takes the name of what was picked there.
@@ -325,8 +339,7 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
   that isn't offered stays in its radio list as a disabled radio with its reason ("Used up (not offered)").
 - **One name for the old system: "1.x".** The 1.x file, 1.x history, "marked 1.x".
 - **Secondary text.** `Theme.MUTED` / `DIM` / `LABEL` are #b0b0b0 (about 7:1 on `BG` and `CARD`). Row sub-lines use
-  the regular font when they fit (`ItemRow.setSub(full, shorter)` tries a shorter form first) and fall back to the
-  small font; metadata lines hold at most three items, the rest goes to the tooltip.
+  the small font; metadata lines hold at most three items, the rest goes to the tooltip.
 - **Toast placement.** The toast sits at the bottom of the panel, not inline in the list, so it never pushes rows
   down.
 - **First launch.** What's new is folded to its title, one line and two buttons; "Show me" opens it. One card at a time: What's new first; the profit confirmation (with the "until you confirm" note
