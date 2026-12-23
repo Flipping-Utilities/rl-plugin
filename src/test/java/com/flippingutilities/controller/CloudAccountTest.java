@@ -15,7 +15,6 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import net.runelite.client.util.Filepath;
@@ -34,7 +33,6 @@ public class CloudAccountTest
 	private final Map<Option, Boolean> settings = new EnumMap<>(Option.class);
 	private final List<String> opened = new CopyOnWriteArrayList<>();
 	private final List<OsrsCloudSession> sessions = new ArrayList<>();
-	private final Bot bot = new Bot();
 	private volatile SyncV2Status status;
 	private volatile int syncs;
 	private Path dir;
@@ -108,7 +106,7 @@ public class CloudAccountTest
 			{
 				return turnedOff;
 			}
-		}, bot, id -> "7".equals(id) ? "Pak hem" : id, opened::add, () -> now);
+		}, id -> "7".equals(id) ? "Pak hem" : id, opened::add, () -> now);
 	}
 
 	private static void until(String what, BooleanSupplier done) throws InterruptedException
@@ -289,88 +287,5 @@ public class CloudAccountTest
 		assertEquals("every page would reload every 30 s", version, cloud.version());
 		sync(SyncV2Status.State.OFFLINE, SyncV2Status.Reason.NO_CONNECTION);
 		assertEquals(version + 1, cloud.version());
-	}
-
-	@Test
-	public void theBotsLogin()
-	{
-		assertEquals(CloudSnapshot.Bot.SIGNED_OUT, cloud.cloud().getBot());
-		cloud.signInBot("one-time");
-		assertEquals(CloudSnapshot.Bot.SIGNING_IN, cloud.cloud().getBot());
-		bot.answer.completeExceptionally(new IllegalStateException("no"));
-		assertEquals(CloudSnapshot.Bot.FAILED, cloud.cloud().getBot());
-
-		cloud.signInBot("one-time-2");
-		bot.signedIn = true;
-		bot.answer.complete("ok");
-		assertEquals(CloudSnapshot.Bot.WAITING, cloud.cloud().getBot());
-		bot.playing = true;
-		assertEquals(CloudSnapshot.Bot.SENDING, cloud.cloud().getBot());
-		cloud.botSent(2);
-		cloud.botSent(0);
-		assertEquals(CloudSnapshot.Bot.TROUBLE, cloud.cloud().getBot());
-		cloud.botSent(1);
-		assertEquals(CloudSnapshot.Bot.SENDING, cloud.cloud().getBot());
-		bot.troubled = true;
-		assertEquals(CloudSnapshot.Bot.TROUBLE, cloud.cloud().getBot());
-		cloud.botSent(1);
-		assertEquals("it works again", CloudSnapshot.Bot.SENDING, cloud.cloud().getBot());
-
-		cloud.signOutBot();
-		assertEquals(CloudSnapshot.Bot.SIGNED_OUT, cloud.cloud().getBot());
-		bot.expired = true;
-		assertEquals(CloudSnapshot.Bot.EXPIRED, cloud.cloud().getBot());
-	}
-
-	private static final class Bot implements CloudAccount.BotLogin
-	{
-		boolean signedIn;
-		boolean expired;
-		boolean troubled;
-		boolean playing;
-		CompletableFuture<String> answer;
-
-		@Override
-		public boolean signedIn()
-		{
-			return signedIn;
-		}
-
-		@Override
-		public boolean expired()
-		{
-			return expired;
-		}
-
-		@Override
-		public boolean troubled()
-		{
-			return troubled;
-		}
-
-		@Override
-		public boolean playing()
-		{
-			return playing;
-		}
-
-		@Override
-		public CompletableFuture<?> signIn(String token)
-		{
-			return answer = new CompletableFuture<>();
-		}
-
-		@Override
-		public void signOut()
-		{
-			signedIn = false;
-			troubled = false;
-		}
-
-		@Override
-		public void worked()
-		{
-			troubled = false;
-		}
 	}
 }

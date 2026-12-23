@@ -70,7 +70,7 @@ public class SettingsScreen extends Screen
 		body.add(colours);
 	}
 
-	private void unfold()
+	void unfold()
 	{
 		guide.setVisible(!guide.isVisible());
 		where.open(guide.isVisible());
