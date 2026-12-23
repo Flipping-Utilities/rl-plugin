@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -21,11 +23,17 @@ import static org.junit.Assert.assertTrue;
  * tells the single cases, {@link RandomPlayTest} plays them in long sessions.
  * <p>
  * The first order is seen placed here and leaves the slot at some fill; it goes on elsewhere, or not, and may end there; the same
- * offer may be placed again there. The other side (another PC, by sync) recorded each step, or not. After the login the slot's
- * order goes on here, live or while logged out again.
+ * offer may be placed again there. The other side (another PC, by sync, or a 1.x client of this profile) recorded each step, or not.
+ * After that the slot's order goes on here, live or while logged out again, or in 1.x before the next login: then the import
+ * decides which order it is.
  */
 public class FirstLookTest extends RecordingFixture
 {
+	private enum By
+	{
+		ANOTHER_PC, ONE_X
+	}
+
 	private static final int TOTAL = 10;
 	private static final int PRICE = 50;
 
@@ -40,6 +48,8 @@ public class FirstLookTest extends RecordingFixture
 		LIVE,
 		/** It fills up while logged out again. */
 		AWAY,
+		/** It gets a few units more in a 1.x client. */
+		IN_1X,
 		/** Nothing more happens to it. */
 		NOTHING
 	}
@@ -47,6 +57,7 @@ public class FirstLookTest extends RecordingFixture
 	/** One history of a slot. */
 	private static final class Case
 	{
+		By by;
 		int item;
 		/** What this PC saw of the first order. */
 		int here;
@@ -61,12 +72,11 @@ public class FirstLookTest extends RecordingFixture
 		/** The orders; {@link Order#seen}: units this PC or a recorded line knows of. */
 		Order a;
 		Order b;
-		String idThere;
 
 		@Override
 		public String toString()
 		{
-			return "first " + here + " here, " + there + " there, " + end + (firstRecorded ? " (recorded)" : " (not recorded)")
+			return by + ": first " + here + " here, " + there + " there, " + end + (firstRecorded ? " (recorded)" : " (not recorded)")
 				+ (second < 0 ? ", nothing after it" : ", again " + second + (secondRecorded ? " (recorded)" : " (not recorded)")) + ", then "
 				+ after;
 		}
@@ -74,59 +84,34 @@ public class FirstLookTest extends RecordingFixture
 
 	/**
 	 * What nobody can tell from the game and the journal, so one order's units are missing, or two count as one: the first one's
-	 * end wasn't recorded, and what the slot shows can be it, further along.
+	 * end wasn't recorded, and what the slot shows (or a 1.x file, which doesn't say what that client found) can be it, further along.
 	 */
 	private static boolean unknowable(Case x)
 	{
-		return x.second >= 0 && !x.firstRecorded && !x.secondRecorded && x.second >= x.here;
+		int shown = x.after == After.IN_1X ? x.second + in1x(x.second) : x.second;
+		return x.second >= 0 && !x.firstRecorded && !x.secondRecorded && shown >= x.here;
+	}
+
+	/** Units an order gets in the 1.x client ({@link After#IN_1X}). */
+	private static int in1x(int filled)
+	{
+		return filled == TOTAL - 1 ? 1 : 2;
 	}
 
 	private static List<Case> cases()
 	{
 		List<Case> out = new ArrayList<>();
-		for (int here : new int[]{0, 4})
+		for (By by : By.values())
 		{
-			for (int there : new int[]{here, 7, TOTAL})
+			for (int here : new int[]{0, 4})
 			{
-				for (End end : End.values())
+				for (int there : new int[]{here, 7, TOTAL})
 				{
-					if ((end == End.COMPLETE) != (there == TOTAL))
+					for (End end : End.values())
 					{
-						continue;
-					}
-					for (int second : end == End.OPEN ? new int[]{-1} : new int[]{-1, 0, 2, 4, 7, TOTAL})
-					{
-						for (int recorded = 0; recorded < 4; recorded++)
+						if ((end == End.COMPLETE) == (there == TOTAL))
 						{
-							Case x = new Case();
-							x.here = here;
-							x.there = there;
-							x.end = end;
-							x.firstRecorded = (recorded & 1) != 0;
-							x.second = second;
-							x.secondRecorded = (recorded & 2) != 0;
-							// nothing to record: the same case as not recorded
-							if (x.firstRecorded && there == 0 || x.secondRecorded && second <= 0 || x.firstRecorded && there == here && end == End.OPEN)
-							{
-								continue;
-							}
-							for (After after : After.values())
-							{
-								if (after != After.NOTHING && (second < 0 ? end != End.OPEN : second == TOTAL))
-								{
-									continue; // the slot is empty, or what is in it is over
-								}
-								Case y = new Case();
-								y.here = x.here;
-								y.there = x.there;
-								y.end = x.end;
-								y.firstRecorded = x.firstRecorded;
-								y.second = x.second;
-								y.secondRecorded = x.secondRecorded;
-								y.after = after;
-								y.item = 3000 + out.size();
-								out.add(y);
-							}
+							seconds(out, by, here, there, end);
 						}
 					}
 				}
@@ -135,11 +120,67 @@ public class FirstLookTest extends RecordingFixture
 		return out;
 	}
 
+	private static void seconds(List<Case> out, By by, int here, int there, End end)
+	{
+		for (int second : end == End.OPEN ? new int[]{-1} : new int[]{-1, 0, 2, 4, 7, TOTAL})
+		{
+			for (int recorded = 0; recorded < 4; recorded++)
+			{
+				for (After after : After.values())
+				{
+					Case x = new Case();
+					x.by = by;
+					x.here = here;
+					x.there = there;
+					x.end = end;
+					x.firstRecorded = (recorded & 1) != 0;
+					x.second = second;
+					x.secondRecorded = (recorded & 2) != 0;
+					x.after = after;
+					x.item = 3000 + out.size();
+					// nothing to record (the same case as not recorded), or nothing left in the slot that could go on
+					boolean nothingToRecord = x.firstRecorded && (there == 0 || there == here && end == End.OPEN) || x.secondRecorded && second <= 0
+						|| recorded == 0 && by == By.ONE_X;
+					boolean over = second < 0 ? end != End.OPEN : second == TOTAL;
+					// a 1.x client records nothing of an order it finds with nothing filled until it has a fill: like any other
+					if (!nothingToRecord && !(over && after != After.NOTHING))
+					{
+						out.add(x);
+					}
+				}
+			}
+		}
+	}
+
+	/** Combinations that were wrong once, or are the plainest of their kind: a few seconds. */
+	private static boolean plain(Case x)
+	{
+		boolean endedThere = x.firstRecorded && x.end != End.OPEN;
+		return endedThere && x.here == 0 && x.second == 0 && x.after == After.AWAY
+			|| endedThere && x.here == 4 && x.there == TOTAL && (x.second == 4 || x.second == 7) && x.after == After.LIVE
+			|| endedThere && x.here == 0 && x.there == 7 && x.second == TOTAL && !x.secondRecorded
+			|| !x.firstRecorded && x.secondRecorded && x.here == 4 && x.second == 2 && x.after == After.IN_1X
+			|| x.end == End.OPEN && x.after == After.AWAY;
+	}
+
 	@Test
+	public void theOnesThatWereWrongOnce() throws Exception
+	{
+		List<Case> some = new ArrayList<>(cases());
+		some.removeIf(x -> !plain(x));
+		check(some, 15);
+	}
+
+	@Test
+	@Category(SlowTests.class)
 	public void everyCombination() throws Exception
 	{
+		check(cases(), 500);
+	}
+
+	private void check(List<Case> all, int atLeast) throws Exception
+	{
 		begin(90);
-		List<Case> all = cases();
 		List<String> wrong = new ArrayList<>();
 		for (int i = 0; i < all.size(); i += 7)
 		{
@@ -173,7 +214,7 @@ public class FirstLookTest extends RecordingFixture
 		}
 		System.out.println("FIRST LOOK " + checked + " cases, and " + unknowable + " nobody can tell; wrong " + wrong.size());
 		wrong.forEach(w -> System.out.println("FIRST LOOK WRONG " + w));
-		assertTrue(checked > 150);
+		assertTrue(checked + " cases", checked >= atLeast);
 		assertEquals(new ArrayList<String>(), wrong);
 	}
 
@@ -198,11 +239,24 @@ public class FirstLookTest extends RecordingFixture
 		rest();
 		logout();
 		now.addAndGet(600_000);
+		elsewhere(cases);
+		now.addAndGet(600_000);
+		V1ClientSim x = oneX();
 		for (int i = 0; i < cases.size(); i++)
 		{
-			elsewhere(i, cases.get(i));
+			Case y = cases.get(i);
+			if (y.after == After.IN_1X)
+			{
+				Order o = game.slots[i];
+				int more = in1x(o.filled);
+				V1ClientSim.Order p = x.found(i, y.item, true, TOTAL, PRICE, o.filled);
+				o.filled += more;
+				o.spent += more * PRICE;
+				o.seen = o.filled;
+				x.snapshot(p, more, false, now.addAndGet(1_000));
+			}
 		}
-		settle();
+		saved(x);
 		now.addAndGet(600_000);
 		login();
 		fill(cases, After.LIVE);
@@ -234,43 +288,98 @@ public class FirstLookTest extends RecordingFixture
 		}
 	}
 
-	/** What happens to a slot on the other PC. */
-	private void elsewhere(int slot, Case x) throws Exception
+	/** A 1.x client of the profile (the Plugin Hub release), logged in to the account. */
+	private V1ClientSim oneX()
 	{
-		long at = now.addAndGet(1_000);
-		x.a.filled = x.there;
-		x.a.spent = x.there * PRICE;
-		x.a.state = state(x.end);
-		if (x.firstRecorded)
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		return x;
+	}
+
+	/** It logs out; 2.0 imports what it recorded. */
+	private void saved(V1ClientSim x) throws Exception
+	{
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+	}
+
+	/** What happens to the slots in the other client: how each first order ended, then what was placed after it. */
+	private void elsewhere(List<Case> cases) throws Exception
+	{
+		V1ClientSim oneX = cases.stream().anyMatch(x -> x.by == By.ONE_X) ? oneX() : null;
+		for (int i = 0; i < cases.size(); i++)
 		{
-			// the other PC has this one's journal: the same trade, or its own when nothing was recorded here
-			List<TradeRecord> known = trades(c, x.item);
-			x.idThere = known.isEmpty() ? "there-a-" + x.item : known.get(0).getId();
-			record(slot, x.item, x.idThere, x.there, x.there - x.here, x.end, known.isEmpty() ? at - 500 : known.get(0).getCreatedAt(), at,
-				known.isEmpty() ? 0 : 1);
-			x.a.seen = x.there;
+			Case x = cases.get(i);
+			long at = now.addAndGet(1_000);
+			if (x.firstRecorded && x.by == By.ONE_X)
+			{
+				oneX.snapshot(oneX.found(i, x.item, true, TOTAL, PRICE, x.here), x.there - x.here, x.end == End.CANCELLED, at);
+				x.a.seen = x.there;
+			}
+			else if (x.firstRecorded)
+			{
+				// the other PC has this one's journal: the same trade, or its own when nothing was recorded here
+				List<TradeRecord> known = trades(c, x.item);
+				record(i, x.item, known.isEmpty() ? "there-a-" + x.item : known.get(0).getId(), x.there, x.there - x.here, x.end,
+					known.isEmpty() ? at - 500 : known.get(0).getCreatedAt(), at, known.isEmpty() ? 0 : 1);
+				x.a.seen = x.there;
+			}
+			x.a.filled = x.there;
+			x.a.spent = x.there * PRICE;
+			x.a.state = state(x.end);
+			if (x.end != End.OPEN)
+			{
+				game.slots[i] = null;
+			}
 		}
-		if (x.end != End.OPEN)
+		now.addAndGet(60_000);
+		for (int i = 0; i < cases.size(); i++)
 		{
-			game.slots[slot] = null;
+			Case x = cases.get(i);
+			if (x.second < 0)
+			{
+				continue;
+			}
+			long at = now.addAndGet(1_000);
+			x.b = new Order(x.item, true, TOTAL, PRICE);
+			x.b.filled = x.second;
+			x.b.spent = x.second * PRICE;
+			End end = x.second == TOTAL ? End.COMPLETE : End.OPEN;
+			x.b.state = state(end);
+			game.slots[i] = x.b;
+			if (x.secondRecorded)
+			{
+				x.b.seen = x.second;
+				x.b.known = true;
+				if (x.by == By.ONE_X)
+				{
+					place(oneX, i, x, at);
+				}
+				else
+				{
+					record(i, x.item, "there-b-" + x.item, x.second, x.second, end, at - 500, at, 0);
+				}
+			}
 		}
-		if (x.second < 0)
+		if (oneX != null)
 		{
-			return;
+			saved(oneX);
 		}
-		at = now.addAndGet(60_000);
-		x.b = new Order(x.item, true, TOTAL, PRICE);
-		x.b.filled = x.second;
-		x.b.spent = x.second * PRICE;
-		End end = x.second == TOTAL ? End.COMPLETE : End.OPEN;
-		x.b.state = state(end);
-		game.slots[slot] = x.b;
-		if (x.secondRecorded)
+		settle();
+	}
+
+	private void place(V1ClientSim oneX, int slot, Case x, long at)
+	{
+		List<V1ClientSim.Order> taken = new ArrayList<>();
+		for (int i = 0; i < 8; i++)
 		{
-			record(slot, x.item, "there-b-" + x.item, x.second, x.second, end, at - 500, at, 0);
-			x.b.seen = x.second;
-			x.b.known = true;
+			if (i != slot)
+			{
+				taken.add(new V1ClientSim.Order(name, i, 1, true, 1, 1, java.time.Instant.ofEpochMilli(1)));
+			}
 		}
+		oneX.place(x.item, true, TOTAL, PRICE, x.second, at, taken);
 	}
 
 	private static GrandExchangeOfferState state(End e)

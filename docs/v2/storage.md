@@ -176,7 +176,8 @@ only grow; it ends once; a slot holds one order at a time.
 | The same on another PC, whose journal lines come here only after this login's offers were recorded | not known at that login: one. What sync brings later isn't looked at again |
 
 `SameOrderTest` has a test for each case, `FirstLookTest` checks every combination of what decides the first look at a slot after a
-login (what the tracker knew, what the journal says happened since and what it doesn't, what the slot shows, what follows), and `RandomPlayTest` plays all of them at random against a simulated game.
+login, and of an import from 1.x (what the tracker knew, what the journal says happened since and what it doesn't, what the slot
+shows, what follows), and `RandomPlayTest` plays all of them at random against a simulated game.
 
 **Nothing waits in memory only.** GE events go to the ledger thread as they come, also while `session.json` is still being read
 (`LoginTracking`); an offer that can't be recorded yet is in a file (`pending-*.json`, `.pending/`), also while sync recalculates
