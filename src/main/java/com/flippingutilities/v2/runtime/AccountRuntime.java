@@ -551,6 +551,13 @@ final class AccountRuntime
 			{
 				throw new IOException("injected write failure");
 			}
+			if (offer.getTrade().getFilledQty() == 0 && offer.getStart() == OfferSeen.Start.PLACED)
+			{
+				// an order is journaled with its first fill. What it says already: the one before it in the slot is over. Told now,
+				// or an import of what 1.x does with this one meanwhile would take it for that one
+				coalescer.endOthers(offer.getTrade().getSlot(), null, slotTrades.get(), offer.getAtMax(), waited);
+				return;
+			}
 			String seenAs = offer.getTrade().getId();
 			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
 			// snapshot can come again (a restart before the tracker's state was saved, another client)

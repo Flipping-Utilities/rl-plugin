@@ -168,4 +168,47 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 	{
 		return view.replaceAll("(?m)^ tx \\S+ ", " tx ");
 	}
+
+	/** An order placed in 2.0 and finished in 1.x has another id in the 1.x file: one order, after a rebuild too, and again. */
+	@Test
+	public void anOrderFinishedIn1xIsOneOrderAfterARebuild() throws Exception
+	{
+		String name = seed(71, 12, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		w.rt.onLogin(A, name, now.get());
+		now.addAndGet(60_000);
+		com.flippingutilities.v2.model.TradeRecord placed = trade("placed-in-2", true, 100, 100 * 9_000, now.get()).toBuilder().slot(3)
+			.filledQty(40).spent(40 * 9_000).state(com.flippingutilities.v2.model.TradeState.ACTIVE).build();
+		w.rt.observe(A, placed, now.get(), now.get(), Quality.LIVE);
+		w.rt.onLogout(A);
+		settle();
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		V1ClientSim.Order o = hub.found(3, 1333, true, 100, 9_000, 40);
+		hub.snapshot(o, 30, now.addAndGet(60_000));
+		hub.logout();
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(Long.valueOf(70), filled(w.rt, A).get("placed-in-2"));
+		java.util.Map<String, Long> before = filled(w.rt, A);
+		for (int i = 0; i < 2; i++)
+		{
+			assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			settle();
+			assertEquals(before, filled(w.rt, A));
+		}
+		// and 1.x goes on with it: still the same one
+		hub.login(name);
+		hub.snapshot(o, 30, now.addAndGet(60_000));
+		hub.logout();
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals(before.size(), filled(w.rt, A).size());
+		assertEquals(Long.valueOf(100), filled(w.rt, A).get("placed-in-2"));
+		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+		settle();
+		assertEquals(before.size(), filled(w.rt, A).size());
+		assertEquals(Long.valueOf(100), filled(w.rt, A).get("placed-in-2"));
+	}
 }

@@ -202,7 +202,7 @@ public final class V1Sync
 	/** The file's {@code lastModifiedAt} when it was linked (the conversion read that file). */
 	public static final String STAMP0 = "stamp0";
 	/** Ids of 1.x snapshots that continue an order under another id: {@code {"<file id>": ["<trade id>", at]}}. */
-	static final String ALIASES = "aliases";
+	public static final String ALIASES = "aliases";
 	static final int MAX_BASES = 8;
 	/** An alias whose snapshot left the file is forgotten after this long (a stale copy may still bring it back). */
 	static final long ALIAS_TTL_MS = 30L * 24 * 3600_000L;
@@ -668,6 +668,12 @@ public final class V1Sync
 		return v1.has(STAMP0) && v1.get(STAMP0).getAsLong() == stamp ? cursor() : null;
 	}
 
+	/** The 1.x file's ids of orders that 2.0 has under another one, for a rebuild from that file. */
+	public Map<String, String> orderIds()
+	{
+		return aliasTargets(store.state().v1());
+	}
+
 	/** 1.x snapshot id → the trade it continues. */
 	private static Map<String, String> aliasTargets(JsonObject v1)
 	{
@@ -686,7 +692,7 @@ public final class V1Sync
 	 * A 1.x snapshot that continues a trade under another id takes the trade's id in the file 2.0 writes, so a 1.x
 	 * client reloading it shows the order once (the trade itself is upserted by its id).
 	 */
-	private static void renameAliases(AccountData data, Map<String, String> aliases)
+	public static void renameAliases(AccountData data, Map<String, String> aliases)
 	{
 		if (aliases.isEmpty())
 		{
@@ -728,6 +734,17 @@ public final class V1Sync
 			if (to != null)
 			{
 				o.setUuid(to);
+			}
+		}
+		for (RecipeFlipGroup g : data.getRecipeFlipGroups())
+		{
+			for (PartialOffer part : g.getPartialOffers())
+			{
+				String to = aliases.get(part.getOfferUuid());
+				if (to != null)
+				{
+					part.setOfferUuid(to);
+				}
 			}
 		}
 	}

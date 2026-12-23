@@ -109,6 +109,10 @@ final class LoginTracking
 				tracker.recordedAs(id, as);
 			}
 		}
+		else if (r.getPlaced() != null)
+		{
+			ledger.record(r.getPlaced());
+		}
 		ledger.save(tracker.takeState());
 		results.add(r);
 	}

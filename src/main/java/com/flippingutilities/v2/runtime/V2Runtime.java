@@ -4350,6 +4350,9 @@ public final class V2Runtime implements AutoCloseable
 		Filepath aside;
 		JsonObject sync;
 		MigrationPreview preview;
+		/** The 1.x file's own ids of orders 2.0 recorded the start of ({@link V1Sync#ALIASES}). */
+		com.google.gson.JsonElement orderIds;
+		Map<String, String> orderIdsByFile = Collections.emptyMap();
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<LedgerRecord> choices = new ArrayList<>();
 	}
@@ -4451,6 +4454,8 @@ public final class V2Runtime implements AutoCloseable
 			{
 				r.facts.clear();
 				r.choices.clear();
+				r.orderIds = a.store.state().v1().get(V1Sync.ALIASES);
+				r.orderIdsByFile = a.v1.orderIds();
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
@@ -4561,7 +4566,7 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
-			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file);
+			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile);
 			Migrator.Baseline base = Migrator.baseline(profile, source, host.gson());
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
@@ -4641,6 +4646,12 @@ public final class V2Runtime implements AutoCloseable
 		if (r.sync != null && engine.isSyncFollow())
 		{
 			engine.setSyncWriter(r.hash, false).join();
+		}
+		if (r.orderIds != null)
+		{
+			// the file has them under its ids still: its next import
+			a.store.state().v1().add(V1Sync.ALIASES, r.orderIds);
+			a.store.saveState();
 		}
 		int facts = carryFacts(a, r.facts);
 		int applied = 0;
