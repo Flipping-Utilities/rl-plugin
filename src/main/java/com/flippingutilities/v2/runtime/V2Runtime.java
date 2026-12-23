@@ -5980,33 +5980,39 @@ public final class V2Runtime implements AutoCloseable
 	public CompletableFuture<Void> claim(String file, String hash, String name)
 	{
 		CompletableFuture<Void> done = new CompletableFuture<>();
-		engine.submit(() -> claimStart(file, hash)).whenComplete((r, e) ->
+		// where 1.x files are read: one that is being read now is done before, and none is read meanwhile
+		migrationThread.execute(() ->
 		{
-			if (e != null)
+			Rebuild r;
+			try
+			{
+				r = onLedger(() -> claimStart(file, hash));
+			}
+			catch (Throwable e)
 			{
 				done.completeExceptionally(e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e);
 				return;
 			}
-			if (r != null)
+			if (r == null)
 			{
-				CompletableFuture<Boolean> rebuilt = new CompletableFuture<>();
-				rebuilt.whenComplete((v, x) ->
-				{
-					if (x == null)
-					{
-						done.complete(null);
-						return;
-					}
-					engine.submit(() ->
-					{
-						waitsAgain(file);
-						return null;
-					}).whenComplete((v2, x2) -> done.completeExceptionally(plain(hash, x)));
-				});
-				migrationThread.execute(() -> rebuildRun(r, null, null, null, false, rebuilt));
+				claimNew(file, hash, name, done);
 				return;
 			}
-			migrationThread.execute(() -> claimNew(file, hash, name, done));
+			CompletableFuture<Boolean> rebuilt = new CompletableFuture<>();
+			rebuildRun(r, null, null, null, false, rebuilt);
+			rebuilt.whenComplete((v, x) ->
+			{
+				if (x == null)
+				{
+					done.complete(null);
+					return;
+				}
+				engine.submit(() ->
+				{
+					waitsAgain(file);
+					return null;
+				}).whenComplete((v2, x2) -> done.completeExceptionally(plain(hash, x)));
+			});
 		});
 		return done;
 	}
@@ -6034,7 +6040,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			throw new IllegalStateException(AWAY);
 		}
-		if (!Claims.waits(s) || converting(file) || converting.contains(hash))
+		if (!Claims.waits(s) || converting.contains(hash))
 		{
 			throw new IllegalStateException(name + " is being set up; try again once it is done");
 		}

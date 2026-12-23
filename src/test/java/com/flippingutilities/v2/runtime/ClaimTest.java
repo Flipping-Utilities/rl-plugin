@@ -385,6 +385,35 @@ public class ClaimTest extends MultiClientFixture
 		now.addAndGet(60_000);
 	}
 
+	/** Asked right after a start, while the files are read: it waits for that. And the list has the file all the time. */
+	@Test
+	public void whileTheFileIsRead() throws Exception
+	{
+		for (boolean known : new boolean[]{false, true})
+		{
+			Path f = file(9013);
+			expected();
+			if (known)
+			{
+				Client w = waiting();
+				trade2(w, "before", NEW);
+				close(w);
+			}
+			java.util.concurrent.CompletableFuture<Void> gate = new CompletableFuture<>();
+			Client n = clientWith(rt -> rt.holdMigrationForTest(gate));
+			n.rt.read(() -> null).join();
+			CompletableFuture<Void> claimed = n.rt.claim(f.getFileName().toString(), A, NEW);
+			assertEquals(Collections.singletonList(f.getFileName().toString()), offered(n));
+			assertFalse(claimed.isDone());
+			gate.complete(null);
+			claimed.join();
+			assertEquals(known ? plus(fromFile, "before") : fromFile, filled(n.rt, A));
+			assertEquals(Collections.emptyList(), offered(n));
+			close(n);
+			again(f);
+		}
+	}
+
 	/** Months later the file is kept compressed: it is written again for whoever it belongs to. */
 	@Test
 	public void afterTheFileWasCompressed() throws Exception
@@ -394,8 +423,16 @@ public class ClaimTest extends MultiClientFixture
 		byte[] was = Files.readAllBytes(f);
 		Client w = waiting();
 		trade2(w, "before", NEW);
-		w.rt.claim(old + ".json", A).join();
 		w.rt.confirm(A).join();
+		now.addAndGet(V1ArchiveTest.LATER);
+		w.rt.claim(old + ".json", A).join();
+		// that the account was looked at before says nothing about this file: its time starts when the player confirms it
+		w.rt.cleanUpNow().join();
+		assertTrue(Files.exists(root.resolve(NEW + ".json")));
+		now.addAndGet(V1ArchiveTest.LATER);
+		w.rt.confirm(A).join();
+		w.rt.cleanUpNow().join();
+		assertTrue(Files.exists(root.resolve(NEW + ".json")));
 		now.addAndGet(V1ArchiveTest.LATER);
 		w.rt.cleanUpNow().join();
 		assertFalse(Files.exists(root.resolve(NEW + ".json")));

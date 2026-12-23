@@ -86,7 +86,8 @@ public final class Claims
 	static boolean waits(MigrationStatus s)
 	{
 		return s.getV1File() != null && s.getAccountHash() == null
-			&& (s.getState() == MigrationStatus.State.WAITING || s.getState() == MigrationStatus.State.QUEUED);
+			&& (s.getState() == MigrationStatus.State.WAITING || s.getState() == MigrationStatus.State.QUEUED
+			|| s.getState() == MigrationStatus.State.RUNNING); // it is being read
 	}
 
 	/** What an account took over, or null. */
