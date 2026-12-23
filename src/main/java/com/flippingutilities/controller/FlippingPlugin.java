@@ -207,6 +207,9 @@ public class FlippingPlugin extends Plugin {
     /** The open folder's options (accountwide.json), or null before the first one is read. */
     @Getter
     private volatile ProfileOptions profileOptions;
+    //once per session (from the plugin turning on to it turning off)
+    private boolean pollsOptions;
+    private boolean checkedJwt;
     static final String HARDCORE_DATA_FOLDER = "hc";
     /** The wiki market whose prices apply to the world the player is on (or was last on). */
     @Getter
@@ -415,6 +418,8 @@ public class FlippingPlugin extends Plugin {
         onSeasonalWorld = false;
         hardcoreFolder = false;
         profileOptions = null;
+        pollsOptions = false;
+        checkedJwt = false;
         lastWikiRequestWrapper = null;
     }
 
@@ -448,6 +453,10 @@ public class FlippingPlugin extends Plugin {
     //called when the X button on the client is pressed
     @Subscribe(priority = 101)
     public void onClientShutdown(ClientShutdown clientShutdownEvent) {
+        if (folders != null) {
+            //2.0 doesn't start any more over a folder that is still being read
+            folders.cancel();
+        }
         if (v2 != null) {
             //2.0 saves buffered fills on its own thread; the client waits for it (bounded)
             clientShutdownEvent.waitFor(v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS));
@@ -525,9 +534,7 @@ public class FlippingPlugin extends Plugin {
         v2.stopAsync(com.flippingutilities.v2.runtime.V2Runtime.EXIT_TIMEOUT_MS * 3);
         v2.expectStart(folder);
         folders.open(folder, (directory, options) -> {
-            if (options != null) {
-                Safely.run("using the profile options", () -> useOptions(options));
-            }
+            Safely.run("using the profile options", () -> useOptions(options));
             Safely.run("starting 2.0", () -> v2.start(directory, currentGame()));
             Safely.run("feeding the live loop", liveLoop::reloadAll);
             recipeCatalogService.refresh(false);
@@ -544,16 +551,22 @@ public class FlippingPlugin extends Plugin {
         return ProfileOptions.load(directory, gson, save -> io.scheduler().execute(save));
     }
 
-    /** The open folder's options are in place: 2.0's recipes and the live loop read theirs. Client thread. */
+    /**
+     * The open folder's options are in place: 2.0's recipes and the live loop read theirs. Null: they couldn't be read. Those
+     * of the folder before it aren't used for this one; the poll tries again. Client thread.
+     */
     private void useOptions(ProfileOptions options) {
-        boolean first = profileOptions == null;
         profileOptions = options;
         recipeService.load(options);
         //the offer setup options (hotkeys, chips) are the profile's
         liveLoop.setOptions(options);
-        if (first) {
+        if (!pollsOptions) {
+            pollsOptions = true;
             io.scheduler().scheduleWithFixedDelay(Safely.safely("looking for changed profile options", this::pollOptions),
                 OPTIONS_POLL_S, OPTIONS_POLL_S, TimeUnit.SECONDS);
+        }
+        if (options != null && !checkedJwt) {
+            checkedJwt = true;
             Safely.run("checking the existing jwt", () -> apiAuthHandler.checkExistingJwt().thenRun(() -> {
                 apiAuthHandler.checkApiSession();
                 String name = currentlyLoggedInAccount;
@@ -571,6 +584,8 @@ public class FlippingPlugin extends Plugin {
         if (options != null) {
             options.reloadIfChanged();
             save(options);
+        } else {
+            folders.retryOptions(this::useOptions);
         }
     }
 

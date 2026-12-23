@@ -1,7 +1,7 @@
 # Flipping Utilities plugin for RuneLite
 Flipping Utilities is a Runelite plugin that aids over 50,000 players in making investing more profitable and enjoyable.
-It calculates your profits in real time, keeps a richly detailed log of your trading activity, lets you quickly input
-optimal prices according to your margin checks with just a key press, and a lot more!
+It calculates your profits in real time, keeps a detailed log of your trades, lets you enter good prices with a click or a
+key press, and a lot more!
 
 old repo: https://github.com/Belieal/flipping-utilities
 
@@ -14,121 +14,56 @@ deflated prices and a lot more!
 
 # Table of Contents
 - [Features](#features)
-    + [The Flipping Tab](#the-flipping-tab)
-    + [The Statistics Tab](#the-statistics-tab)
-    + [Additional Features](#additional-features)
-        - [Slot timers](#slot-timers)
-        - [Add untracked trades easily](#add-untracked-trades-easily)
-        - [Setup offers quickly](#offer-editors)
-        - [Favorites lookup](#favorites-lookup)
+    + [Trade tab](#trade-tab)
+    + [Profit tab](#profit-tab)
+    + [On the Grand Exchange](#on-the-grand-exchange)
+    + [Recipes](#recipes)
+    + [Trades it didn't see](#trades-it-didnt-see)
+    + [Several accounts and computers](#several-accounts-and-computers)
+    + [Your data](#your-data)
 - [Development](#development)
     + [General Structure of Codebase](#general-structure-of-codebase)
     + [Example Flow](#example-flow)
 
 
 # Features
-The plugin is divided into three tabs: the slots tab, flipping tab and statistics tab.
 
-### The Flipping Tab
-This tab displays info most relevant to you when actively flipping
+2.0 keeps your trade history on your computer, matches every sale with what you bought, and shows the result in a sidebar with
+two tabs and on the Grand Exchange itself.
 
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/flipping.png" width="300" height="546">
-</p>
+### Trade tab
+What you need while trading:
+- your GE offers, with what each would make after tax, and whether you are outbid or the offer went idle
+- a watchlist of the items you traded lately or starred: margin after tax, volume, how much of the GE limit is left, what you hold
+- the session's profit, gp per hour and today's profit
 
-The item cards are highly customizable, allowing you to pick what information to show in which section.
+### Profit tab
+- profit for the session, today, 7 or 30 days, all time or dates you pick, per item and per recipe
+- what you hold, at cost: flip stock, investments, and items you keep to use
+- **Unresolved**: sales whose buy the plugin doesn't know (bought on mobile, or before you had the plugin), with a suggestion for each
 
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/customize.png" width="300" height="415">
-</p>
+Click an item, or search for one, for its own page: current prices and margin, a price chart, your flips and what you hold.
 
-### The Statistics Tab
-This tab records your trading history, down to every single individual offer you made.
+### On the Grand Exchange
+- price and quantity chips on the offer screen (undercut, wiki price, break-even...), each with an optional hotkey
+- the state of every slot, its time since the last fill, and a price chart on hover
+- a chat line with the profit of each finished flip, and optional notifications
 
-The interval selector accepts a relative span (for example `-36h` or `-2w`), the current session, all
-time, or a **Custom range...** picked from a calendar. A custom range covers every moment of both the
-start and end day.
+Each of these can be turned off in the plugin's settings.
 
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/stats.png" width="300" height="950">
-</p>
+### Recipes
+Making an item from others (sets, potions, herbs...) counts as one trade: what you used is the cost of what you sold. The plugin
+knows the common recipes; add your own under About, Custom recipes.
 
-The item cards can be expanded
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/statCard.png">
-</p>
+### Trades it didn't see
+Traded on mobile? Open the GE history in the game and add the missing trades from the sidebar.
 
-The trade history for each item can be expanded to see the offers:
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/offers.png" width="300" height="500">
-</p>
+### Several accounts and computers
+All your accounts are in one sidebar, one at a time or together. Sign in to osrs.cloud (optional) to keep your history in sync
+between computers.
 
-And the flips:
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/flips.png" width="300" height="500">
-</p>
-
-
-#### Recipe flips
-
-Sometimes, flips aren't straightforward selling and buying of the same item - they involve combining several items
-into one or transforming an item into another. For accurately capturing the profits for these complicated trades, you
-can create a "recipe flip".
-
-Go to your offers for an item in the stats tab. If there is a recipe for that item, a recipe flip button will
-be present on the offer card. Click it and select the appropriate recipe
-
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/recipeCreation.png" width="500" height="450">
-</p>
-
-adjust the inputs and outputs if necessary, then combine
-
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/recipeCreationStep.png">
-</p>
-
-view your recipe flips in the "recipes" tab of the stats tab
-
-<p align="center"> 
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/viewRecipes.png" width="300" height="633">
-</p>
-
-## Additional Features
-
-#### Slot timers
-
-Slot timers help you figure out when you should cancel an offer. They show you how long it has been
-since the offer was last active.
-
-<p align="center">
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/timer.png">
-</p>
-
-#### Offer editors
-
-The price and quantity help you set up your offers quickly!
-
-<p align="center">
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/editor.png">
-</p>
-
-
-#### Add untracked trades easily
-
-Flip on mobile and have untracked trades? Just pop open your ge history and easily add untracked trades
-
-<p align="center">
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/manual.png">
-</p>
-
-#### Favorites lookup
-
-Quickly lookup your favorited items just by typing "1" in the ge search!
-
-<p align="center">
-  <img src = "https://raw.githubusercontent.com/Flipping-Utilities/rl-plugin/master/images/lookup.png">
-</p>
+### Your data
+Under Data: a backup, a CSV export, and going back to an older version of the plugin.
 
 # Development
 
