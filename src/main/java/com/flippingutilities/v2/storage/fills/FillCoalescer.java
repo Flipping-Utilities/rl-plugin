@@ -492,6 +492,30 @@ public final class FillCoalescer
 			&& is(now, seen.getTrade(), seen.getAtMax(), seen.getQuality(), waited) == SameOrder.Is.KNOWN ? now : null;
 	}
 
+	/**
+	 * A sight that waited in a file while somebody went on with the order: the next one recorded in the slot after it, when that one
+	 * can be it further along and nobody saw that one start (it had fills when it was first seen). Else null.
+	 */
+	public TradeRecord recordedSince(OfferSeen seen, List<TradeRecord> slots) throws IOException
+	{
+		TradeRecord s = seen.getTrade();
+		TradeRecord next = null;
+		for (TradeRecord t : slots)
+		{
+			if (s.getSlot().equals(t.getSlot()) && !t.isDeleted() && t.getCreatedAt() > seen.getAtMax()
+				&& (next == null || t.getCreatedAt() < next.getCreatedAt()))
+			{
+				next = t;
+			}
+		}
+		if (next == null)
+		{
+			return null;
+		}
+		Journaled j = journaled(next.getId(), next.getItemId());
+		return j.trade != null && j.filledAt == next.getCreatedAt() && SameOrder.fits(SameOrder.of(s), SameOrder.of(j.trade)) ? j.trade : null;
+	}
+
 	/** The open order of this id shows nothing new. */
 	public boolean unchanged(TradeRecord t)
 	{

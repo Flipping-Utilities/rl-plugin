@@ -454,6 +454,40 @@ public class OtherPcsTest extends RecordingFixture
 		assertTrue("each logout asks to push", pushes >= 2);
 	}
 
+	/** The client stops while its offers wait, and 1.x goes on with the order before they are recorded: still one order. */
+	@Test
+	public void anOlderSightRecordedAfter1xWentOnIsTheSameOrder() throws Exception
+	{
+		start(93);
+		login();
+		game.place(0, ITEM, true, 1000, 50);
+		game.fill(0, 300);
+		c.rt.read(() -> null).join();
+		assertUnits("it waits", 0, ITEM);
+		game.close();
+		close(c);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		x.shows(game.slots, now.addAndGet(60_000));
+		game.fill(0, 200);
+		assertTrue(x.changed(0, game.slots[0], now.addAndGet(60_000), false));
+		x.logout();
+		c = client();
+		plugIn(c);
+		sync(c);
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("1.x's", 500, ITEM);
+		now.addAndGet(60_000);
+		login();
+		answer();
+		game.fill(0, 500);
+		rest();
+		logout();
+		assertUnits("one order", 1000, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
 	/** The pull was over before the login was handled: a client that doesn't write the journal reads what the writer pulled first. */
 	@Test
 	public void aFollowerReadsWhatWasPulledBeforeItsLogin() throws Exception

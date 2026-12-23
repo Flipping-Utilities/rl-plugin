@@ -636,6 +636,13 @@ final class AccountRuntime
 				coalescer.endOthers(slot, open.getId(), elsewhere, offer.getAtMax(), waited);
 				return offer;
 			}
+			TradeRecord since = waited && !ended ? coalescer.recordedSince(offer, elsewhere) : null;
+			if (since != null)
+			{
+				log.info("account {}: slot {}: trade {} is an earlier sight of {}", hash, slot, was, since.getId());
+				remember(seenAs, since.getId());
+				return null;
+			}
 			boolean past = !ended && FillCoalescer.isPast(offer, elsewhere, waited);
 			if (past)
 			{
