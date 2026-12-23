@@ -9,6 +9,7 @@ import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
+import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.FirstRunState;
 import com.flippingutilities.v2.ui.model.FirstRunState.Upgrade;
 import java.awt.BorderLayout;
@@ -505,7 +506,7 @@ final class FirstRunCards
 						{
 							ctl.act(() -> ctl.sources().getMigration().resolveDeletions(id, delete));
 						}
-					})));
+					}, () -> ctl.say(ActionResult.failed(SidebarController.NOT_READ)))));
 				notices.add(b.panel);
 			}
 			else if (n.getKind() == FirstRunState.Notice.Kind.ONE_X_SAVED)

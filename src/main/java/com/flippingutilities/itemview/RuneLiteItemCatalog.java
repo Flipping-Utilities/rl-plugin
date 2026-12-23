@@ -13,29 +13,27 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.Value;
 import net.runelite.client.game.ItemManager;
-import net.runelite.client.game.ItemStats;
 import net.runelite.http.api.item.ItemPrice;
 
 /**
  * Every tradeable item (RuneLite's price list, an in-memory map any thread may read), found the way players type
- * ({@link ItemMatch}), best first.
+ * ({@link ItemMatch}), best first. Searches run on the sidebar's threads: nothing here may ask the item manager for more,
+ * the rest of it (limits, prices, compositions) reads the client and works on the client thread only.
  */
 public final class RuneLiteItemCatalog implements ItemCatalog
 {
 	private final Supplier<? extends Collection<ItemPrice>> items;
-	private final ItemManager itemManager;
 	private final IntToDoubleFunction traded;
 
 	/** @param traded gp of an item traded a day, 0 while unknown: of two equal matches the busier item comes first */
 	public RuneLiteItemCatalog(ItemManager itemManager, IntToDoubleFunction traded)
 	{
-		this(() -> itemManager.search(""), itemManager, traded);
+		this(() -> itemManager.search(""), traded);
 	}
 
-	RuneLiteItemCatalog(Supplier<? extends Collection<ItemPrice>> items, ItemManager itemManager, IntToDoubleFunction traded)
+	RuneLiteItemCatalog(Supplier<? extends Collection<ItemPrice>> items, IntToDoubleFunction traded)
 	{
 		this.items = items;
-		this.itemManager = itemManager;
 		this.traded = traded;
 	}
 
@@ -79,7 +77,7 @@ public final class RuneLiteItemCatalog implements ItemCatalog
 		return hits.stream().sorted(Comparator.comparing((Hit h) -> h.fit.getTier())
 				.thenComparing(Comparator.comparingDouble((Hit h) -> h.fit.getWeight()).reversed())
 				.thenComparingInt(h -> h.item.getName().length()).thenComparing(h -> h.item.getName()))
-			.filter(firstOfItsName()).limit(max).map(h -> ref(h.item.getId(), h.item.getName())).collect(Collectors.toList());
+			.filter(firstOfItsName()).limit(max).map(h -> new ItemRef(h.item.getId(), h.item.getName())).collect(Collectors.toList());
 	}
 
 	/** Drops what nobody trades and is called like something people do: a minigame's copy of the whip. */
@@ -114,19 +112,5 @@ public final class RuneLiteItemCatalog implements ItemCatalog
 			}
 		}
 		return close;
-	}
-
-	@Override
-	public ItemRef get(int itemId)
-	{
-		// getItemComposition needs the client thread; the name is taken from the search index
-		// by callers instead, so this only resolves limit metadata.
-		return ref(itemId, null);
-	}
-
-	private ItemRef ref(int id, String name)
-	{
-		ItemStats stats = itemManager == null ? null : itemManager.getItemStats(id);
-		return new ItemRef(id, name, null, stats == null ? 0 : stats.getGeLimit());
 	}
 }

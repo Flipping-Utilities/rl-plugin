@@ -29,7 +29,8 @@ import static org.junit.Assert.assertTrue;
  * long history (one large component) and many small ones; a bulk answer writes off every old lot of each (one group
  * per item). While it runs on a worker thread, trades of another item arrive every few milliseconds: each is journaled
  * and in the snapshot within the normal per-trade budget, because the ledger thread only reads and writes a slice of
- * groups at a time and the recalculations run on the worker. The end state equals the trades and the answer applied
+ * groups at a time and the recalculations run on the worker. Counted is what the ledger thread worked from a trade's arrival until
+ * it is recorded (CPU time): a busy machine makes everybody wait, and says nothing about the slices. The end state equals the trades and the answer applied
  * one after the other.
  */
 @Category(SlowTests.class)
@@ -40,7 +41,7 @@ public class BulkWhileTradingTest
 	static final int LIVE = 2;
 	static final long T0 = EquivalenceKit.T0;
 	static final long M = 60_000L;
-	/** What a trade may wait for the ledger thread during the answer (a slice is 40 ms; the per-trade budget is ~50 ms). */
+	/** What the ledger thread may work before a trade is recorded during the answer (a slice is 40 ms; the per-trade budget is ~50 ms). */
 	static final long BUDGET_MS = 250;
 
 	@Test
@@ -63,9 +64,11 @@ public class BulkWhileTradingTest
 		}
 
 		// the old path for scale: the large component recalculated in one ledger-thread command
-		long t0 = System.nanoTime();
+		java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
+		long ledgerThread = e.submit(() -> Thread.currentThread().getId()).join();
+		long t0 = threads.getThreadCpuTime(ledgerThread);
 		e.previewAll(A, answer.get(0), BIG).join();
-		long oneCommandMs = (System.nanoTime() - t0) / 1_000_000;
+		long oneCommandMs = (threads.getThreadCpuTime(ledgerThread) - t0) / 1_000_000;
 
 		if (Boolean.getBoolean("v2.bulkTrading.alone"))
 		{
@@ -84,27 +87,30 @@ public class BulkWhileTradingTest
 		List<Long> waits = new ArrayList<>();
 		List<Object[]> live = new ArrayList<>();
 		int n = 0;
+		long waited = 0;
 		while (!bulk.isDone() || n < 5)
 		{
 			Object[][] trade = trade("live" + n, LIVE, n % 3 != 0, 1 + n % 4, 1_000 + n, at + n);
-			long s = System.nanoTime();
+			long s = threads.getThreadCpuTime(ledgerThread);
+			long w = System.nanoTime();
 			for (Object[] o : trade)
 			{
 				e.append(A, Collections.singletonList((LedgerRecord) o[1])).join();
 				live.add(o);
 			}
-			waits.add((System.nanoTime() - s) / 1_000_000);
+			waits.add((threads.getThreadCpuTime(ledgerThread) - s) / 1_000_000);
+			waited = Math.max(waited, (System.nanoTime() - w) / 1_000_000);
 			n++;
 			Thread.sleep(5);
 		}
 		bulk.join();
 		long worst = Collections.max(waits);
-		System.out.printf("one ledger-thread command for the large group: %d ms; %d trades during the answer, worst %d ms%n",
-			oneCommandMs, n, worst);
+		System.out.printf("one ledger-thread command for the large group: %d ms; %d trades during the answer, worst %d ms (%d ms on the clock); all %s%n",
+			oneCommandMs, n, worst, waited, waits);
 		// on a fast machine the large group may finish inside the budget anyway: then there is nothing to show
 		Assume.assumeTrue("the large group alone takes longer than a trade may wait: " + oneCommandMs, oneCommandMs > BUDGET_MS);
-		// sliced: a trade waits for a slice, never for the whole recalculation. Under load the slices stretch with
-		// everything else, so the bound is the budget or half the unsliced command, whichever is larger
+		// sliced: a trade waits for a slice, never for the whole recalculation. A slow machine works longer on a slice too, so the
+		// bound is the budget or half the unsliced command, whichever is larger
 		long bound = Math.max(BUDGET_MS, oneCommandMs / 2);
 		assertTrue("every trade during the answer within " + bound + " ms (one command " + oneCommandMs + " ms), worst " + worst,
 			worst <= bound);

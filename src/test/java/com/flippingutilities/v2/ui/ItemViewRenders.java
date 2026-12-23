@@ -1,7 +1,5 @@
 package com.flippingutilities.v2.ui;
 
-import com.flippingutilities.itemview.ItemCatalog;
-import com.flippingutilities.itemview.ItemRef;
 import com.flippingutilities.itemview.MarketDataSource;
 import com.flippingutilities.itemview.MarketQuote;
 import com.flippingutilities.model.TimeseriesPoint;
@@ -132,7 +130,7 @@ public final class ItemViewRenders
 		f.data.whatsNew(false).migrationConfirmed(true);
 		SidebarSources sources = SidebarSources.builder()
 			.live(f.data).ledger(f.data).unresolved(f.data).migration(f.data).actions(f.data)
-			.catalog(catalog()).market(st.market).icons(SidebarV2Preview.icons())
+			.catalog(SidebarV2Preview.catalog()).market(st.market).icons(SidebarV2Preview.icons())
 			.version(f.data::version).clock(f.clock).build();
 		// the loading state reads everything else (account, tabs) but never answers the item's own reads
 		boolean[] hold = {false};
@@ -148,27 +146,6 @@ public final class ItemViewRenders
 		f.panel.refreshAll();
 		hold[0] = !st.loads;
 		st.after.accept(f.panel);
-	}
-
-	/** The preview catalog plus a long-named item. */
-	static ItemCatalog catalog()
-	{
-		ItemCatalog base = SidebarV2Preview.catalog();
-		ItemRef relic = new ItemRef(RELIC, RELIC_NAME, true, 5);
-		return new ItemCatalog()
-		{
-			@Override
-			public List<ItemRef> search(String query, int max)
-			{
-				return base.search(query, max);
-			}
-
-			@Override
-			public ItemRef get(int itemId)
-			{
-				return itemId == RELIC ? relic : base.get(itemId);
-			}
-		};
 	}
 
 	/** Sample ids (package-private in the sample data). */

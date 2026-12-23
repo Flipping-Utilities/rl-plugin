@@ -9,7 +9,7 @@ flip-preference channel) is gone from the plugin: 2.0's hybrid cutover travels a
 
 | class | role |
 | --- | --- |
-| `v2.sync.SyncV2Engine` | The client loop: hello/resync, push in two phases, leases per account, pull, pull-before-match, local mode, backoff, the first sync's spread. `tick()` on the osrs.cloud thread, `requestSync()` on new work, `syncNow()` when the user asks, `logout()` at stop and sign-out. |
+| `v2.sync.SyncV2Engine` | The client loop: hello/resync, push, leases per account, pull, pull-before-match, local mode, backoff, the first sync's spread. `tick()` on the osrs.cloud thread, `recorded()` on a new offer, `requestSync()` to ask the site for news, `syncNow()` when the user asks, `logout()` at stop and sign-out. |
 | `v2.sync.SyncLedger` | **The seam**: outbox per phase, acks, unsent lines, remote apply (and what was held), writer flags, follow mode, dropping derived lines, resend all. |
 | `v2.runtime.LedgerSync` | `SyncLedger` over the running `V2Runtime`: the journal is the outbox. |
 | `controller.SyncV2Wiring` | Ticks the engine, the gate, the site JWT as token, cursor file `sync-v2.json` and `sync-v2.pulled` next to the journals, a synchronous last push at stop. Attached to the `OsrsCloudSession` as its `SyncControl` while it runs. |
@@ -21,8 +21,8 @@ flip-preference channel) is gone from the plugin: 2.0's hybrid cutover travels a
 Offers and trades only go up when they change, so the site couldn't tell an offer that sits idle from a game closed two
 hours ago. It shows "from 2h ago, game closed" from these:
 
-- **While trades sync**, the lease tells: it is renewed every 30 s with `playing` = the account is logged in here, and
-  released at logout and at stop; after a crash it expires (120 s). An account leased only because its work waits for a
+- **While trades sync**, the lease tells: it is renewed every few minutes ([How often](#how-often-it-calls-the-site)) with
+  `playing` = the account is logged in here, and released at logout and at stop; after a crash it expires (3 to 5 minutes). An account leased only because its work waits for a
   writer says `playing: false`. No request was added for this.
 - **For a user who shares only the live slots** (`jobs.OsrsCloudSlots`), a slot push says it: unchanged slots are repeated
   every 5 minutes with `playing: true`, and sent once with `playing: false` at logout. RuneLite closed while logged in
@@ -81,7 +81,8 @@ here until that PC's lines come, and then count twice. So:
   small request). If it has, another PC synced before: the first sync starts at once and the login waits for it. If not, the upload
   keeps its delay. A logout ends the delay too, so that another PC finds what was done here.
 - One client of a PC syncs. It sends another client's last fills as soon as that one let the account go. The others wait for its round: it sees their login within seconds, and `accounts/sync-v2.pulled` says when
-  the last round that pulled everything began (`PulledFile`).
+  the last round that pulled everything began, and the last round that didn't fail (`PulledFile`): most rounds ask the site
+  nothing, so only the second says whether anybody syncs here just now.
 - Meanwhile the slots show what the GE shows (the tracker doesn't wait). Profit, limits and holdings change once, when the
   offers are recorded.
 - A client that stops or crashes during the wait keeps the offers in `.pending`. The next start waits for a pull of its own before it
@@ -128,8 +129,7 @@ waits for the ledger thread 25 to 70 ms (p99) meanwhile. A normal history (22,20
 
 Facts (trades, fills) and choices (decisions, policies, user movements, account records) are written by every PC.
 Derived lines (v2 transactions, voids, engine movements) are written by one PC per account: the **writer**, the holder
-of the account's site lease (`POST lease`, TTL 120 s, renewed every 30 s) once its pull reached the lease's
-`acquiredRev` (pull before match). Every other PC is a **follower** of that account.
+of the account's site lease (`POST lease`) once its pull reached the lease's `acquiredRev` (pull before match). Every other PC is a **follower** of that account.
 
 - The engine (`LedgerEngine.setSyncFollow`) journals only facts and choices for a follower account. It lists only
   transactions it holds, never repairs, and remembers the items it left waiting. When the PC becomes the writer
@@ -146,8 +146,8 @@ of the account's site lease (`POST lease`, TTL 120 s, renewed every 30 s) once i
   `SyncV2Status.notPlayedHere`), and after a complete pull drops what an older plugin derived of it. The answer is kept
   in `account.json` (section `sync`, `played`; `playedScan` holds how far the journal was read). Beta: a PC that never
   logged in pulled the user's history, took the lease of a site-only account and pushed 50k transactions for it.
-- **Local mode**: signed out, sync off, an incompatible site, or offline for longer than `LOCAL_AFTER_MS` (one lease
-  TTL): every account this PC plays is written here, as without sync (`LedgerEngine.setSyncWriterAll(true, played)`);
+- **Local mode**: signed out, sync off, an incompatible site, or offline for one lease TTL since the first call that
+  failed (`LOCAL_AFTER_MS` until a hello gave the TTL): every account this PC plays is written here, as without sync (`LedgerEngine.setSyncWriterAll(true, played)`);
   one only pulled here stays a follower, and one that gets an offer recorded or a login meanwhile writes from then on. When back online, accounts follow until their leases say who
   writes. Derived lines made meanwhile are pushed if this PC gets the lease. If another device holds it, they are marked
   dead (`JournalLedgerStore.markDead`, kept in `account.json`; reads skip them) and their items recalculated:
@@ -165,8 +165,9 @@ of the account's site lease (`POST lease`, TTL 120 s, renewed every 30 s) once i
    the plugin version: after an update the pull starts there again.
 2. Push facts and choices. An account's `acct` record goes first until the site accepted it: it registers the account,
    which its other lines and the lease need.
-3. Leases: acquire or renew the wanted accounts, release the others.
-4. Pull every page. Records of an account this PC can't apply now (another RuneLite client writes the profile, or the
+   The derived lines of accounts that already write go in the same push, with `seen` (below).
+3. Leases: acquire the wanted accounts, renew those due, release the others.
+4. Pull every page, unless an answer of this round says there is nothing new. Records of an account this PC can't apply now (another RuneLite client writes the profile, or the
    account is read-only here) are **held**: the cursor moves on, and the account's held-from cursor is saved. They are
    pulled again (`only` = those accounts, at most `MAX_PAGES_PER_TICK` pages a round) once they can be applied, so
    nothing is skipped for good. An account this PC
@@ -174,21 +175,56 @@ of the account's site lease (`POST lease`, TTL 120 s, renewed every 30 s) once i
    (`V2Runtime.openSynced`). How far a held account got is saved with each round, also when it failed.
 5. `pullDone` settles what was pulled. Accounts whose lease is held and whose cursor reached `acquiredRev` become
    writers.
-6. Push facts again (offers that waited for the pull are recorded during the round: the site refuses a result before its fills), then
-   the derived lines of writer accounts. Accounts whose lease is held by another device drop the derived lines
+6. Push what is left: the facts recorded meanwhile (offers that waited for the pull) and the derived lines of writer accounts.
+   Accounts whose lease is held by another device drop the derived lines
    they have not pushed.
 
 Push results:
 
 - `ok` / `merged` / `unchanged`: out of the outbox.
 - `LEASE_NOT_HELD` / `PULL_REQUIRED`: the writer flag goes off and the lease is checked again. The lines stay pending
-  until the next round pushes them or drops them.
+  until the next round pushes them or drops them. A `PULL_REQUIRED` for `seen` is no lease trouble: the same round pulls
+  and pushes them again.
 - Any other rejection: kept, retried after 30 s, doubling up to an hour. The list survives restarts (`account.json`
   section `sync`, `retry`); `LedgerSync.rejectedWaiting` counts them.
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`). A lost answer after the
   site applied the push is answered `unchanged` next time.
 
-Failures back off 5 s to 5 min with jitter, or `Retry-After`.
+Failures back off 5 s to 5 min, or `Retry-After`, plus a random part as long as the wait (a minute at most).
+
+## How often it calls the site
+
+A round runs every 30 s, at the next tick after an offer was recorded, and when a lease is due. It reads the local ledger
+and calls the site only when it has to. Every answer of the site names the user's latest rev; the engine keeps the rev up
+to which it has seen everything (`known`: pulled, or its own push when nobody wrote before it). Same rev, nothing to pull.
+
+| state | calls |
+| --- | --- |
+| logged in, nothing happens | the lease, every 2 minutes; every 4 after 10 quiet minutes (`idle`) |
+| an offer recorded | one push: facts and results together; at most one every 15 s (`PUSH_GAP_MS`) |
+| another device wrote | seen with the next lease or push answer, then one pull |
+| nobody logged in | one pull every 8 minutes |
+| login, "Sync now" | the site is asked at the next tick |
+
+- **The site sets the pace.** A lease answer carries `renewMs` and the TTL it granted (3 minutes, 5 for `idle`). The plugin
+  keeps the interval between 15 s and 10 minutes and under 85 % of the TTL, and takes a random 0 to 15 % off, so PCs that
+  started together drift apart. A client nobody is logged in on follows the hello's `renewMs` (4 times as long).
+- **`seen`**: results are matched on this PC, so they must not go up when another device wrote in between. A push that
+  carries results says `seen` = `known`; the site refuses the results (`PULL_REQUIRED`) and stores the facts when the
+  user's rev is another one. Only right after the same round reached the site's latest rev no `seen` is sent, as before. The
+  last push of a client that stops says it too: results refused then wait for the next start.
+- **A PC crashes**: another one gets its account's lease when it runs out, 3 minutes after the last call (5 when nothing had
+  changed for 10 minutes). It asks after 15, 30, 60 s and at the end of it (`expiresInMs`). Its own trades go up at once
+  meanwhile, their results when it writes. The crashed PC, started again, gets its lease back at once.
+- **Another PC's trades** show here at the next renewal: up to 2 minutes later (4 when idle, 8 with nobody logged in). A login
+  doesn't wait for that: it asks.
+- **After a failure** the next round starts with a hello, so an answer that got lost is found: the site's rev is past `known`,
+  and the pull brings this PC's own lines back.
+- **A site that lost data** (a restored backup) names a rev below `known`, or a push's `base` is: everything is queued again.
+- **An older site** (no `seen` in the hello's `features`): a pull every 30 s, facts and results in two pushes.
+
+`SyncPaceTest` holds these numbers (simulated clock, the plugin's 5 s tick), `MultiPcSyncTest.requestsOfHalfAnHour` prints
+them against the fake or the real site. The JWT exchange (every 15 minutes) comes on top.
 
 ## The outbox
 
@@ -278,7 +314,7 @@ A page went to the month of its first line before, and item reads that start at 
   (`refusedForGood` in the status). The lists survive restarts.
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`).
 
-Failures back off 5 s to 5 min with jitter, or `Retry-After`. An unexpected exception in a round backs off too.
+Failures back off 5 s to 5 min, or `Retry-After`, plus the random part. An unexpected exception in a round backs off too.
 
 ## Device identity (B2)
 
@@ -361,7 +397,7 @@ cancels the tick, then calls
 lease released, so another PC writes at once. It runs after a failed round too (m1), unless the site was unreachable in
 the last minute or the last round found it incompatible. The releases share one 5 s budget and stop at the first one
 the network refuses (or when the push before them was): offline, each would wait for its own connect timeout. An
-unreleased lease expires after 120 s.
+unreleased lease expires on its own (3 to 5 minutes).
 
 ## Site rules the client relies on
 

@@ -106,6 +106,8 @@ public class MultiPcSyncTest
 	static final Gson GSON = RuneLiteAPI.GSON;
 	private static final String NL = "\n";
 	private static final String REAL_URL = System.getenv("SYNC_V2_TEST_URL");
+	/** After this long a lease nobody renewed has run out. */
+	private static final long LEASE_OVER_MS = FakeSyncServer.TTL_MS + 5_000;
 	private static final Set<String> LEASE_CODES = new HashSet<>(Arrays.asList(SyncResult.LEASE_NOT_HELD, SyncResult.PULL_REQUIRED));
 
 	@Parameterized.Parameters(name = "{0}")
@@ -386,7 +388,7 @@ public class MultiPcSyncTest
 		b.offer(h("4001"), 12934, true, 300, 139);
 		b.tick();
 		assertFalse("the lease isn't expired yet", b.engine.isWriter(h("4001")));
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		site.advance(LEASE_OVER_MS);
 		settle();
 		assertTrue("B took over", b.engine.isWriter(h("4001")));
 		b.offer(h("4001"), 12934, false, 300, 150);
@@ -479,7 +481,7 @@ public class MultiPcSyncTest
 		a.crash();
 		assertFalse("the site has the facts", siteState().fills.isEmpty());
 		assertTrue("and none of the results", siteState().live.isEmpty());
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000); // A's lease expired: nobody holds it
+		site.advance(LEASE_OVER_MS); // A's lease expired: nobody holds it
 
 		// a fresh PC, the site unreachable for long: local mode. It plays an account of its own meanwhile.
 		Pc c = pc("C");
@@ -488,7 +490,7 @@ public class MultiPcSyncTest
 		c.start();
 		c.awaitUpgraded("Mine");
 		c.tick();
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		site.advance(LEASE_OVER_MS);
 		c.tick();
 		assertTrue("offline long: local mode", c.engine.isLocal());
 		c.login(h("17002"), "Mine");
@@ -509,7 +511,7 @@ public class MultiPcSyncTest
 		// the site unreachable for long again: local mode, the pulled history waiting for its writer
 		c.net.offline = true;
 		c.tick();
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		site.advance(LEASE_OVER_MS);
 		c.tick();
 		assertTrue(c.engine.isLocal());
 		assertFalse("local mode doesn't write an account this PC never played", c.rt.engine().writes(h("17001")));
@@ -812,7 +814,7 @@ public class MultiPcSyncTest
 		b.login(h("9001"), x);
 		b.tick();
 		assertFalse(b.engine.isWriter(h("9001")));
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		site.advance(LEASE_OVER_MS);
 		settle();
 		assertTrue(b.engine.isWriter(h("9001")));
 		a.net.offline = false;
@@ -870,7 +872,7 @@ public class MultiPcSyncTest
 		a.tick();
 		assertTrue("answer was lost", a.net.offline);
 		b.login(h("9501"), x);
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		site.advance(LEASE_OVER_MS);
 		settle(b);
 		assertTrue("B took over", b.engine.isWriter(h("9501")));
 		a.net.offline = false;
@@ -2069,7 +2071,7 @@ public class MultiPcSyncTest
 		one.logout(h(NEW_FOLDER));
 		assertEquals("recorded without waiting", Long.valueOf(100), unitsOf(one, sale));
 		assertEquals("as far as this PC knows", Long.valueOf(700), unitsOf(one, id));
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		site.advance(LEASE_OVER_MS);
 		one.tick();
 		assertTrue(one.engine.isLocal());
 		one.login(h(NEW_FOLDER), player);
@@ -2240,7 +2242,7 @@ public class MultiPcSyncTest
 		one.rt.deleteAccount(h(NEW_FOLDER), true).join();
 		one.login(h(NEW_FOLDER), player);
 		one.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
-		site.advance(SyncV2Engine.LOCAL_AFTER_MS + 5_000);
+		site.advance(LEASE_OVER_MS);
 		one.tick();
 		one.offer(h(NEW_FOLDER), LOGS, true, 20, 150);
 		one.net.offline = false;
@@ -2705,6 +2707,173 @@ public class MultiPcSyncTest
 		shows(a, x, "seen-0", 400, false);
 		a.logout(x);
 		assertEquals(400, units(a, x));
+	}
+
+	// ================================================================== requests
+
+	/**
+	 * What one PC asks of the site in half an hour of play, by route: the plugin's own 5 s tick, and an offer that changes
+	 * every so often. Printed as requests an hour.
+	 */
+	@Test
+	public void requestsOfHalfAnHour() throws Exception
+	{
+		int n = 7100;
+		for (long every : new long[]{-1, 0, 60_000, 15_000})
+		{
+			Pc a = pc("R" + n);
+			String x = h(String.valueOf(n));
+			a.seedEmpty("Counter" + n, x);
+			n++;
+			a.start();
+			a.awaitUpgraded("Counter" + (n - 1));
+			if (every >= 0)
+			{
+				a.login(x, "Counter" + (n - 1));
+			}
+			settle(a);
+			a.engine.tick(); // (what settling still asked for)
+			a.net.routes.clear();
+			Life life = new Life(a, x);
+			for (long t = 0; t < 30 * 60_000; t += 5_000)
+			{
+				if (every > 0 && t % every == 0)
+				{
+					life.next();
+					a.engine.recorded();
+				}
+				a.engine.tick();
+				site.advance(5_000);
+			}
+			String what = every < 0 ? "logged out" : every == 0 ? "idle" : "a change every " + every / 1000 + " s";
+			Map<String, Integer> hour = new TreeMap<>();
+			a.net.routes.forEach((r, c) -> hour.put(r, c * 2));
+			int sum = hour.values().stream().mapToInt(i -> i).sum();
+			System.out.println("[requests] " + kind + ", " + what + ": " + sum + " an hour " + hour);
+			assertTrue(what + ": " + hour, sum <= (every < 0 ? 12 : every == 0 ? 26 : every == 60_000 ? 110 : 300));
+			settle(a);
+			assertEquals("everything is on the site", life.done, a.localState(Collections.singleton(x)).fills.size());
+			a.stop();
+		}
+		check("counted");
+	}
+
+	/**
+	 * Two PCs that sync at the plugin's own pace (nobody asks for a round): each trades an account of its own, then one
+	 * crashes in the middle of a trade and the other goes on with its account. Nothing lost, nothing counted twice.
+	 */
+	@Test
+	public void twoPcsAtTheirOwnPaceAndACrash() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("7201"), y = h("7202");
+		a.seedEmpty("PaceX", x);
+		b.seedEmpty("PaceY", y);
+		a.start();
+		b.start();
+		a.awaitUpgraded("PaceX");
+		b.awaitUpgraded("PaceY");
+		a.login(x, "PaceX");
+		b.login(y, "PaceY");
+		Life ax = new Life(a, x), by = new Life(b, y);
+		for (int i = 0; i < 240; i++)
+		{
+			site.advance(5_000);
+			if (random.nextInt(4) == 0)
+			{
+				ax.next();
+				a.engine.recorded();
+			}
+			if (random.nextInt(4) == 0)
+			{
+				by.next();
+				b.engine.recorded();
+			}
+			a.engine.tick();
+			b.engine.tick();
+		}
+		assertTrue(a.engine.isWriter(x) && b.engine.isWriter(y));
+		// each has the other's trades, at most a renewal late
+		assertTrue(b.localState(Collections.singleton(x)).fills.size() >= ax.done - 10);
+		ax.next();
+		ax.next();
+		a.crash();
+		b.logout(y);
+		b.login(x, "PaceX");
+		Life bx = new Life(b, x);
+		long at = site.now();
+		long wrote = 0;
+		for (int i = 0; i < 120; i++)
+		{
+			site.advance(5_000);
+			if (i % 5 == 0)
+			{
+				bx.next();
+				b.engine.recorded();
+			}
+			b.engine.tick();
+			if (wrote == 0 && b.engine.isWriter(x))
+			{
+				wrote = site.now();
+			}
+		}
+		assertTrue("B writes the account after " + (wrote - at) / 1000 + " s", wrote > 0 && wrote - at <= FakeSyncServer.TTL_MS + 10_000);
+		settle();
+		check("B alone");
+		a.restart();
+		a.login(x, "PaceX");
+		for (int i = 0; i < 60; i++)
+		{
+			site.advance(5_000);
+			a.engine.tick();
+			b.engine.tick();
+		}
+		settle();
+		check("A is back");
+		assertTrue("every order once", b.localState(Collections.singleton(x)).duplicates.isEmpty());
+		assertEquals(ax.done + bx.done, b.localState(Collections.singleton(x)).fills.size());
+	}
+
+	/** One offer after another: placed, partly filled, complete; a buy, then its sale. */
+	private final class Life
+	{
+		private final Pc pc;
+		private final String account;
+		private TradeRecord now;
+		private int step;
+		/** Offers with a fill. */
+		int done;
+
+		Life(Pc pc, String account)
+		{
+			this.pc = pc;
+			this.account = account;
+		}
+
+		void next()
+		{
+			long at = site.now();
+			boolean buy = (step / 3) % 2 == 0;
+			long price = buy ? 1_500_000 : 1_560_000;
+			switch (step++ % 3)
+			{
+				case 0:
+					now = TradeRecord.builder().id(UUID.randomUUID().toString()).account(account).itemId(4151).buy(buy).slot(buy ? 0 : 1)
+						.offerPrice(price).totalQty(6).filledQty(0).spent(0L).state(TradeState.ACTIVE).createdAt(at).updatedAt(at)
+						.source("plugin").build();
+					break;
+				case 1:
+					done++;
+					now = now.toBuilder().filledQty(2).spent(2 * price).updatedAt(at).build();
+					break;
+				default:
+					now = now.toBuilder().filledQty(6).spent(6 * price).state(TradeState.COMPLETE).updatedAt(at).build();
+			}
+			pc.rt.observe(account, now, at, at, Quality.LIVE);
+			pc.rt.syncNow().join();
+			pc.rt.read(() -> null).join();
+		}
 	}
 
 	// ================================================================== settling
@@ -3346,6 +3515,8 @@ public class MultiPcSyncTest
 		/** Accounts some derived line of which this PC pushed (transactions, voids, engine movements). */
 		final Set<String> derivedPushed = ConcurrentHashMap.newKeySet();
 		private final Map<String, Integer> derivedCounts = new ConcurrentHashMap<>();
+		/** Calls by route. */
+		final Map<String, Integer> routes = new ConcurrentHashMap<>();
 
 		int derivedPushedCount(String account)
 		{
@@ -3370,25 +3541,28 @@ public class MultiPcSyncTest
 		public SyncWire.Hello hello(Long since) throws IOException, SyncException
 		{
 			check();
+			routes.merge("hello", 1, Integer::sum);
 			return inner.hello(since);
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws IOException, SyncException
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle) throws IOException, SyncException
 		{
 			check();
+			routes.merge(release ? "release" : "lease", 1, Integer::sum);
 			if (!release)
 			{
 				leaseAsks.add(accountId);
 			}
-			return inner.lease(game, accountId, deviceId, release, playing);
+			return inner.lease(game, accountId, deviceId, release, playing, idle);
 		}
 
 		@Override
-		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+		public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 			throws IOException, SyncException
 		{
 			check();
+			routes.merge("push", 1, Integer::sum);
 			if (failPushes || pushBudget-- <= 0)
 			{
 				throw new IOException("push failed (test)");
@@ -3407,7 +3581,7 @@ public class MultiPcSyncTest
 					derivedCounts.merge(o.getAccount(), 1, Integer::sum);
 				}
 			}
-			SyncWire.PushResponse r = inner.push(game, deviceId, since, records);
+			SyncWire.PushResponse r = inner.push(game, deviceId, since, seen, records);
 			for (int i = 0; i < r.getResults().size(); i++)
 			{
 				SyncResult x = r.getResults().get(i);
@@ -3438,6 +3612,7 @@ public class MultiPcSyncTest
 		public SyncWire.PullPage pull(String game, long since, int limit) throws IOException, SyncException
 		{
 			check();
+			routes.merge("pull", 1, Integer::sum);
 			if (pullBudget != Integer.MAX_VALUE && pullBudget-- <= 0)
 			{
 				throw new IOException("the line went down (test)");

@@ -10,21 +10,17 @@ import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.TrackedSlot;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.GrandExchangeOffer;
-import okhttp3.*;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 
 /**
- * Sends the logged in account's GE slots to the legacy Flipping Utilities api (Flopper token) and to osrs.cloud
- * ("Share live GE slots" setting). The slots are read on the client thread, with the GE tracker's times of each
- * order; only the http calls run on this job's own thread. After a failed send, a destination is retried with an
- * exponential backoff.
+ * Sends the logged in account's GE slots to osrs.cloud ("Live offers" on its page). The slots are read on the client
+ * thread, with the GE tracker's times of each order; only the http calls run on this job's own thread. After a failed
+ * send it is tried again with an exponential backoff.
  */
 @Slf4j
 public class SlotSenderJob {
@@ -35,37 +31,23 @@ public class SlotSenderJob {
 
     FlippingPlugin plugin;
     ScheduledExecutorService executor;
-    OkHttpClient httpClient;
     Future slotStateSenderTask;
-    //set by the legacy api's response callback (an http thread), read by the job thread
-    volatile AccountSlotsUpdate previouslySentSlotUpdate;
-    List<Consumer<Integer>> subscribers = new CopyOnWriteArrayList<>();
     public static int PERIOD = 10; //seconds
-    public volatile boolean justLoggedIn = false;
-    private final Backoff legacyBackoff = new Backoff(PERIOD * 1000L, MAX_BACKOFF_MS);
     private final OsrsCloudSlots osrsCloudSlots = new OsrsCloudSlots(this::pushToOsrsCloud, System::currentTimeMillis,
             new Backoff(PERIOD * 1000L, MAX_BACKOFF_MS));
-    //a legacy request still waiting for its response: don't stack another one on top while the api is slow
-    private final AtomicBoolean legacyRequestInFlight = new AtomicBoolean();
 
-    /** Makes the next run send the slots to every destination even if they look unchanged. */
+    /** Makes the next run send the slots even if they look unchanged. */
     public void onAccountLogin() {
-        justLoggedIn = true;
         osrsCloudSlots.onAccountLogin();
     }
 
-    public SlotSenderJob(FlippingPlugin plugin, OkHttpClient httpClient) {
+    public SlotSenderJob(FlippingPlugin plugin) {
         this.plugin = plugin;
-        this.httpClient = httpClient;
         this.executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "flipping-slot-sender");
             thread.setDaemon(true);
             return thread;
         });
-    }
-
-    public void subscribe(Consumer<Integer> subscriber) {
-        subscribers.add(subscriber);
     }
 
     public void start() {
@@ -94,11 +76,7 @@ public class SlotSenderJob {
             osrsCloudSlots.loggedOut(shares);
             return;
         }
-        long now = System.currentTimeMillis();
-        boolean legacy = plugin.getApiAuthHandler().canCommunicateWithApi(rsn)
-                && legacyBackoff.ready(now) && !legacyRequestInFlight.get();
-        boolean osrsCloud = shares && osrsCloudSlots.ready();
-        if (!legacy && !osrsCloud) {
+        if (!shares || !osrsCloudSlots.ready()) {
             return;
         }
 
@@ -106,40 +84,9 @@ public class SlotSenderJob {
         if (capture == null) {
             return;
         }
-        AccountSlotsUpdate accountSlotsUpdate = new AccountSlotsUpdate(rsn, capture.slots);
-        //both destinations get the same 10s cadence and only receive the slots when they changed (osrs.cloud also
-        //hears every few minutes that the game is still open, unless trades sync tells it)
-        if (osrsCloud) {
-            osrsCloudSlots.send(accountSlotsUpdate, capture.accountId, cloud.syncsTrades());
-        }
-        if (!legacy) {
-            return;
-        }
-        if (accountSlotsUpdate.equals(this.previouslySentSlotUpdate) && !justLoggedIn) {
-            log.debug("no updates to slots since the last time I sent them, not sending any requests.");
-            subscribers.forEach(subscriber -> subscriber.accept(0));
-            return;
-        }
-        CompletableFuture<Integer> request = plugin.getApiRequestHandler().updateGeSlots(accountSlotsUpdate);
-        if (request == null) {
-            //no valid jwt (anymore): nothing was sent
-            return;
-        }
-        justLoggedIn = false;
-        legacyRequestInFlight.set(true);
-        request.whenComplete((response, exception) -> {
-            legacyRequestInFlight.set(false);
-            if (exception != null) {
-                legacyBackoff.failure(System.currentTimeMillis());
-                log.debug("could not send slot update successfully", exception);
-                subscribers.forEach(subscriber -> subscriber.accept(2));
-            } else {
-                legacyBackoff.success();
-                previouslySentSlotUpdate = accountSlotsUpdate;
-                subscribers.forEach(subscriber -> subscriber.accept(1));
-                log.debug("sent slot update successfully!");
-            }
-        });
+        //sent when they changed; the site also hears every few minutes that the game is still open, unless trades sync
+        //tells it
+        osrsCloudSlots.send(new AccountSlotsUpdate(rsn, capture.slots), capture.accountId, cloud.syncsTrades());
     }
 
     /** Runs on this job's own thread, so the blocking call is fine here. */
@@ -233,8 +180,7 @@ public class SlotSenderJob {
     }
 
     /**
-     * Exponential backoff for one destination: after n failures in a row the next attempt waits base * 2^n, at most
-     * max. A success resets it. Thread-safe: failures are reported from http callback threads.
+     * Exponential backoff: after n failures in a row the next attempt waits base * 2^n, at most max. A success resets it.
      */
     static final class Backoff {
         private final long baseMs;

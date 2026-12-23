@@ -58,27 +58,6 @@ public class CloudSnapshot
 		}
 	}
 
-	/** The older login of the Flopper Discord bot, which gets the live offers for its messages. */
-	public enum Bot
-	{
-		SIGNED_OUT,
-		SIGNING_IN,
-		/** The token was refused, or couldn't be checked. */
-		FAILED,
-		/** Its login ran out: a new token is needed. */
-		EXPIRED,
-		/** Signed in, nobody is logged in to the game. */
-		WAITING,
-		SENDING,
-		/** Signed in, but the last offers couldn't be sent. */
-		TROUBLE;
-
-		public boolean signedIn()
-		{
-			return this == WAITING || this == SENDING || this == TROUBLE;
-		}
-	}
-
 	@Builder.Default
 	SignIn signIn = SignIn.SIGNED_OUT;
 	/** Null: none. */
@@ -104,8 +83,6 @@ public class CloudSnapshot
 	boolean cloudPrices;
 	/** The anonymous health report is sent by this build. */
 	boolean healthReport;
-	@Builder.Default
-	Bot bot = Bot.SIGNED_OUT;
 
 	public boolean signedIn()
 	{

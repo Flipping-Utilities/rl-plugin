@@ -7,6 +7,7 @@ import com.flippingutilities.model.Timestep;
 import com.flippingutilities.model.TimeseriesPoint;
 import com.flippingutilities.ui.uiutilities.GraphLoadState;
 import com.flippingutilities.ui.uiutilities.GraphStatusRenderer;
+import com.flippingutilities.ui.uiutilities.Letters;
 import com.flippingutilities.ui.uiutilities.GraphDataLoader;
 import com.flippingutilities.ui.uiutilities.CustomColors;
 import com.flippingutilities.ui.uiutilities.TimeFormatters;
@@ -594,7 +595,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
         FontMetrics fm = graphics.getFontMetrics();
         int textWidth = fm.stringWidth(label);
         graphics.drawString(label, buttonX + (BUTTON_WIDTH - textWidth) / 2,
-                graphY + BUTTON_ROW_HEIGHT / 2 + 6);
+                Letters.centred(graphics.getFont(), graphY + 2, BUTTON_ROW_HEIGHT - 3));
     }
 
     /**
@@ -622,8 +623,7 @@ public class OfferGraphChartOverlay extends Overlay implements MouseListener {
 
     /** A legend entry: a short line in the series colour, then the text, at baseline {@code y}. */
     public static void legendEntry(Graphics2D graphics, String text, java.awt.Color line, java.awt.Color textColor, int x, int y) {
-        FontMetrics fm = graphics.getFontMetrics();
-        int mid = y - fm.getAscent() / 2 + 1;
+        int mid = Letters.top(graphics.getFont(), y) + Letters.height(graphics.getFont()) / 2;
         graphics.setColor(line);
         graphics.fillRect(x - LEGEND_SWATCH - 4, mid - 1, LEGEND_SWATCH, 2);
         graphics.setColor(textColor);

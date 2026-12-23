@@ -49,6 +49,11 @@ public final class SyncWire
 		int maxPull;
 		long leaseTtlMs;
 		long leaseRenewMs;
+		/**
+		 * Feature {@code seen}: pushes may carry it, every answer names the user's latest rev, and the last page of a pull ends
+		 * there. Without it the client pulls every round.
+		 */
+		boolean seen;
 		Long cursor;
 		boolean resync;
 
@@ -81,12 +86,20 @@ public final class SyncWire
 		long expiresAt;
 		long acquiredRev;
 		boolean heldByOther;
+		/** How long a lease granted now lasts, and what is left of this one (0: an older site). */
+		long ttlMs;
+		long expiresInMs;
+		/** Ask again after this long (0: an older site, as the hello said). */
+		long renewMs;
+		/** The user's latest rev, null from an older site. */
+		Long rev;
 	}
 
 	/**
-	 * {@code POST push}: one result per pushed record, in the order sent. The site also answers {@code sideVoids} (they
-	 * come back with the next pull) and its rev after the push (not a pull cursor: other devices' records may sit below
-	 * it); the client uses neither.
+	 * {@code POST push}: one result per pushed record, in the order sent. {@code sideVoids} counts what the push voided on the
+	 * site besides (it comes with the next pull). {@code cursor} is the user's rev after the push: not a pull cursor, other
+	 * devices' records may sit below it, unless this client had seen everything up to {@code base}, the rev before it (null
+	 * from an older site).
 	 */
 	@Value
 	@Builder
@@ -94,6 +107,9 @@ public final class SyncWire
 	{
 		@Builder.Default
 		List<SyncResult> results = Collections.emptyList();
+		int sideVoids;
+		Long base;
+		Long cursor;
 	}
 
 	/**

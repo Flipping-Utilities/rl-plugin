@@ -210,6 +210,27 @@ final class AccountRuntime
 		}
 	}
 
+	/** When 1.x wrote the file that waits to be imported. */
+	long v1SavedAt() throws IOException
+	{
+		return gameRoot.joinSegment(v1.fileName()).getLastModifiedTime().toMillis();
+	}
+
+	/** Offers another client (not {@code clientId}) left before that: 1.x can have gone on with those orders, or with the next ones. */
+	boolean leftBefore1xSaved(String clientId) throws IOException
+	{
+		long until = v1SavedAt();
+		if (preAccount != null && preAccount.othersWaiting(hash, until))
+		{
+			return true;
+		}
+		try (Stream<Filepath> files = Dirs.listing(store.directory()))
+		{
+			return files.anyMatch(f -> f.getFileName().startsWith(PENDING_PREFIX) && f.getFileName().endsWith(".json")
+				&& !f.getFileName().equals(PENDING_PREFIX + clientId + ".json") && PreAccountStore.writtenBy(f, until));
+		}
+	}
+
 	/**
 	 * Before a 1.x save is imported: fills still buffered go to the inbox, those of the player here, or of one that crashed.
 	 * 1.x can have gone on with the same orders; without their first part in the journal they would count as new ones.
@@ -454,29 +475,7 @@ final class AccountRuntime
 			{
 				return false;
 			}
-			leased = true;
-			inbox.forgetWriteSegment();
-			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
-			coalescer.setListener(new FillCoalescer.FillListener()
-			{
-				@Override
-				public void filled(TradeRecord t, int seq, long qty, long from, long to, Quality q)
-				{
-					if (recentBuys != null && t.isBuy())
-					{
-						recentBuys.observed(t.getId(), seq, t.getItemId(), qty, from, to, q, store.options().now());
-					}
-				}
-
-				@Override
-				public void handedOn(FillRecord f)
-				{
-					if (recentBuys != null)
-					{
-						recentBuys.handedOn(f, store.options().now());
-					}
-				}
-			});
+			begin(afterAppend, direct);
 			try
 			{
 				coalescer.recover();
@@ -519,6 +518,58 @@ final class AccountRuntime
 				log.debug("account {}: session.json not written yet (kept for the next save)", hash, e);
 			}
 			return true;
+		}
+
+		private void begin(Runnable afterAppend, InboxFactLog.Direct direct)
+		{
+			leased = true;
+			inbox.forgetWriteSegment();
+			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
+			coalescer.setListener(new FillCoalescer.FillListener()
+			{
+				@Override
+				public void filled(TradeRecord t, int seq, long qty, long from, long to, Quality q)
+				{
+					if (recentBuys != null && t.isBuy())
+					{
+						recentBuys.observed(t.getId(), seq, t.getItemId(), qty, from, to, q, store.options().now());
+					}
+				}
+
+				@Override
+				public void handedOn(FillRecord f)
+				{
+					if (recentBuys != null)
+					{
+						recentBuys.handedOn(f, store.options().now());
+					}
+				}
+			});
+		}
+
+		/**
+		 * Before a 1.x save is imported: what other clients left waiting before it was written. Recorded under the lease, which goes
+		 * again: later offers come after the import.
+		 */
+		void recordLeft(Runnable afterAppend, InboxFactLog.Direct direct) throws IOException
+		{
+			if (leased || !store.tryAcquirePlayer())
+			{
+				return;
+			}
+			begin(afterAppend, direct);
+			try
+			{
+				coalescer.recover();
+				foldPending(v1SavedAt());
+				foldPreAccount(v1SavedAt());
+				coalescer.flushAll();
+			}
+			finally
+			{
+				store.releasePlayer();
+				leased = false;
+			}
 		}
 
 		void observe(OfferSeen offer) throws IOException
@@ -993,11 +1044,16 @@ final class AccountRuntime
 		/** Other clients' offers seen before the account opened there (they exited, or haven't opened it yet). */
 		private void foldPreAccount() throws IOException
 		{
+			foldPreAccount(Long.MAX_VALUE);
+		}
+
+		private void foldPreAccount(long until) throws IOException
+		{
 			if (preAccount == null)
 			{
 				return;
 			}
-			for (PreAccountStore.Claimed c : preAccount.claimOthers(hash))
+			for (PreAccountStore.Claimed c : preAccount.claimOthers(hash, until))
 			{
 				PreAccountStore.Waiting w = c.waiting;
 				for (int i = 0; i <= w.snapshots.size(); i++)
@@ -1053,6 +1109,13 @@ final class AccountRuntime
 		@SuppressWarnings("deprecation")
 		private void foldPending() throws IOException
 		{
+			foldPending(Long.MAX_VALUE);
+		}
+
+		/** @param until only what was written by then */
+		@SuppressWarnings("deprecation")
+		private void foldPending(long until) throws IOException
+		{
 			List<Filepath> files = new ArrayList<>();
 			try (Stream<Filepath> s = Dirs.listing(store.directory()))
 			{
@@ -1061,7 +1124,8 @@ final class AccountRuntime
 				{
 					Filepath f = it.next();
 					String n = f.getFileName();
-					if (n.startsWith(PENDING_PREFIX) && n.endsWith(".json") && !n.equals(pendingName()))
+					if (n.startsWith(PENDING_PREFIX) && n.endsWith(".json") && !n.equals(pendingName())
+						&& PreAccountStore.writtenBy(f, until))
 					{
 						files.add(f);
 					}

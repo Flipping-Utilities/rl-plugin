@@ -90,19 +90,4 @@ public final class SampleCloud implements CloudSource
 		set(b -> option == Option.SYNC_TRADES ? b.syncTrades(on).sync(on ? CloudSnapshot.Sync.STARTING : CloudSnapshot.Sync.OFF)
 			: option == Option.SHARE_OFFERS ? b.shareOffers(on) : option == Option.CLOUD_PRICES ? b.cloudPrices(on) : b.healthReport(on));
 	}
-
-	@Override
-	public void signInBot(String token)
-	{
-		// the token itself is nobody's business
-		calls.add("signInBot");
-		set(b -> b.bot(CloudSnapshot.Bot.SIGNING_IN));
-	}
-
-	@Override
-	public void signOutBot()
-	{
-		calls.add("signOutBot");
-		set(b -> b.bot(CloudSnapshot.Bot.SIGNED_OUT));
-	}
 }

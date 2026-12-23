@@ -63,8 +63,8 @@ public class TradeTab extends Screen
 	public void refresh()
 	{
 		long now = ctl.sources().now();
-		ctl.load("trade", () -> ctl.sources().getLive().trade(ctl.scope(), now), s -> bind(s, now));
-		ctl.load("firstRun", () -> ctl.sources().getMigration().firstRun(ctl.scope()), this::bindFirstRun);
+		load("trade", () -> ctl.sources().getLive().trade(ctl.scope(), now), s -> bind(s, now));
+		load("firstRun", () -> ctl.sources().getMigration().firstRun(ctl.scope()), this::bindFirstRun);
 	}
 
 	private void bindFirstRun(FirstRunState s)

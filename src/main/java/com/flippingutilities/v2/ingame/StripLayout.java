@@ -20,8 +20,10 @@ import lombok.Value;
 final class StripLayout
 {
 	static final int CHIP_H = 27;
-	static final int ROW_H = 13;
-	private static final int ROW_GAP = 2;
+	static final int ROW_H = 14;
+	private static final int ROW_GAP = 1;
+	/** Under the total comes the edge of its bar and the line across the panel. */
+	private static final int UNDER_TOTAL = 4;
 	private static final int GAP = 4;
 	private static final int MIN_CHIP_W = 64;
 	private static final int MIN_ROW_W = 90;
@@ -57,7 +59,7 @@ final class StripLayout
 			return Placement.NONE;
 		}
 		int bottom = setup.y + setup.height - 2;
-		int top = Math.max(bottom - (4 * (ROW_H + ROW_GAP) - ROW_GAP), total == null ? 0 : total.y + total.height + 4);
+		int top = Math.max(bottom - (4 * (ROW_H + ROW_GAP) - ROW_GAP), total == null ? 0 : total.y + total.height + UNDER_TOTAL);
 		int left = setup.x + 5;
 		int right = setup.x + setup.width - 5;
 		for (Rectangle r : occupied)
@@ -74,8 +76,8 @@ final class StripLayout
 				}
 			}
 		}
-		int outcomeTop = total == null ? top : total.y + total.height + 1;
-		Rectangle outcome = confirm.y - outcomeTop < 12 ? null : new Rectangle(confirm.x - 2, outcomeTop, confirm.width + 4, confirm.y - outcomeTop);
+		int outcomeTop = total == null ? top : total.y + total.height + UNDER_TOTAL;
+		Rectangle outcome = confirm.y - outcomeTop < 11 ? null : new Rectangle(confirm.x - 2, outcomeTop, confirm.width + 4, confirm.y - outcomeTop);
 		int from = confirm.x + confirm.width + 6;
 		return new Placement(cells(new Rectangle(from, top, right - from, bottom - top)),
 			cells(new Rectangle(left, top, confirm.x - 6 - left, bottom - top)), outcome, null);

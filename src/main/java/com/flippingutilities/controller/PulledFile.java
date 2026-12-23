@@ -11,14 +11,15 @@ import lombok.RequiredArgsConstructor;
 import net.runelite.client.util.Filepath;
 
 /**
- * When this PC last had everything the site has ({@code accounts/sync-v2.pulled}: epoch ms, when that round began). One client
- * of a PC syncs for all of them; the others read here whether a pull since their login is over.
+ * When this PC last had everything the site has ({@code accounts/sync-v2.pulled}: epoch ms, when that round began), and when its
+ * last round was that didn't fail: most ask the site nothing, so the first of the two can be minutes old while all is well. One
+ * client of a PC syncs for all of them; the others read here whether a pull since their login is over.
  */
 @RequiredArgsConstructor
 final class PulledFile
 {
 	static final String NAME = "sync-v2.pulled";
-	/** A time older than this: the client that syncs has stopped, or can't reach the site. */
+	/** A last round older than this: the client that syncs has stopped, or can't reach the site. */
 	static final long RECENTLY_MS = 3 * SyncV2Engine.SYNC_INTERVAL_MS;
 	private static final long LOOK_MS = 500;
 
@@ -30,25 +31,37 @@ final class PulledFile
 
 	private final Filepath accountsDir;
 	private final LongSupplier clock;
-	private long written;
+	private String written;
 
 	/** Sync thread. */
-	void write(long at) throws IOException
+	void write(long pulledAllAt, long roundAt) throws IOException
 	{
-		if (at > 0 && at != written)
+		String s = pulledAllAt + " " + roundAt;
+		if (roundAt > 0 && !s.equals(written))
 		{
-			AtomicFiles.write(accountsDir, NAME, String.valueOf(at).getBytes(StandardCharsets.UTF_8), false);
-			written = at;
+			AtomicFiles.write(accountsDir, NAME, s.getBytes(StandardCharsets.UTF_8), false);
+			written = s;
 		}
 	}
 
-	/** 0 when it never was, or can't be read. */
-	long read()
+	/** When the round began that last pulled everything; 0 when none did, or it can't be read. */
+	long pulledAllAt()
+	{
+		return read(0);
+	}
+
+	/** When the last round began that didn't fail; 0 as above. */
+	long roundAt()
+	{
+		return read(1);
+	}
+
+	private long read(int i)
 	{
 		try
 		{
 			Filepath f = accountsDir.joinSegment(NAME);
-			return f.exists() ? Long.parseLong(new String(AtomicFiles.read(f), StandardCharsets.UTF_8).trim()) : 0;
+			return f.exists() ? Long.parseLong(new String(AtomicFiles.read(f), StandardCharsets.UTF_8).trim().split(" ")[i]) : 0;
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -66,7 +79,7 @@ final class PulledFile
 		CompletableFuture<Void> f = new CompletableFuture<>();
 		if (repeat.every(() ->
 		{
-			if (asked - read() > RECENTLY_MS)
+			if (asked - roundAt() > RECENTLY_MS)
 			{
 				f.complete(null);
 			}
@@ -76,7 +89,7 @@ final class PulledFile
 		}
 		ScheduledFuture<?> look = repeat.every(() ->
 		{
-			if (read() >= asked || clock.getAsLong() - asked > RECENTLY_MS)
+			if (pulledAllAt() >= asked || clock.getAsLong() - asked > RECENTLY_MS)
 			{
 				f.complete(null);
 			}

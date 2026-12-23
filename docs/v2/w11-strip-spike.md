@@ -37,8 +37,12 @@ it stay out of this repository.
 
 Everything above y≈193 is taken by the game (offer type, icon, description, quantity and price rows with their
 buttons, total bar). Below it, beside Confirm, the panel is empty: ≈110×62 left of Confirm (after the Back arrow) and
-≈150×62 right of it. Four 13 px lines fit, wide enough for "1,598,000,001" beside its name. The panel chips don't show keys:
+≈150×62 right of it. Four 14 px lines fit, 1 px apart, wide enough for "1,598,000,001" beside its name. The panel chips don't show keys:
 hotkeys only work while the prompt is open.
+
+**Text.** The RuneScape fonts draw their letters 2 px above the baseline, so a baseline guessed from the box or from
+`FontMetrics` is off. `Letters` centres by the height of a capital (8 px small, 10 px regular and bold); every in-game text gets its
+baseline there, and `InGameTextTest` counts the pixels.
 
 ## Options considered
 

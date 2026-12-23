@@ -85,8 +85,6 @@ not introduce a different account filename format.
 
 File access uses RuneLite’s `Filepath` API. Cross-client changes are checked once
 per second, and CSV exports use a directory selected through `Filepath.Chooser`.
-The OSRS Cloud API uses `https://api.osrs.cloud/v1/`; the
-`OSRS_CLOUD_API_BASE_URL` environment override has been removed.
 
 Recipe data is fetched from GitHub: at startup, at most once every 6 hours, the
 plugin downloads the recipe catalog from

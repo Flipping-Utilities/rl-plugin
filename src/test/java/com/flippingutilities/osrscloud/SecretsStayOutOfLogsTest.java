@@ -1,6 +1,5 @@
 package com.flippingutilities.osrscloud;
 
-import com.flippingutilities.utilities.TokenResponse;
 import com.google.gson.Gson;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -27,8 +26,7 @@ public class SecretsStayOutOfLogsTest
 		for (Object o : new Object[]{
 			gson.fromJson("{\"sessionToken\":\"" + SECRET + "\"}", SiteSession.class),
 			gson.fromJson("{\"device_code\":\"" + SECRET + "\",\"user_code\":\"ABCD\"}", SiteApi.DeviceCode.class),
-			gson.fromJson("{\"access_token\":\"" + SECRET + "\"}", SiteApi.DeviceToken.class),
-			gson.fromJson("{\"access_token\":\"" + SECRET + "\"}", TokenResponse.class)})
+			gson.fromJson("{\"access_token\":\"" + SECRET + "\"}", SiteApi.DeviceToken.class)})
 		{
 			assertTrue("the test sets it", gson.toJson(o).contains(SECRET));
 			assertFalse(o.getClass() + " shows it", o.toString().contains(SECRET));

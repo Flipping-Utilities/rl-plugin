@@ -99,9 +99,52 @@ public class HttpSyncTransportTest
 			+ "\"sideVoids\":[{\"i\":\"x\"}],\"cursor\":7}"), null);
 		TradeRecord trade = TradeRecord.builder().id("t1").account("1").itemId(1).buy(true).totalQty(1).filledQty(1).spent(1)
 			.state(TradeState.COMPLETE).createdAt(1).updatedAt(1).build();
-		SyncWire.PushResponse r = t.push("osrs", "pc", 0, Collections.singletonList(new SyncLedger.Outgoing("1", trade, 1)));
+		SyncWire.PushResponse r = t.push("osrs", "pc", 0, 7L, Collections.singletonList(new SyncLedger.Outgoing("1", trade, 1)));
 		assertEquals(SyncResult.ok("t", "t1", 7), r.getResults().get(0));
 		assertEquals("t1", SyncWire.idOf(trade));
+	}
+
+	/** The revs and the pace of the site's answers, and what the plugin sends for them; an older site has none of it. */
+	@Test
+	public void theSitesRevsAndPace() throws Exception
+	{
+		TradeRecord trade = TradeRecord.builder().id("t1").account("1").itemId(1).buy(true).totalQty(1).filledQty(1).spent(1)
+			.state(TradeState.COMPLETE).createdAt(1).updatedAt(1).build();
+		List<SyncLedger.Outgoing> batch = Collections.singletonList(new SyncLedger.Outgoing("1", trade, 1));
+		HttpSyncTransport t = transport(client(r ->
+		{
+			String path = r.url().encodedPath();
+			return path.endsWith("hello") ? "{\"protocol\":2,\"features\":[\"ledger\",\"seen\"]}"
+				: path.endsWith("lease") ? "{\"held\":false,\"heldByOther\":true,\"ttlMs\":180000,\"expiresInMs\":70000,\"renewMs\":120000,\"rev\":12}"
+				: "{\"results\":[],\"sideVoids\":[{\"i\":\"x\"}],\"base\":7,\"cursor\":9}";
+		}), null);
+		assertTrue(t.hello(null).isSeen());
+		SyncWire.Lease l = t.lease("osrs", "1", "pc", false, true, true);
+		assertEquals(180_000, l.getTtlMs());
+		assertEquals(70_000, l.getExpiresInMs());
+		assertEquals(120_000, l.getRenewMs());
+		assertEquals(Long.valueOf(12), l.getRev());
+		SyncWire.PushResponse p = t.push("osrs", "pc", 3, 7L, batch);
+		assertEquals(Long.valueOf(7), p.getBase());
+		assertEquals(Long.valueOf(9), p.getCursor());
+		assertEquals(1, p.getSideVoids());
+		assertTrue(body(requests.get(1)).get("idle").getAsBoolean());
+		assertEquals(7, body(requests.get(2)).get("seen").getAsLong());
+
+		requests.clear();
+		HttpSyncTransport old = transport(client(r -> "{\"held\":true,\"ttlMs\":120000,\"results\":[],\"cursor\":9}"), null);
+		assertFalse(old.hello(null).isSeen());
+		assertEquals(null, old.lease("osrs", "1", "pc", false, true, false).getRev());
+		assertEquals(null, old.push("osrs", "pc", 3, null, batch).getBase());
+		assertFalse(body(requests.get(1)).has("idle"));
+		assertFalse(body(requests.get(2)).has("seen"));
+	}
+
+	private static com.google.gson.JsonObject body(Request r) throws IOException
+	{
+		okio.Buffer b = new okio.Buffer();
+		r.body().writeTo(b);
+		return new com.google.gson.JsonParser().parse(b.readUtf8()).getAsJsonObject();
 	}
 
 	@Test
@@ -145,7 +188,7 @@ public class HttpSyncTransportTest
 		round.join(10_000);
 		assertTrue(String.valueOf(roundFailure.get()), roundFailure.get() instanceof IOException);
 		// the stop's own calls go through the stop client
-		t.lease("osrs", "1", "pc", true, false);
+		t.lease("osrs", "1", "pc", true, false, false);
 		assertEquals(1, requests.size());
 		assertTrue(requests.get(0).url().encodedPath().endsWith("/api/sync/v2/lease"));
 	}

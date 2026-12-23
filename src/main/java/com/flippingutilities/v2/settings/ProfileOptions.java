@@ -40,8 +40,8 @@ import net.runelite.client.util.Filepath;
  * The profile's options: {@code accountwide.json} in the game folder (the plugin directory, or its hardcore folder),
  * the same file 1.x used for its account-wide data. It is edited as a JSON tree: 2.0 reads and writes the keys it
  * knows (the offer setup {@code options} and their migration flags, custom recipes through {@code v2.recipes
- * .RecipeService}) and every other key (1.x panel sections, the slot setting, the legacy api token…) is written back
- * as it was read, so going back to 1.x loses nothing.
+ * .RecipeService}) and every other key (1.x panel sections, the slot setting, the token of 1.x's Flopper login, which
+ * 2.0 never uses…) is written back as it was read, so going back to 1.x loses nothing.
  * <p>
  * <b>Several clients.</b> Every RuneLite client on the profile has its own copy. A save re-reads the file under a lock
  * ({@code accountwide.lock}: no {@code .json} suffix, so 1.x never mistakes it for an account) and writes only the keys
@@ -62,8 +62,6 @@ public final class ProfileOptions implements LiveOptions
 	static final String MAKE_NEW_ADDITIONS = "shouldMakeNewAdditions";
 	static final String INSTA_PENDING = "pendingInstaMigrationNotice";
 	static final String INSTA_NOTICE = "instaMigrationNotice";
-	/** The token of the legacy Flipping Utilities api (Flopper). */
-	public static final String JWT = "jwt";
 	/** Whether the GE slots show the quick look and the state colors (1.x's setting in its login panel). */
 	public static final String ENHANCED_SLOTS = "enhancedSlots";
 	/** The custom recipes (owned by {@code v2.recipes.RecipeService}). */

@@ -195,7 +195,7 @@ public class HoldingsScreen extends Screen
 	public void refresh()
 	{
 		long now = ctl.sources().now();
-		ctl.load("holdings", () -> ctl.sources().getLedger().holdings(ctl.scope(), now), this::bind);
+		load("holdings", () -> ctl.sources().getLedger().holdings(ctl.scope(), now), this::bind);
 	}
 
 	private void rebind()
