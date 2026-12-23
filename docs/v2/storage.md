@@ -106,7 +106,8 @@ never the login.
 writer in `Migrator.finish`). The first load of the account's session applies it once (`SessionState.seededFrom`:
 the tracker's own session wins) and sets `seeded`. When the account is upgraded at this very login, the
 tracker starts unseeded and asks `V2Runtime.liveSeed` again after each runtime change until the account opens. The
-v1 file's last offers are not carried over: their ids are not the history's.
+v1 file's last offers are not the tracker's (their ids are not the history's), but the ones its history lacks are kept in the `v1`
+section ("What a 1.x client records").
 
 ## API
 
@@ -162,7 +163,8 @@ only grow; it ends once; a slot holds one order at a time.
 5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
    raced the cancel. (Not known to happen; counting it twice would be the harm.) Growing later than that, it is another order.
 6. **An order first seen when it was over** (at a login) is recorded only when rule 3 finds it. Else nobody saw any of it, or it is
-   journaled already: the game repeats offers until they are collected. The GE history import is for those.
+   journaled already: the game repeats offers until they are collected. The GE history import is for those. A 1.x file can say that
+   somebody saw it run (`V1LastOffers`, below); then it is recorded.
 
 | Case | Answer |
 |---|---|
@@ -177,6 +179,9 @@ only grow; it ends once; a slot holds one order at a time.
 | It ended in 2.0, waits to be collected, and a 1.x client shows it; or the other way round, once or several times | one (1) |
 | The same offer starts right after the login, before the GE is read (3 s) | two (2, 4): for the read's reconciliation a slot an order started in since the login is empty |
 | The same, nothing of it fills, the client closes within those seconds, and a 1.x client goes on with it | two (4): the start alone ended the first one |
+| Placed in 1.x with nothing filled, or found there part-filled, and over by the next login in 2.0 (the Hub updates the plugin overnight) | one, recorded (6), after an upgrade as after any visit to 1.x. Cancelled with nothing filled: nothing |
+| The same, and the order before it in the slot was just like it | two (2) |
+| An order part-filled at the upgrade ends in 2.0, 1.x drops it from its file, and the account is rebuilt | one: a trade the file lacks is carried over whole, with what the upgrade read of it |
 | An order placed in 2.0 went on in a 1.x client, and the account is rebuilt from the 1.x file | one: the file's ids of 2.0's orders (`aliases`) are read as those orders' (`V1Source.orderIds`) and kept for the next import |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
@@ -189,6 +194,11 @@ keeps the last offer of each slot in its file. An offer in a slot without one on
 exactly that last offer is recorded, whoever placed it, also when it is over and waits to be collected: under a new id, and with the
 start of the offer that was last in the slot. So:
 
+- An offer placed there isn't in its history until something of it fills, nor one it found at a login until it changes. The upgrade
+  and each import keep those, from the file's `lastOffers`, in the link (`lastOffers`: item, side, size, filled, when). The first
+  look at a slot after a login is asked against them (`V1LastOffers.withStart`), when 1.x saw the offer after 2.0 last watched the
+  account: if it can be that one further along, it was seen running, and with nothing filled then, any order that had fills by
+  then is another one (rule 2).
 - An unknown snapshot is asked against the slot's open order (rule 3), then against its last order, also when that one ended
   (`V1Sync.endedBefore`, with `SameOrder.underItsId` as for a login in 2.0): the end of an order both clients see is one end.
 - A start that is from before another order seen in the slot isn't this order's (`V1Sync.forgetForeignStarts`).
@@ -196,6 +206,9 @@ start of the offer that was last in the slot. So:
   finished one. An order that was open in the file and is gone with the next such offer was dropped by 1.x; any other the file held
   at its last import and lacks now was removed by the user, who is asked (`V1Sync.droppedBy1x`; `imported` and `openThere` in the
   link say what the file held).
+
+An import looks at every offer of the file (a restore imports all of them again), so each question is asked of the neighbours in the
+slot only, by time (`Timeline`). `LargeImportTest` compares the time for a history with that for one four times as large.
 
 `SwitchingClientsTest` plays every sequence of four visits of 2.0 and a 1.x client while one order starts, ends and waits to be
 collected, then checks it again after a rebuild and from the compressed file.

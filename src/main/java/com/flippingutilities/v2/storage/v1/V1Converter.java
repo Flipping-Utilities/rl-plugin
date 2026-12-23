@@ -94,6 +94,7 @@ public final class V1Converter
 		Scan scan = new Scan();
 		String sha1;
 		Long stamp;
+		java.util.Map<Integer, V1Offer> last;
 		try (InputStream in = digest(source.open()))
 		{
 			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
@@ -110,6 +111,7 @@ public final class V1Converter
 			report.recipeFlipGroups = s.recipeFlipGroups;
 			report.encodings = s.encodings;
 			stamp = s.lastModifiedAt;
+			last = s.lastOffers;
 		}
 		scan.findStuck();
 
@@ -164,6 +166,8 @@ public final class V1Converter
 				// a 1.x copy loaded before the upgrade carries this stamp: it holds what the conversion read
 				link.addProperty(V1Sync.STAMP0, stamp);
 			}
+
+			V1LastOffers.keep(link, last, scan::has);
 
 			if (extra != null)
 			{
@@ -448,6 +452,11 @@ public final class V1Converter
 				return complete.get(a);
 			}
 			return time[a] > time[b];
+		}
+
+		boolean has(String tradeId)
+		{
+			return bestById.get(LongIntMap.hash(tradeId), -1) >= 0;
 		}
 
 		boolean isBest(int g)

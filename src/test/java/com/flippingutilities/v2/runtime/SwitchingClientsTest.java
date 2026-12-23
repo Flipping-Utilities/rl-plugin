@@ -44,7 +44,7 @@ public class SwitchingClientsTest extends RecordingFixture
 		boolean again;
 		Order a;
 		Order b;
-		/** 2.0 saw the order run, or start. */
+		/** 2.0 saw the order run, or start, or 1.x's file says that it did. */
 		boolean known2;
 
 		@Override
@@ -326,6 +326,10 @@ public class SwitchingClientsTest extends RecordingFixture
 					x.b.seen = 2;
 				}
 			}
+		}
+		for (int i = 0; i < cases.size(); i++)
+		{
+			cases.get(i).known2 |= v < 3 && x1.sawOpen(i);
 		}
 		closed(x1);
 	}

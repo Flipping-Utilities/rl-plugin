@@ -18,6 +18,7 @@ import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.fills.RecordedAs;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
+import com.flippingutilities.v2.storage.v1.V1LastOffers;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -581,6 +582,11 @@ final class AccountRuntime
 				return;
 			}
 			String seenAs = offer.getTrade().getId();
+			if (offer.getQuality() == Quality.OFFLINE && V1LastOffers.has(store.state().v1(), offer.getTrade().getSlot()))
+			{
+				offer = V1LastOffers.withStart(store.state().v1(), offer, offlineSince(),
+					!coalescer.hasRecorded(offer.getTrade()));
+			}
 			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
 			// snapshot can come again (a restart before the tracker's state was saved, another client)
 			offer = offer.withId(aliases().getOrDefault(seenAs, seenAs));

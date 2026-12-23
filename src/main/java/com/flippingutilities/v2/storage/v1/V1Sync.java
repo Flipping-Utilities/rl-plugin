@@ -596,12 +596,11 @@ public final class V1Sync
 	}
 
 	/**
-	 * How many finished trades that came from the 1.x file {@code source} lacks: a rebuild from it would drop them. Trades deleted
-	 * in 2.0 don't count, nor those of {@code after} the upgrade, which a rebuild carries over.
+	 * How many finished trades that came from the 1.x file {@code now} lacks: a rebuild from it would drop them. Trades deleted
+	 * in 2.0 don't count, nor those from the upgrade ({@code after}) on, which a rebuild carries over.
 	 */
-	public int missingFrom(V1Source source, long after) throws IOException
+	public int missingFrom(V1BackupFile.Content now, long after) throws IOException
 	{
-		V1BackupFile.Content now = new V1BackupFile.Content(source);
 		Set<String> missing = new HashSet<>();
 		store.loadAll(e ->
 		{
@@ -612,7 +611,7 @@ public final class V1Sync
 				{
 					missing.remove(t.getId());
 				}
-				else if (e.getArrivedAt() <= after && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
+				else if (e.getArrivedAt() < after && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
 					&& !now.has(t.getId(), t.getItemId(), t.isBuy(), t.getUpdatedAt(), t.getFilledQty(), t.getSpent() / t.getFilledQty()))
 				{
 					missing.add(t.getId());
@@ -1259,6 +1258,7 @@ public final class V1Sync
 	/** Compact latest state of one journaled trade. */
 	private static final class Known
 	{
+		String id;
 		long position = -1;
 		/** First trade line (the trade was in every file written after it). */
 		long first = -1;
@@ -1307,6 +1307,7 @@ public final class V1Sync
 		throws IOException
 	{
 		long started = System.currentTimeMillis();
+		boolean latest = linked && mirrored != null; // else a file saved before the last one that was read
 		ConversionReport report = new ConversionReport();
 		report.file = file.getFileName();
 		report.fileBytes = file.size();
@@ -1414,6 +1415,10 @@ public final class V1Sync
 			});
 			report.fileVersion = s.version;
 			stamp[0] = s.lastModifiedAt;
+			if (latest)
+			{
+				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
+			}
 		}
 		Map<YearMonth, Long> base = linked ? baseFor(stamp[0]) : null;
 		Set<String> gone = new HashSet<>();
@@ -1438,7 +1443,9 @@ public final class V1Sync
 		Set<String> news = new HashSet<>();
 		if (linked)
 		{
-			forgetForeignStarts(offers.values(), known.values());
+			known.forEach((id, k) -> k.id = id);
+			Slots slots = new Slots(offers.values(), known.values());
+			forgetForeignStarts(offers, known, slots);
 			for (Map.Entry<String, V1Offer> en : offers.entrySet())
 			{
 				Known k = known.get(en.getKey());
@@ -1447,7 +1454,7 @@ public final class V1Sync
 					news.add(en.getKey());
 				}
 			}
-			continueOrders(offers, known, report, news);
+			continueOrders(offers, known, slots, report, news);
 		}
 
 		List<LedgerRecord> out = new ArrayList<>();
@@ -1502,6 +1509,7 @@ public final class V1Sync
 			List<String> superseded = new ArrayList<>();
 			Set<String> dropped = new HashSet<>();
 			Set<String> imported = idSet(v1, IMPORTED);
+			Timeline<Map.Entry<String, V1Offer>> sameItem = new Timeline<>(offers.entrySet(), e -> itemKey(e.getValue()), e -> e.getValue().time);
 			for (Map.Entry<String, Known> en : known.entrySet())
 			{
 				Known k = en.getValue();
@@ -1519,7 +1527,7 @@ public final class V1Sync
 				{
 					pending.add(id);
 				}
-				else if ((wasInFile || loadedWithIt) && droppedBy1x(k, offers, news))
+				else if ((wasInFile || loadedWithIt) && droppedBy1x(k, sameItem, news))
 				{
 					// nobody removed it: 1.x did, when the next order of the item came (whichever copy saved this file)
 					superseded.add(id);
@@ -1755,7 +1763,7 @@ public final class V1Sync
 	 * So does one under the id of an order that had ended when another was placed after it in the slot: a slot holds one order,
 	 * and a client that found the same offer there again took it for the first.
 	 */
-	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, ConversionReport report, Set<String> news)
+	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, Slots slots, ConversionReport report, Set<String> news)
 	{
 		// a slot holds one order at a time: one that another was recorded in its slot after isn't there any more
 		Known[] newest = new Known[8];
@@ -1778,6 +1786,7 @@ public final class V1Sync
 			}
 		}
 		Map<String, String> found = new LinkedHashMap<>();
+		Set<String> taken = new HashSet<>();
 		List<TradeRecord> starts = unfilled.get();
 		for (Map.Entry<String, V1Offer> en : offers.entrySet())
 		{
@@ -1789,10 +1798,10 @@ public final class V1Sync
 			{
 				continue;
 			}
-			String best = recorded ? null : seenStarting(en.getKey(), o, starts, offers, known);
+			String best = recorded ? null : seenStarting(o, starts, known, slots);
 			if (best != null)
 			{
-				if (!found.containsValue(best))
+				if (taken.add(best))
 				{
 					found.put(en.getKey(), best);
 				}
@@ -1801,7 +1810,7 @@ public final class V1Sync
 			for (String id : open)
 			{
 				Known k = known.get(id);
-				if (found.containsValue(id) || !recorded && startedLater(o, k) || recorded && k.createdAt <= self.createdAt
+				if (taken.contains(id) || !recorded && startedLater(o, k) || recorded && k.createdAt <= self.createdAt
 					|| !SameOrder.fits(k.seen(), seen(o)))
 				{
 					continue;
@@ -1816,10 +1825,11 @@ public final class V1Sync
 			}
 			if (best == null && !recorded)
 			{
-				best = endedBefore(en.getKey(), o, offers, known);
+				best = endedBefore(en.getKey(), o, offers, slots);
 			}
 			if (best != null)
 			{
+				taken.add(best);
 				found.put(en.getKey(), best);
 			}
 		}
@@ -1851,7 +1861,7 @@ public final class V1Sync
 	 * 2.0 saw the order start, and nothing of it filled in front of it: only its tracker knows of it, and under which id. It is
 	 * recorded under that one, so the tracker finds it. Null: the slot's offer isn't one of those, or another came since.
 	 */
-	private static String seenStarting(String fileId, V1Offer o, List<TradeRecord> starts, Map<String, V1Offer> offers, Map<String, Known> known)
+	private static String seenStarting(V1Offer o, List<TradeRecord> starts, Map<String, Known> known, Slots slots)
 	{
 		for (TradeRecord s : starts)
 		{
@@ -1861,10 +1871,8 @@ public final class V1Sync
 			{
 				continue;
 			}
-			boolean since = known.values().stream().anyMatch(k -> k.state != null && k.slot != null && k.slot == o.slot && k.createdAt > s.getCreatedAt()
-				&& k.createdAt < o.time) || offers.entrySet().stream().anyMatch(f -> !f.getKey().equals(fileId) && f.getValue().slot == o.slot
-				&& f.getValue().time > s.getCreatedAt() && f.getValue().time < o.time);
-			if (!since)
+			if (slots.started.between(o.slot, s.getCreatedAt() + 1, o.time).isEmpty()
+				&& slots.offers.between(o.slot, s.getCreatedAt() + 1, o.time).isEmpty())
 			{
 				o.tradeStartedAt = s.getCreatedAt();
 				return s.getId();
@@ -1878,33 +1886,22 @@ public final class V1Sync
 	 * collected, and 1.x records whatever a login shows that isn't the last thing it saw there. So the last order of the slot is
 	 * asked whether it is this one ({@link SameOrder#underItsId}, as for a login in 2.0). Null: another order.
 	 */
-	private static String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Map<String, Known> known)
+	private static String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Slots slots)
 	{
-		String last = null;
-		Known l = null;
-		for (Map.Entry<String, Known> e : known.entrySet())
-		{
-			Known k = e.getValue();
-			if (k.state != null && k.state != TradeState.ACTIVE && k.slot != null && k.slot == o.slot && k.createdAt <= o.time
-				&& (l == null || k.updatedAt > l.updatedAt || k.updatedAt == l.updatedAt && k.createdAt > l.createdAt))
-			{
-				last = e.getKey();
-				l = k;
-			}
-		}
+		Known l = slots.lastEnded(o.slot, o.time);
 		if (l == null || startedLater(o, l))
 		{
 			return null;
 		}
+		String last = l.id;
 		V1Offer own = offers.get(last);
 		if (own != null && own.isComplete())
 		{
 			return null; // 1.x has its end under its own id, and wouldn't record that twice
 		}
-		for (Map.Entry<String, V1Offer> en : offers.entrySet())
+		for (V1Offer f : slots.offers.between(o.slot, l.updatedAt + 1, o.time))
 		{
-			V1Offer f = en.getValue();
-			if (f.slot == o.slot && !en.getKey().equals(fileId) && !en.getKey().equals(last) && f.time > l.updatedAt && f.time < o.time)
+			if (f != own)
 			{
 				return null; // another order was there in between
 			}
@@ -1919,20 +1916,78 @@ public final class V1Sync
 	 * order seen in the slot since that start, in the file or by 2.0 (the user can have removed it from the file), shows it: such a
 	 * start says nothing about this order.
 	 */
-	private static void forgetForeignStarts(java.util.Collection<V1Offer> offers, java.util.Collection<Known> known)
+	private static void forgetForeignStarts(Map<String, V1Offer> offers, Map<String, Known> known, Slots slots)
 	{
 		List<V1Offer> foreign = new ArrayList<>();
-		for (V1Offer o : offers)
+		for (Map.Entry<String, V1Offer> en : offers.entrySet())
 		{
-			if (o.tradeStartedAt != null
-				&& (offers.stream().anyMatch(f -> f != o && f.slot == o.slot && f.time >= o.tradeStartedAt && f.time < o.time)
-				|| known.stream().anyMatch(k -> k.state != null && k.slot != null && k.slot == o.slot && k.updatedAt >= o.tradeStartedAt
-				&& k.updatedAt < o.time && !SameOrder.fits(k.seen(), seen(o)))))
+			V1Offer o = en.getValue();
+			Known self = known.get(en.getKey());
+			if (self != null && self.state != null && o.filled <= self.filled)
+			{
+				continue; // recorded with its start: nobody asks
+			}
+			if (o.tradeStartedAt != null && o.tradeStartedAt < o.time && (!slots.offers.between(o.slot, o.tradeStartedAt, o.time).isEmpty()
+				|| slots.seen.between(o.slot, o.tradeStartedAt, o.time).stream().anyMatch(k -> !SameOrder.fits(k.seen(), seen(o)))))
 			{
 				foreign.add(o);
 			}
 		}
 		foreign.forEach(o -> o.tradeStartedAt = null);
+	}
+
+	/** What the file and 2.0 have of each GE slot, by time. */
+	private static final class Slots
+	{
+		/** The file's offers, by their snapshot's time. */
+		final Timeline<V1Offer> offers;
+		/** The recorded orders, by when they were last seen, and by when they started. */
+		final Timeline<Known> seen;
+		final Timeline<Known> started;
+		/** For each of {@link #started} that ended: the one last seen of those up to it. */
+		private final Timeline<Known> ended;
+		private final Map<Integer, Known[]> lastOfThem = new HashMap<>();
+
+		Slots(java.util.Collection<V1Offer> offers, java.util.Collection<Known> known)
+		{
+			this.offers = new Timeline<>(offers, o -> o.slot, o -> o.time);
+			List<Known> there = new ArrayList<>();
+			List<Known> over = new ArrayList<>();
+			for (Known k : known)
+			{
+				if (k.state != null && k.slot != null)
+				{
+					there.add(k);
+					if (k.state != TradeState.ACTIVE)
+					{
+						over.add(k);
+					}
+				}
+			}
+			seen = new Timeline<>(there, k -> k.slot, k -> k.updatedAt);
+			started = new Timeline<>(there, k -> k.slot, k -> k.createdAt);
+			ended = new Timeline<>(over, k -> k.slot, k -> k.createdAt);
+		}
+
+		/** Of the orders of a slot that ended and had started by {@code at}, the one last seen; or null. */
+		Known lastEnded(int slot, long at)
+		{
+			List<Known> l = ended.of(slot);
+			Known[] last = lastOfThem.computeIfAbsent(slot, x ->
+			{
+				Known[] out = new Known[l.size()];
+				for (int i = 0; i < out.length; i++)
+				{
+					Known k = l.get(i);
+					Known b = i == 0 ? null : out[i - 1];
+					// (by start: of two last seen at once, the later one)
+					out[i] = b == null || k.updatedAt >= b.updatedAt ? k : b;
+				}
+				return out;
+			});
+			int n = ended.firstAt(l, at + 1);
+			return n == 0 ? null : last[n - 1];
+		}
 	}
 
 	/**
@@ -1963,24 +2018,26 @@ public final class V1Sync
 	 * .deletePreviousOffersForTrade}). So one that was open in the file is gone with the next such offer, and only with that: when
 	 * the next one was there already, somebody removed it.
 	 */
-	private static boolean droppedBy1x(Known k, Map<String, V1Offer> offers, Set<String> news)
+	private static boolean droppedBy1x(Known k, Timeline<Map.Entry<String, V1Offer>> offers, Set<String> news)
 	{
 		if (k.state != TradeState.ACTIVE && !k.openInFile || k.slot == null)
 		{
 			return false;
 		}
 		long since = k.openInFile ? k.inFileAt : k.updatedAt;
-		String next = null;
-		for (Map.Entry<String, V1Offer> en : offers.entrySet())
-		{
-			V1Offer o = en.getValue();
-			if (o.slot == k.slot && o.itemId == k.itemId && o.buy == k.buy && o.time > since
-				&& (next == null || o.time < offers.get(next).time))
-			{
-				next = en.getKey();
-			}
-		}
-		return next != null && news.contains(next);
+		Map.Entry<String, V1Offer> next = offers.next(itemKey(k.slot, k.itemId, k.buy), since);
+		return next != null && news.contains(next.getKey());
+	}
+
+	private static long itemKey(V1Offer o)
+	{
+		return itemKey(o.slot, o.itemId, o.buy);
+	}
+
+	/** An item's offers of one side in one slot. */
+	private static long itemKey(int slot, int itemId, boolean buy)
+	{
+		return ((long) itemId << 8 | slot & 0x7f) << 1 | (buy ? 1 : 0);
 	}
 
 	/** The file knows better how it stands: an order open here ended there, or one whose end was a guess shows again. */

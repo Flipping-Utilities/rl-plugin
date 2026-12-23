@@ -38,6 +38,8 @@ import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import com.flippingutilities.v2.storage.v1.V1Archive;
+import com.flippingutilities.v2.storage.v1.V1BackupFile;
+import com.flippingutilities.v2.storage.v1.V1LastOffers;
 import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Files;
 import com.flippingutilities.v2.storage.v1.V1Source;
@@ -4424,6 +4426,8 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement kept;
 		/** Those of them, and others, to write into the file when the user asks ({@link V1Sync#REMIRROR}). */
 		com.google.gson.JsonElement remirror;
+		/** What 1.x saw in the GE slots last ({@link V1LastOffers}): the file read again can be an older copy. */
+		com.google.gson.JsonElement lastOffers;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<LedgerRecord> choices = new ArrayList<>();
 	}
@@ -4503,11 +4507,12 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject state = a.store.state().json();
 		r.sync = state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
 			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
+		catchUp(a);
+		V1BackupFile.Content file = new V1BackupFile.Content(V1Archive.fullSource(profile.gameRoot(), hash, r.file).withOrderIds(a.v1.orderIds()));
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		if (!m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
-			catchUp(a);
-			int missing = a.v1.missingFrom(V1Archive.fullSource(profile.gameRoot(), hash, r.file), r.cutover);
+			int missing = a.v1.missingFrom(file, r.cutover);
 			if (missing > 0)
 			{
 				throw new IllegalStateException(r.file + " lacks " + missing + " trades 2.0 has from it, and there is no readable copy"
@@ -4542,6 +4547,7 @@ public final class V2Runtime implements AutoCloseable
 				r.orderIdsByFile = a.v1.orderIds();
 				r.kept = a.store.state().v1().get(V1Sync.KEPT);
 				r.remirror = a.store.state().v1().get(V1Sync.REMIRROR);
+				r.lastOffers = a.store.state().v1().get(V1LastOffers.KEY);
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
@@ -4555,9 +4561,12 @@ public final class V2Runtime implements AutoCloseable
 					{
 						r.choices.add(rec);
 					}
-					else if (e.getArrivedAt() > r.cutover && (rec instanceof TradeRecord
-						|| rec instanceof com.flippingutilities.v2.model.FillRecord
-						|| rec instanceof com.flippingutilities.v2.model.MovementRecord))
+					// the first login's offers can come in the millisecond of the upgrade; and 1.x drops an order it had open once the
+					// next one of the item comes: all of it is 2.0's then, what the upgrade read of it too
+					else if (rec instanceof TradeRecord && (e.getArrivedAt() >= r.cutover || !file.has(((TradeRecord) rec).getId()))
+						|| rec instanceof com.flippingutilities.v2.model.FillRecord && (e.getArrivedAt() >= r.cutover
+						|| !file.has(((com.flippingutilities.v2.model.FillRecord) rec).getTradeId()))
+						|| rec instanceof com.flippingutilities.v2.model.MovementRecord && e.getArrivedAt() > r.cutover)
 					{
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
@@ -4740,6 +4749,14 @@ public final class V2Runtime implements AutoCloseable
 		if (r.remirror != null)
 		{
 			a.store.state().v1().add(V1Sync.REMIRROR, r.remirror);
+		}
+		if (r.lastOffers != null)
+		{
+			a.store.state().v1().add(V1LastOffers.KEY, r.lastOffers);
+		}
+		else
+		{
+			a.store.state().v1().remove(V1LastOffers.KEY);
 		}
 		if (r.orderIds != null)
 		{

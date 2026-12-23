@@ -313,6 +313,7 @@ the checkout, which is the case in CI.
 | WP1 first start: every file, the logged-in one first; no-id files wait for login; failed → empty history, Retry rebuilds; earlier betas' accounts frozen; hardcore untouched; review rebuilds | `FirstStartUpgradeTest` | pass |
 | WP1 offers while an account isn't open (upgrade, follower, rebuild), folded once even twice over | `OffersDuringUpgradeTest` | pass |
 | WP1 rebuild carries 2.0's facts and choices, idempotent across rebuilds | `RebuildCarriesFactsTest` | pass |
+| Orders open in 1.x at the upgrade or after a visit there, with nothing filled or part-filled, that end before 2.0 looks or after; the same item again in the slot; 1.x opened once more; a rebuild | `OpenIn1xTest`, `SwitchingClientsTest`, `RandomPlayTest` | pass |
 | WP1 a 2.0 client next to the Plugin Hub release; renames 1.x made while 2.0 was away | `OneClientIsOneXTest`, `RenamedWhileAwayTest` | pass |
 | No v1 file write outside the escape hatch (every multi-client test) | `MultiClientFixture.assertV1FilesUntouched` | pass |
 | Broken file: nothing touched, Retry works | `brokenFileFailsWithoutTouchingAnythingAndRetryWorks`, client | pass |
