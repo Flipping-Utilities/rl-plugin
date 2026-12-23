@@ -15,6 +15,7 @@ import com.flippingutilities.v2.ui.model.LiveSource;
 import com.flippingutilities.v2.ui.model.SessionStrip;
 import com.flippingutilities.v2.ui.model.SlotRow;
 import com.flippingutilities.v2.ui.model.SlotState;
+import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.TradeSnapshot;
 import com.flippingutilities.v2.ui.model.WatchRow;
 import com.flippingutilities.v2.live.LiveTax;
@@ -129,6 +130,18 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			throw new IllegalStateException("no stars");
 		}
 
+		/** What typing in the GE search lists the item, on the first of these accounts that starred it, or null. */
+		default String searchCode(Set<String> accounts, int itemId)
+		{
+			return null;
+		}
+
+		/** Changes that code on these accounts, all of which starred the item; returns the undo. */
+		default Runnable setSearchCode(Set<String> accounts, int itemId, String name, String code)
+		{
+			throw new IllegalStateException("no stars");
+		}
+
 		/** Changes when the stars did. */
 		default long starsVersion()
 		{
@@ -170,6 +183,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		this.host = host;
 		this.live = live == null ? NO_LIVE : live;
 		this.directory = directory;
+		this.edits = new TradeEdits(runtimes, host::zone);
 		this.names = names;
 	}
 
@@ -806,6 +820,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		for (String a : accounts(scope))
 		{
 			LedgerEngine.ItemHistory h = join(engine.itemHistory(a, itemId));
+			TradeEdits.Item edit = edits.item(a, h);
 			for (TransactionRecord x : h.getTransactions())
 			{
 				if (!a.equals(x.getAccount()) || (hidden != null && x.getClosedAt() < hidden))
@@ -816,7 +831,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 				{
 					periodProfit += x.getProfit();
 				}
-				all.add(entry(x, itemId, accountNames.get(a)));
+				all.add(edit.mark(entry(x, accountNames.get(a)), x).build());
 			}
 			for (com.flippingutilities.v2.ledger.StoredRecord s : h.getFacts())
 			{
@@ -839,11 +854,19 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 					byType.merge(type, u.qty(), Long::sum);
 					held += u.qty();
 					cost += c;
-					all.add(HistoryEntry.builder().key(a + ":h:" + u.ref + ":" + u.from).kind(type == MoveTarget.INVEST
+					all.add(edit.mark(HistoryEntry.builder().key(a + ":h:" + u.ref + ":" + u.from).kind(type == MoveTarget.INVEST
 							? HistoryKind.INVEST : type == MoveTarget.KEPT ? HistoryKind.KEPT : HistoryKind.HOLDING)
 						.atMs(u.orderTime).qtyText(UiFormat.qty(u.qty()) + " bought")
 						.detail(UiFormat.price(u.qty() > 0 ? c / u.qty() : 0) + " ea" + UiFormat.DOT + "in " + type.label)
-						.sideText(UiFormat.approxDuration(nowMs - u.orderTime)).accountName(accountNames.get(a)).build());
+						.sideText(UiFormat.approxDuration(nowMs - u.orderTime)).accountName(accountNames.get(a)),
+						u.ref).build());
+				}
+			}
+			for (HistoryEntry e : edit.rows(accountNames.get(a)))
+			{
+				if (hidden == null || e.getAtMs() >= hidden)
+				{
+					all.add(e);
 				}
 			}
 		}
@@ -874,7 +897,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			.kindCounts(counts).page(page).pages(pages).heldByType(byType).fills(fills).build();
 	}
 
-	private static HistoryEntry entry(TransactionRecord x, int itemId, String accountName)
+	private static HistoryEntry.HistoryEntryBuilder entry(TransactionRecord x, String accountName)
 	{
 		HistoryKind kind;
 		switch (x.getType())
@@ -926,7 +949,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			.qtyText(qty > 0 ? UiFormat.qty(qty) : "")
 			.detail(detail + (legacy && x.getType() != TxKind.WRITEOFF ? UiFormat.DOT + "from 1.x" : ""))
 			.profit(x.getProfit()).accountName(accountName)
-			.swappable(!legacy && (x.getType() == TxKind.FLIP || x.getType() == TxKind.REVERSE)).build();
+			.swappable(!legacy && (x.getType() == TxKind.FLIP || x.getType() == TxKind.REVERSE));
 	}
 
 	/** All-time profit per item of a set of accounts, at a ledger generation (the search runs per keystroke). */
@@ -1022,6 +1045,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			case MOVE:
 			case MARK_GONE:
 			case SWAP:
+			case EDIT_TRADES:
 				return true;
 			case RESET_SESSION:
 			case HIDE_HISTORY:
@@ -1084,6 +1108,59 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		String n = itemName == null ? name(itemId) : itemName;
 		return ActionResult.done((starred ? "Starred " : "Unstarred ") + n, host.setStarred(change, itemId, n, starred));
+	}
+
+	/** Longer than anybody types in the GE search to list an item. */
+	private static final int MAX_CODE = 20;
+
+	@Override
+	public String searchCode(AccountScope scope, int itemId)
+	{
+		return host.searchCode(accounts(scope), itemId);
+	}
+
+	@Override
+	public ActionResult setSearchCode(AccountScope scope, int itemId, String itemName, String code)
+	{
+		String c = code == null ? "" : code.trim();
+		if (c.isEmpty() || c.length() > MAX_CODE)
+		{
+			return ActionResult.failed(c.isEmpty() ? "Type what should list it" : "At most " + MAX_CODE + " characters");
+		}
+		Set<String> starredOn = accounts(scope).stream().filter(a -> host.starred(Collections.singleton(a)).contains(itemId))
+			.collect(Collectors.toCollection(java.util.LinkedHashSet::new));
+		if (starredOn.isEmpty())
+		{
+			return ActionResult.failed("Star the item first");
+		}
+		String n = itemName == null ? name(itemId) : itemName;
+		return ActionResult.done("Typing \"" + c + "\" in the GE search lists " + n, host.setSearchCode(starredOn, itemId, n, c));
+	}
+
+	private final TradeEdits edits;
+
+	@Override
+	public List<TradeChoice> tradesOf(AccountScope scope, int itemId, String historyKey)
+	{
+		return historyKey == null || !onLedger(scope) ? Collections.emptyList() : edits.choices(accounts(scope), itemId, historyKey);
+	}
+
+	@Override
+	public ChangePreview previewTakeBack(int itemId, String choiceKey)
+	{
+		return edits.preview(itemId, choiceKey);
+	}
+
+	@Override
+	public ActionResult takeBack(int itemId, String choiceKey)
+	{
+		return edits.apply(itemId, choiceKey);
+	}
+
+	@Override
+	public ActionResult bringBack(int itemId, String historyKey)
+	{
+		return edits.bringBack(itemId, historyKey);
 	}
 
 	/** {@code account:item:pool} → the open units, FIFO. */

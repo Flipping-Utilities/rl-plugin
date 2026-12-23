@@ -27,6 +27,7 @@ import com.flippingutilities.v2.ui.model.RuleSummary;
 import com.flippingutilities.v2.ui.model.SearchHit;
 import com.flippingutilities.v2.ui.model.SidebarActions;
 import com.flippingutilities.v2.ui.model.SwapPreview;
+import com.flippingutilities.v2.ui.model.TradeChoice;
 import com.flippingutilities.v2.ui.model.UnresolvedChoice;
 import com.flippingutilities.v2.ui.model.UnresolvedDetail;
 import com.flippingutilities.v2.ui.model.UnresolvedKind;
@@ -888,6 +889,42 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		public ActionResult setStarred(AccountScope scope, int itemId, String itemName, boolean starred)
 		{
 			return d.setStarred(scope, itemId, itemName, starred);
+		}
+
+		@Override
+		public String searchCode(AccountScope scope, int itemId)
+		{
+			return d.searchCode(scope, itemId);
+		}
+
+		@Override
+		public ActionResult setSearchCode(AccountScope scope, int itemId, String itemName, String code)
+		{
+			return d.setSearchCode(scope, itemId, itemName, code);
+		}
+
+		@Override
+		public List<TradeChoice> tradesOf(AccountScope scope, int itemId, String historyKey)
+		{
+			return d.tradesOf(scope, itemId, historyKey);
+		}
+
+		@Override
+		public ChangePreview previewTakeBack(int itemId, String choiceKey)
+		{
+			return d.previewTakeBack(itemId, choiceKey);
+		}
+
+		@Override
+		public ActionResult takeBack(int itemId, String choiceKey)
+		{
+			return d.takeBack(itemId, choiceKey);
+		}
+
+		@Override
+		public ActionResult bringBack(int itemId, String historyKey)
+		{
+			return d.bringBack(itemId, historyKey);
 		}
 
 		@Override

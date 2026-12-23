@@ -64,6 +64,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 	static final String UNRESOLVED_OLDER = "unresolvedOlder";
 	static final String UNRESOLVED_RESOLVED = "unresolvedResolved";
 	static final String SWAP = "swap";
+	static final String TAKE_BACK = "takeBack";
 	static final String ABOUT = "about";
 	static final String SEARCH = "search";
 	static final String OFFER_SETUP = "offerSetup";
@@ -129,6 +130,7 @@ public class SidebarPanel extends PluginPanel implements Nav
 		pages.put(UNRESOLVED_OLDER, () -> new UnresolvedOlderScreen(ctl, this));
 		pages.put(UNRESOLVED_RESOLVED, () -> new UnresolvedResolvedScreen(ctl, this));
 		pages.put(SWAP, () -> new SwapScreen(ctl, this));
+		pages.put(TAKE_BACK, () -> new TakeBackScreen(ctl, this));
 		pages.put(ABOUT, () -> new AboutScreen(ctl, this, this.host));
 		pages.put(SEARCH, () -> new SearchScreen(ctl, this));
 		pages.put(OFFER_SETUP, () -> new OfferSetupScreen(ctl, this));
@@ -489,6 +491,12 @@ public class SidebarPanel extends PluginPanel implements Nav
 	}
 
 	@Override
+	public void openTakeBack(int itemId, String itemName, String historyKey)
+	{
+		push(new Entry(TAKE_BACK, itemId, itemName, historyKey));
+	}
+
+	@Override
 	public void openAbout()
 	{
 		push(new Entry(ABOUT, 0, null, null));
@@ -586,6 +594,9 @@ public class SidebarPanel extends PluginPanel implements Nav
 				break;
 			case SWAP:
 				this.<SwapScreen>show(SWAP).show(e.itemId, e.key);
+				break;
+			case TAKE_BACK:
+				this.<TakeBackScreen>show(TAKE_BACK).show(e.itemId, e.key);
 				break;
 			default:
 				show(e.card).refresh();
