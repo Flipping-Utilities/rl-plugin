@@ -3,10 +3,13 @@ package com.flippingutilities.osrscloud;
 /**
  * The wait before the next attempt after failed syncs (sync v2): doubles from {@code minMs}
  * with each failure up to {@code maxMs}, never shorter than the server's Retry-After, the longest at once for a refusal
- * that retrying won't fix, plus up to 20 % of jitter so PCs that failed together don't come back together.
+ * that retrying won't fix, plus a random part as long as the wait itself ({@link #MAX_JITTER_MS} at most), so PCs that failed
+ * together (a restart of the site) don't come back together.
  */
 public final class RetryBackoff
 {
+	static final long MAX_JITTER_MS = 60_000;
+
 	private RetryBackoff()
 	{
 	}
@@ -21,6 +24,6 @@ public final class RetryBackoff
 	{
 		long backoff = permanent ? maxMs : Math.min(maxMs, minMs << Math.min(Math.max(failures, 1) - 1, 10));
 		backoff = Math.max(backoff, retryAfterMs);
-		return backoff + (long) (unitJitter * backoff * 0.2);
+		return backoff + (long) (unitJitter * Math.min(backoff, MAX_JITTER_MS));
 	}
 }

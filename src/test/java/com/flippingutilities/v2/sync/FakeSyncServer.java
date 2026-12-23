@@ -41,13 +41,23 @@ import java.util.function.LongSupplier;
  */
 public final class FakeSyncServer
 {
-	static final long TTL_MS = 120_000;
+	/** The site's paces (its lease.ts): while the account is used, and for a client that says nothing changed for a while. */
+	public static final long TTL_MS = 180_000;
+	public static final long RENEW_MS = 120_000;
+	public static final long IDLE_TTL_MS = 300_000;
+	public static final long IDLE_RENEW_MS = 240_000;
 	private static final Set<String> USER_VOIDS = new HashSet<>(Arrays.asList("decision", "revert", "delete", "cascade"));
 
 	private final LongSupplier clock;
 	private final Map<String, UserData> users = new HashMap<>();
 	/** Account ids are global on the site: the user who registered each. */
 	private final Map<String, String> owners = new HashMap<>();
+	/** A site from before {@code seen}: no revs in its answers, a lease of 120 s renewed every 30 s. */
+	public volatile boolean old;
+	/** The interval its lease answers ask for instead of {@link #RENEW_MS}, 0: none. */
+	public volatile long renewMs;
+	/** The length of its leases instead of {@link #TTL_MS}, 0: none. */
+	public volatile long ttlMs;
 
 	public FakeSyncServer(LongSupplier clock)
 	{
@@ -65,21 +75,22 @@ public final class FakeSyncServer
 				{
 					long rev = data(user).rev;
 					return SyncWire.Hello.builder().protocol(2).schema(1).taxVersion(1).minClient("2.0.0")
-						.maxPushRecords(10_000).maxPull(10_000).leaseTtlMs(TTL_MS).leaseRenewMs(30_000)
+						.maxPushRecords(10_000).maxPull(10_000).leaseTtlMs(old ? 120_000 : TTL_MS)
+						.leaseRenewMs(old ? 30_000 : RENEW_MS).seen(!old)
 						.cursor(rev).resync(since != null && since > rev).build();
 				}
 			}
 
 			@Override
-			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing) throws SyncException
+			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle) throws SyncException
 			{
-				return FakeSyncServer.this.lease(user, accountId, deviceId, release);
+				return FakeSyncServer.this.lease(user, accountId, deviceId, release, idle && !old);
 			}
 
 			@Override
-			public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+			public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 			{
-				return FakeSyncServer.this.push(user, deviceId, since, records);
+				return FakeSyncServer.this.push(user, deviceId, since, old ? null : seen, records);
 			}
 
 			@Override
@@ -103,6 +114,18 @@ public final class FakeSyncServer
 		owners.putIfAbsent(t.getAccount(), user);
 		d.trades.put(t.getId(), t);
 		store(d, "t:" + t.getId(), t);
+	}
+
+	/** Its database went back to a backup from before the user's first push. */
+	public synchronized void forget(String user)
+	{
+		users.remove(user);
+	}
+
+	/** Another of the user's games wrote: one rev sequence for all of them. */
+	public synchronized void bumpRev(String user)
+	{
+		data(user).rev++;
 	}
 
 	/** Every live (not voided) transaction of the user, by id. */
@@ -176,7 +199,7 @@ public final class FakeSyncServer
 
 	// ------------------------------------------------------------------ lease
 
-	private synchronized SyncWire.Lease lease(String user, String account, String device, boolean release)
+	private synchronized SyncWire.Lease lease(String user, String account, String device, boolean release, boolean idle)
 		throws SyncException
 	{
 		UserData d = data(user);
@@ -192,7 +215,13 @@ public final class FakeSyncServer
 		Lease l = d.leases.computeIfAbsent(account, a -> new Lease());
 		boolean mine = device.equals(l.device);
 		boolean free = l.device == null || l.expiresAt <= now;
-		SyncWire.Lease.LeaseBuilder out = SyncWire.Lease.builder().accountId(account);
+		long ttl = old ? 120_000 : ttlMs > 0 ? ttlMs : idle ? IDLE_TTL_MS : TTL_MS;
+		SyncWire.Lease.LeaseBuilder out = SyncWire.Lease.builder().accountId(account).ttlMs(ttl);
+		if (!old)
+		{
+			out.rev(d.rev).renewMs(renewMs > 0 ? renewMs : idle ? IDLE_RENEW_MS : RENEW_MS)
+				.expiresInMs(release ? 0 : mine || free ? ttl : l.expiresAt - now);
+		}
 		if (release)
 		{
 			if (mine)
@@ -211,18 +240,19 @@ public final class FakeSyncServer
 			l.epoch++;
 			l.acquiredRev = d.rev;
 		}
-		l.expiresAt = now + TTL_MS;
+		l.expiresAt = now + ttl;
 		return out.held(true).epoch(l.epoch).expiresAt(l.expiresAt).acquiredRev(l.acquiredRev).build();
 	}
 
 	private String leaseProblem(UserData d, String account, String device, long since)
 	{
+		boolean stale = pushSeen != null && pushSeen != pushBase;
 		Lease l = d.leases.get(account);
 		if (l == null || !device.equals(l.device))
 		{
 			return SyncResult.LEASE_NOT_HELD;
 		}
-		return since < l.acquiredRev ? SyncResult.PULL_REQUIRED : null;
+		return stale || since < l.acquiredRev ? SyncResult.PULL_REQUIRED : null;
 	}
 
 	// ------------------------------------------------------------------ push
@@ -231,9 +261,15 @@ public final class FakeSyncServer
 		Kinds.ACCOUNT, Kinds.GROUP, Kinds.POLICY, Kinds.TRADE, Kinds.FILL, Kinds.MOVEMENT, Kinds.VOID,
 		Kinds.TRANSACTION, Kinds.DECISION, Kinds.SUGGESTION);
 
-	private synchronized SyncWire.PushResponse push(String user, String device, long since, List<SyncLedger.Outgoing> in)
+	/** Of the push being applied: what the client had seen, and the rev before it. */
+	private Long pushSeen;
+	private long pushBase;
+
+	private synchronized SyncWire.PushResponse push(String user, String device, long since, Long seen, List<SyncLedger.Outgoing> in)
 	{
 		UserData d = data(user);
+		pushSeen = seen;
+		pushBase = d.rev;
 		SyncResult[] results = new SyncResult[in.size()];
 		List<String> sideVoids = new ArrayList<>();
 		// the wire round trip: what the site would decode
@@ -281,10 +317,12 @@ public final class FakeSyncServer
 		{
 			if (device.equals(x.device) && x.expiresAt > clock.getAsLong())
 			{
-				x.expiresAt = clock.getAsLong() + TTL_MS;
+				x.expiresAt = Math.max(x.expiresAt, clock.getAsLong() + (old ? 120_000 : TTL_MS));
 			}
 		}
-		return SyncWire.PushResponse.builder().results(Arrays.asList(results)).build();
+		SyncWire.PushResponse.PushResponseBuilder out = SyncWire.PushResponse.builder().results(Arrays.asList(results))
+			.sideVoids(sideVoids.size());
+		return old ? out.build() : out.base(pushBase).cursor(d.rev).build();
 	}
 
 	private static String accountOf(LedgerRecord r)
@@ -698,7 +736,7 @@ public final class FakeSyncServer
 		{
 			out.add(HttpSyncTransport.decode(s.json.deepCopy()));
 		}
-		long cursor = slice.isEmpty() ? since : slice.get(slice.size() - 1).rev;
+		long cursor = !more && !old ? Math.max(since, d.rev) : slice.isEmpty() ? since : slice.get(slice.size() - 1).rev;
 		return SyncWire.PullPage.builder().records(out).cursor(cursor).hasMore(more).build();
 	}
 
@@ -729,19 +767,19 @@ public final class FakeSyncServer
 		}
 
 		@Override
-		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+		public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle)
 			throws IOException, SyncException
 		{
 			check();
-			return inner.lease(game, accountId, deviceId, release, playing);
+			return inner.lease(game, accountId, deviceId, release, playing, idle);
 		}
 
 		@Override
-		public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+		public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 			throws IOException, SyncException
 		{
 			check();
-			return inner.push(game, deviceId, since, records);
+			return inner.push(game, deviceId, since, seen, records);
 		}
 
 		@Override

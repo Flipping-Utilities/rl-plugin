@@ -129,14 +129,15 @@ public class HttpSyncTransport implements SyncTransport
 			.maxPull(integer(limits, "pullMax", 1000))
 			.leaseTtlMs(number(lease, "ttlMs", 120_000))
 			.leaseRenewMs(number(lease, "renewMs", 30_000))
-			.cursor(o.has("cursor") && !o.get("cursor").isJsonNull() ? o.get("cursor").getAsLong() : null)
+			.seen(has(o, "features", "seen"))
+			.cursor(rev(o, "cursor"))
 			// "resync": null is false (has() is true for a JSON null)
 			.resync(bool(o, "resync"))
 			.build();
 	}
 
 	@Override
-	public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing)
+	public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle)
 		throws IOException, SyncException
 	{
 		JsonObject body = new JsonObject();
@@ -145,6 +146,10 @@ public class HttpSyncTransport implements SyncTransport
 		body.addProperty("deviceId", deviceId);
 		body.addProperty("op", release ? "release" : "acquire");
 		body.addProperty("playing", playing);
+		if (idle)
+		{
+			body.addProperty("idle", true);
+		}
 		JsonObject o = object(send(request(url("lease").build(), false).post(json(body.toString())).build()));
 		return SyncWire.Lease.builder()
 			.accountId(str(o, "accountId"))
@@ -153,11 +158,15 @@ public class HttpSyncTransport implements SyncTransport
 			.expiresAt(number(o, "expiresAt", 0))
 			.acquiredRev(number(o, "acquiredRev", 0))
 			.heldByOther(bool(o, "heldByOther"))
+			.ttlMs(number(o, "ttlMs", 0))
+			.expiresInMs(number(o, "expiresInMs", 0))
+			.renewMs(number(o, "renewMs", 0))
+			.rev(rev(o, "rev"))
 			.build();
 	}
 
 	@Override
-	public SyncWire.PushResponse push(String game, String deviceId, long since, List<SyncLedger.Outgoing> records)
+	public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 		throws IOException, SyncException
 	{
 		JsonArray array = new JsonArray();
@@ -169,6 +178,10 @@ public class HttpSyncTransport implements SyncTransport
 		body.addProperty("deviceId", deviceId);
 		body.addProperty("game", game);
 		body.addProperty("since", since);
+		if (seen != null)
+		{
+			body.addProperty("seen", seen);
+		}
 		body.add("records", array);
 		byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
 		Request.Builder request = request(url("push").build(), false);
@@ -193,7 +206,13 @@ public class HttpSyncTransport implements SyncTransport
 			results.add(new SyncResult(str(r, "k"), str(r, "id"), str(r, "status"),
 				r.has("rev") && !r.get("rev").isJsonNull() ? r.get("rev").getAsLong() : null, str(r, "reason"), conflicts));
 		}
-		return SyncWire.PushResponse.builder().results(results).build();
+		int sideVoids = 0;
+		for (JsonElement ignored : arr(o, "sideVoids"))
+		{
+			sideVoids++;
+		}
+		return SyncWire.PushResponse.builder().results(results).sideVoids(sideVoids).base(rev(o, "base")).cursor(rev(o, "cursor"))
+			.build();
 	}
 
 	@Override
@@ -464,6 +483,24 @@ public class HttpSyncTransport implements SyncTransport
 	private static int integer(JsonObject o, String key, int fallback)
 	{
 		return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsInt() : fallback;
+	}
+
+	private static Long rev(JsonObject o, String key)
+	{
+		return o.has(key) && !o.get(key).isJsonNull() ? Long.valueOf(o.get(key).getAsLong()) : null;
+	}
+
+	/** Whether the list {@code key} has the word. */
+	private static boolean has(JsonObject o, String key, String word)
+	{
+		for (JsonElement e : arr(o, key))
+		{
+			if (e.isJsonPrimitive() && word.equals(e.getAsString()))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static long number(JsonObject o, String key, long fallback)

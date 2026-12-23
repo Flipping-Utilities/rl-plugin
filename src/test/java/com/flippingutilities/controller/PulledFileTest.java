@@ -63,14 +63,20 @@ public class PulledFileTest
 		assertFalse("the caller's thread reads no file", never.isDone());
 		first.run();
 		assertTrue("nobody ever synced here", never.isDone());
-		syncs.write(clock.get());
+		long pulled = clock.get();
+		syncs.write(pulled, pulled);
+		clock.addAndGet(8 * 60_000);
+		syncs.write(pulled, clock.get()); // quiet since: its rounds had nothing to ask the site
 		clock.addAndGet(20_000);
 		CompletableFuture<Void> pull = other.next(this::repeat);
 		first.run();
 		look.run();
 		assertFalse("the last round began before", pull.isDone());
 		clock.addAndGet(3_000);
-		syncs.write(clock.get());
+		syncs.write(pulled, clock.get());
+		look.run();
+		assertFalse("a round that asked nothing isn't an answer", pull.isDone());
+		syncs.write(clock.get(), clock.get());
 		look.run();
 		assertTrue(pull.isDone());
 	}
@@ -78,13 +84,13 @@ public class PulledFileTest
 	@Test
 	public void doesntWaitForAClientThatStoppedSyncing() throws Exception
 	{
-		syncs.write(clock.get());
+		syncs.write(clock.get(), clock.get());
 		clock.addAndGet(PulledFile.RECENTLY_MS + 1);
 		CompletableFuture<Void> stopped = other.next(this::repeat);
 		first.run();
 		assertTrue(stopped.isDone());
 		assertNull("the thread is gone: nothing to wait for", other.next((r, ms) -> null));
-		syncs.write(clock.get());
+		syncs.write(clock.get(), clock.get());
 		CompletableFuture<Void> pull = other.next(this::repeat);
 		clock.addAndGet(PulledFile.RECENTLY_MS + 1);
 		look.run();
@@ -96,6 +102,7 @@ public class PulledFileTest
 	{
 		Filepath dir = Filepath.Unchecked.getRooted(Files.createTempDirectory("pulled-"));
 		dir.joinSegment(PulledFile.NAME).write("not a time");
-		assertEquals(0, new PulledFile(dir, clock::get).read());
+		assertEquals(0, new PulledFile(dir, clock::get).pulledAllAt());
+		assertEquals(0, new PulledFile(dir, clock::get).roundAt());
 	}
 }
