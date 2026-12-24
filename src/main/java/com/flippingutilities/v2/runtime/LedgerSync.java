@@ -1137,6 +1137,10 @@ public final class LedgerSync implements SyncLedger
 						s.dirty = true;
 					}
 				}
+				else if (SyncResult.LEASE_NOT_HELD.equals(r.code()) && derived(g.getRecord()) && ofAnother(g, a))
+				{
+					leaveToItsWriter(g, s, reload);
+				}
 				else if (!r.isLeaseProblem())
 				{
 					rejected++;
@@ -1157,6 +1161,48 @@ public final class LedgerSync implements SyncLedger
 		{
 			// lines journaled by a refusal (a 1.x result kept for its numbers) are taken in like pulled ones
 			runtime.engine().settleRemote().join();
+		}
+	}
+
+	/**
+	 * Whether a line is another account's result that this PC doesn't write. Without sync, what follows from a trade or a choice is in
+	 * the journal of the account it was made in, also when it is the result of one linked with it. Ledger thread.
+	 */
+	private boolean ofAnother(Outgoing g, AccountRuntime a) throws IOException
+	{
+		LedgerRecord r = g.getRecord();
+		if (r instanceof VoidRecord)
+		{
+			return hashesNow(g.getAccount(), a).txPos.get(idHash(((VoidRecord) r).getTransactionId())) == LongLongMap.MISSING;
+		}
+		String owner = accountOf(r);
+		return owner != null && !owner.equals(g.getAccount()) && !runtime.engine().writes(owner);
+	}
+
+	/**
+	 * The site refused such a line because another PC writes that account, and would refuse it every round. It goes here too. Its items
+	 * are calculated again: whoever writes the account writes what it said, this PC if it gets the lease ({@link
+	 * LedgerEngine#waitForWriter}). Never a line the site has: that one it answers with "unchanged". Ledger thread.
+	 */
+	private void leaveToItsWriter(Outgoing g, Acct s, Map<String, Set<Integer>> reload) throws IOException
+	{
+		long p = g.getToken();
+		runtime.ledgerStore().markDead(g.getAccount(), Collections.singleton(p));
+		s.retry.remove(p);
+		s.dirty = true;
+		dropped++;
+		hashes.remove(g.getAccount());
+		asksForItsOwner(g.getAccount(), g.getRecord(), g.getItems());
+		reloadItems(reload, g.getAccount(), g.getItems());
+	}
+
+	/** A result of another account goes from this journal: it is still work for that account's writer, maybe this PC. Ledger thread. */
+	private void asksForItsOwner(String journal, LedgerRecord r, int[] items)
+	{
+		String owner = r instanceof VoidRecord ? null : accountOf(r);
+		if (owner != null && !owner.equals(journal))
+		{
+			runtime.engine().waitForWriter(owner, items == null ? new int[0] : items).join();
 		}
 	}
 
@@ -3985,6 +4031,7 @@ public final class LedgerSync implements SyncLedger
 						&& !flying.contains(p) && derived(en.getRecord()))
 					{
 						drop.add(p);
+						asksForItsOwner(account, en.getRecord(), en.getItems());
 					}
 				});
 				if (stoppedAt[0] >= 0)
