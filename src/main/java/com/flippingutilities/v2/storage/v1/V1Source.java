@@ -52,9 +52,9 @@ public class V1Source
 		return Math.max(own, arrivals.getOrDefault(id, own));
 	}
 
-	void rename(V1Offer o)
+	void rename(V1Offer o, int itemId)
 	{
-		String id = o.uuid == null ? null : orderIds.get(o.uuid);
+		String id = orderIds.isEmpty() ? null : orderIds.get(V1Mapping.tradeId(o, itemId));
 		if (id != null)
 		{
 			o.uuid = id;

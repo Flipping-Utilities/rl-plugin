@@ -640,7 +640,7 @@ public final class V1Sync
 		Set<String> missing = new HashSet<>();
 		store.loadAll(e ->
 		{
-			if (e.getRecord() instanceof TradeRecord)
+			if (e.getRecord() instanceof TradeRecord && !e.isRemote()) // the site's come back from there
 			{
 				TradeRecord t = (TradeRecord) e.getRecord();
 				if (t.isDeleted())
@@ -807,10 +807,24 @@ public final class V1Sync
 	/** 1.x snapshot id → the trade it continues. */
 	private static Map<String, String> aliasTargets(JsonObject v1)
 	{
+		return targets(v1 == null ? null : v1.get(ALIASES));
+	}
+
+	/** {@link #ALIASES} with these too (an order's id -> the trade it is); null when there are none. */
+	public JsonObject aliasesWith(Map<String, String> more)
+	{
+		JsonObject v1 = store.state().v1().deepCopy();
+		more.forEach((id, trade) -> alias(v1, id, trade));
+		return v1.has(ALIASES) && v1.get(ALIASES).isJsonObject() ? v1.getAsJsonObject(ALIASES) : null;
+	}
+
+	/** What {@link #ALIASES} says each of its ids is. */
+	public static Map<String, String> targets(com.google.gson.JsonElement aliases)
+	{
 		Map<String, String> out = new HashMap<>();
-		if (v1 != null && v1.has(ALIASES) && v1.get(ALIASES).isJsonObject())
+		if (aliases != null && aliases.isJsonObject())
 		{
-			for (Map.Entry<String, com.google.gson.JsonElement> e : v1.getAsJsonObject(ALIASES).entrySet())
+			for (Map.Entry<String, com.google.gson.JsonElement> e : aliases.getAsJsonObject().entrySet())
 			{
 				out.put(e.getKey(), e.getValue().getAsJsonArray().get(0).getAsString());
 			}
@@ -1489,10 +1503,15 @@ public final class V1Sync
 					String fileId = V1Mapping.tradeId(o, o.itemId);
 					fileIds.add(fileId);
 					String id = aliases.getOrDefault(fileId, fileId);
-					if (!known.containsKey(id) && known.containsKey(V1Mapping.madeId(o, o.itemId)))
+					if (!known.containsKey(id))
 					{
-						id = V1Mapping.madeId(o, o.itemId); // read here before 1.x gave it an id
-						named.put(fileId, id);
+						String made = V1Mapping.madeId(o, o.itemId);
+						made = aliases.getOrDefault(made, made);
+						if (known.containsKey(made))
+						{
+							id = made; // read here before 1.x gave it an id
+							named.put(fileId, id);
+						}
 					}
 					if (Boolean.TRUE.equals(o.deleted))
 					{

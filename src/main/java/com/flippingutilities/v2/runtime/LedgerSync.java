@@ -117,6 +117,10 @@ public final class LedgerSync implements SyncLedger
 	static final String SEND_AGAIN = "sendAgain";
 	/** The first complete pull of the account was compared with this PC's own upgrade ({@link #reconcile}). */
 	static final String RECONCILED = JournalLedgerStore.RECONCILED;
+	/** This PC has orders from before 1.x gave them ids that aren't on the site yet: they wait while it is {@link #behind}. */
+	static final String OLD_UNSENT = "oldUnsent";
+	/** So long after the last line of another PC's old orders this one waits for more of them before it sends its own. */
+	static final long STILL_SENDING_MS = 3 * 60_000;
 	/**
 	 * This PC plays the account (logged in here, or an offer recorded here): only then may it hold the account's lease
 	 * and push its results ({@link #playedHere}). Set once, never cleared.
@@ -629,6 +633,11 @@ public final class LedgerSync implements SyncLedger
 					scan.nextAccount();
 					continue;
 				}
+				if (othersWrote && section.has(OLD_UNSENT))
+				{
+					scan.nextAccount(); // another PC can have sent the same orders: looked at after the pull (takesTheirIds)
+					continue;
+				}
 				if (siteSchema >= PRODUCTS_SCHEMA && !s.later.isEmpty() && section.has(SCHEMA))
 				{
 					// put off before the first hello of this start said the format, in a folder that was looked over for it
@@ -650,6 +659,10 @@ public final class LedgerSync implements SyncLedger
 			if (!scan.derivedPhase && !scan.full && !scan.accountBlocked)
 			{
 				s.onSite = null; // the cursors passed them
+				if (section.remove(OLD_UNSENT) != null)
+				{
+					s.dirty = true;
+				}
 			}
 			save(a, s);
 			scan.nextAccount();
@@ -2265,6 +2278,7 @@ public final class LedgerSync implements SyncLedger
 			}
 			journal(e.getKey(), e.getValue());
 			pulledInto.add(e.getKey());
+			noteTheirs(e.getKey(), e.getValue());
 			if (e.getValue().stream().anyMatch(s -> s.getRecord() instanceof VoidRecord))
 			{
 				toVerify.add(e.getKey());
@@ -3046,9 +3060,17 @@ public final class LedgerSync implements SyncLedger
 			openOrders.clear();
 			return null;
 		}).join();
+		for (String hash : new ArrayList<>(oldOrders))
+		{
+			oldOrders.remove(hash);
+			if (!unreconciled.contains(hash))
+			{
+				takesTheirIds(hash);
+			}
+		}
 		for (String hash : new ArrayList<>(unreconciled))
 		{
-			any |= reconcile(hash);
+			any |= !takesTheirIds(hash) && reconcile(hash);
 		}
 		return any;
 	}
@@ -3594,6 +3616,121 @@ public final class LedgerSync implements SyncLedger
 				units.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()});
 			}
 		}
+	}
+
+	// ------------------------------------------------------------------ old orders under two ids
+
+	/** Accounts another PC sent old orders of since this one compared its own with them; when the last such line came. */
+	private final Set<String> oldOrders = ConcurrentHashMap.newKeySet();
+	private final Map<String, Long> theirLines = new ConcurrentHashMap<>();
+	/** Accounts being made again with the site's ids; how often that failed. */
+	private final Set<String> renaming = ConcurrentHashMap.newKeySet();
+	private final Map<String, Integer> notRenamed = new ConcurrentHashMap<>();
+
+	private volatile boolean othersWrote;
+
+	@Override
+	public void behind(boolean others)
+	{
+		othersWrote = others;
+	}
+
+	/** Pulled lines of the account that this PC didn't have. */
+	private void noteTheirs(String hash, List<StoredRecord> lines)
+	{
+		boolean old = lines.stream().anyMatch(l -> l.getRecord() instanceof TradeRecord && OldOrders.isOld((TradeRecord) l.getRecord()));
+		if (old)
+		{
+			oldOrders.add(hash);
+		}
+		if (old || lines.stream().anyMatch(l -> l.getRecord() instanceof AccountRecord))
+		{
+			theirLines.put(hash, runtime.options().now());
+		}
+	}
+
+	@Override
+	public void sentBehind(List<Outgoing> sent)
+	{
+		othersWrote = true;
+		runtime.read(() ->
+		{
+			for (Outgoing g : sent)
+			{
+				AccountRuntime a = g.getRecord() instanceof AccountRecord ? writable(g.getAccount()) : null;
+				if (a != null && !registered(a.store.state().section(SECTION)))
+				{
+					// this PC found no such account there, and another one wrote since: it can have been first
+					a.store.state().section(SECTION).addProperty(RECONCILED, false);
+					a.store.saveState();
+					unreconciled.add(g.getAccount());
+					theirLines.put(g.getAccount(), runtime.options().now());
+				}
+			}
+			return null;
+		}).join();
+	}
+
+	/**
+	 * Orders of this PC's 1.x file that the site has under other ids ({@link OldOrders}) get the site's: the account is made again from
+	 * the file with those. True while what is here can't go up: that runs, or another PC is still sending its orders.
+	 */
+	private boolean takesTheirIds(String hash)
+	{
+		if (renaming.contains(hash))
+		{
+			return true;
+		}
+		OldOrders orders = new OldOrders();
+		do
+		{
+			sliced(() ->
+			{
+				AccountRuntime a = writable(hash);
+				return a != null && whole(a.store.state().section(SECTION))
+					&& orders.read(a.store, runtime.ledgerStore().dead(hash), sentOf(hash, a), deadline());
+			});
+		}
+		while (orders.readAgain());
+		Map<String, String> ids = orders.ids();
+		if (ids.isEmpty() || notRenamed.getOrDefault(hash, 0) >= 3)
+		{
+			boolean unsent = orders.unmatched();
+			runtime.read(() ->
+			{
+				AccountRuntime a = writable(hash);
+				if (a != null && unsent && !a.store.state().section(SECTION).has(OLD_UNSENT))
+				{
+					a.store.state().section(SECTION).addProperty(OLD_UNSENT, true);
+					a.store.saveState();
+				}
+				return null;
+			}).join();
+			Long last = theirLines.get(hash);
+			return unsent && last != null && runtime.options().now() - last < STILL_SENDING_MS;
+		}
+		log.info("sync v2: {}: {} orders from before 1.x gave them ids are on the site under others; made again with the site's", hash,
+			ids.size());
+		renaming.add(hash);
+		runtime.renameOrders(hash, ids).whenComplete((done, e) ->
+		{
+			if (e != null || !done)
+			{
+				notRenamed.merge(hash, 1, Integer::sum);
+				log.warn("sync v2: {}: its old orders keep their ids for now", hash, e);
+			}
+			renaming.remove(hash);
+		});
+		return true;
+	}
+
+	/** Lines of the account that went up from this folder, or are on the site as they are here. Ledger thread. */
+	private java.util.function.Predicate<JournalEntry> sentOf(String hash, AccountRuntime a) throws IOException
+	{
+		Acct s = acct(hash, a);
+		JsonObject cursors = cursors(a.store.state().section(SECTION), PUSHED);
+		return en -> s.answered.contains(en.getPosition()) || s.onSite != null && s.onSite.contains(hash(en.getRecord()))
+			|| JournalLines.offsetOf(en.getPosition()) < cursorOf(cursors, JournalLines.monthOf(en.getPosition()));
 	}
 
 	/** Marks the account as needing a reconcile at its next complete pull (a 1.x history merged into it here). */

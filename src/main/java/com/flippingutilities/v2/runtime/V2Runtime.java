@@ -5274,7 +5274,7 @@ public final class V2Runtime implements AutoCloseable
 		baselines.remove(file);
 		if (s.isOpen() && s.getAccountHash() != null)
 		{
-			rebuild(s.getAccountHash(), null, null, null, false).whenComplete((v, e) ->
+			rebuild(s.getAccountHash(), null, null, null, false, Collections.emptyMap()).whenComplete((v, e) ->
 			{
 				if (e != null)
 				{
@@ -5558,14 +5558,30 @@ public final class V2Runtime implements AutoCloseable
 	public CompletableFuture<Boolean> rebuild(String hash, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
 		OldStock.Answer oldStock)
 	{
-		return rebuild(hash, mode, carry, oldStock, true);
+		return rebuild(hash, mode, carry, oldStock, true, Collections.emptyMap());
+	}
+
+	/**
+	 * The account once more as it is, with other ids for some of its orders: the site has them under those ({@link OldOrders}). What the
+	 * player chose about them goes along. False when there is no 1.x file to read them from.
+	 *
+	 * @param ids the ids the orders have here -> the site's
+	 */
+	CompletableFuture<Boolean> renameOrders(String hash, Map<String, String> ids)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			JsonObject m = a == null ? new JsonObject() : a.store.state().section("migration");
+			return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+		}).thenCompose(mode -> rebuild(hash, mode, null, null, false, ids));
 	}
 
 	private CompletableFuture<Boolean> rebuild(String hash, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
-		OldStock.Answer oldStock, boolean reviewed)
+		OldStock.Answer oldStock, boolean reviewed, Map<String, String> ids)
 	{
 		CompletableFuture<Boolean> done = new CompletableFuture<>();
-		engine.submit(() -> rebuildStart(hash, null)).whenComplete((r, e) ->
+		engine.submit(() -> rebuildStart(hash, null, ids)).whenComplete((r, e) ->
 		{
 			if (e != null)
 			{
@@ -5585,7 +5601,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/** Ledger thread: the account stops, what it holds is collected, its folder is moved aside. */
-	private Rebuild rebuildStart(String hash, String claims) throws IOException
+	private Rebuild rebuildStart(String hash, String claims, Map<String, String> ids) throws IOException
 	{
 		AccountRuntime a = accounts.get(hash);
 		if (a == null || a.v1.fileName() == null && claims == null)
@@ -5687,8 +5703,8 @@ public final class V2Runtime implements AutoCloseable
 				r.then.clear();
 				r.late.clear();
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
-				r.orderIds = v1.get(V1Sync.ALIASES);
-				r.orderIdsByFile = a.v1.orderIds();
+				r.orderIds = a.v1.aliasesWith(ids);
+				r.orderIdsByFile = V1Sync.targets(r.orderIds);
 				r.kept = v1.get(V1Sync.KEPT);
 				r.remirror = v1.get(V1Sync.REMIRROR);
 				r.lastOffers = v1.get(V1LastOffers.KEY);
@@ -5703,7 +5719,7 @@ public final class V2Runtime implements AutoCloseable
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
 					{
-						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
+						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), OldOrders.renamed(rec, ids)));
 					}
 					// the first login's offers can come in the millisecond of the upgrade; and 1.x drops an order it had open once the
 					// next one of the item comes: all of it is 2.0's then, what the upgrade read of it too
@@ -5713,7 +5729,7 @@ public final class V2Runtime implements AutoCloseable
 						|| !file.has(((com.flippingutilities.v2.model.FillRecord) rec).getTradeId()))
 						|| rec instanceof com.flippingutilities.v2.model.MovementRecord && (claims != null || e.getArrivedAt() > r.cutover))
 					{
-						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
+						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), OldOrders.renamed(rec, ids)));
 					}
 				});
 				if (claims != null)
@@ -5726,6 +5742,14 @@ public final class V2Runtime implements AutoCloseable
 				}
 				noteFirstParts(a, r, dead);
 				noteLate(a, r.sync, dead, r.late);
+				ids.forEach((id, to) ->
+				{
+					Long arrived = r.late.remove(id);
+					if (arrived != null)
+					{
+						r.late.put(to, arrived);
+					}
+				});
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -6812,7 +6836,7 @@ public final class V2Runtime implements AutoCloseable
 				+ " first");
 		}
 		taken(s);
-		return rebuildStart(hash, file);
+		return rebuildStart(hash, file, Collections.emptyMap());
 	}
 
 	private static String withoutJson(String file)
