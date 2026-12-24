@@ -305,8 +305,8 @@ A page went to the month of its first line before, and item reads that start at 
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
 - `FILLS_INCONSISTENT` on a fill whose number the site has: the first one stays there. After a claim with sync on and then a restore
-  of a backup from before it, this PC's fills of the claimed file say the same trades a little differently, are refused, and end
-  refused for good. Trades, units and profit are the same everywhere (`aFileTheSiteHasStaysWithItsAccount`).
+  of a backup from before it, the claimed file is imported again: its fills have a new arrival time, are refused, and end refused
+  for good. Everything else is the same everywhere (`aFileTheSiteHasStaysWithItsAccount`).
 - A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
 - `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
   that goes up together with its void is there for one more round.

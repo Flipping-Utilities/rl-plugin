@@ -380,7 +380,7 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
 
 - **Convert** (`V1Converter`): both `Instant` encodings (epoch millis and `{seconds,nanos}`); one trade + one `legacy`
   fill per distinct v1 order, best snapshot kept; order time from `tradeStartedAt` (or `firstSeenAt`) when known; floored averages flagged `est`
-  (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`); v1 files of
+  (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`), both also when a file is imported (`V1Converter.duplicatesOf`, `stuck`); v1 files of
   every plugin version read (missing fields, legacy ids). `account.json` records the migration report and the v1 link
   (name, size, mtime, SHA-256, mirror position).
 - **Frozen file (WP1).** Once upgraded, the v1 file is frozen: `freeze()` records `migration.state = confirmed` and

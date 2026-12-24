@@ -293,7 +293,8 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   took one over refuses a second one.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
-  and the claimed file stays where it is.
+  and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
+  account's file lacks isn't taken for removed when a copy stands in.
 - **`unclaim(hash)`** takes it back, whoever gave it: the user or the automatic match. The account gets the folder it had before
   (`<hash>.before-claim-<ms>`, never cleaned up), with everything recorded since the claim. The file gets its old name back and
   waits again; it is written from its copy when it was compressed meanwhile. A trade the file has is the file's: 1.x's trades
@@ -312,7 +313,10 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   and with sync off for as long as nothing was sent. Moving a file between two accounts on the site comes later.
 - **A stop in between** leaves the account as before the claim, or claimed. `unclaim` keeps `being-unclaimed.json` in the
   folder it takes away until it is done; a start that finds it puts the claim back whole.
-- **A restore** changes the history, not whose file it is: the claim stays, and can be undone as before.
+- **A restore** changes the history, not whose file it is: the claim stays, and can be undone as before. A backup from before the
+  claim gets the file imported, with the upgrade's rules (repeated and stuck offers).
+- **After an undo** the account gets what was recorded since before its own file is read, and the ids its orders have there
+  (`V1Sync.ALIASES`): an order that went on in 1.x is one order.
 
 ### A damaged 1.x file
 
