@@ -76,7 +76,7 @@ final class LedgerBatch
 
 	/** {@link Ledger#applyAll}. */
 	List<LedgerRecord> applyAll(String journalAccount, List<? extends LedgerRecord> rs, long arrivedAt,
-		java.util.function.Consumer<LedgerException> refused)
+		java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 	{
 		Batch b = new Batch(journalAccount, arrivedAt, refused);
 		for (LedgerRecord r : rs)
@@ -291,13 +291,13 @@ final class LedgerBatch
 	{
 		final String account;
 		final long at;
-		final java.util.function.Consumer<LedgerException> refused;
+		final java.util.function.BiConsumer<LedgerRecord, LedgerException> refused;
 		final List<LedgerRecord> out = new ArrayList<>();
 		final List<Tx> added = new ArrayList<>();
 		final List<Tx> removed = new ArrayList<>();
 		Run run;
 
-		Batch(String account, long at, java.util.function.Consumer<LedgerException> refused)
+		Batch(String account, long at, java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 		{
 			this.account = account;
 			this.at = at;
@@ -344,7 +344,7 @@ final class LedgerBatch
 				{
 					throw e;
 				}
-				refused.accept(e);
+				refused.accept(r, e);
 			}
 		}
 

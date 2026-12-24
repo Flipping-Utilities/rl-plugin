@@ -17,7 +17,6 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
-import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecordCodec;
@@ -193,6 +192,10 @@ public final class V2Runtime implements AutoCloseable
 	/** {@code v1} keys of the one-time notice "1.x used this file" (when a 1.x save was imported; when dismissed). */
 	static final String ONE_X_SAVED = "oneXSavedAt";
 	static final String ONE_X_NOTICE_DONE = "oneXNoticeDone";
+	/** {@code migration} key: how many choices don't fit the history a rebuild made ({@link CarriedChoices}), until the user has seen it. */
+	static final String CHOICES_LOST = "choicesLost";
+	/** {@code migration} key: which choices those are. It stays when the user has seen it: the same ones aren't told again. */
+	private static final String CHOICES_LOST_ARE = "choicesLostAre";
 	/** {@code v1} key: when 2.0 last took the 1.x file away, once its compressed copy stood in. One that is there again was put back. */
 	static final String V1_COMPRESSED = "compressedAt";
 	/** {@code v1} key: when 2.0 last removed 1.x's {@code <name>.backup.json} ({@link ProfileCleanup}). */
@@ -319,7 +322,9 @@ public final class V2Runtime implements AutoCloseable
 			 */
 			ONE_X_SAVED,
 			/** A 1.x client that was open when the 1.x file was restored saved its shorter copy over it. */
-			ONE_X_FILE_SHRANK
+			ONE_X_FILE_SHRANK,
+			/** Until it is dismissed: {@code count} of the user's choices don't fit the history a rebuild made. */
+			CHOICES_LOST
 		}
 
 		String accountHash;
@@ -2604,6 +2609,10 @@ public final class V2Runtime implements AutoCloseable
 			else if (v1 != null && v1.has(V1Sync.SHRANK_AT))
 			{
 				n = new Notice(a.hash, name, Notice.Kind.ONE_X_FILE_SHRANK, 0, a.v1.fileName());
+			}
+			else if (a.store.state().section("migration").has(CHOICES_LOST))
+			{
+				n = new Notice(a.hash, name, Notice.Kind.CHOICES_LOST, a.store.state().section("migration").get(CHOICES_LOST).getAsLong(), null);
 			}
 			else if (v1 != null && v1.has(ONE_X_SAVED) && !v1.has(ONE_X_NOTICE_DONE))
 			{
@@ -5204,7 +5213,11 @@ public final class V2Runtime implements AutoCloseable
 		/** What 1.x saw in the GE slots last ({@link V1LastOffers}): the file read again can be an older copy. */
 		com.google.gson.JsonElement lastOffers;
 		final List<StoredRecord> facts = new ArrayList<>();
-		final List<LedgerRecord> choices = new ArrayList<>();
+		final List<StoredRecord> choices = new ArrayList<>();
+		/** The first fill of each order that has more of them, where the site has them too ({@link LedgerSync#FIRST_PARTS}): its units. */
+		final Map<String, Long> firstParts = new HashMap<>();
+		/** The choices without effect the user was told of and has dismissed ({@link #CHOICES_LOST_ARE}), or null. */
+		String choicesSeen;
 	}
 
 	/**
@@ -5276,6 +5289,7 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject m = a.store.state().section("migration");
 		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
+		r.choicesSeen = m.has(CHOICES_LOST_ARE) && !m.has(CHOICES_LOST) ? m.get(CHOICES_LOST_ARE).getAsString() : null;
 		r.wasConfirmed = a.confirmed();
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
 		r.preview = reviews.remove(hash);
@@ -5319,6 +5333,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				r.facts.clear();
 				r.choices.clear();
+				r.firstParts.clear();
 				r.orderIds = a.store.state().v1().get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
 				r.kept = a.store.state().v1().get(V1Sync.KEPT);
@@ -5331,11 +5346,11 @@ public final class V2Runtime implements AutoCloseable
 					{
 						return;
 					}
-					if ((rec instanceof DecisionRecord && ((DecisionRecord) rec).getOrigin() != Origin.MIGRATION)
+					if ((rec instanceof DecisionRecord && CarriedChoices.isPlayers((DecisionRecord) rec))
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
 					{
-						r.choices.add(rec);
+						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 					// the first login's offers can come in the millisecond of the upgrade; and 1.x drops an order it had open once the
 					// next one of the item comes: all of it is 2.0's then, what the upgrade read of it too
@@ -5347,6 +5362,7 @@ public final class V2Runtime implements AutoCloseable
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 				});
+				noteFirstParts(a, r, dead);
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -5381,6 +5397,35 @@ public final class V2Runtime implements AutoCloseable
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
 			r.aside.getFileName(), r.facts.size(), r.choices.size());
 		return r;
+	}
+
+	/** The units of the first fill of every order 2.0 or a later import added to, in a folder the site has all of. */
+	private static void noteFirstParts(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	{
+		if (r.sync == null || !r.sync.has(LedgerSync.RECONCILED) || !r.sync.get(LedgerSync.RECONCILED).getAsBoolean())
+		{
+			return;
+		}
+		Set<String> inParts = new HashSet<>();
+		for (StoredRecord s : r.facts)
+		{
+			if (s.getRecord() instanceof FillRecord && ((FillRecord) s.getRecord()).getSeq() > 0)
+			{
+				inParts.add(((FillRecord) s.getRecord()).getTradeId());
+			}
+		}
+		if (inParts.isEmpty())
+		{
+			return;
+		}
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0 && !dead.contains(e.getPosition())
+				&& inParts.contains(((FillRecord) e.getRecord()).getTradeId()))
+			{
+				r.firstParts.putIfAbsent(((FillRecord) e.getRecord()).getTradeId(), ((FillRecord) e.getRecord()).getQty());
+			}
+		});
 	}
 
 	/** How far each journal month reaches: a change means something was journaled since. */
@@ -5451,6 +5496,10 @@ public final class V2Runtime implements AutoCloseable
 				m = MigrationPolicy.defaultMode(orders, p);
 			}
 			OldStock.Plan old = oldStockPlan(p, oldStock == null ? OldStock.Answer.LATER : oldStock);
+			if (old.getAnswer() != OldStock.Answer.LATER)
+			{
+				r.choices.removeIf(c -> CarriedChoices.isOldStock(c.getRecord())); // answered anew
+			}
 			MigrationMode chosen = m;
 			publish(r.file, statuses.get(r.file).chose(chosen).running(0, 0, orders));
 			Migrator.Outcome o = Migrator.migrate(profile, source, r.hash, r.name, host.game(), chosen,
@@ -5543,20 +5592,22 @@ public final class V2Runtime implements AutoCloseable
 		}
 		a.v1.fileHoldsWhatIsHere();
 		int facts = carryFacts(a, r.facts);
-		int applied = 0;
-		for (LedgerRecord c : r.choices)
+		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
+		if (!lost.isEmpty())
 		{
-			try
+			String are = Long.toHexString(LedgerSync.fnv(String.join(" ", lost)));
+			m.addProperty(CHOICES_LOST_ARE, are);
+			if (!are.equals(r.choicesSeen))
 			{
-				engine.apply(r.hash, c).join();
-				applied++;
-			}
-			catch (RuntimeException e)
-			{
-				log.debug("choice {} doesn't apply after the rebuild", c, e);
+				m.addProperty(CHOICES_LOST, lost.size());
 			}
 		}
 		calculateLinked(r.hash, r.linked);
+		if (r.sync != null)
+		{
+			sentApart(a, r);
+			engine.askForWriter(r.hash).join();
+		}
 		freeze(a);
 		if (reviewed || r.wasConfirmed)
 		{
@@ -5594,8 +5645,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			startPlaying(a, options.now());
 		}
-		log.info("rebuilt {} as {}: {} lines carried over, {} of {} choices applied again", r.hash, mode.wire(), facts,
-			applied, r.choices.size());
+		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now", r.hash, mode.wire(), facts,
+			r.choices.size(), lost.size());
 	}
 
 	/**
@@ -6002,6 +6053,34 @@ public final class V2Runtime implements AutoCloseable
 		publish(file == null ? NO_FILE + hash : file, MigrationStatus.queued(hash, of, file).failed(AWAY, null));
 	}
 
+	/** The orders whose first fill holds more units now than the one the site has: its fills stand once they are pulled. */
+	private static void sentApart(AccountRuntime a, Rebuild r) throws IOException
+	{
+		if (r.firstParts.isEmpty())
+		{
+			return;
+		}
+		JsonObject section = a.store.state().section(LedgerSync.SECTION);
+		JsonObject first = section.has(LedgerSync.FIRST_PARTS) ? section.getAsJsonObject(LedgerSync.FIRST_PARTS) : new JsonObject();
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0)
+			{
+				FillRecord f = (FillRecord) e.getRecord();
+				Long sent = r.firstParts.get(f.getTradeId());
+				// (one that is noted already: the site's fills weren't pulled since the last rebuild)
+				if (sent != null && sent != f.getQty() && !first.has(f.getTradeId()))
+				{
+					first.addProperty(f.getTradeId(), sent);
+				}
+			}
+		});
+		if (first.size() > 0)
+		{
+			section.add(LedgerSync.FIRST_PARTS, first);
+		}
+	}
+
 	/**
 	 * What 2.0 recorded since the cutover, appended to the rebuilt journal. A trade the rebuilt journal lacks comes with
 	 * its fills as recorded; a trade it has (1.x saved it into the file too) gets its last record and one fill for the
@@ -6014,7 +6093,7 @@ public final class V2Runtime implements AutoCloseable
 			return 0;
 		}
 		Map<String, TradeRecord> trades = new HashMap<>();
-		Map<String, Integer> nextSeq = new HashMap<>();
+		Map<String, Integer> freeSeq = new HashMap<>();
 		Set<Long> have = new HashSet<>();
 		a.store.loadAll(e ->
 		{
@@ -6026,17 +6105,15 @@ public final class V2Runtime implements AutoCloseable
 			else if (r instanceof com.flippingutilities.v2.model.FillRecord)
 			{
 				com.flippingutilities.v2.model.FillRecord f = (com.flippingutilities.v2.model.FillRecord) r;
-				nextSeq.merge(f.getTradeId(), f.getSeq() + 1, Math::max);
+				freeSeq.merge(f.getTradeId(), f.getSeq() + 1, Math::max);
 			}
 			else
 			{
 				have.add(LedgerSync.hash(r));
 			}
 		});
-		Map<String, TradeRecord> lastCarried = new LinkedHashMap<>();
-		Map<String, com.flippingutilities.v2.model.FillRecord> lastFill = new HashMap<>();
-		Map<String, long[]> range = new HashMap<>();
-		Map<String, int[]> items = new HashMap<>();
+		Map<String, StoredRecord> lastCarried = new LinkedHashMap<>();
+		Map<String, List<StoredRecord>> parts = new HashMap<>();
 		List<StoredRecord> out = new ArrayList<>();
 		for (StoredRecord s : facts)
 		{
@@ -6050,8 +6127,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				else
 				{
-					lastCarried.put(t.getId(), t);
-					items.put(t.getId(), s.getItems());
+					lastCarried.put(t.getId(), s);
 				}
 			}
 			else if (r instanceof com.flippingutilities.v2.model.FillRecord)
@@ -6063,10 +6139,8 @@ public final class V2Runtime implements AutoCloseable
 				}
 				else
 				{
-					long[] rg = range.computeIfAbsent(f.getTradeId(), k -> new long[]{Long.MAX_VALUE, Long.MIN_VALUE});
-					rg[0] = Math.min(rg[0], f.getAtMin());
-					rg[1] = Math.max(rg[1], f.getAtMax());
-					lastFill.put(f.getTradeId(), f);
+					parts.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(s);
+					freeSeq.merge(f.getTradeId(), f.getSeq() + 1, Math::max);
 				}
 			}
 			else if (have.add(LedgerSync.hash(r)))
@@ -6074,33 +6148,21 @@ public final class V2Runtime implements AutoCloseable
 				out.add(s);
 			}
 		}
-		long now = options.now();
-		for (TradeRecord c : lastCarried.values())
+		for (StoredRecord line : lastCarried.values())
 		{
+			TradeRecord c = (TradeRecord) line.getRecord();
 			TradeRecord b = trades.get(c.getId());
 			if (c.getFilledQty() < b.getFilledQty() || c.equals(b))
 			{
 				continue; // the file knows as much (1.x saved it there too)
 			}
-			int[] it = items.getOrDefault(c.getId(), new int[]{c.getItemId()});
-			out.add(StoredRecord.of(now, it, c));
+			// as they came in: what was chosen since came after them
+			out.add(line);
 			long qty = c.getFilledQty() - b.getFilledQty();
 			if (qty > 0)
 			{
-				long[] rg = range.get(c.getId());
-				com.flippingutilities.v2.model.FillRecord lf = lastFill.get(c.getId());
-				out.add(StoredRecord.of(now, it, com.flippingutilities.v2.model.FillRecord.builder()
-					.tradeId(c.getId())
-					.seq(nextSeq.getOrDefault(c.getId(), 0))
-					.account(c.getAccount())
-					.itemId(c.getItemId())
-					.buy(c.isBuy())
-					.qty(qty)
-					.spent(Math.max(0, c.getSpent() - b.getSpent()))
-					.atMin(rg == null ? c.getUpdatedAt() : rg[0])
-					.atMax(rg == null ? c.getUpdatedAt() : rg[1])
-					.quality(lf == null ? Quality.LIVE : lf.getQuality())
-					.build()));
+				out.addAll(missingParts(line, qty, Math.max(0, c.getSpent() - b.getSpent()), parts.getOrDefault(c.getId(), Collections.emptyList()),
+					freeSeq.getOrDefault(c.getId(), 0)));
 			}
 		}
 		if (!out.isEmpty())
@@ -6109,6 +6171,56 @@ public final class V2Runtime implements AutoCloseable
 			engine.settleRemote().join();
 		}
 		return out.size();
+	}
+
+	/**
+	 * The units the 1.x file lacks of an order that went on in 2.0: its last fills, each with its own time, arrival and number, so
+	 * that a sale of several days stays on its days, a choice made since still comes after them and is about the same units, and
+	 * osrs.cloud has the same lines. The first of them is cut when the file has some of its units. One fill for all when they don't
+	 * add up.
+	 *
+	 * @param trade the order's last line
+	 * @param free  a number no fill of the order had: for one with other units than it had, so that no choice is about them by mistake
+	 */
+	static List<StoredRecord> missingParts(StoredRecord trade, long qty, long spent, List<StoredRecord> parts, int free)
+	{
+		TradeRecord c = (TradeRecord) trade.getRecord();
+		// (after a kill a journal can have the same line twice)
+		Map<Integer, StoredRecord> once = new java.util.TreeMap<>();
+		parts.forEach(s -> once.putIfAbsent(((FillRecord) s.getRecord()).getSeq(), s));
+		List<StoredRecord> byNumber = new ArrayList<>(once.values());
+		java.util.LinkedList<StoredRecord> last = new java.util.LinkedList<>();
+		long units = qty;
+		long paid = spent;
+		for (int i = byNumber.size() - 1; i >= 0 && units > 0 && paid >= 0; i--)
+		{
+			FillRecord f = (FillRecord) byNumber.get(i).getRecord();
+			last.addFirst(byNumber.get(i));
+			if (f.getQty() >= units)
+			{
+				List<StoredRecord> out = new ArrayList<>();
+				for (StoredRecord s : last)
+				{
+					FillRecord p = (FillRecord) s.getRecord();
+					out.add(!out.isEmpty() || p.getQty() == units && p.getSpent() == paid ? s
+						: StoredRecord.of(s.getArrivedAt(), s.getItems(), p.toBuilder().seq(free).qty(units).spent(paid).build()));
+				}
+				return out;
+			}
+			units -= f.getQty();
+			paid -= f.getSpent();
+		}
+		FillRecord.FillRecordBuilder one = FillRecord.builder().tradeId(c.getId()).seq(free).account(c.getAccount()).itemId(c.getItemId()).buy(c.isBuy())
+			.qty(qty).spent(spent).atMin(c.getUpdatedAt()).atMax(c.getUpdatedAt()).quality(Quality.LIVE);
+		StoredRecord at = trade;
+		if (!byNumber.isEmpty())
+		{
+			at = byNumber.get(byNumber.size() - 1);
+			one.atMin(byNumber.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getAtMin()).min().getAsLong())
+				.atMax(byNumber.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getAtMax()).max().getAsLong())
+				.quality(((FillRecord) at.getRecord()).getQuality());
+		}
+		return Collections.singletonList(StoredRecord.of(at.getArrivedAt(), at.getItems(), one.build()));
 	}
 
 	// ------------------------------------------------------------------ escape hatch
@@ -6225,17 +6337,18 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/** The one-time "a 1.x client saved this account" notice, dismissed. */
+	/** The notice an account shows about its history ("a 1.x client saved it", "some choices have no effect"), dismissed. */
 	public CompletableFuture<Void> dismissV1Notice(String hash)
 	{
 		return engine.submit(() ->
 		{
 			AccountRuntime a = accounts.get(hash);
 			JsonObject v1 = a == null ? null : a.store.state().v1();
-			if (v1 != null && !a.store.isReadOnly())
+			if (a != null && !a.store.isReadOnly() && (v1 != null || a.store.state().section("migration").has(CHOICES_LOST)))
 			{
 				acquirePrimary();
-				if (v1.remove(V1Sync.SHRANK_AT) == null)
+				// the one that shows (notice)
+				if ((v1 == null || v1.remove(V1Sync.SHRANK_AT) == null) && a.store.state().section("migration").remove(CHOICES_LOST) == null)
 				{
 					v1.addProperty(ONE_X_NOTICE_DONE, options.now());
 				}

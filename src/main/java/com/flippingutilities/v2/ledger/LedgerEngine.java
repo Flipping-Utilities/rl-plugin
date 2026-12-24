@@ -367,6 +367,23 @@ public final class LedgerEngine implements AutoCloseable
 		return new TreeSet<>(sync.waitingAccounts);
 	}
 
+	/**
+	 * What waits for a writer of this account is this PC's own, not only what the site sent: its history was made anew here, with
+	 * trades and choices the site may not have yet. This PC asks for the lease, also when nobody plays the account; what the site
+	 * has too stops waiting once it is pulled.
+	 */
+	public CompletableFuture<Void> askForWriter(String account)
+	{
+		return run(() -> {
+			settler.settled(account);
+			if (sync.waitingItems.containsKey(account) || sync.waitingWide.contains(account))
+			{
+				sync.waitingAccounts.add(account);
+			}
+			return null;
+		});
+	}
+
 	/** Recalculates and repairs what waited for a writer in the account's cluster, once every member writes. */
 	private List<StoredRecord> settleWaiting(String account) throws IOException
 	{
@@ -550,6 +567,30 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<List<StoredRecord>> appendImported(String account, List<StoredRecord> lines)
 	{
 		return append(account, lines, false);
+	}
+
+	/**
+	 * What the player chose in a history of the account that was made anew since: journaled as it was, each line with its time and its
+	 * items, and applied by one recalculation of those. The order of the choices, and so their results, stays the same.
+	 *
+	 * @return the choices that don't fit the new history: id -> why. They stay in the journal, without effect
+	 */
+	public CompletableFuture<Map<String, String>> carryChoices(String account, List<StoredRecord> choices)
+	{
+		return run(() -> {
+			settler.settledAll();
+			state.refused = new LinkedHashMap<>();
+			try
+			{
+				join(append(account, choices, false));
+				join(settleRemote());
+				return state.refused;
+			}
+			finally
+			{
+				state.refused = null;
+			}
+		});
 	}
 
 	private CompletableFuture<List<StoredRecord>> append(String account, List<StoredRecord> lines, boolean remote)
