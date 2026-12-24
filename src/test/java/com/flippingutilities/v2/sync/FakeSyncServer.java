@@ -831,10 +831,11 @@ public final class FakeSyncServer
 		}
 	}
 
-	/** Every craft lot it uses has a live recipe that makes it. */
+	/** Every craft lot it uses has a live recipe that makes it (validate.ts: only those, not the lot a transfer gives). */
 	private static boolean made(UserData d, TransactionRecord x)
 	{
 		return x.getInputs().stream().filter(l -> l.getRef().startsWith("m:")).filter(l -> engineMade(d.records.get(l.getRef())))
+			.filter(l -> ((MovementRecord) d.records.get(l.getRef()).record).getType() == com.flippingutilities.v2.model.MovementKind.CRAFT)
 			.allMatch(l -> d.txns.values().stream().anyMatch(p -> !d.voided.contains(p.getId())
 				&& p.getMakes().stream().anyMatch(m -> m.getRef().equals(l.getRef()))));
 	}
