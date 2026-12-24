@@ -687,11 +687,10 @@ public class MultiPcSyncTest
 			Pc a = pc("A");
 			Pc b = pc("B");
 			String x = linesWaitFor(a, b, String.valueOf(1270 + n++));
-			int[] batches = {0};
-			int fails = when.equals("all of it is written") ? 2 : 1;
+			int[] failed = {0};
 			Runnable write = () ->
 			{
-				if (++batches[0] == fails)
+				if (++failed[0] == 1)
 				{
 					throw new IllegalStateException("disk full (test)");
 				}
@@ -704,12 +703,17 @@ public class MultiPcSyncTest
 			{
 				a.rt.ledgerStore().onJournaled((hash, lines) ->
 				{
-					write.run();
+					// one write per month they arrived in (the real site has its own clock: there all of them are one)
+					if (failed[0] == 0 && (!when.equals("all of it is written")
+						|| lines.stream().anyMatch(s -> s.getItems().length > 0 && s.getItems()[0] == 562)))
+					{
+						write.run();
+					}
 					a.rt.noteBuys(hash, lines);
 				});
 			}
 			a.tick();
-			assertEquals(when, fails, batches[0]);
+			assertEquals(when, 1, failed[0]);
 			settle();
 			check(when);
 			sameOnANewPc(when, a, x); // without a restart: also what it has in memory
