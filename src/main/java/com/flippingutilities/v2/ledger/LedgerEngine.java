@@ -546,6 +546,30 @@ public final class LedgerEngine implements AutoCloseable
 		return append(account, lines, false);
 	}
 
+	/**
+	 * What the player chose in a history of the account that was made anew since: journaled as it was, each line with its time and its
+	 * items, and applied by one recalculation of those. The order of the choices, and so their results, stays the same.
+	 *
+	 * @return the choices that don't fit the new history: id -> why. They stay in the journal, without effect
+	 */
+	public CompletableFuture<Map<String, String>> carryChoices(String account, List<StoredRecord> choices)
+	{
+		return run(() -> {
+			settler.settledAll();
+			state.refused = new LinkedHashMap<>();
+			try
+			{
+				join(append(account, choices, false));
+				join(settleRemote());
+				return state.refused;
+			}
+			finally
+			{
+				state.refused = null;
+			}
+		});
+	}
+
 	private CompletableFuture<List<StoredRecord>> append(String account, List<StoredRecord> lines, boolean remote)
 	{
 		return run(() -> {

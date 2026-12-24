@@ -161,7 +161,7 @@ public final class Ledger
 	 *                loop of {@link #apply}); else the line is skipped (nothing of it changed) and handed to it
 	 */
 	public List<LedgerRecord> applyAll(String journalAccount, List<? extends LedgerRecord> rs, long arrivedAt,
-		java.util.function.Consumer<LedgerException> refused)
+		java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 	{
 		return batches.applyAll(journalAccount, rs, arrivedAt, refused);
 	}

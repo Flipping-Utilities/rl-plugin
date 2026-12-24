@@ -409,7 +409,7 @@ public class BatchEquivalenceTest
 			long shared = bat.stats.sharedRecalculations;
 			long fallbacks = bat.stats.runFallbacks;
 			List<String> refusedBat = new ArrayList<>();
-			bat.applyAll(acct, batch, now, e -> refusedBat.add(e.getMessage()));
+			bat.applyAll(acct, batch, now, (r, e) -> refusedBat.add(e.getMessage()));
 			if (trace)
 			{
 				System.out.println("  batched refused " + refusedBat + "; shared " + (bat.stats.sharedRecalculations - shared)
