@@ -63,6 +63,8 @@ final class LedgerState
 	final Map<String, Long> merchProgress = new HashMap<>();
 	/** Movements the engine wrote (craft lots, transfer legs), by id, as last journaled. */
 	final Map<String, MovementRecord> engineMovements = new HashMap<>();
+	/** Ids of those that were taken back (this session): one made again under its id is an edit. */
+	final java.util.Set<String> retractedLots = new java.util.HashSet<>();
 	/** Movement ids of facts already seen (an upsert of the same id edits). */
 	final Map<String, MovementRecord> movements = new HashMap<>();
 
