@@ -39,6 +39,24 @@ public interface LedgerStore
 		return append(account, batch);
 	}
 
+	/** Whether the account's folder is out of its place for a moment: it reads as empty, and nothing may be written to it. */
+	default boolean isAway(String account)
+	{
+		return false;
+	}
+
+	/** Whether the account has a folder here. One that was deleted, or was never here, can still be named by another's choices. */
+	default boolean isHere(String account)
+	{
+		return true;
+	}
+
+	/** Whether a choice can be the account's first line here. Not where a folder it would make stands in a deleted account's place. */
+	default boolean takesChoices(String account)
+	{
+		return true;
+	}
+
 	/**
 	 * Hot window: every line of the arrival months {@code >= fromMonth}, plus every {@code acct}/{@code pol}/{@code d}
 	 * line of older months, in position order.

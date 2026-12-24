@@ -10,9 +10,11 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * {@link DerivedState#getEngineState()}: what the engine needs besides open lots to continue in order without old
@@ -25,11 +27,24 @@ final class EngineStateCodec
 	{
 	}
 
+	/** What {@link #seed} found besides what goes into the ledger. */
+	static final class Seeded
+	{
+		final List<int[]> ties = new ArrayList<>();
+		/** The accounts here that the account was linked with when its state was saved. */
+		final Set<String> linked = new HashSet<>();
+	}
+
+	private static final String LINKED = "with";
+
 	/** State of the given books, restricted to one account's shorts and open trades (null = every account). */
-	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, SyncRoles sync)
+	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, Set<String> linked, SyncRoles sync)
 	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
+		JsonArray with = new JsonArray();
+		new TreeSet<>(linked).forEach(with::add);
+		o.add(LINKED, with);
 		JsonArray books = new JsonArray();
 		for (Book b : l.exportBooks(bookKeys))
 		{
@@ -110,12 +125,12 @@ final class EngineStateCodec
 
 	/** Seeds a hot ledger from an encoded state. */
 	@SuppressWarnings("deprecation")
-	static List<int[]> seed(Ledger l, String encoded, String account, SyncRoles sync)
+	static Seeded seed(Ledger l, String encoded, String account, SyncRoles sync)
 	{
-		List<int[]> ties = new ArrayList<>();
+		Seeded out = new Seeded();
 		if (encoded == null || encoded.isEmpty())
 		{
-			return ties;
+			return out;
 		}
 		JsonObject o = new JsonParser().parse(encoded).getAsJsonObject();
 		for (JsonElement e : o.getAsJsonArray("books"))
@@ -154,8 +169,12 @@ final class EngineStateCodec
 				{
 					t[i] = a.get(i).getAsInt();
 				}
-				ties.add(t);
+				out.ties.add(t);
 			}
+		}
+		if (o.has(LINKED))
+		{
+			o.getAsJsonArray(LINKED).forEach(e -> out.linked.add(e.getAsString()));
 		}
 		if (o.has("waiting"))
 		{
@@ -163,7 +182,7 @@ final class EngineStateCodec
 			o.getAsJsonArray("waiting").forEach(e -> items.add(e.getAsInt()));
 			sync.stillWaiting(account, items, o.get("waitingWide").getAsBoolean());
 		}
-		return ties;
+		return out;
 	}
 
 	private static JsonArray key(OKey k)

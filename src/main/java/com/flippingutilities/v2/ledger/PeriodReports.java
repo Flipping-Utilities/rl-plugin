@@ -3,7 +3,6 @@ package com.flippingutilities.v2.ledger;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
-import com.flippingutilities.v2.model.VoidRecord;
 import java.io.IOException;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -30,11 +29,13 @@ final class PeriodReports
 {
 	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final EngineState state;
+	private final ComponentGraph graph;
 	private final SnapshotPublisher publisher;
 
-	PeriodReports(EngineState state, SnapshotPublisher publisher)
+	PeriodReports(EngineState state, ComponentGraph graph, SnapshotPublisher publisher)
 	{
 		this.state = state;
+		this.graph = graph;
 		this.publisher = publisher;
 	}
 
@@ -141,7 +142,8 @@ final class PeriodReports
 	}
 
 	/**
-	 * The accounts' transactions closed in the spans, voided ones left out: each journal month is read at most once. A
+	 * The accounts' transactions closed in the spans, voided ones left out, from every journal they can be in (so some of other
+	 * accounts too: the caller takes those of its accounts): each journal month is read at most once. A
 	 * transaction arrives in the month it closed or later, so older months aren't read; one that arrived in an earlier
 	 * month (a clock set back) is left out whatever else is read, so a span's totals don't depend on the others.
 	 */
@@ -149,29 +151,20 @@ final class PeriodReports
 	{
 		int first = IndexMath.epochMonth(closedIn.get(0).getFromMs());
 		int last = IndexMath.epochMonth(state.now());
-		Map<String, Closed> out = new HashMap<>();
-		for (String acct : accts == null ? state.accounts : accts)
+		LiveTransactions<Closed> out = new LiveTransactions<>();
+		for (String acct : accts == null ? state.accounts : graph.everLinked(accts))
 		{
 			state.store.loadSettling(acct, IndexMath.yearMonth(first), IndexMath.yearMonth(last), closedIn, s -> {
+				Closed c = null;
 				if (s.getRecord() instanceof TransactionRecord)
 				{
-					TransactionRecord x = (TransactionRecord) s.getRecord();
-					if (counts(x.getClosedAt(), s.getArrivedAt(), closedIn))
-					{
-						out.put(x.getId(), new Closed(x, publisher.itemOfRecord(x, s.getItems())));
-					}
-					else
-					{
-						out.remove(x.getId());
-					}
+					TransactionRecord x = LedgerEngine.withAccount((TransactionRecord) s.getRecord(), acct);
+					c = counts(x.getClosedAt(), s.getArrivedAt(), closedIn) ? new Closed(x, publisher.itemOfRecord(x, s.getItems())) : null;
 				}
-				else if (s.getRecord() instanceof VoidRecord)
-				{
-					out.remove(((VoidRecord) s.getRecord()).getTransactionId());
-				}
+				out.add(s.getRecord(), c);
 			});
 		}
-		return out.values();
+		return out.all();
 	}
 
 	private static boolean counts(long closedAt, long arrivedAt, List<TimeSpan> closedIn)

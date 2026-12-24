@@ -37,6 +37,8 @@ public class DetVersionTest
 		GOLDEN.put(4, "4c5d93ab16ad22d0");
 		// (a sale of which only some has its ingredients: not in the fixture)
 		GOLDEN.put(5, "4c5d93ab16ad22d0");
+		// (the same, with ingredients bought between its parts)
+		GOLDEN.put(6, "4c5d93ab16ad22d0");
 	}
 
 	/** One of each phase-1 row: recipe, decant, cross-account, missing buy (kept and rebought), broken order, a dismantle split by value. */

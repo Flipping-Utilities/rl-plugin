@@ -31,7 +31,7 @@ final class ItemHistories
 	private static final class One
 	{
 		final List<StoredRecord> lines = new ArrayList<>();
-		final Map<String, TransactionRecord> tx = new LinkedHashMap<>();
+		final LiveTransactions<TransactionRecord> tx = new LiveTransactions<>();
 	}
 
 	/** One month of one account (every month at once when the store doesn't list them). */
@@ -48,23 +48,30 @@ final class ItemHistories
 	}
 
 	private final LedgerStore store;
+	/** The accounts whose histories these are. Of the other journals read, only these accounts' transactions and the voids count. */
+	private final Set<String> accounts;
 	private final Map<Integer, One> byItem = new LinkedHashMap<>();
 	private int size;
 
-	private ItemHistories(LedgerStore store, Collection<Integer> items)
+	private ItemHistories(LedgerStore store, Set<String> accounts, Collection<Integer> items)
 	{
 		this.store = store;
+		this.accounts = accounts;
 		for (int item : items)
 		{
 			byItem.put(item, new One());
 		}
 	}
 
-	/** One item, whole. */
-	static LedgerEngine.ItemHistory read(LedgerStore store, Set<String> accounts, int item) throws IOException
+	/**
+	 * One item, whole.
+	 *
+	 * @param journals the accounts whose journals to read: these and those they were linked with ({@link ComponentGraph#everLinked})
+	 */
+	static LedgerEngine.ItemHistory read(LedgerStore store, Set<String> accounts, Set<String> journals, int item) throws IOException
 	{
-		ItemHistories h = new ItemHistories(store, Collections.singleton(item));
-		for (String a : accounts)
+		ItemHistories h = new ItemHistories(store, accounts, Collections.singleton(item));
+		for (String a : journals)
 		{
 			store.loadItem(a, item, s -> h.add(s, a));
 		}
@@ -72,13 +79,14 @@ final class ItemHistories
 	}
 
 	/** The first of the items, in their order, that fit in {@link #MAX_LINES} together; at least one. Nothing is read yet. */
-	static ItemHistories together(LedgerStore store, Set<String> accounts, Collection<Integer> items) throws IOException
+	static ItemHistories together(LedgerStore store, Set<String> accounts, Set<String> journals, Collection<Integer> items)
+		throws IOException
 	{
 		List<Integer> some = new ArrayList<>();
 		long lines = 0;
 		for (int item : items)
 		{
-			for (String a : accounts)
+			for (String a : journals)
 			{
 				lines += store.countLines(a, item);
 			}
@@ -88,13 +96,13 @@ final class ItemHistories
 			}
 			some.add(item);
 		}
-		return new ItemHistories(store, some);
+		return new ItemHistories(store, accounts, some);
 	}
 
-	List<Step> steps(Set<String> accounts) throws IOException
+	List<Step> steps(Set<String> journals) throws IOException
 	{
 		List<Step> out = new ArrayList<>();
-		for (String a : accounts)
+		for (String a : journals)
 		{
 			List<YearMonth> months = store.months(a);
 			if (months == null)
@@ -128,6 +136,11 @@ final class ItemHistories
 	{
 		StoredRecord s = LedgerEngine.withAccount(line, account);
 		LedgerRecord r = s.getRecord();
+		TransactionRecord x = r instanceof TransactionRecord ? (TransactionRecord) r : null;
+		if (!accounts.contains(account) && !(r instanceof VoidRecord || x != null && accounts.contains(x.getAccount())))
+		{
+			return;
+		}
 		for (int item : s.getItems())
 		{
 			One o = byItem.get(item);
@@ -136,15 +149,7 @@ final class ItemHistories
 				continue;
 			}
 			size++;
-			if (r instanceof TransactionRecord)
-			{
-				o.tx.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
-			}
-			else if (r instanceof VoidRecord)
-			{
-				o.tx.remove(((VoidRecord) r).getTransactionId());
-			}
-			else
+			if (!o.tx.add(r, x))
 			{
 				o.lines.add(s);
 			}
@@ -155,7 +160,7 @@ final class ItemHistories
 	Map<Integer, LedgerEngine.ItemHistory> all()
 	{
 		Map<Integer, LedgerEngine.ItemHistory> out = new LinkedHashMap<>();
-		byItem.forEach((item, o) -> out.put(item, new LedgerEngine.ItemHistory(o.lines, new ArrayList<>(o.tx.values()))));
+		byItem.forEach((item, o) -> out.put(item, new LedgerEngine.ItemHistory(o.lines, o.tx.all())));
 		return out;
 	}
 }

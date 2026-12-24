@@ -84,6 +84,7 @@ final class EngineLoader
 
 	private LedgerSnapshot doOpenAccounts() throws IOException
 	{
+		savedWith.clear();
 		publisher.invalidatePositions();
 		state.hot = state.newLedger();
 		state.index = new IndexMath.Acc();
@@ -136,6 +137,15 @@ final class EngineLoader
 				}
 			}
 		}
+		// deleted or brought back since the figures were saved, by a client that didn't get to calculate them again, or by the writer
+		// while this one follows
+		savedWith.forEach((a, with) ->
+		{
+			if (!with.equals(linkedWith(a)))
+			{
+				rebuild.add(a);
+			}
+		});
 		if (!rebuild.isEmpty())
 		{
 			rebuilds.rebuildCluster(graph.cluster(rebuild));
@@ -157,9 +167,27 @@ final class EngineLoader
 		return publisher.publish();
 	}
 
+	/** The linked accounts that were here when each account's state was saved, while all are opened. */
+	private final Map<String, Set<String>> savedWith = new LinkedHashMap<>();
+
+	/** The other accounts here whose journals can have some of this one's results: its figures depend on them. */
+	private Set<String> linkedWith(String a)
+	{
+		Set<String> out = graph.everLinked(Collections.singleton(a));
+		out.remove(a);
+		return out;
+	}
+
 	void openAccount(String a, YearMonth hotMonth, Set<String> rebuild, Map<String, Set<Integer>> refresh)
 		throws IOException
 	{
+		if (!state.store.isHere(a))
+		{
+			// another account's choice names it (deleted, or on another PC): nothing of it is shown. When it comes, it is read with
+			// the accounts it is linked with: units can have been moved to it (EngineCommands.doAppend, LedgerEngine.load)
+			state.accounts.remove(a);
+			return;
+		}
 		Optional<DerivedState> od = state.store.loadDerived(a);
 		if (!od.isPresent() || od.get().getEngineVersion() != LedgerEngine.ENGINE_VERSION)
 		{
@@ -170,10 +198,12 @@ final class EngineLoader
 		try
 		{
 			state.hot.seedLots(d.getLots());
-			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState(), a, sync))
+			EngineStateCodec.Seeded seeded = EngineStateCodec.seed(state.hot, d.getEngineState(), a, sync);
+			for (int[] t : seeded.ties)
 			{
 				graph.addTie(t);
 			}
+			savedWith.put(a, seeded.linked);
 		}
 		catch (RuntimeException e)
 		{
@@ -271,7 +301,7 @@ final class EngineLoader
 			}
 			DerivedState d = DerivedState.builder().engineVersion(LedgerEngine.ENGINE_VERSION)
 				.position(state.lastPosition.getOrDefault(a, 0L)).savedAt(state.now()).lots(lots).index(state.index.build(a))
-				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties, sync)).build();
+				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties, linkedWith(a), sync)).build();
 			state.store.saveDerived(a, d);
 			state.dirty.remove(a);
 		}
