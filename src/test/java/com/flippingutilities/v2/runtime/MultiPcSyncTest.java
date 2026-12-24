@@ -1824,7 +1824,8 @@ public class MultiPcSyncTest
 	@Test
 	public void aTradeDeletedOnTheSiteIsBroughtBack() throws Exception
 	{
-		for (String how : new String[]{"the writer", "the other PC", "rebuilt since", "deleted here too", "by a PC whose clock is ahead"})
+		for (String how : new String[]{"the writer", "the other PC", "rebuilt since", "deleted here too", "by a PC whose clock is ahead",
+			"left out there, deleted here too"})
 		{
 			String x = h("81" + folderRun++);
 			Pc a = pc("A");
@@ -1848,12 +1849,14 @@ public class MultiPcSyncTest
 
 			TradeRecord known = a.trade(x, buy);
 			site.advance(1_000);
-			TradeRecord deleted = known.toBuilder().deleted(true)
+			boolean leftOut = how.startsWith("left out");
+			TradeRecord deleted = known.toBuilder().deleted(!leftOut).excluded(leftOut)
 				.modifiedAt(site.now() + (how.contains("ahead") ? 60_000 : 0)).build();
 			Assume.assumeTrue("this test server has no sync v1", site.v1Push(user, deleted));
 			settle();
 			check(how + ", deleted");
-			assertTrue(a.trade(x, buy).isDeleted());
+			assertEquals(!leftOut, a.trade(x, buy).isDeleted());
+			assertEquals(leftOut, a.trade(x, buy).isExcluded());
 			assertEquals(how, Collections.emptySet(), flipsWith(buy));
 
 			Pc on = how.equals("the other PC") ? b : a;
@@ -1864,7 +1867,7 @@ public class MultiPcSyncTest
 				settle();
 				check(how);
 			}
-			if (how.equals("deleted here too"))
+			if (how.endsWith("deleted here too"))
 			{
 				b.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(buy).build(), 20997).join();
 				settle();
@@ -1876,7 +1879,7 @@ public class MultiPcSyncTest
 			settle();
 			check(how + ", brought back");
 			assertEquals(how, 1, flipsWith(buy).size());
-			assertFalse(how, b.trade(x, buy).isDeleted());
+			assertFalse(how, b.trade(x, buy).isDeleted() || b.trade(x, buy).isExcluded());
 			sameOnANewPc(how, a, x);
 
 			// the client that deleted it sends its old copy once more, with what it knows of the offer
@@ -1890,6 +1893,7 @@ public class MultiPcSyncTest
 			settle();
 			check(how + ", undone");
 			assertEquals(how, Collections.emptySet(), flipsWith(buy));
+			assertEquals(leftOut, b.trade(x, buy).isExcluded());
 			assertTrue(on.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
 			settle();
 			check(how + ", undone and rebuilt");

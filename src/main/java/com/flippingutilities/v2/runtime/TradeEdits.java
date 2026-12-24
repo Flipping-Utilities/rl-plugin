@@ -16,6 +16,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
+import com.flippingutilities.v2.storage.v1.V1Mapping;
 import com.flippingutilities.v2.ui.UiFormat;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
@@ -141,6 +142,12 @@ final class TradeEdits
 			}
 		}
 
+		/** Not one that repeats another trade (1.x added it twice from the GE history): that never counted, and would count twice. */
+		private boolean canComeBack(TradeRecord t)
+		{
+			return deleted(t) && !(t.isExcluded() && V1Mapping.repeats(t));
+		}
+
 		private boolean deleted(TradeRecord t)
 		{
 			DecisionRecord d = toggles.get(t.getId());
@@ -224,7 +231,7 @@ final class TradeEdits
 			for (TradeRecord t : trades.values())
 			{
 				long open = t.getFilledQty() - matched.getOrDefault(t.getId(), 0L);
-				if (t.getFilledQty() > 0 && deleted(t))
+				if (t.getFilledQty() > 0 && canComeBack(t))
 				{
 					out.add(ItemPages.tradeRow(DELETED, HistoryKind.DELETED, account, t, t.getFilledQty()));
 				}
@@ -452,8 +459,8 @@ final class TradeEdits
 	}
 
 	/**
-	 * Takes back what deleted the trade: the choices made here, and the mark in its own record. The site goes by the record alone, and
-	 * refuses every result with units of a trade that has the mark, whatever a choice says.
+	 * Takes back what deleted the trade: the choices made here, and the marks in its own record (deleted, or left out on the site). The
+	 * site goes by the record alone, and refuses every result with units of a trade that has one, whatever a choice says.
 	 *
 	 * @param historyKey a {@link #DELETED} row
 	 */
@@ -463,7 +470,7 @@ final class TradeEdits
 		String account = accountOf(key);
 		Item item = read(account, itemId);
 		TradeRecord t = item.trade(key.substring(account.length() + 1));
-		if (t == null || !item.deleted(t))
+		if (t == null || !item.canComeBack(t))
 		{
 			return ActionResult.failed("That changed meanwhile");
 		}
@@ -472,16 +479,16 @@ final class TradeEdits
 		{
 			back.add(reverted(d));
 		}
-		if (t.isDeleted())
+		if (t.isDeleted() || t.isExcluded())
 		{
-			back.add(marked(t, false));
+			back.add(marked(t, false, false));
 		}
 		return applyAll(account, back, "The trade counts again", itemId);
 	}
 
-	private TradeRecord marked(TradeRecord t, boolean deleted)
+	private TradeRecord marked(TradeRecord t, boolean deleted, boolean excluded)
 	{
-		return t.toBuilder().deleted(deleted).modifiedAt(after(LatestEdits.markedAt(t))).build();
+		return t.toBuilder().deleted(deleted).excluded(excluded).modifiedAt(after(LatestEdits.markedAt(t))).build();
 	}
 
 	private ActionResult apply(String account, int itemId, DecisionRecord d, String message)
@@ -489,8 +496,12 @@ final class TradeEdits
 		return applyAll(account, Collections.singletonList(d), message, itemId);
 	}
 
-	/** What undoes a change made here. A trade's facts can have moved on since: only its mark goes back. */
-	private LedgerRecord undone(String account, int item, LedgerRecord r)
+	/**
+	 * What undoes a change made here. A trade's facts can have moved on since: only its marks go back.
+	 *
+	 * @param was the trade before, null for a decision
+	 */
+	private LedgerRecord undone(String account, int item, LedgerRecord r, TradeRecord was)
 	{
 		if (r instanceof DecisionRecord)
 		{
@@ -498,7 +509,7 @@ final class TradeEdits
 			return d.isActive() ? reverted(d) : d.toBuilder().revertedAt(null).modifiedAt(after(d.getRevertedAt())).build();
 		}
 		TradeRecord t = (TradeRecord) r, latest = read(account, item).trade(t.getId());
-		return marked(latest == null ? t : latest, !t.isDeleted());
+		return marked(latest == null ? t : latest, was.isDeleted(), was.isExcluded());
 	}
 
 	/** Applies changes together, all or none, with one undo for them all. */
@@ -507,6 +518,14 @@ final class TradeEdits
 		try
 		{
 			LedgerEngine engine = runtimes.get().engine();
+			Map<LedgerRecord, TradeRecord> was = new java.util.IdentityHashMap<>();
+			for (LedgerRecord r : changes)
+			{
+				if (r instanceof TradeRecord)
+				{
+					was.put(r, read(account, items[0]).trade(((TradeRecord) r).getId()));
+				}
+			}
 			long delta = engine.applyAll(account, changes, items).join().getProfitDelta();
 			return ActionResult.done(message + (delta == 0 ? "" : UiFormat.DOT + UiFormat.signedGp(delta)), () ->
 			{
@@ -515,7 +534,7 @@ final class TradeEdits
 					List<LedgerRecord> undo = new ArrayList<>();
 					for (LedgerRecord r : changes)
 					{
-						undo.add(0, undone(account, items[0], r));
+						undo.add(0, undone(account, items[0], r, was.get(r)));
 					}
 					engine.applyAll(account, undo, items).join();
 				}

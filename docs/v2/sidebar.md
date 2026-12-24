@@ -85,8 +85,9 @@ here and in the Profit tab without those whose buy can still come (`V2Runtime.sa
   made of, the user picks which, sees profit, units held and units left without a buy before and after, and gets an Undo.
   It writes a `DELETE_TRADE` decision, nothing is erased, so it works from any client and for trades of any origin (recorded,
   imported from 1.x, pulled from another PC). A deleted trade stays a "deleted" row of the same list: open it to
-  bring it back. That takes back every such decision about the trade, and the `del` of its own record: a sync v1 client or the site's
-  trade editor deletes there, and the site refuses results with units of such a trade whatever a decision says. Both are dated after
+  bring it back. That takes back every such decision about the trade, and the `del` and `x` of its own record: a sync v1 client or the site's
+  trade editor marks it there, and the site refuses results with units of such a trade whatever a decision says. A trade that
+  repeats another one (`v1dup`) never counted and has no "deleted" row. Both are dated after
   what they change, also when that came from a PC whose clock is ahead, so they win everywhere. For a recipe the first choice takes the recipe itself apart (its decision is reverted).
   Results kept as 1.x had them can't change: the row says so. Sales without a known buy are rows too ("no buy"), so
   that a wrong one can go; deleting a flip's buy makes its sale one. While its buy can still be recorded the row says "buy
