@@ -496,17 +496,26 @@ final class Rematcher
 			{
 				onDecisionEvent((DecisionRecord) e);
 			}
+			// a lot made now is there since its ingredients were: a sale before this moment that found none goes first, as when
+			// the recipe was made live. Left to the end, a later sale would have it, and the order of undone choices would show
+			fundEarlier(keys.get(e));
 		}
+		fundEarlier(null);
+		state.replaying = false;
+	}
+
+	/** Lots made since the last call go to the sales without a purchase before {@code now} (null: to all). */
+	private void fundEarlier(OKey now)
+	{
 		for (int i = 0; i < state.lateLots.size(); i++)
 		{
 			Src lot = state.lateLots.get(i);
 			if (state.srcs.get(lot.ref) == lot)
 			{
-				matcher.fillGaps(lot.book, lot.key);
+				matcher.fillGaps(lot.book, lot.key, now);
 			}
 		}
 		state.lateLots.clear();
-		state.replaying = false;
 	}
 
 	private void onDecisionEvent(DecisionRecord d)
