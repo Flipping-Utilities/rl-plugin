@@ -6232,6 +6232,14 @@ public final class V2Runtime implements AutoCloseable
 		return e;
 	}
 
+	/** The same of a claim, and of the way back from one. */
+	private Throwable forAPlayer(String hash, Throwable e)
+	{
+		Throwable said = plain(hash, e);
+		boolean ofFiles = java.util.stream.Stream.iterate(said, x -> x != null, Throwable::getCause).anyMatch(x -> x instanceof IOException);
+		return said instanceof IllegalStateException || !ofFiles ? said : new IllegalStateException(NO_ACCESS, said);
+	}
+
 	/**
 	 * Accounts whose folder a rebuild or a restore moved aside and couldn't move back, and their 1.x files ("": none): nothing opens
 	 * them, or upgrades the file again, until it is there again.
@@ -6690,9 +6698,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					waitsAgain(file);
 				}
-				Throwable said = plain(hash, why);
-				boolean ofFiles = java.util.stream.Stream.iterate(said, x -> x != null, Throwable::getCause).anyMatch(x -> x instanceof IOException);
-				done.completeExceptionally(said instanceof IllegalStateException || !ofFiles ? said : new IllegalStateException(NO_ACCESS, said));
+				done.completeExceptionally(forAPlayer(hash, why));
 			}
 			finally
 			{
@@ -6845,7 +6851,8 @@ public final class V2Runtime implements AutoCloseable
 			}
 			catch (Throwable e)
 			{
-				done.completeExceptionally(plain(hash, e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e));
+				done.completeExceptionally(forAPlayer(hash, e instanceof java.util.concurrent.CompletionException && e.getCause() != null
+					? e.getCause() : e));
 			}
 		});
 		return done;

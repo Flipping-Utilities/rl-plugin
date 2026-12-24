@@ -2498,7 +2498,8 @@ public class MultiPcSyncTest
 				{
 					if (r.getRecord() instanceof TradeRecord)
 					{
-						trades.put(((TradeRecord) r.getRecord()).getId(), (TradeRecord) r.getRecord());
+						trades.merge(((TradeRecord) r.getRecord()).getId(), (TradeRecord) r.getRecord(),
+							(x, y) -> LatestEdits.markedAt(x) > LatestEdits.markedAt(y) ? x : y);
 					}
 					else if (r.getRecord() instanceof FillRecord && refs.add(((FillRecord) r.getRecord()).ref()))
 					{
@@ -2909,6 +2910,260 @@ public class MultiPcSyncTest
 			hasTheFile(what, wrong);
 			nothingDeleted(what);
 			anotherUser();
+		}
+	}
+
+	/** The account gave it back on that PC: it is offered again, as it was. */
+	private void isGivenBack(String when, Pc p) throws Exception
+	{
+		assertEquals(when, null, p.rt.claimedFile(wrong).join());
+		awaitTrue(when + ": offered", () -> p.rt.claimable().stream().anyMatch(c -> c.getFile().equals(oldFile)));
+		assertEquals(when, Collections.singleton(wrong), p.rt.claimable().get(0).getNotOf());
+		assertTrue(when, Arrays.equals(oldBytes, Files.readAllBytes(p.root.resolve(oldFile))));
+	}
+
+	private void later() throws Exception
+	{
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+	}
+
+	/** The claim is undone, before or after the site heard of it: nobody has the file's trades, then the right account does. */
+	@Test
+	public void aFileIsGivenBack() throws Exception
+	{
+		for (boolean own : new boolean[]{false, true})
+		{
+			for (String when : new String[]{"the site has it", "never sent", "undone offline", "undone signed out", "undone and claimed offline"})
+			{
+				ownFileToo = own;
+				String what = when + (own ? ", own file" : "");
+				Pc a = withAnOldName(221, true);
+				Pc b = null;
+				if (!when.equals("never sent"))
+				{
+					b = pc("B");
+					b.waitsForOthers = true;
+					b.start();
+				}
+				a.net.offline = when.equals("never sent");
+				claimsWrongly(a);
+				later();
+				if (b != null)
+				{
+					hasTheFile(what, wrong);
+				}
+				a.net.offline |= when.contains("offline");
+				a.signedIn = !when.contains("signed out");
+				a.rt.unclaim(wrong).join();
+				later();
+				isGivenBack(what, a);
+				if (when.endsWith("claimed offline"))
+				{
+					a.rt.claim(oldFile, right, "Right").join();
+				}
+				a.net.offline = false;
+				a.signedIn = true;
+				later();
+				if (!when.endsWith("claimed offline"))
+				{
+					hasTheFile(what, null);
+					isGivenBack(what, a);
+					assertEquals(what, "", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
+					playsBoth(a);
+					if (b != null)
+					{
+						playsBoth(b);
+					}
+					a.stop();
+					a.restart();
+					later();
+					hasTheFile(what + ", started again", null);
+					isGivenBack(what + ", started again", a);
+					a.rt.claim(oldFile, right, "Right").join();
+					later();
+				}
+				hasTheFile(what + ", the right one", right);
+				playsBoth(a);
+				a.stop();
+				a.restart();
+				later();
+				assertTrue(a.rt.rebuild(right, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
+				later();
+				hasTheFile(what + ", rebuilt", right);
+				brandNew();
+				hasTheFile(what + ", a new PC", right);
+				check(what);
+				anotherUser();
+			}
+		}
+	}
+
+	/** The right account gets it on another PC, before or after the site heard that the wrong one gave it back; and the wrong one again. */
+	@Test
+	public void aFileIsGivenBackAndTakenOnAnotherPc() throws Exception
+	{
+		for (String when : new String[]{"after", "before", "offline", "and back"})
+		{
+			ownFileToo = false;
+			Pc a = withAnOldName(231, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+			b.start();
+			settle();
+			readsTheFile(b);
+			claimsWrongly(a);
+			later();
+			hasTheFile(when, wrong);
+			if (when.equals("before") || when.equals("offline"))
+			{
+				a.net.offline = true;
+				a.rt.unclaim(wrong).join();
+				b.net.offline = when.equals("offline");
+				b.rt.claim(oldFile, right, "Right").join();
+				later();
+				b.net.offline = false;
+				later();
+				synchronized (refusals)
+				{
+					assertFalse("the site has them under the wrong one still", refusals.isEmpty());
+					refusals.clear();
+				}
+				a.net.offline = false;
+				later();
+				days(2);
+				synchronized (refusals)
+				{
+					refusals.clear(); // (asked again before the other PC's news were there)
+				}
+			}
+			else
+			{
+				a.rt.unclaim(wrong).join();
+				later();
+				hasTheFile(when, null);
+				b.rt.claim(oldFile, right, "Right").join();
+			}
+			later();
+			hasTheFile(when + ", the right one", right);
+			playsBoth(b);
+			playsBoth(a);
+			hasTheFile(when + ", played on", right);
+			if (when.equals("and back"))
+			{
+				b.rt.unclaim(right).join();
+				later();
+				hasTheFile("nobody", null);
+				a.rt.claim(oldFile, wrong, "Wrong").join();
+				later();
+				hasTheFile("the first one again", wrong);
+				playsBoth(b);
+			}
+			brandNew();
+			hasTheFile(when + ", a new PC", when.equals("and back") ? wrong : right);
+			check(when);
+			anotherUser();
+		}
+	}
+
+	/** An older site would delete the trades for good: it hears of it once it can give them to another account. */
+	@Test
+	public void theSiteCannotMoveTradesYet() throws Exception
+	{
+		Assume.assumeTrue("the real one can", isFake());
+		Pc a = withAnOldName(241, true);
+		claimsWrongly(a);
+		later();
+		fake().tradeMoves = false;
+		a.stop();
+		a.restart();
+		later();
+		a.rt.unclaim(wrong).join();
+		later();
+		isGivenBack("held back", a);
+		nothingDeleted("held back");
+		a.rt.claim(oldFile, right, "Right").join();
+		playsBoth(a);
+		days(2);
+		nothingDeleted("held back");
+		assertEquals(plus(wrongHad, false), counted(a.rt, wrong));
+		assertEquals(plus(rightHad, true), counted(a.rt, right));
+		a.stop();
+		a.restart();
+		later();
+		nothingDeleted("held back");
+		fake().tradeMoves = true;
+		a.stop();
+		a.restart();
+		later();
+		hasTheFile("sent", right);
+		brandNew();
+		hasTheFile("a new PC", right);
+		check("sent");
+	}
+
+	/** A step of it fails, or the client dies at it, while the accounts sync. (Without sync: {@link UnclaimStepsTest}.) */
+	@Test
+	public void whateverFailsWhenAFileIsGivenBack() throws Exception
+	{
+		for (boolean own : new boolean[]{false, true})
+		{
+			ownFileToo = own;
+			for (int n = 0; ; n++)
+			{
+				boolean dies = n % 2 == 1;
+				Pc a = withAnOldName(251, true);
+				claimsWrongly(a);
+				later();
+				Path[] left = {null};
+				Steps s = dies ? Steps.copyAt(n, () -> left[0] = copy(a.root)) : Steps.fail(n, n % 4 == 0);
+				a.net.offline = dies; // nothing of what the dead client didn't do gets there
+				try (com.flippingutilities.v2.storage.DirFaults d = s.on())
+				{
+					a.rt.unclaim(wrong).handle((v, x) -> null).join();
+				}
+				if (s.failed == null)
+				{
+					assertTrue("steps: " + n, n > 10);
+					a.net.offline = false;
+					anotherUser();
+					break;
+				}
+				String what = (own ? "own file, " : "") + "step " + n + ", " + (dies ? "died before " : "failed: ") + s.failed;
+				if (dies)
+				{
+					a.stop();
+					com.google.common.io.MoreFiles.deleteDirectoryContents(a.root, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+					copy(left[0], a.root);
+					a.net.offline = false;
+					a.restart();
+				}
+				a.rt.tickNow().join();
+				later();
+				boolean claimed = a.rt.claimedFile(wrong).join() != null;
+				hasTheFile(what, claimed ? wrong : null);
+				playsBoth(a);
+				a.stop();
+				a.restart();
+				later();
+				hasTheFile(what + ", started again", claimed ? wrong : null);
+				if (claimed)
+				{
+					a.rt.unclaim(wrong).join();
+					later();
+				}
+				isGivenBack(what, a);
+				hasTheFile(what + ", given back", null);
+				a.rt.claim(oldFile, right, "Right").join();
+				later();
+				hasTheFile(what + ", the right one", right);
+				brandNew();
+				hasTheFile(what + ", a new PC", right);
+				check(what);
+				anotherUser();
+			}
 		}
 	}
 
