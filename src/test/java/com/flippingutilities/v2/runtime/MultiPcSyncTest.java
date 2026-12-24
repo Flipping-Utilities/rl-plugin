@@ -1873,6 +1873,7 @@ public class MultiPcSyncTest
 			settle();
 		}
 		check("nobody logged in");
+		plugins();
 		assertEquals(ids(x, y), siteState().accounts);
 		assertTrue("with its results", siteState().live.size() > 10);
 
@@ -1897,6 +1898,15 @@ public class MultiPcSyncTest
 		settle();
 		check("RuneLite knows it now");
 		assertEquals(4, siteState().accounts.size());
+	}
+
+	/** The site leaves the matching of every account to the plugin. */
+	private void plugins()
+	{
+		if (isFake())
+		{
+			assertEquals(Collections.emptySet(), fake().neverLeased(user));
+		}
 	}
 
 	/** Two PCs have the same old file: one knows the character, the other sees it log in only later. */
@@ -2171,6 +2181,7 @@ public class MultiPcSyncTest
 		assertEquals("the played account's trades go first", Collections.emptyList(), late);
 		settle();
 		check("all of it is there");
+		plugins();
 		assertEquals(ids(x, big, big2), siteState().accounts);
 	}
 
@@ -2242,6 +2253,7 @@ public class MultiPcSyncTest
 		System.out.printf("[e2e %s] %s: the played one upgraded after %d ms, all after %d ms; uploaded in %d rounds of 5 s, %d ms;"
 			+ " what a trade waits: %s%n", kind, names, own, all, rounds, (System.nanoTime() - t0) / 1_000_000, hold);
 		check("every file is up");
+		plugins();
 		assertEquals(new TreeSet<>(of.values()), siteState().accounts);
 		Pc b = pc("B");
 		b.start();
@@ -6426,7 +6438,8 @@ public class MultiPcSyncTest
 	{
 		private static final AtomicLong OFFSET = new AtomicLong();
 		private final AtomicLong quiet = new AtomicLong();
-		private final OkHttpClient http = new OkHttpClient.Builder().readTimeout(5, java.util.concurrent.TimeUnit.MINUTES)
+		private final OkHttpClient http = new OkHttpClient.Builder().connectionPool(new okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.SECONDS))
+			.readTimeout(5, java.util.concurrent.TimeUnit.MINUTES)
 			.writeTimeout(5, java.util.concurrent.TimeUnit.MINUTES).build();
 		private final String url;
 

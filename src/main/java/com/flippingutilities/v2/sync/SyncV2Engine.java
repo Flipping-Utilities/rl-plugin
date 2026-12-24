@@ -1281,6 +1281,7 @@ public class SyncV2Engine
 			log.debug("sync v2: lease of {} acquired (epoch {}, pull to {})", account, l.getEpoch(), l.getAcquiredRev());
 		}
 		s.lease = l;
+		ledger.leased(account);
 	}
 
 	/** When the lease is asked for again: as the answer says, within this plugin's bounds, and well before it runs out. */

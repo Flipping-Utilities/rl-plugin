@@ -215,6 +215,11 @@ public interface SyncLedger
 	 */
 	Set<String> needsWriter();
 
+	/** The site answered a lease of the account, held or not: it knows now that a plugin writes its results. */
+	default void leased(String account)
+	{
+	}
+
 	/**
 	 * Another device writes {@code account}: its derived lines this client hasn't had accepted are dropped locally
 	 * (they never reached the site; the holder's results replace them). Called only after {@link #pulledAll}: a line the

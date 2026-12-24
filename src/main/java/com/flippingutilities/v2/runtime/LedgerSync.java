@@ -103,6 +103,11 @@ public final class LedgerSync implements SyncLedger
 	static final String REPAIRS = "repairs";
 	/** The site accepted (or sent) the account's acct record: its other lines may go. */
 	static final String REGISTERED = "registered";
+	/**
+	 * The site was asked for the account's lease once. Until then it takes the account for one without a plugin and matches its trades
+	 * itself at the next look at the site. An account nobody plays may have no results of 2.0 to send, and so no other reason to ask.
+	 */
+	static final String LEASED = "leased";
 	/** The first complete pull of the account was compared with this PC's own upgrade ({@link #reconcile}). */
 	static final String RECONCILED = "reconciled";
 	/**
@@ -1792,6 +1797,7 @@ public final class LedgerSync implements SyncLedger
 				section.remove(PUSHED);
 				section.remove(PUSHED_DERIVED);
 				section.remove(REGISTERED);
+				section.remove(LEASED);
 				s.dirty = true;
 				save(a, s);
 			}
@@ -3821,6 +3827,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		Set<String> out = new TreeSet<>(runtime.engine().waitingForWriter());
 		Set<String> unknown = new TreeSet<>();
+		Set<String> neverLeased = new TreeSet<>();
 		runtime.read(() ->
 		{
 			for (String hash : runtime.upgradedAccounts())
@@ -3831,6 +3838,11 @@ public final class LedgerSync implements SyncLedger
 					continue;
 				}
 				Acct s = acct(hash, a);
+				JsonObject section = a.store.state().section(SECTION);
+				if (registered(section) && !section.has(LEASED))
+				{
+					neverLeased.add(hash);
+				}
 				if (s.derivedWaiting == null)
 				{
 					unknown.add(hash);
@@ -3849,9 +3861,25 @@ public final class LedgerSync implements SyncLedger
 				out.add(hash);
 			}
 		}
+		neverLeased.stream().filter(hash -> !out.contains(hash) && playedHere(hash)).forEach(out::add);
 		out.removeAll(foreign);
 		out.removeAll(leftOut);
 		return out;
+	}
+
+	@Override
+	public void leased(String account)
+	{
+		runtime.read(() ->
+		{
+			AccountRuntime a = runtime.accountRuntime(account);
+			if (a != null && a.store.holdsLease() && !a.store.isReadOnly() && !a.store.state().section(SECTION).has(LEASED))
+			{
+				a.store.state().section(SECTION).addProperty(LEASED, true);
+				a.store.saveState();
+			}
+			return null;
+		}).join();
 	}
 
 	/** Scans the account's derived lines once (moving their cursor): whether some wait for a writer. Sync thread. */

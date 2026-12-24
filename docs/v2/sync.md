@@ -327,6 +327,8 @@ Saved with the offsets:
   under `keep` the site had refused (retry or refused then): not kept, so they can be dropped (m-new-3). All three are
   forgotten once the derived offset passes them again.
 - `registered`, `reconciled`, `merge` (counts of what a reconcile replaced, below).
+- `leased`: the lease of the account was asked for once. The site matches the trades of an account no plugin ever leased, whenever
+  somebody looks at them, so every account that is sent gets one, also one with nothing but results from 1.x.
 - `pull` and `overtaken` (above); `leftOut` and `linked` ("Every account of this computer").
 
 In a folder made anew (a rebuild) the lines are others, at other places: the offsets, `acked`, `retry`, `refused`, the kept and
