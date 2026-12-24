@@ -312,7 +312,7 @@ final class RecipeMatcher
 				batch = Math.addExact(batch, Shares.share(cc.batch, 0, child.getQty(), child.batch()));
 			}
 			long rest = child.batch() - child.getQty();
-			if (rest > 0 && child.getLeftover() != null)
+			if (rest > 0 && child.getLeftover() != null && cc.node != null)
 			{
 				Long leftoverCost = cc.batch == null ? null : cc.batch - Shares.share(cc.batch, 0, child.getQty(), child.batch());
 				String id = Refs.id(child.getLeftover());
@@ -328,8 +328,15 @@ final class RecipeMatcher
 				}
 			}
 		}
+		RecipeNode built = out.build();
+		if (built.getLegs().isEmpty() && built.getChildren().isEmpty() && built.getOtherCost() == 0)
+		{
+			// none of its ingredients has a lot: it leaves the tree like an ingredient without one, and makes nothing to sell
+			rb.unknown = true;
+			return nc;
+		}
 		batch = coProducts(rb, n, batch, nc.inputsAt);
-		nc.node = out.build();
+		nc.node = built;
 		nc.batch = batch;
 		return nc;
 	}
