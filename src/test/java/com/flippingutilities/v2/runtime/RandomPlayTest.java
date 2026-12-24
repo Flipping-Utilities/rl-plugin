@@ -162,7 +162,7 @@ public class RandomPlayTest extends RecordingFixture
 	private void count()
 	{
 		for (String what : new String[]{"doesn't answer", "brought back", "during the wait", "upgraded from 1.x", "nothing filled in 1.x", "the same item again", "rebuild", "goes on in 1.x", "place in 1.x", "shown", ", removed", "half a line", "ends on another PC", "ends in 1.x",
-			"again at once", "crash", "hop", "another client", "login at", "SOLD", "BOUGHT", "CANCELLED"})
+			"again at once", "(claimed)", "claim undone", "crash", "hop", "another client", "login at", "SOLD", "BOUGHT", "CANCELLED"})
 		{
 			int n = 0;
 			for (int i = log.indexOf(what); i >= 0; i = log.indexOf(what, i + 1))
@@ -221,6 +221,14 @@ public class RandomPlayTest extends RecordingFixture
 		removed.clear();
 		in = false;
 		busy = null;
+		oldFile = null;
+		claimed = false;
+		ofOldFile = null;
+		claims = new Random(seed * 31);
+		if (seed % 4 == 2 || seed % 4 == 1)
+		{
+			oldFile();
+		}
 		if (!switching && rnd.nextBoolean())
 		{
 			// one order open all the time: the GE is never empty at a login
@@ -257,6 +265,10 @@ public class RandomPlayTest extends RecordingFixture
 			if (busy != null && rnd.nextInt(4) == 0)
 			{
 				free();
+			}
+			if (oldFile != null && claims.nextInt(12) == 0)
+			{
+				claimOrUndo();
 			}
 		}
 		pause();
@@ -592,6 +604,58 @@ public class RandomPlayTest extends RecordingFixture
 		writer().rt.bringBack(key).join();
 		settle();
 		log.append(" and brought back");
+	}
+
+	/** Half the seeds: a 1.x file under a name nobody logs in with any more. Its choices are drawn apart, too. */
+	private String oldFile;
+	private Random claims;
+	private boolean claimed;
+	/** What the account has from it, by trade, once it had it. */
+	private Map<String, Long> ofOldFile;
+
+	private void oldFile() throws Exception
+	{
+		String old = seed(6, 25, A);
+		Path f = root.resolve(old + ".json");
+		com.google.gson.JsonObject o = new com.google.gson.JsonParser()
+			.parse(new String(Files.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+		o.remove("accountId");
+		Files.write(f, o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		v1MayChange(f);
+		oldFile = old + ".json";
+	}
+
+	/** The account gets the history under the old name, or it is taken from it again: what was played stays either way. */
+	private void claimOrUndo() throws Exception
+	{
+		if (!removed.isEmpty() || in && live().size() > 1)
+		{
+			return;
+		}
+		pause();
+		V2Runtime rt = writer().rt;
+		rt.folderOpWaitMs = live().size() > 1 ? V2Runtime.FOLDER_OP_WAIT_MS : 0;
+		log.append(claimed ? " (claim undone)" : " (claimed)");
+		if (claimed)
+		{
+			rt.unclaim(A).join();
+		}
+		else
+		{
+			rt.tickNow().join();
+			await("offered", () -> rt.claimable().stream().anyMatch(x -> x.getFile().equals(oldFile) && x.getOrders() != null));
+			Map<String, Long> had = filled(rt, A);
+			rt.claim(oldFile, A).join();
+			settle();
+			Map<String, Long> now = filled(rt, A);
+			assertTrue(log.toString(), now.entrySet().containsAll(had.entrySet()));
+			now.keySet().removeAll(had.keySet());
+			assertTrue(log.toString(), now.size() > 20);
+			assertTrue(log.toString(), ofOldFile == null || ofOldFile.equals(now));
+			ofOldFile = now;
+		}
+		claimed = !claimed;
+		settle();
 	}
 
 	private void rebuild() throws Exception
@@ -1049,6 +1113,12 @@ public class RandomPlayTest extends RecordingFixture
 		Client w = writer();
 		assertEquals("asked about, " + log, removed, w.rt.pendingDeletions(A).join().getTrades().stream().map(TradeRecord::getId)
 			.collect(Collectors.toCollection(java.util.TreeSet::new)));
+		if (ofOldFile != null)
+		{
+			Map<String, Long> now = filled(w.rt, A);
+			now.keySet().retainAll(ofOldFile.keySet());
+			assertEquals((claimed ? "claimed, " : "not claimed, ") + log, claimed ? ofOldFile : new java.util.HashMap<>(), now);
+		}
 		Map<Integer, Long> got = recorded(w);
 		Map<Integer, List<Order>> byItem = new LinkedHashMap<>();
 		game.orders.forEach(o -> byItem.computeIfAbsent(o.item, k -> new ArrayList<>()).add(o));
