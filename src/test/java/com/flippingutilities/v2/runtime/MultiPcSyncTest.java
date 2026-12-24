@@ -2204,6 +2204,7 @@ public class MultiPcSyncTest
 		long profit;
 	}
 
+	/** Every PC has what the site has, but for the accounts that were deleted there ({@link Pc#deletedHere}). */
 	private void check(String when) throws Exception
 	{
 		synchronized (refusals)
@@ -2211,12 +2212,14 @@ public class MultiPcSyncTest
 			assertTrue(when + ": refusals " + refusals.subList(0, Math.min(20, refusals.size())) + " (" + refusals.size() + ")",
 				refusals.isEmpty());
 		}
-		State s = siteState();
+		State all = siteState();
 		Long summary = site.summaryProfit(user);
 		if (summary != null)
 		{
-			assertEquals(when + ": site summary = sum of the site's transactions", s.profit, (long) summary);
+			assertEquals(when + ": site summary = sum of the site's transactions", all.profit, (long) summary);
 		}
+		Set<String> everywhere = new TreeSet<>(all.accounts);
+		pcs.forEach(p -> everywhere.removeAll(p.deletedHere));
 		String first = null;
 		Pc firstPc = null;
 		for (Pc p : pcs)
@@ -2225,6 +2228,7 @@ public class MultiPcSyncTest
 			{
 				continue;
 			}
+			State s = p.deletedHere.isEmpty() ? all : siteState(p.deletedHere);
 			State l = p.localState(s.accounts);
 			assertTrue(when + ": " + p + " duplicate fills " + l.duplicates, l.duplicates.isEmpty());
 			if (!s.fills.equals(l.fills))
@@ -2253,7 +2257,7 @@ public class MultiPcSyncTest
 					+ p.dump(s.accounts, odd) + NL + "lease refusals " + leaseRefusals);
 			}
 			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
-			String v = p.view(s.accounts);
+			String v = p.view(everywhere);
 			if (first == null)
 			{
 				first = v;
@@ -2333,8 +2337,14 @@ public class MultiPcSyncTest
 	/** Everything the site holds for the user, pulled by a fresh client. */
 	private State siteState() throws IOException
 	{
+		return siteState(Collections.emptySet());
+	}
+
+	private State siteState(Set<String> without) throws IOException
+	{
 		SyncTransport t = site.transport(user);
 		State s = new State();
+		Set<String> othersTxns = new HashSet<>();
 		Map<String, TransactionRecord> txns = new TreeMap<>();
 		Map<String, FillRecord> fills = new TreeMap<>();
 		long cursor = 0;
@@ -2346,6 +2356,14 @@ public class MultiPcSyncTest
 				for (SyncWire.Remote r : page.getRecords())
 				{
 					LedgerRecord rec = r.getRecord();
+					if (!(rec instanceof VoidRecord) && without.contains(LedgerSync.accountOf(rec)))
+					{
+						if (rec instanceof TransactionRecord)
+						{
+							othersTxns.add(((TransactionRecord) rec).getId());
+						}
+						continue;
+					}
 					if (rec instanceof TransactionRecord)
 					{
 						txns.put(((TransactionRecord) rec).getId(), (TransactionRecord) rec);
@@ -2374,6 +2392,7 @@ public class MultiPcSyncTest
 		{
 			throw new IOException(e);
 		}
+		s.voided.removeAll(othersTxns); // a void doesn't name its account
 		fills.values().forEach(f -> s.fills.merge(f.getTradeId(), f.getQty(), Long::sum));
 		txns.forEach((id, x) ->
 		{
@@ -3194,7 +3213,7 @@ public class MultiPcSyncTest
 		check("both play, two days later");
 	}
 
-	/** Two accounts restored and two deleted before the next round. One of those is played, the other comes back with new lines. */
+	/** Two accounts restored and two deleted before the next round. One of those logs in at once, the other after the other PC played it. */
 	@Test
 	public void severalAccountsAtOnce() throws Exception
 	{
@@ -3247,13 +3266,23 @@ public class MultiPcSyncTest
 		one.login(h(ids[3]), names[3]);
 		one.offer(h(ids[3]), LOGS, false, 70, 170);
 		settle();
-		// the deleted one stays deleted until something of it comes
+		// the deleted one stays deleted while the other PC plays it, until it logs in here
 		other.login(h(ids[2]), names[2]);
 		other.offer(h(ids[2]), LOGS, false, 70, 175);
 		settle();
+		notHere(one, h(ids[2]));
+		one.deletedHere.add(h(ids[2]));
 		check("several at once");
 		days(2);
+		notHere(one, h(ids[2]));
 		check("several at once, later");
+		one.logout(h(ids[3]));
+		one.login(h(ids[2]), names[2]);
+		one.deletedHere.clear();
+		settle();
+		check("all four again");
+		days(2);
+		check("all four again, later");
 	}
 
 	/** Killed before, during and after the pull, and after a sale. */
@@ -4193,6 +4222,8 @@ public class MultiPcSyncTest
 		int pushed;
 		/** Signed in to osrs.cloud with "Sync trades" on (SyncV2Wiring.enabled). Off at the start: no follow mode. */
 		boolean signedIn = true;
+		/** Accounts the user deleted on this PC: it has nothing of them, whatever the others play. */
+		final Set<String> deletedHere = new TreeSet<>();
 		String lastTrade;
 		private int slot;
 
