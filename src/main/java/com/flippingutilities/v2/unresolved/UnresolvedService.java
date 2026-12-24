@@ -227,7 +227,7 @@ public final class UnresolvedService implements AutoCloseable
 			t.setPriority(Thread.MIN_PRIORITY);
 			return t;
 		});
-		this.suggestions = new SuggestionStore(options);
+		this.suggestions = new SuggestionStore(options, engine::snapshot);
 		this.scan = new ScanCoordinator(engine, options, thread, suggestions);
 		this.answers = new AnswerService(engine, options, scan, suggestions);
 		this.verifier = new GuessVerifier(engine, options, thread, scan, suggestions, answers);
@@ -391,6 +391,18 @@ public final class UnresolvedService implements AutoCloseable
 	public List<Suggestion> suggestions(AccountScope scope, Boolean live)
 	{
 		return suggestions.suggestions(scope, live);
+	}
+
+	/** Answered sales that sold more and wait for their order to end: no question yet, and not in the profit either. */
+	public List<Suggestion> waiting(AccountScope scope)
+	{
+		return suggestions.waiting(scope);
+	}
+
+	/** Whether the order of the sale a question is about is still in a slot. */
+	public boolean isSelling(Suggestion s)
+	{
+		return suggestions.isSelling(s);
 	}
 
 	/** Live suggestions newer than the last time the Unresolved view was opened. */

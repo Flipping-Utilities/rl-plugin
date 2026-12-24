@@ -118,18 +118,18 @@ public class UnresolvedScreen extends Screen
 		boolean none = s.getRows().isEmpty();
 		skeleton.setVisible(false);
 		header.setRight(UnresolvedWords.count(s.getRows().size(), s.getNewCount()));
-		note.setVisible(!none && s.getNotCounted() > 0);
-		noteText.segs(Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.TEXT), Seg.of(" sold, not in profit until answered", Theme.DETAIL)));
-		String state = s.getBulkProgress() != null ? s.getBulkProgress() : none ? null : s.isScanning() ? "Still reading your history: more may come"
-			: s.getSureChecking() > 1 ? "Checking " + s.getSureChecking() + " sure guesses together" : null;
+		note.setVisible(s.getNotCounted() > 0);
+		noteText.segs(Arrays.asList(Seg.of(UiFormat.gp(s.getNotCounted()), Theme.TEXT), Seg.of(none ? " sold, not in profit yet" : " sold, not in profit until answered", Theme.DETAIL)));
+		String state = s.getBulkProgress() != null ? s.getBulkProgress() : none ? UnresolvedWords.waiting(s.getWaiting()) : s.isScanning() ? "Still reading your history: more may come"
+			: s.getSureChecking() > 1 ? "Checking " + s.getSureChecking() + " sure guesses together" : UnresolvedWords.waiting(s.getWaiting());
 		status.setVisible(state != null);
 		status.rich(state == null ? "" : state);
 		// one sure guess is one yes: its own row has it
 		sure.setVisible(s.sureCount() > 1 && ctl.sources().getActions().supports(SidebarActions.Kind.RESOLVE));
 		sure.setText(UnresolvedWords.sure(s.sureCount(), s.getSureWhat(), s.getSureProfit()));
 		empty.setVisible(none);
-		done.setVisible(!s.isScanning());
-		emptyTitle.text(s.isScanning() ? "Reading your history" : "Nothing to review");
+		done.setVisible(!s.isScanning() && s.getWaiting() == 0);
+		emptyTitle.text(s.isScanning() ? "Reading your history" : s.getWaiting() > 0 ? "Nothing to answer yet" : "Nothing to review");
 		emptyNote.text(s.isScanning() ? "Sales without a buy show up here" : "A sale without a buy will show up here");
 		groups.forEach((kind, g) -> g.bind(s.getRows().stream().filter(r -> r.getKind() == kind)
 			.sorted(Comparator.comparingLong(UnresolvedRow::getGp).reversed().thenComparing(UnresolvedRow::getKey)).collect(Collectors.toList())));
@@ -210,6 +210,17 @@ public class UnresolvedScreen extends Screen
 	String emptyText()
 	{
 		return empty.isVisible() ? emptyTitle.plainText() : null;
+	}
+
+	/** What isn't in the profit, or null. */
+	String noteText()
+	{
+		return note.isVisible() ? noteText.plainText() : null;
+	}
+
+	String statusText()
+	{
+		return status.isVisible() ? status.plainText() : null;
 	}
 
 	boolean isLoading()

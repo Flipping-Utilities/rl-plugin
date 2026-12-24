@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TransactionRecord;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.Value;
 
 /**
@@ -23,7 +24,7 @@ public class LedgerSnapshot
 {
 	public static final LedgerSnapshot EMPTY = new LedgerSnapshot(0, 0, 0, Collections.emptyMap(), Collections.emptyMap(),
 		Collections.emptyList(), Collections.emptyMap(), Collections.emptyMap(), Collections.emptyList(), Collections.emptyList(),
-		Collections.emptyMap(), Collections.emptyList(), Collections.emptyMap(), 0, Collections.emptyMap());
+		Collections.emptyMap(), Collections.emptyList(), Collections.emptyMap(), 0, Collections.emptyMap(), Collections.emptySet());
 
 	/** Columns of {@link #activity}. */
 	public static final int ACT_COUNT = 0, ACT_MISSING_QTY = 1, ACT_MISSING_PROCEEDS = 2, ACT_LAST_MONTH = 3;
@@ -72,6 +73,8 @@ public class LedgerSnapshot
 	 * sale): what was read of them holds while it stays. No entry: nothing that old.
 	 */
 	Map<String, Long> oldVersions;
+	/** Trade ids of the sell orders still in a slot, that sold something since {@link #hotStart}. */
+	Set<String> selling;
 
 	public LedgerPosition position(String account, int itemId)
 	{

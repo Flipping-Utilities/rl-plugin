@@ -127,6 +127,14 @@ Every suggestion has:
 
 An answer that has a buy for only a part of a sale (3 of 5) books that part; the rest stays a question of its own.
 
+A sale can be answered while its order is still in a slot. What it sells after that isn't asked about at every part: it waits
+(`SuggestionStore.waiting`) and is one question when the order ends, whoever saw it end (its trade is no longer in
+`LedgerSnapshot.selling`). An order that sold nothing since last month began isn't waited for, so one whose end nobody sees is
+asked about too. Recipes and decants follow to the later parts by themselves; the other answers name lots or a cost, and don't.
+The waiting units are in no profit: `UnresolvedSnapshot.notCounted` and `ProfitSnapshot.unresolvedNotCounted` include them, the
+page says that they are asked about later, and it doesn't say "Nothing to review". Nothing about this is stored: it follows from the
+answers and the orders' states, after a restart and on every PC. An answer that is undone makes it a question again at once.
+
 Every bulk answer is check-then-apply (review B5, N5):
 
 - **Sure guesses** ("Yes to N sure recipes" on the list, "Yes to the N sure guesses" on the page of many): `checkSure`, then `acceptSure`. Each engine

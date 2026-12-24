@@ -74,7 +74,14 @@ final class UnresolvedKit
 	/** {@code threaded}: the engine on its ledger thread and the service on its own threads, as in the plugin. */
 	UnresolvedKit(LedgerStore store, boolean threaded)
 	{
+		this(store, threaded, T);
+	}
+
+	/** Opened at this time: which trades are recent depends on it. */
+	UnresolvedKit(LedgerStore store, boolean threaded, long now)
+	{
 		this.store = store;
+		clock.set(now);
 		PriceSource ps = (item, at) -> prices.get(item);
 		engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(!threaded).clock(clock::get)
 			.ids(IdSource.sequential("x")).prices(ps).build());

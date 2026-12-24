@@ -116,7 +116,7 @@ public class LedgerLiveProviderTest
 		LedgerSnapshot e = LedgerSnapshot.EMPTY;
 		return new LedgerSnapshot(1, NOW, 0, e.getPositions(), e.getHoldings(), e.getSessionSales(), e.getSessionTotals(),
 			e.getUnresolved(), e.getSuggestions(), e.getRecent(), e.getActivity(), e.getAnswers(), e.getLastPrices(), T0,
-			java.util.Collections.singletonMap(HASH, version));
+			java.util.Collections.singletonMap(HASH, version), java.util.Collections.emptySet());
 	}
 
 	/** An old session's sales are read once, and again only when the old months changed; an undo brings a version back. */
