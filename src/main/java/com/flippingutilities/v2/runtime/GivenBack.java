@@ -1,0 +1,362 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.Migrator;
+import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.storage.AccountState;
+import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.Dirs;
+import com.flippingutilities.v2.storage.JournalBuilder;
+import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.v1.LeftOut;
+import com.flippingutilities.v2.storage.v1.V1Archive;
+import com.flippingutilities.v2.storage.v1.V1BackupFile;
+import com.flippingutilities.v2.storage.v1.V1Files;
+import com.flippingutilities.v2.storage.v1.V1Source;
+import com.flippingutilities.v2.storage.v1.V1Sync;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.runelite.client.util.Filepath;
+
+/**
+ * An account gives back the 1.x file it took over ({@link V2Runtime#unclaim}; docs/v2/w3-migration.md, "Taking it back"): which of its
+ * trades go, and what is left to do with the file once the account's history without them is in place.
+ * <p>
+ * Trades are told by their ids, never by time. Of the file's trades those stay that the account had before (they are in its folder from
+ * then), and an order that went on in 2.0.
+ */
+final class GivenBack
+{
+	/** In {@link AccountState#gaveBack}, next to the claim's {@code file} and {@code original}: the folder from right before. */
+	static final String WAS = "was";
+	private static final String COPY = "copy";
+
+	final JsonObject claim;
+	/** How many units the file has of each of its trades. */
+	private final Map<String, Long> inFile;
+	/** The trades the account had before it took the file over. */
+	private final Set<String> before = new HashSet<>();
+	/** Orders of the file that went on in 2.0. */
+	private final Set<String> wentOn = new HashSet<>();
+	/** The file's ids of orders 2.0 had begun under its own ({@code V1Sync.orderIds}): those trades stay. */
+	private final Set<String> under2;
+	/** The account's own 1.x file, null: it has none. It is read without the trades that go. */
+	private String own;
+	private long size;
+	private long mtime;
+	/** The name the claim gave the file, while it lies there as it was: null otherwise. */
+	private String named;
+	/** How the account's own file was upgraded before the claim. */
+	private MigrationMode mode = MigrationMode.RECALC;
+	/** The account's freeze cutover before the claim, 0: none. */
+	private long frozenBefore;
+	/** The player had confirmed that upgrade, and when (0: 2.0 had). */
+	private boolean confirmed;
+	private long confirmedByUserAt;
+
+	private GivenBack(JsonObject claim, Map<String, Long> inFile, Set<String> under2)
+	{
+		this.claim = claim;
+		this.inFile = inFile;
+		this.under2 = under2;
+	}
+
+	/**
+	 * Reads the kept copy of the file and the account's folder from before: not on the ledger thread.
+	 *
+	 * @param link     the 1.x file the account is linked to now, or null
+	 * @param orderIds {@code V1Sync.orderIds}
+	 */
+	static GivenBack read(ProfileStore profile, JsonObject claim, String link, Map<String, String> orderIds) throws IOException
+	{
+		String file = claim.get("file").getAsString();
+		String original = claim.get("original").getAsString();
+		Filepath root = profile.gameRoot();
+		V1Source copy = V1Archive.originalSource(root, file, original);
+		Filepath was = claim.has("was") ? profile.accountsDir().joinSegment(claim.get("was").getAsString()) : null;
+		if (!copy.getFile().exists() || was != null && !was.exists())
+		{
+			throw new IllegalStateException("What 2.0 kept to take this history out again isn't here any more, so nothing changed");
+		}
+		GivenBack b = new GivenBack(claim, copy.orders(), new HashSet<>(orderIds.keySet()));
+		Filepath now = link == null ? null : root.joinSegment(link);
+		boolean isCopy = claim.has(COPY) && claim.get(COPY).getAsBoolean();
+		if (now != null && now.exists())
+		{
+			if (!isCopy && link.equals(file))
+			{
+				// whatever a 1.x client added to it since goes along with it
+				new V1Source(file, now).orders().forEach((id, units) -> b.inFile.merge(id, units, Math::max));
+			}
+			else if (!isCopy && V1Archive.isOriginal(root, original, now))
+			{
+				b.named = link;
+			}
+			else
+			{
+				b.own = link;
+				b.size = now.size();
+				b.mtime = now.getLastModifiedTime().toMillis();
+			}
+		}
+		if (was != null)
+		{
+			try (AccountStore s = AccountStore.open(profile.accountsDir(), was.getFileName(), profile.options()))
+			{
+				s.loadAll(e ->
+				{
+					if (e.getRecord() instanceof TradeRecord)
+					{
+						b.before.add(((TradeRecord) e.getRecord()).getId());
+					}
+				});
+				JsonObject m = s.state().section("migration");
+				b.mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+				AccountRecord a = s.state().account();
+				b.confirmed = m.has(V1Sync.CONFIRMED_AT);
+				b.confirmedByUserAt = !b.confirmed || m.has(V1Sync.CONFIRMED_BY_2) ? 0 : m.get(V1Sync.CONFIRMED_AT).getAsLong();
+				b.frozenBefore = a == null || a.getFrozenBefore() == null ? 0 : a.getFrozenBefore();
+			}
+		}
+		return b;
+	}
+
+	String own()
+	{
+		return own;
+	}
+
+	MigrationMode mode()
+	{
+		return own == null ? MigrationMode.RECALC : mode;
+	}
+
+	long frozenBefore()
+	{
+		return own == null ? 0 : frozenBefore;
+	}
+
+	boolean confirmed()
+	{
+		return own != null && confirmed;
+	}
+
+	long confirmedByUserAt()
+	{
+		return confirmedByUserAt;
+	}
+
+	/** 1.x saved the account's own file since it was read here. */
+	boolean isStale(ProfileStore profile) throws IOException
+	{
+		if (own == null)
+		{
+			return false;
+		}
+		Filepath f = profile.gameRoot().joinSegment(own);
+		return !f.exists() || f.size() != size || f.getLastModifiedTime().toMillis() != mtime;
+	}
+
+	/** Told every line of a trade before {@link #goes} is asked. True when it turns out that this one stays. */
+	boolean stays(TradeRecord t)
+	{
+		Long units = inFile.get(t.getId());
+		return units != null && t.getFilledQty() > units && !before.contains(t.getId()) && wentOn.add(t.getId());
+	}
+
+	boolean goes(String tradeId)
+	{
+		return inFile.containsKey(tradeId) && !before.contains(tradeId) && !wentOn.contains(tradeId);
+	}
+
+	/** A choice about a trade that goes. */
+	boolean isAbout(LedgerRecord choice)
+	{
+		return CarriedChoices.trades(choice).stream().anyMatch(this::goes);
+	}
+
+	Set<String> going()
+	{
+		Set<String> out = new HashSet<>(inFile.keySet());
+		out.removeIf(id -> !goes(id));
+		return out;
+	}
+
+	/**
+	 * The trades that go, for the site and the player's other PCs: deleted, and free for another account. Each line comes right after
+	 * the one it is about, in the same month: the months opened at a start stay as small as they are.
+	 *
+	 * @param folder the account's, moved aside
+	 */
+	void write(ProfileStore profile, Filepath folder, JournalBuilder to, long now) throws IOException
+	{
+		try (AccountStore s = AccountStore.open(profile.accountsDir(), folder.getFileName(), profile.options()))
+		{
+			s.loadAll(e ->
+			{
+				if (e.getRecord() instanceof TradeRecord && goes(((TradeRecord) e.getRecord()).getId()))
+				{
+					TradeRecord t = (TradeRecord) e.getRecord();
+					to.add(t.givenBack(Math.max(now, LatestEdits.markedAt(t) + 1)), e.getArrivedAt() + 1, e.getItems());
+				}
+			});
+		}
+	}
+
+	/**
+	 * What the account keeps of it, saved with its new history: which trades of the file aren't its own ({@link LeftOut}), and what
+	 * {@link #settle} has to do.
+	 *
+	 * @param all what it gave back before
+	 */
+	JsonArray entry(JsonArray all, Filepath aside, long now)
+	{
+		JsonObject g = new JsonObject();
+		g.add("file", claim.get("file"));
+		g.add("original", claim.get("original"));
+		g.addProperty("at", now);
+		g.addProperty(WAS, aside.getFileName());
+		List<String> kept = new ArrayList<>();
+		for (String id : inFile.keySet())
+		{
+			if (!goes(id) || under2.contains(id))
+			{
+				kept.add(id);
+			}
+		}
+		g.add(LeftOut.KEPT, LeftOut.json(kept));
+		if (claim.has(COPY))
+		{
+			g.add(COPY, claim.get(COPY));
+		}
+		if (named != null)
+		{
+			g.addProperty(LeftOut.NAMED, named);
+		}
+		g.addProperty(LeftOut.OPEN, true);
+		JsonArray out = new JsonArray();
+		all.forEach(e ->
+		{
+			if (!e.getAsJsonObject().get("file").equals(g.get("file")))
+			{
+				out.add(e);
+			}
+		});
+		out.add(g);
+		return out;
+	}
+
+	// ------------------------------------------------------------------ the file
+
+	/** Something is still to do with a file the account gave back. */
+	static boolean isOpen(AccountState state)
+	{
+		for (JsonElement e : state.gaveBack())
+		{
+			if (e.getAsJsonObject().has(LeftOut.OPEN))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The account gave this file back: neither its name nor a login gives it to the account again. */
+	static boolean has(AccountState state, String file)
+	{
+		for (JsonElement e : state.gaveBack())
+		{
+			if (file.equalsIgnoreCase(nameOf(e.getAsJsonObject())))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The name a file given back has now. */
+	static String nameOf(JsonObject gaveBack)
+	{
+		return gaveBack.get(gaveBack.has(LeftOut.AS) ? LeftOut.AS : "file").getAsString();
+	}
+
+	/** The history in a folder was made when a file was given back, and the one from before is this folder. */
+	static boolean madeAfter(AccountState state, String aside)
+	{
+		for (JsonElement e : state.gaveBack())
+		{
+			if (aside.equals(e.getAsJsonObject().get(WAS).getAsString()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * The file is there for another account as it was before the claim, under its own name when that is free. Every step can be done
+	 * again: a stop between two of them, or a file another program holds, only leaves the rest for later. Ledger thread, in the client
+	 * that writes the profile.
+	 */
+	static void settle(ProfileStore profile, AccountStore account) throws IOException
+	{
+		Filepath root = profile.gameRoot();
+		for (JsonElement e : account.state().gaveBack())
+		{
+			JsonObject g = e.getAsJsonObject();
+			if (!g.has(LeftOut.OPEN))
+			{
+				continue;
+			}
+			String original = g.get("original").getAsString();
+			if (g.has(COPY))
+			{
+				V1Archive.standNoMore(root, account.accountHash(), profile.options());
+			}
+			String file = g.get("file").getAsString();
+			String named = g.has(LeftOut.NAMED) ? g.get(LeftOut.NAMED).getAsString() : null;
+			boolean move = named != null && !named.equals(file) && V1Archive.isOriginal(root, original, root.joinSegment(named));
+			String as = g.has(LeftOut.AS) ? g.get(LeftOut.AS).getAsString() : file;
+			if (move || !holds(root, as, file, original))
+			{
+				if (root.joinSegment(as).exists())
+				{
+					// somebody else has the name by now
+					as = V1Files.earlierName(profile, account.accountHash(), file);
+				}
+				g.addProperty(LeftOut.AS, as); // known before it is there: done again, it isn't written twice
+				account.saveState();
+				if (move)
+				{
+					Dirs.move(root.joinSegment(named), root.joinSegment(as));
+				}
+				else
+				{
+					V1Archive.unpackOriginal(root, original, root.joinSegment(as), profile.options());
+				}
+			}
+			g.addProperty(LeftOut.AS, as);
+			g.remove(LeftOut.OPEN);
+			g.remove(COPY);
+			g.remove(LeftOut.NAMED);
+			account.saveState();
+		}
+	}
+
+	/** The file under this name is what the account took over, or what a 1.x client made of it since. */
+	private static boolean holds(Filepath root, String name, String file, String original) throws IOException
+	{
+		Filepath f = root.joinSegment(name);
+		return V1Archive.isOriginal(root, original, f)
+			|| f.exists() && V1BackupFile.share(V1Archive.originalSource(root, file, original), new V1Source(name, f));
+	}
+}

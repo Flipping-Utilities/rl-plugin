@@ -201,6 +201,10 @@ final class Policies
 	boolean tradeUsable(String tradeId)
 	{
 		TradeRecord t = state.trades.get(tradeId);
+		if (t != null && t.isGivenBack())
+		{
+			return false; // whatever a choice from before says
+		}
 		boolean usable = t == null || (!t.isExcluded() && !t.isDeleted());
 		DecisionRecord last = decisionIndex.entries().tradeToggles.get(tradeId);
 		if (last != null)

@@ -70,6 +70,7 @@ public final class V1Files
 		Map<String, JsonObject> claims = new HashMap<>();
 		for (String hash : profile.accounts())
 		{
+			LeftOut.heldNames(profile.account(hash).state()).forEach(name -> links.put(name, hash));
 			JsonObject claim = profile.account(hash).state().claim();
 			if (claim != null)
 			{

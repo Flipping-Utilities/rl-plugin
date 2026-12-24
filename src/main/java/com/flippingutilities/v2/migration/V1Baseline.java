@@ -151,9 +151,27 @@ public final class V1Baseline
 		{
 			throw new IOException("v1 file " + source.getName() + " is empty");
 		}
+		leaveOut(data, source.getLeftOut());
 		V1Sync.renameAliases(data, source.getOrderIds());
 		hydrate(data);
 		return data;
+	}
+
+	/** Without the orders that aren't this account's, and the recipe flips that used one. */
+	private static void leaveOut(AccountData data, java.util.Set<String> ids)
+	{
+		if (ids.isEmpty())
+		{
+			return;
+		}
+		for (FlippingItem item : data.getTrades())
+		{
+			item.getHistory().getCompressedOfferEvents().removeIf(o -> ids.contains(o.getUuid()));
+		}
+		for (RecipeFlipGroup g : data.getRecipeFlipGroups())
+		{
+			g.getRecipeFlips().removeIf(f -> f.getPartialOffers().stream().anyMatch(p -> ids.contains(p.getOfferUuid())));
+		}
 	}
 
 	/** When the first offer of the file was, epoch ms; 0 when it has none. */

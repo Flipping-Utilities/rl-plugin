@@ -39,6 +39,38 @@ public class TradeRecord implements LedgerRecord
 	Long modifiedAt;
 	String extra;
 
+	/** In {@code extra}, of a deleted trade, when: it left the account with its 1.x file, and another one can have it ({@code gb}). */
+	private static final String GIVEN_BACK = "gb";
+
+	/** The account gave it back: it isn't this one's, and nothing the player says here brings it back. */
+	public boolean isGivenBack()
+	{
+		return deleted && extra != null && extra.contains("\"" + GIVEN_BACK + "\":");
+	}
+
+	public TradeRecord givenBack(long at)
+	{
+		return toBuilder().deleted(true).modifiedAt(at).extra(gb(at)).build();
+	}
+
+	/** The account has it (again). */
+	public TradeRecord taken(long at)
+	{
+		return toBuilder().deleted(false).modifiedAt(at).extra(gb(0)).build();
+	}
+
+	private String gb(long at)
+	{
+		com.google.gson.JsonObject o = extra == null ? new com.google.gson.JsonObject()
+			: new com.google.gson.JsonParser().parse(extra).getAsJsonObject();
+		o.remove(GIVEN_BACK);
+		if (at > 0)
+		{
+			o.addProperty(GIVEN_BACK, at);
+		}
+		return o.size() == 0 ? null : o.toString();
+	}
+
 	@Override
 	public String kind()
 	{

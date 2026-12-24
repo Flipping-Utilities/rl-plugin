@@ -124,6 +124,8 @@ public final class LedgerSync implements SyncLedger
 	 * order in one fill by now. The site has the rest apart, so its fills stand ({@link #known}).
 	 */
 	static final String FIRST_PARTS = "firstParts";
+	/** The account gave a 1.x file back ({@link V2Runtime#unclaim}), and the site doesn't know all of that yet. */
+	static final String GIVES_BACK = "givesBack";
 	/** Lines that wait for a site that reads their format ({@link #needsProducts}). */
 	static final String LATER = "later";
 	/** The site's format when this folder's lines were last looked over for it ({@link #siteSchema}). */

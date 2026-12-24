@@ -557,6 +557,42 @@ public final class V1Archive
 		}
 	}
 
+	/** The file as it was when the account took it over ({@link #original}), under the name it had. */
+	public static V1Source originalSource(Filepath gameRoot, String file, String original)
+	{
+		return new V1Source(file, dir(gameRoot).joinSegment(original));
+	}
+
+	/**
+	 * That file is written again under a name nothing has.
+	 *
+	 * @param tmp beside it first: a stop leaves half a file under no name 1.x reads
+	 */
+	public static void unpackOriginal(Filepath gameRoot, String original, Filepath to, StoreOptions options) throws IOException
+	{
+		Filepath from = dir(gameRoot).joinSegment(original);
+		Filepath tmp = dir(gameRoot).joinSegment(original + AtomicFiles.TMP_SUFFIX);
+		try
+		{
+			unpack(from, tmp, options.isFsync());
+			if (!same(from, tmp))
+			{
+				throw new IOException(to.getFileName() + " written from its copy isn't the same");
+			}
+			Dirs.move(tmp, to); // never over another one
+		}
+		finally
+		{
+			tmp.deleteIfExists();
+		}
+	}
+
+	/** The file holds what the account took over, byte for byte. */
+	public static boolean isOriginal(Filepath gameRoot, String original, Filepath file)
+	{
+		return file.exists() && same(dir(gameRoot).joinSegment(original), file);
+	}
+
 	/**
 	 * The first part of it, which takes time and room on the disk: the copy, compared with the file. Under this name it stands in for
 	 * nothing, and a stop leaves it to {@link #removeStaleTmp}.

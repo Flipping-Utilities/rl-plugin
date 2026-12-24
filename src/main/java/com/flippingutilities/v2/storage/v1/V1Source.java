@@ -6,8 +6,12 @@ import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipException;
 import lombok.Value;
 import net.runelite.client.util.Filepath;
@@ -21,31 +25,72 @@ public class V1Source
 	Filepath file;
 	/** 1.x's ids of orders that 2.0 has under another one ({@link V1Sync#orderIds}): read as that. */
 	Map<String, String> orderIds;
+	/** Orders of the file that aren't this account's ({@link LeftOut}), by the id the file has: read as if they weren't there. */
+	Set<String> leftOut;
 
 	public V1Source(String name, Filepath file)
 	{
-		this(name, file, Collections.emptyMap());
+		this(name, file, Collections.emptyMap(), Collections.emptySet());
 	}
 
-	private V1Source(String name, Filepath file, Map<String, String> orderIds)
+	private V1Source(String name, Filepath file, Map<String, String> orderIds, Set<String> leftOut)
 	{
 		this.name = name;
 		this.file = file;
 		this.orderIds = orderIds;
+		this.leftOut = leftOut;
 	}
 
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
-		return new V1Source(name, file, ids);
+		return new V1Source(name, file, ids, leftOut);
 	}
 
-	void rename(V1Offer o)
+	/** @param ids see {@link LeftOut} */
+	public V1Source without(Set<String> ids)
 	{
-		String id = o.uuid == null ? null : orderIds.get(o.uuid);
-		if (id != null)
+		return ids.isEmpty() ? this : new V1Source(name, file, orderIds, ids);
+	}
+
+	/** The offers of an item that are read, with the ids they are read under. */
+	List<V1Offer> read(int itemId, List<V1Offer> offers)
+	{
+		List<V1Offer> out = offers;
+		if (!leftOut.isEmpty())
 		{
-			o.uuid = id;
+			out = new ArrayList<>(offers);
+			out.removeIf(o -> leftOut.contains(V1Mapping.tradeId(o, o.itemId != 0 ? o.itemId : itemId)));
 		}
+		for (V1Offer o : out)
+		{
+			String id = o.uuid == null ? null : orderIds.get(o.uuid);
+			if (id != null)
+			{
+				o.uuid = id;
+			}
+		}
+		return out;
+	}
+
+	/** Its orders under the ids the file has, and how many units of each it knows. */
+	public Map<String, Long> orders() throws IOException
+	{
+		Map<String, Long> out = new HashMap<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, by, flipper, offers) ->
+			{
+				for (V1Offer o : offers)
+				{
+					out.merge(V1Mapping.tradeId(o, o.itemId != 0 ? o.itemId : itemId), o.filled, Math::max);
+				}
+			});
+		}
+		catch (RuntimeException e)
+		{
+			throw new IOException(name + " can't be read", e);
+		}
+		return out;
 	}
 
 	/** The file as it is at the game root. */

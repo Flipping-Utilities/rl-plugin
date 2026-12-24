@@ -4,6 +4,7 @@ import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.Schema;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -132,10 +133,37 @@ public final class AccountState
 		return m != null && m.has(CLAIM) && m.get(CLAIM).isJsonObject() ? m.getAsJsonObject(CLAIM) : null;
 	}
 
-	/** Whatever this state is of, the account has taken over what it has now: a restore changes the history, not whose file it is. */
+	/** {@code migration} key: the 1.x files this account took over and gave back since, the last one last ({@code runtime.GivenBack}). */
+	public static final String GAVE_BACK = "gaveBack";
+
+	/** Never null: what is added to it is saved with the state. */
+	public JsonArray gaveBack()
+	{
+		JsonObject m = section("migration");
+		if (!m.has(GAVE_BACK) || !m.get(GAVE_BACK).isJsonArray())
+		{
+			return new JsonArray();
+		}
+		return m.getAsJsonArray(GAVE_BACK);
+	}
+
+	public void setGaveBack(JsonArray files)
+	{
+		section("migration").remove(GAVE_BACK);
+		if (files != null && files.size() > 0)
+		{
+			section("migration").add(GAVE_BACK, files);
+		}
+	}
+
+	/**
+	 * Whatever this state is of, the account has taken over what it has now, and given back what it has: a restore changes the history,
+	 * not whose file it is.
+	 */
 	public void keepClaim(AccountState now)
 	{
 		section("migration").remove(CLAIM);
+		setGaveBack(now == null ? null : now.gaveBack().deepCopy());
 		if (now == null || now.claim() == null)
 		{
 			return;

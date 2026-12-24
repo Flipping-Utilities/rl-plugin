@@ -8,6 +8,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import java.io.IOException;
@@ -184,6 +185,32 @@ final class CarriedChoices
 	private static String id(LedgerRecord r)
 	{
 		return r instanceof DecisionRecord ? ((DecisionRecord) r).getId() : r instanceof PolicyRecord ? ((PolicyRecord) r).getId() : "";
+	}
+
+	/** The ids of the trades a choice is about. */
+	static Set<String> trades(LedgerRecord choice)
+	{
+		Set<String> out = new HashSet<>();
+		if (choice instanceof DecisionRecord)
+		{
+			DecisionRecord d = (DecisionRecord) choice;
+			if (d.getTradeId() != null)
+			{
+				out.add(d.getTradeId());
+			}
+			for (String ref : d.getRefs())
+			{
+				if (Refs.isFill(ref))
+				{
+					out.add(Refs.id(ref));
+				}
+			}
+			if (d.getRef() != null && Refs.isFill(d.getRef()))
+			{
+				out.add(Refs.id(d.getRef()));
+			}
+		}
+		return out;
 	}
 
 	/** The trades ({@code f:<id>}), fills ({@code f:<id>:<n>}) and movements ({@code m:<id>}) a choice is about. */

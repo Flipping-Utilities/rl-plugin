@@ -106,9 +106,8 @@ public final class V1Converter
 		{
 			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
 			{
-				for (V1Offer o : offers)
+				for (V1Offer o : source.read(itemId, offers))
 				{
-					source.rename(o);
 					scan.add(o, itemId);
 				}
 			});
@@ -132,8 +131,7 @@ public final class V1Converter
 				V1Reader.read(in, (itemId, name, by, offers) ->
 				{
 					report.items++;
-					offers.forEach(source::rename);
-					convertItem(itemId, offers, global, scan, report, builder, extra, now);
+					convertItem(itemId, source.read(itemId, offers), global, scan, report, builder, extra, now);
 				});
 				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
 			}
