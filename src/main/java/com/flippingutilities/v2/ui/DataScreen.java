@@ -592,7 +592,11 @@ public class DataScreen extends Screen
 		String name = a.getRef().getDisplayName();
 		oldName.clear();
 		oldName.card.add(WrapText.small("Is " + o.getName() + " the old name of " + name + "?", Theme.TEXT));
-		oldName.card.add(WrapText.small("Its 1.x history is added to " + name + ". You can take it out again here.", Theme.LIGHT));
+		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
+		boolean goes = cloud.signedIn() && cloud.isSyncTrades();
+		oldName.card.add(WrapText.small("Its 1.x history is added to " + name + ".", Theme.LIGHT));
+		oldName.card.add(WrapText.small(goes ? "Be sure: it then goes to osrs.cloud, and can't be taken out again."
+			: "You can take it out again here, until it is on osrs.cloud.", goes ? Theme.WARN : Theme.LIGHT));
 		oldName.card.add(Ui.buttons(FlatButton.primary("Yes, add it", () ->
 		{
 			closeAll();
@@ -608,11 +612,14 @@ public class DataScreen extends Screen
 	private void askGiveBack(DataSnapshot.Account a, String wait)
 	{
 		String name = a.getRef().getDisplayName();
-		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
 		oldName.clear();
-		oldName.card.add(WrapText.small("The 1.x history here was saved as " + a.getOldName() + ". Not your account?", Theme.TEXT));
-		oldName.card.add(WrapText.small("Take it out, and it waits for " + a.getOldName() + " to log in. " + name + " keeps its own trades."
-			+ (cloud.signedIn() && cloud.isSyncTrades() ? " Its trades are also removed from osrs.cloud." : ""), Theme.LIGHT));
+		oldName.card.add(WrapText.small("The 1.x history here was saved as " + a.getOldName() + "." + (a.getOldNameStays() == null ? " Not your account?" : ""), Theme.TEXT));
+		if (a.getOldNameStays() != null)
+		{
+			oldName.card.add(WrapText.small(a.getOldNameStays(), Theme.LIGHT));
+			return;
+		}
+		oldName.card.add(WrapText.small("Take it out, and it waits for " + a.getOldName() + " to log in. " + name + " keeps its own trades.", Theme.LIGHT));
 		oldName.card.add(new FlatButton("Take it out", FlatButton.Style.WARN).onClick(() ->
 		{
 			closeAll();

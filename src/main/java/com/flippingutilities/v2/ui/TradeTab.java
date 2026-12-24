@@ -59,11 +59,6 @@ public class TradeTab extends Screen
 		watchEmpty.setVisible(false);
 	}
 
-	FirstRunCards firstRun()
-	{
-		return firstRun;
-	}
-
 	@Override
 	public void refresh()
 	{

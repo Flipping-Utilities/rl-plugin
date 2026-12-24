@@ -48,7 +48,6 @@ import com.flippingutilities.v2.storage.v1.V1Source;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -6079,49 +6078,13 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/** The history an account took over ({@link #claim}), and whether its player knows; null: none. Any thread, logged in or not. */
+	/** The history an account took over ({@link #claim}); null: none. Any thread, logged in or not. */
 	public CompletableFuture<Claims.Taken> takenOver(String hash)
 	{
 		return engine.submit(() ->
 		{
 			AccountRuntime a = hash == null ? null : accounts.get(hash);
-			return a == null ? null : Claims.taken(a.store.state(), a.confirmed());
-		});
-	}
-
-	/** The player picked the history the account took over: nobody has to ask whether it is the right one. */
-	public CompletableFuture<Void> claimPicked(String hash)
-	{
-		return markClaim(hash, Claims.PICKED, c -> new JsonPrimitive(true));
-	}
-
-	/** The player has the old name on the screen that the account's history came from. Only the first time counts. */
-	public CompletableFuture<Void> claimShown(String hash)
-	{
-		return markClaim(hash, Claims.SHOWN_AT, c -> new JsonPrimitive(options.now()));
-	}
-
-	private CompletableFuture<Void> markClaim(String hash, String key, java.util.function.Function<JsonObject, JsonPrimitive> value)
-	{
-		return engine.submit(() ->
-		{
-			AccountRuntime a = hash == null ? null : accounts.get(hash);
-			JsonObject c = a == null ? null : Claims.claim(a.store.state());
-			if (c == null || c.has(key) || a.store.isReadOnly() || converting.contains(hash))
-			{
-				return null;
-			}
-			acquirePrimary();
-			// the other client can have written it, or undone the claim, until it let go
-			a = accounts.get(hash);
-			c = a == null ? null : Claims.claim(a.store.state());
-			if (c != null && !c.has(key))
-			{
-				c.add(key, value.apply(c));
-				a.store.saveState();
-				changed();
-			}
-			return null;
+			return a == null ? null : Claims.taken(a.store.state());
 		});
 	}
 
@@ -6721,7 +6684,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			s = s.withFound(was.getFound());
 		}
-		Claims.Taken taken = Claims.taken(a.store.state(), a.confirmed());
+		Claims.Taken taken = Claims.taken(a.store.state());
 		s = s.withTakenFrom(taken == null ? null : taken.getOldName());
 		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
 			&& e.getValue().isOpen());

@@ -185,7 +185,9 @@ public final class SettingsRenders
 		m.put("41-old-name", new Shot(waiting, oldName, ALL, NARROW));
 		m.put("42-old-name-ask", new Shot(waiting, oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Zulrah alt").doClick()), ALL, NARROW));
-		m.put("43-old-name-back", new Shot(r -> { r.data.oldName = "Zulrah alt"; r.cloud.signedIn(CloudSnapshot.Sync.SYNCED); }, oldName, ALL, NARROW));
+		m.put("44-old-name-ask-synced", new Shot(waiting.andThen(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED)), oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Zulrah alt").doClick()), ALL, NARROW));
+		m.put("43-old-name-back", new Shot(r -> { r.data.oldName = "Zulrah alt"; }, oldName, ALL, NARROW));
 		m.put("32-no-account", new Shot(r -> r.data.withoutAccounts(), data));
 		m.put("33-not-set-up", new Shot(r -> r.data.recorded = false, data));
 		m.put("34-loading", new Shot(r -> r.data.running = false, data));

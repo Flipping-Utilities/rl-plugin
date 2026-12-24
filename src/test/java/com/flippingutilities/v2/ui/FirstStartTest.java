@@ -49,8 +49,6 @@ public class FirstStartTest
 	private LiveSource live;
 	private SidebarViewState state;
 	private SidebarPanel panel;
-	/** The player has the sidebar open: a test has no screen. */
-	private boolean onScreen;
 
 	@Before
 	public void setUp() throws Exception
@@ -77,10 +75,6 @@ public class FirstStartTest
 				.market(new SidebarV2Preview.SyntheticMarket(scenes.at)).icons(SidebarV2Preview.icons()).version(() -> 1).data(scenes.data())
 				.clock(Clock.fixed(Instant.ofEpochMilli(scenes.at), SidebarV2Preview.ZONE)).build();
 			panel = new SidebarPanel(new SidebarController(sources, state, s -> scenes.seen = s.getWhatsNewSeen() != null, Runnable::run, Runnable::run, Runnable::run), null);
-			if (panel.visible() instanceof TradeTab)
-			{
-				((TradeTab) panel.visible()).firstRun().onScreen = c -> onScreen;
-			}
 		});
 		return shown();
 	}
@@ -311,7 +305,7 @@ public class FirstStartTest
 		String t = shown();
 		has(t, "Which of these was " + ME + " before?", "[Old name]", "100 offers since", "[Pak hem]");
 		press("Old name");
-		has(shown(), "Is Old name the old name of " + ME + "?", "You can take it out again here.");
+		has(shown(), "Is Old name the old name of " + ME + "?", "You can take it out again here, until it is on osrs.cloud.");
 		assertNull("asked first", taken());
 		press("No");
 		has(shown(), "Which of these was");
@@ -319,12 +313,11 @@ public class FirstStartTest
 		press("Yes, add it");
 		scenes.runtime().read(() -> null).join();
 		assertEquals("Old name", taken().getOldName());
-		assertTrue("the player chose it", taken().isPicked() && taken().isSettled());
 		assertEquals(100, scenes.trades(HASH));
 
-		// both places that name it lead to the one way back
+		// the card says whose it was, and the page has the way back
 		has(open(), "Your 1.x history is here", "Old name: Old name", "Pak hem loads when it logs in.");
-		press("Not you?");
+		openOldName(null);
 		has(shown(), "The 1.x history here was saved as Old name. Not your account?", ME + " keeps its own trades.");
 		press("Take it out");
 		scenes.runtime().read(() -> null).join();
@@ -338,55 +331,54 @@ public class FirstStartTest
 		has(t, "taken out before");
 	}
 
-	/** 2.0 matched it: the card says which name it came from, and only counts as shown once it is really on the screen. */
+	private void openOldName(String id) throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> panel.openOldName(id));
+	}
+
+	/** What the player confirmed before was another history: the card comes once more, with the new total. */
 	@Test
-	public void anAutomaticMatchIsShownBeforeItCounts() throws Exception
+	public void addingAnOldNameShowsTheCardAgain() throws Exception
 	{
 		renamed();
 		scenes.runtime().confirm(HASH).join();
 		scenes.seen = true;
 		state.setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
-		scenes.match("Old name", HASH, ME);
-		assertEquals("what was confirmed before isn't this history", State.MIGRATED, scenes.runtime().statusOf(HASH).getState());
-		assertFalse(taken().isSettled());
-
-		has(open(), "Your 1.x history is here", "Old name: Old name", "[Not you?]", "[Got it]");
-		assertEquals("the sidebar is closed", 0, taken().getShownAt());
-		onScreen = true;
-		shown();
-		scenes.runtime().read(() -> null).join();
-		assertEquals(scenes.at, taken().getShownAt());
-		assertFalse("seen isn't confirmed", taken().isSettled());
-
+		scenes.claim("Old name", HASH, ME);
+		assertEquals(State.MIGRATED, scenes.runtime().statusOf(HASH).getState());
+		has(open(), "Your 1.x history is here", "Old name: Old name", "[Got it]");
 		press("Got it");
 		scenes.until(ME, State.CONFIRMED);
-		assertTrue(taken().isSettled() && !taken().isPicked());
 		hasNot(shown(), "Old name");
-
-		// a later match starts again
-		scenes.runtime().unclaim(HASH).join();
-		assertNull(taken());
-		scenes.until("Old name", State.WAITING);
-		scenes.match("Pak hem", HASH, ME);
-		assertEquals("Pak hem", taken().getOldName());
-		assertEquals(0, taken().getShownAt());
-		assertFalse(taken().isSettled());
 	}
 
-	/** Over all accounts each match is on the card by name, and its link goes to that account. */
+	/** An alt that isn't logged in, from the card over all accounts, and by a link that names it. */
 	@Test
-	public void aMatchedAltIsNamedOverAllAccounts() throws Exception
+	public void anAltsOldNameOverAllAccounts() throws Exception
 	{
 		renamed();
-		scenes.match("Pak hem", "7709", "Alt");
+		scenes.claim("Pak hem", "7709", "Alt");
 		state.setAllAccounts(true);
 		has(open(), "Alt", "Old name: Pak hem");
-		press("Not you?");
+		openOldName("7709");
 		has(shown(), "saved as Pak hem");
 		assertEquals("7709", state.getAccountId());
 		assertFalse(state.isAllAccounts());
 		press("Take it out");
 		assertNull(scenes.runtime().takenOver("7709").join());
+	}
+
+	/** A link from a history nobody has an idea about: the account being played, whose page asks. */
+	@Test
+	public void aLinkWithoutAnAccountGoesToTheOnePlayed() throws Exception
+	{
+		renamed();
+		scenes.claim("Pak hem", "7709", "Alt");
+		state.setAllAccounts(true);
+		open();
+		openOldName(null);
+		has(shown(), "Which of these was " + ME + " before?", "[Old name]");
+		assertEquals(HASH, state.getAccountId());
 	}
 
 	@Test

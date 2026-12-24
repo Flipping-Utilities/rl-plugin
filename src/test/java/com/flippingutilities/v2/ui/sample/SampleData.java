@@ -32,6 +32,7 @@ public final class SampleData implements DataSource
 	public DataSnapshot.V1 v1 = DataSnapshot.V1.KEPT;
 	/** The old name Novitas' and Pak hem's history came from, and those that wait. */
 	public String oldName;
+	public String oldNameStays;
 	public List<DataSnapshot.OldName> oldNames = new ArrayList<>();
 	/** What {@link #check} says; null: 14 offers came since. */
 	public RestoreCheck check;
@@ -69,7 +70,7 @@ public final class SampleData implements DataSource
 				.v1(recorded ? v1 : DataSnapshot.V1.ONLY).v1File(one.getDisplayName() + ".json").canReview(recorded)
 				.deleteBlocked(one.isLoggedIn() ? "Log out of " + one.getDisplayName() + " first" : null)
 				.v1Deletable(v1 == DataSnapshot.V1.KEPT)
-				.oldName(oldName).oldNames(oldName == null ? oldNames : new ArrayList<>()).build())
+				.oldName(oldName).oldNameStays(oldNameStays).oldNames(oldName == null ? oldNames : new ArrayList<>()).build())
 			.deleted(new ArrayList<>(deleted)).build();
 	}
 

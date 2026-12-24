@@ -555,12 +555,21 @@ public class SidebarPanel extends PluginPanel implements Nav
 	@Override
 	public void openOldName(String accountId)
 	{
-		if (!AccountScope.of(accountId).equals(ctl.scope()))
+		String id = accountId;
+		if (id == null)
 		{
-			selectAccount(accountId, false);
+			AccountRef a = ctl.scopedAccount();
+			id = a != null ? a.getId() : ctl.accounts().stream().filter(AccountRef::isLoggedIn).map(AccountRef::getId).findFirst().orElse(null);
+		}
+		if (id != null && !AccountScope.of(id).equals(ctl.scope()))
+		{
+			selectAccount(id, false);
 		}
 		openData();
-		this.<DataScreen>screen(DATA).openOldName(accountId);
+		if (id != null)
+		{
+			this.<DataScreen>screen(DATA).openOldName(id);
+		}
 	}
 
 	@Override

@@ -781,7 +781,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			// without a file there is nothing of 1.x to tell about
 			FirstRunState.Upgrade u = m.getV1File() == null ? null : upgrade(m);
-			if (u != null && (scope.isAll() || m.equals(scoped)))
+			// (by its file: its progress can have moved since)
+			if (u != null && (scope.isAll() || scoped != null && m.getV1File().equals(scoped.getV1File())))
 			{
 				mine.add(u);
 			}
@@ -1023,15 +1024,6 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		runtime().retry(s.getV1File());
 		return ActionResult.done("Trying again", null);
-	}
-
-	@Override
-	public void shown(String accountId)
-	{
-		if (runtimes.get() != null)
-		{
-			runtime().claimShown(accountId).join();
-		}
 	}
 
 	@Override

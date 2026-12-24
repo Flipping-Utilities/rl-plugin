@@ -315,15 +315,6 @@ public final class LedgerDataSource implements DataSource
 			String old = r.claimable().stream().filter(c -> c.getFile().equals(file)).map(Claims.Claimable::getDisplayName).findFirst()
 				.orElse(file.replaceFirst("\\.json$", ""));
 			r.claim(file, accountId, name).join();
-			try
-			{
-				r.claimPicked(accountId).join();
-			}
-			catch (RuntimeException e)
-			{
-				// the history is there; the card just asks once more whether it is the right one
-				log.info("the history of {} is taken over, but not marked as picked", file, e);
-			}
 			return ActionResult.done(old + "'s 1.x history is in " + name + " now", () -> undoing(() -> running().unclaim(accountId).join()));
 		});
 	}

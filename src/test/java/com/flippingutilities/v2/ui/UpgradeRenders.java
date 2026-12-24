@@ -159,7 +159,7 @@ public final class UpgradeRenders
 			s.login(HASH, ME);
 			await(() -> s.runtime().upgraded(HASH));
 		}).sizes(FOLD, NARROW).with(x -> x.playing = true));
-		m.put("19-matched", new Shot(s ->
+		m.put("19-old-name", new Shot(s ->
 		{
 			s.file("Old name", 3_200, 4, 1).file("Pak hem", 240, 2, 0).start();
 			s.until("Old name", MigrationStatus.State.WAITING);
@@ -167,7 +167,7 @@ public final class UpgradeRenders
 			s.seen = true;
 			s.login(HASH, ME);
 			await(() -> s.runtime().upgraded(HASH));
-			s.match("Old name", HASH, ME);
+			s.claim("Old name", HASH, ME);
 		}).sizes(FOLD, NARROW).with(x -> x.offers = true));
 		m.put("20-loaded-one-waits", new Shot(s ->
 		{
@@ -176,12 +176,12 @@ public final class UpgradeRenders
 			loaded(s);
 			s.until("Old name", MigrationStatus.State.WAITING);
 		}).sizes(FOLD, NARROW).with(x -> x.offers = true));
-		m.put("21-matched-all", new Shot(s ->
+		m.put("21-old-name-all", new Shot(s ->
 		{
 			ten(s);
 			upgrade(s);
-			s.match("Pak hem", "7702", "A new name");
-			s.match("Takina", "7703", "Twelve chars");
+			s.claim("Pak hem", "7702", "A new name");
+			s.claim("Takina", "7703", "Twelve chars");
 		}).sizes(FOLD, NARROW).with(x -> x.all = x.offers = true));
 		m.put("12-second-client", new Shot(s ->
 		{

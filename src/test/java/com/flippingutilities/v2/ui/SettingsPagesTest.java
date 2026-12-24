@@ -6,6 +6,7 @@ import com.flippingutilities.v2.ui.components.PressRow;
 import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
 import java.awt.Component;
@@ -270,24 +271,35 @@ public class SettingsPagesTest
 	}
 
 	@Test
-	public void theWayBackSaysWhatHappensOnTheSite() throws Exception
+	public void anOldNameIsAskedAsWhatItIs() throws Exception
 	{
 		edt(() ->
 		{
 			SettingsRenders.Run r = opened();
 			DataScreen s = r.data();
 			assertFalse("nothing waits: no question", s.oldNameRow().getParent().isVisible());
-			r.data.oldName = "Old name";
+			r.data.oldNames = Collections.singletonList(new DataSnapshot.OldName("Old name.json", "Old name", 100, 2021, false));
+			s.refresh();
+			s.oldNameRow().press();
+			button(s.oldNameCard(), "Old name").doClick();
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("You can take it out again here, until it is on osrs.cloud."));
+			button(s.oldNameCard(), "No").doClick();
+			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
+			button(s.oldNameCard(), "Old name").doClick();
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("it then goes to osrs.cloud, and can't be taken out again."));
+			assertTrue("nothing yet", r.data.calls.isEmpty());
+			button(s.oldNameCard(), "Yes, add it").doClick();
+			assertEquals("takeOver " + SampleSidebarData.NOVITAS + " Old name.json", r.data.calls.get(0));
+
 			s.refresh();
 			assertEquals("From Old name", s.oldNameRow().state());
-			s.oldNameRow().press();
-			assertFalse("not signed in", text(s.oldNameCard()).contains("osrs.cloud"));
-			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
 			r.panel.openOldName(SampleSidebarData.PAK_HEM);
 			assertEquals("the page goes to that account", SampleSidebarData.PAK_HEM, r.state.getAccountId());
-			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Its trades are also removed from osrs.cloud."));
-			button(s.oldNameCard(), "Take it out").doClick();
-			assertEquals("giveBack " + SampleSidebarData.PAK_HEM, r.data.calls.get(0));
+			assertNotNull(button(s.oldNameCard(), "Take it out"));
+			r.data.oldNameStays = "It is on osrs.cloud already.";
+			s.refresh();
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("It is on osrs.cloud already."));
+			assertNull(button(s.oldNameCard(), "Take it out"));
 		});
 	}
 

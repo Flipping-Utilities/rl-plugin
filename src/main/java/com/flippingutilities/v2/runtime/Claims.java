@@ -31,7 +31,7 @@ import net.runelite.client.util.Filepath;
 @Slf4j
 public final class Claims
 {
-	/** {@code migration} key of an account that took a file over: {@code {file, at, was?, copy?, picked?, shownAt?}}. */
+	/** {@code migration} key of an account that took a file over: {@code {file, at, was?, copy?}}. */
 	static final String CLAIM = AccountState.CLAIM;
 	/** The folder a claim replaced: {@code <hash>.before-claim-<ms>}. */
 	static final String BEFORE = ".before-claim-";
@@ -59,45 +59,21 @@ public final class Claims
 		Set<String> notOf;
 	}
 
-	/** The history an account took over, and whether its player knows ({@link V2Runtime#takenOver}). */
+	/** The history an account took over ({@link V2Runtime#takenOver}). */
 	@Value
 	public static class Taken
 	{
 		String file;
 		/** The name 1.x saved it under. */
 		String oldName;
-		/** The player picked it (false: 2.0 matched it by itself). */
-		boolean picked;
-		/** When the player first had the old name on the screen, 0: not yet. */
-		long shownAt;
-		/** The player pressed "Got it" since. */
-		boolean confirmed;
-
-		/** The player knows whose history it is: picked, or confirmed. */
-		public boolean isSettled()
-		{
-			return picked || confirmed;
-		}
 	}
 
-	/** Keys in {@link #CLAIM}, gone with it when the claim is undone. */
-	static final String PICKED = "picked";
-	static final String SHOWN_AT = "shownAt";
-
-	static Taken taken(AccountState state, boolean confirmed)
+	/** Null: the account took none over. */
+	static Taken taken(AccountState state)
 	{
 		JsonObject c = claim(state);
-		if (c == null)
-		{
-			return null;
-		}
-		String file = c.get("file").getAsString();
-		return new Taken(file, nameOf(file), c.has(PICKED), c.has(SHOWN_AT) ? c.get(SHOWN_AT).getAsLong() : 0, confirmed);
-	}
-
-	static String nameOf(String file)
-	{
-		return V1Files.withoutEarlier(file.replaceFirst("\\.json$", ""));
+		String file = c == null ? null : c.get("file").getAsString();
+		return file == null ? null : new Taken(file, V1Files.withoutEarlier(file.replaceFirst("\\.json$", "")));
 	}
 
 	private Claims()

@@ -9,7 +9,6 @@ import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
-import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.FirstRunState;
 import com.flippingutilities.v2.ui.model.FirstRunState.Upgrade;
@@ -21,15 +20,7 @@ import java.awt.Graphics;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -66,16 +57,9 @@ final class FirstRunCards
 	private Txt percent;
 	private Txt count;
 	private ProgressLine bar;
-	private static final long SEEN_AGAIN_MS = 60_000;
 	/** The bar never goes back: a big history is counted, then written. */
 	private double reached;
 	private boolean inPlaceOfEmpty;
-	/** Accounts on the card whose history came from an old name the player hasn't been seen to see. */
-	private final Set<String> toSee = new HashSet<>();
-	/** Those told to the source, with when to try again: {@link Long#MAX_VALUE} unless it couldn't be written. */
-	private final Map<String, Long> seen = new HashMap<>();
-	/** Whether the card is really in front of the player: tests have no screen. */
-	Predicate<JComponent> onScreen = c -> c.isShowing() && !c.getVisibleRect().isEmpty();
 
 	FirstRunCards(SidebarController ctl, Nav nav)
 	{
@@ -84,29 +68,6 @@ final class FirstRunCards
 		notices.setVisible(false);
 		failed.setVisible(false);
 		card.setVisible(false);
-		card.addHierarchyListener(e -> lookedAt());
-	}
-
-	/** Which old name a history came from counts as said once it is on the screen, not when the card is made. */
-	private void lookedAt()
-	{
-		if (toSee.isEmpty() || !card.isVisible() || !onScreen.test(card))
-		{
-			return;
-		}
-		long now = ctl.sources().now();
-		for (String id : new ArrayList<>(toSee))
-		{
-			if (seen.getOrDefault(id, 0L) <= now)
-			{
-				seen.put(id, Long.MAX_VALUE);
-				ctl.load("seen " + id, () ->
-				{
-					ctl.sources().getMigration().shown(id);
-					return true;
-				}, ok -> { }, () -> seen.put(id, now + SEEN_AGAIN_MS));
-			}
-		}
 	}
 
 	/** The card takes the place of the empty offers and watchlist (nothing is tracked yet). */
@@ -122,12 +83,6 @@ final class FirstRunCards
 
 	/** @param trading there are offers or watched items, so this isn't somebody's first look */
 	void bind(FirstRunState s, boolean trading, boolean live)
-	{
-		show(s, trading, live);
-		lookedAt();
-	}
-
-	private void show(FirstRunState s, boolean trading, boolean live)
 	{
 		bindNotices(s.getNotices());
 		Upgrade loading = s.getMine().stream().filter(u -> u.getState() == Upgrade.State.LOADING).findFirst().orElse(null);
@@ -164,7 +119,6 @@ final class FirstRunCards
 		failed.removeAll();
 		card.removeAll();
 		bar = null;
-		toSee.clear();
 		inPlaceOfEmpty = false;
 		FirstRunState s = shown;
 		for (Upgrade u : s.getMine())
@@ -234,8 +188,9 @@ final class FirstRunCards
 		c.add(WrapText.small(list.size() == 1 ? "Log in to " + list.get(0).getDisplayName() + " to load it." : "Each one loads when it logs in.", Theme.TEXT));
 		if (others)
 		{
-			FlatButton ok = FlatButton.ghost("Got it", () -> dismiss(Collections.emptyList()));
-			c.add(ctl.scope().isAll() || ctl.scope().getAccountId() == null ? Ui.buttons(ok) : Ui.buttons(ok, FlatButton.ghost("I was renamed", () -> nav.openOldName(ctl.scope().getAccountId()))));
+			FlatButton ok = FlatButton.ghost("Got it", () -> dismiss(false));
+			String id = ctl.scope().getAccountId();
+			c.add(ctl.scope().isAll() || id == null ? Ui.buttons(ok) : Ui.buttons(ok, FlatButton.ghost("I was renamed", () -> nav.openOldName(id))));
 		}
 		card.add(c);
 		if (unseen || !liveShown && !others)
@@ -274,27 +229,22 @@ final class FirstRunCards
 		Stack c = history();
 		c.add(title(!waiting.isEmpty() && ctl.scope().isAll() ? list.size() + " of " + (list.size() + waiting.size()) + " accounts loaded"
 			: unseen || list.size() > 1 || list.get(0).getOldName() != null ? "Your 1.x history is here" : list.get(0).getDisplayName() + " is loaded"));
-		// nobody confirms an old name that wasn't on the card
-		list.sort(Comparator.comparing(u -> u.getOldName() == null));
-		int named = (int) list.stream().filter(u -> u.getOldName() != null).count();
-		int limit = Math.max(SHOWN, named);
-		for (Upgrade u : list.subList(0, all ? list.size() : Math.min(limit, list.size())))
+		for (Upgrade u : list.subList(0, all ? list.size() : Math.min(SHOWN, list.size())))
 		{
 			c.add(Ui.row(Txt.small(ctl.scope().isAll() ? u.getDisplayName() : "All time", Theme.TEXT), figures(u), null, 8));
 			if (u.getOldName() != null)
 			{
-				toSee.add(u.getAccountId());
-				c.add(Ui.row(null, WrapText.small("Old name: " + u.getOldName(), Theme.TEXT),
-					FlatButton.link("Not you?", () -> nav.openOldName(u.getAccountId())), 6));
+				c.add(WrapText.small("Old name: " + u.getOldName(), Theme.DETAIL));
 			}
 		}
-		more(c, list.size(), limit);
+		more(c, list.size());
 		c.add(WrapText.small(moved(list) + "Your 1.x file is kept.", Theme.DETAIL));
 		if (!waiting.isEmpty())
 		{
 			int n = waiting.size();
 			WrapText later = WrapText.small(n == 1 ? waiting.get(0).getDisplayName() + " loads when it logs in." : n + " more accounts load when they log in.", Theme.DETAIL);
-			c.add(ctl.scope().isAll() || named > 0 ? later : Ui.row(null, later, FlatButton.link("Renamed?", () -> nav.openOldName(ctl.scope().getAccountId())), 6));
+			boolean canBeMine = !ctl.scope().isAll() && list.stream().allMatch(u -> u.getOldName() == null);
+			c.add(canBeMine ? Ui.row(null, later, FlatButton.link("Renamed?", () -> nav.openOldName(ctl.scope().getAccountId())), 6) : later);
 		}
 		if (shown.getSends() != null && unseen)
 		{
@@ -305,8 +255,8 @@ final class FirstRunCards
 			guide(c, true, true);
 		}
 		c.add(Ui.spacer(2));
-		List<String> toConfirm = list.stream().filter(u -> !u.isConfirmed()).map(Upgrade::getAccountId).collect(Collectors.toList());
-		FlatButton ok = FlatButton.primary("Got it", () -> dismiss(toConfirm));
+		boolean unconfirmed = list.stream().anyMatch(u -> !u.isConfirmed());
+		FlatButton ok = FlatButton.primary("Got it", () -> dismiss(unconfirmed));
 		c.add(!ctl.scope().isAll() ? Ui.buttons(ok, FlatButton.ghost("Compare with 1.x", nav::openMigration)) : Ui.buttons(ok));
 		card.add(c);
 		card.add(Ui.spacer(6));
@@ -355,14 +305,14 @@ final class FirstRunCards
 		{
 			c.add(Ui.row(Txt.regular(u.getDisplayName(), Theme.TEXT), Txt.small(list.size() == 1 ? holds(u) : offers(u), Theme.DETAIL).right(), null, 6));
 		}
-		more(c, list.size(), SHOWN);
+		more(c, list.size());
 	}
 
-	private void more(Stack c, int n, int limit)
+	private void more(Stack c, int n)
 	{
-		if (n > limit && !all)
+		if (n > SHOWN && !all)
 		{
-			c.add(left(FlatButton.link((n - limit) + " more", () ->
+			c.add(left(FlatButton.link((n - SHOWN) + " more", () ->
 			{
 				all = true;
 				build();
@@ -380,24 +330,15 @@ final class FirstRunCards
 		return u.getOffers() == 0 ? "" : UiFormat.plural(u.getOffers(), "offer", "offers");
 	}
 
-	/** @param confirm the accounts whose figures were on the card */
-	private void dismiss(List<String> confirm)
+	private void dismiss(boolean confirm)
 	{
 		ctl.state().setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
 		ctl.save();
 		card.setVisible(false);
 		shown = null;
-		if (!confirm.isEmpty())
+		if (confirm)
 		{
-			ctl.act(() ->
-			{
-				ActionResult last = null;
-				for (String id : confirm)
-				{
-					last = ctl.sources().getMigration().confirm(AccountScope.of(id));
-				}
-				return last;
-			});
+			ctl.act(() -> ctl.sources().getMigration().confirm(ctl.scope()));
 		}
 		dismissed.run();
 		revalidate();

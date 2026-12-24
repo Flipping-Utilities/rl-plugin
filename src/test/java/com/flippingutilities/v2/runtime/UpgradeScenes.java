@@ -187,8 +187,8 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		return new LedgerDataSource(() -> shown.rt, directory, this::name);
 	}
 
-	/** 2.0 matches the file to the account by itself. */
-	public void match(String oldName, String hash, String name)
+	/** The player gave the file of an old name to the account. */
+	public void claim(String oldName, String hash, String name)
 	{
 		client.rt.claim(oldName + ".json", hash, name).join();
 		client.rt.read(() -> null).join();

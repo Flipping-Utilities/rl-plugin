@@ -12,11 +12,6 @@ public interface MigrationSource
 	/** "Got it": the user saw the scoped account(s)' figures (the card goes away). */
 	ActionResult confirm(AccountScope scope);
 
-	/** The player saw which old name the account's history came from. */
-	default void shown(String accountId)
-	{
-	}
-
 	/** "Try again" of an account's failed upgrade. */
 	default ActionResult retry(String accountId)
 	{
