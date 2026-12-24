@@ -6216,6 +6216,9 @@ public final class V2Runtime implements AutoCloseable
 	static final String AWAY = "Another program has files of this account open, so it is closed for now. Its history is safe and comes"
 		+ " back by itself once they are free, at the latest when RuneLite starts again.";
 
+	/** A file another program locked a part of, a full disk. */
+	private static final String NO_ACCESS = "A file of this account couldn't be read or written, so nothing changed. Try again in a moment.";
+
 	/** What a failed rebuild tells the player: a file that is held open comes as a path and a Java name. */
 	private Throwable plain(String hash, Throwable e)
 	{
@@ -6687,7 +6690,9 @@ public final class V2Runtime implements AutoCloseable
 				{
 					waitsAgain(file);
 				}
-				done.completeExceptionally(plain(hash, why));
+				Throwable said = plain(hash, why);
+				boolean ofFiles = java.util.stream.Stream.iterate(said, x -> x != null, Throwable::getCause).anyMatch(x -> x instanceof IOException);
+				done.completeExceptionally(said instanceof IllegalStateException || !ofFiles ? said : new IllegalStateException(NO_ACCESS, said));
 			}
 			finally
 			{

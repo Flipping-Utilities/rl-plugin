@@ -241,6 +241,7 @@ public class ClaimStepsTest extends ClaimFixture
 			s.names.add("(done)");
 			Map<String, Long> own0 = own, all0 = all;
 			boolean any = false;
+			Map<Path, String> seen = new HashMap<>(v1Seen);
 			for (int i = 0; i < s.left.size(); i++)
 			{
 				if (!ALL && (i + kind) % ACCOUNTS.length != 0 && i < s.left.size() - 1)
@@ -248,6 +249,7 @@ public class ClaimStepsTest extends ClaimFixture
 					continue;
 				}
 				again();
+				v1Seen.putAll(seen); // (the copies have the same files)
 				root = s.left.get(i);
 				own = new HashMap<>(own0);
 				all = new HashMap<>(all0);
