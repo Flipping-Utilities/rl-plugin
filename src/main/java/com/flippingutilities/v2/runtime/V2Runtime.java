@@ -1105,9 +1105,18 @@ public final class V2Runtime implements AutoCloseable
 	{
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
-			consumeInbox(a);
+			consumeUnlessSettling(a);
 		}
 		sendLetGo();
+	}
+
+	/** {@link #consumeInbox}, or {@link #recordHeld} does it: journaling would have to finish the account's recalculation first. */
+	private void consumeUnlessSettling(AccountRuntime a)
+	{
+		if (!engine.isSettling(a.hash))
+		{
+			consumeInbox(a);
+		}
 	}
 
 	/** Accounts another client of this PC recorded lines of since they were last sent. Ledger thread. */
@@ -1217,8 +1226,10 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private boolean journalDirect(AccountRuntime a, List<AccountStore.Append> batch)
 	{
-		if (!primary || !a.store.holdsLease() || a.store.isReadOnly() || engine.isReadOnly())
+		if (!primary || !a.store.holdsLease() || a.store.isReadOnly() || engine.isReadOnly() || engine.isSettling(a.hash))
 		{
+			// (settling: the engine would have to finish that first. The inbox has the fill now, the journal gets it at the end of
+			// the settle, recordHeld)
 			return false;
 		}
 		consumeInbox(a);
@@ -2109,6 +2120,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Offers that waited while sync v2 settled their account in slices ({@link LedgerEngine#isSettling}) are recorded now. */
 	private void recordHeld()
 	{
+		consumeInboxes();
 		foldWaiting();
 		playerWork();
 		changed();
@@ -2430,7 +2442,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		try
 		{
-			boolean ok = a.player.tryLease(() -> consumeInbox(a), new InboxFactLog.Direct()
+			boolean ok = a.player.tryLease(() -> consumeUnlessSettling(a), new InboxFactLog.Direct()
 			{
 				@Override
 				public boolean journal(List<AccountStore.Append> batch)
@@ -2480,7 +2492,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			unsavedSessions.put(a.hash, p.live); // no lease, or the write failed: the next login here writes it
 		}
-		consumeInbox(a);
+		consumeUnlessSettling(a);
 		notice(a);
 	}
 
@@ -4137,10 +4149,11 @@ public final class V2Runtime implements AutoCloseable
 	private RecordedAs record(String hash, OfferSeen offer, long t0) throws IOException
 	{
 		AccountRuntime a = accounts.get(hash);
-		if (a != null && holdsOffers(hash))
+		if (a != null && holdsOffers(hash) && (waitingForOtherPcs.containsKey(hash) || a.player == null || !a.player.leased || pre.has(hash)))
 		{
-			// another PC's lines are on their way, or sync recalculates the account between other work (a large pull): the
-			// offer waits for the end of it (otherPcsAnswered, LedgerEngine.onSettled), in a file: this client can stop before
+			// another PC's lines are on their way: the offer waits for the end of it (otherPcsAnswered), in a file: this client can
+			// stop before. Or sync recalculates the account between other work (a large pull), and its player isn't recording yet
+			// (LedgerEngine.onSettled). One that is goes on: its fills go to the inbox (journalDirect)
 			heldOpen.add(hash);
 			pre.add(hash, a.player == null ? offer : a.player.watchedSince(offer));
 			return null;
