@@ -4770,12 +4770,14 @@ public class MultiPcSyncTest
 	public void oneXGaveTheOffersIdsAfterTheUpgrade() throws Exception
 	{
 		int n = 0;
-		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		// (the last history has offers twice under one id, and 1.x's results count both)
+		long[] seeds = {98, 99, 326_107_356};
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
 		{
-			String msg = mode + ": ";
+			String msg = mode + ", history " + n + ": ";
 			Pc a = pc("A");
 			String x = h(String.valueOf(8030 + n));
-			String name = a.seedFuzz(98 + n++, 100, x);
+			String name = a.seedFuzz(seeds[n++], 100, x);
 			Path file = a.root.resolve(name + ".json");
 			String of1x = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
 			for (String later : V1ClientSim.RELEASED_UNKNOWN_OFFER_FIELDS)

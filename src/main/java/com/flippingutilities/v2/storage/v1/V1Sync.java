@@ -804,7 +804,8 @@ public final class V1Sync
 
 	/**
 	 * A 1.x snapshot that continues a trade under another id takes the trade's id in the file 2.0 writes, so a 1.x
-	 * client reloading it shows the order once (the trade itself is upserted by its id).
+	 * client reloading it shows the order once (the trade itself is upserted by its id). Snapshots the file has twice under one id stay:
+	 * 1.x counts them both, and so do its results that 2.0 kept.
 	 */
 	public static void renameAliases(AccountData data, Map<String, String> aliases)
 	{
@@ -815,8 +816,10 @@ public final class V1Sync
 		for (FlippingItem item : data.getTrades())
 		{
 			List<OfferEvent> offers = item.getHistory().getCompressedOfferEvents();
-			// the most advanced snapshot of each trade stays (the trade's own and its continuations')
+			// of a trade under several ids the most advanced snapshot stays (the trade's own and its continuations')
 			Map<String, OfferEvent> best = new HashMap<>();
+			Map<String, String> oneId = new HashMap<>();
+			Set<String> several = new HashSet<>();
 			for (OfferEvent o : offers)
 			{
 				if (o.getUuid() == null)
@@ -824,6 +827,11 @@ public final class V1Sync
 					continue;
 				}
 				String id = aliases.getOrDefault(o.getUuid(), o.getUuid());
+				String before = oneId.putIfAbsent(id, o.getUuid());
+				if (before != null && !before.equals(o.getUuid()))
+				{
+					several.add(id);
+				}
 				OfferEvent b = best.get(id);
 				if (b == null || o.getCurrentQuantityInTrade() > b.getCurrentQuantityInTrade()
 					|| (o.getCurrentQuantityInTrade() == b.getCurrentQuantityInTrade() && o.getTime() != null
@@ -832,7 +840,11 @@ public final class V1Sync
 					best.put(id, o);
 				}
 			}
-			offers.removeIf(o -> o.getUuid() != null && best.get(aliases.getOrDefault(o.getUuid(), o.getUuid())) != o);
+			offers.removeIf(o ->
+			{
+				String id = o.getUuid() == null ? null : aliases.getOrDefault(o.getUuid(), o.getUuid());
+				return several.contains(id) && best.get(id) != o && !(id.startsWith("v1-") && sameSnapshot(best.get(id), o));
+			});
 			for (OfferEvent o : offers)
 			{
 				String to = aliases.get(o.getUuid());
@@ -861,6 +873,12 @@ public final class V1Sync
 				}
 			}
 		}
+	}
+
+	/** Copies of one snapshot without an id, that 1.x gave an id each since. */
+	private static boolean sameSnapshot(OfferEvent a, OfferEvent b)
+	{
+		return a.getCurrentQuantityInTrade() == b.getCurrentQuantityInTrade() && java.util.Objects.equals(a.getTime(), b.getTime());
 	}
 
 	/** The file as it is now counts as read (a confirmed account's broken copy that can't be imported). */
