@@ -376,7 +376,8 @@ public class RecipePartsTest
 			in.add(new Component(IN + in.size(), 1 + r.nextInt(6)));
 			g = gcd(g, in.get(in.size() - 1).getQty());
 		}
-		long other = r.nextInt(3) == 0 ? r.nextInt(5_000) - 1_000 : 0;
+		// (no recipe of the catalog pays coins: a batch that costs less than nothing could not leave units over)
+		long other = r.nextInt(3) == 0 ? r.nextInt(5_000) : 0;
 		List<CoProduct> cos = new ArrayList<>();
 		if (r.nextInt(4) == 0)
 		{
