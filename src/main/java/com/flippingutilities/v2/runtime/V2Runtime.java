@@ -5992,7 +5992,7 @@ public final class V2Runtime implements AutoCloseable
 			return 0;
 		}
 		Map<String, TradeRecord> trades = new HashMap<>();
-		Map<String, Integer> nextSeq = new HashMap<>();
+		Map<String, Integer> freeSeq = new HashMap<>();
 		Set<Long> have = new HashSet<>();
 		a.store.loadAll(e ->
 		{
@@ -6004,17 +6004,15 @@ public final class V2Runtime implements AutoCloseable
 			else if (r instanceof com.flippingutilities.v2.model.FillRecord)
 			{
 				com.flippingutilities.v2.model.FillRecord f = (com.flippingutilities.v2.model.FillRecord) r;
-				nextSeq.merge(f.getTradeId(), f.getSeq() + 1, Math::max);
+				freeSeq.merge(f.getTradeId(), f.getSeq() + 1, Math::max);
 			}
 			else
 			{
 				have.add(LedgerSync.hash(r));
 			}
 		});
-		Map<String, TradeRecord> lastCarried = new LinkedHashMap<>();
-		Map<String, com.flippingutilities.v2.model.FillRecord> lastFill = new HashMap<>();
-		Map<String, long[]> range = new HashMap<>();
-		Map<String, int[]> items = new HashMap<>();
+		Map<String, StoredRecord> lastCarried = new LinkedHashMap<>();
+		Map<String, List<StoredRecord>> parts = new HashMap<>();
 		List<StoredRecord> out = new ArrayList<>();
 		for (StoredRecord s : facts)
 		{
@@ -6028,8 +6026,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				else
 				{
-					lastCarried.put(t.getId(), t);
-					items.put(t.getId(), s.getItems());
+					lastCarried.put(t.getId(), s);
 				}
 			}
 			else if (r instanceof com.flippingutilities.v2.model.FillRecord)
@@ -6041,10 +6038,8 @@ public final class V2Runtime implements AutoCloseable
 				}
 				else
 				{
-					long[] rg = range.computeIfAbsent(f.getTradeId(), k -> new long[]{Long.MAX_VALUE, Long.MIN_VALUE});
-					rg[0] = Math.min(rg[0], f.getAtMin());
-					rg[1] = Math.max(rg[1], f.getAtMax());
-					lastFill.put(f.getTradeId(), f);
+					parts.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(s);
+					freeSeq.merge(f.getTradeId(), f.getSeq() + 1, Math::max);
 				}
 			}
 			else if (have.add(LedgerSync.hash(r)))
@@ -6052,33 +6047,21 @@ public final class V2Runtime implements AutoCloseable
 				out.add(s);
 			}
 		}
-		long now = options.now();
-		for (TradeRecord c : lastCarried.values())
+		for (StoredRecord line : lastCarried.values())
 		{
+			TradeRecord c = (TradeRecord) line.getRecord();
 			TradeRecord b = trades.get(c.getId());
 			if (c.getFilledQty() < b.getFilledQty() || c.equals(b))
 			{
 				continue; // the file knows as much (1.x saved it there too)
 			}
-			int[] it = items.getOrDefault(c.getId(), new int[]{c.getItemId()});
-			out.add(StoredRecord.of(now, it, c));
+			// as they came in: what was chosen since came after them
+			out.add(line);
 			long qty = c.getFilledQty() - b.getFilledQty();
 			if (qty > 0)
 			{
-				long[] rg = range.get(c.getId());
-				com.flippingutilities.v2.model.FillRecord lf = lastFill.get(c.getId());
-				out.add(StoredRecord.of(now, it, com.flippingutilities.v2.model.FillRecord.builder()
-					.tradeId(c.getId())
-					.seq(nextSeq.getOrDefault(c.getId(), 0))
-					.account(c.getAccount())
-					.itemId(c.getItemId())
-					.buy(c.isBuy())
-					.qty(qty)
-					.spent(Math.max(0, c.getSpent() - b.getSpent()))
-					.atMin(rg == null ? c.getUpdatedAt() : rg[0])
-					.atMax(rg == null ? c.getUpdatedAt() : rg[1])
-					.quality(lf == null ? Quality.LIVE : lf.getQuality())
-					.build()));
+				out.addAll(missingParts(line, qty, Math.max(0, c.getSpent() - b.getSpent()), parts.getOrDefault(c.getId(), Collections.emptyList()),
+					freeSeq.getOrDefault(c.getId(), 0)));
 			}
 		}
 		if (!out.isEmpty())
@@ -6087,6 +6070,56 @@ public final class V2Runtime implements AutoCloseable
 			engine.settleRemote().join();
 		}
 		return out.size();
+	}
+
+	/**
+	 * The units the 1.x file lacks of an order that went on in 2.0: its last fills, each with its own time, arrival and number, so
+	 * that a sale of several days stays on its days, a choice made since still comes after them and is about the same units, and
+	 * osrs.cloud has the same lines. The first of them is cut when the file has some of its units. One fill for all when they don't
+	 * add up.
+	 *
+	 * @param trade the order's last line
+	 * @param free  a number no fill of the order had: for one with other units than it had, so that no choice is about them by mistake
+	 */
+	static List<StoredRecord> missingParts(StoredRecord trade, long qty, long spent, List<StoredRecord> parts, int free)
+	{
+		TradeRecord c = (TradeRecord) trade.getRecord();
+		// (after a kill a journal can have the same line twice)
+		Map<Integer, StoredRecord> once = new java.util.TreeMap<>();
+		parts.forEach(s -> once.putIfAbsent(((FillRecord) s.getRecord()).getSeq(), s));
+		List<StoredRecord> byNumber = new ArrayList<>(once.values());
+		java.util.LinkedList<StoredRecord> last = new java.util.LinkedList<>();
+		long units = qty;
+		long paid = spent;
+		for (int i = byNumber.size() - 1; i >= 0 && units > 0 && paid >= 0; i--)
+		{
+			FillRecord f = (FillRecord) byNumber.get(i).getRecord();
+			last.addFirst(byNumber.get(i));
+			if (f.getQty() >= units)
+			{
+				List<StoredRecord> out = new ArrayList<>();
+				for (StoredRecord s : last)
+				{
+					FillRecord p = (FillRecord) s.getRecord();
+					out.add(!out.isEmpty() || p.getQty() == units && p.getSpent() == paid ? s
+						: StoredRecord.of(s.getArrivedAt(), s.getItems(), p.toBuilder().seq(free).qty(units).spent(paid).build()));
+				}
+				return out;
+			}
+			units -= f.getQty();
+			paid -= f.getSpent();
+		}
+		FillRecord.FillRecordBuilder one = FillRecord.builder().tradeId(c.getId()).seq(free).account(c.getAccount()).itemId(c.getItemId()).buy(c.isBuy())
+			.qty(qty).spent(spent).atMin(c.getUpdatedAt()).atMax(c.getUpdatedAt()).quality(Quality.LIVE);
+		StoredRecord at = trade;
+		if (!byNumber.isEmpty())
+		{
+			at = byNumber.get(byNumber.size() - 1);
+			one.atMin(byNumber.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getAtMin()).min().getAsLong())
+				.atMax(byNumber.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getAtMax()).max().getAsLong())
+				.quality(((FillRecord) at.getRecord()).getQuality());
+		}
+		return Collections.singletonList(StoredRecord.of(at.getArrivedAt(), at.getItems(), one.build()));
 	}
 
 	// ------------------------------------------------------------------ escape hatch
