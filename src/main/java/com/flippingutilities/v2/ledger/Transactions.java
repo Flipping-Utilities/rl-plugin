@@ -312,6 +312,7 @@ final class Transactions
 			MovementRecord last = state.engineMovements.remove(id);
 			if (last != null)
 			{
+				state.retractedLots.add(id);
 				out.add(last.toBuilder().deleted(true).modifiedAt(state.now).build());
 			}
 		}
@@ -321,7 +322,9 @@ final class Transactions
 			if (last == null || !Reconciler.sameEncoding(last, e.getValue()))
 			{
 				state.engineMovements.put(e.getKey(), e.getValue());
-				out.add(e.getValue());
+				// (one written before, or taken back: the site keeps the version it has unless this one says it is newer)
+				out.add(last == null && !state.retractedLots.contains(e.getKey()) ? e.getValue()
+					: e.getValue().toBuilder().modifiedAt(state.now).build());
 			}
 		}
 		for (Tx t : fresh)

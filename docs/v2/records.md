@@ -675,7 +675,7 @@ All additive (schema version stays 1), except the schema 2 entry below.
   - `totals.json.gz` rows come from stored totals only (`DerivedState.MonthItemTotals`, month = UTC month of `a`, recipes
     under their root item, missing buys on rows with `kind = null` in the sale's month). `parts` (`sp`): how many of a row's
     results are further parts of a sale the month already counts; `across` (`sm`): the ids of the row's sales that other
-    months count too. Only results with a known profit count. `ENGINE_VERSION` 3: older files are made again at the first start.
+    months count too. Only results with a known profit count. `ENGINE_VERSION` 4: older files are made again at the first start.
 - **Recipe root leftovers**: the §6.3 node rule applies to the root too: a root whose batch makes more units (`mk`) than
   the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the last batch's remaining cost. Built by
   `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches; the engine books it over the parts

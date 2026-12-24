@@ -35,9 +35,10 @@ import java.util.function.LongSupplier;
  * is the same, {@code @a} included), a trade's fills never over what its trade line has, trades merged field by field, choices
  * and movements last writer wins under their id, sticky voids, the writer lease
  * with epoch and pull-before-match, allocation (user displaces automatic, otherwise {@code OVER_ALLOCATED}) and the
- * cost/proceeds/tax recomputation of flips. Not modelled: the site's checks of other kinds of transaction, its rate limit
- * (120 requests, then 2 a second) and request deadline, site-only accounts. One instance is one site; {@link #transport}
- * gives a user's view.
+ * cost/proceeds/tax recomputation of flips. An account that only synced with 1.x ({@link #v1Account}) has results the site made
+ * itself, on fills it made up. Not modelled: the site's checks of other kinds of transaction (but the lots a recipe makes, and
+ * {@link #schema}), its rate limit (120 requests, then 2 a second) and request deadline. One instance is one site;
+ * {@link #transport} gives a user's view.
  */
 public final class FakeSyncServer
 {
@@ -54,6 +55,12 @@ public final class FakeSyncServer
 	private final Map<String, String> owners = new HashMap<>();
 	/** A site from before {@code seen}: no revs in its answers, a lease of 120 s renewed every 30 s. */
 	public volatile boolean old;
+	/** The record format it reads: 1 cuts the other products out of a recipe, and refuses the results of one. */
+	public volatile int schema = 2;
+	/** The format its hello says instead, 0: {@link #schema} (a deploy: the hello and a push can reach different versions). */
+	public volatile int saysSchema;
+	/** It refuses every plugin that doesn't speak this protocol (426), 0: none. */
+	public volatile int needsProtocol;
 	/** The interval its lease answers ask for instead of {@link #RENEW_MS}, 0: none. */
 	public volatile long renewMs;
 	/** The length of its leases instead of {@link #TTL_MS}, 0: none. */
@@ -74,7 +81,7 @@ public final class FakeSyncServer
 				synchronized (FakeSyncServer.this)
 				{
 					long rev = data(user).rev;
-					return SyncWire.Hello.builder().protocol(2).schema(1).taxVersion(1).minClient("2.0.0")
+					return SyncWire.Hello.builder().protocol(2).schema(saysSchema != 0 ? saysSchema : schema).taxVersion(1).minClient("2.0.0")
 						.maxPushRecords(10_000).maxPull(10_000).leaseTtlMs(old ? 120_000 : TTL_MS)
 						.leaseRenewMs(old ? 30_000 : RENEW_MS).seen(!old)
 						.cursor(rev).resync(since != null && since > rev).build();
@@ -84,18 +91,21 @@ public final class FakeSyncServer
 			@Override
 			public SyncWire.Lease lease(String game, String accountId, String deviceId, boolean release, boolean playing, boolean idle) throws SyncException
 			{
+				refuseOld();
 				return FakeSyncServer.this.lease(user, accountId, deviceId, release, idle && !old);
 			}
 
 			@Override
-			public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
+			public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records) throws SyncException
 			{
+				refuseOld();
 				return FakeSyncServer.this.push(user, deviceId, since, old ? null : seen, records);
 			}
 
 			@Override
-			public SyncWire.PullPage pull(String game, long since, int limit)
+			public SyncWire.PullPage pull(String game, long since, int limit) throws SyncException
 			{
+				refuseOld();
 				return FakeSyncServer.this.pull(user, since, limit);
 			}
 		};
@@ -126,6 +136,160 @@ public final class FakeSyncServer
 	public synchronized void bumpRev(String user)
 	{
 		data(user).rev++;
+	}
+
+	/**
+	 * An account as the 1.x plugin synced it: its offers, without the marks 1.x had no word for, and what the site makes of them before
+	 * the next read (site.ts): one fill for each, and FIFO results on those. They name no items ({@code @i}).
+	 */
+	public synchronized void v1Account(String user, String account, List<TradeRecord> trades)
+	{
+		UserData d = data(user);
+		d.accounts.add(account);
+		owners.put(account, user);
+		List<FillRecord> fills = new ArrayList<>();
+		for (TradeRecord t : trades)
+		{
+			TradeRecord bare = TradeRecord.builder().id(t.getId()).account(account).itemId(t.getItemId()).buy(t.isBuy())
+				.totalQty(t.getTotalQty()).filledQty(t.getFilledQty()).spent(t.getSpent()).state(t.getState()).createdAt(t.getCreatedAt())
+				.updatedAt(t.getUpdatedAt()).source("plugin").build();
+			d.trades.put(t.getId(), bare);
+			store(d, "t:" + t.getId(), bare);
+			if (t.getFilledQty() > 0)
+			{
+				FillRecord f = FillRecord.builder().tradeId(t.getId()).seq(0).account(account).itemId(t.getItemId()).buy(t.isBuy())
+					.qty(t.getFilledQty()).spent(t.getSpent()).atMin(t.getCreatedAt()).atMax(Math.max(t.getCreatedAt(), t.getUpdatedAt()))
+					.quality(com.flippingutilities.v2.model.Quality.LEGACY).build();
+				fills.add(f);
+				d.madeUp.add(f.ref());
+				d.fillsOf.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(f);
+				d.fills.put(f.ref(), f);
+				store(d, "f:" + f.ref(), f);
+			}
+		}
+		fills.sort(java.util.Comparator.comparingLong(FillRecord::orderTime));
+		Map<Integer, java.util.ArrayDeque<long[]>> lots = new HashMap<>();
+		for (int i = 0; i < fills.size(); i++)
+		{
+			FillRecord f = fills.get(i);
+			java.util.ArrayDeque<long[]> open = lots.computeIfAbsent(f.getItemId(), k -> new java.util.ArrayDeque<>());
+			if (f.isBuy())
+			{
+				open.add(new long[]{i, 0});
+				continue;
+			}
+			List<Leg> in = new ArrayList<>();
+			long at = 0, cost = 0, opened = 0;
+			while (at < f.getQty() && !open.isEmpty())
+			{
+				long[] lot = open.peek();
+				FillRecord b = fills.get((int) lot[0]);
+				long n = Math.min(f.getQty() - at, b.getQty() - lot[1]);
+				Leg l = Leg.of(b.ref(), lot[1], lot[1] + n);
+				in.add(l);
+				cost += Shares.of(b.getSpent(), b.getQty(), l);
+				opened = opened == 0 ? b.orderTime() : opened;
+				at += n;
+				lot[1] += n;
+				if (lot[1] == b.getQty())
+				{
+					open.poll();
+				}
+			}
+			if (at == 0)
+			{
+				continue;
+			}
+			Leg out = Leg.of(f.ref(), 0, at);
+			long proceeds = Shares.of(f.getSpent(), f.getQty(), out), tax = Shares.of(f.tax(), f.getQty(), out);
+			TransactionRecord x = TransactionRecord.builder().id(java.util.UUID.randomUUID().toString()).account(account)
+				.type(com.flippingutilities.v2.model.TxKind.FLIP).method(Method.V2).inputs(in).output(out).cost(cost).proceeds(proceeds)
+				.tax(tax).profit(proceeds - tax - cost).openedAt(opened).closedAt(f.orderTime()).provenance("site")
+				.createdAt(clock.getAsLong()).build();
+			pushing = RecordCodec.toJson(x);
+			SyncResult made = allocate(d, x, new ArrayList<>());
+			pushing = null;
+			if (!made.isAccepted())
+			{
+				throw new AssertionError(made);
+			}
+		}
+	}
+
+	/** A mark of a trade as an older plugin left it: gone, as if nobody had ever set it. */
+	public synchronized void unmark(String user, String tradeId)
+	{
+		UserData d = data(user);
+		TradeRecord bare = d.trades.get(tradeId).toBuilder().excluded(false).deleted(false).note(null).pool(null).modifiedAt(null).build();
+		d.trades.put(tradeId, bare);
+		store(d, "t:" + tradeId, bare);
+	}
+
+	private void refuseOld() throws SyncException
+	{
+		if (needsProtocol != 0 && !SyncWire.PROTOCOLS.contains(needsProtocol))
+		{
+			throw new SyncException(426, "CLIENT_TOO_OLD", "Update the plugin");
+		}
+	}
+
+	private static boolean products(com.flippingutilities.v2.model.RecipeNode n)
+	{
+		return n != null && (!n.getCoProducts().isEmpty() || n.getChildren().stream().anyMatch(FakeSyncServer::products));
+	}
+
+	/** A recipe tree as format 1 has it. */
+	private static void cut(com.google.gson.JsonObject node)
+	{
+		node.remove("co");
+		node.remove("w");
+		if (node.has("c"))
+		{
+			node.getAsJsonArray("c").forEach(c -> cut(c.getAsJsonObject()));
+		}
+	}
+
+	private static com.google.gson.JsonObject cutCopy(com.google.gson.JsonObject d)
+	{
+		com.google.gson.JsonObject out = d.deepCopy();
+		if (out.has("tree"))
+		{
+			cut(out.getAsJsonObject("tree"));
+		}
+		return out;
+	}
+
+	/** The lots a recipe makes, and those a result uses, are movements the plugin sent. */
+	private String lotProblem(UserData d, TransactionRecord x)
+	{
+		if (schema < 2 && products(x.getTree()))
+		{
+			return "INVALID tree root qty must equal the units output or kept";
+		}
+		for (Leg l : x.getMakes())
+		{
+			if (!hasLot(d, l))
+			{
+				return "NOT_A_CRAFT_LOT " + l.getRef();
+			}
+		}
+		for (List<Leg> legs : Arrays.asList(x.getInputs(), x.getOutputs()))
+		{
+			for (Leg l : legs)
+			{
+				if (l.getRef().startsWith("m:") && !hasLot(d, l))
+				{
+					return "UNKNOWN_REF " + l.getRef();
+				}
+			}
+		}
+		return null;
+	}
+
+	private static boolean hasLot(UserData d, Leg l)
+	{
+		Stored m = d.records.get(l.getRef());
+		return m != null && !((MovementRecord) m.record).isDeleted();
 	}
 
 	/** Every live (not voided) transaction of the user, by id. */
@@ -173,6 +337,12 @@ public final class FakeSyncServer
 		/** Transactions by the refs of their legs (allocation checks only those: a large history is 70k transactions). */
 		final Map<String, List<TransactionRecord>> byRef = new HashMap<>();
 		final Set<String> voided = new HashSet<>();
+		/** Refs of the fills the site made up. */
+		final Set<String> madeUp = new HashSet<>();
+		/** Craft lots that changed or lost their recipe in this push: what uses them is checked at its end. */
+		final Set<String> doubtful = new HashSet<>();
+		/** Craft lots of this push that were made without another PC's records: their recipes wait too. */
+		final Set<String> behind = new HashSet<>();
 		final Map<String, Lease> leases = new HashMap<>();
 	}
 
@@ -306,6 +476,8 @@ public final class FakeSyncServer
 				}
 			}
 		}
+		settle(d, sideVoids);
+		d.behind.clear();
 		for (int i = 0; i < results.length; i++)
 		{
 			if (results[i] == null)
@@ -409,6 +581,19 @@ public final class FakeSyncServer
 			{
 				return SyncResult.rejected("f", id, "FILL_TRADE_MISMATCH", null);
 			}
+			if (d.fillsOf.getOrDefault(f.getTradeId(), Collections.emptyList()).stream().anyMatch(o -> d.madeUp.contains(o.ref())))
+			{
+				// the real fills replace the one the site made up, and void whatever used it: the plugin's results too
+				Set<String> refs = new HashSet<>();
+				for (FillRecord o : d.fillsOf.remove(f.getTradeId()))
+				{
+					refs.add(o.ref());
+					d.madeUp.remove(o.ref());
+					d.fills.remove(o.ref());
+					d.records.remove("f:" + o.ref());
+				}
+				voidUsersOf(d, refs, "sync", sideVoids);
+			}
 			if (d.fills.containsKey(f.ref()))
 			{
 				return pushing.equals(d.records.get("f:" + f.ref()).json)
@@ -450,8 +635,11 @@ public final class FakeSyncServer
 					return SyncResult.rejected("xv", x.getId(), problem, null);
 				}
 			}
-			d.voided.add(x.getId());
-			store(d, "xv:" + x.getId(), v, pushing);
+			if (x.getMakes().stream().anyMatch(l -> d.behind.contains(l.getRef())))
+			{
+				return SyncResult.rejected("xv", x.getId(), SyncResult.PULL_REQUIRED, null); // goes with its lots
+			}
+			end(d, x.getId(), v, pushing, sideVoids);
 			return SyncResult.ok("xv", x.getId(), d.rev);
 		}
 		if (r instanceof TransactionRecord)
@@ -465,12 +653,43 @@ public final class FakeSyncServer
 		}
 		// decisions, policies, movements: last writer wins on mt (else a; a movement's mt only), at most an hour ahead of the site's clock
 		Stored old = d.records.get(r.kind() + ":" + id);
+		if (r instanceof DecisionRecord && schema < 2 && products(((DecisionRecord) r).getTree()))
+		{
+			pushing = cutCopy(pushing);
+			r = HttpSyncTransport.decode(pushing.deepCopy()).getRecord();
+		}
+		else if (r instanceof DecisionRecord && old != null && !old.json.equals(pushing) && editedAt(old.json) == editedAt(pushing))
+		{
+			if (cutCopy(old.json).equals(pushing))
+			{
+				return new SyncResult(r.kind(), id, SyncResult.MERGED, null, null, Collections.emptyList());
+			}
+			if (cutCopy(pushing).equals(old.json))
+			{
+				store(d, r.kind() + ":" + id, r, pushing); // the same edit, whole this time
+				return SyncResult.ok(r.kind(), id, d.rev);
+			}
+		}
 		if (old != null && old.json.equals(pushing))
 		{
 			return new SyncResult(r.kind(), id, SyncResult.UNCHANGED, null, null, Collections.emptyList());
 		}
 		boolean movement = r instanceof MovementRecord;
-		if (old != null && editedAt(pushing, movement) <= editedAt(old.json, movement))
+		boolean lot = movement && engineMade(old) && ((MovementRecord) r).getOrigin() == com.flippingutilities.v2.model.Origin.ENGINE;
+		if (lot)
+		{
+			String problem = leaseProblem(d, ((MovementRecord) r).getAccount(), device, since);
+			if (SyncResult.PULL_REQUIRED.equals(problem))
+			{
+				d.behind.add("m:" + id);
+				return SyncResult.rejected(r.kind(), id, problem, null);
+			}
+			if (problem != null)
+			{
+				return new SyncResult(r.kind(), id, SyncResult.MERGED, null, null, Collections.emptyList());
+			}
+		}
+		if (old != null && !lot && editedAt(pushing, movement) <= editedAt(old.json, movement))
 		{
 			return new SyncResult(r.kind(), id, SyncResult.MERGED, null, null, Collections.emptyList());
 		}
@@ -478,7 +697,14 @@ public final class FakeSyncServer
 		store(d, r.kind() + ":" + id, r, pushing);
 		if (was != null && movement && MOVEMENT_FACTS.stream().anyMatch(k -> !java.util.Objects.equals(was.get(k), pushing.get(k))))
 		{
-			voidUsersOf(d, Collections.singleton("m:" + id), "cascade", sideVoids);
+			if (lot)
+			{
+				d.doubtful.add("m:" + id);
+			}
+			else
+			{
+				voidUsersOf(d, Collections.singleton("m:" + id), "cascade", sideVoids);
+			}
 		}
 		return SyncResult.ok(r.kind(), id, d.rev);
 	}
@@ -561,6 +787,58 @@ public final class FakeSyncServer
 		}
 	}
 
+	/** Voids a result, and leaves the users of the lots it made to the end of the push (voids.ts). */
+	private void end(UserData d, String id, VoidRecord v, com.google.gson.JsonObject json, List<String> sideVoids)
+	{
+		if (!d.voided.add(id))
+		{
+			return;
+		}
+		if (json != null)
+		{
+			store(d, "xv:" + id, v, json);
+		}
+		else
+		{
+			store(d, "xv:" + id, v);
+			sideVoids.add(id);
+		}
+		d.txns.get(id).getMakes().forEach(l -> d.doubtful.add(l.getRef()));
+	}
+
+	/** Every live result on a doubtful lot is looked at again: it goes when it no longer adds up. */
+	private void settle(UserData d, List<String> sideVoids)
+	{
+		while (!d.doubtful.isEmpty())
+		{
+			Set<String> look = new HashSet<>(d.doubtful);
+			d.doubtful.clear();
+			for (String ref : look)
+			{
+				for (TransactionRecord x : new ArrayList<>(d.byRef.getOrDefault(ref, Collections.emptyList())))
+				{
+					if (!d.voided.contains(x.getId()) && (lotProblem(d, x) != null || numbersProblem(d, x) != null || !made(d, x)))
+					{
+						end(d, x.getId(), VoidRecord.builder().transactionId(x.getId()).at(clock.getAsLong()).reason("cascade").build(), null, sideVoids);
+					}
+				}
+			}
+		}
+	}
+
+	/** Every craft lot it uses has a live recipe that makes it. */
+	private static boolean made(UserData d, TransactionRecord x)
+	{
+		return x.getInputs().stream().filter(l -> l.getRef().startsWith("m:")).filter(l -> engineMade(d.records.get(l.getRef())))
+			.allMatch(l -> d.txns.values().stream().anyMatch(p -> !d.voided.contains(p.getId())
+				&& p.getMakes().stream().anyMatch(m -> m.getRef().equals(l.getRef()))));
+	}
+
+	private static boolean engineMade(Stored m)
+	{
+		return m != null && m.record instanceof MovementRecord && ((MovementRecord) m.record).getOrigin() == com.flippingutilities.v2.model.Origin.ENGINE;
+	}
+
 	/** The site voids the results on units that changed or became unusable (voids.ts). */
 	private void voidUsersOf(UserData d, Set<String> refs, String why, List<String> sideVoids)
 	{
@@ -568,11 +846,7 @@ public final class FakeSyncServer
 		{
 			for (TransactionRecord x : new ArrayList<>(d.byRef.getOrDefault(ref, Collections.emptyList())))
 			{
-				if (d.voided.add(x.getId()))
-				{
-					store(d, "xv:" + x.getId(), VoidRecord.builder().transactionId(x.getId()).at(clock.getAsLong()).reason(why).build());
-					sideVoids.add(x.getId());
-				}
+				end(d, x.getId(), VoidRecord.builder().transactionId(x.getId()).at(clock.getAsLong()).reason(why).build(), null, sideVoids);
 			}
 		}
 	}
@@ -597,53 +871,67 @@ public final class FakeSyncServer
 				return SyncResult.rejected("x", id, problem, null);
 			}
 		}
+		String lots = x.getMethod() == Method.LEGACY ? null : lotProblem(d, x);
+		if (java.util.stream.Stream.of(x.getInputs(), x.getMakes()).flatMap(List::stream).anyMatch(l -> d.behind.contains(l.getRef())))
+		{
+			return SyncResult.rejected("x", id, SyncResult.PULL_REQUIRED, null);
+		}
+		if (lots != null)
+		{
+			return SyncResult.rejected("x", id, lots, null);
+		}
 		if (x.getMethod() != Method.V2 || x.getType() != com.flippingutilities.v2.model.TxKind.FLIP)
 		{
 			// legacy results are stored with flags, other kinds are checked by the real site only
 			return allocate(d, x, sideVoids);
 		}
-		// numbers of a flip: shares of the fills, tax per fill (records.md §5, §9)
-		long cost = 0;
-		long proceeds = 0;
-		long tax = 0;
+		String numbers = numbersProblem(d, x);
+		if (numbers != null)
+		{
+			return SyncResult.rejected("x", id, numbers, null);
+		}
+		return allocate(d, x, sideVoids);
+	}
+
+	/** The numbers of a flip: shares of the fills and lots, tax per fill (records.md §5, §9). */
+	private static String numbersProblem(UserData d, TransactionRecord x)
+	{
+		if (x.getMethod() != Method.V2 || x.getType() != com.flippingutilities.v2.model.TxKind.FLIP)
+		{
+			return null;
+		}
+		Long cost = 0L;
 		for (Leg l : x.getInputs())
 		{
+			if (l.getRef().startsWith("m:"))
+			{
+				MovementRecord m = (MovementRecord) d.records.get(l.getRef()).record;
+				cost = cost == null || m.getValue() == null ? null : (Long) (cost + Shares.of(m.getValue(), m.getQty(), l));
+				continue;
+			}
 			FillRecord f = d.fills.get(l.getRef());
 			if (f == null)
 			{
-				return SyncResult.rejected("x", id, "UNKNOWN_REF " + l.getRef(), null);
+				return "UNKNOWN_REF " + l.getRef();
 			}
-			cost += Shares.of(f.getSpent(), f.getQty(), l);
+			cost = cost == null ? null : (Long) (cost + Shares.of(f.getSpent(), f.getQty(), l));
 		}
-		long lastOut = 0;
+		long proceeds = 0, tax = 0, lastOut = 0;
 		for (Leg l : x.getOutputs())
 		{
 			FillRecord f = d.fills.get(l.getRef());
 			if (f == null)
 			{
-				return SyncResult.rejected("x", id, "UNKNOWN_REF " + l.getRef(), null);
+				return "UNKNOWN_REF " + l.getRef();
 			}
 			proceeds += Shares.of(f.getSpent(), f.getQty(), l);
 			tax += Shares.of(f.tax(), f.getQty(), l);
 			lastOut = Math.max(lastOut, f.orderTime());
 		}
-		if (x.getTax() != tax)
-		{
-			return SyncResult.rejected("x", id, "TAX_MISMATCH expected " + tax, null);
-		}
-		if (x.getCost() == null || x.getCost() != cost)
-		{
-			return SyncResult.rejected("x", id, "COST_MISMATCH expected " + cost, null);
-		}
-		if (x.getProceeds() == null || x.getProceeds() != proceeds)
-		{
-			return SyncResult.rejected("x", id, "PROCEEDS_MISMATCH expected " + proceeds, null);
-		}
-		if (x.getMethod() == Method.V2 && x.getClosedAt() != lastOut)
-		{
-			return SyncResult.rejected("x", id, "CLOSED_AT_MISMATCH expected " + lastOut, null);
-		}
-		return allocate(d, x, sideVoids);
+		return x.getTax() != tax ? "TAX_MISMATCH expected " + tax
+			: !java.util.Objects.equals(x.getCost(), cost) ? "COST_MISMATCH expected " + cost
+			: x.getProceeds() == null || x.getProceeds() != proceeds ? "PROCEEDS_MISMATCH expected " + proceeds
+			: x.getClosedAt() != lastOut ? "CLOSED_AT_MISMATCH expected " + lastOut : null;
 	}
 
 	private SyncResult allocate(UserData d, TransactionRecord x, List<String> sideVoids)
@@ -689,6 +977,12 @@ public final class FakeSyncServer
 				}
 			}
 		}
+		if (!conflicts.isEmpty() && conflicts.stream().allMatch(c -> d.txns.get(c).getInputs().stream().anyMatch(l -> d.doubtful.contains(l.getRef()))))
+		{
+			// they hold those units only because this push isn't settled yet
+			conflicts.forEach(c -> end(d, c, VoidRecord.builder().transactionId(c).at(clock.getAsLong()).reason("cascade").build(), null, sideVoids));
+			conflicts.clear();
+		}
 		if (!conflicts.isEmpty())
 		{
 			return SyncResult.rejected("x", id, SyncResult.OVER_ALLOCATED, conflicts);
@@ -699,9 +993,7 @@ public final class FakeSyncServer
 		}
 		for (String v : displaced)
 		{
-			d.voided.add(v);
-			store(d, "xv:" + v, VoidRecord.builder().transactionId(v).at(clock.getAsLong()).reason("sync").by(id).build());
-			sideVoids.add(v);
+			end(d, v, VoidRecord.builder().transactionId(v).at(clock.getAsLong()).reason("sync").by(id).build(), null, sideVoids);
 		}
 		d.txns.put(id, x);
 		for (List<Leg> side : java.util.Arrays.asList(x.getInputs(), x.getOutputs()))

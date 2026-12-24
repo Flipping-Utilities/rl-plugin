@@ -56,7 +56,7 @@ public class HttpSyncTransportTest
 		for (Request r : requests)
 		{
 			assertEquals("2.0.1", r.header(SyncWire.CLIENT_HEADER));
-			assertEquals("2", r.header(SyncWire.PROTOCOL_HEADER));
+			assertEquals("2,3", r.header(SyncWire.PROTOCOL_HEADER).replace(" ", ""));
 			assertEquals(HttpHeaders.userAgent("2.0.1"), r.header("User-Agent"));
 			assertEquals("Bearer jwt", r.header("Authorization"));
 		}
@@ -73,7 +73,8 @@ public class HttpSyncTransportTest
 		SyncWire.Hello h = t.hello(null);
 		assertEquals(java.util.Arrays.asList(2, 3), h.getProtocols());
 		assertTrue(h.speaks(SyncWire.PROTOCOLS));
-		assertFalse(SyncWire.Hello.builder().protocol(3).build().speaks(SyncWire.PROTOCOLS));
+		assertTrue("a site that moved on to 3", SyncWire.Hello.builder().protocol(3).build().speaks(SyncWire.PROTOCOLS));
+		assertFalse(SyncWire.Hello.builder().protocol(4).build().speaks(SyncWire.PROTOCOLS));
 	}
 
 	@Test

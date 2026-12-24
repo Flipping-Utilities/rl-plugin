@@ -537,8 +537,18 @@ final class Matcher
 
 	void fillGaps(Book b, OKey from)
 	{
+		fillGaps(b, from, null);
+	}
+
+	/** @param before only the sales before this one (null: all) */
+	void fillGaps(Book b, OKey from, OKey before)
+	{
 		for (Src s : new ArrayList<>(b.srcs.tailSet(probe(from), true)))
 		{
+			if (before != null && s.key.compareTo(before) >= 0)
+			{
+				return;
+			}
 			if (s.inflow || !s.usable || s.engineMade())
 			{
 				continue;
