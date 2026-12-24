@@ -71,7 +71,7 @@ sidebar's worker and the ledger thread, never on the Swing or client thread; the
 |---|---|---|
 | Back up | - | one file, one or all accounts |
 | Restore | the file is read first; a card says whose it is, of when, and how many newer offers aren't in it | what was there, with what other windows still held, is an automatic backup, kept for 30 days; undo |
-| Save spreadsheet | - | CSV of flips, offers or fills, of a period |
+| Save spreadsheet | - | CSV of flips, offers or fills, of a period. One account's file has that account's sales, also those of units bought on another account, and not the other account's; the profit adds up to its Profit tab |
 | Delete | a card names the account; blocked while it is logged in | moved to `accounts/.deleted`; undo, and "Bring back" later. A 1.x file that stays, or is held by another program, is never upgraded again |
 | 1.x file | - | put back, or written with the 2.0 trades, for a player who goes back to 1.x |
 

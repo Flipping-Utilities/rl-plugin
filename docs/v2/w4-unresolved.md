@@ -69,7 +69,9 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    `recipe` decision from the catalog template: sure, or likely when the engine's FIFO would use stock older than the
    7-day window (see below).
    Where Flip stock has enough for only some of the batches, the guess is likely, says for how many units, and its figure is
-   the profit of those (`Detectors.costOf`): what the ledger books, the rest being without a cost.
+   the profit of those (`Detectors.costOf`): what the ledger books, the rest being without a cost. It shows no figure when some of
+   the ingredients were bought between two parts of the sale: which units have a cost then depends on what was there at each part.
+   Parts that sold before any ingredient was bought aren't in the answer: they stay without a buy, a question of their own.
    A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
    §6.3), splitting the batch cost by the outputs' latest wiki prices, rounded to 8 steps per doubling (`PriceBuckets`,
    within ±4.5%), or by units when one has no price; coins are `otherCost`. The rounding keeps a guess's estimate (and
@@ -136,6 +138,9 @@ asked about too. Recipes and decants follow to the later parts by themselves; th
 The waiting units are in no profit: `UnresolvedSnapshot.notCounted` and `ProfitSnapshot.unresolvedNotCounted` include them, the
 page says that they are asked about later, and it doesn't say "Nothing to review". Nothing about this is stored: it follows from the
 answers and the orders' states, after a restart and on every PC. An answer that is undone makes it a question again at once.
+When it is asked it counts as new (the dot on the tab), also when the player opened "To review" while it waited
+(`SuggestionStore.notShown`). A question the player has seen isn't new again because it was hidden for a moment, while another buy was on
+its way. That is known until RuneLite closes.
 
 Every bulk answer is check-then-apply (review B5, N5):
 

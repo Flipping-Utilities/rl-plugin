@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.ledger.LiveTransactions;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
@@ -1334,24 +1335,16 @@ public final class LedgerSync implements SyncLedger
 	{
 		Set<String> refs = new HashSet<>();
 		x.getInputs().forEach(l -> refs.add(l.getRef()));
-		Map<String, TransactionRecord> live = new HashMap<>();
-		Set<String> voided = new HashSet<>();
-		for (int item : items)
+		LiveTransactions<TransactionRecord> live = new LiveTransactions<>();
+		for (String journal : runtime.engine().journalsOf(hash))
 		{
-			runtime.ledgerStore().loadItem(hash, item, e ->
+			for (int item : items)
 			{
-				if (e.getRecord() instanceof VoidRecord)
-				{
-					voided.add(((VoidRecord) e.getRecord()).getTransactionId());
-				}
-				else if (e.getRecord() instanceof TransactionRecord && !((TransactionRecord) e.getRecord()).getId().equals(x.getId()))
-				{
-					live.put(((TransactionRecord) e.getRecord()).getId(), (TransactionRecord) e.getRecord());
-				}
-			});
+				runtime.ledgerStore().loadItem(journal, item, e -> live.add(e.getRecord(), e.getRecord() instanceof TransactionRecord
+					&& !((TransactionRecord) e.getRecord()).getId().equals(x.getId()) ? (TransactionRecord) e.getRecord() : null));
+			}
 		}
-		live.keySet().removeAll(voided);
-		live.values().forEach(o -> claim(o, taken));
+		live.all().forEach(o -> claim(o, taken));
 		taken.keySet().retainAll(refs);
 	}
 
@@ -2281,8 +2274,8 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/**
-	 * When this PC writes the account and its history is whole, once per folder and after a pull that brought voids: the results in the
-	 * journal are those the engine has, and cover every unit sold but the ones it lists as missing a purchase. Otherwise the account is
+	 * When this PC writes the account and its history is whole, once per folder and after a pull that brought voids: its results in the
+	 * journals (some can be in those of accounts it is or was linked with) are those the engine has, and cover every unit sold but the ones it lists as missing a purchase. Otherwise the account is
 	 * calculated again from its trades, fills and choices. A refused, dropped or voided result must not leave a hole. It reads the
 	 * whole journal (in slices), so not more often than takes a twentieth of the time. Sync thread.
 	 */
@@ -2294,10 +2287,11 @@ public final class LedgerSync implements SyncLedger
 			return; // still in toVerify
 		}
 		boolean again = toVerify.remove(hash);
-		Map<String, long[]> live = new HashMap<>();
-		Set<String> voided = new HashSet<>();
+		LiveTransactions<long[]> live = new LiveTransactions<>();
 		Map<String, Long> sold = new HashMap<>();
 		Map<String, Boolean> unusable = new HashMap<>();
+		List<String> journals = new ArrayList<>();
+		int[] journal = {0};
 		int[] month = {0};
 		long[] resume = {0};
 		boolean[] here = {false};
@@ -2310,13 +2304,25 @@ public final class LedgerSync implements SyncLedger
 			{
 				return false;
 			}
-			long deadline = deadline();
-			Set<Long> dead = runtime.ledgerStore().dead(hash);
-			List<YearMonth> months = a.store.months();
-			for (; month[0] < months.size(); month[0]++, resume[0] = 0)
+			if (journals.isEmpty())
 			{
+				journals.addAll(runtime.engine().journalsOf(hash));
+			}
+			long deadline = deadline();
+			while (journal[0] < journals.size())
+			{
+				String of = journals.get(journal[0]);
+				List<YearMonth> months = runtime.ledgerStore().months(of);
+				if (month[0] >= months.size())
+				{
+					journal[0]++;
+					month[0] = 0;
+					continue;
+				}
+				boolean own = of.equals(hash);
+				Set<Long> dead = runtime.ledgerStore().dead(of);
 				long[] stoppedAt = {-1};
-				a.store.scanMonthFrom(months.get(month[0]), resume[0], en ->
+				runtime.ledgerStore().profile().account(of).scanMonthFrom(months.get(month[0]), resume[0], en ->
 				{
 					if (System.nanoTime() > deadline)
 					{
@@ -2330,18 +2336,26 @@ public final class LedgerSync implements SyncLedger
 					}
 					if (r instanceof VoidRecord)
 					{
-						voided.add(((VoidRecord) r).getTransactionId());
+						live.add(r, null);
 					}
 					else if (r instanceof TransactionRecord)
 					{
 						TransactionRecord x = (TransactionRecord) r;
+						if (!hash.equals(x.getAccount() == null ? of : x.getAccount()))
+						{
+							return;
+						}
 						v1[0] |= x.getMethod() == Method.LEGACY;
 						long units = 0;
 						for (Leg l : x.getOutputs())
 						{
 							units += l.getRef().startsWith("f:") ? l.qty() : 0;
 						}
-						live.put(x.getId(), new long[]{x.getProfit() == null ? 0 : x.getProfit(), units});
+						live.add(x, new long[]{x.getProfit() == null ? 0 : x.getProfit(), units});
+					}
+					else if (!own)
+					{
+						return; // the other account's own trades
 					}
 					else if (r instanceof FillRecord && !((FillRecord) r).isBuy())
 					{
@@ -2361,6 +2375,8 @@ public final class LedgerSync implements SyncLedger
 					resume[0] = stoppedAt[0];
 					return true;
 				}
+				month[0]++;
+				resume[0] = 0;
 			}
 			return false;
 		});
@@ -2368,9 +2384,8 @@ public final class LedgerSync implements SyncLedger
 		{
 			return;
 		}
-		live.keySet().removeAll(voided);
 		long profit = 0, covered = 0, units = 0;
-		for (long[] x : live.values())
+		for (long[] x : live.all())
 		{
 			profit += x[0];
 			covered += x[1];

@@ -62,9 +62,19 @@ final class EngineCommands
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
 		settler.settled(account);
+		if (records.stream().anyMatch(r -> r instanceof DecisionRecord || r instanceof PolicyRecord))
+		{
+			state.requireHere(account);
+		}
 		if (!state.accounts.contains(account))
 		{
 			state.accounts.add(account);
+			Set<String> linked = graph.cluster(Collections.singleton(account));
+			if (linked.size() > 1)
+			{
+				// its first line here, and others name it already: what they moved to it was left out when they were opened
+				rebuilds.rebuildCluster(linked);
+			}
 		}
 		List<StoredRecord> journaled = new ArrayList<>();
 		List<StoredRecord> pending = new ArrayList<>();
@@ -307,6 +317,7 @@ final class EngineCommands
 		throws IOException
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		state.requireHere(account);
 		rs = afterWhatTheySaw(rs);
 		Set<String> accts = graph.cluster(Collections.singleton(account));
 		Set<Integer> items = new TreeSet<>();
