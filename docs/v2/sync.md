@@ -121,7 +121,16 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   knowing of each other's fills, when it has one id on both.
 - **A failure keeps what was pulled**: `held` moves with every page, so a long history over a bad line, or into the site's rate
   limit, goes on where it stopped, after the usual backoff. The account asks for its next round itself.
+- **The position only moves over lines that are on disk.** A page fails, and is pulled again, when 2.0 closes or the account's folder
+  is replaced before its lines are written (`LedgerSync.journal`; only an account deleted here is skipped, and stays held). The
+  same when a write fails: what was looked up about the page is forgotten, and when some of its lines did reach the disk the
+  engine reads the ledger again, so the next round finds them there and adds only the rest.
 - What the site has can't be rolled back by a restore: the trades since the backup come back with the pull.
+- **What was deleted here stays deleted**, however much another PC plays that account: its lines are left on the site, nothing waits
+  for them, and no folder is made (`V2Runtime.openSynced`). It opens again, and gets everything from rev 0, when it is brought back
+  or logs in here. Deletes run on the ledger thread, so every write of pulled lines looks there, in the same task, whether the
+  account is still open (`LedgerSync.journal`, `reload`): a journal line for a folder that has just been moved away would make a new
+  one in its place.
 
 Cost: one pull of everything the user has on the site, 5,000 lines a request (the site can't send one account's lines only).
 Measured on a busy PC with the largest history (428,142 lines) against the real handler on one machine: 90 requests, 12 to 24 s
@@ -204,7 +213,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
    leaves it unsent. Pulled records this version can't read are skipped, and the first page that had one is kept with
    the plugin version: after an update the pull starts there again.
 2. Push facts and choices. An account's `acct` record goes first until the site accepted it: it registers the account,
-   which its other lines and the lease need.
+   which its other lines and the lease need. (An account without that record would never sync: `V2Runtime.named` sees to it.)
    The derived lines of accounts that already write go in the same push, with `seen` (below).
 3. Leases: acquire the wanted accounts, renew those due, release the others.
 4. Pull every page, unless an answer of this round says there is nothing new. Records of an account this PC can't apply now (another RuneLite client writes the profile, or the
@@ -479,6 +488,7 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`,
   `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.
   An account the site knows from 1.x: `firstSignInOfAnAccountTheSiteKnowsFrom1x`, `anAccountDamagedByAnOlderPluginHeals`,
