@@ -251,7 +251,6 @@ public class ClaimTest extends MultiClientFixture
 		await("open", () -> w.rt.upgraded(A));
 		w.rt.onLogout(A);
 		settle();
-		String both = fromFile.keySet().iterator().next();
 		TradeRecord there = trade("other-pc", false, 3, 30_000, now.get());
 		w.rt.engine().append(A, Arrays.asList(there, fill(there))).join();
 		w.rt.read(() ->
@@ -268,25 +267,23 @@ public class ClaimTest extends MultiClientFixture
 		assertFalse("the site's history is pulled again", w.rt.read(() -> w.rt.accountRuntime(A).store.state().section(LedgerSync.SECTION)
 			.get(LedgerSync.RECONCILED).getAsBoolean()).join());
 
-		// the wrong account: what the site may have of it is deleted there
+		// the wrong account, and nothing of the file has left this PC: no trace of it stays, also no deletion the site could take
 		w.rt.unclaim(A).join();
 		settle();
 		assertEquals(Collections.singletonMap("other-pc", 3L), filled(w.rt, A));
-		Map<String, Boolean> deleted = new HashMap<>();
+		java.util.Set<String> trades = new java.util.HashSet<>();
 		w.rt.read(() ->
 		{
 			w.rt.profile().account(A).loadAll(e ->
 			{
 				if (e.getRecord() instanceof TradeRecord)
 				{
-					deleted.put(((TradeRecord) e.getRecord()).getId(), ((TradeRecord) e.getRecord()).isDeleted());
+					trades.add(((TradeRecord) e.getRecord()).getId());
 				}
 			});
 			return null;
 		}).join();
-		assertTrue(deleted.get(both));
-		assertFalse(deleted.get("other-pc"));
-		assertTrue("nothing of the file is left", deleted.entrySet().stream().allMatch(e -> e.getValue() || e.getKey().equals("other-pc")));
+		assertEquals(Collections.singleton("other-pc"), trades);
 	}
 
 	private static FillRecord fill(TradeRecord t)

@@ -1,8 +1,8 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
-import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountState;
+import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.google.gson.JsonArray;
@@ -39,11 +39,8 @@ public final class Claims
 	static final String UNDONE = ".unclaimed-";
 	/** In that folder while it isn't: the claim ({@link #CLAIM}), and how the file was kept ({@code linked, compressed}). */
 	static final String UNDOING = "being-unclaimed.json";
-	/**
-	 * {@code extra} of a trade that was deleted because its 1.x file was taken from the account again: nobody deleted that trade
-	 * itself, so it is back when the account gets the file again.
-	 */
-	private static final String GIVEN_BACK = "gb";
+	/** In the claim: osrs.cloud may have something of the file ({@link #isThere}). */
+	static final String THERE = "there";
 	/** {@code {"<file>": ["<hash>", ...]}}: accounts a file was taken from again. */
 	private static final String NOT_OF = "not-of.json";
 
@@ -103,18 +100,30 @@ public final class Claims
 		return e != null && e.isJsonObject() ? e.getAsJsonObject() : null;
 	}
 
-	/** The deletion of a trade whose file went to another account. */
-	@SuppressWarnings("deprecation")
-	static TradeRecord givenBack(TradeRecord t, long now)
+	/**
+	 * Whether osrs.cloud may have something of the file: this PC put some of it in a push (whatever became of that), or a pull brought
+	 * a history from 1.x. Kept with the claim, so a rebuild or a restore doesn't forget it.
+	 */
+	static boolean isThere(JsonObject claim)
 	{
-		JsonObject extra = t.getExtra() == null ? new JsonObject() : new JsonParser().parse(t.getExtra()).getAsJsonObject();
-		extra.addProperty(GIVEN_BACK, now);
-		return t.toBuilder().deleted(true).modifiedAt(now).extra(extra.toString()).build();
+		return claim.has(THERE);
 	}
 
-	static boolean isGivenBack(TradeRecord t)
+	/** Before anything of the file leaves this PC, or once it came from there. Ledger thread. */
+	static void there(AccountStore store) throws IOException
 	{
-		return t.isDeleted() && t.getExtra() != null && t.getExtra().contains('"' + GIVEN_BACK + '"');
+		JsonObject c = claim(store.state());
+		if (c != null && !isThere(c))
+		{
+			c.addProperty(THERE, true);
+			store.saveState();
+		}
+	}
+
+	static String onTheSite(JsonObject claim)
+	{
+		return "The history of " + claim.get("file").getAsString().replaceFirst("\\.json$", "")
+			+ " is on osrs.cloud already, and can't be moved to another account yet";
 	}
 
 	private static Set<String> notOf(JsonObject all, String file)

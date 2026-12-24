@@ -2190,6 +2190,437 @@ public class MultiPcSyncTest
 		RuntimeFixture.addV1Offer(bFile, run + "-m2-b-sale", 0, false, 4, 1_200, 1_796_992_000_000L);
 	}
 
+	// ------------------------------------------------------------------ a 1.x file given to the wrong account
+
+	private String wrong;
+	private String right;
+	private Map<String, Long> wrongHad;
+	private Map<String, Long> rightHad;
+	private Map<String, Long> fromFile;
+	private String wrongView;
+
+	/** A PC with the 1.x file of a name nobody logs in under any more, and two accounts, one of which it is. */
+	private Pc withAnOldName(long seed, boolean signedIn) throws Exception
+	{
+		wrong = h("9811");
+		right = h("9812");
+		Pc a = pc("A");
+		a.waitsForOthers = true;
+		a.signedIn = signedIn;
+		oldName(a, seed);
+		a.start();
+		readsTheFile(a);
+		plays(a, wrong);
+		a.flip(wrong, LOGS, 10, 100, 130);
+		a.offer(wrong, LOGS, true, 5, 100);
+		leaves(a, wrong);
+		plays(a, right);
+		a.flip(right, LOGS, 20, 100, 130);
+		leaves(a, right);
+		if (signedIn)
+		{
+			check("both played");
+			assertEquals("their results are on the site", 2, siteState().live.size());
+		}
+		wrongHad = counted(a.rt, wrong);
+		rightHad = counted(a.rt, right);
+		wrongView = a.view(Collections.singleton(wrong));
+		assertEquals(3, wrongHad.size());
+		return a;
+	}
+
+	/** Units of the trades that count, by trade. */
+	private static Map<String, Long> counted(V2Runtime rt, String hash)
+	{
+		return rt.read(() ->
+		{
+			Map<String, Long> units = new TreeMap<>();
+			Map<String, TradeRecord> trades = new TreeMap<>();
+			Set<String> refs = new HashSet<>();
+			if (rt.ledgerStore().accounts().contains(hash))
+			{
+				rt.ledgerStore().loadAll(hash, (StoredRecord r) ->
+				{
+					if (r.getRecord() instanceof TradeRecord)
+					{
+						trades.put(((TradeRecord) r.getRecord()).getId(), (TradeRecord) r.getRecord());
+					}
+					else if (r.getRecord() instanceof FillRecord && refs.add(((FillRecord) r.getRecord()).ref()))
+					{
+						units.merge(((FillRecord) r.getRecord()).getTradeId(), ((FillRecord) r.getRecord()).getQty(), Long::sum);
+					}
+				});
+			}
+			trades.values().stream().filter(TradeRecord::isDeleted).forEach(t -> units.remove(t.getId()));
+			return units;
+		}).join();
+	}
+
+	private String oldFile;
+
+	private void oldName(Pc p, long seed) throws Exception
+	{
+		oldFile = p.seedFuzz(seed, 25, right) + ".json";
+		Path f = p.root.resolve(oldFile);
+		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+		o.remove("accountId");
+		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	private void plays(Pc p, String hash) throws Exception
+	{
+		p.login(hash, hash.equals(wrong) ? "Wrong" : "Right");
+		awaitTrue("opened", () -> p.rt.upgraded(hash));
+		settle();
+	}
+
+	/** Not before the account's results are up: this PC writes them once the site knows it. */
+	private void leaves(Pc p, String hash) throws Exception
+	{
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertTrue(p + " writes " + hash + " " + p.engine.status() + p.net.routes + p.dumpItem(hash, LOGS)
+			+ p.dump(Collections.singleton(hash), Collections.emptySet()), !p.signedIn || p.engine.isWriter(hash));
+		p.logout(hash);
+		settle();
+	}
+
+	private void readsTheFile(Pc p) throws Exception
+	{
+		awaitTrue("read", () -> p.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+	}
+
+	private void claimsWrongly(Pc a) throws Exception
+	{
+		a.rt.claim(oldFile, wrong, "Wrong").join();
+		settle();
+		if (a.signedIn && !a.net.offline)
+		{
+			check("claimed");
+		}
+		fromFile = counted(a.rt, wrong);
+		fromFile.keySet().removeAll(wrongHad.keySet());
+		assertTrue(fromFile.size() > 20);
+		assertEquals(fromFile.size() + 3, counted(a.rt, wrong).size());
+	}
+
+	/** Every PC and the site have the file's trades once, under {@code owner} (null: under neither), and nothing else changed. */
+	private void hasTheFile(String when, String owner) throws Exception
+	{
+		synchronized (refusals)
+		{
+			assertEquals(when, Collections.emptyList(), refusals);
+		}
+		Set<String> both = new TreeSet<>(Arrays.asList(wrong, right));
+		State s = siteState();
+		String view = null;
+		for (Pc p : pcs)
+		{
+			if (p.down || p.net.offline)
+			{
+				continue;
+			}
+			String who = when + ": " + p;
+			assertEquals(who, plus(wrongHad, wrong.equals(owner)), counted(p.rt, wrong));
+			assertEquals(who, plus(rightHad, right.equals(owner)), counted(p.rt, right));
+			State l = p.localState(both);
+			assertEquals(who + " transactions" + NL + diff(s.liveJson, l.liveJson), s.liveJson, l.liveJson);
+			assertEquals(who + NL + p.dumpItem(wrong, LOGS) + p.dumpItem(right, LOGS), s.profit,
+				p.rt.engine().totals(0, Long.MAX_VALUE, both).join().getTotal().getProfit());
+			view = view == null ? p.view(both) : view;
+			assertEquals(who, "", lineDiff(view, p.view(both)));
+			assertEquals(who, 0, p.ledger.rejectedWaiting());
+			assertEquals(who, 0, p.ledger.refusedForGood());
+			assertEquals(who, 0, repairs(p));
+		}
+	}
+
+	private Map<String, Long> plus(Map<String, Long> had, boolean file)
+	{
+		Map<String, Long> out = new TreeMap<>(had);
+		if (file)
+		{
+			out.putAll(fromFile);
+		}
+		return out;
+	}
+
+	private static String refused(java.util.concurrent.CompletableFuture<?> f)
+	{
+		try
+		{
+			f.join();
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			assertTrue(String.valueOf(e.getCause()), e.getCause() instanceof IllegalStateException);
+			return e.getCause().getMessage();
+		}
+		fail("not refused");
+		return null;
+	}
+
+	/** Taking the file from the account again is refused, whoever asks, and nothing changes: not here, and not on the site. */
+	private void staysClaimed(String when, Pc p) throws Exception
+	{
+		String why = "The history of " + oldFile.replace(".json", "") + " is on osrs.cloud already, and can't be moved to another account yet";
+		assertEquals(when, why, p.rt.claimStays(wrong).join());
+		assertEquals(when, why, refused(p.rt.unclaim(wrong)));
+		assertEquals(when, oldFile, p.rt.claimedFile(wrong).join());
+		assertTrue(when, p.rt.claimable().isEmpty());
+		assertEquals(when, plus(wrongHad, true), counted(p.rt, wrong));
+	}
+
+	/** No trade was ever deleted on the site. */
+	private void nothingDeleted(String when) throws Exception
+	{
+		SyncWire.PullPage page = site.transport(user).pull("osrs", 0, 10_000);
+		assertFalse(page.isHasMore());
+		assertTrue(when, page.getRecords().stream().noneMatch(x -> x.getRecord() instanceof TradeRecord && ((TradeRecord) x.getRecord()).isDeleted()));
+	}
+
+	/** How often this PC pulled one of them again from the start because the site refused its results. */
+	private int repairs(Pc p)
+	{
+		return p.rt.read(() ->
+		{
+			int n = 0;
+			for (String hash : new String[]{wrong, right})
+			{
+				AccountRuntime a = p.rt.accountRuntime(hash);
+				JsonObject m = a == null ? null : a.store.state().section(LedgerSync.SECTION).getAsJsonObject(LedgerSync.MERGE);
+				n += m == null || !m.has("repairs") ? 0 : m.get("repairs").getAsInt();
+			}
+			return n;
+		}).join();
+	}
+
+	private void playsBoth(Pc p) throws Exception
+	{
+		for (String hash : new String[]{wrong, right})
+		{
+			plays(p, hash);
+			Map<String, Long> had = hash.equals(wrong) ? wrongHad : rightHad;
+			p.offer(hash, LOGS, true, 4, 100);
+			had.put(p.lastTrade, 4L);
+			p.offer(hash, LOGS, false, 4, 120);
+			had.put(p.lastTrade, 4L);
+			leaves(p, hash);
+		}
+	}
+
+	private Pc brandNew() throws Exception
+	{
+		Pc c = pc("new");
+		c.waitsForOthers = true;
+		c.start();
+		settle();
+		return c;
+	}
+
+	private void anotherUser() throws Exception
+	{
+		for (Pc p : pcs)
+		{
+			p.dispose();
+		}
+		pcs.clear();
+		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+		run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
+	}
+
+	/**
+	 * Given to one account after the other before anything of it reached the site, without sync or with the line down: then the site and
+	 * every PC have it once, under the last one.
+	 */
+	@Test
+	public void aFileChangesHandsBeforeTheFirstSync() throws Exception
+	{
+		for (boolean signedOut : new boolean[]{true, false})
+		{
+			for (int owners = 1; owners <= 3; owners++)
+			{
+				String what = (signedOut ? "signed out" : "offline") + ", owners " + owners;
+				Pc a = withAnOldName(181 + owners, !signedOut);
+				a.net.offline = true;
+				claimsWrongly(a);
+				assertEquals(what, null, a.rt.claimStays(wrong).join());
+				String owner = wrong;
+				for (int i = 1; i < owners; i++)
+				{
+					a.rt.unclaim(owner).join();
+					settle();
+					assertEquals(what, wrongHad, counted(a.rt, wrong));
+					assertEquals(what, rightHad, counted(a.rt, right));
+					owner = owner.equals(wrong) ? right : wrong;
+					a.rt.claim(oldFile, owner, owner.equals(wrong) ? "Wrong" : "Right").join();
+					settle();
+				}
+				a.stop();
+				a.restart();
+				settle();
+				assertEquals(what, null, a.rt.claimStays(owner).join());
+				a.signedIn = true;
+				a.net.offline = false;
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				hasTheFile(what, owner);
+				nothingDeleted(what);
+				Pc b = brandNew();
+				hasTheFile(what + ", a new PC", owner);
+				playsBoth(b);
+				hasTheFile(what + ", played on", owner);
+				playsBoth(a);
+				hasTheFile(what + ", played on", owner);
+				anotherUser();
+			}
+		}
+	}
+
+	/** Once the site has it, it stays: after a restart, a rebuild, a restore and days later, on every PC. */
+	@Test
+	public void aFileTheSiteHasStaysWithItsAccount() throws Exception
+	{
+		Pc a = withAnOldName(191, true);
+		Path backup = a.root.resolve("before.jsonl");
+		a.rt.backupTo(wrong, Filepath.Unchecked.getRooted(backup)).join();
+		claimsWrongly(a);
+		staysClaimed("sent", a);
+		settle();
+		hasTheFile("sent", wrong);
+		a.stop();
+		a.restart();
+		settle();
+		staysClaimed("after a restart", a);
+		assertTrue(a.rt.rebuild(wrong, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
+		staysClaimed("rebuilt", a);
+		settle();
+		a.rt.restoreFrom(wrong, Filepath.Unchecked.getRooted(backup)).join();
+		assertTrue(a.rt.claimStays(wrong).join() != null);
+		settle();
+		staysClaimed("restored", a);
+		a.signedIn = false;
+		staysClaimed("signed out since", a);
+		a.signedIn = true;
+		days(2);
+		staysClaimed("days later", a);
+		hasTheFile("days later", wrong);
+		nothingDeleted("refused");
+		brandNew();
+		hasTheFile("a new PC", wrong);
+	}
+
+	/** Undone while the first push of it is on its way, or its answer is lost: the site may have it. Undone during a pull before: it hasn't. */
+	@Test
+	public void undoneDuringTheFirstRound() throws Exception
+	{
+		for (String when : new String[]{"while it is sent", "the answer is lost", "the push fails", "while the site is asked"})
+		{
+			Pc a = withAnOldName(195 + pcs.size(), true);
+			a.net.offline = true;
+			claimsWrongly(a);
+			String[] said = {null};
+			boolean[] tried = {false};
+			Runnable undo = () ->
+			{
+				if (!tried[0])
+				{
+					tried[0] = true;
+					said[0] = a.rt.unclaim(wrong).handle((v, x) -> x == null ? null : x.getMessage()).join();
+				}
+			};
+			boolean free = when.equals("while the site is asked");
+			if (free)
+			{
+				a.net.afterPull = undo;
+			}
+			else if (when.equals("while it is sent"))
+			{
+				a.net.beforePush = undo;
+			}
+			else
+			{
+				a.net.failPushes = when.equals("the push fails");
+				a.net.loseNextPushAnswer = !a.net.failPushes;
+			}
+			a.net.offline = false;
+			a.tick();
+			if (!free && !tried[0])
+			{
+				a.net.offline = true;
+				undo.run();
+				a.net.offline = false;
+			}
+			a.net.afterPull = null;
+			a.net.failPushes = false;
+			assertTrue(when, tried[0]);
+			assertEquals(when + ": " + said[0], free, said[0] == null);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			hasTheFile(when, free ? null : wrong);
+			nothingDeleted(when);
+			if (free)
+			{
+				a.rt.claim(oldFile, right, "Right").join();
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				hasTheFile(when + ", the right one", right);
+			}
+			brandNew();
+			hasTheFile(when + ", a new PC", free ? right : wrong);
+			anotherUser();
+		}
+	}
+
+	/** Another PC gave the same file to the same account, and the site has it from there: before or after this one did. */
+	@Test
+	public void anotherPcSentTheFile() throws Exception
+	{
+		for (boolean before : new boolean[]{true, false})
+		{
+			String what = before ? "pulled before" : "pulled after";
+			Pc a = withAnOldName(before ? 197 : 198, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+			b.start();
+			settle();
+			readsTheFile(b);
+			b.net.offline = !before;
+			claimsWrongly(a);
+			b.net.failPushes = true;
+			if (!before)
+			{
+				b.rt.claim(oldFile, wrong, "Wrong").join();
+				assertEquals(what, null, b.rt.claimStays(wrong).join());
+				b.net.offline = false;
+				b.tick();
+			}
+			else
+			{
+				settle();
+				assertEquals(what, plus(wrongHad, true), counted(b.rt, wrong));
+				b.net.offline = true;
+				b.rt.claim(oldFile, wrong, "Wrong").join();
+			}
+			staysClaimed(what, b);
+			b.net.offline = false;
+			b.net.failPushes = false;
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			staysClaimed(what, a);
+			staysClaimed(what, b);
+			hasTheFile(what, wrong);
+			nothingDeleted(what);
+			anotherUser();
+		}
+	}
+
 	// ================================================================== the check
 
 	private static final class State
@@ -3733,359 +4164,6 @@ public class MultiPcSyncTest
 			pc.rt.syncNow().join();
 			pc.rt.read(() -> null).join();
 		}
-	}
-
-	// ------------------------------------------------------------------ a 1.x file given to the wrong account
-
-	private String wrong;
-	private String right;
-	private Map<String, Long> wrongHad;
-	private Map<String, Long> rightHad;
-	private Map<String, Long> fromFile;
-	private String wrongView;
-
-	/** A PC with the 1.x file of a name nobody logs in under any more, and two accounts, one of which it is. */
-	private Pc withAnOldName(long seed) throws Exception
-	{
-		wrong = h("9811");
-		right = h("9812");
-		Pc a = pc("A");
-		a.waitsForOthers = true;
-		oldName(a, seed);
-		a.start();
-		readsTheFile(a);
-		plays(a, wrong);
-		a.flip(wrong, LOGS, 10, 100, 130);
-		a.offer(wrong, LOGS, true, 5, 100);
-		leaves(a, wrong);
-		plays(a, right);
-		a.flip(right, LOGS, 20, 100, 130);
-		leaves(a, right);
-		check("both played");
-		assertEquals("their results are on the site", 2, siteState().live.size());
-		wrongHad = counted(a.rt, wrong);
-		rightHad = counted(a.rt, right);
-		wrongView = a.view(Collections.singleton(wrong));
-		assertEquals(3, wrongHad.size());
-		return a;
-	}
-
-	/** Units of the trades that count, by trade. */
-	private static Map<String, Long> counted(V2Runtime rt, String hash)
-	{
-		return rt.read(() ->
-		{
-			Map<String, Long> units = new TreeMap<>();
-			Map<String, TradeRecord> trades = new TreeMap<>();
-			Set<String> refs = new HashSet<>();
-			if (rt.ledgerStore().accounts().contains(hash))
-			{
-				rt.ledgerStore().loadAll(hash, (StoredRecord r) ->
-				{
-					if (r.getRecord() instanceof TradeRecord)
-					{
-						trades.put(((TradeRecord) r.getRecord()).getId(), (TradeRecord) r.getRecord());
-					}
-					else if (r.getRecord() instanceof FillRecord && refs.add(((FillRecord) r.getRecord()).ref()))
-					{
-						units.merge(((FillRecord) r.getRecord()).getTradeId(), ((FillRecord) r.getRecord()).getQty(), Long::sum);
-					}
-				});
-			}
-			trades.values().stream().filter(TradeRecord::isDeleted).forEach(t -> units.remove(t.getId()));
-			return units;
-		}).join();
-	}
-
-	private String oldFile;
-
-	private void oldName(Pc p, long seed) throws Exception
-	{
-		oldFile = p.seedFuzz(seed, 25, right) + ".json";
-		Path f = p.root.resolve(oldFile);
-		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
-		o.remove("accountId");
-		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
-	}
-
-	private void plays(Pc p, String hash) throws Exception
-	{
-		p.login(hash, hash.equals(wrong) ? "Wrong" : "Right");
-		awaitTrue("opened", () -> p.rt.upgraded(hash));
-		settle();
-	}
-
-	/** Not before the account's results are up: this PC writes them once the site knows it. */
-	private void leaves(Pc p, String hash) throws Exception
-	{
-		settle();
-		site.advance(LEASE_OVER_MS);
-		settle();
-		assertTrue(p + " writes " + hash + " " + p.engine.status() + p.net.routes + p.dumpItem(hash, LOGS)
-			+ p.dump(Collections.singleton(hash), Collections.emptySet()), p.engine.isWriter(hash));
-		p.logout(hash);
-		settle();
-	}
-
-	private void readsTheFile(Pc p) throws Exception
-	{
-		awaitTrue("read", () -> p.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
-	}
-
-	private void claimsWrongly(Pc a) throws Exception
-	{
-		a.rt.claim(oldFile, wrong, "Wrong").join();
-		settle();
-		check("claimed");
-		fromFile = counted(a.rt, wrong);
-		fromFile.keySet().removeAll(wrongHad.keySet());
-		assertTrue(fromFile.size() > 20);
-		assertEquals(fromFile.size() + 3, counted(a.rt, wrong).size());
-	}
-
-	/** Every PC and the site have the file's trades once, under {@code owner} (null: under neither), and nothing else changed. */
-	private void hasTheFile(String when, String owner) throws Exception
-	{
-		synchronized (refusals)
-		{
-			assertEquals(when, Collections.emptyList(), refusals);
-		}
-		Set<String> both = new TreeSet<>(Arrays.asList(wrong, right));
-		State s = siteState();
-		String view = null;
-		for (Pc p : pcs)
-		{
-			if (p.down || p.net.offline)
-			{
-				continue;
-			}
-			String who = when + ": " + p;
-			assertEquals(who, plus(wrongHad, wrong.equals(owner)), counted(p.rt, wrong));
-			assertEquals(who, plus(rightHad, right.equals(owner)), counted(p.rt, right));
-			State l = p.localState(both);
-			assertEquals(who + " transactions" + NL + diff(s.liveJson, l.liveJson), s.liveJson, l.liveJson);
-			assertEquals(who + NL + p.dumpItem(wrong, LOGS) + p.dumpItem(right, LOGS), s.profit,
-				p.rt.engine().totals(0, Long.MAX_VALUE, both).join().getTotal().getProfit());
-			view = view == null ? p.view(both) : view;
-			assertEquals(who, "", lineDiff(view, p.view(both)));
-			assertEquals(who, 0, p.ledger.rejectedWaiting());
-			assertEquals(who, 0, p.ledger.refusedForGood());
-			assertEquals(who, 0, repairs(p));
-		}
-	}
-
-	private Map<String, Long> plus(Map<String, Long> had, boolean file)
-	{
-		Map<String, Long> out = new TreeMap<>(had);
-		if (file)
-		{
-			out.putAll(fromFile);
-		}
-		return out;
-	}
-
-	/** How often this PC pulled one of them again from the start because the site refused its results. */
-	private int repairs(Pc p)
-	{
-		return p.rt.read(() ->
-		{
-			int n = 0;
-			for (String hash : new String[]{wrong, right})
-			{
-				AccountRuntime a = p.rt.accountRuntime(hash);
-				JsonObject m = a == null ? null : a.store.state().section(LedgerSync.SECTION).getAsJsonObject(LedgerSync.MERGE);
-				n += m == null || !m.has("repairs") ? 0 : m.get("repairs").getAsInt();
-			}
-			return n;
-		}).join();
-	}
-
-	private void playsBoth(Pc p) throws Exception
-	{
-		for (String hash : new String[]{wrong, right})
-		{
-			plays(p, hash);
-			Map<String, Long> had = hash.equals(wrong) ? wrongHad : rightHad;
-			p.offer(hash, LOGS, true, 4, 100);
-			had.put(p.lastTrade, 4L);
-			p.offer(hash, LOGS, false, 4, 120);
-			had.put(p.lastTrade, 4L);
-			leaves(p, hash);
-		}
-	}
-
-	private Pc brandNew() throws Exception
-	{
-		Pc c = pc("new");
-		c.waitsForOthers = true;
-		c.start();
-		settle();
-		return c;
-	}
-
-	/** Undone, and given to the right account: the site and every PC have it once, under that one, whatever they saw of it. */
-	@Test
-	public void aFileGivenToTheWrongAccountThenTheRightOne() throws Exception
-	{
-		for (String other : new String[]{"syncs all the time", "is off meanwhile", "never saw the wrong one"})
-		{
-			for (boolean between : new boolean[]{true, false})
-			{
-				String what = "the other PC " + other + (between ? "" : ", no round in between");
-				Pc a = withAnOldName(81 + pcs.size());
-				Pc b = brandNew();
-				b.net.offline = other.startsWith("never");
-				claimsWrongly(a);
-				b.net.offline = !other.startsWith("syncs");
-				a.rt.unclaim(wrong).join();
-				if (between)
-				{
-					settle();
-					hasTheFile(what + ", undone", null);
-					assertEquals(what, "", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
-				}
-				a.rt.claim(oldFile, right, "Right").join();
-				settle();
-				hasTheFile(what + ", the right one", right);
-				b.net.offline = false;
-				settle();
-				hasTheFile(what + ", both PCs", right);
-				Pc c = brandNew();
-				hasTheFile(what + ", a new PC", right);
-				assertEquals(what, "", lineDiff(wrongView, c.view(Collections.singleton(wrong))));
-				playsBoth(b);
-				hasTheFile(what + ", played on", right);
-				playsBoth(a);
-				hasTheFile(what + ", played on", right);
-				anotherUser();
-			}
-		}
-	}
-
-	private void anotherUser() throws Exception
-	{
-		for (Pc p : pcs)
-		{
-			p.dispose();
-		}
-		pcs.clear();
-		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
-		run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
-	}
-
-	/** The account it was taken from was the right one after all: at once, or after another one had it too. */
-	@Test
-	public void aFileGivenBackToTheFirstAccount() throws Exception
-	{
-		for (boolean another : new boolean[]{false, true})
-		{
-			for (boolean between : new boolean[]{true, false})
-			{
-				String what = (another ? "another had it" : "at once") + (between ? "" : ", no round in between");
-				Pc a = withAnOldName(91 + pcs.size());
-				Pc b = brandNew();
-				claimsWrongly(a);
-				String claimedView = a.view(new TreeSet<>(Arrays.asList(wrong, right)));
-				a.rt.unclaim(wrong).join();
-				if (between)
-				{
-					settle();
-				}
-				if (another)
-				{
-					a.rt.claim(oldFile, right, "Right").join();
-					if (between)
-					{
-						settle();
-						hasTheFile(what + ", the other one", right);
-					}
-					a.rt.unclaim(right).join();
-					if (between)
-					{
-						settle();
-						hasTheFile(what + ", undone twice", null);
-					}
-				}
-				a.rt.claim(oldFile, wrong, "Wrong").join();
-				settle();
-				hasTheFile(what, wrong);
-				assertEquals(what, "", lineDiff(claimedView, a.view(new TreeSet<>(Arrays.asList(wrong, right)))));
-				brandNew();
-				hasTheFile(what + ", a new PC", wrong);
-				playsBoth(b);
-				hasTheFile(what + ", played on", wrong);
-				anotherUser();
-			}
-		}
-	}
-
-	/** A site from before {@code trade-moves}: the file's trades stay here, new ones sync, and nothing is pulled again and again. */
-	@Test
-	public void aSiteThatKeepsATradeWithItsAccount() throws Exception
-	{
-		Assume.assumeTrue("needs the fake site's switch or its refusals", site instanceof Fake);
-		((Fake) site).server.moves = false;
-		Pc a = withAnOldName(95);
-		Pc b = brandNew();
-		claimsWrongly(a);
-		a.rt.unclaim(wrong).join();
-		settle();
-		hasTheFile("undone", null);
-		a.rt.claim(oldFile, right, "Right").join();
-		settle();
-		for (int day = 0; day < 3; day++)
-		{
-			playsBoth(day == 1 ? b : a);
-			for (int hour = 0; hour < 8; hour++)
-			{
-				site.advance(3_600_000);
-				settle();
-			}
-			assertEquals(plus(rightHad, true), counted(a.rt, right));
-			assertEquals(wrongHad, counted(a.rt, wrong));
-			assertEquals("they aren't there yet, the new ones are", rightHad, counted(b.rt, right));
-			assertEquals(wrongHad, counted(b.rt, wrong));
-			assertEquals(0, repairs(a) + repairs(b));
-			assertEquals(0, a.ledger.refusedForGood());
-		}
-		refusals.removeIf(r -> r.contains(" cannot change") || r.contains("IMMUTABLE") || r.contains("UNKNOWN_"));
-		assertEquals(Collections.emptyList(), refusals);
-		a.restart();
-		((Fake) site).server.moves = true;
-		site.advance(3_700_000);
-		settle();
-		hasTheFile("the site can", right);
-		brandNew();
-		hasTheFile("a new PC", right);
-	}
-
-	/** Another PC has the same file, and gives it to the right account while the site has it under the wrong one still. */
-	@Test
-	public void theRightAccountGetsItBeforeItIsUndone() throws Exception
-	{
-		Assume.assumeTrue("needs the fake site's switch or its refusals", site instanceof Fake);
-		Pc a = withAnOldName(97);
-		byte[] file = Files.readAllBytes(a.root.resolve(oldFile));
-		claimsWrongly(a);
-		Pc b = pc("B");
-		b.waitsForOthers = true;
-		Files.write(b.root.resolve(oldFile), file);
-		b.start();
-		settle();
-		b.rt.claim(oldFile, right, "Right").join();
-		settle();
-		site.advance(LEASE_OVER_MS);
-		settle();
-		assertEquals("nothing is lost on it", plus(rightHad, true), counted(b.rt, right));
-		assertEquals(0, repairs(a) + repairs(b));
-		a.rt.unclaim(wrong).join();
-		settle();
-		site.advance(3_700_000);
-		settle();
-		refusals.removeIf(r -> r.contains(" cannot change") || r.contains("IMMUTABLE") || r.contains("UNKNOWN_"));
-		hasTheFile("undone on the other PC", right);
-		brandNew();
-		hasTheFile("a new PC", right);
 	}
 
 	// ================================================================== settling

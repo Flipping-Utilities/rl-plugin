@@ -35,7 +35,7 @@ import java.util.function.LongSupplier;
  * is the same, {@code @a} included), a trade's fills never over what its trade line has, trades merged field by field, choices
  * and movements last writer wins under their id, sticky voids, the writer lease
  * with epoch and pull-before-match, allocation (user displaces automatic, otherwise {@code OVER_ALLOCATED}) and the
- * cost/proceeds/tax recomputation of flips, a deleted trade that moves to another account ({@code trade-moves}). Not modelled: the site's checks of other kinds of transaction, its rate limit
+ * cost/proceeds/tax recomputation of flips. Not modelled: the site's checks of other kinds of transaction, its rate limit
  * (120 requests, then 2 a second) and request deadline, site-only accounts. One instance is one site; {@link #transport}
  * gives a user's view.
  */
@@ -56,8 +56,6 @@ public final class FakeSyncServer
 	public volatile boolean old;
 	/** The interval its lease answers ask for instead of {@link #RENEW_MS}, 0: none. */
 	public volatile long renewMs;
-	/** Off: a site from before {@code trade-moves}, where a deleted trade stays with its account for good. */
-	public volatile boolean moves = true;
 	/** The length of its leases instead of {@link #TTL_MS}, 0: none. */
 	public volatile long ttlMs;
 
@@ -512,22 +510,6 @@ public final class FakeSyncServer
 		TradeRecord old = (TradeRecord) prev.record;
 		if (!java.util.Objects.equals(old.getAccount(), t.getAccount()))
 		{
-			if (moves && old.isDeleted() && !t.isDeleted() && old.getItemId() == t.getItemId() && old.isBuy() == t.isBuy())
-			{
-				// it was sent under the wrong account: taken as it is, whatever was edited when; its fills come from the new one
-				Set<String> left = new HashSet<>();
-				for (FillRecord f : d.fillsOf.getOrDefault(t.getId(), Collections.emptyList()))
-				{
-					left.add(f.ref());
-					d.fills.remove(f.ref());
-					d.records.remove("f:" + f.ref());
-				}
-				d.fillsOf.remove(t.getId());
-				d.trades.put(t.getId(), t);
-				store(d, "t:" + t.getId(), t, pushing);
-				voidUsersOf(d, left, "delete", sideVoids);
-				return SyncResult.ok("t", t.getId(), d.rev);
-			}
 			return SyncResult.rejected("t", t.getId(), "accountId and game of a trade cannot change", null);
 		}
 		if (old.getItemId() != t.getItemId() || old.isBuy() != t.isBuy())

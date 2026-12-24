@@ -5192,6 +5192,8 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject claimed;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
+		/** With sync on, the account had trades of the file already ({@link Claims#THERE}). */
+		boolean claimIsThere;
 	}
 
 	/**
@@ -5351,6 +5353,8 @@ public final class V2Runtime implements AutoCloseable
 				});
 				if (claims != null)
 				{
+					r.claimIsThere = r.sync != null && r.facts.stream().map(StoredRecord::getRecord)
+						.anyMatch(x -> x instanceof TradeRecord && file.has(((TradeRecord) x).getId()));
 					oneOrderEach(r);
 				}
 				if (!backedUp.equals(journalEnds(a)))
@@ -6261,6 +6265,10 @@ public final class V2Runtime implements AutoCloseable
 			c.addProperty("copy", true);
 			skipV1(r.claims); // it stays on disk, and isn't offered again
 		}
+		if (r.claimIsThere)
+		{
+			c.addProperty(Claims.THERE, true);
+		}
 		Claims.remember(profile, r.claims, r.hash, false);
 		return c;
 	}
@@ -6300,8 +6308,8 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * Undoes {@link #claim}, also one that was the wrong account's: the account has again what it had before, with everything it
-	 * traded since, and the file waits for its account as before. With sync on, the trades that came from the file are deleted on the
-	 * site too.
+	 * traded since, and the file waits for its account as before. Refused once osrs.cloud may have something of the file ({@link
+	 * Claims#isThere}): it keeps a trade with its account, and a deletion there would be the user's own, for good.
 	 *
 	 * @return fails with an {@link IllegalStateException} whose message can be shown; nothing changed then
 	 */
@@ -6325,6 +6333,17 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
+	/** Why {@link #unclaim} would refuse now because of osrs.cloud, as shown, or null. It is looked at again when it is undone. Any thread. */
+	public CompletableFuture<String> claimStays(String hash)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = hash == null ? null : accounts.get(hash);
+			JsonObject c = a == null ? null : Claims.claim(a.store.state());
+			return c == null || !Claims.isThere(c) ? null : Claims.onTheSite(c);
+		});
+	}
+
 	private void unclaimNow(String hash) throws IOException
 	{
 		AccountRuntime a = hash == null ? null : accounts.get(hash);
@@ -6334,6 +6353,10 @@ public final class V2Runtime implements AutoCloseable
 			throw new IllegalStateException("This account took over no history from before 2.0");
 		}
 		acquirePrimary();
+		if (Claims.isThere(c))
+		{
+			throw new IllegalStateException(Claims.onTheSite(c));
+		}
 		String name = a.displayName();
 		if (a.store.isReadOnly())
 		{
@@ -6369,14 +6392,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		boolean wasPlaying = a.player != null;
 		boolean moved = false;
-		AccountRecord had;
 		Filepath dir = profile.accountsDir().joinSegment(hash);
 		Filepath undone = profile.accountsDir().joinSegment(hash + Claims.UNDONE + options.now());
 		List<StoredRecord> facts = new ArrayList<>();
 		List<LedgerRecord> choices = new ArrayList<>();
-		Map<String, TradeRecord> fromFile = new LinkedHashMap<>();
-		Map<String, StoredRecord> madeFromIt = new LinkedHashMap<>();
-		boolean synced = a.store.state().json().has(LedgerSync.SECTION);
 		JsonObject undoing = c.deepCopy();
 		undoing.addProperty("linked", linked);
 		undoing.addProperty("compressed", compressed);
@@ -6389,15 +6408,12 @@ public final class V2Runtime implements AutoCloseable
 				throw new IllegalStateException("What you have now couldn't be backed up, so nothing changed. Is the disk full?");
 			}
 			engine.flush().join();
-			had = engine.account(hash).join();
 			V1BackupFile.Content file = new V1BackupFile.Content(V1Archive.fullSource(root, hash, linked));
 			Set<Long> dead = ledgerStore().dead(hash);
 			folderOperation(a, true, () ->
 			{
 				facts.clear();
 				choices.clear();
-				fromFile.clear();
-				madeFromIt.clear();
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
@@ -6405,25 +6421,13 @@ public final class V2Runtime implements AutoCloseable
 					{
 						return;
 					}
-					if (withoutTrades(rec))
-					{
-						madeFromIt.put(rec.kind() + idOf(rec), StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
-					}
-					else if (rec instanceof com.flippingutilities.v2.model.VoidRecord)
-					{
-						madeFromIt.remove(com.flippingutilities.v2.model.Kinds.TRANSACTION
-							+ ((com.flippingutilities.v2.model.VoidRecord) rec).getTransactionId());
-					}
 					String trade = rec instanceof TradeRecord ? ((TradeRecord) rec).getId()
 						: rec instanceof com.flippingutilities.v2.model.FillRecord ? ((com.flippingutilities.v2.model.FillRecord) rec).getTradeId() : null;
 					if (trade != null && file.has(trade))
 					{
-						if (rec instanceof TradeRecord)
-						{
-							fromFile.put(trade, (TradeRecord) rec);
-						}
+						return; // it goes back with the file
 					}
-					else if (e.getArrivedAt() >= at && (trade != null || rec instanceof com.flippingutilities.v2.model.MovementRecord))
+					if (e.getArrivedAt() >= at && (trade != null || rec instanceof com.flippingutilities.v2.model.MovementRecord))
 					{
 						facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
@@ -6481,10 +6485,6 @@ public final class V2Runtime implements AutoCloseable
 					log.debug("choice {} doesn't apply without the file's history", x, e);
 				}
 			}
-			if (synced)
-			{
-				deleteThere(b, fromFile, madeFromIt.values(), had);
-			}
 			engine.flush().join();
 		};
 		if (was != null)
@@ -6494,7 +6494,7 @@ public final class V2Runtime implements AutoCloseable
 		else
 		{
 			engine.open().join();
-			if (!facts.isEmpty() || hash.equals(loggedIn) || synced)
+			if (!facts.isEmpty() || hash.equals(loggedIn))
 			{
 				openNew(hash, name, carry);
 			}
@@ -6603,80 +6603,6 @@ public final class V2Runtime implements AutoCloseable
 		log.info("account {}: {} is its again; taking it back was interrupted", hash, claimed);
 	}
 
-	/** What an upgrade writes that names no trade of the file, so that it stays when those are deleted: a result of 1.x's numbers, a choice. */
-	private static boolean withoutTrades(LedgerRecord r)
-	{
-		if (r instanceof com.flippingutilities.v2.model.TransactionRecord)
-		{
-			com.flippingutilities.v2.model.TransactionRecord x = (com.flippingutilities.v2.model.TransactionRecord) r;
-			return x.getMethod() == com.flippingutilities.v2.model.Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty();
-		}
-		return r instanceof DecisionRecord && ((DecisionRecord) r).getOrigin() == Origin.MIGRATION;
-	}
-
-	private static String idOf(LedgerRecord r)
-	{
-		return r instanceof DecisionRecord ? ((DecisionRecord) r).getId() : ((com.flippingutilities.v2.model.TransactionRecord) r).getId();
-	}
-
-	/**
-	 * The site may have what came with the file: it is deleted, or the next pull would bring it back.
-	 *
-	 * @param made what else the upgrade wrote ({@link #withoutTrades})
-	 * @param had  the account's record with the file: if it kept results as 1.x had them, the account's own cutover counts again, or none
-	 */
-	private void deleteThere(AccountRuntime a, Map<String, TradeRecord> fromFile, java.util.Collection<StoredRecord> made, AccountRecord had)
-		throws IOException
-	{
-		Set<String> own = new HashSet<>();
-		a.store.loadAll(e ->
-		{
-			LedgerRecord r = e.getRecord();
-			if (r instanceof TradeRecord)
-			{
-				own.add(((TradeRecord) r).getId());
-			}
-			else if (withoutTrades(r))
-			{
-				own.add(r.kind() + idOf(r));
-			}
-		});
-		long now = options.now();
-		List<StoredRecord> out = new ArrayList<>();
-		for (TradeRecord t : fromFile.values())
-		{
-			if (!own.contains(t.getId()))
-			{
-				out.add(StoredRecord.of(now, new int[]{t.getItemId()}, Claims.givenBack(t, now)));
-			}
-		}
-		for (StoredRecord s : made)
-		{
-			LedgerRecord r = s.getRecord();
-			if (!own.contains(r.kind() + idOf(r)))
-			{
-				out.add(StoredRecord.of(now, s.getItems(), r instanceof DecisionRecord
-					? ((DecisionRecord) r).toBuilder().revertedAt(now).modifiedAt(now).build()
-					: com.flippingutilities.v2.model.VoidRecord.builder().transactionId(idOf(r)).at(now).reason("delete").build()));
-			}
-		}
-		AccountRecord was = engine.account(a.hash).join();
-		if (had != null && had.getFrozenBefore() != null)
-		{
-			// 0: not frozen (left out, the site keeps the cutover it has)
-			out.add(StoredRecord.of(now, null, (was == null ? had : was).toBuilder()
-				.frozenBefore(was == null || was.getFrozenBefore() == null ? (Long) 0L : was.getFrozenBefore()).modifiedAt(now).build()));
-		}
-		if (!out.isEmpty())
-		{
-			// the new account's lines wait until these have arrived (LedgerSync#waitsForDeletions)
-			a.store.state().section(LedgerSync.SECTION).addProperty(LedgerSync.LEAVING, true);
-			a.store.saveState();
-			engine.appendImported(a.hash, out).join();
-			engine.settleRemote().join();
-		}
-	}
-
 	/**
 	 * What 2.0 recorded since the cutover, appended to the rebuilt journal. A trade the rebuilt journal lacks comes with
 	 * its fills as recorded; a trade it has (1.x saved it into the file too) gets its last record and one fill for the
@@ -6753,12 +6679,6 @@ public final class V2Runtime implements AutoCloseable
 		for (TradeRecord c : lastCarried.values())
 		{
 			TradeRecord b = trades.get(c.getId());
-			if (Claims.isGivenBack(c))
-			{
-				// its file was taken from the account, and is its again: a later edit than that deletion, for the site too
-				out.add(StoredRecord.of(now, items.getOrDefault(c.getId(), new int[]{c.getItemId()}), b.toBuilder().modifiedAt(now).build()));
-				continue;
-			}
 			if (c.getFilledQty() < b.getFilledQty() || c.equals(b))
 			{
 				continue; // the file knows as much (1.x saved it there too)
