@@ -120,6 +120,10 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   knowing of each other's fills, when it has one id on both.
 - **A failure keeps what was pulled**: `held` moves with every page, so a long history over a bad line, or into the site's rate
   limit, goes on where it stopped, after the usual backoff. The account asks for its next round itself.
+- **The position only moves over lines that are on disk.** A page fails, and is pulled again, when 2.0 closes or the account's folder
+  is replaced before its lines are written (`LedgerSync.journal`; only an account deleted here is skipped, and stays held). The
+  same when a write fails: what was looked up about the page is forgotten, and when some of its lines did reach the disk the
+  engine reads the ledger again, so the next round finds them there and adds only the rest.
 - What the site has can't be rolled back by a restore: the trades since the backup come back with the pull.
 - **What was deleted here stays deleted**, however much another PC plays that account: its lines are left on the site, nothing waits
   for them, and no folder is made (`V2Runtime.openSynced`). It opens again, and gets everything from rev 0, when it is brought back
