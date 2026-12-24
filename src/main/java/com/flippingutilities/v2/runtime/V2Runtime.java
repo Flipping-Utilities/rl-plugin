@@ -194,6 +194,8 @@ public final class V2Runtime implements AutoCloseable
 	/** {@code v1} keys of the one-time notice "1.x used this file" (when a 1.x save was imported; when dismissed). */
 	static final String ONE_X_SAVED = "oneXSavedAt";
 	static final String ONE_X_NOTICE_DONE = "oneXNoticeDone";
+	/** {@code migration} key: how many choices don't fit the history a rebuild made ({@link CarriedChoices}), until the user has seen it. */
+	static final String CHOICES_LOST = "choicesLost";
 	/** {@code v1} key: when 2.0 last took the 1.x file away, once its compressed copy stood in. One that is there again was put back. */
 	static final String V1_COMPRESSED = "compressedAt";
 	/** {@code v1} key: when 2.0 last removed 1.x's {@code <name>.backup.json} ({@link ProfileCleanup}). */
@@ -320,7 +322,9 @@ public final class V2Runtime implements AutoCloseable
 			 */
 			ONE_X_SAVED,
 			/** A 1.x client that was open when the 1.x file was restored saved its shorter copy over it. */
-			ONE_X_FILE_SHRANK
+			ONE_X_FILE_SHRANK,
+			/** Until it is dismissed: {@code count} of the user's choices don't fit the history a rebuild made. */
+			CHOICES_LOST
 		}
 
 		String accountHash;
@@ -2582,6 +2586,10 @@ public final class V2Runtime implements AutoCloseable
 			else if (v1 != null && v1.has(V1Sync.SHRANK_AT))
 			{
 				n = new Notice(a.hash, name, Notice.Kind.ONE_X_FILE_SHRANK, 0, a.v1.fileName());
+			}
+			else if (a.store.state().section("migration").has(CHOICES_LOST))
+			{
+				n = new Notice(a.hash, name, Notice.Kind.CHOICES_LOST, a.store.state().section("migration").get(CHOICES_LOST).getAsLong(), null);
 			}
 			else if (v1 != null && v1.has(ONE_X_SAVED) && !v1.has(ONE_X_NOTICE_DONE))
 			{
@@ -5295,7 +5303,7 @@ public final class V2Runtime implements AutoCloseable
 		/** What 1.x saw in the GE slots last ({@link V1LastOffers}): the file read again can be an older copy. */
 		com.google.gson.JsonElement lastOffers;
 		final List<StoredRecord> facts = new ArrayList<>();
-		final List<LedgerRecord> choices = new ArrayList<>();
+		final List<StoredRecord> choices = new ArrayList<>();
 		/** The file the account takes over ({@link #claim}), or null. */
 		String claims;
 		/** What it took over before ({@link Claims#CLAIM}), or null. */
@@ -5451,7 +5459,7 @@ public final class V2Runtime implements AutoCloseable
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
 					{
-						r.choices.add(rec);
+						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 					// the first login's offers can come in the millisecond of the upgrade; and 1.x drops an order it had open once the
 					// next one of the item comes: all of it is 2.0's then, what the upgrade read of it too
@@ -5693,18 +5701,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		a.v1.fileHoldsWhatIsHere();
 		int facts = carryFacts(a, r.facts);
-		int applied = 0;
-		for (LedgerRecord c : r.choices)
+		int lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
+		if (lost > 0)
 		{
-			try
-			{
-				engine.apply(r.hash, c).join();
-				applied++;
-			}
-			catch (RuntimeException e)
-			{
-				log.debug("choice {} doesn't apply after the rebuild", c, e);
-			}
+			m.addProperty(CHOICES_LOST, lost);
 		}
 		freeze(a);
 		if (reviewed || r.wasConfirmed && r.claims == null) // nobody has looked at what a file it took over became
@@ -5761,8 +5761,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			startPlaying(a, options.now());
 		}
-		log.info("rebuilt {} as {}: {} lines carried over, {} of {} choices applied again", r.hash, mode.wire(), facts,
-			applied, r.choices.size());
+		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now", r.hash, mode.wire(), facts,
+			r.choices.size(), lost);
 	}
 
 	/**
@@ -6978,17 +6978,18 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/** The one-time "a 1.x client saved this account" notice, dismissed. */
+	/** The notice an account shows about its history ("a 1.x client saved it", "some choices have no effect"), dismissed. */
 	public CompletableFuture<Void> dismissV1Notice(String hash)
 	{
 		return engine.submit(() ->
 		{
 			AccountRuntime a = accounts.get(hash);
 			JsonObject v1 = a == null ? null : a.store.state().v1();
-			if (v1 != null && !a.store.isReadOnly())
+			if (a != null && !a.store.isReadOnly() && (v1 != null || a.store.state().section("migration").has(CHOICES_LOST)))
 			{
 				acquirePrimary();
-				if (v1.remove(V1Sync.SHRANK_AT) == null)
+				// the one that shows (notice)
+				if ((v1 == null || v1.remove(V1Sync.SHRANK_AT) == null) && a.store.state().section("migration").remove(CHOICES_LOST) == null)
 				{
 					v1.addProperty(ONE_X_NOTICE_DONE, options.now());
 				}

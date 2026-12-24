@@ -54,6 +54,8 @@ final class EngineState
 	IndexMath.Acc index;
 	/** Every choice (d, pol, acct) with its journal account, in arrival order. */
 	final List<Held> choices = new ArrayList<>();
+	/** Id -> why, of the choices the components taken in don't let apply; null unless {@link LedgerEngine#carryChoices} asks. */
+	Map<String, String> refused;
 	/**
 	 * The {@link #choices} that tie accounts (a transfer) or items (a line of several items), in the same order: what
 	 * {@link ComponentGraph#cluster} and {@link ComponentGraph#components} look at, without a pass over every choice of the profile per command.

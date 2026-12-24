@@ -70,11 +70,13 @@ final class ComponentBuilder
 		final Map<String, TransactionRecord> stored;
 		/** Engine-made movements the journal lacks ({@link ComponentBuilder#lotsToWrite}). */
 		final List<MovementRecord> lots;
+		/** Id of each choice whose last version doesn't apply -> why. */
+		final Map<String, String> refused;
 		final long loadMicros;
 		final long replayMicros;
 
 		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Reconciler.Reconcile rec, Map<String, TransactionRecord> stored,
-			List<MovementRecord> lots, long loadMicros, long replayMicros)
+			List<MovementRecord> lots, Map<String, String> refused, long loadMicros, long replayMicros)
 		{
 			this.l = l;
 			this.accounts = accounts;
@@ -82,6 +84,7 @@ final class ComponentBuilder
 			this.rec = rec;
 			this.stored = stored;
 			this.lots = lots;
+			this.refused = refused;
 			this.loadMicros = loadMicros;
 			this.replayMicros = replayMicros;
 		}
@@ -299,6 +302,7 @@ final class ComponentBuilder
 				voided.add(((VoidRecord) r).getTransactionId());
 			}
 		}
+		Map<String, String> refused = new LinkedHashMap<>();
 		// consecutive choices of one account and arrival (one command's batch) are applied together, as the command did
 		List<LedgerRecord> run = new ArrayList<>();
 		String runAccount = null;
@@ -311,7 +315,7 @@ final class ComponentBuilder
 			if (!run.isEmpty() && (!(r instanceof DecisionRecord) || !a.equals(runAccount) || s.getArrivedAt() != runAt)
 				&& applies(r))
 			{
-				applyRun(l, runAccount, run, runAt, skipped);
+				applyRun(l, runAccount, run, runAt, skipped, refused);
 			}
 			if (r instanceof TransactionRecord)
 			{
@@ -340,6 +344,7 @@ final class ComponentBuilder
 			if (r instanceof DecisionRecord)
 			{
 				run.add(r);
+				refused.remove(((DecisionRecord) r).getId());
 				runAccount = a;
 				runAt = s.getArrivedAt();
 				continue;
@@ -352,13 +357,17 @@ final class ComponentBuilder
 			{
 				// refused before it changed anything (Ledger.apply guarantees it): the line is skipped
 				skipped[0]++;
+				if (r instanceof PolicyRecord)
+				{
+					refused.put(((PolicyRecord) r).getId(), e.getMessage());
+				}
 				log.debug("choice {} no longer applies: {}", r, e.getMessage());
 			}
 		}
-		applyRun(l, runAccount, run, runAt, skipped);
+		applyRun(l, runAccount, run, runAt, skipped, refused);
 		l.releaseClaims();
 		Reconciler.Reconcile rec = l.adoptStoredIds(stored.values());
-		return new Comp(l, accts, items, rec, stored, lotsToWrite(l, storedLots), g.loadMicros, (System.nanoTime() - t1) / 1000);
+		return new Comp(l, accts, items, rec, stored, lotsToWrite(l, storedLots), refused, g.loadMicros, (System.nanoTime() - t1) / 1000);
 	}
 
 	/**
@@ -404,15 +413,16 @@ final class ComponentBuilder
 	}
 
 	/** A run of choices replayed together; a choice that no longer applies is skipped, as on its own. */
-	private static void applyRun(Ledger l, String account, List<LedgerRecord> run, long at, long[] skipped)
+	private static void applyRun(Ledger l, String account, List<LedgerRecord> run, long at, long[] skipped, Map<String, String> refused)
 	{
 		if (run.isEmpty())
 		{
 			return;
 		}
-		l.applyAll(account, run, at, e -> {
+		l.applyAll(account, run, at, (r, e) -> {
 			// refused before it changed anything: the line is skipped
 			skipped[0]++;
+			refused.put(((DecisionRecord) r).getId(), e.getMessage());
 			log.debug("choice no longer applies: {}", e.getMessage());
 		});
 		run.clear();
@@ -448,6 +458,10 @@ final class ComponentBuilder
 	/** Journals the repair of divergences between a rebuilt component and the stored transactions. */
 	void repair(Comp c) throws IOException
 	{
+		if (state.refused != null)
+		{
+			state.refused.putAll(c.refused);
+		}
 		boolean follower = !sync.writesAll(c.accounts);
 		boolean lots = !c.lots.isEmpty();
 		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty() && (!lots || state.readOnly))

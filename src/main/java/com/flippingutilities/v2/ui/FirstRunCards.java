@@ -541,6 +541,13 @@ final class FirstRunCards
 				b.panel.add(FlatButton.link("Dismiss", () -> ctl.act(() -> ctl.sources().getMigration().dismissV1Notice(id))));
 				notices.add(b.panel);
 			}
+			else if (n.getKind() == FirstRunState.Notice.Kind.CHOICES_LOST)
+			{
+				JPanelHolder b = new JPanelHolder();
+				String id = n.getAccountId();
+				b.panel.add(FlatButton.link("Dismiss", () -> ctl.act(() -> ctl.sources().getMigration().dismissV1Notice(id))));
+				notices.add(b.panel);
+			}
 		}
 		notices.setVisible(!list.isEmpty());
 		notices.revalidate();
@@ -560,6 +567,8 @@ final class FirstRunCards
 				return "Going back to 1.x?";
 			case ONE_X_FILE_SHRANK:
 				return "The 1.x file got shorter";
+			case CHOICES_LOST:
+				return "Some choices have no effect";
 			default:
 				return "Trades removed outside 2.0";
 		}
@@ -588,6 +597,10 @@ final class FirstRunCards
 				return "A 1.x client that was open when you restored " + n.getDetail() + " saved its own shorter copy over it. Nothing"
 					+ " is lost: 2.0 has all of " + who + "'s trades, and a copy of the full file. Close every RuneLite client running"
 					+ " an older version of the plugin, then restore it again.";
+			case CHOICES_LOST:
+				return UiFormat.qty(n.getCount()) + " of your choices for " + who + (n.getCount() == 1 ? " doesn't" : " don't")
+					+ " fit the history as it is calculated now: a deleted trade, a matched sale or an answer. "
+					+ (n.getCount() == 1 ? "It counts" : "They count") + " again if you change back.";
 			default:
 				return UiFormat.qty(n.getCount()) + " trade" + (n.getCount() == 1 ? " was" : "s were") + " removed from "
 					+ (n.getDetail() == null ? who + "'s 1.x file" : n.getDetail()) + " outside 2.0 (1.x, or the file"

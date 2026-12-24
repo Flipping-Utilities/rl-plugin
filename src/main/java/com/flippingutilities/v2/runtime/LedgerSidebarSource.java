@@ -885,6 +885,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 				case ONE_X_FILE_SHRANK:
 					kind = FirstRunState.Notice.Kind.ONE_X_FILE_SHRANK;
 					break;
+				case CHOICES_LOST:
+					kind = FirstRunState.Notice.Kind.CHOICES_LOST;
+					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
 					break;

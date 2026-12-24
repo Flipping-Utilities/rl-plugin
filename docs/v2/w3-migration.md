@@ -113,7 +113,12 @@ stale and refused their choices.
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
   with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; an order the file
-  has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
+  has part of gets only what it lacks) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
+  policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
+  `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
+  results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
+  has a warning for each, and the player gets their number as a notice until it is dismissed. An error other than that, such as
+  a full disk, stops the rebuild and puts the old history back. The
   sync section is kept, to be reconciled again. An order that was open in the
   file and went on in 2.0 keeps the parts it filled in since, each with its time, arrival and number (`V2Runtime.missingParts`):
   a sale of several days stays on its days. A rebuild interrupted by a crash is put back at the next start

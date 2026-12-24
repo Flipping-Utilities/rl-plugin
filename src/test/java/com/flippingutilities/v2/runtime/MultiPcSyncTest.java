@@ -5075,6 +5075,86 @@ public class MultiPcSyncTest
 		stays("rebuilt, then played");
 	}
 
+	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
+	@Test
+	public void choicesStayAfterARebuild() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("8002");
+		String name = a.seedFuzz(82, 60, x);
+		b.seedEmpty(name, x);
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		b.awaitUpgraded(name);
+		a.login(x, name);
+		settle();
+		List<TradeRecord> old = new ArrayList<>();
+		a.rt.read(() ->
+		{
+			a.rt.ledgerStore().loadAll(x, r ->
+			{
+				if (r.getRecord() instanceof TradeRecord && ((TradeRecord) r.getRecord()).getFilledQty() > 0 && !((TradeRecord) r.getRecord()).isDeleted())
+				{
+					old.add((TradeRecord) r.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		old.sort((u, v) -> Long.compare(u.getUpdatedAt(), v.getUpdatedAt()));
+		for (int i = 0; i < 5; i++)
+		{
+			TradeRecord t = old.get(i);
+			site.advance(1_000);
+			a.rt.engine().apply(x, (i == 4 ? decision(x, DecisionOp.POOL_TRADE).pool(Pool.MERCH) : decision(x, DecisionOp.DELETE_TRADE)).tradeId(t.getId())
+				.build(), t.getItemId()).join();
+			if (i == 3)
+			{
+				site.advance(1_000);
+				a.rt.engine().apply(x, decision(x, DecisionOp.INCLUDE_TRADE).tradeId(t.getId()).build(), t.getItemId()).join();
+			}
+		}
+		settle();
+		check("chosen");
+		long profit = siteState().profit;
+		site.advance(70L * 24 * 3_600_000L);
+		a.stop();
+		a.restart();
+		settle();
+		for (String how : new String[]{"rebuilt", "rebuilt again", "pulled in full"})
+		{
+			if (how.startsWith("rebuilt"))
+			{
+				assertTrue(a.rt.rebuild(x, a.rt.statusOf(x).getMode(), null, null).join());
+			}
+			else
+			{
+				Path file = a.root.resolve("b.jsonl");
+				a.rt.backupTo(x, Filepath.Unchecked.getRooted(file)).join();
+				a.rt.restoreFrom(x, Filepath.Unchecked.getRooted(file)).join();
+			}
+			assertEquals(how + ", before the site is asked", profit,
+				a.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+			settle();
+			check(how);
+			assertEquals(how, profit, siteState().profit);
+			for (int i = 0; i < 3; i++)
+			{
+				String gone = old.get(i).getId();
+				assertTrue(how, siteState().live.values().stream().noneMatch(t -> java.util.stream.Stream.concat(t.getInputs().stream(), t.getOutputs().stream())
+					.anyMatch(l -> l.getRef().startsWith("f:" + gone + ":"))));
+			}
+		}
+		a.logout(x);
+		settle();
+		b.login(x, name);
+		b.flip(x, 561, 100, 119, 127);
+		settle();
+		check("played on the other PC");
+		sameOnANewPc("a new PC", a, x);
+	}
+
 	/** Deleted with its 1.x file kept, which 1.x then saved again: the upgrade runs again, and the site's history joins it. */
 	@Test
 	public void deletedThenUpgradedAgain() throws Exception
