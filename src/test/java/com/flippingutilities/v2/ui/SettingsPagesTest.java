@@ -193,13 +193,13 @@ public class SettingsPagesTest
 			s.refresh();
 			String words = text(s);
 			assertTrue(words, words.indexOf("Old main") > 0 && words.indexOf("Old main") < words.indexOf("Sign in with Discord"));
-			assertTrue(words, words.contains("Zezima isn't sent: its account isn't known yet."));
-			assertFalse(words, words.contains("stays on this computer."));
+			assertTrue(words, words.contains("Zezima isn't sent: whose it is isn't known until you log in to it."));
+			assertFalse(words, words.contains("Off: this computer"));
 			assertEquals("both on", java.util.Arrays.asList(true, true),
 				s.accounts().boxes().values().stream().map(b -> b.isSelected()).collect(java.util.stream.Collectors.toList()));
 			s.accounts().boxes().get("22").doClick();
 			assertEquals("before anything is sent", Collections.singletonList("22=false"), r.cloud.calls);
-			assertTrue(text(s), text(s).contains("An account that is off stays on this computer. Another computer that has it can still sync it."));
+			assertTrue(text(s), text(s).contains("Off: this computer sends nothing more of it. Another one that has the account can still sync it."));
 
 			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.linkedWaiting(2));
 			s.refresh();

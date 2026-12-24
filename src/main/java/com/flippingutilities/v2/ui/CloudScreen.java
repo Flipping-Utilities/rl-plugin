@@ -36,8 +36,6 @@ public class CloudScreen extends Screen
 	private final StatusCard signedOut = new StatusCard(null);
 	private final StatusCard signingIn = new StatusCard(null);
 	private final Txt code = new Txt(Theme.bold().deriveFont(Theme.bold().getSize2D() * 2), Theme.TEXT);
-	/** Of the accounts below: what isn't listed. */
-	static final String LATER = "Accounts you log in to later are synced too.";
 	/** The names stand above the button that starts sending them. */
 	private final CloudAccounts toSend;
 	private final CloudAccounts synced;

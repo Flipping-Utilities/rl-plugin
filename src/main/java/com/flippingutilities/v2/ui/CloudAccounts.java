@@ -20,7 +20,10 @@ final class CloudAccounts extends Stack
 	private final BiConsumer<String, Boolean> onSwitch;
 	private final WrapText head;
 	private final Stack rows = new Stack(0);
-	private final WrapText notes = WrapText.small("", Theme.LIGHT);
+	private final WrapText off = WrapText.small("", Theme.LIGHT);
+	private final WrapText linked = WrapText.small("", Theme.LIGHT);
+	private final WrapText files = WrapText.small("", Theme.LIGHT);
+	private final WrapText later = WrapText.small("Accounts you log in to later are synced too.", Theme.LIGHT);
 	private final Map<String, JCheckBox> boxes = new LinkedHashMap<>();
 	private List<String> shown = new ArrayList<>();
 
@@ -35,7 +38,7 @@ final class CloudAccounts extends Stack
 			add(this.head);
 		}
 		add(rows);
-		add(notes);
+		with(off, linked, files, later);
 	}
 
 	void bind(CloudSnapshot c)
@@ -63,29 +66,21 @@ final class CloudAccounts extends Stack
 		{
 			head.setVisible(!c.getAccounts().isEmpty());
 		}
-		notes.rich(notes(c));
+		say(off, c.getAccounts().stream().allMatch(CloudSnapshot.Account::isSynced) ? null
+			: "Off: this computer sends nothing more of it. Another one that has the account can still sync it.");
+		int n = c.getLinkedWaiting();
+		say(linked, n == 0 ? null : n == 1 ? "1 sale isn't sent: it was bought on an account that is off."
+			: n + " sales aren't sent: they were bought on an account that is off.");
+		int f = c.getUnknownFiles().size();
+		say(files, f == 0 ? null : String.join(", ", c.getUnknownFiles())
+			+ (f == 1 ? " isn't sent: whose it is isn't known until you log in to it." : " aren't sent: whose they are isn't known until you log in to them."));
+		later.setVisible(!c.signedIn());
 	}
 
-	private static String notes(CloudSnapshot c)
+	private static void say(WrapText line, String words)
 	{
-		List<String> out = new ArrayList<>();
-		if (c.getAccounts().stream().anyMatch(a -> !a.isSynced()))
-		{
-			out.add("An account that is off stays on this computer. Another computer that has it can still sync it.");
-		}
-		int n = c.getLinkedWaiting();
-		if (n > 0)
-		{
-			out.add(n == 1 ? "1 sale isn't sent: it was bought on an account that is off." : n + " sales aren't sent: they were bought on an account that is off.");
-		}
-		int files = c.getUnknownFiles().size();
-		if (files > 0)
-		{
-			out.add(String.join(", ", c.getUnknownFiles()) + (files == 1 ? " isn't sent: its account isn't known yet. It is synced once you log in to it."
-				: " aren't sent: their accounts aren't known yet. Each is synced once you log in to it."));
-		}
-		out.add(CloudScreen.LATER);
-		return String.join(" ", out);
+		line.setVisible(words != null);
+		line.rich(words == null ? "" : words);
 	}
 
 	Map<String, JCheckBox> boxes()
