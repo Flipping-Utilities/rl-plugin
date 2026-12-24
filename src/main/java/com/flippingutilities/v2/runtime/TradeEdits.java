@@ -311,7 +311,7 @@ final class TradeEdits
 				}
 			}
 			Set<String> recipes = new HashSet<>();
-			for (TransactionRecord x : ItemPages.sale(item.transactions, account, historyKey, zone.get()))
+			for (TransactionRecord x : ItemPages.sale(item.transactions, account, itemId, historyKey, zone.get()))
 			{
 				if (x.getMethod() == Method.LEGACY)
 				{

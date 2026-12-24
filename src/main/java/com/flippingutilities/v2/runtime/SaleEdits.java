@@ -92,7 +92,7 @@ final class SaleEdits
 			}
 			else
 			{
-				s.parts = ItemPages.sale(item.transactions(), account, key, zone.get());
+				s.parts = ItemPages.sale(item.transactions(), account, itemId, key, zone.get());
 				boolean fits = !s.parts.isEmpty() && s.parts.stream().allMatch(x -> x.getMethod() != Method.LEGACY
 					&& (x.getType() == TxKind.FLIP || x.getType() == TxKind.REVERSE));
 				s.parts.forEach(x -> s.units.addAll(fits ? x.getOutputs() : Collections.<Leg>emptyList()));

@@ -190,7 +190,7 @@ final class ItemPages
 		{
 			if (account.equals(x.getAccount()) && b.shows(account, x.getClosedAt()))
 			{
-				sales.computeIfAbsent(saleKey(x, zone.get()), k -> new ArrayList<>(1)).add(x);
+				sales.computeIfAbsent(saleKey(x, b.itemId, zone.get()), k -> new ArrayList<>(1)).add(x);
 			}
 		}
 		sales.values().forEach(parts -> b.results.add(result(parts, account, b.itemId, edit, movements)));
@@ -235,29 +235,33 @@ final class ItemPages
 
 	/**
 	 * What belongs on one row: an offer that filled in parts is one sale, not one per part. Parts of different days stay
-	 * apart, so that the days add up to the Profit tab's.
+	 * apart, so that the days add up to the Profit tab's; so do units whose profit isn't known (what they were made from ran out),
+	 * so that the row of the others keeps theirs.
 	 */
-	private static String saleKey(TransactionRecord x, ZoneId zone)
+	private static String saleKey(TransactionRecord x, int itemId, ZoneId zone)
 	{
 		if (x.getMethod() == Method.LEGACY || x.getOutputs().isEmpty() || !Refs.isFill(x.getOutputs().get(0).getRef()))
 		{
 			return x.getId();
 		}
-		return Refs.id(x.getOutputs().get(0).getRef()) + ":" + x.getType() + ":" + x.isOpen() + ":" + x.getPool() + ":" + day(x.getClosedAt(), zone);
+		// on the page of what it was made from there is no profit to know
+		boolean used = x.getType() == TxKind.RECIPE && x.getTree() != null && x.getTree().getItemId() != itemId;
+		return Refs.id(x.getOutputs().get(0).getRef()) + ":" + x.getType() + ":" + x.isOpen() + ":" + x.getPool() + ":" + day(x.getClosedAt(), zone)
+			+ ":" + (used || x.getProfit() != null);
 	}
 
 	/** The transactions of the row whose key is {@code id} (its first one's), or none when it is gone. */
-	static List<TransactionRecord> sale(Collection<TransactionRecord> all, String account, String id, ZoneId zone)
+	static List<TransactionRecord> sale(Collection<TransactionRecord> all, String account, int itemId, String id, ZoneId zone)
 	{
 		String key = null;
 		for (TransactionRecord x : all)
 		{
-			key = x.getId().equals(id) && account.equals(x.getAccount()) ? saleKey(x, zone) : key;
+			key = x.getId().equals(id) && account.equals(x.getAccount()) ? saleKey(x, itemId, zone) : key;
 		}
 		List<TransactionRecord> out = new ArrayList<>();
 		for (TransactionRecord x : all)
 		{
-			if (key != null && account.equals(x.getAccount()) && key.equals(saleKey(x, zone)))
+			if (key != null && account.equals(x.getAccount()) && key.equals(saleKey(x, itemId, zone)))
 			{
 				out.add(x);
 			}
