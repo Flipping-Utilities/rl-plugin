@@ -536,7 +536,10 @@ public class ClaimTest extends ClaimFixture
 			settle();
 			assertEquals(own, filled(next.rt, A));
 			await("waits again", () -> offered(next).contains(old + ".json"));
-			assertStays("by hand", next, own);
+			if (ownFile)
+			{
+				assertStays("by hand", next, own);
+			}
 			// and its real owner logs in under that name after all
 			next.rt.onLogin("9832", old, now.addAndGet(60_000));
 			await("upgraded", () -> next.rt.upgraded("9832"));
@@ -616,7 +619,6 @@ public class ClaimTest extends ClaimFixture
 			await("upgraded", () -> next.rt.upgraded("9832"));
 			assertEquals(1, filled(next.rt, "9832").size());
 			next.rt.onLogout("9832");
-			v1Seen.clear();
 			again();
 		}
 	}
@@ -684,6 +686,7 @@ public class ClaimTest extends ClaimFixture
 			w.rt.writeV1Copy(A).join();
 			settle();
 			assertTrue(Files.exists(root.resolve(NEW + ".json")));
+			v1MayChange(root.resolve(NEW + ".json"));
 			Map<String, Long> own = filled(w.rt, A);
 			List<String> copies = copies();
 			assertEquals(1, copies.size());

@@ -126,7 +126,7 @@ abstract class ClaimFixture extends MultiClientFixture
 	{
 		try (Stream<Path> s = Files.list(root.resolve("accounts")))
 		{
-			return s.map(p -> p.getFileName().toString()).filter(n -> n.startsWith(A)).sorted().collect(Collectors.toList());
+			return s.map(p -> p.getFileName().toString()).filter(n -> n.startsWith(A) && !n.endsWith(".lock")).sorted().collect(Collectors.toList());
 		}
 	}
 

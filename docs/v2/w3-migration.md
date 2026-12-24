@@ -305,28 +305,23 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
   account's file lacks isn't taken for removed when a copy stands in.
-- **`unclaim(hash)`** takes it back, whoever gave it: the user or the automatic match. The account gets the folder it had before
-  (`<hash>.before-claim-<ms>`, never cleaned up), with everything recorded since the claim. The file gets its old name back and
-  waits again; it is written from its copy when it was compressed meanwhile. A trade the file has is the file's: 1.x's trades
-  since the claim are in it. `Claimable.getNotOf()` names the accounts a file was taken from, so a match doesn't choose them
-  again.
-- **What an undo does to the user's own changes.** Choices and trades recorded since the claim stay with the account. What the user
-  changed on the file's own trades (a price, a sale taken as a gift) goes with the claimed history, whose folder is kept
-  30 days. A sale of units the file bought stays, and is a sale without a buy again.
-- **Once osrs.cloud may have something of the file, it can't be taken back.** The site keeps a trade with its account; a deletion
-  there would be the user's own, for good, and the right account's copy would be refused too. `claimStays(hash)` gives the
-  sentence to show, or null, and `unclaim` looks again and refuses with the same one, changing nothing. "May have" is a mark in
-  the claim (`Claims.THERE`), set before the first line of the account but its plain record goes into a push, whatever becomes of
-  that push (`LedgerSync.slice`, in the same ledger task: an undo runs on that thread too); when a pull brings a 1.x trade this PC
-  has already (another PC sent the file); and at the claim when the site had sent the file's trades before. A rebuild and a
-  restore keep it, and signing out doesn't clear it. So with sync on, a claim can be undone for the few seconds until the first round,
-  and with sync off for as long as nothing was sent. Moving a file between two accounts on the site comes later.
-- **A stop in between** leaves the account as before the claim, or claimed. `unclaim` keeps `being-unclaimed.json` in the
-  folder it takes away until it is done; a start that finds it puts the claim back whole.
-- **A restore** changes the history, not whose file it is: the claim stays, and can be undone as before. A backup from before the
-  claim gets the file imported, with the upgrade's rules (repeated and stuck offers).
-- **After an undo** the account gets what was recorded since before its own file is read, and the ids its orders have there
-  (`V1Sync.ALIASES`): an order that went on in 1.x is one order.
+- **One step decides.** Before it, everything is prepared beside the account: the compressed copy is made and compared with the
+  file, a backup is written and read back (`before-claim`; without one the claim is refused), the account's folder is moved aside
+  (`<hash>.before-claim-<ms>`) and the new one is built. The step is saving the new folder's state without `Migrator.PENDING`. Any
+  failure or crash before it leaves the account, the file and the offer as they were. After it nothing brings the old history back: what
+  is left (the file's name, the clean-up) is done again at the next start when it fails. `ClaimStepsTest` makes every step fail,
+  and stops at every step.
+- **Nobody else is offered the file** while the account has it: not after 1.x saved it again without changes, nor while the claim runs
+  (`V1Files.Candidate.takenBy`; the claim has the file's size and time). A file somebody else starts under that name later is theirs.
+- **Nothing takes a claim back yet.** The page has to say so before it. What that needs stays as long as the claim stands: the claim
+  in `state.json` (`claim`: `file`, `at`, `was`, `copy`), the folder from before, the backup, and the file byte for byte.
+- **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
+  `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it
+  got the account's. The file waits again then. Trades recorded since the claim are in the folder that was moved away. What
+  osrs.cloud has of the file stays there under the account, and comes back with the next pull: with sync on this helps only before
+  the first upload.
+- **A restore** changes the history, not whose file it is: a backup made since the claim can be restored, and the claim stays. One
+  from before it is refused with a sentence, and nothing changes: the file would only be imported into it again.
 
 ### A damaged 1.x file
 
