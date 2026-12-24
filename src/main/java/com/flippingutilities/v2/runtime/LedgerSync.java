@@ -1371,7 +1371,7 @@ public final class LedgerSync implements SyncLedger
 					}
 					if (!known(a, known, s, r.getRecord(), dead, gone))
 					{
-						lines.add(stored(r));
+						lines.add(stored(r, known));
 						if (r.getRecord() instanceof FillRecord && open.contains(((FillRecord) r.getRecord()).getTradeId()))
 						{
 							openOrders.add(e.getKey());
@@ -1685,16 +1685,29 @@ public final class LedgerSync implements SyncLedger
 			if (!known(a, hashesNow(account, a), acct(account, a), v.getRecord(),
 				runtime.ledgerStore().dead(account), replaced.computeIfAbsent(account, k -> new ArrayList<>())))
 			{
-				out.computeIfAbsent(account, k -> new ArrayList<>()).add(stored(v));
+				out.computeIfAbsent(account, k -> new ArrayList<>()).add(stored(v, hashesNow(account, a)));
 			}
 		}
 	}
 
-	private StoredRecord stored(SyncWire.Remote r)
+	/** Why the site voids a result itself (push.ts, voids.ts). */
+	private static final Set<String> SITE_REASONS = new HashSet<>(java.util.Arrays.asList("sync", "delete", "cascade"));
+
+	private StoredRecord stored(SyncWire.Remote r, Hashes h)
 	{
 		LedgerRecord rec = r.getRecord();
 		long at = r.getArrivedAt() != null ? r.getArrivedAt() : timeOf(rec);
 		int[] items = r.getItems() != null ? r.getItems() : JournalLines.derivedItems(rec);
+		if (items.length == 0 && (rec instanceof TransactionRecord || rec instanceof VoidRecord))
+		{
+			items = h.itemsOf(rec);
+		}
+		// (the lines after it in this page can name it)
+		h.items.resolve(rec);
+		if (rec instanceof TransactionRecord && items.length > 1)
+		{
+			h.severalItems.put(idHash(((TransactionRecord) rec).getId()), items);
+		}
 		return StoredRecord.of(at, items, rec);
 	}
 
@@ -1757,6 +1770,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			return;
 		}
+		List<StoredRecord> voids = new ArrayList<>();
 		List<StoredRecord> again = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
@@ -1765,8 +1779,26 @@ public final class LedgerSync implements SyncLedger
 				return Collections.<StoredRecord>emptyList();
 			}
 			Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+			if (!a.store.state().section(SECTION).has(EDITS) && cursors(a.store.state().section(SECTION), PUSHED).size() > 0)
+			{
+				// synced by a plugin that journaled them as they came
+				for (StoredRecord v : h.siteVoids)
+				{
+					int[] items = h.itemsOf(v.getRecord());
+					if (items.length > 0)
+					{
+						voids.add(StoredRecord.of(v.getArrivedAt(), items, v.getRecord()));
+					}
+				}
+			}
+			h.siteVoids.clear();
 			return lines(h.edits.overruled());
 		}).join();
+		if (!voids.isEmpty())
+		{
+			runtime.engine().appendRemote(hash, voids).join();
+			log.info("sync v2: {}: {} voids of the site filed under their items", hash, voids.size());
+		}
 		if (!again.isEmpty())
 		{
 			runtime.engine().appendImported(hash, again).join();
@@ -2420,12 +2452,23 @@ public final class LedgerSync implements SyncLedger
 				}
 				if (r instanceof TransactionRecord)
 				{
-					hh.txPos.put(idHash(((TransactionRecord) r).getId()), en.isRemote() ? -1 : p);
+					long id = idHash(((TransactionRecord) r).getId());
+					hh.txPos.put(id, en.isRemote() ? -1 : p);
+					int[] items = en.getItems();
+					if (items != null && items.length > 1)
+					{
+						hh.severalItems.put(id, items);
+					}
 				}
 				else if (r instanceof VoidRecord)
 				{
 					hh.voidPos.put(voidHash(((VoidRecord) r).getTransactionId()), en.isRemote() ? -1 : p);
+					if (en.isRemote() && SITE_REASONS.contains(String.valueOf(((VoidRecord) r).getReason())))
+					{
+						hh.siteVoids.add(StoredRecord.of(en.getArrivedAt(), new int[0], r));
+					}
 				}
+				hh.items.resolve(r);
 				if (!en.isRemote() && derived(r) && JournalLines.offsetOf(p) >= derivedCursor)
 				{
 					hh.ownDerived.put(hash, p);
@@ -2461,6 +2504,11 @@ public final class LedgerSync implements SyncLedger
 		final LongLongMap ownFills = new LongLongMap();
 		final LongSet ownUnits = new LongSet();
 		final LatestEdits edits = new LatestEdits();
+		/** The item of every trade, movement and result, and those of results on several. */
+		final com.flippingutilities.v2.storage.ItemResolver items = new com.flippingutilities.v2.storage.ItemResolver();
+		final Map<Long, int[]> severalItems = new HashMap<>();
+		/** Voids the site made, until they were looked at ({@link #keepLatestEdits}). */
+		final List<StoredRecord> siteVoids = new ArrayList<>();
 		boolean complete;
 
 		Hashes(AccountStore store)
@@ -2471,6 +2519,39 @@ public final class LedgerSync implements SyncLedger
 		boolean add(long h)
 		{
 			return lines.add(h);
+		}
+
+		/**
+		 * The items of a pulled result or void that came without: what the site makes itself doesn't say. They go into the
+		 * journal, where an item's lines are read by item. A void missing there would let its result count again at the next
+		 * recalculation, and have the one made instead of it voided.
+		 */
+		int[] itemsOf(LedgerRecord r)
+		{
+			if (r instanceof VoidRecord)
+			{
+				int[] several = severalItems.get(idHash(((VoidRecord) r).getTransactionId()));
+				if (several != null)
+				{
+					return several;
+				}
+				int item = items.resolve(r);
+				return item == com.flippingutilities.v2.storage.ItemResolver.UNKNOWN ? new int[0] : new int[]{item};
+			}
+			Set<Integer> out = new TreeSet<>();
+			TransactionRecord x = (TransactionRecord) r;
+			for (List<Leg> legs : java.util.Arrays.asList(x.getInputs(), x.getOutputs(), x.getMakes()))
+			{
+				for (Leg l : legs)
+				{
+					int item = items.itemOfRef(l.getRef());
+					if (item != com.flippingutilities.v2.storage.ItemResolver.UNKNOWN)
+					{
+						out.add(item);
+					}
+				}
+			}
+			return out.stream().mapToInt(Integer::intValue).toArray();
 		}
 	}
 
