@@ -36,6 +36,11 @@ public class CloudScreen extends Screen
 	private final StatusCard signedOut = new StatusCard(null);
 	private final StatusCard signingIn = new StatusCard(null);
 	private final Txt code = new Txt(Theme.bold().deriveFont(Theme.bold().getSize2D() * 2), Theme.TEXT);
+	/** Of the accounts below: what isn't listed. */
+	static final String LATER = "Accounts you log in to later are synced too.";
+	/** The names stand above the button that starts sending them. */
+	private final CloudAccounts toSend;
+	private final CloudAccounts synced;
 	private final FlatButton signIn;
 	private final FlatButton openPage;
 	private final FlatButton cancel;
@@ -43,6 +48,7 @@ public class CloudScreen extends Screen
 	private final StatusCard signedIn;
 	private final Txt user = Txt.small("", Theme.LIGHT);
 	private final Notice others = new Notice();
+	private final SectionHeader accountsHead = new SectionHeader("Accounts on this computer");
 	private final SectionHeader sentHead = new SectionHeader("Sent to osrs.cloud");
 	private final CheckRow trades;
 	private final CheckRow offers;
@@ -58,7 +64,9 @@ public class CloudScreen extends Screen
 		add(header, BorderLayout.NORTH);
 
 		signIn = FlatButton.primary("Sign in with Discord", () -> act(() -> source().signIn()));
-		signedOut.with(sent(SENT, WHAT), WrapText.small(EVERY_PC, Theme.LIGHT), signIn);
+		toSend = new CloudAccounts("These accounts are synced. Switch one off to keep it on this computer:", this::sync);
+		synced = new CloudAccounts(null, this::sync);
+		signedOut.with(sent(SENT, WHAT), WrapText.small(EVERY_PC, Theme.LIGHT), toSend, signIn);
 		body.add(signedOut);
 
 		openPage = FlatButton.primary("Open the page again", () -> source().openSignInPage());
@@ -76,6 +84,7 @@ public class CloudScreen extends Screen
 		offers = option("Live offers", "Your GE slots as you play", Option.SHARE_OFFERS);
 		health = option("Health report", "Anonymous: errors and load times", Option.HEALTH_REPORT);
 		body.add(Ui.spacer(2));
+		body.add(new Stack(2).with(accountsHead, synced));
 		body.add(new Stack(2).with(sentHead, trades, offers, health));
 		prices = option("Prices", "For item pages, instead of the wiki's", Option.CLOUD_PRICES);
 		body.add(received.with(new SectionHeader("From osrs.cloud"), prices));
@@ -90,6 +99,11 @@ public class CloudScreen extends Screen
 	private CheckRow option(String name, String what, Option option)
 	{
 		return new CheckRow(name, what, on -> act(() -> source().set(option, on)));
+	}
+
+	private void sync(String accountId, boolean on)
+	{
+		act(() -> source().sync(accountId, on));
 	}
 
 	private CloudSource source()
@@ -145,13 +159,20 @@ public class CloudScreen extends Screen
 		signingIn.set(null, hasCode ? "Approve this code in your browser before " + CloudWords.clock(c.getCodeExpiresAt(), ctl.sources().zone())
 			: "Asking osrs.cloud for a code…", null, false);
 
+		if (out)
+		{
+			toSend.bind(c);
+		}
 		signedIn.setVisible(c.signedIn());
+		accountsHead.setVisible(c.signedIn());
+		synced.setVisible(c.signedIn());
 		sentHead.set(c.signedIn() ? "Sent to osrs.cloud" : "Without signing in", null);
 		trades.setVisible(c.signedIn());
 		offers.setVisible(c.signedIn());
 		received.setVisible(c.signedIn());
 		if (c.signedIn())
 		{
+			synced.bind(c);
 			signedIn.set(CloudWords.glyph(c), CloudWords.state(c, ctl.sources().now()), CloudWords.detail(c), CloudWords.attention(c));
 			user.text(c.getUserName() == null ? "Signed in" : "Signed in as " + c.getUserName());
 			int n = c.getOthersAccounts().size();
@@ -179,6 +200,12 @@ public class CloudScreen extends Screen
 	CheckRow tradesRow()
 	{
 		return trades;
+	}
+
+	/** The list that shows. */
+	CloudAccounts accounts()
+	{
+		return signedOut.isVisible() ? toSend : synced;
 	}
 
 	FlatButton syncNowButton()

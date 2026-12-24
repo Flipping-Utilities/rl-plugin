@@ -4,6 +4,7 @@ import com.flippingutilities.osrscloud.FakeSiteServer;
 import com.flippingutilities.osrscloud.OsrsCloudSession;
 import com.flippingutilities.osrscloud.SessionFile;
 import com.flippingutilities.osrscloud.SyncControl;
+import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.CloudSource.Option;
@@ -84,6 +85,30 @@ public class CloudAccountTest
 		return s;
 	}
 
+	private final List<V2Runtime.Synced> accounts = new CopyOnWriteArrayList<>();
+
+	@Test
+	public void theAccountsAreNamedBeforeTheSignInAndEachCanStayHere() throws Exception
+	{
+		accounts.add(new V2Runtime.Synced("11", "Main", false));
+		accounts.add(new V2Runtime.Synced("22", "Alt", false));
+		accounts.add(new V2Runtime.Synced(null, "Old name", false));
+		assertEquals(CloudSnapshot.SignIn.SIGNED_OUT, cloud.cloud().getSignIn());
+		assertEquals("[Main on, Alt on]", names());
+		assertEquals(Collections.singletonList("Old name"), cloud.cloud().getUnknownFiles());
+		long before = cloud.version();
+		cloud.sync("22", false);
+		assertEquals("[Main on, Alt off]", names());
+		assertTrue("the page draws again", cloud.version() != before);
+		assertEquals("nothing is synced for that while signed out", 0, syncs);
+	}
+
+	private String names()
+	{
+		return cloud.cloud().getAccounts().stream().map(a -> a.getName() + (a.isSynced() ? " on" : " off"))
+			.collect(java.util.stream.Collectors.toList()).toString();
+	}
+
 	private CloudAccount over(OsrsCloudSession s)
 	{
 		return new CloudAccount(s, new CloudAccount.Settings()
@@ -105,6 +130,19 @@ public class CloudAccountTest
 			public boolean tradesTurnedOff()
 			{
 				return turnedOff;
+			}
+		}, new CloudAccount.Accounts()
+		{
+			@Override
+			public List<V2Runtime.Synced> all()
+			{
+				return accounts;
+			}
+
+			@Override
+			public void keepHere(String accountId, boolean here)
+			{
+				accounts.replaceAll(a -> accountId.equals(a.getHash()) ? new V2Runtime.Synced(accountId, a.getName(), here) : a);
 			}
 		}, id -> "7".equals(id) ? "Pak hem" : id, opened::add, () -> now);
 	}

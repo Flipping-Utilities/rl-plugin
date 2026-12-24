@@ -1816,6 +1816,452 @@ public class MultiPcSyncTest
 		check("A deleted a buy, B plays");
 	}
 
+	// ------------------------------------------------------------------ accounts that don't log in, or stay here
+
+	/** The file as an older 1.x wrote it: it doesn't say whose it is. */
+	private static void forgetId(Pc p, String name) throws IOException
+	{
+		Path f = p.root.resolve(name + ".json");
+		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+		o.remove("accountId");
+		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	private static Set<String> ids(String... of)
+	{
+		return new TreeSet<>(Arrays.asList(of));
+	}
+
+	/** As the osrs.cloud page lists them: "name=on", "name=off", "name=?" for a file whose account isn't known. */
+	private static Set<String> listed(Pc p)
+	{
+		Set<String> out = new TreeSet<>();
+		p.rt.synced().forEach(s -> out.add(s.getName() + "=" + (s.getHash() == null ? "?" : s.isLeftOut() ? "off" : "on")));
+		return out;
+	}
+
+	/**
+	 * Nobody logs in: the files whose account is known go up whole, results included, by the id in the file or by the one character
+	 * RuneLite knows by its name. The others are listed, and nothing of them is sent, however long it takes.
+	 */
+	@Test
+	public void storedAccountsAreSyncedWithoutALogin() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("3101"), y = h("3102");
+		String withId = a.seedFuzz(310, 30, x);
+		String byName = a.seedFuzz(311, 30, y);
+		String unknown = a.seedFuzz(312, 30, h("3103"));
+		String twice = a.seedFuzz(313, 30, h("3104"));
+		for (String n : Arrays.asList(byName, unknown, twice))
+		{
+			forgetId(a, n);
+		}
+		a.characters.put(V2Runtime.nameKey(byName), ids(y));
+		a.characters.put(V2Runtime.nameKey(twice), ids(h("3104"), h("3105")));
+		a.start();
+		a.awaitUpgraded(withId);
+		a.awaitUpgraded(byName);
+		a.awaitWaiting(unknown);
+		a.awaitWaiting(twice);
+		assertEquals("before anything is sent", new TreeSet<>(Arrays.asList(withId + "=on", byName + "=on", unknown + "=?", twice + "=?")), listed(a));
+		settle();
+		for (int i = 0; i < 10; i++)
+		{
+			site.advance(3_600_000);
+			settle();
+		}
+		check("nobody logged in");
+		assertEquals(ids(x, y), siteState().accounts);
+		assertTrue("with its results", siteState().live.size() > 10);
+
+		// the other PC has them too, and the character with two ids logs in at last
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("a new PC");
+		a.login(h("3104"), twice);
+		a.awaitUpgraded(twice);
+		a.flip(h("3104"), 561, 100, 120, 130);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		check("one logged in");
+		assertEquals(ids(x, y, h("3104")), siteState().accounts);
+		// RuneLite got to know the last one meanwhile
+		a.characters.put(V2Runtime.nameKey(unknown), ids(h("3103")));
+		a.rt.forgetCharactersForTest();
+		a.rt.scanFilesForTest().join();
+		a.awaitUpgraded(unknown);
+		settle();
+		check("RuneLite knows it now");
+		assertEquals(4, siteState().accounts.size());
+	}
+
+	/** Two PCs have the same old file: one knows the character, the other sees it log in only later. */
+	@Test
+	public void onlyOnePcKnowsWhoseAFileIs() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("3111");
+		String name = a.seedFuzz(315, 40, x);
+		b.seedFuzz(315, 40, x);
+		forgetId(a, name);
+		forgetId(b, name);
+		a.characters.put(V2Runtime.nameKey(name), ids(x));
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		b.awaitWaiting(name);
+		settle();
+		State first = siteState();
+		assertEquals(ids(x), first.accounts);
+		// B shows what came from the site, and its file waits: it isn't counted twice
+		assertEquals(first.fills, b.localState(ids(x)).fills);
+		b.login(x, name);
+		awaitTrue("its file is in", () -> b.rt.statuses().get(name + ".json") != null && b.rt.statuses().get(name + ".json").isUpgraded());
+		b.flip(x, 561, 100, 120, 130);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		check("B's file joined");
+		assertEquals("the same history once", first.fills.size() + 2, siteState().fills.size());
+	}
+
+	/** Kept on this computer before the sign-in: nothing of it leaves, it is matched here, and its login waits for nobody. */
+	@Test
+	public void anAccountThatStaysOnThisComputer() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("3121"), y = h("3122");
+		String sent = a.seedFuzz(321, 30, x);
+		String kept = a.seedFuzz(322, 30, y);
+		a.signedIn = false;
+		a.waitsForOthers = true;
+		a.start();
+		b.start();
+		a.awaitUpgraded(sent);
+		a.awaitUpgraded(kept);
+		a.rt.keepHere(y, true).join();
+		assertEquals(new TreeSet<>(Arrays.asList(sent + "=on", kept + "=off")), listed(a));
+		a.signedIn = true;
+		settle();
+		assertEquals(ids(x), siteState().accounts);
+		a.login(y, kept);
+		assertFalse("its login waits for no pull", a.rt.holdsOffers(y));
+		a.flip(y, 4151, 2, 1_500_000, 1_550_000);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals("nothing of it is sent", ids(x), siteState().accounts);
+		assertFalse("nor asked for", a.net.leaseAsks.contains(y));
+		assertFalse(a.net.derivedPushed.contains(y));
+		assertEquals(com.flippingutilities.v2.sync.SyncV2Status.AccountState.LEFT_OUT, a.engine.status().getAccounts().get(y));
+		long flips = a.rt.engine().totals(0, Long.MAX_VALUE, ids(y)).join().getTotal().getCount();
+		assertTrue("matched here", a.engine.isWriter(y) && flips > 0);
+
+		// the choice holds after a restart, and this isn't B's choice: B plays it, A takes nothing of that
+		a.logout(y);
+		a.stop();
+		a.restart();
+		settle();
+		b.login(y, kept);
+		awaitTrue("opened", () -> b.rt.upgraded(y));
+		b.flip(y, 561, 100, 120, 130);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals(ids(x, y), siteState().accounts);
+		assertEquals(2, siteState(ids(x)).fills.size());
+		assertEquals("A shows what it had", flips, a.rt.engine().totals(0, Long.MAX_VALUE, ids(y)).join().getTotal().getCount());
+
+		// synced after all: both histories, on both
+		a.rt.keepHere(y, false).join();
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		b.logout(y);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		check("switched on again");
+		assertTrue(siteState(ids(x)).fills.size() > 30);
+	}
+
+	/** Switched off while it is played and synced, with trades on both PCs meanwhile, and a crash. Then on again. */
+	@Test
+	public void switchedOffAndOnWhileItIsPlayed() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("3131");
+		String name = a.seedFuzz(331, 30, x);
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		a.login(x, name);
+		settle();
+		a.flip(x, 4151, 2, 1_500_000, 1_550_000);
+		settle();
+		check("synced");
+		assertTrue(a.engine.isWriter(x));
+		int there = siteState().fills.size();
+
+		a.rt.keepHere(x, true).join();
+		a.flip(x, 561, 100, 120, 130);
+		settle();
+		assertEquals("from the next trade on", there, siteState().fills.size());
+		b.login(x, name);
+		settle();
+		assertTrue("A gave the lease back", b.engine.isWriter(x));
+		b.flip(x, 562, 100, 120, 130);
+		settle();
+		a.flip(x, 563, 100, 120, 130);
+		settle();
+		assertEquals(there + 2, siteState().fills.size());
+		a.crash();
+		a.restart();
+		a.login(x, name);
+		settle();
+		assertEquals(there + 2, siteState().fills.size());
+		assertEquals("A doesn't have B's", 0, a.trades(x).stream().filter(t -> t.getItemId() == 562).count());
+
+		a.rt.keepHere(x, false).join();
+		settle();
+		a.flip(x, 564, 100, 120, 130);
+		settle();
+		b.logout(x);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		a.flip(x, 565, 100, 120, 130);
+		settle();
+		check("on again");
+		assertEquals("all of them", there + 10, siteState().fills.size());
+	}
+
+	/** An item bought on an account that stays here, sold on one that is synced: the sale's result waits for the other account. */
+	@Test
+	public void aSaleOfAnItemBoughtOnAnAccountThatStaysHere() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String main = h("3141"), alt = h("3142");
+		a.start();
+		b.start();
+		a.rt.keepHere(alt, true).join();
+		a.login(alt, "Alt");
+		awaitTrue("opened", () -> a.rt.upgraded(alt));
+		a.offer(alt, 4151, true, 5, 1_500_000);
+		String lot = a.rt.snapshot().position(alt, 4151).getOpenLots().get(0).ref;
+		a.logout(alt);
+		a.login(main, "Main");
+		awaitTrue("opened", () -> a.rt.upgraded(main));
+		settle();
+		a.rt.engine().apply(alt, Guesses.transfer(alt, main, 4151, lot, 0, 3, site.now()).toBuilder().id(UUID.randomUUID().toString())
+			.type(DecisionType.EDIT).origin(Origin.USER).build(), 4151).join();
+		site.advance(1_000);
+		a.offer(main, 4151, false, 3, 1_600_000);
+		a.flip(main, 561, 100, 120, 130);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		for (int i = 0; i < 30; i++)
+		{
+			site.advance(600_000);
+			settle();
+		}
+		long here = a.rt.engine().totals(0, Long.MAX_VALUE, ids(main)).join().getTotal().getProfit();
+		assertTrue("the sale has its cost here: " + here, here > 100_000 && here < 400_000);
+		assertEquals(ids(main), siteState().accounts);
+		assertEquals("its trades are there", 3, siteState().fills.size());
+		assertEquals("only the other flip", 1, siteState().live.size());
+		assertEquals("not refused over and over", Collections.emptyList(), new ArrayList<>(refusals));
+		assertTrue("and the page says so", a.engine.status().getLinkedWaiting() > 0);
+		assertEquals(0, a.ledger.rejectedWaiting());
+
+		// kept through a restart, then both are synced
+		a.logout(main);
+		a.stop();
+		a.restart();
+		settle();
+		assertEquals(1, siteState().live.size());
+		a.rt.keepHere(alt, false).join();
+		for (int i = 0; i < 6; i++)
+		{
+			settle();
+			site.advance(LEASE_OVER_MS);
+		}
+		settle();
+		check("both are synced");
+		assertEquals(ids(main, alt), siteState().accounts);
+		assertEquals("nothing waits", 0, a.engine.status().getLinkedWaiting());
+		assertEquals(here, siteState(ids(alt)).profit);
+		assertEquals(here, b.rt.engine().totals(0, Long.MAX_VALUE, ids(main)).join().getTotal().getProfit());
+	}
+
+	/** Large histories go up behind the account that is played, a piece per round, and go on after a crash. */
+	@Test
+	public void largeStoredHistoriesDontHoldUpAPlayedOne() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("3151"), big = h("3152"), big2 = h("3153");
+		a.seedEmpty("Played", x);
+		String first = a.seedFuzz(351, 2_500, big);
+		String second = a.seedFuzz(352, 1_500, big2);
+		a.start();
+		a.awaitUpgraded("Played");
+		a.awaitUpgraded(first);
+		a.awaitUpgraded(second);
+		a.login(x, "Played");
+		int[] lines = new int[2];
+		List<String> late = new ArrayList<>();
+		a.net.beforeEachPush = records ->
+		{
+			for (SyncLedger.Outgoing o : records)
+			{
+				if (!o.getAccount().equals(x))
+				{
+					lines[0]++;
+				}
+				else if (lines[0] > lines[1] && o.getRecord().kind().equals("fill"))
+				{
+					late.add(o.getRecord().kind() + " after " + (lines[0] - lines[1]) + " of the others");
+				}
+			}
+		};
+		int rounds = 0;
+		while (rounds < 200)
+		{
+			rounds++;
+			int before = lines[0];
+			lines[1] = before;
+			if (rounds % 3 == 0)
+			{
+				a.flip(x, 4151, 1, 1_500_000 + rounds, 1_550_000 + rounds);
+				a.rt.syncNow().join(); // journaled, as the fast tick does
+				a.engine.recorded();
+				site.advance(5_000);
+				a.engine.tick();
+				State s = siteState();
+				String last = a.lastTrade;
+				assertTrue("round " + rounds + ": the trade is there at once", rounds < 3 || s.fills.containsKey(last));
+			}
+			else
+			{
+				site.advance(5_000);
+				a.engine.tick();
+			}
+			assertTrue("round " + rounds + ": " + (lines[0] - before) + " lines", lines[0] - before <= LedgerSync.LANE);
+			if (rounds == 3)
+			{
+				a.crash();
+				a.restart();
+				a.login(x, "Played");
+			}
+			if (rounds > 5 && lines[0] == before)
+			{
+				break;
+			}
+		}
+		assertTrue("goes on by itself: " + rounds, rounds > 5 && rounds < 60);
+		assertEquals("the played account's trades go first", Collections.emptyList(), late);
+		settle();
+		check("all of it is there");
+		assertEquals(ids(x, big, big2), siteState().accounts);
+	}
+
+	/** RuneLite's list is old: another character has the name now, and logs in. Whatever the upgrade was doing. */
+	@Test
+	public void aLoginShowsThatRuneLitesListWasOld() throws Exception
+	{
+		for (String when : new String[]{"waits its turn", "runs", "is done"})
+		{
+			anotherUser();
+			Pc a = pc("A");
+			String was = h("3161"), is = h("3162");
+			a.seedFuzz(361, 3_000, h("3163")); // the one before it in the queue
+			String name = a.seedFuzz(362, 1_000, was);
+			forgetId(a, name);
+			a.characters.put(V2Runtime.nameKey(name), ids(was));
+			a.signedIn = !when.equals("is done");
+			a.start();
+			String file = name + ".json";
+			if (when.equals("runs"))
+			{
+				awaitTrue(when, () -> a.rt.statuses().get(file).getState() == MigrationStatus.State.RUNNING);
+			}
+			else if (when.equals("is done"))
+			{
+				a.awaitUpgraded(name);
+			}
+			a.login(is, name);
+			if (when.equals("is done"))
+			{
+				// it stays the history of the one RuneLite knew, but isn't sent unless the player says so
+				awaitTrue("opened", () -> a.rt.upgraded(is));
+				assertTrue(a.rt.leftOut().contains(was));
+				a.signedIn = true;
+				settle();
+				assertFalse(siteState().accounts.contains(was));
+				continue;
+			}
+			awaitTrue(when + ": is the other one's", () -> a.rt.statuses().get(file) != null && a.rt.statuses().get(file).isUpgraded()
+				&& is.equals(a.rt.statuses().get(file).getAccountHash()));
+			a.flip(is, 4151, 2, 1_500_000, 1_550_000);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertFalse(when, siteState().accounts.contains(was));
+			assertFalse(when, a.rt.ledgerStore().accounts().contains(was));
+			assertTrue(when, siteState().accounts.contains(is) && siteState().fills.size() > 500);
+			assertEquals(when, new ArrayList<>(), new ArrayList<>(refusals));
+		}
+	}
+
+	/** What is left of accounts the site has no more: pulled once, never sent from here, whatever is asked. */
+	@Test
+	public void foldersOfAccountsRemovedFromTheSiteStayHere() throws Exception
+	{
+		Pc b = pc("B");
+		String x = h("3171"), y = h("3172"), mine = h("3173");
+		String one = b.seedFuzz(371, 20, x), two = b.seedFuzz(372, 20, y);
+		b.start();
+		b.awaitUpgraded(one);
+		b.awaitUpgraded(two);
+		settle();
+		Pc a = pc("A");
+		String own = a.seedFuzz(373, 20, mine);
+		a.start();
+		a.awaitUpgraded(own);
+		settle();
+		assertTrue(a.rt.ledgerStore().accounts().containsAll(ids(x, y)));
+		assertEquals("they aren't this computer's to send", ids(own + "=on"), listed(a));
+		b.stop();
+		pcs.remove(b);
+		Assume.assumeTrue("the test server can't forget", isFake());
+		fake().forget(user); // it has nothing any more, and asks for everything again
+		Set<String> sent = new TreeSet<>();
+		a.net.beforeEachPush = records -> records.forEach(o -> sent.add(o.getAccount()));
+		a.tick();
+		a.rt.keepHere(x, true).join();
+		settle();
+		a.rt.keepHere(x, false).join();
+		for (int i = 0; i < 5; i++)
+		{
+			site.advance(24 * 3_600_000L);
+			a.rt.tickNow().join();
+			settle();
+		}
+		a.stop();
+		a.restart();
+		settle();
+		assertEquals(ids(mine), sent);
+		assertEquals(ids(mine), siteState().accounts);
+	}
+
 	/** A stop or restart in the middle of a push: the site applied it but the answer was lost. */
 	@Test
 	public void restartOrStopMidPush() throws Exception
@@ -4963,6 +5409,8 @@ public class MultiPcSyncTest
 		int pushed;
 		/** Signed in to osrs.cloud with "Sync trades" on (SyncV2Wiring.enabled). Off at the start: no follow mode. */
 		boolean signedIn = true;
+		/** RuneLite's characters here: name to account hashes. */
+		final Map<String, Set<String>> characters = new java.util.HashMap<>();
 		/** Accounts the user deleted on this PC: it has nothing of them, whatever the others play. */
 		final Set<String> deletedHere = new TreeSet<>();
 		String lastTrade;
@@ -5052,6 +5500,12 @@ public class MultiPcSyncTest
 				{
 					return metrics;
 				}
+
+				@Override
+				public Map<String, Set<String>> characters()
+				{
+					return characters;
+				}
 			};
 			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(site::now).build());
 			if (signedIn)
@@ -5091,6 +5545,12 @@ public class MultiPcSyncTest
 				public boolean standby()
 				{
 					return !rt.isWriter();
+				}
+
+				@Override
+				public Set<String> leftOut()
+				{
+					return rt.leftOut().refresh();
 				}
 
 				@Override
@@ -5514,6 +5974,8 @@ public class MultiPcSyncTest
 		volatile int pullBudget = Integer.MAX_VALUE;
 		/** Pushes holding a derived line fail like the network (facts and choices go through). */
 		volatile boolean failDerivedPushes;
+		/** Sees every push before it goes. */
+		volatile java.util.function.Consumer<List<SyncLedger.Outgoing>> beforeEachPush = r -> {};
 		/** Runs once, before the next push. */
 		volatile Runnable beforePush;
 		/** Run whenever the site's answer is here, and before anything of it is used. */
@@ -5575,6 +6037,7 @@ public class MultiPcSyncTest
 			throws IOException, SyncException
 		{
 			check();
+			beforeEachPush.accept(records);
 			routes.merge("push", 1, Integer::sum);
 			if (failPushes || pushBudget-- <= 0)
 			{

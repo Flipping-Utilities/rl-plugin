@@ -2,6 +2,7 @@ package com.flippingutilities.controller;
 
 import com.flippingutilities.osrscloud.OsrsCloudSession;
 import com.flippingutilities.osrscloud.SiteAuth;
+import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.CloudSource;
@@ -32,8 +33,17 @@ final class CloudAccount implements CloudSource
 		boolean tradesTurnedOff();
 	}
 
+	/** The accounts of this computer. Nothing here waits. */
+	interface Accounts
+	{
+		List<V2Runtime.Synced> all();
+
+		void keepHere(String accountId, boolean here);
+	}
+
 	private final OsrsCloudSession session;
 	private final Settings settings;
+	private final Accounts accounts;
 	private final Function<String, String> accountNames;
 	private final Consumer<String> browser;
 	private final LongSupplier clock;
@@ -42,11 +52,12 @@ final class CloudAccount implements CloudSource
 	private CloudSnapshot counted;
 	private long version;
 
-	CloudAccount(OsrsCloudSession session, Settings settings, Function<String, String> accountNames,
+	CloudAccount(OsrsCloudSession session, Settings settings, Accounts accounts, Function<String, String> accountNames,
 		Consumer<String> browser, LongSupplier clock)
 	{
 		this.session = session;
 		this.settings = settings;
+		this.accounts = accounts;
 		this.accountNames = accountNames;
 		this.browser = browser;
 		this.clock = clock;
@@ -60,6 +71,10 @@ final class CloudAccount implements CloudSource
 		CloudSnapshot.CloudSnapshotBuilder b = CloudSnapshot.builder().syncTrades(settings.get(Option.SYNC_TRADES))
 			.shareOffers(settings.get(Option.SHARE_OFFERS)).cloudPrices(settings.get(Option.CLOUD_PRICES))
 			.healthReport(settings.get(Option.HEALTH_REPORT)).tradesTurnedOff(settings.tradesTurnedOff());
+		List<V2Runtime.Synced> all = accounts.all();
+		b.accounts(all.stream().filter(a -> a.getHash() != null)
+			.map(a -> new CloudSnapshot.Account(a.getHash(), a.getName(), !a.isLeftOut())).collect(Collectors.toList()))
+			.unknownFiles(all.stream().filter(a -> a.getHash() == null).map(V2Runtime.Synced::getName).collect(Collectors.toList()));
 		OsrsCloudSession.SignIn s = session.signIn();
 		if (session.isLoggedIn())
 		{
@@ -101,7 +116,7 @@ final class CloudAccount implements CloudSource
 			List<String> others = s.getAccounts().entrySet().stream()
 				.filter(e -> e.getValue() == SyncV2Status.AccountState.OTHER_USER).map(e -> accountNames.apply(e.getKey())).sorted()
 				.collect(Collectors.toList());
-			b.syncedAt(s.getSyncedAt()).nextAt(s.getNextAttemptAt()).othersAccounts(others);
+			b.linkedWaiting(s.getLinkedWaiting()).syncedAt(s.getSyncedAt()).nextAt(s.getNextAttemptAt()).othersAccounts(others);
 		}
 	}
 
@@ -194,6 +209,16 @@ final class CloudAccount implements CloudSource
 	{
 		syncAskedAt = clock.getAsLong();
 		session.syncNow();
+	}
+
+	@Override
+	public void sync(String accountId, boolean on)
+	{
+		accounts.keepHere(accountId, !on);
+		if (settings.get(Option.SYNC_TRADES))
+		{
+			session.syncNow();
+		}
 	}
 
 	@Override

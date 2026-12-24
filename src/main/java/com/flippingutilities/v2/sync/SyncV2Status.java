@@ -55,6 +55,8 @@ public class SyncV2Status
 	long nextAttemptAt;
 	/** Lines the site refused for good: they never reach it (validator codes in the log). */
 	int refusedForGood;
+	/** Results that stay here because they use items bought on an account the player keeps on this computer. */
+	int linkedWaiting;
 	/** Pulled voids of transactions this PC doesn't have (ignored here). */
 	long orphanVoids;
 	/**
@@ -75,6 +77,8 @@ public class SyncV2Status
 		FOLLOWER,
 		/** The site has it under another osrs.cloud user: nothing of it is synced here. */
 		OTHER_USER,
+		/** The player keeps it on this computer: nothing of it is sent or taken. */
+		LEFT_OUT,
 		/** Its history is being pulled (again) before this PC may write it. */
 		CATCHING_UP,
 		/** Not on the site yet: its account record goes first. */

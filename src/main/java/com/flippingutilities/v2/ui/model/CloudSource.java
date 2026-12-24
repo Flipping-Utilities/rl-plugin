@@ -49,6 +49,11 @@ public interface CloudSource
 	{
 	}
 
+	/** Whether an account of {@link CloudSnapshot#getAccounts} is synced, or stays on this computer. */
+	default void sync(String accountId, boolean on)
+	{
+	}
+
 	CloudSource NONE = new CloudSource()
 	{
 	};

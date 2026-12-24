@@ -84,6 +84,10 @@ public class SlotSenderJob {
         if (capture == null) {
             return;
         }
+        if (plugin.keptHere(capture.accountId)) {
+            osrsCloudSlots.loggedOut(true);
+            return;
+        }
         //sent when they changed; the site also hears every few minutes that the game is still open, unless trades sync
         //tells it
         osrsCloudSlots.send(new AccountSlotsUpdate(rsn, capture.slots), capture.accountId, cloud.syncsTrades());

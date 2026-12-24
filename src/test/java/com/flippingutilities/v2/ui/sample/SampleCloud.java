@@ -84,6 +84,14 @@ public final class SampleCloud implements CloudSource
 	}
 
 	@Override
+	public void sync(String accountId, boolean on)
+	{
+		calls.add(accountId + "=" + on);
+		set(b -> b.accounts(shown.getAccounts().stream().map(a -> a.getId().equals(accountId)
+			? new CloudSnapshot.Account(a.getId(), a.getName(), on) : a).collect(java.util.stream.Collectors.toList())));
+	}
+
+	@Override
 	public void set(Option option, boolean on)
 	{
 		calls.add(option + "=" + on);

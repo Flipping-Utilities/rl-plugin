@@ -128,6 +128,15 @@ public final class LedgerSync implements SyncLedger
 	static final String VERIFIED = "verified";
 	/** The format that knows recipes with several products. */
 	static final int PRODUCTS_SCHEMA = 2;
+	/**
+	 * {@link #OUT}: the player keeps the account on this computer. {@link #BACK}: not any more, and what waits for it in other
+	 * accounts ({@link #LINKED}) goes once all of it is on the site.
+	 */
+	static final String LEFT_OUT = "leftOut";
+	private static final String OUT = "out";
+	private static final String BACK = "back";
+	/** Results and lots that use units of an account that is left out: the site doesn't have them. They count here meanwhile. */
+	static final String LINKED = "linked";
 	/** Counts of what reconcile and refusals dropped (status, support). */
 	static final String MERGE = "merge";
 	/** Retries of a rejected line: after 30 s, then doubling up to an hour. */
@@ -161,6 +170,18 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> repairs = ConcurrentHashMap.newKeySet();
 	/** Accounts the site says belong to another osrs.cloud user. */
 	private final Set<String> foreign = ConcurrentHashMap.newKeySet();
+	/** Accounts the player keeps here, as the round has them. */
+	private volatile Set<String> leftOut = Collections.emptySet();
+	/** Per account that is left out, or comes back: the lots it gave to other accounts. Ledger thread. */
+	private final Map<String, Given> given = new HashMap<>();
+	/** Lines that wait for one of those ({@link #LINKED}). */
+	private volatile int linkedWaiting;
+	/** Lines of accounts nobody plays now that a round offers: about 20 minutes for the largest history there is. */
+	static final int LANE = 2_000;
+	private int lane = LANE;
+	private boolean laneFull;
+	/** Accounts nobody plays whose facts were all offered this round: their results may go. Sync thread. */
+	private final Set<String> factsOffered = ConcurrentHashMap.newKeySet();
 	/** Accounts not reconciled yet (they wait for a complete pull). */
 	private final Set<String> unreconciled = ConcurrentHashMap.newKeySet();
 	/** Accounts this PC plays ({@link #playedHere}; only ever added). */
@@ -214,6 +235,7 @@ public final class LedgerSync implements SyncLedger
 		final Map<Long, long[]> retry = new HashMap<>();
 		final Set<Long> refused = new HashSet<>();
 		final Set<Long> later = new HashSet<>();
+		final Set<Long> linked = new HashSet<>();
 		final Set<Long> keepSet = new HashSet<>();
 		final Set<Long> keepNot = new HashSet<>();
 		/**
@@ -250,6 +272,7 @@ public final class LedgerSync implements SyncLedger
 		readPositions(section, ACKED, s.acked);
 		readPositions(section, REFUSED, s.refused);
 		readPositions(section, LATER, s.later);
+		readPositions(section, LINKED, s.linked);
 		readPositions(section, KEEP_SET, s.keepSet);
 		readPositions(section, KEEP_NOT, s.keepNot);
 		if (section.has(REPAIRS) && section.get(REPAIRS).isJsonObject())
@@ -328,6 +351,7 @@ public final class LedgerSync implements SyncLedger
 		section.add(RETRY, positions(s.retry.keySet()));
 		section.add(REFUSED, positions(s.refused));
 		putOrRemove(section, LATER, s.later);
+		putOrRemove(section, LINKED, s.linked);
 		pruneKeep(section, s);
 		putOrRemove(section, KEEP_SET, s.keepSet);
 		putOrRemove(section, KEEP_NOT, s.keepNot);
@@ -427,9 +451,199 @@ public final class LedgerSync implements SyncLedger
 
 	// ------------------------------------------------------------------ outbox
 
+	/** The lots an account gave to others ({@code <choice>.in}, by the {@code .out} of its own journal). */
+	private static final class Given
+	{
+		final AccountStore store;
+		final Map<YearMonth, Long> upTo = new HashMap<>();
+		final Set<String> lots = new HashSet<>();
+
+		Given(AccountStore store)
+		{
+			this.store = store;
+		}
+	}
+
+	private static final String GIVEN = ".out", GOT = ".in";
+
+	@Override
+	public void round(Set<String> out)
+	{
+		leftOut = new TreeSet<>(out);
+		lane = LANE;
+		laneFull = false;
+		factsOffered.clear();
+		Set<String> away = runtime.read(() ->
+		{
+			Set<String> is = new TreeSet<>();
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a == null || !a.store.holdsLease() || a.store.isReadOnly())
+				{
+					continue;
+				}
+				JsonObject section = a.store.state().section(SECTION);
+				String was = section.has(LEFT_OUT) ? section.get(LEFT_OUT).getAsString() : null;
+				String now = out.contains(hash) ? OUT : was == null || (BACK.equals(was) && settled(hash, a, section)) ? null : BACK;
+				if (now == null)
+				{
+					section.remove(LEFT_OUT);
+				}
+				else
+				{
+					is.add(hash);
+					section.addProperty(LEFT_OUT, now);
+				}
+				boolean changed = !java.util.Objects.equals(was, now);
+				if (OUT.equals(now) && section.has(PULL))
+				{
+					section.remove(PULL); // what the site gets from now on passes it by
+					changed = true;
+				}
+				if (changed)
+				{
+					acct(hash, a).derivedWaiting = null;
+					a.store.saveState();
+				}
+			}
+			given.keySet().retainAll(is);
+			return is;
+		}).join();
+		for (String hash : away)
+		{
+			sliced(() -> readGiven(hash));
+		}
+		runtime.read(() ->
+		{
+			int waiting = 0;
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a == null || !a.store.holdsLease() || a.store.isReadOnly())
+				{
+					continue;
+				}
+				Acct s = acct(hash, a);
+				if (away.isEmpty() && !s.linked.isEmpty())
+				{
+					// everything they are made of is there now
+					Set<Long> dead = runtime.ledgerStore().dead(hash);
+					s.linked.stream().filter(p -> !dead.contains(p)).forEach(p -> s.retry.put(p, new long[]{0, 0, 1}));
+					s.linked.clear();
+					s.derivedWaiting = true;
+					s.dirty = true;
+					save(a, s);
+				}
+				waiting += s.linked.size();
+			}
+			linkedWaiting = waiting;
+			return null;
+		}).join();
+	}
+
+	/** An account that was left out has everything on the site again. Ledger thread. */
+	private boolean settled(String hash, AccountRuntime a, JsonObject section) throws IOException
+	{
+		if (!whole(section) || !reconciled(section) || !registered(section) || !Boolean.FALSE.equals(acct(hash, a).derivedWaiting))
+		{
+			return false;
+		}
+		JsonObject facts = cursors(section, PUSHED);
+		for (YearMonth m : a.store.months())
+		{
+			if (cursorOf(facts, m) < a.store.monthEnd(m))
+			{
+				return false;
+			}
+		}
+		return acct(hash, a).retry.isEmpty();
+	}
+
+	/** One slice: true when there is more to read. Ledger thread. */
+	private boolean readGiven(String hash) throws IOException
+	{
+		AccountRuntime a = runtime.accountRuntime(hash);
+		if (a == null)
+		{
+			return false;
+		}
+		Given g = given.get(hash);
+		if (g == null || g.store != a.store)
+		{
+			g = new Given(a.store);
+			given.put(hash, g);
+		}
+		Given to = g;
+		long deadline = deadline();
+		boolean[] progressed = {false};
+		for (YearMonth m : a.store.months())
+		{
+			long from = to.upTo.getOrDefault(m, 0L), end = a.store.monthEnd(m);
+			long[] stoppedAt = {-1};
+			if (end > from)
+			{
+				a.store.scanMonthFrom(m, from, en ->
+				{
+					if (progressed[0] && System.nanoTime() > deadline)
+					{
+						stoppedAt[0] = JournalLines.offsetOf(en.getPosition());
+						throw AccountStore.StopScan.INSTANCE;
+					}
+					progressed[0] = true;
+					if (engineLot(en.getRecord()) && ((MovementRecord) en.getRecord()).getId().endsWith(GIVEN))
+					{
+						String id = ((MovementRecord) en.getRecord()).getId();
+						to.lots.add(id.substring(0, id.length() - GIVEN.length()) + GOT);
+					}
+				});
+				to.upTo.put(m, stoppedAt[0] >= 0 ? stoppedAt[0] : end);
+				if (stoppedAt[0] >= 0)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Whether the line uses units another account gave that the site doesn't have (yet). Ledger thread. */
+	private boolean linked(LedgerRecord r)
+	{
+		if (given.isEmpty())
+		{
+			return false;
+		}
+		if (r instanceof MovementRecord)
+		{
+			return isGiven(((MovementRecord) r).getId());
+		}
+		return r instanceof TransactionRecord && ((TransactionRecord) r).getInputs().stream()
+			.anyMatch(l -> l.getRef().startsWith("m:") && isGiven(l.getRef().substring(2)));
+	}
+
+	private boolean isGiven(String lot)
+	{
+		return lot.endsWith(GOT) && given.values().stream().anyMatch(g -> g.lots.contains(lot));
+	}
+
+	@Override
+	public int linkedWaiting()
+	{
+		return linkedWaiting;
+	}
+
+	@Override
+	public boolean laneFull()
+	{
+		return laneFull;
+	}
+
 	/** Where a scan over several slices stands. */
 	private static final class Scan
 	{
+		/** The accounts played now: the others share {@link #LANE}. Null: no limit (nothing is offered). */
+		Set<String> played;
 		final boolean derivedPhase;
 		final Set<String> only;
 		List<String> accounts;
@@ -475,6 +689,7 @@ public final class LedgerSync implements SyncLedger
 		Map<String, Set<Long>> flying = flying();
 		List<Outgoing> out = new ArrayList<>();
 		Scan scan = new Scan(derivedOf != null, derivedOf);
+		scan.played = runtime.read(runtime::playedAccounts).join();
 		sliced(() -> slice(scan, flying, max, out));
 		synchronized (inflight)
 		{
@@ -514,6 +729,10 @@ public final class LedgerSync implements SyncLedger
 					scan.accounts.add(hash);
 				}
 			}
+			if (scan.played != null)
+			{
+				scan.accounts.sort(java.util.Comparator.comparing(hash -> !scan.played.contains(hash)));
+			}
 		}
 		while (scan.account < scan.accounts.size())
 		{
@@ -527,11 +746,19 @@ public final class LedgerSync implements SyncLedger
 			}
 			String hash = scan.accounts.get(scan.account);
 			AccountRuntime a = writable(hash);
-			if (a == null)
+			boolean inLane = scan.played != null && !scan.played.contains(hash);
+			if (a == null || (inLane && scan.derivedPhase && !factsOffered.contains(hash)))
 			{
-				scan.nextAccount();
+				scan.nextAccount(); // (the site refuses a result before its fills)
 				continue;
 			}
+			if (inLane && lane <= 0)
+			{
+				laneFull = true;
+				return false; // the accounts after it aren't played either
+			}
+			int before = out.size();
+			int most = inLane ? Math.min(max, before + lane) : max;
 			Acct s = acct(hash, a);
 			Set<Long> fly = flying.getOrDefault(hash, Collections.emptySet());
 			JsonObject section = a.store.state().section(SECTION);
@@ -568,16 +795,27 @@ public final class LedgerSync implements SyncLedger
 					{
 						// the acct record registers the account: alone, until the site has it (another user's account
 						// would refuse every line)
-						registerFirst(hash, a, s, fly, now, max, out);
+						registerFirst(hash, a, s, fly, now, most, out);
+						lane -= inLane ? out.size() - before : 0;
 					}
 					scan.nextAccount();
 					continue;
 				}
-				dueRetries(hash, a, s, scan.derivedPhase, fly, now, max, out);
+				dueRetries(hash, a, s, scan.derivedPhase, fly, now, most, out);
 			}
-			if (!scanMonths(hash, a, s, scan, fly, max, out, deadline))
+			boolean through = scanMonths(hash, a, s, scan, fly, most, out, deadline);
+			if (inLane)
+			{
+				lane -= out.size() - before;
+				laneFull |= scan.full && lane <= 0;
+			}
+			if (!through)
 			{
 				return true; // out of time in this account
+			}
+			if (inLane && !scan.derivedPhase && !scan.full)
+			{
+				factsOffered.add(hash);
 			}
 			if (scan.derivedPhase && !scan.full)
 			{
@@ -643,14 +881,15 @@ public final class LedgerSync implements SyncLedger
 				boolean d = derived(r);
 				if (d != scan.derivedPhase)
 				{
-					if (d && off >= derivedCursor && !s.acked.contains(p) && !s.refused.contains(p) && !s.later.contains(p))
+					if (d && off >= derivedCursor && !s.acked.contains(p) && !s.refused.contains(p) && !s.later.contains(p)
+						&& !s.linked.contains(p))
 					{
 						// derived lines wait for a writer (or to be dropped)
 						s.derivedWaiting = true;
 					}
 					return;
 				}
-				if (done.contains(p) || s.retry.containsKey(p) || s.refused.contains(p) || s.later.contains(p)
+				if (done.contains(p) || s.retry.containsKey(p) || s.refused.contains(p) || s.later.contains(p) || s.linked.contains(p)
 					|| (!d && s.onSite != null && s.onSite.contains(hash(r))))
 				{
 					return;
@@ -672,6 +911,12 @@ public final class LedgerSync implements SyncLedger
 				JournalEntry up = newest(en, h);
 				if (up == null)
 				{
+					return;
+				}
+				if (linked(r))
+				{
+					s.linked.add(p);
+					s.dirty = true;
 					return;
 				}
 				if (siteSchema < PRODUCTS_SCHEMA && needsProducts(r))
@@ -882,6 +1127,18 @@ public final class LedgerSync implements SyncLedger
 	private static boolean registered(JsonObject section)
 	{
 		return section.has(REGISTERED) && section.get(REGISTERED).getAsBoolean();
+	}
+
+	/** The site has something of the account of this state. */
+	static boolean isRegistered(com.flippingutilities.v2.storage.AccountState state)
+	{
+		return state.json().has(SECTION) && state.json().get(SECTION).isJsonObject() && registered(state.json().getAsJsonObject(SECTION));
+	}
+
+	/** {@link #playedHere}, as far as it was found out. */
+	static boolean isPlayed(com.flippingutilities.v2.storage.AccountState state)
+	{
+		return state.json().has(SECTION) && state.json().get(SECTION).isJsonObject() && state.json().getAsJsonObject(SECTION).has(PLAYED);
 	}
 
 	private static boolean reconciled(JsonObject section)
@@ -1156,6 +1413,15 @@ public final class LedgerSync implements SyncLedger
 			settledVoids++;
 			return;
 		}
+		if (!s.linked.isEmpty() && derived(rec) && r.getReason() != null
+			&& (r.getReason().startsWith("UNKNOWN_REF m:") || r.getReason().startsWith("CRAFT_WITHOUT_PRODUCER")))
+		{
+			// made of one that waits for an account the player keeps here
+			s.retry.remove(p);
+			s.linked.add(p);
+			s.dirty = true;
+			return;
+		}
 		boolean ofProducts = needsProducts(rec)
 			|| (!s.later.isEmpty() && r.getReason() != null && r.getReason().startsWith("UNKNOWN_REF m:"));
 		if (ofProducts && siteSchema >= PRODUCTS_SCHEMA && "INVALID".equals(code))
@@ -1410,7 +1676,8 @@ public final class LedgerSync implements SyncLedger
 		{
 			return true; // pulled: the site has it
 		}
-		return !runtime.ledgerStore().dead(hash).contains(p) && !s.refused.contains(p) && !s.later.contains(p);
+		return !runtime.ledgerStore().dead(hash).contains(p) && !s.refused.contains(p) && !s.later.contains(p)
+			&& !s.linked.contains(p);
 	}
 
 	private boolean allVoidedHere(String hash, AccountRuntime a, List<String> txIds) throws IOException
@@ -1526,6 +1793,7 @@ public final class LedgerSync implements SyncLedger
 				s.retry.clear();
 				s.refused.clear();
 				s.later.clear();
+				s.linked.clear();
 				s.acctLine = null;
 				s.derivedWaiting = null;
 				section.remove(PUSHED);
@@ -1663,7 +1931,7 @@ public final class LedgerSync implements SyncLedger
 				// voids name no account: find the transaction's journal below
 				account = "";
 			}
-			if (only != null && !only.contains(account) && !account.isEmpty())
+			if ((only != null && !only.contains(account) && !account.isEmpty()) || leftOut.contains(account))
 			{
 				continue;
 			}
@@ -2036,7 +2304,7 @@ public final class LedgerSync implements SyncLedger
 				}
 				continue;
 			}
-			if (only != null && !only.contains(account))
+			if ((only != null && !only.contains(account)) || leftOut.contains(account))
 			{
 				continue;
 			}
@@ -2426,7 +2694,7 @@ public final class LedgerSync implements SyncLedger
 		}).join();
 		for (String hash : new ArrayList<>(unreconciled))
 		{
-			any |= reconcile(hash);
+			any |= !leftOut.contains(hash) && reconcile(hash);
 		}
 		return any;
 	}
@@ -2442,7 +2710,7 @@ public final class LedgerSync implements SyncLedger
 			for (String hash : runtime.upgradedAccounts())
 			{
 				AccountRuntime a = runtime.accountRuntime(hash);
-				if (a == null || !a.store.holdsLease() || a.store.isReadOnly())
+				if (a == null || !a.store.holdsLease() || a.store.isReadOnly() || leftOut.contains(hash))
 				{
 					continue;
 				}
@@ -2527,7 +2795,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
-			REPAIRS, LATER, SCHEMA, EDITS, VERIFIED,
+			REPAIRS, LATER, LINKED, SCHEMA, EDITS, VERIFIED,
 			JournalLedgerStore.DEAD})
 		{
 			out.remove(key);
@@ -3567,6 +3835,7 @@ public final class LedgerSync implements SyncLedger
 			}
 		}
 		out.removeAll(foreign);
+		out.removeAll(leftOut);
 		return out;
 	}
 
@@ -3685,6 +3954,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				s.retry.remove(p);
 				s.refused.remove(p);
+				s.linked.remove(p);
 				s.keepNot.remove(p);
 			}
 			s.dirty = true;

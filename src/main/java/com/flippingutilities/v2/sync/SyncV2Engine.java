@@ -181,6 +181,8 @@ public class SyncV2Engine
 	private final Map<String, Long> foreignUntil = new TreeMap<>();
 	/** Foreign accounts this PC writes itself (nothing of them is synced). */
 	private final Set<String> foreignWriters = new TreeSet<>();
+	/** Accounts the player keeps on this computer, as the last tick saw them ({@link SyncV2Host#leftOut}). */
+	private Set<String> leftOut = Collections.emptySet();
 	/** Accounts refused a lease or a push this session: never played on this PC (logged once each, status). */
 	private final Set<String> notPlayed = new TreeSet<>();
 	/** Local mode: accounts logged in here that write (one logged in meanwhile writes from then on). */
@@ -490,6 +492,20 @@ public class SyncV2Engine
 		}
 		Set<String> players = host.accounts();
 		boolean accounts = !players.equals(lastAccounts);
+		try
+		{
+			Set<String> out = host.leftOut();
+			if (!out.equals(leftOut))
+			{
+				leftOut = new TreeSet<>(out);
+				requested.set(true); // leases to give back, or a history to pull
+			}
+		}
+		catch (RuntimeException e)
+		{
+			failed(now, 0, "which accounts to leave out isn't known: " + e, new Counts(), false, SyncV2Status.Reason.SITE_ERROR);
+			return status;
+		}
 		// (who waits for a pull asks for one, also when this tick came between its question and its request)
 		boolean news = !answered.isEmpty() || requested.get() || accounts || now >= nextCheckAt;
 		if (now < nextSyncAt && !news && !again && !(recorded.get() && now - lastPushAt >= PUSH_GAP_MS) && !leaseDue(now, players))
@@ -539,7 +555,7 @@ public class SyncV2Engine
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			publish(SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
 				.rejected(counts.rejected).nextAttemptAt(nextContactAt()).refusedForGood(ledger.refusedForGood())
-				.orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)));
+				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)));
 		}
 		catch (Incompatible e)
 		{
@@ -645,6 +661,7 @@ public class SyncV2Engine
 		{
 			LeaseState s = leases.get(a);
 			out.put(a, foreign.contains(a) ? SyncV2Status.AccountState.OTHER_USER
+				: leftOut.contains(a) ? SyncV2Status.AccountState.LEFT_OUT
 				: stopped.contains(a) ? SyncV2Status.AccountState.REPAIRS_STOPPED
 				: held != null && held.containsKey(a) ? SyncV2Status.AccountState.CATCHING_UP
 				: merging.contains(a) ? SyncV2Status.AccountState.MERGING
@@ -825,6 +842,11 @@ public class SyncV2Engine
 		}
 		// back online: the accounts follow until their leases say who writes
 		goLocal(false);
+		ledger.round(leftOut);
+		if (held.keySet().removeAll(leftOut))
+		{
+			host.saveHeld(game, held);
+		}
 		if (cursor == 0 && !fromTheStart)
 		{
 			fromTheStart = true;
@@ -865,8 +887,17 @@ public class SyncV2Engine
 		}
 		// another osrs.cloud user's account: never leased here, the other accounts sync on (M1). Nothing of it is
 		// synced, so this PC writes its results itself, as without sync.
+		// Nor is one the player keeps here.
 		Set<String> foreign = foreign();
+		for (String a : leftOut)
+		{
+			if (mayWrite(a, players))
+			{
+				foreign.add(a);
+			}
+		}
 		wanted.removeAll(foreign);
+		wanted.removeAll(leftOut);
 		for (String a : foreign)
 		{
 			if (foreignWriters.add(a) && !local)
@@ -992,6 +1023,7 @@ public class SyncV2Engine
 				push(false, writers, false, counts, MAX_PAGES_PER_TICK);
 			}
 		}
+		again |= ledger.laneFull();
 		if (latest != null && latest > known)
 		{
 			requested.set(true); // somebody wrote during this round: pulled at the next tick
@@ -1093,7 +1125,10 @@ public class SyncV2Engine
 			{
 				setWriter(a, s, false);
 			}
-			foreignWriters.remove(a);
+			if (foreignWriters.remove(a) && !local)
+			{
+				ledger.setWriter(a, false);
+			}
 		}
 		host.saveHeld(game, held);
 		ledger.pullsAgain(fresh, byCursor);

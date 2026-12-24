@@ -58,6 +58,16 @@ public class CloudSnapshot
 		}
 	}
 
+	/** An account of this computer. */
+	@Value
+	public static class Account
+	{
+		String id;
+		String name;
+		/** Synced once the player signs in; else it stays on this computer. */
+		boolean synced;
+	}
+
 	@Builder.Default
 	SignIn signIn = SignIn.SIGNED_OUT;
 	/** Null: none. */
@@ -73,6 +83,14 @@ public class CloudSnapshot
 	long syncedAt;
 	/** LATER: when it starts. OFFLINE, SITE_ERROR: the next try. */
 	long nextAt;
+	/** What is sent, by name, also before the player signs in. */
+	@Builder.Default
+	List<Account> accounts = Collections.emptyList();
+	/** Names of old files whose account isn't known: they aren't sent. */
+	@Builder.Default
+	List<String> unknownFiles = Collections.emptyList();
+	/** Results that aren't sent because they use items bought on an account that stays here. */
+	int linkedWaiting;
 	/** Accounts the site has under another osrs.cloud user: they aren't synced. */
 	@Builder.Default
 	List<String> othersAccounts = Collections.emptyList();

@@ -420,6 +420,12 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		}
 
 		@Override
+		public java.util.Set<String> leftOut()
+		{
+			return runtime.leftOut().refresh();
+		}
+
+		@Override
 		public boolean standby()
 		{
 			// only the client that writes the profile syncs it (docs/v2/multi-client.md)

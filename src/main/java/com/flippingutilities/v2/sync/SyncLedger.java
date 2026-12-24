@@ -29,7 +29,28 @@ import lombok.Value;
 public interface SyncLedger
 {
 	/**
-	 * Up to {@code max} local lines not yet accepted by the server, oldest first. {@code derivedOf} null: facts and
+	 * A round starts: nothing of {@code leftOut} is offered by {@link #pending} or taken by {@link #applyRemote} from now on. An
+	 * account that isn't left out any more is one of {@link #newFolders}: what the site got meanwhile was let pass.
+	 */
+	default void round(Set<String> leftOut)
+	{
+	}
+
+	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
+	default int linkedWaiting()
+	{
+		return 0;
+	}
+
+	/** The round had more lines of accounts nobody plays now than it may offer ({@link #pending}): the next one goes on. */
+	default boolean laneFull()
+	{
+		return false;
+	}
+
+	/**
+	 * Up to {@code max} local lines not yet accepted by the server, oldest first, those of the accounts played now before all
+	 * others. {@code derivedOf} null: facts and
 	 * choices of every account (no derived line); otherwise the derived lines of those accounts only.
 	 */
 	List<Outgoing> pending(int max, Set<String> derivedOf);
