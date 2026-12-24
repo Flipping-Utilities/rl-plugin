@@ -415,6 +415,33 @@ public class V1SyncTest
 		}
 	}
 
+	/** "Add selected offers" in 1.x's GE history tab, after the upgrade: a trade it has already doesn't count again, a missed one counts. */
+	@Test
+	public void theGeHistoryAddedIn1xDoesntCountTwice() throws Exception
+	{
+		try (Fixture f = new Fixture(v1Account()))
+		{
+			AccountData d = readV1(f.root);
+			FlippingItem item = d.getTrades().stream().filter(i -> i.getItemId() == 100).findFirst().get();
+			// b9 (10 at 101) again, and one 1.x never saw
+			item.getHistory().getCompressedOfferEvents().add(fromGeHistory("again", 101, T0 + 9 * DAY + 3600_000));
+			item.getHistory().getCompressedOfferEvents().add(fromGeHistory("missed", 87, T0 + 9 * DAY + 3600_000));
+			writeAs1x(f.root, d, f.clock.get() + DAY);
+			f.sync.checkForExternalChanges();
+			Map<String, TradeRecord> now = latestTrades(f.store);
+			assertTrue(now.get("again").isExcluded());
+			assertTrue(now.get("again").getExtra(), now.get("again").getExtra().contains("\"v1dup\":\"b9\""));
+			assertFalse(now.get("missed").isExcluded());
+			assertFalse(now.get("b9").isExcluded());
+		}
+	}
+
+	private static OfferEvent fromGeHistory(String uuid, long price, long t)
+	{
+		return new OfferEvent(uuid, true, 100, 10, price, Instant.ofEpochMilli(t), -1, GrandExchangeOfferState.BOUGHT, -1, 5, 10, null, false,
+			NAME, null, price, 0, null);
+	}
+
 	@Test
 	public void deletedIn20StaysDeletedWhenTheFileStillHasIt() throws Exception
 	{
