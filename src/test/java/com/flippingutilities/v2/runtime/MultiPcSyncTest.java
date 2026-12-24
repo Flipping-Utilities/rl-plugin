@@ -6263,6 +6263,10 @@ public class MultiPcSyncTest
 				if (!x.isAccepted() && LEASE_CODES.contains(x.code()))
 				{
 					leaseRefusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));
+					if (records.get(i).getRecord() instanceof TransactionRecord)
+					{
+						resultsSent.remove(((TransactionRecord) records.get(i).getRecord()).getId()); // not there: its void can be unknown
+					}
 				}
 				if (records.get(i).getRecord() instanceof VoidRecord && "UNKNOWN_TRANSACTION".equals(x.code())
 					&& !resultsSent.contains(((VoidRecord) records.get(i).getRecord()).getTransactionId()))
@@ -6892,5 +6896,603 @@ public class MultiPcSyncTest
 			}
 		}
 		folderSuffix = suffix;
+	}
+
+	// ================================================================== accounts linked by a transfer
+
+	/** Main ({@link #main}) and Alt: units bought on one and sold on the other. */
+	private static final int WHIP = 4151, RUNE = 561;
+
+	private String main;
+	private String alt;
+
+	/** Two PCs. A played Main and B Alt, or each of them both, and nobody is logged in. */
+	private void linkedPcs(int id, boolean eachBoth) throws Exception
+	{
+		one = pc("A");
+		other = pc("B");
+		main = h("" + id);
+		alt = h("" + (id + 1));
+		one.start();
+		other.start();
+		for (String n : new String[]{main, alt})
+		{
+			for (Pc p : new Pc[]{one, other})
+			{
+				if (eachBoth || (p == one) == n.equals(main))
+				{
+					played(p, n);
+				}
+			}
+		}
+	}
+
+	/** Plays the account there for a moment: from then on that PC may write it. */
+	private void played(Pc p, String n) throws Exception
+	{
+		p.login(n, "Name " + n);
+		awaitTrue("opened", () -> p.rt.upgraded(n));
+		p.offer(n, 560, true, 1, 100);
+		settle();
+		p.logout(n);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+	}
+
+	private DecisionRecord moved(String from, String lot, long units, String to, long at)
+	{
+		return decision(from, DecisionOp.TRANSFER).ref(lot).from(0L).to(units).toAccount(to).madeAt(at).build();
+	}
+
+	/** The site's live results of an account: kind and profit. */
+	private String siteResults(String account) throws Exception
+	{
+		List<String> out = new ArrayList<>();
+		siteState().live.values().stream().filter(x -> account.equals(x.getAccount()) && x.getType() != TxKind.TRANSFER)
+			.forEach(x -> out.add(x.getType() + " " + x.getProfit()));
+		Collections.sort(out);
+		return String.join(", ", out);
+	}
+
+	/** Rounds with the leases renewed in between, or running out. */
+	private void rounds(int n, long ms) throws Exception
+	{
+		for (int i = 0; i < n; i++)
+		{
+			settle();
+			site.advance(ms);
+		}
+		settle();
+	}
+
+	/** Every PC, a new one and the site agree, and nothing is sent again and again. */
+	private void linkedAgree(String when) throws Exception
+	{
+		check(when);
+		int refused = leaseRefusals.size();
+		rounds(4, 20_000);
+		assertEquals(when + ": sent again though another PC writes it", refused, leaseRefusals.size());
+		Pc third = pc("C");
+		third.start();
+		rounds(1, 20_000);
+		check(when + ", a new PC");
+		third.stop();
+		pcs.remove(third);
+	}
+
+	/**
+	 * Main is played on one PC while Alt is played on the other, and units bought on Main are sold on Alt. Neither PC ever gets both
+	 * leases, whether they renew theirs or log out and let them run out: each writes its account's results, and the site has both.
+	 */
+	@Test
+	public void eachPcPlaysOneOfTwoLinkedAccounts() throws Exception
+	{
+		int id = 2_800;
+		for (boolean eachBoth : new boolean[]{false, true})
+		{
+			for (boolean renewed : new boolean[]{true, false})
+			{
+				String what = (eachBoth ? "each PC played both" : "each PC played one") + (renewed ? ", leases renewed" : ", leases run out");
+				linkedPcs(id += 10, eachBoth);
+				one.login(main, "Name " + main);
+				other.login(alt, "Name " + alt);
+				one.offer(main, WHIP, true, 5, 900);
+				String buy = one.lastTrade;
+				settle();
+				site.advance(10_000);
+				one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, site.now()), WHIP).join();
+				settle();
+				site.advance(10_000);
+				one.offer(main, WHIP, false, 1, 1_000);
+				other.offer(alt, WHIP, false, 2, 1_010);
+				settle();
+				if (!renewed)
+				{
+					one.logout(main);
+					other.logout(alt);
+				}
+				rounds(6, renewed ? 20_000 : LEASE_OVER_MS);
+				assertEquals(what, "FLIP 80", siteResults(main));
+				assertEquals(what, "FLIP 180", siteResults(alt));
+				linkedAgree(what);
+				startOver();
+			}
+		}
+	}
+
+	/** "Bought on another account" chosen on Main's PC while Alt's is off: the site has Main's flip before Alt's PC is on again. */
+	@Test
+	public void theOtherAccountsPcIsOff() throws Exception
+	{
+		int id = 2_900;
+		for (int m = 0; m < 16; m++)
+		{
+			boolean eachBoth = (m & 1) != 0, altSold = (m & 2) != 0, restart = (m & 4) != 0, local = (m & 8) != 0;
+			String what = (eachBoth ? "each PC played both" : "each PC played one") + (altSold ? ", Alt sold the others" : "")
+				+ (restart ? ", a restart" : "") + (local ? ", chosen offline" : "");
+			linkedPcs(id += 10, eachBoth);
+			one.login(main, "Name " + main);
+			other.login(alt, "Name " + alt);
+			other.offer(alt, WHIP, true, 5, 900);
+			String buy = other.lastTrade;
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			if (altSold)
+			{
+				other.offer(alt, WHIP, false, 3, 950);
+			}
+			one.offer(main, WHIP, false, 2, 1_000);
+			settle();
+			other.logout(alt);
+			settle();
+			other.stop();
+			site.advance(LEASE_OVER_MS);
+			if (local)
+			{
+				one.net.offline = true;
+				for (int i = 0; i < 40; i++)
+				{
+					one.tick();
+					site.advance(600_000);
+				}
+			}
+			DecisionRecord d = moved(alt, "f:" + buy + ":0", 2, main, before);
+			one.rt.engine().apply(alt, altSold ? d.toBuilder().from(3L).to(5L).build() : d, WHIP).join();
+			if (restart)
+			{
+				one.stop();
+				one.restart();
+				one.login(main, "Name " + main);
+			}
+			if (local)
+			{
+				one.tick();
+				one.net.offline = false;
+				site.advance(600_000);
+			}
+			rounds(6, 20_000);
+			assertEquals(what + ", Alt's PC is off", "FLIP 160", siteResults(main));
+			other.start();
+			rounds(6, 20_000);
+			other.login(alt, "Name " + alt);
+			rounds(4, 20_000);
+			assertEquals(what, "FLIP 160", siteResults(main));
+			assertEquals(what, altSold ? "FLIP 93" : "", siteResults(alt));
+			linkedAgree(what);
+			startOver();
+		}
+	}
+
+	/** Alt's PC never played Main. It takes a move to Main back while nobody plays Main: Main's PC sees to it that the site follows. */
+	@Test
+	public void aMoveTakenBackByThePcThatNeverPlayedMain() throws Exception
+	{
+		int id = 3_700;
+		for (boolean restart : new boolean[]{false, true})
+		{
+			linkedPcs(id += 10, false);
+			one.login(main, "Name " + main);
+			other.login(alt, "Name " + alt);
+			other.offer(alt, WHIP, true, 5, 900);
+			String buy = other.lastTrade;
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.offer(main, WHIP, false, 2, 1_000);
+			settle();
+			DecisionRecord d = moved(alt, "f:" + buy + ":0", 2, main, before);
+			one.rt.engine().apply(alt, d, WHIP).join();
+			rounds(4, 20_000);
+			assertEquals("FLIP 160", siteResults(main));
+			one.logout(main);
+			if (restart)
+			{
+				one.stop();
+				one.restart();
+			}
+			rounds(2, LEASE_OVER_MS);
+			other.rt.engine().apply(alt, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+			rounds(4, 20_000);
+			assertEquals(restart ? "after a restart" : "logged out", "", siteResults(main));
+			linkedAgree("taken back");
+			assertFalse("and lets go of it", one.engine.isWriter(main));
+			startOver();
+		}
+	}
+
+	/** Both PCs use the same units of Alt before either knows what the other did: the site and both PCs end with the same results. */
+	@Test
+	public void bothPcsUseTheSameUnits() throws Exception
+	{
+		int id = 3_100;
+		for (int m = 0; m < 12; m++)
+		{
+			boolean eachBoth = (m & 1) != 0, altFirst = (m & 2) != 0;
+			String what = new String[]{"Alt sells them too", "moved to Main twice", "Alt sells them too, then taken back"}[m / 4]
+				+ (eachBoth ? ", each PC played both" : ", each PC played one") + (altFirst ? ", Alt's PC first" : ", Main's PC first");
+			linkedPcs(id += 10, eachBoth);
+			one.login(main, "Name " + main);
+			other.login(alt, "Name " + alt);
+			settle();
+			other.offer(alt, WHIP, true, 5, 900);
+			String lot = "f:" + other.lastTrade + ":0";
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.offer(main, WHIP, false, 4, 1_000);
+			settle();
+			DecisionRecord mine = moved(alt, lot, 2, main, before);
+			one.rt.engine().apply(alt, mine, WHIP).join();
+			site.advance(500);
+			if (m / 4 == 1)
+			{
+				other.rt.engine().apply(alt, moved(alt, lot, 1, main, before), WHIP).join();
+			}
+			else
+			{
+				other.offer(alt, WHIP, false, 4, 950);
+			}
+			(altFirst ? other : one).tick();
+			(altFirst ? one : other).tick();
+			rounds(8, 20_000);
+			check(what);
+			if (m / 4 == 2)
+			{
+				one.rt.engine().apply(alt, mine.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+				rounds(8, 20_000);
+			}
+			linkedAgree(what);
+			startOver();
+		}
+	}
+
+	/**
+	 * Alt takes a set apart and Main sells a piece of it, moved over. Then the recipe changes, on the PC of either account: the flip that
+	 * the site had of Main goes or changes with it, though Main's PC writes that one and Alt's PC the lot it was made of.
+	 */
+	@Test
+	public void aRecipeChangesAfterItsPieceWasMoved() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return; // these recipes don't go up
+		}
+		int id = 3_300;
+		for (String then : new String[]{"a cheaper set", "the cheaper set deleted", "taken back", "taken back and chosen again"})
+		{
+			for (boolean onMains : new boolean[]{false, true})
+			{
+				String what = then + (onMains ? ", on Main's PC" : ", on Alt's PC");
+				linkedPcs(id += 10, false);
+				one.login(main, "Name " + main);
+				other.login(alt, "Name " + alt);
+				settle();
+				long early = site.now();
+				site.advance(60_000);
+				String cheap = then.contains("deleted") ? trades(other, alt, SET, true, 1, 600_000, early) : null;
+				trades(other, alt, SET, true, 1, 1_000_000, site.now());
+				DecisionRecord recipe = takeApart(other, alt, trades(other, alt, PIECE_1, false, 1, 700_000, site.now()), 1);
+				String lot = "m:" + recipe.getId() + ".co0";
+				settle();
+				site.advance(10_000);
+				one.rt.engine().apply(alt, moved(alt, lot, 1, main, site.now()), PIECE_2).join();
+				settle();
+				site.advance(10_000);
+				trades(one, main, PIECE_2, false, 1, 400_000, site.now());
+				rounds(4, 20_000);
+				String was = siteResults(main);
+				assertTrue(what + ": Main has a flip: " + was, was.startsWith("FLIP "));
+				check(what + ", before");
+
+				Pc p = onMains ? one : other;
+				DecisionRecord undone = recipe.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build();
+				if (then.equals("a cheaper set"))
+				{
+					trades(p, alt, SET, true, 1, 600_000, early);
+				}
+				else if (cheap != null)
+				{
+					p.rt.engine().append(alt, Collections.singletonList(
+						p.trade(alt, cheap).toBuilder().deleted(true).modifiedAt(site.now()).build())).join();
+				}
+				else
+				{
+					p.rt.engine().apply(alt, undone).join();
+				}
+				rounds(4, 20_000);
+				org.junit.Assert.assertNotEquals(what + ": Main's flip follows", was, siteResults(main));
+				check(what);
+				if (then.endsWith("again"))
+				{
+					site.advance(1_000);
+					(onMains ? other : one).rt.engine().apply(alt, recipe.toBuilder().modifiedAt(site.now()).build()).join();
+					rounds(4, 20_000);
+				}
+				linkedAgree(what);
+				startOver();
+			}
+		}
+	}
+
+	/**
+	 * Main's PC had sync off, so its journal of Alt has Main's flip, too. It turns sync on while the other PC plays Main or Alt: it sends
+	 * nothing the site would refuse every round, and what it made goes up once it writes that account.
+	 */
+	@Test
+	public void linkedWithSyncOffThenOn() throws Exception
+	{
+		int id = 3_400;
+		for (String plays : new String[]{"nothing", "Main", "Alt"})
+		{
+			for (int m = 0; m < 4; m++)
+			{
+				boolean restart = (m & 1) != 0, changed = (m & 2) != 0;
+				String what = "the other PC plays " + plays + (restart ? ", a restart" : "") + (changed ? ", chosen twice" : "");
+				linkedPcs(id += 10, true);
+				one.stop();
+				one.signedIn = false;
+				one.restart();
+				one.login(alt, "Name " + alt);
+				one.offer(alt, WHIP, true, 5, 900);
+				String buy = one.lastTrade;
+				site.advance(10_000);
+				long before = site.now() - 1;
+				one.logout(alt);
+				one.login(main, "Name " + main);
+				one.offer(main, WHIP, false, 2, 1_000);
+				DecisionRecord d = moved(alt, "f:" + buy + ":0", 2, main, before);
+				one.rt.engine().apply(alt, d, WHIP).join();
+				if (changed)
+				{
+					site.advance(1_000);
+					one.rt.engine().apply(alt, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+					site.advance(1_000);
+					one.rt.engine().apply(alt, moved(alt, "f:" + buy + ":0", 2, main, before), WHIP).join();
+				}
+				String there = plays.equals("Main") ? main : alt;
+				if (!plays.equals("nothing"))
+				{
+					one.logout(main);
+					other.login(there, "Name " + there);
+					settle();
+				}
+				one.signedIn = true;
+				if (restart)
+				{
+					one.stop();
+					one.restart();
+				}
+				rounds(6, 20_000);
+				assertEquals(what, "FLIP 160", siteResults(main));
+				check(what);
+				int refused = leaseRefusals.size();
+				rounds(4, 20_000);
+				assertEquals(what + ": sent again though another PC writes it", refused, leaseRefusals.size());
+				if (!plays.equals("nothing"))
+				{
+					other.logout(there);
+					settle();
+					other.stop();
+					site.advance(LEASE_OVER_MS);
+				}
+				one.login(main, "Name " + main);
+				one.offer(main, WHIP, true, 1, 910);
+				one.offer(main, WHIP, false, 1, 1_000);
+				rounds(4, 20_000);
+				assertEquals(what, "FLIP 160, FLIP 70", siteResults(main));
+				linkedAgree(what);
+				startOver();
+			}
+		}
+	}
+
+	/** What Main's PC made offline stays there while the other PC writes Main, and goes up once this PC writes it. */
+	@Test
+	public void madeOfflineForAnAccountWrittenElsewhere() throws Exception
+	{
+		linkedPcs(3_500, true);
+		one.login(alt, "Name " + alt);
+		one.offer(alt, WHIP, true, 5, 900);
+		String buy = one.lastTrade;
+		settle();
+		other.login(main, "Name " + main);
+		site.advance(10_000);
+		long before = site.now() - 1;
+		other.offer(main, WHIP, false, 2, 1_000);
+		settle();
+		one.net.offline = true;
+		other.net.offline = true;
+		one.rt.engine().apply(alt, moved(alt, "f:" + buy + ":0", 2, main, before), WHIP).join();
+		for (int i = 0; i < 40; i++)
+		{
+			one.tick(); // long enough to write its accounts alone
+			site.advance(600_000);
+		}
+		other.stop();
+		one.net.offline = false;
+		site.advance(600_000);
+		rounds(6, 20_000);
+		assertEquals("the other PC is off, and its lease ran out", "FLIP 160", siteResults(main));
+		other.net.offline = false;
+		other.start();
+		rounds(4, 20_000);
+		linkedAgree("made offline");
+	}
+
+	/** Random play of two linked accounts on two PCs; -Dv2.linked.runs and -Dv2.linked.seed for more, or one of them again. */
+	@Test
+	public void randomPlayOfLinkedAccounts() throws Exception
+	{
+		Long given = Long.getLong("v2.linked.seed");
+		long from = given != null ? given : Long.getLong("v2.linked.from", 1);
+		int runs = given != null ? 1 : Integer.getInteger("v2.linked.runs", 6);
+		for (long seed = from; seed < from + runs; seed++)
+		{
+			StringBuilder story = new StringBuilder("-Dv2.linked.seed=" + seed);
+			try
+			{
+				randomLinked(new Random(seed), story, 5_000 + (int) (seed % 1_000) * 2, seed % 3 == 0);
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError(story + NL + e.getMessage(), e);
+			}
+			startOver();
+		}
+	}
+
+	/** @param apart Main stays on one PC and Alt on the other, and both play at once */
+	private void randomLinked(Random rnd, StringBuilder story, int id, boolean apart) throws Exception
+	{
+		linkedPcs(id, !apart);
+		Pc[] on = {one, other};
+		String[] acc = {main, alt};
+		String[] playing = {null, null};
+		List<Object[]> buys = new ArrayList<>();
+		List<DecisionRecord> moves = new ArrayList<>();
+		Map<String, Integer> itemOf = new java.util.HashMap<>();
+		story.append(apart ? ", each PC plays its own" : ", both PCs play both");
+		for (int step = 0; step < 30; step++)
+		{
+			int k = rnd.nextInt(2);
+			Pc p = on[k];
+			int item = rnd.nextBoolean() ? WHIP : RUNE;
+			int what = step < 4 ? 0 : rnd.nextInt(19);
+			story.append(NL).append(step).append(' ').append(p).append(": ");
+			if (what < 9)
+			{
+				int who = apart ? k : rnd.nextInt(2);
+				if (acc[who].equals(playing[1 - k]))
+				{
+					on[1 - k].logout(acc[who]);
+					playing[1 - k] = null;
+				}
+				if (!acc[who].equals(playing[k]))
+				{
+					if (playing[k] != null)
+					{
+						p.logout(playing[k]);
+					}
+					settle();
+					site.advance(LEASE_OVER_MS);
+					p.login(acc[who], "Name " + acc[who]);
+					playing[k] = acc[who];
+					settle();
+				}
+				boolean buy = rnd.nextInt(5) < 3;
+				int n = 1 + rnd.nextInt(9);
+				p.offer(acc[who], item, buy, n, buy ? 900 + rnd.nextInt(50) : 1_000 + rnd.nextInt(50));
+				story.append(who == 0 ? "Main" : "Alt").append(buy ? " buys " : " sells ").append(n).append(" of ").append(item);
+				if (buy)
+				{
+					buys.add(new Object[]{who, item, p.lastTrade, Math.max(1, n / 2), site.now()});
+				}
+			}
+			else if (what < 13 && !buys.isEmpty())
+			{
+				Object[] b = buys.get(rnd.nextInt(buys.size()));
+				int who = (Integer) b[0];
+				int n = 1 + rnd.nextInt((Integer) b[3]);
+				DecisionRecord m = moved(acc[who], "f:" + b[2] + ":0", n, acc[1 - who], Math.max((Long) b[4] + 1, site.now() - rnd.nextInt(20) * 60_000));
+				story.append("moves ").append(n).append(" of ").append(b[1]).append(" from ").append(who == 0 ? "Main" : "Alt");
+				if (chosen(p, m, (Integer) b[1], story))
+				{
+					moves.add(m);
+					itemOf.put(m.getId(), (Integer) b[1]);
+				}
+			}
+			else if (what < 15 && !moves.isEmpty())
+			{
+				DecisionRecord m = moves.remove(rnd.nextInt(moves.size()));
+				story.append("takes a move back");
+				site.advance(1_000);
+				settle();
+				chosen(p, m.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), itemOf.get(m.getId()), story);
+			}
+			else if (what == 15 || what == 16)
+			{
+				story.append(what == 15 ? "restarts" : "crashes");
+				if (what == 16)
+				{
+					p.crash();
+				}
+				else
+				{
+					p.stop();
+				}
+				playing[k] = null;
+				p.restart();
+			}
+			else if (what == 17)
+			{
+				story.append("is offline for a day");
+				p.net.offline = true;
+				for (int i = 0; i < 10; i++)
+				{
+					p.tick();
+					on[1 - k].tick();
+					site.advance(8_640_000);
+				}
+				p.net.offline = false;
+			}
+			else
+			{
+				int who = rnd.nextInt(2);
+				story.append("calculates ").append(who == 0 ? "Main" : "Alt");
+				p.rt.engine().rebuild(acc[who]).join();
+			}
+			site.advance(30_000);
+			if (rnd.nextInt(3) == 0)
+			{
+				rounds(4, LEASE_OVER_MS);
+				check("step " + step);
+			}
+		}
+		rounds(4, LEASE_OVER_MS);
+		linkedAgree("at the end");
+		for (Pc p : on)
+		{
+			p.rt.engine().rebuild(main).join();
+			p.rt.engine().rebuild(alt).join();
+		}
+		rounds(4, LEASE_OVER_MS);
+		linkedAgree("calculated again");
+	}
+
+	/** Whether the ledger took it: it refuses units that aren't there any more. */
+	private static boolean chosen(Pc p, DecisionRecord d, int item, StringBuilder story)
+	{
+		try
+		{
+			p.rt.engine().apply(d.getAccount(), d, item).join();
+			return true;
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			story.append(" (refused)");
+			return false;
+		}
 	}
 }
