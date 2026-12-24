@@ -574,6 +574,28 @@ public class FillCoalescerTest
 		}
 	}
 
+	/** 1.x rounds what an order cost, so what it recorded of a cheap item can be more than the order has cost with the next units. */
+	@Test
+	public void anEstimateAboveWhatTheOrderCostDoesNotStopItsNextFills() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc-estimate")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(snap("t", 1, 4, 400, TradeState.ACTIVE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			c.flushAll();
+			// another PC's lines of the same order
+			s.append(Arrays.asList(snap("t", 1, 7, 700, TradeState.ACTIVE, T0 + 2 * MIN), FillRecord.builder().tradeId("t").seq(1)
+				.itemId(500).buy(true).qty(3).spent(500).atMin(T0 + MIN).atMax(T0 + 2 * MIN).quality(Quality.LEGACY).build()));
+			c.catchUp();
+			c.observe(snap("t", 1, 9, 880, TradeState.ACTIVE, T0 + 3 * MIN), T0 + 3 * MIN, T0 + 3 * MIN, Quality.LIVE);
+			c.flushAll();
+			c.observe(snap("t", 1, 10, 980, TradeState.COMPLETE, T0 + 4 * MIN), T0 + 4 * MIN, T0 + 4 * MIN, Quality.LIVE);
+			assertEquals("every unit once", 10, fills(s).stream().mapToLong(FillRecord::getQty).sum());
+			assertEquals("what is above 900 is known from there on", 980, fills(s).stream().mapToLong(FillRecord::getSpent).sum());
+			assertEquals(TradeState.COMPLETE, trades(s).get("t").getState());
+		}
+	}
+
 	@Test
 	public void fillsNeverGoBackwards() throws Exception
 	{

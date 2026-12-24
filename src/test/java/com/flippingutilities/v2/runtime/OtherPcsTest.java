@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.runtime.GameSim.Order;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.junit.Test;
@@ -390,6 +391,26 @@ public class OtherPcsTest extends RecordingFixture
 		assertUnits("once", 400, ITEM);
 	}
 
+	/** The other PC's order comes late here: a login finds its slot empty, the next one, right after it, shows it. */
+	@Test
+	public void theirOrderComesAtTheNextLogin() throws Exception
+	{
+		start(207);
+		game.slots[5] = new Order(555, true, 10, 50);
+		login();
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		assertEquals("not in the GE", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
+		logout();
+		now.addAndGet(20_000);
+		runs(0, 500);
+		login();
+		answer();
+		logout();
+		assertUnits("once", 500, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
 	/** What moved while logged out keeps the time range it has from the last logout, however long it waits. */
 	@Test
 	public void theWaitDoesntMoveTheFills() throws Exception
@@ -459,6 +480,61 @@ public class OtherPcsTest extends RecordingFixture
 			rest();
 			logout();
 			assertUnits("kept in .pending", 1000, ITEM);
+			assertEquals(1, trades(c, ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+			pulls.clear();
+		}
+	}
+
+	/**
+	 * A 1.x client found the order running and recorded nothing of it. It was over when 2.0 looked, and that look waited: the
+	 * client stopped before the other PCs answered, or a minute passed. Neither the next session nor that minute says anything about
+	 * what was known then (seed 90083).
+	 */
+	@Test
+	public void whatA1xClientFoundRunningIsKnownAfterTheWaitToo() throws Exception
+	{
+		for (String meanwhile : new String[]{"closed", "crashed", "a minute"})
+		{
+			start(83 + meanwhile.length());
+			game.place(0, ITEM, true, 10, 50);
+			game.fill(0, 4);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			assertEquals("a 1.x client records an offer with its next change", Collections.emptyList(), x.shows(game.slots, now.addAndGet(600)));
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			now.addAndGet(600_000);
+			game.fill(0, 6);
+			login();
+			now.addAndGet(60_000);
+			if (meanwhile.equals("a minute"))
+			{
+				c.rt.tickNow().join();
+			}
+			else
+			{
+				game.close();
+				if (meanwhile.equals("crashed"))
+				{
+					crash(c);
+				}
+				else
+				{
+					close(c);
+				}
+				c = client();
+				sync(c);
+				plugIn(c);
+				login();
+			}
+			assertUnits("waits", 0, ITEM);
+			answer();
+			logout();
+			assertUnits(meanwhile + ": it was seen running", 10, ITEM);
 			assertEquals(1, trades(c, ITEM).size());
 			tearDownClients();
 			clients.clear();

@@ -150,6 +150,11 @@ public class RandomPlayTest extends RecordingFixture
 				failed.add("seed " + s);
 				System.out.println("RANDOM PLAY FAILED " + e.getMessage());
 			}
+			catch (Exception e)
+			{
+				failed.add("seed " + s + " " + e);
+				System.out.println("RANDOM PLAY FAILED seed " + s + " " + e + " " + log);
+			}
 		}
 		System.out.println("RANDOM PLAY " + count + " seeds from " + from + ", failed " + failed);
 		System.out.println("RANDOM PLAY did " + did);
@@ -975,7 +980,7 @@ public class RandomPlayTest extends RecordingFixture
 				.offerPrice((long) o.price).totalQty(o.total).filledQty(filled).spent(second.spent)
 				.state(filled == o.total ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(now.get() - 1000)
 				.updatedAt(now.get()).source("plugin").build();
-			comeIn(() -> synced(placed, filled, second.spent), second);
+			comeIn(() -> synced(placed, filled, placed.getSpent()), second); // (the order can have gone on when they come)
 			return;
 		}
 		second.filled = 0;
