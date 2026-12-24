@@ -2606,6 +2606,11 @@ public class MultiPcSyncTest
 			String who = when + ": " + p;
 			assertEquals(who, plus(wrongHad, wrong.equals(owner)), counted(p.rt, wrong));
 			assertEquals(who, plus(rightHad, right.equals(owner)), counted(p.rt, right));
+			for (String hash : both)
+			{
+				assertEquals(who + ": what was given back isn't something the player deleted", 0, new TradeEdits(() -> p.rt, () -> java.time.ZoneOffset.UTC)
+					.read(hash, 561).rows().stream().filter(r -> r.key.startsWith(TradeEdits.DELETED)).count());
+			}
 			State l = p.localState(both);
 			assertEquals(who + " transactions" + NL + diff(s.liveJson, l.liveJson), s.liveJson, l.liveJson);
 			assertEquals(who + NL + p.dumpItem(wrong, LOGS) + p.dumpItem(right, LOGS), s.profit,
