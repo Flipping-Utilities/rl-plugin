@@ -376,8 +376,13 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settler.settled(account);
-			if (sync.waitingItems.containsKey(account) || sync.waitingWide.contains(account))
+			if (!sync.writes(account))
 			{
+				if (!sync.waitingItems.containsKey(account))
+				{
+					// it has no result: perhaps because the player deleted what the site's results are about
+					sync.waitingWide.add(account);
+				}
 				sync.waitingAccounts.add(account);
 			}
 			return null;

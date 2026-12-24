@@ -690,6 +690,52 @@ public class MultiPcSyncTest
 		assertEquals("rebuilt", Set.of(kept), siteState().accounts);
 	}
 
+	/** The only sale is deleted offline, and the account rebuilt: it has no result left that says so, yet the site has to hear of it without a login. */
+	@Test
+	public void theLastSaleIsDeletedOfflineAndTheAccountRebuilt() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (boolean second : new boolean[]{false, true})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER);
+			Pc a = pc("A");
+			a.seedEmpty("Last", x);
+			a.start();
+			a.awaitUpgraded("Last");
+			a.login(x, "Last");
+			a.flip(x, 1333, 10, 9_000, 9_700);
+			String sold = a.lastTrade;
+			a.logout(x);
+			settle();
+			if (second)
+			{
+				pc("B").start();
+				settle();
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("sold");
+			assertEquals(1, siteState().live.size());
+			a.net.offline = true;
+			site.advance(60_000);
+			a.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(sold).build(), 1333).join();
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			settle();
+			site.advance(LEASE_OVER_MS);
+			a.net.offline = false;
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(Collections.emptyMap(), siteState().liveJson);
+			check("deleted");
+			sameOnANewPc("a new PC", a, x);
+			assertEquals(Collections.emptySet(), a.rt.engine().waitingForWriter());
+			anotherUser();
+		}
+		folderSuffix = suffix;
+	}
+
 	/**
 	 * The site lost its data, which isn't a delete: everything goes up again. Also when the session that heard of it sent nothing, and for
 	 * an account that wasn't open then.
