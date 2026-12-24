@@ -127,6 +127,17 @@ public interface SyncLedger
 	{
 	}
 
+	/** The record format the site reads ({@code schema} of its hello): what an older one would cut or refuse waits for a newer. */
+	default void siteSchema(int schema)
+	{
+	}
+
+	/** An answer didn't fit the format the last hello said (the site is being replaced by a newer one): ask again. */
+	default boolean schemaInDoubt()
+	{
+		return false;
+	}
+
 	/** Accounts whose repairs stopped: the site kept refusing what this PC derives (status). */
 	default Set<String> repairsStopped()
 	{
