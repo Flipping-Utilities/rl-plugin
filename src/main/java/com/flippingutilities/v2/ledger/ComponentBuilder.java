@@ -424,6 +424,17 @@ final class ComponentBuilder
 					movements.merge(Edits.idOf(r), o, LastVersions::later);
 				}
 			}
+			for (int i = lines.size() - 1; i >= 0; i--)
+			{
+				// (a version can be written again behind another one: it arrived with its first line, on every PC)
+				JournalLine first = lines.get(i);
+				LedgerRecord r = first.line.getRecord();
+				if (Edits.idOf(r) != null)
+				{
+					(r instanceof MovementRecord ? movements : choiceLines).computeIfPresent(Edits.idOf(r),
+						(id, last) -> last.line.getRecord().equals(r) ? first : last);
+				}
+			}
 			for (JournalLine o : choiceLines.values())
 			{
 				if (o.line.getRecord() instanceof DecisionRecord)

@@ -146,6 +146,9 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
 
 - **The latest edit stands**, wherever it was made: the marks of a trade (excluded, deleted, pool, note) and the choices. A line of
   the site that is older than ours, or the same edit with something cut out, is followed by ours again, which also goes up.
+  Edit times count as they are, on the site too, also those of a PC whose clock is ahead: an edit is dated after the version it
+  replaces. Two PCs that change the same version apart from each other can both date theirs right after it. The site keeps the one it
+  gets first, and so does every PC: on the one that made the other, the site's line is written again behind it.
 - **1.x didn't say when it marked a trade.** Such a mark counts from the offer's own time: it wins over a value nobody ever set, and
   loses to any edit made since. Without a time the site kept its own "not excluded" (a tie), the pull brought that back, and the
   duplicates 1.x had saved twice were traded again.

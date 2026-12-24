@@ -2326,7 +2326,7 @@ public final class LedgerSync implements SyncLedger
 	private static LatestEdits.Again editedNow(LatestEdits.Again x)
 	{
 		return new LatestEdits.Again(((DecisionRecord) x.record).toBuilder()
-			.modifiedAt(com.flippingutilities.v2.ledger.Edits.changedAt(x.record) + 1).build(), x.items, true);
+			.modifiedAt(com.flippingutilities.v2.ledger.Edits.changedAt(x.record) + 1).build(), x.items, true, x.after);
 	}
 
 	private List<StoredRecord> lines(List<LatestEdits.Again> again)
@@ -2335,7 +2335,7 @@ public final class LedgerSync implements SyncLedger
 		long now = runtime.options().now();
 		for (LatestEdits.Again x : again)
 		{
-			out.add(StoredRecord.of(now, x.items, x.record));
+			out.add(StoredRecord.of(Math.max(now, x.after), x.items, x.record));
 		}
 		return out;
 	}

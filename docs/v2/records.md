@@ -320,7 +320,8 @@ needs `orderTime(re-buy) > orderTime(sale)`. `user` and `legacy` transactions ar
 **Replay** (`ComponentBuilder.replay`: every recalculation from the journal, on every PC):
 
 1. Of everything the player can edit, the last version only: the greatest `mt` (`Edits.changedAt`; a trade's facts are those of its
-   newest line, its marks those set last).
+   newest line, its marks those set last). Of two versions of one moment the line that arrived last; `LatestEdits` sees to it that this
+   is the site's. A version written again counts from the arrival of its first line, as on a PC that only has that one.
 2. Trades with their last marks go first: what is excluded or deleted never counted, whenever that was decided.
 3. Fills and movements by arrival (`@a`), those of one millisecond by their own time.
 4. Choices in the order of their last edit (`mt`, else the arrival their line carries, then id), but not before the fills and

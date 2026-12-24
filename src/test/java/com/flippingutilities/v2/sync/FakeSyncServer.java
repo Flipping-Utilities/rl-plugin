@@ -681,7 +681,7 @@ public final class FakeSyncServer
 			pushing = cutCopy(pushing);
 			r = HttpSyncTransport.decode(pushing.deepCopy()).getRecord();
 		}
-		else if (r instanceof DecisionRecord && old != null && !old.json.equals(pushing) && editedAt(old.json, false, old.at) == editedAt(pushing))
+		else if (r instanceof DecisionRecord && old != null && !old.json.equals(pushing) && editedAt(old.json) == editedAt(pushing))
 		{
 			if (cutCopy(old.json).equals(pushing))
 			{
@@ -708,7 +708,7 @@ public final class FakeSyncServer
 				return SyncResult.rejected(r.kind(), id, problem, null); // not "merged": the lot goes again when this PC writes
 			}
 		}
-		if (old != null && !lot && editedAt(pushing, movement, clock.getAsLong()) <= editedAt(old.json, movement, old.at))
+		if (old != null && !lot && editedAt(pushing, movement) <= editedAt(old.json, movement))
 		{
 			return new SyncResult(r.kind(), id, SyncResult.MERGED, null, null, Collections.emptyList());
 		}
@@ -733,14 +733,13 @@ public final class FakeSyncServer
 
 	private long editedAt(com.google.gson.JsonObject o)
 	{
-		return editedAt(o, false, clock.getAsLong());
+		return editedAt(o, false);
 	}
 
-	/** (merge.ts clampMt) */
-	private static long editedAt(com.google.gson.JsonObject o, boolean mtOnly, long writtenAt)
+	/** The time of the edit as it is, whatever the site's clock says (push.ts mtOf). */
+	private static long editedAt(com.google.gson.JsonObject o, boolean mtOnly)
 	{
-		long at = o.has("mt") ? o.get("mt").getAsLong() : !mtOnly && o.has("a") ? o.get("a").getAsLong() : 0;
-		return Math.min(at, writtenAt + 3_600_000L);
+		return o.has("mt") ? o.get("mt").getAsLong() : !mtOnly && o.has("a") ? o.get("a").getAsLong() : 0;
 	}
 
 	/** merge.ts mergeTradeRecord: the fuller offer's facts, the later edit's user fields, everything else kept. */
@@ -768,7 +767,7 @@ public final class FakeSyncServer
 		boolean facts = t.getFilledQty() != old.getFilledQty() ? t.getFilledQty() > old.getFilledQty()
 			: ended != had ? ended : t.getUpdatedAt() > old.getUpdatedAt();
 		pick(out, facts ? b : a, facts ? a : b, true, "f", "sp", "st", "u", "q", "p", "tk", "sl");
-		boolean user = (b.has("mt") ? editedAt(b) : 0) > (a.has("mt") ? editedAt(a, false, prev.at) : 0);
+		boolean user = (b.has("mt") ? editedAt(b) : 0) > (a.has("mt") ? editedAt(a) : 0);
 		pick(out, user ? b : a, null, false, "n", "x", "del", "pl", "mt");
 		pick(out, a, b, true, "src");
 		out.addProperty("c", Math.min(old.getCreatedAt(), t.getCreatedAt()));

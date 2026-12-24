@@ -7118,6 +7118,54 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A PC whose clock is ahead deletes a purchase, the other one brings it back, and then the first one sends its whole history again: the
+	 * version it replaced goes up once more, and stays replaced on the site as on both PCs.
+	 */
+	@Test
+	public void aReplacedEditThatIsSentAgainStaysReplaced() throws Exception
+	{
+		String suffix = folderSuffix;
+		long min = 60_000, hour = 60 * min;
+		for (long ahead : new long[]{2 * hour, 24 * hour})
+		{
+			for (long later : new long[]{min, 90 * min, 3 * hour})
+			{
+				String what = "the clock " + ahead / hour + " h ahead, sent again " + later / min + " min later";
+				newAccount(2_260);
+				String hash = h(NEW_FOLDER);
+				one.skew = ahead;
+				one.offer(hash, LOGS, true, 100, 140);
+				settle();
+				DecisionRecord d = delete(one, hash, one.lastTrade);
+				one.rt.engine().apply(hash, d).join();
+				settle();
+				assertEquals(what + ": deleted", 0, holds(other, LOGS));
+				site.advance(min);
+				settle();
+				set(other, hash, d.getId(), false);
+				settle();
+				assertEquals(what + ": back", 100, holds(one, LOGS));
+				site.advance(later);
+				settle();
+				one.stop();
+				one.cursor = 1L << 50; // past the site's: it answers resync
+				one.restart();
+				settle();
+				site.advance(4 * hour);
+				allTheSame(what, hash);
+				assertEquals(what, 100, holds(one, LOGS));
+				assertEquals(what, 100, holds(other, LOGS));
+				Pc third = pc("third");
+				third.start();
+				settle();
+				assertEquals(what + ", on a PC that only knows the site", 100, holds(third, LOGS));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
 	 * The same choice edited on two PCs that don't hear of each other: the later edit counts on both, whichever of them is back first. With
 	 * a clock that is behind the later edit is the one that says so, and both PCs still agree.
 	 */
@@ -7158,6 +7206,177 @@ public class MultiPcSyncTest
 			}
 		}
 		folderSuffix = suffix;
+	}
+
+	/**
+	 * A PC whose clock is a day ahead edits something, and two others that saw it change it again, apart from each other: both date theirs
+	 * right after it, at the same moment. The site keeps the one it gets first, and so does every PC, also the one that made the other. What
+	 * that PC does after it, before or after it hears of the first one, counts as usual.
+	 */
+	@Test
+	public void twoEditsOfTheSameMomentTheSitesCounts() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String of : new String[]{"a deleted purchase", "an excluded purchase", "a purchase entered by hand"})
+		{
+			for (String then : new String[]{"nothing more", "edited again before it is back", "a sale before it is back", "edited again once it is back"})
+			{
+				for (boolean otherIsBackFirst : new boolean[]{true, false})
+				{
+					if (!of.startsWith("a deleted") && (otherIsBackFirst ? !then.startsWith("a sale") : !then.startsWith("nothing")))
+					{
+						continue; // (a few seconds each)
+					}
+					String what = of + ", " + then + ", " + (otherIsBackFirst ? "the other" : "the third") + " is back first";
+					newAccount(2_320);
+					String hash = h(NEW_FOLDER);
+					Pc third = pc("D");
+					third.start();
+					third.waitsForOthers = false;
+					one.skew = 24 * 3_600_000L;
+					one.offer(hash, LOGS, true, 100, 140);
+					settle();
+					String id = one.lastTrade;
+					if (of.startsWith("a deleted"))
+					{
+						DecisionRecord d = delete(one, hash, id);
+						one.rt.engine().apply(hash, d).join();
+						id = d.getId();
+					}
+					else if (of.startsWith("an excluded"))
+					{
+						mark(one, hash, id, true, null);
+					}
+					else
+					{
+						MovementRecord m = MovementRecord.builder().id(UUID.randomUUID().toString()).account(hash).itemId(LOGS).qty(10).value(1_000L)
+							.type(com.flippingutilities.v2.model.MovementKind.OPENING).at(site.now() - 86_400_000L).origin(Origin.USER)
+							.modifiedAt(one.now()).build();
+						one.rt.engine().append(hash, Collections.singletonList(m)).join();
+						id = m.getId();
+					}
+					settle();
+					site.advance(60_000);
+					settle();
+					other.net.offline = true;
+					third.net.offline = true;
+					edit(other, hash, of, id, 1);
+					edit(third, hash, of, id, 2);
+					long byOther = holds(other, LOGS), byThird = holds(third, LOGS);
+					org.junit.Assert.assertNotEquals(what, byOther, byThird);
+					assertEquals(what + ": of the same moment", timeOf(other, hash, id), timeOf(third, hash, id));
+					Pc first = otherIsBackFirst ? other : third, second = otherIsBackFirst ? third : other;
+					long counts = otherIsBackFirst ? byOther : byThird;
+					int sold = 0;
+					if (then.startsWith("edited again before"))
+					{
+						edit(second, hash, of, id, 3);
+						counts = holds(second, LOGS);
+					}
+					else if (then.startsWith("a sale") && holds(second, LOGS) > 5)
+					{
+						sold = 5;
+						second.offer(hash, LOGS, false, sold, 200);
+					}
+					first.net.offline = false;
+					settle(first);
+					second.net.offline = false;
+					settle();
+					if (then.startsWith("edited again once"))
+					{
+						assertEquals(what + ": the first one counts", counts, holds(second, LOGS));
+						edit(second, hash, of, id, 3);
+						counts = holds(second, LOGS);
+						settle();
+					}
+					counts = Math.max(0, counts - sold);
+					for (Pc p : Arrays.asList(one, other, third))
+					{
+						assertEquals(what + ", " + p, counts, holds(p, LOGS));
+					}
+					allTheSame(what, hash);
+					for (Pc p : pcs)
+					{
+						assertEquals(what + ", " + p, counts, holds(p, LOGS));
+						assertEquals(what + ", " + p, timeOf(one, hash, id), timeOf(p, hash, id));
+					}
+					assertEquals(what + ", the third", calculated(one, hash), calculated(third, hash));
+					int[] lines = {lines(other, hash), lines(third, hash)};
+					site.advance(3_600_000);
+					one.offer(hash, FOUR, true, 3, 100);
+					settle();
+					assertEquals(what + ": nothing is written again and again", lines[0] + 3, lines(other, hash), 1);
+					assertEquals(what + ": nothing is written again and again", lines[1] + 3, lines(third, hash), 1);
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** The {@code n}th change of a record, as the sidebar makes it now. */
+	private void edit(Pc p, String hash, String of, String id, int n) throws Exception
+	{
+		if (of.startsWith("a deleted"))
+		{
+			set(p, hash, id, n == 2);
+		}
+		else if (of.startsWith("an excluded"))
+		{
+			mark(p, hash, id, n == 2, "change " + n);
+		}
+		else
+		{
+			MovementRecord m = (MovementRecord) version(p, hash, id);
+			p.rt.engine().append(hash, Collections.singletonList(m.toBuilder().qty(10 * (n + 1)).modifiedAt(p.now()).build())).join();
+		}
+		site.advanceQuietly(1_000);
+	}
+
+	private void mark(Pc p, String hash, String trade, boolean excluded, String note) throws Exception
+	{
+		p.rt.engine().append(hash, Collections.singletonList(p.trade(hash, trade).toBuilder().account(hash).excluded(excluded).note(note)
+			.modifiedAt(p.now()).build())).join();
+	}
+
+	private static long timeOf(Pc p, String hash, String id)
+	{
+		LedgerRecord r = version(p, hash, id);
+		return r instanceof TradeRecord ? Edits.markedAt((TradeRecord) r) : Edits.changedAt(r);
+	}
+
+	/** The last version of a trade, a choice or a purchase entered by hand that this PC has. */
+	private static LedgerRecord version(Pc p, String hash, String id)
+	{
+		LedgerRecord[] last = {null};
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				LedgerRecord r = l.getRecord();
+				if (r instanceof TradeRecord && id.equals(((TradeRecord) r).getId())
+					&& (last[0] == null || Edits.markedAt((TradeRecord) r) >= Edits.markedAt((TradeRecord) last[0]))
+					|| (r instanceof DecisionRecord && id.equals(((DecisionRecord) r).getId())
+						|| r instanceof MovementRecord && id.equals(((MovementRecord) r).getId()))
+						&& (last[0] == null || Edits.changedAt(r) >= Edits.changedAt(last[0])))
+				{
+					last[0] = r;
+				}
+			});
+			return null;
+		}).join();
+		return last[0];
+	}
+
+	private static int lines(Pc p, String hash)
+	{
+		int[] n = {0};
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l -> n[0]++);
+			return null;
+		}).join();
+		return n[0];
 	}
 
 	/** Every choice made in 2.0, with its last edit and the arrival its line carries: their order goes by those, and by nothing else. */
