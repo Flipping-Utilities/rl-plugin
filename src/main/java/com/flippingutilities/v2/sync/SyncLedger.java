@@ -82,6 +82,17 @@ public interface SyncLedger
 		return java.util.Collections.emptySet();
 	}
 
+	/** Accounts the player removed on the site: not synced here until they are allowed there again (status). */
+	default Set<String> removedAccounts()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** The site says the player removed this account there. */
+	default void removedThere(String account)
+	{
+	}
+
 	/** Lines the site refused for good (never sent again): they don't reach the site (status). */
 	default int refusedForGood()
 	{
@@ -203,6 +214,9 @@ public interface SyncLedger
 
 	/** The server's data was reset ({@code hello.resync}): put every local record back in the outbox. */
 	void resendAll();
+
+	/** The same for one account ({@link SyncV2Engine#sendAgain}), and it is asked about anew if the site didn't take it. Sync thread, between pushes. */
+	void resend(String account);
 
 	/** One outbox line: the record, the account whose journal holds it, its arrival there and items, and a token. */
 	@Value

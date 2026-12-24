@@ -75,6 +75,8 @@ public class SyncV2Status
 		FOLLOWER,
 		/** The site has it under another osrs.cloud user: nothing of it is synced here. */
 		OTHER_USER,
+		/** The player removed it on the site: nothing of it is synced here until it is allowed there again. */
+		REMOVED,
 		/** Its history is being pulled (again) before this PC may write it. */
 		CATCHING_UP,
 		/** Not on the site yet: its account record goes first. */

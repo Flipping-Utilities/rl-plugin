@@ -345,6 +345,7 @@ A page went to the month of its first line before, and item reads that start at 
 - `ok` / `merged` / `unchanged`: out of the outbox.
 - `LEASE_NOT_HELD` / `PULL_REQUIRED`: the writer flag goes off and the lease is checked again.
 - `ACCOUNT_OWNED_BY_OTHER_USER`: the account belongs to another site user (below).
+- `ACCOUNT_REMOVED`: the player removed the account on the site (below).
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
 - A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
@@ -365,7 +366,8 @@ A page went to the month of its first line before, and item reads that start at 
 - A 1.x result refused `IMMUTABLE`: the site has the same result from another PC's upgrade of the same file (only the
   conversion time `cr` differs). This PC's copy dies; the site's comes with the pull (`merge.legacyAdopted`).
 - Any other rejection: retried after 30 s, doubling up to an hour, then **refused for good** after 10 tries
-  (`refusedForGood` in the status). The lists survive restarts.
+  (`refusedForGood` in the status). The lists survive restarts. An account record is never refused for good, as nothing of the account
+  would go up: after 10 tries it goes once a day, and at every start.
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`).
 
 Failures back off 5 s to 5 min, or `Retry-After`, plus the random part. An unexpected exception in a round backs off too.
@@ -391,9 +393,40 @@ A lease or push answered `409 ACCOUNT_OWNED_BY_OTHER_USER` concerns one account:
 first. That account is written locally on this PC (as in local mode), its lease is asked again after an hour, and its
 lines aren't counted as rejected. Every other account syncs on. An account's first line is its account record, alone,
 until the site has it, so a foreign account costs one refused line, not its whole history. The status lists each
-account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
+account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `REMOVED`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
 `REPAIRS_STOPPED`). It stays written here across its hourly lease check (it flipped to follower and back every hour,
 m-new-6). Pulled voids of transactions this PC doesn't have are ignored and counted (`SyncV2Status.orphanVoids`, m4).
+
+## An account removed on the site
+
+The player can remove an account on osrs.cloud. The site then refuses each of its lines with `ACCOUNT_REMOVED`, and answers its lease
+with 404, `ACCOUNT_NOT_REGISTERED` and `removed: true`. Its history here stays, and goes on:
+
+- This PC writes its results itself, as for an account of another user. The page says that it isn't synced and why
+  (`AccountState.REMOVED`).
+- **Nothing of it is sent but its account record**, once a day and at every start (`REGISTER_AGAIN_MS`). That doesn't bring it back
+  there: only the player does, on the site. `removedThere` and `registered` in the account's `sync` section say so over a restart. An
+  account that came from the site has no record of this PC: its newest one is sent then.
+- **Allowed again**, the site takes the record, and everything that waited goes up: what was recorded meanwhile, and what was refused.
+- **"Send again"** (`SyncControl.sendAgain(hash)`, `SyncV2Engine.sendAgain`) doesn't wait for the daily try. Contract:
+  - Call it after the site allowed the account again (`POST /restore`). It returns at once and never waits; any thread.
+  - At the next tick everything this PC has of the account goes back into the outbox, the account record first: also what was sent,
+    refused for good or waited. The sync's own order holds: record, trades and fills, then results once this PC has the lease.
+  - Lines that came from the site or from another PC aren't sent; the site has them.
+  - It is safe at any time and more than once. The site knows each line by its id, so nothing counts twice; it costs the traffic of a
+    first upload.
+  - Still removed on the site: one refused record, and the account waits as before.
+  - It isn't kept over a restart. A start tries the record anyway.
+  - The result shows in `SyncV2Status.accounts`: `REMOVED`, then `REGISTERING`, then `WRITER` or `FOLLOWER`.
+
+Tests: `aRemovedAccountIsAllowedAgain` (never sent, sent before, only pulled before; for 1, 12 and 60 hours; restarted or not),
+`everythingIsSentAgain`.
+
+## Results no writer wrote yet
+
+What this PC derives while another PC has the lease isn't journaled: the other one writes it. When that one is gone, this PC takes the
+lease and writes them. The engine's saved state says which items wait (`EngineStateCodec`, `waiting`), so closing RuneLite in between
+loses nothing (`closedBeforeTheLeaseWasFree`).
 
 ## Held accounts never write (M3)
 

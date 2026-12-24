@@ -143,6 +143,7 @@ public final class SettingsRenders
 				? new int[][]{FOLD, TALL, NARROW} : new int[][]{FOLD}));
 		}
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
+		m.put("16-removed", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.removedAccounts(Arrays.asList("Pak hem"))), cloud));
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
 		m.put("21-data-all", new Shot(r -> r.state.setAllAccounts(true), data));
 		m.put("22-data-logged-out", new Shot(Run::pakHem, data));
