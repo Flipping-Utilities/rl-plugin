@@ -3101,6 +3101,65 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** The file was claimed for the same account on both PCs, or on one of them only after the other gave it back. */
+	@Test
+	public void twoPcsHaveTheFileThatIsGivenBack() throws Exception
+	{
+		for (String how : new String[]{"rebuilt there", "given back there too", "claimed there after all"})
+		{
+			ownFileToo = false;
+			Pc a = withAnOldName(271, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+			b.start();
+			settle();
+			readsTheFile(b);
+			claimsWrongly(a);
+			later();
+			boolean after = how.equals("claimed there after all");
+			if (!after)
+			{
+				b.rt.claim(oldFile, wrong, "Wrong").join();
+				later();
+			}
+			hasTheFile(how, wrong);
+			a.rt.unclaim(wrong).join();
+			later();
+			hasTheFile(how + ", given back", null);
+			isGivenBack(how, a);
+			if (how.equals("rebuilt there"))
+			{
+				assertTrue(b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+				later();
+				hasTheFile(how, null);
+			}
+			else if (!after)
+			{
+				b.rt.unclaim(wrong).join();
+				later();
+				hasTheFile(how, null);
+				isGivenBack(how, b);
+			}
+			String owner = after ? wrong : right;
+			(after ? b : a).rt.claim(oldFile, owner, after ? "Wrong" : "Right").join();
+			later();
+			hasTheFile(how + ", claimed again", owner);
+			playsBoth(b);
+			playsBoth(a);
+			b.stop();
+			b.restart();
+			later();
+			assertTrue(b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+			later();
+			hasTheFile(how + ", played on", owner);
+			brandNew();
+			hasTheFile(how + ", a new PC", owner);
+			check(how);
+			anotherUser();
+		}
+	}
+
 	/** Units of the file were moved to another account, which gets the file later: the move counts no more, on every PC. */
 	@Test
 	public void aMoveOfUnitsOfAFileThatIsGivenBack() throws Exception
