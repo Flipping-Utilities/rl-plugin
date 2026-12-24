@@ -290,6 +290,8 @@ public final class Detectors
 		}
 		long batches = (qty + t.getMakes() - 1) / t.getMakes();
 		long cost = Math.multiplyExact(t.getOtherCost(), batches);
+		// the units left over carry what the last batch cost (as the engine books it)
+		long before = Math.multiplyExact(t.getOtherCost(), batches - 1);
 		List<Suggestion.Claim> claims = new ArrayList<>();
 		List<String> parts = new ArrayList<>();
 		List<String> bought = new ArrayList<>();
@@ -306,6 +308,7 @@ public final class Detectors
 			if (fifo[0] >= need)
 			{
 				cost = Math.addExact(cost, fifo[1]);
+				before = Math.addExact(before, in.fifoAt(account, at, need - c.getQty())[1]);
 				if (fifo[2] < at - Det.RECIPE_WINDOW && fifo[2] < staleSince)
 				{
 					staleSince = fifo[2];
@@ -329,10 +332,10 @@ public final class Detectors
 				total = Math.addExact(total, co.getWeight());
 			}
 			cost = com.flippingutilities.v2.model.Shares.share(cost, 0, t.getWeight(), total);
+			before = com.flippingutilities.v2.model.Shares.share(before, 0, t.getWeight(), total);
 		}
-		long made = Math.multiplyExact(batches, t.getMakes());
-		long unitCost = made == 0 ? 0 : java.math.BigInteger.valueOf(cost).multiply(java.math.BigInteger.valueOf(qty))
-			.divide(java.math.BigInteger.valueOf(made)).longValueExact();
+		long unitCost = before + com.flippingutilities.v2.model.Shares.share(cost - before, 0, qty - (batches - 1) * t.getMakes(),
+			t.getMakes());
 		Long newProfit = costKnown ? proceeds - tax - unitCost : null;
 		Long current = old ? currentProfit(runs) : null;
 		Long effect = newProfit == null ? null : old ? (current == null ? null : newProfit - current) : newProfit;

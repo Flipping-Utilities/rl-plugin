@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
+import java.util.Collections;
+import java.util.Set;
 import lombok.Value;
 
 /**
@@ -9,7 +11,7 @@ import lombok.Value;
 @Value
 public class OldSales
 {
-	public static final OldSales NONE = new OldSales(0, 0, 0, 0);
+	public static final OldSales NONE = new OldSales(0, 0, 0, 0, Collections.emptySet());
 
 	/** Sales with a known profit ({@link PeriodTotals.Row#flips}). */
 	long flips;
@@ -19,4 +21,6 @@ public class OldSales
 	long unknownCount;
 	/** It holds while the snapshot has this version for the account ({@link LedgerSnapshot#getOldVersions}). */
 	long version;
+	/** Those of {@link #flips} that sold more since: still one flip each. */
+	Set<String> goingOn;
 }

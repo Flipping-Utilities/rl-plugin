@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.MovementKind;
@@ -31,10 +32,12 @@ final class RecipeMatcher
 	private final Policies policies;
 	private final Transactions txs;
 	private final Matcher matcher;
+	private final DecisionIndex decisionIndex;
 
-	RecipeMatcher(LedgerState state, LotIndex lots, Sources sources, Policies policies, Transactions txs,
-		Matcher matcher)
+	RecipeMatcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies,
+		Transactions txs, Matcher matcher)
 	{
+		this.decisionIndex = decisionIndex;
 		this.state = state;
 		this.lots = lots;
 		this.sources = sources;
@@ -72,7 +75,216 @@ final class RecipeMatcher
 		long inputsAt = Long.MIN_VALUE;
 	}
 
+	/**
+	 * Applies a recipe decision to units {@code [a, b)} of a sale: the one it names, or a later part of the same order
+	 * ({@link DecisionIndex#followed}).
+	 */
 	void recipe(DecisionRecord d, Src sale, long a, long b)
+	{
+		RecipeBatch batch = RecipeBatch.of(d);
+		boolean made = batch != null ? batches(d, batch, sale, a, b) : tree(d, sale, a, b);
+		if (!made && state.strictRecipes.contains(d.getId()) && sale.ref.equals(d.getRef()) && !sameAnswerMade(d, sale))
+		{
+			// the decision being made now: refused (decision-time validation)
+			throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
+		}
+	}
+
+	/**
+	 * Whether an earlier part of the order was made by the same answer (one decision for each part): this part found nothing
+	 * left to make it from, which leaves its units without a purchase and doesn't refuse the answer.
+	 */
+	private boolean sameAnswerMade(DecisionRecord d, Src sale)
+	{
+		for (Tx t : sale.book.txs)
+		{
+			if (t.kind == TxKind.RECIPE && !t.out.isEmpty() && t.out.get(0).src.id.equals(sale.id) && t.provenance != null
+				&& t.provenance.startsWith("decision:"))
+			{
+				DecisionRecord x = state.decisions.get(t.provenance.substring(9));
+				if (x != null && !x.getId().equals(d.getId()) && x.getMadeAt() == d.getMadeAt())
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Units {@code [a, b)} of a sale made in whole batches. An order that sells for hours is recorded in parts, and must end as if
+	 * it was recorded in one go. So a part first uses what the last batch of the parts before it left over, the units left over by
+	 * its own last batch carry the cost of that batch only (an average over all the batches of a part would depend on how the
+	 * sale was cut), and batches with every ingredient at hand have a known cost whatever comes after them. The two results this
+	 * can take are one when that says the same.
+	 */
+	private boolean batches(DecisionRecord d, RecipeBatch t, Src sale, long a, long b)
+	{
+		boolean made = false;
+		List<Tx.L> left = leftovers(sale, b - a);
+		long k = qty(left);
+		if (k > 0 && k < b - a && (!t.coProducts.isEmpty() || sumValues(left, 0L) == null))
+		{
+			// on their own: the other items a batch makes have no part in their cost, and an unknown one stays theirs
+			made = batches(d, t, sale, a, a + k, left, 0);
+			a += k;
+			left = Collections.emptyList();
+			k = 0;
+		}
+		long n = t.batches(b - a - k);
+		long extra = n * t.makes - (b - a - k);
+		long full = funded(t, sale, n);
+		if (full >= n && extra > 0 && !evenly(t, sale, left, b - a, n))
+		{
+			full = n - 1;
+		}
+		long first = Math.min(b - a, k + full * t.makes);
+		if (first > 0)
+		{
+			made |= batches(d, t, sale, a, a + first, left, full);
+		}
+		if (a + first < b)
+		{
+			made |= batches(d, t, sale, a + first, b, Collections.emptyList(), t.batches(b - a - first));
+		}
+		return made;
+	}
+
+	/** One result: units {@code [a, b)} from {@code left} units left over before and {@code n} batches. */
+	private boolean batches(DecisionRecord d, RecipeBatch t, Src sale, long a, long b, List<Tx.L> left, long n)
+	{
+		long made = qty(left) + n * t.makes;
+		RecipeNode.RecipeNodeBuilder root = RecipeNode.builder().itemId(sale.item).qty(b - a);
+		if (made > b - a)
+		{
+			root.produced(made).leftover(lotOf(d, sale, a, leftoverOf(d)));
+		}
+		if (!left.isEmpty())
+		{
+			root.leg(0);
+		}
+		if (n > 0)
+		{
+			root.otherCost(Math.multiplyExact(n, t.otherCost));
+			for (RecipeNode c : t.components)
+			{
+				root.child(c.toBuilder().qty(Math.multiplyExact(n, c.getQty())).build());
+			}
+			for (RecipeNode.CoProduct co : t.coProducts)
+			{
+				root.weight(t.weight).coProduct(new RecipeNode.CoProduct(co.getItemId(), Math.multiplyExact(n, co.getQty()),
+					lotOf(d, sale, a, co.getLot()), co.getWeight()));
+			}
+		}
+		RecipeBuild rb = new RecipeBuild(d, sale);
+		rb.refLegs.put(0, left);
+		return make(rb, root.build(), a, b);
+	}
+
+	private static String leftoverOf(DecisionRecord d)
+	{
+		return d.getTree().getLeftover() != null ? d.getTree().getLeftover() : "m:" + d.getId() + ".lo";
+	}
+
+	/** The ref of a lot made for units from {@code a} on of a part: its decision's own, or one for this result. */
+	private static String lotOf(DecisionRecord d, Src sale, long a, String lot)
+	{
+		boolean own = sale.ref.equals(d.getRef());
+		long unit = own ? a - d.getFrom() : a;
+		return lot + (own ? "" : ".f" + sale.key.seq) + (unit > 0 ? ".u" + unit : "");
+	}
+
+	/** Up to {@code need} free units that recipes of the same order left over. */
+	private List<Tx.L> leftovers(Src sale, long need)
+	{
+		List<Tx.L> out = new ArrayList<>(1);
+		List<String> names = new ArrayList<>(1);
+		for (DecisionRecord x : sale.fill ? decisionIndex.sales(sale.id) : Collections.<DecisionRecord>emptyList())
+		{
+			if (x.getOp() == DecisionOp.RECIPE && x.getTree() != null)
+			{
+				names.add(leftoverOf(x));
+			}
+		}
+		if (names.isEmpty())
+		{
+			return out;
+		}
+		for (Seg g : sale.book.open.get(Pool.FLIP))
+		{
+			if (need <= 0 || !g.availableFor(sale.key))
+			{
+				break;
+			}
+			String ref = g.src.ref;
+			if (g.free() && g.src.account.equals(sale.account) && names.stream().anyMatch(x -> ref.equals(x) || ref.startsWith(x + ".")))
+			{
+				long take = Math.min(need, g.qty());
+				out.add(new Tx.L(g.src, g.from, g.from + take));
+				need -= take;
+			}
+		}
+		return out;
+	}
+
+	/** How many of {@code n} batches have every ingredient in stock at the sale. */
+	private long funded(RecipeBatch t, Src sale, long n)
+	{
+		long out = n;
+		for (RecipeNode c : t.components)
+		{
+			out = Math.min(out, qty(ingredient(sale, c, n)) / c.getQty());
+		}
+		return out;
+	}
+
+	private List<Tx.L> ingredient(Src sale, RecipeNode c, long n)
+	{
+		return matcher.fifo(sources.book(sale.book.scope, c.getItemId()), Pool.FLIP, Math.multiplyExact(n, c.getQty()), sale.key, null);
+	}
+
+	/** Whether one result for all {@code units} leaves over the same cost as one that ends with the last batch only. */
+	private boolean evenly(RecipeBatch t, Src sale, List<Tx.L> left, long units, long n)
+	{
+		if (n == 1 && left.isEmpty())
+		{
+			return true;
+		}
+		Long all = cost(t, sale, n);
+		Long before = cost(t, sale, n - 1);
+		if (all == null || before == null || !t.coProducts.isEmpty())
+		{
+			return false;
+		}
+		long last = all - before;
+		long extra = qty(left) + n * t.makes - units;
+		long total = Math.addExact(sumValues(left, 0L), all);
+		return total - Shares.share(total, 0, units, units + extra) == last - Shares.share(last, 0, t.makes - extra, t.makes);
+	}
+
+	/** What the first {@code n} batches cost, or null when unknown. */
+	private Long cost(RecipeBatch t, Src sale, long n)
+	{
+		Long out = Math.multiplyExact(n, t.otherCost);
+		for (RecipeNode c : t.components)
+		{
+			out = sumValues(ingredient(sale, c, n), out);
+		}
+		return out;
+	}
+
+	private static long qty(List<Tx.L> legs)
+	{
+		long n = 0;
+		for (Tx.L l : legs)
+		{
+			n += l.qty();
+		}
+		return n;
+	}
+
+	/** A recipe with its own tree: lots the player picked, or recipes within it. */
+	private boolean tree(DecisionRecord d, Src sale, long a, long b)
 	{
 		RecipeBuild rb = new RecipeBuild(d, sale);
 		// explicit lots: every unit reserved for the decision, by ref
@@ -107,7 +319,6 @@ final class RecipeMatcher
 			}
 			rb.refLegs.put(i, legs);
 		}
-		long[] used = new long[1];
 		RecipeNode tree = d.getTree();
 		if (a != d.getFrom() || b != d.getTo())
 		{
@@ -115,7 +326,15 @@ final class RecipeMatcher
 			// its conserving share of that range (review M15)
 			tree = scaleTree(tree, a - d.getFrom(), b - d.getFrom(), d.getTo() - d.getFrom());
 		}
-		RecipeNode root = tree.toBuilder().qty(b - a).build();
+		return make(rb, tree.toBuilder().qty(b - a).build(), a, b);
+	}
+
+	/** Makes the result for units {@code [a, b)} of the sale; false when there is nothing to make it from. */
+	private boolean make(RecipeBuild rb, RecipeNode root, long a, long b)
+	{
+		DecisionRecord d = rb.d;
+		Src sale = rb.sale;
+		long[] used = new long[1];
 		NodeCost rc = node(rb, root, used);
 		if (rc.node == null || rb.legs.isEmpty())
 		{
@@ -130,14 +349,9 @@ final class RecipeMatcher
 					}
 				}
 			}
-			if (d.getId().equals(state.strictRecipe))
-			{
-				// the decision being made now: refused (decision-time validation)
-				throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
-			}
 			// a recipe that can no longer be funded (its ingredients went to an earlier sale meanwhile): degraded, the
 			// units stay a missing buy (Unresolved) and the decision applies again once a lot is there (review B3)
-			return;
+			return false;
 		}
 		rb.tree = rc.node;
 		long rootRest = root.batch() - root.getQty();
@@ -199,6 +413,7 @@ final class RecipeMatcher
 			craft.producer = t;
 			registerCraft(craft);
 		}
+		return true;
 	}
 
 	private NodeCost node(RecipeBuild rb, RecipeNode n, long[] unused)

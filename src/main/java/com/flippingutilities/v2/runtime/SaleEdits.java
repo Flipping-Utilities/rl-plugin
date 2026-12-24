@@ -351,10 +351,11 @@ final class SaleEdits
 			m.recipe.getComponents().stream().mapToInt(RecipeCatalog.Component::getItemId)).distinct().toArray();
 		JsonObject extra = new JsonObject();
 		extra.addProperty("rid", id);
+		long now = runtimes.get().options().now();
 		for (Leg l : m.sale.units)
 		{
 			m.decisions.add(RecipeCatalog.decision(UUID.randomUUID().toString(), m.sale.account, m.recipe, l.getRef(), l.getFrom(), l.getTo(),
-				runtimes.get().options().now()).toBuilder().extra(extra.toString()).build());
+				now).toBuilder().extra(extra.toString()).build());
 		}
 		return m;
 	}

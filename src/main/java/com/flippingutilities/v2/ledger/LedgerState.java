@@ -81,11 +81,11 @@ final class LedgerState
 	/** Set while a run of a batch recalculates: {@link Rematcher#rematch} saves the books it is about to change into it. */
 	LedgerUndo undo;
 	/**
-	 * The recipe decision being applied by the current line, or null. A recipe that none of its ingredients can fund is
+	 * The recipe decisions being applied by the current line (or run of a batch). A recipe that none of its ingredients can fund is
 	 * refused only then (decision-time validation, also when a journal replays the line, like any refused line); in any
 	 * later recalculation it degrades: its sale is a missing buy again (review B3).
 	 */
-	String strictRecipe;
+	final Set<String> strictRecipes = new HashSet<>();
 	/** Legacy transactions restored by the last command (journal input, not engine output). */
 	final List<Tx> lastLegacy = new ArrayList<>();
 	final List<Tx> lastAdded = new ArrayList<>();

@@ -197,8 +197,8 @@ final class SnapshotPublisher
 		}
 		Map<String, long[]> unresolved = new TreeMap<>();
 		Map<String, Map<Integer, long[]>> activity = new TreeMap<>();
-		Map<String, Long> oldVersions = new TreeMap<>();
 		int hotMonth = IndexMath.epochMonth(state.hotStart);
+		Map<String, Long> oldVersions = new TreeMap<>(state.index.acrossVersions(hotMonth));
 		for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
 		{
 			long[] v = e.getValue();

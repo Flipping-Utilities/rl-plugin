@@ -82,8 +82,8 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class LedgerEngine implements AutoCloseable
 {
-	/** Bump when derived state written by an older engine must be rebuilt. */
-	public static final int ENGINE_VERSION = 1;
+	/** Bump when derived state written by an older engine must be rebuilt. 3: the months count each sale once. */
+	public static final int ENGINE_VERSION = 3;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 
@@ -882,11 +882,12 @@ public final class LedgerEngine implements AutoCloseable
 			long from = Math.max(0, fromMs);
 			if (from >= state.hotStart)
 			{
-				return new OldSales(0, 0, 0, version);
+				return new OldSales(0, 0, 0, version, Collections.emptySet());
 			}
-			PeriodTotals.Row t = reports.totals(Collections.singletonList(new TimeSpan(from, state.hotStart)),
-				Collections.singleton(account)).get(0).getTotal();
-			return new OldSales(t.flips(), t.getProfit(), t.getUnknownCount(), version);
+			PeriodTotals old = reports.totals(Collections.singletonList(new TimeSpan(from, state.hotStart)),
+				Collections.singleton(account)).get(0);
+			PeriodTotals.Row t = old.getTotal();
+			return new OldSales(t.flips(), t.getProfit(), t.getUnknownCount(), version, old.getAcross().keySet());
 		});
 	}
 
