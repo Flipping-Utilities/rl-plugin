@@ -1318,7 +1318,8 @@ public final class V1Sync
 		throws IOException
 	{
 		long started = System.currentTimeMillis();
-		boolean latest = linked && mirrored != null; // else a file saved before the last one that was read
+		// else a file saved before the last one that was read, or the compressed one put back by hand
+		boolean latest = linked && !(archived() && V1Archive.isCopied(gameRoot, store.accountHash(), file));
 		ConversionReport report = new ConversionReport();
 		report.file = file.getFileName();
 		report.fileBytes = file.size();
