@@ -105,6 +105,20 @@ final class SyncRoles
 		}
 	}
 
+	/** What waited for a writer when the account's state was saved ({@link #waitFor}): the journal has nothing to show it. */
+	void stillWaiting(String account, Set<Integer> items, boolean wide)
+	{
+		if (wide)
+		{
+			waitingWide.add(account);
+		}
+		if (!items.isEmpty())
+		{
+			waitingItems.computeIfAbsent(account, k -> new HashSet<>()).addAll(items);
+		}
+		waitingAccounts.add(account);
+	}
+
 	/** A follower component now derives exactly what is stored: nothing of it waits for a writer. */
 	void waitDone(Collection<String> accts, Collection<Integer> items)
 	{

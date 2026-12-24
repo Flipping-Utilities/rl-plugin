@@ -44,9 +44,10 @@ final class EngineLoader
 	private final SnapshotPublisher publisher;
 	private final Rebuilds rebuilds;
 	private final RemoteSettler settler;
+	private final SyncRoles sync;
 
 	EngineLoader(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal,
-		SnapshotPublisher publisher, Rebuilds rebuilds, RemoteSettler settler)
+		SnapshotPublisher publisher, Rebuilds rebuilds, RemoteSettler settler, SyncRoles sync)
 	{
 		this.state = state;
 		this.graph = graph;
@@ -55,6 +56,7 @@ final class EngineLoader
 		this.publisher = publisher;
 		this.rebuilds = rebuilds;
 		this.settler = settler;
+		this.sync = sync;
 	}
 
 	LedgerSnapshot doOpen() throws IOException
@@ -168,7 +170,7 @@ final class EngineLoader
 		try
 		{
 			state.hot.seedLots(d.getLots());
-			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState()))
+			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState(), a, sync))
 			{
 				graph.addTie(t);
 			}
@@ -269,7 +271,7 @@ final class EngineLoader
 			}
 			DerivedState d = DerivedState.builder().engineVersion(LedgerEngine.ENGINE_VERSION)
 				.position(state.lastPosition.getOrDefault(a, 0L)).savedAt(state.now()).lots(lots).index(state.index.build(a))
-				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties)).build();
+				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties, sync)).build();
 			state.store.saveDerived(a, d);
 			state.dirty.remove(a);
 		}

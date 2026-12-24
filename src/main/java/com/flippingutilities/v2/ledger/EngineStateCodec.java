@@ -26,7 +26,7 @@ final class EngineStateCodec
 	}
 
 	/** State of the given books, restricted to one account's shorts and open trades (null = every account). */
-	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties)
+	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, SyncRoles sync)
 	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
@@ -97,12 +97,20 @@ final class EngineStateCodec
 			ts.add(a);
 		}
 		o.add("ties", ts);
+		if (sync.waitingAccounts.contains(account))
+		{
+			// what was derived of this PC's own lines and is in no journal yet: nothing after the saved position says so at the next open
+			JsonArray w = new JsonArray();
+			sync.waitingItems.getOrDefault(account, java.util.Collections.emptySet()).forEach(w::add);
+			o.add("waiting", w);
+			o.addProperty("waitingWide", sync.waitingWide.contains(account));
+		}
 		return o.toString();
 	}
 
 	/** Seeds a hot ledger from an encoded state. */
 	@SuppressWarnings("deprecation")
-	static List<int[]> seed(Ledger l, String encoded)
+	static List<int[]> seed(Ledger l, String encoded, String account, SyncRoles sync)
 	{
 		List<int[]> ties = new ArrayList<>();
 		if (encoded == null || encoded.isEmpty())
@@ -148,6 +156,12 @@ final class EngineStateCodec
 				}
 				ties.add(t);
 			}
+		}
+		if (o.has("waiting"))
+		{
+			Set<Integer> items = new java.util.HashSet<>();
+			o.getAsJsonArray("waiting").forEach(e -> items.add(e.getAsInt()));
+			sync.stillWaiting(account, items, o.get("waitingWide").getAsBoolean());
 		}
 		return ties;
 	}

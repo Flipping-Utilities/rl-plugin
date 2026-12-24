@@ -165,7 +165,7 @@ public final class LedgerEngine implements AutoCloseable
 		settler = new RemoteSettler(state, sync, graph, publisher, journal, builder, answers, rebuilds);
 		commands = new EngineCommands(state, graph, builder, journal, publisher, rebuilds, settler);
 		prepared = new PreparedGroups(state, graph, builder, journal, publisher, commands);
-		loader = new EngineLoader(state, graph, builder, journal, publisher, rebuilds, settler);
+		loader = new EngineLoader(state, graph, builder, journal, publisher, rebuilds, settler, sync);
 	}
 
 	// ================================================================== public API
