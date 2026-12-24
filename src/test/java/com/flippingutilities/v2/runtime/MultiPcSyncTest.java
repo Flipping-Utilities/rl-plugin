@@ -494,8 +494,140 @@ public class MultiPcSyncTest
 		settle();
 		a.rt.tickNow().join();
 		settle();
-		assertFalse(a.rt.upgraded(x));
 		assertEquals(4, b.localState(Collections.singleton(x)).fills.size());
+		notHere(a, x);
+		stops(a, b);
+		a.stop();
+		a.restart();
+		settle();
+		notHere(a, x);
+	}
+
+	/** The same for one with a history from 1.x, whose file stays. */
+	@Test
+	public void aDeletedAccountFrom1xStaysDeleted() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1218");
+		String name = a.seedFuzz(75, 20, x);
+		b.seedEmpty(name, x);
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		b.awaitUpgraded(name);
+		a.login(x, name);
+		settle();
+		a.logout(x);
+		settle();
+		a.rt.deleteAccount(x, false).join();
+		b.login(x, name);
+		b.flip(x, 561, 2, 1_500, 1_560);
+		settle();
+		notHere(a, x);
+		a.stop();
+		a.restart();
+		settle();
+		notHere(a, x);
+		assertTrue(Files.exists(a.root.resolve(name + ".json")));
+	}
+
+	/** Nothing of the account is on this PC but what was put aside, and nothing shows it. */
+	private void notHere(Pc p, String account)
+	{
+		p.rt.read(() -> null).join();
+		assertFalse(p.rt.upgraded(account));
+		assertFalse("no folder is made for it", Files.exists(p.root.resolve("accounts").resolve(account)));
+		assertFalse(p.rt.read(p.rt::upgradedAccounts).join().contains(account));
+	}
+
+	/**
+	 * Deleted while its lines arrive from another PC: before they are looked at, or before they are journaled. It stays deleted, and
+	 * is whole again when it is brought back, or logs in here.
+	 */
+	@Test
+	public void deletedWhileItsLinesArrive() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"before the look", "before the journal", "while a push is answered"})
+		{
+			for (boolean login : new boolean[]{false, true})
+			{
+				String what = when + (login ? ", then a login" : ", then brought back");
+				Pc a = pc("A");
+				Pc b = pc("B");
+				String x = h(String.valueOf(1220 + n++));
+				a.start();
+				b.start();
+				a.login(x, "One");
+				awaitTrue("opened", () -> a.rt.upgraded(x));
+				a.flip(x, 4151, 2, 1_500, 1_560);
+				settle();
+				a.logout(x);
+				settle();
+				b.login(x, "One");
+				b.flip(x, 561, 2, 1_500, 1_560);
+				String[] key = {null};
+				Runnable delete = () ->
+				{
+					if (key[0] == null)
+					{
+						key[0] = a.rt.deleteAccount(x, false).join();
+					}
+				};
+				if (when.equals("before the look"))
+				{
+					a.net.afterPull = delete;
+				}
+				else if (when.equals("before the journal"))
+				{
+					a.ledger.beforeJournalForTest = delete;
+				}
+				else
+				{
+					a.login(x, "One");
+					a.offer(x, 554, true, 5, 100);
+					a.logout(x);
+					a.net.afterPush = delete;
+				}
+				settle();
+				assertTrue(what, key[0] != null);
+				a.net.afterPull = null;
+				a.net.afterPush = null;
+				a.ledger.beforeJournalForTest = null;
+				notHere(a, x);
+				b.flip(x, 561, 2, 1_500, 1_560);
+				settle();
+				stops(a, b);
+				notHere(a, x);
+				a.stop();
+				a.restart();
+				settle();
+				notHere(a, x);
+				if (login)
+				{
+					a.login(x, "One");
+					awaitTrue("opened", () -> a.rt.upgraded(x));
+				}
+				else
+				{
+					a.rt.bringBack(key[0]).join();
+				}
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				check(what);
+				assertTrue(what, a.rt.upgraded(x));
+				assertEquals(what, siteState().fills, a.localState(Collections.singleton(x)).fills);
+				assertEquals(what, Collections.singletonList("One"), names(x));
+				for (Pc p : pcs)
+				{
+					p.dispose();
+				}
+				pcs.clear();
+				user += "-2";
+			}
+		}
 	}
 
 	/** An earlier build of 2.0 made the account without a record: it gets one at the start, with the name it had then. */
@@ -566,6 +698,7 @@ public class MultiPcSyncTest
 		settle();
 		check("played there");
 		shows("played there", b, account, x);
+		b.stop();
 		b.restart();
 		settle();
 		shows("restarted", b, account, x);
@@ -812,6 +945,7 @@ public class MultiPcSyncTest
 			assertEquals(p + "", "Two", shown(p, x));
 			assertEquals(p + "", "Two", p.rt.statusOf(x).getDisplayName());
 		}
+		b.stop();
 		b.restart();
 		assertEquals("after a restart", "Two", shown(b, x));
 	}
@@ -2870,7 +3004,7 @@ public class MultiPcSyncTest
 		stays("deleted, then played again");
 	}
 
-	/** Deleted here while the other PC goes on: its lines bring the account back, whole. */
+	/** Deleted here while the other PC goes on: it stays deleted, and the next login here brings it back, whole. */
 	@Test
 	public void deletedWhileTheOtherPcPlays() throws Exception
 	{
@@ -2883,10 +3017,12 @@ public class MultiPcSyncTest
 		other.login(h(NEW_FOLDER), player);
 		other.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
-		check("deleted, and back with the other PC's lines");
+		notHere(one, h(NEW_FOLDER));
 		other.logout(h(NEW_FOLDER));
 		settle();
 		one.login(h(NEW_FOLDER), player);
+		settle();
+		check("back with the other PC's lines");
 		one.flip(h(NEW_FOLDER), LOGS, 10, 150, 160);
 		settle();
 		stays("then played here");
@@ -4235,6 +4371,9 @@ public class MultiPcSyncTest
 		volatile boolean failDerivedPushes;
 		/** Runs once, before the next push. */
 		volatile Runnable beforePush;
+		/** Run whenever the site's answer is here, and before anything of it is used. */
+		volatile Runnable afterPull;
+		volatile Runnable afterPush;
 		/** Accounts the user removed on the site: it refuses everything of them (its {@code removed} feature). */
 		final Set<String> removed = ConcurrentHashMap.newKeySet();
 		/** How many account records this PC sent. */
@@ -4347,6 +4486,10 @@ public class MultiPcSyncTest
 				loseNextPushAnswer = false;
 				throw new IOException("answer lost (test)");
 			}
+			if (afterPush != null && !records.isEmpty())
+			{
+				afterPush.run();
+			}
 			return r;
 		}
 
@@ -4359,7 +4502,12 @@ public class MultiPcSyncTest
 			{
 				throw new IOException("the line went down (test)");
 			}
-			return inner.pull(game, since, Math.min(limit, pageLimit));
+			SyncWire.PullPage page = inner.pull(game, since, Math.min(limit, pageLimit));
+			if (afterPull != null && !page.getRecords().isEmpty())
+			{
+				afterPull.run();
+			}
+			return page;
 		}
 	}
 

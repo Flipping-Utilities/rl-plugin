@@ -6413,10 +6413,19 @@ public final class V2Runtime implements AutoCloseable
 		return accounts.get(hash);
 	}
 
+	/** The account was deleted on this computer, and nothing of it is here since. Ledger thread, where accounts are deleted too. */
+	boolean isDeletedHere(String hash) throws IOException
+	{
+		return !accounts.containsKey(hash) && !profile.accountsDir().joinSegment(hash).exists() && DeletedAccounts.isDeleted(profile, hash);
+	}
+
 	/**
 	 * Sync v2: an account this PC has no history of (no 1.x file upgraded here: played on another PC, or a brand-new
 	 * install) gets its journal here, so what is pulled for it is kept and shown. Only the client that writes the
 	 * profile opens one; null while the account is being upgraded here or another client writes. Ledger thread.
+	 * <p>
+	 * Also null for an account that was deleted here: it stays deleted, however much another PC plays it. It is opened again when it
+	 * is brought back, or logs in here.
 	 */
 	AccountRuntime openSynced(String hash) throws IOException
 	{
@@ -6428,7 +6437,7 @@ public final class V2Runtime implements AutoCloseable
 		synchronized (roleLock)
 		{
 			if (!primary || demoting || closed || converting.contains(hash) || hash == null
-				|| !hash.matches("[A-Za-z0-9_-]{1,64}") || Migrator.unfinished(profile, hash))
+				|| !hash.matches("[A-Za-z0-9_-]{1,64}") || Migrator.unfinished(profile, hash) || isDeletedHere(hash))
 			{
 				return null;
 			}
