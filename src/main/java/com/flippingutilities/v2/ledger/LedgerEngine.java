@@ -165,7 +165,7 @@ public final class LedgerEngine implements AutoCloseable
 		settler = new RemoteSettler(state, sync, graph, publisher, journal, builder, answers, rebuilds);
 		commands = new EngineCommands(state, graph, builder, journal, publisher, rebuilds, settler);
 		prepared = new PreparedGroups(state, graph, builder, journal, publisher, commands);
-		loader = new EngineLoader(state, graph, builder, journal, publisher, rebuilds, settler);
+		loader = new EngineLoader(state, graph, builder, journal, publisher, rebuilds, settler, sync);
 	}
 
 	// ================================================================== public API
@@ -353,6 +353,12 @@ public final class LedgerEngine implements AutoCloseable
 			publisher.publish();
 			return out;
 		});
+	}
+
+	/** Which of two lines of the same lot the engine goes by: whether the second ({@link ComponentBuilder#newerLot}). Any thread. */
+	public static boolean newerLot(long aArrived, long aPosition, long bArrived, long bPosition)
+	{
+		return ComponentBuilder.newerLot(aArrived, aPosition, bArrived, bPosition);
 	}
 
 	/** Follower accounts whose automatic work waits for a writer (sync v2 asks for their lease). Any thread. */

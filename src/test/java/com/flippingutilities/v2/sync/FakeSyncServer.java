@@ -679,14 +679,10 @@ public final class FakeSyncServer
 		if (lot)
 		{
 			String problem = leaseProblem(d, ((MovementRecord) r).getAccount(), device, since);
-			if (SyncResult.PULL_REQUIRED.equals(problem))
-			{
-				d.behind.add("m:" + id);
-				return SyncResult.rejected(r.kind(), id, problem, null);
-			}
 			if (problem != null)
 			{
-				return new SyncResult(r.kind(), id, SyncResult.MERGED, null, null, Collections.emptyList());
+				d.behind.add("m:" + id);
+				return SyncResult.rejected(r.kind(), id, problem, null); // not "merged": the lot goes again when this PC writes
 			}
 		}
 		if (old != null && !lot && editedAt(pushing, movement) <= editedAt(old.json, movement))
