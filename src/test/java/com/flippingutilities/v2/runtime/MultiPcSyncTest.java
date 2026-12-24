@@ -5474,6 +5474,7 @@ public class MultiPcSyncTest
 	public void anOfferIsRecordedWhileItSyncs() throws Exception
 	{
 		Pc a = knownFrom1x();
+		int[] offers = {0};
 		a.waitsForOthers = false; // (a login's own offers may wait for the site: not what this is about)
 		for (String what : new String[]{"the first sign-in", "a repair", "a pull of everything"})
 		{
@@ -5488,8 +5489,9 @@ public class MultiPcSyncTest
 					try
 					{
 						long now = site.now(), t = System.nanoTime();
+						long price = 100 + offers[0]++; // (each its own order: of equal ones it looks up every earlier one, which isn't what this is about)
 						Object as = a.rt.observe(h(KNOWN), TradeRecord.builder().id(UUID.randomUUID().toString()).account(h(KNOWN)).itemId(LOGS).buy(true)
-							.slot(6).offerPrice(100L).totalQty(1).filledQty(1).spent(100).state(TradeState.COMPLETE).createdAt(now).updatedAt(now)
+							.slot(6).offerPrice(price).totalQty(1).filledQty(1).spent(price).state(TradeState.COMPLETE).createdAt(now).updatedAt(now)
 							.source("plugin").build(), now, now, Quality.LIVE).get(60, java.util.concurrent.TimeUnit.SECONDS);
 						slowest[0] = Math.max(slowest[0], (System.nanoTime() - t) / 1_000_000);
 						slowest[1]++;
