@@ -261,6 +261,44 @@ public class OrdersInPartsTest
 		}
 	}
 
+	/** Some of the ingredients were bought while the sale went on: the parts before that can't have used them. */
+	@Test
+	public void aDecantWhoseIngredientsCameBetweenTheParts()
+	{
+		int partly = 0;
+		for (long bought = 8; bought <= 110; bought++)
+		{
+			UnresolvedKit k = new UnresolvedKit();
+			long end = T + 5 * H;
+			k.buy(A, 6687, bought / 2, 6_000L, T);
+			k.buy(A, 6687, bought - bought / 2, 6_300L, end - 3_000_000);
+			order(k, "sale", 6685, false, 9_000L, end, 40, 35);
+			k.scan();
+			List<Suggestion> asked = k.service.view().getSuggestions();
+			if (asked.isEmpty() || !asked.get(0).getDetector().equals(Det.DECANT))
+			{
+				continue;
+			}
+			Suggestion s = asked.get(0);
+			String what = bought + " bought, " + s.getWhatWeSaw();
+			long before = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit();
+			k.service.accept(s.getKey(), s.getGuessChoice(), null, false, false);
+			long booked = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit() - before;
+			if (bought < 100)
+			{
+				partly++;
+				assertEquals(what, null, s.guessDelta());
+				assertEquals(what, null, s.guess().getEffect());
+				assertTrue(what, s.getWhatWeSaw().endsWith("so its cost isn't known."));
+			}
+			else
+			{
+				assertEquals(what, Long.valueOf(booked), s.guessDelta());
+			}
+		}
+		assertTrue("some with too few: " + partly, partly > 20);
+	}
+
 	/** Answered while it sells: what sells after the answer is asked about too, whatever the answer was. */
 	@Test
 	public void whatSellsAfterTheAnswerIsAskedAbout()

@@ -158,6 +158,10 @@ final class EngineLoader
 	void openAccount(String a, YearMonth hotMonth, Set<String> rebuild, Map<String, Set<Integer>> refresh)
 		throws IOException
 	{
+		if (!state.store.isHere(a))
+		{
+			return; // another account's choice names it (deleted, or on another PC): nothing of it is shown
+		}
 		Optional<DerivedState> od = state.store.loadDerived(a);
 		if (!od.isPresent() || od.get().getEngineVersion() != LedgerEngine.ENGINE_VERSION)
 		{

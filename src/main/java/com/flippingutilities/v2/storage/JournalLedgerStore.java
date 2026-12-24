@@ -55,6 +55,19 @@ public final class JournalLedgerStore implements LedgerStore
 		this.away = away;
 	}
 
+	@Override
+	public boolean isAway(String account)
+	{
+		return away.test(account);
+	}
+
+	/** (Reading an account that has no folder would make an empty one: a deleted account couldn't come back.) */
+	@Override
+	public boolean isHere(String account)
+	{
+		return !away.test(account) && profile.has(account);
+	}
+
 	public JournalLedgerStore(ProfileStore profile)
 	{
 		this.profile = profile;
@@ -106,7 +119,7 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadHot(String account, YearMonth fromMonth, RecordSink sink) throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -116,7 +129,7 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadItem(String account, int itemId, RecordSink sink) throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -126,7 +139,7 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadItems(String account, java.util.Set<Integer> itemIds, RecordSink sink) throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -137,7 +150,7 @@ public final class JournalLedgerStore implements LedgerStore
 	public void loadItemsMonth(String account, YearMonth month, java.util.Set<Integer> itemIds, RecordSink sink)
 		throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -147,13 +160,13 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public long countLines(String account, int itemId) throws IOException
 	{
-		return away.test(account) ? 0 : profile.account(account).countLines(itemId);
+		return !isHere(account) ? 0 : profile.account(account).countLines(itemId);
 	}
 
 	@Override
 	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -164,7 +177,7 @@ public final class JournalLedgerStore implements LedgerStore
 	public void loadSettling(String account, YearMonth from, YearMonth to, List<TimeSpan> closedIn, RecordSink sink)
 		throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -174,7 +187,7 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadAll(String account, RecordSink sink) throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -184,13 +197,13 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public java.util.List<YearMonth> months(String account) throws IOException
 	{
-		return away.test(account) ? java.util.Collections.<YearMonth>emptyList() : new java.util.ArrayList<>(profile.account(account).months());
+		return !isHere(account) ? java.util.Collections.<YearMonth>emptyList() : new java.util.ArrayList<>(profile.account(account).months());
 	}
 
 	@Override
 	public void indexMonth(String account, YearMonth month) throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return;
 		}
@@ -300,7 +313,7 @@ public final class JournalLedgerStore implements LedgerStore
 	@SuppressWarnings("deprecation")
 	public Optional<DerivedState> loadDerived(String account) throws IOException
 	{
-		if (away.test(account))
+		if (!isHere(account))
 		{
 			return Optional.empty();
 		}
@@ -410,6 +423,10 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void saveDerived(String account, DerivedState state) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		AccountStore store = profile.account(account);
 		if (!store.holdsLease() && (store.isFollowing() || !store.tryAcquireLease()))
 		{

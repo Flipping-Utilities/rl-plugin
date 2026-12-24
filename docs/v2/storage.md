@@ -135,7 +135,7 @@ section ("What a 1.x client records").
 | `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, fsync'd): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `v1Copy(profile, hash, sha256)`, `list`, `open` (gzip or plain), `prune` (the newest 2 readable ones per account and reason stay) |
 | `V1Archive` | the v1 file kept compressed after 90 days: `prepare` / `replace`, `standsIn`, `source` (the file or the copy, for whatever reads it), `moveAll` (The 1.x file, compressed) |
 | `V1BackupFile` | removes 1.x's own `<name>.backup.json` of an upgraded account (Copies 2.0 removes) |
-| `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp. A transaction row names its sell order (`sale_trade_id`), so the rows of one sale add up |
+| `CsvExporter.export(ledgerStore, account, journals, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp. A transaction row names its sell order (`sale_trade_id`), so the rows of one sale add up. A file has what is the account's own: its flips from whichever journal they are in (`journals`: `LedgerEngine.journalsOf`), each once, and none of another account's that its journal has |
 | `StoreOptions` | clock, app version, fsync (on), seal grace (1 day), validate on read |
 
 Threading: the ledger thread is the only caller (records.md §15), except `poll()` from the same thread and appends

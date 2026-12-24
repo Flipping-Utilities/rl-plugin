@@ -151,6 +151,31 @@ public class AnsweredWhileSellingTest
 		}
 	}
 
+	/** The player looked at "To review" while the rest waited, and saw nothing of it: it is new when it is asked, until the next look. */
+	@Test
+	public void theQuestionIsNewWhenItIsAsked()
+	{
+		for (boolean restart : new boolean[]{false, true})
+		{
+			UnresolvedKit k = answered(AnswerId.COST);
+			sells(k, 10, TradeState.ACTIVE, T + H);
+			k.clock.set(T + 2 * H);
+			k.service.markSeen();
+			assertEquals("nothing to see yet", 0, k.service.newCount(AccountScope.ALL));
+			if (restart)
+			{
+				k = restarted(k, H);
+				k.service.markSeen();
+			}
+			sells(k, 0, TradeState.CANCELLED, T + 4 * H);
+			assertEquals("restart " + restart, 1, k.service.newCount(AccountScope.ALL));
+			k.service.markSeen();
+			assertEquals("seen", 0, k.service.newCount(AccountScope.ALL));
+			k.scan();
+			assertEquals("still seen", 0, k.service.newCount(AccountScope.ALL));
+		}
+	}
+
 	/** The question is there with the order's end, before the detectors have looked again. */
 	@Test
 	public void theEndNeedsNoPass()

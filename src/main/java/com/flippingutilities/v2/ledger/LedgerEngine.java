@@ -157,7 +157,7 @@ public final class LedgerEngine implements AutoCloseable
 		graph = new ComponentGraph(state);
 		sync = new SyncRoles(state);
 		publisher = new SnapshotPublisher(state);
-		reports = new PeriodReports(state, publisher);
+		reports = new PeriodReports(state, graph, publisher);
 		journal = new Journal(state, sync, graph, publisher);
 		builder = new ComponentBuilder(state, sync, graph, publisher, journal);
 		answers = new RebuildAnswers(state, builder, publisher, journal);
@@ -1035,8 +1035,19 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		return run(() -> {
 			settler.settled(account);
-			return ItemHistories.read(state.store, graph.cluster(Collections.singleton(account)), itemId);
+			Set<String> accounts = graph.cluster(Collections.singleton(account));
+			return ItemHistories.read(state.store, accounts, graph.everLinked(accounts), itemId);
 		});
+	}
+
+	/**
+	 * The accounts whose journals may hold transactions of this one, or voids of them, itself included
+	 * ({@link ComponentGraph#everLinked}). Ledger thread.
+	 */
+	public Set<String> journalsOf(String account)
+	{
+		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		return graph.everLinked(Collections.singleton(account));
 	}
 
 	/** The accounts that share their lots with this one (its group), itself included. */
@@ -1061,8 +1072,9 @@ public final class LedgerEngine implements AutoCloseable
 			settler.settled(account);
 			at[0] = snapshot();
 			Set<String> accounts = graph.cluster(Collections.singleton(account));
-			ItemHistories h = ItemHistories.together(state.store, accounts, items);
-			steps.addAll(h.steps(accounts));
+			Set<String> journals = graph.everLinked(accounts);
+			ItemHistories h = ItemHistories.together(state.store, accounts, journals, items);
+			steps.addAll(h.steps(journals));
 			return h;
 		}).join();
 		for (ItemHistories.Step s : steps)

@@ -40,6 +40,8 @@ final class SuggestionStore
 	volatile LedgerSnapshot lastSnap;
 	private final List<Runnable> viewListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private final AtomicLong lastSeenLocal = new AtomicLong();
+	/** What wasn't asked about yet (it waited for its order to end, or for its buy) when the player last looked, or since. */
+	private final Set<String> notShown = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	SuggestionStore(Options opt, Supplier<LedgerSnapshot> ledger)
 	{
@@ -90,6 +92,7 @@ final class SuggestionStore
 		open.forEach(s -> sortedKeys.put(s.getKey(), s));
 		view = new View(view.getGeneration() + 1, Collections.unmodifiableList(open), Collections.unmodifiableMap(sortedKeys), complete,
 			fullMs, fullItems);
+		noteNotShown();
 		for (Runnable r : viewListeners)
 		{
 			r.run();
@@ -263,14 +266,14 @@ final class SuggestionStore
 		return sale != null && selling.contains(sale.substring(sale.indexOf(':') + 1));
 	}
 
-	/** Live suggestions newer than the last time the Unresolved view was opened. */
+	/** Live suggestions newer than the last time the Unresolved view was opened, or that it couldn't show then. */
 	public int newCount(AccountScope scope)
 	{
 		long seen = lastSeen();
 		int n = 0;
 		for (Suggestion s : suggestions(scope, true))
 		{
-			if (s.getAtMs() > seen)
+			if (s.getAtMs() > seen || notShown.contains(about(s)))
 			{
 				n++;
 			}
@@ -286,6 +289,28 @@ final class SuggestionStore
 		{
 			opt.getSaveLastSeen().accept(now);
 		}
+		notShown.clear();
+		noteNotShown();
+	}
+
+	private void noteNotShown()
+	{
+		Set<String> shown = new HashSet<>();
+		suggestions(AccountScope.ALL, true).forEach(s -> shown.add(s.getKey()));
+		for (Suggestion s : view.getSuggestions())
+		{
+			if (s.isLive() && !shown.contains(s.getKey()))
+			{
+				notShown.add(about(s));
+			}
+		}
+	}
+
+	/** The sale a question is about: the detector that asks can change while more of it sells. */
+	private static String about(Suggestion s)
+	{
+		String sale = Det.saleOfKey(s.getKey());
+		return s.getAccount() + "|" + (sale == null ? s.getKey() : sale);
 	}
 
 	private long lastSeen()
