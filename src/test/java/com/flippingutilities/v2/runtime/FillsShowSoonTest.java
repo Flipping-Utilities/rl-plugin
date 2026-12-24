@@ -7,7 +7,9 @@ import java.util.Collections;
 import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /** What a running order has filled is held, and counted, seconds later: the player doesn't wait for the order to end. */
 public class FillsShowSoonTest extends RecordingFixture
@@ -75,6 +77,62 @@ public class FillsShowSoonTest extends RecordingFixture
 		assertEquals("lines: " + fills(), 2, fills().size());
 		assertEquals(at, fills().get(1).getAtMax(), 2_000);
 		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	private boolean cantSave()
+	{
+		return c.rt.notices().stream().anyMatch(n -> n.getAccountHash().equals(A) && n.getKind() == V2Runtime.Notice.Kind.WRITE_FAILING);
+	}
+
+	/** Nothing can be written in the account's files, as when something else holds them. */
+	private void writable(boolean yes) throws Exception
+	{
+		try (java.util.stream.Stream<java.nio.file.Path> all = java.nio.file.Files.walk(root.resolve("accounts").resolve(A)))
+		{
+			for (java.nio.file.Path p : (Iterable<java.nio.file.Path>) all.filter(p -> p.toString().endsWith(".jsonl"))::iterator)
+			{
+				assertTrue(p.toFile().setWritable(yes));
+			}
+		}
+	}
+
+	/** "Couldn't be saved" comes when what an order filled can't be recorded, stays while it can't, and goes once it is. */
+	@Test
+	public void whatCantBeSavedIsSaidUntilItIs() throws Exception
+	{
+		begin(703);
+		login();
+		game.place(0, ITEM, true, 1000, 50);
+		pass(2);
+		assertFalse(cantSave());
+		writable(false);
+		try
+		{
+			org.junit.Assume.assumeFalse("root writes read-only files", java.nio.file.Files.isWritable(file()));
+			game.fill(0, 40);
+			pass(11);
+			assertTrue("said", cantSave());
+			assertUnits("not recorded", 0, ITEM);
+			c.rt.tickNow().join();
+			assertTrue("the minute's save of the session isn't the order's", cantSave());
+			pass(70);
+			assertTrue("tried again", cantSave());
+		}
+		finally
+		{
+			writable(true);
+		}
+		pass(61);
+		assertUnits("recorded", 40, ITEM);
+		assertFalse("gone", cantSave());
+	}
+
+	private java.nio.file.Path file() throws Exception
+	{
+		try (java.util.stream.Stream<java.nio.file.Path> all = java.nio.file.Files.walk(root.resolve("accounts").resolve(A)))
+		{
+			return all.filter(p -> p.toString().endsWith(".jsonl")).findFirst().get();
+		}
 	}
 
 	private List<FillRecord> fills()

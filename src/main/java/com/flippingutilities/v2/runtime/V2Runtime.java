@@ -2609,9 +2609,11 @@ public final class V2Runtime implements AutoCloseable
 		notice(a);
 	}
 
+	/** Something of the account was saved. What couldn't be is still said while it waits: that was another file, or another order. */
 	private void writeOk(AccountRuntime a)
 	{
-		if (a.writeFailures > 0 || a.lastWriteError != null)
+		boolean waits = a.inboxFailing || a.player != null && a.player.leased && a.player.coalescer.failing();
+		if (!waits && (a.writeFailures > 0 || a.lastWriteError != null))
 		{
 			a.writeOk();
 			notice(a);
@@ -3121,10 +3123,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					// a hard exit (crash, killed) leaves no logout time: offline fills are bounded by this instead
 					played.player.heartbeat(now);
-					if (!played.player.coalescer.failing())
-					{
-						writeOk(played);
-					}
+					writeOk(played);
 				}
 				catch (IOException | RuntimeException e)
 				{
