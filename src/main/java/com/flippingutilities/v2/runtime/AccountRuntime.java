@@ -8,6 +8,7 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
@@ -666,7 +667,7 @@ final class AccountRuntime
 			String seenAs = offer.getTrade().getId();
 			if (offer.getQuality() == Quality.OFFLINE && V1LastOffers.has(store.state().v1(), offer.getTrade().getSlot()))
 			{
-				offer = V1LastOffers.withStart(store.state().v1(), offer, offlineSince(),
+				offer = V1LastOffers.withStart(store.state().v1(), offer, watchedBefore(offer),
 					!coalescer.hasRecorded(offer.getTrade()));
 			}
 			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
@@ -689,7 +690,7 @@ final class AccountRuntime
 			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
-			long since = offlineSince();
+			long since = watchedBefore(offer);
 			long from = offer.getQuality() == Quality.OFFLINE && offer.getAtMin() <= 0 ? (since > 0 ? since : offer.getAtMax())
 				: offer.getAtMin();
 			coalescer.observe(offer.getTrade(), from, offer.getAtMax(), offer.getQuality(), waited);
@@ -709,6 +710,10 @@ final class AccountRuntime
 			}
 			int slot = offer.getTrade().getSlot();
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
+			if (open == null && !ended)
+			{
+				open = coalescer.endedByLogin(offer, elsewhere);
+			}
 			if (open != null)
 			{
 				log.info("account {}: slot {} continues trade {} (seen as {})", hash, slot, open.getId(), was);
@@ -774,15 +779,17 @@ final class AccountRuntime
 
 		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
-			if (slots.stream().allMatch(SlotSnapshot::isEmpty) && !coalescer.activeTrades().isEmpty())
+			List<TradeRecord> elsewhere = slotTrades.get();
+			if (slots.stream().allMatch(SlotSnapshot::isEmpty)
+				&& (!coalescer.activeTrades().isEmpty() || elsewhere.stream().anyMatch(t -> t.getState() == TradeState.ACTIVE)))
 			{
-				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the
-				// active trades open (the next order in their slot, or the next login, ends them)
-				log.info("GE slots look empty at login with {} active trades; not closing them", coalescer.activeTrades().size());
+				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the active trades
+				// open, whoever recorded them (the next order in their slot, or the next login, ends them)
+				log.info("GE slots look empty at login with active trades; not closing them");
 				return;
 			}
 			long since = offlineSince();
-			coalescer.reconcileLogin(slots, slotTrades.get(), since > 0 ? since : loginAt, loginAt);
+			coalescer.reconcileLogin(slots, elsewhere, since > 0 ? since : loginAt, loginAt);
 		}
 
 		private Map<String, String> aliases;
@@ -854,6 +861,16 @@ final class AccountRuntime
 			{
 				throw failed instanceof IOException ? (IOException) failed : new IOException(failed);
 			}
+		}
+
+		/**
+		 * When the account was last watched before a login showed the offer, 0: not known. One that waited says it itself
+		 * ({@link #watchedSince}): there can have been a session since, and that one says nothing about what was known then.
+		 */
+		private long watchedBefore(OfferSeen o)
+		{
+			long since = offlineSince();
+			return o.getAtMin() > 0 ? o.getAtMin() : since <= o.getAtMax() ? since : 0;
 		}
 
 		/** An offer that will wait: what moved while logged out did since the account was last watched, as of now. */
