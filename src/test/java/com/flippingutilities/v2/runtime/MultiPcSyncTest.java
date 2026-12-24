@@ -2676,17 +2676,6 @@ public class MultiPcSyncTest
 		return c;
 	}
 
-	private void anotherUser() throws Exception
-	{
-		for (Pc p : pcs)
-		{
-			p.dispose();
-		}
-		pcs.clear();
-		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
-		run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
-	}
-
 	/**
 	 * Given to one account after the other before anything of it reached the site, without sync or with the line down: then the site and
 	 * every PC have it once, under the last one.
