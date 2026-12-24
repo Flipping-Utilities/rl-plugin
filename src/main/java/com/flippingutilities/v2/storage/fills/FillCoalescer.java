@@ -396,8 +396,10 @@ public final class FillCoalescer
 		{
 			long a0 = p.bufMin == Long.MAX_VALUE ? t.getUpdatedAt() : p.bufMin;
 			long a1 = p.bufMax == Long.MIN_VALUE ? t.getUpdatedAt() : p.bufMax;
+			// (the money 1.x or another PC recorded can be an estimate, and more than the order has cost so far: a fill below 0
+			// is no record, and the order would never be recorded again)
 			fill = FillRecord.builder().tradeId(id).seq(p.nextSeq).account(t.getAccount()).itemId(t.getItemId())
-				.buy(t.isBuy()).qty(t.getFilledQty() - p.journaledQty).spent(t.getSpent() - p.journaledSpent)
+				.buy(t.isBuy()).qty(t.getFilledQty() - p.journaledQty).spent(Math.max(0, t.getSpent() - p.journaledSpent))
 				.atMin(Math.min(a0, a1)).atMax(a1).quality(p.bufQuality == null ? Quality.LIVE : p.bufQuality).build();
 		}
 		String line = RecordCodec.encode(t);
@@ -441,7 +443,7 @@ public final class FillCoalescer
 		}
 		p.retryAt = 0;
 		p.journaledQty = t.getFilledQty();
-		p.journaledSpent = t.getSpent();
+		p.journaledSpent = Math.max(p.journaledSpent, t.getSpent());
 		p.journaledLine = line;
 		p.bufMin = Long.MAX_VALUE;
 		p.bufMax = Long.MIN_VALUE;
@@ -574,6 +576,34 @@ public final class FillCoalescer
 			at = p.bufMax;
 		}
 		return at == 0 ? t.getCreatedAt() : at;
+	}
+
+	/**
+	 * The order a login a moment ago took for over because its slot looked empty, when the slot shows it after all: an offer nobody
+	 * saw start in front of the client was there at the login, and only came late, or at the next login. Else null.
+	 */
+	public TradeRecord endedByLogin(OfferSeen seen, List<TradeRecord> slots) throws IOException
+	{
+		TradeRecord s = seen.getTrade();
+		if (seen.getStart() != OfferSeen.Start.RUNNING || seen.placedAt() != null)
+		{
+			return null;
+		}
+		for (TradeRecord t : slots)
+		{
+			if (s.getSlot().equals(t.getSlot()) && SameOrder.fits(SameOrder.of(t), SameOrder.of(s)))
+			{
+				TradeRecord now = journaled(t.getId(), t.getItemId()).trade;
+				// (ended unseen: updated at the login that found the slot without it)
+				if (now != null && !now.isDeleted() && unobserved(now) && SameOrder.cameLate(now.getUpdatedAt(), seen.getAtMax())
+					&& SameOrder.fits(SameOrder.of(now), SameOrder.of(s))
+					&& after(now, seen, slots, false) == null)
+				{
+					return now;
+				}
+			}
+		}
+		return null;
 	}
 
 	private static TradeRecord newest(Integer slot, String except, long since, List<TradeRecord> slots, long until)
