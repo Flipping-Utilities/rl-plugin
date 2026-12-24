@@ -68,6 +68,8 @@ final class ComponentBuilder
 		final Set<Integer> items;
 		final Reconciler.Reconcile rec;
 		final Map<String, TransactionRecord> stored;
+		/** The items of the stored transactions that nothing gives any more, as their lines say. */
+		final Map<String, int[]> orphanItems;
 		/** Engine-made movements the journal lacks ({@link ComponentBuilder#lotsToWrite}). */
 		final List<MovementRecord> lots;
 		/** Id of each choice whose last version doesn't apply -> why. */
@@ -76,13 +78,14 @@ final class ComponentBuilder
 		final long replayMicros;
 
 		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Reconciler.Reconcile rec, Map<String, TransactionRecord> stored,
-			List<MovementRecord> lots, Map<String, String> refused, long loadMicros, long replayMicros)
+			Map<String, int[]> orphanItems, List<MovementRecord> lots, Map<String, String> refused, long loadMicros, long replayMicros)
 		{
 			this.l = l;
 			this.accounts = accounts;
 			this.items = items;
 			this.rec = rec;
 			this.stored = stored;
+			this.orphanItems = orphanItems;
 			this.lots = lots;
 			this.refused = refused;
 			this.loadMicros = loadMicros;
@@ -222,10 +225,10 @@ final class ComponentBuilder
 				lines.add(new JournalLine(h.account, idx < 0 ? order.size() : idx, h.line));
 			}
 		}
-		// accounts that shared a group with these before it changed: their journals may hold these accounts'
+		// accounts that were linked with these before a group changed: their journals may hold these accounts'
 		// transactions (derived from a former member's fact) and voids of them. The stored transactions are the same
 		// whichever accounts are grouped now, or a rebuild adopts a voided id, or writes a copy of a live one.
-		List<String> former = new ArrayList<>(new TreeSet<>(graph.formerMembers(accts)));
+		List<String> former = new ArrayList<>(new TreeSet<>(graph.formerlyLinked(accts)));
 		for (int fi = 0; fi < former.size(); fi++)
 		{
 			String a = former.get(fi);
@@ -367,7 +370,19 @@ final class ComponentBuilder
 		applyRun(l, runAccount, run, runAt, skipped, refused);
 		l.releaseClaims();
 		Reconciler.Reconcile rec = l.adoptStoredIds(stored.values());
-		return new Comp(l, accts, items, rec, stored, lotsToWrite(l, storedLots), refused, g.loadMicros, (System.nanoTime() - t1) / 1000);
+		Map<String, int[]> orphanItems = new HashMap<>();
+		if (!rec.orphanIds.isEmpty())
+		{
+			Set<String> orphans = new HashSet<>(rec.orphanIds);
+			for (JournalLine o : lines)
+			{
+				if (o.line.getRecord() instanceof TransactionRecord && orphans.contains(((TransactionRecord) o.line.getRecord()).getId()))
+				{
+					orphanItems.put(((TransactionRecord) o.line.getRecord()).getId(), o.line.getItems());
+				}
+			}
+		}
+		return new Comp(l, accts, items, rec, stored, orphanItems, lotsToWrite(l, storedLots), refused, g.loadMicros, (System.nanoTime() - t1) / 1000);
 	}
 
 	/**
@@ -530,7 +545,8 @@ final class ComponentBuilder
 				continue;
 			}
 			String a = x != null && x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
-			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null),
+			// (the trades it was made of can be gone with their account: a void without an item is missing in the item's history)
+			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null, c.orphanItems.get(id)),
 				VoidRecord.builder().transactionId(id).at(now).reason("repair").build()));
 		}
 		for (MovementRecord m : c.lots)
@@ -547,8 +563,29 @@ final class ComponentBuilder
 		}
 		for (Map.Entry<String, List<StoredRecord>> e : byAccount.entrySet())
 		{
-			journal.journal(e.getKey(), e.getValue());
+			String to = journalFor(e.getKey(), c.accounts);
+			if (to != null)
+			{
+				journal.journal(to, e.getValue());
+			}
 		}
+	}
+
+	/**
+	 * The journal a repair writes an account's lines to: its own. Flips of an account whose folder isn't here can be in the journals
+	 * of others, and nothing derives them then; writing about them would make an empty folder for it. One that was deleted: they
+	 * are gone, and one of the others says so. One whose folder is away for a moment (it is made again, or restored): they aren't
+	 * gone, and it is calculated when it is back.
+	 *
+	 * @return null: nothing is written
+	 */
+	private String journalFor(String account, Set<String> linked)
+	{
+		if (state.store.isHere(account))
+		{
+			return account;
+		}
+		return state.store.isAway(account) ? null : linked.stream().filter(state.store::isHere).findFirst().orElse(null);
 	}
 
 	/** Replaces the hot ledger's books (and index rows) for a component with the component ledger's state. */

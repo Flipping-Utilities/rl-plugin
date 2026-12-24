@@ -3,7 +3,6 @@ package com.flippingutilities.v2.ledger;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TransactionRecord;
-import com.flippingutilities.v2.model.VoidRecord;
 import java.io.IOException;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -65,20 +64,13 @@ final class EngineKit
 	/** Active transactions in the journals (x minus xv), by id. */
 	static Map<String, TransactionRecord> journaled(LedgerStore store) throws IOException
 	{
-		Map<String, TransactionRecord> out = new LinkedHashMap<>();
+		LiveTransactions<TransactionRecord> live = new LiveTransactions<>();
 		for (String a : store.accounts())
 		{
-			store.loadAll(a, s -> {
-				if (s.getRecord() instanceof TransactionRecord)
-				{
-					out.put(((TransactionRecord) s.getRecord()).getId(), (TransactionRecord) s.getRecord());
-				}
-				else if (s.getRecord() instanceof VoidRecord)
-				{
-					out.remove(((VoidRecord) s.getRecord()).getTransactionId());
-				}
-			});
+			store.loadAll(a, s -> live.add(s.getRecord(), s.getRecord() instanceof TransactionRecord ? (TransactionRecord) s.getRecord() : null));
 		}
+		Map<String, TransactionRecord> out = new LinkedHashMap<>();
+		live.all().forEach(x -> out.put(x.getId(), x));
 		return out;
 	}
 

@@ -483,7 +483,7 @@ public class FolderCrashTest extends MultiClientFixture
 		}
 		now.addAndGet(ProfileCleanup.ASIDE_MS + 60_000);
 		w.rt.cleanUpNow().join();
-		// on a busy PC the look for what others left can have recorded it already
+		// (on a slow PC this client has recorded the order already, as it does every few seconds with what waits, and the folder can go)
 		assertTrue("its order still waits: " + folders(), folders().toString().contains(".replaced-") || filled(w.rt, A).containsKey("in-between"));
 		w.rt.onLogin(A, name, now.addAndGet(60_000));
 		w.rt.onLogout(A);
