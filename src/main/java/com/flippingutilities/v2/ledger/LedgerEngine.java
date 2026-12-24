@@ -156,7 +156,7 @@ public final class LedgerEngine implements AutoCloseable
 		state = new EngineState(store, options);
 		stats = state.stats;
 		graph = new ComponentGraph(state);
-		sync = new SyncRoles(state);
+		sync = new SyncRoles(state, graph);
 		publisher = new SnapshotPublisher(state);
 		reports = new PeriodReports(state, graph, publisher);
 		journal = new Journal(state, sync, graph, publisher);
@@ -272,10 +272,11 @@ public final class LedgerEngine implements AutoCloseable
 			settler.settled(account);
 			sync.syncWriters.add(account);
 			Set<String> accts = graph.cluster(Collections.singleton(account));
-			if (state.readOnly || !state.accounts.contains(account) || !sync.writesAll(accts))
+			if (state.readOnly || !state.accounts.contains(account))
 			{
 				return null;
 			}
+			accts.removeIf(a -> !sync.writesResults(a));
 			for (String a : accts)
 			{
 				if (sync.waitingWide.remove(a))
@@ -362,6 +363,15 @@ public final class LedgerEngine implements AutoCloseable
 		return ComponentBuilder.newerLot(aArrived, aPosition, bArrived, bPosition);
 	}
 
+	/** Results of an account made here that aren't in its journal: they wait for its writer, or for this PC to become it. */
+	public CompletableFuture<Void> waitForWriter(String account, int[] items)
+	{
+		return run(() -> {
+			sync.resultsWait(account, items);
+			return null;
+		});
+	}
+
 	/** Follower accounts whose automatic work waits for a writer (sync v2 asks for their lease). Any thread. */
 	public Set<String> waitingForWriter()
 	{
@@ -385,7 +395,7 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
-	/** Recalculates and repairs what waited for a writer in the account's cluster, once every member writes. */
+	/** Recalculates and repairs what waited for a writer in the account's cluster, of the accounts whose results this PC writes. */
 	private List<StoredRecord> settleWaiting(String account) throws IOException
 	{
 		if (state.readOnly || !state.accounts.contains(account))
@@ -393,13 +403,11 @@ public final class LedgerEngine implements AutoCloseable
 			return Collections.emptyList();
 		}
 		Set<String> accts = graph.cluster(Collections.singleton(account));
-		if (!sync.writesAll(accts))
-		{
-			return Collections.emptyList();
-		}
+		Set<String> written = new TreeSet<>(accts);
+		written.removeIf(a -> !sync.writesResults(a));
 		boolean wide = false;
 		Set<Integer> items = new TreeSet<>();
-		for (String a : accts)
+		for (String a : written)
 		{
 			wide |= sync.waitingWide.contains(a);
 			items.addAll(sync.waitingItems.getOrDefault(a, Collections.emptySet()));
@@ -421,7 +429,7 @@ public final class LedgerEngine implements AutoCloseable
 					builder.reseed(c);
 				}
 			}
-			for (String a : accts)
+			for (String a : written)
 			{
 				sync.waitingWide.remove(a);
 				sync.waitingItems.remove(a);
@@ -661,9 +669,14 @@ public final class LedgerEngine implements AutoCloseable
 					state.index.add((TransactionRecord) r, 0, +1);
 				}
 				graph.noteTie(r, s.getItems());
+				boolean fact = remote && !SyncRoles.derived(r) && !(r instanceof TransactionRecord);
 				for (int i : s.getItems())
 				{
 					tail.add(i);
+					if (fact)
+					{
+						sync.pulledFacts.add(i);
+					}
 				}
 			}
 			return done;

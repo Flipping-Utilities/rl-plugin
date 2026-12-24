@@ -1127,7 +1127,6 @@ final class ComponentBuilder
 		{
 			state.refused.putAll(c.refused);
 		}
-		boolean follower = !sync.writesAll(c.accounts);
 		boolean lots = !c.lots.isEmpty();
 		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty() && (!lots || state.readOnly))
 		{
@@ -1137,16 +1136,8 @@ final class ComponentBuilder
 			}
 			return;
 		}
-		if (follower && !state.readOnly)
+		if (sync.syncFollow && !state.readOnly && leftToTheirWriters(c))
 		{
-			// sync v2: the lease holder writes this account's results; until then this derivation only shows
-			for (String a : c.accounts)
-			{
-				if (!sync.writes(a))
-				{
-					sync.waitFor(a, c.items.stream().mapToInt(Integer::intValue).toArray());
-				}
-			}
 			return;
 		}
 		if (state.readOnly)
@@ -1206,6 +1197,38 @@ final class ComponentBuilder
 				journal.journal(to, e.getValue());
 			}
 		}
+	}
+
+	/**
+	 * Sync v2: takes out of a repair what other PCs write, the holders of those accounts' leases; until they do, this derivation only
+	 * shows.
+	 *
+	 * @return whether nothing is left for this PC to write
+	 */
+	private boolean leftToTheirWriters(Comp c)
+	{
+		int[] items = c.items.stream().mapToInt(Integer::intValue).toArray();
+		Set<String> waiting = new HashSet<>();
+		boolean ask = sync.changedElsewhere(c.accounts, c.items);
+		java.util.function.Predicate<String> theirs = owner -> {
+			String a = owner != null ? owner : c.accounts.iterator().next();
+			if (sync.writesResults(a))
+			{
+				return false;
+			}
+			if (waiting.add(a))
+			{
+				sync.resultsWait(a, items, ask);
+			}
+			return true;
+		};
+		c.rec.orphanIds.removeIf(id -> theirs.test(c.stored.containsKey(id) ? c.stored.get(id).getAccount() : null));
+		c.rec.missing.removeIf(x -> theirs.test(x.getAccount()));
+		c.lots.removeIf(m -> theirs.test(m.getAccount()));
+		Set<String> done = new HashSet<>(c.accounts);
+		waiting.forEach(a -> done.removeAll(graph.group(a)));
+		sync.waitDone(done, c.items);
+		return c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty() && c.lots.isEmpty();
 	}
 
 	/**
@@ -1293,7 +1316,8 @@ final class ComponentBuilder
 		}
 		// the hot window stays sorted (hotPut / hotRemove): a snapshot after a recalculation doesn't sort it again
 		// (read-only, or a sync v2 follower: only stored transactions are listed)
-		boolean storedOnly = state.readOnly || !sync.writesAll(c.accounts);
+		Set<String> storedOnly = new HashSet<>(c.accounts);
+		storedOnly.removeIf(a -> !state.readOnly && sync.writesResults(a));
 		List<String> gone = new ArrayList<>();
 		for (int item : c.items)
 		{
@@ -1301,7 +1325,7 @@ final class ComponentBuilder
 			{
 				TransactionRecord x = state.hotTx.get(id);
 				if (x != null && c.accounts.contains(x.getAccount()) && !c.stored.containsKey(id)
-					&& (storedOnly || !derived.contains(id)))
+					&& (storedOnly.contains(x.getAccount()) || !derived.contains(id)))
 				{
 					gone.add(id);
 				}
@@ -1316,7 +1340,7 @@ final class ComponentBuilder
 		{
 			// read-only: only what the writer journaled is listed (it journals its own result of a divergence, with
 			// other ids); held items and totals still come from this derivation
-			if (t.closedAt >= state.hotStart && (!storedOnly || c.stored.containsKey(t.id)))
+			if (t.closedAt >= state.hotStart && (!storedOnly.contains(t.account) || c.stored.containsKey(t.id)))
 			{
 				publisher.hotPut(t.toRecord());
 				publisher.hotItemPut(t.id, ItemTags.mainItem(t));
