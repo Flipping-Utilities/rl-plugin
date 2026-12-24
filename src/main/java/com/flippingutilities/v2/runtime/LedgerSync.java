@@ -123,6 +123,8 @@ public final class LedgerSync implements SyncLedger
 	static final String SCHEMA = "schema";
 	/** The journal was looked over for marks and choices an older line of the site had replaced ({@link #keepLatestEdits}). */
 	static final String EDITS = "edits";
+	/** The results were compared with what they are made from, once ({@link #verify}). */
+	static final String VERIFIED = "verified";
 	/** The format that knows recipes with several products. */
 	static final int PRODUCTS_SCHEMA = 2;
 	/** Counts of what reconcile and refusals dropped (status, support). */
@@ -175,6 +177,9 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> overtaken = ConcurrentHashMap.newKeySet();
 	/** Accounts whose journals got pulled lines since the last {@link #pullDone}. */
 	private final Set<String> pulledInto = ConcurrentHashMap.newKeySet();
+	/** Accounts that got a void since their results were last checked ({@link #verify}), and when each may be checked again. */
+	private final Set<String> toVerify = ConcurrentHashMap.newKeySet();
+	private final Map<String, Long> verifyAfter = new ConcurrentHashMap<>();
 	/** What the last hello said; 1 again once an answer contradicts it, until the next hello ({@link #oldSiteAnswered}). */
 	private volatile int siteSchema = 1;
 	/** When to ask for another hello because of that, 0: no need. */
@@ -1610,6 +1615,10 @@ public final class LedgerSync implements SyncLedger
 			}
 			runtime.engine().appendRemote(e.getKey(), e.getValue()).join();
 			pulledInto.add(e.getKey());
+			if (e.getValue().stream().anyMatch(s -> s.getRecord() instanceof VoidRecord))
+			{
+				toVerify.add(e.getKey());
+			}
 		}
 		return held;
 	}
@@ -1911,6 +1920,13 @@ public final class LedgerSync implements SyncLedger
 			keepLatestEdits(hash);
 		}
 		runtime.engine().settleRemote().join();
+		for (String hash : new ArrayList<>(toVerify))
+		{
+			if (isWriter(hash))
+			{
+				verify(hash);
+			}
+		}
 	}
 
 	/** The accounts synced here whose folder doesn't have this flag yet. Ledger thread. */
@@ -2098,6 +2114,120 @@ public final class LedgerSync implements SyncLedger
 		setFlag(hash, SCHEMA, PRODUCTS_SCHEMA);
 	}
 
+	/**
+	 * When this PC writes the account and its history is whole, once per folder and after a pull that brought voids: the results in the
+	 * journal are those the engine has, and cover every unit sold but the ones it lists as missing a purchase. Otherwise the account is
+	 * calculated again from its trades, fills and choices. A refused, dropped or voided result must not leave a hole. It reads the
+	 * whole journal (in slices), so not more often than takes a twentieth of the time. Sync thread.
+	 */
+	private void verify(String hash)
+	{
+		long t0 = System.nanoTime();
+		if (System.nanoTime() - verifyAfter.getOrDefault(hash, t0) < 0)
+		{
+			return; // still in toVerify
+		}
+		boolean again = toVerify.remove(hash);
+		Map<String, long[]> live = new HashMap<>();
+		Set<String> voided = new HashSet<>();
+		Map<String, Long> sold = new HashMap<>();
+		Map<String, Boolean> unusable = new HashMap<>();
+		int[] month = {0};
+		long[] resume = {0};
+		boolean[] here = {false};
+		boolean[] v1 = {false};
+		sliced(() ->
+		{
+			AccountRuntime a = writable(hash);
+			here[0] = a != null && whole(a.store.state().section(SECTION)) && (again || !a.store.state().section(SECTION).has(VERIFIED));
+			if (!here[0])
+			{
+				return false;
+			}
+			long deadline = deadline();
+			Set<Long> dead = runtime.ledgerStore().dead(hash);
+			List<YearMonth> months = a.store.months();
+			for (; month[0] < months.size(); month[0]++, resume[0] = 0)
+			{
+				long[] stoppedAt = {-1};
+				a.store.scanMonthFrom(months.get(month[0]), resume[0], en ->
+				{
+					if (System.nanoTime() > deadline)
+					{
+						stoppedAt[0] = JournalLines.offsetOf(en.getPosition());
+						throw AccountStore.StopScan.INSTANCE;
+					}
+					LedgerRecord r = en.getRecord();
+					if (dead.contains(en.getPosition()))
+					{
+						return;
+					}
+					if (r instanceof VoidRecord)
+					{
+						voided.add(((VoidRecord) r).getTransactionId());
+					}
+					else if (r instanceof TransactionRecord)
+					{
+						TransactionRecord x = (TransactionRecord) r;
+						v1[0] |= x.getMethod() == Method.LEGACY;
+						long units = 0;
+						for (Leg l : x.getOutputs())
+						{
+							units += l.getRef().startsWith("f:") ? l.qty() : 0;
+						}
+						live.put(x.getId(), new long[]{x.getProfit() == null ? 0 : x.getProfit(), units});
+					}
+					else if (r instanceof FillRecord && !((FillRecord) r).isBuy())
+					{
+						sold.merge(((FillRecord) r).getTradeId(), ((FillRecord) r).getQty(), Long::sum);
+					}
+					else if (r instanceof TradeRecord && !((TradeRecord) r).isBuy())
+					{
+						TradeRecord t = (TradeRecord) r;
+						if (t.isExcluded() || t.isDeleted())
+						{
+							unusable.put(t.getId(), true);
+						}
+					}
+				});
+				if (stoppedAt[0] >= 0)
+				{
+					resume[0] = stoppedAt[0];
+					return true;
+				}
+			}
+			return false;
+		});
+		if (!here[0])
+		{
+			return;
+		}
+		live.keySet().removeAll(voided);
+		long profit = 0, covered = 0, units = 0;
+		for (long[] x : live.values())
+		{
+			profit += x[0];
+			covered += x[1];
+		}
+		for (Map.Entry<String, Long> e : sold.entrySet())
+		{
+			units += unusable.containsKey(e.getKey()) ? 0 : e.getValue();
+		}
+		long shown = runtime.engine().totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
+		long[] missing = runtime.engine().snapshot().getUnresolved().get(hash);
+		// (1.x results kept as they were can be on no lot: their sales aren't covered by design)
+		boolean same = profit == shown && (v1[0] || units - covered == (missing == null ? 0 : missing[0]));
+		if (!same)
+		{
+			log.warn("sync v2: {}: the saved results don't match its trades (profit {} and {}, {} of {} units sold covered, {} without a"
+				+ " purchase); calculated again", hash, profit, shown, covered, units, missing == null ? 0 : missing[0]);
+			runtime.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			runtime.engine().settleRemote().join();
+		}
+		setFlag(hash, VERIFIED, same ? 1 : 2);
+		verifyAfter.put(hash, System.nanoTime() + 20 * (System.nanoTime() - t0));
+	}
+
 	@Override
 	public boolean pulledAll()
 	{
@@ -2231,7 +2361,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
-			REPAIRS, LATER, SCHEMA, EDITS,
+			REPAIRS, LATER, SCHEMA, EDITS, VERIFIED,
 			JournalLedgerStore.DEAD})
 		{
 			out.remove(key);
@@ -3080,6 +3210,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		runtime.engine().startSyncWriter(account).join();
 		runtime.engine().settleRemote().join();
+		verify(account);
 	}
 
 	@Override
