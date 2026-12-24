@@ -104,4 +104,37 @@ public class PulledDivergenceTest
 		e.append(A, trade("lb", WHIP, true, 5, 5_000_000, T + 3 * H)).join();
 		assertEquals(5, e.snapshot().position(A, WHIP).getHeldQty());
 	}
+
+	/** The saved state has the results, the journal hasn't: after a restart that is still known, and the writer journals them. */
+	@Test
+	public void whatWaitsForAWriterIsKnownAfterARestart() throws Exception
+	{
+		for (boolean follows : new boolean[]{true, false})
+		{
+			InMemoryLedgerStore store = new InMemoryLedgerStore();
+			LedgerEngine e = follower(store);
+			List<LedgerRecord> mine = new ArrayList<>(trade("lb", WHIP, true, 5, 5_000_000, T + 3 * H));
+			mine.addAll(trade("ls", WHIP, false, 5, 6_000_000, T + 4 * H));
+			e.append(A, mine).join();
+			e.flush().join();
+			e.close();
+			assertEquals(0, EngineKit.journaled(store).size());
+
+			LedgerEngine again = EngineKit.engine(store, new AtomicLong(T + 31 * H), Ledger.DAY_MS);
+			again.setSyncFollow(follows);
+			again.open().join();
+			if (follows)
+			{
+				assertEquals("asks for the lease", Collections.singleton(A), again.waitingForWriter());
+				assertEquals(1, transactions(again.setSyncWriter(A, true).join()));
+			}
+			assertEquals("follows " + follows, 1, EngineKit.journaled(store).size());
+			again.flush().join();
+			again.close();
+
+			LedgerEngine third = follower(store);
+			assertEquals("nothing waits any more", Collections.emptySet(), third.waitingForWriter());
+			third.close();
+		}
+	}
 }

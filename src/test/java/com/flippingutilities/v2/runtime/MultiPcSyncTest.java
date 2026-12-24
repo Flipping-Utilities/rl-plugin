@@ -4206,6 +4206,7 @@ public class MultiPcSyncTest
 	private static Map<String, String> lots(Pc p, String hash)
 	{
 		Map<String, String> out = new TreeMap<>();
+		Map<String, StoredRecord> newest = new java.util.HashMap<>();
 		p.rt.read(() ->
 		{
 			p.rt.ledgerStore().loadAll(hash, l ->
@@ -4213,6 +4214,12 @@ public class MultiPcSyncTest
 				if (l.getRecord() instanceof MovementRecord && ((MovementRecord) l.getRecord()).getOrigin() == Origin.ENGINE)
 				{
 					MovementRecord m = (MovementRecord) l.getRecord();
+					StoredRecord was = newest.putIfAbsent(m.getId(), l);
+					if (was != null && !com.flippingutilities.v2.ledger.LedgerEngine.newerLot(was.getArrivedAt(), was.getPosition(), l.getArrivedAt(), l.getPosition()))
+					{
+						return;
+					}
+					newest.put(m.getId(), l);
 					out.put(m.getId(), m.isDeleted() ? "" : HttpSyncTransport.encode(new SyncLedger.Outgoing(hash,
 						m.toBuilder().account(hash).modifiedAt(null).build(), 0, 0, new int[0])).toString());
 				}
@@ -6040,6 +6047,147 @@ public class MultiPcSyncTest
 				throw new AssertionError(story + ": " + e.getMessage(), e);
 			}
 			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Four 3-dose potions make three 4-dose ones, and with {@code vials} an empty vial comes with it. */
+	private DecisionRecord decanted(String hash, String sale, long qty, boolean vials)
+	{
+		List<com.flippingutilities.v2.ledger.RecipeCatalog.Component> from = Collections.singletonList(
+			new com.flippingutilities.v2.ledger.RecipeCatalog.Component(THREE, 4));
+		com.flippingutilities.v2.ledger.RecipeCatalog.Template t = vials ? new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, from, 0,
+			Collections.singletonList(new com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct(229, 1, 5)), 1_000)
+			: new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, from, 0);
+		return com.flippingutilities.v2.ledger.RecipeCatalog.decision(UUID.randomUUID().toString(), hash, t, "f:" + sale + ":0", 0, qty, site.now())
+			.toBuilder().modifiedAt(site.now()).build();
+	}
+
+	/** Every PC, a new one and the site have what the account's trades and choices give, and nothing was refused for good. */
+	private void allTheSame(String what, String hash) throws Exception
+	{
+		settle();
+		site.advance(3_700_000);
+		settle();
+		check(what);
+		Pc third = pc("C");
+		third.start();
+		settle();
+		String fresh = calculatedFresh(one, hash);
+		for (Pc p : Arrays.asList(one, other, third))
+		{
+			assertEquals(what + ", " + p, fresh, calculated(p, hash));
+			assertEquals(what + ", the lots of " + p, lots(one, hash), lots(p, hash));
+			assertNull(what + ", no repair on " + p, p.rt.read(() -> p.rt.profile().account(hash).state().section("sync").get("repairs")).join());
+		}
+	}
+
+	/**
+	 * A recipe chosen on one PC, whose lots go up later than the choice. The other PC, offline by then, has a purchase that makes them
+	 * cheaper and calculates them itself. The first one's older version comes with the pull after that, and doesn't hold back the newer.
+	 */
+	@Test
+	public void aLotCalculatedAgainBeforeTheOlderVersionComes() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return; // the site can't hold these recipes yet
+		}
+		onePlaysTwoHaveIt(151);
+		String hash = h(NEW_FOLDER);
+		long early = site.now() - 60_000;
+		trades(one, hash, THREE, true, 40, 6_000, site.now());
+		String sale = trades(one, hash, FOUR, false, 30, 9_000, site.now());
+		settle();
+		one.net.failDerivedPushes = true;
+		one.rt.engine().apply(hash, decanted(hash, sale, 30, true)).join();
+		site.advanceQuietly(1_000);
+		one.tick();
+		one.tick(); // (the choices go alone after a push that failed)
+		other.tick();
+		assertEquals("the choice came", 1, choices(other, hash).size());
+		other.net.offline = true;
+		one.net.failDerivedPushes = false;
+		settle(one);
+		String older = lots(one, hash).toString();
+		// the other PC, on its own now
+		other.login(hash, player);
+		trades(other, hash, THREE, true, 20, 3_000, early);
+		site.advance(LEASE_OVER_MS);
+		other.tick();
+		site.advance(LEASE_OVER_MS);
+		other.tick();
+		assertEquals("this PC writes", 1, lots(other, hash).size());
+		String newer = lots(other, hash).toString();
+		org.junit.Assert.assertNotEquals(older, newer);
+		one.logout(hash);
+		settle(one);
+		other.net.offline = false;
+		allTheSame("the newer version stands", hash);
+		assertEquals(newer, lots(one, hash).toString());
+	}
+
+	/** The recipes chosen on an account, as this PC has them. */
+	private static Set<String> choices(Pc p, String hash)
+	{
+		Set<String> out = new HashSet<>();
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				if (l.getRecord() instanceof DecisionRecord && ((DecisionRecord) l.getRecord()).getOp() == DecisionOp.RECIPE
+					&& ((DecisionRecord) l.getRecord()).isActive() && ((DecisionRecord) l.getRecord()).getOrigin() != Origin.MIGRATION)
+				{
+					out.add(((DecisionRecord) l.getRecord()).getId());
+				}
+			});
+			return null;
+		}).join();
+		return out;
+	}
+
+	/**
+	 * A sale is answered right after a start, before the site was asked anything, and the client closes again: its last push doesn't
+	 * know yet what the site can read, and the results never had a writer. Both go up at the next start.
+	 */
+	@Test
+	public void answeredBetweenAStartAndTheFirstRound() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		String suffix = folderSuffix;
+		for (boolean several : new boolean[]{true, false})
+		{
+			for (boolean crash : new boolean[]{false, true})
+			{
+				String what = (several ? "several products" : "one product") + (crash ? ", crashed" : ", closed");
+				folderSuffix = String.valueOf(folderRun++);
+				onePlaysTwoHaveIt(1_520 + folderRun);
+				String hash = h(NEW_FOLDER);
+				trades(one, hash, THREE, true, 40, 6_000, site.now());
+				String sale = trades(one, hash, FOUR, false, 30, 9_000, site.now());
+				settle();
+				one.stop();
+				one.restart();
+				one.login(hash, player);
+				one.rt.engine().apply(hash, decanted(hash, sale, 30, several)).join();
+				site.advanceQuietly(1_000);
+				if (crash)
+				{
+					one.crash();
+				}
+				else
+				{
+					one.stop();
+				}
+				one.restart();
+				one.login(hash, player);
+				allTheSame(what, hash);
+				assertEquals(what, choices(one, hash), choices(other, hash));
+				startOver();
+			}
 		}
 		folderSuffix = suffix;
 	}

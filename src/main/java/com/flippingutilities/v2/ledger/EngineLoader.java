@@ -11,6 +11,7 @@ import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
+import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -44,9 +45,10 @@ final class EngineLoader
 	private final SnapshotPublisher publisher;
 	private final Rebuilds rebuilds;
 	private final RemoteSettler settler;
+	private final SyncRoles sync;
 
 	EngineLoader(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal,
-		SnapshotPublisher publisher, Rebuilds rebuilds, RemoteSettler settler)
+		SnapshotPublisher publisher, Rebuilds rebuilds, RemoteSettler settler, SyncRoles sync)
 	{
 		this.state = state;
 		this.graph = graph;
@@ -55,6 +57,7 @@ final class EngineLoader
 		this.publisher = publisher;
 		this.rebuilds = rebuilds;
 		this.settler = settler;
+		this.sync = sync;
 	}
 
 	LedgerSnapshot doOpen() throws IOException
@@ -165,10 +168,11 @@ final class EngineLoader
 			return;
 		}
 		DerivedState d = od.get();
+		JsonObject[] waits = {null};
 		try
 		{
 			state.hot.seedLots(d.getLots());
-			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState()))
+			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState(), w -> waits[0] = w))
 			{
 				graph.addTie(t);
 			}
@@ -211,6 +215,22 @@ final class EngineLoader
 			maxPos[0] = Math.max(maxPos[0], s.getPosition());
 		});
 		state.lastPosition.put(a, maxPos[0]);
+		if (waits[0] != null)
+		{
+			// results held back for a writer before the restart
+			Set<Integer> items = new HashSet<>();
+			waits[0].getAsJsonArray("items").forEach(i -> items.add(i.getAsInt()));
+			boolean all = waits[0].get("wide").getAsBoolean();
+			if (sync.writes(a))
+			{
+				wide[0] |= all; // (sync is off now)
+				tail.addAll(items);
+			}
+			else
+			{
+				sync.restoreWaiting(a, items, all, waits[0].get("ask").getAsBoolean());
+			}
+		}
 		if (wide[0])
 		{
 			rebuild.add(a);
@@ -269,7 +289,7 @@ final class EngineLoader
 			}
 			DerivedState d = DerivedState.builder().engineVersion(LedgerEngine.ENGINE_VERSION)
 				.position(state.lastPosition.getOrDefault(a, 0L)).savedAt(state.now()).lots(lots).index(state.index.build(a))
-				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties)).build();
+				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties, sync.saveWaiting(a))).build();
 			state.store.saveDerived(a, d);
 			state.dirty.remove(a);
 		}

@@ -30,7 +30,7 @@ public class RecipeLotsTest
 	private static final int SET = 1, PIECE = 2, OTHER = 3, PART = 4, ORE = 5;
 
 	private final AtomicLong clock = new AtomicLong(T0);
-	private final InMemoryLedgerStore store = new InMemoryLedgerStore();
+	private InMemoryLedgerStore store = new InMemoryLedgerStore();
 
 	private static List<LedgerRecord> offer(String id, int item, boolean buy, long qty, long each, long at)
 	{
@@ -163,5 +163,58 @@ public class RecipeLotsTest
 		assertEquals(2, x.getTree().getChildren().size());
 		assertEquals(1, lots().size());
 		valid(EngineKit.journaled(store).values());
+	}
+
+	/** The versions of the lot in the journal, and the one that counts by the rule the sync sends by. */
+	private MovementRecord counts(int versions)
+	{
+		StoredRecord[] best = {null};
+		int[] n = {0};
+		store.loadAll(A, s ->
+		{
+			if (s.getRecord() instanceof MovementRecord)
+			{
+				n[0]++;
+				StoredRecord b = best[0];
+				best[0] = b == null || LedgerEngine.newerLot(b.getArrivedAt(), b.getPosition(), s.getArrivedAt(), s.getPosition()) ? s : b;
+			}
+		});
+		assertEquals("versions", versions, n[0]);
+		return (MovementRecord) best[0].getRecord();
+	}
+
+	/**
+	 * Another PC's version of a lot comes with a pull after this PC calculated the lot: made earlier, it doesn't count and nothing is
+	 * written. Made later (its clock is ahead), this PC writes its own again, and that one counts from then on.
+	 */
+	@Test
+	public void theVersionThatCountsIsTheOneTheEngineMakes() throws Exception
+	{
+		for (long ahead : new long[]{-50, 3_600_000L})
+		{
+			String what = ahead < 0 ? "made earlier" : "its clock is ahead";
+			store = new InMemoryLedgerStore();
+			List<LedgerRecord> all = new ArrayList<>(offer("b", SET, true, 1, 1000, T0));
+			all.addAll(offer("s", PIECE, false, 1, 900, T0 + 10));
+			all.add(recipe("d1", "s", takenApart(), T0 + 20));
+			journal(all);
+			clock.set(T0 + 100);
+			LedgerEngine e = EngineKit.engine(store, clock, Ledger.DAY_MS);
+			e.open().join();
+			MovementRecord own = counts(1);
+			assertEquals(what, Long.valueOf(250), own.getValue());
+			e.appendRemote(A, Collections.singletonList(StoredRecord.of(clock.get() + ahead, new int[]{SET, PIECE, OTHER},
+				own.toBuilder().account(A).value(300L).build()))).join();
+			e.settleRemote().join();
+			int versions = ahead < 0 ? 2 : 3;
+			assertEquals(what, Long.valueOf(250), counts(versions).getValue());
+			for (int i = 0; i < 2; i++)
+			{
+				clock.addAndGet(1000);
+				e.reloadItems(A, Collections.singleton(OTHER), false).join();
+				assertEquals(what + ", calculated again", Long.valueOf(250), counts(versions).getValue());
+			}
+			e.close();
+		}
 	}
 }

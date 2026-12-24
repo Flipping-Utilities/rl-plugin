@@ -573,6 +573,14 @@ public final class LedgerSync implements SyncLedger
 					scan.nextAccount();
 					continue;
 				}
+				if (siteSchema >= PRODUCTS_SCHEMA && !s.later.isEmpty() && section.has(SCHEMA))
+				{
+					// put off before the first hello of this start said the format, in a folder that was looked over for it
+					// long ago ({@link #sendForProducts}): they never went up, so they do now
+					s.later.forEach(p -> s.retry.put(p, new long[]{0, 0, 1}));
+					s.later.clear();
+					s.dirty = true;
+				}
 				dueRetries(hash, a, s, scan.derivedPhase, fly, now, max, out);
 			}
 			if (!scanMonths(hash, a, s, scan, fly, max, out, deadline))
@@ -932,7 +940,8 @@ public final class LedgerSync implements SyncLedger
 	/**
 	 * What goes up for a line: the line, but the newest version of a lot in place of an older one, null when that came from the site.
 	 * The site keeps the version its writer sent last, whatever its time of edit. After a push whose answer was lost, the pull brings
-	 * the newest only: an older one that then went up alone would replace it.
+	 * the newest only: an older one that then went up alone would replace it. The newest is the one the engine goes by ({@link
+	 * com.flippingutilities.v2.ledger.LedgerEngine#newerLot}): the pull can also bring an older one than this PC calculated meanwhile.
 	 */
 	private static JournalEntry newest(JournalEntry en, Hashes h)
 	{
@@ -3051,7 +3060,8 @@ public final class LedgerSync implements SyncLedger
 				}
 				if (engineLot(r))
 				{
-					hh.lots.put(((MovementRecord) r).getId(), en);
+					hh.lots.merge(((MovementRecord) r).getId(), en, (x, y) ->
+						com.flippingutilities.v2.ledger.LedgerEngine.newerLot(x.getArrivedAt(), x.getPosition(), y.getArrivedAt(), y.getPosition()) ? y : x);
 				}
 				hh.items.resolve(r);
 				if (!en.isRemote() && derived(r) && JournalLines.offsetOf(p) >= derivedCursor)
@@ -3094,7 +3104,7 @@ public final class LedgerSync implements SyncLedger
 		final Map<Long, int[]> severalItems = new HashMap<>();
 		/** Voids the site made, until they were looked at ({@link #keepLatestEdits}). */
 		final List<StoredRecord> siteVoids = new ArrayList<>();
-		/** The newest line of every lot the engine made ({@link LedgerSync#newest}). */
+		/** The line that counts of every lot the engine made ({@link LedgerSync#newest}). */
 		final Map<String, JournalEntry> lots = new HashMap<>();
 		/** This PC's choices, and results and lots, of recipes with several products ({@link LedgerSync#needsProducts}). */
 		final Set<Long> ownChoices = new HashSet<>();

@@ -688,8 +688,8 @@ All additive (schema version stays 1), except the schema 2 entry below.
   transaction's items; `d`: target, refs, trade, tree and rule items (plus the items the UI passes); `pol`: its item;
   account-wide choices: none. The engine relies on `loadItem` returning every line tagged with the item.
 - **Derived state (W1)**: `DerivedState.engineState` is an opaque JSON string owned by the engine (book watermarks,
-  pending late data, merch_next progress, open shorts with their sale's facts, running trades, item ties); store it
-  verbatim in `lots.json.gz`. `OpenLot.orderTime` was added (the source's order time).
+  pending late data, merch_next progress, open shorts with their sale's facts, running trades, item ties, items that
+  wait for a sync writer); store it verbatim in `lots.json.gz`. `OpenLot.orderTime` was added (the source's order time).
 - **Storage metadata on journal lines (W1)**: keys starting with `@` belong to the store and are stripped before
   decoding (the fixtures' `@arr` convention). `@a` = arrival (epoch ms), omitted when it equals the record's own time
   (`t`: `u`; `f`: `a1`; `m`: `a`; `x`: `cr`, else `a`; `xv`: `a`; `d`: `ma`; `pol`: `since`; `acct`/`grp`: `mt`; `sug`:

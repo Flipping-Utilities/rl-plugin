@@ -5,7 +5,10 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -13,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Sync v2 roles (docs/v2/sync.md): several PCs share an account's history, and only the PC holding the account's lease
@@ -123,6 +127,44 @@ final class SyncRoles
 			{
 				waitingAccounts.remove(a);
 			}
+		}
+	}
+
+	/**
+	 * What waits for a writer of the account, to save with its derived state: that has the results already, and the journal hasn't, so
+	 * after a restart nothing else would tell. Null when nothing waits.
+	 */
+	JsonObject saveWaiting(String account)
+	{
+		Set<Integer> items = waitingItems.get(account);
+		boolean wide = waitingWide.contains(account);
+		if (items == null && !wide)
+		{
+			return null;
+		}
+		JsonObject o = new JsonObject();
+		JsonArray its = new JsonArray();
+		new TreeSet<>(items == null ? Collections.<Integer>emptySet() : items).forEach(its::add);
+		o.add("items", its);
+		o.addProperty("wide", wide);
+		o.addProperty("ask", waitingAccounts.contains(account));
+		return o;
+	}
+
+	/** {@link #saveWaiting} read back, for an account that follows. */
+	void restoreWaiting(String account, Set<Integer> items, boolean wide, boolean ask)
+	{
+		if (!items.isEmpty())
+		{
+			waitingItems.computeIfAbsent(account, k -> new HashSet<>()).addAll(items);
+		}
+		if (wide)
+		{
+			waitingWide.add(account);
+		}
+		if (ask)
+		{
+			waitingAccounts.add(account);
 		}
 	}
 

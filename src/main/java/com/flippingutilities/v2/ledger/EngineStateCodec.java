@@ -28,6 +28,12 @@ final class EngineStateCodec
 	/** State of the given books, restricted to one account's shorts and open trades (null = every account). */
 	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties)
 	{
+		return encode(l, bookKeys, account, ties, null);
+	}
+
+	/** @param waits {@link SyncRoles#saveWaiting}, or null */
+	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, JsonObject waits)
+	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
 		JsonArray books = new JsonArray();
@@ -97,12 +103,23 @@ final class EngineStateCodec
 			ts.add(a);
 		}
 		o.add("ties", ts);
+		if (waits != null)
+		{
+			o.add("waits", waits);
+		}
 		return o.toString();
 	}
 
 	/** Seeds a hot ledger from an encoded state. */
-	@SuppressWarnings("deprecation")
 	static List<int[]> seed(Ledger l, String encoded)
+	{
+		return seed(l, encoded, w -> {
+		});
+	}
+
+	/** @param waits gets {@link SyncRoles#saveWaiting} when there was something */
+	@SuppressWarnings("deprecation")
+	static List<int[]> seed(Ledger l, String encoded, java.util.function.Consumer<JsonObject> waits)
 	{
 		List<int[]> ties = new ArrayList<>();
 		if (encoded == null || encoded.isEmpty())
@@ -148,6 +165,10 @@ final class EngineStateCodec
 				}
 				ties.add(t);
 			}
+		}
+		if (o.has("waits"))
+		{
+			waits.accept(o.getAsJsonObject("waits"));
 		}
 		return ties;
 	}
