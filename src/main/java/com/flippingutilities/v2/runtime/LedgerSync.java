@@ -1067,6 +1067,15 @@ public final class LedgerSync implements SyncLedger
 			dropped++;
 			return;
 		}
+		if (rec instanceof TransactionRecord && "INVALID".equals(code))
+		{
+			// the site's rules don't allow it, whatever else happens there: it counts here, and trying again changes nothing
+			log.warn("sync v2: {} {} of {} refused ({}); it stays on this computer only", rec.kind(), r.getId(), hash, r.getReason());
+			s.retry.remove(p);
+			s.refused.add(p);
+			s.dirty = true;
+			return;
+		}
 		long[] prev = s.retry.get(p);
 		long attempts = prev == null ? 0 : prev[1];
 		// results in the way that this PC voided go with their voids, in the next round (the site takes a push's voids first, so
@@ -1126,19 +1135,31 @@ public final class LedgerSync implements SyncLedger
 			mergeCount(a, "legacyAdopted", 1);
 			return;
 		}
-		if (legacy(rec) && SyncResult.OVER_ALLOCATED.equals(code))
+		Map<String, List<long[]>> taken = new HashMap<>();
+		if (legacy(rec) && SyncResult.OVER_ALLOCATED.equals(code) && !hasNumbers((TransactionRecord) rec))
+		{
+			claimedOnSite(hash, g.getItems(), (TransactionRecord) rec, taken);
+		}
+		// (a closing of old stock waits for the result that holds its units: it comes with this round's pull)
+		if (legacy(rec) && SyncResult.OVER_ALLOCATED.equals(code)
+			&& (hasNumbers((TransactionRecord) rec) || overlaps((TransactionRecord) rec, taken)))
 		{
 			// another result on the site holds these units (another PC's 1.x sale of the same stock, or a 2.0 result on
 			// units that looked free): its numbers stay, on no lot, as 1.x does with a sale it can't match (N1). Never
 			// dropped: that lost the sale's profit on every PC and on the site.
-			TransactionRecord x = numbersOnly((TransactionRecord) rec, ".n");
+			// 1.x's closing of old stock has no numbers to keep: it closes what the other result left of its units
+			TransactionRecord x = hasNumbers((TransactionRecord) rec) ? numbersOnly((TransactionRecord) rec, ".n")
+				: withoutTaken((TransactionRecord) rec, taken, ".n");
 			runtime.ledgerStore().markDead(hash, Collections.singleton(p));
 			s.retry.remove(p);
 			s.dirty = true;
 			hashes.remove(hash);
-			// on the ledger thread: journaled in the same task the refused line dies in (a stop between them can't lose it)
-			runtime.engine().appendImported(hash, Collections.singletonList(StoredRecord.of(g.getArrivedAt(), g.getItems(), x)))
-				.join();
+			if (x != null)
+			{
+				// on the ledger thread: journaled in the same task the refused line dies in (a stop between them can't lose it)
+				runtime.engine().appendImported(hash, Collections.singletonList(StoredRecord.of(g.getArrivedAt(), g.getItems(), x)))
+					.join();
+			}
 			reloadItems(reload, hash, g.getItems());
 			mergeCount(a, "legacyNumbersOnly", 1);
 			return;
@@ -1156,6 +1177,77 @@ public final class LedgerSync implements SyncLedger
 		long wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS << Math.min(attempts, 20));
 		s.retry.put(p, new long[]{now + wait, attempts + 1, derived(rec) ? 1 : 0});
 		s.dirty = true;
+	}
+
+	/** Whether a 1.x result says something without its lots: the closing of old stock doesn't (no proceeds, profit 0). */
+	private static boolean hasNumbers(TransactionRecord x)
+	{
+		return x.getType() != com.flippingutilities.v2.model.TxKind.WRITEOFF;
+	}
+
+	/** Units of {@code x}'s lots that pulled results hold. Ledger thread. */
+	private void claimedOnSite(String hash, int[] items, TransactionRecord x, Map<String, List<long[]>> taken) throws IOException
+	{
+		Set<String> refs = new HashSet<>();
+		x.getInputs().forEach(l -> refs.add(l.getRef()));
+		Map<String, TransactionRecord> live = new HashMap<>();
+		Set<String> voided = new HashSet<>();
+		for (int item : items)
+		{
+			runtime.ledgerStore().loadItem(hash, item, e ->
+			{
+				if (e.getRecord() instanceof VoidRecord)
+				{
+					voided.add(((VoidRecord) e.getRecord()).getTransactionId());
+				}
+				else if (e.getRecord() instanceof TransactionRecord && !((TransactionRecord) e.getRecord()).getId().equals(x.getId()))
+				{
+					live.put(((TransactionRecord) e.getRecord()).getId(), (TransactionRecord) e.getRecord());
+				}
+			});
+		}
+		live.keySet().removeAll(voided);
+		live.values().forEach(o -> claim(o, taken));
+		taken.keySet().retainAll(refs);
+	}
+
+	/** A closing of old stock on the units nobody else holds, null when there are none left. */
+	static TransactionRecord withoutTaken(TransactionRecord x, Map<String, List<long[]>> taken, String suffix)
+	{
+		TransactionRecord.TransactionRecordBuilder b = x.toBuilder().clearInputs();
+		long units = 0;
+		for (Leg l : x.getInputs())
+		{
+			long at = l.getFrom();
+			List<long[]> used = new ArrayList<>(taken.getOrDefault(l.getRef(), Collections.emptyList()));
+			used.sort((p, q) -> Long.compare(p[0], q[0]));
+			for (long[] u : used)
+			{
+				if (u[1] <= at || u[0] >= l.getTo())
+				{
+					continue;
+				}
+				if (u[0] > at)
+				{
+					b.input(Leg.of(l.getRef(), at, u[0]));
+					units += u[0] - at;
+				}
+				at = Math.max(at, u[1]);
+			}
+			if (at < l.getTo())
+			{
+				b.input(Leg.of(l.getRef(), at, l.getTo()));
+				units += l.getTo() - at;
+			}
+		}
+		if (units == 0)
+		{
+			return null;
+		}
+		String id = x.getId() + suffix;
+		// (its cost is told, not counted: a closing has profit 0)
+		Long cost = x.getCost() == null ? null : com.flippingutilities.v2.model.Shares.share(x.getCost(), 0, units, x.inputQty());
+		return b.id(id.length() <= 64 ? id : x.getId().substring(0, 64 - suffix.length()) + suffix).cost(cost).build();
 	}
 
 	/**
@@ -2080,8 +2172,13 @@ public final class LedgerSync implements SyncLedger
 		List<StoredRecord> moved = new ArrayList<>();
 		for (Map.Entry<Long, TransactionRecord> e : overlapping.entrySet())
 		{
-			TransactionRecord x = moveOnFreeUnits(e.getValue(), sv);
+			boolean numbers = hasNumbers(e.getValue());
+			TransactionRecord x = numbers ? moveOnFreeUnits(e.getValue(), sv) : withoutTaken(e.getValue(), sv.claimed, ".m");
 			drop.add(e.getKey());
+			if (x == null && !numbers)
+			{
+				continue; // other results hold all it closed
+			}
 			if (x == null)
 			{
 				// no room left (both 1.x files sold more of these buys than they hold): its numbers stay, on no lot
