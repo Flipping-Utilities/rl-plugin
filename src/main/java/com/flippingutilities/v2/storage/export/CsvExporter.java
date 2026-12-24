@@ -3,6 +3,7 @@ package com.flippingutilities.v2.storage.export;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
@@ -55,7 +56,7 @@ public final class CsvExporter
 		"spent", "avg_price", "at_min", "at_max", "quality", "estimate");
 	static final List<String> TRANSACTION_COLUMNS = Arrays.asList("account", "transaction_id", "type", "method",
 		"item_ids", "qty_in", "qty_out", "cost", "proceeds", "tax", "other_cost", "profit", "opened_at", "closed_at",
-		"group", "note", "voided");
+		"group", "note", "voided", "sale_trade_id");
 
 	/** Names next to the ids, and several accounts one after the other in one file. */
 	@lombok.Value
@@ -207,12 +208,19 @@ public final class CsvExporter
 							: x.getMethod().wire(), ids.toString(), str(units(x.getInputs())), str(units(x.getOutputs())),
 						opt(x.getCost()), opt(x.getProceeds()), str(x.getTax()), str(x.getOtherCost()), opt(x.getProfit()),
 						x.getOpenedAt() == null ? "" : iso(x.getOpenedAt()), iso(x.getClosedAt()), nz(x.getGroup()),
-						nz(x.getNote()), flag(isVoid)), extra == null ? null : extra.cells(items)));
+						nz(x.getNote()), flag(isVoid), sale(x)), extra == null ? null : extra.cells(items)));
 					rows++;
 				}
 		}
 		w.flush();
 		return rows;
+	}
+
+	/** The sell order ({@code trade_id} of the trades): one recorded in parts, or sold from several buys, has a row for each. */
+	private static String sale(TransactionRecord x)
+	{
+		return x.getOutputs() == null ? "" : x.getOutputs().stream().filter(l -> Refs.isFill(l.getRef())).map(l -> Refs.id(l.getRef())).distinct()
+			.collect(java.util.stream.Collectors.joining(";"));
 	}
 
 	private static List<String> names(Extra extra, int itemId)
