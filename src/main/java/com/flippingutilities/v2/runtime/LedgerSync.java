@@ -711,7 +711,7 @@ public final class LedgerSync implements SyncLedger
 	private void registerFirst(String hash, AccountRuntime a, Acct s, Set<Long> fly, long now, int max, List<Outgoing> out)
 		throws IOException
 	{
-		if (s.acctLine == null)
+		if (s.acctLine == null || s.acctLine < 0 && runtime.engine().account(hash).join() != null) // it got one since
 		{
 			s.acctLine = findAcctLine(hash, a);
 		}
@@ -1353,6 +1353,14 @@ public final class LedgerSync implements SyncLedger
 				}
 			}
 			runtime.engine().appendRemote(e.getKey(), e.getValue()).join();
+		}
+		if (fresh.values().stream().flatMap(List::stream).anyMatch(s -> s.getRecord() instanceof AccountRecord))
+		{
+			runtime.read(() ->
+			{
+				runtime.nameAccounts();
+				return null;
+			}).join();
 		}
 		return held;
 	}
