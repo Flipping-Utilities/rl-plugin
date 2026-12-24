@@ -72,11 +72,13 @@ final class ComponentBuilder
 		final Map<String, int[]> orphanItems;
 		/** Engine-made movements the journal lacks ({@link ComponentBuilder#lotsToWrite}). */
 		final List<MovementRecord> lots;
+		/** When the version that counts of each engine-made movement arrived ({@link ComponentBuilder#newerLot}). */
+		private final Map<String, Long> lotArrivals;
 		final long loadMicros;
 		final long replayMicros;
 
 		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Reconciler.Reconcile rec, Map<String, TransactionRecord> stored,
-			Map<String, int[]> orphanItems, List<MovementRecord> lots, long loadMicros, long replayMicros)
+			Map<String, int[]> orphanItems, List<MovementRecord> lots, Map<String, Long> lotArrivals, long loadMicros, long replayMicros)
 		{
 			this.l = l;
 			this.accounts = accounts;
@@ -85,8 +87,19 @@ final class ComponentBuilder
 			this.stored = stored;
 			this.orphanItems = orphanItems;
 			this.lots = lots;
+			this.lotArrivals = lotArrivals;
 			this.loadMicros = loadMicros;
 			this.replayMicros = replayMicros;
+		}
+
+		/**
+		 * The arrival of a version of a lot that is written at {@code at}. It has to come after the version it replaces, also when another
+		 * PC's clock was ahead, or this one's was set back: else the older one goes on counting. One millisecond after is enough, so the
+		 * clock catches up however often the lot is written.
+		 */
+		long lotArrives(String id, long at)
+		{
+			return lotArrivals.merge(id, at, (was, now) -> Math.max(was + 1, now));
 		}
 	}
 
@@ -278,7 +291,7 @@ final class ComponentBuilder
 			}
 		}
 		Map<String, TransactionRecord> stored = new LinkedHashMap<>();
-		Map<String, MovementRecord> storedLots = new java.util.HashMap<>();
+		Map<String, StoredRecord> storedLots = new java.util.HashMap<>();
 		// legacy results claim their units before anything is replayed: a group member's sale replayed earlier in
 		// arrival order must not take units v1 already used (review L1)
 		List<TransactionRecord> legacy = new ArrayList<>();
@@ -333,7 +346,7 @@ final class ComponentBuilder
 			}
 			if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE)
 			{
-				storedLots.put(((MovementRecord) r).getId(), (MovementRecord) r);
+				storedLots.merge(((MovementRecord) r).getId(), s, (x, y) -> newerLot(x, y) ? y : x);
 				continue;
 			}
 			if (r instanceof SuggestionRecord || r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord)
@@ -373,7 +386,10 @@ final class ComponentBuilder
 				}
 			}
 		}
-		return new Comp(l, accts, items, rec, stored, orphanItems, lotsToWrite(l, storedLots), g.loadMicros, (System.nanoTime() - t1) / 1000);
+		Map<String, Long> lotArrivals = new HashMap<>();
+		storedLots.forEach((id, s) -> lotArrivals.put(id, s.getArrivedAt()));
+		return new Comp(l, accts, items, rec, stored, orphanItems, lotsToWrite(l, storedLots), lotArrivals, g.loadMicros,
+			(System.nanoTime() - t1) / 1000);
 	}
 
 	/**
@@ -381,12 +397,13 @@ final class ComponentBuilder
 	 * a result refers to them, so whoever gets it needs them too. One written before has to say when it changed, or the site keeps
 	 * the version it has.
 	 */
-	private static List<MovementRecord> lotsToWrite(Ledger l, Map<String, MovementRecord> storedLots)
+	private static List<MovementRecord> lotsToWrite(Ledger l, Map<String, StoredRecord> storedLots)
 	{
 		List<MovementRecord> out = new ArrayList<>();
 		for (MovementRecord m : l.engineMovements())
 		{
-			MovementRecord was = storedLots.remove(m.getId());
+			StoredRecord line = storedLots.remove(m.getId());
+			MovementRecord was = line == null ? null : (MovementRecord) line.getRecord();
 			if (was == null)
 			{
 				out.add(m);
@@ -396,14 +413,30 @@ final class ComponentBuilder
 				out.add(m.toBuilder().modifiedAt(CHANGED).build());
 			}
 		}
-		for (MovementRecord was : storedLots.values())
+		for (StoredRecord line : storedLots.values())
 		{
+			MovementRecord was = (MovementRecord) line.getRecord();
 			if (!was.isDeleted())
 			{
 				out.add(was.toBuilder().deleted(true).modifiedAt(CHANGED).build()); // nothing makes it any more
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * Whether {@code b} replaces {@code a}, both lines of the same lot of the engine: the one that arrived later, then the later line. Not
+	 * the line order alone: a pull can bring another PC's version after this PC calculated the lot again. The sync sends the version that
+	 * counts by this rule, and no other.
+	 */
+	public static boolean newerLot(StoredRecord a, StoredRecord b)
+	{
+		return newerLot(a.getArrivedAt(), a.getPosition(), b.getArrivedAt(), b.getPosition());
+	}
+
+	public static boolean newerLot(long aArrived, long aPosition, long bArrived, long bPosition)
+	{
+		return bArrived != aArrived ? bArrived > aArrived : bPosition > aPosition;
 	}
 
 	/** Stands for the time a repair is written, which a replay (on another thread) doesn't know. */
@@ -527,7 +560,7 @@ final class ComponentBuilder
 			// before the results that refer to them
 			MovementRecord x = CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(now).build() : m;
 			String a = x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
-			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null), x));
+			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(c.lotArrives(x.getId(), now), ItemTags.itemsOf(x, c.l, null), x));
 		}
 		for (TransactionRecord x : c.rec.missing)
 		{
@@ -763,7 +796,8 @@ final class ComponentBuilder
 		}
 		for (LedgerRecord o : out)
 		{
-			lines.add(StoredRecord.of(at, ItemTags.itemsOf(o, c.l, voided), o));
+			// (of what a run derives, only lots are written again under their id)
+			lines.add(StoredRecord.of(o instanceof MovementRecord ? c.lotArrives(((MovementRecord) o).getId(), at) : at, ItemTags.itemsOf(o, c.l, voided), o));
 		}
 		return lines;
 	}

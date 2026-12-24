@@ -33,12 +33,18 @@ final class EngineStateCodec
 		final List<int[]> ties = new ArrayList<>();
 		/** The accounts here that the account was linked with when its state was saved. */
 		final Set<String> linked = new HashSet<>();
+		/** {@link SyncRoles#saveWaiting}, when there was something. */
+		JsonObject waits;
 	}
 
 	private static final String LINKED = "with";
 
-	/** State of the given books, restricted to one account's shorts and open trades (null = every account). */
-	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, Set<String> linked, SyncRoles sync)
+	/**
+	 * State of the given books, restricted to one account's shorts and open trades (null = every account).
+	 *
+	 * @param waits {@link SyncRoles#saveWaiting}, or null
+	 */
+	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, Set<String> linked, JsonObject waits)
 	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
@@ -112,20 +118,16 @@ final class EngineStateCodec
 			ts.add(a);
 		}
 		o.add("ties", ts);
-		if (sync.waitingAccounts.contains(account))
+		if (waits != null)
 		{
-			// what was derived of this PC's own lines and is in no journal yet: nothing after the saved position says so at the next open
-			JsonArray w = new JsonArray();
-			sync.waitingItems.getOrDefault(account, java.util.Collections.emptySet()).forEach(w::add);
-			o.add("waiting", w);
-			o.addProperty("waitingWide", sync.waitingWide.contains(account));
+			o.add("waits", waits);
 		}
 		return o.toString();
 	}
 
 	/** Seeds a hot ledger from an encoded state. */
 	@SuppressWarnings("deprecation")
-	static Seeded seed(Ledger l, String encoded, String account, SyncRoles sync)
+	static Seeded seed(Ledger l, String encoded)
 	{
 		Seeded out = new Seeded();
 		if (encoded == null || encoded.isEmpty())
@@ -176,11 +178,9 @@ final class EngineStateCodec
 		{
 			o.getAsJsonArray(LINKED).forEach(e -> out.linked.add(e.getAsString()));
 		}
-		if (o.has("waiting"))
+		if (o.has("waits"))
 		{
-			Set<Integer> items = new java.util.HashSet<>();
-			o.getAsJsonArray("waiting").forEach(e -> items.add(e.getAsInt()));
-			sync.stillWaiting(account, items, o.get("waitingWide").getAsBoolean());
+			out.waits = o.getAsJsonObject("waits");
 		}
 		return out;
 	}

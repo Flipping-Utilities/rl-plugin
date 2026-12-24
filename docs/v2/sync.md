@@ -160,6 +160,10 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
 - **The last version of a lot.** The lots recipes make (and the legs of transfers) are written again under their id when they change. The
   site keeps the version the account's writer sent last, whatever its time of edit. So where an older version is due, the newest goes up
   (`LedgerSync.newest`): after a lost answer the pull acknowledges the newest line only, and the older one alone would replace it.
+  The newest is the version the engine goes by (`LedgerEngine.newerLot`): the one that arrived last, then the later line. It isn't
+  always the last line, because a pull can bring another PC's older version after this PC calculated the lot again. A lot written
+  again always arrives after the version it replaces (`Comp.lotArrives`), also when that came from a PC whose clock is ahead, or this
+  one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
 - **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the trades, fills and choices
@@ -170,8 +174,9 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
 **Recipes with several products** (a set taken apart: `co`, records.md 6.3) need record format 2 on the site (`schema` of its hello). An
 older site cuts them out of the choice and refuses the result. Until the hello says 2, the choice, its result, the lots it makes and
 the sales of those stay here (`later`): counted, not sent, no retries or repairs. Then they go up once (`schema`), also what an older
-plugin had sent cut. An answer of an old site after a hello of a new one (a deploy) puts them back, and another hello is asked for after
-30 s, then twice as long each time. They are never refused for good. A new PC has the site's cut version until then.
+plugin had sent cut. The format isn't known before the first hello of a start, so lines wait in `later` then too, and go up right
+after it. An answer of an old site after a hello of a new one (a deploy) puts them back, and another hello is asked for after 30 s,
+then twice as long each time. They are never refused for good. A new PC has the site's cut version until then.
 
 ## Who writes an account
 
@@ -181,7 +186,8 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
 
 - The engine (`LedgerEngine.setSyncFollow`) journals only facts and choices for a follower account. It lists only
   transactions it holds, never repairs, and remembers the items it left waiting. When the PC becomes the writer
-  (`setSyncWriter`), what waited is settled and repaired at once, and the same round pushes it.
+  (`setSyncWriter`), what waited is settled and repaired at once, and the same round pushes it. The items are saved with
+  the derived state (`waits`): that has the results already and the journal hasn't, so after a restart nothing else would tell.
 - Remote lines (`appendRemote`) are journaled verbatim, marked `@s` (pulled: never pushed back), at their original
   arrival time. Legacy v1 results are kept (L2). `settleRemote` then recalculates the components they touch. So a
   follower's book equals a clean open of the same journal, and equals the writer's.
@@ -436,7 +442,7 @@ Tests: `aRemovedAccountIsAllowedAgain` (never sent, sent before, only pulled bef
 ## Results no writer wrote yet
 
 What this PC derives while another PC has the lease isn't journaled: the other one writes it. When that one is gone, this PC takes the
-lease and writes them. The engine's saved state says which items wait (`EngineStateCodec`, `waiting`), so closing RuneLite in between
+lease and writes them. The engine's saved state says which items wait (`SyncRoles.saveWaiting`), so closing RuneLite in between
 loses nothing (`closedBeforeTheLeaseWasFree`).
 
 ## Held accounts never write (M3)

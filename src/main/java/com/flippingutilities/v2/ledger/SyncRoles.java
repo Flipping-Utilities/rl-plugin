@@ -5,7 +5,10 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -13,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Sync v2 roles (docs/v2/sync.md): several PCs share an account's history, and only the PC holding the account's lease
@@ -105,20 +109,6 @@ final class SyncRoles
 		}
 	}
 
-	/** What waited for a writer when the account's state was saved ({@link #waitFor}): the journal has nothing to show it. */
-	void stillWaiting(String account, Set<Integer> items, boolean wide)
-	{
-		if (wide)
-		{
-			waitingWide.add(account);
-		}
-		if (!items.isEmpty())
-		{
-			waitingItems.computeIfAbsent(account, k -> new HashSet<>()).addAll(items);
-		}
-		waitingAccounts.add(account);
-	}
-
 	/** A follower component now derives exactly what is stored: nothing of it waits for a writer. */
 	void waitDone(Collection<String> accts, Collection<Integer> items)
 	{
@@ -137,6 +127,62 @@ final class SyncRoles
 			{
 				waitingAccounts.remove(a);
 			}
+		}
+	}
+
+	/**
+	 * What waits for a writer of the account, to save with its derived state: that has the results already, and the journal hasn't, so
+	 * after a restart nothing else would tell. Null when nothing waits.
+	 */
+	JsonObject saveWaiting(String account)
+	{
+		Set<Integer> items = waitingItems.get(account);
+		boolean wide = waitingWide.contains(account);
+		if (items == null && !wide)
+		{
+			return null;
+		}
+		JsonObject o = new JsonObject();
+		JsonArray its = new JsonArray();
+		new TreeSet<>(items == null ? Collections.<Integer>emptySet() : items).forEach(its::add);
+		o.add("items", its);
+		o.addProperty("wide", wide);
+		o.addProperty("ask", waitingAccounts.contains(account));
+		return o;
+	}
+
+	/** {@link #saveWaiting} read back. */
+	static final class Waiting
+	{
+		final Set<Integer> items = new HashSet<>();
+		boolean wide;
+		boolean ask;
+
+		/** Throws on anything else than what {@link #saveWaiting} writes: the account is calculated anew then. */
+		static Waiting of(JsonObject o)
+		{
+			Waiting w = new Waiting();
+			o.getAsJsonArray("items").forEach(i -> w.items.add(i.getAsInt()));
+			w.wide = o.get("wide").getAsBoolean();
+			w.ask = o.get("ask").getAsBoolean();
+			return w;
+		}
+	}
+
+	/** For an account that follows. */
+	void restoreWaiting(String account, Waiting w)
+	{
+		if (!w.items.isEmpty())
+		{
+			waitingItems.computeIfAbsent(account, k -> new HashSet<>()).addAll(w.items);
+		}
+		if (w.wide)
+		{
+			waitingWide.add(account);
+		}
+		if (w.ask)
+		{
+			waitingAccounts.add(account);
 		}
 	}
 

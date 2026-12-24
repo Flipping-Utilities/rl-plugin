@@ -355,6 +355,12 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
+	/** Which of two lines of the same lot the engine goes by: whether the second ({@link ComponentBuilder#newerLot}). Any thread. */
+	public static boolean newerLot(long aArrived, long aPosition, long bArrived, long bPosition)
+	{
+		return ComponentBuilder.newerLot(aArrived, aPosition, bArrived, bPosition);
+	}
+
 	/** Follower accounts whose automatic work waits for a writer (sync v2 asks for their lease). Any thread. */
 	public Set<String> waitingForWriter()
 	{
