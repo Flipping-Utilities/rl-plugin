@@ -21,11 +21,13 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -7566,6 +7568,112 @@ public class MultiPcSyncTest
 			}
 		}));
 		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** Calculated again, here or by a second PC with the same file, a history gives the same results: nothing is sent, the site's stay. */
+	@Test
+	public void theSameResultsArentSentAgain() throws Exception
+	{
+		int n = 0;
+		for (String how : new String[]{"a rebuild", "a second PC, later", "a second PC, upgraded offline"})
+		{
+			Pc a = pc("A"), b = pc("B");
+			String x = h(String.valueOf(8050 + n));
+			String name = a.seedFuzz(86 + n++, 100, x);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			if (how.endsWith("offline"))
+			{
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			upgradedAs(a, x, name, MigrationMode.RECALC);
+			a.login(x, name);
+			a.flip(x, 561, 10, 119, 127);
+			a.logout(x);
+			rounds();
+			State was = siteState();
+			if (how.equals("a rebuild"))
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			}
+			else if (how.endsWith("offline"))
+			{
+				b.net.offline = false;
+			}
+			else
+			{
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			rounds();
+			check(how);
+			State is = siteState();
+			assertEquals(how + ": the same results, by their ids", was.liveJson, is.liveJson);
+			assertEquals(how + ": voided", was.voided, is.voided);
+			sameOnANewPc(how + ": a new PC", a, x);
+			startOver();
+		}
+	}
+
+	/** A rebuild is how a player corrects results that came out wrong: what differs is replaced on the site, and only that. */
+	@Test
+	public void aRebuildCorrectsAWrongResultOnTheSite() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("8060");
+		String name = a.seedFuzz(89, 100, x);
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		a.login(x, name);
+		a.flip(x, 561, 10, 119, 127);
+		a.logout(x);
+		rounds();
+		check("synced");
+		State right = siteState();
+		TransactionRecord t = right.live.values().stream().filter(f -> f.getMethod() == Method.V2 && f.getType() == TxKind.FLIP
+			&& f.getInputs().size() == 1 && f.getOutputs().size() == 1 && f.inputQty() > 1).findFirst().get();
+		// as an older plugin could have counted it: only half of what was sold
+		Leg in = half(t.getInputs().get(0)), out = half(t.getOutputs().get(0));
+		Map<String, StoredRecord> fills = new TreeMap<>();
+		a.rt.ledgerStore().loadAll(x, e ->
+		{
+			if (e.getRecord() instanceof FillRecord)
+			{
+				fills.put(((FillRecord) e.getRecord()).ref(), e);
+			}
+		});
+		FillRecord bought = (FillRecord) fills.get(in.getRef()).getRecord(), sold = (FillRecord) fills.get(out.getRef()).getRecord();
+		int[] item = fills.get(in.getRef()).getItems();
+		long cost = Shares.of(bought.getSpent(), bought.getQty(), in), proceeds = Shares.of(sold.getSpent(), sold.getQty(), out);
+		long tax = Shares.of(sold.tax(), sold.getQty(), out);
+		TransactionRecord wrong = t.toBuilder().id(UUID.randomUUID().toString()).clearInputs().input(in).clearOutputs().output(out)
+			.cost(cost).proceeds(proceeds).tax(tax).profit(proceeds - tax - cost).build();
+		a.net.offline = true;
+		site.advance(LEASE_OVER_MS);
+		SyncTransport older = site.transport(user);
+		assertTrue(older.lease("osrs", x, "older", false, true, false).isHeld());
+		VoidRecord v = VoidRecord.builder().transactionId(t.getId()).at(site.now()).reason("repair").build();
+		for (SyncResult r : older.push("osrs", "older", older.hello(null).getCursor(), null, Arrays.asList(
+			new SyncLedger.Outgoing(x, v, 1, site.now(), item), new SyncLedger.Outgoing(x, wrong, 2, site.now(), item))).getResults())
+		{
+			assertTrue(r.code(), r.isAccepted());
+		}
+		older.lease("osrs", x, "older", true, false, false);
+		assertTrue(siteState().live.containsKey(wrong.getId()));
+		assertFalse(siteState().live.containsKey(t.getId()));
+		assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		a.net.offline = false;
+		rounds();
+		check("rebuilt");
+		State is = siteState();
+		assertEquals("", mapDiff(right.liveJson, is.liveJson));
+		assertEquals("only the wrong one was replaced", new TreeSet<>(Arrays.asList(t.getId(), wrong.getId())), is.voided);
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	private static Leg half(Leg l)
+	{
+		return Leg.of(l.getRef(), l.getFrom(), l.getFrom() + l.qty() / 2);
 	}
 
 	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */

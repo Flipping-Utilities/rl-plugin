@@ -549,6 +549,12 @@ the engine match a sale after the cutover themselves.
 results: each rebuild, and each PC that upgraded the file, added them to the site once more. A 1.x client does the same and saves it.
 When 2.0 reads such a file again it knows the offers by what they hold (`V1Mapping.madeId`) and remembers 1.x's ids as `aliases`.
 
+**What 2.0 calculated** has an id of its own on every PC and after every rebuild, so the site and this PC have the same flips under
+other ids. This PC keeps the site's and drops its own where they say the same (`result`: units, money and rule, without id, account
+and time of creation), so a rebuild that changes nothing sends no results. Where they differ this PC, once it holds the lease, voids
+the site's and sends its own: a rebuild is how a wrong result is put right. Before, all of them were voided and sent again. A recipe
+that gives an item still is, because the item it made has another id each time.
+
 So nothing is lost and nothing counts twice. The cost is that a moved result's cost basis is 1.x's FIFO guess, as for
 any 1.x result.
 
@@ -637,7 +643,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
   `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
-  `keptResultsStayAfterARebuild`, `twoPcsCountOnePastInTwoWays`, `oneXGaveTheOffersIdsAfterTheUpgrade`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `keptResultsStayAfterARebuild`, `twoPcsCountOnePastInTwoWays`, `oneXGaveTheOffersIdsAfterTheUpgrade`, `theSameResultsArentSentAgain`,
+  `aRebuildCorrectsAWrongResultOnTheSite`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.

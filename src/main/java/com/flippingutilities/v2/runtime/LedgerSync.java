@@ -3172,6 +3172,8 @@ public final class LedgerSync implements SyncLedger
 		boolean remoteKept;
 		boolean remoteClosed;
 		boolean remoteFresh;
+		/** What 2.0 calculated here, by what it says ({@link #result}): the site can have the same under another id. */
+		final LongLongMap ownDerived = new LongLongMap();
 		/** The site's results not voided (so far): every one holds its units, 2.0 ones included (N1). */
 		final Map<String, TransactionRecord> remoteLive = new HashMap<>();
 		final Set<String> remoteVoided = new HashSet<>();
@@ -3185,6 +3187,8 @@ public final class LedgerSync implements SyncLedger
 	 * The first complete pull of an account that this PC upgraded from its own 1.x file. If the site already has the
 	 * account (another PC uploaded it first), what this PC's upgrade wrote that would contradict it never goes up (M2):
 	 * <ul>
+	 * <li>What 2.0 calculated here and the site has with the same content (a rebuild, or another PC with the same file): dropped, the
+	 * site's stays. What differs is voided and sent: a rebuild is how a wrong result is put right.</li>
 	 * <li>Its account record: dropped, the site's stands (its freeze cutover above all: a later one would freeze the other
 	 * PC's 2.0 results).</li>
 	 * <li>Its 1.x results sold at or after the site's cutover, or all of them when the site has none: dropped, 2.0 matches
@@ -3222,14 +3226,19 @@ public final class LedgerSync implements SyncLedger
 		}
 		// the units the site's live results hold: its 1.x results, and its 2.0 ones (a 1.x result moved onto units a 2.0
 		// sale uses would be refused, N1)
+		List<Long> drop = new ArrayList<>();
 		for (TransactionRecord x : sv.remoteLive.values())
 		{
 			claim(x, sv.claimed);
+			long own = sv.ownDerived.size == 0 ? LongLongMap.MISSING : sv.ownDerived.get(result(x));
+			if (own != LongLongMap.MISSING)
+			{
+				drop.add(own);
+			}
 		}
 		sv.remoteLive.clear();
 		// what has to move, and the sizes of the fills it could move on
 		Map<Long, TransactionRecord> overlapping = new LinkedHashMap<>();
-		List<Long> drop = new ArrayList<>();
 		int onNoLot = 0;
 		boolean fresh = false;
 		if (sv.remoteAcct)
@@ -3370,6 +3379,12 @@ public final class LedgerSync implements SyncLedger
 		return MigrationBuild.STARTS_AT_ZERO.equals(x.getProvenance());
 	}
 
+	/** What a result says, whoever calculated it and when. */
+	private static long result(TransactionRecord x)
+	{
+		return hash(x.toBuilder().id(null).account(null).createdAt(null).supersedes(null).build());
+	}
+
 	/** Old stock an upgrade closed, not a sale or recipe as 1.x counted it. */
 	private static boolean closed(TransactionRecord x)
 	{
@@ -3450,6 +3465,10 @@ public final class LedgerSync implements SyncLedger
 					else if (x.getMethod() == Method.LEGACY)
 					{
 						sv.ownLegacy.put(p, en);
+					}
+					else
+					{
+						sv.ownDerived.put(result(x), p);
 					}
 				}
 			});
