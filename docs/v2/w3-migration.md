@@ -84,8 +84,9 @@ stale and refused their choices.
 - **First start.** Every v1 file no account claims upgrades in the background without asking
   (`V2Runtime.scanFiles` → upgrade queue), the logged-in account's first (`nextUpgrade`). The mode is
   `MigrationPolicy.defaultMode`: recalculate when the history is small (under 2,000 orders) or the dry run's all-time
-  gap is under 10%, keep the past (hybrid) otherwise. A file without an account id waits for that account's login
-  (its numbers are computed already). The hardcore folder is its own runtime, started at the first hardcore login.
+  gap is under 10%, keep the past (hybrid) otherwise. A file without an account id goes to the one character
+  RuneLite knows by its name, or waits for that account's login (its numbers are computed already; sync.md, "Every account of
+  this computer"). The hardcore folder is its own runtime, started at the first hardcore login.
 - **Frozen v1 file.** The upgrade freezes the file (`V1Sync.freeze`: `migration.state = confirmed`, `frozenAt`): 2.0
   never writes it on its own, and earlier 2.0 betas, which gate their dual-write on `state != confirmed`, stop
   writing it too. Accounts an earlier beta upgraded are frozen at the first start of this build. What a 1.x client
@@ -149,7 +150,7 @@ All v1 files in the background, one at a time, with progress (offers converted /
 
 | history | path |
 |---|---|
-| file without an account id | waits for that account's login (journals are keyed by account hash) |
+| file without an account id | the account RuneLite knows by that name, when there is exactly one; else waits for that account's login (journals are keyed by account hash) |
 | under 2,000 orders | recalculated silently → the card "Your 1.x history is here", with 1.x's total next to 2.0's when they differ |
 | 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Compare with 1.x" opens the window later |
 | broken file | "X's 1.x file didn't load. The file is still there, unchanged." · Try again · Get help (copies the details); the account records from an empty history meanwhile |

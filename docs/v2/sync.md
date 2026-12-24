@@ -59,6 +59,39 @@ signed-in users at the 2.0 release are the 2.0 beta testers; everyone else uploa
 spreads itself. The site's own bounds (`RATE_LIMITED`, `SYNC_BUSY` with `Retry-After`, honoured by the backoff) stay
 the backstop.
 
+## Every account of this computer
+
+An account needs no login to be synced: a 1.x history upgraded here counts as played here (`playedHere`), so its trades, its
+results and its name go up by themselves.
+
+- **Whose file is it?** The account id 1.x wrote into the file. An old file has none: then the one character RuneLite knows by the
+  file's name on this computer (`V2Runtime.Host.characters`, the RuneLite profiles; `characterNamed`). Two characters with the name,
+  or a login of this session that says otherwise: nobody. Such a file is **listed as unknown and nothing of it is sent**; it waits for
+  its character's login, or for the player to say whose it is.
+- **A name proves less than a login.** A file matched by its name doesn't join an account that has a file of its own (only a login does
+  that), and doesn't bring back one that was deleted here. If another character turns out to have the name, by logging in, an
+  upgrade that runs is stopped and the file goes to that character (`takeBack`). If it was upgraded and the site doesn't have
+  it yet, the account is kept here until the player switches it on (`keepWrongName`). What the site has stays there.
+- **A login doesn't wait**: its own file is upgraded next, and its trades are recorded meanwhile.
+- **Played accounts first.** `LedgerSync.pending` takes the accounts played now, then the others in their own lane: at most `LANE`
+  (2,000) lines a round, one round per 5 s tick while there are more (`laneFull`). Results of an account go once its facts were
+  offered. A history of 400,000 lines takes about 20 minutes, and goes on where it stopped after a restart.
+
+**Kept on this computer.** The osrs.cloud page names every account before the player signs in, each with a switch, all on.
+
+- `accounts/not-synced.json` (`LeftOut`) has the ones that are off. It is this computer's choice: another one that has the account
+  syncs it. If the file is there but can't be read, no account is sent and the round fails.
+- `SyncV2Host.leftOut` is read at every tick. An account that is off is written here as without sync (local mode, only for that
+  account), its lease is released, nothing of it goes up or comes down, its login waits for nobody, and the live slots
+  aren't sent (`SlotSenderJob`).
+- **Switched on again**, it pulls the account from rev 0 like a new folder (`pull` is removed), then sends what is new.
+  Results made meanwhile go up if this PC gets the lease, or give way to the other PC's.
+- **An item bought on an account that is off, sold on one that is synced** ("Bought on Alt"): the sale's trade goes up, its result stays
+  here, because the site would refuse a result whose purchase it doesn't have. It counts here, and the page says how many wait
+  (`linkedWaiting`). Section key `linked` holds them. Once the other account is switched on and all of it is on the site, they go.
+- An account all of whose lines were pulled, never played here, stays that: no switch sends it (`playedHere`). So folders of
+  accounts that were removed on the site don't go up again.
+
 **Trades pushed by sync v1.** Only 2.0 beta builds had sync v1 (no Plugin Hub release did). What such a build pushes
 lands in the site's `trades` table, which the v2 pull reads (same rev sequence, the v1 uuid as id), so 2.0 PCs get its
 facts. It has no fill: the site makes legacy fills only for accounts no 2.0 client ever leased (its site pass), so on an
@@ -212,7 +245,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
    Push results are matched to the batch by kind and record id; an answer that doesn't name the batch's records
    leaves it unsent. Pulled records this version can't read are skipped, and the first page that had one is kept with
    the plugin version: after an update the pull starts there again.
-2. Push facts and choices. An account's `acct` record goes first until the site accepted it: it registers the account,
+2. Push facts and choices, of the accounts played now first. An account's `acct` record goes first until the site accepted it: it registers the account,
    which its other lines and the lease need. (An account without that record would never sync: `V2Runtime.named` sees to it.)
    The derived lines of accounts that already write go in the same push, with `seen` (below).
 3. Leases: acquire the wanted accounts, renew those due, release the others.
@@ -294,7 +327,7 @@ Saved with the offsets:
   under `keep` the site had refused (retry or refused then): not kept, so they can be dropped (m-new-3). All three are
   forgotten once the derived offset passes them again.
 - `registered`, `reconciled`, `merge` (counts of what a reconcile replaced, below).
-- `pull` and `overtaken` (above).
+- `pull` and `overtaken` (above); `leftOut` and `linked` ("Every account of this computer").
 
 In a folder made anew (a rebuild) the lines are others, at other places: the offsets, `acked`, `retry`, `refused`, the kept and
 replaced positions, `overtaken` and `pull` stay behind, everything else goes along (`LedgerSync.forNewFolder`). The lines the pull
@@ -498,6 +531,10 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   `theLastVersionOfALotStandsAfterALostAnswer`, `aRecipeWithALeftoverChosenOnTheOtherPc`, and `randomRecipesOnTwoPcs`: random play on
   two PCs with lost answers, restarts and a lease that moves while a PC is away, then each PC calculates everything again in turn
   (`-Dv2.recipes.runs=`, `-Dv2.recipes.seeds=`).
+  Every account: `storedAccountsAreSyncedWithoutALogin`, `onlyOnePcKnowsWhoseAFileIs`, `anAccountThatStaysOnThisComputer`,
+  `switchedOffAndOnWhileItIsPlayed`, `aSaleOfAnItemBoughtOnAnAccountThatStaysHere`, `largeStoredHistoriesDontHoldUpAPlayedOne`,
+  `aLoginShowsThatRuneLitesListWasOld`, `foldersOfAccountsRemovedFromTheSiteStayHere`, and `realFilesOfEveryAccount` (copies of
+  real files, a crash in the middle of the upload).
   WP4: `signedOutAtStartThenSignsIn` (no follow mode until a sign-in, then the lease holder's results stand) and
   `aTradePushedBy1xReachesA2xPcThroughTheV2Pull` (fake site only).
   `SYNC_V2_PULL_CORPUS=<name>` picks the large pull's corpus; `-PtestHeap=10g` raises the test heap for Novitas.
@@ -517,6 +554,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
 
 - Two 1.x histories: a moved 1.x result uses the lowest free units of each buy, not the ones 1.x would have picked
   with both files at once; a numbers-only one touches no lot.
+- A character took over a name another one had: 1.x has both histories in one file, and a file without an id goes to the one
+  RuneLite knows by that name now.
 - Device identity: a cloned VM or disk image with the same host name and user keeps the same device id.
 - A site restore (`resync`) doesn't push again lines this PC holds as pulled (`@s`): a result another PC wrote goes up
   again only when that PC writes the account again.

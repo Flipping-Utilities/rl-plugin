@@ -52,6 +52,7 @@ import java.lang.management.MemoryType;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -2173,6 +2174,83 @@ public class MultiPcSyncTest
 		assertEquals(ids(x, big, big2), siteState().accounts);
 	}
 
+	/**
+	 * Copies of real files, all of them at once: another character logs in and trades while the largest is upgraded, RuneLite is
+	 * killed in the middle of the upload, and a new PC gets everything. (Novitas too with a large heap or the real site.)
+	 */
+	@Test
+	public void realFilesOfEveryAccount() throws Exception
+	{
+		List<String> names = new ArrayList<>(Arrays.asList("TakinaInoue", "A big flip", "Pak hem"));
+		if (Runtime.getRuntime().maxMemory() > 6L << 30)
+		{
+			names.add(0, "Novitas");
+		}
+		Pc a = pc("A");
+		String ids = String.format("%08x", random.nextInt());
+		Map<String, String> of = new java.util.LinkedHashMap<>();
+		for (String n : names)
+		{
+			Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve(n + ".json")));
+			a.copyCorpus(n, ids);
+			forgetId(a, n);
+			of.put(n, h(String.valueOf(3180 + of.size())));
+			a.characters.put(V2Runtime.nameKey(n), ids(of.get(n)));
+		}
+		String largest = names.get(0), played = "Pak hem", x = of.get(played);
+		a.start();
+		awaitTrue("the largest is upgraded", () -> a.rt.statuses().get(largest + ".json").getState() == MigrationStatus.State.RUNNING);
+		long t0 = System.nanoTime();
+		a.login(x, played);
+		a.flip(x, 561, 100, 120, 130);
+		String recorded = a.lastTrade;
+		a.awaitUpgraded(played);
+		long own = (System.nanoTime() - t0) / 1_000_000;
+		boolean first = !a.rt.statuses().get("A big flip.json").isUpgraded() || !a.rt.statuses().get(largest + ".json").isUpgraded();
+		for (String n : names)
+		{
+			a.awaitUpgraded(n);
+		}
+		long all = (System.nanoTime() - t0) / 1_000_000;
+		assertTrue("what was traded meanwhile is there", a.localState(ids(x)).fills.containsKey(recorded));
+		assertTrue("the played one's file went first", first);
+
+		t0 = System.nanoTime();
+		for (int i = 0; i < 4; i++)
+		{
+			site.advance(5_000);
+			a.engine.tick();
+		}
+		State half = siteState();
+		assertTrue("the played one is there", half.fills.containsKey(recorded));
+		assertTrue("not all of it yet", half.fills.size() < a.localState(new TreeSet<>(of.values())).fills.size());
+		a.crash();
+		a.restart();
+		HoldProbe hold = new HoldProbe(a);
+		int rounds = 0, before = -1;
+		for (; rounds < 400 && before != a.engine.counters()[1]; rounds++)
+		{
+			before = (int) a.engine.counters()[1];
+			site.advance(5_000);
+			a.engine.tick();
+		}
+		settle();
+		hold.close();
+		System.out.printf("[e2e %s] %s: the played one upgraded after %d ms, all after %d ms; uploaded in %d rounds of 5 s, %d ms;"
+			+ " what a trade waits: %s%n", kind, names, own, all, rounds, (System.nanoTime() - t0) / 1_000_000, hold);
+		check("every file is up");
+		assertEquals(new TreeSet<>(of.values()), siteState().accounts);
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("a new PC has them");
+		// played there: that PC writes the account from now on
+		b.login(of.get("TakinaInoue"), "TakinaInoue");
+		b.flip(of.get("TakinaInoue"), 561, 100, 120, 130);
+		settle();
+		check("and goes on");
+	}
+
 	/** RuneLite's list is old: another character has the name now, and logs in. Whatever the upgrade was doing. */
 	@Test
 	public void aLoginShowsThatRuneLitesListWasOld() throws Exception
@@ -2260,6 +2338,117 @@ public class MultiPcSyncTest
 		settle();
 		assertEquals(ids(mine), sent);
 		assertEquals(ids(mine), siteState().accounts);
+	}
+
+	/**
+	 * Played and synced here, then deleted from the site's database by hand: no PC puts it back by itself, whatever happens to it here,
+	 * and the other accounts sync on.
+	 */
+	@Test
+	public void anAccountDeletedOnTheSiteByHand() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		Pc a = pc("A");
+		String gone = h("3175"), kept = h("3176");
+		String name = a.seedFuzz(375, 30, gone), other = a.seedFuzz(376, 30, kept);
+		a.start();
+		a.awaitUpgraded(name);
+		a.awaitUpgraded(other);
+		a.login(gone, name);
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("both are there");
+		fake().delete(user, gone);
+		assertEquals(ids(kept), siteState().accounts);
+		for (int i = 0; i < 4; i++)
+		{
+			a.flip(gone, 561, 100, 120, 130);
+			settle();
+			site.advance(24 * 3_600_000L);
+		}
+		assertEquals("played on", ids(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(gone, name + "2");
+		settle();
+		assertEquals("renamed", ids(kept), siteState().accounts);
+		a.stop();
+		a.restart();
+		settle();
+		site.advance(24 * 3_600_000L);
+		a.login(gone, name + "2");
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		assertEquals("restarted", ids(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(kept, other);
+		a.flip(kept, 561, 100, 120, 130);
+		String last = a.lastTrade;
+		settle();
+		assertTrue("the other one syncs on", siteState().fills.containsKey(last));
+		assertEquals(ids(kept), siteState().accounts);
+	}
+
+	/**
+	 * A copy of a real profile (-Dv2.profile=dir) that pulled accounts which were deleted on the site since: only the ones it played go up,
+	 * also when the site asks for everything again. The profile's own files without a known account are listed.
+	 */
+	@Test
+	public void aRealProfileWithAccountsDeletedOnTheSite() throws Exception
+	{
+		Path from = Paths.get(System.getProperty("v2.profile", "profile-not-set"));
+		Assume.assumeTrue("no profile given", Files.isDirectory(from.resolve("accounts")));
+		Set<String> played = new TreeSet<>(Arrays.asList(System.getProperty("v2.profile.played", "").split(",")));
+		for (boolean again : new boolean[]{false, true})
+		{
+			anotherUser();
+			Pc a = pc("A");
+			try (java.util.stream.Stream<Path> files = Files.walk(from))
+			{
+				for (Path f : files.filter(Files::isRegularFile).filter(f -> !f.toString().endsWith(".lock")).collect(java.util.stream.Collectors.toList()))
+				{
+					Path to = a.root.resolve(from.relativize(f).toString());
+					Files.createDirectories(to.getParent());
+					Files.copy(f, to);
+				}
+			}
+			a.cursor = again ? 1L << 50 : 0;
+			Set<String> sent = new TreeSet<>();
+			a.net.beforeEachPush = records -> records.forEach(o -> sent.add(o.getAccount()));
+			a.start();
+			Set<String> folders = new TreeSet<>(a.rt.ledgerStore().accounts());
+			assertTrue("it has them: " + folders, folders.size() > played.size());
+			for (int i = 0; i < 6; i++)
+			{
+				settle();
+				site.advance(24 * 3_600_000L);
+			}
+			System.out.println("[profile] folders " + folders.size() + ", listed " + listed(a) + ", sent " + sent.size());
+			assertEquals("the rest was on the site already", again ? played : new TreeSet<>(), sent);
+			// switched off and on, and a restart: still only those
+			for (String x : folders)
+			{
+				a.rt.keepHere(x, true).join();
+			}
+			settle();
+			for (String x : folders)
+			{
+				a.rt.keepHere(x, false).join();
+			}
+			settle();
+			a.stop();
+			a.restart();
+			String x = played.iterator().next();
+			a.login(x, a.rt.synced().stream().filter(s -> x.equals(s.getHash())).findFirst().get().getName());
+			a.flip(x, 561, 100, 120, 130);
+			settle();
+			assertEquals(played, sent);
+			assertTrue(played.containsAll(siteState().accounts));
+			assertEquals("nothing deleted here", folders, new TreeSet<>(a.rt.ledgerStore().accounts()));
+			a.stop();
+		}
 	}
 
 	/** A stop or restart in the middle of a push: the site applied it but the answer was lost. */
