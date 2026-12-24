@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -219,7 +220,7 @@ final class GivenBack
 	{
 		try (AccountStore s = AccountStore.open(profile.accountsDir(), folder.getFileName(), profile.options()))
 		{
-			Map<String, JournalEntry> numbers = new LinkedHashMap<>();
+			Map<String, JournalEntry> numbers = new LinkedHashMap<>(), choices = new LinkedHashMap<>();
 			Set<String> voided = new HashSet<>();
 			// by trade: the line that knows most of the order, how much that is, and when any of them was marked last
 			Map<String, long[]> best = new HashMap<>();
@@ -236,6 +237,11 @@ final class GivenBack
 						b[2] = t.getUpdatedAt();
 					}
 					b[3] = Math.max(b[3], LatestEdits.markedAt(t));
+				}
+				else if (e.getRecord() instanceof DecisionRecord && isAbout(e.getRecord()))
+				{
+					choices.merge(((DecisionRecord) e.getRecord()).getId(), e,
+						(x, y) -> LatestEdits.changedAt(x.getRecord()) > LatestEdits.changedAt(y.getRecord()) ? x : y);
 				}
 				else if (e.getRecord() instanceof VoidRecord)
 				{
@@ -258,6 +264,15 @@ final class GivenBack
 					to.add(((TradeRecord) e.getRecord()).givenBack(Math.max(now, b[3] + 1)), e.getArrivedAt() + 1, e.getItems());
 				}
 			});
+			for (JournalEntry c : choices.values())
+			{
+				DecisionRecord d = (DecisionRecord) c.getRecord();
+				if (d.isActive())
+				{
+					// they are the account's word on trades another one can have now
+					to.add(d.toBuilder().revertedAt(now).modifiedAt(Math.max(now, LatestEdits.changedAt(d) + 1)).build(), c.getArrivedAt() + 1, c.getItems());
+				}
+			}
 			for (Map.Entry<String, JournalEntry> n : numbers.entrySet())
 			{
 				if (!voided.contains(n.getKey()))

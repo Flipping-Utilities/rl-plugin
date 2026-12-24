@@ -577,7 +577,10 @@ public final class Ledger
 		}
 		else if (r instanceof TradeRecord)
 		{
-			state.trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
+			if (!state.isAnothers((TradeRecord) r))
+			{
+				state.trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
+			}
 		}
 		else if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE)
 		{

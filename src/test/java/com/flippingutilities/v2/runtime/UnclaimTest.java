@@ -245,6 +245,49 @@ public class UnclaimTest extends ClaimFixture
 		}
 	}
 
+	/** Units of the file were moved to a third account: they go from there too, and the right account's don't come instead. */
+	@Test
+	public void unitsAnotherAccountGotFromIt() throws Exception
+	{
+		String main = "9840";
+		file(9010);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(old);
+		String bought = x.place(7777, true, 10, 500, 10, now.addAndGet(60_000)).uuids.iterator().next();
+		x.logout();
+		Client w = waiting();
+		w.rt.onLogin(main, "Main", now.addAndGet(60_000));
+		await("open", () -> w.rt.upgraded(main));
+		w.rt.observe(main, trade("sold", false, 10, 6_000, now.get()).toBuilder().itemId(7777).build(), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(main);
+		settle();
+		String before = figures(w, main);
+		w.rt.claim(old + ".json", A, NEW).join();
+		settle();
+		w.rt.engine().apply(A, com.flippingutilities.v2.model.DecisionRecord.builder().id("moved").account(A)
+			.type(com.flippingutilities.v2.model.DecisionType.EDIT).op(com.flippingutilities.v2.model.DecisionOp.TRANSFER).ref("f:" + bought + ":0")
+			.from(0L).to(10L).toAccount(main).madeAt(now.addAndGet(60_000)).origin(com.flippingutilities.v2.model.Origin.USER).build(), 7777).join();
+		settle();
+		assertFalse("Main sold them", before.equals(figures(w, main)));
+		assertEquals(1, w.rt.unclaimPreview(A).join().getChoices());
+		w.rt.unclaim(A).join();
+		settle();
+		assertEquals(before, figures(w, main));
+		w.rt.claim(old + ".json", B, "Another").join();
+		settle();
+		assertEquals(before, figures(w, main));
+		assertTrue(figures(w, B), figures(w, B).contains("pos 7777 10 5000 "));
+		close(w);
+		Client next = client();
+		next.rt.read(() -> null).join();
+		settle();
+		assertEquals(before, figures(next, main));
+		assertTrue(next.rt.rebuild(B, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(before, figures(next, main));
+		assertTrue(figures(next, B), figures(next, B).contains("pos 7777 10 5000 "));
+	}
+
 	private static long sum(Map<String, Long> trades)
 	{
 		return trades.values().stream().mapToLong(q -> q).sum();

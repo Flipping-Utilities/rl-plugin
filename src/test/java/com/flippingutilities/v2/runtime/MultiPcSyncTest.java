@@ -27,6 +27,7 @@ import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
@@ -2513,11 +2514,17 @@ public class MultiPcSyncTest
 	}
 
 	private String oldFile;
+	/** The id of a last purchase in the file, nothing of it sold; null: none. */
+	private String heldInTheFile;
 
 	private void oldName(Pc p, long seed) throws Exception
 	{
 		oldFile = p.seedFuzz(seed, 25, right) + ".json";
 		Path f = p.root.resolve(oldFile);
+		if (heldInTheFile != null)
+		{
+			RuntimeFixture.addV1Offer(f, heldInTheFile, 0, true, 10, 1_000, 1_796_990_000_000L);
+		}
 		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
 		oldBytes = o.toString().getBytes(StandardCharsets.UTF_8);
@@ -2563,6 +2570,17 @@ public class MultiPcSyncTest
 		fromFile.keySet().removeAll(wrongHad.keySet());
 		assertTrue(fromFile.size() > 20);
 		assertEquals(fromFile.size() + 3, counted(a.rt, wrong).size());
+		soldOfFile = soldOfFile(a.localState(Collections.singleton(wrong)));
+		assertTrue(soldOfFile > 0);
+	}
+
+	/** Units of the file's purchases that results have, as {@link #claimsWrongly} left it. */
+	private long soldOfFile;
+
+	private long soldOfFile(State s)
+	{
+		return s.live.values().stream().filter(x -> x.getType() != TxKind.TRANSFER).flatMap(x -> x.getInputs().stream())
+			.filter(x -> Refs.isFill(x.getRef()) && fromFile.containsKey(Refs.id(x.getRef()))).mapToLong(x -> x.getTo() - x.getFrom()).sum();
 	}
 
 	/** Every PC and the site have the file's trades once, under {@code owner} (null: under neither), and nothing else changed. */
@@ -2574,6 +2592,10 @@ public class MultiPcSyncTest
 		}
 		Set<String> both = new TreeSet<>(Arrays.asList(wrong, right));
 		State s = siteState();
+		if (!ownFileToo && !pcs.get(0).net.offline)
+		{
+			assertEquals(when + ": sold units of the file", owner == null ? 0 : soldOfFile, soldOfFile(s));
+		}
 		String view = null;
 		for (Pc p : pcs)
 		{
@@ -3075,6 +3097,49 @@ public class MultiPcSyncTest
 			brandNew();
 			hasTheFile(when + ", a new PC", when.equals("and back") ? wrong : right);
 			check(when);
+			anotherUser();
+		}
+	}
+
+	/** Units of the file were moved to another account, which gets the file later: the move counts no more, on every PC. */
+	@Test
+	public void aMoveOfUnitsOfAFileThatIsGivenBack() throws Exception
+	{
+		for (boolean offline : new boolean[]{false, true})
+		{
+			ownFileToo = false;
+			heldInTheFile = run + "-held";
+			Pc a = withAnOldName(261, true);
+			String held = heldInTheFile;
+			heldInTheFile = null;
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			b.start();
+			claimsWrongly(a);
+			later();
+			String view = a.view(Collections.singleton(right));
+			a.rt.engine().apply(wrong, DecisionRecord.builder().id(user + "-moved").account(wrong).type(DecisionType.EDIT).op(DecisionOp.TRANSFER)
+				.ref("f:" + held + ":0").from(2L).to(5L).toAccount(right).madeAt(site.now()).origin(Origin.USER).build(),
+				a.trades(wrong).stream().filter(t -> t.getId().equals(held)).findFirst().get().getItemId()).join();
+			later();
+			check("moved");
+			assertFalse(view.equals(a.view(Collections.singleton(right))));
+			assertEquals(1, a.rt.unclaimPreview(wrong).join().getChoices());
+			a.net.offline = offline;
+			a.rt.unclaim(wrong).join();
+			later();
+			assertEquals("", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
+			assertEquals("", lineDiff(view, a.view(Collections.singleton(right))));
+			a.rt.claim(oldFile, right, "Right").join();
+			later();
+			a.net.offline = false;
+			later();
+			hasTheFile("the right one", right);
+			check("the right one");
+			assertEquals("", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
+			brandNew();
+			hasTheFile("a new PC", right);
+			check("a new PC");
 			anotherUser();
 		}
 	}
